@@ -636,6 +636,8 @@ public class RecruitmentOffer
     public long Id { get; set; }
     public string OfferNumber { get; set; } = "";
     public long ApplicationId { get; set; }
+    public long CandidateId { get; set; }
+    public Guid? ResumeAttachmentPublicId { get; set; }
     public string CandidateName { get; set; } = "";
     public string PositionTitle { get; set; } = "";
     public int ClientId { get; set; }
@@ -659,6 +661,8 @@ public class RecruitmentOffer
     public string ApprovalPolicy { get; set; } = "";
     public int CandidateResponseValidityDays { get; set; }
     public Guid? OfferLetterAttachmentPublicId { get; set; }
+    public string OfferMailState { get; set; } = "";
+    public string OfferMailMessage { get; set; } = "";
     public long? FinalApprovalWorkflowInstanceId { get; set; }
     public string FinalApprovalStatus { get; set; } = "Not requested";
     public bool CanRequestFinalOffer { get; set; }

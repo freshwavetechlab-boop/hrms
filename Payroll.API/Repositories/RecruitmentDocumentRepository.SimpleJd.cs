@@ -243,6 +243,7 @@ VALUES(@ClientId,@TitleKey,@Title,@ContentJson,@UserId,UTC_TIMESTAMP(6))
                 var serialized = SerializeValues(values);
                 await db.ExecuteAsync("UPDATE recruitment_document_roster SET ValuesJson=@Values,UpdatedByUserId=@UserId,UpdatedAt=CURRENT_TIMESTAMP(6) WHERE Id=@Id AND ClientId=@ClientId", new { Values = serialized, UserId = user.Id, row.Id, ClientId = clientId }, tx);
                 await db.ExecuteAsync("INSERT INTO recruitment_document_roster_audit(RosterId,ClientId,Action,OldValuesJson,NewValuesJson,ActorUserId) VALUES(@Id,@ClientId,'Simple JD position',@Old,@New,@UserId)", new { row.Id, ClientId = clientId, Old = row.ValuesJson, New = serialized, UserId = user.Id }, tx);
+                await AutoReleaseRosterOfferAsync(db, tx, clientId, row.Id, user);
             }
             var previous = priorLinks.GetValueOrDefault(row.Id);
             var linkChanged = previous is null || previous.ClientId != clientId || previous.TitleKey != roleKey

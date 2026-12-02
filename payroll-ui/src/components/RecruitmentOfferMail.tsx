@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useLocation } from 'react-router-dom'
-import { Alert, Button, Drawer, Select, Space, Switch, Tag } from 'antd'
+import { Alert, Button, Drawer, Select, Space, Tag } from 'antd'
 import DataTable from './DataTable'
 import BulkMailProgress from './BulkMailProgress'
 import { previewOfferMail, sendOfferMail, type OfferDocumentRequestSelection, type OfferMailItem, type OfferMailJob } from '../services/recruitmentOfferMailService'
@@ -32,14 +32,14 @@ export function OfferMailProgress({ jobs, loading, error, onRefresh, onRetry }: 
   </>
 }
 
-export default function RecruitmentOfferMail({ clientId, ids, retryFailed, sendUpdated = false, onClose, onQueued }: { clientId: number; ids: number[]; retryFailed: boolean; sendUpdated?: boolean; onClose: () => void; onQueued: (job: OfferMailJob) => void }) {
+export default function RecruitmentOfferMail({ clientId, ids, retryFailed, resend = false, onClose, onQueued }: { clientId: number; ids: number[]; retryFailed: boolean; resend?: boolean; onClose: () => void; onQueued: (job: OfferMailJob) => void }) {
   const [items, setItems] = useState<OfferMailItem[]>([]), [loading, setLoading] = useState(true), [busy, setBusy] = useState(false), [error, setError] = useState('')
-  const documents = useOfferDocumentRequests(clientId)
-  const composer = useRecruitmentMailComposer(clientId, `roster:${ids.join(',')}:${retryFailed}`)
+  const documents = useOfferDocumentRequests(clientId, !resend)
+  const composer = useRecruitmentMailComposer(clientId, `roster:${ids.join(',')}:${retryFailed}:${resend}`)
   const [conversationId, setConversationId] = useState<number | null>(null)
   const [previewItem, setPreviewItem] = useState<OfferMailItem | null>(null)
   const [locked, setLocked] = useState(false)
-  const [signatureLoaded, setSignatureLoaded] = useState(false), [applySignature, setApplySignature] = useState(false), [hasSignature, setHasSignature] = useState(false), [checkVersion, setCheckVersion] = useState(0)
+  const [signatureLoaded, setSignatureLoaded] = useState(false), [applySignature, setApplySignature] = useState(false), [checkVersion, setCheckVersion] = useState(0)
   const documentSnapshot = useRef<OfferDocumentRequestSelection[] | null>(null)
   const sendSnapshot = useRef<{ ids: number[]; items: OfferMailItem[]; applySignature: boolean } | null>(null)
   // Reuse this id after an uncertain response: retrying cannot create two sends.
@@ -53,7 +53,7 @@ export default function RecruitmentOfferMail({ clientId, ids, retryFailed, sendU
     void getRosterSigningAsset(clientId).then(result => {
       if (!active) return
       if (!result.ok) { setError(result.error || 'Unable to check the saved signature. Retry before emailing.'); setLoading(false); return }
-      setHasSignature(result.data.available); setApplySignature(result.data.available); setSignatureLoaded(true)
+      setApplySignature(result.data.available); setSignatureLoaded(true)
     }).catch(() => { if (active) { setError('Unable to check the saved signature. Retry before emailing.'); setLoading(false) } })
     return () => { active = false }
   }, [clientId, checkVersion])
@@ -61,29 +61,29 @@ export default function RecruitmentOfferMail({ clientId, ids, retryFailed, sendU
     if (!signatureLoaded) return
     let active = true
     setLoading(true); setItems([]); setError('')
-    void previewOfferMail(clientId, ids, retryFailed, { releaseBeforeSend: true, applySignature, sendUpdated }).then(result => {
+    void previewOfferMail(clientId, ids, retryFailed, { releaseBeforeSend: true, applySignature, ...(resend ? { resend: true } : {}) }).then(result => {
       if (!active) return
       const next = result.data?.items
       if (!result.ok || !Array.isArray(next) || next.length !== ids.length || new Set(next.map(item => item.rosterId)).size !== ids.length || next.some(item => !ids.includes(item.rosterId) || item.status === 'Ready' && !item.revision)) { setError(result.error || 'The offer details could not be verified. Refresh and review before sending.'); return }
       setItems(next)
     }).catch(() => { if (active) setError('Unable to check the selected offers. Retry before sending.') }).finally(() => { if (active) setLoading(false) })
     return () => { active = false }
-  }, [clientId, ids, retryFailed, signatureLoaded, applySignature, checkVersion, sendUpdated])
+  }, [clientId, ids, retryFailed, signatureLoaded, applySignature, checkVersion, resend])
   const readyItems = items.filter(item => item.status === 'Ready')
   const readyCount = readyItems.length
   const send = async () => {
     if (sending.current || busy || loading || !signatureLoaded || !readyCount || items.length !== ids.length) return
-    if (!documents.ready && !documentSnapshot.current) { setError(documents.error || 'Select at least one document before emailing the offer letters.'); return }
+    if (!resend && !documents.ready && !documentSnapshot.current) { setError(documents.error || 'Select at least one document before emailing the offer letters.'); return }
     const compose = composer.capture()
     if (!compose) { setError(composer.error || composer.validationError || 'Wait for the email composer and attachments to finish loading.'); return }
-    documentSnapshot.current ??= documents.documentRequests.map(item => ({ ...item }))
+    documentSnapshot.current ??= resend ? [] : documents.documentRequests.map(item => ({ ...item }))
     sendSnapshot.current ??= { ids: readyItems.map(item => item.rosterId), items: readyItems.map(item => ({ ...item })), applySignature }
     sending.current = true
     setLocked(true)
     setBusy(true); setError('')
     try {
       const snapshot = sendSnapshot.current
-      const result = await sendOfferMail(clientId, snapshot.ids, requestId.current, snapshot.items, retryFailed, documentSnapshot.current, compose, { releaseBeforeSend: true, applySignature: snapshot.applySignature, sendUpdated })
+      const result = await sendOfferMail(clientId, snapshot.ids, requestId.current, snapshot.items, retryFailed, documentSnapshot.current, compose, { releaseBeforeSend: true, applySignature: snapshot.applySignature, ...(resend ? { resend: true } : {}) })
       if (!alive.current) return
       if (!result.ok || !result.data) { setError(result.error || 'Unable to queue offer emails. Retry this same action to check its result.'); return }
       onQueued(result.data)
@@ -92,15 +92,14 @@ export default function RecruitmentOfferMail({ clientId, ids, retryFailed, sendU
     } catch (failure) { if (alive.current) setError(failure instanceof Error ? failure.message : 'Unable to queue offer emails. Retry this same action to check its result.') }
     finally { sending.current = false; if (alive.current) setBusy(false) }
   }
-  return <><Drawer open title={loading ? 'Checking selected offer emails…' : `Email offer letters (${readyCount} to send)`} className="document-roster-mail-drawer" width="min(1150px, 98vw)" onClose={() => { if (!busy) onClose() }} closable={!busy} maskClosable={!busy} footer={<>{error && <Alert className="offer-mail-footer-feedback" type="error" showIcon message={error} />}<Space wrap>{!!error && !locked && <Button disabled={busy || loading} onClick={() => setCheckVersion(value => value + 1)}>Retry checks</Button>}<Button disabled={busy} onClick={onClose}>Cancel</Button><Button type="primary" loading={busy} disabled={loading || !readyCount || !!error && !locked || items.length !== ids.length || !composer.ready || composer.uploading || !!composer.validationError || !documents.ready && !documentSnapshot.current} onClick={() => void send()}>{locked && error ? 'Retry same send' : 'Send email'} ({readyCount})</Button></Space></>}>
+  return <><Drawer open title={loading ? 'Checking selected offer emails…' : resend ? 'Resend offer' : `Email offer letters (${readyCount} to send)`} className="document-roster-mail-drawer" width="min(1150px, 98vw)" onClose={() => { if (!busy) onClose() }} closable={!busy} maskClosable={!busy} footer={<>{error && <Alert className="offer-mail-footer-feedback" type="error" showIcon message={error} />}<Space wrap>{!!error && !locked && <Button disabled={busy || loading} onClick={() => setCheckVersion(value => value + 1)}>Retry checks</Button>}<Button disabled={busy} onClick={onClose}>Cancel</Button><Button type="primary" loading={busy} disabled={loading || !readyCount || !!error && !locked || items.length !== ids.length || !composer.ready || composer.uploading || !!composer.validationError || !resend && !documents.ready && !documentSnapshot.current} onClick={() => void send()}>{locked && error ? 'Retry same send' : resend ? 'Resend email' : 'Send email'} ({readyCount})</Button></Space></>}>
     <Alert type="info" showIcon message="Offer PDF and document upload link" description="Preview each letter under Attachments. Candidates can use the upload link without a login." />
     <Space wrap><Tag>{ids.length} selected</Tag><Tag color="blue">Will email: {readyCount}</Tag><Tag color="orange">Need details: {items.filter(item => !['Ready', 'Skipped'].includes(item.status)).length}</Tag><Tag>Already sent / queued: {items.filter(item => item.status === 'Skipped').length}</Tag></Space>
-    {signatureLoaded && hasSignature && <Space><Switch aria-label="Apply saved signature and stamp" checked={applySignature} disabled={busy || locked} onChange={setApplySignature} /><span>Apply saved signature and stamp</span></Space>}
     {!loading && !error && !readyCount && <Alert type="info" showIcon message="No new emails to send. Review the row statuses below." />}
     {!!readyCount && <><RecruitmentMailComposerFields composer={composer} recipients={readyItems.map(item => ({ id: String(item.rosterId), name: item.candidateName, email: item.email }))}
       lockedFiles={readyItems.map(item => ({ id: String(item.rosterId), name: `${item.candidateName} · offer letter.pdf`, sizeBytes: 0, locked: true }))}
       onPreviewLocked={file => setPreviewItem(readyItems.find(item => String(item.rosterId) === file.id) || null)} />
-    <OfferDocumentRequestFields fields={documents.fields} value={documents.documentRequests} onChange={documents.setDocumentRequests} loading={documents.loading} error={documents.error} disabled={busy || locked} onRetry={documents.refresh} /></>}
+    {!resend && <OfferDocumentRequestFields fields={documents.fields} value={documents.documentRequests} onChange={documents.setDocumentRequests} loading={documents.loading} error={documents.error} disabled={busy || locked} onRetry={documents.refresh} />}</>}
     <div className="offer-mail-recipient-region"><OfferMailTable rows={items} loading={loading} onConversation={setConversationId} /></div>
   </Drawer>
     <Drawer title="Offer preview" open={!!previewItem} width="min(1050px, 98vw)" onClose={() => setPreviewItem(null)}>

@@ -1091,7 +1091,7 @@ ORDER BY f.display_order,a.uploaded_at_utc DESC;", new { ClientId = clientId.Val
         return visibleLegacy.Concat(collectedDocuments);
     }
 
-    public async Task<(EntityAttachment? Attachment, string? Error)> UploadAsync(AttachmentUploadMetadata metadata, IFormFile file, AuthUser user, string ipAddress, string userAgent, CancellationToken cancellationToken, bool restoreMissingContent = false)
+    public async Task<(EntityAttachment? Attachment, string? Error)> UploadAsync(AttachmentUploadMetadata metadata, IFormFile file, AuthUser user, string ipAddress, string userAgent, CancellationToken cancellationToken, bool restoreMissingContent = false, bool registerCandidateResume = false)
     {
         metadata.EntityType = NormalizeCode(metadata.EntityType ?? "");
         metadata.DocumentNumber = metadata.DocumentNumber?.Trim() ?? "";
@@ -1101,6 +1101,8 @@ ORDER BY f.display_order,a.uploaded_at_utc DESC;", new { ClientId = clientId.Val
         if (clientId is null) return (null, "Target record was not found.");
         var configurationRow = await GetEffectiveConfigurationByIdAsync(metadata.FieldConfigurationId, clientId.Value);
         if (configurationRow is null) return (null, "Attachment field configuration is inactive or not applicable.");
+        if (registerCandidateResume && (metadata.EntityType != "CANDIDATE" || !configurationRow.AttributeCode.Equals("RESUME", StringComparison.OrdinalIgnoreCase)))
+            return (null, "Select an active candidate Resume attachment field.");
         if (!await CanUploadEntityAsync(user, metadata.EntityType, metadata.EntityId, clientId.Value, configurationRow))
             return (null, "You are not allowed to upload this attachment.");
         if (IsSelfProfileWrite(user, metadata.EntityType, metadata.EntityId))
@@ -1155,6 +1157,11 @@ ORDER BY id DESC LIMIT 1", new
                 FieldId = configurationRow.Id,
                 inspection.Sha256Hash
             });
+            if (registerCandidateResume && duplicateId.HasValue
+                && !await duplicateDb.ExecuteScalarAsync<bool>(@"SELECT EXISTS(SELECT 1 FROM recruitment_candidate_resumes resume
+JOIN entity_attachments a ON CONVERT(a.public_id USING ascii)=CONVERT(resume.AttachmentPublicId USING ascii)
+WHERE a.id=@Id AND a.is_current=TRUE AND a.is_deleted=FALSE AND resume.CandidateId=@CandidateId AND resume.IsPrimary=TRUE)",
+                    new { Id = duplicateId.Value, CandidateId = metadata.EntityId })) duplicateId = null;
             if (duplicateId.HasValue)
             {
                 var duplicate = await GetAttachmentByIdAsync(duplicateId.Value);
@@ -1215,7 +1222,21 @@ AND (f.effective_until_utc IS NULL OR f.effective_until_utc>=UTC_TIMESTAMP(6)) L
                 await storageService.DeleteAsync(server, storageKey, cancellationToken);
                 return (null, currentError);
             }
+            if (registerCandidateResume && !currentConfiguration.AttributeCode.Equals("RESUME", StringComparison.OrdinalIgnoreCase))
+            {
+                await transaction.RollbackAsync();
+                await storageService.DeleteAsync(server, storageKey, cancellationToken);
+                return (null, "Resume configuration changed. Refresh this offer and retry.");
+            }
             configurationRow = currentConfiguration;
+            if (registerCandidateResume && !await db.ExecuteScalarAsync<bool>(@"SELECT EXISTS(SELECT 1 FROM recruitment_candidates
+WHERE Id=@Id AND ClientId=@ClientId AND ConsentStatus<>'Revoked' AND (RetentionUntil IS NULL OR RetentionUntil>=UTC_TIMESTAMP()) FOR UPDATE)",
+                new { Id = metadata.EntityId, ClientId = clientId.Value }, transaction))
+            {
+                await transaction.RollbackAsync();
+                await storageService.DeleteAsync(server, storageKey, cancellationToken);
+                return (null, "Candidate consent or retention changed. Check the candidate profile before retrying.");
+            }
             if (IsSelfProfileWrite(user, metadata.EntityType, metadata.EntityId))
             {
                 await db.ExecuteScalarAsync<int>("SELECT Id FROM employees WHERE Id=@Id FOR UPDATE", new { Id = metadata.EntityId }, transaction);
@@ -1299,13 +1320,18 @@ SELECT LAST_INSERT_ID();", new
                 VerificationStatus = verificationStatus,
                 UserId = user.Id
             }, transaction);
+            if (registerCandidateResume)
+                await RecruitmentTalentRepository.RegisterResumeAttachmentAsync(db, transaction, metadata.EntityId, publicId, version);
             await WriteAuditAsync(db, transaction, id, clientId.Value, metadata.EntityType, metadata.EntityId, "UPLOAD", user.Id, true, "", ipAddress, userAgent, new { publicId, configurationRow.FieldKey, server.ServerCode, file.Length });
+            var storedResume = registerCandidateResume
+                ? await db.QuerySingleAsync<EntityAttachment>($@"{AttachmentSelect} WHERE a.id=@Id", new { Id = id }, transaction)
+                : null;
             await transaction.CommitAsync();
-            return (await GetAttachmentByIdAsync(id), null);
+            return (storedResume ?? await GetAttachmentByIdAsync(id), null);
         }
         catch
         {
-            await storageService.DeleteAsync(server, storageKey, cancellationToken);
+            await storageService.DeleteAsync(server, storageKey, registerCandidateResume ? CancellationToken.None : cancellationToken);
             throw;
         }
     }

@@ -104,6 +104,13 @@ public static class RecruitmentDocumentEndpoints
             context.Response.Headers.CacheControl = "no-store";
             return Results.File(await repository.PreviewCurrentOfferAsync(clientId, id, applySignature ?? false, revision, currentUser(context)), "application/pdf");
         });
+        routes.MapPost("/rows/{id:long}/current-pdf", async (RecruitmentDocumentRepository repository, int clientId, long id, HttpContext context) =>
+        {
+            var result = await repository.CurrentOfferPdfAsync(clientId, id, currentUser(context));
+            context.Response.Headers.CacheControl = "no-store";
+            context.Response.Headers.Append("Access-Control-Expose-Headers", "Content-Disposition");
+            return Results.File(result.Bytes, "application/pdf", result.FileName);
+        });
         routes.MapPost("/rows/{id:long}/release", async (RecruitmentDocumentRepository repository, int clientId, long id, bool? applySignature, string? revision, HttpContext context) =>
         {
             var result = await repository.ReleaseAsync(clientId, id, applySignature ?? true, currentUser(context), revision);

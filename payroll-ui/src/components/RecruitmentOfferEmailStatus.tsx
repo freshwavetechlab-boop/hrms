@@ -1,0 +1,45 @@
+import { CheckCircleOutlined, ClockCircleOutlined, ExclamationCircleOutlined, MailOutlined } from '@ant-design/icons'
+import type { DocumentRosterRow } from '../services/recruitmentDocumentService'
+import type { OfferListRecord } from '../utils/recruitmentOfferLists'
+
+export function rosterOfferEmailState(row: DocumentRosterRow): string {
+  if (!row.email?.trim()) return 'Email missing'
+  return row.offerMailState || (row.canEmailOffer && row.offerMailStatus === 'Not sent'
+    ? 'Ready to send' : row.offerMailStatus || 'Check delivery')
+}
+
+export function offerEmailState(row: OfferListRecord): string {
+  return row.rosterOffer ? rosterOfferEmailState(row.rosterOffer) : row.offerMailState || 'Check delivery'
+}
+
+function statusTone(state: string) {
+  switch (state) {
+    case 'Email missing':
+    case 'Invalid email': return 'missing'
+    case 'Bounced':
+    case 'Send failed':
+    case 'Failed': return 'failed'
+    case 'Sent': return 'sent'
+    case 'Queued': return 'queued'
+    case 'Ready to send': return 'ready'
+    case 'Needs details':
+    case 'Not sent':
+    case 'Awaiting approval': return 'attention'
+    default: return 'neutral'
+  }
+}
+
+export function offerEmailRowClass(state: string) {
+  return `offer-email-row offer-email-row--${statusTone(state)}`
+}
+
+export default function RecruitmentOfferEmailStatus({ state, message }: { state: string; message?: string }) {
+  const tone = statusTone(state)
+  const icon = tone === 'sent' ? <CheckCircleOutlined />
+    : tone === 'queued' ? <ClockCircleOutlined />
+      : ['missing', 'failed', 'attention'].includes(tone) ? <ExclamationCircleOutlined /> : <MailOutlined />
+  return <div className={`offer-email-status offer-email-status--${tone}`}>
+    <strong>{icon}{state}</strong>
+    {message && <small>{message}</small>}
+  </div>
+}

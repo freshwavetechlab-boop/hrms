@@ -30,7 +30,7 @@ const columns: Column<JoiningRecord>[] = [
   { key: 'issue', label: 'Details', wrap: true },
 ]
 
-export default function RecruitmentOfferJoiningWorkspace({ clientId, offers, offerCount = 0, onChanged, canAccept, onOpenMailbox }: { clientId: number; offers: ReactNode | ((records: JoiningRecord[], loading: boolean) => ReactNode); offerCount?: number; onChanged: () => Promise<void>; canAccept: boolean; onOpenMailbox?: (row: JoiningRecord) => void }) {
+export default function RecruitmentOfferJoiningWorkspace({ clientId, offers, offerCount = 0, rosterOfferCount = 0, sentRosterOfferCount, onChanged, canAccept, onOpenMailbox }: { clientId: number; offers: ReactNode | ((records: JoiningRecord[], loading: boolean, sentOnly?: boolean) => ReactNode); offerCount?: number; rosterOfferCount?: number; sentRosterOfferCount?: number; onChanged: () => Promise<void>; canAccept: boolean; onOpenMailbox?: (row: JoiningRecord) => void }) {
   const session = useAuthSession(), navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
   const requestedEmployeeId = Number(searchParams.get('employeeId'))
@@ -190,15 +190,18 @@ export default function RecruitmentOfferJoiningWorkspace({ clientId, offers, off
     } catch { setError('Unable to record the selected acceptances. Refresh to check their latest status before retrying.') }
     finally { accepting.current = false; setBusy(false) }
   }
-  const currentPane = linkedEmployeeId ? 'joining' : ['offers', 'released', 'joining'].includes(pane) ? pane : 'offers'
+  const currentPane = linkedEmployeeId ? 'joining' : ['offers', 'released', 'joining'].includes(pane) || pane === 'sent' && sentRosterOfferCount !== undefined ? pane : 'offers'
+  const isOffersList = currentPane === 'offers' || currentPane === 'sent'
   return <section className="recruitment-offer-joining-workspace">
     <PageHeaderPortal slot="recruitment-page-controls"><Space wrap>
-      {currentPane !== 'offers' && canImport && <Button type="primary" icon={<ImportOutlined />} disabled={!importSelection.length || loading || busy} onClick={importIntoMaster}>Import selected into Employee Master ({importSelection.length})</Button>}
+      {!isOffersList && canImport && <Button type="primary" icon={<ImportOutlined />} disabled={!importSelection.length || loading || busy} onClick={importIntoMaster}>Import selected into Employee Master ({importSelection.length})</Button>}
       {currentPane === 'released' && canAccept && <Button icon={<CheckOutlined />} disabled={!selectedCount || loading} loading={busy} onClick={() => void accept()}>Mark selected accepted ({selectedCount})</Button>}
       <Button icon={<ReloadOutlined />} disabled={busy} loading={loading} onClick={() => void Promise.all([refresh(), onChanged()])}>Refresh</Button>
     </Space></PageHeaderPortal>
     <Segmented className="recruitment-offer-joining-tabs" aria-label="Offer and joining lists" value={currentPane} disabled={busy} options={[
-      { value: 'offers', label: `All offers (${offerCount + new Set(records.filter(row => row.sourceType === 'Roster').map(row => row.id)).size})` }, { value: 'released', label: `Awaiting acceptance (${released.length})` }, { value: 'joining', label: `Selected for joining (${joining.length})` },
+      { value: 'offers', label: `All offers (${offerCount + Math.max(rosterOfferCount, records.filter(row => row.sourceType === 'Roster').length)})` },
+      ...(sentRosterOfferCount === undefined ? [] : [{ value: 'sent', label: `Sent offers (${sentRosterOfferCount})` }]),
+      { value: 'released', label: `Awaiting acceptance (${released.length})` }, { value: 'joining', label: `Selected for joining (${joining.length})` },
     ]} onChange={value => { if (linkedEmployeeId) clearEmployeeLink(); setPane(String(value)); setVisible([]) }} />
     {!!linkedEmployeeId && <Alert type="info" showIcon message={`Linked offers for employee #${linkedEmployeeId}`} action={<Button size="small" onClick={clearEmployeeLink}>Show all offers</Button>} />}
     {error && <Alert type="error" showIcon message={error} />}
@@ -221,7 +224,7 @@ export default function RecruitmentOfferJoiningWorkspace({ clientId, offers, off
           rosterOnboardingTask.complete(`${imported.imported} employees imported · ${imported.alreadyImported} already linked.`)
         }
       }} />}
-    {currentPane === 'offers' ? typeof offers === 'function' ? offers(records, loading) : offers : <>
+    {isOffersList ? typeof offers === 'function' ? offers(records, loading, currentPane === 'sent') : offers : <>
       {currentPane === 'released' ? <>
         <div className="recruitment-offer-joining-toolbar"><span>Record acceptance or import candidates into Employee Master for ESS.</span><Button size="small" disabled={busy || loading || !visible.length || !(canAccept || canImport)} onClick={() => setSelected(current => [...new Set([...current, ...visible])])}>Select all shown</Button><Button size="small" disabled={busy || !selected.length} onClick={() => setSelected([])}>Clear selection</Button></div>
         <DataTable key={`released:${clientId}`} rows={released} columns={columns} actions={rowActions} title="Offers awaiting acceptance" rowLabel="offers" fillHeight loading={loading} onVisibleRowsChange={visibleChanged} exportFileName="offers-awaiting-acceptance" rowSelection={{ selectedRowKeys: selected, onChange: keys => setSelected(keys.map(String)), getCheckboxProps: () => ({ disabled: busy || !(canAccept || canImport) }) }} emptyText="No offers are waiting for acceptance." />

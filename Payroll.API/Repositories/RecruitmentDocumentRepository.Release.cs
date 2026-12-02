@@ -108,6 +108,7 @@ CREATE TABLE IF NOT EXISTS recruitment_document_offer_render_inputs (
         var allowed = await RecruitmentAccessScope.WorkLocationsAsync(db, user, clientId);
         if (!allowed.Any(location => location.Id == request.WorkLocationId)) throw new UnauthorizedAccessException("The selected work location is outside your permitted client or locations.");
         await using var tx = await db.BeginTransactionAsync();
+        await db.ExecuteScalarAsync<int>("SELECT Id FROM clients WHERE Id=@ClientId AND IsActive=TRUE FOR UPDATE", new { ClientId = clientId }, tx);
         await ActiveLocationAsync(db, clientId, request.WorkLocationId, tx);
         var rows = (await db.QueryAsync<RecruitmentDocumentRosterRow>(RosterJoiningRowsSql + " WHERE r.ClientId=@ClientId AND r.Id IN @Ids ORDER BY r.Id FOR UPDATE", new { ClientId = clientId, request.Ids }, tx)).ToList();
         if (rows.Count != request.Ids.Count || rows.Any(row => !CanSeeLocation(user, row.WorkLocationId, allowed))) throw new UnauthorizedAccessException();
@@ -119,6 +120,7 @@ CREATE TABLE IF NOT EXISTS recruitment_document_offer_render_inputs (
             if (row.WorkLocationId == request.WorkLocationId) continue;
             await db.ExecuteAsync("UPDATE recruitment_document_roster SET WorkLocationId=@WorkLocationId,UpdatedByUserId=@UserId,UpdatedAt=CURRENT_TIMESTAMP(6) WHERE Id=@Id AND ClientId=@ClientId", new { request.WorkLocationId, UserId = user.Id, row.Id, ClientId = clientId }, tx);
             await db.ExecuteAsync("INSERT INTO recruitment_document_roster_audit(RosterId,ClientId,Action,OldValuesJson,NewValuesJson,ActorUserId) VALUES(@Id,@ClientId,'Assign work location',@Old,@New,@UserId)", new { row.Id, ClientId = clientId, Old = JsonSerializer.Serialize(new { row.WorkLocationId }), New = JsonSerializer.Serialize(new { request.WorkLocationId }), UserId = user.Id }, tx);
+            await AutoReleaseRosterOfferAsync(db, tx, clientId, row.Id, user);
         }
         await tx.CommitAsync();
     }
@@ -167,6 +169,41 @@ ON DUPLICATE KEY UPDATE FileName=VALUES(FileName),ContentType=VALUES(ContentType
             Revisions = revision is null ? null : new() { [id.ToString(CultureInfo.InvariantCulture)] = revision } }, user);
         return (results[0].Bytes, results[0].FileName);
     }
+
+    public async Task<(byte[] Bytes, string FileName)> CurrentOfferPdfAsync(int clientId, long id, AuthUser user)
+    {
+        IssueAccess(user, clientId);
+        await using var db = Db(); await db.OpenAsync(); await EnsureAsync(db);
+        await using var tx = await db.BeginTransactionAsync();
+        await db.ExecuteScalarAsync<int>("SELECT Id FROM clients WHERE Id=@ClientId AND IsActive=TRUE FOR UPDATE", new { ClientId = clientId }, tx);
+        var result = await ReleaseCurrentRosterOfferAsync(db, tx, clientId, id, user, materializeExisting: true);
+        await tx.CommitAsync();
+        return (result.Bytes, result.FileName);
+    }
+
+    private async Task AutoReleaseRosterOfferAsync(MySqlConnection db, MySqlTransaction tx, int clientId, long id, AuthUser user)
+    {
+        if (!RecruitmentPermissions.Has(user, "recruitment.offer.issue")) return;
+        const string savepoint = "automatic_offer_release";
+        await tx.SaveAsync(savepoint);
+        try
+        {
+            await ReleaseCurrentRosterOfferAsync(db, tx, clientId, id, user, materializeExisting: false);
+        }
+        catch (Exception error) when (error is InvalidOperationException or UnauthorizedAccessException or ArgumentException or InvalidDataException or JsonException)
+        {
+            // Draft inputs can be saved even when some offer details are still missing.
+            await tx.RollbackAsync(savepoint);
+        }
+        await tx.ReleaseAsync(savepoint);
+    }
+
+    private async Task<ReleasedDocument> ReleaseCurrentRosterOfferAsync(MySqlConnection db, MySqlTransaction tx, int clientId, long id, AuthUser user, bool materializeExisting)
+    {
+        var hasSignature = await db.ExecuteScalarAsync<bool>("SELECT EXISTS(SELECT 1 FROM recruitment_document_signing_assets WHERE ClientId=@ClientId)", new { ClientId = clientId }, tx);
+        var result = await ReleaseDocumentsInTransactionAsync(db, tx, clientId, new() { Ids = [id], ApplySignature = hasSignature }, user, materializeExisting: materializeExisting);
+        return result[0];
+    }
     public async Task<(byte[] Bytes, string FileName)> ReleaseZipAsync(int clientId, RecruitmentRosterReleaseSelection request, AuthUser user)
     {
         var results = await ReleaseDocumentsAsync(clientId, request, user);
@@ -187,7 +224,7 @@ ON DUPLICATE KEY UPDATE FileName=VALUES(FileName),ContentType=VALUES(ContentType
         await tx.CommitAsync();
         return results;
     }
-    private async Task<List<ReleasedDocument>> ReleaseDocumentsInTransactionAsync(MySqlConnection db, MySqlTransaction tx, int clientId, RecruitmentRosterReleaseSelection request, AuthUser user, bool persist = true)
+    private async Task<List<ReleasedDocument>> ReleaseDocumentsInTransactionAsync(MySqlConnection db, MySqlTransaction tx, int clientId, RecruitmentRosterReleaseSelection request, AuthUser user, bool persist = true, bool materializeExisting = true)
     {
         IssueAccess(user, clientId); ValidateIds(request.Ids);
         var allowed = await RecruitmentAccessScope.WorkLocationsAsync(db, user, clientId, tx);
@@ -207,7 +244,9 @@ WHERE r.ClientId=@ClientId AND r.Id IN @Ids ORDER BY r.Id
         if (asset is not null) DocumentSigningImage.Validate(asset.Bytes);
         var results = new List<ReleasedDocument>(); long size = 0;
         var savedSetups = new HashSet<string>(StringComparer.Ordinal);
-        var now = DateTime.UtcNow; var india = TimeZoneInfo.ConvertTimeBySystemTimeZoneId(new DateTimeOffset(now, TimeSpan.Zero), OperatingSystem.IsWindows() ? "India Standard Time" : "Asia/Kolkata");
+        var now = DateTime.UtcNow;
+        var indiaTimeZone = OperatingSystem.IsWindows() ? "India Standard Time" : "Asia/Kolkata";
+        var india = TimeZoneInfo.ConvertTimeBySystemTimeZoneId(new DateTimeOffset(now, TimeSpan.Zero), indiaTimeZone);
         foreach (var row in rows)
         {
             if (request.Revisions is not null && (!request.Revisions.TryGetValue(row.Id.ToString(CultureInfo.InvariantCulture), out var expected) || expected != RowRevision(row.ValuesJson, row.WorkLocationId))) throw new InvalidOperationException("A selected row changed. Refresh and review before release.");
@@ -222,7 +261,7 @@ WHERE r.ClientId=@ClientId AND r.Id IN @Ids ORDER BY r.Id
             var revisionKey = Hash(string.Join("|", inputsHash, templateHash, locationHash, signatureHash, logo is null ? "" : BytesHash(logo)));
             var setupHash = OfferRenderSetupHash(template.BodyTemplate, logo, asset?.Bytes);
             var latest = persist ? await db.QuerySingleOrDefaultAsync<ReleaseStored>("""
-SELECT r.Id,r.PdfBytes Bytes,r.PdfHash,r.FileName,r.RevisionKey,r.InputsHash,r.LocationHash,input.SetupHash
+SELECT r.Id,r.ReleasedAt,r.FileName,r.RevisionKey,r.InputsHash,r.LocationHash,input.SetupHash
 FROM recruitment_document_roster_releases r LEFT JOIN recruitment_document_offer_render_inputs input ON input.ReleaseId=r.Id AND input.ClientId=r.ClientId
 WHERE r.RosterId=@Id AND r.ClientId=@ClientId ORDER BY r.ReleasedAt DESC,r.Id DESC LIMIT 1
 """, new { row.Id, ClientId = clientId }, tx) : null;
@@ -230,17 +269,16 @@ WHERE r.RosterId=@Id AND r.ClientId=@ClientId ORDER BY r.ReleasedAt DESC,r.Id DE
             string fileName;
             if (latest is not null && (latest.RevisionKey == revisionKey || latest.SetupHash == setupHash && latest.InputsHash == inputsHash && latest.LocationHash == locationHash))
             {
-                bytes = await MaterializeOfferPdfAsync(db, latest.Id, clientId, latest.Bytes, latest.PdfHash, tx);
+                var issuedInIndia = TimeZoneInfo.ConvertTimeBySystemTimeZoneId(
+                    new DateTimeOffset(DateTime.SpecifyKind(latest.ReleasedAt, DateTimeKind.Utc)), indiaTimeZone);
+                values["offerDate"] = issuedInIndia.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture);
+                bytes = materializeExisting ? RenderCurrentOfferPdf(row, template, values, logo, asset?.Bytes) : [];
                 fileName = latest.FileName;
             }
             else
             {
                 values["offerDate"] = india.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture);
-                var rendered = pdf.Create(template.BodyTemplate, values, logo, draft: false, signatureAndStamp: asset?.Bytes);
-                if (rendered.Bytes is null)
-                    throw new InvalidOperationException($"Offer letter for profile {row.CandidateCode} could not be generated with template '{template.TemplateName}'. {rendered.Error} No new letters from this attempt were released. Correct the reported field or template, then retry the same selection.");
-                if (rendered.Bytes.Length > 10 * 1024 * 1024) throw new InvalidOperationException("The released PDF exceeds 10 MB. Reduce the signature image size.");
-                bytes = rendered.Bytes;
+                bytes = RenderCurrentOfferPdf(row, template, values, logo, asset?.Bytes);
                 fileName = SafeFileName(client.Name + "-" + row.CandidateCode + "-" + row.CandidateName + "-offer.pdf");
                 if (persist)
                 {
@@ -265,6 +303,15 @@ VALUES(@Id,@ClientId,@OfferNumber,@RevisionKey,@TemplateHash,@InputsHash,@Locati
         }
         return results;
     }
+    private byte[] RenderCurrentOfferPdf(RecruitmentDocumentRosterRow row, RecruitmentTemplate template,
+        Dictionary<string, string> values, byte[]? logo, byte[]? signature)
+    {
+        var rendered = pdf.Create(template.BodyTemplate, values, logo, draft: false, signatureAndStamp: signature);
+        if (rendered.Bytes is null)
+            throw new InvalidOperationException($"Offer letter for profile {row.CandidateCode} could not be generated with template '{template.TemplateName}'. {rendered.Error}");
+        if (rendered.Bytes.Length > 10 * 1024 * 1024) throw new InvalidOperationException("The offer PDF exceeds 10 MB. Reduce the signature image size.");
+        return rendered.Bytes;
+    }
     private static void PrepareReleaseValues(RecruitmentDocumentRosterRow row,Dictionary<string,string> values,string clientName,string organizationName,string offerNumber)
     {
         values["candidateName"]=row.CandidateName;values["candidateEmail"]=row.Email;values["candidatePhone"]=row.Phone;values["candidateCode"]=row.CandidateCode;
@@ -281,9 +328,8 @@ VALUES(@Id,@ClientId,@OfferNumber,@RevisionKey,@TemplateHash,@InputsHash,@Locati
     private sealed class ReleaseStored
     {
         public long Id { get; set; }
-        public byte[] Bytes { get; set; } = [];
+        public DateTime ReleasedAt { get; set; }
         public string FileName { get; set; } = "";
-        public string PdfHash { get; set; } = "";
         public string RevisionKey { get; set; } = "";
         public string InputsHash { get; set; } = "";
         public string LocationHash { get; set; } = "";

@@ -75,6 +75,21 @@ public sealed class RecruitmentOfferMailTests
         await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>repository.SubmitOfferMailAsync(7,new(){Ids=[1]},user));
     }
 
+    [Fact]
+    public async Task Resend_requires_an_individual_current_offer_action()
+    {
+        var repository=new RecruitmentDocumentRepository(new ConfigurationBuilder().Build(),null!,new());
+        var user=new AuthUser{Id=1,IsActive=true,ClientAccessMode="Selected",AssignedClientIds=[7],Permissions=["recruitment.offer.issue"]};
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>repository.PreviewOfferMailAsync(7,new(){Ids=[1,2],ReleaseBeforeSend=true,Resend=true},user));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>repository.SubmitOfferMailAsync(7,new(){Ids=[1],Resend=true},user));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>repository.PreviewOfferMailAsync(7,new(){Ids=[1],ReleaseBeforeSend=true,Resend=true,SendUpdated=true},user));
+        var item=new RecruitmentOfferMailItem();
+        var lastAttempt=Queue(10,"Failed");
+        lastAttempt.EarlierAttemptAccepted=true;
+        Assert.True(RecruitmentDocumentRepository.ApplyPreviousRosterMail(item,lastAttempt,retryFailed:true));
+        Assert.Equal("Sent",item.DeliveryStatus);
+    }
+
     private static RecruitmentDocumentRepository.RosterMailQueue Queue(long id,string status)=>new(){Id=id,ClientId=7,EventCode=NotificationRepository.RosterOfferEvent,ResourceType="RecruitmentRosterOffer",ResourceId=id.ToString(),Status=status,CreatedAt=DateTime.UtcNow,ToJson=id==10?"[\"a@example.invalid\"]":"[\"b@example.invalid\"]"};
     private static NotificationLog Log(long id,string recipient,string status,DateTime time)=>new(){QueueId=id,ResourceId=id.ToString(),ResourceType="RecruitmentRosterOffer",EventCode=NotificationRepository.RosterOfferEvent,Recipient=recipient,Status=status,ProviderMessageId="synthetic-"+id,CreatedAt=time};
 }

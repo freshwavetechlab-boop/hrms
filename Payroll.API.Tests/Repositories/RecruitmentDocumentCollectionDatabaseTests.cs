@@ -297,6 +297,44 @@ WHERE attachment.field_configuration_id=@FieldId", new { FieldId = resumeField }
     }
 
     [IsolatedFact]
+    public async Task Offer_resume_upload_keeps_the_old_application_evidence_and_atomically_switches_the_current_file()
+    {
+        await using var f = await Fixture.CreateAsync();
+        var fieldId = await f.ResumeFieldAsync();
+        var user = new AuthUser { Id = 1, ClientId = 55, IsActive = true, Permissions = ["attachment.recruitment.upload", "attachment.recruitment.view"] };
+        var metadata = new AttachmentUploadMetadata { EntityType = "CANDIDATE", EntityId = 1, FieldConfigurationId = fieldId };
+        var (first, firstError) = await f.Attachments.UploadAsync(metadata, f.File(fieldId), user, "", "", default,
+            restoreMissingContent: true, registerCandidateResume: true);
+        Assert.Null(firstError); Assert.NotNull(first);
+        await f.Db.ExecuteAsync("ALTER TABLE recruitment_candidate_applications ADD COLUMN ResumeId BIGINT NULL");
+        await f.Db.ExecuteAsync(@"INSERT INTO recruitment_candidate_applications (Id,CandidateId,ClientId,ResumeId)
+SELECT 1,1,55,Id FROM recruitment_candidate_resumes WHERE CandidateId=1 AND IsPrimary=TRUE");
+
+        var bytes = Encoding.ASCII.GetBytes("%PDF-1.4\nreplacement offer CV\n%%EOF");
+        IFormFile Replacement() => new FormFile(new MemoryStream(bytes), 0, bytes.Length, "file", "replacement.pdf")
+        { Headers = new HeaderDictionary(), ContentType = "application/pdf" };
+        await f.Db.ExecuteAsync("CREATE TRIGGER reject_cv BEFORE INSERT ON recruitment_candidate_resumes FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Synthetic registry write failure'");
+        var failure = await Assert.ThrowsAsync<MySqlException>(() => f.Attachments.UploadAsync(metadata, Replacement(), user, "", "", default,
+            restoreMissingContent: true, registerCandidateResume: true));
+        Assert.Contains("Synthetic registry write failure", failure.Message);
+        var currentOfferCv = $"SELECT {RecruitmentTalentRepository.CurrentCandidateResumeSql} FROM recruitment_candidates c WHERE c.Id=1";
+        Assert.Equal(first.PublicId, await f.Db.QuerySingleAsync<Guid?>(currentOfferCv));
+        Assert.Single(f.StoredFiles);
+
+        await f.Db.ExecuteAsync("DROP TRIGGER reject_cv");
+        var (second, secondError) = await f.Attachments.UploadAsync(metadata, Replacement(), user, "", "", default,
+            restoreMissingContent: true, registerCandidateResume: true);
+        Assert.Null(secondError); Assert.NotNull(second);
+        Assert.Equal(second.PublicId, await f.Db.QuerySingleAsync<Guid?>(currentOfferCv));
+        Assert.Equal(first.PublicId, await f.Db.QuerySingleAsync<Guid?>(@"SELECT r.AttachmentPublicId
+FROM recruitment_candidate_applications a JOIN recruitment_candidate_resumes r ON r.Id=a.ResumeId WHERE a.Id=1"));
+        var (retry, retryError) = await f.Attachments.UploadAsync(metadata, Replacement(), user, "", "", default,
+            restoreMissingContent: true, registerCandidateResume: true);
+        Assert.Null(retryError); Assert.Equal(second.PublicId, retry?.PublicId);
+        Assert.Equal(2, f.StoredFiles.Length);
+    }
+
+    [IsolatedFact]
     public async Task Concurrent_resume_submission_and_completed_retries_keep_one_file_and_one_resume_record()
     {
         await using var f = await Fixture.CreateAsync();

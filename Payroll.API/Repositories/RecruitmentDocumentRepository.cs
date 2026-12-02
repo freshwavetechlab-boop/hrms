@@ -57,8 +57,9 @@ CREATE TABLE IF NOT EXISTS recruitment_document_roster_audit (
     public async Task<List<RecruitmentDocumentRosterRow>> RowsAsync(int clientId, AuthUser user)
     {
         Access(user, clientId); await using var db = Db(); await db.OpenAsync(); await EnsureAsync(db);
-        var rows = (await db.QueryAsync<RecruitmentDocumentRosterRow>("""
+        var rows = (await db.QueryAsync<RecruitmentDocumentRosterRow>($"""
 SELECT r.Id,r.ClientId,r.CandidateId,r.TemplateId,r.WorkLocationId,r.OfferNumber,r.SourceGroup,r.SourceFileName,r.SourceSheetName,r.SourceRow,CAST(r.ValuesJson AS CHAR) ValuesJson,
+ {RecruitmentTalentRepository.CurrentCandidateResumeSql} ResumeAttachmentPublicId,
  (SELECT MAX(ReleasedAt) FROM recruitment_document_roster_releases rr WHERE rr.RosterId=r.Id AND rr.ClientId=r.ClientId) ReleasedAt,
  COALESCE((SELECT InputsHash FROM recruitment_document_roster_releases rr WHERE rr.RosterId=r.Id AND rr.ClientId=r.ClientId ORDER BY ReleasedAt DESC,Id DESC LIMIT 1),'') ReleasedInputsHash,
  COALESCE((SELECT TemplateHash FROM recruitment_document_roster_releases rr WHERE rr.RosterId=r.Id AND rr.ClientId=r.ClientId ORDER BY ReleasedAt DESC,Id DESC LIMIT 1),'') ReleasedTemplateHash,
@@ -164,6 +165,7 @@ SELECT LAST_INSERT_ID();
                     await db.ExecuteAsync("INSERT INTO recruitment_document_roster_audit(RosterId,ClientId,Action,OldValuesJson,NewValuesJson,ActorUserId) VALUES(@Id,@ClientId,@Action,@Old,@New,@UserId)", new { Id = id, request.ClientId, Action = old is null ? "Import" : "Update from source", Old = old?.ValuesJson, New = serialized, UserId = user.Id }, tx);
                 if (createdLocation)
                     await db.ExecuteAsync("INSERT INTO recruitment_document_roster_audit(RosterId,ClientId,Action,NewValuesJson,ActorUserId) VALUES(@Id,@ClientId,'Work location created from import',@Receipt,@UserId)", new { Id = id, request.ClientId, Receipt = JsonSerializer.Serialize(new { row.WorkLocationId, row.WorkLocation, row.SourceRow, preview.FileName, Source = "Reviewed employee list import" }, Json), UserId = user.Id }, tx);
+                await AutoReleaseRosterOfferAsync(db, tx, request.ClientId, id, user);
                 await tx.CommitAsync(); result.SavedRows++;
                 if (createdLocation) result.CreatedWorkLocations++;
             }
@@ -187,6 +189,7 @@ SELECT LAST_INSERT_ID();
         await using var db = Db(); await db.OpenAsync(); await EnsureAsync(db);
         var allowedLocations = await RecruitmentAccessScope.WorkLocationsAsync(db, user, clientId);
         await using var tx = await db.BeginTransactionAsync();
+        await db.ExecuteScalarAsync<int>("SELECT Id FROM clients WHERE Id=@ClientId AND IsActive=TRUE FOR UPDATE", new { ClientId = clientId }, tx);
         var row = await db.QuerySingleOrDefaultAsync<RecruitmentDocumentRosterRow>(RosterJoiningRowsSql + " WHERE r.Id=@Id AND r.ClientId=@ClientId FOR UPDATE", new { Id = id, ClientId = clientId }, tx) ?? throw new InvalidOperationException("Employee list row was not found.");
         var storedValues = row.ValuesJson;
         await RecruitmentEmployeeMasterSync.ApplyAsync(db, [row], tx);
@@ -206,6 +209,7 @@ SELECT LAST_INSERT_ID();
         var next = SerializeValues(values);
         await db.ExecuteAsync("UPDATE recruitment_document_roster SET ValuesJson=@Values,UpdatedByUserId=@UserId,UpdatedAt=CURRENT_TIMESTAMP(6) WHERE Id=@Id AND ClientId=@ClientId", new { Id = id, ClientId = clientId, Values = next, UserId = user.Id }, tx);
         await db.ExecuteAsync("INSERT INTO recruitment_document_roster_audit(RosterId,ClientId,Action,OldValuesJson,NewValuesJson,ActorUserId) VALUES(@Id,@ClientId,'Edit inputs',@Old,@New,@UserId)", new { Id = id, ClientId = clientId, Old = storedValues, New = next, UserId = user.Id }, tx);
+        await AutoReleaseRosterOfferAsync(db, tx, clientId, id, user);
         await tx.CommitAsync();
     }
 

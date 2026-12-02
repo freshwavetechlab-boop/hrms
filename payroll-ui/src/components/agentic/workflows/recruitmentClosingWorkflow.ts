@@ -1,7 +1,7 @@
 import { getJsonResult, postJson } from '../../../services/apiClient'
 import { saveOffer, generateOfferLetter, getOfferReleaseIntent, updateOfferStatus, previewEmployeeConversion, convertCandidateToEmployee, uploadCandidateResume, completeCandidateChecklistItem } from '../../../services/recruitmentTalentService'
 import { getRecruitmentJoiningCandidates, acceptRecruitmentJoiningOffers, importRecruitmentJoiningCandidates } from '../../../services/recruitmentJoiningService'
-import { getDocumentTemplates, prepareDocumentTemplates, getDocumentRoster, getRosterSigningAsset, uploadRosterSigningAsset } from '../../../services/recruitmentDocumentService'
+import { getDocumentTemplates, prepareDocumentTemplates, getDocumentRoster, getRosterSigningAsset } from '../../../services/recruitmentDocumentService'
 import { getStandardRosterTemplate, uploadStandardRoster, type RosterExchangePreview, type RosterExchangeResult, type RosterExchangeSettings } from '../../../services/recruitmentRosterExchangeService'
 import { getOfferDocumentRequestFields, getOfferMailCompose, previewOfferMail, sendOfferMail, createOfferMailDraft, type OfferDocumentRequestSelection, type OfferMailCompose } from '../../../services/recruitmentOfferMailService'
 import { getEffectiveAttachmentConfigurationsResult, getEntityAttachmentsResult, uploadEntityAttachment, verifyEntityAttachment, rejectEntityAttachment } from '../../../services/attachmentService'
@@ -17,7 +17,6 @@ import { parseOfferTermsInput } from '../../../utils/offerTermsInput'
 import { parseImportSourceSheets, selectImportHeader } from '../../../utils/importPreview'
 import { downloadStandardRosterTemplate, standardRosterSheets } from '../../../utils/recruitmentRosterExchangeTemplate'
 import { buildXlsxBlob } from '../../../utils/xlsx'
-import { signingAssetFileError } from '../../../utils/recruitmentRosterOperations'
 import { scopedWorkflowTasks, workflowPayload, workflowPayloadId } from '../../../utils/workflowTaskScope'
 import { availableRecruitmentAgenticTasks, type RecruitmentAgenticTaskId } from '../../../utils/recruitmentAgentic'
 import { inlineRequest, InlineWorkflowCancelled, type InlineQuestion, type InlineWorkflowContext, type InlineWorkflowResult } from '../inlineWorkflow'
@@ -477,21 +476,7 @@ async function bulkOfferEmail(ctx: Ctx): Promise<InlineWorkflowResult> {
   if (selected.length > 200) return pending('Select no more than 200 letters in one email job.')
   const asset = await read(ctx, 'Checking the saved client signature and stamp', () => getRosterSigningAsset(ctx.clientId))
   if (!asset) return pending('The signature configuration could not be checked.')
-  let available = asset.available
-  if (permitted(ctx, 'settings.manage', 'recruitment.manage', 'recruitment.offer.manage')) {
-    const mode = await ask<string>(ctx, { kind: 'choice', title: 'Which signature should these letters use?', choices: [{ value: 'plain', label: 'Use plain letters' }, ...(available ? [{ value: 'saved', label: `Use saved signature · ${asset.fileName}` }] : []), { value: 'upload', label: 'Upload a client signature and stamp' }] })
-    if (mode === 'upload') {
-      const file = await ask<File>(ctx, { kind: 'file', title: 'Choose the combined signature and stamp image.', accept: '.png,.jpg,.jpeg' })
-      const invalid = signingAssetFileError(file)
-      if (invalid) return pending(invalid)
-      if (!await review(ctx, 'Save this signature for the selected client?', rowsOf({ Client: ctx.clientId, File: file.name }), 'Save client signature')) return pending('Signature upload paused.')
-      const saved = await write(ctx, 'Saving the client signature and stamp', async () => ({ ok: true, data: await uploadRosterSigningAsset(ctx.clientId, file) }))
-      if (!saved?.value?.available) return pending('The signature save could not be confirmed.')
-      available = true
-    }
-    if (mode === 'plain') available = false
-  } else if (available) available = await ask<string>(ctx, { kind: 'choice', title: 'Apply the saved client signature?', choices: [{ value: 'yes', label: 'Use saved signature' }, { value: 'no', label: 'Use plain letters' }] }) === 'yes'
-  return bulkMail(ctx, selected, available)
+  return bulkMail(ctx, selected, asset.available)
 }
 
 async function bulkMail(ctx: Ctx, ids: number[], applySignature: boolean): Promise<InlineWorkflowResult> {

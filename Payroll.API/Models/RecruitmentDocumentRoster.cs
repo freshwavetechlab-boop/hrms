@@ -49,6 +49,7 @@ public sealed class RecruitmentDocumentRosterRow
     public long Id { get; set; }
     public int ClientId { get; set; }
     public long CandidateId { get; set; }
+    public Guid? ResumeAttachmentPublicId { get; set; }
     public int TemplateId { get; set; }
     public string TemplateName { get; set; } = "";
     public string CandidateCode { get; set; } = "";
@@ -62,6 +63,9 @@ public sealed class RecruitmentDocumentRosterRow
     public string OfferNumber { get; set; } = "";
     public bool HasUnreleasedChanges { get; set; }
     public string OfferMailStatus { get; set; } = "Unknown";
+    public string OfferMailState { get; set; } = "Check delivery";
+    public bool OfferWasSent { get; set; }
+    public bool CanResendOffer { get; set; }
     public string OfferMailMessage { get; set; } = "Email history has not been checked.";
     public bool CanEmailOffer { get; set; }
     public DateTime? OfferMailSentAtUtc { get; set; }

@@ -223,6 +223,53 @@ SELECT (SELECT COUNT(*) FROM recruitment_document_roster_releases WHERE ClientId
         var beforeMissingSignature=await State();
         var missingSignature=await repository.PreflightReleaseAsync(client,new(){Ids=[good],ApplySignature=true},user);
         Assert.False(missingSignature.CanRelease);Assert.Contains("signature",Assert.Single(missingSignature.Issues));Assert.Equal(beforeMissingSignature,await State());
+
+        // Editing automatically publishes only complete revisions. Viewing and
+        // downloading the same current revision do not publish it twice or queue mail.
+        var mailBefore=await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM recruitment_document_mail_deliveries WHERE ClientId=@Client",new{Client=client});
+        var editable=(await repository.RowsAsync(client,user)).Single(item=>item.Id==good);
+        await repository.EditAsync(client,good,new(new() { ["joiningDate"]="2026-11-06" },editable.Revision),user);
+        var releaseId=await db.ExecuteScalarAsync<long>("SELECT Id FROM recruitment_document_roster_releases WHERE RosterId=@Id",new{Id=good});
+        Assert.True(releaseId>0);
+        var automatic=await repository.CurrentOfferPdfAsync(client,good,user);
+        Assert.Equal(OfferPageContent(automatic.Bytes),OfferPageContent((await repository.ReleasedOfferPdfAsync(client,good,releaseId,user)).Bytes));
+        Assert.Equal(1,await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM recruitment_document_roster_releases WHERE RosterId=@Id",new{Id=good}));
+        editable=(await repository.RowsAsync(client,user)).Single(item=>item.Id==good);
+        await repository.EditAsync(client,good,new(new() { ["joiningDate"]="" },editable.Revision),user);
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>repository.CurrentOfferPdfAsync(client,good,user));
+        Assert.Equal(1,await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM recruitment_document_roster_releases WHERE RosterId=@Id",new{Id=good}));
+        Assert.Equal(mailBefore,await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM recruitment_document_mail_deliveries WHERE ClientId=@Client",new{Client=client}));
+
+        await repository.SaveSigningAssetAsync(client,RecruitmentDocumentSigningTests.SyntheticPng(),"synthetic.png",user);
+        var originalCurrent=await repository.CurrentOfferPdfAsync(client,rowId,user);
+        await db.ExecuteAsync("UPDATE employees SET FirstName='Updated Synthetic',LastName='Person' WHERE Id=@Id AND ClientId=@Client",new{Id=row.EmployeeId,Client=client});
+        var updatedCurrent=await repository.CurrentOfferPdfAsync(client,rowId,user);
+        Assert.NotEqual(OfferPageContent(originalCurrent.Bytes),OfferPageContent(updatedCurrent.Bytes));
+        var resend=new RecruitmentOfferMailRequest{Ids=[rowId],RequestId=Guid.NewGuid().ToString(),ReleaseBeforeSend=true,ApplySignature=true,Resend=true};
+        var priorMail=Assert.Single(await repository.PreviewOfferMailAsync(client,resend,user));
+        Assert.Equal("Ready",priorMail.Status);
+        Assert.Equal("Updated Synthetic Person",priorMail.CandidateName);
+        Assert.NotEqual(selection.ReleaseIds[rowId.ToString()],priorMail.ReleaseId);
+        var unsent=Assert.Single(await repository.PreviewOfferMailAsync(client,new(){Ids=[secondGood],ReleaseBeforeSend=true,Resend=true},user));
+        Assert.Equal("Needs details",unsent.Status);
+        resend.ReleaseIds[rowId.ToString()]=priorMail.ReleaseId??0;
+        resend.Revisions=new(){[rowId.ToString()]=priorMail.Revision};
+        var resent=await repository.SubmitOfferMailAsync(client,resend,user);
+        Assert.Equal(1,resent.Queued);
+        Assert.NotEqual(originalQueue,Assert.Single(resent.Items).QueueId);
+        Assert.Equal(Assert.Single(resent.Items).QueueId,Assert.Single((await repository.SubmitOfferMailAsync(client,resend,user)).Items).QueueId);
+        var pendingResend=Assert.Single(await repository.PreviewOfferMailAsync(client,resend,user));
+        Assert.Equal("Queued",pendingResend.DeliveryStatus);
+
+        await using var resendSmtp=new SyntheticSmtp();
+        await db.ExecuteAsync("UPDATE notification_smtp_settings SET Port=@Port WHERE Id=1",new{resendSmtp.Port});
+        Assert.Equal(1,await worker.ProcessPendingAsync(CancellationToken.None,Assert.Single(resent.Items).QueueId));
+        using var updatedMessage=await resendSmtp.Message;
+        Assert.Contains("Updated Synthetic Person",updatedMessage.HtmlBody);
+        var updatedAttachment=Assert.IsType<MimePart>(Assert.Single(updatedMessage.Attachments));
+        Assert.NotNull(updatedAttachment.Content);
+        using var updatedBytes=new MemoryStream();updatedAttachment.Content.DecodeTo(updatedBytes);
+        Assert.Equal(OfferPageContent(updatedCurrent.Bytes),OfferPageContent(updatedBytes.ToArray()));
     }
 
     internal sealed class SyntheticSmtp : IAsyncDisposable

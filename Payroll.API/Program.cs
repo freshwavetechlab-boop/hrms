@@ -2000,6 +2000,29 @@ app.MapPost("/api/recruitment/candidates/{candidateId:long}/resume", async (Recr
     var (attachment, resume, error) = await repository.UploadResumeAsync(candidateId, request, CurrentUser(context), context.Connection.RemoteIpAddress?.ToString() ?? "", context.Request.Headers.UserAgent.ToString(), context.RequestAborted);
     return attachment is null ? Results.BadRequest(new { error }) : Results.Ok(new { attachment, resume });
 }).DisableAntiforgery().WithMetadata(new RequestSizeLimitAttribute(30L * 1024 * 1024));
+app.MapGet("/api/recruitment/candidates/{candidateId:long}/offer-resume/content", async (
+    RecruitmentTalentRepository repository, AttachmentRepository attachments, AttachmentStorageService storage,
+    long candidateId, bool? download, HttpContext context) =>
+{
+    var user = CurrentUser(context);
+    var publicId = await repository.CurrentOfferResumeAsync(candidateId, user, context.RequestAborted);
+    if (publicId is null) return Results.NotFound(new { error = "No current resume is available for this candidate." });
+    var (attachment, server, error) = await attachments.GetForContentAsync(publicId.Value, user,
+        download == true ? "DOWNLOAD" : "PREVIEW", context.Connection.RemoteIpAddress?.ToString() ?? "", context.Request.Headers.UserAgent.ToString());
+    return attachment is null || server is null
+        ? Results.NotFound(new { error })
+        : new AttachmentContentResult(storage, server, attachment, download != true,
+            ct => attachments.ReadSavedResumeTextAsync(attachment, ct));
+});
+app.MapPost("/api/recruitment/candidates/{candidateId:long}/offer-resume", async (
+    RecruitmentTalentRepository repository, long candidateId, [FromForm] IFormFile file, HttpContext context) =>
+{
+    if (!HasPermission(context, "recruitment.manage") && !HasPermission(context, "attachment.recruitment.upload") && !HasPermission(context, "settings.manage"))
+        return Results.StatusCode(403);
+    var (publicId, error) = await repository.UploadOfferResumeAsync(candidateId, file, CurrentUser(context),
+        context.Connection.RemoteIpAddress?.ToString() ?? "", context.Request.Headers.UserAgent.ToString(), context.RequestAborted);
+    return publicId is null ? Results.BadRequest(new { error }) : Results.Ok(new { publicId });
+}).DisableAntiforgery().WithMetadata(new RequestSizeLimitAttribute(30L * 1024 * 1024));
 app.MapPost("/api/recruitment/applications/{applicationId:long}/resume-recovery", async (
     RecruitmentTalentRepository repository, long applicationId, [FromForm] RecruitmentResumeRecoveryRequest request, HttpContext context) =>
 {

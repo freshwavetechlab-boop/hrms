@@ -7,8 +7,8 @@ using Payroll.API.Services;
 
 namespace Payroll.API.Repositories;
 
-// Current document inputs follow Employee Master. Issued PDFs, deliveries and
-// acceptance receipts remain immutable and require an explicit new release/send.
+// Current document inputs follow Employee Master. Historical deliveries and
+// acceptance receipts remain bound to the offer the candidate received.
 internal static class RecruitmentEmployeeMasterSync
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
@@ -42,6 +42,8 @@ internal static class RecruitmentEmployeeMasterSync
     private static Dictionary<string, string> MasterValues(Employee employee) => new(StringComparer.OrdinalIgnoreCase)
     {
         ["candidateName"] = (employee.FirstName + " " + employee.LastName).Trim(),
+        ["candidateFirstName"] = employee.FirstName, ["candidateLastName"] = employee.LastName,
+        ["firstName"] = employee.FirstName, ["lastName"] = employee.LastName,
         ["candidateEmail"] = employee.WorkEmail, ["candidatePhone"] = employee.PersonalDetails.Mobile,
         ["employeeCode"] = employee.EmployeeCode, ["positionTitle"] = employee.Designation,
         ["department"] = employee.Department, ["joiningDate"] = employee.DateOfJoining,
@@ -75,7 +77,7 @@ internal static class RecruitmentEmployeeMasterSync
             }
         }
         var master = source.Where(pair => (!string.IsNullOrWhiteSpace(pair.Value)
-            || row.EmployeeId == employee.Id && pair.Key is "candidateEmail" or "candidatePhone")
+            || row.EmployeeId == employee.Id && pair.Key is "candidateEmail" or "candidatePhone" or "candidateLastName" or "lastName")
             && (available.Contains(pair.Key) || pair.Key is "candidateName" or "candidateEmail" or "candidatePhone")).ToList();
         foreach (var (key, value) in master)
         {

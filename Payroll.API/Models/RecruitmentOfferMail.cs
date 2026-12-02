@@ -10,6 +10,7 @@ public sealed class RecruitmentOfferMailRequest
     public RecruitmentOfferMailCompose? Compose { get; set; }
     public bool ReleaseBeforeSend { get; set; }
     public bool SendUpdated { get; set; }
+    public bool Resend { get; set; }
     public bool ApplySignature { get; set; } = true;
     public Dictionary<string,string>? Revisions { get; set; }
 }

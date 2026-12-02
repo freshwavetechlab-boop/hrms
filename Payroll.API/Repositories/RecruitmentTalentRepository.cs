@@ -2026,7 +2026,9 @@ WHERE feedback.InterviewId=@InterviewId ORDER BY feedback.OverallScore", new { I
     {
         await using var db = Db();
         await db.OpenAsync();
-        return await OfferRowsAsync(db, user, applicationId, null);
+        var rows = (await OfferRowsAsync(db, user, applicationId, null)).ToList();
+        await ApplyNativeOfferMailStatesAsync(db, rows);
+        return rows;
     }
 
     public async Task<(bool Ok, string Error)> DeleteOfferAsync(long id, AuthUser user, string ipAddress, string userAgent)
@@ -2060,6 +2062,22 @@ WHERE o.Id=@Id AND (@ClientId IS NULL OR o.ClientId=@ClientId)", new { Id = id, 
     {
         await using var db = Db();
         await db.OpenAsync(cancellationToken);
+        var applicationId = await db.ExecuteScalarAsync<long?>(
+            "SELECT ApplicationId FROM recruitment_offers WHERE Id=@Id AND (@ClientId IS NULL OR ClientId=@ClientId)",
+            new { Id = offerId, user.ClientId });
+        if (!applicationId.HasValue) return (null, "Offer was not found.");
+        var lockName = OfferDocumentLockName(applicationId.Value);
+        if (await db.ExecuteScalarAsync<int>("SELECT GET_LOCK(@Name,10)", new { Name = lockName }) != 1)
+            return (null, "This offer is being saved. Try again shortly.");
+        try { return await GenerateOfferLetterCoreAsync(db, offerId, user, ipAddress, userAgent, cancellationToken, finalApprovalInstanceId); }
+        finally { await db.ExecuteAsync("SELECT RELEASE_LOCK(@Name)", new { Name = lockName }); }
+    }
+
+    private static string OfferDocumentLockName(long applicationId) => "frevo:offer-document:" + applicationId.ToString(CultureInfo.InvariantCulture);
+
+    private async Task<(RecruitmentOffer? Row, string Error)> GenerateOfferLetterCoreAsync(
+        MySqlConnection db, long offerId, AuthUser user, string ipAddress, string userAgent, CancellationToken cancellationToken, long? finalApprovalInstanceId = null)
+    {
         var context = await db.QueryFirstOrDefaultAsync<OfferLetterContext>(@"SELECT o.*,a.CandidateId,
 c.FirstName CandidateFirstName,c.LastName CandidateLastName,TRIM(CONCAT(COALESCE(c.FirstName,''),' ',COALESCE(c.LastName,''))) CandidateName,
 p.PositionTitle,p.JobLocation,c.Email CandidateEmail,c.Phone CandidatePhone,COALESCE(client.Name,'') ClientName,
@@ -2272,6 +2290,15 @@ WHERE Id=@Id AND Status=@ExpectedStatus AND WorkflowInstanceId <=> @WorkflowInst
         if (request.Id <= 0 && !request.Status.Equals("Draft", StringComparison.OrdinalIgnoreCase)) return (null, "A new offer must be saved as Draft before release or approval.");
         await using var db = Db();
         await db.OpenAsync();
+        var lockName = OfferDocumentLockName(request.ApplicationId);
+        if (await db.ExecuteScalarAsync<int>("SELECT GET_LOCK(@Name,10)", new { Name = lockName }) != 1)
+            return (null, "This offer is being saved. Try again shortly.");
+        try { return await SaveOfferCoreAsync(db, request, user); }
+        finally { await db.ExecuteAsync("SELECT RELEASE_LOCK(@Name)", new { Name = lockName }); }
+    }
+
+    private async Task<(RecruitmentOffer? Row, string Error)> SaveOfferCoreAsync(MySqlConnection db, SaveRecruitmentOffer request, AuthUser user)
+    {
         var application = await ApplicationByIdAsync(db, request.ApplicationId, user);
         if (application is null) return (null, "Application was not found.");
         if (application.CurrentStage is "Rejected" or "Withdrawn" or "Joined") return (null, $"An offer cannot be saved for an application in {application.CurrentStage} stage.");
@@ -2314,9 +2341,16 @@ WHERE hiringCase.PositionId=@PositionId AND hiringCase.ClientId=@ClientId AND hi
         request.ExpiryDate = ResolveOfferExpiry(request.ProposedJoiningDate, request.ExpiryDate, pipelineOfferPolicy?.CandidateResponseValidityDays, DateTime.Today);
         if (request.ExpiryDate.HasValue && request.ExpiryDate.Value.Date < DateTime.Today) return (null, "Offer expiry date cannot be in the past.");
         if (request.ExpiryDate.HasValue && request.ExpiryDate.Value.Date > request.ProposedJoiningDate.Date) return (null, "Offer expiry date cannot be after the proposed joining date.");
-        if (request.OfferLetterAttachmentPublicId.HasValue)
+        var termsChanged = existingOffer is not null
+            && (existingOffer.OfferedCtc != request.OfferedCtc || existingOffer.Currency != request.Currency
+                || existingOffer.ProposedJoiningDate.Date != request.ProposedJoiningDate.Date || existingOffer.ExpiryDate?.Date != request.ExpiryDate?.Date
+                || existingOffer.OfferTemplateId != pipelineOfferPolicy?.OfferTemplateId || existingOffer.Remarks != request.Remarks);
+        var attachmentId = request.OfferLetterAttachmentPublicId;
+        if (termsChanged && pipelineOfferPolicy?.OfferTemplateId is > 0 && attachmentId == existingOffer?.OfferLetterAttachmentPublicId)
+            attachmentId = null;
+        if (attachmentId.HasValue)
         {
-            var validOfferLetter = await db.ExecuteScalarAsync<int>(@"SELECT COUNT(*) FROM entity_attachments ea JOIN attachment_attributes aa ON aa.id=ea.attachment_attribute_id WHERE ea.public_id=@PublicId AND ea.entity_type='CANDIDATE' AND ea.entity_id=@CandidateId AND ea.is_current=TRUE AND ea.is_deleted=FALSE AND aa.attribute_code='OFFER_LETTER'", new { PublicId = request.OfferLetterAttachmentPublicId.Value.ToString(), application.CandidateId });
+            var validOfferLetter = await db.ExecuteScalarAsync<int>(@"SELECT COUNT(*) FROM entity_attachments ea JOIN attachment_attributes aa ON aa.id=ea.attachment_attribute_id WHERE ea.public_id=@PublicId AND ea.entity_type='CANDIDATE' AND ea.entity_id=@CandidateId AND ea.is_current=TRUE AND ea.is_deleted=FALSE AND aa.attribute_code='OFFER_LETTER'", new { PublicId = attachmentId.Value.ToString(), application.CandidateId });
             if (validOfferLetter == 0) return (null, "Select a current global Offer Letter document linked to this candidate.");
         }
         long id;
@@ -2352,7 +2386,7 @@ VALUES (@Number,@ApplicationId,@ClientId,@OfferedCtc,@Currency,@ProposedJoiningD
                 VariancePercent = pipelineOfferPolicy?.VariancePercent ?? 0,
                 VarianceExceeded = pipelineOfferPolicy?.VarianceExceeded ?? false,
                 CandidateResponseValidityDays = pipelineOfferPolicy?.CandidateResponseValidityDays ?? 0,
-                Attachment = request.OfferLetterAttachmentPublicId?.ToString(),
+                Attachment = attachmentId?.ToString(),
                 request.Remarks,
                 UserId = user.Id
             });
@@ -2360,14 +2394,14 @@ VALUES (@Number,@ApplicationId,@ClientId,@OfferedCtc,@Currency,@ProposedJoiningD
         else
         {
             id = request.Id;
-            await db.ExecuteAsync(@"UPDATE recruitment_offers SET OfferedCtc=@OfferedCtc,Currency=@Currency,
+            var updated = await db.ExecuteAsync(@"UPDATE recruitment_offers SET OfferedCtc=@OfferedCtc,Currency=@Currency,
 ProposedJoiningDate=@ProposedJoiningDate,ExpiryDate=@ExpiryDate,
 PipelineStageInstanceId=@PipelineStageInstanceId,StageOfferConfigurationId=@StageOfferConfigurationId,
 OfferTemplateId=@OfferTemplateId,BudgetBasis=@BudgetBasis,ApprovedBudgetAmount=@ApprovedBudgetAmount,
 BudgetExposureAmount=@BudgetExposureAmount,
 MaximumVariancePercent=@MaximumVariancePercent,VariancePercent=@VariancePercent,VarianceExceeded=@VarianceExceeded,
 CandidateResponseValidityDays=@CandidateResponseValidityDays,AppliedApprovalWorkflowId=NULL,ApprovalPolicy='',
-OfferLetterAttachmentPublicId=@Attachment,Remarks=@Remarks,UpdatedAt=UTC_TIMESTAMP() WHERE Id=@Id", new
+OfferLetterAttachmentPublicId=@Attachment,Remarks=@Remarks,UpdatedAt=UTC_TIMESTAMP() WHERE Id=@Id AND Status='Draft'", new
             {
                 request.Id,
                 request.OfferedCtc,
@@ -2384,9 +2418,11 @@ OfferLetterAttachmentPublicId=@Attachment,Remarks=@Remarks,UpdatedAt=UTC_TIMESTA
                 VariancePercent = pipelineOfferPolicy?.VariancePercent ?? 0,
                 VarianceExceeded = pipelineOfferPolicy?.VarianceExceeded ?? false,
                 CandidateResponseValidityDays = pipelineOfferPolicy?.CandidateResponseValidityDays ?? 0,
-                Attachment = request.OfferLetterAttachmentPublicId?.ToString(),
+                Attachment = attachmentId?.ToString(),
                 request.Remarks
             });
+            if (updated == 0 && !await db.ExecuteScalarAsync<bool>("SELECT EXISTS(SELECT 1 FROM recruitment_offers WHERE Id=@Id AND Status='Draft')", new { Id = id }))
+                return (null, "Offer status changed. Refresh before editing it.");
         }
         await AddPositionTimelineAsync(db, application.PositionId, "Offer", $"Offer saved: {application.CandidateName}", request.Remarks, user.Id);
         var offerSummary = pipelineOfferPolicy is null
@@ -2394,6 +2430,20 @@ OfferLetterAttachmentPublicId=@Attachment,Remarks=@Remarks,UpdatedAt=UTC_TIMESTA
             : $"{application.PositionTitle} / {request.Currency} {request.OfferedCtc:0.##}; {pipelineOfferPolicy.BudgetBasis} budget {pipelineOfferPolicy.ApprovedBudgetAmount:0.##}; exposure {pipelineOfferPolicy.BudgetExposureAmount:0.##}; variance {pipelineOfferPolicy.VariancePercent:0.##}%";
         await WriteActivityAsync(db, application.ClientId, application.CandidateId, null, "RECRUITMENT", "OFFER_UPDATED", "Offer saved", offerSummary, "RecruitmentOffer", id.ToString(), user);
         await RefreshPositionCountersAsync(db, application.PositionId);
+        if (!attachmentId.HasValue && pipelineOfferPolicy?.OfferTemplateId is > 0
+            && RecruitmentPermissions.Has(user, "recruitment.offer.issue"))
+        {
+            try
+            {
+                var generated = await GenerateOfferLetterCoreAsync(db, id, user, "", "Automatic draft offer", CancellationToken.None);
+                if (generated.Row is not null) return generated;
+                logger.LogWarning("Draft offer {OfferId} was saved but automatic PDF generation needs attention: {Reason}", id, generated.Error);
+            }
+            catch (Exception error) when (error is InvalidOperationException or IOException or MySqlException)
+            {
+                logger.LogError(error, "Draft offer {OfferId} was saved but its PDF could not be prepared.", id);
+            }
+        }
         return ((await OfferRowsAsync(db, user, application.Id, null)).FirstOrDefault(row => row.Id == id), "");
     }
 
@@ -4091,7 +4141,8 @@ WHERE applicationRow.Id=@ApplicationId LIMIT 1", new { ApplicationId = applicati
 
     private async Task<IEnumerable<RecruitmentOffer>> OfferRowsAsync(MySqlConnection db, AuthUser user, long? applicationId, long[]? applicationIds)
     {
-        var rows = await db.QueryAsync<RecruitmentOffer>(@"SELECT o.*,TRIM(CONCAT(COALESCE(c.FirstName,''),' ',COALESCE(c.LastName,''))) CandidateName,p.PositionTitle,
+        var rows = await db.QueryAsync<RecruitmentOffer>($@"SELECT o.*,a.CandidateId,{CurrentCandidateResumeSql} ResumeAttachmentPublicId,
+TRIM(CONCAT(COALESCE(c.FirstName,''),' ',COALESCE(c.LastName,''))) CandidateName,p.PositionTitle,
 COALESCE(t.TemplateName,'') OfferTemplateName,
 final.Id FinalApprovalWorkflowInstanceId,COALESCE(final.Status,'Not requested') FinalApprovalStatus,
 ((CASE WHEN signing.Id IS NULL THEN (@FinalEnabled=TRUE AND o.ClientId=@FinalClientId)

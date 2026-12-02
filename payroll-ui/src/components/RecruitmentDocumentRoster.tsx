@@ -5,9 +5,9 @@ import { DownloadOutlined, FileTextOutlined, MessageOutlined, ReloadOutlined, Ro
 import DataTable, { type Column } from './DataTable'
 import FileDropZone from './FileDropZone'
 import { PageHeaderPortal } from './layout/AppPageHeader'
-import { createRosterJobDescription, createRosterJobDescriptions, downloadRosterDrafts, editDocumentRoster, getDocumentRoster, getDocumentTemplates, getRosterJobDescription, getRosterJobDescriptions, getRosterSigningAsset, getRosterWorkLocations, linkRosterWorkLocation, prepareDocumentTemplates, removeRosterSigningAsset, rosterOfferPreviewPath, uploadDocumentRoster, uploadRosterSigningAsset, type DocumentRosterRow, type DocumentTemplate, type RosterImportResult, type RosterImportSettings, type RosterJobDescription, type RosterJobDescriptionLink, type RosterPreview, type RosterSheet, type RosterSigningAsset } from '../services/recruitmentDocumentService'
-import { filterRosterRows, mergeRosterSelection, rosterLocationName, rosterMasterLocationField, rosterEmployeeManagedField, rosterPermissions, selectedRosterRows, signingAssetFileError } from '../utils/recruitmentRosterOperations'
-import { canEmailRosterRow, filterRosterMail, rosterMailCounts, rosterMailStatus, type RosterMailTab } from '../utils/recruitmentRosterMail'
+import { createRosterJobDescription, createRosterJobDescriptions, editDocumentRoster, getDocumentRoster, getDocumentTemplates, getRosterJobDescription, getRosterJobDescriptions, getRosterSigningAsset, getRosterWorkLocations, linkRosterWorkLocation, prepareDocumentTemplates, releaseRosterLetters, removeRosterSigningAsset, rosterCurrentOfferPath, rosterOfferPreviewPath, uploadDocumentRoster, uploadRosterSigningAsset, type DocumentRosterRow, type DocumentTemplate, type RosterImportResult, type RosterImportSettings, type RosterJobDescription, type RosterJobDescriptionLink, type RosterPreview, type RosterSheet, type RosterSigningAsset } from '../services/recruitmentDocumentService'
+import { filterRosterRows, mergeRosterSelection, rosterLocationName, rosterMasterLocationField, rosterEmployeeManagedField, rosterPermissions, rosterReleaseReady, selectedRosterRows, signingAssetFileError } from '../utils/recruitmentRosterOperations'
+import { canEmailRosterRow, filterRosterMail, rosterMailCounts, rosterMailStatus, wasRosterOfferSent, type RosterMailTab } from '../utils/recruitmentRosterMail'
 import { useAuthSession } from './AuthGate'
 import { useSessionPreference } from '../hooks/useRecruitmentPreferences'
 import type { WorkLocation } from '../types/payroll'
@@ -15,6 +15,9 @@ import './RecruitmentDocumentRoster.css'
 import RecruitmentOfferMail, { OfferMailProgress } from './RecruitmentOfferMail'
 import RecruitmentMailConversation from './RecruitmentMailConversation'
 import OfferLetterPreview from './OfferLetterPreview'
+import RecruitmentOfferEmailStatus, { offerEmailRowClass, rosterOfferEmailState } from './RecruitmentOfferEmailStatus'
+import { RecruitmentOfferResumeActions } from './RecruitmentOfferResumeActions'
+import { hasRecruitmentPermission } from '../utils/requisitionAccess'
 import { useRecruitmentOfferMail } from '../hooks/useRecruitmentOfferMail'
 import { downloadRosterImportTemplate, isRosterImportTemplate, templateRosterMapping } from '../utils/recruitmentRosterTemplate'
 import RecruitmentRosterExchangeDrawer from './RecruitmentRosterExchangeDrawer'
@@ -107,6 +110,8 @@ function RecruitmentDocumentRoster({ clientId, templates, onClose, onChanged, in
   const session = useAuthSession()
   const canHardDelete = canHardDeleteRecruitmentOffers(session?.user)
   const { canManageOffers, canImport, canRelease } = rosterPermissions(session?.user.permissions || [])
+  const canUploadResume = hasRecruitmentPermission(session?.user, 'recruitment.candidate.manage')
+    && Boolean(session?.user.permissions.some(permission => ['recruitment.manage', 'settings.manage', 'attachment.recruitment.upload'].includes(permission)))
   const preferenceScope = `recruitment.document-roster:${session?.user.id}:${clientId}`
   const [rows, setRows] = useState<DocumentRosterRow[]>([]), [loading, setLoading] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState('')
   const [noticeState, setNoticeState] = useState<{ message: string; type: 'success' | 'info' | 'warning' }>({ message: '', type: 'success' })
@@ -124,11 +129,11 @@ function RecruitmentDocumentRoster({ clientId, templates, onClose, onChanged, in
   const [locations, setLocations] = useState<WorkLocation[]>([]), [locationError, setLocationError] = useState('')
   const [linkOpen, setLinkOpen] = useState(false), [linkLocationId, setLinkLocationId] = useState<number | undefined>()
   const [signatureOpen, setSignatureOpen] = useState(false)
-  const [mailRequest, setMailRequest] = useState<{ ids: number[]; retryFailed: boolean; sendUpdated?: boolean } | null>(null)
+  const [mailRequest, setMailRequest] = useState<{ ids: number[]; retryFailed: boolean; resend?: boolean } | null>(null)
   const [conversationRowId, setConversationRowId] = useState<number | null>(null)
   const [mobileFilters, setMobileFilters] = useState(false)
   const mail = useRecruitmentOfferMail(clientId, canRelease, JSON.stringify([session?.user.id, session?.user.clientAccessMode, session?.user.assignedClientIds, session?.user.recruitmentScopeMode, session?.user.recruitmentLocationIds]))
-  const [edit, setEdit] = useState<DocumentRosterRow | null>(null), [editValues, setEditValues] = useState<Record<string, string>>({})
+  const [edit, setEdit] = useState<DocumentRosterRow | null>(null)
   const [jdLinks, setJdLinks] = useState<RosterJobDescriptionLink[]>([]), [jdError, setJdError] = useState('')
   const [positionNames, setPositionNames] = useState<Record<string, string>>({})
   const [jdDetails, setJdDetails] = useState<RosterJobDescription | null>(null), [jdLoadingId, setJdLoadingId] = useState<number | null>(null)
@@ -188,8 +193,8 @@ function RecruitmentDocumentRoster({ clientId, templates, onClose, onChanged, in
   }, [baseVisible, tableView])
   const ready = visible.filter(row => !row.documentIssues.length)
   const selectedRows = selectedRosterRows(visible, selected)
-  const selectedEmailReady = selectedRows.filter(canEmailRosterRow)
-  const selectedReady = selectedRosterRows(visible, selected, true).map(row => row.id)
+  const selectedEmailReady = selectedRows.filter(row => !wasRosterOfferSent(row) && canEmailRosterRow(row))
+  const selectedReady = selectedRows.filter(rosterReleaseReady).map(row => row.id)
   const selectedJdRows = selectedRows.filter(row => row.values.positionTitle?.trim() && !jdLinks.some(link => link.rosterId === row.id))
   useEffect(() => {
     if (!loaded || !initialAssistant || initialAssistant === handledAssistant.current) return
@@ -239,7 +244,9 @@ function RecruitmentDocumentRoster({ clientId, templates, onClose, onChanged, in
   }
   const rosterColumns = useMemo<Column<DocumentRosterRow>[]>(() => [
     { key: 'sourceGroup', label: 'Import batch', width: 210 }, { key: 'candidateCode', label: 'Profile code', width: 130 }, { key: 'candidateName', label: 'Employee', width: 220 }, { key: 'workLocation', label: 'Work location / institute', value: row => rosterLocationName(row, locations), width: 240 },
-    ...(canRelease ? [{ key: 'offerMailStatus', label: 'Offer email', width: 200, value: (row: DocumentRosterRow) => rosterMailStatus(row), exportValue: (row: DocumentRosterRow) => `${rosterMailStatus(row)}${row.offerMailSentAtUtc ? ` · ${new Date(row.offerMailSentAtUtc).toLocaleString('en-IN')}` : ''} · ${row.offerMailMessage || ''}`, render: (row: DocumentRosterRow) => <div title={row.offerMailMessage}><Tag color={rosterMailStatus(row) === 'Sent' ? 'green' : rosterMailStatus(row) === 'Queued' ? 'blue' : rosterMailStatus(row) === 'Failed' ? 'red' : 'orange'}>{rosterMailStatus(row) === 'Unknown' ? 'Check delivery' : rosterMailStatus(row)}</Tag><small className="document-roster-email-note">{row.offerMailMessage || 'Refresh to check email history.'}</small></div> }] : []),
+    ...(canRelease ? [{ key: 'offerMailStatus', label: 'Offer email', width: 220, wrap: true, value: rosterOfferEmailState,
+      exportValue: (row: DocumentRosterRow) => `${rosterOfferEmailState(row)}${row.offerMailSentAtUtc ? ` · ${new Date(row.offerMailSentAtUtc).toLocaleString('en-IN')}` : ''} · ${row.offerMailMessage || ''}`,
+      render: (row: DocumentRosterRow) => <RecruitmentOfferEmailStatus state={rosterOfferEmailState(row)} message={row.offerMailMessage} /> }] : []),
     { key: 'designation', label: 'Designation', value: row => row.values.positionTitle || 'Not supplied', width: 220 },
     { key: 'jobDescription', label: 'Job description', width: 260, value: row => jdLinks.find(link => link.rosterId === row.id)?.title || 'Not created', render: row => {
       const linked = jdLinks.find(link => link.rosterId === row.id)
@@ -263,21 +270,15 @@ function RecruitmentDocumentRoster({ clientId, templates, onClose, onChanged, in
   const generate = async (ids: number[]) => {
     if (busy || !ids.length) return
     setBusy(true); setError('')
-    try { await downloadRosterDrafts(clientId, ids); setNotice(`${ids.length} unsigned draft letter${ids.length > 1 ? 's' : ''} generated.`) }
-    catch (e) { setError(e instanceof Error ? e.message : 'Unable to generate draft letters.') }
-    finally { if (alive.current) setBusy(false) }
-  }
-  const saveEdit = async () => {
-    if (!edit || busy) return
-    setBusy(true); setError('')
     try {
-      const template = templates.find(item => item.id === edit.templateId)
-      if (!template) throw new Error('Document template is unavailable. Refresh the employee list before editing.')
-      const r = await editDocumentRoster(clientId, edit, editValues, template.fields)
-      if (!r.ok) throw new Error(r.error)
-      setEdit(null); await load(); setNotice('Offer details saved. Preview or email the updated letter.')
+      const signature = await getRosterSigningAsset(clientId)
+      if (!signature.ok) throw new Error(signature.error || 'Unable to check the client signature.')
+      const revisions = Object.fromEntries(rows.filter(row => ids.includes(row.id)).map(row => [row.id, row.revision]))
+      await releaseRosterLetters(clientId, ids, signature.data.available, revisions)
+      await Promise.all([load(), onChanged()])
+      setNotice(`${ids.length} current offer letter${ids.length > 1 ? 's' : ''} downloaded.`)
     }
-    catch (e) { setError(e instanceof Error ? e.message : 'Unable to save document details.') }
+    catch (e) { setError(e instanceof Error ? e.message : 'Unable to generate draft letters.') }
     finally { if (alive.current) setBusy(false) }
   }
   const assistantVisible = assistantEntry || assistantIds !== null
@@ -298,24 +299,24 @@ function RecruitmentDocumentRoster({ clientId, templates, onClose, onChanged, in
       <Select aria-label="Roster work location filter" showSearch optionFilterProp="label" className="document-roster-location-select" value={workLocationFilter} options={[{ value: 0, label: 'All permitted work locations' }, { value: -1, label: 'Not linked to a work location' }, ...locations.map(location => ({ value: location.id, label: location.name }))]} onChange={setWorkLocationFilter} />
       <Input.Search aria-label="Search employee list" placeholder="Search employee list" allowClear value={search} onChange={event => setSearch(event.target.value)} className="document-roster-search" />
       <Tag>{visible.length} shown</Tag><Tag color="green">{ready.length} letter ready</Tag><Tag color="orange">{visible.length - ready.length} need details</Tag></Space>
-      <Space wrap className="document-roster-desktop-actions"><Button icon={<ReloadOutlined />} disabled={busy} onClick={() => void load()}>Refresh</Button>{canImport && <Button type="primary" icon={<UploadOutlined />} disabled={busy} onClick={() => setImportOpen(true)}>Import employee list</Button>}{canCorrectMaster && <Button disabled={busy || !rows.length} onClick={() => setCorrecting(true)}>Update Corrected Version</Button>}<Button disabled={busy || !visible.length} onClick={() => setSelected(current => [...new Set([...current, ...visible.slice(0, 200).map(row => row.id)])].slice(0, 200))}>{visible.length > 200 ? 'Select first 200' : `Select all (${visible.length})`}</Button><Button disabled={busy || !ready.length} onClick={() => setSelected(current => [...new Set([...current, ...ready.slice(0, 200).map(row => row.id)])].slice(0, 200))}>Select letter-ready ({ready.length > 200 ? 'first 200' : ready.length})</Button><Button disabled={busy || !selected.length} onClick={() => setSelected([])}>Clear selection</Button>{!!selected.length && <Tag>{selected.length} selected{selected.length !== selectedRows.length ? ` · ${selectedRows.length} in this view` : ''}</Tag>}
+      <Space wrap className="document-roster-desktop-actions"><Button icon={<ReloadOutlined />} disabled={busy} onClick={() => void load()}>Refresh</Button>{canImport && <Button type="primary" icon={<UploadOutlined />} disabled={busy} onClick={() => setImportOpen(true)}>Import employee list</Button>}{canCorrectMaster && <Button disabled={busy || !rows.length} onClick={() => setCorrecting(true)}>Update offers from Excel</Button>}<Button disabled={busy || !visible.length} onClick={() => setSelected(current => [...new Set([...current, ...visible.slice(0, 200).map(row => row.id)])].slice(0, 200))}>{visible.length > 200 ? 'Select first 200' : `Select all (${visible.length})`}</Button><Button disabled={busy || !ready.length} onClick={() => setSelected(current => [...new Set([...current, ...ready.slice(0, 200).map(row => row.id)])].slice(0, 200))}>Select letter-ready ({ready.length > 200 ? 'first 200' : ready.length})</Button><Button disabled={busy || !selected.length} onClick={() => setSelected([])}>Clear selection</Button>{!!selected.length && <Tag>{selected.length} selected{selected.length !== selectedRows.length ? ` · ${selectedRows.length} in this view` : ''}</Tag>}
         {canCreateJd && <Button icon={<FileTextOutlined />} disabled={busy || !selectedJdRows.length} title="Create a simple JD for each selected position name and reuse matching roles." onClick={() => void createSelectedJds()}>Create selected JDs ({selectedJdRows.length})</Button>}
         {(canImport || canManageOffers) && <Button icon={<RobotOutlined />} disabled={busy || loading} onClick={() => selectedRows.length ? setAssistantIds(selectedRows.map(row => row.id)) : setAssistantEntry(true)}>Agentic mode</Button>}
         {canManageOffers && <Button disabled={busy || !selectedRows.length || !locations.length} onClick={() => { setLinkLocationId(undefined); setLinkOpen(true) }}>Set work location ({selectedRows.length})</Button>}
         {canManageOffers && <Button disabled={busy} onClick={() => setSignatureOpen(true)}>Signature &amp; stamp</Button>}
-        <Button icon={<DownloadOutlined />} disabled={busy || !selectedReady.length} loading={busy && !edit && !linkOpen} onClick={() => void generate(selectedReady)}>Download selected drafts ({selectedReady.length})</Button>
-        {canRelease && <Button type="primary" disabled={busy || loading || !selectedEmailReady.length || selectedEmailReady.length > 200} title="Email the current offer letter and document upload link." onClick={() => setMailRequest({ ids: selectedEmailReady.map(row => row.id), retryFailed: true })}>Email selected ({selectedEmailReady.length})</Button>}
+        {canRelease && <Button icon={<DownloadOutlined />} disabled={busy || !selectedReady.length} loading={busy && !edit && !linkOpen} onClick={() => void generate(selectedReady)}>Download offers ({selectedReady.length})</Button>}
+        {canRelease && mailTab !== 'Sent' && <Button type="primary" disabled={busy || loading || !selectedEmailReady.length || selectedEmailReady.length > 200} title="Email the current offer letter and document upload link." onClick={() => setMailRequest({ ids: selectedEmailReady.map(row => row.id), retryFailed: true })}>Email selected ({selectedEmailReady.length})</Button>}
       </Space><Space wrap className="document-roster-mobile-actions">
         <Button onClick={() => setMobileFilters(value => !value)}>Filters ({Number(!!group) + Number(!!workLocationFilter) + Number(!!search.trim())})</Button>
         <Button disabled={busy || !visible.length} onClick={() => setSelected(current => [...new Set([...current, ...visible.slice(0, 200).map(row => row.id)])].slice(0, 200))}>{visible.length > 200 ? 'Select first 200' : `Select all (${visible.length})`}</Button>
-        {canRelease && <Button type="primary" disabled={busy || loading || !selectedEmailReady.length || selectedEmailReady.length > 200} onClick={() => setMailRequest({ ids: selectedEmailReady.map(row => row.id), retryFailed: true })}>Email selected ({selectedEmailReady.length})</Button>}
+        {canRelease && mailTab !== 'Sent' && <Button type="primary" disabled={busy || loading || !selectedEmailReady.length || selectedEmailReady.length > 200} onClick={() => setMailRequest({ ids: selectedEmailReady.map(row => row.id), retryFailed: true })}>Email selected ({selectedEmailReady.length})</Button>}
         <Dropdown trigger={['click']} menu={{ items: [
           { key: 'refresh', label: 'Refresh', onClick: () => void load() },
           ...(canImport ? [{ key: 'import', label: 'Import employee list', onClick: () => setImportOpen(true) }] : []),
-          ...(canCorrectMaster ? [{ key: 'correct', label: 'Update Corrected Version', onClick: () => setCorrecting(true) }] : []),
+          ...(canCorrectMaster ? [{ key: 'correct', label: 'Update offers from Excel', onClick: () => setCorrecting(true) }] : []),
           { key: 'clear', label: 'Clear selection', disabled: !selectedRows.length, onClick: () => setSelected([]) },
           { key: 'ready', label: `Select ready (${Math.min(ready.length, 200)})`, disabled: !ready.length, onClick: () => setSelected(current => [...new Set([...current, ...ready.slice(0, 200).map(row => row.id)])].slice(0, 200)) },
-          { key: 'drafts', label: `Download selected drafts (${selectedReady.length})`, disabled: !selectedReady.length, onClick: () => void generate(selectedReady) },
+          ...(canRelease ? [{ key: 'offers', label: `Download offers (${selectedReady.length})`, disabled: !selectedReady.length, onClick: () => void generate(selectedReady) }] : []),
           ...(canCreateJd ? [{ key: 'jds', label: `Create selected JDs (${selectedJdRows.length})`, disabled: !selectedJdRows.length, onClick: () => void createSelectedJds() }] : []),
           ...((canImport || canManageOffers) ? [{ key: 'agentic', label: 'Agentic mode', onClick: () => selectedRows.length ? setAssistantIds(selectedRows.map(row => row.id)) : setAssistantEntry(true) }] : []),
           ...(canManageOffers ? [{ key: 'location', label: 'Set work location', disabled: !selectedRows.length, onClick: () => { setLinkLocationId(undefined); setLinkOpen(true) } }, { key: 'sign', label: 'Signature & stamp', onClick: () => setSignatureOpen(true) }] : []),
@@ -326,12 +327,17 @@ function RecruitmentDocumentRoster({ clientId, templates, onClose, onChanged, in
     {locationError && <Alert type="warning" showIcon message={locationError} />}
     {jdError && <Alert type="warning" showIcon message={jdError} />}
     {canRelease && <OfferMailProgress jobs={mail.jobs} loading={mail.loading} error={mail.error} onRefresh={mail.refresh} onRetry={ids => setMailRequest({ ids, retryFailed: true })} />}
-    {canRelease && selectedRows.some(row => !row.workLocationId) && <Alert type="warning" showIcon message="Link a work location before releasing the selected unlinked profiles." />}
+    {canRelease && selectedRows.some(row => !row.workLocationId) && <Alert type="warning" showIcon message="Link a work location before emailing the selected unlinked profiles." />}
     {error && <Alert closable type="error" showIcon message={error} onClose={() => setError('')} />}{notice && <Alert closable type={noticeState.type} showIcon message={notice} onClose={() => setNotice('')} />}
-    <div className="document-roster-table"><DataTable key={`${mailTab}:${group}:${workLocationFilter}`} fillHeight hideSearch rowLabel="employees in this tab" rows={baseVisible} columns={rosterColumns} onVisibleRowsChange={onVisibleRowsChange} loading={loading} getRowId={row => row.id} title={`Employee list · ${canRelease ? mailTab : 'All'}`} exportFileName="employee-list-offer-letters" emptyText="No employee lists match these filters." rowSelection={{ selectedRowKeys: selected.filter(id => rows.some(row => row.id === id)), onChange: keys => setSelected(current => mergeRosterSelection(current, keys.map(Number), visible.map(row => row.id), rows.map(row => row.id))), getCheckboxProps: () => ({ disabled: busy }) }} actionsWidth={canHardDelete ? 410 : canRelease ? 290 : 190} actions={row => <Space wrap>
-      <Button size="small" disabled={busy} onClick={() => { setEdit(row); setEditValues({ ...row.values }) }}>Details / Edit</Button>
-      <OfferLetterPreview rosterPreviewPath={rosterOfferPreviewPath(clientId, row.id, canRelease && !!row.workLocationId)} title={"Offer preview · " + row.candidateName} label="Preview offer" disabled={busy || !!row.documentIssues.length} />
-      {canRelease && row.offerMailSentAtUtc && row.hasUnreleasedChanges && row.workLocationId && !row.documentIssues.length && <Button size="small" disabled={busy} onClick={() => setMailRequest({ ids: [row.id], retryFailed: true, sendUpdated: true })}>Email updated offer</Button>}
+    <div className="document-roster-table"><DataTable key={`${mailTab}:${group}:${workLocationFilter}`} fillHeight hideSearch rowLabel="employees in this tab" rows={baseVisible} columns={rosterColumns} onVisibleRowsChange={onVisibleRowsChange} loading={loading} getRowId={row => row.id} rowClassName={row => offerEmailRowClass(rosterOfferEmailState(row))} title={`Employee list · ${canRelease ? mailTab : 'All'}`} exportFileName="employee-list-offer-letters" emptyText="No employee lists match these filters." rowSelection={{ selectedRowKeys: selected.filter(id => rows.some(row => row.id === id)), onChange: keys => setSelected(current => mergeRosterSelection(current, keys.map(Number), visible.map(row => row.id), rows.map(row => row.id))), getCheckboxProps: () => ({ disabled: busy }) }} actionsWidth={canHardDelete ? 410 : canRelease ? 290 : 190} actions={row => <Space wrap>
+      <Button size="small" disabled={busy} onClick={() => setEdit(row)}>{canImport || canManageOffers ? 'Update' : 'Details'}</Button>
+      <OfferLetterPreview rosterPreviewPath={canRelease && row.workLocationId ? rosterCurrentOfferPath(clientId, row.id) : rosterOfferPreviewPath(clientId, row.id, false)}
+        title={`${canRelease && row.workLocationId ? 'Offer' : 'Offer draft'} · ${row.candidateName}`} label={canRelease && row.workLocationId ? 'View offer' : 'View draft'} downloadLabel={canRelease && row.workLocationId ? 'Download offer' : 'Download draft'} directDownload disabled={busy || !!row.documentIssues.length} />
+      <RecruitmentOfferResumeActions candidateId={row.candidateId} clientId={row.clientId} resumeAttachmentPublicId={row.resumeAttachmentPublicId} canUpload={canUploadResume}
+        onUploaded={() => { void load(); void onChanged() }} />
+      {canRelease && mailTab === 'Sent' && <Button size="small" type="primary" icon={<MessageOutlined />} disabled={busy || !row.canResendOffer}
+        title={row.canResendOffer ? 'Email the offer with current Employee Master details' : row.offerMailMessage}
+        onClick={() => setMailRequest({ ids: [row.id], retryFailed: true, resend: true })}>Resend</Button>}
       {canRelease && (row.offerMailSentAtUtc || ['Sent', 'Queued', 'Failed', 'Unknown'].includes(rosterMailStatus(row))) && <Button size="small" icon={<MessageOutlined />} disabled={busy} aria-label={`Email conversation for ${row.candidateCode}`} title="Email conversation" onClick={() => setConversationRowId(row.id)} />}
       <RecruitmentOfferDeleteAction target={{ sourceType: 'Roster', sourceId: row.id, clientId }} name={row.candidateName} reference={row.candidateCode} disabled={busy} onBusyChange={setBusy} onDeleted={async () => { await load(); mail.refresh(); await onChanged() }} />
     </Space>} /></div>
@@ -341,17 +347,74 @@ function RecruitmentDocumentRoster({ clientId, templates, onClose, onChanged, in
     {jdDetails && <><Tag color={jdDetails.source === 'Simple' ? 'green' : 'blue'}>{jdDetails.source === 'Simple' ? 'Simple JD' : 'Existing JD'}</Tag><p>{jdDetails.summary}</p>{jdDetails.rolePurpose && <><h3>Role purpose</h3><p>{jdDetails.rolePurpose}</p></>}{[{ title: 'Responsibilities', items: jdDetails.responsibilities }, { title: 'Skills', items: jdDetails.skills }, { title: 'Qualifications', items: jdDetails.qualifications }, { title: 'Certifications', items: jdDetails.certifications }, { title: 'Languages', items: jdDetails.languages }, { title: 'Benefits', items: jdDetails.benefits }].filter(section => section.items?.length).map(section => <section key={section.title}><h3>{section.title}</h3><ul>{section.items!.map((text, index) => <li key={index}>{text}</li>)}</ul></section>)}</>}
   </Drawer>
   {(importOpen || correcting) && <RecruitmentRosterExchangeDrawer key={`${clientId}:${correcting ? 'Update' : 'Insert'}`} clientId={clientId} templates={templates} existingRows={rows} initialGroup={group} mode={correcting ? 'Update' : 'Insert'} onClose={() => { setImportOpen(false); setCorrecting(false); if (bulkRequest) onBulkCancel?.() }} onDone={async result => { const mode = correcting ? 'Update' : 'Insert'; setImportOpen(false); setCorrecting(false); if (bulkRequest) onBulkComplete?.(mode, result); await load(); await onChanged(); setNotice(`${result.updated} updated, ${result.inserted} inserted, ${result.unchanged} unchanged, ${result.skipped} skipped. Open Preview offer to see the updated details.`) }} />}
-  {mailRequest && <RecruitmentOfferMail key={`${clientId}:${mailRequest.ids.join(',')}:${mailRequest.retryFailed}`} clientId={clientId} ids={mailRequest.ids} retryFailed={mailRequest.retryFailed} sendUpdated={mailRequest.sendUpdated} onClose={() => setMailRequest(null)} onQueued={job => { setMailRequest(null); mail.refresh(); void load(); setSelected(current => current.filter(id => !job.items.some(item => item.rosterId === id && ['Queued', 'Sent', 'Skipped'].includes(item.status)))); setNotice(Number(job.totalEmails) > 0 ? `${job.totalEmails} offer email(s) queued. Each includes the offer PDF and document upload link.` : 'No new emails were queued. The selected offers are already sent or queued; check their status tabs.', Number(job.totalEmails) > 0 ? 'success' : 'info'); if (bulkRequest?.mode === 'Release' && Number(job.totalEmails) > 0 && job.items.length > 0 && job.items.every(item => ['Queued', 'Sent', 'Skipped'].includes(item.status))) onBulkReleaseComplete?.(`${job.totalEmails} offer emails queued or tracked. Delivery progress remains available in Notifications.`) }} />}
+  {mailRequest && <RecruitmentOfferMail key={`${clientId}:${mailRequest.ids.join(',')}:${mailRequest.retryFailed}:${mailRequest.resend}`} clientId={clientId} ids={mailRequest.ids} retryFailed={mailRequest.retryFailed} resend={mailRequest.resend} onClose={() => setMailRequest(null)} onQueued={job => { setMailRequest(null); mail.refresh(); void load(); setSelected(current => current.filter(id => !job.items.some(item => item.rosterId === id && ['Queued', 'Sent', 'Skipped'].includes(item.status)))); setNotice(Number(job.totalEmails) > 0 ? `${job.totalEmails} offer email(s) queued. Each includes the offer PDF and document upload link.` : 'No new emails were queued. The selected offers are already sent or queued; check their status tabs.', Number(job.totalEmails) > 0 ? 'success' : 'info'); if (bulkRequest?.mode === 'Release' && Number(job.totalEmails) > 0 && job.items.length > 0 && job.items.every(item => ['Queued', 'Sent', 'Skipped'].includes(item.status))) onBulkReleaseComplete?.(`${job.totalEmails} offer emails queued or tracked. Delivery progress remains available in Notifications.`) }} />}
   {conversationRowId !== null && <RecruitmentMailConversation key={`${clientId}:${conversationRowId}`} clientId={clientId} sourceId={conversationRowId} onClose={() => setConversationRowId(null)} />}
   <Drawer open={linkOpen} title="Set work location / institute" width="min(540px, 96vw)" onClose={() => { if (!busy) setLinkOpen(false) }} closable={!busy} maskClosable={!busy} footer={<Space><Button disabled={busy} onClick={() => setLinkOpen(false)}>Cancel</Button><Button type="primary" loading={busy} disabled={!linkLocationId || !selectedRows.length} onClick={() => void linkLocation()}>Link {selectedRows.length} profiles</Button></Space>}>
     {error && <Alert type="error" showIcon message={error} />}
     <p>Choose an existing work location for the selected profiles.</p><Form layout="vertical"><Form.Item label="Work location / institute" required><Select aria-label="Link roster work location" value={linkLocationId} showSearch optionFilterProp="label" placeholder="Choose a work location" disabled={busy} options={locations.map(location => ({ value: location.id, label: location.name }))} onChange={setLinkLocationId} /></Form.Item></Form><p className="document-roster-selected-summary">{selectedRows.map(row => row.candidateName).join(', ')}</p>
   </Drawer>
   {signatureOpen && <RosterSignatureDrawer clientId={clientId} onClose={() => setSignatureOpen(false)} />}
-  <Drawer open={!!edit} title={edit ? `Document details · ${edit.candidateName}` : 'Document details'} width="min(850px, 96vw)" onClose={() => { if (!busy) setEdit(null) }} closable={!busy} maskClosable={!busy} footer={<Space><Button disabled={busy} onClick={() => setEdit(null)}>Cancel</Button><Button type="primary" loading={busy} disabled={!canImport && !canManageOffers} onClick={() => void saveEdit()}>Save details</Button></Space>}>
+  {edit && <RecruitmentRosterOfferEditor key={edit.id} row={edit} template={templates.find(item => item.id === edit.templateId)}
+    readOnly={!canImport && !canManageOffers} onClose={() => setEdit(null)} onSaved={async () => {
+      setEdit(null)
+      await Promise.all([load(), onChanged()])
+      setNotice('Offer saved.')
+    }} />}</>
+}
+
+export function RecruitmentRosterOfferEditor({ row, template, readOnly = false, onClose, onSaved }: {
+  row: DocumentRosterRow; template?: DocumentTemplate; readOnly?: boolean; onClose: () => void; onSaved: () => Promise<void>
+}) {
+  const [fields, setFields] = useState(template?.fields)
+  const [values, setValues] = useState({ ...row.values })
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const saving = useRef(false)
+  useEffect(() => {
+    if (template) return
+    let active = true
+    const unavailable = 'The offer template is unavailable. Refresh and try again.'
+    void getDocumentTemplates(row.clientId).then(result => {
+      if (!active) return
+      const current = result.ok ? result.data.find(item => item.id === row.templateId) : undefined
+      if (current) setFields(current.fields)
+      else setError(result.error || unavailable)
+    }).catch(() => { if (active) setError(unavailable) })
+    return () => { active = false }
+  }, [row.clientId, row.templateId, template])
+
+  const save = async () => {
+    if (!fields || readOnly || saving.current) return
+    saving.current = true; setBusy(true); setError('')
+    try {
+      const result = await editDocumentRoster(row.clientId, row, values, fields)
+      if (!result.ok) { setError(result.error || 'Unable to save the offer.'); return }
+      await onSaved()
+    } catch (failure) { setError(failure instanceof Error ? failure.message : 'Unable to save the offer.') }
+    finally { saving.current = false; setBusy(false) }
+  }
+  return <Drawer open title={`${readOnly ? 'Offer details' : 'Update offer'} · ${row.candidateName}`} width="min(850px, 96vw)"
+    onClose={() => { if (!busy) onClose() }} closable={!busy} maskClosable={!busy} footer={<Space>
+      <Button disabled={busy} onClick={onClose}>{readOnly ? 'Close' : 'Cancel'}</Button>
+      {!readOnly && <Button type="primary" loading={busy} disabled={!fields} onClick={() => void save()}>Save offer</Button>}
+    </Space>}>
     {error && <Alert type="error" showIcon message={error} />}
-    {edit && <><Alert type={edit.documentIssues.length ? 'warning' : 'success'} showIcon message={edit.documentIssues.length ? edit.documentIssues.join('; ') : 'Ready for unsigned draft'} description={`Source: ${edit.sourceFileName} · ${edit.sourceSheetName} · Row ${edit.sourceRow}`} /><Alert type="info" showIcon message={edit.syncedEmployeeId ? 'Employee Master details sync automatically' : 'Complete the offer details'} description={edit.syncedEmployeeId ? 'Edit synced fields in Employee Master, then preview or email the corrected letter.' : 'Complete missing offer fields, then preview or email the letter.'} /><Form layout="vertical" className="document-roster-fields">{templates.find(t => t.id === edit.templateId)?.fields.map(f => <Form.Item key={f.key} label={f.label} required={f.required} extra={rosterEmployeeManagedField(edit, f.key) ? 'Synced from Employee Master' : edit.workLocationId && rosterMasterLocationField(f.key) ? 'Managed by Work Location' : f.type === 'percent' ? 'Enter 30% or 0.30 for thirty percent.' : undefined}><Input aria-label={`Document ${f.key}`} type={f.type === 'date' ? 'date' : 'text'} inputMode={['money', 'number', 'percent'].includes(f.type) ? 'decimal' : undefined} maxLength={4000} disabled={rosterEmployeeManagedField(edit, f.key) || ['candidateName', 'candidateEmail', 'candidatePhone', 'candidateCode'].includes(f.key) || !!edit.workLocationId && rosterMasterLocationField(f.key) || !canImport && !canManageOffers} value={editValues[f.key] || ''} onChange={e => setEditValues(v => ({ ...v, [f.key]: e.target.value }))} /></Form.Item>)}</Form></>}
-  </Drawer></>
+    {!!row.documentIssues.length && <Alert type="warning" showIcon message={row.documentIssues.join('; ')} />}
+    {row.syncedEmployeeId && <Alert type="info" showIcon message="Employee Master details sync automatically" />}
+    {!fields && !error && <Spin />}
+    <Form layout="vertical" className="document-roster-fields">{fields?.map(field => {
+      const employeeManaged = rosterEmployeeManagedField(row, field.key)
+      const locationManaged = !!row.workLocationId && rosterMasterLocationField(field.key)
+      const identity = ['candidatename', 'candidateemail', 'candidatephone', 'candidatecode'].includes(field.key.toLowerCase())
+      return <Form.Item key={field.key} label={field.label} required={field.required} extra={employeeManaged ? 'Synced from Employee Master'
+        : locationManaged ? 'Managed by Work Location' : field.type === 'percent' ? 'Enter 30% or 0.30 for thirty percent.' : undefined}>
+        <Input aria-label={`Document ${field.key}`} type={field.type === 'date' ? 'date' : 'text'} maxLength={4000}
+          inputMode={['money', 'number', 'percent'].includes(field.type) ? 'decimal' : undefined}
+          disabled={readOnly || busy || employeeManaged || identity || locationManaged} value={values[field.key] || ''}
+          onChange={event => setValues(previous => ({ ...previous, [field.key]: event.target.value }))} />
+      </Form.Item>
+    })}</Form>
+  </Drawer>
 }
 
 function RosterSignatureDrawer({ clientId, onClose }: { clientId: number; onClose: () => void }) {

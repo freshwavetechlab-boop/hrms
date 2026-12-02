@@ -64,10 +64,13 @@ public sealed class RecruitmentRosterReleaseTests
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => repository.AssignWorkLocationAsync(55, new([1], 11, new() { ["1"] = new('a', 64) }), candidateOnly));
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => repository.SaveSigningAssetAsync(55, [], "test.png", candidateOnly));
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => repository.ReleaseAsync(55, 1, false, candidateOnly));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => repository.CurrentOfferPdfAsync(55, 1, candidateOnly));
         AuthUser manageOnly = new() { Id = 9, IsActive = true, ClientId = 55, Permissions = ["recruitment.offer.manage"] };
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => repository.ReleaseAsync(55, 1, false, manageOnly));
         AuthUser selected = new() { Id = 7, IsActive = true, ClientAccessMode = "Selected", AssignedClientIds = [55], Permissions = ["recruitment.offer.manage"] };
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => repository.SigningAssetAsync(56, selected));
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => repository.ReleaseAsync(56, 1, true, selected));
+        AuthUser issueForAnotherClient = new() { Id = 7, IsActive = true, ClientAccessMode = "Selected", AssignedClientIds = [55], Permissions = ["recruitment.offer.issue"] };
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => repository.CurrentOfferPdfAsync(56, 1, issueForAnotherClient));
     }
 }

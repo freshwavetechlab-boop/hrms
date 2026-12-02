@@ -85,6 +85,42 @@
   .application-candidate-card > .candidate-terms-badges { grid-column: 2; grid-row: auto; flex-direction: row; flex-wrap: wrap; }
 }
 .recruitment-offer-mail-modal { top: 24px; padding-bottom: 24px; }
+.offer-row-actions { display: grid; gap: 6px; max-width: 310px; min-width: 0; }
+.offer-row-action-group { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; min-width: 0; }
+.offer-row-action-group .ant-btn { max-width: 100%; }
+.offer-email-status { display: grid; justify-items: start; gap: 4px; margin-block: 5px; min-width: 0; text-align: left; }
+.offer-email-status strong { display: inline-flex; align-items: center; gap: 7px; padding: 4px 9px; border-radius: 6px; font-size: 14px; font-weight: 750; line-height: 1.3; background: #edf1f6; color: #344054; }
+.offer-email-status small { display: block; font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
+.offer-email-status--missing strong { background: #991527; color: #fff; }
+.offer-email-status--failed strong { background: #fce1e5; color: #861d31; }
+.offer-email-status--attention strong { background: #fff0d2; color: #713b08; }
+.offer-email-status--queued strong { background: #e1efff; color: #154a88; }
+.offer-email-status--sent strong { background: #d9f5e7; color: #135d3b; }
+.offer-email-status--ready strong { background: #e9e4ff; color: #4a2b99; }
+.offer-email-row--missing { --offer-row-fill: #ffd6dc; --offer-row-accent: #a1162c; }
+.offer-email-row--failed { --offer-row-fill: #fff1f3; --offer-row-accent: #c34455; }
+.offer-email-row--attention { --offer-row-fill: #fff8ea; --offer-row-accent: #b56212; }
+.offer-email-row--queued { --offer-row-fill: #edf6ff; --offer-row-accent: #3069aa; }
+.offer-email-row--sent { --offer-row-fill: #f0fbf5; --offer-row-accent: #2a855d; }
+.offer-email-row--ready { --offer-row-fill: #f5f1ff; --offer-row-accent: #6949b2; }
+.candidate-application-list .recruitment-record-card.offer-email-row {
+  background-color: var(--offer-row-fill, #fff);
+  border-inline-start: 4px solid var(--offer-row-accent, #dfe5ee);
+}
+.ant-smart-table .ant-table-tbody > tr.offer-email-row > td.ant-table-cell {
+  background-color: var(--offer-row-fill, var(--table-row-bg, #fff));
+}
+.ant-smart-table .ant-table-tbody > tr.offer-email-row > td.ant-table-cell:first-child {
+  box-shadow: inset 4px 0 var(--offer-row-accent, #dfe5ee);
+}
+.candidate-application-list .recruitment-record-card.offer-email-row--missing,
+.ant-smart-table .ant-table-tbody > tr.offer-email-row--missing > td.ant-table-cell {
+  color: #64101d;
+}
+@container recruitment-workspace (max-width: 650px) {
+  .recruitment-record-card.offer-email-row .recruitment-record-actions { grid-column: 2 / -1; justify-self: start; }
+  .offer-row-actions { max-width: 100%; }
+}
 .recruitment-offer-mail-modal .ant-modal-body {
   max-height: calc(100vh - 200px);
   max-height: calc(100dvh - 200px);
