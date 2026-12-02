@@ -120,13 +120,22 @@ AND table_name IN ('employee_it0008_basic_pay','employee_salary_template_policie
                 FROM excel_payslip_batches WHERE client_id=@clientId AND JSON_UNQUOTE(JSON_EXTRACT(batch_json,'$.salaryTemplateId'))=@key
                 """);
         if (tables.Contains("excel_payroll_setup_imports"))
-            await Add("Excel payroll setup records", """
-                SELECT CONCAT(status,' · ',id) Label FROM excel_payroll_setup_imports WHERE client_id=@clientId AND (
+        {
+            // Filesort can include the full receipt JSON even when only the label is selected.
+            const string setupMappings = """
+                FROM excel_payroll_setup_imports WHERE client_id=@clientId AND (
                    JSON_OVERLAPS(JSON_EXTRACT(request_json,'$**.existingTemplateId'),JSON_ARRAY(@key,@templateId))
                 OR JSON_OVERLAPS(JSON_EXTRACT(request_json,'$**.templateId'),JSON_ARRAY(@key,@templateId))
                 OR JSON_OVERLAPS(JSON_EXTRACT(result_json,'$**.templateId'),JSON_ARRAY(@key,@templateId))
                 OR JSON_OVERLAPS(JSON_EXTRACT(result_json,'$**.templateIds[*]'),JSON_ARRAY(@key,@templateId)))
-                """);
+                """;
+            var count = await db.ExecuteScalarAsync<int>("SELECT COUNT(*) " + setupMappings, args, tx);
+            if (count > 0)
+            {
+                var examples = await db.QueryAsync<string>("SELECT CONCAT(status,' · ',id) " + setupMappings + " LIMIT 5", args, tx);
+                mappings.Add(new("Excel payroll setup records", count, examples.Order(StringComparer.Ordinal).ToArray()));
+            }
+        }
         if (tables.Contains("payrunemployees"))
             await Add("Saved payroll", """
                 SELECT DISTINCT CONCAT('Run #',PayRunId) Label FROM payrunemployees WHERE ClientId=@clientId AND (

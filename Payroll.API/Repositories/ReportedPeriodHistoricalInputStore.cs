@@ -20,6 +20,8 @@ internal static class ReportedPeriodHistoricalInputStore
     internal static string Key(long historyId)=>"reported-input-h:"+historyId.ToString(CultureInfo.InvariantCulture);
     internal static string MonthKey(int employeeId,string month)=>"reported-input-e:"+employeeId.ToString(CultureInfo.InvariantCulture)+":"+month;
     internal sealed record MonthIndex(int Version,int ClientId,int EmployeeId,string PayPeriod,long HistoryId,string TemplateId,string AssignmentHash);
+    internal static MonthIndex ReadIndexForCleanup(string json, IConfiguration configuration) =>
+        NamedFormulaInputStore.Read<MonthIndex>(json, configuration, IndexPurpose);
     internal static string AssignmentHash(ReportedPeriodHistoricalAssignmentV2 value)=>ReviewedNamedFormulaInputs.Hash(value with{AssignmentHash=""});
     private static string HashText(string text)=>Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
 

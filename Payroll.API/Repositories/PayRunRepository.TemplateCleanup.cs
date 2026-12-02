@@ -16,7 +16,9 @@ public partial class PayRunRepository
         public int EmployeeId { get; init; }
         public int RunId { get; init; }
         public string PayPeriod { get; init; } = "";
+        public string RunStatus { get; init; } = "";
         public bool Paid { get; init; }
+        public bool IsSkipped { get; init; }
         public DateTime? PaymentDate { get; init; }
         public decimal NetPay { get; init; }
         public decimal GrossPay { get; init; }
@@ -33,7 +35,7 @@ public partial class PayRunRepository
         // Explicit test cleanup reviews saved results, including tests generated with
         // the selected template. The confirmed row fingerprints protect new runs.
         const string sql = """
-            SELECT p.Id,p.EmployeeId,r.Id RunId,r.PayPeriod,
+            SELECT p.Id,p.EmployeeId,r.Id RunId,r.PayPeriod,r.Status RunStatus,
                 (p.PaymentStatus='Paid' OR p.PaymentDate IS NOT NULL OR r.Status='Paid') Paid,
                 p.PaymentDate,p.NetPay,p.GrossPay,
                 SHA2(CONCAT_WS('|',p.MonthlyGross,p.StatutoryDeductions,p.OneTimeEarnings,p.OneTimeDeductions,
@@ -90,6 +92,80 @@ public partial class PayRunRepository
                 throw new InvalidOperationException($"Payroll for employee #{id} changed after the cleanup preview. Review the current paid and unpaid records again.");
         var blockers = await IncompleteSharedRunsAsync(db, tx, rows);
         if (blockers.Count > 0) throw new InvalidOperationException(string.Join(" ", blockers.Values));
+        return await RemoveTemplatePayrollRowsAsync(db, tx, clientId, templateId, actor, rows, "Removed test payslip");
+    }
+
+    internal sealed record BulkTemplatePayrollImpact(int Count, string Version, string[] Problems);
+
+    internal static async Task<BulkTemplatePayrollImpact> BulkTemplatePayrollAsync(MySqlConnection db, MySqlTransaction tx,
+        int clientId, long[] templateIds, string actor, bool apply)
+    {
+        if (!await TableExistsAsync(db, tx, "payruns")) return new(0, "", []);
+        var references = System.Text.Json.JsonSerializer.Serialize(templateIds.SelectMany(id => new object[] { id, id.ToString(CultureInfo.InvariantCulture) }));
+        var templateKeys = templateIds.Select(id => id.ToString(CultureInfo.InvariantCulture)).ToArray();
+        var hasTraces = await TableExistsAsync(db, tx, "payroll_calculation_traces");
+        var traceMatch = hasTraces ? """
+            OR EXISTS (SELECT 1 FROM payroll_calculation_traces t
+              WHERE t.PayRunId=r.Id AND t.EmployeeId=p.EmployeeId
+                AND JSON_OVERLAPS(JSON_EXTRACT(t.InputJson,'$.nativeCurrencyContext.templateId'),CAST(@references AS JSON)))
+            """ : "";
+        var traceAbsent = hasTraces ? """
+              AND NOT EXISTS(SELECT 1 FROM payroll_calculation_traces t
+                WHERE t.PayRunId=r.Id AND t.EmployeeId=p.EmployeeId
+                  AND NULLIF(JSON_UNQUOTE(JSON_EXTRACT(t.InputJson,'$.nativeCurrencyContext.templateId')),'') IS NOT NULL)
+            """ : "";
+        // Legacy native runs can lack stored template IDs. Resolve the effective
+        // salary basis using the same ordering as payroll, as of run creation.
+        var historyMatch = await TableExistsAsync(db, tx, "employee_it0008_basic_pay") ? """
+            OR (r.RunType='Regular'
+              AND JSON_EXTRACT(p.DetailsJson,'$**.salaryTemplateId','$**.salaryStructureId','$**.SalaryStructureId') IS NULL
+            """ + "\n" + traceAbsent + "\n" + """
+              AND (SELECT h.SalaryStructureId FROM employee_it0008_basic_pay h
+                 WHERE h.ClientId=p.ClientId AND h.EmployeeId=p.EmployeeId AND h.CreatedAt<=r.CreatedAt
+                   AND h.EffectiveFrom<=LAST_DAY(CONCAT(r.PayPeriod,'-01'))
+                   AND (h.EffectiveTo IS NULL OR h.EffectiveTo>=CONCAT(r.PayPeriod,'-01'))
+                 ORDER BY h.EffectiveFrom DESC,h.Id DESC LIMIT 1) IN @templateKeys)
+            """ : "";
+        var rows = (await db.QueryAsync<TemplateCleanupRow>("""
+            SELECT p.Id,p.EmployeeId,r.Id RunId,r.PayPeriod,r.Status RunStatus,
+              (p.PaymentStatus='Paid' OR p.PaymentDate IS NOT NULL OR r.Status='Paid') Paid,
+              p.PaymentDate,p.NetPay,p.GrossPay,p.IsSkipped,
+              CAST(JSON_EXTRACT(p.DetailsJson,'$**.salaryTemplateId','$**.salaryStructureId','$**.SalaryStructureId') AS CHAR) RecordedTemplates,
+              SHA2(CONCAT_WS('|',p.MonthlyGross,p.StatutoryDeductions,p.OneTimeEarnings,p.OneTimeDeductions,
+                    p.PayableDays,COALESCE(p.PresentDays,-1),p.DetailsJson),256) CalculationHash,
+              EXISTS(SELECT 1 FROM modulesettings m WHERE m.client_id=p.ClientId
+                AND m.ModuleCode IN (CONCAT('pcst.active:',r.Id),CONCAT('prfi:run:',r.Id))) HasSharedCapture
+            FROM payrunemployees p JOIN payruns r ON r.Id=p.PayRunId AND r.ClientId=p.ClientId
+            WHERE p.ClientId=@clientId AND (
+               JSON_OVERLAPS(JSON_EXTRACT(p.DetailsJson,'$**.salaryTemplateId'),CAST(@references AS JSON))
+            OR JSON_OVERLAPS(JSON_EXTRACT(p.DetailsJson,'$**.salaryStructureId'),CAST(@references AS JSON))
+            OR JSON_OVERLAPS(JSON_EXTRACT(p.DetailsJson,'$**.SalaryStructureId'),CAST(@references AS JSON))
+            """ + "\n" + traceMatch + "\n" + historyMatch + ") ORDER BY r.Id,p.Id" + (apply ? " FOR UPDATE" : ""),
+            new { clientId, references, templateKeys }, tx)).ToList();
+        var problems = (await IncompleteSharedRunsAsync(db, tx, rows.Where(row => !row.IsSkipped).ToList())).Values.ToList();
+        if (rows.Any(row => HasRetainedTemplate(row.RecordedTemplates, templateIds.ToHashSet())))
+            problems.Add("A payroll result also uses an unselected template. Select all templates contributing to that result to remove it together.");
+        if (await db.ExecuteScalarAsync<bool>("SELECT EXISTS(SELECT 1 FROM payruns WHERE ClientId=@clientId AND Status IN ('Processing','Queued'))", new { clientId }, tx))
+            problems.Add("A payroll run is in progress for this client. Try again when it finishes.");
+        var impact = new BulkTemplatePayrollImpact(rows.Count, RecalculationHash(rows), problems.ToArray());
+        if (apply && problems.Count == 0)
+            await RemoveTemplatePayrollRowsAsync(db, tx, clientId, string.Join(",", templateIds), actor, rows, "Removed template payroll result");
+        return impact;
+    }
+
+    private static bool HasRetainedTemplate(string? json, IReadOnlySet<long> selected)
+    {
+        if (json is null) return false;
+        using var document = System.Text.Json.JsonDocument.Parse(json);
+        bool HasRetained(System.Text.Json.JsonElement item) => item.ValueKind == System.Text.Json.JsonValueKind.Array
+            ? item.EnumerateArray().Any(HasRetained)
+            : long.TryParse(item.ToString(), out var id) && id > 0 && !selected.Contains(id);
+        return HasRetained(document.RootElement);
+    }
+
+    private static async Task<HashSet<int>> RemoveTemplatePayrollRowsAsync(MySqlConnection db, MySqlTransaction tx, int clientId,
+        string templateId, string actor, List<TemplateCleanupRow> rows, string stepName)
+    {
         foreach (var row in rows)
         {
             var employeeId = row.EmployeeId;
@@ -112,13 +188,14 @@ public partial class PayRunRepository
                 throw new InvalidOperationException("The reviewed employee payroll row is no longer available.");
             await db.ExecuteAsync("""
                 INSERT INTO payrun_step_logs(PayRunId,EmployeeId,StepNumber,StepName,StartTime,EndTime,Status,PerformedBy,OldValueJson,NewValueJson)
-                VALUES(@RunId,@employeeId,62,'Removed test payslip',UTC_TIMESTAMP(),UTC_TIMESTAMP(),'Success',@actor,
+                VALUES(@RunId,@employeeId,62,@stepName,UTC_TIMESTAMP(),UTC_TIMESTAMP(),'Success',@actor,
                     JSON_OBJECT('employeePayrollRowId',@Id,'paid',@Paid,'netPay',@NetPay,'period',@PayPeriod),
                     JSON_OBJECT('assignedTemplateId',@templateId))
-                """, new { row.RunId, employeeId, actor, row.Id, row.Paid, row.NetPay, row.PayPeriod, templateId }, tx);
+                """, new { row.RunId, employeeId, actor, row.Id, row.Paid, row.NetPay, row.PayPeriod, templateId, stepName }, tx);
         }
-        foreach (var runId in rows.Select(row => row.RunId).Distinct())
+        foreach (var run in rows.GroupBy(row => row.RunId))
         {
+            var runId = run.Key;
             var key = new { runId, clientId };
             var remaining = await db.QuerySingleAsync<(int Total, int Paid)>("""
                 SELECT COUNT(*),COALESCE(SUM(PaymentStatus='Paid' OR PaymentDate IS NOT NULL),0)
@@ -136,13 +213,25 @@ public partial class PayRunRepository
             }
             else
             {
-                var status = remaining.Paid == 0 ? "Approved" : remaining.Paid == remaining.Total ? "Paid" : "Partially Paid";
+                var originalStatus = run.First().RunStatus;
+                var status = originalStatus is "Approved" or "Paid" or "Partially Paid"
+                    ? remaining.Paid == 0 ? "Approved" : remaining.Paid == remaining.Total ? "Paid" : "Partially Paid"
+                    : originalStatus;
                 await db.ExecuteAsync("UPDATE payruns SET Status=@status WHERE Id=@runId AND ClientId=@clientId", new { status, runId, clientId }, tx);
                 await RefreshTotalsAsync(db, tx, runId);
                 await WriteReconciliationResultsAsync(db, tx, runId);
             }
+            if (remaining.Total == 0 && stepName == "Removed template payroll result"
+                && !await db.ExecuteScalarAsync<bool>("SELECT EXISTS(SELECT 1 FROM payrunemployees WHERE PayRunId=@runId) OR EXISTS(SELECT 1 FROM payrolladjustments WHERE PayRunId=@runId)", key, tx))
+                await db.ExecuteAsync("""
+                    DELETE FROM payrun_step_logs WHERE PayRunId=@runId;
+                    DELETE FROM payroll_validation_issues WHERE PayRunId=@runId;
+                    DELETE FROM payroll_calculation_traces WHERE PayRunId=@runId;
+                    DELETE FROM tax_computation_snapshots WHERE pay_run_id=@runId;
+                    DELETE FROM payruns WHERE Id=@runId AND ClientId=@clientId
+                    """, key, tx);
         }
-        return candidates.Select(group => group.Key).ToHashSet();
+        return rows.Select(row => row.EmployeeId).ToHashSet();
     }
 
     private static async Task CancelTestPayslipDeliveriesAsync(MySqlConnection db, MySqlTransaction tx, int clientId, int runId, int rowId)

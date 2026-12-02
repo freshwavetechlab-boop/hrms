@@ -62,7 +62,9 @@ export const getPayrollEmployeeOptions = () => getJson<Employee[]>('/api/payroll
 export const getPayRuns = () => getJson<PayRun[]>('/api/pay-runs', [])
 export const getPayRun = (id: number) => getJson<PayRun | null>(`/api/pay-runs/${id}`, null)
 export const getPayRunDiagnostics = (id: number) => getJson<PayRunDiagnostics | null>(`/api/pay-runs/${id}/diagnostics`, null)
-export const createPayRun = (body: { clientId: number; payPeriod: string; payDate: string; totalWorkingDays: number; runType?: string; runName?: string; reason?: string; attendanceGroupId?: number; attendanceGroupIds?: number[]; attendancePolicyBatchId?: string; attendanceGroupName?: string; excludedEmployeeIds?: number[]; includedEmployeeIds?: number[]; adjustmentIds?: number[] }) => postJson<typeof body, PayRun | null>('/api/pay-runs', body, null, { timeoutMs: 180000 })
+export type PayrollBonusOption = { id: number; name: string }
+export const getPayrollBonusOptions = (clientId: number) => getJson<PayrollBonusOption[]>(`/api/payroll/bonus-options?clientId=${clientId}`, [], { loader: false, toast: false })
+export const createPayRun = (body: { clientId: number; payPeriod: string; payDate: string; totalWorkingDays: number; runType?: string; runName?: string; reason?: string; attendanceGroupId?: number; attendanceGroupIds?: number[]; attendancePolicyBatchId?: string; attendanceGroupName?: string; excludedEmployeeIds?: number[]; includedEmployeeIds?: number[]; adjustmentIds?: number[]; bonusComponentId?: number }) => postJson<typeof body, PayRun | null>('/api/pay-runs', body, null, { timeoutMs: 180000 })
 export type CreatePayRunRequest = Parameters<typeof createPayRun>[0] & { adjustmentSourceReviewAcknowledgement?: { expectedFingerprint: string; confirmed: true } }
 export const createSelectedPayRunDraft = (body: CreatePayRunRequest) => postJson<CreatePayRunRequest, PayRun | null>('/api/pay-runs/selected-draft', body, null, { timeoutMs: 180000, toast: false })
 export const retryPayRun = (id: number) => postEmpty<PayRun | null>(`/api/pay-runs/${id}/retry`, null, { timeoutMs: 180000, toast: false })

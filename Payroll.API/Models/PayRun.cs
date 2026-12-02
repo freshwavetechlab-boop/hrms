@@ -171,6 +171,8 @@ public class CreatePayRunRequest
     public List<int> IncludedEmployeeIds { get; set; } = [];
     public List<int> AdjustmentIds { get; set; } = [];
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public long? BonusComponentId { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public List<SelectedPayRunAdjustmentReview>? SelectedAdjustmentReviews { get; set; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public SelectedSourceReviewAcknowledgement? AdjustmentSourceReviewAcknowledgement { get; set; }

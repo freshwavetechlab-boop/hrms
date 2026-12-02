@@ -64,7 +64,9 @@ import './EmployeeWorkspace.css'
 import { useAuthSession } from '../components/AuthGate'
 import { createEmployeePageLoader } from '../utils/employeePageLoading'
 import { consumeEmployeeEmailEditLink, employeeEmailEditTarget } from '../utils/employeeEmailEditLink'
-import { assignedEmployeeSalaryTemplate, currentSalaryTemplateId, currentSalaryTemplateLabel, employeeSalaryAssignmentKey, employeeSalaryTemplates, reviewedSalaryAssignment, usesEmployeeTemplateInputs } from '../utils/employeeSalaryTemplate'
+import { assignedEmployeeSalaryTemplate, currentSalaryTemplateId, currentSalaryTemplateLabel, employeeSalaryAssignmentKey, employeeSalaryTemplates, usesEmployeeTemplateInputs } from '../utils/employeeSalaryTemplate'
+import { normalizeEmployeeImportPreflight } from '../utils/employeeImportReview'
+import { prepareEmployeeSalaryAssignment } from '../services/employeeSalaryAssignmentService'
 import { employeeSalaryImportIssues, employeeSalaryInputFields } from '../utils/employeeSalaryImport'
 import { employeeSalaryPeriodAmount, employeeSalaryUnitAmount, normalizeEmployeeSalaryAmount, resolveEmployeeCtc } from '../utils/employeeCtc'
 import { buildEmployeePayrollDataWorkbook, prepareEmployeePayrollDataUpload } from '../utils/employeePayrollDataWorkbook'
@@ -641,25 +643,10 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
     const template = bulkSalaryTemplates.find(row => String(row.id) === request.templateId)
     if (!template || !selected.length || selected.length !== ids.size)
       throw new Error('The selected employees or salary template changed. Review the selection again.')
-    const headers = ['Employee ID', 'Employee Code', 'Salary Template Id', 'Assign Salary Template Only', 'Assign Payroll Template Policy']
-    const rows = selected.map(row => [String(row.id), row.employeeCode, request.templateId, 'TRUE', 'TRUE'])
-    if (request.removeTestPayroll) {
-      headers.push('Remove Superseded Test Payroll')
-      rows.forEach(row => row.push('TRUE'))
-    }
-    const blob = buildXlsxBlob([{ name: 'Employees', rows: [headers, ...rows] }])
-    const file = new File([blob], template.name + ' assignment.xlsx', { type: blob.type })
-    const result = await preflightEmployeeImport(clientFilter, file, 'update', false, request.removeTestPayroll)
+    const { file, reviewToken, decisions, ready, alreadyAssigned, blocked, testPayslips } =
+      await prepareEmployeeSalaryAssignment(clientFilter, selected, template, request.removeTestPayroll)
     const inScope = () => currentClientFilter.current === clientFilter && currentDataScope.current === dataScope
     if (!inScope()) return
-    if (!result.ok) throw new Error(result.error || 'Could not verify the selected salary assignments.')
-    if (!result.data.supportsEmployeeSalaryTemplatePolicy) throw new Error('Update the API to enable employee salary template policies.')
-    if (request.removeTestPayroll && !result.data.supportsTestPayrollRemoval) throw new Error('Update the API to review paid and unpaid test payroll removal.')
-    const review = normalizeEmployeeImportPreflight(result.data)
-    const { ready, alreadyAssigned, blocked, decisions } = reviewedSalaryAssignment(review, selected, request.templateId, request.removeTestPayroll)
-    const updatedIds = new Set(decisions.filter(d => d.action === 'update').map(d => d.employeeId))
-    const testPayslips = review.rows.flatMap(row => updatedIds.has(row.matchedEmployeeId ?? 0)
-      ? (row.testPayslips ?? []).map(slip => ({ ...slip, employee: [row.matchedEmployeeCode, row.matchedEmployeeName].filter(Boolean).join(' · ') })) : [])
     const coversRoster = !blocked.length && selected.length === employees.filter(row => row.clientId === clientFilter && row.isActive).length
     if (!ready && !blocked.length) {
       if (coversRoster) setLastAssignedTemplate({ scope: dataScope, client: clientFilter, id: request.templateId })
@@ -670,7 +657,7 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
     const apply = async () => {
       if (!inScope()) return
       setAssignmentClient(undefined)
-      await runEmployeeImport(file, clientFilter, 'update', review.reviewToken, decisions,
+      await runEmployeeImport(file, clientFilter, 'update', reviewToken, decisions,
         { alreadyAssigned, blocked, rosterTemplateId: coversRoster ? request.templateId : undefined, removeTestPayroll: request.removeTestPayroll })
     }
     if (blocked.length || request.removeTestPayroll) return { ready, alreadyAssigned, blocked, testPayslips, apply }
@@ -736,7 +723,7 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
         <EmployeePanel dirty={editKind !== 'none'} saving={savingEmployee} saveError={saveError} clientScoped={clientScoped} employee={employee} setEmployeeCode={code => setEmployee(current => ({ ...current, employeeCode: code }))} setEmployee={row => setEmployee(normalizeEmployeeSalary(row, salaryOverrides))} employeeInfotype={employeeInfotype} setEmployeeInfotype={value => { setEmployeeInfotype(value as EmployeeInfotypeCode); setChangeReason('') }} changeReason={changeReason} setChangeReason={setChangeReason} clients={clients} locations={locations} managerUsers={managerUsers} templates={setup.salaryStructures} salaryComponents={setup.salaryComponents} deps={deps} desigs={desigs} grades={grades} skillCategories={skillCategories} employmentTypes={employmentTypes} applyClient={applyClient} applyStructure={applyStructure} applyCtc={applyCtc} structureComponents={structureComponents} savedAmounts={rawEmployeeSalary} salaryOverrides={salaryOverrides} empLine={empLine} saveEmployee={saveEmployee} closeModal={closeModal} infotypes={infotypes} runEmployeeAction={runEmployeeAction} />
       </section>
     </div>}
-    {assignmentClient === clientFilter && clientFilter > 0 && <EmployeeBulkSalaryAssignmentModal initialTemplateId={assistant?.templateId ? String(assistant.templateId) : undefined} key={clientFilter} clientId={clientFilter} clientName={clients.find(row => row.id === clientFilter)?.name ?? ''} employees={assignmentEmployees} filtered={filteredAssignment} templates={bulkSalaryTemplates} canRemoveTestPayroll={canRemoveTestPayroll} loading={bulkSalaryLoading || !directoryLoaded} onCancel={() => setAssignmentClient(undefined)} onAssign={reviewSalaryAssignment} />}
+    {assignmentClient === clientFilter && clientFilter > 0 && <EmployeeBulkSalaryAssignmentModal initialTemplateId={assistant?.templateId ? String(assistant.templateId) : undefined} key={clientFilter} clientId={clientFilter} clientName={clients.find(row => row.id === clientFilter)?.name ?? ''} employees={assignmentEmployees} locations={locations} filtered={filteredAssignment} templates={bulkSalaryTemplates} canRemoveTestPayroll={canRemoveTestPayroll} loading={bulkSalaryLoading || !directoryLoaded} onCancel={() => setAssignmentClient(undefined)} onAssign={reviewSalaryAssignment} />}
     {salaryComponentsClient === clientFilter && clientFilter > 0 && session?.user.isActive && session.user.permissions.includes('employees.manage') && <EmployeeBulkSalaryComponents key={`salary-inputs:${dataScope}:${clientFilter}`}
       clientId={clientFilter} clientName={clients.find(row => row.id === clientFilter)?.name || ''} onClose={() => setSalaryComponentsClient(undefined)} onPrepared={async (file, unchangedRows) => {
         if (currentClientFilter.current !== clientFilter || currentDataScope.current !== dataScope) return
@@ -818,66 +805,6 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
         }} />}</>} />
     <EmployeeImportReviewModal key={importReview?.review.reviewToken ?? 'closed'} open={Boolean(importReview)} fileName={importReview?.file.name ?? ''} mappedSalaryImport={importReview?.mappedSalaryImport} operation={importReview?.operation ?? 'upsert'} review={importReview?.review ?? null} busy={importReviewBusy} onCancel={() => setImportReview(null)} onConfirm={decisions => void confirmEmployeeImportReview(decisions)} />
   </section>
-}
-
-function normalizeEmployeeImportPreflight(value: EmployeeImportPreflight): EmployeeImportPreflight {
-  const rows = Array.isArray(value?.rows) ? value.rows.map((row, index) => ({
-    ...row,
-    rowNumber: Number(row?.rowNumber || index + 2),
-    sheet: String(row?.sheet || 'Employees'),
-    proposedEmployeeCode: String(row?.proposedEmployeeCode || ''),
-    matchStatus: String(row?.matchStatus || 'New'),
-    matchedEmployeeId: Number(row?.matchedEmployeeId || 0) || null,
-    matchedEmployeeCode: row?.matchedEmployeeCode ? String(row.matchedEmployeeCode) : null,
-    matchedEmployeeName: row?.matchedEmployeeName ? String(row.matchedEmployeeName) : null,
-    matchReasons: Array.isArray(row?.matchReasons) ? row.matchReasons.map(String).filter(Boolean) : [],
-    blockingReasons: Array.isArray(row?.blockingReasons) ? row.blockingReasons.map(String).filter(Boolean) : [],
-    changes: Array.isArray(row?.changes) ? row.changes.map(change => ({
-      ...change,
-      field: String(change?.field || ''),
-      label: String(change?.label || change?.field || 'Field'),
-      oldValue: change?.oldValue === null || change?.oldValue === undefined ? '' : String(change.oldValue),
-      newValue: change?.newValue === null || change?.newValue === undefined ? '' : String(change.newValue),
-      sensitive: Boolean(change?.sensitive),
-      payrollImpact: Boolean(change?.payrollImpact)
-    })) : [],
-    candidateEmployees: Array.isArray(row?.candidateEmployees) ? row.candidateEmployees.map(candidate => ({
-      employeeId: Number(candidate?.employeeId || 0),
-      employeeCode: String(candidate?.employeeCode || ''),
-      employeeName: String(candidate?.employeeName || ''),
-      matchReasons: Array.isArray(candidate?.matchReasons) ? candidate.matchReasons.map(String).filter(Boolean) : [],
-      changes: Array.isArray(candidate?.changes) ? candidate.changes.map(change => ({
-        ...change,
-        field: String(change?.field || ''),
-        label: String(change?.label || change?.field || 'Field'),
-        oldValue: change?.oldValue === null || change?.oldValue === undefined ? '' : String(change.oldValue),
-        newValue: change?.newValue === null || change?.newValue === undefined ? '' : String(change.newValue),
-        sensitive: Boolean(change?.sensitive),
-        payrollImpact: Boolean(change?.payrollImpact)
-      })) : []
-    })).filter(candidate => candidate.employeeId > 0) : [],
-    identityEvidence: Array.isArray(row?.identityEvidence) ? row.identityEvidence.map(evidence => ({
-      field: String(evidence?.field || ''),
-      label: String(evidence?.label || evidence?.field || 'Identifier'),
-      uploadedValue: String(evidence?.uploadedValue || ''),
-      sensitive: Boolean(evidence?.sensitive),
-      candidates: Array.isArray(evidence?.candidates) ? evidence.candidates.map(candidate => ({
-        employeeId: Number(candidate?.employeeId || 0),
-        employeeCode: String(candidate?.employeeCode || ''),
-        employeeName: String(candidate?.employeeName || ''),
-        existingValue: String(candidate?.existingValue || '')
-      })).filter(candidate => candidate.employeeId > 0) : []
-    })) : [],
-    canResolveConflict: Boolean(row?.canResolveConflict)
-  })) : []
-  return {
-    reviewToken: String(value?.reviewToken || ''),
-    totalRows: Number(value?.totalRows || rows.length),
-    canImport: value?.canImport === true,
-    requiresConfirmation: Boolean(value?.requiresConfirmation),
-    rows,
-    errors: Array.isArray(value?.errors) ? value.errors.map(String).filter(Boolean) : []
-  }
 }
 
 function employeePreflightNeedsReview(review: EmployeeImportPreflight) {

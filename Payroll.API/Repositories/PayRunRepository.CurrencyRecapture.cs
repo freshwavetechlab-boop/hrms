@@ -191,6 +191,7 @@ public partial class PayRunRepository
             + EmployeeEmploymentRules.EligibleInMonth("e", "@PayPeriod") + " ORDER BY e.Id", new { ClientId = clientId, Ids = ids, PayPeriod = period }, tx)).ToList();
         if (employees.Count != ids.Length) throw new InvalidOperationException("Saved employees are missing, foreign or no longer eligible for this period.");
         var setup = await PayrollDataTableStore.GetSetupJsonAsync(db, tx);
+        var periodBonus = ResolvePeriodBonus(request.BonusComponentId, run.RunType, setup);
         await LoadEmployeeTablesAsync(db, tx, employees, period);
         await LoadPfPolicyPeriodsAsync(db, tx, employees, period, setup);
         var attendance = (await GetSelectedPayRunAttendanceAsync(db, tx, clientId, period, ids)).ToDictionary(r => r.EmployeeId);
@@ -209,12 +210,12 @@ public partial class PayRunRepository
             employee.AttendancePolicySnapshot = entry.PolicySnapshot; employee.PayableOnlyAttendance = entry.PayableOnlyEvidence;
             List<PayrollSimulationLine> raw = []; List<object> tax = [];
             var applied = adjustments.Where(a => a.EmployeeId == employee.Id).ToArray();
-            var row = BuildEmployeeWithCurrencyTrace(id, employee, setup, period, days, present, payable, applied, 0, 0, -1, false, raw);
+            var row = BuildEmployeeWithCurrencyTrace(id, employee, setup, period, days, present, payable, applied, 0, 0, -1, false, raw, periodBonus: periodBonus);
             var tds = await CalculateMonthlyTdsAsync(db, tx, employee, row, period, persistSnapshot: false, recordInputs: tax.Add, setupJson: setup);
             if (tds.Calculated)
             {
                 raw.Clear();
-                row = BuildEmployeeWithCurrencyTrace(id, employee, setup, period, days, present, payable, applied, 0, 0, tds.Amount, false, raw, tds.ComponentCode);
+                row = BuildEmployeeWithCurrencyTrace(id, employee, setup, period, days, present, payable, applied, 0, 0, tds.Amount, false, raw, tds.ComponentCode, periodBonus);
                 row = WithSourceTdsEvidence(row, tds);
             }
             var changed = new List<string>();

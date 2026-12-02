@@ -19,13 +19,14 @@ const text = node => Array.isArray(node) ? node.map(text).join(' ') : typeof nod
 
 // Actual PayRunsPanel hooks and command construction; API services are synthetic
 // transports and no application, payroll worker or database is started.
-function mount({ runs = [], adjustments = [], auth = { user: { id: 9, clientId: null, isActive: true, roles: ['super_admin'], permissions: ['payroll.run', 'security.manage'] } }, extraPolicy = false, missingAttendance = [], workspaceResult } = {}) {
+function mount({ runs = [], adjustments = [], bonusOptions = [], auth = { user: { id: 9, clientId: null, isActive: true, roles: ['super_admin'], permissions: ['payroll.run', 'security.manage'] } }, extraPolicy = false, missingAttendance = [], workspaceResult } = {}) {
   const slots = [], effects = [], detailRequests = [], creates = [], retries = [], forbiddenWrites = [], locationReads = []
   const employees = [employee(1), employee(2), employee(3, 8, 30), ...(extraPolicy ? [employee(4, 7, 20)] : [])]
   const groups = [group(11, 7, 'P1', [1, 2]), group(21, 8, 'P3', [3]), ...(extraPolicy ? [group(12, 7, 'P2', [4])] : [])]
   const clients = [{ id: 7, name: 'Client 7', code: 'C007', isActive: true }, { id: 8, name: 'Client 8', code: 'C008', isActive: true }]
   const locations = [{ id: 10, clientId: 7, name: 'HQ', isActive: true }, { id: 20, clientId: 7, name: 'Site', isActive: true }, { id: 30, clientId: 8, name: 'Other client HQ', isActive: true }]
   const cache = new Map()
+  const bonusPreferences = new Map()
   let cursor = 0, dirty = true, tree
   const search = new URLSearchParams()
   const changed = (a, b) => !a || !b || a.length !== b.length || a.some((value, index) => !Object.is(value, b[index]))
@@ -41,6 +42,7 @@ function mount({ runs = [], adjustments = [], auth = { user: { id: 9, clientId: 
     getPayrollEmployeeOptions: async () => employees,
     getPayRuns: async () => runs,
     getPayrollAdjustments: async () => adjustments,
+    getPayrollBonusOptions: async () => bonusOptions,
     getPayRun: id => { const pending = deferred(); detailRequests.push({ id, ...pending }); return pending.promise },
     getPayRunDiagnostics: async id => ({ payRunId: id, stepLogs: [], validationIssues: [], exceptions: [], calculationTraces: [], reconciliationResults: [] }),
     createPayRun: body => { const pending = deferred(); creates.push({ body: structuredClone(body), ...pending }); return pending.promise },
@@ -71,7 +73,13 @@ function mount({ runs = [], adjustments = [], auth = { user: { id: 9, clientId: 
     } }
     if (request === './AuthGate') return { useAuthSession: () => auth }
     if (request === './agentic/PayrollAgenticBridge') return { usePayrollNativeTool: () => null, usePayrollNativeState() {}, usePayrollAgenticPage() {} }
-    if (request === '../hooks/useRecruitmentPreferences') return { useSessionPreference: (key, initial) => react.useState(key.startsWith('payroll.context.client:') ? 7 : key.startsWith('payroll.context.period:') ? '2026-10' : initial) }
+    if (request === '../hooks/useRecruitmentPreferences') return { useSessionPreference: (key, initial) => {
+      if (key.startsWith('payroll.bonus:')) {
+        const [, refresh] = react.useState(0)
+        return [bonusPreferences.get(key) ?? initial, value => { bonusPreferences.set(key, value); refresh(count => count + 1) }]
+      }
+      return react.useState(key.startsWith('payroll.context.client:') ? 7 : key.startsWith('payroll.context.period:') ? '2026-10' : initial)
+    } }
     if (request === '../data/payrollDefaults') return { setup0: defaults }
     if (request === './ClientOption') return { clientChoice: row => ({ value: row.id, label: row.name, code: row.code }) }
     if (request === '../utils/salary') return { money: value => `INR ${Number(value || 0)}` }
@@ -128,6 +136,25 @@ test('first-screen single employee choice queues only that employee and explicit
   assert.equal(h.creates[0].body.clientId, 7)
   assert.equal(h.creates[0].body.payPeriod, '2026-10')
   assert.deepEqual(h.forbiddenWrites, [])
+})
+
+test('monthly formula bonus remains off in a new period and queues with the selected employee only when opted in', async () => {
+  const bonus = { id: 1791277117578, name: 'Performance Bonus' }
+  const h = mount({ bonusOptions: [bonus] }); await flush(h)
+  const bonusToggle = () => h.one(props => typeof props.checked === 'boolean' && /Apply.*Performance Bonus.*this month/.test(text(props.children)))
+  assert.equal(bonusToggle().checked, false)
+  bonusToggle().onChange({ target: { checked: true } }); h.render(); await flush(h)
+  assert.equal(h.creates.length, 0)
+  assert.match(h.journey().steps.find(step => step.id === 'adjustments').detail, /Performance Bonus selected/)
+  const month = () => h.one(props => props.type === 'month')
+  month().onChange({ target: { value: '2026-11' } }); h.render(); await flush(h)
+  assert.equal(bonusToggle().checked, false)
+  month().onChange({ target: { value: '2026-10' } }); h.render(); await flush(h)
+  assert.equal(bonusToggle().checked, true)
+  h.picker().onChange([2]); h.render(); await flush(h)
+  h.action().onClick(); await flush(h)
+  assert.equal(h.creates[0].body.bonusComponentId, bonus.id)
+  assert.deepEqual(h.creates[0].body.includedEmployeeIds, [2])
 })
 
 test('a payroll data failure cannot display false empty roster/policy facts and Retry restores the existing employee picker', async () => {

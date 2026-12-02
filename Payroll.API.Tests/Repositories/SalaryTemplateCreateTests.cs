@@ -77,7 +77,9 @@ public sealed partial class SalaryTemplateCreateTests
             UPDATE excel_payslip_batches SET client_id=10,batch_json='{"month":"2026-09","salaryTemplateId":"31"}';
             UPDATE payrunemployees SET ClientId=10,PayRunId=98,DetailsJson='[{"locationParts":[{"SalaryStructureId":"31"}]}]';
             INSERT INTO excel_payroll_setup_imports VALUES('request-only',10,'Draft','{"templateDecisions":[{"existingTemplateId":"31"}]}','{}'),
-                ('result-only',10,'Applied','{}','{"templateIds":["31"]}'),('other',10,'Applied','{}','{"templateId":"131"}');
+                ('result-only',10,'Applied','{}',JSON_OBJECT('templateIds',JSON_ARRAY(31),'savedRows',REPEAT('x',750000))),
+                ('other',10,'Applied','{}','{"templateId":"131"}'),
+                ('other-client',20,'Applied','{}','{"templateId":"31"}');
             INSERT INTO payruns VALUES(98,10);
             INSERT INTO payroll_calculation_traces VALUES(98,'{"nativeCurrencyContext":{"templateId":"31"}}');
             INSERT INTO modulesettings VALUES(10,'payroll',TRUE,'{"pfPolicyVersions":[{"salaryStructureId":"31","name":"Example","versionNumber":1,"status":"Published"}]}'),
@@ -86,7 +88,9 @@ public sealed partial class SalaryTemplateCreateTests
         var before = await f.SnapshotAsync();
         var preview = (await f.ReviewDeletionAsync(10, 31)).Preview!;
         var types = preview.Mappings.ToDictionary(m => m.Type, m => m.Count);
-        Assert.Equal(2, types["Excel payroll setup records"]);
+        var setupMapping = Assert.Single(preview.Mappings, m => m.Type == "Excel payroll setup records");
+        Assert.Equal(2, setupMapping.Count);
+        Assert.Equal(new[] { "Applied · result-only", "Draft · request-only" }, setupMapping.Examples);
         var batchMapping = Assert.Single(preview.Mappings, m => m.Type == "Saved Excel payslip batches");
         Assert.Equal("2026-09 · september-fixture", Assert.Single(batchMapping.Examples));
         foreach (var type in new[] { "Employee salary history", "Location salary assignments", "Managed formula input declarations", "PF policy versions",

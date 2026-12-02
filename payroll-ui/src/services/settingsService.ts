@@ -134,6 +134,20 @@ export const getSalaryTemplateDeletionPreview = (clientId: number, templateId: n
   getJsonResult<SalaryTemplateDeletionPreview | null>(`${salaryTemplatePath(clientId, templateId)}/deletion-preview`, null, { signal, loader: false, cache: 'no-store' })
 export const deleteClientSalaryTemplate = (clientId: number, templateId: number, version: string) =>
   deleteJson(`${salaryTemplatePath(clientId, templateId)}?version=${encodeURIComponent(version)}`, null, { toast: false, loader: false })
+export type SalaryTemplateBulkDeletion = {
+  clientId: number
+  templates: { id: number; name: string; shared: boolean }[]
+  assignedEmployees: number
+  payrollResults: number
+  excelBatches: number
+  version: string
+  problems: string[]
+  deleted: boolean
+}
+export const bulkDeleteClientSalaryTemplates = (clientId: number, templateIds: number[], version?: string, signal?: AbortSignal) =>
+  postJson<{ templateIds: number[]; version?: string }, SalaryTemplateBulkDeletion | null>(
+    `/api/clients/${clientId}/salary-templates/bulk-delete`, { templateIds, version }, null,
+    { signal, toast: false, loader: false, cache: 'no-store', timeoutMs: version ? 120000 : 30000 })
 export const getEditableSalaryTemplateMappings = (clientId: number, templateId: number, offset: number, limit: number, signal: AbortSignal) =>
   getJsonResult<EditableSalaryTemplateMappingsPage | null>(`${salaryTemplatePath(clientId, templateId)}/editable-mappings?offset=${offset}&limit=${limit}`, null, { signal, loader: false, cache: 'no-store' })
 export const unlinkSalaryTemplateMapping = (clientId: number, templateId: number, { kind, key, version }: EditableSalaryTemplateMapping) =>

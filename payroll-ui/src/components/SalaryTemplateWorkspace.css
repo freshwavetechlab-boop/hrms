@@ -32,6 +32,14 @@
 .salary-workspace-actions .ant-btn-primary:not(:disabled), .salary-saved-template .ant-btn-primary:not(:disabled) { background: #7756f5; border-color: #7756f5; color: #fff; }
 .salary-workspace-actions .ant-btn-primary:not(:disabled):hover, .salary-saved-template .ant-btn-primary:not(:disabled):hover { background: #6546e8; border-color: #6546e8; color: #fff; }
 .salary-workspace-actions .ant-btn-primary:disabled, .salary-saved-template .ant-btn-primary:disabled { background: #f2f4f7; border-color: #d0d5dd; color: #667085; box-shadow: none; }
+.salary-template-bulk-review { display: grid; gap: 12px; }
+.salary-template-bulk-review-loading { display: flex; align-items: center; gap: 8px; padding-block: 8px; }
+.salary-template-bulk-metrics { display: flex; flex-wrap: wrap; gap: 6px; }
+.salary-template-bulk-metrics .ant-tag { margin-inline-end: 0; }
+.salary-template-bulk-names { max-height: min(32vh, 280px); overflow-y: auto; list-style: none; margin: 0; padding: 0 12px; border: 1px solid #e7e4ef; border-radius: 8px; }
+.salary-template-bulk-names li { display: flex; align-items: center; gap: 6px 12px; flex-wrap: wrap; padding: 8px 0; overflow-wrap: anywhere; }
+.salary-template-bulk-names li + li { border-top: 1px solid #e7e4ef; }
+.salary-template-bulk-delete .ant-modal-body { max-height: min(63dvh, 650px); overflow-y: auto; }
 .salary-workspace-list-heading { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; margin-bottom: 20px; }
 .salary-workspace-list-heading > div:first-child { flex: 1; }
 .salary-workspace-list-heading h2 { margin: 0; font-size: 20px; color: #2e233e; }

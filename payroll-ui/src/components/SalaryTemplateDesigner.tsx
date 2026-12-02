@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
-import { DownloadOutlined, UploadOutlined, MoreOutlined, PlusOutlined, AppstoreOutlined, ArrowRightOutlined, FileExcelOutlined, UserAddOutlined, TeamOutlined } from '@ant-design/icons'
+import { DeleteOutlined, DownloadOutlined, UploadOutlined, MoreOutlined, PlusOutlined, AppstoreOutlined, ArrowRightOutlined, FileExcelOutlined, UserAddOutlined, TeamOutlined } from '@ant-design/icons'
 import { Alert, Button, Checkbox, Dropdown, Input, Segmented, Select } from 'antd'
+import type { TableRowSelection } from 'antd/es/table/interface'
 import RecruitmentRecordList from './RecruitmentRecordList'
 import type { Client, Component, Employee, Structure, StructureLine, WorkLocation } from '../types/payroll'
 import type { LocationSalaryRulesDocument } from '../types/locationSalaryRules'
@@ -10,10 +11,14 @@ import { calculateSalaryDetails } from '../utils/salary'
 import { PageHeaderPortal } from './layout/AppPageHeader'
 import PayrollScopeSelect from './PayrollScopeSelect'
 import { useAuthSession } from './AuthGate'
+import { isUnrestrictedClientAdmin } from '../utils/clientAccess'
 import { usePayrollAgenticPage } from './agentic/PayrollAgenticBridge'
 import { RecruitmentViewContext, useSessionPreference } from '../hooks/useRecruitmentPreferences'
 import SalaryTemplateComponents from './SalaryTemplateComponents'
 import SalaryTemplateDeleteDialog from './SalaryTemplateDeleteDialog'
+import SalaryTemplateBulkDeleteDialog from './SalaryTemplateBulkDeleteDialog'
+import SalaryTemplateApplyEmployees from './SalaryTemplateApplyEmployees'
+import type { SalaryTemplateBulkDeletion } from '../services/settingsService'
 import SalaryFormulaInput from './SalaryFormulaInput'
 import { salaryFormulaSuggestions } from '../utils/salaryFormulaSuggestions'
 import { moveSalaryTemplateLine } from '../utils/salaryTemplateComponentOrder'
@@ -33,6 +38,7 @@ import '../RecruitmentViewport.css'
 import './SalaryTemplateWorkspace.css'
 
 type FormulaMode = 'default' | 'fixed' | 'percent' | 'ceiling' | 'advanced'
+const bulkDeleteLimit = 500
 const functionFormulaTokens = [
   { token: 'MIN(A, B)', meaning: 'Use the lower value.' },
   { token: 'MAX(A, B)', meaning: 'Use the higher value.' },
@@ -56,6 +62,7 @@ type SalaryTemplateDesignerProps = {
   setStructure: (s: Structure) => void
   templates: Structure[]
   onTemplateDeleted: (id: number) => void
+  onTemplatesBulkDeleted: (result: SalaryTemplateBulkDeletion) => void | Promise<void>
   onRefreshReferences?: () => void
   saveTemplate: (newComponents: Component[], openedTemplate?: Structure) => void | boolean | Structure | Promise<void | boolean | Structure>
   saving?: boolean
@@ -64,7 +71,7 @@ type SalaryTemplateDesignerProps = {
   onUploadTemplate?: (file: File | null) => void | Promise<void>
 }
 
-export default function SalaryTemplateDesigner({ fixedClientId, initialClientId, clients, employees = [], employeesLoaded = false, locations = [], canCreateComponentMasters = false, onCreateComponent, onOpenLocationSalaryRules, components: savedComponents, structure, setStructure, templates, onTemplateDeleted, onRefreshReferences, saveTemplate, saving = false, templateDownloaded = false, onDownloadTemplate, onUploadTemplate }: SalaryTemplateDesignerProps) {
+export default function SalaryTemplateDesigner({ fixedClientId, initialClientId, clients, employees = [], employeesLoaded = false, locations = [], canCreateComponentMasters = false, onCreateComponent, onOpenLocationSalaryRules, components: savedComponents, structure, setStructure, templates, onTemplateDeleted, onTemplatesBulkDeleted, onRefreshReferences, saveTemplate, saving = false, templateDownloaded = false, onDownloadTemplate, onUploadTemplate }: SalaryTemplateDesignerProps) {
   const session = useAuthSession()
   const templateNameId = useId()
   const [draftComponents, setDraftComponents] = useState<Component[]>([])
@@ -87,9 +94,16 @@ export default function SalaryTemplateDesigner({ fixedClientId, initialClientId,
   }, [fixedClientId, requestedClientId, setChosenClientId])
   const hasClientEmployees = employees.some(employee => employee.clientId === clientId)
   const canOpenEmployees = employeesLoaded && !!clientId && !!session?.user.permissions.some(permission => permission === 'employees.manage' || hasClientEmployees && permission === 'employees.view')
+  const canApplyTemplate = clientId > 0 && !!session?.user.isActive && !session.user.mustChangePassword
+    && (session.user.clientId == null || session.user.clientId === clientId) && session.user.permissions.includes('employees.manage')
+  const [assignmentPrompt, setAssignmentPrompt] = useState<{ clientId: number; template: Structure } | null>(null)
   const canDeleteTemplate = session && (!session.user.clientId || session.user.clientId === clientId)
     && (session.user.permissions.includes('settings.manage') || session.user.clientId === clientId && session.user.permissions.includes('client.settings.manage'))
   const [deletion, setDeletion] = useState<{ clientId: number; template: Structure } | null>(null)
+  const canBulkDelete = clientId > 0 && clients.some(client => client.id === clientId && client.isActive)
+    && isUnrestrictedClientAdmin(session?.originalUser)
+  const [bulkDeletion, setBulkDeletion] = useState<{ clientId: number; templateIds: number[] } | null>(null)
+  const [selectedTemplateIds, setSelectedTemplateIds] = useSessionPreference<number[]>(`salary-templates.bulk-selection:${session?.user.id}:${clientId}`, [])
   const [view, setView] = useState<'Templates' | 'Designer'>('Templates')
   const [listView, setListView] = useSessionPreference<'Cards' | 'Table'>(`salary-templates.view:${session?.user.id}`, 'Cards')
   const [search, setSearch] = useSessionPreference(`salary-templates.search:${session?.user.id}:${clientId}`, '')
@@ -229,6 +243,13 @@ export default function SalaryTemplateDesigner({ fixedClientId, initialClientId,
   }
 
   const scopeTemplates = scopeSalaryTemplates(templates, clientId)
+  const selectableIds = new Set(scopeTemplates.filter(row => Number.isSafeInteger(row.id) && row.id > 0 && idsFor(row.clientId).includes(clientId)).map(row => row.id))
+  const selectedIds = [...new Set(selectedTemplateIds.filter(id => selectableIds.has(id)))]
+  const rowSelection: TableRowSelection<Structure> | undefined = canBulkDelete ? {
+    selectedRowKeys: selectedIds,
+    getCheckboxProps: row => ({ disabled: busy || !selectableIds.has(row.id), 'aria-label': `Select ${row.name}` }),
+    onChange: keys => setSelectedTemplateIds(keys.map(Number).filter(id => selectableIds.has(id))),
+  } : undefined
   const templateReadiness = useMemo(() => new Map(templates.map(row => [String(row.id), salaryTemplateReadiness(row, savedComponents)])), [templates, savedComponents])
   const readinessFor = (row: Structure) => templateReadiness.get(String(row.id)) ?? salaryTemplateReadiness(row, savedComponents)
   const clientOptions = useMemo(() => {
@@ -250,14 +271,12 @@ export default function SalaryTemplateDesigner({ fixedClientId, initialClientId,
   const matchesBaseline = structure === editorBaseline.current || JSON.stringify(structure) === JSON.stringify(editorBaseline.current)
   const hasUnsavedChanges = (editorIntent === 'new' || !!openedTemplateId) && !matchesBaseline
   const canLeaveEditor = () => !busy && (!hasUnsavedChanges || window.confirm('Discard unsaved template changes?'))
-  const resetDialogs = () => { setBuilderOpen(false); setSimulationOpen(false); setSimulationTemplate(null); setSimulationSourceScenario(undefined); setSelectedLineId(''); setExtractOpen(false); setFormulaDownloadOpen(false); setDeletion(null) }
+  const resetDialogs = () => { setBuilderOpen(false); setSimulationOpen(false); setSimulationTemplate(null); setSimulationSourceScenario(undefined); setSelectedLineId(''); setExtractOpen(false); setFormulaDownloadOpen(false); setDeletion(null); setBulkDeletion(null); setAssignmentPrompt(null) }
   const clearExtractedDraft = () => { setDraftComponents([]); setExtractedScenario(null) }
-  const finishDeletion = (id: number) => {
-    setDeletion(null)
-    onTemplateDeleted(id)
+  const clearDeletedEditor = (ids: number[]) => {
     if (contextClient.current !== clientId) return
-    if (rememberedTemplateId === String(id)) setRememberedTemplateId('')
-    if (openedTemplateId !== String(id)) return
+    if (ids.includes(Number(rememberedTemplateId))) setRememberedTemplateId('')
+    if (!ids.includes(Number(openedTemplateId))) return
     const blank = newDraft(clientId)
     editorBaseline.current = blank
     setOpenedTemplateId('')
@@ -271,6 +290,17 @@ export default function SalaryTemplateDesigner({ fixedClientId, initialClientId,
       setStructure(blank)
       setEditorIntent('existing')
     }
+  }
+  const finishDeletion = (id: number) => {
+    setDeletion(null)
+    onTemplateDeleted(id)
+    clearDeletedEditor([id])
+  }
+  const finishBulkDeletion = async (result: SalaryTemplateBulkDeletion) => {
+    setSelectedTemplateIds([])
+    clearDeletedEditor(result.templates.map(row => row.id))
+    await onTemplatesBulkDeleted(result)
+    setBulkDeletion(null)
   }
   const editTemplate = (row: Structure) => {
     if (busy) return
@@ -320,13 +350,15 @@ export default function SalaryTemplateDesigner({ fixedClientId, initialClientId,
   const saveAndClose = async () => {
     if (busy || !clientId || !structure.name.trim() || !lines.length || calculationErrors.length) return
     const result = await saveTemplate(draftComponents, structure.id ? editorBaseline.current : undefined)
-    if (!result) return
+    if (!result || contextClient.current !== clientId) return
     clearExtractedDraft()
     setOpenedTemplateId('')
     setEditorIntent('existing')
     editorBaseline.current = newDraft(clientId)
     resetDialogs()
     setView('Templates')
+    if (canApplyTemplate && typeof result === 'object' && result.id > 0 && result.active !== false && idsFor(result.clientId).includes(clientId))
+      setAssignmentPrompt({ clientId, template: result })
   }
   const useExtractedDraft = (draft: SalaryTemplateExtractedDraft) => {
     if (busy || Number(draft.structure.clientId) !== clientId || !canLeaveEditor() || draft.newComponents.length > 0 && !canCreateComponentMasters) return
@@ -340,6 +372,11 @@ export default function SalaryTemplateDesigner({ fixedClientId, initialClientId,
     <PageHeaderPortal slot="salary-templates-page-controls"><div className="salary-workspace-actions">
       {view === 'Designer' && editorReady && <><Button disabled={!structure.lines.length} onClick={event => { event.currentTarget.blur(); openSimulation(structure, !!structure.id && matchesBaseline) }}>Excel simulation</Button><PayrollAdvisor components={components} template={structure} clients={clients} fixedClientId={clientId || fixedClientId} onDisableProration={code => { const c = components.find(item => item.code === code); if (c) updateLine(String(c.id), { proRataOverride: 'false' }) }} /><Button type="primary" loading={busy} disabled={!clientId || !structure.name.trim() || !lines.length || calculationErrors.length > 0} onClick={() => void saveAndClose()}>Save template</Button></>}
       {(view === 'Templates' || !editorReady) && <Button type="primary" icon={<PlusOutlined />} disabled={!clientId || busy} onClick={createTemplate}>Create template</Button>}
+      {view === 'Templates' && canBulkDelete && <Button danger icon={<DeleteOutlined aria-hidden />} disabled={busy || !selectedIds.length || selectedIds.length > bulkDeleteLimit}
+        onClick={() => setBulkDeletion({ clientId, templateIds: [...selectedIds].sort((a, b) => a - b) })}>
+        {selectedIds.length ? `Delete selected (${selectedIds.length})` : 'Delete selected'}
+      </Button>}
+      {view === 'Templates' && canBulkDelete && selectedIds.length > bulkDeleteLimit && <span role="status">Select at most {bulkDeleteLimit} templates.</span>}
       <Dropdown trigger={['click']} menu={{ items: [
         { key: 'extract-excel', icon: <FileExcelOutlined />, label: 'Extract from Excel', disabled: !clientId || busy, onClick: () => setExtractOpen(true) },
         { key: 'download-formulas', icon: <DownloadOutlined />, label: 'Download client Excel with formulas', disabled: !clientId || busy || !scopeTemplates.some(template => template.active && template.lines.length > 0), onClick: () => setFormulaDownloadOpen(true) },
@@ -355,6 +392,10 @@ export default function SalaryTemplateDesigner({ fixedClientId, initialClientId,
           <RecruitmentRecordList rows={scopeTemplates} view={listView} title={row => row.name || 'Untitled template'}
             subtitle={row => idsFor(row.clientId).length === 1 ? clientName(row.clientId) : 'Shared template'}
             searchValue={search} onSearchChange={setSearch} searchPlaceholder="Search salary templates"
+            rowSelection={rowSelection}
+            selection={rowSelection ? row => <Checkbox {...rowSelection.getCheckboxProps?.(row)}
+              checked={selectedIds.includes(row.id)} onChange={event => setSelectedTemplateIds(event.target.checked ? [...selectedIds, row.id] : selectedIds.filter(id => id !== row.id))} /> : undefined}
+            selectAllDescription="Select all matching templates owned by this client, including templates it shares with other clients."
             exportFileName={`salary-templates-${clientId}`} hiddenCardColumns={['name', 'client', 'review']}
             cardSummaryColumns={['status', 'components', 'categories']}
             rowClassName={row => `salary-template-record is-${readinessFor(row).status.toLowerCase()}`}
@@ -407,6 +448,12 @@ export default function SalaryTemplateDesigner({ fixedClientId, initialClientId,
       {deletion?.clientId === clientId && canDeleteTemplate && <SalaryTemplateDeleteDialog key={`${clientId}:${deletion.template.id}`} clientId={clientId} user={session.originalUser} template={deletion.template}
         hasDraft={openedTemplateId === String(deletion.template.id) && hasUnsavedChanges} onClose={() => setDeletion(null)}
         onCreateReplacement={createTemplate} onDeleted={() => finishDeletion(deletion.template.id)} />}
+      {bulkDeletion?.clientId === clientId && canBulkDelete && <SalaryTemplateBulkDeleteDialog
+        clientId={clientId} clientName={clientName(clientId)} templateIds={bulkDeletion.templateIds}
+        onClose={() => setBulkDeletion(null)} onDeleted={finishBulkDeletion} />}
+      {assignmentPrompt?.clientId === clientId && canApplyTemplate && <SalaryTemplateApplyEmployees
+        key={`${session?.user.id}:${clientId}:${assignmentPrompt.template.id}`} clientId={clientId} clientName={clientName(clientId)}
+        template={assignmentPrompt.template} locations={locations} onClose={() => setAssignmentPrompt(null)} />}
       {extractOpen && clientId > 0 && <SalaryTemplateExcelExtractor clientId={clientId} clientName={clientName(clientId)} components={savedComponents} locations={locations.filter(location => location.clientId === clientId && location.isActive)} canCreateComponentMasters={canCreateComponentMasters} onClose={() => setExtractOpen(false)} onUseDraft={useExtractedDraft} />}
       {formulaDownloadOpen && clientId > 0 && <SalaryTemplateExcelDownload key={`download:${clientId}`} clientId={clientId} clientName={clientName(clientId)} templates={templates} components={savedComponents} locations={locations} preferredTemplateId={openedTemplateId} onClose={() => setFormulaDownloadOpen(false)} />}
       {simulationOpen && <PayrollSimulation template={playerTemplate} components={components} clients={clients} fixedClientId={clientId || fixedClientId} clientEmployeeCounts={Object.fromEntries(clientOptions.map(option => [option.value, option.count]))} sourceScenario={simulationSourceScenario} preferEmployeeSalary={simulationFromMaster} onClose={() => setSimulationOpen(false)} />}

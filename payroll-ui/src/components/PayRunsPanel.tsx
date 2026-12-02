@@ -5,7 +5,7 @@ import { MoreOutlined, RocketOutlined, WarningOutlined, ReloadOutlined } from '@
 import { Alert, Button, Checkbox, Dropdown, Modal, Select } from 'antd'
 import { Link, useSearchParams } from 'react-router-dom'
 import { getMonthlyAttendance, getMonthlyAttendanceResult } from '../services/leaveAttendanceService'
-import { cancelPayrollAdjustment, createPayRun, createSelectedPayRunDraft, deletePayRun, exportPayRunUrl, getPayRun, getPayRunDiagnostics, retryPayRun, runPayRunAction, savePayrollAdjustment } from '../services/payrollService'
+import { cancelPayrollAdjustment, createPayRun, createSelectedPayRunDraft, deletePayRun, exportPayRunUrl, getPayRun, getPayRunDiagnostics, getPayrollBonusOptions, retryPayRun, runPayRunAction, savePayrollAdjustment, type PayrollBonusOption } from '../services/payrollService'
 import { getPayrollWorkspaceResult } from '../services/payrollWorkspaceService'
 import type { AttendanceGroup, Client, Component, Employee, EmployeeMonthlyAttendance, PayRun, PayRunDiagnostics, PayrollAdjustment, PayRunSalaryLine, RunEmployee, Setup, WorkLocation } from '../types/payroll'
 import { savedPayrollDays } from '../utils/savedPayrollAttendance'
@@ -13,6 +13,7 @@ import { setup0 } from '../data/payrollDefaults'
 import { canCreateSelectedPayRunDraft, matchesSelectedPayRunDraftResponse, selectedPayRunDraftRequest, selectedDraftApplicableAdjustments, selectedDraftAdjustmentReviewKey, selectedDraftSourceReviewKey, withSelectedDraftSourceReview, type SelectedDraftSourceReviewChoice } from '../utils/selectedPayRunDraft'
 import { presentDayText, presentDayTotal } from '../utils/payrollAttendanceDisplay'
 import { matchesPayRunReviewScope } from '../utils/payRunReviewScope'
+import { resolveAdjustmentComponentId } from '../utils/payrollAdjustmentIdentity'
 import { money } from '../utils/salary'
 import { monthlyAttendanceHasIssue } from '../utils/reviewedExtraPaidUnits'
 import { readAttendancePayrollReturn, resolveAttendancePayrollBatch } from '../utils/payrollAttendanceNavigation'
@@ -20,7 +21,7 @@ import PageTabs from './PageTabs'
 import DataTable, { type Column } from './DataTable'
 import FileDropZone from './FileDropZone'
 import SearchSelect from './SearchSelect'
-import { componentToAdjustmentType, prepareAdjustmentImports, type AdjustmentImportMode } from '../features/payroll/adjustmentImport'
+import { prepareAdjustmentImports, type AdjustmentImportMode } from '../features/payroll/adjustmentImport'
 import { useAuthSession } from './AuthGate'
 import SelectedPayRunProcessing from './SelectedPayRunProcessing'
 import RegularEmployeeCodeSelection from './RegularEmployeeCodeSelection'
@@ -114,6 +115,8 @@ const payrollReadyEmployeeIds = (employees: Employee[], rows: EmployeeMonthlyAtt
 }
 
 const adjustment0: PayrollAdjustment = { id: 0, clientId: 0, employeeId: 0, employeeName: '', employeeCode: '', componentId: 0, componentCode: '', componentName: '', adjustmentType: 'Earning', amount: 0, payPeriod: currentPeriod, payRunType: 'Regular', reasonCode: 'Overtime', notes: '', taxable: true, status: 'Approved', payRunId: null }
+type AdjustmentDraft = Omit<PayrollAdjustment, 'amount'> & { amount: string }
+const emptyAdjustment: AdjustmentDraft = { ...adjustment0, amount: '', reasonCode: 'Arrears' }
 
 export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regular Run' }: { mode?: 'payrun' | 'adjustments'; initialRunType?: Exclude<PayrollTab, 'Adjustments'> }) {
   const assistant = usePayrollNativeTool()
@@ -137,14 +140,26 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
   const [diagnostics, setDiagnostics] = useState<PayRunDiagnostics | null>(null)
   const [clientId, setClientId] = useSessionPreference(`${assistant ? `payroll.assistant:${assistant.clientId}` : 'payroll'}.context.client:${session?.user.id}:${mode}:${initialRunType}`, assistant?.clientId || scopedClientId)
   const [period, setPeriod] = useSessionPreference(`${assistant ? `payroll.assistant:${assistant.clientId}:${assistant.period}` : 'payroll'}.context.period:${session?.user.id}:${mode}:${initialRunType}`, assistant?.period || currentPeriod)
+  const [bonusChoice, setBonusChoice] = useSessionPreference(`payroll.${assistant ? 'assistant.' : ''}bonus:${session?.user.id}:${clientId}:${period}`, 0)
+  const [bonusOptions, setBonusOptions] = useState<{ scope: string; rows: PayrollBonusOption[] }>({ scope: '', rows: [] })
   const [workingDays] = useState(30)
   const [includedIds, setIncludedIds] = useState<number[]>([]), [attendancePolicyBatchId, setAttendancePolicyBatchId] = useState(''), [offcycleEmployeeIds, setOffcycleEmployeeIds] = useState<number[]>([]), [offcycleAdjustmentIds, setOffcycleAdjustmentIds] = useState<number[]>([])
   const scopeChoice = useRef({ clientId: assistant?.clientId || (clientScoped ? scopedClientId : attendanceReturn?.clientId || linkedClientId || clientId), policyBatchId: '' })
   const loadSequence = useRef(0)
   const [workspaceReady, setWorkspaceReady] = useState(false)
   const [workspaceError, setWorkspaceError] = useState('')
-  const [adjustments, setAdjustments] = useState<PayrollAdjustment[]>([]), [adjustment, setAdjustment] = useState<PayrollAdjustment>(adjustment0)
+  const [adjustments, setAdjustments] = useState<PayrollAdjustment[]>([]), [adjustment, setAdjustment] = useState<AdjustmentDraft>(emptyAdjustment)
+  const adjustmentSavePending = useRef(false)
   const [tab] = useState<PayrollTab>(mode === 'adjustments' ? 'Adjustments' : initialRunType), [busy, setBusy] = useState(false), [message, setMessage] = useState('Select client, verify employees, then run payroll.')
+  const bonusScope = tab === 'Regular Run' && clientId > 0 && workspaceReady && session?.user.isActive && session.user.permissions.includes('payroll.run') ? `${session.user.id}:${clientId}` : ''
+  const bonusComponents = bonusScope && bonusOptions.scope === bonusScope ? bonusOptions.rows : []
+  const selectedBonus = bonusComponents.find(component => component.id === bonusChoice)
+  useEffect(() => {
+    if (!bonusScope) return
+    let current = true
+    void getPayrollBonusOptions(clientId).then(rows => { if (current) setBonusOptions({ scope: bonusScope, rows }) })
+    return () => { current = false }
+  }, [bonusScope, clientId])
   usePayrollNativeState({ busy: busy || formulaBusy })
   const [stage, setStage] = useState<PayrollStage>('Employees')
   const [regularView, setRegularView] = useSessionPreference<'Run payroll' | 'Employees' | 'Locations' | 'Review & correct' | 'Run history'>(`payroll.regular.view:${session?.user.id}:${clientId}`, 'Run payroll')
@@ -181,7 +196,7 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
     scopeChoice.current = { clientId: linkedClientId, policyBatchId: '' }
     if (linkedMonth) setPeriod(linkedMonth)
     setAdjustmentStage('Entry')
-    setAdjustment({ ...adjustment0, clientId: linkedClientId, employeeId: linkedEmployeeId, payPeriod: linkedMonth || period })
+    setAdjustment({ ...emptyAdjustment, clientId: linkedClientId, employeeId: linkedEmployeeId, payPeriod: linkedMonth || period })
   }, [linkedEmployeeId, linkedClientId, linkedMonth, workspaceReady, clients, clientScoped, scopedClientId]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const clientEmployees = useMemo(() => employees.filter(employee => employee.clientId === clientId && employee.isActive && (!assistant?.employeeIds || assistant.employeeIds.includes(employee.id))), [clientId, employees, assistant?.employeeIds])
@@ -495,10 +510,15 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
     if (!selectedAttendanceGroups.length) return setMessage('Select at least one attendance policy before running regular payroll.')
     if (locationLoading || rosterMismatch) return setMessage('Wait for the selected location roster, then review the employee selection.')
     if (!attendanceReady) return setMessage(`Attendance is not ready. Resolve ${attendanceIssues || includedCount} attendance issue${(attendanceIssues || includedCount) === 1 ? '' : 's'} first.`)
+    if (bonusChoice > 0 && !selectedBonus) {
+      if (bonusOptions.scope !== bonusScope) return setMessage('Wait for the saved bonus options to load, then run payroll.')
+      setBonusChoice(0)
+      return setMessage('The chosen bonus formula is unavailable. Select another bonus or run this month with bonus off.')
+    }
     setPreparingRegularScope(regularSelectionScope)
     setBusy(true)
     const excludedEmployeeIds = clientEmployees.filter(employee => !includedIds.includes(employee.id)).map(employee => employee.id)
-    const response = await createPayRun({ clientId, payPeriod: period, payDate: `${period}-28`, totalWorkingDays: derivedWorkingDays, runType: 'Regular', runName: `Regular payroll - ${selectedPolicyLabel}`, reason: selectedPolicyLabel, attendanceGroupId: selectedAttendanceGroupIds[0] || 0, attendanceGroupIds: selectedAttendanceGroupIds, attendancePolicyBatchId: selectedPolicyBatch?.id || '', attendanceGroupName: selectedPolicyLabel, includedEmployeeIds: includedIds, excludedEmployeeIds, adjustmentIds: includedRegularAdjustments.map(item => item.id) })
+    const response = await createPayRun({ clientId, payPeriod: period, payDate: `${period}-28`, totalWorkingDays: derivedWorkingDays, runType: 'Regular', runName: `Regular payroll - ${selectedPolicyLabel}`, reason: selectedPolicyLabel, attendanceGroupId: selectedAttendanceGroupIds[0] || 0, attendanceGroupIds: selectedAttendanceGroupIds, attendancePolicyBatchId: selectedPolicyBatch?.id || '', attendanceGroupName: selectedPolicyLabel, includedEmployeeIds: includedIds, excludedEmployeeIds, adjustmentIds: includedRegularAdjustments.map(item => item.id), ...(selectedBonus && { bonusComponentId: selectedBonus.id }) })
     await afterCreate(response, 'Draft payroll prepared with approved one-time adjustments.')
   }
 
@@ -599,14 +619,25 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
   }
 
   const saveAdjustment = async () => {
-    if (!adjustment.employeeId || !adjustment.amount || !adjustment.componentName.trim()) return setMessage('Select employee, component and amount for adjustment.')
+    if (adjustmentSavePending.current) return
+    if (!adjustment.employeeId || !adjustment.componentName.trim()) return setMessage('Select an employee and component for the adjustment.')
+    const amount = readAdjustmentAmount(adjustment.amount)
+    if (!amount) return setMessage('Enter a non-zero amount with up to two decimal places. Use a minus sign for recovery.')
     const component = variableComponents.find(item => item.id === adjustment.componentId)
     const selectedEmployee = employees.find(item => item.id === adjustment.employeeId)
-    const response = await savePayrollAdjustment({ ...adjustment, clientId, payPeriod: period, employeeName: selectedEmployee ? `${selectedEmployee.firstName} ${selectedEmployee.lastName}`.trim() : '', employeeCode: selectedEmployee?.employeeCode || '', componentCode: component?.code || adjustment.componentCode, componentName: component?.name || adjustment.componentName, adjustmentType: adjustment.adjustmentType, amount: Number(adjustment.amount) })
-    if (response.ok) {
-      setAdjustment({ ...adjustment0, clientId, payPeriod: period })
+    adjustmentSavePending.current = true
+    setBusy(true)
+    try {
+      const response = await savePayrollAdjustment({ ...adjustment, clientId, payPeriod: period, employeeName: selectedEmployee ? `${selectedEmployee.firstName} ${selectedEmployee.lastName}`.trim() : '', employeeCode: selectedEmployee?.employeeCode || '', componentCode: component?.code || adjustment.componentCode, componentName: component?.name || adjustment.componentName, amount: Math.abs(amount) })
+      if (!response.ok) return setMessage(response.error || 'The adjustment could not be saved.')
+      setAdjustment({ ...emptyAdjustment, clientId, payPeriod: period })
       setMessage('Adjustment saved. It will be picked in regular/off-cycle payroll based on Pay Run Type.')
       await load()
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'The adjustment could not be saved.')
+    } finally {
+      adjustmentSavePending.current = false
+      setBusy(false)
     }
   }
 
@@ -649,7 +680,7 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
 
   const chooseComponent = (id: number) => {
     const component = variableComponents.find(item => item.id === id)
-    if (component) setAdjustment({ ...adjustment, componentId: component.id, componentCode: component.code, componentName: component.name, adjustmentType: componentToAdjustmentType(component), taxable: component.taxable })
+    setAdjustment(current => ({ ...current, componentId: component?.id ?? 0, componentCode: component?.code ?? '', componentName: component?.name ?? '', taxable: component?.taxable ?? true }))
   }
 
   const openReviewRun = async (run: PayRun) => {
@@ -811,6 +842,17 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
               : journey.status === 'blocked'
                 ? !run && selectedPolicyBatch && includedCount > 0 ? <Link className="regular-primary-link" to={attendanceReviewLink} onClick={event => { if (assistant) { event.preventDefault(); void assistant.open({ kind: 'attendance', clientId, period, employeeIds: includedIds }) } }}>Review attendance</Link> : <Button type="primary" onClick={() => setRegularView(run ? 'Review & correct' : 'Employees')}>Review blockers</Button>
                 : <Button data-testid="regular-run-payroll" type="primary" icon={<RocketOutlined />} loading={busy} disabled={!canRun || !attendanceReady || !clientId} onClick={() => void createRegular()}>{includedCount === 1 ? 'Run payroll for 1 employee' : `Run payroll (${includedCount} employees)`}</Button>
+    const bonusControl = !run && workspaceReady && !!clientId && canRun && bonusComponents.length > 0 && (
+      <div className="regular-run-bonus-control">
+        {bonusComponents.length === 1 ? <Checkbox disabled={busy} checked={!!selectedBonus} onChange={event => setBonusChoice(event.target.checked ? bonusComponents[0].id : 0)}>
+          Apply {bonusComponents[0].name} this month
+        </Checkbox> : <label>
+          <span>Bonus this month</span>
+          <Select aria-label="Bonus this month" disabled={busy} value={selectedBonus?.id ?? 0} onChange={setBonusChoice}
+            options={[{ value: 0, label: 'Off' }, ...bonusComponents.map(component => ({ value: component.id, label: component.name }))]} />
+        </label>}
+      </div>
+    )
     const roster = <RosterCard key={JSON.stringify([clientId, period, attendancePolicyBatchId])} selectionScope={{ clientId, period, policyBatchId: attendancePolicyBatchId }} disabled={busy || !canRun} employees={regularEmployees} includedIds={includedIds} setIncludedIds={changeRegularEmployeeSelection} adjustments={regularAdjustments}
       selectedDraftAdjustmentReview={canCreateSelectedDraft ? <SelectedDraftAdjustmentSelection rows={applicableSelectedAdjustments} selectedIds={selectedDraftAdjustmentIds} disabled={busy || selectedDraftUncertain} onSelect={ids => { if (!selectedDraftPending.current) setSelectedAdjustmentReview({ key: adjustmentReviewKey, ids }) }} sourceRequest={selectedDraftBase.request} sourceRequestKey={sourceReviewKey} onSourceReviewChange={choice => { if (!selectedDraftPending.current) setSelectedAdjustmentReview(current => current.key === adjustmentReviewKey ? { ...current, sourceReview: choice } : current) }} /> : undefined} />
     return <section className="regular-run-workspace">
@@ -831,7 +873,8 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
       <div className="regular-workspace-content">
         {regularView === 'Run payroll' && <><RegularPayrollEmployeePicker key={regularSelectionScope} clientId={clientId} employees={regularEmployees} includedIds={includedIds} onChange={changeRegularEmployeeSelection} disabled={busy || !canRun || !!run && (processingStatuses.has(run.status) || run.status === 'AwaitingProcessing')} loading={locationLoading} savedRunId={run?.id}
           payrollReadyCount={readyEmployeeIds.length} onSelectPayrollReady={() => void selectPayrollReadyEmployees()} selectingPayrollReady={selectingPayrollReady} />
-        <RegularRunJourney title={`${periodLabel} payroll`} preparation={!run} subtitle={previouslySaved ? `Previously saved · ${run!.employeeCount} employees · Run #${run!.id}` : journey.subtitle} status={journey.status} statusLabel={previouslySaved ? `Saved payroll · ${run!.status}` : journey.title} steps={journey.steps.map(step => ({ ...step, content: step.id === 'attendance' ? <Link to={attendanceReviewLink} onClick={event => { if (assistant) { event.preventDefault(); void assistant.open({ kind: 'attendance', clientId, period, employeeIds: includedIds }) } }}>Open attendance review →</Link> : step.id === 'scope' ? <Button type="link" onClick={() => setRegularView('Employees')}>Review employee selection →</Button> : step.id === 'validation' && run ? <Button type="link" onClick={() => setRegularView('Review & correct')}>View employee calculations & diagnostics →</Button> : undefined }))} action={primaryAction}
+        <RegularRunJourney title={`${periodLabel} payroll`} preparation={!run} subtitle={previouslySaved ? `Previously saved · ${run!.employeeCount} employees · Run #${run!.id}` : journey.subtitle} status={journey.status} statusLabel={previouslySaved ? `Saved payroll · ${run!.status}` : journey.title} steps={journey.steps.map(step => ({ ...step, detail: step.id === 'adjustments' && !run && selectedBonus ? `${step.detail} · ${selectedBonus.name} selected for this run` : step.detail,
+          content: step.id === 'attendance' ? <Link to={attendanceReviewLink} onClick={event => { if (assistant) { event.preventDefault(); void assistant.open({ kind: 'attendance', clientId, period, employeeIds: includedIds }) } }}>Open attendance review →</Link> : step.id === 'scope' ? <Button type="link" onClick={() => setRegularView('Employees')}>Review employee selection →</Button> : step.id === 'validation' && run ? <Button type="link" onClick={() => setRegularView('Review & correct')}>View employee calculations & diagnostics →</Button> : undefined }))} action={<>{primaryAction}{bonusControl}</>}
           notice={<>{journey.blockers.length > 0 && <div className="regular-blockers" role="alert"><strong>{journey.blockers.length} item{journey.blockers.length === 1 ? '' : 's'} need attention</strong>{journey.blockers.slice(0, 3).map((item, index) => <p key={index}>{item.employeeCode && <b>{item.employeeCode} · </b>}{item.message}</p>)}{journey.blockers.length > 3 && <Button type="link" onClick={() => setRegularView('Review & correct')}>View all blockers</Button>}</div>}{message !== 'Select client, verify employees, then run payroll.' && <p className="regular-last-message" role="status">{message}</p>}</>}
           metrics={[{ label: 'Employees', value: String(run ? run.employeeCount : includedCount), hint: run ? `Saved run #${run.id}` : 'Selected for this cycle' }, { label: 'Gross pay', value: run && run.employees.length ? money(run.employees.filter(row => !row.isSkipped).reduce((sum, row) => sum + row.grossPay, 0)) : 'Not calculated' }, { label: 'Net payable', value: run && run.employees.length ? money(run.netPay) : 'Not calculated' }]}>
           <div className="regular-cycle-facts"><h3>Cycle details</h3><dl><div><dt>Salary divisor</dt><dd>{run ? run.totalWorkingDays : derivedWorkingDays} days <small>Automatic</small></dd></div><div><dt>{run ? 'Saved run' : 'Attendance policy'}</dt><dd>{run ? run.runName || run.runCode : selectedPolicyLabel || 'Not selected'}</dd></div><div><dt>{run ? 'Employee scope' : 'Location'}</dt><dd>{run ? `${run.employeeCount} saved employees` : locationOptions.find(option => option.value === selectedPayrollLocationId)?.label || 'All locations'}</dd></div>{run && <div><dt>Run status</dt><dd>{run.status}</dd></div>}</dl><Button type="link" onClick={() => setRegularView('Run history')}>View saved runs →</Button></div>
@@ -855,7 +898,11 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
       {tab === 'Regular Run' && stage === 'Employees' && <RosterCard key={JSON.stringify([clientId, period, attendancePolicyBatchId])} selectionScope={{ clientId, period, policyBatchId: attendancePolicyBatchId }} disabled={busy || !session?.user.isActive || !session.user.permissions.includes('payroll.run')} employees={regularEmployees} includedIds={includedIds} setIncludedIds={changeRegularEmployeeSelection} adjustments={regularAdjustments}
         selectedDraftAdjustmentReview={canCreateSelectedDraft ? <SelectedDraftAdjustmentSelection rows={applicableSelectedAdjustments} selectedIds={selectedDraftAdjustmentIds} disabled={busy || selectedDraftUncertain} onSelect={ids => { if (!selectedDraftPending.current) setSelectedAdjustmentReview({ key: adjustmentReviewKey, ids }) }} sourceRequest={selectedDraftBase.request} sourceRequestKey={sourceReviewKey} onSourceReviewChange={choice => { if (!selectedDraftPending.current) setSelectedAdjustmentReview(current => current.key === adjustmentReviewKey ? { ...current, sourceReview: choice } : current) }} /> : undefined} />}
       {tab === 'Adjustments' && linkedAdjustment && <Alert type="info" showIcon message={`Employee Master reference: ${employees.find(row => row.id === linkedEmployeeId)?.employeeCode || `Employee #${linkedEmployeeId}`}`} description="Showing this employee's saved adjustments for the selected pay period." action={<Button size="small" onClick={() => { const next = new URLSearchParams(searchParams); ['source', 'employeeLink', 'employeeId', 'month'].forEach(key => next.delete(key)); setSearchParams(next, { replace: true }) }}>Clear reference</Button>} />}
-      {tab === 'Adjustments' && adjustmentStage === 'Entry' && <AdjustmentCard adjustment={adjustment} setAdjustment={setAdjustment} employees={linkedAdjustment ? employees.filter(row => row.clientId === clientId && (row.isActive || row.id === linkedEmployeeId)) : clientEmployees} components={variableComponents} adjustments={adjustments.filter(item => item.clientId === clientId && item.payPeriod === period && (!linkedAdjustment || item.employeeId === linkedEmployeeId))} chooseComponent={chooseComponent} saveAdjustment={saveAdjustment} edit={row => setAdjustment({ ...row, amount: Number(row.amount) })} cancel={async id => { await cancelPayrollAdjustment(id); await load() }} />}
+      {tab === 'Adjustments' && adjustmentStage === 'Entry' && <AdjustmentCard adjustment={adjustment} setAdjustment={setAdjustment} employees={linkedAdjustment ? employees.filter(row => row.clientId === clientId && (row.isActive || row.id === linkedEmployeeId)) : clientEmployees} components={variableComponents} adjustments={adjustments.filter(item => item.clientId === clientId && item.payPeriod === period && (!linkedAdjustment || item.employeeId === linkedEmployeeId))} chooseComponent={chooseComponent} saveAdjustment={saveAdjustment} saving={busy} edit={row => {
+        const recovery = /^(Deduction|Recovery)$/i.test(row.adjustmentType)
+        const amount = Math.abs(Number(row.amount))
+        setAdjustment({ ...row, componentId: resolveAdjustmentComponentId(row, variableComponents), adjustmentType: recovery ? 'Deduction' : row.adjustmentType, amount: String(recovery ? -amount : amount) })
+      }} cancel={async id => { await cancelPayrollAdjustment(id); await load() }} />}
       {tab === 'Adjustments' && adjustmentStage === 'Import' && <AdjustmentImportPanel importScheduled={file => void importAdjustments(file, 'scheduled')} importArrears={file => void importAdjustments(file, 'arrears')} />}
       {tab === 'Off-cycle Run' && stage === 'Employees' && <OffcycleCard employees={clientEmployees} selectedIds={offcycleEmployeeIds} setSelectedIds={setOffcycleEmployeeIds} adjustments={offcycleAdjustments} selectedAdjustmentIds={offcycleAdjustmentIds} setSelectedAdjustmentIds={setOffcycleAdjustmentIds} name={offcycleName} setName={setOffcycleName} reason={offcycleReason} setReason={setOffcycleReason} />}
       {mode !== 'adjustments' && stage === 'Review' && reviewPanel}
@@ -870,8 +917,51 @@ function RosterCard(p: { selectionScope: EmployeeCodeScope; disabled: boolean; e
   return <div className="card payroll-roster employee-selection-table"><header><i className="blue">E</i><div><h3>Employee roster</h3><p>{p.selectedDraftAdjustmentReview ? 'Choose employees, then explicitly review their existing approved period adjustments below.' : 'Deselect employees before payroll is calculated. Approved regular adjustments are auto-included.'}</p></div></header><div className="roster-actions"><button type="button" onClick={() => p.setIncludedIds(p.employees.map(employee => employee.id))}>Select all</button><button type="button" onClick={() => p.setIncludedIds([])}>Clear</button><button type="button" disabled={p.disabled} aria-expanded={codesOpen} onClick={() => setCodesOpen(value => !value)}>Select employee codes</button><span>{selected.size} selected</span></div>{codesOpen && <RegularEmployeeCodeSelection scope={p.selectionScope} employees={p.employees} disabled={p.disabled} onSelect={ids => p.setIncludedIds(ids)} onClose={() => setCodesOpen(false)} />}<DataTable rows={p.employees} title="Employees" getRowId={row => row.id} emptyText="No employees found for this client." exportFileName="regular-payroll-employees" columns={columns} pageSizeOptions={[25, 50, 100, 250]} hideInactiveClear />{p.selectedDraftAdjustmentReview || <AdjustmentMini rows={p.adjustments} title="Approved regular adjustments" />}</div>
 }
 
-function AdjustmentCard(p: { adjustment: PayrollAdjustment; setAdjustment: (row: PayrollAdjustment) => void; employees: Employee[]; components: Component[]; adjustments: PayrollAdjustment[]; chooseComponent: (id: number) => void; saveAdjustment: () => void; edit: (row: PayrollAdjustment) => void; cancel: (id: number) => Promise<void> }) {
-  return <div className="card payroll-adjustments"><header><i className="blue">A</i><div><h3>{p.adjustment.id ? 'Edit adjustment entry' : 'Variable earning / adjustment entry'}</h3><p>Use approved one-time entries for overtime, arrears, bonus, reimbursements and recoveries.</p></div></header><div className="adjustment-form"><label>Employee<SearchSelect value={p.adjustment.employeeId} onChange={value => p.setAdjustment({ ...p.adjustment, employeeId: Number(value) })} options={[{ value: 0, label: 'Select employee' }, ...p.employees.map(employee => ({ value: employee.id, label: `${employee.firstName} ${employee.lastName} / ${employee.employeeCode}` }))]} /></label><label>Component<SearchSelect value={p.adjustment.componentId} onChange={value => p.chooseComponent(Number(value))} options={[{ value: 0, label: 'Select variable component' }, ...p.components.map(component => ({ value: component.id, label: `${component.name} / ${component.category}` }))]} /></label><label>Pay Run Type<SearchSelect value={p.adjustment.payRunType} onChange={value => p.setAdjustment({ ...p.adjustment, payRunType: value })} options={['Regular', 'Off Cycle'].map(value => ({ value, label: value }))} /></label><label>Adjustment Type<SearchSelect value={p.adjustment.adjustmentType} onChange={value => p.setAdjustment({ ...p.adjustment, adjustmentType: value })} options={['Earning', 'Reimbursement', 'Deduction'].map(value => ({ value, label: value }))} /></label><label>Amount<input type="number" min="0" value={p.adjustment.amount || ''} onChange={event => p.setAdjustment({ ...p.adjustment, amount: Number(event.target.value) })} /></label><label>Reason<SearchSelect value={p.adjustment.reasonCode} onChange={value => p.setAdjustment({ ...p.adjustment, reasonCode: value })} options={['Overtime', 'Arrears', 'Bonus/Incentive', 'Missed Salary', 'Reimbursement', 'Recovery/Correction'].map(value => ({ value, label: value }))} /></label><label className="wide">Notes<input value={p.adjustment.notes} onChange={event => p.setAdjustment({ ...p.adjustment, notes: event.target.value })} placeholder="Business justification, approval reference or reimbursement details" /></label><button type="button" onClick={p.saveAdjustment}>{p.adjustment.id ? 'Update adjustment' : 'Save approved adjustment'}</button></div><AdjustmentMini rows={p.adjustments} title="Adjustment register" edit={p.edit} cancel={p.cancel} /></div>
+function readAdjustmentAmount(text: string) {
+  const value = text.trim()
+  return /^[+-]?(?:\d+(?:\.\d{0,2})?|\.\d{1,2})$/.test(value) && Number.isFinite(Number(value)) ? Number(value) : null
+}
+
+function AdjustmentCard(p: { adjustment: AdjustmentDraft; setAdjustment: (row: AdjustmentDraft) => void; employees: Employee[]; components: Component[]; adjustments: PayrollAdjustment[]; chooseComponent: (id: number) => void; saveAdjustment: () => void; saving: boolean; edit: (row: PayrollAdjustment) => void; cancel: (id: number) => Promise<void> }) {
+  const { adjustment, setAdjustment } = p
+  const recovery = adjustment.adjustmentType === 'Deduction'
+  const types = recovery ? ['Deduction'] : [...new Set(['Earning', 'Reimbursement', adjustment.adjustmentType])]
+  const reasons = [...new Set(['Arrears', 'Recovery/Correction', 'Bonus/Incentive', 'Overtime', 'Missed Salary', 'Reimbursement', adjustment.reasonCode].filter(Boolean))]
+  const componentOptions = p.components.map(component => ({ value: component.id, label: `${component.name} / ${component.category}` }))
+  if (adjustment.componentName && !componentOptions.some(option => option.value === adjustment.componentId)) {
+    componentOptions.unshift({ value: adjustment.componentId, label: adjustment.componentName })
+  }
+  if (!componentOptions.some(option => option.value === 0)) {
+    componentOptions.unshift({ value: 0, label: 'Select variable component' })
+  }
+  const changeAmount = (amount: string) => {
+    const value = readAdjustmentAmount(amount)
+    if (value !== null && value < 0 && !recovery) {
+      setAdjustment({ ...adjustment, amount, adjustmentType: 'Deduction', reasonCode: 'Recovery/Correction' })
+    } else if (value !== null && value > 0 && recovery) {
+      setAdjustment({ ...adjustment, amount, adjustmentType: 'Earning', reasonCode: 'Arrears' })
+    } else {
+      setAdjustment({ ...adjustment, amount })
+    }
+  }
+
+  return <div className="card payroll-adjustments">
+    <header><i className="blue">A</i><div>
+      <h3>{adjustment.id ? 'Edit adjustment entry' : 'Variable earning / adjustment entry'}</h3>
+      <p>Enter a positive amount for arrears or a negative amount for recovery. Choose a different reason for bonuses, overtime or reimbursements.</p>
+    </div></header>
+    <div className="adjustment-form">
+      <label>Employee<SearchSelect value={adjustment.employeeId} onChange={value => setAdjustment({ ...adjustment, employeeId: Number(value) })} options={[{ value: 0, label: 'Select employee' }, ...p.employees.map(employee => ({ value: employee.id, label: `${employee.firstName} ${employee.lastName} / ${employee.employeeCode}` }))]} /></label>
+      <label>Component<SearchSelect value={adjustment.componentId} onChange={value => p.chooseComponent(Number(value))} options={componentOptions} /></label>
+      <label>Pay Run Type<SearchSelect value={adjustment.payRunType} onChange={value => setAdjustment({ ...adjustment, payRunType: value })} options={['Regular', 'Off Cycle'].map(value => ({ value, label: value }))} /></label>
+      <label>Amount<input type="text" value={adjustment.amount} placeholder="+2500 or -2500" onChange={event => changeAmount(event.target.value)} /></label>
+      <label>Adjustment Type<SearchSelect value={adjustment.adjustmentType} disabled={recovery} onChange={value => setAdjustment({ ...adjustment, adjustmentType: value })} options={types.map(value => ({ value, label: value }))} /></label>
+      <label>Reason<SearchSelect value={adjustment.reasonCode} onChange={value => setAdjustment({ ...adjustment, reasonCode: value })} options={reasons.map(value => ({ value, label: value }))} /></label>
+      <label className="wide">Notes<input value={adjustment.notes} onChange={event => setAdjustment({ ...adjustment, notes: event.target.value })} placeholder="Business justification, approval reference or reimbursement details" /></label>
+      <button type="button" disabled={p.saving} onClick={p.saveAdjustment}>{adjustment.id ? 'Update adjustment' : 'Save approved adjustment'}</button>
+    </div>
+    <AdjustmentMini rows={p.adjustments} title="Adjustment register" edit={p.edit} cancel={p.cancel} />
+  </div>
 }
 
 function AdjustmentImportPanel(p: { importScheduled: (file: File) => void; importArrears: (file: File) => void }) {

@@ -254,6 +254,8 @@ SELECT * FROM payrunemployees WHERE PayRunId = @Id ORDER BY EmployeeName;", new 
         var client = await connection.QueryFirstOrDefaultAsync<Client>("SELECT * FROM clients WHERE Id = @Id AND IsActive = TRUE FOR UPDATE", new { Id = request.ClientId }, transaction);
         if (client is null) return null;
         var runType = string.Equals(request.RunType, "Off Cycle", StringComparison.OrdinalIgnoreCase) ? "Off Cycle" : "Regular";
+        if (request.BonusComponentId.HasValue)
+            ResolvePeriodBonus(request.BonusComponentId, runType, await PayrollDataTableStore.GetSetupJsonAsync(connection, transaction));
         request.AttendancePolicyBatchId = await ResolveAttendancePolicyBatchIdAsync(connection, transaction, request);
         var runName = string.IsNullOrWhiteSpace(request.RunName) ? (runType == "Regular" ? "Regular payroll" : "Off-cycle payroll") : request.RunName.Trim();
         if (runType == "Regular")
@@ -370,6 +372,7 @@ AND IS_FREE_LOCK(CONCAT('payroll:',MD5(DATABASE()),':',Id))=1", new { Minutes = 
         var runName = string.IsNullOrWhiteSpace(request.RunName) ? (runType == "Regular" ? "Regular payroll" : "Off-cycle payroll") : request.RunName.Trim();
 
         var setupJson = await PayrollDataTableStore.GetSetupJsonAsync(connection, transaction);
+        var periodBonus = ResolvePeriodBonus(request.BonusComponentId, runType, setupJson);
         var employmentEligibility = runType == "Regular" ? EmployeeEmploymentRules.EligibleInPolicyCycle("e", "@PayPeriod") : EmployeeEmploymentRules.EligibleInMonth("e", "@PayPeriod");
         var employees = (await connection.QueryAsync<PayRunSourceEmployee>("SELECT e.*, c.Name AS ClientName, COALESCE(w.State,'') AS WorkState FROM employees e LEFT JOIN clients c ON c.Id = e.ClientId LEFT JOIN worklocations w ON w.Id = e.WorkLocationId WHERE " + employmentEligibility + " AND e.ClientId=@ClientId ORDER BY e.FirstName,e.LastName FOR UPDATE", new { request.ClientId, request.PayPeriod }, transaction)).ToList();
         var attendance = (await GetPayRunAttendanceAsync(connection, transaction, request.ClientId, request.PayPeriod)).ToDictionary(row => row.EmployeeId);
@@ -423,6 +426,8 @@ AND IS_FREE_LOCK(CONCAT('payroll:',MD5(DATABASE()),':',Id))=1", new { Minutes = 
         var payRunId = (int)await connection.ExecuteScalarAsync<long>(@"
 INSERT INTO payruns (ClientId, ClientName, PayPeriod, RunCode, AttendancePolicyBatchId, RunType, RunName, Reason, PayDate, TotalWorkingDays, Status, ProcessingError) VALUES (@ClientId, @ClientName, @PayPeriod, @RunCode, @AttendancePolicyBatchId, @RunType, @RunName, @Reason, @PayDate, @TotalWorkingDays, @Status, @ProcessingError);
 SELECT LAST_INSERT_ID();", new { request.ClientId, ClientName = client.Name, request.PayPeriod, RunCode = runCode, AttendancePolicyBatchId = request.AttendancePolicyBatchId, RunType = runType, RunName = runName, Reason = request.Reason.Trim(), PayDate = request.PayDate.ToDateTime(TimeOnly.MinValue), request.TotalWorkingDays, Status = hasBlockingIssues ? "Failed" : "Draft", ProcessingError = processingError }, transaction);
+        if (periodBonus is not null)
+            await connection.ExecuteAsync("UPDATE payruns SET RequestJson=@Request WHERE Id=@Id", new { Request = JsonSerializer.Serialize(request), Id = payRunId }, transaction);
         validationIssues.ForEach(issue => issue.PayRunId = payRunId);
         await WriteValidationIssuesAsync(connection, transaction, validationIssues);
         await WritePipelineStepLogsAsync(connection, transaction, payRunId, performedBy, validationIssues);
@@ -446,8 +451,8 @@ SELECT LAST_INSERT_ID();", new { request.ClientId, ClientName = client.Name, req
             List<PayrollSimulationLine>? currencyTrace = currencyContext is null ? null : [];
             List<object>? currencyTaxInputs = currencyContext is null ? null : [];
             var row = currencyTrace is null
-                ? BuildEmployee(payRunId, employee, setupJson, request.PayPeriod, employeeWorkingDays, presentDays, payableDays, employeeAdjustments, 0, 0, -1, false)
-                : BuildEmployeeWithCurrencyTrace(payRunId, employee, setupJson, request.PayPeriod, employeeWorkingDays, presentDays, payableDays, employeeAdjustments, 0, 0, -1, false, currencyTrace);
+                ? BuildEmployeeForPeriod(payRunId, employee, setupJson, request.PayPeriod, employeeWorkingDays, presentDays, payableDays, employeeAdjustments, 0, 0, -1, false, periodBonus: periodBonus)
+                : BuildEmployeeWithCurrencyTrace(payRunId, employee, setupJson, request.PayPeriod, employeeWorkingDays, presentDays, payableDays, employeeAdjustments, 0, 0, -1, false, currencyTrace, periodBonus: periodBonus);
             if (runType == "Regular")
             {
                 var projectedTds = await CalculateMonthlyTdsAsync(connection, transaction, employee, row, request.PayPeriod,
@@ -456,8 +461,8 @@ SELECT LAST_INSERT_ID();", new { request.ClientId, ClientName = client.Name, req
                 {
                     currencyTrace?.Clear();
                     row = currencyTrace is null
-                        ? BuildEmployee(payRunId, employee, setupJson, request.PayPeriod, employeeWorkingDays, presentDays, payableDays, employeeAdjustments, 0, 0, projectedTds.Amount, false, projectedTds.ComponentCode)
-                        : BuildEmployeeWithCurrencyTrace(payRunId, employee, setupJson, request.PayPeriod, employeeWorkingDays, presentDays, payableDays, employeeAdjustments, 0, 0, projectedTds.Amount, false, currencyTrace, projectedTds.ComponentCode);
+                        ? BuildEmployeeForPeriod(payRunId, employee, setupJson, request.PayPeriod, employeeWorkingDays, presentDays, payableDays, employeeAdjustments, 0, 0, projectedTds.Amount, false, projectedTds.ComponentCode, periodBonus)
+                        : BuildEmployeeWithCurrencyTrace(payRunId, employee, setupJson, request.PayPeriod, employeeWorkingDays, presentDays, payableDays, employeeAdjustments, 0, 0, projectedTds.Amount, false, currencyTrace, projectedTds.ComponentCode, periodBonus);
                     row = WithSourceTdsEvidence(row, projectedTds);
                 }
             }
@@ -507,6 +512,8 @@ SELECT LAST_INSERT_ID();", new { request.ClientId, ClientName = client.Name, req
         var payRunId = (int)await connection.ExecuteScalarAsync<long>(@"
 INSERT INTO payruns (ClientId, ClientName, PayPeriod, RunCode, AttendancePolicyBatchId, RunType, RunName, Reason, PayDate, TotalWorkingDays, Status, ProcessingError) VALUES (@ClientId, @ClientName, @PayPeriod, @RunCode, @AttendancePolicyBatchId, @RunType, @RunName, @Reason, @PayDate, @TotalWorkingDays, 'Failed', @ProcessingError);
 SELECT LAST_INSERT_ID();", new { request.ClientId, ClientName = client.Name, request.PayPeriod, RunCode = runCode, AttendancePolicyBatchId = request.AttendancePolicyBatchId, RunType = runType, RunName = runName, Reason = FirstText(request.Reason, "Payroll engine exception").Trim(), PayDate = request.PayDate.ToDateTime(TimeOnly.MinValue), request.TotalWorkingDays, ProcessingError = Trunc(exception.Message, 1000) }, transaction);
+        if (request.BonusComponentId.HasValue)
+            await connection.ExecuteAsync("UPDATE payruns SET RequestJson=@Request WHERE Id=@Id", new { Request = JsonSerializer.Serialize(request), Id = payRunId }, transaction);
         var issue = Issue(payRunId, null, "", "Run", "Critical", "Payroll Validation", exception.Message, true);
         issue.IssueType = "Exception";
         issue.DataJson = JsonSerializer.Serialize(new { exception = exception.GetType().Name, stackTrace = Trunc(exception.StackTrace, 6000) });
@@ -540,6 +547,7 @@ SELECT LAST_INSERT_ID();", new { request.ClientId, ClientName = client.Name, req
 
         var runType = string.Equals(request.RunType, "Off Cycle", StringComparison.OrdinalIgnoreCase) ? "Off Cycle" : "Regular";
         var setupJson = await PayrollDataTableStore.GetSetupJsonAsync(connection, transaction);
+        var periodBonus = ResolvePeriodBonus(request.BonusComponentId, runType, setupJson);
         var employmentEligibility = runType == "Regular" ? EmployeeEmploymentRules.EligibleInPolicyCycle("e", "@PayPeriod") : EmployeeEmploymentRules.EligibleInMonth("e", "@PayPeriod");
         var employees = (await connection.QueryAsync<PayRunSourceEmployee>("SELECT e.*, c.Name AS ClientName, COALESCE(w.State,'') AS WorkState FROM employees e LEFT JOIN clients c ON c.Id = e.ClientId LEFT JOIN worklocations w ON w.Id = e.WorkLocationId WHERE " + employmentEligibility + " AND e.ClientId=@ClientId ORDER BY e.FirstName,e.LastName FOR UPDATE", new { request.ClientId, request.PayPeriod }, transaction)).ToList();
         var attendance = (await GetPayRunAttendanceAsync(connection, transaction, request.ClientId, request.PayPeriod)).ToDictionary(row => row.EmployeeId);
@@ -613,8 +621,8 @@ SELECT LAST_INSERT_ID();", new { request.ClientId, ClientName = client.Name, req
             List<PayrollSimulationLine>? currencyTrace = currencyContext is null ? null : [];
             List<object>? currencyTaxInputs = currencyContext is null ? null : [];
             var row = currencyTrace is null
-                ? BuildEmployee(payRunId, employee, setupJson, request.PayPeriod, employeeWorkingDays, presentDays, payableDays, employeeAdjustments, 0, 0, -1, false)
-                : BuildEmployeeWithCurrencyTrace(payRunId, employee, setupJson, request.PayPeriod, employeeWorkingDays, presentDays, payableDays, employeeAdjustments, 0, 0, -1, false, currencyTrace);
+                ? BuildEmployeeForPeriod(payRunId, employee, setupJson, request.PayPeriod, employeeWorkingDays, presentDays, payableDays, employeeAdjustments, 0, 0, -1, false, periodBonus: periodBonus)
+                : BuildEmployeeWithCurrencyTrace(payRunId, employee, setupJson, request.PayPeriod, employeeWorkingDays, presentDays, payableDays, employeeAdjustments, 0, 0, -1, false, currencyTrace, periodBonus: periodBonus);
             if (runType == "Regular")
             {
                 var projectedTds = await CalculateMonthlyTdsAsync(connection, transaction, employee, row, request.PayPeriod,
@@ -623,8 +631,8 @@ SELECT LAST_INSERT_ID();", new { request.ClientId, ClientName = client.Name, req
                 {
                     currencyTrace?.Clear();
                     row = currencyTrace is null
-                        ? BuildEmployee(payRunId, employee, setupJson, request.PayPeriod, employeeWorkingDays, presentDays, payableDays, employeeAdjustments, 0, 0, projectedTds.Amount, false, projectedTds.ComponentCode)
-                        : BuildEmployeeWithCurrencyTrace(payRunId, employee, setupJson, request.PayPeriod, employeeWorkingDays, presentDays, payableDays, employeeAdjustments, 0, 0, projectedTds.Amount, false, currencyTrace, projectedTds.ComponentCode);
+                        ? BuildEmployeeForPeriod(payRunId, employee, setupJson, request.PayPeriod, employeeWorkingDays, presentDays, payableDays, employeeAdjustments, 0, 0, projectedTds.Amount, false, projectedTds.ComponentCode, periodBonus)
+                        : BuildEmployeeWithCurrencyTrace(payRunId, employee, setupJson, request.PayPeriod, employeeWorkingDays, presentDays, payableDays, employeeAdjustments, 0, 0, projectedTds.Amount, false, currencyTrace, projectedTds.ComponentCode, periodBonus);
                     row = WithSourceTdsEvidence(row, projectedTds);
                 }
             }
@@ -673,6 +681,7 @@ SELECT LAST_INSERT_ID();", new { request.ClientId, ClientName = client.Name, req
             return null;
         await LoadEmployeeTablesAsync(connection, transaction, [employee], payRun.PayPeriod);
         var setupJson = await PayrollDataTableStore.GetSetupJsonAsync(connection, transaction);
+        var periodBonus = ResolvePeriodBonus(SavedPeriodBonusComponentId(payRun.RequestJson), payRun.RunType, setupJson);
         var adjustments = (await connection.QueryAsync<PayrollAdjustment>("SELECT * FROM payrolladjustments WHERE PayRunId=@PayRunId AND EmployeeId=@EmployeeId AND ClientId=@ClientId AND Status='Applied'", new { PayRunId = payRunId, EmployeeId = employeeId, payRun.ClientId }, transaction)).ToList();
         if (request.IsSkipped && adjustments.Count > 0)
             throw new InvalidOperationException("This employee has applied adjustments. Recreate the draft with the correct employee selection before excluding them.");
@@ -682,18 +691,19 @@ SELECT LAST_INSERT_ID();", new { request.ClientId, ClientName = client.Name, req
         var tds = Math.Max(0, request.ManualTds);
         await connection.ExecuteAsync("DELETE FROM tax_computation_snapshots WHERE pay_run_id=@PayRunId AND employee_id=@EmployeeId", new { PayRunId = payRunId, EmployeeId = employeeId }, transaction);
         // The editor sends aggregate one-time amounts; keep linked adjustments and apply only the difference as a manual amount.
-        var manualEarnings = Math.Max(0, request.OneTimeEarnings) - adjustments.Where(IsCashAdjustmentEarning).Sum(item => item.Amount);
+        var manualEarnings = Math.Max(0, request.OneTimeEarnings) - adjustments.Where(IsCashAdjustmentEarning).Sum(item => item.Amount)
+            - (periodBonus is null ? 0 : SavedPeriodBonusAmount(savedDetails));
         var manualDeductions = Math.Max(0, request.OneTimeDeductions) - adjustments.Where(IsDeduction).Sum(item => item.Amount);
         if (manualEarnings < 0 || manualDeductions < 0)
             throw new InvalidOperationException("One-time totals cannot be lower than linked approved adjustments. Correct the adjustment through a new payroll calculation.");
-        var row = BuildEmployee(payRunId, employee, setupJson, payRun.PayPeriod, payRun.TotalWorkingDays, presentDays, presentDays, adjustments, manualEarnings, manualDeductions, tds > 0 ? tds : -1, request.IsSkipped);
+        var row = BuildEmployeeForPeriod(payRunId, employee, setupJson, payRun.PayPeriod, payRun.TotalWorkingDays, presentDays, presentDays, adjustments, manualEarnings, manualDeductions, tds > 0 ? tds : -1, request.IsSkipped, periodBonus: periodBonus);
         if (!request.IsSkipped && tds == 0 && payRun.RunType == "Regular")
         {
             var projectedTds = await CalculateMonthlyTdsAsync(connection, transaction, employee, row, payRun.PayPeriod, setupJson: setupJson);
             tds = projectedTds.Amount;
             if (projectedTds.Calculated)
             {
-                row = BuildEmployee(payRunId, employee, setupJson, payRun.PayPeriod, payRun.TotalWorkingDays, presentDays, presentDays, adjustments, manualEarnings, manualDeductions, tds, false, projectedTds.ComponentCode);
+                row = BuildEmployeeForPeriod(payRunId, employee, setupJson, payRun.PayPeriod, payRun.TotalWorkingDays, presentDays, presentDays, adjustments, manualEarnings, manualDeductions, tds, false, projectedTds.ComponentCode, periodBonus);
                 row = WithSourceTdsEvidence(row, projectedTds);
             }
         }
@@ -840,21 +850,30 @@ AND NOT EXISTS (
         return await connection.ExecuteScalarAsync<int?>("SELECT ClientId FROM payrolladjustments WHERE Id=@Id", new { Id = id });
     }
 
-    private static PayRunEmployee BuildEmployee(int payRunId, PayRunSourceEmployee employee, string setupJson, string payPeriod, int totalWorkingDays, decimal? presentDays, decimal payableDays, IEnumerable<PayrollAdjustment> adjustments, decimal manualOneTimeEarnings, decimal manualOneTimeDeductions, decimal manualTds, bool isSkipped, string tdsComponentCode = "TDS")
+    private static PayRunEmployee BuildEmployee(int payRunId, PayRunSourceEmployee employee, string setupJson, string payPeriod,
+        int totalWorkingDays, decimal? presentDays, decimal payableDays, IEnumerable<PayrollAdjustment> adjustments,
+        decimal manualOneTimeEarnings, decimal manualOneTimeDeductions, decimal manualTds, bool isSkipped, string tdsComponentCode = "TDS")
+        => BuildEmployeeForPeriod(payRunId, employee, setupJson, payPeriod, totalWorkingDays, presentDays, payableDays,
+            adjustments, manualOneTimeEarnings, manualOneTimeDeductions, manualTds, isSkipped, tdsComponentCode);
+
+    private static PayRunEmployee BuildEmployeeForPeriod(int payRunId, PayRunSourceEmployee employee, string setupJson, string payPeriod,
+        int totalWorkingDays, decimal? presentDays, decimal payableDays, IEnumerable<PayrollAdjustment> adjustments,
+        decimal manualOneTimeEarnings, decimal manualOneTimeDeductions, decimal manualTds, bool isSkipped,
+        string tdsComponentCode = "TDS", PayrollComponent? periodBonus = null)
         => BuildEmployeeCore(payRunId, employee, setupJson, payPeriod, totalWorkingDays, presentDays, payableDays,
-            adjustments, manualOneTimeEarnings, manualOneTimeDeductions, manualTds, isSkipped, tdsComponentCode, null);
+            adjustments, manualOneTimeEarnings, manualOneTimeDeductions, manualTds, isSkipped, tdsComponentCode, null, periodBonus);
 
     private static PayRunEmployee BuildEmployeeWithCurrencyTrace(int payRunId, PayRunSourceEmployee employee, string setupJson,
         string payPeriod, int totalWorkingDays, decimal? presentDays, decimal payableDays, IEnumerable<PayrollAdjustment> adjustments,
         decimal manualOneTimeEarnings, decimal manualOneTimeDeductions, decimal manualTds, bool isSkipped,
-        List<PayrollSimulationLine> nativeTrace, string tdsComponentCode = "TDS")
+        List<PayrollSimulationLine> nativeTrace, string tdsComponentCode = "TDS", PayrollComponent? periodBonus = null)
         => BuildEmployeeCore(payRunId, employee, setupJson, payPeriod, totalWorkingDays, presentDays, payableDays,
-            adjustments, manualOneTimeEarnings, manualOneTimeDeductions, manualTds, isSkipped, tdsComponentCode, nativeTrace);
+            adjustments, manualOneTimeEarnings, manualOneTimeDeductions, manualTds, isSkipped, tdsComponentCode, nativeTrace, periodBonus);
 
     private static PayRunEmployee BuildEmployeeCore(int payRunId, PayRunSourceEmployee employee, string setupJson, string payPeriod,
         int totalWorkingDays, decimal? presentDays, decimal payableDays, IEnumerable<PayrollAdjustment> adjustments,
         decimal manualOneTimeEarnings, decimal manualOneTimeDeductions, decimal manualTds, bool isSkipped,
-        string tdsComponentCode, List<PayrollSimulationLine>? nativeTrace)
+        string tdsComponentCode, List<PayrollSimulationLine>? nativeTrace, PayrollComponent? periodBonus)
     {
         if (employee.LocationParts is { } locationPeriod && locationPeriod.PayPeriod != payPeriod)
             throw new InvalidOperationException("Location attendance allocations belong to another payroll period.");
@@ -901,7 +920,7 @@ AND NOT EXISTS (
                 nativeTrace?.RemoveAll(line => line.Code == row.Component.Code);
                 continue;
             }
-            var amount = isSkipped ? 0 : row.EarnedOverride ?? (row.DailyRate is decimal rate ? decimal.Round(rate * payableDays, 2) : row.Component.ProRata ? decimal.Round(row.Monthly * factor, 2) : row.Monthly);
+            var amount = isSkipped ? 0 : PayrollEarnedAmount(row, factor, payableDays);
             if (row.LocationParts is not null)
                 lines.Add(new { Id = row.Component.Code, row.Component.Name, row.Component.Category, row.Component.ComponentRole, row.Component.StatutoryType, monthlyAmount = row.Monthly, amount, ProRata = false, locationParts = row.LocationParts });
             else if (row.DailyRate is decimal dailyRate)
@@ -974,6 +993,19 @@ AND NOT EXISTS (
         var adjustmentRows = adjustments.ToList();
         var oneTimeEarnings = isSkipped ? 0 : manualOneTimeEarnings + adjustmentRows.Where(IsCashAdjustmentEarning).Sum(item => item.Amount);
         var oneTimeDeductions = isSkipped ? 0 : manualOneTimeDeductions + adjustmentRows.Where(IsDeduction).Sum(item => item.Amount);
+        if (!isSkipped && periodBonus is not null)
+        {
+            var (bonusAmount, basicAmount, basis) = CalculatePeriodBonus(periodBonus, employee, salary, adjustmentRows, totalWorkingDays, presentDays, payableDays, factor);
+            if (bonusAmount > 0)
+            {
+                oneTimeEarnings += bonusAmount;
+                if (periodBonus.Taxable) taxableEarned += bonusAmount;
+                lines.Add(new { Id = periodBonus.Code, periodBonus.Name, periodBonus.Category, monthlyAmount = bonusAmount, amount = bonusAmount, ProRata = false,
+                    periodBonus = new { periodBonus.Id, periodBonus.Formula, basis, baseAmount = basicAmount } });
+                AddNativeScalarCurrencyStage(nativeTrace, periodBonus.Code, periodBonus.Name, periodBonus.Category,
+                    bonusAmount, bonusAmount, "Native calculated period bonus");
+            }
+        }
         var tds = isSkipped ? 0 : Math.Max(0, manualTds);
         if (tds > 0)
         {
@@ -1518,7 +1550,7 @@ AND NOT EXISTS (
         Bool(element, "proRata", true),
         Bool(element, "active", true),
         (int)NumberFrom(Text(element, "priority", "999")),
-        Text(element, "payType", "Fixed Pay"), Bool(element, "taxable", true));
+        Text(element, "payType", "Fixed Pay"), Bool(element, "taxable", true), Text(element, "componentType"));
 
     private static SalaryStructureSetup ReadStructure(JsonElement element)
     {
@@ -1627,7 +1659,7 @@ AND NOT EXISTS (
     private sealed record PayrollPipelineStep(int Number, string Name);
     private sealed record SalaryStructureSetup(string Id, string ClientId, string AnnualCtc, List<SalaryStructureLine> Lines, bool Active);
     private sealed record SalaryStructureLine(string ComponentId, string Value, string CalculationType, string Formula, string BaseComponent, string ProRataOverride, string RoundingMode);
-    private sealed record PayrollComponent(string Id, string Code, string Name, string Category, string ComponentRole, string StatutoryType, string CalculationType, string Value, string Formula, string BaseComponent, bool ProRata, bool Active, int Priority, string PayType, bool Taxable = true);
+    private sealed record PayrollComponent(string Id, string Code, string Name, string Category, string ComponentRole, string StatutoryType, string CalculationType, string Value, string Formula, string BaseComponent, bool ProRata, bool Active, int Priority, string PayType, bool Taxable = true, string ComponentType = "");
     private sealed record ProfessionalTaxSetup(bool Enabled, string DefaultState, string Cycle, List<ProfessionalTaxSlab> Slabs);
     private sealed record ProfessionalTaxSlab(string State, decimal SalaryFrom, decimal? SalaryTo, decimal DeductionAmount, DateTime? EffectiveFrom, DateTime? EffectiveTo, string Gender, bool Active);
     private sealed record CalculatedPayrollComponent(PayrollComponent Component, decimal Monthly, PfComponentSnapshot? PfPolicy = null, decimal? DailyRate = null,
@@ -1786,6 +1818,7 @@ VALUES (@PayRunId,@EmployeeId,@StepNumber,@StepName,@StartTime,@EndTime,@Duratio
             var code = Text(element, "Id");
             if (string.IsNullOrWhiteSpace(code)) continue;
             var category = Text(element, "Category");
+            var hasBonus = element.TryGetProperty("periodBonus", out var bonus);
             traces.Add(new PayrollCalculationTrace
             {
                 PayRunId = row.PayRunId,
@@ -1795,9 +1828,9 @@ VALUES (@PayRunId,@EmployeeId,@StepNumber,@StepName,@StartTime,@EndTime,@Duratio
                 ComponentName = Text(element, "Name", code),
                 ParentComponentCode = category == "Summary" ? "" : "GROSS",
                 TraceOrder = order++,
-                RuleUsed = category,
-                FormulaUsed = element.TryGetProperty("rate", out _) ? "Daily rate * attendance payable days" : element.TryGetProperty("pfPolicy", out _) ? "Sum of effective PF segments; round once after aggregation" : Bool(element, "ProRata", false) ? "MonthlyAmount * PayableDays / TotalWorkingDays" : "Configured amount",
-                BaseAmount = NumberFrom(Text(element, "monthlyAmount")),
+                RuleUsed = hasBonus ? "Calculated period bonus" : category,
+                FormulaUsed = hasBonus ? Trunc(Text(bonus, "Formula"), 500) : element.TryGetProperty("rate", out _) ? "Daily rate * attendance payable days" : element.TryGetProperty("pfPolicy", out _) ? "Sum of effective PF segments; round once after aggregation" : Bool(element, "ProRata", false) ? "MonthlyAmount * PayableDays / TotalWorkingDays" : "Configured amount",
+                BaseAmount = NumberFrom(hasBonus ? Text(bonus, "baseAmount") : Text(element, "monthlyAmount")),
                 Factor = Bool(element, "ProRata", false) ? factor : 1,
                 CalculatedAmount = NumberFrom(Text(element, "amount")),
                 InputJson = JsonSerializer.Serialize(new { row.PayableDays, TotalWorkingDays = totalWorkingDays, row.PresentDays }),

@@ -100,6 +100,28 @@ test('bulk salary component download and re-upload use only the selected columns
   ])
 })
 
+test('a location-scoped salary workbook keeps its original roster and units during upload', async () => {
+  const first = employee(11), other = employee(12, 42, '82')
+  const otherTemplate = { ...template, id: 82, name: 'Monthly site', lines: [{ componentId: '4', calculationType: 'Fixed Amount', value: '0' }] }
+  const context = { clientId: 42, employees: [first, other], setup: { salaryStructures: [template, otherTemplate], salaryComponents: components },
+    locationRules: { clientId: 42, bindings: [], rules: [] } }
+  let sheets, output
+  const workbook = salaryComponentsWorkbook(async () => sheets, value => { output = value; return new Blob(['xlsx']) })
+  assert.throws(() => workbook.buildEmployeeSalaryComponentsWorkbook(context), /both monthly amounts and daily rates/)
+  const downloaded = workbook.buildEmployeeSalaryComponentsWorkbook({ ...context, employees: [first] }, ['4'])
+  assert.deepEqual(downloaded[0].rows.map(row => row[0]), ['Employee ID', '11'])
+  assert.deepEqual(downloaded[1].rows.filter(row => row[0] === 'Employee').map(row => row[1]), ['11'])
+  sheets = downloaded.map(({ name, rows: [headers, ...rows] }) => ({ name, headers, rows: rows.map(row => row.map(String)) }))
+  sheets[0].rows[0][3] = '80'
+  const file = new File(['fixture'], 'employee-salary-components.xlsx')
+  await assert.rejects(workbook.prepareEmployeeSalaryComponentsUpload(file, context, new Set([12])), /outside the selected employees/)
+  assert.ok((await workbook.prepareEmployeeSalaryComponentsUpload(file, context)).file)
+  assert.equal(output[0].rows[0][4], 'RATE · Daily rate [SALARY_INPUT:4]')
+  assert.deepEqual(output[0].rows[1], ['11', 'SYN-11', '81', 'Recurring', '80'])
+  sheets[0].rows.push(['12', 'SYN-12', 'Synthetic Employee', '90'])
+  await assert.rejects(workbook.prepareEmployeeSalaryComponentsUpload(file, context), /Employee ID and code must match/)
+})
+
 test('payroll upload and update templates keep core fields and round-trip only the selected salary inputs', async () => {
   const config = { clientId: 42, templateId: '81', employees: [employee()], locations: [], operation: 'update',
     setup: { salaryStructures: [template], salaryComponents: components }, locationRules: { clientId: 42, bindings: [], rules: [] } }

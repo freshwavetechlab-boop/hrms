@@ -7,7 +7,7 @@ import { createRequire } from 'node:module'
 const require = createRequire(import.meta.url), ts = require('typescript'), react = require('react'), jsx = require('react/jsx-runtime')
 const root = fileURLToPath(new URL('../src/', import.meta.url))
 const symbol = name => Object.assign(() => null, { displayName: name })
-const antd = Object.fromEntries(['Alert', 'Button', 'Checkbox', 'Drawer', 'Dropdown', 'Input', 'Segmented', 'Select'].map(name => [name, symbol(name)]))
+const antd = Object.fromEntries(['Alert', 'Button', 'Checkbox', 'Drawer', 'Dropdown', 'Input', 'Modal', 'Segmented', 'Select', 'Spin', 'Tag'].map(name => [name, symbol(name)]))
 const FormulaInput = symbol('SalaryFormulaInput'), ComponentsPanel = symbol('SalaryTemplateComponents')
 const equalDeps = (a, b) => a && b && a.length === b.length && a.every((value, index) => Object.is(value, b[index]))
 
@@ -102,28 +102,78 @@ test('Main formula edits still select and update their line while preserving aut
   assert.equal(other.props.reviewSyntax, false); assert.equal(other.props.reviewTokens, undefined)
 })
 
-async function designer(saveResult = true) {
+async function designer(saveResult = true, options = {}) {
   const originalWindow = globalThis.window, listeners = new Map(), writes = [], saves = [], opened = []
   globalThis.window = { addEventListener: (name, fn) => listeners.set(name, fn), removeEventListener: name => listeners.delete(name), confirm: () => true }
   const structure = { id: 70, clientId: '42', name: 'Main template', annualCtc: '120000', active: true, lines: structuredClone(lines) }
   const catalogue = { loading: false, error: '', values: [{ token: 'BASIC', componentId: '1', meaning: 'Monthly Basic', source: 'Template', unit: 'Amount', availability: 'Available' }], reload() {} }
   const transports = new Proxy({}, { get: (_target, name) => name === 'getLocationSalaryRules' ? async clientId => ({ ok: true, data: { clientId, revision: 3, locations: [], rules: [], bindings: [] } }) : async (...args) => { writes.push({ name: String(name), args }); throw Error('Designer must not write location bindings') } })
-  const defaults = Object.fromEntries(['RecruitmentRecordList', 'PayrollScopeSelect', 'SalaryTemplateDeleteDialog', 'SalaryFieldHelp', 'PayrollAdvisor', 'PayrollSimulation', 'SalaryTemplateExcelExtractor', 'SalaryTemplateExcelDownload'].map(name => ['./' + name, { default: symbol(name) }]))
+  const defaults = Object.fromEntries(['RecruitmentRecordList', 'PayrollScopeSelect', 'SalaryTemplateDeleteDialog', 'SalaryTemplateBulkDeleteDialog', 'SalaryTemplateApplyEmployees', 'SalaryFieldHelp', 'PayrollAdvisor', 'PayrollSimulation', 'SalaryTemplateExcelExtractor', 'SalaryTemplateExcelDownload'].map(name => ['./' + name, { default: symbol(name) }]))
   const host = mount('SalaryTemplateDesigner', setProps => ({ fixedClientId: 42, clients: [{ id: 42, code: 'C42', name: 'Synthetic client', isActive: true }], components,
-    structure: structuredClone(structure), templates: [structuredClone(structure)], onTemplateDeleted() {}, setStructure: value => setProps({ structure: value }),
-    onOpenLocationSalaryRules: (...args) => opened.push(args), saveTemplate: async (...args) => { saves.push(args); return saveResult } }), {
+    structure: structuredClone(structure), templates: [structuredClone(structure), ...(options.templates || [])], onTemplateDeleted() {}, setStructure: value => setProps({ structure: value }),
+    onTemplatesBulkDeleted: options.onTemplatesBulkDeleted || (() => {}), onOpenLocationSalaryRules: (...args) => opened.push(args), saveTemplate: async (...args) => { saves.push(args); return saveResult } }), {
     ...defaults, './SalaryFormulaInput': { default: FormulaInput }, './SalaryTemplateComponents': { default: ComponentsPanel },
     './layout/AppPageHeader': { PageHeaderPortal: symbol('PageHeaderPortal') },
-    './AuthGate': { useAuthSession: () => ({ user: { id: 1, permissions: ['settings.manage'] } }) },
+    './AuthGate': { useAuthSession: () => ({ user: { id: 1, isActive: true, permissions: options.permissions ?? ['settings.manage'] }, originalUser: options.originalUser }) },
     '../hooks/useRecruitmentPreferences': { RecruitmentViewContext: { Provider: symbol('ViewProvider') } },
     '../services/locationSalaryRulesService': transports, '../services/apiClient': transports,
     '../services/payrollCalculationService': { usePayrollCatalogue: () => catalogue, valueOptions: items => items.map(item => ({ value: item.token, label: item.token })), valueHints: () => '' },
     '../services/payrollAdvisorService': { reviewSnapshot: () => ({}) }, '../utils/salary': { calculateSalaryDetails: () => [] },
   })
   await host.settle()
-  host.one(node => node.type === 'button' && node.props.children === 'Components & formulas').props.onClick(); await host.settle()
+  if (!options.list) {
+    host.one(node => node.type === 'button' && node.props.children === 'Components & formulas').props.onClick(); await host.settle()
+  }
   return { host, saves, writes, opened, structure, close: () => { globalThis.window = originalWindow } }
 }
+
+test('salary template bulk selection includes only owned templates and scopes the review to the selected client', async () => {
+  const additional = (id, clientId) => ({ id, clientId, name: `Template ${id}`, annualCtc: '', active: true, lines: [] })
+  const fixture = await designer(true, { list: true, originalUser: { permissions: ['settings.manage'] },
+    templates: [additional(71, '42;99'), additional(72, ''), additional(73, '99')] })
+  try {
+    const { host } = fixture, list = () => host.one(node => node.type?.displayName === 'RecruitmentRecordList').props
+    assert.deepEqual(list().rows.map(row => row.id), [70, 71, 72])
+    assert.equal(list().rowSelection.getCheckboxProps(list().rows[2]).disabled, true)
+    assert.equal(host.button('Delete selected').props.disabled, true)
+    list().rowSelection.onChange(['70', '71', '72', '73', '70']); host.render()
+    assert.deepEqual(list().rowSelection.selectedRowKeys, [70, 71])
+    host.button('Delete selected (2)').props.onClick(); host.render()
+    const dialog = host.one(node => node.type?.displayName === 'SalaryTemplateBulkDeleteDialog')
+    assert.equal(dialog.props.clientId, 42)
+    assert.deepEqual(dialog.props.templateIds, [70, 71])
+  } finally { fixture.close() }
+})
+
+test('bulk deletion requires a verified preview and stops after a conflicting version', async () => {
+  const calls = [], completed = []
+  const templateIds = [70, 71], clientId = 42
+  const preview = { clientId, templates: [{ id: 70, name: 'Owned', shared: false }, { id: 71, name: 'Shared', shared: true }],
+    assignedEmployees: 4, payrollResults: 3, excelBatches: 1, problems: [], version: 'a'.repeat(64), deleted: false }
+  const host = mount('SalaryTemplateBulkDeleteDialog', { clientId, clientName: 'Synthetic client', templateIds, onClose() {}, onDeleted: result => completed.push(result) }, {
+    '../services/settingsService': { bulkDeleteClientSalaryTemplates: async (requestedClient, ids, version) => {
+      calls.push({ requestedClient, ids, version })
+      if (!version) return { ok: true, data: preview }
+      if (calls.length === 2) return { ok: false, status: 409, error: 'Records changed.' }
+      return { ok: true, data: { ...preview, deleted: true } }
+    } },
+  })
+  const modal = () => host.one(node => node.type === antd.Modal).props
+  assert.equal(modal().okButtonProps.disabled, true)
+  modal().onOk(); assert.equal(calls.length, 1)
+  await host.settle()
+  assert.equal(modal().okButtonProps.disabled, false)
+  modal().onOk(); modal().onOk(); await host.settle()
+  assert.deepEqual(calls[1], { requestedClient: clientId, ids: templateIds, version: preview.version })
+  assert.equal(calls.length, 2)
+  assert.equal(modal().okButtonProps.disabled, true)
+  assert.deepEqual(completed, [])
+  host.button('Review again').props.onClick(); await host.settle()
+  assert.equal(modal().okButtonProps.disabled, false)
+  modal().onOk(); await host.settle()
+  assert.equal(calls.length, 4)
+  assert.equal(completed[0]?.deleted, true)
+})
 
 test('designer location action receives the client and current Main lines; Save delegates only to saveTemplate', async () => {
   const fixture = await designer()
@@ -148,6 +198,61 @@ test('a rejected template Save keeps the editor and never persists location bind
     assert.equal(fixture.saves.length, 1); assert.deepEqual(fixture.writes, [])
     assert.equal(fixture.host.all(node => node.type === ComponentsPanel).length, 1)
   } finally { fixture.close() }
+})
+
+test('successful scoped save opens an optional employee assignment only for users who can assign', async () => {
+  const saved = { id: 70, clientId: '42', name: 'Saved Main template', active: true, lines }
+  for (const eligible of [true, false]) {
+    const permissions = eligible ? ['settings.manage', 'employees.manage'] : ['settings.manage']
+    const fixture = await designer(saved, { permissions })
+    try {
+      const { host } = fixture
+      const prompts = () => host.all(node => node.type?.displayName === 'SalaryTemplateApplyEmployees')
+      host.button('Save template').props.onClick(); await host.settle()
+      assert.equal(fixture.saves.length, 1)
+      assert.equal(prompts().length, eligible ? 1 : 0)
+      if (eligible) {
+        assert.equal(prompts()[0].props.clientId, 42)
+        assert.equal(prompts()[0].props.template, saved)
+        prompts()[0].props.onClose(); host.render()
+        assert.equal(prompts().length, 0)
+        assert.equal(fixture.saves.length, 1)
+      }
+    } finally { fixture.close() }
+  }
+})
+
+test('apply after save offers the existing assignment modal only to the current client’s active employees', async () => {
+  const employee = { id: 11, clientId: 42, isActive: true, workLocationId: 2 }
+  const locations = [{ id: 2, clientId: 42, state: 'Delhi' }]
+  const notify = () => {}
+  for (const hasActiveEmployee of [true, false]) {
+    const template = { id: 70, clientId: '42', name: 'Saved Main template', active: true, lines }
+    const dismissals = [], writes = []
+    const host = mount('SalaryTemplateApplyEmployees', { clientId: 42, clientName: 'Synthetic client', template, locations, onClose: () => dismissals.push(true) }, {
+      './EmployeeBulkSalaryAssignmentModal': { default: symbol('EmployeeBulkSalaryAssignmentModal') },
+      './EmployeeImportJobProgress': { default: symbol('EmployeeImportJobProgress') },
+      './ToastProvider': { useToast: () => notify },
+      '../services/apiClient': { getJsonResult: async () => ({ ok: true, data: [
+        ...(hasActiveEmployee ? [employee] : []), { ...employee, id: 12, isActive: false }, { ...employee, id: 13, clientId: 21 },
+      ] }) },
+      '../services/employeeSalaryAssignmentService': { prepareEmployeeSalaryAssignment: () => writes.push('prepare') },
+      '../services/settingsService': { startEmployeeImport: () => writes.push('start') },
+      '../services/employeeMasterChanges': {},
+    })
+    await host.settle()
+    const prompts = host.all(node => node.type?.displayName === 'EmployeeBulkSalaryAssignmentModal')
+    assert.equal(prompts.length, hasActiveEmployee ? 1 : 0)
+    if (hasActiveEmployee) {
+      assert.deepEqual(prompts[0].props.employees, [employee])
+      assert.equal(prompts[0].props.locations, locations)
+      assert.equal(prompts[0].props.afterTemplateSave, true)
+      assert.equal(prompts[0].props.canRemoveTestPayroll, false)
+      prompts[0].props.onCancel()
+    }
+    assert.deepEqual(dismissals, [true])
+    assert.deepEqual(writes, [])
+  }
 })
 
 test('native Main template editor blocks negative BASIC before saving but keeps zero and variable subtraction configurable', async () => {

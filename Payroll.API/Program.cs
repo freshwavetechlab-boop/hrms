@@ -5331,6 +5331,16 @@ app.MapGet("/api/payroll-adjustments", async (PayRunRepository repository, int? 
 .WithName("GetPayrollAdjustments")
 .WithOpenApi();
 
+app.MapGet("/api/payroll/bonus-options", async (PayRunRepository repository, int clientId, HttpContext context) =>
+{
+    if (clientId <= 0) return Results.BadRequest(new { error = "Select a client." });
+    if (!HasPermission(context, "payroll.run") || !CanAccessClient(context, clientId))
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+    return Results.Ok(await repository.ListPeriodBonusOptionsAsync());
+})
+.WithName("GetPayrollBonusOptions")
+.WithOpenApi();
+
 app.MapPost("/api/payroll-adjustments", async (PayRunRepository repository, PayrollAdjustment adjustment, HttpContext context) =>
 {
     if (!HasPermission(context, "payroll.run"))

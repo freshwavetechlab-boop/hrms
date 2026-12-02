@@ -113,7 +113,7 @@ export function buildEmployeeSalaryComponentsWorkbook(context: EmployeeSalaryCom
 }
 
 /** Translate plain public headings into the existing, reviewed salary-input import. */
-export async function prepareEmployeeSalaryComponentsUpload(file: File, context: EmployeeSalaryComponentsContext): Promise<{ file: File | null; unchangedRows: number }> {
+export async function prepareEmployeeSalaryComponentsUpload(file: File, context: EmployeeSalaryComponentsContext, allowedEmployeeIds?: ReadonlySet<number>): Promise<{ file: File | null; unchangedRows: number }> {
   if (!file.name.toLowerCase().endsWith('.xlsx')) throw Error('Upload the downloaded salary components .xlsx file.')
   const sheets = await parseImportPreviewSheets(file), data = sheets.filter(sheet => key(sheet.name) === 'SALARY COMPONENTS')
   const meta = sheets.filter(sheet => key(sheet.name) === key(metadataSheet))
@@ -136,7 +136,8 @@ export async function prepareEmployeeSalaryComponentsUpload(file: File, context:
       originalColumns.set(key(row[2] || ''), row[1])
     }
   }
-  const sheet = filterEmployeeSummaryRows(data[0]).sheet, model = employeeSalaryComponentsModel(context)
+  const sheet = filterEmployeeSummaryRows(data[0]).sheet
+  const model = employeeSalaryComponentsModel({ ...context, employees: context.employees.filter(employee => originalEmployees.has(String(employee.id))) })
   const headers = sheet.headers.map(key)
   if (new Set(headers).size !== headers.length) throw Error('A column is repeated in the uploaded workbook.')
   const identity = identityHeaders.map(header => headers.indexOf(key(header)))
@@ -160,6 +161,8 @@ export async function prepareEmployeeSalaryComponentsUpload(file: File, context:
     const original = originalEmployees.get(id)
     if (!employee || key(employee.employeeCode) !== key(code) || !original)
       throw Error(`Row ${rowNumber}: Employee ID and code must match an existing employee in this client. No new employee will be created.`)
+    if (allowedEmployeeIds && !allowedEmployeeIds.has(employee.id))
+      throw Error(`Row ${rowNumber}: ${code} is outside the selected employees. Update the selection or use a workbook downloaded for that scope.`)
     if (seen.has(employee.id)) throw Error(`Row ${rowNumber}: ${code} appears more than once. Keep one salary row per employee.`)
     seen.add(employee.id)
     const name = values[identity[2]]?.trim()

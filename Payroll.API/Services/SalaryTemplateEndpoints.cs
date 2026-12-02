@@ -22,6 +22,20 @@ public static class SalaryTemplateEndpoints
             catch (InvalidOperationException error) { return Results.BadRequest(new { error = error.Message }); }
         }).WithName("CreateClientSalaryTemplate").WithOpenApi();
 
+        app.MapPost("/api/clients/{clientId:int}/salary-templates/bulk-delete", async (int clientId,
+            SalaryTemplateBulkDeleteRequest request, SettingsRepository repository, HttpContext context) =>
+        {
+            var actor = currentUser(context);
+            if (!canAccessClient(context, clientId) || !SelectedClientAccess.IsUnrestrictedAdministrator(actor))
+                return Results.StatusCode(403);
+            try
+            {
+                return Results.Ok(await repository.BulkDeleteSalaryTemplatesAsync(clientId, request, actor.Email));
+            }
+            catch (System.Data.DBConcurrencyException error) { return Results.Conflict(new { error = error.Message }); }
+            catch (InvalidOperationException error) { return Results.BadRequest(new { error = error.Message }); }
+        }).AddEndpointFilter(HandleMappingRead).WithName("BulkDeleteClientSalaryTemplates").WithOpenApi();
+
         app.MapPut(TemplateRoute, async (int clientId, long templateId, SalaryTemplateUpdateRequest request, SettingsRepository repository, HttpContext context) =>
         {
             if (!canAccessClient(context, clientId) || !PayrollAdvisorService.CanAccess(currentUser(context), clientId)) return Results.StatusCode(403);

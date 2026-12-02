@@ -48,6 +48,9 @@
 .regular-journey-next-action button, .regular-journey-next-action a { max-width: 100%; }
 .regular-journey-next-action > .ant-btn-primary { background: var(--journey-purple); box-shadow: 0 3px 9px #7756f522; }
 .regular-journey-next-action > .ant-btn { border-radius: 9px; font-weight: 600; min-height: 35px; }
+.regular-run-bonus-control { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.regular-run-bonus-control > label { align-items: center; display: flex; flex-wrap: wrap; gap: 8px; }
+.regular-run-bonus-control .ant-select { width: min(100%, 230px); }
 .regular-journey--blocked .regular-journey-run-icon { background: var(--journey-red); }
 .regular-journey--blocked .regular-journey-status { color: var(--journey-red); }
 .regular-journey--approved .regular-journey-run-icon { background: var(--journey-green); }

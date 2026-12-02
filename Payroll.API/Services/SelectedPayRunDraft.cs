@@ -17,6 +17,8 @@ internal static class SelectedPayRunDraft
         if (request.ClientId <= 0 || !Regex.IsMatch(request.PayPeriod ?? "", @"^\d{4}-(0[1-9]|1[0-2])$") || request.TotalWorkingDays is < 1 or > 31)
             throw new SelectedPayRunConflictException("Select the exact client, pay period and 1 to 31 working-day divisor before creating a selected draft.");
         if (request.RunType != "Regular") throw new SelectedPayRunConflictException("Selected draft creation supports Regular payroll only.");
+        if (request.BonusComponentId.HasValue)
+            throw new SelectedPayRunConflictException("Use Regular Run to apply a calculated period bonus before running payroll.");
         if (request.IncludedEmployeeIds is null || request.ExcludedEmployeeIds is null || request.AdjustmentIds is null || request.AttendanceGroupIds is null
             || request.IncludedEmployeeIds.Count == 0 || request.IncludedEmployeeIds.Any(id => id <= 0)
             || request.IncludedEmployeeIds.Distinct().Count() != request.IncludedEmployeeIds.Count || request.ExcludedEmployeeIds.Count > 0)

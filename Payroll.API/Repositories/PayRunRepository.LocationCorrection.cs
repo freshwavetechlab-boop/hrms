@@ -41,10 +41,11 @@ public partial class PayRunRepository
         await LoadPfPolicyPeriodsAsync(db, tx, [employee], run.PayPeriod, setupJson);
         if (employee.PfPolicyPeriod is not null)
             throw new InvalidOperationException("Published PF period snapshots require their dated review; this location correction cannot bypass them.");
-        var row = BuildEmployee(run.Id, employee, setupJson, run.PayPeriod, run.TotalWorkingDays, present, payable, [], 0, 0, -1, false);
+        var periodBonus = ResolvePeriodBonus(SavedPeriodBonusComponentId(run.RequestJson), run.RunType, setupJson);
+        var row = BuildEmployeeForPeriod(run.Id, employee, setupJson, run.PayPeriod, run.TotalWorkingDays, present, payable, [], 0, 0, -1, false, periodBonus: periodBonus);
         var taxInputs = new List<object>();
         var tax = await CalculateMonthlyTdsAsync(db, tx, employee, row, run.PayPeriod, persistSnapshot: persistTax, recordInputs: taxInputs.Add, setupJson: setupJson);
-        if (tax.Calculated) row = BuildEmployee(run.Id, employee, setupJson, run.PayPeriod, run.TotalWorkingDays, present, payable, [], 0, 0, tax.Amount, false, tax.ComponentCode);
+        if (tax.Calculated) row = BuildEmployeeForPeriod(run.Id, employee, setupJson, run.PayPeriod, run.TotalWorkingDays, present, payable, [], 0, 0, tax.Amount, false, tax.ComponentCode, periodBonus);
         row = WithSourceTdsEvidence(row, tax);
         var hash = ExcelPayrollSetupRepository.Hash(JsonSerializer.Serialize(new { employee, attendance, setupJson, taxInputs, row.DetailsJson }));
         return new(row, hash);

@@ -1,0 +1,20 @@
+.zoho-ant-table .ant-table-row-actions .ant-btn.salary-component-clients-action {
+  background: #ecfdf5 !important;
+  border-color: #a7e3cb !important;
+  color: #16644a !important;
+}
+
+.zoho-ant-table .ant-table-row-actions .ant-btn.salary-component-clients-action:hover {
+  background: #d3f6e6 !important;
+  border-color: #55ba92 !important;
+  color: #104d39 !important;
+}
+
+.salary-component-clients-drawer .ant-drawer-footer { display: flex; justify-content: flex-end; }
+.salary-component-clients-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 16px; }
+.salary-component-clients-heading h3 { margin: 0; font-size: 16px; overflow-wrap: anywhere; }
+.salary-component-clients-list { display: grid; gap: 12px; }
+.salary-component-clients-list .ant-card-head-title { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+.salary-component-clients-list .ant-card-body { display: grid; gap: 8px; justify-items: start; }
+.salary-component-template-list { display: grid; gap: 8px; width: 100%; padding: 0; margin: 0; list-style: none; }
+.salary-component-template-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; overflow-wrap: anywhere; }

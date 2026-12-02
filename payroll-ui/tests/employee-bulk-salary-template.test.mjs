@@ -157,3 +157,67 @@ test('scoped salary-template navigation overrides an old preference once, respec
   reference = { current: 0 }; chosen = 0
   assert.equal(render({ ...props, clients: [] }).clientId, 0); assert.equal(render(props).clientId, 7, 'query applies once authorized client data arrives')
 })
+
+test('bulk salary assignment reviews only the selected location employees and refreshes a stale review', async () => {
+  const scope = pure(path.join(src, 'utils/employeeLocationScope.ts'))
+  const templates = pure(path.join(src, 'utils/employeeSalaryTemplate.ts'))
+  const employees = [
+    { id: 1, clientId: 7, isActive: true, workLocationId: 71 },
+    { id: 2, clientId: 7, isActive: true, workLocationId: 72 },
+    { id: 3, clientId: 7, isActive: true, workLocationId: 73 },
+    { id: 4, clientId: 7, isActive: false, workLocationId: 71 },
+    { id: 5, clientId: 8, isActive: true, workLocationId: 71 },
+  ]
+  const locations = [
+    { id: 71, clientId: 7, state: 'Delhi' },
+    { id: 72, clientId: 7, state: 'Delhi' },
+    { id: 73, clientId: 7, state: 'Punjab' },
+  ]
+  const requests = [], slots = []
+  let cursor = 0, applied = 0
+  const hooks = {
+    useState(initial) { const i = cursor++; if (!(i in slots)) slots[i] = initial; return [slots[i], value => { slots[i] = value }] },
+    useRef(initial) { const i = cursor++; return slots[i] ||= { current: initial } },
+    useMemo(fn) { return fn() },
+  }
+  const exports = {}
+  new Function('exports', 'require', compile(raw('components/EmployeeBulkSalaryAssignmentModal.tsx')))(exports, name => {
+    if (name === 'react') return hooks
+    if (name === 'react/jsx-runtime') return jsx
+    if (name === 'antd') return { Alert: 'Alert', Button: 'Button', Checkbox: 'Checkbox', Modal: 'Modal', Select: 'Select', Space: 'Space' }
+    if (name === '../utils/employeeLocationScope') return scope
+    if (name === '../utils/employeeSalaryTemplate') return templates
+    return { default: 'EmployeeLocationScopePicker' }
+  })
+  const props = {
+    clientId: 7, clientName: 'Synthetic client', employees, locations, initialTemplateId: '101', templates: [template()],
+    loading: false, filtered: false, canRemoveTestPayroll: true, onCancel() {},
+    async onAssign(request) {
+      requests.push(request)
+      return { ready: request.employeeIds.length, alreadyAssigned: 0, blocked: [], apply: async () => { applied++ } }
+    },
+  }
+  const render = employeeRows => { cursor = 0; return exports.default({ ...props, employees: employeeRows ?? employees }) }
+  const picker = view => walk(view, p => p.scope && p.locations === locations && typeof p.onChange === 'function')[0]
+  const main = view => walk(view, p => p.type === 'primary')[0]
+  let view = render()
+  assert.match(text(main(view).children), /Assign template \(3\)/)
+  picker(view).onChange({ state: 'delhi', locationIds: [71], employeeIds: [] })
+  view = render()
+  assert.equal(main(view).disabled, true)
+  picker(view).onChange({ state: 'delhi', locationIds: [71], employeeIds: null })
+  view = render()
+  main(view).onClick()
+  await Promise.resolve()
+  assert.deepEqual(requests, [{ employeeIds: [1], templateId: '101', removeTestPayroll: false }])
+  assert.match(text(main(render()).children), /Assign eligible \(1\)/)
+
+  const refreshed = employees.map(row => row.id === 2 ? { ...row, workLocationId: 71 } : row)
+  view = render(refreshed)
+  assert.match(text(main(view).children), /Assign template \(2\)/)
+  main(view).onClick()
+  await Promise.resolve()
+  assert.equal(applied, 0)
+  assert.deepEqual(requests[1].employeeIds, [1, 2])
+  assert.match(text(main(render(refreshed)).children), /Assign eligible \(2\)/)
+})

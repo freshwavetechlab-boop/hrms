@@ -23,6 +23,7 @@ public partial class PayRunRepository
         public PayRunSourceEmployee? Employee { get; set; }
         public PayRunAttendance? Attendance { get; set; }
         public string SetupJson { get; set; } = "";
+        public PayrollComponent? PeriodBonus { get; set; }
         public List<PayrollAdjustment> Adjustments { get; set; } = [];
         public List<object> TaxInputs { get; set; } = [];
         public List<string> Blockers { get; } = [];
@@ -227,6 +228,7 @@ VALUES(@RunId,@EmployeeId,61,'Reviewed single employee recalculation',UTC_TIMEST
             if (employee.LocationParts is not null)
                 throw new InvalidOperationException("This employee has protected location allocations requiring a separate reviewed correction. This action did not change them.");
             state.SetupJson = await PayrollDataTableStore.GetSetupJsonAsync(db, tx);
+            state.PeriodBonus = ResolvePeriodBonus(request.BonusComponentId, run.RunType, state.SetupJson);
             state.Attendance = (await GetPayRunAttendanceAsync(db, tx, run.ClientId, run.PayPeriod, employeeId)).SingleOrDefault()
                 ?? throw new InvalidOperationException("Saved monthly or dated attendance is required. No present or payable days are inferred.");
             employee.AttendancePolicySnapshot = state.Attendance.PolicySnapshot; employee.PayableOnlyAttendance = state.Attendance.PayableOnlyEvidence;
@@ -241,7 +243,8 @@ VALUES(@RunId,@EmployeeId,61,'Reviewed single employee recalculation',UTC_TIMEST
             if (error is not null) state.Blockers.Add(error);
             if (state.Blockers.Count > 0) return state;
             state.Adjustments = (await db.QueryAsync<PayrollAdjustment>("SELECT * FROM payrolladjustments WHERE PayRunId=@Id AND EmployeeId=@EmployeeId AND ClientId=@ClientId AND Status='Applied' ORDER BY Id", new { Id = run.Id, EmployeeId = employeeId, run.ClientId }, tx)).ToList();
-            state.ManualEarnings = state.Before!.OneTimeEarnings - state.Adjustments.Where(IsCashAdjustmentEarning).Sum(row => row.Amount);
+            state.ManualEarnings = state.Before!.OneTimeEarnings - state.Adjustments.Where(IsCashAdjustmentEarning).Sum(row => row.Amount)
+                - (state.PeriodBonus is null ? 0 : SavedPeriodBonusAmount(state.Before.DetailsJson));
             state.ManualDeductions = state.Before.OneTimeDeductions - state.Adjustments.Where(IsDeduction).Sum(row => row.Amount);
             if (state.ManualEarnings < 0 || state.ManualDeductions < 0) throw new InvalidOperationException("Saved one-time totals do not cover their linked applied adjustments. Review that adjustment evidence first.");
             var taxes = (await db.QueryAsync("SELECT * FROM tax_computation_snapshots WHERE pay_run_id=@RunId AND employee_id=@EmployeeId ORDER BY id", new { RunId = run.Id, EmployeeId = employeeId }, tx)).ToList();
@@ -268,13 +271,13 @@ VALUES(@RunId,@EmployeeId,61,'Reviewed single employee recalculation',UTC_TIMEST
         var days = AttendanceWorkingDays(attendance, run.TotalWorkingDays);
         var present = ClampKnownPresence(attendance.PresentDays, days); var payable = NativePayableUnits(attendance, days);
         var adjustments = state.Adjustments.Where(adjustment => adjustment.ReasonCode != EmployerCostReason).ToList();
-        var row = BuildEmployee(run.Id, employee, state.SetupJson, run.PayPeriod, days, present, payable, adjustments,
-            state.ManualEarnings, state.ManualDeductions, -1, false);
+        var row = BuildEmployeeForPeriod(run.Id, employee, state.SetupJson, run.PayPeriod, days, present, payable, adjustments,
+            state.ManualEarnings, state.ManualDeductions, -1, false, periodBonus: state.PeriodBonus);
         var taxInputs = new List<object>();
         var tax = await CalculateMonthlyTdsAsync(db, tx, employee, row, run.PayPeriod, persistSnapshot: persistTax, recordInputs: taxInputs.Add, setupJson: state.SetupJson);
         if (!persistTax) state.TaxInputs = taxInputs;
-        if (tax.Calculated) row = BuildEmployee(run.Id, employee, state.SetupJson, run.PayPeriod, days, present, payable, adjustments,
-            state.ManualEarnings, state.ManualDeductions, tax.Amount, false, tax.ComponentCode);
+        if (tax.Calculated) row = BuildEmployeeForPeriod(run.Id, employee, state.SetupJson, run.PayPeriod, days, present, payable, adjustments,
+            state.ManualEarnings, state.ManualDeductions, tax.Amount, false, tax.ComponentCode, state.PeriodBonus);
         row.DetailsJson = AppendRecalculationEmployerCosts(row.DetailsJson, state.Adjustments);
         return WithSourceTdsEvidence(row, tax);
     }
