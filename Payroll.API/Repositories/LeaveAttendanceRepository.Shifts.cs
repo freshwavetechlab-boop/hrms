@@ -119,7 +119,9 @@ VALUES(@ClientId,@ShiftCode,@ShiftName,@ShiftType,@StartTime,@EndTime,@IsOvernig
 
     private static async Task<bool> ShiftHasSchedulingReferencesAsync(MySqlConnection db, IDbTransaction tx, int id, int clientId) =>
         await db.ExecuteScalarAsync<int>(@"SELECT (SELECT COUNT(*) FROM attendance_groups WHERE client_id=@ClientId AND attendance_mode='Punch' AND (shift_id=@Id OR JSON_CONTAINS(COALESCE(allowed_shift_ids_json,JSON_ARRAY()),CAST(@Token AS JSON))))
-+ (SELECT COUNT(*) FROM attendance_shift_assignments WHERE client_id=@ClientId AND shift_id=@Id)", new { Id = id, ClientId = clientId, Token = id.ToString() }, tx) > 0;
++ (SELECT COUNT(*) FROM attendance_shift_assignments WHERE client_id=@ClientId AND shift_id=@Id)
++ (SELECT COUNT(*) FROM modulesettings WHERE client_id=@ClientId AND ModuleCode='leave_attendance'
+   AND JSON_CONTAINS(COALESCE(JSON_EXTRACT(SettingsJson,'$.attendanceIntegration.DefaultShiftIds'),JSON_ARRAY()),CAST(@Token AS JSON)))", new { Id = id, ClientId = clientId, Token = id.ToString() }, tx) > 0;
 
     private static string ShiftRowRemarks(string? original, AttendanceSettings settings, Services.AttendancePunchCalculator.Result? result)
     {

@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useEffect, useRef, type ReactNode } from 'react'
 import { CheckOutlined, ClockCircleOutlined, DownOutlined, ExclamationOutlined, LoadingOutlined, PlayCircleOutlined, SafetyCertificateOutlined } from '@ant-design/icons'
 import './RegularRunJourney.css'
 
@@ -17,6 +17,7 @@ type Props = {
   statusLabel?: string
   preparation?: boolean
   steps: JourneyStep[]
+  resumeAt?: { runId: number; stepId: string }
   action?: ReactNode
   notice?: ReactNode
   metrics: Array<{ label: string; value: string; hint?: string }>
@@ -43,7 +44,12 @@ function StepIcon({ state, index }: { state: JourneyStep['state']; index: number
   return <span>{index + 1}</span>
 }
 
-export default function RegularRunJourney({ title, subtitle, status, statusLabel, preparation = false, steps, action, notice, metrics, children }: Props) {
+export default function RegularRunJourney({ title, subtitle, status, statusLabel, preparation = false, steps, resumeAt, action, notice, metrics, children }: Props) {
+  const resumeStep = useRef<HTMLDetailsElement>(null)
+  const { runId, stepId } = resumeAt ?? {}
+  useEffect(() => {
+    if (runId && stepId) resumeStep.current?.scrollIntoView({ block: 'start', inline: 'nearest' })
+  }, [runId, stepId])
   const completed = steps.filter(step => step.state === 'done').length
   const Icon = status === 'approved' ? SafetyCertificateOutlined : status === 'blocked' ? ExclamationOutlined : status === 'running' ? LoadingOutlined : status === 'approval' ? ClockCircleOutlined : PlayCircleOutlined
 
@@ -72,7 +78,7 @@ export default function RegularRunJourney({ title, subtitle, status, statusLabel
         <section className="regular-journey-checklist" aria-label="Payroll checklist">
           <div className="regular-journey-checklist-heading"><h3>{preparation ? 'Before you run' : 'Run checklist'}</h3><span>{preparation ? 'Saved inputs only' : 'Check. Review. Approve.'}</span></div>
           <div className="regular-journey-steps">
-            {steps.map((step, index) => <details key={`${step.id}:${step.state}`} className={`regular-journey-step is-${step.state}`} open={step.state === 'active' || step.state === 'blocked'}>
+            {steps.map((step, index) => <details key={`${step.id}:${step.state}`} ref={step.id === stepId ? resumeStep : undefined} className={`regular-journey-step is-${step.state}`} open={step.state === 'active' || step.state === 'blocked'}>
               <summary>
                 <span className="regular-journey-step-icon" aria-hidden="true"><StepIcon state={step.state} index={index} /></span>
                 <span className="regular-journey-step-copy"><strong>{step.title}</strong><span>{step.detail}</span></span>

@@ -1,5 +1,4 @@
 using System.Data;
-using System.Globalization;
 using System.Text;
 using Dapper;
 using MySqlConnector;
@@ -15,7 +14,7 @@ public sealed record WeeklyOffAttendanceResult(IReadOnlyList<WeeklyOffResolvedDa
 }
 
 /// <summary>One bulk-loaded resolver for payroll previews and every attendance writer. Publishing never calls this service.</summary>
-public static class WeeklyOffAttendanceService
+public static partial class WeeklyOffAttendanceService
 {
     private sealed record EmployeeScope(int EmployeeId, int WorkLocationId);
     private sealed record Policy(int EmployeeId, string WorkWeek, int StartDay, int EndDay);
@@ -44,13 +43,21 @@ public static class WeeklyOffAttendanceService
 FROM attendance_group_employees a JOIN attendance_groups g ON g.id=a.attendance_group_id AND g.client_id=@ClientId AND g.is_active=TRUE
 WHERE a.employee_id IN @Ids ORDER BY g.id", new { ClientId = clientId, Ids = ids }, tx)).GroupBy(x => x.EmployeeId).ToDictionary(g => g.Key, g => g.First());
         var preferences = (await db.QueryAsync<Preference>(@"SELECT COALESCE(work_location_id,0) WorkLocationId,work_week WorkWeek,attendance_cycle_start_day StartDay,attendance_cycle_end_day EndDay
-FROM leave_attendance_preferences WHERE client_id=@ClientId ORDER BY id", new { ClientId = clientId }, tx)).ToList();
-        foreach (var employee in employees.Where(e => !policies.ContainsKey(e.EmployeeId)))
+FROM leave_attendance_preferences WHERE client_id=@ClientId ORDER BY id DESC", new { ClientId = clientId }, tx))
+            .GroupBy(p => p.WorkLocationId).ToDictionary(g => g.Key, g => g.First());
+        var clientWorkWeek = preferences.GetValueOrDefault(0)?.WorkWeek?.Trim();
+        if (string.IsNullOrEmpty(clientWorkWeek)) clientWorkWeek = LeaveAttendanceRepository.DefaultPolicyWorkWeek;
+        foreach (var employee in employees)
         {
-            var pref = preferences.FirstOrDefault(p => p.WorkLocationId == employee.WorkLocationId) ?? preferences.FirstOrDefault(p => p.WorkLocationId == 0);
-            // Keep the existing payroll/ESS cycle fallback. Preferences supply the
-            // workweek; changing legacy cycle assignment is a separate operation.
-            policies[employee.EmployeeId] = new(employee.EmployeeId, pref?.WorkWeek ?? "", 1, 31);
+            var policy = policies.GetValueOrDefault(employee.EmployeeId);
+            var workWeek = policy?.WorkWeek?.Trim();
+            var locationPreference = preferences.GetValueOrDefault(employee.WorkLocationId);
+            if (string.IsNullOrEmpty(workWeek)) workWeek = locationPreference?.WorkWeek?.Trim();
+            if (string.IsNullOrEmpty(workWeek)) workWeek = clientWorkWeek;
+            var defaultCycle = locationPreference ?? preferences.GetValueOrDefault(0);
+            policies[employee.EmployeeId] = policy is null
+                ? new(employee.EmployeeId, workWeek, defaultCycle?.StartDay ?? 1, defaultCycle?.EndDay ?? 31)
+                : policy with { WorkWeek = workWeek };
         }
         var weeks = (await db.QueryAsync<WeekConfig>("SELECT ClientId,Value,COALESCE(CAST(ConfigJson AS CHAR),'') ConfigJson FROM dropdownmasters WHERE Type='Work Week' AND IsActive=TRUE AND ClientId IN (0,@ClientId) ORDER BY ClientId DESC,Id", new { ClientId = clientId }, tx))
             .GroupBy(w => w.Value, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First().ConfigJson, StringComparer.OrdinalIgnoreCase);
@@ -89,14 +96,7 @@ FROM employee_daily_attendance WHERE client_id=@ClientId AND employee_id IN @Ids
         if (ids.Length == 0) return new([], []);
         var context = await LoadAsync(db, tx, clientId, ids);
         var recorded = (await ReadDaysAsync(db, tx, clientId, ids, from.AddDays(-31), to.AddDays(31))).ToList();
-        var holidays = (await db.QueryAsync<Holiday>(@"SELECT id Id,name Name,start_date StartDate,end_date EndDate,all_locations AllLocations
-FROM holidays WHERE client_id=@ClientId AND start_date<=@ToDate AND end_date>=@FromDate ORDER BY start_date,id",
-            new { ClientId = clientId, FromDate = from.Date, ToDate = to.Date }, tx)).ToList();
-        if (holidays.Count > 0)
-        {
-            var locations = (await db.QueryAsync<(int HolidayId, int WorkLocationId)>("SELECT holiday_id HolidayId,work_location_id WorkLocationId FROM holiday_locations WHERE holiday_id IN @Ids", new { Ids = holidays.Select(day => day.Id).ToArray() }, tx)).ToLookup(row => row.HolidayId, row => row.WorkLocationId);
-            foreach (var holiday in holidays) holiday.WorkLocationIds = locations[holiday.Id].ToList();
-        }
+        var holidays = await ReadPolicyHolidaysAsync(db, tx, clientId, from, to, includeRestricted: true);
         var recordedDays = recorded.Select(day => new WeeklyOffAttendanceDay(day.EmployeeId, day.Date, day.Status, day.PayableValue)).ToArray();
         var schedules = context.Policies.Values.Select(policy => new ManualLocationCalendarSchedule(policy.EmployeeId, context.WorkLocations.GetValueOrDefault(policy.EmployeeId), policy.WorkWeek, context.WorkWeeks.GetValueOrDefault(policy.WorkWeek))).ToArray();
         var saved = ManualLocationPolicyCalendar.Seed(recordedDays, schedules,
@@ -261,11 +261,13 @@ WHERE r.ClientId=@ClientId AND e.EmployeeId IN @Ids AND r.Status NOT IN ('Draft'
         var resolvedByEmployee = resolved.GroupBy(d => d.EmployeeId).ToDictionary(g => g.Key, g => g.ToArray());
         foreach (var key in changedMonths.Where(k => !locked.Contains(k)))
         {
+            monthly.TryGetValue(key, out var previous);
+            if (previous is not null && !MonthlyPayrollCalendar.UsesCalendarDivisor(previous.SourceType)) continue;
             if (requestedMonthly is not null && !requestedMonthly.Contains(key.EmployeeId)
-                && (!monthly.TryGetValue(key, out var previous) || previous.SourceType != "Date-wise")) continue;
-            if (preserveManualMonthly && monthly.TryGetValue(key, out var saved) && saved.SourceType != "Date-wise") continue;
+                && previous?.SourceType != "Date-wise") continue;
+            if (preserveManualMonthly && previous is not null && previous.SourceType != "Date-wise") continue;
             var policy = context.Policies[key.EmployeeId];
-            var cycle = CycleRange(key.Month, policy.StartDay, policy.EndDay);
+            var cycle = MonthlyPayrollCalendar.CycleRange(key.Month, policy.StartDay, policy.EndDay);
             var days = resolvedByEmployee.GetValueOrDefault(key.EmployeeId, []).Where(d => d.Date >= cycle.Start && d.Date <= cycle.End).ToArray();
             if (days.Length == 0) continue;
             // Only affected WOs are rewritten. Other days retain their saved entitlement,
@@ -275,8 +277,9 @@ WHERE r.ClientId=@ClientId AND e.EmployeeId IN @Ids AND r.Status NOT IN ('Draft'
             var paid = days.Sum(Payable);
             var used = days.Where(d => d.Status == "WO" && d.RuleVersionId is not null).Select(d => $"v{d.RuleVersionNumber}:{d.RuleVersionId}").Distinct();
             var remarks = $"Rolled up from date-wise attendance; WO rules {string.Join(",", used)}; pending {days.Count(d => d.Pending)}";
-            summaries.Add(new { EmployeeId = key.EmployeeId, Month = key.Month, WorkingDays = days.Length,
-                PresentDays = days.Where(d => d.Status == "Present").Sum(d => d.PayableValue), PayableDays = paid, LopDays = Math.Max(0, days.Length - paid), Remarks = remarks[..Math.Min(600, remarks.Length)] });
+            var workingDays = (cycle.End - cycle.Start).Days + 1;
+            summaries.Add(new { EmployeeId = key.EmployeeId, Month = key.Month, WorkingDays = workingDays,
+                PresentDays = days.Where(d => d.Status == "Present").Sum(d => d.PayableValue), PayableDays = paid, LopDays = Math.Max(0, workingDays - paid), Remarks = remarks[..Math.Min(600, remarks.Length)] });
         }
         foreach (var chunk in summaries.Chunk(400))
         {
@@ -289,23 +292,11 @@ WHERE r.ClientId=@ClientId AND e.EmployeeId IN @Ids AND r.Status NOT IN ('Draft'
                 foreach (var property in chunk[i].GetType().GetProperties()) parameters.Add(property.Name + i, property.GetValue(chunk[i]));
             }
             await db.ExecuteAsync($@"INSERT INTO employee_monthly_attendance(client_id,employee_id,attendance_month,working_days,present_days,payable_days,lop_days,source_type,remarks) VALUES {values}
-ON DUPLICATE KEY UPDATE working_days=VALUES(working_days),present_days=VALUES(present_days),payable_days=VALUES(payable_days),lop_days=VALUES(lop_days),source_type='Date-wise',remarks=VALUES(remarks)", parameters, tx);
+{MonthlyPayrollCalendar.DateWiseMonthlyUpsert}", parameters, tx);
         }
         return true;
     }
 
-    internal static (DateTime Start, DateTime End, string Month) CycleFor(DateTime date, int startDay, int endDay)
-    {
-        startDay = Math.Clamp(startDay, 1, 31); endDay = Math.Clamp(endDay, 1, 31);
-        var endMonth = new DateTime(date.Year, date.Month, 1);
-        if (startDay > endDay && date.Day > endDay) endMonth = endMonth.AddMonths(1);
-        var startMonth = startDay > endDay ? endMonth.AddMonths(-1) : endMonth;
-        return (Day(startMonth, startDay), Day(endMonth, endDay), endMonth.ToString("yyyy-MM", CultureInfo.InvariantCulture));
-    }
-    private static (DateTime Start, DateTime End) CycleRange(string month, int startDay, int endDay)
-    {
-        var endMonth = DateTime.ParseExact(month + "-01", "yyyy-MM-dd", CultureInfo.InvariantCulture);
-        return (Day(startDay > endDay ? endMonth.AddMonths(-1) : endMonth, startDay), Day(endMonth, endDay));
-    }
-    private static DateTime Day(DateTime month, int day) => new(month.Year, month.Month, Math.Clamp(day, 1, DateTime.DaysInMonth(month.Year, month.Month)));
+    internal static (DateTime Start, DateTime End, string Month) CycleFor(DateTime date, int startDay, int endDay) =>
+        MonthlyPayrollCalendar.CycleForDate(date, startDay, endDay);
 }

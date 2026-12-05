@@ -1,0 +1,73 @@
+.client-profile-drawer .ant-drawer-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: clamp(12px, 2.4vw, 24px);
+  background: var(--ant-color-bg-layout, #f5f7fb);
+}
+
+.client-profile-drawer .ant-drawer-footer {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.client-profile-drawer .ant-card {
+  min-width: 0;
+  flex-shrink: 0;
+}
+
+.client-profile-drawer .ant-card-head-title { white-space: normal; }
+.client-profile-drawer h3 { margin: 0; font-size: 14px; }
+.client-profile-drawer h3 > .anticon { margin-inline-end: 4px; color: var(--ant-color-primary, #0b6fad); }
+.client-profile-drawer .ant-alert + .ant-smart-table { margin-top: 12px; }
+
+.client-profile-summary > .ant-card-body { padding: clamp(12px, 2.4vw, 20px); }
+
+.client-profile-identity {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: center;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--ant-color-border-secondary, #e5e9f1);
+}
+
+.client-profile-identity > :first-child { min-width: 0; }
+.client-profile-identity h2 {
+  margin: 0 0 6px;
+  font-size: clamp(18px, 2.6vw, 24px);
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+.client-profile-meta {
+  display: flex;
+  gap: 6px 10px;
+  flex-wrap: wrap;
+  align-items: center;
+  color: var(--ant-color-text-secondary, #667085);
+  overflow-wrap: anywhere;
+}
+
+.client-profile-metrics,
+.client-profile-contacts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin: 14px 0 0;
+}
+
+.client-profile-metrics > div {
+  padding: clamp(6px, 1.5vw, 12px);
+  border: 1px solid var(--ant-color-border-secondary, #e5e9f1);
+  border-radius: 8px;
+  background: var(--ant-color-fill-quaternary, #fafbfc);
+}
+
+.client-profile-drawer dt { color: var(--ant-color-text-secondary, #667085); font-size: 12px; }
+.client-profile-drawer dd { margin: 3px 0 0; font-weight: 550; overflow-wrap: anywhere; }
+.client-profile-metrics dd { font-size: clamp(16px, 2.5vw, 24px); line-height: 1.25; font-variant-numeric: tabular-nums; }
+.client-profile-contacts { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px; margin-top: 0; }
+.client-profile-contacts dt > .anticon { margin-inline-end: 3px; }
+.client-profile-contacts dd { white-space: pre-wrap; }
+.client-profile-location-name { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }

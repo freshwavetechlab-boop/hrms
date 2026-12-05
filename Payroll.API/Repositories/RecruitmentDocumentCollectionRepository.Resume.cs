@@ -26,10 +26,14 @@ public sealed partial class RecruitmentDocumentCollectionRepository
         IReadOnlyList<RecruitmentRequestedDocument> selections, IReadOnlyList<AttachmentFieldConfiguration> available)
     {
         var previousIds = previous.Select(requirement => requirement.FieldConfigurationId).ToHashSet();
+        var resumeIds = available.Where(field => AttachmentRepository.JoiningDocumentKind(field) == "RESUME")
+            .Select(field => field.Id).ToHashSet();
+        // A new mail draft may use today's CV default. A previously issued link
+        // keeps its original saved requirements on retry.
         return previous.All(requirement => selections.Any(selection => selection.FieldConfigurationId == requirement.FieldConfigurationId
-                && selection.Required == requirement.Required))
-            && selections.Where(selection => !previousIds.Contains(selection.FieldConfigurationId)).All(selection => !selection.Required
-                && available.Any(field => field.Id == selection.FieldConfigurationId && AttachmentRepository.JoiningDocumentKind(field) == "RESUME"));
+                && (selection.Required == requirement.Required || resumeIds.Contains(selection.FieldConfigurationId))))
+            && selections.Where(selection => !previousIds.Contains(selection.FieldConfigurationId))
+                .All(selection => resumeIds.Contains(selection.FieldConfigurationId));
     }
 
     private static async Task ValidateCollectedResumeCandidateAsync(MySqlConnection db, MySqlTransaction tx, long candidateId)

@@ -4,10 +4,12 @@ using System.Text.Json;
 using Dapper;
 using MySqlConnector;
 using Payroll.API.Models;
+using Payroll.API.Services;
 
 namespace Payroll.API.Repositories;
 
-public class ScheduledJobRepository(IConfiguration configuration, NotificationRepository notifications, ReportingRepository reporting, WorkflowRepository workflows, ILogger<ScheduledJobRepository> logger)
+public partial class ScheduledJobRepository(IConfiguration configuration, NotificationRepository notifications, ReportingRepository reporting, WorkflowRepository workflows, ILogger<ScheduledJobRepository> logger,
+    AttendancePayrollScheduledRunner attendancePayrollRunner)
 {
     public const string NotificationHandler = "NOTIFICATION_QUEUE_DISPATCH";
     public const string LeaveAccrualHandler = "LEAVE_MONTHLY_ACCRUAL";
@@ -133,20 +135,25 @@ SELECT LAST_INSERT_ID();", request);
         return await db.QueryFirstOrDefaultAsync<ScheduledJobAction>("SELECT * FROM scheduled_job_actions WHERE Id=@Id", new { request.Id });
     }
 
-    public async Task<IEnumerable<ScheduledJob>> GetAsync()
+    public async Task<IEnumerable<ScheduledJob>> GetAsync(bool includeAttendancePayroll = true)
     {
         await using var db = Db();
         await db.OpenAsync();
-        return await db.QueryAsync<ScheduledJob>("SELECT * FROM scheduled_jobs ORDER BY JobName");
+        var jobs = await db.QueryAsync<ScheduledJob>(@"SELECT * FROM scheduled_jobs
+WHERE @IncludeAttendancePayroll OR HandlerKey<>@AttendancePayrollHandler ORDER BY JobName",
+            new { IncludeAttendancePayroll = includeAttendancePayroll, AttendancePayrollHandler });
+        return jobs.Select(job => job.HandlerKey == AttendancePayrollHandler ? WithUtcAttendanceNextRun(job) : job);
     }
 
-    public async Task<IEnumerable<ScheduledJobRun>> GetRunsAsync(int? jobId, int limit = 100)
+    public async Task<IEnumerable<ScheduledJobRun>> GetRunsAsync(int? jobId, int limit = 100, bool includeAttendancePayroll = true)
     {
         await using var db = Db();
         await db.OpenAsync();
-        return await db.QueryAsync<ScheduledJobRun>(@"SELECT * FROM scheduled_job_runs
-WHERE (@JobId IS NULL OR JobId=@JobId)
-ORDER BY StartedAt DESC LIMIT @Limit", new { JobId = jobId, Limit = Math.Clamp(limit, 10, 500) });
+        return await db.QueryAsync<ScheduledJobRun>(@"SELECT r.* FROM scheduled_job_runs r
+WHERE (@JobId IS NULL OR r.JobId=@JobId)
+AND (@IncludeAttendancePayroll OR NOT EXISTS (SELECT 1 FROM scheduled_jobs j WHERE j.Id=r.JobId AND j.HandlerKey=@AttendancePayrollHandler))
+ORDER BY r.StartedAt DESC LIMIT @Limit", new { JobId = jobId, Limit = Math.Clamp(limit, 10, 500),
+            IncludeAttendancePayroll = includeAttendancePayroll, AttendancePayrollHandler });
     }
 
     public async Task<ScheduledJob?> SaveAsync(ScheduledJobSaveRequest request)
@@ -154,6 +161,9 @@ ORDER BY StartedAt DESC LIMIT @Limit", new { JobId = jobId, Limit = Math.Clamp(l
         Normalize(request);
         await using var db = Db();
         await db.OpenAsync();
+        if (request.HandlerKey == AttendancePayrollHandler || request.JobCode.StartsWith(AttendancePayrollJobCodePrefix, StringComparison.Ordinal)
+            || request.Id > 0 && await IsAttendancePayrollJobAsync(db, request.Id))
+            throw new InvalidOperationException("Open the attendance payroll scheduler to edit this job.");
         if (request.Id == 0)
         {
             request.NextRunAt = CalculateNextRun(request, DateTime.Now);
@@ -172,12 +182,13 @@ WHERE Id=@Id", request);
         return await db.QueryFirstOrDefaultAsync<ScheduledJob>("SELECT * FROM scheduled_jobs WHERE Id=@Id", new { request.Id });
     }
 
-    public async Task<ScheduledJob?> SetEnabledAsync(int id, bool isEnabled)
+    public async Task<ScheduledJob?> SetEnabledAsync(int id, bool isEnabled, int actorUserId = 0)
     {
         await using var db = Db();
         await db.OpenAsync();
         var job = await db.QueryFirstOrDefaultAsync<ScheduledJob>("SELECT * FROM scheduled_jobs WHERE Id=@Id", new { Id = id });
         if (job is null) return null;
+        if (job.HandlerKey == AttendancePayrollHandler) return await SetAttendancePayrollEnabledAsync(db, id, isEnabled, actorUserId);
         job.IsEnabled = isEnabled;
         job.NextRunAt = isEnabled ? CalculateNextRun(job, DateTime.Now) : null;
         await db.ExecuteAsync("UPDATE scheduled_jobs SET IsEnabled=@IsEnabled,NextRunAt=@NextRunAt WHERE Id=@Id", job);
@@ -190,12 +201,14 @@ WHERE Id=@Id", request);
         await db.OpenAsync(cancellationToken);
         var due = (await db.QueryAsync<ScheduledJob>(@"SELECT * FROM scheduled_jobs
 WHERE IsEnabled=TRUE AND IsRunning=FALSE AND NextRunAt IS NOT NULL AND NextRunAt<=NOW()
-ORDER BY NextRunAt LIMIT 5")).ToList();
+AND HandlerKey<>@AttendancePayrollHandler
+ORDER BY NextRunAt LIMIT 5", new { AttendancePayrollHandler })).ToList();
         foreach (var job in due)
         {
             cancellationToken.ThrowIfCancellationRequested();
             await RunJobAsync(job.Id, "Scheduler", cancellationToken);
         }
+        await RunDueAttendancePayrollJobsAsync(db, cancellationToken);
     }
 
     public async Task<ScheduledJobRun?> RunJobAsync(int id, string triggeredBy, CancellationToken cancellationToken)
@@ -204,6 +217,8 @@ ORDER BY NextRunAt LIMIT 5")).ToList();
         await db.OpenAsync(cancellationToken);
         var job = await db.QueryFirstOrDefaultAsync<ScheduledJob>("SELECT * FROM scheduled_jobs WHERE Id=@Id", new { Id = id });
         if (job is null) return null;
+        if (job.HandlerKey == AttendancePayrollHandler)
+            throw new InvalidOperationException("Attendance payroll runs at the configured cycle end when the schedule is enabled.");
         if (job.IsRunning) throw new InvalidOperationException("Job is already running.");
         await db.ExecuteAsync("UPDATE scheduled_jobs SET IsRunning=TRUE,LastStatus='Running',LastMessage='' WHERE Id=@Id", new { job.Id });
         var runId = await db.ExecuteScalarAsync<long>(@"INSERT INTO scheduled_job_runs (JobId,JobCode,StartedAt,Status,TriggeredBy)

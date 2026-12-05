@@ -3,7 +3,7 @@ import { clearClientDirectoryCache, getClients, getEmployeeDirectoryClients } fr
 import type { ClientMetadata, ClientMetadataMap } from '../hooks/useClientMetadata'
 import { clientDirectoryScopeVersion } from './clientRequestScope'
 
-type ClientRow = { id: number; isActive?: boolean; logoDataUrl?: string; activeEmployeeCount?: number }
+type ClientRow = { id: number; name?: string; isActive?: boolean; logoDataUrl?: string; activeEmployeeCount?: number }
 type MetadataIdentity = Pick<AuthUser, 'id' | 'permissions'> & Partial<Pick<AuthUser, 'clientId' | 'clientAccessMode' | 'assignedClientIds' | 'roles'>>
 export function canReadClientEmployeeCounts(user?: MetadataIdentity | null) {
   const permissions = new Set(user?.permissions.map(value => value.toLowerCase()) || [])
@@ -15,7 +15,7 @@ export function clientMetadataScope(user?: MetadataIdentity | null, activeClient
 export function mergeClientMetadata(clients: ClientRow[], counts: ClientRow[]): ClientMetadataMap {
   const rows = new Map<number, ClientMetadata>()
   for (const client of clients) if (Number.isSafeInteger(client.id) && client.id > 0 && client.isActive !== false)
-    rows.set(client.id, { id: client.id, ...(typeof client.logoDataUrl === 'string' ? { logoDataUrl: client.logoDataUrl } : {}) })
+    rows.set(client.id, { id: client.id, ...(client.name ? { name: client.name } : {}), ...(typeof client.logoDataUrl === 'string' ? { logoDataUrl: client.logoDataUrl } : {}) })
   for (const client of counts) if (Number.isSafeInteger(client.id) && client.id > 0 && client.isActive !== false && Number.isSafeInteger(client.activeEmployeeCount) && Number(client.activeEmployeeCount) >= 0)
     rows.set(client.id, { ...(rows.get(client.id) || { id: client.id }), activeEmployeeCount: client.activeEmployeeCount })
   return rows

@@ -20,6 +20,17 @@ public sealed class SelectedClientOwnershipCatalogTests
     }
 
     [Theory]
+    [InlineData("GET", "draft")]
+    [InlineData("POST", "ctc-impact")]
+    public void Salary_revision_requires_both_client_and_template_ownership(string method, string action)
+    {
+        var route = $"/api/clients/20/salary-templates/11/{action}";
+        Assert.True(SelectedClientOwnershipCatalog.IsAllowedScopedRequest(method, route));
+        Assert.Contains(new ScopeOwnershipReference("client", "20"), SelectedClientOwnershipCatalog.RouteReferences(route));
+        Assert.Contains(new ScopeOwnershipReference("salary-structure", "11"), SelectedClientOwnershipCatalog.RouteReferences(route));
+    }
+
+    [Theory]
     [InlineData("/api/employees/81", "employee", "81")]
     [InlineData("/api/pay-runs/12/export", "payrun", "12")]
     [InlineData("/api/tax-engine/employee-profiles/81", "employee", "81")]

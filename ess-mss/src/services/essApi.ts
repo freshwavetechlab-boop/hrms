@@ -3,6 +3,7 @@ import { currentBrowserSessionOwner, ensureBrowserSession } from './browserSessi
 
 export const apiBase = import.meta.env.VITE_API_URL ?? 'http://localhost:5062'
 const tokenKey = 'ess.auth.token'
+const profilePhotoPath = '/api/auth/profile/photo'
 export const essSessionEndedEvent = 'ess:session-ended'
 
 export function getToken() {
@@ -156,6 +157,16 @@ export const essApi = {
   attendanceBatchJob: (jobId: string) => essFetch(`/api/ess/mss/attendance/daily/batch-jobs/${jobId}`).then(jsonOrThrow<AttendanceBatchJob>),
   features: () => essFetch('/api/ess/features').then(r => r.ok ? r.json() as Promise<FeatureAccess> : { travelExpenseEnabled: false }),
   profile: () => essFetch('/api/ess/profile').then(r => r.ok ? r.json() as Promise<ProfileData> : null),
+  profilePhotoStatus: (signal: AbortSignal) =>
+    essFetch(`${profilePhotoPath}/status`, { cache: 'no-store', signal }).then(jsonOrThrow<{ hasPhoto: boolean }>),
+  profilePhoto: async (signal: AbortSignal) => {
+    const response = await essFetch(profilePhotoPath, { cache: 'no-store', signal })
+    return response.ok ? response.blob() : null
+  },
+  uploadProfilePhoto: async (body: FormData, method: 'POST' | 'PUT', signal: AbortSignal) => {
+    const response = await essFetch(profilePhotoPath, { method, body, signal })
+    if (!response.ok) await jsonOrThrow<unknown>(response)
+  },
   requestProfileEdit: (comment: string) => essFetch('/api/ess/profile/edit-request', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ comment }) }).then(jsonOrThrow<ProfileData>),
   saveProfile: (request: SaveProfileData) => essFetch('/api/ess/profile', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request) }).then(jsonOrThrow<ProfileData>),
   profileDocuments: async () => {

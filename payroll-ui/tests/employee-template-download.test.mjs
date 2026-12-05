@@ -64,13 +64,17 @@ test('bulk salary component roundtrip sends only edited amounts and leaves untou
   assert.equal(edited.unchangedRows, 1)
   assert.ok(edited.file)
   assert.deepEqual(output[0].rows[0].slice(0, 4), ['Employee ID', 'Employee Code', 'Salary Template Id', 'Salary Apply Mode'])
-  assert.deepEqual(output[0].rows.slice(1), [['12', 'SYN-12', '81', 'Recurring', '0', '']])
+  assert.deepEqual(output[0].rows.slice(1), [['12', 'SYN-12', '81', 'Recurring', '', '0', '']])
 
+  sheets[0].rows[0][rateIndex] = '80'
+  sheets[0].rows[1][rateIndex] = '40'
+  const ctcIndex = sheets[0].headers.indexOf('Monthly CTC')
+  sheets[0].headers.splice(ctcIndex, 1)
+  sheets[0].rows.forEach(row => row.splice(ctcIndex, 1))
+  sheets[1].rows = sheets[1].rows.filter(row => row[1] !== 'MONTHLY_CTC')
   sheets[1].headers = sheets[1].headers.slice(0, 3)
   sheets[1].rows = sheets[1].rows.map(row => row.slice(0, 3))
   sheets[1].rows.find(row => row[0] === 'Client')[2] = '1'
-  sheets[0].rows[0][rateIndex] = '80'
-  sheets[0].rows[1][rateIndex] = '40'
   assert.deepEqual(await prepare(), { file: null, unchangedRows: 2 }, 'legacy untouched values and their default zeros are skipped too')
 })
 
@@ -80,24 +84,64 @@ test('bulk salary component download and re-upload use only the selected columns
   let sheets, output
   const workbook = salaryComponentsWorkbook(async () => sheets, value => { output = value; return new Blob(['xlsx']) })
   const downloaded = workbook.buildEmployeeSalaryComponentsWorkbook(context, ['4'])
-  assert.deepEqual(downloaded[0].rows[0], ['Employee ID', 'Employee Code', 'Employee Name', 'RATE'])
+  assert.deepEqual(downloaded[0].rows[0], ['Employee ID', 'Employee Code', 'Employee Name', 'Monthly CTC', 'RATE'])
   assert.deepEqual(downloaded[1].rows.slice(2), [
-    ['Employee', '11', '81', '{"4":123.4567}'],
+    ['Employee', '11', '81', '{"4":123.4567,"MONTHLY_CTC":"10000"}'],
+    ['Component', 'MONTHLY_CTC', 'Monthly CTC'],
     ['Component', '4', 'RATE'],
   ])
-  assert.throws(() => workbook.buildEmployeeSalaryComponentsWorkbook(context, []), /at least one salary component/)
+  assert.deepEqual(workbook.buildEmployeeSalaryComponentsWorkbook(context, [])[0].rows[0],
+    ['Employee ID', 'Employee Code', 'Employee Name', 'Monthly CTC'])
   assert.throws(() => workbook.buildEmployeeSalaryComponentsWorkbook(context, ['2']), /no longer editable/)
   sheets = downloaded.map(({ name, rows: [headers, ...rows] }) => ({ name, headers, rows: rows.map(row => row.map(String)) }))
   const file = new File(['fixture'], 'employee-salary-components.xlsx')
   assert.deepEqual(await workbook.prepareEmployeeSalaryComponentsUpload(file, context), { file: null, unchangedRows: 1 })
 
-  sheets[0].rows[0][3] = '0'
+  sheets[0].rows[0][sheets[0].headers.indexOf('RATE')] = '0'
   const prepared = await workbook.prepareEmployeeSalaryComponentsUpload(file, context)
   assert.ok(prepared.file)
   assert.deepEqual(output[0].rows, [
-    ['Employee ID', 'Employee Code', 'Salary Template Id', 'Salary Apply Mode', 'RATE · Daily rate [SALARY_INPUT:4]'],
-    ['11', 'SYN-11', '81', 'Recurring', '0'],
+    ['Employee ID', 'Employee Code', 'Salary Template Id', 'Salary Apply Mode', 'Monthly CTC', 'RATE · Daily rate [SALARY_INPUT:4]'],
+    ['11', 'SYN-11', '81', 'Recurring', '', '0'],
   ])
+})
+
+test('Monthly CTC-only bulk updates keep blank or unchanged values and review the exact monthly change', async () => {
+  const first = { ...employee(11), annualCtc: 120000.01 }
+  const second = employee(12, 42, '')
+  const context = { clientId: 42, employees: [first, second], setup: { salaryStructures: [template], salaryComponents: components },
+    locationRules: { clientId: 42, bindings: [], rules: [] } }
+  let sheets, output
+  const workbook = salaryComponentsWorkbook(async () => sheets, value => { output = value; return new Blob(['xlsx']) })
+  sheets = workbook.buildEmployeeSalaryComponentsWorkbook(context, []).map(({ name, rows: [headers, ...rows] }) =>
+    ({ name, headers, rows: rows.map(row => row.map(String)) }))
+  assert.deepEqual(sheets[0].rows.map(row => row[3]), ['10000', '10000'])
+  const prepare = () => workbook.prepareEmployeeSalaryComponentsUpload(new File(['fixture'], 'salary-components.xlsx'), context)
+  sheets[0].rows[0][3] = '10000.00'
+  sheets[0].rows[1][3] = ''
+  assert.deepEqual(await prepare(), { file: null, unchangedRows: 2 })
+  sheets[0].rows[1][3] = '1000.001'
+  await assert.rejects(prepare, /Monthly CTC.*two decimal places/)
+  sheets[0].rows[1][3] = '0'
+  const prepared = await prepare()
+  assert.equal(prepared.unchangedRows, 1)
+  const [headers, ...rows] = output[0].rows
+  assert.deepEqual(headers, ['Employee ID', 'Employee Code', 'Salary Template Id', 'Salary Apply Mode', 'Monthly CTC'])
+  assert.deepEqual(rows, [['12', 'SYN-12', '', 'Recurring', '0']])
+
+  const salaryReview = load('utils/employeeSalaryImportReview', { './employeeCtc': ctc })
+  const changes = [{ field: 'annualCtc', oldValue: '120000', newValue: '0', payrollImpact: true }]
+  const review = { canImport: true, totalRows: 1, reviewToken: 'review-token', rows: [{
+    rowNumber: 2, sheet: 'Employees', matchedEmployeeId: 12, matchedEmployeeCode: 'SYN-12', matchStatus: 'MatchedByEmployeeId',
+    blockingReasons: [], changes, candidateEmployees: [{ employeeId: 12, changes }],
+  }] }
+  const [comparison] = salaryReview.salaryInputPreviewComparisons(review, [{ name: 'Employees', headers, rows }])
+  assert.equal(comparison.oldValues['Monthly CTC'], '10000')
+  assert.equal(salaryReview.salaryInputPreviewChanged(comparison, headers, rows[0]), true)
+  assert.deepEqual(salaryReview.reviewedEmployeeSalaryInputs(review, { headers, rows }), [{
+    rowNumber: 2, sheet: 'Employees', action: 'update', employeeId: 12, fieldChoices: { annualCtc: 'useImported' },
+  }])
+  assert.equal(salaryReview.reviewedEmployeeSalaryInputs(review, { headers, rows: [[...rows[0].slice(0, -1), '1']] }), undefined)
 })
 
 test('a location-scoped salary workbook keeps its original roster and units during upload', async () => {
@@ -112,12 +156,12 @@ test('a location-scoped salary workbook keeps its original roster and units duri
   assert.deepEqual(downloaded[0].rows.map(row => row[0]), ['Employee ID', '11'])
   assert.deepEqual(downloaded[1].rows.filter(row => row[0] === 'Employee').map(row => row[1]), ['11'])
   sheets = downloaded.map(({ name, rows: [headers, ...rows] }) => ({ name, headers, rows: rows.map(row => row.map(String)) }))
-  sheets[0].rows[0][3] = '80'
+  sheets[0].rows[0][sheets[0].headers.indexOf('RATE')] = '80'
   const file = new File(['fixture'], 'employee-salary-components.xlsx')
   await assert.rejects(workbook.prepareEmployeeSalaryComponentsUpload(file, context, new Set([12])), /outside the selected employees/)
   assert.ok((await workbook.prepareEmployeeSalaryComponentsUpload(file, context)).file)
-  assert.equal(output[0].rows[0][4], 'RATE · Daily rate [SALARY_INPUT:4]')
-  assert.deepEqual(output[0].rows[1], ['11', 'SYN-11', '81', 'Recurring', '80'])
+  assert.equal(output[0].rows[0][5], 'RATE · Daily rate [SALARY_INPUT:4]')
+  assert.deepEqual(output[0].rows[1], ['11', 'SYN-11', '81', 'Recurring', '', '80'])
   sheets[0].rows.push(['12', 'SYN-12', 'Synthetic Employee', '90'])
   await assert.rejects(workbook.prepareEmployeeSalaryComponentsUpload(file, context), /Employee ID and code must match/)
 })

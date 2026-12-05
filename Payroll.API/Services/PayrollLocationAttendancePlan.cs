@@ -16,16 +16,19 @@ internal static class PayrollLocationAttendancePlan
     internal static string Hash(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value))).ToLowerInvariant();
     internal static string InputVersion(string key, int payrollDays, decimal? presentDays, decimal? payableDays) =>
         Hash(JsonSerializer.Serialize(new { key, payrollDays, presentDays, payableDays }));
-    internal static void ValidateScope(int clientId, string month, IReadOnlyList<int> groupIds)
+    internal static bool ValidateScope(int clientId, string month, IReadOnlyList<int> groupIds, string? policyBatchId = null)
     {
+        var defaultScope = DefaultPayrollAttendanceScope.IsSelected(clientId, policyBatchId);
         if (clientId <= 0 || !DateTime.TryParseExact(month + "-01", "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _)
-            || groupIds is null || groupIds.Count is < 1 or > 1000 || groupIds.Any(id => id <= 0) || groupIds.Distinct().Count() != groupIds.Count)
+            || groupIds is null || groupIds.Count > 1000 || groupIds.Any(id => id <= 0) || groupIds.Distinct().Count() != groupIds.Count
+            || defaultScope && groupIds.Count != 0 || !defaultScope && (groupIds.Count == 0 || DefaultPayrollAttendanceScope.HasReservedPrefix(policyBatchId)))
             throw new InvalidOperationException("Select a client, payroll month and attendance policy.");
+        return defaultScope;
     }
 
     internal static Plan Build(PayrollLocationAttendanceContext context, PayrollLocationAttendanceRequest request)
     {
-        ValidateScope(request.ClientId, request.Month, request.GroupIds);
+        ValidateScope(request.ClientId, request.Month, request.GroupIds, request.PolicyBatchId);
         if (!Guid.TryParseExact(request.RequestId, "N", out _) || request.Rows is null || request.Rows.Count is < 1 or > 1000 || request.Rows.Any(row => row is null))
             throw new InvalidOperationException("Use a new attendance import ID and 1–1000 reviewed location rows.");
         if (context.ClientId != request.ClientId || context.Month != request.Month || context.PolicyBatchId != request.PolicyBatchId

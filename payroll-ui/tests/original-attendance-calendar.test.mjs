@@ -7,6 +7,7 @@ import ts from 'typescript'
 const compile = path => ts.transpileModule(readFileSync(new URL(`../src/${path}`, import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText
 const utility = path => { const exports = {}; new Function('exports', compile(path))(exports); return exports }
 const selection = utility('utils/attendanceCellSelection.ts'), shifts = utility('shared/attendanceShift.ts'), locationCalendar = utility('utils/locationAttendanceCalendar.ts')
+const attendanceCycle = utility('utils/attendanceCycle.ts')
 const source = compile('components/ManualAttendanceManager.tsx') + '\nexports.TestTarget=AttendanceCalendar;'
 const employee = id => ({ employeeId: id, employeeCode: `EMP${id}`, employeeName: `Employee ${id}`, clientId: 7, department: 'Operations', workLocationId: 10, workWeek: 'All days', workingDays: 31, presentDays: 0, payableDays: 0, lopDays: 31, remarks: '' })
 const daily = (employeeId, date, status) => ({ employeeId, attendanceDate: date, status, id: 1, clientId: 7, payableValue: 1, remarks: '', totalHours: 0, checkInTime: null, checkOutTime: null })
@@ -37,6 +38,7 @@ function mount(options = {}) {
     if (name === '../shared/attendanceShift') return shifts
     if (name === '../utils/attendanceCellSelection') return selection
     if (name === '../utils/locationAttendanceCalendar') return locationCalendar
+    if (name === '../utils/attendanceCycle') return attendanceCycle
     if (name === '../services/manualLocationAttendanceService') return { getManualLocationAttendance: async (_client, month) => options.locationError ? { ok: false, error: options.locationError } : { ok: true, data: options.locationContext || { document: { clientId: 7, month, rows: [] }, employees: [], policyDays: [], needsPolicyReview: false, needsPolicyReviewEmployeeIds: [] } } }
     if (name === '../utils/reviewedExtraPaidUnits') return { hasReviewedExtraPaidUnits: () => false, monthlyAttendanceHasIssue: () => false }
     if (name === '../services/leaveAttendanceService') return {

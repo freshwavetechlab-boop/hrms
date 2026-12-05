@@ -9,6 +9,7 @@ public sealed class PfContributionRule
     // Captured from the selected template when publishing, never inferred from its formula.
     public string ComponentCode { get; set; } = "";
     public string StatutoryType { get; set; } = "";
+    internal int? RoundToDigits { get; init; }
 }
 
 public sealed class SavePfPolicyVersionRequest
@@ -25,6 +26,10 @@ public sealed class SavePfPolicyVersionRequest
 }
 
 public sealed class PublishPfPolicyVersionRequest { public string Reason { get; set; } = ""; }
+
+public sealed record PfWageCeilingVersion(string Id, int VersionNumber, DateOnly EffectiveFrom, decimal MonthlyWageCeiling);
+
+public sealed record SavePfWageCeilingRequest(DateOnly? EffectiveFrom, decimal? MonthlyWageCeiling);
 
 public sealed class PfPolicyVersion
 {
@@ -47,7 +52,11 @@ public sealed class PfPolicyVersion
 }
 
 public sealed record PfPolicyAttendanceDay(DateOnly Date, decimal PayableValue, string Status, string? AttendanceRuleVersionId = null);
-public sealed record PfPolicyPeriod(DateOnly Start, DateOnly End, IReadOnlyList<PfPolicyVersion> Versions, IReadOnlyList<PfPolicyAttendanceDay> Days);
+public sealed record PfPolicyPeriod(DateOnly Start, DateOnly End, IReadOnlyList<PfPolicyVersion> Versions, IReadOnlyList<PfPolicyAttendanceDay> Days)
+{
+    // Only interactive simulations can provide scenario totals. These are not attendance rows.
+    internal IReadOnlyList<decimal>? PreviewPayableByVersion { get; init; }
+}
 public sealed record PfPolicySegmentSnapshot(string VersionId, int VersionNumber, DateOnly From, DateOnly To,
     string BaseComponentCode, decimal MonthlyBase, int CalendarDays, decimal PayableDays, string CeilingBasis,
     decimal? MonthlyWageCeiling, decimal WageBase, decimal RatePercent, decimal UnroundedContribution,

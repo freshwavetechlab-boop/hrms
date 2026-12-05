@@ -125,7 +125,7 @@
 @media(max-width:1180px){.salary-template-workbench{grid-template-columns:1fr}.salary-palette-list{grid-template-columns:repeat(auto-fit,minmax(220px,1fr));max-height:none}.salary-template-head{grid-template-columns:1fr 1fr}.salary-template-head button{width:100%}}
 @media(max-width:720px){.salary-template-head,.salary-template-preview,.formula-builder-grid,.formula-help-head,.formula-help-grid,.salary-player-summary{grid-template-columns:1fr}.salary-player-head{display:grid}.salary-player-days{grid-template-columns:1fr 1fr}.formula-builder-grid>:first-child{grid-column:auto}.formula-modal-backdrop{padding:10px;place-items:end stretch}.formula-modal{max-height:calc(100vh - 20px);padding:14px}.formula-help-grid button{grid-template-columns:1fr}.salary-tabs{grid-template-columns:1fr}.salary-canvas-head{display:grid}.salary-canvas-head>span{justify-self:start}.salary-line-grid{grid-template-columns:22px 150px 150px 240px 88px 96px 82px;min-width:854px}}
 .employee-salary-panel{display:grid;gap:12px}
-.employee-salary-controls{display:grid;grid-template-columns:minmax(0,1fr) minmax(120px,160px) minmax(92px,120px);gap:12px;align-items:end}
+.employee-salary-controls{display:grid;grid-template-columns:minmax(0,1fr) minmax(120px,160px) minmax(135px,155px) minmax(92px,120px);gap:12px;align-items:end}
 .employee-salary-summary{display:grid;grid-template-columns:repeat(4,minmax(120px,1fr));gap:8px}
 .employee-salary-summary article{padding:10px;border:1px solid #e5e8f0;border-radius:10px;background:#fafbfc}
 .employee-salary-summary span{display:block;color:#7b8496;font-size:.66rem;font-weight:800;text-transform:uppercase}

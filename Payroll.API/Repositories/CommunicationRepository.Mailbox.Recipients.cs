@@ -12,6 +12,7 @@ public sealed partial class CommunicationRepository
     {
         RequireMailboxUser(user,scope);ValidateRecipientQuery(search,limit);
         await using var db=Db();await db.OpenAsync(token);await RequireMailboxScopeAsync(db,user,scope);
+        if (scope?.Type == "Manager") return RecipientOptions([new(scope.CandidateEmail, "Reporting manager", "Reporting manager")], search?.Trim() ?? "", limit);
         return await ReadRecipientDirectoryAsync(db,user,search?.Trim()??"",limit,scope?.ClientId,scope,token);
     }
 

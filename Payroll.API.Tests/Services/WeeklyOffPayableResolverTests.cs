@@ -7,6 +7,20 @@ namespace Payroll.API.Tests.Services;
 
 public class WeeklyOffPayableResolverTests
 {
+    [Theory]
+    [InlineData("Saturday off", false, true)]
+    [InlineData("Sunday off", true, false)]
+    [InlineData("Saturday-Sunday off", false, false)]
+    [InlineData("First Saturday + Sunday off", false, false)]
+    [InlineData("Second Saturday + Sunday off", true, false)]
+    public void StandardWeeklyOffChoicesResolveWithoutADropdownMaster(string label, bool worksSaturday, bool worksSunday)
+    {
+        var calendar = new AttendanceWorkWeek(label, null);
+        Assert.True(calendar.IsConfigured);
+        Assert.Equal(worksSaturday, calendar.IsWorking(new DateTime(2026, 12, 5)));
+        Assert.Equal(worksSunday, calendar.IsWorking(new DateTime(2026, 12, 6)));
+    }
+
     private static readonly DateTime Sunday = new(2026, 9, 6);
     private static readonly HashSet<string> Unpaid = new(StringComparer.OrdinalIgnoreCase) { "UL" };
     private static WeeklyOffRuleVersion Rule(string mode, int version = 1, DateTime? effective = null) => new()
@@ -142,12 +156,38 @@ public class WeeklyOffPayableResolverTests
         var original = new AttendanceIntegrationRepository.IntegrationSettings
         {
             Devices = [new() { DeviceId = "test-device", TokenHash = "test-hash" }],
-            Rules = new() { AllowManualHalfDay = true }, WeeklyOffRuleVersions = [Rule("BothAdjacentAbsent")]
+            Rules = new() { AllowManualHalfDay = true }, WeeklyOffRuleVersions = [Rule("BothAdjacentAbsent")],
+            AttendanceCutoffDay = 26
         };
+        original.AttendancePolicyCutoffDays["Policy-A"] = 25;
         var restored = JsonSerializer.Deserialize<AttendanceIntegrationRepository.IntegrationSettings>(JsonSerializer.Serialize(original))!;
         Assert.Equal("test-hash", Assert.Single(restored.Devices).TokenHash);
         Assert.True(restored.Rules.AllowManualHalfDay);
         Assert.Equal("rule-1", Assert.Single(restored.WeeklyOffRuleVersions).VersionId);
+        Assert.Equal(26, restored.AttendanceCutoffDay);
+        Assert.Equal(25, restored.AttendancePolicyCutoffDays["policy-a"]);
+    }
+
+    [Theory]
+    [InlineData("{\"clientId\":11}", false, null)]
+    [InlineData("{\"clientId\":11,\"attendanceCutoffDay\":null}", true, null)]
+    [InlineData("{\"clientId\":11,\"attendanceCutoffDay\":31}", true, 31)]
+    public void DefaultPolicyRequestDistinguishesAnOmittedCutoffFromAClear(string json, bool specified, int? day)
+    {
+        var request = JsonSerializer.Deserialize<SaveDefaultAttendancePolicyRequest>(json, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        Assert.Equal(specified, request.AttendanceCutoffDaySpecified);
+        Assert.Equal(day, request.AttendanceCutoffDay);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(32)]
+    public async Task DefaultPolicyRejectsAnInvalidCutoffBeforeAccessingTheDatabase(int day)
+    {
+        var repository = new LeaveAttendanceRepository(null!);
+        var (policy, error) = await repository.SaveDefaultAttendancePolicyAsync(new(11, "09:00", "17:00") { AttendanceCutoffDay = day });
+        Assert.Null(policy);
+        Assert.Equal("Attendance cutoff day must be between 1 and 31.", error);
     }
 
     [Fact]

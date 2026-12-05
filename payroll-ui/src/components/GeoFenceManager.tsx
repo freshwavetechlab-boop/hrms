@@ -1,6 +1,7 @@
 import { clientChoice } from './ClientOption'
 import { useEffect, useMemo, useState } from 'react'
 import { Alert, Button, Card as AntCard, Checkbox as AntCheckbox, Col, Divider, Drawer, Form, Input, InputNumber, Row, Space, Tag } from 'antd'
+import { PlusOutlined } from '@ant-design/icons'
 import RecruitmentRecordList from './RecruitmentRecordList'
 import { PageHeaderPortal } from './layout/AppPageHeader'
 import GeoFenceMapPicker from './GeoFenceMapPicker'
@@ -11,7 +12,9 @@ import type { Client, GeoFenceEmployeeOption, GeoFenceRule, WorkLocation } from 
 
 const strictness = ['Block outside fence', 'Allow with reason', 'Allow with approval'] as const
 
-export default function GeoFenceManager({ clients, clientId, fixedClientId, onClientChange, onMessage, linkedEmployeeId = 0 }: { clients: Client[]; clientId: number; fixedClientId?: number; onClientChange: (clientId: number) => void; onMessage: (message: string) => void; linkedEmployeeId?: number }) {
+export type GeoFenceManagerProps = { clients: Client[]; clientId: number; fixedClientId?: number; onClientChange: (clientId: number) => void; onMessage: (message: string) => void; linkedEmployeeId?: number; onAddPunchMachine?: () => void }
+
+export default function GeoFenceManager({ clients, clientId, fixedClientId, onClientChange, onMessage, linkedEmployeeId = 0, onAddPunchMachine }: GeoFenceManagerProps) {
   const [rules, setRules] = useState<GeoFenceRule[]>([])
   const [locations, setLocations] = useState<WorkLocation[]>([])
   const [employees, setEmployees] = useState<GeoFenceEmployeeOption[]>([])
@@ -109,10 +112,12 @@ export default function GeoFenceManager({ clients, clientId, fixedClientId, onCl
 
   return <section className="geo-fence-manager">
     <AntCard className="settings-panel settings-table-panel geo-fence-card" size="small">
-      <div className="component-table-head">
-        <div><b>Geo-fence rule master</b><span>Select a work location, choose its employees if required, and pin one or more permitted offices on the map.</span></div>
-        <PageHeaderPortal slot="attendance-settings-page-controls"><Button type="primary" onClick={add}>Add rule</Button></PageHeaderPortal>
-      </div>
+      <PageHeaderPortal slot="attendance-settings-page-controls">
+        <Space wrap>
+          <Button type="primary" icon={<PlusOutlined />} onClick={add}>Add rule</Button>
+          {onAddPunchMachine && <Button icon={<PlusOutlined />} onClick={onAddPunchMachine}>Add punch machine</Button>}
+        </Space>
+      </PageHeaderPortal>
       <RecruitmentRecordList rows={linkedEmployeeId ? rules.filter(rule => rule.employeeIds.some(id => Number(id) === linkedEmployeeId)) : rules} title={row => row.name} subtitle={row => row.workLocationName} filters={[{ key: 'location', label: 'Location', value: row => row.workLocationName }, { key: 'mode', label: 'Mode', value: row => row.strictness }, { key: 'status', label: 'Status', value: row => row.isActive ? 'Active' : 'Inactive' }]} emptyText="No geo-fence rules configured." exportFileName="geo-fence-rules" columns={[
         { key: 'name', label: 'Rule' },
         { key: 'target', label: 'Work location / employees', value: row => `${row.workLocationName || 'Work location'} - ${row.employeeIds.length ? `${row.employeeIds.length} selected employees` : 'All location employees'}` },

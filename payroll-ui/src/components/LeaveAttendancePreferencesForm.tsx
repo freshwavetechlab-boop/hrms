@@ -1,4 +1,5 @@
 import { clientChoice } from './ClientOption'
+import ClientTableIdentity from './ClientTableIdentity'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, Button, Card as AntCard, Checkbox as AntCheckbox, Col, Form, Row, Space, Table, Tag, type TableColumnsType } from 'antd'
 import { setup0, workWeekOptionsFromDrops } from '../data/payrollDefaults'
@@ -7,11 +8,11 @@ import { getDropdowns, getSetup, getWorkLocations } from '../services/settingsSe
 import { getLeaveAttendancePreferenceResult, saveLeaveAttendancePreferences } from '../services/leaveAttendanceService'
 import type { AttendanceWorkWeek, Client, Component, Drop, LeaveAttendancePreferences, WorkLocation } from '../types/payroll'
 import SearchSelect, { selectOptions } from './SearchSelect'
+import { attendanceCycleEndOptions, attendanceCycleIssue, suggestedAttendanceCycleEnd } from '../utils/attendanceCycle'
 
 const dayOptions = Array.from({ length: 31 }, (_, index) => index + 1)
 const empty = (clientId = 0, workLocationId: number | null = null): LeaveAttendancePreferences => ({ id: 0, clientId, workLocationId, workLocationName: workLocationId ? '' : 'All locations', workWeek: '', attendanceCycleStartDay: 1, attendanceCycleEndDay: 25, payrollReportGenerationDay: 28, includeLeaveEncashmentInPayRun: false, leaveEncashmentSalaryComponentId: null })
 const unique = (items: string[]) => Array.from(new Set(items.map(item => item.trim()).filter(Boolean))).sort((a, b) => a.localeCompare(b))
-const bufferDays = (endDay: number, reportDay: number) => reportDay >= endDay ? reportDay - endDay : reportDay + 31 - endDay
 
 export default function LeaveAttendancePreferencesForm({ clientId, onSaved }: { clientId: number; onSaved: (message: string) => void }) {
   const [clients, setClients] = useState<Client[]>([])
@@ -34,7 +35,6 @@ export default function LeaveAttendancePreferencesForm({ clientId, onSaved }: { 
   const selectedComponent = components.find(component => component.id === Number(preferences.leaveEncashmentSalaryComponentId || 0))
   const isFormulaBased = selectedComponent?.calculationType === 'Formula'
   const workWeeks = useMemo(() => workWeekOptionsFromDrops(dropdowns, preferences.workWeek), [dropdowns, preferences.workWeek])
-  const buffer = useMemo(() => bufferDays(preferences.attendanceCycleEndDay, preferences.payrollReportGenerationDay), [preferences.attendanceCycleEndDay, preferences.payrollReportGenerationDay])
   const warning = preferences.includeLeaveEncashmentInPayRun && selectedComponent && !isFormulaBased ? 'Leave encashment can only be enabled for formula-based salary components.' : ''
 
   const loadPreference = async (nextClientId = preferences.clientId, nextLocationId = Number(preferences.workLocationId || 0)) => {
@@ -108,6 +108,12 @@ export default function LeaveAttendancePreferencesForm({ clientId, onSaved }: { 
     setErrors([])
     setPreferences(current => ({ ...current, [key]: value }))
   }
+  const setCycleStart = (start: number) => {
+    setErrors([])
+    setPreferences(current => current.attendanceCycleStartDay === start ? current : {
+      ...current, attendanceCycleStartDay: start, attendanceCycleEndDay: suggestedAttendanceCycleEnd(start)
+    })
+  }
 
   const changeClient = async (value: string) => {
     const nextClientId = Number(value)
@@ -125,7 +131,8 @@ export default function LeaveAttendancePreferencesForm({ clientId, onSaved }: { 
     if (!preferences.clientId) nextErrors.push('Select a client.')
     if (preferences.workLocationId === undefined) nextErrors.push('Select a work location.')
     if (!preferences.workWeek) nextErrors.push('Select a weekly off pattern.')
-    if (buffer < 3 || buffer > 7) nextErrors.push('Payroll report generation day must be 3 to 7 days after attendance cycle end day.')
+    const cycleIssue = attendanceCycleIssue(preferences.attendanceCycleStartDay, preferences.attendanceCycleEndDay)
+    if (cycleIssue) nextErrors.push(cycleIssue)
     if (preferences.includeLeaveEncashmentInPayRun && !preferences.leaveEncashmentSalaryComponentId) nextErrors.push('Select a salary component for leave encashment.')
     if (preferences.includeLeaveEncashmentInPayRun && selectedComponent && !isFormulaBased) nextErrors.push('Selected salary component must be formula-based.')
     setErrors(nextErrors)
@@ -157,7 +164,10 @@ export default function LeaveAttendancePreferencesForm({ clientId, onSaved }: { 
   }
 
   const savedColumns: TableColumnsType<LeaveAttendancePreferences> = [
-    { title: 'Client', dataIndex: 'clientId', render: value => activeClients.find(client => client.id === value)?.name || value },
+    { title: 'Client', dataIndex: 'clientId', render: (_, row) => {
+      const client = activeClients.find(item => item.id === row.clientId)
+      return <ClientTableIdentity name={client?.name || String(row.clientId)} clientId={row.clientId} logoDataUrl={client?.logoDataUrl} />
+    } },
     { title: 'Work Location', dataIndex: 'workLocationName', render: (_, row) => row.workLocationId ? row.workLocationName || locations.find(location => location.id === row.workLocationId)?.name : 'All locations' },
     { title: 'Off pattern', dataIndex: 'workWeek' },
     { title: 'Attendance cycle', render: (_, row) => `${row.attendanceCycleStartDay} - ${row.attendanceCycleEndDay}` },
@@ -176,9 +186,9 @@ export default function LeaveAttendancePreferencesForm({ clientId, onSaved }: { 
           {preferenceReady && referencesReady ? <>
           <Form.Item label="Weekly off pattern" required><SearchSelect value={preferences.workWeek} onChange={value => set('workWeek', value as AttendanceWorkWeek)} options={selectOptions(workWeeks, 'Select weekly off pattern')} /></Form.Item>
           <Row gutter={12}>
-            <Col span={8}><Form.Item label="Cycle start date" required><SearchSelect value={preferences.attendanceCycleStartDay} onChange={value => set('attendanceCycleStartDay', Number(value))} options={selectOptions(dayOptions)} /></Form.Item></Col>
-            <Col span={8}><Form.Item label="Cycle end date" required><SearchSelect value={preferences.attendanceCycleEndDay} onChange={value => set('attendanceCycleEndDay', Number(value))} options={selectOptions(dayOptions)} /></Form.Item></Col>
-            <Col span={8}><Form.Item label="Payroll report date" extra={`${buffer} day buffer`} required><SearchSelect value={preferences.payrollReportGenerationDay} onChange={value => set('payrollReportGenerationDay', Number(value))} options={selectOptions(dayOptions)} /></Form.Item></Col>
+            <Col span={8}><Form.Item label="Cycle start date" required><SearchSelect value={preferences.attendanceCycleStartDay} onChange={value => setCycleStart(Number(value))} options={selectOptions(dayOptions)} /></Form.Item></Col>
+            <Col span={8}><Form.Item label="Cycle end date" required><SearchSelect value={preferences.attendanceCycleEndDay} onChange={value => set('attendanceCycleEndDay', Number(value))} options={attendanceCycleEndOptions} /></Form.Item></Col>
+            <Col span={8}><Form.Item label="Payroll report date" required><SearchSelect value={preferences.payrollReportGenerationDay} onChange={value => set('payrollReportGenerationDay', Number(value))} options={selectOptions(dayOptions)} /></Form.Item></Col>
           </Row>
           <Form.Item label="Leave encashment salary component"><SearchSelect value={preferences.leaveEncashmentSalaryComponentId ?? ''} onChange={value => set('leaveEncashmentSalaryComponentId', value ? Number(value) : null)} options={selectOptions(components.map(component => ({ value: component.id, label: `${component.name} / ${component.calculationType}` })), 'Select salary component')} /></Form.Item>
           <Form.Item><AntCheckbox checked={preferences.includeLeaveEncashmentInPayRun} disabled={!!selectedComponent && !isFormulaBased} onChange={event => set('includeLeaveEncashmentInPayRun', event.target.checked)}>Include leave encashment details in pay run</AntCheckbox></Form.Item>

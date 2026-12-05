@@ -7,7 +7,7 @@ import { createRequire } from 'node:module'
 const require = createRequire(import.meta.url), ts = require('typescript'), react = require('react'), jsx = require('react/jsx-runtime')
 const root = fileURLToPath(new URL('../src/', import.meta.url))
 const symbol = name => Object.assign(() => null, { displayName: name })
-const antd = Object.fromEntries(['Alert', 'Button', 'Checkbox', 'Drawer', 'Dropdown', 'Input', 'Modal', 'Segmented', 'Select', 'Spin', 'Tag'].map(name => [name, symbol(name)]))
+const antd = Object.fromEntries(['Alert', 'Button', 'Checkbox', 'Drawer', 'Dropdown', 'Input', 'Modal', 'Segmented', 'Select', 'Space', 'Spin', 'Table', 'Tag'].map(name => [name, symbol(name)]))
 const FormulaInput = symbol('SalaryFormulaInput'), ComponentsPanel = symbol('SalaryTemplateComponents')
 const equalDeps = (a, b) => a && b && a.length === b.length && a.every((value, index) => Object.is(value, b[index]))
 
@@ -22,6 +22,7 @@ function mount(name, buildProps, overrides = {}) {
     useRef(initial) { const index = cursor++; slots[index] ||= { value: { current: initial } }; return slots[index].value },
     useId() { const index = cursor++; slots[index] ||= { value: `test-id-${index}` }; return slots[index].value },
     useMemo(factory, deps) { const index = cursor++; if (!slots[index] || !equalDeps(slots[index].deps, deps)) slots[index] = { value: factory(), deps }; return slots[index].value },
+    useCallback(callback, deps) { return hooks.useMemo(() => callback, deps) },
     useEffect(effect, deps) { const index = cursor++; if (!slots[index] || !equalDeps(slots[index].deps, deps)) { const previous = slots[index]; slots[index] = { deps }; effects.push(() => { previous?.cleanup?.(); slots[index].cleanup = effect() }) } },
   }
   const load = path => {
@@ -89,6 +90,25 @@ test('Location rules respects disabled/empty templates and is omitted when the a
   assert.equal(panel(panelProps()).all(node => node.type === antd.Button && node.props.children === 'Location rules').length, 0)
 })
 
+test('a new template includes the canonical Monthly CTC input without adding a component line', () => {
+  const added = []
+  const host = panel(panelProps({ lines: [], onAdd: id => added.push(id) }))
+  assert.equal(host.one(node => node.type === 'code' && node.props.children === 'MONTHLY_CTC').props.children, 'MONTHLY_CTC')
+  assert.equal(host.all(node => node.type === 'article' && node.props['data-component-id']).length, 0)
+  host.button('Add components').props.onClick()
+  host.render()
+  const included = () => host.one(node => node.type === antd.Button && node.props['aria-label'] === 'Monthly CTC already selected')
+  assert.equal(included().props.disabled, true)
+  assert.equal(included().props.onClick, undefined)
+  host.one(node => node.type === antd.Button && node.props['aria-label'] === 'Add Basic').props.onClick()
+  assert.deepEqual(added, ['1'])
+  host.one(node => node.type === antd.Input && node.props['aria-label'] === 'Search salary components')
+    .props.onChange({ target: { value: 'monthly ctc' } })
+  host.render()
+  assert.equal(included().props.children, 'Selected')
+  assert.equal(host.all(node => node.props.children === 'No matching components').length, 0)
+})
+
 test('Main formula edits still select and update their line while preserving autocomplete, syntax review and explicit zero behavior', () => {
   const selections = [], updates = [], values = [{ token: 'BASIC', componentId: '1', meaning: 'Monthly Basic' }], tokens = new Set(['BASIC'])
   const host = panel(panelProps({ formulaValues: values, reviewTokens: tokens, onSelect: id => selections.push(id), onUpdate: (id, patch) => updates.push({ id, patch }) }))
@@ -106,17 +126,28 @@ async function designer(saveResult = true, options = {}) {
   const originalWindow = globalThis.window, listeners = new Map(), writes = [], saves = [], opened = []
   globalThis.window = { addEventListener: (name, fn) => listeners.set(name, fn), removeEventListener: name => listeners.delete(name), confirm: () => true }
   const structure = { id: 70, clientId: '42', name: 'Main template', annualCtc: '120000', active: true, lines: structuredClone(lines) }
+  const revisionStore = options.revisionStore || { template: null, version: null }
+  let editable = structuredClone(structure)
   const catalogue = { loading: false, error: '', values: [{ token: 'BASIC', componentId: '1', meaning: 'Monthly Basic', source: 'Template', unit: 'Amount', availability: 'Available' }], reload() {} }
   const transports = new Proxy({}, { get: (_target, name) => name === 'getLocationSalaryRules' ? async clientId => ({ ok: true, data: { clientId, revision: 3, locations: [], rules: [], bindings: [] } }) : async (...args) => { writes.push({ name: String(name), args }); throw Error('Designer must not write location bindings') } })
   const defaults = Object.fromEntries(['RecruitmentRecordList', 'PayrollScopeSelect', 'SalaryTemplateDeleteDialog', 'SalaryTemplateBulkDeleteDialog', 'SalaryTemplateApplyEmployees', 'SalaryFieldHelp', 'PayrollAdvisor', 'PayrollSimulation', 'SalaryTemplateExcelExtractor', 'SalaryTemplateExcelDownload'].map(name => ['./' + name, { default: symbol(name) }]))
   const host = mount('SalaryTemplateDesigner', setProps => ({ fixedClientId: 42, clients: [{ id: 42, code: 'C42', name: 'Synthetic client', isActive: true }], components,
-    structure: structuredClone(structure), templates: [structuredClone(structure), ...(options.templates || [])], onTemplateDeleted() {}, setStructure: value => setProps({ structure: value }),
-    onTemplatesBulkDeleted: options.onTemplatesBulkDeleted || (() => {}), onOpenLocationSalaryRules: (...args) => opened.push(args), saveTemplate: async (...args) => { saves.push(args); return saveResult } }), {
+    structure: editable, templates: [structuredClone(structure), ...(options.templates || [])], onTemplateDeleted() {}, setStructure: value => { editable = value; setProps({ structure: value }) },
+    onTemplatesBulkDeleted: options.onTemplatesBulkDeleted || (() => {}), onOpenLocationSalaryRules: (...args) => opened.push(args), saveTemplate: async (...args) => {
+      saves.push(args)
+      if (!args[3] || !saveResult) return saveResult
+      const saved = structuredClone(editable)
+      Object.assign(revisionStore, { expected: saved, template: saved, saved: true, version: saved.lines[1].formula })
+      return saved
+    } }), {
     ...defaults, './SalaryFormulaInput': { default: FormulaInput }, './SalaryTemplateComponents': { default: ComponentsPanel },
     './layout/AppPageHeader': { PageHeaderPortal: symbol('PageHeaderPortal') },
     './AuthGate': { useAuthSession: () => ({ user: { id: 1, isActive: true, permissions: options.permissions ?? ['settings.manage'] }, originalUser: options.originalUser }) },
     '../hooks/useRecruitmentPreferences': { RecruitmentViewContext: { Provider: symbol('ViewProvider') } },
     '../services/locationSalaryRulesService': transports, '../services/apiClient': transports,
+    '../services/settingsService': {
+      getSalaryTemplateDraft: async () => ({ ok: true, data: { ...revisionStore } }),
+    },
     '../services/payrollCalculationService': { usePayrollCatalogue: () => catalogue, valueOptions: items => items.map(item => ({ value: item.token, label: item.token })), valueHints: () => '' },
     '../services/payrollAdvisorService': { reviewSnapshot: () => ({}) }, '../utils/salary': { calculateSalaryDetails: () => [] },
   })
@@ -194,6 +225,8 @@ test('designer location action receives the client and current Main lines; Save 
 test('a rejected template Save keeps the editor and never persists location bindings', async () => {
   const fixture = await designer(false)
   try {
+    fixture.host.one(node => node.props['aria-label'] === 'Salary template name').props.onChange({ target: { value: 'Updated Main template' } })
+    fixture.host.render()
     fixture.host.button('Save template').props.onClick(); await fixture.host.settle()
     assert.equal(fixture.saves.length, 1); assert.deepEqual(fixture.writes, [])
     assert.equal(fixture.host.all(node => node.type === ComponentsPanel).length, 1)
@@ -208,6 +241,8 @@ test('successful scoped save opens an optional employee assignment only for user
     try {
       const { host } = fixture
       const prompts = () => host.all(node => node.type?.displayName === 'SalaryTemplateApplyEmployees')
+      host.one(node => node.props['aria-label'] === 'Salary template name').props.onChange({ target: { value: 'Updated Main template' } })
+      host.render()
       host.button('Save template').props.onClick(); await host.settle()
       assert.equal(fixture.saves.length, 1)
       assert.equal(prompts().length, eligible ? 1 : 0)
@@ -220,6 +255,106 @@ test('successful scoped save opens an optional employee assignment only for user
       }
     } finally { fixture.close() }
   }
+})
+
+test('salary revisions reuse Bulk Assign and persist only after confirming the preview', async () => {
+  const saved = { id: 70, clientId: '42', name: 'Saved Main template', active: true, lines }
+  const fixture = await designer(saved, { permissions: ['settings.manage', 'employees.manage'] })
+  try {
+    const { host, saves, structure } = fixture
+    const prompt = () => host.one(node => node.type?.displayName === 'SalaryTemplateApplyEmployees')
+    host.one(node => node.type === ComponentsPanel).props.onUpdate('2', { formula: 'BASIC * 20%' })
+    host.render()
+    host.button('Save template').props.onClick(); await host.settle()
+    assert.equal(saves.length, 0)
+    assert.equal(prompt().props.template.lines[1].formula, 'BASIC * 20%')
+    assert.deepEqual(prompt().props.revision.expected, structure)
+
+    prompt().props.onClose(); host.render()
+    assert.equal(saves.length, 0)
+    assert.equal(host.one(node => node.type === ComponentsPanel).props.lines[1].formula, 'BASIC * 20%')
+
+    host.button('Save template').props.onClick(); await host.settle()
+    const approval = { effectiveMonth: '2026-12', reviewToken: 'review-token' }
+    await prompt().props.revision.onApply(approval); await host.settle()
+    assert.deepEqual(saves, [[[], structure, approval]])
+    assert.equal(host.all(node => node.type?.displayName === 'SalaryTemplateApplyEmployees').length, 0)
+  } finally { fixture.close() }
+})
+
+test('Skip saves the actual salary template, subsequent saves bypass the popup, and later review uses the saved revision', async () => {
+  const saved = { id: 70, clientId: '42', name: 'Saved Main template', active: true, lines }
+  const revisionStore = { template: null, version: null }
+  const options = { permissions: ['settings.manage', 'employees.manage'], revisionStore }
+  const fixture = await designer(saved, options)
+  try {
+    const { host, saves, structure } = fixture
+    const prompt = () => host.one(node => node.type?.displayName === 'SalaryTemplateApplyEmployees')
+    host.one(node => node.type === ComponentsPanel).props.onUpdate('2', { formula: 'BASIC * 20%' })
+    host.render()
+    host.button('Save template').props.onClick(); await host.settle()
+    await prompt().props.revision.onSaveWithoutRevision(); await host.settle()
+    assert.deepEqual(saves, [[[], structure, undefined, true]])
+    assert.equal(revisionStore.template.lines[1].formula, 'BASIC * 20%')
+    assert.deepEqual(revisionStore.expected, revisionStore.template)
+    assert.equal(host.all(node => node.type?.displayName === 'SalaryTemplateApplyEmployees').length, 0)
+  } finally { fixture.close() }
+
+  const reopened = await designer(saved, options)
+  try {
+    const { host, saves } = reopened
+    assert.equal(host.one(node => node.type === ComponentsPanel).props.lines[1].formula, 'BASIC * 20%')
+    assert.equal(host.button('Save template').props.disabled, true)
+    host.button('Save template').props.onClick(); await host.settle()
+    assert.equal(saves.length, 0)
+    const expected = structuredClone(revisionStore.expected)
+    host.one(node => node.type === ComponentsPanel).props.onUpdate('2', { formula: 'BASIC * 25%' })
+    host.render()
+    host.button('Save template').props.onClick(); await host.settle()
+    assert.deepEqual(saves, [[[], expected, undefined, true]])
+    assert.equal(revisionStore.template.lines[1].formula, 'BASIC * 25%')
+    assert.equal(host.all(node => node.type?.displayName === 'SalaryTemplateApplyEmployees').length, 0)
+  } finally { reopened.close() }
+
+  const later = await designer(saved, options)
+  try {
+    const { host, saves } = later
+    host.button('Apply revision').props.onClick(); host.render()
+    const prompt = host.one(node => node.type?.displayName === 'SalaryTemplateApplyEmployees')
+    assert.deepEqual(prompt.props.revision.expected, revisionStore.expected)
+    assert.equal(prompt.props.revision.draftVersion, revisionStore.version)
+    const approval = { effectiveMonth: '2026-12', reviewToken: 'review-token' }
+    await prompt.props.revision.onApply(approval); await host.settle()
+    assert.deepEqual(saves, [[[], revisionStore.expected, { ...approval, draftVersion: revisionStore.version }]])
+  } finally { later.close() }
+})
+
+test('CTC impact invalidates the reviewed token when the effective month changes', async () => {
+  const reviewed = [], applied = []
+  const host = mount('EmployeeBulkSalaryAssignmentModal', {
+    clientId: 42, clientName: 'Synthetic client', templates: [{ id: 70, clientId: '42', name: 'Main', active: true, lines }],
+    initialTemplateId: '70', employees: [], locations: [], loading: false, filtered: false, canRemoveTestPayroll: false,
+    onCancel() {}, onAssign() { assert.fail('Salary revision must not submit an assignment workbook.') },
+    ctcImpact: {
+      async onReview(month) {
+        reviewed.push(month)
+        return { reviewToken: month + '-token', rows: [
+          { employeeId: 1, employeeCode: 'A1', employeeName: 'Employee', oldCtc: 50000, newCtc: 52000, oldNet: 48000, newNet: 50000 },
+        ] }
+      },
+      async onApply(approval) { applied.push(approval) },
+    },
+  }, { './EmployeeLocationScopePicker': { default: symbol('EmployeeLocationScopePicker') } })
+  const monthInput = () => host.one(node => node.type === antd.Input && node.props.type === 'month')
+  const month = monthInput().props.value
+  host.button('Review CTC impact').props.onClick(); await host.settle()
+  assert.deepEqual(reviewed, [month])
+  assert.equal(host.one(node => node.type === antd.Table).props.dataSource.length, 1)
+  monthInput().props.onChange({ target: { value: '2099-01' } }); host.render()
+  assert.equal(host.all(node => node.type === antd.Table).length, 0)
+  host.button('Review CTC impact').props.onClick(); await host.settle()
+  host.button('Apply to all (1)').props.onClick(); await host.settle()
+  assert.deepEqual(applied, [{ effectiveMonth: '2099-01', reviewToken: '2099-01-token' }])
 })
 
 test('apply after save offers the existing assignment modal only to the current client’s active employees', async () => {

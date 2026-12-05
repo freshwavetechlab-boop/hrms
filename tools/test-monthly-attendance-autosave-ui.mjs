@@ -13,9 +13,9 @@ const runtime = JSON.parse(await fs.readFile(process.env.HRMS_PLAYWRIGHT_RUNTIME
 if (runtime.browserPath) process.env.PLAYWRIGHT_BROWSERS_PATH = runtime.browserPath
 const { chromium } = await import(pathToFileURL(runtime.module).href)
 const output = path.join(repo, 'outputs/monthly-blur-ui'); await fs.mkdir(output, { recursive: true })
-const seed = () => Array.from({ length: 4 }, (_, i) => ({ employeeId: i + 1, employeeCode: `SYN${i + 1}`, employeeName: `Synthetic Employee ${i + 1}`, month: '2026-12', workLocationId: 10,
+const seed = () => Array.from({ length: 4 }, (_, i) => ({ employeeId: i + 1, employeeCode: `SYN${i + 1}`, employeeName: `Synthetic Employee ${i + 1}`, month: '2026-12', workLocationId: i === 1 ? 20 : 10,
   workingDays: i === 2 ? 0 : 31, presentDays: i === 2 ? null : 31, payableDays: i === 2 ? 0 : 31, lopDays: 0, sourceType: 'Monthly', remarks: '' }))
-const metadata = seed().map(row => ({ ...row, key: `row-${row.employeeId}`, workLocationName: 'Synthetic HQ', payrollDays: 31, employeeTemplateId: 'MAIN', employeeTemplateName: 'Synthetic Main', rulesHash: 'synthetic', lockedPayRunId: row.employeeId === 4 ? 88 : null, issue: '' }))
+const metadata = seed().map(row => ({ ...row, key: `row-${row.employeeId}`, workLocationName: row.workLocationId === 10 ? 'Synthetic HQ' : 'Other location', payrollDays: 31, employeeTemplateId: 'MAIN', employeeTemplateName: 'Synthetic Main', rulesHash: 'synthetic', lockedPayRunId: row.employeeId === 4 ? 88 : null, issue: '' }))
 let rows = seed(), writes = [], rejectNext = false, holdNext = false, held = [], origin = ''
 const unknown = [], errors = [], checks = []
 const virtual = path.join(ui, '.codex-monthly-blur-fixture.tsx')
@@ -35,7 +35,7 @@ const plugin = { name: 'isolated-monthly-blur', enforce: 'pre', resolveId(id) { 
     if (req.method === 'POST') {
       let raw = ''; for await (const chunk of req) raw += chunk
       const body = JSON.parse(raw); writes.push(body)
-      assert.equal(body.clientId, 7); assert.equal(body.month, '2026-12'); assert.equal(body.rows.length, 1)
+      assert.equal(body.clientId, 7); assert.equal(body.month, '2026-12')
       if (rejectNext) { rejectNext = false; return reply({ error: 'Synthetic save failed; keep editing this cell.' }, 400) }
       const respond = () => { rows = rows.map(row => body.rows.find(item => item.employeeId === row.employeeId) || row); reply(rows) }
       if (holdNext) { holdNext = false; held.push(respond); return }
@@ -48,9 +48,10 @@ const server = await createServer({ root: ui, configFile: false, cacheDir: path.
 await server.listen(); origin = `http://127.0.0.1:${server.httpServer.address().port}`
 const browser = await chromium.launch({ headless: true, channel: 'chrome' })
 try {
-  for (const width of [1366, 390]) {
+  for (const width of [1366, 768, 390]) {
     rows = seed(); writes = []; held = []; rejectNext = false; holdNext = false
-    const page = await browser.newPage({ viewport: { width, height: width === 390 ? 844 : 900 }, reducedMotion: 'reduce' })
+    const height = width === 390 ? 844 : width === 768 ? 1024 : 900
+    const page = await browser.newPage({ viewport: { width, height }, reducedMotion: 'reduce' })
     page.setDefaultTimeout(12000); page.on('pageerror', error => errors.push(error.message))
     await page.route('**/*', route => { const url = new URL(route.request().url()); return ['http:', 'https:'].includes(url.protocol) && url.origin !== origin ? route.abort() : route.continue() })
     await page.goto(origin)
@@ -94,6 +95,25 @@ try {
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1))
     await page.screenshot({ path: path.join(output, `${width}-saved-cells.png`) })
     checks.push(`${width}: explicit actual presence remains required, Present fills Payable, saved payroll stays read-only, no manual review step`)
+
+    await page.getByPlaceholder('Search table...').fill('Synthetic HQ')
+    await page.getByLabel('Days to fill', { exact: true }).fill('19')
+    const fill = page.getByRole('button', { name: 'Fill Payable', exact: true })
+    assert.ok(await fill.evaluate(el => { const bounds = el.getBoundingClientRect(); return bounds.left >= 0 && bounds.right <= innerWidth }))
+    await fill.click()
+    const review = page.getByRole('dialog').filter({ hasText: 'Review Payable fill' })
+    await review.waitFor()
+    assert.match(await review.innerText(), /2 of 3 matching employees will be updated\./)
+    assert.match(await review.innerText(), /1 matching employee skipped/)
+    assert.equal(writes.length, 6)
+    await review.getByRole('button', { name: 'Apply attendance (2)' }).click()
+    await review.waitFor({ state: 'hidden' })
+    assert.equal(writes.length, 7)
+    assert.deepEqual(writes[6].rows.map(row => [row.employeeId, row.payableDays]), [[1, 19], [3, 19]])
+    assert.equal(rows.find(row => row.employeeId === 2).payableDays, 31)
+    assert.equal(rows.find(row => row.employeeId === 4).payableDays, 31)
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1))
+    checks.push(`${width}: filtered fill stays reachable, reviews the exact scope, and submits both eligible employees together`)
     await page.close()
   }
   assert.deepEqual(unknown, []); assert.deepEqual(errors, [])

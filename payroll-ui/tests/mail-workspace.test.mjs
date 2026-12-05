@@ -181,6 +181,26 @@ test('history attachment previews remain on the authorized scoped message route 
   } finally { globalThis.window = previousWindow }
 })
 
+test('manager mail requests keep the verified manager key and employee client on every route', async () => {
+  const urls = []
+  const request = async url => { urls.push(new URL(url, 'https://fixture.invalid')); return ok(null) }
+  const { createReportingManagerMailboxAdapter } = load('../src/services/mailWorkspaceService.ts', {
+    './apiClient': { getJsonResult: request, postJson: request }, './attachmentService': {},
+  })
+  const adapter = createReportingManagerMailboxAdapter(42, 55, 'user:71')
+  await adapter.setup()
+  await adapter.list({ folder: 'Inbox', page: 1, pageSize: 25, search: 'report' })
+  await adapter.thread('external:12')
+  await adapter.createDraft({ mode: 'New', to: ['manager@example.invalid'] })
+  await adapter.sendDraft(17, { requestId: 'request', revision: 1 })
+  assert.equal(urls.length, 5)
+  for (const url of urls) {
+    assert.ok(url.pathname.startsWith('/api/employees/42/reporting-manager/mailbox/'))
+    assert.equal(url.searchParams.get('managerKey'), 'user:71')
+    assert.equal(url.searchParams.get('clientId'), '55')
+  }
+})
+
 test('HTML/SVG attachments and server-forced downloads never open active same-origin blob previews', async () => {
   const previousWindow = globalThis.window, previousDocument = globalThis.document, opens = [], downloads = []
   let contentType = 'text/html', disposition = ''
@@ -251,6 +271,33 @@ test('scoped read-only mailbox hides New and global Sync, and defaults to existi
     assert.equal(view.calls.filter(call => call[0] === 'list').at(-1)[1].folder, 'Sent')
     const search = view.find(node => node.props['aria-label'] === 'Search mail'); search.props.onChange({ target: { value: 'Research' } }); view.render(); await view.flush()
     assert.equal(view.calls.filter(call => call[0] === 'list').at(-1)[1].search, 'Research')
+  } finally { view.close() }
+})
+
+test('a contact mailbox opens only a server-authorized single-recipient new message or reply', async () => {
+  const setup = { contactAddress: 'manager@example.invalid', folders: [] }
+  let canCompose
+  const view = mountWorkspace({ setup: async () => ok({ ...setup, canCompose }) }, { contactMailbox: true })
+  const newMessage = node => node.props['aria-label'] === 'New message'
+  try {
+    await view.flush()
+    assert.equal(view.find(newMessage), undefined)
+    canCompose = true; view.render({ refreshKey: 1 }); await view.flush()
+    view.find(newMessage).props.onClick(); view.render()
+    const draft = () => view.find(node => node.type === 'SharedDraftComposer')
+    assert.deepEqual(draft().props.session.defaultTo, [setup.contactAddress])
+    assert.equal(draft().props.singleRecipient, true)
+    draft().props.onClose(); view.render()
+    view.find(node => node.props['aria-label'] === 'Open Candidate reply').props.onClick(); view.render(); await view.flush()
+    const replyButton = label => view.find(node => node.type === 'Button' && textOf(node) === label)
+    assert.equal(replyButton('Reply all'), undefined)
+    assert.equal(replyButton('Forward'), undefined)
+    replyButton('Reply').props.onClick(); view.render()
+    assert.equal(draft().props.session.mode, 'Reply')
+    assert.deepEqual(draft().props.session.defaultTo, [setup.contactAddress])
+    canCompose = false; view.render({ refreshKey: 2 }); await view.flush()
+    assert.equal(draft(), undefined)
+    assert.equal(view.find(newMessage), undefined)
   } finally { view.close() }
 })
 
@@ -334,6 +381,11 @@ test('the reusable draft UI renders the real shared composer and keeps fixed To,
   assert.ok(editable.includes('To email addresses'))
   assert.deepEqual(recipientProps.map(input => input.label), ['To email addresses', 'Cc email addresses', 'Bcc email addresses'])
   assert.ok(recipientProps.every(input => input.loadSuggestions === recipients && input.scopeKey === 'scoped'))
+  recipientProps.length = 0
+  const contactOnly = renderToStaticMarkup(React.createElement(Composer, { ...props, readOnlyTo: false, singleRecipient: true }))
+  assert.match(contactOnly, /candidate@example\.invalid/)
+  assert.doesNotMatch(contactOnly, /manager@example\.invalid|hr@example\.invalid/)
+  assert.equal(recipientProps.length, 0)
   locked = true
   const retry = renderToStaticMarkup(React.createElement(Composer, props))
   assert.ok(retry.includes('Retry same send')); assert.equal(editorProps.disabled, true)

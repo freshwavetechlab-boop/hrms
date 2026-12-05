@@ -23,8 +23,9 @@ export default function EmployeeSalaryColumnPicker({ scope, columns, busy, downl
   const session = useAuthSession()
   const [preference, setPreference] = useSessionPreference<{ ids?: string[] }>(`employee-salary-columns:${session?.user.id}:${scope}`, {})
   const saved = Array.isArray(preference.ids) ? preference.ids : undefined
-  const selected = columns.filter(column => !saved || saved.includes(column.id)).map(column => column.id)
+  const selected = columns.filter(column => column.required || !saved || saved.includes(column.id)).map(column => column.id)
   const allSelected = selected.length === columns.length
+  const hasOptionalSelection = columns.some(column => !column.required && selected.includes(column.id))
   useEffect(() => {
     if (saved && saved.length !== selected.length) setPreference({ ids: selected })
   }, [saved, selected, setPreference])
@@ -38,10 +39,10 @@ export default function EmployeeSalaryColumnPicker({ scope, columns, busy, downl
       <Select<string[]> aria-label="Salary columns in Excel" mode="multiple" showSearch optionFilterProp="label"
         placeholder="Choose salary columns" value={selected} maxTagCount="responsive" disabled={busy}
         onChange={ids => setPreference({ ids })}
-        options={columns.map(column => ({ value: column.id, label: column.name }))} />
+        options={columns.map(column => ({ value: column.id, label: column.name, disabled: column.required }))} />
       <Space wrap>
         <Button size="small" disabled={busy || allSelected} onClick={() => setPreference({})}>Select all</Button>
-        <Button size="small" disabled={busy || !selected.length} onClick={() => setPreference({ ids: [] })}>Clear selection</Button>
+        <Button size="small" disabled={busy || !hasOptionalSelection} onClick={() => setPreference({ ids: columns.filter(column => column.required).map(column => column.id) })}>Clear selection</Button>
       </Space>
     </>}
     {!selected.length && allowNoSelection && <small>The download will include employee fields and Monthly CTC.</small>}

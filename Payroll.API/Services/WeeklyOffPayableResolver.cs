@@ -98,14 +98,7 @@ public sealed class AttendanceWorkWeek
     private readonly HashSet<int>? _workingDays;
     private readonly HashSet<int> _offSaturdays = [];
     private readonly string _label;
-    private static readonly HashSet<string> KnownLabels = new(StringComparer.Ordinal)
-    {
-        "monday - friday", "monday - saturday", "all days", "sunday off", "saturday-sunday off",
-        "second saturday + sunday off", "second & fourth saturday + sunday off", "alternate saturday + sunday off",
-        "friday off", "friday-saturday off", "no fixed weekly off", "sunday + 2nd saturday off",
-        "sunday + 2nd/4th saturday off", "only 2nd saturday off"
-    };
-    public bool IsConfigured => _workingDays is not null || KnownLabels.Contains(_label);
+    public bool IsConfigured => _workingDays is not null || IsStandardWorking(DayOfWeek.Sunday, 1) is not null;
     public AttendanceWorkWeek(string label, string? configJson)
     {
         _label = string.Join(" ", (label ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).ToLowerInvariant();
@@ -127,19 +120,39 @@ public sealed class AttendanceWorkWeek
     }
     public bool IsWorking(DateTime date)
     {
-        var day = (int)date.DayOfWeek;
         var saturday = (date.Day + 6) / 7;
-        if (_workingDays is not null) return _workingDays.Contains(day) && (day != 6 || !_offSaturdays.Contains(saturday));
-        if (!IsConfigured) return true; // Never invent a Sunday schedule for an unknown custom label.
-        if (_label.Length == 0 || _label.Contains("no fixed") || _label.Contains("all days")) return true;
-        if (_label.Contains("friday-saturday") || _label.Contains("friday saturday")) return day is not (5 or 6);
-        if (_label.Contains("friday off")) return day != 5;
-        if (_label.Contains("only 2nd saturday")) return day != 6 || saturday != 2;
-        if (_label.Contains("monday - friday") || _label.Contains("saturday-sunday") || _label.Contains("saturday sunday")) return day is not (0 or 6);
-        if (day == 0) return false;
-        if (day != 6) return true;
-        if (_label.Contains("second & fourth") || _label.Contains("alternate saturday") || _label.Contains("2nd/4th") || _label.Contains("2nd and 4th")) return saturday is not (2 or 4);
-        if (_label.Contains("second saturday") || _label.Contains("2nd saturday")) return saturday != 2;
-        return _label.Contains("saturday") || _label.Contains("sunday off");
+        return _workingDays is not null
+            ? _workingDays.Contains((int)date.DayOfWeek) && (date.DayOfWeek != DayOfWeek.Saturday || !_offSaturdays.Contains(saturday))
+            : IsStandardWorking(date.DayOfWeek, saturday) ?? true;
     }
+
+    private bool? IsStandardWorking(DayOfWeek day, int saturday) => _label switch
+    {
+        "all days" or "no fixed weekly off" => true,
+        "monday - saturday" or "sunday off" => day != DayOfWeek.Sunday,
+        "monday off" => day != DayOfWeek.Monday,
+        "tuesday off" => day != DayOfWeek.Tuesday,
+        "wednesday off" => day != DayOfWeek.Wednesday,
+        "thursday off" => day != DayOfWeek.Thursday,
+        "friday off" => day != DayOfWeek.Friday,
+        "saturday off" => day != DayOfWeek.Saturday,
+        "monday - friday" or "saturday-sunday off" or "sun, sat off" or "sat, sun off" => day is not (DayOfWeek.Saturday or DayOfWeek.Sunday),
+        "friday-saturday off" => day is not (DayOfWeek.Friday or DayOfWeek.Saturday),
+        "thursday-friday off" => day is not (DayOfWeek.Thursday or DayOfWeek.Friday),
+        "sunday-monday off" => day is not (DayOfWeek.Sunday or DayOfWeek.Monday),
+        "only 2nd saturday off" => day != DayOfWeek.Saturday || saturday != 2,
+        "first saturday + sunday off" => WorkingWithSaturdayOff(day, saturday == 1),
+        "second saturday + sunday off" or "sunday + 2nd saturday off" => WorkingWithSaturdayOff(day, saturday == 2),
+        "third saturday + sunday off" => WorkingWithSaturdayOff(day, saturday == 3),
+        "fourth saturday + sunday off" => WorkingWithSaturdayOff(day, saturday == 4),
+        "fifth saturday + sunday off" => WorkingWithSaturdayOff(day, saturday == 5),
+        "first & third saturday + sunday off" => WorkingWithSaturdayOff(day, saturday is 1 or 3),
+        "alternate saturday + sunday off" or "second & fourth saturday + sunday off" or "sunday + 2nd/4th saturday off" => WorkingWithSaturdayOff(day, saturday is 2 or 4),
+        "first, third & fifth saturday + sunday off" => WorkingWithSaturdayOff(day, saturday is 1 or 3 or 5),
+        "first to fourth saturday + sunday off" => WorkingWithSaturdayOff(day, saturday is >= 1 and <= 4),
+        _ => null
+    };
+
+    private static bool WorkingWithSaturdayOff(DayOfWeek day, bool saturdayOff) =>
+        day != DayOfWeek.Sunday && (day != DayOfWeek.Saturday || !saturdayOff);
 }

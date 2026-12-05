@@ -7,7 +7,7 @@ import { simulateSalary, type SimulationResult, type SourceSalaryScenario } from
 import EmployeePayrollSimulation from './EmployeePayrollSimulation'
 import SalarySimulationWorksheet from './SalarySimulationWorksheet'
 import { simulationUsesCtc } from '../utils/salarySimulationWorksheet'
-import { calendarDaysForSimulation } from '../utils/employeePresentSimulation'
+import { calendarDaysForSimulation, pfBeforeChangeInput, simulationPfPayableSplit } from '../utils/employeePresentSimulation'
 import { roundPayroll } from '../utils/payrollFormula'
 import SalarySimulationPayslipPreview from './SalarySimulationPayslipPreview'
 import type { SimulationPayslipDesign } from '../utils/simulationConfiguredPayslip'
@@ -58,44 +58,56 @@ function TemplatePayrollSimulation({ template, components, clients, fixedClientI
   const changeMonth = (period: string) => {
     setMonth(period)
     setLocationRows(undefined)
-    setEdits(current => ({ ...current, PAYROLL_DAYS: '' }))
+    setEdits(current => ({ ...current, PAYROLL_DAYS: '', [pfBeforeChangeInput]: '' }))
   }
   const [retry, setRetry] = useState(0), [loading, setLoading] = useState(false)
   const [state, setState] = useState<{ key: string; scope: string; ruleRevision?: number; result: SimulationResult | null; error: string }>({ key: '', scope: '', result: null, error: '' })
   const calendarDays = calendarDaysForSimulation(month)
   const monthScenario = month === initialMonth ? sourceScenario : undefined
   const savedDays = monthScenario?.payrollDays ?? (template.excelSource?.payPeriod === month ? template.excelSource.payrollDays : undefined)
-  const defaultDays = savedDays !== undefined && Number.isInteger(savedDays) && savedDays >= 1 && savedDays <= 31 ? savedDays : calendarDays
-  const days = edits.PAYROLL_DAYS?.trim() ? Number(edits.PAYROLL_DAYS) : defaultDays
+  const scope = `${clientId}:${month}`
+  const previousResult = state.scope === scope && state.ruleRevision === locationContext.revision ? state.result : null
+  const managed = !sourceScenario && (locationContext.enabled || managedLocationSimulation(previousResult))
+  const hasSavedDays = savedDays !== undefined && Number.isInteger(savedDays) && savedDays >= 1 && savedDays <= 31
+  const policyDays = previousResult?.inputs.find(input => input.name === 'PAYROLL_DAYS'
+    && (input.source === 'Effective attendance cycle' || input.source === 'Calendar month'))?.value
+  const defaultDays = hasSavedDays ? savedDays : policyDays ?? calendarDays
+  const enteredDivisor = edits.PAYROLL_DAYS?.trim()
+  const days = enteredDivisor ? Number(enteredDivisor) : defaultDays
+  const usePolicyDivisor = !enteredDivisor && !hasSavedDays && !sourceScenario && !managed
+  const resolvingPolicyDays = usePolicyDivisor && policyDays == null
   const presentText = edits.PRESENT_DAYS ?? String(monthScenario?.presentDays ?? days ?? '')
   const attendanceEdits: Record<string, string> = { ...edits, PRESENT_DAYS: presentText, PAYABLE_DAYS: edits.PAYABLE_DAYS ?? String(monthScenario?.payableDays ?? presentText) }
   const numeric = (key: string) => attendanceEdits[key]?.trim() ? Number(attendanceEdits[key]) : null
   const payable = numeric('PAYABLE_DAYS'), present = numeric('PRESENT_DAYS') ?? payable, annual = numeric('ANNUAL_CTC'), monthlyCtc = numeric('MONTHLY_CTC')
   const overrides = Object.fromEntries(Object.entries(edits).filter(([key, value]) => key.startsWith('COMPONENT:') && value.trim() !== '' && !locationContext.locationComponentIds.includes(key.slice(10))).map(([key, value]) => [key.slice(10), Number(value)]))
-  const scope = `${clientId}:${month}`
-  const previousResult = state.scope === scope && state.ruleRevision === locationContext.revision ? state.result : null
-  const managed = !sourceScenario && (locationContext.enabled || managedLocationSimulation(previousResult))
   const locationPrepared = prepareLocationSimulation(locationRows, days)
   const effectivePresent = managed ? locationPrepared.presentDays : present, effectivePayable = managed ? locationPrepared.payableDays : payable
+  const pfSplit = simulationPfPayableSplit(previousResult?.pfPreviewSplit, effectivePayable, edits[pfBeforeChangeInput])
+  const invalidPfSplit = pfSplit?.valid === false
+  const requestedDays = usePolicyDivisor ? null : days
+  const requestedPresent = resolvingPolicyDays && !edits.PRESENT_DAYS?.trim() ? null : effectivePresent
+  const requestedPayable = resolvingPolicyDays && !edits.PAYABLE_DAYS?.trim() && !edits.PRESENT_DAYS?.trim() ? null : effectivePayable
+  const validationDays = resolvingPolicyDays ? 31 : days
   const workLocationId = locationRows?.length === 1 ? locationRows[0].workLocationId || undefined : undefined
   const valid = !!clientId && calendarDays !== null && days !== null && effectivePayable !== null && Number.isInteger(days) && days >= 1 && days <= 31
     && [effectivePresent, effectivePayable, annual, monthlyCtc, ...Object.values(overrides)].every(value => value === null || Number.isFinite(value) && value >= 0)
     && (annual === null || annual <= 1000000000)
-    && effectivePresent !== null && effectivePresent <= days && effectivePayable <= (sourceScenario?.reviewedExtraDutyUnits ? 999.99 : days)
+    && validationDays !== null && effectivePresent !== null && effectivePresent <= validationDays && effectivePayable <= (sourceScenario?.reviewedExtraDutyUnits ? 999.99 : validationDays)
     && (!!sourceScenario || !locationContext.loading && !locationContext.error)
     && (!managed || locationPrepared.valid && !locationContext.loading && !locationContext.error)
   const draft = { ...template, lines: template.lines.map(line => Object.hasOwn(rules, String(line.componentId)) ? { ...line, value: '', calculationType: 'Formula', formula: rules[String(line.componentId)] } : line) }
   const snapshot = sourceScenario ? { ...sourceScenario.snapshot, lines: sourceScenario.snapshot.lines.map(line => Object.hasOwn(rules, line.componentId) ? { ...line, value: '', calculationType: 'Formula', formula: rules[line.componentId] } : line) } : undefined
-  const key = JSON.stringify({ clientId, month, payrollDays: days, edits, draft, components, snapshot, retry, locationRows, workLocationId, locationBindings, locationRulesRevision: locationContext.revision, managed })
+  const key = JSON.stringify({ clientId, month, payrollDays: requestedDays, presentDays: requestedPresent, payableDays: requestedPayable, edits, draft, components, snapshot, retry, locationRows, workLocationId, locationBindings, locationRulesRevision: locationContext.revision, managed })
   const responseCurrent = state.key === key, current = responseCurrent && !state.error, result = state.scope === scope ? state.result : null
   useEffect(() => {
-    if (!valid || !clientId) { setLoading(false); return }
+    if (!valid || !clientId || invalidPfSplit) { setLoading(false); return }
     let active = true
     setLoading(true)
     const timer = window.setTimeout(() => {
       void simulateSalary({ mode: 'Template', clientId, template: draft, components,
         ...(snapshot ? { snapshot, reviewedExtraDutyUnits: sourceScenario?.reviewedExtraDutyUnits } : {}), payPeriod: month,
-        payrollDays: days, presentDays: effectivePresent, payableDays: effectivePayable, annualCtc: annual, amountOverrides: overrides,
+        payrollDays: requestedDays, presentDays: requestedPresent, payableDays: requestedPayable, pfPayableDaysBeforeChange: pfSplit?.before, annualCtc: annual, amountOverrides: overrides,
         ...(managed && locationPrepared.valid ? { workLocationId, locationInputs: locationPrepared.inputs } : {}), ...(!sourceScenario && locationBindings ? { locationBindings } : {}) }).then(response => {
         if (!active) return
         setLoading(false)
@@ -105,7 +117,7 @@ function TemplatePayrollSimulation({ template, components, clients, fixedClientI
     return () => { active = false; window.clearTimeout(timer) }
     // The exact serialized snapshot is the request identity; stale responses are discarded.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, valid])
+  }, [key, valid, pfSplit?.before, invalidPfSplit])
   const changeRule = (componentId: string, formula: string) => { setRules(current => ({ ...current, [componentId]: formula.trim().replace(/^=/, '') })); setEdits(current => Object.fromEntries(Object.entries(current).filter(([key]) => key !== `COMPONENT:${componentId}`))) }
   const previewLines = template.lines.map(line => {
     const component = components.find(item => String(item.id) === String(line.componentId))
@@ -125,13 +137,13 @@ function TemplatePayrollSimulation({ template, components, clients, fixedClientI
   return <Modal open title={`Payroll worksheet · ${template.name}`} width={1400} zIndex={1600} className="payroll-simulation salary-form-controls salary-worksheet-modal" onCancel={onClose} footer={<><SalarySimulationPayslipPreview mode="Template" design={payslipDesign} result={result} template={draft} components={components} clientId={clientId} clientName={clients.find(client => client.id === clientId)?.name || ''} month={month} current={current && valid} loading={loading} employeeCode={edits.SCENARIO_EMPLOYEE_CODE || 'EMPLOYEE-001'} employeeName={edits.SCENARIO_EMPLOYEE_NAME || 'Template scenario'} /><Button onClick={onClose}>Close</Button></>}>
     <div className="simulation-run"><Tag color="purple">Template draft · what-if only</Tag>{onEmployeeMode && <Button onClick={event => { event.currentTarget.blur(); onEmployeeMode() }}>Use employee & saved attendance</Button>}<Button onClick={() => { setEdits(initialEdits()); setRules({}); setLocationRows(undefined); setRetry(value => value + 1) }}>Reset worksheet</Button></div>
     <div className="payroll-simulation-controls">
-      {!fixedClientId && <label className="simulation-field">Client<Select aria-label="Simulation client" value={clientId} {...clientSelectProps(clients.filter(client => !ids.length || ids.includes(client.id)).map(clientChoice))} onChange={value => { setClientId(value); setLocationRows(undefined) }} /></label>}
-      <label className="simulation-field">Pay month<input aria-label="Template simulation month" type="month" value={month} onChange={event => changeMonth(event.target.value)} /><small>{calendarDays ?? '—'} calendar days · clear the divisor to use the default for this month</small></label>
+      {!fixedClientId && <label className="simulation-field">Client<Select aria-label="Simulation client" value={clientId} {...clientSelectProps(clients.filter(client => !ids.length || ids.includes(client.id)).map(clientChoice))} onChange={value => { setClientId(value); setLocationRows(undefined); setEdits(current => ({ ...current, [pfBeforeChangeInput]: '' })) }} /></label>}
+      <label className="simulation-field">Pay month<input aria-label="Template simulation month" type="month" value={month} onChange={event => changeMonth(event.target.value)} /><small>{calendarDays ?? '—'} calendar days · clear the divisor to use the attendance cycle or saved scenario</small></label>
       <div className="simulation-field"><span>Template</span><b>{template.name}</b></div>
     </div>
     {managed && <LocationSimulationControls locations={locationContext.locations} rows={locationRows || []} onChange={setLocationRows} payrollDays={days} loading={locationContext.loading} error={locationContext.error} onRetry={locationContext.reload} defaultPresentDays={present} defaultPayableDays={payable} />}
     {!sourceScenario && !managed && locationContext.error && <Alert type="warning" showIcon message={locationContext.error} action={<Button onClick={locationContext.reload}>Retry location rules</Button>} />}
-    <p className="salary-worksheet-context-note">Enter monthly amounts / daily rates and attendance directly in the highlighted inputs. Each calculated component uses this salary template’s displayed formula; totals recalculate with the payroll engine. Nothing is saved.</p>
+    <p className="salary-worksheet-context-note">Edit monthly amounts, daily rates or attendance in the highlighted cells. The preview uses the template formulas and the PF policy effective for the selected month.</p>
     {!sourceScenario && <p className="salary-worksheet-context-note">Payable days follow Present days until you edit Payable days separately.</p>}
     {!valid && <Alert type="error" message="Check worksheet inputs" description="Select a month, use a whole payroll divisor from 1 to 31, and check the attendance days and amounts against it." />}
     {loading && <p role="status"><Spin size="small" /> Recalculating worksheet with payroll engine…</p>}

@@ -4,7 +4,7 @@ import { Alert, Button, Collapse, Modal, Select, Spin, Tag } from 'antd'
 import { getSimulationClientEmployees, simulateSalary, type SimulationEmployee, type SimulationMode, type SimulationResult } from '../services/payrollCalculationService'
 import { getPayRuns } from '../services/payrollService'
 import { employeeSimulationInput } from '../utils/employeeSimulationInput'
-import { calendarDaysForSimulation, employeePresentScenario } from '../utils/employeePresentSimulation'
+import { calendarDaysForSimulation, employeePresentScenario, pfBeforeChangeInput, simulationPfPayableSplit } from '../utils/employeePresentSimulation'
 import { roundPayroll } from '../utils/payrollFormula'
 import { simulationUsesCtc } from '../utils/salarySimulationWorksheet'
 import SalarySimulationWorksheet, { type SalaryWorksheetEmployeeRow } from './SalarySimulationWorksheet'
@@ -71,9 +71,12 @@ function EmployeeRowCalculation({ mode, clientId, employeeId, payPeriod, templat
     catch (error) { report({ baseline, result: lastResult.current, loading: false, current: false, error: String(error) }); return }
     const locationPrepared = locationRows ? prepareLocationSimulation(locationRows, payrollDays) : undefined
     if (locationPrepared && !locationPrepared.valid) { report({ baseline, result: lastResult.current, loading: false, current: false, error: locationPrepared.error }); return }
+    const temporaryLocation = owns(edits, 'LOCATION_INPUTS') || edits.PAYROLL_DAYS?.trim() ? locationPrepared : undefined
     const reference = baseline.workLocationId
     const workLocationId = locationRows?.length === 1 ? locationRows[0].workLocationId : reference && locationRows?.some(row => row.workLocationId === reference) ? reference : undefined
-    const presentDays = locationPrepared?.presentDays ?? scenario.presentDays, payableDays = locationPrepared?.payableDays ?? scenario.payableDays
+    const presentDays = temporaryLocation?.presentDays ?? scenario.presentDays, payableDays = temporaryLocation?.payableDays ?? scenario.payableDays
+    const pfSplit = simulationPfPayableSplit(baseline.pfPreviewSplit ?? lastResult.current?.pfPreviewSplit,
+      payableDays ?? baseline.inputs.find(value => value.name === 'PAYABLE_DAYS')?.value ?? null, edits[pfBeforeChangeInput])
     const input = employeeSimulationInput({ clientId, employeeId, payPeriod, payrollDays: payrollDays === null ? '' : String(payrollDays), presentDays: presentDays === null ? '' : String(presentDays), payableDays: payableDays === null ? '' : String(payableDays), annualCtc: scenario.annualCtc === null ? '' : String(scenario.annualCtc) })
     const controlled = new Set([...(owns(edits, 'LOCATION_INPUTS') ? [] : baseline.locationComponentIds || []), ...locationComponentIds])
     const amountOverrides = Object.fromEntries(Object.entries(edits).filter(([key, value]) => key.startsWith('COMPONENT:') && value.trim() !== '' && !controlled.has(key.slice(10))).map(([key, value]) => [key.slice(10), Number(value)]))
@@ -82,10 +85,13 @@ function EmployeeRowCalculation({ mode, clientId, employeeId, payPeriod, templat
     if (!input || invalidMonthlyCtc || Object.values(amountOverrides).some(value => !Number.isFinite(value) || value < 0)) {
       report({ baseline, result: lastResult.current, loading: false, current: false, error: 'Enter a whole payroll divisor from 1 to 31 and check the attendance days and amounts against it.' }); return
     }
+    if (pfSplit?.valid === false) {
+      report({ baseline, result: lastResult.current, loading: false, current: false, error: '' }); return
+    }
     let active = true
     report({ baseline, result: lastResult.current, loading: true, current: false, error: '' })
     const timer = window.setTimeout(() => {
-      void limited(async () => active ? simulateSalary({ ...input, payrollDays: edits.PAYROLL_DAYS ? input.payrollDays : null, mode, amountOverrides, template, components, ...(locationPrepared?.valid ? { locationInputs: locationPrepared.inputs, workLocationId } : {}), ...(mode === 'EmployeeTemplate' ? { clearedComponentIds, clearAnnualCtc: owns(edits, 'ANNUAL_CTC') && !edits.ANNUAL_CTC.trim(), ...(locationBindings ? { locationBindings } : {}) } : {}) }) : null).then(response => {
+      void limited(async () => active ? simulateSalary({ ...input, payrollDays: edits.PAYROLL_DAYS ? input.payrollDays : null, pfPayableDaysBeforeChange: pfSplit?.before, mode, amountOverrides, template, components, ...(temporaryLocation?.valid ? { locationInputs: temporaryLocation.inputs, workLocationId } : {}), ...(mode === 'EmployeeTemplate' ? { clearedComponentIds, clearAnnualCtc: owns(edits, 'ANNUAL_CTC') && !edits.ANNUAL_CTC.trim(), ...(locationBindings ? { locationBindings } : {}) } : {}) }) : null).then(response => {
         if (!active || !response) return
         const valid = response.ok && response.data !== null && matches(response.data)
         if (valid) lastResult.current = response.data

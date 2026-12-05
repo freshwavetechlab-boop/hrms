@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using System.Text.Json.Nodes;
 
 namespace Payroll.API.Models;
 
@@ -30,4 +31,26 @@ public sealed class SalaryTemplateUpdateRequest
 {
     public required SalaryTemplateCreateRequest Expected { get; init; }
     public required SalaryTemplateCreateRequest Template { get; init; }
+    public SalaryTemplateRevisionConfirmation? Revision { get; init; }
+    public bool SaveWithoutRevision { get; init; }
 }
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class SalaryTemplateCtcImpactRequest
+{
+    public required SalaryTemplateCreateRequest Expected { get; init; }
+    public required SalaryTemplateCreateRequest Template { get; init; }
+    public required string EffectiveMonth { get; init; }
+    public string? DraftVersion { get; init; }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record SalaryTemplateRevisionConfirmation(string EffectiveMonth, string ReviewToken, string? DraftVersion = null);
+
+public sealed record SalaryTemplateSavedDraft(JsonObject? Template, string? Version, JsonObject Expected, bool Saved = false);
+public sealed record SalaryTemplateDraftOption(long Id, string Name);
+
+public sealed record SalaryTemplateCtcImpactRow(int EmployeeId, string EmployeeCode, string EmployeeName,
+    decimal OldCtc, decimal NewCtc, decimal OldNet, decimal NewNet);
+
+public sealed record SalaryTemplateCtcImpact(IReadOnlyList<SalaryTemplateCtcImpactRow> Rows, string ReviewToken);

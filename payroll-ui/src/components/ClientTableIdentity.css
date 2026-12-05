@@ -1,0 +1,20 @@
+.client-table-identity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.client-table-copy {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+  font-weight: 700;
+}
+
+.client-table-copy small { display: block; font-weight: inherit; }
+.client-table-identity .client-master-logo { border-radius: 5px; }
+.client-table-identity .client-master-logo > img { padding: 2px; }
+.client-table-identity .client-master-logo > .anticon { font-size: 13px; }

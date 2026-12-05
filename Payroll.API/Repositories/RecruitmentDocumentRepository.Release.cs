@@ -11,6 +11,9 @@ namespace Payroll.API.Repositories;
 
 public sealed partial class RecruitmentDocumentRepository
 {
+    private const int MaximumOfferPdfBytes = 10 * 1024 * 1024;
+    private const int MaximumOfferArchiveBytes = 32 * 1024 * 1024;
+
     private static void IntakeAccess(AuthUser user)
     {
         if (!RecruitmentPermissions.Has(user, "recruitment.candidate.manage")) throw new UnauthorizedAccessException();
@@ -176,7 +179,7 @@ ON DUPLICATE KEY UPDATE FileName=VALUES(FileName),ContentType=VALUES(ContentType
         await using var db = Db(); await db.OpenAsync(); await EnsureAsync(db);
         await using var tx = await db.BeginTransactionAsync();
         await db.ExecuteScalarAsync<int>("SELECT Id FROM clients WHERE Id=@ClientId AND IsActive=TRUE FOR UPDATE", new { ClientId = clientId }, tx);
-        var result = await ReleaseCurrentRosterOfferAsync(db, tx, clientId, id, user, materializeExisting: true);
+        var result = await ReleaseCurrentRosterOfferAsync(db, tx, clientId, id, user, returnPdfBytes: true);
         await tx.CommitAsync();
         return (result.Bytes, result.FileName);
     }
@@ -188,7 +191,7 @@ ON DUPLICATE KEY UPDATE FileName=VALUES(FileName),ContentType=VALUES(ContentType
         await tx.SaveAsync(savepoint);
         try
         {
-            await ReleaseCurrentRosterOfferAsync(db, tx, clientId, id, user, materializeExisting: false);
+            await ReleaseCurrentRosterOfferAsync(db, tx, clientId, id, user, returnPdfBytes: false);
         }
         catch (Exception error) when (error is InvalidOperationException or UnauthorizedAccessException or ArgumentException or InvalidDataException or JsonException)
         {
@@ -198,10 +201,10 @@ ON DUPLICATE KEY UPDATE FileName=VALUES(FileName),ContentType=VALUES(ContentType
         await tx.ReleaseAsync(savepoint);
     }
 
-    private async Task<ReleasedDocument> ReleaseCurrentRosterOfferAsync(MySqlConnection db, MySqlTransaction tx, int clientId, long id, AuthUser user, bool materializeExisting)
+    private async Task<ReleasedDocument> ReleaseCurrentRosterOfferAsync(MySqlConnection db, MySqlTransaction tx, int clientId, long id, AuthUser user, bool returnPdfBytes)
     {
         var hasSignature = await db.ExecuteScalarAsync<bool>("SELECT EXISTS(SELECT 1 FROM recruitment_document_signing_assets WHERE ClientId=@ClientId)", new { ClientId = clientId }, tx);
-        var result = await ReleaseDocumentsInTransactionAsync(db, tx, clientId, new() { Ids = [id], ApplySignature = hasSignature }, user, materializeExisting: materializeExisting);
+        var result = await ReleaseDocumentsInTransactionAsync(db, tx, clientId, new() { Ids = [id], ApplySignature = hasSignature }, user, returnPdfBytes: returnPdfBytes);
         return result[0];
     }
     public async Task<(byte[] Bytes, string FileName)> ReleaseZipAsync(int clientId, RecruitmentRosterReleaseSelection request, AuthUser user)
@@ -224,7 +227,7 @@ ON DUPLICATE KEY UPDATE FileName=VALUES(FileName),ContentType=VALUES(ContentType
         await tx.CommitAsync();
         return results;
     }
-    private async Task<List<ReleasedDocument>> ReleaseDocumentsInTransactionAsync(MySqlConnection db, MySqlTransaction tx, int clientId, RecruitmentRosterReleaseSelection request, AuthUser user, bool persist = true, bool materializeExisting = true)
+    private async Task<List<ReleasedDocument>> ReleaseDocumentsInTransactionAsync(MySqlConnection db, MySqlTransaction tx, int clientId, RecruitmentRosterReleaseSelection request, AuthUser user, bool persist = true, bool returnPdfBytes = true)
     {
         IssueAccess(user, clientId); ValidateIds(request.Ids);
         var allowed = await RecruitmentAccessScope.WorkLocationsAsync(db, user, clientId, tx);
@@ -242,7 +245,8 @@ WHERE r.ClientId=@ClientId AND r.Id IN @Ids ORDER BY r.Id
         var asset = request.ApplySignature ? await db.QuerySingleOrDefaultAsync<SigningStored>("SELECT ImageBytes Bytes,Sha256 FROM recruitment_document_signing_assets WHERE ClientId=@ClientId" + (persist ? " FOR UPDATE" : ""), new { ClientId = clientId }, tx) : null;
         if (request.ApplySignature && asset is null) throw new InvalidOperationException("Upload this client's signature and stamp image before applying it, or turn Apply signature off.");
         if (asset is not null) DocumentSigningImage.Validate(asset.Bytes);
-        var results = new List<ReleasedDocument>(); long size = 0;
+        var results = new List<ReleasedDocument>();
+        long downloadBytes = 0;
         var savedSetups = new HashSet<string>(StringComparer.Ordinal);
         var now = DateTime.UtcNow;
         var indiaTimeZone = OperatingSystem.IsWindows() ? "India Standard Time" : "Asia/Kolkata";
@@ -265,20 +269,23 @@ SELECT r.Id,r.ReleasedAt,r.FileName,r.RevisionKey,r.InputsHash,r.LocationHash,in
 FROM recruitment_document_roster_releases r LEFT JOIN recruitment_document_offer_render_inputs input ON input.ReleaseId=r.Id AND input.ClientId=r.ClientId
 WHERE r.RosterId=@Id AND r.ClientId=@ClientId ORDER BY r.ReleasedAt DESC,r.Id DESC LIMIT 1
 """, new { row.Id, ClientId = clientId }, tx) : null;
-            byte[] bytes;
+            byte[] bytes = [];
             string fileName;
             if (latest is not null && (latest.RevisionKey == revisionKey || latest.SetupHash == setupHash && latest.InputsHash == inputsHash && latest.LocationHash == locationHash))
             {
                 var issuedInIndia = TimeZoneInfo.ConvertTimeBySystemTimeZoneId(
                     new DateTimeOffset(DateTime.SpecifyKind(latest.ReleasedAt, DateTimeKind.Utc)), indiaTimeZone);
                 values["offerDate"] = issuedInIndia.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture);
-                bytes = materializeExisting ? RenderCurrentOfferPdf(row, template, values, logo, asset?.Bytes) : [];
+                if (returnPdfBytes) bytes = RenderCurrentOfferPdf(row, template, values, logo, asset?.Bytes);
                 fileName = latest.FileName;
             }
             else
             {
                 values["offerDate"] = india.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture);
-                bytes = RenderCurrentOfferPdf(row, template, values, logo, asset?.Bytes);
+                // Mail workers render one recipient's frozen inputs at a time.
+                // Check the new PDF here without keeping it in the batch result.
+                var rendered = RenderCurrentOfferPdf(row, template, values, logo, asset?.Bytes);
+                if (returnPdfBytes) bytes = rendered;
                 fileName = SafeFileName(client.Name + "-" + row.CandidateCode + "-" + row.CandidateName + "-offer.pdf");
                 if (persist)
                 {
@@ -298,7 +305,8 @@ VALUES(@Id,@ClientId,@OfferNumber,@RevisionKey,@TemplateHash,@InputsHash,@Locati
                     await db.ExecuteAsync("INSERT INTO recruitment_document_roster_audit(RosterId,ClientId,Action,NewValuesJson,ActorUserId) VALUES(@Id,@ClientId,'Offer released',@Receipt,@UserId)", new { row.Id, ClientId = clientId, Receipt = JsonSerializer.Serialize(new { OfferNumber = offerNumber, RevisionKey = revisionKey, ReleaseId = releaseId, SignatureHash = signatureHash, ReleasedAt = now }, Json), UserId = user.Id }, tx);
                 }
             }
-            size += bytes.Length; if (size > 32 * 1024 * 1024) throw new InvalidOperationException("Select fewer letters at a time (32 MB limit).");
+            downloadBytes += bytes.Length;
+            if (downloadBytes > MaximumOfferArchiveBytes) throw new InvalidOperationException("Select fewer letters at a time (32 MB limit).");
             results.Add(new(row.Id, bytes, fileName, client.Name));
         }
         return results;
@@ -309,7 +317,7 @@ VALUES(@Id,@ClientId,@OfferNumber,@RevisionKey,@TemplateHash,@InputsHash,@Locati
         var rendered = pdf.Create(template.BodyTemplate, values, logo, draft: false, signatureAndStamp: signature);
         if (rendered.Bytes is null)
             throw new InvalidOperationException($"Offer letter for profile {row.CandidateCode} could not be generated with template '{template.TemplateName}'. {rendered.Error}");
-        if (rendered.Bytes.Length > 10 * 1024 * 1024) throw new InvalidOperationException("The offer PDF exceeds 10 MB. Reduce the signature image size.");
+        if (rendered.Bytes.Length > MaximumOfferPdfBytes) throw new InvalidOperationException("The offer PDF exceeds 10 MB. Reduce the signature image size.");
         return rendered.Bytes;
     }
     private static void PrepareReleaseValues(RecruitmentDocumentRosterRow row,Dictionary<string,string> values,string clientName,string organizationName,string offerNumber)

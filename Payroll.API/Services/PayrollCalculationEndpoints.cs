@@ -5,10 +5,16 @@ namespace Payroll.API.Services;
 
 public static class PayrollCalculationEndpoints
 {
+    private const string BasicPayPreviewPath = "/basic-pay-preview";
+
     public static bool CanAccess(AuthUser user, int? clientId = null, bool employee = false) => user.IsActive && user.Id > 0 && !user.MustChangePassword
         && (!clientId.HasValue || SelectedClientAccess.Allows(user, clientId.Value))
         && (user.Permissions.Contains("payroll.run", StringComparer.OrdinalIgnoreCase) || user.Permissions.Contains("settings.manage", StringComparer.OrdinalIgnoreCase)
             || !employee && user.ClientId is > 0 && user.Permissions.Contains("client.settings.manage", StringComparer.OrdinalIgnoreCase));
+
+    private static bool CanPreviewBasicPay(AuthUser user, int? clientId = null) => CanAccess(user, clientId)
+        || user.IsActive && user.Id > 0 && !user.MustChangePassword && user.Permissions.Contains("employees.manage", StringComparer.OrdinalIgnoreCase)
+            && (!clientId.HasValue || SelectedClientAccess.Allows(user, clientId.Value));
 
     public static void MapPayrollCalculation(this WebApplication app)
     {
@@ -16,7 +22,8 @@ public static class PayrollCalculationEndpoints
         group.AddEndpointFilter(async (context, next) =>
         {
             context.HttpContext.Response.Headers.CacheControl = "no-store";
-            if (context.HttpContext.Items["User"] is not AuthUser user || !CanAccess(user)) return Results.StatusCode(403);
+            var basicPay = context.HttpContext.Request.Path.Value?.TrimEnd('/').Equals("/api/payroll-calculation" + BasicPayPreviewPath, StringComparison.OrdinalIgnoreCase) == true;
+            if (context.HttpContext.Items["User"] is not AuthUser user || !(basicPay ? CanPreviewBasicPay(user) : CanAccess(user))) return Results.StatusCode(403);
             try { return await next(context); }
             catch (InvalidOperationException e) { return Results.BadRequest(new { error = e.Message }); }
             catch (MySqlConnector.MySqlException) { return Results.Json(new { error = "Simulation data is unavailable. Check database connectivity and schema. No payroll has been created." }, statusCode: 503); }
@@ -45,8 +52,20 @@ public static class PayrollCalculationEndpoints
                 : request.Mode == "EmployeeTemplate" ? await repository.SimulateEmployeeTemplateAsync(request, context.RequestAborted)
                 : request.WorkLocationId.HasValue || request.LocationInputs is not null || request.LocationBindings is not null
                     || request.Snapshot?.Lines?.Any(l=>l is not null&&LocationSalaryRules.ReferencedOperands([l.Formula,l.Value]).Count>0)==true
-                    ? await repository.SimulateTemplateWithLocationsAsync(request,context.RequestAborted) : PayRunRepository.SimulateTemplate(request, interactive: true));
+                    ? await repository.SimulateTemplateWithLocationsAsync(request,context.RequestAborted) : await repository.SimulateInteractiveTemplateAsync(request, context.RequestAborted));
         });
+        group.MapPost(BasicPayPreviewPath, async (BasicPayPreviewRequest request, HttpContext context, PayRunRepository repository) =>
+        {
+            if (context.Items["User"] is not AuthUser user || !CanPreviewBasicPay(user, request.ClientId)) return Results.StatusCode(403);
+            if (!MonthlyPayrollCalendar.TryGetDays(request.PayPeriod, out _)) throw new InvalidOperationException("Select a valid preview month.");
+            // The editor provides a self-contained current Basic Pay scenario. No employee payroll data is read.
+            return Results.Ok(await repository.SimulateInteractiveTemplateAsync(new PayrollSimulationRequest
+            {
+                ClientId = request.ClientId, TemplateId = request.TemplateId, Snapshot = request.Snapshot, PayPeriod = request.PayPeriod,
+                PayrollDays = request.PayrollDays, PresentDays = request.PayableDays, PayableDays = request.PayableDays,
+                AnnualCtc = request.AnnualCtc, AmountOverrides = request.AmountOverrides
+            }, context.RequestAborted));
+        }).WithMetadata(new CalculationOnlyPayrollReview());
         group.MapPost("/extract-template", async (SalaryTemplateExcelExtractionRequest request, HttpContext context, SettingsRepository settings) =>
         {
             if (context.Items["User"] is not AuthUser user || !SalaryTemplateExcelExtractionService.CanAccess(user, request.ClientId)) return Results.StatusCode(403);
@@ -58,4 +77,7 @@ public static class PayrollCalculationEndpoints
             context.Items["User"] is AuthUser user && CanAccess(user,request.ClientId,true)
                 ? Results.Ok(await repository.FormulaWorkbookAsync(request,context.RequestAborted)) : Results.StatusCode(403));
     }
+
+    private sealed record BasicPayPreviewRequest(int ClientId, string TemplateId, PayrollReviewSnapshot Snapshot, string PayPeriod,
+        int PayrollDays, decimal PayableDays, decimal AnnualCtc, Dictionary<string, decimal> AmountOverrides);
 }

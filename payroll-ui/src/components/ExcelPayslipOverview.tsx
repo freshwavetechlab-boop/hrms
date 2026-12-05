@@ -1,4 +1,5 @@
 import { clientChoice, clientSelectProps } from './ClientOption'
+import ClientTableIdentity from './ClientTableIdentity'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, Button, Checkbox, Drawer, Empty, Input, Select, Space, Statistic, Table, Tag, Tooltip } from 'antd'
 import { getOverviewScopes, previewOverview, type OverviewBatch, type OverviewResult, type OverviewRow } from '../services/excelPayslipOverviewService'
@@ -77,7 +78,10 @@ export default function ExcelPayslipOverview({ open, permittedClients, canConfig
   }
   const columns = [
     { title: 'Employee / source', key: 'employee', width: 220, render: (_: unknown, row: OverviewRow) => <><strong>{row.employeeCode || 'Code not supplied'}</strong><div>{row.employeeName}</div><small>Source row {row.sourceRow}</small></> },
-    { title: 'Client / period', key: 'client', width: 190, render: (_: unknown, row: OverviewRow) => <>{row.clientName}<div>{row.month}</div></> },
+    { title: 'Client / period', key: 'client', width: 190, render: (_: unknown, row: OverviewRow) => <>
+      <ClientTableIdentity name={row.clientName} clientId={row.clientId} />
+      <div>{row.month}</div>
+    </> },
     { title: 'Saved payslips', key: 'batch', width: 260, render: (_: unknown, row: OverviewRow) => <><div>{row.fileName}</div><div>{row.sheetName}</div><small style={{ overflowWrap: 'anywhere' }}>{row.batchId}</small>{row.scopeOverlap && <Tag color="warning">Scope overlap</Tag>}</> },
     { title: 'PDF review readiness', key: 'ready', width: 270, render: (_: unknown, row: OverviewRow) => <><Tag color={row.readiness === 'Ready' ? 'success' : row.readiness === 'Blocked' ? 'error' : 'warning'}>{row.readiness}</Tag>{row.reasons.map(reason => <div key={reason}>{reason}</div>)}</> },
     { title: 'Employee Master', key: 'master', width: 280, render: (_: unknown, row: OverviewRow) => <><Tag color={row.masterStatus === 'Matched' ? 'blue' : row.masterStatus === 'Conflict' ? 'error' : 'default'}>{row.masterStatus}</Tag><div>{row.masterReason}</div><small>{row.setupDecision}</small></> },

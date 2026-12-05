@@ -24,7 +24,11 @@ public class PayrollCalculationEndpointTests
         await using var app = builder.Build();
         app.Use(async (context, next) =>
         {
-            if (!context.Request.Headers.ContainsKey("Test-No-User")) context.Items["User"] = new AuthUser { Id = 1, ClientId = 11, IsActive = true, Permissions = ["client.settings.manage"] };
+            if (!context.Request.Headers.ContainsKey("Test-No-User")) context.Items["User"] = new AuthUser
+            {
+                Id = 1, ClientId = 11, IsActive = true,
+                Permissions = [context.Request.Headers.ContainsKey("Test-Employee-Manager") ? "employees.manage" : "client.settings.manage"]
+            };
             await next();
         });
         app.MapPayrollCalculation(); await app.StartAsync();
@@ -41,7 +45,14 @@ public class PayrollCalculationEndpointTests
         var response = await http.PostAsJsonAsync("/api/payroll-calculation/simulate", request);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var result = await response.Content.ReadFromJsonAsync<PayrollSimulationResult>(); Assert.True(result!.Complete); Assert.Equal(10000, result.Net);
+        http.DefaultRequestHeaders.Add("Test-Employee-Manager", "true");
+        var basicPay = await http.PostAsJsonAsync("/api/payroll-calculation/basic-pay-preview", request);
+        Assert.Equal(HttpStatusCode.BadRequest, basicPay.StatusCode);
+        Assert.Contains("Select a valid preview month", await basicPay.Content.ReadAsStringAsync());
+        Assert.Equal(HttpStatusCode.Forbidden, (await http.PostAsJsonAsync("/api/payroll-calculation/simulate", request)).StatusCode);
         request.ClientId = 12;
+        Assert.Equal(HttpStatusCode.Forbidden, (await http.PostAsJsonAsync("/api/payroll-calculation/basic-pay-preview", request)).StatusCode);
+        http.DefaultRequestHeaders.Remove("Test-Employee-Manager");
         Assert.Equal(HttpStatusCode.Forbidden, (await http.PostAsJsonAsync("/api/payroll-calculation/simulate", request)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await http.GetAsync("/api/payroll-calculation/employees?clientId=11")).StatusCode);
         request.ClientId = 11; request.Mode = "Employee"; request.EmployeeId = 1; request.PayPeriod = "2026-10";

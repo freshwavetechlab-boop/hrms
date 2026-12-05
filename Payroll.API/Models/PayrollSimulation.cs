@@ -15,6 +15,7 @@ public sealed class PayrollSimulationRequest
     public int? PayrollDays { get; set; }
     public decimal? PresentDays { get; set; }
     public decimal? PayableDays { get; set; }
+    public decimal? PfPayableDaysBeforeChange { get; set; }
     public decimal? AnnualCtc { get; set; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool ReviewedExtraDutyUnits { get; set; }
@@ -44,6 +45,7 @@ public sealed record PayrollAttendanceInputEvidence(string SourceKind, string Pa
     public bool ActualPresenceKnown => PresentDays.HasValue;
 }
 public sealed record PayrollSimulationIssue(string Severity, string Component, string Message, string Action);
+public sealed record PayrollSimulationPfSplit(DateOnly ChangeDate, int BeforeDays, int AfterDays);
 public sealed record PayrollSimulationLocation(int WorkLocationId, string WorkLocationName, string TemplateId);
 public sealed record PayrollSimulationLine(string Code, string Name, string Category, string Formula, string Substituted, decimal Raw, decimal Monthly, decimal Earned, bool ProRata, string Source, string Rounding, Dictionary<string, decimal> Inputs)
 {
@@ -86,6 +88,8 @@ public sealed class PayrollSimulationResult
     public PayrollLocationPartPeriod? LocationAllocations { get; set; }
     public string Mode { get; set; } = "";
     public PayrollAttendanceInputEvidence? AttendanceEvidence { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public PayrollSimulationPfSplit? PfPreviewSplit { get; set; }
     public string TemplateId { get; set; } = "";
     public string Employee { get; set; } = "";
     public string EmployeeCode { get; set; } = "";

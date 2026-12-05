@@ -1,67 +1,55 @@
 import { clientChoice } from './ClientOption'
-import { useEffect, useMemo, useState } from 'react'
-import { Alert, Button, Card as AntCard, Checkbox as AntCheckbox, Col, Divider, Drawer, Form, Input, Row, Select, Space } from 'antd'
+import { ClockCircleOutlined } from '@ant-design/icons'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Alert, Button, Card as AntCard, Checkbox as AntCheckbox, Col, Divider, Drawer, Form, Input, Row, Select, Space, Tag } from 'antd'
 import { getClients, getEmployees } from '../services/payrollService'
-import { workWeekOptionsFromDrops } from '../data/payrollDefaults'
+import { workWeekOptions, workWeekOptionsFromDrops } from '../data/payrollDefaults'
 import { getDropdowns, getWorkLocations } from '../services/settingsService'
-import { deleteAttendanceGroup, getAttendanceGroups, saveAttendanceGroupBatch } from '../services/leaveAttendanceService'
-import type { AttendanceGroup, AttendanceWorkWeek, Client, Drop, Employee, WorkLocation } from '../types/payroll'
+import { deleteAttendanceGroup, getAttendanceGroups, getAttendanceShifts, saveAttendanceGroupBatch } from '../services/leaveAttendanceService'
+import type { AttendanceGroup, AttendanceShift, AttendanceWorkWeek, Client, Drop, Employee, WorkLocation } from '../types/payroll'
 import RecruitmentRecordList from './RecruitmentRecordList'
-import { PageHeaderPortal } from './layout/AppPageHeader'
 import SearchSelect, { selectOptions } from './SearchSelect'
 import AttendancePolicyShiftFields from './AttendancePolicyShiftFields'
+import AttendancePayrollScheduleEditor from './AttendancePayrollScheduleEditor'
+import AttendancePolicySettings, { type DefaultAttendancePolicy } from './AttendancePolicySettings'
+import AttendanceSalaryPeriodFields from './AttendanceSalaryPeriodFields'
+import { useAuthSession } from './AuthGate'
+import { attendanceSchedulePolicyKey, fetchAttendancePayrollSchedule, type AttendancePayrollSchedule } from '../services/attendancePayrollScheduleService'
 import { matchesAttendancePolicyValue } from '../utils/attendancePolicyScope'
+import { isSelectedClientUser } from '../utils/clientAccess'
+import { attendanceCycleIssue, attendanceCyclePreview, currentAttendanceMonth } from '../utils/attendanceCycle'
 
 type AttendancePolicyForm = AttendanceGroup & { workLocationIds: number[]; departments: string[]; designations: string[] }
 type AttendancePolicyRow = AttendanceGroup & { rows: AttendanceGroup[]; locationCount: number; departmentCount: number; designationCount: number }
+type PolicyListRow = (AttendancePolicyRow & { kind: 'scoped' }) | {
+  kind: 'default'; id: string; clientId: number; name: string; clientName: string; workLocationName: string
+  workWeek: string; attendanceCycleStartDay: number; attendanceCycleEndDay: number; policy: DefaultAttendancePolicy
+}
 
-const emptyGroup: AttendanceGroup = { id: 0, clientId: 0, clientName: '', policyBatchId: '', name: '', workLocationId: 0, workLocationName: '', department: '', designation: '', workWeek: '', attendanceCycleStartDay: 1, attendanceCycleEndDay: 25, payrollReportGenerationDay: 28, isActive: true, employeeIds: [], employeeNames: '', employeeCount: 0 }
+const emptyGroup: AttendanceGroup = { id: 0, clientId: 0, clientName: '', policyBatchId: '', name: '', workLocationId: 0, workLocationName: '', department: '', designation: '', workWeek: 'Sunday off', attendanceCycleStartDay: 1, attendanceCycleEndDay: 31, payrollReportGenerationDay: 31, isActive: true, employeeIds: [], employeeNames: '', employeeCount: 0 }
 const emptyForm: AttendancePolicyForm = { ...emptyGroup, attendanceMode: 'Punch', allowedShiftIds: [], workLocationIds: [], departments: [], designations: [] }
 const unique = (items: string[]) => Array.from(new Set(items.map(item => item.trim()).filter(Boolean))).sort((a, b) => a.localeCompare(b))
 const scopeOptions = (items: string[]) => unique(items).filter(item => item.toLowerCase() !== 'all')
 const matchesScope = matchesAttendancePolicyValue
 const fullName = (employee: Employee) => `${employee.firstName} ${employee.lastName}`.trim() || employee.employeeCode
-const bufferDays = (endDay: number, reportDay: number, monthDays: number) => reportDay >= endDay ? reportDay - endDay : reportDay + monthDays - endDay
-const currentMonth = () => {
-  const date = new Date()
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`
-}
-const daysInPreviewMonth = (month: string) => {
-  const [year, monthNumber] = month.split('-').map(Number)
-  return new Date(year || new Date().getFullYear(), monthNumber || 1, 0).getDate()
-}
-const monthStart = (month: string) => {
-  const [year, monthNumber] = month.split('-').map(Number)
-  return new Date(year || new Date().getFullYear(), (monthNumber || 1) - 1, 1)
-}
-const addMonths = (date: Date, months: number) => new Date(date.getFullYear(), date.getMonth() + months, 1)
-const clampDay = (date: Date, day: number) => Math.min(Math.max(1, day), new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate())
-const shortDate = (date: Date) => date.toLocaleDateString(undefined, { day: '2-digit', month: 'short', year: 'numeric' })
-const cyclePreviewFor = (month: string, startDay: number, endDay: number) => {
-  const endMonth = monthStart(month)
-  const startMonth = startDay > 1 ? addMonths(endMonth, -1) : endMonth
-  const start = new Date(startMonth.getFullYear(), startMonth.getMonth(), clampDay(startMonth, startDay))
-  const end = new Date(endMonth.getFullYear(), endMonth.getMonth(), clampDay(endMonth, endDay))
-  return { label: `${shortDate(start)} - ${shortDate(end)}`, days: Math.round((end.getTime() - start.getTime()) / 86400000) + 1 }
-}
-const clampCycleForMonth = (month: string, form: AttendancePolicyForm) => {
-  const monthDays = daysInPreviewMonth(month)
-  const normalized = {
-    ...form,
-    attendanceCycleStartDay: Math.min(form.attendanceCycleStartDay, monthDays),
-    attendanceCycleEndDay: Math.min(form.attendanceCycleEndDay, monthDays),
-    payrollReportGenerationDay: Math.min(form.payrollReportGenerationDay, monthDays)
+const defaultPolicyName = (client?: Client) => `${client?.code?.trim() || client?.name?.trim() || 'Client'} Attendance Policy`
+const formatShift = (from: string, to: string) => `${from.slice(0, 5)}–${to.slice(0, 5)}${to < from ? ' (+1 day)' : ''}`
+const formatCycle = (start: number, end: number) => `${start === 1 ? '1st' : `Day ${start}`} to ${end === 31 ? 'month end' : `day ${end}`}`
+function newScopedPolicy(clientRows: Client[], employeeRows: Employee[], sourceGroups: AttendanceGroup[], fixedClientId?: number): AttendancePolicyForm {
+  const clientId = fixedClientId || clientRows.find(client => client.isActive)?.id || 0
+  const assigned = new Set(sourceGroups.filter(group => group.isActive && group.clientId === clientId).flatMap(group => group.employeeIds))
+  return {
+    ...emptyForm, clientId, name: defaultPolicyName(clientRows.find(client => client.id === clientId)),
+    employeeIds: employeeRows.filter(employee => employee.isActive && employee.clientId === clientId && !assigned.has(employee.id)).map(employee => employee.id)
   }
-  const preview = cyclePreviewFor(month, normalized.attendanceCycleStartDay, normalized.attendanceCycleEndDay)
-  if (preview.days <= monthDays) return { form: normalized, changed: normalized !== form && (normalized.attendanceCycleStartDay !== form.attendanceCycleStartDay || normalized.attendanceCycleEndDay !== form.attendanceCycleEndDay || normalized.payrollReportGenerationDay !== form.payrollReportGenerationDay) }
-  const endMonth = monthStart(month)
-  const startMonth = normalized.attendanceCycleStartDay > 1 ? addMonths(endMonth, -1) : endMonth
-  const start = new Date(startMonth.getFullYear(), startMonth.getMonth(), clampDay(startMonth, normalized.attendanceCycleStartDay))
-  const maxEnd = new Date(start.getFullYear(), start.getMonth(), start.getDate() + monthDays - 1)
-  return { form: { ...normalized, attendanceCycleEndDay: maxEnd.getDate() }, changed: true }
 }
-
-export default function AttendanceGroupsManager({ onMessage, fixedClientId, linkedEmployeeId = 0 }: { onMessage: (message: string) => void; fixedClientId?: number; linkedEmployeeId?: number }) {
+export default function AttendanceGroupsManager({ onMessage, fixedClientId, linkedEmployeeId = 0, initialAdvancedTab }: { onMessage: (message: string) => void; fixedClientId?: number; linkedEmployeeId?: number; initialAdvancedTab?: 'rules' | 'shifts' }) {
+  const session = useAuthSession()
+  const canManageSettings = !!session?.user.permissions.some(permission => permission === 'settings.manage' || permission === 'client.settings.manage')
+  const canManageGroups = !!session?.user.permissions.some(permission => permission === 'settings.manage' || permission === 'attendance.manage')
+  const schedulerUser = session?.originalUser
+  const canManageSchedule = !!schedulerUser?.permissions.includes('settings.manage')
+    && !schedulerUser?.clientId && !isSelectedClientUser(schedulerUser)
   const [ready, setReady] = useState(false)
   const [clients, setClients] = useState<Client[]>([])
   const [locations, setLocations] = useState<WorkLocation[]>([])
@@ -72,9 +60,20 @@ export default function AttendanceGroupsManager({ onMessage, fixedClientId, link
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [, setErrors] = useState<string[]>([])
   const [saving, setSaving] = useState(false)
-  const [previewMonth, setPreviewMonth] = useState(currentMonth())
+  const [previewMonth, setPreviewMonth] = useState(currentAttendanceMonth)
+  const [savedCutoffDay, setSavedCutoffDay] = useState<number | null>(null)
+  const [formRevision, setFormRevision] = useState(0)
   const [employeeQuery, setEmployeeQuery] = useState('')
   const [editingGroupIds, setEditingGroupIds] = useState<number[]>([])
+  const [scheduleTarget, setScheduleTarget] = useState<{ clientId: number; policyBatchId?: string } | null>(null)
+  const [schedules, setSchedules] = useState<Record<number, AttendancePayrollSchedule | null>>({})
+  const [defaultsByClient, setDefaultsByClient] = useState<Record<number, DefaultAttendancePolicy>>({})
+  const [shiftsByClient, setShiftsByClient] = useState<Record<number, AttendanceShift[]>>({})
+  const [defaultEditorClientId, setDefaultEditorClientId] = useState(0)
+  const updateDefaultPolicy = useCallback((policy: DefaultAttendancePolicy) => {
+    setDefaultsByClient(current => ({ ...current, [policy.clientId]: policy }))
+  }, [])
+  const scheduleRevision = useRef(0)
   const savedEmployeeIds = useMemo(() => new Set(groups.filter(group => editingGroupIds.includes(group.id) && group.clientId === form.clientId).flatMap(group => group.employeeIds)), [groups, editingGroupIds, form.clientId])
 
   const activeEmployees = useMemo(() => employees.filter(employee => employee.isActive), [employees])
@@ -103,19 +102,9 @@ export default function AttendanceGroupsManager({ onMessage, fixedClientId, link
   const unavailableEmployeeIds = useMemo(() => scopedEmployeeIds.filter(id => !matchingIdSet.has(id)), [scopedEmployeeIds, matchingIdSet])
   const employeeLabel = (id: number) => { const employee = employees.find(row => row.id === id && row.clientId === form.clientId); return employee ? `${fullName(employee)} (${employee.employeeCode})` : `Employee ID ${id}` }
   const selectedMatchingCount = scopedEmployeeIds.length
-  const monthDays = daysInPreviewMonth(previewMonth)
-  const dayOptions = useMemo(() => Array.from({ length: monthDays }, (_, index) => index + 1), [monthDays])
-  const buffer = bufferDays(form.attendanceCycleEndDay, form.payrollReportGenerationDay, monthDays)
-  const cyclePreview = useMemo(() => cyclePreviewFor(previewMonth, form.attendanceCycleStartDay, form.attendanceCycleEndDay), [previewMonth, form.attendanceCycleStartDay, form.attendanceCycleEndDay])
+  const cyclePreview = attendanceCyclePreview(previewMonth, form.attendanceCycleStartDay, form.attendanceCycleEndDay)
 
   const employeeIdsFor = (group: AttendancePolicyForm, sourceEmployees = activeEmployees) => sourceEmployees.filter(employee => employee.clientId === group.clientId && (!group.workLocationIds.length || group.workLocationIds.includes(employee.workLocationId)) && matchesScope(group.departments, employee.department) && matchesScope(group.designations, employee.designation) && !mappedEmployeePolicyById.has(employee.id)).map(employee => employee.id)
-  const defaultFor = (clientRows = clients, locationRows = locations, employeeRows = activeEmployees, sourceGroups = groups) => {
-    const clientId = fixedClientId || clientRows.find(client => client.isActive)?.id || 0
-    const next = { ...emptyForm, clientId, workLocationId: 0, workLocationIds: [] }
-    const assigned = new Set(sourceGroups.filter(group => group.isActive).flatMap(group => group.employeeIds))
-    return { ...next, employeeIds: employeeRows.filter(employee => employee.isActive && employee.clientId === clientId && !assigned.has(employee.id)).map(employee => employee.id) }
-  }
-
   useEffect(() => {
     let active = true
     const directory = getClients(true).then(rows => {
@@ -130,12 +119,39 @@ export default function AttendanceGroupsManager({ onMessage, fixedClientId, link
       setEmployees(employeeRows)
       setDropdowns(dropdownRows)
       setGroups(groupRows)
-      setForm(current => current.clientId ? current : defaultFor(clientRows, activeLocations, employeeRows, groupRows))
+      setForm(current => current.clientId ? current : newScopedPolicy(clientRows, employeeRows, groupRows, fixedClientId))
       setReady(true)
     })
     return () => { active = false }
-  }, [])
-  useEffect(() => { setDrawerOpen(false); setEditingGroupIds([]) }, [fixedClientId])
+  }, [fixedClientId])
+  const scheduleClientId = fixedClientId || form.clientId
+  const currentClient = clients.find(client => client.id === scheduleClientId)
+  const defaultPolicy = canManageSettings ? defaultsByClient[scheduleClientId] : undefined
+  const defaultWorkWeek = defaultPolicy?.workWeek || 'Sunday off'
+  const defaultWorkWeekChoices = useMemo(() => {
+    const masterNames = dropdowns.filter(item => item.type === 'Work Week' && item.isActive && (!item.clientId || item.clientId === scheduleClientId)).map(item => item.value)
+    const choices = [...workWeekOptions, ...masterNames, defaultWorkWeek].map(value => value.trim()).filter(Boolean)
+    return [...new Map(choices.map(value => [value.toLowerCase(), value])).values()].sort((a, b) => a.localeCompare(b))
+  }, [defaultWorkWeek, dropdowns, scheduleClientId])
+  const policyName = defaultPolicyName(currentClient)
+  useEffect(() => {
+    if (!scheduleClientId) return
+    let active = true
+    void getAttendanceShifts(scheduleClientId).then(shifts => {
+      if (active) setShiftsByClient(current => ({ ...current, [scheduleClientId]: shifts }))
+    })
+    return () => { active = false }
+  }, [scheduleClientId])
+  useEffect(() => {
+    if (!canManageSchedule || !scheduleClientId) return
+    const controller = new AbortController()
+    const revision = scheduleRevision.current
+    void fetchAttendancePayrollSchedule(scheduleClientId, controller.signal).then(result => {
+      if (!controller.signal.aborted && revision === scheduleRevision.current && result.ok)
+        setSchedules(current => ({ ...current, [scheduleClientId]: result.data }))
+    }).catch(() => { /* The editor surfaces load errors when opened. */ })
+    return () => controller.abort()
+  }, [canManageSchedule, scheduleClientId])
 
   const policyRows = useMemo<AttendancePolicyRow[]>(() => {
     const grouped = new Map<string, AttendancePolicyRow & { locationSet: Set<string>; departmentSet: Set<string>; designationSet: Set<string>; employeeSet: Set<number> }>()
@@ -165,13 +181,39 @@ export default function AttendanceGroupsManager({ onMessage, fixedClientId, link
     })).filter(row => !linkedEmployeeId || row.employeeIds.some(id => Number(id) === linkedEmployeeId))
   }, [groups, fixedClientId, linkedEmployeeId])
 
-  const reset = () => { setErrors([]); setEmployeeQuery(''); setEditingGroupIds([]); setForm(defaultFor()) }
+  const listRows: PolicyListRow[] = policyRows.map(row => ({ ...row, kind: 'scoped' }))
+  if (defaultPolicy && !linkedEmployeeId) listRows.unshift({
+    kind: 'default', id: `default:${defaultPolicy.clientId}`, clientId: defaultPolicy.clientId, name: policyName,
+    clientName: currentClient?.name || `Client ${defaultPolicy.clientId}`, workLocationName: 'All locations',
+    workWeek: defaultPolicy.workWeek || 'Sunday off', attendanceCycleStartDay: defaultPolicy.attendanceCycleStartDay || 1,
+    attendanceCycleEndDay: defaultPolicy.attendanceCycleEndDay || 31, policy: defaultPolicy
+  })
+  const shiftTimes = (row: PolicyListRow) => {
+    if (row.kind === 'default') return formatShift(row.policy.from, row.policy.to)
+    const clientDefault = defaultsByClient[row.clientId]
+    return [...new Set(row.rows.map(group => {
+      if (group.attendanceMode === 'Monthly') return 'Monthly totals'
+      const shift = shiftsByClient[row.clientId]?.find(value => value.id === group.shiftId)
+      if (shift?.shiftType === 'Flexible') return 'Flexible shift'
+      if (shift?.startTime && shift.endTime) return formatShift(shift.startTime, shift.endTime)
+      if (group.shiftId && group.shiftName) return group.shiftName
+      if (group.attendanceMode === 'Punch') return 'Employee roster'
+      return clientDefault ? formatShift(clientDefault.from, clientDefault.to) : 'Client default'
+    }))].join(', ')
+  }
+  const rowStatus = (row: PolicyListRow) => row.kind === 'default' ? (row.policy.isConfigured ? 'Saved' : 'Standard defaults') : row.isActive ? 'Active' : 'Inactive'
+
+  const reset = () => {
+    setErrors([]); setEmployeeQuery(''); setEditingGroupIds([]); setSavedCutoffDay(null); setFormRevision(current => current + 1)
+    setForm(newScopedPolicy(clients, activeEmployees, groups, fixedClientId))
+  }
   const openNew = () => { reset(); setDrawerOpen(true) }
   const applyScope = (patch: Partial<AttendancePolicyForm>) => {
     setErrors([])
-    if (patch.clientId !== undefined && patch.clientId !== form.clientId) setEditingGroupIds([])
+    if (patch.clientId !== undefined && patch.clientId !== form.clientId) { setEditingGroupIds([]); setSavedCutoffDay(null) }
     setForm(current => {
-      const next = { ...current, ...patch, ...(patch.clientId !== undefined && patch.clientId !== current.clientId ? { shiftId: null, allowedShiftIds: [] } : {}) }
+      const changingClient = patch.clientId !== undefined && patch.clientId !== current.clientId
+      const next = { ...current, ...patch, ...(changingClient ? { shiftId: null, allowedShiftIds: [], policyBatchId: undefined, attendanceCutoffDay: null, name: defaultPolicyName(clients.find(client => client.id === patch.clientId)) } : {}) }
       const scopedEmployees = activeEmployees.filter(employee => employee.clientId === next.clientId && (!next.workLocationIds.length || next.workLocationIds.includes(employee.workLocationId)))
       const keepDepartments = (items: string[]) => {
         const available = scopedEmployees.map(employee => employee.department).filter(Boolean)
@@ -198,29 +240,18 @@ export default function AttendanceGroupsManager({ onMessage, fixedClientId, link
     })
   }
   const set = <K extends keyof AttendancePolicyForm>(key: K, value: AttendancePolicyForm[K]) => { setErrors([]); setForm(current => ({ ...current, [key]: value })) }
-  const toggleEmployee = (id: number) => set('employeeIds', form.employeeIds.includes(id) ? form.employeeIds.filter(item => item !== id) : [...form.employeeIds, id])
-  const setCycle = (patch: Partial<AttendancePolicyForm>, month = previewMonth) => {
+  const setCycle = (start: number, end: number) => {
     setErrors([])
-    setForm(current => {
-      const next = { ...current, ...patch }
-      const clamped = clampCycleForMonth(month, next)
-      if (clamped.changed) onMessage(`Attendance cycle cannot exceed ${daysInPreviewMonth(month)} days for ${month}. Cycle end date adjusted.`)
-      return clamped.form
-    })
+    setForm(current => ({ ...current, attendanceCycleStartDay: start, attendanceCycleEndDay: end }))
   }
-  const changePreviewMonth = (month: string) => {
-    const nextMonth = month || currentMonth()
-    setPreviewMonth(nextMonth)
-    setCycle({}, nextMonth)
-  }
-
+  const toggleEmployee = (id: number) => set('employeeIds', form.employeeIds.includes(id) ? form.employeeIds.filter(item => item !== id) : [...form.employeeIds, id])
   const validate = () => {
     const next: string[] = []
     if (!form.name.trim()) next.push('Policy name is required.')
     if (!form.clientId) next.push('Select a client.')
     if (!form.workWeek) next.push('Select a weekly off pattern.')
-    if (cyclePreview.days > monthDays) next.push(`Attendance cycle cannot exceed ${monthDays} days for ${previewMonth}.`)
-    if (buffer < 3 || buffer > 7) next.push('Payroll report generation day must be 3 to 7 days after attendance cycle end day.')
+    const cycleIssue = attendanceCycleIssue(form.attendanceCycleStartDay, form.attendanceCycleEndDay)
+    if (cycleIssue) next.push(cycleIssue)
     if (!scopedEmployeeIds.length) next.push('Select at least one employee for the selected client and filters.')
     if (unavailableEmployeeIds.length) next.push(`Review ${unavailableEmployeeIds.length} selected employee(s) unavailable in the current scope: ${unavailableEmployeeIds.map(employeeLabel).join(', ')}. Restore the scope or explicitly remove these assignments; none have been removed automatically.`)
     if (form.attendanceMode === 'Punch' && !form.allowedShiftIds?.length) next.push('Select at least one allowed shift for punch-based attendance.')
@@ -233,8 +264,13 @@ export default function AttendanceGroupsManager({ onMessage, fixedClientId, link
   const save = async () => {
     if (!validate()) return
     setSaving(true)
+    const cutoffDay = form.attendanceCutoffDay ?? null
+    const changedCutoff = cutoffDay !== savedCutoffDay
+    const cycleUnchanged = savedFormPolicy && savedFormPolicy.attendanceCycleStartDay === form.attendanceCycleStartDay
+      && savedFormPolicy.attendanceCycleEndDay === form.attendanceCycleEndDay
     const response = await saveAttendanceGroupBatch({
-      policyBatchId: form.policyBatchId,
+      policyBatchId: savedFormPolicy ? savedFormPolicy.policyBatchId : form.policyBatchId,
+      ...(savedFormPolicy && !savedFormPolicy.policyBatchId?.trim() ? { existingGroupId: savedFormPolicy.id } : {}),
       clientId: form.clientId,
       shiftId: form.shiftId ?? null,
       attendanceMode: form.attendanceMode ?? 'Legacy',
@@ -246,11 +282,16 @@ export default function AttendanceGroupsManager({ onMessage, fixedClientId, link
       workWeek: form.workWeek,
       attendanceCycleStartDay: form.attendanceCycleStartDay,
       attendanceCycleEndDay: form.attendanceCycleEndDay,
-      payrollReportGenerationDay: form.payrollReportGenerationDay,
+      payrollReportGenerationDay: cycleUnchanged ? savedFormPolicy.payrollReportGenerationDay : form.attendanceCycleEndDay,
+      ...(changedCutoff ? { attendanceCutoffDay: cutoffDay } : {}),
       isActive: form.isActive,
       employeeIds: scopedEmployeeIds
     })
     setSaving(false)
+    if (response.ok && changedCutoff && (!response.data.length || response.data.some(group => (group.attendanceCutoffDay ?? null) !== cutoffDay))) {
+      onMessage('The attendance cutoff could not be confirmed. Try saving again.')
+      return
+    }
     if (response.ok) {
       setDrawerOpen(false)
       setGroups(await getAttendanceGroups())
@@ -266,6 +307,7 @@ export default function AttendanceGroupsManager({ onMessage, fixedClientId, link
     const rows = group.rows.length ? group.rows : [group]
     setErrors([])
     setEditingGroupIds(rows.map(row => row.id))
+    setSavedCutoffDay(group.attendanceCutoffDay ?? null)
     setForm({
       ...emptyForm,
       ...group,
@@ -293,22 +335,50 @@ export default function AttendanceGroupsManager({ onMessage, fixedClientId, link
     }
   }
 
-  return <section className="attendance-groups">
+  const scheduleStatus = (clientId: number, group?: AttendanceGroup) => {
+    const schedule = schedules[clientId]
+    if (!schedule || group && (!group.isActive || schedule.policyBatchIds.length > 0 && !schedule.policyBatchIds.includes(attendanceSchedulePolicyKey(group))))
+      return 'Schedule job'
+    return `${schedule.isActive ? 'Active' : 'Inactive'} · ${schedule.time.slice(0, 5)} IST`
+  }
+  const scheduleButton = (clientId: number, group?: AttendanceGroup) => {
+    const status = scheduleStatus(clientId, group)
+    return <Button htmlType="button" size="small" icon={<ClockCircleOutlined />}
+      aria-label={`Schedule job${group ? ` for ${group.name}` : ''}${status === 'Schedule job' ? '' : `. ${status}`}`}
+      onClick={() => setScheduleTarget({ clientId, policyBatchId: group?.isActive ? attendanceSchedulePolicyKey(group) : undefined })}>{status}</Button>
+  }
+  const savedFormPolicy = groups.find(group => editingGroupIds.includes(group.id) && group.clientId === form.clientId)
+
+  return <section className="attendance-groups attendance-policy-workspace">
+        {scheduleClientId > 0 && <AttendancePolicySettings key={`${scheduleClientId}:${initialAdvancedTab ?? ''}`} clientId={scheduleClientId}
+          clientName={currentClient?.name || ''} policyName={policyName} initialAdvancedTab={initialAdvancedTab}
+          policy={defaultPolicy} onPolicyChange={updateDefaultPolicy} defaultOpen={defaultEditorClientId === scheduleClientId} workWeeks={defaultWorkWeekChoices}
+          onDefaultOpenChange={open => setDefaultEditorClientId(open ? scheduleClientId : 0)}
+          canManageSettings={canManageSettings} canManageGroups={canManageGroups && ready} onAddPolicy={openNew} onSaved={onMessage} />}
         <AntCard className="settings-panel settings-table-panel attendance-group-panel attendance-group-table" size="small" aria-label="Attendance policy master">
-          <PageHeaderPortal slot="attendance-settings-page-controls"><Button type="primary" onClick={openNew} disabled={!ready}>Add policy</Button></PageHeaderPortal>
-          <RecruitmentRecordList rows={policyRows} title={row => row.name} subtitle={row => row.workLocationName} filters={[{ key: 'location', label: 'Location', value: row => row.workLocationName }, { key: 'status', label: 'Status', value: row => row.isActive ? 'Active' : 'Inactive' }]} emptyText={ready ? 'No attendance policies configured.' : 'Loading attendance policies…'} exportFileName="attendance-policies" columns={[
-            { key: 'name', label: 'Policy' },
+          <RecruitmentRecordList rows={listRows} title={row => row.name} subtitle={row => row.workLocationName} filters={[{ key: 'location', label: 'Location', value: row => row.workLocationName }, { key: 'status', label: 'Status', value: rowStatus }]} emptyText={ready ? 'No attendance policies configured.' : 'Loading attendance policies…'} exportFileName="attendance-policies"
+            hiddenCardColumns={['payrollSchedule']} cardSummaryColumns={['shiftSchedule', 'workWeek', 'cycle']}
+            cardTitlePrefix={row => row.kind === 'default' ? <Tag color="blue">Default</Tag> : undefined}
+            cardExtra={canManageSchedule ? row => row.kind === 'scoped' ? scheduleButton(row.clientId, { ...row.rows[0], name: row.name, isActive: row.isActive }) : undefined : undefined} columns={[
+            { key: 'name', label: 'Policy', value: row => row.name, render: row => <Space size={6} wrap><strong>{row.name}</strong>{row.kind === 'default' && <Tag color="blue">Default</Tag>}</Space> },
             { key: 'clientName', label: 'Client' },
+            { key: 'shiftSchedule', label: 'Shift schedule', value: shiftTimes },
             { key: 'workLocationName', label: 'Location' },
-            { key: 'department', label: 'Department', value: row => row.department || '-' },
-            { key: 'designation', label: 'Designation', value: row => row.designation || '-' },
-            { key: 'cycle', label: 'Attendance cycle', value: row => `${row.attendanceCycleStartDay} - ${row.attendanceCycleEndDay}` },
-            { key: 'workWeek', label: 'Off pattern' },
-            { key: 'attendanceMode', label: 'Mode', value: row => row.attendanceMode === 'Punch' ? 'Punch-based' : row.attendanceMode === 'Monthly' ? 'Monthly totals' : 'Legacy' },
-            { key: 'shiftName', label: 'Default shift', value: row => row.attendanceMode === 'Monthly' ? 'Not applicable' : row.shiftName || (row.attendanceMode === 'Punch' ? 'Roster required' : 'Client default / existing rules') },
-            { key: 'employeeCount', label: 'Employees' },
-            { key: 'isActive', label: 'Status', value: row => row.isActive ? 'Active' : 'Inactive' }
-          ]} actions={row => <Space size={6}><Button htmlType="button" size="small" type="primary" onClick={() => edit(row)}>Edit</Button><Button htmlType="button" size="small" danger onClick={() => void remove(row)}>Delete</Button></Space>} />
+            { key: 'workWeek', label: 'Weekly off' },
+            { key: 'cycle', label: 'Attendance cycle', value: row => formatCycle(row.attendanceCycleStartDay, row.attendanceCycleEndDay) },
+            ...(canManageSchedule ? [{
+              key: 'payrollSchedule', label: 'Schedule job', width: 165,
+              value: (row: PolicyListRow) => row.kind === 'scoped' ? scheduleStatus(row.clientId, { ...row.rows[0], isActive: row.isActive }) : '—',
+              render: (row: PolicyListRow) => row.kind === 'scoped' ? scheduleButton(row.clientId, { ...row.rows[0], name: row.name, isActive: row.isActive }) : '—',
+            }] : []),
+            { key: 'department', label: 'Department', value: row => row.kind === 'default' ? 'All departments' : row.department || '—' },
+            { key: 'designation', label: 'Designation', value: row => row.kind === 'default' ? 'All designations' : row.designation || '—' },
+            { key: 'attendanceMode', label: 'Mode', value: row => row.kind === 'default' ? 'Client default' : row.attendanceMode === 'Punch' ? 'Punch-based' : row.attendanceMode === 'Monthly' ? 'Monthly totals' : 'Legacy' },
+            { key: 'employeeCount', label: 'Employees', value: row => row.kind === 'scoped' ? row.employeeCount : '—' },
+            { key: 'isActive', label: 'Status', value: rowStatus }
+          ]} actions={row => row.kind === 'default'
+            ? <Button htmlType="button" size="small" type="primary" onClick={() => setDefaultEditorClientId(row.clientId)}>Edit</Button>
+            : <Space size={6}><Button htmlType="button" size="small" type="primary" onClick={() => edit(row)}>Edit</Button><Button htmlType="button" size="small" danger onClick={() => void remove(row)}>Delete</Button></Space>} />
         </AntCard>
     <Drawer className="settings-master-drawer attendance-policy-master-drawer" title={<div className="settings-drawer-title"><span>Attendance policy</span><h3>{form.id ? 'Edit attendance policy' : 'Add attendance policy'}</h3><p>Define client, location, employee scope, weekly off, cycle, and payroll report day.</p></div>} open={drawerOpen} width={760} onClose={() => setDrawerOpen(false)} destroyOnClose>
       <Form className="attendance-group-form settings-quick-form" component="div" layout="vertical" requiredMark={false}>
@@ -321,12 +391,12 @@ export default function AttendanceGroupsManager({ onMessage, fixedClientId, link
           <Col xs={24} md={12}><Form.Item label="Designation" extra="Leave blank for all designations."><Select mode="multiple" className="app-search-select attendance-policy-multi" popupClassName="app-search-select-dropdown" showSearch value={form.designations} optionFilterProp="label" onChange={values => applyScope({ designations: values, id: 0 })} options={designations.map(item => ({ value: item, label: item }))} /></Form.Item></Col>
         </Row>
         <Form.Item label="Weekly off pattern" required><SearchSelect value={form.workWeek} onChange={value => set('workWeek', value as AttendanceWorkWeek)} options={selectOptions(workWeeks, 'Select weekly off pattern')} /></Form.Item>
-        <Form.Item label="Payroll month preview" extra={`${cyclePreview.label} / ${cyclePreview.days} of ${monthDays} days`}><Input type="month" value={previewMonth} onChange={event => changePreviewMonth(event.target.value)} /></Form.Item>
-        <Row gutter={12}>
-          <Col span={8}><Form.Item label="Cycle start date" required><SearchSelect value={form.attendanceCycleStartDay} onChange={value => setCycle({ attendanceCycleStartDay: Number(value) })} options={selectOptions(dayOptions)} /></Form.Item></Col>
-          <Col span={8}><Form.Item label="Cycle end date" extra={`Max ${monthDays} days`} required><SearchSelect value={form.attendanceCycleEndDay} onChange={value => setCycle({ attendanceCycleEndDay: Number(value) })} options={selectOptions(dayOptions)} /></Form.Item></Col>
-          <Col span={8}><Form.Item label="Payroll report date" extra={`${buffer} day buffer`} required><SearchSelect value={form.payrollReportGenerationDay} onChange={value => setCycle({ payrollReportGenerationDay: Number(value) })} options={selectOptions(dayOptions)} /></Form.Item></Col>
-        </Row>
+        <AttendanceSalaryPeriodFields key={`${form.clientId}:${formRevision}`} startDay={form.attendanceCycleStartDay} endDay={form.attendanceCycleEndDay}
+          previewMonth={previewMonth} cutoffDay={form.attendanceCutoffDay ?? null} disabled={saving}
+          onCycleChange={setCycle} onPreviewMonthChange={setPreviewMonth} onCutoffChange={day => set('attendanceCutoffDay', day)} />
+        <Form.Item label="Payroll report date" extra={canManageSchedule && form.clientId > 0 ? scheduleButton(form.clientId, savedFormPolicy ? { ...savedFormPolicy, name: form.name } : undefined) : undefined}>
+          <Input aria-label="Payroll report date" value={cyclePreview.endLabel} readOnly />
+        </Form.Item>
         <Form.Item><AntCheckbox checked={form.isActive} onChange={event => set('isActive', event.target.checked)}>Active</AntCheckbox></Form.Item>
         <AntCard className="attendance-group-panel attendance-group-members" title={`Employees (${selectedMatchingCount}/${matchingEmployees.length})`} size="small" extra={<Space className="attendance-employee-tools" wrap><Input allowClear placeholder="Search employee..." value={employeeQuery} onChange={event => setEmployeeQuery(event.target.value)} /><Button size="small" onClick={() => set('employeeIds', matchingIds)}>Select all</Button><Button size="small" onClick={() => set('employeeIds', [])}>Clear</Button></Space>}>
           {!!unavailableEmployeeIds.length && <Alert type="warning" showIcon message="Saved assignments need review" description={<span>These selected employees are unavailable in the current scope and will not be removed automatically: {unavailableEmployeeIds.map(id => <label key={id} style={{ display: 'block' }}><input type="checkbox" checked onChange={() => toggleEmployee(id)} /> {employeeLabel(id)}</label>)}</span>} />}
@@ -336,5 +406,11 @@ export default function AttendanceGroupsManager({ onMessage, fixedClientId, link
         <div className="attendance-group-actions"><Button htmlType="button" onClick={reset}>Reset</Button><Button htmlType="button" type="primary" loading={saving} onClick={() => void save()}>{form.id ? 'Update policy' : 'Save policy'}</Button></div>
       </Form>
     </Drawer>
+    {canManageSchedule && scheduleTarget && <AttendancePayrollScheduleEditor open
+      clientId={scheduleTarget.clientId} policyBatchId={scheduleTarget.policyBatchId} onClose={() => setScheduleTarget(null)}
+      onSaved={schedule => {
+        scheduleRevision.current++
+        setSchedules(current => ({ ...current, [schedule.clientId]: schedule }))
+      }} />}
   </section>
 }

@@ -1,0 +1,53 @@
+.employee-mail-workspace-drawer .ant-drawer-header-title {
+  align-items: center;
+}
+
+.employee-mail-contact {
+  --contact-accent: #086b9e;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-width: 0;
+}
+
+.employee-mail-contact--manager { --contact-accent: #b42336; }
+.employee-mail-contact-copy { min-width: 0; }
+.employee-mail-contact-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 10px; margin-bottom: 8px; }
+.employee-mail-contact-title strong { color: #172033; font-size: 17px; overflow-wrap: anywhere; }
+.employee-mail-contact-title > span { color: var(--contact-accent); font-size: 12px; font-weight: 600; }
+.employee-mail-contact-details { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 0; }
+.employee-mail-contact-details > div { display: flex; align-items: baseline; gap: 5px; min-width: 0; max-width: 100%; line-height: 1.4; font-size: 12px; font-weight: 400; }
+.employee-mail-contact-details dt { display: inline-flex; align-items: center; gap: 5px; color: var(--contact-accent); font-weight: 600; white-space: nowrap; }
+.employee-mail-contact-details dd { margin: 0; min-width: 0; color: #454f61; overflow-wrap: anywhere; }
+.employee-mail-contact-photo { display: flex; flex: 0 0 auto; padding: 3px; border: 1px solid #dfe7f1; border-radius: 50%; background: #f4f7fb; }
+.employee-mail-contact-photo .ant-avatar .anticon { font-size: 38px; }
+.employee-mail-contact-state { display: grid; flex: 1; min-width: 0; place-items: center; }
+
+.employee-mail-channels,
+.employee-mail-channels > .ant-tabs-content-holder,
+.employee-mail-channels > .ant-tabs-content-holder > .ant-tabs-content,
+.employee-mail-channels .ant-tabs-tabpane-active {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.employee-mail-channels > .ant-tabs-nav { margin-bottom: 8px; }
+.employee-mail-channels > .ant-tabs-nav .ant-tabs-tab { padding: 7px 8px 9px; }
+.employee-mail-channels > .ant-tabs-nav .ant-tabs-tab + .ant-tabs-tab { margin-inline-start: 8px; }
+.employee-mail-channel-label { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; }
+.employee-mail-channel-label .anticon { font-size: 17px; }
+
+@media (max-width: 600px) {
+  .employee-mail-workspace-drawer .ant-drawer-header { padding: 12px 10px; }
+  .employee-mail-contact { gap: 8px; align-items: flex-start; }
+  .employee-mail-contact-title { display: grid; gap: 2px; margin-bottom: 6px; }
+  .employee-mail-contact-details { display: grid; gap: 4px; }
+  .employee-mail-contact-details > div { font-size: 11px; }
+}
+
+.employee-mail-workspace-drawer .employee-mail-footer { display: flex; flex-direction: column; gap: 8px; }
+.employee-mail-workspace-drawer .employee-mail-footer-actions { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.employee-mail-workspace-drawer .employee-mail-footer-actions > .ant-btn:last-child { margin-inline-start: auto; }

@@ -1,10 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { Button } from 'antd'
-import { CheckCircleOutlined, ExclamationCircleOutlined, SyncOutlined } from '@ant-design/icons'
 import type { BulkImportStatus } from '../services/settingsService'
 import { employeeJobIsRunning, employeeJobTitle, readEmployeeImportJob, type EmployeeImportJob } from '../services/employeeImportJobs'
-import BulkUploadProgressModal, { type BulkUploadState, type BulkUploadSummary } from './BulkUploadProgressModal'
-import { PageHeaderPortal } from './layout/AppPageHeader'
+import BulkUploadProgressModal, { type BulkUploadSummary } from './BulkUploadProgressModal'
 
 export type TrackedEmployeeJob = {
   id: string
@@ -15,12 +12,8 @@ export type TrackedEmployeeJob = {
   operation?: EmployeeImportJob['operation']
 }
 
-export type EmployeeImportLaunch = {
-  open: boolean; title?: string; state: BulkUploadState; percent: number; summary: BulkUploadSummary
-}
-
-export default function EmployeeImportJobProgress({ tracked, launch, open, onClose, onShow, onFinished }: {
-  tracked?: TrackedEmployeeJob; launch: EmployeeImportLaunch; open: boolean; onClose: () => void; onShow?: () => void; onFinished: (job: BulkImportStatus, cleanup: boolean) => void
+export default function EmployeeImportJobProgress({ tracked, previewError, open, onClose, onFinished }: {
+  tracked?: TrackedEmployeeJob; previewError?: BulkUploadSummary; open: boolean; onClose: () => void; onFinished: (job: BulkImportStatus, cleanup: boolean) => void
 }) {
   const [progress, setProgress] = useState<{ tracked: TrackedEmployeeJob; job?: EmployeeImportJob; message?: string; unavailable?: boolean }>()
   const current = progress?.tracked === tracked ? progress : undefined
@@ -54,21 +47,20 @@ export default function EmployeeImportJobProgress({ tracked, launch, open, onClo
     return () => { controller.abort(); window.clearTimeout(timer) }
   }, [tracked])
 
-  const state = !tracked ? launch.state : current?.unavailable ? 'error' : !job || employeeJobIsRunning(job) ? 'uploading' : job.state === 'Completed' ? 'success' : 'error'
-  const percent = !tracked ? launch.percent : state === 'success' ? 100 : job?.totalRows ? Math.min(state === 'uploading' ? 99 : 100, Math.round(100 * job.completedRows / job.totalRows)) : 0
-  const kind = tracked?.assignment?.removeTestPayroll ? 'salary-template-assignment-cleanup' :
-    current?.job?.kind ?? (tracked?.assignment ? 'salary-template-assignment' : 'employee-import')
-  const title = tracked ? employeeJobTitle({ kind, operation: current?.job?.operation ?? tracked.operation ?? 'upsert' }) : launch.title || 'Employee bulk upload'
-  const assignment = tracked?.assignment
-  return <>{tracked && onShow && <PageHeaderPortal slot="employees-page-controls"><Button data-testid="employee-background-import-progress" onClick={onShow}
-    danger={state === 'error'} icon={state === 'uploading' ? <SyncOutlined spin /> : state === 'success' ? <CheckCircleOutlined /> : <ExclamationCircleOutlined />}
-    title={`${title} · ${job?.completedRows ?? 0}/${job?.totalRows ?? 0} processed · ${job?.updated ?? 0} updated · ${job?.inserted ?? 0} added`}>
-    {state === 'uploading' ? 'Uploading' : state === 'success' ? 'Upload complete' : 'Upload needs attention'} · {job?.completedRows ?? 0}/{job?.totalRows ?? 0} · {job?.updated ?? 0} updated{job?.inserted ? ` · ${job.inserted} added` : ''}
-  </Button></PageHeaderPortal>}<BulkUploadProgressModal open={tracked ? open : launch.open} background={!!tracked} title={title} state={state} percent={percent} onClose={onClose}
-    summary={!tracked ? launch.summary : current?.unavailable ? { totalRows: 0, errors: [current.message || 'Could not open job details.'] } : job ?? { totalRows: 0 }}
-    stage={state === 'uploading' ? tracked ? current?.message || 'Track this job in Notifications.' : 'Submitting import…' : undefined}
-    errorMessage={current?.unavailable ? 'Could not open job details' : tracked && state === 'error' ? 'Employee job needs attention' : undefined}
+  if (previewError) return <BulkUploadProgressModal open title="Employee import" state="error" percent={0} summary={previewError} onClose={onClose} />
+  if (!tracked) return null
+
+  const state = current?.unavailable ? 'error' : !job || employeeJobIsRunning(job) ? 'uploading' : job.state === 'Completed' ? 'success' : 'error'
+  const percent = state === 'success' ? 100 : job?.totalRows ? Math.min(state === 'uploading' ? 99 : 100, Math.round(100 * job.completedRows / job.totalRows)) : 0
+  const kind = tracked.assignment?.removeTestPayroll ? 'salary-template-assignment-cleanup' :
+    current?.job?.kind ?? (tracked.assignment ? 'salary-template-assignment' : 'employee-import')
+  const title = employeeJobTitle({ kind, operation: current?.job?.operation ?? tracked.operation ?? 'upsert' })
+  const assignment = tracked.assignment
+  return <BulkUploadProgressModal open={open} background title={title} state={state} percent={percent} onClose={onClose}
+    summary={current?.unavailable ? { totalRows: 0, errors: [current.message || 'Could not open job details.'] } : job ?? { totalRows: 0 }}
+    stage={state === 'uploading' ? current?.message || (!job ? 'Loading job progress…' : job.state === 'Queued' ? 'Queued for processing' : 'Track this job in Notifications.') : undefined}
+    errorMessage={current?.unavailable ? 'Could not open job details' : state === 'error' ? 'Employee job needs attention' : undefined}
     successMessage={`${title} completed`} successDescription={kind === 'salary-template-assignment-cleanup' ? `${job?.updated ?? 0} employee${job?.updated === 1 ? '' : 's'} updated` : assignment
       ? `${job?.updated ?? 0} assigned · ${assignment.alreadyAssigned} already assigned · ${assignment.blocked.length} blocked`
-      : job && 'kind' in job && job.kind === 'salary-template-assignment' ? `${job.updated} assigned` : undefined} /></>
+      : job && 'kind' in job && job.kind === 'salary-template-assignment' ? `${job.updated} assigned` : undefined} />
 }

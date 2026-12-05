@@ -9,6 +9,7 @@ import { useSessionPreference } from '../hooks/useRecruitmentPreferences'
 import { useAuthSession } from './AuthGate'
 import DataTable from './DataTable'
 import { PageHeaderPortal } from './layout/AppPageHeader'
+import PfWageCeilings from './PfWageCeilings'
 import './PfPolicyVersions.css'
 
 type ContributionDraft = { componentId: string; ratePercent: number | null; ceilingMode: '' | 'Capped' | 'Uncapped'; monthlyWageCeiling: number | null }
@@ -23,9 +24,22 @@ const toDraft = (row: PfPolicyVersion, keepDraft: boolean): PolicyDraft => ({
   contributions: row.contributions.map(rule => ({ ...rule, ceilingMode: rule.monthlyWageCeiling === null ? 'Uncapped' : 'Capped' })),
 })
 
-export default function PfPolicyVersions({ clients, components, templates, onMessage, showFixedClientChip = true }: {
+type Props = {
   clients: Client[]; components: Component[]; templates: Structure[]; onMessage: (message: string) => void; showFixedClientChip?: boolean
-}) {
+}
+
+export default function PfPolicyVersions(props: Props) {
+  const [view, setView] = useState<'global' | 'client'>('global')
+  return <>
+    <PageHeaderPortal slot="statutory-settings-view-controls"><Segmented
+      aria-label="PF policy scope" value={view} onChange={value => { if (value === 'global' || value === 'client') setView(value) }}
+      options={[{ value: 'global', label: 'Global wage ceiling' }, { value: 'client', label: 'Client / template policies' }]}
+    /></PageHeaderPortal>
+    {view === 'global' ? <PfWageCeilings onMessage={props.onMessage} /> : <ClientPfPolicyVersions {...props} />}
+  </>
+}
+
+function ClientPfPolicyVersions({ clients, components, templates, onMessage, showFixedClientChip = true }: Props) {
   const session = useAuthSession()
   const [searchParams] = useSearchParams()
   const canManage = Boolean(session?.user.permissions.includes('tax.statutory.manage'))

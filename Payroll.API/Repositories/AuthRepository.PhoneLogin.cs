@@ -85,7 +85,7 @@ SELECT Id FROM authusers WHERE EmployeeId=@EmployeeId AND ClientId=@ClientId AND
             new { owner.EmployeeId, owner.ClientId }, transaction)).ToList();
         if (accountIds.Count != 1) return null;
         return await connection.QueryFirstOrDefaultAsync<AuthUserRecord>(
-            "SELECT * FROM authusers WHERE Id=@Id AND IsActive=TRUE", new { Id = accountIds[0] }, transaction);
+            $"SELECT {AuthUserRecordColumns} FROM authusers WHERE Id=@Id AND IsActive=TRUE", new { Id = accountIds[0] }, transaction);
     }
 
     private sealed class EmployeePhoneLoginOwner

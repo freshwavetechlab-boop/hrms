@@ -74,7 +74,7 @@ SELECT EXISTS(
         var signature=request.ApplySignature?await db.ExecuteScalarAsync<string>("SELECT Sha256 FROM recruitment_document_signing_assets WHERE ClientId=@ClientId",new{ClientId=clientId},tx):"";
         var candidates=items.Where(item=>item.Status=="Not released"||item.Status=="Ready"&&(request.ApplySignature&&string.IsNullOrWhiteSpace(signature)||item.ReleasedSignatureHash!=(signature??""))).ToList();
         if(candidates.Count==0)return items;
-        var check=await PreflightReleaseInTransactionAsync(db,tx,clientId,new(){Ids=candidates.Select(item=>item.RosterId).ToList(),ApplySignature=request.ApplySignature,Revisions=request.Revisions},user);
+        var check=await PreflightReleaseInTransactionAsync(db,tx,clientId,new(){Ids=candidates.Select(item=>item.RosterId).ToList(),ApplySignature=request.ApplySignature,Revisions=request.Revisions},user,checkArchiveSize:false);
         foreach(var item in candidates)
         {
             var row=check.Items.Single(result=>result.RosterId==item.RosterId);

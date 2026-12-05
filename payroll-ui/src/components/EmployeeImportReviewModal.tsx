@@ -23,6 +23,7 @@ type Props = {
   mappedSalaryImport?: boolean
   review: EmployeeImportPreflight | null
   busy?: boolean
+  startError?: string
   onCancel: () => void
   onConfirm: (decisions: EmployeeImportDecision[]) => void
 }
@@ -200,6 +201,7 @@ export default function EmployeeImportReviewModal(p: Props) {
     open={p.open}
     closable={!p.busy}
     maskClosable={!p.busy}
+    keyboard={!p.busy}
     onClose={p.onCancel}
     title={<>
       <div className="employee-import-review-title">
@@ -254,6 +256,7 @@ export default function EmployeeImportReviewModal(p: Props) {
       {globallyBlocked && <Alert type="error" showIcon message="This import cannot continue" description="The API reported a fatal identity validation error. Correct the spreadsheet and run the review again." />}
       {!globallyBlocked && p.review?.canImport === false && hasRowConflict && <Alert type="warning" showIcon message="Conflicting rows need a safe decision" description="Choose one target employee only where HRMS allows resolution. Unresolvable rows must remain skipped." />}
       {!!errors.length && <Alert type="error" showIcon message="Preflight validation failed" description={errors.map(error => <div key={error}>{error}</div>)} />}
+      {p.startError && <Alert type="error" showIcon message={p.startError} />}
       {!p.review?.reviewToken && <Alert type="error" showIcon message="Review token is missing" description="Run employee preflight again. Import is blocked without a server-issued review token." />}
 
       <div className="employee-import-review-list">

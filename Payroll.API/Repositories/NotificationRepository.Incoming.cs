@@ -82,11 +82,13 @@ WHERE part.IncomingMailId=@Id ORDER BY part.Id
         await using var db = Db(); await db.OpenAsync(token);
         var mail = await db.QuerySingleOrDefaultAsync<IncomingSource>("SELECT * FROM notification_incoming_mail WHERE Id=@Id", new { Id = id })
             ?? throw new InvalidOperationException("The incoming message was not found.");
-        if (scope?.Type == "Employee")
+        if (scope?.Type is "Employee" or "Manager")
         {
             var (incoming, _) = CommunicationRepository.MailboxScopeFilters(scope);
             if (!await db.ExecuteScalarAsync<bool>($"SELECT EXISTS(SELECT 1 FROM notification_incoming_mail i WHERE i.Id=@Id {incoming})",
-                new { Id = id, ScopeClient = scope.ClientId, ScopeId = scope.Id })) throw new UnauthorizedAccessException();
+                new { Id = id, ScopeClient = scope.ClientId, ScopeId = scope.Id, ScopeEmail = scope.CandidateEmail })) throw new UnauthorizedAccessException();
+            if (scope.Type == "Manager" && !scope.ManagerAttachmentStorageExists)
+                throw new InvalidOperationException("Attachment storage is unavailable.");
         }
         else if (scope is not null && (mail.ClientId != scope.ClientId || !await db.ExecuteScalarAsync<bool>("""
 SELECT EXISTS(SELECT 1 FROM employee_communication_messages m

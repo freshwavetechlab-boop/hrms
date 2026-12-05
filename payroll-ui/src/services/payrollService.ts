@@ -1,5 +1,5 @@
 import type { Client, Employee, PayRun, PayRunDiagnostics, PayrollAdjustment, RunEmployee } from '../types/payroll'
-import { deleteJson, getJson, getJsonResult, postEmpty, postJson, putJson, type ApiResult } from './apiClient'
+import { deleteJson, getJson, getJsonResult, postEmpty, postJson, putJson, type ApiOptions, type ApiResult } from './apiClient'
 import { payrollAdjustmentPayload } from '../utils/payrollAdjustmentIdentity'
 import { clientDirectoryScopeVersion, filterActiveClientOptions } from './clientRequestScope'
 
@@ -46,7 +46,7 @@ export const getClientsResult = async (lookup = false, includeAssigned = false, 
   if (!Array.isArray(result.data)) return { ...result, ok: false, data: [], error: 'Unable to read clients. Try loading settings again.' }
   return { ...result, data: filterActiveClientOptions(normalizeClientDirectoryRows(result.data), includeAssigned) }
 }
-export const getEmployees = () => getJson<Employee[]>('/api/employees', [])
+export const getEmployees = (options?: ApiOptions) => getJson<Employee[]>('/api/employees', [], options)
 export type SettingsEmployeeReference = Pick<Employee, 'id' | 'clientId' | 'department' | 'designation' | 'workLocationId' | 'isActive'>
 export const getSettingsEmployeeReferences = () => getJson<SettingsEmployeeReference[]>('/api/employees?lookup=true', [])
 export const getSettingsEmployeeReferencesResult = () => getJsonResult<SettingsEmployeeReference[]>('/api/employees?lookup=true', [], { toast: false })
@@ -59,8 +59,10 @@ export const getEmployeeDirectoryClients = async () => {
   return filterActiveClientOptions(rows)
 }
 export const getPayrollEmployeeOptions = () => getJson<Employee[]>('/api/payroll/employee-options', [])
+export const getPayrollEmployeeMonthlyGross = (clientId: number, signal: AbortSignal) =>
+  getJsonResult<Record<number, number>>(`/api/payroll/employee-options/monthly-gross?clientId=${clientId}`, {}, { signal, loader: false, toast: false })
 export const getPayRuns = () => getJson<PayRun[]>('/api/pay-runs', [])
-export const getPayRun = (id: number) => getJson<PayRun | null>(`/api/pay-runs/${id}`, null)
+export const getPayRun = (id: number, options?: ApiOptions) => getJson<PayRun | null>(`/api/pay-runs/${id}`, null, options)
 export const getPayRunDiagnostics = (id: number) => getJson<PayRunDiagnostics | null>(`/api/pay-runs/${id}/diagnostics`, null)
 export type PayrollBonusOption = { id: number; name: string }
 export const getPayrollBonusOptions = (clientId: number) => getJson<PayrollBonusOption[]>(`/api/payroll/bonus-options?clientId=${clientId}`, [], { loader: false, toast: false })
@@ -69,7 +71,7 @@ export type CreatePayRunRequest = Parameters<typeof createPayRun>[0] & { adjustm
 export const createSelectedPayRunDraft = (body: CreatePayRunRequest) => postJson<CreatePayRunRequest, PayRun | null>('/api/pay-runs/selected-draft', body, null, { timeoutMs: 180000, toast: false })
 export const retryPayRun = (id: number) => postEmpty<PayRun | null>(`/api/pay-runs/${id}/retry`, null, { timeoutMs: 180000, toast: false })
 export const updatePayRunEmployee = (payRunId: number, employee: RunEmployee) => putJson(`/api/pay-runs/${payRunId}/employees/${employee.employeeId}`, { presentDays: employee.presentDays, oneTimeEarnings: employee.oneTimeEarnings, oneTimeDeductions: employee.oneTimeDeductions, manualTds: employee.manualTds, isSkipped: employee.isSkipped }, null, { timeoutMs: 180000, timeoutMessage: 'Draft update could not be confirmed. Refresh this run before retrying.' })
-export const runPayRunAction = (id: number, path: string) => postEmpty<PayRun | null>(`/api/pay-runs/${id}/${path}`, null, { timeoutMs: 120000 })
+export const runPayRunAction = (id: number, path: string, options?: ApiOptions) => postEmpty<PayRun | null>(`/api/pay-runs/${id}/${path}`, null, { timeoutMs: 120000, ...options })
 export const recordPayRunPayments = (id: number, body: { employeeIds: number[]; paymentDate: string }) => postJson<typeof body, PayRun | null>(`/api/pay-runs/${id}/payments`, body, null)
 export const deletePayRun = (id: number) => deleteJson(`/api/pay-runs/${id}`, null)
 export const exportPayRunUrl = (id: number) => `${import.meta.env.VITE_API_URL ?? 'http://localhost:5062'}/api/pay-runs/${id}/export`

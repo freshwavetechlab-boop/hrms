@@ -21,12 +21,12 @@ public sealed partial class RecruitmentDocumentRepository
         await db.OpenAsync();
         await db.ExecuteAsync("SET TRANSACTION READ ONLY");
         await using var tx = await db.BeginTransactionAsync(IsolationLevel.RepeatableRead);
-        var result = await PreflightReleaseInTransactionAsync(db, tx, clientId, request, user);
+        var result = await PreflightReleaseInTransactionAsync(db, tx, clientId, request, user, checkArchiveSize: true);
         await tx.CommitAsync();
         return result;
     }
 
-    private async Task<RecruitmentRosterReleasePreflight> PreflightReleaseInTransactionAsync(MySqlConnection db, MySqlTransaction tx, int clientId, RecruitmentRosterReleaseSelection request, AuthUser user)
+    private async Task<RecruitmentRosterReleasePreflight> PreflightReleaseInTransactionAsync(MySqlConnection db, MySqlTransaction tx, int clientId, RecruitmentRosterReleaseSelection request, AuthUser user, bool checkArchiveSize)
     {
         IssueAccess(user, clientId); ValidateIds(request.Ids);
         var allowed = await RecruitmentAccessScope.WorkLocationsAsync(db, user, clientId, tx);
@@ -86,13 +86,13 @@ WHERE r.ClientId=@ClientId AND r.Id IN @Ids ORDER BY r.Id
                 values["offerDate"] = india.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture);
                 var rendered = pdf.Create(template.BodyTemplate, values, logo, draft: false, signatureAndStamp: asset?.Bytes);
                 if (rendered.Bytes is null) check.Issues.Add(rendered.Error);
-                else if (rendered.Bytes.Length > 10 * 1024 * 1024) check.Issues.Add("The released PDF would exceed 10 MB. Reduce the signature image size.");
-                else bytes += rendered.Bytes.Length;
+                else if (rendered.Bytes.Length > MaximumOfferPdfBytes) check.Issues.Add("The released PDF would exceed 10 MB. Reduce the signature image size.");
+                else if (checkArchiveSize) bytes += rendered.Bytes.Length;
             }
             catch (Exception error) when (error is InvalidOperationException or ArgumentException or InvalidDataException)
             { check.Issues.Add(error.Message); }
         }
-        if (bytes > 32 * 1024 * 1024) result.Issues.Add("Release fewer letters at a time (32 MB limit).");
+        if (bytes > MaximumOfferArchiveBytes) result.Issues.Add("Release fewer letters at a time (32 MB limit).");
         return result;
     }
 }

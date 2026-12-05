@@ -4,3 +4,16 @@
 .attendance-settings-record-page .component-table-head > div:first-child { display: none; }
 .attendance-settings-record-page .leave-type-summary { display: none; }
 .attendance-settings-record-page .recruitment-record-workspace { flex: 1; min-height: 0; }
+.leave-settings-tabs, .leave-settings-tabs > .ant-tabs-content-holder,
+.leave-settings-tabs > .ant-tabs-content-holder > .ant-tabs-content,
+.leave-settings-tabs .ant-tabs-tabpane-active {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+.leave-settings-tabs .leave-import { min-height: 0; min-width: 0; overflow: auto; }
+.leave-settings-tabs > .ant-tabs-nav { margin-bottom: 8px; }
+.leave-settings-tabs .opening-balance-columns { margin: 12px 0 0; color: var(--text-muted, #52627a); }
+.leave-settings-tabs .opening-balance-card .ant-alert { margin-top: 10px; }

@@ -9,19 +9,22 @@ const ast = ts.createSourceFile('EmployeePage.tsx', source, ts.ScriptTarget.Late
 const page = ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'EmployeePage')
 const declaration = page.body.statements.filter(ts.isVariableStatement).flatMap(node => [...node.declarationList.declarations]).find(node => ts.isIdentifier(node.name) && node.name.text === 'downloadTemplate')
 const directory = ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'EmployeeDirectory')
-assert.ok(declaration); assert.ok(directory)
+const listAst = ts.createSourceFile('RecruitmentRecordList.tsx', readFileSync(new URL('../src/components/RecruitmentRecordList.tsx', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
+const recordList = listAst.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'RecruitmentRecordList')
+assert.ok(declaration); assert.ok(directory); assert.ok(recordList)
 const compile = text => ts.transpileModule(text, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText
 const load = (text, dependencies, result) => new Function('require', 'deps', 'exports', `const {${Object.keys(dependencies).join(',')}} = deps;\n${compile(text)}\nreturn ${result};`)(name => { assert.equal(name, 'react/jsx-runtime'); return jsx }, dependencies, {})
 const walk = (predicate, node) => Array.isArray(node) ? node.flatMap(item => walk(predicate, item)) : node?.props ? [...(predicate(node.props, node) ? [node.props] : []), ...walk(predicate, node.props.children)] : []
 
 function mount(clientId = 42, options = {}) {
   const downloads = [], workbooks = [], notices = [], calls = [], uploads = [], guides = [], choices = [], chosenIds = [], helperCalls = []
+  const downloadErrors = []
   const fields = [{ code: 'EmployeeCode', header: 'Employee Code', required: true }, { code: 'Basic', header: 'Basic', required: false }]
   const employees = options.employees ?? [{ id: 1, clientId: 42, employeeCode: 'SYNTHETIC1' }, { id: 2, clientId: 99, employeeCode: 'OTHER' }]
   const templates = options.templates ?? [{ id: 81, clientId: '42', active: true, name: 'Synthetic Main', lines: [{ componentId: '1', value: '0' }] }]
   const dependencies = {
     clientFilter: clientId, currentClientFilter: { current: clientId }, dataScope: 'scope', currentDataScope: { current: 'scope' }, employees,
-    setUpload: value => uploads.push(value), editorReferences: async () => ({ locations: [], managers: [], setup: { salaryStructures: templates, salaryComponents: [] } }),
+    setUpload: value => uploads.push(value), setUploadError: value => downloadErrors.push(value), editorReferences: async () => ({ locations: [], managers: [], setup: { salaryStructures: templates, salaryComponents: [] } }),
     getEmployeeFields: async id => { calls.push(id); return { values: { 1: { EmployeeCode: 'SYNTHETIC1', Basic: '13000' } } } },
     employeeImportDefinition: () => ({ fields }), employeeImportFieldValue: () => '',
     preferredSalaryTemplate: options.rememberedTemplateId,
@@ -38,19 +41,37 @@ function mount(clientId = 42, options = {}) {
   }
   const actualDownload = load(`const ${declaration.getText(ast)};`, dependencies, 'downloadTemplate')
   const args = [], onDownloadTemplate = (...values) => { args.push(values); return actualDownload(...values) }, fullExport = () => {}
+  const state = [], refs = []
+  let stateIndex = 0, refIndex = 0, tree
   const componentDependencies = {
     useAuthSession: () => ({ user: { id: 7, permissions: ['employees.manage'] } }),
-    useEmployeeProfileCompletion: () => ({}), useSessionPreference: (_, value) => [value, () => {}],
-    useMemo: build => build(), useRef: value => ({ current: value }), useState: value => [value, () => {}], useEffect() {},
+    useEmployeeProfileCompletion: () => ({ bulkActionFor: () => null }), useSessionPreference: (_, value) => [value, () => {}],
+    useMemo: build => build(), useRef: value => { const index = refIndex++; return refs[index] ??= { current: value } },
+    useState: value => { const index = stateIndex++; if (!(index in state)) state[index] = value; return [state[index], next => { state[index] = typeof next === 'function' ? next(state[index]) : next }] }, useEffect() {},
     createEmployeeDocumentCheck: () => () => [], currentSalaryTemplateLabel: () => '',
-    ...Object.fromEntries(['PageHeaderPortal', 'PayrollScopeSelect', 'Space', 'Segmented', 'Checkbox', 'Button', 'Tag', 'Dropdown', 'DownOutlined', 'EmployeeResignationAction', 'TalentAcquisitionEmployeeImport', 'RecruitmentRecordList', 'EmployeeMissingInformation'].map(name => [name, name])),
+    ...Object.fromEntries(['PageHeaderPortal', 'PayrollScopeSelect', 'Space', 'Segmented', 'Checkbox', 'Button', 'Tag', 'Dropdown', 'DownOutlined', 'EmployeeResignationAction', 'EmployeeBulkSelectionAction', 'TalentAcquisitionEmployeeImport', 'RecruitmentRecordList', 'EmployeeMissingInformation'].map(name => [name, name])),
     RecruitmentViewContext: { Provider: 'Provider' },
   }
   const actualDirectory = load(directory.getText(ast), componentDependencies, 'EmployeeDirectory')
-  const tree = actualDirectory({ clientFilter: clientId, clients: [{ id: 42, name: 'Synthetic' }], clientScopeOptions: [], locations: [], employees: [], fieldExchange: { fields: [], values: {} }, onDownloadTemplate, onExcelExport: fullExport })
-  return { downloads, workbooks, notices, calls, uploads, guides, choices, chosenIds, helperCalls, args, actualDownload,
-    button: walk(p => p.children === 'Excel template', tree)[0], list: walk((_, node) => node.type === 'RecruitmentRecordList', tree)[0], fullExport }
+  const render = (selectedClient = clientId) => {
+    stateIndex = 0; refIndex = 0
+    tree = actualDirectory({ clientFilter: selectedClient, clients: [{ id: 42, name: 'Synthetic' }], clientScopeOptions: [], locations: [], employees, fieldExchange: { fields: [], values: {} }, onDownloadTemplate, onExcelExport: fullExport, onApplySalaryRevision: options.onApplySalaryRevision })
+  }
+  render()
+  const find = predicate => walk(predicate, tree)[0]
+  return { downloads, workbooks, notices, calls, uploads, downloadErrors, guides, choices, chosenIds, helperCalls, args, actualDownload, render, find,
+    button: walk(p => p.children === 'Excel template', tree)[0], list: walk((_, node) => node.type === 'RecruitmentRecordList', tree)[0],
+    bulkMenu: walk((_, node) => node.type === 'Dropdown', tree)[0].menu, fullExport }
 }
+
+test('Bulk tools shows Apply revision only when the client-scoped review action is available', () => {
+  assert.ok(!mount().bulkMenu.items.some(item => item.key === 'apply-revision'))
+  let opened = 0
+  const { bulkMenu } = mount(42, { onApplySalaryRevision: () => { opened++ } })
+  assert.equal(bulkMenu.items.find(item => item.key === 'apply-revision').label, 'Apply revision')
+  bulkMenu.onClick({ key: 'apply-revision' })
+  assert.equal(opened, 1)
+})
 
 test('the rendered Excel template button consumes the click event and downloads a blank insert workbook', async () => {
   const view = mount(), event = { type: 'click', nativeEvent: {}, preventDefault() {} }
@@ -81,7 +102,45 @@ test('missing client retains the existing disabled control and guarded downloade
   assert.equal(view.button.disabled, true)
   await view.button.onClick({ type: 'click' })
   assert.deepEqual(view.downloads, []); assert.deepEqual(view.calls, [])
-  assert.match(view.uploads[0].summary.errors[0], /Select a client/)
+  assert.match(view.downloadErrors[0].errors[0], /Select a client/)
+})
+
+test('Employee Master Select all is available immediately and uses every matching row in its client', () => {
+  const employees = Array.from({ length: 37 }, (_, index) => ({ id: index + 1, clientId: 42, employeeCode: `EMP${index + 1}`, isActive: true }))
+  const foreign = { id: 80, clientId: 99, employeeCode: 'OTHER', isActive: true }
+  const view = mount(42, { employees: [...employees, foreign] })
+  const button = label => view.find(props => typeof props.children === 'string' && props.children.startsWith(label) && typeof props.onClick === 'function')
+  const list = () => view.find((_, node) => node.type === 'RecruitmentRecordList')
+  const action = () => view.find((_, node) => node.type === 'EmployeeBulkSelectionAction')
+  const matches = employees.slice(1)
+  assert.equal(button('Select employees'), undefined)
+  assert.equal(button('Set Annual CTC'), undefined)
+  assert.equal(list().selectOnlyMatching, true)
+  list().rowSelection.onSelect(employees[0], true); view.render()
+
+  const slots = []
+  let cursor = 0
+  const renderRecordList = load(recordList.getText(listAst), {
+    useRecruitmentPreference: (_, value) => [value, () => {}], useRecruitmentView: () => 'Table', useEffect() {},
+    useState: value => { const index = cursor++; if (!(index in slots)) slots[index] = value; return [slots[index], next => { slots[index] = typeof next === 'function' ? next(slots[index]) : next }] },
+    ...Object.fromEntries(['Input', 'SearchOutlined', 'Button', 'Tooltip', 'Checkbox', 'DataTable'].map(name => [name, name])),
+  }, 'RecruitmentRecordList')
+  let tree = renderRecordList(list())
+  walk((_, node) => node.type === 'DataTable', tree)[0].onVisibleRowsChange([...matches, foreign])
+  cursor = 0; tree = renderRecordList(list())
+  const selectAll = walk(props => props.children === 'Select all', tree)[0]
+  assert.equal(selectAll.disabled, false)
+  selectAll.onChange({ target: { checked: true } }); view.render()
+  button('Set Annual CTC').onClick(); view.render()
+  assert.equal(action().kind, 'annual-ctc')
+  assert.deepEqual(action().employeeIds, matches.map(row => row.id))
+  action().onClose(); view.render()
+  button('Mark for deletion').onClick(); view.render()
+  assert.equal(action().kind, 'delete')
+  assert.equal(action().clientId, 42)
+  assert.deepEqual(action().employeeIds, matches.map(row => row.id))
+  view.render(99)
+  assert.equal(action(), undefined)
 })
 
 test('an empty client directory still uses its unique saved template for the insert download',async()=>{

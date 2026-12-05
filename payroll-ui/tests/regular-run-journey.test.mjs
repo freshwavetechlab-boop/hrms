@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import ts from 'typescript'
 const exports = {}
 new Function('exports', ts.transpileModule(readFileSync(new URL('../src/utils/regularRunJourney.ts', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText)(exports)
-const { buildRegularRunJourney: journey } = exports
+const { buildRegularRunJourney: journey, payRunActionDisabledReason } = exports
 const input = overrides => ({ run: null, diagnostics: null, clientId: 7, policySelected: true, includedCount: 12, attendanceReady: true, attendanceIssues: 0, locationLoading: false, adjustmentCount: 0, workingDays: 30, policyName: 'Monthly policy', ...overrides })
 const run = status => ({ id: 41, clientId: 7, clientName: 'Example client', payPeriod: '2026-10', status, employeeCount: 12, employees: [], processingError: '' })
 const diagnostics = overrides => ({ payRunId: 41, stepLogs: [], validationIssues: [], exceptions: [], calculationTraces: [], reconciliationResults: [], ...overrides })
@@ -69,9 +69,10 @@ test('unloaded or wrong-run diagnostics never make validation green', () => {
     assert.equal(getStep(value, 'validation').state, 'pending')
   }
 })
-test('actual blocking evidence is shown once across duplicated validation/exception arrays', () => {
+test('actual blocking evidence is shown once across validation, exception and summary logs', () => {
   const issue = { id: 1, employeeCode: 'E004', message: 'Salary operand missing.', stepName: 'Formula Validation', isBlocking: true }
-  const value = journey(input({ run: run('Failed'), diagnostics: diagnostics({ validationIssues: [issue], exceptions: [issue] }) }))
+  const value = journey(input({ run: run('Failed'), diagnostics: diagnostics({ validationIssues: [issue], exceptions: [issue],
+    stepLogs: [step(3, { stepName: 'Formula Validation', status: 'Failed', errorMessage: issue.message })] }) }))
   assert.equal(value.status, 'blocked')
   assert.equal(value.blockers.length, 1)
   assert.equal(value.blockers[0].employeeCode, 'E004')
@@ -83,6 +84,23 @@ test('failed run and failed reconciliation have actionable reasons without inven
   const value = journey(input({ run: run('Draft'), diagnostics: diagnostics({ reconciliationResults: [{ checkName: 'Net pay', status: 'Failed', differenceAmount: 5 }] }) }))
   assert.equal(value.status, 'blocked')
   assert.match(value.blockers[0].message, /Net pay.*5/)
+})
+test('blocker summaries follow the matching checklist step', () => {
+  const value = journey(input({ run: run('Draft'), diagnostics: diagnostics({
+    validationIssues: [
+      { stepName: 'Attendance Policy', message: 'Payable days require review.', isBlocking: true },
+      { stepName: 'Formula Validation', message: 'Salary input is missing.', isBlocking: true },
+    ],
+    stepLogs: [step(26, { stepName: 'Arrear Processing', status: 'Failed', errorMessage: 'Arrears could not be calculated.' })],
+    reconciliationResults: [{ checkName: 'GL debit equals GL credit', status: 'Failed', differenceAmount: 9124.09 }],
+  }) }))
+  assert.match(getStep(value, 'attendance').blockers[0].message, /Payable days/)
+  assert.match(getStep(value, 'salary').blockers[0].message, /Salary input/)
+  assert.match(getStep(value, 'adjustments').blockers[0].message, /Arrears/)
+  assert.match(getStep(value, 'validation').blockers[0].message, /₹9,124\.09/)
+  assert.equal(getStep(value, 'validation').blockers.length, 1)
+  assert.equal(getStep(value, 'lock').state, 'blocked')
+  assert.equal(getStep(value, 'lock').blockers, undefined)
 })
 test('nonblocking warnings remain review hints rather than new business blockers', () => {
   const value = journey(input({ run: run('Draft'), diagnostics: diagnostics({ stepLogs: [step(3, { warning: 'Check configuration.' })], validationIssues: [{ stepName: 'Salary Structure Validation', message: 'Review optional field.', isBlocking: false }] }) }))
@@ -129,4 +147,46 @@ test('held draft does not use changed live attendance to overwrite its saved sco
   assert.match(getStep(value, 'scope').detail, /saved employee selection/)
   assert.doesNotMatch(getStep(value, 'scope').detail, /99/)
   assert.equal(getStep(value, 'attendance').state, 'pending')
+})
+
+const payrollActor = { id: 9, clientId: 7, isActive: true, permissions: ['payroll.run', 'payroll.approve'] }
+
+test('lock and approval require diagnostics from the selected run', () => {
+  for (const [action, status] of [['submit', 'Draft'], ['approve', 'Pending Approval']]) {
+    for (const report of [null, diagnostics({ payRunId: 42 })]) {
+      assert.match(payRunActionDisabledReason(action, run(status), payrollActor, report), /check|diagnostic/i)
+    }
+    assert.equal(payRunActionDisabledReason(action, run(status), payrollActor, diagnostics()), '')
+    assert.ok(payRunActionDisabledReason(action, run(status), payrollActor, diagnostics(), true))
+  }
+})
+
+test('workflow actions enforce the run state and retain recall on a blocked unpaid run', () => {
+  const clear = diagnostics()
+  const blocked = diagnostics({ reconciliationResults: [{ checkName: 'Net pay', status: 'Failed', differenceAmount: 5 }] })
+  const draft = run('Draft')
+  const pending = run('Pending Approval')
+  const approved = run('Approved')
+
+  assert.ok(payRunActionDisabledReason('approve', draft, payrollActor, clear))
+  assert.ok(payRunActionDisabledReason('recall', draft, payrollActor, clear))
+  assert.ok(payRunActionDisabledReason('submit', pending, payrollActor, clear))
+  assert.match(payRunActionDisabledReason('submit', draft, payrollActor, blocked), /blocking checks/i)
+  assert.match(payRunActionDisabledReason('approve', pending, payrollActor, blocked), /blocking checks/i)
+  assert.equal(payRunActionDisabledReason('recall', pending, payrollActor, blocked), '')
+  assert.equal(payRunActionDisabledReason('recall', approved, payrollActor, null), '')
+  assert.ok(payRunActionDisabledReason('recall', { ...approved, employees: [{ paymentDate: '2026-10-30' }] }, payrollActor, clear))
+})
+
+test('workflow actions require an active actor with the corresponding permission and client scope', () => {
+  const clear = diagnostics()
+  const pending = run('Pending Approval')
+  const maker = { ...payrollActor, permissions: ['payroll.run'] }
+  const approver = { ...payrollActor, permissions: ['payroll.approve'] }
+  assert.equal(payRunActionDisabledReason('submit', run('Draft'), maker, clear), '')
+  assert.ok(payRunActionDisabledReason('submit', run('Draft'), approver, clear))
+  assert.ok(payRunActionDisabledReason('approve', pending, maker, clear))
+  assert.ok(payRunActionDisabledReason('recall', pending, maker, clear))
+  assert.ok(payRunActionDisabledReason('approve', pending, { ...approver, clientId: 8 }, clear))
+  assert.ok(payRunActionDisabledReason('approve', pending, { ...approver, isActive: false }, clear))
 })

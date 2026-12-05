@@ -53,9 +53,9 @@ function previewDrawer(preview, syncEmployeeCtc = true, extra = {}) {
     if (name === 'antd') return Object.fromEntries(['Alert', 'Button', 'Drawer', 'Pagination', 'Space', 'Tag'].map(key => [key, key]))
     throw new Error(`Unexpected modal dependency ${name}`)
   }).default
-  const render = () => {
+  const render = (nextPreview = preview) => {
     cursor = 0
-    tree = modal({ preview, syncEmployeeCtc, onCancel() {}, onConfirm: draft => { submitted = draft }, ...extra })
+    tree = modal({ preview: nextPreview, syncEmployeeCtc, onCancel() {}, onConfirm: draft => { submitted = draft }, ...extra })
   }
   function find(matches, node) {
     if (Array.isArray(node)) return node.map(child => find(matches, child)).find(Boolean)
@@ -65,6 +65,7 @@ function previewDrawer(preview, syncEmployeeCtc = true, extra = {}) {
   }
   render()
   return {
+    isOpen: () => tree.props.open,
     control: id => find(node => node.props['data-testid'] === id, tree),
     render,
     edit(header, value) {
@@ -86,6 +87,14 @@ function previewDrawer(preview, syncEmployeeCtc = true, extra = {}) {
 const headers = ['Employee Code', 'Annual CTC', 'Monthly CTC', 'Bank Account No']
 const preview = () => ({ open: true, title: 'Employee bulk upload preview', fileName: 'synthetic.xlsx',
   headers, rows: [['TEST-1', '120000', '10000', '001234']], issues: [] })
+
+test('bulk preview closes as soon as its parent hands off to progress, before the draft effect runs', () => {
+  const source = preview()
+  const drawer = previewDrawer(source)
+  assert.equal(drawer.isOpen(), true)
+  drawer.render({ ...source, open: false })
+  assert.equal(drawer.isOpen(), false)
+})
 
 test('employee preview edits monthly and annual CTC in both directions and preserves source identity', () => {
   const source = preview(), before = structuredClone(source)

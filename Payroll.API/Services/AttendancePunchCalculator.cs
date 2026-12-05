@@ -57,8 +57,9 @@ public static class AttendancePunchCalculator
         var shiftOut = date.Date + settings.CheckOutTime + (settings.CheckOutTime < settings.CheckInTime ? TimeSpan.FromDays(1) : TimeSpan.Zero);
         if (settings.Shift?.ShiftType != "Flexible")
         {
-            if ((settings.Shift?.GraceMinutes ?? rules.LateGraceMinutes) is int late && firstIn > shiftIn.AddMinutes(late)) flags.Add("Late coming");
-            if ((settings.Shift?.GraceMinutes ?? rules.EarlyGraceMinutes) is int early && lastOut < shiftOut.AddMinutes(-early)) flags.Add("Early going");
+            var shiftGrace = settings.UsesClientGraceRules ? null : settings.Shift?.GraceMinutes;
+            if ((shiftGrace ?? rules.LateGraceMinutes) is int late && firstIn > shiftIn.AddMinutes(late)) flags.Add("Late coming");
+            if ((shiftGrace ?? rules.EarlyGraceMinutes) is int early && lastOut < shiftOut.AddMinutes(-early)) flags.Add("Early going");
         }
         if (!incomplete && payable == .5m) flags.Add("Half day");
         if (!incomplete && payable == 0) flags.Add("Insufficient hours");

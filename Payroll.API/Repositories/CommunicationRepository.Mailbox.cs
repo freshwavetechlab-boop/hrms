@@ -37,9 +37,10 @@ public sealed partial class CommunicationRepository
     private static void RequireMailboxUser(AuthUser user,CommunicationMailboxScope? scope)
     {
         if(scope is null){if(!CanUseCompanyMailbox(user))throw new UnauthorizedAccessException();return;}
-        if (scope.Type == "Employee")
+        if (scope.Type is "Employee" or "Manager")
         {
-            if (scope.Id <= 0 || scope.ClientId <= 0 || user.Id <= 0 || !user.IsActive || user.MustChangePassword
+            if ((scope.Type == "Manager" ? scope.Id == 0 || scope.ManagerSourceEmployeeId <= 0 : scope.Id <= 0)
+                || scope.ClientId <= 0 || user.Id <= 0 || !user.IsActive || user.MustChangePassword
                 || !SelectedClientAccess.Allows(user, scope.ClientId) || user.ClientId is { } client && client != scope.ClientId
                 || !user.Permissions.Contains("employee.communication.view", StringComparer.OrdinalIgnoreCase)
                 || !user.Permissions.Any(permission => permission is "employees.view" or "employees.manage"))
@@ -54,6 +55,11 @@ public sealed partial class CommunicationRepository
     private static async Task RequireMailboxScopeAsync(MySqlConnection db,AuthUser user,CommunicationMailboxScope? scope,MySqlTransaction? tx=null)
     {
         RequireMailboxUser(user,scope);if(scope is null)return;
+        if (scope.Type == "Manager")
+        {
+            await RequireReportingManagerScopeAsync(db, scope, tx);
+            return;
+        }
         if (scope.Type == "Employee")
         {
             if (!await db.ExecuteScalarAsync<bool>("SELECT EXISTS(SELECT 1 FROM employees WHERE Id=@Id AND ClientId=@ClientId)", scope, tx))
@@ -123,7 +129,12 @@ SELECT 'Incoming',i.Id,COALESCE(l.ThreadId,t.Id) FROM notification_incoming_mail
         // Counts need only envelope/state metadata. Running the full message list
         // for each folder fetched bodies, receipts and attachments twenty times.
         var smtp=await db.QuerySingleOrDefaultAsync<NotificationSmtpSetting>(new CommandDefinition("SELECT FromEmail,FromName,Host,IsEnabled,DeliveryPaused,ImapEnabled,ImapLastSyncAt,ImapLastError FROM notification_smtp_settings WHERE Id=1",cancellationToken:token))??new();
-        var result=new CommunicationMailboxSetup{FromAddress=smtp.FromEmail,FromName=smtp.FromName,DeliveryEnabled=smtp.IsEnabled,DeliveryPaused=smtp.DeliveryPaused,ImapEnabled=smtp.ImapEnabled,SettingsConfigured=!string.IsNullOrWhiteSpace(smtp.Host)&&!string.IsNullOrWhiteSpace(smtp.FromEmail),CanCompose=scope is null,CanSync=scope is null,LastSyncAtUtc=smtp.ImapLastSyncAt.HasValue?DateTime.SpecifyKind(smtp.ImapLastSyncAt.Value,DateTimeKind.Utc):null,SyncError=smtp.ImapLastError,AttachmentFieldConfigurationId=await MailboxAttachmentFieldAsync(db,scope?.ClientId??0)};
+        var result=new CommunicationMailboxSetup{FromAddress=smtp.FromEmail,FromName=smtp.FromName,DeliveryEnabled=smtp.IsEnabled,DeliveryPaused=smtp.DeliveryPaused,ImapEnabled=smtp.ImapEnabled,SettingsConfigured=!string.IsNullOrWhiteSpace(smtp.Host)&&!string.IsNullOrWhiteSpace(smtp.FromEmail),CanCompose=scope is null,CanSync=scope is null,LastSyncAtUtc=smtp.ImapLastSyncAt.HasValue?DateTime.SpecifyKind(smtp.ImapLastSyncAt.Value,DateTimeKind.Utc):null,SyncError=smtp.ImapLastError,AttachmentFieldConfigurationId=await MailboxAttachmentFieldAsync(db,scope?.ClientId??0,scope:scope)};
+        if (scope?.Type == "Manager")
+        {
+            result.ContactAddress = scope.CandidateEmail;
+            result.CanCompose = CanSendReportingManagerMail(user, scope);
+        }
         result.Folders=await ReadMailboxFolderCountsAsync(db,user,scope,token);
         return result;
     }
@@ -185,7 +196,7 @@ UNION ALL
 SELECT q.Id,'Outgoing',COALESCE(t.ThreadKey,CONCAT('queue:',q.Id)),COALESCE((SELECT ProviderMessageId FROM notification_logs log WHERE log.QueueId=q.Id AND log.Status='Sent' ORDER BY log.Id DESC LIMIT 1),''),q.Subject,q.BodyHtml,q.BodyHtml,COALESCE((SELECT FromAddress FROM employee_communication_messages m WHERE m.EmailQueueId=q.Id ORDER BY m.Id LIMIT 1),smtp.FromEmail,''),COALESCE(smtp.FromName,''),q.ToJson,q.CcJson,q.BccJson,q.Status,COALESCE(q.SentAt,q.CreatedAt),TRUE,'','[]','Outbound',(SELECT COUNT(*) FROM notification_queue_attachments a WHERE a.QueueId=q.Id)+(CASE WHEN q.EventCode='RECRUITMENT_ROSTER.OFFER_SEND' THEN 1 ELSE 0 END)+(SELECT COUNT(*) FROM communication_mailbox_queue_releases releaseCopy WHERE releaseCopy.QueueId=q.Id)
 FROM notification_queue q LEFT JOIN notification_smtp_settings smtp ON smtp.Id=1 LEFT JOIN communication_mailbox_links l ON l.SourceKind='Outgoing' AND l.SourceId=q.Id LEFT JOIN communication_mailbox_threads t ON t.Id=l.ThreadId WHERE 1=1 {{outgoingScope}}
 UNION ALL
-SELECT d.Id,'Draft',COALESCE(t.ThreadKey,''),'',d.Subject,d.BodyHtml,d.BodyHtml,COALESCE(smtp.FromEmail,''),COALESCE(smtp.FromName,''),d.ToJson,d.CcJson,d.BccJson,'Draft',d.UpdatedAtUtc,TRUE,'','[]','Outbound',(SELECT COUNT(*) FROM entity_attachments a WHERE a.entity_type='EMPLOYEE_COMMUNICATION_DRAFT' AND a.entity_id=d.Id AND a.is_current=TRUE AND a.is_deleted=FALSE)+(SELECT COUNT(*) FROM communication_mailbox_draft_files originalFile WHERE originalFile.DraftId=d.Id)
+SELECT d.Id,'Draft',COALESCE(t.ThreadKey,''),'',d.Subject,d.BodyHtml,d.BodyHtml,COALESCE(smtp.FromEmail,''),COALESCE(smtp.FromName,''),d.ToJson,d.CcJson,d.BccJson,'Draft',d.UpdatedAtUtc,TRUE,'','[]','Outbound',{{MailboxDraftAttachmentCountSql(scope)}}
 FROM communication_mailbox_drafts d JOIN employee_communication_drafts draft ON draft.Id=d.Id LEFT JOIN notification_smtp_settings smtp ON smtp.Id=1 LEFT JOIN communication_mailbox_threads t ON t.Id=d.ThreadId
 WHERE d.ActorUserId=@Actor AND draft.Status='Draft' AND d.SentQueueId IS NULL AND ((@ScopeType IS NULL AND d.ContextType IS NULL) OR d.ContextType=@ScopeType AND d.ContextId=@ScopeId AND d.ClientId=@ScopeClient)
 """;
@@ -193,6 +204,15 @@ WHERE d.ActorUserId=@Actor AND draft.Status='Draft' AND d.SentQueueId IS NULL AN
 
     internal static (string Incoming,string Outgoing) MailboxScopeFilters(CommunicationMailboxScope? scope)
     {
+        if (scope?.Type == "Manager") return (
+            """
+AND i.ClientId=@ScopeClient AND @ScopeEmail<>'' AND (
+  (i.Direction='Inbound' AND BINARY LOWER(TRIM(i.Sender))=BINARY LOWER(@ScopeEmail)) OR
+  (i.Direction='Outbound' AND JSON_CONTAINS(LOWER(COALESCE(CAST(i.ToJson AS CHAR),'[]')),JSON_QUOTE(LOWER(@ScopeEmail)))))
+""",
+            """
+AND q.ClientId=@ScopeClient AND @ScopeEmail<>'' AND JSON_CONTAINS(LOWER(COALESCE(CAST(q.ToJson AS CHAR),'[]')),JSON_QUOTE(LOWER(@ScopeEmail)))
+""");
         if (scope?.Type == "Employee") return (
             """
 AND i.ClientId=@ScopeClient AND i.Direction='Inbound' AND EXISTS(
@@ -231,11 +251,12 @@ SELECT 'Incoming',i.Id,ctx.ContextType,ctx.ContextId,ctx.ClientId,ctx.CandidateI
     private static async Task<CommunicationMailboxMessage> LoadMailboxMessageAsync(MySqlConnection db,AuthUser user,string source,long id,CommunicationMailboxScope? scope,MySqlTransaction? tx=null)
     {
         if(source is not("Incoming" or "Outgoing")||id<=0)throw new InvalidOperationException("Select an existing email message.");
-        var row=await db.QuerySingleOrDefaultAsync<MailboxSqlRow>($"SELECT source.*,COALESCE(state.IsRead,source.DefaultRead) IsRead,COALESCE(state.IsStarred,FALSE) IsStarred,COALESCE(state.IsArchived,FALSE) IsArchived FROM ({MailboxRowsSql(scope)}) source LEFT JOIN communication_mailbox_states state ON state.UserId=@Actor AND state.SourceKind=source.Source AND state.SourceId=source.Id WHERE source.Source=@Source AND source.Id=@Id",new{Actor=user.Id,Source=source,Id=id,ScopeType=scope?.Type,ScopeId=scope?.Id,ScopeClient=scope?.ClientId},tx)??throw new UnauthorizedAccessException();
+        var row=await db.QuerySingleOrDefaultAsync<MailboxSqlRow>($"SELECT source.*,COALESCE(state.IsRead,source.DefaultRead) IsRead,COALESCE(state.IsStarred,FALSE) IsStarred,COALESCE(state.IsArchived,FALSE) IsArchived FROM ({MailboxRowsSql(scope)}) source LEFT JOIN communication_mailbox_states state ON state.UserId=@Actor AND state.SourceKind=source.Source AND state.SourceId=source.Id WHERE source.Source=@Source AND source.Id=@Id",new{Actor=user.Id,Source=source,Id=id,ScopeType=scope?.Type,ScopeId=scope?.Id,ScopeClient=scope?.ClientId,ScopeEmail=scope?.CandidateEmail},tx)??throw new UnauthorizedAccessException();
         var message=MailboxMessage(row);
         message.Direction=row.Direction;
+        if (scope?.Type == "Manager") message.BccAddresses.Clear();
         await SeedMailboxMessageContextAsync(db,source,id,tx);
-        message.Attachments=await LoadMailboxAttachmentsAsync(db,source,id,tx);
+        message.Attachments=await LoadMailboxAttachmentsAsync(db,source,id,tx,scope);
         if(source=="Incoming")
         {
             var warnings=await db.QuerySingleAsync<NotificationIncomingMail>("SELECT * FROM notification_incoming_mail WHERE Id=@Id",new{Id=id},tx);
@@ -247,14 +268,21 @@ SELECT 'Incoming',i.Id,ctx.ContextType,ctx.ContextId,ctx.ClientId,ctx.CandidateI
 
     private static Task SeedMailboxMessageContextAsync(MySqlConnection db,string source,long id,MySqlTransaction? tx=null)=>db.ExecuteAsync("INSERT IGNORE INTO communication_mailbox_contexts(SourceKind,SourceId,ContextType,ContextId,ClientId,CandidateId) SELECT @Source,@Id,IF(cv.RosterId IS NOT NULL,'Roster','Offer'),COALESCE(cv.RosterId,cv.OfferId),cv.ClientId,cv.CandidateId FROM employee_communication_messages message JOIN employee_communication_conversations cv ON cv.Id=message.ConversationId WHERE cv.EmployeeId IS NULL AND (cv.RosterId IS NOT NULL OR cv.OfferId IS NOT NULL) AND ((@Source='Outgoing' AND message.EmailQueueId=@Id) OR (@Source='Incoming' AND message.IncomingMailId=@Id))",new{Source=source,Id=id},tx);
 
-    private static async Task<List<CommunicationMailboxAttachment>> LoadMailboxAttachmentsAsync(MySqlConnection db,string source,long id,MySqlTransaction? tx=null)
+    private static async Task<List<CommunicationMailboxAttachment>> LoadMailboxAttachmentsAsync(MySqlConnection db,string source,long id,MySqlTransaction? tx=null,CommunicationMailboxScope? scope=null)
     {
-        var join=source=="Incoming"?"notification_incoming_mail_attachments link ON link.EntityAttachmentId=a.id WHERE link.IncomingMailId=@Id":source=="Outgoing"?"notification_queue_attachments link ON link.EntityAttachmentId=a.id WHERE link.QueueId=@Id":"entity_attachments link ON link.id=a.id WHERE a.entity_type='EMPLOYEE_COMMUNICATION_DRAFT' AND a.entity_id=@Id AND a.is_current=TRUE";
-        var files=(await db.QueryAsync<CommunicationMailboxAttachment>($"SELECT a.id Id,a.id EntityAttachmentId,a.public_id PublicId,a.original_file_name FileName,a.detected_mime_type ContentType,a.file_size_bytes FileSizeBytes FROM entity_attachments a JOIN {join} AND a.is_deleted=FALSE ORDER BY a.id",new{Id=id},tx)).ToList();
+        var files=new List<CommunicationMailboxAttachment>();
+        var hasStorage=HasMailboxAttachmentStorage(scope);
+        if(hasStorage)
+        {
+            var join=source=="Incoming"?"notification_incoming_mail_attachments link ON link.EntityAttachmentId=a.id WHERE link.IncomingMailId=@Id":source=="Outgoing"?"notification_queue_attachments link ON link.EntityAttachmentId=a.id WHERE link.QueueId=@Id":"entity_attachments link ON link.id=a.id WHERE a.entity_type='EMPLOYEE_COMMUNICATION_DRAFT' AND a.entity_id=@Id AND a.is_current=TRUE";
+            files.AddRange(await db.QueryAsync<CommunicationMailboxAttachment>($"SELECT a.id Id,a.id EntityAttachmentId,a.public_id PublicId,a.original_file_name FileName,a.detected_mime_type ContentType,a.file_size_bytes FileSizeBytes FROM entity_attachments a JOIN {join} AND a.is_deleted=FALSE ORDER BY a.id",new{Id=id},tx));
+        }
         foreach(var file in files){file.ContentKey="entity:"+file.EntityAttachmentId;file.MessageSource=source;file.MessageId=id;}
         if(source=="Incoming")
         {
-            var failed=await db.QueryAsync<CommunicationMailboxAttachment>("SELECT -part.Id Id,part.FileName,part.MimeType ContentType,part.SizeBytes FileSizeBytes,part.Status,part.Error FROM notification_incoming_mail_attachments part LEFT JOIN entity_attachments a ON a.id=part.EntityAttachmentId WHERE part.IncomingMailId=@Id AND (part.EntityAttachmentId IS NULL OR a.is_deleted=TRUE) ORDER BY part.Id",new{Id=id},tx);
+            var failed=await db.QueryAsync<CommunicationMailboxAttachment>(hasStorage
+                ? "SELECT -part.Id Id,part.FileName,part.MimeType ContentType,part.SizeBytes FileSizeBytes,part.Status,part.Error FROM notification_incoming_mail_attachments part LEFT JOIN entity_attachments a ON a.id=part.EntityAttachmentId WHERE part.IncomingMailId=@Id AND (part.EntityAttachmentId IS NULL OR a.is_deleted=TRUE) ORDER BY part.Id"
+                : "SELECT -part.Id Id,part.FileName,part.MimeType ContentType,part.SizeBytes FileSizeBytes,'Unavailable' Status,'Attachment storage is unavailable.' Error FROM notification_incoming_mail_attachments part WHERE part.IncomingMailId=@Id ORDER BY part.Id",new{Id=id},tx);
             foreach(var file in failed){file.ContentKey="part:"+(-file.Id);file.MessageSource=source;file.MessageId=id;files.Add(file);}
         }
         if(source=="Outgoing"&&await MailTableExistsAsync(db,"recruitment_document_roster_releases",tx))
@@ -271,7 +299,7 @@ SELECT 'Incoming',i.Id,ctx.ContextType,ctx.ContextId,ctx.ClientId,ctx.CandidateI
     {
         RequireMailboxUser(user,scope);if(threadKey.Length>120)throw new InvalidOperationException("Select a valid email thread.");
         await using var db=Db();await db.OpenAsync();await RequireMailboxScopeAsync(db,user,scope);await EnsureMailboxSchemaAsync(db);await IndexMailboxAsync(db);
-        var rows=(await db.QueryAsync<(long Id,string Source,DateTime DateUtc)>($"SELECT source.Id,source.Source,source.DateUtc FROM ({MailboxRowsSql(scope)}) source WHERE source.ThreadKey=@Key AND source.Source<>'Draft' ORDER BY source.DateUtc,source.Id LIMIT 250",new{Actor=user.Id,Key=threadKey,ScopeType=scope?.Type,ScopeId=scope?.Id,ScopeClient=scope?.ClientId})).ToList();
+        var rows=(await db.QueryAsync<(long Id,string Source,DateTime DateUtc)>($"SELECT source.Id,source.Source,source.DateUtc FROM ({MailboxRowsSql(scope)}) source WHERE source.ThreadKey=@Key AND source.Source<>'Draft' ORDER BY source.DateUtc,source.Id LIMIT 250",new{Actor=user.Id,Key=threadKey,ScopeType=scope?.Type,ScopeId=scope?.Id,ScopeClient=scope?.ClientId,ScopeEmail=scope?.CandidateEmail})).ToList();
         if(rows.Count==0)throw new UnauthorizedAccessException();
         // Older index gaps can leave an incoming reply in its own physical thread.
         // Include its exact original queue message without moving either thread or
@@ -285,7 +313,7 @@ WHERE source.Source='Outgoing' AND source.Id IN (
  SELECT originalQueue.Id FROM notification_incoming_mail incoming
  JOIN notification_queue originalQueue ON originalQueue.Id=incoming.QueueId AND originalQueue.ClientId<=>incoming.ClientId
  WHERE incoming.Id IN @IncomingIds)
-""",new{Actor=user.Id,IncomingIds=incomingIds,ScopeType=scope?.Type,ScopeId=scope?.Id,ScopeClient=scope?.ClientId}));
+""",new{Actor=user.Id,IncomingIds=incomingIds,ScopeType=scope?.Type,ScopeId=scope?.Id,ScopeClient=scope?.ClientId,ScopeEmail=scope?.CandidateEmail}));
         var messages=new List<CommunicationMailboxMessage>();
         foreach(var row in rows.DistinctBy(row=>(row.Source,row.Id)).OrderBy(row=>row.DateUtc).ThenBy(row=>row.Id))
             messages.Add(await LoadMailboxMessageAsync(db,user,row.Source,row.Id,scope));

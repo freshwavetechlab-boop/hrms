@@ -113,14 +113,14 @@
   max-height: none;
 }
 
-.hrms-content .hrms-page-body:not(:has(.salary-template-workspace)) .ant-smart-table.table-fill-height {
+.hrms-content .hrms-page-body:not(:has(.salary-template-workspace, .clients-workspace)) .ant-smart-table.table-fill-height {
   flex: 0 0 auto !important;
   height: auto;
   max-height: none;
   overflow: visible;
 }
 
-.hrms-content .hrms-page-body:not(:has(.salary-template-workspace)) .ant-smart-table :is(
+.hrms-content .hrms-page-body:not(:has(.salary-template-workspace, .clients-workspace)) .ant-smart-table :is(
   .ant-table-wrapper, .ant-spin-nested-loading, .ant-spin-container,
   .ant-table, .ant-table-container, .shared-record-cards
 ) {
@@ -129,7 +129,7 @@
   max-height: none;
 }
 
-.hrms-content .hrms-page-body:not(:has(.salary-template-workspace)) .ant-smart-table .zoho-ant-table :is(.ant-table-body, .ant-table-content) {
+.hrms-content .hrms-page-body:not(:has(.salary-template-workspace, .clients-workspace)) .ant-smart-table .zoho-ant-table :is(.ant-table-body, .ant-table-content) {
   flex: 0 0 auto;
   height: auto !important;
   min-height: 0 !important;
@@ -139,7 +139,7 @@
   overscroll-behavior-y: auto;
 }
 
-.hrms-content .hrms-page-body:not(:has(.salary-template-workspace)) .table-fill-height > .shared-record-cards {
+.hrms-content .hrms-page-body:not(:has(.salary-template-workspace, .clients-workspace)) .table-fill-height > .shared-record-cards {
   overflow: visible;
 }
 

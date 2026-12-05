@@ -6,10 +6,11 @@ namespace Payroll.API.Repositories;
 
 public partial class SettingsRepository
 {
-    public async Task<string> GetForSelectedClientAsync(int clientId)
+    public async Task<string> GetForSelectedClientAsync(int clientId, bool useEffectiveSalary = false)
     {
         await using var db = Connection(); await db.OpenAsync();
-        var current = JsonNode.Parse(await PayrollDataTableStore.GetSetupJsonAsync(db))?.AsObject() ?? new JsonObject();
+        var current = JsonNode.Parse(await PayrollDataTableStore.GetSetupJsonAsync(db, clientId: clientId,
+            payPeriod: CurrentSalaryPeriod(useEffectiveSalary)))?.AsObject() ?? new JsonObject();
         return ProjectSelectedClientSetup(current, clientId).ToJsonString();
     }
 

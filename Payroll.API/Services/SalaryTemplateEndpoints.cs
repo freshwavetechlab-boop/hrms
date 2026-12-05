@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.DataProtection;
 using Payroll.API.Models;
 using Payroll.API.Repositories;
 
@@ -36,17 +37,54 @@ public static class SalaryTemplateEndpoints
             catch (InvalidOperationException error) { return Results.BadRequest(new { error = error.Message }); }
         }).AddEndpointFilter(HandleMappingRead).WithName("BulkDeleteClientSalaryTemplates").WithOpenApi();
 
-        app.MapPut(TemplateRoute, async (int clientId, long templateId, SalaryTemplateUpdateRequest request, SettingsRepository repository, HttpContext context) =>
+        app.MapPut(TemplateRoute, async (int clientId, long templateId, SalaryTemplateUpdateRequest request,
+            SettingsRepository repository, IDataProtectionProvider protection, HttpContext context) =>
         {
-            if (!canAccessClient(context, clientId) || !PayrollAdvisorService.CanAccess(currentUser(context), clientId)) return Results.StatusCode(403);
+            var actor = currentUser(context);
+            if (!canAccessClient(context, clientId) || !PayrollAdvisorService.CanAccess(actor, clientId)
+                || request.Revision is not null && !SettingsRepository.CanReviewSalaryImpact(actor, clientId)) return Results.StatusCode(403);
             try
             {
-                var saved = await repository.UpdateClientSalaryTemplateAsync(clientId, templateId, request, currentUser(context));
+                var saved = await repository.UpdateClientSalaryTemplateAsync(clientId, templateId, request, actor,
+                    protection.CreateProtector("HRMS.SalaryTemplate.CTCImpact.v1"));
                 return saved is null ? Results.NotFound() : Results.Ok(saved);
             }
             catch (System.Data.DBConcurrencyException error) { return Results.Conflict(new { error = error.Message }); }
             catch (InvalidOperationException error) { return Results.BadRequest(new { error = error.Message }); }
         }).WithName("UpdateClientSalaryTemplate").WithOpenApi();
+
+        app.MapGet("/api/clients/{clientId:int}/salary-templates/drafts", async (int clientId,
+            SettingsRepository repository, HttpContext context) =>
+        {
+            if (clientId <= 0 || !canAccessClient(context, clientId) || !SettingsRepository.CanReviewSalaryImpact(currentUser(context), clientId))
+                return Results.StatusCode(403);
+            context.Response.Headers.CacheControl = "no-store";
+            return Results.Ok(await repository.ListSalaryTemplateDraftsAsync(clientId));
+        }).WithName("ListClientSalaryTemplateDrafts").WithOpenApi();
+
+        app.MapGet(TemplateRoute + "/draft", async (int clientId, long templateId, SettingsRepository repository, HttpContext context) =>
+        {
+            if (!canAccessClient(context, clientId) || !PayrollAdvisorService.CanAccess(currentUser(context), clientId))
+                return Results.StatusCode(403);
+            context.Response.Headers.CacheControl = "no-store";
+            var draft = await repository.GetSalaryTemplateDraftAsync(clientId, templateId);
+            return draft is null ? Results.NotFound() : Results.Ok(draft);
+        }).WithName("GetClientSalaryTemplateDraft").WithOpenApi();
+
+        app.MapPost(TemplateRoute + "/ctc-impact", async (int clientId, long templateId, SalaryTemplateCtcImpactRequest request,
+            SettingsRepository repository, IDataProtectionProvider protection, HttpContext context) =>
+        {
+            var actor = currentUser(context);
+            if (!canAccessClient(context, clientId) || !SettingsRepository.CanReviewSalaryImpact(actor, clientId)) return Results.StatusCode(403);
+            try
+            {
+                var impact = await repository.PreviewSalaryTemplateCtcImpactAsync(clientId, templateId, request, actor,
+                    protection.CreateProtector("HRMS.SalaryTemplate.CTCImpact.v1"));
+                return impact is null ? Results.NotFound() : Results.Ok(impact);
+            }
+            catch (System.Data.DBConcurrencyException error) { return Results.Conflict(new { error = error.Message }); }
+            catch (InvalidOperationException error) { return Results.BadRequest(new { error = error.Message }); }
+        }).WithName("PreviewClientSalaryTemplateCtcImpact").WithOpenApi();
 
         app.MapGet(TemplateRoute + "/deletion-preview", async (int clientId, long templateId, SettingsRepository repository, [FromServices] PayslipDesignRepository designs, HttpContext context) =>
         {

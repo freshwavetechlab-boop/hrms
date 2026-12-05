@@ -26,7 +26,7 @@ public partial class EmployeeRepository
     // A recurring revision is an employee input policy and history snapshot, separate
     // from the IT0008 intervals used by reviewed historical payroll.
     internal static async Task<Dictionary<int, RecurringSalaryState>> ReadRecurringSalaryAsync(MySqlConnection db,
-        MySqlTransaction? tx, int? clientId, int[] ids)
+        MySqlTransaction? tx, int? clientId, int[] ids, bool lockRows = false)
     {
         if (ids.Length == 0) return [];
         try
@@ -35,7 +35,7 @@ public partial class EmployeeRepository
 SELECT r.EmployeeId,r.Id Revision,CAST(JSON_EXTRACT(r.DataJson,'$.RecurringInputs') AS CHAR) Json
 FROM employee_infotype_records r JOIN employees e ON e.Id=r.EmployeeId AND e.ClientId=r.ClientId
 WHERE r.EmployeeId IN @Ids AND (@ClientId IS NULL OR r.ClientId=@ClientId)
- AND r.InfotypeCode='0008' AND r.ActionType=@Action AND r.Status='Active'",
+ AND r.InfotypeCode='0008' AND r.ActionType=@Action AND r.Status='Active'" + (lockRows ? " FOR UPDATE" : ""),
             new { ClientId = clientId, Ids = ids, Action = RecurringSalaryAction }, tx);
             return rows.ToDictionary(r => r.EmployeeId, r => (JsonSerializer.Deserialize<RecurringSalaryState>(r.Json)
                 ?? throw new InvalidOperationException("A saved recurring salary revision could not be read.")) with { Revision = r.Revision });

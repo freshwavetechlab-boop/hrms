@@ -68,8 +68,9 @@ export type EmployeeImportReviewRow = {
   canForceSalaryAssignment?: boolean
   canGenerateEmployeeCode?: boolean
   duplicateGroup?: EmployeeImportDuplicateGroup | null
-  testPayslips?: { runId: number; payPeriod: string; paid: boolean; legacy: boolean }[] | null
+  testPayslips?: EmployeeTestPayslip[] | null
 }
+export type EmployeeTestPayslip = { runId: number; payPeriod: string; paid: boolean; legacy: boolean; runStatus?: string }
 export type EmployeeImportPreflight = {
   supportsDatedSalaryInputs?: boolean
   supportsRecurringSalaryInputs?: boolean
@@ -93,7 +94,7 @@ export type EmployeeImportDecision = {
 export const getOrganization = (fallback: Org) => getJson<Org>('/api/organization', fallback)
 export const getPublicOrganizationBrand = () => getJson<{ name: string; logoDataUrl: string } | null>('/api/public/organization-brand', null, { loader: false, toast: false })
 export const saveOrganization = (organization: Org) => postJson('/api/organization', organization, organization)
-export const getSetup = (fallback: Setup) => getJson<Setup>('/api/setup', fallback)
+export const getSetup = (fallback: Setup, effectiveSalary = false) => getJson<Setup>(effectiveSalary ? '/api/setup?effectiveSalary=true' : '/api/setup', fallback)
 export const saveSetup = (setup: Setup, options: ApiOptions = {}) => postJson('/api/setup', setup, setup, options)
 let lastNewComponentId = 0
 export const saveSalaryComponent = (component: Component, expected?: Component, options: ApiOptions = {}) => {
@@ -109,10 +110,33 @@ const salaryTemplatePayload = (template: Structure) => ({
 })
 export const createClientSalaryTemplate = (clientId: number, template: Structure, options: ApiOptions = {}) =>
   postJson(`/api/clients/${clientId}/salary-templates`, salaryTemplatePayload(template), template, options)
-export const updateClientSalaryTemplate = (clientId: number, template: Structure, expected: Structure, options: ApiOptions = {}) =>
+export type SalaryTemplateRevisionApproval = { effectiveMonth: string; reviewToken: string; draftVersion?: string }
+export type SalaryTemplateDraft = { template: Structure | null; version: string | null; expected?: Structure; saved?: boolean }
+export const getSalaryTemplateDraft = (clientId: number, templateId: number, signal: AbortSignal) =>
+  getJsonResult<SalaryTemplateDraft | null>(`${salaryTemplatePath(clientId, templateId)}/draft`, null, { signal, loader: false, toast: false, cache: 'no-store' })
+export type SalaryTemplateCtcImpactRow = {
+  employeeId: number
+  employeeCode: string
+  employeeName: string
+  oldCtc: number
+  newCtc: number
+  oldNet: number
+  newNet: number
+}
+export type SalaryTemplateCtcImpact = { rows: SalaryTemplateCtcImpactRow[]; reviewToken: string }
+export const reviewSalaryTemplateCtcImpact = (clientId: number, template: Structure, expected: Structure, effectiveMonth: string, signal?: AbortSignal, draftVersion?: string) =>
+  postJson(`${salaryTemplatePath(clientId, template.id)}/ctc-impact`, {
+    expected: salaryTemplatePayload(expected),
+    template: salaryTemplatePayload(template),
+    effectiveMonth,
+    draftVersion,
+  }, null as SalaryTemplateCtcImpact | null, { signal, toast: false, loader: false, timeoutMs: 120000 })
+export const updateClientSalaryTemplate = (clientId: number, template: Structure, expected: Structure, options: ApiOptions = {}, revision?: SalaryTemplateRevisionApproval, saveWithoutRevision?: boolean) =>
   putJson(salaryTemplatePath(clientId, template.id), {
     expected: salaryTemplatePayload(expected),
     template: salaryTemplatePayload(template),
+    revision,
+    ...(saveWithoutRevision && { saveWithoutRevision: true }),
   }, template, options)
 export type SalaryTemplateDeletionPreview = {
   templateId: number
@@ -164,9 +188,9 @@ export const downloadClientBillingImportTemplate = () => getBlob('/api/client-bi
 export const startClientBillingImport = (file: File) => {
   const body = new FormData()
   body.append('file', file)
-  return postForm<BulkImportStatus>('/api/client-billing/configurations/import-jobs', body, { jobId: '', state: 'Failed', totalRows: 0, completedRows: 0, inserted: 0, updated: 0, errors: [] }, { toast: false })
+  return postForm<BulkImportStatus>('/api/client-billing/configurations/import-jobs', body, { jobId: '', state: 'Failed', totalRows: 0, completedRows: 0, inserted: 0, updated: 0, errors: [] }, { toast: false, loader: false })
 }
-export const getClientBillingImportJob = (jobId: string) => getJson<BulkImportStatus>(`/api/client-billing/configurations/import-jobs/${jobId}`, { jobId, state: 'Failed', totalRows: 0, completedRows: 0, inserted: 0, updated: 0, errors: ['Import job not found.'] })
+export const getClientBillingImportJob = (jobId: string) => getJson<BulkImportStatus>(`/api/client-billing/configurations/import-jobs/${jobId}`, { jobId, state: 'Failed', totalRows: 0, completedRows: 0, inserted: 0, updated: 0, errors: ['Import job not found.'] }, { loader: false })
 export const getTravelExpenseSetup = () => getJson<TravelExpenseSetup>('/api/travel-expense/setup', { clientSettings: [], policies: [], assignments: [], rules: [], categories: [], audit: [] })
 export const saveTravelPolicy = (row: TravelPolicy) => postJson('/api/travel-expense/policies', row, { id: row.id }, { successMessage: 'Travel policy saved.' })
 export const saveTravelExpenseClientSetting = (row: TravelExpenseClientSetting) => postJson('/api/travel-expense/client-settings', row, row, { successMessage: 'Travel & Expense client setting saved.' })
@@ -205,9 +229,9 @@ export const downloadClientImportTemplate = () => getBlob('/api/clients/import-t
 export const startClientImport = (file: File) => {
   const body = new FormData()
   body.append('file', file)
-  return postForm<BulkImportStatus>('/api/clients/import-jobs', body, { jobId: '', state: 'Failed', totalRows: 0, completedRows: 0, inserted: 0, updated: 0, errors: [] }, { toast: false })
+  return postForm<BulkImportStatus>('/api/clients/import-jobs', body, { jobId: '', state: 'Failed', totalRows: 0, completedRows: 0, inserted: 0, updated: 0, errors: [] }, { toast: false, loader: false })
 }
-export const getClientImportJob = (jobId: string) => getJson<BulkImportStatus>(`/api/clients/import-jobs/${jobId}`, { jobId, state: 'Failed', totalRows: 0, completedRows: 0, inserted: 0, updated: 0, errors: ['Import job not found.'] })
+export const getClientImportJob = (jobId: string) => getJson<BulkImportStatus>(`/api/clients/import-jobs/${jobId}`, { jobId, state: 'Failed', totalRows: 0, completedRows: 0, inserted: 0, updated: 0, errors: ['Import job not found.'] }, { loader: false })
 export const getWorkLocations = () => getJson<WorkLocation[]>('/api/work-locations', [])
 export const getWorkLocationsResult = async () => {
   const result = await getJsonResult<WorkLocation[]>('/api/work-locations', [], { toast: false })
@@ -220,9 +244,9 @@ export const downloadWorkLocationImportTemplate = () => getBlob('/api/work-locat
 export const startWorkLocationImport = (file: File) => {
   const body = new FormData()
   body.append('file', file)
-  return postForm<BulkImportStatus>('/api/work-locations/import-jobs', body, { jobId: '', state: 'Failed', totalRows: 0, completedRows: 0, inserted: 0, updated: 0, errors: [] }, { toast: false })
+  return postForm<BulkImportStatus>('/api/work-locations/import-jobs', body, { jobId: '', state: 'Failed', totalRows: 0, completedRows: 0, inserted: 0, updated: 0, errors: [] }, { toast: false, loader: false })
 }
-export const getWorkLocationImportJob = (jobId: string) => getJson<BulkImportStatus>(`/api/work-locations/import-jobs/${jobId}`, { jobId, state: 'Failed', totalRows: 0, completedRows: 0, inserted: 0, updated: 0, errors: ['Import job not found.'] })
+export const getWorkLocationImportJob = (jobId: string) => getJson<BulkImportStatus>(`/api/work-locations/import-jobs/${jobId}`, { jobId, state: 'Failed', totalRows: 0, completedRows: 0, inserted: 0, updated: 0, errors: ['Import job not found.'] }, { loader: false })
 export const getDropdowns = () => getJson<Drop[]>('/api/dropdowns', [])
 export const getDropdownsResult = () => getJsonResult<Drop[]>('/api/dropdowns', [])
 export const saveDropdown = (drop: Drop, options: ApiOptions = {}) => postJson('/api/dropdowns', drop, { id: drop.id }, options)
@@ -230,23 +254,23 @@ export const downloadDropdownImportTemplate = () => getBlob('/api/dropdowns/impo
 export const startDropdownImport = (file: File) => {
   const body = new FormData()
   body.append('file', file)
-  return postForm<BulkImportStatus>('/api/dropdowns/import-jobs', body, { jobId: '', state: 'Failed', totalRows: 0, completedRows: 0, inserted: 0, updated: 0, errors: [] }, { toast: false })
+  return postForm<BulkImportStatus>('/api/dropdowns/import-jobs', body, { jobId: '', state: 'Failed', totalRows: 0, completedRows: 0, inserted: 0, updated: 0, errors: [] }, { toast: false, loader: false })
 }
-export const getDropdownImportJob = (jobId: string) => getJson<BulkImportStatus>(`/api/dropdowns/import-jobs/${jobId}`, { jobId, state: 'Failed', totalRows: 0, completedRows: 0, inserted: 0, updated: 0, errors: ['Import job not found.'] })
+export const getDropdownImportJob = (jobId: string) => getJson<BulkImportStatus>(`/api/dropdowns/import-jobs/${jobId}`, { jobId, state: 'Failed', totalRows: 0, completedRows: 0, inserted: 0, updated: 0, errors: ['Import job not found.'] }, { loader: false })
 export const downloadSalaryComponentImportTemplate = () => getBlob('/api/salary-components/import-template')
 export const startSalaryComponentImport = (file: File) => {
   const body = new FormData()
   body.append('file', file)
-  return postForm<BulkImportStatus>('/api/salary-components/import-jobs', body, { jobId: '', state: 'Failed', totalRows: 0, completedRows: 0, inserted: 0, updated: 0, errors: [] }, { toast: false })
+  return postForm<BulkImportStatus>('/api/salary-components/import-jobs', body, { jobId: '', state: 'Failed', totalRows: 0, completedRows: 0, inserted: 0, updated: 0, errors: [] }, { toast: false, loader: false })
 }
-export const getSalaryComponentImportJob = (jobId: string) => getJson<BulkImportStatus>(`/api/salary-components/import-jobs/${jobId}`, { jobId, state: 'Failed', totalRows: 0, completedRows: 0, inserted: 0, updated: 0, errors: ['Import job not found.'] })
+export const getSalaryComponentImportJob = (jobId: string) => getJson<BulkImportStatus>(`/api/salary-components/import-jobs/${jobId}`, { jobId, state: 'Failed', totalRows: 0, completedRows: 0, inserted: 0, updated: 0, errors: ['Import job not found.'] }, { loader: false })
 export const downloadSalaryTemplateImportTemplate = () => getBlob('/api/salary-templates/import-template')
 export const startSalaryTemplateImport = (file: File) => {
   const body = new FormData()
   body.append('file', file)
-  return postForm<BulkImportStatus>('/api/salary-templates/import-jobs', body, { jobId: '', state: 'Failed', totalRows: 0, completedRows: 0, inserted: 0, updated: 0, errors: [] }, { toast: false })
+  return postForm<BulkImportStatus>('/api/salary-templates/import-jobs', body, { jobId: '', state: 'Failed', totalRows: 0, completedRows: 0, inserted: 0, updated: 0, errors: [] }, { toast: false, loader: false })
 }
-export const getSalaryTemplateImportJob = (jobId: string) => getJson<BulkImportStatus>(`/api/salary-templates/import-jobs/${jobId}`, { jobId, state: 'Failed', totalRows: 0, completedRows: 0, inserted: 0, updated: 0, errors: ['Import job not found.'] })
+export const getSalaryTemplateImportJob = (jobId: string) => getJson<BulkImportStatus>(`/api/salary-templates/import-jobs/${jobId}`, { jobId, state: 'Failed', totalRows: 0, completedRows: 0, inserted: 0, updated: 0, errors: ['Import job not found.'] }, { loader: false })
 type EmployeeSaveReceipt = { id: number; employeeCode?: string }
 
 export const updateEmployeeCode = (id: number, change: { clientId: number; expectedEmployeeCode: string; employeeCode: string; changeReason: string }) => {
@@ -279,7 +303,7 @@ export const preflightEmployeeImport = async (clientId: number, file: File, mode
   if (forceSalaryAssignment) body.append('forceSalaryAssignment', 'true')
   if (removeTestPayroll) body.append('removeTestPayroll', 'true')
   try {
-    const response = await apiRequest('/api/employees/import-preflight', { method: 'POST', body, toast: false })
+    const response = await apiRequest('/api/employees/import-preflight', { method: 'POST', body, toast: false, loader: false })
     const text = await response.text()
     const data: EmployeeImportPreflight & { error?: string; detail?: string; message?: string } = text
       ? JSON.parse(text) as EmployeeImportPreflight & { error?: string; detail?: string; message?: string }

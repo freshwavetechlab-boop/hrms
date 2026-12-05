@@ -11,6 +11,19 @@ const metadata = evaluate('services/clientMetadataService.ts', {
   './clientRequestScope': { clientDirectoryScopeVersion: () => generation },
 })
 const choices = evaluate('hooks/useClientMetadata.ts', { react: { createContext: value => ({ value }), useContext: context => context.value } })
+
+test('table logos match by scoped ID or an unambiguous name', () => {
+  const directory = metadata.mergeClientMetadata([
+    { id: 4, name: 'Client One', logoDataUrl: 'first' },
+    { id: 5, name: 'Client One', logoDataUrl: 'second' },
+    { id: 6, name: 'Client Two', logoDataUrl: 'third' }
+  ], [])
+  assert.equal(choices.findClientMetadata(directory, 'Client One', '5:Client One')?.logoDataUrl, 'second')
+  assert.equal(choices.findClientMetadata(directory, ' Client  TWO ')?.logoDataUrl, 'third')
+  assert.equal(choices.findClientMetadata(directory, 'Client One'), undefined)
+  assert.equal(choices.findClientMetadata(directory, 'Client Two', 7), undefined)
+  assert.equal(choices.findClientMetadata(directory, 'Client Two', '4:Client One;6:Client Two'), undefined)
+})
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no }); return { promise, resolve, reject } }
 const user = (extras = {}) => ({ id: 7, clientId: undefined, permissions: ['employees.view'], roles: [], ...extras })
 const flush = async () => { await new Promise(resolve => setImmediate(resolve)) }

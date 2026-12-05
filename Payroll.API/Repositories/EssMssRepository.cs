@@ -115,6 +115,7 @@ LEFT JOIN travel_expense_client_settings te ON te.ClientId=e.ClientId
   AND (te.EffectiveTo IS NULL OR te.EffectiveTo>=CURRENT_DATE)
 WHERE e.Id=@EmployeeId AND (@ClientId IS NULL OR e.ClientId=@ClientId)", new { EmployeeId = employeeId, ClientId = clientId });
         if (profile is null) return null;
+        profile.HasPhoto = await EmployeeRepository.HasEmployeePhotoAsync(db, employeeId);
         var editAccess = await ProfileEditAccessAsync(db, employeeId);
         profile.CanEdit = editAccess.CanEdit;
         profile.EditStatus = editAccess.Status;
@@ -938,12 +939,7 @@ ON DUPLICATE KEY UPDATE declared_amount=@Amount,planned_amount=IF(@Phase='Planne
         await db.OpenAsync();
         var identity = await GetPunchIdentityAsync(db, null, employeeId, clientId, false);
         if (identity is null) return null;
-        var policy = await db.QueryFirstOrDefaultAsync<EssAttendancePolicySummary>(@"SELECT g.id AS Id, COALESCE(g.policy_batch_id,'') AS PolicyBatchId, g.name AS Name,
-g.attendance_cycle_start_day AS AttendanceCycleStartDay, g.attendance_cycle_end_day AS AttendanceCycleEndDay
-FROM attendance_group_employees age
-JOIN attendance_groups g ON g.id=age.attendance_group_id AND g.client_id=@ClientId AND g.is_active=TRUE
-WHERE age.employee_id=@EmployeeId
-ORDER BY g.id LIMIT 1;", new { identity.ClientId, EmployeeId = employeeId });
+        var policy = await ReadAttendanceCyclePolicyAsync(db, null, identity.ClientId, employeeId);
         var normalizedScope = string.Equals(scope, "attendance-cycle", StringComparison.OrdinalIgnoreCase)
             ? "attendance-cycle"
             : "calendar-month";
@@ -951,10 +947,7 @@ ORDER BY g.id LIMIT 1;", new { identity.ClientId, EmployeeId = employeeId });
         DateTime toDate;
         if (normalizedScope == "attendance-cycle" && policy is not null)
         {
-            var anchor = DateWithClampedDay(monthStart.Year, monthStart.Month, policy.AttendanceCycleEndDay);
-            var cycle = ResolveAttendanceCycle(anchor, policy.AttendanceCycleStartDay, policy.AttendanceCycleEndDay);
-            fromDate = cycle.CycleStart;
-            toDate = cycle.CycleEnd;
+            (fromDate, toDate) = MonthlyPayrollCalendar.CycleRange(monthStart, policy.AttendanceCycleStartDay, policy.AttendanceCycleEndDay);
         }
         else
         {
@@ -1055,10 +1048,8 @@ ORDER BY r.Id;")).ToList();
 
     internal static async Task<bool> IsLeavePeriodLockedAsync(MySqlConnection db, System.Data.IDbTransaction? tx, int clientId, int employeeId, DateTime from, DateTime to)
     {
-        var policy = await db.QueryFirstOrDefaultAsync<AttendanceCycleRow>(@"SELECT g.attendance_cycle_start_day StartDay,g.attendance_cycle_end_day EndDay
-FROM attendance_group_employees age JOIN attendance_groups g ON g.id=age.attendance_group_id AND g.client_id=@ClientId AND g.is_active=TRUE
-WHERE age.employee_id=@EmployeeId ORDER BY g.id LIMIT 1", new { ClientId = clientId, EmployeeId = employeeId }, tx);
-        string Month(DateTime date) => ResolveAttendanceCycle(date, policy?.StartDay ?? 1, policy?.EndDay ?? DateTime.DaysInMonth(date.Year, date.Month)).Month;
+        var policy = await ReadAttendanceCyclePolicyAsync(db, tx, clientId, employeeId);
+        string Month(DateTime date) => ResolveAttendanceCycle(date, policy?.AttendanceCycleStartDay ?? 1, policy?.AttendanceCycleEndDay ?? 31).Month;
         return await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM payruns p JOIN payrunemployees e ON e.PayRunId=p.Id WHERE p.ClientId=@ClientId AND e.EmployeeId=@EmployeeId AND p.PayPeriod BETWEEN @FromMonth AND @ToMonth AND p.Status NOT IN ('Draft','Failed','Cancelled')", new { ClientId = clientId, EmployeeId = employeeId, FromMonth = Month(from), ToMonth = Month(to) }, tx) > 0;
     }
 
@@ -1120,11 +1111,7 @@ ON DUPLICATE KEY UPDATE balance_count=VALUES(balance_count);", new { row.ClientI
         var remarks = marksPresent
             ? $"Approved attendance regularization #{row.Id}: {row.Reason}".TrimEnd(' ', ':')
             : $"Approved leave request #{row.Id}: {row.Reason}".TrimEnd(' ', ':');
-        var policy = await db.QueryFirstOrDefaultAsync<AttendanceCycleRow>(@"SELECT g.attendance_cycle_start_day AS StartDay,g.attendance_cycle_end_day AS EndDay
-FROM attendance_group_employees age
-JOIN attendance_groups g ON g.id=age.attendance_group_id AND g.client_id=@ClientId AND g.is_active=TRUE
-WHERE age.employee_id=@EmployeeId
-ORDER BY g.id LIMIT 1;", new { row.ClientId, row.EmployeeId }, tx);
+        var policy = await ReadAttendanceCyclePolicyAsync(db, tx, row.ClientId, row.EmployeeId);
         var rollupCycles = new Dictionary<string, AttendanceCycleRange>(StringComparer.OrdinalIgnoreCase);
         for (var date = row.FromDate.Date; date <= row.ToDate.Date; date = date.AddDays(1))
         {
@@ -1151,7 +1138,7 @@ remarks=VALUES(remarks);", new
                 HasCorrection = correction?.RegularizationKind == "MissPunch",
                 MarksPresent = marksPresent
             }, tx);
-            var cycle = ResolveAttendanceCycle(date, policy?.StartDay ?? 1, policy?.EndDay ?? DateTime.DaysInMonth(date.Year, date.Month));
+            var cycle = ResolveAttendanceCycle(date, policy?.AttendanceCycleStartDay ?? 1, policy?.AttendanceCycleEndDay ?? 31);
             rollupCycles.TryAdd(cycle.Month, cycle);
         }
         if (!await WeeklyOffAttendanceService.TryRollupAsync(db, tx, row.ClientId, [row.EmployeeId], row.FromDate.Date, row.ToDate.Date))
@@ -1657,19 +1644,15 @@ PayableValue = daily?.PayableValue ?? 0,
     private static async Task RollupMobileAttendanceAsync(MySqlConnection db, MySqlTransaction transaction, int clientId, int employeeId, DateTime attendanceDate)
     {
         if (await WeeklyOffAttendanceService.TryRollupAsync(db, transaction, clientId, [employeeId], attendanceDate.Date, attendanceDate.Date, preserveManualMonthly: true)) return;
-        var policy = await db.QueryFirstOrDefaultAsync<AttendanceCycleRow>(@"SELECT g.attendance_cycle_start_day AS StartDay, g.attendance_cycle_end_day AS EndDay
-FROM attendance_group_employees age
-JOIN attendance_groups g ON g.id=age.attendance_group_id AND g.client_id=@ClientId AND g.is_active=TRUE
-WHERE age.employee_id=@EmployeeId
-ORDER BY g.id LIMIT 1;", new { ClientId = clientId, EmployeeId = employeeId }, transaction);
-        var cycle = ResolveAttendanceCycle(attendanceDate, policy?.StartDay ?? 1, policy?.EndDay ?? DateTime.DaysInMonth(attendanceDate.Year, attendanceDate.Month));
-        var summary = await db.QuerySingleAsync<AttendanceMonthlySummary>(@"SELECT COUNT(*) AS WorkingDays,
-COALESCE(SUM(CASE WHEN status='Present' THEN payable_value ELSE 0 END),0) AS PresentDays,
+        var policy = await ReadAttendanceCyclePolicyAsync(db, transaction, clientId, employeeId);
+        var cycle = ResolveAttendanceCycle(attendanceDate, policy?.AttendanceCycleStartDay ?? 1, policy?.AttendanceCycleEndDay ?? 31);
+        var summary = await db.QuerySingleAsync<AttendanceMonthlySummary>(@"SELECT COALESCE(SUM(CASE WHEN status='Present' THEN payable_value ELSE 0 END),0) AS PresentDays,
 COALESCE(SUM(CASE WHEN status IN ('WO','H') THEN 1 ELSE payable_value END),0) AS PayableDays
 FROM employee_daily_attendance
 WHERE client_id=@ClientId AND employee_id=@EmployeeId AND attendance_date BETWEEN @CycleStart AND @CycleEnd;",
             new { ClientId = clientId, EmployeeId = employeeId, cycle.CycleStart, cycle.CycleEnd }, transaction);
-        var lopDays = Math.Max(0, summary.WorkingDays - summary.PayableDays);
+        var workingDays = (cycle.CycleEnd - cycle.CycleStart).Days + 1;
+        var lopDays = Math.Max(0, workingDays - summary.PayableDays);
         await db.ExecuteAsync(@"INSERT INTO employee_monthly_attendance
 (client_id, employee_id, attendance_month, working_days, present_days, payable_days, lop_days, source_type, remarks)
 VALUES (@ClientId, @EmployeeId, @Month, @WorkingDays, @PresentDays, @PayableDays, @LopDays, 'Date-wise', 'Rolled up from mobile attendance')
@@ -1684,7 +1667,7 @@ remarks=IF(source_type='Date-wise',VALUES(remarks),remarks);",
                 ClientId = clientId,
                 EmployeeId = employeeId,
                 cycle.Month,
-                summary.WorkingDays,
+                WorkingDays = workingDays,
                 summary.PresentDays,
                 summary.PayableDays,
                 LopDays = lopDays
@@ -1693,59 +1676,45 @@ remarks=IF(source_type='Date-wise',VALUES(remarks),remarks);",
 
     private static async Task RollupApprovedLeaveAttendanceAsync(MySqlConnection db, MySqlTransaction transaction, int clientId, int employeeId, AttendanceCycleRange cycle)
     {
-        var summary = await db.QuerySingleAsync<AttendanceMonthlySummary>(@"SELECT COUNT(*) AS WorkingDays,
-COALESCE(SUM(CASE WHEN status='Present' THEN payable_value ELSE 0 END),0) AS PresentDays,
+        var summary = await db.QuerySingleAsync<AttendanceMonthlySummary>(@"SELECT COALESCE(SUM(CASE WHEN status='Present' THEN payable_value ELSE 0 END),0) AS PresentDays,
 COALESCE(SUM(CASE WHEN status IN ('WO','H') THEN 1 ELSE payable_value END),0) AS PayableDays
 FROM employee_daily_attendance
 WHERE client_id=@ClientId AND employee_id=@EmployeeId AND attendance_date BETWEEN @CycleStart AND @CycleEnd;",
             new { ClientId = clientId, EmployeeId = employeeId, cycle.CycleStart, cycle.CycleEnd }, transaction);
-        var lopDays = Math.Max(0, summary.WorkingDays - summary.PayableDays);
+        var workingDays = (cycle.CycleEnd - cycle.CycleStart).Days + 1;
+        var lopDays = Math.Max(0, workingDays - summary.PayableDays);
         await db.ExecuteAsync(@"INSERT INTO employee_monthly_attendance
 (client_id,employee_id,attendance_month,working_days,present_days,payable_days,lop_days,source_type,remarks)
 VALUES (@ClientId,@EmployeeId,@Month,@WorkingDays,@PresentDays,@PayableDays,@LopDays,'Date-wise','Rolled up from approved leave and regularization')
-ON DUPLICATE KEY UPDATE
-working_days=VALUES(working_days),present_days=VALUES(present_days),payable_days=VALUES(payable_days),
-lop_days=VALUES(lop_days),source_type='Date-wise',remarks=VALUES(remarks);",
+" + MonthlyPayrollCalendar.DateWiseMonthlyUpsert,
             new
             {
                 ClientId = clientId,
                 EmployeeId = employeeId,
                 cycle.Month,
-                summary.WorkingDays,
+                WorkingDays = workingDays,
                 summary.PresentDays,
                 summary.PayableDays,
                 LopDays = lopDays
             }, transaction);
     }
 
+    private static Task<EssAttendancePolicySummary?> ReadAttendanceCyclePolicyAsync(MySqlConnection db, System.Data.IDbTransaction? tx, int clientId, int employeeId) =>
+        db.QuerySingleOrDefaultAsync<EssAttendancePolicySummary>(@"SELECT COALESCE(g.id,0) AS Id, COALESCE(g.policy_batch_id,'') AS PolicyBatchId,
+ COALESCE(g.name,'Default attendance policy') AS Name,
+ COALESCE(g.attendance_cycle_start_day," + EmployeeEmploymentRules.AttendanceCyclePreferenceSql("e") + @",1) AS AttendanceCycleStartDay,
+ COALESCE(g.attendance_cycle_end_day," + EmployeeEmploymentRules.AttendanceCyclePreferenceSql("e", endDay: true) + @",31) AS AttendanceCycleEndDay
+ FROM employees e
+ LEFT JOIN attendance_groups g ON g.id=(SELECT MIN(ag.id) FROM attendance_groups ag
+ JOIN attendance_group_employees membership ON membership.attendance_group_id=ag.id
+ WHERE membership.employee_id=e.Id AND ag.client_id=e.ClientId AND ag.is_active=TRUE)
+ WHERE e.ClientId=@ClientId AND e.Id=@EmployeeId;", new { ClientId = clientId, EmployeeId = employeeId }, tx);
+
     private static AttendanceCycleRange ResolveAttendanceCycle(DateTime attendanceDate, int startDay, int endDay)
     {
-        startDay = Math.Clamp(startDay, 1, 31);
-        endDay = Math.Clamp(endDay, 1, 31);
-        DateTime start;
-        DateTime end;
-        if (startDay <= endDay)
-        {
-            start = DateWithClampedDay(attendanceDate.Year, attendanceDate.Month, startDay);
-            end = DateWithClampedDay(attendanceDate.Year, attendanceDate.Month, endDay);
-        }
-        else if (attendanceDate.Day <= endDay)
-        {
-            var previous = attendanceDate.AddMonths(-1);
-            start = DateWithClampedDay(previous.Year, previous.Month, startDay);
-            end = DateWithClampedDay(attendanceDate.Year, attendanceDate.Month, endDay);
-        }
-        else
-        {
-            var next = attendanceDate.AddMonths(1);
-            start = DateWithClampedDay(attendanceDate.Year, attendanceDate.Month, startDay);
-            end = DateWithClampedDay(next.Year, next.Month, endDay);
-        }
-        return new AttendanceCycleRange(start, end, end.ToString("yyyy-MM"));
+        var (start, end, month) = MonthlyPayrollCalendar.CycleForDate(attendanceDate, startDay, endDay);
+        return new AttendanceCycleRange(start, end, month);
     }
-
-    private static DateTime DateWithClampedDay(int year, int month, int day) =>
-        new(year, month, Math.Min(day, DateTime.DaysInMonth(year, month)));
 
     private static decimal CalculatePunchHours(TimeSpan checkIn, TimeSpan checkOut)
     {
@@ -1818,8 +1787,7 @@ ORDER BY CASE r.scope_type WHEN 'Employee' THEN 1 WHEN 'Work Location' THEN 2 EL
     private sealed class AttendanceDailyStateRow { public string Status { get; set; } = ""; public string Remarks { get; set; } = ""; public decimal PayableValue { get; set; } public TimeSpan? CheckInTime { get; set; } public TimeSpan? CheckOutTime { get; set; } public decimal TotalHours { get; set; } }
     private sealed class AttendancePunchAggregate { public DateTime? CheckInAt { get; set; } public DateTime? CheckOutAt { get; set; } public string LastAction { get; set; } = ""; public int ApprovalPendingCount { get; set; } }
     private sealed class GeoFenceEvaluation { public GeoFenceRule Rule { get; set; } = new(); public double DistanceMeters { get; set; } public int EffectiveRadiusMeters { get; set; } public double OutsideByMeters { get; set; } }
-    private sealed class AttendanceCycleRow { public int StartDay { get; set; } public int EndDay { get; set; } }
-    private sealed class AttendanceMonthlySummary { public decimal WorkingDays { get; set; } public decimal? PresentDays { get; set; } public decimal PayableDays { get; set; } }
+    private sealed class AttendanceMonthlySummary { public decimal? PresentDays { get; set; } public decimal PayableDays { get; set; } }
     private sealed record AttendanceCycleRange(DateTime CycleStart, DateTime CycleEnd, string Month);
 
     private static async Task EnsureTravelTablesAsync(MySqlConnection db)

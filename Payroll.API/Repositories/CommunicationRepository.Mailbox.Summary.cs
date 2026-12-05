@@ -54,7 +54,7 @@ GROUP BY source.Source,source.Direction,source.Status,COALESCE(state.IsRead,sour
         return names.Select(name=>new CommunicationMailboxFolder(name,counts[name].Total,counts[name].Unread)).ToList();
     }
 
-    private static object MailboxScopeArguments(AuthUser user,CommunicationMailboxScope? scope)=>new{Actor=user.Id,ScopeType=scope?.Type,ScopeId=scope?.Id,ScopeClient=scope?.ClientId};
+    private static object MailboxScopeArguments(AuthUser user,CommunicationMailboxScope? scope)=>new{Actor=user.Id,ScopeType=scope?.Type,ScopeId=scope?.Id,ScopeClient=scope?.ClientId,ScopeEmail=scope?.CandidateEmail};
 
     private static async Task<CommunicationMailboxPage> QueryMailboxSummaryPageAsync(MySqlConnection db,AuthUser user,CommunicationMailboxQuery query,CommunicationMailboxScope? scope,CancellationToken token)
     {
@@ -70,17 +70,18 @@ AND (@Status='' OR source.Status=@Status) AND (@From IS NULL OR source.DateUtc>=
 """;
         if(search.Length>0)where+=" AND "+MailboxSearchPredicate;
         var from=$"FROM ({MailboxMetadataRowsSql(scope)}) source LEFT JOIN communication_mailbox_states state ON state.UserId=@Actor AND state.SourceKind=source.Source AND state.SourceId=source.Id {where}";
-        var args=new{Actor=user.Id,Source=source,Folder=query.Folder,Unread=query.UnreadOnly,Starred=query.StarredOnly,Pattern="%"+search+"%",Status=query.Status??"",From=ParseMailboxDate(query.FromDate),Until=ParseMailboxDate(query.ToDate)?.AddDays(1),Offset=(query.Page-1)*query.PageSize,Limit=query.PageSize,ScopeType=scope?.Type,ScopeId=scope?.Id,ScopeClient=scope?.ClientId};
+        var args=new{Actor=user.Id,Source=source,Folder=query.Folder,Unread=query.UnreadOnly,Starred=query.StarredOnly,Pattern="%"+search+"%",Status=query.Status??"",From=ParseMailboxDate(query.FromDate),Until=ParseMailboxDate(query.ToDate)?.AddDays(1),Offset=(query.Page-1)*query.PageSize,Limit=query.PageSize,ScopeType=scope?.Type,ScopeId=scope?.Id,ScopeClient=scope?.ClientId,ScopeEmail=scope?.CandidateEmail};
         var total=await db.ExecuteScalarAsync<int>(new CommandDefinition("SELECT COUNT(*) "+from,args,cancellationToken:token));
         var keys=(await db.QueryAsync<MailboxPageKey>(new CommandDefinition("SELECT source.Id,source.Source "+from+" ORDER BY source.DateUtc DESC,source.Id DESC LIMIT @Limit OFFSET @Offset",args,cancellationToken:token))).ToList();
         var summaries=new Dictionary<(string Source,long Id),CommunicationMailboxMessage>();
         foreach(var group in keys.GroupBy(key=>key.Source))
         {
-            var parameters=new{Actor=user.Id,Ids=group.Select(key=>key.Id).ToArray(),ScopeType=scope?.Type,ScopeId=scope?.Id,ScopeClient=scope?.ClientId};
+            var parameters=new{Actor=user.Id,Ids=group.Select(key=>key.Id).ToArray(),ScopeType=scope?.Type,ScopeId=scope?.Id,ScopeClient=scope?.ClientId,ScopeEmail=scope?.CandidateEmail};
             var rows=await db.QueryAsync<MailboxSqlRow>(new CommandDefinition(MailboxPageSummarySql(group.Key,scope),parameters,cancellationToken:token));
             foreach(var row in rows)
             {
                 var item=MailboxMessage(row);item.Body="";item.BodyText="";
+                if (scope?.Type == "Manager") item.BccAddresses.Clear();
                 summaries[(row.Source,row.Id)]=item;
             }
         }
@@ -92,6 +93,11 @@ AND (@Status='' OR source.Status=@Status) AND (@From IS NULL OR source.DateUtc>=
 OR (source.Source='Outgoing' AND EXISTS(SELECT 1 FROM notification_queue searched WHERE searched.Id=source.Id AND (searched.Subject LIKE @Pattern OR searched.BodyHtml LIKE @Pattern OR searched.ToJson LIKE @Pattern OR searched.CcJson LIKE @Pattern OR EXISTS(SELECT 1 FROM employee_communication_messages sent WHERE sent.EmailQueueId=searched.Id AND sent.FromAddress LIKE @Pattern) OR EXISTS(SELECT 1 FROM notification_smtp_settings smtp WHERE smtp.Id=1 AND smtp.FromEmail LIKE @Pattern))))
 OR (source.Source='Draft' AND EXISTS(SELECT 1 FROM communication_mailbox_drafts searched WHERE searched.Id=source.Id AND (searched.Subject LIKE @Pattern OR searched.BodyHtml LIKE @Pattern OR searched.ToJson LIKE @Pattern OR searched.CcJson LIKE @Pattern OR EXISTS(SELECT 1 FROM notification_smtp_settings smtp WHERE smtp.Id=1 AND smtp.FromEmail LIKE @Pattern)))))
 """;
+
+    private static string MailboxDraftAttachmentCountSql(CommunicationMailboxScope? scope) =>
+        (HasMailboxAttachmentStorage(scope)
+            ? "(SELECT COUNT(*) FROM entity_attachments file WHERE file.entity_type='EMPLOYEE_COMMUNICATION_DRAFT' AND file.entity_id=d.Id AND file.is_current=TRUE AND file.is_deleted=FALSE)"
+            : "0") + "+(SELECT COUNT(*) FROM communication_mailbox_draft_files originalFile WHERE originalFile.DraftId=d.Id)";
 
     private static string MailboxPageSummarySql(string source,CommunicationMailboxScope? scope)
     {
@@ -119,10 +125,10 @@ FROM notification_queue q LEFT JOIN notification_smtp_settings smtp ON smtp.Id=1
 LEFT JOIN communication_mailbox_states state ON state.UserId=@Actor AND state.SourceKind='Outgoing' AND state.SourceId=q.Id
 WHERE q.Id IN @Ids {{outgoing}}
 """,
-            "Draft"=>"""
+            "Draft"=>$$"""
 SELECT d.Id,'Draft' Source,COALESCE(t.ThreadKey,'') ThreadKey,d.Subject,LEFT(d.BodyHtml,4000) BodyText,COALESCE(smtp.FromEmail,'') FromAddress,COALESCE(smtp.FromName,'') FromName,
 d.ToJson,d.CcJson,d.BccJson,'Draft' Status,d.UpdatedAtUtc DateUtc,'Outbound' Direction,TRUE IsRead,FALSE IsStarred,FALSE IsArchived,
-(SELECT COUNT(*) FROM entity_attachments file WHERE file.entity_type='EMPLOYEE_COMMUNICATION_DRAFT' AND file.entity_id=d.Id AND file.is_current=TRUE AND file.is_deleted=FALSE)+(SELECT COUNT(*) FROM communication_mailbox_draft_files originalFile WHERE originalFile.DraftId=d.Id) AttachmentCount
+{{MailboxDraftAttachmentCountSql(scope)}} AttachmentCount
 FROM communication_mailbox_drafts d JOIN employee_communication_drafts original ON original.Id=d.Id LEFT JOIN notification_smtp_settings smtp ON smtp.Id=1 LEFT JOIN communication_mailbox_threads t ON t.Id=d.ThreadId
 WHERE d.Id IN @Ids AND d.ActorUserId=@Actor AND original.Status='Draft' AND d.SentQueueId IS NULL
 AND ((@ScopeType IS NULL AND d.ContextType IS NULL) OR d.ContextType=@ScopeType AND d.ContextId=@ScopeId AND d.ClientId=@ScopeClient)

@@ -3,9 +3,10 @@ import type { FormEvent } from 'react'
 import { AppstoreOutlined, BankOutlined, ClockCircleOutlined, EditOutlined, FileTextOutlined, HomeOutlined, IdcardOutlined, LockOutlined, ReloadOutlined, SaveOutlined, SendOutlined, UndoOutlined, UserOutlined } from '@ant-design/icons'
 import type { LoadState, ProfileData, SaveProfileData, User } from '../types'
 import { essApi } from '../services/essApi'
-import { initials, showToast } from '../utils/ui'
+import { showToast } from '../utils/ui'
 import { ProfileAdditionalFields } from '../components/ProfileAdditionalFields'
 import { ProfileDocuments } from '../components/ProfileDocuments'
+import { AccountProfileAvatar } from '../components/AccountProfileAvatar'
 import '../ProfileWorkspace.css'
 
 export function ProfilePage({ user }: { user: User }) {
@@ -72,12 +73,13 @@ export function ProfilePage({ user }: { user: User }) {
   if (state === 'error' || !profile || !form) return <section className="feature-page profile-workspace-state"><div className="empty-work"><b>Profile is unavailable.</b><span>Your account may not yet be linked to an active employee record. Contact HR for assistance.</span></div></section>
   const fields = [['Department', profile.department || 'Not assigned'], ['Work location', profile.workLocation || 'Not assigned'], ['Attendance office', profile.attendanceOffice || 'Not configured'], ['Joining date', profile.dateOfJoining ? new Date(profile.dateOfJoining).toLocaleDateString('en-IN') : 'Not available'], ['Reporting manager', profile.reportingManager.trim() || 'Not assigned']]
   const pendingApproval = profile.editStatus === 'Pending approval'
+  const personName = `${profile.firstName} ${profile.lastName}`.trim()
   const jumpToSection = (section: string) => sectionRefs.current[section]?.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' })
   return <form className="profile-page profile-edit-page ess-profile-workspace" onSubmit={save}>
     <section className="profile-overview" aria-label="Employment details">
       <div className="profile-head">
-      <span>{initials(`${profile.firstName} ${profile.lastName}`)}</span>
-      <div><h3>{`${profile.firstName} ${profile.lastName}`.trim()}</h3><p>{profile.employeeCode} / {profile.designation || 'Employee'}</p></div>
+      <AccountProfileAvatar personName={personName} profileHasPhoto={profile.hasPhoto} size={48} />
+      <div><h3>{personName}</h3><p>{profile.employeeCode} / {profile.designation || 'Employee'}</p></div>
       <small className={profile.canEdit ? 'profile-edit-badge on' : 'profile-edit-badge'}>{profile.canEdit ? 'One save available' : profile.editStatus || 'Locked'}</small>
       </div>
       <div className="profile-grid readonly">{fields.map(([label, value]) => <div key={label}><span>{label}</span><b>{value}</b></div>)}</div>

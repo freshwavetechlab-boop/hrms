@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { Alert, Avatar, Button, Card, Collapse, Drawer, Segmented, Spin, Tag } from 'antd'
+import { Alert, Button, Card, Collapse, Drawer, Segmented, Spin, Tag } from 'antd'
 import { ApartmentOutlined, BankOutlined, ClockCircleOutlined, EyeOutlined, FileTextOutlined, IdcardOutlined, MailOutlined, TeamOutlined, WalletOutlined } from '@ant-design/icons'
 import type { Client, Component, Employee, EmployeeAuditTrail, EntityAttachment, PersonActivityEvent, WorkflowApprover, WorkLocation } from '../types/payroll'
 import { getJsonResult, type ApiResult } from '../services/apiClient'
@@ -7,6 +7,7 @@ import { openAttachmentWithTicket } from '../services/attachmentService'
 import { currentSalaryTemplateLabel } from '../utils/employeeSalaryTemplate'
 import type { EmployeeFieldExchange } from '../utils/employeeFields'
 import { useToast } from './ToastProvider'
+import { EmployeeMasterPhoto } from './EmployeeProfilePhoto'
 import './EmployeeDetailsDrawer.css'
 
 type Props = {
@@ -19,6 +20,8 @@ type Props = {
   fieldExchange: EmployeeFieldExchange
   onClose: () => void
   onOpenMail?: () => void
+  canEditPhoto: boolean
+  onPhotoUploaded: () => void
 }
 
 type HiringApplication = {
@@ -82,7 +85,7 @@ function ProfileCard({ title, icon, children, wide = false }: {
     title={<h3>{icon}{title}</h3>}>{children}</Card>
 }
 
-export default function EmployeeDetailsDrawer({ employee, clients, locations, managers, employees, components, fieldExchange, onClose, onOpenMail }: Props) {
+export default function EmployeeDetailsDrawer({ employee, clients, locations, managers, employees, components, fieldExchange, onClose, onOpenMail, canEditPhoto, onPhotoUploaded }: Props) {
   const { id, clientId, personalDetails: personal, paymentDetails: payment } = employee
   const name = employeeName(employee)
   const client = clients.find(row => row.id === clientId)?.name
@@ -112,7 +115,8 @@ export default function EmployeeDetailsDrawer({ employee, clients, locations, ma
     footer={<Button onClick={onClose}>Close</Button>}>
     <section className="employee-details-summary" aria-label="Employee overview">
       <div className="employee-details-identity">
-        <Avatar size={46}>{name.split(/\s+/).slice(0, 2).map(part => part[0]).join('').toUpperCase()}</Avatar>
+        <EmployeeMasterPhoto employeeId={id} personName={name} hasPhoto={employee.hasPhoto} size={46}
+          canUpload={canEditPhoto} canReplace={canEditPhoto} onUploaded={onPhotoUploaded} />
         <div><h2>{name}</h2><div className="employee-details-meta">{[employee.employeeCode, client, employee.designation].filter(Boolean).join(' · ')}</div></div>
         <Tag color={employee.isActive ? 'green' : 'default'}>{status}</Tag>
       </div>

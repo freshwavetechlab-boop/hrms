@@ -532,6 +532,7 @@ FROM employees WHERE ClientId=@clientId AND Id IN @ids" + (tx is null ? "" : " F
         var employees = (await ReadTemplateAssignmentTargetsAsync(db, clientId, ids, tx, true)).ToDictionary(row => row.Id);
         var eligible = await EligibleAssignmentEmployeesAsync(db, tx, clientId, ids, EmployeeEmploymentRules.Today);
         var policies = await ReadTemplatePoliciesAsync(db, clientId, ids, tx, true);
+        var recurring = await ReadRecurringSalaryAsync(db, tx, clientId, ids, true);
         foreach (var source in sources)
         {
             var patch = ReadBulkSalaryPatch(source, map, [], rules, importMode);
@@ -539,15 +540,16 @@ FROM employees WHERE ClientId=@clientId AND Id IN @ids" + (tx is null ? "" : " F
             var code = Cell(source, map, "Employee Code");
             if (patch?.IsPolicy != true || !employees.TryGetValue(id, out var employee) || !eligible.Contains(id)
                 || !code.Equals(employee.EmployeeCode, StringComparison.OrdinalIgnoreCase)
-                || !workbook.TemplatePolicyWitnesses.TryGetValue(id, out var prior) || prior != policies.GetValueOrDefault(id, ""))
+                || !workbook.TemplatePolicyWitnesses.TryGetValue(id, out var prior) || prior != (policies.GetValueOrDefault(id), recurring.GetValueOrDefault(id)?.Revision))
                 throw new InvalidOperationException($"{code}: the employee or template assignment changed. Preview the selection again.");
         }
         var updated = await PayRunRepository.RemoveReviewedTestPayslipsAsync(db, tx, clientId, ids, templateId, actor, workbook.TestPayrollReviews);
         foreach (var employee in employees.Values)
         {
-            var previous = policies.GetValueOrDefault(employee.Id, "");
-            if (previous == templateId) continue;
-            await WriteTemplatePolicyAsync(db, tx, employee, previous, templateId, actor);
+            var previous = policies.GetValueOrDefault(employee.Id);
+            var state = recurring.GetValueOrDefault(employee.Id);
+            if (!NeedsBulkTemplateAssignment(templateId, previous, state)) continue;
+            await WriteBulkTemplateAssignmentAsync(db, tx, employee, previous, templateId, state, actor);
             updated.Add(employee.Id);
         }
         await tx.CommitAsync();
@@ -575,7 +577,7 @@ FROM employees WHERE ClientId=@clientId AND Id IN @ids" + (tx is null ? "" : " F
         var isPolicy = HasHeader(map, AssignTemplatePolicy) || HasHeader(map, ApplyTemplateForward);
         var history = (isPolicy ? [] : await ReadBulkSalaryHistoryAsync(db, tx, clientId, ids)).ToLookup(item => item.EmployeeId);
         var policies = isPolicy || hasRecurring ? await ReadTemplatePoliciesAsync(db, clientId, ids, tx) : [];
-        var recurring = hasRecurring ? await ReadRecurringSalaryAsync(db, tx, clientId, ids) : [];
+        var recurring = isPolicy || hasRecurring ? await ReadRecurringSalaryAsync(db, tx, clientId, ids) : [];
         if (workbook.CleanupActor is not null)
         {
             if (templateIds.Length != 1)
@@ -615,11 +617,19 @@ FROM employees WHERE ClientId=@clientId AND Id IN @ids" + (tx is null ? "" : " F
                     ValidateBulkSalaryDate(Cell(source, map, "Date Of Joining") is { Length: > 0 } joining ? joining : employee.DateOfJoining, patch);
                     if (patch.IsPolicy)
                     {
-                        var previous = policies.GetValueOrDefault(id, "");
-                        workbook.TemplatePolicyWitnesses[id] = previous;
+                        var previous = policies.GetValueOrDefault(id);
+                        var state = recurring.GetValueOrDefault(id);
+                        workbook.TemplatePolicyWitnesses[id] = (previous, state?.Revision);
                         var cleanup = workbook.TestPayrollReviews.GetValueOrDefault(id);
                         if (cleanup?.Blocker is string blocker) throw new InvalidOperationException(blocker);
-                        List<EmployeeImportFieldChange> changes = previous == patch.TemplateId ? [] : [new("salaryTemplateId", "Employee payroll template", previous, patch.TemplateId, false, true)];
+                        List<EmployeeImportFieldChange> changes = [];
+                        if (NeedsBulkTemplateAssignment(patch.TemplateId, previous, state))
+                        {
+                            var before = previous ?? "";
+                            if (before == patch.TemplateId && state is not null)
+                                before = RecurringSalaryTemplate(state, before, previous);
+                            changes.Add(new("salaryTemplateId", "Employee payroll template", before, patch.TemplateId, false, true));
+                        }
                         var count = cleanup?.Payslips.Count ?? 0;
                         if (count > 0) changes.Add(new(TestPayslipsField, "Old test payslips", count.ToString(CultureInfo.InvariantCulture), "0", false, true));
                         return changes;
@@ -706,12 +716,13 @@ FROM employees WHERE ClientId=@clientId AND Id IN @ids" + (tx is null ? "" : " F
         }
         if (patch.IsPolicy)
         {
-            var previous = (await ReadTemplatePoliciesAsync(db, current.ClientId, [current.Id], tx, true)).GetValueOrDefault(current.Id, "");
+            var previous = (await ReadTemplatePoliciesAsync(db, current.ClientId, [current.Id], tx, true)).GetValueOrDefault(current.Id);
+            var recurring = (await ReadRecurringSalaryAsync(db, tx, current.ClientId, [current.Id], true)).GetValueOrDefault(current.Id);
             if (!workbook.TemplatePolicyWitnesses.TryGetValue(current.Id, out var reviewed))
                 throw new InvalidOperationException("Review this employee's payroll template before assigning it.");
-            if (previous == patch.TemplateId) { draft.SalaryPatch = null; return; }
-            if (previous != reviewed) throw new InvalidOperationException("This employee's payroll template changed after review. Refresh Employee Master and review again.");
-            await WriteTemplatePolicyAsync(db, tx, current, previous, patch.TemplateId, workbook.AssignmentActor);
+            if (!NeedsBulkTemplateAssignment(patch.TemplateId, previous, recurring)) { draft.SalaryPatch = null; return; }
+            if (reviewed != (previous, recurring?.Revision)) throw new InvalidOperationException("This employee's payroll template changed after review. Refresh Employee Master and review again.");
+            await WriteBulkTemplateAssignmentAsync(db, tx, current, previous, patch.TemplateId, recurring, workbook.AssignmentActor);
             return;
         }
         var history = isNew ? [] : await ReadBulkSalaryHistoryAsync(db, tx, employee.ClientId, [employee.Id], true);

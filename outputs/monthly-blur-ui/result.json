@@ -5,10 +5,17 @@
     "1366: invalid values stay inline without posting; a rejected save keeps text and correction saves on blur",
     "1366: slow save response preserves newer focused typing; newer value waits for its own blur",
     "1366: explicit actual presence remains required, Present fills Payable, saved payroll stays read-only, no manual review step",
+    "1366: filtered fill stays reachable, reviews the exact scope, and submits both eligible employees together",
+    "768: typing 2 → 23 makes no request while focused; blur saves 23 once; unchanged blur is a no-op",
+    "768: invalid values stay inline without posting; a rejected save keeps text and correction saves on blur",
+    "768: slow save response preserves newer focused typing; newer value waits for its own blur",
+    "768: explicit actual presence remains required, Present fills Payable, saved payroll stays read-only, no manual review step",
+    "768: filtered fill stays reachable, reviews the exact scope, and submits both eligible employees together",
     "390: typing 2 → 23 makes no request while focused; blur saves 23 once; unchanged blur is a no-op",
     "390: invalid values stay inline without posting; a rejected save keeps text and correction saves on blur",
     "390: slow save response preserves newer focused typing; newer value waits for its own blur",
-    "390: explicit actual presence remains required, Present fills Payable, saved payroll stays read-only, no manual review step"
+    "390: explicit actual presence remains required, Present fills Payable, saved payroll stays read-only, no manual review step",
+    "390: filtered fill stays reachable, reviews the exact scope, and submits both eligible employees together"
   ],
   "unknown": [],
   "errors": []

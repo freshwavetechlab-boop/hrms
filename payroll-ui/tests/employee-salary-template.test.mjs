@@ -69,6 +69,35 @@ const actual = name => {
 const selectedHandlers = ['normalizeEmployeeSalary', 'empLine', 'applyStructure', 'applyCtc', 'applyClient', 'newEmployee', 'editEmployee', 'saveEmployee']
 const handlerCode = compile(selectedHandlers.map(actual).join('\n'))
 
+test('employee import opens one progress view after the API confirms a job', async () => {
+  const events = []
+  let respond
+  const context = vm.createContext({
+    currentDataScope: { current: 'scope' }, dataScope: 'scope', currentClientFilter: { current: 55 },
+    submittingImport: { current: false },
+    startEmployeeImport: () => new Promise(resolve => { respond = resolve }),
+    Event, window: { dispatchEvent: event => events.push(event.type) },
+    setUploadError: value => assert.equal(value, undefined),
+    setTrackedJob: job => events.push(job.id),
+    setJobOpen: open => events.push(open ? 'progress opened' : 'progress closed'),
+  })
+  vm.runInContext(compile(actual('runEmployeeImport')), context)
+  const start = () => context.runEmployeeImport({}, 55, 'update', 'review', [], () => events.push('review closed'))
+
+  const rejected = start()
+  assert.deepEqual(events, [], 'the pending request leaves the review in view')
+  respond({ ok: false, data: { errors: ['Review expired.'] } })
+  await assert.rejects(rejected, /Review expired/)
+  assert.deepEqual(events, [], 'a rejected enqueue must not open a progress popup')
+
+  const accepted = start()
+  await start()
+  assert.deepEqual(events, [])
+  respond({ ok: true, data: { jobId: 'job-123', state: 'Queued' } })
+  await accepted
+  assert.deepEqual(events, ['hrms:actions-changed', 'review closed', 'job-123', 'progress opened'])
+})
+
 function harness(overrides = {}) {
   const calls = { calc: [], saved: [], notices: [], history: [], closed: 0 }
   let context
@@ -129,6 +158,42 @@ test('even an available client default is not automatically selected on opening 
   assert.equal(h.context.employee.annualCtc, 0)
   assert.equal(h.context.employee.clientId, 55)
   assert.equal(h.calls.calc.length, 0)
+})
+
+test('clearing a loaded personal or bank field stays blank through salary recalculation and save', async () => {
+  const employee = {
+    ...sample(), salaryStructureId: String(owned.id),
+    personalDetails: {}, paymentDetails: {},
+    personalJson: '{"aadhaar":"123456789000","pan":"ABCDE1234F","address":"Saved address"}',
+    paymentJson: '{"account":"000123456789"}',
+  }
+  const h = harness({
+    employee, setup: { salaryStructures: [owned], salaryComponents: [] },
+    personal0: {}, payment0: {}, safeJsonRecord: value => JSON.parse(value || '{}'),
+  })
+  const detailFunctions = ast.statements.filter(node => ts.isFunctionDeclaration(node)
+    && ['normalizeEmployeeDetails', 'numberRecord', 'toEmployeePayload'].includes(node.name?.text))
+  vm.runInContext(compile(detailFunctions.map(node => node.getText(ast)).join('\n')), h.context)
+  await h.context.editEmployee(employee, '0002')
+  const loaded = h.context.employee
+  assert.equal(loaded.personalDetails.aadhaarNumber, '123456789000')
+  assert.equal(loaded.paymentDetails.bankAccountNo, '000123456789')
+
+  const cleared = h.context.normalizeEmployeeSalary({
+    ...loaded,
+    personalDetails: { ...loaded.personalDetails, aadhaarNumber: '' },
+    paymentDetails: { ...loaded.paymentDetails, bankAccountNo: '' },
+  })
+  assert.equal(cleared.personalDetails.aadhaarNumber, '')
+  assert.equal(cleared.paymentDetails.bankAccountNo, '')
+  h.context.setEmployee(cleared)
+  await h.context.saveEmployee()
+  const saved = h.calls.saved[0]
+  assert.equal(saved.personalDetails.aadhaarNumber, '')
+  assert.equal(saved.paymentDetails.bankAccountNo, '')
+  assert.equal(JSON.parse(saved.personalJson).aadhaar, '')
+  assert.equal(JSON.parse(saved.paymentJson).account, '')
+  assert.equal(saved.personalDetails.address, 'Saved address')
 })
 
 test('changing CTC without a binding or changing client does not invent salary components or a new binding', () => {

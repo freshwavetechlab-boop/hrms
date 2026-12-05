@@ -120,7 +120,7 @@ export default function HolidayManager({ clientId, onMessage }: { clientId: numb
   }
   const fail = (items: string[]) => { setErrors(items); return false }
   const runBulkUploadJob = async (file: File, setBulkUpload: Dispatch<SetStateAction<HolidayBulkUpload>>, startImport: ImportStart, getImportJob: ImportStatus, failureText: string) => {
-    setBulkUpload({ open: true, state: 'uploading', percent: 1, summary: { totalRows: 0 } })
+    setBulkUpload({ open: true, state: 'uploading', percent: 0, summary: { totalRows: 0 } })
     const start = await startImport(file)
     if (!start.ok || !start.data.jobId) {
       setBulkUpload({ open: true, state: 'error', percent: 100, summary: { ...start.data, errors: start.data.errors?.length ? start.data.errors : [start.error || 'Upload failed.'] } })
@@ -128,7 +128,7 @@ export default function HolidayManager({ clientId, onMessage }: { clientId: numb
     }
     let job = start.data
     while (job.state === 'Queued' || job.state === 'Processing') {
-      const percent = job.totalRows ? Math.min(99, Math.round((job.completedRows / job.totalRows) * 100)) : 5
+      const percent = job.totalRows ? Math.min(99, Math.round((job.completedRows / job.totalRows) * 100)) : 0
       setBulkUpload({ open: true, state: 'uploading', percent, summary: job })
       await wait(700)
       job = await getImportJob(job.jobId)

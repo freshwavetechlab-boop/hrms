@@ -1,0 +1,31 @@
+.geo-punch-workspace,
+.geo-punch-tabs,
+.geo-punch-subtabs,
+.geo-punch-tabs > .ant-tabs-content-holder,
+.geo-punch-subtabs > .ant-tabs-content-holder,
+.geo-punch-workspace .ant-tabs-content,
+.geo-punch-workspace .ant-tabs-tabpane-active,
+.geo-punch-workspace .geo-fence-card,
+.geo-punch-workspace .geo-fence-card > .ant-card-body,
+.geo-punch-workspace .attendance-device-settings,
+.geo-punch-workspace .app-punch-devices {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+
+.geo-punch-workspace .ant-tabs-nav {
+  flex: none;
+  margin-bottom: 10px;
+}
+
+.geo-punch-workspace .app-punch-devices > .ant-alert,
+.geo-punch-workspace .attendance-device-settings > .ant-alert {
+  flex: 0 0 auto;
+  margin-bottom: 10px;
+}
+
+.app-punch-coordinate { white-space: nowrap; }
+.app-punch-coordinate small { display: block; color: var(--text-muted, #64748b); }

@@ -1,7 +1,27 @@
 namespace Payroll.API.Models;
 
 // Constructed by an authenticated module adapter, never bound from a mailbox request.
-public sealed record CommunicationMailboxScope(string Type,long Id,int ClientId,long CandidateId,string CandidateEmail);
+public sealed record CommunicationMailboxScope(string Type,long Id,int ClientId,long CandidateId,string CandidateEmail)
+{
+    internal long ManagerSourceEmployeeId { get; init; }
+    internal bool ManagerAttachmentStorageExists { get; init; } = true;
+}
+public sealed class ReportingManagerMailboxProfile
+{
+    public int ClientId { get; init; }
+    public int? UserId { get; init; }
+    public int? EmployeeId { get; init; }
+    public string ManagerKey => UserId is { } user ? $"user:{user}" : $"employee:{EmployeeId}";
+    internal long MailboxId => UserId is { } user ? user : -(long)(EmployeeId ?? 0);
+    public string DisplayName { get; set; } = "";
+    public string Email { get; set; } = "";
+    public string Mobile { get; init; } = "";
+    public string Address { get; init; } = "";
+    public string WorkLocation { get; init; } = "";
+    public bool HasPhoto { get; set; }
+    public bool CanUploadPhoto { get; set; }
+    internal string EmployeeEmail { get; init; } = "";
+}
 public sealed record EmployeeEssLinkDelivery(string Status, DateTime? SentAtUtc);
 public sealed record CommunicationMailboxFolder(string Name,int Total,int Unread);
 public sealed record CommunicationMailboxRecipient(string Email,string DisplayName,string Source);
@@ -10,6 +30,7 @@ public sealed class CommunicationMailboxSetup
     public string FromAddress{get;set;}="";public string FromName{get;set;}="";
     public bool DeliveryEnabled{get;set;}public bool DeliveryPaused{get;set;}public bool ImapEnabled{get;set;}public bool SettingsConfigured{get;set;}
     public bool CanCompose{get;set;}public bool CanSync{get;set;}
+    public string? ContactAddress { get; set; }
     public DateTime? LastSyncAtUtc{get;set;}public string? SyncError{get;set;}public long? AttachmentFieldConfigurationId{get;set;}
     public List<CommunicationMailboxFolder> Folders{get;set;}=[];
 }

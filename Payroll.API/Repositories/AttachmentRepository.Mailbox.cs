@@ -22,7 +22,8 @@ JOIN employee_communication_conversations cv ON cv.Id=m.ConversationId
 JOIN employee_communication_message_attachments ma ON ma.MessageId=m.Id AND ma.EntityAttachmentId=a.id
 WHERE a.id=@Attachment AND a.is_deleted=FALSE AND (@Queue IS NULL OR q.Id=@Queue)
 AND ((d.ClientId=0 AND d.ContextType IS NULL AND cv.ClientId=0 AND cv.MailboxId IS NOT NULL)
- OR (d.ClientId=cv.ClientId AND ((d.ContextType='Roster' AND cv.RosterId=d.ContextId) OR (d.ContextType='Offer' AND cv.OfferId=d.ContextId))))
+ OR (d.ClientId=cv.ClientId AND ((d.ContextType='Roster' AND cv.RosterId=d.ContextId) OR (d.ContextType='Offer' AND cv.OfferId=d.ContextId)
+   OR (d.ContextType='Manager' AND cv.MailboxId IS NOT NULL AND cv.EmployeeId IS NULL AND q.ClientId=d.ClientId))))
 AND ((a.entity_type='EMPLOYEE_COMMUNICATION_DRAFT' AND a.entity_id=d.Id AND a.client_id=d.ClientId)
  OR EXISTS(SELECT 1 FROM communication_mailbox_draft_files snapshot WHERE snapshot.DraftId=d.Id AND snapshot.ContentKey=CONCAT('entity:',a.id)
  AND ((snapshot.SourceKind='Incoming' AND EXISTS(SELECT 1 FROM notification_incoming_mail_attachments source WHERE source.IncomingMailId=snapshot.SourceId AND source.EntityAttachmentId=a.id AND source.Status='Saved'))

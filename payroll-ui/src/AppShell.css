@@ -567,6 +567,11 @@ body.portal-shell-mounted {
   border-radius: 50%;
 }
 
+.hrms-topbar .account-trigger::after {
+  right: auto !important;
+  left: 3px !important;
+}
+
 .hrms-topbar .topbar-icon-btn.ant-btn {
   display: inline-flex !important;
   align-items: center;

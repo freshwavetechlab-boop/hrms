@@ -8,15 +8,16 @@ import PayrollLocationAttendance from '../components/PayrollLocationAttendance'
 import SearchSelect from '../components/SearchSelect'
 import { useToast, type ToastType } from '../components/ToastProvider'
 import { getClientsResult } from '../services/payrollService'
-import { getAttendanceGroupsResult } from '../services/leaveAttendanceService'
+import { getAttendanceGroupsResult, getDefaultPayrollAttendancePolicyResult, type DefaultPayrollAttendancePolicy } from '../services/leaveAttendanceService'
 import type { AttendanceGroup, Client } from '../types/payroll'
 import { useAuthSession } from '../components/AuthGate'
 import { PageHeaderPortal } from '../components/layout/AppPageHeader'
-import { attendancePayrollUrl } from '../utils/payrollAttendanceNavigation'
+import { attendancePayrollUrl, defaultPayrollPolicyKey } from '../utils/payrollAttendanceNavigation'
 import type { AttendancePayrollNavigate } from '../components/AttendancePayrollNavigation'
 import '../components/PayrollLocationFlow.css'
 
 type AttendanceRouteState = { clientId?: number; period?: string; groupIds?: number[]; employeeIds?: number[]; workLocationId?: number; policyBatchId?: string } | null
+type AttendancePolicies = { clientId: number; groups?: AttendanceGroup[]; defaultPolicy?: DefaultPayrollAttendancePolicy | null; groupsError: string; defaultError: string }
 
 const idsFrom = (value?: string | null) => Array.from(new Set((value || '').split(',').map(item => Number(item)).filter(id => Number.isFinite(id) && id > 0)))
 const idsFromState = (value: unknown) => Array.isArray(value) ? Array.from(new Set(value.map(item => Number(item)).filter(id => Number.isFinite(id) && id > 0))) : []
@@ -26,6 +27,7 @@ const policyBatchName = (groups: AttendanceGroup[]) => {
   const name = groups[0]?.name || 'Attendance policy'
   return name.replace(/\s+-\s+.+$/i, '').trim() || name
 }
+const defaultPolicyLabel = 'Default attendance policy'
 
 export default function PayrollAttendancePage() {
   const assistant = usePayrollNativeTool()
@@ -44,19 +46,28 @@ export default function PayrollAttendancePage() {
       period: assistant?.period || validPeriod(routeState?.period || params.get('period')),
       policyBatchId: assistant ? '' : (routeState?.policyBatchId || params.get('policyBatchId') || '').trim(),
       groupIds: assistant ? [] : stateGroupIds.length ? stateGroupIds : idsFrom(params.get('groupIds')),
-      employeeIds: assistant?.employeeIds || (stateEmployeeIds.length ? stateEmployeeIds : idsFrom(params.get('employeeIds')))
-      , workLocationId: assistant ? 0 : Number(routeState?.workLocationId || params.get('workLocationId') || 0)
+      employeeIds: assistant ? assistant.employeeIds : Array.isArray(routeState?.employeeIds) ? stateEmployeeIds : params.has('employeeIds') ? idsFrom(params.get('employeeIds')) : undefined,
+      workLocationId: assistant ? undefined : routeState?.workLocationId ?? (params.has('workLocationId') ? Number(params.get('workLocationId')) || 0 : undefined)
     }
   }, [location.search, routeState, assistant?.clientId, assistant?.period, assistant?.employeeIds])
   const [clients, setClients] = useState<Client[]>([])
   const [clientError, setClientError] = useState(''), [clientReload, setClientReload] = useState(0), [clientsLoading, setClientsLoading] = useState(true)
-  const [groups, setGroups] = useState<AttendanceGroup[]>([])
   const [clientId, setClientId] = useState(0)
-  const [reviewScope, setReviewScope] = useState('')
+  const [reviewChoice, setReviewScope] = useState('')
   const [requestedBatchId, setRequestedBatchId] = useState('')
-  const [focusedEmployeeIds, setFocusedEmployeeIds] = useState<number[]>([])
-  const [groupsLoaded, setGroupsLoaded] = useState(false)
-  const [groupsError, setGroupsError] = useState('')
+  const [focusedEmployeeIds, setFocusedEmployeeIds] = useState<number[]>()
+  const [policies, setPolicies] = useState<AttendancePolicies | null>(null)
+  const [policiesReload, setPoliciesReload] = useState(0)
+  const currentPolicies = policies?.clientId === clientId ? policies : null
+  const groups = currentPolicies?.groups ?? []
+  const defaultPolicy = currentPolicies?.defaultPolicy ?? null
+  const defaultKey = defaultPayrollPolicyKey(clientId)
+  const groupsError = currentPolicies?.groupsError ?? ''
+  const defaultError = currentPolicies?.defaultError ?? ''
+  const reviewScope = reviewChoice || (currentPolicies?.groups && !groups.length && !groupsError && defaultPolicy ? defaultKey : '')
+  const loadingPolicies = reviewChoice.startsWith('default:')
+    ? currentPolicies?.defaultPolicy === undefined
+    : !currentPolicies?.groups || (!reviewChoice && !groups.length && !groupsError && currentPolicies.defaultPolicy === undefined)
   const toast = useToast()
 
   useEffect(() => {
@@ -78,26 +89,28 @@ export default function PayrollAttendancePage() {
   }, [clientScoped, routeContext.clientId, scopedClientId, clientReload])
 
   useEffect(() => {
-    if (!routeContext.clientId && !routeContext.period && !routeContext.policyBatchId && !routeContext.groupIds.length && !routeContext.employeeIds.length) return
+    if (!routeContext.clientId && !routeContext.period && !routeContext.policyBatchId && !routeContext.groupIds.length && !routeContext.employeeIds) return
     if (clientScoped) setClientId(scopedClientId)
     else if (routeContext.clientId) setClientId(routeContext.clientId)
     setFocusedEmployeeIds(routeContext.employeeIds)
     setRequestedBatchId(routeContext.policyBatchId)
-    setReviewScope(routeContext.groupIds.length ? `groups:${routeContext.groupIds.join(',')}` : routeContext.policyBatchId ? `batch:${routeContext.policyBatchId}` : '')
+    if (routeContext.policyBatchId.startsWith('default:')) {
+      setReviewScope(routeContext.groupIds.length ? `batch:${routeContext.policyBatchId}` : routeContext.policyBatchId)
+    } else {
+      setReviewScope(routeContext.groupIds.length ? `groups:${routeContext.groupIds.join(',')}` : routeContext.policyBatchId ? `batch:${routeContext.policyBatchId}` : '')
+    }
   }, [clientScoped, location.key, routeContext.clientId, routeContext.period, routeContext.policyBatchId, routeContext.groupIds, routeContext.employeeIds, scopedClientId])
 
   useEffect(() => {
     if (!clientId) return
     let activeRequest = true
-    setGroupsLoaded(false)
-    setGroupsError('')
-    setGroups([])
-    void getAttendanceGroupsResult(clientId).then(result => {
+    setPolicies({ clientId, groupsError: '', defaultError: '' })
+    void getAttendanceGroupsResult(clientId).catch(() => null).then(scoped => {
       if (!activeRequest) return
-      if (!result.ok) throw Error(result.error || 'Attendance policies could not be loaded.')
-      const rows = result.data
-      const active = rows.filter(row => row.isActive)
-      setGroups(active)
+      const scopedLoaded = scoped?.ok && Array.isArray(scoped.data)
+      const active = scopedLoaded ? scoped.data.filter(row => row.clientId === clientId && row.isActive) : []
+      setPolicies(current => current?.clientId === clientId ? { ...current, groups: active,
+        groupsError: scopedLoaded ? '' : scoped?.error || 'Attendance policies could not be loaded. Refresh to try again.' } : current)
       setReviewScope(current => {
         const requestedIds = current.startsWith('groups:') ? idsFrom(current.slice(7)) : []
         if (requestedIds.some(id => !active.some(group => group.id === id))) return current
@@ -105,17 +118,21 @@ export default function PayrollAttendancePage() {
         if (requestedIds.length === 1) return `group:${requestedIds[0]}`
         if (current.startsWith('groups:')) return current
         if (current === 'all' && active.length) return current
-        if (current.startsWith('batch:')) return current
-        return active.some(group => `group:${group.id}` === current) ? current : active.length ? 'all' : ''
+        if (current.startsWith('batch:') || current.startsWith('default:')) return current
+        if (active.some(group => `group:${group.id}` === current)) return current
+        return active.length ? 'all' : ''
       })
-      setGroupsLoaded(true)
-    }).catch(() => {
+    })
+    void getDefaultPayrollAttendancePolicyResult(clientId).catch(() => null).then(result => {
       if (!activeRequest) return
-      setGroupsError('Attendance policies could not be loaded. Refresh to try again.')
-      setGroupsLoaded(true)
+      const configuration = result?.ok && result.data?.clientId === clientId ? result.data : null
+      setPolicies(current => current?.clientId === clientId ? { ...current, defaultPolicy: configuration,
+        defaultError: configuration ? '' : result?.error || 'The default attendance policy could not be loaded.' } : current)
     })
     return () => { activeRequest = false }
-  }, [clientId])
+  }, [clientId, policiesReload])
+
+  const selectedDefault = reviewScope === defaultKey ? defaultPolicy : null
 
   const selectedGroups = useMemo(() => {
     if (reviewScope === 'all') return groups
@@ -133,10 +150,19 @@ export default function PayrollAttendancePage() {
   }, [groups, reviewScope])
   const mixedAttendanceModes = new Set(selectedGroups.map(group => group.attendanceMode || 'Legacy')).size > 1
   const selectedGroup = useMemo(() => {
+    if (selectedDefault) {
+      return {
+        id: 0, clientId, clientName: '', policyBatchId: defaultKey, name: defaultPolicyLabel,
+        attendanceMode: 'Monthly' as const, workLocationId: 0, workLocationName: 'All locations', department: '', designation: '',
+        workWeek: selectedDefault.workWeek, attendanceCycleStartDay: selectedDefault.attendanceCycleStartDay,
+        attendanceCycleEndDay: selectedDefault.attendanceCycleEndDay, payrollReportGenerationDay: selectedDefault.payrollReportGenerationDay ?? selectedDefault.attendanceCycleEndDay,
+        isActive: true, employeeIds: focusedEmployeeIds ?? [], employeeCount: focusedEmployeeIds?.length ?? 0, employeeNames: ''
+      }
+    }
     if (!selectedGroups.length || mixedAttendanceModes) return null
-    const focusedIds = focusedEmployeeIds.filter(id => selectedGroups.some(group => group.employeeIds.includes(id)))
-    if (selectedGroups.length === 1 && !focusedEmployeeIds.length) return selectedGroups[0]
-    const employeeIds = focusedEmployeeIds.length ? focusedIds : Array.from(new Set(selectedGroups.flatMap(group => group.employeeIds)))
+    const focusedIds = focusedEmployeeIds?.filter(id => selectedGroups.some(group => group.employeeIds.includes(id)))
+    if (selectedGroups.length === 1 && !focusedEmployeeIds) return selectedGroups[0]
+    const employeeIds = focusedIds ?? Array.from(new Set(selectedGroups.flatMap(group => group.employeeIds)))
     const base = selectedGroups[0]
     return {
       ...base,
@@ -149,7 +175,7 @@ export default function PayrollAttendancePage() {
       employeeCount: employeeIds.length,
       employeeNames: ''
     }
-  }, [focusedEmployeeIds, reviewScope, selectedGroups, mixedAttendanceModes])
+  }, [clientId, defaultKey, selectedDefault, focusedEmployeeIds, reviewScope, selectedGroups, mixedAttendanceModes])
   const reviewScopeOptions = useMemo(() => {
     const batchOptions = Array.from(groups.reduce((map, group) => {
       const key = policyBatchKey(group)
@@ -161,23 +187,31 @@ export default function PayrollAttendancePage() {
       .map(([key, rows]) => ({ value: `batch:${key}`, label: `${policyBatchName(rows)} - ${Array.from(new Set(rows.flatMap(row => row.employeeIds))).length} employees` }))
     const allEmployeeCount = Array.from(new Set(groups.flatMap(group => group.employeeIds))).length
     const options = [
-      { value: 'all', label: `All attendance policies - ${allEmployeeCount} employees` },
+      ...(groups.length ? [{ value: 'all', label: `All scoped attendance policies - ${allEmployeeCount} employees` }] : []),
       ...batchOptions,
-      ...groups.map(group => ({ value: `group:${group.id}`, label: `${group.name} - ${group.workLocationName || 'Location'}` }))
+      ...groups.map(group => ({ value: `group:${group.id}`, label: `${group.name} - ${group.workLocationName || 'Location'}` })),
+      ...(defaultPolicy ? [{ value: defaultKey, label: defaultPolicyLabel }] : [])
     ]
     return reviewScope.startsWith('groups:') && selectedGroups.length ? [{ value: reviewScope, label: selectedGroups.length === 1 ? `${selectedGroups[0].name} - ${selectedGroups[0].workLocationName || 'Location'}` : `${selectedGroups.length} selected policies` }, ...options] : options
-  }, [groups, reviewScope, selectedGroups])
+  }, [groups, reviewScope, selectedGroups, defaultKey, defaultPolicy])
 
+  const changeClient = (id: number) => {
+    if (id === clientId) return
+    setPolicies(null)
+    setClientId(id); setReviewScope(''); setRequestedBatchId(''); setFocusedEmployeeIds(undefined)
+  }
   const headerClient = <PageHeaderPortal slot="attendance-review-client-controls">
-    {!clientScoped && !assistant && <label className="attendance-review-client"><span><TeamOutlined /> Client</span><SearchSelect testId="attendance-client-select" value={clientId || ''} placeholder="Select client" onChange={value => { setClientId(Number(value)); setGroups([]); setGroupsLoaded(false); setReviewScope(''); setRequestedBatchId(''); setFocusedEmployeeIds([]) }} options={clients.map(clientChoice)} /></label>}
+    {!clientScoped && !assistant && <label className="attendance-review-client"><span><TeamOutlined /> Client</span><SearchSelect testId="attendance-client-select" value={clientId || ''} placeholder="Select client" onChange={value => changeClient(Number(value))} options={clients.map(clientChoice)} /></label>}
   </PageHeaderPortal>
-  const clientControl = <label className="attendance-review-field attendance-review-policy"><span><ApartmentOutlined /> Attendance policy</span><SearchSelect testId="attendance-policy-select" value={groupsLoaded && reviewScopeOptions.some(option => option.value === reviewScope) ? reviewScope : ''} placeholder={!clientId ? 'Select client first' : !groupsLoaded ? 'Loading policies...' : 'Select attendance policy'} disabled={!clientId || !groupsLoaded || !groups.length} onChange={value => { setReviewScope(value); setRequestedBatchId(''); setFocusedEmployeeIds([]) }} options={reviewScopeOptions} /></label>
-  usePayrollAgenticPage({ clientId, task: 'attendance', period: routeContext.period, onClientChange: id => { setClientId(id); setGroupsLoaded(false); setReviewScope(''); setRequestedBatchId(''); setFocusedEmployeeIds([]) } })
+  const clientControl = <label className="attendance-review-field attendance-review-policy"><span><ApartmentOutlined /> Attendance policy</span><SearchSelect testId="attendance-policy-select" value={reviewScopeOptions.some(option => option.value === reviewScope) ? reviewScope : ''} placeholder={!clientId ? 'Select client first' : loadingPolicies ? 'Loading policies...' : 'Select attendance policy'} disabled={!clientId || !reviewScopeOptions.length} onChange={value => { setReviewScope(value); setRequestedBatchId(''); setFocusedEmployeeIds(undefined) }} options={reviewScopeOptions} /></label>
+  usePayrollAgenticPage({ clientId, task: 'attendance', period: routeContext.period, onClientChange: changeClient })
+  const selectedGroupIds = selectedGroups.map(group => group.id)
+  const policyBatchId = selectedDefault ? defaultKey : reviewScope.startsWith('batch:') ? reviewScope.slice(6)
+    : routeContext.clientId === clientId && routeContext.groupIds.length === selectedGroupIds.length && selectedGroupIds.every(id => routeContext.groupIds.includes(id)) ? requestedBatchId : ''
   const onPayrollNavigate: AttendancePayrollNavigate = (step, scope) => {
     if (assistant) { if (step === 'employees') assistant.done(); else void assistant.open({ kind: 'payroll', clientId, period: scope.month, employeeIds: scope.employeeIds || selectedGroup?.employeeIds || [] }); return }
     navigate(attendancePayrollUrl({ clientId, period: scope.month,
-    groupIds: selectedGroups.map(group => group.id), employeeIds: scope.employeeIds || selectedGroup?.employeeIds || [], workLocationId: scope.workLocationId,
-    policyBatchId: reviewScope.startsWith('batch:') ? reviewScope.slice(6) : routeContext.clientId === clientId && routeContext.groupIds.length === selectedGroups.length && selectedGroups.every(group => routeContext.groupIds.includes(group.id)) ? requestedBatchId : '' }, step))
+      groupIds: selectedGroupIds, employeeIds: scope.employeeIds || selectedGroup?.employeeIds || [], workLocationId: scope.workLocationId, policyBatchId }, step))
   }
 
   if (clientError || clientsLoading) return <section className="pay-runs payroll-attendance-page">
@@ -194,7 +228,7 @@ export default function PayrollAttendancePage() {
     </div>
   </section>
 
-  if (!groupsLoaded) return <section className="pay-runs payroll-attendance-page">
+  if (loadingPolicies) return <section className="pay-runs payroll-attendance-page">
     {headerClient}
     <PageHeaderPortal slot="attendance-review-page-controls"><div className="attendance-review-toolbar">{clientControl}</div></PageHeaderPortal>
     <div className="card attendance-policy-empty">
@@ -206,14 +240,15 @@ export default function PayrollAttendancePage() {
     {headerClient}
     <PageHeaderPortal slot="attendance-review-page-controls"><div className="attendance-review-toolbar">{clientControl}</div></PageHeaderPortal>
     <div className="card attendance-policy-empty">
-      <div className="attendance-empty-copy"><h3>{groupsError ? 'Unable to load attendance policies' : mixedAttendanceModes ? 'Select one attendance input mode' : groups.length ? 'Selected attendance policy is unavailable' : 'No attendance policy configured'}</h3><p>{groupsError || (mixedAttendanceModes ? 'These policies use different monthly and date-wise attendance inputs. Select a specific policy above to review and save its employees.' : groups.length ? 'Choose an available attendance policy above to continue.' : 'Create an attendance policy in Settings for the selected client before reviewing attendance.')}</p></div>
+      <div className="attendance-empty-copy"><h3>{groupsError ? 'Unable to load attendance policies' : mixedAttendanceModes ? 'Select one attendance input mode' : 'Selected attendance policy is unavailable'}</h3><p>{groupsError || (mixedAttendanceModes ? 'These policies use different monthly and date-wise attendance inputs. Select a specific policy above to review and save its employees.' : reviewScope === defaultKey && defaultError || !groups.length && defaultError || 'Choose an available attendance policy above to continue.')}</p>
+        {(groupsError || defaultError) && <Button icon={<ReloadOutlined />} onClick={() => setPoliciesReload(value => value + 1)}>Retry policies</Button>}</div>
     </div>
   </section>
 
   return <section className="pay-runs payroll-attendance-page">
     {headerClient}
-    <PayrollLocationAttendance key={`${clientId}:${reviewScope}`} clientId={clientId} group={selectedGroup} groupIds={selectedGroups.map(group => group.id)}
-      policyBatchId={reviewScope.startsWith('batch:') ? reviewScope.slice(6) : routeContext.clientId === clientId && routeContext.groupIds.length === selectedGroups.length && selectedGroups.every(group => routeContext.groupIds.includes(group.id)) ? requestedBatchId : ''}
-      reviewMonth={routeContext.period} initialLocationId={routeContext.workLocationId} clientControl={clientControl} onPayrollNavigate={onPayrollNavigate} onMessage={(message, type: ToastType = 'success') => toast(message, type)} />
+    <PayrollLocationAttendance key={`${clientId}:${reviewScope}`} clientId={clientId} group={selectedGroup} groupIds={selectedGroupIds}
+      policyBatchId={policyBatchId} focusedEmployeeIds={selectedDefault ? focusedEmployeeIds : undefined}
+      reviewMonth={routeContext.period} initialLocationId={routeContext.clientId === clientId ? routeContext.workLocationId : undefined} clientControl={clientControl} onPayrollNavigate={onPayrollNavigate} onMessage={(message, type: ToastType = 'success') => toast(message, type)} />
   </section>
 }

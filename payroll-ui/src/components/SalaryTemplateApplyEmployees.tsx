@@ -2,14 +2,15 @@ import { useEffect, useRef, useState } from 'react'
 import { getJsonResult } from '../services/apiClient'
 import { notifyEmployeeMasterSaved } from '../services/employeeMasterChanges'
 import { prepareEmployeeSalaryAssignment } from '../services/employeeSalaryAssignmentService'
-import { startEmployeeImport } from '../services/settingsService'
+import { reviewSalaryTemplateCtcImpact, startEmployeeImport, type SalaryTemplateRevisionApproval } from '../services/settingsService'
 import type { Employee, Structure, WorkLocation } from '../types/payroll'
 import EmployeeBulkSalaryAssignmentModal, { type SalaryAssignmentRequest, type SalaryAssignmentReview } from './EmployeeBulkSalaryAssignmentModal'
 import EmployeeImportJobProgress, { type TrackedEmployeeJob } from './EmployeeImportJobProgress'
 import { useToast } from './ToastProvider'
 
-export default function SalaryTemplateApplyEmployees({ clientId, clientName, template, locations, onClose }: {
+export default function SalaryTemplateApplyEmployees({ clientId, clientName, template, locations, onClose, revision }: {
   clientId: number; clientName: string; template: Structure; locations: WorkLocation[]; onClose: () => void
+  revision?: { expected: Structure; draftVersion?: string; onApply: (approval: SalaryTemplateRevisionApproval) => Promise<void>; onSaveWithoutRevision?: () => Promise<void> }
 }) {
   const notify = useToast()
   const [employees, setEmployees] = useState<Employee[]>([])
@@ -17,11 +18,12 @@ export default function SalaryTemplateApplyEmployees({ clientId, clientName, tem
   const requestScope = useRef<AbortController | null>(null)
   const dismiss = useRef(onClose)
   dismiss.current = onClose
+  const reviewingRevision = !!revision
 
   useEffect(() => {
     const controller = new AbortController()
     requestScope.current = controller
-    void getJsonResult<Employee[]>('/api/employees', [], { loader: false, toast: false, signal: controller.signal }).then(result => {
+    if (!reviewingRevision) void getJsonResult<Employee[]>('/api/employees', [], { loader: false, toast: false, signal: controller.signal }).then(result => {
       if (controller.signal.aborted) return
       if (!result.ok || !Array.isArray(result.data)) {
         notify('Template saved. Employee assignments could not be loaded. Apply it later from Employee Master.', 'warning')
@@ -33,7 +35,7 @@ export default function SalaryTemplateApplyEmployees({ clientId, clientName, tem
       else dismiss.current()
     })
     return () => controller.abort()
-  }, [clientId, notify])
+  }, [clientId, notify, reviewingRevision])
 
   const onAssign = async (assignment: SalaryAssignmentRequest): Promise<SalaryAssignmentReview | undefined> => {
     const scope = requestScope.current
@@ -47,7 +49,7 @@ export default function SalaryTemplateApplyEmployees({ clientId, clientName, tem
     if (scope.signal.aborted) return
     const { ready, alreadyAssigned, blocked, file, reviewToken, decisions } = prepared
     if (!ready && !blocked.length) {
-      notify(`${alreadyAssigned} employees already have this salary template.`, 'info')
+      notify(`${template.name} is already assigned to all ${alreadyAssigned} selected employees.`, 'info')
       onClose()
       return
     }
@@ -66,14 +68,27 @@ export default function SalaryTemplateApplyEmployees({ clientId, clientName, tem
     await apply()
   }
 
-  if (job) return <EmployeeImportJobProgress tracked={job} launch={{ open: false, state: 'uploading', percent: 0, summary: { totalRows: 0 } }} open onClose={onClose}
+  if (job) return <EmployeeImportJobProgress tracked={job} open onClose={onClose}
     onFinished={result => {
       if (result.jobId !== job.id) return
       if (result.updated) notifyEmployeeMasterSaved(clientId)
       window.dispatchEvent(new Event('hrms:actions-changed'))
     }} />
-  if (!employees.length) return null
+  if (!employees.length && !revision) return null
   return <EmployeeBulkSalaryAssignmentModal clientId={clientId} clientName={clientName} employees={employees} locations={locations}
-    templates={[template]} initialTemplateId={String(template.id)} afterTemplateSave loading={false} filtered={false}
-    canRemoveTestPayroll={false} onCancel={onClose} onAssign={onAssign} />
+    templates={[template]} initialTemplateId={String(template.id)} afterTemplateSave={!revision} loading={false} filtered={false}
+    canRemoveTestPayroll={false} onCancel={onClose} onAssign={onAssign}
+    ctcImpact={revision ? {
+      onSaveWithoutRevision: revision.onSaveWithoutRevision,
+      onReview: async effectiveMonth => {
+        const result = await reviewSalaryTemplateCtcImpact(clientId, template, revision.expected, effectiveMonth, requestScope.current?.signal, revision.draftVersion)
+        if (!result.ok || !result.data || !Array.isArray(result.data.rows) || !result.data.reviewToken)
+          throw new Error(result.error || 'Unable to load the CTC impact. Review the template again.')
+        return result.data
+      },
+      onApply: async approval => {
+        await revision.onApply(approval)
+        notifyEmployeeMasterSaved(clientId)
+      },
+    } : undefined} />
 }

@@ -1,5 +1,17 @@
 import { getJsonResult, postJson } from './apiClient'
 
+export type PfWageCeilingInput = { effectiveFrom: string; monthlyWageCeiling: number }
+
+export type PfWageCeilingVersion = PfWageCeilingInput & { id: string; versionNumber: number }
+
+const wageCeilingEndpoint = '/api/payroll/pf-wage-ceilings'
+
+export const getPfWageCeilings = () =>
+  getJsonResult<PfWageCeilingVersion[]>(wageCeilingEndpoint, [], { toast: false })
+
+export const publishPfWageCeiling = (input: PfWageCeilingInput) =>
+  postJson<PfWageCeilingInput, PfWageCeilingVersion | null>(wageCeilingEndpoint, input, null, { toast: false })
+
 export type PfContributionRule = {
   componentId: string
   ratePercent: number

@@ -45,7 +45,8 @@ import RecruitmentImportedJourneys from './RecruitmentImportedJourneys'
 import RecruitmentOfferDeleteAction from './RecruitmentOfferDeleteAction'
 import { allRecruitmentOffers, type OfferListRecord } from '../utils/recruitmentOfferLists'
 import { wasRosterOfferSent } from '../utils/recruitmentRosterMail'
-import RecruitmentOfferMail from './RecruitmentOfferMail'
+import RecruitmentOfferMail, { OfferMailProgress } from './RecruitmentOfferMail'
+import { useRecruitmentOfferMail } from '../hooks/useRecruitmentOfferMail'
 import RecruitmentOfferEmailStatus, { offerEmailRowClass, offerEmailState } from './RecruitmentOfferEmailStatus'
 import { RecruitmentOfferResumeActions } from './RecruitmentOfferResumeActions'
 import { hasRecruitmentPermission } from '../utils/requisitionAccess'
@@ -111,6 +112,9 @@ export default function RecruitmentTalentWorkspace({ mode, initialClientId = 0, 
   const canDeleteRecruitmentData = Boolean(session?.user.permissions.includes('settings.manage'))
   const canManageOffers = hasRecruitmentPermission(session?.user, 'recruitment.offer.manage', 'recruitment.proposal.manage')
   const canIssueOffers = hasRecruitmentPermission(session?.user, 'recruitment.offer.issue')
+  const showOfferMailProgress = mode === 'offers' && !negotiationMode && canIssueOffers && !!initialClientId
+  const offerMailScope = JSON.stringify([session?.user.id, session?.user.clientAccessMode, session?.user.assignedClientIds, session?.user.recruitmentScopeMode, session?.user.recruitmentLocationIds])
+  const offerMail = useRecruitmentOfferMail(initialClientId, showOfferMailProgress, offerMailScope)
   const canCloseOffers = hasRecruitmentPermission(session?.user, 'recruitment.offer.manage')
   const canOpenEmployeeLists = hasRecruitmentPermission(session?.user, 'recruitment.candidate.manage', 'recruitment.offer.manage', 'recruitment.offer.issue')
   const canScheduleInterviews = !!session?.user.permissions.some(permission => ['recruitment.interview.schedule', 'recruitment.manage', 'settings.manage'].includes(permission))
@@ -140,7 +144,8 @@ export default function RecruitmentTalentWorkspace({ mode, initialClientId = 0, 
   useEffect(() => { if (mode === 'interviews') void getInternalInterviewCapabilities().then(value => setInternalInterviewsEnabled(value.enabled)) }, [mode])
   const [offers, setOffers] = useState<RecruitmentOffer[]>([])
   const [offerRoster, setOfferRoster] = useState<{ clientId: number; rows: DocumentRosterRow[] }>({ clientId: 0, rows: [] })
-  const [rosterMailRequest, setRosterMailRequest] = useState<{ row: DocumentRosterRow; resend: boolean } | null>(null)
+  const [rosterMailRequest, setRosterMailRequest] = useState<{ clientId: number; ids: number[]; resend?: boolean } | null>(null)
+  useEffect(() => { setRosterMailRequest(null) }, [initialClientId, offerMailScope])
   const [rosterOfferEdit, setRosterOfferEdit] = useState<DocumentRosterRow | null>(null)
   const [rosterOpenRequest, setRosterOpenRequest] = useState(0)
   const [candidateDraft, setCandidateDraft] = useState<SaveRecruitmentCandidate | null>(null)
@@ -775,12 +780,12 @@ export default function RecruitmentTalentWorkspace({ mode, initialClientId = 0, 
           canUpload={canUploadOfferResume} onUploaded={() => window.dispatchEvent(new Event('recruitment:roster-changed'))} />
       </div>}
       <div className="offer-row-action-group">
-        {canIssueOffers && !sentOnly && roster?.canEmailOffer && !wasRosterOfferSent(roster) && <Button size="small" type="primary" icon={<MailOutlined />} onClick={() => setRosterMailRequest({ row: roster, resend: false })}>
+        {canIssueOffers && !sentOnly && roster?.canEmailOffer && !wasRosterOfferSent(roster) && <Button size="small" type="primary" icon={<MailOutlined />} onClick={() => setRosterMailRequest({ clientId: roster.clientId, ids: [roster.id] })}>
           Email offer
         </Button>}
         {canIssueOffers && sentOnly && roster && <Button size="small" type="primary" icon={<MailOutlined />} disabled={!roster.canResendOffer}
           title={roster.canResendOffer ? 'Email the offer with current Employee Master details' : roster.offerMailMessage}
-          onClick={() => setRosterMailRequest({ row: roster, resend: true })}>Resend</Button>}
+          onClick={() => setRosterMailRequest({ clientId: roster.clientId, ids: [roster.id], resend: true })}>Resend</Button>}
         {canIssueOffers && <Button size="small" icon={<MailOutlined />} onClick={() => setOfferConversation({ clientId: row.clientId, sourceId: row.sourceId, sourceType: row.sourceType, candidateName: row.candidateName })}>Mailbox</Button>}
         {roster && (canManageOffers || canManageCandidates) && <Button size="small" icon={<EditOutlined />} onClick={() => setRosterOfferEdit(roster)}>Update</Button>}
         {!roster && canOpenEmployeeLists && <Button size="small" onClick={() => setRosterOpenRequest(value => value + 1)}>Open employee lists</Button>}
@@ -943,7 +948,7 @@ export default function RecruitmentTalentWorkspace({ mode, initialClientId = 0, 
         {!agenticFinalOffer.canRequestFinalOffer && !agenticFinalOffer.finalApprovalWorkflowInstanceId && <Alert showIcon type="warning" message="Final offer request is not available at the current stage." description="Review the job MoM, signatures and approval configuration through Hiring journey & MoM." />}
       </Space>}
     </Modal>
-    {(mode === 'offers' && !negotiationMode || mode === 'candidates' && new URLSearchParams(location.search).get('pool') === 'client') && <RecruitmentDocumentRosterLauncher clientId={initialClientId} onChanged={load} openRequest={rosterOpenRequest} />}
+    {(mode === 'offers' && !negotiationMode || mode === 'candidates' && new URLSearchParams(location.search).get('pool') === 'client') && <RecruitmentDocumentRosterLauncher clientId={initialClientId} onChanged={load} openRequest={rosterOpenRequest} mailFeed={showOfferMailProgress ? offerMail : undefined} />}
     {mode === 'candidates' && (new URLSearchParams(location.search).get('pool') === 'client' ? <>
       <RecruitmentRecordList emptyText={initialClientId ? "No candidate profiles for this client." : "Select a client to view its candidate profiles."} hiddenCardColumns={["candidateCode"]} rows={candidates.filter(row => initialClientId > 0 && row.clientId === initialClientId)} title={row => row.candidateName} subtitle={row => row.candidateCode} filters={[{ key: 'status', label: 'Status', value: row => row.profileStatus }, { key: 'source', label: 'Source', value: row => row.sourceType || '' }]} exportFileName="client-candidate-profiles" actions={row => <Button size="small" onClick={() => void openCandidate(row.id)}>View profile</Button>} columns={[
         { key: 'candidateCode', label: 'Candidate code' }, { key: 'candidateName', label: 'Candidate' }, { key: 'email', label: 'Email' }, { key: 'phone', label: 'Phone' }, { key: 'profileStatus', label: 'Status' },
@@ -1004,7 +1009,12 @@ export default function RecruitmentTalentWorkspace({ mode, initialClientId = 0, 
       {negotiationMode ? <Tabs className="negotiation-list-tabs" items={[
         { key: 'candidates', label: 'Candidate terms', children: <RecruitmentRecordList rows={applications} title={row => row.candidateName} subtitle={row => row.positionTitle} exportFileName="candidate-negotiation" filters={[{ key: 'job', label: 'Job', value: row => row.positionTitle }]} actions={row => <RecruitmentNegotiationAction applicationId={row.id} onSaved={refreshInterviewData} />} columns={[{ key: 'candidateName', label: 'Candidate' }, { key: 'positionTitle', label: 'Job' }, { key: 'currentStage', label: 'Stage' }]} /> },
         { key: 'offers', label: 'Offers & approvals', children: offerList() },
-      ]} /> : <RecruitmentOfferJoiningWorkspace key={`joining:${initialClientId}`} clientId={initialClientId} offers={offerList} offerCount={offers.length} rosterOfferCount={offerRosterRows.length} sentRosterOfferCount={canIssueOffers && initialClientId ? offerRosterRows.filter(wasRosterOfferSent).length : undefined} onChanged={async () => { await load(); window.dispatchEvent(new Event('recruitment:roster-changed')) }} onOpenMailbox={canIssueOffers ? row => setOfferConversation({ clientId: row.clientId, sourceId: row.sourceType === 'Roster' ? row.rosterRowId || row.sourceId : row.offerId, sourceType: row.sourceType, candidateName: row.candidateName }) : undefined} canAccept={!!session && (session.user.clientId == null && session.user.roles.includes('super_admin') || session.user.permissions.some(permission => ['recruitment.manage', 'settings.manage', 'recruitment.offer.issue'].includes(permission)))} />}
+      ]} /> : <RecruitmentOfferJoiningWorkspace key={`joining:${initialClientId}`} clientId={initialClientId} offers={offerList} offerCount={offers.length} rosterOfferCount={offerRosterRows.length}
+        sentRosterOfferCount={canIssueOffers && initialClientId ? offerRosterRows.filter(wasRosterOfferSent).length : undefined}
+        mailProgress={showOfferMailProgress && <OfferMailProgress key={offerMailScope} jobs={offerMail.jobs} trackedJobId={offerMail.trackedJobId}
+          loading={offerMail.loading} error={offerMail.error} onRefresh={offerMail.refresh} openRequestedJob
+          onRetry={ids => setRosterMailRequest({ clientId: initialClientId, ids })} />}
+        onChanged={async () => { await load(); window.dispatchEvent(new Event('recruitment:roster-changed')) }} onOpenMailbox={canIssueOffers ? row => setOfferConversation({ clientId: row.clientId, sourceId: row.sourceType === 'Roster' ? row.rosterRowId || row.sourceId : row.offerId, sourceType: row.sourceType, candidateName: row.candidateName }) : undefined} canAccept={!!session && (session.user.clientId == null && session.user.roles.includes('super_admin') || session.user.permissions.some(permission => ['recruitment.manage', 'settings.manage', 'recruitment.offer.issue'].includes(permission)))} />}
     </>}
 
     <CandidateEditorDrawer draft={candidateDraft} clients={clients} onChange={setCandidateDraft} onClose={() => setCandidateDraft(null)} onSubmit={() => void saveCandidateDraft()} />
@@ -1074,11 +1084,11 @@ export default function RecruitmentTalentWorkspace({ mode, initialClientId = 0, 
         window.dispatchEvent(new Event('recruitment:roster-changed'))
         notify('Offer saved.', 'success')
       }} />}
-    {rosterMailRequest?.row.clientId === initialClientId && <RecruitmentOfferMail key={`${rosterMailRequest.row.id}:${rosterMailRequest.resend}`} clientId={initialClientId}
-      ids={[rosterMailRequest.row.id]} retryFailed resend={rosterMailRequest.resend} onClose={() => setRosterMailRequest(null)} onQueued={job => {
+    {canIssueOffers && rosterMailRequest?.clientId === initialClientId && <RecruitmentOfferMail key={`${initialClientId}:${rosterMailRequest.ids.join(',')}:${rosterMailRequest.resend}`} clientId={initialClientId}
+      ids={rosterMailRequest.ids} retryFailed resend={rosterMailRequest.resend} onClose={() => setRosterMailRequest(null)} onQueued={job => {
         setRosterMailRequest(null)
-        window.dispatchEvent(new Event('recruitment:roster-changed'))
-        notify(job.totalEmails ? `${job.totalEmails} offer email queued.` : 'No new offer email was queued. Check the row status.', job.totalEmails ? 'success' : 'info')
+        if (job.totalEmails) offerMail.track(job)
+        notify(job.totalEmails ? `${job.totalEmails} offer email${job.totalEmails === 1 ? '' : 's'} queued. See email progress.` : 'No new offer email was queued. Check the row status.', job.totalEmails ? 'success' : 'info')
       }} />}
     <Modal className="recruitment-offer-mail-modal" open={!!offerDocumentRelease} title={releaseIntent?.requiresApproval ? 'Submit offer for approval' : 'Send offer email'} width="min(900px, 96vw)" okText={releaseIntent?.requiresApproval ? 'Submit for approval' : 'Send email'} confirmLoading={offerDocumentBusy} closable={!offerDocumentBusy} maskClosable={false} onCancel={() => { if (!offerDocumentBusy) { setOfferDocumentRelease(null); releaseAgent.cancel() } }} onOk={() => void releaseOfferWithDocuments()} okButtonProps={{ disabled: !releaseIntent || !offerDocuments.ready || (releaseSendsEmail && (!offerComposer.ready || offerComposer.uploading || !!offerComposer.validationError)) || offerDocumentBusy }} cancelButtonProps={{ disabled: offerDocumentBusy }}>
       {!releaseIntent && <Alert type={offerReleaseIntent.error ? 'error' : 'info'} showIcon message={offerReleaseIntent.error || 'Checking offer approval requirements…'} action={offerReleaseIntent.error ? <Button onClick={() => setOfferReleaseIntentRevision(value => value + 1)}>Retry</Button> : undefined} />}

@@ -118,13 +118,17 @@ export function useEmployeeProfileCompletion(rows: Employee[], clients: Client[]
     } finally { setSaving(false) }
   }
   const rowSelection: TableRowSelection<Employee> | undefined = canSend ? { selectedRowKeys: selectedIds, onChange: keys => setSelection(keys.map(Number)), getCheckboxProps: row => ({ disabled: !eligible(row), title: eligible(row) ? 'Select employee for reminder' : disabledReason(row) }) } : undefined
+  const bulkActionFor = (employees: Employee[]) => {
+    const recipients = employees.filter(eligible)
+    return canSend && recipients.length > 0 && <Button icon={<MailOutlined />} loading={previewing} onClick={() => void preview(recipients)}>Send missing-info link ({recipients.length})</Button>
+  }
   return {
     canSend, eligible, disabledReason,
     additionalMissing: (row: Employee) => byId.get(row.id)?.additionalMissing ?? [],
     rowSelection,
     selection: canSend ? (row: Employee) => <Checkbox checked={selectedIds.includes(row.id)} disabled={!eligible(row)} onChange={event => setSelection(event.target.checked ? [...new Set([...selectedIds, row.id])] : selectedIds.filter(id => id !== row.id))}>Select</Checkbox> : undefined,
     mailAction: (row: Employee, compact = false) => canSend && <Tooltip title={eligible(row) ? 'Preview the saved template with this employee\'s details' : disabledReason(row)}><span><Button className="employee-reminder-button" aria-label="Send link to fill missing details" size="small" icon={<MailOutlined />} disabled={!eligible(row) || previewing} onClick={() => void preview([row])}>{compact ? 'Send ESS link' : 'Send link to fill missing details'}</Button></span></Tooltip>,
-    bulkAction: canSend && selected.length > 0 && <Button icon={<MailOutlined />} loading={previewing} onClick={() => void preview(selected)}>Send missing-info link ({selected.length})</Button>,
+    bulkAction: bulkActionFor(selected), bulkActionFor,
     manageButton: canManage && <Button icon={<SettingOutlined />} onClick={() => { setManageClient(clientId || session?.user.clientId || 0); setManageOpen(true) }}>Manage</Button>,
     statusNotice: statusError && <Alert type="warning" showIcon message={statusError} action={<Button size="small" onClick={() => setRefresh(value => value + 1)}>Retry</Button>} />,
     dialogs: <>

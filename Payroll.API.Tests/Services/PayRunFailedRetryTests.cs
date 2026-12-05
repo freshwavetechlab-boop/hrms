@@ -22,6 +22,54 @@ public class PayRunFailedRetryTests
             ProcessingStartedAt = new(2026, 10, 1), ProcessingCompletedAt = new(2026, 10, 1, 0, 1, 0) };
     }
 
+    private static CreatePayRunRequest DefaultRequest() => new()
+    {
+        ClientId = 7, PayPeriod = "2026-09", PayDate = new(2026, 9, 30), TotalWorkingDays = 30,
+        AttendancePolicyBatchId = "default:7", IncludedEmployeeIds = [12, 11]
+    };
+
+    [Fact]
+    public void DefaultScopeRetryRetainsItsExactVirtualKeyAndExplicitRoster()
+    {
+        var request = DefaultRequest();
+        var run = Run(request);
+        run.AttendancePolicyBatchId = request.AttendancePolicyBatchId;
+        Assert.True(PayRunRepository.RequireDefaultRegularScopeSelection(request));
+        var saved = PayRunRepository.ReadFailedRetryRequest(run);
+        Assert.Equal("default:7", saved.AttendancePolicyBatchId);
+        Assert.Equal([12, 11], saved.IncludedEmployeeIds);
+        Assert.Empty(saved.AttendanceGroupIds);
+    }
+
+    [Theory]
+    [InlineData("foreign")]
+    [InlineData("noncanonical")]
+    [InlineData("group-list")]
+    [InlineData("single-group")]
+    [InlineData("implicit-roster")]
+    [InlineData("duplicate-employees")]
+    [InlineData("excluded-employees")]
+    [InlineData("off-cycle")]
+    public void DefaultScopeCannotBeReinterpretedAsAnImplicitOrGroupedRun(string change)
+    {
+        var request = DefaultRequest();
+        switch (change)
+        {
+            case "foreign": request.AttendancePolicyBatchId = "default:8"; break;
+            case "noncanonical": request.AttendancePolicyBatchId = "Default:7"; break;
+            case "group-list": request.AttendanceGroupIds = [15]; break;
+            case "single-group": request.AttendanceGroupId = 15; break;
+            case "implicit-roster": request.IncludedEmployeeIds = []; break;
+            case "duplicate-employees": request.IncludedEmployeeIds = [11, 11]; break;
+            case "excluded-employees": request.ExcludedEmployeeIds = [13]; break;
+            case "off-cycle": request.RunType = "Off Cycle"; break;
+        }
+        Assert.Throws<InvalidOperationException>(() => PayRunRepository.RequireDefaultRegularScopeSelection(request));
+        var run = Run(request);
+        run.AttendancePolicyBatchId = request.AttendancePolicyBatchId;
+        Assert.Throws<PayRunRetryConflictException>(() => PayRunRepository.ReadFailedRetryRequest(run));
+    }
+
     [Theory]
     [InlineData("Queued")]
     [InlineData("Processing")]

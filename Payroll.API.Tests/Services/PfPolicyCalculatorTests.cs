@@ -66,6 +66,68 @@ public class PfPolicyCalculatorTests
     }
 
     [Theory]
+    [InlineData(30, null, 16, 14, 1823.18)]
+    [InlineData(0, null, 0, 0, 0)]
+    [InlineData(25.5, 13d, 13, 12.5, 1572.23)]
+    public void InteractivePreviewUsesOnlyKnownPayableDaysAcrossTheCeilingChange(
+        double payable, double? before, double firstDays, double secondDays, double expectedPf)
+    {
+        var period = new PfPolicyPeriod(Start, End, [Version(1, Start), Version(2, new(2026, 9, 17), 25000m)], []);
+        var result = new PayrollSimulationResult();
+        var preview = PayRunRepository.ApplyPfPreviewAttendance(result, period, 30, (decimal)payable, (decimal?)before)!;
+        var pf = Calculate(preview, monthlyBase: 15414, paid: (decimal)payable);
+
+        Assert.Equal(new PayrollSimulationPfSplit(new(2026, 9, 17), 16, 14), result.PfPreviewSplit);
+        Assert.Equal((decimal)firstDays, pf.Segments[0].PayableDays);
+        Assert.Equal((decimal)secondDays, pf.Segments[1].PayableDays);
+        Assert.Equal((decimal)expectedPf, pf.Contribution);
+        Assert.All(pf.Segments, segment => Assert.Empty(segment.Attendance));
+        Assert.Throws<InvalidOperationException>(() => Calculate(period, paid: (decimal)payable));
+    }
+
+    [Fact]
+    public void PreviewNeedsAnExplicitValidSplitWhenMonthlyPayableIsAmbiguous()
+    {
+        var period = new PfPolicyPeriod(Start, End, [Version(1, Start), Version(2, new(2026, 9, 17), 25000m)], []);
+        var result = new PayrollSimulationResult();
+        Assert.Throws<InvalidOperationException>(() => PayRunRepository.ApplyPfPreviewAttendance(result, period, 30, 25.5m, null));
+        Assert.NotNull(result.PfPreviewSplit);
+        Assert.Throws<InvalidOperationException>(() => PayRunRepository.ApplyPfPreviewAttendance(result, period, 30, 25.5m, 11m));
+        Assert.Throws<InvalidOperationException>(() => PayRunRepository.ApplyPfPreviewAttendance(result, period, 29, 29, null));
+        var saved = period with { Days = Days(new(2026, 9, 11)) };
+        Assert.Same(saved, PayRunRepository.ApplyPfPreviewAttendance(result, saved, 30, 29.5m, null));
+    }
+
+    [Theory]
+    [InlineData("BASIC * 12%", "BASIC", 12, null)]
+    [InlineData("ROUND(MIN(BASIC, 15000) * 12%, 0)", "BASIC", 12, 0)]
+    [InlineData("IF(BASIC < 15000, BASIC * 13%, 15000 * 13%)", "BASIC", 13, null)]
+    [InlineData("MIN(BASIC * PAYABLE_DAYS / PAYROLL_DAYS, 25000) * 12%", "BASIC", 12, null)]
+    [InlineData("MIN(BASIC_EARNED, 25000) * 13%", "BASIC", 13, null)]
+    [InlineData("(BASIC + VDA) * 12%", "BASIC+VDA", 12, null)]
+    public void GlobalCeilingUsesTheTemplateWageBaseRateAndRounding(string formula, string basis, int rate, int? digits) =>
+        Assert.Equal((basis, (decimal)rate, digits), PayRunRepository.ReadGlobalPfFormula(formula));
+
+    [Theory]
+    [InlineData("BASIC+DA*12%")]
+    [InlineData("IF(BASIC>15000,15000*13%,BASIC*12%)")]
+    public void GlobalCeilingDoesNotGuessAnAmbiguousRate(string formula) =>
+        Assert.Null(PayRunRepository.ReadGlobalPfFormula(formula));
+
+    [Fact]
+    public void GlobalCeilingsReplaceOldFormulaCapsAndKeepEachTemplateRate()
+    {
+        var ceilings = new PfWageCeilingVersion[] { new("g1", 1, Start, 15000), new("g2", 2, new(2026, 9, 17), 25000) };
+        var row = Build(30, null, globalCeilings: ceilings);
+        using var json = JsonDocument.Parse(row.DetailsJson);
+        var lines = json.RootElement.EnumerateArray().ToDictionary(line => line.GetProperty("Id").GetString()!);
+        Assert.Equal(1823.18m, lines["PF"].GetProperty("amount").GetDecimal());
+        Assert.Equal(1975.12m, lines["EPF_ER"].GetProperty("amount").GetDecimal());
+        Assert.Equal(15193.2m, lines["PF"].GetProperty("pfPolicy").GetProperty("EpfWages").GetDecimal());
+        Assert.Equal(0m, Build(0, null, globalCeilings: ceilings).StatutoryDeductions);
+    }
+
+    [Theory]
     [InlineData("Draft", false)]
     [InlineData("Failed", false)]
     [InlineData("Queued", false)]
@@ -181,7 +243,8 @@ public class PfPolicyCalculatorTests
         Assert.True(PayRunRepository.HasAttendancePolicySnapshot("[{\"Id\":\"GROSS_EARNED\",\"attendancePolicy\":{\"SchemaVersion\":1}}]"));
     }
 
-    private static PayRunEmployee Build(decimal paid, PfPolicyPeriod? period, bool removePf = false, bool reclassifyPf = false)
+    private static PayRunEmployee Build(decimal paid, PfPolicyPeriod? period, bool removePf = false, bool reclassifyPf = false,
+        IReadOnlyList<PfWageCeilingVersion>? globalCeilings = null)
     {
         var repo = typeof(PayRunRepository); var sourceType = repo.GetNestedType("PayRunSourceEmployee", BindingFlags.NonPublic)!;
         var source = Activator.CreateInstance(sourceType)!;
@@ -194,6 +257,15 @@ public class PfPolicyCalculatorTests
         var lines = new List<object> { Line("101", "15414"), Line("110", "BASIC * PAYABLE_DAYS / PAYROLL_DAYS * 0.75%"), Line("201", "MIN(BASIC * PAYABLE_DAYS / PAYROLL_DAYS,15000) * 13%"), Line("202", "BASIC * PAYABLE_DAYS / PAYROLL_DAYS * 3.25%") };
         if (!removePf) lines.Add(Line("109", "MIN(BASIC * PAYABLE_DAYS / PAYROLL_DAYS,15000) * 12%", "false"));
         var setup = JsonSerializer.Serialize(new { salaryComponents = components, salaryStructures = new[] { new { id = "1", clientId = "11", active = true, annualCtc = "214380", lines } } });
+        if (globalCeilings is not null)
+        {
+            const BindingFlags privateStatic = BindingFlags.NonPublic | BindingFlags.Static;
+            var parsed = repo.GetMethod("ReadPayrollSetup", privateStatic)!.Invoke(null, [setup])!;
+            var structures = (System.Collections.IList)parsed.GetType().GetProperty("Structures")!.GetValue(parsed)!;
+            var versions = (IReadOnlyList<PfPolicyVersion>)repo.GetMethod("ApplicableGlobalPfVersions", privateStatic)!
+                .Invoke(null, [parsed, structures[0], globalCeilings, Start, End, null])!;
+            Set("PfPolicyPeriod", new PfPolicyPeriod(Start, End, versions, Days(defaultPaid: paid == 0 ? 0 : 1)));
+        }
         return (PayRunEmployee)repo.GetMethod("BuildEmployee", BindingFlags.NonPublic | BindingFlags.Static)!.Invoke(null, [0, source, setup, "2026-09", 30, paid, paid, Array.Empty<PayrollAdjustment>(), 0m, 0m, 0m, false, "TDS"])!;
     }
 }

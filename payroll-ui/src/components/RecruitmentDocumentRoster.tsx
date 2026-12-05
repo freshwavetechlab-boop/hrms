@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useLocation } from 'react-router-dom'
 import { Alert, Button, Drawer, Dropdown, Form, Input, InputNumber, Select, Space, Spin, Tabs, Tag } from 'antd'
 import { DownloadOutlined, FileTextOutlined, MessageOutlined, ReloadOutlined, RobotOutlined, UploadOutlined } from '@ant-design/icons'
 import DataTable, { type Column } from './DataTable'
@@ -18,7 +17,7 @@ import OfferLetterPreview from './OfferLetterPreview'
 import RecruitmentOfferEmailStatus, { offerEmailRowClass, rosterOfferEmailState } from './RecruitmentOfferEmailStatus'
 import { RecruitmentOfferResumeActions } from './RecruitmentOfferResumeActions'
 import { hasRecruitmentPermission } from '../utils/requisitionAccess'
-import { useRecruitmentOfferMail } from '../hooks/useRecruitmentOfferMail'
+import { useRecruitmentOfferMail, type RecruitmentOfferMailFeed } from '../hooks/useRecruitmentOfferMail'
 import { downloadRosterImportTemplate, isRosterImportTemplate, templateRosterMapping } from '../utils/recruitmentRosterTemplate'
 import RecruitmentRosterExchangeDrawer from './RecruitmentRosterExchangeDrawer'
 import RecruitmentOfferDeleteAction from './RecruitmentOfferDeleteAction'
@@ -32,8 +31,7 @@ import { useRecruitmentAgenticTask } from './agentic/RecruitmentAgenticContext'
 import type { RosterExchangeMode, RosterExchangeResult } from '../services/recruitmentRosterExchangeService'
 type AgenticBulkRosterMode = RosterExchangeMode | 'Release'
 
-export default function RecruitmentDocumentRosterLauncher({ clientId, onChanged, openRequest = 0 }: { clientId: number; onChanged: () => Promise<void>; openRequest?: number }) {
-  const location = useLocation()
+export default function RecruitmentDocumentRosterLauncher({ clientId, onChanged, openRequest = 0, mailFeed }: { clientId: number; onChanged: () => Promise<void>; openRequest?: number; mailFeed?: RecruitmentOfferMailFeed }) {
   const session = useAuthSession()
   const permissions = rosterPermissions(session?.user.permissions || [])
   const canOpen = permissions.canImport || permissions.canManageOffers || permissions.canRelease
@@ -64,9 +62,6 @@ export default function RecruitmentDocumentRosterLauncher({ clientId, onChanged,
     if (clientId > 0 && canOpen) void loadTemplates(false)
     return () => { requestVersion.current++ }
   }, [clientId, canOpen, loadTemplates])
-  useEffect(() => {
-    if (clientId > 0 && canOpen && new URLSearchParams(location.search).has('mailJobId')) { setOpen(true); void loadTemplates(true) }
-  }, [clientId, canOpen, location.search, loadTemplates])
   useEffect(() => {
     if (openRequest > 0 && clientId > 0 && canOpen) { setOpen(true); void loadTemplates(true) }
   }, [openRequest, clientId, canOpen, loadTemplates])
@@ -100,12 +95,12 @@ export default function RecruitmentDocumentRosterLauncher({ clientId, onChanged,
   if (!clientId || !canOpen) return null
   const ready = state.clientId === clientId && !state.loading && state.templates.length > 0
   return <><PageHeaderPortal slot="recruitment-page-controls"><Button icon={<UploadOutlined />} onClick={() => { setOpen(true); void loadTemplates(true) }}>Employee lists &amp; offer letters</Button></PageHeaderPortal>
-    {open && (ready ? <RecruitmentDocumentRoster key={clientId} clientId={clientId} templates={state.templates} initialAssistant={assistantRequest} bulkRequest={bulkRequest} onBulkComplete={completedBulk} onBulkReleaseComplete={completedRelease} onBulkCancel={closeRoster} onClose={closeRoster} onChanged={async () => { window.dispatchEvent(new Event('recruitment:roster-changed')); await onChanged() }} /> : <Drawer open title="Employee lists & offer letters" width="min(1380px, 98vw)" onClose={closeRoster} footer={<Button onClick={closeRoster}>Close</Button>}>
+    {open && (ready ? <RecruitmentDocumentRoster key={clientId} clientId={clientId} templates={state.templates} initialAssistant={assistantRequest} bulkRequest={bulkRequest} mailFeed={mailFeed} onBulkComplete={completedBulk} onBulkReleaseComplete={completedRelease} onBulkCancel={closeRoster} onClose={closeRoster} onChanged={async () => { window.dispatchEvent(new Event('recruitment:roster-changed')); await onChanged() }} /> : <Drawer open title="Employee lists & offer letters" width="min(1380px, 98vw)" onClose={closeRoster} footer={<Button onClick={closeRoster}>Close</Button>}>
       {state.clientId === clientId && state.error ? <Alert type="error" showIcon message={state.error} action={<Button onClick={() => void loadTemplates(true)}>Retry</Button>} /> : <Space><Spin size="small" /><span>Preparing offer letters…</span></Space>}
     </Drawer>)}</>
 }
 
-function RecruitmentDocumentRoster({ clientId, templates, onClose, onChanged, initialAssistant = 0, bulkRequest, onBulkComplete, onBulkReleaseComplete, onBulkCancel }: { clientId: number; templates: DocumentTemplate[]; onClose: () => void; onChanged: () => Promise<void>; initialAssistant?: number;
+function RecruitmentDocumentRoster({ clientId, templates, onClose, onChanged, initialAssistant = 0, bulkRequest, onBulkComplete, onBulkReleaseComplete, onBulkCancel, mailFeed }: { clientId: number; templates: DocumentTemplate[]; onClose: () => void; onChanged: () => Promise<void>; initialAssistant?: number; mailFeed?: RecruitmentOfferMailFeed;
   bulkRequest?: { request: number; mode: AgenticBulkRosterMode } | null; onBulkComplete?: (mode: RosterExchangeMode, result: RosterExchangeResult) => void; onBulkReleaseComplete?: (text: string) => void; onBulkCancel?: () => void }) {
   const session = useAuthSession()
   const canHardDelete = canHardDeleteRecruitmentOffers(session?.user)
@@ -132,7 +127,8 @@ function RecruitmentDocumentRoster({ clientId, templates, onClose, onChanged, in
   const [mailRequest, setMailRequest] = useState<{ ids: number[]; retryFailed: boolean; resend?: boolean } | null>(null)
   const [conversationRowId, setConversationRowId] = useState<number | null>(null)
   const [mobileFilters, setMobileFilters] = useState(false)
-  const mail = useRecruitmentOfferMail(clientId, canRelease, JSON.stringify([session?.user.id, session?.user.clientAccessMode, session?.user.assignedClientIds, session?.user.recruitmentScopeMode, session?.user.recruitmentLocationIds]))
+  const localMail = useRecruitmentOfferMail(clientId, canRelease && !mailFeed, JSON.stringify([session?.user.id, session?.user.clientAccessMode, session?.user.assignedClientIds, session?.user.recruitmentScopeMode, session?.user.recruitmentLocationIds]))
+  const mail = mailFeed ?? localMail
   const [edit, setEdit] = useState<DocumentRosterRow | null>(null)
   const [jdLinks, setJdLinks] = useState<RosterJobDescriptionLink[]>([]), [jdError, setJdError] = useState('')
   const [positionNames, setPositionNames] = useState<Record<string, string>>({})
@@ -323,10 +319,10 @@ function RecruitmentDocumentRoster({ clientId, templates, onClose, onChanged, in
         ] }}><Button disabled={busy}>More</Button></Dropdown>
       </Space></div>
     {canRelease && <Tabs className="document-roster-mail-tabs" activeKey={mailTab} onChange={key => setMailTab(key as RosterMailTab)} items={(['Not sent', 'Queued', 'Sent', 'Failed', 'All', ...(emailCounts.Unknown > 0 ? ['Unknown'] : [])] as RosterMailTab[]).map(tab => ({ key: tab, label: `${tab === 'Unknown' ? 'Check delivery' : tab} (${emailCounts[tab]})` }))} />}
-    <Alert type="info" showIcon message={canRelease ? `${selectedRows.length} selected in this view · ${selectedEmailReady.length} ready to email` : 'Review employee details and prepare offer letters'} description="Preview the current letter from its row. Email selected sends the offer PDF and document upload link together." />
+    <Alert type="info" showIcon message={canRelease ? `${selectedRows.length} selected in this view · ${selectedEmailReady.length} eligible for email review` : 'Review employee details and prepare offer letters'} description={canRelease ? 'Email selected checks each PDF and recipient before showing the send count.' : 'Preview the current letter from its row.'} />
     {locationError && <Alert type="warning" showIcon message={locationError} />}
     {jdError && <Alert type="warning" showIcon message={jdError} />}
-    {canRelease && <OfferMailProgress jobs={mail.jobs} loading={mail.loading} error={mail.error} onRefresh={mail.refresh} onRetry={ids => setMailRequest({ ids, retryFailed: true })} />}
+    {canRelease && <OfferMailProgress jobs={mail.jobs} trackedJobId={mail.trackedJobId} loading={mail.loading} error={mail.error} onRefresh={mail.refresh} onRetry={ids => setMailRequest({ ids, retryFailed: true })} />}
     {canRelease && selectedRows.some(row => !row.workLocationId) && <Alert type="warning" showIcon message="Link a work location before emailing the selected unlinked profiles." />}
     {error && <Alert closable type="error" showIcon message={error} onClose={() => setError('')} />}{notice && <Alert closable type={noticeState.type} showIcon message={notice} onClose={() => setNotice('')} />}
     <div className="document-roster-table"><DataTable key={`${mailTab}:${group}:${workLocationFilter}`} fillHeight hideSearch rowLabel="employees in this tab" rows={baseVisible} columns={rosterColumns} onVisibleRowsChange={onVisibleRowsChange} loading={loading} getRowId={row => row.id} rowClassName={row => offerEmailRowClass(rosterOfferEmailState(row))} title={`Employee list · ${canRelease ? mailTab : 'All'}`} exportFileName="employee-list-offer-letters" emptyText="No employee lists match these filters." rowSelection={{ selectedRowKeys: selected.filter(id => rows.some(row => row.id === id)), onChange: keys => setSelected(current => mergeRosterSelection(current, keys.map(Number), visible.map(row => row.id), rows.map(row => row.id))), getCheckboxProps: () => ({ disabled: busy }) }} actionsWidth={canHardDelete ? 410 : canRelease ? 290 : 190} actions={row => <Space wrap>
@@ -347,7 +343,14 @@ function RecruitmentDocumentRoster({ clientId, templates, onClose, onChanged, in
     {jdDetails && <><Tag color={jdDetails.source === 'Simple' ? 'green' : 'blue'}>{jdDetails.source === 'Simple' ? 'Simple JD' : 'Existing JD'}</Tag><p>{jdDetails.summary}</p>{jdDetails.rolePurpose && <><h3>Role purpose</h3><p>{jdDetails.rolePurpose}</p></>}{[{ title: 'Responsibilities', items: jdDetails.responsibilities }, { title: 'Skills', items: jdDetails.skills }, { title: 'Qualifications', items: jdDetails.qualifications }, { title: 'Certifications', items: jdDetails.certifications }, { title: 'Languages', items: jdDetails.languages }, { title: 'Benefits', items: jdDetails.benefits }].filter(section => section.items?.length).map(section => <section key={section.title}><h3>{section.title}</h3><ul>{section.items!.map((text, index) => <li key={index}>{text}</li>)}</ul></section>)}</>}
   </Drawer>
   {(importOpen || correcting) && <RecruitmentRosterExchangeDrawer key={`${clientId}:${correcting ? 'Update' : 'Insert'}`} clientId={clientId} templates={templates} existingRows={rows} initialGroup={group} mode={correcting ? 'Update' : 'Insert'} onClose={() => { setImportOpen(false); setCorrecting(false); if (bulkRequest) onBulkCancel?.() }} onDone={async result => { const mode = correcting ? 'Update' : 'Insert'; setImportOpen(false); setCorrecting(false); if (bulkRequest) onBulkComplete?.(mode, result); await load(); await onChanged(); setNotice(`${result.updated} updated, ${result.inserted} inserted, ${result.unchanged} unchanged, ${result.skipped} skipped. Open Preview offer to see the updated details.`) }} />}
-  {mailRequest && <RecruitmentOfferMail key={`${clientId}:${mailRequest.ids.join(',')}:${mailRequest.retryFailed}:${mailRequest.resend}`} clientId={clientId} ids={mailRequest.ids} retryFailed={mailRequest.retryFailed} resend={mailRequest.resend} onClose={() => setMailRequest(null)} onQueued={job => { setMailRequest(null); mail.refresh(); void load(); setSelected(current => current.filter(id => !job.items.some(item => item.rosterId === id && ['Queued', 'Sent', 'Skipped'].includes(item.status)))); setNotice(Number(job.totalEmails) > 0 ? `${job.totalEmails} offer email(s) queued. Each includes the offer PDF and document upload link.` : 'No new emails were queued. The selected offers are already sent or queued; check their status tabs.', Number(job.totalEmails) > 0 ? 'success' : 'info'); if (bulkRequest?.mode === 'Release' && Number(job.totalEmails) > 0 && job.items.length > 0 && job.items.every(item => ['Queued', 'Sent', 'Skipped'].includes(item.status))) onBulkReleaseComplete?.(`${job.totalEmails} offer emails queued or tracked. Delivery progress remains available in Notifications.`) }} />}
+  {mailRequest && <RecruitmentOfferMail key={`${clientId}:${mailRequest.ids.join(',')}:${mailRequest.retryFailed}:${mailRequest.resend}`} clientId={clientId} ids={mailRequest.ids} retryFailed={mailRequest.retryFailed} resend={mailRequest.resend} onClose={() => setMailRequest(null)} onQueued={job => {
+    setMailRequest(null)
+    if (Number(job.totalEmails) > 0) mail.track(job)
+    void load()
+    setSelected(current => current.filter(id => !job.items.some(item => item.rosterId === id && ['Queued', 'Sent', 'Skipped'].includes(item.status))))
+    setNotice(Number(job.totalEmails) > 0 ? `${job.totalEmails} offer email(s) queued. Each includes the offer PDF and document upload link.` : 'No new emails were queued. The selected offers are already sent or queued; check their status tabs.', Number(job.totalEmails) > 0 ? 'success' : 'info')
+    if (bulkRequest?.mode === 'Release' && Number(job.totalEmails) > 0 && job.items.length > 0 && job.items.every(item => ['Queued', 'Sent', 'Skipped'].includes(item.status))) onBulkReleaseComplete?.(`${job.totalEmails} offer emails queued or tracked. Delivery progress remains available in Notifications.`)
+  }} />}
   {conversationRowId !== null && <RecruitmentMailConversation key={`${clientId}:${conversationRowId}`} clientId={clientId} sourceId={conversationRowId} onClose={() => setConversationRowId(null)} />}
   <Drawer open={linkOpen} title="Set work location / institute" width="min(540px, 96vw)" onClose={() => { if (!busy) setLinkOpen(false) }} closable={!busy} maskClosable={!busy} footer={<Space><Button disabled={busy} onClick={() => setLinkOpen(false)}>Cancel</Button><Button type="primary" loading={busy} disabled={!linkLocationId || !selectedRows.length} onClick={() => void linkLocation()}>Link {selectedRows.length} profiles</Button></Space>}>
     {error && <Alert type="error" showIcon message={error} />}

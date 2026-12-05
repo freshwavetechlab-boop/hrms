@@ -62,6 +62,7 @@ public class AttendanceSettings
 {
     public string? ResolutionError { get; set; }
     public bool RequiresPunches { get; set; }
+    internal bool UsesClientGraceRules { get; set; }
     public int? ShiftId { get; set; }
     [System.Text.Json.Serialization.JsonIgnore]
     public AttendanceShift? Shift { get; set; }
@@ -84,6 +85,26 @@ public class AttendanceSettings
 }
 
 public class SaveAttendanceSettingsRequest : AttendanceSettings { }
+
+public sealed record SaveDefaultAttendancePolicyRequest(int ClientId, string? From, string? To, string? WorkWeek = null,
+    SaveAttendanceSettingsRequest? AttendanceRules = null, int? AttendanceCycleStartDay = null, int? AttendanceCycleEndDay = null)
+{
+    private int? attendanceCutoffDay;
+    internal bool AttendanceCutoffDaySpecified { get; private set; }
+
+    public int? AttendanceCutoffDay
+    {
+        get => attendanceCutoffDay;
+        init
+        {
+            attendanceCutoffDay = value;
+            AttendanceCutoffDaySpecified = true;
+        }
+    }
+}
+
+public sealed record DefaultAttendancePolicy(int ClientId, string From, string To, bool IsConfigured,
+    string WorkWeek, int AttendanceCycleStartDay, int AttendanceCycleEndDay, AttendanceSettings AttendanceRules, int? AttendanceCutoffDay);
 
 public class GeoFenceRule
 {
@@ -126,6 +147,8 @@ public class GeoFenceEmployeeOption
 
 public class AttendanceGroup : AttendancePolicyShiftConfig
 {
+    private int? _attendanceCutoffDay;
+
     public int? ShiftId { get; set; }
     public string ShiftName { get; set; } = string.Empty;
     public int Id { get; set; }
@@ -141,6 +164,12 @@ public class AttendanceGroup : AttendancePolicyShiftConfig
     public int AttendanceCycleStartDay { get; set; } = 1;
     public int AttendanceCycleEndDay { get; set; } = 25;
     public int PayrollReportGenerationDay { get; set; } = 28;
+    public int? AttendanceCutoffDay
+    {
+        get => _attendanceCutoffDay;
+        set { _attendanceCutoffDay = value; AttendanceCutoffDaySpecified = true; }
+    }
+    internal bool AttendanceCutoffDaySpecified { get; private set; }
     public bool IsActive { get; set; } = true;
     public List<int> EmployeeIds { get; set; } = [];
     public string EmployeeNames { get; set; } = string.Empty;
@@ -162,6 +191,9 @@ public class SaveAttendanceGroupRequest : AttendanceGroup
 
 public class SaveAttendanceGroupBatchRequest : AttendancePolicyShiftConfig
 {
+    private int? _attendanceCutoffDay;
+
+    public int? ExistingGroupId { get; set; }
     public int? ShiftId { get; set; }
     public string PolicyBatchId { get; set; } = string.Empty;
     public int ClientId { get; set; }
@@ -173,6 +205,12 @@ public class SaveAttendanceGroupBatchRequest : AttendancePolicyShiftConfig
     public int AttendanceCycleStartDay { get; set; } = 1;
     public int AttendanceCycleEndDay { get; set; } = 25;
     public int PayrollReportGenerationDay { get; set; } = 28;
+    public int? AttendanceCutoffDay
+    {
+        get => _attendanceCutoffDay;
+        set { _attendanceCutoffDay = value; AttendanceCutoffDaySpecified = true; }
+    }
+    internal bool AttendanceCutoffDaySpecified { get; private set; }
     public bool IsActive { get; set; } = true;
     public List<int> EmployeeIds { get; set; } = [];
     public List<AttendancePolicyReassignment> Reassignments { get; set; } = [];
@@ -193,13 +231,21 @@ public class EmployeeMonthlyAttendance
     public int? PayrollReportGenerationDay { get; set; }
     public string Month { get; set; } = string.Empty;
     public decimal WorkingDays { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public decimal? PayrollDays { get; set; }
     public decimal? PresentDays { get; set; }
     public bool ActualPresenceKnown => PresentDays.HasValue;
     public decimal PayableDays { get; set; }
     public decimal LopDays { get; set; }
     public string SourceType { get; set; } = "Monthly";
     public string Remarks { get; set; } = string.Empty;
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public MonthlyPresentCalculation? PresentCalculation { get; set; }
 }
+
+public sealed record MonthlyPresentCalculation(decimal PaidNonWorkDays, decimal WeeklyOffDays, decimal HolidayDays,
+    decimal PaidLeaveDays, int EligibleDays, decimal? ActualPresentDays = null, decimal? ActualPayableDays = null,
+    string? UnavailableReason = null);
 
 public class SaveMonthlyAttendanceRequest
 {

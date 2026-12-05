@@ -52,8 +52,7 @@ public sealed partial class ExcelPayrollSetupRepository
             || request.AttendanceCycleStartDay is < 1 or > 31 || request.AttendanceCycleEndDay is < 1 or > 31 || request.PayrollReportGenerationDay is < 1 or > 31)
             throw new InvalidOperationException("Use bounded employee defaults and calendar days between 1 and 31.");
         var cycle = request.AttendanceCycleStartDay == 1 ? request.AttendanceCycleEndDay : 32 - request.AttendanceCycleStartDay + request.AttendanceCycleEndDay;
-        var buffer = (request.PayrollReportGenerationDay - request.AttendanceCycleEndDay + 31) % 31;
-        if (cycle > 31 || buffer is < 3 or > 7) throw new InvalidOperationException("Review the attendance cycle and the 3–7 day payroll-report buffer.");
+        if (cycle > 31) throw new InvalidOperationException("Attendance cycle cannot be longer than 31 days.");
         if (request.Components is null || request.Components.Count is < 1 or > 100 || request.Components.Any(c => c is null)
             || request.Components.Select(c => c.Key).Distinct(StringComparer.OrdinalIgnoreCase).Count() != request.Components.Count
             || request.Components.Select(c => c.Code).Distinct(StringComparer.OrdinalIgnoreCase).Count() != request.Components.Count)

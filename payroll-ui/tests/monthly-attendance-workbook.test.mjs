@@ -41,6 +41,18 @@ test('saved payable-only totals retain known paid units and zero while unknown a
   assert.equal(value(sheet.rows[3][8]),''); assert.equal(sheet.rows[3][8].formula,'IF(H4="","",H4)')
 })
 
+test('monthly workbook uses employee cycle days for pending rows and preserves protected divisors', () => {
+  const [sheet] = workbook([
+    { ...employee(11,'SYN-NORMAL',19,23), workingDays: 30 },
+    { ...employee(12,'SYN-PROTECTED',19,23), workingDays: 30, payrollDays: 25, useRecordedDivisor: true },
+    { ...employee(13,'SYN-PENDING',null,0), workingDays: 0 },
+    { ...employee(14,'SYN-CYCLE',null,0), workingDays: 0, payrollDays: 25 },
+  ], '2028-02')
+  assert.deepEqual(sheet.rows.slice(1).map(row => value(row[6])), [29, 30, 29, 25])
+  assert.equal(value(sheet.rows[1][8]), 23)
+  assert.equal(value(sheet.rows[3][8]), '')
+})
+
 test('generated monthly XLSX → real browser parser → reviewed payload retains identity, location, fractions and paid differences',
   { skip: !process.env.FREVO_PLAYWRIGHT_MODULE }, async t => {
     const { chromium } = await import(pathToFileURL(process.env.FREVO_PLAYWRIGHT_MODULE).href)

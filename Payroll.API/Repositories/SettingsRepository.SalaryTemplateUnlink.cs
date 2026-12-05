@@ -88,8 +88,8 @@ public partial class SettingsRepository
         }
         if (Include("pf-draft"))
         {
-            var rows = await PfDraftEntriesAsync(db, tx, clientId, templateId);
-            foreach (var (entry, _) in rows)
+            var versions = await ReadPfVersionsForMappingAsync(db, tx, clientId);
+            foreach (var entry in PfDraftEntries(versions, templateId))
             {
                 var id = ReadProperty(entry, "id")!.ToString();
                 var version = ReadProperty(entry, "versionNumber")?.ToString();
@@ -106,26 +106,28 @@ public partial class SettingsRepository
         return items;
     }
 
-    private static async Task<List<(JsonObject Entry, int Index)>> PfDraftEntriesAsync(MySqlConnection db, MySqlTransaction tx, int clientId, long templateId)
+    private static async Task<JsonArray> ReadPfVersionsForMappingAsync(MySqlConnection db, MySqlTransaction tx, int clientId, bool locked = false)
     {
-        var json = await db.ExecuteScalarAsync<string?>("SELECT JSON_EXTRACT(SettingsJson,'$.pfPolicyVersions') FROM modulesettings WHERE client_id=@clientId AND ModuleCode='payroll'", new { clientId }, tx);
-        var parsed = json is null ? null : JsonNode.Parse(json);
-        if (parsed is null) return [];
-        var rows = parsed.AsArray();
+        var json = await PfPolicyRepository.ReadVersionsJsonAsync(db, tx, clientId, locked);
+        return json is null ? [] : JsonNode.Parse(json)?.AsArray() ?? [];
+    }
+
+    private static IEnumerable<JsonObject> PfDraftEntries(JsonArray rows, long templateId)
+    {
         var key = templateId.ToString(CultureInfo.InvariantCulture);
-        return rows.Select((node, index) => (Entry: node!.AsObject(), Index: index))
-            .Where(p => ReadProperty(p.Entry, "status")?.ToString() == "Draft" && ReadProperty(p.Entry, "salaryStructureId")?.ToString() == key
-                && !string.IsNullOrWhiteSpace(ReadProperty(p.Entry, "id")?.ToString())).ToList();
+        return rows.OfType<JsonObject>().Where(entry => ReadProperty(entry, "status")?.ToString() == "Draft"
+            && ReadProperty(entry, "salaryStructureId")?.ToString() == key
+            && !string.IsNullOrWhiteSpace(ReadProperty(entry, "id")?.ToString()));
     }
 
     private static async Task UnlinkPfDraftAsync(MySqlConnection db, MySqlTransaction tx, int clientId, long templateId, string id)
     {
-        var (entry, index) = (await PfDraftEntriesAsync(db, tx, clientId, templateId)).Single(p => ReadProperty(p.Entry, "id")?.ToString() == id);
+        var versions = await ReadPfVersionsForMappingAsync(db, tx, clientId, locked: true);
+        var entry = PfDraftEntries(versions, templateId).SingleOrDefault(row => ReadProperty(row, "id")?.ToString() == id)
+            ?? throw new InvalidOperationException("The draft PF policy changed. Recheck its mapping.");
         var prop = entry.Single(p => p.Key.Equals("salaryStructureId", StringComparison.OrdinalIgnoreCase)).Key;
-        var path = $"$.pfPolicyVersions[{index}].{prop}";
-        if (await db.ExecuteAsync("UPDATE modulesettings SET SettingsJson=JSON_SET(SettingsJson,@path,'') WHERE client_id=@clientId AND ModuleCode='payroll' AND JSON_UNQUOTE(JSON_EXTRACT(SettingsJson,@path))=@key",
-                new { clientId, path, key = templateId.ToString(CultureInfo.InvariantCulture) }, tx) != 1)
-            throw new InvalidOperationException("The draft PF policy changed. Recheck its mapping.");
+        entry[prop] = "";
+        await PfPolicyRepository.WriteVersionsAsync(db, tx, clientId, versions);
     }
 
     private static async Task<List<EditableSalaryTemplateMapping>> ReadEditableEmployeeMappingsAsync(MySqlConnection db,

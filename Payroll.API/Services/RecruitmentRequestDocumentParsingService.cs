@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Payroll.API.Models;
+using Payroll.API.Repositories;
 
 namespace Payroll.API.Services;
 
@@ -18,7 +19,7 @@ public sealed class RecruitmentRequestDocumentParsingService(
         "educational qualification", "educational qualifications", "qualification", "qualifications", "education", "experience",
         "experience requirements", "required experience", "essential qualifications", "preferred qualifications", "education and qualifications",
         "technical competencies", "selection criteria", "application process",
-        "experience, educational qualification", "educational qualification, experience", "requirements", "technical skills",
+        "experience, educational qualification", "educational qualification, experience", "requirements", "technical skills", "required skills",
         "technical & analytics skills", "key skills", "key skills & technical expertise", "job profile", "job profile/duties",
         "key responsibilities", "roles and responsibilities", "responsibilities", "preferred certifications", "certifications",
         "languages", "language", "benefits", "perks", "desirable skills", "preferred skills", "good to have", "UIDAI values", "company values", "declaration"
@@ -39,7 +40,7 @@ public sealed class RecruitmentRequestDocumentParsingService(
             ExternalApprovalStatus = "JD Received",
             SourceNotes = $"Parser-assisted prefill from {Path.GetFileName(file.FileName)}. Verify extracted values before saving.",
             NumberOfOpenings = 1,
-            HiringType = "Contractual",
+            HiringType = RecruitmentRepository.DefaultHiringType,
             EmploymentType = "Contractual",
             HiringPriority = "High",
             IsReplacement = false,
@@ -108,11 +109,14 @@ public sealed class RecruitmentRequestDocumentParsingService(
             fieldMetadata["salaryMax"] = ExactTrace();
         }
         Set("employmentType", EmploymentType(text), value => draft.EmploymentType = value);
+        Set("hiringType", Labeled(text, "hiring type"), value => draft.HiringType = value);
         var extractedWorkMode = WorkMode(text);
         if (!string.IsNullOrWhiteSpace(extractedWorkMode))
             Set("workMode", extractedWorkMode, value => draft.WorkMode = value);
         else fieldMetadata["workMode"] = DefaultTrace();
-        if (LooksTechnical($"{draft.PositionTitle}\n{text}"))
+        var positionCategory = Labeled(text, "position category");
+        if (positionCategory.Length > 0) Set("positionCategory", positionCategory, value => draft.PositionCategory = value);
+        else if (LooksTechnical($"{draft.PositionTitle}\n{text}"))
         {
             draft.PositionCategory = "Technical";
             detected.Add("positionCategory");
@@ -285,12 +289,23 @@ public sealed class RecruitmentRequestDocumentParsingService(
         if (retrieval.References.Count > 0 && ai.Status != "Completed")
             warnings.Add($"{retrieval.References.Count} similar approved client reference(s) were retrieved for review; no source-document facts were replaced.");
 
-        var localSkillRequirements = LocalSkillRequirements(draft.RequiredSkills, draft.PreferredSkills);
-        foreach (var requirement in localSkillRequirements.Where(row => row.IsRequired))
-            requirement.MinimumYears = Math.Max(requirement.MinimumYears, RequiredSkillYears(text, requirement.SkillName));
-        var skillRequirements = MergeAndNormalizeSkillRequirements(
-            ai.Status == "Completed" ? ai.SkillRequirements : [],
-            localSkillRequirements, preserveSourceRequirements: LocalLlmProtocol.IsLocal(ai.Provider));
+        var skillRequirements = ReadFormattedSkills(text);
+        if (skillRequirements.Count > 0)
+        {
+            Set("requiredSkills", string.Join("; ", skillRequirements.Where(row => row.IsRequired).Select(row => row.SkillName)), value => draft.RequiredSkills = value);
+            draft.PreferredSkills = string.Join("; ", skillRequirements.Where(row => !row.IsRequired).Select(row => row.SkillName));
+            if (draft.PreferredSkills.Length > 0) Set("preferredSkills", draft.PreferredSkills, value => draft.PreferredSkills = value);
+        }
+        else
+        {
+            if (Block(text, "required skills").Contains('%'))
+                warnings.Add("Some ATS skill rows did not match Skill (years, proficiency, weight%). Review the scoring criteria before saving.");
+            var localSkillRequirements = LocalSkillRequirements(draft.RequiredSkills, draft.PreferredSkills);
+            foreach (var requirement in localSkillRequirements.Where(row => row.IsRequired))
+                requirement.MinimumYears = Math.Max(requirement.MinimumYears, RequiredSkillYears(text, requirement.SkillName));
+            skillRequirements = MergeAndNormalizeSkillRequirements(ai.Status == "Completed" ? ai.SkillRequirements : [],
+                localSkillRequirements, preserveSourceRequirements: LocalLlmProtocol.IsLocal(ai.Provider));
+        }
         foreach (var requirement in skillRequirements.Where(row => string.IsNullOrWhiteSpace(row.Proficiency)))
         {
             requirement.Proficiency = InferReviewerLevel(draft.PositionTitle);
@@ -654,7 +669,7 @@ public sealed class RecruitmentRequestDocumentParsingService(
 
     private static string RequiredSkills(string text)
     {
-        var block = Block(text, "technical & analytics skills", "technical skills", "key skills & technical expertise", "key skills", "skills", "requirements");
+        var block = Block(text, "required skills", "technical & analytics skills", "technical skills", "key skills & technical expertise", "key skills", "skills", "requirements");
         string RequiredEvidence(string evidence)
         {
             evidence = Regex.Replace(evidence, @"(?im)^.*\b(?:desirable|preferred)\b.*$", "");
@@ -788,6 +803,38 @@ public sealed class RecruitmentRequestDocumentParsingService(
         if (Regex.IsMatch(positionTitle, @"(?i)platform|cloud|devops")) return "Platform Engineering";
         if (Regex.IsMatch(positionTitle, @"(?i)software|application|developer|architect|engineer")) return "Software Engineering";
         return "Technology";
+    }
+
+    private static List<RecruitmentAiHiringSkillSuggestion> ReadFormattedSkills(string text)
+    {
+        var required = Block(text, "required skills");
+        if (required.Length == 0) return [];
+        var skills = new List<RecruitmentAiHiringSkillSuggestion>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (block, mandatory) in new[] { (required, true), (Block(text, "preferred skills"), false) })
+        {
+            foreach (var line in block.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                var match = Regex.Match(line, @"(?i)^(?<name>.+?)\s*\(\s*(?<years>[0-9]{1,2}(?:\.[0-9]{1,2})?)\s+years?\s*,\s*(?<level>Beginner|Intermediate|Advanced|Expert)\s*,\s*(?<weight>[0-9]{1,3}(?:\.[0-9]{1,2})?)\s*%\s*\)$");
+                if (!match.Success) return [];
+                var name = match.Groups["name"].Value.Trim();
+                var weight = decimal.Parse(match.Groups["weight"].Value, CultureInfo.InvariantCulture);
+                if (name.Length is < 2 or > 180 || weight is <= 0 or > 100 || skills.Count >= 40) return [];
+                if (!seen.Add(name)) continue;
+                skills.Add(new()
+                {
+                    SkillName = name, IsRequired = mandatory, SourceType = "exact", Confidence = 1,
+                    MinimumYears = decimal.Parse(match.Groups["years"].Value, CultureInfo.InvariantCulture),
+                    Proficiency = CultureInfo.InvariantCulture.TextInfo.ToTitleCase(match.Groups["level"].Value.ToLowerInvariant()),
+                    WeightPercent = weight,
+                });
+            }
+        }
+        var total = skills.Sum(skill => skill.WeightPercent);
+        if (total == 100 || skills.Count == 0) return skills;
+        foreach (var skill in skills) skill.WeightPercent = Math.Max(.01m, Math.Round(skill.WeightPercent * 100m / total, 2));
+        skills.MaxBy(skill => skill.WeightPercent)!.WeightPercent += 100m - skills.Sum(skill => skill.WeightPercent);
+        return skills;
     }
 
     private static List<RecruitmentAiHiringSkillSuggestion> LocalSkillRequirements(string requiredSkills, string preferredSkills)

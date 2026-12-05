@@ -1361,8 +1361,12 @@ body.portal-shell-mounted #root>.payroll-app.compact.module-shell.nav-collapsed 
 .employee-org-tree.horizontal .employee-org-children>.employee-org-node::before{top:50%!important;left:-24px!important;width:24px!important;height:1px!important}
 .employee-org-tile{position:relative!important;display:grid!important;grid-template-columns:42px minmax(180px,220px) auto!important;gap:10px!important;align-items:center!important;min-height:92px!important;padding:12px!important;border:1px solid #dfe4ee!important;border-radius:12px!important;background:#fff!important;box-shadow:0 12px 28px #17213612!important;text-align:left!important;cursor:pointer!important}
 .employee-org-tile:hover{border-color:#8b5cf6!important;box-shadow:0 14px 34px #6546e81f!important;transform:translateY(-1px)!important}
-.employee-org-avatar{display:grid!important;width:42px!important;height:42px!important;place-items:center!important;border-radius:12px!important;background:linear-gradient(135deg,#6546e8,#2f80ed)!important;color:#fff!important;font-weight:900!important;font-size:.82rem!important}
+.employee-org-avatar{position:relative;z-index:1;display:grid;width:42px;height:42px;place-items:center;pointer-events:none}
+.employee-org-avatar button{pointer-events:auto}
 .employee-org-info{min-width:0!important;display:grid!important;gap:2px!important}
+.employee-org-tile .employee-org-info{border:0;background:transparent;padding:0;cursor:pointer;text-align:left}
+.employee-org-tile .employee-org-info::after{content:"";position:absolute;inset:0;border-radius:inherit}
+.employee-org-tile .employee-org-info:focus-visible::after{outline:2px solid #6546e8;outline-offset:2px}
 .employee-org-info strong{overflow:hidden!important;text-overflow:ellipsis!important;white-space:nowrap!important;color:#172136!important;font-size:.82rem!important}
 .employee-org-info span{color:#6546e8!important;font-size:.68rem!important;font-weight:900!important}
 .employee-org-info small{overflow:hidden!important;text-overflow:ellipsis!important;white-space:nowrap!important;color:#334155!important;font-size:.68rem!important;font-weight:800!important}
@@ -1379,10 +1383,6 @@ body.portal-shell-mounted #root>.payroll-app.compact.module-shell.nav-collapsed 
 .employee-org-detail-grid>div{display:grid!important;gap:4px!important;padding:12px!important;border:1px solid #edf0f6!important;border-radius:10px!important;background:#fbfcff!important;min-width:0!important}
 .employee-org-detail-grid span{color:#64748b!important;font-size:.64rem!important;font-weight:900!important;text-transform:uppercase!important;letter-spacing:.06em!important}
 .employee-org-detail-grid b{overflow:hidden!important;text-overflow:ellipsis!important;white-space:nowrap!important;color:#172136!important;font-size:.82rem!important}
-.level-1 .employee-org-avatar{background:linear-gradient(135deg,#0f766e,#14b8a6)!important}
-.level-2 .employee-org-avatar{background:linear-gradient(135deg,#0369a1,#38bdf8)!important}
-.level-3 .employee-org-avatar{background:linear-gradient(135deg,#7c3aed,#a78bfa)!important}
-.level-4 .employee-org-avatar{background:linear-gradient(135deg,#475569,#94a3b8)!important}
 @media(max-width:760px){.employee-module-tabs,.employee-org-toolbar{width:100%!important;grid-template-columns:1fr!important}.employee-module-tabs{display:grid!important;grid-template-columns:1fr 1fr!important}.employee-org-overview-grid{grid-template-columns:1fr!important}.employee-org-client-title{position:static!important}.employee-org-root-control{align-items:stretch!important;flex-direction:column!important}.employee-org-root-control>label{width:100%!important;max-width:none!important;flex-basis:auto!important}.employee-org-root-control>p{text-align:left!important}.employee-org-canvas{min-height:360px!important}.employee-org-canvas.compact{min-height:220px!important}.employee-org-tree{padding:14px!important}.employee-org-tile{grid-template-columns:38px minmax(160px,1fr) auto!important}.employee-org-avatar{width:38px!important;height:38px!important}.employee-org-detail-grid{grid-template-columns:1fr!important}.employee-org-detail>header{align-items:stretch!important;flex-direction:column!important}}
 .employee-upload-action{height:36px!important;display:inline-grid!important;place-items:center!important;border:1px solid #dfe2ea!important;border-radius:10px!important;background:#fff!important;color:#475569!important;padding:0 12px!important;font-size:.78rem!important;font-weight:800!important;cursor:pointer!important}
 .employee-upload-action.disabled{opacity:.5!important;cursor:not-allowed!important}

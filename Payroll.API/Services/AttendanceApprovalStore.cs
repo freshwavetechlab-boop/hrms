@@ -88,12 +88,8 @@ WHERE w.Id=@Id AND w.ClientId=@ClientId AND w.ResourceType=@ResourceType AND w.I
     internal static string Hash(object data) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(data, Json))));
     internal static string Key(int clientId, int employeeId, string month) => $"{clientId}:{employeeId}:{month}";
 
-    internal static (DateTime Start, DateTime End) Cycle(string month, int startDay, int endDay)
-    {
-        var start = MonthStart(month);
-        var first = startDay <= endDay ? start : start.AddMonths(-1);
-        return (first.AddDays(Math.Clamp(startDay, 1, DateTime.DaysInMonth(first.Year, first.Month)) - 1), start.AddDays(Math.Clamp(endDay, 1, DateTime.DaysInMonth(start.Year, start.Month)) - 1));
-    }
+    internal static (DateTime Start, DateTime End) Cycle(string month, int startDay, int endDay) =>
+        MonthlyPayrollCalendar.CycleRange(month, startDay, endDay);
 
     internal static async Task<Dictionary<int, Snapshot>> SnapshotsAsync(MySqlConnection db, MySqlTransaction? tx, int clientId, string month, int[]? employeeIds = null)
     {
@@ -101,8 +97,8 @@ WHERE w.Id=@Id AND w.ClientId=@ClientId AND w.ResourceType=@ResourceType AND w.I
         var people = (await db.QueryAsync<Snapshot>(@"SELECT e.Id EmployeeId,e.ClientId,e.EmployeeCode,CONCAT(e.FirstName,' ',e.LastName) EmployeeName,
 e.WorkLocationId,COALESCE(w.Name,'') WorkLocation,e.Department,e.Designation,COALESCE(CAST(e.DateOfJoining AS CHAR),'') DateOfJoining,e.IsActive,
 e.ReportingManagerUserId PiUserId,COALESCE(u.DisplayName,'') PiName,
-COALESCE(g.attendance_cycle_start_day,1) StartDay,
-COALESCE(g.attendance_cycle_end_day,DAY(LAST_DAY(@Start))) EndDay,
+COALESCE(g.attendance_cycle_start_day," + EmployeeEmploymentRules.AttendanceCyclePreferenceSql("e") + @",1) StartDay,
+COALESCE(g.attendance_cycle_end_day," + EmployeeEmploymentRules.AttendanceCyclePreferenceSql("e", endDay: true) + @",31) EndDay,
 COALESCE(g.work_week,lp.work_week,p.work_week,'') WorkWeek
 FROM employees e LEFT JOIN worklocations w ON w.Id=e.WorkLocationId LEFT JOIN authusers u ON u.Id=e.ReportingManagerUserId
 LEFT JOIN (SELECT membership.employee_id,MIN(ag.id) GroupId FROM attendance_group_employees membership JOIN attendance_groups ag ON ag.id=membership.attendance_group_id AND ag.client_id=@ClientId AND ag.is_active=TRUE GROUP BY membership.employee_id) gm ON gm.employee_id=e.Id
@@ -110,7 +106,7 @@ LEFT JOIN attendance_groups g ON g.id=gm.GroupId
 LEFT JOIN leave_attendance_preferences p ON p.client_id=e.ClientId AND p.work_location_id=0
 LEFT JOIN leave_attendance_preferences lp ON lp.client_id=e.ClientId AND lp.work_location_id=e.WorkLocationId AND lp.work_location_id>0
 WHERE e.ClientId=@ClientId AND " + EmployeeEmploymentRules.EligibleInMonth("e", "@Month") + (employeeIds is null ? "" : " AND e.Id IN @Ids") + " ORDER BY e.EmployeeCode,e.Id",
-            new { ClientId = clientId, Month = month, Start = start, Ids = employeeIds }, tx)).ToList();
+            new { ClientId = clientId, Month = month, Ids = employeeIds }, tx)).ToList();
         if (people.Count == 0) return [];
         var ids = people.Select(p => p.EmployeeId).ToArray();
         var monthly = (await db.QueryAsync<EmployeeMonthlyAttendance>(@"SELECT employee_id EmployeeId,working_days WorkingDays,present_days PresentDays,payable_days PayableDays,lop_days LopDays,source_type SourceType,COALESCE(remarks,'') Remarks FROM employee_monthly_attendance WHERE client_id=@ClientId AND attendance_month=@Month AND employee_id IN @Ids", new { ClientId = clientId, Month = month, Ids = ids }, tx)).ToDictionary(r => r.EmployeeId);

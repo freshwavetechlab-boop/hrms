@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Dapper;
+using Microsoft.AspNetCore.DataProtection;
 using MySqlConnector;
 using Payroll.API.Models;
 using Payroll.API.Services;
@@ -13,16 +14,15 @@ public partial class SettingsRepository
 {
     private static readonly JsonSerializerOptions TemplateUpdateJson = new(JsonSerializerDefaults.Web);
 
-    public async Task<JsonObject?> UpdateClientSalaryTemplateAsync(int clientId, long templateId, SalaryTemplateUpdateRequest request, AuthUser? actor = null)
+    public async Task<JsonObject?> UpdateClientSalaryTemplateAsync(int clientId, long templateId, SalaryTemplateUpdateRequest request,
+        AuthUser? actor = null, IDataProtector? revisionProtector = null)
     {
         if (request?.Expected is null || request.Template is null)
             throw new InvalidOperationException("Submit the originally loaded template and its edited configuration.");
+        if (request.SaveWithoutRevision && request.Revision is not null)
+            throw new InvalidOperationException("Choose either Save template or Apply revision.");
         var draft = request.Template;
-        if (string.IsNullOrWhiteSpace(draft.Name) || draft.Name.Trim().Length > 200 || draft.Lines is not { Count: >= 1 and <= 100 }
-            || draft.Lines.Any(line => line is null || string.IsNullOrWhiteSpace(line.ComponentId))
-            || draft.Lines.Select(line => line.ComponentId).Distinct(StringComparer.Ordinal).Count() != draft.Lines.Count)
-            throw new InvalidOperationException("Name the template and select up to 100 distinct saved components.");
-        var annualCtc = ParseTemplateAnnualCtc(draft.AnnualCtc);
+        var annualCtc = ValidateTemplateDraft(draft);
 
         await using var db = Connection();
         await db.OpenAsync();
@@ -35,17 +35,13 @@ public partial class SettingsRepository
         var currentLines = await ReadTemplateLinesAsync(db, tx, templateId);
         var current = TemplateContent(header.Name, header.AnnualCtc, header.Active, currentLines.Select(row => row.Line));
         var wanted = TemplateContent(draft.Name.Trim(), annualCtc, draft.Active, draft.Lines);
-        if (!JsonNode.DeepEquals(current, wanted))
+        var changed = !JsonNode.DeepEquals(current, wanted);
+        var pending = request.Revision is not null || request.SaveWithoutRevision
+            ? await SalaryTemplateRevisionStore.ReadPendingAsync(db, tx, clientId, templateId) : null;
+        if (changed || (request.Revision is not null && pending is not null))
         {
-            var expected = request.Expected;
-            if (!JsonNode.DeepEquals(current, TemplateContent(expected.Name, ParseTemplateAnnualCtc(expected.AnnualCtc), expected.Active, expected.Lines)))
-                throw new DBConcurrencyException("This salary template changed after you opened it. Reopen the current template and review your edit.");
-
-            var key = templateId.ToString(CultureInfo.InvariantCulture);
-            var managedKeys = new[] { ReviewedNamedFormulaInputs.ProfileKey(key), ReportedPeriodInputProfileStore.Key(key) };
-            if (await db.ExecuteScalarAsync<bool>("SELECT EXISTS(SELECT 1 FROM modulesettings WHERE ModuleCode IN @managedKeys)",
-                    new { managedKeys }, tx))
-                throw new DBConcurrencyException("This template has reviewed payroll inputs. Use its reviewed configuration workflow to change it.");
+            RequireExpectedTemplate(current, request.Expected);
+            await RequireEditableTemplateAsync(db, tx, templateId);
 
             if (!string.Equals(header.Name, draft.Name.Trim(), StringComparison.OrdinalIgnoreCase))
             {
@@ -55,6 +51,30 @@ public partial class SettingsRepository
                     """, new { templateId, name = draft.Name.Trim() }, tx);
                 if (matchingScopes.Any(raw => ReadClientRefs(new JsonObject { ["clientId"] = raw }) is { } owners && (owners.Count == 0 || owners.Contains(clientId))))
                     throw new InvalidOperationException("A salary template with this name already exists for this client.");
+            }
+
+            var previous = pending?.Previous ?? CreatePreviousTemplate(header, currentLines);
+            if (request.Revision is { } revision)
+            {
+                if (actor is null || revisionProtector is null || !CanReviewSalaryImpact(actor, clientId))
+                    throw new InvalidOperationException("Employee and salary template management permissions are required to apply a salary revision.");
+                var version = pending?.Version ?? (await ReadSalaryTemplateDraftAsync(db, tx, clientId, templateId))?.Version;
+                if (!string.Equals(version, revision.DraftVersion, StringComparison.Ordinal))
+                    throw new DBConcurrencyException("The saved salary template changed. Reopen it and review the CTC impact again.");
+                await ApplyReviewedTemplateRevisionAsync(db, tx, clientId, templateId, revision, actor,
+                    revisionProtector, previous, draft, RevisionTemplateContent(previous), wanted, pending?.PreviousBindings);
+                if (pending is not null)
+                    await SalaryTemplateRevisionStore.DeletePendingAsync(db, tx, clientId, templateId);
+                await DeleteSalaryTemplateDraftAsync(db, tx, clientId, templateId);
+            }
+            else if (HasPayrollChanges(current, wanted))
+            {
+                if (!request.SaveWithoutRevision)
+                    await RequireNoRevisionNeededAsync(db, tx, clientId, templateId);
+                else if (pending is not null && !HasPayrollChanges(RevisionTemplateContent(pending.Previous), wanted))
+                    await SalaryTemplateRevisionStore.DeletePendingAsync(db, tx, clientId, templateId);
+                else if (header.Active && draft.Active && pending is null)
+                    await SalaryTemplateRevisionStore.SavePendingAsync(db, tx, clientId, templateId, previous);
             }
 
             if (!JsonNode.DeepEquals(current["lines"], wanted["lines"]))
@@ -69,6 +89,13 @@ public partial class SettingsRepository
             if (header.ClientId != savedHeader.ClientId || header.ClientRef != savedHeader.ClientRef || !JsonNode.DeepEquals(saved, wanted))
                 throw new InvalidOperationException("The saved template differs from your edit. The change was rolled back.");
         }
+        else if (request.Revision is { } retry
+            && !await SalaryTemplateRevisionStore.HasRevisionAsync(db, tx, clientId, templateId, retry.EffectiveMonth))
+        {
+            throw new DBConcurrencyException("This configuration is already saved. Reopen the template and review its effective month.");
+        }
+        if (request.SaveWithoutRevision)
+            await DeleteSalaryTemplateDraftAsync(db, tx, clientId, templateId);
 
         await tx.CommitAsync();
         wanted["id"] = templateId;

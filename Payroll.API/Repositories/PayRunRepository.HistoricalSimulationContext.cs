@@ -50,7 +50,7 @@ public partial class PayRunRepository
         var employees=(await db.QueryAsync<PayRunSourceEmployee>(@"SELECT e.*,c.Name ClientName,COALESCE(w.State,'') WorkState
 FROM employees e JOIN clients c ON c.Id=e.ClientId LEFT JOIN worklocations w ON w.Id=e.WorkLocationId
 WHERE e.ClientId=@ClientId AND e.Id IN @Ids AND "+EmployeeEmploymentRules.EligibleInMonth("e","@Period"),new{ClientId=clientId,Ids=ids,Period=period},tx)).ToList();
-        var setupJson=exactSetupJson??await PayrollDataTableStore.GetSetupJsonAsync(db,tx);
+        var setupJson=exactSetupJson??await PayrollDataTableStore.GetSetupJsonAsync(db,tx,clientId,period);
         var map=employees.ToDictionary(e=>e.Id,e=>e.HistoricalContextClone());
         var data=new FormulaWorkbookContext(map,setupJson,[],[],null!);
         var result=new HistoricalSimulationContext(db,tx,clientId,period,controlBasisOnly?"ActualControlBasis":assignments is null?"Saved":"Proposed",data,ids);

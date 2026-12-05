@@ -12,6 +12,9 @@ import {
 import { useAuthSession } from './AuthGate'
 import RecruitmentWorkspaceLayout from './RecruitmentWorkspaceLayout'
 import EntityAttachmentPanel from './EntityAttachmentPanel'
+import RecruitmentJdTemplateDownload from './RecruitmentJdTemplateDownload'
+import RecruitmentSourceAttachmentSetup, { findRecruitmentSourceAttachment } from './RecruitmentSourceAttachmentSetup'
+import AttachmentConfigurationQuickAdd from './AttachmentConfigurationQuickAdd'
 import { useNavigate } from 'react-router-dom'
 import { getClients } from '../services/payrollService'
 import { getRecruitmentRequisitions, parseRecruitmentRequestDocument } from '../services/recruitmentService'
@@ -487,7 +490,7 @@ const RecruitmentJobDescriptionManager = forwardRef<RecruitmentJobDescriptionMan
     setSourceUploadError('')
     try {
       const configurations = await getEffectiveAttachmentConfigurations(selectedRequisition.clientId, 'RECRUITMENT', 'HIRING_REQUEST')
-      const configuration = configurations.find(row => row.attributeCode === 'RECRUITMENT_REQUEST_SOURCE')
+      const configuration = findRecruitmentSourceAttachment(configurations)
       if (!configuration) throw new Error('The hiring-source attachment field is not configured for this client.')
       const result = await uploadEntityAttachment(configuration.id, 'RECRUITMENT_REQUISITION', selectedRequisition.id, sourceFile, {}, setSourceUploadProgress)
       if (!result.ok) throw new Error(result.error || 'The source document could not be attached.')
@@ -675,9 +678,10 @@ const RecruitmentJobDescriptionManager = forwardRef<RecruitmentJobDescriptionMan
           {editorSection === 'role' && <Card size="small" title="Role overview">
             {!embedded && !readOnly && <div className="jd-source-import" data-testid="jd-source-import">
               <div><Typography.Text strong>Start with a hiring request or JD document</Typography.Text><Typography.Text type="secondary">Upload a PDF, DOCX or TXT. Review the suggestions; the original attaches when you save this JD.</Typography.Text></div>
-              <label className={`jd-source-picker${editingDisabled ? ' is-disabled' : ''}`}><input data-testid="jd-source-file" type="file" accept=".pdf,.docx,.txt" disabled={editingDisabled} onChange={event => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''; if (file) void parseSourceFile(file) }} /><UploadOutlined /><span>{sourceParsing ? 'Reading document...' : sourceFile ? 'Choose another document' : 'Upload document'}</span></label>
+              <Space wrap><RecruitmentJdTemplateDownload /><label className={`jd-source-picker${editingDisabled ? ' is-disabled' : ''}`}><input data-testid="jd-source-file" type="file" accept=".pdf,.docx,.txt" disabled={editingDisabled} onChange={event => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''; if (file) void parseSourceFile(file) }} /><UploadOutlined /><span>{sourceParsing ? 'Reading document...' : sourceFile ? 'Choose another document' : 'Upload document'}</span></label></Space>
             </div>}
             {sourceFile && <div className="jd-source-selection"><FileTextOutlined /><span>{sourceFile.name}</span><Tag color="orange">{saving && sourceUploadProgress > 0 ? `Attaching ${sourceUploadProgress}%` : 'Pending attachment'}</Tag><Button type="text" size="small" disabled={saving || sourceParsing} onClick={clearSourceDraft}>Remove file</Button>{sourceReview && !sourceReview.fields.length && <Button size="small" icon={<ReloadOutlined />} disabled={editingDisabled} onClick={() => void parseSourceFile(sourceFile)}>Retry reading</Button>}</div>}
+            {sourceFile && !readOnly && <RecruitmentSourceAttachmentSetup key={selectedRequisition.clientId} clientId={selectedRequisition.clientId} disabled={editingDisabled} />}
             {sourceReview && <Alert className="jd-source-review" data-testid="jd-source-review" type={sourceReview.fields.length ? 'info' : 'warning'} showIcon message={sourceReview.fields.length ? `Review prefilled sections: ${sourceReview.fields.join(', ')}` : 'Complete the JD manually'} description={<><span>Review the title, summary, responsibilities and required skills before saving. Client and hiring-request identity are unchanged.</span>{sourceReview.warnings.map((warning, index) => <div key={index}>{warning}</div>)}</>} />}
             {selectedRequisition.sourceDocumentName && <Alert className="jd-prefill-notice" type="info" showIcon message={`Source: ${selectedRequisition.sourceDocumentName}`} description="Details from the hiring request are prefilled in a new JD. Review and edit them before saving." />}
             <Form layout="vertical" disabled={editingDisabled}>
@@ -749,7 +753,28 @@ const RecruitmentJobDescriptionManager = forwardRef<RecruitmentJobDescriptionMan
                     <div className="jd-proof-guidance" data-testid="jd-certification-proof-guidance"><SafetyCertificateOutlined /><div><Typography.Text strong>Candidate proof is optional</Typography.Text><Typography.Text type="secondary">Select a secure upload field only when this certificate must be collected from the candidate.</Typography.Text></div></div>
                     {!candidateProofOptions.length && <Alert data-testid="jd-certification-proof-setup-required" type="warning" showIcon message="No candidate proof upload is configured" description="In Settings > Attachments, add an active RECRUITMENT candidate-facing field configuration. Then add it as a Secure upload field in Form Builder and publish the form." />}
                     <RepeaterSection compact title="Certification requirements" description="List role-specific credentials, eligibility and whether evidence must be collected from the candidate." rows={draft.certifications} readOnly={editingDisabled} addLabel="Add certification" onAdd={() => patch({ certifications: [...draft.certifications, certification()] })} onChange={certifications => patch({ certifications })}
-                      render={(row, index, update) => <Row className="jd-additional-row" gutter={[12, 8]}><Col xs={24} lg={12}><Form.Item label="Certification" {...lengthFeedback('certificationName', row.certificationName)}><Input value={row.certificationName} onChange={event => update({ certificationName: event.target.value })} /></Form.Item></Col><Col xs={24} sm={18} lg={8}><Form.Item label={<Tooltip title="Optional secure upload field for candidate evidence.">Candidate proof</Tooltip>}><Select data-testid={`jd-certification-proof-${index}`} disabled={!candidateProofOptions.length} allowClear showSearch optionFilterProp="label" placeholder={candidateProofOptions.length ? 'No proof required' : 'No upload field configured'} value={row.candidateProofAttachmentFieldConfigurationId || undefined} onChange={candidateProofAttachmentFieldConfigurationId => update({ candidateProofAttachmentFieldConfigurationId: candidateProofAttachmentFieldConfigurationId ?? null })} options={candidateProofOptions.map(option => ({ ...option, disabled: draft.certifications.some((item, itemIndex) => itemIndex !== index && item.candidateProofAttachmentFieldConfigurationId === option.value) }))} /></Form.Item></Col><Col xs={24} sm={6} lg={4}><Form.Item label="Mandatory"><Switch checked={row.isMandatory} onChange={isMandatory => update({ isMandatory })} /></Form.Item></Col></Row>} />
+                      render={(row, index, update) => {
+                        const usedProof = new Set(draft.certifications.filter((_, itemIndex) => itemIndex !== index).map(item => item.candidateProofAttachmentFieldConfigurationId))
+                        return <Row className="jd-additional-row" gutter={[12, 8]}>
+                          <Col xs={24} lg={12}><Form.Item label="Certification" {...lengthFeedback('certificationName', row.certificationName)}>
+                            <Input value={row.certificationName} onChange={event => update({ certificationName: event.target.value })} />
+                          </Form.Item></Col>
+                          <Col xs={24} sm={18} lg={8}><Form.Item label="Candidate proof">
+                            <Select data-testid={"jd-certification-proof-" + index} allowClear showSearch optionFilterProp="label" placeholder="No proof required"
+                              value={row.candidateProofAttachmentFieldConfigurationId || undefined}
+                              onChange={value => update({ candidateProofAttachmentFieldConfigurationId: value ?? null })}
+                              options={candidateProofOptions.map(option => ({ ...option, disabled: usedProof.has(option.value) }))} />
+                            <AttachmentConfigurationQuickAdd clientId={draft.clientId || clientId} moduleCode="RECRUITMENT" formCode="CANDIDATE_APPLICATION"
+                              name={row.certificationName.trim().slice(0, 170) || "Certification proof"} disabled={editingDisabled || !row.certificationName.trim()}
+                              clientScoped matchTargetOnly onCreated={configuration => {
+                                setLookups(current => ({ ...current, attachmentConfigurations: [...current.attachmentConfigurations.filter(item => item.id !== configuration.id), configuration] }))
+                                if (usedProof.has(configuration.id)) { message.warning("This upload field is already linked to another certification."); return }
+                                update({ candidateProofAttachmentFieldConfigurationId: configuration.id })
+                              }} />
+                          </Form.Item></Col>
+                          <Col xs={24} sm={6} lg={4}><Form.Item label="Mandatory"><Switch checked={row.isMandatory} onChange={isMandatory => update({ isMandatory })} /></Form.Item></Col>
+                        </Row>
+                      }} />
                   </Space>,
                 },
                 {

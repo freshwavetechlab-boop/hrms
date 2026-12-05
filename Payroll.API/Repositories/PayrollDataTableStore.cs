@@ -185,7 +185,8 @@ CREATE TABLE IF NOT EXISTS payrunemployeelines (
         await EnsureColumnAsync(connection, "salarystructurelines", "RoundingMode", "VARCHAR(40) NOT NULL DEFAULT '' AFTER ProRataOverride");
     }
 
-    public static async Task<string> GetSetupJsonAsync(MySqlConnection connection, MySqlTransaction? transaction = null)
+    public static async Task<string> GetSetupJsonAsync(MySqlConnection connection, MySqlTransaction? transaction = null,
+        int? clientId = null, string? payPeriod = null)
     {
         var fallback = await connection.ExecuteScalarAsync<string?>("SELECT SetupJson FROM payrollsetups ORDER BY Id LIMIT 1", transaction: transaction) ?? "{}";
         var root = ParseRoot(fallback);
@@ -199,7 +200,10 @@ CREATE TABLE IF NOT EXISTS payrunemployeelines (
         if (structures.Count > 0)
         {
             var lines = (await connection.QueryAsync<StructureLineRow>("SELECT * FROM salarystructurelines ORDER BY StructureId, SortOrder, Id", transaction: transaction)).GroupBy(x => x.StructureId).ToDictionary(g => g.Key, g => g.ToList());
-            root["salaryStructures"] = JsonSerializer.SerializeToNode(structures.Select(row => ToDto(row, lines.GetValueOrDefault(row.Id) ?? [])), JsonOptions);
+            var salaryStructures = JsonSerializer.SerializeToNode(structures.Select(row => ToDto(row, lines.GetValueOrDefault(row.Id) ?? [])), JsonOptions)!.AsArray();
+            if (payPeriod is not null)
+                await SalaryTemplateRevisionStore.ApplyToSetupAsync(connection, transaction, salaryStructures, clientId, payPeriod);
+            root["salaryStructures"] = salaryStructures;
         }
 
         var templates = (await connection.QueryAsync<PayslipTemplateRow>("SELECT * FROM paysliptemplates ORDER BY Name", transaction: transaction)).ToList();

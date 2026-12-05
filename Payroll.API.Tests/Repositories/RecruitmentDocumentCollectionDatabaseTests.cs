@@ -241,6 +241,18 @@ INSERT INTO worklocations VALUES(9,55,'Posting one',TRUE),(10,70,'Posting two',T
     }
 
     [IsolatedFact]
+    public async Task New_offer_document_links_require_resume_by_default()
+    {
+        await using var f = await Fixture.CreateAsync();
+        var resumeId = await f.ResumeFieldAsync();
+        var catalog = await f.Repository.GetCatalogAsync(55, f.User);
+        Assert.True(Assert.Single(catalog, field => field.FieldConfigurationId == resumeId).DefaultRequired);
+        var token = await f.LinkAsync();
+        var open = (await f.Repository.GetPublicAsync(token))!;
+        Assert.True(Assert.Single(open.Documents, document => document.Id == resumeId.ToString()).Required);
+    }
+
+    [IsolatedFact]
     public async Task Existing_open_links_offer_one_optional_resume_without_changing_saved_mandatory_documents()
     {
         await using var f = await Fixture.CreateAsync();
@@ -248,6 +260,10 @@ INSERT INTO worklocations VALUES(9,55,'Posting one',TRUE),(10,70,'Posting two',T
         var token = await f.LinkAsync([new() { FieldConfigurationId = requiredField, Required = true }]);
         var savedRequirements = await f.Db.ExecuteScalarAsync<string>("SELECT CAST(RequirementsJson AS CHAR) FROM recruitment_document_collection_requests");
         var resumeId = await f.ResumeFieldAsync();
+        Assert.Equal(token, await f.LinkAsync([
+            new() { FieldConfigurationId = requiredField, Required = true },
+            new() { FieldConfigurationId = resumeId, Required = true }
+        ]));
         var open = (await f.Repository.GetPublicAsync(token))!;
 
         Assert.Equal("Open", open.Status);
@@ -470,7 +486,7 @@ SELECT '00000000-0000-0000-0000-000000000001',20,901,8701,id,'EMPLOYEE',42,'proo
             var repository = new RecruitmentDocumentCollectionRepository(config, attachments, protector); await repository.InitializeAsync();
             return new(owner, db, name, folder, repository, attachments);
         }
-        public async Task<string> LinkAsync(IReadOnlyList<RecruitmentRequestedDocument> selected, string recipient = "recipient@example.com", long? applicationId = null)
+        public async Task<string> LinkAsync(IReadOnlyList<RecruitmentRequestedDocument>? selected = null, string recipient = "recipient@example.com", long? applicationId = null)
         {
             await using var tx = await db.BeginTransactionAsync();
             var token = await repository.EnsureLinkAsync(db, tx, 55, 1, recipient, 1, applicationId: applicationId, documentRequests: selected);

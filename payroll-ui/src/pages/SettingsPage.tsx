@@ -5,10 +5,12 @@ import { useSearchParams } from 'react-router-dom'
 import type { Dispatch, FormEvent, ReactNode, SetStateAction } from 'react'
 import { createPortal } from 'react-dom'
 import { CopyOutlined, DownloadOutlined, EyeOutlined, PlusOutlined, UploadOutlined } from '@ant-design/icons'
-import { Alert, Button, Card as AntCard, Checkbox as AntCheckbox, Col, Divider, Drawer, Form, Input, Modal, Row, Select as AntSelect, Space, Tag } from 'antd'
+import { Alert, Button, Card as AntCard, Checkbox as AntCheckbox, Col, Divider, Drawer, Form, Input, Modal, Row, Segmented, Select as AntSelect, Space, Tag } from 'antd'
 import BulkUploadPreviewModal, { emptyBulkUploadPreview, type BulkUploadPreviewState } from '../components/BulkUploadPreviewModal'
 import BulkUploadProgressModal, { type BulkUploadState, type BulkUploadSummary } from '../components/BulkUploadProgressModal'
 import DataTable from '../components/DataTable'
+import ClientMasterLogo from '../components/ClientMasterLogo'
+import ClientProfileDrawer from '../components/ClientProfileDrawer'
 import FileDropZone from '../components/FileDropZone'
 import { Card, Chk, F, Sel } from '../components/FormPrimitives'
 import PageTabs from '../components/PageTabs'
@@ -41,17 +43,19 @@ import { useToast, type ToastType } from '../components/ToastProvider'
 import { useAuthSession } from '../components/AuthGate'
 import { billingOnlySettings } from '../utils/workspaceAccess'
 import { client0, component0, drop0, dropTypes, location0, org0, payslip0, settingsMenus, setup0, structure0, workWeekOptions, workWeekPatternConfigs } from '../data/payrollDefaults'
-import { getClients, getClientsResult, getSettingsEmployeeReferences, getSettingsEmployeeReferencesResult, type SettingsEmployeeReference } from '../services/payrollService'
+import { clearClientDirectoryCache, getClients, getClientsResult, getSettingsEmployeeReferencesResult, type SettingsEmployeeReference } from '../services/payrollService'
 import { getAttendanceGroups } from '../services/leaveAttendanceService'
 import { getClientBillingAdvanced, getClientBillingConfigurations, getClientBillingImportJob, getClientBillingModule, getClientImportJob, getDropdownImportJob, getDropdowns, getOrganization, getSalaryComponentImportJob, getSalaryTemplateImportJob, getSetup, getWorkLocationImportJob, getWorkLocationsResult, saveClient as persistClient, saveClientBillingAdvancedLine, saveClientBillingConfiguration, saveClientBillingModule, saveDropdown, saveOrganization, saveSetup, saveWorkLocation, startClientBillingImport, startClientImport, startDropdownImport, startSalaryComponentImport, startSalaryTemplateImport, startWorkLocationImport, type BulkImportStatus } from '../services/settingsService'
 import type { AttendanceGroup, Client, ClientBillingConfiguration, ClientBillingCostRuleHeader, ClientBillingCostRuleLine, ClientBillingRateCardType, ClientBillingRateType, Component, Drop, Org, ProfessionalTaxSlab, Setup, Structure, StructureLine, WorkLocation } from '../types/payroll'
 import { mergeSalaryTemplateDraftComponents } from '../utils/salaryTemplateDraftComponents'
 import { salaryTemplatesForVisibleClients } from '../utils/employeeSalaryTemplate'
-import { createClientSalaryTemplate, saveSalaryComponent, updateClientSalaryTemplate } from '../services/settingsService'
+import { createClientSalaryTemplate, saveSalaryComponent, updateClientSalaryTemplate, type SalaryTemplateRevisionApproval } from '../services/settingsService'
 import { isSelectedClientUser } from '../utils/clientAccess'
 import { parseImportPreviewFile, parseImportPreviewSheets, validateImportPreview, type ImportPreviewData, type ImportPreviewIssue, type ImportPreviewRules } from '../utils/importPreview'
 import { downloadXlsx } from '../utils/xlsx'
 import { previewToXlsxFile } from '../utils/previewFile'
+import { useSessionPreference } from '../hooks/useRecruitmentPreferences'
+import { clientDirectoryScopeVersion } from '../services/clientRequestScope'
 
 type SettingsTab = (typeof settingsMenus)[number]
 type OrganizationTab = 'Organization' | 'Tax' | 'EPF' | 'ESI' | 'Professional Tax' | 'Labour Welfare Fund'
@@ -226,6 +230,13 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
   const [salaryTemplateDownloaded, setSalaryTemplateDownloaded] = useState(false)
   const [salaryTemplateUpload, setSalaryTemplateUpload] = useState<SettingsBulkUpload>({ open: false, state: 'uploading', percent: 0, summary: { totalRows: 0 } })
   const [clientDrawerOpen, setClientDrawerOpen] = useState(false)
+  const [clientProfileId, setClientProfileId] = useState<number | null>(null)
+  const [savingClientLogoId, setSavingClientLogoId] = useState<number | null>(null)
+  const clientLogoTarget = useRef<Client | null>(null)
+  const clientLogoInput = useRef<HTMLInputElement>(null)
+  const clientPreferenceKey = `hrms.clients:${session?.user.id ?? 'local'}:${session?.user.clientId ?? 'all'}`
+  const [clientView, setClientView] = useSessionPreference<'Cards' | 'Table'>(`${clientPreferenceKey}:view`, 'Table')
+  const [clientSearch, setClientSearch] = useSessionPreference(`${clientPreferenceKey}:search`, '')
   const [clientTemplateDownloaded, setClientTemplateDownloaded] = useState(false)
   const [clientUpload, setClientUpload] = useState<SettingsBulkUpload>({ open: false, state: 'uploading', percent: 0, summary: { totalRows: 0 } })
   const [locationDrawerOpen, setLocationDrawerOpen] = useState(false)
@@ -258,7 +269,7 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
   const loadGroup = managesOwnData ? 'Standalone' : tab === 'Salary Templates' || tab === 'Payslip Templates' ? tab : 'General'
   const dataScope = JSON.stringify([loadGroup, session?.user.id, session?.user.clientId, clientScopedAdmin])
   const loadVersion = useRef(0)
-  useEffect(() => { setComponentClients(null) }, [tab, dataScope])
+  useEffect(() => { setComponentClients(null); setClientProfileId(null) }, [tab, dataScope])
   const [loadedScope, setLoadedScope] = useState('')
   const [loadError, setLoadError] = useState('')
   const load = async () => {
@@ -320,7 +331,7 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
       setPayslip(current => ({ ...current, clientId: scopedId }))
       return
     }
-    const [organization, rawSetup, clientResult, locationResult, dropdownRows, employeeRows, groupRows, billingModule, billingConfigs, billingAdvanced] = await Promise.all([getOrganization(org0), getSetup(settingsSetup0), getClientsResult(), getWorkLocationsResult(), getDropdowns(), getSettingsEmployeeReferences(), getAttendanceGroups(), getClientBillingModule(), getClientBillingConfigurations(), getClientBillingAdvanced()])
+    const [organization, rawSetup, clientResult, locationResult, dropdownRows, employeeResult, groupRows, billingModule, billingConfigs, billingAdvanced] = await Promise.all([getOrganization(org0), getSetup(settingsSetup0), getClientsResult(), getWorkLocationsResult(), getDropdowns(), getSettingsEmployeeReferencesResult(), getAttendanceGroups(), getClientBillingModule(), getClientBillingConfigurations(), getClientBillingAdvanced()])
     if (version !== loadVersion.current) return
     if (masterReadFailed(clientResult, locationResult)) return
     const clientRows = clientResult.data, locationRows = locationResult.data
@@ -330,7 +341,8 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
     setClients(clientRows)
     setLocations(locationRows.filter(location => location.isActive && clientRows.some(client => client.id === location.clientId)).map(location => ({ ...location0, ...location })))
     setDrops(dropdownRows.map(item => ({ ...drop0, ...item })))
-    setEmployees(employeeRows)
+    setEmployees(employeeResult.data)
+    setEmployeeReferencesLoaded(employeeResult.ok)
     setAttendanceGroups(groupRows)
     setBillingEnabled(billingModule.isEnabled)
     setBillingAdvancedEnabled(Boolean(billingModule.advancedCostingEnabled))
@@ -388,18 +400,50 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
     reader.onload = () => o('logoDataUrl', String(reader.result || ''))
     reader.readAsDataURL(file)
   }
-  const uploadClientLogo = (file: File) => {
+  const readClientLogo = (file: File) => {
     if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
-      notify('Client logo must be a PNG, JPG or WebP image.', 'error')
-      return
+      throw new Error('Client logo must be a PNG, JPG or WebP image.')
     }
     if (file.size > 1024 * 1024) {
-      notify('Client logo must be 1 MB or smaller.', 'error')
-      return
+      throw new Error('Client logo must be 1 MB or smaller.')
     }
-    const reader = new FileReader()
-    reader.onload = () => setClient(current => ({ ...current, logoDataUrl: String(reader.result || '') }))
-    reader.readAsDataURL(file)
+    return new Promise<string>((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => typeof reader.result === 'string' && reader.result.length > 0
+        ? resolve(reader.result) : reject(new Error('Unable to read the logo image.'))
+      reader.onerror = () => reject(new Error('Unable to read the logo image.'))
+      reader.readAsDataURL(file)
+    })
+  }
+  const uploadClientLogo = async (file: File) => {
+    try {
+      const logoDataUrl = await readClientLogo(file)
+      setClient(current => ({ ...current, logoDataUrl }))
+    } catch (error) { notify(error instanceof Error ? error.message : 'Unable to read the logo image.', 'error') }
+  }
+  const chooseClientLogo = (row: Client) => {
+    if (savingClientLogoId !== null) return
+    clientLogoTarget.current = row
+    clientLogoInput.current?.click()
+  }
+  const saveClientLogo = async (row: Client, file: File) => {
+    const scope = clientDirectoryScopeVersion()
+    setSavingClientLogoId(row.id)
+    try {
+      const logoDataUrl = await readClientLogo(file)
+      const result = await getClientsResult(false, false, { forceRefresh: true, loader: false })
+      const latest = result.data.find(item => item.id === row.id)
+      if (!result.ok || !latest || scope !== clientDirectoryScopeVersion())
+        throw new Error('Unable to read this client. Reload the client and try again.')
+      const response = await persistClient({ ...latest, logoDataUrl }, { toast: false, loader: false })
+      if (!response.ok) throw new Error(response.error || 'Unable to save client logo.')
+      clearClientDirectoryCache()
+      if (scope === clientDirectoryScopeVersion()) {
+        setClients(current => current.map(item => item.id === latest.id ? { ...latest, logoDataUrl } : item))
+        notify('Client logo saved.')
+      }
+    } catch (error) { notify(error instanceof Error ? error.message : 'Unable to save client logo.', 'error') }
+    finally { setSavingClientLogoId(null) }
   }
   const notify = (message: string, type: ToastType = 'success') => { onMessage(message); toast(message, type) }
   const notifyFromChild = (message: string) => notify(message, isErrorMessage(message) ? 'error' : 'success')
@@ -461,7 +505,7 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
     countLink(setup.tax.clientSettings.filter(item => item.active && item.taxDeductionComponentCode === row.code).length, 'client tax setting')
   ]
   const saveAll = async (event: FormEvent) => { event.preventDefault(); setSaving(true); await saveOrganization(org); await saveSetup({ ...setup, tax: { ...setup.tax, pan: org.pan || setup.tax.pan, tan: org.tanNumber || setup.tax.tan }, statutory: { ...setup.statutory, ptNumber: org.professionalTaxNumber || setup.statutory.ptNumber } }); window.dispatchEvent(new CustomEvent('organization-updated', { detail: org })); notify('Settings saved.'); setSaving(false) }
-  const saveClient = async () => { if (!client.name.trim()) return notify('Client name is required.', 'error'); const response = await persistClient(client, { toast: false }); notify(response.ok ? client.id ? 'Client updated.' : 'Client saved.' : response.error || 'Unable to save client.', response.ok ? 'success' : 'error'); if (response.ok) { setClient(client0); setClientDrawerOpen(false); await load() } }
+  const saveClient = async () => { if (!client.name.trim()) return notify('Client name is required.', 'error'); const response = await persistClient(client, { toast: false }); notify(response.ok ? client.id ? 'Client updated.' : 'Client saved.' : response.error || 'Unable to save client.', response.ok ? 'success' : 'error'); if (response.ok) { clearClientDirectoryCache(); setClient(client0); setClientDrawerOpen(false); await load() } }
   const deleteClient = async (row: Client) => {
     if (blockDeleteIfLinked(row.name, clientDeleteLinks(row))) return
     if (!window.confirm(`Delete ${row.name}?`)) return
@@ -470,7 +514,7 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
     if (response.ok) { if (client.id === row.id) setClient(client0); await load() }
   }
   const runBulkUploadJob = async (file: File, setUpload: Dispatch<SetStateAction<SettingsBulkUpload>>, startImport: ImportStart, getImportJob: ImportStatus, failureText: string) => {
-    setUpload({ open: true, state: 'uploading', percent: 1, summary: { totalRows: 0 } })
+    setUpload({ open: true, state: 'uploading', percent: 0, summary: { totalRows: 0 } })
     const start = await startImport(file)
     if (!start.ok || !start.data.jobId) {
       setUpload({ open: true, state: 'error', percent: 100, summary: { ...start.data, errors: start.data.errors?.length ? start.data.errors : [start.error || 'Upload failed.'] } })
@@ -478,7 +522,7 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
     }
     let job = start.data
     while (job.state === 'Queued' || job.state === 'Processing') {
-      const percent = job.totalRows ? Math.min(99, Math.round((job.completedRows / job.totalRows) * 100)) : 5
+      const percent = job.totalRows ? Math.min(99, Math.round((job.completedRows / job.totalRows) * 100)) : 0
       setUpload({ open: true, state: 'uploading', percent, summary: job })
       await wait(700)
       job = await getImportJob(job.jobId)
@@ -814,7 +858,7 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
     if (!window.confirm(`Delete ${row.value}?`)) return
     const response = await saveDropdown({ ...row, isActive: false }, { toast: false })
     notify(response.ok ? 'Dropdown value deleted.' : response.error || 'Dropdown delete failed.', response.ok ? 'success' : 'error')
-    if (response.ok) await load()
+    if (response.ok) { clearClientDirectoryCache(); await load() }
   }
   const openNewComponent = (category: string, onCreated?: (saved: Component) => void) => {
     setComponent({ ...component0, ...newComponentClassification(category) })
@@ -880,7 +924,7 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
     notify(response.ok ? billingAdvancedLine.id ? 'Advanced rule line updated.' : 'Advanced rule line saved.' : response.error || 'Unable to save advanced rule line.', response.ok ? 'success' : 'error')
     if (response.ok) { setBillingAdvancedLineDrawerOpen(false); setBillingAdvancedLine(billingAdvancedLine0); const setup = await getClientBillingAdvanced(); setBillingAdvancedHeaders(setup.headers); setBillingAdvancedLines(setup.lines) }
   }
-  const saveStructure = async (draftComponents: Component[] = [], openedTemplate?: Structure) => {
+  const saveStructure = async (draftComponents: Component[] = [], openedTemplate?: Structure, revision?: SalaryTemplateRevisionApproval, saveWithoutRevision?: boolean) => {
     if (draftComponents.length && (!session?.user.permissions.includes('settings.manage') || isSelectedClientUser(session.originalUser))) { notify('An unrestricted Settings administrator must create the new shared salary components. Existing components can still be reused.', 'error'); return false }
     if (!structure.name.trim()) return notify('Template name is required.', 'error')
     const templateName = structure.name.trim()
@@ -900,14 +944,19 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
       try {
         const draft = { ...structure, name: templateName }
         const response = structure.id && openedTemplate
-          ? await updateClientSalaryTemplate(clientId, draft, openedTemplate, { toast: false })
+          ? await updateClientSalaryTemplate(clientId, draft, openedTemplate, { toast: false, ...((revision || saveWithoutRevision) && { loader: false, timeoutMs: 120000 }) }, revision, saveWithoutRevision)
           : await createClientSalaryTemplate(clientId, draft, { toast: false })
-        if (!response.ok) { notify(response.error || 'Unable to save salary template.', 'error'); return false }
+        if (!response.ok) {
+          const message = response.error || 'Unable to save salary template.'
+          if (revision || saveWithoutRevision) throw new Error(message)
+          notify(message, 'error')
+          return false
+        }
         setSetup(current => ({ ...current, salaryStructures: current.salaryStructures.some(item => item.id === response.data.id)
           ? current.salaryStructures.map(item => item.id === response.data.id ? response.data : item)
           : [...current.salaryStructures, response.data] }))
         setStructure(clientScopedAdmin ? { ...structure0, clientId: String(session?.user.clientId || '') } : structure0)
-        notify(structure.id ? 'Salary template updated.' : 'Salary template saved.')
+        notify(revision ? 'Salary revision saved.' : structure.id ? 'Salary template updated.' : 'Salary template saved.')
         return response.data
       } finally { setTemplateSaving(false) }
     }
@@ -1067,15 +1116,64 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
 
 
   const pfPolicyTab = tab === 'Statutory Setup' && statutoryTab === 'PF Policy Versions'
+  const profileClient = tab === 'Clients' ? clients.find(item => item.id === clientProfileId && item.isActive) : undefined
+  const canEditClients = canCreateSharedSalaryMaster
+  const openClientEditor = (row: Client) => {
+    setClientProfileId(null)
+    setClient(row)
+    setClientDrawerOpen(true)
+  }
+  const clientActions = (row: Client) => <Space size={6} className="client-list-actions">
+    <Button size="small" icon={<EyeOutlined />} aria-label={`View client ${row.name}`} onClick={() => setClientProfileId(row.id)}>View</Button>
+    {canEditClients && <>
+      <Button size="small" type="primary" disabled={savingClientLogoId === row.id} onClick={() => openClientEditor(row)}>Edit</Button>
+      <Button size="small" danger disabled={savingClientLogoId === row.id} onClick={() => void deleteClient(row)}>Delete</Button>
+    </>}
+  </Space>
+  const clientsWorkspace = () => {
+    const employeeCounts = new Map<number, number>()
+    const locationCounts = new Map<number, number>()
+    for (const employee of employees) employeeCounts.set(employee.clientId, (employeeCounts.get(employee.clientId) ?? 0) + 1)
+    for (const location of locations) locationCounts.set(location.clientId, (locationCounts.get(location.clientId) ?? 0) + 1)
+    const logo = (row: Client, size: number) => <ClientMasterLogo client={row} size={size}
+      onEditLogo={canEditClients ? () => chooseClientLogo(row) : undefined} busy={savingClientLogoId === row.id} />
+    return <AntCard size="small" className="settings-panel clients-workspace" aria-label="Client master">
+      <DataTable
+        rows={clients.filter(item => item.isActive)}
+        rowLabel="clients"
+        emptyText="No matching clients"
+        exportFileName="clients"
+        view={clientView}
+        fillHeight
+        actionsWidth={225}
+        actions={clientActions}
+        search={{ value: clientSearch, onChange: setClientSearch }}
+        cardHeader={row => <header className="client-list-card-title">
+          <div className="client-list-identity">{logo(row, 72)}<span>{row.name}{row.code && row.code !== row.name && <small>{row.code}</small>}</span></div>
+        </header>}
+        columns={[
+          { key: 'name', label: 'Client', cardHidden: true, width: 230, wrap: true, clientIdentity: false, render: row => <span className="client-list-identity">{logo(row, 56)}<span>{row.name}</span></span> },
+          { key: 'code', label: 'Code', cardHidden: true },
+          { key: 'contactPerson', label: 'Contact' },
+          { key: 'email', label: 'Email' },
+          { key: 'employees', label: 'Total employees', value: row => employeeReferencesLoaded ? employeeCounts.get(row.id) ?? 0 : '—' },
+          { key: 'locations', label: 'Active locations', value: row => locationCounts.get(row.id) ?? 0 },
+          { key: 'isActive', label: 'Status', value: row => row.isActive ? 'Active' : 'Inactive', render: row => <Tag color={row.isActive ? 'green' : undefined}>{row.isActive ? 'Active' : 'Inactive'}</Tag> },
+        ]}
+      />
+    </AntCard>
+  }
   if (!managesOwnData && loadGroup !== 'Payslip Templates' && loadedScope !== dataScope) return loadError
     ? <Alert type="error" message={loadError} action={<Button onClick={() => void load()}>Retry</Button>} />
     : <div role="status">Loading settings…</div>
-  return <form id={settingsFormId} className={pfPolicyTab ? 'pf-policy-settings-page' : undefined} onSubmit={event => { if (managesOwnData || pfPolicyTab || tab === 'Salary Templates' || tab === 'Payslip Templates' && payslip.theme === excelPayslipTheme) event.preventDefault(); else void saveAll(event) }}>
+  return <form id={settingsFormId} className={pfPolicyTab ? 'pf-policy-settings-page' : undefined} onSubmit={event => { if (managesOwnData || pfPolicyTab || tab === 'Clients' || tab === 'Salary Templates' || tab === 'Payslip Templates' && payslip.theme === excelPayslipTheme) event.preventDefault(); else void saveAll(event) }}>
     {tab === 'Organization' && <AntCard size="small" className="settings-panel organization-settings-page" aria-label="Organization configuration"><PageTabs items={organizationTabs} value={organizationTab} onChange={setOrganizationTab} label="Organization sections" />{renderOrganizationBody()}</AntCard>}
     {tab === 'Clients' && <>
-      <AntCard size="small" className="settings-panel settings-table-panel" aria-label="Client master">
-        <div className="component-table-head">
-          <div><b>Client master</b><span>Maintain client accounts used across payroll, attendance, billing, and reports.</span></div>
+      <PageHeaderPortal slot="clients-view-controls">
+        <Segmented aria-label="Client display view" options={[{ value: 'Cards', label: 'Card view' }, { value: 'Table', label: 'Table view' }]} value={clientView}
+          onChange={value => setClientView(value === 'Cards' ? 'Cards' : 'Table')} />
+      </PageHeaderPortal>
+      {canEditClients && <PageHeaderPortal slot="clients-page-controls">
           <Space className="settings-master-actions" size={8} wrap>
             <Button className="settings-toolbar-secondary" icon={<DownloadOutlined />} onClick={downloadClientTemplate}>Template</Button>
             <label className={`settings-upload-action ${!clientTemplateDownloaded ? 'disabled' : ''}`} title={clientTemplateDownloaded ? 'Upload Excel or CSV' : 'Download template first'}>
@@ -1083,12 +1181,22 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
               <UploadOutlined />
               Bulk upload
             </label>
-            <Button type="primary" icon={<PlusOutlined />} onClick={() => { setClient(client0); setClientDrawerOpen(true) }}>Add client</Button>
+            <Button type="primary" icon={<PlusOutlined />} onClick={() => openClientEditor(client0)}>Add client</Button>
           </Space>
-        </div>
-        <DataTable rows={clients.filter(item => item.isActive)} actions={row => <Space size={6}><Button size="small" type="primary" onClick={() => { setClient(row); setClientDrawerOpen(true) }}>Edit</Button><Button size="small" danger onClick={() => void deleteClient(row)}>Delete</Button></Space>} columns={[{ key: 'name', label: 'Client', render: item => <span className="client-master-name">{item.logoDataUrl ? <img src={item.logoDataUrl} alt="" /> : <b>{item.name.slice(0, 1).toUpperCase()}</b>}<span>{item.name}</span></span> }, { key: 'code', label: 'Code' }, { key: 'contactPerson', label: 'Contact' }, { key: 'email', label: 'Email' }, { key: 'isActive', label: 'Status', render: item => item.isActive ? 'Active' : 'Inactive' }]} />
-      </AntCard>
-      <Drawer className="settings-master-drawer client-master-drawer" title={<div className="settings-drawer-title"><span>Client</span><h3>{client.id ? 'Edit client' : 'Add client'}</h3><p>Maintain client account details used across payroll, attendance, billing, and reports.</p></div>} open={clientDrawerOpen} width={760} onClose={() => { setClientDrawerOpen(false); setClient(client0) }} destroyOnClose>
+      </PageHeaderPortal>}
+      {clientsWorkspace()}
+      <input hidden type="file" ref={clientLogoInput} accept="image/png,image/jpeg,image/webp" onChange={event => {
+        const row = clientLogoTarget.current
+        const file = event.currentTarget.files?.[0]
+        event.currentTarget.value = ''
+        clientLogoTarget.current = null
+        if (row && file) void saveClientLogo(row, file)
+      }} />
+      {profileClient && <ClientProfileDrawer key={`${dataScope}:${profileClient.id}`} client={profileClient} onClose={() => setClientProfileId(null)}
+        onEditLogo={canEditClients ? () => chooseClientLogo(profileClient) : undefined}
+        logoBusy={savingClientLogoId === profileClient.id}
+        onEditClient={canEditClients && savingClientLogoId !== profileClient.id ? () => openClientEditor(profileClient) : undefined} />}
+      <Drawer className="settings-master-drawer client-master-drawer" title={<div className="settings-drawer-title"><span>Client</span><h3>{client.id ? 'Edit client' : 'Add client'}</h3><p>Maintain client account details used across payroll, attendance, billing, and reports.</p></div>} open={clientDrawerOpen} width="min(760px, 100vw)" contentWrapperStyle={{ maxWidth: '100vw' }} onClose={() => { setClientDrawerOpen(false); setClient(client0) }} destroyOnClose>
         <Form component="div" layout="vertical" className="settings-quick-form"><Form.Item label="Client logo"><FileDropZone accept="image/png,image/jpeg,image/webp" title="Drop client logo here or browse" hint="PNG, JPG or WebP, up to 1 MB." onFile={uploadClientLogo} preview={client.logoDataUrl ? <img className="client-logo-preview" src={client.logoDataUrl} alt="Client logo preview" /> : undefined} />{client.logoDataUrl && <Button className="client-logo-remove" onClick={() => setClient({ ...client, logoDataUrl: '' })}>Remove logo</Button>}</Form.Item><Form.Item label="Client name" required><Input value={client.name} onChange={event => setClient({ ...client, name: event.target.value })} /></Form.Item><Form.Item label="Code"><Input value={client.code} onChange={event => setClient({ ...client, code: event.target.value })} /></Form.Item><Form.Item label="Contact"><Input value={client.contactPerson} onChange={event => setClient({ ...client, contactPerson: event.target.value })} /></Form.Item><Form.Item label="Email"><Input value={client.email} onChange={event => setClient({ ...client, email: event.target.value })} /></Form.Item><Form.Item label="Phone"><Input value={client.phone} onChange={event => setClient({ ...client, phone: event.target.value })} /></Form.Item><Form.Item label="Address"><Input value={client.address} onChange={event => setClient({ ...client, address: event.target.value })} /></Form.Item><Divider /><Row justify="end"><Space><Button onClick={() => setClient(client0)}>Reset</Button><Button type="primary" onClick={saveClient}>{client.id ? 'Update client' : 'Add client'}</Button></Space></Row></Form>
       </Drawer>
     </>}
@@ -1115,7 +1223,7 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
           {selectedDropType === 'City' && <Form.Item label="State"><Sel v={dropState} set={value => { setDropState(value); setDrop({ ...drop, type: 'City' }) }} a={stateOptions} /></Form.Item>}
           <span>{visibleDrops.length} active value{visibleDrops.length === 1 ? '' : 's'}</span>
         </Form>
-        <DataTable rows={visibleDrops} actions={row => <Space size={6}><Button size="small" type="primary" onClick={() => editDrop(row)}>Edit</Button><Button size="small" danger onClick={() => void deleteDrop(row)}>Delete</Button></Space>} columns={[{ key: 'master', label: 'Master', value: row => isCityType(row.type) ? 'City' : row.type }, { key: 'clientId', label: 'Scope', value: row => Number(row.clientId || 0) ? clientName(row.clientId) : 'Global' }, { key: 'state', label: 'State', value: row => cityState(row.type) || '-' }, { key: 'value', label: 'Value' }, { key: 'isActive', label: 'Status', render: item => item.isActive ? 'Active' : 'Inactive' }]} />
+        <DataTable rows={visibleDrops} actions={row => <Space size={6}><Button size="small" type="primary" onClick={() => editDrop(row)}>Edit</Button><Button size="small" danger onClick={() => void deleteDrop(row)}>Delete</Button></Space>} columns={[{ key: 'master', label: 'Master', value: row => isCityType(row.type) ? 'City' : row.type }, { key: 'clientId', label: 'Scope', clientIdentity: true, value: row => Number(row.clientId || 0) ? clientName(row.clientId) : 'Global' }, { key: 'state', label: 'State', value: row => cityState(row.type) || '-' }, { key: 'value', label: 'Value' }, { key: 'isActive', label: 'Status', render: item => item.isActive ? 'Active' : 'Inactive' }]} />
       </AntCard>
       <Drawer className="settings-master-drawer dropdown-master-drawer" title={<div className="settings-drawer-title"><span>{selectedDropType === 'Work Week' ? 'Work week pattern' : 'Dropdown master'}</span><h3>{drop.id ? 'Edit dropdown value' : 'Add dropdown value'}</h3><p>{selectedDropType === 'Work Week' ? 'Maintain weekly off rules used by attendance policy, review, payroll attendance, and reports.' : 'Maintain reusable values for departments, designations, states, cities, grades, travel types, and work weeks.'}</p></div>} open={dropDrawerOpen} width={760} onClose={() => { setDropDrawerOpen(false); setDrop({ ...drop0, type: drop.type, clientId: isClientScopedDropdown(drop.type) ? drop.clientId : 0 }); setDropState('') }} destroyOnClose><Form component="div" layout="vertical" className="settings-quick-form"><Form.Item label="Master type" required><Sel v={selectedDropType} set={changeDropType} a={dropTypes} /></Form.Item>{isClientScopedDropdown(selectedDropType) && <Form.Item label="Client" required><Sel v={drop.clientId || ''} set={value => setDrop({ ...drop, clientId: Number(refId(value) || 0) })} a={clients.map(clientChoice)} /></Form.Item>}{selectedDropType === 'City' && <Form.Item label="State" required><Sel v={dropState} set={value => { setDropState(value); setDrop({ ...drop, type: 'City' }) }} a={stateOptions} /></Form.Item>}{selectedDropType === 'Work Week' ? <WorkWeekMasterFields drop={drop} setDrop={setDrop} /> : <Form.Item label={selectedDropType === 'City' ? 'City' : 'Value'} required><Input value={drop.value} onChange={event => setDrop({ ...drop, value: event.target.value })} placeholder={selectedDropType === 'City' ? 'e.g. Bengaluru / Pune' : selectedDropType === 'Employee Grade' ? 'e.g. G1 / Supervisor' : selectedDropType === 'Travel Type' ? 'e.g. Domestic official travel' : 'e.g. Finance / Manager'} /></Form.Item>}<Form.Item><AntCheckbox checked={drop.isActive} onChange={event => setDrop({ ...drop, isActive: event.target.checked })}>Active</AntCheckbox></Form.Item><Divider /><Row justify="end"><Space><Button onClick={() => { setDrop({ ...drop0, type: drop.type, clientId: isClientScopedDropdown(drop.type) ? drop.clientId : 0 }); setDropState('') }}>Reset</Button><Button type="primary" style={drop.id ? { background: '#f59e0b', borderColor: '#f59e0b' } : undefined} onClick={saveDrop}>{drop.id ? 'Update value' : 'Add value'}</Button></Space></Row></Form></Drawer>
     </>}

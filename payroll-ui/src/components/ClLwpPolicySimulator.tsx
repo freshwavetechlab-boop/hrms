@@ -6,11 +6,12 @@ import { PageHeaderPortal } from './layout/AppPageHeader'
 import { emptyClLwpScenario,loadClLwpDraft,saveClLwpDraft,simulateClLwp,type ClLwpScenario } from '../utils/clLwpSimulation'
 import './ClLwpPolicySimulator.css'
 
-export default function ClLwpPolicySimulator({clientId}:{clientId:number}) {
+export default function ClLwpPolicySimulator({clientId,embedded=false}:{clientId:number;embedded?:boolean}) {
   const session=useAuthSession(),[open,setOpen]=useState(false)
   if(!session || clientId<=0 || session.user.clientId && session.user.clientId!==clientId)return null
   const canSave=session.user.permissions.some(p=>['settings.manage','client.settings.manage'].includes(p))
-  return <><PageHeaderPortal slot="attendance-settings-page-controls"><Button onClick={()=>setOpen(true)}>CL / LWP simulator</Button></PageHeaderPortal>{open && <Simulator key={`${session.user.id}:${clientId}`} clientId={clientId} userId={session.user.id} canSave={canSave} onClose={()=>setOpen(false)}/>}</>
+  const action=<Button onClick={()=>setOpen(true)}>CL / LWP simulator</Button>
+  return <>{embedded ? action : <PageHeaderPortal slot="attendance-settings-page-controls">{action}</PageHeaderPortal>}{open && <Simulator key={`${session.user.id}:${clientId}`} clientId={clientId} userId={session.user.id} canSave={canSave} onClose={()=>setOpen(false)}/>}</>
 }
 function Simulator({clientId,userId,canSave,onClose}:{clientId:number;userId:number;canSave:boolean;onClose:()=>void}) {
   const [initial]=useState(()=>{try{const draft=loadClLwpDraft(window.localStorage,userId,clientId);return {scenario:draft?.scenario||emptyClLwpScenario(clientId),revision:draft?.revision||0,error:''}}catch(e){return {scenario:emptyClLwpScenario(clientId),revision:0,error:e instanceof Error?e.message:'Browser draft unavailable.'}}})

@@ -42,6 +42,7 @@ function mountTable(initialProps) {
   antd.Dropdown = { Button: component('DropdownButton') }
   const dependencies = { react: hooks, 'react/jsx-runtime': jsxRuntime, antd, '@ant-design/icons': new Proxy({}, { get: () => component('Icon') }), jspdf: { jsPDF: class {} }, 'jspdf-autotable': { default: () => {} }, '../utils/xlsx': { downloadXlsx: (...args) => downloads.push(args) } }
   dependencies['./layout/PageFooterPortal'] = { __esModule: true, default: component('PageFooterPortal') }
+  dependencies['./ClientTableIdentity'] = { __esModule: true, default: component('ClientTableIdentity') }
   const exported = {}
   const source = readFileSync(process.env.FREVO_DATA_TABLE_SOURCE || `${uiRoot}/src/components/DataTable.tsx`, 'utf8')
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true } }).outputText
@@ -102,6 +103,27 @@ test('tables that do not opt into the callback retain their existing native-filt
   applySikkimFacet(host); host.render()
   host.export().props.onClick()
   assert.equal(exported.at(-1).length, 11)
+})
+
+test('client columns use the shared identity cell while filters and export use the full client name', () => {
+  const row = { id: 1, clientId: 12, clientName: 'Example Long Client Organisation', location: 'HQ', clientSource: 'Logged-in user' }
+  const host = mountTable({ rows: [row], columns: [
+    { key: 'clientName', label: 'Client', render: item => actualReact.createElement('small', null, item.clientName) },
+    { key: 'location', label: 'Location' },
+    { key: 'clientSource', label: 'Client', clientIdentity: false }
+  ] })
+  const [client, location, workflow] = host.table().props.columns
+  const cell = client.render(undefined, row)
+  assert.equal(client.ellipsis, false)
+  assert.equal(cell.type.displayName, 'ClientTableIdentity')
+  assert.equal(cell.props.clientId, 12)
+  assert.equal(cell.props.name, row.clientName)
+  assert.equal(cell.props.children.type, 'small')
+  assert.equal(client.onFilter(row.clientName, row), true)
+  assert.equal(location.ellipsis, true)
+  assert.equal(workflow.render(undefined, row), row.clientSource)
+  host.export().props.onClick()
+  assert.ok(JSON.stringify(host.downloads).includes(row.clientName))
 })
 
 const summaryText = host => {

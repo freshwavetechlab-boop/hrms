@@ -1,0 +1,17 @@
+.attendance-policy-default-form > p { margin: 0 0 8px; }
+.attendance-policy-workspace .attendance-group-table { min-height: 0; }
+.attendance-policy-advanced-root > .ant-drawer-content-wrapper { width: min(1200px, 100vw) !important; max-width: 100vw !important; }
+.attendance-policy-advanced-drawer .attendance-groups { min-height: 0; }
+.attendance-policy-shift-actions { justify-content: flex-end; }
+.attendance-policy-legacy-duration > summary { margin-bottom: 10px; cursor: pointer; }
+.attendance-salary-period { margin-bottom: 16px; }
+.attendance-salary-period-preview {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+  border: 1px solid var(--hrms-border, #d8e2ee);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: var(--hrms-surface-muted, #f6f8fb);
+}

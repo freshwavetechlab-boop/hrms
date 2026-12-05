@@ -75,6 +75,28 @@ public class CommunicationMailboxTests
     }
 
     [Fact]
+    public async Task Manager_compose_requires_both_scoped_view_and_send_authority()
+    {
+        var repository = new CommunicationRepository(new ConfigurationBuilder().Build(), new EphemeralDataProtectionProvider(), [], NullLogger<CommunicationRepository>.Instance);
+        var user = new AuthUser { Id = 1, IsActive = true, ClientAccessMode = "Selected", AssignedClientIds = [7], Permissions = ["employees.view", "employee.communication.view"] };
+        var manager = new CommunicationMailboxScope("Manager", 55, 7, 0, "dsm@example.invalid") { ManagerSourceEmployeeId = 99 };
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => repository.CreateMailboxDraftAsync(user, new(), manager));
+        user.Permissions = ["employees.view", "employee.communication.view", "employee.communication.send"];
+        await Assert.ThrowsAsync<InvalidOperationException>(() => repository.CreateMailboxDraftAsync(user, new() { Mode = "Forward" }, manager));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => repository.ListMailboxAsync(user, new(), manager with { ClientId = 8 }));
+    }
+
+    [Fact]
+    public void Manager_draft_envelope_must_contain_only_the_authorized_manager()
+    {
+        var manager = new CommunicationMailboxScope("Manager", 55, 7, 0, "dsm@example.invalid");
+        CommunicationRepository.ValidateReportingManagerRecipients(manager, new() { To = ["DSM@example.invalid"] });
+        Assert.Throws<InvalidOperationException>(() => CommunicationRepository.ValidateReportingManagerRecipients(manager, new() { To = ["other@example.invalid"] }));
+        Assert.Throws<InvalidOperationException>(() => CommunicationRepository.ValidateReportingManagerRecipients(manager, new() { To = ["dsm@example.invalid", "other@example.invalid"] }));
+        Assert.Throws<InvalidOperationException>(() => CommunicationRepository.ValidateReportingManagerRecipients(manager, new() { To = ["dsm@example.invalid"], Bcc = ["other@example.invalid"] }));
+    }
+
+    [Fact]
     public void Raw_recipients_are_canonicalized_without_employee_lookup_and_enforce_all_header_limits()
     {
         var content=CommunicationRepository.NormalizeMailboxDraft(new(){To=["ONE@example.invalid","one@example.invalid"],Cc=["one@example.invalid","hr@example.invalid"],Bcc=["HR@example.invalid","audit@example.invalid"],Subject="Subject",Body="<p>Hello</p>"},true);

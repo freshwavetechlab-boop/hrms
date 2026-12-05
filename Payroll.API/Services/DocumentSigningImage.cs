@@ -12,10 +12,12 @@ public static class DocumentSigningImage
     public const int MaximumBytes = 2 * 1024 * 1024;
     private const long MaximumPixels = 12_000_000;
 
-    public static DocumentSigningImageData Validate(byte[] bytes)
+    public static DocumentSigningImageData Validate(byte[] bytes) => Validate(bytes, "sign-and-stamp image");
+
+    internal static DocumentSigningImageData Validate(byte[] bytes, string label)
     {
         if (bytes is null || bytes.Length is < 24 or > MaximumBytes)
-            throw new InvalidOperationException("Upload one PNG or JPEG sign-and-stamp image of up to 2 MB.");
+            throw new InvalidOperationException($"Upload one PNG or JPEG {label} of up to 2 MB.");
         var span = bytes.AsSpan();
         string type; int width; int height;
         if (span[..8].SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }) && span.Slice(12, 4).SequenceEqual("IHDR"u8))
@@ -23,38 +25,38 @@ public static class DocumentSigningImage
             type = "image/png";
             var w = BinaryPrimitives.ReadUInt32BigEndian(span.Slice(16, 4));
             var h = BinaryPrimitives.ReadUInt32BigEndian(span.Slice(20, 4));
-            if (w > int.MaxValue || h > int.MaxValue) throw InvalidImage();
+            if (w > int.MaxValue || h > int.MaxValue) throw InvalidImage(label);
             width = (int)w; height = (int)h;
         }
         else if (span[0] == 0xff && span[1] == 0xd8)
         {
-            type = "image/jpeg"; (width, height) = JpegSize(span);
+            type = "image/jpeg"; (width, height) = JpegSize(span, label);
         }
-        else throw InvalidImage();
-        CheckSize(width, height);
+        else throw InvalidImage(label);
+        CheckSize(width, height, label);
         try
         {
             using var stream = new MemoryStream(bytes, false);
             using var image = XImage.FromStream(stream);
-            CheckSize(image.PixelWidth, image.PixelHeight);
-            if (image.PixelWidth != width || image.PixelHeight != height) throw InvalidImage();
+            CheckSize(image.PixelWidth, image.PixelHeight, label);
+            if (image.PixelWidth != width || image.PixelHeight != height) throw InvalidImage(label);
         }
         catch (Exception error) when (error is not (OutOfMemoryException or OperationCanceledException))
-        { throw new InvalidOperationException("The sign-and-stamp image cannot be read. Upload a valid PNG or JPEG."); }
+        { throw new InvalidOperationException($"The {label} cannot be read. Upload a valid PNG or JPEG."); }
         return new(bytes.ToArray(), type, width, height);
     }
 
-    private static void CheckSize(int width, int height)
+    private static void CheckSize(int width, int height, string label)
     {
         if (width < 1 || height < 1 || width > 6000 || height > 6000 || (long)width * height > MaximumPixels)
-            throw new InvalidOperationException("The sign-and-stamp image is too large. Use an image up to 6000 pixels per side and 12 megapixels.");
+            throw new InvalidOperationException($"The {label} is too large. Use an image up to 6000 pixels per side and 12 megapixels.");
     }
-    private static (int Width, int Height) JpegSize(ReadOnlySpan<byte> bytes)
+    private static (int Width, int Height) JpegSize(ReadOnlySpan<byte> bytes, string label)
     {
         var offset = 2;
         while (offset < bytes.Length)
         {
-            if (bytes[offset++] != 0xff) throw InvalidImage();
+            if (bytes[offset++] != 0xff) throw InvalidImage(label);
             while (offset < bytes.Length && bytes[offset] == 0xff) offset++;
             if (offset >= bytes.Length) break;
             var marker = bytes[offset++];
@@ -70,7 +72,7 @@ public static class DocumentSigningImage
             }
             offset += length;
         }
-        throw InvalidImage();
+        throw InvalidImage(label);
     }
-    private static InvalidOperationException InvalidImage() => new("Upload a valid PNG or JPEG sign-and-stamp image.");
+    private static InvalidOperationException InvalidImage(string label) => new($"Upload a valid PNG or JPEG {label}.");
 }

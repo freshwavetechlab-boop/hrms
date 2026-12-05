@@ -21,10 +21,11 @@ import { getManualLocationAttendance, type ManualLocationContext } from '../serv
 import AttendanceCalendarGrid from './AttendanceCalendarGrid'
 import { attendanceCellSelectionKey, planAttendancePaste, selectAttendanceCell } from '../utils/attendanceCellSelection'
 import { locationAttendanceCalendar } from '../utils/locationAttendanceCalendar'
+import { attendanceCycleRange } from '../utils/attendanceCycle'
 
 type AttendanceViewState = { dirty: boolean; busy: boolean }
 type AttendanceView = 'monthly' | 'calendar' | 'locations'
-type Props = { clientId: number; group?: AttendanceGroup | null; reviewMonth?: string; onReviewMonthChange?: (month: string) => void; onMessage: (message: string, type?: ToastType) => void; clientControl?: ReactNode; locationGridClientControl?: ReactNode; locationGridEmployeeIds?: number[]; headerControlsSlot?: string; onPayrollNavigate?: AttendancePayrollNavigate; navigationLocationId?: number; monthlyInputRows?: LocationAttendanceRow[]; viewControls?: ReactNode; onViewStateChange?: (state: AttendanceViewState) => void }
+type Props = { clientId: number; group?: AttendanceGroup | null; useDefaultPolicy?: boolean; reviewMonth?: string; onReviewMonthChange?: (month: string) => void; onMessage: (message: string, type?: ToastType) => void; clientControl?: ReactNode; locationGridClientControl?: ReactNode; locationGridEmployeeIds?: number[]; headerControlsSlot?: string; onPayrollNavigate?: AttendancePayrollNavigate; navigationLocationId?: number; monthlyInputRows?: LocationAttendanceRow[]; viewControls?: ReactNode; onViewStateChange?: (state: AttendanceViewState) => void }
 type DailyStatus = string
 type ReviewStatus = 'Ready' | 'Missing attendance' | 'Check values'
 type GridEdit = { employeeId: number; date: string } | null
@@ -62,20 +63,8 @@ const attendanceCellFromKey = (key: string) => {
   return { employeeId: Number(employeeId), date }
 }
 const unique = (items: string[]) => Array.from(new Set(items.map(item => item.trim()).filter(Boolean))).sort((a, b) => a.localeCompare(b))
-const monthStartDate = (month: string) => {
-  const [year, monthNumber] = month.split('-').map(Number)
-  return new Date(year, monthNumber - 1, 1)
-}
-const addMonths = (date: Date, months: number) => new Date(date.getFullYear(), date.getMonth() + months, 1)
 const ymd = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
-const clampDay = (date: Date, day: number) => Math.min(Math.max(1, day || 1), new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate())
-const cycleRangeFor = (month: string, startDay: number, endDay: number) => {
-  const endMonth = monthStartDate(month)
-  const startMonth = startDay > 1 ? addMonths(endMonth, -1) : endMonth
-  const start = new Date(startMonth.getFullYear(), startMonth.getMonth(), clampDay(startMonth, startDay))
-  const end = new Date(endMonth.getFullYear(), endMonth.getMonth(), clampDay(endMonth, endDay))
-  return { start: ymd(start), end: ymd(end) }
-}
+const cycleRangeFor = (month: string, startDay: number, endDay: number) => attendanceCycleRange(month, startDay, endDay) ?? { start: '', end: '' }
 const dateRangeDates = (start: string, end: string) => {
   const rows: string[] = []
   const current = new Date(`${start}T00:00:00`), last = new Date(`${end}T00:00:00`)
@@ -86,13 +75,15 @@ const dateRangeDates = (start: string, end: string) => {
   return rows
 }
 const monthsInRange = (start: string, end: string) => unique(dateRangeDates(start, end).map(date => date.slice(0, 7)))
-const rangeLabel = (start: string, end: string) => `${new Date(`${start}T00:00:00`).toLocaleDateString(undefined, { day: '2-digit', month: 'short', year: 'numeric' })} - ${new Date(`${end}T00:00:00`).toLocaleDateString(undefined, { day: '2-digit', month: 'short', year: 'numeric' })}`
+const rangeLabel = (start: string, end: string) => start && end
+  ? `${new Date(`${start}T00:00:00`).toLocaleDateString(undefined, { day: '2-digit', month: 'short', year: 'numeric' })} - ${new Date(`${end}T00:00:00`).toLocaleDateString(undefined, { day: '2-digit', month: 'short', year: 'numeric' })}`
+  : 'Select a valid payroll month and cycle'
 const attendanceSaveStatus = (clientId: number, month: string, totalRows = 0, stage = 'Preparing'): AttendanceBatchJobStatus => ({ jobId: '', clientId, month, state: 'Queued', stage, totalRows, completedRows: 0, savedRows: 0, errors: [] })
 const attendanceSavePercent = (job: AttendanceBatchJobStatus) => job.state === 'Completed'
   ? 100
   : job.totalRows > 0
-    ? Math.max(5, Math.min(99, Math.round((job.completedRows / job.totalRows) * 100)))
-    : job.state === 'Processing' ? 10 : 5
+    ? Math.min(99, Math.round((job.completedRows / job.totalRows) * 100))
+    : 0
 const csvEscape = (value: unknown) => {
   const text = String(value ?? '')
   return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
@@ -239,7 +230,7 @@ export default function ManualAttendanceManager(props: Props) {
   return <AttendanceCalendar {...shared} onOpenLocationGrid={() => selectView('locations')} />
 }
 
-function AttendanceCalendar({ clientId, group = null, reviewMonth = '', onReviewMonthChange, onMessage, clientControl, headerControlsSlot, onPayrollNavigate, navigationLocationId = 0, onOpenLocationGrid, viewControls, onViewStateChange }: Props & { onOpenLocationGrid: () => void }) {
+function AttendanceCalendar({ clientId, group = null, useDefaultPolicy = false, reviewMonth = '', onReviewMonthChange, onMessage, clientControl, headerControlsSlot, onPayrollNavigate, navigationLocationId = 0, onOpenLocationGrid, viewControls, onViewStateChange }: Props & { onOpenLocationGrid: () => void }) {
   const [month, setMonth] = useState(reviewMonth || currentMonth())
   useEffect(() => { onReviewMonthChange?.(month) }, [month, onReviewMonthChange])
   const [monthlyRows, setMonthlyRows] = useState<EmployeeMonthlyAttendance[]>([])
@@ -269,7 +260,7 @@ function AttendanceCalendar({ clientId, group = null, reviewMonth = '', onReview
   useEffect(() => { onViewStateChange?.({ dirty: dirtyCellKeys.size > 0, busy: saving || uploading }) }, [dirtyCellKeys.size, saving, uploading, onViewStateChange])
   const [saveProgress, setSaveProgress] = useState<AttendanceSaveProgress>({ open: false, state: 'uploading', percent: 0, summary: attendanceSaveStatus(clientId, reviewMonth || currentMonth()) })
   const activeScope = useRef({ clientId, month, groupId: group?.id ?? 0 })
-  const calendarScope = JSON.stringify([clientId, month, group?.id ?? 0, group?.workLocationId ?? 0, group?.employeeIds || []])
+  const calendarScope = JSON.stringify([clientId, month, group?.id ?? 0, group?.workLocationId ?? 0, group?.employeeIds || [], useDefaultPolicy])
   const calendarScopeRef = useRef(calendarScope), monthlyLoadSequence = useRef(0)
   calendarScopeRef.current = calendarScope
   useEffect(() => { setUploading(false) }, [calendarScope])
@@ -287,10 +278,9 @@ function AttendanceCalendar({ clientId, group = null, reviewMonth = '', onReview
 
   const settings = reviewContext.settings
   const preferences = reviewContext.preferences
+  const scopedPolicy = useDefaultPolicy ? null : group
   const groupEmployeeKey = useMemo(() => (group?.employeeIds ?? []).join(','), [group?.employeeIds])
-  const cycleSettings = group
-    ? { workLocationId: group.workLocationId, workWeek: group.workWeek, attendanceCycleStartDay: group.attendanceCycleStartDay, attendanceCycleEndDay: group.attendanceCycleEndDay, payrollReportGenerationDay: group.payrollReportGenerationDay }
-    : preferences
+  const cycleSettings = scopedPolicy ?? preferences
   const activeLeaveTypes = useMemo(() => leaveTypes.filter((leaveType) => leaveType.isActive), [leaveTypes])
   const leaveTypeByCode = useMemo(() => new Map(activeLeaveTypes.map((leaveType) => [leaveType.code.toLowerCase(), leaveType])), [activeLeaveTypes])
   const statusChoices = useMemo(() => [
@@ -348,11 +338,11 @@ function AttendanceCalendar({ clientId, group = null, reviewMonth = '', onReview
   }, { total: monthlyRows.length, ready: 0, missing: 0, check: 0, workingDays: 0, presentDays: 0, payableDays: 0, lopDays: 0 }), [monthlyRows, locationReviewEmployees])
   const issueRows = useMemo(() => monthlyRows.filter((row) => calendarReviewStatus(row) !== 'Ready'), [monthlyRows, locationReviewEmployees])
   const reviewPatternText = useMemo(() => {
-    if (group) return `${group.name} / ${group.workWeek || 'No off pattern selected'}`
+    if (group) return `${group.name} / ${cycleSettings.workWeek || 'No off pattern selected'}`
     const groupPatterns = unique(monthlyRows.map(row => row.workWeek))
     if (groupPatterns.length > 1) return `${groupPatterns.length} group off patterns`
     return reviewContext.schedule.workWeek || groupPatterns[0] || 'No off pattern selected'
-  }, [group, monthlyRows, reviewContext.schedule.workWeek])
+  }, [group, monthlyRows, cycleSettings.workWeek, reviewContext.schedule.workWeek])
 
   const normalizeStatus = (status?: string) => {
     const text = (status || '').trim()
@@ -373,7 +363,7 @@ function AttendanceCalendar({ clientId, group = null, reviewMonth = '', onReview
     if (['A', ''].includes(normalized)) return 0
     return leaveTypeByCode.get(normalized.toLowerCase())?.type === 'Paid' ? 1 : 0
   }
-  const workWeekFor = (row: EmployeeMonthlyAttendance) => group ? group.workWeek || row.workWeek : cycleSettings.workWeek || reviewContext.schedule.workWeek
+  const workWeekFor = (row: EmployeeMonthlyAttendance) => scopedPolicy ? scopedPolicy.workWeek || row.workWeek : cycleSettings.workWeek || reviewContext.schedule.workWeek
   const isWorkingDate = (row: EmployeeMonthlyAttendance, date: string) => {
     const workWeek = workWeekFor(row)
     return isWorkingDateFor(workWeek, date, workWeekConfigMap.get(workWeek))
@@ -434,9 +424,7 @@ function AttendanceCalendar({ clientId, group = null, reviewMonth = '', onReview
       if (calendarScopeRef.current !== requested || monthlyLoadSequence.current !== loadId) return false
       if (!contextResult.ok) throw new Error(contextResult.error || 'Unable to load attendance review context.')
       const context = contextResult.data
-      const nextCycle = group
-        ? { attendanceCycleStartDay: group.attendanceCycleStartDay, attendanceCycleEndDay: group.attendanceCycleEndDay }
-        : context.preferences
+      const nextCycle = scopedPolicy ?? context.preferences
       const nextRange = cycleRangeFor(month, nextCycle.attendanceCycleStartDay, nextCycle.attendanceCycleEndDay)
       const dailyMonths = monthsInRange(nextRange.start, nextRange.end)
       const [rowsResult, leaveTypeResult, dailyGridResults, dropdownResult, locationResults] = await Promise.all([
@@ -467,7 +455,7 @@ function AttendanceCalendar({ clientId, group = null, reviewMonth = '', onReview
     }
   }
 
-  useEffect(() => { void loadMonthly(); return () => { monthlyLoadSequence.current += 1 } }, [clientId, group?.id, group?.workLocationId, groupEmployeeKey, month])
+  useEffect(() => { void loadMonthly(); return () => { monthlyLoadSequence.current += 1 } }, [clientId, group?.id, group?.workLocationId, groupEmployeeKey, month, useDefaultPolicy])
 
   const gridRowMap = (rows: EmployeeDailyAttendance[]) => new Map(rows.map((row) => [attendanceCellKey(row.employeeId, isoDate(row.attendanceDate)), row]))
   const upsertGridRow = (rows: Map<string, EmployeeDailyAttendance>, employeeId: number, date: string, status: DailyStatus, patch: RowPatch = {}) => {
@@ -542,7 +530,7 @@ function AttendanceCalendar({ clientId, group = null, reviewMonth = '', onReview
         if (status) rowsToSave.push(makeRow(employeeId, date, status))
       })
     })
-    setSaveProgress({ open: true, state: 'uploading', percent: 1, summary: attendanceSaveStatus(clientId, month, rowsToSave.length, 'Queueing attendance save') })
+    setSaveProgress({ open: true, state: 'uploading', percent: 0, summary: attendanceSaveStatus(clientId, month, rowsToSave.length, 'Queueing attendance save') })
     setSaving(true)
     try {
       const start = await startDailyAttendanceBatchJob(clientId, month, rowsToSave, rollupEmployeeIds)

@@ -46,7 +46,9 @@ public static class PfPolicyCalculator
     {
         if (period is null || period.Versions.Count == 0 || !period.Versions.Any(v => v.Contributions.Any(r => r.ComponentId == componentId))) return null;
         if (payrollDays <= 0) throw new InvalidOperationException("PF policy needs a positive payroll-day denominator.");
-        ValidateAttendance(period, payableDays);
+        if (period.PreviewPayableByVersion is null) ValidateAttendance(period, payableDays);
+        else if (period.PreviewPayableByVersion.Count != period.Versions.Count || period.PreviewPayableByVersion.Sum() != payableDays)
+            throw new InvalidOperationException("PF preview days must add up to the scenario's total payable days.");
         var segments = new List<PfPolicySegmentSnapshot>();
         for (var i = 0; i < period.Versions.Count; i++)
         {
@@ -55,14 +57,17 @@ public static class PfPolicyCalculator
                 ?? throw new InvalidOperationException("A PF component must be explicitly mapped in every version covering the payroll cycle.");
             if (rule.ComponentCode != componentCode || rule.StatutoryType != statutoryType || statutoryType is not ("PF Employee" or "PF Employer"))
                 throw new InvalidOperationException("The mapped PF component classification changed after publication. Publish a new policy for the intended component.");
-            if (!monthlyBases.TryGetValue(version.BaseComponentCode, out var monthlyBase))
-                throw new InvalidOperationException($"PF monthly base {version.BaseComponentCode} must be calculated before the mapped PF component.");
-            var from = version.EffectiveFrom > period.Start ? version.EffectiveFrom : period.Start;
-            var to = i + 1 < period.Versions.Count ? period.Versions[i + 1].EffectiveFrom.AddDays(-1) : period.End;
-            if (to > period.End) to = period.End;
+            var monthlyBase = 0m;
+            foreach (var baseCode in version.BaseComponentCode.Split('+'))
+            {
+                if (!monthlyBases.TryGetValue(baseCode, out var value))
+                    throw new InvalidOperationException($"PF monthly base {baseCode} must be calculated before the mapped PF component.");
+                monthlyBase += value;
+            }
+            var (from, to) = SegmentDates(period, i);
             var dates = period.Days.Where(d => d.Date >= from && d.Date <= to).OrderBy(d => d.Date).ToArray();
-            var paid = period.Versions.Count == 1 ? payableDays : dates.Sum(d => d.PayableValue);
             var calendar = to.DayNumber - from.DayNumber + 1;
+            var paid = period.PreviewPayableByVersion?[i] ?? (period.Versions.Count == 1 ? payableDays : dates.Sum(d => d.PayableValue));
             var units = version.CeilingBasis == "CalendarDays" ? calendar : version.CeilingBasis == "PayableDays" ? paid : throw new InvalidOperationException("PF ceiling proration basis is missing.");
             var ceilingDenominator = version.CeilingBasis == "CalendarDays" ? period.End.DayNumber - period.Start.DayNumber + 1 : payrollDays;
             var earned = monthlyBase * paid / payrollDays;
@@ -71,10 +76,21 @@ public static class PfPolicyCalculator
             segments.Add(new(version.Id, version.VersionNumber, from, to, version.BaseComponentCode, monthlyBase, calendar, paid,
                 version.CeilingBasis, rule.MonthlyWageCeiling, wages, rule.RatePercent, wages * rule.RatePercent / 100m, edli, dates));
         }
-        var contribution = decimal.Round(segments.Sum(s => s.UnroundedContribution), 2, MidpointRounding.ToEven);
+        var total = segments.Sum(s => s.UnroundedContribution);
+        var digits = period.Versions[0].Contributions.Single(rule => rule.ComponentId == componentId).RoundToDigits;
+        var contribution = digits.HasValue ? decimal.Round(total, digits.Value, MidpointRounding.AwayFromZero)
+            : decimal.Round(total, 2, MidpointRounding.ToEven);
         var employee = statutoryType == "PF Employee";
         return new(1, structureId, componentId, componentCode, statutoryType, period.Start, period.End, payrollDays, payableDays, contribution,
             employee ? decimal.Round(segments.Sum(s => s.WageBase), 6) : null,
             employee && segments.All(s => s.EdliWageBase.HasValue) ? decimal.Round(segments.Sum(s => s.EdliWageBase!.Value), 6) : null, segments);
+    }
+
+    internal static (DateOnly Start, DateOnly End) SegmentDates(PfPolicyPeriod period, int index)
+    {
+        var effectiveFrom = period.Versions[index].EffectiveFrom;
+        var start = effectiveFrom > period.Start ? effectiveFrom : period.Start;
+        var end = index + 1 < period.Versions.Count ? period.Versions[index + 1].EffectiveFrom.AddDays(-1) : period.End;
+        return (start, end > period.End ? period.End : end);
     }
 }

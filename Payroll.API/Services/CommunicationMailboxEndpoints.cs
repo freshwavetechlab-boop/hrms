@@ -13,6 +13,7 @@ public static class CommunicationMailboxEndpoints
         MapWorkspace(app.MapGroup("/api/recruitment/document-roster/rows/{recordId:long}/mailbox"),"Roster",currentUser);
         MapWorkspace(app.MapGroup("/api/recruitment/offers/{recordId:long}/mailbox"),"Offer",currentUser);
         MapWorkspace(app.MapGroup("/api/employees/{recordId:long}/mailbox"),"Employee",currentUser);
+        MapWorkspace(app.MapGroup("/api/employees/{recordId:long}/reporting-manager/mailbox"),"Manager",currentUser);
         CommunicationMailboxNotificationEndpoints.Map(app,currentUser);
     }
 
@@ -33,8 +34,18 @@ public static class CommunicationMailboxEndpoints
         {
             if(type is null)return null;
             if(!long.TryParse(context.Request.RouteValues["recordId"]?.ToString(),out var id)||!int.TryParse(context.Request.Query["clientId"],out var client))throw new UnauthorizedAccessException();
+            if (type == "Manager") return await repository.ResolveReportingManagerMailboxScopeAsync(currentUser(context), id, client,
+                context.Request.Query["managerKey"].ToString(), context.RequestAborted);
             return await repository.ResolveMailboxScopeAsync(type,id,client,currentUser(context));
         }
+        if (type == "Manager") routes.MapGet("/profile", async (CommunicationRepository repository, EmployeeRepository employees, long recordId, int clientId, HttpContext context) =>
+        {
+            var user = currentUser(context);
+            var profile = await repository.ReportingManagerMailboxProfileAsync(user, recordId, clientId, context.RequestAborted);
+            profile.HasPhoto = await employees.HasReportingManagerPhotoAsync(profile, context.RequestAborted);
+            profile.CanUploadPhoto = await employees.CanUploadReportingManagerPhotoAsync(user, profile, context.RequestAborted);
+            return Results.Ok(profile);
+        });
         routes.MapGet("/setup",async(CommunicationRepository repository,HttpContext context)=>Results.Ok(await repository.MailboxSetupAsync(currentUser(context),await Scope(repository,context),context.RequestAborted)));
         routes.MapGet("/messages",async(CommunicationRepository repository,HttpContext context)=>Results.Ok(await repository.ListMailboxAsync(currentUser(context),ReadQuery(context.Request.Query),await Scope(repository,context),context.RequestAborted)));
         if (type == "Employee") routes.MapGet("/ess-link", async (CommunicationRepository repository, HttpContext context) =>

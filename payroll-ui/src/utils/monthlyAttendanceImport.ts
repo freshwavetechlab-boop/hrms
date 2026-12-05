@@ -1,25 +1,93 @@
 import type { EmployeeMonthlyAttendance } from '../types/payroll'
 
 type MonthlyAttendanceImportRow = EmployeeMonthlyAttendance & { workLocationName?: string }
+type MonthlyAttendancePresentResolution = {
+  presentDays: number | null
+  autoPresentSource?: 'saved' | 'attendance' | 'calculated'
+  autoPresentExplanation?: string
+  presentError?: string
+}
+export type MonthlyAttendanceReviewedRow = MonthlyAttendanceImportRow & MonthlyAttendancePresentResolution
+
 const headerKey = (value: string) => value.replace(/[\s_-]/g, '').toLowerCase()
+const calculatedPresentMarker = '[Calculated Present] '
+
+export function hasCalculatedMonthlyPresent(remarks: string): boolean {
+  return remarks.startsWith(calculatedPresentMarker)
+}
+
+export function monthlyAttendanceRemarks(remarks: string, auto?: MonthlyAttendanceReviewedRow['autoPresentSource']): string {
+  const note = hasCalculatedMonthlyPresent(remarks) ? remarks.slice(calculatedPresentMarker.length) : remarks
+  return auto === 'calculated' ? calculatedPresentMarker + note.slice(0, 600 - calculatedPresentMarker.length) : note
+}
+
+function validDays(value: number, limit: number): boolean {
+  return Number.isFinite(value) && value >= 0 && value <= limit && Math.abs(value * 100 - Math.round(value * 100)) <= 0.000001
+}
+
+export function resolveMonthlyAttendancePresent(employee: EmployeeMonthlyAttendance, workingDays: number, payableDays: number): MonthlyAttendancePresentResolution {
+  const { presentCalculation } = employee
+  if (!validDays(payableDays, workingDays)) return { presentDays: null, presentError: 'Enter valid Payable days before calculating Present days.' }
+  const savedSource = employee.sourceType.trim().toLowerCase()
+  if ((!savedSource || savedSource === 'monthly') && employee.presentDays != null && employee.actualPresenceKnown !== false && !hasCalculatedMonthlyPresent(employee.remarks ?? '') && validDays(employee.presentDays, workingDays)) {
+    return { presentDays: employee.presentDays, autoPresentSource: 'saved', autoPresentExplanation: 'Used the saved monthly Present days.' }
+  }
+  const actualPresent = presentCalculation?.actualPresentDays
+  if (presentCalculation?.actualPayableDays != null && presentCalculation.actualPayableDays !== payableDays) {
+    return { presentDays: null, presentError: `The published weekly-off rule resolves ${presentCalculation.actualPayableDays} Payable days. Review the difference in Date calendar.` }
+  }
+  if (actualPresent != null && validDays(actualPresent, workingDays)) {
+    return { presentDays: actualPresent, autoPresentSource: 'attendance', autoPresentExplanation: 'Used Present days from recorded attendance.' }
+  }
+  const enterPresent = 'Enter verified Present days, including 0 when confirmed.'
+  if (!presentCalculation || presentCalculation.unavailableReason) {
+    return { presentDays: null, presentError: [presentCalculation?.unavailableReason, enterPresent].filter(Boolean).join(' ') }
+  }
+  const { paidNonWorkDays, weeklyOffDays, holidayDays, paidLeaveDays } = presentCalculation
+  if (presentCalculation.eligibleDays != null && payableDays > presentCalculation.eligibleDays) {
+    return { presentDays: null, presentError: `Payable exceeds the ${presentCalculation.eligibleDays} days eligible in this employee's cycle. Review the employment dates.` }
+  }
+  if (![paidNonWorkDays, weeklyOffDays, holidayDays, paidLeaveDays].every(days => validDays(days, workingDays))) {
+    return { presentDays: null, presentError: `Paid non-work days could not be verified. ${enterPresent}` }
+  }
+  if (paidNonWorkDays > payableDays) {
+    return { presentDays: null, presentError: `Payable days are below the ${paidNonWorkDays} paid non-work days. ${enterPresent}` }
+  }
+  return {
+    presentDays: Math.round((payableDays - paidNonWorkDays) * 100) / 100,
+    autoPresentSource: 'calculated',
+    autoPresentExplanation: `${payableDays} payable − ${paidNonWorkDays} paid non-work days (${weeklyOffDays} weekly off, ${holidayDays} holiday, ${paidLeaveDays} paid leave).`,
+  }
+}
 
 // Aggregate totals are deliberate inputs. Never manufacture dated attendance,
 // assign a new location, or turn unknown presence into zero during an upload.
-export function prepareMonthlyAttendanceImport(cells: string[][], roster: MonthlyAttendanceImportRow[], month: string) {
+export function prepareMonthlyAttendanceImport(cells: string[][], roster: MonthlyAttendanceImportRow[], month: string, fallbackPayrollDays?: number): MonthlyAttendanceReviewedRow[] {
+  if (fallbackPayrollDays !== undefined && (!Number.isInteger(fallbackPayrollDays) || fallbackPayrollDays < 1 || fallbackPayrollDays > 31))
+    throw Error('Select a valid payroll month before uploading monthly attendance.')
   const headers = cells[0]?.map(headerKey) ?? []
   const fields = ['EmployeeId', 'EmployeeCode', 'WorkLocationId', 'WorkLocation', 'WorkingDays', 'PresentDays', 'PayableDays', 'LopDays', 'Remarks']
-  const required = ['EmployeeCode', 'WorkingDays', 'PresentDays']
+  const required = fallbackPayrollDays === undefined ? ['EmployeeCode', 'WorkingDays', 'PresentDays'] : ['EmployeeCode']
   if (required.some(name => headers.filter(value => value === headerKey(name)).length !== 1)) throw Error(`Monthly totals workbook requires ${required.join(', ')}.`)
   if (fields.some(name => headers.filter(value => value === headerKey(name)).length > 1)) throw Error('Monthly attendance columns must be unique; review the repeated identity or day heading.')
+  if (fallbackPayrollDays !== undefined && !headers.some(value => value === 'presentdays' || value === 'payabledays'))
+    throw Error('Monthly totals workbook requires PresentDays or PayableDays.')
   const data = cells.slice(1).filter(row => row.some(value => value.trim()))
   if (!data.length || data.length > 1000) throw Error('Import 1–1000 monthly attendance rows at a time.')
+  const byCode = new Map<string, MonthlyAttendanceImportRow[]>()
+  for (const employee of roster) {
+    const code = employee.employeeCode.trim().toUpperCase()
+    const matches = byCode.get(code)
+    if (matches) matches.push(employee)
+    else byCode.set(code, [employee])
+  }
   const seen = new Set<number>()
   return data.map((row, index) => {
     const get = (name: string) => (row[headers.indexOf(headerKey(name))] ?? '').trim()
     const has = (name: string) => headers.includes(headerKey(name))
     const code = get('EmployeeCode').toUpperCase()
-    const matches = roster.filter(employee => employee.employeeCode.trim().toUpperCase() === code)
-    if (!code || matches.length !== 1) throw Error(`Row ${index + 2}: employee code is missing, duplicated or outside the selected policy.`)
+    const matches = byCode.get(code)
+    if (!code || matches?.length !== 1) throw Error(`Row ${index + 2}: employee code is missing, duplicated or outside the selected policy.`)
     const employee = matches[0]
     if (seen.has(employee.employeeId)) throw Error(`Row ${index + 2}: employee ${employee.employeeCode} is duplicated. Monthly totals allow one row per employee; use Location calendar for location parts.`)
     seen.add(employee.employeeId)
@@ -40,16 +108,33 @@ export function prepareMonthlyAttendanceImport(cells: string[][], roster: Monthl
       const text = get(name)
       if (!text && fallback !== undefined) return fallback
       const value = Number(text)
-      if (!text || !Number.isFinite(value) || value < 0 || value > 31 || Math.abs(value * 100 - Math.round(value * 100)) > 0.000001)
+      if (!text || !validDays(value, 31))
         throw Error(`Row ${index + 2}: enter an explicit valid ${name}, including 0 when intended; days support up to two decimals.`)
       return value
     }
-    const workingDays = days('WorkingDays'), presentDays = days('PresentDays'), payableDays = days('PayableDays', presentDays)
-    if (!workingDays || !Number.isInteger(workingDays) || presentDays > workingDays || payableDays > workingDays)
-      throw Error(`Row ${index + 2}: payroll days must be a whole number from 1 to 31, with present/payable days within that divisor.`)
+    const payrollDays = employee.payrollDays
+    const workingDays = payrollDays != null && Number.isInteger(payrollDays) && payrollDays >= 1 && payrollDays <= 31
+      ? payrollDays : fallbackPayrollDays ?? days('WorkingDays')
+    const explicitPresent = fallbackPayrollDays === undefined || get('PresentDays') ? days('PresentDays') : undefined
+    const payableDays = days('PayableDays', explicitPresent)
+    if (!workingDays || !Number.isInteger(workingDays))
+      throw Error(`Row ${index + 2}: payroll days must be a whole number from 1 to 31.`)
+    if ((explicitPresent !== undefined && explicitPresent > workingDays) || payableDays > workingDays)
+      throw Error(`Row ${index + 2}: PresentDays and PayableDays must be within the ${workingDays} payroll days.`)
+    const remarks = get('Remarks') || 'Reviewed monthly attendance totals import.'
+    // An older exported file may carry a previously calculated value and its marker.
+    const wasCalculated = fallbackPayrollDays !== undefined && explicitPresent !== undefined && explicitPresent === employee.presentDays
+      && hasCalculatedMonthlyPresent(remarks) && hasCalculatedMonthlyPresent(employee.remarks ?? '')
+    let present: MonthlyAttendancePresentResolution = { presentDays: explicitPresent ?? null }
+    if (explicitPresent === undefined || (wasCalculated && payableDays !== employee.payableDays)) {
+      present = resolveMonthlyAttendancePresent(employee, workingDays, payableDays)
+    } else if (wasCalculated) {
+      present = { presentDays: explicitPresent, autoPresentSource: 'calculated', autoPresentExplanation: 'Previously calculated Present days from saved monthly attendance.' }
+    }
     // Old files may still contain a LOP column. It is a derived result, never
     // a competing editable basis or a reason to discard explicit paid leave.
     const lopDays = Math.round((workingDays - payableDays) * 100) / 100
-    return { ...employee, month, workingDays, presentDays, payableDays, lopDays, actualPresenceKnown: true, sourceType: 'Monthly', remarks: get('Remarks') || 'Reviewed monthly attendance totals import.' }
+    return { ...employee, ...present, month, workingDays, payableDays, lopDays, actualPresenceKnown: present.presentDays !== null,
+      sourceType: 'Monthly', remarks: fallbackPayrollDays === undefined ? remarks : monthlyAttendanceRemarks(remarks, present.autoPresentSource) }
   })
 }

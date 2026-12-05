@@ -4,7 +4,7 @@ using MySqlConnector;
 
 namespace Payroll.API.Repositories;
 
-public sealed record EmployeeTestPayslip(int RunId, string PayPeriod, bool Paid, bool Legacy);
+public sealed record EmployeeTestPayslip(int RunId, string PayPeriod, bool Paid, bool Legacy, string RunStatus);
 
 public partial class PayRunRepository
 {
@@ -48,7 +48,7 @@ public partial class PayRunRepository
             JOIN payruns r ON r.Id=p.PayRunId AND r.ClientId=p.ClientId
             JOIN employees e ON e.Id=p.EmployeeId AND e.ClientId=p.ClientId
             WHERE p.ClientId=@clientId AND p.EmployeeId IN @employeeIds AND p.IsSkipped=FALSE
-                AND r.RunType='Regular' AND r.Status IN ('Approved','Partially Paid','Paid')
+                AND r.RunType='Regular' AND r.Status IN ('Draft','Pending Approval','Approved','Partially Paid','Paid')
             ORDER BY r.Id,p.Id
             """;
         return (await db.QueryAsync<TemplateCleanupRow>(sql + (lockRows ? " FOR UPDATE" : ""), new { clientId, employeeIds }, tx)).ToList();
@@ -56,7 +56,7 @@ public partial class PayRunRepository
 
     private static TemplateCleanupReview DescribeCleanup(IEnumerable<TemplateCleanupRow> rows)
     {
-        var payslips = rows.Select(r => new EmployeeTestPayslip(r.RunId, r.PayPeriod, r.Paid, r.Legacy)).ToList();
+        var payslips = rows.Select(r => new EmployeeTestPayslip(r.RunId, r.PayPeriod, r.Paid, r.Legacy, r.RunStatus)).ToList();
         return new(RecalculationHash(rows), payslips);
     }
 
@@ -92,7 +92,10 @@ public partial class PayRunRepository
                 throw new InvalidOperationException($"Payroll for employee #{id} changed after the cleanup preview. Review the current paid and unpaid records again.");
         var blockers = await IncompleteSharedRunsAsync(db, tx, rows);
         if (blockers.Count > 0) throw new InvalidOperationException(string.Join(" ", blockers.Values));
-        return await RemoveTemplatePayrollRowsAsync(db, tx, clientId, templateId, actor, rows, "Removed test payslip");
+        const string adminPrefix = "Admin #";
+        var actorId = actor.StartsWith(adminPrefix, StringComparison.Ordinal)
+            && int.TryParse(actor.AsSpan(adminPrefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out var parsedActorId) ? parsedActorId : 0;
+        return await RemoveTemplatePayrollRowsAsync(db, tx, clientId, templateId, actor, rows, "Removed test payslip", actorId);
     }
 
     internal sealed record BulkTemplatePayrollImpact(int Count, string Version, string[] Problems);
@@ -164,7 +167,7 @@ public partial class PayRunRepository
     }
 
     private static async Task<HashSet<int>> RemoveTemplatePayrollRowsAsync(MySqlConnection db, MySqlTransaction tx, int clientId,
-        string templateId, string actor, List<TemplateCleanupRow> rows, string stepName)
+        string templateId, string actor, List<TemplateCleanupRow> rows, string stepName, int? cleanupActorId = null)
     {
         foreach (var row in rows)
         {
@@ -189,9 +192,9 @@ public partial class PayRunRepository
             await db.ExecuteAsync("""
                 INSERT INTO payrun_step_logs(PayRunId,EmployeeId,StepNumber,StepName,StartTime,EndTime,Status,PerformedBy,OldValueJson,NewValueJson)
                 VALUES(@RunId,@employeeId,62,@stepName,UTC_TIMESTAMP(),UTC_TIMESTAMP(),'Success',@actor,
-                    JSON_OBJECT('employeePayrollRowId',@Id,'paid',@Paid,'netPay',@NetPay,'period',@PayPeriod),
+                    JSON_OBJECT('employeePayrollRowId',@Id,'paid',@Paid,'netPay',@NetPay,'period',@PayPeriod,'runStatus',@RunStatus),
                     JSON_OBJECT('assignedTemplateId',@templateId))
-                """, new { row.RunId, employeeId, actor, row.Id, row.Paid, row.NetPay, row.PayPeriod, templateId, stepName }, tx);
+                """, new { row.RunId, employeeId, actor, row.Id, row.Paid, row.NetPay, row.PayPeriod, row.RunStatus, templateId, stepName }, tx);
         }
         foreach (var run in rows.GroupBy(row => row.RunId))
         {
@@ -201,6 +204,9 @@ public partial class PayRunRepository
                 SELECT COUNT(*),COALESCE(SUM(PaymentStatus='Paid' OR PaymentDate IS NOT NULL),0)
                 FROM payrunemployees WHERE PayRunId=@RunId AND IsSkipped=FALSE
                 """, key, tx);
+            var originalStatus = run.First().RunStatus;
+            if (cleanupActorId is int adminId && originalStatus is ("Draft" or "Pending Approval"))
+                await CancelTestCleanupApprovalAsync(db, tx, runId, adminId, remaining.Total == 0 ? "Superseded" : "Draft");
             if (remaining.Total == 0)
             {
                 await db.ExecuteAsync("""
@@ -213,10 +219,12 @@ public partial class PayRunRepository
             }
             else
             {
-                var originalStatus = run.First().RunStatus;
-                var status = originalStatus is "Approved" or "Paid" or "Partially Paid"
-                    ? remaining.Paid == 0 ? "Approved" : remaining.Paid == remaining.Total ? "Paid" : "Partially Paid"
-                    : originalStatus;
+                var status = originalStatus switch
+                {
+                    "Approved" or "Paid" or "Partially Paid" => remaining.Paid == 0 ? "Approved" : remaining.Paid == remaining.Total ? "Paid" : "Partially Paid",
+                    "Pending Approval" when cleanupActorId.HasValue => "Draft",
+                    _ => originalStatus,
+                };
                 await db.ExecuteAsync("UPDATE payruns SET Status=@status WHERE Id=@runId AND ClientId=@clientId", new { status, runId, clientId }, tx);
                 await RefreshTotalsAsync(db, tx, runId);
                 await WriteReconciliationResultsAsync(db, tx, runId);
@@ -232,6 +240,39 @@ public partial class PayRunRepository
                     """, key, tx);
         }
         return rows.Select(row => row.EmployeeId).ToHashSet();
+    }
+
+    private static async Task CancelTestCleanupApprovalAsync(MySqlConnection db, MySqlTransaction tx, int runId, int actorId, string state)
+    {
+        // An approval submitted before this cleanup describes a different set of employee results.
+        var args = new { ResourceId = runId.ToString(CultureInfo.InvariantCulture), Actor = actorId, State = state };
+        if (await TableExistsAsync(db, tx, "workflowinstances"))
+        {
+            var ids = (await db.QueryAsync<long>("""
+                SELECT Id FROM workflowinstances WHERE ResourceType IN ('PayRun','PayrollRun')
+                    AND ResourceId=@ResourceId AND Status='Pending' ORDER BY Id FOR UPDATE
+                """, args, tx)).ToArray();
+            if (ids.Length > 0)
+            {
+                var update = new { Ids = ids, args.Actor, Comment = "Test payroll cleanup changed the reviewed employee roster." };
+                if (await TableExistsAsync(db, tx, "workflowhistory"))
+                    await db.ExecuteAsync("""
+                        INSERT INTO workflowhistory(InstanceId,Action,ActorUserId,Comment)
+                        SELECT Id,'Test Payroll Cleanup',@Actor,@Comment FROM workflowinstances WHERE Id IN @Ids
+                        """, update, tx);
+                if (await TableExistsAsync(db, tx, "workflowtasks"))
+                    await db.ExecuteAsync("""
+                        UPDATE workflowtasks SET Status='Cancelled',ActionedAt=UTC_TIMESTAMP(),Comment=@Comment
+                        WHERE InstanceId IN @Ids AND Status='Pending'
+                        """, update, tx);
+                await db.ExecuteAsync("UPDATE workflowinstances SET Status='Cancelled',CompletedAt=UTC_TIMESTAMP() WHERE Id IN @Ids", update, tx);
+            }
+        }
+        if (await TableExistsAsync(db, tx, "ResourceStates"))
+            await db.ExecuteAsync("""
+                UPDATE ResourceStates SET CurrentState=@State,WorkflowInstanceId=NULL,ModifiedBy=@Actor,ModifiedOn=CURRENT_TIMESTAMP
+                WHERE ResourceType IN ('PayRun','PayrollRun') AND ResourceId=@ResourceId
+                """, args, tx);
     }
 
     private static async Task CancelTestPayslipDeliveriesAsync(MySqlConnection db, MySqlTransaction tx, int clientId, int runId, int rowId)

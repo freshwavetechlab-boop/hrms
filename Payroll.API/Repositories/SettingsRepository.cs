@@ -1,5 +1,7 @@
 using Dapper;
 using MySqlConnector;
+using Payroll.API.Services;
+using System.Globalization;
 using System.Text.Json.Nodes;
 
 namespace Payroll.API.Repositories;
@@ -7,7 +9,15 @@ namespace Payroll.API.Repositories;
 public partial class SettingsRepository(IConfiguration configuration)
 {
     private MySqlConnection Connection() => new(configuration.GetConnectionString("Default"));
-    public async Task<string> GetAsync() { await using var db = Connection(); await db.OpenAsync(); return await PayrollDataTableStore.GetSetupJsonAsync(db); }
+    private static string? CurrentSalaryPeriod(bool useEffectiveSalary) =>
+        useEffectiveSalary ? EmployeeEmploymentRules.Today.ToString("yyyy-MM", CultureInfo.InvariantCulture) : null;
+
+    public async Task<string> GetAsync(bool useEffectiveSalary = false)
+    {
+        await using var db = Connection();
+        await db.OpenAsync();
+        return await PayrollDataTableStore.GetSetupJsonAsync(db, payPeriod: CurrentSalaryPeriod(useEffectiveSalary));
+    }
     public async Task SaveAsync(string json) { await using var db = Connection(); await db.OpenAsync(); await PayrollDataTableStore.SaveSetupJsonAsync(db, json); }
 
     // Employee amount editing needs only this client's templates and their component masters.
@@ -29,11 +39,12 @@ public partial class SettingsRepository(IConfiguration configuration)
         }.ToJsonString();
     }
 
-    public async Task<string> GetForClientAsync(int clientId)
+    public async Task<string> GetForClientAsync(int clientId, bool useEffectiveSalary = false)
     {
         await using var db = Connection();
         await db.OpenAsync();
-        var root = JsonNode.Parse(await PayrollDataTableStore.GetSetupJsonAsync(db))?.AsObject() ?? new JsonObject();
+        var root = JsonNode.Parse(await PayrollDataTableStore.GetSetupJsonAsync(db, clientId: clientId,
+            payPeriod: CurrentSalaryPeriod(useEffectiveSalary)))?.AsObject() ?? new JsonObject();
         FilterClientArray(root, "salaryStructures", clientId);
         FilterClientArray(root, "payslipTemplates", clientId);
         if (root["tax"] is JsonObject tax) FilterClientArray(tax, "clientSettings", clientId);

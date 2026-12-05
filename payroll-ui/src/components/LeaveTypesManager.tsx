@@ -64,7 +64,7 @@ type ImportStatus = (jobId: string) => Promise<BulkImportStatus>
 const opts = (items: string[]): SearchOption[] => items.map(value => ({ value, label: value }))
 const anyOpts = (items: string[] | SearchOption[], label = 'Any'): SearchOption[] => [{ value: '', label }, ...items.map(item => typeof item === 'string' ? { value: item, label: item } : item)]
 
-export default function LeaveTypesManager({ clientId, onMessage }: { clientId: number; onMessage: (message: string) => void }) {
+export default function LeaveTypesManager({ clientId, onMessage, showHeaderActions = true }: { clientId: number; onMessage: (message: string) => void; showHeaderActions?: boolean }) {
   const toast = useToast()
   const [rows, setRows] = useState<LeaveType[]>([])
   const [form, setForm] = useState<LeaveType>(blank)
@@ -130,7 +130,7 @@ export default function LeaveTypesManager({ clientId, onMessage }: { clientId: n
   const add = () => { setForm({ ...blank, clientId }); setEditing(false); setErrors([]); setDrawerOpen(true) }
   const close = () => { setForm({ ...blank, clientId }); setEditing(false); setErrors([]); setDrawerOpen(false) }
   const runBulkUploadJob = async (file: File, setBulkUpload: Dispatch<SetStateAction<LeaveTypeBulkUpload>>, startImport: ImportStart, getImportJob: ImportStatus, failureText: string) => {
-    setBulkUpload({ open: true, state: 'uploading', percent: 1, summary: { totalRows: 0 } })
+    setBulkUpload({ open: true, state: 'uploading', percent: 0, summary: { totalRows: 0 } })
     const start = await startImport(file)
     if (!start.ok || !start.data.jobId) {
       setBulkUpload({ open: true, state: 'error', percent: 100, summary: { ...start.data, errors: start.data.errors?.length ? start.data.errors : [start.error || 'Upload failed.'] } })
@@ -138,7 +138,7 @@ export default function LeaveTypesManager({ clientId, onMessage }: { clientId: n
     }
     let job = start.data
     while (job.state === 'Queued' || job.state === 'Processing') {
-      const percent = job.totalRows ? Math.min(99, Math.round((job.completedRows / job.totalRows) * 100)) : 5
+      const percent = job.totalRows ? Math.min(99, Math.round((job.completedRows / job.totalRows) * 100)) : 0
       setBulkUpload({ open: true, state: 'uploading', percent, summary: job })
       await wait(700)
       job = await getImportJob(job.jobId)
@@ -212,7 +212,7 @@ export default function LeaveTypesManager({ clientId, onMessage }: { clientId: n
     <AntCard className="settings-panel settings-table-panel leave-types-panel" size="small" aria-label="Leave policy master">
       <div className="component-table-head">
         <div><b>Leave policy master</b><span>Maintain leave categories, eligibility, accrual rules, and opening configuration.</span></div>
-        <PageHeaderPortal slot="attendance-settings-page-controls"><Space className="settings-master-actions leave-type-toolbar" size={8} wrap>
+        {showHeaderActions && <PageHeaderPortal slot="attendance-settings-page-controls"><Space className="settings-master-actions leave-type-toolbar" size={8} wrap>
           <Button type="primary" icon={<DownloadOutlined />} onClick={downloadTemplate}>Template</Button>
           <label className={`settings-upload-action ${!templateDownloaded ? 'disabled' : ''}`} title={templateDownloaded ? 'Upload Excel or CSV' : 'Download template first'}>
             <input type="file" disabled={!templateDownloaded} accept=".xlsx,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv" onChange={event => { void uploadTemplate(event.target.files?.[0] ?? null); event.currentTarget.value = '' }} />
@@ -220,7 +220,7 @@ export default function LeaveTypesManager({ clientId, onMessage }: { clientId: n
             Bulk upload
           </label>
           <Button type="primary" onClick={add}>Add Leave Type</Button>
-        </Space></PageHeaderPortal>
+        </Space></PageHeaderPortal>}
       </div>
       <div className="leave-type-summary">
         <span><b>{metrics.total}</b><small>Total policies</small></span>

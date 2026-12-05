@@ -227,17 +227,18 @@ VALUES(@RunId,@EmployeeId,61,'Reviewed single employee recalculation',UTC_TIMEST
             await LoadEmployeeTablesAsync(db, tx, [employee], run.PayPeriod);
             if (employee.LocationParts is not null)
                 throw new InvalidOperationException("This employee has protected location allocations requiring a separate reviewed correction. This action did not change them.");
-            state.SetupJson = await PayrollDataTableStore.GetSetupJsonAsync(db, tx);
+            state.SetupJson = await PayrollDataTableStore.GetSetupJsonAsync(db, tx, run.ClientId, run.PayPeriod);
             state.PeriodBonus = ResolvePeriodBonus(request.BonusComponentId, run.RunType, state.SetupJson);
-            state.Attendance = (await GetPayRunAttendanceAsync(db, tx, run.ClientId, run.PayPeriod, employeeId)).SingleOrDefault()
+            state.Attendance = (await GetPayRunAttendanceAsync(db, tx, run.ClientId, run.PayPeriod, employeeId, usePolicyDivisor: true)).SingleOrDefault()
                 ?? throw new InvalidOperationException("Saved monthly or dated attendance is required. No present or payable days are inferred.");
+            var savedDivisor = await SavedEmployeePayrollDivisorAsync(db, tx, run.Id, employeeId, run.TotalWorkingDays);
             employee.AttendancePolicySnapshot = state.Attendance.PolicySnapshot; employee.PayableOnlyAttendance = state.Attendance.PayableOnlyEvidence;
-            await LoadPfPolicyPeriodsAsync(db, tx, [employee], run.PayPeriod, state.SetupJson);
+            await LoadPfPolicyPeriodsAsync(db, tx, [employee], run.PayPeriod, state.SetupJson, usePolicyCycle: true);
             var attendance = new Dictionary<int, PayRunAttendance> { [employeeId] = state.Attendance };
             var issues = ValidatePayRunInputs(run.Id, new() { ClientId = run.ClientId, PayPeriod = run.PayPeriod, TotalWorkingDays = run.TotalWorkingDays, IncludedEmployeeIds = [employeeId] }, "Regular", [employee], attendance, state.SetupJson);
             state.Blockers.AddRange(issues.Where(issue => issue.IsBlocking).Select(issue => issue.Message));
-            var days = AttendanceWorkingDays(state.Attendance, run.TotalWorkingDays);
-            if (days != run.TotalWorkingDays) throw new InvalidOperationException("Recorded salary divisor differs from this saved payroll. Review the payroll period and policy rather than replacing its basis.");
+            var days = AttendanceWorkingDays(state.Attendance, savedDivisor);
+            if (days != savedDivisor) throw new InvalidOperationException("Recorded salary divisor differs from this saved payroll. Review the payroll period and policy before recalculating.");
             var error = await EmployeeAttendanceEligibility.ValidateMonthlyWithOptionalPresenceAsync(db, tx, run.ClientId, run.PayPeriod,
                 [(employeeId, state.Attendance.PresentDays, NativePayableUnits(state.Attendance, days))], lockEmployees: false);
             if (error is not null) state.Blockers.Add(error);

@@ -118,6 +118,8 @@ public partial class SettingsRepository
         {
             foreach (var mapping in await ReadEditableExcelMappingsAsync(db, tx, clientId, row.Id, includeDrafts: false))
                 await UnlinkExcelMappingAsync(db, tx, clientId, row.Id, mapping);
+            await SalaryTemplateRevisionStore.DeletePendingAsync(db, tx, clientId, row.Id);
+            await DeleteSalaryTemplateDraftAsync(db, tx, clientId, row.Id);
             var remaining = owners[row.Id].Where(owner => owner != clientId).ToArray();
             if (remaining.Length > 0)
             {
@@ -190,10 +192,7 @@ public partial class SettingsRepository
         }
         var pf = await PfPolicyRepository.ReadVersionsAsync(db, tx, clientId, true);
         if (pf.RemoveAll(row => templateKeys.Contains(row.SalaryStructureId)) > 0)
-            await db.ExecuteAsync("""
-                UPDATE modulesettings SET SettingsJson=JSON_SET(SettingsJson,'$.pfPolicyVersions',CAST(@json AS JSON))
-                WHERE client_id=@clientId AND ModuleCode='payroll'
-                """, new { clientId, json = JsonSerializer.Serialize(pf, new JsonSerializerOptions(JsonSerializerDefaults.Web)) }, tx);
+            await PfPolicyRepository.WriteVersionsAsync(db, tx, clientId, pf);
     }
 
     private static async Task RemoveTemplateExcelBatchesAsync(MySqlConnection db, MySqlTransaction tx, int clientId,

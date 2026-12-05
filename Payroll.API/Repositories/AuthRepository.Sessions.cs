@@ -39,7 +39,7 @@ public partial class AuthRepository
         await connection.OpenAsync();
         await EnsureSessionOwnershipSchemaAsync(connection);
         var row = await connection.QueryFirstOrDefaultAsync<AuthUserRecord>(
-            "SELECT * FROM authusers WHERE Email=@Email", new { Email = NormalizeEmail(request.Email) });
+            $"SELECT {AuthUserRecordColumns} FROM authusers WHERE Email=@Email", new { Email = NormalizeEmail(request.Email) });
         // A code/email match retains priority over ESS phone fallback, including a wrong password.
         var phoneLogin = row is null && IsEmployeePhoneLoginPortal(request.Portal);
         if (phoneLogin) row = await FindEmployeePhoneLoginAsync(connection, request.Email);
@@ -47,7 +47,7 @@ public partial class AuthRepository
 
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.Serializable);
         var locked = await connection.QuerySingleOrDefaultAsync<AuthUserRecord>(
-            "SELECT * FROM authusers WHERE Id=@Id FOR UPDATE", new { row.Id }, transaction);
+            $"SELECT {AuthUserRecordColumns} FROM authusers WHERE Id=@Id FOR UPDATE", new { row.Id }, transaction);
         if (locked is null || !locked.IsActive || !string.Equals(locked.PasswordHash, row.PasswordHash, StringComparison.Ordinal))
             return new();
         if (phoneLogin)

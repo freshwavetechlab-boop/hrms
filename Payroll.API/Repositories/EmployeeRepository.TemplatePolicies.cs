@@ -35,6 +35,27 @@ WHERE (@clientId IS NULL OR p.ClientId=@clientId) AND p.EmployeeId IN @employeeI
         catch (MySqlException error) when (!lockRows && error.Number == 1146) { return []; }
     }
 
+    private static bool NeedsBulkTemplateAssignment(string selected, string? policy, RecurringSalaryState? recurring) =>
+        selected != policy || recurring is not null && RecurringSalaryTemplate(recurring, selected, policy) != selected;
+
+    private static async Task WriteBulkTemplateAssignmentAsync(MySqlConnection db, MySqlTransaction tx, Employee employee,
+        string? previous, string selected, RecurringSalaryState? recurring, string actor)
+    {
+        if (recurring?.TemplateId is not null)
+        {
+            // Keep the saved amounts and CTC, but retire the previous template override so
+            // a later assignment cannot activate it again by returning to an old policy.
+            var raw = await LoadEmployeeAsync(db, employee.Id, tx) ?? throw new InvalidOperationException("This employee is no longer available.");
+            var history = await ReadBulkSalaryHistoryAsync(db, tx, employee.ClientId, [employee.Id], true);
+            var before = RecurringSalaryBasis(raw, history, previous, recurring);
+            var after = CloneEmployee(before);
+            after.SalaryStructureId = selected;
+            var state = recurring with { TemplateId = null, PolicyAtAssignment = null };
+            await RecordRecurringSalaryAsync(db, tx, before, after, state, actor, "Payroll template assigned");
+        }
+        await WriteTemplatePolicyAsync(db, tx, employee, previous ?? "", selected, actor);
+    }
+
     private static async Task WriteTemplatePolicyAsync(MySqlConnection db, MySqlTransaction tx, Employee employee,
         string previous, string selected, string actor)
     {

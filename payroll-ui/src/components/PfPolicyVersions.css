@@ -11,6 +11,10 @@
 .pf-policy-versions > .ant-alert { flex-shrink: 0; }
 .pf-policy-versions { gap: 12px; }
 .pf-policy-versions > .ant-smart-table { flex: 1; min-height: 0; }
+.pf-wage-ceiling-editor { flex-shrink: 0; }
+.pf-wage-ceiling-editor .ant-form-item { margin-bottom: 0; }
+.pf-wage-ceiling-editor .ant-input-number { width: 100%; }
+.pf-wage-ceiling-editor p { margin: 8px 0 0; }
 .pf-policy-editor .pf-contribution-editor {
   border: 1px solid var(--hrms-line, #e5e8f0);
   border-radius: var(--hrms-radius, 8px);

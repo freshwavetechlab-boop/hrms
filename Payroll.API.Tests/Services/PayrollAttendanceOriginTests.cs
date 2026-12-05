@@ -1,12 +1,46 @@
 using System.Text.Json;
 using Payroll.API.Models;
 using Payroll.API.Repositories;
+using Payroll.API.Services;
 
 namespace Payroll.API.Tests.Services;
 
 public sealed class PayrollAttendanceOriginTests
 {
     private static PayrollSimulationRequest Request() => new() { Mode="Employee", ClientId=42, EmployeeId=99123, PayPeriod="2026-09" };
+
+    [Theory]
+    [InlineData("2026-08", "Monthly", 1, 31, 31)]
+    [InlineData("2026-09", "Date-wise", 1, 31, 30)]
+    [InlineData("2026-02", "Monthly", 1, 31, 28)]
+    [InlineData("2028-02", "Date-wise", 1, 31, 29)]
+    [InlineData("2026-10", "Monthly", 1, 30, 30)]
+    [InlineData("2026-02", "Date-wise", 31, 30, 28)]
+    public void NativePayrollDivisorUsesTheEffectiveAttendanceCycle(string period, string source, int start, int end, int expected)
+    {
+        var row = new PayRunRepository.PayRunAttendance { EmployeeId = 1, SourceType = source, WorkingDays = 30, PresentDays = 24, PayableDays = 26 };
+        PayRunRepository.ApplyAttendanceCycleDivisors([row], new Dictionary<int, int> { [1] = MonthlyPayrollCalendar.CycleDays(period, start, end) });
+        Assert.Equal(expected, row.WorkingDays);
+        Assert.Equal(24, row.PresentDays);
+        Assert.Equal(26, row.PayableDays);
+        Assert.Empty(row.PolicyError);
+        Assert.Equal((expected, "Effective attendance cycle"), PayRunRepository.InteractiveSimulationDivisor(Request(), row));
+    }
+
+    [Fact]
+    public void CalendarDivisorPreservesSourceEvidenceAndRequiresReviewOfOutOfRangeDays()
+    {
+        var native = new PayRunRepository.PayRunAttendance { SourceType = "Monthly", WorkingDays = 30, PresentDays = 27, PayableDays = 30 };
+        var source = new PayRunRepository.PayRunAttendance { SourceType = "ExcelPayableOnly", WorkingDays = 30, PayableDays = 30 };
+        var location = new PayRunRepository.PayRunAttendance { SourceType = "ManualLocation", WorkingDays = 30, PresentDays = 22, PayableDays = 28 };
+        PayRunRepository.ApplyAttendanceCycleDivisors([native, source, location], new Dictionary<int, int> { [0] = 28 });
+        Assert.Equal(28, native.WorkingDays);
+        Assert.Equal(30, native.PayableDays);
+        Assert.Contains("28 days", native.PolicyError);
+        Assert.Equal(30, source.WorkingDays);
+        Assert.Null(source.PresentDays);
+        Assert.Equal(30, location.WorkingDays);
+    }
 
     [Fact] public void MissingAttendanceRemainsUnknownEvenWithHypotheticalDays()
     {

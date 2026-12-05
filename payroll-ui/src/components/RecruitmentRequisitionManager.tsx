@@ -1,4 +1,5 @@
 import { clientChoice, clientSelectProps } from './ClientOption'
+import ClientTableIdentity from './ClientTableIdentity'
 import { useRecruitmentRefresh } from '../hooks/useRecruitmentRefresh'
 import DataTable, { type Column } from './DataTable'
 import RecruitmentRecordList from './RecruitmentRecordList'
@@ -35,6 +36,8 @@ import { buildRecruitmentRequisitionOptions } from '../utils/recruitmentRequisit
 import { applyRecruitmentRequestDefaults, recruitmentRequestDefaults, type RecruitmentRequestDefaults } from '../utils/recruitmentRequestDefaults'
 import RecruitmentEditorDrawer from './RecruitmentEditorDrawer'
 import RecruitmentMasterSelect from './RecruitmentMasterSelect'
+import RecruitmentJdTemplateDownload from './RecruitmentJdTemplateDownload'
+import RecruitmentSourceAttachmentSetup, { findRecruitmentSourceAttachment } from './RecruitmentSourceAttachmentSetup'
 import RecruitmentSeedPackModal from './RecruitmentSeedPackModal'
 import RecruitmentJobDescriptionManager, { normalizeDescription, validateDescription, type RecruitmentJobDescriptionManagerHandle } from './RecruitmentJobDescriptionManager'
 import RecruitmentJobDescriptionAgent from './RecruitmentJobDescriptionAgent'
@@ -236,6 +239,14 @@ export default function RecruitmentRequisitionManager({ initialClientId = 0, cli
     } }]
   }
 
+  function configuredMasterRules(field: string, options: string[], label: string) {
+    return [...textRules(field), { validator: async (_: unknown, value: unknown) => {
+      const selected = typeof value === 'string' ? value.trim().toLowerCase() : ''
+      if (selected && !options.some(option => option.trim().toLowerCase() === selected))
+        throw new Error(`Choose an active ${label}${canManageMasters ? ', add this value here,' : ''} or clear the optional field.`)
+    } }]
+  }
+
   function checkTextLengths(values: SaveRecruitmentRequisition, reveal = false) {
     // No second hardcoded limit table: the API's schema contract drives the form.
     if (!textLimits.length) {
@@ -427,7 +438,10 @@ export default function RecruitmentRequisitionManager({ initialClientId = 0, cli
     },
     {
       title: 'Client & team', key: 'client', width: 185,
-      render: (_, row) => <div className="rfr-stacked-cell"><b>{row.clientName || '—'}</b><span>{row.department || 'No department'}</span></div>,
+      render: (_, row) => <div className="rfr-stacked-cell">
+        <ClientTableIdentity name={row.clientName || '—'} clientId={row.clientId} />
+        <span>{row.department || 'No department'}</span>
+      </div>,
     },
     {
       title: 'Hiring plan', key: 'plan', width: 140,
@@ -698,7 +712,7 @@ export default function RecruitmentRequisitionManager({ initialClientId = 0, cli
       }
       if (detected.has('experienceRange')) patch.experienceRange = matchExperienceMaster(suggested.experienceRange, experienceOptions.map(row => String(row.value))) || currentWithSource.experienceRange
       if (detected.has('positionCategory')) patch.positionCategory = matchMaster(suggested.positionCategory, categoryOptions.map(row => String(row.value))) || suggested.positionCategory || currentWithSource.positionCategory
-      if (detected.has('hiringType')) patch.hiringType = matchMaster(suggested.hiringType, hiringOptions.map(row => String(row.value))) || currentWithSource.hiringType
+      if (detected.has('hiringType')) patch.hiringType = matchMaster(suggested.hiringType, hiringOptions.map(row => String(row.value))) || currentWithSource.hiringType || suggested.hiringType
       if (detected.has('employmentType')) patch.employmentType = matchMaster(suggested.employmentType, employmentOptions.map(row => String(row.value))) || currentWithSource.employmentType
       if (detected.has('hiringPriority')) patch.hiringPriority = matchMaster(suggested.hiringPriority, priorityOptions.map(row => String(row.value))) || currentWithSource.hiringPriority
       // An oversized master suggestion must remain editable, not disappear during matching.
@@ -718,7 +732,7 @@ export default function RecruitmentRequisitionManager({ initialClientId = 0, cli
       setJdOpen(['job-description'])
       scheduleAutoSave(next, 250)
       const detectedCount = result.detectedFields.filter(field => field !== 'sourceParsedJson').length
-      if (result.status === 'Parsed') message.success(`${detectedCount} fields prefilled. Review them, then save a draft to open JD / ATS or submit when ready.`)
+      if (result.status === 'Parsed') message.success(`${detectedCount} fields prefilled. Review the JD and ATS sections before saving.`)
       else message.warning(`${detectedCount} fields were suggested. Review the document and complete the remaining fields manually.`)
     } catch (cause) {
       const error = cause instanceof Error ? cause.message : 'The document could not be read automatically.'
@@ -747,7 +761,7 @@ export default function RecruitmentRequisitionManager({ initialClientId = 0, cli
       reportSaveFailure('source-configuration', configurationResult, row)
       return false
     }
-    const configuration = configurationResult.data.find(item => item.attributeCode === 'RECRUITMENT_REQUEST_SOURCE')
+    const configuration = findRecruitmentSourceAttachment(configurationResult.data)
     if (!configuration) {
       reportSaveFailure('source-configuration', { error: 'The source attachment field is not configured for this client.', status: 200 }, row)
       return false
@@ -907,14 +921,6 @@ export default function RecruitmentRequisitionManager({ initialClientId = 0, cli
         try { window.localStorage.removeItem(previousDraftKey) } catch { /* Keep the original draft if storage is unavailable. */ }
       }
       setJdOpen(['job-description'])
-      if (!await storeSourceDocument(saved.data, step => { operationStage = step })) {
-        setActiveRequest(saved.data)
-        // Keep the saved identity, reviewed fields and selected source file for retry.
-        form.setFieldsValue(savedValues)
-        persistBrowserDraft(savedValues)
-        setEmbeddedJdRefreshKey(value => value + 1)
-        return
-      }
       if (readyJd) {
         operationStage = 'linked-jd'
         const description = await saveRecruitmentJobDescription(normalizeDescription({ ...readyJd, requisitionId: saved.data.id, clientId: saved.data.clientId }))
@@ -924,6 +930,14 @@ export default function RecruitmentRequisitionManager({ initialClientId = 0, cli
         setEmbeddedJdRefreshKey(value => value + 1)
         completed = { ...completed, hasLinkedJobDescription: true, latestJobDescriptionVersionId: reviewedJd.id, latestJobDescriptionVersionNumber: reviewedJd.versionNumber, jobDescriptionStatus: reviewedJd.status }
         persistBrowserDraft(savedValues)
+      }
+      if (!await storeSourceDocument(completed, step => { operationStage = step })) {
+        // Keep the request and JD even if the original document cannot attach yet.
+        setActiveRequest(completed)
+        persistBrowserDraft(savedValues)
+        onChanged?.(completed)
+        await refreshRows(false)
+        return !submitAfterSave && !agenticJd.active && !preparedDescription ? completed : undefined
       }
       if (submitAfterSave) {
         operationStage = 'submit'
@@ -1005,7 +1019,7 @@ export default function RecruitmentRequisitionManager({ initialClientId = 0, cli
     <Form.Item name="costCenter" rules={textRules('costCenter')} label="Cost center"><AutoComplete options={costCenterOptions} placeholder="Select or enter cost center" /></Form.Item>
     <Form.Item name="workMode" rules={textRules('workMode')} label="Work mode"><RecruitmentMasterSelect masterType="Work Mode" clientId={selectedClientId} clientName={clients.find(row => row.id === selectedClientId)?.name} values={workModeOptions} dropdowns={dropdowns} onDropdownsChange={setDropdowns} canAdd={canManageMasters} testId="rfr-work-mode" /></Form.Item>
     <Form.Item name="project" rules={textRules('project')} label="Project"><Input placeholder="Project or contract" /></Form.Item>
-    <Form.Item name="experienceRange" rules={textRules('experienceRange')} label="Experience"><RecruitmentMasterSelect masterType="Experience Range" clientId={selectedClientId} clientName={clients.find(row => row.id === selectedClientId)?.name} values={experienceOptions.map(row => String(row.value))} dropdowns={dropdowns} onDropdownsChange={setDropdowns} canAdd={canManageMasters} allowClear testId="rfr-experience-range" /></Form.Item>
+    <Form.Item name="experienceRange" rules={configuredMasterRules('experienceRange', requestOptions.experienceRange, 'experience range')} label="Experience"><RecruitmentMasterSelect masterType="Experience Range" clientId={selectedClientId} clientName={clients.find(row => row.id === selectedClientId)?.name} values={requestOptions.experienceRange} dropdowns={dropdowns} onDropdownsChange={setDropdowns} canAdd={canManageMasters} requireConfigured allowClear testId="rfr-experience-range" /></Form.Item>
     <Form.Item name="qualification" rules={textRules('qualification')} label="Qualification"><Input placeholder="Minimum qualification" /></Form.Item>
     <Form.Item name="requiredSkills" rules={textRules('requiredSkills')} label="Required skills" className="rfr-span-2"><Input.TextArea rows={2} placeholder="Comma-separated must-have skills" /></Form.Item>
     <Form.Item name="preferredSkills" rules={textRules('preferredSkills')} label="Preferred skills" className="rfr-span-2"><Input.TextArea rows={2} placeholder="Good-to-have skills" /></Form.Item>
@@ -1097,11 +1111,12 @@ export default function RecruitmentRequisitionManager({ initialClientId = 0, cli
       <div ref={saveFeedbackRef}>{saveError && <Alert type="error" showIcon message={saveFailure?.title || 'Hiring request needs attention'} description={<><p>{saveError}</p>{saveFailure?.diagnostics && <small style={{ overflowWrap: 'anywhere' }}>{saveFailure.diagnostics}</small>}</>} data-testid="hiring-request-save-error" style={{ marginBottom: 12 }} />}</div>
       {!readOnly && <section className="rfr-source-parser" data-testid="hiring-request-source-parser">
         <div className="rfr-source-parser-copy"><FilePdfOutlined /><div><b>Prefill from hiring request / JD</b><span>{sourceDocumentName ? `Source filename: ${sourceDocumentName}. Check Source documents below for the uploaded file; choose a file to attach or replace it.` : 'Choose one PDF, DOCX or TXT. Suggestions stay editable and nothing is submitted automatically.'}</span></div></div>
-        <label className={`rfr-source-picker${sourceParsing ? ' is-busy' : ''}`}>
+        <Space wrap><RecruitmentJdTemplateDownload /><label className={`rfr-source-picker${sourceParsing ? ' is-busy' : ''}`}>
           <input data-testid="hiring-request-source-file" type="file" accept=".pdf,.docx,.txt" disabled={sourceParsing || saving} onChange={event => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''; if (file) void parseSourceFile(file) }} />
           {sourceParsing ? <Spin size="small" /> : <UploadOutlined />}
           <span>{sourceParsing ? 'Reading document...' : sourceFile?.name || (sourceDocumentName ? 'Attach / replace source document' : 'Choose source document')}</span>
-        </label>
+        </label></Space>
+        {sourceFile && <div className="rfr-source-result"><RecruitmentSourceAttachmentSetup key={selectedClientId} clientId={selectedClientId} disabled={saving || sourceParsing} /></div>}
         {sourceParse && <div className="rfr-source-result" data-testid="hiring-request-source-result">
           <Tag color={sourceParse.status === 'Parsed' ? 'green' : 'orange'} icon={sourceParse.status === 'Parsed' ? <CheckCircleOutlined /> : undefined}>{sourceParse.status}</Tag>
           <span>{sourceParse.detectedFields.filter(field => field !== 'sourceParsedJson').length} fields suggested</span>
@@ -1155,9 +1170,9 @@ export default function RecruitmentRequisitionManager({ initialClientId = 0, cli
           <Form.Item name="numberOfOpenings" label="Openings" rules={[{ required: true, type: 'number', min: 1, message: 'At least one opening is required.' }]}>
             <InputNumber min={1} max={999} style={{ width: '100%' }} />
           </Form.Item>
-          <Form.Item name="hiringType" rules={[...textRules('hiringType'), { validator: (_, value) => !value || requestOptions.hiringType.includes(value) ? Promise.resolve() : Promise.reject(new Error('Select an active hiring type for this client, or clear this optional field.')) }]} label="Hiring type"><RecruitmentMasterSelect masterType="Hiring Type" clientId={selectedClientId} clientName={clients.find(row => row.id === selectedClientId)?.name} values={hiringOptions.map(row => String(row.value))} dropdowns={dropdowns} onDropdownsChange={setDropdowns} canAdd={canManageMasters} allowClear testId="rfr-hiring-type" /></Form.Item>
+          <Form.Item name="hiringType" rules={configuredMasterRules('hiringType', requestOptions.hiringType, 'hiring type')} label="Hiring type"><RecruitmentMasterSelect masterType="Hiring Type" clientId={selectedClientId} clientName={clients.find(row => row.id === selectedClientId)?.name} values={requestOptions.hiringType} dropdowns={dropdowns} onDropdownsChange={setDropdowns} canAdd={canManageMasters} requireConfigured allowClear testId="rfr-hiring-type" /></Form.Item>
           <Form.Item name="employmentType" rules={textRules('employmentType')} label="Employment type"><RecruitmentMasterSelect masterType="Employment Type" clientId={selectedClientId} clientName={clients.find(row => row.id === selectedClientId)?.name} values={employmentOptions.map(row => String(row.value))} dropdowns={dropdowns} onDropdownsChange={setDropdowns} canAdd={canManageMasters} allowClear testId="rfr-employment-type" /></Form.Item>
-          <Form.Item name="positionCategory" rules={textRules('positionCategory')} label="Position category"><RecruitmentMasterSelect masterType="Position Category" clientId={selectedClientId} clientName={clients.find(row => row.id === selectedClientId)?.name} values={categoryOptions.map(row => String(row.value))} dropdowns={dropdowns} onDropdownsChange={setDropdowns} canAdd={canManageMasters} allowClear testId="rfr-position-category" /></Form.Item>
+          <Form.Item name="positionCategory" rules={configuredMasterRules('positionCategory', requestOptions.positionCategory, 'position category')} label="Position category"><RecruitmentMasterSelect masterType="Position Category" clientId={selectedClientId} clientName={clients.find(row => row.id === selectedClientId)?.name} values={requestOptions.positionCategory} dropdowns={dropdowns} onDropdownsChange={setDropdowns} canAdd={canManageMasters} requireConfigured allowClear testId="rfr-position-category" /></Form.Item>
           <Form.Item name="hiringPriority" rules={textRules('hiringPriority')} label="Priority"><RecruitmentMasterSelect masterType="Assignment Priority" clientId={selectedClientId} clientName={clients.find(row => row.id === selectedClientId)?.name} values={priorityOptions.map(row => String(row.value))} dropdowns={dropdowns} onDropdownsChange={setDropdowns} canAdd={canManageMasters} testId="rfr-priority" /></Form.Item>
           <Form.Item name="jobLocation" rules={textRules('jobLocation')} label="Work location"><AutoComplete options={locationOptions} placeholder="Office, city or remote" /></Form.Item>
           <Form.Item name="targetJoiningDate" label="Target joining" extra={targetSlaDays ? `Auto-calculated from request date using the published ${targetSlaDays}-day cumulative pipeline SLA.` : undefined}><Input type="date" min={today()} /></Form.Item>

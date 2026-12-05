@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from 'react'
-import { Alert, Button, Checkbox, Modal, Select, Space } from 'antd'
+import { Alert, Button, Checkbox, Input, Modal, Select, Space, Table } from 'antd'
 import type { Employee, Structure, WorkLocation } from '../types/payroll'
+import type { EmployeeTestPayslip, SalaryTemplateCtcImpact, SalaryTemplateCtcImpactRow, SalaryTemplateRevisionApproval } from '../services/settingsService'
 import { emptyEmployeeLocationScope, employeeLocationSelection } from '../utils/employeeLocationScope'
 import { employeeSalaryTemplates } from '../utils/employeeSalaryTemplate'
 import EmployeeLocationScopePicker from './EmployeeLocationScopePicker'
@@ -10,7 +11,7 @@ export type SalaryAssignmentReview = {
   ready: number
   alreadyAssigned: number
   blocked: { id: number; employee: string; reason: string }[]
-  testPayslips?: { runId: number; payPeriod: string; paid: boolean; legacy: boolean; employee: string }[]
+  testPayslips?: (EmployeeTestPayslip & { employee: string })[]
   apply: () => Promise<void>
 }
 type Props = {
@@ -19,18 +20,51 @@ type Props = {
   clientId: number; clientName: string; employees: Employee[]; locations: WorkLocation[]; templates: Structure[]; loading: boolean; filtered: boolean
   canRemoveTestPayroll: boolean
   onCancel: () => void; onAssign: (request: SalaryAssignmentRequest) => Promise<SalaryAssignmentReview | undefined>
+  ctcImpact?: {
+    onReview: (effectiveMonth: string) => Promise<SalaryTemplateCtcImpact>
+    onApply: (revision: SalaryTemplateRevisionApproval) => Promise<void>
+    onSaveWithoutRevision?: () => Promise<void>
+  }
 }
 
-export default function EmployeeBulkSalaryAssignmentModal({ clientId, clientName, employees, locations, templates, loading, filtered, canRemoveTestPayroll, onCancel, onAssign, initialTemplateId, afterTemplateSave = false }: Props) {
+const impactCurrency = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 0, maximumFractionDigits: 2 })
+const impactColumns = [
+  { title: 'Employee', key: 'employee', width: 185, render: (_: unknown, row: SalaryTemplateCtcImpactRow) => <>{row.employeeName}<br /><small>{row.employeeCode}</small></> },
+  { title: 'Old monthly CTC', key: 'oldCtc', width: 120, render: (_: unknown, row: SalaryTemplateCtcImpactRow) => impactCurrency.format(row.oldCtc) },
+  { title: 'New monthly CTC', key: 'newCtc', width: 120, render: (_: unknown, row: SalaryTemplateCtcImpactRow) => impactCurrency.format(row.newCtc) },
+  { title: 'Difference', key: 'difference', width: 110, render: (_: unknown, row: SalaryTemplateCtcImpactRow) => {
+    const difference = Math.round((row.newCtc - row.oldCtc) * 100) / 100
+    return `${difference > 0 ? '+' : ''}${impactCurrency.format(difference)}`
+  } },
+  { title: 'Monthly net pay', key: 'netPay', width: 160, render: (_: unknown, row: SalaryTemplateCtcImpactRow) => `${impactCurrency.format(row.oldNet)} → ${impactCurrency.format(row.newNet)}` },
+]
+
+export default function EmployeeBulkSalaryAssignmentModal({ clientId, clientName, employees, locations, templates, loading, filtered, canRemoveTestPayroll, onCancel, onAssign, initialTemplateId, afterTemplateSave = false, ctcImpact }: Props) {
+  const firstMonth = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Kolkata' }).slice(0, 7)
   const [templateId, setTemplateId] = useState<string | undefined>(initialTemplateId)
   const [scope, setScope] = useState(emptyEmployeeLocationScope)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [reviewState, setReview] = useState<{ key: string; result: SalaryAssignmentReview }>()
+  const [effectiveMonth, setEffectiveMonth] = useState(firstMonth)
+  const [impactReview, setImpactReview] = useState<SalaryTemplateCtcImpact>()
+  const impactTotals = useMemo(() => impactReview?.rows.reduce((totals, row) => ({
+    old: totals.old + row.oldCtc, revised: totals.revised + row.newCtc,
+  }), { old: 0, revised: 0 }), [impactReview])
   const [removeTestPayroll, setRemoveTestPayroll] = useState(false)
   const submitting = useRef(false)
-  const templateOptions = useMemo(() => employeeSalaryTemplates(templates, clientId)
-    .map(template => ({ value: String(template.id), label: template.name })), [templates, clientId])
+  const templateOptions = useMemo(() => {
+    const available = employeeSalaryTemplates(templates, clientId)
+    const names = new Map<string, number>()
+    for (const template of available) {
+      const name = template.name.trim().toLowerCase()
+      names.set(name, (names.get(name) ?? 0) + 1)
+    }
+    return available.map(template => ({
+      value: String(template.id),
+      label: (names.get(template.name.trim().toLowerCase()) ?? 0) > 1 ? `${template.name} (#${template.id})` : template.name,
+    }))
+  }, [templates, clientId])
   const eligibleEmployees = useMemo(() => employees.filter(employee => employee.clientId === clientId && employee.isActive), [employees, clientId])
   const { matchingEmployees, selectedEmployees } = useMemo(() => employeeLocationSelection(clientId, eligibleEmployees, locations, scope), [clientId, eligibleEmployees, locations, scope])
   const selected = selectedEmployees.map(employee => employee.id)
@@ -40,34 +74,75 @@ export default function EmployeeBulkSalaryAssignmentModal({ clientId, clientName
   const removals = review?.testPayslips ?? []
   const paid = removals.filter(row => row.paid).length
   const canAssign = !loading && !!template && selected.length > 0 && (!review || review.ready > 0)
+  const canReviewImpact = !!template && /^\d{4}-(0[1-9]|1[0-2])$/.test(effectiveMonth) && effectiveMonth >= firstMonth
   const submit = async () => {
-    if (submitting.current || !template || !canAssign) return
+    if (submitting.current || !template || !(ctcImpact ? canReviewImpact : canAssign)) return
     submitting.current = true
     setBusy(true)
     setError('')
     try {
-      if (review) await review.apply()
+      if (ctcImpact) {
+        if (impactReview) await ctcImpact.onApply({ effectiveMonth, reviewToken: impactReview.reviewToken })
+        else setImpactReview(await ctcImpact.onReview(effectiveMonth))
+      } else if (review) await review.apply()
       else {
         const result = await onAssign({ employeeIds: selected, templateId: template.value, removeTestPayroll: canRemoveTestPayroll && removeTestPayroll })
         setReview(result ? { key: reviewKey, result } : undefined)
       }
     } catch (failure) {
       setReview(undefined)
-      setError(failure instanceof Error ? failure.message : 'Could not assign this salary template.')
+      setImpactReview(undefined)
+      setError(failure instanceof Error ? failure.message : ctcImpact ? 'Unable to review this CTC revision.' : 'Could not assign this salary template.')
     } finally {
       submitting.current = false
       setBusy(false)
     }
   }
-  return <Modal open title={`${afterTemplateSave ? 'Apply this salary template to employees' : 'Assign salary template'} · ${clientName}`} width={580} onCancel={onCancel}
+  const saveWithoutRevision = async () => {
+    if (submitting.current || !ctcImpact?.onSaveWithoutRevision) return
+    submitting.current = true
+    setBusy(true)
+    setError('')
+    try {
+      await ctcImpact.onSaveWithoutRevision()
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : 'Unable to save the salary template.')
+    } finally {
+      submitting.current = false
+      setBusy(false)
+    }
+  }
+  const actionLabel = ctcImpact
+    ? impactReview ? impactReview.rows.length ? `Apply to all (${impactReview.rows.length})` : 'Save template' : 'Review CTC impact'
+    : review ? removals.length ? `Assign and delete ${removals.length} test results` : `Assign eligible (${review.ready})`
+      : removeTestPayroll ? 'Review assignment and deletion' : `${afterTemplateSave ? 'Apply template' : 'Assign template'} (${selected.length})`
+  return <Modal open title={`${ctcImpact ? 'Review salary template revision' : afterTemplateSave ? 'Apply this salary template to employees' : 'Assign salary template'} · ${clientName}`} width={ctcImpact ? 800 : 580} onCancel={onCancel}
     closable={!busy} maskClosable={!busy} keyboard={!busy} footer={<Space wrap>
-      <Button onClick={onCancel} disabled={busy}>{afterTemplateSave ? 'Skip' : 'Cancel'}</Button>
+      <Button onClick={ctcImpact?.onSaveWithoutRevision ? () => void saveWithoutRevision() : onCancel}
+        disabled={busy}>{ctcImpact?.onSaveWithoutRevision ? 'Skip and save' : afterTemplateSave || ctcImpact ? 'Skip' : 'Cancel'}</Button>
       {review && <Button onClick={() => { setReview(undefined); setError('') }} disabled={busy}>Edit selection</Button>}
-      <Button type="primary" danger={!!review && removals.length > 0} loading={busy} disabled={!canAssign}
-        onClick={() => void submit()}>{review ? removals.length ? `Assign and delete ${removals.length} test payslips` : `Assign eligible (${review.ready})`
-          : removeTestPayroll ? 'Review assignment and deletion' : `${afterTemplateSave ? 'Apply template' : 'Assign template'} (${selected.length})`}</Button>
+      <Button type="primary" danger={!!review && removals.length > 0} loading={busy} disabled={!(ctcImpact ? canReviewImpact : canAssign)}
+        onClick={() => void submit()}>{actionLabel}</Button>
     </Space>}>
-    <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+    {ctcImpact ? <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+      <strong>{template?.label}</strong>
+      <div><label htmlFor="ctc-impact-month">Effective payroll month</label>
+        <Input id="ctc-impact-month" type="month" min={firstMonth} value={effectiveMonth} disabled={busy}
+          onChange={event => { setEffectiveMonth(event.target.value); setImpactReview(undefined); setError('') }} />
+        <small>The revision takes effect on the first day of this month.</small>
+      </div>
+      <section aria-label="CTC impact">
+        <strong>CTC impact</strong>
+        {impactReview ? impactReview.rows.length ? <>
+          <p role="status">{impactReview.rows.length} active employees on this template will receive the revision.</p>
+          {impactTotals && <p>Total monthly CTC <strong>{impactCurrency.format(impactTotals.old)} → {impactCurrency.format(impactTotals.revised)}</strong></p>}
+          <Table size="small" columns={impactColumns} dataSource={impactReview.rows} rowKey="employeeId"
+            pagination={{ pageSize: 10, hideOnSinglePage: true, showSizeChanger: false }} scroll={{ x: 695, y: 280 }} />
+        </> : <Alert type="info" showIcon message="No active employees are assigned to this template." />
+          : <p>Review the full-month CTC and net pay for employees assigned to this template.</p>}
+      </section>
+      {error && <Alert showIcon type="error" message={error} />}
+    </Space> : <Space direction="vertical" size="middle" style={{ width: '100%' }}>
       <div><label htmlFor="bulk-assignment-template">Salary template</label>
         <Select id="bulk-assignment-template" aria-label="Salary template to assign" showSearch optionFilterProp="label"
           style={{ width: '100%' }} value={templateId} onChange={value => { setTemplateId(value); setReview(undefined) }} placeholder="Choose salary template"
@@ -82,19 +157,23 @@ export default function EmployeeBulkSalaryAssignmentModal({ clientId, clientName
       {canRemoveTestPayroll && <Checkbox checked={removeTestPayroll} disabled={loading || busy || !!review} onChange={e => { setRemoveTestPayroll(e.target.checked); setReview(undefined) }}>
         Remove old test payroll (including paid)
       </Checkbox>}
-      {removeTestPayroll && !review && <small>Review all approved and paid regular payslips across all months for the selected employees, including this template’s saved results. A new payslip is generated the next time you run payroll.</small>}
-      {!!removals.length && <Alert type="warning" showIcon message={`${paid} paid and ${removals.length - paid} approved unpaid test payslips will be deleted`}
-        description={<details><summary>Review employees, months and runs</summary>
-          <ul style={{ maxHeight: 160, overflowY: 'auto', paddingInlineStart: 18 }}>
-            {removals.map(row => <li key={row.runId + ':' + row.employee}>{row.employee} · {row.payPeriod} · Run #{row.runId} · {row.paid ? 'Paid' : 'Approved unpaid'}{row.legacy ? ' · No template recorded on payslip' : ''}</li>)}
-          </ul></details>} />}
+      {removeTestPayroll && !review && <small>Review saved regular payroll across all months for the selected employees. This includes draft, pending approval, approved and paid results, including results from the selected template.</small>}
+      {!!removals.length && <Alert type="warning" showIcon message={`${paid} paid and ${removals.length - paid} unpaid test payroll results will be deleted`}
+        description={<>
+          {removals.some(row => row.runStatus === 'Pending Approval') && <p>Any employees remaining in an affected approval-pending run will need fresh approval.</p>}
+          <details><summary>Review employees, months and runs</summary>
+            <ul style={{ maxHeight: 160, overflowY: 'auto', paddingInlineStart: 18 }}>
+              {removals.map(row => <li key={row.runId + ':' + row.employee}>{row.employee} · {row.payPeriod} · Run #{row.runId} · {row.paid ? 'Paid' : row.runStatus || 'Unpaid'}{row.legacy ? ' · No template recorded on payslip' : ''}</li>)}
+            </ul>
+          </details>
+        </>} />}
       {error && <Alert showIcon type="error" message={error} />}
       {review && <div role="status" data-testid="salary-assignment-exceptions">
-        <Alert showIcon type={review.blocked.length ? 'warning' : 'success'} message={`${review.ready} ready · ${review.alreadyAssigned} already assigned · ${review.blocked.length} blocked`}
+        <Alert showIcon type={review.blocked.length ? 'warning' : 'success'} message={`${template?.label} · ${review.ready} ready · ${review.alreadyAssigned} already assigned · ${review.blocked.length} blocked`}
           description={review.blocked.length > 0 && <ul style={{ margin: 0, paddingInlineStart: 18, maxHeight: 190, overflowY: 'auto' }}>
             {review.blocked.map(row => <li key={row.id}><strong>{row.employee}</strong> — {row.reason}</li>)}
           </ul>} />
       </div>}
-    </Space>
+    </Space>}
   </Modal>
 }

@@ -41,7 +41,7 @@ public partial class PayRunRepository
         var ids=request.Rows.Select(row=>row.EmployeeId).Distinct().ToArray();
         var saved=(await db.QueryAsync<PayRunEmployee>("SELECT * FROM payrunemployees WHERE PayRunId=@Id AND ClientId=@ClientId AND EmployeeId IN @Ids AND IsSkipped=FALSE FOR UPDATE",new{Id=id,request.ClientId,Ids=ids},tx)).ToDictionary(row=>row.EmployeeId);
         if(saved.Count!=ids.Length)throw new InvalidOperationException("Select only included employees from this exact saved draft.");
-        var setup=ReadPayrollSetup(await PayrollDataTableStore.GetSetupJsonAsync(db,tx));
+        var setup=ReadPayrollSetup(await PayrollDataTableStore.GetSetupJsonAsync(db,tx,run.ClientId,run.PayPeriod));
         var assigned=(await db.QueryAsync<(int Id,string SalaryStructureId)>("SELECT Id,SalaryStructureId FROM employees WHERE ClientId=@ClientId AND Id IN @Ids",new{request.ClientId,Ids=ids},tx)).ToDictionary(row=>row.Id,row=>row.SalaryStructureId);
         var policies = await EmployeeRepository.ReadTemplatePoliciesAsync(db, request.ClientId, ids, tx);
         var existing=(await db.QueryAsync<PayrollAdjustment>("SELECT * FROM payrolladjustments WHERE PayRunId=@Id AND ClientId=@ClientId AND ReasonCode=@Reason AND Status='Applied' FOR UPDATE",new{Id=id,request.ClientId,Reason=EmployerCostReason},tx)).ToList();
@@ -68,10 +68,11 @@ VALUES(@ClientId,@EmployeeId,@EmployeeName,@EmployeeCode,@ComponentId,@Component
         var costs=(await db.QueryAsync<PayrollAdjustment>("SELECT * FROM payrolladjustments WHERE PayRunId=@Id AND ClientId=@ClientId AND ReasonCode=@Reason AND Status='Applied' AND AdjustmentType='Benefit'",new{Id=id,request.ClientId,Reason=EmployerCostReason},tx)).ToList();
         foreach(var employeeId in pending.Select(row=>row.EmployeeId).Distinct())
         {
+            var payrollDays=await SavedEmployeePayrollDivisorAsync(db,tx,id,employeeId,run.TotalWorkingDays);
             var row=saved[employeeId];row.DetailsJson=EmployerCostDetails(row.DetailsJson,costs.Where(cost=>cost.EmployeeId==employeeId));
             await SaveEmployeeAsync(db,tx,row);
             await db.ExecuteAsync("DELETE FROM payroll_calculation_traces WHERE PayRunId=@Id AND EmployeeId=@EmployeeId",new{Id=id,EmployeeId=employeeId},tx);
-            await WriteCalculationTracesAsync(db,tx,row,run.TotalWorkingDays);
+            await WriteCalculationTracesAsync(db,tx,row,payrollDays);
         }
         await RefreshTotalsAsync(db,tx,id);await WriteReconciliationResultsAsync(db,tx,id);
         var totals=await db.QuerySingleAsync<PayRun>("SELECT * FROM payruns WHERE Id=@Id",new{Id=id},tx);

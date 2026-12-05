@@ -26,6 +26,7 @@ type Props = {
 }
 
 const categories = [{ key: 'All', label: 'All' }, { key: 'Earning', label: 'Earnings' }, { key: 'Deduction', label: 'Deductions' }, { key: 'Reimbursement', label: 'Reimbursements' }, { key: 'Benefit', label: 'Benefits' }, { key: 'Correction', label: 'Corrections' }] as const
+const monthlyCtcInput = { name: 'Monthly CTC', token: 'MONTHLY_CTC' } as const
 
 export default function SalaryTemplateComponents({ components, lines, selectedLineId, onSelect, onAdd, onRemove, onMove, onUpdate, onConfigure, formulaValues = [], reviewTokens, onCreateComponent, disabled = false, onOpenLocationRules }: Props) {
   const [category, setCategory] = useState<string>('All'), [search, setSearch] = useState('')
@@ -35,7 +36,9 @@ export default function SalaryTemplateComponents({ components, lines, selectedLi
   const componentMap = useMemo(() => new Map(components.map(component => [String(component.id), component])), [components])
   const activeComponents = components.filter(component => component.active)
   const ids = lines.map(line => String(line.componentId)), included = new Set(ids)
-  const library = activeComponents.filter(component => (category === 'All' || component.category === category) && (!search.trim() || `${component.code} ${component.name}`.toLowerCase().includes(search.trim().toLowerCase())))
+  const searchKey = search.trim().toLowerCase()
+  const showMonthlyCtc = category === 'All' && `${monthlyCtcInput.token} ${monthlyCtcInput.name}`.toLowerCase().includes(searchKey)
+  const library = activeComponents.filter(component => (category === 'All' || component.category === category) && `${component.code} ${component.name}`.toLowerCase().includes(searchKey))
   const visibleLines = lines.map((line, index) => ({ line, index })).filter(({ line }) => {
     const component = componentMap.get(String(line.componentId))
     return !lineSearch.trim() || `${component?.code || line.componentId} ${component?.name || 'Missing component'} ${line.formula || line.value || component?.formula || component?.value || ''}`.toLowerCase().includes(lineSearch.trim().toLowerCase())
@@ -84,7 +87,11 @@ export default function SalaryTemplateComponents({ components, lines, selectedLi
         <div className="salary-component-heading"><h3>Components <span>{lines.length}</span></h3><p>Calculated in the order shown. Type a component code or a function such as IF, MIN or MAX in the ƒx box.</p></div>
         <div className="salary-component-toolbar"><Input aria-label="Find template component" placeholder="Find a component or formula" prefix={<SearchOutlined />} allowClear value={lineSearch} onChange={event => setLineSearch(event.target.value)} /><Button icon={<PlusOutlined />} onClick={() => setLibraryOpen(true)} disabled={disabled}>Add components</Button>{onOpenLocationRules && <Button type="primary" className="salary-component-location-rules-action" icon={<EnvironmentOutlined />} disabled={disabled || !lines.length} onClick={onOpenLocationRules}>Location rules</Button>}</div>
       </header>
-      {!!lines.length && <div className="salary-component-summary">{categories.filter(item => item.key !== 'All').map(item => { const count = lines.filter(line => componentMap.get(String(line.componentId))?.category === item.key).length; return count ? <span key={item.key} className={`salary-component-summary-item is-${item.key.toLowerCase()}`}><b>{count}</b> {item.label}</span> : null })}<span className="salary-component-order-label">Drag a handle or use the arrows to reorder</span></div>}
+      <div className="salary-component-summary">
+        <span className="salary-component-summary-item"><b>{monthlyCtcInput.name}</b> <code>{monthlyCtcInput.token}</code> · Default input</span>
+        {categories.filter(item => item.key !== 'All').map(item => { const count = lines.filter(line => componentMap.get(String(line.componentId))?.category === item.key).length; return count ? <span key={item.key} className={`salary-component-summary-item is-${item.key.toLowerCase()}`}><b>{count}</b> {item.label}</span> : null })}
+        {!!lines.length && <span className="salary-component-order-label">Drag a handle or use the arrows to reorder</span>}
+      </div>
       {!!lines.length && <div className="salary-component-line-head" aria-hidden="true"><span>#</span><span>Component</span><span>Type</span><span>Formula / value</span><span>Actions</span></div>}
       <div className="salary-component-lines">
         {visibleLines.map(({ line, index }) => {
@@ -127,6 +134,11 @@ export default function SalaryTemplateComponents({ components, lines, selectedLi
         <Input aria-label="Search salary components" placeholder="Search name or code" prefix={<SearchOutlined />} allowClear value={search} onChange={event => setSearch(event.target.value)} />
         <nav className="salary-component-categories" aria-label="Component category">{categories.map(item => <button type="button" key={item.key} aria-pressed={category === item.key} onClick={() => setCategory(item.key)}>{item.label}</button>)}</nav>
         <div className="salary-component-library-list">
+          {showMonthlyCtc && <article className="salary-component-library-item is-added">
+            <span aria-hidden="true" />
+            <div><strong>{monthlyCtcInput.name}</strong><span>{monthlyCtcInput.token}</span><small>Default template input</small></div>
+            <Button size="small" type="text" icon={<CheckOutlined />} disabled aria-label="Monthly CTC already selected">Selected</Button>
+          </article>}
           {library.map(component => {
             const id = String(component.id), added = included.has(id)
             return <article key={id} className={`salary-component-library-item${added ? ' is-added' : ''}`}>
@@ -135,7 +147,7 @@ export default function SalaryTemplateComponents({ components, lines, selectedLi
               <Button size="small" type={added ? 'text' : 'default'} icon={added ? <CheckOutlined /> : <PlusOutlined />} disabled={disabled || added} onClick={() => add(id)} aria-label={added ? `${component.name} already added` : `Add ${component.name}`}>{added ? 'Added' : 'Add'}</Button>
             </article>
           })}
-          {!library.length && <div className="salary-components-empty"><SearchOutlined /><strong>No matching components</strong><p>Try another name, code or category.</p></div>}
+          {!library.length && !showMonthlyCtc && <div className="salary-components-empty"><SearchOutlined /><strong>No matching components</strong><p>Try another name, code or category.</p></div>}
         </div>
       </aside>
     </Drawer>

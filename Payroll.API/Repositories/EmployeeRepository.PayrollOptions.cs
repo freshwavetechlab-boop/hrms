@@ -5,8 +5,8 @@ namespace Payroll.API.Repositories;
 
 public partial class EmployeeRepository
 {
-    // Picker and reference lists need the same effective active flag as Employee Master.
-    // Loading salary components, personal details and bank history adds no data they display.
+    // Project the current CTC for payroll without returning salary components,
+    // personal details or bank history from the reference endpoint.
     private async Task<List<Employee>> GetReferenceEmployeesAsync(int? clientId, bool includeCtc)
     {
         await using var db = Connection();
@@ -16,6 +16,18 @@ public partial class EmployeeRepository
         var where = clientId.HasValue ? " WHERE ClientId=@ClientId" : "";
         var rows = (await db.QueryAsync<Employee>($"SELECT {columns} FROM employees{where} ORDER BY FirstName, LastName", new { ClientId = clientId })).AsList();
         await ApplyEmploymentStatusAsync(db, rows);
+        if (includeCtc && rows.Count > 0)
+        {
+            var dated = await CurrentDirectorySalaryAsync(db, clientId);
+            var recurring = await ReadRecurringSalaryAsync(db, null, clientId, rows.Select(row => row.Id).ToArray());
+            foreach (var row in rows)
+            {
+                if (recurring.GetValueOrDefault(row.Id)?.AnnualCtc is decimal annualCtc)
+                    row.AnnualCtc = annualCtc;
+                else if (dated.GetValueOrDefault(row.Id) is { IsBulkSalaryInput: true } effectiveSalary)
+                    row.AnnualCtc = effectiveSalary.AnnualCtc;
+            }
+        }
         return rows;
     }
 

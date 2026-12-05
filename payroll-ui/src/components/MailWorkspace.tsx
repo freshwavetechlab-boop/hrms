@@ -18,9 +18,9 @@ const dateLabel = (date: string) => { const parsed = new Date(date); return Numb
 export type MailWorkspaceProps = {
   adapter: MailWorkspaceAdapter; scopeKey: string; title?: string; initialFolder?: MailFolder; composeModes?: MailComposeMode[]
   initialMessage?: Pick<MailMessage, 'source' | 'id'>
-  readOnlyTo?: boolean; defaultTo?: string[]; headerActions?: ReactNode; onBusyChange?: (busy: boolean) => void; refreshKey?: number
+  readOnlyTo?: boolean; defaultTo?: string[]; contactMailbox?: boolean; headerActions?: ReactNode; onBusyChange?: (busy: boolean) => void; refreshKey?: number
 }
-export default function MailWorkspace({ adapter, scopeKey, title = 'Mail', initialFolder = 'Inbox', initialMessage, composeModes = allModes, readOnlyTo = false, defaultTo, headerActions, onBusyChange, refreshKey }: MailWorkspaceProps) {
+export default function MailWorkspace({ adapter, scopeKey, title = 'Mail', initialFolder = 'Inbox', initialMessage, composeModes = allModes, readOnlyTo = false, defaultTo, contactMailbox = false, headerActions, onBusyChange, refreshKey }: MailWorkspaceProps) {
   const session = useAuthSession()
   const user = session?.user
   const accessFingerprint = JSON.stringify(user ? [user.id, user.clientId, user.isActive, user.mustChangePassword, user.clientAccessMode,
@@ -47,6 +47,10 @@ export default function MailWorkspace({ adapter, scopeKey, title = 'Mail', initi
   const fileRetryBusy = useRef(false)
   if (activeScope.current !== accessScope) { activeScope.current = accessScope; setupGeneration.current++; listGeneration.current++; detailGeneration.current++; openedKey.current = '' }
   const effectiveSetup = setup.scope === accessScope ? setup.value : null
+  const contactAddress = contactMailbox ? effectiveSetup?.contactAddress?.trim() : undefined
+  const allowedModes = contactMailbox
+    ? composeModes.filter(mode => contactAddress && effectiveSetup?.canCompose === true && (mode === 'New' || mode === 'Reply'))
+    : composeModes
   const listKey = `${accessScope}:${JSON.stringify(query)}`
   const rows = list.key === listKey ? list.value.items : []
   const selected = rows.find(item => rowKey(item) === selectedKey) || (initialMessageKey && initialMessageKey === selectedKey ? initialMessage : undefined)
@@ -71,11 +75,11 @@ export default function MailWorkspace({ adapter, scopeKey, title = 'Mail', initi
       setSetup({ scope: accessScope, value: result.data })
       if (autoFolderScope.current !== accessScope) {
         autoFolderScope.current = accessScope
-        if (result.data.canCompose === false && query.folder === 'Inbox' && !result.data.folders.find(item => item.name === 'Inbox')?.total && result.data.folders.some(item => item.name === 'Sent' && item.total > 0)) setQuery(previous => ({ ...previous, folder: 'Sent', page: 1 }))
+        if ((contactMailbox || result.data.canCompose === false) && query.folder === 'Inbox' && !result.data.folders.find(item => item.name === 'Inbox')?.total && result.data.folders.some(item => item.name === 'Sent' && item.total > 0)) setQuery(previous => ({ ...previous, folder: 'Sent', page: 1 }))
       }
     }).catch(failure => { if (token === setupGeneration.current) setSetupError(failure instanceof Error ? failure.message : 'Mailbox settings and counts could not be loaded. Refresh to retry.') })
     return () => { setupGeneration.current++ }
-  }, [adapter, accessScope, revision, refreshKey])
+  }, [adapter, accessScope, revision, refreshKey, contactMailbox])
   useEffect(() => {
     const token = ++listGeneration.current
     setLoading(true); setError('')
@@ -140,9 +144,11 @@ export default function MailWorkspace({ adapter, scopeKey, title = 'Mail', initi
     finally { if (activeScope.current === scope) setStateBusy(false) }
   }
   const startCompose = (mode: MailComposeMode, row?: MailMessage) => {
-    if (row?.source !== 'Draft' && (!composeModes.includes(mode) || mode === 'New' && effectiveSetup?.canCompose === false)) return
+    if (contactMailbox && !allowedModes.length) return
+    if (row?.source !== 'Draft' && (!allowedModes.includes(mode) || mode === 'New' && effectiveSetup?.canCompose === false)) return
     const source = row && row.source !== 'Draft' ? { kind: row.source, id: row.id } : undefined
-    setCompose({ version: ++composeVersion.current, scope: accessScope, session: { mode, source, defaultTo: mode === 'New' ? defaultTo : undefined, draftId: row?.source === 'Draft' ? row.id : undefined } })
+    const recipients = contactAddress ? [contactAddress] : mode === 'New' ? defaultTo : undefined
+    setCompose({ version: ++composeVersion.current, scope: accessScope, session: { mode, source, defaultTo: recipients, draftId: row?.source === 'Draft' ? row.id : undefined } })
   }
   const openRow = (row: MailMessage) => {
     if (row.source === 'Draft') { startCompose('New', row); return }
@@ -182,7 +188,7 @@ export default function MailWorkspace({ adapter, scopeKey, title = 'Mail', initi
       <Space wrap className="mail-workspace-header-actions"><Popover content={filters} title="Filter mail" trigger="click" placement="bottomRight"><Button icon={<FilterOutlined />} aria-label={`Filter mail${filterCount ? ` (${filterCount} active)` : ''}`} title="Filter mail"><span className="mail-workspace-action-text">Filters</span>{filterCount ? ` (${filterCount})` : ''}</Button></Popover>
         <Button icon={<ReloadOutlined />} aria-label="Refresh mail" title="Refresh mail" loading={loading} onClick={refresh}><span className="mail-workspace-action-text">Refresh</span></Button>
         {adapter.sync && effectiveSetup?.canSync && <Button icon={<SyncOutlined />} aria-label="Sync mailbox" title={effectiveSetup.imapEnabled ? 'Sync mailbox' : 'Enable incoming mail in the existing Email settings'} disabled={!effectiveSetup.imapEnabled} loading={syncing} onClick={() => void sync()}><span className="mail-workspace-action-text">Sync mailbox</span></Button>}
-        {effectiveSetup && effectiveSetup.canCompose !== false && composeModes.includes('New') && <Button type="primary" aria-label="New message" icon={<EditOutlined />} onClick={() => startCompose('New')}><span className="mail-workspace-desktop-label">New message</span><span className="mail-workspace-mobile-label">New</span></Button>}{headerActions}
+        {effectiveSetup && effectiveSetup.canCompose !== false && allowedModes.includes('New') && <Button type="primary" aria-label="New message" icon={<EditOutlined />} onClick={() => startCompose('New')}><span className="mail-workspace-desktop-label">New message</span><span className="mail-workspace-mobile-label">New</span></Button>}{headerActions}
       </Space>
     </header>
     {error && <Alert className="mail-workspace-feedback" type="error" showIcon message={error} />}
@@ -210,7 +216,7 @@ export default function MailWorkspace({ adapter, scopeKey, title = 'Mail', initi
       </div>
       <div className="mail-workspace-reading-pane"><div className="mail-workspace-reading-actions"><Button className="mail-workspace-back" aria-label="Back to messages" title="Back to messages" icon={<ArrowLeftOutlined />} onClick={() => setSelectedKey('')}><span className="mail-workspace-desktop-label">Back to messages</span></Button>
         {message && <>
-          <Space wrap className="mail-workspace-primary-actions">{(['Reply', 'ReplyAll', 'Forward'] as const).filter(mode => composeModes.includes(mode)).map(mode => <Button key={mode} onClick={() => startCompose(mode, message)}>{mode === 'ReplyAll' ? 'Reply all' : mode}</Button>)}</Space>
+          <Space wrap className="mail-workspace-primary-actions">{(['Reply', 'ReplyAll', 'Forward'] as const).filter(mode => allowedModes.includes(mode)).map(mode => <Button key={mode} onClick={() => startCompose(mode, message)}>{mode === 'ReplyAll' ? 'Reply all' : mode}</Button>)}</Space>
           {adapter.state && <>
             <Space wrap className="mail-workspace-secondary-actions"><Button disabled={stateBusy} onClick={() => void changeState(message, { isRead: !message.isRead })}>{message.isRead ? 'Mark unread' : 'Mark read'}</Button><Button disabled={stateBusy} onClick={() => void changeState(message, { isArchived: !message.isArchived })}>{message.isArchived ? 'Unarchive' : 'Archive'}</Button></Space>
             <Dropdown trigger={['click']} menu={{ items: [
@@ -236,8 +242,8 @@ export default function MailWorkspace({ adapter, scopeKey, title = 'Mail', initi
         </> : <div className="mail-workspace-placeholder"><Empty description="Choose a message to read its conversation." /></div>}</div>
       </div>
     </div>
-    {compose?.scope === accessScope && <MailDraftComposer key={`${accessScope}:${compose.version}`} adapter={adapter} scopeKey={accessScope} session={compose.session}
-      senderName={effectiveSetup?.fromName || effectiveSetup?.fromAddress || session?.user.displayName || 'HR team'} readOnlyTo={readOnlyTo} onBusyChange={setComposerBusy}
-      onClose={() => setCompose(null)} onSaved={refresh} onSent={() => { setCompose(null); refresh(); window.dispatchEvent(new Event('hrms:actions-changed')) }} />}
+    {compose?.scope === accessScope && (!contactMailbox || allowedModes.length > 0) && <MailDraftComposer key={`${accessScope}:${compose.version}`} adapter={adapter} scopeKey={accessScope} session={compose.session}
+      senderName={effectiveSetup?.fromName || effectiveSetup?.fromAddress || session?.user.displayName || 'HR team'} readOnlyTo={readOnlyTo} singleRecipient={contactMailbox} onBusyChange={setComposerBusy}
+      onClose={() => setCompose(null)} onSaved={refresh} onSent={result => { setCompose(null); if (contactMailbox) changeQuery({ folder: result.status === 'Queued' ? 'Outbox' : 'Sent' }); refresh(); window.dispatchEvent(new Event('hrms:actions-changed')) }} />}
   </section>
 }

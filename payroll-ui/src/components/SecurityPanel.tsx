@@ -630,7 +630,7 @@ export default function SecurityPanel({ initialTab = 'Users' }: { initialTab?: S
     const rows = importData.rows
     setUserImportPreview(emptyBulkUploadPreview)
     setUserImporting(true)
-    setUserUpload({ open: true, state: 'uploading', percent: 1, summary: { totalRows: rows.length, completedRows: 0, inserted: 0, updated: 0, errors: [] } })
+    setUserUpload({ open: true, state: 'uploading', percent: 0, summary: { totalRows: rows.length, completedRows: 0, inserted: 0, updated: 0, errors: [] } })
     let inserted = 0, updated = 0
     const errors: string[] = []
     for (let index = 0; index < rows.length; index++) {
@@ -666,7 +666,7 @@ export default function SecurityPanel({ initialTab = 'Users' }: { initialTab?: S
         errors.push(`Row ${rowNumber}: ${response.error || 'Unable to save user.'}`)
       }
       const completedRows = index + 1
-      setUserUpload({ open: true, state: 'uploading', percent: Math.max(5, Math.round((completedRows / rows.length) * 100)), summary: { totalRows: rows.length, completedRows, inserted, updated, errors } })
+      setUserUpload({ open: true, state: 'uploading', percent: Math.min(99, Math.round((completedRows / rows.length) * 100)), summary: { totalRows: rows.length, completedRows, inserted, updated, errors } })
     }
     setUserUpload({ open: true, state: errors.length ? 'error' : 'success', percent: 100, summary: { totalRows: rows.length, completedRows: rows.length, inserted, updated, errors } })
     setMsg(errors.length ? `${inserted + updated} user rows saved, ${errors.length} failed.` : `${inserted} users created, ${updated} users updated from bulk upload.`)
@@ -861,7 +861,7 @@ export default function SecurityPanel({ initialTab = 'Users' }: { initialTab?: S
       { key: 'displayName', label: 'User', width: '190px' },
       { key: 'email', label: 'Email / Login ID', width: '220px' },
       { key: 'mobile', label: 'Mobile', value: row => row.mobile || '-' },
-      { key: 'clientId', label: 'Client access', value: row => userClientNames(row), width: '220px' },
+      { key: 'clientId', label: 'Client access', clientIdentity: true, value: row => userClientNames(row), width: '220px' },
       { key: 'employeeId', label: 'Employee Link', value: row => row.employeeId ? `Employee #${row.employeeId}` : 'Standalone' },
       { key: 'roles', label: 'Roles', value: row => row.roles.map(roleName).join(', '), render: row => <Space size={4} wrap>{row.roles.map(code => <Tag key={code}>{roleName(code)}</Tag>)}</Space>, width: '240px' },
       { key: 'isActive', label: 'Status', value: row => row.isActive ? 'Active' : 'Inactive', render: row => <Tag color={row.isActive ? 'green' : 'red'}>{row.isActive ? 'Active' : 'Inactive'}</Tag> },

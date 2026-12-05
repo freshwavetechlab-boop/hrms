@@ -1,7 +1,7 @@
 import { useState } from 'react'
-import { Form, Input, Modal, Typography, message } from 'antd'
+import { Button, Form, Input, Modal, Typography, message } from 'antd'
 import SearchSelect, { selectOptions } from './SearchSelect'
-import { getDropdowns, saveDropdown } from '../services/settingsService'
+import { getDropdownsResult, saveDropdown } from '../services/settingsService'
 import type { Drop } from '../types/payroll'
 import { useAuthSession } from './AuthGate'
 
@@ -18,10 +18,11 @@ type Props = {
   disabled?: boolean
   allowClear?: boolean
   canAdd?: boolean
+  requireConfigured?: boolean
   testId?: string
 }
 
-export default function RecruitmentMasterSelect({ masterType, clientId, clientName, value = '', values, dropdowns, onChange = () => undefined, onDropdownsChange, emptyLabel, disabled = false, allowClear = false, canAdd, testId }: Props) {
+export default function RecruitmentMasterSelect({ masterType, clientId, clientName, value = '', values, dropdowns, onChange = () => undefined, onDropdownsChange, emptyLabel, disabled = false, allowClear = false, canAdd, requireConfigured = false, testId }: Props) {
   const session = useAuthSession()
   const [open, setOpen] = useState(false)
   const [draft, setDraft] = useState('')
@@ -29,10 +30,12 @@ export default function RecruitmentMasterSelect({ masterType, clientId, clientNa
   const inputId = `recruitment-master-${masterType.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`
   const addAllowed = canAdd ?? Boolean(session?.user.permissions.includes('settings.manage'))
   const addDisabled = disabled || clientId <= 0
+  const selected = String(value ?? '').trim()
+  const missingValue = requireConfigured && selected.length > 0 && !values.some(option => option.trim().toLowerCase() === selected.toLowerCase())
   const close = () => { setOpen(false); setDraft('') }
   const startAdd = () => {
     if (addDisabled) return
-    setDraft('')
+    setDraft(missingValue ? selected : '')
     setOpen(true)
   }
   const save = async () => {
@@ -55,8 +58,9 @@ export default function RecruitmentMasterSelect({ masterType, clientId, clientNa
     try {
       const response = await saveDropdown(payload, { toast: false })
       if (!response.ok) return message.error(response.error || `Unable to add ${masterType.toLowerCase()}.`)
-      const refreshed = await getDropdowns()
-      onDropdownsChange(refreshed)
+      const refreshed = await getDropdownsResult()
+      const saved = { ...payload, id: response.data.id }
+      onDropdownsChange(refreshed.ok ? refreshed.data : [...dropdowns.filter(row => row.id !== saved.id), saved])
       onChange(nextValue)
       message.success(`${masterType} added for ${clientName || 'the selected client'}.`)
       close()
@@ -81,6 +85,11 @@ export default function RecruitmentMasterSelect({ masterType, clientId, clientNa
         testId: testId ? `${testId}-add` : undefined,
       } : undefined}
     />
+    {missingValue && !disabled && <div style={{ marginTop: 4 }}>
+      <Typography.Text type="warning">“{value}” is missing from {masterType}.</Typography.Text>{' '}
+      {addAllowed && !addDisabled ? <Button size="small" type="link" onClick={startAdd}>Add this value</Button>
+        : <Typography.Text type="secondary">Choose a configured value or clear this field.</Typography.Text>}
+    </div>}
     <Modal
       title={`Add ${masterType}`}
       open={open}

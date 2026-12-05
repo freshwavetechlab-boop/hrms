@@ -5,11 +5,12 @@ import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { AppstoreOutlined, BankOutlined, BellOutlined, DownOutlined, LogoutOutlined, MenuFoldOutlined, MenuUnfoldOutlined, UserOutlined } from '@ant-design/icons'
 import { AgenticModeButton, AgenticModeProvider } from './components/agentic/AgenticModeProvider'
 import { PayrollAgenticProvider } from './components/agentic/PayrollAgenticProvider'
-import { Avatar, Badge, Button, Dropdown, Menu, Select, Tooltip, message } from 'antd'
+import { Badge, Button, Dropdown, Menu, Select, Tooltip, message } from 'antd'
 import type { MenuProps } from 'antd'
 import AppIcon from './components/AppIcon'
 import type { IconName } from './components/AppIcon'
 import AppPageHeader from './components/layout/AppPageHeader'
+import { AccountProfilePhoto } from './components/EmployeeProfilePhoto'
 import AttachmentSettings from './components/AttachmentSettings'
 import ClientConfigCheck from './components/ClientConfigCheck'
 import EssSettings from './components/EssSettings'
@@ -166,10 +167,10 @@ const surfaceDescriptions: Record<string, string> = {
   'Attendance API Integrator': 'Configure client attendance APIs, field mappings and sync schedules.',
   'Scheduled Jobs': 'Review recurring background jobs, schedules and recent execution status.',
   'Attendance Policies': 'Define attendance rules, shifts and payability behavior by client.',
-  'Leave Types': 'Maintain leave categories, eligibility and accrual rules.',
+  'Leave Types': 'Configure leave types and import employee opening balances.',
   Holiday: 'Maintain client calendars and location-specific holidays.',
   Attendance: 'Configure attendance processing and source behavior.',
-  'Geo-Fencing': 'Define permitted attendance locations and geographic boundaries.',
+  'Geo-Fencing': 'Manage attendance boundaries, punch machines and Android app devices.',
   'Import Balance': 'Validate and import employee opening leave balances.',
   'Employee Master': 'Maintain searchable employee records, statutory details and salary information.',
   'Employee Communication': 'Manage private employee conversations and targeted communication campaigns.',
@@ -256,13 +257,10 @@ const payrollSetupIcons: Partial<Record<SettingsTab, IconName>> = {
   'Payslip Templates': 'payslip',
 }
 const leaveAttendanceIcons: Record<LeaveAttendanceMenu, IconName> = {
-  'Shift Master': 'attendance',
   'Attendance Policies': 'settings',
   'Leave Types': 'calendar',
   Holiday: 'holiday',
-  Attendance: 'attendance',
   'Geo-Fencing': 'location',
-  'Import Balance': 'document',
 }
 const appSettingsIcons: Record<AppSettingsTab, IconName> = {
   'ESS Settings': 'apps',
@@ -518,7 +516,6 @@ export default function SettingsApp() {
             ? recruitmentDescriptions[pageTitle] ?? activeModule.description
             : surfaceDescriptions[pageTitle] ?? activeModule.description
   const pageIconName: IconName = isProfile ? 'user' : showMyTasks ? 'tasks' : activeModule.icon
-  const userInitials = (currentUser?.displayName || 'User').split(/\s+/).map(part => part[0]).join('').slice(0, 2).toUpperCase()
   const accountMenu: MenuProps = {
     items: [
       { key: 'account-info', disabled: true, label: <div className="account-menu-card"><strong>{currentUser?.displayName}</strong><small>{currentUser?.email}</small><span>{currentUser?.roles.join(', ')}</span></div> },
@@ -770,6 +767,15 @@ export default function SettingsApp() {
         return
       }
       if (parts[1] === 'leave-attendance') {
+        const legacy = parts[2] === 'attendance' ? { page: 'attendance-policies', section: 'attendance-rules' }
+          : parts[2] === 'shift-master' ? { page: 'attendance-policies', section: 'shifts' }
+          : parts[2] === 'import-balance' ? { page: 'leave-types', section: 'opening-balances' } : null
+        if (legacy) {
+          const query = new URLSearchParams(routeLocation.search)
+          query.set('section', legacy.section)
+          navigate(`/settings/leave-attendance/${legacy.page}?${query}`, { replace: true })
+          return
+        }
         const nextTab = fromSlug(leaveAttendanceMenus, parts[2], 'Attendance Policies')
         setSettingsSection('LeaveAttendance')
         setPayrollSetupOpen(false)
@@ -999,14 +1005,13 @@ export default function SettingsApp() {
           <ActionNotifications />
           <PayrollInactivityNotifications />
           <Tooltip title="Open app modules"><Button className="topbar-icon-btn" type="default" icon={<AppstoreOutlined />} aria-label="Open app modules" onClick={() => setAppDrawerOpen(true)} /></Tooltip>
-          <Dropdown menu={accountMenu} trigger={['click']} placement="bottomRight">
-            <button className="account-trigger" type="button" aria-label="Open account menu">
-              <Avatar size={36} icon={!userInitials ? <UserOutlined /> : undefined}>{userInitials}</Avatar>
-            </button>
-          </Dropdown>
+          {currentUser && <AccountProfilePhoto user={currentUser} size={42} renderAvatar={avatar =>
+            <Dropdown menu={accountMenu} trigger={['click']} placement="bottomRight">
+              <button className="account-trigger" type="button" aria-label="Open account menu" aria-haspopup="menu">{avatar}</button>
+            </Dropdown>} />}
           </div>
         </div>
-        <AppPageHeader workspace={!showMyTasks && !isProfile ? mainModule === 'Security' && securityAppsTab === 'Attendance API Integrator' ? 'attendance-adapters' : mainModule === 'Security' && !securityAppsTab && !securityAppSettingsTab ? 'security' : mainModule === 'Workflows' && workflowTab === 'API Catalog' ? 'workflows' : mainModule === 'Settings' && settingsSection === 'LeaveAttendance' ? 'attendance-settings' : mainModule === 'Settings' && settingsSection === 'General' && tab === 'Statutory Setup' ? 'statutory-settings' : mainModule === 'Settings' && settingsSection === 'General' && tab === 'Salary Templates' ? 'salary-templates' : mainModule === 'Settings' && settingsSection === 'General' && tab === 'Payslip Templates' ? 'payslip-settings' : mainModule === 'Dashboard' ? 'dashboard' : mainModule === 'LeaveAttendance' ? 'attendance-review' : mainModule === 'Payroll' && isPayHistory ? 'pay-history' : mainModule === 'Payroll' && !isPayHistory && payrollTab === 'Regular Run' ? 'regular-payroll' : mainModule === 'Employees' && employeeTab === 'Employee Master' ? 'employees' : mainModule === 'Reports' && reportingReport.code === 'payslip-register' ? 'payslips' : mainModule === 'Reports' && reportingReport.code === 'excel-payslips' ? 'excel-payslips' : undefined : undefined} recruitment={mainModule === 'TalentAcquisition' && !showMyTasks && !isProfile} title={pageTitle} description={pageDescription} icon={<AppIcon name={pageIconName} />} breadcrumbs={breadcrumbItems} actions={clientScopeControl} externalClientScope={selectedClientAccess} />
+        <AppPageHeader workspace={!showMyTasks && !isProfile ? mainModule === 'Security' && securityAppsTab === 'Attendance API Integrator' ? 'attendance-adapters' : mainModule === 'Security' && !securityAppsTab && !securityAppSettingsTab ? 'security' : mainModule === 'Workflows' && workflowTab === 'API Catalog' ? 'workflows' : mainModule === 'Settings' && settingsSection === 'LeaveAttendance' ? 'attendance-settings' : mainModule === 'Settings' && settingsSection === 'General' && tab === 'Statutory Setup' ? 'statutory-settings' : mainModule === 'Settings' && settingsSection === 'General' && tab === 'Clients' ? 'clients' : mainModule === 'Settings' && settingsSection === 'General' && tab === 'Salary Templates' ? 'salary-templates' : mainModule === 'Settings' && settingsSection === 'General' && tab === 'Payslip Templates' ? 'payslip-settings' : mainModule === 'Dashboard' ? 'dashboard' : mainModule === 'LeaveAttendance' ? 'attendance-review' : mainModule === 'Payroll' && isPayHistory ? 'pay-history' : mainModule === 'Payroll' && !isPayHistory && payrollTab === 'Regular Run' ? 'regular-payroll' : mainModule === 'Employees' && employeeTab === 'Employee Master' ? 'employees' : mainModule === 'Reports' && reportingReport.code === 'payslip-register' ? 'payslips' : mainModule === 'Reports' && reportingReport.code === 'excel-payslips' ? 'excel-payslips' : undefined : undefined} recruitment={mainModule === 'TalentAcquisition' && !showMyTasks && !isProfile} title={pageTitle} description={pageDescription} icon={<AppIcon name={pageIconName} />} breadcrumbs={breadcrumbItems} actions={clientScopeControl} externalClientScope={selectedClientAccess} />
       </div>
       <div className="hrms-content">
         <div className="hrms-page-body">{renderPage()}</div>

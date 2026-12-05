@@ -40,6 +40,19 @@ public class ScheduledJobRun
 
 public class ScheduledJobSaveRequest : ScheduledJob { }
 
+public sealed class AttendancePayrollScheduleSaveRequest
+{
+    public int ClientId { get; set; }
+    public string[] PolicyBatchIds { get; set; } = [];
+    public int[] Months { get; set; } = Enumerable.Range(1, 12).ToArray();
+    public string Time { get; set; } = "09:00";
+}
+
+public sealed record AttendancePayrollSchedule(int JobId, int ClientId, string[] PolicyBatchIds, int[] Months,
+    string Time, bool IsActive, DateTime? NextRunAt);
+
+public sealed record AttendancePayrollOccurrencePolicy(string PolicyBatchId, int[] GroupIds);
+
 public class ScheduledJobAction
 {
     public int Id { get; set; }

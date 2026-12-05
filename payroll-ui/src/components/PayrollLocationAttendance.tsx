@@ -10,6 +10,7 @@ import { useAuthSession } from './AuthGate'
 import { useSessionPreference } from '../hooks/useRecruitmentPreferences'
 import { getPayrollLocationAttendance, savePayrollLocationAttendance, type LocationAttendanceContext, type LocationAttendanceRequest, type LocationAttendanceRow } from '../services/payrollLocationService'
 import { buildLocationAttendanceWorkbook, payrollLocationOptions, readLocationAttendanceUpload } from '../utils/payrollLocationAttendance'
+import { defaultPayrollPolicyKey } from '../utils/payrollAttendanceNavigation'
 import { parseImportPreviewSheets } from '../utils/importPreview'
 import { downloadXlsx } from '../utils/xlsx'
 import type { AttendanceGroup } from '../types/payroll'
@@ -18,7 +19,7 @@ import { PageHeaderPortal } from './layout/AppPageHeader'
 import './PayrollLocationFlow.css'
 import { getWorkLocationsResult } from '../services/settingsService'
 
-type Props = { clientId: number; group: AttendanceGroup; groupIds: number[]; policyBatchId: string; reviewMonth: string; initialLocationId: number; clientControl: ReactNode; onPayrollNavigate?: AttendancePayrollNavigate; onMessage: (message: string, type?: ToastType) => void }
+type Props = { clientId: number; group: AttendanceGroup; groupIds: number[]; policyBatchId: string; focusedEmployeeIds?: number[]; reviewMonth: string; initialLocationId?: number; clientControl: ReactNode; onPayrollNavigate?: AttendancePayrollNavigate; onMessage: (message: string, type?: ToastType) => void }
 const currentMonth = () => { const date = new Date(); return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}` }
 type DayField = 'payrollDays' | 'presentDays' | 'payableDays'
 type DayInputs = Record<DayField, string>
@@ -26,9 +27,10 @@ const dayInputs = (row: LocationAttendanceRow): DayInputs => ({ payrollDays: Str
 
 export default function PayrollLocationAttendance(p: Props) {
   const session = useAuthSession()
+  const defaultScope = p.policyBatchId === defaultPayrollPolicyKey(p.clientId) && !p.groupIds.length
   const [month, setMonth] = useState(p.reviewMonth || currentMonth())
   const [locationId, setLocationId] = useSessionPreference(`attendance.location:${session?.user.id}:${p.clientId}:${p.policyBatchId || p.groupIds.join(',')}`, 0)
-  const [context, setContext] = useState<LocationAttendanceContext | null>(null)
+  const [loadedContext, setContext] = useState<LocationAttendanceContext | null>(null)
   const [legacyApi, setLegacyApi] = useState(false)
   const [error, setError] = useState(''), [loading, setLoading] = useState(false), [saving, setSaving] = useState(false)
   const [downloading, setDownloading] = useState(false)
@@ -40,11 +42,13 @@ export default function PayrollLocationAttendance(p: Props) {
   const sequence = useRef(0), busy = useRef(false)
   const importSequence = useRef(0)
   const scope = JSON.stringify([p.clientId, month, p.policyBatchId, p.groupIds])
-  const employeeScope = JSON.stringify([...p.group.employeeIds].sort((a, b) => a - b))
+  const focusedIds = defaultScope ? p.focusedEmployeeIds : p.group.employeeIds
+  const employeeScope = JSON.stringify(focusedIds ? [...focusedIds].sort((a, b) => a - b) : null)
+  const context = loadedContext?.clientId === p.clientId && loadedContext.month === month && loadedContext.policyBatchId === p.policyBatchId ? loadedContext : null
   const activeScope = useRef(scope)
   const [revision, setRevision] = useState(0)
   useEffect(() => { if (p.reviewMonth) setMonth(p.reviewMonth) }, [p.reviewMonth])
-  useEffect(() => { if (p.initialLocationId > 0) setLocationId(p.initialLocationId) }, [p.initialLocationId]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (p.initialLocationId != null) setLocationId(p.initialLocationId) }, [p.initialLocationId]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     const id = ++sequence.current
     setLoading(true); setContext(null); setLegacyApi(false); setDraft(null); setError('')
@@ -52,8 +56,12 @@ export default function PayrollLocationAttendance(p: Props) {
     void getPayrollLocationAttendance(p.clientId, month, p.policyBatchId, p.groupIds).then(result => {
       if (sequence.current !== id) return
       setLoading(false)
-      if (result.ok && result.data) setContext(result.data)
-      else if (result.status === 404 || result.status === 501) setLegacyApi(true)
+      if (result.ok && result.data) {
+        if (defaultScope && (result.data.clientId !== p.clientId || result.data.month !== month || result.data.policyBatchId !== p.policyBatchId || result.data.groupIds.length)) {
+          setError('The response did not match this default attendance policy and payroll month. Refresh before continuing.')
+        } else setContext(result.data)
+      }
+      else if (!defaultScope && (result.status === 404 || result.status === 501)) setLegacyApi(true)
       else setError(result.error || 'Location attendance is unavailable. Refresh before importing.')
     }).catch(() => {
       if (sequence.current !== id) return
@@ -65,12 +73,22 @@ export default function PayrollLocationAttendance(p: Props) {
   useEffect(() => () => { activeScope.current = 'unmounted' }, [])
   // The endpoint retains the whole policy for monthly completeness checks. The
   // review, download and upload must share the employee scope chosen in payroll.
-  const employeeContext = useMemo(() => context && ({ ...context, rows: context.rows.filter(row => p.group.employeeIds.includes(row.employeeId)) }), [context, p.group.employeeIds])
+  const employeeContext = useMemo(() => {
+    if (!context || !focusedIds) return context
+    const ids = new Set(focusedIds)
+    return { ...context, rows: context.rows.filter(row => ids.has(row.employeeId)) }
+  }, [context, focusedIds])
   const mainCount = employeeContext?.rows.filter(row => !row.nativePart).length || 0
   const legacyCount = (employeeContext?.rows.length || 0) - mainCount
   const mainPath = mainCount > 0 && (!legacyCount || attendancePath === 'main')
   const scopedContext = useMemo(() => employeeContext && ({ ...employeeContext, rows: employeeContext.rows.filter(row => !mainCount || (mainPath ? !row.nativePart : row.nativePart)) }), [employeeContext, mainCount, mainPath])
-  const options = useMemo(() => payrollLocationOptions(scopedContext), [scopedContext])
+  const options = useMemo(() => {
+    const locations = payrollLocationOptions(scopedContext)
+    if (defaultScope && locationId > 0 && locationId === p.initialLocationId && !locations.some(option => option.value === locationId)) {
+      return [...locations, { value: locationId, label: 'Selected location · no matching employees' }]
+    }
+    return locations
+  }, [scopedContext, defaultScope, locationId, p.initialLocationId])
   const selectedLocation = options.some(option => option.value === locationId) ? locationId : 0
   activeScope.current = JSON.stringify([scope, employeeScope, selectedLocation, context?.version, revision, mainPath])
   const rows = scopedContext?.rows.filter(row => !selectedLocation || row.workLocationId === selectedLocation) || []
@@ -126,8 +144,8 @@ export default function PayrollLocationAttendance(p: Props) {
     : row[field] ?? <span className="attendance-pending-value">Pending</span>
   const controls = <>{p.clientControl}{mainCount > 0 && legacyCount > 0 && <label className="attendance-review-field attendance-review-location"><span>Attendance inputs</span><SearchSelect testId="attendance-input-path" value={mainPath ? 'main' : 'location'} disabled={loading || saving} options={[{ value: 'main', label: `Employee attendance (${mainCount} employees)` }, { value: 'location', label: `Reviewed location inputs (${legacyCount} parts)` }]} onChange={value => { setAttendancePath(value as 'main' | 'location'); setDraft(null); setDayEdits({}); setEditing(false) }} /></label>}<label className="attendance-review-field attendance-review-location"><span><EnvironmentOutlined /> Location</span><SearchSelect value={selectedLocation} disabled={loading || saving || !context} options={options} onChange={value => { setLocationId(Number(value)); setDraft(null); setDayEdits({}); setEditing(false) }} /></label></>
   if (legacyApi) return <ManualAttendanceManager clientId={p.clientId} group={p.group} reviewMonth={month} onReviewMonthChange={setMonth} clientControl={p.clientControl} headerControlsSlot="attendance-review-page-controls" onPayrollNavigate={p.onPayrollNavigate} navigationLocationId={p.initialLocationId} onMessage={p.onMessage} />
-  if (context && mainPath) return <ManualAttendanceManager clientId={p.clientId} group={{ ...p.group, workLocationId: selectedLocation, employeeIds: rows.map(row => row.employeeId) }} locationGridEmployeeIds={scopedContext?.rows.map(row => row.employeeId)} locationGridClientControl={p.clientControl} monthlyInputRows={rows} reviewMonth={month} onReviewMonthChange={setMonth} clientControl={controls} headerControlsSlot="attendance-review-page-controls" onPayrollNavigate={p.onPayrollNavigate} navigationLocationId={selectedLocation} onMessage={p.onMessage} />
-  if (context && (!monthly || !context.storageAvailable && !scopedContext?.rows.some(row => row.nativePart))) return <ManualAttendanceManager clientId={p.clientId} group={{ ...p.group, workLocationId: selectedLocation,
+  if (context && mainPath) return <ManualAttendanceManager clientId={p.clientId} group={{ ...p.group, workLocationId: selectedLocation, employeeIds: rows.map(row => row.employeeId) }} useDefaultPolicy={defaultScope} locationGridEmployeeIds={scopedContext?.rows.map(row => row.employeeId)} locationGridClientControl={p.clientControl} monthlyInputRows={rows} reviewMonth={month} onReviewMonthChange={setMonth} clientControl={controls} headerControlsSlot="attendance-review-page-controls" onPayrollNavigate={p.onPayrollNavigate} navigationLocationId={selectedLocation} onMessage={p.onMessage} />
+  if (context && !defaultScope && (!monthly || !context.storageAvailable && !scopedContext?.rows.some(row => row.nativePart))) return <ManualAttendanceManager clientId={p.clientId} group={{ ...p.group, workLocationId: selectedLocation,
     employeeIds: rows.map(row => row.employeeId) }} reviewMonth={month} onReviewMonthChange={setMonth} clientControl={controls} headerControlsSlot="attendance-review-page-controls" onPayrollNavigate={p.onPayrollNavigate} navigationLocationId={selectedLocation} onMessage={p.onMessage} />
   return <section className="card payroll-location-attendance">
     <PageHeaderPortal slot="attendance-review-page-controls"><div className="attendance-review-toolbar">

@@ -103,7 +103,7 @@ public sealed class RecruitmentDocumentSigningTests
     }
 
     // Deterministic synthetic raster: no real signatory's image in test fixtures.
-    internal static byte[] SyntheticPng()
+    internal static byte[] SyntheticPng(int width = 24, int height = 12, int? noiseSeed = null)
     {
         using var result = new MemoryStream(); result.Write(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 });
         void Chunk(string name, byte[] data)
@@ -113,11 +113,23 @@ public sealed class RecruitmentDocumentSigningTests
             foreach (var value in typed) { crc ^= value; for (var bit = 0; bit < 8; bit++) crc = (crc >> 1) ^ ((crc & 1) != 0 ? 0xedb88320u : 0); }
             BinaryPrimitives.WriteUInt32BigEndian(size, crc ^ 0xffffffff); result.Write(size);
         }
-        var header = new byte[13]; BinaryPrimitives.WriteInt32BigEndian(header.AsSpan(0, 4), 24); BinaryPrimitives.WriteInt32BigEndian(header.AsSpan(4, 4), 12); header[8] = 8; header[9] = 2;
+        var header = new byte[13]; BinaryPrimitives.WriteInt32BigEndian(header.AsSpan(0, 4), width); BinaryPrimitives.WriteInt32BigEndian(header.AsSpan(4, 4), height); header[8] = 8; header[9] = 2;
         Chunk("IHDR", header);
+        var pixels = new byte[1 + width * 3];
+        for (var column = 1; column < pixels.Length; column += 3)
+        {
+            pixels[column] = 30;
+            pixels[column + 1] = 120;
+            pixels[column + 2] = 200;
+        }
+        var noise = noiseSeed.HasValue ? new Random(noiseSeed.Value) : null;
         using var compressed = new MemoryStream();
         using (var zlib = new ZLibStream(compressed, CompressionLevel.Fastest, true))
-            for (var row = 0; row < 12; row++) { zlib.WriteByte(0); for (var col = 0; col < 24; col++) zlib.Write(new byte[] { 30, 120, 200 }); }
+            for (var row = 0; row < height; row++)
+            {
+                noise?.NextBytes(pixels.AsSpan(1));
+                zlib.Write(pixels);
+            }
         Chunk("IDAT", compressed.ToArray()); Chunk("IEND", []); return result.ToArray();
     }
 }

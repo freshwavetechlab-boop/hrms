@@ -16,7 +16,7 @@ public partial class LeaveAttendanceRepository
     public async Task<PayrollLocationAttendanceContext> GetPayrollLocationAttendanceAsync(int clientId, string month,
         string policyBatchId, List<int> groupIds)
     {
-        PayrollLocationAttendancePlan.ValidateScope(clientId, month, groupIds);
+        PayrollLocationAttendancePlan.ValidateScope(clientId, month, groupIds, policyBatchId);
         await using var db = CreateConnection(); await db.OpenAsync();
         await using var tx = await db.BeginTransactionAsync(IsolationLevel.RepeatableRead, isReadOnly: true);
         var result = await ReadPayrollLocationAttendanceAsync(db, tx, clientId, month, policyBatchId, groupIds);
@@ -39,28 +39,41 @@ LEFT JOIN excel_payslip_batches b ON b.id=a.source_batch_id AND b.client_id=a.cl
 WHERE a.client_id=@ClientId AND a.employee_id IN @EmployeeIds ORDER BY a.configuration_effective_from,a.id",
         new { ClientId = clientId, EmployeeIds = employeeIds }, tx)).ToList();
 
-    private async Task<PayrollLocationAttendanceContext> ReadPayrollLocationAttendanceAsync(MySqlConnection db,
+    internal async Task<PayrollLocationAttendanceContext> ReadPayrollLocationAttendanceAsync(MySqlConnection db,
         MySqlTransaction tx, int clientId, string month, string policyBatchId, List<int> groupIds)
     {
-        PayrollLocationAttendancePlan.ValidateScope(clientId, month, groupIds);
-        var policies = (await db.QueryAsync<LocationAttendancePolicy>(@"SELECT id Id,COALESCE(policy_batch_id,'') BatchId
+        var defaultScope = PayrollLocationAttendancePlan.ValidateScope(clientId, month, groupIds, policyBatchId);
+        if (defaultScope)
+        {
+            await DefaultPayrollAttendanceScope.RequireActiveClientAsync(db, tx, clientId);
+            policyBatchId = DefaultPayrollAttendanceScope.Key(clientId);
+        }
+        else
+        {
+            var policies = (await db.QueryAsync<LocationAttendancePolicy>(@"SELECT id Id,COALESCE(policy_batch_id,'') BatchId
 FROM attendance_groups WHERE client_id=@ClientId AND is_active=TRUE", new { ClientId = clientId }, tx)).ToList();
-        if (groupIds.Any(id => !policies.Any(p => p.Id == id)) || !string.IsNullOrEmpty(policyBatchId)
-            && !policies.Where(p => (string.IsNullOrEmpty(p.BatchId) ? "group:" + p.Id : p.BatchId) == policyBatchId)
-                .Select(p => p.Id).ToHashSet().SetEquals(groupIds))
-            throw new InvalidOperationException("The attendance policy changed or belongs to another client. Select it again.");
+            if (groupIds.Any(id => !policies.Any(p => p.Id == id)) || !string.IsNullOrEmpty(policyBatchId)
+                && !policies.Where(p => (string.IsNullOrEmpty(p.BatchId) ? "group:" + p.Id : p.BatchId) == policyBatchId)
+                    .Select(p => p.Id).ToHashSet().SetEquals(groupIds))
+                throw new InvalidOperationException("The attendance policy changed or belongs to another client. Select it again.");
+        }
         var start = DateTime.ParseExact(month + "-01", "yyyy-MM-dd", CultureInfo.InvariantCulture); var end = start.AddMonths(1).AddDays(-1);
-        var employees = (await db.QueryAsync<LocationAttendanceEmployee>(@"SELECT e.Id EmployeeId,e.EmployeeCode,
+        var employeeScope = defaultScope ? DefaultPayrollAttendanceScope.EligibleUnassignedSql("e", "@Month")
+            : EmployeeEmploymentRules.EligibleInMonth("e", "@Month") + @" AND EXISTS(SELECT 1 FROM attendance_group_employees m
+JOIN attendance_groups g ON g.id=m.attendance_group_id
+WHERE m.employee_id=e.Id AND g.client_id=@ClientId AND g.is_active=TRUE AND g.id IN @GroupIds)";
+        var startDay = defaultScope ? EmployeeEmploymentRules.AttendanceCyclePreferenceSql("e") : "1";
+        var endDay = defaultScope ? EmployeeEmploymentRules.AttendanceCyclePreferenceSql("e", endDay: true) : "31";
+        var employees = (await db.QueryAsync<LocationAttendanceEmployee>($@"SELECT e.Id EmployeeId,e.EmployeeCode,
 CONCAT(e.FirstName,' ',e.LastName) EmployeeName,e.WorkLocationId,COALESCE(w.Name,'') WorkLocationName,
 COALESCE((SELECT t.SalaryStructureId FROM employee_it0008_basic_pay t WHERE t.EmployeeId=e.Id
  AND t.EffectiveFrom<=@End AND (t.EffectiveTo IS NULL OR t.EffectiveTo>=@Start)
  ORDER BY t.EffectiveFrom DESC,t.Id DESC LIMIT 1),e.SalaryStructureId) TemplateId,
-a.working_days WorkingDays,a.present_days PresentDays,a.payable_days PayableDays,(a.employee_id IS NOT NULL) HasMonthlyAttendance
+a.working_days WorkingDays,a.present_days PresentDays,a.payable_days PayableDays,(a.employee_id IS NOT NULL) HasMonthlyAttendance,
+a.source_type SourceType,COALESCE({startDay},1) CycleStartDay,COALESCE({endDay},31) CycleEndDay
 FROM employees e LEFT JOIN worklocations w ON w.Id=e.WorkLocationId AND w.ClientId=e.ClientId
 LEFT JOIN employee_monthly_attendance a ON a.client_id=e.ClientId AND a.employee_id=e.Id AND a.attendance_month=@Month
-WHERE e.ClientId=@ClientId AND " + EmployeeEmploymentRules.EligibleInMonth("e", "@Month") + @"
-AND EXISTS(SELECT 1 FROM attendance_group_employees m JOIN attendance_groups g ON g.id=m.attendance_group_id
- WHERE m.employee_id=e.Id AND g.client_id=@ClientId AND g.is_active=TRUE AND g.id IN @GroupIds)
+WHERE e.ClientId=@ClientId AND {employeeScope}
 ORDER BY e.EmployeeCode,e.Id", new { ClientId = clientId, Month = month, Start = start, End = end, GroupIds = groupIds.ToArray() }, tx)).ToList();
         var ids = employees.Select(e => e.EmployeeId).ToArray();
         var templatePolicies = await EmployeeRepository.ReadTemplatePoliciesAsync(db, clientId, ids, tx);
@@ -135,8 +148,10 @@ AND RunType='Regular' AND Status IN ('AwaitingProcessing','Queued','Processing')
             var assigned = parts.Count > 0 ? parts.Select(p => assignments.SingleOrDefault(a => a.Id == p.AssignmentId)).Where(a => a is not null).Select(a => a!).ToList()
                 : assignments.Where(a => a.EmployeeId == e.EmployeeId && a.Status == "Active").ToList();
             var monthDays = DateTime.DaysInMonth(start.Year, start.Month);
-            var monthlyDays = PayrollLocationAttendanceTemplates.ResolveMonthlyDays(e.HasMonthlyAttendance, monthDays,
-                e.WorkingDays, e.PresentDays, e.PayableDays);
+            var useDefaultCycle = defaultScope && assigned.Count == 0 && MonthlyPayrollCalendar.UsesCalendarDivisor(e.SourceType);
+            var effectiveDays = useDefaultCycle ? MonthlyPayrollCalendar.CycleDays(month, e.CycleStartDay, e.CycleEndDay) : monthDays;
+            var monthlyDays = PayrollLocationAttendanceTemplates.ResolveMonthlyDays(e.HasMonthlyAttendance, effectiveDays,
+                useDefaultCycle && e.WorkingDays > 0 ? effectiveDays : e.WorkingDays, e.PresentDays, e.PayableDays);
             var monthly = monthlyDays.PayrollDays;
             if (usesEmployeePolicy || assigned.Count == 0) Add(null, null);
             else if (parts.Count > 0) foreach (var part in parts) Add(assignments.SingleOrDefault(a => a.Id == part.AssignmentId), part);
@@ -196,7 +211,8 @@ AND RunType='Regular' AND Status IN ('AwaitingProcessing','Queued','Processing')
 
     public async Task<PayrollLocationAttendanceResult> SavePayrollLocationAttendanceAsync(PayrollLocationAttendanceRequest request, string actor)
     {
-        PayrollLocationAttendancePlan.ValidateScope(request.ClientId, request.Month, request.GroupIds);
+        if (PayrollLocationAttendancePlan.ValidateScope(request.ClientId, request.Month, request.GroupIds, request.PolicyBatchId))
+            request.PolicyBatchId = DefaultPayrollAttendanceScope.Key(request.ClientId);
         if (!Guid.TryParseExact(request.RequestId, "N", out _) || string.IsNullOrWhiteSpace(actor))
             throw new InvalidOperationException("Use a reviewed attendance request and signed-in actor.");
         if (request.Rows is null || request.Rows.Count is < 1 or > 1000 || request.Rows.Any(row => row is null)) throw new InvalidOperationException("Import 1–1000 reviewed attendance rows.");
@@ -295,6 +311,9 @@ VALUES(@Id,@ClientId,@Month,@InputHash,@RequestJson,@ResultJson,@Actor)", new { 
         public int WorkLocationId { get; set; } public string WorkLocationName { get; set; } = ""; public string TemplateId { get; set; } = "";
         public decimal? WorkingDays { get; set; } public decimal? PresentDays { get; set; } public decimal? PayableDays { get; set; }
         public bool HasMonthlyAttendance { get; set; }
+        public string? SourceType { get; set; }
+        public int CycleStartDay { get; set; }
+        public int CycleEndDay { get; set; }
     }
     private sealed class LocationAttendanceAssignment
     {

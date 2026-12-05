@@ -83,3 +83,18 @@ test('a disposed page does not show a late settings error in the next workspace'
   const editing = loader.editor(); await settle(); loader.dispose(); references.reject(Error('Previous account settings failed'))
   assert.equal(await editing, undefined)
 })
+
+test('applying a salary revision invalidates cached editor references and suppresses an older response', async () => {
+  const first = deferred(), second = deferred(), seen = []
+  let reads = 0
+  const loader = createEmployeePageLoader({}, {}, () => (++reads === 1 ? first : second).promise, value => seen.push(value))
+  const stale = loader.editor()
+  loader.invalidateEditor()
+  const current = loader.editor()
+  second.resolve('effective formulas'); first.resolve('stale formulas')
+  assert.equal(await stale, undefined)
+  assert.equal(await current, 'effective formulas')
+  assert.deepEqual(seen, ['effective formulas'])
+  assert.equal(await loader.editor(), 'effective formulas')
+  assert.equal(reads, 2)
+})

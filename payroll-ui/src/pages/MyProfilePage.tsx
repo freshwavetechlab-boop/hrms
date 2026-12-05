@@ -1,19 +1,16 @@
-import { Alert, Avatar, Card, Descriptions, Space, Typography } from 'antd'
+import { Alert, Card, Descriptions, Space, Typography } from 'antd'
 import EmployeeAttachmentPanel from '../components/EmployeeAttachmentPanel'
+import { AccountProfilePhoto } from '../components/EmployeeProfilePhoto'
 import type { AuthUser } from '../types/payroll'
+import { isUnrestrictedClientAdmin } from '../utils/clientAccess'
 
 export default function MyProfilePage({ user }: { user: AuthUser }) {
-  const initials = (user.displayName || user.email || 'User')
-    .split(/\s+/)
-    .map(part => part[0])
-    .join('')
-    .slice(0, 2)
-    .toUpperCase()
+  const standaloneAdmin = !user.employeeId && isUnrestrictedClientAdmin(user)
 
   return <section style={{ display: 'grid', gap: 16 }}>
     <Card>
       <Space align="start" size={16} wrap>
-        <Avatar size={64}>{initials}</Avatar>
+        <AccountProfilePhoto user={user} size={64} />
         <div>
           <Typography.Title level={3} style={{ margin: 0 }}>{user.displayName}</Typography.Title>
           <Typography.Text type="secondary">{user.email}</Typography.Text>
@@ -29,7 +26,7 @@ export default function MyProfilePage({ user }: { user: AuthUser }) {
 
     {user.clientId && user.employeeId
       ? <EmployeeAttachmentPanel clientId={user.clientId} employeeId={user.employeeId} selfService />
-      : <Alert
+      : !standaloneAdmin && <Alert
           type="warning"
           showIcon
           message="Employee profile is not linked"

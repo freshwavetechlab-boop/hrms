@@ -28,8 +28,8 @@ ORDER BY EmployeeCode,Id", new { ClientId = clientId, Search = text, Pattern = "
         return new(rows, total);
     }
 
-    // Separate from SimulateEmployeeAsync: this uses the selected draft's arithmetic,
-    // not the employee's actual salary assignment, statutory policies or adjustments.
+    // Calculate the draft and applicable PF policy with temporary employee inputs.
+    // The actual salary assignment, projected taxes and adjustments are separate.
     public async Task<PayrollSimulationResult> SimulateEmployeeTemplateAsync(PayrollSimulationRequest request, CancellationToken token)
     {
         if (request.Mode != "EmployeeTemplate") throw new InvalidOperationException("Select employee template what-if mode.");
@@ -84,7 +84,8 @@ ORDER BY EffectiveFrom DESC,Id DESC LIMIT 1", new { EmployeeId = employee.Id, Pe
         string attendanceError = "";
         try
         {
-            attendance = (await GetPayRunAttendanceAsync(db, tx, request.ClientId, request.PayPeriod, employee.Id, includeApprovalState: false)).SingleOrDefault();
+            attendance = (await GetPayRunAttendanceAsync(db, tx, request.ClientId, request.PayPeriod, employee.Id,
+                includeApprovalState: false, usePolicyDivisor: !request.PayrollDays.HasValue)).SingleOrDefault();
             attendanceError = attendance?.PolicyError ?? "";
         }
         catch (InvalidOperationException e)
@@ -94,7 +95,7 @@ ORDER BY EffectiveFrom DESC,Id DESC LIMIT 1", new { EmployeeId = employee.Id, Pe
             attendanceError = e.Message;
         }
         var usableAttendance = string.IsNullOrWhiteSpace(attendanceError) ? attendance : null;
-        var (divisor, divisorSource) = InteractiveSimulationDivisor(request, attendance);
+        var (divisor, divisorSource) = await ResolveInteractiveEmployeeDivisorAsync(db, tx, request, employee.Id, attendance);
 
         var annual = request.ClearAnnualCtc ? null : request.AnnualCtc ?? recurringSalary?.AnnualCtc
             ?? (history is not null ? history.AnnualCtc > 0 || history.IsBulkSalaryInput || hasPolicy ? history.AnnualCtc : (decimal?)null
@@ -102,7 +103,8 @@ ORDER BY EffectiveFrom DESC,Id DESC LIMIT 1", new { EmployeeId = employee.Id, Pe
         var annualSource = request.ClearAnnualCtc ? "Cleared temporary input" : request.AnnualCtc.HasValue ? "Temporary what-if input"
             : recurringSalary?.AnnualCtc.HasValue == true ? "Employee recurring annual CTC (temporary scenario)"
             : annual.HasValue ? history is null ? "Current Employee Master annual CTC (temporary scenario)" : "Effective Basic Pay annual CTC (temporary scenario)" : "Not supplied";
-        var savedSetup = ReadPayrollSetup(await PayrollDataTableStore.GetSetupJsonAsync(db, tx));
+        var setupJson = await PayrollDataTableStore.GetSetupJsonAsync(db, tx, request.ClientId, request.PayPeriod);
+        var savedSetup = ReadPayrollSetup(setupJson);
         var savedComponents = savedSetup.Components;
         var sourceTemplateId = usedCurrentSalary ? employee.SalaryStructureId : history!.SalaryStructureId;
         if (recurringSalary is not null)
@@ -146,7 +148,7 @@ ORDER BY EffectiveFrom DESC,Id DESC LIMIT 1", new { EmployeeId = employee.Id, Pe
                 manualLocationDocument=await ManualLocationAttendance.ReadAsync(db,tx,request.ClientId,request.PayPeriod);
                 ManualLocationAttendance.SelectPayrollEmployees(manualLocationDocument,[employee.Id]);
                 usableAttendance=null;
-                (divisor,divisorSource)=InteractiveSimulationDivisor(request);
+                (divisor,divisorSource)=await ResolveInteractiveEmployeeDivisorAsync(db, tx, request, employee.Id, null);
             }
         }
         var manualRows=manualLocationDocument?.Rows.Where(row=>row.EmployeeId==employee.Id).ToList()??[];
@@ -165,6 +167,7 @@ ORDER BY EffectiveFrom DESC,Id DESC LIMIT 1", new { EmployeeId = employee.Id, Pe
             Mode = "Template", ClientId = request.ClientId, TemplateId = request.TemplateId, Snapshot = request.Snapshot,
             PayPeriod = request.PayPeriod, PayrollDays = divisor, PresentDays = request.PresentDays ?? usableAttendance?.PresentDays,
             PayableDays = request.PayableDays ?? usableAttendance?.PayableDays, AnnualCtc = annual,
+            PfPayableDaysBeforeChange = request.PfPayableDaysBeforeChange,
             AmountOverrides = componentInputs.Values.Where(input => input.Value.HasValue && input.Source != TemplateInputDefault)
                 .ToDictionary(input => input.Name, input => input.Value!.Value),
             NamedInputs = request.NamedInputs,LocationOperandTokens=request.LocationOperandTokens,
@@ -177,8 +180,34 @@ ORDER BY EffectiveFrom DESC,Id DESC LIMIT 1", new { EmployeeId = employee.Id, Pe
         var result=new PayrollSimulationResult();
         if(missing.Count==0&&(!managed||manualComplete||request.LocationInputs is not null))
         {
-            if(managed){var workLocations=(await db.QueryAsync<WorkLocation>("SELECT Id,ClientId,Name,State,City,IsActive FROM worklocations WHERE ClientId=@ClientId AND IsActive=TRUE",new{request.ClientId},tx)).ToDictionary(l=>l.Id);result=SimulateManagedTemplate(temporary,locationRules,workLocations);}
-            else result=SimulateTemplate(temporary);
+            try
+            {
+                var pfEmployee = new PayRunSourceEmployee
+                {
+                    Id = employee.Id, ClientId = employee.ClientId, EmployeeCode = employee.EmployeeCode,
+                    SalaryStructureId = request.TemplateId, PayableOnlyAttendance = usableAttendance?.PayableOnlyEvidence,
+                    ManagedLocationMonth = request.PayPeriod,
+                    ManagedLocationContext = new() { Rules = locationRules, Locations = [], SavedRows = manualRows }
+                };
+                var scenario = savedSetup with { Components = draftComponents, Structures = [draftStructure] };
+                var previewAttendance = divisor is int days && temporary.PayableDays is decimal payable
+                    ? new PfSimulationAttendance(days, payable, HasTemporaryPfAttendance(request), usableAttendance?.SourceType == "Monthly")
+                    : null;
+                await LoadPfPolicyPeriodsAsync(db, tx, [pfEmployee], request.PayPeriod, setupJson,
+                    usePolicyCycle: true, scenarioSetup: scenario, previewAttendance: previewAttendance);
+                var pfPeriod = pfEmployee.PfPolicyPeriod;
+                if (managed)
+                {
+                    var locations = (await db.QueryAsync<WorkLocation>("SELECT Id,ClientId,Name,State,City,IsActive FROM worklocations WHERE ClientId=@ClientId AND IsActive=TRUE",
+                        new { request.ClientId }, tx)).ToDictionary(row => row.Id);
+                    result = SimulateManagedTemplate(temporary, locationRules, locations, pfPeriod);
+                }
+                else result = SimulateTemplate(temporary, pfPeriod: pfPeriod);
+            }
+            catch (InvalidOperationException error)
+            {
+                result.Issues.Add(new("Error", "PF policy", error.Message, "Review the wage base and use recorded daily attendance when the ceiling changes during the cycle."));
+            }
         }
         if(!manualComplete&&request.LocationInputs is null)result.Issues.Add(new("Error","Location attendance",
             manualLocationError.Length>0?"Saved location days need review: "+manualLocationError:"Some saved location days are pending, not zero.",
@@ -216,7 +245,7 @@ ORDER BY EffectiveFrom DESC,Id DESC LIMIT 1", new { EmployeeId = employee.Id, Pe
             PolicyValidationError = attendanceError,
             Explanation = "Selected-template what-if only. " + DescribeAttendanceInput(usableAttendance, request).Explanation
         };
-        result.Coverage = "Selected salary template applied temporarily to this Employee Master record. Saved salary assignment, policies, attendance and payroll are unchanged. Only selected-template arithmetic is calculated; actual dated statutory policies, projected TDS and approved adjustments require Saved employee calculation.";
+        result.Coverage = "Selected salary template and effective-dated PF calculated with temporary inputs. Projected TDS and approved adjustments require Saved employee payroll.";
         if (!employee.IsActive) result.Issues.Add(new("Info", "Employee", "This Employee Master record is inactive; it is available for a temporary what-if only.", "Actual payroll retains its employment eligibility checks."));
         await tx.RollbackAsync(token);
         return result;

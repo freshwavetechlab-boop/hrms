@@ -1,15 +1,21 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Alert, Button, Card, Drawer, Form, Input, InputNumber, Select, Space, Switch, Tabs, Tag } from 'antd'
+import { ClockCircleOutlined } from '@ant-design/icons'
+import { Alert, Button, Card, Drawer, Form, Input, InputNumber, Modal, Select, Space, Switch, Tabs, Tag } from 'antd'
 import DataTable from './DataTable'
+import AttendancePayrollScheduleEditor from './AttendancePayrollScheduleEditor'
+import { useAuthSession } from './AuthGate'
 import { getScheduledJobActions, getScheduledJobHandlers, getScheduledJobRuns, getScheduledJobs, runScheduledJobNow, saveScheduledJob, saveScheduledJobAction, setScheduledJobEnabled } from '../services/settingsService'
 import type { ScheduledJob, ScheduledJobAction, ScheduledJobHandlerOption, ScheduledJobRun } from '../types/payroll'
+import { isSelectedClientUser } from '../utils/clientAccess'
 
 const configuredActionKey = 'CONFIGURED_JOB_ACTION'
+const attendancePayrollKey = 'ATTENDANCE_PAYROLL'
 const job0: ScheduledJob = { id: 0, jobCode: '', jobName: '', description: '', handlerKey: configuredActionKey, isEnabled: true, scheduleType: 'Interval', intervalMinutes: 60, dailyRunTime: '01:00', monthlyRunDay: 1, configJson: '{}', lastStatus: 'Never Run', lastMessage: '', isRunning: false }
 const action0: ScheduledJobAction = { id: 0, actionCode: '', actionName: '', actionType: 'Notification Event', description: '', configJson: '{}', isActive: true }
 const scheduleOptions = ['Interval', 'Daily', 'Monthly'] as const
 const statusColor = (status: string) => status === 'Completed' ? 'green' : status === 'Failed' ? 'red' : status === 'Running' ? 'blue' : 'default'
 const dt = (value?: string | null) => value ? new Date(value).toLocaleString('en-IN') : '-'
+const istRunTime = new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short', hourCycle: 'h23' })
 const parseJson = <T,>(json: string, fallback: T): T => { try { return { ...fallback, ...JSON.parse(json || '{}') } } catch { return fallback } }
 const stringify = (value: object) => JSON.stringify(value, null, 2)
 type NotificationConfig = { eventCode: string; resourceType: string; resourceId: string; clientId?: number | null; payloadJson: string }
@@ -25,6 +31,12 @@ const workflowTrigger0: WorkflowTriggerConfig = { workflowId: 0, resourceType: '
 const actionTypes: ScheduledJobAction['actionType'][] = ['Notification Event', 'Internal API Call', 'Stored Procedure', 'Report Email', 'Workflow Trigger']
 
 export default function ScheduledJobsManager() {
+  const user = useAuthSession()?.originalUser
+  const canConfigurePayroll = !!user?.isActive && !user.mustChangePassword && !user.clientId
+    && !isSelectedClientUser(user) && user.permissions.includes('settings.manage')
+  const canEnablePayroll = canConfigurePayroll && user.permissions.includes('payroll.run')
+  const [modal, modalContext] = Modal.useModal()
+  const [tab, setTab] = useState('jobs')
   const [jobs, setJobs] = useState<ScheduledJob[]>([])
   const [actions, setActions] = useState<ScheduledJobAction[]>([])
   const [handlers, setHandlers] = useState<ScheduledJobHandlerOption[]>([])
@@ -33,6 +45,7 @@ export default function ScheduledJobsManager() {
   const [job, setJob] = useState<ScheduledJob>(job0)
   const [action, setAction] = useState<ScheduledJobAction>(action0)
   const [jobOpen, setJobOpen] = useState(false)
+  const [attendanceEditor, setAttendanceEditor] = useState<{ clientId?: number } | null>(null)
   const [actionOpen, setActionOpen] = useState(false)
   const [saving, setSaving] = useState(false)
 
@@ -57,19 +70,36 @@ export default function ScheduledJobsManager() {
   const reportEmailConfig = parseJson(action.configJson, reportEmail0)
   const workflowTriggerConfig = parseJson(action.configJson, workflowTrigger0)
   const handlerName = (key: string) => handlers.find(item => item.handlerKey === key)?.name || key
-  const scheduleLabel = (row: ScheduledJob) => row.scheduleType === 'Interval' ? `Every ${row.intervalMinutes} min` : row.scheduleType === 'Monthly' ? `Day ${row.monthlyRunDay} at ${row.dailyRunTime}` : `Daily at ${row.dailyRunTime}`
+  const scheduleLabel = (row: ScheduledJob) => row.handlerKey === attendancePayrollKey ? `Cycle end · ${row.dailyRunTime} IST` : row.scheduleType === 'Interval' ? `Every ${row.intervalMinutes} min` : row.scheduleType === 'Monthly' ? `Day ${row.monthlyRunDay} at ${row.dailyRunTime}` : `Daily at ${row.dailyRunTime}`
   const actionNameForJob = (row: ScheduledJob) => {
+    if (row.handlerKey === attendancePayrollKey) return 'Regular payroll draft'
     if (row.handlerKey !== configuredActionKey) return handlerName(row.handlerKey)
     const actionId = parseJson(row.configJson, { actionId: 0 }).actionId
     return actions.find(item => item.id === actionId)?.actionName || 'Configured action'
   }
 
-  const openJob = (row?: ScheduledJob) => { setJob(row ? { ...row } : job0); setJobOpen(true) }
+  const openJob = (row?: ScheduledJob) => {
+    if (row?.handlerKey === attendancePayrollKey) {
+      setAttendanceEditor({ clientId: parseJson(row.configJson, { clientId: 0 }).clientId })
+      return
+    }
+    setJob(row ? { ...row } : job0)
+    setJobOpen(true)
+  }
   const openAction = (row?: ScheduledJobAction) => { setAction(row ? { ...row } : { ...action0, configJson: stringify(notification0) }); setActionOpen(true) }
-  const selectJob = async (id: number) => { setSelectedJobId(id); setRuns(await getScheduledJobRuns(id)) }
+  const selectJob = async (id: number) => { setSelectedJobId(id); setRuns(await getScheduledJobRuns(id)); setTab('logs') }
   const saveJob = async () => { setSaving(true); const response = await saveScheduledJob(job); setSaving(false); if (response.ok) { setJobOpen(false); void load(response.data?.id || selectedJobId) } }
   const saveAction = async () => { setSaving(true); const response = await saveScheduledJobAction(action); setSaving(false); if (response.ok) { setActionOpen(false); void load(selectedJobId) } }
   const toggle = async (row: ScheduledJob) => { const response = await setScheduledJobEnabled(row.id, !row.isEnabled); if (response.ok) void load(row.id) }
+  const enableOrPause = (row: ScheduledJob) => {
+    if (row.handlerKey !== attendancePayrollKey || row.isEnabled) { void toggle(row); return }
+    modal.confirm({
+      title: 'Enable scheduled payroll?',
+      content: 'At the scheduled time, eligible employees will be sent to regular payroll calculation for review.',
+      okText: 'Enable schedule',
+      onOk: () => toggle(row),
+    })
+  }
   const runNow = async (row: ScheduledJob) => { const response = await runScheduledJobNow(row.id); if (response.ok) void load(row.id) }
   const setJobAction = (actionId: number) => setJob(current => ({ ...current, handlerKey: configuredActionKey, configJson: stringify({ actionId }) }))
   const setNotificationConfig = (changes: Partial<NotificationConfig>) => setAction(current => ({ ...current, configJson: stringify({ ...parseJson(current.configJson, notification0), ...changes }) }))
@@ -80,8 +110,9 @@ export default function ScheduledJobsManager() {
   const configForType = (type: ScheduledJobAction['actionType']) => stringify(type === 'Stored Procedure' ? procedure0 : type === 'Internal API Call' ? api0 : type === 'Report Email' ? reportEmail0 : type === 'Workflow Trigger' ? workflowTrigger0 : notification0)
 
   return <section className="scheduled-jobs-settings">
+    {modalContext}
     <Card size="small" className="settings-panel settings-table-panel" aria-label="Scheduled job configuration">
-      <Tabs items={[
+      <Tabs activeKey={tab} onChange={setTab} items={[
         { key: 'actions', label: 'Job Actions', children: <>
           <div className="component-table-head"><div><b>Reusable job actions</b><span>Create what the scheduler can do. Schedules will reuse these actions.</span></div><Space className="settings-master-actions" size={8} wrap><Button onClick={() => void load()}>Refresh</Button><Button type="primary" onClick={() => openAction()}>Add action</Button></Space></div>
           <DataTable rows={actions} getRowId={row => row.id} exportFileName="scheduled-job-actions" columns={[
@@ -92,16 +123,26 @@ export default function ScheduledJobsManager() {
           ]} actions={row => <Button size="small" type="primary" onClick={() => openAction(row)}>Edit</Button>} />
         </> },
         { key: 'jobs', label: 'Schedules', children: <>
-          <div className="component-table-head"><div><b>Schedule control</b><span>Decide when a built-in process or configured action should run.</span></div><Space className="settings-master-actions" size={8} wrap><Button onClick={() => void load()}>Refresh</Button><Button type="primary" onClick={() => openJob()}>Add schedule</Button></Space></div>
+          <div className="component-table-head"><div><b>Schedule control</b><span>Decide when a built-in process or configured action should run.</span></div><Space className="settings-master-actions" size={8} wrap><Button onClick={() => void load()}>Refresh</Button>{canConfigurePayroll && <Button icon={<ClockCircleOutlined />} onClick={() => setAttendanceEditor({})}>Schedule payroll</Button>}<Button type="primary" onClick={() => openJob()}>Add schedule</Button></Space></div>
           <DataTable rows={jobs} getRowId={row => row.id} exportFileName="scheduled-jobs" columns={[
             { key: 'jobName', label: 'Schedule', render: row => <>{row.jobName}<small>{row.jobCode}</small></>, width: '220px' },
             { key: 'handlerKey', label: 'Job Action', render: row => <>{actionNameForJob(row)}<small>{row.handlerKey === configuredActionKey ? 'Configured action' : row.handlerKey}</small></>, width: '240px' },
             { key: 'scheduleType', label: 'When', value: scheduleLabel },
             { key: 'lastStatus', label: 'Last status', render: row => <Tag color={statusColor(row.lastStatus)}>{row.lastStatus}</Tag> },
             { key: 'lastRunAt', label: 'Last run', value: row => dt(row.lastRunAt) },
-            { key: 'nextRunAt', label: 'Next run', value: row => dt(row.nextRunAt) },
-            { key: 'isEnabled', label: 'Enabled', render: row => row.isEnabled ? 'Yes' : 'No' }
-          ]} actions={row => <Space size={6} wrap><Button size="small" onClick={() => void selectJob(row.id)}>Logs</Button><Button size="small" type="primary" disabled={row.isRunning} onClick={() => void runNow(row)}>Run now</Button><Button size="small" onClick={() => openJob(row)}>Edit</Button><Button size="small" danger={row.isEnabled} onClick={() => void toggle(row)}>{row.isEnabled ? 'Pause' : 'Enable'}</Button></Space>} />
+            { key: 'nextRunAt', label: 'Next run', value: row => row.handlerKey === attendancePayrollKey && row.nextRunAt ? `${istRunTime.format(new Date(row.nextRunAt))} IST` : dt(row.nextRunAt) },
+            { key: 'isEnabled', label: 'Enabled', render: row => row.isEnabled ? 'Active' : 'Inactive' }
+          ]} actions={row => {
+            const isAttendancePayroll = row.handlerKey === attendancePayrollKey
+            return <Space size={6} wrap>
+              <Button size="small" onClick={() => void selectJob(row.id)}>Logs</Button>
+              {!isAttendancePayroll && <Button size="small" type="primary" disabled={row.isRunning} onClick={() => void runNow(row)}>Run now</Button>}
+              {(!isAttendancePayroll || canConfigurePayroll) && <>
+                <Button size="small" icon={isAttendancePayroll ? <ClockCircleOutlined /> : undefined} onClick={() => openJob(row)}>Edit</Button>
+                <Button size="small" danger={row.isEnabled} disabled={isAttendancePayroll && (row.isRunning || !row.isEnabled && !canEnablePayroll)} onClick={() => enableOrPause(row)}>{row.isEnabled ? 'Pause' : 'Enable'}</Button>
+              </>}
+            </Space>
+          }} />
         </> },
         { key: 'logs', label: 'Run Logs', children: <DataTable rows={runs} getRowId={row => row.id} exportFileName="scheduled-job-runs" title={selectedJob ? `Run logs - ${selectedJob.jobName}` : 'Run logs'} columns={[
           { key: 'startedAt', label: 'Started', value: row => dt(row.startedAt) },
@@ -115,6 +156,9 @@ export default function ScheduledJobsManager() {
         ]} /> }
       ]} />
     </Card>
+
+    {attendanceEditor && <AttendancePayrollScheduleEditor open clientId={attendanceEditor.clientId}
+      onClose={() => setAttendanceEditor(null)} onSaved={schedule => { setAttendanceEditor(null); void load(schedule.jobId) }} />}
 
     <Drawer className="settings-master-drawer scheduled-job-drawer" title={<div className="settings-drawer-title"><span>Job action</span><h3>{action.id ? 'Edit job action' : 'Add job action'}</h3><p>Create reusable work that can be scheduled later.</p></div>} open={actionOpen} width={760} onClose={() => setActionOpen(false)} destroyOnClose footer={<Space><Button onClick={() => setActionOpen(false)}>Cancel</Button><Button type="primary" loading={saving} onClick={() => void saveAction()}>{action.id ? 'Update action' : 'Save action'}</Button></Space>}>
       <Form component="div" layout="vertical" className="settings-quick-form scheduled-job-form" requiredMark={false}>

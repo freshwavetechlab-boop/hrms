@@ -414,7 +414,7 @@ export default function WorkflowAdmin() {
           { key: 'activityCode', label: 'Action' },
           { key: 'methodPath', label: 'Request', value: row => `${row.httpMethod} ${row.pathPattern}` },
           { key: 'resource', label: 'Record', value: row => `${row.resourceType} from ${row.resourceIdSource}` },
-          { key: 'client', label: 'Client', value: row => row.clientLookupTable ? `${row.clientLookupTable}.${row.clientLookupClientColumn}` : row.clientIdSource || 'Logged-in user' },
+          { key: 'client', label: 'Client', clientIdentity: false, value: row => row.clientLookupTable ? `${row.clientLookupTable}.${row.clientLookupClientColumn}` : row.clientIdSource || 'Logged-in user' },
           { key: 'status', label: 'Status', value: row => row.isActive ? 'Active' : 'Inactive' }
         ]} actions={row => <button type="button" className="secondary" onClick={() => editRule(row)}>Edit</button>} />
       </section>}

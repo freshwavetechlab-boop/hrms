@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Dapper;
 using MySqlConnector;
 using Payroll.API.Models;
@@ -18,8 +19,12 @@ public partial class AttendanceIntegrationRepository(IConfiguration configuratio
         public List<StoredDevice> Devices { get; set; } = [];
         public AttendanceRules Rules { get; set; } = new();
         public List<WeeklyOffRuleVersion> WeeklyOffRuleVersions { get; set; } = [];
+        public List<int> DefaultShiftIds { get; set; } = [];
+        public int? AttendanceCutoffDay { get; set; }
+        [JsonObjectCreationHandling(JsonObjectCreationHandling.Populate)]
+        public Dictionary<string, int> AttendancePolicyCutoffDays { get; } = new(StringComparer.OrdinalIgnoreCase);
     }
-    private class GapClient { public int Id { get; set; } public string Name { get; set; } = ""; public string? IntegrationJson { get; set; } public bool HasShift { get; set; } public bool HasLocation { get; set; } public bool HasRequestType { get; set; } public bool HasPolicy { get; set; } public bool HasWorkflow { get; set; } public bool MissingManager { get; set; } }
+    private class GapClient { public int Id { get; set; } public string Name { get; set; } = ""; public string? IntegrationJson { get; set; } public bool HasLocation { get; set; } public bool HasRequestType { get; set; } public bool HasWorkflow { get; set; } public bool MissingManager { get; set; } }
 
     internal static async Task<IntegrationSettings> ReadAsync(MySqlConnection db, System.Data.IDbTransaction? tx, int clientId, bool locked = false)
     {
@@ -90,10 +95,8 @@ public partial class AttendanceIntegrationRepository(IConfiguration configuratio
     {
         await using var db = Db(); await db.OpenAsync();
         var clients = await db.QueryAsync<GapClient>(@"SELECT c.Id,c.Name,JSON_EXTRACT(m.SettingsJson,'$.attendanceIntegration') IntegrationJson,
-EXISTS(SELECT 1 FROM attendance_settings WHERE client_id=c.Id) HasShift,
 EXISTS(SELECT 1 FROM worklocations WHERE ClientId=c.Id AND IsActive=TRUE) HasLocation,
 EXISTS(SELECT 1 FROM leave_types l JOIN leave_type_policies p ON p.leave_type_id=l.id WHERE l.client_id=c.Id AND l.is_active=TRUE AND p.attendance_action='Mark as present') HasRequestType,
-EXISTS(SELECT 1 FROM attendance_groups WHERE client_id=c.Id AND is_active=TRUE) AND NOT EXISTS(SELECT 1 FROM employees e WHERE e.ClientId=c.Id AND e.IsActive=TRUE AND NOT EXISTS(SELECT 1 FROM attendance_group_employees a JOIN attendance_groups g ON g.id=a.attendance_group_id AND g.client_id=c.Id AND g.is_active=TRUE WHERE a.employee_id=e.Id)) HasPolicy,
 EXISTS(SELECT 1 FROM workflowmasters w JOIN workflowstages s ON s.WorkflowId=w.Id WHERE w.ResourceType IN ('LeaveRequest','AttendanceRegularization') AND w.IsActive=TRUE AND s.ApproverType='Reporting Manager' AND (w.ClientId=c.Id OR w.ClientId IS NULL)) HasWorkflow,
 EXISTS(SELECT 1 FROM employees e WHERE e.ClientId=c.Id AND e.IsActive=TRUE AND NOT EXISTS(SELECT 1 FROM authusers u WHERE u.IsActive=TRUE AND (u.Id=e.ReportingManagerUserId OR (COALESCE(e.ReportingManagerUserId,0)=0 AND u.EmployeeId=e.ReportingManagerId)))) MissingManager
 FROM clients c LEFT JOIN modulesettings m ON m.client_id=c.Id AND m.ModuleCode='leave_attendance'
@@ -102,25 +105,19 @@ WHERE c.IsActive=TRUE AND (@ClientId IS NULL OR c.Id=@ClientId)", new { ClientId
         foreach (var client in clients)
         {
             var settings = string.IsNullOrWhiteSpace(client.IntegrationJson) || client.IntegrationJson == "null" ? new IntegrationSettings() : JsonSerializer.Deserialize<IntegrationSettings>(client.IntegrationJson, JsonOptions) ?? new();
-            void Add(string key, string title, string route)
+            void Add(string key, string title, string detail, string route)
             {
-                string[] permissions = key switch { "policy" => ["settings.manage", "attendance.manage"], "workflow" => ["workflow.manage"], "manager" => ["employees.manage"], _ => ["settings.manage", "client.settings.manage"] };
+                string[] permissions = key switch { "workflow" => ["workflow.manage"], "manager" => ["employees.manage"], _ => ["settings.manage", "client.settings.manage"] };
                 if ((!user.ClientId.HasValue || user.ClientId == client.Id) && permissions.Any(p => user.Permissions.Contains(p, StringComparer.OrdinalIgnoreCase)))
-                    gaps.Add(new($"attendance:{client.Id}:{key}", client.Id, client.Name, title, "Required attendance configuration is missing.", route + $"?clientId={client.Id}", permissions));
+                    gaps.Add(new($"attendance:{client.Id}:{key}", client.Id, client.Name, title, detail, route, permissions));
             }
-            var route = "/settings/leave-attendance/attendance";
-            if (!client.HasShift) Add("shift", "Save shift, workday hours and regularization settings", route);
-            if (settings.Rules.LateGraceMinutes is null) Add("late", "Set late-coming grace minutes", route);
-            if (settings.Rules.EarlyGraceMinutes is null) Add("early", "Set early-going grace minutes", route);
-            if (settings.Rules.MonthlyMissPunchLimit is null) Add("miss", "Set monthly miss-punch limit", route);
-            if (settings.Rules.MonthlyOdLimit is null) Add("od", "Set monthly OD limit", route);
-            if (settings.Devices.All(d => !d.IsActive)) Add("device", "Add a punch machine and map its work location", route);
-            else if (settings.Devices.All(d => !d.IsActive || d.TokenHash.Length == 0 || d.TokenExpiresAt is null || d.TokenExpiresAt <= DateTime.UtcNow)) Add("token", "Generate an attendance API key", "/workflows/api-catalog");
-            if (!client.HasLocation) Add("location", "Add a client work location", "/settings/work-locations");
-            if (!client.HasRequestType) Add("regularization-type", "Configure OD / miss-punch attendance request types", "/settings/leave-attendance/leave-types");
-            if (!client.HasPolicy) Add("policy", "Set workweek and attendance cycle", "/settings/leave-attendance/attendance-policies");
-            if (!client.HasWorkflow) Add("workflow", "Configure reporting-manager approval for leave / regularization", "/workflows/workflow-setup");
-            if (client.MissingManager) Add("manager", "Assign active reporting-manager accounts to employees", "/employees/master");
+            if (settings.Devices.Any(d => d.IsActive)
+                && settings.Devices.All(d => !d.IsActive || d.TokenHash.Length == 0 || d.TokenExpiresAt is null || d.TokenExpiresAt <= DateTime.UtcNow))
+                Add("token", "Generate a punch machine API key", "A valid key is needed to sync a configured punch machine.", $"/settings/leave-attendance/geo-fencing?section=punch&panel=machines&clientId={client.Id}");
+            if (!client.HasLocation) Add("location", "Add a client work location", "Needed when assigning a punch machine or a location-specific policy.", $"/settings/work-locations?clientId={client.Id}");
+            if (!client.HasRequestType) Add("regularization-type", "Configure OD / miss-punch attendance request types", "Needed to offer OD or miss-punch requests.", $"/settings/leave-attendance/leave-types?clientId={client.Id}");
+            if (!client.HasWorkflow) Add("workflow", "Configure reporting-manager approval for leave / regularization", "Used when leave or attendance requests need manager approval.", $"/workflows/workflow-setup?clientId={client.Id}");
+            if (client.MissingManager) Add("manager", "Assign active reporting-manager accounts to employees", "Needed when a request is routed to an employee’s reporting manager.", $"/employees/master?clientId={client.Id}");
         }
         return gaps;
     }

@@ -234,19 +234,25 @@ SELECT * FROM payrunemployees WHERE PayRunId = @Id ORDER BY EmployeeName;", new 
     {
         await using var connection = CreateConnection();
         await connection.OpenAsync();
-        var exists = await connection.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM payruns WHERE Id=@Id", new { Id = id });
-        if (exists == 0) return null;
+        await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, isReadOnly: true);
+        var run = await connection.QuerySingleOrDefaultAsync<PayRun>("SELECT Id,ClientId,PayPeriod,TotalWorkingDays FROM payruns WHERE Id=@Id", new { Id = id }, transaction);
+        if (run is null) return null;
         var diagnostics = new PayRunDiagnostics { PayRunId = id };
-        diagnostics.StepLogs = (await connection.QueryAsync<PayRunStepLog>("SELECT * FROM payrun_step_logs WHERE PayRunId=@Id ORDER BY StepNumber, EmployeeId, Id", new { Id = id })).ToList();
-        var issues = (await connection.QueryAsync<PayrollValidationIssue>("SELECT * FROM payroll_validation_issues WHERE PayRunId=@Id ORDER BY IsBlocking DESC, Severity, EmployeeCode, Id", new { Id = id })).ToList();
+        diagnostics.StepLogs = (await connection.QueryAsync<PayRunStepLog>("SELECT * FROM payrun_step_logs WHERE PayRunId=@Id ORDER BY StepNumber, EmployeeId, Id", new { Id = id }, transaction)).ToList();
+        var issues = (await connection.QueryAsync<PayrollValidationIssue>("SELECT * FROM payroll_validation_issues WHERE PayRunId=@Id ORDER BY IsBlocking DESC, Severity, EmployeeCode, Id", new { Id = id }, transaction)).ToList();
         diagnostics.ValidationIssues = issues.Where(issue => !issue.IssueType.Equals("Exception", StringComparison.OrdinalIgnoreCase)).ToList();
         diagnostics.Exceptions = issues.Where(issue => issue.IssueType.Equals("Exception", StringComparison.OrdinalIgnoreCase)).ToList();
-        diagnostics.CalculationTraces = (await connection.QueryAsync<PayrollCalculationTrace>("SELECT * FROM payroll_calculation_traces WHERE PayRunId=@Id ORDER BY EmployeeCode, TraceOrder, Id", new { Id = id })).ToList();
-        diagnostics.ReconciliationResults = (await connection.QueryAsync<PayrollReconciliationResult>("SELECT * FROM payroll_reconciliation_results WHERE PayRunId=@Id ORDER BY Status DESC, CheckName", new { Id = id })).ToList();
+        diagnostics.CalculationTraces = (await connection.QueryAsync<PayrollCalculationTrace>("SELECT * FROM payroll_calculation_traces WHERE PayRunId=@Id ORDER BY EmployeeCode, TraceOrder, Id", new { Id = id }, transaction)).ToList();
+        diagnostics.ReconciliationResults = (await connection.QueryAsync<PayrollReconciliationResult>("SELECT * FROM payroll_reconciliation_results WHERE PayRunId=@Id ORDER BY Status DESC, CheckName", new { Id = id }, transaction)).ToList();
+        await AddSavedReconciliationAttributionAsync(connection, transaction, run, diagnostics.ReconciliationResults);
         return diagnostics;
     }
 
-    public async Task<PayRun?> QueueAsync(CreatePayRunRequest request, string performedBy = "System")
+    public Task<PayRun?> QueueAsync(CreatePayRunRequest request, string performedBy = "System") =>
+        QueueCoreAsync(request, performedBy, null);
+
+    private async Task<PayRun?> QueueCoreAsync(CreatePayRunRequest request, string performedBy,
+        Func<MySqlConnection, MySqlTransaction, Task<List<int>>>? selectScheduledEmployees)
     {
         await using var connection = CreateConnection();
         await connection.OpenAsync();
@@ -266,11 +272,17 @@ SELECT * FROM payrunemployees WHERE PayRunId = @Id ORDER BY EmployeeName;", new 
                 await transaction.RollbackAsync();
                 throw new PayRunAttemptConflictException(running.Id, running.Status);
             }
+            if (selectScheduledEmployees is not null)
+            {
+                request.IncludedEmployeeIds = await selectScheduledEmployees(connection, transaction);
+                if (request.IncludedEmployeeIds.Count == 0) return null;
+            }
             var employees = (await connection.QueryAsync<PayRunSourceEmployee>("SELECT e.Id FROM employees e WHERE " + EmployeeEmploymentRules.EligibleInPolicyCycle("e", "@PayPeriod") + " AND e.ClientId=@ClientId ORDER BY e.FirstName,e.LastName FOR UPDATE", new { request.ClientId, request.PayPeriod }, transaction)).ToList();
             var scopedEmployeeIds = await NormalizeRegularEmployeeScopeAsync(connection, transaction, request, employees);
             await AttendanceApprovalStore.RequireApprovedAsync(connection, transaction, request.ClientId, request.PayPeriod, scopedEmployeeIds);
             if (scopedEmployeeIds.Count == 0)
             {
+                if (selectScheduledEmployees is not null) return null;
                 await transaction.RollbackAsync();
                 throw new InvalidOperationException("All selected employees are already covered by another payroll run for this client and month. Select employees who have not been processed yet.");
             }
@@ -371,11 +383,12 @@ AND IS_FREE_LOCK(CONCAT('payroll:',MD5(DATABASE()),':',Id))=1", new { Minutes = 
         request.AttendancePolicyBatchId = await ResolveAttendancePolicyBatchIdAsync(connection, transaction, request);
         var runName = string.IsNullOrWhiteSpace(request.RunName) ? (runType == "Regular" ? "Regular payroll" : "Off-cycle payroll") : request.RunName.Trim();
 
-        var setupJson = await PayrollDataTableStore.GetSetupJsonAsync(connection, transaction);
+        var setupJson = await PayrollDataTableStore.GetSetupJsonAsync(connection, transaction, request.ClientId, request.PayPeriod);
         var periodBonus = ResolvePeriodBonus(request.BonusComponentId, runType, setupJson);
         var employmentEligibility = runType == "Regular" ? EmployeeEmploymentRules.EligibleInPolicyCycle("e", "@PayPeriod") : EmployeeEmploymentRules.EligibleInMonth("e", "@PayPeriod");
         var employees = (await connection.QueryAsync<PayRunSourceEmployee>("SELECT e.*, c.Name AS ClientName, COALESCE(w.State,'') AS WorkState FROM employees e LEFT JOIN clients c ON c.Id = e.ClientId LEFT JOIN worklocations w ON w.Id = e.WorkLocationId WHERE " + employmentEligibility + " AND e.ClientId=@ClientId ORDER BY e.FirstName,e.LastName FOR UPDATE", new { request.ClientId, request.PayPeriod }, transaction)).ToList();
-        var attendance = (await GetPayRunAttendanceAsync(connection, transaction, request.ClientId, request.PayPeriod)).ToDictionary(row => row.EmployeeId);
+        var attendance = (await GetPayRunAttendanceAsync(connection, transaction, request.ClientId, request.PayPeriod,
+            usePolicyDivisor: runType == "Regular")).ToDictionary(row => row.EmployeeId);
         foreach(var employee in employees)
             if(attendance.TryGetValue(employee.Id,out var input))employee.PayableOnlyAttendance=input.PayableOnlyEvidence;
 
@@ -396,7 +409,7 @@ AND IS_FREE_LOCK(CONCAT('payroll:',MD5(DATABASE()),':',Id))=1", new { Minutes = 
             adjustments = adjustments.Where(item => includedEmployeeIds.Contains(item.EmployeeId)).ToList();
         var adjustmentByEmployee = adjustments.GroupBy(item => item.EmployeeId).ToDictionary(group => group.Key, group => group.ToList());
         if (runType == "Regular")
-            await LoadPfPolicyPeriodsAsync(connection, transaction, employees.Where(employee => includedEmployeeIds.Contains(employee.Id)).ToList(), request.PayPeriod, setupJson);
+            await LoadPfPolicyPeriodsAsync(connection, transaction, employees.Where(employee => includedEmployeeIds.Contains(employee.Id)).ToList(), request.PayPeriod, setupJson, usePolicyCycle: true);
         if (runType == "Off Cycle" && includedEmployeeIds.Count == 0)
         {
             await transaction.RollbackAsync();
@@ -426,7 +439,7 @@ AND IS_FREE_LOCK(CONCAT('payroll:',MD5(DATABASE()),':',Id))=1", new { Minutes = 
         var payRunId = (int)await connection.ExecuteScalarAsync<long>(@"
 INSERT INTO payruns (ClientId, ClientName, PayPeriod, RunCode, AttendancePolicyBatchId, RunType, RunName, Reason, PayDate, TotalWorkingDays, Status, ProcessingError) VALUES (@ClientId, @ClientName, @PayPeriod, @RunCode, @AttendancePolicyBatchId, @RunType, @RunName, @Reason, @PayDate, @TotalWorkingDays, @Status, @ProcessingError);
 SELECT LAST_INSERT_ID();", new { request.ClientId, ClientName = client.Name, request.PayPeriod, RunCode = runCode, AttendancePolicyBatchId = request.AttendancePolicyBatchId, RunType = runType, RunName = runName, Reason = request.Reason.Trim(), PayDate = request.PayDate.ToDateTime(TimeOnly.MinValue), request.TotalWorkingDays, Status = hasBlockingIssues ? "Failed" : "Draft", ProcessingError = processingError }, transaction);
-        if (periodBonus is not null)
+        if (periodBonus is not null || DefaultPayrollAttendanceScope.IsSelected(request.ClientId, request.AttendancePolicyBatchId))
             await connection.ExecuteAsync("UPDATE payruns SET RequestJson=@Request WHERE Id=@Id", new { Request = JsonSerializer.Serialize(request), Id = payRunId }, transaction);
         validationIssues.ForEach(issue => issue.PayRunId = payRunId);
         await WriteValidationIssuesAsync(connection, transaction, validationIssues);
@@ -532,6 +545,7 @@ SELECT LAST_INSERT_ID();", new { request.ClientId, ClientName = client.Name, req
             ? await connection.BeginTransactionAsync(System.Data.IsolationLevel.Serializable) : await connection.BeginTransactionAsync();
         var payRun = await connection.QueryFirstOrDefaultAsync<PayRun>("SELECT * FROM payruns WHERE Id=@PayRunId AND Status='Processing' FOR UPDATE", new { PayRunId = payRunId }, transaction);
         if (payRun is null) return null;
+        RequireStoredDefaultRegularScope(payRun, request);
         if (failedRetry) await RequireFailedRetryScopeAsync(connection, transaction, payRun, request);
         // Explicitly queued draft/failed attempts can calculate a new snapshot. Approved and paid runs cannot enter this path.
         if (!preserveQueuedEvidence)
@@ -546,11 +560,12 @@ SELECT LAST_INSERT_ID();", new { request.ClientId, ClientName = client.Name, req
         var reviewedEmployeeIds = request.IncludedEmployeeIds.ToArray();
 
         var runType = string.Equals(request.RunType, "Off Cycle", StringComparison.OrdinalIgnoreCase) ? "Off Cycle" : "Regular";
-        var setupJson = await PayrollDataTableStore.GetSetupJsonAsync(connection, transaction);
+        var setupJson = await PayrollDataTableStore.GetSetupJsonAsync(connection, transaction, request.ClientId, request.PayPeriod);
         var periodBonus = ResolvePeriodBonus(request.BonusComponentId, runType, setupJson);
         var employmentEligibility = runType == "Regular" ? EmployeeEmploymentRules.EligibleInPolicyCycle("e", "@PayPeriod") : EmployeeEmploymentRules.EligibleInMonth("e", "@PayPeriod");
         var employees = (await connection.QueryAsync<PayRunSourceEmployee>("SELECT e.*, c.Name AS ClientName, COALESCE(w.State,'') AS WorkState FROM employees e LEFT JOIN clients c ON c.Id = e.ClientId LEFT JOIN worklocations w ON w.Id = e.WorkLocationId WHERE " + employmentEligibility + " AND e.ClientId=@ClientId ORDER BY e.FirstName,e.LastName FOR UPDATE", new { request.ClientId, request.PayPeriod }, transaction)).ToList();
-        var attendance = (await GetPayRunAttendanceAsync(connection, transaction, request.ClientId, request.PayPeriod)).ToDictionary(row => row.EmployeeId);
+        var attendance = (await GetPayRunAttendanceAsync(connection, transaction, request.ClientId, request.PayPeriod,
+            usePolicyDivisor: runType == "Regular")).ToDictionary(row => row.EmployeeId);
         foreach(var employee in employees)
             if(attendance.TryGetValue(employee.Id,out var input))employee.PayableOnlyAttendance=input.PayableOnlyEvidence;
         var selectedAdjustmentIds = request.AdjustmentIds.Distinct().ToArray();
@@ -581,7 +596,7 @@ SELECT LAST_INSERT_ID();", new { request.ClientId, ClientName = client.Name, req
             adjustments = adjustments.Where(item => includedEmployeeIds.Contains(item.EmployeeId)).ToList();
         var adjustmentByEmployee = adjustments.GroupBy(item => item.EmployeeId).ToDictionary(group => group.Key, group => group.ToList());
         if (runType == "Regular")
-            await LoadPfPolicyPeriodsAsync(connection, transaction, employees.Where(employee => includedEmployeeIds.Contains(employee.Id)).ToList(), request.PayPeriod, setupJson);
+            await LoadPfPolicyPeriodsAsync(connection, transaction, employees.Where(employee => includedEmployeeIds.Contains(employee.Id)).ToList(), request.PayPeriod, setupJson, usePolicyCycle: true);
         var validationIssues = ValidatePayRunInputs(payRunId, request, runType, employees.Where(employee => includedEmployeeIds.Contains(employee.Id)).ToList(), attendance, setupJson);
         if (runType == "Off Cycle" && includedEmployeeIds.Count == 0)
             validationIssues.Add(Issue(payRunId, null, "", "Run", "Critical", "Payroll Validation", "Off-cycle payroll needs at least one employee or approved adjustment.", true));
@@ -680,12 +695,19 @@ SELECT LAST_INSERT_ID();", new { request.ClientId, ClientName = client.Name, req
         if (employee is null)
             return null;
         await LoadEmployeeTablesAsync(connection, transaction, [employee], payRun.PayPeriod);
-        var setupJson = await PayrollDataTableStore.GetSetupJsonAsync(connection, transaction);
+        var setupJson = await PayrollDataTableStore.GetSetupJsonAsync(connection, transaction, payRun.ClientId, payRun.PayPeriod);
+        if (payRun.RunType == "Regular")
+        {
+            await LoadPfPolicyPeriodsAsync(connection, transaction, [employee], payRun.PayPeriod, setupJson, usePolicyCycle: true);
+            if (employee.PfPolicyPeriod is not null)
+                throw new InvalidOperationException("An effective PF policy applies to this employee. Use Recalculate to review the current PF and attendance before saving.");
+        }
         var periodBonus = ResolvePeriodBonus(SavedPeriodBonusComponentId(payRun.RequestJson), payRun.RunType, setupJson);
         var adjustments = (await connection.QueryAsync<PayrollAdjustment>("SELECT * FROM payrolladjustments WHERE PayRunId=@PayRunId AND EmployeeId=@EmployeeId AND ClientId=@ClientId AND Status='Applied'", new { PayRunId = payRunId, EmployeeId = employeeId, payRun.ClientId }, transaction)).ToList();
         if (request.IsSkipped && adjustments.Count > 0)
             throw new InvalidOperationException("This employee has applied adjustments. Recreate the draft with the correct employee selection before excluding them.");
-        var presentDays = Math.Clamp(request.PresentDays, 0, payRun.TotalWorkingDays);
+        var payrollDays = await SavedEmployeePayrollDivisorAsync(connection, transaction, payRun.Id, employeeId, payRun.TotalWorkingDays);
+        var presentDays = Math.Clamp(request.PresentDays, 0, payrollDays);
         var employmentError = await EmployeeAttendanceEligibility.ValidateMonthlyAsync(connection, transaction, payRun.ClientId, payRun.PayPeriod, [(employeeId, presentDays, presentDays)]);
         if (employmentError is not null) throw new InvalidOperationException(employmentError);
         var tds = Math.Max(0, request.ManualTds);
@@ -696,20 +718,20 @@ SELECT LAST_INSERT_ID();", new { request.ClientId, ClientName = client.Name, req
         var manualDeductions = Math.Max(0, request.OneTimeDeductions) - adjustments.Where(IsDeduction).Sum(item => item.Amount);
         if (manualEarnings < 0 || manualDeductions < 0)
             throw new InvalidOperationException("One-time totals cannot be lower than linked approved adjustments. Correct the adjustment through a new payroll calculation.");
-        var row = BuildEmployeeForPeriod(payRunId, employee, setupJson, payRun.PayPeriod, payRun.TotalWorkingDays, presentDays, presentDays, adjustments, manualEarnings, manualDeductions, tds > 0 ? tds : -1, request.IsSkipped, periodBonus: periodBonus);
+        var row = BuildEmployeeForPeriod(payRunId, employee, setupJson, payRun.PayPeriod, payrollDays, presentDays, presentDays, adjustments, manualEarnings, manualDeductions, tds > 0 ? tds : -1, request.IsSkipped, periodBonus: periodBonus);
         if (!request.IsSkipped && tds == 0 && payRun.RunType == "Regular")
         {
             var projectedTds = await CalculateMonthlyTdsAsync(connection, transaction, employee, row, payRun.PayPeriod, setupJson: setupJson);
             tds = projectedTds.Amount;
             if (projectedTds.Calculated)
             {
-                row = BuildEmployeeForPeriod(payRunId, employee, setupJson, payRun.PayPeriod, payRun.TotalWorkingDays, presentDays, presentDays, adjustments, manualEarnings, manualDeductions, tds, false, projectedTds.ComponentCode, periodBonus);
+                row = BuildEmployeeForPeriod(payRunId, employee, setupJson, payRun.PayPeriod, payrollDays, presentDays, presentDays, adjustments, manualEarnings, manualDeductions, tds, false, projectedTds.ComponentCode, periodBonus);
                 row = WithSourceTdsEvidence(row, projectedTds);
             }
         }
         await SaveEmployeeAsync(connection, transaction, row);
         await connection.ExecuteAsync("DELETE FROM payroll_calculation_traces WHERE PayRunId=@PayRunId AND EmployeeId=@EmployeeId", new { PayRunId = payRunId, EmployeeId = employeeId }, transaction);
-        await WriteCalculationTracesAsync(connection, transaction, row, payRun.TotalWorkingDays);
+        await WriteCalculationTracesAsync(connection, transaction, row, payrollDays);
         await RefreshTotalsAsync(connection, transaction, payRunId);
         await WriteReconciliationResultsAsync(connection, transaction, payRunId);
         await transaction.CommitAsync();
@@ -1188,17 +1210,22 @@ AND NOT EXISTS (
         if (period is null) return;
         foreach (var version in period.Versions)
         {
-            var baseComponent = components.SingleOrDefault(c => c.Active && c.Code.Equals(version.BaseComponentCode, StringComparison.OrdinalIgnoreCase) && c.Category == "Earning");
-            var baseLine = baseComponent is null ? null : structure.Lines.FirstOrDefault(l => l.ComponentId == baseComponent.Id);
-            if (baseComponent is null || baseLine is null) throw new InvalidOperationException("A published PF policy monthly base was removed or deactivated. Review the policy before payroll.");
-            var baseProRata = NullableBool(baseLine.ProRataOverride) ?? baseComponent.ProRata;
-            var baseFormula = FirstText(baseLine.Formula, baseLine.Value, baseComponent.Formula, baseComponent.Value);
-            if ((!baseProRata && baseComponent.CalculationType != "Daily Rate") || baseFormula.Contains("PAYABLE_DAYS", StringComparison.OrdinalIgnoreCase) || baseFormula.Contains("PRESENT_DAYS", StringComparison.OrdinalIgnoreCase) || baseFormula.Contains("_EARNED", StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("A published PF monthly base now uses incompatible proration. Review the policy before payroll.");
+            var basePriority = int.MinValue;
+            foreach (var baseCode in version.BaseComponentCode.Split('+'))
+            {
+                var baseComponent = components.SingleOrDefault(c => c.Active && c.Code.Equals(baseCode, StringComparison.OrdinalIgnoreCase) && c.Category == "Earning");
+                var baseLine = baseComponent is null ? null : structure.Lines.FirstOrDefault(l => l.ComponentId == baseComponent.Id);
+                if (baseComponent is null || baseLine is null) throw new InvalidOperationException("A published PF policy monthly base was removed or deactivated. Review the policy before payroll.");
+                var baseProRata = NullableBool(baseLine.ProRataOverride) ?? baseComponent.ProRata;
+                var baseFormula = FirstText(baseLine.Formula, baseLine.Value, baseComponent.Formula, baseComponent.Value);
+                if ((!baseProRata && baseComponent.CalculationType != "Daily Rate") || baseFormula.Contains("PAYABLE_DAYS", StringComparison.OrdinalIgnoreCase) || baseFormula.Contains("PRESENT_DAYS", StringComparison.OrdinalIgnoreCase) || baseFormula.Contains("_EARNED", StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("A published PF monthly base now uses incompatible proration. Review the policy before payroll.");
+                basePriority = Math.Max(basePriority, baseComponent.Priority);
+            }
             foreach (var rule in version.Contributions)
             {
                 var component = components.SingleOrDefault(c => c.Id == rule.ComponentId && c.Active);
-                if (component is null || !structure.Lines.Any(l => l.ComponentId == rule.ComponentId) || component.Code != rule.ComponentCode || component.StatutoryType != rule.StatutoryType || component.Priority <= baseComponent.Priority
+                if (component is null || !structure.Lines.Any(l => l.ComponentId == rule.ComponentId) || component.Code != rule.ComponentCode || component.StatutoryType != rule.StatutoryType || component.Priority <= basePriority
                     || rule.StatutoryType == "PF Employee" && component.Category != "Deduction" || rule.StatutoryType == "PF Employer" && component.Category != "Benefit")
                     throw new InvalidOperationException("A published PF component mapping was removed, reclassified or reordered. Review the policy before payroll.");
             }
@@ -1943,25 +1970,40 @@ WHERE p.EmployeeId=@EmployeeId
         foreach (var employee in employees)
         {
             var expectedNet = Math.Max(0, employee.GrossPay + employee.OneTimeEarnings - employee.StatutoryDeductions - employee.OneTimeDeductions);
-            rows.Add(Recon(payRunId, $"Net salary - {employee.EmployeeCode}", expectedNet, employee.NetPay, new { employee.EmployeeId, employee.EmployeeCode }));
+            rows.Add(Recon(payRunId, ReconciliationNetEmployeePrefix + employee.EmployeeCode, expectedNet, employee.NetPay, new { employee.EmployeeId, employee.EmployeeCode }));
         }
-        rows.Add(Recon(payRunId, "Run net total equals employee net totals", employees.Sum(employee => employee.NetPay), await connection.ExecuteScalarAsync<decimal>("SELECT COALESCE(NetPay,0) FROM payruns WHERE Id=@PayRunId", new { PayRunId = payRunId }, transaction), new { count = employees.Count }));
-        rows.Add(Recon(payRunId, "Gross earnings equals sum of earnings", employees.Sum(employee => employee.GrossPay + employee.OneTimeEarnings), await connection.ExecuteScalarAsync<decimal>("SELECT COALESCE(PayrollCost,0) FROM payruns WHERE Id=@PayRunId", new { PayRunId = payRunId }, transaction), new { count = employees.Count }));
+        rows.Add(Recon(payRunId, ReconciliationRunNet, employees.Sum(employee => employee.NetPay), await connection.ExecuteScalarAsync<decimal>("SELECT COALESCE(NetPay,0) FROM payruns WHERE Id=@PayRunId", new { PayRunId = payRunId }, transaction), new { count = employees.Count }));
+        rows.Add(Recon(payRunId, ReconciliationRunGross, employees.Sum(employee => employee.GrossPay + employee.OneTimeEarnings), await connection.ExecuteScalarAsync<decimal>("SELECT COALESCE(PayrollCost,0) FROM payruns WHERE Id=@PayRunId", new { PayRunId = payRunId }, transaction), new { count = employees.Count }));
         var runPeriod = await connection.QuerySingleAsync<(int Days, int ClientId, string Period)>("SELECT TotalWorkingDays, ClientId, PayPeriod FROM payruns WHERE Id=@PayRunId", new { PayRunId = payRunId }, transaction);
         var totalWorkingDays = runPeriod.Days;
-        var employeePeriods = (await connection.QueryAsync<(int EmployeeId, int Days)>(@"SELECT EmployeeId,
-MAX(CAST(JSON_UNQUOTE(JSON_EXTRACT(InputJson,'$.TotalWorkingDays')) AS UNSIGNED)) Days
-FROM payroll_calculation_traces WHERE PayRunId=@PayRunId GROUP BY EmployeeId", new { PayRunId = payRunId }, transaction)).ToDictionary(row => row.EmployeeId, row => row.Days);
-        rows.Add(Recon(payRunId, "Attendance payable days within period", 0, employees.Count(employee => employee.PayableDays < 0
-            || employee.PayableDays > employeePeriods.GetValueOrDefault(employee.EmployeeId, totalWorkingDays)
-                && !HasReviewedExtraDutySnapshot(employee.DetailsJson, runPeriod.ClientId, employee.EmployeeId, runPeriod.Period,
-                    employeePeriods.GetValueOrDefault(employee.EmployeeId, totalWorkingDays), employee.PayableDays)), new { count = employees.Count, totalWorkingDays }));
+        var employeePeriods = await ReadReconciliationEmployeeDivisorsAsync(connection, transaction, payRunId);
+        rows.Add(Recon(payRunId, ReconciliationAttendance, 0, employees.Count(employee => ReconciliationInvalidPayable(employee, runPeriod.ClientId,
+            runPeriod.Period, employeePeriods.GetValueOrDefault(employee.EmployeeId, totalWorkingDays))), new { count = employees.Count, totalWorkingDays }));
         var debit = employees.Sum(employee => employee.GrossPay + employee.OneTimeEarnings);
         var credit = employees.Sum(employee => employee.NetPay + employee.StatutoryDeductions + employee.OneTimeDeductions);
-        rows.Add(Recon(payRunId, "GL debit equals GL credit", debit, credit, new { debit, credit }));
+        rows.Add(Recon(payRunId, ReconciliationGl, debit, credit, new { debit, credit }));
         await AddStatutoryReconciliationsAsync(connection, transaction, payRunId, rows);
-        await connection.ExecuteAsync(@"INSERT INTO payroll_reconciliation_results (PayRunId,CheckName,ExpectedAmount,ActualAmount,DifferenceAmount,Status,DetailsJson)
-VALUES (@PayRunId,@CheckName,@ExpectedAmount,@ActualAmount,@DifferenceAmount,@Status,@DetailsJson);", rows, transaction);
+        // Keep large payroll reviews in the same transaction without a round trip for each check.
+        foreach (var batch in rows.Chunk(250))
+        {
+            var args = new DynamicParameters(new { PayRunId = payRunId });
+            var values = new string[batch.Length];
+            for (var index = 0; index < batch.Length; index++)
+            {
+                var row = batch[index];
+                args.Add($"CheckName{index}", row.CheckName);
+                args.Add($"ExpectedAmount{index}", row.ExpectedAmount);
+                args.Add($"ActualAmount{index}", row.ActualAmount);
+                args.Add($"DifferenceAmount{index}", row.DifferenceAmount);
+                args.Add($"Status{index}", row.Status);
+                args.Add($"DetailsJson{index}", row.DetailsJson);
+                values[index] = $"(@PayRunId,@CheckName{index},@ExpectedAmount{index},@ActualAmount{index},@DifferenceAmount{index},@Status{index},@DetailsJson{index})";
+            }
+            await connection.ExecuteAsync($"""
+                INSERT INTO payroll_reconciliation_results (PayRunId,CheckName,ExpectedAmount,ActualAmount,DifferenceAmount,Status,DetailsJson)
+                VALUES {string.Join(",", values)};
+                """, args, transaction);
+        }
     }
 
     private static async Task AddStatutoryReconciliationsAsync(MySqlConnection connection, MySqlTransaction transaction, int payRunId, List<PayrollReconciliationResult> rows)
@@ -1971,8 +2013,6 @@ SELECT l.ComponentCode, COALESCE(l.StatutoryType,'None') StatutoryType, COALESCE
 FROM payrunemployeelines l JOIN payrunemployees p ON p.Id=l.PayRunEmployeeId
 WHERE l.PayRunId=@PayRunId AND p.IsSkipped=FALSE
 GROUP BY l.ComponentCode, l.StatutoryType;", new { PayRunId = payRunId }, transaction)).ToList();
-        decimal SumBy(string[] codes, string[] types) => lineRows.Where(row => codes.Contains(row.ComponentCode, StringComparer.OrdinalIgnoreCase) || types.Contains(row.StatutoryType, StringComparer.OrdinalIgnoreCase)).Sum(row => row.Amount);
-
         var snapshots = await connection.QueryAsync<string>("SELECT CAST(DetailsJson AS CHAR) FROM payrunemployees WHERE PayRunId=@PayRunId AND IsSkipped=FALSE", new { PayRunId = payRunId }, transaction);
         var expected = new List<StatutoryLineTotal>();
         foreach (var json in snapshots)
@@ -1980,19 +2020,11 @@ GROUP BY l.ComponentCode, l.StatutoryType;", new { PayRunId = payRunId }, transa
             using var document = JsonDocument.Parse(json);
             expected.AddRange(document.RootElement.EnumerateArray().Select(line => new StatutoryLineTotal(Text(line, "Id"), Text(line, "StatutoryType", "None"), NumberFrom(Text(line, "amount")))));
         }
-        void Check(string name, string[] codes, string[] types)
+        foreach (var check in StatutoryReconciliationChecks)
         {
-            var total = expected.Where(row => codes.Contains(row.ComponentCode, StringComparer.OrdinalIgnoreCase) || types.Contains(row.StatutoryType, StringComparer.OrdinalIgnoreCase)).Sum(row => row.Amount);
-            rows.Add(Recon(payRunId, name + " snapshot equals stored lines", total, SumBy(codes, types), new { source = "Frozen calculation DetailsJson versus payrunemployeelines; not statutory eligibility certification" }));
+            rows.Add(Recon(payRunId, check.Name, expected.Where(check.Matches).Sum(row => row.Amount), lineRows.Where(check.Matches).Sum(row => row.Amount),
+                new { source = "Frozen calculation DetailsJson versus payrunemployeelines; not statutory eligibility certification" }));
         }
-        Check("PF employee", ["PF", "EPF"], ["PF Employee"]);
-        Check("PF employer", ["EPF_ER", "PF_ER", "PF_EMPLOYER"], ["PF Employer"]);
-        Check("EPS", ["EPS"], ["EPS"]);
-        Check("VPF", ["VPF"], ["VPF"]);
-        Check("ESI employee", ["ESIC", "ESI"], ["ESI Employee"]);
-        Check("ESI employer", ["ESIC_ER", "ESI_ER"], ["ESI Employer"]);
-        Check("PT/LWF/WC", ["PT_LWF_WC", "PT", "LWF", "WC"], ["Professional Tax", "LWF Employee", "LWF Employer", "Workmen Compensation"]);
-        Check("TDS", ["TDS"], ["TDS"]);
         var taxRows = (await connection.QueryAsync<(int EmployeeId, decimal Expected, decimal Actual, long SnapshotId)>(@"
 SELECT t.employee_id, t.monthly_tds, COALESCE(SUM(CASE WHEN l.StatutoryType='TDS' OR l.ComponentCode='TDS' THEN l.Amount ELSE 0 END),0),t.id
 FROM tax_computation_snapshots t
@@ -2008,12 +2040,12 @@ FROM tax_computation_snapshots WHERE pay_run_id=@PayRunId AND id IN @Ids",
         {
             var json = withholding.GetValueOrDefault(row.SnapshotId);
             var source = string.IsNullOrEmpty(json) || json == "null" ? null : JsonSerializer.Deserialize<ReviewedSourceTdsEvidence>(json, ExcelPayslipRepository.JsonOptions);
-            if (source is null) rows.Add(Recon(payRunId, $"TDS projection - employee {row.EmployeeId}", row.Expected, row.Actual, new { row.EmployeeId }));
+            if (source is null) rows.Add(Recon(payRunId, ReconciliationTdsEmployeePrefix + row.EmployeeId, row.Expected, row.Actual, new { row.EmployeeId }));
             else
             {
                 if (source.EmployeeId != row.EmployeeId || decimal.Round(source.Amount, 2, MidpointRounding.AwayFromZero) != row.Expected)
                     throw new InvalidOperationException("The reviewed source withholding differs from the native tax snapshot. Review the draft before approval.");
-                rows.Add(Recon(payRunId, $"TDS reviewed withholding - employee {row.EmployeeId}", row.Expected, row.Actual,
+                rows.Add(Recon(payRunId, ReconciliationWithholdingEmployeePrefix + row.EmployeeId, row.Expected, row.Actual,
                     new { row.EmployeeId, source.Amount, source.ProjectedMonthlyTds, source.SourceBatchId, source.SourceRowId, source.ImportId }));
             }
         }
@@ -2050,46 +2082,60 @@ WHERE r.Id = @PayRunId;", new { PayRunId = payRunId }, transaction);
 
     private static async Task ApplyPreviousRunComparisonAsync(MySqlConnection connection, PayRun payRun)
     {
-        var previousRunIds = (await connection.QueryAsync<int>(@"
-SELECT Id FROM payruns
-WHERE ClientId = @ClientId AND PayPeriod < @PayPeriod
-  AND Status IN ('Draft', 'Pending Approval', 'Approved', 'Partially Paid', 'Paid')
-ORDER BY PayPeriod DESC
-LIMIT 2;", new { payRun.ClientId, payRun.PayPeriod })).ToList();
-        if (previousRunIds.Count == 0)
-        {
-            foreach (var employee in payRun.Employees)
-                employee.VarianceReason = employee.IsSkipped ? "Excluded from current run" : "First payroll comparison period";
-            return;
-        }
+        if (PreviousRegularPayrollPeriods(payRun) is not { } periods || payRun.Employees.Count == 0) return;
+        var employeeIds = payRun.Employees.Where(employee => !employee.IsSkipped).Select(employee => employee.EmployeeId).Distinct().ToArray();
+        var snapshots = employeeIds.Length == 0 ? [] : (await connection.QueryAsync<PriorRegularNetSnapshot>(@"
+SELECT p.EmployeeId, r.PayPeriod, r.Id RunId, p.Id ResultId, r.Status, p.NetPay
+FROM payrunemployees p JOIN payruns r ON r.Id = p.PayRunId AND r.ClientId = p.ClientId
+WHERE r.ClientId = @ClientId AND r.RunType = 'Regular' AND p.IsSkipped = FALSE
+  AND r.PayPeriod IN @Periods AND p.EmployeeId IN @EmployeeIds
+  AND r.Status IN ('Draft', 'Pending Approval', 'Approved', 'Partially Paid', 'Paid');",
+            new { payRun.ClientId, Periods = new[] { periods.Last, periods.SecondLast }, EmployeeIds = employeeIds })).AsList();
+        ApplyPreviousRunComparison(payRun, snapshots);
+    }
 
-        var previousRows = (await connection.QueryAsync<PayRunEmployee>("SELECT * FROM payrunemployees WHERE PayRunId IN @PreviousRunIds", new { PreviousRunIds = previousRunIds })).ToList();
-        var latestPreviousByEmployee = previousRows.Where(row => row.PayRunId == previousRunIds[0]).ToDictionary(employee => employee.EmployeeId);
-        var secondPreviousByEmployee = previousRunIds.Count > 1
-            ? previousRows.Where(row => row.PayRunId == previousRunIds[1]).ToDictionary(employee => employee.EmployeeId)
-            : [];
+    internal sealed record PriorRegularNetSnapshot(int EmployeeId, string PayPeriod, int RunId, int ResultId, string Status, decimal NetPay);
+
+    private static (string Last, string SecondLast)? PreviousRegularPayrollPeriods(PayRun payRun)
+    {
+        if (payRun.RunType != "Regular" || !DateTime.TryParseExact(payRun.PayPeriod + "-01", "yyyy-MM-dd",
+            CultureInfo.InvariantCulture, DateTimeStyles.None, out var month) || month < new DateTime(1, 3, 1)) return null;
+        return (month.AddMonths(-1).ToString("yyyy-MM", CultureInfo.InvariantCulture),
+            month.AddMonths(-2).ToString("yyyy-MM", CultureInfo.InvariantCulture));
+    }
+
+    internal static void ApplyPreviousRunComparison(PayRun payRun, IReadOnlyCollection<PriorRegularNetSnapshot> snapshots)
+    {
+        if (PreviousRegularPayrollPeriods(payRun) is not { } periods) return;
+        var saved = snapshots.GroupBy(snapshot => (snapshot.EmployeeId, snapshot.PayPeriod))
+            .ToDictionary(group => group.Key, group => group.OrderByDescending(snapshot => snapshot.Status switch
+            {
+                "Approved" or "Partially Paid" or "Paid" => 2,
+                "Pending Approval" => 1,
+                _ => 0
+            }).ThenByDescending(snapshot => snapshot.RunId).ThenByDescending(snapshot => snapshot.ResultId).First().NetPay);
         foreach (var employee in payRun.Employees)
         {
-            if (!latestPreviousByEmployee.TryGetValue(employee.EmployeeId, out var previous))
+            if (employee.IsSkipped)
             {
-                employee.VarianceReason = employee.IsSkipped ? "Excluded from current run" : "New in current run";
+                employee.VarianceReason = "Excluded from current run";
                 continue;
             }
 
-            secondPreviousByEmployee.TryGetValue(employee.EmployeeId, out var secondPrevious);
-            var previousValues = new[] { previous.NetPay, secondPrevious?.NetPay }.Where(value => value is not null).Select(value => value!.Value).ToList();
-            var average = previousValues.Count == 0 ? (decimal?)null : decimal.Round(previousValues.Average(), 2);
-            employee.PreviousNetPay = previous.NetPay;
-            employee.PreviousSecondNetPay = secondPrevious?.NetPay;
+            var hasLast = saved.TryGetValue((employee.EmployeeId, periods.Last), out var last);
+            var hasSecond = saved.TryGetValue((employee.EmployeeId, periods.SecondLast), out var second);
+            var average = hasLast && hasSecond ? decimal.Round((last + second) / 2, 2)
+                : hasLast ? last : hasSecond ? second : (decimal?)null;
+            employee.PreviousNetPay = hasLast ? last : null;
+            employee.PreviousSecondNetPay = hasSecond ? second : null;
             employee.PreviousTwoMonthAverageNetPay = average;
-            employee.NetPayVariance = employee.NetPay - previous.NetPay;
-            employee.TwoMonthAverageVariance = average is null ? null : employee.NetPay - average.Value;
-            employee.VariancePercent = previous.NetPay == 0 ? null : decimal.Round((employee.NetPay - previous.NetPay) / previous.NetPay * 100, 2);
+            employee.NetPayVariance = hasLast ? employee.NetPay - last : null;
+            employee.TwoMonthAverageVariance = employee.NetPay - average;
+            employee.VariancePercent = hasLast && last != 0 ? decimal.Round((employee.NetPay - last) / last * 100, 2) : null;
             employee.TwoMonthAverageVariancePercent = average is null or 0 ? null : decimal.Round((employee.NetPay - average.Value) / average.Value * 100, 2);
-            employee.VarianceReason = employee.IsSkipped ? "Excluded from current run" :
-                employee.NetPay == previous.NetPay ? "No change" :
-                average is not null && Math.Abs(employee.NetPay - average.Value) > average.Value * 0.1m ? "Material variance against 2-month average" :
-                Math.Abs(employee.NetPay - previous.NetPay) > previous.NetPay * 0.1m ? "Material net pay variance" :
+            employee.VarianceReason = !hasLast ? "No saved regular payroll for the previous month" :
+                employee.NetPay == last ? "No change" :
+                Math.Abs(employee.NetPay - last) > Math.Abs(last) * 0.1m ? "Material net pay variance against the previous month" :
                 "Minor payroll movement";
         }
     }
@@ -2102,8 +2148,8 @@ LIMIT 2;", new { payRun.ClientId, payRun.PayPeriod })).ToList();
         var employeeIds = payRun.Employees.Select(employee => employee.EmployeeId).Distinct().ToArray();
         var cycleRows = await connection.QueryAsync<EmployeeCycleRow>(@"
 SELECT e.Id AS EmployeeId,
-       COALESCE(g.attendance_cycle_start_day, 1) AS StartDay,
-       COALESCE(g.attendance_cycle_end_day, DAY(LAST_DAY(STR_TO_DATE(CONCAT(@PayPeriod, '-01'), '%Y-%m-%d')))) AS EndDay
+       COALESCE(g.attendance_cycle_start_day," + EmployeeEmploymentRules.AttendanceCyclePreferenceSql("e") + @",1) AS StartDay,
+       COALESCE(g.attendance_cycle_end_day," + EmployeeEmploymentRules.AttendanceCyclePreferenceSql("e", endDay: true) + @",31) AS EndDay
 FROM employees e
 LEFT JOIN (
     SELECT age.employee_id, MIN(g.id) AS group_id
@@ -2146,18 +2192,29 @@ WHERE a.client_id = @ClientId
 
     private static AttendanceCycleRange CycleRangeFor(string payPeriod, int startDay, int endDay)
     {
-        var endMonth = DateTime.ParseExact($"{payPeriod}-01", "yyyy-MM-dd", CultureInfo.InvariantCulture);
+        var (start, end) = MonthlyPayrollCalendar.CycleRange(payPeriod, startDay, endDay);
+        return new AttendanceCycleRange(start, end);
+    }
+
+    private static AttendanceCycleRange RecordedCycleRangeFor(string payPeriod, int startDay, int endDay)
+    {
+        var endMonth = DateTime.ParseExact(payPeriod + "-01", "yyyy-MM-dd", CultureInfo.InvariantCulture);
         var startMonth = startDay > 1 ? endMonth.AddMonths(-1) : endMonth;
-        return new AttendanceCycleRange(
-            new DateTime(startMonth.Year, startMonth.Month, ClampDay(startMonth, startDay)),
-            new DateTime(endMonth.Year, endMonth.Month, ClampDay(endMonth, endDay)));
+        return new AttendanceCycleRange(startMonth.AddDays(ClampDay(startMonth, startDay) - 1),
+            endMonth.AddDays(ClampDay(endMonth, endDay) - 1));
     }
 
     private static int ClampDay(DateTime month, int day) =>
         Math.Min(Math.Max(1, day), DateTime.DaysInMonth(month.Year, month.Month));
 
-    private static async Task<List<PayRunAttendance>> GetPayRunAttendanceAsync(MySqlConnection connection, MySqlTransaction transaction, int clientId, string payPeriod, int? employeeId = null, bool includeApprovalState = true)
-        => await GetPayRunAttendanceCoreAsync(connection,transaction,clientId,payPeriod,employeeId,null,includeApprovalState);
+    private static async Task<List<PayRunAttendance>> GetPayRunAttendanceAsync(MySqlConnection connection, MySqlTransaction transaction,
+        int clientId, string payPeriod, int? employeeId = null, bool includeApprovalState = true, bool usePolicyDivisor = false)
+    {
+        var rows = await GetPayRunAttendanceCoreAsync(connection, transaction, clientId, payPeriod, employeeId, null, includeApprovalState,
+            usePolicyCycle: usePolicyDivisor);
+        if (usePolicyDivisor) await ApplyAttendanceCycleDivisorsAsync(connection, transaction, clientId, rows, payPeriod, includeApprovalState);
+        return rows;
+    }
 
     private static Task<List<PayRunAttendance>> GetSelectedPayRunAttendanceAsync(MySqlConnection connection,MySqlTransaction transaction,
         int clientId,string payPeriod,IReadOnlyList<int> employeeIds,bool includeApprovalState = true)
@@ -2168,9 +2225,9 @@ WHERE a.client_id = @ClientId
     }
 
     private static async Task<List<PayRunAttendance>> GetPayRunAttendanceCoreAsync(MySqlConnection connection,MySqlTransaction transaction,
-        int clientId,string payPeriod,int? employeeId,IReadOnlyList<int>? selectedEmployeeIds,bool includeApprovalState = true)
+        int clientId,string payPeriod,int? employeeId,IReadOnlyList<int>? selectedEmployeeIds,bool includeApprovalState = true, bool usePolicyCycle = false)
     {
-        var rows = await GetRawPayRunAttendanceCoreAsync(connection, transaction, clientId, payPeriod, employeeId, selectedEmployeeIds);
+        var rows = await GetRawPayRunAttendanceCoreAsync(connection, transaction, clientId, payPeriod, employeeId, selectedEmployeeIds, usePolicyCycle);
         // What-if calculations keep native attendance validation without requiring
         // a final approval. Actual run creation, processing and approval stay gated.
         if (!includeApprovalState) return rows;
@@ -2196,7 +2253,7 @@ WHERE a.client_id = @ClientId
     }
 
     private static async Task<List<PayRunAttendance>> GetRawPayRunAttendanceCoreAsync(MySqlConnection connection,MySqlTransaction transaction,
-        int clientId,string payPeriod,int? employeeId,IReadOnlyList<int>? selectedEmployeeIds)
+        int clientId,string payPeriod,int? employeeId,IReadOnlyList<int>? selectedEmployeeIds,bool usePolicyCycle)
     {
         // Only the explicit batch-proof path filters a selected roster. Null
         // preserves the original SQL and client-level monthly/daily choice.
@@ -2225,29 +2282,39 @@ FROM employee_monthly_attendance WHERE client_id=@ClientId AND attendance_month=
         var woVersions = (await AttendanceIntegrationRepository.ReadAsync(connection, transaction, clientId)).WeeklyOffRuleVersions;
         var applicable = woVersions.Any(v => v.EffectiveFrom.Date <= periodEnd.Date);
         if (hasMonthly && !applicable) return monthlyRows;
+        // Proof callers retain their historical legacy range. Current calculations
+        // must sum the same effective dates used for their denominator.
+        const string assignedPolicy = @"EXISTS(SELECT 1 FROM attendance_group_employees m JOIN attendance_groups g ON g.id=m.attendance_group_id
+ WHERE m.employee_id=e.Id AND g.client_id=e.ClientId AND g.is_active=TRUE)";
+        var legacyCycle = usePolicyCycle ? EmployeeEmploymentRules.PolicyCycleSql("e", "@Month") : EmployeeEmploymentRules.AttendanceCycleDatesSql("@Month",
+            $"IF({assignedPolicy},1,COALESCE({EmployeeEmploymentRules.AttendanceCyclePreferenceSql("e")},1))",
+            $"IF({assignedPolicy},31,COALESCE({EmployeeEmploymentRules.AttendanceCyclePreferenceSql("e", endDay: true)},31))");
         List<PayRunAttendance> legacyDaily = hasMonthly ? [] : (await connection.QueryAsync<PayRunAttendance>(@"
-SELECT employee_id AS EmployeeId,
+ SELECT d.employee_id AS EmployeeId,
        COUNT(*) AS WorkingDays,
        COALESCE(SUM(CASE WHEN status='Present' THEN payable_value ELSE 0 END), 0) AS PresentDays,
        COALESCE(SUM(CASE WHEN status IN ('WO','H') THEN 1 ELSE payable_value END), 0) AS PayableDays,
        'Legacy daily attendance' AS InputSource,
        COALESCE(SUM(CASE WHEN status='WO' THEN 1 ELSE 0 END),0) AS WeeklyOffPayableUnits,
        COALESCE(SUM(CASE WHEN status='H' THEN 1 ELSE 0 END),0) AS HolidayPayableUnits
-FROM employee_daily_attendance
-WHERE client_id=@ClientId AND DATE_FORMAT(attendance_date, '%Y-%m')=@Month AND (@EmployeeId IS NULL OR employee_id=@EmployeeId)"+monthlySelection+@"
-GROUP BY employee_id;", new { ClientId = clientId, Month = payPeriod, EmployeeId = employeeId, SelectedEmployeeIds=selectedEmployeeIds }, transaction)).ToList();
+ FROM employee_daily_attendance d JOIN employees e ON e.Id=d.employee_id AND e.ClientId=d.client_id
+ WHERE d.client_id=@ClientId AND d.attendance_date BETWEEN "+legacyCycle.Start+" AND "+legacyCycle.End+@"
+ AND (@EmployeeId IS NULL OR d.employee_id=@EmployeeId)"+monthlySelection+@"
+ GROUP BY d.employee_id;", new { ClientId = clientId, Month = payPeriod, EmployeeId = employeeId, SelectedEmployeeIds=selectedEmployeeIds }, transaction)).ToList();
         if (!applicable) return legacyDaily;
 
         var cycles = (await connection.QueryAsync<EmployeeCycleRow>(@"
-SELECT e.Id AS EmployeeId, COALESCE(g.attendance_cycle_start_day,1) AS StartDay,
-COALESCE(g.attendance_cycle_end_day,DAY(LAST_DAY(STR_TO_DATE(CONCAT(@PayPeriod,'-01'),'%Y-%m-%d')))) AS EndDay
+ SELECT e.Id AS EmployeeId, COALESCE(g.attendance_cycle_start_day," + EmployeeEmploymentRules.AttendanceCyclePreferenceSql("e") + @",1) AS StartDay,
+ COALESCE(g.attendance_cycle_end_day," + EmployeeEmploymentRules.AttendanceCyclePreferenceSql("e", endDay: true) + @",31) AS EndDay
 FROM employees e
 LEFT JOIN (SELECT membership.employee_id,MIN(g.id) AS group_id FROM attendance_group_employees membership
 JOIN attendance_groups g ON g.id=membership.attendance_group_id AND g.client_id=@ClientId AND g.is_active=TRUE GROUP BY membership.employee_id) current_group ON current_group.employee_id=e.Id
 LEFT JOIN attendance_groups g ON g.id=current_group.group_id
 WHERE e.ClientId=@ClientId AND " + EmployeeEmploymentRules.EligibleInPolicyCycle("e", "@PayPeriod") + " AND (@EmployeeId IS NULL OR e.Id=@EmployeeId)"+(selectedEmployeeIds is null?"":" AND e.Id IN @SelectedEmployeeIds"), new { ClientId = clientId, PayPeriod = payPeriod, EmployeeId = employeeId, SelectedEmployeeIds=selectedEmployeeIds }, transaction)).ToList();
         if (cycles.Count == 0) return monthlyRows.Count > 0 ? monthlyRows : legacyDaily;
-        var ranges = cycles.ToDictionary(c => c.EmployeeId, c => CycleRangeFor(payPeriod, (int)c.StartDay, (int)c.EndDay));
+        var ranges = cycles.ToDictionary(c => c.EmployeeId, c => usePolicyCycle
+            ? CycleRangeFor(payPeriod, (int)c.StartDay, (int)c.EndDay)
+            : RecordedCycleRangeFor(payPeriod, (int)c.StartDay, (int)c.EndDay));
         var resolved = await WeeklyOffAttendanceService.ResolveAsync(connection, transaction, clientId, cycles.Select(c => c.EmployeeId).ToArray(), ranges.Values.Min(r => r.Start), ranges.Values.Max(r => r.End));
         var monthlyById = monthlyRows.ToDictionary(r => r.EmployeeId);
         var dailyById = legacyDaily.ToDictionary(r => r.EmployeeId);
@@ -2298,6 +2365,56 @@ WHERE e.ClientId=@ClientId AND " + EmployeeEmploymentRules.EligibleInPolicyCycle
 
     private static int AttendanceWorkingDays(PayRunAttendance? row, int fallback) =>
         Math.Max(1, (int)Math.Ceiling(row is not null && row.WorkingDays > 0 ? row.WorkingDays : fallback));
+
+    private static async Task<int> SavedEmployeePayrollDivisorAsync(MySqlConnection db, MySqlTransaction tx,
+        int runId, int employeeId, int fallback)
+    {
+        var days = await db.ExecuteScalarAsync<int?>(@"SELECT CASE
+  WHEN COUNT(DISTINCT JSON_UNQUOTE(JSON_EXTRACT(InputJson,'$.TotalWorkingDays'))) = 1
+  THEN MAX(CAST(JSON_UNQUOTE(JSON_EXTRACT(InputJson,'$.TotalWorkingDays')) AS UNSIGNED)) END
+FROM payroll_calculation_traces WHERE PayRunId=@RunId AND EmployeeId=@EmployeeId", new { RunId = runId, EmployeeId = employeeId }, tx);
+        return days is >= 1 and <= 31 ? days.Value : fallback;
+    }
+
+    private static async Task<Dictionary<int, int>> ReadAttendanceCycleDivisorsAsync(MySqlConnection db, MySqlTransaction tx,
+        int clientId, string payPeriod, int[] ids)
+    {
+        if (ids.Length == 0 || !MonthlyPayrollCalendar.TryGetDays(payPeriod, out _)) return [];
+        var cycle = EmployeeEmploymentRules.PolicyCycleDaysSql("e");
+        var rows = await db.QueryAsync<AttendanceCycleDivisorRow>($@"SELECT e.Id EmployeeId,{cycle.StartDay} StartDay,{cycle.EndDay} EndDay
+FROM employees e WHERE e.ClientId=@ClientId AND e.Id IN @Ids", new { ClientId = clientId, Ids = ids }, tx);
+        return rows.Where(row => row.StartDay is >= 1 and <= 31 && row.EndDay is >= 1 and <= 31)
+            .Select(row => (row.EmployeeId, Days: MonthlyPayrollCalendar.CycleDays(payPeriod, row.StartDay.GetValueOrDefault(), row.EndDay.GetValueOrDefault())))
+            .Where(row => row.Days is >= 1 and <= 31).ToDictionary(row => row.EmployeeId, row => row.Days);
+    }
+
+    private static async Task ApplyAttendanceCycleDivisorsAsync(MySqlConnection db, MySqlTransaction tx, int clientId,
+        IReadOnlyList<PayRunAttendance> rows, string payPeriod, bool validateDayBounds = true)
+    {
+        var ids = rows.Where(row => row.WorkingDays > 0 && MonthlyPayrollCalendar.UsesCalendarDivisor(row.SourceType))
+            .Select(row => row.EmployeeId).Distinct().ToArray();
+        if (ids.Length == 0) return;
+        ApplyAttendanceCycleDivisors(rows, await ReadAttendanceCycleDivisorsAsync(db, tx, clientId, payPeriod, ids), validateDayBounds);
+    }
+
+    internal static void ApplyAttendanceCycleDivisors(IEnumerable<PayRunAttendance> rows, IReadOnlyDictionary<int, int> cycleDays, bool validateDayBounds = true)
+    {
+        foreach (var row in rows.Where(row => row.WorkingDays > 0 && MonthlyPayrollCalendar.UsesCalendarDivisor(row.SourceType)))
+        {
+            if (!cycleDays.TryGetValue(row.EmployeeId, out var days))
+            {
+                AppendAttendanceError(row, "An effective attendance cycle could not be resolved for this employee. Review the attendance policy before calculating payroll.");
+                continue;
+            }
+            row.WorkingDays = days;
+            row.EffectivePolicyDivisor = days;
+            if (!validateDayBounds || row.PresentDays.GetValueOrDefault() <= days && row.PayableDays <= days) continue;
+            AppendAttendanceError(row, $"Present and payable days cannot exceed {days} days in this attendance cycle. Review attendance before calculating payroll.");
+        }
+    }
+
+    private static void AppendAttendanceError(PayRunAttendance row, string error) =>
+        row.PolicyError = string.IsNullOrWhiteSpace(row.PolicyError) ? error : row.PolicyError + " " + error;
 
     private static async Task<List<PayrollAdjustment>> GetApplicableAdjustmentsAsync(MySqlConnection connection, MySqlTransaction transaction, int clientId, string payPeriod, string runType, int[] adjustmentIds, int? employeeId = null)
     {
@@ -2376,11 +2493,20 @@ LIMIT 1;", new { request.PayPeriod, request.ClientId }, transaction);
 
     private static async Task<HashSet<int>> NormalizeRegularEmployeeScopeAsync(MySqlConnection connection, MySqlTransaction transaction, CreatePayRunRequest request, List<PayRunSourceEmployee> employees, int currentPayRunId = 0)
     {
+        var defaultScope = RequireDefaultRegularScopeSelection(request);
         var requestedIncludedIds = request.IncludedEmployeeIds.Distinct().ToHashSet();
         var activeEmployeeIds = employees.Select(employee => employee.Id).ToHashSet();
         foreach (var id in requestedIncludedIds.Except(activeEmployeeIds))
             if (await BeforeJoiningEmployeeErrorAsync(connection, transaction, request.ClientId, id, request.PayPeriod) is { } joiningError)
                 throw new InvalidOperationException(joiningError);
+        if (defaultScope)
+        {
+            var unassigned = (await connection.QueryAsync<int>(@"SELECT e.Id FROM employees e
+WHERE e.ClientId=@ClientId AND e.Id IN @EmployeeIds AND " + DefaultPayrollAttendanceScope.UnassignedSql("e") + " ORDER BY e.Id FOR UPDATE",
+                new { request.ClientId, EmployeeIds = requestedIncludedIds.ToArray() }, transaction)).ToHashSet();
+            if (!requestedIncludedIds.IsSubsetOf(activeEmployeeIds) || !unassigned.SetEquals(requestedIncludedIds))
+                throw new InvalidOperationException("A selected employee is no longer eligible for this client's Default Attendance Policy. Refresh the selected employees before running payroll.");
+        }
         var includedEmployeeIds = requestedIncludedIds.Count > 0
             ? activeEmployeeIds.Where(requestedIncludedIds.Contains).ToHashSet()
             : activeEmployeeIds.Except(request.ExcludedEmployeeIds).ToHashSet();
@@ -2406,6 +2532,8 @@ AND r.Status IN ('Draft','Pending Approval','Approved','Partially Paid','Paid')
 AND pe.IsSkipped=FALSE
 AND pe.EmployeeId IN @EmployeeIds;", new { request.ClientId, request.PayPeriod, CurrentPayRunId = currentPayRunId, EmployeeIds = includedEmployeeIds.ToArray() }, transaction)).ToHashSet();
 
+        if (defaultScope && alreadyProcessedIds.Count > 0)
+            throw new InvalidOperationException("A selected employee is already covered by another payroll for this client and month. Review the saved run or update your selection.");
         includedEmployeeIds.ExceptWith(alreadyProcessedIds);
         request.IncludedEmployeeIds = includedEmployeeIds.Order().ToList();
         request.ExcludedEmployeeIds = [];
@@ -2415,6 +2543,11 @@ AND pe.EmployeeId IN @EmployeeIds;", new { request.ClientId, request.PayPeriod, 
     private static async Task<string> ResolveAttendancePolicyBatchIdAsync(MySqlConnection connection, MySqlTransaction transaction, CreatePayRunRequest request)
     {
         var batchId = request.AttendancePolicyBatchId?.Trim() ?? string.Empty;
+        if (RequireDefaultRegularScopeSelection(request))
+        {
+            request.RunType = "Regular";
+            return DefaultPayrollAttendanceScope.Key(request.ClientId);
+        }
         if (!string.IsNullOrWhiteSpace(batchId)) return batchId;
         var groupIds = (request.AttendanceGroupIds.Count > 0 ? request.AttendanceGroupIds : request.AttendanceGroupId > 0 ? [request.AttendanceGroupId] : [])
             .Where(id => id > 0)
@@ -2426,6 +2559,29 @@ FROM attendance_groups
 WHERE client_id=@ClientId AND id IN @GroupIds AND COALESCE(policy_batch_id, '')<>''
 ORDER BY id
 LIMIT 1;", new { request.ClientId, GroupIds = groupIds }, transaction) ?? string.Empty;
+    }
+
+    internal static bool RequireDefaultRegularScopeSelection(CreatePayRunRequest request)
+    {
+        if (!DefaultPayrollAttendanceScope.HasReservedPrefix(request.AttendancePolicyBatchId)) return false;
+        if (!DefaultPayrollAttendanceScope.IsSelected(request.ClientId, request.AttendancePolicyBatchId)
+            || !string.Equals(request.RunType, "Regular", StringComparison.OrdinalIgnoreCase)
+            || request.AttendanceGroupId != 0 || request.AttendanceGroupIds is not { Count: 0 })
+            throw new InvalidOperationException("Select this client's Default Attendance Policy without attendance group IDs for a Regular payroll.");
+        if (request.IncludedEmployeeIds is not { Count: >= 1 and <= 10000 } || request.IncludedEmployeeIds.Any(id => id <= 0)
+            || request.IncludedEmployeeIds.Distinct().Count() != request.IncludedEmployeeIds.Count || request.ExcludedEmployeeIds is not { Count: 0 })
+            throw new InvalidOperationException("Select an explicit list of unique employees for Default Attendance Policy payroll.");
+        return true;
+    }
+
+    private static void RequireStoredDefaultRegularScope(PayRun run, CreatePayRunRequest request)
+    {
+        var defaultScope = RequireDefaultRegularScopeSelection(request);
+        if (!defaultScope && !DefaultPayrollAttendanceScope.HasReservedPrefix(run.AttendancePolicyBatchId)) return;
+        if (!defaultScope || run.ClientId != request.ClientId || run.PayPeriod != request.PayPeriod || run.RunType != "Regular"
+            || !DefaultPayrollAttendanceScope.IsSelected(run.ClientId, run.AttendancePolicyBatchId)
+            || !string.Equals(run.RunCode, RegularRunCode(request), StringComparison.Ordinal))
+            throw new InvalidOperationException("The saved Default Attendance Policy payroll does not match this exact client, month and employee selection.");
     }
 
     private static string StableRunHash(string value)
@@ -2444,6 +2600,8 @@ LIMIT 1;", new { request.ClientId, GroupIds = groupIds }, transaction) ?? string
         // Origin for interactive simulation, excluded from serialized historical payroll evidence.
         [System.Text.Json.Serialization.JsonIgnore]
         public bool FromMonthlySnapshot { get; set; }
+        [System.Text.Json.Serialization.JsonIgnore]
+        public int? EffectivePolicyDivisor { get; set; }
         public string InputSource { get; set; } = "Unclassified native attendance";
         public decimal? WeeklyOffPayableUnits { get; set; }
         public decimal? HolidayPayableUnits { get; set; }
@@ -2458,6 +2616,7 @@ LIMIT 1;", new { request.ClientId, GroupIds = groupIds }, transaction) ?? string
         public SourcePayableAttendanceEvidence? PayableOnlyEvidence { get; set; }
         public decimal PayableDays { get; set; }
     }
+    private sealed class AttendanceCycleDivisorRow { public int EmployeeId { get; set; } public int? StartDay { get; set; } public int? EndDay { get; set; } }
     private sealed record EmployeeCycleRow(int EmployeeId, long StartDay, long EndDay);
     private sealed record AttendanceCycleRange(DateTime Start, DateTime End);
     private sealed record LeaveDailyBreakdownRow(int EmployeeId, DateTime AttendanceDate, string Code, string Name, string Type, decimal PayableValue);
@@ -2539,17 +2698,20 @@ LIMIT 1;", new { request.ClientId, GroupIds = groupIds }, transaction) ?? string
     internal static bool IsProtectedPolicyRun(string status, IEnumerable<string> details) =>
         !LatestAttemptStatuses.Contains(status) && details.Any(d => HasPfPolicySnapshot(d) || HasAttendancePolicySnapshot(d));
 
-    private static async Task LoadPfPolicyPeriodsAsync(MySqlConnection connection, MySqlTransaction transaction, List<PayRunSourceEmployee> employees, string payPeriod, string setupJson)
+    private static async Task LoadPfPolicyPeriodsAsync(MySqlConnection connection, MySqlTransaction transaction, List<PayRunSourceEmployee> employees, string payPeriod, string setupJson,
+        bool usePolicyCycle = false, PayrollSetupData? scenarioSetup = null, PfSimulationAttendance? previewAttendance = null)
     {
         if (employees.Count == 0) return;
         var clientId = employees[0].ClientId;
         var allVersions = await PfPolicyRepository.ReadVersionsAsync(connection, transaction, clientId);
-        if (!allVersions.Any(v => v.Status == "Published")) return;
-        var setup = ReadPayrollSetup(setupJson);
+        var globalCeilings = await PfPolicyRepository.ReadGlobalCeilingsAsync(connection, transaction);
+        if (globalCeilings.Count == 0 && !allVersions.Any(v => v.Status == "Published")) return;
+        var setup = scenarioSetup ?? ReadPayrollSetup(setupJson);
+        var globalByScope = new Dictionary<(string Template, DateOnly Start, DateOnly End), IReadOnlyList<PfPolicyVersion>>();
         var employeeIds = employees.Select(e => e.Id).ToArray();
         var cycles = (await connection.QueryAsync<EmployeeCycleRow>(@"
-SELECT e.Id AS EmployeeId, COALESCE(g.attendance_cycle_start_day,1) AS StartDay,
-COALESCE(g.attendance_cycle_end_day,DAY(LAST_DAY(STR_TO_DATE(CONCAT(@PayPeriod,'-01'),'%Y-%m-%d')))) AS EndDay
+SELECT e.Id AS EmployeeId, COALESCE(g.attendance_cycle_start_day," + EmployeeEmploymentRules.AttendanceCyclePreferenceSql("e") + @",1) AS StartDay,
+COALESCE(g.attendance_cycle_end_day," + EmployeeEmploymentRules.AttendanceCyclePreferenceSql("e", endDay: true) + @",31) AS EndDay
 FROM employees e
 LEFT JOIN (SELECT membership.employee_id,MIN(g.id) AS group_id FROM attendance_group_employees membership
 JOIN attendance_groups g ON g.id=membership.attendance_group_id AND g.client_id=@ClientId AND g.is_active=TRUE GROUP BY membership.employee_id) current_group ON current_group.employee_id=e.Id
@@ -2569,16 +2731,29 @@ WHERE e.ClientId=@ClientId AND e.Id IN @EmployeeIds", new { ClientId = clientId,
                 ?? setup.Structures.FirstOrDefault(s => s.Active && s.ClientId.Split(':')[0] == clientId.ToString(CultureInfo.InvariantCulture));
             if (structure is null) continue;
             var cycle = cycles.GetValueOrDefault(employee.Id);
-            var range = CycleRangeFor(payPeriod, cycle is null ? 1 : (int)cycle.StartDay, cycle is null ? DateTime.DaysInMonth(PayPeriodStart(payPeriod).Year, PayPeriodStart(payPeriod).Month) : (int)cycle.EndDay);
+            var startDay = cycle is null ? 1 : (int)cycle.StartDay;
+            var endDay = cycle is null ? 31 : (int)cycle.EndDay;
+            var range = usePolicyCycle && employee.PayableOnlyAttendance is null && employee.NamedInputs?.ReportedPeriodProof is null
+                ? CycleRangeFor(payPeriod, startDay, endDay)
+                : RecordedCycleRangeFor(payPeriod, startDay, endDay);
             var start = DateOnly.FromDateTime(range.Start); var end = DateOnly.FromDateTime(range.End);
             var versions = PfPolicyCalculator.ApplicableVersions(allVersions, structure.Id, start, end);
             if (versions.Count == 0 && !string.IsNullOrEmpty(employee.SalaryInputTemplateId) && employee.SalaryInputTemplateId != structure.Id
                 && allVersions.Any(v => v.Status == "Published" && v.SalaryStructureId == employee.SalaryInputTemplateId && v.EffectiveFrom <= end))
                 throw new InvalidOperationException($"{employee.EmployeeCode}: {payPeriod} has a published PF policy for the prior salary template. Review the PF policy on the selected salary template before calculating.");
+            if (versions.Count == 0 && globalCeilings.Count > 0)
+            {
+                var key = (structure.Id, start, end);
+                if (employee.ReviewedProfessionalTax is { Version: 2, SourceZeroStatutoryColumns: { } zeros })
+                    versions = ApplicableGlobalPfVersions(setup, structure, globalCeilings, start, end, zeros);
+                else if (!globalByScope.TryGetValue(key, out versions))
+                    globalByScope[key] = versions = ApplicableGlobalPfVersions(setup, structure, globalCeilings, start, end);
+            }
             if (versions.Count == 0) continue;
             employee.PfPolicyPeriod = new(start, end, versions, []);
         }
-        var splitEmployees = employees.Where(e => e.PfPolicyPeriod?.Versions.Count > 1).ToList();
+        var splitEmployees = employees.Where(e => e.PfPolicyPeriod is { Versions.Count: > 1 } period
+            && previewAttendance?.UsesScenario(period) != true).ToList();
         if (splitEmployees.Count == 0) return;
         if(splitEmployees.Any(employee=>employee.PayableOnlyAttendance is not null))
             throw new InvalidOperationException("Date-split PF requires dated attendance. Payable-only source totals with unknown actual presence cannot establish the split.");
@@ -2607,27 +2782,7 @@ WHERE e.ClientId=@ClientId AND e.Id IN @EmployeeIds", new { ClientId = clientId,
     {
         if (employees.Count == 0) return;
         var employeeIds = employees.Select(employee => employee.Id).ToArray();
-        var templatePolicies = applyTemplatePolicy
-            ? await EmployeeRepository.ReadTemplatePoliciesAsync(connection, employees[0].ClientId, employeeIds, transaction)
-            : new Dictionary<int, string>();
-        var salaryRows = (await connection.QueryAsync<EmployeeSalaryTableRow>("SELECT EmployeeId,ComponentId,Amount FROM employeesalarycomponents WHERE EmployeeId IN @EmployeeIds", new { EmployeeIds = employeeIds }, transaction)).GroupBy(row => row.EmployeeId).ToDictionary(group => group.Key, group => group.ToDictionary(row => row.ComponentId, row => row.Amount, StringComparer.OrdinalIgnoreCase));
-        var periodStart = PayPeriodStart(payPeriod);
-        var periodEnd = periodStart.AddMonths(1).AddDays(-1);
-        var recurringSalary = applyTemplatePolicy
-            ? await EmployeeRepository.ReadRecurringSalaryAsync(connection, transaction, employees[0].ClientId, employeeIds)
-            : [];
-        var basicPayRows = (await connection.QueryAsync<EmployeeBasicPayInfotypeRow>($@"
-SELECT Id, EmployeeId, SalaryStructureId, AnnualCtc, ActionType, CAST(SalaryJson AS CHAR) SalaryJson, {EmployeeRepository.IsBulkSalaryInputSql} IsBulkSalaryInput
-FROM employee_it0008_basic_pay h
-WHERE EmployeeId IN @EmployeeIds
-  AND EffectiveFrom <= @PeriodEnd
-  AND (EffectiveTo IS NULL OR EffectiveTo >= @PeriodStart)
-ORDER BY EmployeeId, EffectiveFrom DESC, Id DESC", new { EmployeeIds = employeeIds, PeriodStart = periodStart, PeriodEnd = periodEnd }, transaction))
-            .GroupBy(row => row.EmployeeId)
-            .ToDictionary(group => group.Key, group => group.First());
-        var missingPeriods = templatePolicies.Keys.Where(id => !basicPayRows.ContainsKey(id)).ToArray();
-        var employeesWithOtherSalaryPeriods = missingPeriods.Length == 0 ? new HashSet<int>() :
-            (await connection.QueryAsync<int>("SELECT DISTINCT EmployeeId FROM employee_it0008_basic_pay WHERE EmployeeId IN @Ids", new { Ids = missingPeriods }, transaction)).ToHashSet();
+        await LoadEmployeeBasicPayAsync(connection, transaction, employees, payPeriod, applyTemplatePolicy);
         var personalRows = (await connection.QueryAsync<EmployeePersonalPayrollRow>(@"
 SELECT
     EmployeeId,
@@ -2664,48 +2819,6 @@ LEFT JOIN (
 ) it9 ON it9.EmployeeId=base.EmployeeId", new { EmployeeIds = employeeIds }, transaction)).ToDictionary(row => row.EmployeeId);
         foreach (var employee in employees)
         {
-            employee.EffectiveSalaryHistoryId=0;
-            employee.IsBulkSalaryInput = false;
-            employee.SalaryInputTemplateId = null;
-            employee.SalaryComponents = salaryRows.GetValueOrDefault(employee.Id) ?? [];
-            if (basicPayRows.TryGetValue(employee.Id, out var basicPay))
-            {
-                employee.EffectiveSalaryHistoryId=basicPay.Id;
-                employee.IsBulkSalaryInput = basicPay.IsBulkSalaryInput;
-                employee.SalaryStructureId = basicPay.SalaryStructureId;
-                employee.AnnualCtc = basicPay.AnnualCtc;
-                employee.SalaryJson = string.IsNullOrWhiteSpace(basicPay.SalaryJson) ? "{}" : basicPay.SalaryJson;
-                employee.SalaryComponents = ParseSalaryComponentMap(employee.SalaryJson);
-                if (employee.SalaryComponents.Count == 0 && !basicPay.IsBulkSalaryInput && !templatePolicies.ContainsKey(employee.Id))
-                    employee.SalaryComponents = salaryRows.GetValueOrDefault(employee.Id) ?? [];
-            }
-            if (templatePolicies.TryGetValue(employee.Id, out var policy) && !string.IsNullOrWhiteSpace(policy))
-            {
-                if (employeesWithOtherSalaryPeriods.Contains(employee.Id))
-                {
-                    // Apply the rule's defaults without borrowing another month's salary.
-                    employee.AnnualCtc = 0;
-                    employee.SalaryJson = "{}";
-                    employee.SalaryComponents = [];
-                    employee.SalaryStructureId = "";
-                }
-                employee.SalaryInputTemplateId = employee.SalaryStructureId ?? "";
-                employee.SalaryStructureId = policy;
-            }
-            if (basicPay?.ActionType != "Closed Excel Salary" && recurringSalary.TryGetValue(employee.Id, out var recurring))
-            {
-                var recurringTemplate = EmployeeRepository.RecurringSalaryTemplate(recurring, employee.SalaryStructureId, policy);
-                if (recurringTemplate != employee.SalaryStructureId)
-                {
-                    employee.SalaryInputTemplateId ??= employee.SalaryStructureId ?? "";
-                    employee.SalaryStructureId = recurringTemplate;
-                }
-                employee.AnnualCtc = recurring.AnnualCtc ?? employee.AnnualCtc;
-                var basis = employee.SalaryComponents.Count > 0 ? employee.SalaryComponents : ParseSalaryComponentMap(employee.SalaryJson);
-                employee.SalaryComponents = EmployeeRepository.ApplyRecurringSalaryAmounts(basis, recurring);
-                employee.SalaryJson = JsonSerializer.Serialize(employee.SalaryComponents);
-                employee.IsBulkSalaryInput = true;
-            }
             if (personalRows.TryGetValue(employee.Id, out var personal))
             {
                 employee.HasPersonalDetails = true;

@@ -2,12 +2,30 @@ using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
 using Payroll.API.Repositories;
+using Payroll.API.Services;
 using Xunit;
 
 namespace Payroll.API.Tests.Services;
 
 public class MonthlyAttendanceReadContractTests
 {
+    [Theory]
+    [InlineData("2026-02", 1, 31, "2026-02-01", "2026-02-28", 28)]
+    [InlineData("2026-02", 26, 25, "2026-01-26", "2026-02-25", 31)]
+    [InlineData("2026-02", 31, 30, "2026-01-31", "2026-02-27", 28)]
+    [InlineData("2026-03", 31, 30, "2026-02-28", "2026-03-30", 31)]
+    [InlineData("2028-02", 31, 30, "2028-01-31", "2028-02-28", 29)]
+    [InlineData("2026-02", 31, 25, "2026-01-31", "2026-02-25", 26)]
+    public void Payroll_days_follow_the_saved_cycle(string month, int start, int end, string expectedStart, string expectedEnd, int days)
+    {
+        var range = MonthlyPayrollCalendar.CycleRange(month, start, end);
+        Assert.Equal(expectedStart, range.Start.ToString("yyyy-MM-dd"));
+        Assert.Equal(expectedEnd, range.End.ToString("yyyy-MM-dd"));
+        Assert.Equal(days, MonthlyPayrollCalendar.CycleDays(month, start, end));
+        Assert.Equal(month, MonthlyPayrollCalendar.CycleForDate(range.Start, start, end).Month);
+        Assert.Equal(month, MonthlyPayrollCalendar.CycleForDate(range.End, start, end).Month);
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("2026-13")]

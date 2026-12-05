@@ -69,3 +69,8 @@ export function createMailWorkspaceAdapter({ basePath = '/api/communication/mail
   }
 }
 export const globalMailWorkspaceAdapter = createMailWorkspaceAdapter()
+
+export function createReportingManagerMailboxAdapter(employeeId: number, clientId: number, managerKey: string): MailWorkspaceAdapter {
+  const query = new URLSearchParams({ managerKey })
+  return createMailWorkspaceAdapter({ basePath: `/api/employees/${employeeId}/reporting-manager/mailbox?${query}`, clientId })
+}

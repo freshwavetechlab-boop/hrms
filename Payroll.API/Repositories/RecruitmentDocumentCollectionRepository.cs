@@ -61,7 +61,7 @@ WHERE ClientId=@ClientId AND CandidateId=@CandidateId FOR UPDATE", new { ClientI
         var available = await AttachmentRepository.LoadJoiningDocumentConfigurationsAsync(db, tx, clientId, includeAll: existing is not null);
         var previousRequirements = existing is null ? null : ReadRequirements(existing.RequirementsJson);
         var selections = documentRequests ?? previousRequirements?.Select(r => new RecruitmentRequestedDocument { FieldConfigurationId = r.FieldConfigurationId, Required = r.Required }).ToArray()
-            ?? available.Select(f => new RecruitmentRequestedDocument { FieldConfigurationId = f.Id, Required = AttachmentRepository.JoiningDocumentKind(f) != "RESUME" }).ToArray();
+            ?? available.Select(f => new RecruitmentRequestedDocument { FieldConfigurationId = f.Id }).ToArray();
         ValidateSelections(selections, available.Select(f => f.Id));
         if (previousRequirements is not null && !PreservesRequestedDocuments(previousRequirements, selections, available))
             throw new RecruitmentDocumentCollectionValidationException("This recipient already has an open document request. Keep the originally requested documents and mandatory settings when resending the offer.");

@@ -3,6 +3,7 @@ export type AttendancePayrollScope = {
   clientId: number; period: string; groupIds: number[]; policyBatchId: string; employeeIds: number[]; workLocationId: number
 }
 export type AttendancePayrollReturn = AttendancePayrollScope & { step: AttendancePayrollStep }
+export const defaultPayrollPolicyKey = (clientId: number) => `default:${clientId}`
 
 const ids = (value: string) => [...new Set(value.split(',').filter(Boolean).map(Number))]
 const validIds = (value: number[]) => value.every(id => Number.isSafeInteger(id) && id > 0)

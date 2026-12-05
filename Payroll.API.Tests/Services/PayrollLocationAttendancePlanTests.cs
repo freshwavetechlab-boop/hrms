@@ -16,6 +16,29 @@ public class PayrollLocationAttendancePlanTests
     {RequestId=Guid.NewGuid().ToString("N"),ClientId=7,Month="2026-09",PolicyBatchId="policy",GroupIds=[3],ContextVersion=context.Version,
         Rows=[new(key,1,context.Rows.Single(r=>r.Key==key).WorkLocationId,30,days,days,context.Rows.Single(r=>r.Key==key).InputVersion)]};
 
+    [Fact]
+    public void Default_policy_uses_the_exact_client_key_without_stored_groups()
+    {
+        var context = Context(Row("employee:1", 10, native: false));
+        context.PolicyBatchId = DefaultPayrollAttendanceScope.Key(context.ClientId);
+        context.GroupIds = [];
+        var request = Request(context, "employee:1", 25);
+        request.GroupIds = [];
+        request.PolicyBatchId = context.PolicyBatchId;
+        Assert.Single(PayrollLocationAttendancePlan.Build(context, request).Publish);
+        request.GroupIds = [3];
+        Assert.Throws<InvalidOperationException>(() => PayrollLocationAttendancePlan.Build(context, request));
+    }
+
+    [Theory]
+    [InlineData("default:8")]
+    [InlineData("default:07")]
+    [InlineData("DEFAULT:7")]
+    [InlineData("default:")]
+    [InlineData("")]
+    public void Foreign_or_implicit_default_scope_is_rejected(string policyBatchId) =>
+        Assert.Throws<InvalidOperationException>(() => PayrollLocationAttendancePlan.ValidateScope(7, "2026-09", [], policyBatchId));
+
     [Fact] public void First_location_stays_pending_without_manufacturing_the_other_locations_days()
     {
         var context=Context(Row("A",10),Row("B",20));var before=JsonSerializer.Serialize(context);

@@ -35,6 +35,7 @@ public partial class EmployeeRepository(IConfiguration configuration, AuthReposi
         await EnsureEmployeeInfotypeTablesAsync(db);
         await EnsureImportJobSchemaAsync(db);
         await EnsureTemplatePolicySchemaAsync(db);
+        await db.ExecuteAsync(EmployeePhotoSchema);
     }
     // Startup initialization creates the infotype tables. Directory reads should
     // not execute DDL and INFORMATION_SCHEMA probes on every refresh.
@@ -42,7 +43,43 @@ public partial class EmployeeRepository(IConfiguration configuration, AuthReposi
     {
         await using var db = Connection();
         await db.OpenAsync();
-        var rows = (await db.QueryAsync<Employee>("SELECT * FROM employees WHERE (@ClientId IS NULL OR ClientId=@ClientId) ORDER BY FirstName, LastName", new { ClientId = clientId })).ToList();
+        const string validManagerUser = """
+            managerUser.IsActive=TRUE AND (COALESCE(managerUser.EmployeeId,0)=0 OR managerPerson.Id IS NOT NULL)
+            AND (managerUser.ClientId=e.ClientId OR (managerUser.ClientId IS NULL AND (managerUser.ClientAccessMode='Legacy'
+                OR EXISTS(SELECT 1 FROM authuser_clients assigned WHERE assigned.UserId=managerUser.Id AND assigned.ClientId=e.ClientId))))
+            """;
+        const string legacyManager = "COALESCE(e.ReportingManagerUserId,0)=0";
+        Task<IEnumerable<Employee>> ReadDirectoryAsync(bool includePhotos, bool includeStandalonePhotos) => db.QueryAsync<Employee>($"""
+            SELECT e.*, COALESCE(NULLIF(TRIM(managerUser.DisplayName), ''),
+                    NULLIF(TRIM(CONCAT_WS(' ', manager.FirstName, manager.LastName)), '')) AS ReportingManagerName,
+                CASE WHEN {validManagerUser} THEN managerUser.Id END AS ReportingManagerPhotoUserId,
+                CASE WHEN ({validManagerUser}) OR ({legacyManager}) THEN managerPerson.Id END AS ReportingManagerPhotoEmployeeId,
+                CASE WHEN ({validManagerUser}) AND managerPerson.Id IS NULL
+                    THEN {(includeStandalonePhotos ? "managerUser.ProfilePhotoBytes IS NOT NULL AND managerUser.ProfilePhotoContentType IS NOT NULL" : "FALSE")}
+                    WHEN ({validManagerUser}) OR ({legacyManager})
+                    THEN {(includePhotos ? "managerPhoto.EmployeeId IS NOT NULL" : "FALSE")} ELSE FALSE END AS ReportingManagerHasPhoto
+                {(includePhotos ? ", photo.EmployeeId IS NOT NULL AS HasPhoto" : "")}
+            FROM employees e
+            {(includePhotos ? "LEFT JOIN employee_profile_photos photo ON photo.EmployeeId=e.Id" : "")}
+            LEFT JOIN authusers managerUser ON managerUser.Id=e.ReportingManagerUserId
+                AND (managerUser.ClientId IS NULL OR managerUser.ClientId=e.ClientId)
+            LEFT JOIN employees manager ON manager.Id=e.ReportingManagerId AND manager.ClientId=e.ClientId
+            LEFT JOIN employees managerPerson ON managerPerson.ClientId=e.ClientId
+                AND managerPerson.Id=CASE WHEN {legacyManager} THEN manager.Id ELSE managerUser.EmployeeId END
+                AND (managerUser.Id IS NOT NULL OR managerPerson.IsActive=TRUE)
+            {(includePhotos ? "LEFT JOIN employee_profile_photos managerPhoto ON managerPhoto.EmployeeId=managerPerson.Id" : "")}
+            WHERE (@ClientId IS NULL OR e.ClientId=@ClientId)
+            ORDER BY e.FirstName, e.LastName
+            """, new { ClientId = clientId });
+        List<Employee> rows;
+        var includePhotos = true;
+        var includeStandalonePhotos = true;
+        while (true)
+        {
+            try { rows = (await ReadDirectoryAsync(includePhotos, includeStandalonePhotos)).ToList(); break; }
+            catch (MySqlException error) when (includePhotos && IsEmployeePhotoStorageMissing(error)) { includePhotos = false; }
+            catch (MySqlException error) when (includeStandalonePhotos && IsReportingManagerPhotoStorageMissing(error)) { includeStandalonePhotos = false; }
+        }
         await PayrollDataTableStore.ApplyEmployeeTablesAsync(db, rows);
         var dated = await CurrentDirectorySalaryAsync(db, clientId);
         foreach (var row in rows)
@@ -173,18 +210,16 @@ UNIQUE KEY UX_employee_tax_regime (employee_id, financial_year));");
         var startYear = today.Month >= 4 ? today.Year : today.Year - 1;
         return $"{startYear}-{(startYear + 1) % 100:00}";
     }
-    public async Task<EmployeeDeletePreview?> GetDeletePreviewAsync(int id)
+    public Task<EmployeeDeletePreview?> GetDeletePreviewAsync(int id, int? clientId = null)
     {
-        return await ReadManagementPreviewAsync(id);
+        return ReadManagementPreviewAsync(id, clientId);
     }
-    public async Task<(bool Ok, string Error)> DeleteAsync(int id)
+    public async Task<(bool Ok, string Error)> DeleteAsync(int id, int? clientId = null, CancellationToken token = default)
     {
-        var preview = await GetDeletePreviewAsync(id);
-        if (preview is null) return (false, "Employee not found.");
-        if (preview.Links.Count > 0) return (false, $"Cannot delete {preview.EmployeeName}. Linked records: {string.Join(" | ", preview.Links)}");
-        await using var db = Connection(); await db.OpenAsync();
-        await db.ExecuteAsync("UPDATE employees SET IsActive=FALSE WHERE Id=@id", new { id });
-        return (true, "");
+        var result = await ApplyGuardedEmployeeDeletionAsync(clientId, [id], null, token);
+        if (result.BlockedEmployees.SingleOrDefault() is not { } blocker) return (true, "");
+        return (false, blocker.EmployeeName.Length == 0 ? "Employee not found."
+            : $"Cannot delete {blocker.EmployeeName}. Linked records: {string.Join(" | ", blocker.Links)}");
     }
 
     public async Task<IEnumerable<EmployeeInfotypeRecord>> GetInfotypesAsync(int employeeId, bool activeOnly = false)
@@ -193,6 +228,8 @@ UNIQUE KEY UX_employee_tax_regime (employee_id, financial_year));");
         var filter = activeOnly ? "AND t.Status='Active'" : "";
         var rows = await db.QueryAsync<EmployeeInfotypeRecord>(InfotypeHistorySql($"t.EmployeeId=@employeeId {filter}"),
             new { employeeId, Action = RecurringSalaryAction });
+        if (!activeOnly)
+            rows = rows.Concat(await SalaryTemplateRevisionStore.ReadEmployeeHistoryAsync(db, employeeId));
         return WithCurrentBasicPay(rows, activeOnly).OrderByDescending(row => row.EffectiveFrom)
             .ThenByDescending(row => row.CreatedAt).ThenByDescending(row => Math.Abs(row.Id));
     }
@@ -2277,7 +2314,7 @@ public record EmployeeImportWorkbook(Dictionary<string, List<List<string>>> Shee
     internal string ForceSalaryActor { get; init; } = "";
     internal string? CleanupActor { get; init; }
     internal Dictionary<int, PayRunRepository.TemplateCleanupReview> TestPayrollReviews { get; init; } = [];
-    internal Dictionary<int, string> TemplatePolicyWitnesses { get; init; } = [];
+    internal Dictionary<int, (string? Policy, long? RecurringRevision)> TemplatePolicyWitnesses { get; init; } = [];
     internal string AssignmentActor { get; set; } = "Bulk Upload";
     internal bool ForceSalaryDefaults => ForceSalaryActor.Length > 0;
     internal Dictionary<int, string> SalaryWitnesses { get; init; } = [];

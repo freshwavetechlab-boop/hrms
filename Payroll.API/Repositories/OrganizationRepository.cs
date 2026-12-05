@@ -414,7 +414,11 @@ WHERE Id = @Id;";
         if (client.Id == 0)
         {
             const string sql = "INSERT INTO clients (Name, Code, ContactPerson, Email, Phone, Address, LogoDataUrl, PayScheduleJson, IsActive) VALUES (@Name, @Code, @ContactPerson, @Email, @Phone, @Address, @LogoDataUrl, @PayScheduleJson, @IsActive); SELECT LAST_INSERT_ID();";
-            client.Id = (int)await connection.ExecuteScalarAsync<long>(sql, client);
+            await using var tx = await connection.BeginTransactionAsync();
+            var clientId = (int)await connection.ExecuteScalarAsync<long>(sql, client, tx);
+            await LeaveAttendanceRepository.SeedNewClientAttendancePolicyAsync(connection, tx, clientId);
+            await tx.CommitAsync();
+            client.Id = clientId;
             await PayrollDataTableStore.SyncClientPayScheduleAsync(connection, client.Id, client.PayScheduleJson);
             return client.Id;
         }
@@ -566,7 +570,8 @@ WHERE Id = @Id;";
 
                 if (existing is null)
                 {
-                    await connection.ExecuteScalarAsync<long>("INSERT INTO clients (Name, Code, ContactPerson, Email, Phone, Address, PayScheduleJson, IsActive) VALUES (@Name, @Code, @ContactPerson, @Email, @Phone, @Address, @PayScheduleJson, @IsActive); SELECT LAST_INSERT_ID();", args, tx);
+                    var clientId = (int)await connection.ExecuteScalarAsync<long>("INSERT INTO clients (Name, Code, ContactPerson, Email, Phone, Address, PayScheduleJson, IsActive) VALUES (@Name, @Code, @ContactPerson, @Email, @Phone, @Address, @PayScheduleJson, @IsActive); SELECT LAST_INSERT_ID();", args, tx);
+                    await LeaveAttendanceRepository.SeedNewClientAttendancePolicyAsync(connection, tx, clientId);
                     inserted++;
                 }
                 else

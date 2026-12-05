@@ -35,7 +35,8 @@ public sealed class EmployeeBulkSalaryInputDatabaseTests
         var today = EmployeeEmploymentRules.Today;
         var month = new DateTime(today.Year, today.Month, 1);
         await db.ExecuteAsync("""
-            ALTER TABLE modulesettings ADD IsEnabled BOOLEAN NOT NULL DEFAULT TRUE;
+            ALTER TABLE modulesettings ADD IsEnabled BOOLEAN NOT NULL DEFAULT TRUE, ADD Id INT NOT NULL DEFAULT 0,
+              ADD CreatedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP;
             ALTER TABLE employee_it0002_personal_data ADD CreatedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP;
             ALTER TABLE employee_it0006_addresses ADD CreatedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP;
             ALTER TABLE employee_it0009_bank_details ADD CreatedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP;
@@ -92,6 +93,10 @@ public sealed class EmployeeBulkSalaryInputDatabaseTests
         var latest = (await repository.GetAsync(42)).Single(employee => employee.Id == 202);
         Assert.Equal(300000m, latest.AnnualCtc);
         Assert.Equal(850m, latest.SalaryComponents["11"]);
+        var payrollOptions = (await repository.GetPayrollOptionsAsync(42)).ToDictionary(employee => employee.Id);
+        Assert.Equal(300000m, payrollOptions[202].AnnualCtc);
+        Assert.Equal(newEmployee.AnnualCtc, payrollOptions[newEmployee.Id].AnnualCtc);
+        Assert.Empty(payrollOptions[202].SalaryComponents);
         Assert.Equal(historyBefore, await OriginalHistory());
 
         var payroll = new PayRunRepository(config, null!);
@@ -117,6 +122,74 @@ public sealed class EmployeeBulkSalaryInputDatabaseTests
         Assert.Equal(22000m, future.SalaryComponents["10"]);
         Assert.Equal(300000m, future.AnnualCtc);
         Assert.Equal(0m, (await LoadPayrollInputs(newEmployee.Id, month.AddMonths(1))).SalaryComponents["11"]);
+    });
+
+    [SyntheticMySqlFact]
+    public Task Bulk_assignment_replaces_a_recurring_template_override_and_keeps_saved_amounts() => WithDatabaseAsync(async connection =>
+    {
+        await using var db = new MySqlConnection(connection);
+        await db.OpenAsync();
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["ConnectionStrings:Default"] = connection }).Build();
+        var repository = await InitializeRepositoryAsync(db, config);
+        const string cleanupActor = "Admin #17";
+        var today = EmployeeEmploymentRules.Today;
+        await db.ExecuteAsync("UPDATE employees SET DateOfJoining=@Start WHERE Id=202; UPDATE employee_it0008_basic_pay SET EffectiveFrom=@Start WHERE EmployeeId=202", new { Start = today.AddMonths(-1).ToString("yyyy-MM-dd") });
+
+        string[] assignmentHeaders = ["Employee ID", "Employee Code", "Salary Template Id", "Assign Salary Template Only", "Assign Payroll Template Policy"];
+        var monthly = Workbook(assignmentHeaders, ["202", "TEST-2", "101", "TRUE", "TRUE"]);
+        var later = Workbook(assignmentHeaders, ["202", "TEST-2", "102", "TRUE", "TRUE"]);
+        var cleanup = Workbook([..assignmentHeaders, "Remove Superseded Test Payroll"], ["202", "TEST-2", "101", "TRUE", "TRUE", "TRUE"]);
+        var recurring = Workbook(["Employee Code", "Salary Template Id", "Salary Apply Mode", "Annual CTC", "Basic [SALARY_INPUT:10]"],
+            ["TEST-2", "102", "Recurring", "396000", "26250"]);
+        var changeCtc = Workbook(["Employee Code", "Salary Apply Mode", "Annual CTC"], ["TEST-2", "Recurring", "408000"]);
+        async Task<EmployeeImportResult> Apply(IFormFile file, EmployeeImportPreflightResult? review = null, string? actor = null)
+        {
+            review ??= await repository.PreflightImportCsvAsync(42, file, "update", cleanupActor: actor);
+            Assert.True(review.CanImport, JsonSerializer.Serialize(review.Rows));
+            var choices = JsonSerializer.Serialize(review.Rows.Select(row => new
+            {
+                row.RowNumber, row.Sheet, action = "update", employeeId = row.MatchedEmployeeId,
+                fieldChoices = row.Changes.ToDictionary(change => change.Field, _ => "useImported")
+            }));
+            return await repository.ImportCsvAsync(42, file, "update", review.ReviewToken, choices, cleanupActor: actor);
+        }
+        async Task AssertCurrent(string template, string policy, decimal ctc, decimal amount)
+        {
+            var employee = (await repository.GetAsync(42)).Single(row => row.Id == 202);
+            Assert.Equal((template, policy, ctc, amount), (employee.SalaryStructureId, employee.SalaryTemplatePolicyId, employee.AnnualCtc, employee.SalaryComponents["10"]));
+        }
+
+        Assert.Empty((await Apply(monthly)).Errors);
+        Assert.Empty((await Apply(recurring)).Errors);
+        await AssertCurrent("102", "101", 396000m, 26250m);
+        var review = await repository.PreflightImportCsvAsync(42, monthly, "update");
+        var change = Assert.Single(Assert.Single(review.Rows).Changes);
+        Assert.Equal(("salaryTemplateId", "102", "101"), (change.Field, change.OldValue, change.NewValue));
+        Assert.Empty((await Apply(changeCtc)).Errors);
+        Assert.Contains((await Apply(monthly, review)).Errors, error => error.Contains("changed after review", StringComparison.Ordinal));
+        Assert.Equal(1, (await Apply(monthly)).Updated);
+        await AssertCurrent("101", "101", 408000m, 26250m);
+        Assert.Empty(Assert.Single((await repository.PreflightImportCsvAsync(42, monthly, "update")).Rows).Changes);
+        Assert.Equal(1, (await Apply(later)).Updated);
+        await AssertCurrent("102", "102", 408000m, 26250m);
+        Assert.Equal(1, (await Apply(monthly)).Updated);
+        await AssertCurrent("101", "101", 408000m, 26250m);
+
+        Assert.Empty((await Apply(recurring)).Errors);
+        var cleanupReview = await repository.PreflightImportCsvAsync(42, cleanup, "update", cleanupActor: cleanupActor);
+        Assert.Equal(1, (await Apply(cleanup, cleanupReview, cleanupActor)).Updated);
+        await AssertCurrent("101", "101", 396000m, 26250m);
+        var history = (await db.QueryAsync<(string Status, string DataJson)>("""
+            SELECT Status, CAST(DataJson AS CHAR) FROM employee_infotype_records
+            WHERE EmployeeId=202 AND InfotypeCode='0008' AND ActionType='Recurring Salary Input'
+            """)).ToList();
+        Assert.Single(history, row => row.Status == "Active");
+        Assert.Contains(history, row =>
+        {
+            if (row.Status != "Historical") return false;
+            using var state = JsonDocument.Parse(row.DataJson);
+            return state.RootElement.GetProperty("RecurringInputs").GetProperty("TemplateId").GetString() == "102";
+        });
     });
 
     [SyntheticMySqlFact]
@@ -207,6 +280,7 @@ public sealed class EmployeeBulkSalaryInputDatabaseTests
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["ConnectionStrings:Default"] = connection }).Build();
         var repository = await InitializeRepositoryAsync(db, config);
         await new PayRunRepository(config, null!).InitializeAsync();
+        await new WorkflowRepository(config).InitializeAsync();
         await db.ExecuteAsync("""
             DELETE FROM employee_it0008_basic_pay WHERE EmployeeId=201;
             DELETE FROM employeesalarycomponents WHERE EmployeeId=201;
@@ -215,13 +289,23 @@ public sealed class EmployeeBulkSalaryInputDatabaseTests
             CREATE TABLE notification_queue(Id INT PRIMARY KEY,ClientId INT,EventCode VARCHAR(60),ResourceType VARCHAR(60),ResourceId VARCHAR(100),Status VARCHAR(40),SentAt DATETIME,ErrorMessage TEXT);
             INSERT INTO payruns(Id,ClientId,PayPeriod,PayDate,RunCode,TotalWorkingDays,Status) VALUES
             (801,42,'2026-10','2026-11-01','REGULAR',31,'Partially Paid'),(802,42,'2026-09','2026-10-01','REGULAR',30,'Approved'),
-            (803,42,'2026-11','2026-12-01','REGULAR',30,'Paid'),(804,42,'2026-12','2027-01-01','REGULAR',31,'Draft');
+            (803,42,'2026-11','2026-12-01','REGULAR',30,'Paid'),(804,42,'2026-12','2027-01-01','REGULAR',31,'Draft'),
+            (807,42,'2027-03','2027-04-01','REGULAR',31,'Pending Approval'),(808,42,'2027-04','2027-05-01','REGULAR',30,'Pending Approval');
             INSERT INTO payrunemployees(Id,PayRunId,EmployeeId,ClientId,EmployeeCode,EmployeeName,PayableDays,PaymentStatus,GrossPay,NetPay,DetailsJson) VALUES
             (1,801,201,42,'TEST-1','First One',31,'Paid',0,0,'[{"Id":"NET_PAY","salaryTemplateId":"102"}]'),
             (2,801,202,42,'TEST-2','Second Two',31,'Pending',200,200,'[]'),
             (3,802,201,42,'TEST-1','First One',30,'Pending',40,40,'[]'),
             (4,803,201,42,'TEST-1','First One',30,'Paid',55,55,'[{"Id":"NET_PAY","salaryTemplateId":"101"}]'),
-            (5,804,201,42,'TEST-1','First One',31,'Pending',60,60,'[]');
+            (5,804,201,42,'TEST-1','First One',31,'Pending',60,60,'[]'),
+            (10,804,202,42,'TEST-2','Second Two',31,'Pending',70,70,'[]'),
+            (11,807,201,42,'TEST-1','First One',31,'Pending',80,80,'[]'),
+            (12,808,201,42,'TEST-1','First One',30,'Pending',90,90,'[]'),
+            (13,808,202,42,'TEST-2','Second Two',30,'Pending',100,100,'[]');
+            INSERT INTO workflowinstances(Id,WorkflowId,ResourceType,ResourceId,RequestorUserId,PayloadJson) VALUES
+                (41,1,'PayRun','807',17,'{}'),(42,1,'PayRun','808',17,'{}'),(43,1,'PayRun','999',17,'{}');
+            INSERT INTO workflowtasks(Id,InstanceId,StageId,ApproverUserId) VALUES(41,41,1,18),(42,42,1,18),(43,43,1,18);
+            INSERT INTO ResourceStates(ResourceType,ResourceId,CurrentState,WorkflowInstanceId) VALUES
+                ('PayRun','807','Pending Approval',41),('PayRun','808','Pending Approval',42);
             INSERT INTO payrunemployeelines(PayRunEmployeeId,PayRunId,EmployeeId,ComponentCode,Amount)
                 SELECT Id,PayRunId,EmployeeId,'BASIC',NetPay FROM payrunemployees;
             INSERT INTO payroll_calculation_traces(PayRunId,EmployeeId,ComponentCode,ComponentName,TraceOrder) VALUES(801,201,'BASIC','Basic',1);
@@ -242,39 +326,49 @@ public sealed class EmployeeBulkSalaryInputDatabaseTests
         var plain = await repository.PreflightImportCsvAsync(42, ordinary, "update");
         var assigned = await repository.ImportCsvAsync(42, ordinary, "update", plain.ReviewToken, Accept(plain));
         Assert.Empty(assigned.Errors);
-        Assert.Equal(5, await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM payrunemployees"));
+        Assert.Equal(9, await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM payrunemployees"));
         Assert.False((await repository.PreflightImportCsvAsync(42, cleanup, "update")).CanImport);
         Assert.NotEmpty((await repository.ImportCsvAsync(42, cleanup, "update", null, null, cleanupActor:actor)).Errors);
         var review = await repository.PreflightImportCsvAsync(42, cleanup, "update", cleanupActor:actor);
         var row = Assert.Single(review.Rows);
         Assert.Equal("removeTestPayslips", Assert.Single(row.Changes).Field);
-        Assert.Collection(row.TestPayslips!, paid => Assert.Equal((801,true,false), (paid.RunId,paid.Paid,paid.Legacy)),
-            unpaid => Assert.Equal((802,false,true), (unpaid.RunId,unpaid.Paid,unpaid.Legacy)),
-            sameTemplate => Assert.Equal((803,true,false), (sameTemplate.RunId,sameTemplate.Paid,sameTemplate.Legacy)));
+        Assert.Equal(new[]
+        {
+            (801, true, false, "Partially Paid"), (802, false, true, "Approved"), (803, true, false, "Paid"),
+            (804, false, true, "Draft"), (807, false, true, "Pending Approval"), (808, false, true, "Pending Approval"),
+        }, row.TestPayslips!.Select(slip => (slip.RunId, slip.Paid, slip.Legacy, slip.RunStatus)));
         Assert.NotEmpty((await repository.ImportCsvAsync(42, cleanup, "update", review.ReviewToken, Accept(review), cleanupActor:"Admin #18")).Errors);
         await db.ExecuteAsync("UPDATE payrunemployees SET GrossPay=1,NetPay=1 WHERE Id=1");
         var stale = await repository.ImportCsvAsync(42, cleanup, "update", review.ReviewToken, Accept(review), cleanupActor:actor);
         Assert.Contains(stale.Errors, message => message.Contains("changed after", StringComparison.Ordinal));
-        Assert.Equal(5, await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM payrunemployees"));
+        Assert.Equal(9, await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM payrunemployees"));
         // A delivery claimed after preview must roll everything back, even after the first run's deletion.
         await db.ExecuteAsync("INSERT INTO notification_queue VALUES(3,42,'PAYSLIP.SEND','PayRunEmployee','3','Processing',NULL,NULL)");
         review = await repository.PreflightImportCsvAsync(42, cleanup, "update", cleanupActor:actor);
         var busy = await repository.ImportCsvAsync(42, cleanup, "update", review.ReviewToken, Accept(review), cleanupActor:actor);
         Assert.Contains(busy.Errors, message => message.Contains("being sent", StringComparison.Ordinal));
-        Assert.Equal(5, await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM payrunemployees"));
+        Assert.Equal(9, await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM payrunemployees"));
         Assert.Equal("Pending", await db.ExecuteScalarAsync<string>("SELECT Status FROM notification_queue WHERE Id=1"));
         await db.ExecuteAsync("UPDATE notification_queue SET Status='Sent', SentAt=UTC_TIMESTAMP() WHERE Id=3");
         review = await repository.PreflightImportCsvAsync(42, cleanup, "update", cleanupActor:actor);
         var result = await repository.ImportCsvAsync(42, cleanup, "update", review.ReviewToken, Accept(review), cleanupActor:actor);
         Assert.True(result.Errors.Count == 0, string.Join(" | ", result.Errors));
         Assert.Equal(1,result.Updated);
-        Assert.Equal(new[] {2,5}, await db.QueryAsync<int>("SELECT Id FROM payrunemployees ORDER BY Id"));
+        Assert.Equal(new[] {2,10,13}, await db.QueryAsync<int>("SELECT Id FROM payrunemployees ORDER BY Id"));
         Assert.Equal(("Approved",200m),await db.QuerySingleAsync<(string,decimal)>("SELECT Status,NetPay FROM payruns WHERE Id=801"));
         Assert.Equal(("Superseded",0m,"CLEANED-802"),await db.QuerySingleAsync<(string,decimal,string)>("SELECT Status,NetPay,RunCode FROM payruns WHERE Id=802"));
+        Assert.Equal(("Draft",70m), await db.QuerySingleAsync<(string,decimal)>("SELECT Status,NetPay FROM payruns WHERE Id=804"));
+        Assert.Equal(("Superseded",0m,"CLEANED-807"), await db.QuerySingleAsync<(string,decimal,string)>("SELECT Status,NetPay,RunCode FROM payruns WHERE Id=807"));
+        Assert.Equal(("Draft",100m), await db.QuerySingleAsync<(string,decimal)>("SELECT Status,NetPay FROM payruns WHERE Id=808"));
+        Assert.Equal(new[] {"Cancelled","Cancelled","Pending"}, await db.QueryAsync<string>("SELECT Status FROM workflowinstances ORDER BY Id"));
+        Assert.Equal(new[] {"Cancelled","Cancelled","Pending"}, await db.QueryAsync<string>("SELECT Status FROM workflowtasks ORDER BY Id"));
+        Assert.Equal(new[] {("Superseded",17), ("Draft",17)},
+            await db.QueryAsync<(string,int)>("SELECT CurrentState,ModifiedBy FROM ResourceStates WHERE WorkflowInstanceId IS NULL ORDER BY ResourceId"));
+        Assert.Equal(new long[] {41,42}, await db.QueryAsync<long>("SELECT InstanceId FROM workflowhistory WHERE ActorUserId=17 AND Action='Test Payroll Cleanup' ORDER BY InstanceId"));
         Assert.Equal(new[] {"Cancelled","PayslipPdfPending","Sent"}, await db.QueryAsync<string>("SELECT Status FROM notification_queue ORDER BY Id"));
         Assert.Equal(new[] {"Approved","Applied"},await db.QueryAsync<string>("SELECT Status FROM payrolladjustments ORDER BY Id"));
         Assert.Equal(0,await db.ExecuteScalarAsync<int>("SELECT (SELECT COUNT(*) FROM tax_computation_snapshots)+(SELECT COUNT(*) FROM payroll_calculation_traces)+(SELECT COUNT(*) FROM payroll_validation_issues)+(SELECT COUNT(*) FROM payrunemployeelines WHERE PayRunEmployeeId IN (1,3))"));
-        Assert.Equal(3,await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM payrun_step_logs WHERE StepName='Removed test payslip' AND PerformedBy=@actor", new { actor }));
+        Assert.Equal(6,await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM payrun_step_logs WHERE StepName='Removed test payslip' AND PerformedBy=@actor", new { actor }));
         Assert.Equal(0m,await db.ExecuteScalarAsync<decimal>("SELECT AnnualCtc FROM employees WHERE Id=201"));
         var report = await new ReportingRepository(config).RunAsync("salary-register", new() { ClientId=42, Month="2026-10" });
         Assert.Equal("TEST-2",Assert.Single(report.Rows)["Employee Code"]);
@@ -312,7 +406,7 @@ public sealed class EmployeeBulkSalaryInputDatabaseTests
         var entireResult = await repository.ImportCsvAsync(42, entireRoster, "update", entireReview.ReviewToken, Accept(entireReview), cleanupActor:actor);
         Assert.True(entireResult.Errors.Count == 0, string.Join(" | ", entireResult.Errors));
         Assert.Equal(2, entireResult.Updated);
-        Assert.Equal(new[] {5}, await db.QueryAsync<int>("SELECT Id FROM payrunemployees ORDER BY Id"));
+        Assert.Empty(await db.QueryAsync<int>("SELECT Id FROM payrunemployees ORDER BY Id"));
         Assert.Equal("Superseded", await db.ExecuteScalarAsync<string>("SELECT Status FROM payruns WHERE Id=805"));
         Assert.Equal("payslip_design:42", await db.ExecuteScalarAsync<string>("SELECT ModuleCode FROM modulesettings"));
     });
@@ -639,6 +733,44 @@ public sealed class EmployeeBulkSalaryInputDatabaseTests
         var retryResult = await repository.ImportCsvAsync(42, equalAmount, "update", retry.ReviewToken, "[]");
         Assert.Empty(retryResult.Errors);
         Assert.Equal(0, retryResult.Updated);
+    });
+
+    [SyntheticMySqlFact]
+    public Task Set_annual_ctc_updates_only_the_selected_employees_and_keeps_saved_pay_inputs() => WithDatabaseAsync(async connection =>
+    {
+        await using var db = new MySqlConnection(connection);
+        await db.OpenAsync();
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["ConnectionStrings:Default"] = connection }).Build();
+        var repository = await InitializeRepositoryAsync(db, config);
+        await db.ExecuteAsync("""
+            UPDATE employees SET SalaryStructureId='' WHERE Id=201;
+            DELETE FROM employee_it0008_basic_pay WHERE EmployeeId=201;
+            INSERT INTO employee_infotype_records
+                (EmployeeId,ClientId,InfotypeCode,InfotypeName,ActionType,EffectiveFrom,Status,DataJson)
+            VALUES(202,42,'0008','Basic Pay','Recurring Salary Input','2026-10-01','Active',
+                '{"RecurringInputs":{"TemplateId":null,"PolicyAtAssignment":null,"AnnualCtc":250000,"Inputs":{"11":{"Code":"TEL_ALLOW","Amount":850}}}}');
+            INSERT INTO clients(Id,Name) VALUES(43,'Other client');
+            INSERT INTO employees(Id,ClientId,EmployeeCode,FirstName,AnnualCtc) VALUES(203,43,'OUTSIDE','Third',200000);
+            """);
+        var actor = new AuthUser { Id = 1, ClientId = 42, Email = "synthetic-admin@example.test", IsActive = true, Permissions = ["employees.manage"] };
+        async Task<string> OriginalRows() => JsonSerializer.Serialize(await db.QueryAsync("SELECT * FROM employee_it0008_basic_pay ORDER BY Id"));
+        var original = await OriginalRows();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => repository.SetAnnualCtcAsync(42, [201, 203], "0", actor));
+        Assert.Equal(1, await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM employee_infotype_records"));
+
+        var result = await repository.SetAnnualCtcAsync(42, [201, 202], "0", actor);
+        Assert.Equal(2, result.Updated);
+        Assert.Equal(0, result.Unchanged);
+        Assert.Equal(2, (await repository.SetAnnualCtcAsync(42, [201, 202], "0", actor)).Unchanged);
+        Assert.All(await repository.GetPayrollOptionsAsync(42), row => Assert.Equal(0m, row.AnnualCtc));
+        Assert.Equal(300000m, await db.ExecuteScalarAsync<decimal>("SELECT AnnualCtc FROM employees WHERE Id=201"));
+        Assert.Equal(200000m, await db.ExecuteScalarAsync<decimal>("SELECT AnnualCtc FROM employees WHERE Id=203"));
+        Assert.Equal(original, await OriginalRows());
+        Assert.Equal(850m, await db.ExecuteScalarAsync<decimal>("""
+            SELECT JSON_EXTRACT(DataJson,'$.RecurringInputs.Inputs."11".Amount') FROM employee_infotype_records
+            WHERE EmployeeId=202 AND Status='Active'
+            """));
+        Assert.Equal(2, await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM employee_audit_trail WHERE FieldName='AnnualCtc'"));
     });
 
     private static async Task WithDatabaseAsync(Func<string, Task> check)

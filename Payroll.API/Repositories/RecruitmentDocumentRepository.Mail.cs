@@ -50,7 +50,10 @@ VALUES('RECRUITMENT_OFFER_SEND_DEFAULT','Released offer letter','Offer letter - 
         await using var db=Db();await db.OpenAsync();await EnsureAsync(db);
         await using var tx=await db.BeginTransactionAsync();
         await db.ExecuteScalarAsync<int>("SELECT Id FROM clients WHERE Id=@Id AND IsActive=TRUE FOR UPDATE",new{Id=clientId},tx);
-        return await ReviewReleaseAndEmailAsync(db,tx,clientId,request,user);
+        var items = await ReviewReleaseAndEmailAsync(db,tx,clientId,request,user);
+        if (items.Any(item => item.Status == "Ready"))
+            _ = RecruitmentDocumentCollectionMail.BuildUploadUrl(configuration, "configuration-check");
+        return items;
     }
 
     public async Task<RecruitmentOfferMailJob> SubmitOfferMailAsync(int clientId,RecruitmentOfferMailRequest request,AuthUser user)
@@ -87,6 +90,8 @@ VALUES('RECRUITMENT_OFFER_SEND_DEFAULT','Released offer letter','Offer letter - 
             return await BuildStoredMailJobAsync(db,previous,tx);
         }
         var items=await ReviewReleaseAndEmailAsync(db,tx,clientId,request,user);
+        if (items.Any(item => item.Status == "Ready"))
+            _ = RecruitmentDocumentCollectionMail.BuildUploadUrl(configuration, "configuration-check");
         if(request.ReleaseBeforeSend)
         {
             foreach(var item in items.Where(item=>item.Status=="Ready"))
@@ -97,7 +102,7 @@ VALUES('RECRUITMENT_OFFER_SEND_DEFAULT','Released offer letter','Offer letter - 
             var releaseIds=items.Where(item=>item.Status=="Ready"&&item.NeedsRelease).Select(item=>item.RosterId).ToList();
             if(releaseIds.Count>0)
             {
-                await ReleaseDocumentsInTransactionAsync(db,tx,clientId,new(){Ids=releaseIds,ApplySignature=request.ApplySignature,Revisions=request.Revisions},user);
+                await ReleaseDocumentsInTransactionAsync(db,tx,clientId,new(){Ids=releaseIds,ApplySignature=request.ApplySignature,Revisions=request.Revisions},user,returnPdfBytes:false);
                 items=await ReviewOfferMailAsync(db,tx,clientId,request,user);
                 if(items.Any(item=>item.Status is not("Ready" or "Skipped")))
                     throw new InvalidOperationException("The current offer could not be released for email. Refresh and review its details before sending.");
@@ -111,7 +116,6 @@ VALUES('RECRUITMENT_OFFER_SEND_DEFAULT','Released offer letter','Offer letter - 
         {
             if(documentCollections is null) throw new InvalidOperationException("Document collection is unavailable. Please retry after the service is configured.");
             if(!request.Resend && request.DocumentRequests is not {Count:>0}) throw new InvalidOperationException("Select the documents to request before sending offer letters.");
-            _=RecruitmentDocumentCollectionMail.BuildUploadUrl(configuration,"configuration-check");
             if(configuration.GetValue<bool>("OutboundDelivery:Suppressed")) throw new InvalidOperationException("Outbound delivery is suppressed for this application instance.");
             if(await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM notification_smtp_settings WHERE Id=1 AND IsEnabled=TRUE AND DeliveryPaused=FALSE AND Host<>'' AND FromEmail<>''",transaction:tx)!=1)
                 throw new InvalidOperationException("Email delivery is not configured or is paused. Review Settings > Notifications.");

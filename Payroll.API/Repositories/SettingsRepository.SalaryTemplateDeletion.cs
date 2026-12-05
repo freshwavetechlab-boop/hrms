@@ -48,6 +48,8 @@ FROM salarystructurelines WHERE StructureId=@templateId ORDER BY SortOrder,Id" +
         if (!deleting || version != expectedVersion || mappings.Count != 0) return (preview, false);
 
         await PayrollDataTableStore.ReserveDeletedTemplateIdAsync(db, tx, clientId, templateId);
+        await SalaryTemplateRevisionStore.DeletePendingAsync(db, tx, clientId, templateId);
+        await DeleteSalaryTemplateDraftAsync(db, tx, clientId, templateId);
         await db.ExecuteAsync("DELETE FROM salarystructurelines WHERE StructureId=@templateId", args, tx);
         if (await db.ExecuteAsync("DELETE FROM salarystructures WHERE Id=@templateId", args, tx) != 1)
             throw new DBConcurrencyException("The salary template changed during deletion. Refresh the list.");

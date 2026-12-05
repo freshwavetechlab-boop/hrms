@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { Button, Drawer, Space } from 'antd'
 import { RobotOutlined } from '@ant-design/icons'
+import RecruitmentJdTemplateDownload from './RecruitmentJdTemplateDownload'
 import { useAuthSession } from './AuthGate'
 import { useSessionPreference } from '../hooks/useRecruitmentPreferences'
 import InlineRecruitmentWorkflow from './agentic/InlineRecruitmentWorkflow'
@@ -32,7 +33,7 @@ export default function RecruitmentJobDescriptionAgent({ open, clientId, clientN
   const close = () => { pause(); onClose() }
   return <Drawer className="recruitment-agentic-drawer is-conversation" zIndex={1500} open={open} width="min(820px, 100vw)" destroyOnClose onClose={close}
     title={<span><RobotOutlined /> JD agent · {clientName}</span>}
-    footer={<div className="recruitment-agentic-footer"><span>{clientName} · Hiring request, JD &amp; ATS</span><Button onClick={close}>Close</Button></div>}>
+    footer={<div className="recruitment-agentic-footer"><span>{clientName} · Hiring request, JD &amp; ATS</span><Space wrap><RecruitmentJdTemplateDownload /><Button onClick={close}>Close</Button></Space></div>}>
     <div className="agentic-conversation-main">
       {session?.paused ? <div className="agentic-resume-draft"><p>Your JD answers are saved.</p><Space><Button type="primary" onClick={() => setSession(current => current ? { ...current, paused: false } : current)}>Resume JD</Button><Button onClick={start}>Start new</Button></Space></div>
         : open && session && <InlineRecruitmentWorkflow key={session.id} task="jd" sessionId={session.id} clientId={clientId} clientName={clientName}

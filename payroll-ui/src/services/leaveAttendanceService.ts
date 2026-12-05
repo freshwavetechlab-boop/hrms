@@ -36,12 +36,18 @@ export async function deleteGeoFenceRule(clientId: number, id: number) {
 }
 export const getAttendanceGroups = (clientId = 0) => getJson<AttendanceGroup[]>(`/api/leave-attendance/groups${clientId ? `?clientId=${clientId}` : ''}`, [])
 export const getAttendanceGroupsResult = (clientId = 0) => getJsonResult<AttendanceGroup[]>(`/api/leave-attendance/groups${clientId ? `?clientId=${clientId}` : ''}`, [], { loader: false, toast: false })
+export type DefaultPayrollAttendancePolicy = {
+  clientId: number; isConfigured: boolean; workWeek: string; attendanceCycleStartDay: number; attendanceCycleEndDay: number; payrollReportGenerationDay?: number
+}
+export const getDefaultPayrollAttendancePolicyResult = (clientId: number) => getJsonResult<DefaultPayrollAttendancePolicy | null>(
+  `/api/leave-attendance/attendance-policy/default?${new URLSearchParams({ clientId: String(clientId), forPayroll: 'true' })}`, null,
+  { loader: false, toast: false, cache: 'no-store' })
 export type AttendancePolicyReassignment = { employeeId: number; fromGroupIds: number[] }
 export type AttendancePolicyReassignmentRequest = { reassignments?: AttendancePolicyReassignment[] }
 export async function saveAttendanceGroup(group: AttendanceGroup & AttendancePolicyReassignmentRequest) {
   return postJson('/api/leave-attendance/groups', group, null as AttendanceGroup | null)
 }
-export async function saveAttendanceGroupBatch(group: Pick<AttendanceGroup, 'attendanceMode' | 'allowedShiftIds' | 'shiftId' | 'policyBatchId' | 'clientId' | 'name' | 'workWeek' | 'attendanceCycleStartDay' | 'attendanceCycleEndDay' | 'payrollReportGenerationDay' | 'isActive' | 'employeeIds'> & { workLocationIds: number[]; departments: string[]; designations: string[] } & AttendancePolicyReassignmentRequest) {
+export async function saveAttendanceGroupBatch(group: Pick<AttendanceGroup, 'attendanceMode' | 'allowedShiftIds' | 'shiftId' | 'policyBatchId' | 'clientId' | 'name' | 'workWeek' | 'attendanceCycleStartDay' | 'attendanceCycleEndDay' | 'attendanceCutoffDay' | 'payrollReportGenerationDay' | 'isActive' | 'employeeIds'> & { existingGroupId?: number; workLocationIds: number[]; departments: string[]; designations: string[] } & AttendancePolicyReassignmentRequest) {
   return postJson('/api/leave-attendance/groups/batch', group, [] as AttendanceGroup[])
 }
 export async function deleteAttendanceGroup(clientId: number, id: number) {
@@ -50,7 +56,7 @@ export async function deleteAttendanceGroup(clientId: number, id: number) {
 }
 export const getMonthlyAttendance = (clientId: number, month: string, workLocationId = 0) => getJson<EmployeeMonthlyAttendance[]>(`/api/leave-attendance/attendance/monthly?${new URLSearchParams({ clientId: String(clientId), month, ...(workLocationId ? { workLocationId: String(workLocationId) } : {}) })}`, [])
 export const getAttendanceReviewContext = (clientId: number, month: string, workLocationId = 0) => getJson<AttendanceReviewContext>(`/api/leave-attendance/attendance/context?${new URLSearchParams({ clientId: String(clientId), month, ...(workLocationId ? { workLocationId: String(workLocationId) } : {}) })}`, reviewContextFallback)
-export const getMonthlyAttendanceResult = (clientId: number, month: string, workLocationId = 0, includeBeforeJoiningDate = false) => getJsonResult<EmployeeMonthlyAttendance[]>(`/api/leave-attendance/attendance/monthly?${new URLSearchParams({ clientId: String(clientId), month, ...(workLocationId ? { workLocationId: String(workLocationId) } : {}), ...(includeBeforeJoiningDate ? { includeBeforeJoiningDate: 'true' } : {}) })}`, [])
+export const getMonthlyAttendanceResult = (clientId: number, month: string, workLocationId = 0, includeBeforeJoiningDate = false, includePresentCalculation = false) => getJsonResult<EmployeeMonthlyAttendance[]>(`/api/leave-attendance/attendance/monthly?${new URLSearchParams({ clientId: String(clientId), month, ...(workLocationId ? { workLocationId: String(workLocationId) } : {}), ...(includeBeforeJoiningDate ? { includeBeforeJoiningDate: 'true' } : {}), ...(includePresentCalculation ? { includePresentCalculation: 'true' } : {}) })}`, [])
 export const getAttendanceReviewContextResult = (clientId: number, month: string, workLocationId = 0) => getJsonResult<AttendanceReviewContext>(`/api/leave-attendance/attendance/context?${new URLSearchParams({ clientId: String(clientId), month, ...(workLocationId ? { workLocationId: String(workLocationId) } : {}) })}`, reviewContextFallback)
 export async function saveMonthlyAttendance(clientId: number, month: string, rows: EmployeeMonthlyAttendance[], options: { background?: boolean; allowBeforeJoiningDate?: boolean } = {}) {
   return postJson('/api/leave-attendance/attendance/monthly', { clientId, month, rows, ...(options.allowBeforeJoiningDate ? { allowBeforeJoiningDate: true } : {}) }, [] as EmployeeMonthlyAttendance[], { timeoutMs: 180000, timeoutMessage: 'Monthly attendance save could not be confirmed. Refresh the review before retrying.', ...(options.background ? { loader: false, toast: false } : {}) })
@@ -86,9 +92,9 @@ export const startLeaveTypeImport = (clientId: number, file: File) => {
   const body = new FormData()
   body.append('clientId', String(clientId))
   body.append('file', file)
-  return postForm<BulkImportStatus>('/api/leave-attendance/leave-types/import-jobs', body, { jobId: '', state: 'Failed', totalRows: 0, completedRows: 0, inserted: 0, updated: 0, errors: [] }, { toast: false })
+  return postForm<BulkImportStatus>('/api/leave-attendance/leave-types/import-jobs', body, { jobId: '', state: 'Failed', totalRows: 0, completedRows: 0, inserted: 0, updated: 0, errors: [] }, { toast: false, loader: false })
 }
-export const getLeaveTypeImportJob = (jobId: string) => getJson<BulkImportStatus>(`/api/leave-attendance/leave-types/import-jobs/${jobId}`, { jobId, state: 'Failed', totalRows: 0, completedRows: 0, inserted: 0, updated: 0, errors: ['Import job not found.'] })
+export const getLeaveTypeImportJob = (jobId: string) => getJson<BulkImportStatus>(`/api/leave-attendance/leave-types/import-jobs/${jobId}`, { jobId, state: 'Failed', totalRows: 0, completedRows: 0, inserted: 0, updated: 0, errors: ['Import job not found.'] }, { loader: false })
 export const getHolidays = (clientId: number, year?: number, workLocationId?: number) => getJson<Holiday[]>(`/api/leave-attendance/holidays?${new URLSearchParams({ clientId: String(clientId), ...(year ? { year: String(year) } : {}), ...(workLocationId ? { workLocationId: String(workLocationId) } : {}) })}`, [])
 export async function saveHoliday(holiday: Holiday) {
   return postJson('/api/leave-attendance/holidays', holiday, null as Holiday | null, { toast: false })
@@ -102,9 +108,9 @@ export const startHolidayImport = (clientId: number, file: File) => {
   const body = new FormData()
   body.append('clientId', String(clientId))
   body.append('file', file)
-  return postForm<BulkImportStatus>('/api/leave-attendance/holidays/import-jobs', body, { jobId: '', state: 'Failed', totalRows: 0, completedRows: 0, inserted: 0, updated: 0, errors: [] }, { toast: false })
+  return postForm<BulkImportStatus>('/api/leave-attendance/holidays/import-jobs', body, { jobId: '', state: 'Failed', totalRows: 0, completedRows: 0, inserted: 0, updated: 0, errors: [] }, { toast: false, loader: false })
 }
-export const getHolidayImportJob = (jobId: string) => getJson<BulkImportStatus>(`/api/leave-attendance/holidays/import-jobs/${jobId}`, { jobId, state: 'Failed', totalRows: 0, completedRows: 0, inserted: 0, updated: 0, errors: ['Import job not found.'] })
+export const getHolidayImportJob = (jobId: string) => getJson<BulkImportStatus>(`/api/leave-attendance/holidays/import-jobs/${jobId}`, { jobId, state: 'Failed', totalRows: 0, completedRows: 0, inserted: 0, updated: 0, errors: ['Import job not found.'] }, { loader: false })
 export const leaveBalanceSampleUrl = (clientId: number) => apiUrl(`/api/leave-attendance/import-balances/sample?clientId=${clientId}`)
 export const downloadLeaveBalanceSample = (clientId: number) => getBlob(`/api/leave-attendance/import-balances/sample?clientId=${clientId}`)
 export async function previewLeaveBalanceImport(clientId: number, file: File, encoding: string, mapping?: LeaveBalanceImportMapping, onProgress: (percent: number) => void = () => {}) {

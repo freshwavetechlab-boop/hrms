@@ -29,6 +29,9 @@ public sealed class SelectedClientScopeMiddleware(RequestDelegate next)
         if (path.StartsWith("/api/auth/", StringComparison.OrdinalIgnoreCase)) { await next(context); return; }
         if (path.Equals("/api/clients", StringComparison.OrdinalIgnoreCase) && HttpMethods.IsGet(context.Request.Method))
         { await next(context); return; } // This endpoint explicitly returns assigned clients.
+        // The statutory wage ceiling table is global. Its GET endpoint checks statutory permission.
+        if (HttpMethods.IsGet(context.Request.Method) && path.TrimEnd('/').Equals("/api/payroll/pf-wage-ceilings", StringComparison.OrdinalIgnoreCase))
+        { await next(context); return; }
         // The bell requests the user's jobs together. The feed enforces both the requester
         // id and assigned-client list; a request selecting a particular client still goes through normal scoping.
         if (HttpMethods.IsGet(context.Request.Method) && path.Equals("/api/employees/import-jobs", StringComparison.OrdinalIgnoreCase)

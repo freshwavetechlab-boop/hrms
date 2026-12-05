@@ -56,6 +56,8 @@ public partial class PayRunRepository
             || request.AdjustmentIds.Any(id => id <= 0) || request.AdjustmentIds.Distinct().Count() != request.AdjustmentIds.Count
             || request.AttendanceGroupIds.Any(id => id <= 0) || request.AttendanceGroupIds.Distinct().Count() != request.AttendanceGroupIds.Count)
             throw new PayRunRetryConflictException("Retry requires the original explicit employee and adjustment selections. An implicit all-employees, overlapping or invalid exclusion request cannot be retried.");
+        try { _ = RequireDefaultRegularScopeSelection(request); }
+        catch (InvalidOperationException error) { throw new PayRunRetryConflictException(error.Message); }
         var groups = SelectedPayRunDraft.Groups(request);
         if (request.AttendanceGroupId < 0 || request.AttendanceGroupId > 0 && !groups.Contains(request.AttendanceGroupId)
             || groups.Length == 0 && string.IsNullOrWhiteSpace(request.AttendancePolicyBatchId)
@@ -151,9 +153,14 @@ VALUES(@Id,0,@Step,UTC_TIMESTAMP(),UTC_TIMESTAMP(),@Proof,@Before,@After,@After,
         if (await db.ExecuteScalarAsync<int?>("SELECT IsActive FROM clients WHERE Id=@ClientId FOR UPDATE", new { run.ClientId }, tx) != 1)
             throw new PayRunRetryConflictException("The payroll client is missing or inactive. No retry calculation was started.");
         var ids = request.IncludedEmployeeIds.ToArray();
+        var defaultScope = DefaultPayrollAttendanceScope.IsSelected(run.ClientId, request.AttendancePolicyBatchId);
+        var eligibility = defaultScope ? DefaultPayrollAttendanceScope.EligibleUnassignedSql("e", "@PayPeriod")
+            : EmployeeEmploymentRules.EligibleInPolicyCycle("e", "@PayPeriod");
         var eligible = (await db.QueryAsync<int>("SELECT e.Id FROM employees e WHERE e.ClientId=@ClientId AND e.Id IN @Ids AND "
-            + EmployeeEmploymentRules.EligibleInPolicyCycle("e", "@PayPeriod") + " ORDER BY e.Id FOR UPDATE", new { run.ClientId, run.PayPeriod, Ids = ids }, tx)).ToHashSet();
-        if (!eligible.SetEquals(ids)) throw new PayRunRetryConflictException("A saved selected employee is missing, outside this client or ineligible for this month. Retry will not silently remove or add employees.");
+            + eligibility + " ORDER BY e.Id FOR UPDATE", new { run.ClientId, run.PayPeriod, Ids = ids }, tx)).ToHashSet();
+        if (!eligible.SetEquals(ids)) throw new PayRunRetryConflictException(defaultScope
+            ? "A saved selected employee is no longer eligible for this client's Default Attendance Policy. Retry cannot change the saved employee selection."
+            : "A saved selected employee is missing, outside this client or ineligible for this month. Retry will not silently remove or add employees.");
         var other = await db.QueryFirstOrDefaultAsync<int?>(@"SELECT Id FROM payruns WHERE Id<>@Id AND ClientId=@ClientId AND PayPeriod=@PayPeriod
 AND RunType='Regular' AND Status IN ('AwaitingProcessing','Queued','Processing') LIMIT 1", new { run.Id, run.ClientId, run.PayPeriod }, tx);
         if (other.HasValue) throw new PayRunRetryConflictException($"Payroll {other} is already queued or processing for this client/month. Refresh that run before retrying this one.");
@@ -161,16 +168,19 @@ AND RunType='Regular' AND Status IN ('AwaitingProcessing','Queued','Processing')
 WHERE r.Id<>@Id AND r.ClientId=@ClientId AND r.PayPeriod=@PayPeriod AND r.RunType='Regular'
 AND r.Status IN ('Draft','Pending Approval','Approved','Partially Paid','Paid') AND e.IsSkipped=FALSE AND e.EmployeeId IN @Ids", new { run.Id, run.ClientId, run.PayPeriod, Ids = ids }, tx);
         if (covered > 0) throw new PayRunRetryConflictException("A selected employee is already covered by another retained payroll. Retry cannot overwrite or silently omit that employee.");
-        var groups = SelectedPayRunDraft.Groups(request);
-        var policyRows = (await db.QueryAsync<RetryPolicyGroup>(@"SELECT id Id,COALESCE(policy_batch_id,'') BatchId FROM attendance_groups
+        if (!defaultScope)
+        {
+            var groups = SelectedPayRunDraft.Groups(request);
+            var policyRows = (await db.QueryAsync<RetryPolicyGroup>(@"SELECT id Id,COALESCE(policy_batch_id,'') BatchId FROM attendance_groups
 WHERE client_id=@ClientId AND is_active=TRUE AND " + (groups.Length > 0 ? "id IN @Groups" : "COALESCE(policy_batch_id,'')=@Batch") + " FOR UPDATE",
-            new { run.ClientId, Groups = groups, Batch = request.AttendancePolicyBatchId?.Trim() ?? "" }, tx)).ToArray();
-        if (policyRows.Length == 0 || groups.Length > 0 && !groups.ToHashSet().SetEquals(policyRows.Select(group => group.Id))
-            || policyRows.Any(group => group.BatchId != (request.AttendancePolicyBatchId?.Trim() ?? "")))
-            throw new PayRunRetryConflictException("The saved attendance policy groups or batch changed. Retry does not select another policy or location.");
-        var members = (await db.QueryAsync<int>("SELECT DISTINCT employee_id FROM attendance_group_employees WHERE attendance_group_id IN @Groups AND employee_id IN @Ids FOR UPDATE",
-            new { Groups = policyRows.Select(group => group.Id).ToArray(), Ids = ids }, tx)).ToHashSet();
-        if (!members.SetEquals(ids)) throw new PayRunRetryConflictException("A saved employee no longer belongs to the selected attendance policy/location scope. Review that exact assignment before retrying.");
+                new { run.ClientId, Groups = groups, Batch = request.AttendancePolicyBatchId?.Trim() ?? "" }, tx)).ToArray();
+            if (policyRows.Length == 0 || groups.Length > 0 && !groups.ToHashSet().SetEquals(policyRows.Select(group => group.Id))
+                || policyRows.Any(group => group.BatchId != (request.AttendancePolicyBatchId?.Trim() ?? "")))
+                throw new PayRunRetryConflictException("The saved attendance policy groups or batch changed. Retry does not select another policy or location.");
+            var members = (await db.QueryAsync<int>("SELECT DISTINCT employee_id FROM attendance_group_employees WHERE attendance_group_id IN @Groups AND employee_id IN @Ids FOR UPDATE",
+                new { Groups = policyRows.Select(group => group.Id).ToArray(), Ids = ids }, tx)).ToHashSet();
+            if (!members.SetEquals(ids)) throw new PayRunRetryConflictException("A saved employee no longer belongs to the selected attendance policy/location scope. Review that exact assignment before retrying.");
+        }
         await AttendanceApprovalStore.RequireApprovedAsync(db, tx, run.ClientId, run.PayPeriod, ids);
         var cohort = (await db.QueryAsync<PayRunEmployee>("SELECT * FROM payrunemployees WHERE PayRunId=@Id FOR UPDATE", new { run.Id }, tx)).ToArray();
         if (cohort.Any(employee => employee.ClientId != run.ClientId || !ids.Contains(employee.EmployeeId)

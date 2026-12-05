@@ -10,10 +10,10 @@ export type BulkMailJob = {
 }
 export type BulkMailProgressProps = {
   jobs: BulkMailJob[]; selectedId: string; onSelect: (id: string) => void; loading: boolean; error: string; onRefresh: () => void
-  expanded?: boolean; onToggle?: () => void; onHide?: () => void; documentLabel?: string; documentPlural?: string
+  expanded?: boolean; showCompactProgress?: boolean; onToggle?: () => void; onHide?: () => void; documentLabel?: string; documentPlural?: string
 }
 
-export default function BulkMailProgress({ jobs, selectedId, onSelect, loading, error, onRefresh, expanded = true, onToggle, onHide, documentLabel = 'slips', documentPlural = 'payslips' }: BulkMailProgressProps) {
+export default function BulkMailProgress({ jobs, selectedId, onSelect, loading, error, onRefresh, expanded = true, showCompactProgress = false, onToggle, onHide, documentLabel = 'slips', documentPlural = 'payslips' }: BulkMailProgressProps) {
   const job = jobs.find(item => item.id === selectedId) || jobs[0]
   if (!job && !error) return null
   const issues = job?.status === 'Needs attention'
@@ -27,7 +27,8 @@ export default function BulkMailProgress({ jobs, selectedId, onSelect, loading, 
       {onToggle && <Button size="small" aria-label={expanded ? 'Collapse email progress' : 'Expand email progress'} title={expanded ? 'Collapse email progress' : 'Expand email progress'} icon={expanded ? <UpOutlined /> : <DownOutlined />} onClick={onToggle} />}
       {onHide && <Button size="small" aria-label="Hide email progress" title="Hide email progress" icon={<CloseOutlined />} onClick={onHide} />}
     </Space></div>
-    {job && expanded && <><Progress percent={job.percentComplete} status={job.isComplete ? issues ? 'exception' : 'success' : 'active'} size="small" showInfo={false} />
+    {job && (expanded || showCompactProgress) && <Progress percent={job.percentComplete} status={job.isComplete ? issues ? 'exception' : 'success' : 'active'} size="small" showInfo={false} aria-label={`Email progress for ${documentPlural}`} />}
+    {job && expanded && <>
       <Space wrap size={[6, 4]}><Tag color="blue">Emails SMTP accepted: {accepted ?? 'Unverified'} / {job.totalEmails ?? '?'}</Tag><Tag color="green">Saved in Sent folder: {job.sentCopySavedEmails ?? 'Unverified'}</Tag>{!!job.sentCopyUnverifiedEmails && <Tag color="orange">Sent copy not verified: {job.sentCopyUnverifiedEmails}</Tag>}<Tag>Recipient delivery confirmed: {job.deliveredEmails ?? 0}</Tag><Tag color="blue">{label} queued: {job.queued}</Tag><Tag color={job.failed ? 'red' : undefined}>{label} failed: {job.failed}</Tag><Tag color={job.missingEmail ? 'orange' : undefined}>Email missing / invalid: {job.missingEmail}</Tag>{!!job.notReleased && <Tag color="orange">Not released / updated: {job.notReleased}</Tag>}{job.skipped > 0 && <Tag>Previously handled: {job.skipped}</Tag>}{job.unknown > 0 && <Tag color="orange">Delivery not verified: {job.unknown}</Tag>}<span className="excel-payslip-muted">{job.completed} of {job.total} {documentLabel} processed</span></Space>
       {job.mode === 'Combined' && <Alert type="info" showIcon message={`Coordinator copy${job.recipient ? ` to ${job.recipient}` : ''}: ${job.total} ${documentLabel} in ${job.totalEmails ?? '?'} email(s). This does not mark employee emails as sent.`} />}
       {issues && <div className="excel-payslip-muted">{job.message || 'Review the recipients needing attention.'}</div>}

@@ -10,17 +10,89 @@ namespace Payroll.API.Repositories;
 // Policies share the existing module document, but never the mutable salary-template rows.
 public sealed class PfPolicyRepository(IConfiguration configuration)
 {
+    private const string ClientPolicyModuleCode = "payroll-pf-policies";
+    private const string GlobalWageCeilingModuleCode = "payroll-pf-wage-ceilings";
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private MySqlConnection Db() => new(configuration.GetConnectionString("Default"));
 
+    internal static async Task<string?> ReadVersionsJsonAsync(MySqlConnection db, IDbTransaction? transaction, int clientId, bool locked = false)
+    {
+        if (clientId <= 0) return null;
+        var current = await ClientModuleSettings.ReadAsync(db, transaction, clientId, ClientPolicyModuleCode, locked);
+        if (current is not null)
+        {
+            using var document = JsonDocument.Parse(current.Json);
+            if (!document.RootElement.TryGetProperty("pfPolicyVersions", out var versions) || versions.ValueKind != JsonValueKind.Array)
+                throw new InvalidOperationException("The saved PF policies could not be read.");
+            return versions.GetRawText();
+        }
+        return await db.ExecuteScalarAsync<string?>("SELECT JSON_EXTRACT(SettingsJson,'$.pfPolicyVersions') FROM modulesettings WHERE client_id=@ClientId AND ModuleCode='payroll'" + (locked ? " FOR UPDATE" : ""),
+            new { ClientId = clientId }, transaction);
+    }
+
     internal static async Task<List<PfPolicyVersion>> ReadVersionsAsync(MySqlConnection db, IDbTransaction? transaction, int clientId, bool locked = false)
     {
-        var json = await db.ExecuteScalarAsync<string?>("SELECT JSON_EXTRACT(SettingsJson,'$.pfPolicyVersions') FROM modulesettings WHERE client_id=@ClientId AND ModuleCode='payroll'" + (locked ? " FOR UPDATE" : ""), new { ClientId = clientId }, transaction);
+        var json = await ReadVersionsJsonAsync(db, transaction, clientId, locked);
         return string.IsNullOrWhiteSpace(json) || json == "null" ? [] : JsonSerializer.Deserialize<List<PfPolicyVersion>>(json, JsonOptions) ?? [];
     }
 
-    private static Task WriteAsync(MySqlConnection db, IDbTransaction transaction, int clientId, List<PfPolicyVersion> versions) =>
-        db.ExecuteAsync("UPDATE modulesettings SET SettingsJson=JSON_SET(COALESCE(SettingsJson,JSON_OBJECT()),'$.pfPolicyVersions',CAST(@Json AS JSON)) WHERE client_id=@ClientId AND ModuleCode='payroll'", new { ClientId = clientId, Json = JsonSerializer.Serialize(versions, JsonOptions) }, transaction);
+    internal static Task WriteVersionsAsync<T>(MySqlConnection db, IDbTransaction transaction, int clientId, T versions) =>
+        ClientModuleSettings.WriteVerifiedAsync(db, transaction, clientId, ClientPolicyModuleCode,
+            JsonSerializer.Serialize(new { clientId, pfPolicyVersions = versions }, JsonOptions));
+
+    internal static async Task<List<PfWageCeilingVersion>> ReadGlobalCeilingsAsync(MySqlConnection db, IDbTransaction? transaction)
+    {
+        var json = await db.QuerySingleOrDefaultAsync<string?>("SELECT COALESCE(CAST(JSON_EXTRACT(SettingsJson,'$.versions') AS CHAR),'') FROM modulesettings WHERE client_id=0 AND ModuleCode=@Code",
+            new { Code = GlobalWageCeilingModuleCode }, transaction);
+        if (json is null) return [];
+        if (string.IsNullOrWhiteSpace(json) || json == "null")
+            throw new InvalidOperationException("The saved global PF ceiling versions could not be read.");
+        return JsonSerializer.Deserialize<List<PfWageCeilingVersion>>(json, JsonOptions)
+            ?? throw new InvalidOperationException("The saved global PF ceiling versions could not be read.");
+    }
+
+    internal static bool CanReadGlobalCeilings(AuthUser user) => user.Id > 0 && user.IsActive && !user.MustChangePassword
+        && user.Permissions.Contains("tax.statutory.manage", StringComparer.OrdinalIgnoreCase);
+
+    internal static bool CanPublishGlobalCeilings(AuthUser user) => CanReadGlobalCeilings(user) && user.ClientId is null
+        && !SelectedClientAccess.IsSelected(user);
+
+    public async Task<IReadOnlyList<PfWageCeilingVersion>> ListGlobalCeilingsAsync()
+    {
+        await using var db = Db(); await db.OpenAsync();
+        return (await ReadGlobalCeilingsAsync(db, null)).OrderByDescending(version => version.EffectiveFrom).ToArray();
+    }
+
+    public async Task<(PfWageCeilingVersion? Item, string? Error)> PublishGlobalCeilingAsync(SavePfWageCeilingRequest request)
+    {
+        if (request.EffectiveFrom is not { } date || date == default)
+            return (null, "Enter an effective date.");
+        if (request.MonthlyWageCeiling is not { } amount || amount is <= 0 or > 1_000_000_000m || decimal.Round(amount, 2) != amount)
+            return (null, "Enter a positive monthly PF wage ceiling with at most two decimal places.");
+
+        await using var db = Db(); await db.OpenAsync(); await using var tx = await db.BeginTransactionAsync();
+        var key = new { Code = GlobalWageCeilingModuleCode };
+        await db.ExecuteAsync("""
+            INSERT INTO modulesettings(client_id,ModuleCode,IsEnabled,SettingsJson) VALUES(0,@Code,TRUE,JSON_OBJECT('versions',JSON_ARRAY()))
+            ON DUPLICATE KEY UPDATE ModuleCode=VALUES(ModuleCode)
+            """, key, tx);
+        var owners = (await db.QueryAsync<int>("SELECT client_id FROM modulesettings WHERE ModuleCode=@Code FOR UPDATE", key, tx)).ToArray();
+        if (owners.Length != 1 || owners[0] != 0)
+            return (null, "The global PF ceiling setting could not be verified.");
+
+        var versions = await ReadGlobalCeilingsAsync(db, tx);
+        if (versions.Any(version => version.EffectiveFrom == date))
+            return (null, "A global PF wage ceiling already starts on that date.");
+        var version = new PfWageCeilingVersion(Guid.NewGuid().ToString("N"),
+            checked(versions.Select(row => row.VersionNumber).DefaultIfEmpty(0).Max() + 1), date, amount);
+        versions.Add(version);
+        var changed = await db.ExecuteAsync("UPDATE modulesettings SET IsEnabled=TRUE,SettingsJson=CAST(@Json AS JSON) WHERE client_id=0 AND ModuleCode=@Code",
+            new { key.Code, Json = JsonSerializer.Serialize(new { versions }, JsonOptions) }, tx);
+        if (changed != 1 || !versions.SequenceEqual(await ReadGlobalCeilingsAsync(db, tx)))
+            return (null, "The global PF wage ceiling could not be saved. Reload and try again.");
+        await tx.CommitAsync();
+        return (version, null);
+    }
 
     public async Task<IReadOnlyList<PfPolicyVersion>> ListAsync(int clientId)
     {
@@ -33,8 +105,7 @@ public sealed class PfPolicyRepository(IConfiguration configuration)
         var error = PfPolicyCalculator.ValidateDefinition(request);
         if (error is not null) return (null, error);
         await using var db = Db(); await db.OpenAsync(); await using var tx = await db.BeginTransactionAsync();
-        if (await db.ExecuteScalarAsync<int?>("SELECT Id FROM clients WHERE Id=@ClientId AND IsActive=TRUE LOCK IN SHARE MODE", new { ClientId = clientId }, tx) is null) return (null, "Select an active client.");
-        await db.ExecuteAsync("INSERT INTO modulesettings(client_id,ModuleCode,IsEnabled,SettingsJson) VALUES(@ClientId,'payroll',FALSE,JSON_OBJECT()) ON DUPLICATE KEY UPDATE ModuleCode=VALUES(ModuleCode)", new { ClientId = clientId }, tx);
+        if (await db.ExecuteScalarAsync<int?>("SELECT Id FROM clients WHERE Id=@ClientId AND IsActive=TRUE FOR UPDATE", new { ClientId = clientId }, tx) is null) return (null, "Select an active client.");
         var versions = await ReadVersionsAsync(db, tx, clientId, true);
         var old = string.IsNullOrWhiteSpace(request.Id) ? null : versions.SingleOrDefault(v => v.Id == request.Id);
         if (!string.IsNullOrWhiteSpace(request.Id) && old is null) return (null, "PF policy draft was not found for this client.");
@@ -53,13 +124,14 @@ public sealed class PfPolicyRepository(IConfiguration configuration)
             CreatedAtUtc = old?.CreatedAtUtc ?? DateTime.UtcNow, CreatedBy = old?.CreatedBy ?? actor
         };
         if (old is not null) versions.Remove(old);
-        versions.Add(version); await WriteAsync(db, tx, clientId, versions); await tx.CommitAsync(); return (version, null);
+        versions.Add(version); await WriteVersionsAsync(db, tx, clientId, versions); await tx.CommitAsync(); return (version, null);
     }
 
     public async Task<(PfPolicyVersion? Item, string? Error)> PublishAsync(int clientId, string id, PublishPfPolicyVersionRequest request, string actor)
     {
         if (string.IsNullOrWhiteSpace(request.Reason) || request.Reason.Length > 1000) return (null, "Enter the publication reason (maximum 1000 characters).");
         await using var db = Db(); await db.OpenAsync(); await using var tx = await db.BeginTransactionAsync();
+        if (await db.ExecuteScalarAsync<int?>("SELECT Id FROM clients WHERE Id=@ClientId FOR UPDATE", new { ClientId = clientId }, tx) is null) return (null, "Select a client.");
         var versions = await ReadVersionsAsync(db, tx, clientId, true);
         var version = versions.SingleOrDefault(v => v.Id == id);
         if (version is null) return (null, "PF policy draft was not found for this client.");
@@ -71,7 +143,7 @@ public sealed class PfPolicyRepository(IConfiguration configuration)
         var (rules, templateError) = ValidateTemplate(await PayrollDataTableStore.GetSetupJsonAsync(db, tx), clientId, draft);
         if (templateError is not null) return (null, templateError);
         version.Contributions = rules!; version.Status = "Published"; version.Reason = request.Reason.Trim(); version.PublishedAtUtc = DateTime.UtcNow; version.PublishedBy = actor;
-        await WriteAsync(db, tx, clientId, versions); await tx.CommitAsync(); return (version, null);
+        await WriteVersionsAsync(db, tx, clientId, versions); await tx.CommitAsync(); return (version, null);
     }
 
     internal static (List<PfContributionRule>? Rules, string? Error) ValidateTemplate(string setupJson, int clientId, SavePfPolicyVersionRequest request)

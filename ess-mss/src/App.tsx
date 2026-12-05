@@ -7,6 +7,7 @@ import './Responsive.css'
 import './AttendanceReview.css'
 import './AttendanceReviewCompact.css'
 import { WorkspaceShell } from './components/WorkspaceShell'
+import { AccountPhotoProvider } from './components/AccountProfileAvatar'
 import { essSessionEndedEvent, getToken, logoutSession, me } from './services/essApi'
 import { ensureBrowserSession } from './services/browserSession'
 import type { User, View } from './types'
@@ -148,7 +149,11 @@ export default function App() {
     setView('Dashboard'); setViewUrl('Dashboard', true)
   }
 
-  return <WorkspaceShell user={user} view={view} manager={manager} employeeSelf={employeeSelf} onNavigate={setView} onLogout={logout} onChangePassword={() => setChangePasswordOpen(true)}><Page view={view} manager={manager} employeeSelf={employeeSelf} user={user} setView={setView} /></WorkspaceShell>
+  return <AccountPhotoProvider key={`${user.id}:${user.clientId}:${user.employeeId}`}>
+    <WorkspaceShell user={user} view={view} manager={manager} employeeSelf={employeeSelf} onNavigate={setView} onLogout={logout} onChangePassword={() => setChangePasswordOpen(true)}>
+      <Page view={view} manager={manager} employeeSelf={employeeSelf} user={user} setView={setView} />
+    </WorkspaceShell>
+  </AccountPhotoProvider>
 }
 
 function Page({ view, manager, employeeSelf, user, setView }: { view: View; manager: boolean; employeeSelf: boolean; user: User; setView: (view: View) => void }) {

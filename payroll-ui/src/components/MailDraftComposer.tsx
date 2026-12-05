@@ -38,8 +38,8 @@ function ReplySourcePreview({ adapter, source, senderName }: { adapter: MailWork
   </details>
 }
 
-export default function MailDraftComposer({ adapter, scopeKey, session, senderName, readOnlyTo = false, onClose, onSaved, onSent, onBusyChange }: {
-  adapter: MailWorkspaceAdapter; scopeKey: string; session: MailComposeSession; senderName: string; readOnlyTo?: boolean
+export default function MailDraftComposer({ adapter, scopeKey, session, senderName, readOnlyTo = false, singleRecipient = false, onClose, onSaved, onSent, onBusyChange }: {
+  adapter: MailWorkspaceAdapter; scopeKey: string; session: MailComposeSession; senderName: string; readOnlyTo?: boolean; singleRecipient?: boolean
   onClose: () => void; onSaved?: () => void; onSent: (result: MailSendResult) => void
   onBusyChange?: (busy: boolean) => void
 }) {
@@ -75,11 +75,11 @@ export default function MailDraftComposer({ adapter, scopeKey, session, senderNa
         afterMessage={isReply && draft.source ? <ReplySourcePreview key={`${scopeKey}:${draft.source.kind}:${draft.source.id}`} adapter={adapter} source={draft.source} senderName={senderName} /> : undefined}
         onFilesPasted={files => files.forEach(file => void composer.upload(file))}
         recipients={<>
-          <CommunicationRecipientRow label="To" field="to" actions={<Space size={2}><Button size="small" type="text" disabled={disabled} onClick={() => setShowCc(value => !value)}>Cc</Button><Button size="small" type="text" disabled={disabled} onClick={() => setShowBcc(value => !value)}>Bcc</Button></Space>}>
-            {readOnlyTo ? <div className="mail-workspace-fixed-recipients">{draft.to.map(email => <Tag key={email}>{email}</Tag>)}</div> : <MailRecipientInput label="To email addresses" scopeKey={scopeKey} value={draft.to} disabled={disabled} loadSuggestions={adapter.recipients} excluded={[...draft.cc, ...draft.bcc]} onChange={to => composer.update({ to })} />}
+          <CommunicationRecipientRow label="To" field="to" actions={!singleRecipient && <Space size={2}><Button size="small" type="text" disabled={disabled} onClick={() => setShowCc(value => !value)}>Cc</Button><Button size="small" type="text" disabled={disabled} onClick={() => setShowBcc(value => !value)}>Bcc</Button></Space>}>
+            {readOnlyTo || singleRecipient ? <div className="mail-workspace-fixed-recipients">{draft.to.map(email => <Tag key={email}>{email}</Tag>)}</div> : <MailRecipientInput label="To email addresses" scopeKey={scopeKey} value={draft.to} disabled={disabled} loadSuggestions={adapter.recipients} excluded={[...draft.cc, ...draft.bcc]} onChange={to => composer.update({ to })} />}
           </CommunicationRecipientRow>
-          {(showCc || draft.cc.length > 0) && <CommunicationRecipientRow label="Cc" field="cc"><MailRecipientInput label="Cc email addresses" scopeKey={scopeKey} value={draft.cc} disabled={disabled} loadSuggestions={adapter.recipients} excluded={[...draft.to, ...draft.bcc]} placeholder="Add copy recipients" onChange={cc => composer.update({ cc })} /></CommunicationRecipientRow>}
-          {(showBcc || draft.bcc.length > 0) && <CommunicationRecipientRow label="Bcc" field="bcc"><MailRecipientInput label="Bcc email addresses" scopeKey={scopeKey} value={draft.bcc} disabled={disabled} loadSuggestions={adapter.recipients} excluded={[...draft.to, ...draft.cc]} placeholder="Add blind-copy recipients" onChange={bcc => composer.update({ bcc })} /></CommunicationRecipientRow>}
+          {!singleRecipient && (showCc || draft.cc.length > 0) && <CommunicationRecipientRow label="Cc" field="cc"><MailRecipientInput label="Cc email addresses" scopeKey={scopeKey} value={draft.cc} disabled={disabled} loadSuggestions={adapter.recipients} excluded={[...draft.to, ...draft.bcc]} placeholder="Add copy recipients" onChange={cc => composer.update({ cc })} /></CommunicationRecipientRow>}
+          {!singleRecipient && (showBcc || draft.bcc.length > 0) && <CommunicationRecipientRow label="Bcc" field="bcc"><MailRecipientInput label="Bcc email addresses" scopeKey={scopeKey} value={draft.bcc} disabled={disabled} loadSuggestions={adapter.recipients} excluded={[...draft.to, ...draft.cc]} placeholder="Add blind-copy recipients" onChange={bcc => composer.update({ bcc })} /></CommunicationRecipientRow>}
         </>}
         attachments={<CommunicationAttachmentArea files={draft.attachments.map(file => ({ id: mailAttachmentIdentity(file), name: file.fileName, sizeBytes: file.fileSizeBytes }))}
           disabled={disabled} uploading={composer.uploading} onUpload={adapter.uploadAttachment ? composer.upload : undefined}

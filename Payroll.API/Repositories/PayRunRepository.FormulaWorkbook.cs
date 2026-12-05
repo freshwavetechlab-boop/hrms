@@ -68,7 +68,7 @@ WHERE e.ClientId=@ClientId AND e.Id IN @Ids AND "+EmployeeEmploymentRules.Eligib
         var attendance=(await GetPayRunAttendanceAsync(db,tx,request.ClientId,request.PayPeriod,includeApprovalState:false)).ToDictionary(row=>row.EmployeeId);
         var missing=rows.Where(row=>!attendance.ContainsKey(row.Id)).ToArray();
         if(missing.Length>0)throw new InvalidOperationException($"Attendance is missing for {missing.Length} selected employees in {request.PayPeriod}. Save/review attendance before downloading the formula workbook; no days are invented.");
-        var json=await PayrollDataTableStore.GetSetupJsonAsync(db,tx);
+        var json=await PayrollDataTableStore.GetSetupJsonAsync(db,tx,request.ClientId,request.PayPeriod);
         await LoadPfPolicyPeriodsAsync(db,tx,rows,request.PayPeriod,json);
         var adjustments=await GetApplicableAdjustmentsAsync(db,tx,request.ClientId,request.PayPeriod,"Regular",[]);
         var employmentError=await EmployeeAttendanceEligibility.ValidateMonthlyWithOptionalPresenceAsync(db,tx,request.ClientId,request.PayPeriod,

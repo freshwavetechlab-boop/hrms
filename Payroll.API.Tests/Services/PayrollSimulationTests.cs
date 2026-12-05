@@ -57,6 +57,25 @@ public class PayrollSimulationTests
         snapshot.WorkingDays = 26.5m;
         Assert.Equal(30, PayRunRepository.InteractiveSimulationDivisor(request, snapshot).Days);
     }
+
+    [Theory]
+    [InlineData(30, 30000)]
+    [InlineData(29, 29000)]
+    public void CrossMonthCycleUsesItsActualDaysForProratedEarnings(int payableDays, int expectedGross)
+    {
+        var request = Request(Wage("30000"));
+        request.PayPeriod = "2026-12";
+        request.PayrollDays = null;
+        request.PresentDays = 22;
+        request.PayableDays = payableDays;
+        var cycleDays = MonthlyPayrollCalendar.CycleDays(request.PayPeriod, 26, 25);
+
+        var result = PayRunRepository.SimulateTemplate(request, interactive: true, policyDivisor: cycleDays);
+
+        Assert.True(result.Complete);
+        Assert.Equal(30, result.Inputs.Single(input => input.Name == "PAYROLL_DAYS").Value);
+        Assert.Equal(expectedGross, result.Gross);
+    }
     [Fact] public void CatalogueOnlyAdvertisesImplementedSystemInputs()
     {
         var values = PayrollValueCatalogue.Resolve(25000, 30, 20, 22.5m, new() { ["EARNINGS_BEFORE_THIS"] = 18000, ["FIXED_EARNINGS_BEFORE_THIS"] = 18000, ["FIXED_EARNINGS"] = 18000, ["GROSS_EARNED"] = 13500 });
@@ -79,6 +98,38 @@ public class PayrollSimulationTests
         Assert.Equal(7193.20m, pf.Inputs["WAGES_EARNED"]); Assert.Contains("7193.2", pf.Substituted); Assert.Equal(863.184m, pf.Raw);
         Assert.Equal("WAGES", result.Lines[0].Code);
     }
+    [Fact]
+    public void NativeTemplatePreviewAppliesTheEffectivePfCeiling()
+    {
+        var basic = Wage() with { Code = "BASIC", Priority = 1 };
+        var employeePf = Deduction("BASIC * 12%") with { Code = "PF", Priority = 2 };
+        var employerPf = employeePf with { Id = "3", Code = "EPF_ER", Category = "Benefit",
+            StatutoryType = "PF Employer", Formula = "BASIC * 13%", Priority = 3 };
+        var esic = Deduction("BASIC_EARNED * 0.75%") with { Id = "4", Code = "ESIC", StatutoryType = "ESI Employee",
+            Priority = 4, ProRata = false };
+        var request = Request(basic, employeePf, employerPf, esic);
+        request.PayPeriod = "2026-08";
+        request.PayrollDays = 31;
+        request.PresentDays = 31;
+        request.PayableDays = 31;
+        var version = new PfPolicyVersion
+        {
+            EffectiveFrom = new(2014, 9, 1), BaseComponentCode = "BASIC", CeilingBasis = "CalendarDays",
+            Contributions =
+            [
+                new() { ComponentId = "2", ComponentCode = "PF", StatutoryType = "PF Employee", RatePercent = 12, MonthlyWageCeiling = 15000 },
+                new() { ComponentId = "3", ComponentCode = "EPF_ER", StatutoryType = "PF Employer", RatePercent = 13, MonthlyWageCeiling = 15000 }
+            ]
+        };
+        var result = PayRunRepository.SimulateTemplate(request, pfPeriod: new(new(2026, 8, 1), new(2026, 8, 31), [version], []));
+
+        Assert.True(result.Complete);
+        Assert.Equal(1800m, result.Lines.Single(line => line.Code == "PF").Earned);
+        Assert.Equal(1950m, result.Benefits);
+        Assert.Equal(13498.40m, result.Net);
+        Assert.Equal(13448.72m, PayRunRepository.SimulateTemplate(request).Net);
+    }
+
     [Fact] public void ZeroPayableDaysIsDifferentFromMissingDays()
     {
         var request = Request(Wage(), Deduction()); request.PayableDays = 0;

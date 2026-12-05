@@ -8,7 +8,7 @@ import type { AttachmentAttribute, AttachmentFieldConfiguration } from '../types
 import { defaultAttachmentAttribute, defaultAttachmentConfiguration } from '../utils/attachmentDefaults'
 import { isSelectedClientUser } from '../utils/clientAccess'
 
-type Props = { clientId: number; moduleCode: string; formCode: string; name: string; disabled?: boolean; onCreated: (row: AttachmentFieldConfiguration) => void }
+type Props = { clientId: number; moduleCode: string; formCode: string; name: string; disabled?: boolean; matchTargetOnly?: boolean; clientScoped?: boolean; onCreated: (row: AttachmentFieldConfiguration) => void }
 const documentCode = (value: string) => value.trim().toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '')
 const newDocumentCode = async (name: string) => {
   const key = documentCode(name)
@@ -17,11 +17,11 @@ const newDocumentCode = async (name: string) => {
   return `${key.slice(0, 60) || 'DOCUMENT'}_${Array.from(hash.slice(0, 8), byte => byte.toString(16).padStart(2, '0')).join('').toUpperCase()}`
 }
 
-export default function AttachmentConfigurationQuickAdd({ clientId, moduleCode, formCode, name, disabled, onCreated }: Props) {
+export default function AttachmentConfigurationQuickAdd({ clientId, moduleCode, formCode, name, disabled, matchTargetOnly = false, clientScoped = false, onCreated }: Props) {
   const session = useAuthSession()
   const identity = session?.originalUser || session?.user
   const canConfigure = session?.user.permissions.some(permission => ['settings.manage', 'attachment.config.manage'].includes(permission))
-  const scope = (identity?.clientId || isSelectedClientUser(identity)) ? clientId : 0
+  const scope = (clientScoped || identity?.clientId || isSelectedClientUser(identity)) ? clientId : 0
   const [open, setOpen] = useState(false), [draft, setDraft] = useState(''), [saving, setSaving] = useState(false), [error, setError] = useState('')
   const inFlight = useRef(false), alive = useRef(true)
   useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
@@ -42,7 +42,8 @@ export default function AttachmentConfigurationQuickAdd({ clientId, moduleCode, 
       const key = documentCode(label)
       const matches = (value: string) => value.trim().toLocaleLowerCase() === label.toLocaleLowerCase() || Boolean(key && documentCode(value) === key)
       const matchingConfigurations = configurations.data.filter(row => row.isActive && (matches(row.fieldLabel) || matches(row.attributeName) || matches(row.attributeCode)))
-      let configuration = matchingConfigurations.find(row => row.moduleCode === moduleCode && row.formCode === formCode) ?? matchingConfigurations[0]
+      let configuration = matchingConfigurations.find(row => row.moduleCode === moduleCode && row.formCode === formCode)
+        ?? (matchTargetOnly ? undefined : matchingConfigurations[0])
       if (!configuration) {
         let attribute = attributes.data.find(row => row.isActive && (matches(row.attributeName) || matches(row.attributeCode)))
         if (!attribute) {
@@ -62,7 +63,7 @@ export default function AttachmentConfigurationQuickAdd({ clientId, moduleCode, 
     finally { inFlight.current = false; if (alive.current) setSaving(false) }
   }
 
-  if (!canConfigure) return null
+  if (!canConfigure || clientScoped && clientId <= 0) return null
   return <>
     <Button style={{ marginTop: 8 }} icon={<PlusOutlined />} disabled={disabled} onClick={() => { setDraft(name); setError(''); setOpen(true) }}>Add attachment configuration</Button>
     <Modal title="Add attachment configuration" width={440} zIndex={1400} open={open} destroyOnClose okText="Create & select" confirmLoading={saving}

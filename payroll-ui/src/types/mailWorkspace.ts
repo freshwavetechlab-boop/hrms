@@ -9,7 +9,7 @@ export type MailAttachment = { id: number; publicId: string; fileName: string; f
 export type MailSetup = {
   fromAddress: string; fromName: string; deliveryEnabled: boolean; deliveryPaused: boolean; imapEnabled: boolean; settingsConfigured: boolean
   lastSyncAtUtc?: string | null; syncError?: string | null; attachmentFieldConfigurationId?: number | null
-  canCompose?: boolean; canSync?: boolean
+  canCompose?: boolean; canSync?: boolean; contactAddress?: string | null
   folders: { name: MailFolder; total: number; unread: number }[]
 }
 export type MailMessage = {

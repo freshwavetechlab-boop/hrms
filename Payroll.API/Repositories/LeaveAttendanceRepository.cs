@@ -3,6 +3,7 @@ using MySqlConnector;
 using Payroll.API.Models;
 using Payroll.API.Services;
 using System.Collections.Concurrent;
+using System.Data;
 using System.Globalization;
 using System.IO.Compression;
 using System.Text;
@@ -406,11 +407,19 @@ FROM modulesetupprogress WHERE ModuleCode = 'leave_attendance' AND client_id=@Cl
     {
         await EnsureColumnAsync(connection, "leave_attendance_preferences", "work_location_id", "INT NOT NULL DEFAULT 0 AFTER client_id");
         await EnsureColumnAsync(connection, "leave_attendance_preferences", "work_week", "VARCHAR(80) NOT NULL DEFAULT '' AFTER work_location_id");
+        return await ReadPreferencesAsync(connection, null, clientId, workLocationId);
+    }
+
+    private static async Task<LeaveAttendancePreferences> ReadPreferencesAsync(MySqlConnection connection, IDbTransaction? transaction, int clientId, int? workLocationId = null)
+    {
         var locationId = workLocationId.GetValueOrDefault();
         return await connection.QueryFirstOrDefaultAsync<LeaveAttendancePreferences>(@"SELECT p.id AS Id, p.client_id AS ClientId,
 NULLIF(p.work_location_id, 0) AS WorkLocationId,
-CASE WHEN p.work_location_id = 0 THEN 'All locations' ELSE COALESCE(w.Name, 'All locations') END AS WorkLocationName,
-p.work_week AS WorkWeek,
+CASE WHEN COALESCE(p.work_location_id,0) = 0 THEN 'All locations' ELSE COALESCE(w.Name, 'All locations') END AS WorkLocationName,
+COALESCE(NULLIF(TRIM(p.work_week),''),
+  (SELECT NULLIF(TRIM(c.work_week),'') FROM leave_attendance_preferences c
+   WHERE c.client_id=@ClientId AND COALESCE(c.work_location_id,0)=0 ORDER BY c.id DESC LIMIT 1),
+  @DefaultWorkWeek) AS WorkWeek,
 attendance_cycle_start_day AS AttendanceCycleStartDay,
 attendance_cycle_end_day AS AttendanceCycleEndDay,
 payroll_report_generation_day AS PayrollReportGenerationDay,
@@ -420,9 +429,13 @@ p.created_at AS CreatedAt,
 p.updated_at AS UpdatedAt
 FROM leave_attendance_preferences p
 LEFT JOIN worklocations w ON w.Id = p.work_location_id
-WHERE p.client_id=@ClientId AND ((@WorkLocationId > 0 AND p.work_location_id=@WorkLocationId) OR p.work_location_id=0)
-ORDER BY CASE WHEN p.work_location_id=@WorkLocationId THEN 0 ELSE 1 END
-LIMIT 1;", new { ClientId = clientId, WorkLocationId = locationId }) ?? new LeaveAttendancePreferences { ClientId = clientId, WorkLocationId = locationId > 0 ? locationId : null };
+WHERE p.client_id=@ClientId AND (p.work_location_id=@WorkLocationId OR COALESCE(p.work_location_id,0)=0)
+ORDER BY CASE WHEN COALESCE(p.work_location_id,0)=@WorkLocationId THEN 0 ELSE 1 END, p.id DESC
+LIMIT 1;", new { ClientId = clientId, WorkLocationId = locationId, DefaultWorkWeek = DefaultPolicyWorkWeek }, transaction) ?? new LeaveAttendancePreferences
+        {
+            ClientId = clientId, WorkLocationId = locationId > 0 ? locationId : null, WorkWeek = DefaultPolicyWorkWeek,
+            AttendanceCycleStartDay = 1, AttendanceCycleEndDay = 31, PayrollReportGenerationDay = 31
+        };
     }
 
     public async Task<(LeaveAttendancePreferences? Preferences, string? Error)> SavePreferencesAsync(SaveLeaveAttendancePreferencesRequest request)
@@ -459,8 +472,15 @@ leave_encashment_salary_component_id = @LeaveEncashmentSalaryComponentId
     {
         await using var connection = CreateConnection();
         await connection.OpenAsync();
-        var settings = await connection.QueryFirstOrDefaultAsync<AttendanceSettings>(AttendanceShiftResolver.SettingsSql, new { ClientId = clientId }) ?? new AttendanceSettings { ClientId = clientId };
-        settings.Rules = (await AttendanceIntegrationRepository.ReadAsync(connection, null, clientId)).Rules;
+        var integration = await AttendanceIntegrationRepository.ReadAsync(connection, null, clientId);
+        return await ReadAttendanceSettingsAsync(connection, null, clientId, integration.Rules);
+    }
+
+    private static async Task<AttendanceSettings> ReadAttendanceSettingsAsync(MySqlConnection connection, IDbTransaction? transaction, int clientId, AttendanceRules rules)
+    {
+        var settings = await connection.QueryFirstOrDefaultAsync<AttendanceSettings>(AttendanceShiftResolver.SettingsSql, new { ClientId = clientId }, transaction)
+            ?? new AttendanceSettings { ClientId = clientId, CheckInTime = DefaultPolicyFrom, CheckOutTime = DefaultPolicyTo };
+        settings.Rules = rules;
         return settings;
     }
 
@@ -475,6 +495,15 @@ leave_encashment_salary_component_id = @LeaveEncashmentSalaryComponentId
         if (shiftError is not null) return (null, shiftError);
         await AttendanceIntegrationRepository.EnsureRowAsync(connection, transaction, request.ClientId);
         var integration = await AttendanceIntegrationRepository.ReadAsync(connection, transaction, request.ClientId, true);
+        await WriteAttendanceSettingsAsync(connection, transaction, request);
+        integration.Rules = request.Rules;
+        await AttendanceIntegrationRepository.WriteAsync(connection, transaction, request.ClientId, integration);
+        await transaction.CommitAsync();
+        return (await GetAttendanceSettingsAsync(request.ClientId), null);
+    }
+
+    private static async Task WriteAttendanceSettingsAsync(MySqlConnection connection, IDbTransaction transaction, SaveAttendanceSettingsRequest request)
+    {
         await connection.ExecuteAsync(@"INSERT INTO attendance_settings (client_id, check_in_time, check_out_time, working_hours_calculation, minimum_hours_for_half_day, minimum_hours_for_full_day, maximum_hours_allowed_for_full_day, allow_regularization_requests, regularization_window, past_days_allowed, restrict_regularization_requests_per_month, max_regularization_requests_per_month)
 VALUES (@ClientId, @CheckInTime, @CheckOutTime, @WorkingHoursCalculation, @MinimumHoursForHalfDay, @MinimumHoursForFullDay, @MaximumHoursAllowedForFullDay, @AllowRegularizationRequests, @RegularizationWindow, @PastDaysAllowed, @RestrictRegularizationRequestsPerMonth, @MaxRegularizationRequestsPerMonth)
 ON DUPLICATE KEY UPDATE
@@ -490,11 +519,7 @@ past_days_allowed=@PastDaysAllowed,
 restrict_regularization_requests_per_month=@RestrictRegularizationRequestsPerMonth,
 max_regularization_requests_per_month=@MaxRegularizationRequestsPerMonth
 ;", request, transaction);
-        integration.Rules = request.Rules;
         await connection.ExecuteAsync("UPDATE attendance_settings SET shift_id=@ShiftId WHERE client_id=@ClientId", request, transaction);
-        await AttendanceIntegrationRepository.WriteAsync(connection, transaction, request.ClientId, integration);
-        await transaction.CommitAsync();
-        return (await GetAttendanceSettingsAsync(request.ClientId), null);
     }
 
     public async Task<IEnumerable<GeoFenceRule>> GetGeoFenceRulesAsync(int clientId, string? scopeType = null)
@@ -602,9 +627,10 @@ ORDER BY c.Name, w.Name, g.name;", new { ClientId = clientId, ReportingManagerUs
 
     public async Task<(AttendanceGroup? Group, string? Error)> SaveAttendanceGroupAsync(SaveAttendanceGroupRequest request)
     {
+        if (request.AttendanceCutoffDay is < 1 or > 31) return (null, "Enter an attendance submission cutoff day from 1 to 31.");
         if (request.Id <= 0 && (request.WorkLocationId <= 0 || string.IsNullOrWhiteSpace(request.Department) || string.IsNullOrWhiteSpace(request.Designation)))
         {
-            var (groups, batchError) = await SaveAttendanceGroupBatchAsync(new SaveAttendanceGroupBatchRequest
+            var batchRequest = new SaveAttendanceGroupBatchRequest
             {
                 PolicyBatchId = request.PolicyBatchId,
                 ShiftId = request.ShiftId,
@@ -622,7 +648,9 @@ ORDER BY c.Name, w.Name, g.name;", new { ClientId = clientId, ReportingManagerUs
                 IsActive = request.IsActive,
                 EmployeeIds = request.EmployeeIds ?? [],
                 Reassignments = request.Reassignments
-            });
+            };
+            if (request.AttendanceCutoffDaySpecified) batchRequest.AttendanceCutoffDay = request.AttendanceCutoffDay;
+            var (groups, batchError) = await SaveAttendanceGroupBatchAsync(batchRequest);
             return (groups.FirstOrDefault(), batchError);
         }
 
@@ -669,20 +697,33 @@ VALUES (@ClientId, @PolicyBatchId, @Name, @WorkLocationId, @Department, @Designa
         await connection.ExecuteAsync("INSERT INTO attendance_group_employees (attendance_group_id, employee_id) VALUES (@GroupId, @EmployeeId)", employeeIds.Select(employeeId => new { GroupId = id, EmployeeId = employeeId }), transaction);
         var rosterError = await ValidateRosterCoverageAsync(connection, transaction, request.ClientId);
         if (rosterError is not null) return (null, rosterError);
+        if (request.AttendanceCutoffDaySpecified)
+            await WriteAttendancePolicyCutoffAsync(connection, transaction, request.ClientId, AttendancePolicyCutoffKey(request.PolicyBatchId, id), request.AttendanceCutoffDay);
         await transaction.CommitAsync();
         return (await GetAttendanceGroupAsync(id, request.ClientId), null);
     }
 
     public async Task<(IEnumerable<AttendanceGroup> Groups, string? Error)> SaveAttendanceGroupBatchAsync(SaveAttendanceGroupBatchRequest request)
     {
+        if (request.AttendanceCutoffDay is < 1 or > 31) return ([], "Enter an attendance submission cutoff day from 1 to 31.");
+        if (request.ExistingGroupId is <= 0 || request.ExistingGroupId.HasValue && !string.IsNullOrWhiteSpace(request.PolicyBatchId))
+            return ([], "Refresh the original attendance policy before saving.");
         var validationError = await ValidateAttendanceGroupBatchAsync(request);
         if (validationError is not null) return ([], validationError);
 
-        var batchId = string.IsNullOrWhiteSpace(request.PolicyBatchId) ? Guid.NewGuid().ToString() : request.PolicyBatchId.Trim();
+        var existingGroupId = request.ExistingGroupId.GetValueOrDefault();
+        var batchId = existingGroupId > 0 ? string.Empty
+            : string.IsNullOrWhiteSpace(request.PolicyBatchId) ? Guid.NewGuid().ToString() : request.PolicyBatchId.Trim();
         await using var connection = CreateConnection();
         await connection.OpenAsync();
         await using var transaction = await connection.BeginTransactionAsync();
         await connection.ExecuteScalarAsync<int>("SELECT Id FROM clients WHERE Id=@ClientId FOR UPDATE", request, transaction);
+        if (existingGroupId > 0)
+        {
+            var savedBatchId = await connection.QuerySingleOrDefaultAsync<string>(@"SELECT COALESCE(TRIM(policy_batch_id),'')
+FROM attendance_groups WHERE id=@Id AND client_id=@ClientId FOR UPDATE", new { Id = existingGroupId, request.ClientId }, transaction);
+            if (savedBatchId != string.Empty) return ([], "The original attendance policy was not found or has joined a batch. Refresh it before saving.");
+        }
         var allLocations = (await connection.QueryAsync<(int Id, string Name)>(@"SELECT Id, Name FROM worklocations
 WHERE ClientId=@ClientId AND IsActive=TRUE", new { request.ClientId }, transaction)).ToDictionary(item => item.Id, item => item.Name);
         var requestedLocationIds = request.WorkLocationIds.Where(id => id > 0).Distinct().ToArray();
@@ -721,38 +762,54 @@ WHERE IsActive=TRUE AND ClientId=@ClientId ORDER BY Id FOR UPDATE", new { reques
         if (shiftError is not null) return ([], shiftError);
         var policyShiftError = await ValidatePolicyShiftsAsync(connection, transaction, request.ClientId, request, request.ShiftId);
         if (policyShiftError is not null) return ([], policyShiftError);
-        var moveError = await ApplyReviewedPolicyReassignmentsAsync(connection, transaction, request.ClientId, batchId, 0, employeeIds, request.IsActive, request.Reassignments);
+        var moveError = await ApplyReviewedPolicyReassignmentsAsync(connection, transaction, request.ClientId, batchId, existingGroupId, employeeIds, request.IsActive, request.Reassignments);
         if (moveError is not null) return ([], moveError);
-        var duplicateError = request.IsActive ? await FindAttendanceGroupDuplicateAsync(connection, request.ClientId, batchId, 0, selectedLocationIds.Length == 0 ? [0] : selectedLocationIds, selectedDepartments.Length == 0 ? ["All"] : selectedDepartments, selectedDesignations.Length == 0 ? ["All"] : selectedDesignations, employeeIds, transaction) : null;
+        var duplicateError = request.IsActive ? await FindAttendanceGroupDuplicateAsync(connection, request.ClientId, batchId, existingGroupId, selectedLocationIds.Length == 0 ? [0] : selectedLocationIds, selectedDepartments.Length == 0 ? ["All"] : selectedDepartments, selectedDesignations.Length == 0 ? ["All"] : selectedDesignations, employeeIds, transaction) : null;
         if (duplicateError is not null) return ([], duplicateError);
-        await connection.ExecuteAsync("DELETE FROM attendance_groups WHERE client_id=@ClientId AND policy_batch_id=@PolicyBatchId", new { request.ClientId, PolicyBatchId = batchId }, transaction);
+        if (existingGroupId == 0)
+            await connection.ExecuteAsync("DELETE FROM attendance_groups WHERE client_id=@ClientId AND policy_batch_id=@PolicyBatchId", new { request.ClientId, PolicyBatchId = batchId }, transaction);
         var existingNames = await connection.QueryAsync<string>(@"SELECT name FROM attendance_groups
-WHERE client_id=@ClientId AND (@PolicyBatchId='' OR COALESCE(policy_batch_id, '')<>@PolicyBatchId)", new { request.ClientId, PolicyBatchId = batchId }, transaction);
+ WHERE client_id=@ClientId AND id<>@ExistingGroupId AND (@PolicyBatchId='' OR COALESCE(policy_batch_id, '')<>@PolicyBatchId)", new { request.ClientId, ExistingGroupId = existingGroupId, PolicyBatchId = batchId }, transaction);
         var usedNames = new HashSet<string>(existingNames, StringComparer.OrdinalIgnoreCase);
         try
         {
             var name = UniqueAttendancePolicyName(request.Name.Trim(), usedNames);
-            var groupId = (int)await connection.ExecuteScalarAsync<long>(@"INSERT INTO attendance_groups (client_id, policy_batch_id, name, work_location_id, department, designation, work_week, attendance_cycle_start_day, attendance_cycle_end_day, payroll_report_generation_day, is_active)
-VALUES (@ClientId, @PolicyBatchId, @Name, @WorkLocationId, @Department, @Designation, @WorkWeek, @AttendanceCycleStartDay, @AttendanceCycleEndDay, @PayrollReportGenerationDay, @IsActive); SELECT LAST_INSERT_ID();",
-                new
-                {
-                    request.ClientId,
-                    PolicyBatchId = batchId,
-                    Name = name,
-                    WorkLocationId = groupLocationId,
-                    Department = groupDepartment,
-                    Designation = groupDesignation,
-                    WorkWeek = request.WorkWeek.Trim(),
-                    request.AttendanceCycleStartDay,
-                    request.AttendanceCycleEndDay,
-                    request.PayrollReportGenerationDay,
-                    request.IsActive
-                }, transaction);
+            var payload = new
+            {
+                Id = existingGroupId,
+                request.ClientId,
+                PolicyBatchId = batchId,
+                Name = name,
+                WorkLocationId = groupLocationId,
+                Department = groupDepartment,
+                Designation = groupDesignation,
+                WorkWeek = request.WorkWeek.Trim(),
+                request.AttendanceCycleStartDay,
+                request.AttendanceCycleEndDay,
+                request.PayrollReportGenerationDay,
+                request.IsActive
+            };
+            var groupId = existingGroupId;
+            if (groupId > 0)
+            {
+                await connection.ExecuteAsync(@"UPDATE attendance_groups SET name=@Name, work_location_id=@WorkLocationId,
+ department=@Department, designation=@Designation, work_week=@WorkWeek, attendance_cycle_start_day=@AttendanceCycleStartDay,
+ attendance_cycle_end_day=@AttendanceCycleEndDay, payroll_report_generation_day=@PayrollReportGenerationDay, is_active=@IsActive
+ WHERE id=@Id AND client_id=@ClientId", payload, transaction);
+                await connection.ExecuteAsync("DELETE FROM attendance_group_employees WHERE attendance_group_id=@GroupId", new { GroupId = groupId }, transaction);
+            }
+            else
+            {
+                groupId = (int)await connection.ExecuteScalarAsync<long>(@"INSERT INTO attendance_groups (client_id, policy_batch_id, name, work_location_id, department, designation, work_week, attendance_cycle_start_day, attendance_cycle_end_day, payroll_report_generation_day, is_active)
+ VALUES (@ClientId, @PolicyBatchId, @Name, @WorkLocationId, @Department, @Designation, @WorkWeek, @AttendanceCycleStartDay, @AttendanceCycleEndDay, @PayrollReportGenerationDay, @IsActive); SELECT LAST_INSERT_ID();", payload, transaction);
+            }
             await connection.ExecuteAsync("INSERT INTO attendance_group_employees (attendance_group_id, employee_id) VALUES (@GroupId, @EmployeeId)", employeeIds.Distinct().Select(employeeId => new { GroupId = groupId, EmployeeId = employeeId }), transaction);
             await connection.ExecuteAsync("UPDATE attendance_groups SET shift_id=@ShiftId WHERE id=@Id AND client_id=@ClientId", new { request.ShiftId, Id = groupId, request.ClientId }, transaction);
             await SavePolicyShiftsAsync(connection, transaction, request.ClientId, groupId, request);
             var rosterError = await ValidateRosterCoverageAsync(connection, transaction, request.ClientId);
             if (rosterError is not null) return ([], rosterError);
+            if (request.AttendanceCutoffDaySpecified)
+                await WriteAttendancePolicyCutoffAsync(connection, transaction, request.ClientId, AttendancePolicyCutoffKey(batchId, groupId), request.AttendanceCutoffDay);
             await transaction.CommitAsync();
         }
         catch
@@ -761,6 +818,11 @@ VALUES (@ClientId, @PolicyBatchId, @Name, @WorkLocationId, @Department, @Designa
             throw;
         }
 
+        if (existingGroupId > 0)
+        {
+            var group = await GetAttendanceGroupAsync(existingGroupId, request.ClientId);
+            return (group is null ? [] : [group], null);
+        }
         return (await GetAttendanceGroupsByBatchAsync(batchId, request.ClientId), null);
     }
 
@@ -840,19 +902,19 @@ WHERE b.client_id=@ClientId
         };
     }
 
-    public async Task<IEnumerable<EmployeeMonthlyAttendance>> GetMonthlyAttendanceAsync(int clientId, string month, int? workLocationId = null, int? reportingManagerUserId = null, bool includeBeforeJoiningDate = false)
+    public async Task<IEnumerable<EmployeeMonthlyAttendance>> GetMonthlyAttendanceAsync(int clientId, string month, int? workLocationId = null, int? reportingManagerUserId = null, bool includeBeforeJoiningDate = false, bool includePresentCalculation = false)
     {
-        if (!IsValidMonth(month)) return [];
+        if (!MonthlyPayrollCalendar.TryGetDays(month, out _)) return [];
         await using var connection = CreateConnection();
         await connection.OpenAsync();
         // Schema upgrades belong to explicit InitializeAsync/migrations, never this GET.
         var locationId = workLocationId.GetValueOrDefault();
-        return await connection.QueryAsync<EmployeeMonthlyAttendance>(@"SELECT e.Id AS EmployeeId, e.EmployeeCode, CONCAT(e.FirstName, ' ', e.LastName) AS EmployeeName, e.Department, e.WorkLocationId,
+        var rows = await connection.QueryAsync<EmployeeMonthlyAttendance>(@"SELECT e.Id AS EmployeeId, e.EmployeeCode, CONCAT(e.FirstName, ' ', e.LastName) AS EmployeeName, e.Department, e.WorkLocationId,
 g.id AS AttendanceGroupId,
 COALESCE(g.name, '') AS AttendanceGroupName,
 COALESCE(g.work_week, '') AS WorkWeek,
-g.attendance_cycle_start_day AS AttendanceCycleStartDay,
-g.attendance_cycle_end_day AS AttendanceCycleEndDay,
+COALESCE(g.attendance_cycle_start_day," + EmployeeEmploymentRules.AttendanceCyclePreferenceSql("e") + @",1) AS AttendanceCycleStartDay,
+COALESCE(g.attendance_cycle_end_day," + EmployeeEmploymentRules.AttendanceCyclePreferenceSql("e", endDay: true) + @",31) AS AttendanceCycleEndDay,
 g.payroll_report_generation_day AS PayrollReportGenerationDay,
 @Month AS Month,
 COALESCE(a.working_days, 0) AS WorkingDays,
@@ -874,6 +936,22 @@ WHERE e.ClientId=@ClientId AND " + EmployeeEmploymentRules.EligibleInPolicyCycle
   AND (@ReportingManagerUserId IS NULL OR e.ReportingManagerUserId=@ReportingManagerUserId)
   AND (@WorkLocationId <= 0 OR e.WorkLocationId=@WorkLocationId)
 ORDER BY e.FirstName, e.LastName, e.EmployeeCode;", new { ClientId = clientId, Month = month, WorkLocationId = locationId, ReportingManagerUserId = reportingManagerUserId });
+        foreach (var row in rows)
+        {
+            if (!MonthlyPayrollCalendar.UsesCalendarDivisor(row.SourceType))
+            {
+                row.PayrollDays = row.WorkingDays;
+                continue;
+            }
+            var payrollDays = MonthlyPayrollCalendar.CycleDays(month, row.AttendanceCycleStartDay ?? 1, row.AttendanceCycleEndDay ?? 31);
+            row.PayrollDays = payrollDays;
+            if (row.WorkingDays <= 0) continue;
+            row.WorkingDays = payrollDays;
+            row.LopDays = Math.Max(0, payrollDays - row.PayableDays);
+        }
+        if (includePresentCalculation)
+            await WeeklyOffAttendanceService.AddMonthlyPresentCalculationAsync(connection, clientId, month, rows.AsList(), includeBeforeJoiningDate);
+        return rows;
     }
 
     public async Task<(IEnumerable<EmployeeMonthlyAttendance>? Rows, string? Error)> SaveMonthlyAttendanceAsync(SaveMonthlyAttendanceRequest request, int actorId = 0)
@@ -883,25 +961,42 @@ ORDER BY e.FirstName, e.LastName, e.EmployeeCode;", new { ClientId = clientId, M
         if (request.AllowBeforeJoiningDate && actorId <= 0) return (null, "Sign in again before confirming attendance before the recorded joining date.");
         await using var connection = CreateConnection();
         await connection.OpenAsync();
-        var employmentError = await EmployeeAttendanceEligibility.ValidateMonthlyWithOptionalPresenceAsync(connection, null, request.ClientId, request.Month, request.Rows.Select(row => (row.EmployeeId, row.PresentDays, row.PayableDays)), allowBeforeJoiningDate: request.AllowBeforeJoiningDate);
-        if (employmentError is not null) return (null, employmentError);
-        var validEmployeeIds = (await connection.QueryAsync<int>("SELECT e.Id FROM employees e WHERE e.ClientId=@ClientId AND " + EmployeeEmploymentRules.EligibleInPolicyCycle("e", "@Month", request.AllowBeforeJoiningDate), new { request.ClientId, request.Month })).ToHashSet();
-        var rows = request.Rows.Where(row => validEmployeeIds.Contains(row.EmployeeId)).Select(row =>
-        {
-            var working = Math.Max(0, row.WorkingDays);
-            var present = Math.Clamp(row.PresentDays!.Value, 0, working == 0 ? row.PresentDays.Value : working);
-            var payable = Math.Clamp(row.PayableDays, 0, working == 0 ? row.PayableDays : working);
-            return new { request.ClientId, request.Month, row.EmployeeId, WorkingDays = working, PresentDays = present, PayableDays = payable, LopDays = Math.Max(0, row.LopDays), Remarks = row.Remarks ?? string.Empty };
-        }).ToList();
         await using var transaction = await connection.BeginTransactionAsync();
-        // Serialize with payroll and location uploads before touching the monthly
-        // roll-up. Native parts must be edited through their reviewed locations.
+        // Serialize with payroll, policy changes and location uploads before reading the effective divisor.
         await connection.QueryAsync<int>("SELECT Id FROM clients WHERE Id=@ClientId FOR UPDATE", new { request.ClientId }, transaction);
+        var employeeIds = request.Rows.Select(row => row.EmployeeId).Distinct().ToArray();
+        var employmentError = await EmployeeAttendanceEligibility.ValidateMonthlyWithOptionalPresenceAsync(connection, transaction, request.ClientId, request.Month,
+            request.Rows.Select(row => (row.EmployeeId, row.PresentDays, row.PayableDays)), allowBeforeJoiningDate: request.AllowBeforeJoiningDate);
+        if (employmentError is not null) return (null, employmentError);
+        var policyDays = EmployeeEmploymentRules.PolicyCycleDaysSql("e");
+        var cycles = (await connection.QueryAsync<EmployeeAttendanceCycleRow>($@"SELECT e.Id AS EmployeeId,
+{policyDays.StartDay} AS AttendanceCycleStartDay, {policyDays.EndDay} AS AttendanceCycleEndDay
+FROM employees e WHERE e.ClientId=@ClientId AND e.Id IN @EmployeeIds", new { request.ClientId, EmployeeIds = employeeIds }, transaction))
+            .ToDictionary(row => row.EmployeeId);
+        foreach (var row in request.Rows)
+        {
+            var cycle = cycles[row.EmployeeId];
+            var payrollDays = MonthlyPayrollCalendar.CycleDays(request.Month, cycle.AttendanceCycleStartDay, cycle.AttendanceCycleEndDay);
+            if (row.PresentDays > payrollDays || row.PayableDays > payrollDays)
+                return (null, $"Employee {row.EmployeeId}: present and payable days cannot exceed {payrollDays} days in the attendance cycle.");
+            row.WorkingDays = payrollDays;
+            row.LopDays = payrollDays - row.PayableDays;
+        }
+        var rows = request.Rows.Select(row => new
+        {
+            request.ClientId, request.Month, row.EmployeeId, row.WorkingDays,
+            PresentDays = row.PresentDays!.Value, row.PayableDays, row.LopDays, Remarks = row.Remarks ?? string.Empty
+        }).ToList();
         var manualLocations = await ManualLocationAttendance.ReadAsync(connection, transaction, request.ClientId, request.Month);
         if (manualLocations.Rows.Any(part => rows.Any(row => row.EmployeeId == part.EmployeeId)))
             return (null, "Use Location day grid for these employees. Their location days and monthly totals must be reviewed together.");
-        var templatePolicies = await EmployeeRepository.ReadTemplatePoliciesAsync(connection, request.ClientId, rows.Select(row => row.EmployeeId).Distinct().ToArray(), transaction);
-        error = PayrollLocationAttendanceTemplates.ValidateMonthlyPolicyInputs(request.Rows.Where(row => validEmployeeIds.Contains(row.EmployeeId)), templatePolicies);
+        var savedSources = await connection.QueryAsync<string>(@"SELECT source_type FROM employee_monthly_attendance
+WHERE client_id=@ClientId AND attendance_month=@Month AND employee_id IN @EmployeeIds FOR UPDATE",
+            new { request.ClientId, request.Month, EmployeeIds = employeeIds }, transaction);
+        if (savedSources.Any(source => !MonthlyPayrollCalendar.UsesCalendarDivisor(source)))
+            return (null, "These employees have reviewed source or location attendance. Use the source attendance workflow to change it.");
+        var templatePolicies = await EmployeeRepository.ReadTemplatePoliciesAsync(connection, request.ClientId, employeeIds, transaction);
+        error = PayrollLocationAttendanceTemplates.ValidateMonthlyPolicyInputs(request.Rows, templatePolicies);
         if (error is not null) return (null, error);
         var legacyEmployeeIds = PayrollLocationAttendanceTemplates.LegacyEmployeeIds(rows.Select(row => row.EmployeeId), templatePolicies);
         var policyEmployeeIds = rows.Select(row => row.EmployeeId).Where(id => PayrollLocationAttendanceTemplates.HasEmployeePolicy(templatePolicies, id)).Distinct().ToArray();
@@ -915,8 +1010,6 @@ OR EXISTS(SELECT 1 FROM employee_payroll_location_assignments WHERE client_id=@C
 AND status='Active' AND configuration_effective_from<=LAST_DAY(CONCAT(@Month,'-01')))",
                 new { request.ClientId, request.Month, Ids = legacyEmployeeIds }, transaction) != 0)
             return (null, "Use Policy + Location attendance for these employees. Their location wages and monthly totals must stay together.");
-        employmentError = await EmployeeAttendanceEligibility.ValidateMonthlyAsync(connection, transaction, request.ClientId, request.Month, rows.Select(row => (row.EmployeeId, row.PresentDays, row.PayableDays)), allowBeforeJoiningDate: request.AllowBeforeJoiningDate);
-        if (employmentError is not null) return (null, employmentError);
         var lockedError = await WeeklyOffAttendanceService.ValidateMonthlyChangesAsync(connection, transaction, request.ClientId, rows.Select(row => row.EmployeeId).Distinct().ToArray(), request.Month);
         if (lockedError is not null) return (null, lockedError);
         if (request.AllowBeforeJoiningDate)
@@ -1009,7 +1102,7 @@ ON DUPLICATE KEY UPDATE status=VALUES(status), payable_value=VALUES(payable_valu
         var cycleDates = rows.Select(row => row.AttendanceDate.Date).Distinct().OrderBy(date => date).ToArray();
         if (!await WeeklyOffAttendanceService.TryRollupAsync(connection, transaction, request.ClientId, [request.EmployeeId], cycleDates.First(), cycleDates.Last(),
             changedDays: rows.Select(row => new WeeklyOffAttendanceDay(request.EmployeeId, row.AttendanceDate, row.Status, row.PayableValue)).ToArray()))
-            await RollupDailyAttendanceAsync(connection, request.ClientId, request.EmployeeId, request.Month, cycleDates.First(), cycleDates.Last(), transaction);
+            await RollupDailyAttendanceBatchAsync(connection, transaction, request.ClientId, [request.EmployeeId], request.Month);
         await transaction.CommitAsync();
         return (await GetDailyAttendanceAsync(request.ClientId, request.EmployeeId, request.Month), null);
     }
@@ -1854,6 +1947,38 @@ WHERE age.attendance_group_id IN @Ids
   AND (@ReportingManagerUserId IS NULL OR e.ReportingManagerUserId=@ReportingManagerUserId)", new { Ids = rows.Select(row => row.Id).ToArray(), ClientId = clientId, ReportingManagerUserId = reportingManagerUserId });
         foreach (var row in rows)
             row.EmployeeIds = employees.Where(employee => employee.GroupId == row.Id).Select(employee => employee.EmployeeId).ToList();
+        await LoadAttendancePolicyCutoffsAsync(connection, rows);
+    }
+
+    internal static string AttendancePolicyCutoffKey(string? batchId, int groupId) =>
+        string.IsNullOrWhiteSpace(batchId) ? $"group:{groupId.ToString(CultureInfo.InvariantCulture)}" : batchId.Trim();
+
+    private static async Task LoadAttendancePolicyCutoffsAsync(MySqlConnection connection, List<AttendanceGroup> rows)
+    {
+        var configs = await connection.QueryAsync<(int ClientId, string? CutoffsJson)>(@"SELECT client_id ClientId,
+ CAST(JSON_EXTRACT(SettingsJson,'$.attendanceIntegration.AttendancePolicyCutoffDays') AS CHAR) CutoffsJson
+ FROM modulesettings WHERE ModuleCode='leave_attendance' AND client_id IN @ClientIds",
+            new { ClientIds = rows.Select(row => row.ClientId).Distinct().ToArray() });
+        var clients = configs.Where(config => !string.IsNullOrWhiteSpace(config.CutoffsJson) && config.CutoffsJson != "null")
+            .ToDictionary(config => config.ClientId, config => new Dictionary<string, int>(
+                JsonSerializer.Deserialize<Dictionary<string, int>>(config.CutoffsJson!) ?? [], StringComparer.OrdinalIgnoreCase));
+        foreach (var row in rows)
+            if (clients.TryGetValue(row.ClientId, out var cutoffs) && cutoffs.TryGetValue(AttendancePolicyCutoffKey(row.PolicyBatchId, row.Id), out var day))
+                row.AttendanceCutoffDay = day;
+    }
+
+    private static async Task WriteAttendancePolicyCutoffAsync(MySqlConnection connection, MySqlTransaction transaction,
+        int clientId, string policyKey, int? cutoff)
+    {
+        if (cutoff.HasValue) await AttendanceIntegrationRepository.EnsureRowAsync(connection, transaction, clientId);
+        var settings = await AttendanceIntegrationRepository.ReadAsync(connection, transaction, clientId, locked: true);
+        var storedKey = settings.AttendancePolicyCutoffDays.Keys.FirstOrDefault(key => key.Equals(policyKey, StringComparison.OrdinalIgnoreCase));
+        if (storedKey is null ? cutoff is null : settings.AttendancePolicyCutoffDays[storedKey] == cutoff) return;
+        var updated = await connection.ExecuteAsync(@"UPDATE modulesettings SET SettingsJson=JSON_MERGE_PATCH(COALESCE(SettingsJson,JSON_OBJECT()),
+ JSON_OBJECT('attendanceIntegration',JSON_OBJECT('AttendancePolicyCutoffDays',JSON_OBJECT(@PolicyKey,@Cutoff))))
+ WHERE client_id=@ClientId AND ModuleCode='leave_attendance'",
+            new { ClientId = clientId, PolicyKey = storedKey ?? policyKey, Cutoff = cutoff }, transaction);
+        if (updated != 1) throw new InvalidOperationException("The attendance submission cutoff could not be saved for this policy.");
     }
 
     private static object CleanGeoFenceRequest(SaveGeoFenceRuleRequest request) => new
@@ -1905,11 +2030,8 @@ WHERE age.attendance_group_id IN @Ids
         }
         if (!IsValidDay(request.AttendanceCycleStartDay) || !IsValidDay(request.AttendanceCycleEndDay) || !IsValidDay(request.PayrollReportGenerationDay))
             return "Attendance cycle and report generation days must be between 1 and 31.";
-        var buffer = request.PayrollReportGenerationDay >= request.AttendanceCycleEndDay
-            ? request.PayrollReportGenerationDay - request.AttendanceCycleEndDay
-            : request.PayrollReportGenerationDay + 31 - request.AttendanceCycleEndDay;
-        if (buffer is < 3 or > 7)
-            return "Payroll report generation day must have a 3 to 7 day buffer after attendance cycle end day.";
+        if (AttendanceCycleDays(request.AttendanceCycleStartDay, request.AttendanceCycleEndDay) > 31)
+            return "Attendance cycle cannot exceed 31 days in any payroll month.";
         if (!request.IncludeLeaveEncashmentInPayRun)
             return null;
         if (request.LeaveEncashmentSalaryComponentId is null or <= 0)
@@ -1987,6 +2109,7 @@ WHERE ClientId=@ClientId AND IsActive=TRUE AND Id IN @EmployeeIds;", new { reque
     private async Task<string?> ValidateAttendanceGroupAsync(SaveAttendanceGroupRequest request, MySqlConnection connection, System.Data.IDbTransaction transaction)
     {
         if (request.ClientId <= 0) return "Select a client.";
+        if (DefaultPayrollAttendanceScope.HasReservedPrefix(request.PolicyBatchId)) return "Use Default Attendance Policy settings to edit the default scope.";
         if (string.IsNullOrWhiteSpace(request.Name)) return "Group name is required.";
         if (request.WorkLocationId < 0) return "Select a valid work location or all locations.";
         if (!await IsValidWorkWeekAsync((request.WorkWeek ?? string.Empty).Trim())) return "Select a valid work week.";
@@ -1994,11 +2117,6 @@ WHERE ClientId=@ClientId AND IsActive=TRUE AND Id IN @EmployeeIds;", new { reque
             return "Attendance cycle and report generation days must be between 1 and 31.";
         if (AttendanceCycleDays(request.AttendanceCycleStartDay, request.AttendanceCycleEndDay) > 31)
             return "Attendance cycle cannot exceed 31 days in any payroll month.";
-        var buffer = request.PayrollReportGenerationDay >= request.AttendanceCycleEndDay
-            ? request.PayrollReportGenerationDay - request.AttendanceCycleEndDay
-            : request.PayrollReportGenerationDay + 31 - request.AttendanceCycleEndDay;
-        if (buffer is < 3 or > 7)
-            return "Payroll report generation day must have a 3 to 7 day buffer after attendance cycle end day.";
         var employeeIds = (request.EmployeeIds ?? new List<int>()).Distinct().ToArray();
         if (employeeIds.Length == 0) return "Select at least one employee.";
 
@@ -2026,17 +2144,13 @@ AND Id IN @EmployeeIds", new { request.ClientId, request.WorkLocationId, Departm
     private async Task<string?> ValidateAttendanceGroupBatchAsync(SaveAttendanceGroupBatchRequest request)
     {
         if (request.ClientId <= 0) return "Select a client.";
+        if (DefaultPayrollAttendanceScope.HasReservedPrefix(request.PolicyBatchId)) return "Use Default Attendance Policy settings to edit the default scope.";
         if (string.IsNullOrWhiteSpace(request.Name)) return "Policy name is required.";
         if (!await IsValidWorkWeekAsync((request.WorkWeek ?? string.Empty).Trim())) return "Select a valid work week.";
         if (!IsValidDay(request.AttendanceCycleStartDay) || !IsValidDay(request.AttendanceCycleEndDay) || !IsValidDay(request.PayrollReportGenerationDay))
             return "Attendance cycle and report generation days must be between 1 and 31.";
         if (AttendanceCycleDays(request.AttendanceCycleStartDay, request.AttendanceCycleEndDay) > 31)
             return "Attendance cycle cannot exceed 31 days in any payroll month.";
-        var buffer = request.PayrollReportGenerationDay >= request.AttendanceCycleEndDay
-            ? request.PayrollReportGenerationDay - request.AttendanceCycleEndDay
-            : request.PayrollReportGenerationDay + 31 - request.AttendanceCycleEndDay;
-        if (buffer is < 3 or > 7)
-            return "Payroll report generation day must have a 3 to 7 day buffer after attendance cycle end day.";
         return null;
     }
 
@@ -2130,11 +2244,10 @@ LIMIT 1;", new { ClientId = clientId, PolicyBatchId = policyBatchId, ExcludeGrou
     private static string? ValidateMonthlyAttendance(SaveMonthlyAttendanceRequest request)
     {
         if (request.ClientId <= 0) return "Select a client.";
-        if (!IsValidMonth(request.Month)) return "Select a valid attendance month.";
+        if (!MonthlyPayrollCalendar.TryGetDays(request.Month, out _)) return "Select a valid attendance month.";
         if (request.Rows.Count == 0) return "No attendance rows were submitted.";
         if (request.Rows.Any(row=>!row.PresentDays.HasValue)) return "Actual present days were not supplied. Enter verified actual presence before saving normal monthly attendance; unknown source-payable-only attendance cannot be changed into zero or payable days by assumption.";
-        if (request.Rows.Any(row => row.WorkingDays < 0 || row.PresentDays < 0 || row.PayableDays < 0 || row.LopDays < 0)) return "Attendance values cannot be negative.";
-        if (request.Rows.Any(row => row.WorkingDays > 31 || row.PresentDays > 31 || row.PayableDays > 31 || row.LopDays > 31)) return "Attendance values cannot exceed 31 days.";
+        if (request.Rows.Any(row => row.PresentDays < 0 || row.PayableDays < 0)) return "Attendance values cannot be negative.";
         return null;
     }
 
@@ -2397,40 +2510,22 @@ total_hours=VALUES(total_hours), remarks=VALUES(remarks), is_valid=VALUES(is_val
         return null;
     }
 
-    private static async Task RollupDailyAttendanceAsync(MySqlConnection connection, int clientId, int employeeId, string month, DateTime cycleStart, DateTime cycleEnd, MySqlTransaction? transaction = null)
-    {
-        var summary = await connection.QuerySingleAsync<(decimal WorkingDays, decimal PresentDays, decimal PayableDays)>(@"SELECT COALESCE(COUNT(*), 0) AS WorkingDays,
-COALESCE(SUM(CASE WHEN status='Present' THEN payable_value ELSE 0 END), 0) AS PresentDays,
-COALESCE(SUM(CASE WHEN status IN ('WO','H') THEN 1 ELSE payable_value END), 0) AS PayableDays
-FROM employee_daily_attendance
-WHERE client_id=@ClientId AND employee_id=@EmployeeId AND attendance_date BETWEEN @CycleStart AND @CycleEnd;", new { ClientId = clientId, EmployeeId = employeeId, CycleStart = cycleStart, CycleEnd = cycleEnd }, transaction);
-        var lop = Math.Max(0, summary.WorkingDays - summary.PayableDays);
-        await connection.ExecuteAsync(@"INSERT INTO employee_monthly_attendance (client_id, employee_id, attendance_month, working_days, present_days, payable_days, lop_days, source_type, remarks)
-VALUES (@ClientId, @EmployeeId, @Month, @WorkingDays, @PresentDays, @PayableDays, @LopDays, 'Date-wise', 'Rolled up from date-wise attendance')
-ON DUPLICATE KEY UPDATE working_days=VALUES(working_days), present_days=VALUES(present_days), payable_days=VALUES(payable_days), lop_days=VALUES(lop_days), source_type='Date-wise', remarks=VALUES(remarks);",
-            new { ClientId = clientId, EmployeeId = employeeId, Month = month, summary.WorkingDays, summary.PresentDays, summary.PayableDays, LopDays = lop }, transaction);
-    }
-
     private static async Task RollupDailyAttendanceBatchAsync(MySqlConnection connection, MySqlTransaction transaction, int clientId, int[] employeeIds, string month)
     {
         var distinctEmployeeIds = employeeIds.Distinct().ToArray();
         if (distinctEmployeeIds.Length == 0) return;
-        var policyRows = await connection.QueryAsync<EmployeeAttendanceCycleRow>(@"SELECT age.employee_id AS EmployeeId,
-g.attendance_cycle_start_day AS AttendanceCycleStartDay,
-g.attendance_cycle_end_day AS AttendanceCycleEndDay,
-g.id AS AttendanceGroupId
-FROM attendance_group_employees age
-JOIN attendance_groups g ON g.id=age.attendance_group_id AND g.client_id=@ClientId AND g.is_active=TRUE
-WHERE age.employee_id IN @EmployeeIds
-ORDER BY age.employee_id, g.id;", new { ClientId = clientId, EmployeeIds = distinctEmployeeIds }, transaction);
-        var cycleByEmployee = policyRows
-            .GroupBy(row => row.EmployeeId)
-            .ToDictionary(group => group.Key, group => group.First());
-        var cycles = distinctEmployeeIds.Select(employeeId =>
+        var policyRows = await connection.QueryAsync<EmployeeAttendanceCycleRow>(@"SELECT e.Id AS EmployeeId,
+ COALESCE(g.attendance_cycle_start_day," + EmployeeEmploymentRules.AttendanceCyclePreferenceSql("e") + @",1) AS AttendanceCycleStartDay,
+ COALESCE(g.attendance_cycle_end_day," + EmployeeEmploymentRules.AttendanceCyclePreferenceSql("e", endDay: true) + @",31) AS AttendanceCycleEndDay
+ FROM employees e
+ LEFT JOIN attendance_groups g ON g.id=(SELECT MIN(ag.id) FROM attendance_groups ag
+ JOIN attendance_group_employees membership ON membership.attendance_group_id=ag.id
+ WHERE membership.employee_id=e.Id AND ag.client_id=e.ClientId AND ag.is_active=TRUE)
+ WHERE e.ClientId=@ClientId AND e.Id IN @EmployeeIds;", new { ClientId = clientId, EmployeeIds = distinctEmployeeIds }, transaction);
+        var cycles = policyRows.Select(policy =>
         {
-            var policy = cycleByEmployee.GetValueOrDefault(employeeId);
-            var (cycleStart, cycleEnd) = AttendanceCycleRange(month, policy?.AttendanceCycleStartDay ?? 1, policy?.AttendanceCycleEndDay ?? 31);
-            return new EmployeeAttendanceCycleRangeRow { EmployeeId = employeeId, CycleStart = cycleStart, CycleEnd = cycleEnd };
+            var (cycleStart, cycleEnd) = MonthlyPayrollCalendar.CycleRange(month, policy.AttendanceCycleStartDay, policy.AttendanceCycleEndDay);
+            return new EmployeeAttendanceCycleRangeRow { EmployeeId = policy.EmployeeId, CycleStart = cycleStart, CycleEnd = cycleEnd };
         }).ToArray();
 
         // A derived cycle table lets MySQL aggregate and upsert an entire chunk in
@@ -2453,10 +2548,10 @@ ORDER BY age.employee_id, g.id;", new { ClientId = clientId, EmployeeIds = disti
             var sql = $@"INSERT INTO employee_monthly_attendance
 (client_id, employee_id, attendance_month, working_days, present_days, payable_days, lop_days, source_type, remarks)
 SELECT @ClientId, cycle.employee_id, @Month,
-       COUNT(d.id) AS working_days,
+       MAX(DATEDIFF(cycle.cycle_end,cycle.cycle_start)+1) AS working_days,
        COALESCE(SUM(CASE WHEN d.status='Present' THEN d.payable_value ELSE 0 END), 0) AS present_days,
        COALESCE(SUM(CASE WHEN d.status IN ('WO','H') THEN 1 ELSE d.payable_value END), 0) AS payable_days,
-       GREATEST(0, COUNT(d.id) - COALESCE(SUM(CASE WHEN d.status IN ('WO','H') THEN 1 ELSE d.payable_value END), 0)) AS lop_days,
+       GREATEST(0, MAX(DATEDIFF(cycle.cycle_end,cycle.cycle_start)+1) - COALESCE(SUM(CASE WHEN d.status IN ('WO','H') THEN 1 ELSE d.payable_value END), 0)) AS lop_days,
        'Date-wise', 'Rolled up from date-wise attendance'
 FROM ({cycleSql}) cycle
 LEFT JOIN employee_daily_attendance d
@@ -2464,19 +2559,10 @@ LEFT JOIN employee_daily_attendance d
  AND d.employee_id=cycle.employee_id
  AND d.attendance_date BETWEEN cycle.cycle_start AND cycle.cycle_end
 GROUP BY cycle.employee_id
-ON DUPLICATE KEY UPDATE working_days=VALUES(working_days), present_days=VALUES(present_days),
-payable_days=VALUES(payable_days), lop_days=VALUES(lop_days), source_type='Date-wise', remarks=VALUES(remarks);";
+HAVING COUNT(d.id)>0
+{MonthlyPayrollCalendar.DateWiseMonthlyUpsert}";
             await connection.ExecuteAsync(sql, parameters, transaction);
         }
-    }
-
-    private static (DateTime Start, DateTime End) AttendanceCycleRange(string month, int startDay, int endDay)
-    {
-        var endMonth = DateTime.ParseExact($"{month}-01", "yyyy-MM-dd", CultureInfo.InvariantCulture);
-        var startMonth = startDay > 1 ? endMonth.AddMonths(-1) : endMonth;
-        var safeStartDay = Math.Clamp(startDay, 1, DateTime.DaysInMonth(startMonth.Year, startMonth.Month));
-        var safeEndDay = Math.Clamp(endDay, 1, DateTime.DaysInMonth(endMonth.Year, endMonth.Month));
-        return (new DateTime(startMonth.Year, startMonth.Month, safeStartDay), new DateTime(endMonth.Year, endMonth.Month, safeEndDay));
     }
 
     private static string? NormalizeAttendanceStatus(string? status, IReadOnlyDictionary<string, AttendanceLeaveRule> leaveTypes, bool allowManualHalfDay = false)
@@ -2636,7 +2722,7 @@ WHERE lt.client_id=@ClientId AND lt.code IN @Codes;", new { ClientId = clientId,
     private sealed class AttendanceBatchLeaveBalanceRow { public int EmployeeId { get; set; } public int LeaveTypeId { get; set; } public decimal Balance { get; set; } }
     private sealed class AttendanceLeaveRule { public int Id { get; set; } public string Code { get; set; } = string.Empty; public string Name { get; set; } = string.Empty; public string Type { get; set; } = "Paid"; public bool AllowNegativeLeaveBalance { get; set; } }
     private sealed class LeaveBalanceRow { public string Code { get; set; } = string.Empty; public decimal Balance { get; set; } }
-    private sealed class EmployeeAttendanceCycleRow { public int EmployeeId { get; set; } public int AttendanceCycleStartDay { get; set; } = 1; public int AttendanceCycleEndDay { get; set; } = 31; public int AttendanceGroupId { get; set; } }
+    private sealed class EmployeeAttendanceCycleRow { public int EmployeeId { get; set; } public int AttendanceCycleStartDay { get; set; } = 1; public int AttendanceCycleEndDay { get; set; } = 31; }
     private sealed class EmployeeAttendanceCycleRangeRow { public int EmployeeId { get; set; } public DateTime CycleStart { get; set; } public DateTime CycleEnd { get; set; } }
 
     private static readonly string[] LeaveTypeImportHeaders = ["Leave Type Name", "Code", "Type", "Description", "Entitlement", "Entitlement Period", "Pro Rate New Joinees", "Reset Enabled", "Reset Frequency", "Carry Forward", "Max Carry Forward", "Encash", "Max Encashment", "Allow Negative Balance", "Allow Half Day", "Negative Balance Handling", "Attendance Action", "Allow Past Dates", "Past Date Limit Type", "Past Date Limit Days", "Allow Future Dates", "Future Date Limit Type", "Future Date Limit Days", "Applicability", "Work Location", "Department", "Designation", "Gender", "Effective From", "Expires On", "Postpone Credits", "Postpone Credit Value", "Postpone Credit Unit", "Active"];
@@ -2960,15 +3046,16 @@ LEFT JOIN employees e ON e.Id = age.employee_id AND e.ClientId=g.client_id AND e
         status is "Not Started" or "In Progress" or "Completed" or "Disabled";
     private static bool IsValidDay(int day) => day is >= 1 and <= 31;
     private static bool IsValidMonth(string month) => month.Length == 7 && DateTime.TryParse($"{month}-01", out _);
-    private async Task<bool> IsValidWorkWeekAsync(string workWeek)
+    private async Task<bool> IsValidWorkWeekAsync(string workWeek, int? clientId = null)
     {
-        if (WorkWeekOptions.Contains(workWeek)) return true;
+        if (new AttendanceWorkWeek(workWeek, null).IsConfigured) return true;
         if (string.IsNullOrWhiteSpace(workWeek)) return false;
         await using var connection = CreateConnection();
         await connection.OpenAsync();
         await EnsureColumnAsync(connection, "dropdownmasters", "ConfigJson", "JSON NULL AFTER Value");
         var activeMasterCount = await connection.ExecuteScalarAsync<int>(@"SELECT COUNT(*) FROM dropdownmasters
-WHERE Type='Work Week' AND Value=@WorkWeek AND IsActive=TRUE LIMIT 1", new { WorkWeek = workWeek });
+WHERE Type='Work Week' AND Value=@WorkWeek AND IsActive=TRUE
+AND (@ClientId IS NULL OR ClientId IN (0,@ClientId)) LIMIT 1", new { WorkWeek = workWeek, ClientId = clientId });
         return activeMasterCount > 0;
     }
 
@@ -2987,25 +3074,6 @@ WHERE Type='Work Week' AND Value=@WorkWeek AND IsActive=TRUE LIMIT 1", new { Wor
             return false;
         }
     }
-
-    private static readonly HashSet<string> WorkWeekOptions = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "Monday - Friday",
-        "Monday - Saturday",
-        "All days",
-        "Sunday off",
-        "Saturday-Sunday off",
-        "Second Saturday + Sunday off",
-        "Second & Fourth Saturday + Sunday off",
-        "Alternate Saturday + Sunday off",
-        "Friday off",
-        "Friday-Saturday off",
-        "No fixed weekly off",
-        // Legacy labels retained so old saved policies keep working.
-        "Sunday + 2nd Saturday off",
-        "Sunday + 2nd/4th Saturday off",
-        "Only 2nd Saturday off"
-    };
 
     private static async Task EnsureClientScopeAsync(MySqlConnection connection)
     {

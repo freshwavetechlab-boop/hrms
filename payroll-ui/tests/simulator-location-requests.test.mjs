@@ -58,6 +58,52 @@ function mount(file, name, initial, simulate, context = {}) {
 }
 const result = request => ({ ok: true, data: { ...base, mode: request.mode, clientId: request.clientId, employeeId: request.employeeId, payPeriod: request.payPeriod, locationInputs: request.locationInputs || base.locationInputs } })
 
+test('template worksheet sends fractional attendance and the entered PF split for the selected month', async () => {
+  const view = mount('PayrollSimulation', 'TemplatePayrollSimulation', { template, components, clients: [], fixedClientId: 42, initialMonth: '2026-09', onClose() {} },
+    async request => ({
+      ok: true, data: { ...base, mode: 'Template', payPeriod: request.payPeriod, locationInputs: [], locationComponentIds: [],
+        inputs: [{ name: 'PAYROLL_DAYS', value: 30, source: 'Effective attendance cycle' }],
+        pfPreviewSplit: request.payPeriod === '2026-09' ? { changeDate: '2026-09-17', beforeDays: 16, afterDays: 14 } : null },
+    }), { enabled: false, locationComponentIds: [] })
+  try {
+    await view.flush()
+    view.find(node => node.type === 'SalarySimulationWorksheet').onEdit('PRESENT_DAYS', '25.5')
+    await view.flush()
+    assert.equal(view.calls.at(-1).presentDays, 25.5)
+    assert.equal(view.calls.at(-1).payableDays, 25.5)
+    view.find(node => node.type === 'SalarySimulationWorksheet').onEdit(attendance.pfBeforeChangeInput, '13.5')
+    await view.flush()
+    assert.equal(view.calls.at(-1).pfPayableDaysBeforeChange, 13.5)
+    const requestCount = view.calls.length
+    view.find(node => node.type === 'SalarySimulationWorksheet').onEdit(attendance.pfBeforeChangeInput, '10')
+    await view.flush()
+    assert.equal(view.calls.length, requestCount, 'days cannot exceed either PF period')
+    view.find(node => node.props['aria-label'] === 'Template simulation month').onChange({ target: { value: '2026-10' } })
+    await view.flush()
+    assert.equal(view.calls.at(-1).pfPayableDaysBeforeChange, undefined)
+  } finally { view.close() }
+})
+
+test('employee worksheet sends a partial PF split with fractional payable days', async () => {
+  const view = mount('EmployeePayrollSimulation', 'EmployeeRowCalculation', { mode: 'EmployeeTemplate', clientId: 42, employeeId: 11, payPeriod: '2026-09', template, components, edits: {} },
+    async request => ({
+      ok: true, data: { ...result(request).data, locationInputs: [], locationComponentIds: [],
+        inputs: [{ name: 'PAYROLL_DAYS', value: 30 }, { name: 'PRESENT_DAYS', value: 30 }, { name: 'PAYABLE_DAYS', value: 30 }],
+        pfPreviewSplit: { changeDate: '2026-09-17', beforeDays: 16, afterDays: 14 } },
+    }))
+  try {
+    await view.flush()
+    view.update({ edits: { PRESENT_DAYS: '25.5', [attendance.pfBeforeChangeInput]: '13.5' } })
+    await view.flush()
+    assert.equal(view.calls.at(-1).presentDays, 25.5)
+    assert.equal(view.calls.at(-1).payableDays, 25.5)
+    assert.equal(view.calls.at(-1).pfPayableDaysBeforeChange, 13.5)
+    view.update({ edits: { PRESENT_DAYS: '30', [attendance.pfBeforeChangeInput]: '13.5' } })
+    await view.flush()
+    assert.equal(view.calls.at(-1).pfPayableDaysBeforeChange, undefined, 'full-cycle preview uses the automatic split')
+  } finally { view.close() }
+})
+
 test('template draft waits for explicit locations, sends split attendance totals once and marks changed results stale', async () => {
   const view = mount('PayrollSimulation', 'TemplatePayrollSimulation', { template, components, clients: [], fixedClientId: 42, locationBindings: bindings, onClose() {} }, async request => result(request))
   try {
@@ -131,6 +177,20 @@ test('saved-employee requests never submit draft location bindings but can test 
     assert.equal(request.presentDays, 19)
     assert.equal(request.payableDays, 19)
     assert.deepEqual(request.locationInputs, [{ workLocationId: 1, presentDays: 0, payableDays: 0 }, { workLocationId: 2, presentDays: 19, payableDays: 19 }])
+  } finally { view.close() }
+})
+
+test('salary-only changes retain saved dated location attendance as the calculation basis', async () => {
+  const view = mount('EmployeePayrollSimulation', 'EmployeeRowCalculation', { mode: 'EmployeeTemplate', clientId: 42, employeeId: 11, payPeriod: '2026-10', template, components, edits: {} }, async request => result(request))
+  try {
+    await view.flush()
+    view.update({ edits: { ANNUAL_CTC: '360000' } })
+    await view.flush()
+    const request = view.calls.at(-1)
+    assert.equal(request.annualCtc, 360000)
+    assert.equal(request.presentDays, null)
+    assert.equal(request.payableDays, null)
+    assert.equal(request.locationInputs, undefined)
   } finally { view.close() }
 })
 

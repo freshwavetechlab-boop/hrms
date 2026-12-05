@@ -13,17 +13,21 @@ import { getRosterSigningAsset, rosterOfferPreviewPath } from '../services/recru
 import OfferLetterPreview from './OfferLetterPreview'
 import './RecruitmentOfferMail.css'
 
-export function OfferMailProgress({ jobs, loading, error, onRefresh, onRetry }: { jobs: OfferMailJob[]; loading: boolean; error: string; onRefresh: () => void; onRetry: (ids: number[]) => void }) {
+export function OfferMailProgress({ jobs, loading, error, onRefresh, onRetry, trackedJobId, openRequestedJob = false }: { jobs: OfferMailJob[]; loading: boolean; error: string; onRefresh: () => void; onRetry: (ids: number[]) => void; trackedJobId?: string; openRequestedJob?: boolean }) {
   const location = useLocation()
-  const [selectedId, setSelectedId] = useState(new URLSearchParams(window.location.search).get('mailJobId') || '')
+  const [selectedId, setSelectedId] = useState(trackedJobId || '')
   const [expanded, setExpanded] = useState(false), [filter, setFilter] = useState('All')
   const [conversationId, setConversationId] = useState<number | null>(null)
+  const requestedId = openRequestedJob ? new URLSearchParams(location.search).get('mailJobId') : null
+  const requestedExists = !!requestedId && jobs.some(item => item.id === requestedId)
   useEffect(() => {
-    const requestedId = new URLSearchParams(location.search).get('mailJobId')
-    if (requestedId) { setSelectedId(requestedId); setFilter('All'); setExpanded(true) }
-  }, [location.search, location.key])
+    if (trackedJobId) { setSelectedId(trackedJobId); setFilter('All') }
+  }, [trackedJobId])
+  useEffect(() => {
+    if (requestedId && requestedExists) { setSelectedId(requestedId); setFilter('All'); setExpanded(true) }
+  }, [requestedId, requestedExists, location.key])
   const job = jobs.find(item => item.id === selectedId) || jobs[0]
-  return <><BulkMailProgress jobs={jobs} selectedId={selectedId} onSelect={setSelectedId} loading={loading} error={error} onRefresh={onRefresh} documentLabel="letters" documentPlural="offer letters" expanded={false} onToggle={() => setExpanded(true)} />
+  return <><BulkMailProgress jobs={jobs} selectedId={selectedId} onSelect={setSelectedId} loading={loading} error={error} onRefresh={onRefresh} documentLabel="letters" documentPlural="offer letters" expanded={false} showCompactProgress onToggle={() => setExpanded(true)} />
     <Drawer open={expanded && !!job} title="Offer email progress" className="document-roster-mail-history" width="min(1200px, 98vw)" onClose={() => setExpanded(false)} footer={<Button onClick={() => setExpanded(false)}>Close</Button>}>
       <BulkMailProgress jobs={jobs} selectedId={selectedId} onSelect={setSelectedId} loading={loading} error={error} onRefresh={onRefresh} documentLabel="letters" documentPlural="offer letters" />
       {job && <><Space wrap><Select aria-label="Offer email status filter" value={filter} onChange={setFilter} options={['All', 'Sent', 'Queued', 'Failed', 'Missing email', 'Not released', 'Skipped', 'Unknown'].map(value => ({ value, label: value }))} /><Button disabled={!job.items.some(item => item.status === 'Failed')} onClick={() => { setExpanded(false); onRetry(job.items.filter(item => item.status === 'Failed').map(item => item.rosterId)) }}>Retry failed</Button></Space><OfferMailTable rows={job.items.filter(item => filter === 'All' || item.status === filter)} onConversation={setConversationId} /></>}
@@ -71,6 +75,14 @@ export default function RecruitmentOfferMail({ clientId, ids, retryFailed, resen
   }, [clientId, ids, retryFailed, signatureLoaded, applySignature, checkVersion, resend])
   const readyItems = items.filter(item => item.status === 'Ready')
   const readyCount = readyItems.length
+  const blocked = items.filter(item => item.status !== 'Ready' && item.status !== 'Skipped')
+  const skippedCount = items.length - readyCount - blocked.length
+  const reasons = new Map<string, number>()
+  for (const item of blocked) {
+    const reason = item.message?.trim() || 'Check the offer details for this recipient.'
+    reasons.set(reason, (reasons.get(reason) ?? 0) + 1)
+  }
+  const mainReasons = [...reasons].sort((a, b) => b[1] - a[1]).slice(0, 3)
   const send = async () => {
     if (sending.current || busy || loading || !signatureLoaded || !readyCount || items.length !== ids.length) return
     if (!resend && !documents.ready && !documentSnapshot.current) { setError(documents.error || 'Select at least one document before emailing the offer letters.'); return }
@@ -93,12 +105,15 @@ export default function RecruitmentOfferMail({ clientId, ids, retryFailed, resen
     finally { sending.current = false; if (alive.current) setBusy(false) }
   }
   return <><Drawer open title={loading ? 'Checking selected offer emails…' : resend ? 'Resend offer' : `Email offer letters (${readyCount} to send)`} className="document-roster-mail-drawer" width="min(1150px, 98vw)" onClose={() => { if (!busy) onClose() }} closable={!busy} maskClosable={!busy} footer={<>{error && <Alert className="offer-mail-footer-feedback" type="error" showIcon message={error} />}<Space wrap>{!!error && !locked && <Button disabled={busy || loading} onClick={() => setCheckVersion(value => value + 1)}>Retry checks</Button>}<Button disabled={busy} onClick={onClose}>Cancel</Button><Button type="primary" loading={busy} disabled={loading || !readyCount || !!error && !locked || items.length !== ids.length || !composer.ready || composer.uploading || !!composer.validationError || !resend && !documents.ready && !documentSnapshot.current} onClick={() => void send()}>{locked && error ? 'Retry same send' : resend ? 'Resend email' : 'Send email'} ({readyCount})</Button></Space></>}>
-    <Alert type="info" showIcon message="Offer PDF and document upload link" description="Preview each letter under Attachments. Candidates can use the upload link without a login." />
-    <Space wrap><Tag>{ids.length} selected</Tag><Tag color="blue">Will email: {readyCount}</Tag><Tag color="orange">Need details: {items.filter(item => !['Ready', 'Skipped'].includes(item.status)).length}</Tag><Tag>Already sent / queued: {items.filter(item => item.status === 'Skipped').length}</Tag></Space>
+    <Space wrap><Tag>{ids.length} selected</Tag><Tag color="blue">{readyCount} ready to send</Tag><Tag color="orange">{blocked.length} need review</Tag><Tag>{skippedCount} already sent or queued</Tag></Space>
+    {blocked.length > 0 && <Alert type="warning" showIcon message={`${readyCount} of ${ids.length} selected offers are ready to send`}
+      description={<>{mainReasons.map(([reason, count]) => <div key={reason}>{reason} <strong>({count})</strong></div>)}{reasons.size > mainReasons.length && <div>See the recipient table for the remaining reasons.</div>}</>} />}
     {!loading && !error && !readyCount && <Alert type="info" showIcon message="No new emails to send. Review the row statuses below." />}
     {!!readyCount && <><RecruitmentMailComposerFields composer={composer} recipients={readyItems.map(item => ({ id: String(item.rosterId), name: item.candidateName, email: item.email }))}
       lockedFiles={readyItems.map(item => ({ id: String(item.rosterId), name: `${item.candidateName} · offer letter.pdf`, sizeBytes: 0, locked: true }))}
       onPreviewLocked={file => setPreviewItem(readyItems.find(item => String(item.rosterId) === file.id) || null)} />
+    <Alert type="info" showIcon message={<>Added below your message · <strong>Upload joining documents</strong></>}
+      description="Each candidate receives their own secure upload link in the email. No login is required." />
     {!resend && <OfferDocumentRequestFields fields={documents.fields} value={documents.documentRequests} onChange={documents.setDocumentRequests} loading={documents.loading} error={documents.error} disabled={busy || locked} onRetry={documents.refresh} />}</>}
     <div className="offer-mail-recipient-region"><OfferMailTable rows={items} loading={loading} onConversation={setConversationId} /></div>
   </Drawer>
@@ -111,8 +126,8 @@ export default function RecruitmentOfferMail({ clientId, ids, retryFailed, resen
 }
 
 function OfferMailTable({ rows, loading = false, onConversation }: { rows: OfferMailItem[]; loading?: boolean; onConversation?: (id: number) => void }) {
-  return <DataTable fillHeight rows={rows} loading={loading} getRowId={row => row.rosterId} title="Offer email recipients" exportFileName="offer-email-recipients" actions={onConversation ? row => <Button size="small" onClick={() => onConversation(row.rosterId)}>Conversation</Button> : undefined} columns={[
+  return <DataTable fillHeight rows={rows} loading={loading} getRowId={row => row.rosterId} title="Offer email recipients" rowLabel="recipients" exportFileName="offer-email-recipients" actions={onConversation ? row => <Button size="small" onClick={() => onConversation(row.rosterId)}>Conversation</Button> : undefined} columns={[
     { key: 'candidateCode', label: 'Profile code', width: 150 }, { key: 'candidateName', label: 'Candidate', width: 210 }, { key: 'email', label: 'Email', width: 230 },
-    { key: 'status', label: 'Status', width: 140 }, { key: 'sentCopyStatus', label: 'Sent-folder copy', width: 145 }, { key: 'message', label: 'Details', width: 360 },
+    { key: 'status', label: 'Status', width: 140 }, { key: 'sentCopyStatus', label: 'Sent-folder copy', width: 145 }, { key: 'message', label: 'Details', width: 360, wrap: true },
   ]} />
 }

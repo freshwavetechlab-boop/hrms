@@ -6,11 +6,12 @@ const unique = (values: Array<string | null | undefined>) => [...new Set(values.
 /** The normal RFR editor and its chat questions use the same client-scoped values. */
 export function buildRecruitmentRequisitionOptions(clientId: number, dropdowns: Drop[], employees: Employee[], locations: WorkLocation[], masters: RecruitmentRequisitionMasters) {
   const values = (type: string) => dropdowns.filter(row => row.isActive && row.type.toLowerCase() === type.toLowerCase() && (!row.clientId || !clientId || row.clientId === clientId)).map(row => row.value)
+  const hiringTypes = unique([...values('Hiring Type'), ...masters.hiringTypes])
   return {
     department: unique([...values('Department'), ...employees.filter(row => !clientId || row.clientId === clientId).map(row => row.department)]),
     businessUnit: unique(values('Business Unit')), costCenter: unique(values('Cost Center')),
     employmentType: unique([...values('Employment Type'), 'Contractual', 'Permanent', 'Contract', 'Intern']),
-    hiringType: unique([...values('Hiring Type'), ...masters.hiringTypes]),
+    hiringType: hiringTypes.length ? hiringTypes : ['Contract'],
     positionCategory: unique([...values('Position Category'), ...masters.positionCategories]),
     experienceRange: unique([...values('Experience Range'), ...masters.experienceRanges]),
     hiringPriority: unique([...values('Assignment Priority'), ...masters.priorities, 'Low', 'Normal', 'High', 'Critical']),

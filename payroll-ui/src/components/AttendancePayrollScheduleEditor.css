@@ -1,0 +1,77 @@
+.attendance-payroll-schedule-modal .ant-modal-body {
+  max-height: 68dvh;
+  overflow: auto;
+  padding-inline: 2px;
+}
+
+.attendance-payroll-schedule-form {
+  display: grid;
+  gap: 14px;
+  padding-block: 4px;
+}
+
+.attendance-payroll-schedule-form .ant-form-item {
+  min-width: 0;
+  margin-bottom: 0;
+}
+
+.attendance-payroll-schedule-form .ant-radio-group + .ant-select {
+  width: 100%;
+  margin-top: 8px;
+}
+
+.attendance-payroll-schedule-form .ant-select + .ant-alert {
+  margin-top: 8px;
+}
+
+.attendance-payroll-schedule-status,
+.attendance-payroll-schedule-loading,
+.attendance-payroll-schedule-months {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+
+.attendance-payroll-schedule-months {
+  justify-content: space-between;
+  padding-top: 4px;
+  font-size: 12px;
+  color: #52627a;
+}
+
+.attendance-payroll-schedule-status small,
+.attendance-payroll-schedule-preview small {
+  color: #52627a;
+}
+
+.attendance-payroll-schedule-time .ant-select {
+  width: 80px;
+}
+
+.attendance-payroll-schedule-preview {
+  padding: 12px;
+  border: 1px solid #dbeafe;
+  border-radius: 9px;
+  background: #f8fbff;
+}
+
+.attendance-payroll-schedule-preview > div,
+.attendance-payroll-schedule-preview li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 4px 12px;
+}
+
+.attendance-payroll-schedule-preview ul {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.attendance-payroll-schedule-preview li {
+  padding-block: 5px;
+  border-top: 1px solid #e2ebf6;
+}

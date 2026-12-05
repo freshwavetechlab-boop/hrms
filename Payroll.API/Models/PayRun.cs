@@ -108,7 +108,14 @@ public class PayrollReconciliationResult
     public string Status { get; set; } = "Passed";
     public string DetailsJson { get; set; } = "{}";
     public DateTime CreatedAt { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<PayrollReconciliationEmployee>? AffectedEmployees { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? AttributionNote { get; set; }
 }
+
+public sealed record PayrollReconciliationEmployee(int EmployeeId, string EmployeeCode, string EmployeeName,
+    decimal ExpectedAmount, decimal ActualAmount, decimal DifferenceAmount, string Unit, string Reason);
 
 public class PayRunEmployee
 {

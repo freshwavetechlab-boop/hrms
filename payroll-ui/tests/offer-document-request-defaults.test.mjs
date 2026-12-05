@@ -46,10 +46,10 @@ function mount(load) {
   }
 }
 
-test('Resume/CV starts optional while previous documents retain their mandatory default, and HR can change either', async () => {
+test('Resume/CV starts mandatory on new offer emails and HR can switch it to optional', async () => {
   const fields = [
     { fieldConfigurationId: 1, label: 'Aadhaar Card', isRequired: false },
-    { fieldConfigurationId: 2, label: 'Resume / CV', isRequired: true, defaultRequired: false },
+    { fieldConfigurationId: 2, label: 'Resume / CV', isRequired: true, defaultRequired: true },
     { fieldConfigurationId: 3, label: 'PAN card', isRequired: false, defaultRequired: true },
   ]
   const view = mount(async () => ({ ok: true, data: { items: fields } }))
@@ -59,12 +59,12 @@ test('Resume/CV starts optional while previous documents retain their mandatory 
     assert.deepEqual(view.value().fields, fields)
     assert.deepEqual(view.value().documentRequests, [
       { fieldConfigurationId: 1, required: true },
-      { fieldConfigurationId: 2, required: false },
+      { fieldConfigurationId: 2, required: true },
       { fieldConfigurationId: 3, required: true },
     ])
     view.value().setDocumentRequests(previous => previous.map(field => ({ ...field, required: !field.required })))
     view.render()
-    assert.deepEqual(view.value().documentRequests.map(field => field.required), [false, true, false])
+    assert.deepEqual(view.value().documentRequests.map(field => field.required), [false, false, false])
   } finally { view.close() }
 })
 

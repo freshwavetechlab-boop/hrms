@@ -9,7 +9,9 @@ namespace Payroll.API.Repositories;
 public partial class PayRunRepository
 {
     internal static (string Start,string End) NativeAttendanceCycle(string month,int start,int end) {
-        var range=CycleRangeFor(month,start,end);return(range.Start.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture),range.End.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture));
+        // Retain the cutoffs already bound to recorded source proofs.
+        var range = RecordedCycleRangeFor(month, start, end);
+        return (range.Start.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), range.End.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
     }
     private sealed class MonthlySalaryProofGroup {public int Id {get;set;} public int ClientId {get;set;} public int EmployeeId {get;set;} public int StartDay {get;set;} public int EndDay {get;set;} public string Mode {get;set;}="";public string PolicyBatchId {get;set;}="";}
     internal static bool CanUseRecordedMonthlySalaryInput(bool explicitCorrection,PayRunAttendance row,int memberships,string mode)=>

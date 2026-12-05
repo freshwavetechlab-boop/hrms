@@ -2,11 +2,13 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Button, Input, Tag } from 'antd'
 import type { SimulationResult } from '../services/payrollCalculationService'
 import type { Component, Structure } from '../types/payroll'
+import { pfBeforeChangeInput, simulationPfPayableSplit } from '../utils/employeePresentSimulation'
 import { alignSalaryWorksheetRows, resolveSalaryWorksheetSelection, salaryColumnLetter, salarySimulationSummary, type SalaryWorksheetCell, type SalaryWorksheetSelection } from '../utils/salarySimulationWorksheet'
 import './SalarySimulationWorksheet.css'
 
 export type SalaryWorksheetEmployeeRow = { key: string; result: SimulationResult; employeeCode?: string; employeeName?: string; defaultPayrollDays?: number | null; edits: Record<string, string>; onEdit: (key: string, value: string) => void; stale?: boolean; status?: string }
 const display = (value: number | string | null | undefined) => value == null ? '' : typeof value === 'number' ? value.toLocaleString('en-IN', { maximumFractionDigits: 8 }) : value
+const dateLabel = new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' })
 function PayrollDivisorInput({ saved, edit, onEdit }: { saved: number | null | undefined; edit?: string; onEdit: (value: string) => void }) {
   const [clearing, setClearing] = useState(false)
   const fallback = saved == null ? '' : String(saved)
@@ -52,6 +54,11 @@ export default function SalarySimulationWorksheet({ result, employeeCode, employ
   const inputUnit = (item: SalaryWorksheetCell) => item.inputUnit || (/daily rate/i.test(item.source || '') ? 'Daily rate' : 'Monthly amount')
   if (!source || !model) return null
   const currentResult = source.result
+  const payableText = source.edits.PAYABLE_DAYS
+  const payableDays = payableText === undefined ? currentResult.inputs.find(item => item.name === 'PAYABLE_DAYS')?.value ?? null
+    : payableText.trim() ? Number(payableText) : null
+  const pfSplit = simulationPfPayableSplit(currentResult.pfPreviewSplit, payableDays, source.edits[pfBeforeChangeInput])
+  const pfChange = pfSplit ? dateLabel.format(new Date(pfSplit.changeDate)) : ''
   const hasPreviousResult = source.stale && currentResult.lines.length > 0
   const status = hasPreviousResult ? 'Previous result · needs recalculation or review' : source.stale ? 'Calculation pending or needs review' : currentResult.complete ? 'Current native result' : 'Needs inputs or review'
   return <section className={`salary-worksheet${!rows && stale ? ' is-stale' : ''}`} aria-label="Salary template simulation">
@@ -67,8 +74,14 @@ export default function SalarySimulationWorksheet({ result, employeeCode, employ
         : locationAttendanceManaged
         ? <strong>{display(source.edits[item.inputKey!] ?? item.value) || 'Pending'}<small> · From locations</small></strong>
         : canEdit(item.inputKey)
-        ? <Input aria-label={`Simulation ${item.label}`} inputMode="decimal" value={source.edits[item.inputKey!] ?? String(item.value ?? '')} placeholder="Enter days" onChange={event => source.onEdit(item.inputKey!, event.target.value)} />
+        ? <Input aria-label={`Simulation ${item.label}`} type="number" inputMode="decimal" min={0} step="any" value={source.edits[item.inputKey!] ?? String(item.value ?? '')} placeholder="e.g. 25.5" onChange={event => source.onEdit(item.inputKey!, event.target.value)} />
         : <strong>{display(item.value) || 'Not supplied'}</strong>}</label>)}
+      {pfSplit && <label><span>PF payable before {pfChange}</span>
+        <Input aria-label={`PF payable days before ${pfChange}`} type="number" inputMode="decimal" min={0} max={pfSplit.maxBefore} step="any"
+          aria-invalid={!pfSplit.valid} status={pfSplit.valid ? undefined : 'error'} value={source.edits[pfBeforeChangeInput] ?? ''}
+          onChange={event => source.onEdit(pfBeforeChangeInput, event.target.value)} />
+        <small>{!pfSplit.valid ? 'Days must fit both PF periods.' : pfSplit.after === undefined ? 'For this preview' : `${display(pfSplit.after)} payable from ${pfChange}`}</small>
+      </label>}
       {rows && <span className="salary-worksheet-attendance-context">Attendance and totals for <b>{source.employeeCode} · {source.employeeName}</b>. Select another employee row to review it.</span>}
     </div>
     <div className="salary-worksheet-body">

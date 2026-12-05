@@ -1035,11 +1035,15 @@ WHERE PositionId=@PositionId AND PipelineVersionId=@PipelineVersionId AND IsActi
         return "";
     }
 
+    internal const string DefaultHiringType = "Contract";
+
     private static async Task<bool> ExistsMasterAsync(MySqlConnection db, int clientId, string type, string value)
     {
         if (CentralDropdownTypes.Contains(type))
             return await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM dropdownmasters WHERE Type=@Type AND Value=@Value AND IsActive=TRUE AND (ClientId=0 OR ClientId=@ClientId OR ClientId IS NULL)", new { Type = type, Value = value, ClientId = clientId }) > 0
-                || await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM recruitment_master_values WHERE MasterType=@Type AND Name=@Value AND IsActive=TRUE AND ClientId IN (0,@ClientId)", new { Type = type, Value = value, ClientId = clientId }) > 0;
+                || await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM recruitment_master_values WHERE MasterType=@Type AND Name=@Value AND IsActive=TRUE AND ClientId IN (0,@ClientId)", new { Type = type, Value = value, ClientId = clientId }) > 0
+                || type.Equals("Hiring Type", StringComparison.OrdinalIgnoreCase) && value.Trim().Equals(DefaultHiringType, StringComparison.OrdinalIgnoreCase)
+                   && (await MasterValuesAsync(db, clientId, type)).Contains(DefaultHiringType, StringComparer.OrdinalIgnoreCase);
         return await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM recruitment_master_values WHERE MasterType=@Type AND Name=@Value AND IsActive=TRUE AND ClientId IN (0,@ClientId)", new { Type = type, Value = value, ClientId = clientId }) > 0;
     }
     internal static string ValidateBudgetAmount(SaveRecruitmentRequisition request)
@@ -1058,7 +1062,8 @@ WHERE PositionId=@PositionId AND PipelineVersionId=@PipelineVersionId AND IsActi
             var values = await DropdownValuesAsync(db, clientId, type);
             if (values.Count > 0) return values;
         }
-        return await db.QueryAsync<string>("SELECT Name FROM recruitment_master_values WHERE MasterType=@Type AND IsActive=TRUE AND ClientId IN (0,@ClientId) ORDER BY ClientId DESC,SortOrder,Name", new { Type = type, ClientId = clientId });
+        var fallback = (await db.QueryAsync<string>("SELECT Name FROM recruitment_master_values WHERE MasterType=@Type AND IsActive=TRUE AND ClientId IN (0,@ClientId) ORDER BY ClientId DESC,SortOrder,Name", new { Type = type, ClientId = clientId })).AsList();
+        return fallback.Count == 0 && type.Equals("Hiring Type", StringComparison.OrdinalIgnoreCase) ? [DefaultHiringType] : fallback;
     }
     private static async Task<List<string>> DropdownValuesAsync(MySqlConnection db, int clientId, string type) => (await db.QueryAsync<string>("SELECT Value FROM dropdownmasters WHERE Type=@Type AND IsActive=TRUE AND (ClientId=0 OR ClientId=@ClientId OR ClientId IS NULL) ORDER BY Value", new { Type = type, ClientId = clientId })).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
     private static async Task<List<string>> DropdownOrEmployeeValuesAsync(MySqlConnection db, int clientId, string type, string employeeColumn)

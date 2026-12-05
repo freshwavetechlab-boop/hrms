@@ -12,6 +12,7 @@ import { payrollTask, type PayrollAgenticTaskId, type PayrollJourneyContext, typ
 import { inlineOperation, inlineRequest, InlineWorkflowCancelled, type InlineQuestion, type InlineWorkflowContext, type InlineWorkflowResult } from '../inlineWorkflow'
 import { runPayrollComponentJourney } from './payrollComponentJourney'
 import { attendancePolicyFilters, matchesAttendancePolicyValue } from '../../../utils/attendancePolicyScope'
+import { suggestedAttendanceCycleEnd } from '../../../utils/attendanceCycle'
 
 export type PayrollWorkflowContext = InlineWorkflowContext & { payroll: PayrollJourneyContext; tool: (request: PayrollToolRequest) => Promise<PayrollToolReceipt> }
 type Ctx = PayrollWorkflowContext
@@ -199,8 +200,13 @@ async function attendancePolicyFlow(ctx: Ctx): Promise<InlineWorkflowResult> {
     if (!weeks.length) return pending('Add a working-week / weekly-off master first. Choose Working week / weekly-off master in this assistant, then return to this policy.')
     draft.workWeek = await choose(ctx, 'What is the working week / weekly-off pattern?', weeks.map(row => typeof row === 'string' ? { value: row, label: row } : row), draft.workWeek || undefined)
     const cycle = await choose(ctx, 'What is the attendance payroll cycle?', [{ value: 'month', label: 'Calendar month · 1st to month end' }, { value: '26-25', label: '26th of previous month to 25th' }, { value: 'custom', label: 'Enter the start and end days' }], draft.attendanceCycleStartDay === 1 && draft.attendanceCycleEndDay === 31 ? 'month' : 'custom')
-    draft.attendanceCycleStartDay = cycle === 'month' ? 1 : cycle === '26-25' ? 26 : await num(ctx, 'What is the attendance cycle start day?', draft.attendanceCycleStartDay, 1, 31, 0)
-    draft.attendanceCycleEndDay = cycle === 'month' ? 31 : cycle === '26-25' ? 25 : await num(ctx, 'What is the attendance cycle end day?', draft.attendanceCycleEndDay, 1, 31, 0)
+    const previousStart = draft.attendanceCycleStartDay
+    draft.attendanceCycleStartDay = cycle === 'month' ? 1 : cycle === '26-25' ? 26 : await num(ctx, 'What is the attendance cycle start day?', previousStart, 1, 31, 0)
+    const suggestedEnd = suggestedAttendanceCycleEnd(draft.attendanceCycleStartDay)
+    if (cycle === 'custom') {
+      const useSavedEnd = !!original && previousStart === draft.attendanceCycleStartDay
+      draft.attendanceCycleEndDay = await num(ctx, 'What is the attendance cycle end day?', useSavedEnd ? draft.attendanceCycleEndDay : suggestedEnd, 1, 31, 0)
+    } else draft.attendanceCycleEndDay = suggestedEnd
     draft.payrollReportGenerationDay = await num(ctx, 'On which day is the payroll report prepared?', draft.payrollReportGenerationDay, 1, 31, 0)
     const locationIds = await ask<number[]>(ctx, { kind: 'multi', title: 'Which work locations use this policy? Skip for all locations.', required: false, initialValue: draft.workLocationId ? [draft.workLocationId] : [], choices: locations.data.filter(row => row.clientId === ctx.clientId && row.isActive).map(row => ({ value: row.id, label: row.name })) })
     let departments = attendancePolicyFilters([draft.department || '']), designations = attendancePolicyFilters([draft.designation || ''])

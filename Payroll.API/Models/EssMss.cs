@@ -12,6 +12,7 @@ public class EssLeaveBalance
 public class EssProfile
 {
     public EmployeeFieldExchange? AdditionalInformation { get; set; }
+    public bool HasPhoto { get; set; }
     public int ClientId { get; set; }
     public string EmployeeCode { get; set; } = string.Empty;
     public string FirstName { get; set; } = string.Empty;

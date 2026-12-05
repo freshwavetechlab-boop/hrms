@@ -101,6 +101,30 @@ public class AttendanceShiftTests
     }
 
     [Fact]
+    public void InlineDefaultPreservesDatedShiftHistoryAndExplicitAssignments()
+    {
+        var first = LeaveAttendanceRepository.BuildDefaultAttendanceShift(20, TimeSpan.FromHours(9), TimeSpan.FromHours(17), Day);
+        first.Id = 2;
+        var second = LeaveAttendanceRepository.BuildDefaultAttendanceShift(20, TimeSpan.FromHours(10), TimeSpan.FromHours(18), Day.AddDays(7));
+        second.Id = 3;
+        var explicitShift = Shift();
+        var existing = new AttendanceSettings { ClientId = 20, CheckOutTime = TimeSpan.FromHours(18) };
+        var resolver = new AttendanceShiftResolver(existing, [explicitShift, first, second], new Dictionary<int, int> { [117] = 1 },
+            defaultShiftIds: [2, 3]);
+        Assert.Same(existing, resolver.Resolve(118, Day.AddDays(-1)));
+        Assert.Equal(2, resolver.Resolve(118, Day).ShiftId);
+        Assert.Equal(3, resolver.Resolve(118, Day.AddDays(7)).ShiftId);
+        Assert.Equal(1, resolver.Resolve(117, Day.AddDays(7)).ShiftId);
+        Assert.True(resolver.Resolve(118, Day).UsesClientGraceRules);
+        Assert.False(resolver.Resolve(117, Day).UsesClientGraceRules);
+
+        var complete = AttendancePunchCalculator.CalculateReview(TimeSpan.FromHours(9), TimeSpan.FromHours(17), Day, resolver.Resolve(118, Day));
+        Assert.NotNull(complete);
+        Assert.Equal(8, complete.Hours);
+        Assert.Equal(1, complete.Payable);
+    }
+
+    [Fact]
     public void NightExpirySeparatesNextMorningOutFromDefaultDayShiftIn()
     {
         var night = Shift(); night.StartTime = TimeSpan.FromHours(21); night.EndTime = TimeSpan.FromHours(6); night.IsOvernight = true; night.EffectiveTo = Day;

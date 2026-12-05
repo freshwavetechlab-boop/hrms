@@ -3,11 +3,44 @@ using System.Text.Json.Nodes;
 using Dapper;
 using MySqlConnector;
 using Payroll.API.Models;
+using Payroll.API.Repositories;
 
 namespace Payroll.API.Tests.Repositories;
 
 public sealed partial class SalaryTemplateCreateTests
 {
+    [LocalWorkflowScopeDatabaseFact]
+    public async Task Skip_saves_the_template_and_keeps_current_payroll_on_the_approved_formula()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var expected = Request();
+        var live = await fixture.Repository.CreateClientSalaryTemplateAsync(20, expected);
+        var id = live["id"]!.GetValue<long>();
+        var edited = Request();
+        edited.Lines[0].Value = "22500";
+        var request = new SalaryTemplateUpdateRequest { Expected = expected, Template = edited, SaveWithoutRevision = true };
+
+        var saved = await fixture.Repository.UpdateClientSalaryTemplateAsync(20, id, request);
+        Assert.Equal("22500", saved?["lines"]?[0]?["value"]?.GetValue<string>());
+        var reopened = await fixture.Repository.GetSalaryTemplateDraftAsync(20, id);
+        Assert.NotNull(reopened?.Version);
+        Assert.True(reopened!.Saved);
+        Assert.True(JsonNode.DeepEquals(saved, reopened.Expected));
+        Assert.True(JsonNode.DeepEquals(saved, reopened.Template));
+        Assert.True(JsonNode.DeepEquals(saved, await fixture.Repository.UpdateClientSalaryTemplateAsync(20, id, request)));
+        Assert.Contains(await fixture.Repository.ListSalaryTemplateDraftsAsync(20), row => row.Id == id);
+
+        var secondEdit = Request();
+        secondEdit.Lines[0].Value = "23000";
+        await Assert.ThrowsAsync<DBConcurrencyException>(() => fixture.Repository.UpdateClientSalaryTemplateAsync(20, id,
+            new SalaryTemplateUpdateRequest { Expected = expected, Template = secondEdit, SaveWithoutRevision = true }));
+        Assert.Equal("22500", await fixture.Db.ExecuteScalarAsync<string>(
+            "SELECT ValueText FROM salarystructurelines WHERE StructureId=@id AND ComponentId=@componentId",
+            new { id, componentId = expected.Lines[0].ComponentId }));
+        var payrollTemplate = Assert.Single(await SalaryTemplateRevisionStore.ReadPriorTemplatesAsync(fixture.Db, null, 20, "2026-12"));
+        Assert.Equal(expected.Lines[0].Value, payrollTemplate.Previous.Lines[0].Value);
+    }
+
     [LocalWorkflowScopeDatabaseFact]
     public async Task Salary_template_edit_saves_one_formula_while_unrelated_setup_rows_are_locked()
     {

@@ -18,7 +18,7 @@ const stored = new Map()
 globalThis.sessionStorage = { getItem: key => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value), removeItem: key => stored.delete(key) }
 globalThis.window ||= { addEventListener() {}, removeEventListener() {} }
 
-function mount(transport, initialProps = {}, choose = async request => request.choices[0]?.value) {
+function mount(transport, initialProps = {}, choose = async request => request.choices[0]?.value, permissions = []) {
   let props = { clientId: 42, canAccept: true, offers: null, onChanged: async () => {}, ...initialProps }, cursor = 0, dirty = true, effects = [], output
   const tasks = new Map()
   const slots = [], completions = [], cancellations = [], prompts = []
@@ -41,7 +41,7 @@ function mount(transport, initialProps = {}, choose = async request => request.c
     if (name === '../utils/employeeOnboardingSelection') return onboarding
     if (name === '../utils/recruitmentOfferDeletion') return { canHardDeleteRecruitmentOffers: () => false }
     if (name === 'react-router-dom') return { useNavigate: () => () => {}, useSearchParams: () => [new URLSearchParams(), () => {}] }
-    if (name === './AuthGate') return { useAuthSession: () => ({ user: { id: 9100, permissions: [] } }) }
+    if (name === './AuthGate') return { useAuthSession: () => ({ user: { id: 9100, permissions } }) }
     if (name === '../hooks/useRecruitmentPreferences') return { useRecruitmentPreference: (_, initial) => hooks.useState(initial) }
     if (name === './agentic/RecruitmentAgenticContext') return { useRecruitmentAgenticTask: value => { tasks.set(value.id, value); return agent } }
     if (name === './layout/AppPageHeader') return { PageHeaderPortal: node('PageHeaderPortal') }
@@ -59,7 +59,7 @@ function mount(transport, initialProps = {}, choose = async request => request.c
   }
   const settle = async () => { for (let i = 0; i < 4; i++) { await new Promise(resolve => setImmediate(resolve)); render() } }
   render()
-  return { render, settle, run: context => tasks.get('joining').run(context), ready: () => tasks.get('joining').ready, agent, prompts, completions, cancellations, modal: () => find(value => value.type === antd.Modal)[0], table: () => find(value => value.type?.displayName === './DataTable')[0], button: label => find(value => value.type === antd.Button && (Array.isArray(value.props.children) ? value.props.children.join('') : String(value.props.children)) === label)[0] }
+  return { render, settle, run: context => tasks.get('joining').run(context), ready: () => tasks.get('joining').ready, agent, prompts, completions, cancellations, modal: () => find(value => value.type === antd.Modal)[0], table: () => find(value => value.type?.displayName === './DataTable')[0], tabs: () => find(value => value.type === antd.Segmented)[0], button: label => find(value => value.type === antd.Button && (Array.isArray(value.props.children) ? value.props.children.join('') : String(value.props.children)) === label)[0] }
 }
 
 const row = (id, extra = {}) => ({ sourceType: 'Offer', sourceId: id, rowKey: `offer:${id}`, offerId: id, applicationId: id * 10, candidateId: id * 100, candidateCode: `C-${id}`, candidateName: `Synthetic ${id}`, clientId: 42, clientName: 'Synthetic client', positionTitle: 'Technician', jobLocation: 'Site A', proposedJoiningDate: '2026-11-30', offeredCtc: 240000, currency: 'INR', offerStatus: 'Released', acceptanceRecorded: false, importStatus: 'Pending acceptance', issue: '', ...extra })
@@ -136,4 +136,20 @@ test('bulk acceptance reuses the visible native selection and never applies unse
   host.button('Mark selected accepted (1)').props.onClick(); await host.settle()
   assert.deepEqual(writes, [{ clientId: 42, offerIds: [7], rosterRowIds: [] }])
   assert.equal(host.completions.length, 1); assert.match(host.completions[0][0], /1 acceptances recorded/)
+})
+
+test('linked employees count toward offer acceptance and are excluded from Master import', async () => {
+  const candidates = [row(1, { employeeId: 100, employeeCode: 'EX-1', importStatus: 'Imported' }), row(2)]
+  const host = mount({ getRecruitmentJoiningCandidates: async () => ({ ok: true, data: candidates }) }, {}, undefined, ['employees.manage'])
+  await host.settle()
+  host.tabs().props.onChange('released'); host.render()
+  const table = host.table().props
+  table.onVisibleRowsChange(table.rows)
+  table.rowSelection.onChange(table.rows.map(item => item.id)); host.render()
+  assert.equal(host.button('Mark selected accepted (2)').props.disabled, false)
+  assert.equal(host.button('Import unlinked to Employee Master (1)').props.disabled, false)
+  assert.equal(table.columns.find(column => column.key === 'importStatus').value(table.rows[0]), 'Linked')
+  assert.equal(table.columns.find(column => column.key === 'offerStatus').value(table.rows[0]), 'Awaiting acceptance')
+  host.tabs().props.onChange('joining'); host.render()
+  assert.deepEqual(host.table().props.rowSelection.selectedRowKeys, [])
 })

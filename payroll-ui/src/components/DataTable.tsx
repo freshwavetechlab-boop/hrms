@@ -7,6 +7,7 @@ import { jsPDF } from 'jspdf'
 import autoTable from 'jspdf-autotable'
 import { downloadXlsx } from '../utils/xlsx'
 import PageFooterPortal from './layout/PageFooterPortal'
+import ClientTableIdentity from './ClientTableIdentity'
 
 export type Column<T> = {
   key: keyof T | string
@@ -19,6 +20,7 @@ export type Column<T> = {
   width?: string | number
   wrap?: boolean
   cardHidden?: boolean
+  clientIdentity?: boolean | ((row: T) => number | string | null | undefined)
 }
 
 type DataTableProps<T> = {
@@ -44,6 +46,8 @@ type DataTableProps<T> = {
   pageSizeOptions?: number[]
   rowSelection?: TableRowSelection<T>
   view?: 'Cards' | 'Table'
+  cardHeader?: (row: T) => ReactNode
+  search?: { value: string; onChange: (value: string) => void }
   loading?: boolean
   scrollY?: number | string
   fillHeight?: boolean
@@ -91,7 +95,9 @@ const resolvedColumnWidth = <T extends object>(column: Column<T>) => columnWidth
 
 export default function DataTable<T extends object>(props: DataTableProps<T>) {
   const { rows, columns, onEdit, actions, rowClassName, emptyText = 'No records', title, exportFileName = 'table-export' } = props
-  const [query, setQuery] = useState('')
+  const [localQuery, setLocalQuery] = useState('')
+  const query = props.search?.value ?? localQuery
+  const setQuery = props.search?.onChange ?? setLocalQuery
   const [tableKey, setTableKey] = useState(0)
   const [dirtyTable, setDirtyTable] = useState(false)
   const [visibleTableState, setVisibleTableState] = useState<{ source: T[]; rows: T[] } | null>(null)
@@ -111,21 +117,28 @@ export default function DataTable<T extends object>(props: DataTableProps<T>) {
   const antColumns = useMemo<ColumnsType<T>>(() => {
     const mapped = columns.map(column => {
       const key = String(column.key)
+      const clientIdentity = column.clientIdentity ?? (key === 'clientName' || /^client(?: name)?$/i.test(column.label.trim()))
       const filters = column.filterable === false ? undefined : Array.from(new Set(rows.map(row => text(valueOf(row, column))).filter(Boolean))).sort((a, b) => a.localeCompare(b)).map(value => ({ text: value, value }))
       return {
         key,
         title: column.label,
         width: resolvedColumnWidth(column),
-        ellipsis: !column.wrap,
+        ellipsis: !column.wrap && !clientIdentity,
         sorter: column.sortable === false ? undefined : (a: T, b: T) => text(valueOf(a, column)).localeCompare(text(valueOf(b, column)), undefined, { numeric: true, sensitivity: 'base' }),
         filters,
         filteredValue: column.filterable === false ? undefined : columnFilters[key] ?? null,
         filterSearch: true,
         onFilter: column.filterable === false ? undefined : (value: boolean | Key, row: T) => text(valueOf(row, column)) === String(value),
         render: (_: unknown, row: T) => {
-          const content = column.render ? column.render(row) : text(valueOf(row, column))
+          const value = text(valueOf(row, column))
+          if (clientIdentity) {
+            const reference = typeof clientIdentity === 'function' ? clientIdentity(row) : ('clientId' in row ? row.clientId : undefined)
+            const clientId = typeof reference === 'number' || typeof reference === 'string' ? reference : undefined
+            return <ClientTableIdentity name={value} clientId={clientId}>{column.render?.(row)}</ClientTableIdentity>
+          }
+          const content = column.render ? column.render(row) : value
           return column.wrap
-            ? <span title={text(valueOf(row, column)) || undefined} style={{ display: 'block', whiteSpace: 'normal', overflowWrap: 'anywhere', lineHeight: 1.35 }}>{content}</span>
+            ? <span title={value || undefined} style={{ display: 'block', whiteSpace: 'normal', overflowWrap: 'anywhere', lineHeight: 1.35 }}>{content}</span>
             : content
         }
       }
@@ -225,7 +238,7 @@ export default function DataTable<T extends object>(props: DataTableProps<T>) {
     <div className="ant-table-toolbar">
       <div className="ant-table-summary">{title && <strong>{title}</strong>}<span>{visibleRows.length} of {rows.length} {props.rowLabel || 'rows'}</span></div>
       <div className="ant-table-actions">
-        {!props.hideSearch && <Input allowClear className="table-filter" placeholder="Search table..." value={query} onChange={event => setQuery(event.target.value)} />}
+        {!props.hideSearch && <Input allowClear className="table-filter" placeholder="Search table..." value={query} onChange={event => { setQuery(event.target.value); setTablePage(1); setCardPage(1) }} />}
         {(props.hideInactiveClear === false || query || dirtyTable) && <Button onClick={clear}>Reset</Button>}
         {!props.hideExport && exportFormat === 'excel' && props.exportToolbar}
         {!props.hideExport && <Dropdown.Button className={`export-split-btn export-${exportFormat}`} menu={exportMenu} icon={<DownOutlined />} onClick={() => downloadExport()} disabled={!exportRows.length || props.exportDisabled}>
@@ -243,6 +256,7 @@ export default function DataTable<T extends object>(props: DataTableProps<T>) {
             if (event.target.checked) keys.push(key)
             props.rowSelection?.onChange?.(keys, rows.filter(item => keys.includes(String(props.getRowId ? props.getRowId(item, rows.indexOf(item)) : (item as Record<string, unknown>).id))), { type: 'single' })
           }}>Select</Checkbox>}
+          {props.cardHeader?.(row)}
           <dl>{columns.filter(column => !column.cardHidden).map(column => <div key={String(column.key)}><dt>{column.label}</dt><dd>{column.render ? column.render(row) : text(valueOf(row, column)) || '—'}</dd></div>)}</dl>
           {(actions || onEdit) && <footer>{actions ? actions(row) : <Button onClick={() => onEdit?.(row)}>Edit</Button>}</footer>}
         </article>)}

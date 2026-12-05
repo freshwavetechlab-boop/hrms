@@ -78,6 +78,17 @@ public sealed class RecruitmentRosterMailDatabaseTests
         var missing=await AddRow("Missing Email","",3);await repository.ReleaseAsync(client,missing,true,user);
         var unreleased=await AddRow("Unreleased Person","unreleased@example.invalid",4);
         var selection=new RecruitmentOfferMailRequest{Ids=[rowId,missing,unreleased],DocumentRequests=documentRequests};
+        var portalUrl = config["PublicPortal:BaseUrl"];
+        try
+        {
+            config["PublicPortal:BaseUrl"] = "";
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(
+                () => repository.PreviewOfferMailAsync(client, selection, user));
+            Assert.Contains("public portal HTTPS address", error.Message);
+            Assert.Equal(0, await db.ExecuteScalarAsync<int>(
+                "SELECT COUNT(*) FROM recruitment_document_mail_jobs WHERE ClientId=@ClientId", new { ClientId = client }));
+        }
+        finally { config["PublicPortal:BaseUrl"] = portalUrl; }
         var preview=await repository.PreviewOfferMailAsync(client,selection,user);
         Assert.Equal("Ready",preview.Single(item=>item.RosterId==rowId).Status);Assert.Equal("Missing email",preview.Single(item=>item.RosterId==missing).Status);Assert.Equal("Not released",preview.Single(item=>item.RosterId==unreleased).Status);
         await using var smtp=new SyntheticSmtp();
@@ -270,6 +281,32 @@ SELECT (SELECT COUNT(*) FROM recruitment_document_roster_releases WHERE ClientId
         Assert.NotNull(updatedAttachment.Content);
         using var updatedBytes=new MemoryStream();updatedAttachment.Content.DecodeTo(updatedBytes);
         Assert.Equal(OfferPageContent(updatedCurrent.Bytes),OfferPageContent(updatedBytes.ToArray()));
+
+        // The same individually valid PDFs can exceed the ZIP download limit
+        // in aggregate. Email delivers one PDF per recipient.
+        var largeStamp = RecruitmentDocumentSigningTests.SyntheticPng(width: 840, height: 800, noiseSeed: 149);
+        await repository.SaveSigningAssetAsync(client, largeStamp, "large-synthetic.png", user);
+        var largeBatchIds = new List<long>();
+        for (var index = 0; index < 18; index++)
+            largeBatchIds.Add(await AddRow($"Large batch recipient {index}", $"large-batch-{index}@example.invalid", 100 + index));
+        var zipReview = await repository.PreflightReleaseAsync(client, new() { Ids = largeBatchIds, ApplySignature = true }, user);
+        Assert.All(zipReview.Items, item => Assert.True(item.Ready));
+        Assert.Contains(zipReview.Issues, issue => issue.Contains("32 MB", StringComparison.Ordinal));
+
+        var emailRequest = new RecruitmentOfferMailRequest
+        {
+            Ids = largeBatchIds, ReleaseBeforeSend = true, ApplySignature = true, RequestId = Guid.NewGuid().ToString(),
+            DocumentRequests = documentRequests
+        };
+        var emailReview = await repository.PreviewOfferMailAsync(client, emailRequest, user);
+        Assert.Equal(largeBatchIds.Count, emailReview.Count);
+        Assert.All(emailReview, item => { Assert.Equal("Ready", item.Status); Assert.True(item.NeedsRelease); });
+        emailRequest.ReleaseIds = emailReview.ToDictionary(item => item.RosterId.ToString(), item => item.ReleaseId ?? 0);
+        emailRequest.Revisions = emailReview.ToDictionary(item => item.RosterId.ToString(), item => item.Revision);
+        var batchMail = await repository.SubmitOfferMailAsync(client, emailRequest, user);
+        Assert.Equal(largeBatchIds.Count, batchMail.Queued);
+        Assert.Equal(largeBatchIds.Count, await db.ExecuteScalarAsync<int>(
+            "SELECT COUNT(*) FROM recruitment_document_roster_releases WHERE RosterId IN @Ids AND OCTET_LENGTH(PdfBytes)=0", new { Ids = largeBatchIds }));
     }
 
     internal sealed class SyntheticSmtp : IAsyncDisposable

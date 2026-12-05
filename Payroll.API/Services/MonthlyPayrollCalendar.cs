@@ -1,0 +1,64 @@
+using System.Globalization;
+
+namespace Payroll.API.Services;
+
+internal static class MonthlyPayrollCalendar
+{
+    internal const string DateWiseMonthlyUpsert = @"ON DUPLICATE KEY UPDATE
+working_days=IF(COALESCE(source_type,'') IN ('','Monthly','Date-wise'),VALUES(working_days),working_days),
+present_days=IF(COALESCE(source_type,'') IN ('','Monthly','Date-wise'),VALUES(present_days),present_days),
+payable_days=IF(COALESCE(source_type,'') IN ('','Monthly','Date-wise'),VALUES(payable_days),payable_days),
+lop_days=IF(COALESCE(source_type,'') IN ('','Monthly','Date-wise'),VALUES(lop_days),lop_days),
+remarks=IF(COALESCE(source_type,'') IN ('','Monthly','Date-wise'),VALUES(remarks),remarks),
+source_type=IF(COALESCE(source_type,'') IN ('','Monthly','Date-wise'),'Date-wise',source_type);";
+
+    internal static bool TryGetDays(string month, out int days)
+    {
+        if (!DateOnly.TryParseExact(month + "-01", "yyyy-MM-dd", CultureInfo.InvariantCulture,
+            DateTimeStyles.None, out var date))
+        {
+            days = 0;
+            return false;
+        }
+
+        days = DateTime.DaysInMonth(date.Year, date.Month);
+        return true;
+    }
+
+    internal static bool UsesCalendarDivisor(string? sourceType) =>
+        string.IsNullOrEmpty(sourceType) || sourceType is "Monthly" or "Date-wise";
+
+    internal static (DateTime Start, DateTime End) CycleRange(string period, int startDay, int endDay) =>
+        CycleRange(DateTime.ParseExact(period + "-01", "yyyy-MM-dd", CultureInfo.InvariantCulture), startDay, endDay);
+
+    internal static (DateTime Start, DateTime End) CycleRange(DateTime period, int startDay, int endDay)
+    {
+        var month = new DateTime(period.Year, period.Month, 1);
+        var startMonth = startDay > 1 ? month.AddMonths(-1) : month;
+        var start = ClampDay(startMonth, startDay);
+        // Paired cutoffs use the same start anchor on both sides of adjacent cycles.
+        var end = startDay > 1 && endDay == startDay - 1 ? ClampDay(month, startDay).AddDays(-1) : ClampDay(month, endDay);
+        return (start, end);
+    }
+
+    internal static int CycleDays(string period, int startDay, int endDay)
+    {
+        var range = CycleRange(period, startDay, endDay);
+        return (range.End - range.Start).Days + 1;
+    }
+
+    internal static (DateTime Start, DateTime End, string Month) CycleForDate(DateTime date, int startDay, int endDay)
+    {
+        var period = new DateTime(date.Year, date.Month, 1);
+        var range = CycleRange(period, startDay, endDay);
+        if (startDay > 1 && date.Date > range.End)
+        {
+            period = period.AddMonths(1);
+            range = CycleRange(period, startDay, endDay);
+        }
+        return (range.Start, range.End, period.ToString("yyyy-MM", CultureInfo.InvariantCulture));
+    }
+
+    private static DateTime ClampDay(DateTime month, int day) =>
+        month.AddDays(Math.Clamp(day, 1, DateTime.DaysInMonth(month.Year, month.Month)) - 1);
+}

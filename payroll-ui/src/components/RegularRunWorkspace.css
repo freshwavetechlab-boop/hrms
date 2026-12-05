@@ -32,6 +32,10 @@
 .regular-blockers + .regular-last-message { margin-top: 12px !important; }
 .regular-review-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
 .regular-review-toolbar > span { flex: 1; color: #70687f; font-size: 12px; }
+.pay-run-lifecycle { display: grid; gap: 8px; min-width: 0; }
+.pay-run-action-reasons { display: grid; gap: 3px; margin: 0; padding: 0; list-style: none; color: var(--hrms-muted, #64748b); font-size: 12px; line-height: 1.5; }
+.pay-run-lifecycle .pay-run-actions button:not(:disabled) { cursor: pointer; }
+.pay-run-lifecycle .pay-run-actions button:disabled { cursor: not-allowed; }
 .regular-correction-help { background: #f0ecff; border-radius: 10px; padding: 12px 16px; color: #61507e; font-size: 12px; margin: 0 0 12px; }
 .regular-advanced { border: 1px solid #e6e0f0; border-radius: 12px; padding: 14px 16px; margin-top: 14px; background: #fff; font-size: 12px; }
 .regular-advanced summary { cursor: pointer; font-weight: 600; }
@@ -53,13 +57,26 @@
 .regular-workspace-content .enterprise-review > header { align-items: center; gap: 10px; padding: 0 0 14px; margin-bottom: 14px; border-bottom: 1px solid #f0edf6; }
 .regular-workspace-content :is(.payroll-roster, .payroll-review-runs, .enterprise-review) > header h3 { font-size: 13px; font-weight: 650; margin: 0 0 4px; color: #19152c; }
 .regular-workspace-content :is(.payroll-roster, .payroll-review-runs, .enterprise-review) > header p { margin: 0; font-size: 11px; color: #756e85; line-height: 1.5; }
-.regular-workspace-content .enterprise-review .pay-run-actions { position: sticky; top: 0; z-index: 3; padding: 8px 0 12px; background: #fff; }
+.regular-workspace-content .enterprise-review > :is(.pay-run-lifecycle, .pay-run-actions) { position: sticky; top: 0; z-index: 3; padding: 8px 0 12px; background: #fff; }
 .regular-workspace-content .enterprise-review :is(.pay-run-summary, .variance-strip) { gap: 10px; }
 .regular-workspace-content .enterprise-review .pay-run-summary > div { padding: 12px; border-radius: 10px; border: 1px solid #eee9f5; background: #faf9fd; }
 .regular-workspace-content .enterprise-review .pay-run-table { width: 100%; min-width: 0; margin-top: 16px; }
 .regular-workspace-content .enterprise-review .payroll-diagnostics { gap: 16px; margin-top: 20px; padding-top: 18px; border-color: #e9e5f4; }
 .regular-workspace-content .enterprise-review .payroll-diagnostics > .ant-smart-table { min-width: 0; }
 .regular-workspace-content .pay-run-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.enterprise-review .payroll-review-blockers { margin-bottom: 10px; }
+.enterprise-review .payroll-review-blockers p { margin: 4px 0 0; }
+.enterprise-review .payroll-review-blocker + .payroll-review-blocker { margin-top: 4px; }
+.pay-run-lifecycle .pay-run-actions button:disabled { opacity: .52; }
+.enterprise-review .pay-run-table .ant-table-tbody > tr.payroll-review-blocking-row > td {
+  background: var(--hrms-danger-soft, #fff1f2) !important;
+}
+.enterprise-review .pay-run-table .ant-table-tbody > tr.payroll-review-blocking-row > td:first-child {
+  box-shadow: inset 3px 0 0 var(--hrms-danger, #be123c);
+}
+.payroll-review-employee-issue { display: grid; gap: 2px; }
+.payroll-review-employee-issue + .payroll-review-employee-issue { margin-top: 6px; }
+.payroll-review-employee-issue > strong { color: var(--hrms-danger-text, #9f1239); }
 @media (max-width: 1000px) {
   .regular-context-bar { grid-template-columns: minmax(135px, .8fr) minmax(180px, 1.6fr) auto; }
   .regular-context-bar > label:nth-of-type(3) { grid-column: 1 / 3; grid-row: 2; }

@@ -1,6 +1,8 @@
 import type { EmployeeImportDecision, EmployeeImportPreflight } from '../services/settingsService'
 import type { ImportPreviewData, ImportPreviewSheet } from './importPreview'
-import { parseEmployeeSalaryInputUnits } from './employeeCtc'
+import { parseEmployeeSalaryInputUnits, resolveEmployeeCtc } from './employeeCtc'
+
+const monthlyCtcHeader = 'Monthly CTC'
 
 function sameSalaryAmount(first: string, second: string) {
   const units = parseEmployeeSalaryInputUnits(first)
@@ -22,6 +24,8 @@ export function salaryInputPreviewComparisons(review: EmployeeImportPreflight, s
       const header = id ? sheet.headers.find(header => header.endsWith(`[SALARY_INPUT:${id}]`))
         : change.field === 'salaryTemplateId' ? 'Salary Template Id' : undefined
       if (header) oldValues[header] = change.oldValue
+      if (change.field === 'annualCtc' && sheet.headers.includes(monthlyCtcHeader))
+        oldValues[monthlyCtcHeader] = resolveEmployeeCtc(change.oldValue, '', false).monthly
     }
     return [{ sheet: sheet.name, employeeId: oldValues['Employee ID'], employeeCode: oldValues['Employee Code'], oldValues,
       needsReview: !!row.blockingReasons.length || !!row.canResolveConflict || !!row.duplicateGroup
@@ -36,6 +40,8 @@ export function salaryInputPreviewChanged(comparison: SalaryInputPreviewComparis
     const value = values[index]?.trim() || '', old = comparison.oldValues[header]?.trim() || ''
     if (/\[SALARY_INPUT:\d+\]$/i.test(header))
       return value !== '' && value !== old && !sameSalaryAmount(value, old)
+    if (header === monthlyCtcHeader)
+      return value !== '' && resolveEmployeeCtc('', value, false).annual !== resolveEmployeeCtc('', old, false).annual
     return value !== old
   })
 }
@@ -48,8 +54,9 @@ export function reviewedEmployeeSalaryInputs(review: EmployeeImportPreflight, pr
   const idIndex = headers.indexOf('Employee ID'), codeIndex = headers.indexOf('Employee Code')
   const templateIndex = headers.indexOf('Salary Template Id'), dateIndex = headers.indexOf('Salary Effective From')
   const modeIndex = headers.indexOf('Salary Apply Mode')
+  const monthlyCtcIndex = headers.indexOf(monthlyCtcHeader)
   if ([idIndex, codeIndex, templateIndex].some(index => index < 0) || dateIndex < 0 && modeIndex < 0
-    || headers.some(header => !['Employee ID', 'Employee Code', 'Salary Template Id', 'Salary Effective From', 'Salary Apply Mode'].includes(header)
+    || headers.some(header => !['Employee ID', 'Employee Code', 'Salary Template Id', 'Salary Effective From', 'Salary Apply Mode', monthlyCtcHeader].includes(header)
       && !/\[SALARY_INPUT:[1-9]\d*\]$/i.test(header))) return
   const decisions: EmployeeImportDecision[] = [], targets = new Set<number>(), rowNumbers = new Set<number>()
   for (const row of review.rows) {
@@ -70,6 +77,9 @@ export function reviewedEmployeeSalaryInputs(review: EmployeeImportPreflight, pr
       if (!change.payrollImpact || change.sensitive) return
       if (change.field === 'salaryTemplateId') {
         if (change.newValue !== source[templateIndex]) return
+      } else if (change.field === 'annualCtc') {
+        const ctc = resolveEmployeeCtc('', source[monthlyCtcIndex]?.trim() || '', false)
+        if (ctc.issues.length || !ctc.annual || ctc.annual !== change.newValue) return
       } else {
         const componentId = /^salaryInput:([1-9]\d*)$/.exec(change.field)?.[1]
         const columns = componentId ? headers.flatMap((header, index) => header.endsWith(`[SALARY_INPUT:${componentId}]`) ? [index] : []) : []

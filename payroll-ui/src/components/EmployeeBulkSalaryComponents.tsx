@@ -71,23 +71,25 @@ export default function EmployeeBulkSalaryComponents({ clientId, clientName, onC
       else setUnchangedRows(prepared.unchangedRows)
     })
   }
-  return <Modal open title={`Bulk salary components · ${clientName}`} width={700} onCancel={onClose}
+  return <Modal open title={`Bulk update salary component · ${clientName}`} width={700} onCancel={onClose}
     closable={!busy} maskClosable={!busy} keyboard={!busy} footer={<Space wrap>
       <Button onClick={onClose} disabled={busy}>Close</Button>
       <Button type="primary" icon={<UploadOutlined />} loading={busy} disabled={!uploadReady} onClick={review}>Review salary updates</Button>
     </Space>}>
     <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-      <p>Download existing employees, fill their salary amounts and upload the same Excel. Only zero-default inputs are included; template and location formulas calculate automatically.</p>
+      <p>Download the Excel with Monthly CTC and editable salary amounts. Update the values and upload the same file.</p>
       {context && <EmployeeLocationScopePicker clientId={clientId} employees={context.employees} locations={context.locations}
         scope={scope} disabled={busy} onChange={next => { setScope(next); setUnchangedRows(undefined); setError('') }} />}
-      {model?.columns.length ? <EmployeeSalaryColumnPicker scope={hasScope ? `${clientId}:components:${model.columns.map(column => column.id).sort().join(',')}` : `${clientId}:components`} columns={model.columns} busy={busy}
+      {model?.columns.length ? <EmployeeSalaryColumnPicker scope={hasScope ? `${clientId}:components:${model.columns.filter(column => !column.required).map(column => column.id).sort().join(',')}` : `${clientId}:components`} columns={model.columns} busy={busy}
         disabled={!model.employees.length} downloadLabel="Download salary components"
         onDownload={ids => void run(current => {
           const employees = employeeLocationSelection(clientId, current.employees, current.locations, scope).selectedEmployees
           downloadXlsx('employee-salary-components.xlsx', buildEmployeeSalaryComponentsWorkbook({ ...current, employees }, ids))
         })} /> : null}
-      {!!missing && <Alert type="warning" showIcon message={`${missing} employees do not have an active salary template. Their salary cells stay blank; assign a template before filling their amounts.`} />}
-      {model && model.employees.length > 0 && !model.columns.length && <Alert type="info" showIcon message="No zero-default salary inputs found in assigned templates. Formula components do not need employee amounts." />}
+      {!!missing && <Alert type="info" showIcon message={`${missing} employees need a salary template for component amounts. You can still update their Monthly CTC.`} />}
+      {!!model?.assignments.size && model.columns.every(column => column.required) && <Alert type="info" showIcon
+        message="Only Monthly CTC is editable in this Excel"
+        description="The assigned templates supply the other salary amounts through formulas or fixed defaults." />}
       {modelError && <Alert type="error" showIcon message={modelError} />}
       <div inert={busy}><FileDropZone accept=".xlsx" title="Upload completed salary components" hint={hasScope
         ? 'Use a workbook for these employees. Blank keeps the current amount. Enter 0 to clear it.'

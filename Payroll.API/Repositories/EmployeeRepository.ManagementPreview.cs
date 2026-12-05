@@ -1,13 +1,15 @@
 using Dapper;
+using MySqlConnector;
 using Payroll.API.Models;
 
 namespace Payroll.API.Repositories;
 
 public partial class EmployeeRepository
 {
-    private sealed record EmployeeDependencySpec(string Key, string Label, string Table, string Column, string Route, string Filter = "", string? Predicate = null);
+    private sealed record EmployeeDependencySpec(string Key, string Label, string Table, string Column, string Route, string Filter = "");
     private sealed class EmployeeDependencyCount
     {
+        public int EmployeeId { get; set; }
         public string Key { get; set; } = "";
         public int Count { get; set; }
     }
@@ -22,20 +24,11 @@ public partial class EmployeeRepository
         public string? FinancialYear { get; set; }
     }
 
-    private async Task<EmployeeDeletePreview?> ReadManagementPreviewAsync(int id)
-    {
-        await using var db = Connection(); await db.OpenAsync();
-        var employee = await db.QueryFirstOrDefaultAsync<Employee>("SELECT Id,ClientId,EmployeeCode,FirstName,LastName FROM employees WHERE Id=@id", new { id });
-        if (employee is null) return null;
-        // These are the same organization, attendance/leave, payroll and portal
-        // areas surfaced in Client Config Check. Only this employee's actual
-        // references are counted; nothing in this preview removes history.
-        EmployeeDependencySpec[] sources =
-        [
+    private static readonly EmployeeDependencySpec[] EmployeeDependencySources =
+    [
             new("reporting", "reporting employee", "employees", "ReportingManagerId", "/employees/org-structure", "AND IsActive=TRUE"),
             new("offers", "released offer employee link", "recruitment_document_roster", "EmployeeId", "/recruitment/offers-and-pre-onboarding"),
-            new("manager-users", "reporting manager user mapping", "employees", "ReportingManagerUserId", "/employees/org-structure", "AND IsActive=TRUE",
-                "ReportingManagerUserId IN (SELECT Id FROM authusers WHERE EmployeeId=@id)"),
+            new("manager-users", "reporting manager user mapping", "employees", "ReportingManagerUserId", "/employees/org-structure", "AND IsActive=TRUE"),
             new("logins", "login user", "authusers", "EmployeeId", "/security/users", "AND IsActive=TRUE"),
             new("payroll", "pay run row", "payrunemployees", "EmployeeId", "/reports/payroll-reports?report=employee-payroll-history"),
             new("adjustments", "payroll adjustment", "payrolladjustments", "EmployeeId", "/payroll/adjustments"),
@@ -48,21 +41,37 @@ public partial class EmployeeRepository
             new("leave-requests", "ESS leave request", "essleaverequests", "EmployeeId", "/reports/leave-reports?report=leave-approval-status"),
             new("tax-declarations", "tax declaration", "employee_tax_declaration_headers", "employee_id", "/payroll/tax-profile"),
             new("tax-computations", "tax computation", "tax_computation_snapshots", "employee_id", "/reports/tax-reports?report=tax-computation-history")
-        ];
+    ];
+
+    private static async Task<(EmployeeDependencySpec[] Available, ILookup<int, EmployeeDependencyCount> Counts, bool HasLinkedUsers)>
+        ReadEmployeeDependenciesAsync(MySqlConnection db, MySqlTransaction? tx, int[] employeeIds, CancellationToken token = default)
+    {
         // Optional modules may not have created their tables yet. Inspect once,
-        // then count all available dependency types in one read instead of one
-        // network round trip for every module.
-        var columns = (await db.QueryAsync<EmployeeDependencyColumn>(@"SELECT TABLE_NAME TableName,COLUMN_NAME ColumnName
+        // then count all dependency types in one read for the selected employees.
+        var columns = (await db.QueryAsync<EmployeeDependencyColumn>(new CommandDefinition(@"SELECT TABLE_NAME TableName,COLUMN_NAME ColumnName
 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN @Tables",
-            new { Tables = sources.Select(row => row.Table).Distinct().ToArray() }))
+            new { Tables = EmployeeDependencySources.Select(row => row.Table).Distinct().ToArray() }, tx, cancellationToken: token)))
             .Select(row => $"{row.TableName}.{row.ColumnName}").ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var available = sources.Where(row => columns.Contains($"{row.Table}.{row.Column}")
-            && (row.Key != "manager-users" || columns.Contains("authusers.EmployeeId"))).ToArray();
-        var counts = available.Length == 0 ? new Dictionary<string, int>()
-            : (await db.QueryAsync<EmployeeDependencyCount>(string.Join(" UNION ALL ", available.Select(row =>
-                $"SELECT '{row.Key}' `Key`,COUNT(*) Count FROM `{row.Table}` WHERE {(row.Predicate ?? $"`{row.Column}`=@id")} {row.Filter}")), new { id }))
-                .ToDictionary(row => row.Key, row => row.Count);
-        var linkedUsers = columns.Contains("authusers.EmployeeId")
+        var hasLinkedUsers = columns.Contains("authusers.EmployeeId");
+        var available = EmployeeDependencySources.Where(row => columns.Contains($"{row.Table}.{row.Column}")
+            && (row.Key != "manager-users" || hasLinkedUsers)).ToArray();
+        var counts = available.Length == 0 ? [] : await db.QueryAsync<EmployeeDependencyCount>(new CommandDefinition(
+            string.Join(" UNION ALL ", available.Select(row => row.Key == "manager-users"
+                ? @"SELECT u.EmployeeId, 'manager-users' `Key`, COUNT(*) Count FROM employees e
+                  JOIN authusers u ON u.Id=e.ReportingManagerUserId WHERE u.EmployeeId IN @EmployeeIds AND e.IsActive=TRUE GROUP BY u.EmployeeId"
+                : $"SELECT `{row.Column}` EmployeeId,'{row.Key}' `Key`,COUNT(*) Count FROM `{row.Table}` WHERE `{row.Column}` IN @EmployeeIds {row.Filter} GROUP BY `{row.Column}`")),
+            new { EmployeeIds = employeeIds }, tx, cancellationToken: token));
+        return (available, counts.ToLookup(row => row.EmployeeId), hasLinkedUsers);
+    }
+
+    private async Task<EmployeeDeletePreview?> ReadManagementPreviewAsync(int id, int? clientId)
+    {
+        await using var db = Connection(); await db.OpenAsync();
+        var employee = await db.QueryFirstOrDefaultAsync<Employee>("SELECT Id,ClientId,EmployeeCode,FirstName,LastName FROM employees WHERE Id=@id AND (@clientId IS NULL OR ClientId=@clientId)", new { id, clientId });
+        if (employee is null) return null;
+        var (available, dependencyCounts, hasLinkedUsers) = await ReadEmployeeDependenciesAsync(db, null, [id]);
+        var counts = dependencyCounts[id].ToDictionary(row => row.Key, row => row.Count);
+        var linkedUsers = hasLinkedUsers
             ? (await db.QueryAsync<EmployeeLinkedLogin>("SELECT Id,DisplayName,Email,IsActive FROM authusers WHERE EmployeeId=@id ORDER BY IsActive DESC,DisplayName,Id", new { id })).ToList()
             : [];
         // Carry an existing period, not today's default, into destination pages.
@@ -105,11 +114,18 @@ FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN 
         }
         var dependencies = available.Where(row => counts.GetValueOrDefault(row.Key) > 0)
             .Select(row => new EmployeeLinkedRecord(row.Key, row.Label, counts[row.Key], Route(row))).ToList();
-        var links = dependencies.Select(row => $"{row.Count} {row.Label}{(row.Count == 1 ? "" : "s")}").ToList();
-        var name = $"{employee.FirstName} {employee.LastName}".Trim();
-        return new EmployeeDeletePreview(id, employee.EmployeeCode, string.IsNullOrWhiteSpace(name) ? employee.EmployeeCode : name, links, links.Count == 0)
+        var links = dependencies.Select(row => EmployeeDependencyLabel(row.Label, row.Count)).ToList();
+        return new EmployeeDeletePreview(id, employee.EmployeeCode, EmployeeDeletionName(employee), links, links.Count == 0)
         {
             ClientId = employee.ClientId, LinkedUsers = linkedUsers, Dependencies = dependencies
         };
+    }
+
+    private static string EmployeeDependencyLabel(string label, int count) => $"{count} {label}{(count == 1 ? "" : "s")}";
+
+    private static string EmployeeDeletionName(Employee employee)
+    {
+        var name = $"{employee.FirstName} {employee.LastName}".Trim();
+        return name.Length == 0 ? employee.EmployeeCode : name;
     }
 }

@@ -27,12 +27,21 @@ public partial class PayRunRepository
         foreach (var client in employees.GroupBy(e => e.ClientId))
         {
             var rules = await LocationSalaryRulesRepository.ReadAsync(db, tx, client.Key);
+            var priorTemplates = await SalaryTemplateRevisionStore.ReadPriorTemplatesAsync(db, tx, client.Key, month);
+            foreach (var version in priorTemplates)
+            {
+                var key = version.TemplateId.ToString(CultureInfo.InvariantCulture);
+                rules.Bindings.RemoveAll(binding => binding.TemplateId == key);
+                rules.Bindings.AddRange(version.PreviousBindings);
+            }
             var attendance = await ManualLocationAttendance.ReadForPayrollAsync(db, tx, client.Key, month, client.Select(e=>e.Id).ToArray());
             if (rules.Bindings.All(b => b.Source != "LocationRule") && !LocationSalaryRules.HasAutomaticRules(rules) && attendance.Rows.Count == 0) continue;
             var templateIds = client.Select(employee => employee.SalaryStructureId).Where(id => !string.IsNullOrWhiteSpace(id)).Distinct().ToArray();
             var templateComponents = templateIds.Length == 0 ? new Dictionary<string, string[]>() :
                 (await db.QueryAsync<(string TemplateId, string ComponentId)>("SELECT CAST(StructureId AS CHAR) TemplateId,ComponentId FROM salarystructurelines WHERE StructureId IN @Ids",
                     new { Ids = templateIds }, tx)).GroupBy(row => row.TemplateId).ToDictionary(group => group.Key, group => group.Select(row => row.ComponentId).ToArray());
+            foreach (var version in priorTemplates)
+                templateComponents[version.TemplateId.ToString(CultureInfo.InvariantCulture)] = version.Previous.Lines.Select(line => line.ComponentId).ToArray();
             var locations = (await db.QueryAsync<WorkLocation>("SELECT Id,ClientId,Name,City,State,IsActive FROM worklocations WHERE ClientId=@ClientId AND IsActive=TRUE",
                 new { ClientId = client.Key }, tx)).ToDictionary(l => l.Id);
             foreach (var employee in client)
@@ -283,27 +292,32 @@ public partial class PayRunRepository
         var selectedLocations = request.LocationInputs?.Select(row => row.WorkLocationId).ToArray() ?? (request.WorkLocationId is > 0 ? [request.WorkLocationId.Value] : []);
         ValidateLocationSimulationInputs(request); ValidateManagedSimulationRequest(request, rules, selectedLocations);
         var templateIds = request.Snapshot!.Lines.Select(line => line.ComponentId).ToArray();
+        var cycle = await ReadClientSimulationCycleAsync(db, tx, request);
+        var policyDivisor = SimulationCycleDivisor(cycle);
+        var pfPeriod = await ReadTemplateSimulationPfPeriodAsync(db, tx, request, cycle);
         if (LocationSalaryRules.LegacyComponentIds(rules, request.TemplateId, templateIds, selectedLocations).Count == 0
             && LocationSalaryRules.AutomaticComponentIds(rules, templateIds, selectedLocations, requireAllLocations: false, templateId: request.TemplateId).Count == 0 && request.LocationInputs is null
             && LocationSalaryRules.ReferencedOperands(request.Snapshot!.Lines.Select(l=>l.Formula+" "+l.Value)).Count==0)
-            return SimulateTemplate(request, interactive: true);
+            return SimulateTemplate(request, interactive: true, policyDivisor: policyDivisor, pfPeriod: pfPeriod);
         var locations = (await db.QueryAsync<WorkLocation>("SELECT Id,ClientId,Name,State,City,IsActive FROM worklocations WHERE ClientId=@ClientId AND IsActive=TRUE",
             new { request.ClientId }, tx)).ToDictionary(l => l.Id);
-        var result = SimulateManagedTemplate(request, rules, locations);
+        var result = SimulateManagedTemplate(request, rules, locations, pfPeriod, policyDivisor);
         await tx.RollbackAsync(token); return result;
     }
 
     internal static PayrollSimulationResult SimulateManagedTemplate(PayrollSimulationRequest request, LocationSalaryRulesDocument rules,
-        Dictionary<int, WorkLocation> locations, PfPolicyPeriod? pfPeriod = null)
+        Dictionary<int, WorkLocation> locations, PfPolicyPeriod? pfPeriod = null, int? policyDivisor = null)
     {
         ValidateLocationSimulationInputs(request);
         if (rules.ClientId != request.ClientId) throw new InvalidOperationException("Location salary formulas belong to another client.");
         var selectedLocations = request.LocationInputs?.Select(row => row.WorkLocationId).ToArray() ?? (request.WorkLocationId is > 0 ? [request.WorkLocationId.Value] : []);
         ValidateManagedSimulationRequest(request, rules, selectedLocations);
         var (components, structure) = SimulationSetup(request.Snapshot!, request.TemplateId);
-        var (divisor, source) = InteractiveSimulationDivisor(request);
+        var (divisor, source) = InteractiveSimulationDivisor(request, policyDivisor: policyDivisor);
         var result = new PayrollSimulationResult { Mode = "Template", ClientId = request.ClientId, TemplateId = request.TemplateId,
             PayPeriod = request.PayPeriod, Coverage = "Current Main template with location rates and temporary location days. Payroll engine arithmetic; no employee, attendance, settings or payroll is saved." };
+        result.Inputs = [new("PAYROLL_DAYS", divisor, source, "Days"), new("PRESENT_DAYS", request.PresentDays, "Temporary location inputs", "Days"),
+            new("PAYABLE_DAYS", request.PayableDays, "Temporary location inputs", "Days"), new("ANNUAL_CTC", request.AnnualCtc, "Temporary scenario input", "Amount")];
         result.ComponentInputs = ManagedMainInputs(components, structure, request.AmountOverrides);
         result.LocationComponentIds = LocationSalaryRules.LegacyComponentIds(rules, request.TemplateId, structure.Lines.Select(line => line.ComponentId).ToArray(), selectedLocations).ToList();
         if (!CheckDays(result, divisor, request.PresentDays, request.PayableDays)) return result;
@@ -326,6 +340,7 @@ public partial class PayRunRepository
                 TemporaryRows = request.LocationInputs, ReferenceLocationId = request.WorkLocationId } };
         try
         {
+            employee.PfPolicyPeriod = ApplyPfPreviewAttendance(result, pfPeriod, divisor!.Value, request.PayableDays!.Value, request.PfPayableDaysBeforeChange);
             CalculateConfiguredSalary(employee, new(components, [structure], new ProfessionalTaxSetup(false, "", "Monthly", [])), divisor!.Value,
                 request.PresentDays, request.PayableDays!.Value, result.Lines);
             result.LocationAllocations = employee.LocationParts;
@@ -339,8 +354,6 @@ public partial class PayRunRepository
         }
         catch (Exception error) when (error is InvalidOperationException or FormatException or OverflowException)
         { result.Lines.Clear(); result.Issues.Add(new("Error", "Location formulas", error.Message, "Review this location's formula/value and the Main template's components and payroll treatment.")); }
-        result.Inputs = [new("PAYROLL_DAYS", divisor, source, "Days"), new("PRESENT_DAYS", request.PresentDays, "Temporary location inputs", "Days"),
-            new("PAYABLE_DAYS", request.PayableDays, "Temporary location inputs", "Days"), new("ANNUAL_CTC", request.AnnualCtc, "Temporary scenario input", "Amount")];
         return result;
     }
 }

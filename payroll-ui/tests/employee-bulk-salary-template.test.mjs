@@ -190,11 +190,18 @@ test('bulk salary assignment reviews only the selected location employees and re
     return { default: 'EmployeeLocationScopePicker' }
   })
   const props = {
-    clientId: 7, clientName: 'Synthetic client', employees, locations, initialTemplateId: '101', templates: [template()],
+    clientId: 7, clientName: 'Synthetic client', employees, locations, initialTemplateId: '101',
+    templates: [template(), { ...template(), id: 102, name: 'Second salary template' }],
     loading: false, filtered: false, canRemoveTestPayroll: true, onCancel() {},
     async onAssign(request) {
       requests.push(request)
-      return { ready: request.employeeIds.length, alreadyAssigned: 0, blocked: [], apply: async () => { applied++ } }
+      return {
+        ready: request.employeeIds.length, alreadyAssigned: 0, blocked: [],
+        testPayslips: request.removeTestPayroll
+          ? [{ runId: 51, employee: 'EMP-1', payPeriod: '2026-10', paid: false, legacy: false, runStatus: 'Pending Approval' }]
+          : [],
+        apply: async () => { applied++ },
+      }
     },
   }
   const render = employeeRows => { cursor = 0; return exports.default({ ...props, employees: employeeRows ?? employees }) }
@@ -220,4 +227,21 @@ test('bulk salary assignment reviews only the selected location employees and re
   assert.equal(applied, 0)
   assert.deepEqual(requests[1].employeeIds, [1, 2])
   assert.match(text(main(render(refreshed)).children), /Assign eligible \(2\)/)
+
+  view = render(refreshed)
+  walk(view.props.footer, p => text(p.children) === 'Edit selection')[0].onClick()
+  view = render(refreshed)
+  walk(view, p => p.id === 'bulk-assignment-template')[0].onChange('102')
+  walk(view, p => text(p.children) === 'Remove old test payroll (including paid)')[0].onChange({ target: { checked: true } })
+  main(render(refreshed)).onClick()
+  await Promise.resolve()
+  assert.deepEqual(requests[2], { employeeIds: [1, 2], templateId: '102', removeTestPayroll: true })
+  assert.equal(applied, 0, 'review preserves explicit authorization before destructive cleanup')
+  view = render(refreshed)
+  assert.ok(walk(view, p => String(p.message).includes('Second salary template · 2 ready')).length)
+  const cleanup = walk(view, p => String(p.message).includes('1 unpaid test payroll'))[0]
+  assert.match(text(cleanup.description), /Pending Approval/)
+  main(view).onClick()
+  await Promise.resolve()
+  assert.equal(applied, 1)
 })

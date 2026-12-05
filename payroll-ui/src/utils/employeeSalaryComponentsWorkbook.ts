@@ -3,17 +3,19 @@ import type { LocationSalaryRulesDocument } from '../types/locationSalaryRules'
 import { employeeSalaryInputFields } from './employeeSalaryImport'
 import { assignedEmployeeSalaryTemplate } from './employeeSalaryTemplate'
 import { firstSalaryRuleText } from './salaryTemplateInput'
-import { normalizeEmployeeSalaryAmount, parseEmployeeSalaryInputUnits, parseSalaryUnits } from './employeeCtc'
+import { normalizeEmployeeSalaryAmount, parseEmployeeSalaryInputUnits, parseSalaryUnits, resolveEmployeeCtc } from './employeeCtc'
 import { parseImportPreviewSheets } from './importPreview'
 import { filterEmployeeSummaryRows } from './smartBulkImport'
 import { buildXlsxBlob, type XlsxSheet } from './xlsx'
 
 export type EmployeeSalaryComponentsContext = { clientId: number; employees: Employee[]; setup: Setup; locationRules: LocationSalaryRulesDocument }
-export type EmployeeSalaryInputColumn = { id: string; name: string; header: string }
+export type EmployeeSalaryInputColumn = { id: string; name: string; header: string; required?: boolean }
 type InputColumn = EmployeeSalaryInputColumn
 const identityHeaders = ['Employee ID', 'Employee Code', 'Employee Name']
+const monthlyCtcColumn: InputColumn = { id: 'MONTHLY_CTC', name: 'Monthly CTC', header: 'Monthly CTC', required: true }
 const metadataSheet = 'References'
 const key = (text: string) => text.trim().replace(/\s+/g, ' ').toUpperCase()
+const savedMonthlyCtc = (employee: Employee) => resolveEmployeeCtc(String(employee.annualCtc ?? 0), '', false).monthly
 
 export function employeeZeroSalaryInputColumns(template: Structure, components: Component[], locationRules: LocationSalaryRulesDocument): EmployeeSalaryInputColumn[] {
   const byId = new Map(components.map(component => [String(component.id), component]))
@@ -29,14 +31,14 @@ export function employeeZeroSalaryInputColumns(template: Structure, components: 
   })
 }
 
-/** This workbook edits zero-default employee inputs, never calculated pay. */
+/** The workbook includes Monthly CTC and the employee-entered, zero-default inputs. */
 export function employeeSalaryComponentsModel(context: EmployeeSalaryComponentsContext) {
   const { clientId, setup, locationRules } = context
   if (clientId <= 0 || locationRules.clientId !== clientId) throw Error('Select the client and reload its salary rules.')
   const employees = context.employees.filter(employee => employee.clientId === clientId)
   const components = new Map(setup.salaryComponents.map(component => [String(component.id), component]))
   const byTemplate = new Map<string, Map<string, InputColumn>>()
-  const columns = new Map<string, InputColumn>()
+  const columns = new Map<string, InputColumn>([[monthlyCtcColumn.id, monthlyCtcColumn]])
   const assignments = new Map<number, string>()
   for (const employee of employees) {
     const template = assignedEmployeeSalaryTemplate(setup.salaryStructures, clientId, employee.salaryStructureId)
@@ -45,8 +47,10 @@ export function employeeSalaryComponentsModel(context: EmployeeSalaryComponentsC
     assignments.set(employee.id, templateId)
     if (byTemplate.has(templateId)) continue
     const inputs = new Map<string, InputColumn>()
-    for (const column of employeeZeroSalaryInputColumns(template, setup.salaryComponents, locationRules)) {
-      const { id } = column
+    for (const input of employeeZeroSalaryInputColumns(template, setup.salaryComponents, locationRules)) {
+      const { id } = input
+      const column = key(input.name) === key(monthlyCtcColumn.name)
+        ? { ...input, name: `${input.name} (${components.get(id)?.code || id})` } : input
       if (columns.has(id) && columns.get(id)!.header !== column.header)
         throw Error(`${column.name} uses both monthly amounts and daily rates in this client’s templates. Review the input units before exporting together.`)
       inputs.set(id, column); columns.set(id, column)
@@ -85,22 +89,21 @@ export function employeeSavedSalaryInput(employee: Employee, component: Componen
 export function selectEmployeeSalaryInputColumns(columns: EmployeeSalaryInputColumn[], selectedColumnIds?: readonly string[]): EmployeeSalaryInputColumn[] {
   if (selectedColumnIds === undefined) return columns
   const selected = new Set(selectedColumnIds)
-  const included = columns.filter(column => selected.has(column.id))
-  if (included.length !== selected.size) throw Error('Some selected salary columns are no longer editable. Review the current salary column choices.')
-  return included
+  if ([...selected].some(id => !columns.some(column => column.id === id)))
+    throw Error('Some selected salary columns are no longer editable. Review the current salary column choices.')
+  return columns.filter(column => column.required || selected.has(column.id))
 }
 
 export function buildEmployeeSalaryComponentsWorkbook(context: EmployeeSalaryComponentsContext, selectedColumnIds?: readonly string[]): XlsxSheet[] {
   const model = employeeSalaryComponentsModel(context)
   if (!model.employees.length) throw Error('There are no existing employees for this client.')
-  if (!model.columns.length) throw Error('No zero-default employee inputs are configured in the assigned salary templates. Calculated components do not need bulk amounts.')
   const columns = selectEmployeeSalaryInputColumns(model.columns, selectedColumnIds)
-  if (!columns.length) throw Error('Choose at least one salary component column to download.')
   const headers = [...identityHeaders, ...columns.map(column => column.name)]
   const rows = model.employees.map(employee => {
     const inputs = model.byTemplate.get(model.assignments.get(employee.id) || '')
     return [String(employee.id), employee.employeeCode, `${employee.firstName} ${employee.lastName}`.trim(), ...columns.map(column =>
-      inputs?.has(column.id) ? employeeSavedSalaryInput(employee, model.components.get(column.id)!, '') : '')]
+      column.id === monthlyCtcColumn.id ? savedMonthlyCtc(employee)
+        : inputs?.has(column.id) ? employeeSavedSalaryInput(employee, model.components.get(column.id)!, '') : '')]
   })
   return [
     { name: 'Salary components', rows: [headers, ...rows], freezeRows: 1, freezeColumns: 3,
@@ -146,7 +149,11 @@ export async function prepareEmployeeSalaryComponentsUpload(file: File, context:
   const inputs = sheet.headers.flatMap((header, index) => {
     if (identity.includes(index)) return []
     const id = originalColumns.get(key(header)), column = id ? currentColumns.get(id) : undefined
-    if (!column || key(column.name) !== key(header)) throw Error(`"${header}" is no longer an editable zero-default component. Download the current workbook.`)
+    // Older exports may contain a real component formerly displayed as Monthly CTC.
+    const legacyCtcName = id !== undefined && key(header) === key(monthlyCtcColumn.name)
+      && key(model.components.get(id)?.name || '') === key(header)
+    if (!column || (key(column.name) !== key(header) && !legacyCtcName))
+      throw Error(`"${header}" is no longer an editable salary input. Download the current workbook.`)
     return [{ ...column, index }]
   })
   if (!inputs.length) throw Error('Keep at least one employee salary input column.')
@@ -182,6 +189,17 @@ export async function prepareEmployeeSalaryComponentsUpload(file: File, context:
     const amounts = inputs.map(column => {
       const value = values[column.index]?.trim() || ''
       if (!value) return ''
+      if (column.id === monthlyCtcColumn.id) {
+        const monthly = resolveEmployeeCtc('', value, false)
+        if (monthly.issues.length) throw Error(`Row ${rowNumber}, Monthly CTC: ${monthly.issues[0].message}`)
+        if (monthly.annual === resolveEmployeeCtc('', savedMonthlyCtc(employee), false).annual) return ''
+        const baseline = originalAmounts ? originalAmounts[column.id] : savedMonthlyCtc(employee)
+        if (baseline === '') return value
+        const originalCtc = resolveEmployeeCtc('', String(baseline ?? ''), false)
+        if (!originalCtc.annual || originalCtc.issues.length)
+          throw Error(`Row ${rowNumber}: original Monthly CTC could not be read. Download the workbook again.`)
+        return monthly.annual === originalCtc.annual ? '' : value
+      }
       if (!allowed?.has(column.id)) throw Error(`Row ${rowNumber}: ${column.name} is not an employee input in ${code}’s assigned template. Leave it blank.`)
       const units = parseEmployeeSalaryInputUnits(value)
       if (units === null)

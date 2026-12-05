@@ -10,13 +10,35 @@ namespace Payroll.API.Repositories;
 
 public sealed partial class CommunicationRepository
 {
-    private static Task<long?> MailboxAttachmentFieldAsync(MySqlConnection db,int clientId,MySqlTransaction? tx=null)=>db.ExecuteScalarAsync<long?>("SELECT id FROM attachment_field_configurations WHERE client_id IN(0,@Client) AND module_code='EMPLOYEE' AND form_code='EMPLOYEE_COMMUNICATION' AND field_key='MESSAGE_ATTACHMENTS' AND is_active=TRUE ORDER BY client_id DESC,id DESC LIMIT 1",new{Client=clientId},tx);
+    private static async Task<long?> MailboxAttachmentFieldAsync(MySqlConnection db,int clientId,MySqlTransaction? tx=null,CommunicationMailboxScope? scope=null)
+    {
+        if (!HasMailboxAttachmentStorage(scope)) return null;
+        try
+        {
+            return await db.ExecuteScalarAsync<long?>("SELECT id FROM attachment_field_configurations WHERE client_id IN(0,@Client) AND module_code='EMPLOYEE' AND form_code='EMPLOYEE_COMMUNICATION' AND field_key='MESSAGE_ATTACHMENTS' AND is_active=TRUE ORDER BY client_id DESC,id DESC LIMIT 1",new{Client=clientId},tx);
+        }
+        catch (MySqlException error) when (scope?.Type == "Manager" && error.Number == 1146
+            && error.Message.Contains("attachment_field_configurations", StringComparison.OrdinalIgnoreCase)) { return null; }
+    }
 
     public static async Task<bool> CanAccessMailboxDraftAsync(MySqlConnection db,AuthUser user,long draftId,bool forWrite)
     {
         var row=await db.QuerySingleOrDefaultAsync<MailboxDraftRow>("SELECT d.*,original.Status FROM communication_mailbox_drafts d JOIN employee_communication_drafts original ON original.Id=d.Id WHERE d.Id=@Id",new{Id=draftId});
         if(row is null||(!row.SentQueueId.HasValue&&row.ActorUserId!=user.Id)||forWrite&&(row.ActorUserId!=user.Id||row.Status!="Draft"||row.SentQueueId.HasValue))return false;
         var scope=row.ContextType is null?null:new CommunicationMailboxScope(row.ContextType,row.ContextId!.Value,row.ClientId,row.ContextCandidateId!.Value,"");
+        if (scope?.Type == "Manager")
+        {
+            var sourceEmployeeId = await db.ExecuteScalarAsync<long?>("""
+SELECT Id FROM employees WHERE ClientId=@ClientId AND (
+  (@Id>0 AND ReportingManagerUserId=@Id) OR
+  (@Id<0 AND COALESCE(ReportingManagerUserId,0)=0 AND ReportingManagerId=-@Id))
+ORDER BY Id LIMIT 1
+""", scope);
+            var to = MailAddressJson(row.ToJson);
+            if (!sourceEmployeeId.HasValue || to.Count != 1 || MailAddressJson(row.CcJson).Count != 0 || MailAddressJson(row.BccJson).Count != 0) return false;
+            scope = scope with { ManagerSourceEmployeeId = sourceEmployeeId.Value, CandidateEmail = to[0] };
+            if (forWrite && !CanSendReportingManagerMail(user, scope)) return false;
+        }
         try{await RequireMailboxScopeAsync(db,user,scope);return true;}catch(UnauthorizedAccessException){return false;}
     }
 
@@ -27,7 +49,10 @@ public sealed partial class CommunicationRepository
 
     public async Task<CommunicationMailboxDraft> CreateMailboxDraftAsync(AuthUser user,CreateCommunicationMailboxDraft request,CommunicationMailboxScope? scope=null)
     {
-        RequireMailboxUser(user,scope);if(request.Mode is not("New" or "Reply" or "ReplyAll" or "Forward")||scope is not null&&request.Mode=="New")throw new InvalidOperationException("Select a message to reply to or forward.");
+        RequireMailboxUser(user,scope);RequireReportingManagerSend(user,scope);
+        if (scope?.Type == "Manager" && request.Mode is not ("New" or "Reply"))
+            throw new InvalidOperationException("Compose a message or reply directly to the selected reporting manager.");
+        if(request.Mode is not("New" or "Reply" or "ReplyAll" or "Forward")||scope is not null&&scope.Type!="Manager"&&request.Mode=="New")throw new InvalidOperationException("Select a message to reply to or forward.");
         await using var db=Db();await db.OpenAsync();await RequireMailboxScopeAsync(db,user,scope);await EnsureMailboxSchemaAsync(db);await IndexMailboxAsync(db);
         var smtp=await db.QuerySingleOrDefaultAsync<NotificationSmtpSetting>("SELECT * FROM notification_smtp_settings WHERE Id=1")??new();
         CommunicationMailboxMessage? source=null;if(request.Mode!="New")
@@ -40,8 +65,11 @@ public sealed partial class CommunicationRepository
         }
         else if(request.Source is not null)throw new InvalidOperationException("New mail cannot use a source message.");
         var defaults=MailboxDraftDefaults(request.Mode,source,smtp.FromEmail);
+        if (scope?.Type == "Manager") { defaults.To = [scope.CandidateEmail]; defaults.Cc = []; defaults.Bcc = []; }
         var normalized=NormalizeMailboxDraft(new(){To=request.To??defaults.To,Cc=request.Cc??defaults.Cc,Bcc=request.Bcc??defaults.Bcc,Subject=request.Subject??defaults.Subject,Body=request.Body??defaults.Body},false);
+        ValidateReportingManagerRecipients(scope, normalized);
         await using var tx=await db.BeginTransactionAsync();
+        if (scope?.Type == "Manager") await RequireReportingManagerScopeAsync(db, scope, tx);
         long? threadId=null;if(source is not null&&request.Mode!="Forward")threadId=await ResolveSourceMailboxThreadAsync(db,tx,source);
         var id=await db.ExecuteScalarAsync<long>("INSERT INTO employee_communication_drafts(ClientId,Channel,Status,CreatedByUserId) VALUES(@Client,'Email','Draft',@Actor);SELECT LAST_INSERT_ID();",new{Client=scope?.ClientId??0,Actor=user.Id},tx);
         await db.ExecuteAsync("""
@@ -88,8 +116,8 @@ VALUES(@Id,@Actor,@Client,@ContextType,@ContextId,@Candidate,@Mode,@SourceKind,@
     private static async Task<CommunicationMailboxDraft> ReadMailboxDraftAsync(MySqlConnection db,AuthUser user,long id,CommunicationMailboxScope? scope,MySqlTransaction? tx=null)
     {
         var row=await db.QuerySingleOrDefaultAsync<MailboxDraftRow>("SELECT d.*,original.Status FROM communication_mailbox_drafts d JOIN employee_communication_drafts original ON original.Id=d.Id WHERE d.Id=@Id",new{Id=id},tx)??throw new UnauthorizedAccessException();RequireDraftContext(row,user,scope);
-        var files=await LoadMailboxAttachmentsAsync(db,"Draft",id,tx);files.AddRange(await MailboxOriginalDraftFilesAsync(db,user,row,scope,tx));
-        return new(){Id=id,Mode=row.Mode,Source=row.SourceKind is null?null:new(row.SourceKind,row.SourceId!.Value),To=MailAddressJson(row.ToJson),Cc=MailAddressJson(row.CcJson),Bcc=MailAddressJson(row.BccJson),Subject=row.Subject,Body=row.BodyHtml,Revision=row.Revision,Status=row.SentQueueId.HasValue?"Queued":"Draft",UpdatedAtUtc=DateTime.SpecifyKind(row.UpdatedAtUtc,DateTimeKind.Utc),AttachmentFieldConfigurationId=await MailboxAttachmentFieldAsync(db,row.ClientId,tx),Attachments=files};
+        var files=await LoadMailboxAttachmentsAsync(db,"Draft",id,tx,scope);files.AddRange(await MailboxOriginalDraftFilesAsync(db,user,row,scope,tx));
+        return new(){Id=id,Mode=row.Mode,Source=row.SourceKind is null?null:new(row.SourceKind,row.SourceId!.Value),To=MailAddressJson(row.ToJson),Cc=MailAddressJson(row.CcJson),Bcc=MailAddressJson(row.BccJson),Subject=row.Subject,Body=row.BodyHtml,Revision=row.Revision,Status=row.SentQueueId.HasValue?"Queued":"Draft",UpdatedAtUtc=DateTime.SpecifyKind(row.UpdatedAtUtc,DateTimeKind.Utc),AttachmentFieldConfigurationId=await MailboxAttachmentFieldAsync(db,row.ClientId,tx,scope),Attachments=files};
     }
 
     private static async Task<List<CommunicationMailboxAttachment>> MailboxOriginalDraftFilesAsync(MySqlConnection db,AuthUser user,MailboxDraftRow row,CommunicationMailboxScope? scope,MySqlTransaction? tx=null)
@@ -101,15 +129,19 @@ VALUES(@Id,@Actor,@Client,@ContextType,@ContextId,@Candidate,@Mode,@SourceKind,@
 
     public async Task RemoveMailboxDraftAttachmentAsync(AuthUser user,long id,string contentKey,CommunicationMailboxScope? scope=null)
     {
-        RequireMailboxUser(user,scope);await using var db=Db();await db.OpenAsync();await RequireMailboxScopeAsync(db,user,scope);await EnsureMailboxSchemaAsync(db);await using var tx=await db.BeginTransactionAsync();
+        RequireMailboxUser(user,scope);RequireReportingManagerSend(user,scope);await using var db=Db();await db.OpenAsync();await RequireMailboxScopeAsync(db,user,scope);await EnsureMailboxSchemaAsync(db);await using var tx=await db.BeginTransactionAsync();
         var row=await LockMailboxDraftAsync(db,tx,user,id,scope);if(row.Status!="Draft"||row.SentQueueId.HasValue)throw new InvalidOperationException("This draft is no longer editable.");
         await db.ExecuteAsync("DELETE FROM communication_mailbox_draft_files WHERE DraftId=@Id AND ContentKey=@Key;UPDATE communication_mailbox_drafts SET Revision=Revision+1 WHERE Id=@Id",new{Id=id,Key=contentKey},tx);await tx.CommitAsync();
     }
 
     public async Task<CommunicationMailboxDraft> SaveMailboxDraftAsync(AuthUser user,long id,SaveCommunicationMailboxDraft request,CommunicationMailboxScope? scope=null)
     {
-        RequireMailboxUser(user,scope);var normalized=NormalizeMailboxDraft(request,false);await using var db=Db();await db.OpenAsync();await RequireMailboxScopeAsync(db,user,scope);await EnsureMailboxSchemaAsync(db);
-        await using var tx=await db.BeginTransactionAsync();var row=await LockMailboxDraftAsync(db,tx,user,id,scope);
+        RequireMailboxUser(user,scope);RequireReportingManagerSend(user,scope);
+        var normalized=NormalizeMailboxDraft(request,false);ValidateReportingManagerRecipients(scope, normalized);
+        await using var db=Db();await db.OpenAsync();await RequireMailboxScopeAsync(db,user,scope);await EnsureMailboxSchemaAsync(db);
+        await using var tx=await db.BeginTransactionAsync();
+        if (scope?.Type == "Manager") await RequireReportingManagerScopeAsync(db, scope, tx);
+        var row=await LockMailboxDraftAsync(db,tx,user,id,scope);
         if(row.SentQueueId.HasValue||row.Status!="Draft")throw new InvalidOperationException("This draft was already sent. Open a new draft.");
         if(request.Revision!=row.Revision)throw new InvalidOperationException("This draft changed in another window. Reload it before saving.");
         await db.ExecuteAsync("UPDATE communication_mailbox_drafts SET ToJson=@To,CcJson=@Cc,BccJson=@Bcc,Subject=@Subject,BodyHtml=@Body,Revision=Revision+1 WHERE Id=@Id",new{Id=id,To=JsonSerializer.Serialize(normalized.To),Cc=JsonSerializer.Serialize(normalized.Cc),Bcc=JsonSerializer.Serialize(normalized.Bcc),normalized.Subject,normalized.Body},tx);
@@ -123,16 +155,17 @@ VALUES(@Id,@Actor,@Client,@ContextType,@ContextId,@Candidate,@Mode,@SourceKind,@
 
     public async Task DiscardMailboxDraftAsync(AuthUser user,long id,CommunicationMailboxScope? scope=null)
     {
-        RequireMailboxUser(user,scope);await using var db=Db();await db.OpenAsync();await RequireMailboxScopeAsync(db,user,scope);await EnsureMailboxSchemaAsync(db);await using var tx=await db.BeginTransactionAsync();
+        RequireMailboxUser(user,scope);RequireReportingManagerSend(user,scope);await using var db=Db();await db.OpenAsync();await RequireMailboxScopeAsync(db,user,scope);await EnsureMailboxSchemaAsync(db);await using var tx=await db.BeginTransactionAsync();
         var row=await LockMailboxDraftAsync(db,tx,user,id,scope);if(row.SentQueueId.HasValue)throw new InvalidOperationException("A sent message cannot be discarded as a draft.");
         await db.ExecuteAsync("UPDATE employee_communication_drafts SET Status='Discarded',UpdatedAtUtc=UTC_TIMESTAMP() WHERE Id=@Id",new{Id=id},tx);await tx.CommitAsync();
     }
 
     public async Task<CommunicationMailboxSendResult> SendMailboxDraftAsync(AuthUser user,long id,SendCommunicationMailboxDraft request,CommunicationMailboxScope? scope=null)
     {
-        RequireMailboxUser(user,scope);if(!Guid.TryParse(request.RequestId,out var requestId))throw new InvalidOperationException("Supply a unique send request ID.");
+        RequireMailboxUser(user,scope);RequireReportingManagerSend(user,scope);if(!Guid.TryParse(request.RequestId,out var requestId))throw new InvalidOperationException("Supply a unique send request ID.");
         if(configuration.GetValue<bool>("OutboundDelivery:Suppressed"))throw new InvalidOperationException("Outbound delivery is suppressed for this application instance.");
         await using var db=Db();await db.OpenAsync();await RequireMailboxScopeAsync(db,user,scope);await EnsureMailboxSchemaAsync(db);await IndexMailboxAsync(db);await using var tx=await db.BeginTransactionAsync();
+        if (scope?.Type == "Manager") await RequireReportingManagerScopeAsync(db, scope, tx);
         var row=await LockMailboxDraftAsync(db,tx,user,id,scope);
         if(row.SentQueueId.HasValue)
         {
@@ -141,9 +174,12 @@ VALUES(@Id,@Actor,@Client,@ContextType,@ContextId,@Candidate,@Mode,@SourceKind,@
         }
         if(row.Status!="Draft"||row.Revision!=request.Revision)throw new InvalidOperationException("This draft changed or was discarded. Reload it before sending.");
         var content=NormalizeMailboxDraft(new(){To=MailAddressJson(row.ToJson),Cc=MailAddressJson(row.CcJson),Bcc=MailAddressJson(row.BccJson),Subject=row.Subject,Body=row.BodyHtml},true);
+        ValidateReportingManagerRecipients(scope, content);
         if(await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM notification_smtp_settings WHERE Id=1 AND IsEnabled=TRUE AND DeliveryPaused=FALSE AND Host<>'' AND FromEmail<>''",transaction:tx)!=1)throw new InvalidOperationException("Email delivery is not configured or is paused. Review the existing Email settings.");
         CommunicationMailboxMessage? source=null;if(row.SourceKind is not null)source=await LoadMailboxMessageAsync(db,user,row.SourceKind,row.SourceId!.Value,scope,tx);
-        var attachments=(await db.QueryAsync<long>("SELECT id FROM entity_attachments WHERE entity_type='EMPLOYEE_COMMUNICATION_DRAFT' AND entity_id=@Id AND client_id=@Client AND is_current=TRUE AND is_deleted=FALSE ORDER BY id FOR UPDATE",new{Id=id,Client=row.ClientId},tx)).ToList();
+        var attachments=HasMailboxAttachmentStorage(scope)
+            ? (await db.QueryAsync<long>("SELECT id FROM entity_attachments WHERE entity_type='EMPLOYEE_COMMUNICATION_DRAFT' AND entity_id=@Id AND client_id=@Client AND is_current=TRUE AND is_deleted=FALSE ORDER BY id FOR UPDATE",new{Id=id,Client=row.ClientId},tx)).ToList()
+            : new List<long>();
         var originals=await MailboxOriginalDraftFilesAsync(db,user,row,scope,tx);
         attachments.AddRange(originals.Where(file=>file.EntityAttachmentId>0).Select(file=>file.EntityAttachmentId));
         attachments=attachments.Distinct().Order().ToList();
@@ -167,8 +203,8 @@ VALUES(NULL,@Event,'CommunicationMailboxDraft',@Resource,@Client,@To,@Cc,@Bcc,@S
             if(copied!=1)throw new InvalidOperationException("The original released PDF could not be verified.");
         }
         var conversation=await RecordMailboxOutgoingAsync(db,tx,scope,threadId,queueId,user.Id,content,attachments);
-        if(scope is not null)await db.ExecuteAsync("INSERT IGNORE INTO communication_mailbox_contexts(SourceKind,SourceId,ContextType,ContextId,ClientId,CandidateId) VALUES('Outgoing',@Queue,@Type,@Id,@Client,@Candidate)",new{Queue=queueId,scope.Type,scope.Id,Client=scope.ClientId,Candidate=scope.CandidateId},tx);
-        if(row.SourceKind is not null)await db.ExecuteAsync("INSERT IGNORE INTO communication_mailbox_contexts(SourceKind,SourceId,ContextType,ContextId,ClientId,CandidateId) SELECT 'Outgoing',@Queue,ContextType,ContextId,ClientId,CandidateId FROM communication_mailbox_contexts WHERE SourceKind=@Source AND SourceId=@SourceId",new{Queue=queueId,Source=row.SourceKind,row.SourceId},tx);
+        if(scope is not null && scope.Type!="Manager")await db.ExecuteAsync("INSERT IGNORE INTO communication_mailbox_contexts(SourceKind,SourceId,ContextType,ContextId,ClientId,CandidateId) VALUES('Outgoing',@Queue,@Type,@Id,@Client,@Candidate)",new{Queue=queueId,scope.Type,scope.Id,Client=scope.ClientId,Candidate=scope.CandidateId},tx);
+        if(row.SourceKind is not null && scope?.Type!="Manager")await db.ExecuteAsync("INSERT IGNORE INTO communication_mailbox_contexts(SourceKind,SourceId,ContextType,ContextId,ClientId,CandidateId) SELECT 'Outgoing',@Queue,ContextType,ContextId,ClientId,CandidateId FROM communication_mailbox_contexts WHERE SourceKind=@Source AND SourceId=@SourceId",new{Queue=queueId,Source=row.SourceKind,row.SourceId},tx);
         await db.ExecuteAsync("INSERT INTO communication_mailbox_links(SourceKind,SourceId,ThreadId) VALUES('Outgoing',@Queue,@Thread)",new{Queue=queueId,Thread=threadId},tx);
         await db.ExecuteAsync("UPDATE communication_mailbox_drafts SET ThreadId=@Thread,SentQueueId=@Queue,SendRequestId=@Request,SendFingerprint=@Fingerprint WHERE Id=@Id;UPDATE employee_communication_drafts SET Status='Consumed',ConsumedAtUtc=UTC_TIMESTAMP(),UpdatedAtUtc=UTC_TIMESTAMP() WHERE Id=@Id",new{Thread=threadId,Queue=queueId,Request=requestId.ToString("N"),Fingerprint=fingerprint,Id=id},tx);
         await tx.CommitAsync();return new(queueId,conversation,id,"Queued");
@@ -179,8 +215,8 @@ VALUES(NULL,@Event,'CommunicationMailboxDraft',@Resource,@Client,@To,@Cc,@Bcc,@S
 
     private static async Task<long> RecordMailboxOutgoingAsync(MySqlConnection db,MySqlTransaction tx,CommunicationMailboxScope? scope,long threadId,long queueId,int actor,SaveCommunicationMailboxDraft content,List<long> attachments)
     {
-        long conversation;if(scope is null)
-            conversation=await db.ExecuteScalarAsync<long>("INSERT INTO employee_communication_conversations(ClientId,EmployeeId,MailboxId,Channel,Destination,LastMessagePreview,LastMessageAtUtc) VALUES(0,NULL,@Mailbox,'Email',@Destination,@Preview,UTC_TIMESTAMP()) ON DUPLICATE KEY UPDATE Id=LAST_INSERT_ID(Id),LastMessagePreview=VALUES(LastMessagePreview),LastMessageAtUtc=UTC_TIMESTAMP();SELECT LAST_INSERT_ID();",new{Mailbox=threadId,Destination=string.Join(", ",content.To),Preview=PreviewText(content.Body)},tx);
+        long conversation;if(scope is null || scope.Type=="Manager")
+            conversation=await db.ExecuteScalarAsync<long>("INSERT INTO employee_communication_conversations(ClientId,EmployeeId,MailboxId,Channel,Destination,LastMessagePreview,LastMessageAtUtc) VALUES(@Client,NULL,@Mailbox,'Email',@Destination,@Preview,UTC_TIMESTAMP()) ON DUPLICATE KEY UPDATE Id=LAST_INSERT_ID(Id),LastMessagePreview=VALUES(LastMessagePreview),LastMessageAtUtc=UTC_TIMESTAMP();SELECT LAST_INSERT_ID();",new{Client=scope?.ClientId??0,Mailbox=threadId,Destination=string.Join(", ",content.To),Preview=PreviewText(content.Body)},tx);
         else
             conversation=await db.ExecuteScalarAsync<long>("INSERT INTO employee_communication_conversations(ClientId,EmployeeId,CandidateId,RosterId,OfferId,Channel,Destination,LastMessagePreview,LastMessageAtUtc) VALUES(@Client,NULL,@Candidate,@Roster,@Offer,'Email',@Destination,@Preview,UTC_TIMESTAMP()) ON DUPLICATE KEY UPDATE Id=LAST_INSERT_ID(Id),LastMessagePreview=VALUES(LastMessagePreview),LastMessageAtUtc=UTC_TIMESTAMP();SELECT LAST_INSERT_ID();",new{Client=scope.ClientId,Candidate=scope.CandidateId,Roster=scope.Type=="Roster"?(long?)scope.Id:null,Offer=scope.Type=="Offer"?(long?)scope.Id:null,Destination=scope.CandidateEmail,Preview=PreviewText(content.Body)},tx);
         var from=await db.ExecuteScalarAsync<string>("SELECT FromEmail FROM notification_smtp_settings WHERE Id=1",transaction:tx);

@@ -11,6 +11,7 @@ public partial class AuthRepository(IConfiguration configuration)
     private const int SaltBytes = 16;
     private const int HashBytes = 32;
     private const int Iterations = 120_000;
+    private const string AuthUserRecordColumns = "Id, Email, PasswordHash, IsActive, AllowMultipleSessions";
 
     private MySqlConnection CreateConnection()
     {
@@ -117,6 +118,8 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
         await EnsureClientAccessSchemaAsync(connection);
         await EnsureColumnAsync(connection, "authusers", "Mobile", "VARCHAR(40) NOT NULL DEFAULT '' AFTER DisplayName");
         await EnsureColumnAsync(connection, "authusers", "RecruitmentScopeMode", "VARCHAR(40) NOT NULL DEFAULT 'Client' AFTER EmployeeId");
+        await EnsureColumnAsync(connection, "authusers", "ProfilePhotoContentType", "VARCHAR(32) NULL");
+        await EnsureColumnAsync(connection, "authusers", "ProfilePhotoBytes", "MEDIUMBLOB NULL");
         await EnsureColumnAsync(connection, "authroles", "ClientId", "INT NULL AFTER Id");
         await EnsureNavigationVisibilityColumnAsync(connection);
         await EnsureEssActivationSchemaAsync(connection);
@@ -320,18 +323,41 @@ ORDER BY ur.UserId, p.Code;");
         public int ClientId { get; set; }
     }
 
+    private sealed class RolePermissionRow
+    {
+        public int Id { get; set; }
+        public int? ClientId { get; set; }
+        public string Code { get; set; } = string.Empty;
+        public string Name { get; set; } = string.Empty;
+        public string Description { get; set; } = string.Empty;
+        public bool IsSystem { get; set; }
+        public string? PermissionCode { get; set; }
+    }
+
     public async Task<IEnumerable<AuthRole>> GetRolesAsync(int? clientId = null)
     {
         await using var connection = CreateConnection();
         await connection.OpenAsync();
         await SeedSecurityCatalogAsync(connection);
-        var roles = (await connection.QueryAsync<AuthRole>(@"SELECT r.Id, r.ClientId, r.Code, r.Name, r.Description, r.IsSystem, COALESCE(GROUP_CONCAT(p.Code ORDER BY p.Code), '') AS Permissions
+        // GROUP_CONCAT can silently truncate large roles at the connection's byte
+        // limit. Saving that incomplete list would replace the actual role grants.
+        // Read complete rows in one query and retain the existing string contract.
+        var rows = await connection.QueryAsync<RolePermissionRow>(@"SELECT r.Id, r.ClientId, r.Code, r.Name, r.Description, r.IsSystem, p.Code AS PermissionCode
 FROM authroles r
 LEFT JOIN authrolepermissions rp ON rp.RoleId = r.Id
 LEFT JOIN authpermissions p ON p.Id = rp.PermissionId
 WHERE (@ClientId IS NULL OR r.ClientId = @ClientId OR (r.IsSystem = TRUE AND r.Code IN @AssignableRoleCodes))
-GROUP BY r.Id
-ORDER BY r.Name;", new { ClientId = clientId, AssignableRoleCodes = ClientAssignableSystemRoleCodes })).ToList();
+ORDER BY r.Name, r.Id, p.Code;", new { ClientId = clientId, AssignableRoleCodes = ClientAssignableSystemRoleCodes });
+        var roles = rows.GroupBy(row => row.Id).Select(group =>
+        {
+            var role = group.First();
+            return new AuthRole
+            {
+                Id = role.Id, ClientId = role.ClientId, Code = role.Code, Name = role.Name,
+                Description = role.Description, IsSystem = role.IsSystem,
+                Permissions = string.Join(",", group.Select(row => row.PermissionCode).OfType<string>())
+            };
+        }).ToList();
         if (roles.Count > 0 && await HasNavigationVisibilityColumnAsync(connection))
         {
             var navigation = (await connection.QueryAsync<RoleNavigationRow>("SELECT Id,CAST(HiddenNavigationJson AS CHAR) NavigationJson FROM authroles WHERE Id IN @Ids", new { Ids = roles.Select(role => role.Id).ToArray() }))
@@ -726,7 +752,7 @@ SELECT @UserId, Id FROM authroles WHERE Code = 'employee';", new { UserId = resu
         await using var connection = CreateConnection();
         await connection.OpenAsync();
         await EnsureSessionOwnershipSchemaAsync(connection);
-        var row = await connection.QueryFirstOrDefaultAsync<AuthUserRecord>("SELECT * FROM authusers WHERE Id=@UserId AND IsActive=TRUE", new { UserId = userId });
+        var row = await connection.QueryFirstOrDefaultAsync<AuthUserRecord>($"SELECT {AuthUserRecordColumns} FROM authusers WHERE Id=@UserId AND IsActive=TRUE", new { UserId = userId });
         if (row is null) return (null, "User was not found.");
         if (!VerifyPassword(currentPassword, row.PasswordHash)) return (null, "Current password is incorrect.");
         await connection.ExecuteAsync("UPDATE authusers SET PasswordHash=@PasswordHash, MustChangePassword=FALSE WHERE Id=@UserId", new { UserId = userId, PasswordHash = HashPassword(newPassword.Trim()) });
@@ -745,7 +771,7 @@ SELECT @UserId, Id FROM authroles WHERE Code = 'employee';", new { UserId = resu
         if (request.Id > 0)
         {
             previousUser = await connection.QuerySingleOrDefaultAsync<AuthUserRecord>(
-                "SELECT * FROM authusers WHERE Id=@Id FOR UPDATE", new { request.Id }, transaction)
+                $"SELECT {AuthUserRecordColumns} FROM authusers WHERE Id=@Id FOR UPDATE", new { request.Id }, transaction)
                 ?? throw new InvalidOperationException("The selected user was not found.");
         }
         if (request.ClientAccessMode == "Selected")

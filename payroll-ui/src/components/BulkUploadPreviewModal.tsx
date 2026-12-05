@@ -102,7 +102,7 @@ export default function BulkUploadPreviewModal(p: { preview: BulkUploadPreviewSt
     }
     applyDraft({ ...draft, rows: draft.rows.filter((_, r) => r !== rowIndex) })
   }
-  return <Drawer className="bulk-preview-modal" width="min(1280px,96vw)" placement="right" open={draft.open} title={draft.title} onClose={p.onCancel} maskClosable={!p.importing} closable={!p.importing} footer={<Space><Button disabled={p.importing} onClick={p.onCancel}>Cancel</Button><Button data-testid="bulk-preview-import" type="primary" loading={p.importing} disabled={hasErrors && !reviewableDuplicates || !draft.rows.length} onClick={() => p.onConfirm(draft)}>{reviewableDuplicates ? 'Review duplicate rows' : p.confirmText || importLabel}</Button></Space>}>
+  return <Drawer className="bulk-preview-modal" width="min(1280px,96vw)" placement="right" open={p.preview.open && draft.open} title={draft.title} onClose={p.onCancel} maskClosable={!p.importing} closable={!p.importing} footer={<Space><Button disabled={p.importing} onClick={p.onCancel}>Cancel</Button><Button data-testid="bulk-preview-import" type="primary" loading={p.importing} disabled={hasErrors && !reviewableDuplicates || !draft.rows.length} onClick={() => p.onConfirm(draft)}>{reviewableDuplicates ? 'Review duplicate rows' : p.confirmText || importLabel}</Button></Space>}>
     <div className="bulk-preview-content" data-testid="smart-bulk-preview">
       <Space wrap>
         <Tag>{draft.fileName || 'Selected file'}</Tag>

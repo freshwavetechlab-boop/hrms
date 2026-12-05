@@ -147,6 +147,7 @@ builder.Services.AddScoped<DashboardRepository>();
 builder.Services.AddSingleton<NotificationAutomationRepository>();
 builder.Services.AddSingleton<NotificationRepository>();
 builder.Services.AddSingleton<CommunicationRepository>();
+builder.Services.AddSingleton<AttendancePayrollScheduledRunner>();
 builder.Services.AddSingleton<ScheduledJobRepository>();
 builder.Services.AddSingleton<TravelExpenseRepository>();
 builder.Services.AddSingleton<RecruitmentAdminRepository>();
@@ -3648,7 +3649,22 @@ app.MapPost("/api/public/employee-communications/webhooks/{providerCode}", async
 .WithOpenApi();
 
 app.MapGet("/api/scheduled-jobs", async (ScheduledJobRepository repository, HttpContext context) =>
-    HasPermission(context, "settings.manage") ? Results.Ok(await repository.GetAsync()) : Results.StatusCode(StatusCodes.Status403Forbidden));
+    HasPermission(context, "settings.manage") ? Results.Ok(await repository.GetAsync(AttendancePayrollScheduledRunner.CanConfigure(CurrentUser(context)))) : Results.StatusCode(StatusCodes.Status403Forbidden));
+app.MapGet("/api/scheduled-jobs/attendance-payroll", async (ScheduledJobRepository repository, int clientId, HttpContext context) =>
+{
+    if (!AttendancePayrollScheduledRunner.CanConfigure(CurrentUser(context)))
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+    if (clientId <= 0) return Results.BadRequest(new { error = "Select a valid client." });
+    return Results.Ok(await repository.GetAttendancePayrollScheduleAsync(clientId));
+});
+app.MapPost("/api/scheduled-jobs/attendance-payroll", async (ScheduledJobRepository repository,
+    AttendancePayrollScheduleSaveRequest request, HttpContext context) =>
+{
+    if (!AttendancePayrollScheduledRunner.CanConfigure(CurrentUser(context)))
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+    try { return Results.Ok(await repository.SaveAttendancePayrollScheduleAsync(request, HasPermission(context, "payroll.run"))); }
+    catch (InvalidOperationException error) { return Results.BadRequest(new { error = error.Message }); }
+});
 app.MapGet("/api/scheduled-jobs/actions", async (ScheduledJobRepository repository, HttpContext context) =>
     HasPermission(context, "settings.manage") ? Results.Ok(await repository.GetActionsAsync()) : Results.StatusCode(StatusCodes.Status403Forbidden));
 app.MapPost("/api/scheduled-jobs/actions", async (ScheduledJobRepository repository, ScheduledJobActionSaveRequest request, HttpContext context) =>
@@ -3660,7 +3676,8 @@ app.MapPost("/api/scheduled-jobs/actions", async (ScheduledJobRepository reposit
 app.MapGet("/api/scheduled-jobs/handlers", async (ScheduledJobRepository repository, HttpContext context) =>
     HasPermission(context, "settings.manage") ? Results.Ok(await repository.GetHandlerOptionsAsync()) : Results.StatusCode(StatusCodes.Status403Forbidden));
 app.MapGet("/api/scheduled-jobs/runs", async (ScheduledJobRepository repository, int? jobId, int? limit, HttpContext context) =>
-    HasPermission(context, "settings.manage") ? Results.Ok(await repository.GetRunsAsync(jobId, limit ?? 100)) : Results.StatusCode(StatusCodes.Status403Forbidden));
+    HasPermission(context, "settings.manage") ? Results.Ok(await repository.GetRunsAsync(jobId, limit ?? 100,
+        AttendancePayrollScheduledRunner.CanConfigure(CurrentUser(context)))) : Results.StatusCode(StatusCodes.Status403Forbidden));
 app.MapPost("/api/scheduled-jobs", async (ScheduledJobRepository repository, ScheduledJobSaveRequest request, HttpContext context) =>
 {
     if (!HasPermission(context, "settings.manage")) return Results.StatusCode(StatusCodes.Status403Forbidden);
@@ -3672,8 +3689,16 @@ app.MapPost("/api/scheduled-jobs", async (ScheduledJobRepository repository, Sch
 app.MapPost("/api/scheduled-jobs/{id:int}/enabled", async (ScheduledJobRepository repository, int id, bool isEnabled, HttpContext context) =>
 {
     if (!HasPermission(context, "settings.manage")) return Results.StatusCode(StatusCodes.Status403Forbidden);
-    var job = await repository.SetEnabledAsync(id, isEnabled);
-    return job is null ? Results.NotFound(new { error = "Scheduled job not found." }) : Results.Ok(job);
+    var user = CurrentUser(context);
+    if (await repository.IsAttendancePayrollJobAsync(id)
+        && (!AttendancePayrollScheduledRunner.CanConfigure(user) || isEnabled && !HasPermission(context, "payroll.run")))
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+    try
+    {
+        var job = await repository.SetEnabledAsync(id, isEnabled, user.Id);
+        return job is null ? Results.NotFound(new { error = "Scheduled job not found." }) : Results.Ok(job);
+    }
+    catch (InvalidOperationException error) { return Results.BadRequest(new { error = error.Message }); }
 });
 app.MapPost("/api/scheduled-jobs/{id:int}/run-now", async (ScheduledJobRepository repository, int id, HttpContext context, CancellationToken cancellationToken) =>
 {
@@ -3760,7 +3785,7 @@ SalaryTemplateEndpoints.Map(app, CurrentUser, CanAccessClient);
 LocationSalaryRulesEndpoints.Map(app, CurrentUser, CanAccessClient);
 SalaryComponentEndpoints.Map(app, context => HasPermission(context, "settings.manage") && !SelectedClientAccess.IsSelected(CurrentUser(context)));
 
-app.MapGet("/api/setup", async (SettingsRepository repository, HttpContext context, int? clientId, bool? employeeSalaryInputs) =>
+app.MapGet("/api/setup", async (SettingsRepository repository, HttpContext context, int? clientId, bool? employeeSalaryInputs, bool? effectiveSalary) =>
 {
     if (employeeSalaryInputs == true)
     {
@@ -3771,10 +3796,11 @@ app.MapGet("/api/setup", async (SettingsRepository repository, HttpContext conte
         return Results.Text(await repository.GetEmployeeSalaryInputSetupAsync(clientId.Value), "application/json");
     }
     if (HasPermission(context, "settings.manage") && !SelectedClientAccess.IsSelected(CurrentUser(context)))
-        return Results.Text(await repository.GetAsync(), "application/json");
+        return Results.Text(await repository.GetAsync(effectiveSalary == true), "application/json");
     var user = CurrentUser(context);
     return user.ClientId.HasValue && (HasPermission(context, "client.settings.manage") || SelectedClientAccess.IsSelected(user) && HasPermission(context, "settings.manage"))
-        ? Results.Text(await (SelectedClientAccess.IsSelected(user) ? repository.GetForSelectedClientAsync(user.ClientId.Value) : repository.GetForClientAsync(user.ClientId.Value)), "application/json")
+        ? Results.Text(await (SelectedClientAccess.IsSelected(user) ? repository.GetForSelectedClientAsync(user.ClientId.Value, effectiveSalary == true)
+            : repository.GetForClientAsync(user.ClientId.Value, effectiveSalary == true)), "application/json")
         : Results.StatusCode(StatusCodes.Status403Forbidden);
 })
 .WithName("GetPayrollSetup")
@@ -3799,6 +3825,18 @@ app.MapPost("/api/setup", async (SettingsRepository repository, JsonElement setu
 })
 .WithName("SavePayrollSetup")
 .WithOpenApi();
+
+app.MapGet("/api/payroll/pf-wage-ceilings", async (PfPolicyRepository repository, HttpContext context) =>
+    PfPolicyRepository.CanReadGlobalCeilings(CurrentUser(context))
+        ? Results.Ok(await repository.ListGlobalCeilingsAsync()) : Results.StatusCode(StatusCodes.Status403Forbidden))
+.WithName("GetGlobalPfWageCeilings").WithOpenApi();
+
+app.MapPost("/api/payroll/pf-wage-ceilings", async (PfPolicyRepository repository, SavePfWageCeilingRequest request, HttpContext context) =>
+{
+    if (!PfPolicyRepository.CanPublishGlobalCeilings(CurrentUser(context))) return Results.StatusCode(StatusCodes.Status403Forbidden);
+    var (item, error) = await repository.PublishGlobalCeilingAsync(request);
+    return item is null ? Results.BadRequest(new { error }) : Results.Ok(item);
+}).WithName("PublishGlobalPfWageCeiling").WithOpenApi();
 
 app.MapGet("/api/clients/{clientId:int}/pf-policy-versions", async (PfPolicyRepository repository, int clientId, HttpContext context) =>
     clientId <= 0 ? Results.BadRequest(new { error = "Select a client." })
@@ -4179,6 +4217,24 @@ app.MapGet("/api/leave-attendance/attendance-settings", async (LeaveAttendanceRe
 .WithName("GetAttendanceSettings")
 .WithOpenApi();
 
+app.MapGet("/api/leave-attendance/attendance-policy/default", async (LeaveAttendanceRepository repository, int clientId, bool? forPayroll, HttpContext context) =>
+{
+    if (clientId <= 0) return Results.BadRequest(new { error = "Select a client." });
+    if (forPayroll != true)
+        return !HasClientSettingsManagement(context, clientId) ? Results.StatusCode(403) : Results.Ok(await repository.GetDefaultAttendancePolicyAsync(clientId));
+    if (!(HasAttendanceManagement(context) || WorkspacePermissions.CanReadPayrollAttendance(CurrentUser(context))) || !CanAccessClient(context, clientId))
+        return Results.StatusCode(403);
+    var policy = await repository.GetPayrollDefaultAttendancePolicyAsync(clientId);
+    return policy is null ? Results.NotFound(new { error = "The active client is unavailable." }) : Results.Ok(policy);
+}).WithName("GetDefaultAttendancePolicy").WithOpenApi();
+
+app.MapPost("/api/leave-attendance/attendance-policy/default", async (LeaveAttendanceRepository repository, SaveDefaultAttendancePolicyRequest request, HttpContext context) =>
+{
+    if (!HasClientSettingsManagement(context, request.ClientId)) return Results.StatusCode(403);
+    var (policy, error) = await repository.SaveDefaultAttendancePolicyAsync(request);
+    return policy is null ? Results.BadRequest(new { error }) : Results.Ok(policy);
+}).WithName("SaveDefaultAttendancePolicy").WithOpenApi();
+
 app.MapGet("/api/leave-attendance/weekly-off-rules", async (AttendanceIntegrationRepository repository, int clientId, HttpContext context) =>
     clientId <= 0 ? Results.BadRequest(new { error = "Select a client." })
     : !HasClientSettingsManagement(context, clientId) ? Results.StatusCode(403)
@@ -4201,6 +4257,12 @@ app.MapGet("/api/leave-attendance/configuration-gaps", async (AttendanceIntegrat
 });
 app.MapGet("/api/integrations/attendance/devices", async (AttendanceIntegrationRepository repository, int clientId, HttpContext context) =>
     HasClientSettingsManagement(context, clientId) ? Results.Ok(await repository.ListAsync(clientId)) : Results.StatusCode(403));
+app.MapGet("/api/leave-attendance/app-devices", async (EssMssRepository repository, int clientId, HttpContext context) =>
+{
+    if (clientId <= 0 || !HasClientSettingsManagement(context, clientId)) return Results.StatusCode(403);
+    context.Response.Headers.CacheControl = "no-store";
+    return Results.Ok(await repository.GetAttendanceAppDevicesAsync(clientId, context.RequestAborted));
+});
 app.MapPost("/api/integrations/attendance/devices", async (AttendanceIntegrationRepository repository, AttendanceDeviceRegistration request, HttpContext context) =>
 {
     if (!HasClientSettingsManagement(context, request.ClientId)) return Results.StatusCode(403);
@@ -4344,10 +4406,10 @@ app.MapDelete("/api/leave-attendance/groups/{id:int}", async (LeaveAttendanceRep
 .WithName("DeleteAttendanceGroup")
 .WithOpenApi();
 
-app.MapGet("/api/leave-attendance/attendance/monthly", async (LeaveAttendanceRepository repository, int clientId, string month, int? workLocationId, bool? includeBeforeJoiningDate, HttpContext context) =>
+app.MapGet("/api/leave-attendance/attendance/monthly", async (LeaveAttendanceRepository repository, int clientId, string month, int? workLocationId, bool? includeBeforeJoiningDate, bool? includePresentCalculation, HttpContext context) =>
     clientId <= 0 ? Results.BadRequest(new { error = "Select a client." }) : !(HasAttendanceManagement(context) || WorkspacePermissions.CanReadPayrollAttendance(CurrentUser(context))) || !CanAccessClient(context, clientId)
         || includeBeforeJoiningDate == true && !HasAttendanceManagement(context) ? Results.StatusCode(StatusCodes.Status403Forbidden)
-        : Results.Ok(await repository.GetMonthlyAttendanceAsync(clientId, month, workLocationId, includeBeforeJoiningDate: includeBeforeJoiningDate == true)))
+        : Results.Ok(await repository.GetMonthlyAttendanceAsync(clientId, month, workLocationId, includeBeforeJoiningDate: includeBeforeJoiningDate == true, includePresentCalculation: includePresentCalculation == true)))
 .WithName("GetMonthlyAttendance")
 .WithOpenApi();
 
@@ -4367,13 +4429,13 @@ app.MapPost("/api/leave-attendance/attendance/monthly", async (LeaveAttendanceRe
 .WithOpenApi();
 
 app.MapGet("/api/leave-attendance/attendance/payroll-locations", async (LeaveAttendanceRepository repository,
-    int clientId, string month, string? policyBatchId, string groupIds, HttpContext context) =>
+    int clientId, string month, string? policyBatchId, string? groupIds, HttpContext context) =>
 {
     if (!(HasAttendanceManagement(context) || WorkspacePermissions.CanReadPayrollAttendance(CurrentUser(context))) || !CanAccessClient(context, clientId))
         return Results.StatusCode(403);
     try
     {
-        var ids = groupIds.Split(',', StringSplitOptions.RemoveEmptyEntries).Select(value => int.TryParse(value, out var id) ? id : 0).ToList();
+        var ids = (groupIds ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries).Select(value => int.TryParse(value, out var id) ? id : 0).ToList();
         return Results.Ok(await repository.GetPayrollLocationAttendanceAsync(clientId, month, policyBatchId ?? "", ids));
     }
     catch (InvalidOperationException error) { return Results.BadRequest(new { error = error.Message }); }
@@ -4790,6 +4852,17 @@ app.MapGet("/api/payroll/employee-options", async (EmployeeRepository repository
 .WithName("GetPayrollEmployeeOptions")
 .WithOpenApi();
 
+app.MapGet("/api/payroll/employee-options/monthly-gross", async (int clientId, PayRunRepository repository, HttpContext context) =>
+{
+    var user = CurrentUser(context);
+    if (!WorkspacePermissions.CanReadPayrollContext(user) || !SelectedClientAccess.Allows(user, clientId))
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+    context.Response.Headers.CacheControl = "no-store";
+    return Results.Ok(await repository.GetCurrentMonthlyGrossAsync(clientId, context.RequestAborted));
+})
+.WithName("GetPayrollEmployeeMonthlyGross")
+.WithOpenApi();
+
 app.MapGet("/api/employees/clients", async (EmployeeRepository repository, HttpContext context) =>
     HasPermission(context, "employees.view") || HasPermission(context, "employees.manage") || HasClientUserManagement(context)
         ? Results.Ok(await repository.GetDirectoryClientsAsync(CurrentUser(context).ClientId))
@@ -4798,12 +4871,14 @@ app.MapGet("/api/employees/clients", async (EmployeeRepository repository, HttpC
 .WithOpenApi();
 
 app.MapGet("/api/employees", async (EmployeeRepository repository, HttpContext context, bool? lookup) =>
-    HasPermission(context, "employees.view") || HasPermission(context, "employees.manage") || HasClientUserManagement(context)
+    CanReadEmployeeDirectory(context)
         ? lookup == true ? Results.Ok(await repository.GetSettingsReferencesAsync(CurrentUser(context).ClientId))
             : Results.Ok(await repository.GetAsync(CurrentUser(context).ClientId))
         : Results.StatusCode(StatusCodes.Status403Forbidden))
 .WithName("GetEmployees")
 .WithOpenApi();
+
+app.MapEmployeePhotos(CurrentUser, CanReadEmployeeDirectory, context => HasPermission(context, "employees.manage"));
 
 app.MapGet("/api/employees/manager-users", async (EmployeeRepository repository, HttpContext context) =>
     HasPermission(context, "employees.view") || HasPermission(context, "employees.manage") || RecruitmentPermissions.Has(CurrentUser(context), "recruitment.interview.schedule")
@@ -4846,7 +4921,7 @@ app.MapGet("/api/employees/{id:int}/delete-preview", async (EmployeeRepository r
 {
     var clientId = await repository.GetClientIdAsync(id);
     if (!HasPermission(context, "employees.manage") || !clientId.HasValue || !CanAccessClient(context, clientId.Value)) return Results.StatusCode(StatusCodes.Status403Forbidden);
-    return await repository.GetDeletePreviewAsync(id) is { } preview ? Results.Ok(preview) : Results.NotFound(new { error = "Employee not found." });
+    return await repository.GetDeletePreviewAsync(id, clientId.Value) is { } preview ? Results.Ok(preview) : Results.NotFound(new { error = "Employee not found." });
 })
 .WithName("GetEmployeeDeletePreview")
 .WithOpenApi();
@@ -4900,6 +4975,8 @@ app.MapPost("/api/employees/actions", async (EmployeeRepository repository, Empl
 .WithOpenApi();
 
 app.MapEmployeeRosterReconciliation();
+app.MapEmployeeBulkDelete();
+app.MapEmployeeBulkAnnualCtc();
 
 app.MapPost("/api/employees/resignation-defaults", async (EmployeeRepository repository, EmployeeResignationDefaultsRequest request, HttpContext context) =>
 {
@@ -4922,7 +4999,7 @@ app.MapDelete("/api/employees/{id:int}", async (EmployeeRepository repository, i
     if (!HasPermission(context, "employees.manage")) return Results.StatusCode(StatusCodes.Status403Forbidden);
     var clientId = await repository.GetClientIdAsync(id);
     if (!clientId.HasValue || !CanAccessClient(context, clientId.Value)) return Results.StatusCode(StatusCodes.Status403Forbidden);
-    var (ok, error) = await repository.DeleteAsync(id);
+    var (ok, error) = await repository.DeleteAsync(id, clientId.Value, context.RequestAborted);
     return ok ? Results.NoContent() : Results.BadRequest(new { error });
 })
 .WithName("DeleteEmployee")
@@ -5616,6 +5693,9 @@ static AuthUser CurrentUser(HttpContext context) =>
 static bool HasPermission(HttpContext context, string permission) =>
     CurrentUser(context).Permissions.Contains(permission, StringComparer.OrdinalIgnoreCase);
 
+static bool CanReadEmployeeDirectory(HttpContext context) =>
+    HasPermission(context, "employees.view") || HasPermission(context, "employees.manage") || HasClientUserManagement(context);
+
 static bool CanSendPayslips(HttpContext context) =>
     HasPermission(context, "payroll.run") || HasPermission(context, "payroll.approve") || HasPermission(context, "payroll.payments");
 
@@ -5738,6 +5818,7 @@ static bool IsEssAllowedApi(PathString path)
     if (path.StartsWithSegments("/api/attachments")) return true;
     if (path.StartsWithSegments("/api/attachment-configurations/effective")) return true;
     if (path.StartsWithSegments("/api/auth/me")) return true;
+    if (path == "/api/auth/profile/photo" || path == "/api/auth/profile/photo/status") return true;
     if (path.StartsWithSegments("/api/auth/logout")) return true;
     if (path.StartsWithSegments("/api/auth/change-password")) return true;
     if (path.StartsWithSegments("/api/workflows/tasks")) return true;

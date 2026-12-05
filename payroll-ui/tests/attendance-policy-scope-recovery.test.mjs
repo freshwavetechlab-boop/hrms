@@ -26,6 +26,7 @@ function modules(mocks = {}) {
       const local = resolve(dirname(file), name)
       if (name.endsWith('.json')) return { __esModule: true, default: JSON.parse(readFileSync(local, 'utf8')) }
       if (existsSync(local + '.ts')) return load(local + '.ts')
+      if (existsSync(local + '.tsx')) return load(local + '.tsx')
       if (name.endsWith('.css')) return {}
       throw Error(`Unexpected dependency ${name} from ${file}`)
     })
@@ -211,29 +212,137 @@ test('empty employee scope corrective review can pause or review filters but can
 
 const text = node => Array.isArray(node) ? node.map(text).join(' ') : typeof node === 'string' || typeof node === 'number' ? String(node) : node?.props ? ['children', 'message', 'description', 'title', 'extra'].map(key => text(node.props[key])).join(' ') : ''
 const walk = (node, predicate) => Array.isArray(node) ? node.flatMap(child => walk(child, predicate)) : node?.props ? [...(predicate(node.props, node) ? [node.props] : []), ...['children', 'message', 'description', 'title', 'extra'].flatMap(key => walk(node.props[key], predicate))] : []
-function nativePolicy({ roster = employees, groups = [policy()], save = async draft => ok([policy(draft)]) } = {}) {
-  const slots = [], writes = [], messages = []; let cursor = 0, dirty = true, effects = [], tree
+
+const matchesTestId = (props, id) => props.testId === id || props['data-testid'] === id
+const salaryPeriodModule = 'components/AttendanceSalaryPeriodFields.tsx'
+function expandSalaryPeriod(node, SalaryPeriod) {
+  if (Array.isArray(node)) return node.map(child => expandSalaryPeriod(child, SalaryPeriod))
+  if (!node?.props) return node
+  if (node.type === SalaryPeriod) return expandSalaryPeriod(SalaryPeriod(node.props), SalaryPeriod)
+  if (node.type === 'Drawer' && node.props.open === false && node.props.destroyOnClose) return node
+  if (node.props.children === undefined) return node
+  return { ...node, props: { ...node.props, children: expandSalaryPeriod(node.props.children, SalaryPeriod) } }
+}
+
+function nativePolicy({ roster = employees, groups = [policy()], save = async draft => ok([policy(draft)]), user = null, schedule = null, shifts = [], dropdowns = drops } = {}) {
+  const slots = [], writes = [], messages = [], scheduleReads = []; let cursor = 0, dirty = true, effects = [], tree
   const different = (a, b) => !a || !b || a.length !== b.length || a.some((value, index) => !Object.is(value, b[index]))
   const hooks = {
     useState: initial => { const i = cursor++; if (!(i in slots)) slots[i] = typeof initial === 'function' ? initial() : initial; return [slots[i], next => { const value = typeof next === 'function' ? next(slots[i]) : next; if (!Object.is(value, slots[i])) { slots[i] = value; dirty = true } }] },
+    useId: () => 'salary-period-fixture',
+    useRef: initial => { const i = cursor++; return slots[i] ??= { current: initial } },
     useMemo: (fn, deps) => { const i = cursor++; if (!slots[i] || different(slots[i].deps, deps)) slots[i] = { deps, value: fn() }; return slots[i].value },
+    useCallback: (fn, deps) => hooks.useMemo(() => fn, deps),
     useEffect: (fn, deps) => { const i = cursor++; if (!slots[i] || different(slots[i].deps, deps)) { const previous = slots[i]; slots[i] = { deps }; effects.push(() => { previous?.cleanup?.(); slots[i].cleanup = fn() }) } },
   }
-  const load = modules({ react: hooks, antd: { Alert: 'Alert', Button: 'Button', Card: 'Card', Checkbox: 'Checkbox', Col: 'Col', Divider: 'Divider', Drawer: 'Drawer', Form: { Item: 'FormItem' }, Input: 'Input', Row: 'Row', Select: 'Select', Space: 'Space' },
-    '../services/payrollService': { getClients: async () => [{ id: 51, isActive: true }], getEmployees: async () => roster },
-    '../services/settingsService': { getWorkLocations: async () => locations, getDropdowns: async () => drops },
-    '../services/leaveAttendanceService': { getAttendanceGroups: async () => groups, saveAttendanceGroupBatch: async draft => { writes.push(draft); return save(draft) } },
+  const load = modules({ react: hooks, antd: { Alert: 'Alert', Button: 'Button', Card: 'Card', Checkbox: 'Checkbox', Col: 'Col', Divider: 'Divider', Drawer: 'Drawer', Form: { Item: 'FormItem' }, Input: 'Input', Row: 'Row', Segmented: 'Segmented', Select: 'Select', Space: 'Space', Tag: 'Tag' },
+    '../services/payrollService': { getClients: async () => [{ id: 51, code: 'SYN', name: 'Test', isActive: true }], getEmployees: async () => roster },
+    '../services/settingsService': { getWorkLocations: async () => locations, getDropdowns: async () => dropdowns },
+    '../services/leaveAttendanceService': { getAttendanceGroups: async () => structuredClone(groups), getAttendanceShifts: async () => shifts, saveAttendanceGroupBatch: async draft => { writes.push(draft); return save(draft) } },
     './ClientOption': { clientChoice: row => ({ value: row.id, label: 'Test' }) },
-    './RecruitmentRecordList': { default: 'RecordList' }, './layout/AppPageHeader': { PageHeaderPortal: 'PageHeaderPortal' },
+    '@ant-design/icons': { ClockCircleOutlined: 'Clock' },
+    './AuthGate': { useAuthSession: () => user ? { user, originalUser: user } : null },
+    './AttendancePayrollScheduleEditor': { default: 'ScheduleEditor' },
+    '../services/attendancePayrollScheduleService': {
+      attendanceSchedulePolicyKey: group => group.policyBatchId || `group:${group.id}`,
+      fetchAttendancePayrollSchedule: async clientId => { scheduleReads.push(clientId); return ok(schedule) },
+    },
+    './RecruitmentRecordList': { default: 'RecordList' }, './AttendancePolicySettings': { default: 'PolicySettings' },
     './SearchSelect': { default: 'SearchSelect', selectOptions: rows => rows.map(row => ({ value: row, label: String(row) })) }, './AttendancePolicyShiftFields': { default: 'ShiftFields' },
   })
+  const { default: SalaryPeriod } = load(salaryPeriodModule)
   const component = load('components/AttendanceGroupsManager.tsx').default
-  const render = () => { let count = 0; do { cursor = 0; dirty = false; effects = []; tree = component({ fixedClientId: 51, onMessage: message => messages.push(message) }); effects.forEach(fn => fn()); if (++count > 25) throw Error('Hooks did not settle') } while (dirty) }
+  const render = () => {
+    let count = 0
+    do {
+      cursor = 0; dirty = false; effects = []
+      const page = component({ fixedClientId: 51, onMessage: message => messages.push(message) })
+      if (!walk(page, (p, node) => node.type === 'Drawer' && p.open && p.destroyOnClose).length) slots.splice(cursor)
+      tree = expandSalaryPeriod(page, SalaryPeriod)
+      effects.forEach(fn => fn())
+      if (++count > 25) throw Error('Hooks did not settle')
+    } while (dirty)
+  }
   const all = predicate => walk(tree, predicate)
   const button = label => all(p => typeof p.onClick === 'function' && text(p.children).trim() === label)[0]
   render()
-  return { render, writes, messages, button, all, text: () => text(tree), async flush() { await new Promise(resolve => setImmediate(resolve)); render() }, edit() { const table = all(p => p.exportFileName === 'attendance-policies')[0]; walk(table.actions(table.rows.find(row => row.id === 12)), p => text(p.children).trim() === 'Edit')[0].onClick(); render() }, close() { slots.forEach(slot => slot?.cleanup?.()) } }
+  return { render, writes, messages, scheduleReads, button, all, text: () => text(tree), async flush() { await new Promise(resolve => setImmediate(resolve)); render() }, edit() { const table = all(p => p.exportFileName === 'attendance-policies')[0]; walk(table.actions(table.rows.find(row => row.id === 12)), p => text(p.children).trim() === 'Edit')[0].onClick(); render() }, close() { slots.forEach(slot => slot?.cleanup?.()) } }
 }
+
+test('default policy appears in the main list with client code, saved times, and its own Edit action', async () => {
+  const h = nativePolicy({
+    user: { permissions: ['settings.manage'] },
+    groups: [policy({ attendanceMode: 'Punch', shiftId: 4, workLocationId: 769, workLocationName: 'Location 769' })],
+    shifts: [{ id: 4, shiftType: 'Fixed', startTime: '20:00:00', endTime: '04:00:00' }],
+    dropdowns: [...drops,
+      { id: 2, clientId: 51, type: 'Work Week', value: 'Client pattern', isActive: true },
+      { id: 3, clientId: 52, type: 'Work Week', value: 'Other client pattern', isActive: true },
+    ],
+  })
+  const settings = () => h.all(p => typeof p.onPolicyChange === 'function')[0]
+  const table = () => h.all(p => p.exportFileName === 'attendance-policies')[0]
+  const value = (key, row) => table().columns.find(column => column.key === key).value(row)
+  try {
+    await h.flush()
+    const base = { clientId: 51, from: '09:00', to: '17:00', workWeek: 'Sunday off', attendanceCycleStartDay: 1, attendanceCycleEndDay: 31 }
+    settings().onPolicyChange({ ...base, isConfigured: false }); h.render()
+    assert.equal(value('isActive', table().rows[0]), 'Standard defaults')
+    settings().onPolicyChange({ ...base, to: '18:30', workWeek: 'Saved legacy pattern', isConfigured: true }); h.render()
+    const [defaultRow, locationRow] = table().rows
+    assert.equal(defaultRow.name, 'SYN Attendance Policy')
+    assert.equal(defaultRow.clientName, 'Test')
+    assert.equal(defaultRow.workLocationName, 'All locations')
+    assert.equal(value('shiftSchedule', defaultRow), '09:00–18:30')
+    assert.equal(value('isActive', defaultRow), 'Saved')
+    assert.equal(value('cycle', defaultRow), '1st to month end')
+    assert.equal(defaultRow.workWeek, 'Saved legacy pattern')
+    assert.ok(['Client pattern', 'Saved legacy pattern', 'Sunday off', 'Saturday off'].every(value => settings().workWeeks.includes(value)))
+    assert.ok(!settings().workWeeks.includes('Other client pattern'))
+    assert.equal(value('shiftSchedule', locationRow), '20:00–04:00 (+1 day)')
+    assert.equal(text(table().actions(defaultRow)).trim(), 'Edit')
+    table().actions(defaultRow).props.onClick(); h.render()
+    assert.equal(settings().defaultOpen, true)
+  } finally { h.close() }
+})
+
+test('attendance policy clock shows client schedule coverage and opens the editor with the saved policy key', async () => {
+  const h = nativePolicy({
+    user: { permissions: ['settings.manage'] },
+    groups: [policy(), policy({ id: 99, policyBatchId: '', name: 'Legacy policy' })],
+    schedule: { jobId: 1, clientId: 51, policyBatchIds: ['saved-batch'], months: [8], time: '09:15', isActive: false },
+  })
+  const recordList = () => h.all(p => p.exportFileName === 'attendance-policies')[0]
+  const column = () => recordList().columns.find(item => item.key === 'payrollSchedule')
+  try {
+    await h.flush()
+    assert.deepEqual(h.scheduleReads, [51])
+    const [covered, legacy] = recordList().rows
+    assert.equal(column().value(covered), 'Inactive · 09:15 IST')
+    assert.equal(column().value(legacy), 'Schedule job')
+    assert.equal(text(recordList().cardExtra(covered)).trim(), 'Inactive · 09:15 IST')
+    column().render(legacy).props.onClick(); h.render()
+    const editor = h.all(p => typeof p.onSaved === 'function' && p.open)[0]
+    assert.equal(editor.clientId, 51)
+    assert.equal(editor.policyBatchId, 'group:99')
+    editor.onSaved({ jobId: 1, clientId: 51, policyBatchIds: [], months: [8], time: '11:30', isActive: false }); h.render()
+    assert.equal(column().value(legacy), 'Inactive · 11:30 IST')
+    editor.onClose(); h.render(); h.edit()
+    const report = h.all(p => p.label === 'Payroll report date')[0]
+    assert.equal(text(report.extra).trim(), 'Inactive · 11:30 IST')
+    report.extra.props.onClick(); h.render()
+    assert.equal(h.all(p => typeof p.onSaved === 'function' && p.open)[0].policyBatchId, 'saved-batch')
+  } finally { h.close() }
+})
+
+test('client-scoped access does not read or show the global scheduler action', async () => {
+  const h = nativePolicy({ user: { permissions: ['settings.manage'], clientAccessMode: 'Selected' } })
+  try {
+    await h.flush(); h.edit()
+    assert.deepEqual(h.scheduleReads, [])
+    assert.equal(h.all(p => p.label === 'Payroll report date')[0].extra, undefined)
+    assert.equal(h.all(p => p.exportFileName === 'attendance-policies')[0].columns.some(item => item.key === 'payrollSchedule'), false)
+  } finally { h.close() }
+})
 
 test('native Edit displays all eight saved in-scope members even when another active policy also lists five', async () => {
   const h = nativePolicy({ groups: [policy(), policy({ id: 99, policyBatchId: 'other-batch', name: 'Other saved policy', employeeIds: [4, 5, 6, 7, 8, 9] })] })
@@ -244,6 +353,86 @@ test('native Edit displays all eight saved in-scope members even when another ac
     assert.equal(h.all(p => p.type === 'checkbox' && p.checked === true).length, 8)
     h.button('Update policy').onClick(); await h.flush()
     assert.deepEqual(h.writes[0].employeeIds, [1, 2, 3, 4, 5, 6, 7, 8])
+  } finally { h.close() }
+})
+
+test('native policy report date follows the cycle end without shortening the stored policy on month changes', async () => {
+  const h = nativePolicy({ groups: [policy({ attendanceCycleEndDay: 30, payrollReportGenerationDay: 1, attendanceCutoffDay: 20 })] })
+  const control = id => h.all(p => matchesTestId(p, id))[0]
+  const preview = month => { control('salary-period-month').onChange({ target: { value: month } }); h.render() }
+  const field = label => h.all(p => p.label === label)[0].children.props
+  const displayDate = (year, month, day) => new Date(year, month - 1, day).toLocaleDateString(undefined, { day: '2-digit', month: 'short', year: 'numeric' })
+  try {
+    await h.flush(); h.edit()
+    assert.equal(control('salary-period-mode').value, 'custom')
+    preview('2026-08')
+    assert.match(h.text(), /30\s+payroll days/)
+    assert.equal(field('Payroll report date').readOnly, true)
+    assert.equal(field('Payroll report date').value, displayDate(2026, 8, 30))
+    preview('2027-02')
+    assert.match(h.text(), /28\s+payroll days/)
+    assert.equal(control('salary-period-end').value, 30)
+    assert.equal(field('Payroll report date').value, displayDate(2027, 2, 28))
+    assert.equal(control('salary-period-end').options.find(option => option.value === 31)?.label, 'Last day of month')
+    control('salary-period-mode').onChange('calendar'); h.render()
+    assert.equal(control('salary-period-start'), undefined)
+    assert.equal(control('salary-period-end'), undefined)
+    assert.equal(control('attendance-cutoff-day').value, 20)
+    assert.match(h.text(), /28\s+payroll days/)
+    preview('2026-08')
+    assert.match(h.text(), /31\s+payroll days/)
+    assert.equal(field('Payroll report date').value, displayDate(2026, 8, 31))
+    assert.doesNotMatch(h.text(), /day buffer/)
+    h.button('Update policy').onClick(); await h.flush()
+    assert.equal(h.writes[0].attendanceCycleStartDay, 1)
+    assert.equal(h.writes[0].attendanceCycleEndDay, 31)
+    assert.equal(h.writes[0].payrollReportGenerationDay, 31)
+    assert.equal('attendanceCutoffDay' in h.writes[0], false)
+  } finally { h.close() }
+})
+
+test('scoped policy saves and reloads a custom salary period with a separate optional cutoff', async () => {
+  const saved = policy()
+  const h = nativePolicy({ groups: [saved], save: async patch => ok([Object.assign(saved, patch)]) })
+  const control = id => h.all(p => matchesTestId(p, id))[0]
+  const change = (id, value) => { control(id).onChange(value); h.render() }
+  try {
+    await h.flush(); h.edit()
+    assert.equal(control('salary-period-mode').value, 'calendar')
+    assert.equal(control('salary-period-start'), undefined)
+    assert.equal(control('salary-period-end'), undefined)
+    change('salary-period-mode', 'custom')
+    change('salary-period-start', 26)
+    assert.equal(control('salary-period-end').value, 25)
+    change('salary-period-end', 24)
+    change('attendance-cutoff-day', 29)
+    control('salary-period-month').onChange({ target: { value: '2026-12' } }); h.render()
+    assert.match(h.text(), /29\s+payroll days/)
+    assert.deepEqual(h.writes, [])
+    h.button('Update policy').onClick(); await h.flush()
+    const [write] = h.writes
+    assert.deepEqual([write.attendanceCycleStartDay, write.attendanceCycleEndDay, write.attendanceCutoffDay, write.payrollReportGenerationDay], [26, 24, 29, 24])
+    h.edit()
+    assert.equal(control('salary-period-mode').value, 'custom')
+    assert.equal(control('salary-period-start').value, 26)
+    assert.equal(control('salary-period-end').value, 24)
+    assert.equal(control('attendance-cutoff-day').value, 29)
+    change('attendance-cutoff-day', '')
+    h.button('Update policy').onClick(); await h.flush()
+    assert.equal(h.writes[1].attendanceCutoffDay, null)
+    assert.equal(h.writes[1].attendanceCycleEndDay, 24)
+  } finally { h.close() }
+})
+
+test('cutoff-only edit targets the existing unbatched policy and keeps its saved report date', async () => {
+  const h = nativePolicy({ groups: [policy({ policyBatchId: '', payrollReportGenerationDay: 5, attendanceCutoffDay: 20 })] })
+  try {
+    await h.flush(); h.edit()
+    h.all(p => matchesTestId(p, 'attendance-cutoff-day'))[0].onChange(22); h.render()
+    h.button('Update policy').onClick(); await h.flush()
+    const [write] = h.writes
+    assert.equal(write.existingGroupId, 12)
+    assert.deepEqual([write.attendanceCycleStartDay, write.attendanceCycleEndDay, write.attendanceCutoffDay, write.payrollReportGenerationDay], [1, 31, 22, 5])
   } finally { h.close() }
 })
 
@@ -272,3 +461,158 @@ test('native Add policy offers only unassigned employees and does not inherit th
     assert.equal(h.all(p => p.type === 'checkbox' && p.checked === true).length, 1)
   } finally { h.close() }
 })
+
+async function checkDefaultPolicyEdit({ configured = false, changedWorkWeek, changedCycle = false, initialCutoff, changedCutoff, staleWorkWeek = false } = {}) {
+  const states = [], effects = [], writes = [], messages = []
+  let cursor = 0, defaultOpen = false, clientDefault
+  const initialWorkWeek = configured ? 'Saturday off' : 'Sunday off'
+  const attendanceRules = { clientId: 51, maximumHoursAllowedForFullDay: 12 }
+  const savedPolicy = { clientId: 51, from: '09:00', to: '17:00', workWeek: initialWorkWeek, isConfigured: configured,
+    attendanceCycleStartDay: 1, attendanceCycleEndDay: 31, attendanceRules, ...(initialCutoff !== undefined ? { attendanceCutoffDay: initialCutoff } : {}) }
+  const load = modules({
+    react: {
+      useState: initial => {
+        const index = cursor++
+        if (!(index in states)) states[index] = typeof initial === 'function' ? initial() : initial
+        return [states[index], next => { states[index] = typeof next === 'function' ? next(states[index]) : next }]
+      },
+      useRef: initial => { const index = cursor++; return states[index] ??= { current: initial } },
+      useId: () => 'salary-period-fixture',
+      useEffect: effect => { if (!effects.length) effects.push(effect) },
+    },
+    antd: { Alert: 'Alert', Button: 'Button', Col: 'Col', Drawer: 'Drawer', Form: { Item: 'FormItem' }, Input: 'Input', Row: 'Row', Segmented: 'Segmented', Select: 'Select', Space: 'Space', Tabs: 'Tabs', Tag: 'Tag' },
+    '@ant-design/icons': { ClockCircleOutlined: 'Clock', SettingOutlined: 'Settings' },
+    '../services/apiClient': {
+      getJsonResult: async (url, _fallback, options) => {
+        assert.equal(url, '/api/leave-attendance/attendance-policy/default?clientId=51')
+        assert.equal(options.cache, 'no-store')
+        return ok(savedPolicy)
+      },
+      postJson: async (url, body) => {
+        writes.push({ url, body })
+        return ok({ ...savedPolicy, ...body, ...(staleWorkWeek ? { workWeek: initialWorkWeek } : {}), isConfigured: true })
+      },
+    },
+    './SearchSelect': { default: 'SearchSelect', selectOptions: values => values.map(value => ({ label: value, value })) },
+    './AttendanceSettingsForm': { default: 'AttendanceSettings', AttendanceRuleFields: 'AttendanceRuleFields', AttendanceRuleExtensions: 'AttendanceRuleExtensions' },
+    './AttendanceShiftsManager': { default: 'AttendanceShifts' },
+    './ClLwpPolicySimulator': { default: 'ClLwp' },
+    './layout/AppPageHeader': { PageHeaderPortal: 'PageHeaderPortal' },
+  })
+  const { default: SalaryPeriod } = load(salaryPeriodModule)
+  const component = load('components/AttendancePolicySettings.tsx').default
+  const render = () => {
+    cursor = 0
+    return component({ clientId: 51, clientName: 'Test', policyName: 'SYN Attendance Policy', canManageSettings: true, canManageGroups: true,
+      policy: clientDefault, onPolicyChange: value => { clientDefault = value }, defaultOpen, onDefaultOpenChange: open => { defaultOpen = open },
+      workWeeks: ['Sunday off', 'Saturday off', 'Saturday-Sunday off'], onAddPolicy() {}, onSaved: message => messages.push(message) })
+  }
+  assert.equal(walk(render(), row => row.disabled && text(row.children).trim() === 'Default policy').length, 1)
+  const cleanup = effects[0]()
+  try {
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(writes, [])
+    const openEditor = () => walk(render(), row => text(row.children).trim() === 'Default policy' && row.onClick)[0].onClick()
+    openEditor()
+    const drawer = (remount = false) => {
+      let editor
+      walk(render(), (row, element) => {
+        if (typeof element.type === 'function' && typeof row.onSave === 'function') editor = element
+        return false
+      })
+      if (remount) states.splice(cursor)
+      return walk(expandSalaryPeriod(editor.type(editor.props), SalaryPeriod), row => row.open && row.title === 'SYN Attendance Policy')[0]
+    }
+    const fields = walk(drawer().children, row => row.type === 'time')
+    assert.deepEqual(fields.map(row => row.value), ['09:00', '17:00'])
+    const save = () => walk(drawer().footer, row => text(row.children).trim() === 'Save policy' && row.onClick)[0].onClick()
+    fields[1].onChange({ target: { value: '09:00' } })
+    save()
+    assert.deepEqual(writes, [])
+    const end = changedWorkWeek || changedCycle ? '17:00' : '18:30'
+    fields[1].onChange({ target: { value: end } })
+    const workWeekField = () => walk(drawer().children, row => row.testId === 'default-policy-work-week')[0]
+    assert.equal(workWeekField().value, initialWorkWeek)
+    assert.ok(workWeekField().options.some(item => item.value === 'Saturday-Sunday off'))
+    const rules = walk(drawer().children, (row, element) => element.type === 'AttendanceRuleFields')
+    assert.equal(rules.length, configured ? 1 : 0)
+    if (configured) {
+      assert.equal(rules[0].form.maximumHoursAllowedForFullDay, 12)
+      rules[0].set('maximumHoursAllowedForFullDay', 11)
+      if (changedWorkWeek) workWeekField().onChange(changedWorkWeek)
+      assert.deepEqual(writes, [])
+      assert.equal(workWeekField().value, changedWorkWeek ?? initialWorkWeek)
+    }
+    const control = id => walk(drawer().children, row => matchesTestId(row, id))[0]
+    assert.equal(control('salary-period-mode').value, 'calendar')
+    assert.equal(control('salary-period-start'), undefined)
+    assert.equal(control('salary-period-end'), undefined)
+    assert.equal(control('attendance-cutoff-day').value, initialCutoff ?? '')
+    if (changedCycle) {
+      control('salary-period-mode').onChange('custom')
+      control('salary-period-start').onChange(26)
+      assert.equal(control('salary-period-end').value, 25)
+      assert.ok(control('salary-period-end').options.some(item => item.label === 'Last day of month' && item.value === 31))
+      control('salary-period-end').onChange(31)
+      save()
+      assert.deepEqual(writes, [])
+      assert.ok(walk(drawer().children, row => row.type === 'error' && row.message.includes('cannot exceed 31 days')).length)
+      control('salary-period-end').onChange(25)
+      control('salary-period-month').onChange({ target: { value: '2026-12' } })
+      const format = date => date.toLocaleDateString(undefined, { day: '2-digit', month: 'short', year: 'numeric' })
+      assert.ok(text(drawer().children).includes(`${format(new Date(2026, 10, 26))} - ${format(new Date(2026, 11, 25))}`))
+      assert.match(text(drawer().children), /30\s+payroll days/)
+    }
+    if (changedCutoff !== undefined) {
+      control('attendance-cutoff-day').onChange(changedCutoff ?? '')
+      assert.equal(control('attendance-cutoff-day').value, changedCutoff ?? '')
+      assert.equal(control('salary-period-mode').value, changedCycle ? 'custom' : 'calendar')
+      if (changedCycle) {
+        assert.equal(control('salary-period-end').value, 25)
+        assert.match(text(drawer().children), /30\s+payroll days/)
+      }
+    }
+    save()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(writes, [{ url: '/api/leave-attendance/attendance-policy/default', body: { clientId: 51, from: '09:00', to: end,
+      ...(changedWorkWeek ? { workWeek: changedWorkWeek } : {}), ...(changedCycle ? { attendanceCycleStartDay: 26, attendanceCycleEndDay: 25 } : {}),
+      ...(changedCutoff !== undefined ? { attendanceCutoffDay: changedCutoff } : {}),
+      ...(configured ? { attendanceRules: { ...attendanceRules, maximumHoursAllowedForFullDay: 11 } } : {}) } }])
+    if (staleWorkWeek) {
+      assert.deepEqual(messages, [])
+      assert.equal(defaultOpen, true)
+      assert.equal(workWeekField().value, changedWorkWeek)
+      assert.ok(walk(drawer().children, row => row.type === 'error' && row.message.includes('weekly off pattern')).length)
+      return
+    }
+    assert.deepEqual(messages, ['Default attendance policy saved.'])
+    assert.equal(clientDefault.to, end)
+    assert.equal(clientDefault.workWeek, changedWorkWeek || initialWorkWeek)
+    assert.equal(clientDefault.attendanceCycleStartDay, changedCycle ? 26 : 1)
+    assert.equal(clientDefault.attendanceCycleEndDay, changedCycle ? 25 : 31)
+    assert.equal(clientDefault.attendanceRules.maximumHoursAllowedForFullDay, configured ? 11 : 12)
+    assert.equal(defaultOpen, false)
+    if (changedCutoff !== undefined) {
+      assert.equal(clientDefault.attendanceCutoffDay, changedCutoff)
+      openEditor()
+      drawer(true)
+      assert.equal(control('attendance-cutoff-day').value, changedCutoff ?? '')
+      assert.equal(control('salary-period-mode').value, changedCycle ? 'custom' : 'calendar')
+    }
+  } finally { cleanup() }
+}
+
+test('default attendance setup only sends the client and two times after an explicit save', () => checkDefaultPolicyEdit())
+test('saved default policy edits weekly off and attendance rules in the same save', () => checkDefaultPolicyEdit({ configured: true, changedWorkWeek: 'Sunday off' }))
+test('saved default policy previews, validates, and saves a cross-month salary period and separate cutoff', () => checkDefaultPolicyEdit({ configured: true, changedCycle: true, changedCutoff: 28 }))
+test('saved default policy clears the cutoff without changing the calendar salary period', () => checkDefaultPolicyEdit({ configured: true, initialCutoff: 20, changedCutoff: null }))
+test('attendance cycle keeps recurring dates contiguous and uses the actual divisor', () => {
+  const { attendanceCycleRange: range } = modules()('utils/attendanceCycle.ts')
+  assert.deepEqual(range('2026-08', 26, 25), { start: '2026-07-26', end: '2026-08-25', days: 31 })
+  assert.deepEqual(range('2026-12', 26, 25), { start: '2026-11-26', end: '2026-12-25', days: 30 })
+  assert.deepEqual(range('2027-01', 26, 25), { start: '2026-12-26', end: '2027-01-25', days: 31 })
+  assert.deepEqual(range('2026-02', 31, 30), { start: '2026-01-31', end: '2026-02-27', days: 28 })
+  assert.deepEqual(range('2026-03', 31, 30), { start: '2026-02-28', end: '2026-03-30', days: 31 })
+  assert.deepEqual(range('2028-02', 1, 31), { start: '2028-02-01', end: '2028-02-29', days: 29 })
+})
+test('saved default policy keeps the draft when the weekly off write is not reflected in the response', () => checkDefaultPolicyEdit({ configured: true, changedWorkWeek: 'Sunday off', staleWorkWeek: true }))

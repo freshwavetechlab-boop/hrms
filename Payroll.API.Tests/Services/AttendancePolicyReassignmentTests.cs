@@ -9,6 +9,25 @@ namespace Payroll.API.Tests.Services;
 
 public sealed class AttendancePolicyReassignmentValidationTests
 {
+    [Theory]
+    [InlineData("{}", false, null)]
+    [InlineData("{\"attendanceCutoffDay\":null}", true, null)]
+    [InlineData("{\"attendanceCutoffDay\":28}", true, 28)]
+    public void Scoped_cutoff_distinguishes_omitted_clear_and_set(string json, bool specified, int? day)
+    {
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        var single = JsonSerializer.Deserialize<SaveAttendanceGroupRequest>(json, options)!;
+        var batch = JsonSerializer.Deserialize<SaveAttendanceGroupBatchRequest>(json, options)!;
+        Assert.Equal((specified, day), (single.AttendanceCutoffDaySpecified, single.AttendanceCutoffDay));
+        Assert.Equal((specified, day), (batch.AttendanceCutoffDaySpecified, batch.AttendanceCutoffDay));
+    }
+
+    [Theory]
+    [InlineData("   ", "group:41")]
+    [InlineData(" scoped-batch ", "scoped-batch")]
+    public void Scoped_cutoff_uses_persisted_batch_or_singleton_identity(string batchId, string key) =>
+        Assert.Equal(key, LeaveAttendanceRepository.AttendancePolicyCutoffKey(batchId, 41));
+
     private static AttendancePolicyReassignment Move(int employeeId, params int[] from) => new() { EmployeeId = employeeId, FromGroupIds = from.ToList() };
     [Fact]
     public void Exact_source_set_accepts_only_selected_employees_and_active_destination()

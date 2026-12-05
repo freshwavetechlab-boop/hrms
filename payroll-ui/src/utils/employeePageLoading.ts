@@ -9,6 +9,7 @@ export function createEmployeePageLoader<Directory extends object, References>(
   let active = true
   const generations = new Map<keyof Directory, number>()
   let referenceRead: Promise<References | undefined> | undefined
+  let referenceGeneration = 0
   const load = async (keys = Object.keys(reads) as (keyof Directory)[]) => {
     if (!active) return
     await Promise.allSettled(keys.map(async key => {
@@ -20,12 +21,18 @@ export function createEmployeePageLoader<Directory extends object, References>(
   }
   const editor = () => {
     if (!active) return Promise.resolve(undefined)
+    const generation = referenceGeneration
     referenceRead ??= Promise.resolve().then(references).then(value => {
-      if (!active) return undefined
+      if (!active || generation !== referenceGeneration) return undefined
       publishReferences(value)
       return value
-    }).catch(error => { referenceRead = undefined; if (!active) return undefined; throw error })
+    }).catch(error => {
+      if (!active || generation !== referenceGeneration) return undefined
+      referenceRead = undefined
+      throw error
+    })
     return referenceRead
   }
-  return { load, editor, dispose: () => { active = false; generations.clear() } }
+  const invalidateEditor = () => { referenceGeneration++; referenceRead = undefined }
+  return { load, editor, invalidateEditor, dispose: () => { active = false; generations.clear() } }
 }

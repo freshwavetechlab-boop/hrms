@@ -112,7 +112,7 @@ export default function TravelExpensePolicySettings() {
         { key: 'policies', label: 'Policy Master', children: <><Header title="Travel policies" text="Company-wise effective-dated policy headers." action="Add policy" onClick={() => openPolicy()} /><DataTable rows={setup.policies} exportFileName="travel-policies" actions={row => <Space size={6}><Button size="small" type="primary" onClick={() => openPolicy(row)}>Edit</Button><Popconfirm title="Delete this travel policy?" description="Its configuration-only assignment rules and policy rules will also be deleted. Policies used by travel requests are protected." okText="Delete" okButtonProps={{ danger: true }} onConfirm={() => void remove('policy', row.id)}><Button size="small" danger icon={<DeleteOutlined />} aria-label={`Delete ${row.policyName}`} /></Popconfirm></Space>} columns={[
           { key: 'policyCode', label: 'Code' },
           { key: 'policyName', label: 'Policy' },
-          { key: 'companyName', label: 'Company' },
+          { key: 'companyName', label: 'Company', clientIdentity: row => row.companyId },
           { key: 'businessUnit', label: 'Business unit' },
           { key: 'status', label: 'Status', render: row => <Tag color={row.status === 'Active' ? 'green' : row.status === 'Draft' ? 'blue' : 'default'}>{row.status}</Tag> },
           { key: 'effectiveFrom', label: 'From', value: row => dateText(row.effectiveFrom) },
@@ -121,7 +121,7 @@ export default function TravelExpensePolicySettings() {
         { key: 'assignments', label: 'Assignment Rules', children: <><Header title="Policy assignment rules" text="Priority decides which policy applies when multiple rules match." action="Add assignment" onClick={() => openAssignment()} /><DataTable rows={setup.assignments} exportFileName="travel-policy-assignments" actions={row => <Space size={6}><Button size="small" type="primary" onClick={() => openAssignment(row)}>Edit</Button><Popconfirm title="Delete this policy assignment?" okText="Delete" okButtonProps={{ danger: true }} onConfirm={() => void remove('assignment', row.id)}><Button size="small" danger icon={<DeleteOutlined />} aria-label={`Delete assignment ${row.id}`} /></Popconfirm></Space>} columns={[
           { key: 'priority', label: 'Priority' },
           { key: 'policyName', label: 'Policy' },
-          { key: 'companyName', label: 'Company' },
+          { key: 'companyName', label: 'Company', clientIdentity: row => row.companyId },
           { key: 'branchName', label: 'Branch', value: row => row.branchName || 'All' },
           { key: 'department', label: 'Department', value: row => row.department || 'All' },
           { key: 'designation', label: 'Designation', value: row => row.designation || 'All' },

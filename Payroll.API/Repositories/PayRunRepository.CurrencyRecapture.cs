@@ -190,7 +190,7 @@ public partial class PayRunRepository
         var employees = (await db.QueryAsync<PayRunSourceEmployee>("SELECT e.*,c.Name ClientName,COALESCE(w.State,'') WorkState FROM employees e LEFT JOIN clients c ON c.Id=e.ClientId LEFT JOIN worklocations w ON w.Id=e.WorkLocationId WHERE e.ClientId=@ClientId AND e.Id IN @Ids AND "
             + EmployeeEmploymentRules.EligibleInMonth("e", "@PayPeriod") + " ORDER BY e.Id", new { ClientId = clientId, Ids = ids, PayPeriod = period }, tx)).ToList();
         if (employees.Count != ids.Length) throw new InvalidOperationException("Saved employees are missing, foreign or no longer eligible for this period.");
-        var setup = await PayrollDataTableStore.GetSetupJsonAsync(db, tx);
+        var setup = await PayrollDataTableStore.GetSetupJsonAsync(db, tx, clientId, period);
         var periodBonus = ResolvePeriodBonus(request.BonusComponentId, run.RunType, setup);
         await LoadEmployeeTablesAsync(db, tx, employees, period);
         await LoadPfPolicyPeriodsAsync(db, tx, employees, period, setup);
