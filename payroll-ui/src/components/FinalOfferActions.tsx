@@ -4,10 +4,12 @@ import type { RecruitmentOffer } from '../types/payroll'
 import { postJson } from '../services/apiClient'
 import OfferLetterPreview from './OfferLetterPreview'
 
-export default function FinalOfferActions({ offer, reload }: { offer: RecruitmentOffer; reload: () => Promise<void> }) {
+export default function FinalOfferActions({ offer, reload, showDocument = true }: { offer: RecruitmentOffer; reload: () => Promise<void>; showDocument?: boolean }) {
   const [busy, setBusy] = useState(false)
   if (offer.status !== 'Accepted' || (!offer.canRequestFinalOffer && !offer.finalApprovalWorkflowInstanceId)) return null
   const status = offer.finalApprovalStatus || 'Not requested'
+  const currentDocument = offer.finalOfferLetterAttachmentPublicId
+  const previousDocument = offer.previousFinalOfferLetterAttachmentPublicId
   const request = async () => {
     setBusy(true)
     try {
@@ -16,11 +18,12 @@ export default function FinalOfferActions({ offer, reload }: { offer: Recruitmen
     } finally { setBusy(false) }
   }
   return <Space direction="vertical" size={4}>
-    {offer.finalOfferLetterAttachmentPublicId
-      ? <OfferLetterPreview publicId={offer.finalOfferLetterAttachmentPublicId} title={`${offer.candidateName} · Final signed offer`} label="Final signed letter" />
+    {currentDocument && status === 'Approved'
+      ? showDocument && <OfferLetterPreview publicId={currentDocument} title={`${offer.candidateName} · Final signed offer`} label="Final signed letter" />
       : <>
         <Tag color={status === 'Pending' ? 'gold' : 'default'}>Final letter: {status === 'Pending' ? 'Departmental approval pending' : status}</Tag>
-        {status !== 'Pending' && <Button size="small" loading={busy} onClick={() => void request()}>{status === 'Approved' ? 'Retry final PDF' : 'Request final approval'}</Button>}
+        {showDocument && previousDocument && <OfferLetterPreview publicId={previousDocument} title={`${offer.candidateName} · Previous approved offer`} label="Previous approved offer" />}
+        {status !== 'Pending' && (!previousDocument || status === 'Approved') && <Button size="small" loading={busy} onClick={() => void request()}>{status === 'Approved' ? 'Retry final PDF' : 'Request final approval'}</Button>}
         {offer.finalOfferError && <Typography.Text type="danger" style={{ maxWidth: 320, whiteSpace: 'normal' }}>{offer.finalOfferError}</Typography.Text>}
       </>}
   </Space>

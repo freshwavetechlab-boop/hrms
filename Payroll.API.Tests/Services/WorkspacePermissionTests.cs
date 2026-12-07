@@ -12,7 +12,7 @@ public sealed class WorkspacePermissionTests
         var payroll=User("reports.payroll.view");
         Assert.True(WorkspacePermissions.CanReadReport(payroll,"salary-register"));
         Assert.True(WorkspacePermissions.CanReadPayslips(payroll));
-        foreach(var code in new[]{"employee-master","daily-attendance","leave-balance","pf-register","client-billing-report","unknown"})Assert.False(WorkspacePermissions.CanReadReport(payroll,code));
+        foreach(var code in new[]{"employee-master","daily-attendance","leave-balance","pf-register","client-billing-report","client-billing-final-report","unknown"})Assert.False(WorkspacePermissions.CanReadReport(payroll,code));
         var compliance=User("reports.compliance.view");
         Assert.True(WorkspacePermissions.CanReadReport(compliance,"pf-ecr-report"));
         Assert.True(WorkspacePermissions.CanReadReport(compliance,"form16-register"));
@@ -25,6 +25,7 @@ public sealed class WorkspacePermissionTests
         var billing=User("billing.manage","reports.billing.view");
         Assert.True(WorkspacePermissions.CanManageBilling(billing));
         Assert.True(WorkspacePermissions.CanReadReport(billing,"client-billing-report"));
+        Assert.True(WorkspacePermissions.CanReadReport(billing,"client-billing-final-report"));
         Assert.False(WorkspacePermissions.CanReadReport(billing,"employee-master"));
         Assert.False(WorkspacePermissions.CanReadPayslips(billing));
         Assert.False(WorkspacePermissions.CanReadPayrollAttendance(billing));

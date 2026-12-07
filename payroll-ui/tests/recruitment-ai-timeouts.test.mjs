@@ -48,7 +48,7 @@ for (const [path, expectedCount] of [['services/recruitmentTalentService.ts', 3]
     const calls = find(file, (node) => ts.isCallExpression(node) && node.expression.getText(file) === 'postFormWithProgress')
     const scoped = calls.filter(call => call.arguments[4]?.getText(file) === '660000')
     assert.equal(scoped.length, expectedCount)
-    for (const call of scoped) assert.match(call.arguments[5].getText(file), /parsing took too long/)
+    for (const call of scoped) assert.match(call.arguments[5].getText(file), path.includes('Orchestration') ? /Upload confirmation timed out/ : /parsing took too long/)
     if (path.includes('Orchestration')) {
       assert.equal(calls.find(call => call.arguments[0].getText(file).includes('/actions/')).arguments.length, 4)
     }

@@ -1,6 +1,3 @@
-.ess-shell:has(.ess-attendance-workspace) { height: 100dvh; min-height: 0 !important; overflow: hidden; }
-.ess-main:has(.ess-attendance-workspace) { height: 100%; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
-.ess-main:has(.ess-attendance-workspace) > .ess-topbar { flex-shrink: 0; }
 .ess-attendance-workspace { display: flex; flex: 1; flex-direction: column; gap: 10px; min-height: 0; min-width: 0; }
 .ess-attendance-controls { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 10px; flex-shrink: 0; padding: 2px 0; }
 .ess-attendance-controls input { max-width: 160px; }
@@ -31,11 +28,6 @@
   .ess-attendance-filter-trigger { display: inline-flex; }
 }
 @media (max-width: 760px) {
-  .ess-shell:has(.ess-attendance-workspace), .ess-shell.ess-nav-collapsed:has(.ess-attendance-workspace) { display: flex !important; flex-direction: column; }
-  .ess-shell:has(.ess-attendance-workspace) > .ess-sidebar { flex: 0 0 auto; padding-top: max(10px, env(safe-area-inset-top)) !important; }
-  .ess-shell:has(.ess-attendance-workspace) .ess-nav { position: absolute; top: 100%; left: 0; right: 0; padding: 8px 14px 14px; background: #fff; border-bottom: 1px solid #e5e8ef; box-shadow: 0 8px 12px #261d4010; }
-  .ess-main:has(.ess-attendance-workspace) { flex: 1; height: auto; overflow-y: auto; padding-bottom: max(10px, env(safe-area-inset-bottom)) !important; }
-  .ess-main:has(.ess-attendance-workspace) > .ess-topbar { position: sticky; top: 0; z-index: 20; background: #f8f9ff; }
   .ess-attendance-records-layout { min-height: 240px; }
   .ess-attendance-workspace { gap: 10px; }
   .ess-attendance-controls { gap: 8px; }
@@ -54,8 +46,6 @@
 }
 /* A short window needs a content scroller rather than clipped punch/history controls. */
 @media (max-height: 750px) {
-  .ess-main:has(.ess-attendance-workspace) { overflow-y: auto; }
-  .ess-main:has(.ess-attendance-workspace) > .ess-topbar { position: sticky; top: 0; z-index: 20; background: #fbfcff; }
   .ess-attendance-workspace { flex: 1 0 auto; }
   .ess-attendance-records-layout { flex: 1 0 300px; }
 }

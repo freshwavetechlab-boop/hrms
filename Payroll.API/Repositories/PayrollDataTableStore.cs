@@ -248,10 +248,13 @@ VALUES (@Id,@ClientId,@ClientRef,@Name,@AnnualCtc,@Active)
                 await connection.ExecuteAsync(@"INSERT INTO salarystructurelines (StructureId,ComponentId,ValueText,CalculationType,Formula,BaseComponent,ProRataOverride,RoundingMode,SortOrder)
 VALUES (@StructureId,@ComponentId,@ValueText,@CalculationType,@Formula,@BaseComponent,@ProRataOverride,@RoundingMode,@SortOrder)", new { StructureId = row.Id, line.ComponentId, ValueText = line.Value ?? "", line.CalculationType, line.Formula, line.BaseComponent, line.ProRataOverride, line.RoundingMode, SortOrder = index++ }, transaction);
         }
-        var templates = (after["payslipTemplates"] as JsonArray ?? []).OfType<JsonObject>()
-            .Where(row => SettingsRepository.IsPureClientRow(row, clientId))
-            .Select(node => node.Deserialize<PayslipTemplateDto>(JsonOptions) ?? throw new InvalidOperationException("Submit a valid payslip template.")).ToArray();
-        if(!singleStructureAppendOnly)await SaveLegacyPayslipTemplatesInTransactionAsync(connection, transaction, templates, clientId);
+        if (!singleStructureAppendOnly && !JsonNode.DeepEquals(before["payslipTemplates"], after["payslipTemplates"]))
+        {
+            var templates = (after["payslipTemplates"] as JsonArray ?? []).OfType<JsonObject>()
+                .Where(row => SettingsRepository.IsPureClientRow(row, clientId))
+                .Select(node => node.Deserialize<PayslipTemplateDto>(JsonOptions) ?? throw new InvalidOperationException("Submit a valid payslip template.")).ToArray();
+            await SaveLegacyPayslipTemplatesInTransactionAsync(connection, transaction, templates, clientId);
+        }
         if (!JsonNode.DeepEquals(before["tax"], after["tax"]))
         {
             var saved = await connection.QueryFirstOrDefaultAsync<(int Id, string SetupJson)>("SELECT Id,SetupJson FROM payrollsetups ORDER BY Id LIMIT 1", transaction: transaction);

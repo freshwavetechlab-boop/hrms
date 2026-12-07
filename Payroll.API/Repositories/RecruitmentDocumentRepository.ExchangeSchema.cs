@@ -45,6 +45,7 @@ public sealed partial class RecruitmentDocumentRepository
         new("paymentMode", "Payment Mode [paymentMode]", "0009"),
         new("contractEndDate", "Contract End Date [contractEndDate]", "Offer", "date"),
         new("projectName", "Project [projectName]", "Offer"),
+        new("annualCtc", "Approved Annual CTC INR/year [annualCtc]", "0008", "money", Description: "Approved annual amount in INR. Enter it when the offer does not have a client-approved monthly remuneration conversion."),
         new("revision", "Record Version [revision]", "Identity", ReadOnly: true, Description: "Keep the downloaded version unchanged. Stale rows are skipped for review.")
     ];
 

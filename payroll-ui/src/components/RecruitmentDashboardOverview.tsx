@@ -162,20 +162,21 @@ export default function RecruitmentDashboardOverview({
   const [refreshedAt, setRefreshedAt] = useState<Date | null>(null)
   const [referenceTime, setReferenceTime] = useState(() => Date.now())
 
-  const load = useCallback(async (quiet = false, stillSafe: () => boolean = () => true) => {
+  const load = useCallback(async (quiet = false, stillSafe: () => boolean = () => true, signal?: AbortSignal) => {
     if (quiet) setRefreshing(true)
     else setLoading(true)
     try {
+      const options = { signal, loader: false }
       const [requisitions, positions, allApplications, allInterviews, allOffers, postings, hiringCases] = await Promise.all([
         canReadRequisitions ? getRecruitmentRequisitions(selectedClientId ? { clientId: selectedClientId } : {}) : Promise.resolve([]),
-        canReadPositions ? getRecruitmentOpenPositions(selectedClientId) : Promise.resolve([]),
-        canReadApplications ? getApplications() : Promise.resolve([]),
-        canReadInterviews ? getInterviews() : Promise.resolve([]),
-        canReadOffers ? getOffers() : Promise.resolve([]),
+        canReadPositions ? getRecruitmentOpenPositions(selectedClientId, options) : Promise.resolve([]),
+        canReadApplications ? getApplications(selectedClientId ? { clientId: selectedClientId } : {}, options) : Promise.resolve([]),
+        canReadInterviews ? getInterviews(selectedClientId, options) : Promise.resolve([]),
+        canReadOffers ? getOffers(selectedClientId, options, false) : Promise.resolve([]),
         canReadPostings ? getRecruitmentJobPostings(selectedClientId) : Promise.resolve([]),
         canReadCases ? getRecruitmentHiringCases(selectedClientId) : Promise.resolve([]),
       ])
-      if (!stillSafe()) return
+      if (signal?.aborted || !stillSafe()) return
       const applications = selectedClientId ? allApplications.filter(row => row.clientId === selectedClientId) : allApplications
       const applicationIds = new Set(applications.map(row => row.id))
       setData({
@@ -190,14 +191,15 @@ export default function RecruitmentDashboardOverview({
       setRefreshedAt(new Date())
       setReferenceTime(Date.now())
     } finally {
-      if (stillSafe()) { setLoading(false); setRefreshing(false) }
+      if (!signal?.aborted && stillSafe()) { setLoading(false); setRefreshing(false) }
     }
   }, [selectedClientId, canReadPositions, canReadCases, canReadRequisitions, canReadApplications, canReadInterviews, canReadOffers, canReadPostings])
   useRecruitmentRefresh(selectedClientId, stillSafe => load(true, stillSafe))
 
   useEffect(() => {
-    const timer = window.setTimeout(() => void load(), 0)
-    return () => window.clearTimeout(timer)
+    const controller = new AbortController()
+    const timer = window.setTimeout(() => void load(false, undefined, controller.signal), 0)
+    return () => { window.clearTimeout(timer); controller.abort() }
   }, [load])
 
   const positionById = useMemo(() => new Map(data.positions.map(row => [row.id, row])), [data.positions])

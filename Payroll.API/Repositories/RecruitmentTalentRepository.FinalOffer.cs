@@ -14,18 +14,29 @@ public sealed partial class RecruitmentTalentRepository
     // Reuse workflow instances/history as approval versions and immutable document receipts.
     // Never reset Accepted, replace the original letter, or infer approval from acceptance.
     public async Task<(RecruitmentOffer? Row, string Error)> RequestFinalOfferAsync(long offerId, AuthUser user,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, RecruitmentFinalOfferRevisionRequest? revision = null,
+        int? selectedClientId = null)
     {
+        var displayName = revision?.CandidateName?.Trim() ?? "";
+        var note = revision?.Note?.Trim() ?? "";
+        if (displayName.Length > 160 || displayName.Any(char.IsControl) || ContainsFinalOfferToken(displayName))
+            return (null, "Enter a candidate name of up to 160 characters on one line.");
+        if (note.Length > 500 || note.Any(character => char.IsControl(character) && character is not ('\r' or '\n' or '\t')) || ContainsFinalOfferToken(note))
+            return (null, "Enter a correction of up to 500 characters without template placeholders.");
+
         await using var db = Db();
         await db.OpenAsync(cancellationToken);
         await using var tx = await db.BeginTransactionAsync(cancellationToken);
         var offer = await db.QueryFirstOrDefaultAsync<RecruitmentOffer>(
-            @"SELECT o.*,TRIM(CONCAT(COALESCE(c.FirstName,''),' ',COALESCE(c.LastName,''))) CandidateName,p.PositionTitle
+            @"SELECT o.*,a.CandidateId,TRIM(CONCAT(COALESCE(c.FirstName,''),' ',COALESCE(c.LastName,''))) CandidateName,p.PositionTitle
 FROM recruitment_offers o JOIN recruitment_candidate_applications a ON a.Id=o.ApplicationId
 JOIN recruitment_candidates c ON c.Id=a.CandidateId JOIN recruitment_open_positions p ON p.Id=a.PositionId
-WHERE o.Id=@Id AND (@ClientId IS NULL OR o.ClientId=@ClientId) FOR UPDATE",
-            new { Id = offerId, user.ClientId }, tx);
+WHERE o.Id=@Id AND (@ClientId IS NULL OR o.ClientId=@ClientId)
+AND (@SelectedClientId IS NULL OR o.ClientId=@SelectedClientId) FOR UPDATE",
+            new { Id = offerId, user.ClientId, SelectedClientId = selectedClientId }, tx);
         if (offer is null) return (null, "Offer was not found.");
+        if (revision is not null && !await RecruitmentPipelineStageAccess.AllowsApplicationAsync(db, offer.ApplicationId, user, tx))
+            return (null, "Offer was not found.");
         if (offer.Status != "Accepted") return (null, "Candidate acceptance is required before final departmental approval.");
         var clientId = offer.ClientId;
         await db.ExecuteScalarAsync<int>("SELECT Id FROM clients WHERE Id=@Id FOR UPDATE", new { Id = clientId }, tx);
@@ -40,7 +51,41 @@ WHERE o.Id=@Id AND (@ClientId IS NULL OR o.ClientId=@ClientId) FOR UPDATE",
         var latest = await db.QueryFirstOrDefaultAsync<WorkflowInstance>(
             "SELECT * FROM workflowinstances WHERE ResourceType=@Type AND ResourceId=@Id ORDER BY Id DESC LIMIT 1",
             new { Type = FinalOfferResource, Id = offerId.ToString(CultureInfo.InvariantCulture) }, tx);
-        if (latest?.Status is "Pending" or "Approved")
+        long? previousDocumentWorkflow = null;
+        if (revision is not null)
+        {
+            if (latest?.Status == "Pending")
+                return (null, "A final offer revision is already awaiting departmental approval.");
+
+            var previous = await db.QueryFirstOrDefaultAsync<FinalOfferApproval>(@"
+SELECT w.Id,w.PayloadJson FROM workflowinstances w
+JOIN workflowhistory h ON h.InstanceId=w.Id AND h.Action=@Event
+JOIN entity_attachments a ON CONVERT(a.public_id USING ascii)=CONVERT(h.Comment USING ascii) AND a.client_id=@ClientId
+    AND a.entity_type='CANDIDATE' AND a.entity_id=@CandidateId AND a.is_current=TRUE AND a.is_deleted=FALSE
+WHERE w.ResourceType=@Type AND w.ResourceId=@Id AND w.Status='Approved'
+ORDER BY w.Id DESC,h.Id DESC LIMIT 1", new
+            {
+                Event = FinalDocumentEvent, offer.ClientId, offer.CandidateId, Type = FinalOfferResource,
+                Id = offerId.ToString(CultureInfo.InvariantCulture)
+            }, tx);
+            if (previous is null)
+                return (null, "Generate the first final signed offer before requesting a revision.");
+            previousDocumentWorkflow = previous.Id;
+            if (latest?.Status == "Approved" && latest.Id != previousDocumentWorkflow
+                && !await db.ExecuteScalarAsync<bool>(@"SELECT EXISTS(
+SELECT 1 FROM workflowhistory WHERE InstanceId=@Id AND Action='FinalDocumentFailed')", new { latest.Id }, tx))
+                return (null, "Finish generating the currently approved final offer before requesting another revision.");
+            if (revision.CandidateName is null || revision.Note is null)
+            {
+                using var previousPayload = JsonDocument.Parse(previous.PayloadJson);
+                var fields = previousPayload.RootElement;
+                if (revision.CandidateName is null && fields.TryGetProperty("FinalOfferDisplayName", out var savedName) && savedName.ValueKind == JsonValueKind.String)
+                    displayName = savedName.GetString() ?? "";
+                if (revision.Note is null && fields.TryGetProperty("FinalOfferRevisionNote", out var savedNote) && savedNote.ValueKind == JsonValueKind.String)
+                    note = savedNote.GetString() ?? "";
+            }
+        }
+        else if (latest?.Status is "Pending" or "Approved")
         {
             await tx.CommitAsync(cancellationToken);
             if (latest.Status == "Approved") return await GenerateFinalOfferAsync(offerId, latest.Id, user, cancellationToken);
@@ -65,14 +110,20 @@ VALUES(@Id,1,'Approve final signed offer','Specific User',@ApproverId)", new { I
         {
             WorkflowId = workflowId, ResourceType = FinalOfferResource, ResourceId = offerId.ToString(CultureInfo.InvariantCulture),
             PayloadJson = JsonSerializer.Serialize(new { OfferId = offerId, offer.OfferNumber, offer.ApplicationId,
-                offer.ClientId, offer.CandidateName, offer.PositionTitle, offer.OfferedCtc, offer.Currency, offer.ProposedJoiningDate, OfferTemplateId = 0L,
+                offer.ClientId, offer.CandidateName, FinalOfferDisplayName = displayName, FinalOfferRevisionNote = note,
+                offer.PositionTitle, offer.OfferedCtc, offer.Currency, offer.ProposedJoiningDate, OfferTemplateId = 0L,
                 OfferLetterTemplateHash = BrandedOfferPdfService.TemplateHash(body), FinalOfferBody = body,
-                OriginalOfferAttachment = offer.OfferLetterAttachmentPublicId, FinalApproverUserId = approverId })
+                OriginalOfferAttachment = offer.OfferLetterAttachmentPublicId, FinalApproverUserId = approverId,
+                PreviousFinalOfferWorkflowInstanceId = previousDocumentWorkflow })
         }, user.Id);
         if (instance is null) return (null, "The departmental approval task could not be created.");
         await tx.CommitAsync(cancellationToken);
         return ((await OfferRowsAsync(db, user, offer.ApplicationId, null)).First(row => row.Id == offerId), "");
     }
+
+    private static bool ContainsFinalOfferToken(string value) =>
+        value.Contains("[[", StringComparison.Ordinal) || value.Contains("]]", StringComparison.Ordinal)
+        || value.Contains("{{", StringComparison.Ordinal) || value.Contains("}}", StringComparison.Ordinal);
 
     public async Task TryRequestAcceptedFinalOfferAsync(long offerId, AuthUser user)
     {

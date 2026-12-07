@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Alert, Button, Drawer, Space, Tag } from 'antd'
-import { CheckCircleOutlined, ReloadOutlined } from '@ant-design/icons'
+import { BranchesOutlined, CheckCircleOutlined, ReloadOutlined } from '@ant-design/icons'
 import { useAuthSession } from './AuthGate'
 import { hasRecruitmentPermission } from '../utils/requisitionAccess'
 import DataTable from './DataTable'
@@ -81,7 +81,7 @@ export default function RecruitmentImportedJourneys({ clientId, workLocationId =
     { key: 'All', label: 'All', count: rows.length },
   ]
   return <>
-    <Button icon={<CheckCircleOutlined />} disabled={!clientId} title={!clientId ? 'Select a client first' : 'Complete missing journey history for already issued offers'}
+    <Button className="offer-header-action offer-header-action--journeys" icon={<BranchesOutlined />} disabled={!clientId} title={!clientId ? 'Select a client first' : 'Complete missing journey history for already issued offers'}
       onClick={() => { setOpenScope(scope); setResult(null); void load() }}>Complete imported journeys</Button>
     <Drawer open={open} title="Complete imported offer journeys" width="min(1120px, 98vw)" className="recruitment-imported-journeys"
       onClose={close} closable={!saving} maskClosable={!saving} destroyOnClose

@@ -411,6 +411,7 @@ RuleName VARCHAR(180) NOT NULL,
 EffectiveFrom DATE NOT NULL,
 EffectiveTo DATE NULL,
 GstRatePercent DECIMAL(8,4) NOT NULL DEFAULT 18,
+InvoiceItemsJson TEXT NULL,
 IsActive BOOLEAN NOT NULL DEFAULT TRUE,
 CreatedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
 UpdatedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -745,10 +746,10 @@ CREATE TABLE IF NOT EXISTS client_billing_configurations (
     INDEX IX_ClientBilling_Type (RateCardType, RateType)
 );
 
--- 2026-07-04 - Remove client billing invoice module
-
-DROP TABLE IF EXISTS client_billing_invoice_lines;
-DROP TABLE IF EXISTS client_billing_invoices;
+-- The July 2026 invoice module retirement was superseded on 2026-12-07.
+-- Final Report issues invoices using client_billing_invoices and client_billing_invoice_lines.
+-- Current migrations: Payroll.API/Database/Migrations/20261207_organization_invoice_details.sql
+-- and Payroll.API/Database/Migrations/20261207_client_billing_invoice_documents.sql.
 
 -- 2026-07-04 - Client billing GST rate configuration
 
@@ -2107,4 +2108,8 @@ SET @ddl = IF((SELECT COUNT(*) FROM information_schema.columns WHERE table_schem
 PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 
 SET @ddl = IF((SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='salarystructurelines' AND column_name='RoundingMode')=0,'ALTER TABLE salarystructurelines ADD COLUMN RoundingMode VARCHAR(40) NOT NULL DEFAULT '''' AFTER ProRataOverride','SELECT 1');
+PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+-- Effective-dated client billing invoice selections. NULL uses the standard billable total.
+SET @ddl = IF((SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='client_billing_cost_rule_headers' AND column_name='InvoiceItemsJson')=0,'ALTER TABLE client_billing_cost_rule_headers ADD COLUMN InvoiceItemsJson TEXT NULL AFTER GstRatePercent','SELECT 1');
 PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;

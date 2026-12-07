@@ -1,7 +1,73 @@
-.recruitment-offer-joining-workspace { display: flex; flex: 1; flex-direction: column; gap: 10px; min-height: 0; min-width: 0; overflow: hidden; }
+.recruitment-offer-joining-workspace { display: flex; flex: 1; flex-direction: column; gap: 10px; min-height: 0; min-width: 0; }
 .recruitment-offer-joining-tabs { align-self: flex-start; flex-shrink: 0; max-width: 100%; overflow-x: auto; }
 .recruitment-offer-joining-workspace > .ant-alert { flex-shrink: 0; }
 .recruitment-offer-joining-toolbar { display: flex; flex-shrink: 0; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 12px; color: #667085; }
 .recruitment-offer-joining-toolbar > span { flex: 1; min-width: 180px; }
-.recruitment-offer-joining-workspace > .ant-smart-table { flex: 1; min-height: 0; min-width: 0; }
+.recruitment-offer-joining-workspace .recruitment-record-toolbar > .ant-input-affix-wrapper { min-width: 0; }
+
+.hrms-topbar .recruitment-page-header:has(.offer-joining-header-actions) .hrms-page-copy {
+  grid-template-columns: max-content minmax(0, 1fr);
+  row-gap: 8px;
+}
+.recruitment-page-header:has(.offer-joining-header-actions) .recruitment-title-controls,
+.offer-workspace-header-actions,
+.offer-joining-header-actions {
+  display: contents;
+}
+.recruitment-page-header:has(.offer-joining-header-actions) #recruitment-view-controls {
+  justify-self: start;
+}
+.recruitment-page-header:has(.offer-joining-header-actions) #recruitment-page-controls {
+  grid-column: 1 / -1;
+  justify-content: flex-start;
+  margin: 0;
+  padding-bottom: 4px;
+}
+
+.offer-header-action--roster { --offer-action-color: #09658b; }
+.offer-header-action--journeys { --offer-action-color: #0c6e65; }
+.offer-header-action--signatory { --offer-action-color: #6841a7; }
+.offer-header-action--accept { --offer-action-color: #247347; }
+.offer-header-action--import { --offer-action-color: #3d52a7; }
+.offer-header-action--refresh { --offer-action-color: #496077; }
+
+.recruitment-page-header:has(.offer-joining-header-actions) .offer-header-action.ant-btn-default {
+  color: var(--offer-action-color);
+  border-color: color-mix(in srgb, var(--offer-action-color) 28%, white);
+  background: color-mix(in srgb, var(--offer-action-color) 7%, white);
+}
+.recruitment-page-header:has(.offer-joining-header-actions) .offer-header-action.ant-btn-default:not(:disabled):hover {
+  color: var(--offer-action-color);
+  border-color: var(--offer-action-color);
+  background: color-mix(in srgb, var(--offer-action-color) 13%, white);
+}
+.recruitment-page-header:has(.offer-joining-header-actions) .offer-header-action.ant-btn-default:disabled {
+  color: color-mix(in srgb, var(--offer-action-color) 76%, white);
+  border-color: color-mix(in srgb, var(--offer-action-color) 16%, white);
+  background: color-mix(in srgb, var(--offer-action-color) 4%, white);
+}
+
+@media (max-width: 600px) {
+  .hrms-topbar .recruitment-page-header:has(.offer-joining-header-actions) .hrms-page-copy {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 6px;
+  }
+}
+
+@container recruitment-workspace (min-width: 841px) {
+  .recruitment-offer-joining-workspace .candidate-applications-layout:has(> .recruitment-desktop-filters) {
+    grid-template-columns: minmax(0, 1fr) minmax(220px, 280px);
+  }
+  .recruitment-offer-joining-workspace .candidate-applications-layout > .recruitment-desktop-filters {
+    position: sticky;
+    inset-block-start: 12px;
+    align-self: start;
+  }
+  .hrms-content .hrms-page-body .recruitment-offer-joining-workspace .recruitment-desktop-filters > .candidate-filter-panel {
+    grid-template-columns: minmax(0, 1fr);
+    max-block-size: min(32rem, 60dvh);
+    overflow-y: auto;
+  }
+}
+
 @media (max-width: 550px) { .recruitment-offer-joining-tabs { font-size: 11px; } }

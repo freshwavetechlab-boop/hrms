@@ -39,7 +39,7 @@ export function employeePayrollDataColumns(context: EmployeePayrollTemplateConte
 function payrollModel(options: EmployeePayrollDataOptions) {
   const { clientId, setup, locationRules, templateId } = options
   const { template, columns } = payrollTemplateColumns(options, templateId)
-  const employees = options.employees.filter(employee => employee.clientId === clientId)
+  const employees = options.employees.filter(employee => employee.clientId === clientId && employee.isActive !== false)
   const components = new Map(setup.salaryComponents.map(component => [String(component.id), component]))
   const inputsFor = (employee: Employee | undefined) => {
     const assigned = employee ? assignedEmployeeSalaryTemplate(setup.salaryStructures, clientId, employee.salaryStructureId) : template

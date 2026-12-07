@@ -4,7 +4,7 @@ import { RecruitmentViewContext, useSessionPreference, type RecruitmentView } fr
 import { PageHeaderPortal } from '../components/layout/AppPageHeader'
 import '../RecruitmentViewport.css'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { BranchesOutlined, DeleteOutlined, FormOutlined, PlusOutlined, RocketOutlined } from '@ant-design/icons'
+import { AppstoreOutlined, BranchesOutlined, DeleteOutlined, FormOutlined, PlusOutlined, ReloadOutlined, RocketOutlined, TableOutlined } from '@ant-design/icons'
 import { Button, Card, Drawer, Input, InputNumber, Modal, Popconfirm, Segmented, Select, Space, Tabs, Tag, message } from 'antd'
 import { useLocation, useNavigate } from 'react-router-dom'
 import RecruitmentRecordList from '../components/RecruitmentRecordList'
@@ -17,7 +17,7 @@ import RecruitmentRequisitionManager from '../components/RecruitmentRequisitionM
 import RecruitmentTalentWorkspace from '../components/RecruitmentTalentWorkspace'
 import RecruitmentWorkOrderWorkspace from '../components/RecruitmentWorkOrderWorkspace'
 import { useAuthSession } from '../components/AuthGate'
-import { getClients } from '../services/payrollService'
+import { getClientsResult } from '../services/payrollService'
 import { assignRecruiter, createReferralCampaign, deleteRecruitmentOpenPosition, getRecruitmentDashboard, getRecruitmentMasterOptions, getRecruitmentOpenPositionDetail, getRecruitmentOpenPositions, getRecruitmentOperationsOptions, getRecruitmentRequisitionApprovalMode, publishPosition, saveRecruitmentPositionNote, updateRecruitmentPositionStatus } from '../services/recruitmentService'
 import type { Client, RecruitmentDashboard, RecruitmentOpenPosition, RecruitmentOperationsOptions, RecruitmentPositionDetail } from '../types/payroll'
 import { recruitmentStageColor } from '../utils/recruitmentStage'
@@ -74,6 +74,8 @@ export default function RecruitmentPage({ view = 'Dashboard', onRequestNavigatio
   const canChooseClient = !boundClientId && Boolean(scopeUser?.isActive)
   const defaultAllClients = view === 'Dashboard' || view === 'Hiring Pipeline'
   const [clients, setClients] = useState<Client[]>([])
+  const [clientLoad, setClientLoad] = useState<'loading' | 'ready' | 'error'>('loading')
+  const [clientLoadAttempt, setClientLoadAttempt] = useState(0)
   const [workspacePending, setWorkspacePending] = useState({ dirty: false, busy: false })
   const preferenceScope = 'recruitment.ui:' + session?.user.id + ':' + boundClientId
   const [savedClientId, setSavedClientId] = useSessionPreference(preferenceScope + ':client', 0)
@@ -98,26 +100,32 @@ export default function RecruitmentPage({ view = 'Dashboard', onRequestNavigatio
   const clientScopeKey = JSON.stringify([scopeUser?.id, boundClientId, scopeUser?.clientAccessMode, scopeUser?.assignedClientIds])
   const requestSequence = useRef(0)
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (signal?: AbortSignal) => {
     // JD and ATS own their scoped queries; request-table data is not needed there.
     if (!isRequestWorkspace) return
     const request = ++requestSequence.current
+    const current = () => !signal?.aborted && request === requestSequence.current
+    const options = { signal, loader: false }
     const [metrics, positionRows, approvalMode] = await Promise.all([
-      getRecruitmentDashboard(selectedClientId),
-      getRecruitmentOpenPositions(selectedClientId),
-      getRecruitmentRequisitionApprovalMode(selectedClientId),
+      getRecruitmentDashboard(selectedClientId, options).then(rows => { if (current()) setDashboard(rows); return rows }),
+      getRecruitmentOpenPositions(selectedClientId, options).then(rows => { if (current()) setPositions(rows); return rows }),
+      getRecruitmentRequisitionApprovalMode(selectedClientId, options).then(mode => { if (current()) setRequisitionWorkflowEnabled(mode.workflowEnabled); return mode }),
     ])
-    if (request !== requestSequence.current) return
-    setDashboard(metrics)
-    setPositions(positionRows)
-    setRequisitionWorkflowEnabled(approvalMode.workflowEnabled)
+    if (!current()) return
     onRequestNavigationChange?.({ workflowEnabled: approvalMode.workflowEnabled, openPositions: positionRows.length, pendingApproval: metrics.pendingApproval })
   }, [selectedClientId, isRequestWorkspace, onRequestNavigationChange])
   useRecruitmentRefresh(selectedClientId, () => load(), !workspacePending.dirty && !workspacePending.busy)
 
   useEffect(() => {
-    void getClients(true, true).then(setClients)
-  }, [])
+    let active = true
+    setClientLoad('loading')
+    void getClientsResult(true, true, { loader: false }).then(result => {
+      if (!active) return
+      setClients(result.data)
+      setClientLoad(result.ok ? 'ready' : 'error')
+    })
+    return () => { active = false }
+  }, [clientScopeKey, clientLoadAttempt])
   useEffect(() => {
     if (!isRequestWorkspace) return
     void getRecruitmentMasterOptions('Position Status').then(position => {
@@ -129,7 +137,11 @@ export default function RecruitmentPage({ view = 'Dashboard', onRequestNavigatio
     setSelectedClientId(recruitmentClientSelection(scopeUser, routeQuery.get('clientId'), savedClientId, defaultAllClients))
   }, [clientScopeKey, routeQuery, defaultAllClients]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (!defaultAllClients || routeQuery.has('clientId') || selectedClientId) setSavedClientId(selectedClientId) }, [selectedClientId, defaultAllClients, routeQuery, setSavedClientId])
-  useEffect(() => { void load(); return () => { ++requestSequence.current } }, [load])
+  useEffect(() => {
+    const controller = new AbortController()
+    void load(controller.signal)
+    return () => { controller.abort(); ++requestSequence.current }
+  }, [load])
   useEffect(() => { if (detail?.position.status) setPositionStatus(detail.position.status) }, [detail?.position.status])
 
   const confirmWorkspaceNavigation = (action: () => void) => {
@@ -294,12 +306,20 @@ export default function RecruitmentPage({ view = 'Dashboard', onRequestNavigatio
 
   return <RecruitmentAgenticProvider clientId={selectedClientId} clients={permittedClients} permissions={session?.user.permissions || []} user={session?.user} allowGlobalTalent={session?.user.clientId == null} scope={JSON.stringify([session?.user.id, session?.originalUser?.id, session?.user.permissions])} historyScope={JSON.stringify([session?.user.id, session?.originalUser?.id])} onClientChange={changeClientScope}>
     <RecruitmentViewContext.Provider value={{ view: workspace === 'pipeline' ? pipelineDisplay === 'table' ? 'Table' : 'Cards' : recordView, pipelineDisplay: workspace === 'pipeline' ? pipelineDisplay : undefined, scope: String(session?.user.id) + ':' + selectedClientId }}><section className={`recruitment-monitor-page recruitment-experience${workspace !== 'overview' ? ' recruitment-viewport' : ''}${workspace === 'pipeline' && pipelineDisplay === 'both' ? ' recruitment-pipeline-both' : ''}`} aria-label={copy.title}>
-    <PageHeaderPortal slot="recruitment-client-controls">{canChooseClient && <RecruitmentOfferClientSelect includeSetup data-testid="recruitment-client-scope" aria-label="Recruitment client scope" value={selectedClientId || undefined} placeholder={clients.length ? 'All accessible clients' : 'Loading client...'} loading={!clients.length} options={clientOptions} onChange={changeClientScope} />}</PageHeaderPortal>
-    <PageHeaderPortal slot="recruitment-view-controls">{workspace === 'pipeline' ? <Segmented aria-label="Pipeline display view" options={recruitmentPipelineDisplayOptions.map(option => option.value === 'pipeline' ? { ...option, label: 'Card view' } : option)} value={pipelineDisplay} onChange={value => setPipelineDisplay(value as RecruitmentPipelineDisplayMode)} /> : <Segmented aria-label="Recruitment display view" options={[{ label: 'Card view', value: 'Cards' }, { label: 'Table view', value: 'Table' }]} value={recordView} onChange={value => setRecordView(value as RecruitmentView)} />}</PageHeaderPortal>
-    <PageHeaderPortal slot="recruitment-page-controls"><Space wrap>
-        {workspace === 'requests' && canDelete && !requisitionWorkflowEnabled && <Button onClick={() => setManageVacanciesOpen(true)}>Manage vacancies</Button>}
-        {workspace === 'requests' && <Button data-testid="recruitment-new-hiring-request" type="primary" icon={<PlusOutlined />} onClick={() => navigate(scopedPath(`/recruitment/requisitions?new=1&draft=${crypto.randomUUID()}`))}>New hiring request</Button>}
-    </Space></PageHeaderPortal>
+    <PageHeaderPortal slot="recruitment-client-controls">{canChooseClient && <>
+      <RecruitmentOfferClientSelect includeSetup data-testid="recruitment-client-scope" aria-label="Recruitment client scope" value={selectedClientId || undefined}
+        placeholder={clientLoad === 'loading' ? 'Loading clients…' : clientLoad === 'error' ? 'Clients unavailable' : clientOptions.length ? 'All accessible clients' : 'No accessible clients'}
+        loading={clientLoad === 'loading'} options={clientOptions} onChange={changeClientScope} />
+      {clientLoad === 'error' && <Button icon={<ReloadOutlined />} title="Retry loading clients" aria-label="Retry loading clients" onClick={() => setClientLoadAttempt(attempt => attempt + 1)} />}
+    </>}</PageHeaderPortal>
+    <PageHeaderPortal slot="recruitment-view-controls">{workspace === 'pipeline' ? <Segmented aria-label="Pipeline display view" options={recruitmentPipelineDisplayOptions.map(option => option.value === 'pipeline' ? { ...option, label: 'Card view' } : option)} value={pipelineDisplay} onChange={value => setPipelineDisplay(value as RecruitmentPipelineDisplayMode)} /> : <Segmented aria-label="Recruitment display view" options={[
+      { label: 'Card view', value: 'Cards', icon: view === 'Offers & Pre-Onboarding' ? <AppstoreOutlined aria-hidden="true" /> : undefined },
+      { label: 'Table view', value: 'Table', icon: view === 'Offers & Pre-Onboarding' ? <TableOutlined aria-hidden="true" /> : undefined },
+    ]} value={recordView} onChange={value => setRecordView(value as RecruitmentView)} />}</PageHeaderPortal>
+    {workspace === 'requests' && <PageHeaderPortal slot="recruitment-page-controls"><Space wrap>
+        {canDelete && !requisitionWorkflowEnabled && <Button onClick={() => setManageVacanciesOpen(true)}>Manage vacancies</Button>}
+        <Button data-testid="recruitment-new-hiring-request" type="primary" icon={<PlusOutlined />} onClick={() => navigate(scopedPath(`/recruitment/requisitions?new=1&draft=${crypto.randomUUID()}`))}>New hiring request</Button>
+    </Space></PageHeaderPortal>}
     <div className="recruitment-workspace-surface">
       <div className="recruitment-workspace-content">
         {workspaceContent}

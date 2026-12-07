@@ -15,7 +15,9 @@ public sealed partial class RecruitmentDocumentRepository
     internal static Dictionary<string, string> StandardStoredMasterInputs(Dictionary<string, string> old, RosterExchangePreviewRow row, Employee employee, string? basicComponentId)
     {
         var values = new Dictionary<string, string>(old, StringComparer.OrdinalIgnoreCase);
-        foreach (var pair in row.Values.Where(p => p.Key is not ("revision" or "profileCode" or "rowAction" or "changeReason"))) values[pair.Key.StartsWith("OFFER:", StringComparison.OrdinalIgnoreCase) ? pair.Key[6..] : pair.Key] = pair.Value;
+        foreach (var pair in row.Values.Where(p => p.Key is not ("revision" or "profileCode" or "rowAction" or "changeReason")
+            && !p.Key.StartsWith(OfferWorkbookComponentPrefix, StringComparison.OrdinalIgnoreCase)))
+            values[pair.Key.StartsWith("OFFER:", StringComparison.OrdinalIgnoreCase) ? pair.Key[6..] : pair.Key] = pair.Value;
         foreach (var pair in StandardEmployeeValues(employee)) values[pair.Key] = pair.Value;
         values["candidateName"] = (employee.FirstName + " " + employee.LastName).Trim();
         values["salaryComponentsJson"] = JsonSerializer.Serialize(employee.SalaryComponents, Json);
@@ -78,6 +80,14 @@ public sealed partial class RecruitmentDocumentRepository
                     await SaveImportLocationAsync(db, tx, settings.ClientId, user, location);
                     if (location.WorkLocationId.HasValue) proposed.WorkLocationId = location.WorkLocationId.Value;
                     var values = StandardStoredValues(existing is null ? [] : ReadValues(existing.ValuesJson), row, proposed, context);
+                    var offerAmounts = row.Values.Where(pair => pair.Key.StartsWith(OfferWorkbookComponentPrefix, StringComparison.OrdinalIgnoreCase))
+                        .ToDictionary(pair => pair.Key[OfferWorkbookComponentPrefix.Length..], pair => decimal.Parse(pair.Value, CultureInfo.InvariantCulture));
+                    if (offerAmounts.Count > 0)
+                        await ApplyOfferSalaryBreakdownAsync(db, tx, values, new Dictionary<string, string>
+                        {
+                            ["includeSalaryBreakdown"] = settings.IncludeSalaryBreakdown ? "true" : "false",
+                            ["offerSalaryComponentsJson"] = JsonSerializer.Serialize(offerAmounts, Json)
+                        });
                     if (location.WorkLocationId.HasValue) ApplyLocationValues(values, context.Locations.FirstOrDefault(l => l.Id == location.WorkLocationId) ?? location.ProposedWorkLocation!);
                     if (existing is null)
                     {

@@ -11,7 +11,7 @@ public static class WorkspacePermissions
     private static readonly HashSet<string> ComplianceReports=new(StringComparer.OrdinalIgnoreCase)
     {"pf-register","pf-ecr-report","esi-register","pt-register","statutory-summary","tds-register","tax-computation-history","form16-register"};
     private static readonly HashSet<string> BillingReports=new(StringComparer.OrdinalIgnoreCase)
-    {"client-billing-report","payroll-cost-report"};
+    {"client-billing-report","payroll-cost-report","client-billing-final-report"};
 
     public static bool CanReadReport(AuthUser user,string code)=>Has(user,"reports.view")
         ||Has(user,"reports.payroll.view")&&PayrollReports.Contains(code)

@@ -1,0 +1,199 @@
+using Payroll.API.Repositories;
+using static Payroll.API.Repositories.ReportingRepository;
+
+namespace Payroll.API.Tests.Repositories;
+
+public class ClientBillingFinalReportTests
+{
+    private static readonly BillingEmployeeRow Employee = new(1, "2026-07", "Regular", "Regular", "Approved", 11, 1,
+        "TEST001", "Test Employee", "", 31, 31, 11000, 1000, 0, 0, 10000, "Client", 10, "Site", 14000, 31);
+
+    private static BillingComponentLine Line(int id, string code, string name, decimal amount) =>
+        new(id, code, name, "Earning", "", "None", amount, 1);
+
+    private static AdvancedBillingRuleRow Rule(int index, string kind, string code, string basis = "Processed Amount",
+        string rate = "Actual", decimal value = 0, bool commissionBase = false) => new(1, 1, null, "Client rule",
+        18, index, kind, code, "", basis, rate, value, true, commissionBase, "Salary", index);
+
+    private static (List<string> Columns, Dictionary<string, object?> Row) Run(List<BillingEmployeeRow> employees, List<BillingComponentLine> lines,
+        List<BillingConfigRow>? configs = null, List<AdvancedBillingRuleRow>? rules = null, bool enabled = true)
+    {
+        var columns = lines.DistinctBy(l => (l.Category, l.ComponentCode, l.Name))
+            .Select(l => new BillingComponentColumn(l.Category, l.ComponentCode, l.Name, l.SortOrder, l.Name)).ToList();
+        var result = ReportingRepository.BuildFinalBillingReport(employees,
+            lines.ToLookup(l => l.PayRunEmployeeId).ToDictionary(g => g.Key, g => g.ToList()), columns, enabled, configs ?? [], rules ?? []);
+        return (result.Columns, Assert.Single(result.Rows));
+    }
+
+    [Fact]
+    public void Basic_only_commission_uses_saved_components_and_excludes_summary_lines()
+    {
+        var actual = Run([Employee], [
+            Line(11, "BASIC", "Basic", 10000), Line(11, "HRA", "Housing", 1000),
+            Line(11, "NET_PAY", "Net Pay", 10000) with { Category = "Summary" }
+        ], rules: [Rule(1, "Payroll Component", "BASIC", commissionBase: true),
+            Rule(2, "Payroll Component", "HRA"), Rule(3, "Commission", "", "Billable Salary", "Percent", 5)]);
+        Assert.DoesNotContain("Net Pay", actual.Columns);
+        Assert.Equal(500m, actual.Row["Service Charge"]);
+        Assert.Equal(2070m, actual.Row["GST"]);
+        Assert.Equal(13570m, actual.Row["Invoice"]);
+    }
+
+    [Fact]
+    public void Basic_pay_fee_uses_earned_basic_even_when_the_invoice_recovers_all_earnings()
+    {
+        var earnings = Rule(1, "Component Category", "Earning", commissionBase: true);
+        var fee = Rule(2, "Commission", "Service Charge", "Basic Pay", "Percent", 5);
+        var lines = new List<BillingComponentLine> { Line(11, "basic", "Basic salary", 7500), Line(11, "HRA", "Housing", 3500) };
+        var actual = Run([Employee], lines, rules: [earnings, fee]);
+        Assert.Equal(375m, actual.Row["Service Charge"]);
+        Assert.Equal(2047.50m, actual.Row["GST"]);
+        Assert.Equal(13422.50m, actual.Row["Invoice"]);
+
+        var taxExemptFee = Run([Employee], lines, rules: [earnings, fee with { TaxApplicable = false }]);
+        Assert.Equal(1980m, taxExemptFee.Row["GST"]);
+        var priorRule = Run([Employee], lines, rules: [earnings, fee with { BaseType = "Billable Salary" }]);
+        Assert.Equal(550m, priorRule.Row["Service Charge"]);
+    }
+
+    [Fact]
+    public void Component_fee_uses_the_saved_amount_for_its_code_across_payrolls()
+    {
+        var earnings = Rule(1, "Component Category", "Earning", commissionBase: true);
+        var fee = Rule(2, "Commission", "WAGES", "Salary Component", "Percent", 1.48m);
+        var extra = Employee with { PayRunId = 2, PayRunEmployeeId = 12 };
+        var lines = new List<BillingComponentLine>
+        {
+            Line(11, "wages", "Regular pay", 15000m), Line(12, "WAGES", "Wages", 414m),
+            Line(11, "ALLOW", "Wages", 1000m), Line(11, "WAGES", "Subtotal", 15414m) with { Category = "Summary" }
+        };
+        var actual = Run([Employee, extra], lines, rules: [earnings, fee]);
+        Assert.Equal(228.13m, actual.Row["Service Charge"]);
+        Assert.Equal(2995.58m, actual.Row["GST"]);
+        Assert.Equal(19637.71m, actual.Row["Invoice"]);
+
+        var absent = Run([Employee], lines, rules: [earnings, fee with { MatchValue = "MISSING" }]);
+        Assert.Equal(0m, absent.Row["Service Charge"]);
+    }
+
+    [Fact]
+    public void Custom_invoice_adds_the_selected_payroll_components_and_displayed_fee_and_gst()
+    {
+        var lines = new List<BillingComponentLine>
+        {
+            Line(11, "basic", "Basic", 15414m), Line(11, "EPF_ER", "Employer PF", 2003.82m),
+            Line(11, "ESIC_ER", "Employer ESIC", 500.96m),
+            Line(11, "BASIC", "Basic subtotal", 15414m) with { Category = "Summary" }
+        };
+        var rules = new List<AdvancedBillingRuleRow>
+        {
+            Rule(1, "Component Category", "Earning"),
+            Rule(2, "Commission", "BASIC", "Salary Component", "Percent", 1.48m)
+        };
+        var standard = Run([Employee], lines, rules: rules).Row;
+        const string formula = """["component:BASIC","service-charge","gst"]""";
+        var custom = Run([Employee], lines, rules: rules.Select(rule => rule with { InvoiceItemsJson = formula }).ToList()).Row;
+        Assert.Equal(228.13m, custom["Service Charge"]);
+        Assert.Equal(standard["Service Charge"], custom["Service Charge"]);
+        Assert.Equal(standard["GST"], custom["GST"]);
+        var gst = Assert.IsType<decimal>(standard["GST"]);
+        Assert.Equal(15414m + 228.13m + gst, custom["Invoice"]);
+        Assert.Equal(15414m + 2003.82m + 500.96m + 228.13m + gst, standard["Invoice"]);
+    }
+
+    [Fact]
+    public void Site_invoice_uses_its_own_formula_even_with_no_active_cost_lines()
+    {
+        var global = Rule(1, "Component Category", "Earning");
+        var site = global with { HeaderId = 2, WorkLocationId = 10, LineId = 0, InvoiceItemsJson = """["component:BASIC","component:ABSENT"]""" };
+        var lines = new List<BillingComponentLine> { Line(11, "BASIC", "Basic", 7500m), Line(11, "HRA", "Basic", 3500m) };
+        var custom = Run([Employee], lines, rules: [global, site]).Row;
+        Assert.Equal(7500m, custom["Invoice"]);
+        Assert.Equal(0m, custom["GST"]);
+        Assert.Equal(0m, custom["Service Charge"]);
+        var otherSite = Run([Employee with { WorkLocationId = 20 }], lines, rules: [global, site]).Row;
+        Assert.Equal(12980m, otherSite["Invoice"]);
+    }
+
+    [Fact]
+    public void Multiple_runs_for_one_employee_charge_fixed_fee_once_and_keep_one_ctc()
+    {
+        var offCycle = Employee with { PayRunId = 2, RunType = "Off Cycle", PayRunEmployeeId = 12, GrossPay = 0, OneTimeEarnings = 100, OneTimeDeductions = 25, StatutoryDeductions = 0, NetPay = 75, MonthlyCtc = 15000, PresentDays = 0, PayableDays = 0, TotalDays = 31 };
+        var config = new BillingConfigRow(1, 1, null, "Service Charge", "Fixed", 118, true, 18, new(2020,1,1), null);
+        var actual = Run([Employee with { Department = "Sales", PresentDays = 21.5m, PayableDays = 25.5m, TotalDays = 30 }, offCycle],
+            [Line(11, "BASIC", "Basic", 11000), Line(12, "BONUS", "Bonus", 100)], [config]);
+        Assert.Equal(new[] { "Work Location", "Total Days", "Payable Days", "Basic" }, actual.Columns.Skip(2).Take(4));
+        Assert.Equal(30L, actual.Row["Total Days"]);
+        Assert.Equal(25.5m, actual.Row["Payable Days"]);
+        Assert.Equal(11100m, actual.Row["Gross"]);
+        Assert.Equal("Sales", actual.Row["Department"]);
+        Assert.Equal(21.5m, actual.Row["Present Days"]);
+        Assert.Equal(4.5m, actual.Row["LOP Days"]);
+        Assert.Equal(1025m, actual.Row["Total Deductions"]);
+        Assert.Equal(10075m, actual.Row["Net Salary"]);
+        Assert.Equal(14000m, actual.Row["Monthly CTC"]);
+        Assert.Equal(100m, actual.Row["Service Charge"]);
+        Assert.Equal(18m, actual.Row["GST"]);
+        Assert.Equal(118m, actual.Row["Invoice"]);
+    }
+
+    [Fact]
+    public void Genuine_zeroes_survive_but_unpriced_sites_and_missing_configuration_are_blank()
+    {
+        var fee = new BillingConfigRow(1, 1, null, "Service Charge", "Fixed", 0, false, 18, new(2020,1,1), null);
+        Assert.Equal(0m, Run([Employee], [], [fee]).Row["Invoice"]);
+        Assert.Null(Run([Employee], []).Row["Invoice"]);
+        Assert.Null(Run([Employee], [], [fee], enabled: false).Row["Invoice"]);
+        var split = Employee with { WorkLocationId = 0, SplitSiteIds = [10, 20], WorkLocationName = "A, B" };
+        Assert.Null(Run([split], [], [fee, fee with { WorkLocationId = 10, Value = 500 }]).Row["Invoice"]);
+        Assert.Equal(0m, Run([split], [], [fee]).Row["Invoice"]);
+    }
+
+    [Fact]
+    public void Component_names_cannot_overwrite_each_other_or_the_report_totals()
+    {
+        var actual = Run([Employee with { PayableDays = 0 }], [Line(11, "A", "Rate", 50), Line(11, "B", "Rate", 75),
+            Line(11, "C", "Gross", 100), Line(11, "D", "Payable Days", 5)]);
+        Assert.Equal(0m, actual.Row["Payable Days"]);
+        Assert.Equal(5m, actual.Row["Payable Days (D)"]);
+        Assert.Equal(50m, actual.Row["Rate (A)"]);
+        Assert.Equal(75m, actual.Row["Rate (B)"]);
+        Assert.Equal(100m, actual.Row["Gross (C)"]);
+        Assert.Equal(11000m, actual.Row["Gross"]);
+    }
+
+    [Fact]
+    public void Identifiers_keep_leading_zeroes_and_do_not_replace_a_numeric_esic_component()
+    {
+        var employee = Employee with { Identifiers = new(1, "00123000000000000001", "BANK0000001", "000000000012", "0000000012", "Example Bank") };
+        var actual = Run([employee], [Line(11, "ESI_EE", "ESIC", 115.60m)]);
+        Assert.Equal(new[] { "Account No.", "IFSC", "UAN", "ESIC" }, actual.Columns.TakeLast(4));
+        Assert.Equal("00123000000000000001", actual.Row["Account No."]);
+        Assert.Equal("BANK0000001", actual.Row["IFSC"]);
+        Assert.Equal("000000000012", actual.Row["UAN"]);
+        Assert.Equal("0000000012", actual.Row["ESIC"]);
+        Assert.Equal("Example Bank", actual.Row["Bank Name"]);
+        Assert.Equal(115.60m, actual.Row["ESIC (ESI_EE)"]);
+
+        var missing = Run([Employee], []).Row;
+        Assert.Null(missing["Account No."]);
+        Assert.Null(missing["ESIC"]);
+    }
+
+    [Fact]
+    public void Optional_fields_are_separate_and_preserve_same_named_salary_components()
+    {
+        var empty = BuildFinalBillingReport([], [], [], false, [], []);
+        Assert.Equal(new[] { "Department", "Present Days", "LOP Days", "Total Deductions", "Bank Name" }, empty.OptionalColumns);
+        Assert.Empty(empty.Columns.Intersect(empty.OptionalColumns!));
+        var actual = Run([Employee with { PresentDays = null, PayableDays = 32 }], [Line(11, "DEP", "Department", 15)]);
+        Assert.Contains("Department (DEP)", actual.Columns);
+        Assert.Equal(15m, actual.Row["Department (DEP)"]);
+        Assert.Null(actual.Row["Present Days"]);
+        Assert.Equal(0m, actual.Row["LOP Days"]);
+
+        var adjustmentOnly = Run([Employee with { RunType = "Off Cycle", PresentDays = 0, PayableDays = 0 }], []);
+        Assert.Null(adjustmentOnly.Row["Present Days"]);
+        Assert.Null(adjustmentOnly.Row["LOP Days"]);
+    }
+}

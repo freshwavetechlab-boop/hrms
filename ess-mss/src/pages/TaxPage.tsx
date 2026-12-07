@@ -1,11 +1,17 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { LoadState, TaxDeclarationSection, TaxPortal, User } from '../types'
 import { essApi } from '../services/essApi'
+import { usePeopleHubRewards } from '../peoplehub/PeopleHubRewards'
+import { usePeopleHub } from '../peoplehub/PeopleHubLanguage'
+import { ClassicPageActions } from '../components/ClassicPageActions'
 
 const money = (value: number | undefined) => Number(value || 0).toLocaleString('en-IN')
 const date = (value?: string) => value ? new Date(value).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : 'Not set'
 
 export function TaxPage({ user }: { user: User }) {
+  const reward = usePeopleHubRewards()
+  const { enabled } = usePeopleHub()
+  const submissionInFlight = useRef(false)
   const [portal, setPortal] = useState<TaxPortal | null>(null)
   const [state, setState] = useState<LoadState>('loading')
   const [regime, setRegime] = useState<'Old' | 'New'>('New')
@@ -23,17 +29,35 @@ export function TaxPage({ user }: { user: User }) {
     setMessage('')
     await essApi.saveTaxRegime(regime).then(() => { setMessage('Regime selection saved.'); load() }).catch(error => setMessage(error.message))
   }
-  const saveDeclarations = async (phase: 'Planned' | 'Actual') => {
+  const saveDeclarations = async (phase: 'Planned' | 'Actual', source: HTMLElement) => {
+    if (enabled && submissionInFlight.current) return
+    if (enabled) submissionInFlight.current = true
     setMessage('')
     const lines = sections.map(item => ({ sectionId: item.sectionId, amount: Number((phase === 'Actual' ? item.actualAmount : item.plannedAmount) || 0), remarks: item.remarks || '' }))
-    await essApi.saveTaxDeclarations(phase, lines).then(() => { setMessage(portal?.requiresApproval ? `${phase} declaration submitted for approval.` : `${phase} declaration saved.`); load() }).catch(error => setMessage(error.message))
+    try {
+      await essApi.saveTaxDeclarations(phase, lines)
+      reward('submission', source)
+      setMessage(portal?.requiresApproval ? `${phase} declaration submitted for approval.` : `${phase} declaration saved.`)
+      void load()
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : String(error))
+    } finally {
+      if (enabled) submissionInFlight.current = false
+    }
   }
   const updateSection = (sectionId: number, patch: Partial<TaxDeclarationSection>) => setSections(current => current.map(item => item.sectionId === sectionId ? { ...item, ...patch } : item))
 
   if (state === 'loading') return <section className="tax-workspace"><div className="empty-work"><span>Loading tax workspace...</span></div></section>
   if (state === 'error' || !portal) return <section className="tax-workspace"><div className="empty-work"><b>Tax information is unavailable.</b><span>Please contact payroll if this continues.</span></div></section>
 
+  const taxNavigation = <div className="tax-top-tabs" role="group" aria-label="Tax workspace view">
+    {(['Regime', 'Planned', 'Actual'] as const).map(item => <button type="button" key={item} aria-pressed={tab === item} className={tab === item ? 'active' : ''} onClick={() => setTab(item)}>
+      {item === 'Regime' ? 'Regime selection' : item === 'Planned' ? 'IT Declaration' : 'POI'}
+    </button>)}
+  </div>
+
   return <section className="tax-workspace">
+    {!enabled && <ClassicPageActions>{taxNavigation}</ClassicPageActions>}
     <div className={`tax-guidance ${portal.enabled ? 'open' : 'closed'}`}><b>{portal.enabled ? 'Guidance' : 'Not available'}</b><span>{portal.message || 'Tax self-service is available.'}</span>{message && <em>{message}</em>}</div>
     <div className="tax-status-grid">
       <article><span>Regime cutoff</span><b>{date(portal.regimeSelectionCutoff)}</b></article>
@@ -41,7 +65,7 @@ export function TaxPage({ user }: { user: User }) {
       <article><span>POI window</span><b>{date(portal.actualDeclarationStart)} - {date(portal.actualDeclarationEnd)}</b></article>
       <article><span>Approval</span><b>{portal.requiresApproval ? 'Required' : 'Not required'}</b></article>
     </div>
-    <div className="tax-top-tabs">{(['Regime', 'Planned', 'Actual'] as const).map(item => <button type="button" key={item} className={tab === item ? 'active' : ''} onClick={() => setTab(item)}>{item === 'Regime' ? 'Regime selection' : item === 'Planned' ? 'IT Declaration' : 'POI'}</button>)}</div>
+    {enabled && taxNavigation}
     {tab === 'Regime' && <div className="tax-panels">
       <section className="tax-primary-panel">
         <h4>Regime selection</h4>
@@ -62,7 +86,7 @@ export function TaxPage({ user }: { user: User }) {
   </section>
 }
 
-function DeclarationPanel({ portal, sections, phase, canEdit, message, updateSection, saveDeclarations }: { portal: TaxPortal; sections: TaxDeclarationSection[]; phase: 'Planned' | 'Actual'; canEdit: boolean; message: string; updateSection: (sectionId: number, patch: Partial<TaxDeclarationSection>) => void; saveDeclarations: (phase: 'Planned' | 'Actual') => void }) {
+function DeclarationPanel({ portal, sections, phase, canEdit, message, updateSection, saveDeclarations }: { portal: TaxPortal; sections: TaxDeclarationSection[]; phase: 'Planned' | 'Actual'; canEdit: boolean; message: string; updateSection: (sectionId: number, patch: Partial<TaxDeclarationSection>) => void; saveDeclarations: (phase: 'Planned' | 'Actual', source: HTMLElement) => void }) {
   return <section className="tax-declaration-card">
       <h4>{phase === 'Planned' ? 'IT Declaration' : 'Proof of Investment'}</h4>
       <p>{message}{phase === 'Actual' && portal.poiProcessingMonth ? ` POI processing month: ${portal.poiProcessingMonth}.` : ''}</p>
@@ -77,6 +101,6 @@ function DeclarationPanel({ portal, sections, phase, canEdit, message, updateSec
         </article>)}
         {!sections.length && <div className="empty-work"><b>No declaration sections available.</b><span>{portal.declarationRequired ? `Payroll has not opened any sections for FY ${portal.financialYear}.` : 'Selected regime does not require investment declarations.'}</span></div>}
       </div>
-      <div className="tax-panel-footer"><span>{portal.requiresApproval ? 'Submission will go to payroll for approval.' : 'Submission will be accepted directly.'}</span><button type="button" disabled={!canEdit || !sections.length} onClick={() => saveDeclarations(phase)}>Submit {phase === 'Planned' ? 'IT Declaration' : 'POI'}</button></div>
+      <div className="tax-panel-footer"><span>{portal.requiresApproval ? 'Submission will go to payroll for approval.' : 'Submission will be accepted directly.'}</span><button type="button" disabled={!canEdit || !sections.length} onClick={event => saveDeclarations(phase, event.currentTarget)}>Submit {phase === 'Planned' ? 'IT Declaration' : 'POI'}</button></div>
     </section>
 }

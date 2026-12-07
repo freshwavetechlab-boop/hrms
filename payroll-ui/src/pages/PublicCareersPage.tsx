@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { ArrowRightOutlined, BankOutlined, CheckCircleOutlined, CheckOutlined, ClearOutlined, ClockCircleOutlined, EnvironmentOutlined, FileTextOutlined, LaptopOutlined, LockOutlined, MailOutlined, PhoneOutlined, SafetyCertificateOutlined, TeamOutlined } from '@ant-design/icons'
 import { Alert, Button, Card, Checkbox, Form, Input, Modal, Popconfirm, Result, Skeleton, Space, Tag } from 'antd'
 import RecruitmentDynamicForm, { validateDynamicForm } from '../components/RecruitmentDynamicForm'
+import { mergeResumeSuggestions, useDraftResumePrefill } from '../hooks/useDraftResumePrefill'
 import { useToast } from '../components/ToastProvider'
 import CandidateTrackerStatus from '../components/CandidateTrackerStatus'
 import { getPublicOrganizationBrand } from '../services/settingsService'
@@ -45,6 +46,7 @@ export default function PublicCareersPage({ slug: suppliedSlug }: Props) {
   const [filePreview, setFilePreview] = useState<{ name: string; text: string } | null>(null)
   const [result, setResult] = useState<{ applicationCode: string; message: string; status?: string } | null>(null)
   const [processingStatus, setProcessingStatus] = useState<PublicApplicationProcessingStatus | null>(null)
+  useDraftResumePrefill(result ? undefined : session?.sessionToken, files, setFiles, setValues)
   const [trackingOpen, setTrackingOpen] = useState(false)
   const [idempotencyKey] = useState(() => typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `application-${Date.now()}-${Math.random().toString(36).slice(2)}`)
 
@@ -115,11 +117,13 @@ export default function PublicCareersPage({ slug: suppliedSlug }: Props) {
     if (!session) return { ok: false, error: 'Start the application before uploading files.' }
     const response = await uploadPublicApplicationFile(session.sessionToken, field.id, file, metadata, onProgress)
     if (response.ok && response.data) {
-      setFiles(current => [...current, { ...response.data, fieldId: response.data.fieldId || field.id }])
+      const attached = response.data
+      setFiles(current => current.some(item => item.attachmentPublicId === attached.attachmentPublicId)
+        ? current : [...current, { ...attached, fieldId: attached.fieldId || field.id }])
       if (response.data.suggestedValues?.length) {
         setValues(current => mergeResumeSuggestions(current, response.data!.suggestedValues!))
         setResumePrefill({ status: 'success', message: 'Resume parsed. Please review the prefilled details before submitting.' })
-      } else if (response.data.parsingStatus && !['Parsed', 'NotApplicable'].includes(response.data.parsingStatus)) {
+      } else if (response.data.parsingStatus && !['Parsed', 'NotApplicable', 'Pending'].includes(response.data.parsingStatus)) {
         setResumePrefill({ status: 'warning', message: response.data.parsingError || 'Resume uploaded. Complete the remaining details manually.' })
       }
       setValidationError('')
@@ -145,9 +149,13 @@ export default function PublicCareersPage({ slug: suppliedSlug }: Props) {
     if (!publicId) return { ok: false, error: 'The uploaded file reference is unavailable.' }
     const response = await deletePublicApplicationFile(session.sessionToken, file.fieldId, publicId)
     if (!response.ok) return { ok: false, error: response.error || 'Unable to remove this file.' }
-    const suggestedFieldIds = new Set((file.suggestedValues ?? []).map(value => value.fieldId))
-    const initialValues = (session.initialValues ?? []).filter(value => suggestedFieldIds.has(value.fieldId))
-    setValues(current => [...current.filter(value => !suggestedFieldIds.has(value.fieldId)), ...initialValues])
+    const suggestions = new Map(file.suggestedValues?.map(value => [value.fieldId, value]))
+    setValues(current => current.flatMap(value => {
+      const suggestion = suggestions.get(value.fieldId)
+      if (!suggestion || value.textValue !== suggestion.textValue || value.integerValue !== suggestion.integerValue
+        || value.decimalValue !== suggestion.decimalValue) return [value]
+      return (session.initialValues ?? []).filter(initial => initial.fieldId === value.fieldId)
+    }))
     setFiles(current => current.filter(item => (item.attachmentPublicId || item.publicId) !== publicId))
     setResumePrefill(null)
     setValidationError('')
@@ -356,19 +364,4 @@ function CareersBrand({ name, logo }: { name?: string; logo?: string }) {
     <div className="careers-company">{logo ? <img className="careers-organization-logo" src={logo} alt={`${organization} logo`} /> : <span className="careers-company-mark" aria-hidden="true">{initials || <BankOutlined />}</span>}<div><b>{organization}</b><span>Careers & opportunities</span></div></div>
     <span className="careers-header-note"><LockOutlined /> Candidate application</span>
   </header>
-}
-
-function mergeResumeSuggestions(current: PublicFormValue[], suggestions: PublicFormValue[]) {
-  const next = new Map(current.map(value => [value.fieldId, value]))
-  for (const suggestion of suggestions) {
-    const existing = next.get(suggestion.fieldId)
-    const alreadyFilled = Boolean(existing?.textValue?.trim())
-      || existing?.integerValue != null
-      || existing?.decimalValue != null
-      || Boolean(existing?.dateValue || existing?.dateTimeValue)
-      || existing?.booleanValue != null
-      || Boolean(existing?.selectedOptionIds?.length || existing?.selectedOptionValues?.length)
-    if (!alreadyFilled) next.set(suggestion.fieldId, suggestion)
-  }
-  return [...next.values()]
 }

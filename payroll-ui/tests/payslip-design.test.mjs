@@ -5,7 +5,7 @@ import ts from 'typescript'
 
 const source = fs.readFileSync(new URL('../src/utils/payslipDesign.ts', import.meta.url), 'utf8')
 const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText
-const { payslipDesignIssues, payslipDesignPeriodIssues, payslipDesignPeriodLabel, payslipDesignPeriodRequest, payslipDesignPreviewIssues, payslipDesignScopeCapabilityIssues, newestClientExcelPayslip, movePayslipDesignField, nativePayslipKind, matchingPayslipComponent, payslipSalaryTemplateNames, PayslipPreviewLease } = await import('data:text/javascript;base64,' + Buffer.from(compiled).toString('base64'))
+const { payslipDesignIssues, payslipDesignPeriodIssues, payslipDesignPeriodLabel, payslipDesignPeriodRequest, payslipDesignPreviewIssues, payslipDesignScopeCapabilityIssues, activeClientPayslip, applySavedPayslip, payslipNameConflict, movePayslipDesignField, nativePayslipKind, matchingPayslipComponent, payslipSalaryTemplateNames, PayslipPreviewLease } = await import('data:text/javascript;base64,' + Buffer.from(compiled).toString('base64'))
 const info = { sourceColumn: 1, label: 'Designation', kind: 'info', nativeCode: '', infoToken: 'DESIGNATION', visible: true }
 const earning = { sourceColumn: 2, label: 'Basic Pay', kind: 'earning', nativeCode: 'BASIC', infoToken: '', visible: true }
 const employer = { sourceColumn: 3, label: 'EPF employer', kind: 'employer', nativeCode: 'EPFER', infoToken: '', visible: true }
@@ -136,7 +136,7 @@ test('synthetic layout preview allows unmapped fields while actual save still re
   assert.ok(payslipDesignPreviewIssues(data, [{ ...fields[0], label: 'Invented' }, ...fields.slice(1)], 907).length)
   assert.ok(payslipDesignPreviewIssues(data, [fields[0], { ...fields[1], nativeCode: 'UNKNOWN' }, fields[2]], 907).length)
 })
-test('explicit client choice restores only its newest active managed design without mutating legacy rows', () => {
+test('client selection restores the active template across themes and excludes shared defaults', () => {
   const rows = [
     { id: 100, clientId: '907', theme: 'Excel Payslip', active: true },
     { id: 200, clientId: '908', theme: 'Excel Payslip', active: true },
@@ -144,13 +144,30 @@ test('explicit client choice restores only its newest active managed design with
     { id: 400, clientId: '907', theme: 'Excel Payslip', active: false },
     { id: 500, clientId: '0', theme: 'Excel Payslip', active: true },
     { id: 150, clientId: '907', theme: 'Excel Payslip', active: true },
+    { id: 600, clientId: '907', theme: 'Classic', active: true, sharedTemplate: true },
   ]
   const original = structuredClone(rows)
-  assert.equal(newestClientExcelPayslip(rows, 907), rows[5])
-  assert.equal(newestClientExcelPayslip(rows, 908), rows[1])
-  assert.equal(newestClientExcelPayslip(rows, 0), undefined)
-  assert.equal(newestClientExcelPayslip(rows, 909), undefined)
+  assert.equal(activeClientPayslip(rows, 907), rows[2])
+  assert.equal(activeClientPayslip(rows, 908), rows[1])
+  assert.equal(activeClientPayslip(rows, 0), undefined)
+  assert.equal(activeClientPayslip(rows, 909), undefined)
   assert.deepEqual(rows, original)
+})
+test('name checks include inactive designs while activation is local to the owning client', () => {
+  const rows = [
+    { id: 20, clientId: '907:Alpha', name: 'Monthly  payslip', active: false },
+    { id: 21, clientId: '907', name: 'Quarterly', active: true },
+    { id: 22, clientId: '908', name: 'Quarterly', active: true },
+    { id: 23, clientId: '907', name: 'Global', active: true, sharedTemplate: true },
+  ]
+  assert.equal(payslipNameConflict(rows, 907, ' monthly PAYSLIP '), true)
+  assert.equal(payslipNameConflict(rows, 907, 'Quarterly', 20), true)
+  assert.equal(payslipNameConflict(rows, 907, 'Monthly payslip', 20), false)
+  assert.equal(payslipNameConflict(rows, 907, 'Global'), false)
+  assert.equal(payslipNameConflict(rows, 908, 'monthly payslip'), false)
+  const next = applySavedPayslip(rows, { ...rows[0], active: true })
+  assert.deepEqual(next.filter(row => row.active).map(row => row.id).sort(), [20, 22, 23])
+  assert.equal(next.length, rows.length)
 })
 test('reordering preserves fields, original data and boundary order', () => {
   const fields = catalog().fields

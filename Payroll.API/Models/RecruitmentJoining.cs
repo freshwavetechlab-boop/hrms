@@ -31,6 +31,7 @@ public sealed class RecruitmentJoiningCandidate
     public int WorkLocationId { get; set; }
     public DateTime ProposedJoiningDate { get; set; }
     public decimal OfferedCtc { get; set; }
+    public RecruitmentRosterOfferPay? ReleasedOfferPay { get; set; }
     public string Currency { get; set; } = "INR";
     public string OfferStatus { get; set; } = "Accepted";
     public int? EmployeeId { get; set; }

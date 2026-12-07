@@ -47,8 +47,9 @@ WHERE input.ReleaseId=@ReleaseId AND input.ClientId=@ClientId
             || OfferRenderSetupHash(snapshot.TemplateBody, snapshot.LogoBytes, snapshot.SignatureBytes) != snapshot.SetupHash)
             throw new InvalidOperationException("The saved offer inputs could not be verified.");
 
-        var result = new LayoutDocumentPdfService().Create(snapshot.TemplateBody, ReadValues(snapshot.ValuesJson),
-            snapshot.LogoBytes, draft: false, signatureAndStamp: snapshot.SignatureBytes);
+        var values = ReadValues(snapshot.ValuesJson);
+        var result = new LayoutDocumentPdfService().Create(snapshot.TemplateBody, values,
+            snapshot.LogoBytes, draft: false, signatureAndStamp: snapshot.SignatureBytes, salaryBreakdown: OfferSalaryLines(values));
         if (result.Bytes is null || !IsOfferPdf(result.Bytes))
             throw new InvalidOperationException("The saved offer PDF could not be generated. " + result.Error);
         return result.Bytes;

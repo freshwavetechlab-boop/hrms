@@ -23,6 +23,13 @@
 .employee-mail-contact-photo { display: flex; flex: 0 0 auto; padding: 3px; border: 1px solid #dfe7f1; border-radius: 50%; background: #f4f7fb; }
 .employee-mail-contact-photo .ant-avatar .anticon { font-size: 38px; }
 .employee-mail-contact-state { display: grid; flex: 1; min-width: 0; place-items: center; }
+.employee-mail-workspace-drawer .ant-drawer-body { flex-direction: column; }
+.employee-mail-templates { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin-bottom: 6px; }
+.employee-mail-templates > label { font-size: 12px; font-weight: 600; }
+.employee-mail-templates > .ant-select { width: min(350px, 100%); }
+.employee-mail-templates > .ant-alert { flex-basis: 100%; }
+.employee-mail-template-preview { width: 100%; overflow-wrap: anywhere; }
+.employee-mail-template-preview p { margin: 0; }
 
 .employee-mail-channels,
 .employee-mail-channels > .ant-tabs-content-holder,

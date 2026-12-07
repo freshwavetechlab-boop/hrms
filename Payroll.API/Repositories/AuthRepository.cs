@@ -755,11 +755,13 @@ SELECT @UserId, Id FROM authroles WHERE Code = 'employee';", new { UserId = resu
         var row = await connection.QueryFirstOrDefaultAsync<AuthUserRecord>($"SELECT {AuthUserRecordColumns} FROM authusers WHERE Id=@UserId AND IsActive=TRUE", new { UserId = userId });
         if (row is null) return (null, "User was not found.");
         if (!VerifyPassword(currentPassword, row.PasswordHash)) return (null, "Current password is incorrect.");
-        await connection.ExecuteAsync("UPDATE authusers SET PasswordHash=@PasswordHash, MustChangePassword=FALSE WHERE Id=@UserId", new { UserId = userId, PasswordHash = HashPassword(newPassword.Trim()) });
+        var changed = await connection.ExecuteAsync("UPDATE authusers SET PasswordHash=@PasswordHash, MustChangePassword=FALSE WHERE Id=@UserId AND IsActive=TRUE AND PasswordHash=@PreviousHash",
+            new { UserId = userId, PreviousHash = row.PasswordHash, PasswordHash = HashPassword(newPassword.Trim()) });
+        if (changed == 0) return (null, "Your login changed. Sign in again before changing the password.");
         return (await BuildUserAsync(connection, userId), null);
     }
 
-    public async Task<AuthUser?> SaveUserAsync(SaveAuthUserRequest request, int? actorClientId = null)
+    public async Task<AuthUser?> SaveUserAsync(SaveAuthUserRequest request, int? actorClientId = null, bool canResetDirectoryPassword = false)
     {
         NormalizeClientAccess(request, actorClientId);
         await using var connection = CreateConnection();
@@ -773,6 +775,16 @@ SELECT @UserId, Id FROM authroles WHERE Code = 'employee';", new { UserId = resu
             previousUser = await connection.QuerySingleOrDefaultAsync<AuthUserRecord>(
                 $"SELECT {AuthUserRecordColumns} FROM authusers WHERE Id=@Id FOR UPDATE", new { request.Id }, transaction)
                 ?? throw new InvalidOperationException("The selected user was not found.");
+            if (!canResetDirectoryPassword && !string.IsNullOrWhiteSpace(request.Password)
+                && (request.EmployeeId > 0 || request.Roles.Any(role => role.Trim().ToLowerInvariant() is "employee" or "mss_manager")
+                    || await connection.ExecuteScalarAsync<bool>("""
+                        SELECT EXISTS(SELECT 1 FROM authusers u WHERE u.Id=@Id AND (
+                            u.EmployeeId>0
+                            OR EXISTS(SELECT 1 FROM authuserroles ur JOIN authroles r ON r.Id=ur.RoleId
+                                      WHERE ur.UserId=u.Id AND r.Code IN ('employee','mss_manager'))
+                            OR EXISTS(SELECT 1 FROM employees e WHERE e.ReportingManagerUserId=u.Id)))
+                        """, new { request.Id }, transaction)))
+                throw new UnauthorizedAccessException("Only a Super Admin can reset an employee or reporting manager password.");
         }
         if (request.ClientAccessMode == "Selected")
         {
@@ -1072,12 +1084,20 @@ WHERE u.Id <> @Id AND u.IsActive = TRUE AND u.ClientId IS NULL AND u.ClientAcces
                 throw new InvalidOperationException("At least one active security administrator is required.");
         }
 
-        await connection.ExecuteAsync("DELETE FROM authsessions WHERE UserId=@Id", new { Id = id }, transaction);
-        await connection.ExecuteAsync("DELETE FROM authuser_recruitment_locations WHERE UserId=@Id", new { Id = id }, transaction);
-        await connection.ExecuteAsync("DELETE FROM authuserroles WHERE UserId=@Id", new { Id = id }, transaction);
-        var affected = await connection.ExecuteAsync("DELETE FROM authusers WHERE Id=@Id", new { Id = id }, transaction);
+        var affected = await DeleteUserRecordsAsync(connection, transaction, id);
         await transaction.CommitAsync();
         return affected > 0;
+    }
+
+    internal static async Task<int> DeleteUserRecordsAsync(MySqlConnection connection, MySqlTransaction transaction, int id)
+    {
+        var args = new { id };
+        await connection.ExecuteAsync("""
+            DELETE FROM authsessions WHERE UserId=@id;
+            DELETE FROM authuser_recruitment_locations WHERE UserId=@id;
+            DELETE FROM authuserroles WHERE UserId=@id;
+            """, args, transaction);
+        return await connection.ExecuteAsync("DELETE FROM authusers WHERE Id=@id", args, transaction);
     }
 
     public async Task<bool> DeleteRoleAsync(int id, int? actorClientId = null)

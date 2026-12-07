@@ -251,16 +251,33 @@ export const createInternalApplicationSession = (postingId: number, request: Sta
 export const savePublicApplicationValues = (token: string, values: PublicFormValue[]) =>
   putJson(`${publicBase}/sessions/${encodeURIComponent(token)}/values`, { values }, null as unknown)
 
-export const uploadPublicApplicationFile = (token: string, fieldId: number, file: File, metadata: PublicUploadMetadata, onProgress: (percent: number) => void) => {
+export const uploadPublicApplicationFile = async (token: string, fieldId: number, file: File, metadata: PublicUploadMetadata, onProgress: (percent: number) => void) => {
   const body = new FormData()
   body.append('file', file)
   appendUploadMetadata(body, metadata)
-  return postFormWithProgress<PublicUploadedFile>(`${publicBase}/sessions/${encodeURIComponent(token)}/files/${fieldId}`, body, null as unknown as PublicUploadedFile, onProgress,
-    660000, 'File upload or resume parsing took too long. Check the attachment already shown in your application before uploading again.')
+  const path = `${publicBase}/sessions/${encodeURIComponent(token)}/files/${fieldId}`
+  const response = await postFormWithProgress<PublicUploadedFile | null>(path, body, null, onProgress,
+    660000, 'Upload confirmation timed out.', { toast: false })
+  if (response.ok && response.data) return response
+  const uncertain = response.status === 0 || response.status >= 500 || (response.status >= 200 && response.status < 300)
+  if ((uncertain || response.status === 400) && !metadata.documentNumber && !metadata.issueDate && !metadata.expiryDate
+      && file.size <= 10 * 1024 * 1024 && globalThis.crypto?.subtle) {
+    try {
+      const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', await file.arrayBuffer()))
+      const digest = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+      const receipt = await getJsonResult<PublicUploadedFile | null>(`${path}/receipt?digest=${digest}`, null, { loader: false, cache: 'no-store' })
+      if (receipt.ok && receipt.data) return receipt
+    } catch { /* The original upload feedback is still available if the browser cannot read the file. */ }
+  }
+  return uncertain ? { ...response, ok: false, error: 'We could not confirm the attachment. Keep this form open, check your connection and select the same file again.' } : response
 }
 
 export const fetchPublicApplicationFile = (token: string, fieldId: number, publicId: string) =>
   apiRequest(`${publicBase}/sessions/${encodeURIComponent(token)}/files/${fieldId}/${encodeURIComponent(publicId)}/content`, { loader: false })
+
+export const getDraftResumePrefill = (token: string, fieldId: number, publicId: string, signal: AbortSignal) =>
+  postJson(`${publicBase}/sessions/${encodeURIComponent(token)}/files/${fieldId}/${encodeURIComponent(publicId)}/prefill`,
+    {}, null as Pick<PublicUploadedFile, 'parsingStatus' | 'suggestedValues' | 'previewText'> | null, { signal, loader: false, toast: false })
 
 export const deletePublicApplicationFile = (token: string, fieldId: number, publicId: string) =>
   deleteJson(`${publicBase}/sessions/${encodeURIComponent(token)}/files/${fieldId}/${encodeURIComponent(publicId)}`, null, { toast: false, loader: false })

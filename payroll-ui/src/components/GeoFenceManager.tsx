@@ -186,7 +186,11 @@ function GeoFenceForm(p: {
     <Row gutter={12}>
       <Col xs={24} md={8}><Form.Item label="Latitude" required><InputNumber min={-90} max={90} step={0.0000001} value={p.form.latitude} onChange={value => p.set('latitude', Number(value ?? 0))} style={{ width: '100%' }} /></Form.Item></Col>
       <Col xs={24} md={8}><Form.Item label="Longitude" required><InputNumber min={-180} max={180} step={0.0000001} value={p.form.longitude} onChange={value => p.set('longitude', Number(value ?? 0))} style={{ width: '100%' }} /></Form.Item></Col>
-      <Col xs={24} md={8}><Form.Item label="Radius meters" required><InputNumber min={25} max={5000} value={p.form.radiusMeters} onChange={value => p.set('radiusMeters', Number(value ?? 0))} style={{ width: '100%' }} /></Form.Item></Col>
+      <Col xs={24} md={8}>
+        <Form.Item label="Radius meters" required extra={`ESS web requires GPS accuracy of ${Math.max(100, p.form.radiusMeters)} m or better.`}>
+          <InputNumber min={25} max={5000} value={p.form.radiusMeters} onChange={value => p.set('radiusMeters', Number(value ?? 0))} style={{ width: '100%' }} />
+        </Form.Item>
+      </Col>
       <Col xs={24} md={8}><Form.Item label="GPS tolerance meters"><InputNumber min={0} max={500} value={p.form.gpsToleranceMeters} onChange={value => p.set('gpsToleranceMeters', Number(value ?? 0))} style={{ width: '100%' }} /></Form.Item></Col>
     </Row>
 

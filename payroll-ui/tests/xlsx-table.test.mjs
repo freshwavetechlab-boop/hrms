@@ -7,6 +7,12 @@ import ts from 'typescript'
 const exports = {}
 new Function('exports', ts.transpileModule(readFileSync(new URL('../src/utils/xlsx.ts', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText)(exports)
 const { buildXlsxBlob: build } = exports
+const billing = {}
+new Function('exports', 'require', ts.transpileModule(readFileSync(new URL('../src/utils/clientBillingFinalWorkbook.ts', import.meta.url), 'utf8'),
+  { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText)(billing, path => {
+  assert.equal(path, './xlsx')
+  return exports
+})
 async function unzip(blob) {
   const bytes = new Uint8Array(await blob.arrayBuffer()), view = new DataView(bytes.buffer), decoder = new TextDecoder(), files = new Map()
   let offset = 0
@@ -20,6 +26,134 @@ async function unzip(blob) {
   return files
 }
 const fixture = () => ({ name: 'Employees', rows: [['Employee code', 'Monthly amount', 'Calculated HRA'], ['SYN001', 10000, { value: 1000, formula: 'B2*10%', type: 'number' }], ['SYN002', 0, { value: 0, formula: 'B3*10%', type: 'number' }]], table: { name: 'EmployeeInputs_1', columns: [{ name: 'Employee code' }, { name: 'Monthly amount' }, { name: 'Calculated HRA', formula: 'B2*10%' }] }, freezeRows: 1 })
+
+test('billing report preserves its dynamic header, typed employee results and missing billing amounts', async () => {
+  const columns = ['Employee Code', 'Employee Name', 'Work Location', 'Total Days', 'Payable Days', 'Employee EPF', 'Service Charge', 'GST', 'Invoice']
+  const headers = [{ label: 'Client', value: 'District & Office' }, { label: 'Company', value: '=Test' }, { label: 'Month', value: billing.billingMonthLabel('2026-09') }]
+  const rows = [{ 'Employee Code': '001', 'Total Days': 31, 'Payable Days': 25.5, 'Employee EPF': 100.51, 'Service Charge': 0, 'GST': null, Invoice: null }]
+  const files = await unzip(build([billing.clientBillingFinalSheet(headers, columns, rows)]))
+  const sheet = files.get('xl/worksheets/sheet1.xml')
+  assert.match(sheet, /r="A1"[^>]*t="inlineStr".*?>Client<\/t>/)
+  assert.match(sheet, /District &amp; Office/)
+  assert.match(sheet, /Sep-26/)
+  assert.match(sheet, /<mergeCell ref="D4:I4"\/>/)
+  assert.match(sheet, /r="A6"[^>]* t="inlineStr"><is><t xml:space="preserve">001<\/t>/)
+  assert.match(sheet, /r="D6"[^>]*><v>31<\/v>/)
+  assert.match(sheet, /r="E6"[^>]*><v>25\.5<\/v>/)
+  assert.match(sheet, /r="F6"[^>]*><v>100\.51<\/v>/)
+  assert.match(sheet, /r="G6"[^>]*><v>0<\/v>/)
+  assert.match(sheet, /r="H6"[^>]* t="inlineStr"><is><t xml:space="preserve"><\/t>/)
+  assert.match(sheet, /r="E7"[^>]*><f>SUM\(E6:E6\)<\/f><v>25\.5<\/v>/)
+  assert.match(sheet, /r="F7"[^>]*><f>SUM\(F6:F6\)<\/f><v>100\.51<\/v>/)
+  assert.match(files.get('xl/styles.xml'), /fgColor rgb="FFFFFF00"/)
+  assert.match(files.get('xl/styles.xml'), /textRotation="90"/)
+})
+
+test('billing totals only add supplied days and amounts, and export identifiers as text', async () => {
+  const columns = ['Employee Code', 'Employee Name', 'Work Location', 'Total Days', 'Payable Days', 'Basic', 'Account No.', 'IFSC', 'UAN', 'ESIC', 'GST', 'Invoice']
+  const headers = [{ label: 'Client', value: 'Example' }, { label: 'Company', value: 'Example' }, { label: 'Month', value: 'Jul-26' }]
+  const employees = [
+    { 'Employee Code': '001', 'Total Days': 31, 'Payable Days': 25.5, Basic: 0.1, 'Account No.': '000123456789012345', IFSC: 'ABCD0000001', UAN: '000012345678', ESIC: '0000012345', GST: 0, Invoice: null },
+    { 'Employee Code': '002', 'Total Days': 31, 'Payable Days': 0, Basic: 0.2, 'Account No.': 123, GST: null, Invoice: null },
+  ]
+  const totals = billing.clientBillingFinalTotals(columns, employees)
+  assert.deepEqual(totals, { 'Employee Code': 'Total', 'Total Days': 62, 'Payable Days': 25.5, Basic: 0.3, GST: 0, Invoice: null })
+  const read = async (rows, includeTotal) => (await unzip(build([billing.clientBillingFinalSheet(headers, columns, rows, includeTotal)]))).get('xl/worksheets/sheet1.xml')
+  const sheet = await read(employees, true)
+  for (const [letter, value] of [['G', '000123456789012345'], ['H', 'ABCD0000001'], ['I', '000012345678'], ['J', '0000012345']]) {
+    assert.match(sheet, new RegExp(`<c r="${letter}6"[^>]* t="inlineStr"><is><t xml:space="preserve">${value}</t>`))
+    assert.ok(!sheet.includes(`<f>SUM(${letter}6`))
+  }
+  assert.match(sheet, /r="D8"[^>]*><f>SUM\(D6:D7\)<\/f><v>62<\/v>/)
+  assert.match(sheet, /r="F8"[^>]*><f>SUM\(F6:F7\)<\/f><v>0\.3<\/v>/)
+  assert.match(sheet, /r="K8"[^>]*><f>SUM\(K6:K7\)<\/f><v>0<\/v>/)
+  assert.doesNotMatch(sheet, /SUM\(L6:/)
+  for (const disabledOrEmpty of [await read(employees, false), await read([], true)]) {
+    assert.doesNotMatch(disabledOrEmpty, /<f>SUM\(|>Total<\/t>/)
+  }
+})
+
+test('billing selections keep the banner within the chosen columns and total only those columns', async () => {
+  const headings = [{ label: 'Client', value: 'Example Agency' }, { label: 'Company', value: 'Company' }, { label: 'Month', value: 'Jul-26' }]
+  const row = { 'Employee Code': 'NOT-EXPORTED', 'Department': 'Engineering', 'Bank Name': 'Example Bank', 'Present Days': 24.5, 'LOP Days': 2, 'Total Deductions': 100.75 }
+  const exportSelection = (...columns) => billing.clientBillingFinalSheet(headings, columns, [row])
+  assert.throws(() => exportSelection(), /Select at least one report column/)
+  const one = exportSelection('Present Days')
+  assert.equal(one.rows[0][0].value, 'Client · Example Agency')
+  assert.deepEqual(one.mergedCells, [])
+  assert.deepEqual(one.rows.at(-1), [{ value: 24.5, formula: 'SUM(A6:A6)', style: 'bordered' }])
+  const two = exportSelection('Present Days', 'Bank Name')
+  assert.deepEqual(two.rows[0].map(c => c.value), ['Client', 'Example Agency'])
+  assert.deepEqual(two.mergedCells, [])
+  assert.deepEqual(two.rows.at(-1).map(c => c.value), [24.5, 'Total'])
+  const three = exportSelection('Department', 'Present Days', 'LOP Days')
+  assert.deepEqual(three.mergedCells, [1, 2, 3, 4].map(row => ({row, firstColumn: 2, lastColumn: 3})))
+  assert.deepEqual(three.rows.at(-1).map(c => c.value), ['Total', 24.5, 2])
+  const four = exportSelection('Present Days', 'Department', 'LOP Days', 'Total Deductions')
+  assert.deepEqual(four.mergedCells, [1, 2, 3, 4].map(row => ({row, firstColumn: 1, lastColumn: 3})))
+  const xml = (await unzip(build([four]))).get('xl/worksheets/sheet1.xml')
+  assert.match(xml, /<mergeCell ref="A1:C1"\/>/)
+  assert.doesNotMatch(xml, /ref="D1:D1"|NOT-EXPORTED|Employee Code/)
+  assert.match(xml, /r="D1"[^>]*><is><t[^>]*>Example Agency<\/t>/)
+  assert.match(xml, /r="D7"[^>]*><f>SUM\(D6:D6\)<\/f><v>100\.75<\/v>/)
+  const custom = billing.clientBillingFinalSheet(headings, ['Remarks'], [{ Remarks: 999 }], true, ['Remarks'])
+  assert.equal(custom.rows[5][0].value, '')
+  assert.deepEqual(custom.rows[6], [{ value: 'Total', style: 'borderedHeader' }])
+  assert.deepEqual(billing.clientBillingFinalTotals(['Total Deductions', 'Remarks'], [row], ['Remarks']),
+    { 'Remarks': 'Total', 'Total Deductions': 100.75 })
+})
+
+test('selected employee master details stay literal text while saved salary components total', async () => {
+  const columns = ['Mobile Number', 'Aadhaar Number', 'Date of Birth', 'Address', 'Site Allowance', 'Annual CTC']
+  const employees = [
+    { 'Mobile Number': '0012345678', 'Aadhaar Number': '000000000123', 'Date of Birth': '1990-02-01', Address: '=Sample', 'Site Allowance': 0, 'Annual CTC': 12000 },
+    { 'Site Allowance': null, 'Annual CTC': 24000, Unselected: 'EXCLUDED-FIELD' },
+  ]
+  const sheet = billing.clientBillingFinalSheet(['Client', 'Company', 'Month'].map(label => ({ label, value: 'Example' })), columns, employees)
+  const xml = (await unzip(build([sheet]))).get('xl/worksheets/sheet1.xml')
+  assert.deepEqual(sheet.rows[5].slice(0, 4).map(cell => cell.value), ['0012345678', '000000000123', '1990-02-01', '=Sample'])
+  assert.deepEqual(sheet.rows.at(-1).map(cell => cell.value), ['Total', '', '', '', 0, 36000])
+  assert.match(xml, /r="B6"[^>]* t="inlineStr"><is><t[^>]*>000000000123<\/t>/)
+  assert.match(xml, /r="F8"[^>]*><f>SUM\(F6:F7\)<\/f><v>36000<\/v>/)
+  assert.doesNotMatch(xml, /EXCLUDED-FIELD|<f>SUM\([A-D]6:/)
+})
+
+test('the billing worksheet borders every exported cell and preserves each cell’s original formatting', async () => {
+  const columns = ['Employee Code', 'Total Days', 'Basic', 'Account No.', 'Invoice']
+  const headings = ['Client', 'Company', 'Month'].map(label => ({ label, value: 'Example' }))
+  const rows = [{ 'Employee Code': '01', 'Total Days': 31, Basic: 10.25, 'Account No.': '00123', Invoice: null }]
+  const ordinary = { name: 'Other export', rows: [['01', '', 31, { value: 10.25, style: 'currency' }]] }
+  const otherSheetXml = (await unzip(build([ordinary]))).get('xl/worksheets/sheet1.xml')
+  for (const includeTotal of [true, false]) {
+    const files = await unzip(build([billing.clientBillingFinalSheet(headings, columns, rows, includeTotal), ordinary]))
+    const styles = files.get('xl/styles.xml')
+    const formats = styles.match(/<cellXfs\b[^>]*>(.*?)<\/cellXfs>/s)[1].match(/<xf\b[^>]*\/>|<xf\b[^>]*>.*?<\/xf>/gs)
+    const borders = styles.match(/<borders\b[^>]*>(.*?)<\/borders>/s)[1].match(/<border\b[^>]*\/>|<border\b[^>]*>.*?<\/border>/gs)
+    const sheet = files.get('xl/worksheets/sheet1.xml')
+    const cells = new Map([...sheet.matchAll(/<c\b[^>]*>/g)].map(([tag]) =>
+      [tag.match(/ r="([^"]+)"/)[1], formats[Number(tag.match(/ s="(\d+)"/)?.[1] ?? 0)]]))
+    for (let row = 1; row <= (includeTotal ? 7 : 6); row++) {
+      for (const column of 'ABCDE') {
+        const ref = column + row
+        const format = cells.get(ref)
+        assert.match(format, /applyBorder="1"/, ref)
+        const border = borders[Number(format.match(/borderId="(\d+)"/)[1])]
+        for (const side of ['left', 'right', 'top', 'bottom']) {
+          assert.match(border, new RegExp('<' + side + '\\b[^>]*style="thin"'), ref + ' ' + side)
+        }
+      }
+    }
+    assert.match(cells.get('A5'), /textRotation="90"/)
+    assert.match(cells.get('C6'), /numFmtId="4"/)
+    if (includeTotal) assert.match(cells.get('C7'), /numFmtId="4"/)
+    assert.doesNotMatch(cells.get('B6'), /numFmtId="4"/)
+    assert.match(sheet, /<mergeCell ref="A1:C1"\/>/)
+    assert.match(sheet, /<mergeCell ref="D1:E1"\/>/)
+    assert.equal(files.get('xl/worksheets/sheet2.xml'), otherSheetXml)
+    assert.doesNotMatch(formats[0], /borderId="[1-9]/)
+    assert.doesNotMatch(formats[3], /borderId="[1-9]/)
+  }
+})
 
 test('Excel tables carry real package parts, matching sheet relationships, range and row-relative calculated-column metadata', async () => {
   const files = await unzip(build([fixture()]))

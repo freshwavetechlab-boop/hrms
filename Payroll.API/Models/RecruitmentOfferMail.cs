@@ -23,6 +23,12 @@ public sealed class RecruitmentOfferMailCompose
     public string? Body { get; set; }
     public long? DraftId { get; set; }
 }
+
+public sealed record RecruitmentFinalOfferMailRequest(
+    Guid DocumentPublicId, RecruitmentOfferMailCompose? Compose = null, bool Resend = false, Guid? RequestId = null);
+
+public sealed record RecruitmentFinalOfferRevisionRequest(string? CandidateName = null, string? Note = null);
+
 public sealed record RecruitmentOfferMailTemplate(long Id,string Name,string Subject,string Body);
 public sealed record RecruitmentOfferMailComposeDefaults(string Subject,string Body,List<RecruitmentOfferMailTemplate> Templates);
 

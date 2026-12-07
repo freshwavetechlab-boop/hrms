@@ -12,6 +12,7 @@ public class WorkLocation
     // Stored in the existing client location-rule document, not a new column.
     // Null on an older write preserves the current master classification.
     public string? SalaryCityCategory { get; set; }
+    public string? HardshipCategory { get; set; }
     public string? SalaryCityCategoryError { get; set; }
     public string PostalCode { get; set; } = string.Empty;
     public string Gstin { get; set; } = string.Empty;

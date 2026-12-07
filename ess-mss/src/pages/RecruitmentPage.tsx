@@ -1,7 +1,14 @@
+import { PeopleHubRequestStatus } from '../peoplehub/PeopleHubRequest'
 import { useEffect, useState, type FormEvent } from 'react'
 import { essApi } from '../services/essApi'
 import type { AttachmentFieldConfiguration, LoadState, RecruitmentDashboard, RecruitmentEmployeeReferral, RecruitmentInternalOpening, RecruitmentOptions, RecruitmentRequisition, SaveEmployeeReferral, SaveRecruitmentRequisition, User, WorkflowTrail } from '../types'
 import { showToast, statusClass } from '../utils/ui'
+import { usePeopleHubRewards } from '../peoplehub/PeopleHubRewards'
+import { usePeopleHub } from '../peoplehub/PeopleHubLanguage'
+import { ClassicPageActions } from '../components/ClassicPageActions'
+import { ClassicRecordViewSwitch, RecordCollection } from '../components/ClassicRecordCollection'
+import { useClassicRecordView } from '../hooks/useClassicRecordView'
+import { PlusOutlined } from '@ant-design/icons'
 
 const today = new Date().toISOString().slice(0, 10)
 const draft0 = (options?: RecruitmentOptions | null): SaveRecruitmentRequisition => ({
@@ -39,6 +46,9 @@ const draft0 = (options?: RecruitmentOptions | null): SaveRecruitmentRequisition
 })
 
 export function RecruitmentPage({ user }: { user: User }) {
+  const reward = usePeopleHubRewards()
+  const { enabled: peopleHub } = usePeopleHub()
+  const recordView = useClassicRecordView(user, 'recruitment')
   const [state, setState] = useState<LoadState>('loading')
   const [options, setOptions] = useState<RecruitmentOptions | null>(null)
   const [dashboard, setDashboard] = useState<RecruitmentDashboard | null>(null)
@@ -79,8 +89,8 @@ export function RecruitmentPage({ user }: { user: User }) {
     try { const saved = await essApi.saveRecruitmentRequisition(form); showToast('Recruitment requisition draft saved.', 'success'); setForm(current => ({ ...current, id: saved.id })); setEditor(false); void load() }
     catch (error) { showToast(error instanceof Error ? error.message : 'Unable to save requisition.', 'error') }
   }
-  const submit = async (row: RecruitmentRequisition) => {
-    try { await essApi.submitRecruitmentRequisition(row.id); showToast('Recruitment requisition submitted.', 'success'); void load() }
+  const submit = async (row: RecruitmentRequisition, source?: HTMLElement) => {
+    try { await essApi.submitRecruitmentRequisition(row.id); reward('submission', source); showToast('Recruitment requisition submitted.', 'success'); void load() }
     catch (error) { showToast(error instanceof Error ? error.message : 'Unable to submit requisition.', 'error') }
   }
   const withdraw = async (row: RecruitmentRequisition) => {
@@ -99,6 +109,7 @@ export function RecruitmentPage({ user }: { user: User }) {
     event.preventDefault()
     if (!referral.candidateEmail.trim() && !referral.candidatePhone.trim()) { showToast('Candidate email or phone is required.', 'error'); return }
     if (referralDocument?.isRequired && !referralResume) { showToast('Select the candidate resume.', 'error'); return }
+    const source = (event.nativeEvent as SubmitEvent).submitter
     try {
       const saved = await essApi.submitRecruitmentReferral(referral)
       let resumeUploaded = !referralResume
@@ -106,6 +117,7 @@ export function RecruitmentPage({ user }: { user: User }) {
         try { await essApi.uploadReferralResume(saved.id, referralDocument.id, referralResume); resumeUploaded = true }
         catch { resumeUploaded = false }
       }
+      if (resumeUploaded) reward('submission', source instanceof HTMLElement ? source : null)
       showToast(resumeUploaded ? 'Referral and resume submitted.' : 'Referral saved, but resume upload failed. Retry it from My referrals.', resumeUploaded ? 'success' : 'error'); setReferral({ positionId: 0, candidateName: '', candidateEmail: '', candidatePhone: '', relationship: '', remarks: '' }); setReferralResume(null); void load()
     }
     catch (error) { showToast(error instanceof Error ? error.message : 'Unable to submit referral.', 'error') }
@@ -126,13 +138,27 @@ export function RecruitmentPage({ user }: { user: User }) {
   if (!options?.moduleEnabled) return <section className="travel-workspace"><div className="empty-work"><b>Recruitment is not enabled for your client.</b><span>Contact HR if you need access to recruitment requisitions.</span></div></section>
   if (editor) return <RecruitmentEditor form={form} options={options} set={set} onSave={save} onBack={() => setEditor(false)} />
 
-  return <section className="travel-workspace recruitment-workspace">
-    <div className="travel-head"><button type="button" disabled={!options?.enabled} onClick={openNew}>New requisition</button></div>
+  return <section className={`travel-workspace recruitment-workspace${peopleHub ? '' : ' frevo-record-workspace'}`}>
+    {!peopleHub && <ClassicPageActions>
+      <ClassicRecordViewSwitch {...recordView} />
+      <button className="frevo-record-primary" type="button" disabled={!options?.enabled} onClick={openNew}><PlusOutlined aria-hidden="true" /> New requisition</button>
+    </ClassicPageActions>}
+    {peopleHub && <div className="travel-head"><button type="button" disabled={!options?.enabled} onClick={openNew}>New requisition</button></div>}
     {warnings.length > 0 && <div className="travel-warning">{warnings.map(item => <span key={item}>{item}</span>)}</div>}
     <div className="travel-kpis">{dashboard && Object.entries({ Drafts: dashboard.drafts, Pending: dashboard.pendingApproval, Approved: dashboard.approved, Rejected: dashboard.rejected, Returned: dashboard.returned, Withdrawn: dashboard.withdrawn }).map(([label, value]) => <article key={label}><span>{label}</span><strong>{value}</strong></article>)}</div>
-    <section className="travel-table-card"><div className="request-list-head"><h3>Recruitment requisitions</h3><div><input value={query} onChange={event => setQuery(event.target.value)} placeholder="Search requisitions" /><select value={status} onChange={event => setStatus(event.target.value)}>{statuses.map(item => <option key={item}>{item}</option>)}</select></div></div><div className="travel-table-scroll"><table className="travel-table"><thead><tr><th>RFR</th><th>Position</th><th>Scope</th><th>Target</th><th>Status</th><th>Actions</th></tr></thead><tbody>{filtered.map(row => <tr key={row.id}><td><b>{row.rfrNumber || 'Draft'}</b><small>{dateText(row.requestDate)}</small></td><td><b>{row.positionTitle}</b><small>{row.hiringType} / {row.employmentType}</small></td><td><b>{row.department || '-'}</b><small>{row.clientName} / {row.jobLocation || '-'}</small></td><td><b>{row.numberOfOpenings} opening(s)</b><small>{row.targetJoiningDate ? dateText(row.targetJoiningDate) : '-'}</small></td><td><span className={`task-status ${statusClass(row.status)}`}>{row.status}</span></td><td><div className="travel-row-actions">{['Draft', 'Sent Back'].includes(row.status) && <button type="button" onClick={() => openEdit(row)}>Edit</button>}{['Draft', 'Sent Back'].includes(row.status) && <button type="button" onClick={() => void submit(row)}>Submit</button>}{row.status === 'Draft' && <button type="button" onClick={() => void deleteDraft(row)}>Delete</button>}{row.status === 'Pending Approval' && <button type="button" onClick={() => void withdraw(row)}>Withdraw</button>}<button type="button" onClick={() => copy(row)}>Copy</button><button type="button" onClick={() => void openTrail(row)}>Trail</button></div></td></tr>)}{!filtered.length && <tr><td colSpan={6}>No recruitment requisitions found.</td></tr>}</tbody></table></div></section>
+    <section className={`travel-table-card${peopleHub ? '' : ' frevo-record-panel'}`}><div className="request-list-head"><h3>Recruitment requisitions</h3><div><input value={query} onChange={event => setQuery(event.target.value)} aria-label={peopleHub ? undefined : "Search requisitions"} placeholder="Search requisitions" /><select aria-label={peopleHub ? undefined : "Requisition status"} value={status} onChange={event => setStatus(event.target.value)}>{statuses.map(item => <option key={item}>{item}</option>)}</select></div></div>
+      <RecordCollection columns={["RFR","Position","Scope","Target","Status","Actions"]} view={peopleHub ? 'table' : recordView.view} label="Recruitment requisitions" empty="No recruitment requisitions found." landmark={!peopleHub}
+        rows={filtered.map(row => ({ id: row.id, cells: [
+          <><b>{row.rfrNumber || 'Draft'}</b><small>{dateText(row.requestDate)}</small></>,
+          <><b>{row.positionTitle}</b><small>{row.hiringType} / {row.employmentType}</small></>,
+          <><b>{row.department || '-'}</b><small>{row.clientName} / {row.jobLocation || '-'}</small></>,
+          <><b>{row.numberOfOpenings} opening(s)</b><small>{row.targetJoiningDate ? dateText(row.targetJoiningDate) : '-'}</small></>,
+          <><PeopleHubRequestStatus className={`task-status ${statusClass(row.status)}`} status={row.status} /></>,
+          <><div className="travel-row-actions">{['Draft', 'Sent Back'].includes(row.status) && <button type="button" onClick={() => openEdit(row)}>Edit</button>}{['Draft', 'Sent Back'].includes(row.status) && <button type="button" onClick={event => void submit(row, event.currentTarget)}>Submit</button>}{row.status === 'Draft' && <button type="button" onClick={() => void deleteDraft(row)}>Delete</button>}{row.status === 'Pending Approval' && <button type="button" onClick={() => void withdraw(row)}>Withdraw</button>}<button type="button" onClick={() => copy(row)}>Copy</button><button type="button" onClick={() => void openTrail(row)}>Trail</button></div></>,
+        ] }))} />
+    </section>
     {options?.enableInternalHiring && options?.enableReferralHiring && <section className="travel-table-card ess-referral-panel"><div className="request-list-head"><h3>Internal openings</h3><div><span>{openings.length} openings</span></div></div><div className="travel-table-scroll"><table className="travel-table"><thead><tr><th>Position</th><th>Department</th><th>Location</th><th>Reward</th><th>Action</th></tr></thead><tbody>{openings.map(row => <tr key={row.positionId}><td><b>{row.positionTitle}</b><small>{row.positionCode} / closes {dateText(row.endDate)}</small></td><td>{row.department}</td><td>{row.jobLocation}</td><td>{row.referralReward ? row.referralReward.toLocaleString('en-IN') : '-'}</td><td><button type="button" onClick={() => setReferral(current => ({ ...current, positionId: row.positionId }))}>Refer</button></td></tr>)}{!openings.length && <tr><td colSpan={5}>No internal openings available.</td></tr>}</tbody></table></div>{referral.positionId > 0 && <form className="ess-referral-form" onSubmit={submitReferral}><h4>Submit referral</h4><input value={referral.candidateName} required onChange={event => setReferral({ ...referral, candidateName: event.target.value })} placeholder="Candidate name" /><input value={referral.candidateEmail} onChange={event => setReferral({ ...referral, candidateEmail: event.target.value })} placeholder="Candidate email" /><input value={referral.candidatePhone} onChange={event => setReferral({ ...referral, candidatePhone: event.target.value })} placeholder="Candidate phone" /><input value={referral.relationship} onChange={event => setReferral({ ...referral, relationship: event.target.value })} placeholder="Relationship" /><textarea value={referral.remarks} onChange={event => setReferral({ ...referral, remarks: event.target.value })} placeholder="Remarks" />{referralDocument && <label className="ess-referral-resume"><span>{referralDocument.fieldLabel}{referralDocument.isRequired ? ' *' : ''}</span><input type="file" required={referralDocument.isRequired} accept=".pdf,.docx,.rtf,.txt" onChange={event => setReferralResume(event.currentTarget.files?.[0] ?? null)} /><small>{referralDocument.helpText || 'Resume is stored securely in the global document system.'}</small></label>}<button>Submit referral</button></form>}</section>}
-      {options?.enableReferralHiring && <section className="travel-table-card"><div className="request-list-head"><h3>My referrals</h3></div><div className="travel-table-scroll"><table className="travel-table"><thead><tr><th>Candidate</th><th>Position</th><th>Status</th><th>Submitted</th><th>Resume</th></tr></thead><tbody>{referrals.map(row => <tr key={row.id}><td><b>{row.candidateName}</b><small>{row.candidateEmail || row.candidatePhone}</small></td><td><b>{row.positionTitle}</b><small>{row.positionCode}</small></td><td><span className={`task-status ${statusClass(row.status)}`}>{row.status}</span></td><td>{dateText(row.createdAt)}</td><td>{referralDocument ? <label className="ess-inline-upload"><input type="file" accept=".pdf,.docx,.rtf,.txt" onChange={event => { const file = event.currentTarget.files?.[0] ?? null; event.currentTarget.value = ''; void uploadExistingReferralResume(row.id, file) }} /><span>Upload / replace</span></label> : '-'}</td></tr>)}{!referrals.length && <tr><td colSpan={5}>No referrals submitted.</td></tr>}</tbody></table></div></section>}
+      {options?.enableReferralHiring && <section className="travel-table-card"><div className="request-list-head"><h3>My referrals</h3></div><div className="travel-table-scroll"><table className="travel-table"><thead><tr><th>Candidate</th><th>Position</th><th>Status</th><th>Submitted</th><th>Resume</th></tr></thead><tbody>{referrals.map(row => <tr key={row.id}><td><b>{row.candidateName}</b><small>{row.candidateEmail || row.candidatePhone}</small></td><td><b>{row.positionTitle}</b><small>{row.positionCode}</small></td><td><PeopleHubRequestStatus className={`task-status ${statusClass(row.status)}`} status={row.status} /></td><td>{dateText(row.createdAt)}</td><td>{referralDocument ? <label className="ess-inline-upload"><input type="file" accept=".pdf,.docx,.rtf,.txt" onChange={event => { const file = event.currentTarget.files?.[0] ?? null; event.currentTarget.value = ''; void uploadExistingReferralResume(row.id, file) }} /><span>Upload / replace</span></label> : '-'}</td></tr>)}{!referrals.length && <tr><td colSpan={5}>No referrals submitted.</td></tr>}</tbody></table></div></section>}
     {trailRow && <TrailModal request={trailRow} trail={trail} onClose={() => { setTrailRow(null); setTrail(null) }} />}
   </section>
 }
@@ -192,7 +218,7 @@ function moneyLabel(value: string) {
 }
 
 function TrailModal({ request, trail, onClose }: { request: RecruitmentRequisition; trail: WorkflowTrail | null; onClose: () => void }) {
-  return <div className="ess-modal-backdrop" onClick={onClose}><section className="trail-modal" onClick={event => event.stopPropagation()}><header><div><span className="eyebrow">Approval trail</span><h3>{request.rfrNumber || 'Recruitment requisition'}</h3></div><small className={`trail-status ${statusClass(request.status)}`}>{request.status}</small><button type="button" onClick={onClose}>x</button></header>{!trail && <div className="empty-work"><span>Loading trail...</span></div>}{trail && !trail.events.length && <div className="empty-work"><b>No workflow trail found.</b><span>This requisition may not have entered workflow.</span></div>}{trail && trail.events.length > 0 && <div className="trail-list">{trail.events.map((event, index) => <article className={event.isPending ? 'pending' : ''} key={`${event.action}-${event.createdAt}-${index}`}><i>{index + 1}</i><div><b>{event.action}</b><span>{event.stageName}</span>{event.comment && <small>{event.comment}</small>}</div><div><b>{event.actor}</b><span>{new Date(event.createdAt).toLocaleString('en-IN')}</span></div></article>)}</div>}</section></div>
+  return <div className="ess-modal-backdrop" onClick={onClose}><section className="trail-modal" onClick={event => event.stopPropagation()}><header><div><span className="eyebrow">Approval trail</span><h3>{request.rfrNumber || 'Recruitment requisition'}</h3></div><PeopleHubRequestStatus as="small" className={`trail-status ${statusClass(request.status)}`} status={request.status} /><button type="button" onClick={onClose}>x</button></header>{!trail && <div className="empty-work"><span>Loading trail...</span></div>}{trail && !trail.events.length && <div className="empty-work"><b>No workflow trail found.</b><span>This requisition may not have entered workflow.</span></div>}{trail && trail.events.length > 0 && <div className="trail-list">{trail.events.map((event, index) => <article className={event.isPending ? 'pending' : ''} key={`${event.action}-${event.createdAt}-${index}`}><i>{index + 1}</i><div><b>{event.action}</b><span>{event.stageName}</span>{event.comment && <small>{event.comment}</small>}</div><div><b>{event.actor}</b><span>{new Date(event.createdAt).toLocaleString('en-IN')}</span></div></article>)}</div>}</section></div>
 }
 
 function fromRow(row: RecruitmentRequisition): SaveRecruitmentRequisition {

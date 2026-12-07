@@ -16,13 +16,51 @@
   overflow: visible;
 }
 
-/* Salary editors already have a dedicated middle scroller and header actions.
-   Preserve that height chain rather than allowing formulas to push Save away. */
-.hrms-shell .hrms-main > .hrms-content:has(.salary-template-workspace) {
+.employee-master.employee-org-workspace {
+  width: 100%;
+  max-width: none;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.employee-org-workspace :is(.employee-org-page, .employee-org-client-list) {
+  grid-template-columns: minmax(0, 1fr);
+}
+.employee-org-workspace :is(.employee-org-page, .employee-org-client-list, .employee-org-client, .employee-org-canvas) {
+  min-width: 0;
+  max-width: 100%;
+}
+.employee-chart-scale { font-variant-numeric: tabular-nums; }
+
+@media (min-height: 620px) {
+  .hrms-shell .hrms-main > .hrms-content:has(.employee-org-canvas),
+  .hrms-content > .hrms-page-body:has(.employee-org-canvas),
+  .employee-org-workspace:has(.employee-org-canvas),
+  .employee-org-workspace :is(.employee-org-page, .employee-org-client-list):has(.employee-org-canvas) {
+    display: flex !important;
+    flex-direction: column;
+    min-height: 0;
+    flex: 1;
+    overflow: hidden;
+  }
+  .employee-org-workspace .employee-org-client:has(.employee-org-canvas) {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+  }
+  .employee-org-workspace .employee-org-canvas {
+    flex: 1;
+    min-height: 0 !important;
+    max-height: none !important;
+  }
+}
+
+/* These workspaces scroll their records inside the shell. */
+.hrms-shell .hrms-main > .hrms-content:has(.salary-template-workspace, .client-billing-final, .employee-card-view) {
   display: flex;
   overflow: hidden;
 }
-.hrms-content > .hrms-page-body:has(.salary-template-workspace),
+.hrms-content > .hrms-page-body:has(.salary-template-workspace, .client-billing-final, .employee-card-view),
 .hrms-content > .hrms-page-body > form:has(.salary-template-workspace) {
   display: flex;
   flex: 1;
@@ -65,7 +103,7 @@
 
 /* Release the old bounded record-workspace height chain without changing its
    columns, filters, toolbars, selections or horizontal table scrolling. */
-.hrms-content .hrms-page-body:not(:has(.salary-template-workspace)) :is(
+.hrms-content .hrms-page-body:not(:has(.salary-template-workspace, .employee-card-view)) :is(
   .recruitment-viewport, .recruitment-workspace-surface,
   .recruitment-workspace-content, .talent-workspace,
   .interview-operations-workspace, .candidate-applications-workspace,
@@ -113,14 +151,14 @@
   max-height: none;
 }
 
-.hrms-content .hrms-page-body:not(:has(.salary-template-workspace, .clients-workspace)) .ant-smart-table.table-fill-height {
+.hrms-content .hrms-page-body:not(:has(.salary-template-workspace, .clients-workspace, .client-billing-final)) .ant-smart-table.table-fill-height {
   flex: 0 0 auto !important;
   height: auto;
   max-height: none;
   overflow: visible;
 }
 
-.hrms-content .hrms-page-body:not(:has(.salary-template-workspace, .clients-workspace)) .ant-smart-table :is(
+.hrms-content .hrms-page-body:not(:has(.salary-template-workspace, .clients-workspace, .client-billing-final)) .ant-smart-table :is(
   .ant-table-wrapper, .ant-spin-nested-loading, .ant-spin-container,
   .ant-table, .ant-table-container, .shared-record-cards
 ) {
@@ -129,7 +167,7 @@
   max-height: none;
 }
 
-.hrms-content .hrms-page-body:not(:has(.salary-template-workspace, .clients-workspace)) .ant-smart-table .zoho-ant-table :is(.ant-table-body, .ant-table-content) {
+.hrms-content .hrms-page-body:not(:has(.salary-template-workspace, .clients-workspace, .client-billing-final)) .ant-smart-table .zoho-ant-table :is(.ant-table-body, .ant-table-content) {
   flex: 0 0 auto;
   height: auto !important;
   min-height: 0 !important;
@@ -141,6 +179,17 @@
 
 .hrms-content .hrms-page-body:not(:has(.salary-template-workspace, .clients-workspace)) .table-fill-height > .shared-record-cards {
   overflow: visible;
+}
+
+/* On short phones the shell header and footer leave too little room for an
+   independent card scroller. Keep Filters pinned while the page scrolls. */
+@media (max-width: 840px) and (max-height: 740px) {
+  .hrms-shell .hrms-main > .hrms-content:has(.employee-card-view) { display: block; overflow-y: auto; }
+  .hrms-content > .hrms-page-body:has(.employee-card-view),
+  .employee-card-view .recruitment-workspace-content:has(.candidate-applications-workspace),
+  .employee-card-view :is(.candidate-applications-main, .candidate-application-list) { overflow: visible; }
+  .employee-record-workspace.employee-card-view .recruitment-record-workspace { flex: 0 0 auto; }
+  .employee-card-view .recruitment-mobile-filters { position: sticky; inset-block-start: 0; z-index: 2; }
 }
 
 @media (max-width: 640px) {

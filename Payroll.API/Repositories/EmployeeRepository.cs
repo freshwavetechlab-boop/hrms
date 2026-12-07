@@ -81,10 +81,7 @@ public partial class EmployeeRepository(IConfiguration configuration, AuthReposi
             catch (MySqlException error) when (includeStandalonePhotos && IsReportingManagerPhotoStorageMissing(error)) { includeStandalonePhotos = false; }
         }
         await PayrollDataTableStore.ApplyEmployeeTablesAsync(db, rows);
-        var dated = await CurrentDirectorySalaryAsync(db, clientId);
-        foreach (var row in rows)
-            if (dated.TryGetValue(row.Id, out var salary)) ApplyDirectorySalaryView(row, salary);
-        await ApplyDirectoryTemplateLabelsAsync(db, rows, clientId);
+        await ApplyDirectorySalaryFieldsAsync(db, rows, clientId);
         await ApplyEmploymentStatusAsync(db, rows);
         return rows;
     }
@@ -166,6 +163,12 @@ DateOfJoining=@DateOfJoining WHERE Id=@Id AND ClientId=@ClientId", employee, tx)
         }
         else
         {
+            if (employee.ReportingManagerUserId is > 0 && employee.ReportingManagerUserId != before?.ReportingManagerUserId &&
+                await db.ExecuteScalarAsync<int?>("""
+                    SELECT Id FROM authusers WHERE Id=@ReportingManagerUserId AND IsActive=TRUE
+                      AND (ClientId=@ClientId OR ClientId IS NULL) FOR UPDATE
+                    """, new { employee.ReportingManagerUserId, employee.ClientId }, tx) is null)
+                throw new InvalidOperationException("The selected reporting manager is no longer available. Refresh and choose another manager.");
             if (employee.Id == 0) employee.Id = (int)await db.ExecuteScalarAsync<long>(@"INSERT INTO employees (ClientId,EmployeeCode,FirstName,LastName,Gender,DateOfJoining,WorkEmail,Department,Designation,Grade,WorkLocationId,ReportingManagerId,ReportingManagerUserId,PortalAccess,SalaryStructureId,AnnualCtc,SalaryJson,PersonalJson,PaymentJson,IsActive) VALUES (@ClientId,@EmployeeCode,@FirstName,@LastName,@Gender,@DateOfJoining,@WorkEmail,@Department,@Designation,@Grade,@WorkLocationId,@ReportingManagerId,@ReportingManagerUserId,@PortalAccess,@SalaryStructureId,@AnnualCtc,@SalaryJson,@PersonalJson,@PaymentJson,@IsActive); SELECT LAST_INSERT_ID();", employee, tx);
             else await db.ExecuteAsync(@"UPDATE employees SET ClientId=@ClientId,EmployeeCode=@EmployeeCode,FirstName=@FirstName,LastName=@LastName,Gender=@Gender,DateOfJoining=@DateOfJoining,WorkEmail=@WorkEmail,Department=@Department,Designation=@Designation,Grade=@Grade,WorkLocationId=@WorkLocationId,ReportingManagerId=@ReportingManagerId,ReportingManagerUserId=@ReportingManagerUserId,PortalAccess=@PortalAccess,SalaryStructureId=@SalaryStructureId,AnnualCtc=@AnnualCtc,IsActive=@IsActive WHERE Id=@Id", employee, tx);
             if (wasNew) await EnsureDefaultTaxProfileAsync(db, employee.Id, employee.ClientId, tx);
@@ -509,6 +512,18 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
         var resultRows = assignmentOnly
             ? BuildTemplateAssignmentRows(rows, map, GetEmployeeDataSheetName(workbook), existing)
             : BuildImportIdentityPreflightRows(workbook, importMode, existing, includeFieldChanges: !identityOnly, allowDuplicateRowChoice: !identityOnly);
+
+        if (!identityOnly && !assignmentOnly)
+        {
+            var matched = resultRows.Where(row => row.MatchedEmployeeId.HasValue).Select(row => row.MatchedEmployeeId!.Value).Distinct().ToArray();
+            var unavailable = await UnavailableBulkEmployeesAsync(db, clientId, matched, tx);
+            for (var i = 0; i < resultRows.Count; i++)
+            {
+                var row = resultRows[i];
+                if (row.MatchedEmployeeId is int id && unavailable.Contains(id))
+                    resultRows[i] = row with { MatchStatus = "Blocked", BlockingReasons = [..row.BlockingReasons, BulkExitReason], CanResolveConflict = false, CanGenerateEmployeeCode = false };
+            }
+        }
 
         if (validateConfigured && !assignmentOnly)
         {
@@ -1126,6 +1141,15 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
         return BuildXlsx(("Employees", new[] { employeeHeaders, employeeExample }), ("Instructions", instructions), ("References", references));
     }
 
+    private const string BulkExitReason = "This employee is no longer active and is excluded from bulk updates.";
+
+    private static async Task<HashSet<int>> UnavailableBulkEmployeesAsync(MySqlConnection db, int clientId, int[] ids, MySqlTransaction? tx)
+    {
+        if (ids.Length == 0) return [];
+        return (await db.QueryAsync<int>("SELECT e.Id FROM employees e WHERE e.ClientId=@clientId AND e.Id IN @ids AND NOT "
+            + EmployeeEmploymentRules.EligibleOn("e", "@Today"), new { clientId, ids, Today = EmployeeEmploymentRules.Today }, tx)).ToHashSet();
+    }
+
     async Task<EmployeeImportResult> ImportWorkbookAsync(int clientId, EmployeeImportWorkbook workbook, string importMode, Func<int, int, int, Task>? progress = null)
     {
         await using var db = Connection(); await db.OpenAsync(); await EnsureEmployeeInfotypeTablesAsync(db); await PayrollDataTableStore.EnsureAsync(db);
@@ -1543,8 +1567,15 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
 
             await using (var validation = await db.BeginTransactionAsync())
             {
+                var targets = drafts.Values.Select(draft => draft.Employee.Id).Where(id => id > 0).Distinct().ToArray();
+                var unavailable = await UnavailableBulkEmployeesAsync(db, clientId, targets, validation);
                 foreach (var draft in drafts.Values)
                 {
+                    if (unavailable.Contains(draft.Employee.Id))
+                    {
+                        errors.Add($"Employees row {draft.FirstRow}: {BulkExitReason}");
+                        continue;
+                    }
                     if (draft.Employee.Id == 0)
                     {
                         foreach (var required in customColumns.Values.Where(column => column.Field.IsRequired))
@@ -1590,6 +1621,8 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
                 await using (var tx = await db.BeginTransactionAsync())
                 {
                     await db.ExecuteScalarAsync<int>("SELECT Id FROM clients WHERE Id=@clientId FOR UPDATE", new { clientId }, tx);
+                    if (!isNew && (await UnavailableBulkEmployeesAsync(db, clientId, [draft.Employee.Id], tx)).Count != 0)
+                        throw new InvalidOperationException($"Employees row {draft.FirstRow}: {BulkExitReason}");
                     var identity = (await PreviewRecruitmentAsync(draft.Employee, db, tx)).Rows.Single();
                     if (identity.BlockingReasons.Count > 0 || identity.MatchedEmployeeId.HasValue && identity.MatchedEmployeeId != draft.Employee.Id)
                         throw new InvalidOperationException($"Employees row {draft.FirstRow}: identity changed or conflicts with an existing employee. Review the upload again.");

@@ -110,6 +110,50 @@ public class WorkLocationSalaryCategoryTests
     }
 
     [Fact]
+    public void HardshipOnlySiteSurvivesLegacyAndFormulaWrites()
+    {
+        var document = Document();
+        WorkLocationSalaryCategory.ApplyHardshipRates(document, new(5, new(2026, 1, 1), new() { ["High Altitude"] = 19.5m }));
+        Assert.True(WorkLocationSalaryCategory.Update(document, 7, 30, null, 88, DateTime.UtcNow, " high altitude "));
+        Assert.False(WorkLocationSalaryCategory.Update(document, 7, 30, "", 88, DateTime.UtcNow));
+        var location = new WorkLocation { ClientId = 7, Id = 30 };
+        WorkLocationSalaryCategory.Project([location], new Dictionary<int, LocationSalaryRulesDocument> { [7] = document });
+        Assert.Equal("High Altitude", location.HardshipCategory);
+        Assert.Equal("", location.SalaryCityCategory);
+        var request = new SaveLocationSalaryRulesRequest();
+        var saved = WorkLocationSalaryCategory.PreserveForFormulaSave(document, request, [10, 20, 30]);
+        Assert.Equal("High Altitude", saved.Single(row => row.WorkLocationId == 30).HardshipCategory);
+        Assert.DoesNotContain(request.Locations, row => row.WorkLocationId == 30);
+    }
+
+    [Fact]
+    public void ClearingHardshipLeavesCityAndOtherSitesUntouched()
+    {
+        var document = Document();
+        Assert.Throws<InvalidOperationException>(() => WorkLocationSalaryCategory.Update(document, 7, 10, null, 88, DateTime.UtcNow, "A"));
+        WorkLocationSalaryCategory.ApplyHardshipRates(document, new(5, new(2026, 1, 1), new() { ["Plains"] = 8m }));
+        Assert.True(WorkLocationSalaryCategory.Update(document, 7, 10, null, 88, DateTime.UtcNow, "Plains"));
+        Assert.Throws<InvalidOperationException>(() => WorkLocationSalaryCategory.Update(document, 7, 10, null, 88, DateTime.UtcNow, "G2"));
+        Assert.True(WorkLocationSalaryCategory.Update(document, 7, 10, null, 88, DateTime.UtcNow, ""));
+        Assert.Equal("Metro", document.Locations.Single(row => row.WorkLocationId == 10).CityCategory);
+        Assert.Equal("NonMetro", document.Locations.Single(row => row.WorkLocationId == 20).CityCategory);
+    }
+
+    [Fact]
+    public void RenameRetainsHistoryAndSiteMappingsAndWillNotMergeExistingCategories()
+    {
+        var doc = Document();
+        WorkLocationSalaryCategory.ApplyHardshipRates(doc, new(5, new(2026, 1, 1), new() { ["B"] = 3m, ["Hill zone"] = 14m }));
+        WorkLocationSalaryCategory.Update(doc, 7, 30, null, 88, DateTime.UtcNow, "B");
+        Assert.Throws<InvalidOperationException>(() => WorkLocationSalaryCategory.ApplyHardshipRates(doc,
+            new(6, new(2026, 7, 1), new() { ["HILL ZONE"] = 15m }, "B")));
+        WorkLocationSalaryCategory.ApplyHardshipRates(doc, new(6, new(2026, 7, 1), new() { ["Remote valley"] = 15m }, "b"));
+        Assert.Equal("Remote valley", doc.Locations.Single(row => row.WorkLocationId == 30).HardshipCategory);
+        Assert.Equal(new decimal[] { 3m, 15m }, doc.HardshipRates.Where(row => row.Category == "Remote valley").OrderBy(row => row.EffectiveFrom).Select(row => row.Rate));
+        Assert.Equal(14m, doc.HardshipRates.Single(row => row.Category == "Hill zone").Rate);
+    }
+
+    [Fact]
     public void ExistingCustomLabelIsPreservedButMasterDoesNotInventNewCustomCategories()
     {
         var document = Document(); document.Locations[0].CityCategory = "Existing custom category";

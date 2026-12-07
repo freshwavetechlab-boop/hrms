@@ -1,11 +1,13 @@
 import { clientChoice, clientSelectProps } from './ClientOption'
 import { useEffect, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import {
   ApiOutlined,
   CheckCircleFilled,
   ClockCircleOutlined,
   CopyOutlined,
+  CustomerServiceOutlined,
   EditOutlined,
   FileTextOutlined,
   HistoryOutlined,
@@ -24,6 +26,8 @@ import DataTable from './DataTable'
 import CommunicationRichEditor from './CommunicationRichEditor'
 import RecruitmentMailTriggerSettings from './RecruitmentMailTriggerSettings'
 import NotificationIncomingMailPanel, { NotificationImapFields } from './NotificationIncomingMail'
+import FrevoOneSupportInbox from './FrevoOneSupportInbox'
+import { useAuthSession } from './AuthGate'
 import SearchSelect from './SearchSelect'
 import { getJson } from '../services/apiClient'
 import { getClients } from '../services/payrollService'
@@ -44,6 +48,7 @@ import type {
 } from '../services/communicationSettingsService'
 import { getNotificationSetup, retryNotification, saveNotificationRule, saveNotificationSmtp, saveNotificationTemplate, sendNotificationTest } from '../services/notificationService'
 import type { Client, NotificationParameterMapping, NotificationRecipient, NotificationRule, NotificationSetup, NotificationSmtpSetting, NotificationTemplate } from '../types/payroll'
+import { canUseGlobalMailbox } from '../utils/mailboxAccess'
 import './NotificationSettings.css'
 
 const queueStatus = (status: string) => status === 'ExcelPending' ? 'Pending' : status === 'ExcelRetry' ? 'Retry' : status
@@ -182,6 +187,10 @@ function ChannelHealthCard(props: {
 }
 
 export default function NotificationSettings() {
+  const session = useAuthSession()
+  const canOpenSupport = canUseGlobalMailbox(session?.user)
+  const [queryParams, setQueryParams] = useSearchParams()
+  const supportRequested = queryParams.get('tool') === 'frevoone-support'
   const [setup, setSetup] = useState<NotificationSetup>({ smtp: smtp0, templates: [], rules: [], queue: [], logs: [] })
   const [clients, setClients] = useState<Client[]>([])
   const [activities, setActivities] = useState<Activity[]>([])
@@ -194,6 +203,7 @@ export default function NotificationSettings() {
   const [ruleOpen, setRuleOpen] = useState(false)
   const [testEmail, setTestEmail] = useState('')
   const [activeTab, setActiveTab] = useState('channels')
+  const visibleTab = canOpenSupport && supportRequested ? 'frevoone-support' : activeTab
   const [loading, setLoading] = useState(true)
   const [provider, setProvider] = useState<SaveCommunicationProviderAccount>(provider0('Sms'))
   const [providerOpen, setProviderOpen] = useState(false)
@@ -202,6 +212,23 @@ export default function NotificationSettings() {
   const [communicationTemplate, setCommunicationTemplate] = useState<CommunicationTemplate>(communicationTemplate0)
   const [communicationTemplateOpen, setCommunicationTemplateOpen] = useState(false)
   const [communicationTemplateSaving, setCommunicationTemplateSaving] = useState(false)
+
+  const openTab = (tab: string) => {
+    if (tab === 'frevoone-support' && canOpenSupport) {
+      setQueryParams(current => {
+        const next = new URLSearchParams(current)
+        next.set('tool', tab)
+        return next
+      }, { replace: true })
+      return
+    }
+    if (supportRequested) setQueryParams(current => {
+      const next = new URLSearchParams(current)
+      next.delete('tool')
+      return next
+    }, { replace: true })
+    setActiveTab(tab)
+  }
 
   const load = async () => {
     try {
@@ -403,6 +430,11 @@ export default function NotificationSettings() {
       label: <span><MailOutlined /> Mailbox</span>,
       children: <NotificationIncomingMailPanel smtp={smtp} onSynced={() => setSmtp(previous => ({ ...previous, imapLastSyncAt: new Date().toISOString(), imapLastError: '' }))} />
     },
+    ...(canOpenSupport ? [{
+      key: 'frevoone-support',
+      label: <span><CustomerServiceOutlined /> FrevoOne Support</span>,
+      children: <FrevoOneSupportInbox key={session?.user.id} clients={clients} active={visibleTab === 'frevoone-support'} />,
+    }] : []),
     {
       key: 'delivery',
       label: <span><HistoryOutlined /> Delivery Monitor</span>,
@@ -436,17 +468,23 @@ export default function NotificationSettings() {
         <p>Configure reliable employee outreach across email, SMS and WhatsApp—with secure credentials, reusable templates and delivery visibility.</p>
         <Space wrap><Tag icon={<SafetyCertificateOutlined />} color="green">Encrypted provider secrets</Tag><Tag icon={<CheckCircleFilled />} color="blue">Employee-level delivery audit</Tag></Space>
       </div>
-      <div aria-hidden="true"><SendOutlined /><strong>Email · SMS · WhatsApp</strong></div>
+      <div aria-hidden="true"><SendOutlined /><strong>Email · SMS · WhatsApp{canOpenSupport ? ' · FrevoOne Support' : ''}</strong></div>
     </div>
 
     <Row gutter={[14, 14]} className="communication-health-grid">
-      <Col xs={24} lg={8}><ChannelHealthCard channel="Email" title="Business email" status={emailStatus} description="Your existing SMTP delivery engine for workflow and employee email." meta={smtp.isEnabled ? `${smtp.fromEmail || 'Sender pending'} · Port ${smtp.port}` : 'SMTP delivery is disabled'} onConfigure={configureEmail} /></Col>
-      <Col xs={24} lg={8}><ChannelHealthCard channel="Sms" title="SMS messaging" status={providerStatus(smsProvider)} description="Direct mobile updates through a configured provider adapter." meta={smsProvider ? `Last tested ${statusTime(smsProvider.lastTestedAtUtc)}` : 'Provider account required'} onConfigure={() => openProvider('Sms', smsProvider)} onTest={smsProvider ? () => void testProvider(smsProvider) : undefined} testDisabled={!smsProvider?.id || testingProviderId === smsProvider.id} /></Col>
-      <Col xs={24} lg={8}><ChannelHealthCard channel="WhatsApp" title="WhatsApp Business" status={providerStatus(whatsAppProvider)} description="Template-led employee messages with inbound delivery events." meta={whatsAppProvider ? `Last tested ${statusTime(whatsAppProvider.lastTestedAtUtc)}` : 'Provider account required'} onConfigure={() => openProvider('WhatsApp', whatsAppProvider)} onTest={whatsAppProvider ? () => void testProvider(whatsAppProvider) : undefined} testDisabled={!whatsAppProvider?.id || testingProviderId === whatsAppProvider.id} /></Col>
+      <Col xs={24} md={canOpenSupport ? 12 : 24} lg={canOpenSupport ? 6 : 8}><ChannelHealthCard channel="Email" title="Business email" status={emailStatus} description="Your existing SMTP delivery engine for workflow and employee email." meta={smtp.isEnabled ? `${smtp.fromEmail || 'Sender pending'} · Port ${smtp.port}` : 'SMTP delivery is disabled'} onConfigure={configureEmail} /></Col>
+      <Col xs={24} md={canOpenSupport ? 12 : 24} lg={canOpenSupport ? 6 : 8}><ChannelHealthCard channel="Sms" title="SMS messaging" status={providerStatus(smsProvider)} description="Direct mobile updates through a configured provider adapter." meta={smsProvider ? `Last tested ${statusTime(smsProvider.lastTestedAtUtc)}` : 'Provider account required'} onConfigure={() => openProvider('Sms', smsProvider)} onTest={smsProvider ? () => void testProvider(smsProvider) : undefined} testDisabled={!smsProvider?.id || testingProviderId === smsProvider.id} /></Col>
+      <Col xs={24} md={canOpenSupport ? 12 : 24} lg={canOpenSupport ? 6 : 8}><ChannelHealthCard channel="WhatsApp" title="WhatsApp Business" status={providerStatus(whatsAppProvider)} description="Template-led employee messages with inbound delivery events." meta={whatsAppProvider ? `Last tested ${statusTime(whatsAppProvider.lastTestedAtUtc)}` : 'Provider account required'} onConfigure={() => openProvider('WhatsApp', whatsAppProvider)} onTest={whatsAppProvider ? () => void testProvider(whatsAppProvider) : undefined} testDisabled={!whatsAppProvider?.id || testingProviderId === whatsAppProvider.id} /></Col>
+      {canOpenSupport && <Col xs={24} md={12} lg={6}><Card className="communication-health-card channel-frevo-support" data-testid="communication-channel-frevoone-support">
+        <div className="communication-health-card-head"><span className="communication-channel-icon"><CustomerServiceOutlined /></span><Tag color="blue">In-app</Tag></div>
+        <h3>FrevoOne Support</h3>
+        <p>Review and reply to individual ESS and MSS support tickets.</p>
+        <div className="communication-health-actions"><Button icon={<CustomerServiceOutlined />} onClick={() => openTab('frevoone-support')}>Open inbox</Button></div>
+      </Card></Col>}
     </Row>
 
     <Card loading={loading} className="settings-panel settings-table-panel communication-workspace-card">
-      <Tabs activeKey={activeTab} onChange={setActiveTab} items={mainTabs} />
+      <Tabs activeKey={visibleTab} onChange={openTab} items={mainTabs} />
     </Card>
 
     <Drawer

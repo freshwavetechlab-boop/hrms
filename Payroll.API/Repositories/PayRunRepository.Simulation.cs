@@ -82,7 +82,9 @@ public partial class PayRunRepository
             pfPeriod = ApplyPfPreviewAttendance(result, pfPeriod, divisor!.Value, request.PayableDays!.Value, request.PfPayableDaysBeforeChange);
             ValidateRuntimePfMappings(components, structure, pfPeriod);
             CalculateStructureLines(components, structure, decimal.Round((request.AnnualCtc ?? 0) / 12m, 2), divisor!.Value, request.PresentDays!.Value, request.PayableDays!.Value,
-                pfPeriod, overrides: request.AmountOverrides, trace: result.Lines, reviewedExtraDutyUnits: request.ReviewedExtraDutyUnits,namedInputs:request.NamedInputs);
+                pfPeriod, overrides: request.AmountOverrides, trace: result.Lines, reviewedExtraDutyUnits: request.ReviewedExtraDutyUnits,namedInputs:request.NamedInputs,
+                hardship: request.Hardship?.ForLocation(null, request.PayableDays.Value, estimate: true));
+            AddHardshipPreviewIssue(result);
             result.Gross = result.Lines.Where(l => IsPayableEarningCategory(l.Category)).Sum(l => l.Earned);
             result.Deductions = result.Lines.Where(l => IsDeductionCategory(l.Category)).Sum(l => l.Earned);
             result.Benefits = result.Lines.Where(l => l.Category == "Benefit").Sum(l => l.Earned);
@@ -94,6 +96,8 @@ public partial class PayRunRepository
 
     public async Task<PayrollSimulationResult> SimulateInteractiveTemplateAsync(PayrollSimulationRequest request, CancellationToken token)
     {
+        if (HasHardshipInput(request))
+            return await SimulateTemplateWithLocationsAsync(request, token);
         ValidateSimulationRequest(request);
         if (!MonthlyPayrollCalendar.TryGetDays(request.PayPeriod, out _)) return SimulateTemplate(request, interactive: true);
         await using var db = CreateConnection();
@@ -102,6 +106,18 @@ public partial class PayRunRepository
         var cycle = await ReadClientSimulationCycleAsync(db, tx, request);
         var pfPeriod = await ReadTemplateSimulationPfPeriodAsync(db, tx, request, cycle);
         return SimulateTemplate(request, interactive: true, policyDivisor: SimulationCycleDivisor(cycle), pfPeriod: pfPeriod);
+    }
+
+    private static bool HasHardshipInput(PayrollSimulationRequest request) =>
+        request.Snapshot?.Components?.Any(c => c is not null && string.Equals(c.Code, "HARDSHIP_RATE", StringComparison.OrdinalIgnoreCase)
+            && request.Snapshot.Lines?.Any(line => line?.ComponentId == c.Id) == true) == true;
+
+    private static void AddHardshipPreviewIssue(PayrollSimulationResult result)
+    {
+        if (result.Lines.Any(line => line.Source.StartsWith("Estimate:", StringComparison.Ordinal)
+            && line.Source.Contains("hardship rate", StringComparison.OrdinalIgnoreCase)))
+            result.Issues.Add(new("Warning", "Hardship allowance", "The hardship rate is estimated from calendar days.",
+                "Record payable days by date for the exact amount when a posting or rate changes during the cycle."));
     }
 
     private static async Task<AttendanceCycleRange?> ReadClientSimulationCycleAsync(MySqlConnection db, MySqlTransaction tx, PayrollSimulationRequest request)
@@ -331,6 +347,8 @@ ORDER BY COALESCE(work_location_id,0) DESC,id DESC LIMIT 1", new { request.Clien
                 ?? "No active employee belongs to this client with the selected ID.");
         result.Employee = $"{employee.EmployeeCode} - {employee.FirstName} {employee.LastName}".Trim();
         if(shared is null) await LoadEmployeeTablesAsync(db, tx, [employee], request.PayPeriod, loadReviewedProfessionalTax: historicalAssignment is null, applyTemplatePolicy: historicalAssignment is null);
+        employee.HardshipWhatIf = interactive;
+        employee.HardshipSite = request.WorkLocationId;
         if(historicalData is not null&&historicalContext!.PreparationErrors.TryGetValue(employee.Id,out var preparationError))preparationError.Throw();
         if(historicalData is not null&&historicalContext!.DeferredPt.Contains(employee.Id))await LoadReviewedProfessionalTaxAsync(db,tx,[employee],request.PayPeriod);
         if (historicalAssignment is not null)
@@ -503,6 +521,7 @@ ORDER BY COALESCE(work_location_id,0) DESC,id DESC LIMIT 1", new { request.Clien
                     :new{Version=1,employee.PfPolicyPeriod,employee.AttendancePolicySnapshot,employee.PayableOnlyAttendance,employee.NamedInputs}));
         }
         catch (Exception e) when (e is InvalidOperationException or FormatException or OverflowException) { result.Lines.Clear(); result.Issues.Add(new("Error", "Calculation", e.Message, "Correct the indicated salary, attendance or policy input, then simulate again.")); }
+        AddHardshipPreviewIssue(result);
         return result;
     }
 

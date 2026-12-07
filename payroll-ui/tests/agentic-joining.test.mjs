@@ -5,15 +5,16 @@ import { createRequire } from 'node:module'
 
 const require = createRequire(import.meta.url), ts = require('typescript'), react = require('react'), jsx = require('react/jsx-runtime')
 const node = name => Object.assign(() => null, { displayName: name })
-const antd = Object.fromEntries(['Alert', 'Button', 'Modal', 'Segmented', 'Space', 'Tag'].map(name => [name, node(name)]))
+const antd = Object.fromEntries(['Alert', 'Button', 'Checkbox', 'Modal', 'Segmented', 'Space', 'Tag'].map(name => [name, node(name)]))
 const same = (a, b) => a && b && a.length === b.length && a.every((value, i) => Object.is(value, b[i]))
 const load = path => {
   const result = {}
-  new Function('exports', ts.transpileModule(readFileSync(new URL(`../src/${path}`, import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText)(result)
+  new Function('exports', 'require', ts.transpileModule(readFileSync(new URL(`../src/${path}`, import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText)(result, require)
   return result
 }
 const selection = load('utils/recruitmentJoiningSelection.ts')
 const onboarding = load('utils/employeeOnboardingSelection.ts')
+const offerCtc = load('components/RecruitmentOfferCtc.tsx')
 const stored = new Map()
 globalThis.sessionStorage = { getItem: key => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value), removeItem: key => stored.delete(key) }
 globalThis.window ||= { addEventListener() {}, removeEventListener() {} }
@@ -39,6 +40,7 @@ function mount(transport, initialProps = {}, choose = async request => request.c
     if (name === '../services/recruitmentJoiningService') return transport
     if (name === '../utils/recruitmentJoiningSelection') return selection
     if (name === '../utils/employeeOnboardingSelection') return onboarding
+    if (name === './RecruitmentOfferCtc') return offerCtc
     if (name === '../utils/recruitmentOfferDeletion') return { canHardDeleteRecruitmentOffers: () => false }
     if (name === 'react-router-dom') return { useNavigate: () => () => {}, useSearchParams: () => [new URLSearchParams(), () => {}] }
     if (name === './AuthGate') return { useAuthSession: () => ({ user: { id: 9100, permissions } }) }
@@ -59,7 +61,7 @@ function mount(transport, initialProps = {}, choose = async request => request.c
   }
   const settle = async () => { for (let i = 0; i < 4; i++) { await new Promise(resolve => setImmediate(resolve)); render() } }
   render()
-  return { render, settle, run: context => tasks.get('joining').run(context), ready: () => tasks.get('joining').ready, agent, prompts, completions, cancellations, modal: () => find(value => value.type === antd.Modal)[0], table: () => find(value => value.type?.displayName === './DataTable')[0], tabs: () => find(value => value.type === antd.Segmented)[0], button: label => find(value => value.type === antd.Button && (Array.isArray(value.props.children) ? value.props.children.join('') : String(value.props.children)) === label)[0] }
+  return { render, settle, run: context => tasks.get('joining').run(context), ready: () => tasks.get('joining').ready, agent, prompts, completions, cancellations, modal: () => find(value => value.type === antd.Modal)[0], table: () => find(value => value.type?.displayName === './RecruitmentRecordList')[0], tabs: () => find(value => value.type === antd.Segmented)[0], button: label => find(value => value.type === antd.Button && (Array.isArray(value.props.children) ? value.props.children.join('') : String(value.props.children)) === label)[0] }
 }
 
 const row = (id, extra = {}) => ({ sourceType: 'Offer', sourceId: id, rowKey: `offer:${id}`, offerId: id, applicationId: id * 10, candidateId: id * 100, candidateCode: `C-${id}`, candidateName: `Synthetic ${id}`, clientId: 42, clientName: 'Synthetic client', positionTitle: 'Technician', jobLocation: 'Site A', proposedJoiningDate: '2026-11-30', offeredCtc: 240000, currency: 'INR', offerStatus: 'Released', acceptanceRecorded: false, importStatus: 'Pending acceptance', issue: '', ...extra })

@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
-import { Alert, Button, Drawer, Form, Input, Select, Space, Tag } from 'antd'
+import { Alert, Button, Checkbox, Drawer, Form, Input, Select, Space, Tag } from 'antd'
 import { DownloadOutlined } from '@ant-design/icons'
 import DataTable from './DataTable'
 import FileDropZone from './FileDropZone'
-import type { DocumentRosterRow, DocumentTemplate } from '../services/recruitmentDocumentService'
+import { getRosterSalaryComponents, type DocumentRosterRow, type DocumentTemplate, type RosterSalaryComponent } from '../services/recruitmentDocumentService'
 import { getStandardRosterTemplate, uploadStandardRoster, type RosterExchangeMode, type RosterExchangePreview, type RosterExchangeResult, type RosterExchangeRow, type RosterExchangeTemplate } from '../services/recruitmentRosterExchangeService'
 import { downloadStandardRosterTemplate } from '../utils/recruitmentRosterExchangeTemplate'
 import RecruitmentOfferSetupAssistant from './RecruitmentOfferSetupAssistant'
+import RecruitmentSalaryComponentCreate from './RecruitmentSalaryComponentCreate'
 
 export default function RecruitmentRosterExchangeDrawer({ clientId, templates, existingRows, initialGroup, mode, onClose, onDone }: {
   clientId: number; templates: DocumentTemplate[]; existingRows: DocumentRosterRow[]; initialGroup: string; mode: RosterExchangeMode;
@@ -19,22 +20,39 @@ export default function RecruitmentRosterExchangeDrawer({ clientId, templates, e
   const [file, setFile] = useState<File | null>(null), [preview, setPreview] = useState<RosterExchangePreview | null>(null), [selected, setSelected] = useState<number[]>([])
   const [result, setResult] = useState<RosterExchangeResult | null>(null), [busy, setBusy] = useState(false), [error, setError] = useState(''), [phase, setPhase] = useState('')
   const [assistantOpen, setAssistantOpen] = useState(false), [assistantBusy, setAssistantBusy] = useState(false), [setupNotice, setSetupNotice] = useState('')
+  const [includeBreakdown, setIncludeBreakdown] = useState(false)
+  const [components, setComponents] = useState<RosterSalaryComponent[]>([]), [componentIds, setComponentIds] = useState<number[]>([])
+  const [componentsLoading, setComponentsLoading] = useState(false), [componentError, setComponentError] = useState('')
   const review = useRef<HTMLElement | null>(null), generation = useRef(0)
   const scopeGroup = mode === 'Update' ? group : ''
+  const componentSelection = mode === 'Insert' ? componentIds.join(',') : ''
+  useEffect(() => {
+    if (!includeBreakdown || file || mode !== 'Insert') return
+    const controller = new AbortController()
+    setComponentsLoading(true); setComponentError('')
+    void getRosterSalaryComponents(clientId, controller.signal).then(response => {
+      if (controller.signal.aborted) return
+      if (!response.ok) setComponentError(response.error || 'Unable to load Salary Components.')
+      else setComponents(response.data)
+    }).catch(e => { if (!controller.signal.aborted) setComponentError(e instanceof Error ? e.message : 'Unable to load Salary Components.') })
+      .finally(() => { if (!controller.signal.aborted) setComponentsLoading(false) })
+    return () => controller.abort()
+  }, [clientId, includeBreakdown, mode, file])
   useEffect(() => {
     const token = ++generation.current; setSchema(null); setPreview(null); setSelected([]); setFile(null); setResult(null); setError('')
     if (!templateId || mode === 'Update' && !scopeGroup) { setLoading(false); return }
     setLoading(true)
-    void getStandardRosterTemplate({ clientId, templateId, sourceGroup: scopeGroup, mode }).then(response => {
+    const ids = componentSelection ? componentSelection.split(',').map(Number) : []
+    void getStandardRosterTemplate({ clientId, templateId, sourceGroup: scopeGroup, mode }, ids).then(response => {
       if (token !== generation.current) return
       if (!response.ok || !response.data) setError(response.error || 'Unable to load the standard template.')
       else setSchema(response.data)
     }).catch(e => { if (token === generation.current) setError(e instanceof Error ? e.message : 'Unable to load the standard template.') })
       .finally(() => { if (token === generation.current) setLoading(false) })
     return () => { generation.current++ }
-  }, [clientId, templateId, scopeGroup, mode])
+  }, [clientId, templateId, scopeGroup, mode, componentSelection])
   useEffect(() => { if (preview || result) review.current?.scrollIntoView({ block: 'start', behavior: 'smooth' }) }, [preview, result])
-  const settings = { clientId, templateId, sourceGroup: group.trim(), mode, sourceRows: selected, previewToken: preview?.previewToken || '' }
+  const settings = { clientId, templateId, sourceGroup: group.trim(), mode, sourceRows: selected, previewToken: preview?.previewToken || '', includeSalaryBreakdown: mode === 'Insert' && includeBreakdown }
   const buildPreview = async () => {
     if (!file || !schema || !group.trim() || busy) return
     setBusy(true); setError(''); setPhase('Checking Profile Codes, current versions and infotype values…'); setPreview(null); setResult(null)
@@ -79,14 +97,35 @@ export default function RecruitmentRosterExchangeDrawer({ clientId, templates, e
       onCancel={() => { if (!assistantBusy) setAssistantOpen(false) }} onDone={setup => { setAssistantOpen(false); setSetupNotice(setup ? 'Hiring setup saved for the imported profiles.' : 'Profiles saved. Hiring setup can be completed later.') }} /> : <>
     {setupNotice && <Alert type="success" showIcon message={setupNotice} />}
     <Alert type="info" showIcon message={mode === 'Update' ? 'Download the current data, edit it and upload the same standard workbook' : 'Use the standard employee template for every new profile'}
-      description="One sheet for Employee Master details, bank details and Basic pay. Salary templates handle allowances, increments and derived pay. Blank keeps existing data; 0 sets zero. Unknown update codes are skipped." />
+      description="One sheet for Employee Master details, bank details and approved Annual CTC. Enter approved offer amounts in the selected salary columns. Salary templates calculate derived pay." />
     <Form layout="vertical" className="document-roster-fields" disabled={busy || !!result}>
       <Form.Item label="Offer document template" required><Select aria-label="Standard offer template" value={templateId} options={templates.map(t => ({ value: t.id, label: t.templateName }))} onChange={value => { setTemplateId(value); if (mode === 'Update') { const groups = [...new Set(existingRows.filter(r => r.templateId === value).map(r => r.sourceGroup))]; setGroup(groups.length === 1 ? groups[0] : '') } }} /></Form.Item>
       <Form.Item label="Import batch" required>{mode === 'Update' ? <Select aria-label="Corrected version import batch" placeholder="Select the saved list to update" value={group || undefined} options={batches.map(value => ({ value, label: value }))} onChange={setGroup} />
         : <Input aria-label="Standard insertion batch" maxLength={180} value={group} onChange={e => { setGroup(e.target.value); setPreview(null); setSelected([]) }} />}</Form.Item>
     </Form>
+    {mode === 'Insert' && !result && <Space direction="vertical" style={{ width: '100%', marginBottom: 12 }}>
+      <Checkbox checked={includeBreakdown} disabled={busy} onChange={event => {
+        setIncludeBreakdown(event.target.checked); setPreview(null); setSelected([])
+        if (!file && !event.target.checked) setComponentIds([])
+      }}>Include salary breakdown in offer letter</Checkbox>
+      {includeBreakdown && !file && <>
+        <Space wrap>
+          <Select mode="multiple" style={{ minWidth: 260, maxWidth: '100%' }} aria-label="Offer salary columns" placeholder="Select Salary Components to include"
+            disabled={busy || !!file} loading={componentsLoading} value={componentIds} onChange={setComponentIds} optionFilterProp="label"
+            options={components.map(item => ({ value: Number(item.id), label: `${item.name} · ${item.category}`,
+              disabled: componentIds.length >= 30 && !componentIds.includes(Number(item.id)) }))} />
+          <RecruitmentSalaryComponentCreate clientId={clientId} disabled={busy || !!file || componentsLoading} onCreated={component => {
+            if (!component.active || component.calculationType === 'Daily Rate') return
+            setComponents(list => [...list.filter(item => Number(item.id) !== component.id), component])
+            setComponentIds(ids => ids.length < 30 && !ids.includes(component.id) ? [...ids, component.id] : ids)
+          }} />
+        </Space>
+        {componentError && <Alert type="error" showIcon message={componentError} />}
+      </>}
+      {includeBreakdown && file && <span>Breakdown amounts come from the salary component columns in the uploaded workbook.</span>}
+    </Space>}
     <div className="document-roster-template-download"><div><strong>{mode === 'Update' ? `1. Download current version (${schema?.rows.length || 0} rows)` : '1. Download the blank standard template'}</strong><p>Fill the single Employees sheet and keep its headers. For updates, keep Profile Code unchanged.</p></div>
-      <Button icon={<DownloadOutlined />} loading={loading} disabled={!schema || busy || !!result || !group.trim() || mode === 'Update' && !schema.rows.length} onClick={() => { if (schema) downloadStandardRosterTemplate({ ...schema, sourceGroup: group.trim() }, mode) }}>{mode === 'Update' ? 'Download current version' : 'Download standard template'}</Button></div>
+      <Button icon={<DownloadOutlined />} loading={loading} disabled={!schema || busy || !!result || !group.trim() || mode === 'Update' && !schema.rows.length || includeBreakdown && !componentIds.length} onClick={() => { if (schema) downloadStandardRosterTemplate({ ...schema, sourceGroup: group.trim() }, mode) }}>{mode === 'Update' ? 'Download current version' : 'Download standard template'}</Button></div>
     {!result && <FileDropZone accept=".xlsx" title="2. Upload the completed standard workbook" hint="Excel .xlsx · up to 10 MB · Employees sheet" fileName={file?.name || ''} onFile={upload => { if (!busy) { setFile(upload); setPreview(null); setSelected([]); setError('') } }} />}
     {(preview || result) && <section ref={review} aria-label="Standard employee import review">
       {result ? <Alert type={result.skipped ? 'warning' : 'success'} showIcon message={`${result.updated} updated · ${result.inserted} inserted · ${result.unchanged} unchanged · ${result.skipped} skipped`} description="Review skipped rows below. Corrected letters are reviewed and released separately." />

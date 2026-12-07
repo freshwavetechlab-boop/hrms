@@ -2,6 +2,9 @@ import { useEffect, useMemo, useState } from 'react'
 import type { LoadState, Payslip, PayslipDocument, User } from '../types'
 import { essApi } from '../services/essApi'
 import { downloadHtmlPdf } from '../utils/htmlPdf'
+import { AppstoreOutlined, DownloadOutlined, EyeOutlined, TableOutlined } from '@ant-design/icons'
+import { ClassicPageActions } from '../components/ClassicPageActions'
+import { usePeopleHub } from '../peoplehub/PeopleHubLanguage'
 
 const money = (value: number) => `Rs ${Number(value || 0).toLocaleString('en-IN')}`
 
@@ -17,11 +20,20 @@ const periodText = (period: string) => {
 }
 
 export function PayPage({ user }: { user: User }) {
+  const { enabled: peopleHub } = usePeopleHub()
+  const preferenceKey = `ess.payslips.view:${user.id}:${user.clientId ?? 'none'}`
   const [rows, setRows] = useState<Payslip[]>([])
   const [document, setDocument] = useState<PayslipDocument | null>(null)
   const [state, setState] = useState<LoadState>('loading')
   const [busy, setBusy] = useState<string | null>(null)
   const [selectedPeriod, setSelectedPeriod] = useState('')
+  const [layout, setLayout] = useState<'card' | 'table'>(() => {
+    try { return sessionStorage.getItem(preferenceKey) === 'card' ? 'card' : 'table' } catch { return 'table' }
+  })
+  const setListLayout = (value: typeof layout) => {
+    setLayout(value)
+    try { sessionStorage.setItem(preferenceKey, value) } catch { /* The current layout still works in private mode. */ }
+  }
 
   useEffect(() => {
     setState('loading')
@@ -64,6 +76,21 @@ export function PayPage({ user }: { user: User }) {
       setBusy(null)
     }
   }
+  const rowActions = (item: Payslip) => <div className="pay-actions">
+    <button type="button" onClick={() => void fetchDocument(item)} disabled={busy !== null}>
+      {!peopleHub && <EyeOutlined aria-hidden="true" />}{busy === `view-${item.payRunId}` ? 'Opening...' : 'View'}
+    </button>
+    <button type="button" className="secondary" onClick={() => void downloadDocument(item)} disabled={busy !== null}>
+      {!peopleHub && <DownloadOutlined aria-hidden="true" />}{busy === `download-${item.payRunId}` ? 'Preparing...' : 'Download'}
+    </button>
+  </div>
+  const periodFilter = <label className="pay-period-filter">
+    <span>Pay month</span>
+    <select value={selectedPeriod} onChange={event => setSelectedPeriod(event.target.value)}>
+      <option value="">All available months</option>
+      {periods.map(period => <option value={period} key={period}>{periodText(period)}</option>)}
+    </select>
+  </label>
 
   return (
     <section className="pay-workspace">
@@ -72,20 +99,31 @@ export function PayPage({ user }: { user: User }) {
 
       {state === 'ready' && (
         <>
-          <div className="pay-filter-bar">
-            <label>
-              <span>Pay month</span>
-              <select value={selectedPeriod} onChange={event => setSelectedPeriod(event.target.value)}>
-                <option value="">All available months</option>
-                {periods.map(period => <option value={period} key={period}>{periodText(period)}</option>)}
-              </select>
-            </label>
-            <small>{visibleRows.length} payslip{visibleRows.length === 1 ? '' : 's'} shown</small>
-          </div>
+          {peopleHub ? <div className="pay-filter-bar">{periodFilter}<small>{visibleRows.length} payslip{visibleRows.length === 1 ? '' : 's'} shown</small></div>
+            : <ClassicPageActions>
+              {periodFilter}
+              <div className="pay-layout-switch" role="group" aria-label="Payslip layout">
+                <button type="button" aria-pressed={layout === 'table'} onClick={() => setListLayout('table')}><TableOutlined aria-hidden="true" />Table</button>
+                <button type="button" aria-pressed={layout === 'card'} onClick={() => setListLayout('card')}><AppstoreOutlined aria-hidden="true" />Cards</button>
+              </div>
+            </ClassicPageActions>}
           <div className="pay-table-card">
-          {rows.length ? (
-            <div className="pay-table-scroll">
-              <table className="pay-table mobile-card-table">
+          {!peopleHub && visibleRows.length > 0 && <div className="pay-list-count" aria-live="polite">{visibleRows.length} payslip{visibleRows.length === 1 ? '' : 's'}</div>}
+          {visibleRows.length ? (!peopleHub && layout === 'card' ? (
+            <div className="pay-card-scroll" tabIndex={0} role="region" aria-label="Payslip cards">
+              {visibleRows.map(item => <article className="pay-record-card" key={item.payRunId}>
+                <header><div><h3>{periodText(item.payPeriod)}</h3><span>Pay date {dateText(item.payDate)}</span></div><span className="pay-status-pill">{item.paymentStatus || 'Pending'}</span></header>
+                <dl>
+                  <div><dt>Gross pay</dt><dd>{money(item.grossPay)}</dd></div>
+                  <div><dt>Deductions</dt><dd>{money(item.statutoryDeductions + item.oneTimeDeductions)}</dd></div>
+                  <div><dt>Net pay</dt><dd>{money(item.netPay)}</dd></div>
+                </dl>
+                <footer><span>{item.runStatus}</span>{rowActions(item)}</footer>
+              </article>)}
+            </div>
+          ) : (
+            <div className="pay-table-scroll" tabIndex={0} role="region" aria-label="Payslip table">
+              <table className={`pay-table${peopleHub ? ' mobile-card-table' : ''}`}>
                 <thead>
                   <tr>
                     <th>Pay period</th>
@@ -111,14 +149,7 @@ export function PayPage({ user }: { user: User }) {
                         <td data-label="Payment"><span className="pay-status-pill">{item.paymentStatus || 'Pending'}</span></td>
                         <td data-label="Run status">{item.runStatus}</td>
                         <td data-label="Actions">
-                          <div className="pay-actions">
-                            <button type="button" onClick={() => void fetchDocument(item)} disabled={busy !== null}>
-                              {busy === `view-${item.payRunId}` ? 'Opening...' : 'View'}
-                            </button>
-                            <button type="button" className="secondary" onClick={() => void downloadDocument(item)} disabled={busy !== null}>
-                              {busy === `download-${item.payRunId}` ? 'Preparing...' : 'Download'}
-                            </button>
-                          </div>
+                          {rowActions(item)}
                         </td>
                       </tr>
                     )
@@ -126,7 +157,7 @@ export function PayPage({ user }: { user: User }) {
                 </tbody>
               </table>
             </div>
-          ) : (
+          )) : (
             <div className="empty-work"><b>No payslips are available yet.</b><span>Your payslips appear here after payroll approves your pay run.</span></div>
           )}
           </div>
@@ -135,14 +166,14 @@ export function PayPage({ user }: { user: User }) {
 
       {document && (
         <div className="ess-modal-backdrop" onClick={() => setDocument(null)}>
-          <section className="ess-payslip-modal" onClick={event => event.stopPropagation()}>
+          <section className="ess-payslip-modal" role="dialog" aria-modal="true" aria-label={`Payslip ${periodText(document.payPeriod)}`} onClick={event => event.stopPropagation()}>
             <header>
               <div>
                 <span className="eyebrow">Payslip</span>
                 <h3>{periodText(document.payPeriod)}</h3>
                 <p>{document.employeeCode}</p>
               </div>
-              <button type="button" onClick={() => setDocument(null)}>x</button>
+              <button type="button" aria-label="Close payslip" onClick={() => setDocument(null)}>×</button>
             </header>
             <iframe title={`Payslip ${document.payPeriod}`} srcDoc={document.html} />
             <button type="button" className="download-payslip" disabled={busy !== null} onClick={() => void downloadOpenDocument()}>

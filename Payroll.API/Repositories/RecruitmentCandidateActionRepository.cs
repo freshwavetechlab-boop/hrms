@@ -730,14 +730,16 @@ VALUES (@CandidateId,@CertificationName,'',NULL,NULL,'')", new { CandidateId = c
         var session = await ValidateAsync(db, token, true, allowCompleted: true);
         if (session?.OfferId is null) return (null, 0, 0);
         // An existing, valid candidate session may read the new final copy after approval.
-        // Keep the accepted original linked and use it when no current final document exists.
+        // A pending revision must not replace the previously approved final copy.
         var publicId = await db.ExecuteScalarAsync<string>(@"SELECT COALESCE(
 (SELECT h.Comment FROM workflowinstances w JOIN workflowhistory h ON h.InstanceId=w.Id AND h.Action='FinalDocumentGenerated'
- JOIN entity_attachments attachment ON attachment.public_id=h.Comment AND attachment.is_current=TRUE AND attachment.is_deleted=FALSE
+ JOIN entity_attachments attachment ON CONVERT(attachment.public_id USING ascii)=CONVERT(h.Comment USING ascii)
+    AND attachment.is_current=TRUE AND attachment.is_deleted=FALSE
+    AND attachment.client_id=o.ClientId AND attachment.entity_type='CANDIDATE' AND attachment.entity_id=@CandidateId
  WHERE w.ResourceType='RecruitmentFinalOffer' AND w.ResourceId=CAST(o.Id AS CHAR) AND w.Status='Approved' AND o.Status='Accepted'
- AND NOT EXISTS(SELECT 1 FROM workflowinstances later WHERE later.ResourceType=w.ResourceType AND later.ResourceId=w.ResourceId AND later.Id>w.Id)
- ORDER BY h.Id DESC LIMIT 1),o.OfferLetterAttachmentPublicId)
-FROM recruitment_offers o WHERE o.Id=@Id AND o.ApplicationId=@ApplicationId", new { Id = session.OfferId.Value, session.ApplicationId });
+ ORDER BY w.Id DESC,h.Id DESC LIMIT 1),o.OfferLetterAttachmentPublicId)
+FROM recruitment_offers o WHERE o.Id=@Id AND o.ApplicationId=@ApplicationId AND o.ClientId=@ClientId",
+            new { Id = session.OfferId.Value, session.ApplicationId, session.ClientId, session.CandidateId });
         return Guid.TryParse(publicId, out var parsed) ? (parsed, session.ClientId, session.CandidateId) : (null, 0, 0);
     }
 

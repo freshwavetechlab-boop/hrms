@@ -185,10 +185,25 @@ ORDER BY EffectiveFrom DESC,Id DESC LIMIT 1", new { EmployeeId = employee.Id, Pe
                 var pfEmployee = new PayRunSourceEmployee
                 {
                     Id = employee.Id, ClientId = employee.ClientId, EmployeeCode = employee.EmployeeCode,
+                    WorkLocationId = employee.WorkLocationId,
                     SalaryStructureId = request.TemplateId, PayableOnlyAttendance = usableAttendance?.PayableOnlyEvidence,
                     ManagedLocationMonth = request.PayPeriod,
                     ManagedLocationContext = new() { Rules = locationRules, Locations = [], SavedRows = manualRows }
                 };
+                if (HasHardshipInput(temporary) && locationRules.HardshipRates.Count > 0)
+                {
+                    if (request.LocationInputs is not null || request.WorkLocationId.HasValue)
+                    {
+                        var cycle = await ReadClientSimulationCycleAsync(db, tx, temporary);
+                        temporary.Hardship = HardshipPayrollContext.ForTemplate(locationRules, request.PayPeriod,
+                            temporary.WorkLocationId.GetValueOrDefault(), cycle?.Start, cycle?.End);
+                    }
+                    else
+                    {
+                        await LoadHardshipContextsAsync(db, tx, locationRules, [pfEmployee], request.PayPeriod, manualRows);
+                        temporary.Hardship = pfEmployee.Hardship;
+                    }
+                }
                 var scenario = savedSetup with { Components = draftComponents, Structures = [draftStructure] };
                 var previewAttendance = divisor is int days && temporary.PayableDays is decimal payable
                     ? new PfSimulationAttendance(days, payable, HasTemporaryPfAttendance(request), usableAttendance?.SourceType == "Monthly")
@@ -206,7 +221,7 @@ ORDER BY EffectiveFrom DESC,Id DESC LIMIT 1", new { EmployeeId = employee.Id, Pe
             }
             catch (InvalidOperationException error)
             {
-                result.Issues.Add(new("Error", "PF policy", error.Message, "Review the wage base and use recorded daily attendance when the ceiling changes during the cycle."));
+                result.Issues.Add(new("Error", "Payroll calculation", error.Message, "Review the effective policies, posting and attendance for this month."));
             }
         }
         if(!manualComplete&&request.LocationInputs is null)result.Issues.Add(new("Error","Location attendance",

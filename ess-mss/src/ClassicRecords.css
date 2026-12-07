@@ -1,0 +1,256 @@
+.ess-frevo-shell .frevo-record-workspace {
+  display: flex;
+  flex-direction: column;
+  gap: 14px !important;
+  min-width: 0;
+  min-height: 0;
+  max-width: none;
+  width: 100%;
+  padding-block: 0 !important;
+}
+
+.ess-frevo-shell .frevo-record-workspace:not(.recruitment-workspace) {
+  height: 100%;
+  min-height: 360px;
+}
+
+.ess-frevo-shell .frevo-record-workspace > :not(.frevo-record-panel) { flex: 0 0 auto; }
+
+.ess-frevo-shell .frevo-record-view {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--frevo-border, #e3e8f2);
+  border-radius: 9px;
+  background: var(--frevo-surface, #f6f8fc);
+}
+
+.ess-frevo-shell :is(.frevo-record-view button, .frevo-record-primary) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 11px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--frevo-muted, #596781);
+  font-size: .78rem;
+  font-weight: 650;
+  line-height: 1.15;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.ess-frevo-shell .frevo-record-view button[aria-pressed='true'] {
+  border-color: var(--frevo-border, #e3e8f2);
+  background: var(--frevo-panel, #fff);
+  color: var(--frevo-primary, #5b43ca);
+  box-shadow: 0 1px 3px #17213612;
+}
+
+.ess-frevo-shell .frevo-record-primary {
+  min-height: 36px;
+  background: var(--frevo-primary, #5b43ca);
+  color: #fff;
+}
+
+.ess-frevo-shell .frevo-record-primary:disabled { opacity: .55; cursor: not-allowed; }
+.ess-frevo-shell :is(.frevo-record-view, .frevo-record-panel) button:focus-visible,
+.ess-frevo-shell :is(.frevo-record-primary, .frevo-record-scroll):focus-visible { outline: 2px solid var(--frevo-primary, #5b43ca); outline-offset: 2px; }
+
+.ess-frevo-shell .frevo-record-panel {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 120px;
+  min-width: 0;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--frevo-border, #e3e8f2);
+  border-radius: 13px;
+  background: var(--frevo-panel, #fff);
+  box-shadow: 0 2px 7px #17213608;
+}
+
+.ess-frevo-shell .recruitment-workspace > .frevo-record-panel { flex: 0 0 auto; }
+.ess-frevo-shell .recruitment-workspace > .frevo-record-panel .frevo-record-scroll { max-height: min(620px, 65dvh); }
+
+.ess-frevo-shell .frevo-record-panel > .request-list-head {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0;
+  padding: 11px 14px;
+  border: 0;
+  border-bottom: 1px solid var(--frevo-border, #e3e8f2);
+  background: var(--frevo-panel, #fff);
+}
+
+.ess-frevo-shell .frevo-record-panel > .request-list-head h3 {
+  margin: 0;
+  color: var(--frevo-ink, #182538);
+  font-size: .94rem;
+  font-weight: 700;
+}
+
+.ess-frevo-shell .frevo-record-panel > .request-list-head > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.ess-frevo-shell .frevo-record-panel > .request-list-head :is(select, .ant-select) { width: 135px; min-width: 0; }
+.ess-frevo-shell .frevo-record-panel > .request-list-head input { width: min(210px, 100%); }
+.ess-frevo-shell .frevo-record-panel > .request-list-head .ant-select { height: 38px; }
+.ess-frevo-shell .frevo-record-panel > .request-list-head .ant-select-selector { height: 100% !important; }
+
+.ess-frevo-shell .frevo-record-scroll {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.ess-frevo-shell .frevo-record-scroll table { width: 100%; border-collapse: separate; border-spacing: 0; }
+.ess-frevo-shell .frevo-record-scroll :is(.travel-table, .task-table) { min-width: 670px; }
+.ess-frevo-shell .expense-workspace .frevo-record-scroll .travel-table { min-width: 800px; }
+.ess-frevo-shell .frevo-record-scroll th {
+  position: sticky;
+  z-index: 1;
+  inset-block-start: 0;
+  padding: 10px 13px;
+  background: var(--frevo-surface, #f6f8fc);
+  color: var(--frevo-muted, #596781);
+  font-size: .72rem;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: 0;
+  text-transform: none;
+  white-space: nowrap;
+}
+.ess-frevo-shell .frevo-record-scroll td {
+  padding: 11px 13px;
+  border-bottom: 1px solid var(--frevo-border, #e3e8f2);
+  color: var(--frevo-ink, #182538);
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+.ess-frevo-shell .frevo-record-scroll tbody tr:hover td { background: var(--frevo-surface, #f6f8fc); }
+.ess-frevo-shell .frevo-record-scroll .frevo-record-empty { padding: 32px 16px; color: var(--frevo-muted, #596781); text-align: center; }
+.ess-frevo-shell .frevo-record-empty > :is(b, span) { display: block; }
+.ess-frevo-shell .frevo-record-empty > b { margin-bottom: 5px; color: var(--frevo-ink, #182538); }
+
+.ess-frevo-shell .frevo-record-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr));
+  align-content: start;
+  gap: 12px;
+  margin: 0;
+  padding: 12px;
+  list-style: none;
+  background: var(--frevo-surface, #f6f8fc);
+}
+.ess-frevo-shell .frevo-record-card {
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  gap: 10px;
+  min-width: 0;
+  padding: 13px;
+  border: 1px solid var(--frevo-border, #e3e8f2);
+  border-radius: 11px;
+  background: var(--frevo-panel, #fff);
+  overflow-wrap: anywhere;
+}
+.ess-frevo-shell .frevo-record-card-head { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 7px; }
+.ess-frevo-shell .frevo-record-identity { font-size: .94rem; }
+.ess-frevo-shell .frevo-record-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(115px, 100%), 1fr));
+  gap: 9px 12px;
+  margin: 0;
+}
+.ess-frevo-shell .frevo-record-facts dt { margin-bottom: 2px; color: var(--frevo-muted, #596781); font-size: .69rem; font-weight: 650; }
+.ess-frevo-shell .frevo-record-facts dd { margin: 0; color: var(--frevo-ink, #182538); font-size: .8rem; }
+.ess-frevo-shell :is(.frevo-record-identity, .frevo-record-facts dd) > small { display: block; margin-top: 3px; color: var(--frevo-muted, #596781); font-size: .72rem; }
+.ess-frevo-shell .frevo-record-actions { padding-top: 8px; border-top: 1px solid var(--frevo-border, #e3e8f2); }
+.ess-frevo-shell .frevo-record-panel :is(.frevo-record-actions button, td:last-child button) {
+  min-height: 31px;
+  padding: 3px 9px;
+  border: 1px solid var(--frevo-border, #e3e8f2);
+  border-radius: 7px;
+  background: var(--frevo-panel, #fff);
+  color: var(--frevo-primary, #5b43ca);
+  font-size: .73rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+.ess-frevo-shell .frevo-record-panel :is(.frevo-record-actions button, td:last-child button):hover { background: var(--frevo-surface, #f6f8fc); }
+.ess-frevo-shell .frevo-record-workspace .travel-kpis:empty { display: none; }
+.ess-frevo-shell .frevo-record-workspace .travel-kpis { grid-template-columns: repeat(auto-fit, minmax(min(96px, 100%), 1fr)); }
+.ess-frevo-shell .frevo-record-workspace :is(.travel-kpis, .balance-grid) article { border-color: var(--frevo-border, #e3e8f2); box-shadow: 0 1px 2px #1721360a; }
+.ess-frevo-shell .frevo-record-workspace .travel-kpis span { color: var(--frevo-muted, #596781); letter-spacing: 0; text-transform: none; }
+.ess-frevo-shell .frevo-record-workspace .travel-kpis strong { color: var(--frevo-ink, #182538); }
+.ess-frevo-shell .frevo-approval-workspace .task-tabs { align-self: flex-start; flex-wrap: wrap; }
+.ess-frevo-shell .frevo-approval-workspace .task-tabs button.active {
+  border-color: var(--frevo-primary, #0b6fad);
+  background: var(--frevo-tint, #eaf3fa);
+  color: var(--frevo-primary-strong, #075b8f);
+}
+
+.ess-frevo-shell .frevo-record-editor,
+.ess-frevo-shell .travel-editor-page { min-width: 0; padding-block-start: 0 !important; }
+.ess-frevo-shell :is(.travel-editor-page, .frevo-record-editor) :is(.travel-form-section, .leave-form-page, .leave-balance-panel) {
+  min-width: 0;
+  border-color: var(--frevo-border, #e3e8f2);
+  border-radius: 13px;
+  box-shadow: 0 2px 7px #17213608;
+}
+.ess-frevo-shell :is(.travel-editor-page, .frevo-record-editor) :is(.travel-form-grid, .leave-form-grid, .expense-line-fields) { min-width: 0; }
+.ess-frevo-shell :is(.travel-editor-page, .frevo-record-editor) :is(.travel-editor-actions, .leave-form-actions) {
+  z-index: 2;
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 12px !important;
+  border-top: 1px solid var(--frevo-border, #e3e8f2);
+  background: var(--frevo-panel, #fff);
+}
+
+.ess-frevo-shell :is(.travel-editor-actions, .leave-form-actions, .task-actions) button:not(.secondary):not(.danger):not(:disabled) {
+  border-color: var(--frevo-primary, #0b6fad);
+  background: var(--frevo-primary, #0b6fad);
+  color: #fff;
+}
+
+.ess-frevo-shell :is(.task-modal, .trail-modal, .travel-cancel-modal) {
+  max-width: calc(100vw - 24px);
+  max-height: calc(100dvh - 32px);
+  border: 1px solid var(--frevo-border, #e3e8f2);
+  border-radius: var(--frevo-radius, 12px);
+  background: var(--frevo-panel, #fff);
+  overscroll-behavior: contain;
+}
+.ess-frevo-shell :is(.task-modal, .trail-modal) :is(.task-modal-head, .trail-modal-head) {
+  border-color: var(--frevo-border, #e3e8f2);
+  background: var(--frevo-surface, #f6f8fc);
+}
+
+@media (max-width: 760px) {
+  .ess-frevo-shell .frevo-record-workspace:not(.recruitment-workspace) { min-height: 440px; }
+  .ess-frevo-shell .frevo-record-panel > .request-list-head { padding: 9px 10px; }
+  .ess-frevo-shell .frevo-record-panel > .request-list-head > div { flex: 1 1 100%; }
+  .ess-frevo-shell .frevo-record-panel > .request-list-head :is(input, select, .ant-select) { flex: 1 1 110px; width: auto; min-width: min(110px, 100%); }
+  .ess-frevo-shell .frevo-record-cards { gap: 9px; padding: 9px; }
+  .ess-frevo-shell .frevo-record-card { padding: 10px; }
+}

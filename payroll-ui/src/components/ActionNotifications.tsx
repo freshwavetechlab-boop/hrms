@@ -169,7 +169,10 @@ export default function ActionNotifications() {
     const timer = window.setInterval(() => { if (!document.hidden) void refreshEmployeeJobs() }, 3000)
     return () => window.clearInterval(timer)
   }, [activeEmployeeJob, refreshEmployeeJobs])
-  const notifications: ActionItem[] = [...employeeNotifications, ...visibleIncoming.items.map(notice => ({
+  const offerNotifications: ActionItem[] = (canSeeOfferJobs && offerFeed.scope === offerScope ? offerFeed.items : [])
+    .filter(job => !job.dismissedAtUtc)
+    .map(job => ({ key: `offer-mail:${job.id}`, title: job.status === 'Completed' ? 'Offer email complete' : job.status === 'Needs attention' ? 'Offer email needs attention' : 'Offer email in progress', detail: `${job.clientName} · ${job.total} offer letters`, route: `/recruitment/offers-and-pre-onboarding?clientId=${job.clientId}&mailJobId=${encodeURIComponent(job.id)}`, offerJob: job }))
+  const notifications: ActionItem[] = [...offerNotifications, ...employeeNotifications, ...visibleIncoming.items.map(notice => ({
     key: `incoming-mail:${notice.id}`, title: 'Incoming email', detail: `${notice.fromName || notice.fromAddress} · ${notice.subject || '(No subject)'}`,
     route: '', incomingMail: notice,
   })), ...visibleEmailReminders.items.map(reminder => ({
@@ -178,8 +181,7 @@ export default function ActionNotifications() {
     route: `/employees/master?clientId=${reminder.clientId}&employeeId=${reminder.employeeId}&edit=0001`,
   })), ...items, ...(canSeeMailJobs && jobFeed.scope === jobScope ? jobFeed.items : [])
     .filter(job => !job.dismissedAtUtc && (!session?.user.clientId || job.clientId === session.user.clientId))
-    .map(job => ({ key: `excel-mail:${job.id}`, title: job.status === 'Completed' ? 'Excel payslip email complete' : job.status === 'Needs attention' ? 'Excel payslip email needs attention' : 'Excel payslip email in progress', detail: `${job.clientName} · ${job.month}`, route: `/reports/payroll-reports?report=excel-payslips&clientId=${job.clientId}&batchId=${encodeURIComponent(job.batchId)}&mailJobId=${encodeURIComponent(job.id)}`, mailJob: job })),
-    ...(canSeeOfferJobs && offerFeed.scope === offerScope ? offerFeed.items : []).filter(job => !job.dismissedAtUtc).map(job => ({ key: `offer-mail:${job.id}`, title: job.status === 'Completed' ? 'Offer email complete' : job.status === 'Needs attention' ? 'Offer email needs attention' : 'Offer email in progress', detail: `${job.clientName} · ${job.total} offer letters`, route: `/recruitment/offers-and-pre-onboarding?clientId=${job.clientId}&mailJobId=${encodeURIComponent(job.id)}`, offerJob: job }))]
+    .map(job => ({ key: `excel-mail:${job.id}`, title: job.status === 'Completed' ? 'Excel payslip email complete' : job.status === 'Needs attention' ? 'Excel payslip email needs attention' : 'Excel payslip email in progress', detail: `${job.clientName} · ${job.month}`, route: `/reports/payroll-reports?report=excel-payslips&clientId=${job.clientId}&batchId=${encodeURIComponent(job.batchId)}&mailJobId=${encodeURIComponent(job.id)}`, mailJob: job }))]
   const notificationCount = notifications.length + Math.max(0, visibleEmailReminders.total - visibleEmailReminders.items.length) + Math.max(0, visibleIncoming.total - visibleIncoming.items.length)
 
   const loadMoreIncoming = async () => {

@@ -1067,7 +1067,7 @@ ORDER BY d.employee_id, d.attendance_date;", new { ClientId = clientId, MonthSta
         var shiftResolver = await AttendanceShiftResolver.LoadAsync(connection, null, request.ClientId, employeeId: request.EmployeeId);
         var activeLeaveTypes = (await connection.QueryAsync<AttendanceLeaveRule>(@"SELECT lt.id AS Id, lt.code AS Code, lt.name AS Name, lt.type AS Type, p.allow_negative_leave_balance AS AllowNegativeLeaveBalance
 FROM leave_types lt JOIN leave_type_policies p ON p.leave_type_id=lt.id
-WHERE lt.client_id=@ClientId AND lt.is_active=TRUE;", new { request.ClientId }))
+WHERE lt.client_id=@ClientId AND lt.is_active=TRUE AND lt.code<>@DefaultCode;", new { request.ClientId, DefaultCode = EssMssRepository.DefaultRegularizationCode }))
             .ToDictionary(row => row.Code, row => row, StringComparer.OrdinalIgnoreCase);
         var invalidStatus = request.Rows.FirstOrDefault(row => NormalizeAttendanceStatus(row.Status, activeLeaveTypes, shiftResolver.Settings.Rules.AllowManualHalfDay) is null);
         if (invalidStatus is not null) return (null, $"Attendance status '{invalidStatus.Status}' is not valid.");
@@ -1086,7 +1086,7 @@ WHERE lt.client_id=@ClientId AND lt.is_active=TRUE;", new { request.ClientId }))
             var payableValue = shiftResult?.Payable ?? ResolvePayableValue(status, row.PayableValue, totalHours, checkIn.HasValue && checkOut.HasValue, rowSettings, activeLeaveTypes);
             if (status == AttendancePunchCalculator.ManualHalfDayStatus) status = "Present";
             else if (shiftResult is { Payable: 0 }) status = "A";
-            return new { request.ClientId, request.EmployeeId, AttendanceDate = row.AttendanceDate.Date, Status = status, PayableValue = payableValue, CheckInTime = checkIn, CheckOutTime = checkOut, TotalHours = totalHours, Remarks = ShiftRowRemarks(row.Remarks, rowSettings, shiftResult) };
+            return new { request.ClientId, request.EmployeeId, AttendanceDate = row.AttendanceDate.Date, Status = status, PayableValue = payableValue, CheckInTime = checkIn, CheckOutTime = checkOut, TotalHours = totalHours, Remarks = ShiftRowRemarks(ManualEditRemarks(row.Remarks), rowSettings, shiftResult) };
         }).ToList();
         var balanceError = await ValidateLeaveBalancesAsync(connection, request.ClientId, request.EmployeeId, request.Month, rows.Select(row => new AttendanceSaveRow(row.Status, row.PayableValue)), activeLeaveTypes);
         if (balanceError is not null) return (null, balanceError);
@@ -1119,7 +1119,7 @@ ON DUPLICATE KEY UPDATE status=VALUES(status), payable_value=VALUES(payable_valu
         var shiftResolver = await AttendanceShiftResolver.LoadAsync(connection, null, request.ClientId);
         var activeLeaveTypes = (await connection.QueryAsync<AttendanceLeaveRule>(@"SELECT lt.id AS Id, lt.code AS Code, lt.name AS Name, lt.type AS Type, p.allow_negative_leave_balance AS AllowNegativeLeaveBalance
 FROM leave_types lt JOIN leave_type_policies p ON p.leave_type_id=lt.id
-WHERE lt.client_id=@ClientId AND lt.is_active=TRUE;", new { request.ClientId }))
+WHERE lt.client_id=@ClientId AND lt.is_active=TRUE AND lt.code<>@DefaultCode;", new { request.ClientId, DefaultCode = EssMssRepository.DefaultRegularizationCode }))
             .ToDictionary(row => row.Code, row => row, StringComparer.OrdinalIgnoreCase);
         var validEmployeeIds = (await connection.QueryAsync<int>("SELECT Id FROM employees WHERE ClientId=@ClientId", new { request.ClientId })).ToHashSet();
         var groupedRows = request.Rows
@@ -1148,7 +1148,7 @@ WHERE lt.client_id=@ClientId AND lt.is_active=TRUE;", new { request.ClientId }))
                 var payableValue = shiftResult?.Payable ?? ResolvePayableValue(status, row.PayableValue, totalHours, checkIn.HasValue && checkOut.HasValue, rowSettings, activeLeaveTypes);
                 if (status == AttendancePunchCalculator.ManualHalfDayStatus) status = "Present";
                 else if (shiftResult is { Payable: 0 }) status = "A";
-                return new { request.ClientId, EmployeeId = group.Key, AttendanceDate = row.AttendanceDate.Date, Status = status, PayableValue = payableValue, CheckInTime = checkIn, CheckOutTime = checkOut, TotalHours = totalHours, Remarks = ShiftRowRemarks(row.Remarks, rowSettings, shiftResult) };
+                return new { request.ClientId, EmployeeId = group.Key, AttendanceDate = row.AttendanceDate.Date, Status = status, PayableValue = payableValue, CheckInTime = checkIn, CheckOutTime = checkOut, TotalHours = totalHours, Remarks = ShiftRowRemarks(ManualEditRemarks(row.Remarks), rowSettings, shiftResult) };
             }).ToList();
             var balanceError = await ValidateLeaveBalancesAsync(connection, request.ClientId, group.Key, request.Month, employeeRows.Select(row => new AttendanceSaveRow(row.Status, row.PayableValue)), activeLeaveTypes);
             if (balanceError is not null) return (null, balanceError);
@@ -1196,7 +1196,7 @@ WHERE ClientId=@ClientId
         return matchedIds.Distinct().Count() == requestedIds.Length;
     }
 
-    public async Task<(AttendanceBatchJobStatus? Job, string? Error)> StartDailyAttendanceBatchJobAsync(SaveDailyAttendanceBatchRequest request, string requestedBy, int? reportingManagerUserId = null)
+    public async Task<(AttendanceBatchJobStatus? Job, string? Error)> StartDailyAttendanceBatchJobAsync(SaveDailyAttendanceBatchRequest request, string requestedBy, int? reportingManagerUserId = null, int reopenPunchActorId = 0)
     {
         var error = ValidateDailyAttendanceBatch(request);
         if (error is not null) return (null, error);
@@ -1216,6 +1216,7 @@ WHERE ClientId=@ClientId
                 CheckOutTime = row.CheckOutTime,
                 TotalHours = row.TotalHours,
                 Remarks = row.Remarks ?? string.Empty,
+                ReopenPunchActorId = IsExplicitAbsence(row.Status) ? reopenPunchActorId : 0,
                 ShouldRollup = requestedRollupEmployeeIds is null || requestedRollupEmployeeIds.Contains(row.EmployeeId)
             })
             .GroupBy(row => (row.EmployeeId, row.AttendanceDate))
@@ -1310,7 +1311,7 @@ WHERE job_id=@JobId AND client_id=@ClientId AND requested_by=@RequestedBy;", new
     {
         await using var connection = CreateConnection();
         await connection.OpenAsync();
-        return await connection.QueryAsync<LeaveType>(LeaveTypeSelectSql + " WHERE lt.client_id=@ClientId ORDER BY lt.name;", new { ClientId = clientId });
+        return await connection.QueryAsync<LeaveType>(LeaveTypeSelectSql + " WHERE lt.client_id=@ClientId AND lt.code<>@DefaultCode ORDER BY lt.name;", new { ClientId = clientId, DefaultCode = EssMssRepository.DefaultRegularizationCode });
     }
 
     public async Task<(LeaveType? LeaveType, string? Error)> SaveLeaveTypeAsync(SaveLeaveTypeRequest request)
@@ -1322,6 +1323,9 @@ WHERE job_id=@JobId AND client_id=@ClientId AND requested_by=@RequestedBy;", new
         await using var transaction = await connection.BeginTransactionAsync();
         var id = request.Id;
         var code = request.Code.Trim().ToUpperInvariant();
+        if (code == EssMssRepository.DefaultRegularizationCode || id > 0 && await connection.ExecuteScalarAsync<int>(
+            "SELECT COUNT(*) FROM leave_types WHERE id=@Id AND code=@DefaultCode", new { Id = id, DefaultCode = EssMssRepository.DefaultRegularizationCode }, transaction) > 0)
+            return (null, "Manage the default attendance request in Attendance rules.");
         var duplicateCode = await connection.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM leave_types WHERE client_id=@ClientId AND code=@Code AND id<>@Id", new { request.ClientId, Code = code, Id = id }, transaction);
         if (duplicateCode > 0) return (null, "Leave type code already exists. Use a unique code.");
         if (id == 0)
@@ -1343,7 +1347,7 @@ VALUES (@ClientId, @Name, @Code, @Type, @Description, TRUE); SELECT LAST_INSERT_
     {
         await using var connection = CreateConnection();
         await connection.OpenAsync();
-        await connection.ExecuteAsync("UPDATE leave_types SET is_active=@IsActive WHERE id=@Id AND client_id=@ClientId", new { Id = id, ClientId = clientId, IsActive = isActive });
+        await connection.ExecuteAsync("UPDATE leave_types SET is_active=@IsActive WHERE id=@Id AND client_id=@ClientId AND code<>@DefaultCode", new { Id = id, ClientId = clientId, IsActive = isActive, DefaultCode = EssMssRepository.DefaultRegularizationCode });
         return await GetLeaveTypeAsync(id, clientId);
     }
 
@@ -1351,14 +1355,14 @@ VALUES (@ClientId, @Name, @Code, @Type, @Description, TRUE); SELECT LAST_INSERT_
     {
         await using var connection = CreateConnection();
         await connection.OpenAsync();
-        return await connection.ExecuteAsync("DELETE FROM leave_types WHERE id=@Id AND client_id=@ClientId", new { Id = id, ClientId = clientId }) > 0;
+        return await connection.ExecuteAsync("DELETE FROM leave_types WHERE id=@Id AND client_id=@ClientId AND code<>@DefaultCode", new { Id = id, ClientId = clientId, DefaultCode = EssMssRepository.DefaultRegularizationCode }) > 0;
     }
 
     public async Task<byte[]> BuildLeaveTypeImportTemplateAsync(int clientId)
     {
         await using var connection = CreateConnection();
         await connection.OpenAsync();
-        var rows = (await connection.QueryAsync<LeaveType>(LeaveTypeSelectSql + " WHERE lt.client_id=@ClientId ORDER BY lt.name;", new { ClientId = clientId })).ToList();
+        var rows = (await connection.QueryAsync<LeaveType>(LeaveTypeSelectSql + " WHERE lt.client_id=@ClientId AND lt.code<>@DefaultCode ORDER BY lt.name;", new { ClientId = clientId, DefaultCode = EssMssRepository.DefaultRegularizationCode })).ToList();
         var templateRows = new List<string[]> { LeaveTypeImportHeaders };
         templateRows.AddRange(rows.Select(row => new[]
         {
@@ -1511,6 +1515,7 @@ VALUES (@ClientId, @Name, @Code, @Type, @Description, TRUE); SELECT LAST_INSERT_
 
             if (string.IsNullOrWhiteSpace(name)) rowErrors.Add($"Row {rowNumber}: Leave Type Name is required.");
             if (string.IsNullOrWhiteSpace(code)) rowErrors.Add($"Row {rowNumber}: Code is required.");
+            else if (code == EssMssRepository.DefaultRegularizationCode) rowErrors.Add($"Row {rowNumber}: Manage the default attendance request in Attendance rules.");
             else if (!System.Text.RegularExpressions.Regex.IsMatch(code, @"^[A-Z0-9_]+$")) rowErrors.Add($"Row {rowNumber}: Code can use only letters, numbers and underscore.");
             else if (!seenCodes.Add(code)) rowErrors.Add($"Row {rowNumber}: Code {code} is repeated in the file.");
             else if (globalDuplicate.Code is not null) rowErrors.Add($"Row {rowNumber}: Code {code} already exists for another client.");
@@ -1624,7 +1629,7 @@ VALUES (@ClientId, @Name, @Code, @Type, @Description, @IsActive); SELECT LAST_IN
     {
         await using var connection = CreateConnection();
         await connection.OpenAsync();
-        return await connection.QueryFirstOrDefaultAsync<LeaveType>(LeaveTypeSelectSql + " WHERE lt.id=@Id AND lt.client_id=@ClientId", new { Id = id, ClientId = clientId });
+        return await connection.QueryFirstOrDefaultAsync<LeaveType>(LeaveTypeSelectSql + " WHERE lt.id=@Id AND lt.client_id=@ClientId AND lt.code<>@DefaultCode", new { Id = id, ClientId = clientId, DefaultCode = EssMssRepository.DefaultRegularizationCode });
     }
 
     public async Task<IEnumerable<Holiday>> GetHolidaysAsync(int clientId, int? year, int? workLocationId)
@@ -2064,7 +2069,7 @@ WHERE age.attendance_group_id IN @Ids
         if (request.ClientId <= 0) return "Select a client.";
         if (request.CheckOutTime == request.CheckInTime || request.CheckInTime < TimeSpan.Zero || request.CheckOutTime < TimeSpan.Zero || request.CheckInTime >= TimeSpan.FromDays(1) || request.CheckOutTime >= TimeSpan.FromDays(1)) return "Select different valid check-in and check-out times. Overnight shifts are supported.";
         if (request.Rules is null) return "Attendance rules are required.";
-        if (request.Rules.LateGraceMinutes is < 0 or > 1440 || request.Rules.EarlyGraceMinutes is < 0 or > 1440 || request.Rules.MonthlyMissPunchLimit is < 0 or > 31 || request.Rules.MonthlyOdLimit is < 0 or > 31) return "Grace minutes must be 0–1440 and monthly limits 0–31. Leave an unknown value empty.";
+        if (request.Rules.LateGraceMinutes is < 0 or > 1440 || request.Rules.EarlyGraceMinutes is < 0 or > 1440 || request.Rules.MonthlyMissPunchLimit is < 0 or > 31 || request.Rules.MonthlyOdLimit is < 0 or > 31) return "Grace minutes must be 0–1440 and monthly limits 0–31. Leave the request limit blank for no cap.";
         if (request.MaximumHoursAllowedForFullDay > 24) return "Maximum hours cannot exceed 24.";
         if (request.WorkingHoursCalculation is not ("First check-in and last check-out" or "Every valid check-in and check-out")) return "Select a valid working hours calculation method.";
         if (request.MinimumHoursForHalfDay <= 0 || request.MinimumHoursForFullDay <= 0 || request.MaximumHoursAllowedForFullDay <= 0) return "Workday duration hours must be greater than zero.";
@@ -2303,15 +2308,17 @@ WHERE job_id=@JobId
 
         await UpdateAttendanceBatchJobStageAsync(connection, claim, "Validating", 0);
         var stagedRows = (await connection.QueryAsync<AttendanceBatchStagedRow>(@"SELECT `row_number` AS RowNumber, employee_id AS EmployeeId, attendance_date AS AttendanceDate,
-status AS Status, payable_value AS PayableValue, check_in_time AS CheckInTime, check_out_time AS CheckOutTime,
+CASE WHEN status LIKE CONCAT(@ResetPrefix,'%') THEN 'A' ELSE status END AS Status,
+CASE WHEN status LIKE CONCAT(@ResetPrefix,'%') THEN CAST(SUBSTRING(status,CHAR_LENGTH(@ResetPrefix)+1) AS UNSIGNED) ELSE 0 END AS ReopenPunchActorId,
+payable_value AS PayableValue, check_in_time AS CheckInTime, check_out_time AS CheckOutTime,
 total_hours AS TotalHours, COALESCE(remarks, '') AS Remarks, is_valid AS IsValid, should_rollup AS ShouldRollup
-FROM attendance_batch_job_rows WHERE job_id=@JobId ORDER BY `row_number`;", new { claim.JobId })).ToList();
+FROM attendance_batch_job_rows WHERE job_id=@JobId ORDER BY `row_number`;", new { claim.JobId, ResetPrefix = StagedAdminAbsencePrefix })).ToList();
         if (stagedRows.Count == 0) throw new InvalidOperationException("No attendance rows were staged for this job.");
 
         var shiftResolver = await AttendanceShiftResolver.LoadAsync(connection, null, job.ClientId);
         var activeLeaveTypes = (await connection.QueryAsync<AttendanceLeaveRule>(@"SELECT lt.id AS Id, lt.code AS Code, lt.name AS Name, lt.type AS Type, p.allow_negative_leave_balance AS AllowNegativeLeaveBalance
 FROM leave_types lt JOIN leave_type_policies p ON p.leave_type_id=lt.id
-WHERE lt.client_id=@ClientId AND lt.is_active=TRUE;", new { job.ClientId }))
+WHERE lt.client_id=@ClientId AND lt.is_active=TRUE AND lt.code<>@DefaultCode;", new { job.ClientId, DefaultCode = EssMssRepository.DefaultRegularizationCode }))
             .ToDictionary(row => row.Code, row => row, StringComparer.OrdinalIgnoreCase);
         var validEmployeeIds = (await connection.QueryAsync<int>("SELECT Id FROM employees WHERE ClientId=@ClientId", new { job.ClientId })).ToHashSet();
         var invalidEmployeeRows = stagedRows.Count(row => !validEmployeeIds.Contains(row.EmployeeId));
@@ -2346,7 +2353,8 @@ WHERE lt.client_id=@ClientId AND lt.is_active=TRUE;", new { job.ClientId }))
                     CheckInTime = checkIn,
                     CheckOutTime = checkOut,
                     TotalHours = totalHours,
-                    Remarks = ShiftRowRemarks(row.Remarks, rowSettings, shiftResult),
+                    Remarks = ShiftRowRemarks(ManualEditRemarks(row.Remarks), rowSettings, shiftResult),
+                    ReopenPunchActorId = row.ReopenPunchActorId,
                     IsValid = true,
                     ShouldRollup = row.ShouldRollup
                 };
@@ -2368,19 +2376,26 @@ WHERE lt.client_id=@ClientId AND lt.is_active=TRUE;", new { job.ClientId }))
         var lockedError = await WeeklyOffAttendanceService.ValidateChangesAsync(connection, transaction, job.ClientId,
             normalizedRows.Select(row => new WeeklyOffAttendanceDay(row.EmployeeId, row.AttendanceDate, row.Status, row.PayableValue)));
         if (lockedError is not null) throw new InvalidOperationException(lockedError);
+        var reopened = await ApplyAdminAbsencePunchResetsAsync(connection, transaction, job.ClientId, normalizedRows);
         await connection.ExecuteAsync(@"INSERT INTO employee_daily_attendance
 (client_id, employee_id, attendance_date, status, payable_value, check_in_time, check_out_time, total_hours, remarks)
-SELECT @ClientId, employee_id, attendance_date, status, payable_value, check_in_time, check_out_time, total_hours, remarks
+SELECT @ClientId, employee_id, attendance_date, CASE WHEN status LIKE CONCAT(@ResetPrefix,'%') THEN 'A' ELSE status END,
+       payable_value, check_in_time, check_out_time, total_hours, remarks
 FROM attendance_batch_job_rows
 WHERE job_id=@JobId AND is_valid=TRUE
 ON DUPLICATE KEY UPDATE status=VALUES(status), payable_value=VALUES(payable_value), check_in_time=VALUES(check_in_time),
 check_out_time=VALUES(check_out_time), total_hours=VALUES(total_hours), remarks=VALUES(remarks);",
-            new { job.ClientId, claim.JobId }, transaction);
+            new { job.ClientId, claim.JobId, ResetPrefix = StagedAdminAbsencePrefix }, transaction);
         var rollupEmployeeIds = normalizedRows.Where(row => row.ShouldRollup).Select(row => row.EmployeeId).Distinct().ToArray();
         if (normalizedRows.Count > 0 && !await WeeklyOffAttendanceService.TryRollupAsync(connection, transaction, job.ClientId,
             normalizedRows.Select(row => row.EmployeeId).Distinct().ToArray(), normalizedRows.Min(row => row.AttendanceDate), normalizedRows.Max(row => row.AttendanceDate), monthlyEmployeeIds: rollupEmployeeIds,
             changedDays: normalizedRows.Select(row => new WeeklyOffAttendanceDay(row.EmployeeId, row.AttendanceDate, row.Status, row.PayableValue)).ToArray()))
             await RollupDailyAttendanceBatchAsync(connection, transaction, job.ClientId, rollupEmployeeIds, job.Month);
+        if (reopened.Count > 0)
+            await connection.ExecuteAsync("""
+                UPDATE employee_daily_attendance SET remarks=@Marker
+                WHERE client_id=@ClientId AND employee_id=@EmployeeId AND attendance_date=@AttendanceDate
+                """, reopened.Select(row => new { job.ClientId, row.EmployeeId, row.AttendanceDate, Marker = EssMssRepository.AdminPunchResetRemarks }), transaction);
         await CompleteAttendanceBatchJobAsync(connection, transaction, claim, job.TotalRows, normalizedRows.Count);
         await transaction.CommitAsync();
         if(observation is not null) observation.Succeeded = true;
@@ -2469,7 +2484,7 @@ FROM attendance_batch_jobs WHERE job_id=@JobId;", new { JobId = jobId });
                 parameters.Add($"RowNumber{index}", row.RowNumber);
                 parameters.Add($"EmployeeId{index}", row.EmployeeId);
                 parameters.Add($"AttendanceDate{index}", row.AttendanceDate.Date);
-                parameters.Add($"Status{index}", row.Status ?? string.Empty);
+                parameters.Add($"Status{index}", row.ReopenPunchActorId > 0 ? StagedAdminAbsencePrefix + row.ReopenPunchActorId.ToString(CultureInfo.InvariantCulture) : row.Status);
                 parameters.Add($"PayableValue{index}", row.PayableValue);
                 parameters.Add($"CheckInTime{index}", row.CheckInTime);
                 parameters.Add($"CheckOutTime{index}", row.CheckOutTime);
@@ -2504,6 +2519,7 @@ total_hours=VALUES(total_hours), remarks=VALUES(remarks), is_valid=VALUES(is_val
         if (!IsValidMonth(request.Month)) return "Select a valid attendance month.";
         if (request.Rows.Count == 0) return "Add at least one date-wise attendance row.";
         if (request.Rows.Any(row => row.EmployeeId <= 0)) return "Every attendance row must have an employee.";
+        if (request.Rows.Any(row => row.Status?.Trim().StartsWith(StagedAdminAbsencePrefix, StringComparison.OrdinalIgnoreCase) == true)) return "Select a valid attendance status.";
         if (request.Rows.GroupBy(row => row.EmployeeId).Any(group => group.Select(row => row.AttendanceDate.Date).Distinct().Count() > 31)) return "Attendance cycle cannot exceed 31 days in any payroll month.";
         if (request.Rows.Any(row => row.PayableValue < 0 || row.PayableValue > 1)) return "Payable value must be between 0 and 1.";
         if (request.Rows.Any(row => row.TotalHours < 0 || row.TotalHours > 24)) return "Total hours must be between 0 and 24.";
@@ -2718,6 +2734,7 @@ WHERE lt.client_id=@ClientId AND lt.code IN @Codes;", new { ClientId = clientId,
         public string Remarks { get; set; } = string.Empty;
         public bool IsValid { get; set; }
         public bool ShouldRollup { get; set; } = true;
+        public int ReopenPunchActorId { get; set; }
     }
     private sealed class AttendanceBatchLeaveBalanceRow { public int EmployeeId { get; set; } public int LeaveTypeId { get; set; } public decimal Balance { get; set; } }
     private sealed class AttendanceLeaveRule { public int Id { get; set; } public string Code { get; set; } = string.Empty; public string Name { get; set; } = string.Empty; public string Type { get; set; } = "Paid"; public bool AllowNegativeLeaveBalance { get; set; } }

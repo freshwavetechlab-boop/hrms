@@ -140,6 +140,7 @@ builder.Services.AddAttendanceApiAdapters(builder.Configuration);
 builder.Services.AddSingleton<LeaveBalanceImportRepository>();
 builder.Services.AddSingleton<ReportingRepository>();
 builder.Services.AddSingleton<EssMssRepository>();
+builder.Services.AddSingleton<EssMessagingRepository>();
 builder.Services.AddSingleton<EmployeeProfileCompletionService>();
 builder.Services.AddSingleton<WorkflowRepository>();
 builder.Services.AddSingleton<TaxEngineRepository>();
@@ -154,6 +155,7 @@ builder.Services.AddSingleton<RecruitmentAdminRepository>();
 builder.Services.AddSingleton<RecruitmentRepository>();
 builder.Services.AddSingleton<ResumeParsingService>();
 builder.Services.AddSingleton<ResumePreviewCache>();
+builder.Services.AddSingleton<DraftResumePrefillService>();
 builder.Services.AddSingleton<ResumeLearningMemory>();
 builder.Services.AddSingleton<RecruitmentRequestDocumentParsingService>();
 builder.Services.AddSingleton<LocalEmbedder>();
@@ -236,6 +238,13 @@ if (args.Any(arg => arg.Equals("--migrate-communication-mailbox", StringComparis
     await services.GetRequiredService<CommunicationRepository>().InitializeAsync();
     await services.GetRequiredService<CommunicationRepository>().MigrateMailboxAsync();
     app.Logger.LogInformation("Shared mail workspace storage and existing inbox/thread links are ready. SMTP and IMAP configuration remains unchanged. No mail sent or mailbox flags changed.");
+    return;
+}
+
+if (args.Any(arg => arg.Equals("--migrate-ess-messaging", StringComparison.OrdinalIgnoreCase)))
+{
+    await app.Services.GetRequiredService<EssMessagingRepository>().InitializeAsync();
+    app.Logger.LogInformation("ESS messaging and FrevoOne Support tables are ready.");
     return;
 }
 
@@ -1115,11 +1124,24 @@ app.MapGet("/api/workflows", async (WorkflowRepository repository, HttpContext c
 app.MapGet("/api/workflows/activities", async (WorkflowRepository repository, HttpContext context) => HasPermission(context,"workflow.manage") ? Results.Ok(await repository.GetActivitiesAsync()) : Results.StatusCode(403));
 app.MapGet("/api/workflows/activities/catalog", async (WorkflowRepository repository, HttpContext context) => HasPermission(context,"workflow.manage") ? Results.Ok(await repository.GetActivitiesForSetupAsync()) : Results.StatusCode(403));
 app.MapGet("/api/workflows/action-rules", async (WorkflowRepository repository, HttpContext context) => HasPermission(context,"workflow.manage") ? Results.Ok(await repository.GetActionRulesForSetupAsync()) : Results.StatusCode(403));
-app.MapGet("/api/workflows/approvers", async (WorkflowRepository repository, HttpContext context) => HasPermission(context,"workflow.manage") ? Results.Ok(await repository.GetApproversAsync()) : Results.StatusCode(403));
+app.MapGet("/api/workflows/approvers", async (WorkflowRepository repository, int? clientId, HttpContext context) =>
+{
+    if (!HasPermission(context,"workflow.manage") || (clientId.HasValue && !CanAccessClient(context,clientId.Value))) return Results.StatusCode(403);
+    return Results.Ok(await repository.GetApproversAsync(clientId ?? CurrentUser(context).ClientId));
+});
 app.MapGet("/api/workflows/approver-preview", async (WorkflowRepository repository, string? approverType, int? clientId, int? approverUserId, HttpContext context) => HasPermission(context,"workflow.manage") ? Results.Ok(await repository.GetApproverPreviewAsync(approverType,clientId,approverUserId)) : Results.StatusCode(403));
-app.MapGet("/api/workflows/departments", async (WorkflowRepository repository, int clientId, HttpContext context) => HasPermission(context,"workflow.manage") ? Results.Ok(await repository.GetDepartmentsAsync(clientId)) : Results.StatusCode(403));
-app.MapGet("/api/workflows/department-heads", async (WorkflowRepository repository, int clientId, HttpContext context) => HasPermission(context,"workflow.manage") ? Results.Ok(await repository.GetDepartmentHeadsAsync(clientId)) : Results.StatusCode(403));
-app.MapPost("/api/workflows/department-heads", async (WorkflowRepository repository, SaveDepartmentHeadAssignmentRequest request, HttpContext context) => { if(!HasPermission(context,"workflow.manage")) return Results.StatusCode(403); if(request.ClientId<=0||string.IsNullOrWhiteSpace(request.Department)||request.UserId<=0)return Results.BadRequest(new{error="Client, department, and assigned user are required."}); return Results.Ok(await repository.SaveDepartmentHeadAsync(request)); });
+app.MapGet("/api/workflows/departments", async (WorkflowRepository repository, int clientId, HttpContext context) =>
+    HasPermission(context,"workflow.manage") && CanAccessClient(context,clientId) ? Results.Ok(await repository.GetDepartmentsAsync(clientId)) : Results.StatusCode(403));
+app.MapGet("/api/workflows/department-heads", async (WorkflowRepository repository, int clientId, HttpContext context) =>
+    HasPermission(context,"workflow.manage") && CanAccessClient(context,clientId) ? Results.Ok(await repository.GetDepartmentHeadsAsync(clientId)) : Results.StatusCode(403));
+app.MapPost("/api/workflows/department-heads", async (WorkflowRepository repository, SaveDepartmentHeadAssignmentRequest request, HttpContext context) =>
+{
+    if (!HasPermission(context,"workflow.manage") || !CanAccessClient(context,request.ClientId)) return Results.StatusCode(403);
+    if (request.ClientId <= 0 || string.IsNullOrWhiteSpace(request.Department) || request.Department.Trim().Length > 100 || request.UserId <= 0)
+        return Results.BadRequest(new { error = "Choose a client, department and active department head." });
+    var assignment = await repository.SaveDepartmentHeadAsync(request);
+    return assignment is null ? Results.Conflict(new { error = "The department or user is unavailable for this client. Refresh the assignments and choose again." }) : Results.Ok(assignment);
+});
 app.MapPost("/api/workflows", async (WorkflowRepository repository, SaveWorkflowRequest request, HttpContext context) => { if(!HasPermission(context,"workflow.manage")) return Results.StatusCode(403); var(row,error)=await repository.SaveAsync(request); return row is null ? Results.Conflict(new{error}) : Results.Ok(row); });
 app.MapPost("/api/workflows/activities", async (WorkflowRepository repository, SaveWorkflowActivityRequest request, HttpContext context) => { if(!HasPermission(context,"workflow.manage")) return Results.StatusCode(403); if(string.IsNullOrWhiteSpace(request.ActivityCode)||string.IsNullOrWhiteSpace(request.DisplayName)||string.IsNullOrWhiteSpace(request.ModuleCode)||string.IsNullOrWhiteSpace(request.ResourceType)) return Results.BadRequest(new{error="Activity code, activity name, module, and record type are required."}); return Results.Ok(await repository.SaveActivityAsync(request)); });
 app.MapPost("/api/workflows/action-rules", async (WorkflowRepository repository, SaveWorkflowActionRuleRequest request, HttpContext context) => { if(!HasPermission(context,"workflow.manage")) return Results.StatusCode(403); if(string.IsNullOrWhiteSpace(request.ActivityCode)||string.IsNullOrWhiteSpace(request.HttpMethod)||string.IsNullOrWhiteSpace(request.PathPattern)||string.IsNullOrWhiteSpace(request.ResourceType)||string.IsNullOrWhiteSpace(request.ResourceIdSource)) return Results.BadRequest(new{error="Activity, method, path, resource type, and resource id source are required."}); if(!request.ResourceIdSource.Contains('.')) return Results.BadRequest(new{error="Resource id source must use scope.field format, for example route.id or body.employeeId."}); return Results.Ok(await repository.SaveActionRuleAsync(request)); });
@@ -1190,7 +1212,7 @@ app.MapPost("/api/workflows/tasks/{taskId:long}/{action}", async (WorkflowReposi
     {
         var (_, finalError) = await recruitmentTalent.GenerateFinalOfferAsync(finalOfferId,instance.Id,user,context.RequestAborted);
         if(finalError.Length>0)return Results.Conflict(new { error="Approval saved. Final PDF needs retry: " + finalError });
-        var finalOffer = (await recruitmentTalent.GetOffersAsync(user, null)).FirstOrDefault(row => row.Id == finalOfferId);
+        var finalOffer = await recruitmentTalent.GetOfferAsync(finalOfferId, user);
         if(finalOffer is not null) await ApplyRecruitmentDecisionAsync(finalOffer.ApplicationId,"DocumentsVerified",user,recruitmentPipeline,pipelineActions,candidateActions,recruitmentCases);
     }
     if(instance?.ResourceType=="RecruitmentPipelineTransition" && instance.ResourceId.StartsWith("MOM:") && long.TryParse(instance.ResourceId[4..],out var momDocumentId))
@@ -1279,6 +1301,7 @@ app.MapEmployeeFields();
 
 app.MapEssProfile(CurrentUser);
 app.MapEssProfileDocuments(CurrentUser);
+EssMessagingEndpoints.Map(app, CurrentUser);
 
 app.MapGet("/api/ess/features", async (EssMssRepository repository, HttpContext context) =>
 {
@@ -1324,7 +1347,7 @@ app.MapGet("/api/ess/dashboard/attendance/daily", async (EssMssRepository reposi
 app.MapGet("/api/ess/attendance/history", async (EssMssRepository repository, string month, string? scope, HttpContext context) => { var user=CurrentUser(context); if(!user.Permissions.Contains("ess.self",StringComparer.OrdinalIgnoreCase)||user.EmployeeId is null)return Results.StatusCode(403); var result=await repository.GetAttendanceHistoryAsync(user.EmployeeId.Value,user.ClientId,month,scope??"calendar-month"); return result is null ? Results.BadRequest(new{error=new{code="ATTENDANCE_POLICY_INVALID",message="Attendance month or employee mapping is invalid."}}) : Results.Ok(result); });
 app.MapGet("/api/ess/attendance/today", async (EssMssRepository repository, HttpContext context) => { var user=CurrentUser(context); if(!user.Permissions.Contains("ess.self",StringComparer.OrdinalIgnoreCase)||user.EmployeeId is null)return Results.StatusCode(403); var state=await repository.GetAttendanceTodayAsync(user.EmployeeId.Value,user.ClientId); return state is null ? Results.NotFound(new{error="Active employee attendance profile was not found."}) : Results.Ok(state); });
 app.MapPost("/api/ess/attendance/punch/validate", async (EssMssRepository repository, ValidateAttendancePunchRequest request, HttpContext context) => { var user=CurrentUser(context); if(!user.Permissions.Contains("ess.self",StringComparer.OrdinalIgnoreCase)||!user.Permissions.Contains("ess.attendance.mark",StringComparer.OrdinalIgnoreCase)||user.EmployeeId is null)return Results.StatusCode(403); return Results.Ok(await repository.ValidateAttendancePunchAsync(user.EmployeeId.Value,user.ClientId,request)); });
-app.MapPost("/api/ess/attendance/punch", async (EssMssRepository repository, ValidateAttendancePunchRequest request, HttpContext context) => { var user=CurrentUser(context); if(!user.Permissions.Contains("ess.self",StringComparer.OrdinalIgnoreCase)||!user.Permissions.Contains("ess.attendance.mark",StringComparer.OrdinalIgnoreCase)||user.EmployeeId is null)return Results.StatusCode(403); var result=await repository.RecordAttendancePunchAsync(user.EmployeeId.Value,user.ClientId,request); return result.PunchRecorded ? Results.Created($"/api/ess/attendance/punch/{result.PunchId}",result) : Results.BadRequest(result); });
+app.MapPost("/api/ess/attendance/punch", async (EssMssRepository repository, ValidateAttendancePunchRequest request, HttpContext context) => { var user=CurrentUser(context); if(!user.Permissions.Contains("ess.self",StringComparer.OrdinalIgnoreCase)||!user.Permissions.Contains("ess.attendance.mark",StringComparer.OrdinalIgnoreCase)||user.EmployeeId is null)return Results.StatusCode(403); var result=await repository.RecordAttendancePunchAsync(user.EmployeeId.Value,user.ClientId,request,user.Id); return result.PunchRecorded ? Results.Created($"/api/ess/attendance/punch/{result.PunchId}",result) : Results.BadRequest(result); });
 BrowserAttendanceEndpoints.Map(app, CurrentUser);
 AttendanceApprovalEndpoints.Map(app, CurrentUser);
 app.MapGet("/api/ess/mss/attendance/groups", async (LeaveAttendanceRepository repository, HttpContext context) =>
@@ -2247,8 +2270,8 @@ app.MapPost("/api/recruitment/interviews/{id:long}/link-application", async (Rec
         row.PipelineTransitionMessage = await ApplyRecruitmentDecisionAsync(applicationId, row.Result, user, pipelines, pipelineActions, candidateActions, hiringCases);
     return Results.Ok(row);
 });
-app.MapGet("/api/recruitment/interviews", async (RecruitmentTalentRepository repository, long? applicationId, HttpContext context) =>
-    CurrentUser(context).Id > 0 ? Results.Ok(await repository.GetInterviewsAsync(CurrentUser(context), applicationId)) : Results.StatusCode(403));
+app.MapGet("/api/recruitment/interviews", async (RecruitmentTalentRepository repository, long? applicationId, int? clientId, HttpContext context) =>
+    CurrentUser(context).Id > 0 ? Results.Ok(await repository.GetInterviewsAsync(CurrentUser(context), applicationId, clientId)) : Results.StatusCode(403));
 app.MapPost("/api/recruitment/applications/{id:long}/view-as-candidate", async (RecruitmentFormRepository repository, long id, HttpContext context) =>
 {
     var user = CurrentUser(context);
@@ -2379,8 +2402,8 @@ app.MapPost("/api/recruitment/interviews/{id:long}/feedback", async (Recruitment
     var (row, error) = await repository.SaveInterviewFeedbackAsync(id, request, CurrentUser(context));
     return row is null ? Results.BadRequest(new { error }) : Results.Ok(row);
 });
-app.MapGet("/api/recruitment/offers", async (RecruitmentTalentRepository repository, long? applicationId, HttpContext context) =>
-    RecruitmentPermissions.Has(CurrentUser(context), "recruitment.offer.manage", "recruitment.offer.issue", "recruitment.proposal.manage", "recruitment.proposal.approve") ? Results.Ok(await repository.GetOffersAsync(CurrentUser(context), applicationId)) : Results.StatusCode(403));
+app.MapGet("/api/recruitment/offers", async (RecruitmentTalentRepository repository, long? applicationId, int? clientId, bool? includeMailState, HttpContext context) =>
+    RecruitmentPermissions.Has(CurrentUser(context), "recruitment.offer.manage", "recruitment.offer.issue", "recruitment.proposal.manage", "recruitment.proposal.approve") ? Results.Ok(await repository.GetOffersAsync(CurrentUser(context), applicationId, clientId, includeMailState != false)) : Results.StatusCode(403));
 app.MapPost("/api/recruitment/offers", async (RecruitmentTalentRepository repository, SaveRecruitmentOffer request, HttpContext context) =>
 {
     if (!RecruitmentPermissions.Has(CurrentUser(context), "recruitment.offer.manage", "recruitment.proposal.manage")) return Results.StatusCode(403);
@@ -2405,18 +2428,18 @@ app.MapGet("/api/recruitment/offers/{id:long}/conversation", async (RecruitmentT
 {
     var user = CurrentUser(context);
     if (!user.IsActive || user.MustChangePassword || !RecruitmentPermissions.Has(user, "recruitment.offer.issue")) return Results.StatusCode(403);
-    var offer = (await repository.GetOffersAsync(user)).FirstOrDefault(row => row.Id == id && row.ClientId == clientId);
+    var offer = await repository.GetOfferAsync(id, user, clientId);
     if (offer is null) return Results.NotFound();
     try { return Results.Ok(await lifecycleNotifications.GetOfferConversationAsync(offer.Id, offer.ClientId)); }
     catch (InvalidOperationException exception) { return Results.BadRequest(new { error = exception.Message }); }
 });
-app.MapGet("/api/recruitment/offers/{id:long}/release-intent", async (RecruitmentTalentRepository repository, long id, HttpContext context) =>
+app.MapGet("/api/recruitment/offers/{id:long}/release-intent", async (RecruitmentTalentRepository repository, long id, bool? finalSigned, HttpContext context) =>
 {
     var user = CurrentUser(context);
     if (!user.IsActive || user.MustChangePassword || !RecruitmentPermissions.Has(user, "recruitment.offer.issue")) return Results.StatusCode(403);
     try
     {
-        var intent = await repository.GetOfferReleaseIntentAsync(id, user);
+        var intent = await repository.GetOfferReleaseIntentAsync(id, user, finalSigned == true);
         return intent is null ? Results.NotFound() : Results.Ok(intent);
     }
     catch (InvalidOperationException exception) { return Results.BadRequest(new { error = exception.Message }); }
@@ -2425,7 +2448,7 @@ app.MapPost("/api/recruitment/offers/{id:long}/conversation/reply", async (Recru
 {
     var user = CurrentUser(context);
     if (!user.IsActive || user.MustChangePassword || !RecruitmentPermissions.Has(user, "recruitment.offer.issue")) return Results.StatusCode(403);
-    var offer = (await repository.GetOffersAsync(user)).FirstOrDefault(row => row.Id == id && row.ClientId == clientId);
+    var offer = await repository.GetOfferAsync(id, user, clientId);
     if (offer is null) return Results.NotFound();
     try { return Results.Ok(await lifecycleNotifications.ReplyOfferConversationAsync(offer.Id, offer.ClientId, request, user)); }
     catch (UnauthorizedAccessException) { return Results.StatusCode(403); }
@@ -2436,6 +2459,27 @@ app.MapPost("/api/recruitment/offers/{id:long}/final-letter", async (Recruitment
     if (!RecruitmentPermissions.Has(CurrentUser(context), "recruitment.offer.issue")) return Results.StatusCode(403);
     var (row,error) = await repository.RequestFinalOfferAsync(id,CurrentUser(context),context.RequestAborted);
     return row is null ? Results.BadRequest(new { error }) : Results.Ok(row);
+});
+app.MapPost("/api/recruitment/offers/{id:long}/final-letter/revision", async (RecruitmentTalentRepository repository, long id, int clientId, RecruitmentFinalOfferRevisionRequest request, HttpContext context) =>
+{
+    var user = CurrentUser(context);
+    if (!user.IsActive || user.MustChangePassword || !RecruitmentPermissions.Has(user, "recruitment.offer.issue")) return Results.StatusCode(403);
+    var (row, error) = await repository.RequestFinalOfferAsync(id, user, context.RequestAborted, request, clientId);
+    return row is null ? Results.BadRequest(new { error }) : Results.Ok(row);
+});
+app.MapPost("/api/recruitment/offers/{id:long}/send-final-offer", async (RecruitmentTalentRepository repository, RecruitmentLifecycleNotificationService lifecycleNotifications, long id, int clientId, RecruitmentFinalOfferMailRequest request, HttpContext context) =>
+{
+    var user = CurrentUser(context);
+    if (!user.IsActive || user.MustChangePassword || !RecruitmentPermissions.Has(user, "recruitment.offer.issue")) return Results.StatusCode(403);
+    var offer = await repository.GetOfferAsync(id, user, clientId);
+    if (offer is null) return Results.NotFound();
+    try
+    {
+        await lifecycleNotifications.QueueFinalOfferAsync(id, clientId, request.DocumentPublicId, user, request.Compose, request.Resend, request.RequestId);
+        return Results.Ok(await repository.GetOfferAsync(id, user, clientId, includeMailState: true) ?? offer);
+    }
+    catch (UnauthorizedAccessException) { return Results.StatusCode(403); }
+    catch (InvalidOperationException exception) { return Results.BadRequest(new { error = exception.Message }); }
 });
 app.MapPost("/api/recruitment/offers/{id:long}/status", async (RecruitmentTalentRepository repository, RecruitmentPipelineRepository pipelines, RecruitmentCandidateActionRepository candidateActions, RecruitmentPipelineActionService pipelineActions, RecruitmentCaseRepository hiringCases, RecruitmentLifecycleNotificationService lifecycleNotifications, RecruitmentDocumentCollectionRepository documentCollections, long id, JsonElement request, HttpContext context) =>
 {
@@ -2461,7 +2505,7 @@ app.MapPost("/api/recruitment/offers/{id:long}/status", async (RecruitmentTalent
     var manualDocumentLinkReady = true;
     if (status == "Pending Candidate")
     {
-        var currentOffer = (await repository.GetOffersAsync(user)).FirstOrDefault(offer => offer.Id == id);
+        var currentOffer = await repository.GetOfferAsync(id, user);
         if (currentOffer is null) return Results.BadRequest(new { error = "Offer was not found." });
         try
         {
@@ -2999,7 +3043,7 @@ app.MapGet("/api/public/recruitment/sessions/{token}/fields/{fieldId:long}/optio
     var (items, error) = await repository.ResolvePublicLookupAsync(token, fieldId, search ?? "");
     return string.IsNullOrWhiteSpace(error) ? Results.Ok(items) : Results.BadRequest(new { error });
 });
-app.MapPost("/api/public/recruitment/sessions/{token}/files/{fieldId:long}", async (RecruitmentFormRepository forms, RecruitmentTalentRepository talent, AttachmentRepository attachments, string token, long fieldId, [FromForm] PublicFormAttachmentUploadRequest request, HttpContext context) =>
+app.MapPost("/api/public/recruitment/sessions/{token}/files/{fieldId:long}", async (RecruitmentFormRepository forms, AttachmentRepository attachments, string token, long fieldId, [FromForm] PublicFormAttachmentUploadRequest request, HttpContext context) =>
 {
     if (request.File is null || request.File.Length == 0) return Results.BadRequest(new { error = "Select a non-empty file." });
     var (authorization, authorizationError) = await forms.AuthorizeUploadAsync(token, fieldId);
@@ -3012,6 +3056,7 @@ app.MapPost("/api/public/recruitment/sessions/{token}/files/{fieldId:long}", asy
         DisplayName = "External candidate",
         Permissions = ["attachment.recruitment.upload"]
     };
+    var parsing = await forms.GetPublicResumeParsingContextAsync(token, fieldId);
     var (attachment, uploadError) = await attachments.UploadAsync(new AttachmentUploadMetadata
     {
         FieldConfigurationId = authorization.AttachmentFieldConfigurationId,
@@ -3023,14 +3068,6 @@ app.MapPost("/api/public/recruitment/sessions/{token}/files/{fieldId:long}", asy
     }, request.File, externalUser, context.Connection.RemoteIpAddress?.ToString() ?? "", context.Request.Headers.UserAgent.ToString(), context.RequestAborted);
     if (attachment is null) return Results.BadRequest(new { error = uploadError });
     await forms.LinkAttachmentAsync(token, fieldId, attachment.Id, attachment.PublicId, context.Connection.RemoteIpAddress?.ToString() ?? "", context.Request.Headers.UserAgent.ToString());
-    var parsing = await forms.GetPublicResumeParsingContextAsync(token, fieldId);
-    ResumeParseResult? parse = null;
-    IReadOnlyList<PublicFormValue> suggestedValues = [];
-    if (parsing?.EnableResumeParsing == true)
-    {
-        parse = await talent.ParseResumeDraftAsync(request.File, parsing.ClientId, parsing.PositionId, parsing.EnableAiParsing, context.RequestAborted);
-        suggestedValues = await forms.BuildResumePrefillValuesAsync(parsing.SubmissionId, parse);
-    }
     return Results.Ok(new
     {
         fieldId,
@@ -3038,12 +3075,27 @@ app.MapPost("/api/public/recruitment/sessions/{token}/files/{fieldId:long}", asy
         attachment.OriginalFileName,
         attachment.FileSizeBytes,
         attachment.UploadedAtUtc,
-        parsingStatus = parse?.Status ?? "NotApplicable",
-        parsingError = parse?.Error ?? "",
-        previewText = parse is null ? "" : parse.Text.Length <= 30000 ? parse.Text : parse.Text[..30000],
-        suggestedValues
+        parsingStatus = parsing?.EnableResumeParsing == true ? "Pending" : "NotApplicable"
     });
 }).DisableAntiforgery().WithMetadata(new RequestSizeLimitAttribute(30L * 1024 * 1024));
+app.MapGet("/api/public/recruitment/sessions/{token}/files/{fieldId:long}/receipt", async (
+    RecruitmentFormRepository forms, string token, long fieldId, string digest, HttpContext context) =>
+{
+    context.Response.Headers.CacheControl = "no-store";
+    var receipt = await forms.FindDraftUploadAsync(token, fieldId, digest);
+    return receipt is null ? Results.NotFound() : Results.Ok(receipt);
+});
+app.MapPost("/api/public/recruitment/sessions/{token}/files/{fieldId:long}/{publicId:guid}/prefill", async (
+    RecruitmentFormRepository forms, DraftResumePrefillService previews, string token, long fieldId, Guid publicId, HttpContext context) =>
+{
+    context.Response.Headers.CacheControl = "no-store";
+    var (submissionId, _, _) = await forms.AuthorizePublicFileAsync(token, fieldId, publicId);
+    if (submissionId == 0) return Results.NotFound();
+    var parsing = await forms.GetPublicResumeParsingContextAsync(token, fieldId);
+    if (parsing?.EnableResumeParsing != true || parsing.SubmissionId != submissionId)
+        return Results.Ok(new { parsingStatus = "NotApplicable" });
+    return Results.Ok(previews.GetOrStart(parsing, publicId));
+});
 app.MapGet("/api/public/recruitment/sessions/{token}/files/{fieldId:long}/{publicId:guid}/content", async (
     RecruitmentFormRepository forms, AttachmentRepository attachments, AttachmentStorageService storage,
     string token, long fieldId, Guid publicId, HttpContext context) =>
@@ -3223,8 +3275,12 @@ app.MapPost("/api/security/users", async (AuthRepository repository, SaveAuthUse
         return Results.BadRequest(new { error = "You cannot transfer roles away from your own signed-in account." });
     try
     {
-        var user = await repository.SaveUserAsync(request, ResolveClientAdministrationScope(context));
+        var user = await repository.SaveUserAsync(request, ResolveClientAdministrationScope(context), IsSuperAdmin(context));
         return user is null ? Results.BadRequest(new { error = "Unable to save user." }) : Results.Ok(user);
+    }
+    catch (UnauthorizedAccessException ex)
+    {
+        return Results.Json(new { error = ex.Message }, statusCode: StatusCodes.Status403Forbidden);
     }
     catch (Exception ex) when (ex.Message.Contains("UX_AuthUsers_Email", StringComparison.OrdinalIgnoreCase) || ex.Message.Contains("Duplicate", StringComparison.OrdinalIgnoreCase))
     {
@@ -3251,7 +3307,8 @@ app.MapPost("/api/security/users/client-access", async (AuthRepository repositor
     if(string.IsNullOrWhiteSpace(request.Email)||string.IsNullOrWhiteSpace(request.DisplayName)) return Results.BadRequest(new{error="Email and display name are required."});
     if(request.Id==0&&string.IsNullOrWhiteSpace(request.Password))return Results.BadRequest(new{error="Temporary password is required for a new user."});
     if(request.TransferRoles&&request.RoleSourceUserId==actor.Id)return Results.BadRequest(new{error="You cannot transfer roles away from your own signed-in account."});
-    try { var user=await repository.SaveUserAsync(request); return user is null?Results.BadRequest(new{error="Unable to save user."}):Results.Ok(user); }
+    try { var user=await repository.SaveUserAsync(request, canResetDirectoryPassword: IsSuperAdmin(context)); return user is null?Results.BadRequest(new{error="Unable to save user."}):Results.Ok(user); }
+    catch(UnauthorizedAccessException error){return Results.Json(new{error=error.Message},statusCode:StatusCodes.Status403Forbidden);}
     catch(InvalidOperationException error){return Results.BadRequest(new{error=error.Message});}
     catch(Exception){return Results.BadRequest(new{error="Unable to save user. Check the selected client assignment and login details."});}
 }).WithName("SaveSelectedClientAccessUser");
@@ -3711,16 +3768,30 @@ app.MapPost("/api/scheduled-jobs/{id:int}/run-now", async (ScheduledJobRepositor
     catch (Exception exception) { return Results.BadRequest(new { error = exception.Message }); }
 });
 
-app.MapGet("/api/reports/{code}", async (ReportingRepository repository, string code, int clientId, string? employmentType, string? employeeCategory, bool? activeOnly, string? department, int? workLocationId, string? fromDate, string? toDate, string? month, int? payRunId, int? employeeId, string? componentCode, HttpContext context) =>
+app.MapGet("/api/reports/{code}", async (ReportingRepository repository, string code, int clientId, string? employmentType, string? employeeCategory, bool? activeOnly, string? department, int? workLocationId, string? fromDate, string? toDate, string? month, int? payRunId, int? employeeId, string? componentCode, string[]? employeeFields, HttpContext context) =>
 {
     if (!WorkspacePermissions.CanReadReport(CurrentUser(context), code)) return Results.StatusCode(StatusCodes.Status403Forbidden);
     if (clientId <= 0) return Results.BadRequest(new { error = "Select a client." });
     if (!CanAccessClient(context, clientId)) return Results.StatusCode(StatusCodes.Status403Forbidden);
-    try { return Results.Ok(await repository.RunAsync(code, new ReportFilter { ClientId = clientId, EmploymentType = string.IsNullOrWhiteSpace(employmentType) ? null : employmentType.Trim(), EmployeeCategory = string.IsNullOrWhiteSpace(employeeCategory) ? null : employeeCategory.Trim(), ActiveOnly = activeOnly == true, Department = department, WorkLocationId = workLocationId, FromDate = fromDate, ToDate = toDate, Month = month, PayRunId = payRunId, EmployeeId = employeeId, ComponentCode = componentCode })); }
+    try
+    {
+        return Results.Ok(await repository.RunAsync(code, new ReportFilter
+        {
+            ClientId = clientId, EmploymentType = string.IsNullOrWhiteSpace(employmentType) ? null : employmentType.Trim(),
+            EmployeeCategory = string.IsNullOrWhiteSpace(employeeCategory) ? null : employeeCategory.Trim(), ActiveOnly = activeOnly == true,
+            Department = department, WorkLocationId = workLocationId, FromDate = fromDate, ToDate = toDate, Month = month,
+            PayRunId = payRunId, EmployeeId = employeeId, ComponentCode = componentCode,
+            IncludeEmployeeMasterColumns = CanReadEmployeeDirectory(context),
+            IncludeEmployeeFormColumns = EmployeeAttributeRepository.CanExchange(CurrentUser(context), clientId),
+            EmployeeFields = employeeFields ?? []
+        }));
+    }
     catch (InvalidOperationException exception) { return Results.BadRequest(new { error = exception.Message }); }
 })
 .WithName("RunReport")
 .WithOpenApi();
+
+app.MapOrganizationInvoiceSettings(CurrentUser);
 
 app.MapGet("/api/organization", async (OrganizationRepository repository) =>
 {
@@ -3860,6 +3931,8 @@ app.MapPost("/api/clients/{clientId:int}/pf-policy-versions/{id}/publish", async
     return item is null ? Results.BadRequest(new { error }) : Results.Ok(item);
 }).WithName("PublishPfPolicyVersion").WithOpenApi();
 
+app.MapClientBillingInvoices(CurrentUser, CanAccessClient);
+
 app.MapGet("/api/client-billing/module", async (ClientBillingRepository repository, HttpContext context) =>
     WorkspacePermissions.CanManageBilling(CurrentUser(context)) ? Results.Ok(await repository.GetModuleAsync()) : Results.StatusCode(StatusCodes.Status403Forbidden))
 .WithName("GetClientBillingModule")
@@ -3889,32 +3962,61 @@ app.MapPost("/api/client-billing/configurations", async (ClientBillingRepository
 .WithOpenApi();
 
 app.MapGet("/api/client-billing/advanced", async (ClientBillingRepository repository, HttpContext context) =>
-    WorkspacePermissions.CanManageBilling(CurrentUser(context)) ? Results.Ok(await repository.GetAdvancedAsync(SelectedClientAccess.IsSelected(CurrentUser(context)) ? CurrentUser(context).ClientId : null)) : Results.StatusCode(403))
+    WorkspacePermissions.CanManageBilling(CurrentUser(context)) ? Results.Ok(await repository.GetAdvancedAsync(CurrentUser(context).ClientId)) : Results.StatusCode(403))
 .WithName("GetClientBillingAdvanced")
 .WithOpenApi();
 
 app.MapPost("/api/client-billing/advanced/headers", async (ClientBillingRepository repository, ClientBillingCostRuleHeader row, HttpContext context) =>
 {
-    if (!WorkspacePermissions.CanManageBilling(CurrentUser(context))) return Results.StatusCode(403);
+    if (!WorkspacePermissions.CanManageBilling(CurrentUser(context)) || !CanAccessClient(context, row.ClientId)) return Results.StatusCode(403);
     var (id, error) = await repository.SaveAdvancedHeaderAsync(row);
     return string.IsNullOrWhiteSpace(error) ? Results.Ok(new { id }) : Results.BadRequest(new { error });
 })
 .WithName("SaveClientBillingAdvancedHeader")
 .WithOpenApi();
 
+app.MapPost("/api/client-billing/advanced/rules", async (ClientBillingRepository repository, ClientBillingRuleEdit row, HttpContext context) =>
+{
+    if (!WorkspacePermissions.CanManageBilling(CurrentUser(context)) || !CanAccessClient(context, row.ClientId)) return Results.StatusCode(403);
+    if (row.Id == 0 && row.ServiceCharge is null) return Results.BadRequest(new { error = "Enter a service charge for the new billing rule." });
+    var (id, error) = await repository.SaveAdvancedHeaderAsync(row, row.ServiceCharge);
+    return string.IsNullOrWhiteSpace(error) ? Results.Ok(new { id }) : Results.BadRequest(new { error });
+})
+.WithName("SaveClientBillingRule")
+.WithOpenApi();
+
+app.MapDelete("/api/client-billing/advanced/rules/{id:long}", async (ClientBillingRepository repository, long id, int clientId, HttpContext context) =>
+{
+    if (!WorkspacePermissions.CanManageBilling(CurrentUser(context)) || !CanAccessClient(context, clientId)) return Results.StatusCode(403);
+    return await repository.DeleteAdvancedRuleAsync(id, clientId)
+        ? Results.NoContent() : Results.NotFound(new { error = "The billing rule could not be found for this client." });
+})
+.WithName("DeleteClientBillingAdvancedRule")
+.WithOpenApi();
+
 app.MapPost("/api/client-billing/advanced/lines", async (ClientBillingRepository repository, ClientBillingCostRuleLine row, HttpContext context) =>
 {
     if (!WorkspacePermissions.CanManageBilling(CurrentUser(context))) return Results.StatusCode(403);
-    var (id, error) = await repository.SaveAdvancedLineAsync(row);
+    var (id, error) = await repository.SaveAdvancedLineAsync(row, CurrentUser(context).ClientId);
     return string.IsNullOrWhiteSpace(error) ? Results.Ok(new { id }) : Results.BadRequest(new { error });
 })
 .WithName("SaveClientBillingAdvancedLine")
+.WithOpenApi();
+
+app.MapDelete("/api/client-billing/advanced/lines/{id:long}", async (ClientBillingRepository repository, long id, long headerId, int clientId, HttpContext context) =>
+{
+    if (!WorkspacePermissions.CanManageBilling(CurrentUser(context)) || !CanAccessClient(context, clientId)) return Results.StatusCode(403);
+    return await repository.DeleteAdvancedLineAsync(id, headerId, clientId)
+        ? Results.NoContent() : Results.NotFound(new { error = "The billing line could not be found under this rule and client." });
+})
+.WithName("DeleteClientBillingAdvancedLine")
 .WithOpenApi();
 
 app.MapPost("/api/client-billing/advanced/templates/standard", async (ClientBillingRepository repository, JsonElement body, HttpContext context) =>
 {
     if (!WorkspacePermissions.CanManageBilling(CurrentUser(context))) return Results.StatusCode(403);
     var clientId = body.TryGetProperty("clientId", out var clientValue) ? clientValue.GetInt32() : 0;
+    if (!CanAccessClient(context, clientId)) return Results.StatusCode(403);
     int? locationId = body.TryGetProperty("workLocationId", out var locationValue) && locationValue.ValueKind != JsonValueKind.Null ? locationValue.GetInt32() : null;
     var commission = body.TryGetProperty("commissionPercent", out var commissionValue) ? commissionValue.GetDecimal() : 5m;
     var gst = body.TryGetProperty("gstRatePercent", out var gstValue) ? gstValue.GetDecimal() : 18m;
@@ -4235,6 +4337,29 @@ app.MapPost("/api/leave-attendance/attendance-policy/default", async (LeaveAtten
     return policy is null ? Results.BadRequest(new { error }) : Results.Ok(policy);
 }).WithName("SaveDefaultAttendancePolicy").WithOpenApi();
 
+app.MapGet("/api/leave-attendance/attendance/review-default", async (LeaveAttendanceRepository repository, int clientId, HttpContext context) =>
+{
+    if (clientId <= 0) return Results.BadRequest(new { error = "Select a client." });
+    var canSave = CanSaveAttendanceReviewDefault(context, clientId);
+    if (!CanAccessClient(context, clientId) || !(canSave || HasAttendanceManagement(context) || WorkspacePermissions.CanReadPayrollAttendance(CurrentUser(context))))
+        return Results.StatusCode(403);
+    context.Response.Headers.CacheControl = "no-store";
+    try { return Results.Ok(new { clientId, policyKey = await repository.GetAttendanceReviewDefaultAsync(clientId, context.RequestAborted), canSave }); }
+    catch (InvalidOperationException error) { return Results.BadRequest(new { error = error.Message }); }
+}).WithName("GetAttendanceReviewDefault").WithOpenApi();
+
+app.MapPut("/api/leave-attendance/attendance/review-default", async (LeaveAttendanceRepository repository, SaveAttendanceReviewDefaultRequest request, HttpContext context) =>
+{
+    if (request.ClientId <= 0) return Results.BadRequest(new { error = "Select a client." });
+    if (!CanSaveAttendanceReviewDefault(context, request.ClientId)) return Results.StatusCode(403);
+    try
+    {
+        var policyKey = await repository.SaveAttendanceReviewDefaultAsync(request.ClientId, request.PolicyKey, context.RequestAborted);
+        return Results.Ok(new { clientId = request.ClientId, policyKey, canSave = true });
+    }
+    catch (InvalidOperationException error) { return Results.BadRequest(new { error = error.Message }); }
+}).WithName("SaveAttendanceReviewDefault").WithOpenApi();
+
 app.MapGet("/api/leave-attendance/weekly-off-rules", async (AttendanceIntegrationRepository repository, int clientId, HttpContext context) =>
     clientId <= 0 ? Results.BadRequest(new { error = "Select a client." })
     : !HasClientSettingsManagement(context, clientId) ? Results.StatusCode(403)
@@ -4486,7 +4611,8 @@ app.MapPost("/api/leave-attendance/attendance/daily/batch-jobs", async (LeaveAtt
     var user = CurrentUser(context);
     if (!CanAccessClient(context, request.ClientId))
         return Results.StatusCode(StatusCodes.Status403Forbidden);
-    var (job, error) = await repository.StartDailyAttendanceBatchJobAsync(request, user.Email);
+    var reopenActorId = request.ReopenCurrentPunchOnAbsent && (HasPermission(context, "attendance.manage") || HasPermission(context, "settings.manage")) ? user.Id : 0;
+    var (job, error) = await repository.StartDailyAttendanceBatchJobAsync(request, user.Email, reopenPunchActorId: reopenActorId);
     return job is null
         ? Results.BadRequest(new { error })
         : Results.Accepted($"/api/leave-attendance/attendance/daily/batch-jobs/{job.JobId}", job);
@@ -4727,7 +4853,7 @@ app.MapPost("/api/work-locations", async (OrganizationRepository repository, Wor
 {
     if (!HasPermission(context, "settings.manage") && !HasPermission(context, "client.settings.manage")) return Results.StatusCode(StatusCodes.Status403Forbidden);
     if (!CanAccessClient(context, location.ClientId)) return Results.StatusCode(StatusCodes.Status403Forbidden);
-    if (location.SalaryCityCategory is not null && !LocationSalaryRules.CanManage(CurrentUser(context), location.ClientId))
+    if ((location.SalaryCityCategory is not null || location.HardshipCategory is not null) && !LocationSalaryRules.CanManage(CurrentUser(context), location.ClientId))
         return Results.StatusCode(StatusCodes.Status403Forbidden);
     if (string.IsNullOrWhiteSpace(location.Name))
         return Results.BadRequest(new { error = "Work location name is required." });
@@ -4745,23 +4871,34 @@ app.MapPost("/api/work-locations", async (OrganizationRepository repository, Wor
 .WithName("SaveWorkLocation")
 .WithOpenApi();
 
-app.MapGet("/api/work-locations/import-template", async (OrganizationRepository repository) =>
-    Results.File(await repository.BuildWorkLocationImportTemplateAsync(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "work-location-import-template.xlsx"))
+app.MapGet("/api/work-locations/import-template", async (OrganizationRepository repository, int? clientId, HttpContext context) =>
+{
+    var actor = CurrentUser(context);
+    if (clientId is int selected && !LocationSalaryRules.CanRead(actor, selected)) return Results.StatusCode(403);
+    const string mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+    return clientId.HasValue
+        ? Results.File(await repository.BuildWorkLocationCategoryWorkbookAsync(clientId.Value, actor), mime, $"work-location-categories-{clientId}.xlsx")
+        : Results.File(await repository.BuildWorkLocationImportTemplateAsync(actor), mime, "work-location-import-template.xlsx");
+})
 .WithName("DownloadWorkLocationImportTemplate")
 .WithOpenApi();
 
-app.MapPost("/api/work-locations/import-jobs", async (OrganizationRepository repository, [FromForm] IFormFile file, HttpContext context) =>
+app.MapPost("/api/work-locations/import-jobs", async (OrganizationRepository repository, [FromForm] IFormFile file, int? clientId, HttpContext context) =>
 {
-    if (!HasPermission(context, "settings.manage")) return Results.StatusCode(StatusCodes.Status403Forbidden);
+    var actor = CurrentUser(context);
+    if (clientId.HasValue ? !LocationSalaryRules.CanManage(actor, clientId.Value) : !HasPermission(context, "settings.manage"))
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
     if (file is null || file.Length == 0) return Results.BadRequest(new { error = "Select a work-location import file." });
-    return Results.Accepted("/api/work-locations/import-jobs", await repository.StartWorkLocationImportJobAsync(file));
+    return Results.Accepted("/api/work-locations/import-jobs", await repository.StartWorkLocationImportJobAsync(file, actor, clientId));
 })
 .DisableAntiforgery()
 .WithName("StartWorkLocationImportJob")
 .WithOpenApi();
 
-app.MapGet("/api/work-locations/import-jobs/{jobId:guid}", (OrganizationRepository repository, Guid jobId) =>
-    repository.GetWorkLocationImportJob(jobId) is { } job ? Results.Ok(job) : Results.NotFound(new { error = "Import job not found." }))
+app.MapGet("/api/work-locations/import-jobs/{jobId:guid}", (OrganizationRepository repository, Guid jobId, HttpContext context) =>
+    repository.GetWorkLocationImportJob(jobId) is { } job && (job.ClientId is int clientId
+        ? LocationSalaryRules.CanManage(CurrentUser(context), clientId) : HasPermission(context, "settings.manage"))
+        ? Results.Ok(job) : Results.NotFound(new { error = "Import job not found." }))
 .WithName("GetWorkLocationImportJob")
 .WithOpenApi();
 
@@ -4879,6 +5016,10 @@ app.MapGet("/api/employees", async (EmployeeRepository repository, HttpContext c
 .WithOpenApi();
 
 app.MapEmployeePhotos(CurrentUser, CanReadEmployeeDirectory, context => HasPermission(context, "employees.manage"));
+app.MapReportingManagerDirectory(CurrentUser, HasClientUserManagement);
+app.MapDirectoryPasswordReset(CurrentUser, IsSuperAdmin);
+ManagerAttendanceApproval.Map(app, CurrentUser);
+app.MapReportingManagerAssignments(CurrentUser);
 
 app.MapGet("/api/employees/manager-users", async (EmployeeRepository repository, HttpContext context) =>
     HasPermission(context, "employees.view") || HasPermission(context, "employees.manage") || RecruitmentPermissions.Has(CurrentUser(context), "recruitment.interview.schedule")
@@ -5718,6 +5859,10 @@ static bool HasClientSettingsManagement(HttpContext context, int clientId) =>
     CanAccessClient(context, clientId)
     && (HasPermission(context, "settings.manage") || HasPermission(context, "client.settings.manage"));
 
+static bool CanSaveAttendanceReviewDefault(HttpContext context, int clientId) =>
+    HasClientSettingsManagement(context, clientId)
+    || (HasPermission(context, "attendance.manage") && CanAccessClient(context, clientId));
+
 static bool HasRecruitmentManagement(HttpContext context) =>
     HasPermission(context, "recruitment.manage") || HasPermission(context, "settings.manage");
 
@@ -5876,6 +6021,7 @@ static async Task RunDatabaseSetupAsync(IServiceProvider services, IConfiguratio
     await scopedServices.GetRequiredService<NotificationRepository>().InitializeAsync();
     await scopedServices.GetRequiredService<CommunicationRepository>().InitializeAsync();
     await scopedServices.GetRequiredService<CommunicationRepository>().MigrateMailboxAsync();
+    await scopedServices.GetRequiredService<EssMessagingRepository>().InitializeAsync();
     await scopedServices.GetRequiredService<ScheduledJobRepository>().InitializeAsync();
     await scopedServices.GetRequiredService<TravelExpenseRepository>().InitializeAsync();
     await scopedServices.GetRequiredService<RecruitmentAdminRepository>().InitializeAsync();

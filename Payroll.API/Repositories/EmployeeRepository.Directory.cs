@@ -7,14 +7,17 @@ namespace Payroll.API.Repositories;
 
 public partial class EmployeeRepository
 {
-    private static async Task ApplyDirectoryTemplateLabelsAsync(MySqlConnection db, List<Employee> employees, int? clientId)
+    internal static async Task ApplyDirectorySalaryFieldsAsync(MySqlConnection db, List<Employee> employees, int? clientId,
+        MySqlTransaction? transaction = null, bool currentOnly = false)
     {
         if (employees.Count == 0) return;
         var employeeIds = employees.Select(employee => employee.Id).ToArray();
-        var policies = await ReadTemplatePoliciesAsync(db, clientId, employeeIds);
-        var recurring = await ReadRecurringSalaryAsync(db, null, clientId, employeeIds);
+        var dated = await CurrentDirectorySalaryAsync(db, clientId, tx: transaction, employeeIds: currentOnly ? employeeIds : null);
+        var policies = await ReadTemplatePoliciesAsync(db, clientId, employeeIds, transaction);
+        var recurring = await ReadRecurringSalaryAsync(db, transaction, clientId, employeeIds);
         foreach (var employee in employees)
         {
+            if (dated.TryGetValue(employee.Id, out var effective)) ApplyDirectorySalaryView(employee, effective);
             if (policies.TryGetValue(employee.Id, out var template))
             {
                 employee.SalaryStructureId = template;
@@ -24,7 +27,7 @@ public partial class EmployeeRepository
         }
         // A template assigned for a past window can differ from the one effective today.
         // The audit sequence also picks up assignments made in-place on older Basic Pay rows.
-        var latest = (await db.QueryAsync<ClosedSalaryHistoryRow>(@"SELECT h.EmployeeId,h.SalaryStructureId,h.EffectiveFrom,h.EffectiveTo
+        Dictionary<int, ClosedSalaryHistoryRow> latest = currentOnly ? [] : (await db.QueryAsync<ClosedSalaryHistoryRow>(@"SELECT h.EmployeeId,h.SalaryStructureId,h.EffectiveFrom,h.EffectiveTo
 FROM (
   SELECT a.EmployeeId,MAX(a.Id) AuditId FROM employee_audit_trail a JOIN employees e ON e.Id=a.EmployeeId
   WHERE a.ActionType=@Action AND a.InfotypeCode='0008' AND a.FieldName='SalaryStructureId'
@@ -32,7 +35,7 @@ FROM (
 ) changes JOIN employee_audit_trail a ON a.Id=changes.AuditId
 JOIN employee_it0008_basic_pay h ON h.EmployeeId=a.EmployeeId AND h.EffectiveFrom=a.EffectiveFrom AND h.SalaryStructureId=a.NewValue
 JOIN employees e ON e.Id=h.EmployeeId AND e.ClientId=h.ClientId
-ORDER BY h.Id DESC", new { ClientId = clientId, Action = BulkSalaryAction }))
+ORDER BY h.Id DESC", new { ClientId = clientId, Action = BulkSalaryAction }, transaction))
             .GroupBy(row => row.EmployeeId).ToDictionary(group => group.Key, group => group.First());
 
         static long TemplateKey(string value) => long.TryParse(value.Split(':', 2)[0], out var id) && id > 0 ? id : 0;
@@ -40,7 +43,7 @@ ORDER BY h.Id DESC", new { ClientId = clientId, Action = BulkSalaryAction }))
             .Concat(latest.Values.Select(row => TemplateKey(row.SalaryStructureId))).Where(id => id > 0).Distinct().ToArray();
         if (ids.Length == 0) return;
         var templates = (await db.QueryAsync<(long Id, int ClientId, string ClientRef, string Name)>(
-            "SELECT Id,ClientId,ClientRef,Name FROM salarystructures WHERE Id IN @ids", new { ids })).ToDictionary(item => item.Id);
+            "SELECT Id,ClientId,ClientRef,Name FROM salarystructures WHERE Id IN @ids", new { ids }, transaction)).ToDictionary(item => item.Id);
         string? TemplateName(string value, int ownerClient)
         {
             if (!templates.TryGetValue(TemplateKey(value), out var item)) return null;

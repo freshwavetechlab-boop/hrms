@@ -21,7 +21,7 @@ import NotificationSettings from './components/NotificationSettings'
 import AiIntegrationSettings from './components/AiIntegrationSettings'
 import AttendanceApiIntegrator from './components/AttendanceApiIntegrator'
 import { recruitmentDashboardAccess } from './utils/recruitmentDashboardAccess'
-import { navigationIsVisible, navigationVisibleRoutes } from './utils/navigationVisibility'
+import { billingSettingsPages, billingSettingsPath, navigationIsVisible, navigationVisibleRoutes } from './utils/navigationVisibility'
 import { appSettingsMenus, leaveAttendanceMenus, org0, reportingMenus, securityMenus, settingsMenus, workflowMenus } from './data/payrollDefaults'
 import DashboardPage, { type DashboardView } from './pages/DashboardPage'
 import ExcelPayslipDashboard from './pages/ExcelPayslipDashboard'
@@ -50,6 +50,7 @@ import PayrollInactivityNotifications from './components/PayrollInactivityNotifi
 import MailAutomationProvider from './components/MailAutomationProvider'
 import { useAuthSession } from './components/AuthGate'
 import SettingsPage from './pages/SettingsPage'
+import BillingInvoiceTemplates from './components/BillingInvoiceTemplates'
 import { getOrganization } from './services/settingsService'
 import { getClients } from './services/payrollService'
 import type { Client, Org } from './types/payroll'
@@ -310,14 +311,23 @@ const modulePaths: Record<ModuleCode, string> = {
   Reports: '/reports/payroll-reports'
 }
 
+function readMenuPreference<T extends string>(key: string): T | null {
+  try { return localStorage.getItem(key) as T | null } catch { return null }
+}
+
+function saveMenuPreference(key: string, value: string) {
+  try { localStorage.setItem(key, value) } catch { /* Navigation still works when browser storage is unavailable or full. */ }
+}
+
 export default function SettingsApp() {
   const session = useAuthSession()
   const currentUser = session?.user
   const grantedPermissions = new Set(currentUser?.permissions ?? [])
   const permissions = currentUser?.permissions ?? []
   const permissionsKey = permissions.join(',')
-  const billingOnly = billingOnlySettings(permissions)
   const selectedClientAccess = isSelectedClientUser(currentUser)
+  const canManageBilling = grantedPermissions.has('settings.manage') || ((!currentUser?.clientId || selectedClientAccess) && grantedPermissions.has('billing.manage'))
+  const billingOnly = canManageBilling && billingOnlySettings(permissions)
   const assignedClientKey = assignedClients(currentUser).join(',')
   const excelAdminAccess = isUnrestrictedClientAdmin(currentUser)
   const hiddenNavigationIds = currentUser?.hiddenNavigationIds
@@ -330,25 +340,35 @@ export default function SettingsApp() {
   const canManageSecurity = !selectedClientAccess && hasAnyPermission('security.manage', 'client.users.manage', 'client.roles.assign')
   const isSuperAdmin = Boolean(!selectedClientAccess && currentUser?.clientId == null && currentUser?.roles.some(role => role.toLowerCase() === 'super_admin'))
   const [hasAssignedInterviews, setHasAssignedInterviews] = useState(false)
+  const canOpenRecruitment = isSuperAdmin || hasAnyPermission('settings.manage') || permissions.some(permission => permission.startsWith('recruitment.'))
   const interviewOnly = !isSuperAdmin && !hasAnyPermission('settings.manage', 'recruitment.manage', 'recruitment.interview.schedule')
-    && !Array.from(grantedPermissions).some(permission => permission.startsWith('recruitment.') && permission !== 'recruitment.interview.panel')
+    && !permissions.some(permission => permission.startsWith('recruitment.') && permission !== 'recruitment.interview.panel')
   useEffect(() => {
-    let active = true
-    const refresh = () => { void getJsonResult<unknown[]>('/api/recruitment/interviews', [], { loader: false, toast: false }).then(result => { if (active) setHasAssignedInterviews(result.ok && result.data.length > 0) }) }
-    refresh()
+    if (canOpenRecruitment || !currentUser?.id) return
+    const controller = new AbortController()
+    let fetching = false
+    const refresh = async () => {
+      if (fetching) return
+      fetching = true
+      try {
+        const result = await getJsonResult<unknown[]>('/api/recruitment/interviews', [], { loader: false, toast: false, signal: controller.signal })
+        if (!controller.signal.aborted) setHasAssignedInterviews(result.ok && result.data.length > 0)
+      } finally { fetching = false }
+    }
+    void refresh()
     window.addEventListener('hrms:actions-changed', refresh)
     window.addEventListener('focus', refresh)
-    return () => { active = false; window.removeEventListener('hrms:actions-changed', refresh); window.removeEventListener('focus', refresh) }
-  }, [currentUser?.id])
+    return () => { controller.abort(); window.removeEventListener('hrms:actions-changed', refresh); window.removeEventListener('focus', refresh) }
+  }, [currentUser?.id, currentUser?.clientId, canOpenRecruitment])
   const canUseModule = (code: ModuleCode | 'Reports') => {
     if (code === 'Dashboard') return true
     if (code === 'Employees') return hasAnyPermission('employees.view', 'employees.manage')
     if (code === 'Payroll') return hasAnyPermission('payroll.run', 'payroll.approve', 'payroll.payments')
     if (code === 'LeaveAttendance') return hasAnyPermission('attendance.manage', 'leave.manage', 'mss.attendance.manage', 'mss.attendance.client.manage')
-    if (code === 'TalentAcquisition') return hasAssignedInterviews || isSuperAdmin || hasAnyPermission('settings.manage') || Array.from(grantedPermissions).some(permission => permission.startsWith('recruitment.'))
+    if (code === 'TalentAcquisition') return canOpenRecruitment || hasAssignedInterviews
     if (code === 'Security') return canManageSecurity || canManageApps
     if (code === 'Workflows') return !selectedClientAccess && hasAnyPermission('workflow.manage', 'settings.manage', 'client.settings.manage')
-    if (code === 'Settings') return hasAnyPermission('settings.manage', 'client.settings.manage', 'billing.manage')
+    if (code === 'Settings') return canManageBilling || hasAnyPermission('settings.manage', 'client.settings.manage')
     if (code === 'Reports') return hasReportWorkspace(permissions)
     return false
   }
@@ -360,14 +380,16 @@ export default function SettingsApp() {
   const navigate = useNavigate()
   const isPayHistory = routeLocation.pathname === '/pay-runs/history'
   const isProfile = routeLocation.pathname === '/profile'
-  const savedTab = localStorage.getItem('payroll.tab') as SettingsTab | null
-  const savedSecurityTab = localStorage.getItem('payroll.securityTab') as SecurityTab | null
-  const savedLeaveAttendanceTab = localStorage.getItem('payroll.leaveAttendanceTab') as LeaveAttendanceMenu | null
-  const savedReportingTab = localStorage.getItem('payroll.reportingTab') as ReportingMenu | null
-  const savedWorkflowTab = localStorage.getItem('payroll.workflowTab') as WorkflowMenu | null
+  const savedTab = readMenuPreference<SettingsTab>('payroll.tab')
+  const savedSecurityTab = readMenuPreference<SecurityTab>('payroll.securityTab')
+  const savedLeaveAttendanceTab = readMenuPreference<LeaveAttendanceMenu>('payroll.leaveAttendanceTab')
+  const savedReportingTab = readMenuPreference<ReportingMenu>('payroll.reportingTab')
+  const savedWorkflowTab = readMenuPreference<WorkflowMenu>('payroll.workflowTab')
   const payrollSetupMenus = allPayrollSetupMenus.filter(item => item !== 'Statutory Setup' || canManageStatutory)
   const visibleAppSettingsMenus = appSettingsMenus.filter(item => item !== 'Engine Monitor' || isSuperAdmin)
   const routeParts = routeLocation.pathname.split('/').filter(Boolean)
+  const billingSettingsRoute = routeParts[0] === 'settings' && routeParts[1] === 'client-billing-configuration'
+  const billingChild = billingSettingsPages.find(page => page.path === routeLocation.pathname.replace(/\/$/, '')) ?? billingSettingsPages[0]
   const initialReportingTab = routeParts[0] === 'reports' ? fromSlug(reportingMenus, routeParts.at(-1), 'Payroll Reports')
     : savedReportingTab && reportingMenus.includes(savedReportingTab) ? savedReportingTab : 'Payroll Reports'
   const dashboardView = routeParts[0] === 'dashboard' && dashboardViews.includes(routeParts[1] as DashboardView) ? routeParts[1] as DashboardView : 'overview'
@@ -421,7 +443,8 @@ export default function SettingsApp() {
     if (destination === '/employees/communications') return canViewEmployeeCommunication
     if (destination === '/payroll/tax-profile') return hasAnyPermission('employees.view', 'employees.manage')
     if (destination.startsWith('/settings/')) {
-      if (billingOnly) return destination === '/settings/client-billing-configuration'
+      if (destination === billingSettingsPath || billingSettingsPages.some(page => page.path === destination)) return canManageBilling
+      if (billingOnly) return false
       if (destination === '/settings/statutory-setup' && !canManageStatutory) return false
       if (integrationMenus.some(item => destination === `/settings/${slug(item)}`)) return false
       if (clientScopedAdmin) return destination.startsWith('/settings/leave-attendance/') || ['/settings/salary-templates', '/settings/payslip-templates', '/settings/work-locations'].includes(destination)
@@ -445,11 +468,12 @@ export default function SettingsApp() {
   const [payrollSetupOpen, setPayrollSetupOpen] = useState(() => allPayrollSetupMenus.includes(savedTab ?? 'Organization'))
   const [integrationsOpen, setIntegrationsOpen] = useState(() => securityAppsTab !== null)
   const [leaveAttendanceOpen, setLeaveAttendanceOpen] = useState(false)
+  const [billingGroupOpen, setBillingGroupOpen] = useState(billingSettingsRoute)
   const [securityAppSettingsOpen, setSecurityAppSettingsOpen] = useState(() => securityAppSettingsTab !== null)
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('General')
   const [securityTab, setSecurityTab] = useState<SecurityTab>(savedSecurityTab && securityMenus.includes(savedSecurityTab) ? savedSecurityTab : 'Users')
   const [employeeTab, setEmployeeTab] = useState<EmployeeTab>('Employee Master')
-  const [payrollTab, setPayrollTab] = useState<PayrollTab>((localStorage.getItem('payroll.payrollTab') as PayrollTab | null) ?? 'Regular Run')
+  const [payrollTab, setPayrollTab] = useState<PayrollTab>(() => readMenuPreference<PayrollTab>('payroll.payrollTab') ?? 'Regular Run')
   const [leaveAttendanceTab, setLeaveAttendanceTab] = useState<LeaveAttendanceMenu>(savedLeaveAttendanceTab && leaveAttendanceMenus.includes(savedLeaveAttendanceTab) ? savedLeaveAttendanceTab : 'Attendance Policies')
   const [reportingTab, setReportingTab] = useState<ReportingMenu>(initialReportingTab)
   const [workflowTab, setWorkflowTab] = useState<WorkflowMenu>(savedWorkflowTab && workflowMenus.includes(savedWorkflowTab) ? savedWorkflowTab : 'Workflow Setup')
@@ -458,6 +482,9 @@ export default function SettingsApp() {
     const requested = routeParts[0] === 'reports' ? new URLSearchParams(routeLocation.search).get('report') : null
     return reports.find(report => slug(report.name) === requested) ?? reports[0]
   })
+  const [reportDisclosure, setReportDisclosure] = useState<{ route: string; open: ReportingMenu | null }>()
+  const reportRoute = `${reportingTab}/${reportingReport.name}`
+  const openReportGroup = reportDisclosure?.route === reportRoute ? reportDisclosure.open : reportingTab
   const [mainModule, setMainModule] = useState<ModuleCode>(initialModule)
   const [shellOrg, setShellOrg] = useState<Org>(org0)
   const [scopedClient, setScopedClient] = useState<Client | null>(null)
@@ -492,9 +519,11 @@ export default function SettingsApp() {
       navigate(item.route || '/dashboard')
     }
   }
-  const pageTitle = isProfile ? 'My Profile' : showMyTasks ? 'My Tasks' : mainModule === 'Dashboard' ? activeDashboard.name : mainModule === 'Settings' ? settingsSection === 'LeaveAttendance' ? leaveAttendanceTab : tab : mainModule === 'LeaveAttendance' ? 'Attendance Review' : mainModule === 'Employees' ? employeeTab : mainModule === 'TalentAcquisition' ? recruitmentNavigationLabel(recruitmentView, recruitmentNavQuery) : mainModule === 'Security' ? securityAppsTab ?? securityAppSettingsTab ?? securityTab : mainModule === 'Reports' ? reportingReport.name : mainModule === 'Workflows' ? workflowTab : isPayHistory ? 'Pay History' : mainModule === 'Payroll' ? payrollTab : 'Pay Run'
+  const pageTitle = isProfile ? 'My Profile' : showMyTasks ? 'My Tasks' : mainModule === 'Dashboard' ? activeDashboard.name : mainModule === 'Settings' ? billingSettingsRoute ? billingChild.label : settingsSection === 'LeaveAttendance' ? leaveAttendanceTab : tab : mainModule === 'LeaveAttendance' ? 'Attendance Review' : mainModule === 'Employees' ? employeeTab : mainModule === 'TalentAcquisition' ? recruitmentNavigationLabel(recruitmentView, recruitmentNavQuery) : mainModule === 'Security' ? securityAppsTab ?? securityAppSettingsTab ?? securityTab : mainModule === 'Reports' ? reportingReport.name : mainModule === 'Workflows' ? workflowTab : isPayHistory ? 'Pay History' : mainModule === 'Payroll' ? payrollTab : 'Pay Run'
   const breadcrumbItems = isProfile
     ? [{ title: 'Account' }, { title: pageTitle }]
+    : billingSettingsRoute
+      ? [{ title: 'Settings' }, { title: 'Client Billing Configuration' }, { title: billingChild.label }]
     : mainModule === 'Reports'
       ? [{ title: activeModule.label }, { title: reportingTab }, { title: pageTitle }]
       : mainModule === 'Security' && securityAppsTab
@@ -619,7 +648,7 @@ export default function SettingsApp() {
     if (parts[0] === 'payroll') {
       const nextTab: PayrollTab = parts[1] === 'adjustments' ? 'Adjustments' : parts[1] === 'off-cycle' ? 'Off-cycle Run' : parts[1] === 'tax-profile' ? 'Employee Tax Profile' : parts[1] === 'travel-advances' ? 'Travel Advances' : 'Regular Run'
       setPayrollTab(nextTab)
-      localStorage.setItem('payroll.payrollTab', nextTab)
+      saveMenuPreference('payroll.payrollTab', nextTab)
       setMainModule('Payroll')
       return
     }
@@ -672,7 +701,7 @@ export default function SettingsApp() {
         return
       }
       setSecurityTab(nextTab)
-      localStorage.setItem('payroll.securityTab', nextTab)
+      saveMenuPreference('payroll.securityTab', nextTab)
       setMainModule('Security')
       return
     }
@@ -686,8 +715,8 @@ export default function SettingsApp() {
       const nextReport = explicitReport ?? reports[0]
       setReportingTab(nextTab)
       setReportingReport(nextReport)
-      localStorage.setItem('payroll.reportingTab', nextTab)
       setMainModule('Reports')
+      saveMenuPreference('payroll.reportingTab', nextTab)
       return
     }
     if (parts[0] === 'workflows') {
@@ -697,7 +726,7 @@ export default function SettingsApp() {
       }
       const nextTab = hasAnyPermission('workflow.manage') ? fromSlug(workflowMenus, tabSlug, 'Workflow Setup') : 'API Catalog'
       setWorkflowTab(nextTab)
-      localStorage.setItem('payroll.workflowTab', nextTab)
+      saveMenuPreference('payroll.workflowTab', nextTab)
       setMainModule('Workflows')
       return
     }
@@ -706,13 +735,14 @@ export default function SettingsApp() {
       return
     }
     if (parts[0] === 'settings') {
+      if (billingSettingsRoute && !canManageBilling) { navigate('/dashboard', { replace: true }); return }
       if (billingOnly && parts[1] !== 'client-billing-configuration') { navigate('/settings/client-billing-configuration', { replace: true }); return }
       if (integrationMenus.some(item => slug(item) === parts[1])) {
         navigate(canManageApps ? `/security/apps/${parts[1]}${routeLocation.search}` : '/dashboard', { replace: true })
         return
       }
       if (clientScopedAdmin) {
-        const clientAllowed = parts[1] === 'salary-templates' || parts[1] === 'payslip-templates' || parts[1] === 'leave-attendance' || parts[1] === 'work-locations'
+        const clientAllowed = parts[1] === 'salary-templates' || parts[1] === 'payslip-templates' || parts[1] === 'leave-attendance' || parts[1] === 'work-locations' || (parts[1] === 'client-billing-configuration' && canManageBilling)
         if (!clientAllowed) {
           navigate('/settings/salary-templates', { replace: true })
           return
@@ -781,16 +811,17 @@ export default function SettingsApp() {
         setPayrollSetupOpen(false)
         setLeaveAttendanceOpen(true)
         setLeaveAttendanceTab(nextTab)
-        localStorage.setItem('payroll.leaveAttendanceTab', nextTab)
+        saveMenuPreference('payroll.leaveAttendanceTab', nextTab)
       } else {
-        const nextTab = fromSlug(settingsMenus, tabSlug, 'Organization')
+        const nextTab = billingSettingsRoute ? 'Client Billing Configuration' : fromSlug(settingsMenus, tabSlug, 'Organization')
         const allowedTab = nextTab === 'Statutory Setup' && !canManageStatutory ? 'Organization' : nextTab
         setSettingsSection('General')
         setActiveTab(allowedTab)
+        setBillingGroupOpen(billingSettingsRoute)
         setLeaveAttendanceOpen(false)
         setPayrollSetupOpen(allPayrollSetupMenus.includes(allowedTab))
         setIntegrationsOpen(integrationMenus.includes(allowedTab))
-        localStorage.setItem('payroll.tab', allowedTab)
+        saveMenuPreference('payroll.tab', allowedTab)
       }
       setMainModule('Settings')
       return
@@ -834,18 +865,23 @@ export default function SettingsApp() {
   }
 
   const openTasks = () => { setShowMyTasks(true); navigate('/tasks') }
-  const setTab = (nextTab: SettingsTab) => { setShowMyTasks(false); setSettingsSection('General'); localStorage.setItem('payroll.module', 'Settings'); localStorage.setItem('payroll.tab', nextTab); setActiveTab(nextTab); navigate(`/settings/${slug(nextTab)}`) }
-  const setModule = (nextModule: ModuleCode) => { setShowMyTasks(false); localStorage.setItem('payroll.module', nextModule); setMainModule(nextModule); navigate(hiddenNavigationKey ? firstVisibleDestination(nextModule) || '/profile' : nextModule === 'Security' && !canManageSecurity ? '/security/apps/notifications' : modulePaths[nextModule]) }
-  const setPayrollModuleTab = (nextTab: PayrollTab) => { localStorage.setItem('payroll.payrollTab', nextTab); setPayrollTab(nextTab); setShowMyTasks(false); setMainModule('Payroll'); navigate(nextTab === 'Adjustments' ? '/payroll/adjustments' : nextTab === 'Off-cycle Run' ? '/payroll/off-cycle' : nextTab === 'Employee Tax Profile' ? '/payroll/tax-profile' : nextTab === 'Travel Advances' ? '/payroll/travel-advances' : '/payroll/regular') }
+  const setTab = (nextTab: SettingsTab) => { setShowMyTasks(false); setSettingsSection('General'); saveMenuPreference('payroll.tab', nextTab); setActiveTab(nextTab); navigate(`/settings/${slug(nextTab)}`) }
+  const setModule = (nextModule: ModuleCode) => { setShowMyTasks(false); setMainModule(nextModule); navigate(hiddenNavigationKey ? firstVisibleDestination(nextModule) || '/profile' : nextModule === 'Security' && !canManageSecurity ? '/security/apps/notifications' : modulePaths[nextModule]) }
+  const setPayrollModuleTab = (nextTab: PayrollTab) => { saveMenuPreference('payroll.payrollTab', nextTab); setPayrollTab(nextTab); setShowMyTasks(false); setMainModule('Payroll'); navigate(nextTab === 'Adjustments' ? '/payroll/adjustments' : nextTab === 'Off-cycle Run' ? '/payroll/off-cycle' : nextTab === 'Employee Tax Profile' ? '/payroll/tax-profile' : nextTab === 'Travel Advances' ? '/payroll/travel-advances' : '/payroll/regular') }
   const setEmployeeModuleTab = (nextTab: EmployeeTab) => { setEmployeeTab(nextTab); setShowMyTasks(false); setMainModule('Employees'); navigate(nextTab === 'Org Structure' ? '/employees/org-structure' : nextTab === 'Employee Communication' ? '/employees/communications' : '/employees/master') }
-  const setRecruitmentModuleView = (nextView: RecruitmentPageView, query = '') => { setShowMyTasks(false); setMainModule('TalentAcquisition'); localStorage.setItem('payroll.module', 'TalentAcquisition'); const params = new URLSearchParams(query); const client = recruitmentQuery.get('clientId'); if (client) params.set('clientId', client); navigate(`/recruitment/${slug(nextView)}${params.size ? '?' + params.toString() : ''}`) }
-  const setPayHistory = () => { setShowMyTasks(false); localStorage.setItem('payroll.module', 'Payroll'); setMainModule('Payroll'); navigate('/pay-runs/history') }
-  const setSecurityModuleTab = (nextTab: SecurityTab) => { localStorage.setItem('payroll.securityTab', nextTab); setSecurityTab(nextTab); setShowMyTasks(false); setMainModule('Security'); navigate(`/security/${slug(nextTab)}`) }
+  const setRecruitmentModuleView = (nextView: RecruitmentPageView, query = '') => {
+    setShowMyTasks(false)
+    setMainModule('TalentAcquisition')
+    const params = new URLSearchParams(query)
+    const client = recruitmentQuery.get('clientId')
+    if (client) params.set('clientId', client)
+    navigate(`/recruitment/${slug(nextView)}${params.size ? '?' + params.toString() : ''}`)
+  }
+  const setPayHistory = () => { setShowMyTasks(false); setMainModule('Payroll'); navigate('/pay-runs/history') }
+  const setSecurityModuleTab = (nextTab: SecurityTab) => { saveMenuPreference('payroll.securityTab', nextTab); setSecurityTab(nextTab); setShowMyTasks(false); setMainModule('Security'); navigate(`/security/${slug(nextTab)}`) }
   const setSecurityAppSettingsTab = (nextTab: AppSettingsTab) => { setSecurityAppSettingsOpen(true); setShowMyTasks(false); setMainModule('Security'); navigate(`/security/app-settings/${slug(nextTab)}`) }
-  const setLeaveAttendanceSettingsTab = (nextTab: LeaveAttendanceMenu) => { setShowMyTasks(false); setSettingsSection('LeaveAttendance'); localStorage.setItem('payroll.module', 'Settings'); localStorage.setItem('payroll.leaveAttendanceTab', nextTab); setLeaveAttendanceTab(nextTab); setMainModule('Settings'); navigate(`/settings/leave-attendance/${slug(nextTab)}`) }
-  const setReportingModuleTab = (nextTab: ReportingMenu) => { const first = permittedReportItems(nextTab)[0]; if (!first) return; localStorage.setItem('payroll.reportingTab', nextTab); setReportingTab(nextTab); setReportingReport(first); setShowMyTasks(false); setMainModule('Reports'); navigate(`/reports/${slug(nextTab)}`) }
-  const setReportingReportTab = (nextTab: ReportingMenu, report: ReportDefinition) => { localStorage.setItem('payroll.reportingTab', nextTab); setReportingTab(nextTab); setReportingReport(report); setShowMyTasks(false); setMainModule('Reports'); navigate(`/reports/${slug(nextTab)}?report=${slug(report.name)}`) }
-  const setWorkflowModuleTab = (nextTab: WorkflowMenu) => { localStorage.setItem('payroll.workflowTab', nextTab); setWorkflowTab(nextTab); setShowMyTasks(false); setMainModule('Workflows'); navigate(`/workflows/${slug(nextTab)}`) }
+  const setLeaveAttendanceSettingsTab = (nextTab: LeaveAttendanceMenu) => { setShowMyTasks(false); setSettingsSection('LeaveAttendance'); saveMenuPreference('payroll.leaveAttendanceTab', nextTab); setLeaveAttendanceTab(nextTab); setMainModule('Settings'); navigate(`/settings/leave-attendance/${slug(nextTab)}`) }
+  const setWorkflowModuleTab = (nextTab: WorkflowMenu) => { saveMenuPreference('payroll.workflowTab', nextTab); setWorkflowTab(nextTab); setShowMyTasks(false); setMainModule('Workflows'); navigate(`/workflows/${slug(nextTab)}`) }
   const renderContextMenu = () => {
     const tasks = menuLink('/tasks', 'My Tasks', showMyTasks, openTasks, 'Approvals')
     if (mainModule === 'Dashboard') return <>
@@ -853,10 +889,9 @@ export default function SettingsApp() {
       {tasks}
     </>
     if (mainModule === 'Settings') {
-      if (billingOnly) return menuLink('/settings/client-billing-configuration', 'Client Billing Configuration', true, () => setTab('Client Billing Configuration'), 'Billing')
       const settingsGroup = (label: string, key: string, icon: IconName, open: boolean, active: boolean, toggle: () => void, children: React.ReactNode) => {
-        const groupId = key === 'settings-leave-attendance' ? 'group:settings:leave-attendance' : 'group:settings:payroll-setup'
-        const paths = key === 'settings-leave-attendance' ? leaveAttendanceMenus.map(item => `/settings/leave-attendance/${slug(item)}`) : payrollSetupMenus.map(item => `/settings/${slug(item)}`)
+        const groupId = key === 'settings-billing' ? billingSettingsPath : key === 'settings-leave-attendance' ? 'group:settings:leave-attendance' : 'group:settings:payroll-setup'
+        const paths = key === 'settings-billing' ? billingSettingsPages.map(page => page.path) : key === 'settings-leave-attendance' ? leaveAttendanceMenus.map(item => `/settings/leave-attendance/${slug(item)}`) : payrollSetupMenus.map(item => `/settings/${slug(item)}`)
         if (!navigationVisible(groupId) || !paths.some(navigationVisible)) return null
         const expanded = navOpen ? open : collapsedFlyout === key
         return <div className={`settings-nav-group flyout-align-end ${expanded ? 'expanded' : ''} ${collapsedFlyout === key ? 'flyout-open' : ''}`}>
@@ -867,11 +902,17 @@ export default function SettingsApp() {
           {expanded && <div className="settings-nav-submenu">{children}</div>}
         </div>
       }
+      const billingGroup = canManageBilling && settingsGroup('Client Billing Configuration', 'settings-billing', 'billing', billingGroupOpen, billingSettingsRoute,
+        () => setBillingGroupOpen(open => !navOpen || !open),
+        billingSettingsPages.map(page => <Fragment key={page.path}>{menuLink(page.path, page.label,
+          billingSettingsRoute && billingChild === page, () => navigate(page.path), undefined, page === billingSettingsPages[1] ? 'template' : 'billing')}</Fragment>))
+      if (billingOnly) return billingGroup
       const attendanceGroup = settingsGroup('Leave & Attendance', 'settings-leave-attendance', 'calendar', leaveAttendanceOpen, settingsSection === 'LeaveAttendance',
         () => { setPayrollSetupOpen(false); setIntegrationsOpen(false); setLeaveAttendanceOpen(open => !navOpen || !open) },
         leaveAttendanceMenus.map(item => <Fragment key={item}>{menuLink(`/settings/leave-attendance/${slug(item)}`, item, settingsSection === 'LeaveAttendance' && leaveAttendanceTab === item, () => setLeaveAttendanceSettingsTab(item), undefined, leaveAttendanceIcons[item])}</Fragment>))
       if (clientScopedAdmin) return <>
         {tasks}
+        {billingGroup}
         {menuLink('/settings/client-config-check', 'Client Config Check', settingsSection === 'General' && tab === 'Client Config Check', () => setTab('Client Config Check'), 'Readiness', 'shield')}
         {menuLink('/settings/salary-templates', 'Salary Templates', settingsSection === 'General' && tab === 'Salary Templates', () => setTab('Salary Templates'), 'Client-wise', 'template')}
         {menuLink('/settings/payslip-templates', 'Payslip Templates', settingsSection === 'General' && tab === 'Payslip Templates', () => setTab('Payslip Templates'), 'Client-wise', 'payslip')}
@@ -882,7 +923,7 @@ export default function SettingsApp() {
       const payrollSetupActive = payrollSetupMenus.includes(tab)
       return <>
         {tasks}
-        {generalSettings.map(item => <Fragment key={item}>{menuLink(`/settings/${slug(item)}`, item, settingsSection === 'General' && tab === item, () => setTab(item), undefined, generalSettingsIcons[item])}</Fragment>)}
+        {generalSettings.map(item => <Fragment key={item}>{item === 'Client Billing Configuration' ? billingGroup : menuLink(`/settings/${slug(item)}`, item, settingsSection === 'General' && tab === item, () => setTab(item), undefined, generalSettingsIcons[item])}</Fragment>)}
         {settingsGroup('Payroll Setup', 'settings-payroll', 'payruns', payrollSetupOpen, settingsSection === 'General' && payrollSetupActive,
           () => { setLeaveAttendanceOpen(false); setIntegrationsOpen(false); setPayrollSetupOpen(open => !navOpen || !open) },
           payrollSetupMenus.map(item => <Fragment key={item}>{menuLink(`/settings/${slug(item)}`, item, settingsSection === 'General' && tab === item, () => setTab(item), item === 'Salary Templates' ? 'Client-wise' : undefined, payrollSetupIcons[item])}</Fragment>))}
@@ -930,11 +971,17 @@ export default function SettingsApp() {
         </div>}
       </>
     }
-    if (mainModule === 'Reports') return <>{tasks}{reportingMenus.filter(item => permittedReportItems(item).length > 0).map(item => {
-      const expanded = reportingTab === item
-      return <div className={`report-nav-group ${['Leave Reports', 'Tax Reports'].includes(item) ? 'flyout-align-end' : ''} ${expanded ? 'expanded' : ''} ${collapsedFlyout === `reports-${slug(item)}` ? 'flyout-open' : ''}`} key={item}>
-        <button {...navAttrs(item)} className={expanded ? 'active' : ''} type="button" aria-expanded={navOpen ? expanded : collapsedFlyout === `reports-${slug(item)}`} onClick={() => toggleNavGroup(`reports-${slug(item)}`, () => setReportingModuleTab(item))}>{menuLabel(item, null)}<DownOutlined aria-hidden="true" className="nav-group-chevron" /></button>
-        {expanded && <div className="report-nav-submenu">{permittedReportItems(item).map(report => <Fragment key={report.name}>{menuLink(`/reports/${slug(item)}?report=${slug(report.name)}`, report.name, reportingReport.name === report.name, () => setReportingReportTab(item, report), undefined, null)}</Fragment>)}</div>}
+    if (mainModule === 'Reports') return <>{tasks}{reportingMenus.map(item => {
+      const reports = permittedReportItems(item)
+      if (!reports.length) return null
+      const key = `reports-${slug(item)}`
+      const active = reportingTab === item
+      const flyoutOpen = !navOpen && collapsedFlyout === key
+      const expanded = navOpen ? openReportGroup === item : flyoutOpen
+      return <div className={`report-nav-group ${['Leave Reports', 'Tax Reports'].includes(item) ? 'flyout-align-end' : ''} ${expanded ? 'expanded' : ''} ${flyoutOpen ? 'flyout-open' : ''}`} key={item}>
+        <button {...navAttrs(item)} className={active ? 'active' : ''} type="button" aria-expanded={expanded}
+          onClick={() => toggleNavGroup(key, () => { if (navOpen) setReportDisclosure({ route: reportRoute, open: expanded ? null : item }) })}>{menuLabel(item, null)}<DownOutlined aria-hidden="true" className="nav-group-chevron" /></button>
+        {expanded && <div className="report-nav-submenu">{reports.map(report => <Fragment key={report.name}>{menuLink(`/reports/${slug(item)}?report=${slug(report.name)}`, report.name, active && reportingReport.name === report.name, () => { setReportDisclosure(undefined); setShowMyTasks(false) }, undefined, null)}</Fragment>)}</div>}
       </div>
     })}</>
     if (mainModule === 'Workflows') return workflowMenus.filter(item => hasAnyPermission('workflow.manage') || item === 'API Catalog').map(item => <Fragment key={item}>{menuLink(`/workflows/${slug(item)}`, item, workflowTab === item, () => setWorkflowModuleTab(item), undefined, workflowMenuIcons[item])}</Fragment>)
@@ -957,7 +1004,8 @@ export default function SettingsApp() {
     if (mainModule === 'TalentAcquisition') return <RecruitmentPage view={interviewOnly ? 'Interviews' : recruitmentView} onRequestNavigationChange={setRequestNavigation} />
     if (mainModule === 'Reports') return <ReportingPage activeMenu={reportingTab} activeReport={reportingReport} />
     if (mainModule === 'Workflows') return <WorkflowPage activeMenu={hasAnyPermission('workflow.manage') ? workflowTab : 'API Catalog'} />
-    if (billingOnly) return <SettingsPage tab="Client Billing Configuration" onMessage={() => undefined} />
+    if (billingOnly || (billingSettingsRoute && canManageBilling)) return billingChild === billingSettingsPages[1]
+      ? <BillingInvoiceTemplates /> : <SettingsPage tab="Client Billing Configuration" onMessage={() => undefined} />
     return settingsSection === 'LeaveAttendance'
       ? <LeaveAttendancePage activeMenu={leaveAttendanceTab} onSelectMenu={setLeaveAttendanceSettingsTab} />
       : tab === 'Client Config Check'
@@ -1011,7 +1059,7 @@ export default function SettingsApp() {
             </Dropdown>} />}
           </div>
         </div>
-        <AppPageHeader workspace={!showMyTasks && !isProfile ? mainModule === 'Security' && securityAppsTab === 'Attendance API Integrator' ? 'attendance-adapters' : mainModule === 'Security' && !securityAppsTab && !securityAppSettingsTab ? 'security' : mainModule === 'Workflows' && workflowTab === 'API Catalog' ? 'workflows' : mainModule === 'Settings' && settingsSection === 'LeaveAttendance' ? 'attendance-settings' : mainModule === 'Settings' && settingsSection === 'General' && tab === 'Statutory Setup' ? 'statutory-settings' : mainModule === 'Settings' && settingsSection === 'General' && tab === 'Clients' ? 'clients' : mainModule === 'Settings' && settingsSection === 'General' && tab === 'Salary Templates' ? 'salary-templates' : mainModule === 'Settings' && settingsSection === 'General' && tab === 'Payslip Templates' ? 'payslip-settings' : mainModule === 'Dashboard' ? 'dashboard' : mainModule === 'LeaveAttendance' ? 'attendance-review' : mainModule === 'Payroll' && isPayHistory ? 'pay-history' : mainModule === 'Payroll' && !isPayHistory && payrollTab === 'Regular Run' ? 'regular-payroll' : mainModule === 'Employees' && employeeTab === 'Employee Master' ? 'employees' : mainModule === 'Reports' && reportingReport.code === 'payslip-register' ? 'payslips' : mainModule === 'Reports' && reportingReport.code === 'excel-payslips' ? 'excel-payslips' : undefined : undefined} recruitment={mainModule === 'TalentAcquisition' && !showMyTasks && !isProfile} title={pageTitle} description={pageDescription} icon={<AppIcon name={pageIconName} />} breadcrumbs={breadcrumbItems} actions={clientScopeControl} externalClientScope={selectedClientAccess} />
+<AppPageHeader workspace={!showMyTasks && !isProfile ? mainModule === 'Security' && securityAppsTab === 'Attendance API Integrator' ? 'attendance-adapters' : mainModule === 'Security' && !securityAppsTab && !securityAppSettingsTab ? 'security' : mainModule === 'Workflows' && (workflowTab === 'Workflow Setup' || workflowTab === 'API Catalog' || workflowTab === 'Department Head Assignments') ? 'workflows' : billingSettingsRoute && billingChild === billingSettingsPages[1] ? 'billing-template' : mainModule === 'Settings' && settingsSection === 'LeaveAttendance' ? 'attendance-settings' : mainModule === 'Settings' && settingsSection === 'General' && tab === 'Statutory Setup' ? 'statutory-settings' : mainModule === 'Settings' && settingsSection === 'General' && tab === 'Work Locations' ? 'work-locations' : mainModule === 'Settings' && settingsSection === 'General' && tab === 'Clients' ? 'clients' : mainModule === 'Settings' && settingsSection === 'General' && tab === 'Salary Templates' ? 'salary-templates' : mainModule === 'Settings' && settingsSection === 'General' && tab === 'Payslip Templates' ? 'payslip-settings' : mainModule === 'Dashboard' ? 'dashboard' : mainModule === 'LeaveAttendance' ? 'attendance-review' : mainModule === 'Payroll' && isPayHistory ? 'pay-history' : mainModule === 'Payroll' && !isPayHistory && payrollTab === 'Regular Run' ? 'regular-payroll' : mainModule === 'Employees' && (employeeTab === 'Employee Master' || employeeTab === 'Org Structure') ? 'employees' : mainModule === 'Reports' && reportingReport.code === 'payslip-register' ? 'payslips' : mainModule === 'Reports' && reportingReport.code === 'excel-payslips' ? 'excel-payslips' : mainModule === 'Reports' && reportingReport.code === 'client-billing-final-report' ? 'client-billing-final' : undefined : undefined} recruitment={mainModule === 'TalentAcquisition' && !showMyTasks && !isProfile} title={pageTitle} description={pageDescription} icon={<AppIcon name={pageIconName} />} breadcrumbs={breadcrumbItems} actions={clientScopeControl} externalClientScope={selectedClientAccess} />
       </div>
       <div className="hrms-content">
         <div className="hrms-page-body">{renderPage()}</div>

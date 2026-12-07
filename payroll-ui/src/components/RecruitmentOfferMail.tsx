@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { useLocation } from 'react-router-dom'
-import { Alert, Button, Drawer, Select, Space, Tag } from 'antd'
+import { Alert, Button, Drawer, Select, Space, Spin, Tag } from 'antd'
 import DataTable from './DataTable'
 import BulkMailProgress from './BulkMailProgress'
 import { previewOfferMail, sendOfferMail, type OfferDocumentRequestSelection, type OfferMailItem, type OfferMailJob } from '../services/recruitmentOfferMailService'
@@ -13,24 +12,24 @@ import { getRosterSigningAsset, rosterOfferPreviewPath } from '../services/recru
 import OfferLetterPreview from './OfferLetterPreview'
 import './RecruitmentOfferMail.css'
 
-export function OfferMailProgress({ jobs, loading, error, onRefresh, onRetry, trackedJobId, openRequestedJob = false }: { jobs: OfferMailJob[]; loading: boolean; error: string; onRefresh: () => void; onRetry: (ids: number[]) => void; trackedJobId?: string; openRequestedJob?: boolean }) {
-  const location = useLocation()
-  const [selectedId, setSelectedId] = useState(trackedJobId || '')
-  const [expanded, setExpanded] = useState(false), [filter, setFilter] = useState('All')
+export function OfferMailProgress({ jobId, jobs, loading, error, onRefresh, onRetry, onClose }: {
+  jobId: string; jobs: OfferMailJob[]; loading: boolean; error: string; onRefresh: () => void; onRetry: (ids: number[]) => void; onClose: () => void
+}) {
+  const [selectedId, setSelectedId] = useState(jobId)
+  const [filter, setFilter] = useState('All')
   const [conversationId, setConversationId] = useState<number | null>(null)
-  const requestedId = openRequestedJob ? new URLSearchParams(location.search).get('mailJobId') : null
-  const requestedExists = !!requestedId && jobs.some(item => item.id === requestedId)
-  useEffect(() => {
-    if (trackedJobId) { setSelectedId(trackedJobId); setFilter('All') }
-  }, [trackedJobId])
-  useEffect(() => {
-    if (requestedId && requestedExists) { setSelectedId(requestedId); setFilter('All'); setExpanded(true) }
-  }, [requestedId, requestedExists, location.key])
-  const job = jobs.find(item => item.id === selectedId) || jobs[0]
-  return <><BulkMailProgress jobs={jobs} selectedId={selectedId} onSelect={setSelectedId} loading={loading} error={error} onRefresh={onRefresh} documentLabel="letters" documentPlural="offer letters" expanded={false} showCompactProgress onToggle={() => setExpanded(true)} />
-    <Drawer open={expanded && !!job} title="Offer email progress" className="document-roster-mail-history" width="min(1200px, 98vw)" onClose={() => setExpanded(false)} footer={<Button onClick={() => setExpanded(false)}>Close</Button>}>
-      <BulkMailProgress jobs={jobs} selectedId={selectedId} onSelect={setSelectedId} loading={loading} error={error} onRefresh={onRefresh} documentLabel="letters" documentPlural="offer letters" />
-      {job && <><Space wrap><Select aria-label="Offer email status filter" value={filter} onChange={setFilter} options={['All', 'Sent', 'Queued', 'Failed', 'Missing email', 'Not released', 'Skipped', 'Unknown'].map(value => ({ value, label: value }))} /><Button disabled={!job.items.some(item => item.status === 'Failed')} onClick={() => { setExpanded(false); onRetry(job.items.filter(item => item.status === 'Failed').map(item => item.rosterId)) }}>Retry failed</Button></Space><OfferMailTable rows={job.items.filter(item => filter === 'All' || item.status === filter)} onConversation={setConversationId} /></>}
+  const job = jobs.find(item => item.id === selectedId)
+  const failedIds = job?.items.filter(item => item.status === 'Failed').map(item => item.rosterId) ?? []
+  return <>
+    <Drawer open title="Offer email progress" className="document-roster-mail-history" width="min(1200px, 98vw)" onClose={onClose} footer={<Button onClick={onClose}>Close</Button>}>
+      {job ? <>
+        <BulkMailProgress jobs={jobs} selectedId={selectedId} onSelect={id => { setSelectedId(id); setFilter('All'); setConversationId(null) }} loading={loading} error={error} onRefresh={onRefresh} documentLabel="letters" documentPlural="offer letters" />
+        <Space wrap><Select aria-label="Offer email status filter" value={filter} onChange={setFilter} options={['All', 'Sent', 'Queued', 'Failed', 'Missing email', 'Not released', 'Skipped', 'Unknown'].map(value => ({ value, label: value }))} />
+          <Button disabled={!failedIds.length} onClick={() => onRetry(failedIds)}>Retry failed</Button>
+        </Space>
+        <OfferMailTable rows={job.items.filter(item => filter === 'All' || item.status === filter)} onConversation={setConversationId} />
+      </> : loading ? <Space><Spin size="small" />Loading offer email progress…</Space> : <Alert type="warning" showIcon
+        message={error || 'This offer email job is unavailable.'} action={<Button size="small" onClick={onRefresh}>Refresh progress</Button>} />}
     </Drawer>
     {job && conversationId && <RecruitmentMailConversation key={`${job.clientId}:${conversationId}`} clientId={job.clientId} sourceId={conversationId} onClose={() => setConversationId(null)} />}
   </>

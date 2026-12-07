@@ -28,7 +28,7 @@ public class LeaveBalanceImportRepository(IConfiguration configuration)
     {
         await using var connection = CreateConnection();
         await connection.OpenAsync();
-        var leaveTypes = (await connection.QueryAsync<string>("SELECT Code FROM leave_types WHERE client_id=@ClientId AND is_active=TRUE ORDER BY Name", new { ClientId = clientId })).ToList();
+        var leaveTypes = (await connection.QueryAsync<string>("SELECT Code FROM leave_types WHERE client_id=@ClientId AND is_active=TRUE AND code<>@DefaultCode ORDER BY Name", new { ClientId = clientId, DefaultCode = EssMssRepository.DefaultRegularizationCode })).ToList();
         var rows = new List<string> { "Employee Number,Leave Type Code,Balance As Of Date,Opening Balance" };
         foreach (var leaveType in leaveTypes)
             rows.Add($"\"\",\"{leaveType.Replace("\"", "\"\"")}\",,");
@@ -107,7 +107,7 @@ COALESCE(a.department, '') AS Department, COALESCE(a.designation, '') AS Designa
 FROM leave_types lt
 LEFT JOIN leave_type_policies p ON p.leave_type_id=lt.Id
 LEFT JOIN leave_type_applicability a ON a.leave_type_id=lt.Id
-WHERE lt.client_id=@ClientId", new { ClientId = clientId });
+WHERE lt.client_id=@ClientId AND lt.code<>@DefaultCode", new { ClientId = clientId, DefaultCode = EssMssRepository.DefaultRegularizationCode });
         return rows.SelectMany(row => new[] { (Key: Normalize(row.Code), Value: row), (Key: Normalize(row.Name), Value: row) }).GroupBy(row => row.Key).ToDictionary(group => group.Key, group => group.First().Value);
     }
 

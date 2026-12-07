@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Alert, Button, Select, Spin } from 'antd'
+import { Alert, Button, Segmented, Select, Spin } from 'antd'
 import { AppstoreOutlined, EnvironmentOutlined, ReloadOutlined, SaveOutlined } from '@ant-design/icons'
 import type { Component, Structure, StructureLine, WorkLocation } from '../types/payroll'
-import type { LocationSalaryRulesDocument } from '../types/locationSalaryRules'
+import type { HardshipRateUpdate, LocationSalaryRulesDocument } from '../types/locationSalaryRules'
 import { getLocationSalaryRules, saveLocationSalaryRules } from '../services/locationSalaryRulesService'
 import { locationRuleFormulaText, locationRuleKnownTokens, locationRuleLegacyHint, locationTemplateFormula, replaceLocationFormula, resolveLocationSalaryRule, validateLocationRuleFormula } from '../utils/locationSalaryRules'
 import { usePayrollCatalogue } from '../services/payrollCalculationService'
@@ -10,6 +10,7 @@ import { useSessionPreference } from '../hooks/useRecruitmentPreferences'
 import { scopeSalaryTemplates } from '../utils/salaryTemplateContext'
 import { useAuthSession } from './AuthGate'
 import SalaryFormulaInput from './SalaryFormulaInput'
+import HardshipRatesEditor from './HardshipRatesEditor'
 import { nonNegativeSalaryAmount } from '../utils/salaryTemplateFormulaValidation'
 import './LocationSalaryRulesEditor.css'
 
@@ -34,6 +35,8 @@ export default function LocationSalaryRulesEditor({ clientId, locations, compone
   const [document, setDocument] = useState<LocationSalaryRulesDocument | null>(null)
   const [baseline, setBaseline] = useState(''), [loading, setLoading] = useState(false), [saving, setSaving] = useState(false)
   const [error, setError] = useState(''), [message, setMessage] = useState(''), [reload, setReload] = useState(0)
+  const [mode, setMode] = useState<'Location formulas' | 'Hardship rates'>('Location formulas')
+  const [ratesDirty, setRatesDirty] = useState(false)
   const requestScope = useRef(0), saveRequest = useRef<AbortController | null>(null)
   const [selectedColumns, setSelectedColumns] = useSessionPreference<string[]>(`location-salary-rules.columns:${session?.user.id}:${clientId}`, [])
   const [selectedLocations, setSelectedLocations] = useSessionPreference<number[]>(`location-salary-rules.locations:${session?.user.id}:${clientId}`, workLocationId ? [workLocationId] : [])
@@ -66,7 +69,7 @@ export default function LocationSalaryRulesEditor({ clientId, locations, compone
   })
   const formulasPending = formulaRules.length > 0 && catalogue.loading
   const catalogueBlocked = formulaRules.length > 0 && !catalogueReady
-  useEffect(() => { onDirtyChange?.(dirty) }, [dirty, onDirtyChange])
+  useEffect(() => { onDirtyChange?.(dirty || ratesDirty) }, [dirty, ratesDirty, onDirtyChange])
   useEffect(() => { onBusyChange?.(saving); return () => onBusyChange?.(false) }, [saving, onBusyChange])
   useEffect(() => { if (workLocationId) setSelectedLocations([workLocationId]) }, [clientId, workLocationId]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
@@ -89,18 +92,18 @@ export default function LocationSalaryRulesEditor({ clientId, locations, compone
   }, [clientId, reload]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const update = (next: LocationSalaryRulesDocument) => { setDocument(next); setMessage(''); setError('') }
-  const refresh = () => { if (saving || dirty && !window.confirm('Discard unsaved location formulas and reload?')) return; catalogue.reload(); setReload(value => value + 1) }
-  const save = async () => {
-    if (!editable || !document || !dirty || problems.length || catalogueBlocked || saveRequest.current) return
+  const refresh = () => { if (saving || (dirty || ratesDirty) && !window.confirm('Discard unsaved location salary rules and reload?')) return; catalogue.reload(); setReload(value => value + 1) }
+  const save = async (hardship?: HardshipRateUpdate) => {
+    if (!editable || !document || (!hardship && (!dirty || problems.length || catalogueBlocked)) || saveRequest.current) return
     const requestClient = clientId, sequence = requestScope.current, controller = new AbortController()
     saveRequest.current = controller
     setSaving(true); setError(''); setMessage('')
     try {
-      const result = await saveLocationSalaryRules(document, { signal: controller.signal })
+      const result = await saveLocationSalaryRules(document, { signal: controller.signal }, hardship)
       if (controller.signal.aborted || requestScope.current !== sequence) return
       if (!result.ok) { setError(result.status === 409 ? `${result.error || 'These rules changed in another window.'} Reload and review your changes before saving.` : result.error || 'Unable to save location salary rules.'); return }
       if (result.data.clientId !== requestClient) { setError('The server returned a different client. Refresh before continuing.'); return }
-      setDocument(result.data); setBaseline(JSON.stringify(result.data)); setFormulaDrafts({}); setMessage('Location formulas saved.'); onSaved?.(result.data)
+      setDocument(result.data); setBaseline(JSON.stringify(result.data)); setFormulaDrafts({}); setMessage(hardship ? 'Hardship rates saved.' : 'Location formulas saved.'); onSaved?.(result.data)
     } catch (error) {
       if (!controller.signal.aborted && requestScope.current === sequence) setError(error instanceof Error ? error.message : 'Unable to save location salary rules.')
     } finally {
@@ -135,11 +138,17 @@ export default function LocationSalaryRulesEditor({ clientId, locations, compone
   </table></div>
 
   return <section className="location-salary-rules-editor" aria-label="Location formulas">
-    <header><div><strong>Location formulas</strong><span>Select locations and components, then edit their formulas.</span></div><Button size="small" icon={<ReloadOutlined />} disabled={loading || saving} onClick={refresh}>Reload</Button></header>
+    <header><Segmented aria-label="Salary component rules" value={mode} options={['Location formulas', 'Hardship rates']} disabled={loading || saving} onChange={value => {
+      if ((dirty || ratesDirty) && !window.confirm('Discard unsaved changes and switch rules?')) return
+      if (dirty) { setDocument(JSON.parse(baseline) as LocationSalaryRulesDocument); setFormulaDrafts({}) }
+      setMode(value as typeof mode); setError(''); setMessage('')
+    }} /><Button size="small" icon={<ReloadOutlined />} disabled={loading || saving} onClick={refresh}>Reload</Button></header>
     {error && <Alert type="error" showIcon message={error} />}
     {message && <Alert type="success" showIcon message={message} />}
     {loading && <Spin />}
     {!clientId && <Alert type="info" message="Select a client to configure its location salary rules." />}
+    {mode === 'Hardship rates' ? document && <HardshipRatesEditor key={`${document.clientId}:${document.revision}`} saved={document.hardshipRates ?? []}
+      editable={editable} saving={saving} onDirtyChange={setRatesDirty} onSave={update => void save(update)} /> : <>
     {!templateLines && applicableTemplates.length > 1 && <label className="location-salary-column-picker"><span>Template formulas</span><Select aria-label="Location formula salary template" showSearch optionFilterProp="label" disabled={loading || saving} placeholder="Choose a salary template" value={selectedTemplate?.id ? String(selectedTemplate.id) : undefined} options={applicableTemplates.map(template => ({ value: String(template.id), label: template.name }))} onChange={setSelectedTemplateId} /></label>}
     {!templateLines && applicableTemplates.length === 1 && <span>Template formulas: {selectedTemplate?.name}</span>}
     {(catalogue.error || formulaRules.length > 0 && !catalogue.loading && !tokens.length) && <Alert type="warning" showIcon message="Formula inputs are unavailable" description={catalogue.error || 'Retry loading formula inputs before saving.'} action={<Button onClick={catalogue.reload}>Retry</Button>} />}
@@ -151,5 +160,6 @@ export default function LocationSalaryRulesEditor({ clientId, locations, compone
     {!!document && (!roster.length ? <Alert type="info" message="Create a Work Location for this client first." /> : !visibleLocations.length ? <div className="location-salary-rules-empty">Choose work locations first.</div> : !columns.length ? <div className="location-salary-rules-empty">Choose salary components to show their formulas.</div> : matrix)}
     <footer><div><span>Blank keeps the saved default or assigned template · 0 = zero.</span><span>{formulasPending ? 'Loading formula inputs before save…' : catalogueBlocked ? 'Retry formula inputs before saving.' : 'Only edited location formulas are changed.'}</span></div><Button type="primary" icon={<SaveOutlined />} loading={saving} disabled={!editable || !dirty || problems.length > 0 || catalogueBlocked} onClick={() => void save()}>Save location formulas</Button></footer>
     <span className="location-salary-live" aria-live="polite">{dirty ? 'Unsaved location salary rule changes.' : message}</span>
+    </>}
   </section>
 }

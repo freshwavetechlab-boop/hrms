@@ -38,7 +38,9 @@ public partial class SettingsRepository
         {
             var source = result[property] as JsonArray ?? [];
             result[property] = new JsonArray(source.OfType<JsonObject>().Where(row => ReadClientRefs(row) is { } ids && (ids.Count == 0 || ids.Contains(clientId))).Select(row => {
-                var copy = row.DeepClone().AsObject(); SetCanonical(copy, "clientId", JsonValue.Create(clientId.ToString(CultureInfo.InvariantCulture))); return (JsonNode)copy;
+                var copy = row.DeepClone().AsObject();
+                if (property == "payslipTemplates" && !IsPureClientRow(row, clientId)) copy["sharedTemplate"] = true;
+                SetCanonical(copy, "clientId", JsonValue.Create(clientId.ToString(CultureInfo.InvariantCulture))); return (JsonNode)copy;
             }).ToArray());
         }
         if (result["tax"] is JsonObject tax)
@@ -83,6 +85,7 @@ public partial class SettingsRepository
             if (requireId && id <= 0) throw new InvalidOperationException($"Every {property} record needs a positive ID.");
             if (id > 0 && !seen.Add(id)) throw new InvalidOperationException($"A {property} record ID is repeated.");
             var copy = row.DeepClone().AsObject();
+            if (property == "payslipTemplates") copy.Remove("sharedTemplate");
             SetCanonical(copy, "clientId", JsonValue.Create(clientId.ToString(CultureInfo.InvariantCulture)));
             if (id > 0) SetCanonical(copy, "id", JsonValue.Create(id));
             if (id > 0 && byId.TryGetValue(id, out var old))
@@ -122,9 +125,11 @@ public partial class SettingsRepository
         foreach (var key in b.Select(p => p.Key).Where(k => k.Equals("clientId", StringComparison.OrdinalIgnoreCase)).ToArray()) b.Remove(key);
         return JsonNode.DeepEquals(a, b);
     }
-    private static List<int>? ReadClientRefs(JsonObject row)
+    private static List<int>? ReadClientRefs(JsonObject row) => ReadClientRefs(ReadProperty(row, "clientId")?.ToString());
+
+    internal static List<int>? ReadClientRefs(string? value)
     {
-        var raw = ReadProperty(row, "clientId")?.ToString().Trim() ?? "";
+        var raw = value?.Trim() ?? "";
         if (raw.Length == 0 || raw == "0") return [];
         var result = new List<int>();
         foreach (var token in raw.Split([',', ';', '|'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))

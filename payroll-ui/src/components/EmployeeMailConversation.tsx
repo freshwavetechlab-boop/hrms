@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Alert, Button, Drawer, Space, Spin, Tabs, Tag } from 'antd'
-import { EnvironmentOutlined, HomeOutlined, MailFilled, MailOutlined, MessageOutlined, PhoneOutlined, SendOutlined, WhatsAppOutlined } from '@ant-design/icons'
+import { EnvironmentOutlined, HomeOutlined, MailFilled, MailOutlined, MessageOutlined, PhoneOutlined, WhatsAppOutlined } from '@ant-design/icons'
 import type { Employee } from '../types/payroll'
 import { createMailWorkspaceAdapter, createReportingManagerMailboxAdapter } from '../services/mailWorkspaceService'
 import { getJsonResult } from '../services/apiClient'
-import { getEmployeeEssLinkDelivery, sendEmployeeCompletion, type EssLinkDelivery } from '../services/employeeProfileCompletionService'
+import { getEmployeeEssLinkDelivery, type EssLinkDelivery } from '../services/employeeProfileCompletionService'
 import MailWorkspace from './MailWorkspace'
 import { useAuthSession } from './AuthGate'
 import { EmployeeMasterPhoto, ReportingManagerPhoto } from './EmployeeProfilePhoto'
+import EmployeeMailboxTemplates from './EmployeeMailboxTemplates'
 import './EmployeeMailConversation.css'
 
 const statusLabel = {
@@ -57,13 +58,11 @@ export default function EmployeeMailConversation({ employee, workLocation, repor
     ? managerKey ? createReportingManagerMailboxAdapter(id, clientId, managerKey) : null
     : createMailWorkspaceAdapter({ basePath: `/api/employees/${id}/mailbox`, clientId }), [id, clientId, reportingManager, managerKey])
   const [delivery, setDelivery] = useState<EssLinkDelivery | null>(null)
-  const [statusError, setStatusError] = useState(''), [sendError, setSendError] = useState('')
-  const [sending, setSending] = useState(false), [mailBusy, setMailBusy] = useState(false)
+  const [statusError, setStatusError] = useState('')
+  const [templateBusy, setTemplateBusy] = useState(false), [mailBusy, setMailBusy] = useState(false)
   const [statusRevision, retryStatus] = useState(0), [mailRevision, refreshMail] = useState(0)
   const lastStatus = useRef<EssLinkDelivery['status'] | undefined>(undefined)
-  const requestId = useRef('')
-  const inFlight = useRef(false)
-  const busy = sending || mailBusy
+  const busy = templateBusy || mailBusy
 
   useEffect(() => {
     if (!reportingManager) return
@@ -99,19 +98,13 @@ export default function EmployeeMailConversation({ employee, workLocation, repor
     return () => { controller.abort(); window.clearTimeout(timer) }
   }, [clientId, id, reportingManager, statusRevision])
 
-  const send = async () => {
-    if (!canSend || !eligible || !delivery || delivery.status === 'Queued' || statusError || inFlight.current) return
-    inFlight.current = true; setSending(true); setSendError('')
-    requestId.current ||= crypto.randomUUID()
-    try {
-      const result = await sendEmployeeCompletion({ clientId, employeeIds: [id], idempotencyKey: requestId.current })
-      if (!result.ok || !result.data) { setSendError(result.error || 'The ESS link could not be queued.'); return }
-      requestId.current = ''
+  const onEmailQueued = (reminder: boolean) => {
+    refreshMail(value => value + 1)
+    if (reminder) {
       lastStatus.current = 'Queued'
       setDelivery({ status: 'Queued', sentAtUtc: null })
-      refreshMail(value => value + 1)
       retryStatus(value => value + 1)
-    } finally { inFlight.current = false; setSending(false) }
+    }
   }
 
   const name = `${employee.firstName} ${employee.lastName}`.trim() || employee.employeeCode
@@ -131,19 +124,20 @@ export default function EmployeeMailConversation({ employee, workLocation, repor
     : <EmployeeMasterPhoto employeeId={id} personName={name} hasPhoto={employee.hasPhoto}
       canUpload={canUploadPhoto} canReplace={canUploadPhoto} size={mailboxPhotoSize} onUploaded={onPhotoUploaded} />
   const status = delivery?.status
-  const sendLabel = status === 'Sent' || status === 'Failed' ? 'Resend ESS link' : 'Send ESS link'
+  const reminderUnavailable = !eligible ? reason || 'The employee is not eligible for a reminder.'
+    : statusError || (!status ? 'Checking ESS link status…' : status === 'Queued' ? 'The ESS link is already queued.' : '')
   return <Drawer open title={<MailContactHeader contact={contact} context={reportingManager ? 'Reporting manager mailbox' : `${employee.employeeCode} · Employee mailbox`}
     reportingManager={reportingManager} photo={photo} />} className="mail-workspace-drawer employee-mail-workspace-drawer" width="min(1480px, 98vw)"
     onClose={() => { if (!busy) onClose() }} closable={!busy} maskClosable={!busy} keyboard={!busy}
-    footer={<div className="employee-mail-footer">{(sendError || statusError) && <Alert type="error" showIcon message={sendError || statusError}
-      action={statusError ? <Button size="small" onClick={() => retryStatus(value => value + 1)}>Retry status</Button> : undefined} />}
+    footer={<div className="employee-mail-footer">{statusError && <Alert type="error" showIcon message={statusError}
+      action={<Button size="small" onClick={() => retryStatus(value => value + 1)}>Retry status</Button>} />}
       <div className="employee-mail-footer-actions"><Space wrap>
         {status && <Tag color={status === 'Sent' ? 'green' : status === 'Queued' ? 'processing' : status === 'Failed' ? 'red' : undefined}
           title={delivery?.sentAtUtc ? new Date(delivery.sentAtUtc).toLocaleString() : undefined}>{statusLabel[status]}</Tag>}
-        {!reportingManager && canSend && <Button icon={<SendOutlined aria-hidden />} aria-label={sendLabel} loading={sending} disabled={!eligible || !status || status === 'Queued' || !!statusError}
-          title={!eligible ? reason : employee.workEmail} onClick={() => void send()}>{sendLabel}</Button>}
       </Space><Button disabled={busy} onClick={onClose}>Close</Button></div>
     </div>}>
+    {!reportingManager && <EmployeeMailboxTemplates clientId={clientId} employeeId={id} canSend={canSend}
+      reminderUnavailable={reminderUnavailable} busy={busy} onBusyChange={setTemplateBusy} onQueued={onEmailQueued} />}
     <Tabs className="employee-mail-channels" activeKey="email" animated={false} aria-label="Communication channels" items={[
       {
         key: 'email', label: <span className="employee-mail-channel-label"><MailFilled aria-hidden /> Email</span>,

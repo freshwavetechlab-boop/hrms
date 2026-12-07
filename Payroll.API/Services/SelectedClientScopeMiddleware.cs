@@ -27,6 +27,9 @@ public sealed class SelectedClientScopeMiddleware(RequestDelegate next)
         if (!SelectedClientAccess.IsSelected(identity)) { await next(context); return; }
         var path = context.Request.Path.Value ?? "";
         if (path.StartsWith("/api/auth/", StringComparison.OrdinalIgnoreCase)) { await next(context); return; }
+        // Messaging repositories authorize current clients and participants, including exact ticket ownership.
+        // Preserve the original identity so a manager can see conversations across the reports they actually serve.
+        if (EssMessagingEndpoints.IsMessagingPath(context.Request.Path)) { await next(context); return; }
         if (path.Equals("/api/clients", StringComparison.OrdinalIgnoreCase) && HttpMethods.IsGet(context.Request.Method))
         { await next(context); return; } // This endpoint explicitly returns assigned clients.
         // The statutory wage ceiling table is global. Its GET endpoint checks statutory permission.

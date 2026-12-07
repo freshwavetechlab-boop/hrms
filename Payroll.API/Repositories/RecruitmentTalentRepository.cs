@@ -311,10 +311,11 @@ CurrentCtc=@CurrentCtc,ExpectedCtc=@ExpectedCtc,UpdatedAt=UTC_TIMESTAMP() WHERE 
 
     public async Task<IEnumerable<RecruitmentCandidateApplication>> GetApplicationsAsync(AuthUser user, long? positionId, long? candidateId, string stage, bool negotiationOnly = false, int? clientId = null)
     {
+        var scope = clientId is > 0 ? clientId : user.ClientId;
+        if (scope.HasValue && !AllowsListClient(user, scope.Value)) return [];
         await using var db = Db();
         await db.OpenAsync();
-        var rows = await ApplicationsAsync(db, user, positionId, candidateId, stage);
-        if (clientId is > 0) rows = rows.Where(row => row.ClientId == clientId);
+        var rows = await ApplicationsAsync(db, user, positionId, candidateId, stage, clientId: scope);
         if (!negotiationOnly) return rows;
         var candidates = (await RecruitmentHiringProgress.ReadCandidatesAsync(db, rows.Select(row => row.PositionId), user))
             .GroupBy(row => row.ApplicationId).ToDictionary(group => group.Key, group => group.First());
@@ -1589,22 +1590,19 @@ LIMIT 1");
     }
 
     public async Task<ResumeParseResult> ParseResumeDraftAsync(
-        IFormFile file,
-        int clientId,
-        long positionId,
-        bool enableAiParsing,
-        CancellationToken cancellationToken)
+        Stream stream, EntityAttachment attachment, int clientId, long positionId,
+        bool enableAiParsing, CancellationToken cancellationToken)
     {
         // Public form file routes do not identify whether the field is a resume.
         // Observe only this actual parsing branch, never unrelated attachments.
         return await engineMonitor.ObserveAsync("resume-parser", async () =>
         {
-            var local = await resumeParser.ParseLocalAsync(file, clientId, cancellationToken);
-            if (!ResumeParsingJobPolicy.Resolve(true, true, enableAiParsing).AiEnabled) return local;
+            if (!enableAiParsing)
+                return await resumeParser.ParseLocalAsync(stream, attachment.OriginalFileName, attachment.FileSizeBytes, clientId, cancellationToken);
             await using var db = Db();
             await db.OpenAsync(cancellationToken);
             var jobContext = ResumeJobContextParts(await ResumeJobContextAsync(db, positionId, clientId));
-            return await resumeParser.ParseForJobAsync(file, clientId, true, enableAiParsing, jobContext, cancellationToken, local);
+            return await resumeParser.ParseAsync(stream, attachment.OriginalFileName, attachment.FileSizeBytes, clientId, jobContext, cancellationToken);
         }, parse => !parse.Status.Equals("Failed", StringComparison.OrdinalIgnoreCase),
             new EngineActivityContext("Parse resume draft", "Position", positionId.ToString(CultureInfo.InvariantCulture), PositionId: positionId, ClientId: clientId));
     }
@@ -1631,11 +1629,12 @@ LIMIT 1");
         return (result, "");
     }
 
-    public async Task<IEnumerable<RecruitmentInterview>> GetInterviewsAsync(AuthUser user, long? applicationId = null)
+    public async Task<IEnumerable<RecruitmentInterview>> GetInterviewsAsync(AuthUser user, long? applicationId = null, int? clientId = null)
     {
+        if (clientId.HasValue && !AllowsListClient(user, clientId.Value)) return [];
         await using var db = Db();
         await db.OpenAsync();
-        return await InterviewRowsAsync(db, user, applicationId, null, IsPanelScoped(user) ? user.Id : null);
+        return await InterviewRowsAsync(db, user, applicationId, null, IsPanelScoped(user) ? user.Id : null, clientId);
     }
 
     public async Task<(RecruitmentInterviewInvitation? Row, string Error)> GetInterviewInvitationAsync(long interviewId, AuthUser user)
@@ -2022,13 +2021,27 @@ WHERE feedback.InterviewId=@InterviewId ORDER BY feedback.OverallScore", new { I
         return (saved, "");
     }
 
-    public async Task<IEnumerable<RecruitmentOffer>> GetOffersAsync(AuthUser user, long? applicationId = null)
+    private static bool AllowsListClient(AuthUser user, int clientId) =>
+        SelectedClientAccess.Allows(user, clientId) && (!user.ClientId.HasValue || user.ClientId == clientId);
+
+    public async Task<IEnumerable<RecruitmentOffer>> GetOffersAsync(AuthUser user, long? applicationId = null, int? clientId = null, bool includeMailState = true)
     {
+        if (clientId.HasValue && !AllowsListClient(user, clientId.Value)) return [];
         await using var db = Db();
         await db.OpenAsync();
-        var rows = (await OfferRowsAsync(db, user, applicationId, null)).ToList();
-        await ApplyNativeOfferMailStatesAsync(db, rows);
+        var rows = await OfferRowsAsync(db, user, applicationId, null, clientId: clientId, includeFinalDocuments: includeMailState);
+        if (includeMailState) await ApplyNativeOfferMailStatesAsync(db, rows);
         return rows;
+    }
+
+    public async Task<RecruitmentOffer?> GetOfferAsync(long offerId, AuthUser user, int? clientId = null, bool includeMailState = false)
+    {
+        if (clientId.HasValue && !AllowsListClient(user, clientId.Value)) return null;
+        await using var db = Db();
+        await db.OpenAsync();
+        var rows = await OfferRowsAsync(db, user, null, null, offerId, clientId);
+        if (includeMailState) await ApplyNativeOfferMailStatesAsync(db, rows);
+        return rows.SingleOrDefault();
     }
 
     public async Task<(bool Ok, string Error)> DeleteOfferAsync(long id, AuthUser user, string ipAddress, string userAgent)
@@ -2092,6 +2105,8 @@ WHERE o.Id=@OfferId AND (@ClientId IS NULL OR o.ClientId=@ClientId)", new { Offe
         if (context is null) return (null, "Offer was not found.");
         if (!await RecruitmentPipelineStageAccess.AllowsApplicationAsync(db, context.ApplicationId, user)) return (null, "Offer was not found in your assigned pipeline stages.");
         FinalOfferApproval? finalApproval = null;
+        string? finalOfferRevisionNote = null;
+        var displayName = context.CandidateName.Trim();
         if (finalApprovalInstanceId.HasValue)
         {
             finalApproval = await db.QueryFirstOrDefaultAsync<FinalOfferApproval>(@"SELECT i.Id,i.Status,i.PayloadJson,
@@ -2112,6 +2127,11 @@ AND NOT EXISTS(SELECT 1 FROM workflowinstances newer WHERE newer.ResourceType=i.
             if (!approvedTerms.TryGetProperty("CandidateName", out var name) || name.ValueKind != JsonValueKind.String || name.GetString() != context.CandidateName
                 || !approvedTerms.TryGetProperty("PositionTitle", out var title) || title.ValueKind != JsonValueKind.String || title.GetString() != context.PositionTitle)
                 return (null, "Candidate or job identity differs from the approved final document. Obtain a fresh departmental approval.");
+            if (approvedTerms.TryGetProperty("FinalOfferDisplayName", out var revisedName) && revisedName.ValueKind == JsonValueKind.String
+                && revisedName.GetString() is { Length: > 0 } overrideName)
+                displayName = overrideName;
+            if (approvedTerms.TryGetProperty("FinalOfferRevisionNote", out var note) && note.ValueKind == JsonValueKind.String)
+                finalOfferRevisionNote = note.GetString();
             context.BodyTemplate = body.GetString() ?? "";
             context.TemplateId = 0;
             context.WorkflowInstanceId = finalApproval.Id;
@@ -2131,7 +2151,7 @@ AND NOT EXISTS(SELECT 1 FROM workflowinstances newer WHERE newer.ResourceType=i.
         var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             ["offerNumber"] = context.OfferNumber,
-            ["candidateName"] = context.CandidateName.Trim(),
+            ["candidateName"] = displayName,
             ["candidateFirstName"] = context.CandidateFirstName,
             ["candidateLastName"] = context.CandidateLastName,
             ["positionTitle"] = context.PositionTitle,
@@ -2154,10 +2174,14 @@ AND NOT EXISTS(SELECT 1 FROM workflowinstances newer WHERE newer.ResourceType=i.
         };
         byte[]? bytes;
         string renderError;
+        FinalOfferRenderSnapshot? snapshot = null;
         if (branded)
         {
             var (text, textError) = templatePdf.RenderOfferText(context.BodyTemplate, values);
             if (text is null) return (null, textError);
+            if (!string.IsNullOrWhiteSpace(finalOfferRevisionNote))
+                text = text.Replace(BrandedOfferPdfService.SignatoryBlockMarker,
+                    $"Correction: {finalOfferRevisionNote.ReplaceLineEndings(" ").Replace('\t', ' ')}\n\n{BrandedOfferPdfService.SignatoryBlockMarker}", StringComparison.Ordinal);
             var logo = organization?.LogoDataUrl ?? "";
             if (!logo.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase) || !logo.Contains(";base64,"))
                 return (null, "Upload the organization's PNG or JPEG logo before generating the branded offer letter.");
@@ -2193,7 +2217,14 @@ AND NOT EXISTS (SELECT 1 FROM workflowstages later WHERE later.WorkflowId=instan
                     return (null, "The approved signatory's private seal/signature file is not configured on this API server.");
                 signature = await File.ReadAllBytesAsync(signaturePath, cancellationToken);
             }
-            try { bytes = brandedOfferPdf.Create(text, Convert.FromBase64String(logo[(logo.IndexOf(',') + 1)..]), signature); renderError = ""; }
+            try
+            {
+                var logoBytes = Convert.FromBase64String(logo[(logo.IndexOf(',') + 1)..]);
+                if (finalApproval is not null)
+                    snapshot = new FinalOfferRenderSnapshot(text, logoBytes, signature!);
+                bytes = snapshot?.Render(brandedOfferPdf) ?? brandedOfferPdf.Create(text, logoBytes, signature);
+                renderError = "";
+            }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
                 logger.LogError(exception, "Branded offer PDF generation failed for offer {OfferId}.", offerId);
@@ -2238,7 +2269,7 @@ ORDER BY CASE WHEN field.client_id=@ClientId THEN 0 ELSE 1 END,field.display_ord
             Id = user.Id, ClientId = context.ClientId, IsActive = true,
             DisplayName = user.DisplayName, Permissions = ["attachment.recruitment.upload"]
         };
-        var upload = await attachments.UploadAsync(new AttachmentUploadMetadata
+        var metadata = new AttachmentUploadMetadata
         {
             FieldConfigurationId = fieldConfigurationId.Value,
             EntityType = "CANDIDATE",
@@ -2246,7 +2277,10 @@ ORDER BY CASE WHEN field.client_id=@ClientId THEN 0 ELSE 1 END,field.display_ord
             DocumentNumber = context.OfferNumber,
             IssueDate = DateTime.Today,
             ExpiryDate = context.ExpiryDate
-        }, file, uploadActor, ipAddress, userAgent, cancellationToken);
+        };
+        var upload = snapshot is null
+            ? await attachments.UploadAsync(metadata, file, uploadActor, ipAddress, userAgent, cancellationToken)
+            : await attachments.RegisterGeneratedFinalOfferAsync(metadata, file, uploadActor, ipAddress, userAgent, snapshot, cancellationToken);
         if (upload.Attachment is null) return (null, upload.Error ?? "Offer letter could not be stored.");
 
         if (finalApproval is not null)
@@ -2260,7 +2294,7 @@ AND NOT EXISTS(SELECT 1 FROM workflowinstances newer WHERE newer.ResourceType=i.
 ",
                 new { Id = finalApproval.Id, Type = FinalOfferResource, Event = FinalDocumentEvent, UserId = user.Id,
                     PublicId = upload.Attachment.PublicId.ToString(), Ctc = context.OfferedCtc, context.Currency, Joining = context.ProposedJoiningDate });
-            if (recorded != 1) return (null, "Offer changed during final generation. The uploaded document is retained for audit; review before retrying.");
+            if (recorded != 1) return (null, "Offer changed during final generation. The generated version is retained for audit; review before retrying.");
             return ((await OfferRowsAsync(db, user, context.ApplicationId, null)).First(row => row.Id == offerId), "");
         }
 
@@ -2456,7 +2490,7 @@ OfferLetterAttachmentPublicId=@Attachment,Remarks=@Remarks,UpdatedAt=UTC_TIMESTA
         if (status is ("Rejected" or "Withdrawn" or "Negotiation") && string.IsNullOrWhiteSpace(remarks)) return (null, $"Reason is required when an offer is marked {status}.");
         await using var db = Db();
         await db.OpenAsync();
-        var offer = (await OfferRowsAsync(db, user, null, null)).FirstOrDefault(row => row.Id == id);
+        var offer = (await OfferRowsAsync(db, user, null, null, offerId: id)).SingleOrDefault();
         if (offer is null) return (null, "Offer was not found.");
         if (offer.Status.Equals(status, StringComparison.OrdinalIgnoreCase)) return (offer, "");
         if (status is "Approved" or "Pending Approval") return (null, "Offer approval status can only be changed by the configured workflow.");
@@ -3837,7 +3871,7 @@ THEN EXISTS(SELECT 1 FROM recruitment_application_pipeline_instances pi
 ELSE a.CurrentStage IN ('Shortlisted','Interview') AND NOT EXISTS(SELECT 1 FROM recruitment_interviews scheduled
  WHERE scheduled.ApplicationId=a.Id AND scheduled.Status IN ('Scheduled','Rescheduled','Completed')) END";
 
-    private static async Task<IEnumerable<RecruitmentCandidateApplication>> ApplicationsAsync(MySqlConnection db, AuthUser user, long? positionId = null, long? candidateId = null, string stage = "", long? applicationId = null)
+    private static async Task<IEnumerable<RecruitmentCandidateApplication>> ApplicationsAsync(MySqlConnection db, AuthUser user, long? positionId = null, long? candidateId = null, string stage = "", long? applicationId = null, int? clientId = null)
     {
         var rows = await db.QueryAsync<RecruitmentCandidateApplication>(@"SELECT a.*,c.CandidateCode,TRIM(CONCAT(COALESCE(c.FirstName,''),' ',COALESCE(c.LastName,''))) CandidateName,c.Email CandidateEmail,c.Phone CandidatePhone,p.PositionCode,p.PositionTitle,p.JobLocation,p.ExperienceRange RequiredExperienceRange,COALESCE(applicationFacts.TotalExperienceMonths,NULLIF(c.TotalExperienceMonths,0)) CandidateExperienceMonths,cl.Name ClientName,COALESCE(u.DisplayName,u.Email,'') RecruiterName,COALESCE(s.OverrideScore,s.TotalScore) AtsScore,COALESCE(s.ShortlistThreshold,60) AtsShortlistThreshold,COALESCE(s.ScoreStatus,'Not Scored') ScoreStatus,(s.OverrideScore IS NOT NULL) AtsOverridden,COALESCE(posting.AutoRunAts,FALSE) AutoRunAts,(c.ClientId=@GlobalClientId) IsInGlobalTalentPool,EXISTS(SELECT 1 FROM recruitment_candidate_resumes availableResume JOIN entity_attachments availableAttachment ON availableAttachment.public_id=CAST(availableResume.AttachmentPublicId AS CHAR(36)) AND availableAttachment.is_deleted=FALSE WHERE availableResume.Id=a.ResumeId AND availableResume.CandidateId=a.CandidateId) ResumeAvailable,
 (SELECT job.Status FROM recruitment_ats_scoring_jobs job WHERE job.ApplicationId=a.Id ORDER BY job.Id DESC LIMIT 1) AtsJobStatus,
@@ -3846,7 +3880,11 @@ ELSE a.CurrentStage IN ('Shortlisted','Interview') AND NOT EXISTS(SELECT 1 FROM 
 " + InterviewReadySql + @" IsInterviewReady,
 EXISTS(SELECT 1 FROM recruitment_application_pipeline_instances flow JOIN recruitment_application_stage_instances stage ON stage.Id=flow.CurrentStageInstanceId JOIN recruitment_pipeline_stages definition ON definition.Id=stage.PipelineStageId AND definition.StageType='Interview' WHERE flow.ApplicationId=a.Id AND NOT EXISTS(SELECT 1 FROM recruitment_interview_stage_configurations config WHERE config.PipelineStageId=definition.Id)) InterviewSettingsMissing
 FROM recruitment_candidate_applications a JOIN recruitment_candidates c ON c.Id=a.CandidateId JOIN recruitment_open_positions p ON p.Id=a.PositionId LEFT JOIN clients cl ON cl.Id=a.ClientId LEFT JOIN authusers u ON u.Id=a.RecruiterUserId LEFT JOIN recruitment_candidate_resumes applicationResume ON applicationResume.Id=a.ResumeId AND applicationResume.CandidateId=c.Id LEFT JOIN recruitment_resume_parse_facts applicationFacts ON applicationFacts.ResumeId=applicationResume.Id LEFT JOIN recruitment_application_scores s ON s.ApplicationId=a.Id AND s.IsCurrent=TRUE AND (a.ResumeId IS NULL OR s.ResumeId=a.ResumeId) LEFT JOIN recruitment_job_postings posting ON posting.Id=a.JobPostingId
-WHERE a.ApplicationType='Application' AND (@ApplicationId IS NULL OR a.Id=@ApplicationId) AND (@ClientId IS NULL OR a.ClientId=@ClientId) AND (@PositionId IS NULL OR a.PositionId=@PositionId) AND (@CandidateId IS NULL OR a.CandidateId=@CandidateId) AND (@Stage='' OR a.CurrentStage=@Stage) ORDER BY a.UpdatedAt DESC", new { ClientId = user.ClientId, PositionId = positionId, CandidateId = candidateId, Stage = stage ?? "", ApplicationId = applicationId, GlobalClientId = GlobalTalentPoolClientId });
+WHERE a.ApplicationType='Application' AND (@ApplicationId IS NULL OR a.Id=@ApplicationId)
+AND (@ClientId IS NULL OR a.ClientId=@ClientId) AND (@SelectedClients=FALSE OR a.ClientId IN @AssignedClientIds)
+AND (@PositionId IS NULL OR a.PositionId=@PositionId) AND (@CandidateId IS NULL OR a.CandidateId=@CandidateId) AND (@Stage='' OR a.CurrentStage=@Stage)
+ORDER BY a.UpdatedAt DESC", new { ClientId = user.ClientId ?? clientId, SelectedClients = SelectedClientAccess.IsSelected(user), user.AssignedClientIds,
+    PositionId = positionId, CandidateId = candidateId, Stage = stage ?? "", ApplicationId = applicationId, GlobalClientId = GlobalTalentPoolClientId });
         foreach (var row in rows)
             row.ScoreStatus = RecruitmentAtsDomainRules.EffectiveScoreStatus(row.AtsScore, row.AtsShortlistThreshold, row.ScoreStatus);
         await ApplyApplicationEligibilityAsync(db, rows.ToList());
@@ -3857,7 +3895,7 @@ WHERE a.ApplicationType='Application' AND (@ApplicationId IS NULL OR a.Id=@Appli
     private static async Task<RecruitmentCandidateApplication?> ApplicationByIdAsync(MySqlConnection db, long id, AuthUser user) =>
         (await ApplicationsAsync(db, user, applicationId: id)).FirstOrDefault();
 
-    private static async Task<IEnumerable<RecruitmentInterview>> InterviewRowsAsync(MySqlConnection db, AuthUser user, long? applicationId, long[]? applicationIds, int? panelUserId = null)
+    private static async Task<IEnumerable<RecruitmentInterview>> InterviewRowsAsync(MySqlConnection db, AuthUser user, long? applicationId, long[]? applicationIds, int? panelUserId = null, int? clientId = null)
     {
         var rows = (await db.QueryAsync<RecruitmentInterview>(@"SELECT i.*,COALESCE(a.ClientId,i.DirectClientId) ClientId,p.JobLocation,COALESCE(c.Id,0) CandidateId,COALESCE(c.Email,i.DirectEmail) CandidateEmail,COALESCE(NULLIF(TRIM(CONCAT(COALESCE(c.FirstName,''),' ',COALESCE(c.LastName,''))),''),NULLIF(i.DirectName,''),i.DirectEmail) CandidateName,COALESCE(p.PositionTitle,'Unlinked interview') PositionTitle,
 COALESCE(ps.StageName,'') PipelineStageName,(i.PipelineStageInstanceId IS NOT NULL) IsPipelineManaged,
@@ -3873,9 +3911,11 @@ LEFT JOIN recruitment_application_stage_instances si ON si.Id=i.PipelineStageIns
 LEFT JOIN recruitment_pipeline_stages ps ON ps.Id=si.PipelineStageId
 LEFT JOIN recruitment_interview_stage_configurations rc ON rc.Id=i.RoundConfigurationId
 WHERE (@ClientId IS NULL OR COALESCE(a.ClientId,i.DirectClientId)=@ClientId) AND (@ApplicationId IS NULL OR i.ApplicationId=@ApplicationId)
+AND (@SelectedClients=FALSE OR COALESCE(a.ClientId,i.DirectClientId) IN @AssignedClientIds)
 AND (@UseIds=FALSE OR i.ApplicationId IN @Ids)
 AND (@PanelUserId IS NULL OR i.DecisionApproverUserId=@PanelUserId OR EXISTS (SELECT 1 FROM recruitment_interview_panel_members scopedPanel WHERE scopedPanel.InterviewId=i.Id AND scopedPanel.PanelUserId=@PanelUserId))
-ORDER BY i.ScheduledStart DESC", new { ClientId = user.ClientId, ApplicationId = applicationId, UseIds = applicationIds is { Length: > 0 }, Ids = applicationIds ?? [0L], PanelUserId = panelUserId })).ToList();
+ORDER BY i.ScheduledStart DESC", new { ClientId = user.ClientId ?? clientId, SelectedClients = SelectedClientAccess.IsSelected(user), user.AssignedClientIds,
+    ApplicationId = applicationId, UseIds = applicationIds is { Length: > 0 }, Ids = applicationIds ?? [0L], PanelUserId = panelUserId })).ToList();
         if (rows.Count == 0) return rows;
         var directRows = rows.Where(row => row.ApplicationId == 0 && (row.CreatedByUserId == user.Id || RecruitmentPermissions.IsAdmin(user) || row.DecisionApproverUserId == user.Id || JsonSerializer.Deserialize<int[]>(row.PanelUserIdsJson)!.Contains(user.Id))).ToList();
         rows = (await RecruitmentAccessScope.FilterAsync(db, user, rows.Where(row => row.ApplicationId > 0), row => row.ClientId, row => row.JobLocation)).Concat(directRows).ToList();
@@ -4139,26 +4179,50 @@ WHERE applicationRow.Id=@ApplicationId LIMIT 1", new { ApplicationId = applicati
         _ => "ApprovedMaximum"
     };
 
-    private async Task<IEnumerable<RecruitmentOffer>> OfferRowsAsync(MySqlConnection db, AuthUser user, long? applicationId, long[]? applicationIds)
-    {
-        var rows = await db.QueryAsync<RecruitmentOffer>($@"SELECT o.*,a.CandidateId,{CurrentCandidateResumeSql} ResumeAttachmentPublicId,
-TRIM(CONCAT(COALESCE(c.FirstName,''),' ',COALESCE(c.LastName,''))) CandidateName,p.PositionTitle,
-COALESCE(t.TemplateName,'') OfferTemplateName,
+    private const string OfferFinalDocumentColumns = """
 final.Id FinalApprovalWorkflowInstanceId,COALESCE(final.Status,'Not requested') FinalApprovalStatus,
 ((CASE WHEN signing.Id IS NULL THEN (@FinalEnabled=TRUE AND o.ClientId=@FinalClientId)
  ELSE signing.IsEnabled=TRUE AND CAST(JSON_UNQUOTE(JSON_EXTRACT(signing.SettingsJson,'$.FinalApproverUserId')) AS UNSIGNED)>0 END)
  AND o.Status='Accepted') CanRequestFinalOffer,
-(SELECT h.Comment FROM workflowhistory h WHERE h.InstanceId=final.Id AND h.Action='FinalDocumentGenerated' ORDER BY h.Id DESC LIMIT 1) FinalOfferLetterAttachmentPublicId,
+CASE WHEN signedDocument.InstanceId=final.Id THEN signedDocument.Comment END FinalOfferLetterAttachmentPublicId,
+CASE WHEN signedDocument.InstanceId<>final.Id THEN signedDocument.Comment END PreviousFinalOfferLetterAttachmentPublicId,
+NULLIF(JSON_UNQUOTE(JSON_EXTRACT(signedApproval.PayloadJson,'$.FinalOfferDisplayName')),'') FinalOfferDisplayName,
+NULLIF(JSON_UNQUOTE(JSON_EXTRACT(signedApproval.PayloadJson,'$.FinalOfferRevisionNote')),'') FinalOfferRevisionNote,
 (SELECT h.Comment FROM workflowhistory h WHERE h.InstanceId=final.Id AND h.Action='FinalDocumentFailed' ORDER BY h.Id DESC LIMIT 1) FinalOfferError
+""";
+
+    private const string OfferFinalDocumentJoins = """
+LEFT JOIN workflowinstances final ON final.Id=(SELECT MAX(w.Id) FROM workflowinstances w WHERE w.ResourceType='RecruitmentFinalOffer' AND w.ResourceId=CAST(o.Id AS CHAR))
+LEFT JOIN workflowhistory signedDocument ON final.Id IS NOT NULL AND signedDocument.Id=(SELECT h.Id FROM workflowinstances w
+ JOIN workflowhistory h ON h.InstanceId=w.Id AND h.Action='FinalDocumentGenerated'
+ JOIN entity_attachments attachment ON CONVERT(attachment.public_id USING ascii)=CONVERT(h.Comment USING ascii)
+     AND attachment.client_id=o.ClientId AND attachment.entity_type='CANDIDATE' AND attachment.entity_id=a.CandidateId
+     AND attachment.is_current=TRUE AND attachment.is_deleted=FALSE
+ WHERE w.ResourceType='RecruitmentFinalOffer' AND w.ResourceId=CAST(o.Id AS CHAR) AND w.Status='Approved'
+ ORDER BY w.Id DESC,h.Id DESC LIMIT 1)
+LEFT JOIN workflowinstances signedApproval ON signedApproval.Id=signedDocument.InstanceId
+LEFT JOIN modulesettings signing ON signing.client_id=o.ClientId AND signing.ModuleCode=CONCAT('recruitment_final_offer_signing:',o.ClientId)
+""";
+
+    private async Task<List<RecruitmentOffer>> OfferRowsAsync(MySqlConnection db, AuthUser user, long? applicationId, long[]? applicationIds, long? offerId = null,
+        int? clientId = null, bool includeFinalDocuments = true)
+    {
+        var documentColumns = includeFinalDocuments ? $",{CurrentCandidateResumeSql} ResumeAttachmentPublicId,{OfferFinalDocumentColumns}" : "";
+        var documentJoins = includeFinalDocuments ? OfferFinalDocumentJoins : "";
+        var rows = await db.QueryAsync<RecruitmentOffer>($@"SELECT o.*,a.CandidateId,COALESCE(c.Email,'') MailRecipient,
+TRIM(CONCAT(COALESCE(c.FirstName,''),' ',COALESCE(c.LastName,''))) CandidateName,p.PositionTitle,
+COALESCE(t.TemplateName,'') OfferTemplateName{documentColumns}
 FROM recruitment_offers o
 JOIN recruitment_candidate_applications a ON a.Id=o.ApplicationId
 JOIN recruitment_candidates c ON c.Id=a.CandidateId
 JOIN recruitment_open_positions p ON p.Id=a.PositionId
 LEFT JOIN recruitment_templates t ON t.Id=o.OfferTemplateId
-LEFT JOIN workflowinstances final ON final.Id=(SELECT MAX(w.Id) FROM workflowinstances w WHERE w.ResourceType='RecruitmentFinalOffer' AND w.ResourceId=CAST(o.Id AS CHAR))
-LEFT JOIN modulesettings signing ON signing.client_id=o.ClientId AND signing.ModuleCode=CONCAT('recruitment_final_offer_signing:',o.ClientId)
+{documentJoins}
 WHERE (@ClientId IS NULL OR o.ClientId=@ClientId) AND (@ApplicationId IS NULL OR o.ApplicationId=@ApplicationId)
-AND (@UseIds=FALSE OR o.ApplicationId IN @Ids) ORDER BY o.UpdatedAt DESC", new { ClientId = user.ClientId, ApplicationId = applicationId, UseIds = applicationIds is { Length: > 0 }, Ids = applicationIds ?? [0L],
+AND (@SelectedClients=FALSE OR o.ClientId IN @AssignedClientIds)
+AND (@OfferId IS NULL OR o.Id=@OfferId) AND (@UseIds=FALSE OR o.ApplicationId IN @Ids)
+ORDER BY o.UpdatedAt DESC", new { ClientId = user.ClientId ?? clientId, SelectedClients = SelectedClientAccess.IsSelected(user), user.AssignedClientIds,
+    OfferId = offerId, ApplicationId = applicationId, UseIds = applicationIds is { Length: > 0 }, Ids = applicationIds ?? [0L],
     FinalEnabled = configuration.GetValue<bool>("OfferSigning:Uidai:PostAcceptanceEnabled"), FinalClientId = configuration.GetValue<int>("OfferSigning:Uidai:ClientId") });
         var permitted = await RecruitmentPipelineStageAccess.AllowedApplicationIdsAsync(db, rows.Select(r => r.ApplicationId), user);
         return rows.Where(r => permitted.Contains(r.ApplicationId)).ToList();

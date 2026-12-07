@@ -5,33 +5,35 @@ import { useSearchParams } from 'react-router-dom'
 import type { Dispatch, FormEvent, ReactNode, SetStateAction } from 'react'
 import { createPortal } from 'react-dom'
 import { CopyOutlined, DownloadOutlined, EyeOutlined, PlusOutlined, UploadOutlined } from '@ant-design/icons'
-import { Alert, Button, Card as AntCard, Checkbox as AntCheckbox, Col, Divider, Drawer, Form, Input, Modal, Row, Segmented, Select as AntSelect, Space, Tag } from 'antd'
+import { Alert, Button, Card as AntCard, Checkbox as AntCheckbox, Col, Divider, Drawer, Form, Input, Modal, Popover, Row, Segmented, Select as AntSelect, Space, Tag } from 'antd'
 import BulkUploadPreviewModal, { emptyBulkUploadPreview, type BulkUploadPreviewState } from '../components/BulkUploadPreviewModal'
 import BulkUploadProgressModal, { type BulkUploadState, type BulkUploadSummary } from '../components/BulkUploadProgressModal'
 import DataTable from '../components/DataTable'
 import ClientMasterLogo from '../components/ClientMasterLogo'
 import ClientProfileDrawer from '../components/ClientProfileDrawer'
 import FileDropZone from '../components/FileDropZone'
+import OrganizationInvoiceSettings from '../components/OrganizationInvoiceSettings'
 import { Card, Chk, F, Sel } from '../components/FormPrimitives'
 import PageTabs from '../components/PageTabs'
 import SalaryTemplateDesigner from '../components/SalaryTemplateDesigner'
 import LocationSalaryRulesEditor from '../components/LocationSalaryRulesEditor'
-import WorkLocationSalaryCategory, { salaryCityCategoryLabel } from '../components/WorkLocationSalaryCategory'
+import WorkLocationSalaryCategory, { WorkLocationHardshipCategory, salaryCityCategoryLabel } from '../components/WorkLocationSalaryCategory'
 import SalaryComponentEditor from '../components/SalaryComponentEditor'
 import SalaryComponentClientsDrawer from '../components/SalaryComponentClientsDrawer'
 import ExcelPayslipDesignEditor from '../components/ExcelPayslipDesignEditor'
-import { LegacyPayslipSample, SavedPayslipDesignSample } from '../components/PayslipTemplatePreview'
+import { LegacyPayslipSample, PayslipDesignerWorkspace, SavedPayslipDesignSample } from '../components/PayslipTemplatePreview'
 import PayslipTemplateCopyDialog from '../components/PayslipTemplateCopyDialog'
+import PayslipTemplateDeleteDialog from '../components/PayslipTemplateDeleteDialog'
 import PayrollSimulation from '../components/PayrollSimulation'
 import { PageHeaderPortal } from '../components/layout/AppPageHeader'
 import PageFooterPortal from '../components/layout/PageFooterPortal'
 import { salaryTemplateClientIds } from '../utils/salaryTemplateContext'
 import './PayslipSetup.css'
 import SearchSelect from '../components/SearchSelect'
-import { excelPayslipTheme, newestClientExcelPayslip } from '../utils/payslipDesign'
-import type { PayslipDesignTemplate, SavedPayslipDesign } from '../services/payslipService'
+import { activeClientPayslip, applySavedPayslip, excelPayslipTheme, payslipNameConflict, payslipOwnerId } from '../utils/payslipDesign'
+import { savePayslipPresentation, type SavedPayslipDesign } from '../services/payslipService'
 import { getJsonResult, type ApiResult } from '../services/apiClient'
-import { calculationChoices, validateSalaryComponent } from '../utils/salaryComponentConfig'
+import { calculationChoices, newSalaryComponentClassification as newComponentClassification, salaryComponentCategories as componentTabs, validateSalaryComponent } from '../utils/salaryComponentConfig'
 import TaxEngineManager from '../components/TaxEngineManager'
 import PfPolicyVersions from '../components/PfPolicyVersions'
 import NotificationSettings from '../components/NotificationSettings'
@@ -41,36 +43,32 @@ import TravelExpensePolicySettings from '../components/TravelExpensePolicySettin
 import AttachmentSettings from '../components/AttachmentSettings'
 import { useToast, type ToastType } from '../components/ToastProvider'
 import { useAuthSession } from '../components/AuthGate'
+import { billingComponentOptions, billingInvoiceFormulaLabel, billingInvoiceOptions, billingServiceChargeSummary } from '../utils/billingComponentOptions'
+import ClientBillingRuleEditor from '../components/ClientBillingRuleEditor'
 import { billingOnlySettings } from '../utils/workspaceAccess'
 import { client0, component0, drop0, dropTypes, location0, org0, payslip0, settingsMenus, setup0, structure0, workWeekOptions, workWeekPatternConfigs } from '../data/payrollDefaults'
 import { clearClientDirectoryCache, getClients, getClientsResult, getSettingsEmployeeReferencesResult, type SettingsEmployeeReference } from '../services/payrollService'
 import { getAttendanceGroups } from '../services/leaveAttendanceService'
-import { getClientBillingAdvanced, getClientBillingConfigurations, getClientBillingImportJob, getClientBillingModule, getClientImportJob, getDropdownImportJob, getDropdowns, getOrganization, getSalaryComponentImportJob, getSalaryTemplateImportJob, getSetup, getWorkLocationImportJob, getWorkLocationsResult, saveClient as persistClient, saveClientBillingAdvancedLine, saveClientBillingConfiguration, saveClientBillingModule, saveDropdown, saveOrganization, saveSetup, saveWorkLocation, startClientBillingImport, startClientImport, startDropdownImport, startSalaryComponentImport, startSalaryTemplateImport, startWorkLocationImport, type BulkImportStatus } from '../services/settingsService'
-import type { AttendanceGroup, Client, ClientBillingConfiguration, ClientBillingCostRuleHeader, ClientBillingCostRuleLine, ClientBillingRateCardType, ClientBillingRateType, Component, Drop, Org, ProfessionalTaxSlab, Setup, Structure, StructureLine, WorkLocation } from '../types/payroll'
+import { deleteClientBillingRule, deleteClientBillingRuleLine, downloadWorkLocationImportTemplate, getClientBillingAdvanced, getClientBillingAdvancedResult, getClientBillingConfigurations, getClientBillingImportJob, getClientBillingModule, getClientBillingModuleResult, getClientImportJob, getDropdownImportJob, getDropdowns, getOrganization, getSalaryComponentImportJob, getSalaryTemplateImportJob, getSetup, getWorkLocationImportJob, getWorkLocationsResult, saveClient as persistClient, saveClientBillingAdvancedLine, saveClientBillingConfiguration, saveClientBillingModule, saveDropdown, saveOrganization, saveSetup, saveWorkLocation, startClientBillingImport, startClientImport, startDropdownImport, startSalaryComponentImport, startSalaryTemplateImport, startWorkLocationImport, type BulkImportStatus } from '../services/settingsService'
+import type { AttendanceGroup, BillingSalaryComponent, Client, ClientBillingConfiguration, ClientBillingCostRuleHeader, ClientBillingCostRuleLine, ClientBillingRateCardType, ClientBillingRateType, Component, Drop, Org, ProfessionalTaxSlab, Setup, Structure, StructureLine, WorkLocation } from '../types/payroll'
 import { mergeSalaryTemplateDraftComponents } from '../utils/salaryTemplateDraftComponents'
 import { salaryTemplatesForVisibleClients } from '../utils/employeeSalaryTemplate'
 import { createClientSalaryTemplate, saveSalaryComponent, updateClientSalaryTemplate, type SalaryTemplateRevisionApproval } from '../services/settingsService'
-import { isSelectedClientUser } from '../utils/clientAccess'
+import { isSelectedClientUser, isUnrestrictedClientAdmin } from '../utils/clientAccess'
 import { parseImportPreviewFile, parseImportPreviewSheets, validateImportPreview, type ImportPreviewData, type ImportPreviewIssue, type ImportPreviewRules } from '../utils/importPreview'
-import { downloadXlsx } from '../utils/xlsx'
+import { downloadOfficeBlob, downloadXlsx } from '../utils/xlsx'
 import { previewToXlsxFile } from '../utils/previewFile'
 import { useSessionPreference } from '../hooks/useRecruitmentPreferences'
 import { clientDirectoryScopeVersion } from '../services/clientRequestScope'
 
 type SettingsTab = (typeof settingsMenus)[number]
-type OrganizationTab = 'Organization' | 'Tax' | 'EPF' | 'ESI' | 'Professional Tax' | 'Labour Welfare Fund'
-const organizationTabs = ['Organization', 'Tax', 'EPF', 'ESI', 'Professional Tax', 'Labour Welfare Fund'] as const
+const organizationTabs = ['Organization', 'Invoice details', 'Tax', 'EPF', 'ESI', 'Professional Tax', 'Labour Welfare Fund'] as const
+type OrganizationTab = typeof organizationTabs[number]
 const statutoryTabs = ['Income Tax Rules', 'Professional Tax', 'PF Policy Versions'] as const
 type StatutoryTab = (typeof statutoryTabs)[number]
-const componentTabs = ['Earning', 'Deduction', 'Reimbursement', 'Benefit', 'Correction'] as const
 type ComponentCategory = (typeof componentTabs)[number]
 const componentRoleOptions = ['Regular Earning', 'Regular Deduction', 'Statutory Deduction', 'Employer Contribution', 'Employer Benefit', 'Reimbursement', 'Variable Pay', 'Arrear / Correction', 'Recovery'] as const
 const statutoryTypeOptions = ['None', 'TDS', 'Professional Tax', 'PF Employee', 'PF Employer', 'VPF', 'EPS', 'ESI Employee', 'ESI Employer', 'LWF Employee', 'LWF Employer', 'NPS Employee', 'NPS Employer', 'Workmen Compensation'] as const
-const defaultComponentRole = (category: string) => category === 'Deduction' ? 'Regular Deduction' : category === 'Reimbursement' ? 'Reimbursement' : category === 'Benefit' ? 'Employer Benefit' : category === 'Correction' ? 'Arrear / Correction' : 'Regular Earning'
-const newComponentClassification = (category: string) => ({
-  category, componentRole: defaultComponentRole(category),
-  statutoryType: 'None', taxable: category === 'Earning', proRata: category === 'Earning',
-})
 const ptSlab0: ProfessionalTaxSlab = { id: 0, state: '', salaryFrom: '0', salaryTo: '', deductionAmount: '', effectiveFrom: new Date().toISOString().slice(0, 10), effectiveTo: '', gender: 'All', notes: '', active: true }
 const calculationOptions = calculationChoices.map(item => item.value)
 const settingsSetup0: Setup = setup0
@@ -201,26 +199,35 @@ const workWeekPayload = (config: WorkWeekConfig) => {
 export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onMessage: (message: string) => void }) {
   const settingsFormId = useId()
   const session = useAuthSession()
-  const [searchParams] = useSearchParams()
+  const [searchParams, setSearchParams] = useSearchParams()
   const requestedPayslipClientId = Number(searchParams.get('clientId')) || 0
   const clientScopedAdmin = Boolean(session?.user.clientId && !session.user.permissions.includes('settings.manage'))
   const canCreateSharedSalaryMaster = !!session?.user.permissions.includes('settings.manage') && !isSelectedClientUser(session.user) && !isSelectedClientUser(session.originalUser)
+  const canEditInvoiceIssuer = canCreateSharedSalaryMaster && !!session?.user.isActive && !session.user.mustChangePassword && session.user.clientId == null
+  const visibleOrganizationTabs = canEditInvoiceIssuer ? organizationTabs : organizationTabs.filter(tab => tab !== 'Invoice details')
   const payslipFixedClientId = clientScopedAdmin || isSelectedClientUser(session?.originalUser) ? Number(session?.user.clientId) || 0 : 0
   const toast = useToast()
   const [org, setOrg] = useState(org0), [setup, setSetup] = useState(settingsSetup0), [clients, setClients] = useState<Client[]>([]), [client, setClient] = useState(client0)
   const [locations, setLocations] = useState<WorkLocation[]>([]), [location, setLocation] = useState(location0), [drops, setDrops] = useState<Drop[]>([]), [drop, setDrop] = useState(drop0)
-  const requestedLocationClient = clients.find(item => item.id === Number(searchParams.get('clientId')))
+  const workLocationClientId = payslipFixedClientId || Number(searchParams.get('clientId')) || 0
+  const requestedLocationClient = clients.find(item => item.id === workLocationClientId)
   const newLocation = { ...location0, clientId: clientScopedAdmin ? Number(session?.user.clientId) : requestedLocationClient?.id || Number(searchParams.get('clientId')) || 0, clientName: requestedLocationClient?.name || '' }
   const [employees, setEmployees] = useState<SettingsEmployeeReference[]>([]), [attendanceGroups, setAttendanceGroups] = useState<AttendanceGroup[]>([])
   const [employeeReferencesLoaded, setEmployeeReferencesLoaded] = useState(false)
   const [component, setComponent] = useState(component0), [structure, setStructure] = useState(structure0), [payslip, setPayslip] = useState(() => newExcelPayslipDraft()), [componentTab, setComponentTab] = useState<ComponentCategory>('Earning')
   usePayrollAgenticPage({ enabled: tab !== 'Salary Templates', clientId: payslipFixedClientId || Number(structure.clientId) || requestedPayslipClientId, task: tab === 'Salary Components' ? 'components' : tab === 'Work Locations' ? 'work-locations' : 'templates', refresh: () => { void load() } })
   const [billingEnabled, setBillingEnabled] = useState(false), [billingRows, setBillingRows] = useState<ClientBillingConfiguration[]>([]), [billingRow, setBillingRow] = useState<ClientBillingConfiguration>(billing0), [billingDrawerOpen, setBillingDrawerOpen] = useState(false)
+  const [showInactiveBillingLines, setShowInactiveBillingLines] = useState(false)
+  const [billingDetailsId, setBillingDetailsId] = useState<number | null>(null)
+  const [billingComponents, setBillingComponents] = useState<BillingSalaryComponent[]>([])
+  const [billingDelete, setBillingDelete] = useState<{ rule: ClientBillingCostRuleHeader; line?: ClientBillingCostRuleLine; saving?: boolean; error?: string } | null>(null)
+  const deletingBillingTarget = useRef<ClientBillingCostRuleHeader | ClientBillingCostRuleLine | null>(null)
+  const [billingRuleEditor, setBillingRuleEditor] = useState<ClientBillingCostRuleHeader | null>(null)
   const [billingAdvancedEnabled, setBillingAdvancedEnabled] = useState(false), [billingAdvancedHeaders, setBillingAdvancedHeaders] = useState<ClientBillingCostRuleHeader[]>([]), [billingAdvancedLines, setBillingAdvancedLines] = useState<ClientBillingCostRuleLine[]>([]), [billingAdvancedLine, setBillingAdvancedLine] = useState<ClientBillingCostRuleLine>(billingAdvancedLine0), [billingAdvancedLineDrawerOpen, setBillingAdvancedLineDrawerOpen] = useState(false)
   const [billingGuideOpen, setBillingGuideOpen] = useState(false)
   const [billingTemplateDownloaded, setBillingTemplateDownloaded] = useState(false)
   const [billingUpload, setBillingUpload] = useState<SettingsBulkUpload>({ open: false, state: 'uploading', percent: 0, summary: { totalRows: 0 } })
-  const [organizationTab, setOrganizationTab] = useState<OrganizationTab>('Organization')
+  const [organizationTab, setOrganizationTab] = useState<OrganizationTab>(canEditInvoiceIssuer && searchParams.get('section') === 'invoice-details' ? 'Invoice details' : 'Organization')
   const [statutoryTab, setStatutoryTab] = useState<StatutoryTab>('Income Tax Rules')
   const [ptSlab, setPtSlab] = useState<ProfessionalTaxSlab>(ptSlab0)
   const [componentEditor, setComponentEditor] = useState<{ onCreated?: (saved: Component) => void } | null>(null)
@@ -243,7 +250,7 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
   const [locationRulesTarget, setLocationRulesTarget] = useState<{ clientId: number; workLocationId?: number; componentIds?: string[]; templateLines?: StructureLine[]; templateId?: string } | null>(null)
   const [locationRulesDirty, setLocationRulesDirty] = useState(false)
   const [locationRulesSaving, setLocationRulesSaving] = useState(false)
-  const [locationTemplateDownloaded, setLocationTemplateDownloaded] = useState(false)
+  const [exportingSites, setExportingSites] = useState(false)
   const [locationUpload, setLocationUpload] = useState<SettingsBulkUpload>({ open: false, state: 'uploading', percent: 0, summary: { totalRows: 0 } })
   const [dropDrawerOpen, setDropDrawerOpen] = useState(false)
   const [dropTemplateDownloaded, setDropTemplateDownloaded] = useState(false)
@@ -256,6 +263,7 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
   const [payslipCopyDialog, setPayslipCopyDialog] = useState<{ sourceId?: number } | null>(null)
   const [payslipCopySeed, setPayslipCopySeed] = useState<SavedPayslipDesign | null>(null)
   const [previewPayslipId, setPreviewPayslipId] = useState<number | null>(null)
+  const [deletePayslipId, setDeletePayslipId] = useState<number | null>(null)
   const [legacyPayslipSimulationOpen, setLegacyPayslipSimulationOpen] = useState(false)
   const [legacyPayslipSalaryId, setLegacyPayslipSalaryId] = useState('')
   const [saving, setSaving] = useState(false)
@@ -266,10 +274,10 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
   const isErrorMessage = (message: string) => /error|unable|failed|required|resolve|select|invalid|must|cannot|some/i.test(message)
 
   const managesOwnData = ['Travel & Expense Policies', 'Attachments', 'Notifications', 'AI Integration', 'Scheduled Jobs'].includes(tab)
-  const loadGroup = managesOwnData ? 'Standalone' : tab === 'Salary Templates' || tab === 'Payslip Templates' ? tab : 'General'
+  const loadGroup = managesOwnData ? 'Standalone' : ['Salary Templates', 'Payslip Templates', 'Client Billing Configuration'].includes(tab) ? tab : 'General'
   const dataScope = JSON.stringify([loadGroup, session?.user.id, session?.user.clientId, clientScopedAdmin])
   const loadVersion = useRef(0)
-  useEffect(() => { setComponentClients(null); setClientProfileId(null) }, [tab, dataScope])
+  useEffect(() => { setComponentClients(null); setClientProfileId(null); setBillingRuleEditor(null); setBillingDelete(null); setBillingDetailsId(null); setShowInactiveBillingLines(false); setBillingAdvancedLineDrawerOpen(false) }, [tab, dataScope])
   const [loadedScope, setLoadedScope] = useState('')
   const [loadError, setLoadError] = useState('')
   const load = async () => {
@@ -302,9 +310,11 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
       setLoadedScope(dataScope)
       return
     }
-    if (billingOnlySettings(session?.user.permissions ?? [])) {
-      const [clientResult, locationResult, billingModule, billingConfigs, billingAdvanced] = await Promise.all([getClientsResult(true), getWorkLocationsResult(), getClientBillingModule(), getClientBillingConfigurations(), getClientBillingAdvanced()])
+    if (tab === 'Client Billing Configuration' || billingOnlySettings(session?.user.permissions ?? [])) {
+      const [clientResult, locationResult, moduleResult, billingConfigs, advancedResult] = await Promise.all([getClientsResult(true), getWorkLocationsResult(), getClientBillingModuleResult(), getClientBillingConfigurations(), getClientBillingAdvancedResult()])
       if (version !== loadVersion.current) return
+      if (!moduleResult.ok || !advancedResult.ok) { setLoadedScope(''); setLoadError(moduleResult.error || advancedResult.error || 'Unable to load billing rules.'); return }
+      const billingModule = moduleResult.data, billingAdvanced = advancedResult.data
       if (masterReadFailed(clientResult, locationResult)) return
       const clientRows = clientResult.data, locationRows = locationResult.data
       setLoadedScope(dataScope)
@@ -315,6 +325,7 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
       setBillingRows(billingConfigs.map(row => ({ ...billing0, ...row, effectiveFrom: String(row.effectiveFrom).slice(0, 10), effectiveTo: row.effectiveTo ? String(row.effectiveTo).slice(0, 10) : null })))
       setBillingAdvancedHeaders(billingAdvanced.headers.map(row => ({ ...row, effectiveFrom: String(row.effectiveFrom).slice(0, 10), effectiveTo: row.effectiveTo ? String(row.effectiveTo).slice(0, 10) : null })))
       setBillingAdvancedLines(billingAdvanced.lines)
+      setBillingComponents(billingAdvanced.components ?? [])
       return
     }
     if (clientScopedAdmin) {
@@ -366,6 +377,7 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
     setPayslipReady(false)
     setPayslipCopySeed(null)
     setPayslipCopyDialog(null)
+    setDeletePayslipId(null)
     void Promise.all([getOrganization(org0), getJsonResult<Setup | null>('/api/setup', null, { toast: false }), getClients(true)]).then(([organization, result, clientRows]) => {
       if (!active) return
       if (!result.ok || !result.data) { toast(result.error || 'Unable to load payslip settings. Refresh before saving.', 'error'); return }
@@ -374,7 +386,7 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
       setSetup(current => ({ ...current, ...rawSetup, payslipTemplates: rawSetup.payslipTemplates ?? [], salaryComponents: (rawSetup.salaryComponents ?? []).map(normalizeComponentForUi), salaryStructures: rawSetup.salaryStructures ?? [] }))
       setClients(clientRows)
       const selectedClient = payslipFixedClientId || (clientRows.some(client => client.id === requestedPayslipClientId) ? requestedPayslipClientId : 0)
-      if (selectedClient > 0) setPayslip(current => current.id > 0 && Number(refId(current.clientId)) === selectedClient ? current : newestClientExcelPayslip(rawSetup.payslipTemplates ?? [], selectedClient) ?? newExcelPayslipDraft(String(selectedClient)))
+      if (selectedClient > 0) setPayslip(activeClientPayslip(rawSetup.payslipTemplates ?? [], selectedClient) ?? newExcelPayslipDraft(String(selectedClient)))
       setPayslipReady(true)
     })
     return () => { active = false }
@@ -595,33 +607,50 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
     await previewBulkUpload(file, 'Client bulk upload preview', clientPreviewRules, selected => runBulkUploadJob(selected, setClientUpload, startClientImport, getClientImportJob, 'Client import failed. No rows were saved.'))
   }
   const downloadLocationTemplate = () => {
-    const firstClient = clients[0]
+    const templateClients = requestedLocationClient ? [requestedLocationClient] : clients
+    const firstClient = templateClients[0]
     downloadXlsx('work-location-import-template.xlsx', [
       { name: 'Work Locations', rows: [workLocationImportHeaders, [firstClient ? String(firstClient.id) : '', 'Head Office', 'Registered office address', 'Delhi', 'New Delhi', '110001', '', 'TRUE', 'TRUE']] },
-      { name: 'Clients', rows: [['Client Id', 'Client Name', 'Client Code'], ...clients.map(item => [String(item.id), item.name, item.code || ''])] }
+      { name: 'Clients', rows: [['Client Id', 'Client Name', 'Client Code'], ...templateClients.map(item => [String(item.id), item.name, item.code || ''])] }
     ])
-    setLocationTemplateDownloaded(true)
+
     notify('Work-location import template downloaded.', 'info')
+  }
+  const exportSiteCategories = async () => {
+    if (!requestedLocationClient || exportingSites) return
+    setExportingSites(true)
+    try {
+      const response = await downloadWorkLocationImportTemplate(requestedLocationClient.id)
+      if (!response.ok || !response.data) throw Error(response.error || 'Unable to export site categories.')
+      const prefix = (requestedLocationClient.code || String(requestedLocationClient.id)).replace(/[^a-z0-9_-]/gi, '_')
+      downloadOfficeBlob(`${prefix}-work-location-categories.xlsx`, response.data)
+    } catch (error) { notify(error instanceof Error ? error.message : 'Unable to export site categories.', 'error') }
+    finally { setExportingSites(false) }
   }
   const uploadWorkLocations = async (file: File | null) => {
     if (!file) return
-    if (!locationTemplateDownloaded) {
-      const errors = ['Download the work-location template before uploading.']
-      setLocationUpload({ open: true, state: 'error', percent: 0, summary: { totalRows: 0, errors } })
-      notify(errors[0], 'error')
-      return
-    }
-    const clientIds = new Set(clients.map(item => String(item.id)))
-    await previewBulkUpload(file, 'Work-location bulk upload preview', {
-      ...workLocationPreviewRules,
-      custom: (row, rowNumber) => {
-        const issues: ImportPreviewIssue[] = []
-        const clientId = row['Client Id']
-        if (clientId && !clientIds.has(clientId)) issues.push({ rowNumber, column: 'Client Id', message: `Client Id ${clientId} was not found.` })
-        if (row.PIN && !/^[1-9][0-9]{5}$/.test(row.PIN)) issues.push({ rowNumber, column: 'PIN', message: 'PIN must be a valid 6-digit PIN code.' })
-        return issues
-      }
-    }, selected => runBulkUploadJob(selected, setLocationUpload, startWorkLocationImport, getWorkLocationImportJob, 'Work-location import failed. No rows were saved.'))
+    try {
+      const data = await parseImportPreviewFile(file)
+      const isSiteUpdate = data.headers.some(header => header.trim().toLowerCase() === 'work location id')
+      if (isSiteUpdate && !requestedLocationClient) throw Error('Select the client whose site categories you want to update.')
+      if (isSiteUpdate && !data.headers.some(header => header.trim().toLowerCase() === 'hardship category')) throw Error('The site update workbook needs a Hardship Category column.')
+      const clientIds = new Set(clients.map(item => String(item.id)))
+      const uploadClientId = requestedLocationClient?.id
+      const rules: ImportPreviewRules = isSiteUpdate
+        ? { required: ['Work Location Id', 'Location Name'], unique: [['Work Location Id']], numbers: ['Work Location Id'] }
+        : workLocationPreviewRules
+      previewBulkUploadData(file, isSiteUpdate ? `Review site categories · ${requestedLocationClient!.name}` : 'Work-location bulk upload preview', data, {
+        ...rules,
+        custom: (row, rowNumber) => {
+          const issues: ImportPreviewIssue[] = []
+          const clientId = row['Client Id']
+          if (clientId && (!clientIds.has(clientId) || uploadClientId && clientId !== String(uploadClientId)))
+            issues.push({ rowNumber, column: 'Client Id', message: 'The row must belong to the selected client.' })
+          if (row.PIN && !/^[1-9][0-9]{5}$/.test(row.PIN)) issues.push({ rowNumber, column: 'PIN', message: 'PIN must be a valid 6-digit PIN code.' })
+          return issues
+        }
+      }, selected => runBulkUploadJob(selected, setLocationUpload, file => startWorkLocationImport(file, uploadClientId), getWorkLocationImportJob, 'Work-location import failed. No rows were saved.'))
+    } catch (error) { notify(error instanceof Error ? error.message : 'Unable to preview work locations.', 'error') }
   }
   const downloadDropTemplate = () => {
     const firstClientId = clients[0] ? String(clients[0].id) : '1'
@@ -771,7 +800,7 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
   const applyLocationClient = (value: string) => {
     const clientId = Number(refId(value) || 0)
     const selectedClient = clients.find(item => item.id === clientId)
-    setLocation(current => ({ ...current, clientId, clientName: selectedClient?.name || '' }))
+    setLocation(current => ({ ...current, clientId, clientName: selectedClient?.name || '', hardshipCategory: current.clientId === clientId ? current.hardshipCategory : undefined }))
   }
   const saveLocation = async () => {
     if (!location.clientId) return notify('Select a client.', 'error')
@@ -798,8 +827,25 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
   const activeDrops = drops.filter(item => item.isActive)
   const activeClientIds = new Set(clients.map(item => String(item.id)))
   const payslipClientId = Number(refId(payslip.clientId)) || 0
-  const savedPayslipRows = setup.payslipTemplates.filter(item => (!item.clientId || activeClientIds.has(refId(item.clientId))) && (!payslipClientId || Number(refId(item.clientId)) === payslipClientId) && (!payslipFixedClientId || Number(refId(item.clientId)) === payslipFixedClientId))
+  const visiblePayslipTemplates = setup.payslipTemplates.filter(item => !payslipOwnerId(item) || activeClientIds.has(String(payslipOwnerId(item))))
+  const savedPayslipRows = visiblePayslipTemplates.filter(item => (!payslipClientId || payslipOwnerId(item) === payslipClientId) && (!payslipFixedClientId || payslipOwnerId(item) === payslipFixedClientId))
+  const activePayslip = activeClientPayslip(savedPayslipRows, payslipClientId)
+  const duplicatePayslipName = payslipNameConflict(savedPayslipRows, payslipClientId, payslip.name, payslip.id)
   const previewPayslip = savedPayslipRows.find(item => item.id === previewPayslipId)
+  const payslipToDelete = savedPayslipRows.find(item => item.id === deletePayslipId)
+  const currentPayslipIds = new Map<number, number>()
+  for (const row of savedPayslipRows) {
+    const owner = payslipOwnerId(row)
+    if (row.active) currentPayslipIds.set(owner, Math.max(row.id, currentPayslipIds.get(owner) ?? 0))
+  }
+  const canDeletePayslip = (row: typeof payslip) => {
+    const actor = session?.originalUser
+    if (!actor?.isActive || actor.mustChangePassword || row.sharedTemplate) return false
+    if (!actor.permissions.includes('settings.manage') && !actor.roles.includes('super_admin')) return false
+    const owner = payslipOwnerId(row)
+    if (!owner) return isUnrestrictedClientAdmin(actor)
+    return isSelectedClientUser(actor) ? owner === session?.user.clientId && !!actor.assignedClientIds?.includes(owner) : !actor.clientId || owner === actor.clientId
+  }
   const payslipReadyClientIds = new Set(clients.filter(item => setup.salaryStructures.some(value => value.active && value.lines.length > 0 && salaryTemplateClientIds(value.clientId).includes(item.id))).map(item => item.id))
   const payslipSalaryTemplates = setup.salaryStructures.filter(value => value.active && value.lines.length > 0 && salaryTemplateClientIds(value.clientId).includes(payslipClientId))
   const canCreatePayslip = payslipReady && payslipReadyClientIds.has(payslipClientId)
@@ -918,11 +964,28 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
     notify(response.ok ? 'Billing configuration deleted.' : response.error || 'Unable to delete billing configuration.', response.ok ? 'success' : 'error')
     if (response.ok) setBillingRows(await getClientBillingConfigurations())
   }
+  const deleteBillingRule = async () => {
+    if (!billingDelete) return
+    const { rule, line } = billingDelete
+    const target = line ?? rule
+    if (deletingBillingTarget.current === target) return
+    const version = loadVersion.current
+    deletingBillingTarget.current = target
+    setBillingDelete({ rule, line, saving: true })
+    const response = line ? await deleteClientBillingRuleLine(line.id, rule.clientId, rule.id) : await deleteClientBillingRule(rule.id, rule.clientId)
+    if (deletingBillingTarget.current === target) deletingBillingTarget.current = null
+    if (version !== loadVersion.current) return
+    if (!response.ok) { setBillingDelete({ rule, line, error: response.error || 'Unable to complete deletion.' }); return }
+    setBillingDelete(null)
+    notify(line ? 'Billing rule line deleted.' : 'Billing rule deleted.', 'success')
+    setLoadedScope('')
+    await load()
+  }
   const saveAdvancedLine = async () => {
     if (!billingAdvancedLine.headerId) return notify('Select a rule header.', 'error')
     const response = await saveClientBillingAdvancedLine(billingAdvancedLine)
     notify(response.ok ? billingAdvancedLine.id ? 'Advanced rule line updated.' : 'Advanced rule line saved.' : response.error || 'Unable to save advanced rule line.', response.ok ? 'success' : 'error')
-    if (response.ok) { setBillingAdvancedLineDrawerOpen(false); setBillingAdvancedLine(billingAdvancedLine0); const setup = await getClientBillingAdvanced(); setBillingAdvancedHeaders(setup.headers); setBillingAdvancedLines(setup.lines) }
+    if (response.ok) { setBillingAdvancedLineDrawerOpen(false); setBillingAdvancedLine(billingAdvancedLine0); setLoadedScope(''); await load() }
   }
   const saveStructure = async (draftComponents: Component[] = [], openedTemplate?: Structure, revision?: SalaryTemplateRevisionApproval, saveWithoutRevision?: boolean) => {
     if (draftComponents.length && (!session?.user.permissions.includes('settings.manage') || isSelectedClientUser(session.originalUser))) { notify('An unrestricted Settings administrator must create the new shared salary components. Existing components can still be reused.', 'error'); return false }
@@ -981,32 +1044,45 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
     return rows.length === 1 ? rows[0] : true
   }
   const savePayslip = async () => {
+    if (payslipSaving) return
     if (!payslipReady) return notify('Wait for saved payslip settings to load before saving.', 'error')
     if (payslip.theme === excelPayslipTheme || setup.payslipTemplates.some(item => item.id === payslip.id && item.theme === excelPayslipTheme)) return notify('Save this template through its reviewed Excel Payslip design.', 'error')
     if (!payslip.name.trim()) return notify('Payslip template name is required.', 'error')
+    if (duplicatePayslipName) return notify('This client already has a payslip template with this name.', 'error')
     if (!payslip.id && !canCreatePayslip) return notify('Create and save this client’s salary template before configuring its payslip.', 'error')
-    const row = { ...payslip, clientId: refId(payslip.clientId), id: payslip.id || Date.now() }
-    const nextSetup = { ...setup, payslipTemplates: [...setup.payslipTemplates.filter(item => item.id !== row.id), row] }
     setPayslipSaving(true)
-    const response = await saveSetup(nextSetup, { toast: false })
-    setPayslipSaving(false)
-    if (!response.ok) return notify(response.error || 'Unable to save payslip template.', 'error')
-    setSetup(nextSetup)
-    setPayslip(newExcelPayslipDraft(clientScopedAdmin ? String(session?.user.clientId || '') : ''))
-    notify(row.id === payslip.id ? 'Payslip template updated.' : 'Payslip template saved.')
+    try {
+      const response = await savePayslipPresentation({ ...payslip, clientId: payslipClientId, name: payslip.name.trim() })
+      if (!response.ok || !response.data) return notify(response.error || 'Unable to save payslip template.', 'error')
+      onPayslipSaved(response.data)
+    } finally { setPayslipSaving(false) }
   }
-  const onPayslipDesignSaved = async (saved: PayslipDesignTemplate) => {
+  const onPayslipSaved = (saved: Omit<typeof payslip, 'clientId'> & { clientId: number }) => {
     setPayslipCopySeed(null)
     const row = { ...saved, clientId: String(saved.clientId) }
-    const merged = { ...setup, payslipTemplates: [...setup.payslipTemplates.filter(item => item.id !== saved.id), row] }
-    setSetup(current => ({ ...current, payslipTemplates: [...current.payslipTemplates.filter(item => item.id !== saved.id), row] }))
+    setSetup(current => ({ ...current, payslipTemplates: applySavedPayslip(current.payslipTemplates, row) }))
     setPayslip(row)
     setPayslipDesignRevision(current => current + 1)
-    notify('Payslip template and design saved. Preview an approved payroll in Payslip Register.')
-    const fresh = await getSetup(merged)
-    setSetup(current => ({ ...current, payslipTemplates: fresh.payslipTemplates ?? merged.payslipTemplates }))
+    notify('Payslip template saved.')
   }
   const managedPayslip = setup.payslipTemplates.some(item => item.id === payslip.id && item.theme === excelPayslipTheme)
+  const onPayslipDeleted = async (deleted: typeof payslip) => {
+    const version = loadVersion.current
+    const response = await getJsonResult<Setup | null>('/api/setup', null, { toast: false, loader: false })
+    if (version !== loadVersion.current) return
+    const fresh = response.ok ? response.data?.payslipTemplates : undefined
+    const remaining = fresh ?? setup.payslipTemplates.filter(row => row.id !== deleted.id)
+    setSetup(current => ({ ...current, payslipTemplates: fresh ?? current.payslipTemplates.filter(row => row.id !== deleted.id) }))
+    setDeletePayslipId(null)
+    setPreviewPayslipId(current => current === deleted.id ? null : current)
+    if (payslip.id === deleted.id || payslipCopySeed?.template.id === deleted.id) {
+      setPayslipCopySeed(null)
+      setLegacyPayslipSimulationOpen(false)
+      setPayslip(activeClientPayslip(remaining, payslipClientId) ?? newExcelPayslipDraft(String(payslipClientId || '')))
+      setPayslipDesignRevision(current => current + 1)
+    }
+    notify(fresh ? 'Payslip template permanently deleted.' : 'Payslip template deleted. Refresh to reload the remaining templates.', fresh ? 'success' : 'warning')
+  }
   const selectPayslipClient = (value: string) => {
     if (payslipSaving) return
     const id = Number(refId(value)) || 0
@@ -1016,13 +1092,26 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
     setPayslipCopySeed(null)
     setLegacyPayslipSimulationOpen(false)
     setLegacyPayslipSalaryId('')
-    const existing = setup.payslipTemplates.filter(row => row.active && Number(refId(row.clientId)) === id && id > 0).sort((left, right) => right.id - left.id)[0]
+    const existing = activeClientPayslip(visiblePayslipTemplates, id)
     setPayslip(existing ?? newExcelPayslipDraft(id > 0 ? String(id) : ''))
     setPayslipDesignRevision(current => current + 1)
   }
   const legacyPayslipSample = (template: typeof payslip) => <LegacyPayslipSample template={template} org={org}
     clientName={clientName(template.clientId)} components={setup.salaryComponents}
     annualCtc={setup.salaryStructures.find(item => salaryTemplateClientIds(item.clientId).includes(Number(refId(template.clientId))))?.annualCtc} />
+  const payslipPresentationFields = () => <div className="grid payslip-presentation-fields">
+      <F l="Template name"><input disabled={payslipSaving} value={payslip.name} aria-invalid={duplicatePayslipName} onChange={event => setPayslip({ ...payslip, name: event.target.value })} />
+        {duplicatePayslipName && <small role="alert">This client already has a template with this name. Edit the saved template or enter a different name.</small>}</F>
+      <F l="Theme"><SearchSelect value={payslip.theme} disabled={payslipSaving || managedPayslip} onChange={value => { setPayslipCopySeed(null); setPayslip({ ...payslip, theme: value }) }} options={['Classic', 'Modern', 'Compact', excelPayslipTheme].map(value => ({ value, label: value }))} /></F>
+      <F l="Show logo"><input type="checkbox" disabled={payslipSaving} checked={payslip.showLogo} onChange={event => setPayslip({ ...payslip, showLogo: event.target.checked })} /></F>
+      <F l="Show client"><input type="checkbox" disabled={payslipSaving} checked={payslip.showClient} onChange={event => setPayslip({ ...payslip, showClient: event.target.checked })} /></F>
+      <F l="Show YTD"><input type="checkbox" disabled={payslipSaving} checked={payslip.showYtd} onChange={event => setPayslip({ ...payslip, showYtd: event.target.checked })} /></F>
+      <F l="Show bank info"><input type="checkbox" disabled={payslipSaving} checked={payslip.showBank} onChange={event => setPayslip({ ...payslip, showBank: event.target.checked })} /></F>
+      <F l="Active"><input type="checkbox" disabled={payslipSaving} checked={payslip.active} onChange={event => setPayslip({ ...payslip, active: event.target.checked })} />
+        {payslip.active && activePayslip && activePayslip.id !== payslip.id && <small>Saving will make “{activePayslip.name}” inactive.</small>}</F>
+      <F l="Footer note" w><input disabled={payslipSaving} value={payslip.note} onChange={event => setPayslip({ ...payslip, note: event.target.value })} /></F>
+      {payslip.theme !== excelPayslipTheme && <button type="button" disabled={payslipSaving || !payslipReady || duplicatePayslipName || !payslip.name.trim()} onClick={() => void savePayslip()}>{payslipSaving ? 'Saving...' : 'Save template'}</button>}
+    </div>
   const renderOrganizationBody = () => {
     if (organizationTab === 'Organization') return <Row gutter={[16, 16]}><Col xs={24} lg={6}><AntCard title="Logo" size="small" className="settings-compact-panel organization-logo-panel"><FileDropZone accept="image/png,image/jpeg,image/svg+xml,image/webp" title="Drop logo here or browse" hint="PNG, JPG, SVG or WebP for payslips and documents." onFile={uploadLogo} preview={org.logoDataUrl ? <img src={org.logoDataUrl} alt="Organization logo preview" /> : <b>No logo</b>} />{org.logoDataUrl && <Button block onClick={() => o('logoDataUrl', '')}>Remove logo</Button>}</AntCard></Col><Col xs={24} lg={6}><AntCard title="Basic details" size="small" className="settings-compact-panel"><Form component={false} layout="vertical"><Form.Item label="Name" required><Input value={org.name} onChange={event => o('name', event.target.value)} /></Form.Item><Form.Item label="Legal name"><Input value={org.legalName} onChange={event => o('legalName', event.target.value)} /></Form.Item><Form.Item label="Industry"><Input value={org.industry} onChange={event => o('industry', event.target.value)} /></Form.Item></Form></AntCard></Col><Col xs={24} lg={6}><AntCard title="Tax identity" size="small" className="settings-compact-panel"><Form component={false} layout="vertical"><Form.Item label="GST Number"><Input value={org.gstin} onChange={event => o('gstin', event.target.value.toUpperCase())} /></Form.Item><Form.Item label="TAN Number"><Input value={org.tanNumber} onChange={event => o('tanNumber', event.target.value.toUpperCase())} /></Form.Item><Form.Item label="PAN"><Input value={org.pan} onChange={event => o('pan', event.target.value.toUpperCase())} /></Form.Item></Form></AntCard></Col><Col xs={24} lg={6}><AntCard title="Address" size="small" className="settings-compact-panel organization-address-panel"><Form component={false} layout="vertical"><Form.Item label="Address" required><Input value={org.addressLine1} onChange={event => o('addressLine1', event.target.value)} /></Form.Item><Form.Item label="State"><Sel v={org.state} set={value => o('state', value)} a={stateOptions} /></Form.Item><Form.Item label="City" required><Input value={org.city} onChange={event => o('city', event.target.value)} /></Form.Item><Form.Item label="PIN" required><Input value={org.postalCode} onChange={event => o('postalCode', event.target.value.replace(/\D/g, '').slice(0, 6))} /></Form.Item></Form></AntCard></Col><Col xs={24} lg={12}><AntCard title="Registered Office Address" size="small" className="settings-compact-panel"><Input.TextArea rows={3} value={org.registeredOfficeAddress} onChange={event => o('registeredOfficeAddress', event.target.value)} /></AntCard></Col><Col xs={24} lg={12}><AntCard title="Corporate Office Address" size="small" className="settings-compact-panel"><Input.TextArea rows={3} value={org.corporateOfficeAddress} onChange={event => o('corporateOfficeAddress', event.target.value)} /></AntCard></Col></Row>
     if (organizationTab === 'Tax') return <AntCard title="Tax details" size="small" className="settings-compact-panel"><Row gutter={16}><Col xs={24} md={6}><Form.Item label="PAN"><Input value={setup.tax.pan} onChange={event => u('tax', 'pan', event.target.value.toUpperCase())} /></Form.Item></Col><Col xs={24} md={6}><Form.Item label="TAN"><Input value={setup.tax.tan} onChange={event => u('tax', 'tan', event.target.value.toUpperCase())} /></Form.Item></Col><Col xs={24} md={6}><Form.Item label="AO Code"><Input value={setup.tax.aoCode} onChange={event => u('tax', 'aoCode', event.target.value)} /></Form.Item></Col><Col xs={24} md={6}><Form.Item label="Frequency"><Sel v={setup.tax.frequency} set={value => u('tax', 'frequency', value)} a={['Monthly', 'Quarterly']} /></Form.Item></Col></Row></AntCard>
@@ -1066,7 +1155,8 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
           <tr><td>Recover exact component</td><td>Payroll Component</td><td>EPF_ER / BASIC / HRA</td><td>Processed Amount</td></tr>
           <tr><td>Bill all reimbursements</td><td>Component Category</td><td>Reimbursement</td><td>Processed Amount</td></tr>
           <tr><td>Add insurance/fixed charge</td><td>Fixed Charge</td><td>Insurance</td><td>Billable Salary</td></tr>
-          <tr><td>Add service charge</td><td>Commission</td><td>Service Charges</td><td>Billable Salary</td></tr>
+          <tr><td>Charge a percentage of a salary component</td><td>Commission</td><td>Salary component code</td><td>Salary Component</td></tr>
+          <tr><td>Charge a percentage of billable salary</td><td>Commission</td><td>Service Charges</td><td>Billable Salary</td></tr>
         </tbody></table>
       </section>
       <section>
@@ -1096,14 +1186,93 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
     </div>
   </Modal>
   const renderClientBilling = () => {
-    return <AntCard size="small" className="settings-panel settings-table-panel" aria-label="Advanced costing rules">
-      <div className="component-table-head"><div><b>Advanced costing rules</b><span>Payroll-output based billing and payroll-cost interpretation layer. Salary components are not changed.</span></div><Space className="settings-master-actions" size={8} wrap><Button className="settings-toolbar-secondary" onClick={() => setBillingGuideOpen(true)}>Configuration guide</Button><AntCheckbox checked={billingEnabled} onChange={event => void toggleBillingModule(event.target.checked)}>Enable module</AntCheckbox><AntCheckbox checked={billingAdvancedEnabled} disabled={!billingEnabled} onChange={event => void toggleAdvancedBilling(event.target.checked)}>Enable advanced costing</AntCheckbox><Button type="primary" disabled={!billingEnabled || !billingAdvancedEnabled || billingAdvancedHeaders.length === 0} onClick={() => { setBillingAdvancedLine({ ...billingAdvancedLine0, headerId: billingAdvancedHeaders[0]?.id || 0 }); setBillingAdvancedLineDrawerOpen(true) }}>Add rule line</Button></Space></div>
+    const billingClientId = Number(session?.user.clientId) || 0
+    const activeClients = clients.filter(client => client.isActive && (!billingClientId || client.id === billingClientId))
+    const detailRule = billingAdvancedHeaders.find(rule => rule.id === billingDetailsId)
+    const ruleLines = detailRule ? billingAdvancedLines.filter(line => line.headerId === detailRule.id) : []
+    const hasInactiveLines = ruleLines.some(line => !line.isActive)
+    const includeInactiveLines = hasInactiveLines && showInactiveBillingLines
+    const summaries = new Map(billingAdvancedHeaders.map(rule =>
+      [rule.id, billingServiceChargeSummary(billingAdvancedLines.filter(line => line.headerId === rule.id), billingComponents)]))
+    const invoiceOptions = billingInvoiceOptions(billingComponents, [], [])
+    const componentBase = billingAdvancedLine.baseType === 'Salary Component'
+    const percentOnly = componentBase || billingAdvancedLine.baseType === 'Basic Pay'
+    const changeLineBase = (baseType: string) => setBillingAdvancedLine(current => current.baseType === baseType ? current : ({
+      ...current, baseType,
+      matchValue: baseType === 'Salary Component' ? '' : current.baseType === 'Salary Component' ? 'Service Charge' : current.matchValue,
+      rateType: ['Basic Pay', 'Salary Component'].includes(baseType) ? 'Percent' : current.rateType,
+    }))
+    const addRule = () => {
+      const today = new Date()
+      setBillingRuleEditor({
+        id: 0, clientId: billingClientId || (activeClients.length === 1 ? activeClients[0].id : 0), clientName: '',
+        workLocationId: null, workLocationName: '', ruleName: '',
+        effectiveFrom: `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-01`, effectiveTo: null,
+        gstRatePercent: 18, isActive: true,
+      })
+    }
+    return <AntCard size="small" className="settings-panel settings-table-panel" aria-label="Billing rules">
+      <div className="component-table-head"><div><b>Billing rules</b></div><Space className="settings-master-actions" size={8} wrap>
+        <Popover trigger="click" placement="bottomRight" content={<Space direction="vertical">
+          <AntCheckbox checked={billingEnabled} disabled={!!billingClientId} onChange={event => void toggleBillingModule(event.target.checked)}>Enable module</AntCheckbox>
+          <AntCheckbox checked={billingAdvancedEnabled} disabled={!billingEnabled || !!billingClientId} onChange={event => void toggleAdvancedBilling(event.target.checked)}>Enable advanced costing</AntCheckbox>
+          <Button size="small" onClick={() => setBillingGuideOpen(true)}>Configuration guide</Button>
+        </Space>}><Button>Billing settings</Button></Popover>
+        <Button type="primary" icon={<PlusOutlined />} disabled={!billingEnabled || !billingAdvancedEnabled || !activeClients.length} onClick={addRule}>Add rule</Button>
+      </Space></div>
       {!billingEnabled && <p className="component-guide"><b>Module disabled</b><span>Enable the module to maintain advanced billing and payroll cost rules.</span></p>}
       {billingEnabled && !billingAdvancedEnabled && <p className="component-guide"><b>Advanced costing disabled</b><span>Enable advanced costing when billing should be calculated from processed payroll output such as net pay, employer PF, ESIC, insurance, service charge, and GST.</span></p>}
-      {billingEnabled && billingAdvancedEnabled && <><DataTable rows={billingAdvancedHeaders.filter(row => row.isActive)} emptyText="No advanced costing rule header. Create a standard template to start." exportFileName="client-billing-advanced-headers" columns={[{ key: 'ruleName', label: 'Rule' }, { key: 'clientName', label: 'Client' }, { key: 'workLocationName', label: 'Work location', value: row => row.workLocationName || 'All locations' }, { key: 'gstRatePercent', label: 'GST %', value: row => `${row.gstRatePercent}%` }, { key: 'effectiveFrom', label: 'From', value: row => String(row.effectiveFrom).slice(0, 10) }, { key: 'effectiveTo', label: 'To', value: row => row.effectiveTo ? String(row.effectiveTo).slice(0, 10) : 'Open' }]} />
-        <DataTable rows={billingAdvancedLines.filter(row => row.isActive)} emptyText="No advanced rule lines added." exportFileName="client-billing-advanced-lines" actions={row => <Button size="small" type="primary" onClick={() => { setBillingAdvancedLine(row); setBillingAdvancedLineDrawerOpen(true) }}>Edit</Button>} columns={[{ key: 'ruleName', label: 'Rule' }, { key: 'displayGroup', label: 'Group' }, { key: 'lineType', label: 'Line type' }, { key: 'matchValue', label: 'Match' }, { key: 'baseType', label: 'Base type' }, { key: 'rateType', label: 'Rate type' }, { key: 'rateValue', label: 'Rate' }, { key: 'taxApplicable', label: 'GST', value: row => row.taxApplicable ? 'Yes' : 'No' }, { key: 'commissionApplicable', label: 'Service base', value: row => row.commissionApplicable ? 'Yes' : 'No' }]} /></>}
+      {billingEnabled && billingAdvancedEnabled && <DataTable rows={billingAdvancedHeaders} emptyText="No billing rules. Add a rule to configure a client." exportFileName="client-billing-advanced-headers" actions={row => <Space size={4} wrap>
+        <Button size="small" onClick={() => setBillingRuleEditor(row)}>Edit rule</Button>
+        <Button size="small" danger onClick={() => setBillingDelete({ rule: row })}>Hard delete</Button>
+      </Space>} columns={[
+        { key: 'ruleName', label: 'Rule', wrap: true, value: row => row.ruleName, render: row => <Space direction="vertical" size={0}>
+          <strong>{row.ruleName}</strong>
+          <Button type="link" size="small" onClick={() => { setShowInactiveBillingLines(false); setBillingDetailsId(row.id) }}>Calculation details</Button>
+        </Space> },
+        { key: 'clientName', label: 'Client' },
+        { key: 'serviceCharge', label: 'Service charge', wrap: true, value: row => summaries.get(row.id) },
+        { key: 'gstRatePercent', label: 'GST %', width: 86, value: row => `${row.gstRatePercent}%` },
+        { key: 'invoiceItems', label: 'Invoice formula', wrap: true, value: row => billingInvoiceFormulaLabel(row.invoiceItems, invoiceOptions) },
+        { key: 'effectiveFrom', label: 'Effective from', value: row => row.effectiveFrom.slice(0, 10) },
+        { key: 'effectiveTo', label: 'Effective to', value: row => row.effectiveTo?.slice(0, 10) || 'Open' },
+        { key: 'workLocationName', label: 'Work location', value: row => row.workLocationName || 'All locations' },
+        { key: 'isActive', label: 'Status', width: 100, value: row => row.isActive ? 'Active' : 'Inactive' },
+      ]} />}
+      {billingEnabled && billingAdvancedEnabled && detailRule && !billingAdvancedLineDrawerOpen && !billingDelete &&
+        <Drawer open title="Calculation details" width="min(1120px, 100vw)" onClose={() => setBillingDetailsId(null)}>
+          <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+            <Space wrap><strong>{detailRule.ruleName}</strong><span>{detailRule.clientName}</span></Space>
+            <Space wrap><Button icon={<PlusOutlined />} onClick={() => {
+              setBillingAdvancedLine({ ...billingAdvancedLine0, headerId: detailRule.id }); setBillingAdvancedLineDrawerOpen(true)
+            }}>Add rule line</Button>
+              {hasInactiveLines && <AntCheckbox checked={includeInactiveLines} onChange={event => setShowInactiveBillingLines(event.target.checked)}>Show inactive lines</AntCheckbox>}
+            </Space>
+            <DataTable rows={includeInactiveLines ? ruleLines : ruleLines.filter(row => row.isActive)} emptyText="No calculation lines for this rule." exportFileName="client-billing-advanced-lines" actions={row => <Space size={4} wrap>
+              <Button size="small" type="primary" onClick={() => { setBillingAdvancedLine(row); setBillingAdvancedLineDrawerOpen(true) }}>Edit</Button>
+              <Button size="small" danger onClick={() => setBillingDelete({ rule: detailRule, line: row })}>Hard delete</Button>
+            </Space>} columns={[{ key: 'displayGroup', label: 'Group' }, { key: 'lineType', label: 'Line type' }, { key: 'matchValue', label: 'Match' }, { key: 'baseType', label: 'Base type' }, { key: 'rateType', label: 'Rate type' }, { key: 'rateValue', label: 'Rate' }, { key: 'taxApplicable', label: 'GST', value: row => row.taxApplicable ? 'Yes' : 'No' }, { key: 'commissionApplicable', label: 'Service base', value: row => row.commissionApplicable ? 'Yes' : 'No' }, ...(includeInactiveLines ? [{ key: 'isActive', label: 'Status', value: (row: ClientBillingCostRuleLine) => row.isActive ? 'Active' : 'Inactive' }] : [])]} />
+          </Space>
+        </Drawer>}
+      {billingDelete && <Modal open title={billingDelete.line ? 'Permanently delete billing rule line?' : 'Permanently delete billing rule?'} okText="Delete permanently" cancelText="Cancel"
+        okButtonProps={{ danger: true }} confirmLoading={billingDelete.saving} cancelButtonProps={{ disabled: billingDelete.saving, autoFocus: true }}
+        closable={!billingDelete.saving} maskClosable={false} keyboard={!billingDelete.saving}
+        onCancel={() => { if (deletingBillingTarget.current !== (billingDelete.line ?? billingDelete.rule)) setBillingDelete(null) }} onOk={() => void deleteBillingRule()}>
+        {billingDelete.line ? <p>This permanently deletes line #{billingDelete.line.id} <strong>{[billingDelete.line.displayGroup, billingDelete.line.lineType, billingDelete.line.matchValue].filter(Boolean).join(' · ')}</strong> from <strong>{billingDelete.rule.ruleName}</strong> for <strong>{billingDelete.rule.clientName || `Client #${billingDelete.rule.clientId}`}</strong>.</p>
+          : <p>This permanently deletes <strong>{billingDelete.rule.ruleName}</strong> for <strong>{billingDelete.rule.clientName || `Client #${billingDelete.rule.clientId}`}</strong>, including all associated rule lines ({billingAdvancedLines.filter(line => line.headerId === billingDelete.rule.id).length}).</p>}
+        <p>Regenerating a billing report for an affected month uses the remaining rules and lines.</p>
+        {billingDelete.error && <Alert type="error" message={billingDelete.error} showIcon />}
+      </Modal>}
+      {billingRuleEditor && <ClientBillingRuleEditor rule={billingRuleEditor} lines={billingAdvancedLines}
+        components={billingComponents} clients={activeClients} locations={locations} fixedClientId={billingClientId}
+        onClose={() => setBillingRuleEditor(null)} onSaved={() => {
+          setBillingRuleEditor(null); notify('Billing rule saved.', 'success'); setLoadedScope(''); void load()
+        }} />}
       {renderBillingGuide()}
-      {billingAdvancedLineDrawerOpen && <div className="component-drawer-backdrop" onClick={() => setBillingAdvancedLineDrawerOpen(false)}><aside className="component-drawer" role="dialog" aria-modal="true" aria-label="Advanced costing rule line" onClick={event => event.stopPropagation()}><header><div><span className="eyebrow purple">Advanced costing</span><h3>{billingAdvancedLine.id ? 'Edit rule line' : 'Add rule line'}</h3><p>Rules are applied on processed payrun lines only. Payroll calculation remains untouched.</p></div><button type="button" onClick={() => setBillingAdvancedLineDrawerOpen(false)}>x</button></header><div className="component-drawer-form"><div className="component-drawer-note">Line type decides what the rule reads or creates. Match value must match that source. For Statutory Type, match value must match the Statutory type maintained in Salary Components.</div><InfoField label="Rule header" help="Contract header. It decides client, work location, effective dates, and GST rate."><Sel v={billingAdvancedLine.headerId || ''} set={value => setBillingAdvancedLine(current => ({ ...current, headerId: Number(refId(value) || 0) }))} a={billingAdvancedHeaders.map(item => `${item.id}:${item.ruleName} - ${item.clientName}`)} /></InfoField><InfoField label="Line type" help="What this line reads or creates: payroll totals, exact component, component category, statutory identity, fixed charge, or commission/service charge."><Sel v={billingAdvancedLine.lineType} set={value => setBillingAdvancedLine(current => ({ ...current, lineType: value }))} a={['Base Amount', 'Payroll Component', 'Component Category', 'Statutory Type', 'Fixed Charge', 'Commission']} /></InfoField><InfoField label="Match value" help="Important: for Statutory Type, this must match the Statutory type in Salary Components, such as PF Employer or ESI Employer."><Input value={billingAdvancedLine.matchValue} onChange={event => setBillingAdvancedLine(current => ({ ...current, matchValue: event.target.value }))} placeholder="PF Employer / ESI Employer / EPF_ER" /></InfoField><InfoField label="Base type" help="Processed Amount uses matched payroll line. Net Pay/Gross Pay use payrun totals. Billable Salary uses prior lines marked as service-charge base."><Sel v={billingAdvancedLine.baseType} set={value => setBillingAdvancedLine(current => ({ ...current, baseType: value }))} a={['Processed Amount', 'Net Pay', 'Gross Pay', 'Employer Cost', 'Billable Salary']} /></InfoField><InfoField label="Rate type" help="Actual takes the source amount as-is. Percent applies Rate value %. Fixed uses Rate value as absolute amount."><Sel v={billingAdvancedLine.rateType} set={value => setBillingAdvancedLine(current => ({ ...current, rateType: value }))} a={['Actual', 'Percent', 'Fixed']} /></InfoField><InfoField label="Rate value" help="Only used for Percent or Fixed. Example: 3.26 for service charge, 4.1666667 for PF admin based on employer PF."><Input type="number" min={0} step="0.01" value={billingAdvancedLine.rateValue} onChange={event => setBillingAdvancedLine(current => ({ ...current, rateValue: Number(event.target.value || 0) }))} /></InfoField><InfoField label="Display group" help="Report grouping label, for example Employer statutory, PF Admin, EDLI, Insurance, Service charges."><Input value={billingAdvancedLine.displayGroup} onChange={event => setBillingAdvancedLine(current => ({ ...current, displayGroup: event.target.value }))} /></InfoField><InfoField label="Sort order" help="Controls calculation and display order. Commission should usually come after all base lines."><Input type="number" value={billingAdvancedLine.sortOrder} onChange={event => setBillingAdvancedLine(current => ({ ...current, sortOrder: Number(event.target.value || 100) }))} /></InfoField><InfoField label="Flags" help="GST applies tax on this line. Service-charge base means this line amount will be included before calculating commission."><Space direction="vertical"><AntCheckbox checked={billingAdvancedLine.taxApplicable} onChange={event => setBillingAdvancedLine(current => ({ ...current, taxApplicable: event.target.checked }))}>GST applicable</AntCheckbox><AntCheckbox checked={billingAdvancedLine.commissionApplicable} onChange={event => setBillingAdvancedLine(current => ({ ...current, commissionApplicable: event.target.checked }))}>Include in service-charge base</AntCheckbox><AntCheckbox checked={billingAdvancedLine.isActive} onChange={event => setBillingAdvancedLine(current => ({ ...current, isActive: event.target.checked }))}>Active</AntCheckbox></Space></InfoField></div><footer><button type="button" className="secondary" onClick={() => setBillingAdvancedLineDrawerOpen(false)}>Cancel</button><button type="button" onClick={() => void saveAdvancedLine()}>Save rule line</button></footer></aside></div>}
+      {billingAdvancedLineDrawerOpen && <div className="component-drawer-backdrop" onClick={() => setBillingAdvancedLineDrawerOpen(false)}><aside className="component-drawer" role="dialog" aria-modal="true" aria-label="Advanced costing rule line" onClick={event => event.stopPropagation()}><header><div><span className="eyebrow purple">Advanced costing</span><h3>{billingAdvancedLine.id ? 'Edit rule line' : 'Add rule line'}</h3><p>Rules are applied on processed payrun lines only. Payroll calculation remains untouched.</p></div><button type="button" onClick={() => setBillingAdvancedLineDrawerOpen(false)}>x</button></header><div className="component-drawer-form"><div className="component-drawer-note">Line type decides what the rule reads or creates. Match value must match that source. For Statutory Type, match value must match the Statutory type maintained in Salary Components.</div><InfoField label="Rule header" help="Contract header. It decides client, work location, effective dates, and GST rate."><Sel v={billingAdvancedLine.headerId || ''} set={value => setBillingAdvancedLine(current => ({ ...current, headerId: Number(refId(value) || 0) }))} a={billingAdvancedHeaders.map(item => `${item.id}:${item.ruleName} - ${item.clientName}`)} /></InfoField><InfoField label="Line type" help="What this line reads or creates: payroll totals, exact component, component category, statutory identity, fixed charge, or commission/service charge."><Sel v={billingAdvancedLine.lineType} set={value => setBillingAdvancedLine(current => ({ ...current, lineType: value, baseType: value !== 'Commission' && percentOnly ? 'Processed Amount' : current.baseType, matchValue: value !== 'Commission' && componentBase ? '' : current.matchValue }))} a={['Base Amount', 'Payroll Component', 'Component Category', 'Statutory Type', 'Fixed Charge', 'Commission']} /></InfoField>{componentBase
+        ? <InfoField label="Salary component" help="Uses the selected component’s processed payroll amount."><AntSelect aria-label="Salary component" showSearch optionFilterProp="label" placeholder="Select salary component"
+          value={billingAdvancedLine.matchValue || undefined} options={billingComponentOptions(billingComponents, billingAdvancedLine.matchValue)} onChange={code => setBillingAdvancedLine(current => ({ ...current, matchValue: code }))} /></InfoField>
+        : <InfoField label="Match value" help="Important: for Statutory Type, this must match the Statutory type in Salary Components, such as PF Employer or ESI Employer."><Input value={billingAdvancedLine.matchValue} onChange={event => setBillingAdvancedLine(current => ({ ...current, matchValue: event.target.value }))} placeholder="PF Employer / ESI Employer / EPF_ER" /></InfoField>}<InfoField label="Base type" help="Processed Amount uses matched payroll line. Net Pay/Gross Pay use payrun totals. Billable Salary uses prior lines marked as service-charge base."><Sel v={billingAdvancedLine.baseType} set={changeLineBase} a={['Processed Amount', 'Net Pay', 'Gross Pay', 'Employer Cost', 'Billable Salary', ...(billingAdvancedLine.baseType === 'Basic Pay' ? ['Basic Pay'] : []), ...(billingAdvancedLine.lineType === 'Commission' && (billingComponents.length || componentBase) ? ['Salary Component'] : [])]} /></InfoField><InfoField label="Rate type" help="Actual takes the source amount as-is. Percent applies Rate value %. Fixed uses Rate value as absolute amount."><Sel v={billingAdvancedLine.rateType} set={value => setBillingAdvancedLine(current => ({ ...current, rateType: value }))} a={percentOnly ? ['Percent'] : ['Actual', 'Percent', 'Fixed']} /></InfoField><InfoField label="Rate value" help="Only used for Percent or Fixed. Example: 3.26 for service charge, 4.1666667 for PF admin based on employer PF."><Input type="number" min={0} step="0.01" value={billingAdvancedLine.rateValue} onChange={event => setBillingAdvancedLine(current => ({ ...current, rateValue: Number(event.target.value || 0) }))} /></InfoField><InfoField label="Display group" help="Report grouping label, for example Employer statutory, PF Admin, EDLI, Insurance, Service charges."><Input value={billingAdvancedLine.displayGroup} onChange={event => setBillingAdvancedLine(current => ({ ...current, displayGroup: event.target.value }))} /></InfoField><InfoField label="Sort order" help="Controls calculation and display order. Commission should usually come after all base lines."><Input type="number" value={billingAdvancedLine.sortOrder} onChange={event => setBillingAdvancedLine(current => ({ ...current, sortOrder: Number(event.target.value || 100) }))} /></InfoField><InfoField label="Flags" help="GST applies tax on this line. Service-charge base means this line amount will be included before calculating commission."><Space direction="vertical"><AntCheckbox checked={billingAdvancedLine.taxApplicable} onChange={event => setBillingAdvancedLine(current => ({ ...current, taxApplicable: event.target.checked }))}>GST applicable</AntCheckbox><AntCheckbox checked={billingAdvancedLine.commissionApplicable} onChange={event => setBillingAdvancedLine(current => ({ ...current, commissionApplicable: event.target.checked }))}>Include in service-charge base</AntCheckbox><AntCheckbox checked={billingAdvancedLine.isActive} onChange={event => setBillingAdvancedLine(current => ({ ...current, isActive: event.target.checked }))}>Active</AntCheckbox></Space></InfoField></div><footer><button type="button" className="secondary" onClick={() => setBillingAdvancedLineDrawerOpen(false)}>Cancel</button><button type="button" onClick={() => void saveAdvancedLine()}>Save rule line</button></footer></aside></div>}
     </AntCard>
   }
   const componentRows = setup.salaryComponents.filter(item => item.category === componentTab)
@@ -1163,11 +1332,16 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
       />
     </AntCard>
   }
+  if (tab === 'Organization' && organizationTab === 'Invoice details' && canEditInvoiceIssuer)
+    return <AntCard size="small" className="settings-panel organization-settings-page" aria-label="Organization configuration">
+      <PageTabs items={visibleOrganizationTabs} value={organizationTab} onChange={setOrganizationTab} label="Organization sections" />
+      <OrganizationInvoiceSettings />
+    </AntCard>
   if (!managesOwnData && loadGroup !== 'Payslip Templates' && loadedScope !== dataScope) return loadError
     ? <Alert type="error" message={loadError} action={<Button onClick={() => void load()}>Retry</Button>} />
     : <div role="status">Loading settings…</div>
-  return <form id={settingsFormId} className={pfPolicyTab ? 'pf-policy-settings-page' : undefined} onSubmit={event => { if (managesOwnData || pfPolicyTab || tab === 'Clients' || tab === 'Salary Templates' || tab === 'Payslip Templates' && payslip.theme === excelPayslipTheme) event.preventDefault(); else void saveAll(event) }}>
-    {tab === 'Organization' && <AntCard size="small" className="settings-panel organization-settings-page" aria-label="Organization configuration"><PageTabs items={organizationTabs} value={organizationTab} onChange={setOrganizationTab} label="Organization sections" />{renderOrganizationBody()}</AntCard>}
+  return <form id={settingsFormId} className={pfPolicyTab ? 'pf-policy-settings-page' : undefined} onSubmit={event => { if (managesOwnData || pfPolicyTab || tab === 'Client Billing Configuration' || tab === 'Clients' || tab === 'Salary Templates' || tab === 'Payslip Templates' && payslip.theme === excelPayslipTheme) event.preventDefault(); else void saveAll(event) }}>
+    {tab === 'Organization' && <AntCard size="small" className="settings-panel organization-settings-page" aria-label="Organization configuration"><PageTabs items={visibleOrganizationTabs} value={organizationTab} onChange={setOrganizationTab} label="Organization sections" />{renderOrganizationBody()}</AntCard>}
     {tab === 'Clients' && <>
       <PageHeaderPortal slot="clients-view-controls">
         <Segmented aria-label="Client display view" options={[{ value: 'Cards', label: 'Card view' }, { value: 'Table', label: 'Table view' }]} value={clientView}
@@ -1200,9 +1374,13 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
         <Form component="div" layout="vertical" className="settings-quick-form"><Form.Item label="Client logo"><FileDropZone accept="image/png,image/jpeg,image/webp" title="Drop client logo here or browse" hint="PNG, JPG or WebP, up to 1 MB." onFile={uploadClientLogo} preview={client.logoDataUrl ? <img className="client-logo-preview" src={client.logoDataUrl} alt="Client logo preview" /> : undefined} />{client.logoDataUrl && <Button className="client-logo-remove" onClick={() => setClient({ ...client, logoDataUrl: '' })}>Remove logo</Button>}</Form.Item><Form.Item label="Client name" required><Input value={client.name} onChange={event => setClient({ ...client, name: event.target.value })} /></Form.Item><Form.Item label="Code"><Input value={client.code} onChange={event => setClient({ ...client, code: event.target.value })} /></Form.Item><Form.Item label="Contact"><Input value={client.contactPerson} onChange={event => setClient({ ...client, contactPerson: event.target.value })} /></Form.Item><Form.Item label="Email"><Input value={client.email} onChange={event => setClient({ ...client, email: event.target.value })} /></Form.Item><Form.Item label="Phone"><Input value={client.phone} onChange={event => setClient({ ...client, phone: event.target.value })} /></Form.Item><Form.Item label="Address"><Input value={client.address} onChange={event => setClient({ ...client, address: event.target.value })} /></Form.Item><Divider /><Row justify="end"><Space><Button onClick={() => setClient(client0)}>Reset</Button><Button type="primary" onClick={saveClient}>{client.id ? 'Update client' : 'Add client'}</Button></Space></Row></Form>
       </Drawer>
     </>}
-    {tab === 'Work Locations' && <><AntCard size="small" className="settings-panel settings-table-panel" aria-label="Work-location master"><div className="component-table-head"><div><b>Work-location master</b><span>Maintain operating locations, state/city, GST, and primary-location flags.</span></div><Space className="settings-master-actions" size={8} wrap><Button onClick={() => openLocationRules()}>Salary component rules</Button><Button className="settings-toolbar-secondary" icon={<DownloadOutlined />} onClick={downloadLocationTemplate}>Template</Button><label className={`settings-upload-action ${!locationTemplateDownloaded ? 'disabled' : ''}`} title={locationTemplateDownloaded ? 'Upload Excel or CSV' : 'Download template first'}><input type="file" disabled={!locationTemplateDownloaded} accept=".xlsx,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv" onChange={event => { void uploadWorkLocations(event.target.files?.[0] ?? null); event.currentTarget.value = '' }} /><UploadOutlined />Bulk upload</label><Button type="primary" icon={<PlusOutlined />} onClick={() => { setLocation(newLocation); setLocationDrawerOpen(true) }}>Add work location</Button></Space></div><DataTable rows={locations.filter(item => item.isActive && (!requestedLocationClient || item.clientId === requestedLocationClient.id))} columns={[{ key: 'clientName', label: 'Client', value: row => row.clientName || clients.find(item => item.id === row.clientId)?.name || '-' }, { key: 'name', label: 'Location' }, { key: 'city', label: 'City' }, { key: 'state', label: 'State' }, { key: 'salaryCityCategory', label: 'Salary city category', value: row => row.salaryCityCategoryError ? 'Unavailable' : salaryCityCategoryLabel(row.salaryCityCategory) }, { key: 'postalCode', label: 'PIN' }, { key: 'gstin', label: 'GST Number' }, { key: 'isPrimary', label: 'Primary', render: item => item.isPrimary ? 'Yes' : 'No' }]} actions={row => <Space size={6}><Button size="small" type="primary" onClick={() => { setLocation(row); setLocationDrawerOpen(true) }}>Edit</Button><Button size="small" onClick={() => openLocationRules(row.clientId, row.id)}>Salary rules</Button><Button size="small" danger onClick={() => void deleteLocation(row)}>Delete</Button></Space>} /></AntCard><Drawer className="settings-master-drawer work-location-master-drawer" title={<div className="settings-drawer-title"><span>Work location</span><h3>{location.id ? 'Edit work location' : 'Add work location'}</h3><p>Maintain client location, address, GST, and primary-location details.</p></div>} open={locationDrawerOpen} width="min(760px, 100vw)" contentWrapperStyle={{ maxWidth: '100vw' }} onClose={() => { setLocationDrawerOpen(false); setLocation(location0) }} destroyOnClose><Form component="div" layout="vertical" className="settings-quick-form"><Form.Item label="Client" required><Sel v={location.clientId || ''} set={applyLocationClient} a={clients.map(clientChoice)} /></Form.Item><Form.Item label="Location name" required><Input value={location.name} onChange={event => setLocation({ ...location, name: event.target.value })} placeholder="Head Office / WFH - Employee Name" /></Form.Item><Row gutter={12}><Col xs={24} md={12}><Form.Item label="State"><Sel v={location.state} set={value => setLocation({ ...location, state: value, city: '' })} a={stateOptions} /></Form.Item></Col><Col xs={24} md={12}><Form.Item label="City"><CitySelectWithAdd value={location.city} stateName={location.state} options={cityOptions(location.state)} onChange={value => setLocation({ ...location, city: value })} onAddCity={addCityForSelectedState} /></Form.Item></Col></Row><Row gutter={12}><Col xs={24} md={12}><WorkLocationSalaryCategory value={location.salaryCityCategory} error={location.salaryCityCategoryError} onChange={value => setLocation({ ...location, salaryCityCategory: value })} /></Col></Row><Row gutter={12}><Col xs={24} md={12}><Form.Item label="PIN code"><Input value={location.postalCode} onChange={event => setLocation({ ...location, postalCode: event.target.value.replace(/\D/g, '').slice(0, 6) })} /></Form.Item></Col><Col xs={24} md={12}><Form.Item label="GST Number"><Input value={location.gstin} onChange={event => setLocation({ ...location, gstin: event.target.value.toUpperCase() })} /></Form.Item></Col></Row><Form.Item label="Address"><Input value={location.address} onChange={event => setLocation({ ...location, address: event.target.value })} /></Form.Item><Form.Item><Space direction="vertical"><AntCheckbox checked={location.isPrimary} onChange={event => setLocation({ ...location, isPrimary: event.target.checked })}>Primary work location</AntCheckbox><AntCheckbox checked={location.isActive} onChange={event => setLocation({ ...location, isActive: event.target.checked })}>Active</AntCheckbox></Space></Form.Item><Divider />{location.id > 0 && <Button onClick={() => openLocationRules(location.clientId, location.id)}>Salary component rules</Button>}<Row justify="end"><Space><Button onClick={() => setLocation(location0)}>Reset</Button><Button type="primary" onClick={saveLocation}>{location.id ? 'Update location' : 'Add location'}</Button></Space></Row></Form></Drawer></>}
+    {tab === 'Work Locations' && <><PageHeaderPortal slot="work-locations-client-controls"><label className="payslip-settings-client-control"><span>Client</span><AntSelect aria-label="Work locations client" value={requestedLocationClient?.id} placeholder="All clients" allowClear={!payslipFixedClientId} disabled={!!payslipFixedClientId} {...clientSelectProps(clients.map(item => ({ ...clientChoice(item), value: item.id })))} onChange={id => setSearchParams(current => { const next = new URLSearchParams(current); if (id) next.set('clientId', String(id)); else next.delete('clientId'); return next }, { replace: true })} /></label></PageHeaderPortal><AntCard size="small" className="settings-panel settings-table-panel" aria-label="Work-location master"><div className="component-table-head"><div><b>Work-location master</b><span>Maintain operating locations, state/city, GST, and primary-location flags.</span></div><Space className="settings-master-actions" size={8} wrap><Button onClick={() => openLocationRules()}>Salary component rules</Button><Button className="settings-toolbar-secondary" icon={<DownloadOutlined />} onClick={downloadLocationTemplate}>Template</Button><Button icon={<DownloadOutlined />} loading={exportingSites} disabled={!requestedLocationClient} title={requestedLocationClient ? undefined : 'Select a client to export its sites'} onClick={() => void exportSiteCategories()}>Export site categories</Button><label className="settings-upload-action" title="Upload Excel or CSV"><input type="file" accept=".xlsx,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv" onChange={event => { void uploadWorkLocations(event.target.files?.[0] ?? null); event.currentTarget.value = '' }} /><UploadOutlined />Bulk upload</label><Button type="primary" icon={<PlusOutlined />} onClick={() => { setLocation(newLocation); setLocationDrawerOpen(true) }}>Add work location</Button></Space></div><DataTable rows={locations.filter(item => item.isActive && (!requestedLocationClient || item.clientId === requestedLocationClient.id))} columns={[{ key: 'clientName', label: 'Client', value: row => row.clientName || clients.find(item => item.id === row.clientId)?.name || '-' }, { key: 'name', label: 'Location' }, { key: 'city', label: 'City' }, { key: 'state', label: 'State' }, { key: 'salaryCityCategory', label: 'Salary city category', value: row => row.salaryCityCategoryError ? 'Unavailable' : salaryCityCategoryLabel(row.salaryCityCategory) }, { key: 'hardshipCategory', label: 'Hardship category', value: row => row.salaryCityCategoryError ? 'Unavailable' : row.hardshipCategory || 'Not set' }, { key: 'postalCode', label: 'PIN' }, { key: 'gstin', label: 'GST Number' }, { key: 'isPrimary', label: 'Primary', render: item => item.isPrimary ? 'Yes' : 'No' }]} actions={row => <Space size={6}><Button size="small" type="primary" onClick={() => { setLocation(row); setLocationDrawerOpen(true) }}>Edit</Button><Button size="small" onClick={() => openLocationRules(row.clientId, row.id)}>Salary rules</Button><Button size="small" danger onClick={() => void deleteLocation(row)}>Delete</Button></Space>} /></AntCard><Drawer className="settings-master-drawer work-location-master-drawer" title={<div className="settings-drawer-title"><span>Work location</span><h3>{location.id ? 'Edit work location' : 'Add work location'}</h3><p>Maintain client location, address, GST, and primary-location details.</p></div>} open={locationDrawerOpen} width="min(760px, 100vw)" contentWrapperStyle={{ maxWidth: '100vw' }} onClose={() => { setLocationDrawerOpen(false); setLocation(location0) }} destroyOnClose><Form component="div" layout="vertical" className="settings-quick-form"><Form.Item label="Client" required><Sel v={location.clientId || ''} set={applyLocationClient} a={clients.map(clientChoice)} /></Form.Item><Form.Item label="Location name" required><Input value={location.name} onChange={event => setLocation({ ...location, name: event.target.value })} placeholder="Head Office / WFH - Employee Name" /></Form.Item><Row gutter={12}><Col xs={24} md={12}><Form.Item label="State"><Sel v={location.state} set={value => setLocation({ ...location, state: value, city: '' })} a={stateOptions} /></Form.Item></Col><Col xs={24} md={12}><Form.Item label="City"><CitySelectWithAdd value={location.city} stateName={location.state} options={cityOptions(location.state)} onChange={value => setLocation({ ...location, city: value })} onAddCity={addCityForSelectedState} /></Form.Item></Col></Row><Row gutter={12}><Col xs={24} md={12}><WorkLocationSalaryCategory value={location.salaryCityCategory} error={location.salaryCityCategoryError} onChange={value => setLocation({ ...location, salaryCityCategory: value })} /></Col><Col xs={24} md={12}><WorkLocationHardshipCategory clientId={location.clientId} value={location.hardshipCategory} disabled={!!location.salaryCityCategoryError} onChange={value => setLocation({ ...location, hardshipCategory: value })} /></Col></Row><Row gutter={12}><Col xs={24} md={12}><Form.Item label="PIN code"><Input value={location.postalCode} onChange={event => setLocation({ ...location, postalCode: event.target.value.replace(/\D/g, '').slice(0, 6) })} /></Form.Item></Col><Col xs={24} md={12}><Form.Item label="GST Number"><Input value={location.gstin} onChange={event => setLocation({ ...location, gstin: event.target.value.toUpperCase() })} /></Form.Item></Col></Row><Form.Item label="Address"><Input value={location.address} onChange={event => setLocation({ ...location, address: event.target.value })} /></Form.Item><Form.Item><Space direction="vertical"><AntCheckbox checked={location.isPrimary} onChange={event => setLocation({ ...location, isPrimary: event.target.checked })}>Primary work location</AntCheckbox><AntCheckbox checked={location.isActive} onChange={event => setLocation({ ...location, isActive: event.target.checked })}>Active</AntCheckbox></Space></Form.Item><Divider />{location.id > 0 && <Button onClick={() => openLocationRules(location.clientId, location.id)}>Salary component rules</Button>}<Row justify="end"><Space><Button onClick={() => setLocation(location0)}>Reset</Button><Button type="primary" onClick={saveLocation}>{location.id ? 'Update location' : 'Add location'}</Button></Space></Row></Form></Drawer></>}
     <Drawer title="Location rules" open={!!locationRulesTarget} width="min(1180px, 100vw)" contentWrapperStyle={{ maxWidth: '100vw' }} onClose={closeLocationRules} maskClosable={!locationRulesSaving} closable={!locationRulesSaving} destroyOnClose>
-      {locationRulesTarget && <><Form component="div" layout="vertical"><Form.Item label="Client">{payslipFixedClientId || locationRulesTarget.componentIds ? <Tag>{clients.find(item => item.id === locationRulesTarget.clientId)?.name || `Client #${locationRulesTarget.clientId}`}</Tag> : <Sel v={locationRulesTarget.clientId || ''} set={value => { if (!locationRulesSaving && (!locationRulesDirty || window.confirm('Discard unsaved location salary rules?'))) { setLocationRulesDirty(false); setLocationRulesTarget({ clientId: Number(refId(value)) }) } }} a={clients.map(clientChoice)} />}</Form.Item></Form><LocationSalaryRulesEditor key={locationRulesTarget.clientId} clientId={locationRulesTarget.clientId} workLocationId={locationRulesTarget.workLocationId} componentIds={locationRulesTarget.componentIds} templateLines={locationRulesTarget.templateLines} templateId={locationRulesTarget.templateId} templates={salaryTemplatesForVisibleClients(setup.salaryStructures, activeClientIds)} locations={locations} components={setup.salaryComponents} onDirtyChange={setLocationRulesDirty} onBusyChange={setLocationRulesSaving} /></>}
+      {locationRulesTarget && <><Form component="div" layout="vertical"><Form.Item label="Client">{payslipFixedClientId || locationRulesTarget.componentIds ? <Tag>{clients.find(item => item.id === locationRulesTarget.clientId)?.name || `Client #${locationRulesTarget.clientId}`}</Tag> : <Sel v={locationRulesTarget.clientId || ''} set={value => { if (!locationRulesSaving && (!locationRulesDirty || window.confirm('Discard unsaved location salary rules?'))) { setLocationRulesDirty(false); setLocationRulesTarget({ clientId: Number(refId(value)) }) } }} a={clients.map(clientChoice)} />}</Form.Item></Form><LocationSalaryRulesEditor key={locationRulesTarget.clientId} clientId={locationRulesTarget.clientId} workLocationId={locationRulesTarget.workLocationId} componentIds={locationRulesTarget.componentIds} templateLines={locationRulesTarget.templateLines} templateId={locationRulesTarget.templateId} templates={salaryTemplatesForVisibleClients(setup.salaryStructures, activeClientIds)} locations={locations} components={setup.salaryComponents} onSaved={saved => {
+        const labels = new Map(saved.locations.map(site => [site.workLocationId, site.hardshipCategory || '']))
+        const sync = (site: WorkLocation) => site.clientId === saved.clientId ? { ...site, hardshipCategory: labels.get(site.id) || '' } : site
+        setLocations(rows => rows.map(sync)); setLocation(sync)
+      }} onDirtyChange={setLocationRulesDirty} onBusyChange={setLocationRulesSaving} /></>}
     </Drawer>
     {tab === 'Dropdown Masters' && <>
       <AntCard size="small" className="settings-panel settings-table-panel" aria-label="Dropdown value register">
@@ -1252,43 +1430,49 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
       notify([deleted > 0 ? `${deleted} salary templates deleted.` : '', unlinked > 0 ? `${unlinked} shared template links removed.` : ''].filter(Boolean).join(' '))
     }} saveTemplate={saveStructure} saving={templateSaving} templateDownloaded={salaryTemplateDownloaded} onDownloadTemplate={downloadSalaryTemplateTemplate} onUploadTemplate={uploadSalaryTemplates} />}
     {tab === 'Payslip Templates' && <AntCard size="small" className="settings-panel payslip-settings-workspace">
-      <PageHeaderPortal slot="payslip-settings-client-controls"><label className="payslip-settings-client-control"><span>Client</span><AntSelect aria-label="Payslip setup client" value={payslipClientId || undefined} disabled={payslipSaving || !payslipReady || !!payslipFixedClientId} placeholder="Select client" {...clientSelectProps(clients.map(item => ({ ...clientChoice(item), available: payslipReadyClientIds.has(item.id), hint: payslipReadyClientIds.has(item.id) ? 'Salary template configured' : 'Create salary template first' })))} onChange={value => selectPayslipClient(String(value))} /></label></PageHeaderPortal>
-      <PageHeaderPortal slot="payslip-settings-page-controls"><Space wrap>{payslipFixedClientId > 0 && <Tag color={canCreatePayslip ? "green" : undefined}>{canCreatePayslip ? "Salary template configured" : "Salary template needed"}</Tag>}<Button icon={<CopyOutlined />} disabled={payslipSaving || !canCreatePayslip || !setup.payslipTemplates.length} onClick={() => setPayslipCopyDialog({})}>Create similar</Button><Button type="primary" icon={<PlusOutlined />} disabled={payslipSaving || !canCreatePayslip} onClick={() => { setPayslipCopySeed(null); setPayslip(newExcelPayslipDraft(String(payslipClientId))); setPayslipDesignRevision(current => current + 1) }}>New template</Button></Space></PageHeaderPortal>
-      {!payslipClientId && <Alert type="info" showIcon message="Select a client above to configure its payslip." />}
-      {payslipClientId > 0 && !payslipReadyClientIds.has(payslipClientId) && <Alert type="info" showIcon message="Create this client’s salary template first" description="Payslip fields and amounts come after its salary template is configured." action={<Button href={`/settings/salary-templates?clientId=${payslipClientId}`}>Open salary templates</Button>} />}
+      <PageHeaderPortal slot="payslip-settings-client-controls"><label className="payslip-settings-client-control"><span>Client</span><AntSelect aria-label="Payslip setup client" value={payslipClientId || undefined} allowClear={!payslipFixedClientId} disabled={payslipSaving || !payslipReady || !!payslipFixedClientId} placeholder="Select client" {...clientSelectProps(clients.map(item => ({ ...clientChoice(item), available: payslipReadyClientIds.has(item.id), hint: payslipReadyClientIds.has(item.id) ? 'Salary template configured' : 'Create salary template first' })))} onChange={value => selectPayslipClient(String(value ?? ''))} /></label></PageHeaderPortal>
+      <PageHeaderPortal slot="payslip-settings-page-controls"><Space wrap>{payslipFixedClientId > 0 && <Tag color={canCreatePayslip ? "green" : undefined}>{canCreatePayslip ? "Salary template configured" : "Salary template needed"}</Tag>}<Button icon={<CopyOutlined />} disabled={payslipSaving || !canCreatePayslip || !visiblePayslipTemplates.length} onClick={() => setPayslipCopyDialog({})}>Create similar</Button><Button type="primary" icon={<PlusOutlined />} disabled={payslipSaving || !canCreatePayslip} onClick={() => { setPayslipCopySeed(null); setPayslip({ ...newExcelPayslipDraft(String(payslipClientId)), name: '', active: !activePayslip }); setPayslipDesignRevision(current => current + 1) }}>New template</Button></Space></PageHeaderPortal>
+      {payslipReady && (!payslipClientId || !canCreatePayslip && !payslip.id) && <PayslipDesignerWorkspace
+        preview={<LegacyPayslipSample template={payslip0} org={org} clientName={payslipClientId ? clientName(String(payslipClientId)) : '{Client}'} components={[]} />}>
+        {!payslipClientId ? <Alert type="info" showIcon message="Select a client above to configure its payslip." />
+          : <Alert type="info" showIcon message="Create this client’s salary template first" action={<Button href={`/settings/salary-templates?clientId=${payslipClientId}`}>Open salary templates</Button>} />}
+      </PayslipDesignerWorkspace>}
       {payslipClientId > 0 && (canCreatePayslip || payslip.id > 0) && <section className="payslip-template-settings-form">
-        <div className="grid">
-          <F l="Template name"><input disabled={payslipSaving} value={payslip.name} onChange={event => setPayslip({ ...payslip, name: event.target.value })} /></F>
-          <F l="Theme"><SearchSelect value={payslip.theme} disabled={payslipSaving || managedPayslip} onChange={value => { setPayslipCopySeed(null); setPayslip({ ...payslip, theme: value }) }} options={['Classic', 'Modern', 'Compact', excelPayslipTheme].map(value => ({ value, label: value }))} /></F>
-          <F l="Show logo"><input type="checkbox" disabled={payslipSaving} checked={payslip.showLogo} onChange={event => setPayslip({ ...payslip, showLogo: event.target.checked })} /></F>
-          <F l="Show client"><input type="checkbox" disabled={payslipSaving} checked={payslip.showClient} onChange={event => setPayslip({ ...payslip, showClient: event.target.checked })} /></F>
-          <F l="Show YTD"><input type="checkbox" disabled={payslipSaving} checked={payslip.showYtd} onChange={event => setPayslip({ ...payslip, showYtd: event.target.checked })} /></F>
-          <F l="Show bank info"><input type="checkbox" disabled={payslipSaving} checked={payslip.showBank} onChange={event => setPayslip({ ...payslip, showBank: event.target.checked })} /></F>
-          <F l="Active"><input type="checkbox" disabled={payslipSaving} checked={payslip.active} onChange={event => setPayslip({ ...payslip, active: event.target.checked })} /></F>
-          <F l="Footer note" w><input disabled={payslipSaving} value={payslip.note} onChange={event => setPayslip({ ...payslip, note: event.target.value })} /></F>
-          {payslip.theme !== excelPayslipTheme && <button type="button" disabled={payslipSaving || !payslipReady} onClick={() => void savePayslip()}>{payslipSaving ? 'Saving...' : 'Add / Update template'}</button>}
-        </div>
         {payslip.theme === excelPayslipTheme
-          ? <ExcelPayslipDesignEditor key={refId(payslip.clientId) + ':' + payslip.id + ':' + payslipDesignRevision} template={{ ...payslip, clientId: payslipClientId, theme: 'Excel Payslip' }} copySeed={payslip.id === 0 ? payslipCopySeed ?? undefined : undefined} salaryTemplates={payslipSalaryTemplates} components={setup.salaryComponents} clients={clients} organizationName={org.name} logoDataUrl={org.logoDataUrl} onBusyChange={setPayslipSaving} onSaved={saved => void onPayslipDesignSaved(saved)} />
-           : <>
+          ? <ExcelPayslipDesignEditor key={refId(payslip.clientId) + ':' + payslip.id + ':' + payslipDesignRevision} duplicateName={duplicatePayslipName} template={{ ...payslip, clientId: payslipClientId, theme: 'Excel Payslip' }} copySeed={payslip.id === 0 ? payslipCopySeed ?? undefined : undefined} salaryTemplates={payslipSalaryTemplates} components={setup.salaryComponents} clients={clients} organizationName={org.name} logoDataUrl={org.logoDataUrl} onBusyChange={setPayslipSaving} onSaved={onPayslipSaved}>
+              {payslipPresentationFields()}
+            </ExcelPayslipDesignEditor>
+          : <PayslipDesignerWorkspace preview={legacyPayslipSample(payslip)}>
+            {payslipPresentationFields()}
             <div className="payslip-design-simulator-toolbar"><label><span>Salary template for simulation</span><AntSelect aria-label="Legacy payslip simulation salary template" value={legacyPayslipSalary ? String(legacyPayslipSalary.id) : undefined} showSearch optionFilterProp="label" placeholder="Select salary template / location" options={payslipSalaryTemplates.map(value => ({ value: String(value.id), label: value.name }))} onChange={setLegacyPayslipSalaryId} /></label><Button type="primary" disabled={!legacyPayslipSalary || payslipSaving} onClick={() => setLegacyPayslipSimulationOpen(true)}>Simulate & preview payslip</Button></div>
-            <details className="payslip-legacy-layout-sample"><summary>Legacy layout sample (synthetic values)</summary>{legacyPayslipSample(payslip)}</details>
             {legacyPayslipSimulationOpen && legacyPayslipSalary && <PayrollSimulation template={legacyPayslipSalary} components={setup.salaryComponents} clients={clients} fixedClientId={payslipClientId} onClose={() => setLegacyPayslipSimulationOpen(false)} />}
-          </>}
+          </PayslipDesignerWorkspace>}
       </section>}
       <Divider orientation="left">Saved payslip designs</Divider>
-      <DataTable rows={savedPayslipRows} actionsWidth={285} actions={row => <Space wrap size={6}>
-        <Button size="small" disabled={payslipSaving} onClick={() => { setPayslipCopySeed(null); setPayslip(row); setPayslipDesignRevision(current => current + 1) }}>Edit</Button>
+      <DataTable rows={savedPayslipRows} actionsWidth={345} actions={row => <Space wrap size={6}>
+        <Button size="small" disabled={payslipSaving || !payslipOwnerId(row)} onClick={() => { setPayslipCopySeed(null); setPayslip(row); setPayslipDesignRevision(current => current + 1) }}>Edit</Button>
         <Button size="small" icon={<EyeOutlined />} onClick={() => setPreviewPayslipId(row.id)}>Preview</Button>
         <Button size="small" icon={<CopyOutlined />} disabled={payslipSaving || !canCreatePayslip} onClick={() => setPayslipCopyDialog({ sourceId: row.id })}>Create similar</Button>
-      </Space>} columns={[{ key: 'name', label: 'Template' }, { key: 'clientId', label: 'Client', value: row => clientName(row.clientId) }, { key: 'theme', label: 'Theme' }, { key: 'active', label: 'Status', render: item => item.active ? 'Active' : 'Inactive' }]} />
-      {previewPayslip && <Modal open title={`Preview · ${previewPayslip.name}`} width={850} onCancel={() => setPreviewPayslipId(null)} footer={<Button onClick={() => setPreviewPayslipId(null)}>Close</Button>}>
+        {canDeletePayslip(row) && <Button size="small" danger disabled={payslipSaving || !payslipReady} onClick={() => setDeletePayslipId(row.id)}>Hard delete</Button>}
+      </Space>} columns={[{ key: 'name', label: 'Template' }, { key: 'clientId', label: 'Client', value: row => payslipOwnerId(row) ? clientName(row.clientId) : 'All clients' }, { key: 'theme', label: 'Theme' }, { key: 'active', label: 'Status', value: row => {
+        if (!row.active) return 'Inactive'
+        const current = currentPayslipIds.get(payslipOwnerId(row))
+        if (row.id !== current) return `Superseded by #${current}`
+        return payslipOwnerId(row) ? `Active for client · #${row.id}` : `Active default · #${row.id}`
+      } }]} />
+      {previewPayslip && !payslipToDelete && <Modal open title={`Preview · ${previewPayslip.name} · #${previewPayslip.id}`} width={850} onCancel={() => setPreviewPayslipId(null)} footer={<>
+        {canDeletePayslip(previewPayslip) && <Button danger disabled={payslipSaving || !payslipReady} onClick={() => setDeletePayslipId(previewPayslip.id)}>Hard delete</Button>}
+        <Button onClick={() => setPreviewPayslipId(null)}>Close</Button></>}>
         <p>{clientName(previewPayslip.clientId)} · Sample payslip with illustrative values</p>
         {previewPayslip.theme === excelPayslipTheme
           ? <SavedPayslipDesignSample key={previewPayslip.id} clientId={Number(refId(previewPayslip.clientId))} templateId={previewPayslip.id} />
           : legacyPayslipSample(previewPayslip)}
       </Modal>}
-      <PayslipTemplateCopyDialog open={!!payslipCopyDialog} initialSourceId={payslipCopyDialog?.sourceId} templates={setup.payslipTemplates.filter(item => !item.clientId || activeClientIds.has(refId(item.clientId)))} clients={clients} targetClientIds={[...payslipReadyClientIds]} targetClientId={payslipClientId} fixedTargetClientId={payslipFixedClientId || undefined} onClose={() => setPayslipCopyDialog(null)} onUse={(draft, seed) => { setPayslip(draft); setPayslipCopySeed(seed); setPayslipDesignRevision(current => current + 1); setPayslipCopyDialog(null); notify('Independent payslip draft created. Review it and save, or edit it first.') }} />
+      {payslipToDelete && canDeletePayslip(payslipToDelete) && <PayslipTemplateDeleteDialog key={payslipToDelete.id}
+        id={payslipToDelete.id} name={payslipToDelete.name} clientId={payslipOwnerId(payslipToDelete)}
+        clientName={payslipOwnerId(payslipToDelete) ? clientName(payslipToDelete.clientId) : 'All clients'}
+        onClose={() => setDeletePayslipId(null)} onDeleted={() => onPayslipDeleted(payslipToDelete)} />}
+      <PayslipTemplateCopyDialog open={!!payslipCopyDialog} initialSourceId={payslipCopyDialog?.sourceId} templates={visiblePayslipTemplates} clients={clients} targetClientIds={[...payslipReadyClientIds]} targetClientId={payslipClientId} fixedTargetClientId={payslipFixedClientId || undefined} onClose={() => setPayslipCopyDialog(null)} onUse={(draft, seed) => { setPayslip(draft); setPayslipCopySeed(seed); setPayslipDesignRevision(current => current + 1); setPayslipCopyDialog(null); notify('Independent payslip draft created. Review it and save, or edit it first.') }} />
     </AntCard>}
     {!pfPolicyTab && !['Clients', 'Client Billing Configuration', 'Travel & Expense Policies', 'Notifications', 'AI Integration', 'Attendance API Integrator', 'Scheduled Jobs', 'Attachments', 'Salary Components', 'Salary Templates', 'Payslip Templates', 'Work Locations', 'Dropdown Masters', 'ESS Settings'].includes(tab) && <PageFooterPortal><div className="actions"><p>Structures are client-wise. Components are global.</p><button form={settingsFormId} disabled={saving}>{saving ? 'Saving...' : 'Save settings'}</button></div></PageFooterPortal>}
     <BulkUploadProgressModal open={clientUpload.open} title="Client bulk upload" state={clientUpload.state} percent={clientUpload.percent} summary={clientUpload.summary} onClose={() => setClientUpload(current => ({ ...current, open: false }))} />

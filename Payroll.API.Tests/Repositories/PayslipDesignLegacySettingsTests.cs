@@ -1,13 +1,138 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Dapper;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
 using MySqlConnector;
+using Payroll.API.Models;
 using Payroll.API.Repositories;
+using Payroll.API.Services;
 
 namespace Payroll.API.Tests.Repositories;
 
 public sealed class PayslipDesignLegacySettingsTests
 {
+    [LocalWorkflowScopeDatabaseFact]
+    public async Task Hard_delete_rechecks_the_preview_and_removes_only_the_reviewed_duplicate()
+    {
+        await using var f = await Fixture.CreateAsync();
+        await f.Db.ExecuteAsync("""
+            INSERT INTO clients VALUES (72,TRUE);
+            INSERT INTO paysliptemplates(Id,ClientId,ClientRef,Name,Active)
+            VALUES (301,72,'72','Standard Payslip',TRUE),(302,72,'72','Standard Payslip',TRUE);
+            """);
+        var repo = f.PresentationRepository();
+        var actor = new AuthUser { Id = 11, IsActive = true, ClientId = 72, Permissions = ["settings.manage"] };
+        var evidence = await f.WitnessAsync(exceptRetiredIds: true);
+        var preview = await repo.DeletePreviewAsync(301, 72, actor);
+        Assert.Empty(preview.Blockers);
+        await f.Db.ExecuteAsync("UPDATE paysliptemplates SET Name='Renamed duplicate' WHERE Id=301");
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            repo.HardDeleteAsync(301, new(72, preview.PreviewToken, false), actor));
+        Assert.Equal(2, await f.Db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM paysliptemplates WHERE ClientId=72"));
+
+        preview = await repo.DeletePreviewAsync(301, 72, actor);
+        await repo.HardDeleteAsync(301, new(72, preview.PreviewToken, false), actor);
+        Assert.Equal(new long[] { 302 }, await f.Db.QueryAsync<long>("SELECT Id FROM paysliptemplates WHERE ClientId=72"));
+        Assert.True(await f.Db.ExecuteScalarAsync<bool>("SELECT Active FROM paysliptemplates WHERE Id=302"));
+        Assert.Equal(evidence, await f.WitnessAsync(exceptRetiredIds: true));
+    }
+
+    [LocalWorkflowScopeDatabaseFact]
+    public async Task Client_admin_cannot_preview_a_global_template_for_hard_delete()
+    {
+        await using var f = await Fixture.CreateAsync();
+        var repo = f.PresentationRepository();
+        var actor = new AuthUser { Id = 10, IsActive = true, ClientId = 10, Permissions = ["settings.manage"] };
+        await f.Db.ExecuteAsync("INSERT INTO paysliptemplates(Id,ClientId,Name,Active) VALUES(305,0,'Global standard',TRUE)");
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => repo.DeletePreviewAsync(305, 0, actor));
+        Assert.True(await f.Db.ExecuteScalarAsync<bool>("SELECT Active FROM paysliptemplates WHERE Id=305"));
+    }
+
+    [LocalWorkflowScopeDatabaseFact]
+    public async Task Deleting_a_design_requires_confirmation_of_its_own_field_mappings()
+    {
+        await using var f = await Fixture.CreateAsync();
+        await f.Db.ExecuteAsync("""
+            INSERT INTO clients VALUES (72,TRUE);
+            INSERT INTO paysliptemplates(Id,ClientId,ClientRef,Name,Theme,Active)
+            VALUES (303,72,'72','Test mapping','Excel Payslip',FALSE);
+            """);
+        var repo = f.PresentationRepository();
+        var actor = new AuthUser { Id = 11, IsActive = true, ClientId = 72, Permissions = ["settings.manage"] };
+        var design = new PayslipDesignProfile { TemplateId = 303, ClientId = 72, Fields = [new() { Label = "Basic", Kind = "earning", NativeCode = "BASIC" }] };
+        await f.AddProtectedSettingAsync(72, "payslip.design:303", design);
+        const string ownedReceipt = "payslip.design.request:10000000000000000000000000000001";
+        const string otherReceipt = "payslip.design.request:10000000000000000000000000000002";
+        await f.AddProtectedSettingAsync(72, ownedReceipt, new { templateId = 303, requestHash = new string('a', 64) });
+        await f.AddProtectedSettingAsync(72, otherReceipt, new { templateId = 304, requestHash = new string('b', 64) });
+
+        var preview = await repo.DeletePreviewAsync(303, 72, actor);
+        Assert.True(preview.HasMappings);
+        Assert.Equal(1, preview.MappingCount);
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            repo.HardDeleteAsync(303, new(72, preview.PreviewToken, false), actor));
+        Assert.Equal(3, await f.Db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM modulesettings WHERE client_id=72"));
+        await repo.HardDeleteAsync(303, new(72, preview.PreviewToken, true), actor);
+        Assert.Equal(0, await f.Db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM paysliptemplates WHERE Id=303"));
+        Assert.Equal(new[] { otherReceipt }, await f.Db.QueryAsync<string>(
+            "SELECT ModuleCode FROM modulesettings WHERE client_id=72 AND ModuleCode LIKE 'payslip.design%'"));
+    }
+
+    [Fact]
+    public void Reviewed_design_identity_tracks_ordered_mappings_periods_and_precision_independently_of_edit_receipts()
+    {
+        var profile = new PayslipDesignProfile
+        {
+            ClientId = 10, TemplateId = 101, SourceBatchId = "batch", SourceHash = "source",
+            PayPeriods = ["2026-08", "2026-07"], Fields = [new() { SourceColumn = 0, Label = "Basic", NativeCode = "BASIC" }]
+        };
+        var original = PayslipDesignRepository.ProfileConfiguration(profile);
+        profile.TemplateId = 103; profile.RequestId = "copy"; profile.ReviewedBy = 2;
+        profile.PayPeriods.Reverse();
+        Assert.Equal(original, PayslipDesignRepository.ProfileConfiguration(profile));
+        profile.AmountDecimalPlaces = 2;
+        Assert.NotEqual(original, PayslipDesignRepository.ProfileConfiguration(profile));
+        profile.AmountDecimalPlaces = 0;
+        profile.Fields[0].Visible = false;
+        Assert.NotEqual(original, PayslipDesignRepository.ProfileConfiguration(profile));
+    }
+
+    [LocalWorkflowScopeDatabaseFact]
+    public async Task Editing_an_older_presentation_can_activate_it_without_changing_another_client_or_its_saved_profiles()
+    {
+        await using var f = await Fixture.CreateAsync();
+        var repo = f.PresentationRepository();
+        var actor = new AuthUser { Id = 1, IsActive = true, ClientId = 10, Permissions = ["settings.manage"] };
+        var template = await f.Db.QuerySingleAsync<PayslipDesignTemplate>("SELECT * FROM paysliptemplates WHERE Id=101");
+        var witness = await f.WitnessAsync();
+        template.Name = "  mANAGED    one ";
+        var duplicate = await Assert.ThrowsAsync<InvalidOperationException>(() => repo.SavePresentationAsync(template, actor));
+        Assert.Equal(PayslipDesignRepository.DuplicateTemplateName, duplicate.Message);
+        Assert.True(await f.Db.ExecuteScalarAsync<bool>("SELECT Active FROM paysliptemplates WHERE Id=999"));
+        template.Name = "Foreign legacy"; // the other client may use this name
+        await repo.SavePresentationAsync(template, actor);
+        Assert.Equal(new long[] { 101 }, await f.Db.QueryAsync<long>("SELECT Id FROM paysliptemplates WHERE ClientId=10 AND Active=TRUE"));
+        Assert.True(await f.Db.ExecuteScalarAsync<bool>("SELECT Active FROM paysliptemplates WHERE Id=201"));
+        Assert.Equal(witness, await f.WitnessAsync());
+    }
+
+    [LocalWorkflowScopeDatabaseFact]
+    public async Task Whole_setup_rejects_new_identical_layout_even_under_a_different_name()
+    {
+        await using var f = await Fixture.CreateAsync();
+        var before = await f.TemplateSnapshotAsync();
+        var copy = JsonNode.Parse(Payload(Row(101,10,"One")))!.AsObject();
+        var rows = copy["payslipTemplates"]!.AsArray();
+        var second = rows[0]!.DeepClone();
+        second["id"] = 103; second["name"] = "One copy";
+        rows.Add(second);
+        var duplicate = await Assert.ThrowsAsync<InvalidOperationException>(() => PayrollDataTableStore.SaveSetupJsonAsync(f.Db,copy.ToJsonString()));
+        Assert.Equal(PayslipDesignRepository.DuplicatePresentation, duplicate.Message);
+        Assert.Equal(before, await f.TemplateSnapshotAsync());
+    }
+
     [LocalWorkflowScopeDatabaseFact]
     public async Task Stale_global_settings_preserve_atomic_designs_and_keep_ordinary_template_CRUD()
     {
@@ -128,12 +253,27 @@ public sealed class PayslipDesignLegacySettingsTests
     }
 
     private static object Row(long id,int client,string name,string theme="Classic",bool active=true) => new
-    { id,clientId=client.ToString(System.Globalization.CultureInfo.InvariantCulture),name,theme,showLogo=false,showClient=false,showYtd=false,showBank=false,note="Stale legacy footer",active };
+    { id,clientId=client.ToString(System.Globalization.CultureInfo.InvariantCulture),name,theme,showLogo=false,showClient=false,showYtd=false,showBank=false,note=$"Stale legacy footer {id}",active };
     private static string Payload(params object[] rows) => JsonSerializer.Serialize(new { payslipTemplates=rows });
 
     private sealed class Fixture(MySqlConnection root,MySqlConnection db,string name,string connection) : IAsyncDisposable
     {
         internal MySqlConnection Db { get; }=db;
+        private IConfiguration Config { get; } = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["ConnectionStrings:Default"] = connection,
+                ["IntegrationCredentialEncryption:MasterKey"] = "synthetic-payslip-master-test"
+            }).Build();
+        private PortableIntegrationCredentialProtector Protector() => new(Config, new EphemeralDataProtectionProvider(),
+            NullLogger<PortableIntegrationCredentialProtector>.Instance);
+        internal PayslipDesignRepository PresentationRepository() => new(Config, Protector(), new());
+        internal async Task AddProtectedSettingAsync(int clientId, string code, object item)
+        {
+            var payload = Protector().ProtectPayslipDesign(JsonSerializer.Serialize(item, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+            await Db.ExecuteAsync("""
+                INSERT INTO modulesettings(client_id,ModuleCode,IsEnabled,SettingsJson) VALUES(@clientId,@code,TRUE,JSON_OBJECT('value',@payload))
+                """, new { clientId, code, payload });
+        }
         internal static async Task<Fixture> CreateAsync()
         {
             var target=new MySqlConnectionStringBuilder(Environment.GetEnvironmentVariable("FREVO_WORKFLOW_SCOPE_TEST_DB")??throw new InvalidOperationException("Owned loopback fixture required."));
@@ -158,7 +298,7 @@ INSERT INTO modulesettings VALUES(10,'payslip.design:999',TRUE,JSON_OBJECT('fixt
         internal async Task<MySqlConnection> OpenAsync(){var result=new MySqlConnection(connection);await result.OpenAsync();await result.ExecuteAsync("SET SESSION innodb_lock_wait_timeout=10");return result;}
         internal async Task<string> TemplateSnapshotAsync()=>JsonSerializer.Serialize(await Db.QueryAsync("SELECT * FROM paysliptemplates ORDER BY Id"));
         internal async Task<string> ReservedSnapshotAsync()=>JsonSerializer.Serialize(await Db.QueryAsync("SELECT * FROM paysliptemplates WHERE Id IN(999,1999,2000) ORDER BY Id"));
-        internal async Task<string> WitnessAsync()=>JsonSerializer.Serialize(new { source=await Db.ExecuteScalarAsync<string>("SELECT CAST(SourceJson AS CHAR) FROM excel_payslip_batches WHERE Id='fixture'"),salary=await Db.ExecuteScalarAsync<decimal>("SELECT NetPay FROM payrunemployees WHERE Id=1"),profiles=await Db.QueryAsync("SELECT * FROM modulesettings ORDER BY client_id,ModuleCode") });
+        internal async Task<string> WitnessAsync(bool exceptRetiredIds = false)=>JsonSerializer.Serialize(new { source=await Db.ExecuteScalarAsync<string>("SELECT CAST(SourceJson AS CHAR) FROM excel_payslip_batches WHERE Id='fixture'"),salary=await Db.ExecuteScalarAsync<decimal>("SELECT NetPay FROM payrunemployees WHERE Id=1"),profiles=await Db.QueryAsync("SELECT * FROM modulesettings WHERE @exceptRetiredIds=FALSE OR ModuleCode NOT LIKE 'payslip.retired:%' ORDER BY client_id,ModuleCode", new { exceptRetiredIds }) });
         internal async Task WaitForLockAsync(long id,MySqlConnection? observer=null)
         {
             var db=observer??Db;

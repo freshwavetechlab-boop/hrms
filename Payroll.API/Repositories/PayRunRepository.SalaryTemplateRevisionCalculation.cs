@@ -109,6 +109,8 @@ public partial class PayRunRepository
         var oldRules = previousBindings is null ? rules : new LocationSalaryRulesDocument
         {
             ClientId = rules.ClientId,
+            HardshipRates = rules.HardshipRates,
+            Revision = rules.Revision,
             FormulaRulesEnabled = rules.FormulaRulesEnabled,
             Locations = rules.Locations,
             Rules = rules.Rules,
@@ -178,6 +180,7 @@ public partial class PayRunRepository
         var structure = setup.Structures.Single(item => item.Id == employee.SalaryStructureId);
         var componentIds = structure.Lines.Select(line => line.ComponentId).ToArray();
         var employeeLocations = new[] { employee.WorkLocationId };
+        employee.Hardship = HardshipPayrollContext.ForTemplate(rules, effectiveMonth, employee.WorkLocationId);
         var locationRulesApply = LocationSalaryRules.LegacyComponentIds(rules, structure.Id, componentIds, employeeLocations).Count > 0
             || LocationSalaryRules.AutomaticComponentIds(rules, componentIds, employeeLocations, requireAllLocations: false, templateId: structure.Id).Count > 0;
         if (locationRulesApply)

@@ -291,8 +291,9 @@ WHERE r.ClientId=@ClientId AND e.EmployeeId IN @Ids AND r.Status NOT IN ('Draft'
                 values.Append($"(@ClientId,@EmployeeId{i},@Month{i},@WorkingDays{i},@PresentDays{i},@PayableDays{i},@LopDays{i},'Date-wise',@Remarks{i})");
                 foreach (var property in chunk[i].GetType().GetProperties()) parameters.Add(property.Name + i, property.GetValue(chunk[i]));
             }
+            var upsert = preserveManualMonthly ? MonthlyPayrollCalendar.PreserveManualMonthlyUpsert : MonthlyPayrollCalendar.DateWiseMonthlyUpsert;
             await db.ExecuteAsync($@"INSERT INTO employee_monthly_attendance(client_id,employee_id,attendance_month,working_days,present_days,payable_days,lop_days,source_type,remarks) VALUES {values}
-{MonthlyPayrollCalendar.DateWiseMonthlyUpsert}", parameters, tx);
+{upsert}", parameters, tx);
         }
         return true;
     }

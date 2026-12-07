@@ -1,8 +1,7 @@
 import { Children, isValidElement, useCallback, useEffect, useMemo, useState, type CSSProperties, type Key, type ReactNode } from 'react'
-import { DownOutlined, FileExcelOutlined, FileOutlined, FilePdfOutlined, FileTextOutlined, FileWordOutlined } from '@ant-design/icons'
-import { Button, Checkbox, Dropdown, Empty, Input, Pagination, Table } from 'antd'
+import ExportFormatButton, { tableExportFormats, type ExportFormat } from './ExportFormatButton'
+import { Button, Checkbox, Empty, Input, Pagination, Table } from 'antd'
 import type { ColumnsType, FilterValue, TablePaginationConfig, TableRowSelection } from 'antd/es/table/interface'
-import type { MenuProps } from 'antd'
 import { jsPDF } from 'jspdf'
 import autoTable from 'jspdf-autotable'
 import { downloadXlsx } from '../utils/xlsx'
@@ -37,6 +36,8 @@ type DataTableProps<T> = {
   exportToolbar?: ReactNode
   primaryAction?: ReactNode
   onExcelExport?: (visibleRows: T[]) => void
+  renderSummary?: (visibleRows: T[]) => ReactNode
+  excelOnly?: boolean
   onVisibleRowsChange?: (visibleRows: T[]) => void
   exportDisabled?: boolean
   hideExport?: boolean
@@ -56,21 +57,26 @@ type DataTableProps<T> = {
 const text = (value: unknown) => value === null || value === undefined ? '' : String(value)
 const renderedText = (node: ReactNode): string => Children.toArray(node).map(child =>
   isValidElement<{ children?: ReactNode }>(child) ? renderedText(child.props.children) : typeof child === 'string' || typeof child === 'number' ? String(child) : '').join(' ')
+const valueOf = <T extends object>(row: T, column: Column<T>) => column.value ? column.value(row) : (row as Record<string, unknown>)[String(column.key)]
+const exportValueOf = <T extends object>(row: T, column: Column<T>) => {
+  if (column.exportValue) return column.exportValue(row)
+  const value = valueOf(row, column)
+  return (value == null || typeof value === 'object') && column.render ? renderedText(column.render(row)) : value
+}
+
+export function downloadTableExcel<T extends object>(fileName: string, columns: Column<T>[], rows: T[]) {
+  downloadXlsx(fileName + '.xlsx', [{ name: 'Records', rows: [
+    columns.map(column => column.label),
+    ...rows.map(row => columns.map(column => text(exportValueOf(row, column)))),
+  ] }])
+}
+
 const htmlCell = (value: unknown) => text(value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]!))
 const csvCell = (value: unknown) => {
   const cell = text(value)
   return /[",\r\n]/.test(cell) ? `"${cell.replace(/"/g, '""')}"` : cell
 }
 const textCell = (value: unknown) => text(value).replace(/[\t\r\n]+/g, ' ')
-type ExportFormat = 'excel' | 'csv' | 'txt' | 'pdf' | 'word'
-const exportLabels: Record<ExportFormat, string> = { excel: 'Excel', csv: 'CSV', txt: 'TXT', pdf: 'PDF', word: 'Word' }
-const exportIcons: Record<ExportFormat, ReactNode> = {
-  excel: <FileExcelOutlined style={{ color: '#15803d' }} />,
-  csv: <FileTextOutlined style={{ color: '#c2410c' }} />,
-  txt: <FileOutlined style={{ color: '#0284c7' }} />,
-  pdf: <FilePdfOutlined style={{ color: '#dc2626' }} />,
-  word: <FileWordOutlined style={{ color: '#2563eb' }} />
-}
 
 const columnWidthInPixels = (width: string | number | undefined, fallback = 150) => {
   if (typeof width === 'number') return Number.isFinite(width) && width > 0 ? width : fallback
@@ -94,7 +100,7 @@ const defaultColumnWidth = <T extends object>(column: Column<T>) => {
 const resolvedColumnWidth = <T extends object>(column: Column<T>) => columnWidthInPixels(column.width, defaultColumnWidth(column))
 
 export default function DataTable<T extends object>(props: DataTableProps<T>) {
-  const { rows, columns, onEdit, actions, rowClassName, emptyText = 'No records', title, exportFileName = 'table-export' } = props
+  const { rows, columns, onEdit, actions, rowClassName, emptyText = 'No records', title, exportFileName = 'table-export', renderSummary } = props
   const [localQuery, setLocalQuery] = useState('')
   const query = props.search?.value ?? localQuery
   const setQuery = props.search?.onChange ?? setLocalQuery
@@ -102,7 +108,6 @@ export default function DataTable<T extends object>(props: DataTableProps<T>) {
   const [dirtyTable, setDirtyTable] = useState(false)
   const [visibleTableState, setVisibleTableState] = useState<{ source: T[]; rows: T[] } | null>(null)
   const [columnFilters, setColumnFilters] = useState<Record<string, FilterValue | null>>({})
-  const [exportFormat, setExportFormat] = useState<ExportFormat>('excel')
   const [cardPage, setCardPage] = useState(1)
   const pageSizeOptions = props.pageSizeOptions ?? [25, 50, 100]
   const [tablePageSize, setTablePageSize] = useState(pageSizeOptions[0])
@@ -110,8 +115,7 @@ export default function DataTable<T extends object>(props: DataTableProps<T>) {
   const actionsWidth = props.actionsWidth ?? 170
   const selectionWidth = props.rowSelection ? columnWidthInPixels(props.rowSelection.columnWidth, 32) : 0
   const tableScrollX = Math.ceil(Math.max(640, columns.reduce((total, column) => total + resolvedColumnWidth(column), selectionWidth) + (actions || onEdit ? actionsWidth : 0)))
-  const valueOf = useCallback((row: T, column: Column<T>) => column.value ? column.value(row) : (row as Record<string, unknown>)[String(column.key)], [])
-  const searchable = useCallback((row: T) => columns.map(column => text(valueOf(row, column))).join(' ').toLowerCase(), [columns, valueOf])
+  const searchable = useCallback((row: T) => columns.map(column => text(valueOf(row, column))).join(' ').toLowerCase(), [columns])
 
   const data = useMemo(() => rows.filter(row => !query || searchable(row).includes(query.toLowerCase())), [rows, query, searchable])
   const antColumns = useMemo<ColumnsType<T>>(() => {
@@ -166,21 +170,13 @@ export default function DataTable<T extends object>(props: DataTableProps<T>) {
   const tableVerticalScroll = props.fillHeight || props.scrollY !== undefined ? tableBodyHeight : undefined
   const pagination: TablePaginationConfig = { current: Math.min(tablePage, Math.max(1, Math.ceil(visibleRows.length / tablePageSize))), pageSize: tablePageSize, pageSizeOptions: pageSizeOptions.map(String), showSizeChanger: true, showTotal: (total, range) => `${range[0]}-${range[1]} of ${total}` }
   const clear = () => { setQuery(''); setTablePage(1); setDirtyTable(false); setVisibleTableState(null); setColumnFilters({}); setTableKey(value => value + 1) }
-  const exportValueOf = (row: T, column: Column<T>) => {
-    if (column.exportValue) return column.exportValue(row)
-    const value = valueOf(row, column)
-    return (value == null || typeof value === 'object') && column.render ? renderedText(column.render(row)) : value
-  }
-  const downloadExport = (format = exportFormat) => {
+  const downloadExport = (format: ExportFormat) => {
     if (format === 'excel' && props.onExcelExport) {
       props.onExcelExport(exportRows)
       return
     }
     if (format === 'excel') {
-      downloadXlsx(exportFileName + '.xlsx', [{ name: 'Records', rows: [
-        columns.map(column => column.label),
-        ...exportRows.map(row => columns.map(column => text(exportValueOf(row, column)))),
-      ] }])
+      downloadTableExcel(exportFileName, columns, exportRows)
       return
     }
     let content: string
@@ -222,17 +218,6 @@ export default function DataTable<T extends object>(props: DataTableProps<T>) {
     anchor.remove()
     window.setTimeout(() => URL.revokeObjectURL(anchor.href), 60_000)
   }
-  const exportMenu: MenuProps = {
-    selectedKeys: [exportFormat],
-    items: [
-      { key: 'excel', icon: exportIcons.excel, label: 'Excel (.xlsx)' },
-      { key: 'csv', icon: exportIcons.csv, label: 'CSV (.csv)' },
-      { key: 'txt', icon: exportIcons.txt, label: 'Text (.txt)' },
-      { key: 'pdf', icon: exportIcons.pdf, label: 'PDF (.pdf)' },
-      { key: 'word', icon: exportIcons.word, label: 'Word (.doc)' }
-    ],
-    onClick: ({ key }) => { setExportFormat(key as ExportFormat); downloadExport(key as ExportFormat) }
-  }
 
   return <div className={`ant-smart-table${props.fillHeight ? ' table-fill-height' : ''}`} style={tableStyle}>
     <div className="ant-table-toolbar">
@@ -240,10 +225,7 @@ export default function DataTable<T extends object>(props: DataTableProps<T>) {
       <div className="ant-table-actions">
         {!props.hideSearch && <Input allowClear className="table-filter" placeholder="Search table..." value={query} onChange={event => { setQuery(event.target.value); setTablePage(1); setCardPage(1) }} />}
         {(props.hideInactiveClear === false || query || dirtyTable) && <Button onClick={clear}>Reset</Button>}
-        {!props.hideExport && exportFormat === 'excel' && props.exportToolbar}
-        {!props.hideExport && <Dropdown.Button className={`export-split-btn export-${exportFormat}`} menu={exportMenu} icon={<DownOutlined />} onClick={() => downloadExport()} disabled={!exportRows.length || props.exportDisabled}>
-          <span className="export-button-label">{exportIcons[exportFormat]} Export {exportLabels[exportFormat]}</span>
-        </Dropdown.Button>}
+        {!props.hideExport && <ExportFormatButton formats={props.excelOnly ? ['excel'] : tableExportFormats} excelToolbar={props.exportToolbar} onExport={downloadExport} disabled={!exportRows.length || props.exportDisabled} />}
         {props.primaryAction}
       </div>
     </div>
@@ -270,6 +252,7 @@ export default function DataTable<T extends object>(props: DataTableProps<T>) {
       className="zoho-ant-table"
       columns={antColumns}
       dataSource={data}
+      summary={renderSummary && visibleRows.length ? () => renderSummary(visibleRows) : undefined}
       rowKey={row => {
         const rowIndex = rows.indexOf(row)
         return String(props.getRowId ? props.getRowId(row, rowIndex) : (row as Record<string, unknown>).id ?? rowIndex)

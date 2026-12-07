@@ -20,6 +20,8 @@ test('Excel Payslips requires unrestricted admin scope and the existing report g
 test('billing-only settings and legacy full access remain distinct and additive',()=>{
  assert.ok(billingOnlySettings(['billing.manage']));assert.equal(billingOnlySettings(['billing.manage','settings.manage']),false)
  assert.ok(canOpenReport(['reports.billing.view'],'Client Billing Report','payroll-cost-report'))
+ assert.ok(canOpenReport(['reports.billing.view'],'Client Billing Report','client-billing-final-report'))
+ assert.equal(canOpenReport(['reports.payroll.view'],'Client Billing Report','client-billing-final-report'),false)
  assert.ok(canOpenReport(['reports.view'],'Employee Reports','employee-master'));assert.ok(canOpenReport(['reports.view'],'Executive Dashboards'))
  assert.equal(hasReportWorkspace(['billing.manage']),false)
 })

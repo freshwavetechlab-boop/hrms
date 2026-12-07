@@ -6,7 +6,7 @@ export const RecruitmentViewContext = createContext<{ view: RecruitmentView; sco
 export const useRecruitmentView = () => useContext(RecruitmentViewContext)?.view
 export const useRecruitmentPipelineDisplay = () => useContext(RecruitmentViewContext)?.pipelineDisplay
 
-function readPreference<T>(key: string, fallback: T, persistence: 'session' | 'local' = 'session'): T {
+export function readPreference<T>(key: string, fallback: T, persistence: 'session' | 'local' = 'session'): T {
   try {
     const raw = persistence === 'local' ? localStorage.getItem(key) ?? sessionStorage.getItem(key) : sessionStorage.getItem(key)
     const value = JSON.parse(raw ?? 'null')

@@ -47,6 +47,7 @@ export const getClientsResult = async (lookup = false, includeAssigned = false, 
   return { ...result, data: filterActiveClientOptions(normalizeClientDirectoryRows(result.data), includeAssigned) }
 }
 export const getEmployees = (options?: ApiOptions) => getJson<Employee[]>('/api/employees', [], options)
+export const getEmployeeDirectoryResult = (options?: ApiOptions) => getJsonResult<Employee[]>('/api/employees', [], options)
 export type SettingsEmployeeReference = Pick<Employee, 'id' | 'clientId' | 'department' | 'designation' | 'workLocationId' | 'isActive'>
 export const getSettingsEmployeeReferences = () => getJson<SettingsEmployeeReference[]>('/api/employees?lookup=true', [])
 export const getSettingsEmployeeReferencesResult = () => getJsonResult<SettingsEmployeeReference[]>('/api/employees?lookup=true', [], { toast: false })

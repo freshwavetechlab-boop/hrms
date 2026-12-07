@@ -1,4 +1,5 @@
 import { getJsonResult, postJson } from './apiClient'
+import type { RosterOfferPay } from './recruitmentDocumentService'
 
 export type RecruitmentJoiningSelection = { clientId: number; offerIds: number[]; rosterRowIds?: number[]; importReleasedForEss?: boolean }
 export type RecruitmentJoiningCandidate = {
@@ -7,6 +8,7 @@ export type RecruitmentJoiningCandidate = {
   offerId: number; applicationId: number; candidateId: number; candidateCode: string; candidateName: string
   clientId: number; clientName: string; positionTitle: string; jobLocation: string; proposedJoiningDate: string
   offeredCtc: number; currency: string; offerStatus: string; employeeId?: number | null; employeeCode?: string | null
+  releasedOfferPay?: RosterOfferPay | null
   importStatus: 'Pending acceptance' | 'Ready' | 'Imported' | 'Review'; issue: string
 }
 export type RecruitmentJoiningResultItem = {

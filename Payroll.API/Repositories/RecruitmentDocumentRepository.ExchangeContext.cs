@@ -8,6 +8,7 @@ namespace Payroll.API.Repositories;
 
 public sealed partial class RecruitmentDocumentRepository
 {
+    private const string OfferWorkbookComponentPrefix = "OFFER_SALARY:";
     private sealed class StandardComponent
     {
         public string Id { get; set; } = "";
@@ -45,7 +46,7 @@ public sealed partial class RecruitmentDocumentRepository
         if (settings.Mode == "Insert") IntakeAccess(user);
     }
 
-    private async Task<StandardContext> StandardContextAsync(MySqlConnection db, RosterExchangeSettings settings, AuthUser user)
+    private async Task<StandardContext> StandardContextAsync(MySqlConnection db, RosterExchangeSettings settings, AuthUser user, bool readingWorkbook = false)
     {
         StandardAccess(settings, user);
         var clientName = await db.QuerySingleOrDefaultAsync<string>("SELECT Name FROM clients WHERE Id=@ClientId AND IsActive=TRUE", settings)
@@ -78,11 +79,23 @@ public sealed partial class RecruitmentDocumentRepository
         columns.AddRange(customColumns.Select(c => new RosterExchangeColumn(c.Code, c.Header, c.InfotypeCode,
             c.Field.FieldTypeCode == "DATE" ? "date" : "text", RequiredOnInsert: c.Field.IsRequired,
             Description: c.Field.FieldTypeCode == "MULTI_SELECT" ? "Separate option codes with a semicolon." : string.Join(", ", c.Field.Options.Where(o => o.IsActive).Select(o => o.OptionCode)))));
+        var offerComponents = settings.Mode == "Insert" ? context.Components.Where(c => c.Active && c.CalculationType != "Daily Rate"
+            && (readingWorkbook || long.TryParse(c.Id, out var id) && settings.OfferComponentIds.Contains(id))).ToList() : [];
+        if (!readingWorkbook && offerComponents.Count > MaximumOfferComponents)
+            throw new InvalidOperationException($"Choose up to {MaximumOfferComponents} offer salary components.");
+        if (!readingWorkbook && settings.OfferComponentIds.Distinct().Count() != offerComponents.Count)
+            throw new InvalidOperationException("Choose active Salary Components before downloading the offer workbook.");
         foreach (var component in context.Components.Where(c => StandardRosterSalaryInput(c.Code, c.Active)))
         {
             const string key = "SALARY:BASIC";
-            columns.Add(new(key, "Basic Salary INR/month [SALARY:BASIC]", "0008", "money", Description: "Employee's monthly Basic input. Salary templates calculate allowances, increments and other pay components."));
+            if (readingWorkbook || !offerComponents.Any(c => c.Id == component.Id))
+                columns.Add(new(key, "Basic Salary INR/month [SALARY:BASIC]", "0008", "money", Description: "Employee's monthly Basic input. Salary templates calculate allowances, increments and other pay components."));
             context.ComponentIds[key] = component.Id;
+        }
+        foreach (var component in offerComponents)
+        {
+            var key = OfferWorkbookComponentPrefix + component.Id;
+            columns.Add(new(key, $"{component.Name} INR/month [{key}]", "Offer", "money", Description: "Monthly amount shown in the offer salary breakdown."));
         }
         columns.Add(revision);
         context.Template = new() { ClientId = settings.ClientId, ClientName = clientName, TemplateId = settings.TemplateId, SourceGroup = settings.SourceGroup, Columns = columns, ImportBatches = groups };

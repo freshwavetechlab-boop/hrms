@@ -36,6 +36,12 @@ export async function deleteGeoFenceRule(clientId: number, id: number) {
 }
 export const getAttendanceGroups = (clientId = 0) => getJson<AttendanceGroup[]>(`/api/leave-attendance/groups${clientId ? `?clientId=${clientId}` : ''}`, [])
 export const getAttendanceGroupsResult = (clientId = 0) => getJsonResult<AttendanceGroup[]>(`/api/leave-attendance/groups${clientId ? `?clientId=${clientId}` : ''}`, [], { loader: false, toast: false })
+export type AttendanceReviewDefault = { clientId: number; policyKey: string | null; canSave: boolean }
+const attendanceReviewDefaultPath = '/api/leave-attendance/attendance/review-default'
+export const getAttendanceReviewDefault = (clientId: number, signal?: AbortSignal) =>
+  getJsonResult<AttendanceReviewDefault | null>(`${attendanceReviewDefaultPath}?clientId=${clientId}`, null, { signal, loader: false, toast: false, cache: 'no-store' })
+export const saveAttendanceReviewDefault = (clientId: number, policyKey: string | null) =>
+  putJson(attendanceReviewDefaultPath, { clientId, policyKey }, null as AttendanceReviewDefault | null, { loader: false, toast: false })
 export type DefaultPayrollAttendancePolicy = {
   clientId: number; isConfigured: boolean; workWeek: string; attendanceCycleStartDay: number; attendanceCycleEndDay: number; payrollReportGenerationDay?: number
 }
@@ -71,8 +77,8 @@ export async function saveDailyAttendanceBatch(clientId: number, month: string, 
   return postJson('/api/leave-attendance/attendance/daily/batch', { clientId, month, rows }, [])
 }
 const attendanceBatchJobFallback = (jobId = '', clientId = 0, month = '', errors: string[] = []): AttendanceBatchJobStatus => ({ jobId, clientId, month, state: 'Failed', stage: 'Failed', totalRows: 0, completedRows: 0, savedRows: 0, errors })
-export async function startDailyAttendanceBatchJob(clientId: number, month: string, rows: EmployeeDailyAttendance[], rollupEmployeeIds: number[]) {
-  return postJson('/api/leave-attendance/attendance/daily/batch-jobs', { clientId, month, rows, rollupEmployeeIds }, attendanceBatchJobFallback('', clientId, month), { toast: false, loader: false, timeoutMs: 120000 })
+export async function startDailyAttendanceBatchJob(clientId: number, month: string, rows: EmployeeDailyAttendance[], rollupEmployeeIds: number[], reopenCurrentPunchOnAbsent = false) {
+  return postJson('/api/leave-attendance/attendance/daily/batch-jobs', { clientId, month, rows, rollupEmployeeIds, reopenCurrentPunchOnAbsent }, attendanceBatchJobFallback('', clientId, month), { toast: false, loader: false, timeoutMs: 120000 })
 }
 export const getDailyAttendanceBatchJob = (jobId: string) => getJsonResult<AttendanceBatchJobStatus>(`/api/leave-attendance/attendance/daily/batch-jobs/${jobId}`, attendanceBatchJobFallback(jobId, 0, '', ['Attendance save job was not found.']), { loader: false, timeoutMs: 15000 })
 export const getLeaveTypes = (clientId: number) => getJson<LeaveType[]>(`/api/leave-attendance/leave-types?clientId=${clientId}`, [])

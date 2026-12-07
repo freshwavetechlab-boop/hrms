@@ -222,17 +222,18 @@ WHERE h.ClientId=@ClientId AND h.EmployeeId IN @Ids ORDER BY h.EffectiveFrom,h.I
     }
 
     // The directory reports the salary effective today. The raw master can still supply earlier payrolls.
-    private static async Task<Dictionary<int, ClosedSalaryHistoryRow>> CurrentDirectorySalaryAsync(MySqlConnection db, int? clientId, int? employeeId = null, MySqlTransaction? tx = null)
+    private static async Task<Dictionary<int, ClosedSalaryHistoryRow>> CurrentDirectorySalaryAsync(MySqlConnection db, int? clientId, int? employeeId = null, MySqlTransaction? tx = null, int[]? employeeIds = null)
     {
         var rows = await db.QueryAsync<ClosedSalaryHistoryRow>($@"SELECT h.EmployeeId,h.AnnualCtc,h.SalaryStructureId,CAST(h.SalaryJson AS CHAR) SalaryJson,
 {IsBulkSalaryInputSql} IsBulkSalaryInput
 FROM employee_it0008_basic_pay h JOIN employees e ON e.Id=h.EmployeeId AND e.ClientId=h.ClientId
 WHERE (@ClientId IS NULL OR h.ClientId=@ClientId) AND (@EmployeeId IS NULL OR h.EmployeeId=@EmployeeId)
+{(employeeIds is null ? "" : " AND h.EmployeeId IN @EmployeeIds")}
 AND h.EffectiveFrom<=@Today AND (h.EffectiveTo IS NULL OR h.EffectiveTo>=@Today)
 AND NOT EXISTS (SELECT 1 FROM employee_it0008_basic_pay n WHERE n.EmployeeId=h.EmployeeId AND n.ClientId=h.ClientId
  AND n.EffectiveFrom<=@Today AND (n.EffectiveTo IS NULL OR n.EffectiveTo>=@Today)
  AND (n.EffectiveFrom>h.EffectiveFrom OR (n.EffectiveFrom=h.EffectiveFrom AND n.Id>h.Id)))",
-            new { ClientId = clientId, EmployeeId = employeeId, Today = EmployeeEmploymentRules.Today }, tx);
+            new { ClientId = clientId, EmployeeId = employeeId, EmployeeIds = employeeIds, Today = EmployeeEmploymentRules.Today }, tx);
         return rows.ToDictionary(row => row.EmployeeId);
     }
 
@@ -436,7 +437,7 @@ AND r.Status IN ('Approved','Partially Paid','Paid') AND e.IsSkipped=FALSE" + (f
     {
         if (ids.Length == 0) return [];
         var rows = (await db.QueryAsync<Employee>(@"SELECT Id,ClientId,EmployeeCode,FirstName,LastName,DateOfJoining,SalaryStructureId,AnnualCtc,SalaryJson
-FROM employees WHERE ClientId=@clientId AND Id IN @ids" + (tx is null ? "" : " FOR UPDATE"), new { clientId, ids }, tx)).ToList();
+FROM employees e WHERE ClientId=@clientId AND Id IN @ids AND " + EmployeeEmploymentRules.EligibleOn("e", "@Today") + (tx is null ? "" : " FOR UPDATE"), new { clientId, ids, Today = EmployeeEmploymentRules.Today }, tx)).ToList();
         if (!policyOnly) await PayrollDataTableStore.ApplyEmployeeSalaryTableAsync(db, rows, tx);
         return rows;
     }
@@ -599,15 +600,15 @@ FROM employees WHERE ClientId=@clientId AND Id IN @ids" + (tx is null ? "" : " F
             {
                 var patch = ReadBulkSalaryPatch(source, map, columns, rules, importMode);
                 if (patch is null) continue;
-                if (patch.AssignmentOnly)
+                if (!patch.NewHireDefaults && review.MatchedEmployeeId is int matchedId)
                 {
                     if (!eligibleByDate.TryGetValue(patch.From, out var eligible))
                         eligibleByDate[patch.From] = eligible = await EligibleAssignmentEmployeesAsync(db, tx, clientId, ids, patch.From);
-                    var employeeId = AssignmentEmployeeId(source, map);
-                    ValidateBulkSalaryDate(employeesById[employeeId].DateOfJoining, patch);
-                    if (!eligible.Contains(employeeId))
+                    if (!eligible.Contains(matchedId))
                         throw new InvalidOperationException("This employee must be active for this client now and on the selected effective date.");
                 }
+                if (patch.AssignmentOnly)
+                    ValidateBulkSalaryDate(employeesById[AssignmentEmployeeId(source, map)].DateOfJoining, patch);
                 if (!patch.NewHireDefaults || review.MatchedEmployeeId is null)
                     ValidateBulkSalaryDate(Cell(source, map, "Date Of Joining"), patch);
                 List<EmployeeImportFieldChange> Changes(int id, List<EmployeeImportFieldChange> prior)
@@ -698,6 +699,8 @@ FROM employees WHERE ClientId=@clientId AND Id IN @ids" + (tx is null ? "" : " F
             throw new InvalidOperationException("The selected salary template or an input changed. Review the workbook again.");
         ValidateBulkSalaryDate(employee.DateOfJoining, patch);
         var isNew = employee.Id == 0;
+        if (!isNew && !patch.NewHireDefaults && !(await EligibleAssignmentEmployeesAsync(db, tx, employee.ClientId, [employee.Id], patch.From)).Contains(employee.Id))
+            throw new InvalidOperationException("This employee must be active for this client now and on the selected effective date.");
         var current = patch.AssignmentOnly
             ? (await ReadTemplateAssignmentTargetsAsync(db, employee.ClientId, [employee.Id], tx, patch.IsPolicy)).SingleOrDefault()
                 ?? throw new InvalidOperationException("This employee is no longer in the selected client.")
@@ -709,8 +712,7 @@ FROM employees WHERE ClientId=@clientId AND Id IN @ids" + (tx is null ? "" : " F
         }
         if (patch.AssignmentOnly)
         {
-            if (isNew || !current.EmployeeCode.Equals(employee.EmployeeCode, StringComparison.OrdinalIgnoreCase) ||
-                !(await EligibleAssignmentEmployeesAsync(db, tx, employee.ClientId, [employee.Id], patch.From)).Contains(employee.Id))
+            if (isNew || !current.EmployeeCode.Equals(employee.EmployeeCode, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("This employee is no longer eligible for the reviewed template assignment. Run preflight again.");
             ValidateBulkSalaryDate(current.DateOfJoining, patch);
         }

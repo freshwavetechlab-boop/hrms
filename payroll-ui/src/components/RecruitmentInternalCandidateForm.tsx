@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, Button, Drawer, Empty, Form, Select, Space, Spin, Tag, Typography } from 'antd'
 import { FileTextOutlined, UserAddOutlined } from '@ant-design/icons'
 import RecruitmentDynamicForm, { validateDynamicForm } from './RecruitmentDynamicForm'
+import { useDraftResumePrefill } from '../hooks/useDraftResumePrefill'
 import {
   createInternalApplicationSession,
   getRecruitmentForm,
@@ -35,6 +36,7 @@ export default function RecruitmentInternalCandidateForm({ open, clientId, initi
   const [sessionStarted, setSessionStarted] = useState(false)
   const sessionToken = useRef('')
   const sessionPromise = useRef<Promise<string> | null>(null)
+  useDraftResumePrefill(open ? sessionToken.current : undefined, files, setFiles, setValues)
 
   useEffect(() => {
     if (!open) return
@@ -84,7 +86,8 @@ export default function RecruitmentInternalCandidateForm({ open, clientId, initi
       const token = await ensureSession()
       const response = await uploadPublicApplicationFile(token, field.id, file, metadata, onProgress)
       if (!response.ok || !response.data) return { ok: false, error: response.error || 'Upload failed.' }
-      setFiles(current => [...current, response.data!])
+      const attached = response.data
+      setFiles(current => current.some(item => item.attachmentPublicId === attached.attachmentPublicId) ? current : [...current, attached])
       if (response.data.suggestedValues?.length)
         setValues(current => mergeSuggestedValues(current, response.data!.suggestedValues!))
       return { ok: true }

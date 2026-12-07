@@ -1,7 +1,6 @@
 import type { Component, Employee, Structure, WorkLocation, WorkflowApprover } from '../types/payroll'
 import { employeeFieldValue, employeeImportDefinition, type EmployeeFieldExchange } from './employeeFields'
-import { employeeSalaryInputFields } from './employeeSalaryImport'
-import { assignedEmployeeSalaryTemplate } from './employeeSalaryTemplate'
+import { employeeMasterUpdateSalaryFields, employeeSalaryInputFields } from './employeeSalaryImport'
 import { scopeSalaryTemplates } from './salaryTemplateContext'
 import { firstSalaryRuleText } from './salaryTemplateInput'
 import { calculateSalaryDetails } from './salary'
@@ -9,17 +8,27 @@ import { excelCurrencyRound, translatePayrollExcelFormula } from './payrollFormu
 import { parseImportPreviewSheets, type ImportPreviewSheet } from './importPreview'
 import { buildXlsxBlob, type XlsxCell, type XlsxSheet } from './xlsx'
 import type { BulkImportFieldDefinition, BulkImportOperation } from './smartBulkImport'
+import { resolveEmployeeCtc } from './employeeCtc'
 
 type DownloadOptions = {
   exchange: EmployeeFieldExchange; clientId: number; operation: BulkImportOperation; selectedFieldCodes?: string[]
   template?: Structure; employees: Employee[]; locations: WorkLocation[]; managers: WorkflowApprover[]; templates: Structure[]; components: Component[]
 }
-const salaryField = (code: string) => code === 'AnnualCtc' || code === 'MonthlyCtc' || code.startsWith('SALARY_INPUT:')
 const salaryHeader = (header: string) => /\[SALARY_INPUT:\d+\]$/i.test(header) || /^(annual|monthly)\s*ctc$/i.test(header.trim())
 const headerKey = (header: string) => header.replace(/[\s_-]/g, '').toLowerCase()
 const calculatedHeader = (header: string) => /\[SALARY_(?:CALC|PREVIEW):[^\]]+\]$/i.test(header.trim())
 const columnLetter = (index: number) => { let text = ''; for (let n = index + 1; n; n = Math.floor((n - 1) / 26)) text = String.fromCharCode(65 + (n - 1) % 26) + text; return text }
 const sum = (values: string[]) => values.length ? `SUM(${values.join(',')})` : '0'
+
+export const employeeMasterUpdateDefaultFields = [
+  'EmployeeId', 'EmployeeCode', 'FirstName', 'LastName', 'Gender', 'DateOfBirth', 'WorkEmail', 'Mobile',
+  'DateOfJoining', 'Department', 'Designation', 'Grade', 'EmploymentType', 'EmployeeCategory',
+  'WorkLocation', 'District', 'State', 'BankAccountNo', 'Ifsc', 'MonthlyCtc',
+]
+const masterSalaryControlFields = new Set(['AnnualCtc', 'SalaryTemplate', 'SalaryTemplateId', 'SalaryJson'])
+
+export const employeeMasterUpdateFields = (fields: BulkImportFieldDefinition[]) =>
+  fields.filter(field => !masterSalaryControlFields.has(field.code))
 
 /** Workbook previews are never recurring employee inputs, even after Excel caches a result. */
 export function stripEmployeeCalculatedColumns(sheet: ImportPreviewSheet): ImportPreviewSheet {
@@ -31,7 +40,7 @@ export function stripEmployeeCalculatedColumns(sheet: ImportPreviewSheet): Impor
     ...(sheet.sourceRowNumbers ? { sourceRowNumbers: rows.map(row => sheet.sourceRowNumbers![row.index]) } : {}) }
 }
 
-function formulaPreview(template: Structure, components: Component[], fields: BulkImportFieldDefinition[], inputFields: BulkImportFieldDefinition[], operation: BulkImportOperation) {
+function formulaPreview(template: Structure, components: Component[], fields: BulkImportFieldDefinition[], inputFields: BulkImportFieldDefinition[]) {
   if (new Set(template.lines.map(line => String(line.componentId))).size !== template.lines.length) throw Error('The saved salary template repeats a component. Review its formula dependencies before downloading.')
   const metadata = calculateSalaryDetails(0, components, template)
   if (metadata.some(row => row.error?.includes('Circular'))) throw Error('Circular salary formula dependency. Correct the saved template before downloading its Excel formulas.')
@@ -109,8 +118,7 @@ function formulaPreview(template: Structure, components: Component[], fields: Bu
     const material = fields.filter(field => field.code !== 'SalaryTemplateId' && field.code !== 'SalaryEffectiveFrom').map(field => ref(field.code)!)
     const assignment = ref('SalaryTemplateId')
     const empty = material.length ? `NOT(OR(${material.map(cell => `LEN(${cell}&"")>0`).join(',')}))` : 'TRUE'
-    const guard = [empty, ...(assignment ? [`AND((${assignment}&"")<>"",(${assignment}&"")<>"${template.id}")`] : operation === 'update' ? ['TRUE'] : []),
-      ...(operation === 'update' && ref('EmployeeId') && assignment ? [`AND(LEN(${ref('EmployeeId')}&"")>0,(${assignment}&"")="")`] : [])]
+    const guard = [empty, ...(assignment ? [`AND((${assignment}&"")<>"",(${assignment}&"")<>"${template.id}")`] : [])]
     const formula = `IF(OR(${guard.join(',')}),"",MAX(0,${excelCurrencyRound(result)}))`
     if (formula.length > 8192) { warnings.set(model.id, 'This formula exceeds Excel’s supported formula length. Check it in the payroll simulator.'); return `IF(OR(${guard.join(',')}),"",NA())` }
     return formula
@@ -149,44 +157,64 @@ function savedInput(employee: Employee, component: Component | undefined, values
 export function buildEmployeeTemplateDownload(options: DownloadOptions): { sheets: XlsxSheet[]; fieldCount: number } {
   if (!Number.isSafeInteger(options.clientId) || options.clientId <= 0) throw Error('Select a client before downloading the employee template.')
   const operation = options.operation === 'update' || options.operation === 'upsert' ? options.operation : 'insert'
+  if (operation === 'update') {
+    const template = selectedTemplate(options)
+    const baseFields = employeeMasterUpdateFields(employeeImportDefinition(options.exchange).fields)
+    const salaryInputs = template ? employeeMasterUpdateSalaryFields(template, options.components) : []
+    const available = new Map([...baseFields, ...salaryInputs].map(field => [field.code, field]))
+    const selected = options.selectedFieldCodes ?? employeeMasterUpdateDefaultFields
+    const codes = new Set(['EmployeeId', 'EmployeeCode', ...selected])
+    const fields = [...codes].flatMap(code => available.get(code) ?? [])
+    const includesInputs = fields.some(field => field.code.startsWith('SALARY_INPUT:'))
+    const headers = fields.map(field => field.header)
+    if (includesInputs) headers.push('Salary Template Id')
+    if (headers.length > 16384) throw Error('The employee template has too many columns for Excel. Select fewer fields.')
+
+    const components = new Map(options.components.map(component => [String(component.id), component]))
+    const rows = options.employees.filter(employee => employee.clientId === options.clientId && employee.isActive !== false).map(employee => {
+      const matchesTemplate = template && String(employee.salaryStructureId) === String(template.id)
+      const inputs = includesInputs && matchesTemplate ? savedInputs(employee) : {}
+      const row: XlsxCell[] = fields.map(field => {
+        if (field.code.startsWith('SALARY_INPUT:')) {
+          const id = field.code.slice('SALARY_INPUT:'.length)
+          return matchesTemplate ? savedInput(employee, components.get(id), inputs, id) : ''
+        }
+        const value = options.exchange.values[employee.id]?.[field.code]
+          ?? employeeFieldValue(employee, field.code, options.locations, options.managers, options.templates)
+        // Bank accounts and employee codes are identifiers. Preserve leading zeroes.
+        return field.code === 'MonthlyCtc' && value && /^\d{1,12}(?:\.\d{1,2})?$/.test(value) ? Number(value) : value
+      })
+      if (includesInputs) row.push(matchesTemplate ? String(template.id) : '')
+      return row
+    })
+    return { fieldCount: headers.length, sheets: [{
+      name: 'Employees', rows: [headers, ...rows], freezeRows: 1,
+      columnWidths: headers.map(header => Math.min(40, Math.max(17, header.length + 3))),
+      ...(includesInputs ? { hiddenColumns: [headers.length - 1] } : {}),
+    }] }
+  }
   const template = selectedTemplate(options), base = employeeImportDefinition(options.exchange)
   const inputs = template ? employeeSalaryInputFields(template, options.components) : []
   const available = template ? [...base.fields.filter(field => !['SalaryJson', 'SalaryTemplate'].includes(field.code)), ...inputs] : base.fields
   const requested = options.selectedFieldCodes ? new Set(options.selectedFieldCodes) : undefined
-  let fields = available.filter(field => !requested || requested.has(field.code) || field.required && !(field.requiredForNew && operation === 'update'))
-  const recurring = !!template && (operation !== 'update' || fields.some(field => salaryField(field.code)))
+  let fields = available.filter(field => !requested || requested.has(field.code) || field.required)
+  const recurring = !!template
   if (template) fields = fields.filter(field => !['SalaryTemplateId', 'SalaryEffectiveFrom', 'SalaryApplyMode'].includes(field.code))
   if (recurring) {
     const id = base.fields.find(field => field.code === 'SalaryTemplateId')!
     fields = [...fields, id]
   }
   fields = fields.filter((field, index) => fields.findIndex(other => other.code === field.code) === index)
-  const employees = operation === 'update' ? options.employees.filter(employee => employee.clientId === options.clientId) : []
-  const components = new Map(options.components.map(component => [String(component.id), component]))
-  const rows = employees.map(employee => {
-    const assigned = template ? assignedEmployeeSalaryTemplate(options.templates, employee.clientId, employee.salaryStructureId) : undefined
-    const ownInputs = new Map(assigned ? employeeSalaryInputFields(assigned, options.components).map(field => [field.code, field.description]) : [])
-    const values = recurring && fields.some(field => field.code.startsWith('SALARY_INPUT:') && ownInputs.has(field.code)) ? savedInputs(employee) : {}
-    return fields.map(field => {
-      if (recurring && field.code === 'SalaryTemplateId') return employee.salaryStructureId ?? ''
-      if (field.code.startsWith('SALARY_INPUT:')) {
-        if (!ownInputs.has(field.code) || ownInputs.get(field.code) !== field.description) return ''
-        const id = field.code.slice('SALARY_INPUT:'.length)
-        return savedInput(employee, components.get(id), values, id)
-      }
-      return options.exchange.values[employee.id]?.[field.code] ?? employeeFieldValue(employee, field.code, options.locations, options.managers, options.templates)
-    })
-  })
-  const preview = template ? formulaPreview(template, options.components, fields, inputs, operation) : undefined
+  const preview = template ? formulaPreview(template, options.components, fields, inputs) : undefined
   const previewFormulas = preview?.models.map(model => preview.expression(model, 2)) || []
   const headers = [...fields.map(field => field.header), ...(preview?.models.map(model => model.header) || [])]
   if (headers.length > 16384) throw Error('The employee template has too many columns for Excel. Select fewer editable fields.')
-  const preparedRows: XlsxCell[][] = (rows.length ? rows : preview?.models.length ? [fields.map(() => '')] : []).map((row, index) => [
+  const preparedRows: XlsxCell[][] = (preview?.models.length ? [fields.map(() => '')] : []).map((row, index) => [
     ...row, ...(preview?.models.map(model => ({ value: '', type: 'text' as const, style: 'currency' as const, formula: preview.expression(model, index + 2) })) || [])
   ])
   const instructions: XlsxSheet['rows'] = [
     ['Mode', operation],
-    ['Rule', operation === 'update' ? 'Use an existing Employee Code for this client. Employee ID is optional. Blank cells keep current values.' : operation === 'insert' ? 'Only new Employee Codes are accepted.' : 'Existing Employee Codes update; new codes insert.'],
+    ['Rule', operation === 'insert' ? 'Only new Employee Codes are accepted.' : 'Existing Employee Codes update; new codes insert.'],
     ['Selected fields', fields.map(field => field.header).join(', ')], ['Client Id', String(options.clientId)],
     ...(template ? [['Salary Template Id', String(template.id)], ['Salary Template', template.name]] : []),
     ...(recurring ? [
@@ -203,6 +231,7 @@ export function buildEmployeeTemplateDownload(options: DownloadOptions): { sheet
   }, { name: 'Instructions', rows: instructions }]
   if (template) {
     const editable = new Set(inputs.map(field => field.code))
+    const components = new Map(options.components.map(component => [String(component.id), component]))
     sheets.push({ name: 'References', rows: [
       ['Component ID', 'Component code', 'Component name', 'Template rule (reference only)', 'Employee input', 'Calculated preview note'],
       ...template.lines.map(line => {
@@ -210,15 +239,14 @@ export function buildEmployeeTemplateDownload(options: DownloadOptions): { sheet
         return [String(line.componentId), component?.code ?? '', component?.name ?? '', firstSalaryRuleText(line.formula, line.value, component?.formula, component?.value),
           editable.has(`SALARY_INPUT:${line.componentId}`) ? inputs.find(field => field.code === `SALARY_INPUT:${line.componentId}`)?.description ?? '' : 'Calculated / reference only',
           preview?.warnings.get(String(line.componentId)) || '']
-      }), [], ['Employee ID', 'Employee Code', 'Saved Salary Template Id', 'Saved salary JSON (backup only)'],
-      ...employees.map(employee => [String(employee.id), employee.employeeCode, employee.salaryStructureId ?? '', employee.salaryJson ?? ''])
+      })
     ] })
   }
   return { sheets, fieldCount: headers.length }
 }
 
 /** Normalize employee bulk uploads to recurring Basic Pay, including old dated spreadsheet exports. */
-export async function prepareEmployeeTemplateUpload(file: File, context?: { templateId: string }, operation: BulkImportOperation = 'update', existingEmployeeCodes: readonly string[] = []): Promise<File> {
+export async function prepareEmployeeTemplateUpload(file: File, context?: { templateId: string }, operation: BulkImportOperation = 'update', existingEmployeeCodes: readonly string[] = [], updateEmployees: readonly Employee[] = []): Promise<File> {
   if (context && !/^[1-9]\d*$/.test(context.templateId))
     throw Error('Select a saved salary template before reviewing the HRMS template.')
   const sheets = await parseImportPreviewSheets(file), canonical = sheets.filter(sheet => sheet.name.trim().toLowerCase() === 'employees')
@@ -239,11 +267,24 @@ export async function prepareEmployeeTemplateUpload(file: File, context?: { temp
   const existing = new Set(existingEmployeeCodes.map(code => code.trim().toUpperCase()))
   const componentColumns = headers.flatMap((header, column) => /\[SALARY_INPUT:\d+\]$/i.test(header.trim()) ? [column] : [])
   const salaryColumns = headers.flatMap((header, column) => salaryHeader(header) ? [column] : [])
+  const monthlyColumn = index('Monthly CTC'), annualColumn = index('Annual CTC')
+  const currentEmployees = new Map(updateEmployees.map(employee => [employee.employeeCode.trim().toUpperCase(), employee]))
   let changed = cleaned !== sheet || keep.length !== cleaned.headers.length || keep.some((column, offset) => cleaned.headers[column] !== headers[offset])
   for (const [offset, row] of rows.entries()) {
     const rowNumber = cleaned.sourceRowNumbers?.[offset] ?? offset + 2
     const material = row.some((value, column) => value.trim() && column !== idColumn)
     if (!material) continue
+    if (operation === 'update' && monthlyColumn >= 0 && row[monthlyColumn]?.trim() && !row[annualColumn]?.trim()) {
+      const employee = currentEmployees.get(row[codeColumn]?.trim().toUpperCase())
+      if (employee && (!row[employeeIdColumn]?.trim() || row[employeeIdColumn].trim() === String(employee.id))) {
+        const incoming = resolveEmployeeCtc('', row[monthlyColumn], false)
+        const currentMonthly = resolveEmployeeCtc(String(employee.annualCtc), '').monthly
+        if (!incoming.issues.length && currentMonthly && resolveEmployeeCtc(incoming.annual, '').monthly === currentMonthly) {
+          row[monthlyColumn] = ''
+          changed = true
+        }
+      }
+    }
     const explicit = row[idColumn]?.trim() || ''
     const hasComponentAmount = componentColumns.some(column => row[column]?.trim())
     const hasSalary = salaryColumns.some(column => row[column]?.trim())

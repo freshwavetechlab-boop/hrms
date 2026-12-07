@@ -65,6 +65,12 @@
 .attendance-review-field > small { margin:0; color: #64748b; font-size: 10px; font-weight: 400; }
 .attendance-review-field :is(.app-search-select, .ant-select, .ant-input) { width: 100%; min-width: 0; max-width:100%; }
 .attendance-review-policy { flex: 1 1 210px; max-width: 320px; }
+.attendance-review-policy-picker { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; min-width: 0; }
+.attendance-review-policy-picker > .app-search-select { flex: 1 1 150px; width: auto; }
+.attendance-review-policy-picker > .ant-btn { flex: 0 0 auto; }
+.attendance-review-policy > span .ant-tag { margin: 0; line-height: 15px; }
+.attendance-review-policy > .attendance-review-default-error { color: #a84f00; }
+.attendance-review-default-error button { border: 0; background: transparent; color: inherit; padding: 0; text-decoration: underline; cursor: pointer; }
 .attendance-review-location { flex: 1 1 150px; max-width: 220px; }
 .attendance-review-month { flex: 0 1 165px; }
 .attendance-review-field :is(.ant-select,.ant-input) { height:34px; }

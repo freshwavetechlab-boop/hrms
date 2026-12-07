@@ -1,3 +1,4 @@
+import { PeopleHubRequestStatus } from '../peoplehub/PeopleHubRequest'
 import { useEffect, useMemo, useState } from 'react'
 import type { Dispatch, FormEvent, SetStateAction } from 'react'
 import { Button, Checkbox, Radio, Select } from 'antd'
@@ -7,6 +8,12 @@ import type { AdminMaintenanceAction } from '../components/AdminRecordMaintenanc
 import { essApi } from '../services/essApi'
 import type { LoadState, LocalTravelDetail, SaveTravelRequest, TravelAccommodation, TravelBookingAction, TravelCity, TravelDashboard, TravelOptions, TravelRequest, User, View, WorkflowTrail } from '../types'
 import { showToast, statusClass } from '../utils/ui'
+import { usePeopleHubRewards } from '../peoplehub/PeopleHubRewards'
+import { usePeopleHub } from '../peoplehub/PeopleHubLanguage'
+import { ClassicPageActions } from '../components/ClassicPageActions'
+import { ClassicRecordViewSwitch, RecordCollection } from '../components/ClassicRecordCollection'
+import { useClassicRecordView } from '../hooks/useClassicRecordView'
+import { PlusOutlined } from '@ant-design/icons'
 import { canMaintainTravelExpense } from '../utils/access'
 
 const today = new Date().toISOString().slice(0, 10)
@@ -40,6 +47,9 @@ const draft0 = (options?: TravelOptions | null): SaveTravelRequest => ({
 })
 
 export function TravelPage({ user, setView }: { user: User; setView: (view: View) => void }) {
+  const reward = usePeopleHubRewards()
+  const { enabled: peopleHub } = usePeopleHub()
+  const recordView = useClassicRecordView(user, 'travel')
   const adminMaintenance = canMaintainTravelExpense(user)
   const [state, setState] = useState<LoadState>('loading')
   const [options, setOptions] = useState<TravelOptions | null>(null)
@@ -135,17 +145,17 @@ export function TravelPage({ user, setView }: { user: User; setView: (view: View
       void load()
     } catch (error) { showToast(error instanceof Error ? error.message : 'Unable to save travel request.', 'error') }
   }
-  const submit = async (row: TravelRequest) => {
-    try { await essApi.submitTravelRequest(row.id); showToast('Travel request submitted for approval.', 'success'); void load() }
+  const submit = async (row: TravelRequest, source?: HTMLElement) => {
+    try { await essApi.submitTravelRequest(row.id); reward('submission', source); showToast('Travel request submitted for approval.', 'success'); void load() }
     catch (error) { showToast(error instanceof Error ? error.message : 'Unable to submit travel request.', 'error') }
   }
   const withdraw = async (row: TravelRequest) => {
     try { await essApi.withdrawTravelRequest(row.id); showToast('Travel request withdrawn.', 'success'); void load() }
     catch (error) { showToast(error instanceof Error ? error.message : 'Unable to withdraw travel request.', 'error') }
   }
-  const cancel = async () => {
+  const cancel = async (source?: HTMLElement) => {
     if (!cancelRequest) return
-    try { await essApi.cancelTravelRequest(cancelRequest.id, cancelReason); showToast('Cancellation requested.', 'success'); setCancelRequest(null); setCancelReason(''); void load() }
+    try { await essApi.cancelTravelRequest(cancelRequest.id, cancelReason); reward('submission', source); showToast('Cancellation requested.', 'success'); setCancelRequest(null); setCancelReason(''); void load() }
     catch (error) { showToast(error instanceof Error ? error.message : 'Unable to request cancellation.', 'error') }
   }
   const openTrail = async (row: TravelRequest) => {
@@ -176,14 +186,29 @@ export function TravelPage({ user, setView }: { user: User; setView: (view: View
   if (state === 'error') return <section className="travel-workspace"><div className="empty-work"><b>Travel workspace is unavailable.</b><span>Contact HR if this continues.</span></div></section>
   if (editor && !adminMaintenance) return <TravelEditor form={form} options={options} set={set} setForm={setForm} onSave={save} onBack={() => setEditor(false)} />
 
-  return <section className="travel-workspace">
-    <div className="travel-head">{adminMaintenance ? <div className="admin-maintenance-heading"><b>Travel request cleanup</b><span>Revert approved test records to Draft or permanently remove records that have no paid or settled advance.</span></div> : <button type="button" onClick={openNew}>New travel request</button>}</div>
+  return <section className={`travel-workspace${peopleHub ? '' : ' frevo-record-workspace'}`}>
+    {!peopleHub && <ClassicPageActions>
+      <ClassicRecordViewSwitch {...recordView} />
+      {!adminMaintenance && <button className="frevo-record-primary" type="button" onClick={openNew}><PlusOutlined aria-hidden="true" /> New travel request</button>}
+    </ClassicPageActions>}
+    {(peopleHub || adminMaintenance) && <div className="travel-head">{adminMaintenance ? <div className="admin-maintenance-heading"><b>Travel request cleanup</b><span>Revert approved test records to Draft or permanently remove records that have no paid or settled advance.</span></div> : <button type="button" onClick={openNew}>New travel request</button>}</div>}
     {adminMaintenance && <div className="admin-maintenance-banner"><b>Admin safety is active</b><span>Requests linked to expense claims or financial travel advances stay protected. Clean those dependencies first.</span></div>}
     {warnings.length > 0 && <div className="travel-warning">{warnings.map(item => <span key={item}>{item}</span>)}</div>}
     <div className="travel-kpis">{dashboard && Object.entries({ Draft: dashboard.draftRequests, Pending: dashboard.pendingApproval, Approved: dashboard.approved, Rejected: dashboard.rejected, Upcoming: dashboard.upcomingTravel, Cancelled: dashboard.cancelledTrips }).map(([label, value]) => <article key={label}><span>{label}</span><strong>{value}</strong></article>)}</div>
-    <section className="travel-table-card"><div className="request-list-head"><h3>{adminMaintenance ? 'All accessible requests' : 'Requests'}</h3><div><input value={query} onChange={event => setQuery(event.target.value)} placeholder="Search travel requests" /><Select aria-label="Travel request status" value={status} onChange={setStatus} options={statuses.map(item => ({ label: item, value: item }))} /></div></div><div className="travel-table-scroll"><table className="travel-table"><thead><tr><th>Request</th><th>Trip</th><th>Dates</th><th>Policy</th><th>Advance</th><th>Status</th><th>Actions</th></tr></thead><tbody>{filtered.map(row => <tr key={row.id}><td><b>{row.requestNumber || 'Draft'}</b><small>{adminMaintenance ? row.employeeName || 'Employee unavailable' : row.travelType}</small>{adminMaintenance && <small>{row.travelType}</small>}</td><td><b>{row.fromLocation && row.toLocation ? `${row.fromLocation} to ${row.toLocation}` : 'Travel Desk not requested'}</b><small>{tripSummary(row)}</small></td><td><b>{dateText(row.startDateTime)} - {dateText(row.endDateTime)}</b><small>{row.purpose}</small></td><td><b>{row.policyName || 'Not resolved'}</b><small>Applied for signed-in employee</small></td><td><b>{row.advanceRequired ? `Rs ${Number(row.advanceAmount || 0).toLocaleString('en-IN')}` : 'No advance'}</b><small>{row.accommodationRequired ? 'Accommodation' : row.localConveyanceRequired ? 'Local conveyance' : '-'}</small></td><td><span className={`task-status ${statusClass(row.status)}`}>{row.status}</span></td><td><div className="travel-row-actions">{adminMaintenance ? <button type="button" className="admin-cleanup" onClick={() => setMaintenanceRequest(row)}>{row.status === 'Draft' ? 'Delete' : 'Revert / Delete'}</button> : <>{['Draft', 'Sent Back'].includes(row.status) && <button type="button" onClick={() => openEdit(row)}>Edit</button>}{['Draft', 'Sent Back'].includes(row.status) && <button type="button" onClick={() => void submit(row)}>Submit</button>}{row.status === 'Pending Approval' && <button type="button" onClick={() => void withdraw(row)}>Withdraw</button>}{row.status === 'Approved' && <button type="button" onClick={() => createClaim(row)}>Create claim</button>}{row.status === 'Approved' && new Date(row.startDateTime) > new Date() && <button type="button" onClick={() => setCancelRequest(row)}>Cancel</button>}<button type="button" onClick={() => copyRequest(row)}>Copy</button><button type="button" onClick={() => void openTrail(row)}>Trail</button><button type="button" onClick={() => printTravelRequest(row)}>Print</button></>}</div></td></tr>)}{!filtered.length && <tr><td colSpan={7}>No travel requests found.</td></tr>}</tbody></table></div></section>
+    <section className={`travel-table-card${peopleHub ? '' : ' frevo-record-panel'}`}><div className="request-list-head"><h3>{adminMaintenance ? 'All accessible requests' : 'Requests'}</h3><div><input value={query} onChange={event => setQuery(event.target.value)} aria-label={peopleHub ? undefined : "Search travel requests"} placeholder="Search travel requests" /><Select aria-label="Travel request status" value={status} onChange={setStatus} options={statuses.map(item => ({ label: item, value: item }))} /></div></div>
+      <RecordCollection columns={["Request","Trip","Dates","Policy","Advance","Status","Actions"]} view={peopleHub ? 'table' : recordView.view} label="Travel requests" empty="No travel requests found." landmark={!peopleHub}
+        rows={filtered.map(row => ({ id: row.id, cells: [
+          <><b>{row.requestNumber || 'Draft'}</b><small>{adminMaintenance ? row.employeeName || 'Employee unavailable' : row.travelType}</small>{adminMaintenance && <small>{row.travelType}</small>}</>,
+          <><b>{row.fromLocation && row.toLocation ? `${row.fromLocation} to ${row.toLocation}` : 'Travel Desk not requested'}</b><small>{tripSummary(row)}</small></>,
+          <><b>{dateText(row.startDateTime)} - {dateText(row.endDateTime)}</b><small>{row.purpose}</small></>,
+          <><b>{row.policyName || 'Not resolved'}</b><small>Applied for signed-in employee</small></>,
+          <><b>{row.advanceRequired ? `Rs ${Number(row.advanceAmount || 0).toLocaleString('en-IN')}` : 'No advance'}</b><small>{row.accommodationRequired ? 'Accommodation' : row.localConveyanceRequired ? 'Local conveyance' : '-'}</small></>,
+          <><PeopleHubRequestStatus className={`task-status ${statusClass(row.status)}`} status={row.status} /></>,
+          <><div className="travel-row-actions">{adminMaintenance ? <button type="button" className="admin-cleanup" onClick={() => setMaintenanceRequest(row)}>{row.status === 'Draft' ? 'Delete' : 'Revert / Delete'}</button> : <>{['Draft', 'Sent Back'].includes(row.status) && <button type="button" onClick={() => openEdit(row)}>Edit</button>}{['Draft', 'Sent Back'].includes(row.status) && <button type="button" onClick={event => void submit(row, event.currentTarget)}>Submit</button>}{row.status === 'Pending Approval' && <button type="button" onClick={() => void withdraw(row)}>Withdraw</button>}{row.status === 'Approved' && <button type="button" onClick={() => createClaim(row)}>Create claim</button>}{row.status === 'Approved' && new Date(row.startDateTime) > new Date() && <button type="button" onClick={() => setCancelRequest(row)}>Cancel</button>}<button type="button" onClick={() => copyRequest(row)}>Copy</button><button type="button" onClick={() => void openTrail(row)}>Trail</button><button type="button" onClick={() => printTravelRequest(row)}>Print</button></>}</div></>,
+        ] }))} />
+    </section>
     {trailRequest && <TravelTrailModal request={trailRequest} trail={trail} onClose={() => { setTrailRequest(null); setTrail(null) }} />}
-    {cancelRequest && <div className="ess-modal-backdrop" onClick={() => setCancelRequest(null)}><section className="travel-cancel-modal" onClick={event => event.stopPropagation()}><header><h3>Request cancellation</h3><button type="button" onClick={() => setCancelRequest(null)}>x</button></header><p>{cancelRequest.requestNumber} / {cancelRequest.fromLocation} to {cancelRequest.toLocation}</p><textarea value={cancelReason} onChange={event => setCancelReason(event.target.value)} placeholder="Cancellation reason" /><div className="task-actions"><button type="button" className="secondary" onClick={() => setCancelRequest(null)}>Close</button><button type="button" onClick={() => void cancel()}>Submit cancellation</button></div></section></div>}
+    {cancelRequest && <div className="ess-modal-backdrop" onClick={() => setCancelRequest(null)}><section className="travel-cancel-modal" onClick={event => event.stopPropagation()}><header><h3>Request cancellation</h3><button type="button" onClick={() => setCancelRequest(null)}>x</button></header><p>{cancelRequest.requestNumber} / {cancelRequest.fromLocation} to {cancelRequest.toLocation}</p><textarea value={cancelReason} onChange={event => setCancelReason(event.target.value)} placeholder="Cancellation reason" /><div className="task-actions"><button type="button" className="secondary" onClick={() => setCancelRequest(null)}>Close</button><button type="button" onClick={event => void cancel(event.currentTarget)}>Submit cancellation</button></div></section></div>}
     {maintenanceRequest && <AdminRecordMaintenanceModal open recordType="Travel request" recordLabel={maintenanceRequest.requestNumber || `Request #${maintenanceRequest.id}`} status={maintenanceRequest.status} onClose={() => setMaintenanceRequest(null)} onConfirm={maintain} />}
   </section>
 }
@@ -255,7 +280,7 @@ function BookingChoice({ value, onChange }: { value?: TravelBookingAction; onCha
 }
 
 function TravelTrailModal({ request, trail, onClose }: { request: TravelRequest; trail: WorkflowTrail | null; onClose: () => void }) {
-  return <div className="ess-modal-backdrop" onClick={onClose}><section className="trail-modal" onClick={event => event.stopPropagation()}><header><div><span className="eyebrow">Approval trail</span><h3>{request.requestNumber || 'Travel request'}</h3></div><small className={`trail-status ${statusClass(request.status)}`}>{request.status}</small><button type="button" onClick={onClose}>x</button></header>{!trail && <div className="empty-work"><span>Loading trail...</span></div>}{trail && !trail.events.length && <div className="empty-work"><b>No workflow trail found.</b><span>This request may not have entered workflow.</span></div>}{trail && trail.events.length > 0 && <div className="trail-list">{trail.events.map((event, index) => <article className={event.isPending ? 'pending' : ''} key={`${event.action}-${event.createdAt}-${index}`}><i>{index + 1}</i><div><b>{event.action}</b><span>{event.stageName}</span>{event.comment && <small>{event.comment}</small>}</div><div><b>{event.actor}</b><span>{new Date(event.createdAt).toLocaleString('en-IN')}</span></div></article>)}</div>}</section></div>
+  return <div className="ess-modal-backdrop" onClick={onClose}><section className="trail-modal" onClick={event => event.stopPropagation()}><header><div><span className="eyebrow">Approval trail</span><h3>{request.requestNumber || 'Travel request'}</h3></div><PeopleHubRequestStatus as="small" className={`trail-status ${statusClass(request.status)}`} status={request.status} /><button type="button" onClick={onClose}>x</button></header>{!trail && <div className="empty-work"><span>Loading trail...</span></div>}{trail && !trail.events.length && <div className="empty-work"><b>No workflow trail found.</b><span>This request may not have entered workflow.</span></div>}{trail && trail.events.length > 0 && <div className="trail-list">{trail.events.map((event, index) => <article className={event.isPending ? 'pending' : ''} key={`${event.action}-${event.createdAt}-${index}`}><i>{index + 1}</i><div><b>{event.action}</b><span>{event.stageName}</span>{event.comment && <small>{event.comment}</small>}</div><div><b>{event.actor}</b><span>{new Date(event.createdAt).toLocaleString('en-IN')}</span></div></article>)}</div>}</section></div>
 }
 
 function normalizeForSave(form: SaveTravelRequest, options: TravelOptions | null): SaveTravelRequest {

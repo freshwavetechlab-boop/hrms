@@ -12,7 +12,7 @@ using System.Xml.Linq;
 
 namespace Payroll.API.Repositories;
 
-public class OrganizationRepository
+public partial class OrganizationRepository
 {
     private static readonly ConcurrentDictionary<Guid, ClientImportJobStatus> ClientImportJobs = new();
     private static readonly ConcurrentDictionary<Guid, ClientImportJobStatus> WorkLocationImportJobs = new();
@@ -43,7 +43,8 @@ public class OrganizationRepository
     public async Task InitializeAsync()
     {
         await EnsureConfiguredDatabaseExistsAsync();
-        await using var connection = CreateConnection();
+        var migrationConnection = new MySqlConnectionStringBuilder(_configuration.GetConnectionString("Default")) { AllowUserVariables = true };
+        await using var connection = new MySqlConnection(migrationConnection.ConnectionString);
         await connection.OpenAsync();
 
         await connection.ExecuteAsync(@"
@@ -157,6 +158,11 @@ CREATE TABLE IF NOT EXISTS employees (
     UpdatedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     UNIQUE KEY UX_Employees_Client_Code (ClientId, EmployeeCode)
 );" );
+
+        using (var migration = typeof(OrganizationRepository).Assembly.GetManifestResourceStream("Payroll.API.Database.OrganizationInvoiceDetails.sql")
+            ?? throw new InvalidOperationException("Organization invoice details migration is unavailable."))
+        using (var sql = new StreamReader(migration))
+            await connection.ExecuteAsync(await sql.ReadToEndAsync());
 
         await EnsureColumnAsync(connection, "BusinessLocation", "VARCHAR(100) NOT NULL DEFAULT 'India'");
         await EnsureColumnAsync(connection, "Industry", "VARCHAR(150) NULL");
@@ -366,9 +372,6 @@ UPDATE organizations SET
     State = @State,
     PostalCode = @PostalCode,
     Country = @Country,
-    BankName = @BankName,
-    AccountNumber = @AccountNumber,
-    IFSCCode = @IfscCode,
     ProfessionalTaxNumber = @ProfessionalTaxNumber
 WHERE Id = @Id;";
 
@@ -653,32 +656,62 @@ ORDER BY COALESCE(c.Name, w.ClientName, ''), w.IsPrimary DESC, w.Name", new { Cl
         return location.Id;
     }
 
-    public async Task<byte[]> BuildWorkLocationImportTemplateAsync()
+    public async Task<byte[]> BuildWorkLocationImportTemplateAsync(AuthUser actor)
     {
         await using var connection = CreateConnection();
         await connection.OpenAsync();
         await PrepareDatabaseAsync(connection);
-        var clients = (await connection.QueryAsync<(int Id, string Name, string Code)>("SELECT Id, Name, COALESCE(Code, '') Code FROM clients WHERE IsActive=TRUE ORDER BY Name")).ToList();
-        var headers = new[] { "Client Id", "Location Name", "Address", "State", "City", "PIN", "GST Number", "Primary", "Active" };
+        var clients = (await connection.QueryAsync<(int Id, string Name, string Code)>("SELECT Id, Name, COALESCE(Code, '') Code FROM clients WHERE IsActive=TRUE ORDER BY Name")).Where(c => SelectedClientAccess.Allows(actor, c.Id)).ToList();
+        var headers = new[] { "Client Id", "Location Name", "Address", "State", "City", "PIN", "GST Number", "Primary", "Active", "Hardship Category" };
         var exampleClient = clients.FirstOrDefault();
-        var example = new[] { exampleClient.Id > 0 ? exampleClient.Id.ToString() : "", "Head Office", "Registered office address", "Delhi", "New Delhi", "110001", "", "TRUE", "TRUE" };
+        var example = new[] { exampleClient.Id > 0 ? exampleClient.Id.ToString() : "", "Head Office", "Registered office address", "Delhi", "New Delhi", "110001", "", "TRUE", "TRUE", "" };
         var clientSheet = new List<string[]> { new[] { "Client Id", "Client Name", "Client Code" } };
         clientSheet.AddRange(clients.Select(client => new[] { client.Id.ToString(), client.Name, client.Code }));
         return BuildXlsx(("Work Locations", new[] { headers, example }), ("Clients", clientSheet));
     }
 
-    public async Task<ClientImportJobStatus> StartWorkLocationImportJobAsync(IFormFile file)
+    public async Task<byte[]> BuildWorkLocationCategoryWorkbookAsync(int clientId, AuthUser actor)
+    {
+        if (!LocationSalaryRules.CanRead(actor, clientId)) throw new UnauthorizedAccessException();
+        await using var db = CreateConnection();
+        await db.OpenAsync();
+        await using var tx = await db.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, isReadOnly: true);
+        var sites = await db.QueryAsync<WorkLocation>("SELECT Id,Name,IsActive FROM worklocations WHERE ClientId=@clientId ORDER BY Name,Id", new { clientId }, tx);
+        var doc = await LocationSalaryRulesRepository.ReadAsync(db, tx, clientId);
+        var today = DateOnly.FromDateTime(EmployeeEmploymentRules.Today);
+        var categories = doc.Locations.ToDictionary(site => site.WorkLocationId, site => site.HardshipCategory);
+        var rates = doc.HardshipRates.Where(row => row.EffectiveFrom <= today).GroupBy(row => row.Category, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => group.MaxBy(rate => rate.EffectiveFrom)!.Rate, StringComparer.OrdinalIgnoreCase);
+        var rows = new List<string[]> { new[] { "Client Id", "Work Location Id", "Location Name", "Hardship Category", "Current Rate (%)", "Original Category", "Location Status" } };
+        foreach (var site in sites)
+        {
+            var category = categories.GetValueOrDefault(site.Id, "");
+            rows.Add([clientId.ToString(), site.Id.ToString(), site.Name, category, rates.TryGetValue(category, out var rate) ? rate.ToString(CultureInfo.InvariantCulture) : "",
+                category, site.IsActive ? "Active" : "Inactive"]);
+        }
+        var master = new List<string[]> { new[] { "Category", "Rate (%)", "Effective from" } };
+        master.AddRange(doc.HardshipRates.OrderBy(rate => rate.Category).ThenByDescending(rate => rate.EffectiveFrom)
+            .Select(rate => new[] { rate.Category, rate.Rate.ToString(CultureInfo.InvariantCulture), rate.EffectiveFrom.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) }));
+        await tx.CommitAsync();
+        return BuildXlsx(("Work Locations", rows), ("Category rates", master), ("Instructions", new[] {
+            new[] { "Edit Hardship Category on the Work Locations sheet. Use a category from this client's Salary component rules." },
+            new[] { "Clear an assigned category to remove the site from that group. Keep the identifiers and Original Category as exported." },
+            new[] { $"Current Rate (%) is for {today:yyyy-MM-dd}. Maintain the effective rates in Salary component rules." }
+        }));
+    }
+
+    public async Task<ClientImportJobStatus> StartWorkLocationImportJobAsync(IFormFile file, AuthUser actor, int? selectedClientId = null)
     {
         var rows = await ParseImportFileAsync(file);
         var totalRows = Math.Max(0, rows.Skip(1).Count(row => row.Any(value => !string.IsNullOrWhiteSpace(value))));
-        var job = new ClientImportJobStatus(Guid.NewGuid(), "Queued", totalRows, 0, 0, 0, []);
+        var job = new ClientImportJobStatus(Guid.NewGuid(), "Queued", totalRows, 0, 0, 0, []) { ClientId = selectedClientId };
         WorkLocationImportJobs[job.JobId] = job;
         _ = Task.Run(async () =>
         {
             SetImportJob(WorkLocationImportJobs, job.JobId, current => current with { State = "Processing" });
             try
             {
-                var result = await ImportWorkLocationRowsAsync(rows, (completed, inserted, updated) => SetImportJob(WorkLocationImportJobs, job.JobId, current => current with { CompletedRows = completed, Inserted = inserted, Updated = updated }));
+                var result = await ImportWorkLocationRowsAsync(rows, actor, selectedClientId, (completed, inserted, updated) => SetImportJob(WorkLocationImportJobs, job.JobId, current => current with { CompletedRows = completed, Inserted = inserted, Updated = updated }));
                 SetImportJob(WorkLocationImportJobs, job.JobId, current => current with { State = result.Errors.Count > 0 ? "Failed" : "Completed", TotalRows = result.TotalRows, CompletedRows = result.TotalRows, Inserted = result.Inserted, Updated = result.Updated, Errors = result.Errors });
             }
             catch (Exception ex)
@@ -691,7 +724,7 @@ ORDER BY COALESCE(c.Name, w.ClientName, ''), w.IsPrimary DESC, w.Name", new { Cl
 
     public ClientImportJobStatus? GetWorkLocationImportJob(Guid jobId) => WorkLocationImportJobs.TryGetValue(jobId, out var job) ? job : null;
 
-    private async Task<ClientImportResult> ImportWorkLocationRowsAsync(List<List<string>> rows, Action<int, int, int>? progress = null)
+    private async Task<ClientImportResult> ImportWorkLocationRowsAsync(List<List<string>> rows, AuthUser actor, int? selectedClientId, Action<int, int, int>? progress = null)
     {
         await using var connection = CreateConnection();
         await connection.OpenAsync();
@@ -704,7 +737,13 @@ ORDER BY COALESCE(c.Name, w.ClientName, ''), w.IsPrimary DESC, w.Name", new { Cl
                 return new ClientImportResult(0, 0, 0, ["Import file has no data rows."]);
 
             var header = rows[0].Select(Norm).ToList();
-            var clients = (await connection.QueryAsync<(int Id, string Name)>("SELECT Id, Name FROM clients WHERE IsActive=TRUE", transaction: tx)).ToDictionary(client => client.Id, client => client.Name);
+            var groupedWorkbook = header.Contains(Norm("Work Location Id")) || header.Contains(Norm("Original Category")) || header.Contains(Norm("Current Rate (%)"));
+            if (groupedWorkbook && new[] { "Work Location Id", "Client Id", "Location Name", "Original Category", "Hardship Category" }.Any(key => !header.Contains(Norm(key))))
+                return new ClientImportResult(totalRows, 0, 0, ["Keep the identifier and category columns in the exported Work Locations workbook."]);
+            LocationSalaryRulesDocument? groupSettings = null;
+            Dictionary<int, string>? siteNames = null;
+            var clients = (await connection.QueryAsync<(int Id, string Name)>("SELECT Id, Name FROM clients WHERE IsActive=TRUE", transaction: tx))
+                .Where(client => SelectedClientAccess.Allows(actor, client.Id)).ToDictionary(client => client.Id, client => client.Name);
             var inserted = 0;
             var updated = 0;
             var completed = 0;
@@ -733,17 +772,23 @@ ORDER BY COALESCE(c.Name, w.ClientName, ''), w.IsPrimary DESC, w.Name", new { Cl
                 var gstin = V("GST Number").ToUpperInvariant();
                 var primaryText = V("Primary");
                 var activeText = V("Active");
+                var hardship = V("Hardship Category");
+                var classificationOnly = header.Contains(Norm("Hardship Category")) &&
+                    new[] { address, state, city, postalCode, gstin, primaryText, activeText }.All(string.IsNullOrEmpty);
                 var clientId = int.TryParse(clientText, out var parsedClientId) ? parsedClientId : 0;
                 var isPrimary = ParseImportFlag(primaryText, false);
                 var isActive = ParseImportFlag(activeText, true);
 
                 if (clientId <= 0) rowErrors.Add($"Row {rowNumber}: Client Id is required.");
-                else if (!clients.ContainsKey(clientId)) rowErrors.Add($"Row {rowNumber}: Client Id {clientId} was not found.");
+                else if (!clients.ContainsKey(clientId) || selectedClientId.HasValue && selectedClientId != clientId) rowErrors.Add($"Row {rowNumber}: Client Id {clientId} is outside the selected scope.");
                 if (string.IsNullOrWhiteSpace(name)) rowErrors.Add($"Row {rowNumber}: Location Name is required.");
-                if (!string.IsNullOrWhiteSpace(name) && clientId > 0 && !seenLocations.Add($"{clientId}:{name}")) rowErrors.Add($"Row {rowNumber}: Location Name \"{name}\" is repeated for Client Id {clientId}.");
+                var locationKey = groupedWorkbook ? V("Work Location Id") : name;
+                if (locationKey.Length > 0 && clientId > 0 && !seenLocations.Add($"{clientId}:{locationKey}")) rowErrors.Add($"Row {rowNumber}: Location \"{name}\" is repeated for Client Id {clientId}.");
                 if (!string.IsNullOrWhiteSpace(postalCode) && !System.Text.RegularExpressions.Regex.IsMatch(postalCode, @"^[1-9][0-9]{5}$")) rowErrors.Add($"Row {rowNumber}: PIN must be a valid 6-digit PIN code.");
                 if (!IsImportFlag(primaryText)) rowErrors.Add($"Row {rowNumber}: Primary must be TRUE/FALSE.");
                 if (!IsImportFlag(activeText)) rowErrors.Add($"Row {rowNumber}: Active must be TRUE/FALSE.");
+                if ((groupedWorkbook || hardship.Length > 0) && !LocationSalaryRules.CanManage(actor, clientId))
+                    rowErrors.Add($"Row {rowNumber}: You cannot manage this client's site categories.");
                 ValidateLength(name, "Location Name", 200, rowNumber, rowErrors);
                 ValidateLength(address, "Address", 500, rowNumber, rowErrors);
                 ValidateLength(city, "City", 100, rowNumber, rowErrors);
@@ -761,14 +806,49 @@ ORDER BY COALESCE(c.Name, w.ClientName, ''), w.IsPrimary DESC, w.Name", new { Cl
 
                 var clientName = clients[clientId];
                 var args = new { ClientId = clientId, ClientName = clientName, Name = name, Address = address, City = city, State = state, PostalCode = postalCode, Gstin = gstin, IsPrimary = isPrimary, IsActive = isActive };
-                var existingId = await connection.ExecuteScalarAsync<int?>("SELECT Id FROM worklocations WHERE ClientId=@ClientId AND Name=@Name LIMIT 1", args, tx);
-
+                if (groupedWorkbook)
+                {
+                    if (groupSettings is null)
+                    {
+                        await connection.ExecuteScalarAsync<int>("SELECT Id FROM clients WHERE Id=@clientId FOR UPDATE", new { clientId }, tx);
+                        siteNames = (await connection.QueryAsync<(int Id, string Name)>("SELECT Id, Name FROM worklocations WHERE ClientId=@clientId FOR UPDATE", new { clientId }, tx)).ToDictionary(s => s.Id, s => s.Name);
+                        groupSettings = await LocationSalaryRulesRepository.ReadAsync(connection, tx, clientId, true);
+                    }
+                    if (groupSettings.ClientId != clientId || !int.TryParse(V("Work Location Id"), out var siteId)
+                        || !siteNames!.TryGetValue(siteId, out var siteName) || !siteName.Equals(name, StringComparison.OrdinalIgnoreCase))
+                        errors.Add($"Row {rowNumber}: Work Location Id, client and location name must match an existing site.");
+                    else if (!hardship.Equals(V("Original Category"), StringComparison.OrdinalIgnoreCase))
+                    {
+                        try
+                        {
+                            var current = groupSettings.Locations.SingleOrDefault(site => site.WorkLocationId == siteId)?.HardshipCategory ?? "";
+                            if (!current.Equals(hardship, StringComparison.OrdinalIgnoreCase))
+                            {
+                                if (!current.Equals(V("Original Category"), StringComparison.OrdinalIgnoreCase))
+                                    throw new InvalidOperationException("The site's category has changed. Export the sites again.");
+                                WorkLocationSalaryCategory.Update(groupSettings, clientId, siteId, null, actor.Id, DateTime.UtcNow, hardship);
+                                updated++;
+                            }
+                        }
+                        catch (InvalidOperationException error) { errors.Add($"Row {rowNumber}: {error.Message}"); }
+                    }
+                    progress?.Invoke(++completed, inserted, updated);
+                    continue;
+                }
+                if (hardship.Length > 0)
+                    await connection.ExecuteScalarAsync<int>("SELECT Id FROM clients WHERE Id=@ClientId FOR UPDATE", args, tx);
+                var existingId = await connection.ExecuteScalarAsync<int?>("SELECT Id FROM worklocations WHERE ClientId=@ClientId AND Name=@Name LIMIT 1 FOR UPDATE", args, tx);
                 if (isPrimary)
                     await connection.ExecuteAsync("UPDATE worklocations SET IsPrimary=FALSE WHERE ClientId=@ClientId", args, tx);
 
-                if (existingId is null)
+                if (classificationOnly && (existingId.HasValue || hardship.Length > 0))
                 {
-                    await connection.ExecuteScalarAsync<long>("INSERT INTO worklocations (ClientId, ClientName, Name, Address, City, State, PostalCode, GSTIN, IsPrimary, IsActive) VALUES (@ClientId, @ClientName, @Name, @Address, @City, @State, @PostalCode, @Gstin, @IsPrimary, @IsActive); SELECT LAST_INSERT_ID();", args, tx);
+                    if (existingId is null) errors.Add($"Row {rowNumber}: Select an existing location for a hardship category update.");
+                    else if (hardship.Length > 0) updated++;
+                }
+                else if (existingId is null)
+                {
+                    existingId = await connection.ExecuteScalarAsync<int>("INSERT INTO worklocations (ClientId, ClientName, Name, Address, City, State, PostalCode, GSTIN, IsPrimary, IsActive) VALUES (@ClientId, @ClientName, @Name, @Address, @City, @State, @PostalCode, @Gstin, @IsPrimary, @IsActive); SELECT LAST_INSERT_ID();", args, tx);
                     inserted++;
                 }
                 else
@@ -777,7 +857,10 @@ ORDER BY COALESCE(c.Name, w.ClientName, ''), w.IsPrimary DESC, w.Name", new { Cl
                     updated++;
                 }
 
-                await EnsureLocationDropdownMastersAsync(connection, state, city, tx);
+                if (existingId.HasValue && hardship.Length > 0)
+                    await LocationSalaryRulesRepository.SaveWorkLocationCategoryAsync(connection, tx,
+                        new WorkLocation { Id = existingId.Value, ClientId = clientId, HardshipCategory = hardship }, actor.Id);
+                if (!classificationOnly) await EnsureLocationDropdownMastersAsync(connection, state, city, tx);
 
                 completed++;
                 progress?.Invoke(completed, inserted, updated);
@@ -789,6 +872,8 @@ ORDER BY COALESCE(c.Name, w.ClientName, ''), w.IsPrimary DESC, w.Name", new { Cl
                 return new ClientImportResult(totalRows, 0, 0, errors);
             }
 
+            if (groupSettings is not null && updated > 0)
+                await LocationSalaryRulesRepository.WriteWorkLocationCategoriesAsync(connection, tx, groupSettings);
             await tx.CommitAsync();
             return new ClientImportResult(totalRows, inserted, updated, []);
         }
@@ -1213,6 +1298,7 @@ ORDER BY Type, ClientId DESC, Value;", new { ClientId = clientId });
             foreach (var component in components.OrderBy(component => JsonInt(component, "priority", 999)).ThenBy(component => JsonText(component, "code")))
                 saved.Add(component.DeepClone());
             setup["salaryComponents"] = saved;
+            setup.Remove("payslipTemplates");
             await PayrollDataTableStore.SaveSetupJsonAsync(connection, setup.ToJsonString(SetupJsonOptions));
             return new ClientImportResult(totalRows, inserted, updated, []);
         }
@@ -1431,6 +1517,7 @@ ORDER BY Type, ClientId DESC, Value;", new { ClientId = clientId });
             foreach (var structure in structures.OrderBy(structure => ImportRefId(JsonText(structure, "clientId"))).ThenBy(structure => JsonText(structure, "name")))
                 savedStructures.Add(structure.DeepClone());
             setup["salaryStructures"] = savedStructures;
+            setup.Remove("payslipTemplates");
             await PayrollDataTableStore.SaveSetupJsonAsync(connection, setup.ToJsonString(SetupJsonOptions));
             return new ClientImportResult(totalRows, inserted, updated, []);
         }

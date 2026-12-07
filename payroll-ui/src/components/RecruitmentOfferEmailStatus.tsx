@@ -9,7 +9,7 @@ export function rosterOfferEmailState(row: DocumentRosterRow): string {
 }
 
 export function offerEmailState(row: OfferListRecord): string {
-  return row.rosterOffer ? rosterOfferEmailState(row.rosterOffer) : row.offerMailState || 'Check delivery'
+  return row.rosterOffer ? rosterOfferEmailState(row.rosterOffer) : row.finalOfferMailState || row.offerMailState || 'Check delivery'
 }
 
 function statusTone(state: string) {
@@ -17,10 +17,12 @@ function statusTone(state: string) {
     case 'Email missing':
     case 'Invalid email': return 'missing'
     case 'Bounced':
+    case 'Delivery issue':
     case 'Send failed':
     case 'Failed': return 'failed'
     case 'Sent': return 'sent'
-    case 'Queued': return 'queued'
+    case 'Queued':
+    case 'Resend queued': return 'queued'
     case 'Ready to send': return 'ready'
     case 'Needs details':
     case 'Not sent':

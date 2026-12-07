@@ -71,6 +71,7 @@ public sealed class RecruitmentRosterJoiningTests
         await using var db = new MySqlConnection(connection); await db.OpenAsync();
         var token = Guid.NewGuid().ToString("N")[..10];
         var client = await db.ExecuteScalarAsync<int>("INSERT INTO clients(Name,Code,IsActive) VALUES(@Name,@Code,TRUE);SELECT LAST_INSERT_ID();", new { Name = "Joining roster " + token, Code = "TEST" + token });
+        config["RecruitmentSalarySync:AnnualizeMonthlyRemunerationClientIds:0"] = client.ToString(System.Globalization.CultureInfo.InvariantCulture);
         var location = await db.ExecuteScalarAsync<int>("INSERT INTO worklocations(Name,ClientId,City,State,IsActive) VALUES('Synthetic site',@Client,'Synthetic city','Synthetic state',TRUE);SELECT LAST_INSERT_ID();", new { Client = client });
         var user = new AuthUser { Id = 1, IsActive = true, ClientAccessMode = "Selected", AssignedClientIds = [client], RecruitmentScopeMode = "Client", Permissions = ["recruitment.offer.issue", "recruitment.offer.manage", "employees.manage"] };
         var repository = new RecruitmentDocumentRepository(config, null!, new()); await repository.GetRosterJoiningCandidatesAsync(client, user);
@@ -103,6 +104,7 @@ public sealed class RecruitmentRosterJoiningTests
         Assert.Equal(1, (await repository.AcceptSelectedRosterOffersAsync(client, [roster], user)).Accepted);
         var imported = await repository.ImportSelectedRosterJoiningCandidatesAsync(client, [roster], user); Assert.Equal(1, imported.Imported);
         var employee = imported.Items.Single().EmployeeId; Assert.True(employee > 0);
+        Assert.Equal(600000, await db.ExecuteScalarAsync<decimal>("SELECT AnnualCtc FROM employees WHERE Id=@Id", new { Id = employee }));
         var before = JsonSerializer.Serialize(await db.QuerySingleAsync("SELECT * FROM employees WHERE Id=@Id", new { Id = employee }));
         Assert.Equal(1, (await repository.ImportSelectedRosterJoiningCandidatesAsync(client, [roster], user)).AlreadyImported);
         Assert.Equal(before, JsonSerializer.Serialize(await db.QuerySingleAsync("SELECT * FROM employees WHERE Id=@Id", new { Id = employee })));

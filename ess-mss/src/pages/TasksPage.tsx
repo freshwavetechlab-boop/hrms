@@ -1,11 +1,23 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { Task, User } from '../types'
-import { essApi } from '../services/essApi'
+import { essApi, essFetch } from '../services/essApi'
+import { usePeopleHub } from '../peoplehub/PeopleHubLanguage'
+import { PeopleHubRequestStatus } from '../peoplehub/PeopleHubRequest'
+import { PeopleHubBubble } from '../peoplehub/PeopleHubBubble'
+import { usePeopleHubRewards } from '../peoplehub/PeopleHubRewards'
+import { ClassicPageActions } from '../components/ClassicPageActions'
+import { ClassicRecordViewSwitch, RecordCollection } from '../components/ClassicRecordCollection'
+import { useClassicRecordView } from '../hooks/useClassicRecordView'
 
 type TaskAction = 'Approved' | 'Sent Back' | 'Rejected'
 type TaskView = 'pending' | 'actioned'
 
-export function TasksPage({ user }: { user: User }) {
+export function TasksPage({ user, openTaskId, onTaskOpened, onTaskActioned }: {
+  user: User; openTaskId?: number | null; onTaskOpened?: () => void; onTaskActioned?: () => void
+}) {
+  const { enabled, t } = usePeopleHub()
+  const reward = usePeopleHubRewards()
+  const recordView = useClassicRecordView(user, 'approvals')
   const [rows, setRows] = useState<Task[]>([])
   const [view, setView] = useState<TaskView>('pending')
   const [selected, setSelected] = useState<Task | null>(null)
@@ -13,122 +25,216 @@ export function TasksPage({ user }: { user: User }) {
   const [projectRollVerified, setProjectRollVerified] = useState(false)
   const [busy, setBusy] = useState('')
   const [message, setMessage] = useState('')
+  const [completedAction, setCompletedAction] = useState<TaskAction | null>(null)
 
   const load = (nextView = view) => essApi.tasks(nextView).then(items => {
     setRows(items)
     setSelected(current => current ? items.find(item => item.id === current.id) ?? null : null)
   })
 
-  useEffect(() => { void load(view) }, [user.email, view])
   useEffect(() => {
-    window.dispatchEvent(new CustomEvent('ess:page-title', { detail: { section: 'Approvals', title: view === 'pending' ? 'Pending approval tasks' : 'Actioned tasks' } }))
-  }, [view])
+    const controller = new AbortController()
+    const queue = openTaskId ? 'pending' : view
+    void essFetch(`/api/workflows/tasks/${queue}`, { signal: controller.signal }).then(async response => {
+      if (!response.ok) throw new Error('Unable to load approval tasks.')
+      const items: Task[] = await response.json()
+      if (controller.signal.aborted) return
+      setRows(items)
+      if (openTaskId) {
+        const task = items.find(item => item.id === openTaskId)
+        setView('pending'); setSelected(task ?? null); setRemark(''); setProjectRollVerified(false); setCompletedAction(null)
+        setMessage(task ? '' : 'This task is no longer pending in your queue.')
+        onTaskOpened?.()
+      } else setSelected(current => current ? items.find(item => item.id === current.id) ?? null : null)
+    }).catch(() => {
+      if (controller.signal.aborted) return
+      setRows([]); setSelected(null); setCompletedAction(null); setMessage('Unable to load approval tasks.')
+      if (openTaskId) onTaskOpened?.()
+    })
+    return () => controller.abort()
+  // Reload only when the signed-in queue or explicit rail selection changes.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openTaskId, user.id, user.clientId, view])
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent('ess:page-title', { detail: { section: t('Approvals', 'स्वीकृतियाँ'), title: view === 'pending' ? t('Pending approval tasks', 'स्वीकृति के लिए लंबित कार्य') : t('Actioned tasks', 'पूरे किए गए कार्य') } }))
+  }, [t, view])
 
   const detailRows = useMemo(() => selected ? taskDetails(selected) : [], [selected])
 
-  const takeAction = async (action: TaskAction) => {
+  const takeAction = async (action: TaskAction, source?: HTMLElement) => {
     if (!selected) return
     setBusy(action)
     setMessage('')
+    setCompletedAction(null)
     try {
       await essApi.taskAction(selected.id, action, remark.trim(), projectRollVerified)
+      if (action === 'Approved') reward('approval', source)
+      onTaskActioned?.()
+      setCompletedAction(action)
       setMessage(`Task ${action.toLowerCase()}.`)
       setRemark('')
       setSelected(null)
       await load()
     } catch (error) {
+      setCompletedAction(null)
       setMessage(error instanceof Error ? error.message : 'Unable to update task.')
     } finally {
       setBusy('')
     }
   }
 
-  return <section className="leave-workspace task-workspace">
+  const resource = t('Resource', 'आवेदन का प्रकार')
+  const reference = t('Reference', 'संदर्भ')
+  const stage = t('Stage', 'चरण')
+  const received = t('Received', 'मिला')
+  const actionedOn = t('Actioned on', 'कार्रवाई की तारीख')
+  const status = t('Status', 'स्थिति')
+  const actionLabel = t('Action', 'कार्रवाई')
+  const selectView = (nextView: TaskView) => {
+    setView(nextView)
+    setSelected(null)
+    setCompletedAction(null)
+    setMessage('')
+  }
+  const review = (task: Task) => {
+    setSelected(task)
+    setRemark('')
+    setProjectRollVerified(false)
+    setCompletedAction(null)
+    setMessage('')
+  }
+  const close = () => setSelected(null)
+  const approvalActions = <>
+    <button type="button" className={enabled ? 'ph-bubble-primary' : undefined} disabled={!!busy} onClick={event => void takeAction('Approved', event.currentTarget)}>{busy === 'Approved' ? t('Approving...', 'स्वीकृति दी जा रही है…') : t('Approve', 'स्वीकृत करें')}</button>
+    <button type="button" className="secondary" disabled={!!busy} onClick={() => void takeAction('Sent Back')}>{busy === 'Sent Back' ? t('Sending...', 'वापस भेजा जा रहा है…') : t('Send back', 'वापस भेजें')}</button>
+    <button type="button" className="danger" disabled={!!busy} onClick={() => void takeAction('Rejected')}>{busy === 'Rejected' ? t('Rejecting...', 'अस्वीकृत किया जा रहा है…') : t('Reject', 'अस्वीकृत करें')}</button>
+  </>
+  const closeAction = <button type="button" className="secondary" onClick={close}>{t('Close', 'बंद करें')}</button>
+  const editing = selected && view === 'pending'
+  const remarks = editing && <>
+    {selected.resourceType === 'AttendancePeriod' && <label className={enabled ? 'ph-bubble-field' : 'task-remarks'} data-tone={enabled ? 'mint' : undefined}><span><input type="checkbox" checked={projectRollVerified} onChange={event => setProjectRollVerified(event.target.checked)} /> {t("I verified the employee's project/role and valid employment/contract period. Required for Project Cell final approval.", 'मैंने कर्मचारी की परियोजना/भूमिका और वैध नौकरी/अनुबंध अवधि की पुष्टि की है। प्रोजेक्ट सेल की अंतिम स्वीकृति के लिए यह ज़रूरी है।')}</span></label>}
+    <label className={enabled ? 'ph-bubble-field' : 'task-remarks'} data-tone={enabled ? 'coral' : undefined}>
+      <span className={enabled ? 'ph-bubble-field-name' : undefined}>{enabled && <span aria-hidden="true" className="ph-bubble-field-icon">✍️</span>}{t('Remarks', 'टिप्पणी')}</span>
+      <textarea value={remark} onChange={event => setRemark(event.target.value)} placeholder={t('Add approval, rejection, or send-back remarks...', 'स्वीकृति, अस्वीकृति या आवेदन लौटाने पर टिप्पणी लिखें…')} />
+    </label>
+  </>
+
+  const emptyTasks = <><b>{view === 'pending' ? t('No approval tasks are assigned to you.', 'आपको कोई स्वीकृति कार्य नहीं सौंपा गया है।') : t('No actioned tasks found.', 'अभी कोई कार्रवाई दर्ज नहीं है।')}</b><span>{view === 'pending' ? t('Tasks from Leave, Payroll, and other modules will appear here when assigned.', 'छुट्टी, पेरोल और अन्य मॉड्यूल के कार्य सौंपे जाने पर यहाँ दिखेंगे।') : t('Approved, rejected, and sent-back tasks will appear here after you act on them.', 'आप जिन कार्यों पर कार्रवाई करेंगे, वे यहाँ दिखेंगे।')}</span></>
+
+  return <section className={`leave-workspace task-workspace${enabled ? '' : ' frevo-record-workspace frevo-approval-workspace'}`}>
+    {!enabled && <ClassicPageActions><ClassicRecordViewSwitch {...recordView} /></ClassicPageActions>}
     <div className="task-tabs">
-      <button type="button" className={view === 'pending' ? 'active' : ''} onClick={() => { setView('pending'); setSelected(null); setMessage('') }}>Pending</button>
-      <button type="button" className={view === 'actioned' ? 'active' : ''} onClick={() => { setView('actioned'); setSelected(null); setMessage('') }}>Actioned by me</button>
+      <button type="button" aria-pressed={view === 'pending'} className={view === 'pending' ? 'active' : ''} onClick={() => selectView('pending')}>{t('Pending', 'लंबित')}</button>
+      <button type="button" aria-pressed={view === 'actioned'} className={view === 'actioned' ? 'active' : ''} onClick={() => selectView('actioned')}>{t('Actioned by me', 'मेरी कार्रवाइयाँ')}</button>
     </div>
-    {message && <p className={message.includes('Unable') ? 'task-message error' : 'task-message'}>{message}</p>}
-    <div className="task-table-card">
+    {message && <p className={message.includes('Unable') ? 'task-message error' : 'task-message'} role="status">
+      {enabled && completedAction ? <PeopleHubRequestStatus className={`task-status ${statusTone(completedAction)}`} status={completedAction} /> : message}
+    </p>}
+    <div className={`task-table-card${enabled ? '' : ' frevo-record-panel'}`}>
+      {!enabled ? <RecordCollection columns={[reference, resource, stage, received, ...(view === 'actioned' ? [actionedOn] : []), status, actionLabel]}
+        view={recordView.view} label="Approval tasks" tableClass="task-table" empty={emptyTasks}
+        rows={rows.map(task => {
+          const taskStatus = task.status || (view === 'pending' ? 'Pending' : '-')
+          return { id: task.id, cells: [
+            <><b>{referenceText(task)}</b><small>Task #{task.id}</small></>,
+            resourceName(task.resourceType, t), task.stageName, formatDate(task.createdAt), ...(view === 'actioned' ? [formatDate(task.actionedAt || '')] : []),
+            <PeopleHubRequestStatus className={`task-status ${statusTone(taskStatus)}`} status={taskStatus} />,
+            <button type="button" onClick={() => review(task)}>{view === 'pending' ? 'Process' : 'View'}</button>,
+          ] }
+        })} /> :
       <div className="task-table-scroll">
         <table className="task-table mobile-card-table">
-          <thead><tr><th>Resource</th><th>Reference</th><th>Stage</th><th>Received</th>{view === 'actioned' && <th>Actioned on</th>}<th>Status</th><th>Action</th></tr></thead>
+          <thead><tr><th>{resource}</th><th>{reference}</th><th>{stage}</th><th>{received}</th>{view === 'actioned' && <th>{actionedOn}</th>}<th>{status}</th><th>{actionLabel}</th></tr></thead>
           <tbody>
-            {rows.map(task => <tr key={task.id}>
-              <td data-label="Resource">{resourceName(task.resourceType)}</td>
-              <td data-label="Reference"><div><b>{referenceText(task)}</b><small>Task #{task.id}</small></div></td>
-              <td data-label="Stage">{task.stageName}</td>
-              <td data-label="Received">{formatDate(task.createdAt)}</td>
-              {view === 'actioned' && <td data-label="Actioned on">{formatDate(task.actionedAt || '')}</td>}
-              <td data-label="Status"><span className={`task-status ${statusTone(task.status || (view === 'pending' ? 'Pending' : ''))}`}>{task.status || (view === 'pending' ? 'Pending' : '-')}</span></td>
-              <td data-label="Action"><button type="button" onClick={() => { setSelected(task); setRemark(''); setProjectRollVerified(false); setMessage('') }}>{view === 'pending' ? 'Process' : 'View'}</button></td>
-            </tr>)}
+            {rows.map(task => {
+              const taskStatus = task.status || (view === 'pending' ? 'Pending' : '-')
+              return <tr key={task.id}>
+                <td data-label={resource}>{resourceName(task.resourceType, t)}</td>
+                <td data-label={reference}><div><b>{referenceText(task)}</b><small>{t('Task', 'कार्य')} #{task.id}</small></div></td>
+                <td data-label={stage}>{task.stageName}</td>
+                <td data-label={received}>{formatDate(task.createdAt)}</td>
+                {view === 'actioned' && <td data-label={actionedOn}>{formatDate(task.actionedAt || '')}</td>}
+                <td data-label={status}><PeopleHubRequestStatus className={`task-status ${statusTone(taskStatus)}`} status={taskStatus} /></td>
+                <td data-label={actionLabel}><button type="button" onClick={() => review(task)}>{view === 'pending' ? t('Process', 'समीक्षा करें') : t('View', 'देखें')}</button></td>
+              </tr>
+            })}
           </tbody>
         </table>
-        {!rows.length && <div className="empty-work"><b>{view === 'pending' ? 'No approval tasks are assigned to you.' : 'No actioned tasks found.'}</b><span>{view === 'pending' ? 'Tasks from Leave, Payroll, and other modules will appear here when assigned.' : 'Approved, rejected, and sent-back tasks will appear here after you act on them.'}</span></div>}
-      </div>
+        {!rows.length && <div className="empty-work">{emptyTasks}</div>}
+      </div>}
     </div>
-    {selected && <div className="task-modal-backdrop" onClick={() => setSelected(null)}>
-      <section className="task-review task-modal" role="dialog" aria-modal="true" aria-label="Process workflow task" onClick={event => event.stopPropagation()}>
-        <TaskModalHeader task={selected} rows={detailRows} onClose={() => setSelected(null)} />
+    {enabled && selected && <PeopleHubBubble open onClose={() => { if (!busy) close() }}
+      title={`${resourceName(selected.resourceType, t)} ${t('approval', 'की स्वीकृति')}`} icon="📋"
+      subtitle={[referenceText(selected), selected.stageName].filter(Boolean).join(' · ')}
+      footer={editing ? approvalActions : closeAction}>
+      <div className="ph-bubble-approval-review">
+        <PeopleHubRequestStatus className={`task-status-chip ${statusTone(selected.status || 'Pending')}`} status={selected.status || 'Pending'} />
         <TaskDetailView task={selected} rows={detailRows} />
-        {view === 'pending' ? <>
-          {selected.resourceType === 'AttendancePeriod' && <label className="task-remarks"><span><input type="checkbox" checked={projectRollVerified} onChange={event => setProjectRollVerified(event.target.checked)} /> I verified the employee's project/role and valid employment/contract period. Required for Project Cell final approval.</span></label>}
-          <label className="task-remarks"><span>Remarks</span><textarea value={remark} onChange={event => setRemark(event.target.value)} placeholder="Add approval, rejection, or send-back remarks..." /></label>
-          <div className="task-actions">
-            <button type="button" disabled={!!busy} onClick={() => void takeAction('Approved')}>{busy === 'Approved' ? 'Approving...' : 'Approve'}</button>
-            <button type="button" className="secondary" disabled={!!busy} onClick={() => void takeAction('Sent Back')}>{busy === 'Sent Back' ? 'Sending...' : 'Send back'}</button>
-            <button type="button" className="danger" disabled={!!busy} onClick={() => void takeAction('Rejected')}>{busy === 'Rejected' ? 'Rejecting...' : 'Reject'}</button>
-          </div>
-        </> : <div className="task-actions"><button type="button" className="secondary" onClick={() => setSelected(null)}>Close</button></div>}
+        {remarks}
+        {message && !completedAction && <p className="task-message error" role="alert">{message}</p>}
+      </div>
+    </PeopleHubBubble>}
+    {!enabled && selected && <div className="task-modal-backdrop" onClick={close}>
+      <section className="task-review task-modal" role="dialog" aria-modal="true" aria-label={t('Process workflow task', 'स्वीकृति कार्य की समीक्षा करें')} onClick={event => event.stopPropagation()}>
+        <TaskModalHeader task={selected} rows={detailRows} onClose={close} />
+        <TaskDetailView task={selected} rows={detailRows} />
+        {remarks}
+        <div className="task-actions">{editing ? approvalActions : closeAction}</div>
       </section>
     </div>}
   </section>
 }
 
 function TaskModalHeader({ task, rows, onClose }: { task: Task; rows: [string, string][]; onClose: () => void }) {
+  const { enabled, t } = usePeopleHub()
   const expense = expenseApproval(task)
   const travel = travelApproval(task)
   const get = (name: string) => detailValue(rows, name)
   const leaveType = get('Leave Type')
   const leaveCode = get('Leave Code')
-  const dateRange = rangeText(get('From Date'), get('To Date'))
+  const dateRange = get('Attendance Date') || rangeText(get('From Date'), get('To Date'))
   const days = get('Days')
-  const status = get('Status') || 'Pending'
-  const actionedOn = task.actionedAt ? `Actioned ${formatDate(task.actionedAt)}` : ''
+  const status = (enabled ? task.status : '') || get('Status') || 'Pending'
+  const actionedOn = task.actionedAt ? `${t('Actioned', 'कार्रवाई')} ${formatDate(task.actionedAt)}` : ''
   return <header className="task-modal-head">
     <div>
-      <span className="eyebrow">{task.actionedAt ? 'Task history' : 'Process task'}</span>
-      <h4>{resourceName(task.resourceType)} approval</h4>
+      <span className="eyebrow">{task.actionedAt ? t('Task history', 'कार्रवाई का इतिहास') : t('Process task', 'कार्य की समीक्षा')}</span>
+      <h4>{resourceName(task.resourceType, t)} {t('approval', 'की स्वीकृति')}</h4>
       <p>{expense
         ? [expense.claimNumber, expense.employeeName, expense.expenseType, actionedOn].filter(Boolean).join(' / ')
         : travel
           ? [travel.requestNumber, travel.employeeName, travel.priority, actionedOn].filter(Boolean).join(' / ')
-        : [leaveType && `${leaveType}${leaveCode ? ` (${leaveCode})` : ''}`, dateRange, days && `${days} day${days === '1' ? '' : 's'}`, actionedOn].filter(Boolean).join(' / ')}</p>
+        : [get('Employee Name'), leaveType && `${leaveType}${leaveCode ? ` (${leaveCode})` : ''}`, dateRange, days && `${days} day${days === '1' ? '' : 's'}`, actionedOn].filter(Boolean).join(' / ')}</p>
     </div>
-    <div className="task-modal-head-actions"><span className={`task-status-chip ${statusTone(status)}`}>{status}</span><button type="button" onClick={onClose}>Close</button></div>
+    <div className="task-modal-head-actions"><PeopleHubRequestStatus className={`task-status-chip ${statusTone(status)}`} status={status} /><button type="button" onClick={onClose}>{t('Close', 'बंद करें')}</button></div>
   </header>
 }
 
-function resourceName(value: string) {
-  if (value === 'PayRun') return 'Payroll'
-  if (value === 'LeaveRequest') return 'Leave'
+function resourceName(value: string, t: (english: string, hindi: string) => string) {
+  if (value === 'PayRun') return t('Payroll', 'पेरोल')
+  if (value === 'LeaveRequest') return t('Leave', 'छुट्टी')
+  if (value === 'AttendancePeriod') return t('Attendance Period', 'हाज़िरी की अवधि')
+  if (value === 'AttendancePunch') return t('Attendance Punch', 'हाज़िरी पंच')
+  if (value === 'AttendanceRegularization') return t('Attendance Regularization', 'हाज़िरी में सुधार')
+  if (value === 'TravelRequest') return t('Travel Request', 'यात्रा आवेदन')
+  if (value === 'ExpenseClaim') return t('Expense Claim', 'खर्च की प्रतिपूर्ति')
   return value.replace(/([A-Z])/g, ' $1').trim()
 }
 
 function TaskDetailView({ task, rows }: { task: Task; rows: [string, string][] }) {
+  const { t } = usePeopleHub()
   const expense = expenseApproval(task)
   const travel = travelApproval(task)
   const reason = detailValue(rows, 'Reason')
   const visibleRows = rows.filter(([label]) => !['Id', 'Reference', 'Resource', 'Reason', 'Status', 'From Date', 'To Date', 'Leave Code', 'Leave Type', 'Days', 'Created At', 'Lines', 'Legs', 'Cities', 'Accommodation Details', 'Local Travel Details', 'Policy Validation Json'].includes(label))
   return <div className="task-detail-view">
     <div className="task-summary-band">
-      <article><span>Stage</span><b>{task.stageName}</b></article>
-      <article><span>Received</span><b>{formatDate(task.createdAt)}</b></article>
-      <article><span>Date range</span><b>{rangeText(detailValue(rows, 'From Date'), detailValue(rows, 'To Date')) || '-'}</b></article>
+      <article><span>{t('Stage', 'चरण')}</span><b>{task.stageName}</b></article>
+      <article><span>{t('Received', 'मिला')}</span><b>{formatDate(task.createdAt)}</b></article>
+      <article><span>{task.resourceType === 'AttendancePunch' ? t('Attendance date', 'हाज़िरी की तारीख') : t('Date range', 'तारीखों की अवधि')}</span><b>{detailValue(rows, 'Attendance Date') || rangeText(detailValue(rows, 'From Date'), detailValue(rows, 'To Date')) || '-'}</b></article>
     </div>
-    {reason && <section className="task-reason-block"><span>Reason</span><p>{reason}</p></section>}
-    {task.comment && <section className="task-reason-block"><span>Your remarks</span><p>{task.comment}</p></section>}
+    {reason && <section className="task-reason-block"><span>{t('Reason', 'कारण')}</span><p>{reason}</p></section>}
+    {task.comment && <section className="task-reason-block"><span>{t('Your remarks', 'आपकी टिप्पणी')}</span><p>{task.comment}</p></section>}
     {expense && <ExpenseApprovalReview expense={expense} />}
     {travel && <TravelApprovalReview travel={travel} />}
     {!expense && !travel && <section className="task-detail-table">
@@ -447,6 +553,11 @@ function rangeText(from: string, to: string) {
 }
 
 function referenceText(task: Task) {
+  if (task.resourceType === 'AttendancePunch' || task.resourceType === 'AttendanceRegularization') {
+    const rows = taskDetails(task)
+    const employee = detailValue(rows, 'Employee Name') || detailValue(rows, 'Employee Code')
+    if (employee) return [employee, detailValue(rows, 'Attendance Date') || detailValue(rows, 'From Date')].filter(Boolean).join(' · ')
+  }
   if (task.resourceType === 'PayRun') return `PayRun #${task.resourceId}`
   if (task.resourceType === 'LeaveRequest') return `Leave request #${task.resourceId}`
   return `${task.resourceType} #${task.resourceId}`
@@ -458,8 +569,10 @@ function taskDetails(task: Task) {
     const data = JSON.parse(task.payloadJson || '{}') as Record<string, unknown>
     Object.entries(data).forEach(([key, value]) => {
       if (task.resourceType === 'AttendancePeriod' && !['employeeCode', 'employeeName', 'month', 'workLocation', 'designation', 'department', 'piName', 'dateOfJoining', 'isActive', 'presentDays', 'payableDays', 'projectReference', 'projectRollVerified'].includes(key)) return
+      if (['AttendancePunch', 'AttendanceRegularization'].includes(task.resourceType) && ['clientId', 'employeeId', 'checkInId', 'checkOutId'].includes(key.charAt(0).toLowerCase() + key.slice(1))) return
       if (value === null || value === undefined || value === '') return
-      rows.push([label(key), formatValue(value)])
+      const stamp = task.resourceType === 'AttendancePunch' && ['checkIn', 'checkOut'].includes(key) && typeof value === 'string'
+      rows.push([label(key), stamp ? value.replace('T', ' ').slice(0, 16) : formatValue(value)])
     })
   } catch {
     if (task.payloadJson) rows.push(['Payload', task.payloadJson])

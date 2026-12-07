@@ -1,0 +1,186 @@
+.ess-peoplehub .peoplehub-calendar-layout {
+  container-type: inline-size;
+  grid-template-columns: minmax(0, 1fr);
+  gap: clamp(12px, 1.8vw, 24px);
+}
+
+.peoplehub-full-calendar.peoplehub-panel { padding: clamp(12px, 2.2cqi, 26px); }
+.peoplehub-full-calendar > header { margin-bottom: 14px; }
+.ess-peoplehub .peoplehub-full-calendar h3 { margin: 0; font-size: clamp(1.45rem, 3.1cqi, 2.4rem); }
+.peoplehub-calendar-side { display: grid; min-width: 0; gap: clamp(12px, 1.8vw, 24px); }
+.peoplehub-calendar-side .peoplehub-today-log { margin: 0; padding: 0; border: 0; }
+.peoplehub-calendar-side .peoplehub-today-log h3 { flex-basis: 100%; margin: 0 0 3px; }
+.peoplehub-calendar-side .peoplehub-day-detail > button { max-width: 100%; text-align: start; }
+
+@container (min-width: 610px) and (max-width: 1119px) {
+  .peoplehub-calendar-side { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+}
+
+.peoplehub-calendar-frame { display: grid; min-width: 0; align-items: start; grid-template-columns: minmax(0, 1fr); gap: inherit; }
+@container (min-width: 1120px) {
+  .peoplehub-calendar-frame { grid-template-columns: minmax(0, 1fr) minmax(228px, .31fr); }
+}
+
+.ph-calendar {
+  min-width: 0;
+  container-type: inline-size;
+}
+
+.ph-calendar-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-bottom: 12px;
+}
+
+.ph-calendar-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: var(--calendar-fill, #fcf7ef);
+  color: var(--calendar-text, #514b60);
+  font-size: .78rem;
+  font-weight: 800;
+}
+
+.ph-calendar-legend span::before {
+  content: '';
+  inline-size: 7px;
+  block-size: 7px;
+  border-radius: 50%;
+  background: var(--calendar-accent, #82768e);
+}
+
+.ess-peoplehub .ph-calendar-grid.employee-calendar {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: clamp(4px, 1.3cqi, 12px);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  overflow: visible;
+}
+
+.ess-peoplehub .ph-calendar-grid.employee-calendar > div {
+  min-height: unset !important;
+  padding: 7px 0 !important;
+  border: 0;
+  background: transparent;
+  color: var(--ph-muted, #7a7090);
+  font-size: clamp(.71rem, 2.1cqi, .95rem);
+  font-weight: 850;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.ess-peoplehub .ph-calendar-grid.employee-calendar > .calendar-day {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  min-height: clamp(41px, 12cqi, 118px);
+  aspect-ratio: 1.07;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  margin: 0;
+  padding: clamp(3px, 1.05cqi, 10px);
+  border: 2px solid var(--calendar-border, #f2e9dd);
+  border-radius: clamp(9px, 2.1cqi, 20px);
+  background: var(--calendar-fill, #fffaf3);
+  color: var(--calendar-text, #2b2340);
+  box-shadow: 0 3px 0 var(--calendar-border, #f2e9dd);
+  isolation: isolate;
+}
+
+.ph-calendar [data-tone='present'] { --calendar-fill: #e3faf0; --calendar-text: #176e50; --calendar-accent: #2ab580; --calendar-border: #caefdd; }
+.ph-calendar [data-tone='absent'] { --calendar-fill: #ffe4e4; --calendar-text: #983950; --calendar-accent: #e46f82; --calendar-border: #f7cdd4; }
+.ph-calendar [data-tone='leave'] { --calendar-fill: #efe7ff; --calendar-text: #573ab0; --calendar-accent: #9369ed; --calendar-border: #e4d5fb; }
+.ph-calendar :is([data-tone='holiday'], [data-tone='half']) { --calendar-fill: #fff3d1; --calendar-text: #765810; --calendar-accent: #e9ad43; --calendar-border: #f5e6bb; }
+.ph-calendar [data-tone='pending'] { --calendar-fill: #ffe9c7; --calendar-text: #854d17; --calendar-accent: #e78638; --calendar-border: #e9ad65; }
+.ph-calendar [data-tone='off'] { --calendar-fill: #f6f1ea; --calendar-text: #766981; --calendar-border: #ece3d9; }
+.ph-calendar [data-tone='duty'] { --calendar-fill: #e6f3ff; --calendar-text: #255e88; --calendar-border: #cde6f8; }
+.ph-calendar [data-tone='future'] { --calendar-fill: #fff; --calendar-text: #6d6479; --calendar-border: #eee4df; }
+.ess-peoplehub .ph-calendar-grid.employee-calendar > .calendar-day:is([data-tone='future'], [data-tone='pending']) { border-style: dashed; box-shadow: none; }
+
+.ess-peoplehub .ph-calendar-grid.employee-calendar > .calendar-day[aria-pressed='true'] {
+  border-color: #8b5cf6;
+  box-shadow: 0 0 0 2px #bc9afa7a, 0 4px 0 #8b5cf650;
+}
+
+.ess-peoplehub .ph-calendar-grid.employee-calendar > .calendar-day:not(:disabled):hover {
+  z-index: 1;
+  border-color: #9869ed;
+  box-shadow: 0 4px 10px #52447023;
+}
+
+.ess-peoplehub .ph-calendar-grid .calendar-day[aria-current='date'] b {
+  padding: 3px 7px;
+  border-radius: 11px;
+  background: #ffe0db;
+  color: #8f2842;
+}
+
+.ess-peoplehub .ph-calendar-grid.employee-calendar > .calendar-day:disabled {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+
+.ess-peoplehub .ph-calendar-grid .calendar-day b {
+  width: auto;
+  height: auto;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font-family: var(--ph-heading);
+  font-size: clamp(.99rem, 3.6cqi, 1.85rem);
+  line-height: 1.1;
+}
+
+.ess-peoplehub .ph-calendar-grid .calendar-day small {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  padding: 0;
+  background: none;
+  color: inherit;
+  font-size: clamp(.61rem, 1.8cqi, .79rem);
+  font-weight: 750;
+  line-height: 1.15;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ess-peoplehub .ph-calendar-grid .calendar-day small:empty { display: none; }
+.ess-peoplehub .ph-calendar-day-badge {
+  line-height: 1;
+  font-size: clamp(.64rem, 1.65cqi, .96rem);
+  font-weight: 850;
+}
+.ess-peoplehub .ph-calendar-overview .ph-calendar-grid .calendar-day b { font-size: clamp(.93rem, 3.5cqi, 1.6rem); }
+.ess-peoplehub .ph-calendar-grid .calendar-day::after { display: none; }
+
+@container (max-width: 500px) {
+  .ess-peoplehub .ph-calendar-grid .calendar-day small { display: none; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ess-peoplehub .ph-calendar-grid.employee-calendar > .calendar-day:not(:disabled) {
+    animation: ph-calendar-arrive .32s cubic-bezier(.2,.75,.34,1) both;
+    animation-delay: calc(var(--ph-day-index, 0) * 8ms);
+  }
+
+  .ess-peoplehub .ph-calendar-grid.employee-calendar > .calendar-day:not(:disabled):hover { scale: 1.035; }
+  .ph-calendar-selection { animation: ph-calendar-arrive .23s cubic-bezier(.2,.75,.34,1) both; }
+}
+
+@keyframes ph-calendar-arrive {
+  from { opacity: 0; transform: translateY(5px); }
+  to { opacity: 1; transform: translateY(0); }
+}

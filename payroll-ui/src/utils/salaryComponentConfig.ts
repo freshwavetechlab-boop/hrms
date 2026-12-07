@@ -1,6 +1,15 @@
 import type { Component } from '../types/payroll'
 import { evaluatePayrollFormula } from './payrollFormula'
 
+export const salaryComponentCategories = ['Earning', 'Deduction', 'Reimbursement', 'Benefit', 'Correction'] as const
+const defaultComponentRoles: Record<string, string> = {
+  Deduction: 'Regular Deduction', Reimbursement: 'Reimbursement', Benefit: 'Employer Benefit', Correction: 'Arrear / Correction',
+}
+export const newSalaryComponentClassification = (category: string) => ({
+  category, componentRole: defaultComponentRoles[category] || 'Regular Earning',
+  statutoryType: 'None', taxable: category === 'Earning', proRata: category === 'Earning',
+})
+
 export const calculationChoices = [
   { value: 'Fixed Amount', label: 'Monthly amount' },
   { value: 'Daily Rate', label: 'Daily rate x payable days' },

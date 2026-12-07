@@ -42,7 +42,8 @@ public sealed class AttachmentContentResult(
         httpContext.Response.Headers["Referrer-Policy"] = "no-referrer";
         httpContext.Response.Headers["Content-Security-Policy"] = "sandbox; default-src 'none'";
         httpContext.Response.Headers["Cross-Origin-Resource-Policy"] = "same-site";
-        httpContext.Response.ContentLength = attachment.FileSizeBytes;
+        httpContext.Response.ContentLength = FinalOfferRenderSnapshot.IsGenerated(attachment.StorageKey)
+            ? handle.Stream.Length : attachment.FileSizeBytes;
         var disposition = new ContentDispositionHeaderValue(inline && CanPreview(attachment.DetectedMimeType) ? "inline" : "attachment")
         {
             FileNameStar = attachment.OriginalFileName

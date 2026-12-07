@@ -13,7 +13,7 @@ export function salaryImpactDifference(source: SimulationResult, scenario: Simul
   const totals = (['gross', 'deductions', 'benefits', 'net'] as const).map(key => ({ key, source: source[key]!, scenario: scenario[key]!, delta: scenario[key]! - source[key]! }))
   return { lines, totals }
 }
-export async function compareClLwpSalary(args: { clientId: number; selected: SalarySnapshot; source: SalaryDays; scenario: SalaryDays; annualCtc: number | null; amountOverrides: Record<string, number>; isCurrent: () => boolean }) {
+export async function compareClLwpSalary(args: { clientId: number; selected: SalarySnapshot; payPeriod?: string; workLocationId?: number; source: SalaryDays; scenario: SalaryDays; annualCtc: number | null; amountOverrides: Record<string, number>; isCurrent: () => boolean }) {
   if (!args.isCurrent()) throw Error('Simulation scope changed.')
   if (args.selected.snapshot.clientId !== args.clientId || args.selected.snapshot.mode !== 'Template') throw Error('The salary snapshot belongs to another client or calculation mode.')
   for (const days of [args.source, args.scenario]) if ([days.payrollDays, days.presentDays, days.payableDays].some(v => v == null || !Number.isFinite(v) || v < 0)) throw Error('Supply explicit source/scenario payroll, actual present and payable days; unknown is not zero.')
@@ -22,7 +22,7 @@ export async function compareClLwpSalary(args: { clientId: number; selected: Sal
   if (!fresh.ok) throw Error(fresh.error || 'Unable to verify the current template snapshot.')
   if (!fresh.data.some(s => s.id === args.selected.id && s.snapshotHash === args.selected.snapshotHash)) throw Error('The salary template changed. Reload snapshots and review before simulating.')
   const run = async (days: SalaryDays) => {
-    const response = await postJson('/api/payroll-calculation/simulate', { mode: 'Template', clientId: args.clientId, templateId: args.selected.id, snapshot: args.selected.snapshot, annualCtc: args.annualCtc, amountOverrides: args.amountOverrides, ...days }, null as SimulationResult | null, { toast: false, loader: false, timeoutMs: 90000 })
+    const response = await postJson('/api/payroll-calculation/simulate', { mode: 'Template', clientId: args.clientId, templateId: args.selected.id, payPeriod: args.payPeriod, workLocationId: args.workLocationId, snapshot: args.selected.snapshot, annualCtc: args.annualCtc, amountOverrides: args.amountOverrides, ...days }, null as SimulationResult | null, { toast: false, loader: false, timeoutMs: 90000 })
     if (!args.isCurrent()) throw Error('Simulation scope changed.')
     if (!response.ok || !response.data) throw Error(response.error || 'Main-engine simulation returned no result.')
     return response.data

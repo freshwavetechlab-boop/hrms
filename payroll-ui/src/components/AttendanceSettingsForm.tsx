@@ -95,13 +95,13 @@ export function AttendanceRuleFields({ form, set, embedded }: { form: Attendance
         <Col xs={24} md={12}><Form.Item label="Request window"><SearchSelect disabled={!form.allowRegularizationRequests} value={form.regularizationWindow} onChange={value => set('regularizationWindow', value as AttendanceSettings['regularizationWindow'])} options={selectOptions(['Anytime', 'Limited by past days'])} /></Form.Item></Col>
         {form.regularizationWindow === 'Limited by past days' && <Col xs={24} md={12}><Form.Item label="Number of past days allowed"><InputNumber disabled={!form.allowRegularizationRequests} value={form.pastDaysAllowed} onChange={value => set('pastDaysAllowed', Number(value || 0))} style={{ width: '100%' }} /></Form.Item></Col>}
         {requestLimits.map(({ key, label }) => <Col key={key} xs={24} md={12}>
-          <Form.Item label={label} extra="Required to use this request type. Enter 0 to disable it.">
+          <Form.Item label={label} extra="Leave blank for no limit on this request type. Enter 0 to disable it.">
             <InputNumber aria-label={label} min={0} max={31} precision={0} value={form.rules?.[key]}
-              placeholder="Not set" style={{ width: '100%' }}
+              disabled={!form.allowRegularizationRequests} placeholder="No limit" style={{ width: '100%' }}
               onChange={value => set('rules', { ...emptyRules, ...form.rules, [key]: value })} />
           </Form.Item>
         </Col>)}
-        <Check label="Restrict regularization requests per month" value={form.restrictRegularizationRequestsPerMonth} set={value => set('restrictRegularizationRequestsPerMonth', value)} />
+        <Check label="Set a combined monthly limit for Miss Punch and OD" value={form.restrictRegularizationRequestsPerMonth} set={value => set('restrictRegularizationRequestsPerMonth', value)} />
         {form.restrictRegularizationRequestsPerMonth && <Col xs={24} md={12}><Form.Item label="Max requests per month"><InputNumber disabled={!form.allowRegularizationRequests} value={form.maxRegularizationRequestsPerMonth} onChange={value => set('maxRegularizationRequestsPerMonth', Number(value || 0))} style={{ width: '100%' }} /></Form.Item></Col>}
       </Row>
   </>

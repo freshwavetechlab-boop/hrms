@@ -1,6 +1,6 @@
 import type { Client, ClientBillingAdvancedSetup, ClientBillingConfiguration, ClientBillingCostRuleHeader, ClientBillingCostRuleLine, ClientBillingModule, Drop, Employee, EmployeeActionRequest, EmployeeAuditTrail, EmployeeInfotypeRecord, EssClientSetting, Org, PayTravelAdvanceRequest, RecoverTravelAdvanceRequest, RecruitmentAdminSetup, RecruitmentApprovalMapping, RecruitmentAssignmentRule, RecruitmentDocumentChecklist, RecruitmentMasterValue, RecruitmentPartner, RecruitmentSetting, RecruitmentSlaRule, RecruitmentTemplate, ScheduledJob, ScheduledJobAction, ScheduledJobHandlerOption, ScheduledJobRun, SettleTravelAdvanceRequest, Setup, TravelAdvance, TravelExpenseCategory, TravelExpenseClientSetting, TravelExpenseSetup, TravelPolicy, TravelPolicyAssignment, TravelPolicyRule, WorkLocation, WorkflowApprover } from '../types/payroll'
 import { apiRequest, deleteJson, getBlob, getJson, getJsonResult, postForm, postJson, putJson, type ApiOptions, type ApiResult } from './apiClient'
-import type { Component, Structure } from '../types/payroll'
+import type { BillingServiceCharge, Component, Structure } from '../types/payroll'
 
 export type BulkImportStatus = { jobId: string; state: 'Queued' | 'Processing' | 'NeedsConfirmation' | 'Completed' | 'Failed'; totalRows: number; completedRows: number; inserted: number; updated: number; errors: string[] }
 export type EmployeeDeletePreview = { employeeId: number; employeeCode: string; employeeName: string; clientId?: number; links: string[]; canDelete: boolean; linkedUsers?: { id: number; displayName: string; email: string; isActive: boolean }[]; dependencies?: { key: string; label: string; count: number; route: string }[] }
@@ -95,7 +95,9 @@ export const getOrganization = (fallback: Org) => getJson<Org>('/api/organizatio
 export const getPublicOrganizationBrand = () => getJson<{ name: string; logoDataUrl: string } | null>('/api/public/organization-brand', null, { loader: false, toast: false })
 export const saveOrganization = (organization: Org) => postJson('/api/organization', organization, organization)
 export const getSetup = (fallback: Setup, effectiveSalary = false) => getJson<Setup>(effectiveSalary ? '/api/setup?effectiveSalary=true' : '/api/setup', fallback)
-export const saveSetup = (setup: Setup, options: ApiOptions = {}) => postJson('/api/setup', setup, setup, options)
+// Payslip templates have their own save endpoints. Other settings may have an older copy open.
+export const saveSetup = (setup: Setup, options: ApiOptions = {}) =>
+  postJson('/api/setup', { ...setup, payslipTemplates: undefined }, setup, options)
 let lastNewComponentId = 0
 export const saveSalaryComponent = (component: Component, expected?: Component, options: ApiOptions = {}) => {
   // Match the existing component form contract for every inline creation path.
@@ -176,11 +178,16 @@ export const getEditableSalaryTemplateMappings = (clientId: number, templateId: 
   getJsonResult<EditableSalaryTemplateMappingsPage | null>(`${salaryTemplatePath(clientId, templateId)}/editable-mappings?offset=${offset}&limit=${limit}`, null, { signal, loader: false, cache: 'no-store' })
 export const unlinkSalaryTemplateMapping = (clientId: number, templateId: number, { kind, key, version }: EditableSalaryTemplateMapping) =>
   postJson(`${salaryTemplatePath(clientId, templateId)}/unlink`, { kind, key, version }, null, { toast: false, loader: false })
-export const getClientBillingModule = () => getJson<ClientBillingModule>('/api/client-billing/module', { isEnabled: false, advancedCostingEnabled: false })
+export const getClientBillingModuleResult = () => getJsonResult<ClientBillingModule>('/api/client-billing/module', { isEnabled: false, advancedCostingEnabled: false }, { toast: false })
+export const getClientBillingModule = async () => (await getClientBillingModuleResult()).data
 export const saveClientBillingModule = (module: ClientBillingModule) => postJson('/api/client-billing/module', module, module, { toast: false })
 export const getClientBillingConfigurations = () => getJson<ClientBillingConfiguration[]>('/api/client-billing/configurations', [])
 export const saveClientBillingConfiguration = (row: ClientBillingConfiguration) => postJson('/api/client-billing/configurations', row, { id: row.id }, { toast: false })
-export const getClientBillingAdvanced = () => getJson<ClientBillingAdvancedSetup>('/api/client-billing/advanced', { headers: [], lines: [] })
+export const getClientBillingAdvancedResult = () => getJsonResult<ClientBillingAdvancedSetup>('/api/client-billing/advanced', { headers: [], lines: [] }, { toast: false })
+export const getClientBillingAdvanced = async () => (await getClientBillingAdvancedResult()).data
+export const saveClientBillingRule = (row: ClientBillingCostRuleHeader & { serviceCharge?: BillingServiceCharge }) => postJson('/api/client-billing/advanced/rules', row, { id: row.id }, { toast: false })
+export const deleteClientBillingRule = (id: number, clientId: number) => deleteJson(`/api/client-billing/advanced/rules/${id}?clientId=${clientId}`, null, { toast: false, loader: false })
+export const deleteClientBillingRuleLine = (id: number, clientId: number, headerId: number) => deleteJson(`/api/client-billing/advanced/lines/${id}?clientId=${clientId}&headerId=${headerId}`, null, { toast: false, loader: false })
 export const saveClientBillingAdvancedHeader = (row: ClientBillingCostRuleHeader) => postJson('/api/client-billing/advanced/headers', row, { id: row.id }, { toast: false })
 export const saveClientBillingAdvancedLine = (row: ClientBillingCostRuleLine) => postJson('/api/client-billing/advanced/lines', row, { id: row.id }, { toast: false })
 export const createClientBillingStandardTemplate = (clientId: number, workLocationId?: number | null, commissionPercent = 5, gstRatePercent = 18) => postJson('/api/client-billing/advanced/templates/standard', { clientId, workLocationId: workLocationId || null, commissionPercent, gstRatePercent }, { id: 0 }, { toast: false })
@@ -232,7 +239,7 @@ export const startClientImport = (file: File) => {
   return postForm<BulkImportStatus>('/api/clients/import-jobs', body, { jobId: '', state: 'Failed', totalRows: 0, completedRows: 0, inserted: 0, updated: 0, errors: [] }, { toast: false, loader: false })
 }
 export const getClientImportJob = (jobId: string) => getJson<BulkImportStatus>(`/api/clients/import-jobs/${jobId}`, { jobId, state: 'Failed', totalRows: 0, completedRows: 0, inserted: 0, updated: 0, errors: ['Import job not found.'] }, { loader: false })
-export const getWorkLocations = () => getJson<WorkLocation[]>('/api/work-locations', [])
+export const getWorkLocations = (options?: ApiOptions) => getJson<WorkLocation[]>('/api/work-locations', [], options)
 export const getWorkLocationsResult = async () => {
   const result = await getJsonResult<WorkLocation[]>('/api/work-locations', [], { toast: false })
   return result.ok && !Array.isArray(result.data)
@@ -240,11 +247,11 @@ export const getWorkLocationsResult = async () => {
     : result
 }
 export const saveWorkLocation = (location: WorkLocation) => postJson('/api/work-locations', location, { id: location.id })
-export const downloadWorkLocationImportTemplate = () => getBlob('/api/work-locations/import-template')
-export const startWorkLocationImport = (file: File) => {
+export const downloadWorkLocationImportTemplate = (clientId?: number) => getBlob(`/api/work-locations/import-template${clientId ? `?clientId=${clientId}` : ''}`, { cache: 'no-store' })
+export const startWorkLocationImport = (file: File, clientId?: number) => {
   const body = new FormData()
   body.append('file', file)
-  return postForm<BulkImportStatus>('/api/work-locations/import-jobs', body, { jobId: '', state: 'Failed', totalRows: 0, completedRows: 0, inserted: 0, updated: 0, errors: [] }, { toast: false, loader: false })
+  return postForm<BulkImportStatus>(`/api/work-locations/import-jobs${clientId ? `?clientId=${clientId}` : ''}`, body, { jobId: '', state: 'Failed', totalRows: 0, completedRows: 0, inserted: 0, updated: 0, errors: [] }, { toast: false, loader: false })
 }
 export const getWorkLocationImportJob = (jobId: string) => getJson<BulkImportStatus>(`/api/work-locations/import-jobs/${jobId}`, { jobId, state: 'Failed', totalRows: 0, completedRows: 0, inserted: 0, updated: 0, errors: ['Import job not found.'] }, { loader: false })
 export const getDropdowns = () => getJson<Drop[]>('/api/dropdowns', [])
@@ -286,7 +293,7 @@ export const saveEmployee = (employee: Employee, infotypeCode?: string, changeRe
   if (changeReason.trim()) query.set('changeReason', changeReason.trim())
   return postJson<Employee, EmployeeSaveReceipt>(`/api/employees${query.size ? `?${query}` : ''}`, employee, { id: 0 })
 }
-export const getEmployeeManagerUsers = () => getJson<WorkflowApprover[]>('/api/employees/manager-users', [])
+export const getEmployeeManagerUsers = (options?: ApiOptions) => getJson<WorkflowApprover[]>('/api/employees/manager-users', [], options)
 export const getEmployeeInfotypes = (id: number, activeOnly = false) => getJson<EmployeeInfotypeRecord[]>(`/api/employees/${id}/infotypes?activeOnly=${activeOnly}`, [])
 export const getEmployeeAuditTrail = (id: number) => getJson<EmployeeAuditTrail[]>(`/api/employees/${id}/audit`, [])
 export const getActiveEmployeeInfotypes = (clientId: number) => getJson<EmployeeInfotypeRecord[]>(`/api/employees/infotypes/active?clientId=${clientId}`, [])

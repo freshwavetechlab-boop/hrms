@@ -73,8 +73,8 @@ public sealed class RecruitmentRosterExchangeTests
     {
         var values = RecruitmentDocumentRepository.NormalizeStandardRosterValues(new Dictionary<string, string> { ["firstName"] = "User supplied", ["monthlyGross"] = "35,000", ["annualCtc"] = "420000", ["SALARY:HRA"] = "8000", ["SALARY:C52_DAILY_WAGES"] = "900" }, Columns());
         var employee = RecruitmentDocumentRepository.StandardRosterEmployee(null, 4, values, MasterInputs);
-        Assert.Empty(employee.SalaryComponents); Assert.Equal(0, employee.AnnualCtc); Assert.Empty(employee.SalaryStructureId);
-        Assert.Single(values); Assert.Equal("User supplied", values["firstName"]);
+        Assert.Empty(employee.SalaryComponents); Assert.Equal(420000, employee.AnnualCtc); Assert.Empty(employee.SalaryStructureId);
+        Assert.Equal(2, values.Count); Assert.Equal("User supplied", values["firstName"]);
         Assert.Equal(new[] { "SALARY:BASIC" }, Columns().Where(c => c.Key.StartsWith("SALARY:")).Select(c => c.Key));
         foreach (var code in new[] { "HRA", "C52_DAILY_WAGES", "C62_DAILY_WAGES", "FIXED_GROSS", "INCREMENT_5", "PF_EMPLOYER", "NET_PAY" })
             Assert.False(RecruitmentDocumentRepository.StandardRosterSalaryInput(code, true));

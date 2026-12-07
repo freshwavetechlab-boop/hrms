@@ -28,6 +28,8 @@ public sealed class PayrollSimulationRequest
     public bool ClearAnnualCtc { get; set; }
     public int? WorkLocationId { get; set; }
     public List<PayrollSimulationLocationInput>? LocationInputs { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal Payroll.API.Services.HardshipPayrollContext? Hardship { get; set; }
     // Unsaved source/scope choices are what-if inputs only, never persisted here.
     public List<LocationSalaryBinding>? LocationBindings { get; set; }
     [System.Text.Json.Serialization.JsonIgnore]

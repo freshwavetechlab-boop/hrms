@@ -6,6 +6,8 @@ public sealed class RosterExchangeSettings
     public int TemplateId { get; set; }
     public string SourceGroup { get; set; } = "";
     public string Mode { get; set; } = "Update";
+    public long[] OfferComponentIds { get; set; } = [];
+    public bool IncludeSalaryBreakdown { get; set; }
     public List<int> SourceRows { get; set; } = [];
     public string PreviewToken { get; set; } = "";
 }

@@ -1154,10 +1154,12 @@ AND NOT EXISTS (
             // Unknown presence has been explicitly proved irrelevant to every
             // effective expression above. This unused arithmetic operand is not
             // stored, exposed, or permitted to resolve a PRESENT_DAYS formula.
+            var hardship = employee.Hardship is not null && UsesHardshipFormula(setup.Components, structure)
+                ? employee.Hardship.ForLocation(employee.HardshipSite, payableDays, employee.HardshipWhatIf, employee.HardshipProjection) : null;
             return CalculateStructureLines(setup.Components, structure, monthlyTarget, payrollDays, presentDays.GetValueOrDefault(), payableDays, employee.PfPolicyPeriod, overrides, trace: trace,
                 reviewedExtraDutyUnits: employee.PayableOnlyAttendance?.ReviewedExtraDutyUnits == true, reviewedProfessionalTax: employee.ReviewedProfessionalTax?.Amount, namedInputs: employee.NamedInputs,
                 reviewedSourceZeroCodes: employee.ReviewedProfessionalTax is { Version: 2, SourceZeroStatutoryColumns: { } zeros } ? zeros.Keys.ToHashSet(StringComparer.Ordinal) : null, locationOperands: employee.LocationOperands,
-                locationFormulaIds: employee.LocationFormulas.Keys.ToHashSet(StringComparer.Ordinal));
+                locationFormulaIds: employee.LocationFormulas.Keys.ToHashSet(StringComparer.Ordinal), hardship: hardship);
         }
         if (employee.PfPolicyPeriod is not null)
             throw new InvalidOperationException("The published PF policy requires its salary template and a positive monthly salary base.");
@@ -1245,8 +1247,10 @@ AND NOT EXISTS (
                 r.DailyRate is decimal rate ? decimal.Round(rate * payableDays, 2) : r.Component.ProRata ? decimal.Round(r.Monthly * payableDays / payrollDays, 2) : r.Monthly)).ToList();
     }
 
-    private static List<CalculatedPayrollComponent> CalculateStructureLines(List<PayrollComponent> components, SalaryStructureSetup structure, decimal monthlyTarget, int payrollDays, decimal presentDays, decimal payableDays, PfPolicyPeriod? pfPeriod = null, Dictionary<string, decimal>? overrides = null, Dictionary<string, decimal>? storedAmounts = null, Dictionary<string, decimal>? inferredOverrides = null, List<PayrollSimulationLine>? trace = null, bool reviewedExtraDutyUnits = false, decimal? reviewedProfessionalTax = null, NamedFormulaInputContext? namedInputs = null, IReadOnlySet<string>? reviewedSourceZeroCodes = null, IReadOnlyDictionary<string, decimal>? locationOperands = null, IReadOnlySet<string>? locationFormulaIds = null)
+    private static List<CalculatedPayrollComponent> CalculateStructureLines(List<PayrollComponent> components, SalaryStructureSetup structure, decimal monthlyTarget, int payrollDays, decimal presentDays, decimal payableDays, PfPolicyPeriod? pfPeriod = null, Dictionary<string, decimal>? overrides = null, Dictionary<string, decimal>? storedAmounts = null, Dictionary<string, decimal>? inferredOverrides = null, List<PayrollSimulationLine>? trace = null, bool reviewedExtraDutyUnits = false, decimal? reviewedProfessionalTax = null, NamedFormulaInputContext? namedInputs = null, IReadOnlySet<string>? reviewedSourceZeroCodes = null, IReadOnlyDictionary<string, decimal>? locationOperands = null, IReadOnlySet<string>? locationFormulaIds = null, HardshipRateSplit? hardship = null)
     {
+        if (hardship is not null && !UsesHardshipFormula(components, structure)) hardship = null;
+        decimal defaultHardshipRate = 0;
         var componentById = components.ToDictionary(component => component.Id);
         var values = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
         if (locationOperands is not null)
@@ -1381,6 +1385,20 @@ AND NOT EXISTS (
                 monthly = stored;
             }
             if (dailyRate is null && overrides?.TryGetValue(component.Id, out var overridden) == true) monthly = overridden;
+            var hardshipSource = false;
+            if (hardship is not null && component.Code.Equals("HARDSHIP_RATE", StringComparison.OrdinalIgnoreCase))
+            {
+                defaultHardshipRate = monthly;
+                monthly = hardship.Weighted(rate => rate ?? defaultHardshipRate);
+                hardshipSource = true;
+            }
+            if (hardship is not null && type == "Formula" && ReferencesHardshipRate(formula))
+            {
+                // Evaluate the template's own rounding at each applicable rate. Attendance proration is applied once below.
+                monthly = hardship.Weighted(rate => EvaluateComponentFormula(effectiveComponent, formula, monthlyTarget, payrollDays,
+                    presentDays, payableDays, new(values, StringComparer.OrdinalIgnoreCase) { ["HARDSHIP_RATE"] = rate ?? defaultHardshipRate }));
+                hardshipSource = true;
+            }
             var pfSnapshot = PfPolicyCalculator.Calculate(pfPeriod, structure.Id, component.Id, component.Code, component.StatutoryType,
                 values, payrollDays, payableDays);
             if (pfSnapshot is not null)
@@ -1421,7 +1439,7 @@ AND NOT EXISTS (
             rows.Add(new CalculatedPayrollComponent(effectiveComponent, monthly, pfSnapshot, dailyRate));
             if (trace is not null) trace.Add(CreateSimulationTrace(effectiveComponent, reviewedPtLine || reviewedSourceZero ? effectiveComponent.Formula : formula, raw, monthly, earned, dailyRate, payableDays, pfSnapshot is not null, overrides?.ContainsKey(component.Id) == true, traceInputs!) with
             {
-                Source = reviewedSourceZero ? "Reviewed source-bound PF/ESIC zero for this payroll month" : reviewedPtLine ? "Reviewed source-bound period Professional Tax amount" : pfSnapshot is not null ? "Effective-dated PF policy (overrides formula)" : overrides?.ContainsKey(component.Id) == true ? "Employee / what-if amount override" : "Component / template default",
+                Source = hardshipSource ? hardship!.Source : reviewedSourceZero ? "Reviewed source-bound PF/ESIC zero for this payroll month" : reviewedPtLine ? "Reviewed source-bound period Professional Tax amount" : pfSnapshot is not null ? "Effective-dated PF policy (overrides formula)" : overrides?.ContainsKey(component.Id) == true ? "Employee / what-if amount override" : "Component / template default",
                 // Observational trace only: retain the actual input to the earned currency-rounding stage.
                 NamedOperands = namedInputs,
                 UnroundedEarned = dailyRate is decimal tracedRate ? tracedRate * payableDays
@@ -2366,15 +2384,18 @@ WHERE e.ClientId=@ClientId AND " + EmployeeEmploymentRules.EligibleInPolicyCycle
     private static int AttendanceWorkingDays(PayRunAttendance? row, int fallback) =>
         Math.Max(1, (int)Math.Ceiling(row is not null && row.WorkingDays > 0 ? row.WorkingDays : fallback));
 
+    // Both callers pass SQL parameters or column names from the enclosing payroll query.
+    internal static string SavedEmployeePayrollDivisorSql(string runId, string employeeId) => $"""
+        SELECT MAX(CAST(JSON_UNQUOTE(JSON_EXTRACT(t.InputJson,'$.TotalWorkingDays')) AS SIGNED)) AS Divisor
+        FROM payroll_calculation_traces t WHERE t.PayRunId={runId} AND t.EmployeeId={employeeId}
+        HAVING COUNT(DISTINCT JSON_UNQUOTE(JSON_EXTRACT(t.InputJson,'$.TotalWorkingDays'))) = 1
+           AND Divisor BETWEEN 1 AND 31
+        """;
+
     private static async Task<int> SavedEmployeePayrollDivisorAsync(MySqlConnection db, MySqlTransaction tx,
-        int runId, int employeeId, int fallback)
-    {
-        var days = await db.ExecuteScalarAsync<int?>(@"SELECT CASE
-  WHEN COUNT(DISTINCT JSON_UNQUOTE(JSON_EXTRACT(InputJson,'$.TotalWorkingDays'))) = 1
-  THEN MAX(CAST(JSON_UNQUOTE(JSON_EXTRACT(InputJson,'$.TotalWorkingDays')) AS UNSIGNED)) END
-FROM payroll_calculation_traces WHERE PayRunId=@RunId AND EmployeeId=@EmployeeId", new { RunId = runId, EmployeeId = employeeId }, tx);
-        return days is >= 1 and <= 31 ? days.Value : fallback;
-    }
+        int runId, int employeeId, int fallback) =>
+        await db.ExecuteScalarAsync<int?>(SavedEmployeePayrollDivisorSql("@RunId", "@EmployeeId"),
+            new { RunId = runId, EmployeeId = employeeId }, tx) ?? fallback;
 
     private static async Task<Dictionary<int, int>> ReadAttendanceCycleDivisorsAsync(MySqlConnection db, MySqlTransaction tx,
         int clientId, string payPeriod, int[] ids)
@@ -2658,6 +2679,10 @@ LIMIT 1;", new { request.ClientId, GroupIds = groupIds }, transaction) ?? string
         [JsonIgnore] public PayrollAttendanceSnapshot? AttendancePolicySnapshot { get; set; }
         [JsonIgnore] public PayrollLocationPartPeriod? LocationParts { get; set; }
         [JsonIgnore] public ManagedLocationSalaryContext? ManagedLocationContext { get; set; }
+        [JsonIgnore] public HardshipPayrollContext? Hardship { get; set; }
+        [JsonIgnore] public int? HardshipSite { get; set; }
+        [JsonIgnore] public bool HardshipWhatIf { get; set; }
+        [JsonIgnore] public bool HardshipProjection { get; set; }
         [JsonIgnore] public string ManagedLocationMonth { get; set; } = "";
         [JsonIgnore] public Dictionary<string, decimal> LocationOperands { get; set; } = [];
         [JsonIgnore] public Dictionary<string, string> LocationFormulas { get; set; } = [];
@@ -2698,6 +2723,17 @@ LIMIT 1;", new { request.ClientId, GroupIds = groupIds }, transaction) ?? string
     internal static bool IsProtectedPolicyRun(string status, IEnumerable<string> details) =>
         !LatestAttemptStatuses.Contains(status) && details.Any(d => HasPfPolicySnapshot(d) || HasAttendancePolicySnapshot(d));
 
+    private static async Task<Dictionary<int,EmployeeCycleRow>> ReadEmployeePayrollCyclesAsync(MySqlConnection connection, MySqlTransaction transaction,
+        int clientId, int[] employeeIds, string payPeriod) =>
+        (await connection.QueryAsync<EmployeeCycleRow>(@"
+SELECT e.Id AS EmployeeId, COALESCE(g.attendance_cycle_start_day," + EmployeeEmploymentRules.AttendanceCyclePreferenceSql("e") + @",1) AS StartDay,
+COALESCE(g.attendance_cycle_end_day," + EmployeeEmploymentRules.AttendanceCyclePreferenceSql("e", endDay: true) + @",31) AS EndDay
+FROM employees e
+LEFT JOIN (SELECT membership.employee_id,MIN(g.id) AS group_id FROM attendance_group_employees membership
+JOIN attendance_groups g ON g.id=membership.attendance_group_id AND g.client_id=@ClientId AND g.is_active=TRUE GROUP BY membership.employee_id) current_group ON current_group.employee_id=e.Id
+LEFT JOIN attendance_groups g ON g.id=current_group.group_id
+WHERE e.ClientId=@ClientId AND e.Id IN @EmployeeIds", new { ClientId = clientId, PayPeriod = payPeriod, EmployeeIds = employeeIds }, transaction)).ToDictionary(c => c.EmployeeId);
+
     private static async Task LoadPfPolicyPeriodsAsync(MySqlConnection connection, MySqlTransaction transaction, List<PayRunSourceEmployee> employees, string payPeriod, string setupJson,
         bool usePolicyCycle = false, PayrollSetupData? scenarioSetup = null, PfSimulationAttendance? previewAttendance = null)
     {
@@ -2709,14 +2745,7 @@ LIMIT 1;", new { request.ClientId, GroupIds = groupIds }, transaction) ?? string
         var setup = scenarioSetup ?? ReadPayrollSetup(setupJson);
         var globalByScope = new Dictionary<(string Template, DateOnly Start, DateOnly End), IReadOnlyList<PfPolicyVersion>>();
         var employeeIds = employees.Select(e => e.Id).ToArray();
-        var cycles = (await connection.QueryAsync<EmployeeCycleRow>(@"
-SELECT e.Id AS EmployeeId, COALESCE(g.attendance_cycle_start_day," + EmployeeEmploymentRules.AttendanceCyclePreferenceSql("e") + @",1) AS StartDay,
-COALESCE(g.attendance_cycle_end_day," + EmployeeEmploymentRules.AttendanceCyclePreferenceSql("e", endDay: true) + @",31) AS EndDay
-FROM employees e
-LEFT JOIN (SELECT membership.employee_id,MIN(g.id) AS group_id FROM attendance_group_employees membership
-JOIN attendance_groups g ON g.id=membership.attendance_group_id AND g.client_id=@ClientId AND g.is_active=TRUE GROUP BY membership.employee_id) current_group ON current_group.employee_id=e.Id
-LEFT JOIN attendance_groups g ON g.id=current_group.group_id
-WHERE e.ClientId=@ClientId AND e.Id IN @EmployeeIds", new { ClientId = clientId, PayPeriod = payPeriod, EmployeeIds = employeeIds }, transaction)).ToDictionary(c => c.EmployeeId);
+        var cycles = await ReadEmployeePayrollCyclesAsync(connection, transaction, clientId, employeeIds, payPeriod);
         foreach (var employee in employees)
         {
             if(employee.LocationParts is { ManagedRules: false } allocation)

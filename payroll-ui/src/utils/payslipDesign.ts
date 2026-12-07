@@ -1,5 +1,5 @@
 import type { PayslipDesignCatalog, PayslipDesignCode, PayslipDesignField, PayslipDesignKind, SavePayslipDesignRequest } from '../services/payslipService'
-import type { Component, Structure } from '../types/payroll'
+import type { Component, PayslipTemplate, Structure } from '../types/payroll'
 
 export const excelPayslipTheme = 'Excel Payslip'
 function existingMonthlyInformationCode(token: string, codes: readonly PayslipDesignCode[]): string | null {
@@ -45,8 +45,25 @@ export function payslipDesignPeriodLabel(month: string): string {
   const names = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
   return names[Number(month.slice(5)) - 1] + ' ' + month.slice(0, 4)
 }
-export function newestClientExcelPayslip<T extends { id: number; clientId: string | number; theme: string; active: boolean }>(templates: readonly T[], clientId: number): T | undefined {
-  return templates.filter(template => template.active && template.theme === excelPayslipTheme && Number(String(template.clientId).split(':')[0]) === clientId && clientId > 0).sort((a, b) => b.id - a.id)[0]
+export const payslipOwnerId = (row: Pick<PayslipTemplate, 'clientId' | 'sharedTemplate'>) =>
+  row.sharedTemplate ? 0 : Number(String(row.clientId).split(':')[0]) || 0
+
+export function activeClientPayslip<T extends Pick<PayslipTemplate, 'id' | 'clientId' | 'active' | 'sharedTemplate'>>(templates: readonly T[], clientId: number): T | undefined {
+  return templates.filter(template => clientId > 0 && template.active && payslipOwnerId(template) === clientId).sort((a, b) => b.id - a.id)[0]
+}
+
+export function payslipNameConflict(templates: readonly PayslipTemplate[], clientId: number, name: string, id = 0) {
+  const key = (value: string) => value.trim().replace(/\s+/g, ' ').toLowerCase()
+  const wanted = key(name)
+  const scoped = templates.filter(row => payslipOwnerId(row) === clientId)
+  if (!wanted || scoped.some(row => row.id === id && key(row.name) === wanted)) return false
+  return scoped.some(row => row.id !== id && key(row.name) === wanted)
+}
+
+export function applySavedPayslip(templates: readonly PayslipTemplate[], saved: PayslipTemplate) {
+  const clientId = payslipOwnerId(saved)
+  const others = templates.filter(row => row.id !== saved.id)
+  return [...others.map(row => saved.active && row.active && payslipOwnerId(row) === clientId ? { ...row, active: false } : row), saved]
 }
 export const payslipKindLabel = (kind: PayslipDesignKind) => ({ info: 'Information', earning: 'Earning', deduction: 'Deduction', employer: 'Employer contribution' })[kind]
 export const nativePayslipKind = (category: string): PayslipDesignKind | '' => {

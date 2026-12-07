@@ -1,0 +1,303 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Dapper;
+using MySqlConnector;
+using Payroll.API.Models;
+
+namespace Payroll.API.Repositories;
+
+public partial class ReportingRepository
+{
+    static readonly JsonSerializerOptions InvoiceJson = new(JsonSerializerDefaults.Web);
+    sealed record InvoiceClient(string Code, string Name, string Address, string? TemplateJson);
+    sealed record StoredInvoice(string SnapshotJson, string SnapshotHash);
+    sealed record InvoiceSeal(string ContentType, byte[] ImageBytes);
+    sealed record IssuedInvoiceLine(long InvoiceId, string LineItemType, string Description, string RateType,
+        decimal RateValue, decimal Amount, decimal TaxRatePercent = 0, decimal TaxAmount = 0);
+
+    static Task<InvoiceClient?> ReadInvoiceClient(MySqlConnection db, MySqlTransaction? tx, int clientId) =>
+        db.QuerySingleOrDefaultAsync<InvoiceClient>("""
+            SELECT c.Code,c.Name,COALESCE(c.Address,'') Address,CAST(c.InvoiceTemplateJson AS CHAR) TemplateJson
+            FROM clients c
+            WHERE c.Id=@clientId AND c.IsActive=TRUE
+            """, new { clientId }, tx);
+
+    static ClientInvoiceTemplate ResolveInvoiceTemplate(InvoiceClient client, int clientId)
+    {
+        var template = client.TemplateJson == null ? new ClientInvoiceTemplate() :
+            JsonSerializer.Deserialize<ClientInvoiceTemplate>(client.TemplateJson, InvoiceJson)
+                ?? throw new InvalidOperationException("The stored invoice template could not be read.");
+        return template with { ClientId = clientId,
+            BillToName = string.IsNullOrWhiteSpace(template.BillToName) ? client.Name : template.BillToName,
+            BillToAddress = string.IsNullOrWhiteSpace(template.BillToAddress) ? client.Address : template.BillToAddress };
+    }
+
+    public async Task<ClientInvoiceTemplate> GetInvoiceTemplateAsync(int clientId)
+    {
+        await using var db = Connection();
+        var client = await ReadInvoiceClient(db, null, clientId) ?? throw new KeyNotFoundException("Select an active client.");
+        return ResolveInvoiceTemplate(client, clientId);
+    }
+
+    public async Task<ClientInvoiceTemplate> SaveInvoiceTemplateAsync(int clientId, ClientInvoiceTemplate template)
+    {
+        if (template.ClientId != 0 && template.ClientId != clientId) throw new ArgumentException("Select the same client for this template.");
+        static string Field(string? value, int max)
+        {
+            value = value?.Trim() ?? "";
+            if (value.Length > max) throw new ArgumentException($"An invoice template field exceeds {max} characters.");
+            return value;
+        }
+        var cleaned = template with
+        {
+            ClientId = clientId, BillToName = Field(template.BillToName, 200), BillToAddress = Field(template.BillToAddress, 2000),
+            PlaceOfSupply = Field(template.PlaceOfSupply, 160), Gstin = Field(template.Gstin, 15).ToUpperInvariant(),
+            LoaNumber = Field(template.LoaNumber, 180), WorkOrderDate = InvoiceDate(template.WorkOrderDate, "Work order date"),
+            ServiceDescription = Field(template.ServiceDescription, 500), Sac = Field(template.Sac, 20),
+            TaxMode = Field(template.TaxMode, 16), WageComponentCode = Field(template.WageComponentCode, 100).ToUpperInvariant(),
+            WageRateLabel = Field(template.WageRateLabel, 100),
+            ChargeLabels = (template.ChargeLabels ?? []).Select(c => c == null ? throw new ArgumentException("Choose a salary component and label for each charge.") :
+                new ClientInvoiceChargeLabel(Field(c.ComponentCode, 100).ToUpperInvariant(), Field(c.Label, 140), c.ShowWhenZero)).ToList()
+        };
+        if (cleaned.ChargeLabels.Count > 100 || cleaned.ChargeLabels.Any(c => c.ComponentCode.Length == 0 || c.Label.Length == 0)
+            || cleaned.ChargeLabels.Select(c => c.ComponentCode).Distinct(StringComparer.OrdinalIgnoreCase).Count() != cleaned.ChargeLabels.Count
+            || cleaned.ChargeLabels.Select(c => c.Label).Distinct(StringComparer.OrdinalIgnoreCase).Count() != cleaned.ChargeLabels.Count
+            || cleaned.ChargeLabels.Any(c => c.ComponentCode == cleaned.WageComponentCode))
+            throw new ArgumentException("Use distinct charge components and labels. The wage component already appears in the designation table.");
+        if (cleaned.TaxMode is not ("" or "IGST" or "CGST_SGST")) throw new ArgumentException("Choose IGST or CGST and SGST.");
+        if (cleaned.Gstin.Length > 0 && (cleaned.Gstin.Length != 15 || !cleaned.Gstin.All(char.IsAsciiLetterOrDigit)))
+            throw new ArgumentException("Client GSTIN must contain 15 letters and digits.");
+        await using var db = Connection();
+        await db.OpenAsync();
+        await using var tx = await db.BeginTransactionAsync();
+        await db.ExecuteScalarAsync<int?>("SELECT Id FROM clients WHERE Id=@clientId FOR UPDATE", new { clientId }, tx);
+        var client = await ReadInvoiceClient(db, tx, clientId) ?? throw new KeyNotFoundException("Select an active client.");
+        var previous = ResolveInvoiceTemplate(client, clientId);
+        if (previous.Revision != template.Revision)
+            throw new InvalidOperationException("This invoice template changed. Reload the template before saving.");
+        // A saved template may still refer to a component that subsequently became inactive.
+        var addedCodes = cleaned.ChargeLabels.Select(c => c.ComponentCode)
+            .Except(previous.ChargeLabels.Select(c => c.ComponentCode), StringComparer.OrdinalIgnoreCase).ToList();
+        if (cleaned.WageComponentCode.Length > 0 && (client.TemplateJson == null
+            || !string.Equals(cleaned.WageComponentCode, previous.WageComponentCode, StringComparison.OrdinalIgnoreCase)))
+            addedCodes.Add(cleaned.WageComponentCode);
+        if (addedCodes.Count > 0)
+        {
+            var configured = await ReadInvoiceDesignerComponentsAsync(db, tx, clientId);
+            if (addedCodes.Except(configured.Select(c => c.Code), StringComparer.OrdinalIgnoreCase).Any())
+                throw new ArgumentException("Choose components configured in this client's salary templates.");
+        }
+        cleaned = cleaned with { Revision = template.Revision + 1,
+            BillToName = cleaned.BillToName == client.Name.Trim() ? "" : cleaned.BillToName,
+            BillToAddress = cleaned.BillToAddress == client.Address.Trim() ? "" : cleaned.BillToAddress };
+        var json = JsonSerializer.Serialize(cleaned, InvoiceJson);
+        await db.ExecuteAsync("UPDATE clients SET InvoiceTemplateJson=@json WHERE Id=@clientId", new { clientId, json }, tx);
+        await tx.CommitAsync();
+        return ResolveInvoiceTemplate(client with { TemplateJson = json }, clientId);
+    }
+
+    static string InvoiceMonth(string? value) => DateOnly.TryParseExact(value + "-01", "yyyy-MM-dd", CultureInfo.InvariantCulture,
+        DateTimeStyles.None, out var date) ? date.ToString("yyyy-MM", CultureInfo.InvariantCulture) : throw new ArgumentException("Select a payroll month.");
+    static string? InvoiceDate(string? value, string label) => string.IsNullOrWhiteSpace(value) ? null :
+        DateOnly.TryParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date)
+            ? date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : throw new ArgumentException($"{label} must be a valid date.");
+
+    static async Task<ClientInvoiceResult> ReadIssuedInvoice(MySqlConnection db, MySqlTransaction? tx, int clientId, string month, bool includeEmbeddedSeal = false)
+    {
+        var row = await db.QuerySingleOrDefaultAsync<StoredInvoice>("""
+            SELECT SnapshotJson,SnapshotHash FROM client_billing_invoices
+            WHERE ClientId=@clientId AND PayrollMonth=@month AND SnapshotJson IS NOT NULL
+            """, new { clientId, month }, tx);
+        if (row == null)
+        {
+            var previousNumber = await db.QueryFirstOrDefaultAsync<string>("""
+                SELECT InvoiceNo FROM client_billing_invoices
+                WHERE ClientId=@clientId AND PayrollMonth IS NULL AND WorkLocationId IS NULL AND PayRunId IS NULL
+                  AND PeriodFrom=CAST(CONCAT(@month,'-01') AS DATE) AND PeriodTo=LAST_DAY(CONCAT(@month,'-01'))
+                  AND Status IN ('Issued','Sent','Approved','Posted','Partially paid','Paid')
+                ORDER BY Id LIMIT 1
+                """, new { clientId, month }, tx);
+            if (previousNumber != null)
+                throw new InvalidOperationException($"Invoice {previousNumber} already covers this client and month in the earlier billing system.");
+            return new(false, null, [], "");
+        }
+        var snapshot = JsonSerializer.Deserialize<ClientInvoiceDocument>(row.SnapshotJson, InvoiceJson)
+            ?? throw new InvalidOperationException("The issued invoice could not be read.");
+        // A previously issued document may carry its original seal inside the saved snapshot.
+        return new(true, includeEmbeddedSeal ? snapshot : snapshot with { SealDataUrl = null }, [], row.SnapshotHash);
+    }
+
+    public async Task<ClientInvoiceResult> GetIssuedInvoiceAsync(int clientId, string month)
+    {
+        await using var db = Connection();
+        return await ReadIssuedInvoice(db, null, clientId, InvoiceMonth(month));
+    }
+
+    static async Task SaveInvoiceSeal(MySqlConnection db, MySqlTransaction tx, int clientId, string month, int userId, string contentType, byte[] bytes)
+    {
+        var updated = await db.ExecuteAsync("""
+            UPDATE client_billing_invoices
+            SET InvoiceSealContentType=@contentType, InvoiceSealBytes=@bytes,
+                InvoiceSealAppliedByUserId=@userId, InvoiceSealAppliedAtUtc=UTC_TIMESTAMP(6)
+            WHERE ClientId=@clientId AND PayrollMonth=@month AND SnapshotJson IS NOT NULL AND InvoiceSealBytes IS NULL
+            """, new { clientId, month, contentType, bytes, userId }, tx);
+        if (updated != 1) throw new InvalidOperationException("The invoice seal has changed. Reopen the saved invoice.");
+    }
+
+    static async Task<ClientInvoiceResult> SealedCopy(MySqlConnection db, MySqlTransaction tx, ClientInvoiceResult saved,
+        int userId, bool canApplySeal)
+    {
+        var document = saved.Invoice ?? throw new InvalidOperationException("Issue the invoice before exporting it.");
+        if (document.SealDataUrl is string embedded && (embedded.StartsWith("data:image/png;base64,", StringComparison.Ordinal)
+            || embedded.StartsWith("data:image/jpeg;base64,", StringComparison.Ordinal))) return saved;
+        var image = await db.QuerySingleOrDefaultAsync<InvoiceSeal>("""
+            SELECT InvoiceSealContentType ContentType, InvoiceSealBytes ImageBytes FROM client_billing_invoices
+            WHERE ClientId=@ClientId AND PayrollMonth=@Month AND InvoiceSealBytes IS NOT NULL
+            """, new { document.ClientId, document.Month }, tx);
+        if (image == null)
+        {
+            if (!canApplySeal) throw new UnauthorizedAccessException("A billing manager can apply the organization seal to this invoice for the first time.");
+            var org = await OrganizationRepository.GetInvoiceIssuerAsync(db, tx, true);
+            if (org?.SealBytes is not { Length: > 0 } bytes || org.SealContentType is not ("image/png" or "image/jpeg"))
+                throw new InvalidOperationException("Upload the authorized signature and seal in Organization, or export with Apply seal off.");
+            image = new(org.SealContentType, bytes);
+            await SaveInvoiceSeal(db, tx, document.ClientId, document.Month, userId, image.ContentType, image.ImageBytes);
+        }
+        return saved with { Invoice = document with { SealDataUrl = $"data:{image.ContentType};base64,{Convert.ToBase64String(image.ImageBytes)}" } };
+    }
+
+    public async Task<ClientInvoiceResult> ExportInvoiceCopyAsync(int clientId, int userId, bool canApplySeal, ClientInvoiceCopyRequest request)
+    {
+        var month = InvoiceMonth(request.Month);
+        await using var db = Connection();
+        await db.OpenAsync();
+        await using var tx = await db.BeginTransactionAsync();
+        if (request.ApplySeal) await db.ExecuteScalarAsync<int?>("SELECT Id FROM clients WHERE Id=@clientId FOR UPDATE", new { clientId }, tx);
+        var saved = await ReadIssuedInvoice(db, tx, clientId, month, request.ApplySeal);
+        if (!saved.Issued) throw new KeyNotFoundException("Issue the invoice before exporting it.");
+        if (request.ApplySeal) saved = await SealedCopy(db, tx, saved, userId, canApplySeal);
+        await tx.CommitAsync();
+        return saved;
+    }
+
+    public async Task<ClientInvoiceResult> PrepareInvoiceAsync(int clientId, int userId, ClientInvoiceRequest request, bool issue)
+    {
+        var month = InvoiceMonth(request.Month);
+        var number = request.InvoiceNumber?.Trim() ?? "";
+        if (number.Length > 80 || number.Any(char.IsControl)) throw new ArgumentException("Use an invoice number of up to 80 printable characters.");
+        var date = InvoiceDate(request.InvoiceDate, "Invoice date");
+        await using var db = Connection();
+        await db.OpenAsync();
+        await using var tx = await db.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead);
+        if (issue)
+        {
+            // Serialize issuance for a client, including two first requests for the same month.
+            await db.ExecuteScalarAsync<int?>("SELECT Id FROM clients WHERE Id=@clientId FOR UPDATE", new { clientId }, tx);
+        }
+        var saved = await ReadIssuedInvoice(db, tx, clientId, month, issue && request.ApplySeal);
+        var monthLabel = DateOnly.ParseExact(month + "-01", "yyyy-MM-dd", CultureInfo.InvariantCulture)
+            .ToString("MMMM yyyy", CultureInfo.InvariantCulture);
+        if ((!issue || !saved.Issued) && (date == null || !date.StartsWith(month + "-", StringComparison.Ordinal)))
+            throw new ArgumentException($"The selected payroll month is {monthLabel}. Choose an invoice date in {monthLabel}, or change the payroll month in the report.");
+        if (saved.Issued)
+        {
+            if (issue && (!string.Equals(request.PreviewKey, saved.PreviewKey, StringComparison.Ordinal)
+                || saved.Invoice?.InvoiceNumber != number || saved.Invoice.InvoiceDate != date))
+                throw new InvalidOperationException("An invoice has already been issued for this client and month. Reopen the saved invoice.");
+            if (issue && request.ApplySeal)
+            {
+                saved = await SealedCopy(db, tx, saved, userId, true);
+                await tx.CommitAsync();
+            }
+            return saved;
+        }
+        var client = await ReadInvoiceClient(db, tx, clientId) ?? throw new KeyNotFoundException("Select an active client.");
+        var template = ResolveInvoiceTemplate(client, clientId);
+        var org = await OrganizationRepository.GetInvoiceIssuerAsync(db, tx, request.ApplySeal);
+        var gstin = org?.Gstin?.Trim() ?? "";
+        var issuer = new ClientInvoiceIssuer(string.IsNullOrWhiteSpace(org?.LegalName) ? org?.Name ?? "" : org.LegalName,
+            org?.RegisteredOfficeAddress ?? "", org?.Pan ?? "", gstin, org?.State ?? "",
+            gstin.Length >= 2 && gstin[..2].All(char.IsAsciiDigit) ? gstin[..2] : "",
+            org?.BankName ?? "", org?.AccountNumber ?? "", org?.IfscCode ?? "", org?.BankBranchAddress ?? "",
+            org?.BillingEmail ?? "", org?.SecondaryBillingEmail ?? "");
+        var ledger = new InvoiceLedger(template.WageComponentCode, template.ChargeLabels);
+        await ReadClientBillingAsync(db, tx, new ReportFilter { ClientId = clientId, Month = month }, true, ledger);
+        if (ledger.PayRunIds.Count == 0)
+            throw new InvalidOperationException($"There are no approved payroll rows for {client.Name} in {monthLabel}. Approve payroll with included employees for this month, or select a month with approved payroll.");
+        var missing = ledger.Missing;
+        void Need(string? value, string instruction) { if (string.IsNullOrWhiteSpace(value)) missing.Add(instruction); }
+        Need(number, "Enter the invoice number.");
+        Need(issuer.Name, "Organization: enter the company name.");
+        Need(issuer.Address, "Organization: enter the registered office address.");
+        Need(issuer.State, "Organization: enter the state.");
+        Need(issuer.Pan, "Organization: enter the PAN.");
+        Need(issuer.Gstin, "Organization: enter the GSTIN.");
+        Need(issuer.BankName, "Organization: enter the invoice bank name.");
+        Need(issuer.AccountNumber, "Organization: enter the invoice bank account number.");
+        Need(issuer.Ifsc, "Organization: enter the invoice bank IFSC.");
+        Need(template.BillToName, "Invoice Templates: enter the bill-to name.");
+        Need(template.BillToAddress, "Invoice Templates: enter the bill-to address.");
+        Need(template.PlaceOfSupply, "Invoice Templates: enter the place of supply.");
+        Need(template.ServiceDescription, "Invoice Templates: enter the service description.");
+        Need(template.Sac, "Invoice Templates: enter the SAC code.");
+        Need(template.TaxMode, "Invoice Templates: select the GST presentation.");
+        Need(template.WageComponentCode, "Invoice Templates: select the wage component.");
+        string? seal = null;
+        if (request.ApplySeal)
+        {
+            if (org?.SealBytes is { Length: > 0 } bytes && org.SealContentType is "image/png" or "image/jpeg")
+                seal = $"data:{org.SealContentType};base64,{Convert.ToBase64String(bytes)}";
+            else missing.Add("Organization: upload the authorized invoice signature and seal, or clear Apply seal.");
+        }
+        var groups = ledger.Groups();
+        var taxLines = ledger.Taxes(template.TaxMode);
+        var taxes = taxLines.Select(t => new ClientInvoiceAmount(t.Label, t.Amount)).ToList();
+        var document = new ClientInvoiceDocument(clientId, client.Code, month, number, date, issuer, template, groups, ledger.Manpower,
+            groups.Sum(g => g.Attendance), groups.Sum(g => g.Amount), ledger.Charges(template.RestrictChargeLines), ledger.GrandTotal - taxes.Sum(t => t.Amount),
+            taxes, ledger.GrandTotal, seal);
+        // Persist the financial document once. A sealed copy is an independent, explicit export choice.
+        var snapshot = JsonSerializer.Serialize(document with { SealDataUrl = null }, InvoiceJson);
+        var runIds = JsonSerializer.Serialize(ledger.PayRunIds);
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(runIds + "\n" + snapshot + "\n" + seal)));
+        if (!issue || missing.Count > 0) return new(false, document with { SealDataUrl = null }, missing, hash);
+        if (!string.Equals(hash, request.PreviewKey, StringComparison.Ordinal))
+            throw new InvalidOperationException("Invoice data changed since the preview. Refresh the preview before issuing.");
+        try
+        {
+            var invoiceId = await db.ExecuteScalarAsync<long>("""
+                INSERT INTO client_billing_invoices
+                    (ClientId, InvoiceNo, PayRunId, BillingSource, InvoiceDate, PeriodFrom, PeriodTo, SubTotal, TaxTotal, GrandTotal, Status, Notes,
+                     PayrollMonth, SnapshotJson, SnapshotHash, PayRunIdsJson, IssuedByUserId, CreatedAt)
+                VALUES (@clientId, @number, @payRunId, 'PayrollFinalReport', @date, CAST(CONCAT(@month,'-01') AS DATE), LAST_DAY(CONCAT(@month,'-01')),
+                        @subtotal, @taxTotal, @grandTotal, 'Issued', '', @month, @snapshot, @hash, @runIds, @userId, UTC_TIMESTAMP(6));
+                SELECT LAST_INSERT_ID();
+                """, new { clientId, number, date, month, subtotal = document.Subtotal, taxTotal = taxes.Sum(t => t.Amount),
+                    grandTotal = document.GrandTotal, snapshot, hash, runIds, userId,
+                    payRunId = ledger.PayRunIds.Count == 1 ? (int?)ledger.PayRunIds.Single() : null }, tx);
+            var lines = new List<IssuedInvoiceLine>();
+            foreach (var group in document.Groups)
+                lines.Add(new(invoiceId, "Wages", group.Designation, "Monthly", group.Rate ?? 0, group.Amount));
+            // Keep the accounting detail even when the template groups some lines on the printed copy.
+            foreach (var charge in ledger.Charges())
+                lines.Add(new(invoiceId, "Charge", charge.Label, "Actual", 0, charge.Amount));
+            foreach (var tax in taxLines)
+                lines.Add(new(invoiceId, "Tax", tax.Label, "Percent", tax.Rate, 0, tax.Rate, tax.Amount));
+            await db.ExecuteAsync("""
+                INSERT INTO client_billing_invoice_lines
+                    (InvoiceId, LineItemType, Description, BaseAmount, RateType, RateValue, Amount, TaxRatePercent, TaxAmount, TotalAmount)
+                VALUES (@InvoiceId, @LineItemType, @Description, @Amount, @RateType, @RateValue, @Amount, @TaxRatePercent,
+                        @TaxAmount, @Amount+@TaxAmount)
+                """, lines, tx);
+            if (seal != null)
+                await SaveInvoiceSeal(db, tx, clientId, month, userId, org!.SealContentType!, org.SealBytes!);
+        }
+        catch (MySqlException ex) when (ex.Number == 1062)
+        {
+            throw new InvalidOperationException("This invoice number is already in use. Choose a unique number and preview again.");
+        }
+        await tx.CommitAsync();
+        return new(true, document, [], hash);
+    }
+}

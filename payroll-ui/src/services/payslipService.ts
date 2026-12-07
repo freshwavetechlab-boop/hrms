@@ -1,5 +1,5 @@
 import { apiRequest, getJsonResult, postJson, readError, type ApiOptions, type ApiResult } from './apiClient'
-import type { PayRun } from '../types/payroll'
+import type { PayRun, PayslipTemplate } from '../types/payroll'
 
 export type PayslipDocument = { payRunId: number; payPeriod: string; employeeCode: string; fileName: string; html: string; pdfPreferred?: boolean }
 export type PayslipDeliveryItem = { employeeId: number; employeeCode: string; email?: string; queueId?: number; reason?: string; status: 'Queued' | 'Already queued' | 'Excluded'; message: string }
@@ -20,6 +20,17 @@ export const queueRegisterPayslipMail = (payRunId: number, request: PayslipMailJ
 export type PayslipDesignKind = 'info' | 'earning' | 'deduction' | 'employer'
 export type PayslipDesignField = { sourceColumn: number; label: string; kind: PayslipDesignKind; nativeCode: string; infoToken: string; visible: boolean }
 export type PayslipDesignTemplate = { id: number; clientId: number; name: string; theme: 'Excel Payslip'; showLogo: boolean; showClient: boolean; showYtd: boolean; showBank: boolean; note: string; active: boolean }
+type PayslipPresentation = Omit<PayslipTemplate, 'clientId' | 'sharedTemplate'> & { clientId: number }
+export const savePayslipPresentation = (template: PayslipPresentation) =>
+  postJson<PayslipPresentation, PayslipPresentation | null>('/api/payslip-designs/presentation', template, null, { toast: false, loader: false })
+export type PayslipDeletionPreview = {
+  id: number; clientId: number; name: string; active: boolean; canDelete: boolean
+  hasMappings: boolean; mappingCount: number; impact: string[]; blockers: string[]; previewToken: string
+}
+export const previewPayslipDeletion = (id: number, clientId: number, signal: AbortSignal) =>
+  postJson<{ clientId: number }, PayslipDeletionPreview | null>(`/api/payslip-designs/${id}/delete-preview`, { clientId }, null, { toast: false, loader: false, signal })
+export const deletePayslipDesign = (id: number, clientId: number, previewToken: string, removeMappings: boolean) =>
+  postJson(`/api/payslip-designs/${id}/hard-delete`, { clientId, previewToken, removeMappings }, { deleted: false }, { toast: false, loader: false })
 export type PayslipDesignSource = { id: string; month: string; name: string }
 export type PayslipDesignCode = { code: string; name: string; category: string }
 export type PayslipDesignSourceKind = 'ExcelSource' | 'CorePayroll'

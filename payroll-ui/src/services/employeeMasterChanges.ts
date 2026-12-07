@@ -6,8 +6,10 @@ function openChannel() {
   try { return new BroadcastChannel(eventName) } catch { return null }
 }
 
-export function notifyEmployeeMasterSaved(clientId: number, testPayrollRemoved = false) {
-  const change = testPayrollRemoved ? { clientId, testPayrollRemoved: true } : clientId
+type MasterChange = { reportingManagersChanged?: boolean; testPayrollRemoved?: boolean }
+
+export function notifyEmployeeMasterSaved(clientId: number, detail: boolean | MasterChange = false) {
+  const change = typeof detail === 'object' ? { ...detail, clientId } : detail ? { clientId, testPayrollRemoved: true } : clientId
   const channel = openChannel()
   if (!channel) {
     window.dispatchEvent(new CustomEvent(eventName, { detail: change }))
@@ -18,15 +20,17 @@ export function notifyEmployeeMasterSaved(clientId: number, testPayrollRemoved =
   finally { channel.close() }
 }
 
-export function onEmployeeMasterSaved(clientId: number, refresh: () => void, filter?: 'testPayrollRemoved') {
+export function onEmployeeMasterSaved(clientId: number, refresh: (change?: MasterChange) => void, filter?: 'testPayrollRemoved') {
   const channel = openChannel()
-  const matches = (changed: unknown) => {
-    const cleanup = changed !== null && typeof changed === 'object' && 'testPayrollRemoved' in changed && changed.testPayrollRemoved === true && 'clientId' in changed
-    const id = cleanup ? changed.clientId : changed
-    return (!filter || cleanup) && typeof id === 'number' && id > 0 && (!clientId || id === clientId)
+  const receive = (changed: unknown) => {
+    const detail = changed !== null && typeof changed === 'object' && 'clientId' in changed ? changed : undefined
+    const id = detail ? detail.clientId : changed
+    if (typeof id !== 'number' || id <= 0 || (clientId && id !== clientId)) return
+    if (filter && !(detail && filter in detail && detail[filter] === true)) return
+    refresh(detail as MasterChange | undefined)
   }
-  if (channel) channel.onmessage = event => { if (matches(event.data)) refresh() }
-  const onLocal = (event: Event) => { if (matches((event as CustomEvent).detail)) refresh() }
+  if (channel) channel.onmessage = event => receive(event.data)
+  const onLocal = (event: Event) => receive((event as CustomEvent).detail)
   window.addEventListener(eventName, onLocal)
   return () => {
     channel?.close()

@@ -33,8 +33,8 @@ export const getCommunicationRecipients = (filters: {
   limit?: number
 }) => getJsonResult<EmployeeCommunicationRecipientResult>(`/api/employee-communications/recipients?${queryString(filters)}`, recipientsFallback, { toast: false })
 
-export const getEmployeeCommunicationTemplates = (clientId: number, channel: CommunicationChannel) =>
-  getJsonResult<CommunicationTemplate[]>(`/api/communication-settings/templates?${queryString({ clientId, channel })}`, [], { toast: false })
+export const getEmployeeCommunicationTemplates = (clientId: number, channel: CommunicationChannel, signal?: AbortSignal) =>
+  getJsonResult<CommunicationTemplate[]>(`/api/communication-settings/templates?${queryString({ clientId, channel })}`, [], { toast: false, ...(signal && { signal, loader: false }) })
 
 export const createEmployeeCommunicationDraft = (clientId: number, channel: CommunicationChannel) =>
   postJson<{ clientId: number; channel: CommunicationChannel }, EmployeeCommunicationDraft | null>('/api/employee-communications/drafts', { clientId, channel }, null, { toast: false })

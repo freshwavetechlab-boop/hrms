@@ -346,23 +346,8 @@ WHERE Id=1 AND IsEnabled=TRUE AND DeliveryPaused=FALSE AND Host<>'' AND FromEmai
         if (smtpReady == 0)
             return (null, "Email delivery is not configured or is currently paused.");
 
-        var eventCode = CleanCode(string.IsNullOrWhiteSpace(notificationEvent.EventCode) ? "SYSTEM_EMAIL" : notificationEvent.EventCode);
         await using var tx = await db.BeginTransactionAsync(cancellationToken);
-        await db.ExecuteAsync(@"INSERT INTO notification_queue
-(RuleId,EventCode,ResourceType,ResourceId,ClientId,ToJson,CcJson,BccJson,Subject,BodyHtml,Status)
-VALUES (NULL,@EventCode,@ResourceType,@ResourceId,@ClientId,@ToJson,@CcJson,@BccJson,@Subject,@BodyHtml,'Pending')", new
-        {
-            EventCode = eventCode,
-            ResourceType = string.IsNullOrWhiteSpace(notificationEvent.ResourceType) ? "System" : notificationEvent.ResourceType,
-            ResourceId = string.IsNullOrWhiteSpace(notificationEvent.ResourceId) ? "DIRECT" : notificationEvent.ResourceId,
-            notificationEvent.ClientId,
-            ToJson = JsonSerializer.Serialize(new[] { recipients.To }),
-            CcJson = JsonSerializer.Serialize(recipients.Cc),
-            BccJson = JsonSerializer.Serialize(recipients.Bcc),
-            Subject = subject.Trim(),
-            BodyHtml = bodyHtml
-        }, tx);
-        var queueId = await db.ExecuteScalarAsync<long>("SELECT LAST_INSERT_ID()", transaction: tx);
+        var queueId = await InsertDirectEmailAsync(db, tx, recipients, subject, bodyHtml, notificationEvent, "Pending");
         foreach (var attachmentId in (attachmentIds ?? []).Distinct())
             await db.ExecuteAsync("INSERT INTO notification_queue_attachments(QueueId,EntityAttachmentId) VALUES(@QueueId,@AttachmentId)",
                 new { QueueId = queueId, AttachmentId = attachmentId }, tx);
@@ -370,6 +355,25 @@ VALUES (NULL,@EventCode,@ResourceType,@ResourceId,@ClientId,@ToJson,@CcJson,@Bcc
         await tx.CommitAsync(cancellationToken);
         return (queueId, "");
     }
+
+    internal static Task<long> InsertDirectEmailAsync(MySqlConnection db, MySqlTransaction tx,
+        (string To, List<string> Cc, List<string> Bcc) recipients, string subject, string bodyHtml,
+        NotificationEvent notificationEvent, string status) =>
+        db.ExecuteScalarAsync<long>(@"INSERT INTO notification_queue
+(RuleId,EventCode,ResourceType,ResourceId,ClientId,ToJson,CcJson,BccJson,Subject,BodyHtml,Status)
+VALUES (NULL,@EventCode,@ResourceType,@ResourceId,@ClientId,@ToJson,@CcJson,@BccJson,@Subject,@BodyHtml,@status);
+SELECT LAST_INSERT_ID();", new
+        {
+            EventCode = CleanCode(string.IsNullOrWhiteSpace(notificationEvent.EventCode) ? "SYSTEM_EMAIL" : notificationEvent.EventCode),
+            ResourceType = string.IsNullOrWhiteSpace(notificationEvent.ResourceType) ? "System" : notificationEvent.ResourceType,
+            ResourceId = string.IsNullOrWhiteSpace(notificationEvent.ResourceId) ? "DIRECT" : notificationEvent.ResourceId,
+            notificationEvent.ClientId,
+            ToJson = JsonSerializer.Serialize(new[] { recipients.To }),
+            CcJson = JsonSerializer.Serialize(recipients.Cc),
+            BccJson = JsonSerializer.Serialize(recipients.Bcc),
+            Subject = subject.Trim(),
+            BodyHtml = bodyHtml, status
+        }, tx);
 
     internal static (string To, List<string> Cc, List<string> Bcc) NormalizeDirectRecipients(
         string recipientEmail, IReadOnlyList<string>? cc, IReadOnlyList<string>? bcc)
@@ -432,18 +436,34 @@ SELECT LAST_INSERT_ID();", new
         await db.OpenAsync(cancellationToken);
         var smtp = await db.QueryFirstOrDefaultAsync<NotificationSmtpSetting>("SELECT * FROM notification_smtp_settings WHERE Id=1") ?? new NotificationSmtpSetting();
         if (!smtp.IsEnabled || smtp.DeliveryPaused) return 0;
-        var rows = (await db.QueryAsync<NotificationQueueItem>(@"SELECT * FROM notification_queue
-WHERE (Status IN ('Pending','Retry') OR (EventCode IN (@ExcelEvent,@EmailRequestEvent,@EmailRequestPdfEvent) AND Status IN (@ExcelPending,@ExcelRetry)) OR (EventCode=@ExcelEvent AND Status IN (@CorrectedPending,@CorrectedRetry)) OR (EventCode=@OfferEvent AND Status IN (@OfferPending,@OfferRetry)) OR (EventCode=@RegisterEvent AND Status IN (@RegisterPending,@RegisterRetry))) AND RetryCount < 5
-  AND (@QueueId IS NULL OR Id=@QueueId)
-ORDER BY CreatedAt LIMIT 20", new { QueueId = queueId, ExcelEvent = ExcelPayslipEvent, EmailRequestEvent = ExcelPayslipEmailRequestEvent, EmailRequestPdfEvent = ExcelPayslipEmailRequestPdfEvent, ExcelPending = ExcelPayslipPendingStatus, ExcelRetry = ExcelPayslipRetryStatus, CorrectedPending = ExcelPayslipCorrectedPendingStatus, CorrectedRetry = ExcelPayslipCorrectedRetryStatus, OfferEvent=RosterOfferEvent,OfferPending=RosterOfferPending,OfferRetry=RosterOfferRetry, RegisterEvent=RegisterPdfEvent,RegisterPending=RegisterPdfPending,RegisterRetry=RegisterPdfRetry })).ToList();
+        var rows = (await db.QueryAsync<NotificationQueueItem>("""
+            SELECT * FROM notification_queue
+            WHERE RetryCount < 5 AND (@QueueId IS NULL OR Id=@QueueId) AND (
+              Status IN ('Pending','Retry')
+              OR (EventCode IN (@ExcelEvent,@EmailRequestEvent,@EmailRequestPdfEvent) AND Status IN (@ExcelPending,@ExcelRetry))
+              OR (EventCode=@ExcelEvent AND Status IN (@CorrectedPending,@CorrectedRetry))
+              OR (EventCode=@OfferEvent AND Status IN (@OfferPending,@OfferRetry))
+              OR (EventCode=@RegisterEvent AND Status IN (@RegisterPending,@RegisterRetry))
+              OR (EventCode=@InvoiceEvent AND Status IN (@InvoicePending,@InvoiceRetry)))
+            ORDER BY CreatedAt LIMIT 20
+            """, new
+            {
+                QueueId = queueId, ExcelEvent = ExcelPayslipEvent, EmailRequestEvent = ExcelPayslipEmailRequestEvent,
+                EmailRequestPdfEvent = ExcelPayslipEmailRequestPdfEvent, ExcelPending = ExcelPayslipPendingStatus, ExcelRetry = ExcelPayslipRetryStatus,
+                CorrectedPending = ExcelPayslipCorrectedPendingStatus, CorrectedRetry = ExcelPayslipCorrectedRetryStatus,
+                OfferEvent = RosterOfferEvent, OfferPending = RosterOfferPending, OfferRetry = RosterOfferRetry,
+                RegisterEvent = RegisterPdfEvent, RegisterPending = RegisterPdfPending, RegisterRetry = RegisterPdfRetry,
+                InvoiceEvent = ReportingRepository.InvoiceEmailEvent, InvoicePending = ReportingRepository.InvoiceEmailPending,
+                InvoiceRetry = ReportingRepository.InvoiceEmailRetry
+            })).ToList();
         var count = 0;
         foreach (var row in rows)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var claimed = await db.ExecuteAsync(@"UPDATE notification_queue
-SET Status='Processing'
-WHERE Id=@Id AND (Status IN ('Pending','Retry') OR (EventCode IN (@ExcelEvent,@EmailRequestEvent,@EmailRequestPdfEvent) AND Status IN (@ExcelPending,@ExcelRetry)) OR (EventCode=@ExcelEvent AND Status IN (@CorrectedPending,@CorrectedRetry)) OR (EventCode=@OfferEvent AND Status IN (@OfferPending,@OfferRetry)) OR (EventCode=@RegisterEvent AND Status IN (@RegisterPending,@RegisterRetry))) AND RetryCount < 5",
-                new { row.Id, ExcelEvent = ExcelPayslipEvent, EmailRequestEvent = ExcelPayslipEmailRequestEvent, EmailRequestPdfEvent = ExcelPayslipEmailRequestPdfEvent, ExcelPending = ExcelPayslipPendingStatus, ExcelRetry = ExcelPayslipRetryStatus, CorrectedPending = ExcelPayslipCorrectedPendingStatus, CorrectedRetry = ExcelPayslipCorrectedRetryStatus, OfferEvent=RosterOfferEvent,OfferPending=RosterOfferPending,OfferRetry=RosterOfferRetry,RegisterEvent=RegisterPdfEvent,RegisterPending=RegisterPdfPending,RegisterRetry=RegisterPdfRetry });
+            var claimed = await db.ExecuteAsync("""
+                UPDATE notification_queue SET Status='Processing'
+                WHERE Id=@Id AND Status=@Status AND RetryCount=@RetryCount
+                """, new { row.Id, row.Status, row.RetryCount });
             if (claimed == 0) continue;
 
             var correctedDelivery = false;
@@ -452,7 +472,8 @@ WHERE Id=@Id AND (Status IN ('Pending','Retry') OR (EventCode IN (@ExcelEvent,@E
             {
                 correctedDelivery = row.EventCode == ExcelPayslipEvent && await IsCorrectedExcelDeliveryAsync(db, row.Id);
                 var delivery = await SendAsync(db, smtp, row, cancellationToken);
-                if(row.EventCode==RosterOfferEvent || correctedDelivery || row.EventCode==RegisterPdfEvent || row.EventCode==CommunicationRepository.MailboxSendEvent)acceptedOfferDelivery=delivery;
+                if(row.EventCode==RosterOfferEvent || row.EventCode==RecruitmentTalentRepository.FinalOfferMailEvent
+                    || correctedDelivery || row.EventCode==ReportingRepository.InvoiceEmailEvent || row.EventCode==RegisterPdfEvent || row.EventCode==CommunicationRepository.MailboxSendEvent)acceptedOfferDelivery=delivery;
                 await db.ExecuteAsync("UPDATE notification_queue SET Status='Sent',SentAt=UTC_TIMESTAMP(),ErrorMessage=@Warning WHERE Id=@Id", new { row.Id, Warning = delivery.SentCopyWarning });
                 await WriteLogsAsync(db, row, "Sent", delivery.SentCopyWarning, delivery.MessageId);
                 await WriteSentCopyReceiptAsync(db, row, delivery);
@@ -462,11 +483,11 @@ WHERE Id=@Id AND (Status IN ('Pending','Retry') OR (EventCode IN (@ExcelEvent,@E
             {
                 if(acceptedOfferDelivery is not null)
                 {
-                    await db.ExecuteAsync("UPDATE notification_queue SET Status='Sent',SentAt=COALESCE(SentAt,UTC_TIMESTAMP()),ErrorMessage=@Warning WHERE Id=@Id",new{row.Id,Warning=(correctedDelivery ? "SMTP accepted the corrected payslip email" : row.EventCode==RegisterPdfEvent ? "SMTP accepted the payroll payslip email" : "SMTP accepted the offer email")+", but a delivery receipt could not be saved. Do not resend. "+exception.Message});
+                    await db.ExecuteAsync("UPDATE notification_queue SET Status='Sent',SentAt=COALESCE(SentAt,UTC_TIMESTAMP()),ErrorMessage=@Warning WHERE Id=@Id",new{row.Id,Warning=(correctedDelivery ? "SMTP accepted the corrected payslip email" : row.EventCode==ReportingRepository.InvoiceEmailEvent ? "SMTP accepted the invoice email" : row.EventCode==RegisterPdfEvent ? "SMTP accepted the payroll payslip email" : "SMTP accepted the offer email")+", but a delivery receipt could not be saved. Do not resend. "+exception.Message});
                     logger.LogWarning(exception,"Notification {QueueId} was accepted; receipt failure will not retry the email.",row.Id);
                     continue;
                 }
-                var status = row.RetryCount + 1 >= 5 ? "Failed" : correctedDelivery ? ExcelPayslipCorrectedRetryStatus : row.EventCode==RegisterPdfEvent ? RegisterPdfRetry : row.EventCode==RosterOfferEvent?RosterOfferRetry:row.EventCode is ExcelPayslipEvent or ExcelPayslipEmailRequestEvent or ExcelPayslipEmailRequestPdfEvent ? ExcelPayslipRetryStatus : "Retry";
+                var status = row.RetryCount + 1 >= 5 ? "Failed" : row.EventCode==ReportingRepository.InvoiceEmailEvent ? ReportingRepository.InvoiceEmailRetry : correctedDelivery ? ExcelPayslipCorrectedRetryStatus : row.EventCode==RegisterPdfEvent ? RegisterPdfRetry : row.EventCode==RosterOfferEvent?RosterOfferRetry:row.EventCode is ExcelPayslipEvent or ExcelPayslipEmailRequestEvent or ExcelPayslipEmailRequestPdfEvent ? ExcelPayslipRetryStatus : "Retry";
                 await db.ExecuteAsync("UPDATE notification_queue SET Status=@Status,RetryCount=RetryCount+1,ErrorMessage=@Error WHERE Id=@Id", new { row.Id, Status = status, Error = exception.Message });
                 await WriteLogsAsync(db, row, status, exception.Message);
                 logger.LogWarning(exception, "Queued notification {QueueId} failed.", row.Id);
@@ -487,12 +508,14 @@ SET q.Status='Pending',q.RetryCount=0,q.ErrorMessage='',q.SentAt=NULL WHERE q.Id
             return;
         }
         var registerPdf = queuedEvent.EventCode == RegisterPdfEvent;
-        if (registerPdf || await IsCorrectedExcelDeliveryAsync(db, id))
+        var finalOffer = queuedEvent.EventCode == RecruitmentTalentRepository.FinalOfferMailEvent;
+        var invoicePdf = queuedEvent.EventCode == ReportingRepository.InvoiceEmailEvent;
+        if (invoicePdf || registerPdf || finalOffer || await IsCorrectedExcelDeliveryAsync(db, id))
         {
             await db.ExecuteAsync(@"UPDATE notification_queue SET Status=@Pending,RetryCount=0,ErrorMessage=''
 WHERE Id=@Id AND Status='Failed' AND SentAt IS NULL
 AND NOT EXISTS(SELECT 1 FROM notification_logs l WHERE l.QueueId=@Id AND l.Status='Sent')",
-                new { Id = id, Pending = registerPdf ? RegisterPdfPending : ExcelPayslipCorrectedPendingStatus });
+                new { Id = id, Pending = invoicePdf ? ReportingRepository.InvoiceEmailPending : registerPdf ? RegisterPdfPending : finalOffer ? "Pending" : ExcelPayslipCorrectedPendingStatus });
             return;
         }
         await db.ExecuteAsync("UPDATE notification_queue SET Status=CASE WHEN EventCode=@OfferEvent THEN @OfferPending WHEN EventCode IN (@ExcelEvent,@EmailRequestEvent,@EmailRequestPdfEvent) THEN @ExcelPending ELSE 'Pending' END,RetryCount=0,ErrorMessage='',SentAt=NULL WHERE Id=@Id AND (EventCode<>@OfferEvent OR (Status='Failed' AND SentAt IS NULL AND NOT EXISTS(SELECT 1 FROM notification_logs l WHERE l.QueueId=@Id AND l.Status='Sent')))",
@@ -689,6 +712,8 @@ LIMIT 1", new { evt.ResourceId });
             builder.Attachments.Add($"payslip-{row.ResourceId}.html", System.Text.Encoding.UTF8.GetBytes(row.BodyHtml), new ContentType("text", "html"));
         if (row.EventCode == RegisterPdfEvent)
             await AttachRegisterPayslipPdfAsync(db, row, builder);
+        if (row.EventCode == ReportingRepository.InvoiceEmailEvent)
+            await ReportingRepository.AttachIssuedInvoiceAsync(db, row, builder);
         if (row.EventCode == RosterOfferEvent)
             await AttachReleasedOfferAsync(db,row,builder);
         else if(row.EventCode==CommunicationRepository.MailboxSendEvent)

@@ -1,9 +1,9 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { Avatar, Badge, Button, Checkbox, Drawer, Empty, Input, Pagination, Segmented, Select, Spin, Tooltip } from 'antd'
 import { useRecruitmentPreference, useRecruitmentView, type RecruitmentView } from '../hooks/useRecruitmentPreferences'
-import { SearchOutlined } from '@ant-design/icons'
+import { FileExcelOutlined, SearchOutlined } from '@ant-design/icons'
 import type { TableRowSelection } from 'antd/es/table/interface'
-import DataTable, { type Column } from './DataTable'
+import DataTable, { downloadTableExcel, type Column } from './DataTable'
 import './RecruitmentTalentWorkspace.css'
 import PageFooterPortal from './layout/PageFooterPortal'
 
@@ -32,19 +32,19 @@ type RecordFilter<T> = { key: string; label: string; value: (row: T) => string; 
 type QuickFilter<T> = { key: string; label: string; tone: string; matches: (row: T) => boolean }
 
 // The same rows, column renderers and action handlers drive both views.
-export default function RecruitmentRecordList<T extends { id: string | number }>({ rows, columns, extraSearchColumns = [], title, subtitle, filters, quickFilters = [], actions, selection, rowSelection, selectionGroup, exportFileName, onExcelExport, onVisibleRowsChange, emptyText = 'No records match these filters.', view: requestedView, searchValue, onSearchChange, remoteSearch = false, loading = false, actionsWidth, searchPlaceholder = 'Search by name, job or reference', hiddenCardColumns = [], cardSummaryColumns, cardTitlePrefix, cardAvatar, cardExtra, selectAllDescription, selectOnlyMatching = false, rowClassName }: {
+export default function RecruitmentRecordList<T extends { id: string | number }>({ rows, columns, extraSearchColumns = [], title, subtitle, filters, quickFilters = [], actions, selection, rowSelection, selectionGroup, exportFileName, onExcelExport, cardExport = false, onVisibleRowsChange, emptyText = 'No records match these filters.', view: requestedView, searchValue, onSearchChange, remoteSearch = false, loading = false, actionsWidth, searchPlaceholder = 'Search by name, job or reference', hiddenCardColumns = [], cardSummaryColumns, cardTitlePrefix, cardAvatar, cardExtra, selectAllDescription, selectAllLabel = 'Select all', selectOnlyMatching = false, preserveSelectionOnSelectAll = false, rowClassName }: {
   rows: T[]; columns: Column<T>[]; title: (row: T) => string; subtitle?: (row: T) => string
   extraSearchColumns?: Column<T>[]
   filters: RecordFilter<T>[]; quickFilters?: QuickFilter<T>[]; actions?: (row: T) => ReactNode
   onExcelExport?: (rows: T[]) => void; selection?: (row: T) => ReactNode; rowSelection?: TableRowSelection<T>; exportFileName?: string; emptyText?: string
-  onVisibleRowsChange?: (rows: T[]) => void
+  onVisibleRowsChange?: (rows: T[]) => void; cardExport?: boolean
   selectionGroup?: (row: T) => string | number; selectOnlyMatching?: boolean
   view?: RecruitmentView; searchValue?: string; onSearchChange?: (value: string) => void; remoteSearch?: boolean; loading?: boolean; actionsWidth?: number; searchPlaceholder?: string
   hiddenCardColumns?: string[]
   cardSummaryColumns?: string[]
   cardTitlePrefix?: (row: T) => ReactNode
   cardAvatar?: (row: T) => ReactNode
-  selectAllDescription?: string
+  selectAllDescription?: string; selectAllLabel?: string; preserveSelectionOnSelectAll?: boolean
   cardExtra?: (row: T) => ReactNode
   rowClassName?: (row: T) => string
 }) {
@@ -61,11 +61,12 @@ export default function RecruitmentRecordList<T extends { id: string | number }>
   const [page, setPage] = useRecruitmentPreference(prefix + ':page', 1)
   const groups = [{ key: 'all', label: 'All', tone: 'blue', matches: () => true }, ...quickFilters]
   const metrics = groups.map(group => ({ ...group, count: rows.filter(group.matches).length }))
+  const selectedGroup = groups.find(group => group.key === quick) ?? groups[0]
   const term = remoteSearch ? '' : search.trim().toLowerCase()
   const searchColumns = [...columns, ...extraSearchColumns]
   const visible = rows.filter(row => (!term || [title(row), subtitle?.(row), ...searchColumns.map(column => column.value ? column.value(row) : row[column.key as keyof T])].filter(value => typeof value === 'string' || typeof value === 'number').join(' ').toLowerCase().includes(term))
     && (view === 'Table' || filters.every(filter => !values[filter.key] || filter.value(row) === values[filter.key]))
-    && (view === 'Table' || (groups.find(group => group.key === quick)?.matches(row) ?? true)))
+    && (view === 'Table' || selectedGroup.matches(row)))
   const currentPage = Math.min(page, Math.max(1, Math.ceil(visible.length / 10)))
   useEffect(() => {
     if (view !== 'Table') onVisibleRowsChange?.(visible)
@@ -82,7 +83,7 @@ export default function RecruitmentRecordList<T extends { id: string | number }>
   const selected = new Set(rowSelection?.selectedRowKeys ?? [])
   const selectedCount = selectable.filter(row => selected.has(row.id)).length
   const selectAll = (checked: boolean) => {
-    const next = new Set(checked && selectOnlyMatching ? [] : selected)
+    const next = new Set(checked && selectOnlyMatching && !preserveSelectionOnSelectAll ? [] : selected)
     selectable.forEach(row => checked ? next.add(row.id) : next.delete(row.id))
     rowSelection?.onChange?.([...next], rows.filter(row => next.has(row.id)), { type: 'all' })
   }
@@ -93,14 +94,15 @@ export default function RecruitmentRecordList<T extends { id: string | number }>
   const detailColumns = cardColumns.filter(column => !summaryColumns.includes(column))
   const facts = (row: T, fields: Column<T>[]) => <div className="recruitment-record-facts">{fields.map(column => <div key={String(column.key)}><span>{column.label}</span><div>{column.render ? column.render(row) : String(column.value ? column.value(row) ?? '—' : row[column.key as keyof T] ?? '—')}</div></div>)}</div>
   return <section className="candidate-applications-workspace recruitment-record-workspace">
-    {view !== 'Table' && !!quickFilters.length && <RecruitmentQuickFilters metrics={metrics} value={quick} onChange={value => { setQuick(value); setPage(1) }} label="Quick filters" />}
+    {view !== 'Table' && !!quickFilters.length && <RecruitmentQuickFilters metrics={metrics} value={selectedGroup.key} onChange={value => { setQuick(value); setPage(1) }} label="Quick filters" />}
     <div className="candidate-applications-layout">
       <div className="candidate-applications-main">
         <div className="candidate-list-toolbar recruitment-record-toolbar">
           <Input allowClear prefix={<SearchOutlined />} value={search} onChange={event => { setSearch(event.target.value); setPage(1) }} placeholder={searchPlaceholder} aria-label="Search records" />
           <span>Showing <b>{visible.length}</b> of {rows.length}</span>
           {!!selected.size && <Button size="small" onClick={() => rowSelection?.onChange?.([], [], { type: 'none' })}>Clear selection</Button>}
-          {rowSelection && <Tooltip title={multipleGroups ? 'Filter to one job or select one candidate first.' : selectAllDescription || 'Select all matching candidates for this job'}><Checkbox disabled={!selectable.length || Boolean(multipleGroups)} checked={!!selectable.length && selectedCount === selectable.length} indeterminate={selectedCount > 0 && selectedCount < selectable.length} onChange={event => selectAll(event.target.checked)}>Select all</Checkbox></Tooltip>}
+          {rowSelection && <Tooltip title={multipleGroups ? 'Filter to one job or select one candidate first.' : selectAllDescription || 'Select all matching candidates for this job'}><Checkbox disabled={!selectable.length || Boolean(multipleGroups)} checked={!!selectable.length && selectedCount === selectable.length} indeterminate={selectedCount > 0 && selectedCount < selectable.length} onChange={event => selectAll(event.target.checked)}>{selectAllLabel}</Checkbox></Tooltip>}
+          {view !== 'Table' && cardExport && <Button className="export-excel" size="small" icon={<FileExcelOutlined />} disabled={!visible.length} onClick={() => onExcelExport ? onExcelExport(visible) : downloadTableExcel(prefix, columns, visible)}>Export Excel</Button>}
           {!sharedView && !requestedView && <Segmented options={['Cards', 'Table']} value={view} onChange={value => setView(String(value))} />}
         </div>
         {view === 'Table' ? <DataTable rows={visible} rowClassName={rowClassName} columns={columns} actions={actions} rowSelection={rowSelection} exportFileName={exportFileName} onExcelExport={onExcelExport} onVisibleRowsChange={selectOnlyMatching ? receiveTableMatches : onVisibleRowsChange} emptyText={emptyText} hideSearch fillHeight loading={loading} actionsWidth={actionsWidth} /> : <>

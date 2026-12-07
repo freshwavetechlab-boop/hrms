@@ -6,9 +6,14 @@ const leaf = (id: string, label: string): NavigationVisibilityNode => ({ id, lab
 const group = (id: string, label: string, children: NavigationVisibilityNode[]): NavigationVisibilityNode => ({ id, label, children })
 const payrollSetup = ['Tax Engine', 'Statutory Setup', 'Salary Components', 'Salary Templates', 'Payslip Templates']
 const integrations = ['Notifications', 'AI Integration', 'Attendance API Integrator']
+export const billingSettingsPath = '/settings/client-billing-configuration'
+export const billingSettingsPages = [
+  { label: 'Billing Calculation', path: billingSettingsPath + '/billing-calculation' },
+  { label: 'Invoice Templates', path: billingSettingsPath + '/invoice-templates' },
+] as const
 const reportNames: Record<string, string[]> = {
   'Payroll Reports': ['Salary Register', 'Employee Payroll History', 'Payslip Register', 'Excel Payslips', 'Payroll Summary', 'Component Ledger', 'Monthly Advice Report', 'Department Payroll Cost', 'Location Payroll Cost', 'Employee Wise Salary', 'Net Pay Report', 'Bank Transfer Report'],
-  'Client Billing Report': ['Payrun Billing Basis', 'Payroll Cost Report'],
+  'Client Billing Report': ['Payrun Billing Basis', 'Payroll Cost Report', 'Client Billing Final Report'],
   'Employee Reports': ['Employee Master Report', 'Employee Directory', 'Active Employees', 'Employee Tenure Report'],
   'Attendance Reports': ['Daily Attendance', 'Monthly Attendance', 'Attendance Punches', 'Late Coming Report', 'Attendance Exception Report', 'Attendance Trend Analysis'],
   'Leave Reports': ['Leave Balance Report', 'Leave Accrual Report', 'Leave Utilization Report', 'Leave Without Pay Report', 'Leave Approval Status'],
@@ -33,7 +38,9 @@ const reportNames: Record<string, string[]> = {
 export const navigationVisibilityModules: NavigationVisibilityNode[] = [
   group('module:Dashboard', 'Dashboard', [leaf('/dashboard', 'Overview'), ...['workforce', 'payroll', 'attendance', 'approvals'].map(view => leaf(`/dashboard/${view}`, `${view[0].toUpperCase()}${view.slice(1)} dashboard`)), leaf('/dashboard/excel-payslips', 'Excel Dashboard')]),
   group('module:Settings', 'Settings', [
-    ...settingsMenus.filter(item => !payrollSetup.includes(item) && !integrations.includes(item)).map(item => leaf(`/settings/${slug(item)}`, item)),
+    ...settingsMenus.filter(item => !payrollSetup.includes(item) && !integrations.includes(item)).map(item => item === 'Client Billing Configuration'
+      ? group(billingSettingsPath, item, billingSettingsPages.map(page => leaf(page.path, page.label)))
+      : leaf(`/settings/${slug(item)}`, item)),
     group('group:settings:payroll-setup', 'Payroll setup', payrollSetup.map(item => leaf(`/settings/${slug(item)}`, item))),
     group('group:settings:leave-attendance', 'Leave & attendance', leaveAttendanceMenus.map(item => leaf(`/settings/leave-attendance/${slug(item)}`, item))),
   ]),

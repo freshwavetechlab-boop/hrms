@@ -20,7 +20,8 @@ internal static class RecruitmentEmployeeMasterSync
         var scoped = employees.Where(e => e.ClientId == row.ClientId).ToList();
         if (row.EmployeeId is > 0) return scoped.SingleOrDefault(e => e.Id == row.EmployeeId);
         var values = Values(row.ValuesJson);
-        var code = values.GetValueOrDefault("employeeCode", "").Trim();
+        var code = RecruitmentDocumentRepository.ReadOfferEditedFields(values).Contains("employeeCode")
+            ? "" : values.GetValueOrDefault("employeeCode", "").Trim();
         if (code.Length > 0)
         {
             var codes = scoped.Where(e => e.EmployeeCode.Equals(code, StringComparison.OrdinalIgnoreCase)).ToArray();
@@ -62,6 +63,7 @@ internal static class RecruitmentEmployeeMasterSync
     {
         if (employee.Id <= 0 || employee.ClientId != row.ClientId || row.EmployeeId is > 0 && row.EmployeeId != employee.Id) return;
         var values = Values(row.ValuesJson);
+        var edited = RecruitmentDocumentRepository.ReadOfferEditedFields(values);
         var available = configuredFields ?? values.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
         var source = MasterValues(employee);
         if (componentCodes is not null)
@@ -76,7 +78,7 @@ internal static class RecruitmentEmployeeMasterSync
                 source["hraRate"] = (hra / basic).ToString("0.################", CultureInfo.InvariantCulture);
             }
         }
-        var master = source.Where(pair => (!string.IsNullOrWhiteSpace(pair.Value)
+        var master = source.Where(pair => !edited.Contains(pair.Key) && (!string.IsNullOrWhiteSpace(pair.Value)
             || row.EmployeeId == employee.Id && pair.Key is "candidateEmail" or "candidatePhone" or "candidateLastName" or "lastName")
             && (available.Contains(pair.Key) || pair.Key is "candidateName" or "candidateEmail" or "candidatePhone")).ToList();
         foreach (var (key, value) in master)
@@ -89,7 +91,7 @@ internal static class RecruitmentEmployeeMasterSync
         }
         // Legacy layouts can bind words to a separate imported text field.
         // Keep that text with the current Master amount when the amount changes.
-        if (master.Any(p => p.Key == "monthlyGross") && available.Contains("salaryInWords"))
+        if (master.Any(p => p.Key == "monthlyGross") && available.Contains("salaryInWords") && !edited.Contains("salaryInWords"))
         {
             var originalGross = Values(row.ValuesJson).GetValueOrDefault("monthlyGross", "");
             if (decimal.TryParse(values.GetValueOrDefault("monthlyGross"), NumberStyles.Number, CultureInfo.InvariantCulture, out var gross)
@@ -123,7 +125,18 @@ internal static class RecruitmentEmployeeMasterSync
                 .Where(t => LayoutDocumentPdfService.IsLayout(t.BodyTemplate)).ToDictionary(t => t.Id,
                     t => (IReadOnlySet<string>)LayoutDocumentPdfService.Parse(t.BodyTemplate).Inputs.Select(f => f.Key).ToHashSet(StringComparer.OrdinalIgnoreCase));
             foreach (var row in group)
-                if (Resolve(row, employees) is { } employee) Apply(row, employee, templates.GetValueOrDefault(row.TemplateId), componentCodes, earningIds);
+            {
+                if (Resolve(row, employees) is { } employee)
+                {
+                    Apply(row, employee, templates.GetValueOrDefault(row.TemplateId), componentCodes, earningIds);
+                    continue;
+                }
+                var values = Values(row.ValuesJson);
+                var edited = RecruitmentDocumentRepository.ReadOfferEditedFields(values);
+                if (edited.Contains("candidateName")) row.CandidateName = values.GetValueOrDefault("candidateName", row.CandidateName);
+                if (edited.Contains("candidateEmail")) row.Email = values.GetValueOrDefault("candidateEmail", row.Email);
+                if (edited.Contains("candidatePhone")) row.Phone = values.GetValueOrDefault("candidatePhone", row.Phone);
+            }
         }
     }
 

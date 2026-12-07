@@ -20,7 +20,7 @@ import type { Drop, WorkLocation } from '../types/payroll'
 import { recruitmentWorkLocationLabel } from '../utils/recruitmentWorkLocation'
 import type { RecruitmentPipelineBoardCard, RecruitmentPipelineDemandCard, RecruitmentPipelineWorkspace as PipelineWorkspaceResponse, RecruitmentUnifiedPipelineLane } from '../types/recruitmentOrchestration'
 import type { RecruitmentPipelineDisplayMode } from '../types/recruitmentPipelineView'
-import { recruitmentPipelineDisplayOptions, recruitmentPipelineDisplayStorageKey } from '../types/recruitmentPipelineView'
+import { readRecruitmentPipelineDisplay, recruitmentPipelineDisplayOptions, saveRecruitmentPipelineDisplay } from '../types/recruitmentPipelineView'
 import { hiringTransitionLabel, isDivisionRejectionOutcome } from '../utils/recruitmentTransitions'
 import { usePipelineScroller } from '../utils/usePipelineScroller'
 import { usePipelineClock } from '../utils/usePipelineClock'
@@ -80,11 +80,7 @@ export default function RecruitmentPipelineWorkspace({ initialClientId = 0, clie
   const [managerRevision, setManagerRevision] = useState(0)
   const [pipelineAgentOpen, setPipelineAgentOpen] = useState(false)
   const [designerDropdowns, setDesignerDropdowns] = useState<Drop[]>([])
-  const [localDisplayMode, setDisplayMode] = useState<RecruitmentPipelineDisplayMode>(() => {
-    if (typeof window === 'undefined') return 'pipeline'
-    const saved = window.localStorage.getItem(recruitmentPipelineDisplayStorageKey)
-    return saved === 'table' || saved === 'both' || saved === 'flow' ? saved : 'pipeline'
-  })
+  const [localDisplayMode, setDisplayMode] = useState(readRecruitmentPipelineDisplay)
 
   const sharedView = useRecruitmentView()
   const sharedPipelineDisplay = useRecruitmentPipelineDisplay()
@@ -134,7 +130,7 @@ export default function RecruitmentPipelineWorkspace({ initialClientId = 0, clie
     window.addEventListener('focus', refresh)
     return () => { window.clearInterval(timer); window.removeEventListener('focus', refresh) }
   }, [load])
-  useEffect(() => { window.localStorage.setItem(recruitmentPipelineDisplayStorageKey, displayMode) }, [displayMode])
+  useEffect(() => { saveRecruitmentPipelineDisplay(displayMode) }, [displayMode])
   useEffect(() => { if (designerOpen && !designerDropdowns.length) void getDropdowns().then(setDesignerDropdowns) }, [designerOpen, designerDropdowns.length])
 
   const pipelineChoices = useMemo(() => Array.from(new Set(currentWorkspace.lanes.map(lane => lane.pipelineVersionId))).map(id => {

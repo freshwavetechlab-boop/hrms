@@ -1,0 +1,105 @@
+.ph-bubble-overlay {
+  --ph-ink: #2b2340;
+  --ph-muted: #675777;
+  --ph-grape-dark: #6d3fe0;
+  --ph-line: #e6d8ee;
+  --ph-heading: Fredoka, Nunito, system-ui, sans-serif;
+  --ph-body: Nunito, system-ui, sans-serif;
+}
+
+.ph-bubble-overlay .ant-modal-mask {
+  background: #261b4766;
+  backdrop-filter: blur(5px) saturate(.92);
+}
+
+.ph-bubble-overlay .ant-modal {
+  max-width: calc(100vw - 24px);
+  padding-bottom: 0;
+}
+
+.ph-bubble-overlay .ant-modal-content {
+  position: relative;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  max-height: calc(100dvh - 28px);
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid #fff;
+  border-radius: 32px;
+  background:
+    radial-gradient(ellipse at 85% 2%, #ffbcbc91, transparent 46%),
+    radial-gradient(ellipse at 5% 52%, #c9b6ff8f, transparent 56%),
+    linear-gradient(148deg, #fffdf4f2, #f5eeffe6 57%, #eafff6eb);
+  box-shadow: 0 24px 76px #25144c48, inset 0 0 0 3px #ffffff7a;
+  color: var(--ph-ink);
+  font-family: var(--ph-body);
+}
+
+.ph-bubble-overlay .ant-modal-header {
+  min-width: 0;
+  margin: 0;
+  padding: 19px 58px 14px 23px;
+  border-bottom: 1px solid #ffffffa8;
+  background: transparent;
+}
+
+.ph-bubble-title { display: flex; align-items: center; gap: 14px; color: var(--ph-ink); }
+.ph-bubble-title h2 { margin: 0; color: var(--ph-ink); font: 700 clamp(1.25rem, 3vw, 1.72rem)/1.13 var(--ph-heading); }
+.ph-bubble-title-icon { display: grid; flex: 0 0 48px; height: 48px; place-items: center; border: 1px solid #fff; border-radius: 18px; background: linear-gradient(145deg, #ffe9b4, #ffd2e6); box-shadow: 0 4px 0 #c3558e24; font-size: 1.45rem; }
+.ph-bubble-subtitle { margin-top: 5px; color: var(--ph-muted); font: 700 .82rem/1.35 var(--ph-body); }
+.ph-bubble-close { display: grid; position: absolute; z-index: 1; inset-inline-end: 17px; top: 16px; width: 36px; height: 36px; place-items: center; padding: 0; border: 1px solid #fff; border-radius: 50%; background: #fffc; color: var(--ph-ink); font: 400 1.5rem/1 var(--ph-body); cursor: pointer; }
+.ph-bubble-close:hover { background: #fff; color: #99334c; }
+.ph-bubble-overlay .ant-modal-body { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 16px 23px; scrollbar-width: thin; }
+.ph-bubble-overlay .ant-modal-footer { margin: 0; padding: 12px 23px 16px; border-top: 1px solid #fff; background: #ffffff52; }
+.ph-bubble-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 9px; }
+.ph-bubble-actions button { min-height: 39px; border: 1px solid #e6d6ed; border-radius: 14px; padding: 7px 16px; background: #fffc; color: var(--ph-ink); font: 800 .88rem var(--ph-body); }
+.ph-bubble-actions :is(.ant-btn-primary, .ph-bubble-primary, button[type='submit']:not(:disabled)) { border-color: #b33866; background: linear-gradient(130deg, #bd3e63, #9f376e); box-shadow: 0 3px 0 #6e244655; color: #fff; }
+.ph-bubble-actions button:disabled { opacity: .6; cursor: not-allowed; }
+.ph-bubble-overlay :is(button, input, select, textarea):focus-visible { outline: 2px solid var(--ph-grape-dark); outline-offset: 2px; }
+
+.ph-bubble-field {
+  --ph-field-tint: #f5eaff;
+  --ph-field-accent: #5a39a4;
+  display: grid;
+  min-width: 0;
+  align-content: start;
+  gap: 7px;
+  padding: 10px 12px;
+  border: 1px solid #fff;
+  border-radius: 19px;
+  background: linear-gradient(150deg, var(--ph-field-tint), #ffffff79);
+  box-shadow: 0 3px 0 #9e6ab615;
+}
+.ph-bubble-field[data-tone='mint'] { --ph-field-tint: #e4faf3; --ph-field-accent: #19684d; }
+.ph-bubble-field[data-tone='sun'] { --ph-field-tint: #fff3d3; --ph-field-accent: #80521e; }
+.ph-bubble-field[data-tone='coral'] { --ph-field-tint: #ffebeb; --ph-field-accent: #9b3b56; }
+.ph-bubble-field[data-tone='blue'] { --ph-field-tint: #e8efff; --ph-field-accent: #36578a; }
+.ph-bubble-field-name { display: inline-flex; align-items: center; gap: 7px; color: var(--ph-field-accent, #5a39a4); font: 700 .97rem/1.25 var(--ph-heading); }
+.ph-bubble-field-icon { display: inline-grid; flex: 0 0 29px; width: 29px; height: 29px; place-items: center; border-radius: 10px; background: #fffc; box-shadow: 0 2px 0 #36295314; font: 400 .98rem var(--ph-body); }
+.ph-bubble-field :is(input, select, textarea, .ant-select-selector) { max-width: 100%; min-width: 0; border-color: #e8daed; background: #fffc; color: var(--ph-ink); border-radius: 12px; font: 700 .88rem var(--ph-body); }
+.ph-bubble-field :is(input:not([type='search']):not([type='radio']):not([type='checkbox']), select, textarea) { width: 100%; padding: 8px 10px; }
+.ph-bubble-field :is(input:not([type='search']):not([type='radio']):not([type='checkbox']), select) { min-height: 38px; }
+.ph-bubble-field textarea { min-height: 62px; resize: vertical; }
+.ph-bubble-field :is(input, select, textarea):focus { background: #fff; }
+.ph-bubble-approval-review { display: grid; gap: 10px; }
+.ph-bubble-actions button:is(.ant-btn-dangerous, .danger) { border-color: #f1b5c5; color: #a3284f; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .ph-bubble-overlay .ant-modal:not([aria-hidden='true']) .ant-modal-content { animation: ph-bubble-in .32s cubic-bezier(.2,.7,.25,1.15) both; }
+  .ph-bubble-interior .ph-bubble-field { animation: ph-bubble-field-in .28s ease-out var(--ph-field-delay, 35ms) backwards; }
+  .ph-bubble-interior .ph-bubble-field:nth-child(2) { --ph-field-delay: 65ms; }
+  .ph-bubble-interior .ph-bubble-field:nth-child(3) { --ph-field-delay: 95ms; }
+  .ph-bubble-interior .ph-bubble-field:nth-child(n + 4) { --ph-field-delay: 125ms; }
+}
+@keyframes ph-bubble-in { from { opacity: 0; scale: .93; translate: 0 12px; } to { opacity: 1; scale: 1; translate: 0; } }
+@keyframes ph-bubble-field-in { from { opacity: 0; translate: 0 8px; } to { opacity: 1; translate: 0; } }
+
+@media (max-width: 540px) {
+  .ph-bubble-overlay .ant-modal-content { max-height: calc(100dvh - 24px); border-radius: 25px; }
+  .ph-bubble-overlay .ant-modal-header { padding: 14px 49px 12px 14px; }
+  .ph-bubble-title { gap: 9px; }
+  .ph-bubble-title-icon { flex-basis: 36px; height: 36px; border-radius: 12px; font-size: 1.15rem; }
+  .ph-bubble-close { inset-inline-end: 11px; top: 12px; width: 32px; height: 32px; }
+  .ph-bubble-overlay .ant-modal-body { padding: 12px 14px; }
+  .ph-bubble-overlay .ant-modal-footer { padding: 10px 14px 12px; }
+}

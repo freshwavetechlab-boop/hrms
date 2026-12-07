@@ -1,6 +1,6 @@
-import { getJson, getJsonResult } from './apiClient'
-export type ReportResult = { title: string; columns: string[]; rows: Record<string, string | number | boolean | null>[] }
-export type ReportFilters = { employmentType?: string; employeeCategory?: string; activeOnly?: boolean; month?: string; fromDate?: string; toDate?: string; payRunId?: number; employeeId?: number; componentCode?: string }
+import { getJson, getJsonResult, type ApiOptions } from './apiClient'
+export type ReportResult = { title: string; columns: string[]; optionalColumns?: string[]; employeeColumns?: string[]; salaryComponentColumns?: string[]; rows: Record<string, string | number | boolean | null>[] }
+export type ReportFilters = { employmentType?: string; employeeCategory?: string; activeOnly?: boolean; month?: string; fromDate?: string; toDate?: string; payRunId?: number; employeeId?: number; componentCode?: string; employeeFields?: string[] }
 const reportPath = (code: string, clientId: number, filters: ReportFilters = {}) => {
   const params = new URLSearchParams({ clientId: String(clientId) })
   if (filters.employmentType) params.set('employmentType', filters.employmentType)
@@ -12,8 +12,9 @@ const reportPath = (code: string, clientId: number, filters: ReportFilters = {})
   if (filters.payRunId) params.set('payRunId', String(filters.payRunId))
   if (filters.employeeId) params.set('employeeId', String(filters.employeeId))
   if (filters.componentCode) params.set('componentCode', filters.componentCode)
+  for (const field of filters.employeeFields ?? []) params.append('employeeFields', field)
   return `/api/reports/${code}?${params}`
 }
 const emptyReport = (code: string): ReportResult => ({ title: code, columns: [], rows: [] })
 export const runReport = (code: string, clientId: number, filters: ReportFilters = {}) => getJson<ReportResult>(reportPath(code, clientId, filters), emptyReport(code))
-export const runReportResult = (code: string, clientId: number, filters: ReportFilters = {}) => getJsonResult<ReportResult>(reportPath(code, clientId, filters), emptyReport(code), { toast: false })
+export const runReportResult = (code: string, clientId: number, filters: ReportFilters = {}, options: Pick<ApiOptions, 'signal' | 'loader'> = {}) => getJsonResult<ReportResult>(reportPath(code, clientId, filters), emptyReport(code), { toast: false, ...options })

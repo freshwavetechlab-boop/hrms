@@ -639,6 +639,7 @@ public class RecruitmentOffer
     public long CandidateId { get; set; }
     public Guid? ResumeAttachmentPublicId { get; set; }
     public string CandidateName { get; set; } = "";
+    internal string MailRecipient { get; set; } = "";
     public string PositionTitle { get; set; } = "";
     public int ClientId { get; set; }
     public decimal OfferedCtc { get; set; }
@@ -663,11 +664,18 @@ public class RecruitmentOffer
     public Guid? OfferLetterAttachmentPublicId { get; set; }
     public string OfferMailState { get; set; } = "";
     public string OfferMailMessage { get; set; } = "";
+    public Guid? LastSentOfferDocumentPublicId { get; set; }
     public long? FinalApprovalWorkflowInstanceId { get; set; }
     public string FinalApprovalStatus { get; set; } = "Not requested";
     public bool CanRequestFinalOffer { get; set; }
     public string? FinalOfferLetterAttachmentPublicId { get; set; }
+    public string? PreviousFinalOfferLetterAttachmentPublicId { get; set; }
+    public string? FinalOfferDisplayName { get; set; }
+    public string? FinalOfferRevisionNote { get; set; }
     public string? FinalOfferError { get; set; }
+    public string FinalOfferMailState { get; set; } = "";
+    public string FinalOfferMailMessage { get; set; } = "";
+    public Guid? LastSentFinalOfferDocumentPublicId { get; set; }
     public string Remarks { get; set; } = "";
     public string PipelineTransitionMessage { get; set; } = "";
     public int CreatedByUserId { get; set; }

@@ -6,6 +6,13 @@
 .document-roster-email-note { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; color: var(--muted); font-size: 11px; line-height: 1.4; margin-top: 4px; }
 .document-roster-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 16px; margin-top: 16px; }
 .document-roster-fields .ant-form-item { min-width: 0; }
+.document-roster-offer-pay { margin-top: 16px; }
+.document-roster-offer-pay > .ant-form-item { max-width: 360px; margin-bottom: 12px; }
+.document-roster-offer-salary { border: 1px solid var(--border, #dfe2ea); border-radius: 8px; padding: 12px; }
+.document-roster-offer-salary > .ant-alert, .document-roster-salary-picker { margin-top: 12px; }
+.document-roster-salary-picker .ant-form-item { margin: 0; min-width: min(285px, 75vw); }
+.document-roster-salary-amounts .ant-input-number { width: 100%; }
+.document-roster-salary-amounts .ant-form-item { margin-bottom: 8px; }
 .document-roster-mapping { margin-block: 12px; }
 .document-roster-mapping summary { cursor: pointer; font-weight: 600; padding-block: 8px; }
 .document-roster-template-download { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 12px; margin-block: 12px; border: 1px solid var(--border, #dfe2ea); border-radius: 8px; }

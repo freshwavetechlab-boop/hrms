@@ -47,23 +47,25 @@ function notifyLoading() {
 }
 
 export async function apiRequest(path: string, options: ApiOptions = {}) {
+  options.signal?.throwIfAborted()
   const sessionOwner = await ensureBrowserSession()
+  options.signal?.throwIfAborted()
   const controller = new AbortController()
   const timeout = window.setTimeout(() => controller.abort(), options.timeoutMs ?? 30000)
   const stopLoading = startLoading(options)
   const stopScopedWrite = beginClientScopedWrite(path, options.method)
-  const headers = new Headers(options.headers)
-  const isFormData = options.body instanceof FormData
-  const legacyToken = sessionStorage.getItem(legacyTokenKey)
-
-  if (options.body && !isFormData && !headers.has('Content-Type')) headers.set('Content-Type', jsonContent)
-  if (legacyToken && !headers.has('Authorization')) headers.set('Authorization', `Bearer ${legacyToken}`)
-  headers.set('X-Session-Owner', sessionOwner)
-  const requestToken = headers.get('Authorization')?.replace(/^Bearer\s+/i, '')
-  const activeClient = headers.get('X-Client-Id') || activeClientHeader(path, options.method)
-  if (activeClient) headers.set('X-Client-Id', activeClient)
-
   try {
+    const headers = new Headers(options.headers)
+    const isFormData = options.body instanceof FormData
+    const legacyToken = sessionStorage.getItem(legacyTokenKey)
+
+    if (options.body && !isFormData && !headers.has('Content-Type')) headers.set('Content-Type', jsonContent)
+    if (legacyToken && !headers.has('Authorization')) headers.set('Authorization', `Bearer ${legacyToken}`)
+    headers.set('X-Session-Owner', sessionOwner)
+    const requestToken = headers.get('Authorization')?.replace(/^Bearer\s+/i, '')
+    const activeClient = headers.get('X-Client-Id') || activeClientHeader(path, options.method)
+    if (activeClient) headers.set('X-Client-Id', activeClient)
+
     const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
     const response = await fetch(apiUrl(path), { ...options, headers, credentials: 'omit', signal })
     if (response.status === 403 && activeClient) window.dispatchEvent(new Event('payroll:client-access-refresh'))
@@ -129,7 +131,7 @@ export async function postForm<TResult>(path: string, body: FormData, fallback: 
   return mutateJson(path, { ...options, method: 'POST', body }, fallback)
 }
 
-export async function postFormWithProgress<TResult>(path: string, body: FormData, fallback: TResult, onProgress: (percent: number) => void, timeoutMs = 120000, timeoutMessage = 'Upload timed out.'): Promise<ApiResult<TResult>> {
+export async function postFormWithProgress<TResult>(path: string, body: FormData, fallback: TResult, onProgress: (percent: number) => void, timeoutMs = 120000, timeoutMessage = 'Upload timed out.', options: Pick<ApiOptions, 'toast'> = {}): Promise<ApiResult<TResult>> {
   const sessionOwner = await ensureBrowserSession()
   return new Promise(resolve => {
     const request = new XMLHttpRequest()
@@ -160,38 +162,38 @@ export async function postFormWithProgress<TResult>(path: string, body: FormData
       if (request.status >= 200 && request.status < 300) {
         try {
           const data = request.responseText ? JSON.parse(request.responseText) as TResult : fallback
-          notifyMutation(path, 'POST', true, '')
+          notifyMutation(path, 'POST', true, '', options)
           resolve({ ok: true, data, error: '', status: request.status, ...diagnostic })
         } catch (error) {
           const message = unreadableApiResponse(request.status, true)
-          notifyMutation(path, 'POST', false, message)
+          notifyMutation(path, 'POST', false, message, options)
           resolve({ ok: false, data: fallback, error: message, status: request.status, ...diagnostic })
         }
         return
       }
       const message = request.status === 0 ? noReadableApiResponse(true) : readErrorText(request.responseText, request.status)
-      notifyMutation(path, 'POST', false, message)
+      notifyMutation(path, 'POST', false, message, options)
       resolve({ ok: false, data: fallback, error: message, status: request.status, ...diagnostic })
     }
-    request.onerror = () => { const message = noReadableApiResponse(true); notifyMutation(path, 'POST', false, message); resolve({ ok: false, data: fallback, error: message, status: 0 }) }
-    request.onabort = () => { const message = 'Upload was cancelled.'; notifyMutation(path, 'POST', false, message); resolve({ ok: false, data: fallback, error: message, status: 0 }) }
-    request.ontimeout = () => { const message = timeoutMessage; notifyMutation(path, 'POST', false, message); resolve({ ok: false, data: fallback, error: message, status: 0 }) }
+    request.onerror = () => { const message = noReadableApiResponse(true); notifyMutation(path, 'POST', false, message, options); resolve({ ok: false, data: fallback, error: message, status: 0 }) }
+    request.onabort = () => { const message = 'Upload was cancelled.'; notifyMutation(path, 'POST', false, message, options); resolve({ ok: false, data: fallback, error: message, status: 0 }) }
+    request.ontimeout = () => { const message = timeoutMessage; notifyMutation(path, 'POST', false, message, options); resolve({ ok: false, data: fallback, error: message, status: 0 }) }
     request.timeout = timeoutMs
     try { request.send(body) }
     catch (error) {
       finishScopedWrite()
       const message = apiTransportError(error, true)
-      notifyMutation(path, 'POST', false, message)
+      notifyMutation(path, 'POST', false, message, options)
       resolve({ ok: false, data: fallback, error: message, status: 0 })
     }
   })
 }
 
-export async function getBlob(path: string): Promise<ApiResult<Blob | null>> {
+export async function getBlob(path: string, options: Pick<ApiOptions, 'signal' | 'loader' | 'cache'> = {}): Promise<ApiResult<Blob | null>> {
   let response: Response | undefined
   let requestId: string | undefined
   try {
-    response = await apiRequest(path)
+    response = await apiRequest(path, options)
     requestId = serverRequestId(name => response?.headers?.get(name))
     return { ok: response.ok, data: response.ok ? await response.blob() : null, error: response.ok ? '' : await readError(response), status: response.status, ...(requestId ? { requestId } : {}) }
   } catch (error) {

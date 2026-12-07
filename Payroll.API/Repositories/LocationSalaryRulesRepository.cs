@@ -23,7 +23,7 @@ public sealed class LocationSalaryRulesRepository(IConfiguration configuration)
         try { document = JsonSerializer.Deserialize<LocationSalaryRulesDocument>(row.Json, LocationSalaryRules.Json); }
         catch (JsonException) { throw new InvalidOperationException("The location salary-rule configuration is invalid; no default rules were substituted."); }
         if (document is null || document.SchemaVersion != 1 || document.ClientId != clientId || document.Revision < 1
-            || document.Locations is null || document.Rules is null || document.Bindings is null)
+            || document.Locations is null || document.Rules is null || document.Bindings is null || document.HardshipRates is null)
             throw new InvalidOperationException("The location salary-rule owner/version is invalid; reload the saved configuration.");
         return document;
     }
@@ -72,13 +72,18 @@ FROM modulesettings WHERE client_id IN @Ids AND (ModuleCode=@Code OR ModuleCode 
 
     internal static async Task SaveWorkLocationCategoryAsync(MySqlConnection db, MySqlTransaction tx, WorkLocation location, int actorId)
     {
-        if (location.SalaryCityCategory is null) return; // Legacy writes leave the classification alone.
+        if (location.SalaryCityCategory is null && location.HardshipCategory is null) return;
         var stored = await ClientModuleSettings.ReadAsync(db, tx, location.ClientId, LocationSalaryRules.ModuleCode, true);
         var document = stored is null ? new LocationSalaryRulesDocument { ClientId = location.ClientId } : WorkLocationSalaryCategory.ReadStored(location.ClientId, stored.Json);
-        if (!WorkLocationSalaryCategory.Update(document, location.ClientId, location.Id, location.SalaryCityCategory, actorId, DateTime.UtcNow)) return;
+        if (!WorkLocationSalaryCategory.Update(document, location.ClientId, location.Id, location.SalaryCityCategory, actorId, DateTime.UtcNow, location.HardshipCategory)) return;
+        await WriteWorkLocationCategoriesAsync(db, tx, document, stored?.Enabled ?? true);
+    }
+
+    internal static async Task WriteWorkLocationCategoriesAsync(MySqlConnection db, MySqlTransaction tx, LocationSalaryRulesDocument document, bool enabled = true)
+    {
         var json = JsonSerializer.Serialize(document, LocationSalaryRules.Json);
         if (System.Text.Encoding.UTF8.GetByteCount(json) > 1_500_000) throw new InvalidOperationException("The location configuration is too large. Existing Work Location details and rules were retained.");
-        await ClientModuleSettings.WriteVerifiedAsync(db, tx, location.ClientId, LocationSalaryRules.ModuleCode, json, stored?.Enabled ?? true);
+        await ClientModuleSettings.WriteVerifiedAsync(db, tx, document.ClientId, LocationSalaryRules.ModuleCode, json, enabled);
     }
 
     internal static async Task<IReadOnlyList<PayrollValueDefinition>> ReadDeclaredDefinitionsAsync(MySqlConnection db, IDbTransaction? tx,
@@ -156,13 +161,32 @@ FROM modulesettings WHERE client_id IN @Ids AND (ModuleCode=@Code OR ModuleCode 
         var saved = new LocationSalaryRulesDocument
         {
             ClientId = clientId, Revision = checked(current.Revision + 1), FormulaRulesEnabled = current.FormulaRulesEnabled || request.FormulaRulesEnabled || request.Rules.Any(r => r.CalculationType == "Formula"), Locations = masterCategories,
-            Rules = request.Rules, Bindings = request.Bindings, UpdatedAtUtc = DateTime.UtcNow, UpdatedBy = actor.Id.ToString(System.Globalization.CultureInfo.InvariantCulture)
+            Rules = request.Rules, Bindings = request.Bindings, HardshipRates = current.HardshipRates, UpdatedAtUtc = DateTime.UtcNow, UpdatedBy = actor.Id.ToString(System.Globalization.CultureInfo.InvariantCulture)
         };
         var json = JsonSerializer.Serialize(saved, LocationSalaryRules.Json);
         if (System.Text.Encoding.UTF8.GetByteCount(json) > 1_500_000) throw new InvalidOperationException("The location rule configuration is too large; review a smaller client configuration.");
         await ClientModuleSettings.WriteVerifiedAsync(db, tx, clientId, LocationSalaryRules.ModuleCode, json);
         await tx.CommitAsync();
         return saved;
+    }
+
+    public async Task<LocationSalaryRulesDocument> SaveHardshipRatesAsync(int clientId, SaveHardshipRatesRequest request, AuthUser actor)
+    {
+        if (!LocationSalaryRules.CanManage(actor, clientId)) throw new UnauthorizedAccessException();
+        await using var db = Db(); await db.OpenAsync(); await using var tx = await db.BeginTransactionAsync();
+        if (await db.ExecuteScalarAsync<int?>("SELECT Id FROM clients WHERE Id=@ClientId AND IsActive=TRUE FOR UPDATE", new { ClientId = clientId }, tx) is null)
+            throw new InvalidOperationException("Select an active client.");
+        var current = await ReadAsync(db, tx, clientId, true);
+        LocationSalaryRules.RequireRevision(current.Revision, request.ExpectedRevision);
+        WorkLocationSalaryCategory.ApplyHardshipRates(current, request);
+        current.Revision = checked(current.Revision + 1);
+        current.UpdatedBy = actor.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        current.UpdatedAtUtc = DateTime.UtcNow;
+        var json = JsonSerializer.Serialize(current, LocationSalaryRules.Json);
+        if (System.Text.Encoding.UTF8.GetByteCount(json) > 1_500_000) throw new InvalidOperationException("The client salary-rule configuration is too large.");
+        await ClientModuleSettings.WriteVerifiedAsync(db, tx, clientId, LocationSalaryRules.ModuleCode, json);
+        await tx.CommitAsync();
+        return current;
     }
 
     private sealed class CategoryStored

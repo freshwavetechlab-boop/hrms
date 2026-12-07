@@ -5,6 +5,10 @@ export const assignedClients = (user?: ClientAccessIdentity | null) => [...new S
 export function isUnrestrictedClientAdmin(user?: ClientAccessIdentity | null) {
   return !!user && !user.clientId && !isSelectedClientUser(user) && (user.roles?.some(role => role.toLowerCase() === 'super_admin') || user.permissions?.some(permission => ['security.manage', 'settings.manage'].includes(permission))) === true
 }
+export function isGlobalSuperAdmin(user?: ClientAccessIdentity | null) {
+  return !!user && user.clientId == null && !isSelectedClientUser(user)
+    && user.roles?.some(role => role.toLowerCase() === 'super_admin') === true
+}
 const globalUiPermissions = new Set(['security.manage', 'client.users.manage', 'client.roles.assign', 'workflow.manage'])
 /** Existing module components continue using their established single-client UI.
  * The shell supplies switching between assigned clients; the server independently

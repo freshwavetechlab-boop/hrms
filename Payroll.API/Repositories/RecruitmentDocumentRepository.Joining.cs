@@ -10,6 +10,7 @@ namespace Payroll.API.Repositories;
 public sealed partial class RecruitmentDocumentRepository
 {
     private const string RosterAcceptanceAction = "Candidate acceptance recorded";
+    private const string RosterAnnualPayRequired = "Enter a positive annual CTC and release the updated offer before importing into Employee Master.";
 
     // Letter release, HR-recorded acceptance and explicit Employee Master import
     // are separate steps. Acceptance attests the exact letter, never a signature.
@@ -22,16 +23,24 @@ public sealed partial class RecruitmentDocumentRepository
         await RecruitmentEmployeeMasterSync.ApplyAsync(db, rows);
         rows = rows.Where(row => CanSeeLocation(user, row.WorkLocationId, locations)).ToList();
         if (rows.Count == 0) return [];
-        var releases = (await db.QueryAsync<RosterJoiningRelease>("SELECT Id,RosterId,PdfHash,RevisionKey,InputsHash FROM recruitment_document_roster_releases WHERE ClientId=@ClientId AND RosterId IN @Ids ORDER BY ReleasedAt DESC,Id DESC", new { ClientId = clientId, Ids = rows.Select(row => row.Id).ToArray() }))
-            .GroupBy(release => release.RosterId).ToDictionary(group => group.Key, group => group.First());
+        var releases = (await ReadRosterOfferReleasesAsync(db, clientId, rows.Select(row => row.Id).ToArray(), []))
+            .ToDictionary(release => release.RosterId);
         var audits = (await db.QueryAsync<RosterJoiningAudit>("SELECT RosterId,CAST(NewValuesJson AS CHAR) Payload FROM recruitment_document_roster_audit WHERE ClientId=@ClientId AND RosterId IN @Ids AND Action=@Action ORDER BY Id DESC", new { ClientId = clientId, Ids = rows.Select(row => row.Id).ToArray(), Action = RosterAcceptanceAction }))
             .GroupBy(audit => audit.RosterId).ToDictionary(group => group.Key, group => group.Select(audit => audit.Payload).ToList());
         var clientName = await db.ExecuteScalarAsync<string>("SELECT Name FROM clients WHERE Id=@ClientId", new { ClientId = clientId }) ?? "";
+        var annualizeRemuneration = AnnualizeRosterRemuneration(configuration, clientId);
         return rows.Where(row => releases.ContainsKey(row.Id)).Select(row =>
         {
             var release = releases[row.Id];
             var accepted = audits.GetValueOrDefault(row.Id)?.Any(payload => IsRosterAcceptanceForRelease(payload, release.Id, release.PdfHash, release.RevisionKey)) == true;
-            return RosterJoiningProjection(row, clientName, release.Id, accepted, importReleasedForEss);
+            var candidate = RosterJoiningProjection(row, clientName, release.Id, accepted, importReleasedForEss);
+            candidate.ReleasedOfferPay = RosterOfferPay(release, annualizeRemuneration);
+            if (candidate.ImportStatus == "Ready" && candidate.ReleasedOfferPay is not { Monthly: false, Amount: > 0 })
+            {
+                candidate.ImportStatus = "Review";
+                candidate.Issue = RosterAnnualPayRequired;
+            }
+            return candidate;
         }).ToList();
     }
 
@@ -132,8 +141,21 @@ public sealed partial class RecruitmentDocumentRepository
                 PrepareReleaseValues(row, values, client.Name, organization?.Name ?? "", row.OfferNumber);
                 if (Hash(SerializeValues(values)) != release.InputsHash)
                     throw new InvalidOperationException("Candidate or offer details changed after release. Release and confirm the updated letter before importing.");
+                var offer = (await ReadRosterOfferReleasesAsync(db, clientId, [row.Id], [], transaction)).SingleOrDefault();
+                if (offer is null || offer.Id != release.Id || ReadRosterOfferValues(offer) is not { } offerValues)
+                    throw new InvalidOperationException("The released offer values could not be verified. Review and release the offer again before importing.");
+                var annualize = AnnualizeRosterRemuneration(configuration, clientId);
+                if (RosterOfferPay(offerValues, annualize, offer.ReleasedValuesJson is null) is not { Monthly: false, Amount: > 0 } pay)
+                    throw new InvalidOperationException(RosterAnnualPayRequired);
+                // Legacy badges can use audit history. Use it for payroll only
+                // when its amount matches the inputs verified against the release.
+                var issuedValues = offer.ReleasedValuesJson is null ? values : offerValues;
+                var verifiedPay = RosterOfferPay(issuedValues, annualize, false);
+                if (offer.ReleasedValuesJson is null && (verifiedPay is not { Monthly: false } || verifiedPay.Amount != pay.Amount))
+                    throw new InvalidOperationException("The recorded CTC differs from the verified offer. Release the corrected offer before importing.");
+                values["annualCtc"] = pay.Amount.ToString(CultureInfo.InvariantCulture);
                 var current = await EmployeeRepository.ReadExcelPayrollIdentitySnapshotAsync(db, transaction, clientId);
-                await LinkReleasedEmployeeAsync(db, transaction, row, values, location, current, user, row.OfferNumber, locations.Select(item => item.Id).ToHashSet(), importReleasedForEss);
+                await LinkReleasedEmployeeAsync(db, transaction, row, values, issuedValues, location, current, user, row.OfferNumber, locations.Select(item => item.Id).ToHashSet(), importReleasedForEss);
                 item.EmployeeId = row.EmployeeId;
                 item.EmployeeCode = await db.ExecuteScalarAsync<string>("SELECT EmployeeCode FROM employees WHERE Id=@Id AND ClientId=@ClientId", new { Id = row.EmployeeId, ClientId = clientId }, transaction) ?? "";
                 item.Status = "Imported"; item.Message = "Candidate imported into Employee Master.";
@@ -201,6 +223,16 @@ FROM recruitment_document_roster r JOIN recruitment_candidates c ON c.Id=r.Candi
 LEFT JOIN employees e ON e.Id=COALESCE(r.EmployeeId,c.EmployeeId) AND e.ClientId=r.ClientId
 LEFT JOIN worklocations w ON w.Id=r.WorkLocationId AND w.ClientId=r.ClientId
 """;
-    private sealed class RosterJoiningRelease { public long Id { get; set; } public long RosterId { get; set; } public string PdfHash { get; set; } = ""; public string RevisionKey { get; set; } = ""; public string InputsHash { get; set; } = ""; }
+    private sealed class RosterJoiningRelease
+    {
+        public long Id { get; set; }
+        public long RosterId { get; set; }
+        public string PdfHash { get; set; } = "";
+        public string RevisionKey { get; set; } = "";
+        public string InputsHash { get; set; } = "";
+        public string? SetupHash { get; set; }
+        public string? ReleasedValuesJson { get; set; }
+        public string? LegacyValuesJson { get; set; }
+    }
     private sealed class RosterJoiningAudit { public long RosterId { get; set; } public string Payload { get; set; } = ""; }
 }

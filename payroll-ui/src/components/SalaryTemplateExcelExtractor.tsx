@@ -229,7 +229,9 @@ export default function SalaryTemplateExcelExtractor({ clientId, clientName, com
   const simulate = async () => {
     if (!currentResult?.scenario || presentDays == null) return
     const token = ++generation.current; setBusy('Calculating the temporary present-days scenario…'); setError('')
-    const scenario = { ...currentResult.scenario, presentDays, payableDays: presentDays }
+    const usesHardship = currentResult.scenario.snapshot.components.some(component => component.code.toUpperCase() === 'HARDSHIP_RATE' && currentResult.scenario!.snapshot.lines.some(line => line.componentId === component.id))
+    const matches = usesHardship && locationLabel.trim() ? locations.filter(site => site.clientId === clientId && site.isActive && site.name.trim().toLowerCase() === locationLabel.trim().toLowerCase()) : []
+    const scenario = { ...currentResult.scenario, presentDays, payableDays: presentDays, workLocationId: matches.length === 1 ? matches[0].id : undefined }
     try {
       const response = await simulateSalaryTemplateExcelScenario(scenario)
       if (token !== generation.current) return

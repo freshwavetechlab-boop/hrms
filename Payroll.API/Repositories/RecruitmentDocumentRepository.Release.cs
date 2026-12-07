@@ -28,14 +28,15 @@ public sealed partial class RecruitmentDocumentRepository
         Access(user, clientId);
         if (!RecruitmentPermissions.Has(user, "recruitment.offer.issue")) throw new UnauthorizedAccessException();
     }
-    private static readonly HashSet<string> LocationInputKeys = new(new[] { "jobLocation", "workLocation", "workLocationName", "instituteName", "institutionName", "institutionShortName", "instituteAddress", "institutionAddress", "workLocationAddress", "workLocationCity", "workLocationState", "city", "state", "institutionLocation" }, StringComparer.OrdinalIgnoreCase);
     internal static string RowRevision(string valuesJson, int? workLocationId) => Hash(valuesJson + "\nworkLocation:" + (workLocationId?.ToString(CultureInfo.InvariantCulture) ?? "null"));
     internal static void ApplyLocationValues(Dictionary<string, string> values, WorkLocation location)
     {
-        foreach (var key in new[] { "jobLocation", "workLocation", "workLocationName", "instituteName", "institutionName" }) values[key] = location.Name;
-        foreach (var key in new[] { "instituteAddress", "institutionAddress", "workLocationAddress" }) values[key] = location.Address;
-        values["city"] = location.City; values["state"] = location.State;
-        values["workLocationCity"] = location.City; values["workLocationState"] = location.State;
+        var edited = ReadOfferEditedFields(values);
+        void Set(string key, string value) { if (!edited.Contains(key)) values[key] = value; }
+        foreach (var key in new[] { "jobLocation", "workLocation", "workLocationName", "instituteName", "institutionName" }) Set(key, location.Name);
+        foreach (var key in new[] { "instituteAddress", "institutionAddress", "workLocationAddress" }) Set(key, location.Address);
+        Set("city", location.City); Set("state", location.State);
+        Set("workLocationCity", location.City); Set("workLocationState", location.State);
         var shortName = location.Name;
         if (!string.IsNullOrWhiteSpace(location.City))
             foreach (var separator in new[] { " - ", " \u2013 ", ", " })
@@ -44,8 +45,8 @@ public sealed partial class RecruitmentDocumentRepository
                 if (shortName.Length > suffix.Length && shortName.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
                 { shortName = shortName[..^suffix.Length]; break; }
             }
-        values["institutionShortName"] = shortName;
-        values["institutionLocation"] = !string.IsNullOrWhiteSpace(location.City) ? location.City : !string.IsNullOrWhiteSpace(location.State) ? location.State : location.Address;
+        Set("institutionShortName", shortName);
+        Set("institutionLocation", !string.IsNullOrWhiteSpace(location.City) ? location.City : !string.IsNullOrWhiteSpace(location.State) ? location.State : location.Address);
     }
     private static bool CanSeeLocation(AuthUser user, int? locationId, List<WorkLocation> locations) =>
         !RecruitmentAccessScope.IsRestricted(user) || locationId.HasValue && locations.Any(location => location.Id == locationId);
@@ -57,14 +58,6 @@ public sealed partial class RecruitmentDocumentRepository
         await db.QuerySingleOrDefaultAsync<WorkLocation>("SELECT * FROM worklocations WHERE Id=@Id AND ClientId=@ClientId AND IsActive=TRUE" + (tx is null ? "" : " LOCK IN SHARE MODE"), new { Id = locationId, ClientId = clientId }, tx)
         ?? throw new InvalidOperationException("Select an existing active work location belonging to this client.");
 
-    private static async Task EnsureReleaseSchemaAsync(MySqlConnection db)
-    {
-        // The roster and asset metadata are loaded together in the UI. Serialize
-        // the additive schema check so their first requests cannot race ALTERs.
-        if (await db.ExecuteScalarAsync<int>("SELECT GET_LOCK('frevo:document-roster-schema',10)") != 1) throw new InvalidOperationException("The document workspace is being initialized. Retry shortly.");
-        try { await EnsureReleaseSchemaCoreAsync(db); }
-        finally { await db.ExecuteAsync("SELECT RELEASE_LOCK('frevo:document-roster-schema')"); }
-    }
     private static async Task EnsureReleaseSchemaCoreAsync(MySqlConnection db)
     {
         foreach (var column in new[] { (Name: "WorkLocationId", Sql: "INT NULL"), (Name: "OfferNumber", Sql: "VARCHAR(160) NOT NULL DEFAULT ''"), (Name:"EmployeeId",Sql:"INT NULL") })
@@ -74,7 +67,7 @@ public sealed partial class RecruitmentDocumentRepository
             await db.ExecuteAsync("ALTER TABLE recruitment_document_roster ADD CONSTRAINT FK_document_roster_work_location FOREIGN KEY (WorkLocationId) REFERENCES worklocations(Id) ON DELETE RESTRICT");
         if(await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM information_schema.referential_constraints WHERE constraint_schema=DATABASE() AND constraint_name='FK_document_roster_employee'")==0)
             await db.ExecuteAsync("ALTER TABLE recruitment_document_roster ADD CONSTRAINT FK_document_roster_employee FOREIGN KEY (EmployeeId) REFERENCES employees(Id) ON DELETE RESTRICT");
-        await db.ExecuteAsync("""
+        await db.ExecuteAsync($$"""
 CREATE TABLE IF NOT EXISTS recruitment_document_signing_assets (
  ClientId INT PRIMARY KEY,FileName VARCHAR(180) NOT NULL,ContentType VARCHAR(40) NOT NULL,
  Width INT NOT NULL,Height INT NOT NULL,Sha256 CHAR(64) NOT NULL,ImageBytes MEDIUMBLOB NOT NULL,
@@ -87,9 +80,7 @@ CREATE TABLE IF NOT EXISTS recruitment_document_roster_releases (
  FileName VARCHAR(180) NOT NULL,ReleasedByUserId INT NOT NULL,ReleasedAt DATETIME(6) NOT NULL,
  UNIQUE KEY UX_document_roster_release(RosterId,RevisionKey),INDEX IX_document_roster_release_client(ClientId,RosterId),
  CONSTRAINT FK_document_roster_release_row FOREIGN KEY (RosterId) REFERENCES recruitment_document_roster(Id) ON DELETE RESTRICT);
-CREATE TABLE IF NOT EXISTS recruitment_document_offer_render_setups (
- ClientId INT NOT NULL,SetupHash CHAR(64) NOT NULL,TemplateBody LONGTEXT NOT NULL,
- LogoBytes LONGBLOB NULL,SignatureBytes LONGBLOB NULL,PRIMARY KEY (ClientId,SetupHash));
+{{FinalOfferRenderSnapshot.SetupTableSql}}
 CREATE TABLE IF NOT EXISTS recruitment_document_offer_render_inputs (
  ReleaseId BIGINT PRIMARY KEY,ClientId INT NOT NULL,SetupHash CHAR(64) NOT NULL,ValuesJson LONGTEXT NOT NULL,
  CONSTRAINT FK_offer_render_release FOREIGN KEY (ReleaseId) REFERENCES recruitment_document_roster_releases(Id) ON DELETE CASCADE,
@@ -314,7 +305,7 @@ VALUES(@Id,@ClientId,@OfferNumber,@RevisionKey,@TemplateHash,@InputsHash,@Locati
     private byte[] RenderCurrentOfferPdf(RecruitmentDocumentRosterRow row, RecruitmentTemplate template,
         Dictionary<string, string> values, byte[]? logo, byte[]? signature)
     {
-        var rendered = pdf.Create(template.BodyTemplate, values, logo, draft: false, signatureAndStamp: signature);
+        var rendered = pdf.Create(template.BodyTemplate, values, logo, draft: false, signatureAndStamp: signature, salaryBreakdown: OfferSalaryLines(values));
         if (rendered.Bytes is null)
             throw new InvalidOperationException($"Offer letter for profile {row.CandidateCode} could not be generated with template '{template.TemplateName}'. {rendered.Error}");
         if (rendered.Bytes.Length > MaximumOfferPdfBytes) throw new InvalidOperationException("The offer PDF exceeds 10 MB. Reduce the signature image size.");

@@ -1,5 +1,5 @@
-import { ApartmentOutlined, ReloadOutlined, TeamOutlined } from '@ant-design/icons'
-import { Alert, Button } from 'antd'
+import { ApartmentOutlined, PushpinOutlined, ReloadOutlined, TeamOutlined } from '@ant-design/icons'
+import { Alert, Button, Tag } from 'antd'
 import { clientChoice } from '../components/ClientOption'
 import { usePayrollAgenticPage, usePayrollNativeTool } from '../components/agentic/PayrollAgenticBridge'
 import { useEffect, useMemo, useState } from 'react'
@@ -8,6 +8,7 @@ import PayrollLocationAttendance from '../components/PayrollLocationAttendance'
 import SearchSelect from '../components/SearchSelect'
 import { useToast, type ToastType } from '../components/ToastProvider'
 import { getClientsResult } from '../services/payrollService'
+import { useAttendanceReviewDefault } from '../hooks/useAttendanceReviewDefault'
 import { getAttendanceGroupsResult, getDefaultPayrollAttendancePolicyResult, type DefaultPayrollAttendancePolicy } from '../services/leaveAttendanceService'
 import type { AttendanceGroup, Client } from '../types/payroll'
 import { useAuthSession } from '../components/AuthGate'
@@ -58,16 +59,21 @@ export default function PayrollAttendancePage() {
   const [focusedEmployeeIds, setFocusedEmployeeIds] = useState<number[]>()
   const [policies, setPolicies] = useState<AttendancePolicies | null>(null)
   const [policiesReload, setPoliciesReload] = useState(0)
+  const reviewDefault = useAttendanceReviewDefault(clientId)
   const currentPolicies = policies?.clientId === clientId ? policies : null
   const groups = currentPolicies?.groups ?? []
   const defaultPolicy = currentPolicies?.defaultPolicy ?? null
   const defaultKey = defaultPayrollPolicyKey(clientId)
   const groupsError = currentPolicies?.groupsError ?? ''
   const defaultError = currentPolicies?.defaultError ?? ''
-  const reviewScope = reviewChoice || (currentPolicies?.groups && !groups.length && !groupsError && defaultPolicy ? defaultKey : '')
-  const loadingPolicies = reviewChoice.startsWith('default:')
+  const savedKey = reviewDefault.policyKey
+  const savedPolicyAvailable = savedKey === defaultKey ? !defaultError
+    : savedKey?.startsWith('group:') ? groups.some(group => `group:${group.id}` === savedKey)
+      : savedKey?.startsWith('batch:') && groups.some(group => `batch:${policyBatchKey(group)}` === savedKey)
+  const reviewScope = reviewChoice || (savedPolicyAvailable ? savedKey || '' : '') || (groups.length ? 'all' : !groupsError && defaultPolicy ? defaultKey : '')
+  const loadingPolicies = (!reviewChoice && reviewDefault.loading) || (reviewScope.startsWith('default:')
     ? currentPolicies?.defaultPolicy === undefined
-    : !currentPolicies?.groups || (!reviewChoice && !groups.length && !groupsError && currentPolicies.defaultPolicy === undefined)
+    : !currentPolicies?.groups || (!reviewChoice && !groups.length && !groupsError && currentPolicies.defaultPolicy === undefined))
   const toast = useToast()
 
   useEffect(() => {
@@ -120,7 +126,7 @@ export default function PayrollAttendancePage() {
         if (current === 'all' && active.length) return current
         if (current.startsWith('batch:') || current.startsWith('default:')) return current
         if (active.some(group => `group:${group.id}` === current)) return current
-        return active.length ? 'all' : ''
+        return ''
       })
     })
     void getDefaultPayrollAttendancePolicyResult(clientId).catch(() => null).then(result => {
@@ -183,7 +189,7 @@ export default function PayrollAttendancePage() {
       map.get(key)!.push(group)
       return map
     }, new Map<string, AttendanceGroup[]>()).entries())
-      .filter(([, rows]) => rows.length > 1)
+      .filter(([key, rows]) => rows.length > 1 || reviewScope === `batch:${key}`)
       .map(([key, rows]) => ({ value: `batch:${key}`, label: `${policyBatchName(rows)} - ${Array.from(new Set(rows.flatMap(row => row.employeeIds))).length} employees` }))
     const allEmployeeCount = Array.from(new Set(groups.flatMap(group => group.employeeIds))).length
     const options = [
@@ -203,7 +209,30 @@ export default function PayrollAttendancePage() {
   const headerClient = <PageHeaderPortal slot="attendance-review-client-controls">
     {!clientScoped && !assistant && <label className="attendance-review-client"><span><TeamOutlined /> Client</span><SearchSelect testId="attendance-client-select" value={clientId || ''} placeholder="Select client" onChange={value => changeClient(Number(value))} options={clients.map(clientChoice)} /></label>}
   </PageHeaderPortal>
-  const clientControl = <label className="attendance-review-field attendance-review-policy"><span><ApartmentOutlined /> Attendance policy</span><SearchSelect testId="attendance-policy-select" value={reviewScopeOptions.some(option => option.value === reviewScope) ? reviewScope : ''} placeholder={!clientId ? 'Select client first' : loadingPolicies ? 'Loading policies...' : 'Select attendance policy'} disabled={!clientId || !reviewScopeOptions.length} onChange={value => { setReviewScope(value); setRequestedBatchId(''); setFocusedEmployeeIds(undefined) }} options={reviewScopeOptions} /></label>
+  const selectedSingle = selectedGroups.length === 1 ? selectedGroups[0] : undefined
+  const singleBatch = selectedSingle?.policyBatchId?.trim()
+  const saveKey = !mixedAttendanceModes && (selectedDefault ? defaultKey : selectedGroups.length > 0 && reviewScope.startsWith('batch:') ? reviewScope
+    : selectedSingle && reviewScope.startsWith('group:')
+      ? singleBatch && groups.filter(group => policyBatchKey(group) === singleBatch).length === 1 ? `batch:${singleBatch}` : reviewScope
+      : '')
+  const isSavedDefault = !!savedKey && (savedKey === reviewScope || savedKey === saveKey)
+  const showDefaultControls = !assistant && !loadingPolicies && reviewDefault.canSave
+  const updateReviewDefault = async () => {
+    if (!saveKey || reviewDefault.saving) return
+    // Keep the open review on this policy even when clearing its future default.
+    setReviewScope(reviewScope)
+    if (await reviewDefault.save(isSavedDefault ? null : saveKey)) {
+      toast(isSavedDefault ? 'Attendance Review default cleared.' : 'Default policy saved for this client’s Attendance Review.', 'success')
+    }
+  }
+  const clientControl = <div className="attendance-review-field attendance-review-policy">
+    <span><ApartmentOutlined /> Attendance policy {isSavedDefault && <Tag color="green">Saved default</Tag>}</span>
+    <div className="attendance-review-policy-picker">
+      <SearchSelect testId="attendance-policy-select" ariaLabel="Attendance policy" value={reviewScopeOptions.some(option => option.value === reviewScope) ? reviewScope : ''} placeholder={!clientId ? 'Select client first' : loadingPolicies ? 'Loading policies...' : 'Select attendance policy'} disabled={!clientId || !reviewScopeOptions.length || reviewDefault.saving} onChange={value => { setReviewScope(value); setRequestedBatchId(''); setFocusedEmployeeIds(undefined) }} options={reviewScopeOptions} />
+      {showDefaultControls && saveKey && <Button size="small" icon={isSavedDefault ? undefined : <PushpinOutlined />} loading={reviewDefault.saving} onClick={() => void updateReviewDefault()}>{isSavedDefault ? 'Clear default' : 'Set as default'}</Button>}
+    </div>
+    {reviewDefault.error && <small className="attendance-review-default-error" role="status">{reviewDefault.error} <button type="button" onClick={reviewDefault.reload}>Reload setting</button></small>}
+  </div>
   usePayrollAgenticPage({ clientId, task: 'attendance', period: routeContext.period, onClientChange: changeClient })
   const selectedGroupIds = selectedGroups.map(group => group.id)
   const policyBatchId = selectedDefault ? defaultKey : reviewScope.startsWith('batch:') ? reviewScope.slice(6)

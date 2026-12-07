@@ -44,6 +44,16 @@ public sealed class RecruitmentRosterPreviewRow
     public Dictionary<string, string> SourceValues { get; set; } = [];
     internal WorkLocation? ProposedWorkLocation { get; set; }
 }
+public sealed record RecruitmentRosterOfferPay(decimal Amount, bool Monthly, bool Annualized, bool FromRosterHistory);
+public sealed record RecruitmentRosterSalaryLine(string Name, string Category, decimal Amount);
+public sealed class RecruitmentRosterSalaryComponent
+{
+    public string Id { get; set; } = "";
+    public string Code { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Category { get; set; } = "";
+}
+
 public sealed class RecruitmentDocumentRosterRow
 {
     public long Id { get; set; }
@@ -65,6 +75,9 @@ public sealed class RecruitmentDocumentRosterRow
     public string OfferMailStatus { get; set; } = "Unknown";
     public string OfferMailState { get; set; } = "Check delivery";
     public bool OfferWasSent { get; set; }
+    public long? LastSentOfferReleaseId { get; set; }
+    public RecruitmentRosterOfferPay? ReleasedOfferPay { get; set; }
+    public RecruitmentRosterOfferPay? SentOfferPay { get; set; }
     public bool CanResendOffer { get; set; }
     public string OfferMailMessage { get; set; } = "Email history has not been checked.";
     public bool CanEmailOffer { get; set; }

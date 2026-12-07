@@ -147,6 +147,9 @@ public class AttachmentStorageService(
 
     public async Task<AttachmentFileHandle> OpenReadAsync(AttachmentStorageServer server, string storageKey, CancellationToken cancellationToken)
     {
+        if (FinalOfferRenderSnapshot.IsGenerated(storageKey))
+            return await FinalOfferRenderSnapshot.OpenAsync(configuration.GetConnectionString("Default"), storageKey, cancellationToken);
+
         if (IsFileSystem(server))
         {
             var fullPath = ResolveFilePath(server, storageKey);
@@ -176,6 +179,8 @@ public class AttachmentStorageService(
 
     public async Task DeleteAsync(AttachmentStorageServer server, string storageKey, CancellationToken cancellationToken)
     {
+        if (FinalOfferRenderSnapshot.IsGenerated(storageKey)) return;
+
         if (IsFileSystem(server))
         {
             var fullPath = ResolveFilePath(server, storageKey);

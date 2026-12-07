@@ -14,6 +14,8 @@ public sealed class PayslipDesignTemplate
 {
     public long Id { get; set; }
     public int ClientId { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string ClientRef { get; set; } = "";
     public string Name { get; set; } = "Excel Payslip";
     public string Theme { get; set; } = "Excel Payslip";
     public bool ShowLogo { get; set; } = true;
@@ -24,6 +26,10 @@ public sealed class PayslipDesignTemplate
     public bool Active { get; set; } = true;
 }
 public sealed class PayslipDesignPreviewRequest { public int ClientId { get; set; } public string SourceBatchId { get; set; } = ""; }
+public sealed record PayslipTemplateDeleteScope(int ClientId);
+public sealed record PayslipTemplateDeleteRequest(int ClientId, string PreviewToken, bool RemoveMappings);
+public sealed record PayslipTemplateDeletePreview(long Id, int ClientId, string Name, bool Active, bool CanDelete,
+    bool HasMappings, int MappingCount, IReadOnlyList<string> Impact, IReadOnlyList<string> Blockers, string PreviewToken);
 public sealed class PayslipDesignCopyPreviewRequest
 {
     public int ClientId { get; set; }

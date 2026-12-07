@@ -1,11 +1,13 @@
 import type { RecruitmentOffer } from '../types/payroll'
 import type { RecruitmentJoiningCandidate } from '../services/recruitmentJoiningService'
-import type { DocumentRosterRow } from '../services/recruitmentDocumentService'
+import type { DocumentRosterRow, RosterOfferPay } from '../services/recruitmentDocumentService'
 
 export type OfferListRecord = Omit<RecruitmentOffer, 'id'> & {
   id: string; sourceType: 'Offer' | 'Roster'; sourceId: number
   nativeOffer?: RecruitmentOffer
   rosterOffer?: DocumentRosterRow
+  releasedOfferPay?: RosterOfferPay | null
+  sentOfferPay?: RosterOfferPay | null
 }
 
 // Keep the two ID namespaces separate. A roster release is not a pipeline
@@ -25,6 +27,7 @@ export function allRecruitmentOffers(offers: RecruitmentOffer[], joining: Recrui
       id, sourceType: 'Roster', sourceId, offerNumber: row.offerNumber || `Roster #${sourceId}`,
       applicationId: row.applicationId, candidateId: row.candidateId, candidateName: row.candidateName, positionTitle: row.positionTitle,
       clientId: row.clientId, offeredCtc: row.offeredCtc, currency: row.currency,
+      releasedOfferPay: row.releasedOfferPay,
       proposedJoiningDate: row.proposedJoiningDate, status: row.offerStatus, offerTemplateName: '',
       budgetBasis: '', approvedBudgetAmount: 0, budgetExposureAmount: 0, maximumVariancePercent: 0,
       variancePercent: 0, varianceExceeded: false, approvalPolicy: '', candidateResponseValidityDays: 0,
@@ -41,6 +44,7 @@ export function allRecruitmentOffers(offers: RecruitmentOffer[], joining: Recrui
       applicationId: joined?.applicationId ?? 0, candidateId: row.candidateId,
       candidateName: row.candidateName, positionTitle: row.values.positionTitle || joined?.positionTitle || '',
       clientId: row.clientId, offeredCtc: joined?.offeredCtc ?? 0, currency: joined?.currency || 'INR',
+      releasedOfferPay: row.releasedOfferPay ?? joined?.releasedOfferPay, sentOfferPay: row.sentOfferPay,
       proposedJoiningDate: row.values.joiningDate || joined?.proposedJoiningDate || '',
       status: joined?.status || (row.releasedAt ? 'Released' : 'Draft'), offerTemplateName: row.templateName,
       budgetBasis: '', approvedBudgetAmount: 0, budgetExposureAmount: 0, maximumVariancePercent: 0,

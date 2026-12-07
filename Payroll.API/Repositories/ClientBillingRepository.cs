@@ -1,6 +1,7 @@
 using Dapper;
 using MySqlConnector;
 using Payroll.API.Models;
+using static Payroll.API.Models.ClientBillingServiceCharge;
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.IO.Compression;
@@ -22,7 +23,14 @@ public class ClientBillingRepository(IConfiguration configuration)
 
     public async Task InitializeAsync()
     {
-        await using var db = Connection(); await db.OpenAsync(); await EnsureTablesAsync(db);
+        var migrationConnection = new MySqlConnectionStringBuilder(configuration.GetConnectionString("Default")) { AllowUserVariables = true };
+        await using var db = new MySqlConnection(migrationConnection.ConnectionString);
+        await db.OpenAsync();
+        await EnsureTablesAsync(db);
+        using var sql = typeof(ClientBillingRepository).Assembly.GetManifestResourceStream("Payroll.API.Database.ClientBillingInvoiceDocuments.sql")
+            ?? throw new InvalidOperationException("The invoice document schema is missing.");
+        using var reader = new StreamReader(sql);
+        await db.ExecuteAsync(await reader.ReadToEndAsync());
     }
 
     public async Task<ClientBillingModule> GetModuleAsync()
@@ -51,64 +59,179 @@ JOIN clients c ON c.Id=h.ClientId
 LEFT JOIN worklocations w ON w.Id=h.WorkLocationId
 WHERE (@ClientId IS NULL OR h.ClientId=@ClientId)
 ORDER BY c.Name, WorkLocationName, h.EffectiveFrom DESC, h.Id DESC", new { ClientId = clientId }),
-            Lines = await db.QueryAsync<ClientBillingCostRuleLine>(@"SELECT l.*, h.RuleName FROM client_billing_cost_rule_lines l JOIN client_billing_cost_rule_headers h ON h.Id=l.HeaderId WHERE (@ClientId IS NULL OR h.ClientId=@ClientId) ORDER BY h.RuleName,l.SortOrder,l.Id", new { ClientId = clientId })
+            Lines = await db.QueryAsync<ClientBillingCostRuleLine>(@"SELECT l.*, h.RuleName FROM client_billing_cost_rule_lines l JOIN client_billing_cost_rule_headers h ON h.Id=l.HeaderId WHERE (@ClientId IS NULL OR h.ClientId=@ClientId) ORDER BY h.RuleName,l.SortOrder,l.Id", new { ClientId = clientId }),
+            Components = await db.QueryAsync<PayslipDesignCode>("SELECT Code,Name,Category FROM salarycomponents WHERE Active=TRUE ORDER BY Name,Code")
         };
     }
 
-    public async Task<(long Id, string Error)> SaveAdvancedHeaderAsync(ClientBillingCostRuleHeader row)
+    public async Task<(long Id, string Error)> SaveAdvancedHeaderAsync(ClientBillingCostRuleHeader row, ClientBillingServiceCharge? serviceCharge = null)
     {
         var error = ValidateAdvancedHeader(row);
         if (!string.IsNullOrWhiteSpace(error)) return (0, error);
         await using var db = Connection(); await db.OpenAsync(); await EnsureTablesAsync(db);
-        if (await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM clients WHERE Id=@ClientId AND IsActive=TRUE", row) == 0) return (0, "Select an active client.");
+        await using var tx = await db.BeginTransactionAsync();
+        // Serialize rule creation for the same client, including when it has no rules yet.
+        if (await db.ExecuteScalarAsync<int?>("SELECT Id FROM clients WHERE Id=@ClientId AND IsActive=TRUE FOR UPDATE", row, tx) is null)
+            return (0, "Select an active client.");
         row.WorkLocationId = row.WorkLocationId is > 0 ? row.WorkLocationId : null;
-        if (row.WorkLocationId is > 0 && await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM worklocations WHERE Id=@WorkLocationId AND ClientId=@ClientId AND IsActive=TRUE", row) == 0) return (0, "Select an active work location for the selected client.");
-        if (row.Id <= 0)
+        if (row.WorkLocationId is > 0 && await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM worklocations WHERE Id=@WorkLocationId AND ClientId=@ClientId AND IsActive=TRUE", row, tx) == 0) return (0, "Select an active work location for the selected client.");
+        var saved = row.Id > 0 ? await db.QuerySingleOrDefaultAsync<ClientBillingCostRuleHeader>(
+            "SELECT * FROM client_billing_cost_rule_headers WHERE Id=@Id AND ClientId=@ClientId FOR UPDATE", row, tx) : null;
+        if (row.Id > 0 && saved is null) return (0, "This client’s billing rule could not be found. Refresh and try again.");
+        if (row.InvoiceItems is null) row.InvoiceItems = saved?.InvoiceItems;
+        else
         {
-            var id = await db.ExecuteScalarAsync<long>(@"INSERT INTO client_billing_cost_rule_headers (ClientId,WorkLocationId,RuleName,EffectiveFrom,EffectiveTo,GstRatePercent,IsActive)
-VALUES (@ClientId,@WorkLocationId,@RuleName,@EffectiveFrom,@EffectiveTo,@GstRatePercent,@IsActive); SELECT LAST_INSERT_ID();", row);
-            return (id, "");
+            var codes = row.InvoiceItems.Select(InvoiceComponentCode).Where(code => !string.IsNullOrEmpty(code)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            var activeCodes = codes.Length == 0 ? [] : await db.QueryAsync<string>(
+                "SELECT Code FROM salarycomponents WHERE Active=TRUE AND Code IN @Codes ORDER BY Id LOCK IN SHARE MODE", new { Codes = codes }, tx);
+            error = NormalizeInvoiceItems(row, saved?.InvoiceItems, activeCodes);
+            if (error.Length > 0) return (0, error);
         }
-        await db.ExecuteAsync(@"UPDATE client_billing_cost_rule_headers SET ClientId=@ClientId,WorkLocationId=@WorkLocationId,RuleName=@RuleName,EffectiveFrom=@EffectiveFrom,EffectiveTo=@EffectiveTo,GstRatePercent=@GstRatePercent,IsActive=@IsActive,UpdatedAt=CURRENT_TIMESTAMP WHERE Id=@Id", row);
-        return (row.Id, "");
+        if (row.IsActive && (saved is null || !saved.IsActive || saved.WorkLocationId != row.WorkLocationId
+            || saved.EffectiveFrom.Date != row.EffectiveFrom.Date || saved.EffectiveTo?.Date != row.EffectiveTo?.Date))
+        {
+            var overlap = await db.ExecuteScalarAsync<string?>(@"SELECT RuleName FROM client_billing_cost_rule_headers
+WHERE ClientId=@ClientId AND WorkLocationId <=> @WorkLocationId AND IsActive=TRUE AND Id<>@Id
+AND (@EffectiveTo IS NULL OR EffectiveFrom<=@EffectiveTo) AND (EffectiveTo IS NULL OR EffectiveTo>=@EffectiveFrom) LIMIT 1", row, tx);
+            if (overlap is not null) return (0, $"These dates overlap the active billing rule '{overlap}' for this client and work location.");
+        }
+        var id = row.Id;
+        if (saved is null)
+            id = await db.ExecuteScalarAsync<long>(@"INSERT INTO client_billing_cost_rule_headers (ClientId,WorkLocationId,RuleName,EffectiveFrom,EffectiveTo,GstRatePercent,InvoiceItemsJson,IsActive)
+VALUES (@ClientId,@WorkLocationId,@RuleName,@EffectiveFrom,@EffectiveTo,@GstRatePercent,@InvoiceItemsJson,@IsActive); SELECT LAST_INSERT_ID();", row, tx);
+        else
+            await db.ExecuteAsync(@"UPDATE client_billing_cost_rule_headers SET WorkLocationId=@WorkLocationId,RuleName=@RuleName,EffectiveFrom=@EffectiveFrom,EffectiveTo=@EffectiveTo,GstRatePercent=@GstRatePercent,InvoiceItemsJson=@InvoiceItemsJson,IsActive=@IsActive,UpdatedAt=CURRENT_TIMESTAMP WHERE Id=@Id AND ClientId=@ClientId", row, tx);
+        if (serviceCharge is not null)
+        {
+            var commissions = (await db.QueryAsync<ClientBillingCostRuleLine>(@"SELECT * FROM client_billing_cost_rule_lines
+WHERE HeaderId=@Id AND LineType='Commission' AND IsActive=TRUE FOR UPDATE", new { Id = id }, tx)).AsList();
+            error = ValidateServiceCharge(serviceCharge, commissions);
+            if (error.Length > 0) return (0, error);
+            var matchValue = commissions.FirstOrDefault() is { BaseType: not SalaryComponentBase } previous ? previous.MatchValue : "Service Charge";
+            if (serviceCharge.BaseType == SalaryComponentBase)
+            {
+                var code = await ActiveComponentCodeAsync(db, tx, serviceCharge.ComponentCode);
+                if (code is null) return (0, "Select an active salary component for the service charge.");
+                matchValue = code;
+            }
+            if (saved is null) await db.ExecuteAsync(InsertAdvancedLine, StandardSalaryLines(id), tx);
+            if (serviceCharge.LineId == 0)
+            {
+                var line = new ClientBillingCostRuleLine { HeaderId = id, LineType = "Commission", MatchValue = matchValue, BillingTreatment = "Add Percentage",
+                    BaseType = serviceCharge.BaseType, RateType = "Percent", RateValue = serviceCharge.RatePercent, DisplayGroup = "Commission",
+                    SortOrder = 90, TaxApplicable = serviceCharge.TaxApplicable, CommissionApplicable = false };
+                await db.ExecuteAsync(InsertAdvancedLine, line, tx);
+            }
+            else
+                await db.ExecuteAsync(@"UPDATE client_billing_cost_rule_lines SET BaseType=@BaseType,MatchValue=@MatchValue,RateValue=@RatePercent,TaxApplicable=@TaxApplicable
+WHERE Id=@LineId AND HeaderId=@HeaderId", new { serviceCharge.BaseType, MatchValue = matchValue, serviceCharge.RatePercent, serviceCharge.TaxApplicable, serviceCharge.LineId, HeaderId = id }, tx);
+        }
+        await tx.CommitAsync();
+        return (id, "");
     }
 
-    public async Task<(long Id, string Error)> SaveAdvancedLineAsync(ClientBillingCostRuleLine row)
+    private const string InsertAdvancedLine = @"INSERT INTO client_billing_cost_rule_lines (HeaderId,LineType,MatchValue,BillingTreatment,BaseType,RateType,RateValue,TaxApplicable,CommissionApplicable,DisplayGroup,SortOrder,IsActive)
+VALUES (@HeaderId,@LineType,@MatchValue,@BillingTreatment,@BaseType,@RateType,@RateValue,@TaxApplicable,@CommissionApplicable,@DisplayGroup,@SortOrder,@IsActive)";
+
+    private static Task<string?> ActiveComponentCodeAsync(MySqlConnection db, MySqlTransaction tx, string? code) =>
+        db.ExecuteScalarAsync<string?>("SELECT Code FROM salarycomponents WHERE Code=@Code AND Active=TRUE LOCK IN SHARE MODE", new { Code = code?.Trim() }, tx);
+
+    private static string? InvoiceComponentCode(string? token) =>
+        token?.Trim() is string item && item.StartsWith("component:", StringComparison.OrdinalIgnoreCase) ? item["component:".Length..].Trim() : null;
+
+    internal static string NormalizeInvoiceItems(ClientBillingCostRuleHeader row, string[]? savedItems, IEnumerable<string> activeCodes)
+    {
+        var knownCodes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var code in activeCodes) knownCodes[code] = code;
+        foreach (var token in savedItems ?? [])
+            if (InvoiceComponentCode(token) is { Length: > 0 } savedCode) knownCodes.TryAdd(savedCode, savedCode);
+        var unique = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var normalized = new List<string>();
+        foreach (var token in row.InvoiceItems ?? [])
+        {
+            var item = token?.Trim().ToLowerInvariant();
+            if (InvoiceComponentCode(token) is string requestedCode && knownCodes.TryGetValue(requestedCode, out var code))
+                item = "component:" + code;
+            else if (item is not ("service-charge" or "gst"))
+                return "Select a valid invoice item from the available salary components, service charge or GST.";
+            if (!unique.Add(item)) return "Select each invoice item only once.";
+            normalized.Add(item);
+        }
+        row.InvoiceItems = normalized.ToArray();
+        return Encoding.UTF8.GetByteCount(row.InvoiceItemsJson ?? "") > 65535 ? "The invoice formula exceeds the storage limit." : "";
+    }
+
+    public Task<bool> DeleteAdvancedRuleAsync(long id, int clientId) => DeleteAdvancedAsync(id, clientId, null);
+
+    public Task<bool> DeleteAdvancedLineAsync(long id, long headerId, int clientId) => DeleteAdvancedAsync(headerId, clientId, id);
+
+    private async Task<bool> DeleteAdvancedAsync(long headerId, int clientId, long? lineId)
+    {
+        if (headerId <= 0 || clientId <= 0 || lineId is <= 0) return false;
+        await using var db = Connection();
+        await db.OpenAsync();
+        await using var tx = await db.BeginTransactionAsync();
+        var scope = new { HeaderId = headerId, ClientId = clientId, LineId = lineId };
+        // Use the same client, header, lines lock order as rule saves.
+        if (await db.ExecuteScalarAsync<int?>("SELECT Id FROM clients WHERE Id=@ClientId FOR UPDATE", scope, tx) is null) return false;
+        if (await db.ExecuteScalarAsync<long?>("SELECT Id FROM client_billing_cost_rule_headers WHERE Id=@HeaderId AND ClientId=@ClientId FOR UPDATE", scope, tx) is null) return false;
+        if (lineId.HasValue)
+        {
+            if (await db.ExecuteAsync("DELETE FROM client_billing_cost_rule_lines WHERE Id=@LineId AND HeaderId=@HeaderId", scope, tx) == 0) return false;
+        }
+        else
+        {
+            await db.ExecuteAsync("DELETE FROM client_billing_cost_rule_lines WHERE HeaderId=@HeaderId", scope, tx);
+            await db.ExecuteAsync("DELETE FROM client_billing_cost_rule_headers WHERE Id=@HeaderId AND ClientId=@ClientId", scope, tx);
+        }
+        await tx.CommitAsync();
+        return true;
+    }
+
+    public async Task<(long Id, string Error)> SaveAdvancedLineAsync(ClientBillingCostRuleLine row, int? clientId = null)
     {
         var error = ValidateAdvancedLine(row);
         if (!string.IsNullOrWhiteSpace(error)) return (0, error);
         await using var db = Connection(); await db.OpenAsync(); await EnsureTablesAsync(db);
-        if (await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM client_billing_cost_rule_headers WHERE Id=@HeaderId", row) == 0) return (0, "Select a valid advanced rule header.");
+        await using var tx = await db.BeginTransactionAsync();
+        var owner = await db.ExecuteScalarAsync<int?>("SELECT ClientId FROM client_billing_cost_rule_headers WHERE Id=@HeaderId FOR UPDATE", row, tx);
+        if (owner is null || (clientId.HasValue && owner != clientId)) return (0, "Select a valid advanced rule header.");
+        if (row.BaseType == SalaryComponentBase && (row.IsActive || row.Id <= 0))
+        {
+            var code = await ActiveComponentCodeAsync(db, tx, row.MatchValue);
+            if (code is null) return (0, "Select an active salary component for the service charge.");
+            row.MatchValue = code;
+        }
+        long id;
         if (row.Id <= 0)
         {
-            var id = await db.ExecuteScalarAsync<long>(@"INSERT INTO client_billing_cost_rule_lines (HeaderId,LineType,MatchValue,BillingTreatment,BaseType,RateType,RateValue,TaxApplicable,CommissionApplicable,DisplayGroup,SortOrder,IsActive)
-VALUES (@HeaderId,@LineType,@MatchValue,@BillingTreatment,@BaseType,@RateType,@RateValue,@TaxApplicable,@CommissionApplicable,@DisplayGroup,@SortOrder,@IsActive); SELECT LAST_INSERT_ID();", row);
-            return (id, "");
+            id = await db.ExecuteScalarAsync<long>(InsertAdvancedLine + "; SELECT LAST_INSERT_ID();", row, tx);
         }
-        await db.ExecuteAsync(@"UPDATE client_billing_cost_rule_lines SET HeaderId=@HeaderId,LineType=@LineType,MatchValue=@MatchValue,BillingTreatment=@BillingTreatment,BaseType=@BaseType,RateType=@RateType,RateValue=@RateValue,TaxApplicable=@TaxApplicable,CommissionApplicable=@CommissionApplicable,DisplayGroup=@DisplayGroup,SortOrder=@SortOrder,IsActive=@IsActive WHERE Id=@Id", row);
-        return (row.Id, "");
+        else
+        {
+            var previousOwner = await db.ExecuteScalarAsync<int?>(@"SELECT h.ClientId FROM client_billing_cost_rule_lines l
+JOIN client_billing_cost_rule_headers h ON l.HeaderId=h.Id WHERE l.Id=@Id FOR UPDATE", row, tx);
+            if (!previousOwner.HasValue || (clientId.HasValue && previousOwner != clientId)) return (0, "The billing rule line could not be found.");
+            await db.ExecuteAsync(@"UPDATE client_billing_cost_rule_lines SET HeaderId=@HeaderId,LineType=@LineType,MatchValue=@MatchValue,BillingTreatment=@BillingTreatment,BaseType=@BaseType,RateType=@RateType,RateValue=@RateValue,TaxApplicable=@TaxApplicable,CommissionApplicable=@CommissionApplicable,DisplayGroup=@DisplayGroup,SortOrder=@SortOrder,IsActive=@IsActive WHERE Id=@Id", row, tx);
+            id = row.Id;
+        }
+        await tx.CommitAsync();
+        return (id, "");
     }
 
-    public async Task<(long HeaderId, string Error)> CreateStandardAdvancedTemplateAsync(int clientId, int? workLocationId, decimal commissionPercent, decimal gstRatePercent)
-    {
-        await using var db = Connection(); await db.OpenAsync(); await EnsureTablesAsync(db);
-        if (clientId <= 0 || await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM clients WHERE Id=@ClientId AND IsActive=TRUE", new { ClientId = clientId }) == 0) return (0, "Select an active client.");
-        workLocationId = workLocationId is > 0 ? workLocationId : null;
-        var headerId = await db.ExecuteScalarAsync<long>(@"INSERT INTO client_billing_cost_rule_headers (ClientId,WorkLocationId,RuleName,EffectiveFrom,GstRatePercent,IsActive)
-VALUES (@ClientId,@WorkLocationId,'Salary + employer statutory + commission',CURRENT_DATE,@GstRatePercent,TRUE); SELECT LAST_INSERT_ID();", new { ClientId = clientId, WorkLocationId = workLocationId, GstRatePercent = gstRatePercent });
-        var lines = new[]
-        {
+    public Task<(long HeaderId, string Error)> CreateStandardAdvancedTemplateAsync(int clientId, int? workLocationId, decimal commissionPercent, decimal gstRatePercent) =>
+        SaveAdvancedHeaderAsync(new ClientBillingCostRuleHeader { ClientId = clientId, WorkLocationId = workLocationId, RuleName = "Salary + employer statutory + commission", GstRatePercent = gstRatePercent },
+            new ClientBillingServiceCharge(0, "Billable Salary", commissionPercent, true));
+
+    private static ClientBillingCostRuleLine[] StandardSalaryLines(long headerId) =>
+        [
             new ClientBillingCostRuleLine { HeaderId = headerId, LineType = "Component Category", MatchValue = "Earning", BillingTreatment = "Bill Actual", RateType = "Actual", DisplayGroup = "Salary", SortOrder = 10, TaxApplicable = true, CommissionApplicable = true },
             new ClientBillingCostRuleLine { HeaderId = headerId, LineType = "Component Category", MatchValue = "Reimbursement", BillingTreatment = "Bill Actual", RateType = "Actual", DisplayGroup = "Reimbursement", SortOrder = 20, TaxApplicable = true, CommissionApplicable = false },
             new ClientBillingCostRuleLine { HeaderId = headerId, LineType = "Statutory Type", MatchValue = "PF Employer", BillingTreatment = "Bill Actual", RateType = "Actual", DisplayGroup = "Employer Statutory", SortOrder = 30, TaxApplicable = true, CommissionApplicable = false },
             new ClientBillingCostRuleLine { HeaderId = headerId, LineType = "Statutory Type", MatchValue = "ESI Employer", BillingTreatment = "Bill Actual", RateType = "Actual", DisplayGroup = "Employer Statutory", SortOrder = 40, TaxApplicable = true, CommissionApplicable = false },
             new ClientBillingCostRuleLine { HeaderId = headerId, LineType = "Payroll Component", MatchValue = "EDLI", BillingTreatment = "Bill Actual", RateType = "Actual", DisplayGroup = "Employer Statutory", SortOrder = 50, TaxApplicable = true, CommissionApplicable = false },
-            new ClientBillingCostRuleLine { HeaderId = headerId, LineType = "Payroll Component", MatchValue = "PF_ADMIN", BillingTreatment = "Bill Actual", RateType = "Actual", DisplayGroup = "Employer Statutory", SortOrder = 60, TaxApplicable = true, CommissionApplicable = false },
-            new ClientBillingCostRuleLine { HeaderId = headerId, LineType = "Commission", MatchValue = "Service Charge", BillingTreatment = "Add Percentage", BaseType = "Billable Salary", RateType = "Percent", RateValue = commissionPercent, DisplayGroup = "Commission", SortOrder = 90, TaxApplicable = true, CommissionApplicable = false }
-        };
-        foreach (var line in lines) await SaveAdvancedLineAsync(line);
-        return (headerId, "");
-    }
+            new ClientBillingCostRuleLine { HeaderId = headerId, LineType = "Payroll Component", MatchValue = "PF_ADMIN", BillingTreatment = "Bill Actual", RateType = "Actual", DisplayGroup = "Employer Statutory", SortOrder = 60, TaxApplicable = true, CommissionApplicable = false }
+        ];
 
     public async Task<IEnumerable<ClientBillingConfiguration>> GetAsync(int? clientId = null)
     {
@@ -342,10 +465,27 @@ VALUES (@ClientId,@WorkLocationId,@RateCardType,@RateType,@Value,@TaxInclusive,@
     {
         if (row.ClientId <= 0) return "Select a client.";
         if (string.IsNullOrWhiteSpace(row.RuleName)) return "Rule name is required.";
+        if (row.RuleName.Trim().Length > 180 || row.Id < 0) return "Enter a valid billing rule.";
+        row.RuleName = row.RuleName.Trim();
+        row.EffectiveFrom = row.EffectiveFrom.Date;
+        row.EffectiveTo = row.EffectiveTo?.Date;
         if (row.GstRatePercent < 0 || row.GstRatePercent > 100) return "GST rate must be between 0 and 100.";
+        if (decimal.Round(row.GstRatePercent, 4) != row.GstRatePercent) return "Use up to four decimal places for GST.";
         if (row.EffectiveFrom == default) return "Effective from date is required.";
         if (row.EffectiveTo.HasValue && row.EffectiveTo.Value.Date < row.EffectiveFrom.Date) return "Effective to date cannot be before effective from.";
         return "";
+    }
+
+    internal static string ValidateServiceCharge(ClientBillingServiceCharge charge, List<ClientBillingCostRuleLine> activeCommissions)
+    {
+        if (charge.BaseType is not ("Basic Pay" or "Billable Salary" or SalaryComponentBase)) return "Select a valid service charge base.";
+        if (charge.BaseType == SalaryComponentBase && string.IsNullOrWhiteSpace(charge.ComponentCode)) return "Select a salary component for the service charge.";
+        if (charge.RatePercent is < 0 or > 100 || decimal.Round(charge.RatePercent, 4) != charge.RatePercent)
+            return "Enter a service charge between 0 and 100 with up to four decimal places.";
+        if (charge.LineId == 0 && activeCommissions.Count == 0) return "";
+        if (activeCommissions.Count == 1 && charge.LineId == activeCommissions[0].Id && charge.LineId > 0
+            && activeCommissions[0].RateType == "Percent" && activeCommissions[0].BaseType is "Basic Pay" or "Billable Salary" or SalaryComponentBase) return "";
+        return "The service charge lines changed or use a custom calculation. Refresh and review the rule lines.";
     }
 
     static string ValidateAdvancedLine(ClientBillingCostRuleLine row)
@@ -353,7 +493,8 @@ VALUES (@ClientId,@WorkLocationId,@RateCardType,@RateType,@Value,@TaxInclusive,@
         if (row.HeaderId <= 0) return "Select a rule header.";
         if (!AdvancedLineTypes.Contains(row.LineType)) return "Select a valid line type.";
         if (!AdvancedRateTypes.Contains(row.RateType)) return "Select a valid rate type.";
-        if (!AdvancedBaseTypes.Contains(row.BaseType)) return "Select a valid base type.";
+        if (!AdvancedBaseTypes.Contains(row.BaseType) && !(row.LineType == "Commission" && row.RateType == "Percent" && row.BaseType is "Basic Pay" or SalaryComponentBase)) return "Select a valid base type.";
+        if (row.BaseType == SalaryComponentBase && (string.IsNullOrWhiteSpace(row.MatchValue) || row.RateValue > 100 || decimal.Round(row.RateValue, 4) != row.RateValue)) return "Select a salary component and enter a percentage between 0 and 100 with up to four decimal places.";
         if (row.LineType is not ("Base Amount" or "Fixed Charge" or "Commission") && string.IsNullOrWhiteSpace(row.MatchValue)) return "Match value is required.";
         if (row.RateValue < 0) return "Rate value cannot be negative.";
         return "";
@@ -394,6 +535,7 @@ CREATE TABLE IF NOT EXISTS client_billing_cost_rule_headers (
     EffectiveFrom DATE NOT NULL,
     EffectiveTo DATE NULL,
     GstRatePercent DECIMAL(8,4) NOT NULL DEFAULT 18,
+    InvoiceItemsJson TEXT NULL,
     IsActive BOOLEAN NOT NULL DEFAULT TRUE,
     CreatedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UpdatedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -418,12 +560,15 @@ CREATE TABLE IF NOT EXISTS client_billing_cost_rule_lines (
 );");
         await EnsureColumnAsync(db, "client_billing_configurations", "GstRatePercent", "DECIMAL(8,4) NOT NULL DEFAULT 18 AFTER TaxInclusive");
         await EnsureColumnAsync(db, "client_billing_settings", "AdvancedCostingEnabled", "BOOLEAN NOT NULL DEFAULT FALSE AFTER IsEnabled");
+        await EnsureColumnAsync(db, "client_billing_cost_rule_headers", "InvoiceItemsJson", "TEXT NULL AFTER GstRatePercent");
     }
 
     static async Task EnsureColumnAsync(MySqlConnection db, string tableName, string columnName, string definition)
     {
         var exists = await db.ExecuteScalarAsync<int>(@"SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = @TableName AND COLUMN_NAME = @ColumnName", new { TableName = tableName, ColumnName = columnName });
-        if (exists == 0) await db.ExecuteAsync($"ALTER TABLE `{tableName}` ADD COLUMN `{columnName}` {definition}");
+        if (exists != 0) return;
+        try { await db.ExecuteAsync($"ALTER TABLE `{tableName}` ADD COLUMN `{columnName}` {definition}"); }
+        catch (MySqlException ex) when (ex.Number == 1060) { /* Another instance added this column during startup. */ }
     }
 
     static void SetImportJob(Guid jobId, Func<ClientImportJobStatus, ClientImportJobStatus> update) =>

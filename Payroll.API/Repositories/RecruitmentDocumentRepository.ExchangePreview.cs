@@ -38,6 +38,8 @@ public sealed partial class RecruitmentDocumentRepository
         }
         if (!mapped.ContainsKey("profileCode") || settings.Mode == "Update" && !mapped.ContainsKey("revision"))
             throw new InvalidOperationException("Keep Profile Code and Record Version in the corrected-version template.");
+        if (mapped.Keys.Count(key => key.StartsWith(OfferWorkbookComponentPrefix, StringComparison.OrdinalIgnoreCase)) > MaximumOfferComponents)
+            throw new InvalidOperationException($"Use up to {MaximumOfferComponents} offer salary component columns.");
         var rows = new List<RosterExchangePreviewRow>();
         foreach (var source in sheet.Rows.Where(r => r.Row > 1))
         {
@@ -59,7 +61,7 @@ public sealed partial class RecruitmentDocumentRepository
         fileName = Path.GetFileName(fileName.Replace('\\', '/'));
         if (!fileName.EndsWith(".xlsx", StringComparison.OrdinalIgnoreCase) || fileName.Length > 255) throw new InvalidOperationException("Upload the standard .xlsx employee workbook.");
         await using var db = Db(); await db.OpenAsync();
-        var context = await StandardContextAsync(db, settings, user);
+        var context = await StandardContextAsync(db, settings, user, readingWorkbook: true);
         var preview = new RosterExchangePreview { FileName = fileName, Rows = ReadStandardRosterWorkbook(file, settings, context.Template.Columns) };
         var duplicates = preview.Rows.Where(r => r.ProfileCode.Length > 0).GroupBy(r => r.ProfileCode, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var proposed = new Dictionary<int, Employee>();
@@ -132,7 +134,7 @@ public sealed partial class RecruitmentDocumentRepository
                 var row = preview.Rows.Single(r => r.SourceRow == plans[i].Key); row.Action = "Skip"; row.Reason = "Employee identity details conflict or need review. Check the employee code, contact and bank identifiers; other rows can continue.";
             }
         }
-        preview.PreviewToken = Hash(JsonSerializer.Serialize(new { File = BytesHash(file), settings.ClientId, settings.TemplateId, settings.SourceGroup, settings.Mode, UserId = user.Id,
+        preview.PreviewToken = Hash(JsonSerializer.Serialize(new { File = BytesHash(file), settings.ClientId, settings.TemplateId, settings.SourceGroup, settings.Mode, settings.IncludeSalaryBreakdown, UserId = user.Id,
             Columns = context.Template.Columns, Rows = preview.Rows.Select(r => new { r.SourceRow, r.Revision, r.Action, r.Reason }) }, Json));
         return (preview, context);
     }

@@ -6,7 +6,7 @@ import ts from 'typescript'
 const exports = {}
 const code = ts.transpileModule(readFileSync(new URL('../src/utils/recruitmentRosterOperations.ts', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
 new Function('exports', code)(exports)
-const { filterRosterRows, selectedRosterRows, rosterLocationName, rosterMasterLocationField, rosterPermissions, rosterReleaseReady, signingAssetFileError, rosterEditValues } = exports
+const { filterRosterRows, selectedRosterRows, rosterLocationName, rosterGeneratedField, rosterPermissions, rosterReleaseReady, signingAssetFileError, rosterEditValues } = exports
 
 test('searching one of 104 selected employees and deselecting it preserves the other 103', () => {
   const available = Array.from({ length: 104 }, (_, i) => i + 1)
@@ -22,17 +22,18 @@ const rows = [
   { id: 3, sourceGroup: 'Original Mumbai list', workLocationId: null, workLocation: 'NIRWoH – Mumbai', documentIssues: ['Designation required'] },
 ]
 
-test('Employee Master fields stay automatic while offer-specific corrections remain editable', () => {
+test('explicit offer edits include fields prefilled from Employee Master', () => {
   const fields = ['monthlyGross', 'positionTitle', 'contractEndDate'].map(key => ({ key }))
   const row = { workLocationId: 11, employeeManagedFields: ['monthlyGross', 'positionTitle'], values: { monthlyGross: '72800', positionTitle: 'Research role', contractEndDate: '2026-12-31' } }
-  assert.deepEqual(rosterEditValues(fields, row, { monthlyGross: '99999', positionTitle: 'Wrong override', contractEndDate: '2027-01-31' }), { contractEndDate: '2027-01-31' })
+  assert.deepEqual(rosterEditValues(fields, row, { monthlyGross: '99999', positionTitle: 'Corrected role', contractEndDate: '2027-01-31' }),
+    { monthlyGross: '99999', positionTitle: 'Corrected role', contractEndDate: '2027-01-31' })
 })
 
-test('roster edits retain pending blanks and protect identity and linked master fields', () => {
+test('roster edits include cleared values, offer contact and linked location text', () => {
   const fields = ['joiningDate', 'contractEndDate', 'projectName', 'candidateEmail', 'institutionName', 'monthlyGross'].map(key => ({ key }))
   const row = { workLocationId: 11, values: { joiningDate: '2026-11-03', contractEndDate: '', projectName: 'Old project', candidateEmail: 'old@example.test', institutionName: 'Master Institute', monthlyGross: '26000.00' } }
   const draft = { ...row.values, joiningDate: '2026-11-02', projectName: '', candidateEmail: 'changed@example.test', institutionName: 'Attempted master edit', unknownField: 'must not be sent' }
-  assert.deepEqual(rosterEditValues(fields, row, draft), { joiningDate: '2026-11-02', projectName: '' })
+  assert.deepEqual(rosterEditValues(fields, row, draft), { joiningDate: '2026-11-02', projectName: '', candidateEmail: 'changed@example.test', institutionName: 'Attempted master edit' })
   assert.equal(row.values.monthlyGross, '26000.00')
   assert.equal(row.values.joiningDate, '2026-11-03')
 })
@@ -82,14 +83,11 @@ test('offer management, issue and candidate intake remain separate grants with e
   assert.deepEqual(rosterPermissions(['recruitment.offer.view']), { canImport: false, canManageOffers: false, canRelease: false })
 })
 
-test('only master-resolved location inputs are marked read-only for linked profiles', () => {
-  for (const key of ['jobLocation', 'workLocation', 'workLocationName', 'instituteName', 'institutionName', 'institutionShortName', 'instituteAddress', 'institutionAddress', 'workLocationAddress', 'workLocationCity', 'workLocationState', 'city', 'state', 'institutionLocation']) {
-    assert.equal(rosterMasterLocationField(key), true, key)
-    assert.equal(rosterMasterLocationField(key.toUpperCase()), true, `case-insensitive ${key}`)
+test('generated references and issue dates are read-only', () => {
+  for (const key of ['candidateCode', 'offerNumber', 'offerDate', 'date']) {
+    assert.equal(rosterGeneratedField(key), true, key)
+    assert.equal(rosterGeneratedField(key.toUpperCase()), true, key)
   }
-  for (const key of ['candidateEmail', 'monthlyBasic', 'positionTitle', 'joiningDate']) assert.equal(rosterMasterLocationField(key), false)
-  const serverSource = readFileSync(new URL('../../Payroll.API/Repositories/RecruitmentDocumentRepository.Release.cs', import.meta.url), 'utf8')
-  const aliasBlock = /LocationInputKeys\s*=\s*new\(new\[\]\s*\{([^}]+)\}/.exec(serverSource)?.[1]
-  assert.ok(aliasBlock, 'authoritative backend location aliases are available')
-  for (const [, alias] of aliasBlock.matchAll(/"([^"]+)"/g)) assert.equal(rosterMasterLocationField(alias), true, `backend-managed ${alias} must be read-only`)
+  assert.equal(rosterGeneratedField('institutionName'), false)
+  assert.deepEqual(rosterEditValues([{ key: 'candidateCode' }], { values: { candidateCode: 'CAN-1' } }, { candidateCode: 'CAN-2' }), {})
 })

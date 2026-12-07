@@ -1,4 +1,4 @@
-import type { WorkLocation } from '../types/payroll'
+import type { Component, WorkLocation } from '../types/payroll'
 import { rosterEditValues } from '../utils/recruitmentRosterOperations'
 import { apiRequest, deleteJson, getJsonResult, postEmpty, postJson, putJson, readError } from './apiClient'
 
@@ -9,7 +9,10 @@ export type RosterImportSettings = { clientId: number; templateId: number; workL
 export type RosterSheet = { name: string; headers: string[]; sample: string[] }
 export type RosterPreviewRow = { sourceRow: number; candidateName: string; email: string; phone: string; positionTitle: string; workLocation: string; workLocationId?: number | null; workLocationStatus?: 'Existing' | 'New' | 'Unassigned'; matchStatus: string; candidateId: number | null; importIssues: string[]; documentIssues: string[]; values: Record<string, string> }
 export type RosterPreview = { fileName: string; fileHash: string; previewToken: string; sheets: string[]; sheetName: string; headers: string[]; mapping: Record<string, number>; fields: DocumentInput[]; rows: RosterPreviewRow[] }
-export type DocumentRosterRow = { id: number; clientId: number; candidateId: number; resumeAttachmentPublicId?: string | null; candidateCode: string; candidateName: string; email: string; phone: string; sourceGroup: string; workLocationId?: number | null; workLocation: string; offerNumber?: string; releasedAt?: string | null; hasUnreleasedChanges?: boolean; offerMailStatus?: string; offerMailState?: string; offerWasSent?: boolean; canResendOffer?: boolean; offerMailMessage?: string; canEmailOffer?: boolean; offerMailSentAtUtc?: string | null; templateId: number; templateName: string; sourceFileName: string; sourceSheetName: string; sourceRow: number; values: Record<string, string>; documentIssues: string[]; revision: string; sourceRevision?: string; employeeId?: number | null; employeeCode?: string; syncedEmployeeId?: number | null; employeeManagedFields?: string[] }
+export type RosterOfferPay = { amount: number; monthly: boolean; annualized: boolean; fromRosterHistory: boolean }
+export type RosterSalaryComponent = Pick<Component, 'code' | 'name' | 'category'> & { id: string | number }
+export type DocumentRosterRow = { id: number; clientId: number; candidateId: number; resumeAttachmentPublicId?: string | null; candidateCode: string; candidateName: string; email: string; phone: string; sourceGroup: string; workLocationId?: number | null; workLocation: string; offerNumber?: string; releasedAt?: string | null; hasUnreleasedChanges?: boolean; offerMailStatus?: string; offerMailState?: string; offerWasSent?: boolean; lastSentOfferReleaseId?: number | null;
+  releasedOfferPay?: RosterOfferPay | null; sentOfferPay?: RosterOfferPay | null; canResendOffer?: boolean; offerMailMessage?: string; canEmailOffer?: boolean; offerMailSentAtUtc?: string | null; templateId: number; templateName: string; sourceFileName: string; sourceSheetName: string; sourceRow: number; values: Record<string, string>; documentIssues: string[]; revision: string; sourceRevision?: string; employeeId?: number | null; employeeCode?: string; syncedEmployeeId?: number | null; employeeManagedFields?: string[] }
 export type RosterSigningAsset = { available: boolean; fileName: string; contentType: string; width: number; height: number; sha256: string; updatedAt: string | null }
 export type RosterReleasePreflight = { canRelease: boolean; checkedAtUtc: string; issues: string[]; items: { rosterId: number; profileCode: string; templateId: number; templateName: string; revision: string; ready: boolean; issues: string[] }[] }
 export type RosterImportResult = { createdProfiles: number; reusedProfiles: number; savedRows: number; createdWorkLocations?: number; errors: string[] }
@@ -39,6 +42,7 @@ export function prepareDocumentTemplates(clientId: number, accessScope: string) 
   return request
 }
 export const getDocumentRoster = (clientId: number) => getJsonResult<DocumentRosterRow[]>(`${root}/rows?clientId=${clientId}`, [], { toast: false, loader: false })
+export const getRosterSalaryComponents = (clientId: number, signal?: AbortSignal) => getJsonResult<RosterSalaryComponent[]>(`${root}/salary-components?clientId=${clientId}`, [], { signal, toast: false, loader: false })
 export const getRosterWorkLocations = (clientId: number) => getJsonResult<WorkLocation[]>(`${root}/work-locations?clientId=${clientId}`, [], { toast: false, loader: false })
 export const linkRosterWorkLocation = (clientId: number, rows: DocumentRosterRow[], workLocationId: number) => postJson(`${root}/rows/work-location?clientId=${clientId}`, { ids: rows.map(row => row.id), workLocationId, revisions: Object.fromEntries(rows.map(row => [String(row.id), row.sourceRevision || row.revision])) }, null, { toast: false })
 const noSigningAsset: RosterSigningAsset = { available: false, fileName: '', contentType: '', width: 0, height: 0, sha256: '', updatedAt: null }
@@ -66,6 +70,8 @@ export function rosterOfferPreviewPath(clientId: number, rosterId: number, canIs
 }
 
 export const rosterCurrentOfferPath = (clientId: number, rosterId: number) => `${root}/rows/${rosterId}/current-pdf?clientId=${clientId}` as const
+export const rosterReleasedOfferPath = (clientId: number, rosterId: number, releaseId: number) =>
+  `${root}/rows/${rosterId}/released-pdf?clientId=${clientId}&releaseId=${releaseId}` as const
 
 export async function downloadRosterDrafts(clientId: number, ids: number[]) {
   const single = ids.length === 1

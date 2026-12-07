@@ -3,7 +3,7 @@ import { getOfferMailJobs, validOfferMailJobs, type OfferMailJob } from '../serv
 
 export function useRecruitmentOfferMail(clientId: number, enabled: boolean, scope = '') {
   const key = `${scope}:${clientId}`
-  const [snapshot, setSnapshot] = useState<{ key: string; jobs: OfferMailJob[]; trackedJobId: string; error: string }>({ key: '', jobs: [], trackedJobId: '', error: '' })
+  const [snapshot, setSnapshot] = useState<{ key: string; jobs: OfferMailJob[]; error: string }>({ key: '', jobs: [], error: '' })
   const [revision, setRevision] = useState(0), [loading, setLoading] = useState(false)
   const activeScope = useRef(''), loadVersion = useRef(0)
   useLayoutEffect(() => {
@@ -14,13 +14,6 @@ export function useRecruitmentOfferMail(clientId: number, enabled: boolean, scop
     loadVersion.current++
     setRevision(value => value + 1)
   }, [])
-  const track = (job: OfferMailJob) => {
-    if (activeScope.current !== key || job.clientId !== clientId || !validOfferMailJobs([job])) return
-    setSnapshot(previous => activeScope.current !== key ? previous : {
-      key, jobs: [job, ...(previous.key === key ? previous.jobs.filter(item => item.id !== job.id) : [])], trackedJobId: job.id, error: '',
-    })
-    refresh()
-  }
   useEffect(() => {
     if (!clientId || !enabled) return
     let active = true, timer: ReturnType<typeof setTimeout> | undefined
@@ -33,7 +26,6 @@ export function useRecruitmentOfferMail(clientId: number, enabled: boolean, scop
       setSnapshot(previous => ({
         key,
         jobs: valid ? result.data.items : result.status !== 403 && previous.key === key ? previous.jobs : [],
-        trackedJobId: previous.key === key ? previous.trackedJobId : '',
         error: valid ? '' : result.error || 'Unable to refresh email progress. The background queue is unaffected.',
       }))
       setLoading(false)
@@ -45,7 +37,5 @@ export function useRecruitmentOfferMail(clientId: number, enabled: boolean, scop
     return () => { active = false; if (timer) clearTimeout(timer); window.removeEventListener('focus', tick); window.removeEventListener('hrms:actions-changed', tick) }
   }, [clientId, enabled, key, revision, refresh])
   const scoped = enabled && snapshot.key === key
-  return { jobs: scoped ? snapshot.jobs : [], error: scoped ? snapshot.error : '', trackedJobId: scoped ? snapshot.trackedJobId : '', loading: enabled && loading, refresh, track }
+  return { jobs: scoped ? snapshot.jobs : [], error: scoped ? snapshot.error : '', loading: enabled && (!scoped || loading), refresh }
 }
-
-export type RecruitmentOfferMailFeed = ReturnType<typeof useRecruitmentOfferMail>

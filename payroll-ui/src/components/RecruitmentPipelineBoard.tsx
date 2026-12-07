@@ -26,7 +26,7 @@ import type { RecruitmentOpenPosition, WorkLocation } from '../types/payroll'
 import { useSessionPreference } from '../hooks/useRecruitmentPreferences'
 import { matchesRecruitmentWorkLocation, recruitmentWorkLocationLabel } from '../utils/recruitmentWorkLocation'
 import type { RecruitmentPipelineDisplayMode } from '../types/recruitmentPipelineView'
-import { recruitmentPipelineDisplayOptions, recruitmentPipelineDisplayStorageKey } from '../types/recruitmentPipelineView'
+import { readRecruitmentPipelineDisplay, recruitmentPipelineDisplayOptions, saveRecruitmentPipelineDisplay } from '../types/recruitmentPipelineView'
 import { usePipelineScroller } from '../utils/usePipelineScroller'
 import { usePipelineClock } from '../utils/usePipelineClock'
 import DataTable from './DataTable'
@@ -85,11 +85,7 @@ export default function RecruitmentPipelineBoard({ availableClients, initialClie
   const [board, setBoard] = useState<Board | null>(null)
   const [query, setQuery] = useState('')
   const [slaFilter, setSlaFilter] = useState('All')
-  const [internalViewMode, setInternalViewMode] = useState<RecruitmentPipelineDisplayMode>(() => {
-    if (typeof window === 'undefined') return 'pipeline'
-    const saved = window.localStorage.getItem(recruitmentPipelineDisplayStorageKey)
-    return saved === 'table' || saved === 'both' || saved === 'flow' ? saved : 'pipeline'
-  })
+  const [internalViewMode, setInternalViewMode] = useState(readRecruitmentPipelineDisplay)
   const viewMode = displayMode ?? internalViewMode
   const setViewMode = (mode: RecruitmentPipelineDisplayMode) => {
     if (displayMode === undefined) setInternalViewMode(mode)
@@ -163,7 +159,7 @@ export default function RecruitmentPipelineBoard({ availableClients, initialClie
   useEffect(() => { if (suppliedPositionId) setPositionId(suppliedPositionId) }, [suppliedPositionId])
   useEffect(() => { if (positionId) void loadBoard(positionId, postingId || undefined) }, [positionId, postingId, workLocationId])
   useEffect(() => {
-    if (displayMode === undefined) window.localStorage.setItem(recruitmentPipelineDisplayStorageKey, internalViewMode)
+    if (displayMode === undefined) saveRecruitmentPipelineDisplay(internalViewMode)
   }, [displayMode, internalViewMode])
 
   const loadBoard = async (targetPositionId = positionId, targetPostingId?: number) => {

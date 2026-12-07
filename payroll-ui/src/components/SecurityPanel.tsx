@@ -16,6 +16,7 @@ import { PageHeaderPortal } from './layout/AppPageHeader'
 import { useSessionPreference, type RecruitmentView } from '../hooks/useRecruitmentPreferences'
 import NavigationVisibilityGrid from './NavigationVisibilityGrid'
 import { useAuthSession } from './AuthGate'
+import { isGlobalSuperAdmin } from '../utils/clientAccess'
 import { clearOnboardingSelection, createdEmployeeCredentials, readOnboardingSelection } from '../utils/employeeOnboardingSelection'
 import '../SecurityAccess.css'
 import '../RoleAccessSummary.css'
@@ -184,6 +185,12 @@ export default function SecurityPanel({ initialTab = 'Users' }: { initialTab?: S
   const [users, setUsers] = useState<AuthUser[]>([]), [roles, setRoles] = useState<AuthRole[]>([]), [permissions, setPermissions] = useState<AuthPermission[]>([]), [auditLogs, setAuditLogs] = useState<AuditLog[]>([])
   const [clients, setClients] = useState<Client[]>([]), [employees, setEmployees] = useState<Employee[]>([]), [workLocations, setWorkLocations] = useState<WorkLocation[]>([])
   const [user, setUser] = useState(user0), [role, setRole] = useState(role0), [msg, setMsg] = useState(''), [directoryClientId, setDirectoryClientId] = useState(clientScopeId ? String(clientScopeId) : '')
+  const savedUser = user.id ? users.find(item => item.id === user.id) : undefined
+  const directoryLogin = Boolean(user.employeeId || savedUser?.employeeId)
+    || [...user.roles, ...(savedUser?.roles ?? [])].some(role => ['employee', 'mss_manager'].includes(role.toLowerCase()))
+    || (user.id > 0 && employees.some(employee => employee.reportingManagerUserId === user.id))
+  const showPasswordField = !user.id || isGlobalSuperAdmin(session?.user) || (!!savedUser && !directoryLogin)
+  const password = showPasswordField ? user.password : ''
   const [userDrawerOpen, setUserDrawerOpen] = useState(false), [roleDrawerOpen, setRoleDrawerOpen] = useState(false), [createdCredentials, setCreatedCredentials] = useState<{ email: string; password: string } | null>(null), [saving, setSaving] = useState(false)
   const [resetMustChangePassword, setResetMustChangePassword] = useState(true)
   const [passwordPolicyOverride, setPasswordPolicyOverride] = useState<boolean | null>(null)
@@ -406,7 +413,7 @@ export default function SecurityPanel({ initialTab = 'Users' }: { initialTab?: S
         email: user.email.trim(),
         displayName: user.displayName.trim(),
         mobile: user.mobile.trim(),
-        password: user.password,
+        password,
         clientId: user.clientScopeChoice === 'Single' && user.clientId ? Number(user.clientId) : null,
         clientAccessMode: user.clientScopeChoice === 'Selected' ? 'Selected' : 'Legacy',
         assignedClientIds: user.clientScopeChoice === 'Selected' ? user.assignedClientIds : [],
@@ -420,7 +427,7 @@ export default function SecurityPanel({ initialTab = 'Users' }: { initialTab?: S
         transferRoles: Boolean(roleSourceUser && transferCopiedRoles),
         ...(user.id === 0
           ? { mustChangePassword: user.mustChangePassword }
-          : user.password.trim()
+          : password.trim()
             ? { mustChangePassword: resetMustChangePassword }
             : passwordPolicyOverride === null ? {} : { mustChangePassword: passwordPolicyOverride }),
       }
@@ -694,13 +701,13 @@ export default function SecurityPanel({ initialTab = 'Users' }: { initialTab?: S
         <InfoField label="Display name"><Input value={user.displayName} onChange={event => setUser({ ...user, displayName: event.target.value })} /></InfoField>
         <InfoField label="Email / Login ID"><Input value={user.email} onChange={event => setUser({ ...user, email: event.target.value })} /></InfoField>
         <InfoField label="Mobile number"><Input value={user.mobile} onChange={event => setUser({ ...user, mobile: event.target.value })} /></InfoField>
-        <InfoField label={user.id ? 'Reset password' : 'Temporary password'} help={user.id ? 'Leave blank to preserve both the current password and its first-login status.' : 'Required for a new login.'}><Input.Password value={user.password} onChange={event => setUser({ ...user, password: event.target.value })} placeholder={user.id ? 'Leave blank to keep existing' : 'Enter temporary password'} /></InfoField>
+        {showPasswordField && <InfoField label={user.id ? 'Reset password' : 'Temporary password'} help={user.id ? 'Leave blank to preserve both the current password and its first-login status.' : 'Required for a new login.'}><Input.Password value={user.password} onChange={event => setUser({ ...user, password: event.target.value })} placeholder={user.id ? 'Leave blank to keep existing' : 'Enter temporary password'} /></InfoField>}
         <InfoField label="Status"><SearchSelect value={user.isActive ? 'active' : 'inactive'} onChange={value => setUser({ ...user, isActive: value === 'active' })} options={[{ value: 'active', label: 'Active' }, { value: 'inactive', label: 'Inactive' }]} /></InfoField>
         <InfoField label="Login sessions" help={`Applies to Admin and ESS/MSS. ${user.allowMultipleSessions ? 'Multiple tabs or devices can sign in separately.' : user.id && users.some(item => item.id === user.id && item.allowMultipleSessions === true) ? 'Saving Off keeps the most recent active session and signs out older sessions.' : 'Off allows one active login at a time.'}`}><AntCheckbox data-testid="allow-multiple-logins" checked={user.allowMultipleSessions} disabled={saving} onChange={event => setUser({ ...user, allowMultipleSessions: event.target.checked })}>Allow multiple logins</AntCheckbox></InfoField>
         {user.id === 0
           ? <InfoField label="Password policy"><AntCheckbox checked={user.mustChangePassword} onChange={event => setUser({ ...user, mustChangePassword: event.target.checked })}>Require change on first login</AntCheckbox></InfoField>
-          : <InfoField label="Password policy" help={user.password.trim() ? 'This setting applies to the explicit password reset above.' : passwordPolicyOverride === null ? 'Role, client and status edits preserve the current password policy.' : 'This password-policy change will be applied when you update the user.'}>
-            {user.password.trim()
+          : <InfoField label="Password policy" help={password.trim() ? 'This setting applies to the explicit password reset above.' : passwordPolicyOverride === null ? 'Role, client and status edits preserve the current password policy.' : 'This password-policy change will be applied when you update the user.'}>
+            {password.trim()
               ? <AntCheckbox data-testid="require-change-after-reset" checked={resetMustChangePassword} onChange={event => setResetMustChangePassword(event.target.checked)}>Require change after reset</AntCheckbox>
               : user.mustChangePassword
                 ? <AntCheckbox data-testid="clear-first-login-requirement" checked={passwordPolicyOverride === false} onChange={event => setPasswordPolicyOverride(event.target.checked ? false : null)}>Clear first-login requirement</AntCheckbox>

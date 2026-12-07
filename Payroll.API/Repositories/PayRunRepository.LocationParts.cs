@@ -60,12 +60,13 @@ public sealed partial class PayRunRepository
     private sealed record LocationPartCalculation(PayrollLocationPart Part, List<CalculatedPayrollComponent> Salary,
         List<CalculatedPayrollComponent> Projection, List<PayrollSimulationLine> Trace);
 
-    private static PayRunSourceEmployee LocationPartEmployee(PayRunSourceEmployee employee, PayrollLocationPart part) => new()
+    private static PayRunSourceEmployee LocationPartEmployee(PayRunSourceEmployee employee, PayrollLocationPart part, bool projection = false) => new()
     {
         Id=employee.Id,ClientId=employee.ClientId,EmployeeCode=employee.EmployeeCode,FirstName=employee.FirstName,LastName=employee.LastName,
         SalaryStructureId=part.SalaryStructureId,AnnualCtc=part.AnnualCtc,WorkLocationId=part.WorkLocationId,WorkState=part.WorkState,
         SalaryComponents=new(part.SalaryInputs,StringComparer.OrdinalIgnoreCase),SalaryJson=JsonSerializer.Serialize(part.SalaryInputs),NamedInputs=part.NamedInputs,
-        IsBulkSalaryInput=part.UsesMainTemplateInputs,LocationOperands=new(part.LocationOperands,StringComparer.OrdinalIgnoreCase),LocationFormulas=new(part.LocationFormulas,StringComparer.Ordinal)
+        IsBulkSalaryInput=part.UsesMainTemplateInputs,LocationOperands=new(part.LocationOperands,StringComparer.OrdinalIgnoreCase),LocationFormulas=new(part.LocationFormulas,StringComparer.Ordinal),
+        Hardship=employee.Hardship, HardshipSite=part.WorkLocationId, HardshipWhatIf=employee.HardshipWhatIf, HardshipProjection=projection
     };
 
     private static string LocationAssignmentSignature(PayrollLocationPart part) => ReviewedNamedFormulaInputs.Signature(JsonSerializer.Serialize(new
@@ -138,7 +139,7 @@ public sealed partial class PayRunRepository
                 throw new InvalidOperationException("Published PF contributions must use Monthly scope and the combined employee base, never one contribution per location.");
             var partTrace=new List<PayrollSimulationLine>();
             var salary=CalculateConfiguredSalary(LocationPartEmployee(employee,part),effectiveSetup,part.PayrollDays,part.PresentDays,part.PayableDays,partTrace);
-            var projection=CalculateConfiguredSalary(LocationPartEmployee(employee,part),effectiveSetup,part.PayrollDays,part.PayrollDays,part.PayrollDays);
+            var projection=CalculateConfiguredSalary(LocationPartEmployee(employee,part,projection:true),effectiveSetup,part.PayrollDays,part.PayrollDays,part.PayrollDays);
             foreach(var line in salary)
             {
                 var formula=line.Component.Formula;
@@ -152,6 +153,10 @@ public sealed partial class PayRunRepository
                         {
                             var basis = salary.Single(item => item.Component.Id == dependency.Id);
                             var projected = projection.Single(item => item.Component.Id == dependency.Id).Monthly;
+                            if (employee.Hardship is not null && ReferencesHardshipRate(formula)
+                                && UsesHardshipFormula(components, structure) && !token.EndsWith("_EARNED",StringComparison.OrdinalIgnoreCase)
+                                && NormalizeCalculationType(basis.Component.CalculationType) == "Fixed Amount" && basis.Component.Category == "Correction")
+                                continue; // Non-payable inputs used by this part's allowance; never add rate points to earnings.
                             var constant = period.ManagedRules && IsPayableEarningCategory(basis.Component.Category) && MonthlyLiteral(basis.Component)
                                 && !token.EndsWith("_EARNED",StringComparison.OrdinalIgnoreCase) && basis.Monthly == projected;
                             if (!constant || constantMonthlyDependencies.TryGetValue(dependency.Id, out var agreed) && agreed != basis.Monthly)
@@ -188,6 +193,13 @@ public sealed partial class PayRunRepository
             reference=calculated[0];
         }
         var grouped=calculated.SelectMany(item=>item.Salary.Select(line=>(Item:item,Line:line))).GroupBy(item=>item.Line.Component.Id,StringComparer.Ordinal).ToList();
+        var hardshipActive=calculated.Any(item=>item.Trace.Any(line=>line.Code=="HARDSHIP_RATE" && line.Source.Contains("hardship rate",StringComparison.Ordinal)));
+        var hardshipBases=new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "HARDSHIP_RATE" };
+        if(hardshipActive)
+            foreach(var calc in calculated)
+                foreach(var line in calc.Salary) // calculation order already follows template dependencies
+                    if (FormulaReferences(line.Component.Formula).Any(token=>hardshipBases.Contains(BaseComponentToken(token))))
+                        hardshipBases.Add(line.Component.Code);
         var results=new Dictionary<string,CalculatedPayrollComponent>(StringComparer.Ordinal);
         var monthly=new Dictionary<string,List<(LocationPartCalculation Item,CalculatedPayrollComponent Line)>>(StringComparer.Ordinal);
         var managedMonthlyLiterals = new Dictionary<string, decimal>(StringComparer.Ordinal);
@@ -250,7 +262,9 @@ public sealed partial class PayRunRepository
                 if(dependency is not null&&!token.EndsWith("_EARNED",StringComparison.OrdinalIgnoreCase) && !policyMapped)
                 {
                     var bases=calculated.Select(item=>item.Projection.FirstOrDefault(line=>line.Component.Id==dependency.Id)?.Monthly).ToArray();
-                    if(bases.Any(value=>!value.HasValue)||bases.Distinct().Count()!=1)
+                    if(hardshipActive && hardshipBases.Contains(dependency.Code) && results.TryGetValue(dependency.Id,out var combined))
+                        values[token]=combined.Monthly;
+                    else if(bases.Any(value=>!value.HasValue)||bases.Distinct().Count()!=1)
                         throw new InvalidOperationException($"{component.Code}: raw monthly base {token} differs across location assignments. Use an explicitly reviewed aggregate earned-base formula; a projection reference does not choose a statutory base.");
                 }
                 if(new[]{"CTC","ANNUAL_CTC","MONTHLY_CTC","GROSS","MONTHLY_GROSS","EARNINGS_BEFORE_THIS","FIXED_EARNINGS_BEFORE_THIS","FIXED_EARNINGS"}.Contains(token,StringComparer.OrdinalIgnoreCase)
@@ -281,9 +295,11 @@ public sealed partial class PayRunRepository
                 }
                 managedPf=PfPolicyCalculator.Calculate(employee.PfPolicyPeriod,employee.SalaryStructureId,component.Id,component.Code,component.StatutoryType,bases,payrollDays,payableDays);
             }
-            if(type=="Fixed Amount"&&entry.Select(item=>item.Line.Monthly).Distinct().Count()!=1)
+            var siteRate = hardshipActive && component.Code=="HARDSHIP_RATE";
+            if(type=="Fixed Amount"&&!siteRate&&entry.Select(item=>item.Line.Monthly).Distinct().Count()!=1)
                 throw new InvalidOperationException($"{component.Code}: monthly fixed inputs differ across location assignments. Review one explicit monthly amount.");
-            var raw=managedPf?.Contribution ?? (managedMonthlyLiterals.TryGetValue(id, out var monthlyLiteral) ? monthlyLiteral : type switch
+            var raw=managedPf?.Contribution ?? (siteRate ? (payableDays==0 ? 0 : entry.Sum(item=>item.Line.Monthly*item.Item.Part.PayableDays)/payableDays)
+                : managedMonthlyLiterals.TryGetValue(id, out var monthlyLiteral) ? monthlyLiteral : type switch
             {
                 "Formula"=>EvaluateComponentFormula(component,component.Formula,target,payrollDays,presentDays,payableDays,values),
                 "Fixed Amount"=>reference.Part.SalaryInputs.TryGetValue(id,out var fixedAmount)?fixedAmount:decimal.TryParse(component.Formula,NumberStyles.Number,CultureInfo.InvariantCulture,out var literal)?literal:throw new InvalidOperationException($"{component.Code}: reviewed monthly fixed input is missing."),
@@ -295,7 +311,7 @@ public sealed partial class PayRunRepository
             var parts=entry.Select(item=>new PayrollLocationComponentPart(item.Item.Part.PartKey,item.Item.Part.AssignmentId,item.Item.Part.WorkLocationId,
                 item.Item.Part.SalaryStructureId,item.Item.Part.PayrollDays,item.Item.Part.PresentDays,item.Item.Part.PayableDays,"Monthly",component.Formula,item.Line.Monthly,0) { NamedOperands=item.Item.Part.NamedInputs,
                     LocationOperands=period.ManagedRules?item.Item.Part.LocationOperands:null,LocationRulesRevision=period.ManagedRules?period.LocationRulesRevision:null }).ToArray();
-            results[id]=new(component with{ProRata=false},period.ManagedRules?monthlyAmount:reference.Projection.FirstOrDefault(line=>line.Component.Id==id)?.Monthly??monthlyAmount,
+            results[id]=new(component with{ProRata=false},period.ManagedRules||siteRate?monthlyAmount:reference.Projection.FirstOrDefault(line=>line.Component.Id==id)?.Monthly??monthlyAmount,
                 PfPolicy:managedPf,EarnedOverride:earned,LocationParts:parts);
             values[id]=values[component.Code]=monthlyAmount;values[id+"_MONTHLY"]=values[component.Code+"_MONTHLY"]=monthlyAmount;SetEarned(results[id]);
             visiting.Remove(id);visited.Add(id);
@@ -307,7 +323,9 @@ public sealed partial class PayRunRepository
         if(trace is not null)foreach(var line in output)
             trace.Add(new(line.Component.Code,line.Component.Name,line.Component.Category,line.Component.Formula,
                 monthly.ContainsKey(line.Component.Id)?"Settings monthly rule evaluated once over reviewed location inputs":"Settings formulas evaluated per location part; earned amounts summed once",
-                line.EarnedOverride!.Value,line.Monthly,line.EarnedOverride.Value,false,line.PfPolicy is not null?"Effective-dated PF policy (combined location base)":period.ManagedRules?"Main template / current location rules":"Reviewed saved location attendance allocations",
+                line.EarnedOverride!.Value,line.Monthly,line.EarnedOverride.Value,false,hardshipActive && (line.Component.Code=="HARDSHIP_RATE" || ReferencesHardshipRate(line.Component.Formula))
+                ? calculated.SelectMany(item=>item.Trace).Where(t=>t.Code==line.Component.Code && t.Source.Contains("hardship rate",StringComparison.Ordinal)).OrderByDescending(t=>t.Source.StartsWith("Estimate:",StringComparison.Ordinal)).Select(t=>t.Source).FirstOrDefault()??"Posting site / effective hardship rate"
+                : line.PfPolicy is not null?"Effective-dated PF policy (combined location base)":period.ManagedRules?"Main template / current location rules":"Reviewed saved location attendance allocations",
                 "Actual engine component rounding retained; no second attendance proration.",[]) {ComponentId=period.ManagedRules?line.Component.Id:"",CalculationType=period.ManagedRules?line.Component.CalculationType:"",BaseComponent=period.ManagedRules?line.Component.BaseComponent:"",
                     LocationParts=line.LocationParts,NamedOperandParts=line.LocationParts?.Any(part=>part.NamedOperands is not null)==true?line.LocationParts.Where(part=>part.NamedOperands is not null).ToDictionary(part=>part.PartKey,part=>part.NamedOperands!):null,UnroundedEarned=line.LocationParts?.All(part=>part.UnroundedEarned.HasValue)==true ? line.LocationParts.Sum(part=>part.UnroundedEarned!.Value) : null});
         return output;

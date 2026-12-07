@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Alert, Button, Checkbox, InputNumber, Select, Space } from 'antd'
 import type { ClLwpScenario, simulateClLwp } from '../utils/clLwpSimulation'
+import { HardshipPostingSelect, useLocationSimulationContext } from './LocationSimulationControls'
 import { compareClLwpSalary, getSalarySnapshots, type SalarySnapshot } from '../services/clLwpSalaryImpactService'
 
 type Impact = Awaited<ReturnType<typeof compareClLwpSalary>>
@@ -11,7 +12,13 @@ export default function ClLwpSalaryImpact({ scenario, days }: { scenario: ClLwpS
   const ticket = useRef(0)
   useEffect(() => () => { ticket.current++ }, [])
   const selected = snapshots.find(s => s.id === selectedId)
-  const key = JSON.stringify({ scenario, selected, sourcePresent, scenarioPresent, annualCtc, overrides, reviewed })
+  const [postingSite, setPostingSite] = useState<number>()
+  const usesHardship = selected?.snapshot.components.some(component => component.code.toUpperCase() === 'HARDSHIP_RATE' && selected.snapshot.lines.some(line => line.componentId === component.id))
+  const location = useLocationSimulationContext(usesHardship ? scenario.clientId : undefined)
+  const payPeriod = scenario.cycleEnd.slice(0, 7)
+  const choosePosting = !!location.hardshipRates?.some(rate => rate.effectiveFrom.slice(0, 7) <= payPeriod)
+  const workLocationId = choosePosting ? location.locations.find(site => site.id === postingSite)?.id : undefined
+  const key = JSON.stringify({ scenario, selected, sourcePresent, scenarioPresent, annualCtc, overrides, reviewed, workLocationId, rulesRevision: location.revision })
   const currentKey = useRef(key)
   useEffect(() => { currentKey.current = key }, [key])
   const stale = !!impact && resultKey !== key
@@ -28,7 +35,7 @@ export default function ClLwpSalaryImpact({ scenario, days }: { scenario: ClLwpS
     const id = ++ticket.current, capturedKey = key; setBusy(true); setError('')
     try {
       if (Object.values(overrides).some(v => v == null)) throw Error('Complete or remove each temporary amount override.')
-      const result = await compareClLwpSalary({ clientId: scenario.clientId, selected, annualCtc, amountOverrides: overrides as Record<string, number>, source: { payrollDays: scenario.sourceDivisor, presentDays: sourcePresent, payableDays: scenario.sourcePayable }, scenario: { payrollDays: days.divisor, presentDays: scenario.basis === 'Worked' ? scenario.attendanceDays : scenarioPresent, payableDays: days.payable }, isCurrent: () => ticket.current === id && currentKey.current === capturedKey })
+      const result = await compareClLwpSalary({ clientId: scenario.clientId, selected, payPeriod: choosePosting ? payPeriod : undefined, workLocationId, annualCtc, amountOverrides: overrides as Record<string, number>, source: { payrollDays: scenario.sourceDivisor, presentDays: sourcePresent, payableDays: scenario.sourcePayable }, scenario: { payrollDays: days.divisor, presentDays: scenario.basis === 'Worked' ? scenario.attendanceDays : scenarioPresent, payableDays: days.payable }, isCurrent: () => ticket.current === id && currentKey.current === capturedKey })
       if (ticket.current === id && currentKey.current === capturedKey) { setImpact(result); setResultKey(capturedKey) }
     } catch (e) { if (ticket.current === id) setError(e instanceof Error ? e.message : 'Salary impact unavailable.') }
     finally { if (ticket.current === id) setBusy(false) }
@@ -42,14 +49,16 @@ export default function ClLwpSalaryImpact({ scenario, days }: { scenario: ClLwpS
       {selected && <>
         <p>Snapshot {selected.snapshotHash}. Amount inputs are proposed simulation values; no employee amount is inferred.</p>
         <div className="cl-lwp-simulator-grid">
+          {choosePosting && <HardshipPostingSelect locations={location.locations} value={workLocationId} onChange={setPostingSite} />}
           <label>Source actual present days<InputNumber aria-label="Salary impact source actual present days" min={0} max={31} step={0.5} value={sourcePresent} onChange={setSourcePresent} /></label>
           {scenario.basis !== 'Worked' && <label>Scenario actual present days (payable days do not prove worked days)<InputNumber aria-label="Salary impact scenario actual present days" min={0} max={31} step={0.5} value={scenarioPresent} onChange={setScenarioPresent} /></label>}
           <label>Explicit annual CTC (if used)<InputNumber aria-label="Salary impact annual CTC" min={0} max={1000000000} value={annualCtc} onChange={setAnnualCtc} /></label>
         </div>
         <details><summary>Review component rules and optional temporary monthly amounts</summary>{selected.snapshot.components.map(c => <div key={c.id}><strong>{c.code}</strong> {c.category} / {c.calculationType}: {c.formula || c.value || 'Missing amount'}<InputNumber aria-label={`Salary impact override ${c.code}`} min={0} max={1000000000} value={overrides[c.id] ?? null} placeholder="No override" onChange={value => setOverrides(current => { const next = { ...current }; if (value == null) delete next[c.id]; else next[c.id] = value; return next })} /></div>)}</details>
         <Checkbox disabled={busy} checked={reviewed} onChange={event => setReviewed(event.target.checked)}>I reviewed this template snapshot, temporary salary inputs and source/scenario day meanings. This does not approve an actual policy.</Checkbox>
-        <Button type="primary" loading={busy} disabled={busy || !reviewed || !!days.errors.length} onClick={() => void run()}>Compare salary amounts using main engine</Button>
+        <Button type="primary" loading={busy} disabled={busy || !reviewed || !!days.errors.length || location.loading || !!location.error || choosePosting && !workLocationId} onClick={() => void run()}>Compare salary amounts using main engine</Button>
       </>}
+      {location.error && <Alert type="error" message={location.error} action={<Button onClick={location.reload}>Retry</Button>} />}
       {error && <Alert type="error" showIcon message={error} />}
       {stale && <Alert type="warning" message="Inputs changed. Previous results are stale; re-simulate before review." />}
       {impact && !stale && <>

@@ -44,7 +44,12 @@ Use:
 
 - `Enable module` for normal billing setup.
 - `Enable advanced costing` only when payroll-output based costing is required.
-- `Add rule line` / `Edit` to maintain calculation lines.
+- `Add rule` to create a client contract or `Edit rule` on its existing row to change the effective dates, service charge and GST together.
+- In `Service charge base`, search by salary component name or code and select the component named in the contract. Enter the contract percentage in `Service charge (%)`. For example, at 1.48%, a saved Basic amount of ₹15,414 gives a service charge of ₹228.13. An employee with no amount for the selected component contributes zero service charge.
+- `GST rate (%)` applies to taxable lines, including the fee when `GST on service charge` is selected.
+- Under `Invoice formula`, keep `Standard billable total` to use the rule's existing calculation. Choose `Custom sum` to select the amounts included in each employee's invoice. For example, choose the Basic salary component, `Service Charge` and `GST` to add those three report amounts. The rule's effective dates apply to the formula.
+- Open `Calculation details` on a rule to see its lines. Use `Add rule line` or `Edit` there to change the calculation.
+- In `Calculation details`, `Hard delete` removes the selected line. In the rules table, it removes the entire rule and its lines. Regenerating a report for an affected month applies the remaining billing configuration.
 - `Configuration guide` to open the in-app help popup before maintaining rules.
 
 The old Billing Rate Cards screen is not required for this advanced payroll-output based billing model. It is intentionally not part of the main configuration flow now. Existing data is not deleted, but new client billing should be maintained through Advanced Costing Rules.
@@ -96,6 +101,7 @@ Examples:
 - `Processed Amount`: use the matched payroll line amount;
 - `Net Pay`: use employee net payable;
 - `Gross Pay`: use gross salary;
+- `Salary Component` on a commission line uses the selected component code's amount from the saved payroll.
 - `Billable Salary`: use accumulated lines marked as service-charge base.
 
 For statutory lines like PF Employer or ESI Employer, normally use:

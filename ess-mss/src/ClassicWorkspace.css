@@ -1,0 +1,218 @@
+.ess-frevo-shell {
+  --frevo-primary: #0b6fad;
+  --frevo-primary-strong: #075b8f;
+  --frevo-border: #dbe3ec;
+  --frevo-line: #e8edf3;
+  --frevo-panel: #fff;
+  --frevo-surface: #f5f8fc;
+  --frevo-tint: #eaf3fa;
+  --frevo-ink: #172136;
+  --frevo-muted: #5b687d;
+  --frevo-radius: 12px;
+  --frevo-shadow: 0 2px 9px #19304c08;
+  color: var(--frevo-ink);
+}
+
+.ess-frevo-shell .ess-classic-content {
+  scrollbar-width: thin;
+  scrollbar-color: #c8d5e1 transparent;
+}
+
+.ess-frevo-shell .ess-classic-content :is(button, input, select, textarea, a):focus-visible {
+  outline: 2px solid var(--frevo-primary);
+  outline-offset: 2px;
+}
+
+.ess-frevo-shell .ess-classic-content :is(.attendance-policy-empty, .empty-work) {
+  border-color: var(--frevo-line);
+  color: var(--frevo-muted);
+}
+
+.ess-frevo-shell .ess-classic-content .empty-work b {
+  color: var(--frevo-ink);
+}
+
+.ess-frevo-shell .ess-classic-content .ess-attendance-workspace {
+  width: 100%;
+  min-height: 100%;
+  gap: 14px;
+}
+
+.ess-frevo-shell .ess-classic-content .ess-punch-card {
+  border: 1px solid var(--frevo-border);
+  border-radius: var(--frevo-radius);
+  background: linear-gradient(110deg, var(--frevo-panel) 53%, #edf6fb);
+  box-shadow: var(--frevo-shadow);
+  padding: 15px 17px 0;
+}
+
+.ess-frevo-shell .ess-punch-heading-icon,
+.ess-frevo-shell .ess-attendance-history-icon {
+  color: var(--frevo-primary);
+  background: var(--frevo-tint);
+}
+
+.ess-frevo-shell .ess-punch-clock > strong,
+.ess-frevo-shell .ess-punch-timings b {
+  color: var(--frevo-ink);
+}
+
+.ess-frevo-shell :is(.ess-punch-overline, .ess-punch-location-strip, .ess-punch-clock > span:last-child, .ess-punch-action > span) {
+  color: var(--frevo-muted);
+}
+
+.ess-frevo-shell .ess-punch-action .ant-btn-primary:not(:disabled) {
+  border-color: var(--frevo-primary);
+  background: var(--frevo-primary);
+  box-shadow: 0 4px 12px #0b6fad24;
+}
+
+.ess-frevo-shell .ess-punch-action .ant-btn-primary:not(:disabled):hover {
+  border-color: var(--frevo-primary-strong);
+  background: var(--frevo-primary-strong);
+}
+
+.ess-frevo-shell .ess-punch-location-strip a { color: var(--frevo-primary-strong); }
+
+.ess-frevo-shell .ess-attendance-records-layout {
+  flex: 1 0 340px;
+  gap: 14px;
+}
+
+.ess-frevo-shell :is(.ess-attendance-records, .ess-attendance-filters) {
+  min-width: 0;
+  border: 1px solid var(--frevo-border);
+  border-radius: var(--frevo-radius);
+  box-shadow: var(--frevo-shadow);
+}
+
+.ess-frevo-shell .ess-attendance-records { padding: 0; gap: 0; }
+.ess-frevo-shell .ess-attendance-history-head { padding: 12px 14px; border-bottom: 1px solid var(--frevo-line); }
+.ess-frevo-shell .ess-attendance-history-icon { display: grid; width: 32px; height: 32px; place-items: center; border-radius: 8px; }
+.ess-frevo-shell .ess-attendance-history-head h3 { color: var(--frevo-ink); font-size: .92rem; white-space: normal; font-weight: 750; }
+.ess-frevo-shell .ess-attendance-history-head h3 > span { color: var(--frevo-muted); font-size: .72rem; margin-inline-start: 5px; }
+.ess-frevo-shell .ess-attendance-history-tools { max-width: 320px; }
+.ess-frevo-shell .ess-attendance-records-body { min-height: 246px; }
+.ess-frevo-shell .ess-attendance-records :is(.ant-table-pagination.ant-pagination, .ant-empty) { margin-inline: 12px; }
+.ess-frevo-shell .ess-attendance-records .ant-table-thead > tr > th { background: #f4f8fc; color: #425670; font-size: .71rem; font-weight: 750; }
+.ess-frevo-shell .ess-attendance-records .ant-table-tbody > tr > td { color: var(--frevo-ink); }
+.ess-frevo-shell .ess-attendance-cards { padding: 12px; background: #f8fafd; }
+.ess-frevo-shell .ess-attendance-cards .ant-card { border-color: var(--frevo-border); border-radius: 10px; }
+.ess-frevo-shell .ess-attendance-filters { flex: 0 0 220px; }
+.ess-frevo-shell .ess-attendance-filters > b { font-size: .87rem; color: var(--frevo-ink); }
+.ess-frevo-shell .ess-attendance-controls { padding: 0; }
+
+.ess-frevo-shell .mss-attendance-review { padding: 0; }
+.ess-frevo-shell .mss-attendance-review .attendance-panel.ant-card,
+.ess-frevo-shell .mss-attendance-review .attendance-two-stage {
+  border: 1px solid var(--frevo-border);
+  border-radius: var(--frevo-radius);
+  box-shadow: var(--frevo-shadow);
+}
+.ess-frevo-shell .mss-attendance-review .attendance-panel .ant-card-head { background: #f9fbfd; }
+.ess-frevo-shell .mss-attendance-review .attendance-summary { grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); }
+.ess-frevo-shell .mss-attendance-review .attendance-summary span { background: #f5f9fc; border-color: var(--frevo-line); color: var(--frevo-muted); }
+.ess-frevo-shell .mss-attendance-review .attendance-next-actions .ant-btn-primary:not(:disabled) { border-color: var(--frevo-primary) !important; background: var(--frevo-primary) !important; }
+.ess-frevo-shell .mss-attendance-review .attendance-calendar-grid { border-color: var(--frevo-border); }
+.ess-frevo-shell .mss-attendance-review .attendance-calendar-grid th { color: #425670; }
+.ess-frevo-shell .ess-frevo-cycle-actions,
+.ess-frevo-shell .ess-frevo-cycle-actions .attendance-summary-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 9px;
+}
+.ess-frevo-shell .ess-frevo-cycle-actions .attendance-cycle-field {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  color: var(--frevo-muted);
+  font-size: .75rem;
+  font-weight: 700;
+}
+.ess-frevo-shell .ess-frevo-cycle-actions .attendance-cycle-field input[type='month'] { width: 148px; max-width: 100%; }
+.ess-frevo-shell .ess-frevo-cycle-actions .attendance-status { color: #13754e; font-size: .75rem; font-weight: 750; }
+.ess-frevo-shell .ess-frevo-cycle-actions .attendance-status.risk { color: #a5440d; }
+.ess-frevo-shell .ess-classic-team .peoplehub-team-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(205px, 100%), 1fr));
+  gap: 13px;
+}
+.ess-frevo-shell .ess-classic-team .peoplehub-team-person {
+  border: 1px solid var(--frevo-border);
+  border-radius: var(--frevo-radius);
+  background: var(--frevo-panel);
+  box-shadow: var(--frevo-shadow);
+}
+.ess-frevo-shell .ess-classic-team :is(h4, small) { overflow-wrap: anywhere; }
+.ess-frevo-shell .ess-frevo-action {
+  min-height: 36px;
+  padding: 6px 12px;
+  border: 1px solid var(--frevo-border);
+  border-radius: 8px;
+  background: var(--frevo-panel);
+  color: var(--frevo-primary-strong);
+  font-family: inherit;
+  font-size: .82rem;
+  font-weight: 700;
+  line-height: 1.25;
+  cursor: pointer;
+}
+.ess-frevo-shell .ess-frevo-action:hover { background: var(--frevo-tint); }
+
+.ess-frevo-shell :is(.ess-chat, .ess-chat-title-actions) {
+  --chat-ink: var(--frevo-ink);
+  --chat-muted: var(--frevo-muted);
+  --chat-line: var(--frevo-border);
+  --chat-paper: var(--frevo-panel);
+  --chat-tint: var(--frevo-surface);
+  --chat-active: var(--frevo-tint);
+  --chat-accent: var(--frevo-primary);
+  --chat-accent-dark: var(--frevo-primary-strong);
+  --chat-bubble: #eef3f8;
+  --chat-self: #dceefd;
+  --chat-radius: var(--frevo-radius);
+}
+.ess-frevo-shell .ess-chat {
+  height: 100%;
+  min-height: 390px;
+  max-width: none;
+  padding: 0;
+}
+.ess-frevo-shell .ess-chat-layout { flex: 1; height: auto; min-height: 0; box-shadow: var(--frevo-shadow); }
+.ess-frevo-shell .ess-chat-thread:is(:hover, [aria-current='true']) { border-color: #c5dbeb; }
+.ess-frevo-shell .ess-chat-thread-icon { background: var(--frevo-tint); color: var(--frevo-primary); }
+.ess-frevo-shell .ess-chat-ticket-no { color: var(--frevo-primary-strong); }
+.ess-frevo-shell .ess-classic-page-actions .ess-attendance-controls { justify-content: flex-end; }
+.ess-frevo-shell .ess-classic-page-actions .ess-attendance-controls input[type='month'] { width: 145px; max-width: 100%; }
+.ess-frevo-shell .ess-classic-page-actions .ess-attendance-controls .ant-space { flex-wrap: wrap; }
+.ess-frevo-shell .ess-classic-page-actions .ess-attendance-controls .ant-btn { white-space: nowrap; }
+.ess-frevo-shell .ph-people-classic {
+  --ph-muted: var(--frevo-muted);
+  --ph-ink: var(--frevo-ink);
+  --ph-line: var(--frevo-border);
+  --ph-grape: var(--frevo-primary);
+  --ph-grape-dark: var(--frevo-primary-strong);
+  padding: 0;
+}
+.ess-frevo-shell .ph-people-classic .ph-people-search { margin-inline-start: auto; }
+.ess-frevo-shell .ph-people-classic .ph-manager-card { background: linear-gradient(115deg, #fff 55%, #edf6fb); }
+.ess-frevo-shell .ph-people-classic .ph-person-avatar { color: var(--frevo-primary-strong); background: var(--frevo-tint); }
+.ess-frevo-shell .ph-people-classic .peoplehub-button { color: var(--frevo-primary-strong); border-color: #c6dceb; }
+.ess-frevo-shell .ph-people-classic .peoplehub-button:hover:not(:disabled) { background: var(--frevo-tint); }
+
+@media (max-width: 1000px) {
+  .ess-frevo-shell .ess-attendance-filters { display: none; }
+  .ess-frevo-shell .ess-attendance-filter-trigger { display: inline-flex; }
+}
+
+@media (max-width: 760px) {
+  .ess-frevo-shell .ess-attendance-records-layout { flex-basis: 355px; }
+  .ess-frevo-shell .ess-attendance-history-head { padding: 10px 12px; }
+  .ess-frevo-shell .ess-attendance-history-tools { max-width: none; }
+  .ess-frevo-shell .ph-people-classic .ph-people-search { width: 100%; }
+  .ess-frevo-shell .ess-classic-page-actions .ess-attendance-controls { justify-content: flex-start; }
+  .ess-frevo-shell .ess-classic-page-actions .ess-attendance-controls > .ant-space { width: auto; justify-content: flex-start; }
+  .ess-frevo-shell .ess-classic-page-actions .ess-attendance-controls > .ant-space:last-child > .ant-space-item { flex: 0 0 auto; }
+}

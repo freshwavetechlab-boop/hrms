@@ -7,7 +7,7 @@ import { candidateMailTemplate, mailAddressTokens, offerMailComposeError } from 
 type ComposerState = { scope: string; loading: boolean; loaded: boolean; error: string; subject: string; body: string; cc: string[]; bcc: string[]; templates: OfferMailComposeDefaults['templates']; templateId?: number; files: EntityAttachment[]; draftId?: number; uploadCount: number; locked: boolean }
 const initial = (scope: string): ComposerState => ({ scope, loading: true, loaded: false, error: '', subject: '', body: '', cc: [], bcc: [], templates: [], files: [], uploadCount: 0, locked: false })
 
-export function useRecruitmentMailComposer(clientId: number, scopeKey: string) {
+export function useRecruitmentMailComposer(clientId: number, scopeKey: string, initialText?: Pick<OfferMailComposeDefaults, 'subject' | 'body'>) {
   const scope = `${clientId}:${scopeKey}`
   const [state, setState] = useState(() => initial(scope)), [revision, setRevision] = useState(0)
   const generation = useRef(0), snapshot = useRef<OfferMailCompose | null>(null)
@@ -26,10 +26,10 @@ export function useRecruitmentMailComposer(clientId: number, scopeKey: string) {
     setState(initial(scope))
     if (clientId > 0) void getOfferMailCompose(clientId).then(result => {
       if (token !== generation.current) return
-      setState(current => ({ ...current, loading: false, loaded: result.ok, subject: result.ok ? result.data.subject : '', body: result.ok ? result.data.body : '', templates: result.ok ? result.data.templates : [], error: result.ok ? '' : result.error || 'Unable to load email settings.' }))
+      setState(current => ({ ...current, loading: false, loaded: result.ok, subject: result.ok ? initialText?.subject ?? result.data.subject : '', body: result.ok ? initialText?.body ?? result.data.body : '', templates: result.ok ? result.data.templates : [], error: result.ok ? '' : result.error || 'Unable to load email settings.' }))
     }).catch(error => { if (token === generation.current) setState(current => ({ ...current, loading: false, error: error instanceof Error ? error.message : 'Unable to load email settings.' })) })
     return () => { generation.current++ }
-  }, [clientId, scope, revision])
+  }, [clientId, scope, revision, initialText])
   const current = state.scope === scope ? state : initial(scope)
   const update = useCallback((changes: Partial<ComposerState>) => {
     if (locked.current || activeScope.current !== scope) return

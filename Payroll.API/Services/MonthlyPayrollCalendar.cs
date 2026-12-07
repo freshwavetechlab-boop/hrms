@@ -4,6 +4,13 @@ namespace Payroll.API.Services;
 
 internal static class MonthlyPayrollCalendar
 {
+    internal const string PreserveManualMonthlyUpsert = @"ON DUPLICATE KEY UPDATE
+working_days=IF(source_type='Date-wise',VALUES(working_days),working_days),
+present_days=IF(source_type='Date-wise',VALUES(present_days),present_days),
+payable_days=IF(source_type='Date-wise',VALUES(payable_days),payable_days),
+lop_days=IF(source_type='Date-wise',VALUES(lop_days),lop_days),
+remarks=IF(source_type='Date-wise',VALUES(remarks),remarks);";
+
     internal const string DateWiseMonthlyUpsert = @"ON DUPLICATE KEY UPDATE
 working_days=IF(COALESCE(source_type,'') IN ('','Monthly','Date-wise'),VALUES(working_days),working_days),
 present_days=IF(COALESCE(source_type,'') IN ('','Monthly','Date-wise'),VALUES(present_days),present_days),

@@ -1,5 +1,8 @@
 .employee-master.employee-record-page { display: flex; flex: 1; min-width: 0; min-height: 0; max-width: none; width: 100%; }
 .employee-record-workspace { width: 100%; }
+.employee-record-page:has(.employee-card-view) { flex-direction: column; }
+.employee-record-workspace.employee-card-view,
+.employee-card-view .recruitment-workspace-content { display: flex !important; flex-direction: column; }
 .employee-record-workspace .recruitment-record-card .recruitment-record-selection { grid-column: 3; grid-row: 1; }
 .employee-record-workspace .recruitment-record-card .recruitment-record-actions { grid-column: 2 / -1; grid-row: auto; max-width: none; }
 .employee-record-workspace .row-actions { flex-wrap: wrap; min-width: 0; }

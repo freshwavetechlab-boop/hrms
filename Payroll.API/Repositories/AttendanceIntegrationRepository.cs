@@ -24,7 +24,7 @@ public partial class AttendanceIntegrationRepository(IConfiguration configuratio
         [JsonObjectCreationHandling(JsonObjectCreationHandling.Populate)]
         public Dictionary<string, int> AttendancePolicyCutoffDays { get; } = new(StringComparer.OrdinalIgnoreCase);
     }
-    private class GapClient { public int Id { get; set; } public string Name { get; set; } = ""; public string? IntegrationJson { get; set; } public bool HasLocation { get; set; } public bool HasRequestType { get; set; } public bool HasWorkflow { get; set; } public bool MissingManager { get; set; } }
+    private class GapClient { public int Id { get; set; } public string Name { get; set; } = ""; public string? IntegrationJson { get; set; } public bool HasLocation { get; set; } public bool HasLeaveWorkflow { get; set; } public bool MissingManager { get; set; } }
 
     internal static async Task<IntegrationSettings> ReadAsync(MySqlConnection db, System.Data.IDbTransaction? tx, int clientId, bool locked = false)
     {
@@ -96,8 +96,7 @@ public partial class AttendanceIntegrationRepository(IConfiguration configuratio
         await using var db = Db(); await db.OpenAsync();
         var clients = await db.QueryAsync<GapClient>(@"SELECT c.Id,c.Name,JSON_EXTRACT(m.SettingsJson,'$.attendanceIntegration') IntegrationJson,
 EXISTS(SELECT 1 FROM worklocations WHERE ClientId=c.Id AND IsActive=TRUE) HasLocation,
-EXISTS(SELECT 1 FROM leave_types l JOIN leave_type_policies p ON p.leave_type_id=l.id WHERE l.client_id=c.Id AND l.is_active=TRUE AND p.attendance_action='Mark as present') HasRequestType,
-EXISTS(SELECT 1 FROM workflowmasters w JOIN workflowstages s ON s.WorkflowId=w.Id WHERE w.ResourceType IN ('LeaveRequest','AttendanceRegularization') AND w.IsActive=TRUE AND s.ApproverType='Reporting Manager' AND (w.ClientId=c.Id OR w.ClientId IS NULL)) HasWorkflow,
+EXISTS(SELECT 1 FROM workflowmasters w JOIN workflowstages s ON s.WorkflowId=w.Id WHERE w.ResourceType='LeaveRequest' AND w.IsActive=TRUE AND (w.ClientId=c.Id OR w.ClientId IS NULL)) HasLeaveWorkflow,
 EXISTS(SELECT 1 FROM employees e WHERE e.ClientId=c.Id AND e.IsActive=TRUE AND NOT EXISTS(SELECT 1 FROM authusers u WHERE u.IsActive=TRUE AND (u.Id=e.ReportingManagerUserId OR (COALESCE(e.ReportingManagerUserId,0)=0 AND u.EmployeeId=e.ReportingManagerId)))) MissingManager
 FROM clients c LEFT JOIN modulesettings m ON m.client_id=c.Id AND m.ModuleCode='leave_attendance'
 WHERE c.IsActive=TRUE AND (@ClientId IS NULL OR c.Id=@ClientId)", new { ClientId = clientId });
@@ -115,8 +114,7 @@ WHERE c.IsActive=TRUE AND (@ClientId IS NULL OR c.Id=@ClientId)", new { ClientId
                 && settings.Devices.All(d => !d.IsActive || d.TokenHash.Length == 0 || d.TokenExpiresAt is null || d.TokenExpiresAt <= DateTime.UtcNow))
                 Add("token", "Generate a punch machine API key", "A valid key is needed to sync a configured punch machine.", $"/settings/leave-attendance/geo-fencing?section=punch&panel=machines&clientId={client.Id}");
             if (!client.HasLocation) Add("location", "Add a client work location", "Needed when assigning a punch machine or a location-specific policy.", $"/settings/work-locations?clientId={client.Id}");
-            if (!client.HasRequestType) Add("regularization-type", "Configure OD / miss-punch attendance request types", "Needed to offer OD or miss-punch requests.", $"/settings/leave-attendance/leave-types?clientId={client.Id}");
-            if (!client.HasWorkflow) Add("workflow", "Configure reporting-manager approval for leave / regularization", "Used when leave or attendance requests need manager approval.", $"/workflows/workflow-setup?clientId={client.Id}");
+            if (!client.HasLeaveWorkflow) Add("workflow", "Configure leave request approval", "Used to route ordinary leave requests to a configured approver.", $"/workflows/workflow-setup?clientId={client.Id}");
             if (client.MissingManager) Add("manager", "Assign active reporting-manager accounts to employees", "Needed when a request is routed to an employee’s reporting manager.", $"/employees/master?clientId={client.Id}");
         }
         return gaps;

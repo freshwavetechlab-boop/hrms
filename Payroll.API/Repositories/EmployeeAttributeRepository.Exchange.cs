@@ -31,32 +31,43 @@ public sealed partial class EmployeeAttributeRepository
         return "";
     }
 
+    internal static bool CanExchange(AuthUser user, int clientId) =>
+        ClientAccess(user, clientId) && HasPermission(user, "employees.view", "employees.manage", "reports.view", "settings.manage", "security.manage");
+
     public async Task<EmployeeFieldExchange> ExchangeAsync(int clientId, AuthUser user, bool includeValues = true)
     {
-        if (!ClientAccess(user, clientId) || !HasPermission(user, "employees.view", "employees.manage", "reports.view", "settings.manage", "security.manage"))
+        if (!CanExchange(user, clientId))
             throw new UnauthorizedAccessException();
         await using var db = Db(); await db.OpenAsync();
         var forms = await ExchangeFormsAsync(db, clientId);
         var columns = Columns(forms);
+        return new(forms, columns, includeValues ? await ReadExchangeValuesAsync(db, clientId, columns) : []);
+    }
+
+    internal static async Task<Dictionary<int, Dictionary<string, string>>> ReadExchangeValuesAsync(
+        MySqlConnection db, int clientId, List<EmployeeFieldColumn> columns, int[]? employeeIds = null, MySqlTransaction? transaction = null)
+    {
+        if (columns.Count == 0 || employeeIds is { Length: 0 }) return [];
         var columnByIdentity = columns.ToDictionary(column => $"{column.FormDefinitionId}:{column.InfotypeCode}:{column.Field.StableFieldCode}", StringComparer.OrdinalIgnoreCase);
         var data = new Dictionary<int, Dictionary<string, string>>();
-        if (!includeValues || columns.Count == 0) return new(forms, columns, data);
         // Read each latest effective submission once, including fields from earlier published versions.
-        var submissions = (await db.QueryAsync<ExchangeSubmission>(@"SELECT s.Id,s.EntityId EmployeeId,v.FormDefinitionId,COALESCE(s.EmployeeInfotypeCode,'0002') InfotypeCode
+        var limitEmployees = employeeIds is null ? "" : " AND s.EntityId IN @EmployeeIds";
+        var submissions = (await db.QueryAsync<ExchangeSubmission>($@"SELECT s.Id,s.EntityId EmployeeId,v.FormDefinitionId,COALESCE(s.EmployeeInfotypeCode,'0002') InfotypeCode
 FROM form_submissions s JOIN form_versions v ON v.Id=s.FormVersionId JOIN employees e ON e.Id=s.EntityId AND e.ClientId=s.ClientId
 WHERE s.ClientId=@ClientId AND s.EntityType='EMPLOYEE' AND s.Status='Submitted' AND v.FormDefinitionId IN @FormIds
 AND COALESCE(s.EffectiveFromUtc,s.SubmittedAtUtc,s.StartedAtUtc)<=UTC_TIMESTAMP(6)
-AND (s.EffectiveToUtc IS NULL OR s.EffectiveToUtc>UTC_TIMESTAMP(6))
-ORDER BY COALESCE(s.EffectiveFromUtc,s.SubmittedAtUtc,s.StartedAtUtc) DESC,s.Id DESC", new { ClientId = clientId, FormIds = forms.Select(form => form.FormDefinitionId).Distinct().ToArray() }))
+AND (s.EffectiveToUtc IS NULL OR s.EffectiveToUtc>UTC_TIMESTAMP(6)){limitEmployees}
+ORDER BY COALESCE(s.EffectiveFromUtc,s.SubmittedAtUtc,s.StartedAtUtc) DESC,s.Id DESC", new { ClientId = clientId, FormIds = columns.Select(column => column.FormDefinitionId).Distinct().ToArray(), EmployeeIds = employeeIds }, transaction))
             .DistinctBy(row => (row.EmployeeId, row.FormDefinitionId, row.InfotypeCode)).ToDictionary(row => row.Id);
         if (submissions.Count > 0)
         {
             var ids = submissions.Keys.ToArray();
-            var cells = await db.QueryAsync<ExchangeCell>(@"SELECT v.SubmissionId,f.StableFieldCode,
+            var limitFields = employeeIds is null ? "" : " AND f.StableFieldCode IN @FieldCodes";
+            var cells = await db.QueryAsync<ExchangeCell>($@"SELECT v.SubmissionId,f.StableFieldCode,
 COALESCE(v.TextValue,CAST(v.IntegerValue AS CHAR),CAST(v.DecimalValue AS CHAR),DATE_FORMAT(v.DateValue,'%Y-%m-%d'),DATE_FORMAT(v.DateTimeValue,'%Y-%m-%dT%H:%i:%sZ'),IF(v.BooleanValue IS NULL,NULL,IF(v.BooleanValue,'TRUE','FALSE')),'') Value
-FROM form_submission_values v JOIN form_fields f ON f.Id=v.FieldId WHERE v.SubmissionId IN @Ids
-UNION ALL SELECT v.SubmissionId,f.StableFieldCode,o.OptionCode FROM form_submission_selected_options v JOIN form_fields f ON f.Id=v.FieldId JOIN form_field_options o ON o.Id=v.OptionId WHERE v.SubmissionId IN @Ids
-UNION ALL SELECT v.SubmissionId,f.StableFieldCode,v.SelectedValue FROM form_submission_lookup_values v JOIN form_fields f ON f.Id=v.FieldId WHERE v.SubmissionId IN @Ids", new { Ids = ids });
+FROM form_submission_values v JOIN form_fields f ON f.Id=v.FieldId WHERE v.SubmissionId IN @Ids{limitFields}
+UNION ALL SELECT v.SubmissionId,f.StableFieldCode,o.OptionCode FROM form_submission_selected_options v JOIN form_fields f ON f.Id=v.FieldId JOIN form_field_options o ON o.Id=v.OptionId WHERE v.SubmissionId IN @Ids{limitFields}
+UNION ALL SELECT v.SubmissionId,f.StableFieldCode,v.SelectedValue FROM form_submission_lookup_values v JOIN form_fields f ON f.Id=v.FieldId WHERE v.SubmissionId IN @Ids{limitFields}", new { Ids = ids, FieldCodes = columns.Select(c => c.Field.StableFieldCode).Distinct().ToArray() }, transaction);
             foreach (var group in cells.GroupBy(cell => (cell.SubmissionId, cell.StableFieldCode)))
             {
                 var submission = submissions[group.Key.SubmissionId];
@@ -66,7 +77,7 @@ UNION ALL SELECT v.SubmissionId,f.StableFieldCode,v.SelectedValue FROM form_subm
                 values[column.Code] = string.Join("; ", group.Select(cell => cell.Value));
             }
         }
-        return new(forms, columns, data);
+        return data;
     }
 
     internal static List<EmployeeFieldColumn> Columns(IEnumerable<EmployeeAttributeForm> forms) => forms.SelectMany(form => form.Sections.SelectMany(section => section.Fields)

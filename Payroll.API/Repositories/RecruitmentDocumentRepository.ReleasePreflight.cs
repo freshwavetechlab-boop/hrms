@@ -84,7 +84,7 @@ WHERE r.ClientId=@ClientId AND r.Id IN @Ids ORDER BY r.Id
                 var offerNumber = row.OfferNumber.Length > 0 ? row.OfferNumber : NewOfferNumber(client.Code, india.Year, row.Id);
                 PrepareReleaseValues(row, values, client.Name, organization?.Name ?? "", offerNumber);
                 values["offerDate"] = india.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture);
-                var rendered = pdf.Create(template.BodyTemplate, values, logo, draft: false, signatureAndStamp: asset?.Bytes);
+                var rendered = pdf.Create(template.BodyTemplate, values, logo, draft: false, signatureAndStamp: asset?.Bytes, salaryBreakdown: OfferSalaryLines(values));
                 if (rendered.Bytes is null) check.Issues.Add(rendered.Error);
                 else if (rendered.Bytes.Length > MaximumOfferPdfBytes) check.Issues.Add("The released PDF would exceed 10 MB. Reduce the signature image size.");
                 else if (checkArchiveSize) bytes += rendered.Bytes.Length;

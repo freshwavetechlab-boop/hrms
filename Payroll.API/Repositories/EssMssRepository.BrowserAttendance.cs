@@ -30,7 +30,7 @@ public partial class EssMssRepository
         }
         var browser = new BrowserPunchContext(user.Id, user.Email, confirmed.EmployeeId!.Value, confirmed.ClientId!.Value);
         AttendancePunchValidationResponse result;
-        if (record) result = await RecordAttendancePunchAsync(browser.EmployeeId, browser.ClientId, request, browser);
+        if (record) result = await RecordAttendancePunchAsync(browser.EmployeeId, browser.ClientId, request, browser, browser.UserId);
         else
         {
             await using var db = Connection(); await db.OpenAsync();

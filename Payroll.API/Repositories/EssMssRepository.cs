@@ -87,8 +87,8 @@ LEFT JOIN (
         GROUP BY employee_id,leave_type_id
     ) latest ON latest.employee_id=b1.employee_id AND latest.leave_type_id=b1.leave_type_id AND latest.balance_date=b1.balance_date
 ) b ON b.employee_id=e.Id AND b.leave_type_id=lt.Id
-WHERE e.Id=@EmployeeId AND (@ClientId IS NULL OR e.ClientId=@ClientId)
-ORDER BY lt.Name", new { EmployeeId = employeeId, ClientId = clientId });
+WHERE e.Id=@EmployeeId AND (@ClientId IS NULL OR e.ClientId=@ClientId) AND lt.code<>@DefaultCode
+ORDER BY lt.Name", new { EmployeeId = employeeId, ClientId = clientId, DefaultCode = DefaultRegularizationCode });
     }
 
     public async Task<EssProfile?> GetProfileAsync(int employeeId, int? clientId)
@@ -239,10 +239,30 @@ WHERE s.Id=@Id", new { Id = id }, tx);
         if (dayType != "Full Day" && from.Date != to.Date) return (null, "Half-day leave can be applied for one date only.");
         var days = dayType == "Full Day" ? (decimal)(to.Date - from.Date).TotalDays + 1 : 0.5m;
         if (string.IsNullOrWhiteSpace(request.Reason) || request.Reason.Length > 1000) return (null, "Enter a reason, up to 1000 characters.");
+        var builtIn = string.Equals(request.LeaveCode, DefaultRegularizationCode, StringComparison.OrdinalIgnoreCase)
+            || request.RegularizationKind is not null && string.IsNullOrWhiteSpace(request.LeaveCode);
+        if (builtIn && request.RegularizationKind is not ("MissPunch" or "OD")) return (null, "Select Miss punch or Outdoor duty in Attendance.");
         await using var db = Connection(); await db.OpenAsync();
+        var regularizationClientId = await db.ExecuteScalarAsync<int?>("""
+            SELECT e.ClientId FROM employees e
+            WHERE e.Id=@EmployeeId AND e.IsActive=TRUE AND (@ClientId IS NULL OR e.ClientId=@ClientId)
+              AND (@Explicit OR EXISTS(SELECT 1 FROM leave_types l JOIN leave_type_policies p ON p.leave_type_id=l.id
+                WHERE l.client_id=e.ClientId AND l.code=@LeaveCode AND l.is_active=TRUE AND p.attendance_action='Mark as present'))
+            """, new { EmployeeId = employeeId, ClientId = clientId, request.LeaveCode, Explicit = request.RegularizationKind is not null });
         await using var tx = await db.BeginTransactionAsync();
+        if (regularizationClientId.HasValue && await db.ExecuteScalarAsync<int?>("SELECT Id FROM clients WHERE Id=@Id AND IsActive=TRUE FOR UPDATE", new { Id = regularizationClientId.Value }, tx) is null)
+            return (null, "The attendance client is unavailable.");
+        clientId = regularizationClientId ?? clientId;
         if (await db.ExecuteScalarAsync<int?>("SELECT Id FROM employees WHERE Id=@EmployeeId AND IsActive=TRUE AND (@ClientId IS NULL OR ClientId=@ClientId) FOR UPDATE", new { EmployeeId = employeeId, ClientId = clientId }, tx) is null) return (null, "Active employee mapping is unavailable.");
-        var leave = await db.QueryFirstOrDefaultAsync<EssLeaveSelection>(@"SELECT lt.Id,e.ClientId,lt.Name,lt.Code,lt.Type,COALESCE(b.balance_count,0) Balance,COALESCE(p.allow_negative_leave_balance,FALSE) AllowNegativeLeaveBalance,COALESCE(p.allow_half_day,TRUE) AllowHalfDay,COALESCE(p.attendance_action,'Mark as leave') AttendanceAction
+        if (builtIn)
+        {
+            if (regularizationClientId is not int resolvedClient) return (null, "Active employee mapping is unavailable.");
+            if (await db.ExecuteScalarAsync<int>("SELECT COUNT(*) " + CustomRegularizationTypes, new { ClientId = resolvedClient, DefaultCode = DefaultRegularizationCode }, tx) > 0)
+                return (null, "Select a configured attendance request type. Refresh the form to see the available types.");
+            if (!await ResolveDefaultRegularizationTypeAsync(db, tx, resolvedClient)) return (null, "The default attendance request type needs HR review.");
+            request.LeaveCode = DefaultRegularizationCode;
+        }
+        var leave = await db.QueryFirstOrDefaultAsync<EssLeaveSelection>(@"SELECT lt.Id,e.ClientId,e.EmployeeCode,TRIM(CONCAT_WS(' ',e.FirstName,e.LastName)) EmployeeName,lt.Name,lt.Code,lt.Type,COALESCE(b.balance_count,0) Balance,COALESCE(p.allow_negative_leave_balance,FALSE) AllowNegativeLeaveBalance,COALESCE(p.allow_half_day,TRUE) AllowHalfDay,COALESCE(p.attendance_action,'Mark as leave') AttendanceAction
 FROM employees e
 JOIN leave_types lt ON lt.client_id=e.ClientId AND lt.code=@Code AND lt.is_active=TRUE
 LEFT JOIN leave_type_policies p ON p.leave_type_id=lt.Id
@@ -277,8 +297,9 @@ LIMIT 1", new { EmployeeId = employeeId, ClientId = clientId, Code = request.Lea
         if (!marksPresent && (request.RegularizationKind is not null || request.CheckInTime is not null || request.CheckOutTime is not null)) return (null, "Choose a leave type configured to mark attendance as present for regularization.");
         if (marksPresent)
         {
-            var settings = await db.QueryFirstOrDefaultAsync<AttendanceSettings>(@"SELECT id Id,allow_regularization_requests AllowRegularizationRequests,regularization_window RegularizationWindow,past_days_allowed PastDaysAllowed,restrict_regularization_requests_per_month RestrictRegularizationRequestsPerMonth,max_regularization_requests_per_month MaxRegularizationRequestsPerMonth FROM attendance_settings WHERE client_id=@ClientId", new { ClientId = leave.ClientId }, tx);
-            if (settings is null || !settings.AllowRegularizationRequests) return (null, "Attendance regularization is disabled or not configured for this client.");
+            if (regularizationClientId != leave.ClientId) return (null, "The attendance request type changed. Refresh the form and try again.");
+            var settings = await db.QueryFirstOrDefaultAsync<AttendanceSettings>(AttendanceShiftResolver.SettingsSql, new { ClientId = leave.ClientId }, tx) ?? new AttendanceSettings();
+            if (!settings.AllowRegularizationRequests) return (null, "Attendance regularization is disabled for this client.");
             var today = AttendanceNow().Date;
             if (to.Date > today) return (null, "Regularization cannot be requested for future attendance.");
             if (settings.RegularizationWindow == "Limited by past days" && from.Date < today.AddDays(-settings.PastDaysAllowed)) return (null, "Selected attendance date is outside the allowed regularization window.");
@@ -288,26 +309,37 @@ LIMIT 1", new { EmployeeId = employeeId, ClientId = clientId, Code = request.Lea
             if (kind == "OD" && (request.CheckInTime is not null || request.CheckOutTime is not null)) return (null, "OD requests do not accept punch-time corrections.");
             var rules = (await AttendanceIntegrationRepository.ReadAsync(db, tx, leave.ClientId)).Rules;
             var limit = kind == "OD" ? rules.MonthlyOdLimit : rules.MonthlyMissPunchLimit;
-            if (limit is null) return (null, $"Configure the monthly {kind} limit in client attendance settings first.");
             if (from.Year != to.Year || from.Month != to.Month) return (null, "Request regularization for one month at a time.");
-            var counts = await db.QuerySingleAsync<(int Total, int Kind)>(@"SELECT COUNT(*) Total,COALESCE(SUM(CASE WHEN COALESCE((SELECT JSON_UNQUOTE(JSON_EXTRACT(i.PayloadJson,'$.RegularizationKind')) FROM workflowinstances i WHERE i.ResourceType IN ('LeaveRequest','AttendanceRegularization') AND i.ResourceId=CAST(r.Id AS CHAR) ORDER BY i.Id DESC LIMIT 1),IF(lt.code='OD','OD','MissPunch'))=@Kind THEN 1 ELSE 0 END),0) Kind
+            if (limit.HasValue || settings.RestrictRegularizationRequestsPerMonth)
+            {
+                var counts = await db.QuerySingleAsync<(int Total, int Kind)>(@"SELECT COUNT(*) Total,COALESCE(SUM(CASE WHEN COALESCE((SELECT JSON_UNQUOTE(JSON_EXTRACT(i.PayloadJson,'$.RegularizationKind')) FROM workflowinstances i WHERE i.ResourceType IN ('LeaveRequest','AttendanceRegularization') AND i.ResourceId=CAST(r.Id AS CHAR) ORDER BY i.Id DESC LIMIT 1),IF(lt.code='OD','OD','MissPunch'))=@Kind THEN 1 ELSE 0 END),0) Kind
 FROM essleaverequests r JOIN leave_types lt ON lt.id=r.LeaveTypeId JOIN leave_type_policies p ON p.leave_type_id=lt.id AND p.attendance_action='Mark as present'
 WHERE r.EmployeeId=@EmployeeId AND r.ClientId=@ClientId AND r.Status IN ('Pending Approval','Approved') AND r.FromDate>=@Start AND r.FromDate<@End", new { EmployeeId = employeeId, ClientId = leave.ClientId, Kind = kind, Start = new DateTime(from.Year, from.Month, 1), End = new DateTime(from.Year, from.Month, 1).AddMonths(1) }, tx);
-            if (counts.Kind >= limit || settings.RestrictRegularizationRequestsPerMonth && counts.Total >= settings.MaxRegularizationRequestsPerMonth) return (null, "Monthly regularization request limit has been reached.");
+                if (limit is int cap && counts.Kind >= cap || settings.RestrictRegularizationRequestsPerMonth && counts.Total >= settings.MaxRegularizationRequestsPerMonth) return (null, "Monthly regularization request limit has been reached.");
+            }
             if (await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM essleaverequests WHERE EmployeeId=@EmployeeId AND ClientId=@ClientId AND Status IN ('Pending Approval','Approved') AND FromDate<=@ToDate AND ToDate>=@FromDate", new { EmployeeId = employeeId, ClientId = leave.ClientId, FromDate = from.Date, ToDate = to.Date }, tx) > 0) return (null, "A pending or approved leave / regularization request already covers this date.");
             if (kind == "MissPunch" && (from.Date != to.Date || request.CheckInTime is null || request.CheckOutTime is null || request.CheckInTime == request.CheckOutTime)) return (null, "Miss-punch correction requires one date and different check-in / check-out times.");
             if (request.CheckInTime is TimeSpan ci && (ci < TimeSpan.Zero || ci >= TimeSpan.FromDays(1)) || request.CheckOutTime is TimeSpan co && (co < TimeSpan.Zero || co >= TimeSpan.FromDays(1))) return (null, "Select valid correction times.");
+            var employmentError = await EmployeeAttendanceEligibility.ValidateDatesAsync(db, tx, leave.ClientId,
+                Enumerable.Range(0, (to.Date - from.Date).Days + 1).Select(offset => (employeeId, from.Date.AddDays(offset))));
+            if (employmentError is not null) return (null, employmentError);
         }
         var isPaidLeave = !marksPresent && leave.Type.Equals("Paid", StringComparison.OrdinalIgnoreCase) && !leave.Code.Equals("LWP", StringComparison.OrdinalIgnoreCase);
         if (isPaidLeave && !leave.AllowNegativeLeaveBalance && days > leave.Balance) return (null, "Requested days exceed the available leave balance.");
         if (await IsLeavePeriodLockedAsync(db, tx, leave.ClientId, employeeId, from, to)) return (null, "Attendance belongs to a submitted or completed payroll period.");
         var id = await db.ExecuteScalarAsync<long>(@"INSERT INTO essleaverequests (EmployeeId,ClientId,LeaveTypeId,FromDate,ToDate,DayType,Days,Reason,Status) VALUES (@EmployeeId,@ClientId,@LeaveTypeId,@FromDate,@ToDate,@DayType,@Days,@Reason,'Pending Approval'); SELECT LAST_INSERT_ID();", new { EmployeeId = employeeId, ClientId = leave.ClientId, LeaveTypeId = leave.Id, FromDate = from.Date, ToDate = to.Date, DayType = dayType, Days = days, Reason = request.Reason.Trim() }, tx);
         var result = new EssLeaveRequest { Id = id, LeaveCode = request.LeaveCode, LeaveType = leave.Name, FromDate = from.Date, ToDate = to.Date, DayType = dayType, Days = days, Reason = request.Reason, Status = "Pending Approval", CreatedAt = DateTime.UtcNow };
-        var workflow = await db.QueryFirstOrDefaultAsync<WorkflowMaster>("SELECT * FROM workflowmasters WHERE IsActive=TRUE AND (ClientId=@ClientId OR ClientId IS NULL) AND (ResourceType='LeaveRequest' OR (@Regularization AND ResourceType='AttendanceRegularization')) ORDER BY ClientId IS NULL,ResourceType='AttendanceRegularization' DESC,Id LIMIT 1", new { ClientId = leave.ClientId, Regularization = marksPresent }, tx);
+        var workflow = marksPresent
+            ? await ManagerAttendanceApproval.ResolveRegularizationWorkflowAsync(db, tx, leave.ClientId)
+            : await db.QueryFirstOrDefaultAsync<WorkflowMaster>("SELECT * FROM workflowmasters WHERE IsActive=TRUE AND Code<>@ManagedCode AND (ClientId=@ClientId OR ClientId IS NULL) AND ResourceType='LeaveRequest' ORDER BY ClientId IS NULL,Id LIMIT 1", new { ClientId = leave.ClientId, ManagedCode = ManagerAttendanceApproval.RegularizationCode }, tx);
+        var useReportingManager = marksPresent && ManagerAttendanceApproval.IsManagedCode(workflow?.Code);
+        var managerId = useReportingManager ? await ManagerAttendanceApproval.ManagerIdAsync(db, tx, leave.ClientId, employeeId) : null;
+        if (useReportingManager && (!managerId.HasValue || managerId == requestorUserId))
+            return (null, "Ask HR to assign an active reporting manager to your employee profile before submitting this correction.");
         if (workflows is not null && requestorUserId is int actor && workflow is not null)
         {
-            var payload = System.Text.Json.JsonSerializer.Serialize(new { result.Id, result.LeaveCode, result.LeaveType, result.FromDate, result.ToDate, result.DayType, result.Days, result.Reason, EmployeeId = employeeId, ClientId = leave.ClientId, request.RegularizationKind, request.CheckInTime, request.CheckOutTime });
-            if (await workflows.StartInTransactionAsync(db, tx, new StartWorkflowRequest { WorkflowId = workflow.Id, ResourceType = workflow.ResourceType, ResourceId = id.ToString(), PayloadJson = payload }, actor) is null) return (null, "Configure an active workflow and reporting-manager approver before submitting this request.");
+            var payload = System.Text.Json.JsonSerializer.Serialize(new { result.Id, result.LeaveCode, result.LeaveType, result.FromDate, result.ToDate, result.DayType, result.Days, result.Reason, EmployeeId = employeeId, leave.EmployeeCode, leave.EmployeeName, ClientId = leave.ClientId, request.RegularizationKind, request.CheckInTime, request.CheckOutTime });
+            if (await workflows.StartInTransactionAsync(db, tx, new StartWorkflowRequest { WorkflowId = workflow.Id, ResourceType = workflow.ResourceType, ResourceId = id.ToString(), PayloadJson = payload }, actor, expectedClientId: leave.ClientId, attendanceManagerId: managerId) is null) return (null, "Configure an active workflow and reporting-manager approver before submitting this request.");
         }
         else if (marksPresent) return (null, "Configure regularization approval workflow and the employee's reporting manager first.");
         await tx.CommitAsync();
@@ -1029,7 +1061,9 @@ WHERE c.Id=@Id", new { Id = id, Status = status, PayrollStatus = payrollStatus }
 FROM essleaverequests r
 JOIN workflowinstances w ON w.ResourceType IN ('LeaveRequest','AttendanceRegularization') AND w.ResourceId=CAST(r.Id AS CHAR)
 WHERE w.Status IN ('Approved','Rejected','Sent Back') AND r.Status<>w.Status
-ORDER BY r.Id;")).ToList();
+AND NOT EXISTS (SELECT 1 FROM workflowinstances owned JOIN workflowmasters route ON route.Id=owned.WorkflowId
+    WHERE owned.ResourceType=@Resource AND owned.ResourceId=w.ResourceId AND route.Code=@Code AND owned.Id<>w.Id)
+ORDER BY r.Id;", new { Resource=ManagerAttendanceApproval.RegularizationResource, Code=ManagerAttendanceApproval.RegularizationCode })).ToList();
         await ReconcileOpenLeaveWorkflowRowsAsync(rows.Select(row => (row.Id.ToString(), row.Status)), SyncLeaveWorkflowStatusAsync);
     }
 
@@ -1070,11 +1104,13 @@ WHERE r.Id=@RequestId", new { RequestId = requestId }, tx);
         if (lockedError is not null) throw new AttendancePeriodLockedException(lockedError);
 
         var marksPresent = row.AttendanceAction.Equals("Mark as present", StringComparison.OrdinalIgnoreCase);
+        var preserveManualMonthly = false;
         CreateEssLeaveRequest? correction = null;
         if (marksPresent)
         {
-            var payload = await db.ExecuteScalarAsync<string?>("SELECT PayloadJson FROM workflowinstances WHERE ResourceType IN ('LeaveRequest','AttendanceRegularization') AND ResourceId=@Id AND Status='Approved' ORDER BY Id DESC LIMIT 1", new { Id = row.Id.ToString() }, tx);
-            if (!string.IsNullOrWhiteSpace(payload)) correction = System.Text.Json.JsonSerializer.Deserialize<CreateEssLeaveRequest>(payload, new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            var source = await db.QueryFirstOrDefaultAsync<(string Payload, string Code)>("SELECT i.PayloadJson,m.Code FROM workflowinstances i JOIN workflowmasters m ON m.Id=i.WorkflowId WHERE i.ResourceType IN ('LeaveRequest','AttendanceRegularization') AND i.ResourceId=@Id AND i.Status='Approved' ORDER BY (m.Code=@Code) DESC,i.Id DESC LIMIT 1", new { Id = row.Id.ToString(), Code=ManagerAttendanceApproval.RegularizationCode }, tx);
+            preserveManualMonthly = row.LeaveCode == DefaultRegularizationCode || ManagerAttendanceApproval.IsManagedCode(source.Code);
+            if (!string.IsNullOrWhiteSpace(source.Payload)) correction = System.Text.Json.JsonSerializer.Deserialize<CreateEssLeaveRequest>(source.Payload, new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
         }
         var deductsBalance = !marksPresent && row.LeaveTypeKind.Equals("Paid", StringComparison.OrdinalIgnoreCase) && !row.LeaveCode.Equals("LWP", StringComparison.OrdinalIgnoreCase);
         if (deductsBalance)
@@ -1141,9 +1177,9 @@ remarks=VALUES(remarks);", new
             var cycle = ResolveAttendanceCycle(date, policy?.AttendanceCycleStartDay ?? 1, policy?.AttendanceCycleEndDay ?? 31);
             rollupCycles.TryAdd(cycle.Month, cycle);
         }
-        if (!await WeeklyOffAttendanceService.TryRollupAsync(db, tx, row.ClientId, [row.EmployeeId], row.FromDate.Date, row.ToDate.Date))
+        if (!await WeeklyOffAttendanceService.TryRollupAsync(db, tx, row.ClientId, [row.EmployeeId], row.FromDate.Date, row.ToDate.Date, preserveManualMonthly))
             foreach (var cycle in rollupCycles.Values)
-                await RollupApprovedLeaveAttendanceAsync(db, tx, row.ClientId, row.EmployeeId, cycle);
+                await RollupApprovedLeaveAttendanceAsync(db, tx, row.ClientId, row.EmployeeId, cycle, preserveManualMonthly);
     }
 
     private async Task<EssTravelAdvance?> GetTravelAdvanceAsync(long id)
@@ -1327,10 +1363,10 @@ WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = @Table AND INDEX_NAME = @Index"
         return await ValidateAttendancePunchAsync(db, null, identity.ClientId, employeeId, request, capturedAt);
     }
 
-    public async Task<AttendancePunchValidationResponse> RecordAttendancePunchAsync(int employeeId, int? clientId, ValidateAttendancePunchRequest request)
-        => await RecordAttendancePunchAsync(employeeId, clientId, request, null);
+    public Task<AttendancePunchValidationResponse> RecordAttendancePunchAsync(int employeeId, int? clientId, ValidateAttendancePunchRequest request, int actorUserId = 0)
+        => RecordAttendancePunchAsync(employeeId, clientId, request, null, actorUserId);
 
-    private async Task<AttendancePunchValidationResponse> RecordAttendancePunchAsync(int employeeId, int? clientId, ValidateAttendancePunchRequest request, BrowserPunchContext? browser)
+    private async Task<AttendancePunchValidationResponse> RecordAttendancePunchAsync(int employeeId, int? clientId, ValidateAttendancePunchRequest request, BrowserPunchContext? browser, int actorUserId)
     {
         await using var db = Connection();
         await db.OpenAsync();
@@ -1351,6 +1387,8 @@ LIMIT 1;", new { identity.ClientId, EmployeeId = employeeId, ClientRequestId = c
             {
                 if (!string.Equals(existing.Action, action, StringComparison.OrdinalIgnoreCase))
                     return Block("IdempotencyKeyConflict", "This attendance request id was already used for a different action.", "RefreshAttendance");
+                if (existing.Decision == SupersededPunchDecision)
+                    return Block("PunchSuperseded", "Your attendance was reset by an administrator. Refresh attendance and start a new punch.", "RefreshAttendance");
                 var replayState = await GetAttendanceStateAsync(db, transaction, identity.ClientId, employeeId, existing.CapturedAt, true);
                 await transaction.CommitAsync();
                 return new AttendancePunchValidationResponse
@@ -1360,7 +1398,12 @@ LIMIT 1;", new { identity.ClientId, EmployeeId = employeeId, ClientRequestId = c
                     PunchId = existing.Id,
                     Status = "IdempotentReplay",
                     Decision = existing.Decision,
-                    Message = "Attendance was already recorded for this request.",
+                    RequiresApproval = existing.Decision is "AwaitingCheckOut" or "AwaitingManager",
+                    Message = existing.Decision switch {
+                        "AwaitingCheckOut" => "Check-in already recorded. Punch out to submit attendance for approval.",
+                        "AwaitingManager" => "Attendance already submitted to your reporting manager.",
+                        _ => "Attendance was already recorded for this request."
+                    },
                     NextAction = "ShowSuccess",
                     NextExpectedAction = replayState.NextExpectedAction,
                     IdempotentReplay = true,
@@ -1383,7 +1426,39 @@ LIMIT 1;", new { identity.ClientId, EmployeeId = employeeId, ClientRequestId = c
             return validation;
         }
 
-        var decision = validation.RequiresReason ? "AcceptedWithReason" : "Accepted";
+        var approvalWorkflow = await ManagerAttendanceApproval.WorkflowIdAsync(db, transaction, identity.ClientId, ManagerAttendanceApproval.PunchResource);
+        ExistingAttendancePunch? checkIn = null;
+        if (action == "CheckOut")
+        {
+            var resolver = await AttendanceShiftResolver.LoadAsync(db, transaction, identity.ClientId, employeeId);
+            var bounds = resolver.Bounds(employeeId, validation.AttendanceDate!.Value);
+            checkIn = await db.QueryFirstOrDefaultAsync<ExistingAttendancePunch>("""
+                SELECT id Id,captured_at CapturedAt,decision Decision FROM employee_attendance_punches
+                WHERE client_id=@ClientId AND employee_id=@employeeId AND action='CheckIn'
+                  AND captured_at>=@Start AND captured_at<=@capturedAt
+                  AND decision IN ('AwaitingCheckOut','Accepted','AcceptedWithReason','SubmittedWithReason')
+                ORDER BY captured_at DESC,id DESC LIMIT 1
+                """, new { identity.ClientId, employeeId, bounds.Start, capturedAt }, transaction);
+            // A rule change applies to new pairs. Finish an open managed pair on its original route.
+            if (approvalWorkflow is null && checkIn?.Decision == "AwaitingCheckOut")
+            {
+                approvalWorkflow = await ManagerAttendanceApproval.WorkflowIdAsync(db, transaction, identity.ClientId, ManagerAttendanceApproval.PunchResource, includeDisabled: true);
+                if (approvalWorkflow is null)
+                    return Block("ApprovalUnavailable", "The approval rule for this check-in is missing. Ask HR to restore it or request regularization.", "ContactHR");
+            }
+            if (approvalWorkflow is not null && (checkIn is null || checkIn.CapturedAt >= capturedAt))
+                return Block("CheckInRequired", "A matching earlier check-in is required. Request attendance regularization for a missing punch.", "RequestRegularization");
+        }
+        int? managerId = null;
+        if (approvalWorkflow is not null)
+        {
+            managerId = await ManagerAttendanceApproval.ManagerIdAsync(db, transaction, identity.ClientId, employeeId);
+            if (actorUserId <= 0 || managerId is null || managerId == actorUserId)
+                return Block("ReportingManagerRequired", "Ask HR to assign an active reporting manager, then submit this punch again.", "ContactHR");
+        }
+
+        var decision = approvalWorkflow is null ? (validation.RequiresReason ? "AcceptedWithReason" : "Accepted")
+            : action == "CheckIn" ? "AwaitingCheckOut" : "AwaitingManager";
         var punchId = await db.ExecuteScalarAsync<long>(@"INSERT INTO employee_attendance_punches
  (client_id, employee_id, client_request_id, action, captured_at, latitude, longitude, accuracy_meters, geo_fence_rule_id, distance_meters, effective_radius_meters, outside_by_meters, validation_status, decision, reason, face_verified, face_match_score, liveness_score, face_provider, face_reference_id, device_id, network_type, app_version, camera_capture_confirmed, biometric_confirmed, device_model, os_version)
  VALUES
@@ -1414,7 +1489,16 @@ SELECT LAST_INSERT_ID();", new
             OsVersion = CleanText(request.OsVersion, "")
         }, transaction);
 
-        var state = await ProjectAcceptedPunchAsync(db, transaction, identity.ClientId, employeeId, action, capturedAt);
+        if (approvalWorkflow is int workflowId && action == "CheckOut")
+        {
+            var submitted = await SubmitPunchPairAsync(db, transaction, identity.ClientId, employeeId, actorUserId, managerId!.Value,
+                workflowId, validation.AttendanceDate!.Value, checkIn!, punchId, capturedAt, request.Reason);
+            if (!submitted)
+                return Block("ApprovalUnavailable", "The reporting manager or approval setting changed. Refresh and submit this punch again.", "RefreshAttendance");
+        }
+        var state = approvalWorkflow is null
+            ? await ProjectAcceptedPunchAsync(db, transaction, identity.ClientId, employeeId, action, capturedAt)
+            : await GetAttendanceStateAsync(db, transaction, identity.ClientId, employeeId, capturedAt, true);
         if (browser is not null)
             await db.ExecuteAsync(@"INSERT INTO auditlogs (UserId,UserEmail,Action,Resource,Method,Path,StatusCode,IpAddress,UserAgent,DetailsJson)
 VALUES (@UserId,@Email,'attendance.browser.session-confirmed','AttendancePunch','POST','/api/ess/attendance/punch/browser',201,'','ESS browser attendance',CAST(@Details AS JSON))",
@@ -1423,6 +1507,11 @@ VALUES (@UserId,@Email,'attendance.browser.session-confirmed','AttendancePunch',
         validation.PunchRecorded = true;
         validation.PunchId = punchId;
         validation.Decision = decision;
+        if (approvalWorkflow is not null)
+        {
+            validation.RequiresApproval = true;
+            validation.Message = action == "CheckIn" ? "Check-in recorded. Punch out to send attendance to your reporting manager." : "Punches sent to your reporting manager for approval.";
+        }
         validation.AttendanceDate = state.AttendanceDate;
         validation.NextAction = "ShowSuccess";
         validation.NextExpectedAction = state.NextExpectedAction;
@@ -1480,11 +1569,6 @@ VALUES (@UserId,@Email,'attendance.browser.session-confirmed','AttendancePunch',
             return Block("AlreadyCheckedOut", "Punch Out is already complete for this date.", "RefreshAttendance");
 
         var rules = await GetApplicableGeoFenceRulesAsync(db, transaction, employeeId, clientId, capturedAt);
-        // A browser without an applicable fence records the device's reported
-        // uncertainty as-is. Configured fences retain the existing precise-GPS
-        // requirement, so a coarse reading cannot enlarge the permitted area.
-        if (browser is not null && rules.Count > 0 && request.AccuracyMeters > 100)
-            return Block("LocationAccuracyTooLow", "A precise GPS reading within 100 meters is required for this attendance geofence.", "RetryLocation");
         if (rules.Count == 0)
             return new AttendancePunchValidationResponse
             {
@@ -1524,6 +1608,13 @@ VALUES (@UserId,@Email,'attendance.browser.session-confirmed','AttendancePunch',
             .FirstOrDefault()
             ?? evaluations.OrderBy(item => item.OutsideByMeters).ThenBy(item => item.DistanceMeters).ThenBy(item => item.Rule.Priority).First();
         var rule = evaluation.Rule;
+        // Use the radius of the selected fence for browser accuracy. GPS tolerance
+        // continues to extend only the distance check for that same fence.
+        var browserAccuracyLimit = Math.Max(100, rule.RadiusMeters);
+        if (browser is not null && deviceAccuracy > browserAccuracyLimit)
+            return WithRule(Block("LocationAccuracyTooLow",
+                $"GPS accuracy is {deviceAccuracy:0.##} m. This attendance geofence requires {browserAccuracyLimit} m or better. Refresh GPS and try again.",
+                "RetryLocation"), rule, request);
         var distance = evaluation.DistanceMeters;
         var effectiveRadius = evaluation.EffectiveRadiusMeters;
         var outsideBy = evaluation.OutsideByMeters;
@@ -1553,7 +1644,18 @@ VALUES (@UserId,@Email,'attendance.browser.session-confirmed','AttendancePunch',
             return response;
         }
         if (rule.Strictness.Equals("Allow with approval", StringComparison.OrdinalIgnoreCase))
+        {
+            if (await ManagerAttendanceApproval.WorkflowIdAsync(db, transaction as MySqlTransaction, clientId, ManagerAttendanceApproval.PunchResource) is not null)
+            {
+                response.Allowed = true;
+                response.RequiresApproval = true;
+                response.Status = "OutsideFenceManagerApproval";
+                response.Message = "This outside-fence punch requires approval from your reporting manager.";
+                response.NextAction = "SubmitPunch";
+                return response;
+            }
             return WithRule(Block("ApprovalWorkflowUnavailable", "Outside-fence attendance approval is not available yet. Move inside the configured office range.", "MoveInsideFence"), rule, request);
+        }
         return response;
     }
 
@@ -1589,18 +1691,26 @@ check_out_time AS CheckOutTime, total_hours AS TotalHours
 FROM employee_daily_attendance
 WHERE client_id=@ClientId AND employee_id=@EmployeeId AND attendance_date=@AttendanceDate
 LIMIT 1;", new { ClientId = clientId, EmployeeId = employeeId, AttendanceDate = attendanceDate.Date }, transaction);
-        var punches = await db.QuerySingleAsync<AttendancePunchAggregate>(@"SELECT
-SUBSTRING_INDEX(GROUP_CONCAT(CASE WHEN decision IN ('Accepted','AcceptedWithReason','SubmittedWithReason') THEN action END ORDER BY captured_at DESC,id DESC),',',1) LastAction,
-MIN(CASE WHEN action='CheckIn' AND decision IN ('Accepted','AcceptedWithReason','SubmittedWithReason') THEN captured_at END) AS CheckInAt,
-MAX(CASE WHEN action='CheckOut' AND decision IN ('Accepted','AcceptedWithReason','SubmittedWithReason') THEN captured_at END) AS CheckOutAt,
-SUM(CASE WHEN decision='PendingApproval' THEN 1 ELSE 0 END) AS ApprovalPendingCount
+        // Pending and reviewed submissions still describe what the employee punched on the device.
+        // The payroll projection uses only accepted punches.
+        const string recorded = "decision IN ('Accepted','AcceptedWithReason','SubmittedWithReason','AwaitingCheckOut','AwaitingManager','ManagerRejected','ManagerSentBack')";
+        var punches = await db.QuerySingleAsync<AttendancePunchAggregate>($@"SELECT
+SUBSTRING_INDEX(GROUP_CONCAT(CASE WHEN {recorded} THEN action END ORDER BY captured_at DESC,id DESC),',',1) LastAction,
+MIN(CASE WHEN action='CheckIn' AND {recorded} THEN captured_at END) AS CheckInAt,
+MAX(CASE WHEN action='CheckOut' AND {recorded} THEN captured_at END) AS CheckOutAt,
+SUM(CASE WHEN decision='PendingApproval' THEN 1 ELSE 0 END) AS ApprovalPendingCount,
+SUM(CASE WHEN action='CheckOut' AND decision='AwaitingManager' THEN 1 ELSE 0 END) AS ManagerPendingCount,
+SUBSTRING_INDEX(GROUP_CONCAT(CASE WHEN {recorded} THEN decision END ORDER BY captured_at DESC,id DESC),',',1) LastDecision
 FROM employee_attendance_punches
 WHERE client_id=@ClientId AND employee_id=@EmployeeId AND captured_at>=@DayStart AND captured_at<@DayEnd;",
             new { ClientId = clientId, EmployeeId = employeeId, DayStart = bounds.Start, DayEnd = bounds.End }, transaction);
         var checkIn = daily?.CheckInTime ?? punches.CheckInAt?.TimeOfDay;
         var checkOut = daily?.CheckOutTime ?? punches.CheckOutAt?.TimeOfDay;
-        var lockedStatus = daily is not null && !(daily.Remarks.StartsWith("Mobile Punch", StringComparison.Ordinal) || daily.Remarks.StartsWith("Machine attendance:", StringComparison.Ordinal) || daily.Status is "A" or "Absent" && daily.Remarks.Length == 0);
-        var approvalPending = punches.ApprovalPendingCount > 0;
+        var reopenedToday = daily is not null && IsReopenedPunchDay(daily.Status, daily.Remarks)
+            && attendanceDate == resolver.ResolvePunch(employeeId, AttendanceNow()).Date;
+        var lockedStatus = daily is not null && !(reopenedToday || daily.Remarks.StartsWith("Mobile Punch", StringComparison.Ordinal) || daily.Remarks.StartsWith("Machine attendance:", StringComparison.Ordinal) || daily.Status is "A" or "Absent" && daily.Remarks.Length == 0);
+        var approvalPending = punches.ApprovalPendingCount > 0
+            || punches.ManagerPendingCount > 0 && settings.WorkingHoursCalculation != "Every valid check-in and check-out";
         var nextExpectedAction = approvalPending
             ? "WaitForApproval"
             : lockedStatus
@@ -1618,7 +1728,13 @@ WHERE client_id=@ClientId AND employee_id=@EmployeeId AND captured_at>=@DayStart
         return new EssAttendanceTodayState
         {
             AttendanceDate = attendanceDate.Date,
-            Status = daily?.Status ?? (checkIn.HasValue ? "Present" : "NotMarked"),
+            Status = daily?.Status ?? (punches.ManagerPendingCount > 0 ? "Pending manager approval" : punches.LastDecision switch
+            {
+                "AwaitingCheckOut" => "Checked in",
+                "ManagerRejected" => "Rejected by reporting manager",
+                "ManagerSentBack" => "Sent back by reporting manager",
+                _ => checkIn.HasValue ? "Present" : "NotMarked"
+            }),
             CheckInTime = checkIn,
             CheckOutTime = checkOut,
             TotalHours = totalHours,
@@ -1656,12 +1772,7 @@ WHERE client_id=@ClientId AND employee_id=@EmployeeId AND attendance_date BETWEE
         await db.ExecuteAsync(@"INSERT INTO employee_monthly_attendance
 (client_id, employee_id, attendance_month, working_days, present_days, payable_days, lop_days, source_type, remarks)
 VALUES (@ClientId, @EmployeeId, @Month, @WorkingDays, @PresentDays, @PayableDays, @LopDays, 'Date-wise', 'Rolled up from mobile attendance')
-ON DUPLICATE KEY UPDATE
-working_days=IF(source_type='Date-wise',VALUES(working_days),working_days),
-present_days=IF(source_type='Date-wise',VALUES(present_days),present_days),
-payable_days=IF(source_type='Date-wise',VALUES(payable_days),payable_days),
-lop_days=IF(source_type='Date-wise',VALUES(lop_days),lop_days),
-remarks=IF(source_type='Date-wise',VALUES(remarks),remarks);",
+" + MonthlyPayrollCalendar.PreserveManualMonthlyUpsert,
             new
             {
                 ClientId = clientId,
@@ -1674,7 +1785,7 @@ remarks=IF(source_type='Date-wise',VALUES(remarks),remarks);",
             }, transaction);
     }
 
-    private static async Task RollupApprovedLeaveAttendanceAsync(MySqlConnection db, MySqlTransaction transaction, int clientId, int employeeId, AttendanceCycleRange cycle)
+    private static async Task RollupApprovedLeaveAttendanceAsync(MySqlConnection db, MySqlTransaction transaction, int clientId, int employeeId, AttendanceCycleRange cycle, bool preserveManualMonthly)
     {
         var summary = await db.QuerySingleAsync<AttendanceMonthlySummary>(@"SELECT COALESCE(SUM(CASE WHEN status='Present' THEN payable_value ELSE 0 END),0) AS PresentDays,
 COALESCE(SUM(CASE WHEN status IN ('WO','H') THEN 1 ELSE payable_value END),0) AS PayableDays
@@ -1686,7 +1797,7 @@ WHERE client_id=@ClientId AND employee_id=@EmployeeId AND attendance_date BETWEE
         await db.ExecuteAsync(@"INSERT INTO employee_monthly_attendance
 (client_id,employee_id,attendance_month,working_days,present_days,payable_days,lop_days,source_type,remarks)
 VALUES (@ClientId,@EmployeeId,@Month,@WorkingDays,@PresentDays,@PayableDays,@LopDays,'Date-wise','Rolled up from approved leave and regularization')
-" + MonthlyPayrollCalendar.DateWiseMonthlyUpsert,
+" + (preserveManualMonthly ? MonthlyPayrollCalendar.PreserveManualMonthlyUpsert : MonthlyPayrollCalendar.DateWiseMonthlyUpsert),
             new
             {
                 ClientId = clientId,
@@ -1731,7 +1842,7 @@ VALUES (@ClientId,@EmployeeId,@Month,@WorkingDays,@PresentDays,@PayableDays,@Lop
         return TimeZoneInfo.ConvertTimeFromUtc(utc, AttendanceTimeZone);
     }
 
-    private static DateTime AttendanceNow() => TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, AttendanceTimeZone);
+    internal static DateTime AttendanceNow() => TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, AttendanceTimeZone);
 
     private static TimeZoneInfo ResolveAttendanceTimeZone()
     {
@@ -1785,7 +1896,7 @@ ORDER BY CASE r.scope_type WHEN 'Employee' THEN 1 WHEN 'Work Location' THEN 2 EL
     private sealed class PunchIdentity { public int EmployeeId { get; set; } public int ClientId { get; set; } }
     private sealed class ExistingAttendancePunch { public long Id { get; set; } public string Action { get; set; } = ""; public DateTime CapturedAt { get; set; } public string Decision { get; set; } = "Accepted"; }
     private sealed class AttendanceDailyStateRow { public string Status { get; set; } = ""; public string Remarks { get; set; } = ""; public decimal PayableValue { get; set; } public TimeSpan? CheckInTime { get; set; } public TimeSpan? CheckOutTime { get; set; } public decimal TotalHours { get; set; } }
-    private sealed class AttendancePunchAggregate { public DateTime? CheckInAt { get; set; } public DateTime? CheckOutAt { get; set; } public string LastAction { get; set; } = ""; public int ApprovalPendingCount { get; set; } }
+    private sealed class AttendancePunchAggregate { public DateTime? CheckInAt { get; set; } public DateTime? CheckOutAt { get; set; } public string LastAction { get; set; } = ""; public string LastDecision { get; set; } = ""; public int ApprovalPendingCount { get; set; } public int ManagerPendingCount { get; set; } }
     private sealed class GeoFenceEvaluation { public GeoFenceRule Rule { get; set; } = new(); public double DistanceMeters { get; set; } public int EffectiveRadiusMeters { get; set; } public double OutsideByMeters { get; set; } }
     private sealed class AttendanceMonthlySummary { public decimal? PresentDays { get; set; } public decimal PayableDays { get; set; } }
     private sealed record AttendanceCycleRange(DateTime CycleStart, DateTime CycleEnd, string Month);
@@ -3108,7 +3219,7 @@ CREATE TABLE IF NOT EXISTS ess_profile_update_audit (
     private sealed class ExpenseClaimQueueLine { public long Id { get; set; } public decimal Amount { get; set; } }
     private sealed class AdminExpenseClaimRow { public long Id { get; set; } public string ClaimNumber { get; set; } = ""; public int ClientId { get; set; } public int EmployeeId { get; set; } public long? TravelRequestId { get; set; } public string Status { get; set; } = ""; public string PayrollStatus { get; set; } = ""; public int? PayrollRunId { get; set; } }
     private sealed class AdminTravelRequestRow { public long Id { get; set; } public string RequestNumber { get; set; } = ""; public int ClientId { get; set; } public int EmployeeId { get; set; } public string Status { get; set; } = ""; }
-    private sealed class EssLeaveSelection { public int Id { get; set; } public int ClientId { get; set; } public string Name { get; set; } = ""; public string Code { get; set; } = ""; public string Type { get; set; } = "Paid"; public decimal Balance { get; set; } public bool AllowNegativeLeaveBalance { get; set; } public bool AllowHalfDay { get; set; } = true; public string AttendanceAction { get; set; } = "Mark as leave"; }
+    private sealed class EssLeaveSelection { public int Id { get; set; } public int ClientId { get; set; } public string EmployeeCode { get; set; } = ""; public string EmployeeName { get; set; } = ""; public string Name { get; set; } = ""; public string Code { get; set; } = ""; public string Type { get; set; } = "Paid"; public decimal Balance { get; set; } public bool AllowNegativeLeaveBalance { get; set; } public bool AllowHalfDay { get; set; } = true; public string AttendanceAction { get; set; } = "Mark as leave"; }
     private sealed class ApprovedLeaveRequestRow { public long Id { get; set; } public int EmployeeId { get; set; } public int ClientId { get; set; } public int LeaveTypeId { get; set; } public DateTime FromDate { get; set; } public DateTime ToDate { get; set; } public string DayType { get; set; } = "Full Day"; public decimal Days { get; set; } public string Reason { get; set; } = ""; public string LeaveCode { get; set; } = ""; public string LeaveTypeKind { get; set; } = "Paid"; public string AttendanceAction { get; set; } = "Mark as leave"; }
     private sealed class LeaveWorkflowReconciliationRow { public long Id { get; set; } public string Status { get; set; } = ""; }
     internal sealed class EssPayslipTemplate { public long Id { get; set; } public int ClientId { get; set; } public string Name { get; set; } = "Standard Payslip"; public string Theme { get; set; } = "Classic"; public bool ShowLogo { get; set; } = true; public bool ShowClient { get; set; } = true; public bool ShowYtd { get; set; } = true; public bool ShowBank { get; set; } = true; public string Note { get; set; } = "This is a system generated payslip."; public bool Active { get; set; } = true; }

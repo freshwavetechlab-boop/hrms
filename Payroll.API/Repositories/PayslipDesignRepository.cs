@@ -109,10 +109,13 @@ WHERE b.client_id=@ClientId AND b.id=@Id"+(locked?" FOR UPDATE":""),new{ClientId
             throw new InvalidOperationException("Review the source mapping, supported theme, template name and footer (up to 120 characters), then save with a request reference.");
         if(Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(request,Json))>64000)throw new InvalidOperationException("The presentation review is too large.");
         var requestHash=Hash(JsonSerializer.Serialize(request,Json));
-        var receiptCode=$"payslip.design.request:{Guid.Parse(request.RequestId):N}";
+        var requestKey=Guid.Parse(request.RequestId).ToString("N");
+        var receiptCode=PayslipSaveRequestPrefix+requestKey;
         await using var db=Db();await db.OpenAsync();await using var tx=await db.BeginTransactionAsync();
         if(await db.ExecuteScalarAsync<int?>("SELECT Id FROM clients WHERE Id=@Id AND IsActive=TRUE FOR UPDATE",new{Id=template.ClientId},tx) is null)throw new InvalidOperationException("The selected client is unavailable.");
-        var priorJson=await db.ExecuteScalarAsync<string?>("SELECT CAST(SettingsJson AS CHAR) FROM modulesettings WHERE client_id=@ClientId AND ModuleCode=@Code",new{template.ClientId,Code=receiptCode},tx);
+        var priorJson=await db.QuerySingleOrDefaultAsync<string>("SELECT CASE WHEN ModuleCode=@Retired THEN 'retired' ELSE CAST(SettingsJson AS CHAR) END FROM modulesettings WHERE client_id=@ClientId AND ModuleCode IN (@Code,@Retired)",
+            new{template.ClientId,Code=receiptCode,Retired=RetiredSaveRequestPrefix+requestKey},tx);
+        if(priorJson=="retired")throw new InvalidOperationException("The payslip template saved by this request was permanently deleted. Refresh before creating a new design.");
         if(priorJson is not null)
         {
             var env=JsonSerializer.Deserialize<ProtectedProfile>(priorJson,Json);var plain=env is null?null:protector.UnprotectPayslipDesign(env.Value);
@@ -126,10 +129,12 @@ WHERE b.client_id=@ClientId AND b.id=@Id"+(locked?" FOR UPDATE":""),new{ClientId
         if(designSourceKind!="CorePayroll" && request.SourceHash!=metadata.Hash)throw new InvalidOperationException("The design schema or saved source changed. Reload and review its current presentation mapping.");
         if(request.Fields.Count!=metadata.Fields.Count || !request.Fields.OrderBy(f=>f.SourceColumn).Select(f=>(f.SourceColumn,f.Label,f.Kind)).SequenceEqual(metadata.Fields.OrderBy(f=>f.SourceColumn).Select(f=>(f.SourceColumn,f.Label,f.Kind))))
             throw new InvalidOperationException("The reviewed fields must retain every saved source column, label and kind; use visibility to hide a field.");
+        var templates=await LockTemplatesAsync(db,tx);
+        ValidateTemplateIdentity(template,templates);
         PayslipDesignTemplate? originalTemplate=null;PayslipDesignProfile? existingProfile=null;
         if(template.Id>0)
         {
-            originalTemplate=await db.QuerySingleOrDefaultAsync<PayslipDesignTemplate>("SELECT * FROM paysliptemplates WHERE Id=@Id AND ClientId=@ClientId FOR UPDATE",new{template.Id,template.ClientId},tx)
+            originalTemplate=templates.SingleOrDefault(row=>row.Id==template.Id && row.ClientId==template.ClientId)
                 ??throw new InvalidOperationException("This template belongs to another client or is global. Create a separate client template.");
             existingProfile=await ReadProfileAsync(db,template.ClientId,template.Id,tx);
             if((existingProfile?.RequestHash??"")!=request.ExistingProfileHash)
@@ -144,26 +149,19 @@ WHERE b.client_id=@ClientId AND b.id=@Id"+(locked?" FOR UPDATE":""),new{ClientId
         var periods=NativePayslipDesignScope.Resolve(request,existingProfile);
         RequireScopedPresentationWrite(periods,existingProfile);
         var previousClassic=RetainClassicPresentation(existingProfile,originalTemplate,periods);
-        var maxId=await db.ExecuteScalarAsync<long>("SELECT COALESCE(MAX(Id),0) FROM paysliptemplates",transaction:tx);
-        var templateId=template.Id==0?Math.Max(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),maxId+1):template.Id;
-        if(template.Active && await db.ExecuteScalarAsync<bool>("SELECT EXISTS(SELECT 1 FROM paysliptemplates WHERE ClientId=@ClientId AND Active=TRUE AND Id>@Id)",new{template.ClientId,Id=templateId},tx))
-            throw new InvalidOperationException("A newer active client template takes precedence. Deactivate it before activating this template.");
+        var templateId=isNew ? AllocateTemplateId(templates) : template.Id;
         var profile=new PayslipDesignProfile { ClientId=template.ClientId,TemplateId=templateId,SourceBatchId=request.SourceBatchId,SourceHash=metadata.Hash,SimpleLayout=metadata.Batch.SimpleLayout,
             SourceKind=designSourceKind,KeepMappedZeroRows=designSourceKind==CorePayrollPayslipDesign.SourceKind?request.KeepMappedZeroRows!.Value:NativePayslipDesignService.SourceKeepsMappedZeroRows(metadata.Batch.SimpleLayout),
             AmountDecimalPlaces=request.AmountDecimalPlaces,PayPeriods=periods,PreviousClassicTemplate=previousClassic,
             Fields=request.Fields,ReviewedBy=actor.Id,RequestId=request.RequestId,RequestHash=requestHash };
         template.Id=templateId;NativePayslipDesignService.ValidateProfile(profile,template);
+        await ValidateUniqueDesignAsync(db,tx,templates,template,profile,existingProfile);
         var nativeCodes=designSourceKind==CorePayrollPayslipDesign.SourceKind?await ClientSalaryCodesAsync(db,tx,template.ClientId):await CodesAsync(db,tx);
         NativePayslipMonthlyComponentInformation.ValidateCatalogue(request.Fields,nativeCodes);
         foreach(var field in request.Fields.Where(f=>f.Kind!="info"))
             if(!nativeCodes.Any(c=>c.Code==field.NativeCode && NativePayslipDesignService.LineKind(c.Category)==field.Kind))throw new InvalidOperationException($"Native component {field.NativeCode} does not match the reviewed {field.Kind} field.");
         await RequireApprovedFinancialCoverageAsync(db,tx,template,profile,originalTemplate,existingProfile);
-        // A concurrent other-client allocation may collide. INSERT must fail and roll
-        // back rather than updating that client's row through a global primary key.
-        if(!isNew)
-            await db.ExecuteAsync(@"UPDATE paysliptemplates SET Name=@Name,Theme=@Theme,ShowLogo=@ShowLogo,ShowClient=@ShowClient,ShowYtd=@ShowYtd,ShowBank=@ShowBank,Note=@Note,Active=@Active WHERE Id=@Id AND ClientId=@ClientId",template,tx);
-        else await db.ExecuteAsync(@"INSERT INTO paysliptemplates(Id,ClientId,ClientRef,Name,Theme,ShowLogo,ShowClient,ShowYtd,ShowBank,Note,Active)
-VALUES(@Id,@ClientId,CAST(@ClientId AS CHAR),@Name,@Theme,@ShowLogo,@ShowClient,@ShowYtd,@ShowBank,@Note,@Active)",template,tx);
+        await WriteTemplateAsync(db,tx,template,isNew);
         async Task Store(string code,object value)=>await db.ExecuteAsync(@"INSERT INTO modulesettings(client_id,ModuleCode,IsEnabled,SettingsJson) VALUES(@ClientId,@Code,TRUE,CAST(@Json AS JSON))
 ON DUPLICATE KEY UPDATE IsEnabled=TRUE,SettingsJson=VALUES(SettingsJson)",new{template.ClientId,Code=code,Json=JsonSerializer.Serialize(new ProtectedProfile(protector.ProtectPayslipDesign(JsonSerializer.Serialize(value,Json))),Json)},tx);
         await Store(Code(templateId),profile);await Store(receiptCode,new Receipt(requestHash,templateId));await tx.CommitAsync();return template;

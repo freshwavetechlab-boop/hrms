@@ -1,0 +1,33 @@
+.billing-invoice-paper { overflow-x: auto; min-width: 0; color: #192431; background: #fff; }
+.billing-invoice-paper table { border-collapse: collapse; table-layout: fixed; width: 100%; min-width: 540px; font-size: 13px; }
+.billing-invoice-paper td, .billing-invoice-paper th { border: 1px solid #929aa4; padding: 6px 8px; overflow-wrap: anywhere; white-space: pre-line; vertical-align: middle; }
+.billing-invoice-paper .invoice-row-title td { padding: 12px; font-size: 18px; }
+.billing-invoice-paper .invoice-row-heading, .billing-invoice-paper .invoice-row-total { background: #f0f3f5; }
+.billing-invoice-paper .invoice-row-seal td:last-child {
+  position: relative; height: clamp(72px, 8vw, 112px); padding: 0;
+}
+.billing-invoice-paper .invoice-row-seal img {
+  position: absolute; inset: 0; width: 100%; height: 100%; display: block; object-fit: contain; object-position: center;
+}
+
+.billing-invoice-designer {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 395px), 1fr));
+  gap: 16px;
+  align-items: start;
+}
+.billing-invoice-designer > * { min-width: 0; }
+.billing-invoice-designer-preview { min-width: 0; }
+.billing-invoice-designer-preview .ant-card-body { padding: 10px; }
+.billing-invoice-designer-preview .billing-invoice-paper table { min-width: 340px; font-size: 12px; }
+.billing-invoice-designer-preview .billing-invoice-paper td,
+.billing-invoice-designer-preview .billing-invoice-paper th { padding: 4px 6px; }
+.billing-invoice-designer-preview .billing-invoice-paper .invoice-row-title td { padding-block: 8px; font-size: 16px; }
+.billing-invoice-designer-preview .invoice-label-editor.ant-input {
+  display: block; width: 100%; padding: 0; color: inherit; font: inherit; line-height: inherit;
+  resize: none; background: transparent; border: 1px dashed var(--ant-color-border, #b6c2d0); border-radius: 3px;
+}
+.billing-invoice-designer-preview .invoice-label-editor.ant-input:focus { outline: 2px solid var(--ant-color-primary, #176ab0); }
+@media (min-width: 1024px) {
+  .billing-invoice-designer-preview { position: sticky; top: 0; }
+}

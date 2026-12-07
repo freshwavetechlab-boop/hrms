@@ -40,6 +40,17 @@ public static class PayslipDesignEndpoints
             var result=await repository.PreviewPdfAsync(request);
             return Results.File(result.Bytes,"application/pdf",result.FileName);
         }).WithMetadata(new CalculationOnlyPayrollReview());
+        routes.MapPost("/presentation",async(PayslipDesignTemplate template,PayslipDesignRepository repository,HttpContext context)=>
+            Manage(context,template.ClientId)?Results.Ok(await repository.SavePresentationAsync(template,(AuthUser)context.Items["User"]!)):Results.StatusCode(403));
+        routes.MapPost("/{id:long}/delete-preview",async(long id,PayslipTemplateDeleteScope request,PayslipDesignRepository repository,HttpContext context)=>
+            context.Items["User"] is AuthUser actor ? Results.Ok(await repository.DeletePreviewAsync(id,request.ClientId,actor)) : Results.StatusCode(403))
+            .WithMetadata(new CalculationOnlyPayrollReview());
+        routes.MapPost("/{id:long}/hard-delete",async(long id,PayslipTemplateDeleteRequest request,PayslipDesignRepository repository,HttpContext context)=>
+        {
+            if(context.Items["User"] is not AuthUser actor)return Results.StatusCode(403);
+            await repository.HardDeleteAsync(id,request,actor);
+            return Results.Ok(new{deleted=true});
+        });
         routes.MapPost("/save",async(PayslipDesignSaveRequest request,PayslipDesignRepository repository,HttpContext context)=>
             request.Template is not null && Manage(context,request.Template.ClientId)?Results.Ok(await repository.SaveAsync(request,(AuthUser)context.Items["User"]!)):Results.StatusCode(403));
         app.MapGet("/api/pay-runs/{id:int}/payslips/{employeeId:int}/pdf",async(int id,int employeeId,PayRunRepository runs,PayslipDesignRepository repository,HttpContext context)=>

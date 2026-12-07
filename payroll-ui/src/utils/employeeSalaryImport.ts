@@ -30,6 +30,17 @@ export function employeeSalaryInputFields(template: Structure, components: Compo
   return fields
 }
 
+export function employeeMasterUpdateSalaryFields(template: Structure, components: Component[]) {
+  const byId = new Map(components.map(component => [String(component.id), component]))
+  const zeroInputs = new Set(template.lines.filter(line => {
+    const component = byId.get(String(line.componentId))
+    const configured = firstSalaryRuleText(line.formula, line.value, component?.formula, component?.value)
+    return /^[+-]?(?:0+(?:\.0*)?|\.0+)$/.test(configured)
+  }).map(line => `SALARY_INPUT:${line.componentId}`))
+  return employeeSalaryInputFields(template, components).filter(field => zeroInputs.has(field.code))
+    .map(field => ({ ...field, header: `${field.label} [${field.code}]` }))
+}
+
 export function employeeSalaryImportIssues(headers: string[], row: ImportPreviewRow, rowNumber: number, allowNewHireDefaults = false): ImportPreviewIssue[] {
   const inputHeaders = headers.filter(header => /\[SALARY_INPUT:\d+\]$/i.test(header))
   const dateColumn = 'Salary Effective From', templateColumn = 'Salary Template Id', modeColumn = 'Salary Apply Mode'

@@ -283,6 +283,7 @@ public class SaveDailyAttendanceBatchRequest
     public string Month { get; set; } = string.Empty;
     public List<EmployeeDailyAttendance> Rows { get; set; } = [];
     public List<int>? RollupEmployeeIds { get; set; }
+    public bool ReopenCurrentPunchOnAbsent { get; set; }
 }
 
 public class AttendanceBatchJobStatus

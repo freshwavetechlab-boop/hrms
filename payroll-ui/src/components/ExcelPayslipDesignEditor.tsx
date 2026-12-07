@@ -1,17 +1,18 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Alert, Button, Checkbox, Select, Space, Spin, Tag } from 'antd'
 import { EyeOutlined, ReloadOutlined } from '@ant-design/icons'
 import { getCorePayslipDesign, getCopiedPayslipDesign, getPayslipDesign, getPayslipDesignSources, previewPayslipDesign, previewPayslipDesignPdf, savePayslipDesign, type PayslipDesignCatalog, type PayslipDesignField, type PayslipDesignSource, type PayslipDesignTemplate, type SavedPayslipDesign, type SavePayslipDesignRequest } from '../services/payslipService'
 import { PayslipPreviewLease, payslipDesignIssues, payslipDesignPeriodIssues, payslipDesignPeriodLabel, payslipDesignPeriodRequest, payslipDesignPreviewIssues, payslipDesignScopeCapabilityIssues, payslipSalaryTemplateNames } from '../utils/payslipDesign'
 import SearchSelect from './SearchSelect'
 import PdfCanvasPreview from './PdfCanvasPreview'
+import { PayslipDesignerWorkspace } from './PayslipTemplatePreview'
 import PayslipFieldPicker from './PayslipFieldPicker'
 import PayrollSimulation from './PayrollSimulation'
 import type { Client, Component, Structure } from '../types/payroll'
 import './ExcelPayslipDesignEditor.css'
 
-type Props = { template: PayslipDesignTemplate; copySeed?: SavedPayslipDesign; salaryTemplates: Structure[]; components: Component[]; clients: Client[]; organizationName?: string; logoDataUrl?: string; onSaved: (template: PayslipDesignTemplate) => void; onBusyChange: (busy: boolean) => void }
-export default function ExcelPayslipDesignEditor({ template, copySeed, salaryTemplates, components, clients, organizationName, logoDataUrl, onSaved, onBusyChange }: Props) {
+type Props = { children: ReactNode; template: PayslipDesignTemplate; duplicateName: boolean; copySeed?: SavedPayslipDesign; salaryTemplates: Structure[]; components: Component[]; clients: Client[]; organizationName?: string; logoDataUrl?: string; onSaved: (template: PayslipDesignTemplate) => void; onBusyChange: (busy: boolean) => void }
+export default function ExcelPayslipDesignEditor({ children, template, duplicateName, copySeed, salaryTemplates, components, clients, organizationName, logoDataUrl, onSaved, onBusyChange }: Props) {
   const [sources, setSources] = useState<PayslipDesignSource[]>([])
   const [sourceId, setSourceId] = useState('')
   const [profileHash, setProfileHash] = useState('')
@@ -20,7 +21,6 @@ export default function ExcelPayslipDesignEditor({ template, copySeed, salaryTem
   const [decimals, setDecimals] = useState<0 | 2>(copySeed?.amountDecimalPlaces ?? 0)
   const [corePayrollOnly, setCorePayrollOnly] = useState(!!copySeed || template.id === 0)
   const [newDesignSource, setNewDesignSource] = useState<'CorePayroll' | 'ExcelSource'>('CorePayroll')
-  const [showSample, setShowSample] = useState(false)
   const [simulationOpen, setSimulationOpen] = useState(false)
   const [salaryTemplateId, setSalaryTemplateId] = useState(() => salaryTemplates.length === 1 ? String(salaryTemplates[0].id) : '')
   const [periodMode, setPeriodMode] = useState<'all' | 'selected'>('all')
@@ -52,7 +52,7 @@ export default function ExcelPayslipDesignEditor({ template, copySeed, salaryTem
     salaryTemplateNames,
   } : undefined
   const scopeCapabilityIssues = payslipDesignScopeCapabilityIssues(catalog, payPeriods)
-  const issues = [...mappingIssues, ...periodIssues, ...scopeCapabilityIssues]
+  const canSave = !duplicateName && !!template.name.trim() && !mappingIssues.length && !periodIssues.length && !scopeCapabilityIssues.length
   const previewIssues = [...payslipDesignPreviewIssues(catalog, fields, template.clientId), ...periodIssues]
   const locked = saving || uncertain
   const coreRequest = catalog?.sourceKind === 'CorePayroll' ? { sourceKind: 'CorePayroll' as const,
@@ -144,14 +144,14 @@ export default function ExcelPayslipDesignEditor({ template, copySeed, salaryTem
   }
   const previewDesign = async () => {
     if (previewTimer.current) { clearTimeout(previewTimer.current); previewTimer.current = null }
-    if (!catalog || loading || stale || locked || previewIssues.length || !template.name.trim()) return
+    if (!catalog || loading || stale || locked || previewIssues.length) return
     previewAbort.current?.abort()
     const controller = new AbortController()
     previewAbort.current = controller
     const key = reviewKey, requestSequence = previewLease.begin(key)
     setDesignPreview({ key, loading: true, url: '', blob: null, fileName: '', error: '' })
     const result = await previewPayslipDesignPdf({
-      requestId: '', template: { ...template, name: template.name.trim() }, sourceBatchId: sourceId, sourceHash: catalog.sourceHash,
+      requestId: '', template: { ...template, name: template.name.trim() || 'Payslip' }, sourceBatchId: sourceId, sourceHash: catalog.sourceHash,
       existingProfileHash: profileHash, amountDecimalPlaces: decimals, fields: fields.map(field => ({ ...field })), reviewed: false,
       ...coreRequest,
       ...payslipDesignPeriodRequest(payPeriods, periodScopeChanged),
@@ -165,7 +165,7 @@ export default function ExcelPayslipDesignEditor({ template, copySeed, salaryTem
     if (url) setDesignPreview({ key, loading: false, url, blob: result.data.blob, fileName: result.data.fileName, error: '' })
   }
   const save = async () => {
-    if (saving || loading || stale || issues.length || acknowledgedKey !== reviewKey || !template.name.trim()) return
+    if (saving || loading || stale || !canSave || acknowledgedKey !== reviewKey) return
     if (pending.current?.key !== reviewKey) pending.current = { key: reviewKey, request: { requestId: crypto.randomUUID(), template: { ...template, name: template.name.trim() }, sourceBatchId: sourceId, sourceHash: catalog!.sourceHash, existingProfileHash: profileHash, amountDecimalPlaces: decimals, ...coreRequest, ...payslipDesignPeriodRequest(payPeriods, periodScopeChanged), fields: fields.map(field => ({ ...field })), reviewed: true } }
     const request = pending.current.request
     setSaving(true); onBusyChange(true); setError('')
@@ -185,7 +185,7 @@ export default function ExcelPayslipDesignEditor({ template, copySeed, salaryTem
 
   useEffect(() => {
     previewAbort.current?.abort(); previewLease.clear()
-    if (!showSample || loading || stale || locked || previewIssues.length || !catalog || !template.name.trim()) return
+    if (loading || stale || locked || previewIssues.length || !catalog) return
     previewTimer.current = setTimeout(() => { previewTimer.current = null; void previewDesign() }, 600)
     return () => {
       if (previewTimer.current) clearTimeout(previewTimer.current)
@@ -194,7 +194,7 @@ export default function ExcelPayslipDesignEditor({ template, copySeed, salaryTem
     // reviewKey serializes every preview input. Unrelated render/callback changes
     // must not cancel a current PDF or issue another request.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [reviewKey, loading, stale, locked, previewIssues.length, previewLease, showSample])
+  }, [reviewKey, loading, stale, locked, previewIssues.length, previewLease])
 
   useEffect(() => () => { previewAbort.current?.abort(); previewLease.clear() }, [previewLease])
   const currentPreview = !loading && !locked && !stale && designPreview?.key === reviewKey ? designPreview : null
@@ -205,7 +205,23 @@ export default function ExcelPayslipDesignEditor({ template, copySeed, salaryTem
   }
 
   if (template.clientId <= 0) return <Alert type="info" showIcon message="Choose a client to configure its Excel Payslip design." />
-  return <section className="excel-payslip-design-editor" aria-label="Excel Payslip design">
+  const preview = currentPreview?.error
+    ? <Alert type="error" showIcon message={currentPreview.error} />
+    : currentPreview?.blob
+      ? <PdfCanvasPreview blob={currentPreview.blob} title="Excel Payslip design preview" />
+      : <div className="excel-payslip-design-preview-empty" role="status">
+          {loading || currentPreview?.loading ? <Spin /> : <EyeOutlined />}
+          <span>{loading ? 'Loading payslip fields…' : stale ? 'Reload the design to update this preview.'
+            : error && !catalog ? error : !catalog ? 'Choose a saved source to preview its payslip layout.'
+            : previewIssues.length ? previewIssues[0] : 'Rendering payslip preview…'}</span>
+        </div>
+  return <PayslipDesignerWorkspace preview={preview} actions={<Space wrap>
+    <Button icon={<ReloadOutlined />} loading={!!currentPreview?.loading} disabled={!catalog || loading || locked || stale || !!previewIssues.length}
+      onClick={() => void previewDesign()}>Refresh preview</Button>
+    <Button disabled={!currentPreview?.url} onClick={downloadSample}>Download sample PDF</Button>
+  </Space>}>
+    {children}
+    <section className="excel-payslip-design-editor" aria-label="Excel Payslip design">
     <Alert type="info" showIcon message={corePayrollOnly ? 'Design only · amounts from this client’s core payroll' : 'Use saved Excel labels with approved payroll amounts'} description={corePayrollOnly ? 'Labels, field mappings, order and visibility belong to this independent template. Final slips read this client’s approved payroll and employee details. No Excel upload is required.' : 'Choose this client’s source, map each label to a saved payroll component or employee field, then save the template and design together. Hiding a field changes its display only.'} />
     {copyReview && catalog && <Alert type={mappingIssues.length ? 'warning' : 'info'} showIcon
       message={`Copying ${copyReview.sourceName} to ${copyReview.targetName}`}
@@ -223,28 +239,18 @@ export default function ExcelPayslipDesignEditor({ template, copySeed, salaryTem
     {catalog && scopeCapabilityIssues.length > 0 && <Alert type="warning" showIcon message={scopeCapabilityIssues[0]} />}
     {error && <Alert type={uncertain ? 'warning' : 'error'} showIcon message={error} />}
     {loading && <div className="excel-payslip-design-loading" role="status"><Spin /><span>Reading saved design fields…</span></div>}
-    <div className="payslip-design-simulator-toolbar"><label><span>Salary template for simulation</span><Select aria-label="Payslip simulation salary template" value={salaryTemplateId || undefined} showSearch optionFilterProp="label" placeholder="Select salary template / location" disabled={locked || loading} options={salaryTemplates.map(value => ({ value: String(value.id), label: value.name }))} onChange={setSalaryTemplateId} /></label><Button type="primary" icon={<EyeOutlined />} disabled={!simulationTemplate || !catalog || loading || locked || stale || !!mappingIssues.length || !template.name.trim()} title={mappingIssues[0]} onClick={() => setSimulationOpen(true)}>Simulate & preview payslip</Button><Button type="text" disabled={loading || locked} onClick={() => setShowSample(value => !value)}>{showSample ? 'Hide layout sample' : 'Layout sample'}</Button></div>
-    {showSample && <section className="excel-payslip-design-preview" aria-label="Payslip design preview">
-      <header><div><strong>Payslip design preview</strong><small>Sample design — synthetic employee and salary values</small></div><Space wrap><Button icon={<EyeOutlined />} loading={!!currentPreview?.loading} disabled={!catalog || loading || locked || stale || !!previewIssues.length || !template.name.trim()} onClick={() => void previewDesign()}>Preview design</Button><Button disabled={!currentPreview?.url} onClick={downloadSample}>Download sample PDF</Button></Space></header>
-      {currentPreview?.error
-        ? <Alert type="error" showIcon message={currentPreview.error} />
-        : currentPreview?.loading
-          ? <div className="excel-payslip-design-preview-empty" role="status"><Spin /><span>Rendering your Excel Payslip design…</span></div>
-          : currentPreview?.blob
-            ? <PdfCanvasPreview blob={currentPreview.blob} title="Synthetic Excel Payslip design preview" />
-            : <div className="excel-payslip-design-preview-empty"><EyeOutlined /><span>{!catalog ? corePayrollOnly ? 'Loading copied payslip design…' : 'Choose a saved source to preview its payslip layout.' : periodIssues.length ? periodIssues[0] : previewIssues.length ? 'Review the design fields to preview this layout.' : 'Preparing the sample design preview…'}</span></div>}
-      <p>The same layout renders approved payroll in Payslip Register. This sample uses synthetic values; complete the field mappings before saving.</p>
-    </section>}
+    <div className="payslip-design-simulator-toolbar"><label><span>Salary template for simulation</span><Select aria-label="Payslip simulation salary template" value={salaryTemplateId || undefined} showSearch optionFilterProp="label" placeholder="Select salary template / location" disabled={locked || loading} options={salaryTemplates.map(value => ({ value: String(value.id), label: value.name }))} onChange={setSalaryTemplateId} /></label><Button type="primary" icon={<EyeOutlined />} disabled={!simulationTemplate || !catalog || loading || locked || stale || !!mappingIssues.length || !template.name.trim()} title={mappingIssues[0]} onClick={() => setSimulationOpen(true)}>Simulate & preview payslip</Button></div>
     {catalog && !loading && <>
       <Space wrap><Tag color="blue">{'Shown: ' + fields.filter(field => field.visible).length + ' of ' + fields.length + ' fields'}</Tag><Tag>{catalog.simpleLayout ? 'Layout: Simple' : 'Layout: Standard'}</Tag><span>{corePayrollOnly ? 'Independent design with core payroll and Employee Master mappings.' : 'Saved source and available Master fields; this count is not a fixed limit.'}</span></Space>
       <PayslipFieldPicker catalog={catalog} fields={fields} disabled={locked} portable={corePayrollOnly} copyReview={copyReview} onChange={next => { setFields(next); setSaved(false) }} />
       {mappingIssues.length > 0 && <Alert type="warning" showIcon message={mappingIssues.length + ' mapping ' + (mappingIssues.length === 1 ? 'item needs' : 'items need') + ' review'} description={<ul>{mappingIssues.slice(0, 8).map(issue => <li key={issue}>{issue}</li>)}{mappingIssues.length > 8 && <li>Review the remaining fields above.</li>}</ul>} />}
       <div className="excel-payslip-design-save-bar">
-        <Checkbox disabled={locked || !!issues.length || stale || !template.name.trim()} checked={acknowledgedKey === reviewKey} onChange={event => setAcknowledgedKey(event.target.checked ? reviewKey : '')}>I reviewed this client’s labels, mappings, order, visibility and payroll months.</Checkbox>
-        <Space wrap><Button type="primary" loading={saving} disabled={loading || saving || stale || !!issues.length || acknowledgedKey !== reviewKey || !template.name.trim()} onClick={() => void save()}>{uncertain ? 'Retry same save' : 'Save template and design'}</Button>{(saved || template.id > 0) && <Button href={'/reports/payroll-reports?report=payslip-register&clientId=' + template.clientId}>Open Payslip Register</Button>}</Space>
+        <Checkbox disabled={locked || !canSave || stale} checked={acknowledgedKey === reviewKey} onChange={event => setAcknowledgedKey(event.target.checked ? reviewKey : '')}>I reviewed this client’s labels, mappings, order, visibility and payroll months.</Checkbox>
+        <Space wrap><Button type="primary" loading={saving} disabled={loading || saving || stale || !canSave || acknowledgedKey !== reviewKey} onClick={() => void save()}>{uncertain ? 'Retry same save' : 'Save template and design'}</Button>{(saved || template.id > 0) && <Button href={'/reports/payroll-reports?report=payslip-register&clientId=' + template.clientId}>Open Payslip Register</Button>}</Space>
       </div>
     </>}
     {!corePayrollOnly && !loading && !sources.length && !error && <Alert type="info" showIcon message="No saved Excel Payslip source is available for this client." />}
     {simulationOpen && simulationTemplate && catalog && <PayrollSimulation template={simulationTemplate} components={components} clients={clients} fixedClientId={template.clientId} preferEmployeeSalary={false} payslipDesign={{ template, fields, nativeCodes: catalog.nativeCodes, amountDecimalPlaces: decimals, simpleLayout: catalog.simpleLayout, keepMappedZeroRows: catalog.keepMappedZeroRows ?? !catalog.simpleLayout, organizationName, logoDataUrl }} onClose={() => setSimulationOpen(false)} />}
-  </section>
+    </section>
+  </PayslipDesignerWorkspace>
 }

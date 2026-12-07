@@ -14,6 +14,7 @@ const recordList = listAst.statements.find(node => ts.isFunctionDeclaration(node
 assert.ok(declaration); assert.ok(directory); assert.ok(recordList)
 const compile = text => ts.transpileModule(text, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText
 const load = (text, dependencies, result) => new Function('require', 'deps', 'exports', `const {${Object.keys(dependencies).join(',')}} = deps;\n${compile(text)}\nreturn ${result};`)(name => { assert.equal(name, 'react/jsx-runtime'); return jsx }, dependencies, {})
+const clientExportLabel = load(readFileSync(new URL('../src/utils/clientExportName.ts', import.meta.url), 'utf8'), {}, 'exports.clientExportLabel')
 const walk = (predicate, node) => Array.isArray(node) ? node.flatMap(item => walk(predicate, item)) : node?.props ? [...(predicate(node.props, node) ? [node.props] : []), ...walk(predicate, node.props.children)] : []
 
 function mount(clientId = 42, options = {}) {
@@ -21,9 +22,10 @@ function mount(clientId = 42, options = {}) {
   const downloadErrors = []
   const fields = [{ code: 'EmployeeCode', header: 'Employee Code', required: true }, { code: 'Basic', header: 'Basic', required: false }]
   const employees = options.employees ?? [{ id: 1, clientId: 42, employeeCode: 'SYNTHETIC1' }, { id: 2, clientId: 99, employeeCode: 'OTHER' }]
+  const clients = options.clients ?? [{ id: 99, code: 'OTHER', name: 'Other client' }, { id: 42, code: 'PLRS', name: 'Punjab Land Records Society' }]
   const templates = options.templates ?? [{ id: 81, clientId: '42', active: true, name: 'Synthetic Main', lines: [{ componentId: '1', value: '0' }] }]
   const dependencies = {
-    clientFilter: clientId, currentClientFilter: { current: clientId }, dataScope: 'scope', currentDataScope: { current: 'scope' }, employees,
+    clientFilter: clientId, currentClientFilter: { current: clientId }, dataScope: 'scope', currentDataScope: { current: 'scope' }, employees, clients, clientExportLabel,
     setUpload: value => uploads.push(value), setUploadError: value => downloadErrors.push(value), editorReferences: async () => ({ locations: [], managers: [], setup: { salaryStructures: templates, salaryComponents: [] } }),
     getEmployeeFields: async id => { calls.push(id); return { values: { 1: { EmployeeCode: 'SYNTHETIC1', Basic: '13000' } } } },
     employeeImportDefinition: () => ({ fields }), employeeImportFieldValue: () => '',
@@ -44,8 +46,8 @@ function mount(clientId = 42, options = {}) {
   const state = [], refs = []
   let stateIndex = 0, refIndex = 0, tree
   const componentDependencies = {
-    useAuthSession: () => ({ user: { id: 7, permissions: ['employees.manage'] } }),
-    useEmployeeProfileCompletion: () => ({ bulkActionFor: () => null }), useSessionPreference: (_, value) => [value, () => {}],
+    useAuthSession: () => ({ user: { id: 7, permissions: options.permissions ?? ['employees.manage'] } }),
+    useEmployeeProfileCompletion: () => ({ bulkActionFor: () => null, openProfileSettings: options.openProfileSettings }), useSessionPreference: (_, value) => [value, () => {}],
     useMemo: build => build(), useRef: value => { const index = refIndex++; return refs[index] ??= { current: value } },
     useState: value => { const index = stateIndex++; if (!(index in state)) state[index] = value; return [state[index], next => { state[index] = typeof next === 'function' ? next(state[index]) : next }] }, useEffect() {},
     createEmployeeDocumentCheck: () => () => [], currentSalaryTemplateLabel: () => '',
@@ -73,9 +75,11 @@ test('Bulk tools shows Apply revision only when the client-scoped review action 
   assert.equal(opened, 1)
 })
 
-test('the rendered Excel template button consumes the click event and downloads a blank insert workbook', async () => {
-  const view = mount(), event = { type: 'click', nativeEvent: {}, preventDefault() {} }
-  await view.button.onClick(event)
+test('Excel template is available from Bulk tools and downloads a blank insert workbook', async () => {
+  const view = mount()
+  assert.equal(view.button, undefined)
+  assert.equal(view.bulkMenu.items.find(item => item.key === 'excel-template').label, 'Download Excel template')
+  await view.bulkMenu.onClick({ key: 'excel-template' })
   assert.deepEqual(view.args, [[]], 'React MouseEvent must not become an import operation')
   assert.equal(view.downloads[0].filename, 'employee-insert-selected-fields.xlsx')
   assert.deepEqual(view.workbooks[0][0].rows, [['Employee Code', 'Basic']], 'header template contains no employee rows')
@@ -90,19 +94,40 @@ test('runtime operation validation cannot place an event/object/invalid mode int
     assert.equal(view.workbooks[0][0].rows.length, 1)
   }
   const update = mount(); await update.actualDownload('update', ['Basic'])
-  assert.equal(update.downloads[0].filename, 'employee-update-selected-fields.xlsx')
+  assert.equal(update.downloads[0].filename, 'PLRS-employee-update-selected-fields.xlsx')
   assert.deepEqual(update.workbooks[0][0].rows, [['Employee Code', 'Basic'], ['SYNTHETIC1', '13000']])
   const upsert = mount(); await upsert.actualDownload('upsert')
   assert.equal(upsert.downloads[0].filename, 'employee-upsert-selected-fields.xlsx')
   assert.deepEqual(upsert.workbooks[0][1].rows[0], ['Mode', 'upsert'])
 })
 
+test('update download follows the chosen client and falls back when its code or directory entry is missing', async () => {
+  const second = mount(99)
+  await second.actualDownload('update', ['Basic'])
+  assert.equal(second.downloads[0].filename, 'OTHER-employee-update-selected-fields.xlsx')
+  const uncoded = mount(42, { clients: [{ id: 42, name: 'Example', code: '' }] })
+  await uncoded.actualDownload('update', ['Basic'])
+  assert.equal(uncoded.downloads[0].filename, 'Example-employee-update-selected-fields.xlsx')
+  const missing = mount(42, { clients: [] })
+  await missing.actualDownload('update', ['Basic'])
+  assert.equal(missing.downloads[0].filename, 'Client-42-employee-update-selected-fields.xlsx')
+})
+
 test('missing client retains the existing disabled control and guarded downloader', async () => {
   const view = mount(0)
-  assert.equal(view.button.disabled, true)
-  await view.button.onClick({ type: 'click' })
+  assert.equal(view.bulkMenu.items.find(item => item.key === 'excel-template').disabled, true)
+  await view.actualDownload()
   assert.deepEqual(view.downloads, []); assert.deepEqual(view.calls, [])
   assert.match(view.downloadErrors[0].errors[0], /Select a client/)
+})
+
+test('profile settings has an explicit menu entry and read-only users retain only their template action', () => {
+  let opened = false
+  const admin = mount(42, { openProfileSettings: () => { opened = true } })
+  assert.equal(admin.bulkMenu.items.find(item => item.key === 'profile-settings').label, 'Employee profile settings')
+  admin.bulkMenu.onClick({ key: 'profile-settings' })
+  assert.equal(opened, true)
+  assert.deepEqual(mount(42, { permissions: ['employees.view'] }).bulkMenu.items.map(item => item.key), ['excel-template'])
 })
 
 test('Employee Master Select all is available immediately and uses every matching row in its client', () => {

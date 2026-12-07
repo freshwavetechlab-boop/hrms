@@ -95,7 +95,7 @@ export default function TalentAcquisitionEmployeeImport({ clientId, clientName, 
     finally { importing.current = false; setBusy(false) }
   }
   return <>
-    {showLauncher && <Button icon={<ImportOutlined />} disabled={!clientId || busy} title={!clientId ? 'Select a client first.' : undefined} onClick={() => setOpen(true)}>Import selected from Talent Acquisition</Button>}
+    {showLauncher && <Button className="talent-import-launcher" icon={<ImportOutlined aria-hidden />} disabled={!clientId || busy} title={!clientId ? 'Select a client first.' : undefined} onClick={() => setOpen(true)}>Import selected from Talent Acquisition</Button>}
     <Modal open={open} title="Import selected from Talent Acquisition" width={1180} className="talent-employee-import-modal" maskClosable={!busy} closable={!busy} onCancel={() => { if (!busy) { setOpen(false); onClosed?.() } }} footer={<Space wrap><Button disabled={busy} onClick={() => { setOpen(false); onClosed?.() }}>Close</Button><Button type="primary" icon={<ImportOutlined />} loading={busy} disabled={loading || !selectedRows.length} onClick={() => void importSelected()}>Import selected ({selectedRows.length})</Button></Space>}>
       <div className="talent-employee-import-context"><strong>{clientName}</strong><span>{rows.filter(row => ready(row, clientId)).length} ready · {rows.filter(row => !!row.employeeId).length} imported</span></div>
       <p className="talent-employee-import-note">Select released offer letters to create Employee Master records for ESS. Candidate acceptance stays separate; importing does not mark an offer accepted. Existing employees are reused.</p>

@@ -1,6 +1,11 @@
-export type XlsxCell = string | number | { value: string | number; formula?: string; type?: 'text' | 'number' | 'error'; missingCachedValue?: boolean; style?: 'input' | 'header' | 'currency' | 'text' | 'operand' }
+const reportStyleIds = { yellowBanner: 6, verticalHeader: 7, bordered: 8, borderedCurrency: 9, borderedHeader: 10, borderedWrap: 11, borderedBold: 12, centeredTitle: 13, boldAmount: 14 }
+const cellStyleIds = { header: 1, input: 2, currency: 3, text: 4, operand: 5, ...reportStyleIds }
+export type XlsxCell = string | number | { value: string | number; formula?: string; type?: 'text' | 'number' | 'error'; missingCachedValue?: boolean; style?: keyof typeof cellStyleIds }
 export type XlsxTable = { name: string; columns: { name: string; formula?: string }[] }
-export type XlsxSheet = { name: string; rows: XlsxCell[][]; rowNumbers?: number[]; hidden?: boolean; hiddenColumns?: number[]; dateSystem?: '1900' | '1904'; columnWidths?: number[]; freezeRows?: number; freezeColumns?: number; headerRowHeight?: number; styleHeaderRow?: boolean; table?: XlsxTable }
+export type OfficeImage = { bytes: Uint8Array; extension: 'png' | 'jpeg'; widthPx: number; heightPx: number }
+export type XlsxSheet = { name: string; rows: XlsxCell[][]; rowNumbers?: number[]; hidden?: boolean; hiddenColumns?: number[]; dateSystem?: '1900' | '1904'; columnWidths?: number[]; freezeRows?: number; freezeColumns?: number; headerRowHeight?: number; styleHeaderRow?: boolean; table?: XlsxTable; mergedCells?: { row: number; firstColumn: number; lastColumn: number }[]
+  rowHeights?: Record<number, number>; printFitWidth?: boolean; printHeaderRow?: number; image?: OfficeImage & { row: number; column: number; name: string }
+}
 
 const encoder = new TextEncoder()
 const crcTable = Array.from({ length: 256 }, (_, n) => {
@@ -26,15 +31,54 @@ export function buildXlsxBlob(sheets: XlsxSheet[]) {
   }
   // Named formula operands retain their declared precision, without changing
   // the existing two-decimal amount-input style or any legacy workbook bytes.
-  if (sheets.some(sheet => sheet.rows.some(row => row.some(cell => typeof cell === 'object' && cell.style === 'operand'))))
+  const reportStyles = sheets.some(sheet => sheet.rows.some(row => row.some(cell => typeof cell === 'object' && cell.style && cell.style in reportStyleIds)))
+  if (reportStyles || sheets.some(sheet => sheet.rows.some(row => row.some(cell => typeof cell === 'object' && cell.style === 'operand'))))
     files['xl/styles.xml'] = files['xl/styles.xml']
       .replace('<cellXfs count="5">', '<cellXfs count="6">')
       .replace('</cellXfs>', '<xf numFmtId="0" fillId="3" applyNumberFormat="1" applyFill="1"/></cellXfs>')
-  return new Blob([zip(files)], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })
+  if (reportStyles) {
+    files['xl/styles.xml'] = files['xl/styles.xml']
+      .replace('<fonts count="2">', '<fonts count="3">').replace('</fonts>', '<font><b/><sz val="11"/><name val="Calibri"/></font></fonts>')
+      .replace('<fills count="4">', '<fills count="5">').replace('</fills>', '<fill><patternFill patternType="solid"><fgColor rgb="FFFFFF00"/></patternFill></fill></fills>')
+      .replace('<borders count="1">', '<borders count="2">').replace('</borders>', '<border><left style="thin"/><right style="thin"/><top style="thin"/><bottom style="thin"/></border></borders>')
+      .replace('<cellXfs count="6">', '<cellXfs count="11">').replace('</cellXfs>',
+        '<xf fontId="2" fillId="4" borderId="1" applyFont="1" applyFill="1" applyBorder="1"/>' +
+        '<xf fontId="2" borderId="1" applyFont="1" applyBorder="1" applyAlignment="1"><alignment textRotation="90" horizontal="center" vertical="center" wrapText="1"/></xf>' +
+        '<xf borderId="1" applyBorder="1"/>' +
+        '<xf numFmtId="4" borderId="1" applyNumberFormat="1" applyBorder="1"/>' +
+        '<xf fontId="1" fillId="2" borderId="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment wrapText="1" vertical="center"/></xf></cellXfs>')
+  }
+  if (sheets.some(sheet => sheet.rows.some(row => row.some(c => typeof c === 'object' && c.style && cellStyleIds[c.style] >= 11)))) {
+    files['xl/styles.xml'] = files['xl/styles.xml'].replace('<cellXfs count="11">', '<cellXfs count="15">').replace('</cellXfs>',
+      '<xf borderId="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf>' +
+      '<xf fontId="2" borderId="1" applyFont="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf>' +
+      '<xf fontId="2" borderId="1" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>' +
+      '<xf fontId="2" numFmtId="4" borderId="1" applyFont="1" applyNumberFormat="1" applyBorder="1"/></cellXfs>')
+  }
+  const images: Record<string, Uint8Array> = {}
+  const extensions = new Set<string>()
+  sheets.forEach(({ image }, index) => {
+    if (!image) return
+    const id = index + 1
+    const sheetRels = `xl/worksheets/_rels/sheet${id}.xml.rels`
+    const rel = `<Relationship Id="rIdDrawing" Type="${officeRel}/drawing" Target="../drawings/drawing${id}.xml"/>`
+    files[sheetRels] = files[sheetRels] ? files[sheetRels].replace('</Relationships>', rel + '</Relationships>') : packageRelations(rel)
+    files[`xl/drawings/drawing${id}.xml`] = spreadsheetDrawing(image)
+    const media = `image${id}.${image.extension}`
+    files[`xl/drawings/_rels/drawing${id}.xml.rels`] = packageRelations(`<Relationship Id="rId1" Type="${officeRel}/image" Target="../media/${media}"/>`)
+    images[`xl/media/${media}`] = image.bytes
+    const imageType = extensions.has(image.extension) ? '' : `<Default Extension="${image.extension}" ContentType="image/${image.extension}"/>`
+    extensions.add(image.extension)
+    files['[Content_Types].xml'] = files['[Content_Types].xml'].replace('</Types>', `${imageType}<Override PartName="/xl/drawings/drawing${id}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/></Types>`)
+  })
+  return buildOfficePackage({ ...files, ...images }, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
 }
 
 export function downloadXlsx(fileName: string, sheets: XlsxSheet[]) {
-  const blob = buildXlsxBlob(sheets)
+  downloadOfficeBlob(fileName, buildXlsxBlob(sheets))
+}
+
+export function downloadOfficeBlob(fileName: string, blob: Blob) {
   const link = document.createElement('a')
   link.href = URL.createObjectURL(blob)
   link.download = fileName
@@ -44,11 +88,11 @@ export function downloadXlsx(fileName: string, sheets: XlsxSheet[]) {
   window.setTimeout(() => { URL.revokeObjectURL(link.href); link.remove() }, 500)
 }
 
-function zip(files: Record<string, string>) {
+export function buildOfficePackage(files: Record<string, string | Uint8Array>, mime: string) {
   const locals: Uint8Array[] = [], centrals: Uint8Array[] = []
   let offset = 0
   for (const [name, text] of Object.entries(files)) {
-    const data = encoder.encode(text), filename = encoder.encode(name), crc = crc32(data)
+    const data = typeof text === 'string' ? encoder.encode(text) : text, filename = encoder.encode(name), crc = crc32(data)
     const local = header(30 + filename.length + data.length, view => {
       u32(view, 0, 0x04034b50); u16(view, 4, 20); u16(view, 6, 0); u16(view, 8, 0); u16(view, 10, 0); u16(view, 12, 0); u32(view, 14, crc); u32(view, 18, data.length); u32(view, 22, data.length); u16(view, 26, filename.length); u16(view, 28, 0)
     })
@@ -63,7 +107,20 @@ function zip(files: Record<string, string>) {
   const zip = new Uint8Array(offset + centralSize + end.length)
   let zipOffset = 0
   for (const part of [...locals, ...centrals, end]) { zip.set(part, zipOffset); zipOffset += part.length }
-  return new Blob([zip.buffer])
+  return new Blob([zip.buffer], { type: mime })
+}
+
+const officeRel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+export function packageRelations(items: string) {
+  return `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${items}</Relationships>`
+}
+
+function spreadsheetDrawing(image: NonNullable<XlsxSheet['image']>) {
+  const cx = Math.round(image.widthPx * 9525), cy = Math.round(image.heightPx * 9525)
+  return `<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="${officeRel}"><xdr:oneCellAnchor>
+    <xdr:from><xdr:col>${image.column - 1}</xdr:col><xdr:colOff>19050</xdr:colOff><xdr:row>${image.row - 1}</xdr:row><xdr:rowOff>19050</xdr:rowOff></xdr:from><xdr:ext cx="${cx}" cy="${cy}"/>
+    <xdr:pic><xdr:nvPicPr><xdr:cNvPr id="1" name="${esc(image.name)}"/><xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr></xdr:nvPicPr>
+    <xdr:blipFill><a:blip r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic><xdr:clientData/></xdr:oneCellAnchor></xdr:wsDr>`
 }
 
 function header(size: number, write: (view: DataView) => void) { const bytes = new Uint8Array(size); write(new DataView(bytes.buffer)); return bytes }
@@ -72,16 +129,32 @@ function u32(view: DataView, offset: number, value: number) { view.setUint32(off
 function crc32(data: Uint8Array) { let crc = 0xffffffff; for (const b of data) crc = crcTable[(crc ^ b) & 255] ^ (crc >>> 8); return (crc ^ 0xffffffff) >>> 0 }
 function esc(value: string) { return String(value ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' }[ch]!)) }
 function col(n: number) { let s = ''; while (n > 0) { n--; s = String.fromCharCode(65 + (n % 26)) + s; n = Math.floor(n / 26) } return s }
+export { col as xlsxColumnName }
 function contentTypes(count: number, tables = 0) { return `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${Array.from({ length: count }, (_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}${Array.from({ length: tables }, (_, i) => `<Override PartName="/xl/tables/table${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml"/>`).join('')}</Types>` }
 function workbookRels(count: number) { return `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${Array.from({ length: count }, (_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="rId${count + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>` }
-function workbookXml(sheets: XlsxSheet[]) { return `<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><workbookPr date1904="${sheets[0]?.dateSystem === '1904' ? 1 : 0}"/><sheets>${sheets.map((sheet, i) => `<sheet name="${esc(sheet.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"${sheet.hidden ? ' state="hidden"' : ''}/>`).join('')}</sheets><calcPr calcMode="auto" fullCalcOnLoad="1"/></workbook>` }
-function sheetXml(sheet: XlsxSheet, tableId?: number) { return `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"${tableId ? ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"' : ''}>${sheetViewXml(sheet)}${sheet.columnWidths?.length ? `<cols>${sheet.columnWidths.map((width,index)=>`<col min="${index+1}" max="${index+1}" width="${width}" customWidth="1"${sheet.hiddenColumns?.includes(index) ? ' hidden="1"' : ''}/>`).join('')}</cols>` : ''}<sheetData>${sheet.rows.map((row, r) => {
+function workbookXml(sheets: XlsxSheet[]) {
+  const titles = sheets.map((s, i) => s.printHeaderRow
+    ? `<definedName name="_xlnm.Print_Titles" localSheetId="${i}">'${esc(s.name.replaceAll("'", "''"))}'!$${s.printHeaderRow}:$${s.printHeaderRow}</definedName>` : '').join('')
+  return `<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><workbookPr date1904="${sheets[0]?.dateSystem === '1904' ? 1 : 0}"/><sheets>${sheets.map((sheet, i) => `<sheet name="${esc(sheet.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"${sheet.hidden ? ' state="hidden"' : ''}/>`).join('')}</sheets>${titles ? `<definedNames>${titles}</definedNames>` : ''}<calcPr calcMode="auto" fullCalcOnLoad="1"/></workbook>`
+}
+function sheetXml(sheet: XlsxSheet, tableId?: number) { return `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"${tableId || sheet.image ? ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"' : ''}>${sheet.printFitWidth ? '<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>' : ''}${sheetViewXml(sheet)}${sheet.columnWidths?.length ? `<cols>${sheet.columnWidths.map((width,index)=>`<col min="${index+1}" max="${index+1}" width="${width}" customWidth="1"${sheet.hiddenColumns?.includes(index) ? ' hidden="1"' : ''}/>`).join('')}</cols>` : ''}<sheetData>${sheet.rows.map((row, r) => {
   const number = sheet.rowNumbers?.[r] ?? r + 1, tableHeader = (!!tableId || sheet.styleHeaderRow) && r === 0
-  return `<row r="${number}"${tableHeader || row.some(cell=>typeof cell === 'object' && cell.style === 'header') ? ` ht="${sheet.headerRowHeight || 34}" customHeight="1"` : ''}>${row.map((cell, c) => cellXml(tableHeader ? typeof cell === 'object' ? { ...cell, style: cell.style || 'header' } : { value: cell, style: 'header' } : cell, `${col(c + 1)}${number}`)).join('')}</row>`
-}).join('')}</sheetData>${tableId ? '<tableParts count="1"><tablePart r:id="rId1"/></tableParts>' : ''}</worksheet>` }
+  const headerHeight = tableHeader || row.some(cell => typeof cell === 'object' &&
+    (cell.style === 'header' || cell.style === 'borderedHeader' || cell.style === 'verticalHeader'))
+  const height = sheet.rowHeights?.[number] ?? (headerHeight ? sheet.headerRowHeight || 34 : undefined)
+  return `<row r="${number}"${height ? ` ht="${height}" customHeight="1"` : ''}>${row.map((cell, c) => cellXml(tableHeader ? typeof cell === 'object' ? { ...cell, style: cell.style || 'header' } : { value: cell, style: 'header' } : cell, `${col(c + 1)}${number}`)).join('')}</row>`
+}).join('')}</sheetData>${mergedCellsXml(sheet.mergedCells)}${sheet.printFitWidth ? '<pageMargins left="0.35" right="0.35" top="0.5" bottom="0.5" header="0.2" footer="0.2"/><pageSetup paperSize="9" orientation="portrait" fitToWidth="1" fitToHeight="0"/>' : ''}${sheet.image ? '<drawing r:id="rIdDrawing"/>' : ''}${tableId ? '<tableParts count="1"><tablePart r:id="rId1"/></tableParts>' : ''}</worksheet>` }
+
+function mergedCellsXml(merges: XlsxSheet['mergedCells']) {
+  if (!merges?.length) return ''
+  const cells = merges.map(({ row, firstColumn, lastColumn }) =>
+    `<mergeCell ref="${col(firstColumn)}${row}:${col(lastColumn)}${row}"/>`)
+  return `<mergeCells count="${cells.length}">${cells.join('')}</mergeCells>`
+}
+
 function cellXml(cell: XlsxCell, reference: string) {
   const data = typeof cell === 'object' ? cell : { value: cell }, type = data.type ?? (typeof data.value === 'number' ? 'number' : 'text')
-  const style = data.style ? ` s="${({ header: 1, input: 2, currency: 3, text: 4, operand: 5 })[data.style]}"` : ''
+  const style = data.style ? ` s="${cellStyleIds[data.style]}"` : ''
   if (data.formula) return `<c r="${reference}"${style}${type === 'error' ? ' t="e"' : type === 'text' ? ' t="str"' : ''}><f>${esc(data.formula.replace(/^=/, ''))}</f>${data.missingCachedValue ? '' : `<v>${esc(String(data.value))}</v>`}</c>`
   if (type !== 'text') return `<c r="${reference}"${style}${type === 'error' ? ' t="e"' : ''}><v>${esc(String(data.value))}</v></c>`
   return `<c r="${reference}"${style} t="inlineStr"><is><t xml:space="preserve">${esc(String(data.value))}</t></is></c>`

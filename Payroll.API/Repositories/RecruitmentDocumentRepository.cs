@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.IO.Compression;
 using System.Security.Cryptography;
@@ -17,6 +18,7 @@ public sealed partial class RecruitmentDocumentRepository(IConfiguration configu
     RecruitmentDocumentCollectionRepository? documentCollections = null)
 {
     private MySqlConnection Db() => new(configuration.GetConnectionString("Default"));
+    private static readonly ConcurrentDictionary<(string Server, string Database), byte> InitializedRosterSchemas = new();
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     internal static string Hash(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value))).ToLowerInvariant();
     private static string SerializeValues(Dictionary<string, string> values) => JsonSerializer.Serialize(values.OrderBy(p => p.Key, StringComparer.OrdinalIgnoreCase).ToDictionary(p => p.Key, p => p.Value), Json);
@@ -26,6 +28,22 @@ public sealed partial class RecruitmentDocumentRepository(IConfiguration configu
             throw new UnauthorizedAccessException("The employee list is outside your permitted client scope.");
     }
     private static async Task EnsureAsync(MySqlConnection db)
+    {
+        var database = (db.DataSource, db.Database);
+        if (InitializedRosterSchemas.ContainsKey(database)) return;
+        // Retain the database lock across API processes on the first initialization.
+        if (await db.ExecuteScalarAsync<int>("SELECT GET_LOCK('frevo:document-roster-schema',10)") != 1)
+            throw new InvalidOperationException("The document workspace is being initialized. Retry shortly.");
+        try
+        {
+            if (InitializedRosterSchemas.ContainsKey(database)) return;
+            await EnsureRosterSchemaCoreAsync(db);
+            InitializedRosterSchemas.TryAdd(database, 0);
+        }
+        finally { await db.ExecuteAsync("SELECT RELEASE_LOCK('frevo:document-roster-schema')"); }
+    }
+
+    private static async Task EnsureRosterSchemaCoreAsync(MySqlConnection db)
     {
         await db.ExecuteAsync("""
 CREATE TABLE IF NOT EXISTS recruitment_document_roster (
@@ -40,7 +58,7 @@ CREATE TABLE IF NOT EXISTS recruitment_document_roster_audit (
  OldValuesJson JSON NULL,NewValuesJson JSON NOT NULL,ActorUserId INT NOT NULL,
  CreatedAt DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),INDEX IX_document_roster_audit(RosterId,Id));
 """);
-        await EnsureReleaseSchemaAsync(db);
+        await EnsureReleaseSchemaCoreAsync(db);
     }
     private static async Task<RecruitmentTemplate> TemplateAsync(MySqlConnection db, int clientId, int templateId, MySqlTransaction? transaction = null)
     {
@@ -76,33 +94,60 @@ LEFT JOIN recruitment_templates t ON t.Id=r.TemplateId WHERE r.ClientId=@ClientI
         rows = rows.Where(row => CanSeeLocation(user, row.WorkLocationId, locations)).ToList();
         var clientName = await db.ExecuteScalarAsync<string>("SELECT Name FROM clients WHERE Id=@ClientId", new { ClientId = clientId }) ?? "";
         var organizationName = await db.ExecuteScalarAsync<string>("SELECT Name FROM organizations ORDER BY Id LIMIT 1") ?? "";
+        var preparedLayouts = new Dictionary<int, (RecruitmentDocumentLayout Layout, string Hash)>();
+        var locationById = locations.ToDictionary(item => item.Id);
         foreach (var row in rows)
         {
             if (row.ReleasedAt.HasValue) row.ReleasedAt = DateTime.SpecifyKind(row.ReleasedAt.Value, DateTimeKind.Utc);
             row.Values = ReadValues(row.ValuesJson); row.Revision = RowRevision(row.ValuesJson, row.WorkLocationId); row.ValuesJson = "";
-            var location = locations.FirstOrDefault(item => item.Id == row.WorkLocationId);
+            var location = row.WorkLocationId is int locationId ? locationById.GetValueOrDefault(locationId) : null;
             if (location is not null) ApplyLocationValues(row.Values, location);
+            SetOfferContactValues(row.Values, row);
+            row.Values["candidateCode"] = row.CandidateCode;
             row.WorkLocation = row.Values.GetValueOrDefault("jobLocation", "");
             if (!templates.TryGetValue(row.TemplateId, out var template) || !template.IsActive || !LayoutDocumentPdfService.IsLayout(template.BodyTemplate)) row.DocumentIssues = ["Document template is unavailable or inactive"];
             else
             {
-                var values = new Dictionary<string, string>(row.Values, StringComparer.OrdinalIgnoreCase) { ["candidateName"] = row.CandidateName, ["candidateEmail"] = row.Email, ["candidatePhone"] = row.Phone };
-                LayoutDocumentPdfService.PrepareValues(LayoutDocumentPdfService.Parse(template.BodyTemplate), values, false, out var missing); row.DocumentIssues = missing;
+                if (!preparedLayouts.TryGetValue(template.Id, out var prepared))
+                {
+                    prepared = (LayoutDocumentPdfService.Parse(template.BodyTemplate), Hash(template.BodyTemplate));
+                    preparedLayouts.Add(template.Id, prepared);
+                }
+                LayoutDocumentPdfService.PrepareValues(prepared.Layout, row.Values, false, out var missing); row.DocumentIssues = missing;
                 if (row.ReleasedAt.HasValue)
                 {
                     var releasedValues = new Dictionary<string, string>(row.Values, StringComparer.OrdinalIgnoreCase);
                     PrepareReleaseValues(row, releasedValues, clientName, organizationName, row.OfferNumber);
                     row.HasUnreleasedChanges = Hash(SerializeValues(releasedValues)) != row.ReleasedInputsHash
-                        || Hash(template.BodyTemplate) != row.ReleasedTemplateHash || Hash(JsonSerializer.Serialize(location, Json)) != row.ReleasedLocationHash;
+                        || prepared.Hash != row.ReleasedTemplateHash || Hash(JsonSerializer.Serialize(location, Json)) != row.ReleasedLocationHash;
                 }
             }
             if (row.ProfileStatus == "Archived") row.DocumentIssues.Add("The linked profile is archived");
             if (row.WorkLocationId.HasValue && location is null) row.DocumentIssues.Add("The linked work location is unavailable or inactive");
         }
         await ApplyRosterMailStatusesAsync(db,clientId,rows);
+        await ApplyRosterOfferPayAsync(db, clientId, rows);
         return rows;
     }
     private static Dictionary<string, string> ReadValues(string json) => new(JsonSerializer.Deserialize<Dictionary<string, string>>(json, Json) ?? [], StringComparer.OrdinalIgnoreCase);
+    private const string OfferEditedFieldsKey = "_offerEditedFields";
+    private static readonly HashSet<string> OfferContactFields = new(["candidateName", "candidateEmail", "candidatePhone"], StringComparer.OrdinalIgnoreCase);
+
+    internal static HashSet<string> ReadOfferEditedFields(IReadOnlyDictionary<string, string> values)
+    {
+        var edited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!values.TryGetValue(OfferEditedFieldsKey, out var stored) || !stored.StartsWith('[')) return edited;
+        try { edited.UnionWith(JsonSerializer.Deserialize<string[]>(stored, Json) ?? []); }
+        catch (JsonException) { }
+        return edited;
+    }
+
+    private static void SetOfferContactValues(Dictionary<string, string> values, RecruitmentDocumentRosterRow row)
+    {
+        values["candidateName"] = row.CandidateName;
+        values["candidateEmail"] = row.Email;
+        values["candidatePhone"] = row.Phone;
+    }
 
     internal static async Task<int> ReferenceCountAsync(MySqlConnection db, string field, long id)
     {
@@ -196,16 +241,48 @@ SELECT LAST_INSERT_ID();
         if (!CanSeeLocation(user, row.WorkLocationId, allowedLocations)) throw new UnauthorizedAccessException();
         if (RowRevision(row.ValuesJson, row.WorkLocationId) != request.Revision) throw new InvalidOperationException("This row or Employee Master changed after it was opened. Refresh and review the current details.");
         var template = await TemplateAsync(db, clientId, row.TemplateId, tx); var layout = LayoutDocumentPdfService.Parse(template.BodyTemplate);
-        if (request.Values is null || request.Values.Count > 80 || request.Values.Any(p => !layout.Inputs.Any(f => f.Key.Equals(p.Key, StringComparison.OrdinalIgnoreCase)) || p.Value is null || p.Value.Length > 4000))
+        var payInputs = new HashSet<string>([IncludeSalaryBreakdown, OfferSalaryComponents, "annualCtc"], StringComparer.OrdinalIgnoreCase);
+        var allowed = layout.Inputs.Select(field => field.Key).Concat(OfferContactFields).Concat(payInputs).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        allowed.Remove("candidateCode");
+        allowed.Remove("offerNumber");
+        allowed.Remove("offerDate");
+        allowed.Remove("date");
+        allowed.Remove(OfferEditedFieldsKey);
+        if (request.Values is null || request.Values.Count > allowed.Count || request.Values.Any(pair =>
+            !allowed.Contains(pair.Key) || pair.Value is null || pair.Value.Length > 4000))
             throw new InvalidOperationException("Only the configured document fields can be edited.");
         var before = ReadValues(row.ValuesJson);
-        foreach (var key in new[] { "candidateName", "candidateEmail", "candidatePhone", "candidateCode" })
-            if (request.Values.TryGetValue(key, out var changed) && before.GetValueOrDefault(key, "") != changed) throw new InvalidOperationException("Use Edit candidate to change identity/contact details. Document editing cannot change the linked profile identity.");
-        if (row.EmployeeManagedFields.Any(key => request.Values.TryGetValue(key, out var value) && value.Trim() != before.GetValueOrDefault(key, "")))
-            throw new InvalidOperationException("Update synced details in Employee Master. Refresh here to use those details in the corrected letter.");
-        var values = new Dictionary<string, string>(before, StringComparer.OrdinalIgnoreCase);
-        foreach (var (key, value) in request.Values)
-            if (!row.WorkLocationId.HasValue || !LocationInputKeys.Contains(key)) values[key] = value.Trim();
+        SetOfferContactValues(before, row);
+        if (row.WorkLocationId is int locationId && allowedLocations.FirstOrDefault(location => location.Id == locationId) is { } workLocation)
+            ApplyLocationValues(before, workLocation);
+        var changes = request.Values.Where(pair => pair.Value.Trim() != before.GetValueOrDefault(pair.Key, ""))
+            .ToDictionary(pair => pair.Key, pair => pair.Value.Trim(), StringComparer.OrdinalIgnoreCase);
+        if (changes.Count == 0) return;
+        if (changes.TryGetValue("candidateName", out var name) && (name.Length is 0 or > 241 || name.Any(char.IsControl)))
+            throw new InvalidOperationException("Enter a valid name for the offer.");
+        if (changes.TryGetValue("candidateEmail", out var email) && email.Length > 0 && !ExcelPayslipRepository.TryEmail(email, out _))
+            throw new InvalidOperationException("Enter one valid email address for the offer.");
+        if (changes.TryGetValue("candidatePhone", out var phone) && (phone.Length > 80 || phone.Any(char.IsControl)))
+            throw new InvalidOperationException("Enter a valid phone number for the offer.");
+
+        var values = ReadValues(storedValues);
+        var edited = ReadOfferEditedFields(values);
+        foreach (var (key, value) in changes)
+            if (!payInputs.Contains(key)) { values[key] = value; edited.Add(key); }
+        var basic = values.GetValueOrDefault("monthlyBasic");
+        var hra = values.GetValueOrDefault("monthlyHra");
+        await ApplyOfferSalaryBreakdownAsync(db, tx, values, changes);
+        if (changes.ContainsKey("annualCtc")) edited.Add("annualCtc");
+        if (basic != values.GetValueOrDefault("monthlyBasic")) edited.Add("monthlyBasic");
+        if (hra != values.GetValueOrDefault("monthlyHra")) edited.Add("monthlyHra");
+        if (changes.ContainsKey("monthlyGross") && !changes.ContainsKey("salaryInWords") && before.TryGetValue("salaryInWords", out var words)
+            && RosterOfferAmount(values, "monthlyGross") is >= 0 and var gross)
+        {
+            var prefix = words.StartsWith("Rupees ", StringComparison.OrdinalIgnoreCase) ? "Rupees " : "";
+            values["salaryInWords"] = prefix + BrandedOfferPdfService.AmountInWords(gross);
+            edited.Add("salaryInWords");
+        }
+        if (edited.Count > 0) values[OfferEditedFieldsKey] = JsonSerializer.Serialize(edited.Order(StringComparer.OrdinalIgnoreCase), Json);
         var next = SerializeValues(values);
         await db.ExecuteAsync("UPDATE recruitment_document_roster SET ValuesJson=@Values,UpdatedByUserId=@UserId,UpdatedAt=CURRENT_TIMESTAMP(6) WHERE Id=@Id AND ClientId=@ClientId", new { Id = id, ClientId = clientId, Values = next, UserId = user.Id }, tx);
         await db.ExecuteAsync("INSERT INTO recruitment_document_roster_audit(RosterId,ClientId,Action,OldValuesJson,NewValuesJson,ActorUserId) VALUES(@Id,@ClientId,'Edit inputs',@Old,@New,@UserId)", new { Id = id, ClientId = clientId, Old = storedValues, New = next, UserId = user.Id }, tx);
@@ -237,7 +314,7 @@ WHERE r.Id=@Id AND r.ClientId=@ClientId
         var data = organization?.LogoDataUrl ?? "";
         if (data.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase) && data.Contains(";base64,", StringComparison.Ordinal))
         { try { logo = Convert.FromBase64String(data[(data.IndexOf(',') + 1)..]); } catch (FormatException) { } }
-        var result = pdf.Create(template.BodyTemplate, values, logo, draft: true);
+        var result = pdf.Create(template.BodyTemplate, values, logo, draft: true, salaryBreakdown: OfferSalaryLines(values));
         if (result.Bytes is null) throw new InvalidOperationException(result.Error);
         // A generation receipt contains no rendered salary/contact fields and
         // grants no approval, signature, employee conversion or email permission.

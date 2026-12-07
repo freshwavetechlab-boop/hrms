@@ -79,6 +79,7 @@ public partial class EmployeeRepository
             """ + (lockRows ? " FOR UPDATE" : ""), new { EmployeeIds = employeeIds, ClientId = clientId }, tx, cancellationToken: token)))
             .ToDictionary(employee => employee.Id);
         if (employees.Count == 0) return (employees, []);
+        await ApplyEmploymentStatusAsync(db, employees.Values, tx);
         var (available, counts, _) = await ReadEmployeeDependenciesAsync(db, tx, employees.Keys.ToArray(), token);
         var links = employees.Keys.ToDictionary(id => id, id =>
         {
@@ -96,7 +97,7 @@ public partial class EmployeeRepository
         if (!selection.Employees.TryGetValue(id, out var employee))
             return new BulkEmployeeDeleteRow(id, "", "", ["Employee no longer belongs to this client or was removed."], false);
         List<string> links = [.. selection.Links[id]];
-        if (!includeInactive && !employee.IsActive) links.Add("Employee is already inactive.");
+        if (!includeInactive && !employee.IsActive) links.Add(BulkExitReason);
         if (review is not null && review.TryGetValue(id, out var prior) &&
             (prior.EmployeeCode != employee.EmployeeCode || prior.UpdatedAt != employee.UpdatedAt))
             links.Add("Employee changed after review. Refresh the selection to review again.");

@@ -29,28 +29,40 @@ SELECT ReleaseId,RosterId FROM (
             if(releases.TryGetValue(row.Id,out var release)&&ExcelPayslipRepository.TryEmail(row.Email,out var email))keys[row.Id]=OfferDeliveryKey(release.ReleaseId,email);
         var previous=new Dictionary<string,RosterMailStatusDelivery>();
         var deliveredRows = new HashSet<long>();
+        var lastSentOffers = new Dictionary<long, RosterMailStatusDelivery>();
         var pendingRows = new HashSet<long>();
         if(releases.Count>0)
         {
             var deliveries=await db.QueryAsync<RosterMailStatusDelivery>("""
 SELECT d.RosterId,d.DeliveryKey,q.Id,q.Status,q.SentAt,q.ErrorMessage,
+ CASE WHEN q.EventCode=@EventCode AND q.ResourceType='RecruitmentRosterOffer'
+  AND q.ResourceId=CAST(d.Id AS CHAR) THEN d.ReleaseId END SentReleaseId,
  (SELECT MAX(log.CreatedAt) FROM notification_logs log WHERE log.QueueId=q.Id AND log.Status='Sent') LastSentAt,
  (SELECT log.Status FROM notification_logs log WHERE log.QueueId=q.Id AND log.Recipient=d.Recipient AND log.Status IN('Bounced','Deferred','Delivered') ORDER BY log.CreatedAt DESC,log.Id DESC LIMIT 1) DeliveryReport
 FROM recruitment_document_mail_deliveries d LEFT JOIN notification_queue q ON q.Id=d.QueueId AND q.ClientId=d.ClientId
 WHERE d.ClientId=@ClientId AND d.RosterId IN @Ids ORDER BY d.Id DESC
-""",new{ClientId=clientId,Ids=releases.Keys.ToArray()});
+""",new{ClientId=clientId,Ids=releases.Keys.ToArray(),EventCode=NotificationRepository.RosterOfferEvent});
             foreach(var delivery in deliveries)
             {
                 if (delivery.DeliveryKey == keys.GetValueOrDefault(delivery.RosterId))
                     previous.TryAdd(delivery.DeliveryKey,delivery);
                 if (delivery.SentAt.HasValue || delivery.LastSentAt.HasValue || delivery.Status == "Sent")
+                {
                     deliveredRows.Add(delivery.RosterId);
+                    if (delivery.SentReleaseId is > 0
+                        && (!lastSentOffers.TryGetValue(delivery.RosterId, out var latest) || delivery.AcceptedAt > latest.AcceptedAt))
+                        lastSentOffers[delivery.RosterId] = delivery;
+                }
                 if (IsOfferPending(delivery.Status)) pendingRows.Add(delivery.RosterId);
             }
         }
         foreach(var row in rows)
+        {
+            if (row.ProfileStatus != "Archived" && lastSentOffers.TryGetValue(row.Id, out var sent))
+                row.LastSentOfferReleaseId = sent.SentReleaseId;
             ApplyRosterMailStatus(row,keys.TryGetValue(row.Id,out var key)?previous.GetValueOrDefault(key):null,
                 deliveredRows.Contains(row.Id), pendingRows.Contains(row.Id));
+        }
     }
 
     internal static void ApplyRosterMailStatus(RecruitmentDocumentRosterRow row,RosterMailStatusDelivery? previous,
@@ -117,5 +129,7 @@ WHERE d.ClientId=@ClientId AND d.RosterId IN @Ids ORDER BY d.Id DESC
         public long RosterId{get;set;}
         public string DeliveryKey{get;set;}="";
         public string DeliveryReport{get;set;}="";
+        public long? SentReleaseId { get; set; }
+        public DateTime AcceptedAt => SentAt ?? LastSentAt ?? DateTime.MinValue;
     }
 }

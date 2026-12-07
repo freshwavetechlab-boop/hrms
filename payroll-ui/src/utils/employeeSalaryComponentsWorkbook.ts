@@ -35,7 +35,7 @@ export function employeeZeroSalaryInputColumns(template: Structure, components: 
 export function employeeSalaryComponentsModel(context: EmployeeSalaryComponentsContext) {
   const { clientId, setup, locationRules } = context
   if (clientId <= 0 || locationRules.clientId !== clientId) throw Error('Select the client and reload its salary rules.')
-  const employees = context.employees.filter(employee => employee.clientId === clientId)
+  const employees = context.employees.filter(employee => employee.clientId === clientId && employee.isActive !== false)
   const components = new Map(setup.salaryComponents.map(component => [String(component.id), component]))
   const byTemplate = new Map<string, Map<string, InputColumn>>()
   const columns = new Map<string, InputColumn>([[monthlyCtcColumn.id, monthlyCtcColumn]])

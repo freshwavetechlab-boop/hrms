@@ -6,6 +6,9 @@ import './AccountMenu.css'
 import './Responsive.css'
 import './AttendanceReview.css'
 import './AttendanceReviewCompact.css'
+import './ClassicWorkspace.css'
+import './ClassicProfilePay.css'
+import './ClassicRecords.css'
 import { WorkspaceShell } from './components/WorkspaceShell'
 import { AccountPhotoProvider } from './components/AccountProfileAvatar'
 import { essSessionEndedEvent, getToken, logoutSession, me } from './services/essApi'
@@ -26,9 +29,17 @@ import { ChangePasswordPage } from './pages/ChangePasswordPage'
 import { AttendanceReviewPage } from './pages/AttendanceReviewPage'
 import { AttendancePage } from './pages/AttendancePage'
 import { canMaintainTravelExpense } from './utils/access'
+import { PeopleHubDashboard } from './peoplehub/PeopleHubDashboard'
+import { PeopleHubRequestsTabs, PeopleHubTeam } from './peoplehub/PeopleHubPages'
+import type { PeopleHubProgress } from './peoplehub/PeopleHubChrome'
+import { PeopleHubLanguageProvider } from './peoplehub/PeopleHubLanguageProvider'
+import { PeopleHubRewardsProvider } from './peoplehub/PeopleHubRewardsProvider'
+import { PeopleHubPeople } from './peoplehub/PeopleHubPeople'
+import { EssMessagesPage } from './pages/EssMessagesPage'
+import type { EssMessageIntent } from './pages/EssMessagesPage'
+import type { EssChatRecipient } from './services/essMessagingService'
 
 const viewStorageKey = 'ess.current.view'
-const views: View[] = ['Dashboard', 'My Profile', 'Leave', 'Travel', 'Expense', 'Recruitment', 'Attendance', 'Attendance Review', 'Pay', 'Tax', 'My Tasks', 'Team', 'Approvals']
 const viewRoutes: Record<View, string> = {
   Dashboard: 'home',
   'My Profile': 'profile',
@@ -42,8 +53,12 @@ const viewRoutes: Record<View, string> = {
   Tax: 'tax',
   'My Tasks': 'my-tasks',
   Team: 'team',
+  People: 'people',
+  Messages: 'messages',
   Approvals: 'approvals',
+  Support: 'support',
 }
+const views = Object.keys(viewRoutes) as View[]
 const routeViews = Object.fromEntries(Object.entries(viewRoutes).map(([view, route]) => [route, view])) as Record<string, View>
 
 const routeView = () => {
@@ -136,7 +151,7 @@ export default function App() {
   if (!user) return <LoginPage sessionNotice={sessionNotice} onLogin={next => {
     authVersion.current++; setSessionNotice(''); setChangePasswordOpen(false); setUser(next)
   }} />
-  if (user.mustChangePassword || changePasswordOpen) return <ChangePasswordPage forced={user.mustChangePassword} onChanged={next => {
+  if (user.mustChangePassword || changePasswordOpen) return <ChangePasswordPage forced={user.mustChangePassword} peopleHub={preference(peopleHubPreferenceKey(user))} onChanged={next => {
     if (user.mustChangePassword && next.employeeId && next.roles.includes('employee')) setView('My Profile')
     setUser(next); setChangePasswordOpen(false)
   }} onCancel={() => setChangePasswordOpen(false)} />
@@ -150,27 +165,92 @@ export default function App() {
   }
 
   return <AccountPhotoProvider key={`${user.id}:${user.clientId}:${user.employeeId}`}>
-    <WorkspaceShell user={user} view={view} manager={manager} employeeSelf={employeeSelf} onNavigate={setView} onLogout={logout} onChangePassword={() => setChangePasswordOpen(true)}>
-      <Page view={view} manager={manager} employeeSelf={employeeSelf} user={user} setView={setView} />
-    </WorkspaceShell>
+    <SignedInWorkspace user={user} view={view} manager={manager} employeeSelf={employeeSelf} setView={setView} onLogout={logout} onChangePassword={() => setChangePasswordOpen(true)} />
   </AccountPhotoProvider>
 }
 
-function Page({ view, manager, employeeSelf, user, setView }: { view: View; manager: boolean; employeeSelf: boolean; user: User; setView: (view: View) => void }) {
+type WorkspaceProps = { view: View; manager: boolean; employeeSelf: boolean; user: User; setView: (view: View) => void }
+type AttendanceIntent = { date?: string; kind: 'MissPunch' | 'OD' }
+
+function peopleHubPreferenceKey(user: User) { return `ess.peoplehub:${user.id}:${user.clientId ?? 'none'}` }
+
+function preference(key: string) {
+  try { return localStorage.getItem(key) === 'on' } catch { return false }
+}
+
+function savePreference(key: string, enabled: boolean) {
+  try { localStorage.setItem(key, enabled ? 'on' : 'off') } catch { /* The current view still works with storage disabled. */ }
+}
+
+function SignedInWorkspace({ user, view, manager, employeeSelf, setView, onLogout, onChangePassword }: WorkspaceProps & { onLogout: () => void; onChangePassword: () => void }) {
+  const preferenceKey = peopleHubPreferenceKey(user)
+  const [peopleHub, setPeopleHub] = useState(() => preference(preferenceKey))
+  const [soundEnabled, setSoundEnabled] = useState(() => preference(`${preferenceKey}:sound`))
+  const [progress, setProgress] = useState<PeopleHubProgress | null>(null)
+  const [taskId, setTaskId] = useState<number | null>(null)
+  const [taskRefresh, setTaskRefresh] = useState(0)
+  const [attendanceIntent, setAttendanceIntent] = useState<AttendanceIntent | null>(null)
+  const [messageIntent, setMessageIntent] = useState<EssMessageIntent | null>(null)
+  const openAttendance = (kind: AttendanceIntent['kind'], date?: string) => {
+    setAttendanceIntent({ date, kind })
+    setView('Attendance')
+  }
+  const togglePeopleHub = () => {
+    const next = !peopleHub
+    savePreference(preferenceKey, next)
+    setPeopleHub(next)
+  }
+  const openDirectChat = (recipient: EssChatRecipient) => {
+    setMessageIntent(recipient)
+    setView('Messages')
+  }
+  const toggleSound = () => {
+    savePreference(`${preferenceKey}:sound`, !soundEnabled)
+    setSoundEnabled(!soundEnabled)
+  }
+
+  return <PeopleHubLanguageProvider enabled={peopleHub} storageKey={`${preferenceKey}:language`}>
+  <PeopleHubRewardsProvider storageKey={`${preferenceKey}:xp`}>
+  <WorkspaceShell user={user} view={view} manager={manager} employeeSelf={employeeSelf} onNavigate={setView} onLogout={onLogout} onChangePassword={onChangePassword}
+    peopleHub={peopleHub} progress={progress} soundEnabled={soundEnabled} onTogglePeopleHub={togglePeopleHub} onToggleSound={toggleSound}
+    taskRefresh={taskRefresh} onOpenTask={id => { setTaskId(id); setView('My Tasks') }}>
+    {permittedViews => <>
+      {peopleHub && employeeSelf && ['Leave', 'Travel', 'Expense'].includes(view) && <PeopleHubRequestsTabs view={view} permittedViews={permittedViews} onNavigate={setView} onRegularize={openAttendance} />}
+      {peopleHub && view === 'Dashboard'
+        ? <PeopleHubDashboard user={user} employeeSelf={employeeSelf} manager={manager} setView={setView} soundEnabled={soundEnabled} permittedViews={permittedViews} onProgress={setProgress} openAttendanceDate={date => openAttendance('MissPunch', date)} />
+        : <Page view={view} manager={manager} employeeSelf={employeeSelf} user={user} setView={setView} peopleHub={peopleHub} permittedViews={permittedViews}
+          taskId={taskId} onTaskOpened={() => setTaskId(null)} onTaskActioned={() => setTaskRefresh(value => value + 1)}
+          attendanceIntent={attendanceIntent} onAttendanceIntentHandled={() => setAttendanceIntent(null)} messageIntent={messageIntent}
+          onMessageIntentHandled={() => setMessageIntent(null)} onOpenDirectChat={openDirectChat} />}
+    </>}
+  </WorkspaceShell>
+  </PeopleHubRewardsProvider>
+  </PeopleHubLanguageProvider>
+}
+
+function Page({ view, manager, employeeSelf, user, setView, peopleHub, permittedViews, taskId, onTaskOpened, onTaskActioned, attendanceIntent, onAttendanceIntentHandled, messageIntent, onMessageIntentHandled, onOpenDirectChat }: WorkspaceProps & {
+  peopleHub: boolean; permittedViews: ReadonlySet<View>; taskId: number | null; onTaskOpened: () => void; onTaskActioned: () => void;
+  attendanceIntent: AttendanceIntent | null; onAttendanceIntentHandled: () => void
+  messageIntent: EssMessageIntent | null; onMessageIntentHandled: () => void; onOpenDirectChat: (recipient: EssChatRecipient) => void
+}) {
   const travelExpenseAdmin = canMaintainTravelExpense(user)
   const adminTravelExpenseView = travelExpenseAdmin && (view === 'Travel' || view === 'Expense')
   if (!employeeSelf && isEmployeeOnlyView(view) && !adminTravelExpenseView) return <PlaceholderPage view="Team" manager={manager} />
   if (view === 'Dashboard') return <DashboardPage user={user} manager={manager} employeeSelf={employeeSelf} setView={setView} />
   if (view === 'My Profile') return <ProfilePage user={user} />
-  if (view === 'My Tasks') return <TasksPage user={user} />
+  if ((view === 'My Tasks' || view === 'Approvals') && permittedViews.has(view) && permittedViews.has('My Tasks')) return <TasksPage user={user} openTaskId={taskId} onTaskOpened={onTaskOpened} onTaskActioned={onTaskActioned} />
   if (view === 'Leave') return <LeavePage user={user} />
-  if (view === 'Attendance') return <AttendancePage user={user} setView={setView} />
+  if (view === 'Attendance') return <AttendancePage user={user} setView={setView} peopleHub={peopleHub} requestIntent={attendanceIntent} onRequestIntentHandled={onAttendanceIntentHandled} />
   if (view === 'Travel') return <TravelPage user={user} setView={setView} />
   if (view === 'Expense') return <ExpensePage user={user} />
   if (view === 'Recruitment') return <RecruitmentPage user={user} />
   if (view === 'Pay') return <PayPage user={user} />
   if (view === 'Tax') return <TaxPage user={user} />
   if (view === 'Attendance Review' && user.permissions.some(permission => ['mss.attendance.manage', 'mss.attendance.client.manage'].includes(permission.toLowerCase()))) return <AttendanceReviewPage user={user} />
+  if ((view === 'Messages' || view === 'Support') && permittedViews.has(view)) return <EssMessagesPage key={view} user={user} supportOnly={view === 'Support'} intent={view === 'Messages' ? messageIntent : null}
+    onIntentHandled={onMessageIntentHandled} onOpenPeople={() => setView('People')} />
+  if (view === 'People' && permittedViews.has('People')) return <PeopleHubPeople user={user} onChat={onOpenDirectChat} />
+  if (view === 'Team' && permittedViews.has('Team')) return <PeopleHubTeam user={user} canReview={permittedViews.has('Attendance Review')} onReview={() => setView('Attendance Review')} />
   return <PlaceholderPage view={view} manager={manager} />
 }
 

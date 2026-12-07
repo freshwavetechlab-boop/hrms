@@ -5,6 +5,20 @@ namespace Payroll.API.Tests.Services;
 
 public sealed class SelectedClientOwnershipCatalogTests
 {
+    [Theory]
+    [InlineData("delete-preview")]
+    [InlineData("hard-delete")]
+    public void Payslip_delete_actions_require_the_template_owner(string action)
+    {
+        var path = $"/api/payslip-designs/1784117072357/{action}";
+        Assert.True(SelectedClientOwnershipCatalog.IsAllowedScopedRequest("POST", path));
+        Assert.False(SelectedClientOwnershipCatalog.IsAllowedScopedRequest("GET", path));
+        Assert.Equal(new ScopeOwnershipReference("payslip-template", "1784117072357"), Assert.Single(SelectedClientOwnershipCatalog.RouteReferences(path)));
+        Assert.True(SelectedClientOwnershipCatalog.TryRootReference("/api/payslip-designs/presentation", "51", out var edited));
+        Assert.Equal(new ScopeOwnershipReference("payslip-template", "51"), edited);
+        Assert.False(SelectedClientOwnershipCatalog.IsAllowedScopedRequest("POST", "/api/payslip-designs/reference-information/apply"));
+    }
+
     [Fact]
     public void Salary_template_deletion_checks_both_client_and_template_and_allows_shared_read_only()
     {

@@ -1,6 +1,7 @@
 import { useState, useSyncExternalStore } from 'react'
 import { Modal } from 'antd'
 import { connectInstallEvents, createInstallController, installPlatform } from '../utils/pwaInstall'
+import { usePeopleHub } from '../peoplehub/PeopleHubLanguage'
 import './PwaInstallControl.css'
 
 const controller = createInstallController()
@@ -12,7 +13,8 @@ function cardDismissed() {
   try { return sessionStorage.getItem(dismissalKey) === '1' } catch { return false }
 }
 
-export function PwaInstallControl({ variant = 'compact' }: { variant?: 'compact' | 'card' }) {
+export function PwaInstallControl({ variant = 'compact', peopleHub = false }: { variant?: 'compact' | 'card'; peopleHub?: boolean }) {
+  const { t } = usePeopleHub()
   const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot, () => serverSnapshot)
   const [open, setOpen] = useState(false)
   const [dismissed, setDismissed] = useState(cardDismissed)
@@ -40,8 +42,8 @@ export function PwaInstallControl({ variant = 'compact' }: { variant?: 'compact'
       <div className="ess-pwa-card-copy"><b>Your workspace, one tap away</b><span>Install the app for attendance, leave and payslips.</span></div>
       <button type="button" className="ess-pwa-install" onClick={() => void install()} disabled={state.pending}><InstallIcon /><span>{state.pending ? 'Opening…' : 'Install Android app'}</span></button>
       <button type="button" className="ess-pwa-dismiss" onClick={dismiss} aria-label="Dismiss install suggestion for this session" title="Not now">×</button>
-    </section> : <button type="button" className="ess-pwa-install ess-pwa-install-compact" onClick={() => void install()} disabled={state.pending} title="Install employee app" aria-label={state.pending ? 'Opening app installation' : 'Install employee app'}><InstallIcon /><span>{state.pending ? 'Opening…' : 'Install app'}</span></button>}
-    <Modal open={open} onCancel={() => setOpen(false)} title="Install Frevo One HR" width={460} footer={<button type="button" className="ess-pwa-close" onClick={() => setOpen(false)}>Got it</button>} className="ess-pwa-modal">
+    </section> : <button type="button" className="ess-pwa-install ess-pwa-install-compact" onClick={() => void install()} disabled={state.pending} title={t('Install employee app', 'कर्मचारी ऐप इंस्टॉल करें')} aria-label={state.pending ? t('Opening app installation', 'ऐप इंस्टॉलेशन खुल रहा है') : t('Install employee app', 'कर्मचारी ऐप इंस्टॉल करें')}><InstallIcon /><span>{state.pending ? t('Opening…', 'खुल रहा है…') : t('Install app', 'ऐप इंस्टॉल करें')}</span></button>}
+    <Modal open={open} rootClassName={peopleHub ? 'peoplehub-motion-overlay' : undefined} onCancel={() => setOpen(false)} title={t('Install Frevo One HR', 'Frevo One HR इंस्टॉल करें')} width={460} footer={<button type="button" className="ess-pwa-close" onClick={() => setOpen(false)}>{t('Got it', 'ठीक है')}</button>} className="ess-pwa-modal">
       <div className="ess-pwa-guide-brand"><img src="/favicon.svg" alt="" /><div><b>Frevo One HR</b><span>Your employee workspace</span></div></div>
       {promptFailed && <p className="ess-pwa-guide-note" role="status">The browser could not open installation. You can use its menu instead.</p>}
       {state.accepted && <p className="ess-pwa-guide-note" role="status">Installation was requested. Follow your browser’s confirmation, then open the app from your device.</p>}

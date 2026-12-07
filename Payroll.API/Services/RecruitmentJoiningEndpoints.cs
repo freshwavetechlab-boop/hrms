@@ -30,7 +30,9 @@ public static class RecruitmentJoiningEndpoints
             {
                 var simple = importReleasedForEss == true;
                 if (simple && !CanImport(user)) return Results.StatusCode(403);
-                var rows = (await repository.GetJoiningCandidatesAsync(clientId, user, simple)).Concat(await documents.GetRosterJoiningCandidatesAsync(clientId, user, simple));
+                var sources = await Task.WhenAll(repository.GetJoiningCandidatesAsync(clientId, user, simple),
+                    documents.GetRosterJoiningCandidatesAsync(clientId, user, simple));
+                var rows = sources.SelectMany(source => source);
                 return Results.Ok(rows.OrderBy(row => row.ProposedJoiningDate).ThenBy(row => row.CandidateName).ThenBy(row => row.RowKey));
             }
             catch (UnauthorizedAccessException) { return Results.StatusCode(403); }

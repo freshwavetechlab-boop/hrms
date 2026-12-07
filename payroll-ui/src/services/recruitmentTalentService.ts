@@ -1,12 +1,12 @@
 import type { ConvertCandidateToEmployeeRequest, Employee, EntityAttachment, PersonActivityEvent, RecruitmentAiScoringSettings, RecruitmentApplicationScore, RecruitmentAtsScoringCriterion, RecruitmentAtsScoringProfile, RecruitmentCandidate, RecruitmentCandidateApplication, RecruitmentCandidateCertification, RecruitmentCandidateChecklistItem, RecruitmentCandidateDetail, RecruitmentCandidateEducation, RecruitmentCandidateExperience, RecruitmentInterview, RecruitmentInterviewFeedback, RecruitmentInterviewSchedulingContext, RecruitmentOffer, RecruitmentOpenPosition, RecruitmentResumeIntakeItem, RecruitmentResumeIntakeResult, RecruitmentResumePreview, RecruitmentSkill, RecruitmentTalentDashboard, RecruitmentTalentPoolMatchRunResult, SaveRecruitmentCandidate, SaveRecruitmentInterviewFeedbackCompetencyScore } from '../types/payroll'
-import { deleteJson, getJson, getJsonResult, postFormWithProgress, postJson, putJson, type ApiResult } from './apiClient'
+import { deleteJson, getJson, getJsonResult, postFormWithProgress, postJson, putJson, type ApiOptions, type ApiResult } from './apiClient'
 import { toast } from '../components/ToastProvider'
 import type { OfferDocumentRequestSelection, OfferMailCompose } from './recruitmentOfferMailService'
 
 export const getTalentDashboard = (clientId = 0) => getJson<RecruitmentTalentDashboard>(`/api/recruitment/talent/dashboard${clientId ? `?clientId=${clientId}` : ''}`, { talentProfiles: 0, activeApplications: 0, interviewsScheduled: 0, offersPending: 0, preOnboardingPending: 0, joined: 0 })
-export const getCandidates = (query = '', status = '', clientId?: number) => {
+export const getCandidates = (query = '', status = '', clientId?: number, options?: ApiOptions) => {
   const search = new URLSearchParams({ query, status }); if (clientId) search.set('clientId', String(clientId))
-  return getJson<RecruitmentCandidate[]>(`/api/recruitment/candidates?${search}`, [])
+  return getJson<RecruitmentCandidate[]>(`/api/recruitment/candidates?${search}`, [], options)
 }
 export const getCandidate = (id: number) => getJson<RecruitmentCandidateDetail | null>(`/api/recruitment/candidates/${id}`, null)
 export const saveCandidate = (row: SaveRecruitmentCandidate) => postJson('/api/recruitment/candidates', row, null as RecruitmentCandidate | null, { successMessage: 'Talent profile saved.' })
@@ -14,9 +14,9 @@ export const updateCandidateIntakeDetails = (id: number, row: { noticePeriodDays
   putJson(`/api/recruitment/candidates/${id}/intake-details`, row, null as RecruitmentCandidate | null)
 export const deleteCandidate = (id: number) => deleteJson(`/api/recruitment/candidates/${id}`, null, { successMessage: 'Candidate and safe test-stage recruitment data deleted.' })
 export const saveCandidateProfileSections = (candidateId: number, row: { experience: RecruitmentCandidateExperience[]; education: RecruitmentCandidateEducation[]; certifications: RecruitmentCandidateCertification[] }) => putJson(`/api/recruitment/candidates/${candidateId}/profile-sections`, row, null as RecruitmentCandidateDetail | null)
-export const getApplications = (filters: { positionId?: number; candidateId?: number; stage?: string; negotiationOnly?: boolean; clientId?: number } = {}) => {
+export const getApplications = (filters: { positionId?: number; candidateId?: number; stage?: string; negotiationOnly?: boolean; clientId?: number } = {}, options?: ApiOptions) => {
   const search = new URLSearchParams(); Object.entries(filters).forEach(([key, value]) => { if (value != null && value !== '') search.set(key, String(value)) })
-  return getJson<RecruitmentCandidateApplication[]>(`/api/recruitment/applications?${search}`, [])
+  return getJson<RecruitmentCandidateApplication[]>(`/api/recruitment/applications?${search}`, [], options)
 }
 export const createApplication = (row: { candidateId: number; positionId: number; sourceType: string; resumeId?: number | null; recruiterUserId?: number | null }) => postJson('/api/recruitment/applications', row, null as RecruitmentCandidateApplication | null, { successMessage: 'Application created.' })
 export const deleteApplication = (id: number) => deleteJson(`/api/recruitment/applications/${id}`, null, { successMessage: 'Application deleted. An orphaned candidate profile and stored resume were also purged.' })
@@ -60,7 +60,7 @@ export function scoreApplication(id: number): Promise<ApiResult<null>> {
 export const moveApplicationCandidateToGlobalTalentPool = (id: number) => postJson(`/api/recruitment/applications/${id}/global-talent-pool`, {}, null as RecruitmentCandidateApplication | null, { successMessage: 'Candidate moved to the Global Talent Pool.' })
 export const moveApplicationsToGlobalTalentPool = (applicationIds: number[]) => postJson('/api/recruitment/applications/global-talent-pool', { applicationIds }, null as { moved: number; failed: number; errors: string[] } | null, { successMessage: 'Selected candidates moved to the Global Talent Pool.' })
 export const overrideApplicationScore = (scoreId: number, score: number, reason: string) => postJson(`/api/recruitment/application-scores/${scoreId}/override`, { score, reason }, null as RecruitmentApplicationScore | null, { successMessage: 'ATS score override saved.' })
-export const getInterviews = () => getJson<RecruitmentInterview[]>('/api/recruitment/interviews', [])
+export const getInterviews = (clientId = 0, options?: ApiOptions) => getJson<RecruitmentInterview[]>(`/api/recruitment/interviews${clientId ? `?clientId=${clientId}` : ''}`, [], options)
 export const getInterviewSchedulingContext = (applicationId: number, standalone = false) => getJson<RecruitmentInterviewSchedulingContext | null>(`/api/recruitment/interviews/scheduling-context/${applicationId}${standalone ? '?standalone=true' : ''}`, null)
 export const saveInterview = (row: Partial<RecruitmentInterview> & { applicationId: number; panelUserIds?: number[] }) => postJson('/api/recruitment/interviews', row, null as RecruitmentInterview | null, { successMessage: 'Interview saved.' })
 export const sendInterviewInvite = (id: number) => postJson(`/api/recruitment/interviews/${id}/invite`, {}, { recipientCount: 0 }, { successMessage: 'Interview invite emailed to the candidate and panel.' })
@@ -69,14 +69,23 @@ export const sendInterviewInviteBatchItem = (id: number) => postJson(`/api/recru
 export const deleteInterview = (id: number) => deleteJson(`/api/recruitment/interviews/${id}`, null, { successMessage: 'Interview deleted.' })
 export const getInterviewFeedback = (interviewId: number) => getJson<RecruitmentInterviewFeedback[]>(`/api/recruitment/interviews/${interviewId}/feedback`, [])
 export const saveInterviewFeedback = (interviewId: number, row: { panelUserId: number; overallScore: number; recommendation: string; competencyScoresJson?: string; comments: string; competencyScores: SaveRecruitmentInterviewFeedbackCompetencyScore[] }) => postJson(`/api/recruitment/interviews/${interviewId}/feedback`, row, null as RecruitmentInterviewFeedback | null, { successMessage: 'Interview feedback saved.' })
-export const getOffers = () => getJson<RecruitmentOffer[]>('/api/recruitment/offers', [])
+export const getOffers = (clientId = 0, options?: ApiOptions, includeMailState = true) => {
+  const params = new URLSearchParams()
+  if (clientId) params.set('clientId', String(clientId))
+  if (!includeMailState) params.set('includeMailState', 'false')
+  return getJson<RecruitmentOffer[]>(`/api/recruitment/offers${params.size ? `?${params}` : ''}`, [], options)
+}
 export const saveOffer = (row: Partial<RecruitmentOffer> & { applicationId: number; pipelineNegotiation?: boolean }) => postJson('/api/recruitment/offers', row, null as RecruitmentOffer | null, { successMessage: 'Offer saved.' })
 export const deleteOffer = (id: number) => deleteJson(`/api/recruitment/offers/${id}`, null, { successMessage: 'Offer deleted.' })
-export const generateOfferLetter = (id: number) => postJson(`/api/recruitment/offers/${id}/generate-letter`, {}, null as RecruitmentOffer | null, { successMessage: 'Offer letter generated and stored securely.' })
+export const generateOfferLetter = (id: number) => postJson(`/api/recruitment/offers/${id}/generate-letter`, {}, null as RecruitmentOffer | null, { successMessage: 'Offer letter ready to review.' })
 export const updateOfferStatus = async (id: number, status: string, remarks = '', documentRequests?: OfferDocumentRequestSelection[], compose?: OfferMailCompose | null, expectedApprovalRequired?: boolean, deliveryMode?: 'Email' | 'Manual') => { const result = await postJson(`/api/recruitment/offers/${id}/status`, { status, remarks, documentRequests, compose, expectedApprovalRequired, ...(deliveryMode ? { deliveryMode } : {}) }, null as RecruitmentOffer | null, { successMessage: 'Offer status updated.' })
 ; if (result.ok && result.data?.pipelineTransitionMessage) toast.info(result.data.pipelineTransitionMessage); return result }
 export type OfferReleaseIntent = { requiresApproval: boolean; candidateEmail: string; fileName: string; fileSizeBytes: number }
-export const getOfferReleaseIntent = (id: number) => getJsonResult<OfferReleaseIntent | null>(`/api/recruitment/offers/${id}/release-intent`, null, { toast: false, loader: false })
+export const getOfferReleaseIntent = (id: number, finalSigned = false) => getJsonResult<OfferReleaseIntent | null>(`/api/recruitment/offers/${id}/release-intent${finalSigned ? '?finalSigned=true' : ''}`, null, { toast: false, loader: false })
+export const sendFinalOffer = (offer: Pick<RecruitmentOffer, 'id' | 'clientId'>, documentPublicId: string, compose: OfferMailCompose, requestId: string, resend: boolean) =>
+  postJson(`/api/recruitment/offers/${offer.id}/send-final-offer?clientId=${offer.clientId}`, { documentPublicId, compose, requestId, resend }, null as RecruitmentOffer | null, { toast: false })
+export const reviseFinalOffer = (offer: Pick<RecruitmentOffer, 'id' | 'clientId'>, candidateName: string, note: string) =>
+  postJson(`/api/recruitment/offers/${offer.id}/final-letter/revision?clientId=${offer.clientId}`, { candidateName, note }, null as RecruitmentOffer | null, { toast: false })
 export const completeCandidateChecklistItem = (applicationId: number, itemId: number, attachmentPublicId?: string | null) => postJson(`/api/recruitment/applications/${applicationId}/checklist/${itemId}/complete`, { attachmentPublicId: attachmentPublicId || null }, null as RecruitmentCandidateChecklistItem | null, { successMessage: 'Pre-onboarding item completed.' })
 export type EmployeeConversionPreview = { identity: import('./settingsService').EmployeeImportPreflight['rows'][number]; customFields: { field: string; label: string; oldValue: string; newValue: string }[] }
 export const previewEmployeeConversion = (applicationId: number, row: ConvertCandidateToEmployeeRequest) => postJson(`/api/recruitment/applications/${applicationId}/employee-preview`, row, null as EmployeeConversionPreview | null)

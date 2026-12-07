@@ -4,7 +4,7 @@ import type { User } from '../types'
 import { changePassword } from '../services/essApi'
 import { showToast } from '../utils/ui'
 
-export function ChangePasswordPage({ forced, onChanged, onCancel }: { forced: boolean; onChanged: (user: User) => void; onCancel?: () => void }) {
+export function ChangePasswordPage({ forced, onChanged, onCancel, peopleHub = false }: { forced: boolean; onChanged: (user: User) => void; onCancel?: () => void; peopleHub?: boolean }) {
   const [currentPassword, setCurrentPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
@@ -28,7 +28,7 @@ export function ChangePasswordPage({ forced, onChanged, onCancel }: { forced: bo
     }
   }
 
-  return <main className="password-change-shell">
+  return <main className={`password-change-shell${peopleHub ? ' peoplehub-password' : ''}`}>
     <form className="password-change-card" onSubmit={submit}>
       <span className="eyebrow">{forced ? 'First login security' : 'Account security'}</span>
       <h2>Change password</h2>

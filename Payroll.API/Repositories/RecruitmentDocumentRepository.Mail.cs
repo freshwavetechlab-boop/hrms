@@ -136,7 +136,9 @@ FROM recruitment_document_roster r LEFT JOIN recruitment_document_offer_render_i
 WHERE r.Id=@Id AND r.ClientId=@ClientId
 """,new{Id=item.RosterId,ClientId=clientId,item.ReleaseId},tx);
             var values=ReadValues(row.ValuesJson);
-            var firstName=values.GetValueOrDefault("candidateFirstName");
+            var firstName=ReadOfferEditedFields(values).Contains("candidateName")
+                ? item.CandidateName.Split(' ',2,StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()
+                : values.GetValueOrDefault("candidateFirstName");
             if(string.IsNullOrWhiteSpace(firstName))
                 firstName=await db.ExecuteScalarAsync<string>("SELECT FirstName FROM recruitment_candidates WHERE Id=@Id AND ClientId=@ClientId",new{Id=row.CandidateId,ClientId=clientId},tx)??"";
             var location=await ActiveLocationAsync(db,clientId,item.WorkLocationId!.Value,tx);

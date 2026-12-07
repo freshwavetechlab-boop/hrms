@@ -176,7 +176,8 @@ public sealed class LayoutDocumentPdfService
         return values;
     }
 
-    public (byte[]? Bytes, string Error) Create(string body, IReadOnlyDictionary<string, string> input, byte[]? organizationLogo = null, bool draft = true, byte[]? signatureAndStamp = null)
+    public (byte[]? Bytes, string Error) Create(string body, IReadOnlyDictionary<string, string> input, byte[]? organizationLogo = null,
+        bool draft = true, byte[]? signatureAndStamp = null, IReadOnlyList<RecruitmentRosterSalaryLine>? salaryBreakdown = null)
     {
         try
         {
@@ -249,10 +250,73 @@ public sealed class LayoutDocumentPdfService
                 }
             }
             finally { gfx?.Dispose(); }
+            if (salaryBreakdown is { Count: > 0 }) AddSalaryBreakdown(document, layout, values, salaryBreakdown, draft);
             using var stream = new MemoryStream(); document.Save(stream, false); return (stream.ToArray(), "");
         }
         catch (Exception e) when (e is InvalidOperationException or ArgumentException or FormatException or JsonException)
         { return (null, e.Message); }
+    }
+
+    private static void AddSalaryBreakdown(PdfDocument document, RecruitmentDocumentLayout layout,
+        IReadOnlyDictionary<string, string> letterValues, IReadOnlyList<RecruitmentRosterSalaryLine> components, bool draft)
+    {
+        const double margin = 40;
+        var width = layout.PageWidth - margin * 2;
+        var bottom = layout.PageHeight - margin;
+        var values = new Dictionary<string, string>(letterValues, StringComparer.OrdinalIgnoreCase);
+        var title = new DocumentText { Text = "Salary breakdown", FontFamily = "sans", FontSize = 16, LineHeight = 20, Bold = true };
+        var identity = new DocumentText { Text = "{{candidateName}} · {{offerNumber}}", FontFamily = "sans", FontSize = 9, LineHeight = 12 };
+        var columns = new List<double> { width * .45, width * .24, width * .31 };
+        static DocumentCell Cell(string text, bool bold = false, string align = "left") =>
+            new() { Text = text, Bold = bold, Align = align, FontFamily = "sans", FontSize = 9, LineHeight = 12 };
+        var headings = new DocumentBlock
+        {
+            ColumnWidths = columns, PaddingX = 5, PaddingY = 4, StrokeWidth = .4,
+            Rows = [[Cell("Component", true), Cell("Category", true), Cell("Monthly amount (INR)", true, "right")]],
+        };
+        var row = new DocumentBlock
+        {
+            ColumnWidths = columns, PaddingX = 5, PaddingY = 4, StrokeWidth = .4,
+            Rows = [[Cell("{{breakdownName}}"), Cell("{{breakdownCategory}}"), Cell("{{breakdownAmount}}", align: "right")]],
+        };
+        XGraphics? gfx = null;
+        double y = 0;
+        void Page()
+        {
+            gfx?.Dispose();
+            var page = document.AddPage();
+            page.Width = XUnit.FromPoint(layout.PageWidth);
+            page.Height = XUnit.FromPoint(layout.PageHeight);
+            gfx = XGraphics.FromPdfPage(page);
+            y = margin;
+            if (draft)
+            {
+                gfx.DrawString("UNSIGNED DRAFT", Font("sans", 7, false, false), XBrushes.Gray, new XRect(margin, y, width, 10), XStringFormats.TopRight);
+                y += 12;
+            }
+            Draw(gfx, title, values, margin, y, width);
+            y += title.LineHeight + 5;
+            Draw(gfx, identity, values, margin, y, width);
+            y += Lines(gfx, identity, values, width).Count * identity.LineHeight + 14;
+            Table(gfx, headings, values, margin, y);
+            y += TableHeight(gfx, headings, values);
+        }
+        try
+        {
+            Page();
+            foreach (var component in components)
+            {
+                values["breakdownName"] = component.Name;
+                values["breakdownCategory"] = component.Category;
+                values["breakdownAmount"] = component.Amount.ToString("N2", India);
+                var height = TableHeight(gfx!, row, values);
+                if (y + height > bottom) Page();
+                if (y + height > bottom) throw new InvalidOperationException("A salary breakdown entry is too tall for its page. Review its component name.");
+                Table(gfx!, row, values, margin, y);
+                y += height;
+            }
+        }
+        finally { gfx?.Dispose(); }
     }
 
     private static string Expand(string text, IReadOnlyDictionary<string, string> values) => Token.Replace(text, m => values.TryGetValue(m.Groups[1].Value, out var value) ? value : throw new InvalidOperationException("The document field is unavailable: " + m.Groups[1].Value + "."));

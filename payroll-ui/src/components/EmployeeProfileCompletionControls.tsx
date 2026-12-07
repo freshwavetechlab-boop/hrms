@@ -1,8 +1,8 @@
 import { clientChoice, clientSelectProps } from './ClientOption'
 ﻿import { useEffect, useMemo, useRef, useState } from 'react'
 import DOMPurify from 'dompurify'
-import { Alert, Button, Checkbox, Drawer, Input, Modal, Select, Space, Spin, Switch, Tag, Tooltip } from 'antd'
-import { MailOutlined, SettingOutlined } from '@ant-design/icons'
+import { Alert, Button, Checkbox, Drawer, Input, Modal, Select, Space, Spin, Switch, Tag } from 'antd'
+import { MailOutlined } from '@ant-design/icons'
 import type { TableRowSelection } from 'antd/es/table/interface'
 import type { Client, Employee } from '../types/payroll'
 import type { CommunicationTemplate, EmployeeCommunicationPreview } from '../types/employeeCommunication'
@@ -127,12 +127,15 @@ export function useEmployeeProfileCompletion(rows: Employee[], clients: Client[]
     additionalMissing: (row: Employee) => byId.get(row.id)?.additionalMissing ?? [],
     rowSelection,
     selection: canSend ? (row: Employee) => <Checkbox checked={selectedIds.includes(row.id)} disabled={!eligible(row)} onChange={event => setSelection(event.target.checked ? [...new Set([...selectedIds, row.id])] : selectedIds.filter(id => id !== row.id))}>Select</Checkbox> : undefined,
-    mailAction: (row: Employee, compact = false) => canSend && <Tooltip title={eligible(row) ? 'Preview the saved template with this employee\'s details' : disabledReason(row)}><span><Button className="employee-reminder-button" aria-label="Send link to fill missing details" size="small" icon={<MailOutlined />} disabled={!eligible(row) || previewing} onClick={() => void preview([row])}>{compact ? 'Send ESS link' : 'Send link to fill missing details'}</Button></span></Tooltip>,
     bulkAction: bulkActionFor(selected), bulkActionFor,
-    manageButton: canManage && <Button icon={<SettingOutlined />} onClick={() => { setManageClient(clientId || session?.user.clientId || 0); setManageOpen(true) }}>Manage</Button>,
+    openProfileSettings: () => {
+      if (!canManage) return
+      setManageClient(clientId || session?.user.clientId || 0)
+      setManageOpen(true)
+    },
     statusNotice: statusError && <Alert type="warning" showIcon message={statusError} action={<Button size="small" onClick={() => setRefresh(value => value + 1)}>Retry</Button>} />,
     dialogs: <>
-      <Drawer title="Manage employee master" open={manageOpen} width="min(720px, 96vw)" onClose={() => !saving && setManageOpen(false)}>
+      <Drawer title="Employee profile settings" open={manageOpen} width="min(720px, 96vw)" onClose={() => !saving && setManageOpen(false)}>
         <Space direction="vertical" size="middle" style={{ width: '100%' }}>
           {!session?.user.clientId && (clientScopeOptions ? <PayrollScopeSelect ariaLabel="Profile completion client" placeholder="Select client" value={manageClient} options={clientScopeOptions.filter(option => Number(option.value) > 0 && clients.some(client => client.id === Number(option.value)))} onChange={value => setManageClient(Number(value))} /> : <Select aria-label="Profile completion client" placeholder="Select client" style={{ width: '100%' }} value={manageClient || undefined} {...clientSelectProps(clients.map(clientChoice))} onChange={setManageClient} />)}
           {onConfigure && <Button disabled={!manageClient} onClick={() => { setManageOpen(false); onConfigure(manageClient) }}>Configure fields</Button>}

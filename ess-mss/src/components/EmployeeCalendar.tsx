@@ -1,26 +1,43 @@
-import type { CalendarDayInfo, DailyAttendance, Holiday, LeaveRequest } from '../types'
+import type { CSSProperties } from 'react'
+import type { CalendarDayInfo } from '../types'
+import { getCalendarDayInfo, type CalendarData } from '../utils/employeeCalendar'
 
-type Props = {
+type Props = CalendarData & {
   month: string
-  requests: Pick<LeaveRequest, 'leaveType' | 'fromDate' | 'toDate' | 'status'>[]
-  holidays: Holiday[]
-  daily: DailyAttendance[]
   onSelect: (day: CalendarDayInfo) => void
+  presentation?: {
+    className: string
+    weekdays: string[]
+    selectedDate?: string
+    today: string
+    label: (day: CalendarDayInfo) => string
+    description: (day: CalendarDayInfo) => string
+    badge?: (day: CalendarDayInfo) => string | undefined
+    tone?: (day: CalendarDayInfo) => string
+  }
 }
 
-export function EmployeeCalendar({ month, requests, holidays, daily, onSelect }: Props) {
+const englishWeekdays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+
+export function EmployeeCalendar({ month, requests, holidays, daily, onSelect, presentation }: Props) {
   const first = new Date(`${month}-01T00:00:00`)
   const days = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate()
   const cells = Array.from({ length: first.getDay() + days }, (_, index) => index < first.getDay() ? null : index - first.getDay() + 1)
-  const iso = (day: number) => `${month}-${String(day).padStart(2, '0')}`
-  const info = (day: number): CalendarDayInfo => {
-    const date = iso(day)
-    const leave = requests.find(item => item.fromDate.slice(0, 10) <= date && item.toDate.slice(0, 10) >= date)
-    const holiday = holidays.find(item => item.startDate.slice(0, 10) <= date && item.endDate.slice(0, 10) >= date)
-    const row = daily.find(item => item.attendanceDate.slice(0, 10) === date)
-    const status = row?.status || 'Not marked'
-    const label = holiday ? `Holiday: ${holiday.name}` : leave ? `${leave.leaveType}: ${leave.status}` : status
-    return { date, status, label, canApply: !holiday && !leave && ['not marked', 'absent', 'half day'].includes(status.toLowerCase()), leave: leave && { leaveType: leave.leaveType, status: leave.status }, holiday: holiday && { name: holiday.name } }
-  }
-  return <div className="employee-calendar"><div>Sun</div><div>Mon</div><div>Tue</div><div>Wed</div><div>Thu</div><div>Fri</div><div>Sat</div>{cells.map((day, index) => { const item = day ? info(day) : null; return <button type="button" className={`calendar-day ${item?.holiday ? 'holiday' : ''} ${item?.leave ? 'leave' : ''} ${item?.status.toLowerCase().replace(/\s+/g, '-') || ''}`} key={index} onClick={() => item && onSelect(item)} disabled={!item}>{day && <><b>{day}</b><small>{item?.label}</small></>}</button> })}</div>
+  return <div className={`employee-calendar${presentation ? ` ${presentation.className}` : ''}`}>
+    {(presentation?.weekdays ?? englishWeekdays).map(day => <div key={day}>{day}</div>)}
+    {cells.map((day, index) => {
+      const item = day ? getCalendarDayInfo(`${month}-${String(day).padStart(2, '0')}`, { requests, holidays, daily }) : null
+      const pending = presentation && item?.leave && /^pending/i.test(item.leave.status)
+      const description = presentation && item ? presentation.description(item) : undefined
+      const badge = presentation && item ? presentation.badge?.(item) : undefined
+      return <button type="button" className={`calendar-day ${item?.holiday ? 'holiday' : ''} ${item?.leave ? 'leave' : ''} ${item?.status.toLowerCase().replace(/\s+/g, '-') || ''}${pending ? ' leave-pending' : ''}`}
+        key={index} onClick={() => item && onSelect(item)} disabled={!item} aria-hidden={presentation && !item ? true : undefined}
+        aria-current={item && item.date === presentation?.today ? 'date' : undefined}
+        aria-pressed={presentation && item ? item.date === presentation.selectedDate : undefined}
+        aria-label={description} title={description} data-tone={presentation && item ? presentation.tone?.(item) : undefined}
+        style={presentation && item ? { '--ph-day-index': index } as CSSProperties : undefined}>
+        {item && <><b>{day}</b>{badge && <span className="ph-calendar-day-badge" aria-hidden="true">{badge}</span>}<small>{presentation ? presentation.label(item) : item.label}</small></>}
+      </button>
+    })}
+  </div>
 }

@@ -52,6 +52,8 @@ WHERE Id=@Id AND IsActive=TRUE AND (ClientId IS NULL OR ClientId=@ClientId)",
         if (before.FinalApproverUserId != request.FinalApproverUserId && await db.ExecuteScalarAsync<int>(@"SELECT COUNT(*)
 FROM workflowinstances w JOIN recruitment_offers o ON w.ResourceId=CAST(o.Id AS CHAR)
 WHERE w.ResourceType='RecruitmentFinalOffer' AND o.ClientId=@ClientId
+AND NOT EXISTS(SELECT 1 FROM workflowinstances newer
+ WHERE newer.ResourceType=w.ResourceType AND newer.ResourceId=w.ResourceId AND newer.Id>w.Id)
 AND (w.Status='Pending' OR (w.Status='Approved' AND NOT EXISTS
  (SELECT 1 FROM workflowhistory h WHERE h.InstanceId=w.Id AND h.Action='FinalDocumentGenerated')))",
             new { ClientId = clientId }, tx) > 0)

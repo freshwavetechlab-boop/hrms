@@ -1,3 +1,6 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
 namespace Payroll.API.Models;
 
 public class ClientBillingModule
@@ -29,6 +32,7 @@ public class ClientBillingAdvancedSetup
 {
     public IEnumerable<ClientBillingCostRuleHeader> Headers { get; set; } = [];
     public IEnumerable<ClientBillingCostRuleLine> Lines { get; set; } = [];
+    public IEnumerable<PayslipDesignCode> Components { get; set; } = [];
 }
 
 public class ClientBillingCostRuleHeader
@@ -42,6 +46,14 @@ public class ClientBillingCostRuleHeader
     public DateTime EffectiveFrom { get; set; } = DateTime.Today;
     public DateTime? EffectiveTo { get; set; }
     public decimal GstRatePercent { get; set; } = 18m;
+    public string[]? InvoiceItems { get; set; }
+    [JsonIgnore]
+    public string? InvoiceItemsJson
+    {
+        get => InvoiceItems is { Length: > 0 } ? JsonSerializer.Serialize(InvoiceItems) : null;
+        set => InvoiceItems = ReadInvoiceItems(value);
+    }
+    public static string[] ReadInvoiceItems(string? json) => string.IsNullOrWhiteSpace(json) ? [] : JsonSerializer.Deserialize<string[]>(json) ?? [];
     public bool IsActive { get; set; } = true;
     public DateTime CreatedAt { get; set; }
     public DateTime UpdatedAt { get; set; }
@@ -63,4 +75,15 @@ public class ClientBillingCostRuleLine
     public string DisplayGroup { get; set; } = "Salary";
     public int SortOrder { get; set; } = 100;
     public bool IsActive { get; set; } = true;
+}
+
+public sealed class ClientBillingRuleEdit : ClientBillingCostRuleHeader
+{
+    public ClientBillingServiceCharge? ServiceCharge { get; set; }
+}
+
+public sealed record ClientBillingServiceCharge(long LineId, string BaseType,
+    [property: JsonRequired] decimal RatePercent, [property: JsonRequired] bool TaxApplicable, string? ComponentCode = null)
+{
+    public const string SalaryComponentBase = "Salary Component";
 }

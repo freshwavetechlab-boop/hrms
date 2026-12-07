@@ -33,5 +33,11 @@ public static class LocationSalaryRulesEndpoints
             if (!canAccessClient(context, clientId) || !LocationSalaryRules.CanManage(actor, clientId)) return Results.StatusCode(403);
             return Results.Ok(await repository.SaveAsync(clientId, request, actor));
         }).WithName("SaveClientLocationSalaryRules").WithOpenApi();
+        routes.MapPut("/hardship-rates", async (int clientId, SaveHardshipRatesRequest request, LocationSalaryRulesRepository repository, HttpContext context) =>
+        {
+            var actor = currentUser(context);
+            if (!canAccessClient(context, clientId) || !LocationSalaryRules.CanManage(actor, clientId)) return Results.StatusCode(403);
+            return Results.Ok(await repository.SaveHardshipRatesAsync(clientId, request, actor));
+        }).WithName("SaveClientHardshipRates").WithOpenApi();
     }
 }

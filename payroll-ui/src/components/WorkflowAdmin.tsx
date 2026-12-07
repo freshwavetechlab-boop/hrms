@@ -29,6 +29,7 @@ const resourcePresets: Record<string, Array<{ value: string; label: string }>> =
   Tax: [{ value: 'TaxProof', label: 'Employee tax proof' }],
 }
 const safeGenericEndpointKeys = new Set(['POST /api/pay-runs/{id}/submit'])
+const attendanceManagerCodes = new Set(['ESS.PUNCH.MANAGER', 'ESS.REGULARIZATION.MANAGER'])
 const safeEndpointActivity: Record<string, string> = { 'POST /api/pay-runs/{id}/submit': 'PAYRUN.SUBMIT' }
 const workflowEndpoints = apiCatalog.filter(row => safeGenericEndpointKeys.has(`${row.method.toUpperCase()} ${row.path}`))
 const directWorkflowResources = new Set(['EmployeeProfileEdit', 'RecruitmentRequisition', 'RecruitmentJobDescription', 'RecruitmentOffer', 'RecruitmentPipelineTransition', 'RecruitmentPipelineStageAction'])
@@ -119,9 +120,13 @@ export default function WorkflowAdmin() {
   const [rule, setRule] = useState<ActionRule>(newActionRule)
   const [ruleDialogOpen, setRuleDialogOpen] = useState(false)
   const [message, setMessage] = useState('')
-  const load = () => getJson<Flow[]>('/api/workflows', []).then(setRows)
-  const loadRules = () => getJson<ActionRule[]>('/api/workflows/action-rules', []).then(setRules)
-  const loadActivities = () => getJson<Activity[]>('/api/workflows/activities/catalog', []).then(items => { setActivityRows(items); setActivities(items.filter(item => item.isActive)) })
+  const load = () => getJson<Flow[]>('/api/workflows', []).then(items => setRows(items.filter(item => !attendanceManagerCodes.has(item.code.toUpperCase()))))
+  const loadRules = () => getJson<ActionRule[]>('/api/workflows/action-rules', []).then(items => setRules(items.filter(item => !attendanceManagerCodes.has(item.activityCode.toUpperCase()))))
+  const loadActivities = () => getJson<Activity[]>('/api/workflows/activities/catalog', []).then(items => {
+    const available = items.filter(item => !attendanceManagerCodes.has(item.activityCode.toUpperCase()))
+    setActivityRows(available)
+    setActivities(available.filter(item => item.isActive))
+  })
 
   useEffect(() => {
     void load()

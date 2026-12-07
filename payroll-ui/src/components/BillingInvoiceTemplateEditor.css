@@ -1,0 +1,9 @@
+.billing-invoice-designer[hidden] { display: none; }
+.billing-invoice-designer .billing-template-form { display: grid; gap: 12px; min-width: 0; }
+.billing-invoice-designer .billing-template-form[hidden] { display: none; }
+.billing-invoice-designer .billing-template-form .ant-form-item { margin-bottom: 12px; }
+.billing-invoice-designer .billing-template-form .ant-form-item-control-input-content > label[for] { display: block; margin-bottom: 6px; }
+.billing-charge-editor-row { display: flex; flex-wrap: wrap; align-items: end; gap: 6px 14px; margin-top: 12px; }
+.billing-charge-editor-row > label:first-child { flex: 1 1 180px; min-width: 0; font-size: 12px; }
+.billing-charge-editor-row .ant-input { display: block; margin-top: 3px; }
+.billing-charge-editor-row .ant-checkbox-wrapper { padding-bottom: 5px; }

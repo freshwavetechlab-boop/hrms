@@ -18,6 +18,8 @@ import { attendanceSchedulePolicyKey, fetchAttendancePayrollSchedule, type Atten
 import { matchesAttendancePolicyValue } from '../utils/attendancePolicyScope'
 import { isSelectedClientUser } from '../utils/clientAccess'
 import { attendanceCycleIssue, attendanceCyclePreview, currentAttendanceMonth } from '../utils/attendanceCycle'
+import { useAttendanceReviewDefault } from '../hooks/useAttendanceReviewDefault'
+import { defaultPayrollPolicyKey } from '../utils/payrollAttendanceNavigation'
 
 type AttendancePolicyForm = AttendanceGroup & { workLocationIds: number[]; departments: string[]; designations: string[] }
 type AttendancePolicyRow = AttendanceGroup & { rows: AttendanceGroup[]; locationCount: number; departmentCount: number; designationCount: number }
@@ -125,6 +127,8 @@ export default function AttendanceGroupsManager({ onMessage, fixedClientId, link
     return () => { active = false }
   }, [fixedClientId])
   const scheduleClientId = fixedClientId || form.clientId
+  const reviewDefault = useAttendanceReviewDefault(scheduleClientId)
+  const showReviewDefault = reviewDefault.canSave && !linkedEmployeeId
   const currentClient = clients.find(client => client.id === scheduleClientId)
   const defaultPolicy = canManageSettings ? defaultsByClient[scheduleClientId] : undefined
   const defaultWorkWeek = defaultPolicy?.workWeek || 'Sunday off'
@@ -202,6 +206,40 @@ export default function AttendanceGroupsManager({ onMessage, fixedClientId, link
     }))].join(', ')
   }
   const rowStatus = (row: PolicyListRow) => row.kind === 'default' ? (row.policy.isConfigured ? 'Saved' : 'Standard defaults') : row.isActive ? 'Active' : 'Inactive'
+  const rowReviewDefault = (row: PolicyListRow) => {
+    if (!showReviewDefault || row.clientId !== scheduleClientId) return null
+    if (row.kind === 'default') {
+      const key = defaultPayrollPolicyKey(row.clientId)
+      return { key, current: reviewDefault.policyKey === key, partOnly: false, canSet: true }
+    }
+    const activeGroups = row.rows.filter(group => group.isActive)
+    if (!activeGroups.length) return null
+    const first = activeGroups[0]
+    const batch = first.policyBatchId?.trim()
+    const key = batch ? `batch:${batch}` : `group:${first.id}`
+    const current = reviewDefault.policyKey === key || activeGroups.some(group => reviewDefault.policyKey === `group:${group.id}`)
+    const partOnly = current && reviewDefault.policyKey !== key && activeGroups.length > 1
+    const canSet = new Set(activeGroups.map(group => group.attendanceMode || 'Legacy')).size === 1
+    return { key, current, partOnly, canSet }
+  }
+  const policyTags = (row: PolicyListRow) => {
+    const review = rowReviewDefault(row)
+    return <>{row.kind === 'default' && <Tag color="blue">Default</Tag>}
+      {review?.current && <Tag color="geekblue">{review.partOnly ? 'Review default · one group' : 'Review default'}</Tag>}</>
+  }
+  const saveReviewDefault = async (key: string | null) => {
+    if (await reviewDefault.save(key)) onMessage(key ? 'Attendance Review default saved.' : 'Attendance Review default cleared.')
+  }
+  const reviewActions = (row: PolicyListRow) => {
+    const review = rowReviewDefault(row)
+    if (!review) return null
+    const disabled = reviewDefault.loading || reviewDefault.saving
+    return <>
+      {review.canSet && (!review.current || review.partOnly) && <Button htmlType="button" size="small" disabled={disabled}
+        onClick={() => void saveReviewDefault(review.key)}>{review.partOnly ? 'Use whole policy' : 'Set as review default'}</Button>}
+      {review.current && <Button htmlType="button" size="small" disabled={disabled} onClick={() => void saveReviewDefault(null)}>Clear review default</Button>}
+    </>
+  }
 
   const reset = () => {
     setErrors([]); setEmployeeQuery(''); setEditingGroupIds([]); setSavedCutoffDay(null); setFormRevision(current => current + 1)
@@ -355,12 +393,14 @@ export default function AttendanceGroupsManager({ onMessage, fixedClientId, link
           policy={defaultPolicy} onPolicyChange={updateDefaultPolicy} defaultOpen={defaultEditorClientId === scheduleClientId} workWeeks={defaultWorkWeekChoices}
           onDefaultOpenChange={open => setDefaultEditorClientId(open ? scheduleClientId : 0)}
           canManageSettings={canManageSettings} canManageGroups={canManageGroups && ready} onAddPolicy={openNew} onSaved={onMessage} />}
+        {!linkedEmployeeId && (canManageSettings || canManageGroups) && reviewDefault.error && <Alert type="error" showIcon message="Attendance Review default" description={reviewDefault.error}
+          action={<Button size="small" loading={reviewDefault.loading} onClick={reviewDefault.reload}>Reload</Button>} />}
         <AntCard className="settings-panel settings-table-panel attendance-group-panel attendance-group-table" size="small" aria-label="Attendance policy master">
           <RecruitmentRecordList rows={listRows} title={row => row.name} subtitle={row => row.workLocationName} filters={[{ key: 'location', label: 'Location', value: row => row.workLocationName }, { key: 'status', label: 'Status', value: rowStatus }]} emptyText={ready ? 'No attendance policies configured.' : 'Loading attendance policies…'} exportFileName="attendance-policies"
             hiddenCardColumns={['payrollSchedule']} cardSummaryColumns={['shiftSchedule', 'workWeek', 'cycle']}
-            cardTitlePrefix={row => row.kind === 'default' ? <Tag color="blue">Default</Tag> : undefined}
+            cardTitlePrefix={policyTags} actionsWidth={showReviewDefault ? 270 : undefined}
             cardExtra={canManageSchedule ? row => row.kind === 'scoped' ? scheduleButton(row.clientId, { ...row.rows[0], name: row.name, isActive: row.isActive }) : undefined : undefined} columns={[
-            { key: 'name', label: 'Policy', value: row => row.name, render: row => <Space size={6} wrap><strong>{row.name}</strong>{row.kind === 'default' && <Tag color="blue">Default</Tag>}</Space> },
+            { key: 'name', label: 'Policy', value: row => row.name, render: row => <Space size={6} wrap><strong>{row.name}</strong>{policyTags(row)}</Space> },
             { key: 'clientName', label: 'Client' },
             { key: 'shiftSchedule', label: 'Shift schedule', value: shiftTimes },
             { key: 'workLocationName', label: 'Location' },
@@ -377,8 +417,8 @@ export default function AttendanceGroupsManager({ onMessage, fixedClientId, link
             { key: 'employeeCount', label: 'Employees', value: row => row.kind === 'scoped' ? row.employeeCount : '—' },
             { key: 'isActive', label: 'Status', value: rowStatus }
           ]} actions={row => row.kind === 'default'
-            ? <Button htmlType="button" size="small" type="primary" onClick={() => setDefaultEditorClientId(row.clientId)}>Edit</Button>
-            : <Space size={6}><Button htmlType="button" size="small" type="primary" onClick={() => edit(row)}>Edit</Button><Button htmlType="button" size="small" danger onClick={() => void remove(row)}>Delete</Button></Space>} />
+            ? <Space size={6} wrap><Button htmlType="button" size="small" type="primary" onClick={() => setDefaultEditorClientId(row.clientId)}>Edit</Button>{reviewActions(row)}</Space>
+            : <Space size={6} wrap><Button htmlType="button" size="small" type="primary" onClick={() => edit(row)}>Edit</Button><Button htmlType="button" size="small" danger onClick={() => void remove(row)}>Delete</Button>{reviewActions(row)}</Space>} />
         </AntCard>
     <Drawer className="settings-master-drawer attendance-policy-master-drawer" title={<div className="settings-drawer-title"><span>Attendance policy</span><h3>{form.id ? 'Edit attendance policy' : 'Add attendance policy'}</h3><p>Define client, location, employee scope, weekly off, cycle, and payroll report day.</p></div>} open={drawerOpen} width={760} onClose={() => setDrawerOpen(false)} destroyOnClose>
       <Form className="attendance-group-form settings-quick-form" component="div" layout="vertical" requiredMark={false}>

@@ -1,3 +1,23 @@
+#employees-page-controls .talent-import-launcher {
+  min-height: 42px;
+  min-width: min(288px, 100%);
+  max-width: 100%;
+  height: auto;
+  padding: 8px 18px;
+  white-space: normal;
+  line-height: 1.3;
+  font-weight: 600;
+}
+#employees-page-controls .talent-import-launcher:not(:disabled) {
+  background: #0b6863;
+  border-color: #0b6863;
+  color: #fff;
+}
+#employees-page-controls .talent-import-launcher:not(:disabled):hover,
+#employees-page-controls .talent-import-launcher:not(:disabled):active {
+  background: #08534f;
+  border-color: #08534f;
+}
 .talent-employee-import-modal.ant-modal { top: 24px; padding-bottom: 24px; }
 .talent-employee-import-modal .ant-modal-content { display: flex; flex-direction: column; max-height: calc(100dvh - 48px); }
 .talent-employee-import-modal .ant-modal-header, .talent-employee-import-modal .ant-modal-footer { flex-shrink: 0; }

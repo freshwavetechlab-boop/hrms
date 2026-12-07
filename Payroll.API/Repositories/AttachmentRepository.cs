@@ -1091,7 +1091,16 @@ ORDER BY f.display_order,a.uploaded_at_utc DESC;", new { ClientId = clientId.Val
         return visibleLegacy.Concat(collectedDocuments);
     }
 
-    public async Task<(EntityAttachment? Attachment, string? Error)> UploadAsync(AttachmentUploadMetadata metadata, IFormFile file, AuthUser user, string ipAddress, string userAgent, CancellationToken cancellationToken, bool restoreMissingContent = false, bool registerCandidateResume = false)
+    public Task<(EntityAttachment? Attachment, string? Error)> UploadAsync(AttachmentUploadMetadata metadata, IFormFile file, AuthUser user, string ipAddress, string userAgent, CancellationToken cancellationToken, bool restoreMissingContent = false, bool registerCandidateResume = false)
+        => UploadCoreAsync(metadata, file, user, ipAddress, userAgent, cancellationToken, restoreMissingContent, registerCandidateResume);
+
+    internal Task<(EntityAttachment? Attachment, string? Error)> RegisterGeneratedFinalOfferAsync(AttachmentUploadMetadata metadata,
+        IFormFile file, AuthUser user, string ipAddress, string userAgent, FinalOfferRenderSnapshot snapshot, CancellationToken cancellationToken)
+        => UploadCoreAsync(metadata, file, user, ipAddress, userAgent, cancellationToken, false, false, snapshot);
+
+    private async Task<(EntityAttachment? Attachment, string? Error)> UploadCoreAsync(AttachmentUploadMetadata metadata, IFormFile file,
+        AuthUser user, string ipAddress, string userAgent, CancellationToken cancellationToken, bool restoreMissingContent, bool registerCandidateResume,
+        FinalOfferRenderSnapshot? finalOffer = null)
     {
         metadata.EntityType = NormalizeCode(metadata.EntityType ?? "");
         metadata.DocumentNumber = metadata.DocumentNumber?.Trim() ?? "";
@@ -1101,6 +1110,8 @@ ORDER BY f.display_order,a.uploaded_at_utc DESC;", new { ClientId = clientId.Val
         if (clientId is null) return (null, "Target record was not found.");
         var configurationRow = await GetEffectiveConfigurationByIdAsync(metadata.FieldConfigurationId, clientId.Value);
         if (configurationRow is null) return (null, "Attachment field configuration is inactive or not applicable.");
+        if (finalOffer is not null && !AcceptsGeneratedFinalOffer(metadata, configurationRow))
+            return (null, "An active candidate Offer Letter field with multiple files enabled is required.");
         if (registerCandidateResume && (metadata.EntityType != "CANDIDATE" || !configurationRow.AttributeCode.Equals("RESUME", StringComparison.OrdinalIgnoreCase)))
             return (null, "Select an active candidate Resume attachment field.");
         if (!await CanUploadEntityAsync(user, metadata.EntityType, metadata.EntityId, clientId.Value, configurationRow))
@@ -1142,12 +1153,15 @@ ORDER BY f.display_order,a.uploaded_at_utc DESC;", new { ClientId = clientId.Val
         // A repeated upload of the exact same document to the same field is idempotent.
         // This is especially important for rerunnable bulk resume intake: candidate
         // identity and the current resume both remain single records.
+        var generatedStorageKey = finalOffer?.StorageKey(clientId.Value);
         await using (var duplicateDb = Connection())
         {
             await duplicateDb.OpenAsync(cancellationToken);
             var duplicateId = await duplicateDb.ExecuteScalarAsync<long?>(@"SELECT id FROM entity_attachments
 WHERE client_id=@ClientId AND entity_type=@EntityType AND entity_id=@EntityId
-  AND field_configuration_id=@FieldId AND sha256_hash=@Sha256Hash
+  AND field_configuration_id=@FieldId
+  AND ((@GeneratedStorageKey IS NULL AND sha256_hash=@Sha256Hash)
+    OR (storage_key=@GeneratedStorageKey AND original_file_name=@OriginalFileName))
   AND is_current=TRUE AND is_deleted=FALSE
 ORDER BY id DESC LIMIT 1", new
             {
@@ -1155,7 +1169,9 @@ ORDER BY id DESC LIMIT 1", new
                 metadata.EntityType,
                 metadata.EntityId,
                 FieldId = configurationRow.Id,
-                inspection.Sha256Hash
+                inspection.Sha256Hash,
+                GeneratedStorageKey = generatedStorageKey,
+                OriginalFileName = SafeDisplayFileName(file.FileName)
             });
             if (registerCandidateResume && duplicateId.HasValue
                 && !await duplicateDb.ExecuteScalarAsync<bool>(@"SELECT EXISTS(SELECT 1 FROM recruitment_candidate_resumes resume
@@ -1182,15 +1198,32 @@ WHERE a.id=@Id AND a.is_current=TRUE AND a.is_deleted=FALSE AND resume.Candidate
         var publicId = Guid.NewGuid();
         var storedFileName = $"{Guid.NewGuid():N}.{extension}";
         var requestedStorageKey = BuildStorageKey(clientId.Value, metadata.EntityType, metadata.EntityId, configurationRow.AttributeCode, storedFileName);
-        var writeResult = await WriteWithFailoverAsync(file, requestedStorageKey, cancellationToken);
-        if (writeResult.Server is null) return (null, writeResult.Error);
-        var server = writeResult.Server;
-        var storageKey = writeResult.StorageKey;
+        AttachmentStorageServer? server;
+        string storageKey;
+        if (generatedStorageKey is null)
+        {
+            var writeResult = await WriteWithFailoverAsync(file, requestedStorageKey, cancellationToken);
+            if (writeResult.Server is null) return (null, writeResult.Error);
+            server = writeResult.Server;
+            storageKey = writeResult.StorageKey;
+        }
+        else
+        {
+            // The storage server row is the required attachment metadata reference.
+            // Generated offers read from the immutable database snapshot.
+            server = (await GetStorageServersAsync()).FirstOrDefault(item =>
+                item.ServerCode == "API_LOCAL" && item.IsActive && item.IsReadEnabled)
+                ?? await RepairLocalFallbackAsync(cancellationToken);
+            if (server is null) return (null, "Attachment metadata storage is unavailable.");
+            storageKey = generatedStorageKey;
+        }
 
         try
         {
             await using var db = Connection();
             await db.OpenAsync();
+            if (finalOffer is not null)
+                await db.ExecuteAsync(new CommandDefinition(FinalOfferRenderSnapshot.SetupTableSql, cancellationToken: cancellationToken));
             await using var transaction = await db.BeginTransactionAsync();
             if(metadata.EntityType=="EMPLOYEE_COMMUNICATION_DRAFT")
             {
@@ -1228,6 +1261,8 @@ AND (f.effective_until_utc IS NULL OR f.effective_until_utc>=UTC_TIMESTAMP(6)) L
                 await storageService.DeleteAsync(server, storageKey, cancellationToken);
                 return (null, "Resume configuration changed. Refresh this offer and retry.");
             }
+            if (finalOffer is not null && !AcceptsGeneratedFinalOffer(metadata, currentConfiguration))
+                return (null, "Offer Letter configuration changed. Refresh this offer and retry.");
             configurationRow = currentConfiguration;
             if (registerCandidateResume && !await db.ExecuteScalarAsync<bool>(@"SELECT EXISTS(SELECT 1 FROM recruitment_candidates
 WHERE Id=@Id AND ClientId=@ClientId AND ConsentStatus<>'Revoked' AND (RetentionUntil IS NULL OR RetentionUntil>=UTC_TIMESTAMP()) FOR UPDATE)",
@@ -1290,6 +1325,8 @@ WHERE Id=@Id AND ClientId=@ClientId AND ConsentStatus<>'Revoked' AND (RetentionU
             if (!configurationRow.AllowMultiple && current.Count > 0)
                 await db.ExecuteAsync("UPDATE entity_attachments SET is_current=FALSE WHERE id IN @Ids", new { Ids = current.Select(row => row.Id).ToArray() }, transaction);
             var verificationStatus = configurationRow.RequiresVerification ? "Pending" : "NotRequired";
+            if (finalOffer is not null)
+                await finalOffer.SaveAsync(db, transaction, clientId.Value, storageKey, cancellationToken);
             var id = await db.ExecuteScalarAsync<long>(@"INSERT INTO entity_attachments
 (public_id,client_id,attachment_attribute_id,field_configuration_id,storage_server_id,entity_type,entity_id,original_file_name,stored_file_name,storage_key,
 file_extension,declared_mime_type,detected_mime_type,file_size_bytes,sha256_hash,version_number,document_number,issue_date,expiry_date,verification_status,
@@ -1335,6 +1372,10 @@ SELECT LAST_INSERT_ID();", new
             throw;
         }
     }
+
+    private static bool AcceptsGeneratedFinalOffer(AttachmentUploadMetadata metadata, AttachmentFieldConfiguration field)
+        => metadata.EntityType == "CANDIDATE" && field.AttributeCode == "OFFER_LETTER"
+            && field.ModuleCode == "RECRUITMENT" && field.FormCode == "PRE_ONBOARDING" && field.AllowMultiple;
 
     public async Task<(EntityAttachment? Attachment, AttachmentStorageServer? Server, string? Error)> GetForContentAsync(Guid publicId, AuthUser user, string action, string ipAddress, string userAgent)
     {
@@ -1468,6 +1509,8 @@ WHERE token_hash=@TokenHash AND revoked_at_utc IS NULL AND expires_at_utc>UTC_TI
             ? user.ClientId is null && HasAnyPermission(user, "attachment.config.manage", "settings.manage", "security.manage")
             : await CanManageEntityAsync(user, row.EntityType, row.EntityId, row.ClientId) || (await IsEntityOwnerAsync(user, row.EntityType, row.EntityId) && row.OwnerCanDelete);
         if (!allowed) return (false, "You are not allowed to delete this attachment.");
+        if (FinalOfferRenderSnapshot.IsGenerated(row.StorageKey))
+            return (false, "Signed offer versions are retained in the offer history.");
         if (purgeStoredFile)
         {
             var server = await GetStorageServerAsync(row.StorageServerId, true);

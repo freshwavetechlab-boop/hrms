@@ -1916,7 +1916,8 @@ VALUES (@Code,@ClientId,@FirstName,@LastName,@Email,@NormalizedEmail,@Phone,@Nor
             }
             await db.ExecuteAsync(@"UPDATE recruitment_candidates SET
 FirstName=COALESCE(NULLIF(@FirstName,''),FirstName),LastName=COALESCE(NULLIF(@LastName,''),LastName),
-CurrentCompany=COALESCE(NULLIF(@CurrentCompany,''),CurrentCompany),CurrentTitle=COALESCE(NULLIF(@CurrentTitle,''),CurrentTitle),
+CurrentCompany=COALESCE(NULLIF(@CurrentCompany,''),CurrentCompany),
+CurrentTitle=CASE WHEN CHAR_LENGTH(@CurrentTitle) BETWEEN 1 AND 180 THEN @CurrentTitle ELSE CurrentTitle END,
 CurrentLocation=COALESCE(NULLIF(@CurrentLocation,''),CurrentLocation),HighestQualification=COALESCE(NULLIF(@HighestQualification,''),HighestQualification),
 TotalExperienceMonths=COALESCE(@TotalExperienceMonths,TotalExperienceMonths),NoticePeriodDays=COALESCE(@NoticePeriodDays,NoticePeriodDays),
 CurrentCtc=COALESCE(@CurrentCtc,CurrentCtc),ExpectedCtc=COALESCE(@ExpectedCtc,ExpectedCtc),UpdatedAt=UTC_TIMESTAMP()

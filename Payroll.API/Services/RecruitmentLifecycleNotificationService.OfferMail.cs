@@ -81,6 +81,109 @@ WHERE Id=1 AND IsEnabled=TRUE AND DeliveryPaused=FALSE AND Host<>'' AND FromEmai
         await tx.RollbackAsync();
     }
 
+    public async Task QueueFinalOfferAsync(long offerId, int clientId, Guid expectedDocumentPublicId, AuthUser actor,
+        RecruitmentOfferMailCompose? compose = null, bool resend = false, Guid? requestId = null)
+    {
+        if (actor.Id <= 0 || !actor.IsActive || actor.MustChangePassword || !SelectedClientAccess.Allows(actor, clientId)
+            || !RecruitmentPermissions.Has(actor, "recruitment.offer.issue"))
+            throw new UnauthorizedAccessException();
+        if (requestId == Guid.Empty || (resend && !requestId.HasValue))
+            throw new InvalidOperationException("Supply a valid email request ID to resend this final signed offer.");
+        await using var db = Db();
+        await db.OpenAsync();
+        var current = await RecruitmentTalentRepository.ReadFinalOfferMailDocumentAsync(db, offerId, clientId);
+        if (current is null || current.DocumentPublicId != expectedDocumentPublicId)
+            throw new InvalidOperationException("The approved final signed offer changed. Refresh this offer and try again.");
+        if (!await RecruitmentPipelineStageAccess.AllowsApplicationAsync(db, current.ApplicationId, actor))
+            throw new UnauthorizedAccessException();
+        if (!ExcelPayslipRepository.TryEmail(current.Email, out var email))
+            throw new InvalidOperationException("Add a valid email address to this candidate before sending the final signed offer.");
+        await CommunicationRepository.EnsureRecruitmentMailSchemaAsync(db);
+        var normalized = CommunicationRepository.NormalizeOfferCompose(compose);
+        var requestKey = requestId.HasValue ? $"ta-final:{clientId}:{offerId}:{requestId.Value:N}" : null;
+        var fingerprint = requestKey is null ? null : CommunicationRepository.MailCompositionHash(new { expectedDocumentPublicId, resend, normalized });
+        if (await AlreadyQueuedFinalOfferRequestAsync(db, actor.Id, requestKey, fingerprint)) return;
+        var supplied = CommunicationRepository.OfferComposeForRecipient(normalized, email);
+        var joiningDate = current.ProposedJoiningDate.ToString("dd MMM yyyy");
+        var tokens = new Dictionary<string, string>
+        {
+            ["candidateFirstName"] = current.CandidateName.Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "",
+            ["candidateName"] = current.CandidateName,
+            ["candidateCode"] = current.CandidateCode,
+            ["offerNumber"] = current.OfferNumber,
+            ["positionTitle"] = current.PositionTitle,
+            ["recipientEmail"] = email,
+            ["currency"] = current.Currency,
+            ["offeredCtc"] = current.OfferedCtc.ToString("N0"),
+            ["proposedJoiningDate"] = joiningDate,
+            ["joiningDate"] = joiningDate,
+            ["workLocation"] = current.WorkLocation,
+            ["clientName"] = current.ClientName,
+            ["organizationName"] = current.OrganizationName,
+            ["status"] = "Accepted",
+        };
+        var subject = WebUtility.HtmlDecode(Render(supplied.Subject ?? "Final signed offer - {{positionTitle}}", tokens))
+            .ReplaceLineEndings(" ");
+        if (subject.Length > 500)
+            throw new InvalidOperationException("The email subject cannot exceed 500 characters after filling the template fields.");
+        var bodyTemplate = supplied.Body ?? "<p>Dear {{candidateName}},</p><p>Please find your final signed offer letter attached.</p><p>Regards,<br>HR Team</p>";
+        if (!bodyTemplate.Contains('<')) bodyTemplate = "<p>" + Html(bodyTemplate).ReplaceLineEndings("<br />") + "</p>";
+        var body = Render(bodyTemplate, tokens);
+        try
+        {
+            var result = await notifications.QueueDirectWithHeadersAsync(email, subject, body, new NotificationEvent
+            {
+                EventCode = RecruitmentTalentRepository.FinalOfferMailEvent, ResourceType = "RecruitmentOffer",
+                ResourceId = offerId.ToString(), ClientId = clientId,
+                ActorUserId = actor.Id, ActorName = actor.DisplayName, ActorEmail = actor.Email
+            }, supplied.Cc, supplied.Bcc, onQueued: async (queueDb, tx, queueId) =>
+            {
+                await queueDb.ExecuteScalarAsync<long?>("SELECT Id FROM recruitment_offers WHERE Id=@OfferId AND ClientId=@ClientId FOR UPDATE",
+                    new { OfferId = offerId, ClientId = clientId }, tx);
+                var locked = await RecruitmentTalentRepository.ReadFinalOfferMailDocumentAsync(queueDb, offerId, clientId, tx);
+                if (locked is null || locked.DocumentPublicId != expectedDocumentPublicId)
+                    throw new InvalidOperationException("The approved final signed offer changed. Refresh this offer and try again.");
+                if (!ExcelPayslipRepository.TryEmail(locked.Email, out var lockedEmail) || !email.Equals(lockedEmail, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("The candidate email changed. Refresh this offer before sending.");
+                if (!await RecruitmentPipelineStageAccess.AllowsApplicationAsync(queueDb, locked.ApplicationId, actor, tx))
+                    throw new UnauthorizedAccessException();
+                if (await AlreadyQueuedFinalOfferRequestAsync(queueDb, actor.Id, requestKey, fingerprint, tx))
+                    throw new OfferMailAlreadyQueuedException();
+                var existing = await queueDb.QueryFirstOrDefaultAsync<FinalOfferMailAttempt>($"""
+SELECT q.Status,{RecruitmentTalentRepository.NativeOfferAcceptedAtSql} SentAt,{RecruitmentTalentRepository.NativeOfferDeliveryReportSql} DeliveryReport
+FROM notification_queue q
+JOIN notification_queue_attachments attachment ON attachment.QueueId=q.Id AND attachment.EntityAttachmentId=@AttachmentId
+WHERE q.EventCode=@EventCode AND q.ResourceType='RecruitmentOffer' AND q.ResourceId=@OfferId AND q.ClientId=@ClientId
+ AND LOWER(TRIM(CONVERT(JSON_UNQUOTE(JSON_EXTRACT(q.ToJson,'$[0]')) USING utf8mb4))) COLLATE utf8mb4_bin
+   =LOWER(TRIM(CONVERT(@Email USING utf8mb4))) COLLATE utf8mb4_bin
+ORDER BY q.Id DESC LIMIT 1
+""", new { locked.AttachmentId, EventCode = RecruitmentTalentRepository.FinalOfferMailEvent,
+                    OfferId = offerId.ToString(), ClientId = clientId, Email = email }, tx);
+                if (existing?.Status is "Pending" or "Queued" or "Retry" or "Processing" or "Sending")
+                    throw new InvalidOperationException("This final signed offer is already queued. Check the mailbox for delivery status.");
+                if (!resend && existing is { DeliveryReport: not "Bounced" } && (existing.Status == "Sent" || existing.SentAt.HasValue))
+                    throw new InvalidOperationException("This final signed offer was already accepted by the mail server.");
+                await RecordOfferQueueAsync(queueDb, tx, clientId, locked.CandidateId, offerId, locked.AttachmentId,
+                    queueId, email, subject, body, actor, supplied, requestKey, fingerprint);
+            });
+            if (!result.QueueId.HasValue) throw new InvalidOperationException(result.Error);
+        }
+        catch (OfferMailAlreadyQueuedException) { /* Another request committed this same send. */ }
+    }
+
+    private static async Task<bool> AlreadyQueuedFinalOfferRequestAsync(MySqlConnection db, int actorId, string? requestKey,
+        string? fingerprint, MySqlTransaction? tx = null)
+    {
+        if (requestKey is null) return false;
+        var prior = await db.QuerySingleOrDefaultAsync<(long Id, string? RequestFingerprint)>("""
+SELECT Id,RequestFingerprint FROM employee_communication_messages WHERE CreatedByUserId=@ActorId AND IdempotencyKey=@RequestKey
+""", new { ActorId = actorId, RequestKey = requestKey }, tx);
+        if (prior.Id == 0) return false;
+        if (!string.Equals(prior.RequestFingerprint, fingerprint, StringComparison.Ordinal))
+            throw new InvalidOperationException("This email request was already used. Reopen the final signed offer to send another email.");
+        return true;
+    }
+
     internal static string EnsureOfferReviewLink(string body, string portalUrl)
     {
         if (string.IsNullOrWhiteSpace(portalUrl)) return body;
@@ -150,15 +253,8 @@ AND attachment.entity_type='CANDIDATE' AND attachment.entity_id=@CandidateId
 AND attachment.is_current=TRUE AND attachment.is_deleted=FALSE AND attributeRow.attribute_code='OFFER_LETTER'
 LIMIT 1 FOR UPDATE", new { PublicId = context.OfferLetterAttachmentPublicId?.ToString(), context.ClientId, context.CandidateId }, tx);
                 if (letterId is null) throw new InvalidOperationException("The current offer-letter attachment is unavailable. Generate or link the offer letter and retry.");
-                var attachments = await CommunicationRepository.ResolveOfferDraftAttachmentsAsync(queueDb, tx,
-                    compose.DraftId, context.ClientId, actor.Id);
-                attachments.Insert(0, letterId.Value);
-                foreach (var attachmentId in attachments.Distinct())
-                    await queueDb.ExecuteAsync("INSERT INTO notification_queue_attachments(QueueId,EntityAttachmentId) VALUES(@QueueId,@AttachmentId)",
-                        new { QueueId = queueId, AttachmentId = attachmentId }, tx);
-                await CommunicationRepository.RecordRecruitmentMailAsync(queueDb, tx, context.ClientId, context.CandidateId,
-                    null, context.Id, queueId, email, subject, body, actor.Id, compose, attachments);
-                await CommunicationRepository.ConsumeOfferDraftAsync(queueDb, tx, compose.DraftId, context.ClientId, actor.Id);
+                await RecordOfferQueueAsync(queueDb, tx, context.ClientId, context.CandidateId, context.Id, letterId.Value,
+                    queueId, email, subject, body, actor, compose);
                 await queueDb.ExecuteAsync(@"UPDATE recruitment_lifecycle_notification_deliveries
 SET Status='Queued',QueuedAtUtc=UTC_TIMESTAMP(6),ErrorMessage='' WHERE EventKey=@EventKey AND RecipientEmail=@Email",
                     new { EventKey = eventKey, Email = email }, tx);
@@ -169,6 +265,32 @@ SET Status='Queued',QueuedAtUtc=UTC_TIMESTAMP(6),ErrorMessage='' WHERE EventKey=
         {
             // The queue and conversation were committed by the other request. Its delivery wins.
         }
+    }
+
+    private static async Task RecordOfferQueueAsync(MySqlConnection db, MySqlTransaction tx, int clientId, long candidateId,
+        long offerId, long letterId, long queueId, string email, string subject, string body, AuthUser actor, RecruitmentOfferMailCompose compose,
+        string? requestKey = null, string? fingerprint = null)
+    {
+        var attachments = await CommunicationRepository.ResolveOfferDraftAttachmentsAsync(db, tx, compose.DraftId, clientId, actor.Id);
+        attachments.Insert(0, letterId);
+        foreach (var attachmentId in attachments.Distinct())
+            await db.ExecuteAsync("INSERT INTO notification_queue_attachments(QueueId,EntityAttachmentId) VALUES(@QueueId,@AttachmentId)",
+                new { QueueId = queueId, AttachmentId = attachmentId }, tx);
+        var conversation = await CommunicationRepository.RecordRecruitmentMailAsync(db, tx, clientId, candidateId,
+            null, offerId, queueId, email, subject, body, actor.Id, compose, attachments);
+        if (requestKey is not null)
+            await db.ExecuteAsync("""
+UPDATE employee_communication_messages SET IdempotencyKey=@RequestKey,RequestFingerprint=@Fingerprint
+WHERE EmailQueueId=@QueueId AND ConversationId=@Conversation
+""", new { QueueId = queueId, Conversation = conversation, RequestKey = requestKey, Fingerprint = fingerprint }, tx);
+        await CommunicationRepository.ConsumeOfferDraftAsync(db, tx, compose.DraftId, clientId, actor.Id);
+    }
+
+    private sealed class FinalOfferMailAttempt
+    {
+        public string Status { get; set; } = "";
+        public DateTime? SentAt { get; set; }
+        public string? DeliveryReport { get; set; }
     }
 
     private sealed class OfferMailAlreadyQueuedException : Exception { }

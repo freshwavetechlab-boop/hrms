@@ -12,7 +12,7 @@ export type User = {
 
 export type OrganizationBrand = { name: string; logoDataUrl: string }
 
-export type View = 'Dashboard' | 'My Profile' | 'Leave' | 'Travel' | 'Expense' | 'Recruitment' | 'Attendance' | 'Attendance Review' | 'Pay' | 'Tax' | 'My Tasks' | 'Team' | 'Approvals'
+export type View = 'Dashboard' | 'My Profile' | 'Leave' | 'Travel' | 'Expense' | 'Recruitment' | 'Attendance' | 'Attendance Review' | 'Pay' | 'Tax' | 'My Tasks' | 'Team' | 'People' | 'Messages' | 'Approvals' | 'Support'
 export type LoadState = 'loading' | 'ready' | 'error'
 
 export type Task = { id: number; instanceId: number; resourceType: string; resourceId: string; stageName: string; payloadJson: string; status?: string; comment?: string; createdAt: string; actionedAt?: string }

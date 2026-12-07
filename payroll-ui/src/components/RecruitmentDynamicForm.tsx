@@ -65,11 +65,17 @@ export default function RecruitmentDynamicForm({ form, values, files, disabled =
     }
     setUploadingFields(current => ({ ...current, [field.id]: true }))
     setUploadProgress(current => ({ ...current, [field.id]: 0 }))
-    const result = await onUpload(field, selected, metadata, percent => {
-      setUploadProgress(current => ({ ...current, [field.id]: percent }))
-      onProgress?.({ percent })
-    })
-    setUploadingFields(current => ({ ...current, [field.id]: false }))
+    let result: { ok: boolean; error?: string }
+    try {
+      result = await onUpload(field, selected, metadata, percent => {
+        setUploadProgress(current => ({ ...current, [field.id]: percent }))
+        onProgress?.({ percent })
+      })
+    } catch {
+      result = { ok: false, error: 'Unable to confirm the upload. Keep this form open and try the same file again.' }
+    } finally {
+      setUploadingFields(current => ({ ...current, [field.id]: false }))
+    }
     if (result.ok) {
       setUploadErrors(current => ({ ...current, [field.id]: '' }))
       setUploadMetadata(current => ({ ...current, [field.id]: { documentNumber: '' } }))
@@ -138,7 +144,10 @@ export default function RecruitmentDynamicForm({ form, values, files, disabled =
             const publicId = file.attachmentPublicId || file.publicId || ''
             const key = publicId || `${field.id}-${file.originalFileName}`
             return <div className="public-upload-file-row" key={key}>
-              <Tag icon={<FileDoneOutlined />} color="green">{file.originalFileName}</Tag>
+              <Tag icon={<FileDoneOutlined />} color="green">{isResume ? 'Resume attached · ' : ''}{file.originalFileName}</Tag>
+              {file.parsingStatus === 'Pending' && <Typography.Text type="secondary" role="status">Parsing in progress. You can fill in the form and submit.</Typography.Text>}
+              {file.parsingStatus === 'Parsed' && !!file.suggestedValues?.length && <Typography.Text type="secondary">Review the prefilled details.</Typography.Text>}
+              {file.parsingStatus && !['Pending', 'Parsed', 'NotApplicable'].includes(file.parsingStatus) && <Typography.Text type="secondary">Complete the remaining details manually.</Typography.Text>}
               <Space size={4} wrap>
                 {onPreviewFile && <Button size="small" icon={<EyeOutlined />} onClick={() => void onPreviewFile(field, file)}>Preview</Button>}
                 {onRemoveFile && <Popconfirm title={isResume ? 'Re-upload this resume?' : 'Remove this file?'} description={isResume ? 'The current resume will be removed. You can then choose and parse the corrected resume.' : 'You can upload another file after removing it.'} okText={isResume ? 'Continue' : 'Remove'} okButtonProps={{ danger: true }} onConfirm={async () => {
@@ -156,8 +165,8 @@ export default function RecruitmentDynamicForm({ form, values, files, disabled =
             {field.attachmentConstraints?.requiresExpiryDate && <label><span>Expiry date <b aria-hidden="true">*</b></span><Input disabled={disabled} type="date" min={metadata.issueDate || undefined} value={metadata.expiryDate ?? ''} onChange={event => patchUploadMetadata(field.id, { expiryDate: event.target.value || null })} /></label>}
           </div>}
           {uploadErrors[field.id] && <Typography.Text className="public-upload-error" type="danger" role="alert">{uploadErrors[field.id]}</Typography.Text>}
-          {uploadBusy && <div className="public-upload-progress" role="status" aria-live="polite"><Progress percent={uploadProgress[field.id] ?? 0} status="active" size="small" /><Typography.Text><LoadingOutlined /> {(uploadProgress[field.id] ?? 0) < 100 ? 'Uploading resume…' : 'Upload complete. Parsing resume and prefilling details…'}</Typography.Text></div>}
-          {!uploadCapacityReached && <Upload.Dragger disabled={disabled || uploadBusy} multiple={Boolean(field.attachmentConstraints?.allowMultiple)} maxCount={maximumFiles} accept={uploadAccept(field)} showUploadList={false} customRequest={uploader(field, metadata)}><p className="ant-upload-drag-icon"><InboxOutlined /></p><p>{uploadBusy ? 'Resume processing in progress' : uploaded.length ? 'Add another file' : 'Choose or drop file here'}</p><small>{uploadRuleSummary(field)}</small></Upload.Dragger>}
+          {uploadBusy && <div className="public-upload-progress" role="status" aria-live="polite"><Progress percent={uploadProgress[field.id] ?? 0} status="active" size="small" /><Typography.Text><LoadingOutlined /> {(uploadProgress[field.id] ?? 0) < 100 ? 'Uploading file…' : 'Saving attachment…'}</Typography.Text></div>}
+          {!uploadCapacityReached && <Upload.Dragger disabled={disabled || uploadBusy} multiple={Boolean(field.attachmentConstraints?.allowMultiple)} maxCount={maximumFiles} accept={uploadAccept(field)} showUploadList={false} customRequest={uploader(field, metadata)}><p className="ant-upload-drag-icon"><InboxOutlined /></p><p>{uploadBusy ? 'Uploading file…' : uploaded.length ? 'Add another file' : 'Choose or drop file here'}</p><small>{uploadRuleSummary(field)}</small></Upload.Dragger>}
           {uploadCapacityReached && <Typography.Text type="secondary">The current document is already attached.</Typography.Text>}
         </div>}
       </Form.Item>

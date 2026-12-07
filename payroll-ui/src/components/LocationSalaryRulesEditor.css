@@ -34,3 +34,6 @@
 .location-salary-rules-editor > footer { position: sticky; bottom: 0; padding-block: 12px; background: #fff; border-top: 1px solid #e8eaf2; z-index: 4; }
 .location-salary-live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 @media (max-width: 600px) { .location-salary-selectors { grid-template-columns:minmax(0,1fr); } .location-salary-rules-editor > footer { position: static; align-items: stretch; } .location-salary-rules-editor > footer > .ant-btn { width: 100%; } .location-salary-rule-table th, .location-salary-rule-table td { padding: 8px; min-width: 155px; } }
+.hardship-rate-inputs { display: grid; grid-template-columns: repeat(auto-fit,minmax(140px,1fr)); gap: 12px; }
+.hardship-rate-inputs .ant-input-number { width: 100%; }
+.hardship-rate-inputs .ant-form-item { margin-bottom: 0; }

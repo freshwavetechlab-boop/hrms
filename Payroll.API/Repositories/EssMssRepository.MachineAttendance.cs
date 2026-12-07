@@ -9,15 +9,22 @@ namespace Payroll.API.Repositories;
 
 public partial class EssMssRepository
 {
-    private class AttendanceRequestType { public string Code { get; set; } = ""; public string Name { get; set; } = ""; public bool AllowHalfDay { get; set; } }
+    private class AttendanceRequestType { public string Code { get; set; } = ""; public string Name { get; set; } = ""; public bool AllowHalfDay { get; set; } public bool IsDefault { get; set; } }
     public async Task<object?> GetRegularizationOptionsAsync(int employeeId, int? clientId)
     {
         await using var db = Connection(); await db.OpenAsync();
         var identity = await GetPunchIdentityAsync(db, null, employeeId, clientId, false);
         if (identity is null) return null;
-        var options = await db.QueryAsync<AttendanceRequestType>("SELECT l.code Code,l.name Name,COALESCE(p.allow_half_day,FALSE) AllowHalfDay FROM leave_types l JOIN leave_type_policies p ON p.leave_type_id=l.id WHERE l.client_id=@ClientId AND l.is_active=TRUE AND p.attendance_action='Mark as present' ORDER BY l.name", new { identity.ClientId });
+        var options = (await db.QueryAsync<AttendanceRequestType>("SELECT l.code Code,l.name Name,COALESCE(p.allow_half_day,FALSE) AllowHalfDay " + CustomRegularizationTypes + " ORDER BY l.name", new { identity.ClientId, DefaultCode = DefaultRegularizationCode })).AsList();
+        if (options.Count == 0)
+            options.Add(new() { Code = DefaultRegularizationCode, Name = DefaultRegularizationName, AllowHalfDay = true, IsDefault = true });
         var settings = await new LeaveAttendanceRepository(configuration).GetAttendanceSettingsAsync(identity.ClientId);
-        return new { settings, leaveTypes = options };
+        var managerApproval = await ManagerAttendanceApproval.UsesReportingManagerForRegularizationAsync(db, identity.ClientId);
+        var approverName = managerApproval ? await db.ExecuteScalarAsync<string?>($"""
+            SELECT a.DisplayName FROM employees e JOIN authusers a ON a.Id={ManagerAttendanceApproval.ManagerUserIdSql}
+            WHERE e.Id=@employeeId AND e.ClientId=@clientId
+            """, new { employeeId, clientId=identity.ClientId }) : null;
+        return new { settings, leaveTypes = options, managerApproval, approverName };
     }
     private record MachineEmployee(int Id, int ClientId, int WorkLocationId);
     private record MachineExisting(int EmployeeId, string Action, DateTime CapturedAt);
@@ -60,7 +67,9 @@ public partial class EssMssRepository
             if (await IsLeavePeriodLockedAsync(db, tx, device.ClientId, employee.Id, date, date))
             { results.Add(Reject("Attendance belongs to a submitted or completed payroll period.")); continue; }
             var daily = await db.QueryFirstOrDefaultAsync<MachineDaily>("SELECT status Status,COALESCE(remarks,'') Remarks FROM employee_daily_attendance WHERE client_id=@ClientId AND employee_id=@EmployeeId AND attendance_date=@Date FOR UPDATE", new { device.ClientId, EmployeeId = employee.Id, Date = date }, tx);
-            if (daily is not null && !(daily.Remarks.StartsWith("Machine attendance:", StringComparison.Ordinal) || daily.Remarks.StartsWith("Mobile Punch", StringComparison.Ordinal) || daily.Status is "A" or "Absent" && daily.Remarks.Length == 0))
+            var reopenedToday = daily is not null && IsReopenedPunchDay(daily.Status, daily.Remarks)
+                && date == shiftResolver.ResolvePunch(employee.Id, AttendanceNow()).Date;
+            if (daily is not null && !(reopenedToday || daily.Remarks.StartsWith("Machine attendance:", StringComparison.Ordinal) || daily.Remarks.StartsWith("Mobile Punch", StringComparison.Ordinal) || daily.Status is "A" or "Absent" && daily.Remarks.Length == 0))
             { results.Add(Reject("Existing leave, holiday, manual or approved attendance is protected. Use regularization.")); continue; }
             await db.ExecuteAsync(@"INSERT INTO employee_attendance_punches
 (client_id,employee_id,client_request_id,action,captured_at,latitude,longitude,accuracy_meters,validation_status,decision,reason,device_id,network_type,app_version,camera_capture_confirmed,biometric_confirmed)
@@ -74,13 +83,24 @@ VALUES(@ClientId,@EmployeeId,@Key,@Action,@At,0,0,0,'RegisteredMachine','Accepte
 
     private static async Task<AttendancePunchCalculator.Result> ProjectRecordedPunchesAsync(MySqlConnection db, MySqlTransaction tx, int clientId, int employeeId, DateTime date, AttendanceSettings settings, AttendanceRules rules, string source, (DateTime Start, DateTime End) bounds)
     {
-        var raw = await db.QueryAsync<AttendancePunchCalculator.Punch>("SELECT action Action,captured_at At FROM employee_attendance_punches WHERE client_id=@ClientId AND employee_id=@EmployeeId AND captured_at>=@Start AND captured_at<@End AND decision IN ('Accepted','AcceptedWithReason','SubmittedWithReason') ORDER BY captured_at,id", new { ClientId = clientId, EmployeeId = employeeId, bounds.Start, bounds.End }, tx);
-        var calculated = AttendancePunchCalculator.Calculate(raw, date, settings, rules);
+        var calculated = await CalculateRecordedPunchesAsync(db, tx, clientId, employeeId, date, settings, rules, bounds);
         var remarks = source + " " + (settings.Shift is { } shift ? shift.ShiftCode + ": " : "") + (calculated.Remarks.Length > 0 ? calculated.Remarks : "Complete");
         await db.ExecuteAsync(@"INSERT INTO employee_daily_attendance(client_id,employee_id,attendance_date,status,payable_value,check_in_time,check_out_time,total_hours,remarks)
 VALUES(@ClientId,@EmployeeId,@Date,@Status,@Payable,@CheckIn,@CheckOut,@Hours,@Remarks)
 ON DUPLICATE KEY UPDATE status=VALUES(status),payable_value=VALUES(payable_value),check_in_time=VALUES(check_in_time),check_out_time=VALUES(check_out_time),total_hours=VALUES(total_hours),remarks=VALUES(remarks)", new { ClientId = clientId, EmployeeId = employeeId, Date = date, Status = calculated.Payable > 0 ? "Present" : "A", calculated.Payable, calculated.CheckIn, calculated.CheckOut, calculated.Hours, Remarks = remarks }, tx);
         await RollupMobileAttendanceAsync(db, tx, clientId, employeeId, date);
         return calculated;
+    }
+
+    private static async Task<AttendancePunchCalculator.Result> CalculateRecordedPunchesAsync(MySqlConnection db, MySqlTransaction tx,
+        int clientId, int employeeId, DateTime date, AttendanceSettings settings, AttendanceRules rules,
+        (DateTime Start, DateTime End) bounds, long[]? excludeIds = null)
+    {
+        var sql = """
+            SELECT action Action,captured_at At FROM employee_attendance_punches WHERE client_id=@clientId AND employee_id=@employeeId
+            AND captured_at>=@Start AND captured_at<@End AND decision IN ('Accepted','AcceptedWithReason','SubmittedWithReason')
+            """ + (excludeIds is null ? "" : " AND id NOT IN @excludeIds") + " ORDER BY captured_at,id";
+        var raw = await db.QueryAsync<AttendancePunchCalculator.Punch>(sql, new { clientId, employeeId, bounds.Start, bounds.End, excludeIds }, tx);
+        return AttendancePunchCalculator.Calculate(raw, date, settings, rules);
     }
 }

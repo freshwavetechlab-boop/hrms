@@ -13,7 +13,7 @@ public sealed partial class RecruitmentDocumentRepository
     // explicit joining-import transaction. Repeated imports never rehire
     // an inactive employee or overwrite an existing master's salary/bank values.
     private static async Task LinkReleasedEmployeeAsync(MySqlConnection db, MySqlTransaction tx,
-        RecruitmentDocumentRosterRow row, Dictionary<string,string> values, WorkLocation location,
+        RecruitmentDocumentRosterRow row, Dictionary<string,string> values, IReadOnlyDictionary<string,string> issuedValues, WorkLocation location,
         List<Employee> current, AuthUser user, string reference, IReadOnlySet<int> permittedLocations, bool enableNewEssAccess = false)
     {
         var candidateEmployeeId = await db.ExecuteScalarAsync<int?>("SELECT EmployeeId FROM recruitment_candidates WHERE Id=@CandidateId AND ClientId=@ClientId FOR UPDATE", row, tx);
@@ -47,6 +47,7 @@ public sealed partial class RecruitmentDocumentRepository
         }
         if (enableNewEssAccess && incoming.Id == 0) incoming.PortalAccess = true;
         var isNewMaster = incoming.Id == 0;
+        if (isNewMaster) await ApplyReleasedSalaryInputsAsync(db, tx, incoming, issuedValues);
         incoming.Id = await EmployeeRepository.SaveRecruitmentEmployeeAsync(db, tx, incoming, user, reference);
         if (isNewMaster && values.GetValueOrDefault("standardTemplateVersion") == "FREVO-EMPLOYEE-1")
         {
@@ -60,6 +61,45 @@ public sealed partial class RecruitmentDocumentRepository
         await RecordRosterEmployeeLinkAsync(db,tx,row,incoming,user,reference);
         current.RemoveAll(employee => employee.Id == incoming.Id); current.Add(incoming);
     }
+
+    private static async Task ApplyReleasedSalaryInputsAsync(MySqlConnection db, MySqlTransaction tx,
+        Employee employee, IReadOnlyDictionary<string, string> issuedValues)
+    {
+        Dictionary<string, decimal> offered = [];
+        if (issuedValues.TryGetValue("offerSalaryComponentsJson", out var stored) && !string.IsNullOrWhiteSpace(stored)
+            && (!EmployeeRepository.TrySalaryMap(stored, out offered) || offered.Values.Any(amount => amount < 0 || amount > 999999999999.99m || decimal.Round(amount, 2) != amount)))
+            throw new InvalidOperationException("Review the salary component amounts on the released offer before importing.");
+
+        var basic = RosterOfferAmount(issuedValues, "monthlyBasic");
+        var hra = RosterOfferAmount(issuedValues, "monthlyHra");
+        var rateText = issuedValues.GetValueOrDefault("hraRate", "").Trim();
+        if (hra < 0 && basic >= 0 && decimal.TryParse(rateText.TrimEnd('%'), NumberStyles.Number, CultureInfo.InvariantCulture, out var rate))
+        {
+            if (rateText.EndsWith('%') || rate > 1) rate /= 100;
+            if (rate is >= 0 and <= 1) hra = decimal.Round(basic * rate, 2, MidpointRounding.AwayFromZero);
+        }
+        if (offered.Count == 0 && basic < 0 && hra < 0) return;
+
+        var components = (await db.QueryAsync<StandardComponent>("""
+SELECT CAST(Id AS CHAR) Id,Code,Category,Active FROM salarycomponents
+WHERE UPPER(Code) IN ('BASIC','HRA') OR CAST(Id AS CHAR) IN @Ids
+""", new { Ids = offered.Keys.ToArray() }, tx)).ToList();
+        if (offered.Keys.Any(id => !components.Any(component => component.Id == id)))
+            throw new InvalidOperationException("A released offer component is missing from Salary Components. Review the breakdown and release the updated offer before importing.");
+
+        foreach (var (code, amount) in new[] { ("BASIC", basic), ("HRA", hra) })
+        {
+            if (amount < 0 || components.Any(component => component.Code.Equals(code, StringComparison.OrdinalIgnoreCase) && offered.ContainsKey(component.Id))) continue;
+            var matching = components.Where(component => component.Active && component.Code.Equals(code, StringComparison.OrdinalIgnoreCase)
+                && component.Category.Equals("Earning", StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+            if (matching.Length != 1)
+                throw new InvalidOperationException($"Set up one active {code} earning in Salary Components before importing the amount from this offer.");
+            employee.SalaryComponents.TryAdd(matching[0].Id, amount);
+        }
+        foreach (var (id, amount) in offered) employee.SalaryComponents[id] = amount;
+        employee.SalaryJson = JsonSerializer.Serialize(employee.SalaryComponents, Json);
+    }
+
     private static async Task RecordRosterEmployeeLinkAsync(MySqlConnection db,MySqlTransaction tx,RecruitmentDocumentRosterRow row,Employee employee,AuthUser user,string reference)
     {
         if(row.EmployeeId==employee.Id)return;
@@ -88,8 +128,7 @@ public sealed partial class RecruitmentDocumentRepository
         var name = row.CandidateName.Trim().Split(' ',2,StringSplitOptions.RemoveEmptyEntries);
         if (name.Length == 0 || row.ClientId<=0 || row.WorkLocationId!=location.Id || location.ClientId!=row.ClientId)
             throw new InvalidOperationException("Employee name, client and linked work location must be available before import.");
-        // Monthly emoluments are not an annual CTC. Copy CTC only when the
-        // template explicitly supplies it; payroll configuration remains intact.
+        // The joining import supplies the verified annual CTC from the release.
         var annual = Value("annualCtc"); decimal ctc=0;
         if (annual.Length>0 && (!decimal.TryParse(annual.Replace(",", ""),NumberStyles.Number,CultureInfo.InvariantCulture,out ctc) || ctc<0))
             throw new InvalidOperationException($"{row.CandidateCode}: annual CTC is invalid.");

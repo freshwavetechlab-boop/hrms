@@ -13,6 +13,22 @@ namespace Payroll.API.Tests.Repositories;
 public sealed class WorkflowClientScopeRepositoryTests
 {
     [LocalWorkflowScopeDatabaseFact]
+    public async Task A_deleted_approver_cannot_be_added_from_a_stale_workflow_editor()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var workflow = await fixture.WorkflowAsync(10);
+        await fixture.Db.ExecuteAsync("DELETE FROM authusers WHERE Id=3");
+        var result = await fixture.Workflows.SaveAsync(new()
+        {
+            Id = workflow.Id, ClientId = 10, Code = workflow.Code, Name = workflow.Name, ResourceType = workflow.ResourceType,
+            Stages = [new() { StageOrder = 1, Name = "Approval", ApproverType = "Specific User", ApproverUserId = 3 }]
+        });
+        Assert.Null(result.Row);
+        Assert.Contains("no longer exists", result.Error);
+        Assert.Equal(2, await fixture.Db.ExecuteScalarAsync<int>("SELECT ApproverUserId FROM workflowstages WHERE WorkflowId=@Id", new { workflow.Id }));
+    }
+
+    [LocalWorkflowScopeDatabaseFact]
     public async Task Shared_payroll_rule_preserves_REC_approval_without_creating_a_foreign_IIM_task()
     {
         await using var fixture = await Fixture.CreateAsync();

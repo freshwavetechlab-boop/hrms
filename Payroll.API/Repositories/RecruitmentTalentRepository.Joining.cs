@@ -56,7 +56,7 @@ public sealed partial class RecruitmentTalentRepository
     {
         var scoped = JoiningUser(user, clientId);
         await using var db = Db(); await db.OpenAsync();
-        var permitted = (await OfferRowsAsync(db, scoped, null, null)).GroupBy(row => row.ApplicationId)
+        var permitted = (await OfferRowsAsync(db, scoped, null, null, includeFinalDocuments: false)).GroupBy(row => row.ApplicationId)
             .Select(group => group.MaxBy(row => row.Id)!).Where(row => row.Status is "Accepted" or "Pending Candidate" or "Released").ToDictionary(row => row.Id);
         if (permitted.Count == 0) return [];
         var rows = (await db.QueryAsync<RecruitmentJoiningCandidate>(@"SELECT o.Id OfferId,o.OfferNumber,o.ApplicationId,a.CandidateId,c.CandidateCode,

@@ -1,9 +1,19 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { Alert, Spin } from 'antd'
 import { getPayslipDesign, previewPayslipDesignPdf } from '../services/payslipService'
 import type { Component, Org, PayslipTemplate } from '../types/payroll'
 import { money } from '../utils/salary'
 import PdfCanvasPreview from './PdfCanvasPreview'
+
+export function PayslipDesignerWorkspace({ children, preview, actions }: { children: ReactNode; preview: ReactNode; actions?: ReactNode }) {
+  return <div className="payslip-designer-layout">
+    <div className="payslip-designer-fields">{children}</div>
+    <aside className="excel-payslip-design-preview" aria-label="Payslip design preview">
+      <header><div><strong>Payslip preview</strong><small>Illustrative employee and salary values</small></div>{actions}</header>
+      {preview}
+    </aside>
+  </div>
+}
 
 export function SavedPayslipDesignSample({ clientId, templateId }: { clientId: number; templateId: number }) {
   const [pdf, setPdf] = useState<Blob | null>(null)

@@ -8,6 +8,8 @@ import { getAttendanceReviewContextResult, getDailyAttendanceBatchJob, getDailyA
 import { getDropdownsResult } from '../services/mssAttendanceService'
 import BulkUploadProgressModal, { type BulkUploadState } from './MssAttendanceProgressModal'
 import SearchSelect from './MssAttendanceSearchSelect'
+import { usePeopleHub } from '../peoplehub/PeopleHubLanguage'
+import { ClassicPageActions } from './ClassicPageActions'
 type ToastType = 'success' | 'error' | 'warning' | 'info'
 
 type Props = { clientId: number; reviewMonth?: string; onMessage: (message: string, type?: ToastType) => void }
@@ -167,6 +169,8 @@ const reviewStatus = (row: EmployeeMonthlyAttendance): ReviewStatus => {
 }
 
 export default function ManualAttendanceManager({ clientId, reviewMonth = '', onMessage }: Props) {
+  const { language, enabled, t } = usePeopleHub()
+  const calendarLocale = enabled ? (language === 'hi' ? 'hi-IN' : 'en-IN') : undefined
   const [month, setMonth] = useState(reviewMonth || currentMonth())
   const [monthlyRows, setMonthlyRows] = useState<EmployeeMonthlyAttendance[]>([])
   const [allDailyRows, setAllDailyRows] = useState<EmployeeDailyAttendance[]>([])
@@ -635,46 +639,47 @@ export default function ManualAttendanceManager({ clientId, reviewMonth = '', on
     onMessage(`Applied ${normalizeStatus(bulkStatus)} to ${touchedCells.size} selected ${touchedCells.size === 1 ? 'cell' : 'cells'}.`, 'success')
   }
 
-  return <div className="manual-attendance">
-    <AttendanceApprovalPanel clientId={clientId} month={month} dirty={dirtyCellKeys.size > 0} />
-    <Card className="attendance-panel" title={<div><Typography.Title level={4}>Attendance Summary</Typography.Title><Typography.Text type="secondary">{reviewPatternText} / {cleanTime(settings.checkInTime)}-{cleanTime(settings.checkOutTime)}</Typography.Text></div>} extra={
-        <div className="attendance-summary-controls">
+  const cycleControl = <div className="attendance-summary-controls">
           <label className="attendance-cycle-field attendance-cycle-field-compact">
-            <span>Payroll month / cycle</span>
+            <span>{t('Payroll month / cycle', 'पेरोल महीना / चक्र')}</span>
             <Input disabled={saving || loadingMonthly} type="month" value={month} onChange={(event) => setMonth(event.target.value)} />
             <small>{cycleRangeDisplay}</small>
           </label>
-          <span className={issueRows.length ? 'attendance-status risk' : 'attendance-status'}>{issueRows.length ? `${issueRows.length} employees need review` : 'Ready for payroll'}</span>
+          <span className={issueRows.length ? 'attendance-status risk' : 'attendance-status'}>{issueRows.length ? t(`${issueRows.length} employees need review`, `${issueRows.length} कर्मचारियों की समीक्षा बाकी`) : t('Ready for payroll', 'पेरोल के लिए तैयार')}</span>
         </div>
-      }>
+  const saveAction = <Button type="primary" onClick={() => void saveGridChanges()} loading={saving} disabled={saving || !dirtyCellKeys.size}>{t('Save', 'सेव करें')} {dirtyCellKeys.size ? `(${dirtyCellKeys.size} ${t('cells', 'सेल')})` : ''}</Button>
+  return <div className="manual-attendance">
+    {!enabled && <ClassicPageActions><div className="ess-frevo-cycle-actions">{cycleControl}{saveAction}</div></ClassicPageActions>}
+    <AttendanceApprovalPanel clientId={clientId} month={month} dirty={dirtyCellKeys.size > 0} />
+    <Card className="attendance-panel" title={<div><Typography.Title level={4}>{t('Attendance Summary', 'उपस्थिति का सारांश')}</Typography.Title><Typography.Text type="secondary">{reviewPatternText} / {cleanTime(settings.checkInTime)}-{cleanTime(settings.checkOutTime)}</Typography.Text></div>} extra={enabled ? cycleControl : undefined}>
       <div className="attendance-summary">
-        <span>Total employees<b>{summary.total}</b></span><span>Ready<b>{summary.ready}</b></span><span>Missing<b>{summary.missing}</b></span><span>Check values<b>{summary.check}</b></span><span>Payable Days<b>{summary.payableDays.toFixed(1)}</b></span><span>LOP<b>{summary.lopDays.toFixed(1)}</b></span>
+        <span>{t('Total employees', 'कुल कर्मचारी')}<b>{summary.total}</b></span><span>{t('Ready', 'तैयार')}<b>{summary.ready}</b></span><span>{t('Missing', 'उपस्थिति दर्ज नहीं')}<b>{summary.missing}</b></span><span>{t('Check values', 'डेटा जाँचें')}<b>{summary.check}</b></span><span>{t('Payable Days', 'देय दिन')}<b>{summary.payableDays.toFixed(1)}</b></span><span>{t('LOP', 'अवैतनिक दिन')}<b>{summary.lopDays.toFixed(1)}</b></span>
       </div>
       <Space className="attendance-next-actions" wrap size={8}>
-        <label className="attendance-action-field"><span>Attendance status</span><SearchSelect disabled={saving} value={bulkStatus} onChange={(value) => setBulkStatus(String(value))} options={statusChoices} /></label>
-        <label className="attendance-action-field"><span>Date scope</span><SearchSelect disabled={saving} value={bulkScope} onChange={(value) => setBulkScope(value as BulkScope)} options={bulkScopeOptions} /></label>
+        <label className="attendance-action-field"><span>{t('Attendance status', 'उपस्थिति स्थिति')}</span><SearchSelect disabled={saving} value={bulkStatus} onChange={(value) => setBulkStatus(String(value))} options={statusChoices} /></label>
+        <label className="attendance-action-field"><span>{t('Date scope', 'तारीखें चुनें')}</span><SearchSelect disabled={saving} value={bulkScope} onChange={(value) => setBulkScope(value as BulkScope)} options={bulkScopeOptions} /></label>
         {bulkScope === 'date' && <Input disabled={saving} className="attendance-bulk-date" type="date" min={monthDays[0]} max={monthDays[monthDays.length - 1]} value={selectedBulkDate} onChange={(event) => setBulkDate(event.target.value)} />}
-        <Button onClick={bulkApplyVisible} disabled={saving || !filteredRows.length}>Apply scope</Button>
-        <Button disabled={saving} className={cellSelectionMode === 'all' ? 'cell-selection-action active' : 'cell-selection-action'} onClick={() => toggleCellSelectionMode('all')}>{cellSelectionMode === 'all' ? 'Selecting cells' : 'Select cells'}</Button>
-        {selectedCellKeys.size > 0 && <Button disabled={saving} className="apply-selected-action" onClick={applySelectedCells}>Apply selected ({selectedCellKeys.size})</Button>}
-        {selectedCellKeys.size > 0 && <Button disabled={saving} onClick={() => { setSelectedCellKeys(new Set()); setCellSelectionAnchor(null) }}>Clear selection</Button>}
-        <Button type="primary" onClick={() => void saveGridChanges()} loading={saving} disabled={saving || !dirtyCellKeys.size}>Save {dirtyCellKeys.size ? `(${dirtyCellKeys.size} cells)` : ''}</Button>
+        <Button onClick={bulkApplyVisible} disabled={saving || !filteredRows.length}>{t('Apply scope', 'चुनी गई तारीखों पर लागू करें')}</Button>
+        <Button disabled={saving} className={cellSelectionMode === 'all' ? 'cell-selection-action active' : 'cell-selection-action'} onClick={() => toggleCellSelectionMode('all')}>{cellSelectionMode === 'all' ? t('Selecting cells', 'सेल चुने जा रहे हैं') : t('Select cells', 'सेल चुनें')}</Button>
+        {selectedCellKeys.size > 0 && <Button disabled={saving} className="apply-selected-action" onClick={applySelectedCells}>{t('Apply selected', 'चुने हुए सेल पर लागू करें')} ({selectedCellKeys.size})</Button>}
+        {selectedCellKeys.size > 0 && <Button disabled={saving} onClick={() => { setSelectedCellKeys(new Set()); setCellSelectionAnchor(null) }}>{t('Clear selection', 'चयन हटाएँ')}</Button>}
+        {enabled && saveAction}
       </Space>
       <div className="attendance-filterbar">
-        <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search employee" allowClear />
+        <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t('Search employee', 'कर्मचारी खोजें')} allowClear />
         <SearchSelect value={departmentFilter} onChange={setDepartmentFilter} options={[{ value: '', label: 'All departments' }, ...departments.map((department) => ({ value: department, label: department }))]} />
         <SearchSelect value={reviewFilter} onChange={(value) => setReviewFilter(value as ReviewStatus | '')} options={[{ value: '', label: 'All status' }, { value: 'Ready', label: 'Ready' }, { value: 'Missing attendance', label: 'Missing attendance' }, { value: 'Check values', label: 'Check values' }]} />
       </div>
       <div className="attendance-table-head">
-        <div><strong>Attendance Calendar</strong><span>{filteredRows.length} employees shown / {cycleRangeDisplay}</span></div>
+        <div><strong>{t('Attendance Calendar', 'उपस्थिति कैलेंडर')}</strong><span>{t(`${filteredRows.length} employees shown`, `${filteredRows.length} कर्मचारी दिख रहे हैं`)} / {cycleRangeDisplay}</span></div>
         <Space className="attendance-table-actions" size={8}>
-          <Button icon={<DownloadOutlined />} onClick={exportAttendanceCsv} disabled={!filteredRows.length}>Export</Button>
-          <label className={`attendance-file-action ant-btn ant-btn-default${saving ? ' ant-btn-disabled' : ''}`}><input disabled={saving} type="file" accept=".csv,text/csv" onChange={importAttendanceCsv} /><UploadOutlined /><span>Import</span></label>
+          <Button icon={<DownloadOutlined />} onClick={exportAttendanceCsv} disabled={!filteredRows.length}>{t('Export', 'एक्सपोर्ट')}</Button>
+          <label className={`attendance-file-action ant-btn ant-btn-default${saving ? ' ant-btn-disabled' : ''}`}><input disabled={saving} type="file" accept=".csv,text/csv" onChange={importAttendanceCsv} /><UploadOutlined /><span>{t('Import', 'इम्पोर्ट')}</span></label>
         </Space>
       </div>
       <div className={cellSelectionMode !== null ? 'attendance-calendar-grid cell-selection-mode' : 'attendance-calendar-grid'}>
         <table>
-          <thead><tr><th className="employee-col">Employee</th>{monthDays.map((date) => <th key={date}><button disabled={saving} type="button" className={bulkScope === 'date' && selectedBulkDate === date ? 'bulk-date-on' : ''} onClick={() => { setBulkScope('date'); setBulkDate(date) }}><b>{date.slice(8)}</b><em>{new Date(`${date}T00:00:00`).toLocaleDateString(undefined, { month: 'short' })}</em><span>{new Date(`${date}T00:00:00`).toLocaleDateString(undefined, { weekday: 'short' })}</span></button></th>)}</tr></thead>
+          <thead><tr><th className="employee-col">{t('Employee', 'कर्मचारी')}</th>{monthDays.map((date) => <th key={date}><button disabled={saving} type="button" className={bulkScope === 'date' && selectedBulkDate === date ? 'bulk-date-on' : ''} onClick={() => { setBulkScope('date'); setBulkDate(date) }}><b>{date.slice(8)}</b><em>{new Date(`${date}T00:00:00`).toLocaleDateString(calendarLocale, { month: 'short' })}</em><span>{new Date(`${date}T00:00:00`).toLocaleDateString(calendarLocale, { weekday: 'short' })}</span></button></th>)}</tr></thead>
           <tbody>{filteredRows.map((row) => <tr key={row.employeeId} className={`attendance-grid-${rowTone(row)}`}><th className="employee-col"><div className="employee-cell"><strong>{row.employeeName}</strong><small>{row.employeeCode || 'No code'} {row.department ? `- ${row.department}` : ''}{row.attendanceGroupName ? ` / ${row.attendanceGroupName}` : ''}</small><span className="employee-attendance-line"><em className={`attendance-dot ${rowTone(row)}`} /><i>{reviewStatus(row)}</i><i>Pay {toNumber(row.payableDays).toFixed(1)}</i><i>LOP {toNumber(row.lopDays).toFixed(1)}</i><i>Miss {missingCountFor(row)}</i><button disabled={saving} type="button" className="row-apply" onClick={() => applyEmployeeRow(row)}>Apply row</button><button disabled={saving} type="button" className={cellSelectionMode === row.employeeId ? 'row-apply row-select-cells active' : 'row-apply row-select-cells'} onClick={() => toggleCellSelectionMode(row.employeeId)}>{cellSelectionMode === row.employeeId ? 'Selecting' : 'Select cells'}</button></span></div></th>{monthDays.map((date) => {
             const cell = gridCell(row, date)
             const outsideCycle = !isDateInEmployeeCycle(row, date)

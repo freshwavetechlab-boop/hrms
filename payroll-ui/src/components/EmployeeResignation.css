@@ -1,8 +1,24 @@
-.employee-record-workspace .employee-exit-record,
-.excel-payslip-workspace .employee-exit-record { background:#fff5f5!important; border-color:#f1b5b5!important; }
-.employee-record-workspace tr.employee-exit-record>td,
-.excel-payslip-workspace tr.employee-exit-record>td { background:#fff5f5!important; }
-.employee-record-workspace .employee-exit-record .candidate-card-title h3 { color:#b42318; }
+:is(.employee-record-workspace, .excel-payslip-workspace) .employee-exit-record {
+  --exit-background: #851f30;
+  background: var(--exit-background) !important;
+  border-color: #681827 !important;
+  color: white;
+}
+:is(.employee-record-workspace, .excel-payslip-workspace) .employee-exit-record:is(:hover, :focus-within, .ant-table-row-selected) {
+  --exit-background: #701829;
+}
+:is(.employee-record-workspace, .excel-payslip-workspace) .ant-table-tbody > tr.employee-exit-record > td {
+  background: var(--exit-background) !important;
+  color: white;
+}
+.employee-record-workspace .employee-exit-record :is(
+  .candidate-card-title h3, .candidate-application-copy > p,
+  .recruitment-record-facts > div > span, .recruitment-record-facts > div > div,
+  .recruitment-record-details > summary, .ant-checkbox-wrapper, .employee-table-name > strong
+),
+.excel-payslip-workspace .shared-record-cards .employee-exit-record :is(dt, dd, .ant-checkbox-wrapper) {
+  color: white;
+}
 .employee-resignation-modal { --data-table-body-min-height: 140px; }
 .employee-resignation-title { display: inline-flex; align-items: center; gap: 9px; }
 .employee-resignation-title > .anticon { color: var(--ant-color-error, #d14343); }

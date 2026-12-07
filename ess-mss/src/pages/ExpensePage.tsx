@@ -1,3 +1,4 @@
+import { PeopleHubRequestStatus } from '../peoplehub/PeopleHubRequest'
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { Button, Checkbox, Select } from 'antd'
@@ -6,6 +7,12 @@ import type { AdminMaintenanceAction } from '../components/AdminRecordMaintenanc
 import { essApi } from '../services/essApi'
 import type { ExpenseCategoryOption, ExpenseClaim, ExpenseDashboard, ExpenseLine, ExpenseOptions, LoadState, SaveExpenseClaim, User, WorkflowTrail } from '../types'
 import { showToast, statusClass } from '../utils/ui'
+import { usePeopleHubRewards } from '../peoplehub/PeopleHubRewards'
+import { usePeopleHub } from '../peoplehub/PeopleHubLanguage'
+import { ClassicPageActions } from '../components/ClassicPageActions'
+import { ClassicRecordViewSwitch, RecordCollection } from '../components/ClassicRecordCollection'
+import { useClassicRecordView } from '../hooks/useClassicRecordView'
+import { PlusOutlined } from '@ant-design/icons'
 import { canMaintainTravelExpense } from '../utils/access'
 
 const today = new Date().toISOString().slice(0, 10)
@@ -79,6 +86,9 @@ const draftFromTravel = (options: ExpenseOptions | null | undefined, travelReque
 }
 
 export function ExpensePage({ user }: { user: User }) {
+  const reward = usePeopleHubRewards()
+  const { enabled: peopleHub } = usePeopleHub()
+  const recordView = useClassicRecordView(user, 'expense')
   const adminMaintenance = canMaintainTravelExpense(user)
   const [state, setState] = useState<LoadState>('loading')
   const [options, setOptions] = useState<ExpenseOptions | null>(null)
@@ -156,9 +166,10 @@ export function ExpensePage({ user }: { user: User }) {
       showToast(error instanceof Error ? error.message : 'Unable to save expense claim.', 'error')
     }
   }
-  const submit = async (claim: ExpenseClaim) => {
+  const submit = async (claim: ExpenseClaim, source?: HTMLElement) => {
     try {
       await essApi.submitExpenseClaim(claim.id)
+      reward('submission', source)
       showToast('Expense claim submitted for approval.', 'success')
       void load()
     } catch (error) {
@@ -193,12 +204,28 @@ export function ExpensePage({ user }: { user: User }) {
   if (state === 'error') return <section className="travel-workspace"><div className="empty-work"><b>Expense workspace is unavailable.</b><span>Contact HR if this continues.</span></div></section>
   if (editor && !adminMaintenance) return <ExpenseEditor form={form} options={options} setForm={setForm} onSave={save} onBack={() => setEditor(false)} />
 
-  return <section className="travel-workspace expense-workspace">
-    <div className="travel-head">{adminMaintenance ? <div className="admin-maintenance-heading"><b>Expense claim cleanup</b><span>Revert approved test records to Draft or permanently remove records that have not been consumed by payroll.</span></div> : <button type="button" onClick={openNew}>New expense claim</button>}</div>
+  return <section className={`travel-workspace expense-workspace${peopleHub ? '' : ' frevo-record-workspace'}`}>
+    {!peopleHub && <ClassicPageActions>
+      <ClassicRecordViewSwitch {...recordView} />
+      {!adminMaintenance && <button className="frevo-record-primary" type="button" onClick={openNew}><PlusOutlined aria-hidden="true" /> New expense claim</button>}
+    </ClassicPageActions>}
+    {(peopleHub || adminMaintenance) && <div className="travel-head">{adminMaintenance ? <div className="admin-maintenance-heading"><b>Expense claim cleanup</b><span>Revert approved test records to Draft or permanently remove records that have not been consumed by payroll.</span></div> : <button type="button" onClick={openNew}>New expense claim</button>}</div>}
     {adminMaintenance && <div className="admin-maintenance-banner"><b>Admin safety is active</b><span>Payroll-consumed claims and settled travel advances cannot be deleted. The system will identify the blocking dependency.</span></div>}
     {(options?.validationMessages ?? []).length > 0 && <div className="travel-warning">{options?.validationMessages.map(item => <span key={item}>{item}</span>)}</div>}
     <div className="travel-kpis">{dashboard && Object.entries({ Draft: dashboard.draftClaims, Pending: dashboard.pendingApproval, Approved: dashboard.approved, Rejected: dashboard.rejected, 'Pending payroll': dashboard.pendingPayroll, 'Approved value': formatMoney(dashboard.approvedAmount) }).map(([label, value]) => <article key={label}><span>{label}</span><strong>{value}</strong></article>)}</div>
-    <section className="travel-table-card"><div className="request-list-head"><h3>{adminMaintenance ? 'All accessible claims' : 'Claims'}</h3><div><input value={query} onChange={event => setQuery(event.target.value)} placeholder="Search expense claims" /><Select aria-label="Expense claim status" value={status} onChange={setStatus} options={statuses.map(item => ({ label: item, value: item }))} /></div></div><div className="travel-table-scroll"><table className="travel-table"><thead><tr><th>Claim</th><th>Expense type</th><th>Purpose</th><th>Lines</th><th>Amount</th><th>Payroll</th><th>Status</th><th>Actions</th></tr></thead><tbody>{filtered.map(claim => <tr key={claim.id}><td><b>{claim.claimNumber || 'Draft'}</b><small>{adminMaintenance ? claim.employeeName || 'Employee unavailable' : dateText(claim.claimDate)}</small>{adminMaintenance && <small>{dateText(claim.claimDate)}</small>}</td><td><b>{claim.expenseType || '-'}</b><small>{claim.travelRequestNumber ? `Travel: ${claim.travelRequestNumber}` : 'Standalone'}</small></td><td><b>{claim.purpose}</b><small>{claim.costCenter || 'Employee claim'}</small></td><td><b>{claim.lines.length} line(s)</b><small>Policy checked</small></td><td><b>{formatMoney(claim.totalClaimAmount)}</b><small>GST {formatMoney(claim.totalGstAmount)}</small></td><td><b>{claim.payrollStatus}</b><small>{claim.payrollRunId ? `Run #${claim.payrollRunId}` : claim.reimbursementComponentCode}</small></td><td><span className={`task-status ${statusClass(claim.status)}`}>{claim.status}</span></td><td><div className="travel-row-actions">{adminMaintenance ? <button type="button" className="admin-cleanup" onClick={() => setMaintenanceClaim(claim)}>{claim.status === 'Draft' ? 'Delete' : 'Revert / Delete'}</button> : <>{['Draft', 'Sent Back'].includes(claim.status) && <button type="button" onClick={() => openEdit(claim)}>Edit</button>}{['Draft', 'Sent Back'].includes(claim.status) && <button type="button" onClick={() => void submit(claim)}>Submit</button>}<button type="button" onClick={() => void openTrail(claim)}>Trail</button></>}</div></td></tr>)}{!filtered.length && <tr><td colSpan={8}>No expense claims found.</td></tr>}</tbody></table></div></section>
+    <section className={`travel-table-card${peopleHub ? '' : ' frevo-record-panel'}`}><div className="request-list-head"><h3>{adminMaintenance ? 'All accessible claims' : 'Claims'}</h3><div><input value={query} onChange={event => setQuery(event.target.value)} aria-label={peopleHub ? undefined : "Search expense claims"} placeholder="Search expense claims" /><Select aria-label="Expense claim status" value={status} onChange={setStatus} options={statuses.map(item => ({ label: item, value: item }))} /></div></div>
+      <RecordCollection columns={["Claim","Expense type","Purpose","Lines","Amount","Payroll","Status","Actions"]} view={peopleHub ? 'table' : recordView.view} label="Expense claims" empty="No expense claims found." landmark={!peopleHub}
+        rows={filtered.map(claim => ({ id: claim.id, cells: [
+          <><b>{claim.claimNumber || 'Draft'}</b><small>{adminMaintenance ? claim.employeeName || 'Employee unavailable' : dateText(claim.claimDate)}</small>{adminMaintenance && <small>{dateText(claim.claimDate)}</small>}</>,
+          <><b>{claim.expenseType || '-'}</b><small>{claim.travelRequestNumber ? `Travel: ${claim.travelRequestNumber}` : 'Standalone'}</small></>,
+          <><b>{claim.purpose}</b><small>{claim.costCenter || 'Employee claim'}</small></>,
+          <><b>{claim.lines.length} line(s)</b><small>Policy checked</small></>,
+          <><b>{formatMoney(claim.totalClaimAmount)}</b><small>GST {formatMoney(claim.totalGstAmount)}</small></>,
+          <><b>{claim.payrollStatus}</b><small>{claim.payrollRunId ? `Run #${claim.payrollRunId}` : claim.reimbursementComponentCode}</small></>,
+          <><PeopleHubRequestStatus className={`task-status ${statusClass(claim.status)}`} status={claim.status} /></>,
+          <><div className="travel-row-actions">{adminMaintenance ? <button type="button" className="admin-cleanup" onClick={() => setMaintenanceClaim(claim)}>{claim.status === 'Draft' ? 'Delete' : 'Revert / Delete'}</button> : <>{['Draft', 'Sent Back'].includes(claim.status) && <button type="button" onClick={() => openEdit(claim)}>Edit</button>}{['Draft', 'Sent Back'].includes(claim.status) && <button type="button" onClick={event => void submit(claim, event.currentTarget)}>Submit</button>}<button type="button" onClick={() => void openTrail(claim)}>Trail</button></>}</div></>,
+        ] }))} />
+    </section>
     {trailClaim && <ExpenseTrailModal claim={trailClaim} trail={trail} onClose={() => { setTrailClaim(null); setTrail(null) }} />}
     {maintenanceClaim && <AdminRecordMaintenanceModal open recordType="Expense claim" recordLabel={maintenanceClaim.claimNumber || `Claim #${maintenanceClaim.id}`} status={maintenanceClaim.status} onClose={() => setMaintenanceClaim(null)} onConfirm={maintain} />}
   </section>
@@ -284,7 +311,7 @@ function ExpenseLinesEditor({ lines, categories, locations, minDate, maxDate, to
 }
 
 function ExpenseTrailModal({ claim, trail, onClose }: { claim: ExpenseClaim; trail: WorkflowTrail | null; onClose: () => void }) {
-  return <div className="ess-modal-backdrop" onClick={onClose}><section className="trail-modal" onClick={event => event.stopPropagation()}><header><div><span className="eyebrow">Approval trail</span><h3>{claim.claimNumber || 'Expense claim'}</h3></div><small className={`trail-status ${statusClass(claim.status)}`}>{claim.status}</small><button type="button" onClick={onClose}>x</button></header>{!trail && <div className="empty-work"><span>Loading trail...</span></div>}{trail && !trail.events.length && <div className="empty-work"><b>No workflow trail found.</b><span>This claim may not have entered workflow.</span></div>}{trail && trail.events.length > 0 && <div className="trail-list">{trail.events.map((event, index) => <article className={event.isPending ? 'pending' : ''} key={`${event.action}-${event.createdAt}-${index}`}><i>{index + 1}</i><div><b>{event.action}</b><span>{event.stageName}</span>{event.comment && <small>{event.comment}</small>}</div><div><b>{event.actor}</b><span>{new Date(event.createdAt).toLocaleString('en-IN')}</span></div></article>)}</div>}</section></div>
+  return <div className="ess-modal-backdrop" onClick={onClose}><section className="trail-modal" onClick={event => event.stopPropagation()}><header><div><span className="eyebrow">Approval trail</span><h3>{claim.claimNumber || 'Expense claim'}</h3></div><PeopleHubRequestStatus as="small" className={`trail-status ${statusClass(claim.status)}`} status={claim.status} /><button type="button" onClick={onClose}>x</button></header>{!trail && <div className="empty-work"><span>Loading trail...</span></div>}{trail && !trail.events.length && <div className="empty-work"><b>No workflow trail found.</b><span>This claim may not have entered workflow.</span></div>}{trail && trail.events.length > 0 && <div className="trail-list">{trail.events.map((event, index) => <article className={event.isPending ? 'pending' : ''} key={`${event.action}-${event.createdAt}-${index}`}><i>{index + 1}</i><div><b>{event.action}</b><span>{event.stageName}</span>{event.comment && <small>{event.comment}</small>}</div><div><b>{event.actor}</b><span>{new Date(event.createdAt).toLocaleString('en-IN')}</span></div></article>)}</div>}</section></div>
 }
 
 function normalizeClaim(form: SaveExpenseClaim, options: ExpenseOptions | null): SaveExpenseClaim {

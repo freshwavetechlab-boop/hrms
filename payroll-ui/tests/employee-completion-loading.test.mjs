@@ -7,7 +7,8 @@ const require = createRequire(import.meta.url), ts = require('typescript'), reac
 const node = name => Object.assign(() => null, { displayName: name })
 const antd = Object.fromEntries(['Alert', 'Button', 'Checkbox', 'Drawer', 'Input', 'Modal', 'Select', 'Space', 'Spin', 'Switch', 'Tag', 'Tooltip'].map(name => [name, node(name)]))
 const ScopeSelect = node('PayrollScopeSelect')
-const source = ts.transpileModule(readFileSync(new URL('../src/components/EmployeeProfileCompletionControls.tsx', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true } }).outputText
+const compile = file => ts.transpileModule(readFileSync(new URL('../src/components/' + file + '.tsx', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true } }).outputText
+const source = compile('EmployeeProfileCompletionControls'), mailboxSource = compile('EmployeeMailboxTemplates')
 const same = (a, b) => a && b && a.length === b.length && a.every((value, index) => Object.is(value, b[index]))
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done }); return { promise, resolve } }
 const clientRows = [42, 99].map(id => ({ id, name: `Client ${id}`, isActive: true }))
@@ -16,7 +17,7 @@ const setup = id => ({ firstEditEnabled: true, template: { id, clientId: id, nam
 const ok = data => ({ ok: true, data, error: '', status: 200 })
 const status = (employeeId, clientId) => ({ employeeId, clientId, canSendEmail: true, disabledReason: '', additionalMissing: [{ infotype: '0002', label: `Missing ${employeeId}` }] })
 
-function mount(overrides = {}, initial = {}) {
+function mount(overrides = {}, initial = {}, mailbox = false) {
   let cursor = 0, dirty = true, effects = [], output
   const slots = [], user = { id: 17, clientId: null, permissions: ['employees.manage', 'employee.communication.send', 'settings.manage'] }
   let props = { rows: [], clients: clientRows, clientId: 0, revision: 0, options: clientRows.map(row => ({ value: row.id, label: row.name, count: row.id === 42 ? 12 : 230 })), ...initial }
@@ -28,7 +29,7 @@ function mount(overrides = {}, initial = {}) {
   }
   const services = { getEmployeeCompletion: async () => ok([]), setupEmployeeCompletion: async id => ok(setup(id)), saveEmployeeCompletionPolicy: async () => ok(null), ...overrides }
   const exported = {}, api = { postJson: async () => ok(null), ...(overrides.api || {}) }
-  new Function('exports', 'require', source)(exported, name => {
+  new Function('exports', 'require', mailbox ? mailboxSource : source)(exported, name => {
     if (name === 'react') return hooks
     if (name === 'react/jsx-runtime') return jsx
     if (name === 'antd') return antd
@@ -37,7 +38,7 @@ function mount(overrides = {}, initial = {}) {
     if (name === './AuthGate') return { useAuthSession: () => ({ user }) }
     if (name === './ToastProvider') return { useToast: () => () => {} }
     if (name === '../hooks/useRecruitmentPreferences') return { useSessionPreference: (_key, value) => hooks.useState(value) }
-    if (name === '../services/employeeProfileCompletionService') return services
+    if (name === '../services/employeeProfileCompletionService' || name === '../services/employeeCommunicationService') return services
     if (name === '../services/apiClient') return api
     if (name === './PayrollScopeSelect') return { __esModule: true, default: ScopeSelect }
     if (name === './ClientOption') return { clientChoice: client => ({ value: client.id, label: client.name, code: client.code ?? '' }), clientSelectProps: options => ({ options }) }
@@ -46,7 +47,7 @@ function mount(overrides = {}, initial = {}) {
   })
   const render = () => {
     dirty = true
-    for (let attempt = 0; dirty && attempt < 30; attempt++) { dirty = false; cursor = 0; effects = []; output = exported.useEmployeeProfileCompletion(props.rows, props.clients, props.clientId, props.revision, () => {}, props.options); effects.forEach(effect => effect()) }
+    for (let attempt = 0; dirty && attempt < 30; attempt++) { dirty = false; cursor = 0; effects = []; output = mailbox ? { dialogs: exported.default(props) } : exported.useEmployeeProfileCompletion(props.rows, props.clients, props.clientId, props.revision, () => {}, props.options); effects.forEach(effect => effect()) }
     assert.equal(dirty, false, 'hook settles')
   }
   const find = predicate => { const found = []; const walk = value => { if (Array.isArray(value)) value.forEach(walk); else if (react.isValidElement(value)) { if (predicate(value)) found.push(value); Object.values(value.props).forEach(walk) } }; walk(output.dialogs); return found }
@@ -54,7 +55,7 @@ function mount(overrides = {}, initial = {}) {
   const button = text => { const result = find(value => value.type === antd.Button && value.props.children === text)[0]; assert.ok(result, text); return result }
   render()
   return { render, settle, output: () => output, props: next => { props = { ...props, ...next }; render() }, find, button,
-    open: () => { output.manageButton.props.onClick(); render() },
+    open: () => { output.openProfileSettings(); render() },
     drawer: () => find(value => value.type === antd.Drawer)[0],
     picker: () => find(value => value.type === ScopeSelect)[0],
     subject: () => find(value => value.type === antd.Input && value.props['aria-label'] === 'Reminder email subject')[0],
@@ -128,4 +129,42 @@ test('Manage setup and policy APIs use local loading indicators while status req
   assert.equal(calls[0].args[2].loader, false); assert.equal(calls[0].args[2].signal, abort.signal)
   assert.equal(calls[1].args[3].loader, false); assert.equal(calls[1].args[1].clientId, 42)
   assert.equal(calls[2].args[3].loader, false); assert.deepEqual(calls[2].args[1], { clientId: 42, firstEditEnabled: false })
+})
+
+test('employee mailbox previews a scoped template for one recipient and sends only after confirmation', async () => {
+  const reminder = 'EMPLOYEE_MISSING_INFORMATION', previews = [], sends = [], queued = []
+  const template = (id, clientId, code, isActive = true, channel = 'Email') => ({ id, clientId, code, channel, name: code, isActive })
+  const templates = [template(5, 42, reminder), template(6, null, 'GENERAL'), template(7, 42, 'CLIENT'), template(8, 99, 'OTHER'), template(9, 42, 'ARCHIVED', false), template(10, 42, 'SMS', true, 'Sms')]
+  let previewEmployeeId = 301
+  const preview = async (kind, request) => {
+    previews.push([kind, request])
+    return ok({ canSend: true, recipients: [{ employeeId: previewEmployeeId, isEligible: true, destination: 'employee@example.invalid' }], warnings: [], sampleSubject: 'Personalised subject', sampleBody: '<p>Personalised body</p>' })
+  }
+  const send = async (kind, request) => { sends.push([kind, request]); return ok({ id: 1 }) }
+  const host = mount({
+    getEmployeeCommunicationTemplates: async (client, channel) => { assert.equal(client, 42); assert.equal(channel, 'Email'); return ok(templates) },
+    previewEmployeeCommunication: request => preview('general', request), previewEmployeeCompletion: request => preview('reminder', request),
+    sendEmployeeCommunication: request => send('general', request), sendEmployeeCompletion: request => send('reminder', request),
+  }, { clientId: 42, employeeId: 301, canSend: true, busy: false, reminderUnavailable: '', onBusyChange() {}, onQueued: value => queued.push(value) }, true)
+  await host.settle()
+  const select = () => host.find(element => element.type === antd.Select)[0].props
+  const modal = () => host.find(element => element.type === antd.Modal)[0].props
+  assert.deepEqual(select().options.map(option => option.value), [reminder, 6, 7])
+  for (const [choice, expected] of [[7, 'general'], [reminder, 'reminder']]) {
+    select().onChange(choice); host.render()
+    host.button('Preview email').props.onClick(); await host.settle()
+    assert.equal(previews.at(-1)[0], expected)
+    assert.deepEqual(previews.at(-1)[1].employeeIds, [301]); assert.equal(previews.at(-1)[1].clientId, 42)
+    assert.equal(modal().open, true); assert.equal(modal().okButtonProps.disabled, false)
+    assert.equal(sends.length, previews.length - 1)
+    modal().onOk(); await host.settle()
+    assert.equal(sends.at(-1)[0], expected); assert.deepEqual(sends.at(-1)[1].employeeIds, [301])
+    assert.ok(sends.at(-1)[1].idempotencyKey); assert.equal(queued.at(-1), choice === reminder)
+    assert.equal(modal().open, false)
+  }
+  host.props({ canSend: false }); assert.equal(host.button('Preview email').props.disabled, true)
+  host.props({ canSend: true, reminderUnavailable: 'Already queued' }); assert.equal(host.button('Preview email').props.disabled, true)
+  previewEmployeeId = 999; select().onChange(7); host.render()
+  host.button('Preview email').props.onClick(); await host.settle()
+  assert.equal(modal().open, false); assert.equal(sends.length, 2)
 })

@@ -1,10 +1,19 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import type { ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { MouseEvent, ReactNode } from 'react'
+import { ConfigProvider } from 'antd'
+import type { ThemeConfig } from 'antd'
 import type { OrganizationBrand, ProfileData, User, View } from '../types'
 import { essApi, organizationBrand } from '../services/essApi'
 import { canMaintainTravelExpense } from '../utils/access'
 import { AccountProfileAvatar } from './AccountProfileAvatar'
 import { PwaInstallControl } from './PwaInstallControl'
+import { PeopleHubApprovalRail, PeopleHubHeader, PeopleHubNavigation, PeopleHubPower } from '../peoplehub/PeopleHubChrome'
+import { PeopleHubMascot } from '../peoplehub/PeopleHubMascot'
+import { peopleHubTheme } from '../peoplehub/peopleHubTheme'
+import type { PeopleHubProgress } from '../peoplehub/PeopleHubChrome'
+import { usePeopleHub } from '../peoplehub/PeopleHubLanguage'
+import { ClassicPageActionsContext } from './ClassicPageActionsContext'
+import './ClassicShell.css'
 
 type Props = {
   user: User
@@ -14,21 +23,59 @@ type Props = {
   onNavigate: (view: View) => void
   onLogout: () => void
   onChangePassword: () => void
-  children: ReactNode
+  peopleHub: boolean
+  progress: PeopleHubProgress | null
+  soundEnabled: boolean
+  onTogglePeopleHub: () => void
+  onToggleSound: () => void
+  taskRefresh: number
+  onOpenTask: (id: number) => void
+  children: (permittedViews: ReadonlySet<View>) => ReactNode
 }
 
-type IconName = 'home' | 'dashboard' | 'profile' | 'leave' | 'plus' | 'list' | 'travel' | 'expense' | 'recruitment' | 'work' | 'attendance' | 'pay' | 'tax' | 'tasks' | 'manager' | 'team' | 'approval' | 'collapse' | 'expand'
+type IconName = 'home' | 'dashboard' | 'profile' | 'leave' | 'plus' | 'list' | 'travel' | 'expense' | 'recruitment' | 'work' | 'attendance' | 'pay' | 'tax' | 'tasks' | 'manager' | 'team' | 'approval' | 'chat' | 'collapse' | 'expand'
 type NavItem = { icon: IconName; label: string; view: View; action?: string }
+type NavGroup = { key: string; icon: IconName; label: string; items: NavItem[] }
+type RailMenu = { key: string; top: number; trigger: HTMLButtonElement }
+const mobileNavigationQuery = '(max-width: 760px)'
+const compactSidebarPreference = (user: User) => `ess.sidebar.compact:${user.id}:${user.clientId ?? ''}`
+const classicTheme: ThemeConfig = {
+  token: {
+    colorPrimary: '#0b6fad',
+    colorLink: '#075b8f',
+    colorBorder: '#dbe3ec',
+    colorText: '#172136',
+    colorTextSecondary: '#566176',
+    borderRadius: 8,
+    controlHeight: 36,
+    fontFamily: 'DM Sans, Inter, system-ui, sans-serif',
+  },
+}
 
-export function WorkspaceShell({ user, view, manager, employeeSelf, onNavigate, onLogout, onChangePassword, children }: Props) {
+export function WorkspaceShell({ user, view, manager, employeeSelf, onNavigate, onLogout, onChangePassword, peopleHub, progress, soundEnabled, onTogglePeopleHub, onToggleSound, taskRefresh, onOpenTask, children }: Props) {
+  const { language, t } = usePeopleHub()
   const [accountOpen, setAccountOpen] = useState(false)
   const accountMenuRef = useRef<HTMLDivElement>(null)
-  const [activeAction, setActiveAction] = useState<string | null>(null)
-  const [openGroup, setOpenGroup] = useState('home')
-  const [pageTitle, setPageTitle] = useState<{ title: string; section?: string } | null>(null)
-  const [navCollapsed, setNavCollapsed] = useState(() => typeof window !== 'undefined' ? window.innerWidth <= 760 : false)
-  const [recruitmentEnabled, setRecruitmentEnabled] = useState<boolean | null>(null)
-  const [travelExpenseEnabled, setTravelExpenseEnabled] = useState<boolean | null>(null)
+  const [actionHost, setActionHost] = useState<HTMLDivElement | null>(null)
+  const [actionSelection, setActionSelection] = useState<{ view: View; action: string } | null>(null)
+  const [menuSelection, setMenuSelection] = useState<{ view: View; key: string | null } | null>(null)
+  const [pageTitle, setPageTitle] = useState<{ view: View; title: string; section?: string } | null>(null)
+  const [navCollapsed, setNavCollapsed] = useState(() => {
+    try { return sessionStorage.getItem(compactSidebarPreference(user)) === 'true' } catch { return false }
+  })
+  const [isMobile, setIsMobile] = useState(() => window.matchMedia(mobileNavigationQuery).matches)
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
+  const mobileSidebar = useRef<HTMLElement>(null)
+  const mobileWasOpen = useRef(false)
+  const [railMenu, setRailMenu] = useState<RailMenu | null>(null)
+  const mobileMenuButton = useRef<HTMLButtonElement>(null)
+  const mobileCloseButton = useRef<HTMLButtonElement>(null)
+  const desktopToggleButton = useRef<HTMLButtonElement>(null)
+  const restoreToggleFocus = useRef(false)
+  const railMenuRef = useRef<HTMLDivElement>(null)
+  const routeAction = useRef<number | null>(null)
+  const [recruitmentFeature, setRecruitmentFeature] = useState<boolean | null>(null)
+  const [travelExpenseFeature, setTravelExpenseFeature] = useState<boolean | null>(null)
   const [organization, setOrganization] = useState<OrganizationBrand | null>(null)
   const [profile, setProfile] = useState<ProfileData | null>(null)
   const hasRecruitmentAccess = canAccessRecruitment(user)
@@ -38,7 +85,9 @@ export function WorkspaceShell({ user, view, manager, employeeSelf, onNavigate, 
   const hasTeamWorkspace = user.roles.some(role => ['mss_manager', 'hr_manager', 'payroll_approver', 'super_admin'].includes(role)) || canManageDirectReportAttendance
   const clientAttendanceOnly = canManageClientAttendance && !employeeSelf && !hasTeamWorkspace
   const travelExpenseAdmin = canMaintainTravelExpense(user)
-  const groups = useMemo(
+  const travelExpenseEnabled = employeeSelf ? travelExpenseFeature : travelExpenseAdmin
+  const recruitmentEnabled = employeeSelf && hasRecruitmentAccess ? recruitmentFeature : false
+  const groups = useMemo<NavGroup[]>(
     () => [
       { key: 'home', icon: 'home' as IconName, label: 'Home', items: [{ icon: 'dashboard' as IconName, label: 'Dashboard', view: 'Dashboard' as View }, ...(employeeSelf ? [{ icon: 'profile' as IconName, label: 'My profile', view: 'My Profile' as View }] : [])] },
       ...(employeeSelf ? [{ key: 'time', icon: 'attendance' as IconName, label: 'Time & leave', items: [{ icon: 'attendance' as IconName, label: 'Attendance calendar', view: 'Attendance' as View }, { icon: 'plus' as IconName, label: 'Apply leave', view: 'Leave' as View, action: 'ess:leave:new' }, { icon: 'list' as IconName, label: 'Leave history', view: 'Leave' as View, action: 'ess:leave:list' }] }] : []),
@@ -47,16 +96,25 @@ export function WorkspaceShell({ user, view, manager, employeeSelf, onNavigate, 
       ...(!employeeSelf && travelExpenseAdmin ? [{ key: 'travel-admin', icon: 'travel' as IconName, label: 'Travel & expense admin', items: [{ icon: 'list' as IconName, label: 'Travel records', view: 'Travel' as View }, { icon: 'expense' as IconName, label: 'Expense records', view: 'Expense' as View }] }] : []),
       ...(employeeSelf && recruitmentEnabled === true ? [{ key: 'recruitment', icon: 'recruitment' as IconName, label: 'Recruitment', items: [{ icon: 'plus' as IconName, label: 'Create requisition', view: 'Recruitment' as View, action: 'ess:recruitment:new' }, { icon: 'list' as IconName, label: 'My requisitions', view: 'Recruitment' as View, action: 'ess:recruitment:list' }] }] : []),
       ...((employeeSelf || hasTeamWorkspace) ? [{ key: 'tasks', icon: 'tasks' as IconName, label: 'Approvals', items: [{ icon: 'tasks' as IconName, label: 'My approval tasks', view: 'My Tasks' as View }] }] : []),
+      ...(!clientAttendanceOnly ? [{ key: 'communications', icon: 'chat' as IconName, label: 'Communications', items: [
+        { icon: 'team' as IconName, label: 'People', view: 'People' as View },
+        { icon: 'chat' as IconName, label: 'Messages', view: 'Messages' as View },
+        { icon: 'tasks' as IconName, label: 'FrevoOne Support', view: 'Support' as View },
+      ] }] : []),
       ...(hasTeamWorkspace ? [{ key: 'manager', icon: 'manager' as IconName, label: 'Manager workspace', items: [{ icon: 'team' as IconName, label: 'Team overview', view: 'Team' as View }, ...(canManageAttendance ? [{ icon: 'attendance' as IconName, label: 'Attendance review', view: 'Attendance Review' as View }] : []), { icon: 'approval' as IconName, label: 'Team approvals', view: 'Approvals' as View }] }] : []),
       ...(clientAttendanceOnly ? [{ key: 'client-attendance', icon: 'attendance' as IconName, label: 'Client attendance', items: [{ icon: 'attendance' as IconName, label: 'Attendance review', view: 'Attendance Review' as View }] }] : []),
     ],
     [canManageAttendance, clientAttendanceOnly, employeeSelf, hasTeamWorkspace, recruitmentEnabled, travelExpenseAdmin, travelExpenseEnabled],
   )
+  const permittedViews = useMemo(() => new Set<View>(groups.flatMap(group => group.items.map(item => item.view))), [groups])
 
   useEffect(() => {
-    if (!employeeSelf) { setTravelExpenseEnabled(travelExpenseAdmin); return }
-    void essApi.features().then(features => setTravelExpenseEnabled(features.travelExpenseEnabled)).catch(() => setTravelExpenseEnabled(false))
-  }, [employeeSelf, travelExpenseAdmin, user.email])
+    if (!employeeSelf) return
+    let active = true
+    void essApi.features().then(features => { if (active) setTravelExpenseFeature(features.travelExpenseEnabled) })
+      .catch(() => { if (active) setTravelExpenseFeature(false) })
+    return () => { active = false }
+  }, [employeeSelf, user.email])
   useEffect(() => {
     let active = true
     const request = employeeSelf ? essApi.profile() : Promise.resolve(null)
@@ -68,8 +126,11 @@ export function WorkspaceShell({ user, view, manager, employeeSelf, onNavigate, 
     return () => { active = false }
   }, [employeeSelf, user.email])
   useEffect(() => {
-    if (!employeeSelf || !hasRecruitmentAccess) { setRecruitmentEnabled(false); return }
-    void essApi.recruitmentOptions().then(options => setRecruitmentEnabled(options.moduleEnabled && hasRecruitmentAccess)).catch(() => setRecruitmentEnabled(false))
+    if (!employeeSelf || !hasRecruitmentAccess) return
+    let active = true
+    void essApi.recruitmentOptions().then(options => { if (active) setRecruitmentFeature(options.moduleEnabled) })
+      .catch(() => { if (active) setRecruitmentFeature(false) })
+    return () => { active = false }
   }, [employeeSelf, hasRecruitmentAccess, user.email])
   useEffect(() => { void organizationBrand().then(setOrganization).catch(() => undefined) }, [])
   useEffect(() => { if (recruitmentEnabled === false && view === 'Recruitment') onNavigate('Dashboard') }, [onNavigate, recruitmentEnabled, view])
@@ -77,20 +138,94 @@ export function WorkspaceShell({ user, view, manager, employeeSelf, onNavigate, 
   useEffect(() => { if (!employeeSelf && isEmployeeOnlyView(view) && !(travelExpenseAdmin && (view === 'Travel' || view === 'Expense'))) onNavigate('Dashboard') }, [employeeSelf, onNavigate, travelExpenseAdmin, view])
   useEffect(() => { if (clientAttendanceOnly && view !== 'Dashboard' && view !== 'Attendance Review') onNavigate('Dashboard') }, [clientAttendanceOnly, onNavigate, view])
 
-  useEffect(() => {
-    const active = groups.find(group => group.items.some(item => item.view === view))
-    if (active) setOpenGroup(active.key)
-    setPageTitle(null)
-  }, [groups, view])
-
-  useEffect(() => {
+  useLayoutEffect(() => {
     const updateTitle = (event: Event) => {
       const detail = (event as CustomEvent<{ title?: string; section?: string }>).detail
-      setPageTitle(detail?.title ? { title: detail.title, section: detail.section } : null)
+      setPageTitle(detail?.title ? { view, title: detail.title, section: detail.section } : null)
+      const actionItem = groups.find(group => group.items.some(item => item.view === view))
+        ?.items.find(item => item.view === view && item.action && item.label === detail?.title)
+      if (actionItem?.action) setActionSelection({ view, action: actionItem.action })
     }
     window.addEventListener('ess:page-title', updateTitle as EventListener)
     return () => window.removeEventListener('ess:page-title', updateTitle as EventListener)
+  }, [groups, view])
+
+  useEffect(() => {
+    const query = window.matchMedia(mobileNavigationQuery)
+    const sync = (event: MediaQueryListEvent) => {
+      setIsMobile(event.matches)
+      setMobileMenuOpen(false)
+      setRailMenu(null)
+    }
+    query.addEventListener('change', sync)
+    return () => query.removeEventListener('change', sync)
   }, [])
+
+  useLayoutEffect(() => {
+    if (mobileMenuOpen) {
+      mobileWasOpen.current = true
+      mobileCloseButton.current?.focus()
+    } else if (mobileWasOpen.current) {
+      mobileWasOpen.current = false
+      mobileMenuButton.current?.focus()
+    }
+  }, [mobileMenuOpen])
+
+  useLayoutEffect(() => {
+    if (!restoreToggleFocus.current) return
+    restoreToggleFocus.current = false
+    desktopToggleButton.current?.focus()
+  }, [navCollapsed])
+
+  useEffect(() => {
+    if (peopleHub || !mobileMenuOpen) return
+    const dismiss = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        setMobileMenuOpen(false)
+      }
+      if (event.key !== 'Tab') return
+      const controls = mobileSidebar.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')
+      if (!controls?.length) return
+      const first = controls[0]
+      const last = controls[controls.length - 1]
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault()
+        last.focus()
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault()
+        first.focus()
+      }
+    }
+    document.addEventListener('keydown', dismiss)
+    return () => document.removeEventListener('keydown', dismiss)
+  }, [peopleHub, mobileMenuOpen])
+
+  useEffect(() => {
+    if (peopleHub || !railMenu) return
+    railMenuRef.current?.querySelector<HTMLButtonElement>('button')?.focus()
+    const closeForPointer = (event: PointerEvent) => {
+      const target = event.target as Node
+      if (!railMenuRef.current?.contains(target) && !railMenu.trigger.contains(target)) setRailMenu(null)
+    }
+    const closeForEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      setRailMenu(null)
+      railMenu.trigger.focus()
+    }
+    const closeForResize = () => setRailMenu(null)
+    document.addEventListener('pointerdown', closeForPointer)
+    document.addEventListener('keydown', closeForEscape)
+    window.addEventListener('resize', closeForResize)
+    return () => {
+      document.removeEventListener('pointerdown', closeForPointer)
+      document.removeEventListener('keydown', closeForEscape)
+      window.removeEventListener('resize', closeForResize)
+    }
+  }, [railMenu, peopleHub])
+
+  useEffect(() => () => { if (routeAction.current !== null) window.clearTimeout(routeAction.current) }, [])
 
   useEffect(() => {
     if (!accountOpen) return
@@ -108,21 +243,19 @@ export function WorkspaceShell({ user, view, manager, employeeSelf, onNavigate, 
     }
   }, [accountOpen])
 
-  useEffect(() => {
-    if (!activeAction) return
-    if (activeAction.includes(':leave:') && view !== 'Leave') setActiveAction(null)
-    if (activeAction.includes(':travel:') && view !== 'Travel') setActiveAction(null)
-    if (activeAction.includes(':expense:') && view !== 'Expense') setActiveAction(null)
-    if (activeAction.includes(':recruitment:') && view !== 'Recruitment') setActiveAction(null)
-  }, [activeAction, view])
-
   const navigate = (item: NavItem) => {
-    setActiveAction(item.action ?? null)
+    if (routeAction.current !== null) window.clearTimeout(routeAction.current)
+    setActionSelection(item.action ? { view: item.view, action: item.action } : null)
     onNavigate(item.view)
-    if (typeof window !== 'undefined' && window.innerWidth <= 760) setNavCollapsed(true)
+    setMobileMenuOpen(false)
+    setRailMenu(null)
     const action = item.action
-    if (action) window.setTimeout(() => window.dispatchEvent(new CustomEvent(action)), 0)
+    if (action) routeAction.current = window.setTimeout(() => {
+      routeAction.current = null
+      window.dispatchEvent(new CustomEvent(action))
+    }, 0)
   }
+  const activeAction = actionSelection?.view === view ? actionSelection.action : null
   const isActiveItem = (item: NavItem) => {
     if (view !== item.view) return false
     if (activeAction) return item.action === activeAction
@@ -133,60 +266,119 @@ export function WorkspaceShell({ user, view, manager, employeeSelf, onNavigate, 
     return !item.action
   }
   const activeGroup = groups.find(group => group.items.some(item => item.view === view))
-  const activeItem = activeAction
-    ? activeGroup?.items.find(item => item.action === activeAction)
-    : activeGroup?.items.find(item => isActiveItem(item)) ?? activeGroup?.items.find(item => item.view === view)
-  const title = pageTitle?.title || activeItem?.label || view
+  const openGroup = menuSelection?.view === view ? menuSelection.key : activeGroup?.key
+  const flyoutGroup = groups.find(group => group.key === railMenu?.key)
+  const currentTitle = pageTitle?.view === view ? pageTitle : null
+  const activeItem = activeGroup?.items.find(item => isActiveItem(item)) ?? activeGroup?.items.find(item => item.view === view)
+  const title = currentTitle?.title || activeItem?.label || view
   const workspaceLabel = clientAttendanceOnly ? 'Client attendance' : manager && !employeeSelf ? 'Manager workspace' : 'Employee workspace'
-  const section = pageTitle?.section || activeGroup?.label || workspaceLabel
+  const section = currentTitle?.section || activeGroup?.label
+  const compact = navCollapsed && !isMobile
 
-  return <div className={`ess-shell ${navCollapsed ? 'ess-nav-collapsed' : ''}`}>
-    <aside className="ess-sidebar">
-      <div className="ess-side-head">
-        <div className="ess-brand ess-product-brand"><img className="ess-product-logo" src="/assets/FrevoOneLogo.png" alt="Frevo One HR" /><img className="ess-product-mark" src="/favicon.svg" alt="Frevo One HR" /></div>
-        <button type="button" className="ess-sidebar-toggle" title={navCollapsed ? 'Expand sidebar' : 'Collapse sidebar'} aria-label={navCollapsed ? 'Expand sidebar' : 'Collapse sidebar'} onClick={() => setNavCollapsed(value => !value)}>
-          <MenuIcon name={navCollapsed ? 'expand' : 'collapse'} />
-        </button>
-      </div>
-      <nav className="ess-nav">
-        {groups.map(group => {
-          const active = group.items.some(item => item.view === view)
-          const open = openGroup === group.key
-          return <section className={active ? 'active' : ''} key={group.key}>
-            <button type="button" className="ess-nav-group" onClick={() => setOpenGroup(open ? '' : group.key)}>
-              <span><b><MenuIcon name={group.icon} /></b>{group.label}</span><i>{open ? '-' : '+'}</i>
-            </button>
-            {!navCollapsed && open && <div className="ess-nav-items">{group.items.map(item => <button type="button" className={isActiveItem(item) ? 'active' : ''} onClick={() => navigate(item)} key={`${group.key}-${item.label}`}>
-              <span><em><MenuIcon name={item.icon} /></em>{item.label}</span>{item.view === 'Approvals' && <b>0</b>}
-            </button>)}</div>}
-          </section>
-        })}
-      </nav>
-      <div className="sidebar-help"><b>Need help?</b><span>Contact your HR or payroll team for policy and access questions.</span></div>
-    </aside>
-    <main className="ess-main">
-      <header className="ess-topbar">
+  const toggleCollapse = () => {
+    const next = !navCollapsed
+    setRailMenu(null)
+    restoreToggleFocus.current = true
+    setNavCollapsed(next)
+    try { sessionStorage.setItem(compactSidebarPreference(user), String(next)) } catch { /* The in-memory preference still applies. */ }
+  }
+  const closeMobile = () => {
+    setMobileMenuOpen(false)
+  }
+  const toggleGroup = (group: NavGroup, event: MouseEvent<HTMLButtonElement>) => {
+    if (group.items.length === 1) {
+      navigate(group.items[0])
+    } else if (compact) {
+      const trigger = event.currentTarget
+      const top = trigger.getBoundingClientRect().top
+      setRailMenu(current => current?.key === group.key ? null : { key: group.key, top, trigger })
+    } else {
+      setMenuSelection({ view, key: openGroup === group.key ? null : group.key })
+    }
+  }
+  const submenu = (group: NavGroup) => group.items.map(item => <button type="button" className="ess-frevo-nav-item" key={item.label}
+    aria-current={isActiveItem(item) ? 'page' : undefined} onClick={() => navigate(item)}><MenuIcon name={item.icon} />{item.label}</button>)
+
+  const power = <PeopleHubPower active={peopleHub} onClick={() => {
+    setMobileMenuOpen(false)
+    setRailMenu(null)
+    onTogglePeopleHub()
+  }} />
+  const accountLabel = t('Account menu', 'खाता मेनू')
+  const account = <div className={`account-menu ${accountOpen ? 'open' : ''}`} ref={accountMenuRef}>
+    <AccountProfileAvatar personName={user.displayName} profileHasPhoto={profile?.hasPhoto} size={peopleHub ? 44 : 34}
+      renderAvatar={avatar => <button className="ess-account-avatar-button" type="button" title={accountLabel}
+        aria-label={t(`Open account menu for ${user.displayName}`, `${user.displayName} का खाता मेनू खोलें`)} onClick={() => setAccountOpen(open => !open)}
+        aria-haspopup="menu" aria-expanded={accountOpen}>{avatar}</button>} />
+    {!peopleHub && <div className="ess-account-identity">
+      <b>{user.displayName}</b><small title={profile?.attendanceOffice || undefined}>{profile?.attendanceOffice || (clientAttendanceOnly ? 'Client attendance access' : manager ? 'Manager access' : 'Employee access')}</small>
+    </div>}
+    {accountOpen && <div className="account-dropdown" role="menu">{profile?.attendanceOffice && <div className="account-office"><span>{t('Attendance office', 'उपस्थिति कार्यालय')}</span><b>{profile.attendanceOffice}</b></div>}{employeeSelf && <button role="menuitem" type="button" onClick={() => { setActionSelection(null); onNavigate('My Profile'); setAccountOpen(false) }}>{t('My profile', 'मेरी प्रोफ़ाइल')}</button>}<button role="menuitem" type="button" onClick={() => { setAccountOpen(false); onChangePassword() }}>{t('Change password', 'पासवर्ड बदलें')}</button><button role="menuitem" type="button" onClick={onLogout}>{t('Logout', 'लॉग आउट')}</button></div>}
+  </div>
+
+  return <ConfigProvider theme={peopleHub ? peopleHubTheme : classicTheme}>
+  <div className={peopleHub ? 'ess-peoplehub' : `ess-shell ess-frevo-shell${compact ? ' ess-frevo-compact' : ''}`} lang={peopleHub ? language : undefined}>
+    {peopleHub ? <PeopleHubNavigation permittedViews={permittedViews} view={view} onNavigate={onNavigate} soundEnabled={soundEnabled} onToggleSound={onToggleSound} /> : <>
+      {mobileMenuOpen && <div className="ess-frevo-overlay" aria-hidden="true" onClick={closeMobile} />}
+      <aside ref={mobileSidebar} id="ess-frevo-sidebar" className={`ess-frevo-sidebar${mobileMenuOpen ? ' is-mobile-open' : ''}`} role={isMobile ? 'dialog' : undefined}
+        aria-label={isMobile ? 'Navigation' : undefined} aria-modal={mobileMenuOpen ? true : undefined} inert={isMobile && !mobileMenuOpen}>
+        <div className="ess-frevo-brandbar">
+          <button type="button" className="ess-frevo-brand" aria-label="Frevo One HR home" title="Dashboard" onClick={() => navigate({ icon: 'home', label: 'Dashboard', view: 'Dashboard' })}>
+            <img className="ess-frevo-logo" src="/assets/FrevoOneLogo.png" alt="" />
+            <img className="ess-frevo-mark" src="/favicon.svg" alt="" />
+          </button>
+          {isMobile ? <button ref={mobileCloseButton} type="button" className="ess-frevo-menu-control" aria-label="Close navigation" onClick={closeMobile}>×</button>
+            : !compact && <button ref={desktopToggleButton} type="button" className="ess-frevo-menu-control" aria-label="Collapse sidebar" title="Collapse sidebar" onClick={toggleCollapse}><MenuIcon name="collapse" /></button>}
+        </div>
+        <nav className="ess-frevo-nav" aria-label="Workspaces" onScroll={() => { if (railMenu) setRailMenu(null) }}>
+          {groups.map(group => {
+            const parent = group.items.length > 1
+            const active = group.key === activeGroup?.key
+            const expanded = parent && (compact ? railMenu?.key === group.key : openGroup === group.key)
+            return <div className="ess-frevo-nav-group" key={group.key}>
+              <button className={`ess-frevo-nav-trigger${active ? ' is-active' : ''}`} type="button" aria-label={group.label} title={compact ? group.label : undefined}
+                aria-expanded={parent ? expanded : undefined} aria-controls={parent && expanded ? `ess-frevo-submenu-${group.key}` : undefined}
+                aria-current={!parent && active ? 'page' : undefined} onClick={event => toggleGroup(group, event)}>
+                <MenuIcon name={group.icon} /><span>{group.label}</span>{parent && <NavChevron expanded={expanded} />}
+              </button>
+              {!compact && expanded && <div className="ess-frevo-submenu" id={`ess-frevo-submenu-${group.key}`}>{submenu(group)}</div>}
+            </div>
+          })}
+        </nav>
+        {compact && <button ref={desktopToggleButton} type="button" className="ess-frevo-menu-control ess-frevo-expand" aria-label="Expand sidebar" title="Expand sidebar" onClick={toggleCollapse}><MenuIcon name="expand" /></button>}
+      </aside>
+      {compact && flyoutGroup && railMenu && <div className="ess-frevo-flyout" ref={railMenuRef} id={`ess-frevo-submenu-${flyoutGroup.key}`}
+        style={{ top: `max(8px, min(${Math.round(railMenu.top)}px, calc(100dvh - ${Math.min(240, 60 + flyoutGroup.items.length * 40)}px)))` }}>
+        <strong>{flyoutGroup.label}</strong>{submenu(flyoutGroup)}
+      </div>}
+    </>}
+    {peopleHub && permittedViews.has('My Tasks') && <PeopleHubApprovalRail userId={user.id} clientId={user.clientId} refresh={taskRefresh} onOpenTask={onOpenTask} />}
+    <main className={peopleHub ? 'peoplehub-main' : 'ess-main'} inert={!peopleHub && isMobile && mobileMenuOpen}>
+      {peopleHub ? <PeopleHubHeader name={user.displayName} view={view} account={account} progress={progress} power={power} /> : <header className="ess-topbar">
         <div className="ess-titlebar">
-          {organization?.logoDataUrl && <img className="ess-topbar-org-logo" src={organization.logoDataUrl} alt={organization.name || 'Organization logo'} />}
-          <div><span className="eyebrow">{workspaceLabel} / {section}</span><h2>{title}</h2></div>
+          {isMobile && <button ref={mobileMenuButton} type="button" className="ess-frevo-menu-control" aria-label="Open navigation" aria-expanded={mobileMenuOpen}
+            aria-controls="ess-frevo-sidebar" onClick={() => setMobileMenuOpen(true)}><MenuIcon name="expand" /></button>}
+          <div className="ess-frevo-heading"><span className="eyebrow">{workspaceLabel}{section && section !== workspaceLabel && <> <span aria-hidden="true">/</span> {section}</>}</span><h2 title={title}>{title}</h2></div>
         </div>
         <div className="ess-topbar-actions">
-        <PwaInstallControl />
-        <div className={`account-menu ${accountOpen ? 'open' : ''}`} ref={accountMenuRef}>
-          <AccountProfileAvatar personName={user.displayName} profileHasPhoto={profile?.hasPhoto} size={34}
-            renderAvatar={avatar => <button className="ess-account-avatar-button" type="button" title="Account menu"
-              aria-label={`Open account menu for ${user.displayName}`} onClick={() => setAccountOpen(open => !open)}
-              aria-haspopup="menu" aria-expanded={accountOpen}>{avatar}</button>} />
-          <div className="ess-account-identity">
-            <b>{user.displayName}</b><small title={profile?.attendanceOffice || undefined}>{profile?.attendanceOffice || (clientAttendanceOnly ? 'Client attendance access' : manager ? 'Manager access' : 'Employee access')}</small>
-          </div>
-          {accountOpen && <div className="account-dropdown" role="menu">{profile?.attendanceOffice && <div className="account-office"><span>Attendance office</span><b>{profile.attendanceOffice}</b></div>}{employeeSelf && <button role="menuitem" type="button" onClick={() => { setActiveAction(null); onNavigate('My Profile'); setAccountOpen(false) }}>My profile</button>}<button role="menuitem" type="button" onClick={() => { setAccountOpen(false); onChangePassword() }}>Change password</button><button role="menuitem" type="button" onClick={onLogout}>Logout</button></div>}
+          {organization?.name && <span className="ess-frevo-organization" title={organization.name}>
+            {organization.logoDataUrl && <img src={organization.logoDataUrl} alt="" />}<span>{organization.name}</span>
+          </span>}
+          {power}<PwaInstallControl />{account}
         </div>
-        </div>
-      </header>
-      {children}
+        <div id="ess-classic-page-actions" className="ess-classic-page-actions" ref={setActionHost} />
+      </header>}
+      <div className={peopleHub ? 'peoplehub-content' : 'ess-classic-content'}>
+        <ClassicPageActionsContext.Provider value={peopleHub ? null : actionHost}>{children(permittedViews)}</ClassicPageActionsContext.Provider>
+      </div>
     </main>
+    {peopleHub && permittedViews.has('Support') && <PeopleHubMascot onClick={() => onNavigate('Support')} />}
   </div>
+  </ConfigProvider>
+}
+
+function NavChevron({ expanded }: { expanded: boolean }) {
+  return <svg className="ess-frevo-chevron" data-expanded={expanded} width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m5.5 3.75 4.25 4.25-4.25 4.25" /></svg>
 }
 
 function isEmployeeOnlyView(view: View) {
@@ -217,5 +409,6 @@ function MenuIcon({ name }: { name: IconName }) {
   if (name === 'tasks') return <svg {...common}><path d="M9 6h11" /><path d="M9 12h11" /><path d="M9 18h11" /><path d="M4 6l1 1 2-2" /><path d="M4 12l1 1 2-2" /><path d="M4 18l1 1 2-2" /></svg>
   if (name === 'manager') return <svg {...common}><circle cx="9" cy="8" r="3" /><path d="M3 21c.8-3.2 11.2-3.2 12 0" /><path d="M17 8h4" /><path d="M19 6v4" /></svg>
   if (name === 'team') return <svg {...common}><circle cx="8" cy="8" r="3" /><circle cx="17" cy="9" r="2.5" /><path d="M2 21c.8-3.5 11.2-3.5 12 0" /><path d="M14 20c.7-2.3 6.3-2.3 7 0" /></svg>
+  if (name === 'chat') return <svg {...common}><path d="M20 4H4a2 2 0 0 0-2 2v12l4-3h14a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2Z" /><path d="M7 9h10M7 12h6" /></svg>
   return <svg {...common}><path d="M9 12l2 2 4-5" /><path d="M21 12a9 9 0 1 1-3-6.7" /></svg>
 }

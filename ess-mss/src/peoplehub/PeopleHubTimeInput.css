@@ -1,0 +1,222 @@
+.ph-regularization-grid {
+  container-type: inline-size;
+}
+
+.ph-regularization-content {
+  display: grid;
+  align-items: start;
+  gap: 14px;
+}
+
+@container (min-width: 565px) {
+  .ph-regularization-content[data-kind='MissPunch'] { grid-template-columns: minmax(0, 1fr) minmax(238px, .9fr); }
+}
+
+.ph-regularization-fields {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.ph-regularization-fields .ant-form-item,
+.ph-regularization-clock .ant-form-item { margin-bottom: 0; }
+
+.ph-regularization-fields .ant-form-item .ant-row { display: block; }
+.ph-regularization-fields .ant-form-item .ant-form-item-label { padding: 0 0 7px; overflow: visible; }
+.ph-regularization-fields .ant-form-item .ant-form-item-label > label { height: auto; align-items: center; white-space: normal; }
+.ph-regularization-fields .ant-select { width: 100%; text-align: start; }
+.ph-regularization-fields textarea { min-height: 86px; resize: vertical; }
+
+.ph-regularization-segments {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.ph-regularization-segments button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 7px 5px;
+  border: 1px solid #fff;
+  border-radius: 12px;
+  background: #ffffff9e;
+  color: #3b3151;
+  font: inherit;
+  font-size: .78rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.ph-regularization-segments button[aria-pressed='true'] { border-color: #b392ee; background: #eadbfc; color: #4a247b; }
+
+.peoplehub-time-input {
+  display: grid;
+  gap: 9px;
+  justify-items: center;
+  min-width: 0;
+  padding-top: 10px;
+  color: #392a53;
+}
+
+.peoplehub-punch-parts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  width: 100%;
+}
+
+.peoplehub-punch-parts button {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 5px;
+  border: 1px solid #fff;
+  border-radius: 12px;
+  background: #ffffffa3;
+  color: inherit;
+  text-align: start;
+  font: inherit;
+  font-size: .74rem;
+  cursor: pointer;
+}
+
+.peoplehub-punch-parts button[aria-pressed='true'] {
+  border-color: #a984e4;
+  background: #eee2ff;
+  box-shadow: 0 2px 8px #6946a322;
+}
+
+.peoplehub-punch-parts :is(strong, output) { display: block; overflow-wrap: anywhere; }
+.peoplehub-punch-parts output { color: #5b4874; font-size: .72rem; font-variant-numeric: tabular-nums; }
+.peoplehub-punch-part-icon { color: #6e45a2; font-size: 1rem; font-weight: 800; }
+
+.peoplehub-time-picker-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+}
+
+.peoplehub-time-picker-tabs > div {
+  display: flex;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 12px;
+  background: #eee2fc;
+}
+
+.peoplehub-time-picker-tabs button {
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: #563294;
+  font: inherit;
+  font-size: .78rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.peoplehub-time-picker-tabs button[aria-pressed='true'] {
+  background: #fff;
+  box-shadow: 0 2px 6px #48326322;
+}
+
+.peoplehub-time-dial {
+  position: relative;
+  isolation: isolate;
+  width: min(100%, 204px);
+  aspect-ratio: 1;
+  border: 1px solid #e7d5ff;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 22%, #fff 5%, #f8f1ff 50%, #dfcdfa 100%);
+  box-shadow: inset 0 0 16px #7255a721, 0 5px 14px #6847a019;
+  cursor: pointer;
+}
+
+.peoplehub-time-ticks {
+  position: absolute;
+  inset: 7px;
+  border-radius: 50%;
+  background: repeating-conic-gradient(from -1deg, #9575ce66 0deg 2deg, transparent 2deg 6deg);
+  mask-image: radial-gradient(farthest-side, transparent 94%, #000 94%);
+  pointer-events: none;
+}
+
+.peoplehub-time-dial::after {
+  position: absolute;
+  top: calc(50% - 4px);
+  left: calc(50% - 4px);
+  width: 8px;
+  height: 8px;
+  border: 1px solid #fff;
+  border-radius: 100%;
+  background: #6b3bf2;
+  content: '';
+  pointer-events: none;
+}
+
+.peoplehub-time-hand {
+  position: absolute;
+  top: 12%;
+  left: calc(50% - 2px);
+  width: 4px;
+  height: 38%;
+  border-radius: 10px;
+  background: linear-gradient(#ac86ff, #6d3fe0);
+  pointer-events: none;
+  rotate: var(--ph-clock-angle);
+  transform-origin: center bottom;
+  transition: rotate .23s ease;
+}
+
+.peoplehub-time-dial button {
+  position: absolute;
+  display: grid;
+  width: clamp(24px, 8vw, 29px);
+  aspect-ratio: 1;
+  place-items: center;
+  padding: 0;
+  transform: translate(-50%, -50%);
+  border: 1px solid #e5d8f9;
+  border-radius: 50%;
+  background: #fff;
+  color: #392a53;
+  font: inherit;
+  font-size: .77rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.peoplehub-time-dial button:hover { background: #f1e7ff; }
+.peoplehub-time-dial button[aria-pressed='true'] { border-color: #6d3fe0; background: #6d3fe0; color: #fff; }
+.peoplehub-time-feedback { display: flex; min-height: 28px; align-items: center; justify-content: center; gap: 8px; }
+.peoplehub-clock-instruction { margin: 0; text-align: center; font-size: .77rem; font-weight: 800; }
+.peoplehub-time-step {
+  display: grid;
+  width: 26px;
+  height: 26px;
+  place-items: center;
+  padding: 0;
+  border: 1px solid #e3d2f9;
+  border-radius: 50%;
+  background: #fff;
+  color: #563294;
+  font: 800 1rem/1 system-ui;
+  cursor: pointer;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .peoplehub-time-dial { animation: peoplehub-clock-float .35s cubic-bezier(.19,.9,.35,1.15) backwards; }
+}
+
+@keyframes peoplehub-clock-float {
+  from { opacity: 0; transform: scale(.88) rotate(-7deg); }
+  to { opacity: 1; transform: scale(1) rotate(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .peoplehub-time-hand { transition: none; }
+}

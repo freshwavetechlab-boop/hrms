@@ -20,6 +20,7 @@ public static class SelectedClientOwnershipCatalog
     private sealed record Route(string Prefix, string Resource, string Key = "Id");
     private static readonly Route[] Routes = [
         new("/api/employees", "employee"), new("/api/pay-runs", "payrun"),
+        new("/api/payslip-designs", "payslip-template"),
         new("/api/payroll-adjustments", "adjustment"), new("/api/work-locations", "location"),
         new("/api/employee-form-bindings", "employee-form-binding"),
         new("/api/employees/field-configuration/forms", "form"),
@@ -37,6 +38,7 @@ public static class SelectedClientOwnershipCatalog
         new("/api/tax-engine/client-settings", "tax-client-setting"),
         new("/api/client-billing/configurations", "billing-configuration"),
         new("/api/client-billing/advanced/headers", "billing-header"), new("/api/client-billing/advanced/lines", "billing-line"),
+        new("/api/client-billing/advanced/rules", "billing-header"),
         new("/api/travel-expense/policies", "travel-policy"), new("/api/travel-expense/policy", "travel-policy"),
         new("/api/travel-expense/assignments", "travel-assignment"), new("/api/travel-expense/assignment", "travel-assignment"),
         new("/api/travel-expense/rules", "travel-rule"), new("/api/travel-expense/rule", "travel-rule"),
@@ -141,6 +143,7 @@ public static class SelectedClientOwnershipCatalog
         var normalized = Path(path); var route = Routes.FirstOrDefault(r => normalized == r.Prefix);
         var resource = route?.Resource;
         if (normalized == "/api/recruitment-admin/ai-scoring") resource = "ai-setting";
+        if (normalized == "/api/payslip-designs/presentation") resource = "payslip-template";
         if (Regex.IsMatch(normalized, @"^/api/clients/\d+/pf-policy-versions$")) resource = "pf-policy-version";
         if (Regex.IsMatch(normalized, @"^/api/(?:recruitment-orchestration|employees/field-configuration)/forms/\d+/versions$")) resource = "form-version";
         if (Regex.IsMatch(normalized, @"^/api/recruitment-orchestration/pipelines/\d+/versions$")) resource = "pipeline-version";
@@ -156,6 +159,7 @@ public static class SelectedClientOwnershipCatalog
         var normalized = Path(path); var name = Regex.Replace(fieldName, "[^A-Za-z0-9]", "").ToLowerInvariant();
         var resource = name switch
         {
+            "lineid" when normalized == "/api/client-billing/advanced/rules" => "billing-line",
             "rosterids" when Under(normalized, "/api/recruitment/document-roster/setup") => "document-roster",
             "existingjdid" when Under(normalized, "/api/recruitment/document-roster/setup") => "job-description",
             "rosterrowids" when normalized is "/api/recruitment/offers/accept-selected" or "/api/recruitment/joining-candidates/import" => "document-roster",
@@ -252,6 +256,9 @@ public static class SelectedClientOwnershipCatalog
         if (path == "/api/agentic/suggestions") return HttpMethods.IsPost(method);
         if (path.Contains("/global-talent-pool", StringComparison.Ordinal)) return false;
         if (HasUnmappedRouteIdentity(path)) return false;
+        if (Under(path, "/api/payslip-designs"))
+            return HttpMethods.IsPost(method) && (path == "/api/payslip-designs/presentation"
+                || Regex.IsMatch(path, @"^/api/payslip-designs/[1-9][0-9]*/(delete-preview|hard-delete)$"));
         // Workbooks in these legacy setup imports choose arbitrary tenants inside
         // their rows. They are not scoped by a ClientId request parameter.
         if (new[] { "/api/clients", "/api/work-locations", "/api/dropdowns", "/api/salary-components", "/api/salary-templates" }
@@ -287,6 +294,7 @@ public sealed class SelectedClientOwnershipStore(IConfiguration configuration, I
         ["client"] = "SELECT Id FROM clients WHERE Id=@Id",
         ["employee"] = "SELECT ClientId FROM employees WHERE Id=@Id",
         ["payrun"] = "SELECT ClientId FROM payruns WHERE Id=@Id",
+        ["payslip-template"] = "SELECT ClientId FROM paysliptemplates WHERE Id=@Id",
         ["adjustment"] = "SELECT ClientId FROM payrolladjustments WHERE Id=@Id",
         ["tax-client-setting"] = "SELECT client_id FROM tax_client_settings WHERE id=@Id",
         ["billing-configuration"] = "SELECT ClientId FROM client_billing_configurations WHERE Id=@Id",

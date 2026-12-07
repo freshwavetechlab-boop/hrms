@@ -1,7 +1,7 @@
 import { clientChoice, clientSelectProps } from './ClientOption'
 import { useEffect, useState } from 'react'
 import { Alert, Button, Drawer, Form, Select, Space, Spin, Switch } from 'antd'
-import { SettingOutlined } from '@ant-design/icons'
+import { SafetyCertificateOutlined } from '@ant-design/icons'
 import type { Client, WorkflowApprover } from '../types/payroll'
 import { getJsonResult, postJson } from '../services/apiClient'
 import './FinalOfferSettings.css'
@@ -47,7 +47,7 @@ export default function FinalOfferSettings({ clients, initialClientId, reload }:
     } finally { setSaving(false) }
   }
   return <>
-    <Button icon={<SettingOutlined />} onClick={() => { setClientId(initialClientId); setOpen(true) }}>Final offer signatory</Button>
+    <Button className="offer-header-action offer-header-action--signatory" icon={<SafetyCertificateOutlined />} onClick={() => { setClientId(initialClientId); setOpen(true) }}>Final offer signatory</Button>
     <Drawer title="Final offer signatory" open={open} width={560} destroyOnClose
       onClose={() => { if (!saving) setOpen(false) }} closable={!saving} maskClosable={!saving}
       footer={<Space><Button disabled={saving} onClick={() => setOpen(false)}>Cancel</Button><Button type="primary" loading={saving}

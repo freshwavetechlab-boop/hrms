@@ -11,7 +11,13 @@ const allowedExtensions = (configuration: AttachmentFieldConfiguration) => {
 }
 const formatBytes = (bytes: number) => bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(bytes >= 10 * 1024 * 1024 ? 0 : 1)} MB` : `${Math.ceil(bytes / 1024)} KB`
 
-export function ProfileDocuments({ employeeId, clientId, canEdit, onBusyChange }: { employeeId: number; clientId: number; canEdit: boolean; onBusyChange: (busy: boolean) => void }) {
+export function ProfileDocuments({ employeeId, clientId, canEdit, onBusyChange, translate = english => english }: {
+  employeeId: number
+  clientId: number
+  canEdit: boolean
+  onBusyChange: (busy: boolean) => void
+  translate?: (english: string, hindi: string) => string
+}) {
   const [configurations, setConfigurations] = useState<AttachmentFieldConfiguration[]>([])
   const [attachments, setAttachments] = useState<ProfileDocumentAttachment[]>([])
   const [drafts, setDrafts] = useState<Record<number, Draft>>({})
@@ -112,14 +118,15 @@ export function ProfileDocuments({ employeeId, clientId, canEdit, onBusyChange }
     }
   }
 
-  const errorMessage = loadError && <div className="profile-document-error" role="alert"><span>{loadError}</span><button type="button" disabled={loading} onClick={() => void load()}>Retry</button></div>
-  if (loadedScope !== scope) return <section className="profile-form-section profile-document-section"><h4>Documents</h4>{errorMessage || <p className="profile-document-empty">Loading configured documents...</p>}</section>
+  const documentsLabel = translate('Documents', 'दस्तावेज़')
+  const errorMessage = loadError && <div className="profile-document-error" role="alert"><span>{loadError}</span><button type="button" disabled={loading} onClick={() => void load()}>{translate('Retry', 'फिर कोशिश करें')}</button></div>
+  if (loadedScope !== scope) return <section className="profile-form-section profile-document-section"><h4>{documentsLabel}</h4>{errorMessage || <p className="profile-document-empty">{translate('Loading configured documents...', 'दस्तावेज़ लोड हो रहे हैं…')}</p>}</section>
 
   return <section className="profile-form-section profile-document-section">
-    <h4>Documents</h4>
+    <h4>{documentsLabel}</h4>
     {errorMessage}
-    {!configurations.length && <p className="profile-document-empty">No document fields are configured for your employee profile. Contact HR if a document is missing.</p>}
-    {!canEdit && configurations.some(row => row.ownerCanUpload) && <p className="profile-document-lock-note">To upload pending documents, request profile edit access above.</p>}
+    {!configurations.length && <p className="profile-document-empty">{translate('No document fields are configured for your employee profile. Contact HR if a document is missing.', 'आपकी प्रोफ़ाइल में दस्तावेज़ के फ़ील्ड सेट नहीं हैं। कोई दस्तावेज़ चाहिए तो HR से संपर्क करें।')}</p>}
+    {!canEdit && configurations.some(row => row.ownerCanUpload) && <p className="profile-document-lock-note">{translate('To upload pending documents, request profile edit access above.', 'बाकी दस्तावेज़ अपलोड करने के लिए ऊपर प्रोफ़ाइल बदलने की अनुमति माँगें।')}</p>}
     <div className="profile-document-grid">
       {configurations.map(configuration => {
         const files = grouped.get(configuration.id) ?? []
@@ -132,21 +139,21 @@ export function ProfileDocuments({ employeeId, clientId, canEdit, onBusyChange }
         const canReplace = !files.length || (files.every(file => !file.readOnly) && configuration.ownerCanReplace && configuration.versioningEnabled)
         const canUpload = canEdit && configuration.ownerCanUpload && !loadError && (configuration.allowMultiple ? files.length < configuration.maximumFileCount : canReplace)
         return <article className={missing ? 'missing' : ''} key={configuration.id}>
-          <header><div><b>{configuration.fieldLabel}{configuration.isRequired ? ' *' : ''}</b><span>{configuration.attributeName} · {configuration.dataClassification}</span></div><small>{missing ? `${validFiles.length} / ${requiredCount} required` : files.length ? `${validFiles.length} uploaded` : 'Pending'}</small></header>
-          <p>{configuration.helpText || `${extensions.join(', ').toUpperCase()} · Maximum ${formatBytes(configuration.maximumFileSizeBytes)}`}</p>
+          <header><div><b>{configuration.fieldLabel}{configuration.isRequired ? ' *' : ''}</b><span>{configuration.attributeName} · {configuration.dataClassification}</span></div><small>{missing ? `${validFiles.length} / ${requiredCount} ${translate('required', 'ज़रूरी')}` : files.length ? `${validFiles.length} ${translate('uploaded', 'अपलोड हुए')}` : translate('Pending', 'बाकी')}</small></header>
+          <p>{configuration.helpText || `${extensions.join(', ').toUpperCase()} · ${translate('Maximum', 'अधिकतम')} ${formatBytes(configuration.maximumFileSizeBytes)}`}</p>
           {files.map(file => <div className="profile-document-file" key={file.publicId}>
-            <div><b>{file.originalFileName}</b><span>{formatBytes(file.fileSizeBytes)} · v{file.versionNumber} · {file.verificationStatus}</span>{file.fromOfferDocuments && <span className="profile-document-source">Uploaded with your offer</span>}</div>
+            <div><b>{file.originalFileName}</b><span>{formatBytes(file.fileSizeBytes)} · v{file.versionNumber} · {file.verificationStatus}</span>{file.fromOfferDocuments && <span className="profile-document-source">{translate('Uploaded with your offer', 'ऑफ़र के साथ अपलोड किया गया')}</span>}</div>
             <div>
-              <button type="button" onClick={() => void open(file, 'Preview')}>Preview</button>
-              <button type="button" onClick={() => void open(file, 'Download')}>Download</button>
-              {canEdit && !file.readOnly && configuration.ownerCanDelete && <button type="button" className="danger" onClick={() => void remove(file)}>Delete</button>}
+              <button type="button" onClick={() => void open(file, 'Preview')}>{translate('Preview', 'देखें')}</button>
+              <button type="button" onClick={() => void open(file, 'Download')}>{translate('Download', 'डाउनलोड करें')}</button>
+              {canEdit && !file.readOnly && configuration.ownerCanDelete && <button type="button" className="danger" onClick={() => void remove(file)}>{translate('Delete', 'हटाएँ')}</button>}
             </div>
           </div>)}
           {canUpload && <div className="profile-document-upload">
             {(configuration.requiresDocumentNumber || configuration.requiresIssueDate || configuration.requiresExpiryDate) && <div className="profile-document-metadata">
-              {configuration.requiresDocumentNumber && <label><span>Document number</span><input value={draft.documentNumber} onChange={event => patchDraft(configuration.id, { documentNumber: event.target.value })} /></label>}
-              {configuration.requiresIssueDate && <label><span>Issue date</span><input type="date" value={draft.issueDate} onChange={event => patchDraft(configuration.id, { issueDate: event.target.value })} /></label>}
-              {configuration.requiresExpiryDate && <label><span>Expiry date</span><input type="date" value={draft.expiryDate} onChange={event => patchDraft(configuration.id, { expiryDate: event.target.value })} /></label>}
+              {configuration.requiresDocumentNumber && <label><span>{translate('Document number', 'दस्तावेज़ संख्या')}</span><input value={draft.documentNumber} onChange={event => patchDraft(configuration.id, { documentNumber: event.target.value })} /></label>}
+              {configuration.requiresIssueDate && <label><span>{translate('Issue date', 'जारी होने की तारीख')}</span><input type="date" value={draft.issueDate} onChange={event => patchDraft(configuration.id, { issueDate: event.target.value })} /></label>}
+              {configuration.requiresExpiryDate && <label><span>{translate('Expiry date', 'समाप्ति की तारीख')}</span><input type="date" value={draft.expiryDate} onChange={event => patchDraft(configuration.id, { expiryDate: event.target.value })} /></label>}
             </div>}
             <div className="profile-document-picker"><input
               id={fileInputId}
@@ -161,13 +168,13 @@ export function ProfileDocuments({ employeeId, clientId, canEdit, onBusyChange }
               }}
             />
               <label className="profile-document-choose" htmlFor={fileInputId}>
-                {files.length && !configuration.allowMultiple ? 'Choose replacement' : 'Choose file'}
+                {files.length && !configuration.allowMultiple ? translate('Choose replacement', 'नई फ़ाइल चुनें') : translate('Choose file', 'फ़ाइल चुनें')}
               </label>
               <span className={draft.file ? 'profile-document-selected selected' : 'profile-document-selected'}>
-                {draft.file?.name || 'No file selected'}
+                {draft.file?.name || translate('No file selected', 'कोई फ़ाइल नहीं चुनी')}
               </span>
               <button type="button" disabled={!draft.file || loading || busy[configuration.id]} onClick={() => void upload(configuration)}>
-                {busy[configuration.id] ? 'Uploading...' : files.length && !configuration.allowMultiple ? 'Upload replacement' : 'Upload document'}
+                {busy[configuration.id] ? translate('Uploading...', 'अपलोड हो रहा है…') : files.length && !configuration.allowMultiple ? translate('Upload replacement', 'नई फ़ाइल अपलोड करें') : translate('Upload document', 'दस्तावेज़ अपलोड करें')}
               </button>
             </div>
           </div>}

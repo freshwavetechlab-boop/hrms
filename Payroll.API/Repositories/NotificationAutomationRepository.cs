@@ -257,9 +257,11 @@ WHERE employee.Id=@EmployeeId
     {
         var context = await ResolveDepartmentContextAsync(db, evt);
         if (context is null || context.ClientId <= 0 || string.IsNullOrWhiteSpace(context.Department)) return [];
-        return await db.QueryAsync<NotificationStakeholderPerson>(@"SELECT u.Id UserId,COALESCE(NULLIF(u.DisplayName,''),u.Email) DisplayName,u.Email
-FROM departmentheadassignments head JOIN authusers u ON u.Id=head.UserId AND u.IsActive=TRUE
-WHERE head.ClientId=@ClientId AND head.Department=@Department AND u.Email<>''", context);
+        return await db.QueryAsync<NotificationStakeholderPerson>($"""
+            SELECT u.Id UserId,COALESCE(NULLIF(u.DisplayName,''),u.Email) DisplayName,u.Email
+            FROM departmentheadassignments head JOIN authusers u ON u.Id=head.UserId AND u.IsActive=TRUE
+            WHERE head.ClientId=@ClientId AND head.Department=@Department AND u.Email<>'' AND {WorkflowRepository.ApproverInClient()}
+            """, context);
     }
 
     private static async Task<int?> ResolveEmployeeIdAsync(MySqlConnection db, NotificationEvent evt) => evt.ResourceType.ToUpperInvariant() switch

@@ -56,7 +56,7 @@ public sealed class RecruitmentRosterMailDatabaseTests
         {
             var code="SYNTH-"+token+"-"+rowNumber;
             var candidate=await db.ExecuteScalarAsync<long>("INSERT INTO recruitment_candidates(CandidateCode,ClientId,FirstName,LastName,Email,Phone,PreferredLocationsJson,CreatedByUserId) VALUES(@Code,@ClientId,@Name,'',@Email,'','[]',1);SELECT LAST_INSERT_ID();",new{Code=code,ClientId=client,Name=name,Email=email});
-            var values=JsonSerializer.Serialize(new Dictionary<string,string>{{"joiningDate",joining},{"monthlyGross","50000"},{"positionTitle","Researcher"}});
+            var values=JsonSerializer.Serialize(new Dictionary<string,string>{{"joiningDate",joining},{"monthlyGross","50000"},{"annualCtc","600000"},{"positionTitle","Researcher"}});
             return await db.ExecuteScalarAsync<long>("INSERT INTO recruitment_document_roster(ClientId,CandidateId,TemplateId,WorkLocationId,SourceGroup,SourceFileName,SourceFileHash,SourceSheetName,SourceRow,TemplateHash,ValuesJson,SourceValuesJson,CreatedByUserId,UpdatedByUserId) VALUES(@ClientId,@CandidateId,@TemplateId,@Location,'Synthetic','synthetic.xlsx',@Hash,'Employees',@Row,@Hash,@Json,@Json,1,1);SELECT LAST_INSERT_ID();",new{ClientId=client,CandidateId=candidate,TemplateId=template,Location=location,Hash=new string('a',64),Row=rowNumber,Json=values});
         }
         var rowId=await AddRow("Synthetic Person","one@example.invalid",1);
@@ -66,7 +66,7 @@ public sealed class RecruitmentRosterMailDatabaseTests
         Assert.Equal(1,(await repository.AcceptSelectedRosterOffersAsync(client,[rowId],user)).Accepted);
         Assert.Equal(1,(await repository.ImportSelectedRosterJoiningCandidatesAsync(client,[rowId],user)).Imported);
         var releasedRows=await repository.RowsAsync(client,user);var row=Assert.Single(releasedRows);Assert.True(row.EmployeeId>0);Assert.Equal(row.CandidateCode,row.EmployeeCode);
-        Assert.Equal(0,await db.ExecuteScalarAsync<decimal>("SELECT AnnualCtc FROM employees WHERE Id=@Id",new{Id=row.EmployeeId}));
+        Assert.Equal(600000,await db.ExecuteScalarAsync<decimal>("SELECT AnnualCtc FROM employees WHERE Id=@Id",new{Id=row.EmployeeId}));
         Assert.Equal("2026-11-02",await db.ExecuteScalarAsync<string>("SELECT DateOfJoining FROM employees WHERE Id=@Id",new{Id=row.EmployeeId}));
         Assert.Equal(OfferPageContent(release.Bytes),OfferPageContent((await repository.ReleaseAsync(client,rowId,true,user)).Bytes));
         Assert.Equal(1,await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM employees WHERE ClientId=@Client",new{Client=client}));

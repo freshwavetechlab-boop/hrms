@@ -492,7 +492,7 @@ function AttendanceCalendar({ clientId, group = null, useDefaultPolicy = false, 
     }
     return ''
   }
-  const saveGridChanges = async (sourceRows = allDailyRows, keys = dirtyCellKeys) => {
+  const saveGridChanges = async (sourceRows: EmployeeDailyAttendance[], keys: Set<string>, reopenCurrentPunchOnAbsent: boolean) => {
     if (!keys.size || saving || loadingMonthly || calendarError) return
     if (!settings.rules?.allowManualHalfDay && sourceRows.some(row => keys.has(attendanceCellKey(row.employeeId, isoDate(row.attendanceDate))) && row.status === manualHalfDayStatus)) {
       onMessage('Enable manual half-day attendance in Leave & Attendance settings for this client.', 'warning'); return
@@ -533,7 +533,7 @@ function AttendanceCalendar({ clientId, group = null, useDefaultPolicy = false, 
     setSaveProgress({ open: true, state: 'uploading', percent: 0, summary: attendanceSaveStatus(clientId, month, rowsToSave.length, 'Queueing attendance save') })
     setSaving(true)
     try {
-      const start = await startDailyAttendanceBatchJob(clientId, month, rowsToSave, rollupEmployeeIds)
+      const start = await startDailyAttendanceBatchJob(clientId, month, rowsToSave, rollupEmployeeIds, reopenCurrentPunchOnAbsent)
       if (!start.ok || !start.data.jobId) {
         const message = start.data.errors?.[0] || start.error || 'Unable to start attendance save.'
         const failed = { ...attendanceSaveStatus(clientId, month, rowsToSave.length, 'Failed'), ...start.data, state: 'Failed' as const, stage: 'Failed', totalRows: start.data.totalRows || rowsToSave.length, errors: start.data.errors?.length ? start.data.errors : [message] }
@@ -672,7 +672,7 @@ function AttendanceCalendar({ clientId, group = null, useDefaultPolicy = false, 
       onMessage('Enable manual half-day attendance in Leave & Attendance settings for this client.', 'warning'); return
     }
     setAllDailyRows(nextGridRows); setDirtyCellKeys(saveKeys)
-    await saveGridChanges(nextGridRows, saveKeys)
+    await saveGridChanges(nextGridRows, saveKeys, false)
     } catch (error) { if (calendarScopeRef.current === requested) onMessage(error instanceof Error ? error.message : 'Attendance import failed.', 'error') }
     finally { if (calendarScopeRef.current === requested) setUploading(false) }
   }
@@ -826,7 +826,7 @@ function AttendanceCalendar({ clientId, group = null, useDefaultPolicy = false, 
         <Button icon={<TableOutlined />} disabled={writeDisabled || !filteredRows.length} onClick={selectAllVisibleCells}>Select all cells</Button>
         {selectedCellKeys.size > 0 && <Button icon={<CheckSquareOutlined />} disabled={saving || uploading} className="apply-selected-action" onClick={applySelectedCells}>Apply selected ({selectedCellKeys.size})</Button>}
         {selectedCellKeys.size > 0 && <Button icon={<ClearOutlined />} disabled={writeDisabled} onClick={() => { setSelectedCellKeys(new Set()); setCellSelectionAnchor(null) }}>Clear selection</Button>}
-        <Button type="primary" icon={<SaveOutlined />} onClick={() => void saveGridChanges()} loading={saving} disabled={writeDisabled || !dirtyCellKeys.size}>Save {dirtyCellKeys.size ? `(${dirtyCellKeys.size} cells)` : ''}</Button>
+        <Button type="primary" icon={<SaveOutlined />} onClick={() => void saveGridChanges(allDailyRows, dirtyCellKeys, true)} loading={saving} disabled={writeDisabled || !dirtyCellKeys.size} title="Saving Absent for the current attendance day lets the employee punch in again.">Save {dirtyCellKeys.size ? `(${dirtyCellKeys.size} cells)` : ''}</Button>
       </div>
       <div className="attendance-filterbar">
         <Input prefix={<SearchOutlined />} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search employee" allowClear />

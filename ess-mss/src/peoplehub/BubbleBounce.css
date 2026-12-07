@@ -1,0 +1,116 @@
+.ph-bubble-bounce {
+  min-width: 0;
+  padding: 1.25rem;
+  color: #2b2340;
+  background: #fff;
+  border: 2px solid #f0e6d8;
+  border-radius: 22px;
+  box-shadow: 0 6px 0 #f0e6d8;
+  font-family: Nunito, system-ui, sans-serif;
+}
+
+.ph-bubble-bounce__header,
+.ph-bubble-bounce__header > div:first-child,
+.ph-bubble-bounce__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.ph-bubble-bounce__header {
+  margin-block-end: 0.9rem;
+}
+
+.ph-bubble-bounce__header > div:first-child {
+  justify-content: flex-start;
+  column-gap: 0.75rem;
+  row-gap: 0.25rem;
+}
+
+.ph-bubble-bounce__header h3 {
+  margin: 0;
+  font: 700 1.125rem/1.35 Fredoka, Nunito, system-ui, sans-serif;
+}
+
+.ph-bubble-bounce__header p {
+  margin: 0;
+  color: #686078;
+  font-size: 0.875rem;
+  font-weight: 700;
+}
+
+.ph-bubble-bounce__actions span {
+  font-weight: 700;
+}
+
+.ph-bubble-bounce__play {
+  min-height: 42px;
+  padding: 0.55rem 1rem;
+  color: #fff;
+  background: #7544db;
+  border: 0;
+  border-radius: 15px;
+  box-shadow: 0 5px 0 #5b33b5;
+  cursor: pointer;
+  font-family: Fredoka, Nunito, system-ui, sans-serif;
+  font-weight: 700;
+}
+
+.ph-bubble-bounce__play:active {
+  transform: translateY(3px);
+  box-shadow: 0 2px 0 #5b33b5;
+}
+
+.ph-bubble-bounce__board {
+  position: relative;
+  background: linear-gradient(180deg, #fff3e2, #ffe9ef);
+  border-radius: 16px;
+}
+
+.ph-bubble-bounce__board canvas {
+  display: block;
+  width: 100%;
+  height: 260px;
+  border-radius: inherit;
+}
+
+.ph-bubble-bounce__board--playing canvas {
+  touch-action: none;
+  cursor: crosshair;
+}
+
+.ph-bubble-bounce__notice {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 0.65rem;
+  padding-inline: 1rem;
+  pointer-events: none;
+  color: #6d3fe0;
+  text-align: center;
+  font: 700 clamp(1rem, 3vw, 1.375rem)/1.4 Fredoka, Nunito, system-ui, sans-serif;
+}
+
+.ph-bubble-bounce__bubbles {
+  font-size: 2.5rem;
+}
+
+.ph-bubble-bounce__play:focus-visible,
+.ph-bubble-bounce__board canvas:focus-visible {
+  outline: 2px solid #6d3fe0;
+  outline-offset: 3px;
+}
+
+@media (max-width: 540px) {
+  .ph-bubble-bounce {
+    padding: 1rem;
+  }
+
+  .ph-bubble-bounce__actions {
+    width: 100%;
+  }
+}

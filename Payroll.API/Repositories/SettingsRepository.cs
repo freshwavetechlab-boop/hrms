@@ -58,7 +58,8 @@ public partial class SettingsRepository(IConfiguration configuration)
         var current = JsonNode.Parse(await PayrollDataTableStore.GetSetupJsonAsync(db))?.AsObject() ?? new JsonObject();
         var incoming = JsonNode.Parse(json)?.AsObject() ?? new JsonObject();
         MergeClientArray(current, incoming, "salaryStructures", clientId);
-        MergeClientArray(current, incoming, "payslipTemplates", clientId);
+        if (incoming.ContainsKey("payslipTemplates")) MergeClientArray(current, incoming, "payslipTemplates", clientId);
+        else current.Remove("payslipTemplates");
         if (incoming["tax"] is JsonObject incomingTax)
         {
             var currentTax = current["tax"] as JsonObject ?? new JsonObject();

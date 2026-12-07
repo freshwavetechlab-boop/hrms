@@ -26,7 +26,11 @@ export function useLocationSimulationContext(clientId?: number, templateId?: str
   }, [clientId, retry])
   const current = state.clientId === clientId
   const rules = locationSimulationRuleContext(current ? state.document : undefined, templateId, componentIds, draftBindings)
-  return { locations: current ? state.locations : [], ...rules, revision: current ? state.document?.revision : undefined, loading: !!clientId && (!current || state.loading), error: current ? state.error : '', reload: () => setRetry(value => value + 1) }
+  return { locations: current ? state.locations : [], hardshipRates: current ? state.document?.hardshipRates : undefined, ...rules, revision: current ? state.document?.revision : undefined, loading: !!clientId && (!current || state.loading), error: current ? state.error : '', reload: () => setRetry(value => value + 1) }
+}
+
+export function HardshipPostingSelect({ locations, value, onChange }: { locations: WorkLocation[]; value?: number; onChange: (id: number) => void }) {
+  return <label className="simulation-field">Posting site<Select aria-label="Hardship posting site" showSearch optionFilterProp="label" placeholder="Choose posting site" value={value} onChange={onChange} options={locations.map(site => ({ value: site.id, label: site.name }))} /></label>
 }
 
 export default function LocationSimulationControls({ locations, rows, onChange, payrollDays, loading, error, onRetry, employeeLabel, defaultPresentDays, defaultPayableDays }: {
