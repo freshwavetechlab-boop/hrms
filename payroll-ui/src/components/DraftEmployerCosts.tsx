@@ -26,7 +26,8 @@ export default function DraftEmployerCosts({ run, onChanged }: { run: PayRun; on
   }
   return <section aria-label="Draft employer cost import">
     <input ref={input} aria-label="Draft employer costs CSV" hidden type="file" accept=".csv,text/csv" disabled={busy} onChange={read} />
-    <Button disabled={busy} onClick={event => { event.currentTarget.blur(); input.current?.click() }}>Import period employer costs</Button>
+    <Button disabled={busy} onClick={event => { event.currentTarget.blur(); input.current?.click() }}>Upload employer contributions</Button>
+    <small>Optional CSV for this period’s employer-side costs. Employee take-home pay stays the same.</small>
     {error && <Alert type="error" showIcon message={error} />}{message && <p role="status">{message}</p>}
     <Modal open={rows !== null} title={`Employer costs · ${run.clientName} · ${run.payPeriod} · Draft ${run.id}`} onCancel={() => { if (!busy) setRows(null) }} closable={!busy} maskClosable={!busy} footer={<Button type="primary" loading={busy} disabled={!confirmed} onClick={() => void apply()}>Apply employer costs to this draft</Button>}>
       <Alert type="info" showIcon message="Employer contribution entries only" description="These period costs stay outside employee earnings, deductions and net pay. Existing source references are checked to prevent duplicate additions. Salary Master values stay unchanged." />

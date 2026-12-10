@@ -1,8 +1,8 @@
 import { clientChoice } from './ClientOption'
 import { usePayrollAgenticPage, usePayrollNativeTool, usePayrollNativeState } from './agentic/PayrollAgenticBridge'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { MoreOutlined, RocketOutlined, WarningOutlined, ReloadOutlined } from '@ant-design/icons'
-import { Alert, Button, Checkbox, Dropdown, Modal, Select } from 'antd'
+import { AuditOutlined, CalendarOutlined, CheckCircleOutlined, DownOutlined, MoreOutlined, RocketOutlined, TeamOutlined, WalletOutlined, WarningOutlined, ReloadOutlined } from '@ant-design/icons'
+import { Alert, Button, Checkbox, Dropdown, Modal, Popover, Select } from 'antd'
 import { Link, useSearchParams } from 'react-router-dom'
 import { getDefaultPayrollAttendancePolicyResult, getMonthlyAttendance, getMonthlyAttendanceResult, type DefaultPayrollAttendancePolicy } from '../services/leaveAttendanceService'
 import { cancelPayrollAdjustment, createPayRun, createSelectedPayRunDraft, deletePayRun, exportPayRunUrl, getPayRun, getPayRunDiagnostics, getPayrollBonusOptions, getPayrollEmployeeMonthlyGross, retryPayRun, runPayRunAction, savePayrollAdjustment, type PayrollBonusOption } from '../services/payrollService'
@@ -47,6 +47,7 @@ import { regularPayrollLocations } from '../utils/regularPayrollLocations'
 import { payrollClientIndicators } from '../utils/payrollScopeIndicators'
 import './PayrollLocationFlow.css'
 import './RegularRunWorkspace.css'
+import './PayrollReview.css'
 
 const currentPeriod = (() => {
   const date = new Date()
@@ -909,7 +910,7 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
     {selectedReviewRun && <SelectedPayRunProcessing run={selectedReviewRun}
       permitted={!!session?.user.isActive && session.user.clientId == null && !!session.user.roles.includes('super_admin') && !!session?.user.permissions.includes('payroll.run')}
       onChanged={async () => { await load(); await open(selectedReviewRun.id) }} />}
-    {selectedReviewRun ? <PayRunReview selected={selectedReviewRun} diagnostics={diagnostics} busy={busy} action={action} onChanged={session?.user.permissions.includes('payroll.run') ? async () => { await open(selectedReviewRun.id); await load() } : undefined} materialVarianceCount={materialVarianceCount} /> : <section className="card report-empty"><p>Select a draft payroll run to review.</p></section>}
+    {selectedReviewRun ? <PayRunReview key={selectedReviewRun.id} selected={selectedReviewRun} diagnostics={diagnostics} busy={busy} action={action} onChanged={session?.user.permissions.includes('payroll.run') ? async () => { await open(selectedReviewRun.id); await load() } : undefined} materialVarianceCount={materialVarianceCount} /> : <section className="card report-empty"><p>Select a draft payroll run to review.</p></section>}
   </>
   const attendancePolicyOptions = attendancePolicyBatches.length
     ? attendancePolicyBatches.map(batch => ({ value: batch.id, label: batch.id === defaultPayrollPolicyKey(clientId)
@@ -1051,7 +1052,7 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
           title={restartTarget && ['Paid', 'Partially Paid'].includes(restartTarget.status) ? 'Payment has been recorded; this payroll cannot be restarted.' : 'Reset calculation and approval steps; retain saved employee salary and attendance inputs.'}
           onClick={() => restartPayroll(restartTarget)}>Restart payroll</Button>
       </div></PageHeaderPortal>
-      <div className="regular-context-bar">
+      <div className={`regular-context-bar${regularView === 'Review & correct' ? ' review-context-bar' : ''}`}>
         <label>Pay period<input disabled={busy} type="month" value={period} onChange={event => changePeriod(event.target.value)} /></label>
         <label>Planned payment date<input disabled={busy} type="date" min={`${period}-01`} value={paymentDate} onChange={event => setProjectedPaymentDate(event.target.value)} /></label>
         <label>Attendance policy<Select disabled={busy} className="app-search-select" showSearch optionFilterProp="label" value={attendancePolicyBatchId} onChange={value => changeAttendancePolicyBatch(String(value))} options={attendancePolicyOptions} /></label>
@@ -1073,7 +1074,13 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
         {regularView === 'Employees' && <>{currentGrossPreview?.error && <Alert type="warning" showIcon message={currentGrossPreview.error} action={<Button size="small" onClick={() => setGrossRetry(value => value + 1)}>Retry</Button>} />}{roster}{canUseAdvancedDraft && <details className="regular-advanced"><summary>Advanced · create a draft for an explicit employee selection</summary><p>Review the selected employees and source adjustments before saving.</p><Button loading={busy} disabled={busy || selectedDraftUncertain || !attendanceReady || !selectedDraft.request} onClick={() => { void createSelectedDraft().then(() => setRegularView('Run payroll')) }}>Create selected draft for review</Button>{selectedDraft.error && <p role="status">{selectedDraft.error}</p>}</details>}</>}
         {regularView === 'Run history' && <ReviewRunPicker runs={scopedReviewRuns.filter(value => value.payPeriod === period)} selectedId={run?.id} openRun={openReviewRun} deleteRun={hardDeleteRun} />}
         {regularView === 'Locations' && locationsTable}
-        {regularView === 'Review & correct' && <>{run ? <><div className="regular-review-toolbar"><span>Run #{run.id} · {run.status} · {run.employeeCount} employees</span>{run.status === 'Failed' && <Button data-testid="retry-failed-payroll" disabled={busy || !canRun} loading={busy} onClick={() => void retryFailedRun(run)}>Retry calculation</Button>}<Button icon={<ReloadOutlined />} disabled={busy} onClick={() => void open(run.id)}>Refresh</Button><PayrollLocationPayslips key={run.id} run={run} /></div>{retryError?.runId === run.id ? <Alert type="error" showIcon message={retryError.message} /> : message && message !== 'Select client, verify employees, then run payroll.' ? <p className="regular-last-message" role="status">{message}</p> : null}{['Approved', 'Pending Approval'].includes(run.status) && <p className="regular-correction-help">To correct an employee, recall this unpaid run to Draft, then use that employee’s correction action. Approval is required again after changes.</p>}<PayRunReview selected={run} diagnostics={diagnostics?.payRunId === run.id ? diagnostics : null} busy={busy} action={action} onChanged={canRun ? async () => { await open(run.id); await load() } : undefined} materialVarianceCount={materialVarianceCount} /></> : <div className="regular-empty"><h3>No calculation to review yet</h3><p>Select the period and policy, then run payroll or open a saved run.</p><Button onClick={() => setRegularView('Run history')}>View saved runs</Button></div>}</>}
+        {regularView === 'Review & correct' && (run ? <PayRunReview key={run.id} selected={run}
+          diagnostics={diagnostics?.payRunId === run.id ? diagnostics : null} busy={busy} action={action}
+          onChanged={canRun ? async () => { await open(run.id); await load() } : undefined} materialVarianceCount={materialVarianceCount}
+          leading={run.status === 'Failed' && <Button type="primary" data-testid="retry-failed-payroll" disabled={busy || !canRun} loading={busy} onClick={() => void retryFailedRun(run)}>Retry calculation</Button>}
+          tools={<><Button icon={<ReloadOutlined />} disabled={busy} onClick={() => void open(run.id)}>Refresh payroll</Button><PayrollLocationPayslips key={run.id} run={run} /></>}
+          notice={retryError?.runId === run.id ? <Alert type="error" showIcon message={retryError.message} /> : message && message !== 'Select client, verify employees, then run payroll.' ? <p className="regular-last-message" role="status">{message}</p> : null}
+        /> : <div className="regular-empty"><h3>No calculation to review yet</h3><p>Select the period and policy, then run payroll or open a saved run.</p><Button onClick={() => setRegularView('Run history')}>View saved runs</Button></div>)}
       </div>
     </section>
   }
@@ -1259,8 +1266,11 @@ function renderPayRunActions({ run, diagnostics, user, busy, action, leading, re
   run: PayRun; diagnostics: PayRunDiagnostics | null; user?: AuthUser; busy: boolean; action: RunActionHandler;
   leading?: ReactNode; review?: boolean
 }) {
-  const paths: PayRunAction[] = review ? ['submit', 'approve', 'recall'] : ['submit', 'approve']
+  const paths: PayRunAction[] = !review ? ['submit', 'approve'] : run.status === 'Draft' ? ['submit']
+    : run.status === 'Pending Approval' ? ['approve', 'recall'] : run.status === 'Approved' ? ['recall'] : []
   const actions = paths.map(path => ({ path, ...runActionDetails[path], reason: payRunActionDisabledReason(path, run, user, diagnostics, busy) }))
+    .filter(item => !review || item.path !== 'recall' || !item.reason || busy)
+  if (!actions.length && !leading) return null
   const disabledActions = actions.filter(item => item.reason)
   return <div className="pay-run-lifecycle">
     <div className="pay-run-actions">
@@ -1271,7 +1281,6 @@ function renderPayRunActions({ run, diagnostics, user, busy, action, leading, re
         onClick={() => { if (!item.reason) void action(run.id, item.path, item.success) }}
         data-mail-event={item.event} data-mail-resource-type="PayRun" data-mail-resource-id={run.id} data-mail-client-id={run.clientId}
         data-mail-action-label={item.labelForWorkflow}>{item.label}</button>)}
-      {review && <a className="secondary export-action" href={exportPayRunUrl(run.id)}>Export</a>}
     </div>
     {disabledActions.length > 0 && <ul className="pay-run-action-reasons">
       {disabledActions.map(item => <li key={item.path} id={`pay-run-${run.id}-${item.path}-reason`}><strong>{item.label}</strong> · {item.reason}</li>)}
@@ -1279,11 +1288,18 @@ function renderPayRunActions({ run, diagnostics, user, busy, action, leading, re
   </div>
 }
 
-export function PayRunReview(p: { selected: PayRun; diagnostics: PayRunDiagnostics | null; busy: boolean; materialVarianceCount: number; action?: RunActionHandler; onChanged?: () => Promise<void>; actions?: ReactNode }) {
+const payrollReviewViews = ['Employees', 'Salary breakdown', 'Checks'] as const
+
+export function PayRunReview(p: {
+  selected: PayRun; diagnostics: PayRunDiagnostics | null; busy: boolean; materialVarianceCount: number
+  action?: RunActionHandler; onChanged?: () => Promise<void>; actions?: ReactNode
+  leading?: ReactNode; tools?: ReactNode; notice?: ReactNode
+}) {
   const selected = p.selected
   const session = useAuthSession()
   const diagnostics = p.diagnostics?.payRunId === selected.id ? p.diagnostics : null
   const review = useMemo(() => buildPayrollReviewIssues(selected, diagnostics), [selected, diagnostics])
+  const [reviewView, setReviewView] = useState<(typeof payrollReviewViews)[number]>('Employees')
   const includedEmployees = selected.employees.filter(employee => !employee.isSkipped)
   const presentDays = presentDayTotal(includedEmployees.map(employee => employee.presentDays))
   const payableDays = includedEmployees.reduce((sum, employee) => sum + Number(employee.payableDays || 0), 0)
@@ -1292,15 +1308,27 @@ export function PayRunReview(p: { selected: PayRun; diagnostics: PayRunDiagnosti
   const isHeld = selected.status === 'AwaitingProcessing'
   const isProcessing = processingStatuses.has(selected.status)
   const failureReason = selected.processingError || diagnostics?.exceptions[0]?.message || diagnostics?.validationIssues.find(issue => issue.isBlocking)?.message || diagnostics?.validationIssues[0]?.message || ''
+  const changesAllowed = selected.status === 'Draft' && p.onChanged
   const defaultActions = p.action ? renderPayRunActions({ run: selected, diagnostics, user: session?.user, busy: p.busy, action: p.action, review: true }) : null
-  const actions = p.actions === undefined ? <>{defaultActions}{selected.status === 'Draft' && p.onChanged && <DraftEmployerCosts key={selected.id} run={selected} onChanged={p.onChanged} />}</> : p.actions
-  const salaryRegisterColumns = useMemo(() => buildSalaryRegisterColumns(selected.employees), [selected.employees])
-  const componentDetailRows = useMemo(() => buildPayrollComponentDetailRows(selected.employees), [selected.employees])
+  const periodDate = new Date(`${selected.payPeriod}-01T00:00:00`)
+  const periodLabel = Number.isNaN(periodDate.getTime()) ? selected.payPeriod : periodDate.toLocaleDateString('en-IN', { month: 'long', year: 'numeric' })
+  const gross = includedEmployees.reduce((sum, row) => sum + row.grossPay + row.oneTimeEarnings, 0)
+  const deductions = includedEmployees.reduce((sum, row) => sum + row.statutoryDeductions + row.oneTimeDeductions, 0)
+  const issues = useMemo(() => [...new Map([...(diagnostics?.validationIssues ?? []), ...(diagnostics?.exceptions ?? [])]
+    .map(issue => [JSON.stringify([issue.employeeId ?? issue.employeeCode, issue.stepName, issue.message, issue.isBlocking]), issue])).values()], [diagnostics])
+  const warningCount = new Set([
+    ...issues.filter(issue => !issue.isBlocking).map(issue => JSON.stringify([issue.employeeId ?? null, issue.stepName, issue.message])),
+    ...(diagnostics?.stepLogs ?? []).filter(step => step.warning).map(step => JSON.stringify([step.employeeId ?? null, step.stepName, step.warning])),
+  ]).size
+  const passedChecks = diagnostics?.reconciliationResults.filter(row => row.status === 'Passed').length ?? 0
+  const checksPassed = !!diagnostics?.reconciliationResults.length && passedChecks === diagnostics.reconciliationResults.length
+  const calculated = !isHeld && !isProcessing && selected.status !== 'Failed'
+  const salaryRegisterColumns = useMemo(() => reviewView === 'Salary breakdown' ? buildSalaryRegisterColumns(selected.employees) : [], [selected.employees, reviewView])
+  const componentDetailRows = useMemo(() => reviewView === 'Salary breakdown' ? buildPayrollComponentDetailRows(selected.employees) : [], [selected.employees, reviewView])
   const varianceBadge = (amount: number | undefined, percent: number | undefined, amountAlert = false) => amount == null ? '—'
     : <span className={`variance-badge ${Math.abs(percent ?? 0) >= 10 || amountAlert && Math.abs(amount) >= 5000 ? 'risk' : ''}`}>
       {money(amount)}{percent != null && <small>{percent}%</small>}</span>
   const columns: Column<RunEmployee>[] = [
-    ...(selected.status === 'Draft' && p.onChanged ? [{ key: 'draftAdjustments', label: 'Correct employee', width: '210px', sortable: false, filterable: false, render: (row: RunEmployee) => <span className="adjustment-actions"><EmployeePayrollRecalculation key={`${selected.id}:${row.employeeId}:${row.detailsJson}`} run={selected} employee={row} disabled={p.busy} onChanged={p.onChanged!} /><DraftPayrollAdjustments run={selected} employee={row} disabled={p.busy} onChanged={p.onChanged!} /></span> }] : []),
     { key: 'employeeCode', label: 'Code', width: '110px' },
     { key: 'employeeName', label: 'Employee', width: '190px', render: employee => <>{employee.employeeName}<small>{employee.department || employee.employeeCode}</small></>, exportValue: row => `${row.employeeName} ${row.employeeCode}`.trim() },
     ...(review.employeeIssues.size ? [{
@@ -1325,76 +1353,134 @@ export function PayRunReview(p: { selected: PayRun; diagnostics: PayRunDiagnosti
       { key: 'twoMonthAverageVariance', label: 'Variance vs 2-month avg', value: (row: RunEmployee) => row.twoMonthAverageVariance, render: (row: RunEmployee) => varianceBadge(row.twoMonthAverageVariance, row.twoMonthAverageVariancePercent) }
     ])
   ]
-  return <section className="card pay-run-details enterprise-review">
-    <header><i className="blue">R</i><div>
-      <h3>{selected.clientName} / {selected.payPeriod}</h3>
-      <p>{selected.runType || 'Regular'} / {selected.runName || 'Regular payroll'} / {selected.status} / {isHeld ? 'Employee scope awaits explicit processing review; no calculated rows' : selected.employeeCount + ' included employees'}</p>
-    </div><span className={`status-chip ${selected.status.toLowerCase().replace(/\s+/g, '-')}`}>{selected.status}</span></header>
+  const employeeColumns = columns.filter(column => ['employeeName', 'blockingIssue', 'presentDays', 'payableDays', 'grossPay', 'deductions', 'netPay'].includes(String(column.key)))
+    .map(column => {
+      if (column.key === 'employeeName') return { ...column, width: '205px', value: (row: RunEmployee) => `${row.employeeName} ${row.employeeCode}`,
+        render: (row: RunEmployee) => <span className="payroll-review-person"><strong>{row.employeeName}</strong><small>{row.employeeCode}{row.isSkipped && ' · Skipped'}</small></span> }
+      if (column.key === 'grossPay') return { ...column, label: 'Gross pay', value: (row: RunEmployee) => row.grossPay + row.oneTimeEarnings,
+        render: (row: RunEmployee) => money(row.grossPay + row.oneTimeEarnings) }
+      if (column.key === 'netPay') return { ...column, label: 'Take-home pay', render: (row: RunEmployee) => <strong className="payroll-review-net">{money(row.netPay)}</strong> }
+      return column
+    })
+  const employeeActions = changesAllowed ? (row: RunEmployee) => (
+    <EmployeePayrollRecalculation key={`${selected.id}:${row.employeeId}:${row.detailsJson}`} run={selected} employee={row} disabled={p.busy} onChanged={changesAllowed}
+      renderTrigger={(recalculate, recalculateDisabled) => <DraftPayrollAdjustments run={selected} employee={row} disabled={p.busy} onChanged={changesAllowed}
+        renderTrigger={(editAmounts, amountsDisabled) => <Dropdown trigger={['click']} menu={{ items: [
+          { key: 'recalculate', label: 'Recalculate from saved inputs', disabled: recalculateDisabled, onClick: recalculate },
+          { key: 'amounts', label: 'Edit one-time amounts', disabled: amountsDisabled, onClick: editAmounts },
+        ] }}><Button size="small" disabled={recalculateDisabled && amountsDisabled}>Correct pay <DownOutlined /></Button></Dropdown>} />}
+    />
+  ) : undefined
+  const checksLabel = review.blockers.length ? `${review.blockers.length} blocking ${review.blockers.length === 1 ? 'issue' : 'issues'}`
+    : warningCount ? `${warningCount} ${warningCount === 1 ? 'warning' : 'warnings'} to review`
+    : checksPassed ? `${passedChecks} checks passed` : diagnostics ? 'View payroll checks' : 'Checks unavailable'
+  return <section className="pay-run-details enterprise-review payroll-review-workspace">
+    <div className="payroll-review-command">
+      <div className="payroll-review-heading">
+        <div className="payroll-review-title"><h3>{periodLabel} payroll</h3><span className={`status-chip ${selected.status.toLowerCase().replace(/\s+/g, '-')}`}>{selected.status === 'Pending Approval' ? 'Awaiting approval' : selected.status === 'AwaitingProcessing' ? 'Ready to calculate' : selected.status}</span></div>
+        <p>{selected.clientName} <span aria-hidden="true">·</span> Run #{selected.id}{selected.runType === 'Off Cycle' && ' · Off-cycle'}</p>
+      </div>
+      <div className="payroll-review-commands">
+        {p.leading}
+        {p.actions === undefined ? defaultActions : p.actions}
+        {p.actions === undefined && (p.tools || p.action || changesAllowed) && <Popover placement="bottomRight" trigger="click"
+          content={<div className="payroll-review-tools">
+            {p.tools}
+            {p.action && <Button href={exportPayRunUrl(selected.id)}>Download payroll file</Button>}
+            {changesAllowed && <DraftEmployerCosts key={selected.id} run={selected} onChanged={changesAllowed} />}
+          </div>}><Button icon={<MoreOutlined />}>More actions</Button></Popover>}
+      </div>
+    </div>
+    {p.notice}
     {review.blockers.length > 0 && <Alert className="payroll-review-blockers" type="error" showIcon
-      message={`${review.blockers.length} blocking ${review.blockers.length === 1 ? 'issue' : 'issues'}${review.employeeIssues.size ? ` · ${review.employeeIssues.size} affected ${review.employeeIssues.size === 1 ? 'employee' : 'employees'}` : ''}`}
+      message={`Payroll needs attention${review.employeeIssues.size ? ` · ${review.employeeIssues.size} affected ${review.employeeIssues.size === 1 ? 'employee' : 'employees'}` : ''}`}
+      action={<Button size="small" onClick={() => setReviewView(review.employeeIssues.size ? 'Employees' : 'Checks')}>Review issues</Button>}
       description={<>
         {review.runIssues.slice(0, 3).map((issue, index) => <div className="payroll-review-blocker" key={index}>
           <strong>{issue.message}</strong>
           {issue.reconciliation?.attributionNote && <div>{issue.reconciliation.attributionNote}</div>}
         </div>)}
         <p>{review.employeeIssues.size > 0 ? 'Affected employees are marked at the top of the table. ' : ''}
-          {selected.status === 'Draft' ? 'Resolve the blocking checks before locking payroll.' : selected.status === 'Pending Approval' ? 'Resolve the blocking checks before approving payroll.' : ''}
+          {selected.status === 'Draft' ? 'Resolve these issues before locking payroll.' : selected.status === 'Pending Approval' ? 'Resolve these issues before approving payroll.' : ''}
         </p>
       </>}
     />}
-    {actions}
-    {isProcessing && <p className="payment-warning">Payroll request is under process. This review will refresh automatically and show pass/fail diagnostics once the worker completes.</p>}
-    {selected.status === 'Failed' && <p className="payment-warning"><b>Failure reason:</b> {failureReason || 'Open diagnostics below to trace the failure.'}</p>}
-    <div className="pay-run-summary">
-      <div><span>Payroll cost</span><strong>{isHeld ? 'Not calculated' : money(selected.payrollCost)}</strong></div>
-      <div><span>Net payable</span><strong>{isHeld ? 'Not calculated' : money(selected.netPay)}</strong></div>
-      <div><span>Payable days</span><strong>{isHeld ? 'Not calculated' : payableDays}</strong></div>
-      <div><span>LOP days</span><strong>{isHeld ? 'Not calculated' : lopDays}</strong></div>
-      <div><span>Present days</span><strong>{presentDayText(presentDays)}</strong></div>
-      <div><span>Variance alerts</span><strong>{p.materialVarianceCount}</strong></div>
+    {isProcessing && <Alert type="info" showIcon message="Payroll is calculating" description="This review will refresh when the calculation finishes." />}
+    {selected.status === 'Failed' && <Alert type="error" showIcon message="Payroll calculation failed" description={failureReason || 'Open Checks for the saved calculation details.'} />}
+    <div className="payroll-review-metrics">
+      <div className="payroll-review-metric payroll-review-metric-main"><span><WalletOutlined /> Take-home pay</span><strong>{calculated ? money(selected.netPay) : '—'}</strong><small>Total payable to employees</small></div>
+      <div className="payroll-review-metric"><span><AuditOutlined /> Gross pay</span><strong>{calculated ? money(gross) : '—'}</strong><small>Before employee deductions</small></div>
+      <div className="payroll-review-metric"><span><span className="payroll-review-minus" aria-hidden="true">−</span> Deductions</span><strong>{calculated ? money(deductions) : '—'}</strong><small>Total deducted from pay</small></div>
+      <div className="payroll-review-metric"><span><TeamOutlined /> Employees</span><strong>{selected.employeeCount.toLocaleString('en-IN')}</strong><small>Included in this run</small></div>
     </div>
-    {selected.runType === 'Off Cycle' && <p className="payment-warning">Off-cycle runs do not use monthly attendance payable days. Regular payroll pulls payable days from Attendance Review.</p>}
-    <div className="pay-run-table">
-      <DataTable key={`${selected.id}:${review.employeeIssues.size > 0}`} rows={review.employees} title="Employee payroll review" getRowId={row => row.employeeId}
+    <div className="payroll-review-facts">
+      {selected.runType === 'Off Cycle' ? <span>Off-cycle payroll</span> : <span><CalendarOutlined /> {calculated ? <><b>{payableDays.toLocaleString('en-IN')}</b> payable · {presentDayText(presentDays)} present · {lopDays.toLocaleString('en-IN')} unpaid days</> : 'Attendance totals appear after calculation'}</span>}
+      <span>Payroll cost <b>{calculated ? money(selected.payrollCost) : '—'}</b></span>
+      {p.materialVarianceCount > 0 && <span className="payroll-review-variance">{p.materialVarianceCount} {p.materialVarianceCount === 1 ? 'pay change' : 'pay changes'} to review</span>}
+      <button type="button" className={`payroll-review-check-link${checksPassed && !warningCount && !review.blockers.length ? ' is-clear' : ''}`} onClick={() => setReviewView('Checks')}>{review.blockers.length || warningCount || !checksPassed ? <AuditOutlined /> : <CheckCircleOutlined />} {checksLabel}</button>
+    </div>
+    <div className="payroll-review-panel">
+      <PageTabs items={payrollReviewViews} value={reviewView} onChange={setReviewView} label="Payroll review sections" className="payroll-review-tabs" />
+      {reviewView === 'Employees' && <div className="pay-run-table">
+      <DataTable key={`${selected.id}:${review.employeeIssues.size > 0}`} rows={review.employees} getRowId={row => row.employeeId} rowLabel="Employees"
         rowClassName={row => review.employeeIssues.has(row.employeeId) ? 'payroll-review-blocking-row' : row.isSkipped ? 'skipped' : ''}
         emptyText={isHeld ? 'Selected draft awaits explicit processing review.' : isProcessing ? 'Payroll is queued or processing.' : 'No employees in this run.'}
-        exportFileName={`pay-run-${selected.payPeriod}`} columns={columns} pageSizeOptions={[10, 25, 50, 100]} />
-    </div>
-    <div className="pay-run-table component-detail-table">
-      <DataTable rows={componentDetailRows} title="Component-wise payroll detail" getRowId={row => row.id}
+        exportFileName={`pay-run-summary-${selected.payPeriod}`} columns={employeeColumns} actionsWidth={136} actions={employeeActions} pageSizeOptions={[10, 25, 50, 100]} />
+      </div>}
+      {reviewView === 'Salary breakdown' && <div className="pay-run-table component-detail-table">
+      <DataTable rows={componentDetailRows} rowLabel="Salary components" getRowId={row => row.id}
         emptyText={isProcessing ? 'Payroll is queued or processing.' : 'No payroll component lines found.'}
         exportFileName={`pay-run-components-${selected.payPeriod}`} columns={componentDetailColumns} pageSizeOptions={[25, 50, 100, 200]} />
+      <details className="payroll-review-detail">
+        <summary>Full payroll register and month-to-month comparison</summary>
+        <DataTable rows={review.employees} getRowId={row => row.employeeId} rowLabel="Employees"
+          exportFileName={`pay-run-${selected.payPeriod}`} columns={columns} pageSizeOptions={[10, 25, 50, 100]} />
+      </details>
+      </div>}
+      {reviewView === 'Checks' && <DiagnosticsPanel diagnostics={diagnostics} issues={issues} payPeriod={selected.payPeriod} />}
     </div>
-    <DiagnosticsPanel diagnostics={diagnostics} payPeriod={selected.payPeriod} />
   </section>
 }
 
-function DiagnosticsPanel({ diagnostics, payPeriod }: { diagnostics: PayRunDiagnostics | null; payPeriod: string }) {
-  if (!diagnostics) return <section className="payroll-diagnostics"><p className="empty">Diagnostics are not available for this run yet.</p></section>
-  const failedSteps = diagnostics.stepLogs.filter(row => row.status !== 'Success')
+function DiagnosticsPanel({ diagnostics, issues, payPeriod }: { diagnostics: PayRunDiagnostics | null; issues: PayRunDiagnostics['validationIssues']; payPeriod: string }) {
+  if (!diagnostics) return <p className="payroll-review-empty">Payroll checks are unavailable. Refresh this run if calculation has finished.</p>
+  const stepIssues = diagnostics.stepLogs.filter(row => row.errorMessage || row.warning || ['failed', 'error'].includes(row.status.toLowerCase()))
   const failedRecon = diagnostics.reconciliationResults.filter(row => row.status !== 'Passed')
-  const validationRows = diagnostics.validationIssues.slice(0, 50)
+  const validationRows = [...issues].sort((a, b) => Number(b.isBlocking) - Number(a.isBlocking))
   const traceRows = diagnostics.calculationTraces.slice(0, 100)
-  return <section className="payroll-diagnostics"><div className="pay-run-summary diagnostics-summary"><div><span>Pipeline steps</span><strong>{diagnostics.stepLogs.length}</strong></div><div><span>Failed steps</span><strong>{failedSteps.length}</strong></div><div><span>Validation issues</span><strong>{diagnostics.validationIssues.length}</strong></div><div><span>Recon failures</span><strong>{failedRecon.length}</strong></div><div><span>Trace rows</span><strong>{diagnostics.calculationTraces.length}</strong></div></div><DataTable rows={diagnostics.reconciliationResults} title="Reconciliation controls" getRowId={row => row.id} emptyText="No reconciliation checks found." exportFileName={`reconciliation-${payPeriod}`} pageSizeOptions={[5, 10, 25]} columns={[
+  return <section className="payroll-review-checks">
+    {validationRows.length > 0 && <details className="payroll-review-detail" open>
+    <summary>Payroll warnings and exceptions · {validationRows.length}</summary>
+    <DataTable rows={validationRows} getRowId={row => `${row.id}:${row.severity}:${row.stepName}:${row.message}`} exportFileName={`validation-${payPeriod}`} pageSizeOptions={[5, 10, 25]} columns={[
+      { key: 'severity', label: 'Severity' },
+      { key: 'employeeCode', label: 'Employee' },
+      { key: 'stepName', label: 'Step' },
+      { key: 'message', label: 'What needs review', wrap: true },
+      { key: 'isBlocking', label: 'Stops approval', render: row => row.isBlocking ? 'Yes' : 'No', exportValue: row => row.isBlocking ? 'Yes' : 'No' }
+    ]} /></details>}
+    <details className="payroll-review-detail" open={failedRecon.length > 0}>
+    <summary>Totals and attendance checks · {diagnostics.reconciliationResults.length - failedRecon.length} of {diagnostics.reconciliationResults.length} passed</summary>
+    <p>A difference of zero means the check matched. For attendance, zero means no rows had payable days outside the allowed range.</p>
+    <DataTable rows={diagnostics.reconciliationResults} getRowId={row => row.id} emptyText="No totals checks were recorded." exportFileName={`reconciliation-${payPeriod}`} pageSizeOptions={[5, 10, 25]} columns={[
     { key: 'status', label: 'Status', render: row => <span className={`status-chip ${row.status.toLowerCase()}`}>{row.status}</span>, exportValue: row => row.status },
-    { key: 'checkName', label: 'Check' },
+    { key: 'checkName', label: 'What was checked', wrap: true, render: row => row.checkName === 'Attendance payable days within period' ? 'Rows with payable days outside the allowed range' : row.checkName },
     { key: 'expectedAmount', label: 'Expected', value: row => row.expectedAmount, render: row => formatReconciliationAmount(row.expectedAmount, row.checkName) },
-    { key: 'actualAmount', label: 'Actual', value: row => row.actualAmount, render: row => formatReconciliationAmount(row.actualAmount, row.checkName) },
+    { key: 'actualAmount', label: 'Found', value: row => row.actualAmount, render: row => formatReconciliationAmount(row.actualAmount, row.checkName) },
     { key: 'differenceAmount', label: 'Difference', value: row => row.differenceAmount, render: row => formatReconciliationAmount(row.differenceAmount, row.checkName) }
-  ]} /><DataTable rows={validationRows} title="Validation and exception log" getRowId={row => row.id} emptyText="No validation issues found." exportFileName={`validation-${payPeriod}`} pageSizeOptions={[5, 10, 25]} columns={[
-    { key: 'severity', label: 'Severity' },
+    ]} /></details>
+    <details className="payroll-review-detail" open={stepIssues.length > 0}>
+    <summary>Calculation details{stepIssues.length > 0 && ` · ${stepIssues.length} steps to review`}</summary>
+    <p>{diagnostics.stepLogs.length} system steps were recorded for this run. The table shows how sample payroll amounts were calculated. A multiplier of ×1 leaves the starting amount as it is.</p>
+    {stepIssues.length > 0 && <ul>{stepIssues.map(step => <li key={step.id}><b>{step.stepName}</b> · {step.errorMessage || step.warning || step.status}</li>)}</ul>}
+    <DataTable rows={traceRows} getRowId={row => row.id} emptyText="No calculation sample was recorded." exportFileName={`calculation-trace-${payPeriod}`} pageSizeOptions={[10, 25, 50]} columns={[
     { key: 'employeeCode', label: 'Employee' },
-    { key: 'stepName', label: 'Step' },
-    { key: 'message', label: 'Message' },
-    { key: 'isBlocking', label: 'Blocking', render: row => row.isBlocking ? 'Yes' : 'No', exportValue: row => row.isBlocking ? 'Yes' : 'No' }
-  ]} /><DataTable rows={traceRows} title="Calculation trace sample" getRowId={row => row.id} emptyText="No calculation trace rows found." exportFileName={`calculation-trace-${payPeriod}`} pageSizeOptions={[10, 25, 50]} columns={[
-    { key: 'employeeCode', label: 'Employee' },
-    { key: 'componentCode', label: 'Component', render: row => <>{row.componentCode}<small>{row.componentName}</small></>, exportValue: row => `${row.componentCode} ${row.componentName}` },
-    { key: 'formulaUsed', label: 'Formula' },
-    { key: 'baseAmount', label: 'Base', value: row => row.baseAmount, render: row => money(row.baseAmount) },
-    { key: 'factor', label: 'Factor' },
-    { key: 'calculatedAmount', label: 'Amount', value: row => row.calculatedAmount, render: row => money(row.calculatedAmount) }
-  ]} /></section>
+    { key: 'componentCode', label: 'Component', render: row => <>{row.componentName}<small>{row.componentCode}</small></>, exportValue: row => `${row.componentCode} ${row.componentName}` },
+    { key: 'formulaUsed', label: 'Calculation rule', wrap: true },
+    { key: 'baseAmount', label: 'Starting amount', value: row => row.baseAmount, render: row => money(row.baseAmount) },
+    { key: 'factor', label: 'Multiplier', render: row => <span title={row.factor === 1 ? 'Full starting amount' : undefined}>×{row.factor}</span> },
+    { key: 'calculatedAmount', label: 'Result', value: row => row.calculatedAmount, render: row => money(row.calculatedAmount) }
+    ]} /></details>
+  </section>
 }
 
 function isAdjustmentComponent(component: Component) {

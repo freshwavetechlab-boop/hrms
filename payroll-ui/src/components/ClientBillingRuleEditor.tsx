@@ -43,7 +43,7 @@ export default function ClientBillingRuleEditor({ rule, lines, components, clien
   }
   const commissions = lines.filter(line => line.headerId === rule.id && line.lineType.toLowerCase() === 'commission' && line.isActive)
   const existing = commissions.length === 1 ? commissions[0] : undefined
-  const editable = !commissions.length || (existing?.rateType === 'Percent' && existing.rateValue >= 0 && existing.rateValue <= 100 && ['Basic Pay', 'Billable Salary', 'Salary Component'].includes(existing.baseType))
+  const editable = !commissions.length || (existing?.rateType === 'Percent' && existing.rateValue >= 0 && existing.rateValue <= 100 && ['Basic Pay', 'Billable Salary', 'Salary Component', 'Monthly CTC'].includes(existing.baseType))
   const savedCode = existing?.baseType === 'Salary Component' ? existing.matchValue : ''
   const componentOptions = billingComponentOptions(components, savedCode)
   const basicOption = componentOptions.find(option => option.value.toUpperCase() === 'BASIC' && !option.disabled)
@@ -51,7 +51,10 @@ export default function ClientBillingRuleEditor({ rule, lines, components, clien
     ...option, value: existing?.baseType === 'Basic Pay' && option === basicOption ? 'Basic Pay' : `component:${option.value}`,
   }))
   if (!basicOption && existing?.baseType === 'Basic Pay') chargeBases.push({ value: 'Basic Pay', label: 'Basic Pay (saved rule)', disabled: true })
-  chargeBases.push({ value: 'Billable Salary', label: 'Billable Salary', disabled: false })
+  chargeBases.push(
+    { value: 'Monthly CTC', label: 'Monthly CTC', disabled: false },
+    { value: 'Billable Salary', label: 'Billable Salary', disabled: false },
+  )
   const initial = {
     ...rule, clientId: rule.clientId || undefined, workLocationId: rule.workLocationId || undefined,
     effectiveFrom: rule.effectiveFrom.slice(0, 10), effectiveTo: rule.effectiveTo?.slice(0, 10),
@@ -62,7 +65,8 @@ export default function ClientBillingRuleEditor({ rule, lines, components, clien
   async function save(values: RuleFields) {
     if (pending.current) return
     let serviceCharge: BillingServiceCharge | undefined
-    const baseType = values.chargeBase === 'Billable Salary' || values.chargeBase === 'Basic Pay' ? values.chargeBase : 'Salary Component'
+    const baseType = values.chargeBase === 'Billable Salary' || values.chargeBase === 'Basic Pay' || values.chargeBase === 'Monthly CTC'
+      ? values.chargeBase : 'Salary Component'
     const componentCode = baseType === 'Salary Component' ? values.chargeBase?.slice('component:'.length) : undefined
     if (editable && values.ratePercent != null && (!existing || existing.rateValue !== values.ratePercent
       || existing.baseType !== baseType || (componentCode && existing.matchValue !== componentCode) || existing.taxApplicable !== values.taxApplicable)) {
@@ -113,7 +117,7 @@ export default function ClientBillingRuleEditor({ rule, lines, components, clien
       </Form.Item>
       {editable ? <>
         <Row gutter={12}>
-          <Col span={15}><Form.Item label="Service charge base" name="chargeBase" tooltip="Choose a processed salary component or the total of rule lines included in Billable Salary."
+          <Col span={15}><Form.Item label="Service charge base" name="chargeBase" tooltip="Monthly CTC uses the full monthly CTC for the payroll period. You can also choose a processed salary component or Billable Salary."
             dependencies={['ratePercent']} rules={[({ getFieldValue }) => ({ required: !rule.id || getFieldValue('ratePercent') != null, message: 'Select a service charge base.' })]}>
             <Select showSearch optionFilterProp="label" options={chargeBases} placeholder="Select a salary component or base" />
           </Form.Item></Col>

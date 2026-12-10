@@ -60,6 +60,9 @@ export async function getRegisterPayslipPdf(payRunId: number, employeeId: number
 export async function previewPayslipDesignPdf(request: SavePayslipDesignRequest, options: ApiOptions = {}): Promise<ApiResult<PayslipPdf | null>> {
   return requestPayslipPdf('/api/payslip-designs/preview-pdf', { ...options, method: 'POST', body: JSON.stringify({ ...request, reviewed: false }) }, 'payslip-design-sample.pdf')
 }
+export function previewStandardPayslipPdf(template: PayslipPresentation, options: ApiOptions = {}) {
+  return requestPayslipPdf('/api/payslip-designs/preview-pdf', { ...options, method: 'POST', body: JSON.stringify({ template }) }, 'payslip-design-sample.pdf')
+}
 async function requestPayslipPdf(path: string, options: ApiOptions, fallbackFileName: string): Promise<ApiResult<PayslipPdf | null>> {
   try {
     const response = await apiRequest(path, { loader: false, toast: false, timeoutMs: 120000, ...options })

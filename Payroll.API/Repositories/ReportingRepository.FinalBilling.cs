@@ -12,26 +12,43 @@ public partial class ReportingRepository
     private static readonly string[] FinalOptionalColumns = ["Department", "Present Days", "LOP Days", "Total Deductions", "Bank Name"];
     internal sealed record BillingIdentifiers(int IdentifierEmployeeId, string? BankAccountNo, string? IfscCode, string? UanNumber, string? EsicNumber, string? BankName);
 
+    // Prefer the captured CTC. Recurring inputs use the version that existed when the run was calculated.
+    private const string BillingMonthlyCtcSql = """
+        ROUND(COALESCE(
+            (SELECT CAST(JSON_UNQUOTE(JSON_EXTRACT(t.InputJson,'$.nativeCurrencyContext.annualCtc')) AS DECIMAL(18,2))
+             FROM payroll_calculation_traces t WHERE t.PayRunId=r.Id AND t.EmployeeId=p.EmployeeId
+             AND JSON_CONTAINS_PATH(t.InputJson,'one','$.nativeCurrencyContext.annualCtc') LIMIT 1),
+            IF(h.ActionType='Closed Excel Salary', h.AnnualCtc, NULL),
+            CAST(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(rec.DataJson,'$.RecurringInputs.AnnualCtc')), 'null') AS DECIMAL(18,2)),
+            h.AnnualCtc,
+            IF(e.ClientId=p.ClientId AND e.UpdatedAt<=COALESCE(r.ProcessingCompletedAt,r.CreatedAt)
+                AND NOT EXISTS (SELECT 1 FROM employee_it0008_basic_pay v WHERE v.ClientId=p.ClientId AND v.EmployeeId=p.EmployeeId),
+               e.AnnualCtc,NULL)) / 12,2)
+        """;
+
+    private const string BillingCtcHistoryJoins = """
+        LEFT JOIN employee_it0008_basic_pay h ON h.Id=(
+            SELECT s.Id FROM employee_it0008_basic_pay s WHERE s.EmployeeId=p.EmployeeId AND s.ClientId=p.ClientId
+            AND s.EffectiveFrom<=LAST_DAY(CONCAT(r.PayPeriod,'-01'))
+            AND (s.EffectiveTo IS NULL OR s.EffectiveTo>=CAST(CONCAT(r.PayPeriod,'-01') AS DATE))
+            AND s.CreatedAt<=COALESCE(r.ProcessingCompletedAt,r.CreatedAt)
+            ORDER BY s.EffectiveFrom DESC,s.Id DESC LIMIT 1)
+        LEFT JOIN employee_infotype_records rec ON rec.Id=(
+            SELECT rev.Id FROM employee_infotype_records rev WHERE rev.EmployeeId=p.EmployeeId AND rev.ClientId=p.ClientId
+            AND rev.InfotypeCode='0008' AND rev.ActionType='Recurring Salary Input'
+            AND rev.CreatedAt<=COALESCE(r.ProcessingCompletedAt,r.CreatedAt)
+            ORDER BY rev.CreatedAt DESC,rev.Id DESC LIMIT 1)
+        """;
+
     private static async Task<List<BillingEmployeeRow>> ReadFinalBillingEmployeesAsync(MySqlConnection db,
-        MySqlTransaction transaction, ReportFilter filter, DateTime periodStart)
+        MySqlTransaction transaction, ReportFilter filter)
     {
-        // Recurring inputs can apply to a historical run calculated today. Read the revision
-        // that existed during calculation, while closed Excel salaries keep their dated CTC.
         var sql = $"""
             SELECT r.Id PayRunId, r.PayPeriod, r.RunName, r.RunType, r.Status, p.Id PayRunEmployeeId, p.EmployeeId,
                    p.EmployeeCode, p.EmployeeName, p.Department, p.PresentDays, p.PayableDays, p.GrossPay,
                    p.StatutoryDeductions, p.OneTimeEarnings, p.OneTimeDeductions, p.NetPay, p.ClientName,
                    CAST(COALESCE(w.Id,0) AS SIGNED) WorkLocationId, COALESCE(w.Name,'') WorkLocationName,
-                   ROUND(COALESCE(
-                      (SELECT CAST(JSON_UNQUOTE(JSON_EXTRACT(t.InputJson,'$.nativeCurrencyContext.annualCtc')) AS DECIMAL(18,2))
-                       FROM payroll_calculation_traces t WHERE t.PayRunId=r.Id AND t.EmployeeId=p.EmployeeId
-                       AND JSON_CONTAINS_PATH(t.InputJson,'one','$.nativeCurrencyContext.annualCtc') LIMIT 1),
-                      IF(h.ActionType='Closed Excel Salary', h.AnnualCtc, NULL),
-                      CAST(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(rec.DataJson,'$.RecurringInputs.AnnualCtc')), 'null') AS DECIMAL(18,2)),
-                      h.AnnualCtc,
-                      IF(e.UpdatedAt<=COALESCE(r.ProcessingCompletedAt,r.CreatedAt)
-                          AND NOT EXISTS (SELECT 1 FROM employee_it0008_basic_pay v WHERE v.ClientId=p.ClientId AND v.EmployeeId=p.EmployeeId),
-                         e.AnnualCtc,NULL)) / 12,2) MonthlyCtc,
+                   {BillingMonthlyCtcSql} MonthlyCtc,
                    CAST(COALESCE(({PayRunRepository.SavedEmployeePayrollDivisorSql("r.Id", "p.EmployeeId")}), r.TotalWorkingDays) AS SIGNED) TotalDays,
                    p.EmployeeId IdentifierEmployeeId, NULLIF(TRIM(payment.BankAccountNo),'') BankAccountNo,
                    NULLIF(TRIM(payment.IfscCode),'') IfscCode, NULLIF(TRIM(personal.UanNumber),'') UanNumber,
@@ -41,16 +58,7 @@ public partial class ReportingRepository
             LEFT JOIN employees e ON e.Id=p.EmployeeId AND e.ClientId=p.ClientId
             LEFT JOIN employeepaymentdetails payment ON payment.EmployeeId=e.Id
             LEFT JOIN employeepersonaldetails personal ON personal.EmployeeId=e.Id
-            LEFT JOIN employee_it0008_basic_pay h ON h.Id=(
-                SELECT s.Id FROM employee_it0008_basic_pay s WHERE s.EmployeeId=p.EmployeeId AND s.ClientId=p.ClientId
-                AND s.EffectiveFrom<=@PeriodEnd AND (s.EffectiveTo IS NULL OR s.EffectiveTo>=@PeriodStart)
-                AND s.CreatedAt<=COALESCE(r.ProcessingCompletedAt,r.CreatedAt)
-                ORDER BY s.EffectiveFrom DESC,s.Id DESC LIMIT 1)
-            LEFT JOIN employee_infotype_records rec ON rec.Id=(
-                SELECT rev.Id FROM employee_infotype_records rev WHERE rev.EmployeeId=p.EmployeeId AND rev.ClientId=p.ClientId
-                AND rev.InfotypeCode='0008' AND rev.ActionType='Recurring Salary Input'
-                AND rev.CreatedAt<=COALESCE(r.ProcessingCompletedAt,r.CreatedAt)
-                ORDER BY rev.CreatedAt DESC,rev.Id DESC LIMIT 1)
+            {BillingCtcHistoryJoins}
             LEFT JOIN employee_it0001_org_assignment a ON a.Id=(
                 SELECT org.Id FROM employee_it0001_org_assignment org WHERE org.EmployeeId=p.EmployeeId AND org.ClientId=p.ClientId
                 AND org.EffectiveFrom<=DATE(COALESCE(r.ProcessingCompletedAt,r.CreatedAt))
@@ -66,8 +74,7 @@ public partial class ReportingRepository
             """;
         var employees = (await db.QueryAsync<BillingEmployeeRow, BillingIdentifiers, BillingEmployeeRow>(sql,
             (employee, identifiers) => employee with { Identifiers = identifiers }, new { filter.ClientId, filter.Month, filter.PayRunId,
-            filter.Department, filter.EmployeeId, PeriodStart = periodStart,
-            PeriodEnd = periodStart.AddMonths(1).AddDays(-1) }, transaction, splitOn: nameof(BillingIdentifiers.IdentifierEmployeeId))).AsList();
+                filter.Department, filter.EmployeeId }, transaction, splitOn: nameof(BillingIdentifiers.IdentifierEmployeeId))).AsList();
         if (employees.Count == 0) return employees;
         var savedSites = (await db.QueryAsync<(int RowId, int SiteId, string Name)>("""
             SELECT DISTINCT p.Id, part.SiteId, COALESCE(w.Name,CONCAT('#',part.SiteId))

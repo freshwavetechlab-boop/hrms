@@ -19,6 +19,16 @@ public sealed class ClientBillingRuleEditorTests
     }
 
     [Fact]
+    public void Accepts_monthly_ctc_for_new_and_existing_service_charges()
+    {
+        var charge = BasicCharge with { BaseType = ClientBillingServiceCharge.MonthlyCtcBase };
+        Assert.Empty(ClientBillingRepository.ValidateServiceCharge(charge, []));
+        Assert.Empty(ClientBillingRepository.ValidateServiceCharge(charge with { LineId = 8 }, [ExistingCharge]));
+        var saved = new ClientBillingCostRuleLine { Id = 8, BaseType = charge.BaseType, RateType = "Percent" };
+        Assert.Empty(ClientBillingRepository.ValidateServiceCharge(charge with { LineId = 8, RatePercent = 1.48m }, [saved]));
+    }
+
+    [Fact]
     public void Component_based_charge_requires_a_code_and_can_be_edited_on_the_same_line()
     {
         var charge = BasicCharge with { BaseType = ClientBillingServiceCharge.SalaryComponentBase };
@@ -58,7 +68,7 @@ public sealed class ClientBillingRuleEditorTests
     [Fact]
     public void Rejects_unknown_bases_and_unrepresentable_rates()
     {
-        Assert.NotEmpty(ClientBillingRepository.ValidateServiceCharge(BasicCharge with { BaseType = "Monthly CTC" }, []));
+        Assert.NotEmpty(ClientBillingRepository.ValidateServiceCharge(BasicCharge with { BaseType = "Annual CTC" }, []));
         foreach (var rate in new[] { -0.01m, 100.001m, 2.12345m })
             Assert.NotEmpty(ClientBillingRepository.ValidateServiceCharge(BasicCharge with { RatePercent = rate }, []));
     }

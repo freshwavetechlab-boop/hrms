@@ -7,13 +7,14 @@ namespace Payroll.API.Services;
 public static class NativePayslipDesignService
 {
     public const string Theme = "Excel Payslip";
+    public const string StandardTheme = "Excel Layout";
     public static readonly string[] InfoTokens = ["DESIGNATION", "DEPARTMENT", "GRADE", "WORK_LOCATION", "JOINING_DATE", "EMAIL", "MOBILE", "UAN", "ESIC", "PAN", "AADHAAR", "BANK_ACCOUNT", "BANK_NAME", "IFSC", "ADDRESS", "SAVED_MONTHLY_GROSS", "CURRENT_ANNUAL_CTC", "PAYROLL_DAYS", "PRESENT_DAYS", "PAYABLE_DAYS"];
     public static readonly (string Label,string Token)[] SupplementalFields=[("Designation","DESIGNATION"),("Department","DEPARTMENT"),("Grade","GRADE"),("Work Location","WORK_LOCATION"),("Email","EMAIL"),("Phone","MOBILE"),("Annual CTC","CURRENT_ANNUAL_CTC")];
     internal static bool SourceKeepsMappedZeroRows(bool simpleLayout) => !simpleLayout;
-    internal static ExcelPayslipPdfPresentationOptions Presentation(PayslipDesignProfile profile, PayslipDesignTemplate template,
+    internal static ExcelPayslipPdfPresentationOptions Presentation(PayslipDesignProfile? profile, PayslipDesignTemplate template,
         NativeCurrencyFrozenRow? currency = null) => new()
     {
-        ShowLogo = template.ShowLogo, ShowClient = template.ShowClient, KeepMappedZeroRows = profile.KeepMappedZeroRows,
+        ShowLogo = template.ShowLogo, ShowClient = template.ShowClient, KeepMappedZeroRows = profile?.KeepMappedZeroRows ?? false,
         ExplicitSimpleInformation = true, Footer = template.Note,
         NativeEmployerTotal = currency?.Lines.Where(line => LineKind(line.Category) == "employer").Sum(line => line.AccountedEarned)
     };
@@ -34,7 +35,7 @@ public static class NativePayslipDesignService
             if(category.Equals("Summary",StringComparison.OrdinalIgnoreCase))continue;
             if(LineKind(category)=="")throw new InvalidOperationException($"Saved payroll component {code} has an unsupported financial category; no amount was silently omitted.");
             if(string.IsNullOrWhiteSpace(code))throw new InvalidOperationException("A saved payroll component has no stable code.");
-            lines.Add(new(code,category,Number(value,"monthlyAmount"),Number(value,"amount")));
+            lines.Add(new(code,category,Number(value,"monthlyAmount"),Number(value,"amount")) { Name = Text(value, "Name") });
         }
         return lines;
     }
@@ -43,9 +44,32 @@ public static class NativePayslipDesignService
     {
         ValidateProfile(profile,template);
         if(!NativePayslipDesignScope.Applies(profile,data.Month))throw new InvalidOperationException("This source design does not apply to the saved payroll month.");
-        if (data.ClientId != profile.ClientId || data.EmployeeId <= 0) throw new InvalidOperationException("The saved payroll and payslip design belong to different clients.");
+        return ProjectFields(profile.Fields, template, data);
+    }
+
+    internal static List<PayslipDesignField> DefaultFields(IEnumerable<PayslipDesignCode> codes)
+    {
+        var fields = new List<PayslipDesignField>();
+        foreach (var (label, token) in new[] { ("Designation", "DESIGNATION"), ("Work Location", "WORK_LOCATION"),
+            ("Payroll days", "PAYROLL_DAYS"), ("Payable days", "PAYABLE_DAYS"), ("Bank Account", "BANK_ACCOUNT"), ("IFSC", "IFSC") })
+            fields.Add(new() { SourceColumn = fields.Count, Label = label, Kind = "info", InfoToken = token });
+        foreach (var code in codes.Where(code => LineKind(code.Category) != ""))
+            fields.Add(new() { SourceColumn = fields.Count, Label = code.Name, Kind = LineKind(code.Category), NativeCode = code.Code });
+        return fields;
+    }
+
+    internal static ExcelPayslipRow ProjectStandard(PayslipDesignTemplate template, NativePayslipDesignData data)
+    {
+        var codes = data.Lines.DistinctBy(line => (line.Code, LineKind(line.Category)))
+            .Select(line => new PayslipDesignCode(line.Code, string.IsNullOrWhiteSpace(line.Name) ? line.Code : line.Name, line.Category));
+        return ProjectFields(DefaultFields(codes), template, data);
+    }
+
+    private static ExcelPayslipRow ProjectFields(IReadOnlyList<PayslipDesignField> fields, PayslipDesignTemplate template, NativePayslipDesignData data)
+    {
+        if (data.ClientId != template.ClientId || data.EmployeeId <= 0) throw new InvalidOperationException("The saved payroll and payslip design belong to different clients.");
         if (data.Status is not ("Approved" or "Partially Paid" or "Paid")) throw new InvalidOperationException("Only approved payroll can use the final payslip design.");
-        var mapped = profile.Fields.Where(f => f.Kind != "info").Select(f => (f.Kind,f.NativeCode)).ToHashSet();
+        var mapped = fields.Where(f => f.Kind != "info").Select(f => (f.Kind,f.NativeCode)).ToHashSet();
         foreach (var line in data.Lines.Where(line => line.Amount != 0))
             if (!mapped.Contains((LineKind(line.Category),line.Code))) throw new InvalidOperationException($"Saved component {line.Code} is not mapped in this payslip design. Review the presentation mapping before downloading.");
         var earnings=data.Lines.Where(l=>LineKind(l.Category)=="earning").Sum(l=>l.Amount);
@@ -53,7 +77,7 @@ public static class NativePayslipDesignService
         if (decimal.Round(earnings-data.Gross,2)!=0 || decimal.Round(deductions-data.Deductions,2)!=0 || decimal.Round(data.Gross-data.Deductions-data.NetPay,2)!=0)
             throw new InvalidOperationException("Saved payroll component totals do not reconcile with the approved payslip. No source salary was substituted.");
         var row=new ExcelPayslipRow { Id=$"native-{data.EmployeeId}",EmployeeCode=data.EmployeeCode,EmployeeName=data.EmployeeName,NetPay=data.NetPay,DeclaredGross=data.Gross,DeclaredDeductions=data.Deductions };
-        foreach(var field in profile.Fields.Where(f=>f.Visible))
+        foreach(var field in fields.Where(f=>f.Visible))
         {
             if(field.Kind=="info")
             {

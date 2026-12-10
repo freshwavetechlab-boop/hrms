@@ -1242,7 +1242,8 @@ function previewDate(value: string) {
 }
 
 const employeeJoiningDate = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
-const employeeAnnualCtc = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 0, maximumFractionDigits: 2 })
+const employeeCtcAmount = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 0, maximumFractionDigits: 2 })
+const monthlyEmployeeCtc = (annualCtc: number) => Number(resolveEmployeeCtc(String(annualCtc), '').monthly || annualCtc / 12)
 
 type EmployeeContactTarget = 'mail' | 'manager-mail' | 'details' | 'password'
 
@@ -1346,6 +1347,8 @@ function EmployeeDirectory(p: { onEmployeesChanged: () => Promise<void>; loadDet
       <strong>{employeeName(row)}</strong>
     </span> },
     { key: 'designation', label: 'Designation' },
+    { key: 'monthlyCtc', label: 'Monthly CTC', width: 132, value: row => monthlyEmployeeCtc(row.annualCtc),
+      render: row => employeeCtcAmount.format(monthlyEmployeeCtc(row.annualCtc)) },
     managerColumn,
     workLocationColumn,
     { key: 'workEmail', label: 'Work Email' },
@@ -1355,7 +1358,7 @@ function EmployeeDirectory(p: { onEmployeesChanged: () => Promise<void>; loadDet
       return date ? employeeJoiningDate.format(new Date(date)) : '—'
     } },
     salaryTemplateColumn,
-    { key: 'annualCtc', label: 'Annual CTC', render: row => employeeAnnualCtc.format(row.annualCtc) },
+    { key: 'annualCtc', label: 'Annual CTC', render: row => employeeCtcAmount.format(row.annualCtc) },
     statusColumn,
   ]
   const cardColumns: Column<Employee>[] = [
@@ -1376,6 +1379,14 @@ function EmployeeDirectory(p: { onEmployeesChanged: () => Promise<void>; loadDet
     ]
   const columns = view === 'Table' ? tableColumns : cardColumns
   const extraSearchColumns = view === 'Table' ? cardColumns.filter(column => !tableColumns.some(visible => visible.key === column.key)) : undefined
+  const employeeCardExtra = (row: Employee) => <>
+    <dl className="employee-card-ctc">
+      <div><dt>Monthly CTC</dt><dd>{employeeCtcAmount.format(monthlyEmployeeCtc(row.annualCtc))}</dd></div>
+      <div><dt>Annual CTC</dt><dd>{employeeCtcAmount.format(row.annualCtc)}</dd></div>
+    </dl>
+    {row.lastWorkingDate ? <Space><Tag color="red">{row.employmentStatus}</Tag><span>Last working: {row.lastWorkingDate}</span></Space>
+      : <EmployeeMissingInformation additionalIssues={[...completion.additionalMissing(row), ...p.fieldExchange.fields.filter(field => field.field.isRequired && !p.fieldExchange.values[row.id]?.[field.code]).map(field => ({ infotype: field.infotypeCode, label: field.field.label }))]} employee={row} checkDocuments={checkDocuments} onOpen={infotype => p.onEdit(row, infotype)} />}
+  </>
   return <RecruitmentViewContext.Provider value={{ view, scope, namespace: 'employees.ui' }}>
     <PageHeaderPortal slot="employees-view-controls"><Space wrap><Segmented options={[{ label: 'Card view', value: 'Cards' }, { label: 'Table view', value: 'Table' }]} value={view} onChange={value => setView(value as RecruitmentView)} /><Checkbox checked={unassignedOnly} onChange={event => setUnassignedOnly(event.target.checked)}>Without salary template</Checkbox></Space></PageHeaderPortal>
     <PageHeaderPortal slot="employees-page-controls">{bulkSelectionEnabled ? completion.bulkActionFor(bulkEmployees) : completion.bulkAction}{bulkSelectionEnabled && bulkEmployees.length > 0 && <Space wrap>
@@ -1407,7 +1418,7 @@ function EmployeeDirectory(p: { onEmployeesChanged: () => Promise<void>; loadDet
       {completion.statusNotice}
       {p.dashboardFilters && <div className="employee-dashboard-scope"><Tag color="blue">{p.referenceContext ? 'Employee' : 'Dashboard'}: {p.dashboardFilters}</Tag><Button size="small" onClick={p.clearDashboard}>{p.referenceContext ? 'Show all employees' : 'Clear dashboard filter'}</Button></div>}
       <div className="recruitment-workspace-surface"><div className="recruitment-workspace-content">
-        <RecruitmentRecordList rowSelection={bulkSelectionEnabled ? bulkSelection : completion.rowSelection} selection={bulkSelectionEnabled ? row => <Checkbox checked={selectedIds.has(Number(row.id))} disabled={!canSelectEmployee(row)} onChange={event => toggleEmployee(row, event.target.checked)}>Select</Checkbox> : completion.selection} rowClassName={row => row.lastWorkingDate ? 'employee-exit-record' : ''} selectOnlyMatching={bulkSelectionEnabled} selectAllDescription={bulkSelectionEnabled ? 'Select all matching employees' : 'Select all matching employees with missing information, email and ESS access'} cardExtra={row => row.lastWorkingDate ? <Space><Tag color="red">{row.employmentStatus}</Tag><span>Last working: {row.lastWorkingDate}</span></Space> : <EmployeeMissingInformation additionalIssues={[...completion.additionalMissing(row), ...p.fieldExchange.fields.filter(field => field.field.isRequired && !p.fieldExchange.values[row.id]?.[field.code]).map(field => ({ infotype: field.infotypeCode, label: field.field.label }))]} employee={row} checkDocuments={checkDocuments} onOpen={infotype => p.onEdit(row, infotype)} />} key={scope + ':' + p.dashboardKey} rows={directoryRows} onVisibleRowsChange={rows => { matchingRows.current = rows }} columns={columns} extraSearchColumns={extraSearchColumns} title={row => (row.firstName + ' ' + row.lastName).trim() || row.employeeCode} subtitle={row => row.employeeCode + ' / ' + (row.designation || 'Designation not mapped')} exportFileName="employees" onExcelExport={p.onExcelExport} searchPlaceholder="Search by employee name, code, department or email" searchValue={p.dashboardKey ? dashboardSearch : savedSearch} onSearchChange={p.dashboardKey ? setDashboardSearch : setSearch} hiddenCardColumns={['employeeName', 'employeeCode', 'designation']} cardTitlePrefix={employeeMailbox} cardAvatar={row => employeePhoto(row, 38)} cardSummaryColumns={['reportingManagerName', 'salaryTemplate', 'workLocationName', 'department', 'employmentType', 'skillCategory']}
+        <RecruitmentRecordList rowSelection={bulkSelectionEnabled ? bulkSelection : completion.rowSelection} selection={bulkSelectionEnabled ? row => <Checkbox checked={selectedIds.has(Number(row.id))} disabled={!canSelectEmployee(row)} onChange={event => toggleEmployee(row, event.target.checked)}>Select</Checkbox> : completion.selection} rowClassName={row => row.lastWorkingDate ? 'employee-exit-record' : ''} selectOnlyMatching={bulkSelectionEnabled} selectAllDescription={bulkSelectionEnabled ? 'Select all matching employees' : 'Select all matching employees with missing information, email and ESS access'} cardExtra={employeeCardExtra} key={scope + ':' + p.dashboardKey} rows={directoryRows} onVisibleRowsChange={rows => { matchingRows.current = rows }} columns={columns} extraSearchColumns={extraSearchColumns} title={row => (row.firstName + ' ' + row.lastName).trim() || row.employeeCode} subtitle={row => row.employeeCode + ' / ' + (row.designation || 'Designation not mapped')} exportFileName="employees" onExcelExport={p.onExcelExport} searchPlaceholder="Search by employee name, code, department or email" searchValue={p.dashboardKey ? dashboardSearch : savedSearch} onSearchChange={p.dashboardKey ? setDashboardSearch : setSearch} hiddenCardColumns={['employeeName', 'employeeCode', 'designation']} cardTitlePrefix={employeeMailbox} cardAvatar={row => employeePhoto(row, 38)} cardSummaryColumns={['reportingManagerName', 'salaryTemplate', 'workLocationName', 'department', 'employmentType', 'skillCategory']}
           filters={['location', 'department', 'designation', 'employmentType', 'skillCategory'].map(key => ({ key, label: ({ location: 'Work location', department: 'Department', designation: 'Designation', employmentType: 'Employee type', skillCategory: 'Employee category' } as Record<string, string>)[key], value: (row: Employee) => workforceValue(row, key as typeof workforceFields[number], p.locations) }))}
           actionsWidth={canManagePasswords ? (wideScreen ? 400 : 190) : canManage ? 300 : 190} actions={row => <span className="row-actions">
             <Button size="small" icon={<IdcardOutlined aria-hidden />} aria-label={`All Details for ${row.employeeCode}`} onClick={() => openProfile(row, 'details')}>All Details</Button>
@@ -1443,16 +1454,21 @@ function EmployeeDirectory(p: { onEmployeesChanged: () => Promise<void>; loadDet
   </RecruitmentViewContext.Provider>
 }
 
-function AnnualCtcInput(p: { value: number; onChange: (value: number) => void }) {
-  const [text, setText] = useState(String(p.value))
-  useEffect(() => { setText(String(p.value)) }, [p.value])
-  return <input inputMode="decimal" value={text} onChange={event => {
-    const [whole, ...fraction] = event.target.value.replace(/[^\d.]/g, '').split('.')
-    const next = whole + (fraction.length ? '.' + fraction.join('') : '')
-    setText(next)
-    const amount = Number(next)
-    p.onChange(Number.isFinite(amount) ? amount : 0)
-  }} />
+function EmployeeCtcInput({ label, annualCtc, onChange, disabled }: {
+  label: 'Annual CTC' | 'Monthly CTC'; annualCtc: number; onChange: (annual: number) => void; disabled: boolean
+}) {
+  const [draft, setDraft] = useState<{ text: string; annualCtc: number } | null>(null)
+  const displayAmount = label === 'Monthly CTC' ? monthlyEmployeeCtc(annualCtc) : annualCtc
+  return <input inputMode="decimal" aria-label={label} disabled={disabled} value={draft?.annualCtc === annualCtc ? draft.text : String(displayAmount)}
+    onBlur={() => setDraft(null)} onChange={event => {
+      const text = event.currentTarget.value
+      if (text === '.') { setDraft({ text, annualCtc }); return }
+      const result = label === 'Monthly CTC' ? resolveEmployeeCtc('', text) : resolveEmployeeCtc(text, '')
+      if (result.issues.length) return
+      const annual = Number(result.annual.replaceAll(',', ''))
+      setDraft({ text, annualCtc: annual })
+      if (annual !== annualCtc) onChange(annual)
+    }} />
 }
 
 function BasicPayAmountInput({ label, value, units = 1, onChange }: { label: string; value: string; units?: number; onChange?: (value: string) => void }) {
@@ -1577,7 +1593,9 @@ function EmployeePanel(p: { dirty: boolean; saving: boolean; saveError: string; 
       ? <EmployeeBasicPayHistoryPreview key={historicalPay.id} record={historicalPay} templates={p.templates} components={p.salaryComponents} onBack={returnToCurrentPay} />
       : <div className="employee-salary-panel" tabIndex={-1} ref={currentPayPanel}>
       {!assignedTemplate && <Alert showIcon type="warning" message={unavailableAssignment ? `Assigned salary template #${salaryAssignment} is unavailable for this client` : 'Salary template not assigned'} description={unavailableAssignment ? 'Existing salary data is retained. Choose a template available for this client, or select No template assigned to clear the link.' : salaryTemplates.length ? 'Existing Basic Pay and Annual CTC are retained. Select a salary template when you are ready to bind it.' : 'Existing Basic Pay and Annual CTC are retained. Create a salary template for this client, then select it here.'} />}
-      <div className="employee-salary-controls"><F l="Salary template"><Select className="app-search-select" aria-label="Salary template" aria-invalid={unavailableAssignment} showSearch optionFilterProp="label" value={salaryAssignment && salaryAssignment !== '0' ? salaryAssignment : ''} onChange={p.applyStructure} options={[{ value: '', label: 'No template assigned' }, ...(unavailableAssignment ? [{ value: salaryAssignment, label: `Unavailable assigned template (#${salaryAssignment})`, disabled: true }] : []), ...salaryTemplates.map(item => ({ value: String(item.id), label: item.name }))]} /></F><F l="Annual CTC"><AnnualCtcInput value={p.employee.annualCtc} onChange={p.applyCtc} /></F>
+      <div className="employee-salary-controls"><F l="Salary template"><Select className="app-search-select" aria-label="Salary template" aria-invalid={unavailableAssignment} showSearch optionFilterProp="label" value={salaryAssignment && salaryAssignment !== '0' ? salaryAssignment : ''} onChange={p.applyStructure} options={[{ value: '', label: 'No template assigned' }, ...(unavailableAssignment ? [{ value: salaryAssignment, label: `Unavailable assigned template (#${salaryAssignment})`, disabled: true }] : []), ...salaryTemplates.map(item => ({ value: String(item.id), label: item.name }))]} /></F>
+        <F l="Annual CTC"><EmployeeCtcInput label="Annual CTC" annualCtc={p.employee.annualCtc} onChange={p.applyCtc} disabled={p.saving} /></F>
+        <F l="Monthly CTC"><EmployeeCtcInput label="Monthly CTC" annualCtc={p.employee.annualCtc} onChange={p.applyCtc} disabled={p.saving} /></F>
         <F l="Preview month"><input type="month" value={payPeriod} aria-invalid={calendarDays === null} onChange={event => { setPreviewMonth(event.target.value); setPayableDaysInput(undefined) }} /></F>
         <F l="Payable days"><input type="number" inputMode="decimal" min={0} max={payrollDays} step={0.01} value={payableDaysText} aria-invalid={!validDays} onChange={event => setPayableDaysInput(event.target.value)} /></F>
       </div>
@@ -1605,7 +1623,7 @@ function EmployeePanel(p: { dirty: boolean; saving: boolean; saveError: string; 
               {dailyRate && <small>12 × {payrollDays}-day equivalent</small>}</div>
             <output aria-label={`${component.name} calculated amount`}>{calculated !== undefined && Number.isFinite(calculated) ? `Rs ${calculated.toLocaleString('en-IN', { maximumFractionDigits: 2 })}` : '—'}</output>
           </div>
-        }) : <p className="employee-salary-empty">Select a client and salary template, then enter Annual CTC to calculate the salary breakup.</p>}
+        }) : <p className="employee-salary-empty">Select a salary template to preview the salary breakup for this CTC.</p>}
       </div>
     </div>)}
     {p.employeeInfotype === '0009' && <div className="grid"><F l="Bank"><input value={payment.bankName || ''} onChange={event => setPayment('bankName', event.target.value)} /></F><F l="Account no"><input value={payment.bankAccountNo || ''} onChange={event => setPayment('bankAccountNo', event.target.value)} /></F><F l="IFSC"><input value={payment.ifscCode || ''} onChange={event => setPayment('ifscCode', event.target.value)} /></F><F l="Payment mode"><Sel v={payment.paymentMode || ''} set={value => setPayment('paymentMode', value)} a={['Bank Transfer', 'Cheque', 'Cash']} /></F></div>}

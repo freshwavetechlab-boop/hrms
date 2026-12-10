@@ -42,12 +42,7 @@ public sealed partial class PayslipDesignRepository
         await using var tx = await db.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, isReadOnly: true);
         var codes = await ClientSalaryCodesAsync(db, tx, clientId);
         var templateCodes = await ClientSalaryCodesAsync(db, tx, clientId, templateOnly: true);
-        var fields = new List<PayslipDesignField>();
-        foreach (var (label, token) in new[] { ("Designation", "DESIGNATION"), ("Work Location", "WORK_LOCATION"),
-            ("Payroll days", "PAYROLL_DAYS"), ("Payable days", "PAYABLE_DAYS"), ("Bank Account", "BANK_ACCOUNT"), ("IFSC", "IFSC") })
-            fields.Add(new() { SourceColumn = fields.Count, Label = label, Kind = "info", InfoToken = token });
-        foreach (var code in templateCodes.Where(code => NativePayslipDesignService.LineKind(code.Category) != ""))
-            fields.Add(new() { SourceColumn = fields.Count, Label = code.Name, Kind = NativePayslipDesignService.LineKind(code.Category), NativeCode = code.Code });
+        var fields = NativePayslipDesignService.DefaultFields(templateCodes);
         var hash = CorePayrollPayslipDesign.SchemaHash(clientId, fields, false, true);
         var tokens = NativePayslipMonthlyComponentInformation.CatalogueTokens(codes,
             configuration.GetValue<bool>(NativePayslipMonthlyComponentInformation.WriterFlag));

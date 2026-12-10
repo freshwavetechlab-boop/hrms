@@ -94,7 +94,10 @@ public sealed class PayslipDesignProfile
     public string RequestHash { get; set; } = "";
     public int ReviewedBy { get; set; }
 }
-public sealed record NativePayslipDesignLine(string Code, string Category, decimal MonthlyAmount, decimal Amount);
+public sealed record NativePayslipDesignLine(string Code, string Category, decimal MonthlyAmount, decimal Amount)
+{
+    public string Name { get; init; } = "";
+}
 public sealed class NativePayslipDesignData
 {
     internal int NativeRowId { get; set; }

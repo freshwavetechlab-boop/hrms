@@ -32,7 +32,7 @@ export function billingServiceChargeSummary(lines: ClientBillingCostRuleLine[], 
     if (component && components.some(item => item !== component && item.name.trim().toLowerCase() === base.toLowerCase())) {
       base = `${base} (${component.code})`
     }
-  } else if (!['billable salary', 'employer cost', 'gross pay', 'net pay'].includes(base.toLowerCase())) {
+  } else if (!['billable salary', 'employer cost', 'gross pay', 'net pay', 'monthly ctc'].includes(base.toLowerCase())) {
     return 'Custom calculation'
   }
   if (base && rateType === 'percent' && Number.isFinite(charge.rateValue)) return `${charge.rateValue}% on ${base}`

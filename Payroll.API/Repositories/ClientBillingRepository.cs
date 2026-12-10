@@ -478,23 +478,27 @@ VALUES (@ClientId,@WorkLocationId,@RateCardType,@RateType,@Value,@TaxInclusive,@
 
     internal static string ValidateServiceCharge(ClientBillingServiceCharge charge, List<ClientBillingCostRuleLine> activeCommissions)
     {
-        if (charge.BaseType is not ("Basic Pay" or "Billable Salary" or SalaryComponentBase)) return "Select a valid service charge base.";
+        if (!IsSimpleServiceChargeBase(charge.BaseType)) return "Select a valid service charge base.";
         if (charge.BaseType == SalaryComponentBase && string.IsNullOrWhiteSpace(charge.ComponentCode)) return "Select a salary component for the service charge.";
         if (charge.RatePercent is < 0 or > 100 || decimal.Round(charge.RatePercent, 4) != charge.RatePercent)
             return "Enter a service charge between 0 and 100 with up to four decimal places.";
         if (charge.LineId == 0 && activeCommissions.Count == 0) return "";
         if (activeCommissions.Count == 1 && charge.LineId == activeCommissions[0].Id && charge.LineId > 0
-            && activeCommissions[0].RateType == "Percent" && activeCommissions[0].BaseType is "Basic Pay" or "Billable Salary" or SalaryComponentBase) return "";
+            && activeCommissions[0].RateType == "Percent" && IsSimpleServiceChargeBase(activeCommissions[0].BaseType)) return "";
         return "The service charge lines changed or use a custom calculation. Refresh and review the rule lines.";
     }
+
+    private static bool IsSimpleServiceChargeBase(string baseType) =>
+        baseType is "Basic Pay" or "Billable Salary" or SalaryComponentBase or MonthlyCtcBase;
 
     static string ValidateAdvancedLine(ClientBillingCostRuleLine row)
     {
         if (row.HeaderId <= 0) return "Select a rule header.";
         if (!AdvancedLineTypes.Contains(row.LineType)) return "Select a valid line type.";
         if (!AdvancedRateTypes.Contains(row.RateType)) return "Select a valid rate type.";
-        if (!AdvancedBaseTypes.Contains(row.BaseType) && !(row.LineType == "Commission" && row.RateType == "Percent" && row.BaseType is "Basic Pay" or SalaryComponentBase)) return "Select a valid base type.";
+        if (!AdvancedBaseTypes.Contains(row.BaseType) && !(row.LineType == "Commission" && row.RateType == "Percent" && IsSimpleServiceChargeBase(row.BaseType))) return "Select a valid base type.";
         if (row.BaseType == SalaryComponentBase && (string.IsNullOrWhiteSpace(row.MatchValue) || row.RateValue > 100 || decimal.Round(row.RateValue, 4) != row.RateValue)) return "Select a salary component and enter a percentage between 0 and 100 with up to four decimal places.";
+        if (row.BaseType == MonthlyCtcBase && (row.RateValue > 100 || decimal.Round(row.RateValue, 4) != row.RateValue)) return "Enter a service charge between 0 and 100 with up to four decimal places.";
         if (row.LineType is not ("Base Amount" or "Fixed Charge" or "Commission") && string.IsNullOrWhiteSpace(row.MatchValue)) return "Match value is required.";
         if (row.RateValue < 0) return "Rate value cannot be negative.";
         return "";

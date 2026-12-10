@@ -173,8 +173,11 @@ ON DUPLICATE KEY UPDATE IsEnabled=TRUE,SettingsJson=VALUES(SettingsJson)",new{te
         var template=await db.QueryFirstOrDefaultAsync<PayslipDesignTemplate>(@"SELECT * FROM paysliptemplates WHERE Active=TRUE AND (ClientId=@ClientId OR ClientId=0)
 ORDER BY CASE WHEN ClientId=@ClientId THEN 0 ELSE 1 END,Id DESC LIMIT 1",new{ClientId=clientId},tx);
         await RequireReferenceProfileBeforeFallbackAsync(db,tx,clientId,payRunId,template);
-        if(template is null || template.Theme!=NativePayslipDesignService.Theme)return null;
-        var profile=await ReadProfileAsync(db,clientId,template.Id,tx)??throw new InvalidOperationException("Review and save this client's Excel Payslip design in Settings first.");
+        if (template is null || template.ClientId != clientId ||
+            template.Theme is not (NativePayslipDesignService.Theme or NativePayslipDesignService.StandardTheme)) return null;
+        var profile = template.Theme == NativePayslipDesignService.StandardTheme ? null :
+            await ReadProfileAsync(db,clientId,template.Id,tx) ?? throw new InvalidOperationException("Review and save this client's Excel Payslip design in Settings first.");
+        var precision = profile?.AmountDecimalPlaces ?? 2;
         var saved=await db.QuerySingleOrDefaultAsync<NativeRow>(@"SELECT p.Id NativeRowId,p.EmployeeId,p.ClientId,e.EmployeeCode,TRIM(CONCAT(e.FirstName,' ',e.LastName)) EmployeeName,
 COALESCE(c.Name,'') ClientName,r.PayPeriod Month,r.Status,p.GrossPay+p.OneTimeEarnings Gross,p.StatutoryDeductions+p.OneTimeDeductions Deductions,p.NetPay,p.MonthlyGross,p.PresentDays,p.PayableDays,r.TotalWorkingDays,p.DetailsJson,
 COALESCE(e.Designation,'') Designation,COALESCE(e.Department,'') Department,COALESCE(e.Grade,'') Grade,COALESCE(e.AnnualCtc,0) CurrentAnnualCtc,COALESCE(e.WorkEmail,'') Email,COALESCE(e.DateOfJoining,'') JoiningDate,
@@ -186,26 +189,33 @@ LEFT JOIN worklocations w ON w.Id=e.WorkLocationId AND w.ClientId=p.ClientId
 LEFT JOIN employeepersonaldetails pd ON pd.EmployeeId=e.Id LEFT JOIN employeepaymentdetails pay ON pay.EmployeeId=e.Id
 WHERE p.ClientId=@ClientId AND p.PayRunId=@PayRunId AND p.EmployeeId=@EmployeeId AND p.IsSkipped=FALSE AND r.Status IN ('Approved','Partially Paid','Paid')",new{ClientId=clientId,PayRunId=payRunId,EmployeeId=employeeId},tx);
         if(saved is null)return null;
-        NativePayslipDesignService.ValidateProfile(profile,template);
-        if(!NativePayslipDesignScope.Applies(profile,saved.Month))return null;
+        if (profile is not null)
+        {
+            NativePayslipDesignService.ValidateProfile(profile,template);
+            if (!NativePayslipDesignScope.Applies(profile,saved.Month)) return null;
+        }
+        var payrollDays = profile is null
+            ? SavedPayrollAttendancePresentation.PayrollDays(saved.DetailsJson,clientId,employeeId,saved.Month,saved.PresentDays,saved.PayableDays) ?? saved.TotalWorkingDays
+            : saved.TotalWorkingDays;
         string Number(decimal value)=>value.ToString("0.############################",CultureInfo.InvariantCulture);
         var data=new NativePayslipDesignData { NativeRowId=saved.NativeRowId,ClientId=clientId,EmployeeId=employeeId,EmployeeCode=saved.EmployeeCode,EmployeeName=saved.EmployeeName,ClientName=saved.ClientName,Month=saved.Month,Status=saved.Status,
             Gross=saved.Gross,Deductions=saved.Deductions,NetPay=saved.NetPay,Lines=NativePayslipDesignService.ReadLines(saved.DetailsJson),Information=new() {
                 ["DESIGNATION"]=saved.Designation,["DEPARTMENT"]=saved.Department,["GRADE"]=saved.Grade,["CURRENT_ANNUAL_CTC"]=Number(saved.CurrentAnnualCtc),["WORK_LOCATION"]=saved.WorkLocation,["EMAIL"]=saved.Email,["JOINING_DATE"]=saved.JoiningDate,
                 ["MOBILE"]=saved.Mobile,["UAN"]=saved.Uan,["ESIC"]=saved.Esic,["PAN"]=saved.Pan,["AADHAAR"]=saved.Aadhaar,["ADDRESS"]=saved.Address,["BANK_ACCOUNT"]=saved.BankAccount,["BANK_NAME"]=saved.BankName,["IFSC"]=saved.Ifsc,
-                ["SAVED_MONTHLY_GROSS"]=Number(saved.MonthlyGross),["PAYROLL_DAYS"]=Number(saved.TotalWorkingDays),["PRESENT_DAYS"]=saved.PresentDays.HasValue?Number(saved.PresentDays.Value):"Not supplied",["PAYABLE_DAYS"]=Number(saved.PayableDays) } };
-        var currency=await new PayRunRepository(configuration,new TaxEngineRepository(configuration),nativeCurrencyProtector:protector)
+                ["SAVED_MONTHLY_GROSS"]=Number(saved.MonthlyGross),["PAYROLL_DAYS"]=Number(payrollDays),["PRESENT_DAYS"]=saved.PresentDays.HasValue?Number(saved.PresentDays.Value):"Not supplied",["PAYABLE_DAYS"]=Number(saved.PayableDays) } };
+        var currency=profile is null ? null : await new PayRunRepository(configuration,new TaxEngineRepository(configuration),nativeCurrencyProtector:protector)
             .ReadNativeCurrencyStageAsync(db,tx,clientId,payRunId,employeeId);
-        var row=await ProjectWithFrozenReferenceInformationAsync(db,tx,profile,template,data,currency,payRunId);
+        var row = profile is null ? NativePayslipDesignService.ProjectStandard(template,data)
+            : await ProjectWithFrozenReferenceInformationAsync(db,tx,profile,template,data,currency,payRunId);
         if(template.ShowYtd)
         {
             var ytd=await db.QuerySingleAsync<Ytd>(@"SELECT COALESCE(SUM(p.GrossPay+p.OneTimeEarnings),0) Gross,COALESCE(SUM(p.StatutoryDeductions+p.OneTimeDeductions),0) Deductions,COALESCE(SUM(p.NetPay),0) NetPay
 FROM payrunemployees p JOIN payruns r ON r.Id=p.PayRunId AND r.ClientId=p.ClientId WHERE p.EmployeeId=@EmployeeId AND p.ClientId=@ClientId AND p.IsSkipped=FALSE
 AND r.PayPeriod<=@Month AND LEFT(r.PayPeriod,4)=LEFT(@Month,4) AND r.Status IN ('Approved','Partially Paid','Paid')",new{EmployeeId=employeeId,ClientId=clientId,saved.Month},tx);
-            row.Information.AddRange(new[]{new ExcelPayslipText { Label="YTD earnings",Value=ExcelPayslipPdfService.Amount(ytd.Gross,profile.AmountDecimalPlaces) },new ExcelPayslipText { Label="YTD deductions",Value=ExcelPayslipPdfService.Amount(ytd.Deductions,profile.AmountDecimalPlaces) },new ExcelPayslipText { Label="YTD net pay",Value=ExcelPayslipPdfService.Amount(ytd.NetPay,profile.AmountDecimalPlaces) }});
+            row.Information.AddRange(new[]{new ExcelPayslipText { Label="YTD earnings",Value=ExcelPayslipPdfService.Amount(ytd.Gross,precision) },new ExcelPayslipText { Label="YTD deductions",Value=ExcelPayslipPdfService.Amount(ytd.Deductions,precision) },new ExcelPayslipText { Label="YTD net pay",Value=ExcelPayslipPdfService.Amount(ytd.NetPay,precision) }});
         }
-        var batch=new ExcelPayslipBatch { ClientId=clientId,ClientName=saved.ClientName,Month=saved.Month,SimpleLayout=profile.SimpleLayout };
-        var bytes=pdf.Create(batch,[row],amountDecimalPlaces:profile.AmountDecimalPlaces,presentation:NativePayslipDesignService.Presentation(profile,template,currency));
+        var batch=new ExcelPayslipBatch { ClientId=clientId,ClientName=saved.ClientName,Month=saved.Month,SimpleLayout=profile?.SimpleLayout ?? false };
+        var bytes=pdf.Create(batch,[row],amountDecimalPlaces:precision,presentation:NativePayslipDesignService.Presentation(profile,template,currency));
         var code=new string(saved.EmployeeCode.Where(ch=>char.IsLetterOrDigit(ch)||ch is '-' or '_').ToArray());
         await tx.CommitAsync();return new(bytes,$"payslip-{code}-{saved.Month}.pdf");
     }

@@ -6,6 +6,19 @@
 .employee-record-workspace .recruitment-record-card .recruitment-record-selection { grid-column: 3; grid-row: 1; }
 .employee-record-workspace .recruitment-record-card .recruitment-record-actions { grid-column: 2 / -1; grid-row: auto; max-width: none; }
 .employee-record-workspace .row-actions { flex-wrap: wrap; min-width: 0; }
+.employee-card-ctc {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  width: min(100%, 340px);
+  margin: 8px 0 6px;
+  border: 1px solid #e8e5f4;
+  border-radius: 9px;
+  background: #f8f7fc;
+}
+.employee-card-ctc > div { min-width: 0; padding: 7px 10px; }
+.employee-card-ctc > div + div { border-inline-start: 1px solid #e8e5f4; }
+.employee-card-ctc dt { color: #5b6174; font-size: 11px; }
+.employee-card-ctc dd { margin: 2px 0 0; color: #24204b; font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .employee-record-workspace .employee-table-name { display: flex; align-items: center; gap: 8px; }
 .employee-record-workspace .employee-table-name > :first-child { flex-shrink: 0; }
 .employee-record-workspace .candidate-card-title { flex-wrap: nowrap; }

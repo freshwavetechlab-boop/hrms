@@ -98,7 +98,8 @@ public sealed partial class PayslipDesignRepository
     public async Task<PayslipDesignTemplate> SavePresentationAsync(PayslipDesignTemplate template, AuthUser actor)
     {
         if (!CanManage(actor, template.ClientId)) throw new UnauthorizedAccessException();
-        if (template.Id < 0 || template.Theme is not ("Classic" or "Modern" or "Compact") || template.Note is null || template.Note.Length > 1000)
+        if (template.Id < 0 || template.Theme is not ("Classic" or "Modern" or "Compact" or NativePayslipDesignService.StandardTheme)
+            || template.Note is null || template.Note.Length > 1000)
             throw new InvalidOperationException("Use a supported payslip theme and footer before saving.");
 
         await using var db = Db();

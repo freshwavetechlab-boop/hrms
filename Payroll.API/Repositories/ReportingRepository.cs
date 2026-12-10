@@ -424,7 +424,7 @@ ORDER BY r.CreatedAt DESC",
         ReportFilter filter, bool final, InvoiceLedger? ledger = null)
     {
         var periodDate = DateTime.TryParse($"{filter.Month}-01", out var parsed) ? parsed.Date : DateTime.Today;
-        var employees = final ? await ReadFinalBillingEmployeesAsync(db, transaction, filter, periodDate) : (await db.QueryAsync<BillingEmployeeRow>(@"
+        var employees = final ? await ReadFinalBillingEmployeesAsync(db, transaction, filter) : (await db.QueryAsync<BillingEmployeeRow>($@"
 SELECT r.Id AS PayRunId,
        r.PayPeriod,
        r.RunName,
@@ -444,13 +444,14 @@ SELECT r.Id AS PayRunId,
        p.NetPay,
        c.Name AS ClientName,
        CAST(COALESCE(e.WorkLocationId,0) AS SIGNED) AS WorkLocationId,
-       COALESCE(w.Name,'All locations') AS WorkLocationName, CAST(NULL AS DECIMAL(18,2)) AS MonthlyCtc,
+       COALESCE(w.Name,'All locations') AS WorkLocationName, {BillingMonthlyCtcSql} AS MonthlyCtc,
        CAST(r.TotalWorkingDays AS SIGNED) AS TotalDays
 FROM payruns r
 JOIN payrunemployees p ON p.PayRunId=r.Id AND p.IsSkipped=FALSE
 LEFT JOIN employees e ON e.Id=p.EmployeeId
 LEFT JOIN clients c ON c.Id=r.ClientId
 LEFT JOIN worklocations w ON w.Id=e.WorkLocationId
+{BillingCtcHistoryJoins}
 WHERE r.ClientId=@ClientId
   AND (@PayRunId IS NULL OR r.Id=@PayRunId)
   AND (@PayRunId IS NOT NULL OR r.PayPeriod=@Month)
@@ -662,6 +663,9 @@ ORDER BY SortOrder, ComponentCode;", new { EmployeeRowIds = employeeRowIds }, tr
     {
         if (rule.BaseType.Equals(ClientBillingServiceCharge.SalaryComponentBase, StringComparison.OrdinalIgnoreCase))
             return ComponentAmount(lines, rule.MatchValue);
+        if (rule.BaseType.Equals(ClientBillingServiceCharge.MonthlyCtcBase, StringComparison.OrdinalIgnoreCase))
+            return employee.MonthlyCtc ?? throw new InvalidOperationException(
+                $"Monthly CTC is unavailable for {employee.EmployeeCode} in {employee.PayPeriod}. Review the saved payroll CTC before calculating the service charge.");
         if (rule.BaseType.Equals("Basic Pay", StringComparison.OrdinalIgnoreCase))
             return lines.Where(line => line.Category.Equals("Earning", StringComparison.OrdinalIgnoreCase)
                 && line.ComponentCode.Equals("BASIC", StringComparison.OrdinalIgnoreCase)).Sum(line => line.Amount);

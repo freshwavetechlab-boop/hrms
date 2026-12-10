@@ -23,6 +23,10 @@ test('legacy Basic Pay and Billable Salary keep their own basis, including zero 
   assert.equal(summary([{ ...fee, baseType: 'Billable Salary', rateValue: 0 }], components), '0% on Billable Salary')
 })
 
+test('reports the percentage on Monthly CTC without a component code', () => {
+  assert.equal(summary([{ ...fee, baseType: 'Monthly CTC', matchValue: '' }], []), '1.48% on Monthly CTC')
+})
+
 test('counts active commission lines only', () => {
   assert.equal(summary([], components), 'No service charge')
   assert.equal(summary([{ ...fee, isActive: false }, { ...fee, lineType: 'Fixed Charge' }], components), 'No service charge')

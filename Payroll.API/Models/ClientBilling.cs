@@ -86,4 +86,5 @@ public sealed record ClientBillingServiceCharge(long LineId, string BaseType,
     [property: JsonRequired] decimal RatePercent, [property: JsonRequired] bool TaxApplicable, string? ComponentCode = null)
 {
     public const string SalaryComponentBase = "Salary Component";
+    public const string MonthlyCtcBase = "Monthly CTC";
 }

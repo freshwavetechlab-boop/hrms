@@ -28,6 +28,30 @@ public sealed class NativePayslipDesignTests
     {using var pdf=PdfReader.Open(new MemoryStream(bytes),PdfDocumentOpenMode.Import);Assert.Single(pdf.Pages.Cast<object>());return Encoding.Latin1.GetString(pdf.Pages[0].Contents.CreateSingleContent().Stream.UnfilteredValue);}
 
     [Fact]
+    public void Standard_layout_renders_approved_lines_and_paise_without_a_saved_design()
+    {
+        var template = Template();
+        template.Theme = NativePayslipDesignService.StandardTheme;
+        template.ShowBank = false;
+        var data = Data();
+        data.Lines[0] = data.Lines[0] with { Name = "Basic salary" };
+        var row = NativePayslipDesignService.ProjectStandard(template, data);
+        Assert.Equal(data.NetPay, row.NetPay);
+        Assert.Equal(data.Gross, row.DeclaredGross);
+        Assert.Equal(data.Deductions, row.DeclaredDeductions);
+        Assert.Equal("Basic salary", row.Earnings[0].Label);
+        Assert.DoesNotContain(row.Information, field => field.Label == "Bank Account");
+
+        var batch = new ExcelPayslipBatch { ClientId = data.ClientId, ClientName = data.ClientName, Month = data.Month };
+        var bytes = new ExcelPayslipPdfService().Create(batch, [row], amountDecimalPlaces: 2,
+            presentation: NativePayslipDesignService.Presentation(null, template));
+        var content = Content(bytes);
+        Assert.Contains("Basic salary", content);
+        Assert.Contains("Employer Contributions", content);
+        Assert.DoesNotContain("001234567890", content);
+    }
+
+    [Fact]
     public void Actual_pdf_reuses_source_renderer_with_identical_content_plan_and_preserves_zero_and_employer_rows()
     {
         var template=Template();var profile=Profile();var data=Data();

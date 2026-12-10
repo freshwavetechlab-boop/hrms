@@ -77,6 +77,28 @@ public class ClientBillingFinalReportTests
     }
 
     [Fact]
+    public void Monthly_ctc_fee_uses_the_regular_payroll_ctc_once_across_payrolls()
+    {
+        var regular = Employee with { PayableDays = 13 };
+        var extra = Employee with { PayRunId = 2, PayRunEmployeeId = 12, RunType = "Off Cycle", MonthlyCtc = 20000 };
+        var actual = Run([regular, extra], [Line(11, "BASIC", "Basic", 8000), Line(12, "BONUS", "Bonus", 100)],
+            rules: [Rule(1, "Component Category", "Earning"), Rule(2, "Commission", "Service Charge", "Monthly CTC", "Percent", 2)]);
+        Assert.Equal(14000m, actual.Row["Monthly CTC"]);
+        Assert.Equal(280m, actual.Row["Service Charge"]);
+        Assert.Equal(1508.40m, actual.Row["GST"]);
+        Assert.Equal(9888.40m, actual.Row["Invoice"]);
+    }
+
+    [Fact]
+    public void Monthly_ctc_fee_distinguishes_zero_from_missing_ctc()
+    {
+        var fee = Rule(1, "Commission", "Service Charge", "Monthly CTC", "Percent", 2);
+        Assert.Equal(0m, Run([Employee with { MonthlyCtc = 0 }], [], rules: [fee]).Row["Service Charge"]);
+        var error = Assert.Throws<InvalidOperationException>(() => Run([Employee with { MonthlyCtc = null }], [], rules: [fee]));
+        Assert.Contains("Monthly CTC is unavailable for TEST001", error.Message);
+    }
+
+    [Fact]
     public void Custom_invoice_adds_the_selected_payroll_components_and_displayed_fee_and_gst()
     {
         var lines = new List<BillingComponentLine>

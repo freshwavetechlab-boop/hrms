@@ -2,6 +2,7 @@ import type { PayslipDesignCatalog, PayslipDesignCode, PayslipDesignField, Paysl
 import type { Component, PayslipTemplate, Structure } from '../types/payroll'
 
 export const excelPayslipTheme = 'Excel Payslip'
+export const standardPayslipTheme = 'Excel Layout'
 function existingMonthlyInformationCode(token: string, codes: readonly PayslipDesignCode[]): string | null {
   const match = /^COMPONENT_MONTHLY:([A-Za-z][A-Za-z0-9_]{0,79})$/.exec(token)
   const matches = match ? codes.filter(component => component.code === match[1]) : []

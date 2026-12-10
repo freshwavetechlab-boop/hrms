@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { Alert, Spin } from 'antd'
-import { getPayslipDesign, previewPayslipDesignPdf } from '../services/payslipService'
+import { getPayslipDesign, previewPayslipDesignPdf, previewStandardPayslipPdf } from '../services/payslipService'
 import type { Component, Org, PayslipTemplate } from '../types/payroll'
 import { money } from '../utils/salary'
 import PdfCanvasPreview from './PdfCanvasPreview'
@@ -44,6 +44,26 @@ export function SavedPayslipDesignSample({ clientId, templateId }: { clientId: n
   if (error) return <Alert type="error" showIcon message={error} />
   if (!pdf) return <div className="local-pdf-loading" role="status"><Spin />Loading saved design…</div>
   return <PdfCanvasPreview blob={pdf} title="Saved payslip design preview" />
+}
+
+export function StandardPayslipSample({ template }: { template: PayslipTemplate }) {
+  const key = JSON.stringify({ ...template, clientId: Number(String(template.clientId).split(':')[0]) })
+  const [preview, setPreview] = useState<{ key: string; pdf?: Blob; error?: string }>()
+  useEffect(() => {
+    const controller = new AbortController()
+    const timer = setTimeout(async () => {
+      const result = await previewStandardPayslipPdf(JSON.parse(key), { signal: controller.signal })
+      if (!controller.signal.aborted) {
+        setPreview(result.ok && result.data ? { key, pdf: result.data.blob }
+          : { key, error: result.error || 'Unable to preview the Excel layout.' })
+      }
+    }, 250)
+    return () => { clearTimeout(timer); controller.abort() }
+  }, [key])
+
+  if (preview?.key !== key) return <div className="local-pdf-loading" role="status"><Spin />Loading Excel layout…</div>
+  if (preview.error) return <Alert type="error" showIcon message={preview.error} />
+  return preview.pdf && <PdfCanvasPreview blob={preview.pdf} title="Excel layout preview" />
 }
 
 export function LegacyPayslipSample({ template, org, clientName, annualCtc, components }: {
