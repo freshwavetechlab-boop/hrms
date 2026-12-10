@@ -59,9 +59,17 @@ public partial class EmployeeRepository
  AND a.ActionType='{BulkSalaryAction}' AND a.EffectiveFrom=h.EffectiveFrom
  AND a.FieldName='Salary input version' AND a.NewValue=CAST(h.Id AS CHAR)))";
     internal sealed record SalaryInputColumn(int Index, string Id, string Header);
-    internal sealed record BulkSalaryPatch(string TemplateId, DateTime From, decimal? AnnualCtc, Dictionary<string, decimal> Inputs, bool AssignmentOnly = false, bool ForceSalaryDefaults = false, bool IsPolicy = false, bool IsRecurring = false)
+    internal sealed record BulkSalaryPatch(string TemplateId, DateTime From, decimal? AnnualCtc, Dictionary<string, decimal> Inputs, bool AssignmentOnly = false, bool ForceSalaryDefaults = false, bool IsPolicy = false, bool IsRecurring = false, bool MasterAmounts = false)
     {
         public bool NewHireDefaults => !AssignmentOnly && AnnualCtc is null && Inputs.Count == 0;
+        public bool ImportedMonthlyOnly { get; init; }
+        public decimal? ChangedMasterCtc(decimal annual)
+        {
+            if (!MasterAmounts || !AnnualCtc.HasValue) return AnnualCtc;
+            if (ImportedMonthlyOnly && decimal.Round(annual / 12m, 2, MidpointRounding.AwayFromZero) == AnnualCtc.Value / 12m)
+                return null;
+            return annual == AnnualCtc ? null : AnnualCtc;
+        }
     }
     internal sealed record BulkSalaryRule(string TemplateId, int ClientId, string ClientRef, string ComponentId,
         string Code, string Name, string CalculationType, string Formula)
@@ -128,6 +136,26 @@ WHERE s.Id IN @Ids AND s.Active=TRUE AND c.Active=TRUE";
         var policy = HasHeader(map, policyHeader);
         var applyMode = Cell(row, map, SalaryApplyMode);
         var recurring = applyMode.Equals("Recurring", StringComparison.OrdinalIgnoreCase);
+        if (IsMasterAmountsSheet(map, columns))
+        {
+            var entry = Cell(row, map, EntryLevelCtc);
+            var current = ReadImportAnnualCtc(row, map);
+            if (entry.Length == 0 && current is null) return null;
+            if (Cell(row, map, "Salary Template Id").Length > 0 || Cell(row, map, "Salary Template").Length > 0 || Cell(row, map, "Salary Json").Length > 0)
+                throw new InvalidOperationException("Import the master CTC amounts separately from a salary template assignment.");
+            var amounts = new Dictionary<string, decimal>();
+            if (entry.Length > 0)
+            {
+                var candidates = rules[""].ToList();
+                if (candidates.Count != 1 || !candidates[0].Editable)
+                    throw new InvalidOperationException("Set up one active, fixed Entry Level CTC correction in Salary Components before importing this amount.");
+                amounts[candidates[0].ComponentId] = ReadSalaryComponentAmount(entry, EntryLevelCtc);
+            }
+            return new("", EmployeeEmploymentRules.Today, current, amounts, IsRecurring: true, MasterAmounts: true)
+                { ImportedMonthlyOnly = Cell(row, map, "Annual CTC").Length == 0 };
+        }
+        if (Cell(row, map, EntryLevelCtc).Length > 0)
+            throw new InvalidOperationException("Import Entry Level CTC in the Employee Master sheet separately from advanced salary mappings.");
         if (applyMode.Length > 0 && (!recurring || assignmentOnly || policy || Cell(row, map, SalaryInputDate).Length > 0))
             throw new InvalidOperationException("Use Recurring salary apply mode without Salary Effective From or template-only assignment controls.");
         if (policy && (!assignmentOnly || HasHeader(map, SalaryInputDate) || !Cell(row, map, policyHeader).Equals("TRUE", StringComparison.OrdinalIgnoreCase)))
@@ -406,7 +434,7 @@ AND r.Status IN ('Approved','Partially Paid','Paid') AND e.IsSkipped=FALSE" + (f
         }
         if (!patch.IsRecurring || patch.TemplateId.Length > 0)
             Add("salaryTemplateId", "Salary Template Id", basis.SalaryStructureId ?? "", patch.TemplateId);
-        if (patch.AnnualCtc is { } annual) Add("annualCtc", "Annual CTC", ExcelMasterNumber(basis.AnnualCtc), ExcelMasterNumber(annual));
+        if (patch.ChangedMasterCtc(basis.AnnualCtc) is { } annual) Add("annualCtc", "Annual CTC", ExcelMasterNumber(basis.AnnualCtc), ExcelMasterNumber(annual));
         foreach (var rule in rules[patch.TemplateId].Where(rule => patch.Inputs.ContainsKey(rule.ComponentId)))
         {
             var existing = basis.SalaryComponents.Where(p => p.Key.Equals(rule.ComponentId, StringComparison.OrdinalIgnoreCase) ||
@@ -561,7 +589,7 @@ FROM employees e WHERE ClientId=@clientId AND Id IN @ids AND " + EmployeeEmploym
         List<List<string>> rows, Dictionary<string, int> map, List<Employee> employees, List<EmployeeImportPreflightRow> reviews, string importMode)
     {
         var hasRecurring = HasHeader(map, SalaryApplyMode);
-        if (!HasHeader(map, AssignSalaryOnly) && !HasHeader(map, SalaryInputDate) && !hasRecurring && !rows[0].Any(header => header.Contains(SalaryInputMarker, StringComparison.OrdinalIgnoreCase))) return;
+        if (!HasHeader(map, EntryLevelCtc) && !HasHeader(map, AssignSalaryOnly) && !HasHeader(map, SalaryInputDate) && !hasRecurring && !rows[0].Any(header => header.Contains(SalaryInputMarker, StringComparison.OrdinalIgnoreCase))) return;
         List<SalaryInputColumn> columns;
         try { columns = ReadSalaryInputColumns(rows[0]); }
         catch (InvalidOperationException error)
@@ -570,15 +598,16 @@ FROM employees e WHERE ClientId=@clientId AND Id IN @ids AND " + EmployeeEmploym
             return;
         }
         var templateIds = rows.Skip(1).Select(row => Cell(row, map, "Salary Template Id")).Where(id => id.Length > 0).Distinct().ToArray();
-        var rules = await ReadBulkSalaryRulesAsync(db, tx, clientId, templateIds);
+        var masterAmounts = IsMasterAmountsSheet(map, columns);
+        var rules = masterAmounts ? await MasterEntryRulesAsync(db, tx) : await ReadBulkSalaryRulesAsync(db, tx, clientId, templateIds);
         foreach (var template in rules) workbook.SalaryTemplateWitnesses[template.Key] = SalaryTemplateWitness(template);
         var employeesById = employees.ToDictionary(employee => employee.Id);
         var ids = reviews.SelectMany(review => (review.CandidateEmployees ?? []).Select(c => c.EmployeeId)
             .Append(review.MatchedEmployeeId ?? 0)).Where(id => id > 0).Distinct().ToArray();
         var isPolicy = HasHeader(map, AssignTemplatePolicy) || HasHeader(map, ApplyTemplateForward);
         var history = (isPolicy ? [] : await ReadBulkSalaryHistoryAsync(db, tx, clientId, ids)).ToLookup(item => item.EmployeeId);
-        var policies = isPolicy || hasRecurring ? await ReadTemplatePoliciesAsync(db, clientId, ids, tx) : [];
-        var recurring = isPolicy || hasRecurring ? await ReadRecurringSalaryAsync(db, tx, clientId, ids) : [];
+        var policies = isPolicy || hasRecurring || masterAmounts ? await ReadTemplatePoliciesAsync(db, clientId, ids, tx) : [];
+        var recurring = isPolicy || hasRecurring || masterAmounts ? await ReadRecurringSalaryAsync(db, tx, clientId, ids) : [];
         if (workbook.CleanupActor is not null)
         {
             if (templateIds.Length != 1)
@@ -691,7 +720,7 @@ FROM employees e WHERE ClientId=@clientId AND Id IN @ids AND " + EmployeeEmploym
         var patch = draft.SalaryPatch!;
         var ctcOnly = patch.IsRecurring && patch.TemplateId.Length == 0 && patch.Inputs.Count == 0 && patch.AnnualCtc.HasValue;
         var rules = ctcOnly ? new Dictionary<string, BulkSalaryRule>() :
-            (await ReadBulkSalaryRulesAsync(db, tx, employee.ClientId, [patch.TemplateId], true))[patch.TemplateId]
+            (patch.MasterAmounts ? await MasterEntryRulesAsync(db, tx, true) : await ReadBulkSalaryRulesAsync(db, tx, employee.ClientId, [patch.TemplateId], true))[patch.TemplateId]
                 .GroupBy(rule => rule.ComponentId).Where(group => group.Count() == 1).ToDictionary(group => group.Key, group => group.Single());
         if (!ctcOnly && (rules.Count == 0 || patch.Inputs.Keys.Any(id => !rules.TryGetValue(id, out var rule) || !rule.Editable)
             || !workbook.SalaryTemplateWitnesses.TryGetValue(patch.TemplateId, out var templateWitness)

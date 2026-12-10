@@ -13,11 +13,12 @@ public static class EmployeeFieldEndpoints
     public static void MapEmployeeFields(this WebApplication app)
     {
         var group = app.MapGroup("/api/employees/field-configuration");
-        group.MapGet("/catalog", async (int clientId, bool? includeValues, EmployeeAttributeRepository repository, HttpContext context) =>
+        group.MapGet("/catalog", async (int clientId, bool? includeValues, bool? includeMasterImportValues, EmployeeAttributeRepository repository, HttpContext context) =>
         {
             var user = User(context);
             if (!CanRead(user) || clientId <= 0 || user.ClientId.HasValue && user.ClientId != clientId) return Results.StatusCode(403);
-            return Results.Ok(await repository.ExchangeAsync(clientId, user, includeValues ?? true));
+            if (includeMasterImportValues == true && (!CanManage(user) || !SelectedClientAccess.Allows(user, clientId))) return Results.StatusCode(403);
+            return Results.Ok(await repository.ExchangeAsync(clientId, user, includeValues ?? true, includeMasterImportValues == true));
         });
         group.MapGet("/forms", async (int clientId, RecruitmentFormRepository repository, HttpContext context) =>
         {

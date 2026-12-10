@@ -36,8 +36,7 @@ function mount(clientId = 42, options = {}) {
     buildEmployeeTemplateDownload: value => {
       helperCalls.push(value)
       const selected=fields.filter(field=>!value.selectedFieldCodes || value.selectedFieldCodes.includes(field.code) || field.required)
-      return { fieldCount:selected.length,sheets:[{name:'Employees',rows:[selected.map(field=>field.header),...(value.operation==='update'?value.employees.filter(row=>row.clientId===value.clientId).map(row=>selected.map(field=>value.exchange.values[row.id]?.[field.code]||'')):[])]},
-        {name:'Instructions',rows:[['Mode',value.operation]]}] }
+      return { fieldCount:selected.length,sheets:[{name:'Employees',rows:[selected.map(field=>field.header),...(value.operation==='update'?value.employees.filter(row=>row.clientId===value.clientId).map(row=>selected.map(field=>value.exchange.values[row.id]?.[field.code]||'')):[])]}] }
     },
     buildXlsxBlob: sheets => { workbooks.push(sheets); return { sheets } }, saveBlob: (blob, filename) => downloads.push({ blob, filename }), notify: (...args) => notices.push(args),
   }
@@ -46,6 +45,7 @@ function mount(clientId = 42, options = {}) {
   const state = [], refs = []
   let stateIndex = 0, refIndex = 0, tree
   const componentDependencies = {
+    Grid: { useBreakpoint: () => ({ md: true }) }, RecruitmentViewContext: { Provider: "RecruitmentViewContext" },
     useAuthSession: () => ({ user: { id: 7, permissions: options.permissions ?? ['employees.manage'] } }),
     useEmployeeProfileCompletion: () => ({ bulkActionFor: () => null, openProfileSettings: options.openProfileSettings }), useSessionPreference: (_, value) => [value, () => {}],
     useMemo: build => build(), useRef: value => { const index = refIndex++; return refs[index] ??= { current: value } },
@@ -81,36 +81,36 @@ test('Excel template is available from Bulk tools and downloads a blank insert w
   assert.equal(view.bulkMenu.items.find(item => item.key === 'excel-template').label, 'Download Excel template')
   await view.bulkMenu.onClick({ key: 'excel-template' })
   assert.deepEqual(view.args, [[]], 'React MouseEvent must not become an import operation')
-  assert.equal(view.downloads[0].filename, 'employee-insert-selected-fields.xlsx')
+  assert.equal(view.downloads[0].filename, 'PLRS-Punjab-Land-Records-Society-employee-insert.xlsx')
   assert.deepEqual(view.workbooks[0][0].rows, [['Employee Code', 'Basic']], 'header template contains no employee rows')
-  assert.deepEqual(view.workbooks[0][1].rows[0], ['Mode', 'insert'])
+  assert.deepEqual(view.workbooks[0].map(sheet=>sheet.name), ['Employees'])
   assert.equal(view.list.onExcelExport, view.fullExport, 'saved-input record export keeps its separate handler')
 })
 
 test('runtime operation validation cannot place an event/object/invalid mode into a filename or select update accidentally', async () => {
   for (const operation of [undefined, null, { type: 'click' }, { toString: () => 'update' }, 'invalid', 'UPDATE', 1, true]) {
     const view = mount(); await view.actualDownload(operation)
-    assert.equal(view.downloads[0].filename, 'employee-insert-selected-fields.xlsx')
+    assert.equal(view.downloads[0].filename, 'PLRS-Punjab-Land-Records-Society-employee-insert.xlsx')
     assert.equal(view.workbooks[0][0].rows.length, 1)
   }
   const update = mount(); await update.actualDownload('update', ['Basic'])
-  assert.equal(update.downloads[0].filename, 'PLRS-employee-update-selected-fields.xlsx')
+  assert.equal(update.downloads[0].filename, 'PLRS-Punjab-Land-Records-Society-employee-update.xlsx')
   assert.deepEqual(update.workbooks[0][0].rows, [['Employee Code', 'Basic'], ['SYNTHETIC1', '13000']])
   const upsert = mount(); await upsert.actualDownload('upsert')
-  assert.equal(upsert.downloads[0].filename, 'employee-upsert-selected-fields.xlsx')
-  assert.deepEqual(upsert.workbooks[0][1].rows[0], ['Mode', 'upsert'])
+  assert.equal(upsert.downloads[0].filename, 'PLRS-Punjab-Land-Records-Society-employee-upsert.xlsx')
+  assert.deepEqual(upsert.workbooks[0].map(sheet=>sheet.name), ['Employees'])
 })
 
 test('update download follows the chosen client and falls back when its code or directory entry is missing', async () => {
   const second = mount(99)
   await second.actualDownload('update', ['Basic'])
-  assert.equal(second.downloads[0].filename, 'OTHER-employee-update-selected-fields.xlsx')
+  assert.equal(second.downloads[0].filename, 'OTHER-Other-client-employee-update.xlsx')
   const uncoded = mount(42, { clients: [{ id: 42, name: 'Example', code: '' }] })
   await uncoded.actualDownload('update', ['Basic'])
-  assert.equal(uncoded.downloads[0].filename, 'Example-employee-update-selected-fields.xlsx')
+  assert.equal(uncoded.downloads[0].filename, 'Example-employee-update.xlsx')
   const missing = mount(42, { clients: [] })
   await missing.actualDownload('update', ['Basic'])
-  assert.equal(missing.downloads[0].filename, 'Client-42-employee-update-selected-fields.xlsx')
+  assert.equal(missing.downloads[0].filename, 'Client-42-employee-update.xlsx')
 })
 
 test('missing client retains the existing disabled control and guarded downloader', async () => {
@@ -168,25 +168,26 @@ test('Employee Master Select all is available immediately and uses every matchin
   assert.equal(action(), undefined)
 })
 
-test('an empty client directory still uses its unique saved template for the insert download',async()=>{
+test('an empty client directory downloads employee fields without selecting a salary template',async()=>{
   const view=mount(42,{employees:[]});await view.actualDownload('insert')
-  assert.equal(view.downloads.length,1);assert.equal(view.helperCalls[0].template.id,81);assert.deepEqual(view.helperCalls[0].employees,[])
+  assert.equal(view.downloads.length,1);assert.equal(view.helperCalls[0].template,undefined);assert.deepEqual(view.helperCalls[0].employees,[])
   assert.deepEqual(view.workbooks[0][0].rows,[['Employee Code','Basic']]);assert.deepEqual(view.guides,[])
 })
 
-test('missing salary setup opens the guide and never downloads a misleading onboarding workbook',async()=>{
+test('missing salary setup still allows profile onboarding, and blocks only template-specific inputs',async()=>{
   const view=mount(42,{templates:[],employees:[]});await view.actualDownload('insert')
-  assert.deepEqual(view.guides,[42]);assert.deepEqual(view.downloads,[]);assert.deepEqual(view.calls,[])
+  assert.deepEqual(view.guides,[]);assert.equal(view.downloads.length,1);
+  await view.actualDownload('insert',['SALARY_INPUT:1']);assert.deepEqual(view.guides,[42]);assert.equal(view.downloads.length,1)
   const profile=mount(42,{templates:[]});await profile.actualDownload('update',['Basic'])
   assert.equal(profile.downloads.length,1,'an ordinary profile update still uses the existing static branch')
 })
 
 test('multiple saved templates require a choice and explicit foreign IDs are rejected',async()=>{
   const first={id:81,clientId:'42',active:true,name:'Main',lines:[{componentId:'1',value:'0'}]},second={...first,id:82,name:'Other'},foreign={...first,id:99,clientId:'99',name:'Foreign'}
-  const view=mount(42,{templates:[first,second,foreign],employees:[]});await view.actualDownload('insert')
+  const view=mount(42,{templates:[first,second,foreign],employees:[]});await view.actualDownload('insert',['SALARY_INPUT:1'])
   assert.deepEqual(view.downloads,[]);assert.equal(view.choices.length,1);assert.deepEqual(view.choices[0].templates.map(row=>row.id),[81,82]);assert.deepEqual(view.chosenIds,[undefined])
-  await view.actualDownload('insert',undefined,'99')
+  await view.actualDownload('insert',['SALARY_INPUT:1'],'99')
   assert.deepEqual(view.downloads,[]);assert.match(view.notices.at(-1)[0],/no longer available for this client/)
-  await view.actualDownload('insert',undefined,'82')
+  await view.actualDownload('insert',['SALARY_INPUT:1'],'82')
   assert.equal(view.downloads.length,1);assert.equal(view.helperCalls[0].template.id,82)
 })

@@ -53,6 +53,7 @@ export function validateSalaryComponent(row: Component, components: Component[],
       const values: Record<string, number> = Object.fromEntries(formulaValues.map(token => [token, 30]))
       for (const item of components.filter(item => item.active && item.id !== row.id))
         for (const token of [item.code, `${item.code}_MONTHLY`, `${item.code}_EARNED`]) values[token.toUpperCase()] = 1000
+      for (const token of tokens.filter(value => value.startsWith('SKILL_IS_'))) values[token] ??= 1
       try { evaluatePayrollFormula(source, values) } catch (error) { errors.push(error instanceof Error ? error.message : 'Invalid formula.') }
     }
     if (kind === 'Slab Based') {

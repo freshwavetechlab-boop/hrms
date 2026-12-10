@@ -17,6 +17,8 @@ export function TaxPage({ user }: { user: User }) {
   const [regime, setRegime] = useState<'Old' | 'New'>('New')
   const [sections, setSections] = useState<TaxDeclarationSection[]>([])
   const [message, setMessage] = useState('')
+  const [proofFiles, setProofFiles] = useState<Record<number, File>>({})
+  const [submitting, setSubmitting] = useState(false)
   const [tab, setTab] = useState<'Regime' | 'Planned' | 'Actual'>('Regime')
 
   const load = () => essApi.taxPortal().then(data => { setPortal(data); setRegime(data.selectedRegime || data.defaultRegime); setSections(data.sections); setState('ready') }).catch(() => setState('error'))
@@ -30,19 +32,32 @@ export function TaxPage({ user }: { user: User }) {
     await essApi.saveTaxRegime(regime).then(() => { setMessage('Regime selection saved.'); load() }).catch(error => setMessage(error.message))
   }
   const saveDeclarations = async (phase: 'Planned' | 'Actual', source: HTMLElement) => {
-    if (enabled && submissionInFlight.current) return
-    if (enabled) submissionInFlight.current = true
+    if (submissionInFlight.current) return
+    submissionInFlight.current = true
+    setSubmitting(true)
     setMessage('')
     const lines = sections.map(item => ({ sectionId: item.sectionId, amount: Number((phase === 'Actual' ? item.actualAmount : item.plannedAmount) || 0), remarks: item.remarks || '' }))
     try {
+      if (phase === 'Actual' && Object.keys(proofFiles).length) {
+        await essApi.saveTaxDeclarations(phase, lines, true)
+        const draft = await essApi.taxPortal()
+        for (const section of draft.sections) {
+          const file = proofFiles[section.sectionId]
+          if (!file) continue
+          if (!section.proofLineId) throw new Error(`Unable to prepare proof for ${section.code}. Retry the submission.`)
+          await essApi.uploadTaxProof(section.proofLineId, file)
+        }
+      }
       await essApi.saveTaxDeclarations(phase, lines)
+      if (phase === 'Actual') setProofFiles({})
       reward('submission', source)
-      setMessage(portal?.requiresApproval ? `${phase} declaration submitted for approval.` : `${phase} declaration saved.`)
+      setMessage(phase === 'Actual' || portal?.requiresApproval ? `${phase} declaration submitted for approval.` : `${phase} declaration saved.`)
       void load()
     } catch (error) {
       setMessage(error instanceof Error ? error.message : String(error))
     } finally {
-      if (enabled) submissionInFlight.current = false
+      submissionInFlight.current = false
+      setSubmitting(false)
     }
   }
   const updateSection = (sectionId: number, patch: Partial<TaxDeclarationSection>) => setSections(current => current.map(item => item.sectionId === sectionId ? { ...item, ...patch } : item))
@@ -81,26 +96,33 @@ export function TaxPage({ user }: { user: User }) {
         <div className="tax-adjustment-list">{portal.finalAdjustments.map(item => <span key={`${item.label}-${item.value}`}><b>{item.label}</b><em>{item.valueType === 'Percent' ? `${item.value}%` : `Rs ${money(item.value)}`}</em></span>)}{!portal.finalAdjustments.length && <small>No final adjustments configured.</small>}</div>
       </section>
     </div>}
-    {tab === 'Planned' && <DeclarationPanel portal={portal} sections={sections} phase="Planned" canEdit={portal.canSubmitPlanned} message={!portal.declarationRequired ? 'IT Declaration is not needed under New regime.' : portal.canSubmitPlanned ? 'Declare proposed investments for tax projection.' : portal.plannedDeclarationWindowOpen ? 'IT Declaration window is closed for the configured dates.' : 'Payroll has not opened IT Declaration yet.'} updateSection={updateSection} saveDeclarations={saveDeclarations} />}
-    {tab === 'Actual' && <DeclarationPanel portal={portal} sections={sections} phase="Actual" canEdit={portal.canSubmitActual} message={!portal.declarationRequired ? 'POI is not needed under New regime.' : portal.canSubmitActual ? 'Submit actual investment amounts and proof references for payroll review.' : portal.actualDeclarationWindowOpen ? 'POI window is closed for the configured dates.' : 'Payroll has not opened POI yet.'} updateSection={updateSection} saveDeclarations={saveDeclarations} />}
+    {tab === 'Planned' && <DeclarationPanel portal={portal} sections={sections} phase="Planned" canEdit={portal.canSubmitPlanned && !submitting} message={!portal.declarationRequired ? 'No declaration sections apply to your selected regime.' : portal.canSubmitPlanned ? 'Declare proposed investments for tax projection.' : portal.plannedDeclarationWindowOpen ? 'IT Declaration window is closed for the configured dates.' : 'Payroll has not opened IT Declaration yet.'} updateSection={updateSection} saveDeclarations={saveDeclarations} />}
+    {tab === 'Actual' && <DeclarationPanel portal={portal} sections={sections} phase="Actual" canEdit={portal.canSubmitActual && !submitting} message={!portal.declarationRequired ? 'No declaration sections apply to your selected regime.' : portal.canSubmitActual ? 'Attach supporting files and submit the amounts for payroll review.' : portal.actualDeclarationWindowOpen ? 'POI window is closed for the configured dates.' : 'Payroll has not opened POI yet.'} updateSection={updateSection} saveDeclarations={saveDeclarations} proofFiles={proofFiles} selectProof={(id, file) => setProofFiles(previous => {
+      const next = { ...previous }
+      if (file) next[id] = file
+      else delete next[id]
+      return next
+    })} />}
   </section>
 }
 
-function DeclarationPanel({ portal, sections, phase, canEdit, message, updateSection, saveDeclarations }: { portal: TaxPortal; sections: TaxDeclarationSection[]; phase: 'Planned' | 'Actual'; canEdit: boolean; message: string; updateSection: (sectionId: number, patch: Partial<TaxDeclarationSection>) => void; saveDeclarations: (phase: 'Planned' | 'Actual', source: HTMLElement) => void }) {
+function DeclarationPanel({ portal, sections, phase, canEdit, message, updateSection, saveDeclarations, proofFiles, selectProof }: { portal: TaxPortal; sections: TaxDeclarationSection[]; phase: 'Planned' | 'Actual'; canEdit: boolean; message: string; updateSection: (sectionId: number, patch: Partial<TaxDeclarationSection>) => void; saveDeclarations: (phase: 'Planned' | 'Actual', source: HTMLElement) => void; proofFiles?: Record<number, File>; selectProof?: (id: number, file?: File) => void }) {
   return <section className="tax-declaration-card">
       <h4>{phase === 'Planned' ? 'IT Declaration' : 'Proof of Investment'}</h4>
       <p>{message}{phase === 'Actual' && portal.poiProcessingMonth ? ` POI processing month: ${portal.poiProcessingMonth}.` : ''}</p>
       <div className="tax-phase-strip"><span className={phase === 'Planned' ? 'active' : ''}>Planned</span><span className={phase === 'Actual' ? 'active' : ''}>Actual</span></div>
       <div className="tax-declaration-list">
         {sections.map(item => <article key={item.sectionId}>
-          <div><b>{item.code} - {item.name}</b><span>{item.regime} regime / Limit {item.limitAmount ? `Rs ${money(item.limitAmount)}` : 'No limit'} / {item.proofRequired ? 'Proof required' : 'Proof optional'}</span></div>
+          <div><b>{item.code} - {item.name}</b><span>{item.regime} regime / Limit {item.limitAmount ? `Rs ${money(item.limitAmount)}` : 'No limit'} / {(item.proofRequired || portal.requireProofUpload) ? 'Proof required' : 'Proof optional'}</span></div>
           <input disabled={phase !== 'Planned' || !canEdit} value={String(item.plannedAmount || '')} onChange={event => updateSection(item.sectionId, { plannedAmount: Number(event.target.value.replace(/\D/g, '') || 0) })} placeholder="Planned amount" />
           <input disabled={phase !== 'Actual' || !canEdit} value={String(item.actualAmount || '')} onChange={event => updateSection(item.sectionId, { actualAmount: Number(event.target.value.replace(/\D/g, '') || 0) })} placeholder="Actual amount" />
-          <input disabled={!canEdit} value={item.remarks || ''} onChange={event => updateSection(item.sectionId, { remarks: event.target.value })} placeholder={phase === 'Actual' ? 'Proof/reference remarks' : 'Remarks'} />
+          <div><input disabled={!canEdit} value={item.remarks || ''} onChange={event => updateSection(item.sectionId, { remarks: event.target.value })} placeholder="Remarks" />
+            {phase === 'Actual' && <label><span>{proofFiles?.[item.sectionId]?.name || item.proofFileName || 'Attach proof (PDF, JPG or PNG)'}</span><input type="file" aria-label={`${item.code} proof`} disabled={!canEdit} accept=".pdf,.jpg,.jpeg,.png" onChange={event => selectProof?.(item.sectionId, event.target.files?.[0])} /></label>}
+          </div>
           <em>{item.status}</em>
         </article>)}
         {!sections.length && <div className="empty-work"><b>No declaration sections available.</b><span>{portal.declarationRequired ? `Payroll has not opened any sections for FY ${portal.financialYear}.` : 'Selected regime does not require investment declarations.'}</span></div>}
       </div>
-      <div className="tax-panel-footer"><span>{portal.requiresApproval ? 'Submission will go to payroll for approval.' : 'Submission will be accepted directly.'}</span><button type="button" disabled={!canEdit || !sections.length} onClick={event => saveDeclarations(phase, event.currentTarget)}>Submit {phase === 'Planned' ? 'IT Declaration' : 'POI'}</button></div>
+      <div className="tax-panel-footer"><span>{phase === 'Actual' || portal.requiresApproval || sections.some(item => item.requiresApproval) ? 'Payroll reviews submitted claims.' : 'Submission will be accepted directly.'}</span><button type="button" disabled={!canEdit || !sections.length} onClick={event => saveDeclarations(phase, event.currentTarget)}>Submit {phase === 'Planned' ? 'IT Declaration' : 'POI'}</button></div>
     </section>
 }

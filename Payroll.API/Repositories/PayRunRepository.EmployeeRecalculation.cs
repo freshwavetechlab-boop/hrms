@@ -270,12 +270,12 @@ VALUES(@RunId,@EmployeeId,61,'Reviewed single employee recalculation',UTC_TIMEST
     {
         var employee = state.Employee!; var attendance = state.Attendance!; var run = state.Run;
         var days = AttendanceWorkingDays(attendance, run.TotalWorkingDays);
-        var present = ClampKnownPresence(attendance.PresentDays, days); var payable = NativePayableUnits(attendance, days);
+        var present = ClampKnownPresence(attendance.PresentDays, attendance.ActualCycleDays ?? days); var payable = NativePayableUnits(attendance, days);
         var adjustments = state.Adjustments.Where(adjustment => adjustment.ReasonCode != EmployerCostReason).ToList();
         var row = BuildEmployeeForPeriod(run.Id, employee, state.SetupJson, run.PayPeriod, days, present, payable, adjustments,
             state.ManualEarnings, state.ManualDeductions, -1, false, periodBonus: state.PeriodBonus);
         var taxInputs = new List<object>();
-        var tax = await CalculateMonthlyTdsAsync(db, tx, employee, row, run.PayPeriod, persistSnapshot: persistTax, recordInputs: taxInputs.Add, setupJson: state.SetupJson);
+        var tax = await CalculateMonthlyTdsAsync(db, tx, employee, row, run.PayPeriod, persistSnapshot: persistTax, recordInputs: taxInputs.Add, setupJson: state.SetupJson, paymentDate: run.PayDate);
         if (!persistTax) state.TaxInputs = taxInputs;
         if (tax.Calculated) row = BuildEmployeeForPeriod(run.Id, employee, state.SetupJson, run.PayPeriod, days, present, payable, adjustments,
             state.ManualEarnings, state.ManualDeductions, tax.Amount, false, tax.ComponentCode, state.PeriodBonus);

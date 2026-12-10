@@ -1,14 +1,57 @@
 using System.Data;
+using System.Globalization;
 using System.Text.Json.Nodes;
 using Dapper;
+using Microsoft.AspNetCore.DataProtection;
 using MySqlConnector;
 using Payroll.API.Models;
 using Payroll.API.Repositories;
+using Payroll.API.Services;
 
 namespace Payroll.API.Tests.Repositories;
 
 public sealed partial class SalaryTemplateCreateTests
 {
+    [LocalWorkflowScopeDatabaseFact]
+    public async Task Salary_template_revision_accepts_a_previous_payroll_month_and_preserves_the_earlier_version()
+    {
+        await using var f = await Fixture.CreateAsync();
+        await f.Db.ExecuteAsync("""
+            CREATE TABLE employees (
+                Id INT PRIMARY KEY, ClientId INT, IsActive BOOLEAN, EmployeeCode VARCHAR(80),
+                FirstName VARCHAR(80), LastName VARCHAR(80), WorkLocationId INT,
+                AnnualCtc DECIMAL(18,2), SalaryStructureId VARCHAR(80), SalaryJson JSON, PersonalJson JSON
+            );
+            """);
+        var expected = Request();
+        var id = (await f.Repository.CreateClientSalaryTemplateAsync(20, expected))["id"]!.GetValue<long>();
+        var edited = Request();
+        edited.Lines[0].Value = "22500";
+        var month = EmployeeEmploymentRules.Today.AddMonths(-1).ToString("yyyy-MM", CultureInfo.InvariantCulture);
+        var earlierMonth = EmployeeEmploymentRules.Today.AddMonths(-2).ToString("yyyy-MM", CultureInfo.InvariantCulture);
+        var actor = new AuthUser { Id = 1, IsActive = true, Permissions = ["settings.manage", "employees.manage"] };
+        var protector = new EphemeralDataProtectionProvider().CreateProtector("salary-template-revision-test");
+
+        var preview = await f.Repository.PreviewSalaryTemplateCtcImpactAsync(20, id, new SalaryTemplateCtcImpactRequest
+        {
+            Expected = expected, Template = edited, EffectiveMonth = month,
+        }, actor, protector);
+        Assert.NotNull(preview);
+        var saved = await f.Repository.UpdateClientSalaryTemplateAsync(20, id, new SalaryTemplateUpdateRequest
+        {
+            Expected = expected, Template = edited, Revision = new(month, preview.ReviewToken),
+        }, actor, protector);
+        Assert.Equal("22500", saved?["lines"]?[0]?["value"]?.GetValue<string>());
+        Assert.Empty(await SalaryTemplateRevisionStore.ReadPriorTemplatesAsync(f.Db, null, 20, month));
+        var earlier = Assert.Single(await SalaryTemplateRevisionStore.ReadPriorTemplatesAsync(f.Db, null, 20, earlierMonth));
+        Assert.Equal(expected.Lines[0].Value, earlier.Previous.Lines[0].Value);
+
+        await using var tx = await f.Db.BeginTransactionAsync();
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            SalaryTemplateRevisionStore.ValidateEffectiveMonthAsync(f.Db, tx, 20, id, earlierMonth));
+        Assert.Contains("latest approved salary revision", error.Message);
+    }
+
     [LocalWorkflowScopeDatabaseFact]
     public async Task Skip_saves_the_template_and_keeps_current_payroll_on_the_approved_formula()
     {

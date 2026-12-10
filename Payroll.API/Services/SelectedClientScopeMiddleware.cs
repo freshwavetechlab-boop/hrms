@@ -196,7 +196,7 @@ public sealed class SelectedClientScopeMiddleware(RequestDelegate next)
     {
         path = path.Split('?', 2)[0].TrimEnd('/').ToLowerInvariant();
         return path is "/api/recruitment/dashboard" or "/api/recruitment/requisitions" or "/api/recruitment/open-positions"
-            or "/api/recruitment/applications" or "/api/recruitment/interviews" or "/api/recruitment/offers"
+            or "/api/recruitment/applications" or "/api/recruitment/applications/page" or "/api/recruitment/interviews" or "/api/recruitment/offers"
             or "/api/recruitment/hiring-cases" or "/api/recruitment/pipeline-workspace" or "/api/recruitment/pipeline-targets"
             or "/api/recruitment/client-configuration-summary" or "/api/recruitment-orchestration/job-postings"
             or "/api/recruitment-orchestration/pipelines" or "/api/recruitment-admin/templates" or "/api/recruitment-orchestration/forms"

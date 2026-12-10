@@ -256,7 +256,9 @@ public class TaxComputationRequest
     public int ClientId { get; set; }
     public string FinancialYear { get; set; } = "";
     public string PayPeriod { get; set; } = "";
+    public DateTime? PaymentDate { get; set; }
     public decimal AnnualGrossSalary { get; set; }
+    public Dictionary<string, decimal> AnnualTaxableComponents { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public decimal TdsAlreadyDeducted { get; set; }
 }
 
@@ -272,6 +274,8 @@ public class TaxComputationResult
     public decimal SlabTax { get; set; }
     public decimal Rebate { get; set; }
     public decimal Surcharge { get; set; }
+    public decimal SurchargeRelief { get; set; }
+    public decimal Exemptions { get; set; }
     public decimal Cess { get; set; }
     public decimal AnnualTax { get; set; }
     public decimal TdsAlreadyDeducted { get; set; }
@@ -290,6 +294,8 @@ public class EmployeeTaxProfile
     public string Regime { get; set; } = "";
     public string RegimeStatus { get; set; } = "";
     public string DeductionSource { get; set; } = "Planned";
+    public bool ReviewDeclarations { get; set; }
+    public EmployeePayrollTaxInputs PayrollInputs { get; set; } = new();
     public List<EmployeeTaxProfileLine> Lines { get; set; } = [];
 }
 
@@ -305,4 +311,24 @@ public class EmployeeTaxProfileLine
     public decimal ApprovedAmount { get; set; }
     public string Status { get; set; } = "Draft";
     public string Remarks { get; set; } = "";
+    public long? ProofLineId { get; set; }
+    public string ProofFileName { get; set; } = "";
+    public Guid? ProofPublicId { get; set; }
 }
+
+public sealed class EmployeePayrollTaxInputs
+{
+    public bool Resident { get; set; } = true;
+    public decimal ReconciledTaxableSalary { get; set; }
+    public decimal ReconciledTds { get; set; }
+    public DateOnly? ReconciledThrough { get; set; }
+    public decimal OtherOrdinaryIncome { get; set; }
+    public string SourceReference { get; set; } = "";
+    public List<ReviewedHraPeriod> HraPeriods { get; set; } = [];
+}
+
+public sealed record ReviewedHraPeriod(DateOnly From, DateOnly To, decimal Hra, decimal EligibleSalary, decimal RentPaid, bool Metro);
+
+public sealed record SalaryTaxComponentMapping(string ComponentCode, string SectionCode);
+public sealed record TaxableSalaryComponent(string Code, string Name);
+public sealed record SalaryTaxMappingSetup(IReadOnlyList<SalaryTaxComponentMapping> Mappings, IReadOnlyList<TaxableSalaryComponent> Components);

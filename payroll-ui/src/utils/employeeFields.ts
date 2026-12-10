@@ -18,8 +18,8 @@ export const employeeCoreFields: Record<string, string[]> = {
   '0008': ['Salary Template', 'Annual CTC'],
   '0009': ['Bank Name', 'Bank Account No', 'IFSC', 'Payment Mode'],
 }
-export async function getEmployeeFields(clientId: number, includeValues = true) {
-  const result = await getJsonResult<EmployeeFieldExchange>(`/api/employees/field-configuration/catalog?clientId=${clientId}&includeValues=${includeValues}`, emptyEmployeeFields)
+export async function getEmployeeFields(clientId: number, includeValues = true, includeMasterImportValues = false) {
+  const result = await getJsonResult<EmployeeFieldExchange>(`/api/employees/field-configuration/catalog?clientId=${clientId}&includeValues=${includeValues}${includeMasterImportValues ? '&includeMasterImportValues=true' : ''}`, emptyEmployeeFields)
   if (!result.ok || !result.data) throw new Error(result.error || 'Employee field configuration could not be loaded.')
   return result.data
 }
@@ -40,10 +40,10 @@ export function employeeFieldValue(row: Employee, code: string, locations: WorkL
   const personal = row.personalDetails, bank = row.paymentDetails
   const values: Record<string, unknown> = {
     EmployeeId: row.id || '', WorkLocationId: row.workLocationId || '', ReportingManagerUserId: row.reportingManagerUserId || '', SalaryTemplateId: row.salaryStructureId, SalaryJson: row.salaryJson, City: personal.city, District: personal.district, State: personal.state,
-    EmployeeCode: row.employeeCode, FirstName: row.firstName, LastName: row.lastName, Gender: row.gender,
+    EmployeeCode: row.employeeCode, EmployeeName: [row.firstName, row.lastName].filter(Boolean).join(' '), FirstName: row.firstName, LastName: row.lastName, Gender: row.gender,
     DateOfBirth: personal.dateOfBirth, WorkEmail: row.workEmail, Mobile: personal.mobile, DateOfJoining: row.dateOfJoining,
     Department: row.department, Designation: row.designation, Grade: row.grade, EmploymentType: personal.employmentType, EmployeeCategory: personal.skillCategory,
-    WorkLocation: locations.find(location => location.id === row.workLocationId)?.name, ReportingManagerEmail: users.find(user => user.id === row.reportingManagerUserId)?.email,
+    WorkLocation: locations.find(location => location.id === row.workLocationId)?.name, ReportingManagerName: row.reportingManagerName, ReportingManagerEmail: users.find(user => user.id === row.reportingManagerUserId)?.email,
     PortalAccess: row.portalAccess ? 'TRUE' : 'FALSE', Active: row.isActive ? 'TRUE' : 'FALSE',
     SalaryTemplate: templates.find(template => String(template.id) === row.salaryStructureId)?.name, AnnualCtc: row.annualCtc,
     Pan: personal.panNumber, Aadhaar: personal.aadhaarNumber, UanNumber: personal.uanNumber, EsicNumber: personal.esicNumber,

@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
 import { ClockCircleOutlined, SettingOutlined } from '@ant-design/icons'
-import { Alert, Button, Col, Drawer, Form, Input, Row, Space, Tabs } from 'antd'
+import { Alert, Button, Col, Drawer, Form, Input, InputNumber, Radio, Row, Select, Space, Tabs } from 'antd'
 import { getJsonResult, postJson } from '../services/apiClient'
-import type { AttendanceSettings } from '../types/payroll'
+import type { AttendanceSettings, SalaryDivisorPolicy, WorkLocation } from '../types/payroll'
 import { attendanceCycleIssue, currentAttendanceMonth } from '../utils/attendanceCycle'
 import { validateAttendanceRules } from '../utils/attendanceRules'
 import AttendanceSettingsForm, { AttendanceRuleExtensions, AttendanceRuleFields } from './AttendanceSettingsForm'
@@ -14,19 +14,20 @@ import { PageHeaderPortal } from './layout/AppPageHeader'
 import './AttendancePolicySettings.css'
 
 type DefaultPolicyTimes = { from: string; to: string }
-export type DefaultAttendancePolicy = DefaultPolicyTimes & { clientId: number; isConfigured: boolean; workWeek?: string; attendanceCycleStartDay?: number; attendanceCycleEndDay?: number; attendanceCutoffDay?: number | null; attendanceRules?: AttendanceSettings }
+export type DefaultAttendancePolicy = DefaultPolicyTimes & { clientId: number; isConfigured: boolean; workWeek?: string; attendanceCycleStartDay?: number; attendanceCycleEndDay?: number; attendanceCutoffDay?: number | null; attendanceRules?: AttendanceSettings; salaryDivisorPolicies?: SalaryDivisorPolicy[] }
 type Props = {
   clientId: number; clientName: string; policyName: string; canManageSettings: boolean; canManageGroups: boolean
   initialAdvancedTab?: 'rules' | 'shifts'; onAddPolicy: () => void; onSaved: (message: string) => void
   policy?: DefaultAttendancePolicy; onPolicyChange: (policy: DefaultAttendancePolicy) => void
   defaultOpen: boolean; onDefaultOpenChange: (open: boolean) => void; workWeeks: string[]
+  categoryOptions: string[]; locations: WorkLocation[]
 }
 
 const endpoint = '/api/leave-attendance/attendance-policy/default'
 const validTime = /^(?:[01]\d|2[0-3]):[0-5]\d$/
 
 export default function AttendancePolicySettings({ clientId, clientName, policyName, canManageSettings, canManageGroups, initialAdvancedTab, onAddPolicy, onSaved,
-  policy, onPolicyChange, defaultOpen, onDefaultOpenChange, workWeeks }: Props) {
+  policy, onPolicyChange, defaultOpen, onDefaultOpenChange, workWeeks, categoryOptions, locations }: Props) {
   const [loadError, setLoadError] = useState('')
   const [reload, setReload] = useState(0)
   const [advancedOpen, setAdvancedOpen] = useState(Boolean(initialAdvancedTab && canManageSettings))
@@ -59,7 +60,7 @@ export default function AttendancePolicySettings({ clientId, clientName, policyN
     </PageHeaderPortal>
     {loadError && <Alert type="error" showIcon message={loadError} action={<Button size="small" onClick={() => { setLoadError(''); setReload(current => current + 1) }}>Retry</Button>} />}
     {canManageSettings && defaultOpen && policy && <DefaultPolicyEditor key={clientId} policy={policy} policyName={policyName} workWeeks={workWeeks}
-      onRulesSaved={onSaved}
+      onRulesSaved={onSaved} categoryOptions={categoryOptions} locations={locations}
       onClose={() => onDefaultOpenChange(false)} onSave={saved => {
         onPolicyChange(saved)
         onDefaultOpenChange(false)
@@ -77,8 +78,9 @@ export default function AttendancePolicySettings({ clientId, clientName, policyN
   </>
 }
 
-function DefaultPolicyEditor({ policy, policyName, workWeeks, onRulesSaved, onClose, onSave }: {
+function DefaultPolicyEditor({ policy, policyName, workWeeks, onRulesSaved, onClose, onSave, categoryOptions, locations }: {
   policy: DefaultAttendancePolicy; policyName: string; workWeeks: string[]; onRulesSaved: (message: string) => void; onClose: () => void; onSave: (policy: DefaultAttendancePolicy) => void
+  categoryOptions: string[]; locations: WorkLocation[]
 }) {
   const [times, setTimes] = useState({ from: policy.from.slice(0, 5), to: policy.to.slice(0, 5) })
   const initialWorkWeek = policy.workWeek || 'Sunday off'
@@ -94,6 +96,17 @@ function DefaultPolicyEditor({ policy, policyName, workWeeks, onRulesSaved, onCl
   const [cutoffDay, setCutoffDay] = useState(savedCutoff)
   const [previewMonth, setPreviewMonth] = useState(currentAttendanceMonth)
   const cycleIssue = attendanceCycleIssue(cycleStart, cycleEnd)
+  const versions = policy.salaryDivisorPolicies ?? []
+  const [divisor, setDivisor] = useState<SalaryDivisorPolicy>(() => [...versions].sort((a, b) => b.effectiveMonth.localeCompare(a.effectiveMonth))[0]
+    ?? { effectiveMonth: currentAttendanceMonth(), mode: 'ActualCycle', fixedDays: null, categoryRules: [] })
+  const [divisorChanged, setDivisorChanged] = useState(false)
+  const changeDivisor = (changes: Partial<SalaryDivisorPolicy>) => {
+    setDivisor(current => ({ ...current, ...changes }))
+    setDivisorChanged(true)
+    setError('')
+  }
+  const changeCategoryRule = (index: number, changes: Partial<SalaryDivisorPolicy['categoryRules'][number]>) =>
+    changeDivisor({ categoryRules: divisor.categoryRules.map((rule, position) => position === index ? { ...rule, ...changes } : rule) })
 
   const change = (key: keyof DefaultPolicyTimes, value: string) => {
     setTimes(current => ({ ...current, [key]: value }))
@@ -118,7 +131,8 @@ function DefaultPolicyEditor({ policy, policyName, workWeeks, onRulesSaved, onCl
       const changedCutoff = cutoffDay !== savedCutoff
       const request = { ...times, clientId: policy.clientId, ...(workWeek !== initialWorkWeek ? { workWeek } : {}),
         ...(changedCycle ? { attendanceCycleStartDay: cycleStart, attendanceCycleEndDay: cycleEnd } : {}),
-        ...(changedCutoff ? { attendanceCutoffDay: cutoffDay } : {}), ...(rulesDraft ? { attendanceRules: rulesDraft } : {}) }
+        ...(changedCutoff ? { attendanceCutoffDay: cutoffDay } : {}), ...(rulesDraft ? { attendanceRules: rulesDraft } : {}),
+        ...(divisorChanged ? { salaryDivisorPolicy: divisor } : {}) }
       const response = await postJson<typeof request, DefaultAttendancePolicy | null>(endpoint, request, null, { loader: false, toast: false })
       if (!response.ok || response.data?.clientId !== policy.clientId) return setError(response.error || 'Unable to save the default attendance policy.')
       if (request.workWeek && response.data.workWeek !== request.workWeek) return setError('The weekly off pattern could not be saved. Review the selection and try again.')
@@ -149,6 +163,47 @@ function DefaultPolicyEditor({ policy, policyName, workWeeks, onRulesSaved, onCl
           onCycleChange={(start, end) => { setCycle({ cycleStart: start, cycleEnd: end }); setError('') }}
           onPreviewMonthChange={setPreviewMonth} onCutoffChange={day => { setCutoffDay(day); setError('') }} />
         <p>Applies to employees who use the client’s default policy.</p>
+        <section aria-label="Salary divisor">
+          <Form.Item label="Salary divisor" extra="Applies across this client's attendance policies. Category rules can override the client basis.">
+            <Radio.Group value={divisor.mode} onChange={event => changeDivisor({
+              mode: event.target.value, fixedDays: event.target.value === 'FixedDays' ? divisor.fixedDays ?? 30 : null,
+            })}>
+              <Space wrap>
+                <Radio value="ActualCycle">Actual cycle days</Radio>
+                <Radio value="FixedDays">Fixed days</Radio>
+                <Radio value="ScheduledWorkingDays">Scheduled working days</Radio>
+              </Space>
+            </Radio.Group>
+          </Form.Item>
+          <Row gutter={12}>
+            <Col xs={24} sm={12}><Form.Item label="Effective payroll month">
+              <Input aria-label="Effective payroll month" type="month" value={divisor.effectiveMonth}
+                onChange={event => changeDivisor(versions.find(version => version.effectiveMonth === event.target.value) ?? { effectiveMonth: event.target.value })} />
+            </Form.Item></Col>
+            {divisor.mode === 'FixedDays' && <Col xs={24} sm={12}><Form.Item label="Fixed payroll days">
+              <InputNumber aria-label="Fixed payroll days" min={1} max={31} precision={0} value={divisor.fixedDays} onChange={fixedDays => changeDivisor({ fixedDays })} />
+            </Form.Item></Col>}
+          </Row>
+          {divisor.categoryRules.map((rule, index) => <Row gutter={8} key={index}>
+            <Col xs={24} sm={8}><Form.Item label="Employee category">
+              <SearchSelect value={rule.category || undefined} options={selectOptions([...new Set([...categoryOptions, rule.category].filter(Boolean))])}
+                onChange={category => changeCategoryRule(index, { category })} />
+            </Form.Item></Col>
+            <Col xs={24} sm={8}><Form.Item label="Work location">
+              <Select showSearch optionFilterProp="label" aria-label="Work location" value={rule.workLocationId ?? 0}
+                options={[{ value: 0, label: 'All locations' }, ...locations.map(location => ({ value: location.id, label: location.name }))]}
+                onChange={value => changeCategoryRule(index, { workLocationId: value || null })} />
+            </Form.Item></Col>
+            <Col xs={12} sm={4}><Form.Item label="Payroll days">
+              <InputNumber aria-label="Category payroll days" min={1} max={31} precision={0} value={rule.fixedDays || null}
+                onChange={value => changeCategoryRule(index, { fixedDays: value ?? 0 })} />
+            </Form.Item></Col>
+            <Col xs={12} sm={4}><Form.Item label=" ">
+              <Button type="text" danger onClick={() => changeDivisor({ categoryRules: divisor.categoryRules.filter((_, position) => position !== index) })}>Remove</Button>
+            </Form.Item></Col>
+          </Row>)}
+          <Form.Item><Button onClick={() => changeDivisor({ categoryRules: [...divisor.categoryRules, { category: '', workLocationId: null, fixedDays: 26 }] })}>Add category rule</Button></Form.Item>
+        </section>
         {policy.isConfigured && rules && <AttendanceRuleFields form={rules} set={changeRule} embedded />}
       </Form>
       {policy.isConfigured && <>

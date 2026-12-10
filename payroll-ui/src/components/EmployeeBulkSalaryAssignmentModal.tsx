@@ -40,13 +40,12 @@ const impactColumns = [
 ]
 
 export default function EmployeeBulkSalaryAssignmentModal({ clientId, clientName, employees, locations, templates, loading, filtered, canRemoveTestPayroll, onCancel, onAssign, initialTemplateId, afterTemplateSave = false, ctcImpact }: Props) {
-  const firstMonth = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Kolkata' }).slice(0, 7)
   const [templateId, setTemplateId] = useState<string | undefined>(initialTemplateId)
   const [scope, setScope] = useState(emptyEmployeeLocationScope)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [reviewState, setReview] = useState<{ key: string; result: SalaryAssignmentReview }>()
-  const [effectiveMonth, setEffectiveMonth] = useState(firstMonth)
+  const [effectiveMonth, setEffectiveMonth] = useState(() => new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Kolkata' }).slice(0, 7))
   const [impactReview, setImpactReview] = useState<SalaryTemplateCtcImpact>()
   const impactTotals = useMemo(() => impactReview?.rows.reduce((totals, row) => ({
     old: totals.old + row.oldCtc, revised: totals.revised + row.newCtc,
@@ -74,7 +73,7 @@ export default function EmployeeBulkSalaryAssignmentModal({ clientId, clientName
   const removals = review?.testPayslips ?? []
   const paid = removals.filter(row => row.paid).length
   const canAssign = !loading && !!template && selected.length > 0 && (!review || review.ready > 0)
-  const canReviewImpact = !!template && /^\d{4}-(0[1-9]|1[0-2])$/.test(effectiveMonth) && effectiveMonth >= firstMonth
+  const canReviewImpact = !!template && /^(?!0000)\d{4}-(0[1-9]|1[0-2])$/.test(effectiveMonth)
   const submit = async () => {
     if (submitting.current || !template || !(ctcImpact ? canReviewImpact : canAssign)) return
     submitting.current = true
@@ -127,7 +126,7 @@ export default function EmployeeBulkSalaryAssignmentModal({ clientId, clientName
     {ctcImpact ? <Space direction="vertical" size="middle" style={{ width: '100%' }}>
       <strong>{template?.label}</strong>
       <div><label htmlFor="ctc-impact-month">Effective payroll month</label>
-        <Input id="ctc-impact-month" type="month" min={firstMonth} value={effectiveMonth} disabled={busy}
+        <Input id="ctc-impact-month" type="month" value={effectiveMonth} disabled={busy}
           onChange={event => { setEffectiveMonth(event.target.value); setImpactReview(undefined); setError('') }} />
         <small>The revision takes effect on the first day of this month.</small>
       </div>

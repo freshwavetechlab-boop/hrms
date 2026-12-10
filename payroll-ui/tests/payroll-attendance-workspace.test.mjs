@@ -543,7 +543,7 @@ test('saved paid leave or weekly-off totals stay intact and Payable can be expli
 
 test('old source days never become current monthly inputs when saved monthly attendance is missing', async () => {
   const h = monthly([row(1, { nativePart: false, presentDays: 31, payableDays: 31, payrollDays: 31 })]); await h.load([monthlyRow(1, { workingDays: 0, presentDays: null, payableDays: 0 })])
-  assert.equal(h.cellText(1, 'workingDays'), '30')
+  assert.equal(h.day(1, 'workingDays').props.placeholder, '30')
   assert.equal(h.day(1, 'presentDays').props.value, '')
   assert.equal(h.day(1, 'payableDays').props.value, '')
   assert.equal(h.table().columns.find(c => c.key === 'status').value(h.table().rows[0]), 'Pending days')
@@ -629,9 +629,11 @@ test('monthly template upload reuses the scoped monthly importer and requires re
   assert.equal(h.saves[0][2][0].presentDays, 0); assert.equal(h.saves[0][2][0].lopDays, 30)
 })
 
-test('calendar divisor is read-only and stored day precision is validated on blur; fetch failures can refresh', async () => {
+test('payroll divisor uses the policy by default and stored day precision is validated on blur; fetch failures can refresh', async () => {
   const h = monthly(); await h.load()
-  assert.equal(h.cellText(1, 'workingDays'), '30'); assert.equal(h.day(1, 'workingDays'), undefined)
+  assert.equal(h.day(1, 'workingDays').props.placeholder, '30')
+  assert.equal(h.day(1, 'workingDays').props.disabled, false)
+  assert.equal(h.day(1, 'workingDays').props.value, '30')
   h.day(1, 'presentDays').props.onChange({ target: { value: '19.125' } }); h.render()
   h.day(1, 'presentDays').props.onBlur(); h.render()
   assert.match(h.cellText(1, 'presentDays'), /two decimals/); assert.equal(h.saves.length, 0)
@@ -643,7 +645,7 @@ test('calendar divisor is read-only and stored day precision is validated on blu
 test('August adopts 31 days for display, cell save and upload without replacing the saved paid difference', async () => {
   const h = monthly(undefined, { props: { reviewMonth: '2026-08' } })
   await h.load([monthlyRow(1, { month: '2026-08', workingDays: 30, presentDays: 24, payableDays: 29 })])
-  assert.equal(h.cellText(1, 'workingDays'), '31')
+  assert.equal(h.day(1, 'workingDays').props.placeholder, '31')
   assert.equal(h.day(1, 'payableDays').props.value, '29')
   assert.equal(h.saves.length, 0)
   h.day(1, 'presentDays').props.onChange({ target: { value: '25' } }); h.render()
@@ -658,15 +660,28 @@ test('August adopts 31 days for display, cell save and upload without replacing 
 test('February flags out-of-range saved attendance and does not alter protected divisors', async () => {
   const h = monthly(undefined, { props: { reviewMonth: '2026-02' } })
   await h.load([monthlyRow(1, { month: '2026-02', workingDays: 30, presentDays: 29, payableDays: 30 })])
-  assert.equal(h.cellText(1, 'workingDays'), '28')
+  assert.equal(h.day(1, 'workingDays').props.placeholder, '28')
   assert.equal(h.day(1, 'presentDays').props.value, '29')
   assert.equal(h.status(1), 'Review days')
   assert.equal(h.saves.length, 0)
   const protectedMonth = monthly(undefined, { props: { reviewMonth: '2026-02' } })
   await protectedMonth.load([monthlyRow(1, { month: '2026-02', workingDays: 30, sourceType: 'ExcelPayableOverride' })])
-  assert.equal(protectedMonth.cellText(1, 'workingDays'), '30')
+  assert.equal(protectedMonth.day(1, 'workingDays').props.placeholder, '30')
+  assert.equal(protectedMonth.day(1, 'workingDays').props.disabled, true)
   assert.equal(protectedMonth.day(1, 'payableDays').props.disabled, true)
   assert.match(protectedMonth.status(1), /reviewed source/)
+})
+
+test('a monthly Payroll Days edit saves only the employee divisor and clearing restores the policy value', async () => {
+  const h = monthly()
+  await h.load([monthlyRow(1, { presentDays: 27, payableDays: 25.5, policyPayrollDays: 30, attendanceCycleDays: 30 })])
+  editMonthlyDay(h, 1, 'workingDays', '26.5'); blurMonthlyDay(h, 1, 'workingDays'); await flush(h)
+  assert.equal(h.saves.length, 0)
+  assert.match(h.cellText(1, 'workingDays'), /whole number/)
+  editMonthlyDay(h, 1, 'workingDays', '26'); blurMonthlyDay(h, 1, 'workingDays'); await flush(h)
+  assert.deepEqual(h.saves[0][2].map(row => [row.payrollDaysOverride, row.workingDays, row.presentDays, row.payableDays, row.lopDays]), [[26, 26, 27, 25.5, 0.5]])
+  editMonthlyDay(h, 1, 'workingDays', ''); blurMonthlyDay(h, 1, 'workingDays'); await flush(h)
+  assert.deepEqual(h.saves[1][2].map(row => [row.usePolicyPayrollDays, row.payrollDaysOverride, row.workingDays, row.presentDays, row.payableDays]), [[true, null, 30, 27, 25.5]])
 })
 
 test('monthly uploads cannot apply rows outside the cohort or overwrite edits made while parsing', async () => {

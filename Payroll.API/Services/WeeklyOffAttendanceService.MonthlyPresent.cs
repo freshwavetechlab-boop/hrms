@@ -50,7 +50,7 @@ public static partial class WeeklyOffAttendanceService
             if (!cycles.TryGetValue(row.EmployeeId, out var cycle)) continue;
             var dates = eligibility[row.EmployeeId].Select(day => day.AttendanceDate.Date)
                 .Where(date => date >= cycle.Start && date <= cycle.End).ToHashSet();
-            if (!MonthlyPayrollCalendar.UsesCalendarDivisor(row.SourceType))
+            if (!MonthlyPayrollCalendar.UsesCalendarDivisor(row.SourceType) && row.SourceType != SalaryDivisorRules.OverrideSource)
             {
                 row.PresentCalculation = new(0, 0, 0, 0, dates.Count, UnavailableReason: "Use the reviewed source or location attendance to update this employee.");
                 continue;

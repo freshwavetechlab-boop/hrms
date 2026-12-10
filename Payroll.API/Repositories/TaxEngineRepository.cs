@@ -1,12 +1,13 @@
 using Dapper;
 using MySqlConnector;
 using Payroll.API.Models;
+using Payroll.API.Services;
 
 namespace Payroll.API.Repositories;
 
-public class TaxEngineRepository(IConfiguration configuration)
+public partial class TaxEngineRepository(IConfiguration configuration)
 {
-    private MySqlConnection Connection()
+    private MySqlConnection Connection(bool allowUserVariables = false)
     {
         var connectionString = configuration.GetConnectionString("Default")
             ?? throw new InvalidOperationException("Connection string 'Default' is not configured.");
@@ -14,12 +15,13 @@ public class TaxEngineRepository(IConfiguration configuration)
         {
             DefaultCommandTimeout = 300
         };
+        if (allowUserVariables) builder.AllowUserVariables = true;
         return new MySqlConnection(builder.ConnectionString);
     }
 
     public async Task InitializeAsync()
     {
-        await using var db = Connection(); await db.OpenAsync();
+        await using var db = Connection(allowUserVariables: true); await db.OpenAsync();
         await db.ExecuteAsync(@"CREATE TABLE IF NOT EXISTS tax_client_settings (
 id INT PRIMARY KEY AUTO_INCREMENT, client_id INT NOT NULL, enabled BOOLEAN NOT NULL DEFAULT TRUE, financial_year VARCHAR(10) NOT NULL,
 default_regime VARCHAR(10) NOT NULL DEFAULT 'New', allow_employee_regime_selection BOOLEAN NOT NULL DEFAULT TRUE, regime_selection_window_open BOOLEAN NOT NULL DEFAULT FALSE, regime_selection_cutoff DATE NULL,
@@ -163,6 +165,7 @@ tds_deducted_till_date DECIMAL(14,2) NOT NULL DEFAULT 0, remaining_tax DECIMAL(1
         await EnsureColumnAsync(db, "tax_client_settings", "financial_year_id", "financial_year_id INT NULL AFTER financial_year");
         await EnsureColumnAsync(db, "tax_activity_windows", "financial_year_id", "financial_year_id INT NULL AFTER financial_year");
         await EnsureColumnAsync(db, "employee_tax_regime_selections", "financial_year_id", "financial_year_id INT NULL AFTER financial_year");
+        await InitializePayrollTaxInputsAsync(db);
         await EnsureColumnAsync(db, "employee_tax_declaration_headers", "financial_year_id", "financial_year_id INT NULL AFTER financial_year");
         await EnsureColumnAsync(db, "employee_tax_declarations", "financial_year_id", "financial_year_id INT NULL AFTER financial_year");
         await EnsureColumnAsync(db, "tax_rule_versions", "financial_year_id", "financial_year_id INT NULL AFTER id");
@@ -275,153 +278,97 @@ tds_deducted_till_date DECIMAL(14,2) NOT NULL DEFAULT 0, remaining_tax DECIMAL(1
         if (ownedConnection is not null) await db.OpenAsync();
         if (await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM employees WHERE Id=@EmployeeId AND ClientId=@ClientId", new { request.EmployeeId, request.ClientId }, transaction) != 1)
             throw new InvalidOperationException("The employee does not belong to the selected client.");
-        var fy = string.IsNullOrWhiteSpace(request.FinancialYear) ? CurrentFinancialYear() : request.FinancialYear;
-        var asOf = string.IsNullOrWhiteSpace(request.PayPeriod) ? DateTime.Today : DateTime.ParseExact(request.PayPeriod + "-01", "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+        var asOf = request.PaymentDate?.Date ?? (string.IsNullOrWhiteSpace(request.PayPeriod) ? DateTime.Today : DateTime.ParseExact(request.PayPeriod + "-01", "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture));
+        var fy = request.PaymentDate.HasValue ? SalaryTaxCalculation.TaxYear(asOf) : string.IsNullOrWhiteSpace(request.FinancialYear) ? CurrentFinancialYear() : request.FinancialYear;
+        if (!IsValidTaxYear(fy)) throw new InvalidOperationException("Enter a valid tax year.");
+        var deductionMonth = request.PaymentDate.HasValue ? asOf.ToString("yyyy-MM", System.Globalization.CultureInfo.InvariantCulture) : request.PayPeriod;
         var version = await db.QueryFirstOrDefaultAsync<TaxRuleVersion>(@"SELECT id Id,financial_year FinancialYear,version_number VersionNumber,effective_from EffectiveFrom,effective_to EffectiveTo,active Active,source Source,notes Notes FROM tax_rule_versions WHERE financial_year=@Fy AND active=TRUE AND is_published=TRUE AND effective_from<=@AsOf AND (effective_to IS NULL OR effective_to>=@AsOf) ORDER BY effective_from DESC,id DESC LIMIT 1", new { Fy = fy, AsOf = asOf }, transaction);
         if (version is null) return null;
-        var selectedRegime = await db.ExecuteScalarAsync<string?>(@"SELECT regime FROM employee_tax_regime_selections WHERE employee_id=@EmployeeId AND financial_year=@Fy", new { request.EmployeeId, Fy = fy }, transaction);
-        var clientSetting = await db.QueryFirstOrDefaultAsync<ClientTaxComputationSetting>(@"SELECT default_regime DefaultRegime, poi_processing_month PoiProcessingMonth FROM tax_client_settings WHERE client_id=@ClientId AND financial_year=@Fy AND active=TRUE LIMIT 1", new { request.ClientId, Fy = fy }, transaction);
-        var regime = string.IsNullOrWhiteSpace(selectedRegime) ? clientSetting?.DefaultRegime ?? "New" : selectedRegime;
+        var selection = await db.QuerySingleOrDefaultAsync<string>(@"SELECT regime FROM employee_tax_regime_selections WHERE employee_id=@EmployeeId AND client_id=@ClientId AND financial_year=@Fy", new { request.EmployeeId, request.ClientId, Fy = fy }, transaction);
+        var profile = await ReadPayrollTaxInputsAsync(db, request.EmployeeId, request.ClientId, fy, transaction);
+        if (profile.ReconciledThrough is DateOnly cutoff && DateOnly.FromDateTime(asOf) <= cutoff && request.PayRunId is > 0)
+            throw new InvalidOperationException("This pay run overlaps the reconciled opening salary/TDS period. Review the employee tax profile before recalculating it.");
+        var poiMonth = await db.ExecuteScalarAsync<string?>(@"SELECT poi_processing_month FROM tax_client_settings WHERE client_id=@ClientId AND financial_year=@Fy AND active=TRUE LIMIT 1", new { request.ClientId, Fy = fy }, transaction);
+        var regime = selection is "Old" or "New" ? selection : "New";
         var standardDeduction = await db.ExecuteScalarAsync<decimal?>(@"SELECT amount FROM tax_standard_deductions WHERE financial_year=@Fy AND rule_version_id=@RuleVersionId AND active=TRUE AND (regime=@Regime OR regime='Both') ORDER BY CASE WHEN regime=@Regime THEN 0 ELSE 1 END LIMIT 1", new { Fy = fy, RuleVersionId = version.Id, Regime = regime }, transaction) ?? 0;
-        var deductionSource = ShouldUsePoi(request.PayPeriod, clientSetting?.PoiProcessingMonth) ? "POI" : "Planned";
-        var approvedDeductions = regime == "Old" ? await CalculateEmployeeTaxDeductionsAsync(db, request.EmployeeId, fy, deductionSource, transaction) : 0;
-        var taxableIncome = Math.Max(0, request.AnnualGrossSalary - standardDeduction - approvedDeductions);
+        var hasApprovedPoi = await db.ExecuteScalarAsync<bool>("SELECT EXISTS(SELECT 1 FROM employee_tax_declaration_headers WHERE employee_id=@EmployeeId AND client_id=@ClientId AND financial_year=@Fy AND activity_code='POI' AND status='Approved')",new { request.EmployeeId,request.ClientId,Fy=fy },transaction);
+        var deductionSource = hasApprovedPoi || ShouldUsePoi(deductionMonth, poiMonth) ? "POI" : "Planned";
+        var claims = (await ApprovedClaimsAsync(db, request.EmployeeId, request.ClientId, fy, version.Id, regime, deductionSource, transaction)).ToArray();
+        var exemptions = await ComponentExemptionsAsync(db, request.ClientId, fy, version.Id, regime, claims, request.AnnualTaxableComponents, profile.HraPeriods, transaction);
+        var approvedDeductions = claims.Where(claim => !claim.Category.Equals("Exemption", StringComparison.OrdinalIgnoreCase) && claim.Code != "HRA").Sum(claim => claim.ApprovedAmount);
+        var salary = Math.Max(0, request.AnnualGrossSalary + profile.ReconciledTaxableSalary - exemptions);
+        standardDeduction = Math.Min(standardDeduction, salary);
+        var taxableIncome = SalaryTaxCalculation.RoundToTenRupees(salary + profile.OtherOrdinaryIncome - standardDeduction - approvedDeductions);
         var slabs = (await db.QueryAsync<TaxSlab>(@"SELECT id Id,rule_version_id RuleVersionId,financial_year FinancialYear,regime Regime,income_from IncomeFrom,income_to IncomeTo,rate_percent RatePercent,effective_from EffectiveFrom,effective_to EffectiveTo,active Active,source Source,notes Notes FROM tax_slabs WHERE financial_year=@Fy AND rule_version_id=@RuleVersionId AND regime=@Regime AND active=TRUE AND effective_from<=@AsOf AND (effective_to IS NULL OR effective_to>=@AsOf) ORDER BY income_from", new { Fy = fy, RuleVersionId = version.Id, Regime = regime, AsOf = asOf }, transaction)).ToList();
         if (slabs.Count == 0) throw new InvalidOperationException($"No effective tax slabs for {fy}, regime {regime}, period {request.PayPeriod}.");
-        var slabTax = slabs.Sum(slab => TaxForSlab(taxableIncome, slab));
+        var birth = regime == "Old" && profile.Resident ? await db.ExecuteScalarAsync<string?>("SELECT DateOfBirth FROM employeepersonaldetails WHERE EmployeeId=@EmployeeId",new {request.EmployeeId},transaction) : null;
+        var dob = DateTime.TryParseExact(birth,["yyyy-MM-dd","dd-MM-yyyy","dd/MM/yyyy","d/M/yyyy"],System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.None,out var parsedBirth) ? parsedBirth : (DateTime?)null;
+        var effectiveSlabs = SalaryTaxCalculation.ApplyResidentOldAgeRelief(slabs,regime,profile.Resident,dob,FinancialYearRange(fy).End);
+        var slabTax = SalaryTaxCalculation.SlabTax(taxableIncome, effectiveSlabs);
         var rebateRule = await db.QueryFirstOrDefaultAsync<TaxRebateRule>(@"SELECT id Id,rule_version_id RuleVersionId,financial_year FinancialYear,regime Regime,income_limit IncomeLimit,rebate_amount RebateAmount,active Active,source Source FROM tax_rebate_rules WHERE financial_year=@Fy AND rule_version_id=@RuleVersionId AND active=TRUE AND (regime=@Regime OR regime='Both') ORDER BY CASE WHEN regime=@Regime THEN 0 ELSE 1 END LIMIT 1", new { Fy = fy, RuleVersionId = version.Id, Regime = regime }, transaction);
-        var rebate = rebateRule is not null && taxableIncome <= rebateRule.IncomeLimit ? Math.Min(slabTax, rebateRule.RebateAmount) : 0;
+        var rebate = SalaryTaxCalculation.Rebate(taxableIncome, slabTax, rebateRule, regime, profile.Resident);
         var taxAfterRebate = Math.Max(0, slabTax - rebate);
-        var surchargeRule = await db.QueryFirstOrDefaultAsync<TaxSurcharge>(@"SELECT id Id,rule_version_id RuleVersionId,financial_year FinancialYear,income_from IncomeFrom,income_to IncomeTo,surcharge_percent SurchargePercent,active Active,source Source,notes Notes FROM tax_surcharges WHERE financial_year=@Fy AND rule_version_id=@RuleVersionId AND active=TRUE AND @Income>=income_from AND (income_to IS NULL OR @Income<=income_to) ORDER BY income_from DESC LIMIT 1", new { Fy = fy, RuleVersionId = version.Id, Income = taxableIncome }, transaction);
-        var surcharge = surchargeRule is null ? 0 : taxAfterRebate * surchargeRule.SurchargePercent / 100m;
+        var surchargeRules = (await db.QueryAsync<TaxSurcharge>(@"SELECT id Id,regime_id RegimeId,income_from IncomeFrom,income_to IncomeTo,surcharge_percent SurchargePercent FROM tax_surcharges WHERE financial_year=@Fy AND rule_version_id=@RuleVersionId AND active=TRUE AND (COALESCE(regime_id,0)=0 OR regime_id IN (SELECT id FROM tax_regimes WHERE financial_year=@Fy AND code=@Regime AND active=TRUE)) ORDER BY income_from DESC,regime_id DESC,id DESC", new { Fy = fy, RuleVersionId = version.Id, Regime = regime }, transaction)).ToList();
+        var (surcharge, surchargeRelief) = SalaryTaxCalculation.Surcharge(taxableIncome, taxAfterRebate, regime, surchargeRules, effectiveSlabs);
+        surcharge -= surchargeRelief;
         var adjustments = (await db.QueryAsync<TaxFinalAdjustment>(@"SELECT id Id,rule_version_id RuleVersionId,financial_year FinancialYear,label Label,value_type ValueType,value Value,apply_order ApplyOrder,active Active,source Source,notes Notes FROM tax_final_adjustments WHERE financial_year=@Fy AND rule_version_id=@RuleVersionId AND active=TRUE ORDER BY apply_order,label", new { Fy = fy, RuleVersionId = version.Id }, transaction)).ToList();
         var cess = adjustments.Sum(item => item.ValueType == "Percent" ? (taxAfterRebate + surcharge) * item.Value / 100m : item.Value);
-        var annualTax = Math.Round(taxAfterRebate + surcharge + cess, 0, MidpointRounding.AwayFromZero);
-        var remaining = Math.Max(0, annualTax - request.TdsAlreadyDeducted);
-        var monthly = Math.Round(remaining / RemainingFinancialYearMonths(request.PayPeriod, fy), 0, MidpointRounding.AwayFromZero);
-        var result = new TaxComputationResult { FinancialYear = fy, RuleVersionId = version.Id, Regime = regime, GrossSalary = request.AnnualGrossSalary, StandardDeduction = standardDeduction, ApprovedDeductions = approvedDeductions, TaxableIncome = taxableIncome, SlabTax = slabTax, Rebate = rebate, Surcharge = surcharge, Cess = cess, AnnualTax = annualTax, TdsAlreadyDeducted = request.TdsAlreadyDeducted, RemainingTax = remaining, MonthlyTds = monthly };
-        result.SnapshotJson = System.Text.Json.JsonSerializer.Serialize(new { request, result, deductionSource, ruleVersion = version, slabs, rebateRule, surchargeRule, adjustments, calculatedAt = DateTime.UtcNow });
+        var annualTax = SalaryTaxCalculation.RoundToTenRupees(taxAfterRebate + surcharge + cess);
+        var tdsAlreadyDeducted = request.TdsAlreadyDeducted + profile.ReconciledTds;
+        var remaining = Math.Max(0, annualTax - tdsAlreadyDeducted);
+        var monthly = Math.Round(remaining / RemainingFinancialYearMonths(deductionMonth, fy), 0, MidpointRounding.AwayFromZero);
+        var result = new TaxComputationResult { FinancialYear = fy, RuleVersionId = version.Id, Regime = regime, GrossSalary = request.AnnualGrossSalary + profile.ReconciledTaxableSalary, StandardDeduction = standardDeduction, ApprovedDeductions = approvedDeductions, Exemptions = exemptions, TaxableIncome = taxableIncome, SlabTax = slabTax, Rebate = rebate, Surcharge = surcharge, SurchargeRelief = surchargeRelief, Cess = cess, AnnualTax = annualTax, TdsAlreadyDeducted = tdsAlreadyDeducted, RemainingTax = remaining, MonthlyTds = monthly };
+        result.SnapshotJson = System.Text.Json.JsonSerializer.Serialize(new { request, result, profile, claims, deductionSource, ruleVersion = version, slabs, effectiveSlabs, rebateRule, surchargeRules, adjustments, calculatedAt = DateTime.UtcNow });
         if (!persistSnapshot) return result;
         var financialYearId = await db.ExecuteScalarAsync<int?>("SELECT id FROM tax_financial_years WHERE code=@Fy", new { Fy = fy }, transaction);
         var regimeId = await db.ExecuteScalarAsync<int?>("SELECT id FROM tax_regimes WHERE financial_year=@Fy AND rule_version_id=@RuleVersionId AND code=@Regime", new { Fy = fy, RuleVersionId = version.Id, Regime = regime }, transaction);
         if (request.PayRunId is > 0)
             await db.ExecuteAsync("DELETE FROM tax_computation_snapshots WHERE pay_run_id=@PayRunId AND employee_id=@EmployeeId", new { request.PayRunId, request.EmployeeId }, transaction);
-        var ruleBreakup = System.Text.Json.JsonSerializer.Serialize(new { ruleVersion = version, slabs, rebateRule, surchargeRule, adjustments });
+        var ruleBreakup = System.Text.Json.JsonSerializer.Serialize(new { ruleVersion = version, slabs, effectiveSlabs, rebateRule, surchargeRules, adjustments });
         await db.ExecuteAsync(@"INSERT INTO tax_computation_snapshots (employee_id,client_id,financial_year,financial_year_id,pay_period,pay_run_id,rule_version_id,regime_id,regime,gross_salary,exemptions_amount,deductions_amount,taxable_income,tax_before_rebate,rebate_amount,tax_after_rebate,surcharge_amount,cess_amount,total_annual_tax,tds_deducted_till_date,remaining_tax,annual_tax,monthly_tds,snapshot_json,rule_breakup_json,declaration_json,proof_json)
-VALUES (@EmployeeId,@ClientId,@FinancialYear,@FinancialYearId,@PayPeriod,@PayRunId,@RuleVersionId,@RegimeId,@Regime,@GrossSalary,0,@ApprovedDeductions,@TaxableIncome,@SlabTax,@Rebate,@TaxAfterRebate,@Surcharge,@Cess,@AnnualTax,@TdsAlreadyDeducted,@RemainingTax,@AnnualTax,@MonthlyTds,@SnapshotJson,@RuleBreakupJson,@DeclarationJson,@ProofJson)",
-            new { request.EmployeeId, request.ClientId, result.FinancialYear, FinancialYearId = financialYearId, request.PayPeriod, request.PayRunId, result.RuleVersionId, RegimeId = regimeId, result.Regime, result.GrossSalary, result.ApprovedDeductions, result.TaxableIncome, result.SlabTax, result.Rebate, TaxAfterRebate = taxAfterRebate, result.Surcharge, result.Cess, result.AnnualTax, result.TdsAlreadyDeducted, result.RemainingTax, result.MonthlyTds, result.SnapshotJson, RuleBreakupJson = ruleBreakup, DeclarationJson = "{}", ProofJson = "{}" }, transaction);
+VALUES (@EmployeeId,@ClientId,@FinancialYear,@FinancialYearId,@PayPeriod,@PayRunId,@RuleVersionId,@RegimeId,@Regime,@GrossSalary,@Exemptions,@ApprovedDeductions,@TaxableIncome,@SlabTax,@Rebate,@TaxAfterRebate,@Surcharge,@Cess,@AnnualTax,@TdsAlreadyDeducted,@RemainingTax,@AnnualTax,@MonthlyTds,@SnapshotJson,@RuleBreakupJson,@DeclarationJson,@ProofJson)",
+            new { request.EmployeeId, request.ClientId, result.FinancialYear, FinancialYearId = financialYearId, request.PayPeriod, request.PayRunId, result.RuleVersionId, RegimeId = regimeId, result.Regime, result.GrossSalary, result.Exemptions, result.ApprovedDeductions, result.TaxableIncome, result.SlabTax, result.Rebate, TaxAfterRebate = taxAfterRebate, result.Surcharge, result.Cess, result.AnnualTax, result.TdsAlreadyDeducted, result.RemainingTax, result.MonthlyTds, result.SnapshotJson, RuleBreakupJson = ruleBreakup, DeclarationJson = System.Text.Json.JsonSerializer.Serialize(claims), ProofJson = System.Text.Json.JsonSerializer.Serialize(claims.Where(row=>row.ProofPublicId is not null).Select(row=>new {row.DeclarationLineId,row.ProofPublicId})) }, transaction);
         return result;
     }
 
-    public async Task<EmployeeTaxProfile?> GetEmployeeTaxProfileAsync(int employeeId, string financialYear)
+    public async Task<EmployeeTaxProfile?> GetEmployeeTaxProfileAsync(int employeeId, string financialYear, int? clientId = null)
     {
         await using var db = Connection(); await db.OpenAsync();
         var fy = string.IsNullOrWhiteSpace(financialYear) ? CurrentFinancialYear() : financialYear;
-        var employee = await db.QueryFirstOrDefaultAsync<EmployeeTaxProfile>(@"SELECT Id EmployeeId,ClientId,EmployeeCode,CONCAT(FirstName,' ',LastName) EmployeeName FROM employees WHERE Id=@EmployeeId", new { EmployeeId = employeeId });
+        var employee = await db.QueryFirstOrDefaultAsync<EmployeeTaxProfile>(@"SELECT Id EmployeeId,ClientId,EmployeeCode,CONCAT(FirstName,' ',LastName) EmployeeName FROM employees WHERE Id=@EmployeeId AND (@ClientId IS NULL OR ClientId=@ClientId)", new { EmployeeId = employeeId, ClientId=clientId });
         if (employee is null) return null;
-        await EnsureDefaultEmployeeTaxProfileAsync(db, employee.EmployeeId, employee.ClientId, fy);
-        var selected = await db.QueryFirstOrDefaultAsync<(string Regime, string Status)>(@"SELECT regime Regime,status Status FROM employee_tax_regime_selections WHERE employee_id=@EmployeeId AND financial_year=@Fy", new { EmployeeId = employeeId, Fy = fy });
+        var selected = await db.QueryFirstOrDefaultAsync<(string Regime, string Status)>(@"SELECT regime,status FROM employee_tax_regime_selections WHERE employee_id=@EmployeeId AND client_id=@ClientId AND financial_year=@Fy", new { EmployeeId = employeeId, employee.ClientId, Fy = fy });
         employee.FinancialYear = fy;
         employee.Regime = string.IsNullOrWhiteSpace(selected.Regime) ? "New" : selected.Regime;
         employee.RegimeStatus = selected.Status ?? "Draft";
+        employee.PayrollInputs = await ReadPayrollTaxInputsAsync(db, employeeId, employee.ClientId, fy);
         employee.Lines = (await db.QueryAsync<EmployeeTaxProfileLine>(@"
 SELECT s.id SectionId,s.code Code,s.name Name,s.regime Regime,s.limit_amount LimitAmount,
        COALESCE(itl.amount,d.planned_amount,d.declared_amount,0) PlannedAmount,
        COALESCE(poil.amount,d.actual_amount,0) ActualAmount,
-       COALESCE(poil.approved_amount,d.approved_amount,0) ApprovedAmount,
+       CASE WHEN poil.id IS NOT NULL THEN COALESCE(poil.approved_amount,0) ELSE COALESCE(d.approved_amount,0) END ApprovedAmount,
        COALESCE(poih.status,ith.status,d.status,'Draft') Status,
-       COALESCE(poil.remarks,itl.remarks,d.remarks,'') Remarks
+       COALESCE(poil.remarks,itl.remarks,d.remarks,'') Remarks, poil.id ProofLineId,
+       COALESCE(a.original_file_name,'') ProofFileName, a.public_id ProofPublicId
 FROM tax_declaration_sections s
-LEFT JOIN employee_tax_declarations d ON d.employee_id=@EmployeeId AND d.financial_year=s.financial_year AND d.section_id=s.id
-LEFT JOIN employee_tax_declaration_headers ith ON ith.employee_id=@EmployeeId AND ith.financial_year=s.financial_year AND ith.activity_code='IT_DECLARATION'
+LEFT JOIN employee_tax_declarations d ON d.employee_id=@EmployeeId AND d.client_id=@ClientId AND d.financial_year=s.financial_year AND d.section_id=s.id
+LEFT JOIN employee_tax_declaration_headers ith ON ith.employee_id=@EmployeeId AND ith.client_id=@ClientId AND ith.financial_year=s.financial_year AND ith.activity_code='IT_DECLARATION'
 LEFT JOIN employee_tax_declaration_lines itl ON itl.header_id=ith.id AND itl.section_id=s.id
-LEFT JOIN employee_tax_declaration_headers poih ON poih.employee_id=@EmployeeId AND poih.financial_year=s.financial_year AND poih.activity_code='POI'
+LEFT JOIN employee_tax_declaration_headers poih ON poih.employee_id=@EmployeeId AND poih.client_id=@ClientId AND poih.financial_year=s.financial_year AND poih.activity_code='POI'
 LEFT JOIN employee_tax_declaration_lines poil ON poil.header_id=poih.id AND poil.section_id=s.id
-WHERE s.financial_year=@Fy AND s.active=TRUE AND s.regime IN ('Old','Both')
-ORDER BY s.code", new { EmployeeId = employeeId, Fy = fy })).ToList();
+LEFT JOIN entity_attachments a ON a.id=(SELECT MAX(f.id) FROM entity_attachments f WHERE f.client_id=@ClientId AND f.entity_type='TAX_DECLARATION_PROOF' AND f.entity_id=poil.id AND f.is_current=TRUE AND f.is_deleted=FALSE)
+WHERE s.financial_year=@Fy AND s.active=TRUE
+  AND EXISTS(SELECT 1 FROM tax_rule_versions v WHERE v.id=s.rule_version_id AND v.active=TRUE AND v.is_published=TRUE)
+ORDER BY s.code", new { EmployeeId = employeeId, employee.ClientId, Fy = fy })).ToList();
         var poiMonth = await db.ExecuteScalarAsync<string?>(@"SELECT poi_processing_month FROM tax_client_settings WHERE client_id=@ClientId AND financial_year=@Fy AND active=TRUE", new { employee.ClientId, Fy = fy });
-        employee.DeductionSource = string.IsNullOrWhiteSpace(poiMonth) ? "Planned" : $"Planned until {poiMonth}, then POI";
+        employee.DeductionSource = string.IsNullOrWhiteSpace(poiMonth) ? "Approved POI when available, otherwise approved planned claims" : $"Approved POI, or approved planned claims before {poiMonth}";
         return employee;
-    }
-
-    private static Task EnsureDefaultEmployeeTaxProfileAsync(MySqlConnection db, int employeeId, int clientId, string financialYear) =>
-        db.ExecuteAsync(@"INSERT INTO employee_tax_regime_selections (employee_id,client_id,financial_year,regime,status)
-VALUES (@EmployeeId,@ClientId,@FinancialYear,'New','Draft')
-ON DUPLICATE KEY UPDATE client_id=@ClientId",
-            new { EmployeeId = employeeId, ClientId = clientId, FinancialYear = financialYear });
-
-    public async Task<EmployeeTaxProfile?> SaveEmployeeTaxProfileAsync(EmployeeTaxProfile profile)
-    {
-        await using var db = Connection(); await db.OpenAsync();
-        var fy = string.IsNullOrWhiteSpace(profile.FinancialYear) ? CurrentFinancialYear() : profile.FinancialYear;
-        var employeeClientId = await db.ExecuteScalarAsync<int?>("SELECT ClientId FROM employees WHERE Id=@EmployeeId", new { profile.EmployeeId });
-        if (employeeClientId is null) return null;
-        var regime = profile.Regime is "Old" or "New" ? profile.Regime : "New";
-        await db.ExecuteAsync(@"INSERT INTO employee_tax_regime_selections (employee_id,client_id,financial_year,regime,status) VALUES (@EmployeeId,@ClientId,@Fy,@Regime,'Approved')
-ON DUPLICATE KEY UPDATE regime=@Regime,status='Approved',submitted_at=CURRENT_TIMESTAMP,approved_at=CURRENT_TIMESTAMP", new { profile.EmployeeId, ClientId = employeeClientId.Value, Fy = fy, Regime = regime });
-
-        var validSections = (await db.QueryAsync<int>("SELECT id FROM tax_declaration_sections WHERE financial_year=@Fy AND active=TRUE", new { Fy = fy })).ToHashSet();
-        var plannedHeaderId = await UpsertDeclarationHeaderAsync(db, profile.EmployeeId, employeeClientId.Value, fy, "IT_DECLARATION");
-        var poiHeaderId = await UpsertDeclarationHeaderAsync(db, profile.EmployeeId, employeeClientId.Value, fy, "POI");
-        foreach (var line in profile.Lines.Where(line => validSections.Contains(line.SectionId)))
-        {
-            var planned = Math.Max(0, line.PlannedAmount);
-            var actual = Math.Max(0, line.ActualAmount);
-            var approved = Math.Max(0, line.ApprovedAmount);
-            await UpsertDeclarationLineAsync(db, plannedHeaderId, line.SectionId, planned, planned, "Approved", line.Remarks ?? "");
-            await UpsertDeclarationLineAsync(db, poiHeaderId, line.SectionId, actual, approved, "Approved", line.Remarks ?? "");
-            await db.ExecuteAsync(@"INSERT INTO employee_tax_declarations (employee_id,client_id,financial_year,section_id,declared_amount,planned_amount,actual_amount,approved_amount,status,remarks)
-VALUES (@EmployeeId,@ClientId,@Fy,@SectionId,@DeclaredAmount,@Planned,@Actual,@Approved,'Approved',@Remarks)
-ON DUPLICATE KEY UPDATE declared_amount=@DeclaredAmount,planned_amount=@Planned,actual_amount=@Actual,approved_amount=@Approved,status='Approved',remarks=@Remarks,updated_at=CURRENT_TIMESTAMP",
-                new { profile.EmployeeId, ClientId = employeeClientId.Value, Fy = fy, line.SectionId, DeclaredAmount = planned, Planned = planned, Actual = actual, Approved = approved, Remarks = line.Remarks ?? "" });
-        }
-        return await GetEmployeeTaxProfileAsync(profile.EmployeeId, fy);
-    }
-
-    private static async Task<decimal> CalculateEmployeeTaxDeductionsAsync(MySqlConnection db, int employeeId, string financialYear, string source, MySqlTransaction? transaction = null)
-    {
-        if (source == "POI")
-            return await db.ExecuteScalarAsync<decimal?>(@"
-SELECT COALESCE(SUM(CASE WHEN s.limit_amount IS NULL THEN COALESCE(l.approved_amount,0) ELSE LEAST(COALESCE(l.approved_amount,0),s.limit_amount) END),0)
-FROM employee_tax_declaration_headers h
-JOIN employee_tax_declaration_lines l ON l.header_id=h.id
-JOIN tax_declaration_sections s ON s.id=l.section_id
-WHERE h.employee_id=@EmployeeId
-  AND h.financial_year=@Fy
-  AND h.activity_code='POI'
-  AND h.status='Approved'
-  AND l.status='Approved'
-   AND s.active=TRUE", new { EmployeeId = employeeId, Fy = financialYear }, transaction) ?? 0;
-
-        return await db.ExecuteScalarAsync<decimal?>(@"
-SELECT COALESCE(SUM(CASE WHEN s.limit_amount IS NULL THEN COALESCE(l.approved_amount,l.amount,0) ELSE LEAST(COALESCE(l.approved_amount,l.amount,0),s.limit_amount) END),0)
-FROM employee_tax_declaration_headers h
-JOIN employee_tax_declaration_lines l ON l.header_id=h.id
-JOIN tax_declaration_sections s ON s.id=l.section_id
-WHERE h.employee_id=@EmployeeId
-  AND h.financial_year=@Fy
-  AND h.activity_code='IT_DECLARATION'
-  AND h.status IN ('Approved','Submitted')
-  AND l.status IN ('Approved','Submitted')
-   AND s.active=TRUE", new { EmployeeId = employeeId, Fy = financialYear }, transaction) ?? 0;
     }
 
     private static bool ShouldUsePoi(string payPeriod, string? poiProcessingMonth) =>
         !string.IsNullOrWhiteSpace(payPeriod)
         && !string.IsNullOrWhiteSpace(poiProcessingMonth)
         && string.Compare(payPeriod, poiProcessingMonth, StringComparison.OrdinalIgnoreCase) >= 0;
-
-    private static async Task<long> UpsertDeclarationHeaderAsync(MySqlConnection db, int employeeId, int clientId, string financialYear, string activityCode) =>
-        await db.ExecuteScalarAsync<long>(@"INSERT INTO employee_tax_declaration_headers (employee_id,client_id,financial_year,activity_code,status,submitted_at,approved_at)
-VALUES (@EmployeeId,@ClientId,@FinancialYear,@ActivityCode,'Approved',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
-ON DUPLICATE KEY UPDATE id=LAST_INSERT_ID(id),status='Approved',submitted_at=CURRENT_TIMESTAMP,approved_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP;
-SELECT LAST_INSERT_ID();", new { EmployeeId = employeeId, ClientId = clientId, FinancialYear = financialYear, ActivityCode = activityCode });
-
-    private static async Task UpsertDeclarationLineAsync(MySqlConnection db, long headerId, int sectionId, decimal amount, decimal approvedAmount, string status, string remarks) =>
-        await db.ExecuteAsync(@"INSERT INTO employee_tax_declaration_lines (header_id,section_id,amount,approved_amount,status,remarks)
-VALUES (@HeaderId,@SectionId,@Amount,@ApprovedAmount,@Status,@Remarks)
-ON DUPLICATE KEY UPDATE amount=@Amount,approved_amount=@ApprovedAmount,status=@Status,remarks=@Remarks,updated_at=CURRENT_TIMESTAMP",
-            new { HeaderId = headerId, SectionId = sectionId, Amount = amount, ApprovedAmount = approvedAmount, Status = status, Remarks = remarks ?? "" });
 
     public async Task DeleteAsync(string kind, int id)
     {
@@ -497,13 +444,6 @@ VALUES (@EntityName,@EntityId,@Action,@OldValueJson,@NewValueJson,@ChangedBy,@Ch
         return Math.Max(1, ((end.Year - periodDate.Year) * 12) + end.Month - periodDate.Month + 1);
     }
 
-    private static decimal TaxForSlab(decimal income, TaxSlab slab)
-    {
-        if (income <= slab.IncomeFrom) return 0;
-        var taxable = Math.Min(income, slab.IncomeTo ?? income) - slab.IncomeFrom;
-        return Math.Max(0, taxable) * slab.RatePercent / 100m;
-    }
-
     private static async Task<int> GetActiveRuleVersionIdAsync(MySqlConnection db, string financialYear)
     {
         var fy = string.IsNullOrWhiteSpace(financialYear) ? CurrentFinancialYear() : financialYear;
@@ -517,8 +457,6 @@ VALUES (@EntityName,@EntityId,@Action,@OldValueJson,@NewValueJson,@ChangedBy,@Ch
 VALUES (@SettingId,@ClientId,@FinancialYear,@ActivityCode,@IsOpen,@StartDate,@EndDate,@CutoffDate,@ProcessingMonth,@Active)
 ON DUPLICATE KEY UPDATE client_setting_id=@SettingId,is_open=@IsOpen,start_date=@StartDate,end_date=@EndDate,cutoff_date=@CutoffDate,processing_month=@ProcessingMonth,active=@Active",
             new { SettingId = settingId, ClientId = clientId, FinancialYear = financialYear, ActivityCode = activityCode, IsOpen = isOpen, StartDate = startDate, EndDate = endDate, CutoffDate = cutoffDate, ProcessingMonth = processingMonth ?? "", Active = active });
-
-    private sealed record ClientTaxComputationSetting(string DefaultRegime, string PoiProcessingMonth);
 
     private static async Task DropColumnIfExistsAsync(MySqlConnection db, string table, string column)
     {

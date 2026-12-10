@@ -307,6 +307,7 @@ WHERE NOT EXISTS (
     WHERE client_id=0 AND module_code='RECRUITMENT' AND form_code='HIRING_REQUEST' AND field_key='HIRING_REQUEST_SOURCE'
 );", new { WorkOrderAttributeId = workOrderAttributeId, ProcessDocumentAttributeId = processDocumentAttributeId, RequestSourceAttributeId = requestSourceAttributeId });
         await EnsureMomSupportingAttachmentsAsync(db);
+        await db.ExecuteAsync(TaxProofRegistrationSql);
     }
 
     // Configuration-only setup for deployments that keep automatic migrations disabled.
@@ -338,6 +339,7 @@ AND NOT EXISTS (SELECT 1 FROM attachment_field_configurations WHERE client_id=0 
     [
         new() { ModuleCode = "EMPLOYEE", ModuleName = "Employees", FormCode = "EMPLOYEE_CREATE_EDIT", FormName = "Add / Edit Employee", EntityType = "EMPLOYEE" },
         new() { ModuleCode = "EMPLOYEE", ModuleName = "Employees", FormCode = "EMPLOYEE_PROFILE", FormName = "Employee Profile", EntityType = "EMPLOYEE" },
+        new() { ModuleCode = "PAYROLL", ModuleName = "Payroll", FormCode = "TAX_DECLARATIONS", FormName = "Tax declarations", EntityType = TaxProofEntity },
         new() { ModuleCode = "EMPLOYEE", ModuleName = "Employees", FormCode = "EMPLOYEE_COMMUNICATION", FormName = "Employee Communication", EntityType = "EMPLOYEE_COMMUNICATION_DRAFT" },
         new() { ModuleCode = "RECRUITMENT", ModuleName = "Recruitment", FormCode = "EMPLOYEE_REFERRAL", FormName = "Employee Referral Candidate", EntityType = "CANDIDATE" },
         new() { ModuleCode = "RECRUITMENT", ModuleName = "Recruitment", FormCode = "CANDIDATE_APPLICATION", FormName = "Candidate Application", EntityType = "CANDIDATE" },
@@ -1225,6 +1227,15 @@ WHERE a.id=@Id AND a.is_current=TRUE AND a.is_deleted=FALSE AND resume.Candidate
             if (finalOffer is not null)
                 await db.ExecuteAsync(new CommandDefinition(FinalOfferRenderSnapshot.SetupTableSql, cancellationToken: cancellationToken));
             await using var transaction = await db.BeginTransactionAsync();
+            if (metadata.EntityType == TaxProofEntity && await db.ExecuteScalarAsync<long?>("""
+                SELECT h.id FROM employee_tax_declaration_lines l JOIN employee_tax_declaration_headers h ON h.id=l.header_id
+                WHERE l.id=@Id AND h.client_id=@ClientId AND h.employee_id=@EmployeeId AND h.activity_code='POI' AND h.status='Draft' FOR UPDATE
+                """, new { Id=metadata.EntityId, ClientId=clientId.Value,user.EmployeeId }, transaction) is null)
+            {
+                await transaction.RollbackAsync();
+                await storageService.DeleteAsync(server, storageKey, cancellationToken);
+                return (null,"This tax declaration was already reviewed. Refresh the tax profile.");
+            }
             if(metadata.EntityType=="EMPLOYEE_COMMUNICATION_DRAFT")
             {
                 var editableDraft=await db.ExecuteScalarAsync<long?>("SELECT Id FROM employee_communication_drafts WHERE Id=@Id AND ClientId=@ClientId AND CreatedByUserId=@Actor AND Status='Draft' FOR UPDATE",new{Id=metadata.EntityId,ClientId=clientId.Value,Actor=user.Id},transaction);
@@ -1743,6 +1754,8 @@ is_read_enabled=TRUE,is_write_enabled=TRUE,is_active=TRUE;", new { RootPath = ro
         await db.OpenAsync();
         if (entityType == "EMPLOYEE")
             return await db.ExecuteScalarAsync<int?>("SELECT ClientId FROM employees WHERE Id=@Id", new { Id = entityId });
+        if (entityType == TaxProofEntity)
+            return await db.ExecuteScalarAsync<int?>("SELECT h.client_id FROM employee_tax_declaration_lines l JOIN employee_tax_declaration_headers h ON h.id=l.header_id WHERE l.id=@Id AND h.activity_code='POI'", new { Id=entityId });
         if (entityType == "CANDIDATE")
         {
             var candidateTableExists = await db.ExecuteScalarAsync<int>(@"SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES
@@ -1783,6 +1796,7 @@ JOIN recruitment_open_positions p ON p.Id=r.PositionId WHERE r.Id=@Id", new { Id
     {
         // Raw payroll sources require the scoped Excel payslip route, not generic recruitment attachment permissions.
         if (entityType == ExcelOriginalEntity) return false;
+        if (entityType == TaxProofEntity) return CanReviewTaxProof(user, clientId) || await IsEntityOwnerAsync(user, entityType, entityId);
         if (entityType == IncomingMailEntity) return await CanReadIncomingMailAttachmentAsync(user, entityId, clientId, attachmentId);
         if (entityType == "EMPLOYEE_COMMUNICATION_DRAFT" && await MailboxDraftAccessAsync(user, entityId, false) is { } mailboxAccess)
             return mailboxAccess;
@@ -1803,6 +1817,7 @@ JOIN recruitment_open_positions p ON p.Id=r.PositionId WHERE r.Id=@Id", new { Id
 
     private async Task<bool> CanUploadEntityAsync(AuthUser user, string entityType, long entityId, int clientId, AttachmentFieldConfiguration config)
     {
+        if (entityType == TaxProofEntity) return config.ModuleCode=="PAYROLL" && config.FormCode=="TAX_DECLARATIONS" && config.FieldKey==TaxProofField && config.OwnerCanUpload && await CanUploadTaxProofAsync(user,entityId,clientId);
         if (IsSelfProfileWrite(user, entityType, entityId))
             return await CanUploadEmployeeProfileDocumentAsync(user, entityType, entityId, clientId, config);
         if (entityType == "EMPLOYEE_COMMUNICATION_DRAFT")
@@ -1825,6 +1840,15 @@ JOIN recruitment_open_positions p ON p.Id=r.PositionId WHERE r.Id=@Id", new { Id
 WHERE Id=@EntityId AND CreatedByUserId=@UserId AND Status='Draft'", new { EntityId = entityId, UserId = user.Id }) > 0;
         }
         if (!user.EmployeeId.HasValue) return false;
+        if (entityType == TaxProofEntity)
+        {
+            await using var proofDb = Connection(); await proofDb.OpenAsync();
+            return await proofDb.ExecuteScalarAsync<bool>("""
+                SELECT EXISTS(SELECT 1 FROM employee_tax_declaration_lines l JOIN employee_tax_declaration_headers h ON h.id=l.header_id
+                JOIN employees e ON e.Id=h.employee_id AND e.ClientId=h.client_id
+                WHERE l.id=@Id AND h.employee_id=@EmployeeId AND h.activity_code='POI' AND (@ClientId IS NULL OR h.client_id=@ClientId))
+                """, new { Id=entityId, user.EmployeeId,user.ClientId });
+        }
         if (entityType == "EMPLOYEE") return user.EmployeeId.Value == entityId;
         if (entityType != "CANDIDATE") return false;
         await using var db = Connection();
@@ -1854,6 +1878,7 @@ WHERE Id=@EntityId AND CreatedByUserId=@UserId AND Status='Draft'", new { Entity
 
     private async Task<bool> CanManageEntityAsync(AuthUser user, string entityType, long entityId, int clientId)
     {
+        if (entityType == TaxProofEntity) return false;
         if (entityType == ExcelOriginalEntity) return false;
         if (entityType == IncomingMailEntity) return false;
         if (!await HasEntityClientAccessAsync(user, entityType, entityId, clientId)) return false;
@@ -1870,6 +1895,7 @@ WHERE Id=@EntityId AND CreatedByUserId=@UserId AND Status='Draft'", new { Entity
 
     private async Task<bool> CanVerifyEntityAsync(AuthUser user, string entityType, long entityId, int clientId)
     {
+        if (entityType == TaxProofEntity) return false;
         if (entityType == IncomingMailEntity) return NotificationRepository.CanReadCompanyMailbox(user);
         if (!await HasEntityClientAccessAsync(user, entityType, entityId, clientId)) return false;
         if (entityType == "EMPLOYEE_COMMUNICATION_DRAFT")

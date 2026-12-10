@@ -37,12 +37,14 @@ public partial class LeaveAttendanceRepository
         var integration = await AttendanceIntegrationRepository.ReadAsync(db, tx, clientId);
         return new(clientId, FormatPolicyTime(settings.CheckInTime), FormatPolicyTime(settings.CheckOutTime),
             settings.Id > 0 || settings.ShiftId > 0, preferences.WorkWeek, preferences.AttendanceCycleStartDay,
-            preferences.AttendanceCycleEndDay, rules, integration.AttendanceCutoffDay);
+            preferences.AttendanceCycleEndDay, rules, integration.AttendanceCutoffDay) { SalaryDivisorPolicies = integration.SalaryDivisorPolicies };
     }
 
     public async Task<(DefaultAttendancePolicy? Policy, string? Error)> SaveDefaultAttendancePolicyAsync(SaveDefaultAttendancePolicyRequest request)
     {
         if (request.ClientId <= 0) return (null, "Select an active client.");
+        if (request.SalaryDivisorPolicy is { } salaryPolicy && SalaryDivisorRules.Validate(salaryPolicy) is { } divisorError)
+            return (null, divisorError);
         if (request.AttendanceCycleStartDay is int start && !IsValidDay(start)
             || request.AttendanceCycleEndDay is int end && !IsValidDay(end))
             return (null, "Attendance cycle days must be between 1 and 31.");
@@ -92,7 +94,17 @@ ORDER BY effective_from DESC, id DESC LIMIT 1", new { request.ClientId, ShiftIds
         var cutoffChanged = request.AttendanceCutoffDaySpecified && integration.AttendanceCutoffDay != request.AttendanceCutoffDay;
         if (cutoffChanged)
             integration.AttendanceCutoffDay = request.AttendanceCutoffDay;
-        if (shiftChanged || request.AttendanceRules is not null || cutoffChanged)
+        if (request.SalaryDivisorPolicy is { } divisorPolicy)
+        {
+            var locationIds = divisorPolicy.CategoryRules.Where(rule => rule.WorkLocationId.HasValue).Select(rule => rule.WorkLocationId!.Value).Distinct().ToArray();
+            if (locationIds.Length > 0 && await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM worklocations WHERE ClientId=@ClientId AND IsActive=TRUE AND Id IN @Ids",
+                    new { request.ClientId, Ids = locationIds }, tx) != locationIds.Length)
+                return (null, "Select active work locations of this client for the category rules.");
+            integration.SalaryDivisorPolicies.RemoveAll(item => item.EffectiveMonth == divisorPolicy.EffectiveMonth);
+            integration.SalaryDivisorPolicies.Add(divisorPolicy);
+            integration.SalaryDivisorPolicies.Sort((left, right) => string.CompareOrdinal(left.EffectiveMonth, right.EffectiveMonth));
+        }
+        if (shiftChanged || request.AttendanceRules is not null || cutoffChanged || request.SalaryDivisorPolicy is not null)
             await AttendanceIntegrationRepository.WriteAsync(db, tx, request.ClientId, integration);
         var saved = await ReadDefaultAttendancePolicyAsync(db, tx, request.ClientId);
         if (workWeek is not null && !string.Equals(saved.WorkWeek, workWeek, StringComparison.Ordinal))

@@ -22,13 +22,14 @@ import { useClientMetadata } from '../hooks/useClientMetadata'
 
 type Props = { clientId: number; reviewMonth?: string; onReviewMonthChange?: (month: string) => void; clientControl?: ReactNode; headerControlsSlot?: string;
   metadata: LocationAttendanceRow[]; navigationLocationId: number; onPayrollNavigate?: AttendancePayrollNavigate; onMessage: (message: string, type?: ToastType) => void; onOpenLocationGrid?: () => void; viewControls?: ReactNode; onViewStateChange?: (state: { dirty: boolean; busy: boolean }) => void }
-type DayField = 'presentDays' | 'payableDays'
-type ReviewDayField = DayField | 'lopDays'
+type FillDayField = 'presentDays' | 'payableDays'
+type DayField = FillDayField | 'payrollDaysOverride'
+type ReviewDayField = FillDayField | 'lopDays'
 type Inputs = Record<DayField, string>
 type CellSaveState = { status: 'editing' | 'saving' | 'saved' | 'error'; field?: DayField; message?: string; presentNote?: string }
 type CellSaveJob = { scope: string; generation: number; clientId: number; month: string; row: MonthlyAttendanceReviewedRow; version: number; field: DayField; allowBeforeJoiningDate: boolean }
 type NetPayPreview = { status: 'loading' } | { status: 'ready'; amount: number } | { status: 'error'; message: string }
-type FillReview = { scope: string; generation: number; field: DayField; value: number; matches: number; unchanged: number; skipped: [string, number][]; selectedIds: Set<number> }
+type FillReview = { scope: string; generation: number; field: FillDayField; value: number; matches: number; unchanged: number; skipped: [string, number][]; selectedIds: Set<number> }
 
 const netPayFormat = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' })
 
@@ -83,6 +84,7 @@ export default function MonthlyAttendanceInputs(p: Props) {
   }
   const useRecordedDivisor = (row: EmployeeMonthlyAttendance) => !!(protectedAttendanceReason(row) || metadata(row.employeeId)?.lockedPayRunId)
   const payrollDaysForRow = (row: EmployeeMonthlyAttendance) => {
+    if (row.payrollDaysOverride != null) return row.payrollDaysOverride
     if (useRecordedDivisor(row) && row.workingDays > 0) return row.workingDays
     const { payrollDays, attendanceCycleStartDay, attendanceCycleEndDay } = row
     if (payrollDays != null && Number.isInteger(payrollDays) && payrollDays >= 1 && payrollDays <= 31) return payrollDays
@@ -92,6 +94,8 @@ export default function MonthlyAttendanceInputs(p: Props) {
     }
     return calendarDays
   }
+  const policyDaysForRow = (row: EmployeeMonthlyAttendance) => row.policyPayrollDays ?? payrollDaysForRow(row)
+  const presentLimit = (row: EmployeeMonthlyAttendance) => row.attendanceCycleDays ?? payrollDaysForRow(row)
   const readOnlyReason = (row: EmployeeMonthlyAttendance) => {
     const meta = metadata(row.employeeId)
     return !meta ? 'Employee is outside the selected attendance scope.' : meta.issue || (meta.lockedPayRunId ? 'Attendance is locked by saved payroll.' : protectedAttendanceReason(row))
@@ -99,16 +103,19 @@ export default function MonthlyAttendanceInputs(p: Props) {
   const dayLimitIssue = (row: EmployeeMonthlyAttendance) => {
     const payrollDays = payrollDaysForRow(row)
     if (payrollDays === undefined || readOnlyReason(row)) return ''
-    return (row.presentDays ?? 0) > payrollDays || row.payableDays > payrollDays
+    return row.payrollDaysIssue || ((row.presentDays ?? 0) > (presentLimit(row) ?? payrollDays) || row.payableDays > payrollDays
       ? `Review saved Present and Payable days. This attendance cycle has ${payrollDays} payroll days.`
-      : ''
+      : '')
   }
   const inputs = (row: EmployeeMonthlyAttendance): Inputs => {
-    return { presentDays: row.presentDays == null ? '' : String(row.presentDays),
+    return { payrollDaysOverride: row.payrollDaysOverride == null ? '' : String(row.payrollDaysOverride),
+      presentDays: row.presentDays == null ? '' : String(row.presentDays),
       payableDays: row.workingDays <= 0 && row.presentDays == null ? '' : String(row.payableDays) }
   }
   const withDayInput = (row: EmployeeMonthlyAttendance, previous: Inputs, field: DayField, value: string) => {
-    const copyPresentToPayable = field === 'presentDays' && (!previous.payableDays || (!hasCalculatedMonthlyPresent(row.remarks) && previous.payableDays === previous.presentDays))
+    const payableLimit = previous.payrollDaysOverride ? Number(previous.payrollDaysOverride) : payrollDaysForRow(row) ?? 0
+    const copyPresentToPayable = field === 'presentDays' && Number(value) <= payableLimit
+      && (!previous.payableDays || (!hasCalculatedMonthlyPresent(row.remarks) && previous.payableDays === previous.presentDays))
     return { ...previous, [field]: value, ...(copyPresentToPayable ? { payableDays: value } : {}) }
   }
   const receiveVisibleRows = useCallback((visible: EmployeeMonthlyAttendance[]) => {
@@ -179,23 +186,35 @@ export default function MonthlyAttendanceInputs(p: Props) {
   const validatedCellRow = (row: EmployeeMonthlyAttendance, values: Inputs, field: DayField): { row: MonthlyAttendanceReviewedRow } | { field: DayField; message: string } => {
     const reason = readOnlyReason(row)
     if (reason) return { field, message: reason }
-    const payrollDays = payrollDaysForRow(row)
-    if (payrollDays === undefined) return { field, message: 'Select a valid payroll month.' }
+    const override = values.payrollDaysOverride.trim() === '' ? null : Number(values.payrollDaysOverride)
+    const payrollDays = override ?? policyDaysForRow(row)
+    const attendanceDays = presentLimit(row)
+    if (override != null && (!Number.isInteger(override) || override < 1 || override > 31))
+      return { field: 'payrollDaysOverride', message: 'Enter a whole number from 1 to 31.' }
+    if (!payrollDays || !attendanceDays) return { field, message: 'Select a valid payroll month and salary basis.' }
     const reuseCalculation = field === 'payableDays' && hasCalculatedMonthlyPresent(row.remarks) && values.presentDays === inputs(row).presentDays
     const explicitPresent = !!values.presentDays.trim() && !reuseCalculation
-    const enteredPresent = validDays(values.presentDays, payrollDays)
-    const presentMessage = `Enter Present days from 0 to ${payrollDays}, with up to two decimals.`
+    const enteredPresent = validDays(values.presentDays, attendanceDays)
+    const presentMessage = `Enter Present days from 0 to ${attendanceDays}, with up to two decimals.`
     if (explicitPresent && enteredPresent == null) return { field: 'presentDays', message: presentMessage }
     const payableDays = validDays(values.payableDays, payrollDays)
     if (payableDays == null) return { field: 'payableDays', message: `Enter Payable days from 0 to ${payrollDays}, with up to two decimals.` }
-    const resolved: ReturnType<typeof resolveMonthlyAttendancePresent> = explicitPresent ? { presentDays: enteredPresent }
-      : resolveMonthlyAttendancePresent({ ...row, presentDays: null }, payrollDays, payableDays)
+    const keepCalculatedPresent = field === 'payrollDaysOverride' && values.presentDays === inputs(row).presentDays && hasCalculatedMonthlyPresent(row.remarks)
+    const presentCalculation = payrollDays !== attendanceDays && row.presentCalculation
+      ? { ...row.presentCalculation, actualPayableDays: null, unavailableReason: 'Enter verified Present days when payroll days differ from the attendance cycle.' }
+      : row.presentCalculation
+    const resolved: ReturnType<typeof resolveMonthlyAttendancePresent> = explicitPresent
+      ? { presentDays: enteredPresent, ...(keepCalculatedPresent ? { autoPresentSource: 'calculated' as const } : {}) }
+      : resolveMonthlyAttendancePresent({ ...row, presentDays: null, presentCalculation }, payrollDays, payableDays)
     if (resolved.presentDays == null) return { field: 'presentDays', message: resolved.presentError || presentMessage }
-    return { row: { ...row, month, workingDays: payrollDays, ...resolved, payableDays, lopDays: Math.round((payrollDays - payableDays) * 100) / 100,
+    return { row: { ...row, month, workingDays: payrollDays, payrollDaysOverride: override,
+      usePolicyPayrollDays: override == null && (field === 'payrollDaysOverride' || row.payrollDaysOverride != null),
+      ...resolved, payableDays, lopDays: Math.round((payrollDays - payableDays) * 100) / 100,
       sourceType: 'Monthly', actualPresenceKnown: true, remarks: monthlyAttendanceRemarks(row.remarks || 'Monthly attendance.', resolved.autoPresentSource) } }
   }
   const attendanceUnchanged = (row: EmployeeMonthlyAttendance, next: EmployeeMonthlyAttendance) =>
     row.workingDays === next.workingDays && row.presentDays === next.presentDays && row.payableDays === next.payableDays
+    && (row.payrollDaysOverride ?? null) === (next.payrollDaysOverride ?? null)
     && hasCalculatedMonthlyPresent(row.remarks) === hasCalculatedMonthlyPresent(next.remarks)
 
   const fillValue = validDays(fillDays, 31)
@@ -203,7 +222,7 @@ export default function MonthlyAttendanceInputs(p: Props) {
   const skippedCount = fillReview?.skipped.reduce((total, [, count]) => total + count, 0) ?? 0
   const fillDisabled = !matchingCount || loading || saving || autoSaving || uploading || downloading || !!changes.length || !!draft
   const canFill = !fillDisabled && fillValue !== null
-  const reviewFill = (field: DayField) => {
+  const reviewFill = (field: FillDayField) => {
     if (!canFill || !matches || fillValue == null || busy.current || pendingCellSave() || matches.source !== rowValues.current || activeScope.current !== scope) return
     const currentByEmployee = new Map(rowValues.current.map(row => [row.employeeId, row]))
     const skipped = new Map<string, number>()
@@ -253,7 +272,8 @@ export default function MonthlyAttendanceInputs(p: Props) {
           if (!currentCellJob(job)) continue
           if (!result.ok) throw Error(result.error || 'Save could not be confirmed. Leave this cell again to retry.')
           const saved = result.data.find(row => row.employeeId === employeeId && row.month === job.month && row.workLocationId === job.row.workLocationId)
-          if (!saved || saved.workingDays !== job.row.workingDays || saved.presentDays !== job.row.presentDays || saved.payableDays !== job.row.payableDays)
+          if (!saved || saved.workingDays !== job.row.workingDays || saved.presentDays !== job.row.presentDays || saved.payableDays !== job.row.payableDays
+            || (saved.payrollDaysOverride ?? null) !== (job.row.payrollDaysOverride ?? null))
             throw Error('Save response did not confirm these days. Leave this cell again to retry, or refresh attendance.')
           const nextRows = rowValues.current.map(row => row.employeeId === employeeId ? { ...saved, presentCalculation: row.presentCalculation } : row)
           rowValues.current = nextRows; setRows(nextRows)
@@ -364,10 +384,14 @@ export default function MonthlyAttendanceInputs(p: Props) {
     const cellScope = activeScope.current, generation = sequence.current, state = cellSaves[row.employeeId]
     const issue = state?.status === 'error' && state.field === field ? state.message : undefined
     const messageId = `monthly-days-${p.clientId}-${month}-${row.employeeId}-${field}`
-    return <div className="monthly-attendance-day-cell"><Input type="number" className="attendance-day-input" min={0} max={payrollDaysForRow(row)} step={0.01}
-      aria-label={`${row.employeeName} ${field}`} aria-invalid={!!issue} aria-describedby={issue ? messageId : undefined} status={issue ? 'error' : undefined}
-      title={readOnlyReason(row) || issue || undefined} disabled={loading || saving || uploading || !!draft || !!readOnlyReason(row)}
-      value={(edits[row.employeeId] || inputs(row))[field]} onChange={event => {
+    const divisor = field === 'payrollDaysOverride'
+    const limit = divisor ? 31 : field === 'presentDays' ? presentLimit(row) : payrollDaysForRow(row)
+    const savedValue = inputs(row)[field] || (divisor ? String(policyDaysForRow(row) ?? '') : '')
+    return <div className="monthly-attendance-day-cell"><Input type="number" className="attendance-day-input" min={divisor ? 1 : 0} max={limit} step={divisor ? 1 : 0.01}
+      placeholder={divisor ? String(policyDaysForRow(row) ?? '') : undefined}
+      aria-label={`${row.employeeName} ${divisor ? 'Payroll days' : field}`} aria-invalid={!!issue} aria-describedby={issue ? messageId : undefined} status={issue ? 'error' : undefined}
+      title={readOnlyReason(row) || issue || (divisor ? 'Clear the field to use the policy divisor.' : undefined)} disabled={loading || saving || uploading || !!draft || !!readOnlyReason(row)}
+      value={edits[row.employeeId]?.[field] ?? savedValue} onChange={event => {
         if (activeScope.current !== cellScope || sequence.current !== generation || loading || busy.current || uploading || draft || readOnlyReason(row)) return
         const value = event.target.value
         const previous = editValues.current[row.employeeId] || inputs(row)
@@ -388,11 +412,11 @@ export default function MonthlyAttendanceInputs(p: Props) {
       {!issue && state?.field === field && (state.status === 'saving' || state.status === 'saved') && <small className={`monthly-attendance-cell-${state.status}`} role="status">{state.status === 'saving' ? 'Saving…' : 'Saved'}</small>}</div>
   }
   const draftPresentCell = (row: MonthlyAttendanceReviewedRow) => <div className="monthly-attendance-day-cell">
-    <Input type="number" min={0} max={row.workingDays} step={0.01} value={row.presentDays ?? ''}
+    <Input type="number" min={0} max={row.attendanceCycleDays ?? row.workingDays} step={0.01} value={row.presentDays ?? ''}
       disabled={saving || loading || !rows.some(saved => saved.employeeId === row.employeeId)}
       aria-label={`${row.employeeName} reviewed Present`} aria-invalid={!!row.presentError} status={row.presentError ? 'error' : undefined}
       onChange={event => {
-        const presentDays = validDays(event.target.value, row.workingDays)
+        const presentDays = validDays(event.target.value, row.attendanceCycleDays ?? row.workingDays)
         setDraft(current => current?.map(item => item.employeeId === row.employeeId ? {
           ...item, presentDays, autoPresentSource: undefined, autoPresentExplanation: undefined,
           actualPresenceKnown: presentDays != null, remarks: monthlyAttendanceRemarks(item.remarks),
@@ -487,14 +511,14 @@ export default function MonthlyAttendanceInputs(p: Props) {
   return <section className="card payroll-location-attendance monthly-attendance-inputs">
     <AttendanceApprovalNotice clientId={p.clientId} month={month} />
     {p.headerControlsSlot ? <PageHeaderPortal slot={p.headerControlsSlot}>{toolbar}</PageHeaderPortal> : toolbar}
-    <div className="attendance-review-readiness"><strong>{rows.length} employees</strong><span>Monthly attendance</span><span className="attendance-review-edit-hint">Leave Present blank to calculate it from Payable and the policy. Leave a cell to save.</span></div>
+    <div className="attendance-review-readiness"><strong>{rows.length} employees</strong><span>Monthly attendance</span><span className="attendance-review-edit-hint">Leave a cell to save. Clear Payroll Days to use the policy. Leave Present blank to use the available attendance calculation.</span></div>
     {joiningDateControl()}
     {error && <Alert type="error" showIcon message={error} />}
     <DataTable rows={rows} fillHeight hideExport loading={loading} getRowId={row => row.employeeId} onVisibleRowsChange={receiveVisibleRows} rowLabel="employees" emptyText={error ? 'Attendance could not be loaded. Review the message above.' : 'No employees belong to this attendance scope.'} columns={[
       { key: 'employeeName', label: 'Employee', width: 220, value: row => `${row.employeeName} ${row.employeeCode}`, render: row => <>{row.employeeName}<small>{row.employeeCode}</small></> },
       { key: 'workLocationId', label: 'Location', width: 180, value: locationName },
       { key: 'salaryTemplate', label: 'Salary template', width: 260, value: row => metadata(row.employeeId)?.employeeTemplateName || metadata(row.employeeId)?.templateName, wrap: true },
-      { key: 'workingDays', label: 'Payroll days', width: 130, value: row => payrollDaysForRow(row) ?? '' },
+      { key: 'workingDays', label: 'Payroll days', width: 130, value: row => payrollDaysForRow(row) ?? '', render: row => dayCell(row, 'payrollDaysOverride') },
       { key: 'presentDays', label: 'Present', width: 130, wrap: true, render: row => dayCell(row, 'presentDays') },
       { key: 'payableDays', label: 'Payable', width: 130, wrap: true, render: row => dayCell(row, 'payableDays') },
       { key: 'status', label: 'Status / next step', width: 280, wrap: true, value: rowStatus,

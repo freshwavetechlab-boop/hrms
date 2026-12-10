@@ -66,6 +66,7 @@ public sealed partial class PayRunRepository
         SalaryStructureId=part.SalaryStructureId,AnnualCtc=part.AnnualCtc,WorkLocationId=part.WorkLocationId,WorkState=part.WorkState,
         SalaryComponents=new(part.SalaryInputs,StringComparer.OrdinalIgnoreCase),SalaryJson=JsonSerializer.Serialize(part.SalaryInputs),NamedInputs=part.NamedInputs,
         IsBulkSalaryInput=part.UsesMainTemplateInputs,LocationOperands=new(part.LocationOperands,StringComparer.OrdinalIgnoreCase),LocationFormulas=new(part.LocationFormulas,StringComparer.Ordinal),
+        PersonalDetails=employee.PersonalDetails, PersonalJson=employee.PersonalJson,
         Hardship=employee.Hardship, HardshipSite=part.WorkLocationId, HardshipWhatIf=employee.HardshipWhatIf, HardshipProjection=projection
     };
 
@@ -251,6 +252,7 @@ public sealed partial class PayRunRepository
             var policyMapped=period.ManagedRules&&employee.PfPolicyPeriod?.Versions.Any(v=>v.Contributions.Any(c=>c.ComponentId==id))==true;
             foreach(var token in FormulaReferences(component.Formula))
             {
+                if (EmployeeSkillFormula.IsToken(token) && !values.ContainsKey(token)) values[token] = EmployeeSkillFormula.Value(token, employee.PayrollSkillCategory);
                 if (reference.Part.LocationOperands.TryGetValue(token,out var locationOperand) && calculated.Any(item=>!item.Part.LocationOperands.TryGetValue(token,out var other)||other!=locationOperand))
                     throw new InvalidOperationException($"{component.Code}: a once-per-month location rate/value differs across locations. Choose one monthly input or use Per location scope.");
                 if(reference.Part.NamedInputs?.Values.TryGetValue(token,out var operand)==true && calculated.Any(item=>item.Part.NamedInputs is null||!item.Part.NamedInputs.Values.TryGetValue(token,out var other)||other!=operand))

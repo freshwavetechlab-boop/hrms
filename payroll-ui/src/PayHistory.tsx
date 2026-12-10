@@ -83,7 +83,7 @@ export default function PayHistory() {
     const response = await recordPayRunPayments(selected.id, { employeeIds: selectedIds, paymentDate })
     setBusy(false)
     if (!response.ok || !response.data) {
-      setMessage('Unable to record payment. Check your payment permission and selected employees.')
+      setMessage(response.error || 'Unable to record payment. Check your payment permission and selected employees.')
       return
     }
     setSelected(response.data)

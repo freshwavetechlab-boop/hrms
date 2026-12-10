@@ -164,6 +164,9 @@ public class RecruitmentCandidateApplication
     public string CandidateName { get; set; } = "";
     public string CandidateEmail { get; set; } = "";
     public string CandidatePhone { get; set; } = "";
+    public decimal? CurrentCtc { get; set; }
+    public decimal? ExpectedCtc { get; set; }
+    public int? NoticePeriodDays { get; set; }
     public long PositionId { get; set; }
     public long? JobPostingId { get; set; }
     public string PositionCode { get; set; } = "";

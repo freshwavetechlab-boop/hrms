@@ -2,6 +2,7 @@ import { clientChoice } from './ClientOption'
 import { useEffect, useMemo, useState } from 'react'
 import DataTable from './DataTable'
 import PageTabs from './PageTabs'
+import SalaryTaxMappings from './SalaryTaxMappings'
 import { Card, Chk, F, Sel } from './FormPrimitives'
 import { useAuthSession } from './AuthGate'
 import type { Client, ClientTaxSetting, Employee, TaxDeclarationSection, TaxFinalAdjustment, TaxSlab, TaxSurcharge } from '../types/payroll'
@@ -18,7 +19,7 @@ const section0: TaxDeclarationSection = { id: 0, financialYear: fy, code: '', na
 export default function TaxEngineManager({ clients, onMessage, mode = 'company' }: { clients: Client[]; onMessage: (message: string) => void; mode?: 'company' | 'statutory' }) {
   const session = useAuthSession()
   const canManageStatutory = Boolean(session?.user.permissions.includes('tax.statutory.manage'))
-  const tabs = useMemo(() => mode === 'statutory' && canManageStatutory ? ['Financial Years', 'Rule Versions', 'Tax Slabs', 'Tax Surcharges', 'Final Adjustments', 'Declaration Sections', 'HRA Rules', 'Source References', 'Audit Log', 'Engine Preview'] : ['Company Settings'], [canManageStatutory, mode])
+  const tabs = useMemo(() => mode === 'statutory' && canManageStatutory ? ['Financial Years', 'Rule Versions', 'Tax Slabs', 'Tax Surcharges', 'Final Adjustments', 'Declaration Sections', 'Component Tax Rules', 'HRA Rules', 'Source References', 'Audit Log', 'Engine Preview'] : ['Company Settings'], [canManageStatutory, mode])
   const [tab, setTab] = useState<string>(mode === 'statutory' ? 'Financial Years' : 'Company Settings')
   const [tax, setTax] = useState<TaxEngineSetup>({ financialYears: [], ruleVersions: [], regimes: [], clientSettings: [], slabs: [], surcharges: [], finalAdjustments: [], declarationSections: [], deductionOptions: [], standardDeductions: [], rebateRules: [], exemptionRules: [], hraRules: [], sourceReferences: [], auditLogs: [] })
   const [clientRule, setClientRule] = useState<ClientTaxSetting>(clientTax0)
@@ -257,6 +258,7 @@ export default function TaxEngineManager({ clients, onMessage, mode = 'company' 
         <F l={<Req label="Code" />}><input value={section.code} onChange={e => setSection({ ...section, code: e.target.value.toUpperCase() })} placeholder="80C" /></F>
         <F l={<Req label="Name" />}><input value={section.name} onChange={e => setSection({ ...section, name: e.target.value })} /></F>
         <F l={<Req label="Regime" />}><Sel v={section.regime} set={value => setSection({ ...section, regime: value as 'Old' | 'New' | 'Both' })} a={['Old', 'New', 'Both']} /></F>
+        <F l="Treatment"><Sel v={section.category || 'Investment'} set={value => setSection({ ...section, category: value })} a={['Investment', 'Housing', 'Insurance', 'Loan', 'Donation', 'Exemption']} /></F>
         <F l="Limit amount"><input value={section.limitAmount} onChange={e => setSection({ ...section, limitAmount: money(e.target.value) })} placeholder="No limit" /></F>
         <Chk l="Proof required" v={section.proofRequired} set={value => setSection({ ...section, proofRequired: value })} /><Chk l="Approval required" v={section.requiresApproval} set={value => setSection({ ...section, requiresApproval: value })} /><Chk l="Active" v={section.active} set={value => setSection({ ...section, active: value })} />
         <button type="button" className="tax-submit" disabled={sectionErrors.length > 0} onClick={saveSection}>{section.id ? 'Update section' : 'Add section'}</button>
@@ -265,6 +267,7 @@ export default function TaxEngineManager({ clients, onMessage, mode = 'company' 
       <DataTable rows={tax.declarationSections} columns={[{ key: 'financialYear', label: 'FY' }, { key: 'code', label: 'Code' }, { key: 'name', label: 'Name' }, { key: 'regime', label: 'Regime' }, { key: 'limitAmount', label: 'Limit' }, { key: 'proofRequired', label: 'Proof', render: row => row.proofRequired ? 'Required' : 'Optional' }, { key: 'requiresApproval', label: 'Approval', render: row => row.requiresApproval ? 'Required' : 'Not required' }, { key: 'active', label: 'Status', render: row => row.active ? 'Active' : 'Inactive' }]} actions={row => <ActionButtons onEdit={() => setSection(row)} onDelete={() => removeSection(row.id)} />} />
     </>}
 
+    {tab === 'Component Tax Rules' && <SalaryTaxMappings clients={clients} sections={tax.declarationSections} initialYear={fy} />}
     {tab === 'HRA Rules' && <DataTable rows={tax.hraRules as Record<string, unknown>[]} columns={[{ key: 'financialYear', label: 'FY' }, { key: 'ruleVersionId', label: 'Rule Version' }, { key: 'isApplicable', label: 'Applicable', render: row => row.isApplicable ? 'Yes' : 'No' }, { key: 'metroSalaryPercent', label: 'Metro %' }, { key: 'nonMetroSalaryPercent', label: 'Non Metro %' }, { key: 'rentMinusBasicPercent', label: 'Rent less Basic %' }, { key: 'formulaType', label: 'Formula' }, { key: 'active', label: 'Status', render: row => row.active ? 'Active' : 'Inactive' }]} />}
 
     {tab === 'Source References' && <DataTable rows={tax.sourceReferences as Record<string, unknown>[]} columns={[{ key: 'financialYear', label: 'FY' }, { key: 'sourceType', label: 'Type' }, { key: 'title', label: 'Title' }, { key: 'documentNumber', label: 'Document No.' }, { key: 'publishedDate', label: 'Published', value: row => dateOnly(row.publishedDate as string) }, { key: 'effectiveFrom', label: 'Effective', value: row => dateOnly(row.effectiveFrom as string) }, { key: 'url', label: 'URL' }]} />}

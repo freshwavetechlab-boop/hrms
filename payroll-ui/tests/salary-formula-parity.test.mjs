@@ -14,6 +14,22 @@ const { evaluatePayrollFormula: evaluate, inspectPayrollFormula, payrollFormulaE
 const { validateSalaryTemplateFormula: validate, suggestSalaryTemplateFormula: suggest } = load('salaryTemplateFormulaValidation')
 const { calculateSalaryDetails, calculateSalaryTotals } = load('salary')
 
+test('Employee Master Basic Pay uses the selected employee category with the same half-month calculation as payroll', () => {
+  const component = { id: '1', code: 'BASIC', active: true, category: 'Earning', proRata: true, calculationType: 'Formula',
+    formula: 'MONTHLY_CTC * IF(SKILL_IS_SKILLED, 13%, IF(SKILL_IS_SEMI_SKILLED, 14%, 5%))' }
+  const deduction = { ...component, id: '2', code: 'DEDUCTION', category: 'Deduction', formula: 'BASIC * 10%' }
+  const template = { lines: [{ componentId: '1' }, { componentId: '2' }] }
+  const rows = skillCategory => calculateSalaryDetails(120000, [component, deduction], template, {}, { payrollDays: 30, payableDays: 15, skillCategory })
+  assert.equal(rows('Skilled')[0].earned, 650)
+  for (const label of ['Semi-skilled', 'Semi Skilled', 'Semiskilled', 'Semi–Skilled']) assert.equal(rows(label)[0].earned, 700)
+  assert.equal(rows('Highly skilled')[0].earned, 250)
+  assert.ok(rows('Skilled').every(row => row.categoryBased))
+  assert.match(rows('')[0].error, /employee category/i)
+  const { employeeSkillToken } = load('employeeSkillFormula')
+  const categories = ['Semi-skilled', 'A-B', 'A B', 'A_B', 'श्रेणी', 'LABEL A']
+  assert.equal(new Set(categories.map(employeeSkillToken)).size, categories.length)
+})
+
 test('Basic Pay estimate uses payable-day earnings, payroll formulas and fixed non-prorated amounts', () => {
   const component = (id, code, category, calculationType, value, proRata = false) => ({ id, code, category, calculationType, value, proRata, active: true })
   const components = [component('1', 'BASIC', 'Earning', 'Fixed Amount', '30000', true),

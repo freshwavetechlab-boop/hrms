@@ -56,7 +56,7 @@ type Props = {
 
 export default function SmartBulkUploadMapper(p: Props) {
   const reviewStatusId = useId()
-  const [mode, setMode] = useState<ImportMode>(p.initialOperation === 'update' ? 'template' : 'mapped')
+  const [mode, setMode] = useState<ImportMode>(p.resolveEmployeeCodesOnReview ? 'mapped' : 'template')
   const [operation, setOperation] = useState<BulkImportOperation>(p.resolveEmployeeCodesOnReview ? 'upsert' : p.initialOperation ?? 'insert')
   const [sourceFile, setSourceFile] = useState<File | null>(null)
   const [templateFile, setTemplateFile] = useState<File | null>(null)
@@ -76,8 +76,7 @@ export default function SmartBulkUploadMapper(p: Props) {
   const [generateEmployeeCodes, setGenerateEmployeeCodes] = useState(false)
   const [employeeCodeDigits, setEmployeeCodeDigits] = useState(5)
   const [sheetNameSplits, setSheetNameSplits] = useState<Record<number, SheetNameSplit>>({})
-  const [templateFields, setTemplateFields] = useState<string[]>(() => p.initialOperation === 'update'
-    ? employeeMasterUpdateDefaultFields : p.definition.fields.map(field => field.code))
+  const [templateFields, setTemplateFields] = useState<string[]>(employeeMasterUpdateDefaultFields)
   const [suggesting, setSuggesting] = useState(false)
   const [suggestionNotice, setSuggestionNotice] = useState('')
   const [suggestedTargets, setSuggestedTargets] = useState<Set<string>>(new Set())
@@ -88,7 +87,7 @@ export default function SmartBulkUploadMapper(p: Props) {
   const canvasRef = useRef<HTMLDivElement | null>(null)
   const wasOpenRef = useRef(false)
   const templateChosen = useRef(false)
-  const templateFieldChoices = useRef(new Map<string, { seen: Set<string>; selected: Set<string> }>())
+  const templateFieldChoices = useRef(new Map<string, Set<string>>())
   const profileFieldsSeen = useRef(new Set(p.definition.fields.map(field => field.code)))
   const sourceRefs = useRef(new Map<number, HTMLDivElement>())
   const targetRefs = useRef(new Map<string, HTMLDivElement>())
@@ -110,9 +109,10 @@ export default function SmartBulkUploadMapper(p: Props) {
       ...(salaryTemplate ? employeeMasterUpdateSalaryFields(salaryTemplate, p.salaryComponents) : [])],
   }, [operation, definition, p.definition, p.salaryComponents, salaryTemplate])
   const onboarding = operation !== 'update'
-  const salarySetupPending = onboarding && p.salaryLoading
-  const missingSalarySetup = onboarding && !p.salaryLoading && !availableSalaryTemplates.length
-  const salaryIntakeBlocked = onboarding && (p.salaryLoading || !salaryTemplate)
+  const requiresSalarySetup = onboarding && (mode === 'payroll' || p.resolveEmployeeCodesOnReview === true && mode === 'mapped')
+  const salarySetupPending = requiresSalarySetup && p.salaryLoading
+  const missingSalarySetup = requiresSalarySetup && !p.salaryLoading && !availableSalaryTemplates.length
+  const salaryIntakeBlocked = requiresSalarySetup && (p.salaryLoading || !salaryTemplate)
   const suggestionContext = useRef({ open: p.open, clientId: p.clientId, sourceFile, sheet: activeSheet, definition, salaryTemplateId, operation, mode })
   suggestionContext.current = { open: p.open, clientId: p.clientId, sourceFile, sheet: activeSheet, definition, salaryTemplateId, operation, mode }
 
@@ -134,7 +134,7 @@ export default function SmartBulkUploadMapper(p: Props) {
 
   const reset = useCallback(() => {
     templateChosen.current = false
-    setMode(p.initialOperation === 'update' ? 'template' : 'mapped')
+    setMode(p.resolveEmployeeCodesOnReview ? 'mapped' : 'template')
     setOperation(p.resolveEmployeeCodesOnReview ? 'upsert' : p.initialOperation ?? 'insert')
     setSourceFile(null)
     setTemplateFile(null)
@@ -154,7 +154,7 @@ export default function SmartBulkUploadMapper(p: Props) {
     setGenerateEmployeeCodes(false)
     setEmployeeCodeDigits(inferEmployeeCodeDigits(p.clientCode ?? '', p.existingEmployeeCodes ?? []))
     setSheetNameSplits({})
-    setTemplateFields(p.initialOperation === 'update' ? employeeMasterUpdateDefaultFields : p.definition.fields.map(field => field.code))
+    setTemplateFields(employeeMasterUpdateDefaultFields)
     templateFieldChoices.current.clear()
     profileFieldsSeen.current = new Set(p.definition.fields.map(field => field.code))
     cancelSuggestions()
@@ -173,23 +173,19 @@ export default function SmartBulkUploadMapper(p: Props) {
 
   useEffect(() => {
     const key = `${operation}:${salaryTemplate?.id ?? ''}`
-    const choice = templateFieldChoices.current.get(key) || { seen: new Set<string>(), selected: new Set<string>() }
+    const choice = templateFieldChoices.current.get(key)
     const salaryCodes = templateDefinition.fields.filter(field => field.code.startsWith('SALARY_INPUT:')).map(field => field.code)
-    for (const code of salaryCodes) { if (operation !== 'update' && !choice.seen.has(code)) choice.selected.add(code); choice.seen.add(code) }
-    templateFieldChoices.current.set(key, choice)
-    const newProfile = operation === 'update' ? [] : templateDefinition.fields.filter(field => !field.code.startsWith('SALARY_INPUT:') && !profileFieldsSeen.current.has(field.code)).map(field => field.code)
+    const newProfile = operation === 'update' ? [] : templateDefinition.fields.filter(field => field.required && !profileFieldsSeen.current.has(field.code)).map(field => field.code)
     for (const field of templateDefinition.fields) if (!field.code.startsWith('SALARY_INPUT:')) profileFieldsSeen.current.add(field.code)
     const available = new Set(templateDefinition.fields.map(field => field.code))
     setTemplateFields(current => {
-      const next = [...new Set([...current.filter(code => available.has(code) && !code.startsWith('SALARY_INPUT:')), ...newProfile, ...salaryCodes.filter(code => choice.selected.has(code))])]
+      const next = [...new Set([...current.filter(code => available.has(code) && !code.startsWith('SALARY_INPUT:')), ...newProfile, ...salaryCodes.filter(code => choice?.has(code))])]
       return current.length === next.length && current.every((code, index) => code === next[index]) ? current : next
     })
   }, [templateDefinition, operation, salaryTemplate])
   const chooseTemplateFields = (fields: string[]) => {
     const key = `${operation}:${salaryTemplate?.id ?? ''}`
-    const choice = templateFieldChoices.current.get(key) || { seen: new Set<string>(), selected: new Set<string>() }
-    choice.selected = new Set(fields.filter(code => code.startsWith('SALARY_INPUT:')))
-    templateFieldChoices.current.set(key, choice)
+    templateFieldChoices.current.set(key, new Set(fields.filter(code => code.startsWith('SALARY_INPUT:'))))
     setTemplateFields(fields)
   }
 
@@ -327,7 +323,7 @@ export default function SmartBulkUploadMapper(p: Props) {
   }
 
   useEffect(() => {
-    if (p.open && !busy && (operation !== 'update' || mode !== 'template') && !templateChosen.current && p.initialSalaryTemplateId &&
+    if (p.open && !busy && mode !== 'template' && !templateChosen.current && p.initialSalaryTemplateId &&
         availableSalaryTemplates.some(template => String(template.id) === p.initialSalaryTemplateId)) {
       changeSalaryTemplate(p.initialSalaryTemplateId)
     }
@@ -340,8 +336,8 @@ export default function SmartBulkUploadMapper(p: Props) {
         options={availableSalaryTemplates.map(template => ({ value: String(template.id), label: template.name }))}
         notFoundContent={p.salaryLoading ? 'Loading templates…' : 'No matching saved salary template'} />
     </label>
-    {operation === 'update' && mode === 'template'
-      ? <small>Optional. Choose a template to add its editable zero-value salary inputs.</small>
+    {mode === 'template'
+      ? <small>Optional. If you select salary component columns, enter Entry Level CTC in the template’s matching component column.</small>
       : salaryTemplate && <small>Map recurring amounts per employee. A blank keeps the saved amount or uses the template default. Enter 0 to pay zero.</small>}
   </div>
 
@@ -548,7 +544,7 @@ export default function SmartBulkUploadMapper(p: Props) {
           if (p.resolveEmployeeCodesOnReview) return
           cancelSuggestions()
           setOperation(value)
-          setTemplateFields(value === 'update' ? employeeMasterUpdateDefaultFields : p.definition.fields.map(field => field.code))
+          setTemplateFields(employeeMasterUpdateDefaultFields)
           templateFieldChoices.current.clear()
         }} options={[
           { value: 'insert', label: 'Add new employees only' },
@@ -556,7 +552,7 @@ export default function SmartBulkUploadMapper(p: Props) {
           { value: 'upsert', label: 'Add new + update existing' }
         ]} />
       </section>
-      {operation === 'update' && <Alert type="info" showIcon message="Bulk update existing employees" description="Map the existing Employee Code from your spreadsheet or use the HRMS update workbook. Employee ID is optional. Blank cells keep current values. Grades must exist in the Employee Grade master. Valid categories are Highly skilled, Skilled, Semi-skilled and Unskilled." />}
+      {operation === 'update' && <Alert type="info" showIcon message="Bulk update existing employees" description="Map the existing Employee Code from your spreadsheet or use the HRMS update workbook. Employee ID is optional. Blank cells keep current values. Grades must exist in the Employee Grade master. Use the Skill Category listed for this client." />}
       <div className={`smart-bulk-mode-tabs${p.onPayrollTemplateFile ? ' has-payroll' : ''}`} role="tablist" aria-label="Bulk upload method">
         <button type="button" role="tab" disabled={busy} aria-selected={mode === 'mapped'} className={mode === 'mapped' ? 'active' : ''} onClick={() => { cancelSuggestions(); setMode('mapped') }}><LinkOutlined /><span><b>Map any spreadsheet</b><small>Upload different column names and connect them to HRMS fields.</small></span><em>Recommended</em></button>
         <button type="button" role="tab" disabled={busy} aria-selected={mode === 'template'} className={mode === 'template' ? 'active' : ''} onClick={() => { cancelSuggestions(); setMode('template') }}><CloudUploadOutlined /><span><b>Use HRMS template</b><small>Upload the standard employee template without manual mapping.</small></span></button>
@@ -567,7 +563,7 @@ export default function SmartBulkUploadMapper(p: Props) {
       {salarySetupPending && <Alert type="info" showIcon message="Loading this client’s salary templates…" />}
       {missingSalarySetup && <Alert type="warning" showIcon message="Kindly add salary template first" description="Create a saved salary template for this client before adding employees in bulk." action={p.onCreateSalaryTemplate ? <Button data-testid="smart-bulk-create-salary-template" disabled={busy} onClick={p.onCreateSalaryTemplate}>Add salary template</Button> : undefined} />}
       {!missingSalarySetup && salaryMappingControls}
-      {onboarding && !p.salaryLoading && availableSalaryTemplates.length > 0 && !salaryTemplate && <Alert type="info" showIcon message="Choose the salary template for these employees before uploading." />}
+      {requiresSalarySetup && !p.salaryLoading && availableSalaryTemplates.length > 0 && !salaryTemplate && <Alert type="info" showIcon message="Choose the salary template for these employees before uploading." />}
       {mode === 'payroll' ? <section className="smart-bulk-template-panel" data-testid="smart-bulk-payroll-panel">
         <div><h3>Payroll-related data · {operation === 'update' ? 'Update' : 'Upload'}</h3>
           <p>{operation === 'update' ? 'Download existing employees and their saved amounts. Blank cells keep existing values; 0 sets an amount to zero.' : operation === 'upsert' ? 'Fill employee codes and salary amounts. Existing codes update; new codes add employees.' : 'Download a blank template and fill new employees with their salary amounts.'}</p>
@@ -677,12 +673,11 @@ function SourceUploadPanel(p: { file: File | null; busy: boolean; onFile: (file:
 }
 
 function TemplateUploadPanel(p: { file: File | null; busy: boolean; operation: BulkImportOperation; definition: BulkImportDefinition; selectedFields: string[]; onSelectedFields: (fields: string[]) => void; onFile: (file: File) => void; onDownload?: (operation?: BulkImportOperation, selectedFieldCodes?: string[]) => void }) {
-  const requiredCodes = p.definition.fields.filter(field => field.required && !(field.requiredForNew && p.operation === 'update')
-    || p.operation === 'update' && field.code === 'EmployeeId').map(field => field.code)
+  const requiredCodes = p.definition.fields.filter(field => field.required && !(field.requiredForNew && p.operation === 'update')).map(field => field.code)
   const effectiveFields = Array.from(new Set([...requiredCodes, ...p.selectedFields]))
   return <section className="smart-bulk-template-panel">
-    <div><h3>{p.operation === 'update' ? 'Employee update template' : 'Download only the fields you need'}</h3><p>{p.operation === 'update' ? 'Download current employee details and Monthly CTC. Add fields if needed. Keep Employee ID and Employee Code when uploading corrections.' : 'Required identity fields are included automatically. Pick any additional columns for new employees.'}</p>
-      <Select aria-label="Employee template fields" mode="multiple" allowClear showSearch optionFilterProp="label" value={p.selectedFields} onChange={p.onSelectedFields} maxTagCount="responsive" placeholder="Select employee fields" options={p.definition.fields.map(field => ({ value: field.code, label: `${field.group} / ${field.label}`, disabled: requiredCodes.includes(field.code) }))} />
+    <div><h3>{p.operation === 'update' ? 'Employee update template' : 'Employee import template'}</h3><p>{p.operation === 'update' ? 'Keep Employee Code to match each update. Blank cells keep existing values.' : 'Use one row per employee. For a new employee, you can leave Employee Code blank in Add new mode.'} State is the home address state. Enter both CTC amounts monthly. Tax Regime uses the current financial year unless you enter another year.</p>
+      <Select aria-label="Employee template fields" mode="multiple" allowClear showSearch optionFilterProp="label" value={effectiveFields} onChange={p.onSelectedFields} maxTagCount="responsive" placeholder="Select employee fields" options={p.definition.fields.map(field => ({ value: field.code, label: `${field.group} / ${field.label}`, disabled: requiredCodes.includes(field.code) }))} />
       {p.onDownload && <Button data-testid="smart-bulk-selective-template-download" icon={<DownloadOutlined />} disabled={p.busy || !effectiveFields.length} onClick={() => { if (!p.busy) p.onDownload?.(p.operation, effectiveFields) }}>Download selected template</Button>}
     </div>
     <FileDropZone testId="smart-bulk-template-file-input" title={p.file ? p.file.name : 'Drop completed HRMS template here'} detail={p.file ? formatBytes(p.file.size) : 'Excel (.xlsx) and CSV files are accepted.'} busy={p.busy} onFile={p.onFile} />

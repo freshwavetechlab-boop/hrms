@@ -62,11 +62,11 @@ public static class PayrollCalculationEndpoints
             {
                 ClientId = request.ClientId, TemplateId = request.TemplateId, Snapshot = request.Snapshot, PayPeriod = request.PayPeriod,
                 PayrollDays = request.PayrollDays, PresentDays = request.PayableDays, PayableDays = request.PayableDays,
-                AnnualCtc = request.AnnualCtc, AmountOverrides = request.AmountOverrides, WorkLocationId = request.WorkLocationId
+                AnnualCtc = request.AnnualCtc, AmountOverrides = request.AmountOverrides, WorkLocationId = request.WorkLocationId, SkillCategory = request.SkillCategory
             };
-            return Results.Ok(request.EmployeeId.HasValue || request.WorkLocationId.HasValue
-                ? await repository.SimulateTemplateWithLocationsAsync(scenario, context.RequestAborted, request.EmployeeId)
-                : await repository.SimulateInteractiveTemplateAsync(scenario, context.RequestAborted));
+            return Results.Ok(request.WorkLocationId.HasValue
+                ? await repository.SimulateTemplateWithLocationsAsync(scenario, context.RequestAborted, request.EmployeeId, basicPayPreview: true)
+                : await repository.SimulateInteractiveTemplateAsync(scenario, context.RequestAborted, request.EmployeeId, basicPayPreview: true));
         }).WithMetadata(new CalculationOnlyPayrollReview());
         group.MapPost("/extract-template", async (SalaryTemplateExcelExtractionRequest request, HttpContext context, SettingsRepository settings) =>
         {
@@ -81,6 +81,6 @@ public static class PayrollCalculationEndpoints
     }
 
     private sealed record BasicPayPreviewRequest(int ClientId, string TemplateId, PayrollReviewSnapshot Snapshot, string PayPeriod,
-        int PayrollDays, decimal PayableDays, decimal AnnualCtc, Dictionary<string, decimal> AmountOverrides,
-        int? WorkLocationId = null, int? EmployeeId = null);
+        int PayrollDays, decimal? PayableDays, decimal AnnualCtc, Dictionary<string, decimal> AmountOverrides,
+        int? WorkLocationId = null, int? EmployeeId = null, string? SkillCategory = null);
 }

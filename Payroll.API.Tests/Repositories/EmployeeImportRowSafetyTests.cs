@@ -15,6 +15,27 @@ public sealed class EmployeeImportRowSafetyTests
     private static EmployeeImportPreflightRow Check(EmployeeImportWorkbook workbook, params Employee[] current) =>
         Assert.Single(EmployeeRepository.BuildImportIdentityPreflightRows(workbook, "upsert", current));
 
+    [Fact]
+    public void Basic_workbook_labels_feed_the_existing_identity_review_without_converting_bank_or_ctc_values()
+    {
+        var workbook = new EmployeeImportWorkbook(new() { ["Employees"] = [
+            ["Emp Name", "Account No", "CTC Monthly", "Employee Grade", "Skill Category", "UAN", "DOJ", "Email ID"],
+            ["Synthetic Multi Word", "00000123456789", "10000.50", "G1", "Skilled", "012345678901", "2026-05-01", ""]
+        ] });
+        EmployeeRepository.PrepareBasicEmployeeHeaders(workbook);
+        var rows = workbook.Sheets["Employees"];
+        Assert.Equal(new[] { "Employee Name", "Bank Account No", "Monthly CTC", "Grade", "Employee Category", "UAN Number", "Date Of Joining", "Work Email", "First Name", "Last Name" }, rows[0]);
+        Assert.Equal("00000123456789", rows[1][1]);
+        Assert.Equal("10000.50", rows[1][2]);
+        Assert.Equal("Synthetic Multi", rows[1][^2]);
+        Assert.Equal("Word", rows[1][^1]);
+        var owner = Master(17, "Synthetic", "Multi Word");
+        owner.PaymentDetails.BankAccountNo = "00000123456789";
+        var review = Check(workbook, owner);
+        Assert.Equal(owner.Id, review.MatchedEmployeeId);
+        Assert.False(review.CanGenerateEmployeeCode);
+    }
+
     [Theory]
     [InlineData("TOTAL", "", "")]
     [InlineData("total:", "", "NEW001")]

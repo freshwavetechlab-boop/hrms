@@ -33,9 +33,12 @@ internal static class SelectedPayRunDraft
             throw new SelectedPayRunConflictException("Select an explicit attendance policy batch and its exact policy groups for this client.");
         if (request.RunName?.Length > 120 || request.Reason?.Length > 500)
             throw new SelectedPayRunConflictException("The run name or reason exceeds the existing payroll storage limit.");
-        if (request.PayDate.ToString("yyyy-MM") != request.PayPeriod)
-            throw new SelectedPayRunConflictException("The selected payroll date must belong to the reviewed pay period.");
+        if (!ValidSalaryPaymentDate(request))
+            throw new SelectedPayRunConflictException("Select a salary payment date on or after the start of the reviewed pay period.");
     }
+
+    internal static bool ValidSalaryPaymentDate(CreatePayRunRequest request) => request.PayDate != default
+        && string.CompareOrdinal(request.PayDate.ToString("yyyy-MM", System.Globalization.CultureInfo.InvariantCulture), request.PayPeriod) >= 0;
 
     internal static int[] Groups(CreatePayRunRequest request) => request.AttendanceGroupIds.Count > 0
         ? request.AttendanceGroupIds.ToArray() : request.AttendanceGroupId > 0 ? [request.AttendanceGroupId] : [];

@@ -17,8 +17,15 @@ public partial class ReportingRepository(IConfiguration configuration)
         {
             var month = DateTime.ParseExact(filter.Month + "-01", "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
             var start = new DateTime(month.Month >= 4 ? month.Year : month.Year - 1, 4, 1);
-            filter.FromDate = start.ToString("yyyy-MM");
-            filter.ToDate = start.AddYears(1).ToString("yyyy-MM");
+            filter.FromDate = start.ToString("yyyy-MM-dd");
+            filter.ToDate = start.AddYears(1).ToString("yyyy-MM-dd");
+        }
+        if (code == "salary-tds-filing")
+        {
+            var selectedMonth = DateTime.ParseExact(filter.Month + "-01", "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+            var quarterStart = new DateTime(selectedMonth.Year, ((selectedMonth.Month - 1) / 3) * 3 + 1, 1);
+            filter.FromDate = quarterStart.ToString("yyyy-MM-dd");
+            filter.ToDate = quarterStart.AddMonths(3).ToString("yyyy-MM-dd");
         }
         if (code is "client-billing-report" or "payroll-cost-report" or "client-billing-final-report")
             return await RunClientBillingReportAsync(db, filter, code == "client-billing-final-report");
@@ -263,9 +270,12 @@ WHERE e.ClientId=@ClientId AND e.IsActive=TRUE ORDER BY e.EmployeeCode",
             "esi-register" => esiRegisterSql,
             "pt-register" => ptRegisterSql,
             "tds-register" => @"SELECT r.PayPeriod AS `Pay Period`,
+DATE_FORMAT(r.PayDate,'%Y-%m-%d') AS `Planned Payment Date`, DATE_FORMAT(p.PaymentDate,'%Y-%m-%d') AS `Actual Payment Date`,p.PaymentStatus AS `Payment Status`,
 p.EmployeeCode AS `Employee Code`,
 p.EmployeeName AS Employee,
 p.Department,
+COALESCE(pd.PanNumber,'') AS PAN,
+COALESCE(t.financial_year,'') AS `Tax Year`,
 COALESCE(t.regime,'') AS Regime,
 COALESCE(t.taxable_income,0) AS `Taxable Income`,
 COALESCE(t.total_annual_tax,0) AS `Annual Tax`,
@@ -273,23 +283,36 @@ COALESCE(t.remaining_tax,0) AS `Remaining Tax`,
 SUM(CASE WHEN l.StatutoryType='TDS' OR l.ComponentCode='TDS' THEN l.Amount ELSE 0 END) AS TDS
 FROM payrunemployees p
 JOIN payruns r ON r.Id=p.PayRunId
+LEFT JOIN employeepersonaldetails pd ON pd.EmployeeId=p.EmployeeId
 LEFT JOIN payrunemployeelines l ON l.PayRunEmployeeId=p.Id
 LEFT JOIN tax_computation_snapshots t ON t.id=(SELECT MAX(saved.id) FROM tax_computation_snapshots saved WHERE saved.pay_run_id=r.Id AND saved.employee_id=p.EmployeeId)
 WHERE p.ClientId=@ClientId AND (@PayRunId IS NULL OR r.Id=@PayRunId) AND (@PayRunId IS NOT NULL OR r.PayPeriod=@Month) AND (@EmployeeId IS NULL OR p.EmployeeId=@EmployeeId) AND p.IsSkipped=FALSE
 AND r.Status IN ('Approved','Partially Paid','Paid')
-GROUP BY r.PayPeriod,p.EmployeeCode,p.EmployeeName,p.Department,t.regime,t.taxable_income,t.total_annual_tax,t.remaining_tax
+GROUP BY r.PayPeriod,r.PayDate,p.PaymentDate,p.PaymentStatus,p.EmployeeCode,p.EmployeeName,p.Department,pd.PanNumber,t.financial_year,t.regime,t.taxable_income,t.total_annual_tax,t.remaining_tax
 HAVING TDS <> 0 OR `Annual Tax` <> 0
 ORDER BY p.EmployeeCode",
             "statutory-summary" => statutorySummarySql,
+            "salary-tds-filing" => @"SELECT p.EmployeeCode AS `Employee Code`,p.EmployeeName AS Employee,COALESCE(pd.PanNumber,'') AS PAN,
+r.PayPeriod AS `Payroll Period`,DATE_FORMAT(p.PaymentDate,'%Y-%m-%d') AS `Payment Date`,
+COALESCE(t.regime,'') AS Regime,COALESCE(t.financial_year,'') AS `Tax Year On Snapshot`,
+p.GrossPay+p.OneTimeEarnings AS `Gross Salary`,COALESCE(t.taxable_income,0) AS `Projected Annual Taxable Income`,
+COALESCE((SELECT SUM(l.Amount) FROM payrunemployeelines l WHERE l.PayRunEmployeeId=p.Id AND (l.StatutoryType='TDS' OR l.ComponentCode='TDS')),0) AS `Salary TDS`,
+CASE WHEN COALESCE(TRIM(pd.PanNumber),'')='' THEN 'PAN missing' WHEN t.id IS NULL THEN 'Review manual TDS or legacy payroll' ELSE 'Reconcile to challan' END AS `Review Status`
+FROM payrunemployees p JOIN payruns r ON r.Id=p.PayRunId
+LEFT JOIN employeepersonaldetails pd ON pd.EmployeeId=p.EmployeeId
+LEFT JOIN tax_computation_snapshots t ON t.id=(SELECT MAX(s.id) FROM tax_computation_snapshots s WHERE s.pay_run_id=p.PayRunId AND s.employee_id=p.EmployeeId AND s.client_id=p.ClientId)
+WHERE p.ClientId=@ClientId AND p.PaymentStatus='Paid' AND p.IsSkipped=FALSE
+AND p.PaymentDate>=@FromDate AND p.PaymentDate<@ToDate AND (@EmployeeId IS NULL OR p.EmployeeId=@EmployeeId)
+ORDER BY p.PaymentDate,p.EmployeeCode,p.PayRunId",
             "form16-register" => @"SELECT p.EmployeeCode AS `Employee Code`, p.EmployeeName AS Employee,
-COALESCE(pd.PanNumber,'') AS PAN, @FromDate AS `FY Starting Month`, COUNT(DISTINCT r.PayPeriod) AS `Processed Months`,
+COALESCE(pd.PanNumber,'') AS PAN, @FromDate AS `Tax Year Starts`, COUNT(DISTINCT r.PayPeriod) AS `Paid Payroll Months`,
 SUM(p.GrossPay+p.OneTimeEarnings) AS `Payroll Earnings`, SUM(COALESCE(t.Tds,0)) AS `TDS Deducted`,
 CASE WHEN NULLIF(TRIM(pd.PanNumber),'') IS NULL THEN 'PAN missing' ELSE 'Review against challans and issued certificate' END AS `Preparation Status`
 FROM payrunemployees p JOIN payruns r ON r.Id=p.PayRunId
 LEFT JOIN employeepersonaldetails pd ON pd.EmployeeId=p.EmployeeId
 LEFT JOIN (SELECT PayRunEmployeeId,SUM(Amount) Tds FROM payrunemployeelines WHERE StatutoryType='TDS' OR ComponentCode='TDS' GROUP BY PayRunEmployeeId) t ON t.PayRunEmployeeId=p.Id
-WHERE p.ClientId=@ClientId AND r.Status IN ('Approved','Partially Paid','Paid') AND p.IsSkipped=FALSE
-AND r.PayPeriod>=@FromDate AND r.PayPeriod<@ToDate AND (@EmployeeId IS NULL OR p.EmployeeId=@EmployeeId)
+WHERE p.ClientId=@ClientId AND p.PaymentStatus='Paid' AND p.IsSkipped=FALSE
+AND p.PaymentDate>=@FromDate AND p.PaymentDate<@ToDate AND (@EmployeeId IS NULL OR p.EmployeeId=@EmployeeId)
 GROUP BY p.EmployeeId,p.EmployeeCode,p.EmployeeName,pd.PanNumber ORDER BY p.EmployeeCode",
             "employee-master" => $@"SELECT c.Name AS Client,
 e.EmployeeCode AS `Employee Code`, {EmployeeClassification.Columns}, CONCAT(e.FirstName,' ',e.LastName) AS Employee,

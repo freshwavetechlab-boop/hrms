@@ -329,7 +329,7 @@ test('Skip saves the actual salary template, subsequent saves bypass the popup, 
   } finally { later.close() }
 })
 
-test('CTC impact invalidates the reviewed token when the effective month changes', async () => {
+test('CTC impact accepts a previous month and invalidates the reviewed token when the month changes', async () => {
   const reviewed = [], applied = []
   const host = mount('EmployeeBulkSalaryAssignmentModal', {
     clientId: 42, clientName: 'Synthetic client', templates: [{ id: 70, clientId: '42', name: 'Main', active: true, lines }],
@@ -347,14 +347,19 @@ test('CTC impact invalidates the reviewed token when the effective month changes
   }, { './EmployeeLocationScopePicker': { default: symbol('EmployeeLocationScopePicker') } })
   const monthInput = () => host.one(node => node.type === antd.Input && node.props.type === 'month')
   const month = monthInput().props.value
+  const previousDate = new Date(`${month}-01T00:00:00Z`)
+  previousDate.setUTCMonth(previousDate.getUTCMonth() - 1)
+  const previousMonth = previousDate.toISOString().slice(0, 7)
+  assert.equal(monthInput().props.min, undefined)
   host.button('Review CTC impact').props.onClick(); await host.settle()
   assert.deepEqual(reviewed, [month])
   assert.equal(host.one(node => node.type === antd.Table).props.dataSource.length, 1)
-  monthInput().props.onChange({ target: { value: '2099-01' } }); host.render()
+  monthInput().props.onChange({ target: { value: previousMonth } }); host.render()
   assert.equal(host.all(node => node.type === antd.Table).length, 0)
   host.button('Review CTC impact').props.onClick(); await host.settle()
   host.button('Apply to all (1)').props.onClick(); await host.settle()
-  assert.deepEqual(applied, [{ effectiveMonth: '2099-01', reviewToken: '2099-01-token' }])
+  assert.deepEqual(reviewed, [month, previousMonth])
+  assert.deepEqual(applied, [{ effectiveMonth: previousMonth, reviewToken: previousMonth + '-token' }])
 })
 
 test('apply after save offers the existing assignment modal only to the current client’s active employees', async () => {

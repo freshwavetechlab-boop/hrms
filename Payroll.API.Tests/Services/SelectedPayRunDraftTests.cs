@@ -90,7 +90,7 @@ public class SelectedPayRunDraftTests
             case "group":request.AttendanceGroupId=0;request.AttendanceGroupIds=[];break;
             case "group-duplicate":request.AttendanceGroupIds=[21,21];break;
             case "group-mixed":request.AttendanceGroupId=22;break;
-            case "paydate":request.PayDate=new DateOnly(2026,10,28);break;
+            case "paydate":request.PayDate=new DateOnly(2026,8,28);break;
         }
         Assert.Throws<SelectedPayRunConflictException>(()=>SelectedPayRunDraft.RequireCreation(request,Safe));
     }

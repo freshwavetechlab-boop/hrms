@@ -47,6 +47,7 @@ function mount(extra = {}) {
     if (name === 'react') return hooks
     if (name === 'react/jsx-runtime') return jsx
     if (name === 'antd' || name === '@ant-design/icons') return new Proxy({}, { get: (_, key) => String(key) })
+    if (name === '../utils/employeeTemplateDownload') return { employeeMasterUpdateDefaultFields: ['EmployeeCode','FirstName','WorkEmail'], employeeMasterUpdateFields: fields => fields.filter(f => f.code !== 'SalaryJson') }
     if (name === '../utils/employeeSalaryImport') return salaryFields
     if (name === '../utils/importPreview') return { parseImportSourceSheets: async file => { parses.push(file); return [{ name: 'Employees', rows: [{ rowNumber: 1 }, { rowNumber: 2 }] }] }, selectImportHeader: () => parsedSheet }
     if (name === '../utils/smartBulkImport') return { autoMapBulkImportColumns: mappings, employeeCodeSourceColumns: () => [], bulkImportMappingColor: () => '#754cff', normalizeBulkImportHeader: value => value.toLowerCase(), inferEmployeeCodeDigits: () => 5, nextEmployeeCodePreview: () => 'SYN001', prepareMappedBulkImport: (file, sheet, definition, mappings, options) => ({ file, sheet, definition, mappings, options }) }
@@ -67,33 +68,31 @@ function mount(extra = {}) {
   }
 }
 
-test('no client salary template blocks insert/upsert file, drop, continue and download with a permission-provided setup action', async () => {
-  for (const operation of ['insert', 'upsert']) {
-    const view = mount({ initialOperation: operation, salaryTemplates: [], initialSalaryTemplateId: undefined })
+test('employee profile insert and upsert can download and review without a salary template', async () => {
+  for (const operation of ['insert','upsert']) {
+    const view = mount({ initialOperation:operation, salaryTemplates:[], initialSalaryTemplateId:undefined })
     try {
-      assert.match(view.text(), /Kindly add salary template first/); assert.equal(view.source().busy, true); assert.equal(view.button('smart-bulk-continue').disabled, true)
-      view.source().onFile(new File(['synthetic'], 'file.xlsx')); await view.flush(); assert.equal(view.parses.length, 0)
-      const dropped = [], zone = view.drop({ busy: true, onFile: file => dropped.push(file), testId: 'guarded-drop' })
-      zone.props.onDrop({ preventDefault() {}, dataTransfer: { files: [new File(['synthetic'], 'file.xlsx')] } }); assert.deepEqual(dropped, [])
-      view.button('smart-bulk-create-salary-template').onClick(); assert.equal(view.setupClicks.length, 1)
-      view.mode('Use HRMS template'); assert.equal(view.panel().busy, true); assert.equal(view.panelButton().disabled, true)
-      view.panelButton().onClick(); assert.equal(view.downloads.length, 0)
-      view.panel().onFile(new File(['synthetic'], 'file.xlsx')); view.render(); assert.equal(view.button('smart-bulk-template-continue').disabled, true)
+      assert.doesNotMatch(view.text(), /Kindly add salary template first/)
+      assert.equal(view.panelButton().disabled,false); view.panelButton().onClick()
+      assert.equal(view.downloads.length,1); assert.equal(view.downloads[0][2],undefined)
+      const file = new File(['synthetic'],'client-employee.xlsx'); view.panel().onFile(file); view.render()
+      view.button('smart-bulk-template-continue').onClick(); await view.flush()
+      assert.deepEqual(view.reviews[0],[file,operation,undefined])
     } finally { view.close() }
   }
 })
 
 test('loading remains distinct from missing setup and a missing setup permission provides guidance without a setup button', () => {
-  const loading = mount({ salaryTemplates: [], initialSalaryTemplateId: undefined, salaryLoading: true })
+  const loading = mount({ resolveEmployeeCodesOnReview:true, salaryTemplates: [], initialSalaryTemplateId: undefined, salaryLoading: true })
   try { assert.match(loading.text(), /Loading this client/); assert.doesNotMatch(loading.text(), /Kindly add/); assert.equal(loading.source().busy, true) } finally { loading.close() }
-  const noPermission = mount({ salaryTemplates: [], initialSalaryTemplateId: undefined, onCreateSalaryTemplate: undefined })
+  const noPermission = mount({ resolveEmployeeCodesOnReview:true, salaryTemplates: [], initialSalaryTemplateId: undefined, onCreateSalaryTemplate: undefined })
   try { assert.match(noPermission.text(), /Kindly add/); assert.equal(noPermission.button('smart-bulk-create-salary-template'), undefined) } finally { noPermission.close() }
 })
 
-test('profile-only Update remains available without a salary template while new-hire paths remain blocked', async () => {
+test('mapped profile updates remain available without a salary template', async () => {
   const view = mount({ salaryTemplates: [], initialSalaryTemplateId: undefined, initialOperation: 'update' })
   try {
-    assert.equal(view.source().busy, false); view.source().onFile(new File(['synthetic'], 'file.xlsx')); await view.flush()
+    view.mode('Map any spreadsheet'); assert.equal(view.source().busy, false); view.source().onFile(new File(['synthetic'], 'file.xlsx')); await view.flush()
     assert.equal(view.parses.length, 1); assert.equal(view.button('smart-bulk-continue').disabled, false)
     view.button('smart-bulk-continue').onClick(); await view.flush(); assert.equal(view.prepared.length, 1); assert.equal(view.prepared[0].options.employeeSalaryContext, undefined)
   } finally { view.close() }
@@ -102,11 +101,12 @@ test('profile-only Update remains available without a salary template while new-
 test('HRMS-template mode uses selected monthly/daily inputs, excludes formulas, and downloads the exact chosen template context', async () => {
   const view = mount()
   try {
-    view.mode('Use HRMS template')
+    view.salary().onChange('101'); view.render()
     assert.deepEqual(view.panel().definition.fields.filter(field => field.code.startsWith('SALARY_INPUT:')).map(field => field.code), ['SALARY_INPUT:11', 'SALARY_INPUT:13'])
     assert.ok(view.panel().definition.fields.find(field => field.code === 'SALARY_INPUT:13').header.includes('Daily rate'))
     assert.equal(view.panel().definition.fields.some(field => field.code === 'SalaryJson'), false)
-    assert.ok(view.panel().selectedFields.includes('SALARY_INPUT:11')); assert.ok(view.panel().selectedFields.includes('SALARY_INPUT:13'))
+    assert.ok(!view.panel().selectedFields.includes('SALARY_INPUT:11')); assert.ok(!view.panel().selectedFields.includes('SALARY_INPUT:13'))
+    view.panel().onSelectedFields([...view.panel().selectedFields,'SALARY_INPUT:11','SALARY_INPUT:13']); view.render()
     view.panelButton().onClick(); assert.equal(view.downloads[0][2], '101'); assert.ok(view.downloads[0][1].includes('SALARY_INPUT:11'))
     const file = new File(['synthetic'], 'filled.xlsx'); view.panel().onFile(file); view.render()
     assert.doesNotMatch(view.text(), /Salary effective from/i)
@@ -119,22 +119,22 @@ test('HRMS-template mode uses selected monthly/daily inputs, excludes formulas, 
 test('manual field deselections survive refreshed catalogues and template switches without losing ordinary profile choices', () => {
   const first = template(), second = template('102'), view = mount({ salaryTemplates: [first, second] })
   try {
-    view.mode('Use HRMS template')
-    view.panel().onSelectedFields(view.panel().selectedFields.filter(code => !['SALARY_INPUT:11', 'WorkEmail'].includes(code))); view.render()
+    view.salary().onChange('101'); view.render()
+    view.panel().onSelectedFields([...view.panel().selectedFields.filter(code => !['SALARY_INPUT:11', 'WorkEmail'].includes(code)),'SALARY_INPUT:13']); view.render()
     view.render({ salaryTemplates: [{ ...first, lines: [...first.lines] }, second] })
     assert.equal(view.panel().selectedFields.includes('SALARY_INPUT:11'), false)
-    view.salary().onChange('102'); view.render(); assert.ok(view.panel().selectedFields.includes('SALARY_INPUT:14'))
+    view.salary().onChange('102'); view.render(); assert.ok(!view.panel().selectedFields.includes('SALARY_INPUT:14'))
     view.salary().onChange('101'); view.render()
     assert.equal(view.panel().selectedFields.includes('SALARY_INPUT:11'), false); assert.ok(view.panel().selectedFields.includes('SALARY_INPUT:13')); assert.equal(view.panel().selectedFields.includes('WorkEmail'), false)
   } finally { view.close() }
 })
 
-test('multiple templates require a choice and inactive or empty drafts cannot unlock new employee uploads', () => {
+test('only active populated templates can supply optional salary inputs', () => {
   const view = mount({ salaryTemplates: [template(), template('102')], initialSalaryTemplateId: undefined })
-  try { assert.equal(view.salary().value, undefined); assert.equal(view.source().busy, true); view.salary().onChange('102'); view.render(); assert.equal(view.source().busy, false); view.mode('Use HRMS template'); view.panelButton().onClick(); assert.equal(view.downloads[0][2], '102') }
+  try { assert.equal(view.salary().value, undefined); assert.equal(view.panel().busy, false); view.salary().onChange('102'); view.render(); assert.equal(view.panel().busy, false); view.panelButton().onClick(); assert.equal(view.downloads[0][2], '102') }
   finally { view.close() }
   const invalid = mount({ salaryTemplates: [{ ...template(), active: false }, { ...template('102'), lines: [] }], initialSalaryTemplateId: undefined })
-  try { assert.match(invalid.text(), /Kindly add/); assert.equal(invalid.source().busy, true) } finally { invalid.close() }
+  try { assert.equal(invalid.salary().options.length,0); assert.equal(invalid.panel().busy,false) } finally { invalid.close() }
 })
 
 test('scoped salary-template navigation overrides an old preference once, respects fixed/allowed clients, then permits ordinary switching', () => {

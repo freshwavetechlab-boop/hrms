@@ -1,10 +1,11 @@
+import { employeeSkillValues } from './employeeSkillFormula'
 import type { Component, Structure } from '../types/payroll'
 import { evaluatePayrollFormula, roundPayroll } from './payrollFormula'
 
 export const money = (value: number | undefined) => `Rs ${Math.round(value || 0).toLocaleString('en-IN')}`
 export const percent = (value: number | undefined) => value === undefined || value === null ? '-' : `${value > 0 ? '+' : ''}${value}%`
-export type SalaryCalculationContext = { payrollDays?: number; payableDays?: number; presentDays?: number }
-export type SalaryCalculationRow = { line: Structure['lines'][number]; component: Component; monthly: number; annual: number; earned?: number; source?: string; calculationType?: string; proRata?: boolean; error?: string; dailyRate?: number; units?: number }
+export type SalaryCalculationContext = { skillCategory?: string; payrollDays?: number; payableDays?: number; presentDays?: number }
+export type SalaryCalculationRow = { line: Structure['lines'][number]; component: Component; monthly: number; annual: number; earned?: number; source?: string; calculationType?: string; proRata?: boolean; error?: string; dailyRate?: number; units?: number; categoryBased?: boolean }
 export type SalaryTotals = { gross: number; deductions: number; net: number; employerCost: number }
 
 const numberFrom = (value: string | number | undefined) => {
@@ -81,9 +82,10 @@ export function calculateSalaryDetails(ctc: number, components: Component[], sal
   }
   candidates.forEach(visit)
   const evaluate = (text: string, byCode: Record<string, number>) => {
-    return evaluatePayrollFormula(text, { ...byCode, GROSS: monthlyCtc, CTC: monthlyCtc, MONTHLY_CTC: monthlyCtc, ANNUAL_CTC: monthlyCtc * 12, PAYROLL_DAYS: payrollDays, TOTAL_DAYS: payrollDays, WORKING_DAYS: payrollDays, PAYABLE_DAYS: payableDays, PRESENT_DAYS: presentDays, LOP_DAYS: Math.max(0, payrollDays - payableDays) })
+    return evaluatePayrollFormula(text, { ...employeeSkillValues(text, context.skillCategory, byCode), ...byCode, GROSS: monthlyCtc, CTC: monthlyCtc, MONTHLY_CTC: monthlyCtc, ANNUAL_CTC: monthlyCtc * 12, PAYROLL_DAYS: payrollDays, TOTAL_DAYS: payrollDays, WORKING_DAYS: payrollDays, PAYABLE_DAYS: payableDays, PRESENT_DAYS: presentDays, LOP_DAYS: Math.max(0, payrollDays - payableDays) })
   }
   const rows: SalaryCalculationRow[] = []
+  const categoryCodes = new Set<string>()
   for (const { line, component } of ordered) {
     const byCode = Object.entries(values).reduce<Record<string, number>>((acc, [id, value]) => {
       const code = componentById.get(id)?.code.toUpperCase() ?? id.toUpperCase()
@@ -138,13 +140,16 @@ export function calculateSalaryDetails(ctc: number, components: Component[], sal
     const earned = error ? Number.NaN : dailyRate !== undefined ? roundPayroll(dailyRate * payableDays) : proRata ? roundPayroll(monthly * payableDays / payrollDays) : monthly
     values[component.id] = String(monthly)
     earnedValues[component.id] = String(earned)
-    rows.push({ line, component, monthly, earned, annual: roundPayroll(monthly * 12), source, calculationType: calcType, proRata, error, dailyRate, units: dailyRate === undefined ? undefined : payableDays })
+    const categoryBased = calcType === 'Formula' && (source.toUpperCase().match(/\b[A-Z_][A-Z0-9_]*\b/g) ?? [])
+      .some(token => token.startsWith('SKILL_IS_') || categoryCodes.has(token.replace(/_(?:MONTHLY|EARNED)$/, '')))
+    if (categoryBased) { categoryCodes.add(String(component.id).toUpperCase()); categoryCodes.add(component.code.toUpperCase()) }
+    rows.push({ line, component, monthly, earned, ...(categoryBased ? { categoryBased } : {}), annual: roundPayroll(monthly * 12), source, calculationType: calcType, proRata, error, dailyRate, units: dailyRate === undefined ? undefined : payableDays })
   }
   return rows
 }
 
-export function calculateSalaryJson(ctc: number, components: Component[], salaryStructure?: Structure, overrides: Record<string, string | number> = {}) {
-  return JSON.stringify(Object.fromEntries(calculateSalaryDetails(ctc, components, salaryStructure, overrides).map(row => [row.component.id, String(row.dailyRate ?? row.monthly)])))
+export function calculateSalaryJson(ctc: number, components: Component[], salaryStructure?: Structure, overrides: Record<string, string | number> = {}, context: SalaryCalculationContext = {}) {
+  return JSON.stringify(Object.fromEntries(calculateSalaryDetails(ctc, components, salaryStructure, overrides, context).map(row => [row.component.id, String(row.dailyRate ?? row.monthly)])))
 }
 
 export function calculateSalaryTotals(rows: SalaryCalculationRow[], basis: 'monthly' | 'earned' = 'monthly'): SalaryTotals {

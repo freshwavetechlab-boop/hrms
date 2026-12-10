@@ -903,24 +903,26 @@ WHERE s.client_id=@ClientId AND s.financial_year=@FinancialYear AND s.active=TRU
         var today = DateTime.Today;
         var selected = await db.QueryFirstOrDefaultAsync<(string Regime,string Status)>(@"SELECT regime Regime,status Status FROM employee_tax_regime_selections WHERE employee_id=@EmployeeId AND financial_year=@FinancialYear", new { EmployeeId = employeeId, FinancialYear = fy });
         var selectedRegime = string.IsNullOrWhiteSpace(selected.Regime) ? rule.DefaultRegime : selected.Regime;
-        var declarationRequired = selectedRegime == "Old";
+        var declarationRequired = selectedRegime == "Old" || await db.ExecuteScalarAsync<bool>("SELECT EXISTS(SELECT 1 FROM tax_declaration_sections s JOIN tax_rule_versions v ON v.id=s.rule_version_id WHERE s.financial_year=@Fy AND s.regime IN ('New','Both') AND s.active=TRUE AND v.active=TRUE AND v.is_published=TRUE)",new {Fy=fy});
         var selectionOpen = rule.Enabled && rule.AllowEmployeeRegimeSelection && rule.RegimeSelectionWindowOpen && (!rule.RegimeSelectionCutoff.HasValue || today <= rule.RegimeSelectionCutoff.Value.Date);
         var plannedStart = rule.PlannedDeclarationStart ?? rule.DeclarationWindowStart;
         var plannedEnd = rule.PlannedDeclarationEnd ?? rule.DeclarationWindowEnd;
         var plannedOpen = rule.Enabled && rule.AllowDeclarations && declarationRequired && rule.PlannedDeclarationWindowOpen && WindowOpen(plannedStart, plannedEnd, today);
         var actualOpen = rule.Enabled && rule.AllowDeclarations && declarationRequired && rule.ActualDeclarationWindowOpen && WindowOpen(rule.ActualDeclarationStart, rule.ActualDeclarationEnd, today);
         var phase = !declarationRequired ? "NotRequired" : actualOpen ? "Actual" : plannedOpen ? "Planned" : "Closed";
-        var sections = declarationRequired ? (await db.QueryAsync<EssTaxDeclarationSection>(@"SELECT COALESCE(itl.id,poil.id,d.id) DeclarationId,s.id SectionId,s.code Code,s.name Name,s.regime Regime,s.limit_amount LimitAmount,s.proof_required ProofRequired,s.requires_approval RequiresApproval,COALESCE(d.declared_amount,0) DeclaredAmount,COALESCE(itl.amount,d.planned_amount,d.declared_amount,0) PlannedAmount,COALESCE(poil.amount,d.actual_amount,0) ActualAmount,COALESCE(poil.approved_amount,itl.approved_amount,d.approved_amount) ApprovedAmount,COALESCE(poih.status,ith.status,d.status,'Draft') Status,COALESCE(poil.remarks,itl.remarks,d.remarks,'') Remarks
+        var sections = declarationRequired ? (await db.QueryAsync<EssTaxDeclarationSection>(@"SELECT COALESCE(itl.id,poil.id,d.id) DeclarationId,s.id SectionId,s.code Code,s.name Name,s.regime Regime,s.limit_amount LimitAmount,s.proof_required ProofRequired,s.requires_approval RequiresApproval,COALESCE(d.declared_amount,0) DeclaredAmount,COALESCE(itl.amount,d.planned_amount,d.declared_amount,0) PlannedAmount,COALESCE(poil.amount,d.actual_amount,0) ActualAmount,COALESCE(poil.approved_amount,itl.approved_amount,d.approved_amount) ApprovedAmount,COALESCE(poih.status,ith.status,d.status,'Draft') Status,COALESCE(poil.remarks,itl.remarks,d.remarks,'') Remarks,poil.id ProofLineId,COALESCE(proof.original_file_name,'') ProofFileName
 FROM tax_declaration_sections s
-LEFT JOIN employee_tax_declarations d ON d.section_id=s.id AND d.employee_id=@EmployeeId AND d.financial_year=s.financial_year
-LEFT JOIN employee_tax_declaration_headers ith ON ith.employee_id=@EmployeeId AND ith.financial_year=s.financial_year AND ith.activity_code='IT_DECLARATION'
+JOIN tax_rule_versions v ON v.id=s.rule_version_id AND v.active=TRUE AND v.is_published=TRUE
+LEFT JOIN employee_tax_declarations d ON d.section_id=s.id AND d.employee_id=@EmployeeId AND d.client_id=@ClientId AND d.financial_year=s.financial_year
+LEFT JOIN employee_tax_declaration_headers ith ON ith.employee_id=@EmployeeId AND ith.client_id=@ClientId AND ith.financial_year=s.financial_year AND ith.activity_code='IT_DECLARATION'
 LEFT JOIN employee_tax_declaration_lines itl ON itl.header_id=ith.id AND itl.section_id=s.id
-LEFT JOIN employee_tax_declaration_headers poih ON poih.employee_id=@EmployeeId AND poih.financial_year=s.financial_year AND poih.activity_code='POI'
+LEFT JOIN employee_tax_declaration_headers poih ON poih.employee_id=@EmployeeId AND poih.client_id=@ClientId AND poih.financial_year=s.financial_year AND poih.activity_code='POI'
 LEFT JOIN employee_tax_declaration_lines poil ON poil.header_id=poih.id AND poil.section_id=s.id
-WHERE s.financial_year=@FinancialYear AND s.active=TRUE AND s.regime IN ('Old','Both') ORDER BY s.code", new { EmployeeId = employeeId, FinancialYear = fy })).ToList() : [];
+LEFT JOIN entity_attachments proof ON proof.id=(SELECT MAX(a.id) FROM entity_attachments a WHERE a.client_id=@ClientId AND a.entity_type='TAX_DECLARATION_PROOF' AND a.entity_id=poil.id AND a.is_current=TRUE AND a.is_deleted=FALSE)
+WHERE s.financial_year=@FinancialYear AND s.active=TRUE AND s.regime IN (@Regime,'Both') ORDER BY s.code", new { EmployeeId = employeeId, ClientId=employeeClientId, FinancialYear = fy, Regime=selectedRegime })).ToList() : [];
         var adjustments = (await db.QueryAsync<EssTaxFinalAdjustmentInfo>(@"SELECT label Label,value_type ValueType,value Value FROM tax_final_adjustments WHERE financial_year=@FinancialYear AND active=TRUE ORDER BY apply_order,label", new { FinancialYear = fy })).ToList();
-        var message = BuildTaxMessage(rule, selectedRegime, selectionOpen, plannedOpen, actualOpen, today);
-        return new EssTaxPortal { FinancialYear = fy, Enabled = rule.Enabled, DefaultRegime = rule.DefaultRegime, SelectedRegime = string.IsNullOrWhiteSpace(selected.Regime) ? null : selected.Regime, RegimeStatus = selected.Status ?? "", CanSelectRegime = selectionOpen, CanDeclare = plannedOpen || actualOpen, CanSubmitPlanned = plannedOpen, CanSubmitActual = actualOpen, RegimeSelectionWindowOpen = rule.RegimeSelectionWindowOpen, PlannedDeclarationWindowOpen = rule.PlannedDeclarationWindowOpen, ActualDeclarationWindowOpen = rule.ActualDeclarationWindowOpen, DeclarationRequired = declarationRequired, DeclarationPhase = phase, RequiresApproval = rule.RequireApproval, RegimeSelectionCutoff = rule.RegimeSelectionCutoff, DeclarationWindowStart = plannedStart, DeclarationWindowEnd = plannedEnd, PlannedDeclarationStart = plannedStart, PlannedDeclarationEnd = plannedEnd, ActualDeclarationStart = rule.ActualDeclarationStart, ActualDeclarationEnd = rule.ActualDeclarationEnd, PoiProcessingMonth = rule.PoiProcessingMonth, Message = message, Sections = sections, FinalAdjustments = adjustments };
+        var message = BuildTaxMessage(rule, selectedRegime, declarationRequired, selectionOpen, plannedOpen, actualOpen, today);
+        return new EssTaxPortal { FinancialYear = fy, Enabled = rule.Enabled, DefaultRegime = rule.DefaultRegime, SelectedRegime = string.IsNullOrWhiteSpace(selected.Regime) ? null : selected.Regime, RegimeStatus = selected.Status ?? "", CanSelectRegime = selectionOpen, CanDeclare = plannedOpen || actualOpen, CanSubmitPlanned = plannedOpen, CanSubmitActual = actualOpen, RegimeSelectionWindowOpen = rule.RegimeSelectionWindowOpen, PlannedDeclarationWindowOpen = rule.PlannedDeclarationWindowOpen, ActualDeclarationWindowOpen = rule.ActualDeclarationWindowOpen, DeclarationRequired = declarationRequired, DeclarationPhase = phase, RequiresApproval = rule.RequireApproval, RequireProofUpload = rule.RequireProofUpload, RegimeSelectionCutoff = rule.RegimeSelectionCutoff, DeclarationWindowStart = plannedStart, DeclarationWindowEnd = plannedEnd, PlannedDeclarationStart = plannedStart, PlannedDeclarationEnd = plannedEnd, ActualDeclarationStart = rule.ActualDeclarationStart, ActualDeclarationEnd = rule.ActualDeclarationEnd, PoiProcessingMonth = rule.PoiProcessingMonth, Message = message, Sections = sections, FinalAdjustments = adjustments };
     }
     public async Task<(bool Ok,string? Error)> SaveTaxRegimeAsync(int employeeId, int? clientId, SaveEssTaxRegimeRequest request)
     {
@@ -941,21 +943,38 @@ ON DUPLICATE KEY UPDATE regime=@Regime,status='Submitted',submitted_at=CURRENT_T
         if (phase == "Actual" && !portal.CanSubmitActual) return (false, portal.Message);
         await using var db=Connection();await db.OpenAsync();
         var resolvedClientId = clientId ?? await db.ExecuteScalarAsync<int>("SELECT ClientId FROM employees WHERE Id=@EmployeeId", new { EmployeeId = employeeId });
-        var valid = portal.Sections.Select(s => s.SectionId).ToHashSet();
+        var valid = portal.Sections.ToDictionary(s => s.SectionId);
         var activityCode = phase == "Actual" ? "POI" : "IT_DECLARATION";
-        var headerId = await db.ExecuteScalarAsync<long>(@"INSERT INTO employee_tax_declaration_headers (employee_id,client_id,financial_year,activity_code,status,submitted_at)
-VALUES (@EmployeeId,@ClientId,@FinancialYear,@ActivityCode,@Status,CURRENT_TIMESTAMP)
-ON DUPLICATE KEY UPDATE id=LAST_INSERT_ID(id),status=@Status,submitted_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP;
-SELECT LAST_INSERT_ID();", new { EmployeeId = employeeId, ClientId = resolvedClientId, portal.FinancialYear, ActivityCode = activityCode, Status = portal.RequiresApproval ? "Submitted" : "Approved" });
-        foreach (var line in request.Lines.Where(l => valid.Contains(l.SectionId)))
+        var lines = request.Lines.Select(line => new { line.SectionId, Amount=line.Amount!=0?line.Amount:line.DeclaredAmount, Remarks=line.Remarks??"" }).ToArray();
+        if (lines.Length==0 || lines.Any(line=>!valid.ContainsKey(line.SectionId)||line.Amount<0||line.Remarks.Length>1000) || lines.Select(line=>line.SectionId).Distinct().Count()!=lines.Length)
+            return (false,"Enter valid amounts for the available tax sections.");
+        if (request.PrepareProofs && phase!="Actual") return (false,"Proofs are attached to actual declarations.");
+        await using var tx=await db.BeginTransactionAsync();
+        await db.QuerySingleAsync<int>("SELECT Id FROM employees WHERE Id=@EmployeeId AND ClientId=@ClientId FOR UPDATE", new {EmployeeId=employeeId,ClientId=resolvedClientId},tx);
+        var args=new {EmployeeId=employeeId,ClientId=resolvedClientId,portal.FinancialYear,ActivityCode=activityCode};
+        var previous=await db.QueryFirstOrDefaultAsync<(long Id,string Status)>("SELECT id,status FROM employee_tax_declaration_headers WHERE employee_id=@EmployeeId AND client_id=@ClientId AND financial_year=@FinancialYear AND activity_code=@ActivityCode FOR UPDATE",args,tx);
+        var lockApproved=await db.ExecuteScalarAsync<bool>("SELECT COALESCE(MAX(lock_after_approval),TRUE) FROM tax_client_settings WHERE client_id=@ClientId AND financial_year=@FinancialYear AND active=TRUE",args,tx);
+        if (previous.Status=="Approved" && lockApproved) return (false,"Payroll has approved this declaration. Contact payroll to reopen it.");
+        var headerId=previous.Id;
+        if (headerId==0)
+            headerId=await db.ExecuteScalarAsync<long>("INSERT INTO employee_tax_declaration_headers(employee_id,client_id,financial_year,activity_code,status) VALUES(@EmployeeId,@ClientId,@FinancialYear,@ActivityCode,'Draft'); SELECT LAST_INSERT_ID();",args,tx);
+        var status=request.PrepareProofs?"Draft":phase=="Actual"||portal.RequiresApproval||lines.Any(line=>line.Amount>0&&valid[line.SectionId].RequiresApproval)?"Submitted":"Approved";
+        foreach (var line in lines)
         {
-            var amount = line.Amount != 0 ? line.Amount : line.DeclaredAmount;
-            if (amount < 0) return (false, "Declared amount cannot be negative.");
-            await db.ExecuteAsync(@"INSERT INTO employee_tax_declaration_lines (header_id,section_id,amount,status,remarks) VALUES (@HeaderId,@SectionId,@Amount,@Status,@Remarks)
-ON DUPLICATE KEY UPDATE amount=@Amount,status=@Status,remarks=@Remarks,updated_at=CURRENT_TIMESTAMP", new { HeaderId = headerId, line.SectionId, Amount = amount, Status = portal.RequiresApproval ? "Submitted" : "Approved", Remarks = line.Remarks ?? "" });
-            await db.ExecuteAsync(@"INSERT INTO employee_tax_declarations (employee_id,client_id,financial_year,section_id,declared_amount,planned_amount,actual_amount,status,remarks) VALUES (@EmployeeId,@ClientId,@FinancialYear,@SectionId,@Amount,@PlannedAmount,@ActualAmount,@Status,@Remarks)
-ON DUPLICATE KEY UPDATE declared_amount=@Amount,planned_amount=IF(@Phase='Planned',@Amount,planned_amount),actual_amount=IF(@Phase='Actual',@Amount,actual_amount),status=@Status,remarks=@Remarks,updated_at=CURRENT_TIMESTAMP", new { EmployeeId = employeeId, ClientId = resolvedClientId, portal.FinancialYear, line.SectionId, Amount = amount, PlannedAmount = phase == "Planned" ? amount : 0, ActualAmount = phase == "Actual" ? amount : 0, Phase = phase, Status = portal.RequiresApproval ? "Submitted" : "Approved", Remarks = line.Remarks ?? "" });
+            if (phase=="Actual" && !request.PrepareProofs && line.Amount>0 && (valid[line.SectionId].ProofRequired || portal.RequireProofUpload))
+            {
+                var hasProof=await db.ExecuteScalarAsync<bool>(@"SELECT EXISTS(SELECT 1 FROM employee_tax_declaration_lines l JOIN entity_attachments a ON a.entity_id=l.id
+WHERE l.header_id=@HeaderId AND l.section_id=@SectionId AND a.client_id=@ClientId AND a.entity_type='TAX_DECLARATION_PROOF' AND a.is_current=TRUE AND a.is_deleted=FALSE)",new {HeaderId=headerId,line.SectionId,ClientId=resolvedClientId},tx);
+                if (!hasProof) return (false,$"Upload proof for {valid[line.SectionId].Code} before submitting.");
+            }
+            await db.ExecuteAsync(@"INSERT INTO employee_tax_declaration_lines (header_id,section_id,amount,approved_amount,status,remarks) VALUES (@HeaderId,@SectionId,@Amount,@Approved,@Status,@Remarks)
+ON DUPLICATE KEY UPDATE amount=@Amount,approved_amount=@Approved,status=@Status,remarks=@Remarks,updated_at=CURRENT_TIMESTAMP",new {HeaderId=headerId,line.SectionId,line.Amount,Approved=status=="Approved"?(decimal?)line.Amount:null,Status=status,line.Remarks},tx);
+            if (!request.PrepareProofs)
+                await db.ExecuteAsync(@"INSERT INTO employee_tax_declarations (employee_id,client_id,financial_year,section_id,declared_amount,planned_amount,actual_amount,status,remarks) VALUES (@EmployeeId,@ClientId,@FinancialYear,@SectionId,@Amount,@PlannedAmount,@ActualAmount,@Status,@Remarks)
+ON DUPLICATE KEY UPDATE client_id=@ClientId,declared_amount=@Amount,planned_amount=IF(@Phase='Planned',@Amount,planned_amount),actual_amount=IF(@Phase='Actual',@Amount,actual_amount),status=@Status,remarks=@Remarks,updated_at=CURRENT_TIMESTAMP", new {EmployeeId=employeeId,ClientId=resolvedClientId,portal.FinancialYear,line.SectionId,line.Amount,PlannedAmount=phase=="Planned"?line.Amount:0,ActualAmount=phase=="Actual"?line.Amount:0,Phase=phase,Status=status,line.Remarks},tx);
         }
+        await db.ExecuteAsync("UPDATE employee_tax_declaration_headers SET status=@Status,submitted_at=IF(@Status='Draft',NULL,CURRENT_TIMESTAMP),approved_at=IF(@Status='Approved',CURRENT_TIMESTAMP,NULL),approved_by_user_id=NULL WHERE id=@Id",new {Id=headerId,Status=status},tx);
+        await tx.CommitAsync();
         return (true, null);
     }
     public async Task<EssAttendanceSummary?> GetAttendanceSummaryAsync(int employeeId, int? clientId, string month)
@@ -1326,7 +1345,7 @@ WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = @Table AND INDEX_NAME = @Index"
         return $"{start}-{(start + 1).ToString()[2..]}";
     }
     private static bool WindowOpen(DateTime? start, DateTime? end, DateTime today) => (!start.HasValue || today >= start.Value.Date) && (!end.HasValue || today <= end.Value.Date);
-    private static string BuildTaxMessage(ClientTaxSetting rule, string selectedRegime, bool selectionOpen, bool plannedOpen, bool actualOpen, DateTime today)
+    private static string BuildTaxMessage(ClientTaxSetting rule, string selectedRegime, bool hasDeclarationSections, bool selectionOpen, bool plannedOpen, bool actualOpen, DateTime today)
     {
         if (!rule.Enabled) return "Tax self-service is currently disabled for your client.";
         var notes = new List<string>();
@@ -1335,7 +1354,7 @@ WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = @Table AND INDEX_NAME = @Index"
         else if (selectionOpen) notes.Add(rule.RegimeSelectionCutoff.HasValue ? $"Regime selection is open until {rule.RegimeSelectionCutoff.Value:dd MMM yyyy}." : "Regime selection is open.");
         else notes.Add("Regime selection is closed.");
         notes.Add($"Current effective regime is {selectedRegime}.");
-        if (selectedRegime == "New") { notes.Add("Investment declaration is not required under New regime."); return string.Join(" ", notes); }
+        if (!hasDeclarationSections) { notes.Add("There are no declaration sections for this regime."); return string.Join(" ", notes); }
         if (!rule.AllowDeclarations) notes.Add("Tax declarations are not enabled for this financial year.");
         else if (actualOpen) notes.Add(rule.ActualDeclarationEnd.HasValue ? $"Actual investment declaration is open until {rule.ActualDeclarationEnd.Value:dd MMM yyyy}." : "Actual investment declaration is open.");
         else if (plannedOpen) notes.Add((rule.PlannedDeclarationEnd ?? rule.DeclarationWindowEnd).HasValue ? $"Planned investment declaration is open until {(rule.PlannedDeclarationEnd ?? rule.DeclarationWindowEnd)!.Value:dd MMM yyyy}." : "Planned investment declaration is open.");

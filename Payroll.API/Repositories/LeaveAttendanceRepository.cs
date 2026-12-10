@@ -936,22 +936,56 @@ WHERE e.ClientId=@ClientId AND " + EmployeeEmploymentRules.EligibleInPolicyCycle
   AND (@ReportingManagerUserId IS NULL OR e.ReportingManagerUserId=@ReportingManagerUserId)
   AND (@WorkLocationId <= 0 OR e.WorkLocationId=@WorkLocationId)
 ORDER BY e.FirstName, e.LastName, e.EmployeeCode;", new { ClientId = clientId, Month = month, WorkLocationId = locationId, ReportingManagerUserId = reportingManagerUserId });
-        foreach (var row in rows)
+        var monthlyRows = rows.AsList();
+        var divisors = await WeeklyOffAttendanceService.ReadSalaryDivisorsAsync(connection, null, clientId, month,
+            monthlyRows.Where(row => MonthlyPayrollCalendar.UsesCalendarDivisor(row.SourceType) || row.SourceType == SalaryDivisorRules.OverrideSource)
+                .Select(row => row.EmployeeId).ToArray());
+        var datedDivisors = monthlyRows.Where(row => row.SourceType == "Date-wise" && divisors.ContainsKey(row.EmployeeId))
+            .ToDictionary(row => row.EmployeeId, row => divisors[row.EmployeeId]);
+        var scheduledPayable = await WeeklyOffAttendanceService.ReadScheduledPayableDaysAsync(connection, null, clientId, datedDivisors);
+        if (includePresentCalculation)
+            await WeeklyOffAttendanceService.AddMonthlyPresentCalculationAsync(connection, clientId, month, monthlyRows, includeBeforeJoiningDate);
+        foreach (var row in monthlyRows)
         {
+            var cycleDays = MonthlyPayrollCalendar.CycleDays(month, row.AttendanceCycleStartDay ?? 1, row.AttendanceCycleEndDay ?? 31);
+            var basis = divisors.GetValueOrDefault(row.EmployeeId);
+            if (row.SourceType == SalaryDivisorRules.OverrideSource)
+            {
+                row.AttendanceCycleDays = cycleDays;
+                row.PayrollDays = row.WorkingDays;
+                row.PayrollDaysOverride = (int)row.WorkingDays;
+                row.PolicyPayrollDays = basis?.Days ?? cycleDays;
+                continue;
+            }
             if (!MonthlyPayrollCalendar.UsesCalendarDivisor(row.SourceType))
             {
                 row.PayrollDays = row.WorkingDays;
                 continue;
             }
-            var payrollDays = MonthlyPayrollCalendar.CycleDays(month, row.AttendanceCycleStartDay ?? 1, row.AttendanceCycleEndDay ?? 31);
+            var payrollDays = basis?.Days ?? cycleDays;
             row.PayrollDays = payrollDays;
+            if (basis is not null)
+            {
+                row.PolicyPayrollDays = payrollDays;
+                row.AttendanceCycleDays = cycleDays;
+                row.PayrollDaysIssue = basis.Issue;
+                if (basis.Issue.Length > 0) continue;
+                if (row.SourceType == "Date-wise")
+                    row.PayableDays = basis.ScheduledDates is not null ? scheduledPayable.GetValueOrDefault(row.EmployeeId)
+                        : basis.FromCalendarPayable(row.PayableDays);
+                else if (basis.Mode != SalaryDivisorRules.Actual && row.WorkingDays > 0 && row.WorkingDays != payrollDays)
+                {
+                    row.PayrollDaysIssue = "The policy divisor changed. Review and save this month's payable days.";
+                    continue;
+                }
+                if (row.PresentCalculation is { } calculation && basis.Mode != SalaryDivisorRules.Actual)
+                    row.PresentCalculation = calculation with { ActualPayableDays = null, UnavailableReason = "Enter verified Present days or use date-wise attendance." };
+            }
             if (row.WorkingDays <= 0) continue;
             row.WorkingDays = payrollDays;
             row.LopDays = Math.Max(0, payrollDays - row.PayableDays);
         }
-        if (includePresentCalculation)
-            await WeeklyOffAttendanceService.AddMonthlyPresentCalculationAsync(connection, clientId, month, rows.AsList(), includeBeforeJoiningDate);
-        return rows;
+        return monthlyRows;
     }
 
     public async Task<(IEnumerable<EmployeeMonthlyAttendance>? Rows, string? Error)> SaveMonthlyAttendanceAsync(SaveMonthlyAttendanceRequest request, int actorId = 0)
@@ -965,41 +999,59 @@ ORDER BY e.FirstName, e.LastName, e.EmployeeCode;", new { ClientId = clientId, M
         // Serialize with payroll, policy changes and location uploads before reading the effective divisor.
         await connection.QueryAsync<int>("SELECT Id FROM clients WHERE Id=@ClientId FOR UPDATE", new { request.ClientId }, transaction);
         var employeeIds = request.Rows.Select(row => row.EmployeeId).Distinct().ToArray();
-        var employmentError = await EmployeeAttendanceEligibility.ValidateMonthlyWithOptionalPresenceAsync(connection, transaction, request.ClientId, request.Month,
-            request.Rows.Select(row => (row.EmployeeId, row.PresentDays, row.PayableDays)), allowBeforeJoiningDate: request.AllowBeforeJoiningDate);
-        if (employmentError is not null) return (null, employmentError);
         var policyDays = EmployeeEmploymentRules.PolicyCycleDaysSql("e");
-        var cycles = (await connection.QueryAsync<EmployeeAttendanceCycleRow>($@"SELECT e.Id AS EmployeeId,
-{policyDays.StartDay} AS AttendanceCycleStartDay, {policyDays.EndDay} AS AttendanceCycleEndDay
+        var cycles = (await connection.QueryAsync<(int EmployeeId, int? StartDay, int? EndDay)>($@"SELECT e.Id,
+{policyDays.StartDay}, {policyDays.EndDay}
 FROM employees e WHERE e.ClientId=@ClientId AND e.Id IN @EmployeeIds", new { request.ClientId, EmployeeIds = employeeIds }, transaction))
             .ToDictionary(row => row.EmployeeId);
+        var bases = await WeeklyOffAttendanceService.ReadSalaryDivisorsAsync(connection, transaction, request.ClientId, request.Month, employeeIds);
+        var savedInputs = (await connection.QueryAsync<(int EmployeeId, string SourceType, decimal Days)>(@"
+SELECT employee_id,source_type,working_days FROM employee_monthly_attendance
+WHERE client_id=@ClientId AND attendance_month=@Month AND employee_id IN @EmployeeIds FOR UPDATE",
+            new { request.ClientId, request.Month, EmployeeIds = employeeIds }, transaction)).ToDictionary(row => row.EmployeeId);
+        if (savedInputs.Values.Any(row => !MonthlyPayrollCalendar.UsesCalendarDivisor(row.SourceType) && row.SourceType != SalaryDivisorRules.OverrideSource))
+            return (null, "These employees have reviewed source or location attendance. Use the source attendance workflow to change it.");
         foreach (var row in request.Rows)
         {
-            var cycle = cycles[row.EmployeeId];
-            var payrollDays = MonthlyPayrollCalendar.CycleDays(request.Month, cycle.AttendanceCycleStartDay, cycle.AttendanceCycleEndDay);
-            if (row.PresentDays > payrollDays || row.PayableDays > payrollDays)
-                return (null, $"Employee {row.EmployeeId}: present and payable days cannot exceed {payrollDays} days in the attendance cycle.");
+            if (!cycles.TryGetValue(row.EmployeeId, out var cycle))
+                return (null, $"Employee {row.EmployeeId} is outside this client.");
+            if (cycle.StartDay is not (>= 1 and <= 31) || cycle.EndDay is not (>= 1 and <= 31))
+                return (null, $"Employee {row.EmployeeId}: resolve conflicting attendance cycles before saving.");
+            var cycleDays = MonthlyPayrollCalendar.CycleDays(request.Month, cycle.StartDay.Value, cycle.EndDay.Value);
+            var basis = bases.GetValueOrDefault(row.EmployeeId);
+            var prior = savedInputs.GetValueOrDefault(row.EmployeeId);
+            var overrideDays = row.UsePolicyPayrollDays ? null : row.PayrollDaysOverride
+                ?? (prior.SourceType == SalaryDivisorRules.OverrideSource ? (int)prior.Days : (int?)null);
+            if (overrideDays is null && basis is { Issue.Length: > 0 }) return (null, basis.Issue);
+            var payrollDays = overrideDays ?? basis?.Days ?? cycleDays;
+            if (payrollDays is < 1 or > 31 || row.PresentDays > cycleDays || row.PayableDays > payrollDays)
+                return (null, $"Employee {row.EmployeeId}: enter a divisor from 1 to 31. Present cannot exceed {cycleDays} cycle days and Payable cannot exceed {payrollDays} payroll days.");
+            if ((basis is not null || overrideDays.HasValue || row.UsePolicyPayrollDays) && row.WorkingDays > 0 && row.WorkingDays != payrollDays)
+                return (null, $"Employee {row.EmployeeId}: payroll days changed to {payrollDays}. Refresh attendance before saving.");
+            row.SourceType = overrideDays.HasValue ? SalaryDivisorRules.OverrideSource : "Monthly";
+            row.AttendanceCycleDays = cycleDays;
             row.WorkingDays = payrollDays;
             row.LopDays = payrollDays - row.PayableDays;
         }
+        var employmentError = await EmployeeAttendanceEligibility.ValidateMonthlyWithOptionalPresenceAsync(connection, transaction, request.ClientId, request.Month,
+            request.Rows.Select(row => (row.EmployeeId, row.PresentDays, row.PayableDays)),
+            allowBeforeJoiningDate: request.AllowBeforeJoiningDate);
+        if (employmentError is not null) return (null, employmentError);
         var rows = request.Rows.Select(row => new
         {
             request.ClientId, request.Month, row.EmployeeId, row.WorkingDays,
-            PresentDays = row.PresentDays!.Value, row.PayableDays, row.LopDays, Remarks = row.Remarks ?? string.Empty
+            PresentDays = row.PresentDays!.Value, row.PayableDays, row.LopDays, row.SourceType, Remarks = row.Remarks ?? string.Empty
         }).ToList();
         var manualLocations = await ManualLocationAttendance.ReadAsync(connection, transaction, request.ClientId, request.Month);
         if (manualLocations.Rows.Any(part => rows.Any(row => row.EmployeeId == part.EmployeeId)))
             return (null, "Use Location day grid for these employees. Their location days and monthly totals must be reviewed together.");
-        var savedSources = await connection.QueryAsync<string>(@"SELECT source_type FROM employee_monthly_attendance
-WHERE client_id=@ClientId AND attendance_month=@Month AND employee_id IN @EmployeeIds FOR UPDATE",
-            new { request.ClientId, request.Month, EmployeeIds = employeeIds }, transaction);
-        if (savedSources.Any(source => !MonthlyPayrollCalendar.UsesCalendarDivisor(source)))
-            return (null, "These employees have reviewed source or location attendance. Use the source attendance workflow to change it.");
         var templatePolicies = await EmployeeRepository.ReadTemplatePoliciesAsync(connection, request.ClientId, employeeIds, transaction);
         error = PayrollLocationAttendanceTemplates.ValidateMonthlyPolicyInputs(request.Rows, templatePolicies);
         if (error is not null) return (null, error);
         var legacyEmployeeIds = PayrollLocationAttendanceTemplates.LegacyEmployeeIds(rows.Select(row => row.EmployeeId), templatePolicies);
-        var policyEmployeeIds = rows.Select(row => row.EmployeeId).Where(id => PayrollLocationAttendanceTemplates.HasEmployeePolicy(templatePolicies, id)).Distinct().ToArray();
+        var policyEmployeeIds = rows.Where(row => PayrollLocationAttendanceTemplates.HasEmployeePolicy(templatePolicies, row.EmployeeId)
+            || bases.ContainsKey(row.EmployeeId) || row.SourceType == SalaryDivisorRules.OverrideSource
+            || savedInputs.GetValueOrDefault(row.EmployeeId).SourceType == SalaryDivisorRules.OverrideSource).Select(row => row.EmployeeId).Distinct().ToArray();
         var payrollLock = await CanonicalMonthlyPayrollLockAsync(connection, transaction, request.ClientId, request.Month, policyEmployeeIds);
         if (payrollLock.HasValue) return (null, $"Payroll #{payrollLock} already covers this employee/month. Reopen or remove the reviewed payroll before changing attendance.");
         var locationTables = legacyEmployeeIds.Length == 0 ? new HashSet<string>(StringComparer.OrdinalIgnoreCase) : await PayrollLocationTablesAsync(connection, transaction);
@@ -1015,8 +1067,8 @@ AND status='Active' AND configuration_effective_from<=LAST_DAY(CONCAT(@Month,'-0
         if (request.AllowBeforeJoiningDate)
             await AttendanceJoiningDateOverride.SaveAsync(connection, transaction, request.ClientId, request.Month, rows.Select(row => row.EmployeeId), actorId);
         await connection.ExecuteAsync(@"INSERT INTO employee_monthly_attendance (client_id, employee_id, attendance_month, working_days, present_days, payable_days, lop_days, source_type, remarks)
-VALUES (@ClientId, @EmployeeId, @Month, @WorkingDays, @PresentDays, @PayableDays, @LopDays, 'Monthly', @Remarks)
-ON DUPLICATE KEY UPDATE working_days=VALUES(working_days), present_days=VALUES(present_days), payable_days=VALUES(payable_days), lop_days=VALUES(lop_days), source_type='Monthly', remarks=VALUES(remarks);", rows, transaction);
+VALUES (@ClientId, @EmployeeId, @Month, @WorkingDays, @PresentDays, @PayableDays, @LopDays, @SourceType, @Remarks)
+ON DUPLICATE KEY UPDATE working_days=VALUES(working_days), present_days=VALUES(present_days), payable_days=VALUES(payable_days), lop_days=VALUES(lop_days), source_type=VALUES(source_type), remarks=VALUES(remarks);", rows, transaction);
         await transaction.CommitAsync();
         return (await GetMonthlyAttendanceAsync(request.ClientId, request.Month), null);
     }

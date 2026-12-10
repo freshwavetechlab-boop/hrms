@@ -43,7 +43,12 @@ export const submitRecruitmentRequisition = (id: number) =>
 export const deleteRecruitmentRequisition = (id: number) =>
   deleteJson(`/api/recruitment/requisitions/${id}`, null, { successMessage: 'Requisition deleted.' })
 
-export const getRecruitmentOpenPositions = (clientId = 0, options?: ApiOptions) => getJson<RecruitmentOpenPosition[]>(`/api/recruitment/open-positions${clientId ? `?clientId=${clientId}` : ''}`, [], options)
+export const getRecruitmentOpenPositions = (clientId = 0, { optionsOnly, ...options }: ApiOptions & { optionsOnly?: boolean } = {}) => {
+  const query = new URLSearchParams()
+  if (clientId) query.set('clientId', String(clientId))
+  if (optionsOnly) query.set('optionsOnly', 'true')
+  return getJson<RecruitmentOpenPosition[]>(`/api/recruitment/open-positions${query.size ? `?${query}` : ''}`, [], options)
+}
 export const deleteRecruitmentOpenPosition = (id: number) =>
   deleteJson(`/api/recruitment/open-positions/${id}`, null, { successMessage: 'Open position deleted.' })
 export const getRecruitmentOperationsOptions = () => getJson<RecruitmentOperationsOptions>('/api/recruitment/operations/options', { allowMultipleRecruiters: false, enableVendorHiring: false, enableConsultantHiring: false, enableInternalHiring: false, enableReferralHiring: false, enableDocumentVerification: false, recruiters: [], vendors: [], consultants: [], positionStatuses: [], publishingChannels: [], assignmentPriorities: [] })

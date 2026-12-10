@@ -88,7 +88,7 @@ test('complete export → real XLSX parser → mapping → actual employee revie
         { moduleUrl, bytes: [...new Uint8Array(await file.arrayBuffer())] })
       const { prepareEmployeeTemplateUpload } = load('../src/utils/employeeTemplateDownload.ts', {
         './employeeFields': fields, './employeeSalaryImport': salaryImport, './employeeSalaryTemplate': templates, './salaryTemplateContext': context,
-        './salaryTemplateInput': input, './salary': {}, './payrollFormulaWorkbook': {}, './importPreview': { parseImportPreviewSheets: parse }, './xlsx': xlsx,
+        './salaryTemplateInput': input, './employeeCtc': ctc, './salary': {}, './payrollFormulaWorkbook': {}, './importPreview': { parseImportPreviewSheets: parse }, './xlsx': xlsx,
       })
       const pipeline = pagePreview(parse), original = structuredClone(employee)
       fields.exportCompleteEmployees([employee], fields.emptyEmployeeFields, [], [], [template], components)

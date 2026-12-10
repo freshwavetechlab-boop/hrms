@@ -154,6 +154,8 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
   const [diagnostics, setDiagnostics] = useState<PayRunDiagnostics | null>(null)
   const [clientId, setClientId] = useSessionPreference(`${assistant ? `payroll.assistant:${assistant.clientId}` : 'payroll'}.context.client:${session?.user.id}:${mode}:${initialRunType}`, assistant?.clientId || scopedClientId)
   const [period, setPeriod] = useSessionPreference(`${assistant ? `payroll.assistant:${assistant.clientId}:${assistant.period}` : 'payroll'}.context.period:${session?.user.id}:${mode}:${initialRunType}`, assistant?.period || currentPeriod)
+  const [projectedPaymentDate, setProjectedPaymentDate] = useSessionPreference(`payroll.payment-date:${session?.user.id}:${clientId}:${period}`, `${period}-28`)
+  const paymentDate = projectedPaymentDate >= `${period}-01` ? projectedPaymentDate : `${period}-28`
   const [bonusChoice, setBonusChoice] = useSessionPreference(`payroll.${assistant ? 'assistant.' : ''}bonus:${session?.user.id}:${clientId}:${period}`, 0)
   const [bonusOptions, setBonusOptions] = useState<{ scope: string; rows: PayrollBonusOption[] }>({ scope: '', rows: [] })
   const [workingDays] = useState(30)
@@ -373,6 +375,7 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
     const row = attendanceByEmployee.get(id)
     return row?.workingDays || row?.payrollDays || 0
   }).filter(days => days > 0)
+  const differentDivisors = [...new Set(attendanceWorkingDays)].sort((a, b) => a - b)
   const policyWorkingDays = (defaultPolicySelected && defaultPolicy ? [defaultPolicy] : selectedAttendanceGroups)
     .map(group => attendanceCycleRange(period, group.attendanceCycleStartDay, group.attendanceCycleEndDay)?.days ?? 0)
   const fallbackWorkingDays = setup.schedule.salaryDays === 'Fixed days' ? Number(setup.schedule.fixedDays || 30) : daysInPeriod(period) || workingDays || 30
@@ -397,7 +400,7 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
       const employeeCode = row?.employeeCode || employee?.employeeCode || `Employee #${employeeId}`
       const employeeName = row?.employeeName || (employee ? `${employee.firstName} ${employee.lastName}`.trim() : '')
       const message = locationIssues.get(employeeId) || (nativeIssue ? 'Review location-wise attendance.' : !row || row.workingDays <= 0
-        ? 'Save attendance for this month.' : 'Review saved Present and Payable days.')
+        ? 'Save attendance for this month.' : row.payrollDaysIssue || 'Review saved Present and Payable days.')
       return [{ employeeId, employeeCode, employeeName, message, stepName: 'Attendance & leave' }]
     })
   }, [regularEmployees, includedIds, attendanceByEmployee, locationContext, attendancePolicyBatchId, clientId, period])
@@ -648,7 +651,7 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
     setPreparingRegularScope(regularSelectionScope)
     setBusy(true)
     const excludedEmployeeIds = defaultPolicySelected ? [] : clientEmployees.filter(employee => !includedIds.includes(employee.id)).map(employee => employee.id)
-    const response = await createPayRun({ clientId, payPeriod: period, payDate: `${period}-28`, totalWorkingDays: derivedWorkingDays, runType: 'Regular', runName: `Regular payroll - ${selectedPolicyLabel}`, reason: selectedPolicyLabel, attendanceGroupId: selectedAttendanceGroupIds[0] || 0, attendanceGroupIds: selectedAttendanceGroupIds, attendancePolicyBatchId: selectedPolicyBatch?.id || '', attendanceGroupName: selectedPolicyLabel, includedEmployeeIds: includedIds, excludedEmployeeIds, adjustmentIds: includedRegularAdjustments.map(item => item.id), ...(selectedBonus && { bonusComponentId: selectedBonus.id }) })
+    const response = await createPayRun({ clientId, payPeriod: period, payDate: paymentDate, totalWorkingDays: derivedWorkingDays, runType: 'Regular', runName: `Regular payroll - ${selectedPolicyLabel}`, reason: selectedPolicyLabel, attendanceGroupId: selectedAttendanceGroupIds[0] || 0, attendanceGroupIds: selectedAttendanceGroupIds, attendancePolicyBatchId: selectedPolicyBatch?.id || '', attendanceGroupName: selectedPolicyLabel, includedEmployeeIds: includedIds, excludedEmployeeIds, adjustmentIds: includedRegularAdjustments.map(item => item.id), ...(selectedBonus && { bonusComponentId: selectedBonus.id }) })
     await afterCreate(response, 'Draft payroll prepared with approved one-time adjustments.')
   }
 
@@ -1050,6 +1053,7 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
       </div></PageHeaderPortal>
       <div className="regular-context-bar">
         <label>Pay period<input disabled={busy} type="month" value={period} onChange={event => changePeriod(event.target.value)} /></label>
+        <label>Planned payment date<input disabled={busy} type="date" min={`${period}-01`} value={paymentDate} onChange={event => setProjectedPaymentDate(event.target.value)} /></label>
         <label>Attendance policy<Select disabled={busy} className="app-search-select" showSearch optionFilterProp="label" value={attendancePolicyBatchId} onChange={value => changeAttendancePolicyBatch(String(value))} options={attendancePolicyOptions} /></label>
         <label>Location<PayrollScopeSelect ariaLabel="Location" availabilityKind="monthly-payroll" value={selectedPayrollLocationId} disabled={busy || locationLoading} options={scopeLocationOptions} onChange={value => openLocation(Number(value))} /></label>
         <Dropdown menu={{ items: tools }} trigger={['click']}><Button aria-label="Payroll tools" icon={<MoreOutlined />}>Tools</Button></Dropdown>
@@ -1063,7 +1067,7 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
         <RegularRunJourney title={`${periodLabel} payroll`} preparation={!run} subtitle={previouslySaved ? `Previously saved · ${run!.employeeCount} employees · Run #${run!.id}` : journey.subtitle} status={journey.status} statusLabel={previouslySaved ? `Saved payroll · ${run!.status}` : journey.title} steps={checklistSteps} resumeAt={run && blockedStep ? { runId: run.id, stepId: blockedStep.id } : undefined} action={<>{primaryAction}{bonusControl}</>}
           notice={<>{journey.blockers.length > 0 && <div className="regular-blockers" role="alert"><strong>{journey.blockers.length} {journey.blockers.length === 1 ? 'item needs' : 'items need'} attention</strong>{journey.blockers.slice(0, 3).map((item, index) => <p key={index}>{item.employeeCode && <b>{item.employeeCode} · </b>}{item.message}</p>)}{run && journey.blockers.length > 3 && <Button type="link" onClick={nextReview}>View all blockers</Button>}</div>}{message !== 'Select client, verify employees, then run payroll.' && <p className="regular-last-message" role="status">{message}</p>}</>}
           metrics={[{ label: 'Employees', value: String(run ? run.employeeCount : includedCount), hint: run ? `Saved run #${run.id}` : 'Selected for this cycle' }, { label: 'Gross pay', value: run && run.employees.length ? money(run.employees.filter(row => !row.isSkipped).reduce((sum, row) => sum + row.grossPay, 0)) : 'Not calculated' }, { label: 'Net payable', value: run && run.employees.length ? money(run.netPay) : 'Not calculated' }]}>
-          <div className="regular-cycle-facts"><h3>Cycle details</h3><dl><div><dt>Salary divisor</dt><dd>{run ? run.totalWorkingDays : derivedWorkingDays} days <small>Automatic</small></dd></div><div><dt>{run ? 'Saved run' : 'Attendance policy'}</dt><dd>{run ? run.runName || run.runCode : selectedPolicyLabel || 'Not selected'}</dd></div><div><dt>{run ? 'Employee scope' : 'Location'}</dt><dd>{run ? `${run.employeeCount} saved employees` : locationOptions.find(option => option.value === selectedPayrollLocationId)?.label || 'All locations'}</dd></div>{run && <div><dt>Run status</dt><dd>{run.status}</dd></div>}</dl><Button type="link" onClick={() => setRegularView('Run history')}>View saved runs →</Button></div>
+          <div className="regular-cycle-facts"><h3>Cycle details</h3><dl><div><dt>Salary divisor</dt><dd>{!run && differentDivisors.length > 1 ? `${differentDivisors.join(', ')} days by employee` : `${run ? run.totalWorkingDays : derivedWorkingDays} days`} <small>Automatic</small></dd></div><div><dt>{run ? 'Saved run' : 'Attendance policy'}</dt><dd>{run ? run.runName || run.runCode : selectedPolicyLabel || 'Not selected'}</dd></div><div><dt>{run ? 'Employee scope' : 'Location'}</dt><dd>{run ? `${run.employeeCount} saved employees` : locationOptions.find(option => option.value === selectedPayrollLocationId)?.label || 'All locations'}</dd></div>{run && <div><dt>Run status</dt><dd>{run.status}</dd></div>}</dl><Button type="link" onClick={() => setRegularView('Run history')}>View saved runs →</Button></div>
           {!selectedPayrollLocationId && <div className="regular-location-summary"><h3>Locations this month</h3>{locationOverview.slice(0, 5).map(row => <button type="button" key={row.id} onClick={() => openLocation(row.id)}><span>{row.name}<small>{row.count} employees · {row.runIds.length ? `${row.runIds.length} saved runs` : 'Not run'}</small></span><span aria-hidden="true">→</span></button>)}<Button type="link" onClick={() => setRegularView('Locations')}>View location table →</Button></div>}
         </RegularRunJourney></>)}
         {regularView === 'Employees' && <>{currentGrossPreview?.error && <Alert type="warning" showIcon message={currentGrossPreview.error} action={<Button size="small" onClick={() => setGrossRetry(value => value + 1)}>Retry</Button>} />}{roster}{canUseAdvancedDraft && <details className="regular-advanced"><summary>Advanced · create a draft for an explicit employee selection</summary><p>Review the selected employees and source adjustments before saving.</p><Button loading={busy} disabled={busy || selectedDraftUncertain || !attendanceReady || !selectedDraft.request} onClick={() => { void createSelectedDraft().then(() => setRegularView('Run payroll')) }}>Create selected draft for review</Button>{selectedDraft.error && <p role="status">{selectedDraft.error}</p>}</details>}</>}

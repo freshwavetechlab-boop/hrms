@@ -43,7 +43,8 @@ function mount(options = {}) {
     '@ant-design/icons': new Proxy({}, { get: (_, key) => String(key) }),
     '../utils/importPreview': { parseImportSourceSheets: async () => [source(), { ...source(), name: 'Other' }], selectImportHeader: (sheet, headerRow) => ({ name: sheet.name, headers: [...sheet.headers], rows: sheet.body, headerRow }) },
     './SmartBulkSourcePreview': { __esModule: true, default: 'WorkingPreview' }, './EmployeeCodeGeneration': { __esModule: true, default: 'EmployeeCodeGeneration' },
-    '../utils/employeeSalaryImport': { employeeSalaryInputFields: () => [] },
+    '../utils/employeeTemplateDownload': { employeeMasterUpdateDefaultFields:['EmployeeCode'], employeeMasterUpdateFields:fields=>fields },
+    './EmployeeSalaryColumnPicker': {}, '../utils/employeeSalaryImport': { employeeSalaryInputFields: () => [] },
     '../utils/smartBulkImport': { ...mapping, autoMapBulkImportColumns: () => ({ EmployeeCode: 0 }), prepareMappedBulkImport: (...args) => args },
     '../utils/bulkImportSuggestions': { ...helpers, suggestBulkImportMappings: () => [{ targetCode: 'WorkEmail', columnIndex: 1, confidence: 1, reason: 'Header match' }] },
     '../services/employeeBulkMappingService': { suggestEmployeeBulkMapping: (clientId, request, signal) => { const pending = deferred(); aiCalls.push({ clientId, request, signal, ...pending }); return pending.promise } },
@@ -61,6 +62,8 @@ function mount(options = {}) {
   const preview = () => find(node => node.type === 'WorkingPreview')[0]?.props
   const settle = async () => { for (let i = 0; i < 3; i++) { await new Promise(resolve => setImmediate(resolve)); render() } }
   render()
+  const mappedTab = find(node => node.props.role === 'tab')[0]
+  if (!mappedTab.props['aria-selected']) { mappedTab.props.onClick(); render() }
   return { render, settle, control, preview, aiCalls, prepared, find,
     props: next => { props = { ...props, ...next }; render() },
     async file() { const panel = find(node => node.type?.name === 'SourceUploadPanel')[0]; await panel.props.onFile(new File(['synthetic'], 'synthetic.xlsx')); await settle() },

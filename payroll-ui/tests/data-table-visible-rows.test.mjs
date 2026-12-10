@@ -39,10 +39,11 @@ function mountTable(initialProps) {
   }
   const component = name => Object.assign(() => null, { displayName: name })
   const antd = Object.fromEntries(['Button', 'Checkbox', 'Empty', 'Input', 'Pagination', 'Table'].map(name => [name, component(name)]))
-  antd.Dropdown = { Button: component('DropdownButton') }
+  const exportButton = component('ExportFormatButton')
   const dependencies = { react: hooks, 'react/jsx-runtime': jsxRuntime, antd, '@ant-design/icons': new Proxy({}, { get: () => component('Icon') }), jspdf: { jsPDF: class {} }, 'jspdf-autotable': { default: () => {} }, '../utils/xlsx': { downloadXlsx: (...args) => downloads.push(args) } }
   dependencies['./layout/PageFooterPortal'] = { __esModule: true, default: component('PageFooterPortal') }
   dependencies['./ClientTableIdentity'] = { __esModule: true, default: component('ClientTableIdentity') }
+  dependencies['./ExportFormatButton'] = { __esModule: true, default: exportButton, tableExportFormats: ['excel', 'pdf', 'csv', 'txt', 'word'] }
   const exported = {}
   const source = readFileSync(process.env.FREVO_DATA_TABLE_SOURCE || `${uiRoot}/src/components/DataTable.tsx`, 'utf8')
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true } }).outputText
@@ -54,7 +55,7 @@ function mountTable(initialProps) {
     return null
   }
   render()
-  return { render, downloads, table: () => find(output, node => node.type === antd.Table), footer: () => find(output, node => node.type === antd.Pagination), reset: () => find(output, node => node.type === antd.Button && node.props.children === 'Reset'), export: () => find(output, node => node.type === antd.Dropdown.Button), summary: () => find(output, node => node.props.className === 'ant-table-summary'), search: () => find(output, node => node.type === antd.Input) }
+  return { render, downloads, table: () => find(output, node => node.type === antd.Table), footer: () => find(output, node => node.type === antd.Pagination), reset: () => find(output, node => node.type === antd.Button && node.props.children === 'Reset'), exportExcel: () => find(output, node => node.type === exportButton).props.onExport('excel'), summary: () => find(output, node => node.props.className === 'ant-table-summary'), search: () => find(output, node => node.type === antd.Input) }
 }
 
 const rows = Array.from({ length: 12 }, (_, index) => ({ id: index + 1, candidateName: `Test ${index + 1}`, workLocation: index === 11 ? 'Mumbai' : 'Sikkim', workLocationId: index === 11 ? 111 : 222, sourceGroup: 'Sikkim project', documentIssues: [], revision: `r${index + 1}` }))
@@ -101,7 +102,7 @@ test('tables that do not opt into the callback retain their existing native-filt
   const exported = [], props = { rows, columns, onExcelExport: visible => exported.push(visible) }
   const host = mountTable(props)
   applySikkimFacet(host); host.render()
-  host.export().props.onClick()
+  host.exportExcel()
   assert.equal(exported.at(-1).length, 11)
 })
 
@@ -122,7 +123,7 @@ test('client columns use the shared identity cell while filters and export use t
   assert.equal(client.onFilter(row.clientName, row), true)
   assert.equal(location.ellipsis, true)
   assert.equal(workflow.render(undefined, row), row.clientSource)
-  host.export().props.onClick()
+  host.exportExcel()
   assert.ok(JSON.stringify(host.downloads).includes(row.clientName))
 })
 
@@ -139,7 +140,7 @@ test('native facets update displayed counts without any visible-rows callback an
   const refreshed = rows.map(row => ({ ...row, revision: 'fresh' }))
   host.render({ ...props, rows: refreshed })
   assert.equal(summaryText(host), 'Saved batches11 of 12 batches')
-  host.export().props.onClick()
+  host.exportExcel()
   assert.equal(exported.at(-1).length, 11)
   assert.ok(exported.at(-1).every(row => row.revision === 'fresh'))
   host.reset().props.onClick(); host.render()
@@ -166,7 +167,7 @@ test('default Excel export uses the filtered set after refresh and leaves source
   const refreshed = source.map(row => ({ ...row, netPay: 2345.67891 }))
   const before = JSON.stringify(refreshed)
   host.render({ ...props, rows: refreshed })
-  host.export().props.onClick()
+  host.exportExcel()
   const [fileName, sheets] = host.downloads.at(-1)
   assert.equal(fileName, 'Saved batches.xlsx')
   assert.deepEqual(sheets[0].rows[0], ['Employee', 'Work location', 'Project', 'Net pay'])
@@ -193,4 +194,34 @@ test('fixed workspace pagination controls the native table and retains facets un
   host.reset().props.onClick(); host.render()
   assert.equal(host.footer().props.current, 1)
   assert.equal(host.footer().props.total, 80)
+})
+
+test('remote mode sends page, facet and sort requests without filtering the loaded rows or exporting early', async () => {
+  const changes = []
+  let exported = 0
+  const page = rows.slice(0, 3)
+  const remote = { page: 3, pageSize: 3, total: 12, filters: {}, filterOptions: { workLocation: ['Mumbai', 'Sikkim'] }, onChange: state => changes.push(state) }
+  const host = mountTable({ rows: page, columns, fillHeight: true, remote, getExportRows: async () => { exported++; return rows } })
+  assert.equal(host.footer().props.total, 12)
+  assert.equal(host.footer().props.current, 3)
+  assert.equal(host.table().props.dataSource, page)
+  assert.equal(exported, 0)
+
+  const location = host.table().props.columns.find(column => column.key === 'workLocation')
+  assert.deepEqual(location.filters.map(option => option.value), ['Mumbai', 'Sikkim'])
+  assert.equal(location.sorter, true)
+  assert.equal(location.onFilter, undefined)
+  host.footer().props.onChange(4, 3)
+  assert.equal(changes.at(-1).page, 4)
+  host.footer().props.onChange(2, 6)
+  assert.deepEqual(changes.at(-1), { page: 1, pageSize: 6, filters: {}, sort: undefined })
+  host.table().props.onChange({}, { workLocation: ['Mumbai'] }, {}, { action: 'filter' })
+  assert.deepEqual(changes.at(-1), { page: 1, pageSize: 3, filters: { workLocation: ['Mumbai'] }, sort: undefined })
+  host.table().props.onChange({}, {}, { columnKey: 'workLocation', order: 'descend' }, { action: 'sort' })
+  assert.deepEqual(changes.at(-1), { page: 1, pageSize: 3, filters: {}, sort: { key: 'workLocation', direction: 'desc' } })
+  assert.equal(host.table().props.dataSource, page)
+
+  await host.exportExcel()
+  assert.equal(exported, 1)
+  assert.equal(host.downloads[0][1][0].rows.length, 13)
 })

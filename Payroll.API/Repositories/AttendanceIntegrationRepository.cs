@@ -20,6 +20,7 @@ public partial class AttendanceIntegrationRepository(IConfiguration configuratio
         public AttendanceRules Rules { get; set; } = new();
         public List<WeeklyOffRuleVersion> WeeklyOffRuleVersions { get; set; } = [];
         public List<int> DefaultShiftIds { get; set; } = [];
+        public List<SalaryDivisorPolicy> SalaryDivisorPolicies { get; set; } = [];
         public int? AttendanceCutoffDay { get; set; }
         [JsonObjectCreationHandling(JsonObjectCreationHandling.Populate)]
         public Dictionary<string, int> AttendancePolicyCutoffDays { get; } = new(StringComparer.OrdinalIgnoreCase);

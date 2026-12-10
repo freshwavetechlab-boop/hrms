@@ -223,7 +223,12 @@ export const essApi = {
   payslipDocument: (payRunId: number) => essFetch(`/api/ess/pay/payslips/${payRunId}`).then(r => r.ok ? r.json() as Promise<PayslipDocument> : Promise.reject()),
   taxPortal: () => essFetch('/api/ess/tax').then(r => r.ok ? r.json() as Promise<TaxPortal> : Promise.reject()),
   saveTaxRegime: (regime: 'Old' | 'New') => essFetch('/api/ess/tax/regime', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ regime }) }).then(jsonOrThrow<unknown>),
-  saveTaxDeclarations: (phase: 'Planned' | 'Actual', lines: { sectionId: number; amount: number; remarks: string }[]) => essFetch('/api/ess/tax/declarations', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ phase, lines }) }).then(jsonOrThrow<unknown>),
+  saveTaxDeclarations: (phase: 'Planned' | 'Actual', lines: { sectionId: number; amount: number; remarks: string }[], prepareProofs = false) => essFetch('/api/ess/tax/declarations', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ phase, lines, prepareProofs }) }).then(jsonOrThrow<unknown>),
+  uploadTaxProof: (lineId: number, file: File) => {
+    const body = new FormData()
+    body.append('file', file)
+    return essFetch(`/api/ess/tax/proofs/${lineId}`, { method: 'POST', body }).then(jsonOrThrow<{ originalFileName: string }>)
+  },
   createLeaveRequest: (request: { leaveCode: string; fromDate: string; toDate: string; dayType: string; reason: string; regularizationKind?: string; checkInTime?: string; checkOutTime?: string }) => essFetch('/api/ess/leave/requests', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

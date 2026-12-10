@@ -101,7 +101,7 @@ public class SelectedPayRunAppliedSourceReviewTests
             case "null-adjustments":request.AdjustmentIds=null!;break;
             case "exclusion":request.ExcludedEmployeeIds=[12];break;
             case "offcycle":request.RunType="Off Cycle";break;
-            case "wrong-paydate":request.PayDate=new(2026,10,1);break;
+            case "wrong-paydate":request.PayDate=new(2026,8,31);break;
             case "no-policy":request.AttendancePolicyBatchId=" ";break;
             case "duplicate-groups":request.AttendanceGroupIds=[21,21];break;
             case "mixed-primary-group":request.AttendanceGroupId=22;break;

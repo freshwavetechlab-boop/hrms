@@ -209,7 +209,7 @@ public static class LocationSalaryRules
                     {
                         if (BaseToken(token).Equals(Text(master, "code"), StringComparison.OrdinalIgnoreCase))
                             throw new InvalidOperationException($"{Text(master, "name")}: circular salary formula dependency. A component cannot calculate from itself.");
-                        if (IsReservedOperandToken(token) || !PayrollValueCatalogue.Names.Contains(token) && !codes.Contains(BaseToken(token)))
+                        if (IsReservedOperandToken(token) || !PayrollValueCatalogue.Names.Contains(token) && !EmployeeSkillFormula.IsToken(token) && !codes.Contains(BaseToken(token)))
                             throw new InvalidOperationException($"{Text(master, "name")}: {token} is not an active salary component or supported payroll value. Use the same component codes and formula syntax as Main.");
                     }
                 }

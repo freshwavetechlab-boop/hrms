@@ -91,6 +91,15 @@ public sealed class PayrollAdvisorService(RecruitmentAiScoringService ai)
         {
             foreach (var (label, period, days) in new[] { ("Full month", 30, 30m), ("Partial month", 30, 15m), ("Zero payable days", 30, 0m), ("Half-day units", 30, 22.5m), ("28-day period", 28, 28m), ("31-day period", 31, 31m) })
             {
+                if (snapshot.Lines.Any(line => {
+                    var c = snapshot.Components.Single(c => c.Id == line.ComponentId);
+                    var expression = new[] { line.Formula, line.Value, c.Formula, c.Value }.FirstOrDefault(s => !string.IsNullOrWhiteSpace(s)) ?? "";
+                    return LocationSalaryRules.FormulaReferences(expression).Any(EmployeeSkillFormula.IsToken);
+                }))
+                {
+                    scenarios.Add(new(label, period, days, [], "Choose an employee category in the payroll simulator to preview this formula."));
+                    continue;
+                }
                 if (LocationSalaryRules.ReferencedOperands(snapshot.Components.SelectMany(c => new[] { c.Formula, c.Value })
                     .Concat(snapshot.Lines.SelectMany(l => new[] { l.Formula, l.Value }))).Count > 0)
                 {

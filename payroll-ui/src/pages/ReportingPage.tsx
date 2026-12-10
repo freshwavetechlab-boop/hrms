@@ -54,7 +54,7 @@ const catalogue = {
   'Onboarding Reports': [{ name: 'Joining Tracker' }, { name: 'Documentation Status' }, { name: 'Induction Completion' }, { name: 'Pending Onboarding Tasks' }],
   'Separation Reports': [{ name: 'Resignation Report' }, { name: 'Attrition Report' }, { name: 'Full & Final Tracker' }, { name: 'Notice Period Tracker' }],
   'Compliance Reports': [{ name: 'PF Report', code: 'pf-register' }, { name: 'PF ECR Report', code: 'pf-ecr-report' }, { name: 'ESI Report', code: 'esi-register' }, { name: 'PT Report', code: 'pt-register' }, { name: 'Statutory Deduction Summary', code: 'statutory-summary' }],
-  'Tax Reports': [{ name: 'TDS Register', code: 'tds-register' }, { name: 'Tax Computation History', code: 'tax-computation-history' }, { name: 'Employee Tax Projection' }, { name: 'Form 16 Preparation Register', code: 'form16-register' }, { name: 'Tax Liability Report', code: 'tds-register' }],
+  'Tax Reports': [{ name: 'TDS Register', code: 'tds-register' }, { name: 'Tax Computation History', code: 'tax-computation-history' }, { name: 'Employee Tax Projection' }, { name: 'Quarterly Salary TDS Preparation', code: 'salary-tds-filing' }, { name: 'Annual Salary TDS Certificate Preparation', code: 'form16-register' }, { name: 'Tax Liability Report', code: 'tds-register' }],
   'Loan & Advance Reports': [{ name: 'Loan Register' }, { name: 'Loan Outstanding Report' }, { name: 'EMI Recovery Report' }, { name: 'Salary Advance Report' }],
   'Cost Center Reports': [{ name: 'Cost Center Salary Cost' }, { name: 'Cost Center Headcount' }, { name: 'Cost Center Variance' }, { name: 'Cost Allocation Report' }],
   'Department Reports': [{ name: 'Department Headcount', code: 'headcount' }, { name: 'Department Payroll Cost', code: 'headcount' }, { name: 'Department Attrition' }, { name: 'Department Attendance' }],
@@ -101,9 +101,9 @@ function ReportingWorkspace({ activeReport }: { activeReport: ReportDefinition }
   const [payRunId, setPayRunId] = useState(0), [employeeId, setEmployeeId] = useState(0), [componentCode, setComponentCode] = useState('')
   const [month, setMonth] = useState(new Date().toISOString().slice(0, 7)), [fromDate, setFromDate] = useState(`${new Date().toISOString().slice(0, 7)}-01`), [toDate, setToDate] = useState(new Date().toISOString().slice(0, 10))
   const periodCodes = ['daily-attendance', 'attendance-punches', 'attendance-trend', 'leave-utilization', 'leave-approval-status']
-  const monthCodes = ['monthly-attendance', 'attendance-exception', 'salary-register', 'employee-payroll-history', 'tax-computation-history', 'component-ledger', 'pf-register', 'pf-ecr-report', 'esi-register', 'pt-register', 'tds-register', 'statutory-summary', 'client-billing-report', 'payroll-cost-report', 'monthly-advice-report', 'bank-transfer-report']
+  const monthCodes = ['monthly-attendance', 'attendance-exception', 'salary-register', 'employee-payroll-history', 'tax-computation-history', 'salary-tds-filing', 'component-ledger', 'pf-register', 'pf-ecr-report', 'esi-register', 'pt-register', 'tds-register', 'statutory-summary', 'client-billing-report', 'payroll-cost-report', 'monthly-advice-report', 'bank-transfer-report']
   const payRunCodes = ['salary-register', 'employee-payroll-history', 'component-ledger', 'pf-register', 'pf-ecr-report', 'esi-register', 'pt-register', 'tds-register', 'statutory-summary', 'client-billing-report', 'payroll-cost-report', 'monthly-advice-report', 'bank-transfer-report']
-  const employeeCodes = ['salary-register', 'employee-payroll-history', 'tax-computation-history', 'component-ledger', 'pf-register', 'pf-ecr-report', 'esi-register', 'pt-register', 'tds-register', 'statutory-summary', 'form16-register', 'daily-attendance', 'monthly-attendance', 'attendance-punches', 'leave-balance', 'lwp-balance', 'leave-utilization', 'leave-approval-status']
+  const employeeCodes = ['salary-register', 'employee-payroll-history', 'tax-computation-history', 'salary-tds-filing', 'component-ledger', 'pf-register', 'pf-ecr-report', 'esi-register', 'pt-register', 'tds-register', 'statutory-summary', 'form16-register', 'daily-attendance', 'monthly-attendance', 'attendance-punches', 'leave-balance', 'lwp-balance', 'leave-utilization', 'leave-approval-status']
   const showPeriod = !!activeReport.code && periodCodes.includes(activeReport.code)
   const showMonth = !!activeReport.code && (monthCodes.includes(activeReport.code) || activeReport.code === 'form16-register')
   const showPayRun = !!activeReport.code && payRunCodes.includes(activeReport.code)
@@ -399,7 +399,8 @@ function ReportingWorkspace({ activeReport }: { activeReport: ReportDefinition }
         {showPeriod && <label className="report-client"><span>To date</span><input type="date" value={toDate} onChange={e => setToDate(e.target.value)} /></label>}
       </div>}
     </div>
-    {activeReport.code === 'form16-register' && <Alert type="warning" showIcon message="Preparation register only; not an issued Form 16 certificate. Amounts cover finalized payroll in the financial year containing the selected month. Challan and certificate reconciliation remains required." />}
+    {activeReport.code === 'salary-tds-filing' && <Alert type="info" showIcon message="Quarterly salary TDS preparation for the quarter containing the selected month. Match challans and outside-payroll payments before filing Form 138." />}
+    {activeReport.code === 'form16-register' && <Alert type="info" showIcon message="Salary TDS certificate preparation register (Form 130 from tax year 2026–27). Totals use recorded payment dates. Match challans and include any salary paid outside core payroll before issuing certificates." />}
     {activeReport.code ? <div className="card report-result">{reportError
       ? <div className="report-load-state"><Alert showIcon type="error" message="Report could not be loaded" description={reportError} action={<Button onClick={() => setReportReloadKey(value => value + 1)}>Retry</Button>} /></div>
       : reportLoading

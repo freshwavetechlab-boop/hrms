@@ -14,6 +14,8 @@ public sealed partial class EmployeeAttributeRepository
 
     internal static string FieldKey(EmployeeAttributeForm form, DynamicFormField field) => $"CUSTOM:{form.InfotypeCode}:{form.FormCode}:{field.StableFieldCode}".ToUpperInvariant();
     internal static string HeaderKey(string header) => Regex.Match(header, @"\[(CUSTOM:[A-Z0-9_]+:[A-Z0-9_]+:[A-Z0-9_]+)\]\s*$", RegexOptions.IgnoreCase).Groups[1].Value.ToUpperInvariant();
+    private static readonly HashSet<string> MasterImportFieldCodes = new(StringComparer.OrdinalIgnoreCase)
+        { "EmployeeName", "EmpName", "EntryLevelCTC", "MonthlyCTC", "TaxRegime", "TaxFinancialYear", "ReportingManagerName", "ReportingManagerPhone" };
     internal static string ConfigurationError(IEnumerable<DynamicFormField> fields, IEnumerable<DynamicFormField>? previous = null)
     {
         var history = (previous ?? []).ToList();
@@ -21,7 +23,11 @@ public sealed partial class EmployeeAttributeRepository
         var byId = history.Where(field => field.Id > 0).DistinctBy(field => field.Id).ToDictionary(field => field.Id);
         foreach (var field in fields)
         {
-            if (CoreFieldCodes.Contains(Regex.Replace(field.StableFieldCode, "[^a-zA-Z0-9]", "")) || CoreFieldCodes.Contains(Regex.Replace(field.Label, "[^a-zA-Z0-9]", "")))
+            var code = Regex.Replace(field.StableFieldCode, "[^a-zA-Z0-9]", "");
+            var label = Regex.Replace(field.Label, "[^a-zA-Z0-9]", "");
+            var legacyCustom = before.TryGetValue(field.StableFieldCode, out var saved) && saved.Label == field.Label;
+            if (CoreFieldCodes.Contains(code) || CoreFieldCodes.Contains(label) ||
+                !legacyCustom && (MasterImportFieldCodes.Contains(code) || MasterImportFieldCodes.Contains(label)))
                 return $"{field.Label}: use the existing core employee field instead of creating a duplicate.";
             if (byId.TryGetValue(field.Id, out var original) && original.StableFieldCode != field.StableFieldCode)
                 return $"{field.Label}: keep the published stable field code; rename its label instead.";
@@ -34,14 +40,21 @@ public sealed partial class EmployeeAttributeRepository
     internal static bool CanExchange(AuthUser user, int clientId) =>
         ClientAccess(user, clientId) && HasPermission(user, "employees.view", "employees.manage", "reports.view", "settings.manage", "security.manage");
 
-    public async Task<EmployeeFieldExchange> ExchangeAsync(int clientId, AuthUser user, bool includeValues = true)
+    public async Task<EmployeeFieldExchange> ExchangeAsync(int clientId, AuthUser user, bool includeValues = true, bool includeMasterImportValues = false)
     {
-        if (!CanExchange(user, clientId))
+        if (!CanExchange(user, clientId) || includeMasterImportValues &&
+            (!HasPermission(user, "employees.manage") || !Payroll.API.Services.SelectedClientAccess.Allows(user, clientId)))
             throw new UnauthorizedAccessException();
         await using var db = Db(); await db.OpenAsync();
         var forms = await ExchangeFormsAsync(db, clientId);
         var columns = Columns(forms);
-        return new(forms, columns, includeValues ? await ReadExchangeValuesAsync(db, clientId, columns) : []);
+        var values = includeValues ? await ReadExchangeValuesAsync(db, clientId, columns) : [];
+        if (includeValues && includeMasterImportValues)
+        {
+            await EmployeeRepository.AddMasterImportPayAsync(db, clientId, values);
+            await EmployeeRepository.AddMasterImportManagersAsync(db, clientId, values);
+        }
+        return new(forms, columns, values);
     }
 
     internal static async Task<Dictionary<int, Dictionary<string, string>>> ReadExchangeValuesAsync(

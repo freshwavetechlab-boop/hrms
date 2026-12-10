@@ -44,7 +44,7 @@ public partial class PayRunRepository
         var periodBonus = ResolvePeriodBonus(SavedPeriodBonusComponentId(run.RequestJson), run.RunType, setupJson);
         var row = BuildEmployeeForPeriod(run.Id, employee, setupJson, run.PayPeriod, run.TotalWorkingDays, present, payable, [], 0, 0, -1, false, periodBonus: periodBonus);
         var taxInputs = new List<object>();
-        var tax = await CalculateMonthlyTdsAsync(db, tx, employee, row, run.PayPeriod, persistSnapshot: persistTax, recordInputs: taxInputs.Add, setupJson: setupJson);
+        var tax = await CalculateMonthlyTdsAsync(db, tx, employee, row, run.PayPeriod, persistSnapshot: persistTax, recordInputs: taxInputs.Add, setupJson: setupJson, paymentDate: run.PayDate);
         if (tax.Calculated) row = BuildEmployeeForPeriod(run.Id, employee, setupJson, run.PayPeriod, run.TotalWorkingDays, present, payable, [], 0, 0, tax.Amount, false, tax.ComponentCode, periodBonus);
         row = WithSourceTdsEvidence(row, tax);
         var hash = ExcelPayrollSetupRepository.Hash(JsonSerializer.Serialize(new { employee, attendance, setupJson, taxInputs, row.DetailsJson }));

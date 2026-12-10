@@ -7,7 +7,8 @@ import { Card, F, Sel } from './FormPrimitives'
 import { useToast } from './ToastProvider'
 import { getClients, getEmployees } from '../services/payrollService'
 import { getSetup, getWorkLocations } from '../services/settingsService'
-import { getEmployeeTaxProfile, getTaxEngineSetup, saveEmployeeTaxProfile, type EmployeeTaxProfile, type EmployeeTaxProfileLine, type TaxEngineSetup } from '../services/taxEngineService'
+import { getEmployeeTaxProfile, getTaxEngineSetup, payrollTaxInputsDefault, saveEmployeeTaxProfile, type EmployeePayrollTaxInputs, type EmployeeTaxProfile, type EmployeeTaxProfileLine, type TaxEngineSetup } from '../services/taxEngineService'
+import { openAttachmentWithTicket } from '../services/attachmentService'
 import { setup0 } from '../data/payrollDefaults'
 import type { Client, Employee, Structure, TaxDeclarationSection, WorkLocation } from '../types/payroll'
 import { useAuthSession } from './AuthGate'
@@ -155,7 +156,11 @@ export default function EmployeeTaxProfileManager() {
     setProfile({ ...profile, lines: profile.lines.map(line => line.sectionId === sectionId ? { ...line, ...patch } : line) })
   }
 
-  const save = async () => {
+  const updateInputs = (patch: Partial<EmployeePayrollTaxInputs>) => {
+    setProfile(current => current ? { ...current, payrollInputs: { ...payrollTaxInputsDefault, ...current.payrollInputs, ...patch } } : current)
+  }
+
+  const save = async (reviewDeclarations = false) => {
     if (!profile) {
       setMessage('Open an employee tax profile first.')
       setProfileMessage('Open an employee tax profile first.')
@@ -163,9 +168,9 @@ export default function EmployeeTaxProfileManager() {
     }
     setSavingProfile(true)
     setProfileMessage('Saving tax profile...')
-    const payload = selectedEmployee ? { ...profile, employeeId: selectedEmployee.id, clientId: selectedEmployee.clientId } : profile
+    const payload = { ...profile, employeeId: selectedEmployee?.id ?? profile.employeeId, clientId: selectedEmployee?.clientId ?? profile.clientId, reviewDeclarations }
     const result = await saveEmployeeTaxProfile(payload)
-    const nextMessage = result.ok ? 'Employee tax profile saved.' : result.error || `Save failed with status ${result.status}.`
+    const nextMessage = result.ok ? reviewDeclarations ? 'Declaration review saved.' : 'Employee tax profile saved.' : result.error || `Save failed with status ${result.status}.`
     setMessage(nextMessage)
     setProfileMessage(nextMessage)
     notify(nextMessage, result.ok ? 'success' : 'error')
@@ -222,22 +227,45 @@ export default function EmployeeTaxProfileManager() {
             <F l="Regime"><Sel v={profile.regime || 'New'} set={value => setProfile({ ...profile, regime: value as 'Old' | 'New' })} a={['Old', 'New']} /></F>
             <F l="TDS deduction source"><input value={profile.deductionSource} readOnly /></F>
             <F l="Financial year"><input value={profile.financialYear} readOnly /></F>
+            <F l="Tax residency"><Sel v={profile.payrollInputs?.resident === false ? 'Non-resident' : 'Resident'} a={['Resident', 'Non-resident']} set={value => updateInputs({ resident: value === 'Resident' })} /></F>
+            <F l="Reconciled salary outside core payroll"><input inputMode="decimal" value={profile.payrollInputs?.reconciledTaxableSalary || ''} onChange={event => updateInputs({ reconciledTaxableSalary: Number(money(event.target.value) || 0) })} /></F>
+            <F l="TDS paid outside core payroll"><input inputMode="decimal" value={profile.payrollInputs?.reconciledTds || ''} onChange={event => updateInputs({ reconciledTds: Number(money(event.target.value) || 0) })} /></F>
+            <F l="Reconciled through"><input type="date" value={profile.payrollInputs?.reconciledThrough || ''} onChange={event => updateInputs({ reconciledThrough: event.target.value || null })} /></F>
+            <F l="Other income at slab rates"><input inputMode="decimal" value={profile.payrollInputs?.otherOrdinaryIncome || ''} onChange={event => updateInputs({ otherOrdinaryIncome: Number(money(event.target.value) || 0) })} /></F>
+            <F l="Source reference"><input value={profile.payrollInputs?.sourceReference || ''} maxLength={500} onChange={event => updateInputs({ sourceReference: event.target.value })} placeholder="Excel batch, payroll statement or Form 122" /></F>
           </>}
         </div>
+        {profile?.regime === 'Old' && profile.lines.some(line => line.code === 'HRA') && <section className="component-drawer-form">
+          <div className="component-guide"><b>Reviewed HRA periods</b><span>Use the occupied residence and eligible salary for each period, as verified against the employee’s evidence.</span></div>
+          {(profile.payrollInputs?.hraPeriods ?? []).map((row, index, periods) => {
+            const change = (patch: Partial<typeof row>) => updateInputs({ hraPeriods: periods.map((item, i) => i === index ? { ...item, ...patch } : item) })
+            return <div className="grid" key={index}>
+              <F l="From"><input type="date" value={row.from} onChange={event => change({ from: event.target.value })} /></F>
+              <F l="To"><input type="date" value={row.to} onChange={event => change({ to: event.target.value })} /></F>
+              <F l="Rent paid"><input inputMode="decimal" value={row.rentPaid || ''} onChange={event => change({ rentPaid: Number(money(event.target.value) || 0) })} /></F>
+              <F l="Eligible salary"><input inputMode="decimal" value={row.eligibleSalary || ''} onChange={event => change({ eligibleSalary: Number(money(event.target.value) || 0) })} /></F>
+              <F l="HRA received"><input inputMode="decimal" value={row.hra || ''} onChange={event => change({ hra: Number(money(event.target.value) || 0) })} /></F>
+              <F l="Residence category"><Sel v={row.metro ? 'Statutory metro' : 'Other'} a={['Other', 'Statutory metro']} set={value => change({ metro: value === 'Statutory metro' })} /></F>
+              <button type="button" className="secondary" onClick={() => updateInputs({ hraPeriods: periods.filter((_, i) => i !== index) })}>Remove period</button>
+            </div>
+          })}
+          <button type="button" className="secondary" onClick={() => updateInputs({ hraPeriods: [...(profile.payrollInputs?.hraPeriods ?? []), { from: '', to: '', hra: 0, eligibleSalary: 0, rentPaid: 0, metro: false }] })}>Add HRA period</button>
+        </section>}
         {profile && <div className="tax-profile-lines">
           {profile.lines.length === 0 ? <p className="component-guide"><b>No declaration sections</b><span>No active declaration sections are configured for this financial year.</span></p> : <table>
-            <thead><tr><th>Section</th><th>Limit</th><th>Planned</th><th>Actual / POI</th><th>Approved POI</th><th>Remarks</th></tr></thead>
-            <tbody>{profile.lines.map(line => <tr key={line.sectionId}>
+            <thead><tr><th>Section</th><th>Limit</th><th>Planned</th><th>Actual / POI</th><th>Proof</th><th>Approved POI</th><th>Remarks</th></tr></thead>
+            <tbody>{profile.lines.filter(line => line.regime === profile.regime || line.regime === 'Both').map(line => <tr key={line.sectionId}>
               <td><b>{line.code}</b><span>{line.name}</span></td>
               <td>{line.limitAmount ?? 'No limit'}</td>
               <td><input value={String(line.plannedAmount || '')} onChange={event => updateLine(line.sectionId, { plannedAmount: Number(money(event.target.value) || 0) })} /></td>
-              <td><input value={String(line.actualAmount || '')} onChange={event => updateLine(line.sectionId, { actualAmount: Number(money(event.target.value) || 0) })} /></td>
+              <td><input readOnly={line.status === 'Submitted'} value={String(line.actualAmount || '')} onChange={event => updateLine(line.sectionId, { actualAmount: Number(money(event.target.value) || 0) })} /></td>
+              <td>{line.proofPublicId ? <button type="button" className="secondary" onClick={() => void openAttachmentWithTicket(line.proofPublicId!, 'Preview').then(result => { if (!result.ok) setProfileMessage(result.error) })}>{line.proofFileName || 'View proof'}</button> : '—'}<span>{line.status}</span></td>
               <td><input value={String(line.approvedAmount || '')} onChange={event => updateLine(line.sectionId, { approvedAmount: Number(money(event.target.value) || 0) })} /></td>
               <td><input value={line.remarks || ''} onChange={event => updateLine(line.sectionId, { remarks: event.target.value })} /></td>
             </tr>)}</tbody>
           </table>}
         </div>}
-        <footer><span className="tax-profile-save-status">{profileMessage}</span><button type="button" className="secondary" disabled={savingProfile} onClick={closeDrawer}>Cancel</button><button type="button" disabled={!profile || loadingProfile || savingProfile} onClick={() => void save()}>{savingProfile ? 'Saving...' : 'Save tax profile'}</button></footer>
+        <footer><span className="tax-profile-save-status">{profileMessage}</span><button type="button" className="secondary" disabled={savingProfile} onClick={closeDrawer}>Cancel</button><button type="button" className="secondary" disabled={!profile || loadingProfile || savingProfile} onClick={() => void save()}>Save tax profile</button>{profile?.lines.some(line => line.regime === profile.regime || line.regime === 'Both') && <button type="button" disabled={loadingProfile || savingProfile} onClick={() => void save(true)}>{savingProfile ? 'Saving...' : 'Approve declaration review'}</button>}</footer>
       </aside>
     </div>}
   </Card>

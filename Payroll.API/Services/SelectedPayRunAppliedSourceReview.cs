@@ -138,7 +138,7 @@ internal static class SelectedPayRunAppliedSourceReview
     {
         if (request is null || request.ClientId <= 0 || request.RunType != "Regular"
             || !Regex.IsMatch(request.PayPeriod ?? "", "^\\d{4}-(0[1-9]|1[0-2])$", RegexOptions.CultureInvariant)
-            || request.TotalWorkingDays is < 1 or > 31 || request.PayDate.ToString("yyyy-MM", CultureInfo.InvariantCulture) != request.PayPeriod
+            || request.TotalWorkingDays is < 1 or > 31 || !SelectedPayRunDraft.ValidSalaryPaymentDate(request)
             || request.IncludedEmployeeIds is not { Count: 1 } || request.IncludedEmployeeIds[0] <= 0
             || request.AdjustmentIds is not { Count: 1 } || request.AdjustmentIds[0] <= 0
             || request.ExcludedEmployeeIds is not { Count: 0 } || request.AttendanceGroupIds is null

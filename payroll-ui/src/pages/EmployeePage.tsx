@@ -41,6 +41,7 @@ import { notifyEmployeeMasterSaved, onEmployeeMasterSaved } from '../services/em
 import { getDropdowns, getEmployeeInfotypes, getEmployeeManagerUsers, getSetup, getWorkLocations, getWorkLocationsResult, preflightEmployeeImport, processEmployeeAction, saveEmployee as persistEmployee, updateEmployeeCode, startEmployeeImport, type EmployeeImportDecision, type EmployeeImportPreflight } from '../services/settingsService'
 import type { Client, Component, Drop, Employee, EmployeeActionRequest, EmployeeInfotypeRecord, EmployeePaymentDetails, EmployeePersonalDetails, Setup, Structure, WorkLocation, WorkflowApprover } from '../types/payroll'
 import { calculateSalaryDetails, calculateSalaryJson, calculateSalaryTotals, canOverrideSalaryComponent, hasDailyRateComponents, money } from '../utils/salary'
+import { usesEmployeeCategoryFormula } from '../utils/employeeSkillFormula'
 import SalaryFieldHelp from '../components/SalaryFieldHelp'
 import { parseImportPreviewSheets, validateImportPreview, type ImportPreviewData, type ImportPreviewIssue, type ImportPreviewRules, type ImportPreviewSheet } from '../utils/importPreview'
 import { normalizeEmployeeImportDate } from '../utils/employeeImportDate'
@@ -59,7 +60,7 @@ import EmployeeSalaryRevision from '../components/EmployeeSalaryRevision'
 import { reviewedEmployeeSalaryInputs, salaryInputPreviewComparisons } from '../utils/employeeSalaryImportReview'
 import RecruitmentFormBuilder from '../components/RecruitmentFormBuilder'
 import { emptyEmployeeFields, getEmployeeFields, employeeImportDefinition, exportCompleteEmployees, type EmployeeFieldExchange } from '../utils/employeeFields'
-import { buildEmployeeTemplateDownload, prepareEmployeeTemplateUpload, stripEmployeeCalculatedColumns } from '../utils/employeeTemplateDownload'
+import { buildEmployeeTemplateDownload, defaultSkillCategories, prepareEmployeeTemplateUpload, stripEmployeeCalculatedColumns } from '../utils/employeeTemplateDownload'
 import { clientExportLabel } from '../utils/clientExportName'
 import { preferredSalaryTemplate as preferredClientSalaryTemplate } from '../utils/salaryTemplateContext'
 import { filterEmployeeSummaryRows, inferEmployeeCodeDigits, nextEmployeeCodePreview, type BulkImportOperation, type PreparedBulkImport } from '../utils/smartBulkImport'
@@ -96,7 +97,6 @@ type EmployeeEditorReferences = { setup: Setup; dropdowns: Drop[]; managers: Wor
 type EmployeeDirectoryReads = { clients: Client[]; employees: Awaited<ReturnType<typeof getEmployeeDirectoryResult>>; locations: WorkLocation[] }
 const personal0 = employee0.personalDetails
 const payment0 = employee0.paymentDetails
-const defaultSkillCategories = ['Highly skilled', 'Skilled', 'Semi-skilled', 'Unskilled']
 
 export type EmployeePageView = 'master' | 'org'
 
@@ -291,7 +291,7 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
     return () => { current?.dispose(); if (pageReads.current?.loader === current) pageReads.current = null }
   }, [dataScope])
   const changeClientFilter = (id: number) => { if (assistant) return; setClientFilter(id); if (fromDashboard || fromEmployeeLinks) setSearchParams(id ? { clientId: String(id) } : {}) }
-  const calcSalary = (ctc: number, salaryStructure = chosenStructure, overrides: Record<string, string | number> = {}, sourceSetup = setup) => calculateSalaryJson(ctc, sourceSetup.salaryComponents, salaryStructure, overrides)
+  const calcSalary = (ctc: number, salaryStructure = chosenStructure, overrides: Record<string, string | number> = {}, sourceSetup = setup, category = employee.personalDetails.skillCategory) => calculateSalaryJson(ctc, sourceSetup.salaryComponents, salaryStructure, overrides, { skillCategory: category })
   const withSalary = (row: Employee, salaryJson: string): Employee => ({ ...row, salaryJson, salaryComponents: numberRecord(salaryJson) })
   const inferSalaryOverrides = (row: Employee, salaryStructure?: Structure, sourceSetup = setup) => {
     if (!salaryStructure) return {}
@@ -307,18 +307,20 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
       return overrides
     }
     const dailyRates = Object.fromEntries(Object.entries(stored).filter(([id]) => sourceSetup.salaryComponents.some(component => String(component.id) === id && component.calculationType === 'Daily Rate')))
-    const baseline = safeJsonRecord(calcSalary(row.annualCtc, salaryStructure, dailyRates, sourceSetup))
+    const baselineRows = calculateSalaryDetails(row.annualCtc, sourceSetup.salaryComponents, salaryStructure, dailyRates, { skillCategory: row.personalDetails.skillCategory })
+    const baseline = new Map(baselineRows.map(result => [String(result.component.id), result]))
     const componentById = new Map(sourceSetup.salaryComponents.map(component => [String(component.id), component]))
     return Object.fromEntries(Object.entries(stored).filter(([componentId, value]) => {
       const component = componentById.get(componentId)
       if (!component || !canOverrideSalaryComponent(component)) return false
-      return component.calculationType === 'Daily Rate' || Math.abs(Number(value || 0) - Number(baseline[componentId] || 0)) > 0.009
+      const calculated = baseline.get(componentId)
+      return !calculated?.categoryBased && (component.calculationType === 'Daily Rate' || Math.abs(Number(value || 0) - Number(calculated?.monthly || 0)) > 0.009)
     }))
   }
   const normalizeEmployeeSalary = (row: Employee, overrides?: Record<string, string | number>, sourceSetup = setup) => {
     const salaryStructure = assignedEmployeeSalaryTemplate(sourceSetup.salaryStructures, row.clientId, row.salaryStructureId)
     if (!salaryStructure || usesEmployeeTemplateInputs(row) || (!row.annualCtc && !hasDailyRateComponents(sourceSetup.salaryComponents, salaryStructure))) return row
-    return withSalary(row, calcSalary(row.annualCtc, salaryStructure, overrides ?? inferSalaryOverrides(row, salaryStructure, sourceSetup), sourceSetup))
+    return withSalary(row, calcSalary(row.annualCtc, salaryStructure, overrides ?? inferSalaryOverrides(row, salaryStructure, sourceSetup), sourceSetup, row.personalDetails.skillCategory))
   }
   const empLine = (componentId: string, value: string) => {
     if (!chosenStructure) {
@@ -433,7 +435,7 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
       return
     }
     if (editKind !== 'code' && chosenStructure && (employee.annualCtc || dailyRateSalary)) {
-      const invalid = calculateSalaryDetails(employee.annualCtc, setup.salaryComponents, chosenStructure, salaryOverrides).find(row => row.error || !Number.isFinite(row.monthly))
+      const invalid = calculateSalaryDetails(employee.annualCtc, setup.salaryComponents, chosenStructure, salaryOverrides, { skillCategory: employee.personalDetails.skillCategory }).find(row => row.error || !Number.isFinite(row.monthly))
       if (invalid) { setSaveError(`Salary calculation needs correction: ${invalid.component.code}: ${invalid.error || 'Invalid amount'}`); return }
     }
     const isNew = !employee.id
@@ -488,8 +490,8 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
       const refs = await editorReferences()
       if (!refs || currentClientFilter.current !== clientFilter || currentDataScope.current !== dataScope) return
       const available = employeeSalaryTemplates(refs.setup.salaryStructures, clientFilter).filter(template => template.lines.length > 0)
-      if (operation !== 'update' && !available.length) { setSalarySetupGuide(clientFilter); return }
-      const needsTemplate = operation !== 'update' || selectedFieldCodes?.some(code => code.startsWith('SALARY_INPUT:'))
+      const needsTemplate = selectedFieldCodes?.some(code => code.startsWith('SALARY_INPUT:'))
+      if (needsTemplate && !available.length) { setSalarySetupGuide(clientFilter); return }
       const requested = needsTemplate ? selectedSalaryTemplateId || preferredSalaryTemplate : undefined
       let template = requested ? available.find(row => String(row.id) === requested) : undefined
       if (needsTemplate && selectedSalaryTemplateId && !template) { notify('The selected salary template is no longer available for this client. Review the selection again.', 'error'); return }
@@ -499,14 +501,14 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
         setTemplateDownloadId(undefined)
         return
       }
-      const exchange = await getEmployeeFields(clientFilter)
+      const exchange = await getEmployeeFields(clientFilter, operation === 'update', operation === 'update')
       if (currentClientFilter.current !== clientFilter || currentDataScope.current !== dataScope) return
       const workbook = buildEmployeeTemplateDownload({ exchange, clientId: clientFilter, operation, selectedFieldCodes, template,
-        employees, locations: refs.locations, managers: refs.managers, templates: refs.setup.salaryStructures, components: refs.setup.salaryComponents })
+        employees, locations: refs.locations, managers: refs.managers, templates: refs.setup.salaryStructures, components: refs.setup.salaryComponents, dropdowns: refs.dropdowns })
       const blob = buildXlsxBlob(workbook.sheets)
       const selectedClient = clients.find(client => client.id === clientFilter) ?? { name: `Client-${clientFilter}` }
-      const prefix = operation === 'update' ? `${clientExportLabel(selectedClient)}-` : ''
-      saveBlob(blob, `${prefix}employee-${operation}-selected-fields.xlsx`)
+      const prefix = [...new Set([clientExportLabel(selectedClient), clientExportLabel({ name: selectedClient.name })])].join('-')
+      saveBlob(blob, `${prefix}-employee-${operation}.xlsx`)
       notify(`${operation === 'update' ? 'Update' : 'Insert'} template downloaded with ${workbook.fieldCount} selected field(s).`, 'info')
     } catch (error) { notify(error instanceof Error ? error.message : 'Employee template could not be downloaded.', 'error') }
   }
@@ -1151,7 +1153,7 @@ function validateEmployeePreviewSheet(data: ImportPreviewData, operation: BulkIm
 function employeeSheetPreviewRules(headers: string[], operation: BulkImportOperation, allowBlankCodes = false): ImportPreviewRules {
   const has = (name: string) => headers.some(header => importNorm(header) === importNorm(name))
   return {
-    required: allowBlankCodes ? [] : ['Employee Code'],
+    required: allowBlankCodes || operation === 'insert' && (has('Employee Name') || has('Emp Name')) ? [] : ['Employee Code'],
     unique: [['Employee Code']],
     booleans: ['Portal Access', 'Active'].filter(has),
     numbers: ['Work Location Id'].filter(has),
@@ -1495,7 +1497,11 @@ function EmployeePanel(p: { dirty: boolean; saving: boolean; saveError: string; 
   const linkedMonth = searchParams.get('month') ?? searchParams.get('payPeriod') ?? ''
   const payPeriod = previewMonth ?? (calendarDaysForSimulation(linkedMonth) ? linkedMonth : currentMonth)
   const calendarDays = calendarDaysForSimulation(payPeriod)
-  const payrollDays = calendarDays ?? calendarDaysForSimulation(currentMonth) ?? 30
+  const fallbackPayrollDays = calendarDays ?? calendarDaysForSimulation(currentMonth) ?? 30
+  const lastPreview = nativePreview?.request.clientId === p.employee.clientId && nativePreview.request.employeeId === (p.employee.id || undefined)
+    && nativePreview.request.payPeriod === payPeriod ? nativePreview.result : null
+  const effectiveDays = lastPreview?.attendanceCycleDays ? lastPreview.inputs.find(input => input.name === 'PAYROLL_DAYS')?.value : null
+  const payrollDays = effectiveDays ?? fallbackPayrollDays
   const currentRevision = p.infotypes.find(row => row.actionType === 'Salary Template Revision'
     && row.effectiveFrom.slice(0, 7) <= currentMonth && infotypeValue(row, ['SalaryStructureId'], String) === salaryAssignment)
   const revisedMonthlyCtc = currentRevision ? infotypeValue(currentRevision, ['CalculatedMonthlyCtc'], String) : ''
@@ -1506,15 +1512,17 @@ function EmployeePanel(p: { dirty: boolean; saving: boolean; saveError: string; 
     || (user.clientId ?? 0) > 0 && user.permissions.includes('client.settings.manage'))
   const currentBasicPay = p.employeeInfotype === '0008' && !historicalPay
   const hasHardship = p.structureComponents.some(component => component.code.toUpperCase() === 'HARDSHIP_RATE')
+  const usesCategory = usesEmployeeCategoryFormula(assignedTemplate, p.salaryComponents)
   const hasPf = p.structureComponents.some(component => component.statutoryType === 'PF Employee' || component.statutoryType === 'PF Employer')
   const nativeRequest = useMemo(() => {
-    if (!currentBasicPay || !canPreviewPay || !(hasPf || hasHardship) || !validDays || p.employee.clientId <= 0 || !assignedTemplate) return undefined
+    if (!currentBasicPay || !canPreviewPay || calendarDays === null || p.employee.clientId <= 0 || !assignedTemplate
+      || payableDaysInput !== undefined && (!/^(?:\d+(?:\.\d{1,2})?|\.\d{1,2})$/.test(payableDaysInput) || Number(payableDaysInput) > 31)) return undefined
     const lineIds = new Set(assignedTemplate.lines.map(line => String(line.componentId)))
     const amountOverrides = Object.fromEntries(Object.entries(p.salaryOverrides).filter(([id]) => lineIds.has(id))
       .map(([id, value]) => [id, Number(value.replaceAll(',', '').trim())]))
-    return { clientId: p.employee.clientId, employeeId: hasHardship && p.employee.id > 0 ? p.employee.id : undefined, workLocationId: hasHardship && p.employee.workLocationId > 0 ? p.employee.workLocationId : undefined, template: assignedTemplate, components: p.salaryComponents, payPeriod, payrollDays, payableDays,
-      annualCtc: p.employee.annualCtc, amountOverrides }
-  }, [currentBasicPay, canPreviewPay, hasPf, hasHardship, validDays, p.employee.id, p.employee.clientId, p.employee.workLocationId, p.employee.annualCtc, assignedTemplate, p.salaryOverrides, p.salaryComponents, payPeriod, payrollDays, payableDays])
+    return { clientId: p.employee.clientId, employeeId: p.employee.id > 0 ? p.employee.id : undefined, workLocationId: hasHardship && p.employee.workLocationId > 0 ? p.employee.workLocationId : undefined, template: assignedTemplate, components: p.salaryComponents, payPeriod, payrollDays: fallbackPayrollDays, payableDays: payableDaysInput === undefined ? null : Number(payableDaysInput),
+      annualCtc: p.employee.annualCtc, skillCategory: p.employee.personalDetails.skillCategory, amountOverrides }
+  }, [currentBasicPay, canPreviewPay, hasHardship, calendarDays, p.employee.id, p.employee.clientId, p.employee.workLocationId, p.employee.annualCtc, p.employee.personalDetails.skillCategory, assignedTemplate, p.salaryOverrides, p.salaryComponents, payPeriod, fallbackPayrollDays, payableDaysInput])
   useEffect(() => {
     if (!nativeRequest) return
     const controller = new AbortController()
@@ -1525,16 +1533,18 @@ function EmployeePanel(p: { dirty: boolean; saving: boolean; saveError: string; 
         && result.payPeriod === nativeRequest.payPeriod && result.templateId === String(nativeRequest.template.id)
       const error = matches && result.complete && result.net != null ? '' : response.error
         || result?.issues.find(issue => issue.severity === 'Error')?.message || 'The payroll engine could not verify this preview.'
-      setNativePreview({ request: nativeRequest, result: matches && !error ? result : null, error })
+      setNativePreview({ request: nativeRequest, result: matches ? result : null, error })
     }), 250)
     return () => { window.clearTimeout(timer); controller.abort() }
   }, [nativeRequest])
   const currentNative = nativePreview?.request === nativeRequest ? nativePreview : undefined
-  const pendingPreview = !!nativeRequest && !currentNative
-  const unavailablePreview = pendingPreview || !!currentNative?.error || hasHardship && !canPreviewPay
+  const usesPayrollPreview = hasPf || hasHardship || usesCategory || effectiveDays != null
+  const pendingPreview = !!nativeRequest && !currentNative && usesPayrollPreview
+  const nativeError = usesPayrollPreview ? currentNative?.error : undefined
+  const unavailablePreview = pendingPreview || !!nativeError || hasHardship && !canPreviewPay
   const pfApplied = currentNative?.result?.lines.some(line => line.source.startsWith('Effective-dated PF policy'))
-  const policyResult = hasHardship || pfApplied ? currentNative?.result : undefined
-  const calculatePay = (days: number) => calculateSalaryDetails(p.employee.annualCtc, p.salaryComponents, assignedTemplate, p.salaryOverrides, { payrollDays, payableDays: days })
+  const policyResult = (hasHardship || pfApplied || effectiveDays != null) && !nativeError ? currentNative?.result : undefined
+  const calculatePay = (days: number) => calculateSalaryDetails(p.employee.annualCtc, p.salaryComponents, assignedTemplate, p.salaryOverrides, { payrollDays, payableDays: days, skillCategory: p.employee.personalDetails.skillCategory })
   const fullMonthRows = currentBasicPay && assignedTemplate ? calculatePay(payrollDays) : []
   const previewRows = !fullMonthRows.length || !validDays ? [] : payableDays === payrollDays ? fullMonthRows : calculatePay(payableDays)
   const fullMonthById = new Map(fullMonthRows.map(row => [String(row.component.id), row]))
@@ -1546,7 +1556,7 @@ function EmployeePanel(p: { dirty: boolean; saving: boolean; saveError: string; 
     const monthly = Number(p.savedAmounts[componentId] || 0) * (component.calculationType === 'Daily Rate' ? payrollDays : 1)
     return { line: { componentId, value: '' }, component, monthly, annual: monthly * 12 }
   }))
-  const previewError = currentNative?.error || (hasHardship && !canPreviewPay ? 'Payroll preview access is required for this location-based calculation.' : !policyResult ? previewRows.find(row => row.error)?.error : '')
+  const previewError = nativeError || (hasHardship && !canPreviewPay ? 'Payroll preview access is required for this location-based calculation.' : !policyResult ? previewRows.find(row => row.error)?.error : '')
   const previewNet = policyResult?.net ?? (previewRows.length && !previewError && !pendingPreview ? calculateSalaryTotals(previewRows, 'earned').net : null)
   const badgeClass = (category: string) => category.toLowerCase().replace(/\s+/g, '-')
   const setPersonal = <K extends keyof EmployeePersonalDetails>(key: K, value: EmployeePersonalDetails[K]) => p.setEmployee({ ...p.employee, personalDetails: { ...personal, [key]: value } })

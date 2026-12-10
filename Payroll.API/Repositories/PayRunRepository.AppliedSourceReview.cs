@@ -74,7 +74,7 @@ WHERE g.client_id=@ClientId AND g.is_active=TRUE AND m.employee_id=@EmployeeId O
         var groupState=(await db.QueryAsync("SELECT * FROM attendance_groups WHERE id=@Id AND client_id=@ClientId",new{Id=groups[0].Id,request.ClientId},tx)).ToList();
         EmployeeSimulationEvidence? evidence=null;
         var simulation=await SimulateEmployeeInTransactionAsync(db,tx,new(){Mode="Employee",ClientId=request.ClientId,
-            EmployeeId=adjustment.EmployeeId,PayPeriod=request.PayPeriod},default,value=>evidence=value);
+            EmployeeId=adjustment.EmployeeId,PayPeriod=request.PayPeriod,TaxPaymentDate=request.PayDate.ToDateTime(TimeOnly.MinValue)},default,value=>evidence=value);
         if(!simulation.Complete||evidence is null||simulation.AttendanceEvidence is null)
             throw new SelectedPayRunConflictException("Complete saved Employee/source calculation is required: "+string.Join(" ",simulation.Issues.Where(i=>i.Severity=="Error").Select(i=>i.Message)));
         if(simulation.LocationAllocations is not null)throw new SelectedPayRunConflictException("This initial proof path does not redistribute location allocations; use their separately reviewed source workflow.");

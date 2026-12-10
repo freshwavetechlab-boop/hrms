@@ -23,7 +23,7 @@ public partial class PayRunRepository
         await using var tx = await db.BeginTransactionAsync(IsolationLevel.RepeatableRead, isReadOnly: true, token);
         var employees = (await db.QueryAsync<PayRunSourceEmployee>(new CommandDefinition("""
             SELECT Id, ClientId, EmployeeCode, WorkLocationId, AnnualCtc, SalaryStructureId,
-                   CAST(SalaryJson AS CHAR) SalaryJson
+                   CAST(SalaryJson AS CHAR) SalaryJson, CAST(PersonalJson AS CHAR) PersonalJson
             FROM employees WHERE ClientId=@clientId
             """, new { clientId }, tx, cancellationToken: token))).AsList();
         if (employees.Count == 0) return [];
@@ -81,7 +81,7 @@ public partial class PayRunRepository
         if (!await TableExistsAsync(db, tx, "employees")) return [];
         var employees = (await db.QueryAsync<PayRunSourceEmployee>("""
             SELECT Id, ClientId, EmployeeCode, FirstName, LastName, WorkLocationId, AnnualCtc, SalaryStructureId,
-                   CAST(SalaryJson AS CHAR) SalaryJson
+                   CAST(SalaryJson AS CHAR) SalaryJson, CAST(PersonalJson AS CHAR) PersonalJson
             FROM employees
             WHERE ClientId=@clientId AND IsActive=TRUE
             ORDER BY Id

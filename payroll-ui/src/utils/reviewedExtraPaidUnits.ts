@@ -21,9 +21,9 @@ export function hasReviewedExtraPaidUnits(row: EmployeeMonthlyAttendance, client
 
 export function monthlyAttendanceHasIssue(row: EmployeeMonthlyAttendance, clientId?: number): boolean {
   const working = Number(row.workingDays), present = row.presentDays, payable = Number(row.payableDays), lop = Number(row.lopDays)
-  if (!Number.isFinite(working) || !Number.isFinite(payable) || !Number.isFinite(lop)
+  if (row.payrollDaysIssue || !Number.isFinite(working) || !Number.isFinite(payable) || !Number.isFinite(lop)
     || working <= 0 || working > 31 || payable < 0 || lop < 0
-    || present !== null && (!Number.isFinite(present) || present < 0 || present > working)) return true
+    || present !== null && (!Number.isFinite(present) || present < 0 || present > (row.attendanceCycleDays ?? working))) return true
   return hasReviewedExtraPaidUnits(row, clientId)
     ? Math.abs(lop - Math.max(0, working - payable)) > 0.01
     : payable > working || Math.abs(payable + lop - working) > 0.01

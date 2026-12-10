@@ -1,11 +1,13 @@
 import RecruitmentEligibilityBadge, { RecruitmentEligibilityReasons } from './RecruitmentEligibilityBadge'
 import { useRecruitmentRefresh } from '../hooks/useRecruitmentRefresh'
+import { useRecruitmentApplicationsPage } from '../hooks/useRecruitmentApplicationsPage'
 import RecruitmentEligibilityReviewButton from './RecruitmentEligibilityReviewButton'
 import RecruitmentApplicationDecisionAction from './RecruitmentApplicationDecisionAction'
 import { recruitmentEligibility, isRecruitmentPipelineCandidate } from '../utils/recruitmentEligibility'
 import RecruitmentPanelMomAction from './RecruitmentPanelMomAction'
 import { useRecruitmentPreference, useRecruitmentView } from '../hooks/useRecruitmentPreferences'
 import { PageHeaderPortal } from './layout/AppPageHeader'
+import PageFooterPortal from './layout/PageFooterPortal'
 import RecruitmentDocumentRosterLauncher, { RecruitmentRosterOfferEditor } from './RecruitmentDocumentRoster'
 import { getDocumentRoster, type DocumentRosterRow } from '../services/recruitmentDocumentService'
 import { postJson } from '../services/apiClient'
@@ -16,11 +18,11 @@ import { candidateTermText } from '../utils/recruitmentCandidateTerms'
 import CandidateProfileFields from './RecruitmentCandidateProfileFields'
 import CandidateTrackingPreview from './CandidateTrackingPreview'
 import { interviewReady } from '../services/recruitmentInterviewEligibility'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { Alert, Avatar, Button, Card, Checkbox, Drawer, Dropdown, Empty, Form, Input, InputNumber, Modal, Popconfirm, Select, Space, Spin, Tabs, Tag, Tooltip } from 'antd'
+import { Alert, Avatar, Button, Card, Checkbox, Drawer, Dropdown, Empty, Form, Input, InputNumber, Modal, Pagination, Popconfirm, Select, Space, Spin, Tabs, Tag, Tooltip } from 'antd'
 import { BranchesOutlined, CalendarOutlined, DeleteOutlined, EditOutlined, FileAddOutlined, FileSearchOutlined, MailOutlined, PhoneOutlined, RobotOutlined, SearchOutlined, UploadOutlined, UserAddOutlined } from '@ant-design/icons'
-import DataTable from './DataTable'
+import DataTable, { type RemoteTableState } from './DataTable'
 import RecruitmentRecordList, { RecruitmentQuickFilters, RecruitmentFilterPanel } from './RecruitmentRecordList'
 import OfferLetterPreview, { RosterOfferPreview } from './OfferLetterPreview'
 import FinalOfferActions from './FinalOfferActions'
@@ -29,6 +31,7 @@ import OfferDocumentRequestFields from './OfferDocumentRequestFields'
 import { useOfferDocumentRequests } from '../hooks/useOfferDocumentRequests'
 import { useRecruitmentMailComposer } from '../hooks/useRecruitmentMailComposer'
 import { getOfferReleaseIntent, reviseFinalOffer, sendFinalOffer, type OfferReleaseIntent } from '../services/recruitmentTalentService'
+import { getApplicationsPage, type RecruitmentApplicationsPageQuery } from '../services/recruitmentTalentService'
 import RecruitmentMailComposerFields from './RecruitmentMailComposerFields'
 import RecruitmentMailConversation from './RecruitmentMailConversation'
 import EntityAttachmentPanel, { type EntityAttachmentDraft } from './EntityAttachmentPanel'
@@ -62,6 +65,7 @@ import { getEmployeeManagerUsers, getWorkLocations } from '../services/settingsS
 import { completeCandidateChecklistItem, convertCandidateToEmployee, previewEmployeeConversion, type EmployeeConversionPreview, createApplication, deleteApplication, deleteCandidate, deleteInterview, generateOfferLetter, getApplications, getCandidate, getCandidates, getInterviews, getOffers, moveApplicationCandidateToGlobalTalentPool, moveApplicationsToGlobalTalentPool, overrideApplicationScore, saveCandidate, saveCandidateProfileSections, saveOffer, scoreApplication, sendInterviewInvite, updateOfferStatus, uploadCandidateResume } from '../services/recruitmentTalentService'
 import { useAuthSession } from './AuthGate'
 import type { AttachmentFieldConfiguration, Client, ConvertCandidateToEmployeeRequest, EntityAttachment, RecruitmentApplicationScore, RecruitmentCandidate, RecruitmentCandidateApplication, RecruitmentCandidateCertification, RecruitmentCandidateDetail, RecruitmentCandidateEducation, RecruitmentCandidateExperience, RecruitmentCandidateChecklistItem, RecruitmentInterview, RecruitmentOffer, RecruitmentOpenPosition, SaveRecruitmentCandidate, WorkLocation, WorkflowApprover } from '../types/payroll'
+import type { RecruitmentApplicationListRow } from '../types/payroll'
 import { useToast } from './ToastProvider'
 import { formatApiDateTime } from '../utils/apiDateTime'
 import { useRecruitmentAgenticTask, type RecruitmentAgenticContext } from './agentic/RecruitmentAgenticContext'
@@ -75,7 +79,6 @@ const canApplyCandidate = (row: RecruitmentCandidate) => row.profileStatus === '
 const canMoveApplication = (row: RecruitmentCandidateApplication) => !['Rejected', 'Withdrawn', 'Joined'].includes(row.currentStage) && !row.currentStage.startsWith('Offer')
 type ApplicationQuickFilter = 'all' | 'new' | 'needs-score' | 'scored' | 'review' | 'ineligible' | 'pipeline' | 'rejected'
 const rejectedApplication = (row: RecruitmentCandidateApplication) => /reject|withdraw/i.test(`${row.currentStage} ${row.currentStatus}`)
-const newApplication = (row: RecruitmentCandidateApplication) => /new|application|intake/i.test(row.currentStage || '')
 const publicJobApplication = (row: RecruitmentCandidateApplication) => /public\s*job|career/i.test(row.sourceType || '')
 const canOverrideAts = (row: RecruitmentCandidateApplication) => row.atsScore != null
   && !row.atsOverridden
@@ -173,7 +176,7 @@ export default function RecruitmentTalentWorkspace({ mode, initialClientId = 0, 
   const [panelUsers, setPanelUsers] = useState<WorkflowApprover[]>([])
   const [positions, setPositions] = useState<RecruitmentOpenPosition[]>([])
   const [candidates, setCandidates] = useState<RecruitmentCandidate[]>([])
-  const [applications, setApplications] = useState<RecruitmentCandidateApplication[]>([])
+  const [workspaceApplications, setApplications] = useState<RecruitmentCandidateApplication[]>([])
   const [interviews, setInterviews] = useState<RecruitmentInterview[]>([])
   const [internalInterviewsEnabled, setInternalInterviewsEnabled] = useState(false)
   useEffect(() => { if (mode === 'interviews') void getInternalInterviewCapabilities().then(value => setInternalInterviewsEnabled(value.enabled)) }, [mode])
@@ -251,6 +254,56 @@ export default function RecruitmentTalentWorkspace({ mode, initialClientId = 0, 
   const [applicationScoreBand, setApplicationScoreBand] = useRecruitmentPreference('applicationScoreBand', '')
   const [applicationEligibility, setApplicationEligibility] = useRecruitmentPreference('applicationEligibility', '')
   const [applicationSort, setApplicationSort] = useRecruitmentPreference('applicationSort', 'recent')
+  const [applicationPageSize, setApplicationPageSize] = useRecruitmentPreference('applicationPageSize', 25)
+  const [applicationPaging, setApplicationPaging] = useState({ scope: '', page: 1 })
+  const [tableFilters, setTableFilters] = useRecruitmentPreference<RemoteTableState['filters']>('applicationTableFilters', {})
+  const [tableSort, setTableSort] = useState<RemoteTableState['sort']>()
+  const [applicationSearchTerm, setApplicationSearchTerm] = useState(applicationSearch.trim())
+  useEffect(() => {
+    const timer = window.setTimeout(() => setApplicationSearchTerm(applicationSearch.trim()), 250)
+    return () => window.clearTimeout(timer)
+  }, [applicationSearch])
+  const applicationFilters = useMemo<RecruitmentApplicationsPageQuery>(() => ({
+    clientId: initialClientId, positionId: applicationPositionId || undefined, search: applicationSearchTerm,
+    sort: applicationSort, ...(recordView === 'Table'
+      ? { columnFilters: JSON.stringify(tableFilters), columnSort: tableSort?.key, direction: tableSort?.direction }
+      : { source: applicationSource, stage: applicationStage, eligibility: applicationEligibility, scoreBand: applicationScoreBand, quickFilter: applicationQuickFilter }),
+  }), [initialClientId, applicationPositionId, applicationSearchTerm, applicationSort, recordView, tableFilters, tableSort, applicationSource, applicationStage, applicationEligibility, applicationScoreBand, applicationQuickFilter])
+  const applicationPageScope = JSON.stringify(applicationFilters)
+  const applicationPageNumber = applicationPaging.scope === applicationPageScope ? applicationPaging.page : 1
+  const pagedApplications = mode === 'applications' && initialClientId > 0
+  const applicationQuery = useMemo(() => pagedApplications ? { ...applicationFilters, page: applicationPageNumber, pageSize: applicationPageSize } : null,
+    [pagedApplications, applicationFilters, applicationPageNumber, applicationPageSize])
+  const applicationPage = useRecruitmentApplicationsPage(applicationQuery)
+  const reloadApplicationPage = applicationPage.reload
+  const visibleApplications = applicationPage.data?.rows ?? []
+  const applications = mode === 'applications' ? visibleApplications : workspaceApplications
+  const setApplicationPage = (page: number, pageSize: number) => {
+    setApplicationPaging({ scope: applicationPageScope, page: pageSize === applicationPageSize ? page : 1 })
+    setApplicationPageSize(pageSize)
+  }
+  const [bulkReturnPageNumber, setBulkReturnPageNumber] = useState(1)
+  const bulkReturnQuery = useMemo(() => agenticReturnOpen && pagedApplications
+    ? { clientId: initialClientId, quickFilter: 'rejected', excludeTalentPool: true, includeFacets: false, page: bulkReturnPageNumber, pageSize: 25 }
+    : null, [agenticReturnOpen, pagedApplications, initialClientId, bulkReturnPageNumber])
+  const bulkReturnPage = useRecruitmentApplicationsPage(bulkReturnQuery)
+  const reloadBulkReturnPage = bulkReturnPage.reload
+  const exportController = useRef<AbortController | null>(null)
+  useEffect(() => () => exportController.current?.abort(), [initialClientId])
+  const fetchApplicationExport = async () => {
+    const controller = new AbortController()
+    exportController.current?.abort(); exportController.current = controller
+    const rows = new Map<number, RecruitmentApplicationListRow>()
+    let total = 0
+    for (let page = 1; page === 1 || (page - 1) * 100 < total; page++) {
+      const result = await getApplicationsPage({ ...applicationFilters, page, pageSize: 100, includeFacets: false }, { signal: controller.signal })
+      if (!result.ok || !result.data) throw new Error(result.error || 'Could not load the filtered applicants for export.')
+      total = result.data.total
+      if (result.data.page !== page || !result.data.rows.length) break
+      for (const row of result.data.rows) rows.set(row.id, row)
+    }
+    return [...rows.values()]
+  }
   const [batchInterviewOpen, setBatchInterviewOpen] = useState(false)
   const [batchInterviewApplicationIds, setBatchInterviewApplicationIds] = useRecruitmentPreference<number[]>('batchInterviewApplicationIds', [])
   const [talentPoolDraft, setTalentPoolDraft] = useState<RecruitmentCandidateApplication | null>(null)
@@ -281,11 +334,12 @@ export default function RecruitmentTalentWorkspace({ mode, initialClientId = 0, 
   }
 
   const clientProfiles = mode === 'candidates' && new URLSearchParams(location.search).get('pool') === 'client'
-  const needsPositions = mode === 'applications' || clientProfiles || mode === 'interviewQueue'
+  const needsPositions = mode === 'applications' && initialClientId > 0 || clientProfiles || mode === 'interviewQueue'
     || mode === 'interviews' && canScheduleInterviews || mode === 'offers'
 
   const loadRecords = useCallback(async (stillSafe: () => boolean = () => true, signal?: AbortSignal) => {
     const current = () => !signal?.aborted && stillSafe()
+    if (mode === 'applications') return current()
     const options = { loader: false, signal }
     const filters = { clientId: initialClientId || undefined, ...(negotiationMode ? { negotiationOnly: true } : {}) }
     const withinClient = <T extends { clientId: number },>(rows: T[]) => initialClientId ? rows.filter(row => row.clientId === initialClientId) : rows
@@ -318,12 +372,15 @@ export default function RecruitmentTalentWorkspace({ mode, initialClientId = 0, 
     }
     await Promise.all([
       showRows(getCandidates('', '', initialClientId || undefined, options), setCandidates),
-      showRows(readApplications(), setApplications, mode === 'applications'),
+      showRows(readApplications(), setApplications),
       mode === 'offers' ? showRows(getOffers(initialClientId, options).then(withinClient), setOffers, true) : Promise.resolve(),
     ])
     return current()
   }, [initialClientId, mode, clientProfiles, canScheduleInterviews, negotiationMode])
-  const load = useCallback(async () => { await loadRecords() }, [loadRecords])
+  const load = useCallback(async () => {
+    if (mode === 'applications') { reloadApplicationPage(); if (agenticReturnOpen) reloadBulkReturnPage() }
+    else await loadRecords()
+  }, [mode, agenticReturnOpen, reloadApplicationPage, reloadBulkReturnPage, loadRecords])
   useEffect(() => {
     if (mode !== 'offers' || negotiationMode || !initialClientId || !canOpenEmployeeLists) return
     let generation = 0
@@ -343,9 +400,10 @@ export default function RecruitmentTalentWorkspace({ mode, initialClientId = 0, 
     }
   }, [mode, negotiationMode, initialClientId, canOpenEmployeeLists])
   useRecruitmentRefresh(initialClientId, async stillSafe => {
-    const [, positionRows] = await Promise.all([loadRecords(stillSafe), needsPositions ? getRecruitmentOpenPositions(initialClientId, { loader: false }) : Promise.resolve(null)])
+    const [, positionRows] = await Promise.all([loadRecords(stillSafe), needsPositions ? getRecruitmentOpenPositions(initialClientId, { loader: false, optionsOnly: mode === 'applications' }) : Promise.resolve(null)])
     if (!stillSafe()) return false
     if (positionRows) setPositions(positionRows)
+    if (mode === 'applications') reloadApplicationPage()
   }, !candidateDraft && !detail && !interviewDraft && !feedbackInterview && !offerDraft && !conversionDraft && !profileDraft && !checklistDraft && !offerDocumentRelease && !offerDocumentBusy && resumeIntakeMode === null && !batchInterviewOpen && !candidateFormOpen)
   useEffect(() => {
     const controller = new AbortController()
@@ -354,7 +412,7 @@ export default function RecruitmentTalentWorkspace({ mode, initialClientId = 0, 
     setRecordsLoading(true)
     void Promise.all([
       loadRecords(undefined, signal).finally(() => { if (!signal.aborted) setRecordsLoading(false) }),
-      needsPositions ? getRecruitmentOpenPositions(initialClientId, { signal, loader: false }).then(rows => { if (!signal.aborted) setPositions(rows) }) : Promise.resolve(),
+      needsPositions ? getRecruitmentOpenPositions(initialClientId, { signal, loader: false, optionsOnly: mode === 'applications' }).then(rows => { if (!signal.aborted) setPositions(rows) }) : Promise.resolve(),
       mode === 'offers' ? getClients(true, false, { loader: false }).then(rows => { if (!signal.aborted) setClients(rows) }) : Promise.resolve(),
       (mode === 'interviews' || mode === 'interviewQueue') && canScheduleInterviews
         ? getEmployeeManagerUsers({ signal, loader: false }).then(rows => { if (!signal.aborted) setPanelUsers(rows) }) : Promise.resolve(),
@@ -540,52 +598,23 @@ export default function RecruitmentTalentWorkspace({ mode, initialClientId = 0, 
   }
   const currentScoreFor = (applicationId: number) => detail?.scores.find(row => row.applicationId === applicationId && row.isCurrent)
   const candidateFromDetail = detail?.candidate
-  const intakeApplications = useMemo(() => applications.filter(row => row.applicationType === 'Application'), [applications])
   const candidateById = useMemo(() => new Map(candidates.map(row => [row.id, row])), [candidates])
   const editCandidate = async (candidateId: number) => {
     const candidate = candidateById.get(candidateId) ?? (await getCandidate(candidateId))?.candidate
     if (!candidate) return void notify('Candidate profile could not be loaded.', 'warning')
     setCandidateDraft({ ...candidate })
   }
-  const applicationStages = useMemo(() => [...new Set(intakeApplications.map(row => row.currentStage).filter(Boolean))].sort(), [intakeApplications])
-  const visibleApplications = useMemo(() => {
-    const term = applicationSearch.trim().toLowerCase()
-    const rows = intakeApplications.filter(row => {
-      if (term && !`${row.candidateName} ${row.candidateEmail} ${row.candidatePhone} ${row.applicationCode} ${row.positionCode} ${row.positionTitle}`.toLowerCase().includes(term)) return false
-      if (recordView !== 'Table' && (applicationPositionId && row.positionId !== applicationPositionId)) return false
-      if (recordView !== 'Table' && (applicationSource === 'published' && !publicJobApplication(row))) return false
-      if (recordView !== 'Table' && (applicationSource === 'manual' && publicJobApplication(row))) return false
-      if (recordView !== 'Table' && (applicationStage && row.currentStage !== applicationStage)) return false
-      if (recordView !== 'Table' && applicationEligibility && recruitmentEligibility(row).status !== applicationEligibility) return false
-      if (recordView !== 'Table' && (applicationScoreBand === 'needs-score' && row.atsScore != null)) return false
-      if (recordView !== 'Table' && applicationScoreBand && applicationScoreBand !== 'needs-score' && !recruitmentEligibility(row).showScore) return false
-      if (recordView !== 'Table' && (applicationScoreBand === 'below-60' && !(row.atsScore != null && row.atsScore < 60))) return false
-      if (recordView !== 'Table' && (applicationScoreBand === '60-79' && !(row.atsScore != null && row.atsScore >= 60 && row.atsScore < 80))) return false
-      if (recordView !== 'Table' && (applicationScoreBand === '80-plus' && !(row.atsScore != null && row.atsScore >= 80))) return false
-      if (recordView !== 'Table' && (applicationQuickFilter === 'new' && !newApplication(row))) return false
-      if (recordView !== 'Table' && (applicationQuickFilter === 'needs-score' && row.atsScore != null)) return false
-      if (recordView !== 'Table' && (applicationQuickFilter === 'scored' && row.atsScore == null)) return false
-      if (recordView !== 'Table' && applicationQuickFilter === 'review' && recruitmentEligibility(row).status !== 'review') return false
-      if (recordView !== 'Table' && applicationQuickFilter === 'ineligible' && recruitmentEligibility(row).status !== 'ineligible') return false
-      if (recordView !== 'Table' && applicationQuickFilter === 'pipeline' && !isRecruitmentPipelineCandidate(row)) return false
-      if (recordView !== 'Table' && (applicationQuickFilter === 'rejected' && !rejectedApplication(row))) return false
-      return true
-    })
-    return rows.sort((left, right) => applicationSort === 'oldest'
-      ? new Date(left.appliedAt).getTime() - new Date(right.appliedAt).getTime()
-      : applicationSort === 'score'
-        ? (recruitmentEligibility(right).showScore ? right.atsScore ?? -1 : -1) - (recruitmentEligibility(left).showScore ? left.atsScore ?? -1 : -1)
-        : new Date(right.appliedAt).getTime() - new Date(left.appliedAt).getTime())
-  }, [recordView, applicationPositionId, applicationQuickFilter, applicationEligibility, applicationScoreBand, applicationSearch, applicationSort, applicationSource, applicationStage, intakeApplications])
-  const applicationMetrics: Array<{ key: ApplicationQuickFilter; label: string; count: number; tone: string }> = [
-    { key: 'all', label: 'All', count: intakeApplications.length, tone: 'blue' },
-    { key: 'new', label: 'New applications', count: intakeApplications.filter(newApplication).length, tone: 'green' },
-    { key: 'needs-score', label: 'Needs ATS', count: intakeApplications.filter(row => row.atsScore == null).length, tone: 'orange' },
-    { key: 'scored', label: 'ATS scored', count: intakeApplications.filter(row => row.atsScore != null).length, tone: 'purple' },
-    { key: 'review', label: 'Needs review', count: intakeApplications.filter(row => recruitmentEligibility(row).status === 'review').length, tone: 'orange' },
-    { key: 'ineligible', label: 'Not eligible', count: intakeApplications.filter(row => recruitmentEligibility(row).status === 'ineligible').length, tone: 'red' },
-    { key: 'pipeline', label: 'In pipeline', count: intakeApplications.filter(isRecruitmentPipelineCandidate).length, tone: 'cyan' },
-    { key: 'rejected', label: 'Rejected', count: intakeApplications.filter(rejectedApplication).length, tone: 'red' },
+  const applicationStages = applicationPage.facets?.stages ?? []
+  const applicationCounts = applicationPage.facets?.counts ?? {}
+  const applicationMetrics: Array<{ key: ApplicationQuickFilter; label: string; count?: number; tone: string }> = [
+    { key: 'all', label: 'All', count: applicationCounts.all, tone: 'blue' },
+    { key: 'new', label: 'New applications', count: applicationCounts.new, tone: 'green' },
+    { key: 'needs-score', label: 'Needs ATS', count: applicationCounts['needs-score'], tone: 'orange' },
+    { key: 'scored', label: 'ATS scored', count: applicationCounts.scored, tone: 'purple' },
+    { key: 'review', label: 'Needs review', count: applicationCounts.review, tone: 'orange' },
+    { key: 'ineligible', label: 'Not eligible', count: applicationCounts.ineligible, tone: 'red' },
+    { key: 'pipeline', label: 'In pipeline', count: applicationCounts.pipeline, tone: 'cyan' },
+    { key: 'rejected', label: 'Rejected', count: applicationCounts.rejected, tone: 'red' },
   ]
   const interviewReadyApplications = useMemo(() => applications.filter(row => interviewReady(row, interviews)), [applications, interviews])
   const selectedBatchApplications = useMemo(() => interviewReadyApplications.filter(row => batchInterviewApplicationIds.includes(row.id)), [batchInterviewApplicationIds, interviewReadyApplications])
@@ -632,19 +661,33 @@ export default function RecruitmentTalentWorkspace({ mode, initialClientId = 0, 
     } })
   const applicationAgent = useRecruitmentAgenticTask({ id: 'application', clientId: initialClientId, enabled: mode === 'applications' && canManageCandidates, ready: agenticDataReady,
     run: async (context: RecruitmentAgenticContext): Promise<void> => {
-      const eligible = candidates.filter(row => row.clientId === initialClientId && canApplyCandidate(row))
-      let candidate = agenticContextRow(eligible, context.candidateId, context.clientId)
+      const profile = context.clientId === initialClientId && context.candidateId ? (await getCandidate(context.candidateId))?.candidate : undefined
+      let candidate = profile?.clientId === initialClientId && canApplyCandidate(profile) ? profile : undefined
+      const eligible = candidate ? [candidate] : (await getCandidates('', 'Active', initialClientId, { loader: false }))
+        .filter(row => row.clientId === initialClientId && canApplyCandidate(row))
       if (!candidate) {
         if (!eligible.length) throw new Error('No active candidate profile is available. Upload and review a resume first.')
         const chosen = await applicationAgent.choose({ title: 'Which candidate should be linked to a job?', choices: eligible.map(row => ({ value: row.id, label: `${row.candidateName} · ${row.candidateCode}` })) })
         candidate = eligible.find(row => row.id === Number(chosen))
       }
       if (!candidate) return
+      setCandidates(eligible)
       setApplicationDraft({ candidateId: candidate.id, positionId: agenticContextRow(scopedPositions, context.positionId, context.clientId)?.id || 0, sourceType: 'Direct' })
     } })
   const screeningAgent = useRecruitmentAgenticTask({ id: 'screening', clientId: initialClientId, enabled: mode === 'applications' && canManageCandidates, ready: agenticDataReady,
     run: async (context: RecruitmentAgenticContext): Promise<void> => {
-      const row = await pickApplication(screeningAgent, context, scopedApplications, 'Which application should we screen?')
+      const sameScope = context.clientId === initialClientId
+      const positionId = sameScope ? context.positionId || undefined : undefined
+      const selectedApplication = sameScope && context.applicationId ? agenticContextRow(scopedApplications, context.applicationId, initialClientId) : undefined
+      let choices = selectedApplication ? [selectedApplication] : scopedApplications.filter(row => !positionId || row.positionId === positionId)
+      if (!selectedApplication && (!choices.length || sameScope && (context.applicationId || context.candidateId))) {
+        const result = await getApplicationsPage({ clientId: initialClientId, positionId,
+          applicationId: sameScope ? context.applicationId || undefined : undefined,
+          candidateId: sameScope ? context.candidateId || undefined : undefined, includeFacets: false })
+        if (!result.ok) throw new Error(result.error || 'Could not load the application for screening.')
+        choices = result.data?.rows ?? []
+      }
+      const row = await pickApplication(screeningAgent, context, choices, 'Which application should we screen?')
       if (!row) return
       const action = await screeningAgent.choose({ title: `Screen ${row.candidateName}`, description: 'Review the native ATS evidence and eligibility. Existing scoring and review rules apply.', choices: [
         ...(canRunAts && canMoveApplication(row) && row.resumeId && row.resumeAvailable !== false ? [{ value: 'score', label: row.atsScore == null ? 'Run ATS, then review' : 'Re-run ATS, then review' }] : []),
@@ -679,8 +722,7 @@ export default function RecruitmentTalentWorkspace({ mode, initialClientId = 0, 
     } })
   const bulkReturnAgent = useRecruitmentAgenticTask({ id: 'bulk-candidate-return', clientId: initialClientId, enabled: mode === 'applications' && canRunAts, ready: agenticDataReady,
     run: () => {
-      if (!scopedApplications.some(row => rejectedApplication(row) && !row.isInGlobalTalentPool)) throw new Error('No rejected candidates are available to return to the Global Talent Pool.')
-      setBulkReturnError(''); setAgenticReturnOpen(true)
+      setBulkReturnError(''); setBulkReturnPageNumber(1); setAgenticReturnOpen(true)
     } })
   const feedbackAgent = useRecruitmentAgenticTask({ id: 'feedback', clientId: initialClientId, enabled: mode === 'interviews', ready: agenticDataReady,
     run: async (context: RecruitmentAgenticContext): Promise<void> => {
@@ -808,7 +850,16 @@ export default function RecruitmentTalentWorkspace({ mode, initialClientId = 0, 
   const bulkReturnReview = <Modal title="Return selected candidates to Resume Bank" open={agenticReturnOpen} width="min(1000px,96vw)" confirmLoading={bulkReturning} closable={!bulkReturning} maskClosable={!bulkReturning} onCancel={() => { if (!bulkReturning) { setAgenticReturnOpen(false); bulkReturnAgent.cancel() } }} onOk={moveSelectedRejectedToGlobalTalentPool} okText={`Move selected (${selectedRejectedApplicationIds.length})`} okButtonProps={{ disabled: !selectedRejectedApplicationIds.length }}>
     <p>Select the rejected applications to move. Their job application and pipeline history remain linked.</p>
     {bulkReturnError && <Alert type="error" showIcon message={bulkReturnError} />}
-    <DataTable rows={scopedApplications.filter(row => rejectedApplication(row) && !row.isInGlobalTalentPool)} columns={[{ key: 'candidateName', label: 'Candidate' }, { key: 'applicationCode', label: 'Application' }, { key: 'positionTitle', label: 'Job' }, { key: 'currentStage', label: 'Stage' }]} rowSelection={{ selectedRowKeys: selectedRejectedApplicationIds, onChange: keys => setSelectedRejectedApplicationIds(keys.map(Number).filter(id => scopedApplications.some(row => row.id === id && rejectedApplication(row) && !row.isInGlobalTalentPool))) }} />
+    {bulkReturnPage.error && <Alert type="error" showIcon message={bulkReturnPage.error} />}
+    <DataTable rows={bulkReturnPage.data?.rows ?? []} loading={bulkReturnPage.loading} hideSearch hideExport pageSizeOptions={[25]}
+      remote={{ page: bulkReturnPage.data?.page ?? bulkReturnPageNumber, pageSize: 25, total: bulkReturnPage.data?.total ?? 0, filters: {},
+        onChange: value => setBulkReturnPageNumber(value.page) }}
+      columns={[{ key: 'candidateName', label: 'Candidate', sortable: false }, { key: 'applicationCode', label: 'Application', sortable: false },
+        { key: 'positionTitle', label: 'Job', sortable: false }, { key: 'currentStage', label: 'Stage', sortable: false }]}
+      rowSelection={{ preserveSelectedRowKeys: true, selectedRowKeys: selectedRejectedApplicationIds, onChange: keys => setSelectedRejectedApplicationIds(current => {
+        const allowed = new Set([...current, ...(bulkReturnPage.data?.rows ?? []).filter(row => rejectedApplication(row) && !row.isInGlobalTalentPool).map(row => row.id)])
+        return keys.map(Number).filter(id => allowed.has(id))
+      }) }} />
   </Modal>
   const bulkInterviewSelection = <Modal title="Select candidates for batch interviews" open={agenticBatchPositionId > 0} width="min(1000px,96vw)" onCancel={() => { setAgenticBatchPositionId(0); bulkInterviewAgent.cancel() }} onOk={() => { if (selectedBatchApplications.length) { setAgenticBatchPositionId(0); setBatchInterviewOpen(true) } }} okText={`Review schedule (${selectedBatchApplications.length})`} okButtonProps={{ disabled: !selectedBatchApplications.length }}>
     <p>Select candidates for this job, then review their interview slots, destination, panel and invitations.</p>
@@ -954,6 +1005,10 @@ export default function RecruitmentTalentWorkspace({ mode, initialClientId = 0, 
     ]} />
   }
 
+  const jobRoleFilter = <Select aria-label="Job role" allowClear showSearch optionFilterProp="label" value={applicationPositionId || undefined}
+    onChange={value => setApplicationPositionId(Number(value || 0))} placeholder="All job roles"
+    options={positions.map(row => ({ value: row.id, label: `${row.positionTitle} (${row.positionCode})` }))} />
+
   if (String(mode) === 'applications') return <div className="talent-workspace">
     {applicationEditor}
     {bulkReturnReview}
@@ -962,21 +1017,31 @@ export default function RecruitmentTalentWorkspace({ mode, initialClientId = 0, 
       <RecruitmentQuickFilters metrics={applicationMetrics} value={applicationQuickFilter} onChange={setApplicationQuickFilter} label="Application status filters" />
       <div className="candidate-applications-layout">
         <div className="candidate-applications-main">
-          <div className="candidate-list-toolbar"><Input allowClear prefix={<SearchOutlined />} value={applicationSearch} onChange={event => setApplicationSearch(event.target.value)} placeholder="Search candidates by name, ID, email, phone or job" /><span>Showing <b>{visibleApplications.length}</b> candidates</span><Select value={applicationSort} onChange={setApplicationSort} options={[{ value: 'recent', label: 'Created date: Recent first' }, { value: 'oldest', label: 'Created date: Oldest first' }, { value: 'score', label: 'ATS score: Highest first' }]} /></div>
-          {recordView === 'Table' ? <DataTable fillHeight rows={visibleApplications} loading={recordsLoading} hideSearch emptyText="No applications have arrived through a published job link or manual upload for this client." exportFileName="candidate-applications" actions={row => <Space><RecruitmentApplicationDecisionAction application={row} enabled={canManageCandidates} onSaved={async () => { await load(); await refreshDetail() }} /><RecruitmentEligibilityReviewButton applicationId={row.id} disabled={!row.resumeId} onChanged={async () => { await load(); await refreshDetail() }} /><Button size="small" onClick={() => void openCandidate(row.candidateId, row.id)}>Profile</Button><Button size="small" icon={<FileSearchOutlined />} onClick={() => void viewApplicationResume(row.id)}>Resume</Button>{canMoveApplication(row) && <Button size="small" onClick={() => void scoreApplication(row.id).then(load)}>Score</Button>}<Button size="small" type="primary" disabled={!isRecruitmentPipelineCandidate(row)} title={!isRecruitmentPipelineCandidate(row) ? "Review eligibility and meet the ATS cutoff first" : undefined} onClick={() => navigate(`/recruitment/hiring-pipeline?positionId=${row.positionId}`)}>Open pipeline</Button>{canDeleteRecruitmentData && <Popconfirm title="Delete application permanently?" description="This removes its ATS and pipeline data. If it is the candidate's only application, the candidate profile and stored resume file are also permanently deleted." okText="Delete" okButtonProps={{ danger: true }} onConfirm={async () => { const response = await deleteApplication(row.id); if (response.ok) await load() }}><Button size="small" danger icon={<DeleteOutlined />} aria-label={`Delete ${row.applicationCode}`} /></Popconfirm>}</Space>} columns={[
+          <div className="candidate-list-toolbar">
+            <Input allowClear prefix={<SearchOutlined />} value={applicationSearch} onChange={event => setApplicationSearch(event.target.value)} placeholder="Search candidates by name, ID, email, phone or job" />
+            {recordView === 'Table' && jobRoleFilter}
+            <span>Showing <b>{visibleApplications.length}</b> of {applicationPage.data?.total ?? 0} applications</span>
+            <Select aria-label="Sort applications" value={applicationSort} onChange={value => { setApplicationSort(value); setTableSort(undefined) }} options={[
+              { value: 'recent', label: 'Created date: Recent first' }, { value: 'oldest', label: 'Created date: Oldest first' }, { value: 'score', label: 'ATS score: Highest first' },
+            ]} />
+          </div>
+          {applicationPage.error && <Alert type="error" showIcon message={applicationPage.error} action={<Button size="small" onClick={reloadApplicationPage}>Retry</Button>} />}
+          {recordView === 'Table' ? <DataTable fillHeight rows={visibleApplications} loading={applicationPage.loading} getExportRows={fetchApplicationExport} pageSizeOptions={[25, 50, 100]}
+            remote={{ page: applicationPage.data?.page ?? applicationPageNumber, pageSize: applicationPage.data?.pageSize ?? applicationPageSize,
+              total: applicationPage.data?.total ?? 0, filters: tableFilters, sort: tableSort, filterOptions: applicationPage.facets?.filterOptions,
+              onChange: next => { setTableFilters(next.filters); setTableSort(next.sort); setApplicationPage(next.page, next.pageSize) } }} hideSearch emptyText="No applications have arrived through a published job link or manual upload for this client." exportFileName="candidate-applications" actions={row => <Space><RecruitmentApplicationDecisionAction application={row} enabled={canManageCandidates} onSaved={async () => { await load(); await refreshDetail() }} /><RecruitmentEligibilityReviewButton applicationId={row.id} disabled={!row.resumeId} onChanged={async () => { await load(); await refreshDetail() }} /><Button size="small" onClick={() => void openCandidate(row.candidateId, row.id)}>Profile</Button><Button size="small" icon={<FileSearchOutlined />} onClick={() => void viewApplicationResume(row.id)}>Resume</Button>{canMoveApplication(row) && <Button size="small" onClick={() => void scoreApplication(row.id).then(load)}>Score</Button>}<Button size="small" type="primary" disabled={!isRecruitmentPipelineCandidate(row)} title={!isRecruitmentPipelineCandidate(row) ? "Review eligibility and meet the ATS cutoff first" : undefined} onClick={() => navigate(`/recruitment/hiring-pipeline?positionId=${row.positionId}`)}>Open pipeline</Button>{canDeleteRecruitmentData && <Popconfirm title="Delete application permanently?" description="This removes its ATS and pipeline data. If it is the candidate's only application, the candidate profile and stored resume file are also permanently deleted." okText="Delete" okButtonProps={{ danger: true }} onConfirm={async () => { const response = await deleteApplication(row.id); if (response.ok) await load() }}><Button size="small" danger icon={<DeleteOutlined />} aria-label={`Delete ${row.applicationCode}`} /></Popconfirm>}</Space>} columns={[
       { key: 'applicationCode', label: 'Application' }, { key: 'candidateName', label: 'Candidate' },
-      { key: 'currentCtc', label: 'Current CTC (INR/year)', width: 190, value: row => candidateById.get(row.candidateId)?.currentCtc, render: row => <CandidateTermBadge candidate={candidateById.get(row.candidateId)} field="currentCtc" /> },
-      { key: 'expectedCtc', label: 'Expected CTC (INR/year)', width: 190, value: row => candidateById.get(row.candidateId)?.expectedCtc, render: row => <CandidateTermBadge candidate={candidateById.get(row.candidateId)} field="expectedCtc" /> },
-      { key: 'noticePeriodDays', label: 'Notice period (days)', width: 180, value: row => candidateById.get(row.candidateId)?.noticePeriodDays, render: row => <CandidateTermBadge candidate={candidateById.get(row.candidateId)} field="noticePeriodDays" /> },
+      { key: 'currentCtc', label: 'Current CTC (INR/year)', width: 190, render: row => <CandidateTermBadge candidate={row} field="currentCtc" /> },
+      { key: 'expectedCtc', label: 'Expected CTC (INR/year)', width: 190, render: row => <CandidateTermBadge candidate={row} field="expectedCtc" /> },
+      { key: 'noticePeriodDays', label: 'Notice period (days)', width: 180, render: row => <CandidateTermBadge candidate={row} field="noticePeriodDays" /> },
       { key: 'positionTitle', label: 'Position', render: row => <><b>{row.positionTitle}</b><small>{row.positionCode}</small></> }, { key: 'clientName', label: 'Client' }, { key: 'sourceType', label: 'Application source', render: row => <Tag color={publicJobApplication(row) ? 'blue' : 'default'}>{publicJobApplication(row) ? 'Published job link' : `Manual · ${row.sourceType || 'Direct'}`}</Tag> }, { key: 'currentStage', label: 'Stage' }, { key: 'recruiterName', label: 'Recruiter' }, { key: 'eligibilityStatus', label: 'Eligibility', value: row => recruitmentEligibility(row).label, render: row => <RecruitmentEligibilityBadge row={row} /> }, { key: 'atsScore', label: 'ATS score', value: row => recruitmentEligibility(row).showScore ? row.atsScore ?? '' : recruitmentEligibility(row).label, render: row => <RecruitmentEligibilityBadge row={row} showScore /> }, { key: 'appliedAt', label: 'Applied', render: row => new Date(row.appliedAt).toLocaleDateString('en-IN') },
-    ]} /> : <div className="candidate-application-list">{visibleApplications.map(row => {
-            const candidate = candidateById.get(row.candidateId)
+    ]} /> : <><div className="candidate-application-list" key={applicationPageScope + ':' + (applicationPage.data?.page ?? applicationPageNumber)}>{visibleApplications.map(row => {
             const isPublic = publicJobApplication(row)
             const source = isPublic ? 'Published job link' : `Manual · ${row.sourceType || 'Direct'}`
             return <article key={row.id} className="candidate-application-card application-candidate-card" tabIndex={0} role="button" onClick={() => void openCandidate(row.candidateId, row.id)} onKeyDown={event => { if (event.key === 'Enter') void openCandidate(row.candidateId, row.id) }}>
               <Avatar size={38}>{initials(row.candidateName)}</Avatar>
-              <div className="candidate-application-copy"><div className="candidate-card-title"><h3>{row.candidateName}</h3><Tag>{row.applicationCode}</Tag>{!row.candidateEmail && !row.candidatePhone && <Tag color="orange">Profile incomplete</Tag>}<RecruitmentEligibilityBadge row={row} showScore />{row.isInGlobalTalentPool && <Tag color="cyan">Global Talent Pool</Tag>}</div><p>{row.positionTitle} <span>({row.positionCode})</span></p>{row.atsJobStatus && row.atsJobStatus !== 'Completed' && <div style={{ whiteSpace: 'normal', marginBottom: 6 }}><Tag color={row.atsJobStatus === 'Failed' ? 'error' : 'processing'}>ATS {row.atsJobStatus === 'Retry' ? 'retry scheduled' : row.atsJobStatus.toLowerCase()}</Tag>{row.atsJobError && <small>{row.atsJobError}</small>}</div>}<div className="candidate-card-contact"><span><FileSearchOutlined /> {experienceLabel(row.candidateExperienceMonths ?? candidate?.totalExperienceMonths ?? 0)}</span><span><MailOutlined /> {row.candidateEmail || 'No email'}</span><span><PhoneOutlined /> {row.candidatePhone || 'No phone'}</span></div><details className="candidate-card-details" onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}><summary>More details</summary><RecruitmentEligibilityReasons row={row} /><Tag color={isPublic ? 'blue' : 'default'}>{source}</Tag><small>Applied {formatApiDateTime(row.appliedAt)} · {row.recruiterName || 'Recruiter not assigned'}</small></details></div>
-              <RecruitmentCandidateTerms candidate={candidate} />
+              <div className="candidate-application-copy"><div className="candidate-card-title"><h3>{row.candidateName}</h3><Tag>{row.applicationCode}</Tag>{!row.candidateEmail && !row.candidatePhone && <Tag color="orange">Profile incomplete</Tag>}<RecruitmentEligibilityBadge row={row} showScore />{row.isInGlobalTalentPool && <Tag color="cyan">Global Talent Pool</Tag>}</div><p>{row.positionTitle} <span>({row.positionCode})</span></p>{row.atsJobStatus && row.atsJobStatus !== 'Completed' && <div style={{ whiteSpace: 'normal', marginBottom: 6 }}><Tag color={row.atsJobStatus === 'Failed' ? 'error' : 'processing'}>ATS {row.atsJobStatus === 'Retry' ? 'retry scheduled' : row.atsJobStatus.toLowerCase()}</Tag>{row.atsJobError && <small>{row.atsJobError}</small>}</div>}<div className="candidate-card-contact"><span><FileSearchOutlined /> {experienceLabel(row.candidateExperienceMonths ?? 0)}</span><span><MailOutlined /> {row.candidateEmail || 'No email'}</span><span><PhoneOutlined /> {row.candidatePhone || 'No phone'}</span></div><details className="candidate-card-details" onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}><summary>More details</summary><RecruitmentEligibilityReasons row={row} /><Tag color={isPublic ? 'blue' : 'default'}>{source}</Tag><small>Applied {formatApiDateTime(row.appliedAt)} · {row.recruiterName || 'Recruiter not assigned'}</small></details></div>
+              <RecruitmentCandidateTerms candidate={row} />
               <div className="candidate-card-actions" onClick={event => event.stopPropagation()}>
                 <RecruitmentApplicationDecisionAction application={row} enabled={canManageCandidates} onSaved={async () => { await load(); await refreshDetail() }} /><RecruitmentEligibilityReviewButton applicationId={row.id} disabled={!row.resumeId} onChanged={async () => { await load(); await refreshDetail() }} />
                 {rejectedApplication(row) && !row.isInGlobalTalentPool && <Checkbox checked={selectedRejectedApplicationIds.includes(row.id)} onChange={event => setSelectedRejectedApplicationIds(current => event.target.checked ? [...new Set([...current, row.id])] : current.filter(id => id !== row.id))}>Select</Checkbox>}
@@ -997,9 +1062,13 @@ export default function RecruitmentTalentWorkspace({ mode, initialClientId = 0, 
                 <Space wrap><Button size="small" icon={<EditOutlined />} onClick={() => void editCandidate(row.candidateId)}>Edit</Button><Button size="small" icon={<FileSearchOutlined />} onClick={() => void viewApplicationResume(row.id)}>Resume</Button>{canManageCandidates && (!row.resumeId || row.resumeAvailable === false) && <Button size="small" icon={<UploadOutlined />} onClick={() => openResumeReplacement(row)}>Replace application CV</Button>}{canMoveApplication(row) && (!row.autoRunAts || row.atsScore == null) && <Tooltip title={row.resumeId && row.resumeAvailable !== false ? row.autoRunAts ? 'Auto ATS is pending; run it now as a fallback' : 'Calculate or refresh ATS evidence' : 'Re-upload the resume before ATS scoring'}><Button size="small" disabled={!row.resumeId || row.resumeAvailable === false} icon={<RobotOutlined />} onClick={() => void scoreApplication(row.id).then(load)}>{row.autoRunAts ? 'Run ATS now' : 'Run ATS'}</Button></Tooltip>}<Button size="small" type="primary" icon={<BranchesOutlined />} disabled={!isRecruitmentPipelineCandidate(row)} title={!isRecruitmentPipelineCandidate(row) ? "Review eligibility and meet the ATS cutoff first" : undefined} onClick={() => navigate(`/recruitment/hiring-pipeline?clientId=${row.clientId}&positionId=${row.positionId}&flow=candidates`)}>Pipeline</Button>{canDeleteRecruitmentData && <Popconfirm title="Delete application permanently?" description="This removes its ATS and pipeline data. If it is the candidate's only application, the candidate profile and stored resume file are also permanently deleted." okText="Delete" okButtonProps={{ danger: true }} onConfirm={async () => { const response = await deleteApplication(row.id); if (response.ok) await load() }}><Button size="small" danger icon={<DeleteOutlined />} aria-label={`Delete ${row.applicationCode}`} /></Popconfirm>}</Space>
               </div>
             </article>
-          })}{recordsLoading ? <Spin /> : !visibleApplications.length && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No applications match these filters." />}</div>}
+          })}{applicationPage.loading ? <Spin /> : !applicationPage.error && !visibleApplications.length && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={initialClientId ? "No applications match these filters." : "Select a client to view applications."} />}</div>
+            <PageFooterPortal><div className="workspace-table-footer"><Pagination current={applicationPage.data?.page ?? applicationPageNumber}
+              pageSize={applicationPage.data?.pageSize ?? applicationPageSize} total={applicationPage.data?.total ?? 0} showSizeChanger
+              pageSizeOptions={['25', '50', '100']} showTotal={(total, range) => `${range[0]}-${range[1]} of ${total}`} onChange={setApplicationPage} /></div></PageFooterPortal>
+          </>}
         </div>
-        <RecruitmentFilterPanel count={[applicationPositionId, applicationSource, applicationStage, applicationScoreBand, applicationEligibility].filter(Boolean).length} onReset={() => { setApplicationPositionId(0); setApplicationSource(''); setApplicationStage(''); setApplicationScoreBand(''); setApplicationEligibility(''); setApplicationSearch(''); setApplicationQuickFilter('all') }}><label><span>Job role</span><Select allowClear showSearch optionFilterProp="label" value={applicationPositionId || undefined} onChange={value => setApplicationPositionId(Number(value || 0))} placeholder="All job roles" options={positions.map(row => ({ value: row.id, label: `${row.positionTitle} (${row.positionCode})` }))} /></label><label><span>Application source</span><Select allowClear value={applicationSource || undefined} onChange={value => setApplicationSource(value || '')} placeholder="All sources" options={[{ value: 'published', label: 'Published job link' }, { value: 'manual', label: 'Manual upload' }]} /></label><label><span>Pipeline stage</span><Select allowClear showSearch optionFilterProp="label" value={applicationStage || undefined} onChange={value => setApplicationStage(value || '')} placeholder="All stages" options={applicationStages.map(value => ({ value, label: value }))} /></label><label><span>Eligibility</span><Select aria-label="Application eligibility" allowClear value={applicationEligibility || undefined} onChange={value => setApplicationEligibility(value || '')} placeholder="All eligibility states" options={[{ value: 'eligible', label: 'Eligible' }, { value: 'ineligible', label: 'Not eligible' }, { value: 'review', label: 'Needs review' }, { value: 'pending', label: 'Not assessed' }]} /></label><label><span>ATS score</span><Select allowClear value={applicationScoreBand || undefined} onChange={value => setApplicationScoreBand(value || '')} placeholder="All ATS states" options={[{ value: 'needs-score', label: 'Needs scoring' }, { value: 'below-60', label: 'Below 60' }, { value: '60-79', label: '60–79' }, { value: '80-plus', label: '80 and above' }]} /></label></RecruitmentFilterPanel>
+        <RecruitmentFilterPanel count={[applicationPositionId, applicationSource, applicationStage, applicationScoreBand, applicationEligibility].filter(Boolean).length} onReset={() => { setApplicationPositionId(0); setApplicationSource(''); setApplicationStage(''); setApplicationScoreBand(''); setApplicationEligibility(''); setApplicationSearch(''); setApplicationQuickFilter('all') }}><label><span>Job role</span>{jobRoleFilter}</label><label><span>Application source</span><Select allowClear value={applicationSource || undefined} onChange={value => setApplicationSource(value || '')} placeholder="All sources" options={[{ value: 'published', label: 'Published job link' }, { value: 'manual', label: 'Manual upload' }]} /></label><label><span>Pipeline stage</span><Select allowClear showSearch optionFilterProp="label" value={applicationStage || undefined} onChange={value => setApplicationStage(value || '')} placeholder="All stages" options={applicationStages.map(value => ({ value, label: value }))} /></label><label><span>Eligibility</span><Select aria-label="Application eligibility" allowClear value={applicationEligibility || undefined} onChange={value => setApplicationEligibility(value || '')} placeholder="All eligibility states" options={[{ value: 'eligible', label: 'Eligible' }, { value: 'ineligible', label: 'Not eligible' }, { value: 'review', label: 'Needs review' }, { value: 'pending', label: 'Not assessed' }]} /></label><label><span>ATS score</span><Select allowClear value={applicationScoreBand || undefined} onChange={value => setApplicationScoreBand(value || '')} placeholder="All ATS states" options={[{ value: 'needs-score', label: 'Needs scoring' }, { value: 'below-60', label: 'Below 60' }, { value: '60-79', label: '60–79' }, { value: '80-plus', label: '80 and above' }]} /></label></RecruitmentFilterPanel>
       </div>
     </section>
     <Drawer className="candidate-profile-drawer candidate-application-detail" open={!!detail} onClose={closeAgenticCandidate} width="min(1040px, 96vw)" title={candidateFromDetail ? `${candidateFromDetail.candidateName} · Candidate profile` : 'Candidate profile'}>{candidateFromDetail && <div className="candidate-360">{agenticReviewControls}

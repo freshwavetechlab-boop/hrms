@@ -47,6 +47,18 @@ public sealed class EmployeeBulkMappingSuggestionTests
     }
 
     [Fact]
+    public void Basic_master_fields_keep_manager_contacts_and_entry_ctc_separate_from_employee_phone_and_monthly_ctc()
+    {
+        var request = Request("Emp Name", "Manager Phone", "Mobile No", "Entry Level Monthly CTC", "CTC Monthly", "Income Tax Regime", "Tax FY", "Manager Name");
+        var result = EmployeeBulkMappingSuggestionService.RuleSuggestions(request, Core);
+        Assert.Equal(new[] { "EmployeeName", "ReportingManagerPhone", "Mobile", "EntryLevelCtc", "MonthlyCtc", "TaxRegime", "TaxFinancialYear", "ReportingManagerName" },
+            result.OrderBy(row => row.ColumnIndex).Select(row => row.TargetCode));
+        var protectedOnly = Core.Where(target => target.Code is "MonthlyCtc" or "Mobile" or "FirstName").ToList();
+        Assert.Empty(EmployeeBulkMappingSuggestionService.ApplyResponse(Request("Entry Level Monthly CTC", "Reporting Manager Phone", "Manager Name"),
+            protectedOnly, Response((0, "MonthlyCtc", 1), (1, "Mobile", 1), (2, "FirstName", 1))));
+    }
+
+    [Fact]
     public void UnqualifiedCtcFullNamesAndCompetingEmployeeCodeColumnsRemainManual()
     {
         var request = Request("CTC", "Employee Name", "Employee Code", "New Employee Code", "Employee ID");

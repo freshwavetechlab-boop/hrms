@@ -8,21 +8,24 @@ const load = (path, require = () => ({})) => {
   const exports = {}; new Function('exports', 'require', source)(exports, require); return exports
 }
 const contextHelpers = load('utils/agenticTalentContext.ts')
+globalThis.window ??= Object.assign(new EventTarget(), { setTimeout, clearTimeout })
 const jsx = { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }), Fragment: 'Fragment' }
 const walk = (node, predicate) => Array.isArray(node) ? node.flatMap(child => walk(child, predicate)) : node?.props ? [...(predicate(node.props, node) ? [node.props] : []), ...['children', 'action', 'footer'].flatMap(key => walk(node.props[key], predicate))] : []
 const label = node => Array.isArray(node) ? node.map(label).join(' ') : typeof node === 'string' || typeof node === 'number' ? String(node) : label(node?.props?.children || '')
 const app = (extra = {}) => ({ id: 7, clientId: 55, candidateId: 1, candidateName: 'Synthetic Person', candidateCode: 'SYN1', applicationCode: 'APP7', positionId: 9, positionTitle: 'Research officer', candidateEmail: 'fixture@example.test', candidatePhone: '', applicationType: 'Application', currentStage: 'Interview', resumeId: 4, resumeAvailable: true, atsScore: 80, eligibilityStatus: 'Eligible', scoreStatus: 'Scored', atsShortlistThreshold: 60, isInterviewReady: true, ...extra })
 const offer = (extra = {}) => ({ id: 30, clientId: 55, applicationId: 7, candidateName: 'Synthetic Person', positionTitle: 'Research officer', offerNumber: 'OFFER30', status: 'Draft', offerLetterAttachmentPublicId: 'offer-pdf', proposedJoiningDate: '2026-12-01', offeredCtc: 600000, currency: 'INR', ...extra })
 
-function mount({ mode = 'applications', negotiationMode = false, applications = [app()], offers = [offer()], interviews = [], permissions = ['settings.manage'], failSave = false } = {}) {
+function mount({ mode = 'applications', recordView = 'Cards', negotiationMode = false, applications = [app()], offers = [offer()], interviews = [], permissions = ['settings.manage'], failSave = false } = {}) {
   const candidate = { id: 1, clientId: 55, candidateCode: 'SYN1', candidateName: 'Synthetic Person', email: 'fixture@example.test', profileStatus: 'Active', consentStatus: 'Granted', expectedCtc: 600000 }
   const detail = { candidate, applications, resumes: [], skills: [], experience: [], education: [], certifications: [], scores: [], interviews, offers, checklist: [{ id: 2, mandatory: true, status: 'Pending', checklistName: 'Proof', applicationId: 7 }], activity: [] }
   const calls = [], completed = [], canceled = [], questions = [], adapters = new Map(), slots = []
-  let tree, cursor = 0, effects = [], dirty = true, active = '', choices = [], context = { clientId: 55 }, offerRows = offers, refresh, positionReads = 0
+  const applicationPageReads = []
+  let tree, cursor = 0, effects = [], dirty = true, active = '', choices = [], context = { clientId: 55 }, offerRows = offers, refresh, positionReads = 0, applicationReads = 0, candidateReads = 0
   let positionRows = [{ id: 9, clientId: 55, positionCode: 'POS9', positionTitle: 'Research officer', status: 'Open' }]
   const different = (a, b) => !a || !b || a.length !== b.length || a.some((value, i) => !Object.is(value, b[i]))
   const hooks = {
     useState(initial) { const i = cursor++; if (!(i in slots)) slots[i] = typeof initial === 'function' ? initial() : initial; return [slots[i], value => { const next = typeof value === 'function' ? value(slots[i]) : value; if (!Object.is(next, slots[i])) { slots[i] = next; dirty = true } }] },
+    useRef(initial) { const i = cursor++; return slots[i] ??= { current: initial } },
     useEffect(fn, deps) { const i = cursor++; if (!slots[i] || different(slots[i].deps, deps)) { const old = slots[i]; slots[i] = { deps, cleanup: old?.cleanup }; effects.push(() => { slots[i].cleanup?.(); slots[i].cleanup = fn() }) } },
     useMemo(fn, deps) { const i = cursor++; if (!slots[i] || different(slots[i].deps, deps)) slots[i] = { deps, value: fn() }; return slots[i].value },
     useCallback(fn, deps) { const i = cursor++; if (!slots[i] || different(slots[i].deps, deps)) slots[i] = { deps, value: fn }; return slots[i].value },
@@ -30,7 +33,20 @@ function mount({ mode = 'applications', negotiationMode = false, applications = 
   const ok = data => Promise.resolve({ ok: true, data })
   const record = (name, result) => (...args) => { calls.push({ name, args }); return failSave ? Promise.resolve({ ok: false, error: 'Native validation failed.' }) : ok(typeof result === 'function' ? result(...args) : result) }
   const talent = {
-    getCandidates: () => ok().then(() => [candidate]), getApplications: async () => applications, getInterviews: async () => interviews, getOffers: async () => offerRows,
+    getCandidates: async () => { candidateReads++; return [candidate] },
+    getApplications: async () => { applicationReads++; return applications },
+    getApplicationsPage: query => {
+      applicationPageReads.push(query)
+      const { applicationId, candidateId, clientId, page = 1, pageSize = 25, positionId, quickFilter, excludeTalentPool } = query
+      const scoped = applications.filter(row => row.clientId === clientId && row.applicationType === 'Application')
+      const isRejected = row => /reject|withdraw/i.test(`${row.currentStage} ${row.currentStatus}`)
+      const filtered = scoped.filter(row => (!applicationId || row.id === applicationId) && (!candidateId || row.candidateId === candidateId)
+        && (!positionId || row.positionId === positionId) && (quickFilter !== 'rejected' || isRejected(row)) && (!excludeTalentPool || !row.isInGlobalTalentPool))
+      const start = (page - 1) * pageSize
+      return ok({ rows: filtered.slice(start, start + pageSize), total: filtered.length, page, pageSize,
+        counts: { all: scoped.length, rejected: scoped.filter(isRejected).length }, stages: [...new Set(scoped.map(row => row.currentStage))], filterOptions: {} })
+    },
+    getInterviews: async () => interviews, getOffers: async () => offerRows,
     getCandidate: async () => ({ ...detail, offers: offerRows }),
     getOfferReleaseIntent: async () => ({ ok: true, data: { requiresApproval: true } }),
     createApplication: record('createApplication', app()), saveOffer: record('saveOffer', offer()), scoreApplication: record('scoreApplication', null),
@@ -39,6 +55,7 @@ function mount({ mode = 'applications', negotiationMode = false, applications = 
     moveApplicationsToGlobalTalentPool: record('moveApplicationsToGlobalTalentPool', { moved: 1, failed: 0, errors: [] }),
     generateOfferLetter: record('generateOfferLetter', offer()),
   }
+  const applicationsHook = load('hooks/useRecruitmentApplicationsPage.ts', name => name === 'react' ? hooks : talent)
   const user = { id: 10, clientId: null, permissions, roles: ['super_admin'] }
   const component = load('components/RecruitmentTalentWorkspace.tsx', name => {
     if (name === 'react') return hooks
@@ -46,7 +63,8 @@ function mount({ mode = 'applications', negotiationMode = false, applications = 
     if (name === 'react-router-dom') return { useNavigate: () => () => {}, useLocation: () => ({ pathname: '/recruitment/applications', search: '' }) }
     if (name === './AuthGate') return { useAuthSession: () => ({ user }) }
     if (name === './ToastProvider') return { useToast: () => () => {} }
-    if (name === '../hooks/useRecruitmentPreferences') return { useRecruitmentView: () => 'Cards', useRecruitmentPreference: (_, initial) => hooks.useState(initial) }
+    if (name === '../hooks/useRecruitmentPreferences') return { useRecruitmentView: () => recordView, useRecruitmentPreference: (_, initial) => hooks.useState(initial) }
+    if (name === '../hooks/useRecruitmentApplicationsPage') return applicationsHook
     if (name === '../hooks/useRecruitmentRefresh') return { useRecruitmentRefresh(_, callback) { refresh = callback } }
     if (name === './agentic/RecruitmentAgenticContext') return { useRecruitmentAgenticTask: config => {
       adapters.set(config.id, config)
@@ -57,6 +75,7 @@ function mount({ mode = 'applications', negotiationMode = false, applications = 
     if (name === '../utils/recruitmentEligibility') return { recruitmentEligibility: row => ({ status: 'eligible', isEligible: true, showScore: row.atsScore != null }), isRecruitmentPipelineCandidate: () => true }
     if (name === '../services/recruitmentInterviewEligibility') return { interviewReady: row => row.isInterviewReady }
     if (name === '../utils/recruitmentOfferLists') return { allRecruitmentOffers: native => native }
+    if (name === '../utils/recruitmentRosterMail') return { wasRosterOfferSent: () => false }
     if (name === '../utils/apiDateTime') return { formatApiDateTime: value => value || '' }
     if (name === '../utils/recruitmentCandidateTerms') return { candidateTermText: () => '' }
     if (name === '../services/recruitmentTalentService') return talent
@@ -67,6 +86,9 @@ function mount({ mode = 'applications', negotiationMode = false, applications = 
     if (name === '../services/internalInterviewService') return { getInternalInterviewCapabilities: async () => ({ enabled: false }) }
     if (name === '../hooks/useOfferDocumentRequests') return { useOfferDocumentRequests: () => ({ ready: true, fields: [], documentRequests: [] }) }
     if (name === '../hooks/useRecruitmentMailComposer') return { useRecruitmentMailComposer: () => ({ ready: true, capture: () => ({}) }) }
+    if (name === '../hooks/useRecruitmentOfferMail') return { useRecruitmentOfferMail: () => ({ jobs: [], loading: false, error: '' }) }
+    if (name === '../services/recruitmentDocumentService') return { getDocumentRoster: () => ok([]) }
+    if (name === './RecruitmentOfferCtc') return { approvedCtcColumn: () => ({ key: 'approvedCtc', label: 'Approved CTC' }) }
     if (name === './SearchSelect') return { __esModule: true, default: name, selectOptions: rows => rows }
     if (name === 'antd' || name === '@ant-design/icons') return new Proxy({}, { get: (_, key) => String(key) })
     return { __esModule: true, default: name }
@@ -74,13 +96,15 @@ function mount({ mode = 'applications', negotiationMode = false, applications = 
   const render = () => { let count = 0; do { dirty = false; cursor = 0; effects = []; tree = component({ mode, initialClientId: 55, negotiationMode }); effects.forEach(fn => fn()); if (++count > 30) throw Error('Talent fixture did not settle') } while (dirty) }
   const flush = async () => { for (let i = 0; i < 14; i++) { await Promise.resolve(); render() } }
   render()
-  return { calls, completed, canceled, questions, adapters, flush, render,
+  return { calls, completed, canceled, questions, adapters, flush, render, applicationPageReads,
     one: predicate => walk(tree, predicate)[0],
     child: suffix => walk(tree, (_, node) => String(node.type).endsWith(suffix))[0],
     async run(id, selected = {}, answers = []) { active = id; context = { clientId: 55, ...selected }; choices = answers; await flush(); assert.equal(adapters.get(id).enabled, true, `${id} enabled`); await adapters.get(id).run(context); await flush() },
     setOffers: rows => { offerRows = rows },
     setPositions: rows => { positionRows = rows },
     positionReads: () => positionReads,
+    applicationReads: () => applicationReads,
+    candidateReads: () => candidateReads,
     refresh: async (safe = () => true) => { await refresh(safe); await flush() },
   }
 }
@@ -100,6 +124,44 @@ test('chat completion refresh reloads authorized vacancy choices and ignores uns
 test('panel-only interview refresh never calls the HR vacancy endpoint', async () => {
   const view = mount({ mode: 'interviews', permissions: ['recruitment.interview.feedback'] }); await view.flush(); await view.refresh()
   assert.equal(view.positionReads(), 0)
+})
+
+test('Applications loads one bounded page and applies Job role beyond the visible page', async () => {
+  const applications = Array.from({ length: 130 }, (_, index) => app({ id: index + 1, applicationCode: `APP${index + 1}`, positionId: index < 110 ? 9 : 10 }))
+  const cards = mount({ applications }); await cards.flush()
+  assert.equal(cards.applicationPageReads.length, 1)
+  assert.equal(cards.applicationPageReads[0].page, 1)
+  assert.ok(cards.applicationPageReads[0].pageSize <= 25)
+  assert.equal(cards.applicationReads(), 0)
+  assert.equal(cards.candidateReads(), 0)
+
+  cards.one(props => props.placeholder === 'All job roles').onChange(10)
+  await cards.flush()
+  assert.equal(cards.applicationPageReads.at(-1).positionId, 10)
+  assert.ok(cards.one(props => props.className?.includes('application-candidate-card') && label(props.children).includes('APP111')))
+
+  const table = mount({ applications, recordView: 'Table' }); await table.flush()
+  const grid = () => table.one(props => props.remote && props.getExportRows)
+  assert.equal(grid().remote.total, 130)
+  assert.equal(grid().rows.length, grid().remote.pageSize)
+  assert.equal(typeof grid().getExportRows, 'function')
+  grid().remote.onChange({ page: 2, pageSize: grid().remote.pageSize, filters: {} })
+  await table.flush()
+  assert.equal(table.applicationPageReads.at(-1).page, 2)
+  assert.equal(grid().rows[0].id, grid().remote.pageSize + 1)
+  assert.equal(table.applicationReads(), 0)
+  assert.equal(table.applicationPageReads.length, 2)
+
+  const exported = await grid().getExportRows()
+  assert.deepEqual(exported.map(row => row.id), applications.map(row => row.id))
+  assert.deepEqual(table.applicationPageReads.slice(2).map(query => query.page), [1, 2])
+
+  table.one(props => props.placeholder === 'All job roles').onChange(10)
+  await table.flush()
+  assert.equal(table.applicationPageReads.at(-1).positionId, 10)
+  assert.equal(grid().remote.page, 1)
+  assert.equal(grid().remote.total, 20)
+  assert.equal(grid().rows[0].id, 111)
 })
 
 test('carried records require an exact authorized client and positive ID', () => {
@@ -152,7 +214,9 @@ test('partial resume success keeps its native result review open without marking
 })
 
 test('ATS uses the existing scorer before opening evidence review and return does not approve eligibility', async () => {
-  const view = mount(); await view.run('screening', { applicationId: 7 }, ['score'])
+  const earlier = Array.from({ length: 26 }, (_, index) => app({ id: 8 + index }))
+  const view = mount({ applications: [...earlier, app()] }); await view.run('screening', { applicationId: 7 }, ['score'])
+  assert.ok(view.applicationPageReads.some(query => query.applicationId === 7))
   assert.deepEqual(view.calls.map(call => call.name), ['scoreApplication'])
   assert.equal(view.completed.length, 0)
   await view.one(props => props['data-testid'] === 'agentic-talent-finish-review').onClick()
@@ -255,8 +319,10 @@ test('bulk interviews require explicit checkbox selection and actual successful 
 })
 
 test('bulk candidate return reuses native move handler only for explicitly selected rejected rows', async () => {
-  const view = mount({ applications: [app({ currentStage: 'Rejected' }), app({ id: 8, candidateId: 2, currentStage: 'Interview' })] })
+  const earlier = Array.from({ length: 26 }, (_, index) => app({ id: 8 + index, candidateId: 2 }))
+  const view = mount({ applications: [...earlier, app({ currentStage: 'Rejected' })] })
   await view.run('bulk-candidate-return')
+  assert.ok(view.applicationPageReads.some(query => query.quickFilter === 'rejected' && query.excludeTalentPool))
   let modal = view.one(props => props.title === 'Return selected candidates to Resume Bank')
   assert.equal(modal.open, true); assert.equal(modal.okButtonProps.disabled, true); assert.equal(view.calls.length, 0)
   const grid = view.one(props => props.rows?.some(row => row.id === 7) && props.rowSelection)

@@ -206,12 +206,12 @@ public partial class PayRunRepository
             var old = saved.Single(r => r.EmployeeId == employee.Id);
             var entry = attendance.GetValueOrDefault(employee.Id) ?? throw new InvalidOperationException("Native attendance is missing for a saved employee.");
             var days = AttendanceWorkingDays(entry, request.TotalWorkingDays);
-            var present = ClampKnownPresence(entry.PresentDays, days); var payable = NativePayableUnits(entry, days);
+            var present = ClampKnownPresence(entry.PresentDays, entry.ActualCycleDays ?? days); var payable = NativePayableUnits(entry, days);
             employee.AttendancePolicySnapshot = entry.PolicySnapshot; employee.PayableOnlyAttendance = entry.PayableOnlyEvidence;
             List<PayrollSimulationLine> raw = []; List<object> tax = [];
             var applied = adjustments.Where(a => a.EmployeeId == employee.Id).ToArray();
             var row = BuildEmployeeWithCurrencyTrace(id, employee, setup, period, days, present, payable, applied, 0, 0, -1, false, raw, periodBonus: periodBonus);
-            var tds = await CalculateMonthlyTdsAsync(db, tx, employee, row, period, persistSnapshot: false, recordInputs: tax.Add, setupJson: setup);
+            var tds = await CalculateMonthlyTdsAsync(db, tx, employee, row, period, persistSnapshot: false, recordInputs: tax.Add, setupJson: setup, paymentDate: run.PayDate);
             if (tds.Calculated)
             {
                 raw.Clear();

@@ -598,14 +598,18 @@ PositionName=@PositionName,NumberOfPositions=@NumberOfPositions,Location=@Locati
         };
     }
 
-    public async Task<IEnumerable<RecruitmentOpenPosition>> OpenPositionsAsync(AuthUser user, int? requestedClientId = null)
+    public async Task<IEnumerable<RecruitmentOpenPosition>> OpenPositionsAsync(AuthUser user, int? requestedClientId = null, bool optionsOnly = false)
     {
         await using var db = Db();
         await db.OpenAsync();
         var scopedClientId = user.ClientId ?? (requestedClientId is > 0 ? requestedClientId : null);
-        var rows = await db.QueryAsync<RecruitmentOpenPosition>(OpenPositionSql("WHERE (@ClientId IS NULL OR p.ClientId=@ClientId) ORDER BY p.CreatedAt DESC"), new { ClientId = scopedClientId });
+        const string criteria = "WHERE (@ClientId IS NULL OR p.ClientId=@ClientId) ORDER BY p.CreatedAt DESC,p.Id DESC";
+        var sql = optionsOnly
+            ? "SELECT p.Id,p.ClientId,p.PositionCode,p.PositionTitle,p.Status,p.Department,p.JobLocation FROM recruitment_open_positions p " + criteria
+            : OpenPositionSql(criteria);
+        var rows = await db.QueryAsync<RecruitmentOpenPosition>(sql, new { ClientId = scopedClientId });
         var scoped = await RecruitmentAccessScope.FilterAsync(db, user, rows, row => row.ClientId, row => row.JobLocation);
-        await RecruitmentHiringProgress.EnrichPositionsAsync(db, scoped, user);
+        if (!optionsOnly) await RecruitmentHiringProgress.EnrichPositionsAsync(db, scoped, user);
         return scoped;
     }
 

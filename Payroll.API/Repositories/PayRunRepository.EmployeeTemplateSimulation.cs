@@ -43,7 +43,7 @@ ORDER BY EmployeeCode,Id", new { ClientId = clientId, Search = text, Pattern = "
         ValidateManagedSimulationRequest(request, locationRules, preliminary: true);
         var employee = await db.QuerySingleOrDefaultAsync<EmployeeTemplateMaster>(new CommandDefinition(@"
 SELECT e.Id,e.ClientId,e.EmployeeCode,e.FirstName,e.LastName,e.IsActive,e.WorkLocationId,
-       e.AnnualCtc,e.SalaryStructureId,CAST(e.SalaryJson AS CHAR) SalaryJson,COALESCE(w.Name,'') WorkLocationName
+       e.AnnualCtc,e.SalaryStructureId,CAST(e.PersonalJson AS CHAR) PersonalJson,CAST(e.SalaryJson AS CHAR) SalaryJson,COALESCE(w.Name,'') WorkLocationName
 FROM employees e LEFT JOIN worklocations w ON w.Id=e.WorkLocationId AND w.ClientId=e.ClientId
 WHERE e.Id=@EmployeeId AND e.ClientId=@ClientId", new { request.EmployeeId, request.ClientId }, tx, cancellationToken: token));
         if (employee is null) throw new InvalidOperationException("This employee does not belong to the selected client.");
@@ -165,6 +165,7 @@ ORDER BY EffectiveFrom DESC,Id DESC LIMIT 1", new { EmployeeId = employee.Id, Pe
         var temporary = new PayrollSimulationRequest
         {
             Mode = "Template", ClientId = request.ClientId, TemplateId = request.TemplateId, Snapshot = request.Snapshot,
+            SkillCategory = JsonValue(employee.PersonalJson, "skillCategory"),
             PayPeriod = request.PayPeriod, PayrollDays = divisor, PresentDays = request.PresentDays ?? usableAttendance?.PresentDays,
             PayableDays = request.PayableDays ?? usableAttendance?.PayableDays, AnnualCtc = annual,
             PfPayableDaysBeforeChange = request.PfPayableDaysBeforeChange,
@@ -206,7 +207,8 @@ ORDER BY EffectiveFrom DESC,Id DESC LIMIT 1", new { EmployeeId = employee.Id, Pe
                 }
                 var scenario = savedSetup with { Components = draftComponents, Structures = [draftStructure] };
                 var previewAttendance = divisor is int days && temporary.PayableDays is decimal payable
-                    ? new PfSimulationAttendance(days, payable, HasTemporaryPfAttendance(request), usableAttendance?.SourceType == "Monthly")
+                    ? new PfSimulationAttendance(days, payable, HasTemporaryPfAttendance(request),
+                        usableAttendance?.SourceType is "Monthly" or SalaryDivisorRules.OverrideSource)
                     : null;
                 await LoadPfPolicyPeriodsAsync(db, tx, [pfEmployee], request.PayPeriod, setupJson,
                     usePolicyCycle: true, scenarioSetup: scenario, previewAttendance: previewAttendance);
@@ -215,9 +217,9 @@ ORDER BY EffectiveFrom DESC,Id DESC LIMIT 1", new { EmployeeId = employee.Id, Pe
                 {
                     var locations = (await db.QueryAsync<WorkLocation>("SELECT Id,ClientId,Name,State,City,IsActive FROM worklocations WHERE ClientId=@ClientId AND IsActive=TRUE",
                         new { request.ClientId }, tx)).ToDictionary(row => row.Id);
-                    result = SimulateManagedTemplate(temporary, locationRules, locations, pfPeriod);
+                    result = SimulateManagedTemplate(temporary, locationRules, locations, pfPeriod, presentLimit: usableAttendance?.ActualCycleDays);
                 }
-                else result = SimulateTemplate(temporary, pfPeriod: pfPeriod);
+                else result = SimulateTemplate(temporary, pfPeriod: pfPeriod, presentLimit: usableAttendance?.ActualCycleDays);
             }
             catch (InvalidOperationException error)
             {
@@ -232,10 +234,11 @@ ORDER BY EffectiveFrom DESC,Id DESC LIMIT 1", new { EmployeeId = employee.Id, Pe
             var component = request.Snapshot!.Components.Single(c => c.Id == input.Name);
             result.Issues.Add(new("Error", component.Code, input.Source, "Enter a temporary employee amount, including zero when intended."));
         }
-        if (missing.Count > 0) CheckDays(result, temporary.PayrollDays, temporary.PresentDays, temporary.PayableDays);
+        if (missing.Count > 0) CheckDays(result, temporary.PayrollDays, temporary.PresentDays, temporary.PayableDays, presentLimit: usableAttendance?.ActualCycleDays);
         if (!string.IsNullOrWhiteSpace(attendanceError))
             result.Issues.Add(new("Warning", "Attendance", "Saved present and payable days could not be used: " + attendanceError, "Enter reviewed temporary present and payable days for this what-if. Actual saved payroll remains unchanged."));
         result.Mode = "EmployeeTemplate";
+        result.AttendanceCycleDays = usableAttendance?.ActualCycleDays;
         result.ClientId = request.ClientId;
         result.EmployeeId = employee.Id;
         result.TemplateId = request.TemplateId;

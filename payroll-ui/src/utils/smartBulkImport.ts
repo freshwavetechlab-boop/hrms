@@ -211,12 +211,15 @@ export function prepareMappedBulkImport(file: File, sheet: ImportPreviewSheet, d
   const outputHeaders = outputFields.map(field => field.header)
   const salaryFields = outputFields.filter(field => field.code.startsWith('SALARY_INPUT:'))
   const hasMappedCtc = mapEmployeeCtc && sheet.rows.some(row => row[mappings.AnnualCtc]?.trim() || row[mappings.MonthlyCtc]?.trim())
-  const assignNewHires = operation !== 'update' && !!options.employeeSalaryContext
+  const entryCtc = mappings.EntryLevelCtc !== undefined && sheet.rows.some(row => row[mappings.EntryLevelCtc]?.trim())
+  if (entryCtc && salaryFields.length)
+    throw new Error('Map Entry Level CTC as a master field or as a salary component. Choose one method for this upload.')
+  const assignNewHires = operation !== 'update' && !!options.employeeSalaryContext && !entryCtc
   const existingCodes = new Set((options.employeeCodeGeneration?.existingCodes ?? []).map(code => code.trim().toUpperCase()))
   const salaryContext = salaryFields.length || assignNewHires ? options.employeeSalaryContext : undefined
   if ((salaryFields.length || assignNewHires) && !/^[1-9]\d*$/.test(salaryContext?.templateId || ''))
     throw new Error('Choose a saved salary template for the mapped salary inputs.')
-  const recurringSalary = !!salaryContext || hasMappedCtc
+  const recurringSalary = !entryCtc && (!!salaryContext || hasMappedCtc)
   if (recurringSalary) {
     if (['SalaryJson', 'SalaryTemplate', 'SalaryTemplateId'].some(code => mappings[code] !== undefined)) {
       throw new Error('Remove the separate Salary Json or Salary Template mapping before mapping individual salary inputs.')

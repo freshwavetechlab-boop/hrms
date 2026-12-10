@@ -2,12 +2,15 @@ import { clientChoice, clientSelectProps } from './ClientOption'
 import { useEffect, useState } from 'react'
 import { Alert, Button, Collapse, Modal, Select, Spin, Tag } from 'antd'
 import type { Client, Component, Structure } from '../types/payroll'
+import type { DefaultAttendancePolicy } from './AttendancePolicySettings'
+import { getJsonResult } from '../services/apiClient'
 import type { LocationSalaryBinding } from '../types/locationSalaryRules'
-import { simulateSalary, type SimulationResult, type SourceSalaryScenario } from '../services/payrollCalculationService'
+import { simulateSalary, usePayrollCatalogue, type SimulationResult, type SourceSalaryScenario } from '../services/payrollCalculationService'
 import EmployeePayrollSimulation from './EmployeePayrollSimulation'
 import SalarySimulationWorksheet from './SalarySimulationWorksheet'
 import { simulationUsesCtc } from '../utils/salarySimulationWorksheet'
 import { calendarDaysForSimulation, pfBeforeChangeInput, simulationPfPayableSplit } from '../utils/employeePresentSimulation'
+import { usesEmployeeCategoryFormula } from '../utils/employeeSkillFormula'
 import { roundPayroll } from '../utils/payrollFormula'
 import SalarySimulationPayslipPreview from './SalarySimulationPayslipPreview'
 import type { SimulationPayslipDesign } from '../utils/simulationConfiguredPayslip'
@@ -23,6 +26,14 @@ export default function PayrollSimulation(props: PayrollSimulationProps) {
     ? <EmployeePayrollSimulation {...props} onTemplateMode={() => setEmployeeMode(false)} />
     : <TemplatePayrollSimulation {...props} onEmployeeMode={props.sourceScenario ? undefined : () => setEmployeeMode(true)} />
 }
+function SimulationCategorySelect({ clientId, value, onChange, policyCategories }: { clientId?: number; value?: string; onChange: (value: string) => void; policyCategories: string[] }) {
+  const categories = usePayrollCatalogue([], !!clientId, undefined, undefined, { clientId })
+  const options = [...new Set([...policyCategories, ...categories.values.filter(row => row.source === 'Employee category').map(row => row.meaning)])]
+    .map(category => ({ value: category, label: category }))
+  return <label className="simulation-field">Employee category<Select aria-label="Simulation employee category" allowClear showSearch optionFilterProp="label" placeholder="Select employee category" value={value} onChange={next => onChange(next || '')} options={options} loading={categories.loading} />
+    {categories.error && <Button size="small" onClick={categories.reload}>Retry categories</Button>}</label>
+}
+
 const convertedCtc = (value: string, factor: number) => {
   const number = value.trim() ? Number(value) : NaN
   return Number.isFinite(number) && number >= 0 && Number.isFinite(number * factor) ? String(roundPayroll(number * factor)) : ''
@@ -38,6 +49,19 @@ function TemplatePayrollSimulation({ template, components, clients, fixedClientI
     return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`
   })
   const [month, setMonth] = useState(initialMonth)
+  const [attendancePolicy, setAttendancePolicy] = useState<DefaultAttendancePolicy | null>(null)
+  useEffect(() => {
+    if (!clientId || sourceScenario) return
+    const controller = new AbortController()
+    void getJsonResult<DefaultAttendancePolicy | null>(`/api/leave-attendance/attendance-policy/default?clientId=${clientId}&forPayroll=true`,
+      null, { cache: 'no-store', loader: false, signal: controller.signal }).then(result => {
+      if (!controller.signal.aborted && result.ok) setAttendancePolicy(result.data)
+    })
+    return () => controller.abort()
+  }, [clientId, sourceScenario])
+  const divisorPolicy = attendancePolicy?.clientId === clientId
+    ? [...(attendancePolicy?.salaryDivisorPolicies ?? [])].reverse().find(policy => policy.effectiveMonth <= month) : undefined
+  const categoryRules = divisorPolicy?.categoryRules ?? []
   const [locationRows, setLocationRows] = useState<LocationSimulationRow[] | undefined>()
   const [postingSite, setPostingSite] = useState<number>()
   const templateIds = new Set(template.lines.map(line => String(line.componentId)))
@@ -71,8 +95,9 @@ function TemplatePayrollSimulation({ template, components, clients, fixedClientI
   const scope = `${clientId}:${month}`
   const previousResult = state.scope === scope && state.ruleRevision === locationContext.revision ? state.result : null
   const managed = !sourceScenario && (locationContext.enabled || managedLocationSimulation(previousResult))
-  const choosePosting = !managed && usesHardship && !!locationContext.hardshipRates?.some(rate => rate.effectiveFrom.slice(0, 7) <= month)
-  const hasSavedDays = savedDays !== undefined && Number.isInteger(savedDays) && savedDays >= 1 && savedDays <= 31
+  const hardshipPostingRequired = !managed && usesHardship && !!locationContext.hardshipRates?.some(rate => rate.effectiveFrom.slice(0, 7) <= month)
+  const choosePosting = !managed && (hardshipPostingRequired || categoryRules.some(rule => rule.workLocationId != null))
+  const hasSavedDays = (sourceScenario || !divisorPolicy) && savedDays !== undefined && Number.isInteger(savedDays) && savedDays >= 1 && savedDays <= 31
   const policyDays = previousResult?.inputs.find(input => input.name === 'PAYROLL_DAYS'
     && (input.source === 'Effective attendance cycle' || input.source === 'Calendar month'))?.value
   const defaultDays = hasSavedDays ? savedDays : policyDays ?? calendarDays
@@ -97,20 +122,22 @@ function TemplatePayrollSimulation({ template, components, clients, fixedClientI
   const valid = !!clientId && calendarDays !== null && days !== null && effectivePayable !== null && Number.isInteger(days) && days >= 1 && days <= 31
     && [effectivePresent, effectivePayable, annual, monthlyCtc, ...Object.values(overrides)].every(value => value === null || Number.isFinite(value) && value >= 0)
     && (annual === null || annual <= 1000000000)
-    && validationDays !== null && effectivePresent !== null && effectivePresent <= validationDays && effectivePayable <= (sourceScenario?.reviewedExtraDutyUnits ? 999.99 : validationDays)
+    && validationDays !== null && effectivePresent !== null && effectivePresent <= (divisorPolicy && !enteredDivisor && !managed ? 31 : validationDays) && effectivePayable <= (sourceScenario?.reviewedExtraDutyUnits ? 999.99 : validationDays)
     && (!!sourceScenario && !usesHardship || !locationContext.loading && !locationContext.error)
-    && (!choosePosting || !!workLocationId)
+    && (!hardshipPostingRequired || !!workLocationId)
     && (!managed || locationPrepared.valid && !locationContext.loading && !locationContext.error)
   const draft = { ...template, lines: template.lines.map(line => Object.hasOwn(rules, String(line.componentId)) ? { ...line, value: '', calculationType: 'Formula', formula: rules[String(line.componentId)] } : line) }
   const snapshot = sourceScenario ? { ...sourceScenario.snapshot, lines: sourceScenario.snapshot.lines.map(line => Object.hasOwn(rules, line.componentId) ? { ...line, value: '', calculationType: 'Formula', formula: rules[line.componentId] } : line) } : undefined
-  const key = JSON.stringify({ clientId, month, payrollDays: requestedDays, presentDays: requestedPresent, payableDays: requestedPayable, edits, draft, components, snapshot, retry, locationRows, workLocationId, locationBindings, locationRulesRevision: locationContext.revision, managed })
+  const usesCategory = categoryRules.length > 0 || usesEmployeeCategoryFormula(draft, components) || locationContext.usesSkillCategory
+  const skillCategory = usesCategory ? edits.SKILL_CATEGORY || undefined : undefined
+  const key = JSON.stringify({ clientId, month, skillCategory, payrollDays: requestedDays, presentDays: requestedPresent, payableDays: requestedPayable, edits, draft, components, snapshot, retry, locationRows, workLocationId, locationBindings, locationRulesRevision: locationContext.revision, managed })
   const responseCurrent = state.key === key, current = responseCurrent && !state.error, result = state.scope === scope ? state.result : null
   useEffect(() => {
     if (!valid || !clientId || invalidPfSplit) { setLoading(false); return }
     let active = true
     setLoading(true)
     const timer = window.setTimeout(() => {
-      void simulateSalary({ mode: 'Template', clientId, template: draft, components,
+      void simulateSalary({ mode: 'Template', clientId, template: draft, components, skillCategory,
         ...(snapshot ? { snapshot, reviewedExtraDutyUnits: sourceScenario?.reviewedExtraDutyUnits } : {}), payPeriod: month,
         payrollDays: requestedDays, presentDays: requestedPresent, payableDays: requestedPayable, pfPayableDaysBeforeChange: pfSplit?.before, annualCtc: annual, amountOverrides: overrides,
         workLocationId, ...(managed && locationPrepared.valid ? { locationInputs: locationPrepared.inputs } : {}), ...(!sourceScenario && locationBindings ? { locationBindings } : {}) }).then(response => {
@@ -142,8 +169,9 @@ function TemplatePayrollSimulation({ template, components, clients, fixedClientI
   return <Modal open title={`Payroll worksheet · ${template.name}`} width={1400} zIndex={1600} className="payroll-simulation salary-form-controls salary-worksheet-modal" onCancel={onClose} footer={<><SalarySimulationPayslipPreview mode="Template" design={payslipDesign} result={result} template={draft} components={components} clientId={clientId} clientName={clients.find(client => client.id === clientId)?.name || ''} month={month} current={current && valid} loading={loading} employeeCode={edits.SCENARIO_EMPLOYEE_CODE || 'EMPLOYEE-001'} employeeName={edits.SCENARIO_EMPLOYEE_NAME || 'Template scenario'} /><Button onClick={onClose}>Close</Button></>}>
     <div className="simulation-run"><Tag color="purple">Template draft · what-if only</Tag>{onEmployeeMode && <Button onClick={event => { event.currentTarget.blur(); onEmployeeMode() }}>Use employee & saved attendance</Button>}<Button onClick={() => { setEdits(initialEdits()); setRules({}); setPostingSite(undefined); setLocationRows(undefined); setRetry(value => value + 1) }}>Reset worksheet</Button></div>
     <div className="payroll-simulation-controls">
-      {!fixedClientId && <label className="simulation-field">Client<Select aria-label="Simulation client" value={clientId} {...clientSelectProps(clients.filter(client => !ids.length || ids.includes(client.id)).map(clientChoice))} onChange={value => { setClientId(value); setPostingSite(undefined); setLocationRows(undefined); setEdits(current => ({ ...current, [pfBeforeChangeInput]: '' })) }} /></label>}
+      {!fixedClientId && <label className="simulation-field">Client<Select aria-label="Simulation client" value={clientId} {...clientSelectProps(clients.filter(client => !ids.length || ids.includes(client.id)).map(clientChoice))} onChange={value => { setClientId(value); setPostingSite(undefined); setLocationRows(undefined); setEdits(current => ({ ...current, SKILL_CATEGORY: '', [pfBeforeChangeInput]: '' })) }} /></label>}
       <label className="simulation-field">Pay month<input aria-label="Template simulation month" type="month" value={month} onChange={event => changeMonth(event.target.value)} /><small>{calendarDays ?? '—'} calendar days · clear the divisor to use the attendance cycle or saved scenario</small></label>
+      {usesCategory && <SimulationCategorySelect clientId={clientId} value={skillCategory} policyCategories={categoryRules.map(rule => rule.category)} onChange={value => editInput('SKILL_CATEGORY', value)} />}
       {choosePosting && <HardshipPostingSelect locations={locationContext.locations} value={workLocationId} onChange={setPostingSite} />}
       <div className="simulation-field"><span>Template</span><b>{template.name}</b></div>
     </div>
@@ -151,7 +179,7 @@ function TemplatePayrollSimulation({ template, components, clients, fixedClientI
     {(!sourceScenario || usesHardship) && !managed && locationContext.error && <Alert type="warning" showIcon message={locationContext.error} action={<Button onClick={locationContext.reload}>Retry location rules</Button>} />}
     <p className="salary-worksheet-context-note">Edit monthly amounts, daily rates or attendance in the highlighted cells. The preview uses the template formulas and the PF policy effective for the selected month.</p>
     {!sourceScenario && <p className="salary-worksheet-context-note">Payable days follow Present days until you edit Payable days separately.</p>}
-    {!valid && <Alert type="error" message="Check worksheet inputs" description={choosePosting && !workLocationId ? "Choose the posting site to calculate its hardship allowance." : "Select a month, use a whole payroll divisor from 1 to 31, and check the attendance days and amounts against it."} />}
+    {!valid && <Alert type="error" message="Check worksheet inputs" description={hardshipPostingRequired && !workLocationId ? "Choose the posting site to calculate its hardship allowance." : "Select a month, use a whole payroll divisor from 1 to 31, and check the attendance days and amounts against it."} />}
     {loading && <p role="status"><Spin size="small" /> Recalculating worksheet with payroll engine…</p>}
     {responseCurrent && state.error && <Alert type="error" showIcon message={state.error} />}
     {usesCtc && <div className="salary-worksheet-ctc-pair"><label className="simulation-field">Annual CTC<input aria-label="Template scenario annual CTC" inputMode="decimal" value={edits.ANNUAL_CTC ?? ''} placeholder="Enter annual CTC" onChange={event => editInput('ANNUAL_CTC', event.target.value)} /></label><label className="simulation-field">Monthly CTC<input aria-label="Template scenario monthly CTC" inputMode="decimal" value={edits.MONTHLY_CTC ?? ''} placeholder="Enter monthly CTC" onChange={event => editInput('MONTHLY_CTC', event.target.value)} /></label><small>Edit either amount. Annual = monthly × 12; monthly = annual ÷ 12. Net pay is calculated separately.</small></div>}

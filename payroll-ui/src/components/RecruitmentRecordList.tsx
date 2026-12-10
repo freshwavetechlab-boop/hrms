@@ -8,14 +8,14 @@ import './RecruitmentTalentWorkspace.css'
 import PageFooterPortal from './layout/PageFooterPortal'
 
 export function RecruitmentQuickFilters<K extends string>({ metrics, value, onChange, label }: {
-  metrics: { key: K; label: string; count: number; tone: string }[]
+  metrics: { key: K; label: string; count?: number; tone: string }[]
   value: K; onChange: (value: K) => void; label: string
 }) {
   const view = useRecruitmentView()
   if (view === 'Table') return null
   return <div className="candidate-status-strip recruitment-record-status" role="group" aria-label={label}>
     {metrics.map(metric => <button key={metric.key} type="button" aria-pressed={value === metric.key} className={value === metric.key ? 'is-active' : ''} onClick={() => onChange(metric.key)}>
-      <b className={`tone-${metric.tone}`}>{metric.count}</b><span>{metric.label}</span>
+      {metric.count != null && <b className={`tone-${metric.tone}`}>{metric.count}</b>}<span>{metric.label}</span>
     </button>)}
   </div>
 }

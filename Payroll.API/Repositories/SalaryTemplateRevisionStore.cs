@@ -78,11 +78,9 @@ internal static class SalaryTemplateRevisionStore
     internal static async Task ValidateEffectiveMonthAsync(MySqlConnection db, MySqlTransaction tx, int clientId,
         long templateId, string effectiveMonth)
     {
-        var today = EmployeeEmploymentRules.Today;
         if (!DateOnly.TryParseExact(effectiveMonth + "-01", "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date)
-            || date.ToString("yyyy-MM", CultureInfo.InvariantCulture) != effectiveMonth
-            || date < new DateOnly(today.Year, today.Month, 1))
-            throw new InvalidOperationException("Choose this payroll month or a later month for the salary revision.");
+            || date.ToString("yyyy-MM", CultureInfo.InvariantCulture) != effectiveMonth)
+            throw new InvalidOperationException("Choose a valid effective payroll month for the salary revision.");
 
         var last = await db.ExecuteScalarAsync<string?>("""
             SELECT MAX(RIGHT(ModuleCode,7)) FROM modulesettings

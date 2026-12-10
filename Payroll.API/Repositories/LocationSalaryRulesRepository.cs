@@ -129,7 +129,14 @@ FROM modulesettings WHERE client_id IN @Ids AND (ModuleCode=@Code OR ModuleCode 
         }
         // Ordinary formulas use their real component names. Legacy numeric
         // operands remain internally validated but are not new setup choices.
-        return basic;
+        var categories = await db.QueryAsync<string>("""
+            SELECT DISTINCT Value FROM dropdownmasters
+            WHERE Type='Employee Category' AND IsActive=TRUE AND (ClientId=0 OR ClientId=@ClientId)
+            ORDER BY Value
+            """, new { request.ClientId });
+        var standard = EmployeeSkillFormula.StandardCategories.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return [..basic, ..categories.Where(name => !string.IsNullOrWhiteSpace(name) && !standard.Contains(EmployeeSkillFormula.CanonicalCategory(name)))
+            .DistinctBy(name => EmployeeSkillFormula.Token(name)).Select(EmployeeSkillFormula.Definition)];
     }
 
     public async Task<LocationSalaryRulesDocument> SaveAsync(int clientId, SaveLocationSalaryRulesRequest request, AuthUser actor)

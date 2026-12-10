@@ -14,7 +14,7 @@ function load(name, imports = {}) {
 const xlsx = load('utils/xlsx'), ctc = load('utils/employeeCtc'), salaryContext = load('utils/salaryTemplateContext'), input = load('utils/salaryTemplateInput')
 const salaryTemplates = load('utils/employeeSalaryTemplate', { './salaryTemplateContext': salaryContext })
 const salaryImport = load('utils/employeeSalaryImport', { './salaryTemplateInput': input, './employeeCtc': ctc })
-const payrollFormula = load('utils/payrollFormula'), salary = load('utils/salary', { './payrollFormula': payrollFormula }), formulaWorkbook = load('utils/payrollFormulaWorkbook')
+const payrollFormula = load('utils/payrollFormula'), salary = load('utils/salary', { './payrollFormula': payrollFormula, './employeeSkillFormula': load('utils/employeeSkillFormula') }), formulaWorkbook = load('utils/payrollFormulaWorkbook')
 const definitions = load('config/bulkImportDefinitions')
 const fields = load('utils/employeeFields', { '../config/bulkImportDefinitions': definitions, './xlsx': xlsx, './employeeCtc': ctc, '../services/apiClient': {}, './employeeSalaryTemplate': salaryTemplates, './employeeSalaryImport': salaryImport })
 function helper(parse = async () => [], blob = xlsx.buildXlsxBlob) {
@@ -224,12 +224,17 @@ test('master updates download a plain single sheet with saved profile details an
   const [headers, ...rows] = sheet.rows
   assert.equal(sheet.name, 'Employees')
   assert.equal(sheet.table, undefined)
-  assert.equal(sheet.styleHeaderRow, undefined)
-  assert.deepEqual(headers, ['Employee ID', 'Employee Code', 'First Name', 'Last Name', 'Gender', 'Date Of Birth',
-    'Work Email', 'Mobile', 'Date Of Joining', 'Department', 'Designation', 'Grade', 'Employee Type', 'Employee Category', 'Work Location', 'District', 'State',
-    'Bank Account No', 'IFSC', 'Monthly CTC'])
-  assert.deepEqual(rows.map(row => row[1]), [own.employeeCode, scheduledExit.employeeCode])
-  assert.deepEqual(rows[0].slice(headers.indexOf('Work Location')), ['Ajnala', 'Amritsar', 'Punjab', '00123456', 'TEST0000042', 10000])
+  assert.equal(sheet.styleHeaderRow, true)
+  assert.deepEqual(headers, ['Employee Code', 'Emp Name', 'UAN', 'ESIC Number', 'DOJ', 'Work Location', 'State', 'Designation', 'Gender',
+    'DOB', 'Employee Grade', 'Skill Category', 'Employee Type', 'Entry Level CTC', 'Monthly CTC', 'Account No', 'IFSC Code',
+    'Mobile No', 'Email ID', 'PAN', 'Aadhaar', 'Reporting Manager Name', 'Reporting Manager Email', 'Reporting Manager Phone', 'Tax Regime', 'Tax Financial Year'])
+  assert.deepEqual(rows.map(row => row[0]), [own.employeeCode, scheduledExit.employeeCode])
+  assert.deepEqual(['Emp Name', 'Work Location', 'State', 'Account No', 'IFSC Code', 'Monthly CTC'].map(header => rows[0][headers.indexOf(header)]),
+    ['Synthetic Employee', 'Ajnala', 'Punjab', '00123456', 'TEST0000042', 10000])
+  assert.ok(sheet.textColumns.includes(headers.indexOf('Account No')))
+  const create = build(options({ operation: 'insert', template: undefined, employees: [own] }))
+  assert.deepEqual(create.sheets.map(sheet => sheet.name), ['Employees'])
+  assert.deepEqual(create.sheets[0].rows, [headers])
   const xml = new TextDecoder().decode(await xlsx.buildXlsxBlob(sheets).arrayBuffer())
   assert.doesNotMatch(xml, /<f[ >]|<calculatedColumnFormula>|xl\/tables\/table1.xml/)
 })
@@ -241,9 +246,9 @@ test('master updates offer only selected literal zero inputs and preserve saved 
   const original = JSON.stringify([own, missing, foreign])
   const { sheets } = build(options({ operation: 'update', selectedFieldCodes, employees: [own, missing, foreign] }))
   const [{ rows: [headers, ...rows], hiddenColumns }] = sheets
-  assert.deepEqual(headers, ['Employee ID', 'Employee Code', 'BASIC [SALARY_INPUT:1]', 'RATE [SALARY_INPUT:4]', 'Salary Template Id'])
-  assert.deepEqual(hiddenColumns, [4])
-  assert.deepEqual(rows.map(row => row.slice(2)), [['0', '123.4567', '81'], ['', '', '81']])
+  assert.deepEqual(headers, ['Employee Code', 'BASIC [SALARY_INPUT:1]', 'RATE [SALARY_INPUT:4]', 'Salary Template Id'])
+  assert.deepEqual(hiddenColumns, [3])
+  assert.deepEqual(rows.map(row => row.slice(1)), [['0', '123.4567', '81'], ['', '', '81']])
   assert.equal(JSON.stringify([own, missing, foreign]), original)
 })
 
@@ -256,9 +261,9 @@ test('an update does not switch another assigned template or label incompatible 
 
 test('explicit field selection preserves required identity and includes a template reference only for salary inputs or onboarding', () => {
   const profile=build(options({operation:'update',selectedFieldCodes:['FirstName']})).sheets[0].rows[0]
-  assert.deepEqual(profile,['Employee ID','Employee Code','First Name'])
+  assert.deepEqual(profile,['Employee Code','First Name'])
   const basic=build(options({operation:'update',selectedFieldCodes:['SALARY_INPUT:1']})).sheets[0].rows[0]
-  assert.deepEqual(basic, ['Employee ID', 'Employee Code', 'BASIC [SALARY_INPUT:1]', 'Salary Template Id'])
+  assert.deepEqual(basic, ['Employee Code', 'BASIC [SALARY_INPUT:1]', 'Salary Template Id'])
   assert.equal(salaryColumn(basic,3),-1); assert.ok(!basic.includes('Annual CTC'))
   const onboarding=build(options({selectedFieldCodes:['FirstName']})).sheets[0].rows[0]
   assert.deepEqual(onboarding.filter(header=>!header.includes('[SALARY_CALC:')),['Employee Code','First Name','Salary Template Id'])
@@ -268,7 +273,7 @@ test('explicit field selection preserves required identity and includes a templa
 
 test('a master update needs no salary template and omits internal salary controls from selected profile fields', () => {
   const {sheets}=build(options({template:undefined,operation:'update',selectedFieldCodes:['FirstName','SalaryJson','AnnualCtc'],employees:[employee()]})),[headers,row]=sheets[0].rows
-  assert.deepEqual(headers,['Employee ID','Employee Code','First Name']); assert.deepEqual(row,['11','SYN-11','Synthetic'])
+  assert.deepEqual(headers,['Employee Code','First Name']); assert.deepEqual(row,['SYN-11','Synthetic'])
   assert.equal(sheets.length,1)
 })
 
@@ -436,6 +441,21 @@ test('actual blank template XLSX → real parser → context-stamped upload pres
       const page=await browser.newPage(),requests=[];await page.route('**/*',route=>{requests.push(route.request().url());return route.abort()})
       const parser=ts.transpileModule(read('utils/importPreview'),{compilerOptions:{module:ts.ModuleKind.ES2022,target:ts.ScriptTarget.ES2022}}).outputText,moduleUrl='data:text/javascript;base64,'+Buffer.from(parser).toString('base64')
       const parse=async file=>page.evaluate(async({moduleUrl,bytes,name})=>(await import(moduleUrl)).parseImportPreviewSheets(new File([new Uint8Array(bytes)],name)),{moduleUrl,bytes:[...new Uint8Array(await file.arrayBuffer())],name:file.name})
+      const simple = build(options({ operation:'insert', template:undefined })).sheets
+      const simpleHeader = simple[0].rows[0]
+      const source = { 'Emp Name':'Synthetic Worker', 'DOJ':'2026-07-01', 'Work Location':'Site', 'State':'Punjab', 'Skill Category':'Skilled',
+        'Entry Level CTC':15000, 'Monthly CTC':20000, 'Account No':'00009123456', 'IFSC Code':'TEST0000001',
+        'Mobile No':'0123456789', 'Tax Regime':'Old', 'Tax Financial Year':'2026-27' }
+      simple[0].rows.push(simpleHeader.map(header => source[header] ?? ''))
+      const actual = new File([xlsx.buildXlsxBlob(simple)],'client-employee-insert.xlsx')
+      const reviewed = await parse(await helper(parse).prepareEmployeeTemplateUpload(actual, undefined, 'insert'))
+      assert.deepEqual(reviewed.map(sheet => sheet.name), ['Employees'])
+      const payload = Object.fromEntries(reviewed[0].headers.map((header,index) => [header,reviewed[0].rows[0][index]]))
+      assert.equal(payload['Employee Name'],'Synthetic Worker'); assert.equal(payload['Entry Level CTC'],'15000')
+      assert.equal(payload['Monthly CTC'],'20000'); assert.equal(payload['Bank Account No'],'00009123456')
+      assert.equal(payload['Employee Code'],''); assert.equal(payload['Tax Regime'],'Old')
+      assert.equal(payload['Employee Category'],'Skilled'); assert.equal(payload['Date Of Joining'],'2026-07-01')
+      assert.ok(!('Salary Apply Mode' in payload) && !('Salary Template Id' in payload))
       const {sheets}=build(options()),blank=new File([xlsx.buildXlsxBlob(sheets)],'blank-template.xlsx'),[empty]=await parse(blank)
       assert.equal(empty.rows.length,0);assert.ok(empty.headers.includes(custom.header));assert.ok(salaryColumn(empty.headers,1)>=0);assert.equal(salaryColumn(empty.headers,5),-1)
       const header=sheets[0].rows[0],row=header.map(()=>''),index=name=>header.indexOf(name)

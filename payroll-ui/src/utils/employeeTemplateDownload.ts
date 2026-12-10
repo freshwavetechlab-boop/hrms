@@ -1,4 +1,4 @@
-import type { Component, Employee, Structure, WorkLocation, WorkflowApprover } from '../types/payroll'
+import type { Component, Drop, Employee, Structure, WorkLocation, WorkflowApprover } from '../types/payroll'
 import { employeeFieldValue, employeeImportDefinition, type EmployeeFieldExchange } from './employeeFields'
 import { employeeMasterUpdateSalaryFields, employeeSalaryInputFields } from './employeeSalaryImport'
 import { scopeSalaryTemplates } from './salaryTemplateContext'
@@ -12,7 +12,7 @@ import { resolveEmployeeCtc } from './employeeCtc'
 
 type DownloadOptions = {
   exchange: EmployeeFieldExchange; clientId: number; operation: BulkImportOperation; selectedFieldCodes?: string[]
-  template?: Structure; employees: Employee[]; locations: WorkLocation[]; managers: WorkflowApprover[]; templates: Structure[]; components: Component[]
+  dropdowns?: Drop[]; template?: Structure; employees: Employee[]; locations: WorkLocation[]; managers: WorkflowApprover[]; templates: Structure[]; components: Component[]
 }
 const salaryHeader = (header: string) => /\[SALARY_INPUT:\d+\]$/i.test(header) || /^(annual|monthly)\s*ctc$/i.test(header.trim())
 const headerKey = (header: string) => header.replace(/[\s_-]/g, '').toLowerCase()
@@ -20,11 +20,18 @@ const calculatedHeader = (header: string) => /\[SALARY_(?:CALC|PREVIEW):[^\]]+\]
 const columnLetter = (index: number) => { let text = ''; for (let n = index + 1; n; n = Math.floor((n - 1) / 26)) text = String.fromCharCode(65 + (n - 1) % 26) + text; return text }
 const sum = (values: string[]) => values.length ? `SUM(${values.join(',')})` : '0'
 
-export const employeeMasterUpdateDefaultFields = [
-  'EmployeeId', 'EmployeeCode', 'FirstName', 'LastName', 'Gender', 'DateOfBirth', 'WorkEmail', 'Mobile',
-  'DateOfJoining', 'Department', 'Designation', 'Grade', 'EmploymentType', 'EmployeeCategory',
-  'WorkLocation', 'District', 'State', 'BankAccountNo', 'Ifsc', 'MonthlyCtc',
-]
+export const defaultSkillCategories = ['Highly skilled', 'Skilled', 'Semi-skilled', 'Unskilled']
+const masterColumnLabels: Record<string, string> = {
+  EmployeeCode: 'Employee Code', EmployeeName: 'Emp Name', UanNumber: 'UAN', EsicNumber: 'ESIC Number',
+  DateOfJoining: 'DOJ', WorkLocation: 'Work Location', State: 'State', Designation: 'Designation',
+  Gender: 'Gender', DateOfBirth: 'DOB', Grade: 'Employee Grade', EmployeeCategory: 'Skill Category', EmploymentType: 'Employee Type',
+  EntryLevelCtc: 'Entry Level CTC', MonthlyCtc: 'Monthly CTC', BankAccountNo: 'Account No', Ifsc: 'IFSC Code',
+  Mobile: 'Mobile No', WorkEmail: 'Email ID', Pan: 'PAN', Aadhaar: 'Aadhaar', ReportingManagerName: 'Reporting Manager Name',
+  ReportingManagerEmail: 'Reporting Manager Email', ReportingManagerPhone: 'Reporting Manager Phone',
+  TaxRegime: 'Tax Regime', TaxFinancialYear: 'Tax Financial Year',
+}
+export const employeeMasterUpdateDefaultFields = Object.keys(masterColumnLabels)
+const identifierColumns = new Set(['EmployeeCode', 'UanNumber', 'EsicNumber', 'Mobile', 'BankAccountNo', 'Ifsc', 'Pan', 'Aadhaar', 'ReportingManagerPhone', 'TaxFinancialYear'])
 const masterSalaryControlFields = new Set(['AnnualCtc', 'SalaryTemplate', 'SalaryTemplateId', 'SalaryJson'])
 
 export const employeeMasterUpdateFields = (fields: BulkImportFieldDefinition[]) =>
@@ -157,21 +164,24 @@ function savedInput(employee: Employee, component: Component | undefined, values
 export function buildEmployeeTemplateDownload(options: DownloadOptions): { sheets: XlsxSheet[]; fieldCount: number } {
   if (!Number.isSafeInteger(options.clientId) || options.clientId <= 0) throw Error('Select a client before downloading the employee template.')
   const operation = options.operation === 'update' || options.operation === 'upsert' ? options.operation : 'insert'
-  if (operation === 'update') {
+  if (operation === 'update' || !options.template) {
     const template = selectedTemplate(options)
-    const baseFields = employeeMasterUpdateFields(employeeImportDefinition(options.exchange).fields)
+    const definition = employeeImportDefinition(options.exchange)
+    const baseFields = operation === 'update' ? employeeMasterUpdateFields(definition.fields) : definition.fields
     const salaryInputs = template ? employeeMasterUpdateSalaryFields(template, options.components) : []
     const available = new Map([...baseFields, ...salaryInputs].map(field => [field.code, field]))
     const selected = options.selectedFieldCodes ?? employeeMasterUpdateDefaultFields
-    const codes = new Set(['EmployeeId', 'EmployeeCode', ...selected])
+    const required = baseFields.filter(field => field.required && (!field.requiredForNew || operation !== 'update')).map(field => field.code)
+    const codes = new Set(['EmployeeCode', ...selected, ...required])
+    const includesInputs = [...codes].some(code => code.startsWith('SALARY_INPUT:') && available.has(code))
+    if (includesInputs) codes.delete('EntryLevelCtc')
     const fields = [...codes].flatMap(code => available.get(code) ?? [])
-    const includesInputs = fields.some(field => field.code.startsWith('SALARY_INPUT:'))
-    const headers = fields.map(field => field.header)
+    const headers = fields.map(field => masterColumnLabels[field.code] ?? field.header)
     if (includesInputs) headers.push('Salary Template Id')
     if (headers.length > 16384) throw Error('The employee template has too many columns for Excel. Select fewer fields.')
 
     const components = new Map(options.components.map(component => [String(component.id), component]))
-    const rows = options.employees.filter(employee => employee.clientId === options.clientId && employee.isActive !== false).map(employee => {
+    const rows = (operation === 'update' ? options.employees : []).filter(employee => employee.clientId === options.clientId && employee.isActive !== false).map(employee => {
       const matchesTemplate = template && String(employee.salaryStructureId) === String(template.id)
       const inputs = includesInputs && matchesTemplate ? savedInputs(employee) : {}
       const row: XlsxCell[] = fields.map(field => {
@@ -182,20 +192,24 @@ export function buildEmployeeTemplateDownload(options: DownloadOptions): { sheet
         const value = options.exchange.values[employee.id]?.[field.code]
           ?? employeeFieldValue(employee, field.code, options.locations, options.managers, options.templates)
         // Bank accounts and employee codes are identifiers. Preserve leading zeroes.
-        return field.code === 'MonthlyCtc' && value && /^\d{1,12}(?:\.\d{1,2})?$/.test(value) ? Number(value) : value
+        return ['MonthlyCtc', 'EntryLevelCtc'].includes(field.code) && value && /^\d{1,12}(?:\.\d{1,2})?$/.test(value) ? Number(value) : value
       })
       if (includesInputs) row.push(matchesTemplate ? String(template.id) : '')
       return row
     })
+    const skills = [...new Set([...defaultSkillCategories, ...(options.dropdowns ?? []).filter(item => item.type === 'Employee Category'
+      && item.isActive && (!item.clientId || item.clientId === options.clientId)).map(item => item.value)])]
     return { fieldCount: headers.length, sheets: [{
-      name: 'Employees', rows: [headers, ...rows], freezeRows: 1,
+      name: 'Employees', rows: [headers, ...rows], freezeRows: 1, styleHeaderRow: true,
+      columnOptions: fields.flatMap((field, column) => field.code === 'EmployeeCategory' ? [{ column, options: skills }] : field.code === 'TaxRegime' ? [{ column, options: ['Old', 'New'] }] : []),
+      textColumns: fields.flatMap((field, index) => identifierColumns.has(field.code) ? [index] : []),
       columnWidths: headers.map(header => Math.min(40, Math.max(17, header.length + 3))),
       ...(includesInputs ? { hiddenColumns: [headers.length - 1] } : {}),
     }] }
   }
   const template = selectedTemplate(options), base = employeeImportDefinition(options.exchange)
   const inputs = template ? employeeSalaryInputFields(template, options.components) : []
-  const available = template ? [...base.fields.filter(field => !['SalaryJson', 'SalaryTemplate'].includes(field.code)), ...inputs] : base.fields
+  const available = template ? [...base.fields.filter(field => !['SalaryJson', 'SalaryTemplate', 'EntryLevelCtc'].includes(field.code)), ...inputs] : base.fields
   const requested = options.selectedFieldCodes ? new Set(options.selectedFieldCodes) : undefined
   let fields = available.filter(field => !requested || requested.has(field.code) || field.required)
   const recurring = !!template
@@ -257,7 +271,9 @@ export async function prepareEmployeeTemplateUpload(file: File, context?: { temp
   }
   const sheet = canonical[0], cleaned = stripEmployeeCalculatedColumns(sheet)
   const keep = cleaned.headers.map((header, index) => ['salaryeffectivefrom', 'salaryapplymode'].includes(headerKey(header)) ? -1 : index).filter(index => index >= 0)
-  const canonicalHeaders: Record<string, string> = { salarytemplateid: 'Salary Template Id', annualctc: 'Annual CTC', monthlyctc: 'Monthly CTC' }
+  const canonicalHeaders: Record<string, string> = { salarytemplateid: 'Salary Template Id', annualctc: 'Annual CTC', monthlyctc: 'Monthly CTC',
+    empname: 'Employee Name', uan: 'UAN Number', doj: 'Date Of Joining', dob: 'Date Of Birth', employeegrade: 'Grade', skillcategory: 'Employee Category',
+    accountno: 'Bank Account No', ifsccode: 'IFSC', mobileno: 'Mobile', emailid: 'Work Email', ctcmonthly: 'Monthly CTC' }
   const headers = keep.map(index => canonicalHeaders[headerKey(cleaned.headers[index])] ?? cleaned.headers[index])
   const rows = cleaned.rows.map(row => keep.map(index => row[index] ?? ''))
   const index = (name: string) => headers.findIndex(header => headerKey(header) === headerKey(name))
@@ -267,9 +283,15 @@ export async function prepareEmployeeTemplateUpload(file: File, context?: { temp
   const existing = new Set(existingEmployeeCodes.map(code => code.trim().toUpperCase()))
   const componentColumns = headers.flatMap((header, column) => /\[SALARY_INPUT:\d+\]$/i.test(header.trim()) ? [column] : [])
   const salaryColumns = headers.flatMap((header, column) => salaryHeader(header) ? [column] : [])
+  const masterSheet = !componentColumns.length && idColumn < 0 && !cleaned.headers.some(header => ['salaryeffectivefrom','salaryapplymode'].includes(headerKey(header)))
+    && ['Employee Name', 'Entry Level CTC', 'Tax Regime', 'Reporting Manager Name'].some(header => index(header) >= 0)
   const monthlyColumn = index('Monthly CTC'), annualColumn = index('Annual CTC')
   const currentEmployees = new Map(updateEmployees.map(employee => [employee.employeeCode.trim().toUpperCase(), employee]))
   let changed = cleaned !== sheet || keep.length !== cleaned.headers.length || keep.some((column, offset) => cleaned.headers[column] !== headers[offset])
+  if (masterSheet && (monthlyColumn >= 0 || annualColumn >= 0) && index('Entry Level CTC') < 0) {
+    headers.push('Entry Level CTC')
+    changed = true
+  }
   for (const [offset, row] of rows.entries()) {
     const rowNumber = cleaned.sourceRowNumbers?.[offset] ?? offset + 2
     const material = row.some((value, column) => value.trim() && column !== idColumn)
@@ -285,6 +307,7 @@ export async function prepareEmployeeTemplateUpload(file: File, context?: { temp
         }
       }
     }
+    if (masterSheet) continue
     const explicit = row[idColumn]?.trim() || ''
     const hasComponentAmount = componentColumns.some(column => row[column]?.trim())
     const hasSalary = salaryColumns.some(column => row[column]?.trim())

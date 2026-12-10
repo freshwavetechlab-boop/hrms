@@ -20,6 +20,7 @@ import { isSelectedClientUser } from '../utils/clientAccess'
 import { attendanceCycleIssue, attendanceCyclePreview, currentAttendanceMonth } from '../utils/attendanceCycle'
 import { useAttendanceReviewDefault } from '../hooks/useAttendanceReviewDefault'
 import { defaultPayrollPolicyKey } from '../utils/payrollAttendanceNavigation'
+import { defaultSkillCategories } from '../utils/employeeTemplateDownload'
 
 type AttendancePolicyForm = AttendanceGroup & { workLocationIds: number[]; departments: string[]; designations: string[] }
 type AttendancePolicyRow = AttendanceGroup & { rows: AttendanceGroup[]; locationCount: number; departmentCount: number; designationCount: number }
@@ -391,6 +392,9 @@ export default function AttendanceGroupsManager({ onMessage, fixedClientId, link
         {scheduleClientId > 0 && <AttendancePolicySettings key={`${scheduleClientId}:${initialAdvancedTab ?? ''}`} clientId={scheduleClientId}
           clientName={currentClient?.name || ''} policyName={policyName} initialAdvancedTab={initialAdvancedTab}
           policy={defaultPolicy} onPolicyChange={updateDefaultPolicy} defaultOpen={defaultEditorClientId === scheduleClientId} workWeeks={defaultWorkWeekChoices}
+          categoryOptions={unique([...defaultSkillCategories, ...dropdowns.filter(item => item.type === 'Employee Category' && item.isActive && (!item.clientId || item.clientId === scheduleClientId)).map(item => item.value),
+            ...employees.filter(employee => employee.clientId === scheduleClientId).map(employee => employee.personalDetails?.skillCategory ?? '')])}
+          locations={locations.filter(location => location.clientId === scheduleClientId && location.isActive)}
           onDefaultOpenChange={open => setDefaultEditorClientId(open ? scheduleClientId : 0)}
           canManageSettings={canManageSettings} canManageGroups={canManageGroups && ready} onAddPolicy={openNew} onSaved={onMessage} />}
         {!linkedEmployeeId && (canManageSettings || canManageGroups) && reviewDefault.error && <Alert type="error" showIcon message="Attendance Review default" description={reviewDefault.error}

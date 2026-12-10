@@ -1,8 +1,16 @@
 import type { ClientTaxSetting, TaxDeclarationSection, TaxFinalAdjustment, TaxSlab, TaxSurcharge } from '../types/payroll'
-import { deleteJson, getJson, postJson } from './apiClient'
+import { deleteJson, getJson, getJsonResult, postJson, putJson } from './apiClient'
 
-export type EmployeeTaxProfileLine = { sectionId: number; code: string; name: string; regime: string; limitAmount?: number | string | null; plannedAmount: number; actualAmount: number; approvedAmount: number; status: string; remarks: string }
-export type EmployeeTaxProfile = { employeeId: number; clientId: number; employeeCode: string; employeeName: string; financialYear: string; regime: 'Old' | 'New' | ''; regimeStatus: string; deductionSource: string; lines: EmployeeTaxProfileLine[] }
+export type EmployeeTaxProfileLine = { sectionId: number; code: string; name: string; regime: string; limitAmount?: number | string | null; plannedAmount: number; actualAmount: number; approvedAmount: number; status: string; remarks: string; proofLineId?: number; proofFileName?: string; proofPublicId?: string }
+export type ReviewedHraPeriod = { from: string; to: string; hra: number; eligibleSalary: number; rentPaid: number; metro: boolean }
+export type EmployeePayrollTaxInputs = { resident: boolean; reconciledTaxableSalary: number; reconciledTds: number; reconciledThrough?: string | null; otherOrdinaryIncome: number; sourceReference: string; hraPeriods: ReviewedHraPeriod[] }
+export const payrollTaxInputsDefault: EmployeePayrollTaxInputs = { resident: true, reconciledTaxableSalary: 0, reconciledTds: 0, otherOrdinaryIncome: 0, sourceReference: '', hraPeriods: [] }
+export type EmployeeTaxProfile = { employeeId: number; clientId: number; employeeCode: string; employeeName: string; financialYear: string; regime: 'Old' | 'New' | ''; regimeStatus: string; deductionSource: string; reviewDeclarations?: boolean; payrollInputs?: EmployeePayrollTaxInputs; lines: EmployeeTaxProfileLine[] }
+export type SalaryTaxComponentMapping = { componentCode: string; sectionCode: string }
+type SalaryTaxMappingSetup = { mappings: SalaryTaxComponentMapping[]; components: { code: string; name: string }[] }
+const mappingUrl = (client: number, year: string) => `/api/tax-engine/component-mappings?clientId=${client}&financialYear=${encodeURIComponent(year)}`
+export const getSalaryTaxMappings = (client: number, year: string) => getJsonResult<SalaryTaxMappingSetup | null>(mappingUrl(client, year), null)
+export const saveSalaryTaxMappings = (client: number, year: string, rows: SalaryTaxComponentMapping[]) => putJson(mappingUrl(client, year), rows, null)
 
 export type TaxEngineSetup = {
   financialYears: unknown[]

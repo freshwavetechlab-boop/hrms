@@ -27,16 +27,17 @@ function validDays(value: number, limit: number): boolean {
 
 export function resolveMonthlyAttendancePresent(employee: EmployeeMonthlyAttendance, workingDays: number, payableDays: number): MonthlyAttendancePresentResolution {
   const { presentCalculation } = employee
+  const presentLimit = employee.attendanceCycleDays ?? workingDays
   if (!validDays(payableDays, workingDays)) return { presentDays: null, presentError: 'Enter valid Payable days before calculating Present days.' }
   const savedSource = employee.sourceType.trim().toLowerCase()
-  if ((!savedSource || savedSource === 'monthly') && employee.presentDays != null && employee.actualPresenceKnown !== false && !hasCalculatedMonthlyPresent(employee.remarks ?? '') && validDays(employee.presentDays, workingDays)) {
+  if ((!savedSource || savedSource === 'monthly' || savedSource === 'monthlydivisoroverride') && employee.presentDays != null && employee.actualPresenceKnown !== false && !hasCalculatedMonthlyPresent(employee.remarks ?? '') && validDays(employee.presentDays, presentLimit)) {
     return { presentDays: employee.presentDays, autoPresentSource: 'saved', autoPresentExplanation: 'Used the saved monthly Present days.' }
   }
   const actualPresent = presentCalculation?.actualPresentDays
   if (presentCalculation?.actualPayableDays != null && presentCalculation.actualPayableDays !== payableDays) {
     return { presentDays: null, presentError: `The published weekly-off rule resolves ${presentCalculation.actualPayableDays} Payable days. Review the difference in Date calendar.` }
   }
-  if (actualPresent != null && validDays(actualPresent, workingDays)) {
+  if (actualPresent != null && validDays(actualPresent, presentLimit)) {
     return { presentDays: actualPresent, autoPresentSource: 'attendance', autoPresentExplanation: 'Used Present days from recorded attendance.' }
   }
   const enterPresent = 'Enter verified Present days, including 0 when confirmed.'
@@ -119,8 +120,11 @@ export function prepareMonthlyAttendanceImport(cells: string[][], roster: Monthl
     const payableDays = days('PayableDays', explicitPresent)
     if (!workingDays || !Number.isInteger(workingDays))
       throw Error(`Row ${index + 2}: payroll days must be a whole number from 1 to 31.`)
-    if ((explicitPresent !== undefined && explicitPresent > workingDays) || payableDays > workingDays)
-      throw Error(`Row ${index + 2}: PresentDays and PayableDays must be within the ${workingDays} payroll days.`)
+    const presentLimit = employee.attendanceCycleDays ?? workingDays
+    if ((explicitPresent !== undefined && explicitPresent > presentLimit) || payableDays > workingDays)
+      throw Error(presentLimit === workingDays
+        ? `Row ${index + 2}: PresentDays and PayableDays must be within the ${workingDays} payroll days.`
+        : `Row ${index + 2}: PresentDays must be within ${presentLimit} cycle days and PayableDays within ${workingDays} payroll days.`)
     const remarks = get('Remarks') || 'Reviewed monthly attendance totals import.'
     // An older exported file may carry a previously calculated value and its marker.
     const wasCalculated = fallbackPayrollDays !== undefined && explicitPresent !== undefined && explicitPresent === employee.presentDays

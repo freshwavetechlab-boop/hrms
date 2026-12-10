@@ -14,6 +14,46 @@ public sealed class EmployeeBulkSalaryInputTests
     private static BulkSalaryPatch? Parse(string amount, string template, string from, string ctc, params BulkSalaryRule[] rules) =>
         ReadBulkSalaryPatch([amount, template, from, ctc], HeaderMap, ReadSalaryInputColumns(Headers), rules.ToLookup(rule => rule.TemplateId));
 
+    [Fact]
+    public void Master_amounts_keep_monthly_ctc_and_entry_correction_independent()
+    {
+        var map = new Dictionary<string, int> { ["entrylevelctc"] = 0, ["monthlyctc"] = 1 };
+        var rules = new[] { Rule() with { TemplateId = "", Code = "INITIAL_CTC" } }.ToLookup(rule => rule.TemplateId);
+        var patch = ReadBulkSalaryPatch(["20000.50", "25000.01"], map, [], rules)!;
+        Assert.True(patch.IsRecurring);
+        Assert.Equal("", patch.TemplateId);
+        Assert.Equal(20000.50m, patch.Inputs["10"]);
+        Assert.Equal(300000.12m, patch.AnnualCtc);
+        Assert.Null(patch.ChangedMasterCtc(300000.08m)); // Export rounds the monthly value to two decimals.
+        Assert.Equal(300000.12m, patch.ChangedMasterCtc(300000m));
+        Assert.Empty(ReadBulkSalaryPatch(["", "0"], map, [], rules)!.Inputs);
+        Assert.Null(ReadBulkSalaryPatch(["", ""], map, [], rules));
+        Assert.Throws<InvalidOperationException>(() => ReadBulkSalaryPatch(["900", ""], map, [], Array.Empty<BulkSalaryRule>().ToLookup(rule => rule.TemplateId)));
+    }
+
+    [Fact]
+    public void Entry_amount_loaded_before_setup_binds_when_the_correction_is_added()
+    {
+        var state = new RecurringSalaryState(null, null, null, new() { [PendingEntryInput] = new(PendingEntryInput, 18500m) });
+        var rule = Rule() with { Code = "INITIAL_CTC", ComponentId = "42" };
+        var bound = BindMasterEntryInput(state, rule);
+        Assert.Equal(18500m, ApplyRecurringSalaryAmounts(new Dictionary<string,decimal>(), bound)["42"]);
+        Assert.DoesNotContain(PendingEntryInput, bound.Inputs.Keys);
+        Assert.Contains(PendingEntryInput, state.Inputs.Keys);
+        Assert.Same(bound, BindMasterEntryInput(bound, rule));
+    }
+
+    [Fact]
+    public void Master_tax_regime_validates_election_and_financial_year()
+    {
+        var map = new Dictionary<string, int> { ["taxregime"] = 0, ["taxfinancialyear"] = 1 };
+        Assert.Null(ReadMasterTaxSelection(["","2026-27"], map, "2025-26"));
+        Assert.Equal(new MasterTaxSelection("2025-26", "Old"), ReadMasterTaxSelection(["Old regime",""], map, "2025-26"));
+        Assert.Equal(new MasterTaxSelection("2026-27", "New"), ReadMasterTaxSelection(["NEW","2026-27"], map, "2025-26"));
+        Assert.Throws<InvalidOperationException>(() => ReadMasterTaxSelection(["New","2026-25"], map, "2025-26"));
+        Assert.Throws<InvalidOperationException>(() => ReadMasterTaxSelection(["Unsure",""], map, "2025-26"));
+    }
+
     [Theory]
     [InlineData("", "25000.25", "300003")]
     [InlineData("", "0", "0")]

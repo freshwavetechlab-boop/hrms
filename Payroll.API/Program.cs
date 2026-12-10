@@ -1342,6 +1342,15 @@ app.MapGet("/api/ess/pay/payslips/{payRunId:int}", async (EssMssRepository repos
 app.MapGet("/api/ess/tax", async (EssMssRepository repository, HttpContext context) => { var user=CurrentUser(context); return user.EmployeeId is null ? Results.StatusCode(403) : Results.Ok(await repository.GetTaxPortalAsync(user.EmployeeId.Value,user.ClientId)); });
 app.MapPost("/api/ess/tax/regime", async (EssMssRepository repository, SaveEssTaxRegimeRequest request, HttpContext context) => { var user=CurrentUser(context); if(!user.Permissions.Contains("ess.self",StringComparer.OrdinalIgnoreCase)||user.EmployeeId is null)return Results.StatusCode(403); var(ok,error)=await repository.SaveTaxRegimeAsync(user.EmployeeId.Value,user.ClientId,request); return ok ? Results.NoContent() : Results.BadRequest(new{error}); });
 app.MapPost("/api/ess/tax/declarations", async (EssMssRepository repository, SaveEssTaxDeclarationsRequest request, HttpContext context) => { var user=CurrentUser(context); if(!user.Permissions.Contains("ess.self",StringComparer.OrdinalIgnoreCase)||user.EmployeeId is null)return Results.StatusCode(403); var(ok,error)=await repository.SaveTaxDeclarationsAsync(user.EmployeeId.Value,user.ClientId,request); return ok ? Results.NoContent() : Results.BadRequest(new{error}); });
+app.MapPost("/api/ess/tax/proofs/{lineId:long}", async (AttachmentRepository attachments, EssMssRepository ess, long lineId, IFormFile file, HttpContext context) =>
+{
+    var user=CurrentUser(context);
+    if (user.EmployeeId is not int employeeId || !HasPermission(context,"ess.self")) return Results.StatusCode(403);
+    var portal=await ess.GetTaxPortalAsync(employeeId,user.ClientId);
+    if (!portal.CanSubmitActual || !portal.Sections.Any(row=>row.ProofLineId==lineId)) return Results.StatusCode(403);
+    var (saved,error)=await attachments.UploadTaxProofAsync(lineId,file,user,context.Connection.RemoteIpAddress?.ToString()??"",context.Request.Headers.UserAgent.ToString(),context.RequestAborted);
+    return saved is null ? Results.BadRequest(new {error}) : Results.Ok(new {saved.PublicId,saved.OriginalFileName});
+}).DisableAntiforgery();
 app.MapGet("/api/ess/dashboard/attendance", async (EssMssRepository repository, string month, HttpContext context) => { var user=CurrentUser(context); return user.EmployeeId is null ? Results.StatusCode(403) : Results.Ok(await repository.GetAttendanceSummaryAsync(user.EmployeeId.Value,user.ClientId,month)); });
 app.MapGet("/api/ess/dashboard/attendance/daily", async (EssMssRepository repository, string month, HttpContext context) => { var user=CurrentUser(context); return user.EmployeeId is null ? Results.StatusCode(403) : Results.Ok(await repository.GetDailyAttendanceAsync(user.EmployeeId.Value,user.ClientId,month)); });
 app.MapGet("/api/ess/attendance/history", async (EssMssRepository repository, string month, string? scope, HttpContext context) => { var user=CurrentUser(context); if(!user.Permissions.Contains("ess.self",StringComparer.OrdinalIgnoreCase)||user.EmployeeId is null)return Results.StatusCode(403); var result=await repository.GetAttendanceHistoryAsync(user.EmployeeId.Value,user.ClientId,month,scope??"calendar-month"); return result is null ? Results.BadRequest(new{error=new{code="ATTENDANCE_POLICY_INVALID",message="Attendance month or employee mapping is invalid."}}) : Results.Ok(result); });
@@ -1873,8 +1882,8 @@ app.MapPost("/api/recruitment/profile-submission-batches/{id:long}/forward", asy
     var (row, error) = await repository.ForwardProfileBatchAsync(id, CurrentUser(context), notifications);
     return row is null ? Results.BadRequest(new { error }) : Results.Ok(row);
 });
-app.MapGet("/api/recruitment/open-positions", async (RecruitmentRepository repository, int? clientId, HttpContext context) =>
-    RecruitmentPermissions.Has(CurrentUser(context), "recruitment.interview.schedule", "recruitment.offer.manage", "recruitment.proposal.manage", "recruitment.position.view", "recruitment.position.manage", "recruitment.work-order.manage") ? Results.Ok(await repository.OpenPositionsAsync(CurrentUser(context), clientId)) : Results.StatusCode(403));
+app.MapGet("/api/recruitment/open-positions", async (RecruitmentRepository repository, int? clientId, bool? optionsOnly, HttpContext context) =>
+    RecruitmentPermissions.Has(CurrentUser(context), "recruitment.interview.schedule", "recruitment.offer.manage", "recruitment.proposal.manage", "recruitment.position.view", "recruitment.position.manage", "recruitment.work-order.manage") ? Results.Ok(await repository.OpenPositionsAsync(CurrentUser(context), clientId, optionsOnly == true)) : Results.StatusCode(403));
 app.MapGet("/api/recruitment/operations/options", async (RecruitmentRepository repository, HttpContext context) =>
     HasPermission(context, "recruitment.manage") || HasPermission(context, "recruitment.position.view") || HasPermission(context, "settings.manage") ? Results.Ok(await repository.OperationsOptionsAsync(CurrentUser(context))) : Results.StatusCode(403));
 app.MapGet("/api/recruitment/masters/{masterType}", async (RecruitmentRepository repository, string masterType, HttpContext context) =>
@@ -2113,6 +2122,10 @@ app.MapDelete("/api/recruitment/resume-learning", (ResumeLearningMemory memory, 
 app.MapGet("/api/recruitment/applications", async (RecruitmentTalentRepository repository, long? positionId, long? candidateId, string? stage, bool? negotiationOnly, int? clientId, HttpContext context) =>
     RecruitmentPermissions.Has(CurrentUser(context), "recruitment.interview.schedule", "recruitment.offer.manage", "recruitment.proposal.manage", "recruitment.candidate.view")
         ? Results.Ok(await repository.GetApplicationsAsync(CurrentUser(context), positionId, candidateId, stage ?? "", negotiationOnly == true, clientId))
+        : Results.StatusCode(403));
+app.MapGet("/api/recruitment/applications/page", async (RecruitmentTalentRepository repository, [AsParameters] RecruitmentApplicationsPageQuery query, HttpContext context) =>
+    RecruitmentPermissions.Has(CurrentUser(context), "recruitment.interview.schedule", "recruitment.offer.manage", "recruitment.proposal.manage", "recruitment.candidate.view")
+        ? Results.Ok(await repository.GetApplicationsPageAsync(CurrentUser(context), query, context.RequestAborted))
         : Results.StatusCode(403));
 app.MapPost("/api/recruitment/applications", async (RecruitmentTalentRepository repository, RecruitmentPipelineRepository pipelines,
     RecruitmentPipelineActionService pipelineActions, RecruitmentCandidateActionRepository candidateActions,
@@ -4258,21 +4271,39 @@ app.MapPost("/api/tax-engine/compute", async (TaxEngineRepository repository, Ta
     try { return Results.Ok(await repository.ComputeAsync(request)); }
     catch (Exception exception) when (exception is InvalidOperationException or FormatException) { return Results.BadRequest(new { error = exception.Message }); }
 });
-app.MapGet("/api/tax-engine/employee-profiles/{employeeId:int}", async (TaxEngineRepository repository, int employeeId, string? financialYear, HttpContext context) => HasPermission(context, "payroll.run") || HasPermission(context, "settings.manage") ? await repository.GetEmployeeTaxProfileAsync(employeeId, financialYear ?? "") is { } profile ? Results.Ok(profile) : Results.NotFound(new { error = "Employee tax profile not found." }) : Results.StatusCode(403));
-app.MapPost("/api/tax-engine/employee-profiles", async (TaxEngineRepository repository, EmployeeTaxProfile request, HttpContext context) =>
+app.MapGet("/api/tax-engine/component-mappings", async (TaxEngineRepository repository, int clientId, string financialYear, HttpContext context) =>
+    HasPermission(context,"tax.statutory.manage") && SelectedClientAccess.Allows(CurrentUser(context),clientId)
+        ? Results.Ok(await repository.GetComponentMappingsAsync(clientId,financialYear)) : Results.StatusCode(403));
+app.MapPut("/api/tax-engine/component-mappings", async (TaxEngineRepository repository, int clientId, string financialYear, List<SalaryTaxComponentMapping> request, HttpContext context) =>
 {
-    if (!(HasPermission(context, "payroll.run") || HasPermission(context, "settings.manage"))) return Results.StatusCode(403);
-    if (request.EmployeeId <= 0) return Results.BadRequest(new { error = "Select employee before saving tax profile." });
-    var profile = await repository.SaveEmployeeTaxProfileAsync(request);
-    return profile is null ? Results.BadRequest(new { error = "Employee tax profile could not be saved. Refresh employee list and try again." }) : Results.Ok(profile);
+    if (!HasPermission(context,"tax.statutory.manage") || !SelectedClientAccess.Allows(CurrentUser(context),clientId)) return Results.StatusCode(403);
+    try { await repository.SaveComponentMappingsAsync(clientId,financialYear,request,CurrentUser(context).Id); return Results.NoContent(); }
+    catch(InvalidOperationException error) { return Results.BadRequest(new {error=error.Message}); }
 });
-app.MapPost("/api/tax-engine/employee-profiles/{employeeId:int}", async (TaxEngineRepository repository, int employeeId, EmployeeTaxProfile request, HttpContext context) =>
+app.MapGet("/api/tax-engine/employee-profiles/{employeeId:int}", async (TaxEngineRepository repository, EmployeeRepository employees, int employeeId, string? financialYear, HttpContext context) =>
 {
     if (!(HasPermission(context, "payroll.run") || HasPermission(context, "settings.manage"))) return Results.StatusCode(403);
+    var clientId=await employees.GetClientIdAsync(employeeId);
+    if (!clientId.HasValue || !SelectedClientAccess.Allows(CurrentUser(context),clientId.Value)) return Results.NotFound();
+    return await repository.GetEmployeeTaxProfileAsync(employeeId,financialYear??"",clientId.Value) is { } profile ? Results.Ok(profile) : Results.NotFound();
+});
+app.MapPost("/api/tax-engine/employee-profiles", (TaxEngineRepository repository, EmployeeRepository employees, EmployeeTaxProfile request, HttpContext context) =>
+    SaveTaxProfileAsync(repository,employees,request.EmployeeId,request,context));
+app.MapPost("/api/tax-engine/employee-profiles/{employeeId:int}", SaveTaxProfileAsync);
+static async Task<IResult> SaveTaxProfileAsync(TaxEngineRepository repository, EmployeeRepository employees, int employeeId, EmployeeTaxProfile request, HttpContext context)
+{
+    if (!(HasPermission(context, "payroll.run") || HasPermission(context, "settings.manage"))) return Results.StatusCode(403);
+    var clientId=await employees.GetClientIdAsync(employeeId);
+    if (!clientId.HasValue || !SelectedClientAccess.Allows(CurrentUser(context),clientId.Value)) return Results.NotFound();
     request.EmployeeId = employeeId;
-    var profile = await repository.SaveEmployeeTaxProfileAsync(request);
-    return profile is null ? Results.BadRequest(new { error = "Employee tax profile could not be saved. Refresh employee list and try again." }) : Results.Ok(profile);
-});
+    request.ClientId = clientId.Value;
+    try
+    {
+        var profile = await repository.SaveEmployeeTaxProfileAsync(request,CurrentUser(context).Id);
+        return profile is null ? Results.NotFound() : Results.Ok(profile);
+    }
+    catch(InvalidOperationException error) { return Results.BadRequest(new {error=error.Message}); }
+}
 app.MapDelete("/api/tax-engine/{kind}/{id:int}", async (TaxEngineRepository repository, string kind, int id, HttpContext context) => { var clientKind = kind == "client-settings"; if (!(clientKind ? HasPermission(context, "settings.manage") : HasPermission(context, "tax.statutory.manage"))) return Results.StatusCode(403); await repository.DeleteAsync(kind, id); return Results.NoContent(); });
 
 app.MapGet("/api/leave-attendance/setup", async (LeaveAttendanceRepository repository, int clientId, HttpContext context) =>
@@ -5190,7 +5221,10 @@ app.MapGet("/api/employees/import-template", async (OrganizationRepository organ
     await organizationRepository.InitializeAsync();
     await authRepository.InitializeAsync();
     await repository.InitializeAsync();
-    return Results.File(await repository.BuildImportTemplateAsync(clientId), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "employee-import-template.xlsx");
+    var workbook = await repository.BuildImportTemplateAsync(clientId);
+    return workbook is { } value
+        ? Results.File(value.File, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", value.Name)
+        : Results.NotFound(new { error = "The selected client was not found." });
 })
 .WithName("DownloadEmployeeImportTemplate")
 .WithOpenApi();
@@ -5536,6 +5570,8 @@ app.MapPost("/api/pay-runs", async (PayRunRepository repository, CreatePayRunReq
     if (!CanAccessClient(context, request.ClientId)) return Results.StatusCode(StatusCodes.Status403Forbidden);
     if (request.ClientId == 0 || !System.Text.RegularExpressions.Regex.IsMatch(request.PayPeriod ?? "", @"^\d{4}-(0[1-9]|1[0-2])$") || request.TotalWorkingDays is < 1 or > 31)
         return Results.BadRequest(new { error = "Select a client and enter a valid pay period with 1 to 31 working days." });
+    if (!SelectedPayRunDraft.ValidSalaryPaymentDate(request))
+        return Results.BadRequest(new { error = "Choose a salary payment date on or after the start of the pay period." });
     if (string.Equals(request.RunType, "Off Cycle", StringComparison.OrdinalIgnoreCase) && request.IncludedEmployeeIds.Count == 0 && request.AdjustmentIds.Count == 0)
         return Results.BadRequest(new { error = "Off-cycle payroll needs at least one employee or approved adjustment." });
     try
@@ -5726,8 +5762,12 @@ app.MapPost("/api/pay-runs/{id:int}/payments", async (PayRunRepository repositor
     var existing = await repository.GetAsync(id);
     if (existing is null) return Results.NotFound();
     if (!CanAccessClient(context, existing.ClientId)) return Results.StatusCode(StatusCodes.Status403Forbidden);
-    var payRun = await repository.RecordPaymentsAsync(id, request);
-    return payRun is null ? Results.BadRequest(new { error = "Payments can only be recorded for approved, unpaid employees." }) : Results.Ok(payRun);
+    try
+    {
+        var payRun = await repository.RecordPaymentsAsync(id, request);
+        return payRun is null ? Results.BadRequest(new { error = "Payments can only be recorded for approved, unpaid employees." }) : Results.Ok(payRun);
+    }
+    catch(InvalidOperationException error) { return Results.BadRequest(new {error=error.Message}); }
 })
 .WithName("RecordPayRunPayments")
 .WithOpenApi();

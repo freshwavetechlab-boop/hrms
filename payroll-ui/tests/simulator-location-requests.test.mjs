@@ -33,10 +33,12 @@ function mount(file, name, initial, simulate, context = {}) {
     if (path === './ClientOption') return { clientChoice: row => row, clientSelectProps: () => ({}) }
     if (path === '../utils/employeePresentSimulation') return attendance
     if (path === '../utils/employeeSimulationInput') return employeeInput
+    if (path === '../utils/employeeSkillFormula') return utility('employeeSkillFormula')
     if (path === '../utils/locationSimulation') return location
     if (path === '../utils/payrollFormula') return formula
     if (path === '../utils/salarySimulationWorksheet') return { simulationUsesCtc: () => false }
     if (path === '../services/payrollCalculationService') return { simulateSalary: async request => { calls.push(structuredClone(request)); return simulate(request) } }
+    if (path === '../services/apiClient') return { getJsonResult: async () => ({ ok: true, data: null }) }
     if (path === '../services/payrollService') return {}
     if (path === './LocationSimulationControls') return { __esModule: true, default: 'LocationSimulationControls', LocationSimulationBreakdown: 'LocationSimulationBreakdown', useLocationSimulationContext: (...args) => { contextCalls.push(args); return { enabled: true, locationComponentIds: ['2'], locations: [{ id: 1, clientId: 42, name: 'A' }, { id: 2, clientId: 42, name: 'B' }], revision: 1, loading: false, error: '', reload() {}, ...context } } }
     if (path.endsWith('.css')) return {}
@@ -57,6 +59,23 @@ function mount(file, name, initial, simulate, context = {}) {
   return { calls, reports, contextCalls, flush, render, update: next => { props = { ...props, ...next }; render() }, find: predicate => nodes(tree).find(predicate)?.props, close: () => { slots.forEach(slot => slot?.cleanup?.()); globalThis.window = oldWindow } }
 }
 const result = request => ({ ok: true, data: { ...base, mode: request.mode, clientId: request.clientId, employeeId: request.employeeId, payPeriod: request.payPeriod, locationInputs: request.locationInputs || base.locationInputs } })
+
+test('template scenario recalculates when the selected employee category changes', async () => {
+  const categoryTemplate = { ...template, lines: [{ componentId: '1', calculationType: 'Formula', formula: 'IF(SKILL_IS_SKILLED, 1300, 1400)' }] }
+  const view = mount('PayrollSimulation', 'TemplatePayrollSimulation', { template: categoryTemplate, components, clients: [], fixedClientId: 42, initialMonth: '2026-09', onClose() {} },
+    async request => ({ ok: true, data: { ...base, mode: 'Template', payPeriod: request.payPeriod, locationInputs: [], locationComponentIds: [],
+      inputs: [{ name: 'PAYROLL_DAYS', value: 30, source: 'Effective attendance cycle' }] } }), { enabled: false, locationComponentIds: [] })
+  try {
+    await view.flush()
+    const select = () => view.find(node => node.type?.name === 'SimulationCategorySelect')
+    select().onChange('Skilled')
+    await view.flush()
+    assert.equal(view.calls.at(-1).skillCategory, 'Skilled')
+    select().onChange('Semi-skilled')
+    await view.flush()
+    assert.equal(view.calls.at(-1).skillCategory, 'Semi-skilled')
+  } finally { view.close() }
+})
 
 test('template worksheet sends fractional attendance and the entered PF split for the selected month', async () => {
   const view = mount('PayrollSimulation', 'TemplatePayrollSimulation', { template, components, clients: [], fixedClientId: 42, initialMonth: '2026-09', onClose() {} },

@@ -2,6 +2,7 @@ import type { ConvertCandidateToEmployeeRequest, Employee, EntityAttachment, Per
 import { deleteJson, getJson, getJsonResult, postFormWithProgress, postJson, putJson, type ApiOptions, type ApiResult } from './apiClient'
 import { toast } from '../components/ToastProvider'
 import type { OfferDocumentRequestSelection, OfferMailCompose } from './recruitmentOfferMailService'
+import type { RecruitmentApplicationListRow } from '../types/payroll'
 
 export const getTalentDashboard = (clientId = 0) => getJson<RecruitmentTalentDashboard>(`/api/recruitment/talent/dashboard${clientId ? `?clientId=${clientId}` : ''}`, { talentProfiles: 0, activeApplications: 0, interviewsScheduled: 0, offersPending: 0, preOnboardingPending: 0, joined: 0 })
 export const getCandidates = (query = '', status = '', clientId?: number, options?: ApiOptions) => {
@@ -17,6 +18,20 @@ export const saveCandidateProfileSections = (candidateId: number, row: { experie
 export const getApplications = (filters: { positionId?: number; candidateId?: number; stage?: string; negotiationOnly?: boolean; clientId?: number } = {}, options?: ApiOptions) => {
   const search = new URLSearchParams(); Object.entries(filters).forEach(([key, value]) => { if (value != null && value !== '') search.set(key, String(value)) })
   return getJson<RecruitmentCandidateApplication[]>(`/api/recruitment/applications?${search}`, [], options)
+}
+export type RecruitmentApplicationsPageQuery = {
+  clientId: number; page?: number; pageSize?: number; positionId?: number; candidateId?: number; applicationId?: number
+  search?: string; source?: string; stage?: string; eligibility?: string; scoreBand?: string; quickFilter?: string; sort?: string
+  columnSort?: string; direction?: string; columnFilters?: string; includeFacets?: boolean; excludeTalentPool?: boolean
+}
+export type RecruitmentApplicationsPage = {
+  rows: RecruitmentApplicationListRow[]; total: number; page: number; pageSize: number
+  counts: Partial<Record<string, number>>; stages: string[]; filterOptions?: Record<string, string[]>
+}
+export const getApplicationsPage = (query: RecruitmentApplicationsPageQuery, options?: ApiOptions) => {
+  const search = new URLSearchParams()
+  for (const [key, value] of Object.entries(query)) if (value != null && value !== '') search.set(key, String(value))
+  return getJsonResult<RecruitmentApplicationsPage | null>(`/api/recruitment/applications/page?${search}`, null, { toast: false, loader: false, ...options })
 }
 export const createApplication = (row: { candidateId: number; positionId: number; sourceType: string; resumeId?: number | null; recruiterUserId?: number | null }) => postJson('/api/recruitment/applications', row, null as RecruitmentCandidateApplication | null, { successMessage: 'Application created.' })
 export const deleteApplication = (id: number) => deleteJson(`/api/recruitment/applications/${id}`, null, { successMessage: 'Application deleted. An orphaned candidate profile and stored resume were also purged.' })

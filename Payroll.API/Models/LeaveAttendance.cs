@@ -89,6 +89,7 @@ public class SaveAttendanceSettingsRequest : AttendanceSettings { }
 public sealed record SaveDefaultAttendancePolicyRequest(int ClientId, string? From, string? To, string? WorkWeek = null,
     SaveAttendanceSettingsRequest? AttendanceRules = null, int? AttendanceCycleStartDay = null, int? AttendanceCycleEndDay = null)
 {
+    public SalaryDivisorPolicy? SalaryDivisorPolicy { get; init; }
     private int? attendanceCutoffDay;
     internal bool AttendanceCutoffDaySpecified { get; private set; }
 
@@ -104,7 +105,13 @@ public sealed record SaveDefaultAttendancePolicyRequest(int ClientId, string? Fr
 }
 
 public sealed record DefaultAttendancePolicy(int ClientId, string From, string To, bool IsConfigured,
-    string WorkWeek, int AttendanceCycleStartDay, int AttendanceCycleEndDay, AttendanceSettings AttendanceRules, int? AttendanceCutoffDay);
+    string WorkWeek, int AttendanceCycleStartDay, int AttendanceCycleEndDay, AttendanceSettings AttendanceRules, int? AttendanceCutoffDay)
+{
+    public IReadOnlyList<SalaryDivisorPolicy> SalaryDivisorPolicies { get; init; } = [];
+}
+
+public sealed record SalaryDivisorPolicy(string EffectiveMonth, string Mode, int? FixedDays, List<SalaryDivisorCategoryRule> CategoryRules);
+public sealed record SalaryDivisorCategoryRule(string Category, int? WorkLocationId, int FixedDays);
 
 public class GeoFenceRule
 {
@@ -218,6 +225,11 @@ public class SaveAttendanceGroupBatchRequest : AttendancePolicyShiftConfig
 
 public class EmployeeMonthlyAttendance
 {
+    public int? PolicyPayrollDays { get; set; }
+    public int? PayrollDaysOverride { get; set; }
+    public bool UsePolicyPayrollDays { get; set; }
+    public int? AttendanceCycleDays { get; set; }
+    public string? PayrollDaysIssue { get; set; }
     public int EmployeeId { get; set; }
     public string EmployeeCode { get; set; } = string.Empty;
     public string EmployeeName { get; set; } = string.Empty;

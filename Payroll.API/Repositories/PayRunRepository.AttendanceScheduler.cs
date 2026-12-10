@@ -70,9 +70,9 @@ AND r.FromDate<=@CycleEnd AND r.ToDate>=@CycleStart",
         // Raw dated totals must cover the whole effective period before normalizing their divisor.
         var available = attendance.Where(row => employeeIds.Contains(row.EmployeeId)
             && (row.InputSource != "Legacy daily attendance" || divisors.TryGetValue(row.EmployeeId, out var days) && row.WorkingDays == days)).ToList();
-        ApplyAttendanceCycleDivisors(available, divisors);
+        await ApplyAttendanceCycleDivisorsAsync(db, tx, request.ClientId, available, request.PayPeriod);
         var ready = available.Where(row => row is { WorkingDays: > 0 and <= 31, PayableDays: >= 0 }
-            && (row.PresentDays is decimal present ? present >= 0 && present <= row.WorkingDays : row.PayableOnlyEvidence is not null)
+            && (row.PresentDays is decimal present ? present >= 0 && present <= (row.ActualCycleDays ?? row.WorkingDays) : row.PayableOnlyEvidence is not null)
             && NativePayableUnits(row, AttendanceWorkingDays(row, request.TotalWorkingDays)) == row.PayableDays
             && string.IsNullOrWhiteSpace(row.PolicyError)).ToList();
         // The header can describe a shared cycle. Each employee keeps their own divisor in mixed scopes.

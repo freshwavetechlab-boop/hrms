@@ -20,7 +20,7 @@ public partial class EmployeeRepository(IConfiguration configuration, AuthReposi
     private static readonly ConcurrentDictionary<Guid, EmployeeImportJobStatus> ImportJobs = new();
     private static readonly ConcurrentDictionary<Guid, EmployeeImportReviewState> ImportReviews = new();
     private static readonly TimeSpan ImportReviewLifetime = TimeSpan.FromMinutes(30);
-    private static readonly string[] SkillCategories = ["Highly skilled", "Skilled", "Semi-skilled", "Unskilled"];
+    private static readonly string[] SkillCategories = EmployeeSkillFormula.StandardCategories;
     private static readonly string[] It0000ImportHeaders = ["Date Of Joining", "Active"];
     private static readonly string[] It0001ImportHeaders = ["Work Email", "Department", "Designation", "Grade", "Employee Type", "Employee Category", "Work Location Id", "Work Location", "Reporting Manager User Id", "Reporting Manager Email", "Portal Access"];
     private static readonly string[] It0002ImportHeaders = ["First Name", "Last Name", "Gender", "Date Of Birth", "Mobile", "PAN", "Aadhaar", "UAN Number", "ESIC Number"];
@@ -207,9 +207,9 @@ status VARCHAR(30) NOT NULL DEFAULT 'Draft', submitted_at DATETIME NULL, approve
 UNIQUE KEY UX_employee_tax_regime (employee_id, financial_year));");
     }
 
-    private static string CurrentFinancialYear()
+    internal static string CurrentFinancialYear()
     {
-        var today = DateTime.Today;
+        var today = EmployeeEmploymentRules.Today;
         var startYear = today.Month >= 4 ? today.Year : today.Year - 1;
         return $"{startYear}-{(startYear + 1) % 100:00}";
     }
@@ -514,6 +514,9 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
             : BuildImportIdentityPreflightRows(workbook, importMode, existing, includeFieldChanges: !identityOnly, allowDuplicateRowChoice: !identityOnly);
 
         if (!identityOnly && !assignmentOnly)
+            await ReviewBasicEmployeeSheetAsync(db, tx, clientId, workbook, rows, map, existing, resultRows, importMode);
+
+        if (!identityOnly && !assignmentOnly)
         {
             var matched = resultRows.Where(row => row.MatchedEmployeeId.HasValue).Select(row => row.MatchedEmployeeId!.Value).Distinct().ToArray();
             var unavailable = await UnavailableBulkEmployeesAsync(db, clientId, matched, tx);
@@ -549,7 +552,10 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
         }
 
         if (!identityOnly && rows.Count > 0)
+        {
             await ReviewBulkSalaryAsync(db, tx, clientId, workbook, rows, map, existing, resultRows, importMode);
+            if (HasHeader(map, TaxRegimeHeader)) await ReviewMasterTaxRegimesAsync(db, tx, clientId, workbook, rows, map, resultRows);
+        }
         FinalizeImportDuplicateGroups(resultRows);
 
         // A mixed workbook remains actionable: blocked rows can be explicitly
@@ -891,6 +897,7 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
         Add("Address", "address", personal.Address);
         Add("Correspondence Address", "correspondenceAddress", personal.CorrespondenceAddress);
         Add("Permanent Address", "permanentAddress", personal.PermanentAddress);
+        Add("State", "state", personal.State);
         Add("Bank Name", "bankName", payment.BankName, payrollImpact: true);
         Add("Bank Account No", "bankAccountNo", payment.BankAccountNo, sensitive: true, payrollImpact: true, compare: NormalizeBankForComparison);
         Add("IFSC", "ifsc", payment.IfscCode, sensitive: true, payrollImpact: true, compare: NormalizeAlphaNumeric);
@@ -981,6 +988,8 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
             StringComparer.OrdinalIgnoreCase))
         {
             SalaryWitnesses = new(workbook.SalaryWitnesses),
+            TaxRegimeWitnesses = new(workbook.TaxRegimeWitnesses),
+            TaxFinancialYear = workbook.TaxFinancialYear,
             SalaryTemplateWitnesses = new(workbook.SalaryTemplateWitnesses),
             ForceSalaryActor = workbook.ForceSalaryActor,
             CleanupActor = workbook.CleanupActor,
@@ -1022,6 +1031,7 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
     {
         if (field.StartsWith("salaryInput:", StringComparison.OrdinalIgnoreCase))
         {
+            if (HasHeader(map, EntryLevelCtc)) SetImportCell(row, map, EntryLevelCtc, "");
             var suffix = Norm(SalaryInputMarker + field["salaryInput:".Length..] + "]");
             foreach (var (header, index) in map)
                 if (header.EndsWith(suffix, StringComparison.OrdinalIgnoreCase) && index < row.Count) row[index] = "";
@@ -1029,6 +1039,7 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
         }
         var headers = field switch
         {
+            "taxRegime" => [TaxRegimeHeader, TaxYearHeader],
             "dateOfJoining" => new[] { "Date Of Joining" },
             "workEmail" => ["Work Email"],
             "portalAccess" => ["Portal Access"],
@@ -1077,68 +1088,25 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
         return Convert.ToHexString(await SHA256.HashDataAsync(stream));
     }
 
-    public async Task<byte[]> BuildImportTemplateAsync(int clientId)
+    public async Task<(byte[] File, string Name)?> BuildImportTemplateAsync(int clientId)
     {
         await using var db = Connection(); await db.OpenAsync();
-        await PayrollDataTableStore.EnsureAsync(db);
-        var client = await db.QueryFirstOrDefaultAsync<(int Id, string Name)>("SELECT Id, Name FROM clients WHERE Id=@clientId", new { clientId });
-        var drops = (await db.QueryAsync<(string Type, string Value)>("SELECT Type, Value FROM dropdownmasters WHERE IsActive=TRUE AND (ClientId=0 OR ClientId=@clientId) AND Type IN ('Department','Designation','Employee Grade','Employee Category','Employment Type') ORDER BY Type, Value", new { clientId })).ToList();
-        var locations = (await db.QueryAsync<LocationRef>("SELECT Id, Name, City, State FROM worklocations WHERE ClientId=@clientId AND IsActive=TRUE ORDER BY Name", new { clientId })).ToList();
-        var templates = ReadSalaryTemplates(await PayrollDataTableStore.GetSetupJsonAsync(db)).Where(template => TemplateForClient(template, clientId)).ToList();
-        string First(string type, string fallback) => drops.FirstOrDefault(item => item.Type == type).Value ?? fallback;
-        var location = locations.FirstOrDefault();
-        var template = templates.FirstOrDefault();
-        var managerUsers = (await db.QueryAsync<UserRef>("SELECT Id,DisplayName,Email FROM authusers WHERE IsActive=TRUE AND (ClientId IS NULL OR ClientId=@clientId) ORDER BY DisplayName,Email", new { clientId })).ToList();
-        var manager = managerUsers.FirstOrDefault();
-        var employeeHeaders = new[]
-        {
-            "Employee Code", "First Name", "Last Name", "Gender", "Date Of Joining", "Date Of Birth", "Work Email", "Mobile",
-            "Department", "Designation", "Grade", "Employee Type", "Employee Category", "Work Location", "Reporting Manager Email", "Portal Access", "Active",
-            "Salary Template", "Annual CTC", "Monthly CTC", "PAN", "Aadhaar", "UAN Number", "ESIC Number", "Address", "Correspondence Address",
-            "Permanent Address", "Bank Name", "Bank Account No", "IFSC", "Payment Mode", "Change Reason"
-        };
-        var employeeExample = new[]
-        {
-            "EMP001", "Rahul", "Sharma", "Male", "2026-04-01", "1995-01-15", "rahul@example.com", "9876543210",
-            First("Department", ""), First("Designation", ""), First("Employee Grade", ""), First("Employment Type", ""), First("Employee Category", SkillCategories[0]), location?.Name ?? "", manager?.Email ?? "",
-            "TRUE", "TRUE", template?.Name ?? "", template?.AnnualCtc ?? "600000", "", "ABCDE1234F", "123412341234", "100200300400", "",
-            "Local address", "Correspondence address", "Permanent address", "HDFC Bank", "50100123456789", "HDFC0001234", "Bank Transfer", "Initial upload"
-        };
-        var instructions = new List<string[]>
-        {
-            new[] { "Column", "Required", "How to fill", "Validation" },
-            new[] { "Employee Code", "Yes", "Unique employee code. Existing code updates that employee.", "No duplicate code in the file." },
-            new[] { "First Name", "No", "Employee first name.", "Optional for bulk upload." },
-            new[] { "Last Name", "No", "Employee last name.", "" },
-            new[] { "Gender", "No", "Male, Female, or Other.", "Must match allowed values." },
-            new[] { "Date Of Joining", "No", "Use yyyy-MM-dd, e.g. 2026-04-01.", "Optional. If filled, it must be a valid date." },
-            new[] { "Work Email", "No", "Employee office email.", "Cannot already belong to another employee." },
-            new[] { "Department / Designation / Grade", "No", "Use the master name.", "New names are added to the selected client after validation." },
-            new[] { "Employee Type", "No", "Full time, part time, contractual, or your employment type.", "Existing Employment Type values are reused; new names are added for this client." },
-            new[] { "Employee Category", "No", "Highly skilled, Skilled, Semi-skilled, or Unskilled.", "Used for workforce category reporting." },
-            new[] { "Work Location", "No", "Use the work location name, not ID.", "Existing names are reused; new names are added to this client after validation." },
-            new[] { "Reporting Manager Email", "No", "Use manager login email from Users.", "Must match an active user for the client or global user." },
-            new[] { "Salary Template", "No", "Use salary template name, not ID.", "Must match one active salary template for the client." },
-            new[] { "Annual CTC / Monthly CTC", "No", "Fill either amount. Monthly CTC is multiplied by 12.", "If you fill both, Monthly CTC must equal Annual CTC divided by 12, rounded to two decimals." },
-            new[] { "Portal Access / Active", "No", "TRUE/FALSE, YES/NO, 1/0, Active/Inactive.", "Defaults are preserved for existing employees." },
-            new[] { "Bank / Address / Statutory IDs", "No", "Fill text values directly.", "Stored as provided. Format validation is currently relaxed." }
-        };
-        var references = new List<string[]> { new[] { "Reference Type", "Id", "Value", "Extra", "Notes" } };
-        if (client.Id > 0) references.Add(new[] { "Client", client.Id.ToString(), client.Name, "", "Selected client" });
-        references.AddRange(drops.Select(item => new[] { item.Type, "", item.Value, "", "" }));
-        references.AddRange(SkillCategories.Where(value => !drops.Any(item => item.Type == "Employee Category" && item.Value.Equals(value, StringComparison.OrdinalIgnoreCase))).Select(value => new[] { "Employee Category", "", value, "", "" }));
-        references.AddRange(locations.Select(item => new[] { "Work Location", item.Id.ToString(), item.Name, item.City, item.State }));
-        references.AddRange(managerUsers.Select(item => new[] { "Manager User", item.Id.ToString(), item.DisplayName, item.Email, "" }));
-        references.AddRange(templates.Select(item => new[] { "Salary Template", item.Id, item.Name, item.AnnualCtc, $"ClientId={RefId(item.ClientId)}" }));
-        references.AddRange(new[] { new[] { "Gender", "", "Male", "", "" }, new[] { "Gender", "", "Female", "", "" }, new[] { "Gender", "", "Other", "", "" } });
-        references.AddRange(new[] { new[] { "Payment Mode", "", "Bank Transfer", "", "" }, new[] { "Payment Mode", "", "Cheque", "", "" }, new[] { "Payment Mode", "", "Cash", "", "" } });
-        references.AddRange(new[] { new[] { "Boolean", "", "TRUE", "", "Allowed values: TRUE/FALSE, YES/NO, 1/0, Active/Inactive" }, new[] { "Date Format", "", "yyyy-MM-dd", "", "Example: 2026-04-01" } });
-        var configured = EmployeeAttributeRepository.Columns(await EmployeeAttributeRepository.ExchangeFormsAsync(db, clientId));
-        employeeHeaders = employeeHeaders.Concat(configured.Select(column => column.Header)).ToArray();
-        employeeExample = employeeExample.Concat(configured.Select(_ => "")).ToArray();
-        instructions.AddRange(configured.Select(column => new[] { column.Header, column.Field.IsRequired ? "New employees" : "No", column.Field.HelpText, $"{column.Field.FieldTypeCode}; keep the CUSTOM marker. Blank cells preserve existing data." }));
-        references.AddRange(configured.SelectMany(column => column.Field.Options.Where(option => option.IsActive).Select(option => new[] { column.Header, option.OptionCode, option.OptionLabel, "", "Use this option code; separate multiple codes with a semicolon." })));
-        return BuildXlsx(("Employees", new[] { employeeHeaders, employeeExample }), ("Instructions", instructions), ("References", references));
+        var client = await db.QueryFirstOrDefaultAsync<(int Id, string Code, string Name)>(
+            "SELECT Id,Code,Name FROM clients WHERE Id=@clientId", new { clientId });
+        if (client.Id <= 0) return null;
+        string[] core = ["Employee Code", "Emp Name", "UAN", "ESIC Number", "DOJ", "Work Location", "State", "Designation",
+            "Gender", "DOB", "Employee Grade", "Skill Category", "Employee Type", "Entry Level CTC", "Monthly CTC", "Account No",
+            "IFSC Code", "Mobile No", "Email ID", "PAN", "Aadhaar", "Reporting Manager Name", "Reporting Manager Email",
+            "Reporting Manager Phone", "Tax Regime", "Tax Financial Year"];
+        var custom = EmployeeAttributeRepository.Columns(await EmployeeAttributeRepository.ExchangeFormsAsync(db, clientId));
+        var headers = core.Concat(custom.Where(column => column.Field.IsRequired).Select(column => column.Header)).ToArray();
+        var label = string.Join("-", new[] { client.Code, client.Name }.Where(value => !string.IsNullOrWhiteSpace(value))
+            .Select(value => Regex.Replace(value, @"[^\p{L}\p{M}\p{N}_-]+", "-").Trim('-')).Where(value => value.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase));
+        if (label.Length == 0) label = $"Client-{clientId}";
+        var configuredSkills = await db.QueryAsync<string>("SELECT Value FROM dropdownmasters WHERE IsActive AND Type='Employee Category' AND ClientId IN (0,@clientId) ORDER BY Value", new { clientId });
+        var skills = SkillCategories.Concat(configuredSkills).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        return (BuildMasterWorkbook(skills, ("Employees", new[] { headers })), $"{label[..Math.Min(label.Length, 160)]}-employee-insert.xlsx");
     }
 
     private const string BulkExitReason = "This employee is no longer active and is excluded from bulk updates.";
@@ -1308,7 +1276,7 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
                         if (HasHeader(map, "Designation")) { var value = Cell(row, map, "Designation"); ValidateMaster("Designation", value, validDrops, errors, rowNumber, "Designation", sheet); SetIfAny(next => employee.Designation = next, value); }
                         if (HasHeader(map, "Grade")) { var value = Cell(row, map, "Grade"); ValidateMaster("Employee Grade", value, validDrops, errors, rowNumber, "Grade", sheet); SetIfAny(next => employee.Grade = next, value); }
                         if (HasHeader(map, "Employee Type")) { var value = Cell(row, map, "Employee Type"); ValidateMaster("Employment Type", value, validDrops, errors, rowNumber, "Employee Type", sheet); SetIfAny(next => employee.PersonalDetails.EmploymentType = next, value); }
-                        if (HasHeader(map, "Employee Category")) { var value = Cell(row, map, "Employee Category"); ValidateMaster("Employee Category", value, validDrops, errors, rowNumber, "Employee Category", sheet); SetIfAny(next => employee.PersonalDetails.SkillCategory = next, value); }
+                        if (HasHeader(map, "Employee Category")) { var value = EmployeeSkillFormula.CanonicalCategory(Cell(row, map, "Employee Category")); ValidateMaster("Employee Category", value, validDrops, errors, rowNumber, "Employee Category", sheet); SetIfAny(next => employee.PersonalDetails.SkillCategory = next, value); }
                         if (HasAnyHeader(map, "Work Location Id", "Work Location"))
                         {
                             var locationId = ResolveWorkLocationId(Cell(row, map, "Work Location Id"), Cell(row, map, "Work Location"), locationsById, locationsByName, errors, sheet, rowNumber);
@@ -1433,8 +1401,9 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
                 var map = HeaderMap(rows[0]);
                 var salaryColumns = ReadSalaryInputColumns(rows[0]);
                 var hasRecurringHeader = HasHeader(map, SalaryApplyMode);
-                var mappedSalary = salaryColumns.Count > 0 || HasHeader(map, SalaryInputDate) || HasHeader(map, AssignSalaryOnly) || hasRecurringHeader;
-                var salaryRules = mappedSalary ? await ReadBulkSalaryRulesAsync(db, null, clientId,
+                var masterAmounts = IsMasterAmountsSheet(map, salaryColumns);
+                var mappedSalary = masterAmounts || salaryColumns.Count > 0 || HasHeader(map, SalaryInputDate) || HasHeader(map, AssignSalaryOnly) || hasRecurringHeader;
+                var salaryRules = masterAmounts ? await MasterEntryRulesAsync(db, null) : mappedSalary ? await ReadBulkSalaryRulesAsync(db, null, clientId,
                     rows.Skip(1).Select(row => Cell(row, map, "Salary Template Id")).Where(id => id.Length > 0).Distinct().ToArray()) : null;
                 var writesActions = HasAnyHeader(map, It0000ImportHeaders);
                 var writesOrg = HasAnyHeader(map, It0001ImportHeaders);
@@ -1442,10 +1411,14 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
                 var writesAddress = HasAnyHeader(map, It0006ImportHeaders);
                 var writesPay = HasAnyHeader(map, It0008ImportHeaders);
                 var writesBank = HasAnyHeader(map, It0009ImportHeaders);
+                var usesManagerDirectory = UsesImportManagerDirectory(map);
+                var directory = usesManagerDirectory && rows.Skip(1).Any(row => HasImportedManager(row, map))
+                    ? await ReadImportManagersAsync(db, null, clientId) : [];
+                writesOrg |= usesManagerDirectory;
                 var customHeaders = rows[0].Select((header, index) => (Code: EmployeeAttributeRepository.HeaderKey(header), Index: index)).Where(column => column.Code.Length > 0).ToList();
                 if (customHeaders.GroupBy(column => column.Code).Any(group => group.Count() > 1)) errors.Add("Employees: a configured field header is duplicated.");
                 if (customHeaders.Any(column => !customColumns.ContainsKey(column.Code))) errors.Add("Employees: a configured field is no longer active. Download the latest template.");
-                if (!writesActions && !writesOrg && !writesPersonal && !writesAddress && !writesPay && !writesBank && customHeaders.Count == 0) { errors.Add("Employees: no supported employee field headers were supplied."); return; }
+                if (!writesActions && !writesOrg && !writesPersonal && !writesAddress && !writesPay && !writesBank && !masterAmounts && !HasHeader(map, TaxRegimeHeader) && customHeaders.Count == 0) { errors.Add("Employees: no supported employee field headers were supplied."); return; }
                 var seenCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var seenIds = new HashSet<int>();
                 for (var i = 1; i < rows.Count; i++)
@@ -1463,7 +1436,11 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
                     if (string.IsNullOrWhiteSpace(code) && !employeeId.HasValue) { errors.Add($"Employees row {rowNumber}: Employee Code or Employee ID is required."); continue; }
                     if (!string.IsNullOrWhiteSpace(code) && !seenCodes.Add(code)) { errors.Add($"Employees row {rowNumber}: Employee Code \"{code}\" is duplicated in this sheet."); continue; }
                     var draft = DraftFor(code, rowNumber, "Employees", employeeId); if (draft is null) continue;
-                    var usesMappedSalary = mappedSalary && (!hasRecurringHeader || HasHeader(map, AssignSalaryOnly)
+                    try { draft.MasterTaxRegime = ReadMasterTaxSelection(row, map, workbook.TaxFinancialYear); }
+                    catch (InvalidOperationException error) { errors.Add($"Employees row {rowNumber}: {error.Message}"); }
+                    var usesMappedSalary = masterAmounts
+                        ? new[] { EntryLevelCtc, "Annual CTC", "Monthly CTC" }.Any(header => Cell(row, map, header).Length > 0)
+                        : mappedSalary && (!hasRecurringHeader || HasHeader(map, AssignSalaryOnly)
                         || Cell(row, map, SalaryApplyMode).Length > 0 || Cell(row, map, SalaryInputDate).Length > 0
                         || Cell(row, map, "Salary Template Id").Length > 0
                         || salaryColumns.Any(column => !string.IsNullOrWhiteSpace(row.ElementAtOrDefault(column.Index))));
@@ -1485,16 +1462,29 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
                         if (HasHeader(map, "Designation")) { var value = Cell(row, map, "Designation"); ValidateMaster("Designation", value, validDrops, errors, rowNumber, "Designation", "Employees"); SetIfAny(next => employee.Designation = next, value); }
                         if (HasHeader(map, "Grade")) { var value = Cell(row, map, "Grade"); ValidateMaster("Employee Grade", value, validDrops, errors, rowNumber, "Grade", "Employees"); SetIfAny(next => employee.Grade = next, value); }
                         if (HasHeader(map, "Employee Type")) { var value = Cell(row, map, "Employee Type"); ValidateMaster("Employment Type", value, validDrops, errors, rowNumber, "Employee Type", "Employees"); SetIfAny(next => personal.EmploymentType = next, value); }
-                        if (HasHeader(map, "Employee Category")) { var value = Cell(row, map, "Employee Category"); ValidateMaster("Employee Category", value, validDrops, errors, rowNumber, "Employee Category", "Employees"); SetIfAny(next => personal.SkillCategory = next, value); }
+                        if (HasHeader(map, "Employee Category")) { var value = EmployeeSkillFormula.CanonicalCategory(Cell(row, map, "Employee Category")); ValidateMaster("Employee Category", value, validDrops, errors, rowNumber, "Employee Category", "Employees"); SetIfAny(next => personal.SkillCategory = next, value); }
                         if (HasAnyHeader(map, "Work Location Id", "Work Location")) { var locationId = ResolveWorkLocationId(Cell(row, map, "Work Location Id"), Cell(row, map, "Work Location"), locationsById, locationsByName, errors, "Employees", rowNumber); if (locationId.HasValue) employee.WorkLocationId = locationId.Value; }
-                        if (HasAnyHeader(map, "Reporting Manager User Id", "Reporting Manager Email")) { var managerUserId = ResolveManagerUserId(Cell(row, map, "Reporting Manager User Id"), Cell(row, map, "Reporting Manager Email"), managerUsersById, managerUsersByEmail, errors, "Employees", rowNumber); if (managerUserId.HasValue) employee.ReportingManagerUserId = managerUserId.Value; }
+                        if (usesManagerDirectory)
+                        {
+                            try
+                            {
+                                if (ResolveImportManager(row, map, directory) is { } manager &&
+                                    (employee.ReportingManagerUserId != manager.Id || employee.ReportingManagerId != (manager.EmployeeId ?? 0)))
+                                {
+                                    draft.ImportManager = manager;
+                                    employee.ReportingManagerUserId = manager.Id;
+                                    employee.ReportingManagerId = manager.EmployeeId ?? 0;
+                                }
+                            }
+                            catch (InvalidOperationException error) { errors.Add($"Employees row {rowNumber}: {error.Message}"); }
+                        }
+                        else if (HasAnyHeader(map, "Reporting Manager User Id", "Reporting Manager Email")) { var managerUserId = ResolveManagerUserId(Cell(row, map, "Reporting Manager User Id"), Cell(row, map, "Reporting Manager Email"), managerUsersById, managerUsersByEmail, errors, "Employees", rowNumber); if (managerUserId.HasValue) employee.ReportingManagerUserId = managerUserId.Value; }
                         if (HasHeader(map, "Portal Access")) { if (TryBool(Cell(row, map, "Portal Access"), employee.PortalAccess, out var portal)) employee.PortalAccess = portal; else errors.Add($"Employees row {rowNumber}: Portal Access must be TRUE/FALSE."); }
                         Mark(draft, "0001", reason);
                     }
                     if (writesPersonal)
                     {
-                        if (HasHeader(map, "First Name")) SetIfAny(value => employee.FirstName = value, Cell(row, map, "First Name"));
-                        if (HasHeader(map, "Last Name")) SetIfAny(value => employee.LastName = value, Cell(row, map, "Last Name"));
+                        ApplyImportedEmployeeName(employee, row, map);
                         if (HasHeader(map, "Gender")) { var gender = Cell(row, map, "Gender"); if (!string.IsNullOrWhiteSpace(gender)) { if (!new[] { "Male", "Female", "Other" }.Contains(gender, StringComparer.OrdinalIgnoreCase)) errors.Add($"Employees row {rowNumber}: Gender must be Male, Female, or Other."); else employee.Gender = gender; } }
                         if (HasHeader(map, "Date Of Birth")) { if (TryDate(Cell(row, map, "Date Of Birth"), out var dob)) { if (!string.IsNullOrWhiteSpace(dob)) personal.DateOfBirth = dob; } else errors.Add($"Employees row {rowNumber}: Date Of Birth must be yyyy-MM-dd."); }
                         SetIfAny(value => personal.Mobile = value, Cell(row, map, "Mobile"));
@@ -1528,7 +1518,7 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
                         draft.ScopedSalaryImport = true;
                         if (!string.IsNullOrWhiteSpace(reason)) draft.ChangeReason = reason;
                     }
-                    if (writesPay && !usesMappedSalary && (!hasRecurringHeader || It0008ImportHeaders.Any(header => Cell(row, map, header).Length > 0)))
+                    if (writesPay && !usesMappedSalary && ((!hasRecurringHeader && !masterAmounts) || It0008ImportHeaders.Any(header => Cell(row, map, header).Length > 0)))
                     {
                         var template = HasAnyHeader(map, "Salary Template Id", "Salary Template") ? ResolveSalaryTemplate(Cell(row, map, "Salary Template Id"), Cell(row, map, "Salary Template"), salaryTemplateById, salaryTemplateByName, errors, "Employees", rowNumber) : null;
                         if (template is not null) employee.SalaryStructureId = template.Id;
@@ -1616,6 +1606,8 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
             foreach (var draft in drafts.Values.OrderBy(x => x.FirstRow))
             {
                 var isNew = draft.Employee.Id == 0;
+                var taxOnly = !isNew && draft.MasterTaxRegime is not null && draft.Infotypes.Count == 0 && draft.SalaryPatch is null;
+                var taxChanged = false;
                 if (isNew && draft.Employee.IsActive && !string.IsNullOrWhiteSpace(draft.Employee.EmployeeCode))
                     draft.Employee.PortalAccess = true;
                 await using (var tx = await db.BeginTransactionAsync())
@@ -1623,22 +1615,26 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
                     await db.ExecuteScalarAsync<int>("SELECT Id FROM clients WHERE Id=@clientId FOR UPDATE", new { clientId }, tx);
                     if (!isNew && (await UnavailableBulkEmployeesAsync(db, clientId, [draft.Employee.Id], tx)).Count != 0)
                         throw new InvalidOperationException($"Employees row {draft.FirstRow}: {BulkExitReason}");
+                    if (draft.ImportManager is { } manager)
+                        await ValidateImportedManagerAssignmentAsync(db, tx, clientId, draft.Employee.Id, manager);
                     var identity = (await PreviewRecruitmentAsync(draft.Employee, db, tx)).Rows.Single();
                     if (identity.BlockingReasons.Count > 0 || identity.MatchedEmployeeId.HasValue && identity.MatchedEmployeeId != draft.Employee.Id)
                         throw new InvalidOperationException($"Employees row {draft.FirstRow}: identity changed or conflicts with an existing employee. Review the upload again.");
                     var infotypes = isNew ? null : string.Join(',', draft.Infotypes.OrderBy(x => x));
                     if (draft.SalaryPatch != null)
                         await SaveBulkSalaryDraftAsync(db, tx, draft, workbook, infotypes);
-                    else if (!draft.ScopedSalaryImport || isNew || draft.Infotypes.Count > 0)
+                    else if (!taxOnly && (!draft.ScopedSalaryImport || isNew || draft.Infotypes.Count > 0))
                         await SaveWithOpenConnectionAsync(db, draft.Employee, "Bulk Upload", infotypes, draft.ChangeReason, tx);
                     var error = await EmployeeAttributeRepository.SaveExchangeAsync(db, tx, draft.Employee.Id, clientId, customForms, draft.CustomValues, "BULK_UPLOAD", draft.Employee.EmployeeCode, 0, allowIncomplete: !isNew);
                     if (error.Length > 0) throw new InvalidOperationException($"Employees row {draft.FirstRow}: {error}");
+                    if (draft.MasterTaxRegime is { } selection)
+                        taxChanged = await SaveMasterTaxRegimeAsync(db, tx, draft.Employee, selection, workbook, isNew);
                     await tx.CommitAsync();
                 }
-                if (draft.Employee.IsActive && draft.Employee.PortalAccess && (!draft.ScopedSalaryImport || isNew || draft.Infotypes.Count > 0))
+                if (!taxOnly && draft.Employee.IsActive && draft.Employee.PortalAccess && (!draft.ScopedSalaryImport || isNew || draft.Infotypes.Count > 0))
                     savedEmployees.Add(draft.Employee);
                 if (isNew) inserted++;
-                else if (!draft.ScopedSalaryImport || draft.SalaryPatch != null || draft.Infotypes.Count > 0 || draft.CustomValues.Any(value => !string.IsNullOrWhiteSpace(value.Value)))
+                else if (taxChanged || !taxOnly && !draft.ScopedSalaryImport || draft.SalaryPatch != null || draft.Infotypes.Count > 0 || draft.CustomValues.Any(value => !string.IsNullOrWhiteSpace(value.Value)))
                     updated++;
                 completed++;
                 if (progress is not null && (completed == drafts.Count || completed % 25 == 0))
@@ -2108,7 +2104,9 @@ WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=@table AND COLUMN_NAME=@column", ne
         await file.CopyToAsync(ms);
         var bytes = ms.ToArray();
         var isXlsx = file.FileName.EndsWith(".xlsx", StringComparison.OrdinalIgnoreCase) || (bytes.Length > 4 && bytes[0] == 0x50 && bytes[1] == 0x4B && bytes[2] == 0x03 && bytes[3] == 0x04);
-        return isXlsx ? ParseXlsxWorkbook(bytes) : new EmployeeImportWorkbook(new Dictionary<string, List<List<string>>>(StringComparer.OrdinalIgnoreCase) { ["Employees"] = ParseCsv(Encoding.UTF8.GetString(bytes)) });
+        var workbook = isXlsx ? ParseXlsxWorkbook(bytes) : new EmployeeImportWorkbook(new Dictionary<string, List<List<string>>>(StringComparer.OrdinalIgnoreCase) { ["Employees"] = ParseCsv(Encoding.UTF8.GetString(bytes)) });
+        PrepareBasicEmployeeHeaders(workbook);
+        return workbook;
     }
     static List<List<string>> ParseCsv(string text) { var rows = new List<List<string>>(); var row = new List<string>(); var cell = new StringBuilder(); var q = false; for (var i = 0; i < text.Length; i++) { var c = text[i]; if (q && c == '"' && i + 1 < text.Length && text[i + 1] == '"') { cell.Append('"'); i++; } else if (c == '"') q = !q; else if (!q && c == ',') { row.Add(cell.ToString()); cell.Clear(); } else if (!q && (c == '\n' || c == '\r')) { if (c == '\r' && i + 1 < text.Length && text[i + 1] == '\n') i++; row.Add(cell.ToString()); cell.Clear(); rows.Add(row); row = []; } else cell.Append(c); } row.Add(cell.ToString()); if (row.Any(x => x.Length > 0)) rows.Add(row); return rows; }
     static EmployeeImportWorkbook ParseXlsxWorkbook(byte[] bytes)
@@ -2180,7 +2178,8 @@ WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=@table AND COLUMN_NAME=@column", ne
     }
     static List<string> ReadSharedStrings(ZipArchive zip) { var entry = zip.GetEntry("xl/sharedStrings.xml"); if (entry is null) return []; using var stream = entry.Open(); var doc = XDocument.Load(stream); XNamespace ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"; return doc.Descendants(ns + "si").Select(si => string.Concat(si.Descendants(ns + "t").Select(t => t.Value))).ToList(); }
     static int CellIndex(string reference) { var n = 0; foreach (var c in reference.TakeWhile(char.IsLetter)) n = n * 26 + char.ToUpperInvariant(c) - 'A' + 1; return Math.Max(0, n - 1); }
-    static byte[] BuildXlsx(params (string Name, IEnumerable<string[]> Rows)[] sheets)
+    static byte[] BuildXlsx(params (string Name, IEnumerable<string[]> Rows)[] sheets) => BuildMasterWorkbook(SkillCategories, sheets);
+    static byte[] BuildMasterWorkbook(string[] skills, params (string Name, IEnumerable<string[]> Rows)[] sheets)
     {
         using var ms = new MemoryStream();
         using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, true))
@@ -2188,9 +2187,9 @@ WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=@table AND COLUMN_NAME=@column", ne
             Add(zip, "[Content_Types].xml", ContentTypesXml(sheets.Length));
             Add(zip, "_rels/.rels", """<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>""");
             Add(zip, "xl/_rels/workbook.xml.rels", WorkbookRelsXml(sheets.Length));
-            Add(zip, "xl/styles.xml", """<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="1"><fill><patternFill patternType="none"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="1"><xf/></cellXfs></styleSheet>""");
+            Add(zip, "xl/styles.xml", """<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="1"><fill><patternFill patternType="none"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="2"><xf/><xf numFmtId="49" applyNumberFormat="1"/></cellXfs></styleSheet>""");
             Add(zip, "xl/workbook.xml", WorkbookXml(sheets.Select((s, i) => (SafeSheetName(s.Name), i + 1))));
-            foreach (var (sheet, ix) in sheets.Select((s, i) => (s, i + 1))) Add(zip, $"xl/worksheets/sheet{ix}.xml", SheetXml(sheet.Rows));
+            foreach (var (sheet, ix) in sheets.Select((s, i) => (s, i + 1))) Add(zip, $"xl/worksheets/sheet{ix}.xml", SheetXml(sheet.Rows, skills));
         }
         return ms.ToArray();
     }
@@ -2198,7 +2197,30 @@ WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=@table AND COLUMN_NAME=@column", ne
     static string ContentTypesXml(int sheetCount) => $"""<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>{string.Concat(Enumerable.Range(1, sheetCount).Select(i => $"""<Override PartName="/xl/worksheets/sheet{i}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>"""))}</Types>""";
     static string WorkbookRelsXml(int sheetCount) => $"""<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{string.Concat(Enumerable.Range(1, sheetCount).Select(i => $"""<Relationship Id="rId{i}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet{i}.xml"/>"""))}<Relationship Id="rId{sheetCount + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>""";
     static string WorkbookXml(IEnumerable<(string Name, int Index)> sheets) => new XDocument(new XElement(XName.Get("workbook", "http://schemas.openxmlformats.org/spreadsheetml/2006/main"), new XAttribute(XNamespace.Xmlns + "r", "http://schemas.openxmlformats.org/officeDocument/2006/relationships"), new XElement(XName.Get("sheets", "http://schemas.openxmlformats.org/spreadsheetml/2006/main"), sheets.Select(s => new XElement(XName.Get("sheet", "http://schemas.openxmlformats.org/spreadsheetml/2006/main"), new XAttribute("name", s.Name), new XAttribute("sheetId", s.Index), new XAttribute(XName.Get("id", "http://schemas.openxmlformats.org/officeDocument/2006/relationships"), $"rId{s.Index}")))))).ToString(SaveOptions.DisableFormatting);
-    static string SheetXml(IEnumerable<string[]> rows) => new XDocument(new XElement(XName.Get("worksheet", "http://schemas.openxmlformats.org/spreadsheetml/2006/main"), new XElement(XName.Get("sheetData", "http://schemas.openxmlformats.org/spreadsheetml/2006/main"), rows.Select((row, r) => new XElement(XName.Get("row", "http://schemas.openxmlformats.org/spreadsheetml/2006/main"), new XAttribute("r", r + 1), row.Select((cell, c) => new XElement(XName.Get("c", "http://schemas.openxmlformats.org/spreadsheetml/2006/main"), new XAttribute("r", $"{Col(c + 1)}{r + 1}"), new XAttribute("t", "inlineStr"), new XElement(XName.Get("is", "http://schemas.openxmlformats.org/spreadsheetml/2006/main"), new XElement(XName.Get("t", "http://schemas.openxmlformats.org/spreadsheetml/2006/main"), cell ?? ""))))))))).ToString(SaveOptions.DisableFormatting);
+    static string SheetXml(IEnumerable<string[]> rows, string[] skills)
+    {
+        XNamespace ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+        var headers = rows.FirstOrDefault() ?? [];
+        string[] textHeaders = ["Employee Code", "UAN", "ESIC Number", "Account No", "IFSC Code", "Mobile No", "PAN", "Aadhaar", "Reporting Manager Phone", "Tax Financial Year"];
+        var columns = headers.Select((header, i) => new XElement(ns + "col", new XAttribute("min", i+1), new XAttribute("max", i+1),
+            new XAttribute("width", Math.Clamp(header.Length+3, 17, 40)), new XAttribute("customWidth", 1),
+            textHeaders.Contains(header) ? new XAttribute("style", 1) : null));
+        var lists = new List<XElement>();
+        foreach (var (title, options) in new (string, string[])[] { ("Tax Regime", ["Old","New"]), ("Skill Category", skills) })
+        {
+            var ix = Array.IndexOf(headers, title) + 1;
+            var list = string.Join(",", options);
+            if (ix == 0 || list.Length+2 > 255 || options.Any(option => option.IndexOfAny([',','"','\r','\n']) >= 0)) continue;
+            lists.Add(new XElement(ns + "dataValidation", new XAttribute("type", "list"), new XAttribute("allowBlank", 1),
+                new XAttribute("showErrorMessage", 1), new XAttribute("sqref", $"{Col(ix)}2:{Col(ix)}1048576"),
+                new XElement(ns + "formula1", $"\"{list}\"")));
+        }
+        var validation = lists.Count == 0 ? null : new XElement(ns + "dataValidations", new XAttribute("count", lists.Count), lists);
+        return new XDocument(new XElement(ns + "worksheet", new XElement(ns + "cols", columns),
+            new XElement(ns + "sheetData", rows.Select((row, r) => new XElement(ns + "row", new XAttribute("r", r+1),
+                row.Select((cell, c) => new XElement(ns + "c", new XAttribute("r", $"{Col(c+1)}{r+1}"), new XAttribute("t", "inlineStr"),
+                    new XElement(ns + "is", new XElement(ns + "t", cell ?? ""))))))), validation)).ToString(SaveOptions.DisableFormatting);
+    }
     static string Col(int n) { var s = ""; while (n > 0) { n--; s = (char)('A' + n % 26) + s; n /= 26; } return s; }
     static string SafeSheetName(string name) => string.Join("", name.Where(ch => !"[]:*?/\\ ".Contains(ch) || ch == ' ')).Trim() is var clean && clean.Length > 31 ? clean[..31] : string.IsNullOrWhiteSpace(clean) ? "Sheet" : clean;
     static Dictionary<string, int> HeaderMap(List<string> header) => header.Select((value, index) => (Key: Norm(value) == "employmenttype" ? "employeetype" : Norm(value), Index: index)).Where(item => !string.IsNullOrWhiteSpace(item.Key)).GroupBy(item => item.Key).ToDictionary(group => group.Key, group => group.First().Index, StringComparer.OrdinalIgnoreCase);
@@ -2314,7 +2336,9 @@ WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=@table AND COLUMN_NAME=@column", ne
         public int FirstRow { get; } = firstRow;
         public HashSet<string> Infotypes { get; } = new(StringComparer.OrdinalIgnoreCase);
         public string ChangeReason { get; set; } = "Bulk upload";
+        public ReportingManagerEntry? ImportManager { get; set; }
         public BulkSalaryPatch? SalaryPatch { get; set; }
+        public MasterTaxSelection? MasterTaxRegime { get; set; }
         public bool ScopedSalaryImport { get; set; }
         public List<EmployeeFieldInput> CustomValues { get; } = [];
     }
@@ -2351,6 +2375,8 @@ public record EmployeeImportWorkbook(Dictionary<string, List<List<string>>> Shee
     internal string AssignmentActor { get; set; } = "Bulk Upload";
     internal bool ForceSalaryDefaults => ForceSalaryActor.Length > 0;
     internal Dictionary<int, string> SalaryWitnesses { get; init; } = [];
+    internal string TaxFinancialYear { get; init; } = EmployeeRepository.CurrentFinancialYear();
+    internal Dictionary<(int EmployeeId, string Year), string?> TaxRegimeWitnesses { get; init; } = [];
     internal Dictionary<string, string> SalaryTemplateWitnesses { get; init; } = [];
 }
 public record EmployeeImportDecision(

@@ -1,6 +1,6 @@
 import { Children, isValidElement, useCallback, useEffect, useMemo, useState, type CSSProperties, type Key, type ReactNode } from 'react'
 import ExportFormatButton, { tableExportFormats, type ExportFormat } from './ExportFormatButton'
-import { Button, Checkbox, Empty, Input, Pagination, Table } from 'antd'
+import { Alert, Button, Checkbox, Empty, Input, Pagination, Table } from 'antd'
 import type { ColumnsType, FilterValue, TablePaginationConfig, TableRowSelection } from 'antd/es/table/interface'
 import { jsPDF } from 'jspdf'
 import autoTable from 'jspdf-autotable'
@@ -22,6 +22,19 @@ export type Column<T> = {
   clientIdentity?: boolean | ((row: T) => number | string | null | undefined)
 }
 
+export type RemoteTableState = {
+  page: number
+  pageSize: number
+  filters: Record<string, string[]>
+  sort?: { key: string; direction: 'asc' | 'desc' }
+}
+
+type RemoteTable = RemoteTableState & {
+  total: number
+  filterOptions?: Record<string, readonly string[]>
+  onChange: (state: RemoteTableState) => void
+}
+
 type DataTableProps<T> = {
   rows: T[]
   columns: Column<T>[]
@@ -36,6 +49,7 @@ type DataTableProps<T> = {
   exportToolbar?: ReactNode
   primaryAction?: ReactNode
   onExcelExport?: (visibleRows: T[]) => void
+  getExportRows?: () => Promise<T[]>
   renderSummary?: (visibleRows: T[]) => ReactNode
   excelOnly?: boolean
   onVisibleRowsChange?: (visibleRows: T[]) => void
@@ -52,6 +66,7 @@ type DataTableProps<T> = {
   loading?: boolean
   scrollY?: number | string
   fillHeight?: boolean
+  remote?: RemoteTable
 }
 
 const text = (value: unknown) => value === null || value === undefined ? '' : String(value)
@@ -101,6 +116,7 @@ const resolvedColumnWidth = <T extends object>(column: Column<T>) => columnWidth
 
 export default function DataTable<T extends object>(props: DataTableProps<T>) {
   const { rows, columns, onEdit, actions, rowClassName, emptyText = 'No records', title, exportFileName = 'table-export', renderSummary } = props
+  const remote = props.view === 'Cards' ? undefined : props.remote
   const [localQuery, setLocalQuery] = useState('')
   const query = props.search?.value ?? localQuery
   const setQuery = props.search?.onChange ?? setLocalQuery
@@ -112,27 +128,32 @@ export default function DataTable<T extends object>(props: DataTableProps<T>) {
   const pageSizeOptions = props.pageSizeOptions ?? [25, 50, 100]
   const [tablePageSize, setTablePageSize] = useState(pageSizeOptions[0])
   const [tablePage, setTablePage] = useState(1)
+  const [exporting, setExporting] = useState(false)
+  const [exportError, setExportError] = useState('')
   const actionsWidth = props.actionsWidth ?? 170
   const selectionWidth = props.rowSelection ? columnWidthInPixels(props.rowSelection.columnWidth, 32) : 0
   const tableScrollX = Math.ceil(Math.max(640, columns.reduce((total, column) => total + resolvedColumnWidth(column), selectionWidth) + (actions || onEdit ? actionsWidth : 0)))
   const searchable = useCallback((row: T) => columns.map(column => text(valueOf(row, column))).join(' ').toLowerCase(), [columns])
 
-  const data = useMemo(() => rows.filter(row => !query || searchable(row).includes(query.toLowerCase())), [rows, query, searchable])
+  const data = useMemo(() => remote ? rows : rows.filter(row => !query || searchable(row).includes(query.toLowerCase())), [rows, query, searchable, remote])
   const antColumns = useMemo<ColumnsType<T>>(() => {
     const mapped = columns.map(column => {
       const key = String(column.key)
       const clientIdentity = column.clientIdentity ?? (key === 'clientName' || /^client(?: name)?$/i.test(column.label.trim()))
-      const filters = column.filterable === false ? undefined : Array.from(new Set(rows.map(row => text(valueOf(row, column))).filter(Boolean))).sort((a, b) => a.localeCompare(b)).map(value => ({ text: value, value }))
+      const filterValues = remote ? remote.filterOptions?.[key] : rows.map(row => text(valueOf(row, column))).filter(Boolean)
+      const activeFilters = remote ? remote.filters[key] : columnFilters[key]
+      const filters = column.filterable === false || !filterValues ? undefined : Array.from(new Set(remote ? [...filterValues, ...(activeFilters ?? []).map(String)] : filterValues)).sort((a, b) => a.localeCompare(b)).map(value => ({ text: value, value }))
       return {
         key,
         title: column.label,
         width: resolvedColumnWidth(column),
         ellipsis: !column.wrap && !clientIdentity,
-        sorter: column.sortable === false ? undefined : (a: T, b: T) => text(valueOf(a, column)).localeCompare(text(valueOf(b, column)), undefined, { numeric: true, sensitivity: 'base' }),
+        sorter: column.sortable === false ? undefined : remote ? true : (a: T, b: T) => text(valueOf(a, column)).localeCompare(text(valueOf(b, column)), undefined, { numeric: true, sensitivity: 'base' }),
+        ...(remote && { sortOrder: remote.sort?.key === key ? (remote.sort.direction === 'asc' ? 'ascend' as const : 'descend' as const) : null }),
         filters,
-        filteredValue: column.filterable === false ? undefined : columnFilters[key] ?? null,
+        filteredValue: filters ? activeFilters ?? null : undefined,
         filterSearch: true,
-        onFilter: column.filterable === false ? undefined : (value: boolean | Key, row: T) => text(valueOf(row, column)) === String(value),
+        onFilter: column.filterable === false || remote ? undefined : (value: boolean | Key, row: T) => text(valueOf(row, column)) === String(value),
         render: (_: unknown, row: T) => {
           const value = text(valueOf(row, column))
           if (clientIdentity) {
@@ -148,10 +169,10 @@ export default function DataTable<T extends object>(props: DataTableProps<T>) {
       }
     })
     return actions || onEdit ? [...mapped, { key: '__actions', title: 'Actions', fixed: 'right' as const, width: actionsWidth, render: (_: unknown, row: T) => <div className="ant-table-row-actions">{actions ? actions(row) : <Button size="small" onClick={() => onEdit?.(row)}>Edit</Button>}</div> }] : mapped
-  }, [columns, rows, actions, onEdit, valueOf, actionsWidth, columnFilters])
+  }, [columns, rows, actions, onEdit, actionsWidth, columnFilters, remote])
 
   const visibleRows = useMemo(() => {
-    if (props.view === 'Cards') return data
+    if (props.view === 'Cards' || remote) return data
     if (visibleTableState?.source === data) return visibleTableState.rows
     if (!Object.values(columnFilters).some(values => values?.length)) return data
     // Counts, exports and opted-in bulk actions share the native table facets,
@@ -160,17 +181,37 @@ export default function DataTable<T extends object>(props: DataTableProps<T>) {
       const selectedValues = columnFilters[String(column.key)]
       return !selectedValues?.length || !('onFilter' in column) || !column.onFilter || selectedValues.some(value => column.onFilter!(typeof value === 'bigint' ? String(value) : value, row))
     }))
-  }, [props.view, visibleTableState, data, antColumns, columnFilters])
-  const exportRows = visibleRows
+  }, [props.view, visibleTableState, data, antColumns, columnFilters, remote])
   useEffect(() => { props.onVisibleRowsChange?.(visibleRows) }, [props.onVisibleRowsChange, visibleRows])
 
   const rowHeight = 48
-  const tableBodyHeight = props.scrollY ?? Math.max(rowHeight * Math.max(1, tablePageSize), 360)
+  const pageSize = remote?.pageSize ?? tablePageSize
+  const total = remote?.total ?? visibleRows.length
+  const tableBodyHeight = props.scrollY ?? Math.max(rowHeight * Math.max(1, pageSize), 360)
   const tableStyle = { '--data-table-body-min-height': typeof tableBodyHeight === 'number' ? `${tableBodyHeight}px` : String(tableBodyHeight) } as CSSProperties
   const tableVerticalScroll = props.fillHeight || props.scrollY !== undefined ? tableBodyHeight : undefined
-  const pagination: TablePaginationConfig = { current: Math.min(tablePage, Math.max(1, Math.ceil(visibleRows.length / tablePageSize))), pageSize: tablePageSize, pageSizeOptions: pageSizeOptions.map(String), showSizeChanger: true, showTotal: (total, range) => `${range[0]}-${range[1]} of ${total}` }
-  const clear = () => { setQuery(''); setTablePage(1); setDirtyTable(false); setVisibleTableState(null); setColumnFilters({}); setTableKey(value => value + 1) }
-  const downloadExport = (format: ExportFormat) => {
+  const pagination: TablePaginationConfig = { current: remote?.page ?? Math.min(tablePage, Math.max(1, Math.ceil(total / pageSize))), pageSize, total: remote?.total, pageSizeOptions: pageSizeOptions.map(String), showSizeChanger: true, showTotal: (total, range) => `${range[0]}-${range[1]} of ${total}` }
+  const changePage = (next: number, size: number) => {
+    if (remote) {
+      remote.onChange({ page: size === pageSize ? next : 1, pageSize: size, filters: remote.filters, sort: remote.sort })
+      return
+    }
+    setTablePage(next); setTablePageSize(size); setDirtyTable(true)
+  }
+  const clear = () => {
+    setQuery('')
+    if (remote) { remote.onChange({ page: 1, pageSize, filters: {} }); return }
+    setTablePage(1); setDirtyTable(false); setVisibleTableState(null); setColumnFilters({}); setTableKey(value => value + 1)
+  }
+  const downloadExport = async (format: ExportFormat) => {
+    let exportRows = visibleRows
+    if (props.getExportRows) {
+      if (exporting) return
+      setExporting(true); setExportError('')
+      try { exportRows = await props.getExportRows() }
+      catch (error) { setExportError(error instanceof Error ? error.message : 'Unable to export records.'); return }
+      finally { setExporting(false) }
+    }
     if (format === 'excel' && props.onExcelExport) {
       props.onExcelExport(exportRows)
       return
@@ -220,12 +261,13 @@ export default function DataTable<T extends object>(props: DataTableProps<T>) {
   }
 
   return <div className={`ant-smart-table${props.fillHeight ? ' table-fill-height' : ''}`} style={tableStyle}>
+    {exportError && <Alert type="error" message={exportError} showIcon closable onClose={() => setExportError('')} />}
     <div className="ant-table-toolbar">
-      <div className="ant-table-summary">{title && <strong>{title}</strong>}<span>{visibleRows.length} of {rows.length} {props.rowLabel || 'rows'}</span></div>
+      <div className="ant-table-summary">{title && <strong>{title}</strong>}<span>{visibleRows.length} of {remote?.total ?? rows.length} {props.rowLabel || 'rows'}</span></div>
       <div className="ant-table-actions">
-        {!props.hideSearch && <Input allowClear className="table-filter" placeholder="Search table..." value={query} onChange={event => { setQuery(event.target.value); setTablePage(1); setCardPage(1) }} />}
-        {(props.hideInactiveClear === false || query || dirtyTable) && <Button onClick={clear}>Reset</Button>}
-        {!props.hideExport && <ExportFormatButton formats={props.excelOnly ? ['excel'] : tableExportFormats} excelToolbar={props.exportToolbar} onExport={downloadExport} disabled={!exportRows.length || props.exportDisabled} />}
+        {!props.hideSearch && (!remote || props.search) && <Input allowClear className="table-filter" placeholder="Search table..." value={query} onChange={event => { setQuery(event.target.value); setTablePage(1); setCardPage(1) }} />}
+        {(props.hideInactiveClear === false || query || dirtyTable || remote?.sort || remote && Object.values(remote.filters).some(values => values.length > 0)) && <Button onClick={clear}>Reset</Button>}
+        {!props.hideExport && <ExportFormatButton formats={props.excelOnly ? ['excel'] : tableExportFormats} excelToolbar={props.exportToolbar} onExport={downloadExport} disabled={!visibleRows.length || exporting || props.exportDisabled} />}
         {props.primaryAction}
       </div>
     </div>
@@ -263,7 +305,17 @@ export default function DataTable<T extends object>(props: DataTableProps<T>) {
       rowSelection={props.rowSelection ? { preserveSelectedRowKeys: true, ...props.rowSelection, selectedRowKeys: props.rowSelection.selectedRowKeys?.map(String) } : undefined}
       tableLayout="fixed"
       scroll={tableVerticalScroll === undefined ? { x: tableScrollX } : { x: tableScrollX, y: tableVerticalScroll }}
-      onChange={(paginationState, filters, ___, extra) => {
+      onChange={(paginationState, filters, sorter, extra) => {
+        if (remote) {
+          if (extra.action === 'paginate') { changePage(paginationState.current ?? 1, paginationState.pageSize ?? pageSize); return }
+          const selection = Array.isArray(sorter) ? sorter[0] : sorter
+          const sort = selection?.order && selection.columnKey != null
+            ? { key: String(selection.columnKey), direction: selection.order === 'ascend' ? 'asc' as const : 'desc' as const } : undefined
+          remote.onChange({ page: 1, pageSize,
+            filters: extra.action === 'filter' ? Object.fromEntries(Object.entries(filters).filter(([, values]) => values?.length).map(([key, values]) => [key, values!.map(String)])) : remote.filters,
+            sort: extra.action === 'sort' ? sort : remote.sort })
+          return
+        }
         if (paginationState.current) setTablePage(paginationState.current)
         if (paginationState.pageSize && paginationState.pageSize !== tablePageSize) setTablePageSize(paginationState.pageSize)
         setDirtyTable(true)
@@ -272,6 +324,6 @@ export default function DataTable<T extends object>(props: DataTableProps<T>) {
         props.onVisibleRowsChange?.(extra.currentDataSource as T[])
       }}
     />}
-    {props.fillHeight && props.view !== 'Cards' && <PageFooterPortal><div className="workspace-table-footer"><Pagination {...pagination} total={visibleRows.length} onChange={(next, size) => { setTablePage(next); setTablePageSize(size); setDirtyTable(true) }} /></div></PageFooterPortal>}
+    {props.fillHeight && props.view !== 'Cards' && <PageFooterPortal><div className="workspace-table-footer"><Pagination {...pagination} total={total} onChange={changePage} /></div></PageFooterPortal>}
   </div>
 }

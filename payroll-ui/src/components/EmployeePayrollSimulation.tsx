@@ -77,7 +77,8 @@ function EmployeeRowCalculation({ mode, clientId, employeeId, payPeriod, templat
     const presentDays = temporaryLocation?.presentDays ?? scenario.presentDays, payableDays = temporaryLocation?.payableDays ?? scenario.payableDays
     const pfSplit = simulationPfPayableSplit(baseline.pfPreviewSplit ?? lastResult.current?.pfPreviewSplit,
       payableDays ?? baseline.inputs.find(value => value.name === 'PAYABLE_DAYS')?.value ?? null, edits[pfBeforeChangeInput])
-    const input = employeeSimulationInput({ clientId, employeeId, payPeriod, payrollDays: payrollDays === null ? '' : String(payrollDays), presentDays: presentDays === null ? '' : String(presentDays), payableDays: payableDays === null ? '' : String(payableDays), annualCtc: scenario.annualCtc === null ? '' : String(scenario.annualCtc) })
+    const input = employeeSimulationInput({ clientId, employeeId, payPeriod, payrollDays: payrollDays === null ? '' : String(payrollDays), presentDays: presentDays === null ? '' : String(presentDays), payableDays: payableDays === null ? '' : String(payableDays), annualCtc: scenario.annualCtc === null ? '' : String(scenario.annualCtc) },
+      edits.PAYROLL_DAYS?.trim() ? null : baseline.attendanceCycleDays)
     const controlled = new Set([...(owns(edits, 'LOCATION_INPUTS') ? [] : baseline.locationComponentIds || []), ...locationComponentIds])
     const amountOverrides = Object.fromEntries(Object.entries(edits).filter(([key, value]) => key.startsWith('COMPONENT:') && value.trim() !== '' && !controlled.has(key.slice(10))).map(([key, value]) => [key.slice(10), Number(value)]))
     const clearedComponentIds = Object.keys(edits).filter(key => key.startsWith('COMPONENT:') && !edits[key].trim() && !controlled.has(key.slice(10))).map(key => key.slice(10))

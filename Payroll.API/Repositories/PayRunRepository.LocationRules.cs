@@ -279,7 +279,8 @@ public partial class PayRunRepository
                 { TemplateId = request.TemplateId, ComponentId = b.ComponentId, Source = b.Source, Scope = b.Scope })).ToList() };
     }
 
-    public async Task<PayrollSimulationResult> SimulateTemplateWithLocationsAsync(PayrollSimulationRequest request, CancellationToken token, int? basicPayEmployeeId = null)
+    public async Task<PayrollSimulationResult> SimulateTemplateWithLocationsAsync(PayrollSimulationRequest request, CancellationToken token,
+        int? basicPayEmployeeId = null, bool basicPayPreview = false)
     {
         ValidateLocationSimulationInputs(request);
         if(request.Snapshot is not {Components:not null,Lines:not null})throw new InvalidOperationException("Provide the selected client's template draft.");
@@ -294,7 +295,10 @@ public partial class PayRunRepository
         ValidateLocationSimulationInputs(request); ValidateManagedSimulationRequest(request, rules, selectedLocations);
         var templateIds = request.Snapshot!.Lines.Select(line => line.ComponentId).ToArray();
         var cycle = await ReadClientSimulationCycleAsync(db, tx, request);
-        var policyDivisor = SimulationCycleDivisor(cycle);
+        var basis = basicPayPreview
+            ? await ApplyBasicPaySalaryDivisorAsync(db, tx, request, cycle, basicPayEmployeeId)
+            : await ReadSimulationSalaryDivisorAsync(db, tx, request, cycle);
+        var policyDivisor = basis?.Days ?? SimulationCycleDivisor(cycle);
         var pfPeriod = await ReadTemplateSimulationPfPeriodAsync(db, tx, request, cycle);
         var locations = (await db.QueryAsync<WorkLocation>("SELECT Id,ClientId,Name,State,City,IsActive FROM worklocations WHERE ClientId=@ClientId AND IsActive=TRUE",
             new { request.ClientId }, tx)).ToDictionary(l => l.Id);
@@ -320,13 +324,13 @@ public partial class PayRunRepository
         if (LocationSalaryRules.LegacyComponentIds(rules, request.TemplateId, templateIds, selectedLocations).Count == 0
             && LocationSalaryRules.AutomaticComponentIds(rules, templateIds, selectedLocations, requireAllLocations: false, templateId: request.TemplateId).Count == 0 && request.LocationInputs is null
             && LocationSalaryRules.ReferencedOperands(request.Snapshot!.Lines.Select(l=>l.Formula+" "+l.Value)).Count==0)
-            return SimulateTemplate(request, interactive: true, policyDivisor: policyDivisor, pfPeriod: pfPeriod);
-        var result = SimulateManagedTemplate(request, rules, locations, pfPeriod, policyDivisor);
+            return SimulateTemplate(request, interactive: true, policyDivisor: policyDivisor, pfPeriod: pfPeriod, presentLimit: basis?.CycleDays);
+        var result = SimulateManagedTemplate(request, rules, locations, pfPeriod, policyDivisor, basis?.CycleDays);
         await tx.RollbackAsync(token); return result;
     }
 
     internal static PayrollSimulationResult SimulateManagedTemplate(PayrollSimulationRequest request, LocationSalaryRulesDocument rules,
-        Dictionary<int, WorkLocation> locations, PfPolicyPeriod? pfPeriod = null, int? policyDivisor = null)
+        Dictionary<int, WorkLocation> locations, PfPolicyPeriod? pfPeriod = null, int? policyDivisor = null, int? presentLimit = null)
     {
         ValidateLocationSimulationInputs(request);
         if (rules.ClientId != request.ClientId) throw new InvalidOperationException("Location salary formulas belong to another client.");
@@ -334,13 +338,13 @@ public partial class PayRunRepository
         ValidateManagedSimulationRequest(request, rules, selectedLocations);
         var (components, structure) = SimulationSetup(request.Snapshot!, request.TemplateId);
         var (divisor, source) = InteractiveSimulationDivisor(request, policyDivisor: policyDivisor);
-        var result = new PayrollSimulationResult { Mode = "Template", ClientId = request.ClientId, TemplateId = request.TemplateId,
+        var result = new PayrollSimulationResult { Mode = "Template", ClientId = request.ClientId, TemplateId = request.TemplateId, AttendanceCycleDays = presentLimit,
             PayPeriod = request.PayPeriod, Coverage = "Current Main template with location rates and temporary location days. Payroll engine arithmetic; no employee, attendance, settings or payroll is saved." };
         result.Inputs = [new("PAYROLL_DAYS", divisor, source, "Days"), new("PRESENT_DAYS", request.PresentDays, "Temporary location inputs", "Days"),
             new("PAYABLE_DAYS", request.PayableDays, "Temporary location inputs", "Days"), new("ANNUAL_CTC", request.AnnualCtc, "Temporary scenario input", "Amount")];
         result.ComponentInputs = ManagedMainInputs(components, structure, request.AmountOverrides);
         result.LocationComponentIds = LocationSalaryRules.LegacyComponentIds(rules, request.TemplateId, structure.Lines.Select(line => line.ComponentId).ToArray(), selectedLocations).ToList();
-        if (!CheckDays(result, divisor, request.PresentDays, request.PayableDays)) return result;
+        if (!CheckDays(result, divisor, request.PresentDays, request.PayableDays, presentLimit: presentLimit)) return result;
         if (request.AnnualCtc is null && structure.Lines.Any(line =>
             (selectedLocations.Length == 0 ? [0] : selectedLocations).Any(location =>
             {
@@ -356,6 +360,7 @@ public partial class PayRunRepository
             AnnualCtc = request.AnnualCtc ?? 0, SimulationAnnualCtc = request.AnnualCtc, IsBulkSalaryInput = true,
             SalaryComponents = new(request.AmountOverrides), WorkLocationId = request.WorkLocationId ?? 0,
             PfPolicyPeriod=pfPeriod, Hardship=request.Hardship, HardshipWhatIf=true,
+            PersonalDetails = new() { SkillCategory = request.SkillCategory ?? "" },
             ManagedLocationMonth = request.PayPeriod, ManagedLocationContext = new() { Rules = rules, Locations = locations,
                 TemporaryRows = request.LocationInputs, ReferenceLocationId = request.WorkLocationId } };
         try

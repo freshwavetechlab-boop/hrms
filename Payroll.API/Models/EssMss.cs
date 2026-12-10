@@ -316,6 +316,7 @@ public class EssTaxPortal
     public bool DeclarationRequired { get; set; }
     public string DeclarationPhase { get; set; } = "Closed";
     public bool RequiresApproval { get; set; }
+    public bool RequireProofUpload { get; set; }
     public DateTime? RegimeSelectionCutoff { get; set; }
     public DateTime? DeclarationWindowStart { get; set; }
     public DateTime? DeclarationWindowEnd { get; set; }
@@ -344,10 +345,12 @@ public class EssTaxDeclarationSection
     public decimal? ApprovedAmount { get; set; }
     public string Status { get; set; } = "Draft";
     public string Remarks { get; set; } = "";
+    public long? ProofLineId { get; set; }
+    public string ProofFileName { get; set; } = "";
 }
 public class EssTaxFinalAdjustmentInfo { public string Label { get; set; } = ""; public string ValueType { get; set; } = ""; public decimal Value { get; set; } }
 public class SaveEssTaxRegimeRequest { public string Regime { get; set; } = ""; }
-public class SaveEssTaxDeclarationsRequest { public string Phase { get; set; } = "Planned"; public List<SaveEssTaxDeclarationLine> Lines { get; set; } = []; }
+public class SaveEssTaxDeclarationsRequest { public string Phase { get; set; } = "Planned"; public bool PrepareProofs { get; set; } public List<SaveEssTaxDeclarationLine> Lines { get; set; } = []; }
 public class SaveEssTaxDeclarationLine { public int SectionId { get; set; } public decimal Amount { get; set; } public decimal DeclaredAmount { get; set; } public string Remarks { get; set; } = ""; }
 
 

@@ -6,9 +6,12 @@ public sealed record PayrollCatalogueRequest(List<PayrollCatalogueComponent> Com
     int? ClientId = null, string? TemplateId = null);
 public sealed class PayrollSimulationRequest
 {
+    internal DateTime? TaxPaymentDate { get; set; }
     public string Mode { get; set; } = "Template";
     public int ClientId { get; set; }
     public int? EmployeeId { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? SkillCategory { get; set; }
     public string TemplateId { get; set; } = "";
     public string PayPeriod { get; set; } = "";
     public PayrollReviewSnapshot? Snapshot { get; set; }
@@ -90,6 +93,8 @@ public sealed class PayrollSimulationResult
     public PayrollLocationPartPeriod? LocationAllocations { get; set; }
     public string Mode { get; set; } = "";
     public PayrollAttendanceInputEvidence? AttendanceEvidence { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public int? AttendanceCycleDays { get; set; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public PayrollSimulationPfSplit? PfPreviewSplit { get; set; }
     public string TemplateId { get; set; } = "";

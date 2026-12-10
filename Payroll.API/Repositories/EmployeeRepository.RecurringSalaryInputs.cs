@@ -37,8 +37,15 @@ FROM employee_infotype_records r JOIN employees e ON e.Id=r.EmployeeId AND e.Cli
 WHERE r.EmployeeId IN @Ids AND (@ClientId IS NULL OR r.ClientId=@ClientId)
  AND r.InfotypeCode='0008' AND r.ActionType=@Action AND r.Status='Active'" + (lockRows ? " FOR UPDATE" : ""),
             new { ClientId = clientId, Ids = ids, Action = RecurringSalaryAction }, tx);
-            return rows.ToDictionary(r => r.EmployeeId, r => (JsonSerializer.Deserialize<RecurringSalaryState>(r.Json)
+            var states = rows.ToDictionary(r => r.EmployeeId, r => (JsonSerializer.Deserialize<RecurringSalaryState>(r.Json)
                 ?? throw new InvalidOperationException("A saved recurring salary revision could not be read.")) with { Revision = r.Revision });
+            if (states.Values.Any(state => state.Inputs.ContainsKey(PendingEntryInput)))
+            {
+                var rules = (await MasterEntryRulesAsync(db, tx))[""].ToArray();
+                if (rules is [{ Editable: true } rule] && rule.ComponentId != PendingEntryInput)
+                    foreach (var id in states.Keys.ToArray()) states[id] = BindMasterEntryInput(states[id], rule);
+            }
+            return states;
         }
         catch (MySqlException error) when (error.Number == 1146) { return []; }
     }
@@ -161,18 +168,21 @@ VALUES(@EmployeeId,@ClientId,'0008','Basic Pay',@Action,@SavedOn,'Active',@DataJ
         foreach (var (id, amount) in patch.Inputs)
         {
             var value = new RecurringSalaryAmount(rules[id].Code, amount);
+            if (patch.MasterAmounts && !isNew && (basis.SalaryComponents.TryGetValue(id, out var savedAmount)
+                || basis.SalaryComponents.TryGetValue(value.Code, out savedAmount)) && amount == savedAmount) continue;
             changed |= !inputs.TryGetValue(id, out var existing) || existing != value;
             inputs[id] = value;
         }
-        changed |= patch.AnnualCtc.HasValue && patch.AnnualCtc != prior?.AnnualCtc;
+        var annual = isNew ? patch.AnnualCtc : patch.ChangedMasterCtc(basis.AnnualCtc);
+        changed |= annual.HasValue && annual != prior?.AnnualCtc;
         var state = new RecurringSalaryState(templateChanged ? patch.TemplateId : prior?.TemplateId,
-            templateChanged ? policy : prior?.PolicyAtAssignment, patch.AnnualCtc ?? prior?.AnnualCtc, inputs);
+            templateChanged ? policy : prior?.PolicyAtAssignment, annual ?? prior?.AnnualCtc, inputs);
 
         // Profile fields use the ordinary importer and leave the legacy salary basis intact.
         employee.SalaryComponents = new(current.SalaryComponents);
         employee.SalaryStructureId = isNew && patch.TemplateId.Length > 0 ? patch.TemplateId : current.SalaryStructureId;
         employee.SalaryJson = current.SalaryJson;
-        employee.AnnualCtc = current.AnnualCtc;
+        employee.AnnualCtc = isNew && patch.MasterAmounts ? annual ?? current.AnnualCtc : current.AnnualCtc;
         if (isNew || draft.Infotypes.Count > 0)
             await SaveWithOpenConnectionAsync(db, employee, workbook.AssignmentActor, infotypes, draft.ChangeReason, tx, datedSalaryForHire: isNew);
         if (!changed && !isNew) { draft.SalaryPatch = null; return; }

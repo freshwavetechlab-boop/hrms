@@ -41,6 +41,7 @@ public static class PayrollValueCatalogue
         if (request.Components.Any(c => LocationSalaryRules.IsReservedOperandToken(c.Code)))
             throw new InvalidOperationException("LOCATION_<component>_RATE and LOCATION_<component>_VALUE are reserved for server-configured salary operands and cannot be supplied as component codes.");
         var rows = new List<PayrollValueDefinition>(SystemValues);
+        rows.AddRange(EmployeeSkillFormula.StandardCategories.Select(EmployeeSkillFormula.Definition));
         foreach (var c in request.Components.Where(c => c.Active && c.Id != request.ExcludeComponentId).DistinctBy(c => c.Code.ToUpperInvariant()))
         {
             var available = request.IncludedComponentIds is null ? "Add this component to templates referencing it" : request.IncludedComponentIds.Contains(c.Id) ? "Included in this template" : "Missing from this template; add it before using";
