@@ -25,7 +25,7 @@ import { attendanceCycleRange } from '../utils/attendanceCycle'
 
 type AttendanceViewState = { dirty: boolean; busy: boolean }
 type AttendanceView = 'monthly' | 'calendar' | 'locations'
-type Props = { clientId: number; group?: AttendanceGroup | null; useDefaultPolicy?: boolean; reviewMonth?: string; onReviewMonthChange?: (month: string) => void; onMessage: (message: string, type?: ToastType) => void; clientControl?: ReactNode; locationGridClientControl?: ReactNode; locationGridEmployeeIds?: number[]; headerControlsSlot?: string; onPayrollNavigate?: AttendancePayrollNavigate; navigationLocationId?: number; monthlyInputRows?: LocationAttendanceRow[]; viewControls?: ReactNode; onViewStateChange?: (state: AttendanceViewState) => void }
+type Props = { clientId: number; group?: AttendanceGroup | null; useDefaultPolicy?: boolean; reviewMonth?: string; onReviewMonthChange?: (month: string) => void; onMessage: (message: string, type?: ToastType) => void; clientControl?: ReactNode; locationGridClientControl?: ReactNode; locationGridEmployeeIds?: number[]; headerControlsSlot?: string; onPayrollNavigate?: AttendancePayrollNavigate; navigationLocationId?: number; monthlyInputRows?: LocationAttendanceRow[]; preferMonthlyInputs?: boolean; viewControls?: ReactNode; onViewStateChange?: (state: AttendanceViewState) => void }
 type DailyStatus = string
 type ReviewStatus = 'Ready' | 'Missing attendance' | 'Check values'
 type GridEdit = { employeeId: number; date: string } | null
@@ -182,7 +182,8 @@ const reviewStatus = (row: EmployeeMonthlyAttendance): ReviewStatus => {
 
 export default function ManualAttendanceManager(props: Props) {
   const assistant = usePayrollNativeTool()
-  const defaultView = assistant?.attendanceView === 'Location calendar' ? 'locations' : assistant?.attendanceView === 'Date calendar' ? 'calendar' : assistant?.attendanceView === 'Monthly inputs' && props.monthlyInputRows ? 'monthly' : props.monthlyInputRows && props.group?.attendanceMode === 'Monthly' ? 'monthly' : 'calendar'
+  const openMonthly = props.monthlyInputRows && (assistant?.attendanceView === 'Monthly inputs' || props.preferMonthlyInputs || props.group?.attendanceMode === 'Monthly')
+  const defaultView = assistant?.attendanceView === 'Location calendar' ? 'locations' : assistant?.attendanceView === 'Date calendar' ? 'calendar' : openMonthly ? 'monthly' : 'calendar'
   const [mode, setMode] = useState<AttendanceView>(defaultView)
   const [viewState, setViewState] = useState<AttendanceViewState>({ dirty: false, busy: false })
   usePayrollNativeState(viewState)
@@ -204,10 +205,10 @@ export default function ManualAttendanceManager(props: Props) {
     void getManualLocationAttendance(props.clientId, month).then(result => {
       if (!active || choice.current || viewStateRef.current.dirty || viewStateRef.current.busy || !result.ok) return
       setInitialContext(result.data)
-      if (!assistant?.attendanceView && (result.data.hasLocationRules || result.data.document.rows.length > 0)) setMode('locations')
+      if (!assistant?.attendanceView && !props.preferMonthlyInputs && (result.data.hasLocationRules || result.data.document.rows.length > 0)) setMode('locations')
     })
     return () => { active = false }
-  }, [props.clientId, month, defaultView])
+  }, [props.clientId, month, defaultView, props.preferMonthlyInputs])
   const selectView = (next: AttendanceView) => {
     if (next === mode || viewStateRef.current.dirty || viewStateRef.current.busy || next === 'monthly' && !props.monthlyInputRows) return
     choice.current = true

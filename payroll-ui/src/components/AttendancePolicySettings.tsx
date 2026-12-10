@@ -21,13 +21,14 @@ type Props = {
   policy?: DefaultAttendancePolicy; onPolicyChange: (policy: DefaultAttendancePolicy) => void
   defaultOpen: boolean; onDefaultOpenChange: (open: boolean) => void; workWeeks: string[]
   categoryOptions: string[]; locations: WorkLocation[]
+  showDefaultAction: boolean
 }
 
 const endpoint = '/api/leave-attendance/attendance-policy/default'
 const validTime = /^(?:[01]\d|2[0-3]):[0-5]\d$/
 
 export default function AttendancePolicySettings({ clientId, clientName, policyName, canManageSettings, canManageGroups, initialAdvancedTab, onAddPolicy, onSaved,
-  policy, onPolicyChange, defaultOpen, onDefaultOpenChange, workWeeks, categoryOptions, locations }: Props) {
+  policy, onPolicyChange, defaultOpen, onDefaultOpenChange, workWeeks, categoryOptions, locations, showDefaultAction }: Props) {
   const [loadError, setLoadError] = useState('')
   const [reload, setReload] = useState(0)
   const [advancedOpen, setAdvancedOpen] = useState(Boolean(initialAdvancedTab && canManageSettings))
@@ -53,7 +54,7 @@ export default function AttendancePolicySettings({ clientId, clientName, policyN
       <Space wrap>
         {canManageSettings && <>
           <Button icon={<SettingOutlined />} onClick={() => setAdvancedOpen(true)}>Advanced settings</Button>
-          <Button type="primary" icon={<ClockCircleOutlined />} disabled={!policy} onClick={() => onDefaultOpenChange(true)}>Default policy</Button>
+          {showDefaultAction && <Button type="primary" icon={<ClockCircleOutlined />} disabled={!policy} onClick={() => onDefaultOpenChange(true)}>Default policy</Button>}
         </>}
         {!canManageSettings && canManageGroups && <Button type="primary" disabled={!clientId} onClick={onAddPolicy}>Add scoped policy</Button>}
       </Space>

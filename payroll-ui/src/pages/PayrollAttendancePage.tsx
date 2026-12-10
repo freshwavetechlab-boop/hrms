@@ -12,7 +12,9 @@ import { useAttendanceReviewDefault } from '../hooks/useAttendanceReviewDefault'
 import { getAttendanceGroupsResult, getDefaultPayrollAttendancePolicyResult, type DefaultPayrollAttendancePolicy } from '../services/leaveAttendanceService'
 import type { AttendanceGroup, Client } from '../types/payroll'
 import { useAuthSession } from '../components/AuthGate'
+import { useClientMetadata } from '../hooks/useClientMetadata'
 import { PageHeaderPortal } from '../components/layout/AppPageHeader'
+import { soleClientAttendancePolicy } from '../utils/attendancePolicyScope'
 import { attendancePayrollUrl, defaultPayrollPolicyKey } from '../utils/payrollAttendanceNavigation'
 import type { AttendancePayrollNavigate } from '../components/AttendancePayrollNavigation'
 import '../components/PayrollLocationFlow.css'
@@ -33,6 +35,7 @@ const defaultPolicyLabel = 'Default attendance policy'
 export default function PayrollAttendancePage() {
   const assistant = usePayrollNativeTool()
   const session = useAuthSession()
+  const clientMetadata = useClientMetadata()
   const scopedClientId = Number(session?.user.clientId || 0)
   const clientScoped = scopedClientId > 0 && !session?.user.permissions.includes('settings.manage')
   const location = useLocation()
@@ -66,14 +69,20 @@ export default function PayrollAttendancePage() {
   const defaultKey = defaultPayrollPolicyKey(clientId)
   const groupsError = currentPolicies?.groupsError ?? ''
   const defaultError = currentPolicies?.defaultError ?? ''
+  const hasCategoryDivisors = defaultPolicy?.salaryDivisorPolicies?.some(version => version.categoryRules.length)
+  const primaryPolicy = hasCategoryDivisors
+    ? soleClientAttendancePolicy(groups, clientMetadata.get(clientId)?.activeEmployeeCount)
+    : undefined
   const savedKey = reviewDefault.policyKey
   const savedPolicyAvailable = savedKey === defaultKey ? !defaultError
     : savedKey?.startsWith('group:') ? groups.some(group => `group:${group.id}` === savedKey)
       : savedKey?.startsWith('batch:') && groups.some(group => `batch:${policyBatchKey(group)}` === savedKey)
-  const reviewScope = reviewChoice || (savedPolicyAvailable ? savedKey || '' : '') || (groups.length ? 'all' : !groupsError && defaultPolicy ? defaultKey : '')
+  const scopedFallback = groups.length === 1 ? `group:${groups[0].id}` : groups.length ? 'all' : ''
+  const reviewScope = reviewChoice || (savedPolicyAvailable && !(primaryPolicy && savedKey === defaultKey) ? savedKey || '' : '')
+    || scopedFallback || (!groupsError && defaultPolicy ? defaultKey : '')
   const loadingPolicies = (!reviewChoice && reviewDefault.loading) || (reviewScope.startsWith('default:')
     ? currentPolicies?.defaultPolicy === undefined
-    : !currentPolicies?.groups || (!reviewChoice && !groups.length && !groupsError && currentPolicies.defaultPolicy === undefined))
+    : !currentPolicies?.groups || (!groupsError && groups.length <= 1 && currentPolicies.defaultPolicy === undefined))
   const toast = useToast()
 
   useEffect(() => {
@@ -183,6 +192,9 @@ export default function PayrollAttendancePage() {
     }
   }, [clientId, defaultKey, selectedDefault, focusedEmployeeIds, reviewScope, selectedGroups, mixedAttendanceModes])
   const reviewScopeOptions = useMemo(() => {
+    if (primaryPolicy && selectedGroups.some(group => group.id === primaryPolicy.id)) {
+      return [{ value: reviewScope, label: primaryPolicy.name }]
+    }
     const batchOptions = Array.from(groups.reduce((map, group) => {
       const key = policyBatchKey(group)
       if (!map.has(key)) map.set(key, [])
@@ -199,7 +211,7 @@ export default function PayrollAttendancePage() {
       ...(defaultPolicy ? [{ value: defaultKey, label: defaultPolicyLabel }] : [])
     ]
     return reviewScope.startsWith('groups:') && selectedGroups.length ? [{ value: reviewScope, label: selectedGroups.length === 1 ? `${selectedGroups[0].name} - ${selectedGroups[0].workLocationName || 'Location'}` : `${selectedGroups.length} selected policies` }, ...options] : options
-  }, [groups, reviewScope, selectedGroups, defaultKey, defaultPolicy])
+  }, [groups, reviewScope, selectedGroups, defaultKey, defaultPolicy, primaryPolicy])
 
   const changeClient = (id: number) => {
     if (id === clientId) return
@@ -278,6 +290,7 @@ export default function PayrollAttendancePage() {
     {headerClient}
     <PayrollLocationAttendance key={`${clientId}:${reviewScope}`} clientId={clientId} group={selectedGroup} groupIds={selectedGroupIds}
       policyBatchId={policyBatchId} focusedEmployeeIds={selectedDefault ? focusedEmployeeIds : undefined}
+      preferMonthlyInputs={!!hasCategoryDivisors && groups.length === 1 && !!selectedGroupIds.length}
       reviewMonth={routeContext.period} initialLocationId={routeContext.clientId === clientId ? routeContext.workLocationId : undefined} clientControl={clientControl} onPayrollNavigate={onPayrollNavigate} onMessage={(message, type: ToastType = 'success') => toast(message, type)} />
   </section>
 }

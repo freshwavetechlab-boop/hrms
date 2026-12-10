@@ -1,4 +1,4 @@
-import type { AttendanceShift, AttendanceBatchJobStatus, AttendanceGroup, AttendanceReviewContext, AttendanceSettings, EmployeeDailyAttendance, EmployeeMonthlyAttendance, GeoFenceEmployeeOption, GeoFenceRule, GeoFenceScope, Holiday, LeaveAttendancePreferences, LeaveAttendanceSetup, LeaveBalanceImportMapping, LeaveBalanceImportPreview, LeaveBalanceImportResult, LeaveType, SetupStatus } from '../types/payroll'
+import type { AttendanceShift, AttendanceBatchJobStatus, AttendanceGroup, AttendanceReviewContext, AttendanceSettings, EmployeeDailyAttendance, EmployeeMonthlyAttendance, GeoFenceEmployeeOption, GeoFenceRule, GeoFenceScope, Holiday, LeaveAttendancePreferences, LeaveAttendanceSetup, LeaveBalanceImportMapping, LeaveBalanceImportPreview, LeaveBalanceImportResult, LeaveType, SalaryDivisorPolicy, SetupStatus } from '../types/payroll'
 import { apiUrl, deleteJson, getBlob, getJson, getJsonResult, postForm, postFormWithProgress, postJson, putJson } from './apiClient'
 import type { BulkImportStatus } from './settingsService'
 
@@ -44,6 +44,7 @@ export const saveAttendanceReviewDefault = (clientId: number, policyKey: string 
   putJson(attendanceReviewDefaultPath, { clientId, policyKey }, null as AttendanceReviewDefault | null, { loader: false, toast: false })
 export type DefaultPayrollAttendancePolicy = {
   clientId: number; isConfigured: boolean; workWeek: string; attendanceCycleStartDay: number; attendanceCycleEndDay: number; payrollReportGenerationDay?: number
+  salaryDivisorPolicies?: SalaryDivisorPolicy[]
 }
 export const getDefaultPayrollAttendancePolicyResult = (clientId: number) => getJsonResult<DefaultPayrollAttendancePolicy | null>(
   `/api/leave-attendance/attendance-policy/default?${new URLSearchParams({ clientId: String(clientId), forPayroll: 'true' })}`, null,

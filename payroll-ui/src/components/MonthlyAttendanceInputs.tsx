@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Alert, Button, Checkbox, Drawer, Input, Space, Tag, Tooltip } from 'antd'
 import { CalendarOutlined, CloseOutlined, DownloadOutlined, EnvironmentOutlined, ReloadOutlined, SaveOutlined, UndoOutlined, UploadOutlined } from '@ant-design/icons'
 import DataTable from './DataTable'
+import SearchSelect, { selectOptions } from './SearchSelect'
 import { useAuthSession } from './AuthGate'
 import AttendanceApprovalNotice from './AttendanceApprovalNotice'
 import AttendancePayrollNavigation, { type AttendancePayrollNavigate } from './AttendancePayrollNavigation'
@@ -15,6 +16,7 @@ import { parseImportPreviewSheets } from '../utils/importPreview'
 import { hasCalculatedMonthlyPresent, monthlyAttendanceRemarks, prepareMonthlyAttendanceImport, resolveMonthlyAttendancePresent, type MonthlyAttendanceReviewedRow } from '../utils/monthlyAttendanceImport'
 import { buildMonthlyAttendanceWorkbook, monthlyAttendanceCalendarDays } from '../utils/monthlyAttendanceWorkbook'
 import { attendanceCycleRange } from '../utils/attendanceCycle'
+import { employeeSkillToken } from '../utils/employeeSkillFormula'
 import { assignedClients, isSelectedClientUser } from '../utils/clientAccess'
 import { downloadXlsx } from '../utils/xlsx'
 import { getWorkLocationsResult } from '../services/settingsService'
@@ -39,6 +41,13 @@ const validDays = (text: string, limit: number) => {
 }
 
 const presentLabels = { calculated: 'Auto-calculated', attendance: 'From dated attendance', saved: 'From saved Present' }
+const skillLabels: Record<string, string> = { SKILL_IS_UNSKILLED: 'Unskilled', SKILL_IS_SEMI_SKILLED: 'Semi-skilled',
+  SKILL_IS_SKILLED: 'Skilled', SKILL_IS_HIGHLY_SKILLED: 'Highly Skilled' }
+const categoryLabel = (row: EmployeeMonthlyAttendance) => {
+  const label = row.skillCategory?.trim()
+  if (!label) return ''
+  return /^fixed(?:\s|$)/i.test(label) ? 'Fixed' : skillLabels[employeeSkillToken(label)] ?? label
+}
 
 export default function MonthlyAttendanceInputs(p: Props) {
   const session = useAuthSession()
@@ -50,6 +59,10 @@ export default function MonthlyAttendanceInputs(p: Props) {
   const [month, setMonth] = useState(p.reviewMonth || new Date().toISOString().slice(0, 7))
   const calendarDays = monthlyAttendanceCalendarDays(month)
   const [rows, setRows] = useState<EmployeeMonthlyAttendance[]>([]), [edits, setEdits] = useState<Record<number, Inputs>>({})
+  const [category, setCategory] = useState('')
+  const categories = useMemo(() => [...new Set(rows.map(categoryLabel).filter(Boolean))].sort((a, b) => a.localeCompare(b)), [rows])
+  const selectedCategory = categories.includes(category) ? category : ''
+  const categoryRows = useMemo(() => selectedCategory ? rows.filter(row => categoryLabel(row) === selectedCategory) : rows, [rows, selectedCategory])
   const [draft, setDraft] = useState<MonthlyAttendanceReviewedRow[] | null>(null)
   const [fillDays, setFillDays] = useState(''), [fillReview, setFillReview] = useState<FillReview | null>(null)
   const selectedDraft = fillReview ? draft?.filter(row => fillReview.selectedIds.has(row.employeeId)) : draft
@@ -120,9 +133,9 @@ export default function MonthlyAttendanceInputs(p: Props) {
   }
   const receiveVisibleRows = useCallback((visible: EmployeeMonthlyAttendance[]) => {
     const ids = [...new Set(visible.map(row => row.employeeId))]
-    setMatches(current => current?.source === rows && ids.length === current.ids.length && ids.every((id, index) => id === current.ids[index])
-      ? current : { source: rows, ids })
-  }, [rows])
+    setMatches(current => current?.source === categoryRows && ids.length === current.ids.length && ids.every((id, index) => id === current.ids[index])
+      ? current : { source: categoryRows, ids })
+  }, [categoryRows])
   const updateEdits = (next: Record<number, Inputs>) => { editValues.current = next; editScope.current = JSON.stringify(next); setEdits(next) }
   const currentCellJob = (job: CellSaveJob | null) => !!job && job.scope === activeScope.current && job.generation === sequence.current
   const pendingCellSave = () => currentCellJob(inFlight.current) || [...cellQueue.current.values()].some(currentCellJob)
@@ -218,12 +231,12 @@ export default function MonthlyAttendanceInputs(p: Props) {
     && hasCalculatedMonthlyPresent(row.remarks) === hasCalculatedMonthlyPresent(next.remarks)
 
   const fillValue = validDays(fillDays, 31)
-  const matchingCount = matches?.source === rows ? matches.ids.length : 0
+  const matchingCount = matches?.source === categoryRows ? matches.ids.length : 0
   const skippedCount = fillReview?.skipped.reduce((total, [, count]) => total + count, 0) ?? 0
   const fillDisabled = !matchingCount || loading || saving || autoSaving || uploading || downloading || !!changes.length || !!draft
   const canFill = !fillDisabled && fillValue !== null
   const reviewFill = (field: FillDayField) => {
-    if (!canFill || !matches || fillValue == null || busy.current || pendingCellSave() || matches.source !== rowValues.current || activeScope.current !== scope) return
+    if (!canFill || !matches || fillValue == null || busy.current || pendingCellSave() || matches.source !== categoryRows || rowValues.current !== rows || activeScope.current !== scope) return
     const currentByEmployee = new Map(rowValues.current.map(row => [row.employeeId, row]))
     const skipped = new Map<string, number>()
     const reviewed: MonthlyAttendanceReviewedRow[] = []
@@ -354,7 +367,7 @@ export default function MonthlyAttendanceInputs(p: Props) {
     try {
       const sheets = await parseImportPreviewSheets(file), sheet = sheets.find(item => item.name === 'Attendance') || sheets[0]
       if (!sheet) throw Error('No attendance worksheet found.')
-      const reviewed = prepareMonthlyAttendanceImport([sheet.headers, ...sheet.rows], rows.map(row => ({ ...row, payrollDays: payrollDaysForRow(row), workLocationName: locationName(row) })), month, calendarDays)
+      const reviewed = prepareMonthlyAttendanceImport([sheet.headers, ...sheet.rows], categoryRows.map(row => ({ ...row, payrollDays: payrollDaysForRow(row), workLocationName: locationName(row) })), month, calendarDays)
       for (const row of reviewed) {
         const reason = readOnlyReason(rows.find(saved => saved.employeeId === row.employeeId) || row)
         if (reason) throw Error(`${row.employeeName}: ${reason}`)
@@ -373,7 +386,7 @@ export default function MonthlyAttendanceInputs(p: Props) {
       if (activeScope.current !== requested) return
       if (!result.ok) throw Error(result.error || 'Work locations could not be read for the attendance template.')
       const locations = new Map(result.data.filter(location => location.clientId === p.clientId).map(location => [location.id, location]))
-      downloadXlsx(`monthly-attendance-${month}.xlsx`, buildMonthlyAttendanceWorkbook(rows.map(row => ({ ...row,
+      downloadXlsx(`monthly-attendance-${month}.xlsx`, buildMonthlyAttendanceWorkbook(categoryRows.map(row => ({ ...row,
         ...(hasCalculatedMonthlyPresent(row.remarks) ? { presentDays: null, remarks: monthlyAttendanceRemarks(row.remarks) } : {}),
         payrollDays: payrollDaysForRow(row), useRecordedDivisor: useRecordedDivisor(row), workLocationName: locationName(row), workLocationState: locations.get(row.workLocationId)?.state || '',
       })), month))
@@ -492,7 +505,10 @@ export default function MonthlyAttendanceInputs(p: Props) {
   </div>
   const toolbar = <div className="attendance-review-toolbar">
     <AttendancePayrollNavigation headerSlot={p.headerControlsSlot === 'attendance-review-page-controls' ? 'attendance-review-navigation-controls' : undefined} onNavigate={p.onPayrollNavigate} month={month} workLocationId={p.navigationLocationId} employeeIds={rows.map(row => row.employeeId)} busy={saving || autoSaving || uploading} canContinue={!loading && !!rows.length} hasUnsavedChanges={changes.length > 0 || !!draft} />
-    <div className="attendance-review-controls">{p.clientControl}<label className="attendance-review-field attendance-review-month"><span><CalendarOutlined /> Payroll month</span><Input type="month" disabled={saving || autoSaving || uploading} value={month} onChange={event => setMonth(event.target.value)} /></label>
+    <div className="attendance-review-controls">{p.clientControl}{categories.length > 0 && <label className="attendance-review-field attendance-review-location">
+      <span>Category</span><SearchSelect ariaLabel="Employee category" value={selectedCategory} options={selectOptions(categories, 'All categories')}
+        disabled={saving || autoSaving || uploading || downloading || !!changes.length || !!draft} onChange={setCategory} />
+    </label>}<label className="attendance-review-field attendance-review-month"><span><CalendarOutlined /> Payroll month</span><Input type="month" disabled={saving || autoSaving || uploading} value={month} onChange={event => setMonth(event.target.value)} /></label>
       <Button className="attendance-review-refresh" aria-label="Refresh review" title="Refresh review" icon={<ReloadOutlined />} disabled={saving || autoSaving || uploading || !!changes.length || !!draft} onClick={() => setRevision(value => value + 1)}>Refresh review</Button>{p.viewControls}
     </div>
     <div className="attendance-review-actions">
@@ -511,10 +527,10 @@ export default function MonthlyAttendanceInputs(p: Props) {
   return <section className="card payroll-location-attendance monthly-attendance-inputs">
     <AttendanceApprovalNotice clientId={p.clientId} month={month} />
     {p.headerControlsSlot ? <PageHeaderPortal slot={p.headerControlsSlot}>{toolbar}</PageHeaderPortal> : toolbar}
-    <div className="attendance-review-readiness"><strong>{rows.length} employees</strong><span>Monthly attendance</span><span className="attendance-review-edit-hint">Leave a cell to save. Clear Payroll Days to use the policy. Leave Present blank to use the available attendance calculation.</span></div>
+    <div className="attendance-review-readiness"><strong>{categoryRows.length} employees</strong><span>Monthly attendance</span><span className="attendance-review-edit-hint">Leave a cell to save. Clear Payroll Days to use the policy. Leave Present blank to use the available attendance calculation.</span></div>
     {joiningDateControl()}
     {error && <Alert type="error" showIcon message={error} />}
-    <DataTable rows={rows} fillHeight hideExport loading={loading} getRowId={row => row.employeeId} onVisibleRowsChange={receiveVisibleRows} rowLabel="employees" emptyText={error ? 'Attendance could not be loaded. Review the message above.' : 'No employees belong to this attendance scope.'} columns={[
+    <DataTable rows={categoryRows} fillHeight hideExport loading={loading} getRowId={row => row.employeeId} onVisibleRowsChange={receiveVisibleRows} rowLabel="employees" emptyText={error ? 'Attendance could not be loaded. Review the message above.' : 'No employees belong to this attendance scope.'} columns={[
       { key: 'employeeName', label: 'Employee', width: 220, value: row => `${row.employeeName} ${row.employeeCode}`, render: row => <>{row.employeeName}<small>{row.employeeCode}</small></> },
       { key: 'workLocationId', label: 'Location', width: 180, value: locationName },
       { key: 'salaryTemplate', label: 'Salary template', width: 260, value: row => metadata(row.employeeId)?.employeeTemplateName || metadata(row.employeeId)?.templateName, wrap: true },

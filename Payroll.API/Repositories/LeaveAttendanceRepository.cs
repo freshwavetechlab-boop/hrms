@@ -910,6 +910,7 @@ WHERE b.client_id=@ClientId
         // Schema upgrades belong to explicit InitializeAsync/migrations, never this GET.
         var locationId = workLocationId.GetValueOrDefault();
         var rows = await connection.QueryAsync<EmployeeMonthlyAttendance>(@"SELECT e.Id AS EmployeeId, e.EmployeeCode, CONCAT(e.FirstName, ' ', e.LastName) AS EmployeeName, e.Department, e.WorkLocationId,
+COALESCE(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(e.PersonalJson,'$.skillCategory')),'null'),'') AS SkillCategory,
 g.id AS AttendanceGroupId,
 COALESCE(g.name, '') AS AttendanceGroupName,
 COALESCE(g.work_week, '') AS WorkWeek,

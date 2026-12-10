@@ -15,7 +15,7 @@ import AttendancePolicySettings, { type DefaultAttendancePolicy } from './Attend
 import AttendanceSalaryPeriodFields from './AttendanceSalaryPeriodFields'
 import { useAuthSession } from './AuthGate'
 import { attendanceSchedulePolicyKey, fetchAttendancePayrollSchedule, type AttendancePayrollSchedule } from '../services/attendancePayrollScheduleService'
-import { matchesAttendancePolicyValue } from '../utils/attendancePolicyScope'
+import { matchesAttendancePolicyValue, soleClientAttendancePolicy } from '../utils/attendancePolicyScope'
 import { isSelectedClientUser } from '../utils/clientAccess'
 import { attendanceCycleIssue, attendanceCyclePreview, currentAttendanceMonth } from '../utils/attendanceCycle'
 import { useAttendanceReviewDefault } from '../hooks/useAttendanceReviewDefault'
@@ -187,7 +187,11 @@ export default function AttendanceGroupsManager({ onMessage, fixedClientId, link
   }, [groups, fixedClientId, linkedEmployeeId])
 
   const listRows: PolicyListRow[] = policyRows.map(row => ({ ...row, kind: 'scoped' }))
-  if (defaultPolicy && !linkedEmployeeId) listRows.unshift({
+  const primaryPolicy = defaultPolicy?.salaryDivisorPolicies?.some(version => version.categoryRules.length)
+    ? soleClientAttendancePolicy(groups.filter(group => group.clientId === scheduleClientId),
+      activeEmployees.filter(employee => employee.clientId === scheduleClientId).length)
+    : undefined
+  if (defaultPolicy && !linkedEmployeeId && !primaryPolicy) listRows.unshift({
     kind: 'default', id: `default:${defaultPolicy.clientId}`, clientId: defaultPolicy.clientId, name: policyName,
     clientName: currentClient?.name || `Client ${defaultPolicy.clientId}`, workLocationName: 'All locations',
     workWeek: defaultPolicy.workWeek || 'Sunday off', attendanceCycleStartDay: defaultPolicy.attendanceCycleStartDay || 1,
@@ -390,7 +394,8 @@ export default function AttendanceGroupsManager({ onMessage, fixedClientId, link
 
   return <section className="attendance-groups attendance-policy-workspace">
         {scheduleClientId > 0 && <AttendancePolicySettings key={`${scheduleClientId}:${initialAdvancedTab ?? ''}`} clientId={scheduleClientId}
-          clientName={currentClient?.name || ''} policyName={policyName} initialAdvancedTab={initialAdvancedTab}
+          clientName={currentClient?.name || ''} policyName={primaryPolicy?.name ?? policyName} initialAdvancedTab={initialAdvancedTab}
+          showDefaultAction={!primaryPolicy}
           policy={defaultPolicy} onPolicyChange={updateDefaultPolicy} defaultOpen={defaultEditorClientId === scheduleClientId} workWeeks={defaultWorkWeekChoices}
           categoryOptions={unique([...defaultSkillCategories, ...dropdowns.filter(item => item.type === 'Employee Category' && item.isActive && (!item.clientId || item.clientId === scheduleClientId)).map(item => item.value),
             ...employees.filter(employee => employee.clientId === scheduleClientId).map(employee => employee.personalDetails?.skillCategory ?? '')])}
@@ -422,7 +427,9 @@ export default function AttendanceGroupsManager({ onMessage, fixedClientId, link
             { key: 'isActive', label: 'Status', value: rowStatus }
           ]} actions={row => row.kind === 'default'
             ? <Space size={6} wrap><Button htmlType="button" size="small" type="primary" onClick={() => setDefaultEditorClientId(row.clientId)}>Edit</Button>{reviewActions(row)}</Space>
-            : <Space size={6} wrap><Button htmlType="button" size="small" type="primary" onClick={() => edit(row)}>Edit</Button><Button htmlType="button" size="small" danger onClick={() => void remove(row)}>Delete</Button>{reviewActions(row)}</Space>} />
+            : <Space size={6} wrap><Button htmlType="button" size="small" type="primary" onClick={() => edit(row)}>Edit</Button>
+              {row.id === primaryPolicy?.id && <Button size="small" onClick={() => setDefaultEditorClientId(row.clientId)}>Salary divisor</Button>}
+              <Button htmlType="button" size="small" danger onClick={() => void remove(row)}>Delete</Button>{reviewActions(row)}</Space>} />
         </AntCard>
     <Drawer className="settings-master-drawer attendance-policy-master-drawer" title={<div className="settings-drawer-title"><span>Attendance policy</span><h3>{form.id ? 'Edit attendance policy' : 'Add attendance policy'}</h3><p>Define client, location, employee scope, weekly off, cycle, and payroll report day.</p></div>} open={drawerOpen} width={760} onClose={() => setDrawerOpen(false)} destroyOnClose>
       <Form className="attendance-group-form settings-quick-form" component="div" layout="vertical" requiredMark={false}>

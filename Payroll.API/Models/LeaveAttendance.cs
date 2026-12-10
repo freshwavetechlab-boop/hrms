@@ -225,6 +225,7 @@ public class SaveAttendanceGroupBatchRequest : AttendancePolicyShiftConfig
 
 public class EmployeeMonthlyAttendance
 {
+    public string SkillCategory { get; set; } = string.Empty;
     public int? PolicyPayrollDays { get; set; }
     public int? PayrollDaysOverride { get; set; }
     public bool UsePolicyPayrollDays { get; set; }
