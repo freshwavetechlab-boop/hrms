@@ -123,7 +123,7 @@ const payrollReadyEmployeeIds = (employees: Employee[], rows: EmployeeMonthlyAtt
   const locationIssues = new Set(context.rows.filter(row => row.nativePart && (!row.recorded || !!row.issue) || isDefault && !!row.lockedPayRunId).map(row => row.employeeId))
   return employees.filter(employee => {
     const row = attendance.get(employee.id)
-    return employee.clientId === clientId && (employee.isActive || isDefault) && !!row
+    return employee.clientId === clientId && (employee.isActive || isDefault) && !!row && row.payableDays > 0
       && !monthlyAttendanceHasIssue(row, clientId) && !locationIssues.has(employee.id)
   }).map(employee => employee.id)
 }
@@ -618,8 +618,8 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
       setAttendanceRead({ clientId, period, rows: attendance.data }); setLocationContext(context)
       applyRegularEmployeeSelection(ids)
       setMessage(ids.length
-        ? `${ids.length} payroll-ready employee${ids.length === 1 ? '' : 's'} selected. Employees with missing or invalid attendance are left out. Choose Run payroll to calculate.`
-        : 'No employees have complete saved attendance in this policy and location yet. Save attendance, then click Select payroll-ready employees again.')
+        ? `${ids.length} payroll-ready employee${ids.length === 1 ? '' : 's'} selected. Selection requires valid saved attendance with payable days above zero. Choose Run payroll to calculate.`
+        : 'No employees in this policy and location have valid saved attendance with payable days above zero.')
     } catch (error) {
       if (stillCurrent()) setMessage(error instanceof Error ? error.message : 'Payroll-ready employees could not be checked. Click the selection button to retry.')
     } finally {

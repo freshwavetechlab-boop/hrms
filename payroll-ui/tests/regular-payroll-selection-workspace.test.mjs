@@ -19,13 +19,13 @@ const text = node => Array.isArray(node) ? node.map(text).join(' ') : typeof nod
 
 // Actual PayRunsPanel hooks and command construction; API services are synthetic
 // transports and no application, payroll worker or database is started.
-function mount({ runs = [], adjustments = [], bonusOptions = [], reconciliationResults = [], searchParams = '', auth = { user: { id: 9, clientId: null, isActive: true, roles: ['super_admin'], permissions: ['payroll.run', 'security.manage'] } }, extraPolicy = false, missingAttendance = [], missingAttendanceByPeriod = {}, locationIssues = {}, workspaceResult, defaultOnly = false, defaultReadError = '', actionResult } = {}) {
+function mount({ runs = [], adjustments = [], bonusOptions = [], reconciliationResults = [], searchParams = '', auth = { user: { id: 9, clientId: null, isActive: true, roles: ['super_admin'], permissions: ['payroll.run', 'security.manage'] } }, extraPolicy = false, missingAttendance = [], missingAttendanceByPeriod = {}, attendanceOverrides = {}, locationIssues = {}, workspaceResult, defaultOnly = false, defaultReadError = '', actionResult } = {}) {
   const slots = [], effects = [], detailRequests = [], creates = [], retries = [], forbiddenWrites = [], locationReads = []
   const employees = [employee(1), employee(2), employee(3, 8, 30), ...(extraPolicy ? [employee(4, 7, 20)] : [])]
   const groups = [...(defaultOnly ? [] : [group(11, 7, 'P1', [1, 2])]), group(21, 8, 'P3', [3]), ...(extraPolicy ? [group(12, 7, 'P2', [4])] : [])]
   const clients = [{ id: 7, name: 'Client 7', code: 'C007', isActive: true }, { id: 8, name: 'Client 8', code: 'C008', isActive: true }]
   const locations = [{ id: 10, clientId: 7, name: 'HQ', isActive: true }, { id: 20, clientId: 7, name: 'Site', isActive: true }, { id: 30, clientId: 8, name: 'Other client HQ', isActive: true }]
-  const attendanceRows = (clientId, month) => employees.filter(row => row.clientId === clientId && !(missingAttendanceByPeriod[month] ?? missingAttendance).includes(row.id)).map(row => ({ employeeId: row.id, employeeCode: row.employeeCode, employeeName: `${row.firstName} ${row.lastName}`, month, workingDays: 31, presentDays: 31, payableDays: 31, lopDays: 0, remarks: '', sourceType: 'Monthly' }))
+  const attendanceRows = (clientId, month) => employees.filter(row => row.clientId === clientId && !(missingAttendanceByPeriod[month] ?? missingAttendance).includes(row.id)).map(row => ({ employeeId: row.id, employeeCode: row.employeeCode, employeeName: `${row.firstName} ${row.lastName}`, month, workingDays: 31, presentDays: 31, payableDays: 31, lopDays: 0, remarks: '', sourceType: 'Monthly', ...attendanceOverrides[row.id] }))
   const cache = new Map()
   const bonusPreferences = new Map()
   let cursor = 0, dirty = true, tree
@@ -431,6 +431,24 @@ test('Regular Run defaults to payroll-ready employees in each period and locatio
   assert.deepEqual(h.picker().includedIds, [])
   assert.equal(h.creates.length, 0)
   assert.deepEqual(h.forbiddenWrites, [])
+})
+
+test('payroll-ready selection excludes zero Payable days and includes paid leave with zero Present days', async () => {
+  const h = mount({ attendanceOverrides: {
+    1: { presentDays: 0, payableDays: 0, lopDays: 31 },
+    2: { presentDays: 0, payableDays: 1, lopDays: 30 },
+  } })
+  await flush(h)
+  assert.deepEqual(h.picker().includedIds, [2])
+  assert.equal(h.picker().payrollReadyCount, 1)
+
+  h.picker().onChange([1, 2]); await flush(h)
+  h.picker().onSelectPayrollReady(); await flush(h)
+  assert.deepEqual(h.picker().includedIds, [2])
+
+  h.action().onClick(); await flush(h)
+  assert.deepEqual(h.creates[0].body.includedEmployeeIds, [2])
+  assert.deepEqual(h.creates[0].body.excludedEmployeeIds, [1])
 })
 
 test('a one-person request includes only that employee’s approved current-period Regular adjustments', async () => {
