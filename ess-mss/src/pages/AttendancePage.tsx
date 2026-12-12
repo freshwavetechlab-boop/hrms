@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { Alert, Button, Card, Drawer, Form, Input, Segmented, Select, Space, Table, Tag } from 'antd'
 import { CalendarOutlined, FilterOutlined, HistoryOutlined, PlusOutlined } from '@ant-design/icons'
-import type { DailyAttendance, Holiday, LeaveRequest, User, View } from '../types'
+import type { DailyAttendance, Holiday, LeaveRequest, MonthlyAttendanceTiming, User, View } from '../types'
+import { formatPolicyTimings } from '../shared/attendanceShift'
 import { essApi, essFetch } from '../services/essApi'
 import { showToast } from '../utils/ui'
 import { AttendancePunchCard } from '../components/AttendancePunchCard'
@@ -47,6 +48,9 @@ export function AttendancePage({ user, setView, peopleHub = false, requestIntent
   const submitSource = useRef<HTMLElement | null>(null)
   const [month, setMonth] = useState(() => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Kolkata' }).format(new Date()).slice(0, 7))
   const [rows, setRows] = useState<DailyAttendance[]>([])
+  const [loadedMonthlyTiming, setMonthlyTiming] = useState<{ month: string; userId: User['id']; timing: MonthlyAttendanceTiming } | null>(null)
+  const monthlyTiming = loadedMonthlyTiming?.month === month && loadedMonthlyTiming.userId === user.id ? loadedMonthlyTiming.timing : null
+  const monthlyPolicyTimes = formatPolicyTimings(monthlyTiming?.policyTimings)
   const [calendar, setCalendar] = useState<{ holidays: Holiday[]; requests: LeaveRequest[] }>({ holidays: [], requests: [] })
   const [options, setOptions] = useState<Options | null>(null)
   const [view, setListView] = useState(() => sessionStorage.getItem(`attendance.view:${user.id}`) || (window.matchMedia('(max-width: 600px)').matches ? 'Cards' : 'Table'))
@@ -91,10 +95,12 @@ export function AttendancePage({ user, setView, peopleHub = false, requestIntent
   const [height, setHeight] = useState(300)
   const load = async () => {
     setBusy(true)
+    setMonthlyTiming(null)
     try {
       const response = await essFetch(`/api/ess/attendance/history?month=${month}&scope=calendar-month`)
       if (!response.ok) throw new Error('Unable to load attendance.')
-      const data = await response.json() as { records: DailyAttendance[] }; setRows(data.records); setError('')
+      const data = await response.json() as { records: DailyAttendance[]; monthlyTiming?: MonthlyAttendanceTiming | null }
+      setRows(data.records); setMonthlyTiming(data.monthlyTiming ? { month, userId: user.id, timing: data.monthlyTiming } : null); setError('')
       const config = await essFetch('/api/ess/attendance/regularization-options'); if (!config.ok) throw new Error('Unable to load regularization policy.'); setOptions(await config.json())
     } catch (err) { setError(err instanceof Error ? err.message : 'Unable to load attendance.') } finally { setBusy(false) }
   }
@@ -158,6 +164,7 @@ export function AttendancePage({ user, setView, peopleHub = false, requestIntent
         <Button type="primary" icon={<PlusOutlined />} disabled={!allowed} onClick={() => request()}>{t('Request regularization', 'उपस्थिति सुधार का अनुरोध')}</Button>
       </Space>
     </div></ClassicPageActions>
+    {monthlyTiming && <Alert type="info" message={`${t('Monthly Present days', 'मासिक उपस्थित दिन')} ${monthlyTiming.presentDays}`} description={monthlyPolicyTimes ? `${t('Policy In/Out', 'नीति के अनुसार प्रवेश / प्रस्थान')} ${monthlyPolicyTimes}` : undefined} />}
     {peopleHub && month && <PeopleHubAttendanceCalendar month={month} rows={rows.filter(row => row.attendanceDate.startsWith(month))} calendar={calendar} busy={busy} requestAllowed={allowed} onRegularize={request} />}
     {error && <Alert type="error" showIcon message={error} />}
     {unavailable && <Alert className="ess-attendance-policy-note" type="warning" showIcon message={unavailable} />}

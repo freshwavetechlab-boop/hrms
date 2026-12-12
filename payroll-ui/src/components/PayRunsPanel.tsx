@@ -139,7 +139,6 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
   const attendanceReturn = useMemo(() => attendanceReturnKey ? readAttendancePayrollReturn(new URLSearchParams(attendanceReturnKey)) : null, [attendanceReturnKey])
   const appliedAttendanceReturn = useRef('')
   const attendanceReturnPending = !!attendanceReturnKey && appliedAttendanceReturn.current !== attendanceReturnKey
-  const explicitAttendanceRosterScope = useRef('')
   const linkedEmployeeId = !assistant && mode === 'adjustments' && searchParams.get('source') === 'employee-links' ? Number(searchParams.get('employeeId')) || 0 : 0
   const linkedClientId = linkedEmployeeId ? Number(searchParams.get('clientId')) || 0 : 0
   const linkedMonth = linkedEmployeeId && /^\d{4}-\d{2}$/.test(searchParams.get('month') || '') ? searchParams.get('month')! : ''
@@ -160,7 +159,8 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
   const [bonusChoice, setBonusChoice] = useSessionPreference(`payroll.${assistant ? 'assistant.' : ''}bonus:${session?.user.id}:${clientId}:${period}`, 0)
   const [bonusOptions, setBonusOptions] = useState<{ scope: string; rows: PayrollBonusOption[] }>({ scope: '', rows: [] })
   const [workingDays] = useState(30)
-  const [includedIds, setIncludedIds] = useState<number[]>([]), [attendancePolicyBatchId, setAttendancePolicyBatchId] = useState(''), [offcycleEmployeeIds, setOffcycleEmployeeIds] = useState<number[]>([]), [offcycleAdjustmentIds, setOffcycleAdjustmentIds] = useState<number[]>([])
+  const [manualIncludedIds, setIncludedIds] = useState<number[] | null>(null)
+  const [attendancePolicyBatchId, setAttendancePolicyBatchId] = useState(''), [offcycleEmployeeIds, setOffcycleEmployeeIds] = useState<number[]>([]), [offcycleAdjustmentIds, setOffcycleAdjustmentIds] = useState<number[]>([])
   const scopeChoice = useRef({ clientId: assistant?.clientId || (clientScoped ? scopedClientId : attendanceReturn?.clientId || linkedClientId || clientId), policyBatchId: '' })
   const loadSequence = useRef(0)
   const [workspaceReady, setWorkspaceReady] = useState(false)
@@ -219,7 +219,10 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
   const [selectedAdjustmentReview, setSelectedAdjustmentReview] = useState<{ key: string; ids: number[]; sourceReview?: SelectedDraftSourceReviewChoice }>({ key: '', ids: [] })
   const canCreateSelectedDraft = canCreateSelectedPayRunDraft(session?.user)
   const [adjustmentStage, setAdjustmentStage] = useState<AdjustmentStage>('Entry')
-  const [attendanceRows, setAttendanceRows] = useState<EmployeeMonthlyAttendance[]>([]), [offcycleName, setOffcycleName] = useState('Off-cycle payment'), [offcycleReason, setOffcycleReason] = useState('Missed employee / reimbursement payment')
+  const [attendanceRead, setAttendanceRead] = useState<{ clientId: number; period: string; rows: EmployeeMonthlyAttendance[] } | null>(null)
+  const attendanceReadSequence = useRef(0)
+  const attendanceRows = useMemo(() => attendanceRead?.clientId === clientId && attendanceRead.period === period ? attendanceRead.rows : [], [attendanceRead, clientId, period])
+  const [offcycleName, setOffcycleName] = useState('Off-cycle payment'), [offcycleReason, setOffcycleReason] = useState('Missed employee / reimbursement payment')
   const linkedAdjustment = linkedEmployeeId > 0 && clientId === linkedClientId
   useEffect(() => {
     if (!linkedEmployeeId) { appliedLinkedRoute.current = ''; return }
@@ -277,7 +280,6 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
   const regularSelectionScope = JSON.stringify([clientId, period, attendancePolicyBatchId, selectedPayrollLocationId])
   useEffect(() => { setRestartError('') }, [regularSelectionScope])
   const locationEmployeeIds = useMemo(() => new Set(locationContext?.rows.filter(row => !selectedPayrollLocationId || row.workLocationId === selectedPayrollLocationId).map(row => row.employeeId)), [locationContext, selectedPayrollLocationId])
-  const locationDefaultScope = useRef('')
   const defaultRosterCurrent = !defaultPolicySelected || locationContext?.clientId === clientId && locationContext?.month === period && locationContext.policyBatchId === attendancePolicyBatchId
   const groupEmployeeIds = useMemo(() => new Set(defaultPolicySelected && defaultRosterCurrent
     ? locationContext?.rows.map(row => row.employeeId) : selectedPolicyBatch?.employeeIds), [defaultPolicySelected, defaultRosterCurrent, locationContext, selectedPolicyBatch])
@@ -290,6 +292,8 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
   if (payrollReadyScope.current.key !== payrollReadySelectionScope) payrollReadyScope.current = { key: payrollReadySelectionScope }
   const readyEmployeeIds = useMemo(() => !locationLoading && locationContext?.clientId === clientId && locationContext.month === period && locationContext.policyBatchId === attendancePolicyBatchId
     ? payrollReadyEmployeeIds(regularEmployees, attendanceRows, locationContext, clientId, period) : [], [locationLoading, locationContext, clientId, period, attendancePolicyBatchId, regularEmployees, attendanceRows])
+  // An explicit empty selection must stay empty while attendance is loading or refreshed.
+  const includedIds = manualIncludedIds ?? readyEmployeeIds
   useEffect(() => {
     if (!attendanceReturnKey || !workspaceReady || appliedAttendanceReturn.current === attendanceReturnKey) return
     const reject = (reason: string) => {
@@ -297,7 +301,6 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
       ++runOpenSequence.current
       setPreparingRegularScope('')
       scopeChoice.current = { clientId, policyBatchId: 'invalid-attendance-return' }
-      explicitAttendanceRosterScope.current = ''
       setAttendancePolicyBatchId(''); setIncludedIds([]); setSelected(null); setDiagnostics(null)
       setRegularView('Employees'); setStage('Employees'); setMessage(reason)
     }
@@ -321,8 +324,6 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
     scopeChoice.current = { clientId: attendanceReturn.clientId, policyBatchId: resolved.batch.id }
     ++runOpenSequence.current
     setPreparingRegularScope(JSON.stringify([attendanceReturn.clientId, attendanceReturn.period, resolved.batch.id, attendanceReturn.workLocationId]))
-    explicitAttendanceRosterScope.current = JSON.stringify([attendanceReturn.clientId, attendanceReturn.period, resolved.batch.id])
-    locationDefaultScope.current = ''
     setClientId(attendanceReturn.clientId); setPeriod(attendanceReturn.period); setAttendancePolicyBatchId(resolved.batch.id)
     setPayrollLocationId(attendanceReturn.workLocationId); setIncludedIds([...attendanceReturn.employeeIds])
     setSelected(null); setDiagnostics(null); setStage('Employees')
@@ -351,15 +352,10 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
   }, [attendanceReturnKey, attendanceReturn, workspaceReady, clients, attendanceGroups, employees, workLocations, runs, clientScoped, scopedClientId, clientId, defaultPolicy, defaultPolicyRead, defaultPolicyError]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!locationContext || locationContext.clientId !== clientId || locationContext.month !== period || locationContext.policyBatchId !== attendancePolicyBatchId) return
-    if (explicitAttendanceRosterScope.current && explicitAttendanceRosterScope.current !== JSON.stringify([clientId, period, attendancePolicyBatchId])) return
-    const key = JSON.stringify([locationScope, selectedPayrollLocationId])
-    if (locationDefaultScope.current === key) return
-    locationDefaultScope.current = key
-    const native = locationContext.rows.filter(row => row.nativePart)
-    const explicitRoster = explicitAttendanceRosterScope.current === JSON.stringify([clientId, period, attendancePolicyBatchId])
-    const defaults = !explicitRoster && native.length ? new Set(native.map(row => row.employeeId)) : null
-    setIncludedIds(current => current.filter(id => (!(defaultPolicySelected || selectedPayrollLocationId) || locationEmployeeIds.has(id)) && (!defaults || defaults.has(id))))
-  }, [locationContext, selectedPayrollLocationId, locationEmployeeIds, locationScope, clientId, period, attendancePolicyBatchId, defaultPolicySelected])
+    if (!defaultPolicySelected && !selectedPayrollLocationId) return
+    setIncludedIds(current => current?.some(id => !locationEmployeeIds.has(id))
+      ? current.filter(id => locationEmployeeIds.has(id)) : current)
+  }, [locationContext, selectedPayrollLocationId, locationEmployeeIds, clientId, period, attendancePolicyBatchId, defaultPolicySelected])
   const variableComponents = useMemo(() => setup.salaryComponents.filter(isAdjustmentComponent), [setup.salaryComponents])
   const pendingAdjustments = adjustments.filter(item => item.status === 'Approved' && item.clientId === clientId && item.payPeriod === period)
   const regularAdjustments = pendingAdjustments.filter(item => item.payRunType !== 'Off Cycle' && (!selectedPolicyBatch || groupEmployeeIds.has(item.employeeId)))
@@ -433,12 +429,6 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
     return query ? `/attendance?${query}` : '/attendance'
   }, [clientId, period, selectedAttendanceGroupIds, selectedPolicyBatch?.id, includedIds, selectedPayrollLocationId])
 
-  const employeeIdsForBatch = (batch?: AttendancePolicyBatch | null, sourceEmployees = employees) => {
-    const ids = new Set(batch?.employeeIds ?? [])
-    return ids.size ? sourceEmployees.filter(employee => (employee.isActive || batch?.id === defaultPayrollPolicyKey(employee.clientId))
-      && ids.has(employee.id) && (!assistant?.employeeIds || assistant.employeeIds.includes(employee.id))).map(employee => employee.id) : []
-  }
-
   const load = async (forceRefresh = false) => {
     const sequence = ++loadSequence.current
     setWorkspaceReady(false); setWorkspaceError('')
@@ -465,7 +455,7 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
       const selectedBatch = nextBatch || fallbackBatch
       scopeChoice.current = { clientId: nextClientId, policyBatchId: selectedBatch?.id || '' }
       setAttendancePolicyBatchId(selectedBatch?.id || '')
-      setIncludedIds(employeeIdsForBatch(selectedBatch, employeeRows))
+      setIncludedIds(null)
     }
     setRuns(runRows)
     setSetup({ ...setup0, ...setupRow, salaryComponents: setupRow?.salaryComponents ?? [] })
@@ -505,14 +495,16 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
     if (!batch) return
     scopeChoice.current = { clientId, policyBatchId: batch.id }
     setAttendancePolicyBatchId(batch.id)
-    setIncludedIds(employeeIdsForBatch(batch))
+    setIncludedIds(null)
   }, [workspaceReady, defaultPolicy, attendancePolicyBatchId, attendanceReturnKey, attendancePolicyBatches, clientId]) // eslint-disable-line react-hooks/exhaustive-deps
   usePayrollAgenticPage({ clientId, period, task: 'payroll', onClientChange: id => { if (!busy && !assistant) { scopeChoice.current = { clientId: id, policyBatchId: '' }; setClientId(id); void load() } } })
   useEffect(() => {
-    let cancelled = false
-    setAttendanceRows([])
-    if (clientId && period) void getMonthlyAttendance(clientId, period).then(rows => { if (!cancelled) setAttendanceRows(rows) })
-    return () => { cancelled = true }
+    const sequence = ++attendanceReadSequence.current
+    setAttendanceRead(null)
+    if (clientId && period) void getMonthlyAttendance(clientId, period).then(rows => {
+      if (sequence === attendanceReadSequence.current) setAttendanceRead({ clientId, period, rows })
+    })
+    return () => { ++attendanceReadSequence.current }
   }, [clientId, period])
   useEffect(() => {
     if (mode === 'adjustments' || (stage !== 'Review' && tab !== 'Regular Run') || !clientId || !period) return
@@ -545,14 +537,13 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
     if (assistant && id !== assistant.clientId) return
     ++runOpenSequence.current
     setPreparingRegularScope('')
-    explicitAttendanceRosterScope.current = ''
     setMessage('')
     setSelectedAdjustmentReview({ key: '', ids: [] })
     const nextBatch = buildPolicyBatches(attendanceGroups.filter(group => group.clientId === id && group.isActive))[0] || null
     scopeChoice.current = { clientId: id, policyBatchId: nextBatch?.id || '' }
     setClientId(id)
     setAttendancePolicyBatchId(nextBatch?.id || '')
-    setIncludedIds(employeeIdsForBatch(nextBatch))
+    setIncludedIds(null)
     setOffcycleEmployeeIds([])
     setOffcycleAdjustmentIds([])
     setSelected(null)
@@ -562,13 +553,12 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
   const changeAttendancePolicyBatch = (id: string) => {
     ++runOpenSequence.current
     setPreparingRegularScope('')
-    explicitAttendanceRosterScope.current = ''
     setMessage('')
     setSelectedAdjustmentReview({ key: '', ids: [] })
     const nextBatch = attendancePolicyBatches.find(batch => batch.id === id) || null
     scopeChoice.current = { clientId, policyBatchId: nextBatch?.id || '' }
     setAttendancePolicyBatchId(nextBatch?.id || '')
-    setIncludedIds(employeeIdsForBatch(nextBatch))
+    setIncludedIds(null)
     setSelected(null)
     setDiagnostics(null)
   }
@@ -576,11 +566,10 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
   const changePeriod = (value: string) => {
     ++runOpenSequence.current
     setPreparingRegularScope('')
-    explicitAttendanceRosterScope.current = ''
     setMessage('')
     setSelectedAdjustmentReview({ key: '', ids: [] })
     setPeriod(value)
-    if (defaultPolicySelected) setIncludedIds(employeeIdsForBatch(selectedPolicyBatch))
+    setIncludedIds(null)
     setSelected(null)
     setDiagnostics(null)
   }
@@ -593,7 +582,6 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
     }
     ++runOpenSequence.current
     setPreparingRegularScope(regularSelectionScope)
-    explicitAttendanceRosterScope.current = JSON.stringify([clientId, period, attendancePolicyBatchId])
     setIncludedIds([...ids]); setSelected(null); setDiagnostics(null)
     setSelectedAdjustmentReview({ key: '', ids: [] })
     setMessage(ids.length ? `${ids.length} employee${ids.length === 1 ? '' : 's'} selected. Choose Run payroll to calculate this selection.` : 'Select an employee before running payroll.')
@@ -626,7 +614,8 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
       const locationIds = new Set(context.rows.filter(row => !selectedPayrollLocationId || row.workLocationId === selectedPayrollLocationId).map(row => row.employeeId))
       const roster = regularEmployees.filter(employee => !(defaultPolicySelected || selectedPayrollLocationId) || locationIds.has(employee.id))
       const ids = payrollReadyEmployeeIds(roster, attendance.data, context, clientId, period)
-      setAttendanceRows(attendance.data); setLocationContext(context)
+      ++attendanceReadSequence.current
+      setAttendanceRead({ clientId, period, rows: attendance.data }); setLocationContext(context)
       applyRegularEmployeeSelection(ids)
       setMessage(ids.length
         ? `${ids.length} payroll-ready employee${ids.length === 1 ? '' : 's'} selected. Employees with missing or invalid attendance are left out. Choose Run payroll to calculate.`
@@ -868,12 +857,12 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
     const resetScreen = () => {
       ++runOpenSequence.current
       setPreparingRegularScope(regularSelectionScope)
-      explicitAttendanceRosterScope.current = JSON.stringify([clientId, period, attendancePolicyBatchId])
-      setSelected(null); setDiagnostics(null); setIncludedIds([]); setRetryError(null)
+      setSelected(null); setDiagnostics(null); setIncludedIds(null); setRetryError(null)
+      setLocationReload(value => value + 1)
       setSelectedAdjustmentReview({ key: '', ids: [] })
       setRestartError('')
       setStage('Employees'); setRegularView('Run payroll')
-      setMessage('Payroll restarted. Saved salary and attendance inputs are retained. Update employee salary amounts, select payroll-ready employees, then choose Run payroll again.')
+      setMessage('Payroll restarted. Review the payroll-ready selection, then choose Run payroll again.')
     }
     if (!run) { resetScreen(); return }
     restartDialogOpen.current = true
@@ -946,9 +935,7 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
       {tab === 'Regular Run' && mode !== 'adjustments' && <label>Attendance Policy<Select disabled={busy} className="app-search-select payroll-policy-select" popupClassName="app-search-select-dropdown" showSearch optionFilterProp="label" value={attendancePolicyBatchId} onChange={value => changeAttendancePolicyBatch(String(value))} options={attendancePolicyOptions} /></label>}
       {tab === 'Regular Run' && mode !== 'adjustments' && <label>Location<SearchSelect value={selectedPayrollLocationId} disabled={busy || !locationContext} options={locationOptions} onChange={value => {
         ++runOpenSequence.current; setPreparingRegularScope('')
-        const next = Number(value); setPayrollLocationId(next)
-        const ids = new Set(locationContext?.rows.filter(row => !next || row.workLocationId === next).map(row => row.employeeId))
-        setIncludedIds(payrollScopeEmployees.filter(employee => groupEmployeeIds.has(employee.id) && (!next || ids.has(employee.id))).map(employee => employee.id))
+        setPayrollLocationId(Number(value)); setIncludedIds(null)
       }} /></label>}
       <label>Pay period<input disabled={busy} type="month" value={period} onChange={event => changePeriod(event.target.value)} /></label>
       <label>Working days<input value={derivedWorkingDays} readOnly /></label>
@@ -994,7 +981,7 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
     const restartTarget = run ?? scopedReviewRuns.find(saved => saved.clientId === clientId && saved.payPeriod === period) ?? null
     const locationOverview = regularPayrollLocations(clientId, period, workLocations, employees, locationContext, reviewRuns)
     const scopeLocationOptions = [{ value: 0, label: 'All locations', available: locationOverview.some(row => row.runIds.length > 0), count: new Set((locationContext?.rows ?? []).map(row => row.employeeId)).size || regularEmployees.length, hint: `${periodLabel} · all locations` }, ...locationOverview.filter(row => row.id > 0).map(row => ({ value: row.id, label: row.name, count: row.count, available: row.runIds.length > 0, hint: row.runIds.length ? `${row.runIds.length} saved payroll run${row.runIds.length === 1 ? '' : 's'} · ${periodLabel}` : `No saved payroll · ${periodLabel}` }))]
-    const openLocation = (id: number) => { ++runOpenSequence.current; setPreparingRegularScope(''); setPayrollLocationId(id); setSelected(null); setDiagnostics(null); setMessage(''); const ids = new Set(locationContext?.rows.filter(row => !id || row.workLocationId === id).map(row => row.employeeId)); setIncludedIds(payrollScopeEmployees.filter(employee => groupEmployeeIds.has(employee.id) && (!id || ids.has(employee.id))).map(employee => employee.id)); setRegularView(id ? 'Run payroll' : 'Locations') }
+    const openLocation = (id: number) => { ++runOpenSequence.current; setPreparingRegularScope(''); setPayrollLocationId(id); setSelected(null); setDiagnostics(null); setMessage(''); setIncludedIds(null); setRegularView(id ? 'Run payroll' : 'Locations') }
     const locationsTable = <DataTable title={`Locations · ${periodLabel}`} rows={locationOverview} getRowId={row => row.id} emptyText={locationLoading ? 'Loading locations for this month…' : 'No locations configured for this client.'} exportFileName={`payroll-locations-${clientId}-${period}`} pageSizeOptions={[10, 25, 50]} columns={[{ key: 'name', label: 'Location', render: row => <span className={row.count ? 'regular-location-available' : ''}>{row.name}</span> }, { key: 'count', label: 'Employees', value: row => row.count }, { key: 'payroll', label: 'This month', value: row => row.runIds.length, render: row => row.runIds.length ? `${row.runIds.length} saved run${row.runIds.length === 1 ? '' : 's'}` : 'Not run' }]} actions={row => <Button size="small" onClick={() => openLocation(row.id)}>Open location</Button>} />
     const tools = [
       { key: 'formulas', label: formulaBusy ? 'Preparing Excel…' : 'Excel with formulas', disabled: busy || formulaBusy || !formulaSelection.request, onClick: () => void downloadFormulaWorkbook() },

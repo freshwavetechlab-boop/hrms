@@ -254,7 +254,11 @@ public class EmployeeMonthlyAttendance
     public string Remarks { get; set; } = string.Empty;
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public MonthlyPresentCalculation? PresentCalculation { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<AttendancePolicyTiming>? PolicyTimings { get; set; }
 }
+
+public sealed record AttendancePolicyTiming(TimeSpan CheckIn, TimeSpan CheckOut);
 
 public sealed record MonthlyPresentCalculation(decimal PaidNonWorkDays, decimal WeeklyOffDays, decimal HolidayDays,
     decimal PaidLeaveDays, int EligibleDays, decimal? ActualPresentDays = null, decimal? ActualPayableDays = null,

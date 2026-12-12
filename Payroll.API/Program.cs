@@ -1371,7 +1371,7 @@ app.MapGet("/api/ess/mss/attendance/monthly", async (LeaveAttendanceRepository r
     var user = CurrentUser(context);
     return !HasMssAttendanceAccess(context) || !user.ClientId.HasValue
         ? Results.StatusCode(StatusCodes.Status403Forbidden)
-        : Results.Ok(await repository.GetMonthlyAttendanceAsync(user.ClientId.Value, month, workLocationId, ResolveMssAttendanceReportingManagerUserId(context)));
+        : Results.Ok(await repository.GetMonthlyAttendanceAsync(user.ClientId.Value, month, workLocationId, ResolveMssAttendanceReportingManagerUserId(context), includePolicyTiming: true));
 });
 app.MapGet("/api/ess/mss/attendance/daily-grid", async (LeaveAttendanceRepository repository, string month, int? workLocationId, HttpContext context) =>
 {
@@ -4565,7 +4565,7 @@ app.MapDelete("/api/leave-attendance/groups/{id:int}", async (LeaveAttendanceRep
 app.MapGet("/api/leave-attendance/attendance/monthly", async (LeaveAttendanceRepository repository, int clientId, string month, int? workLocationId, bool? includeBeforeJoiningDate, bool? includePresentCalculation, HttpContext context) =>
     clientId <= 0 ? Results.BadRequest(new { error = "Select a client." }) : !(HasAttendanceManagement(context) || WorkspacePermissions.CanReadPayrollAttendance(CurrentUser(context))) || !CanAccessClient(context, clientId)
         || includeBeforeJoiningDate == true && !HasAttendanceManagement(context) ? Results.StatusCode(StatusCodes.Status403Forbidden)
-        : Results.Ok(await repository.GetMonthlyAttendanceAsync(clientId, month, workLocationId, includeBeforeJoiningDate: includeBeforeJoiningDate == true, includePresentCalculation: includePresentCalculation == true)))
+        : Results.Ok(await repository.GetMonthlyAttendanceAsync(clientId, month, workLocationId, includeBeforeJoiningDate: includeBeforeJoiningDate == true, includePresentCalculation: includePresentCalculation == true, includePolicyTiming: includePresentCalculation == true)))
 .WithName("GetMonthlyAttendance")
 .WithOpenApi();
 

@@ -6,6 +6,7 @@ import { PeopleHubCalendar } from './PeopleHubCalendar'
 import { attendanceStatusLabel, calendarDayLabel } from './peopleHubCalendarLabels'
 import { usePeopleHub } from './PeopleHubLanguage'
 import { ClassicPageActions } from '../components/ClassicPageActions'
+import { isPolicyTimedPresent } from '../shared/attendanceShift'
 
 const indiaDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' })
 export function PeopleHubAttendanceCalendar({ month, rows, calendar, busy, requestAllowed, onRegularize }: {
@@ -41,7 +42,7 @@ export function PeopleHubAttendanceCalendar({ month, rows, calendar, busy, reque
           {requestAllowed && !busy && selection.canApply && selected <= today && <button className="peoplehub-button peoplehub-button--coral" type="button" onClick={() => onRegularize(selected)}>🛠️ {t('Regularize', 'उपस्थिति सुधारें')}</button>}
         </div>
         {today.startsWith(month) && <div className="peoplehub-card peoplehub-panel"><div className="peoplehub-today-log">
-          <h3>🟢 {t('Today’s punches', 'आज की पंचिंग')}</h3>
+          <h3>🟢 {isPolicyTimedPresent(todayRow?.remarks) ? t('Policy timings', 'नीति के समय') : t('Today’s punches', 'आज की पंचिंग')}</h3>
           <span>{t('In', 'प्रवेश')} {todayRow?.checkInTime?.slice(0, 5) || '—'}</span><span>{t('Out', 'प्रस्थान')} {todayRow?.checkOutTime?.slice(0, 5) || '—'}</span>
         </div></div>}
       </div>

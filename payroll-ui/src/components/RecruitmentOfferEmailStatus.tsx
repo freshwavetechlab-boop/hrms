@@ -4,6 +4,7 @@ import type { OfferListRecord } from '../utils/recruitmentOfferLists'
 
 export function rosterOfferEmailState(row: DocumentRosterRow): string {
   if (!row.email?.trim()) return 'Email missing'
+  if (row.canResendOffer && row.offerMailState === 'Ready to send') return 'Ready to resend'
   return row.offerMailState || (row.canEmailOffer && row.offerMailStatus === 'Not sent'
     ? 'Ready to send' : row.offerMailStatus || 'Check delivery')
 }
@@ -23,7 +24,8 @@ function statusTone(state: string) {
     case 'Sent': return 'sent'
     case 'Queued':
     case 'Resend queued': return 'queued'
-    case 'Ready to send': return 'ready'
+    case 'Ready to send':
+    case 'Ready to resend': return 'ready'
     case 'Needs details':
     case 'Not sent':
     case 'Awaiting approval': return 'attention'

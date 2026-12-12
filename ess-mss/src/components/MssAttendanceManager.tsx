@@ -1,4 +1,4 @@
-import { calculateReviewShift, resolveAttendanceShift, hasExplicitAttendancePolicy } from '../shared/attendanceShift'
+import { attendanceTimeRange, calculateReviewShift, formatPolicyTimings, isPolicyTimedPresent, manualPresentTimes, resolveAttendanceShift } from '../shared/attendanceShift'
 import AttendanceApprovalPanel from './AttendanceApprovalPanel'
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type MouseEvent as ReactMouseEvent } from 'react'
 import { DownloadOutlined, UploadOutlined } from '@ant-design/icons'
@@ -306,16 +306,15 @@ export default function ManualAttendanceManager({ clientId, reviewMonth = '', on
   const totalHoursFor = (row: EmployeeDailyAttendance) => resolveAttendanceShift(reviewContext, row.employeeId, row.attendanceDate) ? toNumber(row.totalHours) : toNumber(row.totalHours) || hoursBetween(row.checkInTime, row.checkOutTime)
   const makeRow = (employeeId: number, date: string, status: DailyStatus, existing?: EmployeeDailyAttendance, patch: RowPatch = {}): EmployeeDailyAttendance => {
     const normalized = normalizeStatus(status)
-    const shift = resolveAttendanceShift(reviewContext, employeeId, date)
-    const explicit = hasExplicitAttendancePolicy(reviewContext, employeeId)
-    const checkIn = normalized === 'Present' ? apiTime(patch.checkInTime !== undefined ? patch.checkInTime : existing?.checkInTime || (explicit ? null : shift?.startTime || settings.checkInTime)) : null
-    const checkOut = normalized === 'Present' ? apiTime(patch.checkOutTime !== undefined ? patch.checkOutTime : existing?.checkOutTime || (explicit ? null : shift?.endTime || settings.checkOutTime)) : null
+    const times = normalized === 'Present' ? manualPresentTimes(reviewContext, employeeId, date, existing, patch) : null
+    const checkIn = apiTime(times?.checkIn)
+    const checkOut = apiTime(times?.checkOut)
     const calculated = normalized === 'Present' ? calculateReviewShift(reviewContext, employeeId, date, checkIn, checkOut) : null
     const hours = normalized === 'Present' ? calculated?.hours ?? hoursBetween(checkIn, checkOut) : 0
     // A saved weekly off already includes the server's dated entitlement rule.
     const savedWeeklyOff = normalized === 'WO' && existing?.status === 'WO' ? existing.payableValue : undefined
     const payableValue = savedWeeklyOff ?? calculated?.payable ?? patch.payableValue ?? payableForStatus(normalized, hours, Boolean(checkIn && checkOut))
-    return { id: existing?.id ?? 0, clientId, employeeId, attendanceDate: date, status: normalized, payableValue: Math.max(0, Math.min(1, payableValue)), checkInTime: checkIn, checkOutTime: checkOut, totalHours: hours, remarks: existing?.remarks || '' }
+    return { id: existing?.id ?? 0, clientId, employeeId, attendanceDate: date, status: normalized, payableValue: Math.max(0, Math.min(1, payableValue)), checkInTime: checkIn, checkOutTime: checkOut, totalHours: hours, remarks: times?.remarks ?? existing?.remarks ?? '' }
   }
   const cellText = (status: string, payableValue: number) => status === 'Present' ? payableValue === 0.5 ? 'P.5' : 'P' : payableValue === 0.5 ? `${status}.5` : status
   const gridCell = (employee: EmployeeMonthlyAttendance, date: string) => {
@@ -335,7 +334,9 @@ export default function ManualAttendanceManager({ clientId, reviewMonth = '', on
     const weeklyOffText = !row || !row.id || dirtyCellKeys.has(attendanceCellKey(employee.employeeId, date)) ? 'On save' : weeklyOffPending ? 'Review' : payable > 0 ? 'Paid' : 'Unpaid'
     const hoursText = status === 'WO' ? weeklyOffText : status === 'Present' && hours > 0 ? `${hours.toFixed(hours % 1 ? 1 : 0)}h` : ''
     const title = status === 'WO' ? `Weekly off: ${weeklyOffText}. ${row?.remarks || 'Entitlement is calculated when attendance is saved.'}` : holiday?.name || leave?.name || status
-    return { text: shift && status === 'Present' && payable === 0 ? 'A' : cellText(status, payable), cls, title, status, row, hoursText }
+    const punchTimes = attendanceTimeRange(row?.checkInTime, row?.checkOutTime)
+    const timesTitle = punchTimes ? `${title} · ${isPolicyTimedPresent(row?.remarks) ? 'Policy' : 'In/Out'} ${punchTimes}` : title
+    return { text: shift && status === 'Present' && payable === 0 ? 'A' : cellText(status, payable), cls, title: timesTitle, status, row, hoursText, punchTimes }
   }
   const missingCountFor = (employee: EmployeeMonthlyAttendance) => datesForEmployee(employee).filter((date) => !dailyByEmployee.get(employee.employeeId)?.has(date) && !defaultStatusFor(employee, date)).length
   const rowTone = (row: EmployeeMonthlyAttendance) => reviewStatus(row) === 'Ready' ? 'ready' : reviewStatus(row) === 'Missing attendance' ? 'warn' : 'danger'
@@ -680,7 +681,9 @@ export default function ManualAttendanceManager({ clientId, reviewMonth = '', on
       <div className={cellSelectionMode !== null ? 'attendance-calendar-grid cell-selection-mode' : 'attendance-calendar-grid'}>
         <table>
           <thead><tr><th className="employee-col">{t('Employee', 'कर्मचारी')}</th>{monthDays.map((date) => <th key={date}><button disabled={saving} type="button" className={bulkScope === 'date' && selectedBulkDate === date ? 'bulk-date-on' : ''} onClick={() => { setBulkScope('date'); setBulkDate(date) }}><b>{date.slice(8)}</b><em>{new Date(`${date}T00:00:00`).toLocaleDateString(calendarLocale, { month: 'short' })}</em><span>{new Date(`${date}T00:00:00`).toLocaleDateString(calendarLocale, { weekday: 'short' })}</span></button></th>)}</tr></thead>
-          <tbody>{filteredRows.map((row) => <tr key={row.employeeId} className={`attendance-grid-${rowTone(row)}`}><th className="employee-col"><div className="employee-cell"><strong>{row.employeeName}</strong><small>{row.employeeCode || 'No code'} {row.department ? `- ${row.department}` : ''}{row.attendanceGroupName ? ` / ${row.attendanceGroupName}` : ''}</small><span className="employee-attendance-line"><em className={`attendance-dot ${rowTone(row)}`} /><i>{reviewStatus(row)}</i><i>Pay {toNumber(row.payableDays).toFixed(1)}</i><i>LOP {toNumber(row.lopDays).toFixed(1)}</i><i>Miss {missingCountFor(row)}</i><button disabled={saving} type="button" className="row-apply" onClick={() => applyEmployeeRow(row)}>Apply row</button><button disabled={saving} type="button" className={cellSelectionMode === row.employeeId ? 'row-apply row-select-cells active' : 'row-apply row-select-cells'} onClick={() => toggleCellSelectionMode(row.employeeId)}>{cellSelectionMode === row.employeeId ? 'Selecting' : 'Select cells'}</button></span></div></th>{monthDays.map((date) => {
+          <tbody>{filteredRows.map((row) => <tr key={row.employeeId} className={`attendance-grid-${rowTone(row)}`}><th className="employee-col"><div className="employee-cell"><strong>{row.employeeName}</strong><small>{row.employeeCode || 'No code'} {row.department ? `- ${row.department}` : ''}{row.attendanceGroupName ? ` / ${row.attendanceGroupName}` : ''}</small>
+            {!!row.policyTimings?.length && <small title={t('Scheduled In/Out for the monthly total', 'मासिक कुल के लिए निर्धारित प्रवेश / प्रस्थान')}>{t('Monthly Present', 'मासिक उपस्थिति')} {row.presentDays} · {t('Policy', 'नीति')} {formatPolicyTimings(row.policyTimings)}</small>}
+            <span className="employee-attendance-line"><em className={`attendance-dot ${rowTone(row)}`} /><i>{reviewStatus(row)}</i><i>Pay {toNumber(row.payableDays).toFixed(1)}</i><i>LOP {toNumber(row.lopDays).toFixed(1)}</i><i>Miss {missingCountFor(row)}</i><button disabled={saving} type="button" className="row-apply" onClick={() => applyEmployeeRow(row)}>Apply row</button><button disabled={saving} type="button" className={cellSelectionMode === row.employeeId ? 'row-apply row-select-cells active' : 'row-apply row-select-cells'} onClick={() => toggleCellSelectionMode(row.employeeId)}>{cellSelectionMode === row.employeeId ? 'Selecting' : 'Select cells'}</button></span></div></th>{monthDays.map((date) => {
             const cell = gridCell(row, date)
             const outsideCycle = !isDateInEmployeeCycle(row, date)
             const editing = gridEdit?.employeeId === row.employeeId && gridEdit.date === date
@@ -688,7 +691,7 @@ export default function ManualAttendanceManager({ clientId, reviewMonth = '', on
             const selected = selectedCellKeys.has(attendanceCellKey(row.employeeId, date))
             return <td key={date} className={`${cell.cls}${selected ? ' cell-selected' : ''}`} data-tip={selected ? `Selected - ${cell.title}` : cell.title} aria-selected={selected} aria-disabled={outsideCycle} onClick={(event) => handleCellClick(event, row.employeeId, date)}>{editing ? <div className="attendance-cell-editor" onClick={(event) => event.stopPropagation()}>
               <SearchSelect disabled={saving} value={editStatus} onChange={(value) => updateGridStatus(row.employeeId, date, value)} options={statusOptions} />
-            </div> : <button type="button" className="attendance-cell-label" disabled={outsideCycle}><span>{cell.text}</span>{cell.hoursText && <small>{cell.hoursText}</small>}</button>}</td>
+            </div> : <button type="button" className="attendance-cell-label" title={cell.title} disabled={outsideCycle}><span>{cell.text}</span>{cell.punchTimes && <small className="attendance-punch-times">{cell.punchTimes}</small>}{cell.hoursText && <small>{cell.hoursText}</small>}</button>}</td>
           })}</tr>)}{!filteredRows.length && <tr><td colSpan={monthDays.length + 1}>{monthlyRows.length ? 'No employees match this review.' : reviewContext.accessScope === 'Client' ? 'No active employees found in your assigned client.' : 'No employees report to you.'}</td></tr>}</tbody>
         </table>
       </div>

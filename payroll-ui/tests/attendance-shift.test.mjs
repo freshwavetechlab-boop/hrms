@@ -6,12 +6,26 @@ import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 
 const compiled = ts.transpileModule(readFileSync(new URL('../src/shared/attendanceShift.ts', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.ESNext } }).outputText
-const { calculateReviewShift, resolveAttendanceShift, manualHalfDayAttendance } = await import('data:text/javascript;base64,' + Buffer.from(compiled).toString('base64'))
+const { attendanceTimeRange, calculateReviewShift, isPolicyTimedPresent, manualHalfDayAttendance, manualPresentTimes, resolveAttendanceShift } = await import('data:text/javascript;base64,' + Buffer.from(compiled).toString('base64'))
 const shift = { id: 1, clientId: 20, shiftCode: 'DAY', shiftName: 'Day', shiftType: 'Fixed', startTime: '09:00:00', endTime: '18:00:00', breakMinutes: 60, graceMinutes: 10, minimumFullDayHours: 8, minimumHalfDayHours: 4, isOvernight: false, isActive: true, effectiveFrom: '2026-09-01', effectiveTo: null }
 const context = (shifts = [shift]) => ({ settings: { clientId: 20, shiftId: 1, maximumHoursAllowedForFullDay: 12 }, shifts, employeeShiftIds: {} })
 
 test('both independently deployable frontends retain the canonical attendance rules', () => {
   execFileSync(process.execPath, [fileURLToPath(new URL('../../shared/sync-attendance-shift.mjs', import.meta.url)), '--check'])
+})
+
+test('manual Present uses the applicable policy times and preserves incomplete actual punches', () => {
+  const date = '2026-09-12'
+  const employeeId = 117
+  const data = context()
+  const scheduled = manualPresentTimes(data, employeeId, date, undefined, {})
+  assert.equal(attendanceTimeRange(scheduled.checkIn, scheduled.checkOut), '09:00–18:00')
+  assert.equal(isPolicyTimedPresent(scheduled.remarks), true)
+
+  const existing = { checkInTime: '09:13:00', checkOutTime: null, remarks: 'Machine attendance: Missing punch out' }
+  const recorded = manualPresentTimes(data, employeeId, date, existing, {})
+  assert.equal(attendanceTimeRange(recorded.checkIn, recorded.checkOut), '09:13–—')
+  assert.equal(isPolicyTimedPresent(recorded.remarks), false)
 })
 
 test('manual half day and saved no-punch half day survive repeated normalization without shift defaults', () => {

@@ -187,6 +187,9 @@ function RecruitmentDocumentRoster({ clientId, templates, onClose, onChanged, in
   }, [baseVisible, tableView])
   const ready = visible.filter(row => !row.documentIssues.length)
   const selectedRows = selectedRosterRows(visible, selected)
+  const selectedSentCount = selectedRows.filter(wasRosterOfferSent).length
+  const allSelectedSent = selectedSentCount > 0 && selectedSentCount === selectedRows.length
+  const showEmailSelected = canRelease && mailTab !== 'Sent' && !allSelectedSent
   const selectedEmailReady = selectedRows.filter(row => !wasRosterOfferSent(row) && canEmailRosterRow(row))
   const selectedReady = selectedRows.filter(rosterReleaseReady).map(row => row.id)
   const selectedJdRows = selectedRows.filter(row => row.values.positionTitle?.trim() && !jdLinks.some(link => link.rosterId === row.id))
@@ -299,11 +302,11 @@ function RecruitmentDocumentRoster({ clientId, templates, onClose, onChanged, in
         {canManageOffers && <Button disabled={busy || !selectedRows.length || !locations.length} onClick={() => { setLinkLocationId(undefined); setLinkOpen(true) }}>Set work location ({selectedRows.length})</Button>}
         {canManageOffers && <Button disabled={busy} onClick={() => setSignatureOpen(true)}>Signature &amp; stamp</Button>}
         {canRelease && <Button icon={<DownloadOutlined />} disabled={busy || !selectedReady.length} loading={busy && !edit && !linkOpen} onClick={() => void generate(selectedReady)}>Download offers ({selectedReady.length})</Button>}
-        {canRelease && mailTab !== 'Sent' && <Button type="primary" disabled={busy || loading || !selectedEmailReady.length || selectedEmailReady.length > 200} title="Email the current offer letter and document upload link." onClick={() => setMailRequest({ ids: selectedEmailReady.map(row => row.id), retryFailed: true })}>Email selected ({selectedEmailReady.length})</Button>}
+        {showEmailSelected && <Button type="primary" disabled={busy || loading || !selectedEmailReady.length || selectedEmailReady.length > 200} title="Email the current offer letter and document upload link." onClick={() => setMailRequest({ ids: selectedEmailReady.map(row => row.id), retryFailed: true })}>Email selected ({selectedEmailReady.length})</Button>}
       </Space><Space wrap className="document-roster-mobile-actions">
         <Button onClick={() => setMobileFilters(value => !value)}>Filters ({Number(!!group) + Number(!!workLocationFilter) + Number(!!search.trim())})</Button>
         <Button disabled={busy || !visible.length} onClick={() => setSelected(current => [...new Set([...current, ...visible.slice(0, 200).map(row => row.id)])].slice(0, 200))}>{visible.length > 200 ? 'Select first 200' : `Select all (${visible.length})`}</Button>
-        {canRelease && mailTab !== 'Sent' && <Button type="primary" disabled={busy || loading || !selectedEmailReady.length || selectedEmailReady.length > 200} onClick={() => setMailRequest({ ids: selectedEmailReady.map(row => row.id), retryFailed: true })}>Email selected ({selectedEmailReady.length})</Button>}
+        {showEmailSelected && <Button type="primary" disabled={busy || loading || !selectedEmailReady.length || selectedEmailReady.length > 200} onClick={() => setMailRequest({ ids: selectedEmailReady.map(row => row.id), retryFailed: true })}>Email selected ({selectedEmailReady.length})</Button>}
         <Dropdown trigger={['click']} menu={{ items: [
           { key: 'refresh', label: 'Refresh', onClick: () => void load() },
           ...(canImport ? [{ key: 'import', label: 'Import employee list', onClick: () => setImportOpen(true) }] : []),
@@ -317,7 +320,12 @@ function RecruitmentDocumentRoster({ clientId, templates, onClose, onChanged, in
         ] }}><Button disabled={busy}>More</Button></Dropdown>
       </Space></div>
     {canRelease && <Tabs className="document-roster-mail-tabs" activeKey={mailTab} onChange={key => setMailTab(key as RosterMailTab)} items={(['Not sent', 'Queued', 'Sent', 'Failed', 'All', ...(emailCounts.Unknown > 0 ? ['Unknown'] : [])] as RosterMailTab[]).map(tab => ({ key: tab, label: `${tab === 'Unknown' ? 'Check delivery' : tab} (${emailCounts[tab]})` }))} />}
-    <Alert type="info" showIcon message={canRelease ? `${selectedRows.length} selected in this view · ${selectedEmailReady.length} eligible for email review` : 'Review employee details and prepare offer letters'} description={canRelease ? 'Email selected checks each PDF and recipient before showing the send count.' : 'Preview the current letter from its row.'} />
+    <Alert type="info" showIcon message={!canRelease ? 'Review employee details and prepare offer letters' : allSelectedSent
+      ? `${selectedRows.length} selected · All previously emailed`
+      : `${selectedRows.length} selected in this view · ${selectedEmailReady.length} eligible for email review${selectedSentCount ? ` · ${selectedSentCount} previously emailed` : ''}`}
+      description={!canRelease ? 'Preview the current letter from its row.' : allSelectedSent || mailTab === 'Sent'
+        ? 'Use Resend on an eligible employee’s row in the Sent tab.' : 'Email selected checks each PDF and recipient before showing the send count.'}
+      action={canRelease && allSelectedSent && mailTab !== 'Sent' && <Button type="primary" size="small" disabled={busy || loading} onClick={() => setMailTab('Sent')}>Open Sent</Button>} />
     {locationError && <Alert type="warning" showIcon message={locationError} />}
     {jdError && <Alert type="warning" showIcon message={jdError} />}
     {canRelease && selectedRows.some(row => !row.workLocationId) && <Alert type="warning" showIcon message="Link a work location before emailing the selected unlinked profiles." />}

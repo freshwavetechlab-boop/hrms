@@ -45,7 +45,22 @@ WHERE (@EmployeeId IS NULL OR e.Id=@EmployeeId) AND (@ManagerId IS NULL OR e.Rep
             policies, roster, integration.DefaultShiftIds, standard);
     }
 
-    public AttendanceSettings Resolve(int employeeId, DateTime date)
+    public AttendanceSettings Resolve(int employeeId, DateTime date) => Resolve(employeeId, date, displayMonthlyTiming: false);
+
+    internal IReadOnlyList<AttendancePolicyTiming> MonthlyTimings(int employeeId, string month, int startDay, int endDay)
+    {
+        var (start, end) = MonthlyPayrollCalendar.CycleRange(month, startDay, endDay);
+        var timings = new HashSet<AttendancePolicyTiming>();
+        for (var date = start; date <= end; date = date.AddDays(1))
+        {
+            var shift = Resolve(employeeId, date, displayMonthlyTiming: true);
+            if (shift.ResolutionError is null && shift.CheckInTime != shift.CheckOutTime)
+                timings.Add(new(shift.CheckInTime, shift.CheckOutTime));
+        }
+        return timings.OrderBy(timing => timing.CheckIn).ThenBy(timing => timing.CheckOut).ToArray();
+    }
+
+    private AttendanceSettings Resolve(int employeeId, DateTime date, bool displayMonthlyTiming)
     {
         bool Effective(AttendanceShift shift) => shift.IsActive && shift.EffectiveFrom.Date <= date.Date
             && (shift.EffectiveTo is null || shift.EffectiveTo.Value.Date >= date.Date);
@@ -54,7 +69,7 @@ WHERE (@EmployeeId IS NULL OR e.Id=@EmployeeId) AND (@ManagerId IS NULL OR e.Rep
         var policy = matched.FirstOrDefault();
         AttendanceSettings Missing(string message) => new() { ClientId = settings.ClientId, Rules = settings.Rules, ResolutionError = $"Employee {employeeId}, {date:yyyy-MM-dd}: {message}" };
         if (matched.Length > 1 && matched.Any(p => p.AttendanceMode != "Legacy")) return Missing("multiple attendance policies apply. Resolve employee policy coverage.");
-        if (policy?.AttendanceMode == "Monthly") return new() { ClientId = settings.ClientId, Rules = settings.Rules, ResolutionError = "Monthly attendance policy does not accept punch-based calculation. Use monthly attendance entry." };
+        if (policy?.AttendanceMode == "Monthly" && !displayMonthlyTiming) return new() { ClientId = settings.ClientId, Rules = settings.Rules, ResolutionError = "Monthly attendance policy does not accept punch-based calculation. Use monthly attendance entry." };
         var roster = (rosterByEmployee.GetValueOrDefault(employeeId) ?? []).Where(a => a.Applies(date)).ToArray();
         if (roster.Length > 0 && policy?.AttendanceMode != "Punch") return Missing("roster assignment has no matching punch-based attendance policy.");
         if (roster.Length > 1) return Missing("overlapping shift assignments. Correct the roster.");

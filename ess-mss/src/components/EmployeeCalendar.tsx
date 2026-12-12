@@ -13,6 +13,7 @@ type Props = CalendarData & {
     label: (day: CalendarDayInfo) => string
     description: (day: CalendarDayInfo) => string
     badge?: (day: CalendarDayInfo) => string | undefined
+    detail?: (day: CalendarDayInfo) => string | undefined
     tone?: (day: CalendarDayInfo) => string
   }
 }
@@ -30,13 +31,14 @@ export function EmployeeCalendar({ month, requests, holidays, daily, onSelect, p
       const pending = presentation && item?.leave && /^pending/i.test(item.leave.status)
       const description = presentation && item ? presentation.description(item) : undefined
       const badge = presentation && item ? presentation.badge?.(item) : undefined
+      const detail = presentation && item ? presentation.detail?.(item) : undefined
       return <button type="button" className={`calendar-day ${item?.holiday ? 'holiday' : ''} ${item?.leave ? 'leave' : ''} ${item?.status.toLowerCase().replace(/\s+/g, '-') || ''}${pending ? ' leave-pending' : ''}`}
         key={index} onClick={() => item && onSelect(item)} disabled={!item} aria-hidden={presentation && !item ? true : undefined}
         aria-current={item && item.date === presentation?.today ? 'date' : undefined}
         aria-pressed={presentation && item ? item.date === presentation.selectedDate : undefined}
         aria-label={description} title={description} data-tone={presentation && item ? presentation.tone?.(item) : undefined}
         style={presentation && item ? { '--ph-day-index': index } as CSSProperties : undefined}>
-        {item && <><b>{day}</b>{badge && <span className="ph-calendar-day-badge" aria-hidden="true">{badge}</span>}<small>{presentation ? presentation.label(item) : item.label}</small></>}
+        {item && <><b>{day}</b>{badge && <span className="ph-calendar-day-badge" aria-hidden="true">{badge}</span>}<small>{presentation ? presentation.label(item) : item.label}</small>{detail && <small>{detail}</small>}</>}
       </button>
     })}
   </div>

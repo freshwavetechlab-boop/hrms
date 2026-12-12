@@ -19,12 +19,13 @@ const text = node => Array.isArray(node) ? node.map(text).join(' ') : typeof nod
 
 // Actual PayRunsPanel hooks and command construction; API services are synthetic
 // transports and no application, payroll worker or database is started.
-function mount({ runs = [], adjustments = [], bonusOptions = [], reconciliationResults = [], searchParams = '', auth = { user: { id: 9, clientId: null, isActive: true, roles: ['super_admin'], permissions: ['payroll.run', 'security.manage'] } }, extraPolicy = false, missingAttendance = [], locationIssues = {}, workspaceResult, defaultOnly = false, defaultReadError = '', actionResult } = {}) {
+function mount({ runs = [], adjustments = [], bonusOptions = [], reconciliationResults = [], searchParams = '', auth = { user: { id: 9, clientId: null, isActive: true, roles: ['super_admin'], permissions: ['payroll.run', 'security.manage'] } }, extraPolicy = false, missingAttendance = [], missingAttendanceByPeriod = {}, locationIssues = {}, workspaceResult, defaultOnly = false, defaultReadError = '', actionResult } = {}) {
   const slots = [], effects = [], detailRequests = [], creates = [], retries = [], forbiddenWrites = [], locationReads = []
   const employees = [employee(1), employee(2), employee(3, 8, 30), ...(extraPolicy ? [employee(4, 7, 20)] : [])]
   const groups = [...(defaultOnly ? [] : [group(11, 7, 'P1', [1, 2])]), group(21, 8, 'P3', [3]), ...(extraPolicy ? [group(12, 7, 'P2', [4])] : [])]
   const clients = [{ id: 7, name: 'Client 7', code: 'C007', isActive: true }, { id: 8, name: 'Client 8', code: 'C008', isActive: true }]
   const locations = [{ id: 10, clientId: 7, name: 'HQ', isActive: true }, { id: 20, clientId: 7, name: 'Site', isActive: true }, { id: 30, clientId: 8, name: 'Other client HQ', isActive: true }]
+  const attendanceRows = (clientId, month) => employees.filter(row => row.clientId === clientId && !(missingAttendanceByPeriod[month] ?? missingAttendance).includes(row.id)).map(row => ({ employeeId: row.id, employeeCode: row.employeeCode, employeeName: `${row.firstName} ${row.lastName}`, month, workingDays: 31, presentDays: 31, payableDays: 31, lopDays: 0, remarks: '', sourceType: 'Monthly' }))
   const cache = new Map()
   const bonusPreferences = new Map()
   let cursor = 0, dirty = true, tree
@@ -68,7 +69,8 @@ function mount({ runs = [], adjustments = [], bonusOptions = [], reconciliationR
       getDefaultPayrollAttendancePolicyResult: async clientId => defaultReadError ? { ok: false, error: defaultReadError } : ({ ok: true, data: {
         clientId, isConfigured: true, workWeek: 'Saturday-Sunday off', attendanceCycleStartDay: 1, attendanceCycleEndDay: 31,
       } }),
-      getMonthlyAttendance: async (clientId, month) => employees.filter(row => row.clientId === clientId && !missingAttendance.includes(row.id)).map(row => ({ employeeId: row.id, employeeCode: row.employeeCode, employeeName: `${row.firstName} ${row.lastName}`, month, workingDays: 31, presentDays: 31, payableDays: 31, lopDays: 0, remarks: '', sourceType: 'Monthly' })),
+      getMonthlyAttendance: async (clientId, month) => attendanceRows(clientId, month),
+      getMonthlyAttendanceResult: async (clientId, month) => ({ ok: true, data: attendanceRows(clientId, month) }),
     }
     if (request === '../services/payrollLocationService') return { getPayrollLocationAttendance: async (clientId, month, policyBatchId, groupIds) => {
       locationReads.push({ clientId, month, policyBatchId, groupIds })
@@ -191,6 +193,7 @@ test('Attendance & leave names the selected employee and surfaces the salary-tem
   const message = 'Review the effective salary template; no template was guessed.'
   const h = mount({ missingAttendance: [1], locationIssues: { 1: message } })
   await flush(h)
+  h.picker().onChange([1]); await flush(h)
   const attendance = h.journey().steps.find(step => step.id === 'attendance')
   const summary = h.checklist(attendance.content, props => Array.isArray(props.blockers))
   assert.equal(attendance.state, 'blocked')
@@ -407,6 +410,25 @@ test('clearing the first-screen selection never queues the whole roster', async 
   assert.deepEqual(h.picker().includedIds, [])
   assert.ok(!h.action() || h.action().disabled)
   h.action()?.onClick(); await flush(h)
+  assert.equal(h.creates.length, 0)
+  assert.deepEqual(h.forbiddenWrites, [])
+})
+
+test('Regular Run defaults to payroll-ready employees in each period and location without starting payroll', async () => {
+  const h = mount({ defaultOnly: true, missingAttendanceByPeriod: { '2026-10': [1], '2026-11': [2], '2026-12': [1, 2] } })
+  await flush(h)
+  assert.deepEqual(h.picker().includedIds, [2])
+  assert.equal(h.picker().payrollReadyCount, 1)
+  h.picker().onSelectPayrollReady(); await flush(h)
+  assert.deepEqual(h.picker().includedIds, [2])
+
+  h.location().onChange(10); await flush(h)
+  assert.deepEqual(h.picker().includedIds, [])
+  const changeMonth = value => h.one(props => props.type === 'month').onChange({ target: { value } })
+  changeMonth('2026-11'); await flush(h)
+  assert.deepEqual(h.picker().includedIds, [1])
+  changeMonth('2026-12'); await flush(h)
+  assert.deepEqual(h.picker().includedIds, [])
   assert.equal(h.creates.length, 0)
   assert.deepEqual(h.forbiddenWrites, [])
 })

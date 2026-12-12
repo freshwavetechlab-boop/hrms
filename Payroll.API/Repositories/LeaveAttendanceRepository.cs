@@ -902,7 +902,7 @@ WHERE b.client_id=@ClientId
         };
     }
 
-    public async Task<IEnumerable<EmployeeMonthlyAttendance>> GetMonthlyAttendanceAsync(int clientId, string month, int? workLocationId = null, int? reportingManagerUserId = null, bool includeBeforeJoiningDate = false, bool includePresentCalculation = false)
+    public async Task<IEnumerable<EmployeeMonthlyAttendance>> GetMonthlyAttendanceAsync(int clientId, string month, int? workLocationId = null, int? reportingManagerUserId = null, bool includeBeforeJoiningDate = false, bool includePresentCalculation = false, bool includePolicyTiming = false)
     {
         if (!MonthlyPayrollCalendar.TryGetDays(month, out _)) return [];
         await using var connection = CreateConnection();
@@ -946,6 +946,16 @@ ORDER BY e.FirstName, e.LastName, e.EmployeeCode;", new { ClientId = clientId, M
         var scheduledPayable = await WeeklyOffAttendanceService.ReadScheduledPayableDaysAsync(connection, null, clientId, datedDivisors);
         if (includePresentCalculation)
             await WeeklyOffAttendanceService.AddMonthlyPresentCalculationAsync(connection, clientId, month, monthlyRows, includeBeforeJoiningDate);
+        if (includePolicyTiming)
+        {
+            var manualRows = monthlyRows.Where(row => row.PresentDays > 0 && MonthlyPayrollCalendar.IsManualMonthly(row.SourceType)).ToList();
+            if (manualRows.Count > 0)
+            {
+                var resolver = await AttendanceShiftResolver.LoadAsync(connection, null, clientId, reportingManagerUserId: reportingManagerUserId);
+                foreach (var row in manualRows)
+                    row.PolicyTimings = resolver.MonthlyTimings(row.EmployeeId, month, row.AttendanceCycleStartDay ?? 1, row.AttendanceCycleEndDay ?? 31);
+            }
+        }
         foreach (var row in monthlyRows)
         {
             var cycleDays = MonthlyPayrollCalendar.CycleDays(month, row.AttendanceCycleStartDay ?? 1, row.AttendanceCycleEndDay ?? 31);
@@ -1071,7 +1081,7 @@ AND status='Active' AND configuration_effective_from<=LAST_DAY(CONCAT(@Month,'-0
 VALUES (@ClientId, @EmployeeId, @Month, @WorkingDays, @PresentDays, @PayableDays, @LopDays, @SourceType, @Remarks)
 ON DUPLICATE KEY UPDATE working_days=VALUES(working_days), present_days=VALUES(present_days), payable_days=VALUES(payable_days), lop_days=VALUES(lop_days), source_type=VALUES(source_type), remarks=VALUES(remarks);", rows, transaction);
         await transaction.CommitAsync();
-        return (await GetMonthlyAttendanceAsync(request.ClientId, request.Month), null);
+        return (await GetMonthlyAttendanceAsync(request.ClientId, request.Month, includePolicyTiming: true), null);
     }
 
     public async Task<IEnumerable<EmployeeDailyAttendance>> GetDailyAttendanceAsync(int clientId, int employeeId, string month)

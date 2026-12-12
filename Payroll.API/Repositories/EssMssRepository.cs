@@ -1011,6 +1011,15 @@ check_in_time AS CheckInTime,check_out_time AS CheckOutTime,total_hours AS Total
 FROM employee_daily_attendance
 WHERE client_id=@ClientId AND employee_id=@EmployeeId AND attendance_date BETWEEN @FromDate AND @ToDate
 ORDER BY attendance_date;", new { identity.ClientId, EmployeeId = employeeId, FromDate = fromDate, ToDate = toDate });
+        var presentDays = await db.QuerySingleOrDefaultAsync<decimal?>(@"SELECT present_days FROM employee_monthly_attendance
+WHERE client_id=@ClientId AND employee_id=@EmployeeId AND attendance_month=@Month AND source_type IN ('Monthly', @OverrideSource) AND present_days>0",
+            new { identity.ClientId, EmployeeId = employeeId, Month = month, SalaryDivisorRules.OverrideSource });
+        EssMonthlyAttendanceTiming? monthlyTiming = null;
+        if (presentDays is decimal days)
+        {
+            var resolver = await AttendanceShiftResolver.LoadAsync(db, null, identity.ClientId, employeeId);
+            monthlyTiming = new(days, resolver.MonthlyTimings(employeeId, month, policy?.AttendanceCycleStartDay ?? 1, policy?.AttendanceCycleEndDay ?? 31));
+        }
         return new EssAttendancePeriodResponse
         {
             Scope = normalizedScope,
@@ -1019,7 +1028,8 @@ ORDER BY attendance_date;", new { identity.ClientId, EmployeeId = employeeId, Fr
             ToDate = toDate,
             CycleAvailable = policy is not null,
             Policy = policy,
-            Records = records
+            Records = records,
+            MonthlyTiming = monthlyTiming
         };
     }
     public async Task<IEnumerable<EssHoliday>> GetHolidaysAsync(int? clientId, string month)

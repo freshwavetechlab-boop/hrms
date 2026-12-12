@@ -18,6 +18,21 @@ public class AttendanceSchedulingTests
     private static AttendanceShiftResolver Resolver(AttendanceShift shift, EmployeeShiftPolicy? policy = null, params AttendanceShiftAssignment[] roster) =>
         new(new() { ClientId = 20, ShiftId = 1 }, [shift, Shift(2)], new Dictionary<int, int>(), [policy ?? Policy()], roster);
 
+    [Fact]
+    public void Monthly_policy_has_display_timings_without_permitting_punch_calculation()
+    {
+        var shift = Shift();
+        shift.StartTime = TimeSpan.FromHours(9);
+        shift.EndTime = TimeSpan.FromHours(17);
+        shift.EffectiveFrom = new DateTime(2026, 10, 1);
+        var policy = Policy();
+        policy.AttendanceMode = "Monthly";
+        var resolver = Resolver(shift, policy);
+
+        Assert.Equal(new AttendancePolicyTiming(shift.StartTime.Value, shift.EndTime.Value), Assert.Single(resolver.MonthlyTimings(10, "2026-10", 1, 31)));
+        Assert.NotNull(resolver.Resolve(10, Day).ResolutionError);
+    }
+
     [Theory]
     [InlineData(6, 14, 8, 1)]
     [InlineData(13, 21, 8, 1)]

@@ -4,7 +4,7 @@ import { attendanceCellSelectionKey } from '../utils/attendanceCellSelection'
 import './AttendanceCalendarGrid.css'
 import PageFooterPortal from './layout/PageFooterPortal'
 
-export type AttendanceCalendarCell = { text: string; cls?: string; title?: string; hoursText?: string }
+export type AttendanceCalendarCell = { text: string; cls?: string; title?: string; hoursText?: string; punchTimes?: string }
 type Props<T> = {
   rows: T[]
   dates: string[]
@@ -112,10 +112,10 @@ export default function AttendanceCalendarGrid<T>(p: Props<T>) {
           const cellKey = attendanceCellSelectionKey(p.getRowKey(row), date)
           return <td key={date} ref={element => { if (element) cells.current.set(cellKey, element); else cells.current.delete(cellKey) }} tabIndex={!disabled && cellKey === rovingKey ? 0 : -1}
             className={`${cell.cls || ''}${selected ? ' cell-selected' : ''}`} data-tip={selected ? `Selected - ${cell.title || cell.text}` : cell.title || cell.text}
-            aria-selected={selected} aria-disabled={disabled || undefined} aria-label={`${p.getRowKey(row)} ${date} ${cell.text}`}
+            aria-selected={selected} aria-disabled={disabled || undefined} aria-label={`${p.getRowKey(row)} ${date} ${cell.punchTimes ? cell.title : cell.text}`}
             onFocus={() => { if (!disabled) setTabKey(cellKey) }} onClick={event => { if (!disabled) p.onCellClick(event, row, date) }} onKeyDown={event => keyDown(event, row, date)} onPaste={event => paste(event, row, date)} onCopy={event => copy(event, row, date)}>
             {p.isEditing?.(row, date) ? <div className="attendance-cell-editor" onClick={event => event.stopPropagation()}>{p.renderEditor?.(row, date)}</div>
-              : <button type="button" tabIndex={-1} disabled={disabled} className="attendance-cell-label" title={cell.title || cell.text}><span>{cell.text}</span>{cell.hoursText && <small>{cell.hoursText}</small>}</button>}
+              : <button type="button" tabIndex={-1} disabled={disabled} className="attendance-cell-label" title={cell.title || cell.text}><span>{cell.text}</span>{cell.punchTimes && <small className="attendance-punch-times">{cell.punchTimes}</small>}{cell.hoursText && <small>{cell.hoursText}</small>}</button>}
           </td>
         })}
       </tr>)}{!p.rows.length && <tr><td colSpan={p.dates.length + 1}>{p.emptyText || 'No employees match this review.'}</td></tr>}</tbody>

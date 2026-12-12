@@ -35,6 +35,33 @@ export function resolveAttendanceShift(context: ShiftContext, employeeId: number
   return find(context.employeeShiftIds?.[employeeId]) ?? find(context.settings.shiftId)
 }
 
+export type AttendancePolicyTiming = { checkIn: string; checkOut: string }
+type PunchTimes = { checkInTime?: string | null; checkOutTime?: string | null; remarks?: string }
+const manualTimingRemark = 'Policy timings (manual Present)'
+
+export function manualPresentTimes(context: ShiftContext & { settings: { checkInTime: string; checkOutTime: string } }, employeeId: number, date: string, existing: PunchTimes | undefined, patch: PunchTimes) {
+  const remarks = existing?.remarks || ''
+  const checkIn = patch.checkInTime !== undefined ? patch.checkInTime : existing?.checkInTime
+  const checkOut = patch.checkOutTime !== undefined ? patch.checkOutTime : existing?.checkOutTime
+  if (patch.checkInTime !== undefined || patch.checkOutTime !== undefined || existing?.checkInTime || existing?.checkOutTime || /^(Mobile Punch|Machine attendance):/i.test(remarks))
+    return { checkIn, checkOut, remarks }
+  const shift = resolveAttendanceShift(context, employeeId, date)
+  const start = shift ? shift.startTime : !hasExplicitAttendancePolicy(context, employeeId) ? context.settings.checkInTime : null
+  const end = shift ? shift.endTime : !hasExplicitAttendancePolicy(context, employeeId) ? context.settings.checkOutTime : null
+  if (!start || !end || start === end) return { checkIn, checkOut, remarks }
+  return { checkIn: start, checkOut: end, remarks: remarks ? `${remarks} | ${manualTimingRemark}` : manualTimingRemark }
+}
+
+export const isPolicyTimedPresent = (remarks?: string) => remarks?.includes(manualTimingRemark) ?? false
+
+export function attendanceTimeRange(checkIn?: string | null, checkOut?: string | null) {
+  return checkIn || checkOut ? `${checkIn?.slice(0, 5) || '—'}–${checkOut?.slice(0, 5) || '—'}` : ''
+}
+
+export function formatPolicyTimings(timings?: readonly AttendancePolicyTiming[]) {
+  return timings?.map(timing => attendanceTimeRange(timing.checkIn, timing.checkOut)).join(' / ') ?? ''
+}
+
 // Shared admin/MSS preview. The API calculator remains authoritative when saving.
 export function calculateReviewShift(context: ShiftContext, employeeId: number, date: string, checkIn?: string | null, checkOut?: string | null) {
   const shift = resolveAttendanceShift(context, employeeId, date)

@@ -1,4 +1,4 @@
-import { calculateReviewShift, resolveAttendanceShift, manualHalfDayAttendance, manualHalfDayStatus, hasExplicitAttendancePolicy } from '../shared/attendanceShift'
+import { attendanceTimeRange, calculateReviewShift, isPolicyTimedPresent, manualHalfDayAttendance, manualHalfDayStatus, manualPresentTimes, resolveAttendanceShift } from '../shared/attendanceShift'
 import { hasReviewedExtraPaidUnits, monthlyAttendanceHasIssue } from '../utils/reviewedExtraPaidUnits'
 import { usePayrollNativeTool, usePayrollNativeState } from './agentic/PayrollAgenticBridge'
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
@@ -377,16 +377,15 @@ function AttendanceCalendar({ clientId, group = null, useDefaultPolicy = false, 
     const normalized = normalizeStatus(status)
     const manual = manualHalfDayAttendance(normalized, patch)
     if (manual) return { id: existing?.id ?? 0, clientId, employeeId, attendanceDate: date, ...manual, remarks: existing?.remarks || '' }
-    const shift = resolveAttendanceShift(reviewContext, employeeId, date)
-    const explicit = hasExplicitAttendancePolicy(reviewContext, employeeId)
-    const checkIn = normalized === 'Present' ? apiTime(patch.checkInTime !== undefined ? patch.checkInTime : existing?.checkInTime || (explicit ? null : shift?.startTime || settings.checkInTime)) : null
-    const checkOut = normalized === 'Present' ? apiTime(patch.checkOutTime !== undefined ? patch.checkOutTime : existing?.checkOutTime || (explicit ? null : shift?.endTime || settings.checkOutTime)) : null
+    const times = normalized === 'Present' ? manualPresentTimes(reviewContext, employeeId, date, existing, patch) : null
+    const checkIn = apiTime(times?.checkIn)
+    const checkOut = apiTime(times?.checkOut)
     const calculated = normalized === 'Present' ? calculateReviewShift(reviewContext, employeeId, date, checkIn, checkOut) : null
     const hours = normalized === 'Present' ? calculated?.hours ?? hoursBetween(checkIn, checkOut) : 0
     // A saved weekly off already includes the server's dated entitlement rule.
     const savedWeeklyOff = normalized === 'WO' && existing?.status === 'WO' ? existing.payableValue : undefined
     const payableValue = savedWeeklyOff ?? calculated?.payable ?? patch.payableValue ?? payableForStatus(normalized, hours, Boolean(checkIn && checkOut))
-    return { id: existing?.id ?? 0, clientId, employeeId, attendanceDate: date, status: normalized, payableValue: Math.max(0, Math.min(1, payableValue)), checkInTime: checkIn, checkOutTime: checkOut, totalHours: hours, remarks: existing?.remarks || '' }
+    return { id: existing?.id ?? 0, clientId, employeeId, attendanceDate: date, status: normalized, payableValue: Math.max(0, Math.min(1, payableValue)), checkInTime: checkIn, checkOutTime: checkOut, totalHours: hours, remarks: times?.remarks ?? existing?.remarks ?? '' }
   }
   const cellText = (status: string, payableValue: number) => status === manualHalfDayStatus ? 'P.5' : status === 'Present' ? payableValue === 0.5 ? 'P.5' : 'P' : payableValue === 0.5 ? `${status}.5` : status
   const gridCell = (employee: EmployeeMonthlyAttendance, date: string) => {
@@ -405,7 +404,9 @@ function AttendanceCalendar({ clientId, group = null, useDefaultPolicy = false, 
     const weeklyOffText = !row || !row.id && !row.locationSource || dirtyCellKeys.has(attendanceCellKey(employee.employeeId, date)) ? 'On save' : row.locationSource?.reviewRequired || weeklyOffPending ? 'Review' : payable > 0 ? 'Paid' : 'Unpaid'
     const hoursText = status === 'WO' ? weeklyOffText : status === 'Present' && hours > 0 ? `${hours.toFixed(hours % 1 ? 1 : 0)}h` : ''
     const title = row?.locationSource ? `${status === 'WO' ? `Weekly off: ${weeklyOffText}. ` : ''}Saved location attendance. Edit the location calendar to preserve the breakup.${row.locationSource.reviewRequired ? ' Review the saved source/policy.' : ''}` : status === 'WO' ? `Weekly off: ${weeklyOffText}. ${row?.remarks || 'Entitlement is calculated when attendance is saved.'}` : holiday?.name || leave?.name || status
-    return { text: shift && status === 'Present' && payable === 0 ? 'A' : cellText(status, payable), cls, title, status, row, hoursText }
+    const punchTimes = attendanceTimeRange(row?.checkInTime, row?.checkOutTime)
+    const timesTitle = punchTimes ? `${title} · ${isPolicyTimedPresent(row?.remarks) ? 'Policy' : 'In/Out'} ${punchTimes}` : title
+    return { text: shift && status === 'Present' && payable === 0 ? 'A' : cellText(status, payable), cls, title: timesTitle, status, row, hoursText, punchTimes }
   }
   const missingCountFor = (employee: EmployeeMonthlyAttendance) => monthDays.filter((date) => !normalizeStatus(dailyByEmployee.get(employee.employeeId)?.get(date)?.status) && !defaultStatusFor(employee, date)).length
   const rowTone = (row: EmployeeMonthlyAttendance) => calendarReviewStatus(row) === 'Ready' ? 'ready' : calendarReviewStatus(row) === 'Missing attendance' ? 'warn' : 'danger'

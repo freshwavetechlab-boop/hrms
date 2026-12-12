@@ -8,6 +8,7 @@ import AttendanceApprovalNotice from './AttendanceApprovalNotice'
 import AttendancePayrollNavigation, { type AttendancePayrollNavigate } from './AttendancePayrollNavigation'
 import { PageHeaderPortal } from './layout/AppPageHeader'
 import { getMonthlyAttendanceResult, saveMonthlyAttendance } from '../services/leaveAttendanceService'
+import { formatPolicyTimings } from '../shared/attendanceShift'
 import { simulateSavedEmployeeSalary } from '../services/payrollCalculationService'
 import type { LocationAttendanceRow } from '../services/payrollLocationService'
 import type { EmployeeMonthlyAttendance } from '../types/payroll'
@@ -535,7 +536,10 @@ export default function MonthlyAttendanceInputs(p: Props) {
       { key: 'workLocationId', label: 'Location', width: 180, value: locationName },
       { key: 'salaryTemplate', label: 'Salary template', width: 260, value: row => metadata(row.employeeId)?.employeeTemplateName || metadata(row.employeeId)?.templateName, wrap: true },
       { key: 'workingDays', label: 'Payroll days', width: 130, value: row => payrollDaysForRow(row) ?? '', render: row => dayCell(row, 'payrollDaysOverride') },
-      { key: 'presentDays', label: 'Present', width: 130, wrap: true, render: row => dayCell(row, 'presentDays') },
+      { key: 'presentDays', label: 'Present', width: 150, wrap: true, render: row => {
+        const timings = formatPolicyTimings(row.policyTimings)
+        return <>{dayCell(row, 'presentDays')}{timings && <small title="Scheduled In/Out for the monthly total">Policy {timings}</small>}</>
+      } },
       { key: 'payableDays', label: 'Payable', width: 130, wrap: true, render: row => dayCell(row, 'payableDays') },
       { key: 'status', label: 'Status / next step', width: 280, wrap: true, value: rowStatus,
         render: row => <Tag title={cellSaves[row.employeeId]?.message || dayLimitIssue(row) || undefined} color={cellSaves[row.employeeId]?.status === 'error' ? 'error' : cellSaves[row.employeeId]?.status === 'saving' ? 'processing' : cellSaves[row.employeeId]?.status === 'saved' ? 'success' : dayLimitIssue(row) || row.presentDays == null || row.workingDays <= 0 ? 'gold' : undefined}>{rowStatus(row)}</Tag> },
