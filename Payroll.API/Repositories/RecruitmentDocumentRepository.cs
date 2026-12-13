@@ -78,13 +78,14 @@ CREATE TABLE IF NOT EXISTS recruitment_document_roster_audit (
         var rows = (await db.QueryAsync<RecruitmentDocumentRosterRow>($"""
 SELECT r.Id,r.ClientId,r.CandidateId,r.TemplateId,r.WorkLocationId,r.OfferNumber,r.SourceGroup,r.SourceFileName,r.SourceSheetName,r.SourceRow,CAST(r.ValuesJson AS CHAR) ValuesJson,
  {RecruitmentTalentRepository.CurrentCandidateResumeSql} ResumeAttachmentPublicId,
- (SELECT MAX(ReleasedAt) FROM recruitment_document_roster_releases rr WHERE rr.RosterId=r.Id AND rr.ClientId=r.ClientId) ReleasedAt,
- COALESCE((SELECT InputsHash FROM recruitment_document_roster_releases rr WHERE rr.RosterId=r.Id AND rr.ClientId=r.ClientId ORDER BY ReleasedAt DESC,Id DESC LIMIT 1),'') ReleasedInputsHash,
- COALESCE((SELECT TemplateHash FROM recruitment_document_roster_releases rr WHERE rr.RosterId=r.Id AND rr.ClientId=r.ClientId ORDER BY ReleasedAt DESC,Id DESC LIMIT 1),'') ReleasedTemplateHash,
- COALESCE((SELECT LocationHash FROM recruitment_document_roster_releases rr WHERE rr.RosterId=r.Id AND rr.ClientId=r.ClientId ORDER BY ReleasedAt DESC,Id DESC LIMIT 1),'') ReleasedLocationHash,
+ lastRelease.Id LatestReleaseId,lastRelease.ReleasedAt,COALESCE(lastRelease.InputsHash,'') ReleasedInputsHash,
+ COALESCE(lastRelease.TemplateHash,'') ReleasedTemplateHash,COALESCE(lastRelease.LocationHash,'') ReleasedLocationHash,
  t.TemplateName,c.CandidateCode,TRIM(CONCAT(c.FirstName,' ',c.LastName)) CandidateName,c.Email,c.Phone,c.ProfileStatus,COALESCE(r.EmployeeId,c.EmployeeId) EmployeeId,
  COALESCE((SELECT EmployeeCode FROM employees e WHERE e.Id=COALESCE(r.EmployeeId,c.EmployeeId) AND e.ClientId=r.ClientId),'') EmployeeCode
 FROM recruitment_document_roster r JOIN recruitment_candidates c ON c.Id=r.CandidateId AND c.ClientId=r.ClientId
+LEFT JOIN recruitment_document_roster_releases lastRelease ON lastRelease.Id=(
+ SELECT releaseRow.Id FROM recruitment_document_roster_releases releaseRow
+ WHERE releaseRow.RosterId=r.Id AND releaseRow.ClientId=r.ClientId ORDER BY releaseRow.ReleasedAt DESC,releaseRow.Id DESC LIMIT 1)
 LEFT JOIN recruitment_templates t ON t.Id=r.TemplateId WHERE r.ClientId=@ClientId ORDER BY r.SourceGroup,r.SourceFileName,r.SourceRow,r.Id
 """, new { ClientId = clientId })).ToList();
         var templates = (await db.QueryAsync<RecruitmentTemplate>("SELECT * FROM recruitment_templates WHERE ClientId IN (0,@ClientId)", new { ClientId = clientId })).ToDictionary(t => t.Id);

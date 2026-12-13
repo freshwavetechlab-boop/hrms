@@ -625,24 +625,20 @@ Status='Submitted',SubmittedAtUtc=UTC_TIMESTAMP(6),UpdatedAtUtc=UTC_TIMESTAMP(6)
 
     private static async Task ProjectSubmissionToCandidateAsync(MySqlConnection db, MySqlTransaction transaction, long submissionId, long candidateId)
     {
-        var values = (await db.QueryAsync<SemanticProjectionRow>(@"SELECT COALESCE(
- (SELECT semantic.SemanticCode FROM form_field_semantic_mappings mapping
-  JOIN form_semantic_attributes semantic ON semantic.Id=mapping.SemanticAttributeId AND semantic.IsActive=TRUE
-  WHERE mapping.FieldId=fieldRow.Id ORDER BY mapping.SemanticAttributeId LIMIT 1),fieldRow.StableFieldCode) SemanticCode,
+        var values = (await db.QueryAsync<SemanticProjectionRow>(@"SELECT fieldRow.Id FieldId,fieldRow.IsActive,fieldRow.StableFieldCode,
+COALESCE(semantic.SemanticCode,fieldRow.StableFieldCode) SemanticCode,COALESCE(semantic.IsActive,FALSE) SemanticIsActive,
 valueRow.TextValue,valueRow.IntegerValue,valueRow.DecimalValue
 FROM form_submission_values valueRow
 JOIN form_fields fieldRow ON fieldRow.Id=valueRow.FieldId
-WHERE valueRow.SubmissionId=@SubmissionId",
+LEFT JOIN form_field_semantic_mappings mapping ON mapping.FieldId=fieldRow.Id
+LEFT JOIN form_semantic_attributes semantic ON semantic.Id=mapping.SemanticAttributeId
+WHERE valueRow.SubmissionId=@SubmissionId
+ORDER BY fieldRow.Id,mapping.SemanticAttributeId",
             new { SubmissionId = submissionId }, transaction)).ToList();
         if (values.Count == 0) return;
-        SemanticProjectionRow? Value(string code) => values.FirstOrDefault(row => row.SemanticCode.Equals(code, StringComparison.OrdinalIgnoreCase));
+        var fields = values.GroupBy(row => row.FieldId).ToArray();
+        SemanticProjectionRow? Value(string code) => fields.FirstOrDefault(field => OtherSemanticCode(field).Equals(code, StringComparison.OrdinalIgnoreCase))?.First();
         static string Text(SemanticProjectionRow? row) => (row?.TextValue ?? "").Trim();
-        static decimal? Number(SemanticProjectionRow? row)
-        {
-            if (row?.DecimalValue is not null) return row.DecimalValue;
-            if (row?.IntegerValue is not null) return row.IntegerValue.Value;
-            return decimal.TryParse(row?.TextValue, System.Globalization.NumberStyles.Number, System.Globalization.CultureInfo.InvariantCulture, out var parsed) ? parsed : null;
-        }
 
         var firstName = Value("FIRST_NAME");
         var lastName = Value("LAST_NAME");
@@ -651,8 +647,7 @@ WHERE valueRow.SubmissionId=@SubmissionId",
         var currentLocation = Value("CURRENT_LOCATION");
         var currentCompany = Value("CURRENT_COMPANY");
         var currentDesignation = Value("CURRENT_DESIGNATION");
-        var experience = Value("TOTAL_EXPERIENCE_MONTHS") ?? Value("TOTAL_EXPERIENCE_YEARS");
-        var experienceIsYears = experience?.SemanticCode.Equals("TOTAL_EXPERIENCE_YEARS", StringComparison.OrdinalIgnoreCase) == true;
+        var experienceMonths = ResolveExperienceFromFields(fields);
         var qualification = Value("HIGHEST_QUALIFICATION");
         var certifications = Value("CERTIFICATIONS");
         var currentCtc = Value("CURRENT_CTC");
@@ -660,10 +655,9 @@ WHERE valueRow.SubmissionId=@SubmissionId",
         var noticePeriod = Value("NOTICE_PERIOD_DAYS");
         var emailText = Text(email);
         var phoneText = Text(phone);
-        var experienceNumber = Number(experience);
-        var currentCtcNumber = Number(currentCtc);
-        var expectedCtcNumber = Number(expectedCtc);
-        var noticePeriodNumber = Number(noticePeriod);
+        var currentCtcNumber = ProjectionNumber(currentCtc);
+        var expectedCtcNumber = ProjectionNumber(expectedCtc);
+        var noticePeriodNumber = ProjectionNumber(noticePeriod);
         await db.ExecuteAsync(@"UPDATE recruitment_candidates SET
 FirstName=CASE WHEN @HasFirstName AND @FirstName<>'' THEN @FirstName ELSE FirstName END,
 LastName=CASE WHEN @HasLastName THEN @LastName ELSE LastName END,
@@ -674,7 +668,7 @@ NormalizedPhone=CASE WHEN @HasPhone AND @Phone<>'' THEN REGEXP_REPLACE(@Phone,'[
 CurrentLocation=CASE WHEN @HasCurrentLocation THEN @CurrentLocation ELSE CurrentLocation END,
 CurrentCompany=CASE WHEN @HasCurrentCompany THEN @CurrentCompany ELSE CurrentCompany END,
 CurrentTitle=CASE WHEN @HasCurrentDesignation THEN @CurrentDesignation ELSE CurrentTitle END,
-TotalExperienceMonths=CASE WHEN @HasExperience AND @ExperienceMonths IS NOT NULL THEN @ExperienceMonths ELSE TotalExperienceMonths END,
+TotalExperienceMonths=COALESCE(@ExperienceMonths,TotalExperienceMonths),
 HighestQualification=CASE WHEN @HasQualification THEN @Qualification ELSE HighestQualification END,
 CurrentCtc=CASE WHEN @HasCurrentCtc THEN @CurrentCtc ELSE CurrentCtc END,
 ExpectedCtc=CASE WHEN @HasExpectedCtc THEN @ExpectedCtc ELSE ExpectedCtc END,
@@ -697,10 +691,7 @@ WHERE Id=@CandidateId", new
             CurrentCompany = Text(currentCompany),
             HasCurrentDesignation = currentDesignation is not null,
             CurrentDesignation = Text(currentDesignation),
-            HasExperience = experience is not null,
-            ExperienceMonths = experienceNumber.HasValue
-                ? Math.Max(0, decimal.ToInt32(decimal.Round(experienceNumber.Value * (experienceIsYears ? 12m : 1m), 0, MidpointRounding.AwayFromZero)))
-                : (int?)null,
+            ExperienceMonths = experienceMonths,
             HasQualification = qualification is not null,
             Qualification = Text(qualification),
             HasCurrentCtc = currentCtc is not null,
@@ -881,22 +872,22 @@ FROM recruitment_candidates c WHERE c.Id=@CandidateId", new { CandidateId = cand
         await EnrichPrefillFromSubmittedFormsAsync(db, transaction, candidateId, candidate);
         EnrichPrefillFromResume(candidate);
 
-        var fields = await db.QueryAsync<PrefillFieldRow>(@"SELECT fieldRow.Id FieldId,fieldRow.StableFieldCode,
-fieldType.TypeCode FieldTypeCode,COALESCE(
- (SELECT semantic.SemanticCode FROM form_field_semantic_mappings mapping
-  JOIN form_semantic_attributes semantic ON semantic.Id=mapping.SemanticAttributeId AND semantic.IsActive=TRUE
-  WHERE mapping.FieldId=fieldRow.Id ORDER BY mapping.SemanticAttributeId LIMIT 1),'') SemanticCode
+        var fields = await db.QueryAsync<PrefillFieldRow>(@"SELECT fieldRow.Id FieldId,fieldRow.StableFieldCode,fieldType.TypeCode FieldTypeCode,
+COALESCE(semantic.SemanticCode,fieldRow.StableFieldCode) SemanticCode,COALESCE(semantic.IsActive,FALSE) SemanticIsActive
 FROM form_fields fieldRow
 JOIN form_field_types fieldType ON fieldType.Id=fieldRow.FieldTypeId
+LEFT JOIN form_field_semantic_mappings mapping ON mapping.FieldId=fieldRow.Id
+LEFT JOIN form_semantic_attributes semantic ON semantic.Id=mapping.SemanticAttributeId
 WHERE fieldRow.FormVersionId=@FormVersionId AND fieldRow.IsActive=TRUE
-ORDER BY fieldRow.DisplayOrder,fieldRow.Id", new { FormVersionId = formVersionId }, transaction);
+ORDER BY fieldRow.DisplayOrder,fieldRow.Id,mapping.SemanticAttributeId", new { FormVersionId = formVersionId }, transaction);
 
-        foreach (var field in fields.GroupBy(row => row.FieldId).Select(group => group.First()))
+        foreach (var group in fields.GroupBy(row => row.FieldId))
         {
+            var field = group.First();
             string? textValue = null;
             long? integerValue = null;
             decimal? decimalValue = null;
-            var semanticCode = string.IsNullOrWhiteSpace(field.SemanticCode) ? field.StableFieldCode : field.SemanticCode;
+            var semanticCode = RecruitmentFormRepository.ExperienceSemanticCode(group.Select(row => row.SemanticCode)) ?? OtherSemanticCode(group);
             switch (semanticCode.ToUpperInvariant())
             {
                 case "FIRST_NAME": textValue = candidate.FirstName; break;
@@ -908,8 +899,10 @@ ORDER BY fieldRow.DisplayOrder,fieldRow.Id", new { FormVersionId = formVersionId
                 case "CURRENT_DESIGNATION": textValue = candidate.CurrentTitle; break;
                 case "HIGHEST_QUALIFICATION": textValue = candidate.HighestQualification; break;
                 case "CERTIFICATIONS": textValue = candidate.Certifications; break;
-                case "TOTAL_EXPERIENCE_MONTHS" when candidate.TotalExperienceMonths > 0: integerValue = candidate.TotalExperienceMonths; break;
-                case "TOTAL_EXPERIENCE_YEARS" when candidate.TotalExperienceMonths > 0: decimalValue = Math.Round(candidate.TotalExperienceMonths / 12m, 1, MidpointRounding.AwayFromZero); break;
+                case "TOTAL_EXPERIENCE_MONTHS" when candidate.TotalExperienceMonths > 0 || candidate.HasSubmittedExperience:
+                    integerValue = candidate.TotalExperienceMonths; break;
+                case "TOTAL_EXPERIENCE_YEARS" when candidate.TotalExperienceMonths > 0 || candidate.HasSubmittedExperience:
+                    decimalValue = RecruitmentFormRepository.ExperienceInYears(candidate.TotalExperienceMonths); break;
                 case "NOTICE_PERIOD_DAYS" when candidate.NoticePeriodDays.HasValue: integerValue = candidate.NoticePeriodDays.Value; break;
                 case "CURRENT_CTC" when candidate.CurrentCtc is > 0: decimalValue = candidate.CurrentCtc; break;
                 case "EXPECTED_CTC" when candidate.ExpectedCtc is > 0: decimalValue = candidate.ExpectedCtc; break;
@@ -933,21 +926,21 @@ ORDER BY fieldRow.DisplayOrder,fieldRow.Id", new { FormVersionId = formVersionId
         long candidateId,
         CandidatePrefillRow candidate)
     {
-        var priorValues = (await db.QueryAsync<SemanticProjectionRow>(@"SELECT COALESCE(
- (SELECT semantic.SemanticCode FROM form_field_semantic_mappings mapping
-  JOIN form_semantic_attributes semantic ON semantic.Id=mapping.SemanticAttributeId AND semantic.IsActive=TRUE
-  WHERE mapping.FieldId=fieldRow.Id ORDER BY mapping.SemanticAttributeId LIMIT 1),fieldRow.StableFieldCode) SemanticCode,
+        var priorValues = await db.QueryAsync<SemanticProjectionRow>(@"SELECT submission.Id SubmissionId,fieldRow.Id FieldId,fieldRow.IsActive,fieldRow.StableFieldCode,
+COALESCE(semantic.SemanticCode,fieldRow.StableFieldCode) SemanticCode,COALESCE(semantic.IsActive,FALSE) SemanticIsActive,
 valueRow.TextValue,valueRow.IntegerValue,valueRow.DecimalValue
 FROM form_submissions submission
 JOIN form_submission_values valueRow ON valueRow.SubmissionId=submission.Id
 JOIN form_fields fieldRow ON fieldRow.Id=valueRow.FieldId
+LEFT JOIN form_field_semantic_mappings mapping ON mapping.FieldId=fieldRow.Id
+LEFT JOIN form_semantic_attributes semantic ON semantic.Id=mapping.SemanticAttributeId
 WHERE submission.CandidateId=@CandidateId AND submission.Status='Submitted'
-ORDER BY submission.SubmittedAtUtc DESC,submission.Id DESC,valueRow.FieldId",
-            new { CandidateId = candidateId }, transaction)).ToList();
-        SemanticProjectionRow? Prior(string code) => priorValues.FirstOrDefault(row => row.SemanticCode.Equals(code, StringComparison.OrdinalIgnoreCase));
+ORDER BY submission.SubmittedAtUtc DESC,submission.Id DESC,valueRow.FieldId,mapping.SemanticAttributeId",
+            new { CandidateId = candidateId }, transaction);
+        var submissions = priorValues.GroupBy(row => row.SubmissionId).Select(submission => submission.GroupBy(row => row.FieldId).ToArray()).ToArray();
+        SemanticProjectionRow? Prior(string code) => submissions.SelectMany(fields => fields)
+            .FirstOrDefault(field => OtherSemanticCode(field).Equals(code, StringComparison.OrdinalIgnoreCase))?.First();
         static string Text(SemanticProjectionRow? row) => (row?.TextValue ?? "").Trim();
-        static decimal? Number(SemanticProjectionRow? row) => row?.DecimalValue ?? (row?.IntegerValue is long integer ? integer : (decimal?)null)
-            ?? (decimal.TryParse(row?.TextValue, NumberStyles.Number, CultureInfo.InvariantCulture, out var parsed) ? parsed : null);
 
         if (string.IsNullOrWhiteSpace(candidate.CurrentCompany)) candidate.CurrentCompany = Text(Prior("CURRENT_COMPANY"));
         if (string.IsNullOrWhiteSpace(candidate.CurrentTitle)) candidate.CurrentTitle = Text(Prior("CURRENT_DESIGNATION"));
@@ -956,20 +949,40 @@ ORDER BY submission.SubmittedAtUtc DESC,submission.Id DESC,valueRow.FieldId",
         if (string.IsNullOrWhiteSpace(candidate.Certifications)) candidate.Certifications = Text(Prior("CERTIFICATIONS"));
         if (candidate.TotalExperienceMonths <= 0)
         {
-            var months = Number(Prior("TOTAL_EXPERIENCE_MONTHS"));
-            var years = Number(Prior("TOTAL_EXPERIENCE_YEARS"));
-            var resolvedMonths = months ?? (years.HasValue ? years.Value * 12m : null);
-            if (resolvedMonths is >= 0 and <= 1200)
-                candidate.TotalExperienceMonths = decimal.ToInt32(Math.Round(resolvedMonths.Value, 0, MidpointRounding.AwayFromZero));
+            var experience = submissions.Select(fields => ResolveExperienceFromFields(fields, savedAnswers: true))
+                .FirstOrDefault(months => months is >= 0 and <= 1200);
+            if (experience.HasValue)
+            {
+                candidate.TotalExperienceMonths = experience.Value;
+                candidate.HasSubmittedExperience = true;
+            }
         }
-        if (!candidate.CurrentCtc.HasValue || candidate.CurrentCtc <= 0) candidate.CurrentCtc = Number(Prior("CURRENT_CTC"));
-        if (!candidate.ExpectedCtc.HasValue || candidate.ExpectedCtc <= 0) candidate.ExpectedCtc = Number(Prior("EXPECTED_CTC"));
+        if (!candidate.CurrentCtc.HasValue || candidate.CurrentCtc <= 0) candidate.CurrentCtc = ProjectionNumber(Prior("CURRENT_CTC"));
+        if (!candidate.ExpectedCtc.HasValue || candidate.ExpectedCtc <= 0) candidate.ExpectedCtc = ProjectionNumber(Prior("EXPECTED_CTC"));
         if (!candidate.NoticePeriodDays.HasValue)
         {
-            var notice = Number(Prior("NOTICE_PERIOD_DAYS"));
+            var notice = ProjectionNumber(Prior("NOTICE_PERIOD_DAYS"));
             if (notice is >= 0 and <= 3650)
                 candidate.NoticePeriodDays = decimal.ToInt32(Math.Round(notice.Value, 0, MidpointRounding.AwayFromZero));
         }
+    }
+
+    private static string OtherSemanticCode(IEnumerable<CandidateActionFieldMapping> field)
+    {
+        var code = field.FirstOrDefault(row => row.SemanticIsActive)?.SemanticCode ?? field.First().StableFieldCode;
+        return code.ToUpperInvariant() is "TOTAL_EXPERIENCE_MONTHS" or "TOTAL_EXPERIENCE_YEARS" ? "" : code;
+    }
+
+    private static decimal? ProjectionNumber(SemanticProjectionRow? row) => row?.DecimalValue ?? (decimal?)row?.IntegerValue
+        ?? (decimal.TryParse(row?.TextValue, NumberStyles.Number, CultureInfo.InvariantCulture, out var parsed) ? parsed : null);
+
+    private static int? ResolveExperienceFromFields(IEnumerable<IGrouping<long, SemanticProjectionRow>> fields, bool savedAnswers = false)
+    {
+        var answers = fields.Where(field => field.First().IsActive).Select(field =>
+            (Code: RecruitmentFormRepository.ExperienceSemanticCode(field.Select(row => row.SemanticCode)), Value: ProjectionNumber(field.First())))
+            .Where(answer => answer.Code is not null).ToArray();
+        if (savedAnswers && answers.Any(answer => answer.Value is < 0)) return null;
+        return RecruitmentFormRepository.SubmittedExperienceMonths(answers, roundMonthly: true);
     }
 
     private static void EnrichPrefillFromResume(CandidatePrefillRow candidate)
@@ -995,7 +1008,7 @@ ORDER BY submission.SubmittedAtUtc DESC,submission.Id DESC,valueRow.FieldId",
             }
         }
 
-        if (candidate.TotalExperienceMonths <= 0)
+        if (candidate.TotalExperienceMonths <= 0 && !candidate.HasSubmittedExperience)
         {
             var source = candidate.ResumeSummary;
             var years = Regex.Matches(source[..Math.Min(source.Length, 30000)],
@@ -1169,6 +1182,7 @@ WHERE action.TokenHash=@TokenHash";
         public string CurrentCompany { get; set; } = "";
         public string CurrentTitle { get; set; } = "";
         public int TotalExperienceMonths { get; set; }
+        public bool HasSubmittedExperience { get; set; }
         public string CurrentLocation { get; set; } = "";
         public int? NoticePeriodDays { get; set; }
         public decimal? CurrentCtc { get; set; }
@@ -1182,12 +1196,17 @@ WHERE action.TokenHash=@TokenHash";
         public string ResumeCertifications { get; set; } = "";
     }
 
-    private sealed class PrefillFieldRow
+    private class CandidateActionFieldMapping
     {
         public long FieldId { get; set; }
-        public string FieldTypeCode { get; set; } = "";
         public string StableFieldCode { get; set; } = "";
         public string SemanticCode { get; set; } = "";
+        public bool SemanticIsActive { get; set; }
+    }
+
+    private sealed class PrefillFieldRow : CandidateActionFieldMapping
+    {
+        public string FieldTypeCode { get; set; } = "";
     }
 
     private sealed class StageActionSource
@@ -1253,9 +1272,10 @@ WHERE action.TokenHash=@TokenHash";
         public DateTime? RevokedAtUtc { get; set; }
     }
 
-    private sealed class SemanticProjectionRow
+    private sealed class SemanticProjectionRow : CandidateActionFieldMapping
     {
-        public string SemanticCode { get; set; } = "";
+        public long SubmissionId { get; set; }
+        public bool IsActive { get; set; }
         public string? TextValue { get; set; }
         public long? IntegerValue { get; set; }
         public decimal? DecimalValue { get; set; }

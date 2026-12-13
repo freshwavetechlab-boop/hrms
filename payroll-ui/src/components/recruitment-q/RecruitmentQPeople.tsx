@@ -1,19 +1,20 @@
 import { Alert, Button, Dropdown, Form, Input, Modal, Pagination, Select, Spin, Tag, message } from 'antd'
-import { ArrowLeftOutlined, CalendarOutlined, CheckCircleOutlined, ClockCircleOutlined, CloseCircleOutlined, DownOutlined, EditOutlined, EllipsisOutlined,
+import { ArrowLeftOutlined, CalendarOutlined, CheckCircleOutlined, ClockCircleOutlined, CloseCircleOutlined, DownloadOutlined, DownOutlined, EditOutlined, EllipsisOutlined,
   FileSearchOutlined, FileTextOutlined, MailOutlined, PhoneOutlined, PlusOutlined, ReloadOutlined, StarOutlined, TeamOutlined, ThunderboltOutlined, UploadOutlined, VideoCameraOutlined } from '@ant-design/icons'
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react'
 import { useRecruitmentApplicationsPage } from '../../hooks/useRecruitmentApplicationsPage'
 import { getJsonResult } from '../../services/apiClient'
-import { openAttachmentWithTicket } from '../../services/attachmentService'
+import { isWordResumeFile, openAttachmentWithTicket } from '../../services/attachmentService'
 import { getApplicationDecisionOptions, recordApplicationDecision, type ApplicationDecisionOption } from '../../services/recruitmentApplicationDecisionService'
 import { getRecruitmentOpenPositions } from '../../services/recruitmentService'
 import { getLegacyRecruitmentPipelineLayout } from '../../services/recruitmentOrchestrationService'
-import { createApplication, getApplicationsPage, getCandidate, intakeRecruitmentResumes, saveCandidate, scoreApplication, sendInterviewInvite, type RecruitmentApplicationsPage, type RecruitmentApplicationsPipelineLayout, type RecruitmentApplicationsPipelineStage } from '../../services/recruitmentTalentService'
+import { createApplication, getApplicationsPage, getCandidate, getInterviewsPage, intakeRecruitmentResumes, saveCandidate, scoreApplication, sendInterviewInvite, type RecruitmentApplicationsPage, type RecruitmentApplicationsPipelineLayout, type RecruitmentApplicationsPipelineStage, type RecruitmentInterviewsPage } from '../../services/recruitmentTalentService'
 import type { RecruitmentApplicationListRow, RecruitmentCandidateDetail, RecruitmentInterview, RecruitmentOffer, RecruitmentOpenPosition } from '../../types/payroll'
 import type { RecruitmentPipelineTransition } from '../../types/recruitmentOrchestration'
 import { apiUtcDate } from '../../utils/apiDateTime'
 import { allRecruitmentOffers } from '../../utils/recruitmentOfferLists'
 import { recruitmentEligibility } from '../../utils/recruitmentEligibility'
+import { formatExperienceEquivalent } from '../../utils/recruitmentExperience'
 import { recruitmentQLane, recruitmentQLanes } from '../../utils/recruitmentQMode'
 import { hasRecruitmentPermission } from '../../utils/requisitionAccess'
 import { useAuthSession } from '../AuthGate'
@@ -22,12 +23,14 @@ import RecruitmentInterviewEditor from '../RecruitmentInterviewEditor'
 import OfferLetterPreview from '../OfferLetterPreview'
 import RecruitmentQInterview from './RecruitmentQInterview'
 import RecruitmentQEditorDrawer from './RecruitmentQEditorDrawer'
+import RecruitmentQFilterLabel, { RecruitmentQMenuIcon, recruitmentQFilterOptions } from './RecruitmentQFilterLabel'
+import RecruitmentQJobSelect from './RecruitmentQJobSelect'
 import { RecruitmentQOffer, RecruitmentQOfferCard, RecruitmentQOfferRelease } from './RecruitmentQOffer'
 import RecruitmentQProgressWater from './RecruitmentQProgressWater'
 import './RecruitmentQPeople.css'
 
 const ResumeIntake = lazy(() => import('../RecruitmentResumeIntake'))
-const RecruitmentQResume = lazy(() => import('./RecruitmentQResume'))
+const RecruitmentResumeDrawer = lazy(() => import('../RecruitmentResumeDrawer'))
 const RecruitmentQAtsReview = lazy(() => import('./RecruitmentQAtsReview'))
 const RecruitmentQCandidateEdit = lazy(() => import('./RecruitmentQCandidateEdit'))
 export { recruitmentQLane } from '../../utils/recruitmentQMode'
@@ -58,6 +61,8 @@ type Lane = (typeof lanes)[number]
 type QuickMove = ApplicationDecisionOption & { target?: Lane; targetStageId?: number; stageName?: string; pendingApproval?: boolean }
 type BoardLane = { key: number | Lane; title: string; tone: string; stage?: RecruitmentApplicationsPipelineStage; rows: Candidate[] }
 type Move = { row: Candidate; options: QuickMove[]; selected?: QuickMove; loading: boolean; error?: string }
+type PositionOption = { value: number; title: string; code: string; location?: string }
+const positionCode = (id: number, code?: string) => code?.trim() || `Position #${id}`
 const laneStyles: Record<Lane, string> = {
   New: 'new', Checking: 'checking', Shortlisted: 'shortlisted', Interview: 'interview',
   Offer: 'offer', Hired: 'hired', 'Not selected': 'rejected',
@@ -178,6 +183,10 @@ function interviewProgress(status: string, result: string): { percent: number; t
 const canMoveFrom = (lane: Lane) => lane !== 'Hired' && lane !== 'Not selected'
 const canScore = (row: Candidate) => row.resumeId && row.resumeAvailable !== false && !['Queued', 'Running', 'Retry'].includes(row.atsJobStatus || '')
 const hasResume = (row: Candidate) => Boolean(row.resumeAttachmentPublicId || row.resumeId && row.resumeAvailable !== false)
+const resumeForApplication = (row: Candidate, resumes: RecruitmentCandidateDetail['resumes']) => {
+  const available = resumes.filter(file => file.attachmentAvailable)
+  return row.resumeId ? available.find(file => file.id === row.resumeId) : available.find(file => file.isPrimary) || available[0]
+}
 
 function candidateFacts(row: Candidate) {
   return [
@@ -250,8 +259,8 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
   const [interviewStatus, setInterviewStatus] = useState('')
   const [candidateFacets, setCandidateFacets] = useState<{ clientId: number; data: RecruitmentApplicationsPage }>()
   const [positions, setPositions] = useState<RecruitmentOpenPosition[]>([])
-  const [interviews, setInterviews] = useState<RecruitmentInterview[]>([])
-  const [listLoading, setListLoading] = useState(false)
+  const [interviewRecords, setInterviewRecords] = useState<{ scope: string; refreshKey: number; attempt: number; data: RecruitmentInterviewsPage | null; error: string }>()
+  const [interviewAttempt, setInterviewAttempt] = useState(0)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [scoringId, setScoringId] = useState<number>()
@@ -264,6 +273,7 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
   const [profile, setProfile] = useState<{ row: Candidate; detail: RecruitmentCandidateDetail } | null>(null)
   const [profileTab, setProfileTab] = useState('overview')
   const [planning, setPlanning] = useState(false)
+  const needsPositionOptions = candidateView || planning
   const [dragging, setDragging] = useState<number | null>(null)
   const [dropLane, setDropLane] = useState<BoardLane['key'] | null>(null)
   const [legacyPipeline, setLegacyPipeline] = useState<{ scope: string; layout: RecruitmentApplicationsPipelineLayout | null }>()
@@ -301,6 +311,11 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
     return () => controller.abort()
   }, [clientId, loadingLegacyLayout, pipelineScope, positionId, user])
   const showInterviewQueue = interviewView && canReadInterviewQueue && interviewTab === 'waiting'
+  const showInterviewRecords = interviewView && !showInterviewQueue
+  const interviewScope = JSON.stringify([clientId, page, interviewStatus, term])
+  const currentInterviews = interviewRecords?.scope === interviewScope ? interviewRecords : undefined
+  const listLoading = showInterviewRecords && (!currentInterviews || currentInterviews.refreshKey !== refreshKey || currentInterviews.attempt !== interviewAttempt)
+  const interviewListError = !listLoading ? currentInterviews?.error : ''
   const interviewQueue = useMemo(() => showInterviewQueue && clientId > 0
     ? { clientId, page: queuePage, pageSize, search: term || undefined, quickFilter: 'interview-queue', includeFacets: false }
     : null, [showInterviewQueue, clientId, queuePage, term])
@@ -352,27 +367,26 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
   }, [candidateView, clientId, initialApplicationId, includeStageMoves])
 
   useEffect(() => {
-    if (!clientId || !candidateView || !canReadPositions) return
+    if (!clientId || !needsPositionOptions || !canReadPositions) return
     const controller = new AbortController()
     void getRecruitmentOpenPositions(clientId, { ...quiet, optionsOnly: true, signal: controller.signal })
       .then(rows => { if (!controller.signal.aborted) setPositions(rows) })
     return () => controller.abort()
-  }, [clientId, candidateView, canReadPositions])
+  }, [clientId, needsPositionOptions, canReadPositions])
 
   useEffect(() => {
-    if (!clientId || candidateView) return
+    if (!clientId || !showInterviewRecords) return
     const controller = new AbortController()
-    setListLoading(true); setError('')
-    const options = { ...quiet, signal: controller.signal }
-    const read = getJsonResult<RecruitmentInterview[]>(`/api/recruitment/interviews?clientId=${clientId}`, [], options).then(result => {
-      if (controller.signal.aborted) return
-      setInterviews(result.ok ? result.data.filter(row => row.clientId === clientId) : [])
-      if (!result.ok) setError(result.error || 'Interviews could not be loaded.')
-    })
-    void read.catch(() => { if (!controller.signal.aborted) setError('The list could not be loaded.') })
-      .finally(() => { if (!controller.signal.aborted) setListLoading(false) })
+    const finish = (data: RecruitmentInterviewsPage | null, error = '') => {
+      if (!controller.signal.aborted) setInterviewRecords({ scope: interviewScope, refreshKey, attempt: interviewAttempt, data, error })
+    }
+    void getInterviewsPage({ clientId, page, pageSize, search: term || undefined, status: interviewStatus || undefined }, { signal: controller.signal })
+      .then(result => {
+        if (result.ok && Array.isArray(result.data?.rows)) finish(result.data)
+        else finish(null, result.error || 'Interviews could not be loaded.')
+      }).catch(() => finish(null, 'Interviews could not be loaded.'))
     return () => controller.abort()
-  }, [candidateView, clientId, refreshKey])
+  }, [clientId, interviewAttempt, interviewScope, interviewStatus, page, refreshKey, showInterviewRecords, term])
 
   useEffect(() => {
     onPendingChange?.({ dirty: editorState.dirty || intakePending || Boolean(reason.trim()), busy: editorState.busy || intakeBusy || busy })
@@ -470,8 +484,7 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
   }
 
   function showResume(row: Candidate) {
-    const files = profile?.row.id === row.id ? profile.detail.resumes.filter(item => item.attachmentAvailable) : []
-    const file = files.find(item => item.id === row.resumeId) || files.find(item => item.isPrimary) || files[0]
+    const file = profile?.row.id === row.id ? resumeForApplication(row, profile.detail.resumes) : undefined
     setResume({ row, publicId: file?.attachmentPublicId })
   }
 
@@ -545,8 +558,15 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
     } finally { setScoringId(undefined) }
   }
 
-  const jobOptions = positions.length ? positions.map(row => ({ value: row.id, label: row.positionTitle }))
-    : (facets?.filterOptions?.positionTitle ?? []).map(value => ({ value, label: value }))
+  const positionOptions = useMemo(() => [...new Map(positions.map(row => [row.id, {
+    value: row.id, title: row.positionTitle, code: positionCode(row.id, row.positionCode), location: row.jobLocation,
+  }])).values()], [positions])
+  const selectedApplicationJob = positionId > 0 && !positionOptions.some(option => option.value === positionId)
+    ? applications.data?.rows.find(row => row.positionId === positionId) : undefined
+  const jobOptions = [{ value: '', title: 'All jobs' }, ...positionOptions,
+    ...(selectedApplicationJob ? [{ value: positionId, title: selectedApplicationJob.positionTitle, code: positionCode(positionId, selectedApplicationJob.positionCode) }] : []),
+    ...(positionOptions.length ? [] : (facets?.filterOptions?.positionTitle ?? []).map(title => ({ value: title, title, location: 'All positions with this title' }))),
+  ]
 
   function stepButton(row: Candidate, wide = false, configuredStage?: RecruitmentApplicationsPipelineStage) {
     const lane = recruitmentQLane(row.currentStage, row.currentStatus)
@@ -647,18 +667,13 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
 
   if (!clientId) return <PeopleEmpty title="Choose a client" />
   const rows = applications.data?.rows ?? []
-  const clientInterviews = interviews.filter(row => row.clientId === clientId)
-  const interviewStatuses = [...new Set(clientInterviews.map(row => row.status).filter(Boolean))]
-  const interviewRows = clientInterviews.filter(row => (!interviewStatus || row.status === interviewStatus)
-    && [row.candidateName, row.positionTitle, row.roundCode, row.status, interviewStatusLabels[row.status],
-      ...(row.panelFeedbackStatus?.map(person => person.displayName) ?? [])].join(' ').toLowerCase().includes(term.toLowerCase()))
-  const waitingCount = shortlist.data?.counts?.['interview-queue']
-  const activeInterviewIds = new Set(clientInterviews.filter(row => ['Scheduled', 'Rescheduled'].includes(row.status)).map(row => row.applicationId))
-  const waitingRows = shortlist.data?.rows.filter(row => row.clientId === clientId && !activeInterviewIds.has(row.id)) ?? []
-  const waitingLoading = shortlist.loading || waitingCount == null && listLoading
-  const total = candidateView ? applications.data?.total ?? 0 : showInterviewQueue ? 0 : interviewRows.length
-  const currentPage = candidateView ? applications.data?.page ?? page : Math.min(page, Math.max(1, Math.ceil(total / pageSize)))
-  const range = [(currentPage - 1) * pageSize, currentPage * pageSize] as const
+  const interviewRows = currentInterviews?.data?.rows.filter(row => row.clientId === clientId) ?? []
+  const interviewStatuses = currentInterviews?.data?.statuses ?? Object.keys(interviewStatusLabels)
+  const waitingCount = shortlist.data?.total
+  const waitingRows = shortlist.data?.rows.filter(row => row.clientId === clientId) ?? []
+  const waitingLoading = shortlist.loading
+  const total = candidateView ? applications.data?.total ?? 0 : showInterviewRecords ? currentInterviews?.data?.total ?? 0 : 0
+  const currentPage = (candidateView ? applications.data?.page : currentInterviews?.data?.page) ?? page
   const titles = { candidates: 'Candidates', pipeline: 'Pipeline', interviews: 'Interviews' }
   const canDragPipelineCards = canManagePipeline && (applications.data?.pipelineLayout || savedLegacyPipeline?.layout?.hasConfiguredPipeline === false)
   const subtitles = { candidates: 'Everyone who applied, with their scores and current step.', pipeline: canDragPipelineCards ? 'Drag a card to move a candidate to another stage.' : '',
@@ -731,8 +746,7 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
     const profileInterviews = detail.interviews.filter(item => item.clientId === clientId && item.applicationId === row.id)
     const profileOffers = detail.offers.filter(item => item.clientId === clientId && item.applicationId === row.id)
     const documents = detail.checklist.filter(item => item.applicationId === row.id)
-    const availableResumes = detail.resumes.filter(item => item.attachmentAvailable)
-    const applicationResume = availableResumes.find(item => item.id === row.resumeId) || availableResumes.find(item => item.isPrimary) || availableResumes[0]
+    const applicationResume = resumeForApplication(row, detail.resumes)
     const recent = detail.activity.filter(item => item.clientId === clientId).slice(0, 12)
     const score = detail.scores.find(item => item.applicationId === row.id && item.isCurrent)
     const facts = [
@@ -745,6 +759,8 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
     const missing = (score?.skillMatches ?? []).filter(item => /missing|not.?match/i.test(item.matchStatus))
     const suggestion = scoreLabel(row)
     const resumeVisible = canPreviewResume && (applicationResume || hasResume(row))
+    const wordResume = isWordResumeFile(applicationResume?.originalFileName || '')
+    const resumeActionLabel = wordResume ? 'Download Word file' : 'View resume'
     const tabs = [['overview', 'Overview'], ['interviews', `Interviews (${profileInterviews.length})`], ['documents', `Documents (${documents.length + Number(Boolean(resumeVisible))})`],
       ['offers', `Offer letter (${profileOffers.length})`], ['history', 'History']]
     return <div className="recruitment-q-candidate-profile recruitment-q-rise">
@@ -758,7 +774,7 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
           <div>{person.email && <a href={`mailto:${person.email}`}><MailOutlined />{person.email}</a>}
             {person.phone && <a href={`tel:${person.phone}`}><PhoneOutlined />{person.phone}</a>}</div>
           <div><strong>Step</strong>{stepButton(row)}
-            {resumeVisible && <Button icon={<FileSearchOutlined />} disabled={busy} onClick={() => showResume(row)}>View resume</Button>}
+            {resumeVisible && <Button icon={wordResume ? <DownloadOutlined /> : <FileSearchOutlined />} disabled={busy} onClick={() => showResume(row)}>{resumeActionLabel}</Button>}
             {canManagePipeline && canScore(row) && <Button type="primary" icon={<ThunderboltOutlined />} loading={scoringId === row.id}
               disabled={scoringId != null && scoringId !== row.id} onClick={() => void runScore(row)}>{row.atsScore == null ? 'Score resume' : 'Rescore resume'}</Button>}</div>
         </div>
@@ -795,7 +811,7 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
       {profileTab === 'documents' && (documents.length || resumeVisible ? <ul className="recruitment-q-people-list">
         {resumeVisible && <li className="recruitment-q-glass recruitment-q-interview-row"><div><strong>{applicationResume?.id === row.resumeId ? 'Application resume' : 'Candidate resume'}</strong>
           {applicationResume?.originalFileName && <p className="recruitment-q-person-subtitle">{applicationResume.originalFileName}</p>}</div>
-          <Button size="small" icon={<FileSearchOutlined />} onClick={() => showResume(row)}>View resume</Button></li>}
+          <Button size="small" icon={wordResume ? <DownloadOutlined /> : <FileSearchOutlined />} onClick={() => showResume(row)}>{resumeActionLabel}</Button></li>}
         {documents.map(item =>
         <li key={item.id} className="recruitment-q-glass recruitment-q-interview-row"><div><strong>{item.checklistName}</strong>
           <p className="recruitment-q-person-subtitle">{item.status}</p></div>
@@ -915,22 +931,16 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
     </header>}
     {!profile && view === 'candidates' && <div className="recruitment-q-glass recruitment-q-people-filter">
       <input value={search} onChange={event => setSearch(event.target.value)} placeholder="Search by name or email" aria-label="Search candidates" />
-      <select aria-label="Job" value={positionId ? `id:${positionId}` : jobTitle} onChange={event => {
-        const value = event.target.value
-        pickJob(value.startsWith('id:') ? Number(value.slice(3)) : value || undefined)
-      }}><option value="">All jobs</option>{jobOptions.map(job => <option key={job.value} value={typeof job.value === 'number' ? `id:${job.value}` : job.value}>{job.label}</option>)}</select>
-      <select aria-label="Step" value={stage} onChange={event => { setStage(event.target.value); setPage(1) }}><option value="">All steps</option>
-        {(facets?.stages ?? []).map(value => <option key={value} value={value}>{value}</option>)}</select>
-      <select aria-label="Order" value={sort} onChange={event => { setSort(event.target.value); setPage(1) }}>
-        <option value="newest">Newest first</option><option value="score">Best ATS score first</option><option value="oldest">Oldest first</option>
-      </select>
+      <RecruitmentQJobSelect<number | string> aria-label="Job" value={positionId || jobTitle} options={jobOptions} showSearch onChange={pickJob}
+        selectedIcon={<RecruitmentQMenuIcon name="jobs" />} />
+      <Select<string> aria-label="Step" size="large" value={stage} onChange={value => { setStage(value); setPage(1) }}
+        options={recruitmentQFilterOptions('steps', [{ value: '', label: 'All steps' }, ...(facets?.stages ?? []).map(value => ({ value, label: value }))])} />
+      <Select<string> aria-label="Order" size="large" value={sort} onChange={value => { setSort(value); setPage(1) }}
+        options={recruitmentQFilterOptions('order', [{ value: 'newest', label: 'Newest first' }, { value: 'score', label: 'Best ATS score first' }, { value: 'oldest', label: 'Oldest first' }])} />
     </div>}
     {!profile && view === 'pipeline' && <div className="recruitment-q-glass recruitment-q-pipeline-filter">
-      <label htmlFor="recruitment-q-pipeline-job">Job</label>
-      <select id="recruitment-q-pipeline-job" value={positionId ? `id:${positionId}` : jobTitle} onChange={event => {
-        const value = event.target.value
-        pickJob(value.startsWith('id:') ? Number(value.slice(3)) : value || undefined)
-      }}><option value="">All jobs</option>{jobOptions.map(job => <option key={job.value} value={typeof job.value === 'number' ? `id:${job.value}` : job.value}>{job.label}</option>)}</select>
+      <label htmlFor="recruitment-q-pipeline-job"><RecruitmentQFilterLabel kind="job">Job</RecruitmentQFilterLabel></label>
+      <RecruitmentQJobSelect<number | string> id="recruitment-q-pipeline-job" value={positionId || jobTitle} options={jobOptions} showSearch onChange={pickJob} />
       <p>{total} {total === 1 ? 'candidate' : 'candidates'}{positionId || jobTitle ? ' in this job' : ''}</p>
     </div>}
     {!profile && interviewView && <div className="recruitment-q-glass recruitment-q-people-filter recruitment-q-interview-filter">
@@ -942,11 +952,9 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
       </div>}
       <input value={search} onChange={event => setSearch(event.target.value)}
         placeholder={showInterviewQueue ? 'Search by candidate or job' : 'Search candidate, job or interviewer'} aria-label="Search interviews" />
-      {!showInterviewQueue && <select aria-label="Interview status" value={interviewStatus}
-        onChange={event => { setInterviewStatus(event.target.value); setPage(1) }}>
-        <option value="">All statuses</option>
-        {interviewStatuses.map(value => <option value={value} key={value}>{interviewStatusLabels[value] || value}</option>)}
-      </select>}
+      {!showInterviewQueue && <Select<string> aria-label="Interview status" size="large" value={interviewStatus}
+        onChange={value => { setInterviewStatus(value); setPage(1) }}
+        options={recruitmentQFilterOptions('status', [{ value: '', label: 'All statuses' }, ...interviewStatuses.map(value => ({ value, label: interviewStatusLabels[value] || value }))])} />}
     </div>}
     {resultsError && <Alert type="error" showIcon message={resultsError} />}
     {profile && profileDetail()}
@@ -956,7 +964,7 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
       {waitingLoading && <Spin size="small" aria-label="Loading interview queue" />}
       {!waitingLoading && waitingRows.length > 0 && <ul className="recruitment-q-people-list" aria-label="Waiting to schedule">{waitingRows.map(interviewQueueRow)}</ul>}
       {!waitingLoading && !shortlist.error && !waitingRows.length && <p className="recruitment-q-person-subtitle">
-        {waitingCount == null && (shortlist.data?.total ?? 0) > pageSize ? 'No candidates waiting on this page.' : 'No candidates are waiting to schedule an interview.'}</p>}
+        {term ? 'No candidates match this search.' : 'No candidates are waiting to schedule an interview.'}</p>}
       {shortlist.data && shortlist.data.total > pageSize && <Pagination size="small" current={shortlist.data.page} total={shortlist.data.total}
         pageSize={pageSize} showSizeChanger={false} onChange={setQueuePage} />}
     </section>}
@@ -969,11 +977,13 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
       </ul> : !busyList && <PeopleEmpty title={search || positionId || stage ? 'Nobody matches' : 'No candidates yet'}>
         {search || positionId || stage ? 'Try changing the search or filters above.' : 'Share a live job link and resumes will show up here with a score.'}
       </PeopleEmpty>)}
-      {interviewView && !showInterviewQueue && <section className="recruitment-q-interview-section" aria-labelledby="recruitment-q-interviews-heading">
-        <h2 id="recruitment-q-interviews-heading">Interview records{!listLoading && !error ? ` (${interviewRows.length})` : ''}</h2>
-      {interviewRows.length ? <ul className="recruitment-q-people-list" aria-label="Interviews">
-        {interviewRows.slice(...range).map(interviewRow)}
-      </ul> : !busyList && !error && <p className="recruitment-q-person-subtitle">{term || interviewStatus ? 'No interviews match these filters.' : 'No interviews scheduled yet.'}</p>}
+      {showInterviewRecords && <section className="recruitment-q-interview-section" aria-labelledby="recruitment-q-interviews-heading">
+        <h2 id="recruitment-q-interviews-heading">Interview records{!listLoading && !interviewListError ? ` (${total})` : ''}</h2>
+        {interviewListError && <Alert type="error" showIcon message={interviewListError}
+          action={<Button size="small" onClick={() => setInterviewAttempt(value => value + 1)}>Retry</Button>} />}
+        {interviewRows.length ? <ul className="recruitment-q-people-list" aria-label="Interviews">
+          {interviewRows.map(interviewRow)}
+        </ul> : !listLoading && !interviewListError && <p className="recruitment-q-person-subtitle">{term || interviewStatus ? 'No interviews match these filters.' : 'No interviews scheduled yet.'}</p>}
       </section>}
     </Spin>}
     {!profile && total > pageSize && <Pagination size="small" current={currentPage} total={total} pageSize={pageSize}
@@ -984,7 +994,7 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
       {move?.error && <Alert type="error" showIcon message={move.error} />}
       {move?.loading ? <Spin /> : move?.options.length ? <Form layout="vertical">
         {move.options.length === 1 && move.selected ? <p>{move.selected.stageName || move.selected.label}</p>
-          : <Form.Item label="Move to" required><Select value={move.selected?.value} options={move.options} onChange={value => setMove({ ...move, selected: move.options.find(option => option.value === value) })} /></Form.Item>}
+          : <Form.Item label={<RecruitmentQFilterLabel kind="steps">Move to</RecruitmentQFilterLabel>} required><Select value={move.selected?.value} options={move.options} onChange={value => setMove({ ...move, selected: move.options.find(option => option.value === value) })} /></Form.Item>}
         {move.selected?.requiresReason && <Form.Item label="Reason" required><Input.TextArea value={reason} onChange={event => setReason(event.target.value)} rows={2} maxLength={1000} /></Form.Item>}
       </Form> : <p>No moves are available for this stage.</p>}
       {permissions.canManageCandidates && move?.row.resumeId && <RecruitmentEligibilityReviewButton applicationId={move.row.id} onChanged={async () => { changed(); await openMove(move.row) }} />}
@@ -1001,14 +1011,14 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
     {candidateEdit && <Suspense fallback={<Spin aria-label="Loading candidate editor" />}><RecruitmentQCandidateEdit row={candidateEdit}
       onPendingChange={setEditorState} onClose={closeCandidateEdit}
       onSaved={async () => { closeCandidateEdit(); changed(); await refreshCandidate(candidateEdit) }} /></Suspense>}
-    {addOpen && <QuickCandidateForm clientId={clientId} positionId={positionId} positions={positions}
+    {addOpen && <QuickCandidateForm clientId={clientId} positionId={positionId} jobs={positionOptions}
       onPending={setEditorState} onClose={() => { setAddOpen(false); setEditorState({ dirty: false, busy: false }) }}
       onSaved={() => { setAddOpen(false); setEditorState({ dirty: false, busy: false }); changed() }} />}
-    {intakeOpen && <Suspense fallback={<Spin aria-label="Loading resume intake" />}><ResumeIntake open title="Resume intake" initialMode="bulk" initialClientId={clientId}
+    {intakeOpen && <Suspense fallback={<Spin aria-label="Loading resume intake" />}><ResumeIntake open title="Resume intake" initialMode="bulk" initialClientId={clientId} quickJobSelect
       initialPositionId={positionId} contextClients={intakeClients} contextPositions={positions} onPendingChange={setIntakePending} onBusyChange={setIntakeBusy}
       onCompleted={changed} onClose={() => { setIntakeOpen(false); setIntakePending(false); setIntakeBusy(false) }} /></Suspense>}
-    {resume && <Suspense fallback={<Spin aria-label="Loading resume preview" />}><RecruitmentQResume {...resume} onClose={() => setResume(null)} /></Suspense>}
-    {planning && <InterviewCandidatePicker clientId={clientId} onClose={() => setPlanning(false)} onPick={row => {
+    {resume && <Suspense fallback={<Spin aria-label="Loading resume preview" />}><RecruitmentResumeDrawer {...resume} className="recruitment-q-resume-drawer" onClose={() => setResume(null)} /></Suspense>}
+    {planning && <InterviewCandidatePicker clientId={clientId} jobs={positionOptions} onClose={() => setPlanning(false)} onPick={row => {
       setPlanning(false); setSchedule({ row })
     }} />}
     {schedule && <RecruitmentQInterview row={schedule.row} interview={schedule.interview} initialMode={schedule.mode} canSchedule={permissions.canScheduleInterview}
@@ -1055,14 +1065,17 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
 const canSend = (row: RecruitmentOffer) => ['Draft', 'Approved', 'Pending Candidate'].includes(row.status)
   && !['Email missing', 'Invalid email', 'Queued', 'Sent', 'Bounced'].includes(row.offerMailState || '')
 
-function QuickCandidateForm({ clientId, positionId, positions, onPending, onClose, onSaved }: {
-  clientId: number; positionId: number; positions: RecruitmentOpenPosition[]
+function QuickCandidateForm({ clientId, positionId, jobs, onPending, onClose, onSaved }: {
+  clientId: number; positionId: number; jobs: PositionOption[]
   onPending: (state: { dirty: boolean; busy: boolean }) => void; onClose: () => void; onSaved: () => void
 }) {
   const [busy, setBusy] = useState(false)
   const [dirty, setDirty] = useState(false)
   const [error, setError] = useState('')
+  const [experienceYears, setExperienceYears] = useState(0)
   const [candidateId, setCandidateId] = useState<number>()
+  const [positionChoice, setPositionChoice] = useState<number>()
+  const pickedPosition = positionChoice ?? (jobs.some(job => job.value === positionId) ? positionId : jobs[0]?.value)
   const requestInFlight = useRef(false)
   useEffect(() => { onPending({ dirty, busy }) }, [dirty, busy, onPending])
 
@@ -1071,9 +1084,8 @@ function QuickCandidateForm({ clientId, positionId, positions, onPending, onClos
     if (requestInFlight.current) return
     const data = new FormData(event.currentTarget)
     const text = (key: string) => String(data.get(key) ?? '').trim()
-    const pickedPosition = Number(data.get('job'))
     const file = data.get('resume')
-    if (!positions.some(row => row.id === pickedPosition)) { setError('Choose the job for this candidate.'); return }
+    if (!pickedPosition || !jobs.some(job => job.value === pickedPosition)) { setError('Choose the job for this candidate.'); return }
     const [firstName = '', ...otherNames] = text('name').split(/\s+/)
     const lastName = otherNames.join(' ')
     const email = text('email'), phone = text('phone')
@@ -1117,28 +1129,30 @@ function QuickCandidateForm({ clientId, positionId, positions, onPending, onClos
     closable={!busy} maskClosable={!busy} keyboard={!busy} onCancel={onClose} footer={null}>
     {error && <Alert type="error" showIcon message={error} />}
     <form className="recruitment-q-person-form" onChange={() => setDirty(true)} onSubmit={save}>
-      <label className="wide">For which job?
-        <select name="job" required defaultValue={positionId || positions[0]?.id || ''} disabled={busy}>
-          {positions.length === 0 && <option value="">No jobs available</option>}
-          {positions.map(row => <option key={row.id} value={row.id}>{row.positionTitle}</option>)}
-        </select>
+      <label className="wide" htmlFor="recruitment-q-new-application-job"><RecruitmentQFilterLabel kind="job">For which job?</RecruitmentQFilterLabel>
+        <RecruitmentQJobSelect<number> id="recruitment-q-new-application-job" aria-required="true" value={pickedPosition} options={jobs}
+          showSearch placeholder={jobs.length ? 'Choose a job' : 'No jobs available'} disabled={busy || !jobs.length}
+          onChange={value => { setPositionChoice(value); setDirty(true) }} />
       </label>
       <label>Full name<input name="name" required maxLength={120} readOnly={Boolean(candidateId) || busy} /></label>
       <label>Email<input name="email" type="email" required maxLength={190} readOnly={Boolean(candidateId) || busy} /></label>
       <label>Phone number<input name="phone" type="tel" maxLength={30} readOnly={Boolean(candidateId) || busy} /></label>
-      <label>Years of work<input name="experience" type="number" min={0} max={60} step={0.5} defaultValue={0} readOnly={Boolean(candidateId) || busy} /></label>
+      <label>Years of work<span className="recruitment-q-person-experience">
+        <input name="experience" type="number" min={0} max={60} step={0.5} defaultValue={0} readOnly={Boolean(candidateId) || busy} onChange={event => setExperienceYears(event.currentTarget.valueAsNumber)} />
+        <small aria-live="polite">{formatExperienceEquivalent(experienceYears, 'years')}</small>
+      </span></label>
       <label>Current job title<input name="title" maxLength={120} readOnly={Boolean(candidateId) || busy} /></label>
       <label>Current company<input name="company" maxLength={120} readOnly={Boolean(candidateId) || busy} /></label>
       <label className="wide">Resume (PDF)<input name="resume" type="file" accept=".pdf,application/pdf" disabled={Boolean(candidateId) || busy} />
         <small>Optional. PDF only, up to 5 MB.</small></label>
-      <Button type="primary" htmlType="submit" className="wide" loading={busy} disabled={!positions.length}>
+      <Button type="primary" htmlType="submit" className="wide" loading={busy} disabled={!pickedPosition}>
         {candidateId ? 'Link candidate to job' : 'Add candidate'}
       </Button>
     </form>
   </Modal>
 }
 
-function InterviewCandidatePicker({ clientId, onClose, onPick }: { clientId: number; onClose: () => void; onPick: (row: Candidate) => void }) {
+function InterviewCandidatePicker({ clientId, jobs, onClose, onPick }: { clientId: number; jobs: PositionOption[]; onClose: () => void; onPick: (row: Candidate) => void }) {
   const [search, setSearch] = useState('')
   const [term, setTerm] = useState('')
   useEffect(() => {
@@ -1148,11 +1162,14 @@ function InterviewCandidatePicker({ clientId, onClose, onPick }: { clientId: num
   const query = useMemo(() => ({ clientId, pageSize, search: term || undefined, quickFilter: 'interview-ready', includeFacets: false }), [clientId, term])
   const result = useRecruitmentApplicationsPage(query)
   const candidates = (result.data?.rows ?? []).filter(row => row.isInterviewReady)
+  const positionLocations = new Map(jobs.map(job => [job.value, job.location]))
+  const options = candidates.map(row => ({ value: row.id, title: row.candidateName, code: positionCode(row.positionId, row.positionCode),
+    location: [row.positionTitle, positionLocations.get(row.positionId)].filter(Boolean).join(' · ') }))
   return <Modal open centered title="Plan interview" width={672} className="recruitment-q-modal recruitment-q-person-modal" footer={null} onCancel={onClose}>
     {result.error && <Alert showIcon type="error" message={result.error} />}
     <Form layout="vertical" className="recruitment-q-interview-picker">
-      <Form.Item label="Candidate"><Select showSearch autoFocus filterOption={false} onSearch={setSearch} loading={result.loading}
-        placeholder="Choose a candidate" options={candidates.map(row => ({ value: row.id, label: `${row.candidateName} — ${row.positionTitle}` }))}
+      <Form.Item label={<RecruitmentQFilterLabel kind="candidate">Candidate</RecruitmentQFilterLabel>} htmlFor="recruitment-q-interview-candidate"><RecruitmentQJobSelect<number> id="recruitment-q-interview-candidate" showSearch autoFocus remoteSearch onSearch={setSearch} loading={result.loading}
+        placeholder="Choose a candidate" options={options}
         notFoundContent={result.loading ? <Spin size="small" /> : 'No candidates ready for interview'}
         onChange={id => { const row = candidates.find(item => item.id === id); if (row) onPick(row) }} /></Form.Item>
     </Form>

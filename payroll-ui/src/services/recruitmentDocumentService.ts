@@ -1,6 +1,6 @@
 import type { Component, WorkLocation } from '../types/payroll'
 import { rosterEditValues } from '../utils/recruitmentRosterOperations'
-import { apiRequest, deleteJson, getJsonResult, postEmpty, postJson, putJson, readError } from './apiClient'
+import { apiRequest, deleteJson, getJsonResult, postEmpty, postJson, putJson, readError, type ApiOptions } from './apiClient'
 
 export type DocumentInput = { key: string; label: string; type: 'text' | 'date' | 'money' | 'number' | 'percent'; required: boolean; sourceHeaders: string[]; defaultValue: string; blankText: string }
 export type DocumentImportPreset = { name: string; headerRow: number; defaults: Record<string, string> }
@@ -41,7 +41,8 @@ export function prepareDocumentTemplates(clientId: number, accessScope: string) 
   preparingTemplates.set(key, request)
   return request
 }
-export const getDocumentRoster = (clientId: number) => getJsonResult<DocumentRosterRow[]>(`${root}/rows?clientId=${clientId}`, [], { toast: false, loader: false })
+export const getDocumentRoster = (clientId: number, options?: Pick<ApiOptions, 'signal' | 'timeoutMessage'>) =>
+  getJsonResult<DocumentRosterRow[]>(`${root}/rows?clientId=${clientId}`, [], { ...options, toast: false, loader: false })
 export const getRosterSalaryComponents = (clientId: number, signal?: AbortSignal) => getJsonResult<RosterSalaryComponent[]>(`${root}/salary-components?clientId=${clientId}`, [], { signal, toast: false, loader: false })
 export const getRosterWorkLocations = (clientId: number) => getJsonResult<WorkLocation[]>(`${root}/work-locations?clientId=${clientId}`, [], { toast: false, loader: false })
 export const linkRosterWorkLocation = (clientId: number, rows: DocumentRosterRow[], workLocationId: number) => postJson(`${root}/rows/work-location?clientId=${clientId}`, { ids: rows.map(row => row.id), workLocationId, revisions: Object.fromEntries(rows.map(row => [String(row.id), row.sourceRevision || row.revision])) }, null, { toast: false })

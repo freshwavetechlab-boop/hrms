@@ -5,10 +5,10 @@ import RecruitmentRecordList from './RecruitmentRecordList'
 import { useRecruitmentView, useRecruitmentPreference } from '../hooks/useRecruitmentPreferences'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, Button, Card, Descriptions, Drawer, Empty, Modal, Select, Space, Spin, Tabs, Tag, Typography } from 'antd'
-import { CheckCircleOutlined, EyeOutlined, FileSearchOutlined, FolderOpenOutlined, RocketOutlined, ThunderboltOutlined, UserSwitchOutlined } from '@ant-design/icons'
+import { CheckCircleOutlined, DownloadOutlined, EyeOutlined, FileSearchOutlined, FolderOpenOutlined, RocketOutlined, ThunderboltOutlined, UserSwitchOutlined } from '@ant-design/icons'
 import { type Column } from './DataTable'
 import RecruitmentResumeIntake, { type RecruitmentResumeIntakeMode } from './RecruitmentResumeIntake'
-import { downloadAttachmentBlob } from '../services/attachmentService'
+import RecruitmentResumeFilePreview, { downloadRecruitmentResumeFile, isOriginalWordResume, isWordResumeFile, loadRecruitmentResumeFile, resumeDownloadLabel, type RecruitmentResumeFile } from './RecruitmentResumeFilePreview'
 import { toast } from './ToastProvider'
 import { getRecruitmentOpenPositions } from '../services/recruitmentService'
 import {
@@ -56,9 +56,7 @@ export default function RecruitmentGlobalTalentPool({ onViewCandidate, onChanged
   const [actionSkippedAts, setActionSkippedAts] = useState(false)
   const [actionLoading, setActionLoading] = useState(false)
   const [previewLoading, setPreviewLoading] = useState(false)
-  const [previewUrl, setPreviewUrl] = useState('')
-  const [previewName, setPreviewName] = useState('Resume preview')
-  const [previewType, setPreviewType] = useState('')
+  const [preview, setPreview] = useState<RecruitmentResumeFile | null>(null)
   const resumeRequest = useRef(0)
   const matchRequest = useRef(0)
   const actionRequest = useRef(0)
@@ -103,7 +101,6 @@ export default function RecruitmentGlobalTalentPool({ onViewCandidate, onChanged
   }, [contextPositions])
 
   useEffect(() => { if (initialPositionId) setPositionId(initialPositionId); setRunResult(null) }, [initialPositionId])
-  useEffect(() => () => { if (previewUrl) URL.revokeObjectURL(previewUrl) }, [previewUrl])
   useEffect(() => () => { ++resumeRequest.current; ++matchRequest.current; ++actionRequest.current; ++previewRequest.current }, [])
 
   useEffect(() => { void loadMatches(tab, positionId) }, [tab, positionId, loadMatches])
@@ -228,37 +225,28 @@ export default function RecruitmentGlobalTalentPool({ onViewCandidate, onChanged
 
   const closePreview = () => {
     ++previewRequest.current
-    setPreviewUrl('')
+    setPreview(null)
     setPreviewLoading(false)
   }
 
-  const previewResume = async () => {
-    if (!primaryResume) return
+  const openResumeFile = async () => {
+    if (!primaryResume || previewLoading) return
     const request = ++previewRequest.current
     setPreviewLoading(true)
     try {
-      const response = await downloadAttachmentBlob(primaryResume.attachmentPublicId)
+      const file = await loadRecruitmentResumeFile(primaryResume.attachmentPublicId, primaryResume.originalFileName || 'Resume')
       if (request !== previewRequest.current) return
-      if (!response.ok || !response.blob) {
-        toast.error('Resume could not be opened. The original file may be unavailable in storage.')
-        return
-      }
-      setPreviewName(primaryResume.originalFileName || 'Resume preview')
-      const blob = /\.pdf$/i.test(primaryResume.originalFileName) && response.blob.type === 'application/octet-stream' ? new Blob([response.blob], { type: 'application/pdf' }) : response.blob
-      if (!/^(application\/pdf|text\/plain|image\/(png|jpeg|gif|webp))/.test(blob.type)) {
-        const anchor = document.createElement('a')
-        anchor.href = URL.createObjectURL(blob)
-        anchor.download = primaryResume.originalFileName || 'Resume'
-        anchor.click()
-        setTimeout(() => URL.revokeObjectURL(anchor.href), 1000)
-        return
-      }
-      setPreviewType(blob.type)
-      setPreviewUrl(URL.createObjectURL(blob))
-    } catch {
-      if (request === previewRequest.current) toast.error('Unable to open the resume. Please try again.')
+      if (wordResume && isOriginalWordResume(file)) downloadRecruitmentResumeFile(file)
+      else setPreview(file)
+    } catch (error) {
+      if (request === previewRequest.current) toast.error(error instanceof Error ? error.message : 'Unable to open the resume. Please try again.')
     } finally { if (request === previewRequest.current) setPreviewLoading(false) }
   }
+
+  const previewContent = preview && <div data-testid="talent-pool-resume-frame">
+    <Button size="small" style={{ marginBottom: 8 }} onClick={() => downloadRecruitmentResumeFile(preview)}>{resumeDownloadLabel(preview)}</Button>
+    <RecruitmentResumeFilePreview file={preview} />
+  </div>
 
   const matchColumns: Column<RecruitmentCandidateApplication>[] = [
     { key: 'candidate', label: 'Candidate', width: '250px', render: row => <div className="resume-result-person"><b>{row.candidateName}</b><span>{row.candidateCode} · {row.candidateEmail || row.candidatePhone}</span></div>, value: row => row.candidateName },
@@ -296,6 +284,7 @@ export default function RecruitmentGlobalTalentPool({ onViewCandidate, onChanged
   />
 
   const primaryResume = actionDetail?.resumes.find(row => row.isPrimary) || actionDetail?.resumes[0]
+  const wordResume = isWordResumeFile(primaryResume?.originalFileName || '')
   const parsedResume = primaryResume?.parsingStatus === 'Parsed'
   const selectedActionPosition = approvedPositions.find(row => row.id === actionPositionId)
 
@@ -365,12 +354,13 @@ export default function RecruitmentGlobalTalentPool({ onViewCandidate, onChanged
               <Descriptions.Item label="Email">{actionDetail.candidate.email || primaryResume.parseFacts?.extractedEmail || '-'}</Descriptions.Item>
               <Descriptions.Item label="Phone">{actionDetail.candidate.phone || primaryResume.parseFacts?.extractedPhone || '-'}</Descriptions.Item>
             </Descriptions>
-            <Button data-testid="talent-pool-preview-resume" icon={<EyeOutlined />} loading={previewLoading} onClick={() => void previewResume()}>Preview original resume</Button>
+            <Button data-testid="talent-pool-preview-resume" icon={wordResume ? <DownloadOutlined /> : <EyeOutlined />} loading={previewLoading}
+              onClick={() => void openResumeFile()}>{wordResume ? 'Download Word file' : 'Preview original resume'}</Button>
           </> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No current resume is available." />}
         </Card>
 
-        {embeddedPreview && previewUrl && <Card size="small" title={previewName} extra={<Button size="small" onClick={closePreview}>Close preview</Button>}>
-          {/^(application\/pdf|text\/plain|image\/(png|jpeg|gif|webp))/.test(previewType) ? <iframe className="ats-pool-inline-preview" data-testid="talent-pool-resume-frame" src={previewUrl} title={previewName} /> : <Alert type="info" showIcon message="This file format is available as an original download." description={<a href={previewUrl} download={previewName}>Download resume</a>} />}
+        {embeddedPreview && preview && <Card size="small" title={preview.name} extra={<Button size="small" onClick={closePreview}>Close preview</Button>}>
+          {previewContent}
         </Card>}
         <Card size="small" title="Choose approved job / JD">
           <Select
@@ -404,8 +394,8 @@ export default function RecruitmentGlobalTalentPool({ onViewCandidate, onChanged
       </div> : <Empty description="Candidate resume could not be loaded." />}
     </Drawer>
 
-    <Modal open={!embeddedPreview && Boolean(previewUrl)} onCancel={closePreview} footer={null} width="min(1120px, 96vw)" title={previewName} destroyOnClose zIndex={1400} className="talent-pool-preview-modal">
-      {previewUrl && <iframe data-testid="talent-pool-resume-frame" src={previewUrl} title={previewName} />}
+    <Modal open={!embeddedPreview && Boolean(preview)} onCancel={closePreview} footer={null} width="min(1120px, 96vw)" title={preview?.name || 'Resume preview'} destroyOnClose zIndex={1400} className="talent-pool-preview-modal">
+      {!embeddedPreview && previewContent}
     </Modal>
   </div>
 }

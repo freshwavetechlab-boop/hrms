@@ -6,11 +6,12 @@ import {
   FileTextOutlined, GiftOutlined, GlobalOutlined, OrderedListOutlined, PlusOutlined, ReloadOutlined, RobotOutlined, SafetyCertificateOutlined, SaveOutlined, SendOutlined, UploadOutlined,
 } from '@ant-design/icons'
 import {
-  Alert, Button, Card, Col, Collapse, Descriptions, Empty, Form, Input, InputNumber, List,
+  Alert, Button, Card, Col, Collapse, Descriptions, Empty, Form, Input, List,
   Modal, Popconfirm, Progress, Radio, Row, Select, Slider, Space, Spin, Switch, Tabs, Tag, Tooltip, Typography, message,
 } from 'antd'
 import { useAuthSession } from './AuthGate'
 import RecruitmentWorkspaceLayout from './RecruitmentWorkspaceLayout'
+import RecruitmentExperienceInput from './RecruitmentExperienceInput'
 import RecruitmentQJdEdit from './recruitment-q/RecruitmentQJdEdit'
 import EntityAttachmentPanel from './EntityAttachmentPanel'
 import RecruitmentJdTemplateDownload from './RecruitmentJdTemplateDownload'
@@ -767,7 +768,7 @@ const RecruitmentJobDescriptionManager = forwardRef<RecruitmentJobDescriptionMan
               <Col xs={24} md={16}><Form.Item label="Skill" required {...lengthFeedback('skillName', row.skillName)} validateStatus={!row.skillName.trim() || jdTextLength('skillName', row.skillName).error ? 'error' : undefined} help={!row.skillName.trim() ? 'Enter a skill or remove this row.' : jdTextLength('skillName', row.skillName).error || undefined}><Input value={row.skillName} placeholder="e.g. SAP MM" onChange={event => update({ skillName: event.target.value })} /></Form.Item></Col>
               <Col xs={24} md={8}><Form.Item label="Category" required><Select value={row.isRequired ? 'MustHave' : 'Preferred'} options={[{ value: 'MustHave', label: 'Must-have' }, { value: 'Preferred', label: 'Preferred' }]} onChange={value => update({ isRequired: value === 'MustHave' })} /></Form.Item></Col>
               <Col xs={24} md={12}><Form.Item label="Require skill-specific experience" extra="Off by default. Missing skill-years will not block ATS; the skill itself and total career experience are still checked."><Switch checked={row.minimumYears > 0} disabled={editingDisabled} onChange={required => update({ minimumYears: required ? 1 : 0 })} /></Form.Item></Col>
-              {row.minimumYears > 0 && <Col xs={24} md={12}><Form.Item label="Minimum years for this skill" extra={row.isRequired ? 'Must-have: unverified duration needs review; insufficient duration fails this requirement.' : 'Preferred skill: affects scoring, not the must-have gate.'}><InputNumber min={0.1} max={80} step={0.5} value={row.minimumYears} disabled={editingDisabled} onChange={value => update({ minimumYears: Number(value || 0) })} /></Form.Item></Col>}
+              {row.minimumYears > 0 && <Col xs={24} md={12}><Form.Item label="Minimum years for this skill" extra={row.isRequired ? 'Must-have: unverified duration needs review; insufficient duration fails this requirement.' : 'Preferred skill: affects scoring, not the must-have gate.'}><RecruitmentExperienceInput unit="years" min={0.1} max={80} step={0.5} value={row.minimumYears} disabled={editingDisabled} onChange={value => update({ minimumYears: Number(value || 0) })} /></Form.Item></Col>}
               <Col span={24}><Collapse className="jd-skill-advanced" ghost size="small"><Collapse.Panel key="advanced" header={<span>Advanced <Typography.Text type="secondary">{[
                   row.minimumProficiency,
                   `Weight ${formatPercent(row.weightPercent)}`,

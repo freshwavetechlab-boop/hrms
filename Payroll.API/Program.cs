@@ -2285,7 +2285,11 @@ app.MapPost("/api/recruitment/interviews/{id:long}/link-application", async (Rec
     return Results.Ok(row);
 });
 app.MapGet("/api/recruitment/interviews", async (RecruitmentTalentRepository repository, long? applicationId, int? clientId, HttpContext context) =>
-    CurrentUser(context).Id > 0 ? Results.Ok(await repository.GetInterviewsAsync(CurrentUser(context), applicationId, clientId)) : Results.StatusCode(403));
+    CurrentUser(context).Id > 0 ? Results.Ok(await repository.GetInterviewsAsync(CurrentUser(context), applicationId, clientId, context.RequestAborted)) : Results.StatusCode(403));
+app.MapGet("/api/recruitment/interviews/page", async (RecruitmentTalentRepository repository, int clientId, int? page, int? pageSize, string? search, string? status, HttpContext context) =>
+    CurrentUser(context).Id > 0 ? Results.Ok(await repository.GetInterviewsPageAsync(CurrentUser(context), clientId, page, pageSize, search, status, context.RequestAborted)) : Results.StatusCode(403));
+app.MapGet("/api/recruitment/interviews/summary", async (RecruitmentTalentRepository repository, int clientId, HttpContext context) =>
+    CurrentUser(context).Id > 0 ? Results.Ok(await repository.GetInterviewSummaryAsync(CurrentUser(context), clientId, context.RequestAborted)) : Results.StatusCode(403));
 app.MapPost("/api/recruitment/applications/{id:long}/view-as-candidate", async (RecruitmentFormRepository repository, long id, HttpContext context) =>
 {
     var user = CurrentUser(context);

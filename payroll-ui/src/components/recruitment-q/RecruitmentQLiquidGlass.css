@@ -28,6 +28,28 @@
   filter: drop-shadow(0 2px 2px #3c356139);
 }
 
+.recruitment-q-filter-label {
+  display: inline-flex;
+  align-items: center;
+  gap: .38rem;
+  min-width: 0;
+  vertical-align: middle;
+}
+
+.recruitment-q-filter-icon {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 1.3rem;
+  height: 1.3rem;
+  color: #6543a2;
+}
+
+.recruitment-q-filter-icon .recruitment-q-menu-art {
+  width: 100%;
+  height: 100%;
+}
+
 :is(.recruitment-q, .recruitment-q-modal, .recruitment-q-popups, .recruitment-q-resume-drawer)
   :is(.ant-btn, .recruitment-q-mode-switch, .recruitment-q-record-edit, .recruitment-q-step-choice, .recruitment-q-step-more,
   .recruitment-q-hiring-fact-button, .recruitment-q-action-badge, .recruitment-q-offer-badge-action, .offer-email-status-action,
@@ -88,13 +110,13 @@
   box-shadow: var(--q-liquid-badge-rim);
 }
 
-:is(.recruitment-q, .recruitment-q-modal, .recruitment-q-resume-drawer)
+:is(.recruitment-q, .recruitment-q-modal, .recruitment-q-editor-root, .recruitment-q-editor-drawer, .recruitment-q-resume-drawer)
   :is(.ant-input-affix-wrapper, .ant-input-number, .ant-picker, .ant-select-selector, .ant-input:not(.ant-input-affix-wrapper .ant-input), select) {
   background-image: var(--q-liquid-sheen);
   box-shadow: inset 0 1px 2px #4a506b2e, inset 0 -1px 0 #ffffffcd, 0 1px 2px #24294d17;
 }
 
-:is(.recruitment-q, .recruitment-q-modal, .recruitment-q-resume-drawer)
+:is(.recruitment-q, .recruitment-q-modal, .recruitment-q-editor-root, .recruitment-q-editor-drawer, .recruitment-q-resume-drawer)
   :is(.ant-input-affix-wrapper-focused, .ant-input-number-focused, .ant-picker-focused, .ant-select-focused .ant-select-selector, .ant-input:not(.ant-input-affix-wrapper .ant-input):focus, select:focus) {
   box-shadow: inset 0 1px 2px #4a506b2e, 0 0 0 2px #9868e541;
 }
@@ -122,6 +144,55 @@
   :is(.ant-select-dropdown, .ant-dropdown-menu, .ant-popover-inner, .ant-picker-panel-container) {
   background: var(--q-liquid-sheet);
   box-shadow: inset 0 1px 0 #fff, 0 9px 24px #32295138;
+}
+
+@media (forced-colors: none) {
+  :is(.recruitment-q, .recruitment-q-popups, .recruitment-q-modal, .recruitment-q-editor-root, .recruitment-q-editor-drawer, .recruitment-q-resume-drawer)
+    :is(.ant-select-dropdown:not(.recruitment-q-job-popup), .ant-dropdown-menu) {
+    border: 1px solid #ffffffdf;
+    border-radius: .85rem;
+    background: var(--q-liquid-sheet, #f2edfc);
+    box-shadow: inset 0 1px 1px #fff, 0 10px 24px #3728593a;
+  }
+
+  :is(.recruitment-q, .recruitment-q-popups, .recruitment-q-modal, .recruitment-q-editor-root, .recruitment-q-editor-drawer, .recruitment-q-resume-drawer)
+    :is(.ant-select-dropdown:not(.recruitment-q-job-popup), .ant-dropdown-menu)
+    :is(.ant-select-item-option, .ant-dropdown-menu-item) {
+    border-radius: .58rem;
+  }
+
+  :is(.recruitment-q, .recruitment-q-popups, .recruitment-q-modal, .recruitment-q-editor-root, .recruitment-q-editor-drawer, .recruitment-q-resume-drawer)
+    :is(.ant-select-dropdown:not(.recruitment-q-job-popup), .ant-dropdown-menu)
+    :is(.ant-select-item-option-active, .ant-select-item-option-selected, .ant-dropdown-menu-item-active, .ant-dropdown-menu-item-selected,
+      .ant-dropdown-menu-item:hover):not(.ant-select-item-option-disabled, .ant-dropdown-menu-item-disabled) {
+    color: #3b235f;
+    background: var(--q-liquid-sheen), linear-gradient(155deg, #f0e2ff, #ded5f3 74%);
+    box-shadow: inset 0 0 0 1px #ffffffb0;
+  }
+}
+
+@media (any-pointer: fine) and (not (forced-colors: active)) {
+  :is(.recruitment-q, .recruitment-q-modal, .recruitment-q-editor-root, .recruitment-q-editor-drawer,
+    .recruitment-q-popups, .recruitment-q-resume-drawer) {
+    --q-cursor-image: url('/assets/recruitment-q-cursor.png') 5 5;
+    cursor: var(--q-cursor-image), auto;
+  }
+
+  :is(.recruitment-q, .recruitment-q-modal, .recruitment-q-editor-root, .recruitment-q-editor-drawer,
+    .recruitment-q-popups, .recruitment-q-resume-drawer)
+    :is(a[href], button, summary, select, input:is([type='button'], [type='checkbox'], [type='file'], [type='radio'], [type='submit']),
+    [role='button'], [role='option'], [role='menuitem'], [role='tab'], .ant-select-selector, .ant-checkbox-wrapper, .ant-radio-wrapper):not(:where(
+    :disabled, [aria-disabled='true'], [aria-disabled='true'] *, [draggable='true'], .ant-btn-disabled,
+    .ant-select-disabled *, .ant-checkbox-wrapper-disabled, .ant-radio-wrapper-disabled)) {
+    cursor: var(--q-cursor-image), pointer;
+  }
+
+  :is(.recruitment-q, .recruitment-q-modal, .recruitment-q-editor-root, .recruitment-q-editor-drawer,
+    .recruitment-q-popups, .recruitment-q-resume-drawer)
+    :is(input:not([type]), input:is([type='email'], [type='number'], [type='password'], [type='search'], [type='tel'], [type='text'], [type='url']),
+    textarea, [contenteditable='true']):not(:disabled) {
+    cursor: text;
+  }
 }
 
 @media (forced-colors: active) {

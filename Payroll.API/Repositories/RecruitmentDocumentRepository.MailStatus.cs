@@ -18,15 +18,10 @@ public sealed partial class RecruitmentDocumentRepository
                 if (!ExcelPayslipRepository.TryEmail(row.Email, out _)) ApplyRosterMailStatus(row, null);
             return;
         }
-        var releases=(await db.QueryAsync<RosterMailRelease>("""
-SELECT ReleaseId,RosterId FROM (
- SELECT Id ReleaseId,RosterId,ROW_NUMBER() OVER(PARTITION BY RosterId ORDER BY ReleasedAt DESC,Id DESC) RowNumber
- FROM recruitment_document_roster_releases WHERE ClientId=@ClientId AND RosterId IN @Ids
-) latest WHERE RowNumber=1
-""",new{ClientId=clientId,Ids=rows.Select(row=>row.Id).ToArray()})).ToDictionary(row=>row.RosterId);
+        var releases = rows.Where(row => row.LatestReleaseId.HasValue).ToDictionary(row => row.Id, row => row.LatestReleaseId!.Value);
         var keys=new Dictionary<long,string>();
         foreach(var row in rows)
-            if(releases.TryGetValue(row.Id,out var release)&&ExcelPayslipRepository.TryEmail(row.Email,out var email))keys[row.Id]=OfferDeliveryKey(release.ReleaseId,email);
+            if(releases.TryGetValue(row.Id,out var releaseId)&&ExcelPayslipRepository.TryEmail(row.Email,out var email))keys[row.Id]=OfferDeliveryKey(releaseId,email);
         var previous=new Dictionary<string,RosterMailStatusDelivery>();
         var deliveredRows = new HashSet<long>();
         var lastSentOffers = new Dictionary<long, RosterMailStatusDelivery>();

@@ -8,6 +8,7 @@ export type InlineQuestion = {
   kind: 'text' | 'number' | 'choice' | 'multi' | 'file' | 'date' | 'datetime' | 'month' | 'time' | 'formula' | 'review'
   title: string; description?: string; choices?: InlineChoice[]; initialValue?: unknown; required?: boolean
   min?: number; max?: number; precision?: number; maxLength?: number; accept?: string; multiple?: boolean
+  experienceUnit?: 'years' | 'months'
   maxBytes?: number
   suggestions?: number[]
   guidance?: { hint?: string; examples?: string[]; suggestions?: Array<{ label: string; value: string | number | Array<string | number> }> }

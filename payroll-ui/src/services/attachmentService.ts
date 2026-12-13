@@ -41,6 +41,8 @@ export const uploadEntityAttachment = (fieldConfigurationId: number, entityType:
 export const deleteEntityAttachment = (publicId: string) => deleteJson(`/api/attachments/${publicId}`, null, { toast: false })
 export const verifyEntityAttachment = (publicId: string) => postEmpty<EntityAttachment | null>(`/api/attachments/${publicId}/verify`, null, { successMessage: 'Attachment verified.' })
 export const rejectEntityAttachment = (publicId: string, reason: string) => postJson(`/api/attachments/${publicId}/reject`, { reason }, null as EntityAttachment | null, { successMessage: 'Attachment rejected.' })
+export const isWordResumeFile = (name: string) => /\.docx?$/i.test(name.trim())
+
 export const issueAttachmentTicket = (publicId: string, purpose: 'Preview' | 'Download') => postJson(`/api/attachments/${publicId}/access-ticket`, { purpose }, null as AttachmentAccessTicket | null, { toast: false })
 export const openAttachmentWithTicket = async (publicId: string, purpose: 'Preview' | 'Download') => {
   const previewWindow = purpose === 'Preview' ? window.open('', '_blank') : null

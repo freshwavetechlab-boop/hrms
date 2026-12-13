@@ -82,6 +82,7 @@ public sealed class RecruitmentDocumentRosterRow
     public string OfferMailMessage { get; set; } = "Email history has not been checked.";
     public bool CanEmailOffer { get; set; }
     public DateTime? OfferMailSentAtUtc { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore] public long? LatestReleaseId { get; set; }
     [System.Text.Json.Serialization.JsonIgnore] public string ReleasedInputsHash { get; set; } = "";
     [System.Text.Json.Serialization.JsonIgnore] public string ReleasedTemplateHash { get; set; } = "";
     [System.Text.Json.Serialization.JsonIgnore] public string ReleasedLocationHash { get; set; } = "";

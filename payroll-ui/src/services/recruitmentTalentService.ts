@@ -94,6 +94,28 @@ export const overrideApplicationScore = (scoreId: number, score: number, reason:
   `/api/recruitment/application-scores/${scoreId}/override`, { score, reason, ...(keepCurrentStage ? { keepCurrentStage } : {}) },
   null as RecruitmentApplicationScore | null, { successMessage: 'ATS score override saved.' })
 export const getInterviews = (clientId = 0, options?: ApiOptions) => getJson<RecruitmentInterview[]>(`/api/recruitment/interviews${clientId ? `?clientId=${clientId}` : ''}`, [], options)
+export type RecruitmentInterviewsPage = { rows: RecruitmentInterview[]; total: number; page: number; pageSize: number; statuses: string[] }
+export const getInterviewsPage = async (query: { clientId: number; page?: number; pageSize?: number; search?: string; status?: string }, options?: ApiOptions): Promise<ApiResult<RecruitmentInterviewsPage | null>> => {
+  const search = new URLSearchParams()
+  for (const [key, value] of Object.entries(query)) if (value != null && value !== '') search.set(key, String(value))
+  const requestOptions = { toast: false, loader: false, ...options }
+  const result = await getJsonResult<RecruitmentInterviewsPage | null>(`/api/recruitment/interviews/page?${search}`, null, requestOptions)
+  if ((result.status !== 404 && result.status !== 405) || options?.signal?.aborted) return result
+
+  // A newer UI can run against an API that has not yet deployed the paged route.
+  const legacy = await getJsonResult<RecruitmentInterview[] | null>(`/api/recruitment/interviews?clientId=${query.clientId}`, null, requestOptions)
+  if (!legacy.ok || !Array.isArray(legacy.data)) return { ...legacy, data: null }
+  const scoped = legacy.data.filter(row => row.clientId === query.clientId)
+  const statuses = [...new Set(scoped.map(row => row.status).filter(Boolean))]
+  const term = query.search?.trim().toLowerCase() || ''
+  const filtered = scoped.filter(row => (!query.status || row.status === query.status) && (!term
+    || [row.candidateName, row.positionTitle, row.roundCode, row.status, ...(row.panelFeedbackStatus?.map(person => person.displayName) ?? [])]
+      .join(' ').toLowerCase().includes(term)))
+  const pageSize = Math.max(1, Math.min(100, query.pageSize ?? 25))
+  const page = Math.max(1, Math.min(query.page ?? 1, Math.ceil(filtered.length / pageSize)))
+  const start = (page - 1) * pageSize
+  return { ...legacy, data: { rows: filtered.slice(start, start + pageSize), total: filtered.length, page, pageSize, statuses } }
+}
 export const getInterviewSchedulingContext = (applicationId: number, standalone = false) => getJson<RecruitmentInterviewSchedulingContext | null>(`/api/recruitment/interviews/scheduling-context/${applicationId}${standalone ? '?standalone=true' : ''}`, null)
 export const saveInterview = (row: Partial<RecruitmentInterview> & { applicationId: number; panelUserIds?: number[] }) => postJson('/api/recruitment/interviews', row, null as RecruitmentInterview | null, { successMessage: 'Interview saved.' })
 export const sendInterviewInvite = (id: number) => postJson(`/api/recruitment/interviews/${id}/invite`, {}, { recipientCount: 0 }, { successMessage: 'Interview invite emailed to the candidate and panel.' })

@@ -527,6 +527,25 @@ public class RecruitmentInterview
     public DateTime UpdatedAt { get; set; }
 }
 
+public sealed class RecruitmentInterviewsPage
+{
+    public IReadOnlyList<RecruitmentInterview> Rows { get; set; } = [];
+    public long Total { get; set; }
+    public int Page { get; set; } = 1;
+    public int PageSize { get; init; }
+    public IReadOnlyList<string> Statuses { get; set; } = [];
+}
+
+public sealed class RecruitmentUpcomingInterview
+{
+    public long Id { get; init; }
+    public string CandidateName { get; init; } = "";
+    public string RoundCode { get; init; } = "";
+    public DateTime ScheduledStart { get; init; }
+}
+
+public sealed record RecruitmentInterviewSummary(long Today, IReadOnlyList<RecruitmentUpcomingInterview> Upcoming);
+
 public class RecruitmentInterviewPanelStatus
 {
     public long InterviewId { get; set; }

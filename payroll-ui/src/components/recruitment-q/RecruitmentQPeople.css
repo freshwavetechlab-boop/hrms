@@ -22,7 +22,7 @@
 .recruitment-q-pipeline-filter p { margin: 0; color: var(--q-muted); font-size: .875rem; text-align: end; }
 .recruitment-q-pipeline-refresh.ant-btn { border-radius: 999px; padding-inline: .75rem; }
 
-:is(.recruitment-q-people-filter, .recruitment-q-pipeline-filter, .recruitment-q-person-form) :is(input, select),
+:is(.recruitment-q-people-filter, .recruitment-q-pipeline-filter, .recruitment-q-person-form) input:not(.ant-select-selection-search-input),
 .recruitment-q .recruitment-q-step-button.ant-btn {
   width: 100%;
   min-width: 0;
@@ -38,8 +38,7 @@
 }
 
 :is(.recruitment-q-people-filter, .recruitment-q-pipeline-filter, .recruitment-q-person-form) input::placeholder { color: var(--q-muted, #67637c); }
-:is(.recruitment-q-people-filter, .recruitment-q-pipeline-filter, .recruitment-q-person-form) select { cursor: pointer; }
-:is(.recruitment-q-people-filter, .recruitment-q-pipeline-filter, .recruitment-q-person-form) :is(input, select):focus-visible {
+:is(.recruitment-q-people-filter, .recruitment-q-pipeline-filter, .recruitment-q-person-form) input:not(.ant-select-selection-search-input):focus-visible {
   outline: 2px solid var(--q-accent, #6240c9);
   outline-offset: 1px;
 }
@@ -360,6 +359,7 @@
 .recruitment-q-person-modal .recruitment-q-interview-form > .recruitment-q-wide { grid-column: 1 / -1; }
 .recruitment-q-person-form label { display: grid; gap: .375rem; font-size: .875rem; font-weight: 600; }
 .recruitment-q-person-form small { color: var(--q-muted, #67637c); font-size: .75rem; font-weight: 400; }
+.recruitment-q-person-experience { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: .5rem; }
 .recruitment-q-person-form input[type="file"] { display: block; padding-block: .375rem; }
 .recruitment-q-person-form input::file-selector-button { margin-inline-end: .5rem; border: 0; background: transparent; font: inherit; font-weight: 700; cursor: pointer; }
 .recruitment-q-person-modal .ant-form-item { margin: 0; }

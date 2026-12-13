@@ -1,6 +1,7 @@
 import { Alert, Button, DatePicker, Input, Modal, Select, Spin } from 'antd'
+import { TeamOutlined, VideoCameraOutlined } from '@ant-design/icons'
 import dayjs, { type Dayjs } from 'dayjs'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useState, type ComponentProps, type ReactNode } from 'react'
 import { getJsonResult } from '../../services/apiClient'
 import { isFrevoInterview } from '../../services/interviewDelivery'
 import { saveInterview } from '../../services/recruitmentTalentService'
@@ -10,6 +11,7 @@ import { useAuthSession } from '../AuthGate'
 import RecruitmentInterviewEditor from '../RecruitmentInterviewEditor'
 import RecruitmentQEditorDrawer from './RecruitmentQEditorDrawer'
 import RecruitmentQEditField, { RecruitmentQEditIssues } from './RecruitmentQEditField'
+import RecruitmentQFilterLabel from './RecruitmentQFilterLabel'
 
 type ScheduleContext = RecruitmentInterviewSchedulingContext & { defaultPanelUserIds?: number[] }
 type Props = {
@@ -25,6 +27,11 @@ const modes = [{ label: 'Video', value: 'Virtual' }, { label: 'In person', value
 const outcomes = [{ value: 'Selected', label: 'Passed' }, { value: 'Rejected', label: 'Did not pass' }, { value: 'On Hold', label: 'On hold' }]
 const format = 'YYYY-MM-DDTHH:mm:ss'
 type InterviewField = 'round' | 'start' | 'mode' | 'panel' | 'location' | 'result' | 'feedback'
+const dropdownLabels: Partial<Record<InterviewField, Pick<ComponentProps<typeof RecruitmentQFilterLabel>, 'kind' | 'icon'>>> = {
+  mode: { kind: 'steps', icon: <VideoCameraOutlined /> },
+  panel: { kind: 'manager', icon: <TeamOutlined /> },
+  result: { kind: 'status' },
+}
 
 export default function RecruitmentQInterview({ row, interview, initialMode, canSchedule, onClose, onChanged, onPendingChange }: Props) {
   const session = useAuthSession()
@@ -122,11 +129,14 @@ export default function RecruitmentQInterview({ row, interview, initialMode, can
     return user?.displayName || user?.email || interview?.panelFeedbackStatus?.find(person => person.userId === id)?.displayName
   })
   const panelLabel = panelSummary.every(Boolean) ? panelSummary.join(', ') : `${panel.length} ${panel.length === 1 ? 'interviewer' : 'interviewers'}`
-  const editField = (field: InterviewField, label: string, value: ReactNode, input: ReactNode, disabled = false, issue?: string, wide = false) => (
-    <RecruitmentQEditField label={label} value={value} disabled={disabled || busy || loading} error={issue} wide={wide}
+  const editField = (field: InterviewField, label: string, value: ReactNode, input: ReactNode, disabled = false, issue?: string, wide = false) => {
+    const labelProps = dropdownLabels[field]
+    return <RecruitmentQEditField label={label}
+      labelContent={labelProps && <RecruitmentQFilterLabel {...labelProps}>{label}</RecruitmentQFilterLabel>}
+      value={value} disabled={disabled || busy || loading} error={issue} wide={wide}
       open={interview ? activeField === field : undefined} initiallyOpen={!interview && !disabled}
       onOpenChange={open => setActiveField(open ? field : undefined)}>{input}</RecruitmentQEditField>
-  )
+  }
   const issues = [
     ...(timeIssue ? [{ label: 'Date and time', message: timeIssue, fix: dateLocked ? undefined : () => setActiveField('start') }] : []),
     ...(roundIssue ? [{ label: 'Round', message: roundIssue, fix: roundLocked ? undefined : () => setActiveField('round') }] : []),

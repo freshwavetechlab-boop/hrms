@@ -1,8 +1,10 @@
-import { CheckOutlined, SlidersOutlined } from '@ant-design/icons'
-import { Alert, Button, Form, Input, InputNumber, Select, Slider, Tag } from 'antd'
+import { CheckCircleOutlined, CheckOutlined, SlidersOutlined, StarOutlined } from '@ant-design/icons'
+import { Alert, Button, Form, Input, Select, Slider, Tag } from 'antd'
 import { useState } from 'react'
 import type { RecruitmentJobDescriptionVersion } from '../../types/recruitmentOrchestration'
 import { jdTextLength, type JdTextField } from '../../utils/jdFieldLength'
+import RecruitmentExperienceInput from '../RecruitmentExperienceInput'
+import RecruitmentQFilterLabel from './RecruitmentQFilterLabel'
 
 type Props = {
   pane: 'role' | 'screening'
@@ -63,11 +65,13 @@ export default function RecruitmentQJdEdit({ pane, draft, disabled, revised, iss
         <Form.Item {...feedback('rolePurpose', draft.rolePurpose)}><Input.TextArea aria-label="Role purpose" rows={4} value={draft.rolePurpose} onChange={event => onPatch({ rolePurpose: event.target.value })} /></Form.Item>
       </details>
     </Form> : <Form className="recruitment-q-jd-form" layout="vertical" disabled={disabled}>
-      <Form.Item label="Must-have skills" required {...feedback('skillName', draft.skills.find(row => row.isRequired && jdTextLength('skillName', row.skillName).error)?.skillName || '')}>
+      <Form.Item label={<RecruitmentQFilterLabel kind="steps" icon={<CheckCircleOutlined />}>Must-have skills</RecruitmentQFilterLabel>}
+        required {...feedback('skillName', draft.skills.find(row => row.isRequired && jdTextLength('skillName', row.skillName).error)?.skillName || '')}>
         <Select aria-label="Must-have skills" mode="tags" open={false} tokenSeparators={[',']} value={draft.skills.filter(row => row.isRequired).map(row => row.skillName)}
           placeholder="Type a skill and press Enter" onChange={names => onSkillNamesChange(names, true)} />
       </Form.Item>
-      <Form.Item label="Preferred skills" {...feedback('skillName', draft.skills.find(row => !row.isRequired && jdTextLength('skillName', row.skillName).error)?.skillName || '')}>
+      <Form.Item label={<RecruitmentQFilterLabel kind="steps" icon={<StarOutlined />}>Preferred skills</RecruitmentQFilterLabel>}
+        {...feedback('skillName', draft.skills.find(row => !row.isRequired && jdTextLength('skillName', row.skillName).error)?.skillName || '')}>
         <Select aria-label="Preferred skills" mode="tags" open={false} tokenSeparators={[',']} value={draft.skills.filter(row => !row.isRequired).map(row => row.skillName)}
           placeholder="Type a skill and press Enter" onChange={names => onSkillNamesChange(names, false)} />
       </Form.Item>
@@ -84,10 +88,10 @@ export default function RecruitmentQJdEdit({ pane, draft, disabled, revised, iss
         {draft.skills.map((skill, index) => <div className="recruitment-q-jd-skill" key={skill.skillName + ':' + skill.isRequired}>
           <strong>{skill.skillName || 'Unnamed skill'}</strong>
           <Form.Item label="Experience (years)">
-            <InputNumber aria-label={'Experience for ' + skill.skillName} disabled={disabled} min={0} max={80} step={0.5} value={skill.minimumYears}
+            <RecruitmentExperienceInput unit="years" aria-label={'Experience for ' + skill.skillName} disabled={disabled} min={0} max={80} step={0.5} value={skill.minimumYears}
               onChange={value => onPatch({ skills: draft.skills.map((row, i) => i === index ? { ...row, minimumYears: Number(value || 0) } : row) })} />
           </Form.Item>
-          <Form.Item label="Reviewer level">
+          <Form.Item label={<RecruitmentQFilterLabel kind="order" icon={<SlidersOutlined />}>Reviewer level</RecruitmentQFilterLabel>}>
             <Select aria-label={'Reviewer level for ' + skill.skillName} value={skill.minimumProficiency || 'Intermediate'} options={levels}
               onChange={value => onPatch({ skills: draft.skills.map((row, i) => i === index ? { ...row, minimumProficiency: value } : row) })} />
           </Form.Item>

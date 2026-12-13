@@ -1,5 +1,7 @@
 import { clientChoice, clientSelectProps } from './ClientOption'
 import RecruitmentEligibilityBadge from './RecruitmentEligibilityBadge'
+import RecruitmentQFilterLabel from './recruitment-q/RecruitmentQFilterLabel'
+import RecruitmentQJobSelect from './recruitment-q/RecruitmentQJobSelect'
 import { useEffect, useMemo, useState } from 'react'
 import {
   Alert, Button, Card, Col, Descriptions, Drawer, Empty, Form, Input, InputNumber, Modal, Progress, Radio, Row,
@@ -8,6 +10,7 @@ import {
 import type { UploadFile, UploadProps } from 'antd'
 import { DeleteOutlined, EditOutlined, FileSearchOutlined, InboxOutlined } from '@ant-design/icons'
 import DataTable from './DataTable'
+import RecruitmentExperienceInput from './RecruitmentExperienceInput'
 import { getClients } from '../services/payrollService'
 import { getRecruitmentOpenPositions } from '../services/recruitmentService'
 import { getRecruitmentForm, getRecruitmentForms, getRecruitmentJobDescriptions, getRecruitmentJobPostings } from '../services/recruitmentOrchestrationService'
@@ -20,6 +23,7 @@ import { fillMissingResumeNumbers, retainResumeDrafts } from '../utils/resumeDra
 import './RecruitmentResumeIntake.css'
 
 export type RecruitmentResumeIntakeMode = 'single' | 'bulk'
+type IntakePosting = RecruitmentJobPosting & { jobLocation?: string }
 
 type Props = {
   open: boolean
@@ -33,6 +37,7 @@ type Props = {
   embedded?: boolean
   contextClients?: Client[]
   contextPositions?: RecruitmentOpenPosition[]
+  quickJobSelect?: boolean
   onChangeJob?: () => void
   onPendingChange?: (pending: boolean) => void
   onBusyChange?: (busy: boolean) => void
@@ -58,6 +63,7 @@ export default function RecruitmentResumeIntake({
   embedded = false,
   contextClients,
   contextPositions,
+  quickJobSelect = false,
   onChangeJob,
   onPendingChange,
   onBusyChange,
@@ -71,7 +77,7 @@ export default function RecruitmentResumeIntake({
   const [mode, setMode] = useState<RecruitmentResumeIntakeMode>(initialMode)
   const [clients, setClients] = useState<Client[]>(contextClients || [])
   const [positions, setPositions] = useState<RecruitmentOpenPosition[]>(contextPositions || [])
-  const [postings, setPostings] = useState<RecruitmentJobPosting[]>([])
+  const [postings, setPostings] = useState<IntakePosting[]>([])
   const [descriptions, setDescriptions] = useState<RecruitmentJobDescriptionVersion[]>([])
   const [clientId, setClientId] = useState(initialClientId)
   const [positionId, setPositionId] = useState(initialPositionId)
@@ -202,7 +208,7 @@ export default function RecruitmentResumeIntake({
   const availablePostings = useMemo(() => postings
     .filter(row => row.clientId === clientId)
     .filter(row => !positionId || row.positionId === positionId)
-    .filter(row => !['Closed', 'Cancelled'].includes(row.status)), [postings, positionId])
+    .filter(row => !['Closed', 'Cancelled'].includes(row.status)), [postings, positionId, clientId])
   const selectedPosition = positions.find(row => row.id === positionId)
   const selectedPosting = postings.find(row => row.id === jobPostingId && row.clientId === clientId && row.positionId === positionId && !['Closed', 'Cancelled'].includes(row.status))
   const formVersionId = talentPoolOnly ? null : selectedPosting?.applicationFormVersionId
@@ -245,6 +251,19 @@ export default function RecruitmentResumeIntake({
     { value: 0, label: 'Use approved position / JD (no public posting)' },
     ...availablePostings.map(row => ({ value: row.id, label: `${row.publicTitle} · ${row.status}` })),
   ]
+  const quickPositionOptions = quickJobSelect ? availablePositions.map(row => ({
+    value: row.id, title: row.positionTitle, code: row.positionCode, location: row.jobLocation,
+  })) : []
+  const quickPositionById = new Map(quickPositionOptions.map(option => [option.value, option]))
+  const quickPostingOptions = quickJobSelect ? [
+    { value: 0, title: 'Use approved position / JD (no public posting)' },
+    ...availablePostings.map(row => ({
+      value: row.id,
+      title: `${row.publicTitle || row.positionTitle} · ${row.status}`,
+      code: row.positionCode || quickPositionById.get(row.positionId)?.code,
+      location: row.jobLocation || quickPositionById.get(row.positionId)?.location,
+    })),
+  ] : []
   const descriptionOptions = descriptions.map(row => ({ value: row.id, label: `v${row.versionNumber} · ${row.title}` }))
 
   const changeMode = (nextMode: RecruitmentResumeIntakeMode) => {
@@ -406,6 +425,19 @@ export default function RecruitmentResumeIntake({
     setEditingDraft(null)
   }
 
+  const openPositionInput = quickJobSelect
+    ? <RecruitmentQJobSelect<number> data-testid="resume-intake-position" aria-label="Open position" disabled={!clientId || busy}
+      loading={loadingContext} value={positionId || undefined} placeholder="Select approved position" options={quickPositionOptions} onChange={changePosition} />
+    : <Select data-testid="resume-intake-position" disabled={!clientId || busy} showSearch optionFilterProp="label"
+      value={positionId || undefined} placeholder="Select approved position" options={positionOptions} onChange={changePosition} />
+  const postingInput = (disabled: boolean) => quickJobSelect
+    ? <RecruitmentQJobSelect<number> data-testid="resume-intake-posting" aria-label="Job posting" disabled={disabled}
+      loading={resolvingPostings} value={jobPostingId || 0} options={quickPostingOptions} onChange={changePosting} />
+    : <Select data-testid="resume-intake-posting" disabled={disabled} showSearch optionFilterProp="label"
+      value={jobPostingId || 0} options={postingOptions} onChange={changePosting} />
+  const selectLabel = (label: string, kind: 'job' | 'client' | 'document' | 'candidate') =>
+    quickJobSelect ? <RecruitmentQFilterLabel kind={kind}>{label}</RecruitmentQFilterLabel> : label
+
   const content = <div className="resume-intake-shell">
       {allowBulk && <Radio.Group className="resume-intake-mode" value={mode} onChange={event => changeMode(event.target.value)} buttonStyle="solid" disabled={busy}>
         <Radio.Button data-testid="resume-intake-single" value="single">Single resume</Radio.Button>
@@ -415,12 +447,12 @@ export default function RecruitmentResumeIntake({
       <Card size="small" className="resume-intake-context" title={talentPoolOnly ? 'Resume source' : 'Job context'} extra={!talentPoolOnly && selectedPosition && !contextExpanded ? <Button size="small" onClick={() => onChangeJob ? onChangeJob() : setContextExpanded(true)} disabled={busy}>Change job</Button> : null}>
         <Form layout="vertical">
           <Row gutter={[16, 0]}>
-            {!talentPoolOnly && (contextExpanded || !selectedPosition) && <><Col xs={24} md={12}><Form.Item label="Client" required><Select data-testid="resume-intake-client" loading={loadingContext} disabled={busy} value={clientId || undefined} placeholder="Select client" {...clientSelectProps(clientOptions)} onChange={changeClient} /></Form.Item></Col>
-              <Col xs={24} md={12}><Form.Item label="Open position" required><Select data-testid="resume-intake-position" disabled={!clientId || busy} showSearch optionFilterProp="label" value={positionId || undefined} placeholder="Select approved position" options={positionOptions} onChange={changePosition} /></Form.Item></Col>
-              <Col xs={24} md={12}><Form.Item label="Job posting"><Select data-testid="resume-intake-posting" disabled={!positionId || busy} showSearch optionFilterProp="label" value={jobPostingId || 0} options={postingOptions} onChange={changePosting} /></Form.Item></Col>
-              <Col xs={24} md={12}><Form.Item label="Job description used for ATS"><Select data-testid="resume-intake-jd" disabled value={jobDescriptionId || undefined} placeholder={positionId ? 'Approved job requirements' : 'Select a position first'} options={descriptionOptions} /></Form.Item></Col></>}
-            {!talentPoolOnly && !contextExpanded && selectedPosition && (availablePostings.length > 0 || selectedPosting) && <Col xs={24} md={12}><Form.Item label="Job posting" extra="Use the approved job requirements or choose a posting-specific JD."><Select data-testid="resume-intake-posting" disabled={busy || resolvingPostings} showSearch optionFilterProp="label" value={jobPostingId || 0} options={postingOptions} onChange={changePosting} /></Form.Item></Col>}
-            <Col xs={24} md={talentPoolOnly ? 24 : 12}><Form.Item label="Candidate source" required><Select data-testid="resume-intake-source" disabled={busy} value={sourceType} options={sourceOptions} onChange={value => { setSourceType(value); setDrafts([]) }} /></Form.Item></Col>
+            {!talentPoolOnly && (contextExpanded || !selectedPosition) && <><Col xs={24} md={12}><Form.Item label={selectLabel('Client', 'client')} required><Select data-testid="resume-intake-client" loading={loadingContext} disabled={busy} value={clientId || undefined} placeholder="Select client" {...clientSelectProps(clientOptions)} onChange={changeClient} /></Form.Item></Col>
+              <Col xs={24} md={12}><Form.Item label={selectLabel('Open position', 'job')} required>{openPositionInput}</Form.Item></Col>
+              <Col xs={24} md={12}><Form.Item label={selectLabel('Job posting', 'job')}>{postingInput(!positionId || busy)}</Form.Item></Col>
+              <Col xs={24} md={12}><Form.Item label={selectLabel('Job description used for ATS', 'document')}><Select data-testid="resume-intake-jd" disabled value={jobDescriptionId || undefined} placeholder={positionId ? 'Approved job requirements' : 'Select a position first'} options={descriptionOptions} /></Form.Item></Col></>}
+            {!talentPoolOnly && !contextExpanded && selectedPosition && (availablePostings.length > 0 || selectedPosting) && <Col xs={24} md={12}><Form.Item label={selectLabel('Job posting', 'job')} extra="Use the approved job requirements or choose a posting-specific JD.">{postingInput(busy || resolvingPostings)}</Form.Item></Col>}
+            <Col xs={24} md={talentPoolOnly ? 24 : 12}><Form.Item label={selectLabel('Candidate source', 'candidate')} required><Select data-testid="resume-intake-source" disabled={busy} value={sourceType} options={sourceOptions} onChange={value => { setSourceType(value); setDrafts([]) }} /></Form.Item></Col>
           </Row>
         </Form>
         {!talentPoolOnly && selectedPosition && <Descriptions size="small" column={{ xs: 1, sm: 2, lg: 4 }} className="resume-job-summary">
@@ -507,7 +539,7 @@ export default function RecruitmentResumeIntake({
             <Col span={24}><Form.Item label="Current location / address" required={requirements.fields.has('address')}><Input data-testid="resume-draft-address" value={editingDraft.address} onChange={event => setEditingDraft({ ...editingDraft, address: event.target.value })} /></Form.Item></Col>
             <Col span={12}><Form.Item label="Current designation" required={requirements.fields.has('currentTitle')}><Input data-testid="resume-draft-title" value={editingDraft.currentTitle} onChange={event => setEditingDraft({ ...editingDraft, currentTitle: event.target.value })} /></Form.Item></Col>
             <Col span={12}><Form.Item label="Current company" required={requirements.fields.has('currentCompany')}><Input data-testid="resume-draft-company" value={editingDraft.currentCompany} onChange={event => setEditingDraft({ ...editingDraft, currentCompany: event.target.value })} /></Form.Item></Col>
-            <Col span={12}><Form.Item label="Total experience (months)" required={requirements.fields.has('totalExperienceMonths')}><InputNumber data-testid="resume-draft-experience" min={0} max={1200} style={{ width: '100%' }} value={editingDraft.totalExperienceMonths} onChange={value => setEditingDraft({ ...editingDraft, totalExperienceMonths: Number(value || 0) })} /></Form.Item></Col>
+            <Col span={12}><Form.Item label="Total experience" required={requirements.fields.has('totalExperienceMonths')}><RecruitmentExperienceInput unit="months" data-testid="resume-draft-experience" min={0} max={1200} precision={0} value={editingDraft.totalExperienceMonths} onChange={value => setEditingDraft({ ...editingDraft, totalExperienceMonths: value ?? 0 })} /></Form.Item></Col>
             <Col span={12}><Form.Item label="Highest qualification" required={requirements.fields.has('highestQualification')}><Input data-testid="resume-draft-qualification" value={editingDraft.highestQualification} onChange={event => setEditingDraft({ ...editingDraft, highestQualification: event.target.value })} /></Form.Item></Col>
             <Col span={8}><Form.Item label="Notice period" required={requirements.fields.has('noticePeriodDays')}><NoticePeriodInput value={editingDraft.noticePeriodDays} onChange={noticePeriodDays => setEditingDraft({ ...editingDraft, noticePeriodDays })} /></Form.Item></Col>
             <Col span={8}><Form.Item label="Current CTC (LPA)" required={requirements.fields.has('currentCtc')}><CtcLpaInput value={editingDraft.currentCtc} onChange={currentCtc => setEditingDraft({ ...editingDraft, currentCtc })} /></Form.Item></Col>

@@ -13,28 +13,47 @@ internal static class RecruitmentEmployeeMasterSync
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private static string Key(string value) => string.Concat(value.Normalize().Where(char.IsLetterOrDigit)).ToUpperInvariant();
-    private static string Email(string value) => value.Trim().ToLowerInvariant();
+    private static string Email(string? value) => (value ?? "").Trim().ToLowerInvariant();
 
-    internal static Employee? Resolve(RecruitmentDocumentRosterRow row, IReadOnlyList<Employee> employees)
+    internal static Employee? Resolve(RecruitmentDocumentRosterRow row, IReadOnlyList<Employee> employees) =>
+        new EmployeeIdentityLookup(employees.Where(employee => employee.ClientId == row.ClientId)).Resolve(row);
+
+    private sealed class EmployeeIdentityLookup
     {
-        var scoped = employees.Where(e => e.ClientId == row.ClientId).ToList();
-        if (row.EmployeeId is > 0) return scoped.SingleOrDefault(e => e.Id == row.EmployeeId);
-        var values = Values(row.ValuesJson);
-        var code = RecruitmentDocumentRepository.ReadOfferEditedFields(values).Contains("employeeCode")
-            ? "" : values.GetValueOrDefault("employeeCode", "").Trim();
-        if (code.Length > 0)
+        private readonly ILookup<int, Employee> byId;
+        private readonly ILookup<string, Employee> byCode;
+        private readonly ILookup<string, Employee> byEmail;
+
+        internal EmployeeIdentityLookup(IEnumerable<Employee> employees)
         {
-            var codes = scoped.Where(e => e.EmployeeCode.Equals(code, StringComparison.OrdinalIgnoreCase)).ToArray();
-            if (codes.Length == 1) return codes[0];
-            if (codes.Length > 1) return null;
+            var rows = employees.ToArray();
+            byId = rows.ToLookup(employee => employee.Id);
+            byCode = rows.ToLookup(employee => employee.EmployeeCode, StringComparer.OrdinalIgnoreCase);
+            byEmail = rows.ToLookup(employee => Email(employee.WorkEmail));
         }
-        var email = Email(row.Email);
-        if (email.Length == 0) return null;
-        // Legacy imports have no stored EmployeeId. A unique same-client email
-        // plus matching name is required; ambiguous/shared contacts never link.
-        var contacts = scoped.Where(e => Email(e.WorkEmail) == email).ToArray();
-        return contacts.Length == 1 && Key(row.CandidateName).Length > 0
-            && Key(row.CandidateName) == Key(contacts[0].FirstName + contacts[0].LastName) ? contacts[0] : null;
+
+        internal Employee? Resolve(RecruitmentDocumentRosterRow row)
+        {
+            if (row.EmployeeId is > 0) return byId[row.EmployeeId.Value].SingleOrDefault();
+            var values = Values(row.ValuesJson);
+            var code = RecruitmentDocumentRepository.ReadOfferEditedFields(values).Contains("employeeCode")
+                ? "" : values.GetValueOrDefault("employeeCode", "").Trim();
+            if (code.Length > 0)
+            {
+                var codes = byCode[code];
+                if (codes.Count() == 1) return codes.First();
+                if (codes.Any()) return null;
+            }
+            var email = Email(row.Email);
+            if (email.Length == 0) return null;
+            // Legacy imports have no stored EmployeeId. A unique same-client email
+            // plus matching name is required; ambiguous/shared contacts never link.
+            var contacts = byEmail[email];
+            if (contacts.Count() != 1) return null;
+            var employee = contacts.First();
+            var name = Key(row.CandidateName);
+            return name.Length > 0 && name == Key(employee.FirstName + employee.LastName) ? employee : null;
+        }
     }
 
     private static Dictionary<string, string> Values(string json) => new(
@@ -113,22 +132,22 @@ internal static class RecruitmentEmployeeMasterSync
         // Monthly gross/HRA/offer-specific terms are not inferred from annual CTC.
     }
 
-    internal static async Task ApplyAsync(MySqlConnection db, IReadOnlyList<RecruitmentDocumentRosterRow> rows, MySqlTransaction? tx = null)
+    internal static async Task ApplyAsync(MySqlConnection db, IReadOnlyList<RecruitmentDocumentRosterRow> rows, MySqlTransaction? tx = null,
+        bool joiningProjection = false)
     {
         foreach (var group in rows.GroupBy(row => row.ClientId))
         {
-            var employees = await EmployeeRepository.ReadExcelPayrollIdentitySnapshotAsync(db, tx, group.Key);
-            var components = (await db.QueryAsync<(string Id, string Code, string Category)>("SELECT CAST(Id AS CHAR),Code,Category FROM salarycomponents", transaction: tx)).ToList();
-            var componentCodes = components.ToDictionary(pair => pair.Id, pair => pair.Code);
-            var earningIds = components.Where(c => c.Category.Equals("Earning", StringComparison.OrdinalIgnoreCase)).Select(c => c.Id).ToHashSet();
-            var templates = (await db.QueryAsync<RecruitmentTemplate>("SELECT Id,BodyTemplate FROM recruitment_templates WHERE Id IN @Ids AND ClientId IN (0,@ClientId)", new { Ids = group.Select(row => row.TemplateId).Distinct().ToArray(), ClientId = group.Key }, tx))
-                .Where(t => LayoutDocumentPdfService.IsLayout(t.BodyTemplate)).ToDictionary(t => t.Id,
-                    t => (IReadOnlySet<string>)LayoutDocumentPdfService.Parse(t.BodyTemplate).Inputs.Select(f => f.Key).ToHashSet(StringComparer.OrdinalIgnoreCase));
+            var linkedOnly = group.All(row => row.EmployeeId is > 0);
+            const string employeeSql = "SELECT * FROM employees WHERE ClientId=@ClientId";
+            var employees = await db.QueryAsync<Employee>(employeeSql + (linkedOnly ? " AND Id IN @Ids" : ""),
+                new { ClientId = group.Key, Ids = group.Where(row => row.EmployeeId is > 0).Select(row => row.EmployeeId!.Value).Distinct().ToArray() }, tx);
+            var identities = new EmployeeIdentityLookup(employees);
+            var matches = new List<(RecruitmentDocumentRosterRow Row, Employee Employee)>();
             foreach (var row in group)
             {
-                if (Resolve(row, employees) is { } employee)
+                if (identities.Resolve(row) is { } employee)
                 {
-                    Apply(row, employee, templates.GetValueOrDefault(row.TemplateId), componentCodes, earningIds);
+                    matches.Add((row, employee));
                     continue;
                 }
                 var values = Values(row.ValuesJson);
@@ -137,6 +156,23 @@ internal static class RecruitmentEmployeeMasterSync
                 if (edited.Contains("candidateEmail")) row.Email = values.GetValueOrDefault("candidateEmail", row.Email);
                 if (edited.Contains("candidatePhone")) row.Phone = values.GetValueOrDefault("candidatePhone", row.Phone);
             }
+            if (matches.Count == 0) continue;
+            Dictionary<string, string>? componentCodes = null;
+            HashSet<string>? earningIds = null;
+            // Joining previews use identity, position, start date and annual CTC.
+            // Released pay comes from the verified offer snapshot.
+            if (!joiningProjection)
+            {
+                await PayrollDataTableStore.ApplyEmployeeTablesAsync(db, matches.Select(match => match.Employee).DistinctBy(employee => employee.Id), tx);
+                var components = (await db.QueryAsync<(string Id, string Code, string Category)>("SELECT CAST(Id AS CHAR),Code,Category FROM salarycomponents", transaction: tx)).ToList();
+                componentCodes = components.ToDictionary(pair => pair.Id, pair => pair.Code);
+                earningIds = components.Where(c => c.Category.Equals("Earning", StringComparison.OrdinalIgnoreCase)).Select(c => c.Id).ToHashSet();
+            }
+            var templates = (await db.QueryAsync<RecruitmentTemplate>("SELECT Id,BodyTemplate FROM recruitment_templates WHERE Id IN @Ids AND ClientId IN (0,@ClientId)",
+                new { Ids = matches.Select(match => match.Row.TemplateId).Distinct().ToArray(), ClientId = group.Key }, tx))
+                .Where(t => LayoutDocumentPdfService.IsLayout(t.BodyTemplate)).ToDictionary(t => t.Id,
+                    t => (IReadOnlySet<string>)LayoutDocumentPdfService.Parse(t.BodyTemplate).Inputs.Select(f => f.Key).ToHashSet(StringComparer.OrdinalIgnoreCase));
+            foreach (var (row, employee) in matches) Apply(row, employee, templates.GetValueOrDefault(row.TemplateId), componentCodes, earningIds);
         }
     }
 
@@ -166,8 +202,10 @@ ORDER BY r.Id FOR UPDATE
         if (rows.Count > 0)
         {
             var employees = await EmployeeRepository.ReadExcelPayrollIdentitySnapshotAsync(db, tx, after.ClientId);
-            var previous = employees.Select(e => e.Id == before.Id ? before : e).ToList();
-            rows = rows.Where(row => Resolve(row, previous)?.Id == after.Id || Resolve(row, employees)?.Id == after.Id).ToList();
+            var previous = new EmployeeIdentityLookup(employees.Select(employee => employee.Id == before.Id ? before : employee)
+                .Where(employee => employee.ClientId == after.ClientId));
+            var current = new EmployeeIdentityLookup(employees);
+            rows = rows.Where(row => previous.Resolve(row)?.Id == after.Id || current.Resolve(row)?.Id == after.Id).ToList();
             foreach (var row in rows)
             {
                 // Persist the existing identity link so a later email/name change

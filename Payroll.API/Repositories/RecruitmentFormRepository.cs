@@ -441,6 +441,9 @@ WHERE Id=@Id AND ClientId=@ClientId", new { request.Id, request.ClientId, reques
         var definition = await db.QueryFirstOrDefaultAsync<DynamicFormDefinition>("SELECT * FROM form_definitions WHERE Id=@Id AND (@ClientId IS NULL OR ClientId=@ClientId)", new { Id = request.FormDefinitionId, user.ClientId });
         if (definition is null) return (null, "Form definition was not found.");
         if (request.Sections.Count == 0) return (null, "Add at least one form section.");
+        if (IsCandidateProfileForm(definition.PurposeCode) &&
+            request.Sections.SelectMany(section => section.Fields).Any(field => field.IsActive && HasConflictingExperienceUnits(field.SemanticCodes)))
+            return (null, "Map each total experience field to either Years or Months.");
         if (definition.ModuleCode == "EMPLOYEE")
         {
             var old = await GetAsync(definition.Id, user);
@@ -591,6 +594,16 @@ WHERE f.FormVersionId=@Id AND f.IsActive=TRUE AND (
         if (!string.IsNullOrWhiteSpace(invalidField)) return (null, $"Review the configuration for field '{invalidField}' before publishing.");
         var invalidRule = await StoredRuleConfigurationErrorAsync(db, versionId);
         if (invalidRule.Length > 0) return (null, invalidRule);
+        if (IsCandidateProfileForm(row.PurposeCode))
+        {
+            var conflictingExperienceUnits = await db.ExecuteScalarAsync<bool>(@"SELECT EXISTS(
+SELECT 1 FROM form_fields f
+JOIN form_field_semantic_mappings m ON m.FieldId=f.Id
+JOIN form_semantic_attributes s ON s.Id=m.SemanticAttributeId
+WHERE f.FormVersionId=@Id AND f.IsActive=TRUE AND s.SemanticCode IN ('TOTAL_EXPERIENCE_MONTHS','TOTAL_EXPERIENCE_YEARS')
+GROUP BY f.Id HAVING COUNT(DISTINCT s.SemanticCode)>1)", new { Id = versionId });
+            if (conflictingExperienceUnits) return (null, "Map each total experience field to either Years or Months.");
+        }
         if (row.PurposeCode.Equals("CANDIDATE_APPLICATION", StringComparison.OrdinalIgnoreCase))
         {
             var firstNameField = await db.ExecuteScalarAsync<int>(@"SELECT COUNT(*) FROM form_fields f
@@ -1733,10 +1746,10 @@ WHERE submission.Id=@SubmissionId", new { SubmissionId = submissionId })).ToList
         // Use the same canonical facts as admin/bulk intake. A separate first-line
         // guess here can turn a date or sidebar skill into a public-form job/degree.
         var values = new List<PublicFormValue>();
-        foreach (var field in fields.GroupBy(row => row.FieldId).Select(group => group.First()))
+        foreach (var field in fields.GroupBy(row => row.FieldId))
         {
-            var value = new PublicFormValue { FieldId = field.FieldId };
-            switch (field.SemanticCode.ToUpperInvariant())
+            var value = new PublicFormValue { FieldId = field.Key };
+            switch (ExperienceSemanticCode(field.Select(row => row.SemanticCode)) ?? field.First().SemanticCode.ToUpperInvariant())
             {
                 case "FIRST_NAME": value.TextValue = firstName; break;
                 case "LAST_NAME": value.TextValue = lastName; break;
@@ -1751,7 +1764,7 @@ WHERE submission.Id=@SubmissionId", new { SubmissionId = submissionId })).ToList
                 case "TOTAL_EXPERIENCE_MONTHS" when facts.TotalExperienceMonths.HasValue:
                     value.IntegerValue = facts.TotalExperienceMonths.Value; break;
                 case "TOTAL_EXPERIENCE_YEARS" when facts.TotalExperienceMonths.HasValue:
-                    value.DecimalValue = Math.Round(facts.TotalExperienceMonths.Value / 12m, 1, MidpointRounding.AwayFromZero); break;
+                    value.DecimalValue = ExperienceInYears(facts.TotalExperienceMonths.Value); break;
                 default: continue;
             }
             if (!string.IsNullOrWhiteSpace(value.TextValue) || value.IntegerValue.HasValue || value.DecimalValue.HasValue) values.Add(value);
@@ -1863,7 +1876,7 @@ WHERE s.Id=@SubmissionId FOR UPDATE", new { session.PostingId, session.Submissio
             if (requiredError.Length > 0) return (null, requiredError);
             var ruleError = await SubmissionRuleErrorAsync(db, transaction, submission.SubmissionId, true, null);
             if (ruleError.Length > 0) return (null, ruleError);
-            var semantic = (await db.QueryAsync<SemanticValueRow>(@"SELECT COALESCE(NULLIF(a.SemanticCode,''),fieldRow.StableFieldCode) SemanticCode,
+            var semantic = (await db.QueryAsync<SemanticValueRow>(@"SELECT fieldRow.Id FieldId,fieldRow.IsActive,COALESCE(NULLIF(a.SemanticCode,''),fieldRow.StableFieldCode) SemanticCode,
 v.TextValue,v.IntegerValue,v.DecimalValue,v.DateValue,v.DateTimeValue,v.BooleanValue
 FROM form_submission_values v
 JOIN form_fields fieldRow ON fieldRow.Id=v.FieldId AND fieldRow.FormVersionId=@FormVersionId
@@ -1876,6 +1889,8 @@ WHERE v.SubmissionId=@SubmissionId", new { submission.SubmissionId, submission.F
                 var value = semantic.FirstOrDefault(row => row.SemanticCode == code);
                 return value?.DecimalValue ?? value?.IntegerValue;
             }
+            var submittedExperience = SubmittedExperienceMonths(semantic.Where(row => row.IsActive).GroupBy(row => row.FieldId).Select(group =>
+                (ExperienceSemanticCode(group.Select(row => row.SemanticCode)), group.First().DecimalValue ?? group.First().IntegerValue)));
             var subject = await db.QueryFirstAsync<ExternalSubjectRow>("SELECT Id,CandidateId,Email,NormalizedEmail,Phone,NormalizedPhone FROM external_portal_subjects WHERE Id=@Id FOR UPDATE", new { Id = session.ExternalSubjectId }, transaction);
             var firstName = S("FIRST_NAME");
             var lastName = S("LAST_NAME");
@@ -1931,11 +1946,7 @@ WHERE Id=@CandidateId AND ClientId IN (0,@ClientId)", new
                 CurrentTitle = S("CURRENT_DESIGNATION"),
                 CurrentLocation = S("CURRENT_LOCATION"),
                 HighestQualification = S("HIGHEST_QUALIFICATION"),
-                TotalExperienceMonths = N("TOTAL_EXPERIENCE_MONTHS") is decimal experienceMonths
-                    ? (int?)Math.Max(0, decimal.ToInt32(decimal.Truncate(experienceMonths)))
-                    : N("TOTAL_EXPERIENCE_YEARS") is decimal experienceYears
-                        ? (int?)Math.Max(0, decimal.ToInt32(decimal.Round(experienceYears * 12m, 0, MidpointRounding.AwayFromZero)))
-                        : null,
+                TotalExperienceMonths = submittedExperience,
                 NoticePeriodDays = N("NOTICE_PERIOD_DAYS") is decimal notice ? (int?)Math.Max(0, decimal.ToInt32(decimal.Truncate(notice))) : null,
                 CurrentCtc = N("CURRENT_CTC"),
                 ExpectedCtc = N("EXPECTED_CTC")
@@ -2488,6 +2499,35 @@ VALUES (@CandidateId,@PublicId,@Version,TRUE,'Pending','',JSON_OBJECT(),'','',''
 
     private static int? EffectiveScope(AuthUser user, int? requested) => user.ClientId ?? requested;
     private static string ActiveStatus(string value) => value.Equals("Inactive", StringComparison.OrdinalIgnoreCase) ? "Inactive" : "Active";
+    private const string ExperienceMonthsCode = "TOTAL_EXPERIENCE_MONTHS";
+    private const string ExperienceYearsCode = "TOTAL_EXPERIENCE_YEARS";
+    private static bool IsCandidateProfileForm(string purpose) => Code(purpose) is "CANDIDATE_APPLICATION" or "CANDIDATE_INFORMATION_UPDATE" or "PROFILE_UPDATE";
+    private static bool HasConflictingExperienceUnits(IEnumerable<string>? semanticCodes) =>
+        (semanticCodes ?? []).Select(Code).Where(code => code is ExperienceYearsCode or ExperienceMonthsCode).Distinct().Count() > 1;
+
+    internal static string? ExperienceSemanticCode(IEnumerable<string> resolvedCodes)
+    {
+        // Preserve the months projection for old fields carrying both mappings.
+        var codes = resolvedCodes.Select(Code).ToHashSet(StringComparer.Ordinal);
+        return codes.Contains(ExperienceMonthsCode) ? ExperienceMonthsCode : codes.Contains(ExperienceYearsCode) ? ExperienceYearsCode : null;
+    }
+
+    internal static decimal ExperienceInYears(int months) => Math.Round(months / 12m, 2, MidpointRounding.AwayFromZero);
+
+    internal static int? SubmittedExperienceMonths(IEnumerable<(string? Code, decimal? Value)> answers, bool roundMonthly = false)
+    {
+        int? result = null;
+        foreach (var (code, value) in answers)
+        {
+            if (code is not (ExperienceMonthsCode or ExperienceYearsCode) || value is null) continue;
+            var months = Math.Max(0, value.Value * (code == ExperienceYearsCode ? 12m : 1m));
+            var normalized = code == ExperienceYearsCode || roundMonthly ? Math.Round(months, 0, MidpointRounding.AwayFromZero) : decimal.Truncate(months);
+            if (normalized > int.MaxValue || result.HasValue && result.Value != normalized) return null;
+            result = (int)normalized;
+        }
+        return result;
+    }
+
     private static string Code(string value) => string.Join("_", (value ?? "").Trim().ToUpperInvariant().Split([' ', '-', '/', '\\'], StringSplitOptions.RemoveEmptyEntries));
     private static string NormalizeEmail(string value) => (value ?? "").Trim().ToLowerInvariant();
     private static string NormalizePhone(string value)
@@ -2681,7 +2721,7 @@ WHERE ps.TokenHash=@TokenHash";
     private sealed class SubmissionFieldState { public long FieldId { get; set; } public string StableFieldCode { get; set; } = ""; public string Label { get; set; } = ""; public string TypeCode { get; set; } = ""; public string? TextValue { get; set; } public long? IntegerValue { get; set; } public decimal? DecimalValue { get; set; } public DateTime? DateValue { get; set; } public DateTime? DateTimeValue { get; set; } public bool? BooleanValue { get; set; } public int SelectedOptionCount { get; set; } public int LookupValueCount { get; set; } public int AttachmentCount { get; set; } }
     private sealed class FieldSemanticRow { public long FieldId { get; set; } public string SemanticCode { get; set; } = ""; }
     private sealed class ResumePrefillFieldRow { public long FieldId { get; set; } public string TypeCode { get; set; } = ""; public string SemanticCode { get; set; } = ""; }
-    private sealed class SemanticValueRow { public string SemanticCode { get; set; } = ""; public string? TextValue { get; set; } public long? IntegerValue { get; set; } public decimal? DecimalValue { get; set; } public DateTime? DateValue { get; set; } public DateTime? DateTimeValue { get; set; } public bool? BooleanValue { get; set; } }
+    private sealed class SemanticValueRow { public long FieldId { get; set; } public bool IsActive { get; set; } public string SemanticCode { get; set; } = ""; public string? TextValue { get; set; } public long? IntegerValue { get; set; } public decimal? DecimalValue { get; set; } public DateTime? DateValue { get; set; } public DateTime? DateTimeValue { get; set; } public bool? BooleanValue { get; set; } }
     private sealed class ExternalSubjectRow { public long Id { get; set; } public long? CandidateId { get; set; } public string Email { get; set; } = ""; public string NormalizedEmail { get; set; } = ""; public string Phone { get; set; } = ""; public string NormalizedPhone { get; set; } = ""; }
     private sealed class PublicIdentityMatch { public long? CandidateId { get; set; } public string ApplicationCode { get; set; } = ""; public string Error { get; set; } = ""; }
     private sealed class PublicAttachmentLinkRow { public long Id { get; set; } public int ClientId { get; set; } public long FieldConfigurationId { get; set; } public string EntityType { get; set; } = ""; public long EntityId { get; set; } public long FileSizeBytes { get; set; } }

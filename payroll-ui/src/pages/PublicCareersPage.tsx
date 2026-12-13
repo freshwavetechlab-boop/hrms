@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowRightOutlined, BankOutlined, CheckCircleOutlined, CheckOutlined, ClearOutlined, ClockCircleOutlined, EnvironmentOutlined, FileTextOutlined, LaptopOutlined, LockOutlined, MailOutlined, PhoneOutlined, SafetyCertificateOutlined, TeamOutlined } from '@ant-design/icons'
-import { Alert, Button, Card, Checkbox, Form, Input, Modal, Popconfirm, Result, Skeleton, Space, Tag } from 'antd'
+import { Alert, Button, Card, Checkbox, Form, Input, Modal, Popconfirm, Result, Skeleton, Space, Spin, Tag } from 'antd'
 import RecruitmentDynamicForm, { validateDynamicForm } from '../components/RecruitmentDynamicForm'
+import RecruitmentResumeFilePreview, { downloadRecruitmentResumeFile, isOriginalWordResume, readRecruitmentResumeFile, resumeDownloadLabel, type RecruitmentResumeFile } from '../components/RecruitmentResumeFilePreview'
 import { mergeResumeSuggestions, useDraftResumePrefill } from '../hooks/useDraftResumePrefill'
 import { useToast } from '../components/ToastProvider'
 import CandidateTrackerStatus from '../components/CandidateTrackerStatus'
@@ -43,12 +44,15 @@ export default function PublicCareersPage({ slug: suppliedSlug }: Props) {
   const [submitting, setSubmitting] = useState(false)
   const [validationError, setValidationError] = useState('')
   const [resumePrefill, setResumePrefill] = useState<{ status: string; message: string } | null>(null)
-  const [filePreview, setFilePreview] = useState<{ name: string; text: string } | null>(null)
+  const [filePreview, setFilePreview] = useState<{ name: string; file?: RecruitmentResumeFile; error?: string } | null>(null)
+  const previewRequest = useRef<AbortController | null>(null)
   const [result, setResult] = useState<{ applicationCode: string; message: string; status?: string } | null>(null)
   const [processingStatus, setProcessingStatus] = useState<PublicApplicationProcessingStatus | null>(null)
   useDraftResumePrefill(result ? undefined : session?.sessionToken, files, setFiles, setValues)
   const [trackingOpen, setTrackingOpen] = useState(false)
   const [idempotencyKey] = useState(() => typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `application-${Date.now()}-${Math.random().toString(36).slice(2)}`)
+
+  useEffect(() => () => previewRequest.current?.abort(), [slug, session?.sessionToken])
 
   useEffect(() => {
     let active = true
@@ -130,18 +134,30 @@ export default function PublicCareersPage({ slug: suppliedSlug }: Props) {
     }
     return { ok: response.ok, error: response.error }
   }
-  const previewFile = async (field: DynamicFormField, file: PublicUploadedFile) => {
+  const openFile = async (field: DynamicFormField, file: PublicUploadedFile, downloadWord = false) => {
     if (!session) return
-    if (file.previewText?.trim()) { setFilePreview({ name: file.originalFileName, text: file.previewText }); return }
     const publicId = file.attachmentPublicId || file.publicId
     if (!publicId) { notify('The uploaded file reference is unavailable.', 'error'); return }
+    previewRequest.current?.abort()
+    const controller = new AbortController()
+    previewRequest.current = controller
+    setFilePreview(downloadWord ? null : { name: file.originalFileName })
     try {
-      const response = await fetchPublicApplicationFile(session.sessionToken, field.id, publicId)
-      if (!response.ok) { notify(await response.text() || 'Unable to preview this file.', 'error'); return }
-      const url = URL.createObjectURL(await response.blob())
-      window.open(url, '_blank', 'noopener,noreferrer')
-      window.setTimeout(() => URL.revokeObjectURL(url), 60_000)
-    } catch { notify('Unable to preview this file.', 'error') }
+      const response = await fetchPublicApplicationFile(session.sessionToken, field.id, publicId, controller.signal)
+      const original = await readRecruitmentResumeFile(response, file.originalFileName)
+      if (controller.signal.aborted) return
+      if (downloadWord && isOriginalWordResume(original)) downloadRecruitmentResumeFile(original)
+      else setFilePreview({ name: original.name, file: original })
+    } catch (error) {
+      if (controller.signal.aborted) return
+      const message = error instanceof Error ? error.message : 'Unable to open this file.'
+      if (downloadWord) notify(message, 'error')
+      else setFilePreview({ name: file.originalFileName, error: message })
+    }
+  }
+  const closeFilePreview = () => {
+    previewRequest.current?.abort()
+    setFilePreview(null)
   }
   const removeFile = async (_field: DynamicFormField, file: PublicUploadedFile) => {
     if (!session) return { ok: false, error: 'Application session is unavailable.' }
@@ -285,7 +301,9 @@ export default function PublicCareersPage({ slug: suppliedSlug }: Props) {
             <div className="public-apply-heading public-application-heading"><div><span className="careers-section-eyebrow">Tell us about yourself</span><h2>Application details</h2></div><Space wrap><Popconfirm title="Clear this form?" description="Entered values and selected uploads will be reset. Verified contact details stay filled." okText="Clear" cancelText="Keep editing" onConfirm={clearApplication}><Button icon={<ClearOutlined />} disabled={submitting}>Clear form</Button></Popconfirm><Tag color="green" icon={<CheckCircleOutlined />}>{needsVerification ? 'Email verified' : 'Contact captured'}</Tag></Space></div>
             {session.message && <Alert data-testid="existing-candidate-message" showIcon type="info" message={session.existingApplicationCode ? 'Already registered' : 'Existing profile found'} description={session.message} style={{ marginBottom: 16 }} />}
             {resumePrefill && <Alert showIcon type={resumePrefill.status === 'success' ? 'success' : 'warning'} message={resumePrefill.message} style={{ marginBottom: 16 }} />}
-            <RecruitmentDynamicForm form={job.applicationForm} values={values} files={files} lockedSemanticCodes={['EMAIL', 'PHONE']} prioritizedSemanticCodes={['RESUME']} onChange={next => { setValues(next); setValidationError('') }} onUpload={upload} onPreviewFile={previewFile} onRemoveFile={removeFile} onLoadOptions={(field, search) => loadPublicSelectOptions(session.sessionToken, field.id, search)} />
+            <RecruitmentDynamicForm form={job.applicationForm} values={values} files={files} lockedSemanticCodes={['EMAIL', 'PHONE']} prioritizedSemanticCodes={['RESUME']} onChange={next => { setValues(next); setValidationError('') }} onUpload={upload}
+              onPreviewFile={openFile} onDownloadWordFile={(field, file) => openFile(field, file, true)} onRemoveFile={removeFile}
+              onLoadOptions={(field, search) => loadPublicSelectOptions(session.sessionToken, field.id, search)} />
             {validationError && <Alert data-testid="public-application-validation" type="error" showIcon message="Please review your application" description={validationError} style={{ marginTop: 16 }} />}
             <Button className="public-submit-button" block size="large" type="primary" loading={submitting} onClick={() => void submit()}>Submit application <ArrowRightOutlined /></Button>
             <p className="public-session-note"><LockOutlined /> Your application session expires {new Date(session.expiresAtUtc).toLocaleString('en-IN')}.</p>
@@ -306,8 +324,12 @@ export default function PublicCareersPage({ slug: suppliedSlug }: Props) {
         </Card>
       </div>
       <footer className="careers-footer"><span>{organization} · Careers</span><span>Powered by <b>Frevo</b></span></footer>
-      <Modal open={Boolean(filePreview)} title={filePreview?.name || 'Resume preview'} footer={<Button type="primary" onClick={() => setFilePreview(null)}>Close</Button>} onCancel={() => setFilePreview(null)} width={820}>
-        <pre className="public-resume-preview-text">{filePreview?.text}</pre>
+      <Modal open={Boolean(filePreview)} title={filePreview?.name || 'Resume preview'} footer={<Space wrap>
+        {filePreview?.file && <Button onClick={() => downloadRecruitmentResumeFile(filePreview.file!)}>{resumeDownloadLabel(filePreview.file)}</Button>}
+        <Button type="primary" onClick={closeFilePreview}>Close</Button>
+      </Space>} onCancel={closeFilePreview} width={820}>
+        {filePreview?.file ? <RecruitmentResumeFilePreview file={filePreview.file} /> : filePreview?.error ? <Alert type="error" showIcon message={filePreview.error} />
+          : <Space role="status"><Spin size="small" />Opening uploaded file…</Space>}
       </Modal>
       <PublicApplicationTrackerModal open={trackingOpen} slug={slug} initialApplicationCode="" initialPin="" onClose={() => setTrackingOpen(false)} />
     </div>

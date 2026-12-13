@@ -18,7 +18,8 @@ import { candidateTermText } from '../utils/recruitmentCandidateTerms'
 import CandidateProfileFields from './RecruitmentCandidateProfileFields'
 import CandidateTrackingPreview from './CandidateTrackingPreview'
 import { interviewReady } from '../services/recruitmentInterviewEligibility'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { RecruitmentResumeReference } from './RecruitmentResumeDrawer'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { Alert, Avatar, Button, Card, Checkbox, Drawer, Dropdown, Empty, Form, Input, InputNumber, Modal, Pagination, Popconfirm, Select, Space, Spin, Tabs, Tag, Tooltip } from 'antd'
 import { BranchesOutlined, CalendarOutlined, DeleteOutlined, EditOutlined, FileAddOutlined, FileSearchOutlined, MailOutlined, PhoneOutlined, RobotOutlined, SearchOutlined, UploadOutlined, UserAddOutlined } from '@ant-design/icons'
@@ -116,6 +117,7 @@ const finalOfferMailText = { subject: 'Final signed offer - {{positionTitle}}', 
 const currentCandidateResume = (detail?: RecruitmentCandidateDetail | null) =>
   detail?.resumes.find(row => row.isPrimary && row.attachmentAvailable !== false && row.attachmentPublicId)
   ?? detail?.resumes.find(row => row.attachmentAvailable !== false && row.attachmentPublicId)
+const RecruitmentResumeDrawer = lazy(() => import('./RecruitmentResumeDrawer'))
 
 function NewInterviewMenu({ onSelect }: { onSelect: (startNow: boolean) => void }) {
   return <Dropdown menu={{ items: [
@@ -189,6 +191,7 @@ export default function RecruitmentTalentWorkspace({ mode, initialClientId = 0, 
   const [rosterOpenRequest, setRosterOpenRequest] = useState(0)
   const [candidateDraft, setCandidateDraft] = useState<SaveRecruitmentCandidate | null>(null)
   const [detail, setDetail] = useState<RecruitmentCandidateDetail | null>(null)
+  const [resumePreview, setResumePreview] = useState<RecruitmentResumeReference | null>(null)
   const [resumeApplicationId, setResumeApplicationId] = useState<number | null>(null)
   const [candidateAttachments, setCandidateAttachments] = useState<EntityAttachment[]>([])
   const [applicationDraft, setApplicationDraft] = useState({ candidateId: 0, positionId: 0, sourceType: 'Direct' })
@@ -438,21 +441,17 @@ export default function RecruitmentTalentWorkspace({ mode, initialClientId = 0, 
   }
   const viewApplicationResume = async (applicationId: number) => {
     const application = applications.find(row => row.id === applicationId) ?? detail?.applications.find(row => row.id === applicationId)
-    if (!application) {
-      const interview = interviews.find(row => row.applicationId === applicationId)
-      if (!interview?.candidateId) return void notify('No candidate resume is linked to this interview.', 'warning')
-      const candidate = await getCandidate(interview.candidateId)
-      const resume = currentCandidateResume(candidate)
-      if (resume?.attachmentPublicId) await openAttachmentWithTicket(resume.attachmentPublicId, 'Preview')
-      else notify('No resume is attached to this candidate.', 'warning')
-      return
-    }
-    const candidateDetail = detail?.candidate.id === application.candidateId ? detail : await getCandidate(application.candidateId)
-    if (!candidateDetail) return void notify('Unable to load the latest resume. Refresh and try again.', 'error')
-    const resume = currentCandidateResume(candidateDetail)
-    if (!resume?.attachmentPublicId) return void notify('No current resume is attached to this candidate.', 'warning')
-    const response = await openAttachmentWithTicket(resume.attachmentPublicId, 'Preview')
-    if (!response.ok) notify(response.error || 'Unable to open the current resume.', 'error')
+    const candidateId = application?.candidateId ?? interviews.find(row => row.applicationId === applicationId)?.candidateId
+    if (!candidateId) return void notify('No candidate resume is linked to this interview.', 'warning')
+    const candidateDetail = detail?.candidate.id === candidateId ? detail : await getCandidate(candidateId)
+    if (!candidateDetail) return void notify('Unable to locate the resume. Refresh and try again.', 'error')
+    const linkedApplication = application ?? candidateDetail.applications.find(row => row.id === applicationId)
+    const resume = applicationId > 0
+      ? candidateDetail.resumes.find(row => row.id === linkedApplication?.resumeId && row.attachmentAvailable !== false)
+      : currentCandidateResume(candidateDetail)
+    if (!resume?.attachmentPublicId) return void notify(applicationId > 0 ? 'The resume linked to this application is unavailable.' : 'No resume is attached to this candidate.', 'warning')
+    setResumePreview({ candidateId, candidateName: candidateDetail.candidate.candidateName,
+      clientId: linkedApplication?.clientId ?? candidateDetail.candidate.clientId, resumeAttachmentPublicId: resume.attachmentPublicId })
   }
   const openResumeReplacement = (application: RecruitmentCandidateApplication) => {
     setResumeIntakeTalentPoolOnly(false)
@@ -1008,8 +1007,12 @@ export default function RecruitmentTalentWorkspace({ mode, initialClientId = 0, 
   const jobRoleFilter = <Select aria-label="Job role" allowClear showSearch optionFilterProp="label" value={applicationPositionId || undefined}
     onChange={value => setApplicationPositionId(Number(value || 0))} placeholder="All job roles"
     options={positions.map(row => ({ value: row.id, label: `${row.positionTitle} (${row.positionCode})` }))} />
+  const resumeDrawer = resumePreview && <Suspense fallback={<Spin aria-label="Loading resume preview" />}>
+    <RecruitmentResumeDrawer row={resumePreview} onClose={() => setResumePreview(null)} />
+  </Suspense>
 
   if (String(mode) === 'applications') return <div className="talent-workspace">
+    {resumeDrawer}
     {applicationEditor}
     {bulkReturnReview}
     <section className="candidate-applications-workspace" data-testid="candidate-applications-workspace">
@@ -1108,6 +1111,7 @@ export default function RecruitmentTalentWorkspace({ mode, initialClientId = 0, 
   </div>
 
   return <div className="talent-workspace">
+    {resumeDrawer}
     {bulkInterviewSelection}
     {bulkReturnReview}
     {agenticNegotiationApplicationId > 0 && <RecruitmentNegotiationAction key={'agentic-negotiation:' + agenticNegotiationApplicationId} applicationId={agenticNegotiationApplicationId} openRequest={1} hideTrigger onClose={() => { setAgenticNegotiationApplicationId(0); negotiationAgent.cancel() }} onSaved={async outcome => {

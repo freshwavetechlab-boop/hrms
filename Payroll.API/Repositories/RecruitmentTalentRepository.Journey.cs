@@ -115,7 +115,7 @@ TermsConfirmedAtUtc=CASE WHEN @ConfirmTerms THEN UTC_TIMESTAMP(6) WHEN @Changed 
     {
         if (!RecruitmentPermissions.Has(user, "recruitment.interview.schedule")) return (null, "Scheduling permission is required.");
         await using var db = Db(); await db.OpenAsync();
-        var interview = (await InterviewRowsAsync(db, user, null, null)).FirstOrDefault(row => row.Id == id);
+        var interview = (await InterviewRowsAsync(db, user, null, null, interviewIds: [id])).FirstOrDefault();
         var application = await ApplicationByIdAsync(db, applicationId, user);
         if (interview is null || interview.ApplicationId > 0 || application is null) return (null, "Select an unlinked interview and an accessible application.");
         if (interview.ClientId > 0 && interview.ClientId != application.ClientId) return (null, "Link this interview to an application in the same client.");
@@ -124,6 +124,6 @@ TermsConfirmedAtUtc=CASE WHEN @ConfirmTerms THEN UTC_TIMESTAMP(6) WHEN @Changed 
         var changed = await db.ExecuteAsync("UPDATE recruitment_interviews SET ApplicationId=@applicationId WHERE Id=@id AND ApplicationId=0", new { id, applicationId });
         if (changed != 1) return (null, "This interview was already linked. Refresh the tracker.");
         await WriteRecruitmentAuditAsync(db, "RecruitmentInterview", id, "Linked to application", user.Id, new { applicationId });
-        return ((await InterviewRowsAsync(db, user, applicationId, null)).First(row => row.Id == id), "");
+        return ((await InterviewRowsAsync(db, user, applicationId, null, interviewIds: [id])).First(), "");
     }
 }

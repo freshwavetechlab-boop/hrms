@@ -19,8 +19,12 @@ public sealed partial class RecruitmentDocumentRepository
         RosterJoiningReadAccess(user, clientId);
         await using var db = Db(); await db.OpenAsync(); await EnsureAsync(db);
         var locations = await RecruitmentAccessScope.WorkLocationsAsync(db, user, clientId);
-        var rows = (await db.QueryAsync<RecruitmentDocumentRosterRow>(RosterJoiningRowsSql + " WHERE r.ClientId=@ClientId ORDER BY r.Id", new { ClientId = clientId })).ToList();
-        await RecruitmentEmployeeMasterSync.ApplyAsync(db, rows);
+        var rows = (await db.QueryAsync<RecruitmentDocumentRosterRow>(RosterJoiningRowsSql + """
+ WHERE r.ClientId=@ClientId AND EXISTS (
+    SELECT 1 FROM recruitment_document_roster_releases releaseRow WHERE releaseRow.ClientId=r.ClientId AND releaseRow.RosterId=r.Id)
+ ORDER BY r.Id
+""", new { ClientId = clientId })).ToList();
+        await RecruitmentEmployeeMasterSync.ApplyAsync(db, rows, joiningProjection: true);
         rows = rows.Where(row => CanSeeLocation(user, row.WorkLocationId, locations)).ToList();
         if (rows.Count == 0) return [];
         var releases = (await ReadRosterOfferReleasesAsync(db, clientId, rows.Select(row => row.Id).ToArray(), []))

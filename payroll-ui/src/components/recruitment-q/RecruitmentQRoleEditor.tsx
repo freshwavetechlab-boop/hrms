@@ -8,7 +8,9 @@ import type { RecruitmentWorkOrder } from '../../types/recruitmentCases'
 import type { Drop, SaveRecruitmentRequisition, WorkLocation } from '../../types/payroll'
 import { recruitmentRequesterOptions, recruitmentRequesterSelection } from '../../utils/recruitmentRequesters'
 import { useAuthSession } from '../AuthGate'
+import RecruitmentExperienceInput from '../RecruitmentExperienceInput'
 import { findRecruitmentSourceAttachment } from '../RecruitmentSourceAttachmentSetup'
+import RecruitmentQFilterLabel from './RecruitmentQFilterLabel'
 import { createRecruitmentQRole, publishRecruitmentQRole, type RecruitmentQRoleResult } from './recruitmentQRoleService'
 
 type RoleFields = {
@@ -51,6 +53,15 @@ const minimumDescriptionWords = 30
 const thresholdHandleLabels = { ariaLabelForHandle: ['Suggest rejection at or below', 'Suggest shortlist at or above'] }
 const wordCount = (text: string) => text.match(/[\p{L}\p{N}][\p{L}\p{M}\p{N}]*(?:['’-][\p{L}\p{N}][\p{L}\p{M}\p{N}]*)*/gu)?.length ?? 0
 const upperText = (value?: string) => value?.trim().toUpperCase() || ''
+
+function experienceYears(value: string) {
+  if (/\b(?:months?|mos?)\b/i.test(value)) {
+    const months = /^(?:(?:minimum(?: of)?|at least)\s+)?(\d+(?:\.\d+)?)(?:(?:\s*(?:months?|mos?))?\s*(?:[-–—]|to)\s*(\d+(?:\.\d+)?))?\s*\+?\s*(?:months?|mos?)(?:\s+of experience)?$/i.exec(value)
+    // The role API accepts two decimal places and ATS rounds minimum years up to whole months.
+    return months ? [months[1], months[2] ?? months[1]].map(amount => Math.floor(Number(amount) * 100 / 12) / 100) : []
+  }
+  return value.match(/\d+(?:\.\d+)?/g)?.map(Number) ?? []
+}
 
 function annualBudget(input: string) {
   const raw = input.toUpperCase().replace(/[₹,]/g, '').replace(/\bINR\b/g, '').trim()
@@ -195,17 +206,17 @@ export default function RecruitmentQRoleEditor({ clientId, clientName, view, onC
     if (detected.has('department') && draft.department) patch.department = upperText(draft.department)
     if (detected.has('jobLocation') && draft.jobLocation) patch.location = upperText(draft.jobLocation)
     if (detected.has('numberOfOpenings') && draft.numberOfOpenings > 0) patch.openings = draft.numberOfOpenings
-    if (detected.has('experienceRange')) {
-      const years = draft.experienceRange?.match(/\d+(?:\.\d+)?/g)?.map(Number) || []
-      if (years.length) { patch.experienceMin = years[0]; patch.experienceMax = years[1] ?? years[0] }
-    }
+    const experience = detected.has('experienceRange') ? draft.experienceRange?.trim() || '' : ''
+    const [minimumYears, maximumYears = minimumYears] = experienceYears(experience)
+    if (minimumYears != null) { patch.experienceMin = minimumYears; patch.experienceMax = maximumYears }
     if (draft.salaryMax > 0 && (detected.has('salaryMax') || detected.has('salaryMin')) && (!draft.currency || upperText(draft.currency) === 'INR')) {
       patch.salaryBudget = draft.salaryMin > 0 && draft.salaryMin !== draft.salaryMax
         ? `${salaryFormat.format(draft.salaryMin)} – ${salaryFormat.format(draft.salaryMax)}` : salaryFormat.format(draft.salaryMax)
     }
     for (const name of Object.keys(patch) as Array<keyof RoleFields>) if (form.isFieldTouched(name)) delete patch[name]
     form.setFieldsValue(patch)
-    setSourceMessage(Object.keys(patch).length ? 'JD details filled. Check the salary and location before publishing.' : warnings[0] || 'JD ready to attach. Complete the role fields to publish.')
+    const sourceSummary = Object.keys(patch).length ? 'JD details filled. Check the salary and location before publishing.' : warnings[0] || 'JD ready to attach. Complete the role fields to publish.'
+    setSourceMessage(experience && minimumYears == null ? `${sourceSummary} Enter the JD experience range in years.` : sourceSummary)
   }
 
   async function attachSource(result: RecruitmentQRoleResult, file: File) {
@@ -287,23 +298,23 @@ export default function RecruitmentQRoleEditor({ clientId, clientName, view, onC
         {error && <Alert type="error" showIcon message={error} />}
         <div className="recruitment-q-fields">
           <Form.Item name="title" label={addingJob ? 'Job title' : 'Role needed'} className="recruitment-q-field-wide" rules={requiredText('the role')}><Input maxLength={180} placeholder="e.g. Sales Manager" /></Form.Item>
-          <Form.Item label="Client" htmlFor="recruitment-q-role-client"><Input id="recruitment-q-role-client" readOnly value={clientName} /></Form.Item>
-          <Form.Item name="department" label="Team / department" rules={requiredText('the department')} getValueFromEvent={value => String(value || '').toUpperCase()}>
+          <Form.Item label={<RecruitmentQFilterLabel kind="client">Client</RecruitmentQFilterLabel>} htmlFor="recruitment-q-role-client"><Input id="recruitment-q-role-client" readOnly value={clientName} /></Form.Item>
+          <Form.Item name="department" label={<RecruitmentQFilterLabel kind="department">Team / department</RecruitmentQFilterLabel>} rules={requiredText('the department')} getValueFromEvent={value => String(value || '').toUpperCase()}>
             <AutoComplete options={optionsFor(departments.map(row => row.value))} filterOption={suggestMasterOption} maxLength={120} popupClassName="recruitment-q-role-options" />
           </Form.Item>
           <Form.Item name="openings" label="How many people?" rules={[{ required: true, type: 'number', min: 1, max: 999, message: 'Enter 1 to 999 openings.' }]}><InputNumber min={1} max={999} precision={0} /></Form.Item>
-          <Form.Item name="location" label="City" rules={requiredText('the city')} getValueFromEvent={value => String(value || '').toUpperCase()}>
+          <Form.Item name="location" label={<RecruitmentQFilterLabel kind="location">City</RecruitmentQFilterLabel>} rules={requiredText('the city')} getValueFromEvent={value => String(value || '').toUpperCase()}>
             <AutoComplete options={optionsFor(locations.flatMap(row => [row.name, row.city]))} filterOption={suggestMasterOption} maxLength={160} popupClassName="recruitment-q-role-options" />
           </Form.Item>
-          <Form.Item name="experienceMin" label="Least years of work" rules={[{ required: true, type: 'number', min: 0, message: 'Enter the minimum years.' }]}><InputNumber min={0} max={60} step={0.5} /></Form.Item>
+          <Form.Item name="experienceMin" label="Least years of work" rules={[{ required: true, type: 'number', min: 0, message: 'Enter the minimum years.' }]}><RecruitmentExperienceInput unit="years" min={0} max={60} step={0.5} /></Form.Item>
           <Form.Item name="experienceMax" label="Most years of work" dependencies={['experienceMin']} rules={[{ required: true, type: 'number', min: 0, message: 'Enter the maximum years.' }, ({ getFieldValue }) => ({
             validator: (_rule, value) => value == null || value >= Number(getFieldValue('experienceMin') || 0) ? Promise.resolve() : Promise.reject(new Error('Use at least the minimum years.')),
-          })]}><InputNumber min={0} max={60} step={0.5} /></Form.Item>
+          })]}><RecruitmentExperienceInput unit="years" min={0} max={60} step={0.5} /></Form.Item>
           <Form.Item name="salaryBudget" label="Salary budget (INR per year)" rules={[{ required: true, message: 'Enter the salary budget.' }, {
             validator: (_rule, value) => !value || annualBudget(value) ? Promise.resolve() : Promise.reject(new Error('Enter an annual amount or a range such as ₹8–12 LPA.')),
           }]}><Input maxLength={80} placeholder="e.g. ₹8–12 LPA" /></Form.Item>
-          <Form.Item name="priority" label="How urgent?" rules={[{ required: true }]}><Select popupClassName="recruitment-q-role-options" options={[{ value: 'High', label: 'Urgent' }, { value: 'Normal', label: 'Normal' }, { value: 'Low', label: 'Can wait' }]} /></Form.Item>
-          <Form.Item name="requesterUserId" label="Who is asking? (manager)" className="recruitment-q-field-wide" rules={[{ required: true, message: 'Select an authorized manager.' }]}>
+          <Form.Item name="priority" label={<RecruitmentQFilterLabel kind="priority">How urgent?</RecruitmentQFilterLabel>} rules={[{ required: true }]}><Select popupClassName="recruitment-q-role-options" options={[{ value: 'High', label: 'Urgent' }, { value: 'Normal', label: 'Normal' }, { value: 'Low', label: 'Can wait' }]} /></Form.Item>
+          <Form.Item name="requesterUserId" label={<RecruitmentQFilterLabel kind="manager">Who is asking? (manager)</RecruitmentQFilterLabel>} className="recruitment-q-field-wide" rules={[{ required: true, message: 'Select an authorized manager.' }]}>
             <Select showSearch loading={lookupsLoading} optionFilterProp="label" options={requestOptions} placeholder="Search managers" popupClassName="recruitment-q-role-options" notFoundContent={lookupsLoading ? 'Loading managers…' : 'No matching manager'} />
           </Form.Item>
           <Form.Item name="notes" label="Notes" className="recruitment-q-field-wide"><Input.TextArea rows={2} maxLength={2000} /></Form.Item>
@@ -311,7 +322,7 @@ export default function RecruitmentQRoleEditor({ clientId, clientName, view, onC
             { required: true, whitespace: true, message: 'Describe the job in at least 30 words.' },
             { validator: (_rule, value) => !value || wordCount(value) >= minimumDescriptionWords ? Promise.resolve() : Promise.reject(new Error('Write at least 30 words about the job.')) },
           ]}><Input.TextArea rows={3} maxLength={8000} /></Form.Item>
-          {linkOrder && <Form.Item name="workOrderId" label="Work order" className="recruitment-q-field-wide" extra={orderError}>
+          {linkOrder && <Form.Item name="workOrderId" label={<RecruitmentQFilterLabel kind="workOrder">Work order</RecruitmentQFilterLabel>} className="recruitment-q-field-wide" extra={orderError}>
             <Select allowClear showSearch optionFilterProp="label" loading={orderLoading} placeholder="Use internal work order" popupClassName="recruitment-q-role-options" options={workOrders.map(row => ({ value: row.id, label: [row.workOrderNumber, row.subject].filter(Boolean).join(' · ') }))} />
           </Form.Item>}
         </div>

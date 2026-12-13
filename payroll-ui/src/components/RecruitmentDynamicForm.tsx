@@ -1,10 +1,13 @@
 import { useMemo, useState } from 'react'
-import { DeleteOutlined, EyeOutlined, FileDoneOutlined, InboxOutlined, LoadingOutlined, SyncOutlined } from '@ant-design/icons'
+import { DeleteOutlined, DownloadOutlined, EyeOutlined, FileDoneOutlined, InboxOutlined, LoadingOutlined, SyncOutlined } from '@ant-design/icons'
 import { Button, Checkbox, Form, Input, InputNumber, Popconfirm, Progress, Radio, Select, Space, Tag, Typography, Upload } from 'antd'
 import type { UploadRequestOption } from 'rc-upload/lib/interface'
 import type {
   DynamicFormField, DynamicFormVersion, DynamicLookupOption, PublicFormValue, PublicUploadedFile, PublicUploadMetadata,
 } from '../types/recruitmentOrchestration'
+import { recruitmentExperienceFieldUnit } from '../utils/recruitmentExperience'
+import RecruitmentExperienceInput from './RecruitmentExperienceInput'
+import { isWordResumeFile } from '../services/attachmentService'
 import './RecruitmentOrchestration.css'
 
 type Props = {
@@ -17,16 +20,18 @@ type Props = {
   onChange: (values: PublicFormValue[]) => void
   onUpload: (field: DynamicFormField, file: File, metadata: PublicUploadMetadata, onProgress: (percent: number) => void) => Promise<{ ok: boolean; error?: string }>
   onPreviewFile?: (field: DynamicFormField, file: PublicUploadedFile) => Promise<void> | void
+  onDownloadWordFile?: (field: DynamicFormField, file: PublicUploadedFile) => Promise<void>
   onRemoveFile?: (field: DynamicFormField, file: PublicUploadedFile) => Promise<{ ok: boolean; error?: string }>
   onLoadOptions?: (field: DynamicFormField, search: string) => Promise<DynamicLookupOption[]>
 }
 
-export default function RecruitmentDynamicForm({ form, values, files, disabled = false, lockedSemanticCodes = [], prioritizedSemanticCodes = [], onChange, onUpload, onPreviewFile, onRemoveFile, onLoadOptions }: Props) {
+export default function RecruitmentDynamicForm({ form, values, files, disabled = false, lockedSemanticCodes = [], prioritizedSemanticCodes = [], onChange, onUpload, onPreviewFile, onDownloadWordFile, onRemoveFile, onLoadOptions }: Props) {
   const [remoteOptions, setRemoteOptions] = useState<Record<number, DynamicLookupOption[]>>({})
   const [searching, setSearching] = useState<Record<number, boolean>>({})
   const [uploadMetadata, setUploadMetadata] = useState<Record<number, PublicUploadMetadata>>({})
   const [uploadErrors, setUploadErrors] = useState<Record<number, string>>({})
   const [removingFiles, setRemovingFiles] = useState<Record<string, boolean>>({})
+  const [downloadingWordKey, setDownloadingWordKey] = useState<string | null>(null)
   const [uploadingFields, setUploadingFields] = useState<Record<number, boolean>>({})
   const [uploadProgress, setUploadProgress] = useState<Record<number, number>>({})
   const valueMap = useMemo(() => new Map(values.map(row => [row.fieldId, row])), [values])
@@ -104,14 +109,19 @@ export default function RecruitmentDynamicForm({ form, values, files, disabled =
       const isResume = field.semanticCodes.some(code => code.toUpperCase() === 'RESUME') || field.stableFieldCode.toUpperCase().includes('RESUME')
       const isCtc = field.fieldTypeCode === 'NUMBER' && [...field.semanticCodes, field.stableFieldCode].some(code => ['CURRENT_CTC', 'EXPECTED_CTC'].includes(code.toUpperCase()))
       const isNotice = field.fieldTypeCode === 'NUMBER' && [...field.semanticCodes, field.stableFieldCode].some(code => code.toUpperCase() === 'NOTICE_PERIOD_DAYS')
-      const isExperienceYears = field.fieldTypeCode === 'NUMBER' && [...field.semanticCodes, field.stableFieldCode].some(code => code.toUpperCase() === 'TOTAL_EXPERIENCE_YEARS')
+      const experienceUnit = field.fieldTypeCode === 'NUMBER' ? recruitmentExperienceFieldUnit(field.semanticCodes, field.stableFieldCode) : undefined
+      const mismatchedUnit = experienceUnit === 'months' ? /\b(?:years?|yrs?)\b/i : /\b(?:months?|mos?)\b/i
+      const label = experienceUnit && mismatchedUnit.test(field.label) ? 'Total experience' : field.label
+      const numberValue = answer?.decimalValue ?? answer?.integerValue ?? undefined
+      const changeNumber = (value: number | null) => patch(field.id, { decimalValue: value, integerValue: null })
       const staticOptions = [...field.options].filter(row => row.isActive).sort((a, b) => a.displayOrder - b.displayOrder).map(row => ({ value: row.id, label: row.optionLabel }))
-      return <Form.Item key={field.id} data-testid={`dynamic-field-${field.stableFieldCode}`} style={{ gridColumn: `span ${Math.max(1, Math.min(12, field.widthColumns))}` }} label={field.label} required={field.isRequired} extra={isCtc ? <>{field.helpText}<div>Enter annual CTC in INR. For example, 12 LPA = 1200000.</div></> : field.helpText}>
+      return <Form.Item key={field.id} data-testid={`dynamic-field-${field.stableFieldCode}`} style={{ gridColumn: `span ${Math.max(1, Math.min(12, field.widthColumns))}` }} label={label} required={field.isRequired} extra={isCtc && !experienceUnit ? <>{field.helpText}<div>Enter annual CTC in INR. For example, 12 LPA = 1200000.</div></> : field.helpText}>
         {field.fieldTypeCode === 'TEXT' && <Input disabled={fieldDisabled} value={answer?.textValue ?? ''} placeholder={field.placeholder} minLength={field.minimumLength ?? undefined} maxLength={field.maximumLength ?? undefined} onChange={event => patch(field.id, { textValue: event.target.value })} />}
         {field.fieldTypeCode === 'TEXTAREA' && <Input.TextArea disabled={fieldDisabled} rows={4} value={answer?.textValue ?? ''} placeholder={field.placeholder} minLength={field.minimumLength ?? undefined} maxLength={field.maximumLength ?? undefined} onChange={event => patch(field.id, { textValue: event.target.value })} />}
         {field.fieldTypeCode === 'EMAIL' && <Input disabled={fieldDisabled} type="email" value={answer?.textValue ?? ''} placeholder={field.placeholder || 'name@example.com'} onChange={event => patch(field.id, { textValue: event.target.value })} />}
         {field.fieldTypeCode === 'PHONE' && <Input disabled={fieldDisabled} type="tel" value={answer?.textValue ?? ''} placeholder={field.placeholder || 'Mobile number'} onChange={event => patch(field.id, { textValue: event.target.value })} />}
-        {field.fieldTypeCode === 'NUMBER' && <InputNumber disabled={disabled} style={{ width: '100%' }} addonAfter={isCtc ? 'INR/year' : isNotice ? 'Days' : isExperienceYears ? 'Years' : undefined} min={field.minimumNumber ?? undefined} max={field.maximumNumber ?? undefined} value={answer?.decimalValue ?? answer?.integerValue ?? undefined} placeholder={field.placeholder} onChange={decimalValue => patch(field.id, { decimalValue: decimalValue == null ? null : Number(decimalValue), integerValue: null })} />}
+        {experienceUnit && <RecruitmentExperienceInput unit={experienceUnit} disabled={fieldDisabled} min={field.minimumNumber ?? 0} max={field.maximumNumber ?? undefined} value={numberValue} placeholder={field.placeholder} onChange={changeNumber} />}
+        {field.fieldTypeCode === 'NUMBER' && !experienceUnit && <InputNumber<number> disabled={disabled} style={{ width: '100%' }} addonAfter={isCtc ? 'INR/year' : isNotice ? 'Days' : undefined} min={field.minimumNumber ?? undefined} max={field.maximumNumber ?? undefined} value={numberValue} placeholder={field.placeholder} onChange={changeNumber} />}
         {field.fieldTypeCode === 'DATE' && <Input disabled={disabled} type="date" min={field.minimumDate?.slice(0, 10)} max={field.maximumDate?.slice(0, 10)} value={answer?.dateValue?.slice(0, 10) ?? ''} onChange={event => patch(field.id, { dateValue: event.target.value })} />}
         {field.fieldTypeCode === 'DATETIME' && <Input disabled={disabled} type="datetime-local" min={field.minimumDate?.slice(0, 16)} max={field.maximumDate?.slice(0, 16)} value={answer?.dateTimeValue?.slice(0, 16) ?? ''} onChange={event => patch(field.id, { dateTimeValue: event.target.value })} />}
         {(field.fieldTypeCode === 'SEARCH_SELECT' || field.fieldTypeCode === 'MULTI_SELECT') && <Select<string | number | Array<string | number>>
@@ -149,7 +159,14 @@ export default function RecruitmentDynamicForm({ form, values, files, disabled =
               {file.parsingStatus === 'Parsed' && !!file.suggestedValues?.length && <Typography.Text type="secondary">Review the prefilled details.</Typography.Text>}
               {file.parsingStatus && !['Pending', 'Parsed', 'NotApplicable'].includes(file.parsingStatus) && <Typography.Text type="secondary">Complete the remaining details manually.</Typography.Text>}
               <Space size={4} wrap>
-                {onPreviewFile && <Button size="small" icon={<EyeOutlined />} onClick={() => void onPreviewFile(field, file)}>Preview</Button>}
+                {onDownloadWordFile && isResume && isWordResumeFile(file.originalFileName)
+                  ? <Button size="small" icon={<DownloadOutlined />} loading={downloadingWordKey === key}
+                    onClick={async () => {
+                      setDownloadingWordKey(key)
+                      try { await onDownloadWordFile(field, file) }
+                      finally { setDownloadingWordKey(current => current === key ? null : current) }
+                    }}>Download Word file</Button>
+                  : onPreviewFile && <Button size="small" icon={<EyeOutlined />} onClick={() => void onPreviewFile(field, file)}>Preview</Button>}
                 {onRemoveFile && <Popconfirm title={isResume ? 'Re-upload this resume?' : 'Remove this file?'} description={isResume ? 'The current resume will be removed. You can then choose and parse the corrected resume.' : 'You can upload another file after removing it.'} okText={isResume ? 'Continue' : 'Remove'} okButtonProps={{ danger: true }} onConfirm={async () => {
                   setRemovingFiles(current => ({ ...current, [key]: true }))
                   const result = await onRemoveFile(field, file)

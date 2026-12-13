@@ -1,0 +1,3 @@
+.recruitment-resume-file-preview { display: grid; gap: 12px; min-width: 0; }
+.recruitment-resume-file-preview iframe { width: 100%; height: min(68vh, 720px); border: 1px solid #dfe2ea; border-radius: 8px; background: #fff; }
+.recruitment-resume-file-preview img { display: block; max-width: 100%; height: auto; margin-inline: auto; }

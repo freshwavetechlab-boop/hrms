@@ -5,6 +5,7 @@ import './RecruitmentQEditor.css'
 type FieldProps = {
   id?: string
   label: string
+  labelContent?: ReactNode
   value?: ReactNode
   children: ReactNode
   disabled?: boolean
@@ -16,7 +17,7 @@ type FieldProps = {
   onOpenChange?: (open: boolean) => void
 }
 
-export default function RecruitmentQEditField({ id, label, value, children, disabled, changed, error, wide, initiallyOpen = false, open, onOpenChange }: FieldProps) {
+export default function RecruitmentQEditField({ id, label, labelContent, value, children, disabled, changed, error, wide, initiallyOpen = false, open, onOpenChange }: FieldProps) {
   const editorId = useId()
   const editor = useRef<HTMLDivElement>(null)
   const [localOpen, setLocalOpen] = useState(initiallyOpen)
@@ -64,7 +65,7 @@ export default function RecruitmentQEditField({ id, label, value, children, disa
     <button className="recruitment-q-edit-trigger" type="button" disabled={disabled} onClick={toggle} aria-expanded={expanded}
       onPointerEnter={startHover} onPointerLeave={() => window.clearTimeout(hoverTimer.current)}
       aria-controls={editorId} aria-label={disabled ? undefined : `${expanded ? 'Done editing' : 'Edit'} ${label}`}>
-      <span className="recruitment-q-edit-label">{label}</span>
+      <span className="recruitment-q-edit-label">{labelContent ?? label}</span>
       <strong className="recruitment-q-edit-value">{value == null || value === '' ? 'Not set' : value}</strong>
       {!disabled && <span className="recruitment-q-edit-icon" aria-hidden="true">{expanded ? <CheckOutlined /> : <EditOutlined />}</span>}
     </button>

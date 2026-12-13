@@ -1,16 +1,26 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react'
+import { BranchesOutlined, ClockCircleOutlined, SafetyCertificateOutlined } from '@ant-design/icons'
 import { Alert, Button, Input, InputNumber, Modal, Select, Spin } from 'antd'
 import { useAuthSession } from '../AuthGate'
 import { getJsonResult } from '../../services/apiClient'
 import { saveCandidate } from '../../services/recruitmentTalentService'
 import type { RecruitmentApplicationListRow, RecruitmentCandidateDetail, SaveRecruitmentCandidate } from '../../types/payroll'
+import { formatExperienceEquivalent } from '../../utils/recruitmentExperience'
+import RecruitmentExperienceInput from '../RecruitmentExperienceInput'
 import RecruitmentQEditorDrawer from './RecruitmentQEditorDrawer'
 import RecruitmentQEditField, { RecruitmentQEditIssues } from './RecruitmentQEditField'
+import RecruitmentQFilterLabel from './RecruitmentQFilterLabel'
 
 const editableFields = ['firstName', 'lastName', 'email', 'phone', 'currentCompany', 'currentTitle', 'totalExperienceMonths',
   'currentLocation', 'noticePeriodDays', 'highestQualification', 'currentCtc', 'expectedCtc', 'sourceType', 'profileStatus',
   'consentStatus', 'retentionUntil'] as const
 type EditableField = typeof editableFields[number]
+const dropdownLabels: Partial<Record<EditableField, Pick<ComponentProps<typeof RecruitmentQFilterLabel>, 'kind' | 'icon'>>> = {
+  noticePeriodDays: { kind: 'order', icon: <ClockCircleOutlined /> },
+  sourceType: { kind: 'candidate', icon: <BranchesOutlined /> },
+  profileStatus: { kind: 'status' },
+  consentStatus: { kind: 'status', icon: <SafetyCertificateOutlined /> },
+}
 
 const options = (values: string[]) => values.map(value => ({ label: value, value }))
 const sourceOptions = options(['Direct', 'Employee Referral', 'Consultant', 'Vendor', 'Job Portal', 'Campus'])
@@ -129,13 +139,16 @@ export default function RecruitmentQCandidateEdit({ row, onClose, onSaved, onPen
 
   const patch = (value: Partial<SaveRecruitmentCandidate>) => setDraft(current => current && { ...current, ...value })
   const noticeFactor = noticeUnit === 'Months' ? 30 : 1
-  const editField = (name: EditableField, label: string, input: ReactNode, value?: ReactNode) => (
-    <RecruitmentQEditField label={label} value={value ?? draft?.[name]} disabled={loading || busy}
+  const editField = (name: EditableField, label: string, input: ReactNode, value?: ReactNode) => {
+    const labelProps = dropdownLabels[name]
+    return <RecruitmentQEditField label={label}
+      labelContent={labelProps && <RecruitmentQFilterLabel {...labelProps}>{label}</RecruitmentQFilterLabel>}
+      value={value ?? draft?.[name]} disabled={loading || busy}
       changed={changes.includes(name)} open={activeField === name} onOpenChange={open => setActiveField(open ? name : undefined)}
       error={name === 'firstName' ? nameIssue : name === 'email' ? contactIssue : undefined}>
       {input}
     </RecruitmentQEditField>
-  )
+  }
   const amountDisplay = (amount?: number | null) => amount == null ? undefined : `${lpa(amount)} LPA`
 
   const fields = currentDraft && draft && <div className="recruitment-q-editor-stack">
@@ -160,7 +173,7 @@ export default function RecruitmentQCandidateEdit({ row, onClose, onSaved, onPen
       <details className="recruitment-q-editor-disclosure">
         <summary>Experience, notice period and qualifications</summary>
         <div className="recruitment-q-editor-grid">
-          {editField('totalExperienceMonths', 'Experience', <InputNumber aria-label="Experience (months)" disabled={busy} min={0} value={draft.totalExperienceMonths} onChange={value => patch({ totalExperienceMonths: Number(value || 0) })} />, `${draft.totalExperienceMonths} months`)}
+          {editField('totalExperienceMonths', 'Experience', <RecruitmentExperienceInput unit="months" aria-label="Experience (months)" disabled={busy} min={0} precision={0} value={draft.totalExperienceMonths} onChange={value => patch({ totalExperienceMonths: value ?? 0 })} />, `${draft.totalExperienceMonths} months · ${formatExperienceEquivalent(draft.totalExperienceMonths, 'months')}`)}
           {editField('currentLocation', 'Location', <Input aria-label="Location" disabled={busy} value={draft.currentLocation} onChange={event => patch({ currentLocation: event.target.value })} />)}
           {editField('highestQualification', 'Highest qualification', <Input aria-label="Highest qualification" disabled={busy} value={draft.highestQualification} onChange={event => patch({ highestQualification: event.target.value })} />)}
           {editField('noticePeriodDays', 'Notice period', <div className="recruitment-q-editor-grid">

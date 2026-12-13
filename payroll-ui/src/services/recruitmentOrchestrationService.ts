@@ -323,8 +323,8 @@ export const uploadPublicApplicationFile = async (token: string, fieldId: number
   return uncertain ? { ...response, ok: false, error: 'We could not confirm the attachment. Keep this form open, check your connection and select the same file again.' } : response
 }
 
-export const fetchPublicApplicationFile = (token: string, fieldId: number, publicId: string) =>
-  apiRequest(`${publicBase}/sessions/${encodeURIComponent(token)}/files/${fieldId}/${encodeURIComponent(publicId)}/content`, { loader: false })
+export const fetchPublicApplicationFile = (token: string, fieldId: number, publicId: string, signal?: AbortSignal) =>
+  apiRequest(`${publicBase}/sessions/${encodeURIComponent(token)}/files/${fieldId}/${encodeURIComponent(publicId)}/content`, { signal, loader: false })
 
 export const getDraftResumePrefill = (token: string, fieldId: number, publicId: string, signal: AbortSignal) =>
   postJson(`${publicBase}/sessions/${encodeURIComponent(token)}/files/${fieldId}/${encodeURIComponent(publicId)}/prefill`,

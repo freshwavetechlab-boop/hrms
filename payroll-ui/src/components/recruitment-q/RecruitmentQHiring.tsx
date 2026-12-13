@@ -15,6 +15,7 @@ import { useAuthSession } from '../AuthGate'
 import RecruitmentHiringProgress from '../RecruitmentHiringProgress'
 import { RecruitmentCtcBadge } from '../RecruitmentOfferCtc'
 import type { WorkflowTask } from '../WorkflowTasks'
+import RecruitmentQFilterLabel, { recruitmentQFilterOptions } from './RecruitmentQFilterLabel'
 import RecruitmentQProgressWater from './RecruitmentQProgressWater'
 import RecruitmentQRoleEditor from './RecruitmentQRoleEditor'
 import { publishRecruitmentQRole, type RecruitmentQRoleResult } from './recruitmentQRoleService'
@@ -171,8 +172,10 @@ function HiringStatusDialog({ row, mode, onClose, onChanged, onPendingChange }: 
       {loadError && <Alert type="error" message={loadError} action={<Button size="small" onClick={() => setAttempt(value => value + 1)}>Retry</Button>} />}
       {mode === 'approval' && !task && !loading && !loadError && <Alert type="info" message="This hiring need has no pending decision assigned to you." />}
       {task && <>
-        <Select<WorkflowDecision> aria-label="Approval decision" placeholder="Choose a decision" disabled={busy} value={decision} onChange={setDecision}
-          options={workflowDecisions.map(value => ({ value, label: workflowDecisionLabels[value] }))} />
+        <Select<WorkflowDecision> aria-label="Approval decision"
+          placeholder={<RecruitmentQFilterLabel kind="status">Choose a decision</RecruitmentQFilterLabel>}
+          disabled={busy} value={decision} onChange={setDecision}
+          options={recruitmentQFilterOptions('status', workflowDecisions.map(value => ({ value, label: workflowDecisionLabels[value] })))} />
         <Input.TextArea aria-label="Approval comment" placeholder="Comment (optional)" value={comment} disabled={busy} onChange={event => setComment(event.target.value)} rows={3} />
       </>}
       {error && <Alert type="error" showIcon message={error} />}
@@ -439,8 +442,10 @@ export default function RecruitmentQHiring({ clientId, clientName, view, active 
     {((view === 'needs' ? scopedNeeds.length : scopedJobs.length) > pageSize || query || filter) && <div className="recruitment-q-filters recruitment-q-hiring-filters">
       <Input value={query} allowClear prefix={<SearchOutlined />} placeholder={`Search ${headings.toLowerCase()}`}
         aria-label={`Search ${headings.toLowerCase()}`} onChange={event => { setQuery(event.target.value); setPage(1) }} />
-      <Select aria-label="Status" value={filter || undefined} allowClear placeholder="All statuses"
-        options={statuses.map(status => ({ value: status, label: statusLabel(status, view) }))} onChange={value => { setFilter(value || ''); setPage(1) }} />
+      <Select aria-label="Status" value={filter || undefined} allowClear
+        placeholder={<RecruitmentQFilterLabel kind="status">All statuses</RecruitmentQFilterLabel>}
+        options={recruitmentQFilterOptions('status', statuses.map(status => ({ value: status, label: statusLabel(status, view) })))}
+        onChange={value => { setFilter(value || ''); setPage(1) }} />
     </div>}
     {error && <Alert type="error" showIcon message={error} action={<Button size="small" onClick={() => setRefresh(value => value + 1)}>Retry</Button>} />}
     {view === 'needs' && needsPostingsFailed && <Alert type="warning" showIcon message="Publishing status could not be loaded." action={<Button size="small" onClick={() => setRefresh(value => value + 1)}>Retry</Button>} />}

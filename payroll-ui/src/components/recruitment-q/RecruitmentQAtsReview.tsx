@@ -8,6 +8,7 @@ import type { RecruitmentApplicationListRow, RecruitmentApplicationScore, Recrui
 import type { EligibilityReviewContext, EligibilityReviewDecision, EligibilityReviewItem, SaveEligibilityReview } from '../../types/recruitmentEligibilityReview'
 import RecruitmentAtsScoreDetails, { RecruitmentAtsAssessmentHeader } from '../RecruitmentAtsScoreDetails'
 import RecruitmentEligibilityBadge from '../RecruitmentEligibilityBadge'
+import RecruitmentExperienceInput from '../RecruitmentExperienceInput'
 import RecruitmentQEditorDrawer from './RecruitmentQEditorDrawer'
 
 type Pending = { dirty: boolean; busy: boolean }
@@ -235,7 +236,7 @@ export default function RecruitmentQAtsReview({ row, mode, canOverride, onChange
     return <Form layout="vertical" disabled={fieldsDisabled} className="recruitment-q-editor-grid"
       onFinish={() => { if (valid) void saveEvidence({ experienceChanged: true, verifiedExperienceMonths: experienceDraft.months,
         experienceEvidence: 'Reviewer confirmed a verified total experience of ' + experienceDraft.months + ' months.' }) }}>
-      <Form.Item label="Verified months" required><InputNumber aria-label="Verified experience in months" autoFocus value={experienceDraft.months} min={0} max={960} precision={0}
+      <Form.Item label="Verified experience" required><RecruitmentExperienceInput unit="months" aria-label="Verified experience in months" autoFocus value={experienceDraft.months} min={0} max={960} precision={0}
         onChange={value => setExperienceDraft({ ...experienceDraft, months: value })} /></Form.Item>
       <div className="recruitment-q-ats-choices recruitment-q-editor-wide"><Button htmlType="submit" type="primary" disabled={!valid} loading={busy === 'evidence'}>Confirm verified experience</Button>
         <Button onClick={() => setExperienceDraft(undefined)}>Cancel</Button></div>

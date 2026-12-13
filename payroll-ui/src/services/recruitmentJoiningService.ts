@@ -1,4 +1,4 @@
-import { getJsonResult, postJson } from './apiClient'
+import { getJsonResult, postJson, type ApiOptions } from './apiClient'
 import type { RosterOfferPay } from './recruitmentDocumentService'
 
 export type RecruitmentJoiningSelection = { clientId: number; offerIds: number[]; rosterRowIds?: number[]; importReleasedForEss?: boolean }
@@ -24,8 +24,9 @@ export type RecruitmentJoiningImportResult = {
   imported: number; alreadyImported: number; review: number
 }
 
-export const getRecruitmentJoiningCandidates = (clientId: number, importReleasedForEss = false) => getJsonResult<RecruitmentJoiningCandidate[]>(
-  `/api/recruitment/joining-candidates?clientId=${clientId}${importReleasedForEss ? '&importReleasedForEss=true' : ''}`, [], { toast: false, loader: false })
+export const getRecruitmentJoiningCandidates = (clientId: number, importReleasedForEss = false, options?: Pick<ApiOptions, 'signal' | 'timeoutMessage'>) =>
+  getJsonResult<RecruitmentJoiningCandidate[]>(`/api/recruitment/joining-candidates?clientId=${clientId}${importReleasedForEss ? '&importReleasedForEss=true' : ''}`,
+    [], { ...options, toast: false, loader: false })
 export const acceptRecruitmentJoiningOffers = (selection: RecruitmentJoiningSelection) => postJson(
   '/api/recruitment/offers/accept-selected', selection, null as RecruitmentJoiningAcceptResult | null, { toast: false, loader: false, timeoutMs: 180000 })
 export const importRecruitmentJoiningCandidates = (selection: RecruitmentJoiningSelection) => postJson(

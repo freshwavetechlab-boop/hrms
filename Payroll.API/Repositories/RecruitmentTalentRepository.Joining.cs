@@ -56,9 +56,6 @@ public sealed partial class RecruitmentTalentRepository
     {
         var scoped = JoiningUser(user, clientId);
         await using var db = Db(); await db.OpenAsync();
-        var permitted = (await OfferRowsAsync(db, scoped, null, null, includeFinalDocuments: false)).GroupBy(row => row.ApplicationId)
-            .Select(group => group.MaxBy(row => row.Id)!).Where(row => row.Status is "Accepted" or "Pending Candidate" or "Released").ToDictionary(row => row.Id);
-        if (permitted.Count == 0) return [];
         var rows = (await db.QueryAsync<RecruitmentJoiningCandidate>(@"SELECT o.Id OfferId,o.OfferNumber,o.ApplicationId,a.CandidateId,c.CandidateCode,
 TRIM(CONCAT_WS(' ',c.FirstName,NULLIF(c.LastName,''))) CandidateName,a.ClientId,client.Name ClientName,
 p.PositionTitle,p.JobLocation,p.BranchId WorkLocationId,o.ProposedJoiningDate,o.OfferedCtc,o.Currency,o.Status OfferStatus,
@@ -70,8 +67,12 @@ CASE WHEN COALESCE(a.JoinedEmployeeId,c.EmployeeId) IS NOT NULL AND (employee.Id
 FROM recruitment_offers o JOIN recruitment_candidate_applications a ON a.Id=o.ApplicationId
 JOIN recruitment_candidates c ON c.Id=a.CandidateId JOIN recruitment_open_positions p ON p.Id=a.PositionId
 JOIN clients client ON client.Id=a.ClientId LEFT JOIN employees employee ON employee.Id=COALESCE(a.JoinedEmployeeId,c.EmployeeId)
-WHERE o.Id IN @Ids AND a.ClientId=@ClientId AND o.Status IN ('Accepted','Pending Candidate','Released') ORDER BY o.ProposedJoiningDate,c.FirstName,o.Id", new { Ids = permitted.Keys.ToArray(), ClientId = clientId, ImportReleasedForEss = importReleasedForEss })).ToList();
-        foreach (var row in rows)
+WHERE o.ClientId=@ClientId AND a.ClientId=@ClientId AND o.Status IN ('Accepted','Pending Candidate','Released')
+AND NOT EXISTS (SELECT 1 FROM recruitment_offers newer WHERE newer.ApplicationId=o.ApplicationId AND newer.ClientId=o.ClientId AND newer.Id>o.Id)
+ORDER BY o.ProposedJoiningDate,c.FirstName,o.Id", new { ClientId = clientId, ImportReleasedForEss = importReleasedForEss })).ToList();
+        var permittedIds = await RecruitmentPipelineStageAccess.AllowedApplicationIdsAsync(db, rows.Select(row => row.ApplicationId), scoped);
+        var permitted = rows.Where(row => permittedIds.Contains(row.ApplicationId)).ToList();
+        foreach (var row in permitted)
         {
             row.SourceId = row.OfferId; row.RowKey = "offer:" + row.OfferId;
             row.AcceptanceRecorded = row.OfferStatus == "Accepted";
@@ -79,7 +80,7 @@ WHERE o.Id IN @Ids AND a.ClientId=@ClientId AND o.Status IN ('Accepted','Pending
             else if (row.Issue.Length > 0) row.ImportStatus = "Review";
             else if (!row.AcceptanceRecorded && !importReleasedForEss) row.ImportStatus = "Pending acceptance";
         }
-        return await RecruitmentAccessScope.FilterWorkLocationsAsync(db, scoped, rows, row => row.ClientId, row => row.WorkLocationId);
+        return await RecruitmentAccessScope.FilterWorkLocationsAsync(db, scoped, permitted, row => row.ClientId, row => row.WorkLocationId);
     }
 
     internal static ConvertCandidateToEmployeeRequest JoiningDefaults(RecruitmentJoiningCandidate row, IReadOnlyList<int> locationIds, IReadOnlyList<long> templateIds, bool importReleasedForEss = false) => new()

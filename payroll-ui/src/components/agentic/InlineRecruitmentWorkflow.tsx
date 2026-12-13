@@ -6,6 +6,7 @@ import { InlineWorkflowCancelled, inlineAnswerText, inlineInitialValue, inlineQu
 import type { AuthUser } from '../../types/payroll'
 import type { RecruitmentAgenticContext, RecruitmentAgenticTaskId } from '../../utils/recruitmentAgentic'
 import { mergeRecruitmentAgenticContext } from '../../utils/recruitmentAgentic'
+import { formatExperienceEquivalent } from '../../utils/recruitmentExperience'
 import { guidanceForInlineQuestion } from './inlineQuestionGuidance'
 import { createInlineResumeControllerAsync } from './inlineResumeController'
 import type { InlineJournalIdentity } from './inlineWorkflowJournal'
@@ -133,6 +134,7 @@ export default function InlineRecruitmentWorkflow(props: Props) {
   const simple = question?.kind === 'choice' || question?.kind === 'review'
   const options = question?.choices || (question?.kind === 'review' ? [{ value: 'confirm', label: 'Confirm and continue' }, { value: 'edit', label: 'Edit these answers' }] : [])
   const valid = question ? !inlineQuestionProblem(question, value) : false
+  const experienceEquivalent = question?.experienceUnit && typeof value === 'number' && valid ? formatExperienceEquivalent(value, question.experienceUnit) : ''
   const updateNumber = (next: unknown, raw?: string) => {
     if (!question || question.kind !== 'number' || resolver.current?.id !== question.id) return
     setNumberRaw(raw ?? (next === null || next === undefined ? '' : String(next))); setValue(next); setProblem(inlineQuestionProblem(question, next))
@@ -173,6 +175,7 @@ export default function InlineRecruitmentWorkflow(props: Props) {
               value={numberRaw} min={question.min} max={question.max} step={question.precision === undefined ? 'any' : 10 ** -question.precision} required={question.required !== false}
               onChange={event => { const raw = event.target.value; updateNumber(raw === '' ? null : /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(raw) && Number.isFinite(Number(raw)) ? Number(raw) : raw, raw) }} />
             <small className="agentic-chat-number-help">{question.min !== undefined && question.max !== undefined ? `Allowed: ${question.min}–${question.max}` : question.min !== undefined ? `Minimum: ${question.min}` : question.max !== undefined ? `Maximum: ${question.max}` : 'Enter a number'}{question.precision === 0 ? ' · Whole numbers only' : question.precision !== undefined ? ` · Up to ${question.precision} decimal places` : ''}</small>
+            {question.experienceUnit && <small aria-live="polite" className="agentic-chat-number-help">{experienceEquivalent}</small>}
           </>
             : question.kind === 'file' ? <label className="agentic-inline-file">Choose {question.multiple ? 'files' : 'a file'}<input aria-label={question.title} type="file" accept={question.accept} multiple={question.multiple} disabled={locked} onChange={event => {
               if (resolver.current?.id !== question.id) return

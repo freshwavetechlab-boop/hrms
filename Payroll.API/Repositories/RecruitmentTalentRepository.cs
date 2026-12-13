@@ -1629,12 +1629,13 @@ LIMIT 1");
         return (result, "");
     }
 
-    public async Task<IEnumerable<RecruitmentInterview>> GetInterviewsAsync(AuthUser user, long? applicationId = null, int? clientId = null)
+    public async Task<IEnumerable<RecruitmentInterview>> GetInterviewsAsync(AuthUser user, long? applicationId = null, int? clientId = null,
+        CancellationToken cancellationToken = default)
     {
         if (clientId.HasValue && !AllowsListClient(user, clientId.Value)) return [];
         await using var db = Db();
-        await db.OpenAsync();
-        return await InterviewRowsAsync(db, user, applicationId, null, IsPanelScoped(user) ? user.Id : null, clientId);
+        await db.OpenAsync(cancellationToken);
+        return await InterviewRowsAsync(db, user, applicationId, null, IsPanelScoped(user) ? user.Id : null, clientId, cancellationToken: cancellationToken);
     }
 
     public async Task<(RecruitmentInterviewInvitation? Row, string Error)> GetInterviewInvitationAsync(long interviewId, AuthUser user)
@@ -1786,7 +1787,7 @@ WHERE ApplicationId=@ApplicationId AND PipelineStageInstanceId=@StageInstanceId 
         }
         await using var roundLease = await RecruitmentInterviewRounds.LockAsync(db, application.ClientId, application.PositionId);
         var existingDecision = request.Id > 0
-            ? (await InterviewRowsAsync(db, user, request.ApplicationId, null, IsPanelScoped(user) ? user.Id : null)).FirstOrDefault(row => row.Id == request.Id) : null;
+            ? (await InterviewRowsAsync(db, user, request.ApplicationId, null, IsPanelScoped(user) ? user.Id : null, interviewIds: [request.Id])).FirstOrDefault() : null;
         if (request.Id > 0 && existingDecision is null) return (null, "Interview was not found.");
         if (existingDecision is not null) { request.IsStandalone = existingDecision.IsStandalone; request.DirectEmail = existingDecision.DirectEmail; request.DirectName = existingDecision.DirectName; request.DirectClientId = existingDecision.DirectClientId; }
         if (request.ApplicationId == 0) {
@@ -1934,14 +1935,14 @@ WHERE defaultPanel.PipelineStageId=@PipelineStageId AND defaultPanel.PanelUserId
         await WriteActivityAsync(db, application.ClientId, application.CandidateId, null, "RECRUITMENT", "INTERVIEW_UPDATED", activityTitle, $"{application.PositionTitle}: {request.RoundCode} / {request.Result}; decision approver {existingDecision?.DecisionApproverUserId?.ToString() ?? "unassigned"} -> {request.DecisionApproverUserId?.ToString() ?? "unassigned"}", "RecruitmentInterview", id.ToString(), user);
         await RefreshPositionCountersAsync(db, application.PositionId);
         }
-        return ((await InterviewRowsAsync(db, user, null, application.Id > 0 ? [application.Id] : null)).FirstOrDefault(row => row.Id == id), "");
+        return ((await InterviewRowsAsync(db, user, null, application.Id > 0 ? [application.Id] : null, interviewIds: [id])).FirstOrDefault(), "");
     }
 
     public async Task<IEnumerable<RecruitmentInterviewFeedback>> GetInterviewFeedbackAsync(long interviewId, AuthUser user)
     {
         await using var db = Db();
         await db.OpenAsync();
-        var interview = (await InterviewRowsAsync(db, user, null, null)).FirstOrDefault(row => row.Id == interviewId);
+        var interview = (await InterviewRowsAsync(db, user, null, null, interviewIds: [interviewId])).FirstOrDefault();
         if (interview is null) return [];
         if (IsPanelScoped(user) && !interview.PanelUserIds.Contains(user.Id) && interview.DecisionApproverUserId != user.Id) return [];
         return await InterviewFeedbackRowsAsync(db, interviewId, CanRecordOtherPanelFeedback(user) ? null : user.Id);
@@ -1961,7 +1962,7 @@ WHERE defaultPanel.PipelineStageId=@PipelineStageId AND defaultPanel.PanelUserId
         request.Recommendation = InterviewRecommendations.First(value => value.Equals(request.Recommendation, StringComparison.OrdinalIgnoreCase));
         await using var db = Db();
         await db.OpenAsync();
-        var interview = (await InterviewRowsAsync(db, user, null, null)).FirstOrDefault(row => row.Id == interviewId);
+        var interview = (await InterviewRowsAsync(db, user, null, null, interviewIds: [interviewId])).FirstOrDefault();
         if (interview is null) return (null, "Interview was not found.");
         if (IsPanelScoped(user) && !interview.PanelUserIds.Contains(user.Id)) return (null, "This interview is not assigned to you.");
         if (interview.Status == "Completed") return (null, "This interview is completed. Submitted feedback is read-only.");
@@ -3907,9 +3908,11 @@ ORDER BY a.UpdatedAt DESC", new { ClientId = user.ClientId ?? clientId, Selected
     private static async Task<RecruitmentCandidateApplication?> ApplicationByIdAsync(MySqlConnection db, long id, AuthUser user) =>
         (await ApplicationsAsync(db, user, applicationId: id)).FirstOrDefault();
 
-    private static async Task<IEnumerable<RecruitmentInterview>> InterviewRowsAsync(MySqlConnection db, AuthUser user, long? applicationId, long[]? applicationIds, int? panelUserId = null, int? clientId = null)
+    private static async Task<IEnumerable<RecruitmentInterview>> InterviewRowsAsync(MySqlConnection db, AuthUser user, long? applicationId,
+        long[]? applicationIds, int? panelUserId = null, int? clientId = null, long[]? interviewIds = null, CancellationToken cancellationToken = default)
     {
-        var rows = (await db.QueryAsync<RecruitmentInterview>(@"SELECT i.*,COALESCE(a.ClientId,i.DirectClientId) ClientId,p.JobLocation,COALESCE(c.Id,0) CandidateId,COALESCE(c.Email,i.DirectEmail) CandidateEmail,COALESCE(NULLIF(TRIM(CONCAT(COALESCE(c.FirstName,''),' ',COALESCE(c.LastName,''))),''),NULLIF(i.DirectName,''),i.DirectEmail) CandidateName,COALESCE(p.PositionTitle,'Unlinked interview') PositionTitle,
+        var idFilter = interviewIds is { Length: > 0 } ? " AND i.Id IN @InterviewIds" : "";
+        var rows = (await db.QueryAsync<RecruitmentInterview>(new CommandDefinition(@"SELECT i.*,COALESCE(a.ClientId,i.DirectClientId) ClientId,p.JobLocation,COALESCE(c.Id,0) CandidateId,COALESCE(c.Email,i.DirectEmail) CandidateEmail,COALESCE(NULLIF(TRIM(CONCAT(COALESCE(c.FirstName,''),' ',COALESCE(c.LastName,''))),''),NULLIF(i.DirectName,''),i.DirectEmail) CandidateName,COALESCE(p.PositionTitle,'Unlinked interview') PositionTitle,
 COALESCE(ps.StageName,'') PipelineStageName,(i.PipelineStageInstanceId IS NOT NULL) IsPipelineManaged,
 COALESCE((SELECT COALESCE(approver.DisplayName,approver.Email) FROM authusers approver WHERE approver.Id=i.DecisionApproverUserId),'') DecisionApproverName,
 COALESCE(rc.DefaultDurationMinutes,0) DefaultDurationMinutes,COALESCE(rc.MinimumPanelCount,0) MinimumPanelCount,
@@ -3926,8 +3929,9 @@ WHERE (@ClientId IS NULL OR COALESCE(a.ClientId,i.DirectClientId)=@ClientId) AND
 AND (@SelectedClients=FALSE OR COALESCE(a.ClientId,i.DirectClientId) IN @AssignedClientIds)
 AND (@UseIds=FALSE OR i.ApplicationId IN @Ids)
 AND (@PanelUserId IS NULL OR i.DecisionApproverUserId=@PanelUserId OR EXISTS (SELECT 1 FROM recruitment_interview_panel_members scopedPanel WHERE scopedPanel.InterviewId=i.Id AND scopedPanel.PanelUserId=@PanelUserId))
-ORDER BY i.ScheduledStart DESC", new { ClientId = user.ClientId ?? clientId, SelectedClients = SelectedClientAccess.IsSelected(user), user.AssignedClientIds,
-    ApplicationId = applicationId, UseIds = applicationIds is { Length: > 0 }, Ids = applicationIds ?? [0L], PanelUserId = panelUserId })).ToList();
+" + idFilter + " ORDER BY i.ScheduledStart DESC,i.Id DESC", new { ClientId = user.ClientId ?? clientId, SelectedClients = SelectedClientAccess.IsSelected(user), user.AssignedClientIds,
+    ApplicationId = applicationId, UseIds = applicationIds is { Length: > 0 }, Ids = applicationIds ?? [0L], PanelUserId = panelUserId, InterviewIds = interviewIds },
+    cancellationToken: cancellationToken))).ToList();
         if (rows.Count == 0) return rows;
         var directRows = rows.Where(row => row.ApplicationId == 0 && (row.CreatedByUserId == user.Id || RecruitmentPermissions.IsAdmin(user) || row.DecisionApproverUserId == user.Id || JsonSerializer.Deserialize<int[]>(row.PanelUserIdsJson)!.Contains(user.Id))).ToList();
         rows = (await RecruitmentAccessScope.FilterAsync(db, user, rows.Where(row => row.ApplicationId > 0), row => row.ClientId, row => row.JobLocation)).Concat(directRows).ToList();

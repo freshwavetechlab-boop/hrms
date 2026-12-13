@@ -25,6 +25,7 @@ import RecruitmentMailConversation from '../RecruitmentMailConversation'
 import { RecruitmentRosterOfferEditor } from '../RecruitmentDocumentRoster'
 import { approvedCtcColumn } from '../RecruitmentOfferCtc'
 import RecruitmentMailComposerFields from '../RecruitmentMailComposerFields'
+import RecruitmentQFilterLabel, { recruitmentQFilterOptions } from './RecruitmentQFilterLabel'
 import type { RecruitmentQApplication } from './RecruitmentQPeople'
 import RecruitmentQEditorDrawer from './RecruitmentQEditorDrawer'
 import RecruitmentQEditField, { RecruitmentQEditIssues, type RecruitmentQEditIssue } from './RecruitmentQEditField'
@@ -300,9 +301,10 @@ export function RecruitmentQOffer({ row, offer, canIssue, onClose, onChanged, on
           {(attachments.length > 0 || attachmentId) && <RecruitmentQEditField {...field('attachment')} wide label="Offer letter"
             value={attachments.find(file => file.publicId === attachmentId)?.originalFileName || (attachmentId ? 'Attached letter' : 'Pipeline template')}
             changed={attachmentId !== (offer?.offerLetterAttachmentPublicId ?? null)}>
-            <Select aria-label="Offer letter" allowClear value={attachmentId || undefined} placeholder="Generate from the pipeline template"
+            <Select aria-label="Offer letter" allowClear value={attachmentId || undefined}
+              placeholder={<RecruitmentQFilterLabel kind="document">Generate from the pipeline template</RecruitmentQFilterLabel>}
               onChange={value => { setAttachmentId(value || null); setDirty(true) }}
-              options={attachments.map(file => ({ value: file.publicId, label: file.originalFileName }))} />
+              options={recruitmentQFilterOptions('document', attachments.map(file => ({ value: file.publicId, label: file.originalFileName })))} />
           </RecruitmentQEditField>}
           <RecruitmentQEditField {...field('remarks')} wide label="Offer remarks" value={remarks} changed={remarks !== (offer?.remarks ?? '')}>
             <Input.TextArea id={`${fieldId}-remarks`} aria-label="Offer remarks" value={remarks} onChange={event => { setRemarks(event.target.value); setDirty(true) }} autoSize={{ minRows: 2, maxRows: 4 }} />
@@ -466,10 +468,12 @@ export function RecruitmentQOffersPage({ clientId, refreshKey, onChanged, onPend
   const [joining, setJoining] = useState<RecruitmentJoiningCandidate[]>([])
   const [nativeLoading, setNativeLoading] = useState(true)
   const [rosterLoading, setRosterLoading] = useState(canReadRoster)
+  const [joiningLoading, setJoiningLoading] = useState(canReadJoining)
   const [loadError, setLoadError] = useState('')
   const [rosterError, setRosterError] = useState('')
+  const [joiningError, setJoiningError] = useState('')
   const [actionError, setActionError] = useState('')
-  const [revision, setRevision] = useState(0)
+  const [reloads, setReloads] = useState({ offers: 0, roster: 0, joining: 0 })
   const [search, setSearch] = useState('')
   const [status, setStatus] = useState<string>()
   const [page, setPage] = useState(1)
@@ -491,36 +495,42 @@ export function RecruitmentQOffersPage({ clientId, refreshKey, onChanged, onPend
   useEffect(() => {
     const controller = new AbortController()
     setNativeLoading(true); setLoadError('')
-    void getJsonResult<RecruitmentOffer[]>(`/api/recruitment/offers?clientId=${clientId}`, [], { ...pageOptions, signal: controller.signal }).then(result => {
+    void getJsonResult<RecruitmentOffer[]>(`/api/recruitment/offers?clientId=${clientId}`, [], {
+      ...pageOptions, signal: controller.signal, timeoutMessage: 'Pipeline offers took too long to load.',
+    }).then(result => {
       if (controller.signal.aborted) return
       if (result.ok) setOffers(result.data.filter(row => row.clientId === clientId))
       else setLoadError(result.error || 'Could not load pipeline offers.')
     }).catch(() => { if (!controller.signal.aborted) setLoadError('Could not load pipeline offers.') })
       .finally(() => { if (!controller.signal.aborted) setNativeLoading(false) })
     return () => controller.abort()
-  }, [clientId, refreshKey, revision])
+  }, [clientId, refreshKey, reloads.offers])
 
   useEffect(() => {
     if (!canReadRoster) return
-    let active = true
+    const controller = new AbortController()
     setRosterLoading(true); setRosterError('')
-    void getDocumentRoster(clientId).then(result => {
-      if (!active) return
+    void getDocumentRoster(clientId, { signal: controller.signal, timeoutMessage: 'Offers from the employee list took too long to load.' }).then(result => {
+      if (controller.signal.aborted) return
       if (result.ok) setRosters(result.data.filter(row => row.clientId === clientId))
       else setRosterError(result.error || 'Could not load offers from employee lists.')
-    }).catch(() => { if (active) setRosterError('Could not load offers from employee lists.') })
-      .finally(() => { if (active) setRosterLoading(false) })
-    return () => { active = false }
-  }, [canReadRoster, clientId, refreshKey, revision])
+    }).catch(() => { if (!controller.signal.aborted) setRosterError('Could not load offers from employee lists.') })
+      .finally(() => { if (!controller.signal.aborted) setRosterLoading(false) })
+    return () => controller.abort()
+  }, [canReadRoster, clientId, refreshKey, reloads.roster])
 
   useEffect(() => {
     if (!canReadJoining) return
-    let active = true
-    void getRecruitmentJoiningCandidates(clientId).then(result => {
-      if (active) setJoining(result.ok ? result.data.filter(row => row.clientId === clientId) : [])
-    }).catch(() => { if (active) setJoining([]) })
-    return () => { active = false }
-  }, [canReadJoining, clientId, refreshKey, revision])
+    const controller = new AbortController()
+    setJoiningLoading(true); setJoiningError('')
+    void getRecruitmentJoiningCandidates(clientId, false, { signal: controller.signal, timeoutMessage: 'Joining statuses took too long to load.' }).then(result => {
+      if (controller.signal.aborted) return
+      if (result.ok) setJoining(result.data.filter(row => row.clientId === clientId))
+      else setJoiningError(result.error || 'Could not load joining statuses.')
+    }).catch(() => { if (!controller.signal.aborted) setJoiningError('Could not load joining statuses.') })
+      .finally(() => { if (!controller.signal.aborted) setJoiningLoading(false) })
+    return () => controller.abort()
+  }, [canReadJoining, clientId, refreshKey, reloads.joining])
 
   useEffect(() => {
     onPendingChange({ dirty: childState.dirty || Boolean(rosterEdit || rosterMail || statusReason),
@@ -534,18 +544,25 @@ export function RecruitmentQOffersPage({ clientId, refreshKey, onChanged, onPend
     const rosterJoining = visibleRoster.map(row => joiningByOffer.get(`roster:${row.id}`)).filter(row => row !== undefined)
     return allRecruitmentOffers(offers, rosterJoining, clientId, visibleRoster)
   }, [offers, rosters, clientId, canReadRoster, joiningByOffer])
-  const activeOffers = useMemo(() => new Map(offers.filter(row => !closedStatuses.has(row.status)).map(row => [row.applicationId, row])), [offers])
+  const activeOffers = useMemo(() => new Map(offers.filter(row => row.clientId === clientId && !closedStatuses.has(row.status))
+    .map(row => [row.applicationId, row])), [offers, clientId])
+  const searchableRows = useMemo(() => allRows.map(row => {
+    const label = visibleOfferLabel(row, joiningByOffer.get(row.id))
+    return { row, label, text: [row.candidateName, row.positionTitle, row.offerNumber, label, offerEmailState(row)].join(' ').toLowerCase() }
+  }), [allRows, joiningByOffer])
   const filtered = useMemo(() => {
     const term = search.trim().toLowerCase()
-    return allRows.filter(row => {
-      const label = visibleOfferLabel(row, joiningByOffer.get(row.id))
-      return (!status || label === status)
-        && (!term || [row.candidateName, row.positionTitle, row.offerNumber, label, offerEmailState(row)].join(' ').toLowerCase().includes(term))
-    })
-  }, [allRows, joiningByOffer, search, status])
+    return searchableRows.filter(row => (!status || row.label === status) && (!term || row.text.includes(term))).map(row => row.row)
+  }, [searchableRows, search, status])
   const currentPage = Math.min(page, Math.max(1, Math.ceil(filtered.length / listPageSize)))
-  const statuses = [...new Set(allRows.map(row => visibleOfferLabel(row, joiningByOffer.get(row.id))))].filter(Boolean).map(value => ({ value, label: value }))
-  const refresh = () => setRevision(value => value + 1)
+  const statuses = useMemo(() => [...new Set(searchableRows.map(row => row.label))]
+    .filter(Boolean).map(value => ({ value, label: value })), [searchableRows])
+  const refresh = () => setReloads(current => ({ offers: current.offers + 1, roster: current.roster + 1, joining: current.joining + 1 }))
+  const retryFailed = () => setReloads(current => ({
+    offers: current.offers + Number(Boolean(loadError)),
+    roster: current.roster + Number(canReadRoster && Boolean(rosterError)),
+    joining: current.joining + Number(canReadJoining && Boolean(joiningError)),
+  }))
   const closeEditor = () => { setEditor(null); setRelease(null); setChildState({ dirty: false, busy: false }) }
 
   async function openApplicationEditor(offer: RecruitmentOffer, onReady: (row: RecruitmentQApplication) => void, fallback?: () => void) {
@@ -622,7 +639,8 @@ export function RecruitmentQOffersPage({ clientId, refreshKey, onChanged, onPend
   }
 
   const loading = nativeLoading || canReadRoster && rosterLoading
-  const error = [loadError, canReadRoster ? rosterError : ''].filter(Boolean).join(' ')
+  const syncing = loading || canReadJoining && joiningLoading
+  const error = [loadError, canReadRoster ? rosterError : '', canReadJoining ? joiningError : ''].filter(Boolean).join(' ')
   return <section className="recruitment-q-view">
     <header className="recruitment-q-view-header recruitment-q-rise">
       <div><h1>Offers</h1><p>Prepare offer letters, manage approvals and follow candidate replies.</p></div>
@@ -631,17 +649,18 @@ export function RecruitmentQOffersPage({ clientId, refreshKey, onChanged, onPend
     <div className="recruitment-q-glass recruitment-q-offers-toolbar">
       <Input value={search} placeholder="Search by candidate, role or offer number" aria-label="Search offers" allowClear
         onChange={event => { setSearch(event.target.value); setPage(1) }} />
-      <Select allowClear aria-label="Offer status" placeholder="All statuses" options={statuses} value={status}
+      <Select allowClear aria-label="Offer status" options={recruitmentQFilterOptions('status', statuses)} value={status}
+        placeholder={<RecruitmentQFilterLabel kind="status">All statuses</RecruitmentQFilterLabel>}
         onChange={value => { setStatus(value); setPage(1) }} />
       <Button icon={<ReloadOutlined />} onClick={refresh} disabled={loading}>Refresh</Button>
     </div>
-    {error && <Alert type="warning" showIcon message={error} action={<Button size="small" onClick={refresh}>Retry</Button>} />}
+    {error && <Alert type="warning" showIcon message={error} action={<Button size="small" onClick={retryFailed}>Retry</Button>} />}
     {actionError && !statusAction && <Alert type="error" showIcon message={actionError} />}
-    {filtered.length ? <div className="recruitment-q-offers-page-list" aria-busy={loading}>
+    {filtered.length ? <div className="recruitment-q-offers-page-list" aria-busy={syncing}>
       {filtered.slice((currentPage - 1) * listPageSize, currentPage * listPageSize).map(offerCard)}
     </div> : loading ? <Spin /> : <div className="recruitment-q-offer-empty recruitment-q-glass">
-      <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={search || status ? 'No offers match the search.' : 'No offers yet.'}>
-        {canManage && !search && !status && <Button type="primary" onClick={() => setPicking(true)}>Create the first offer</Button>}
+      <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={error ? 'Offer results may be incomplete.' : search || status ? 'No offers match the search.' : 'No offers yet.'}>
+        {canManage && !error && !search && !status && <Button type="primary" onClick={() => setPicking(true)}>Create the first offer</Button>}
       </Empty>
     </div>}
     {filtered.length > listPageSize && <Pagination size="small" current={currentPage} total={filtered.length} pageSize={listPageSize} showSizeChanger={false}
@@ -665,8 +684,9 @@ export function RecruitmentQOffersPage({ clientId, refreshKey, onChanged, onPend
       </Form.Item></Form>}
       {actionError && <Alert type="error" showIcon message={actionError} />}
     </Modal>}
-    {rosterEdit && <RecruitmentRosterOfferEditor row={rosterEdit} presentation="quick" onClose={() => setRosterEdit(null)} onSaved={async () => { setRosterEdit(null); onChanged() }} />}
-    {rosterMail && <RecruitmentOfferMail clientId={clientId} ids={rosterMailIds} resend={rosterMail.resend} retryFailed
+    {rosterEdit?.clientId === clientId && <RecruitmentRosterOfferEditor row={rosterEdit} presentation="quick"
+      onClose={() => setRosterEdit(null)} onSaved={async () => { setRosterEdit(null); onChanged() }} />}
+    {rosterMail?.row.clientId === clientId && <RecruitmentOfferMail clientId={clientId} ids={rosterMailIds} resend={rosterMail.resend} retryFailed
       presentation="quick" onClose={() => setRosterMail(null)} onQueued={() => { setRosterMail(null); onChanged() }} />}
     {mailbox?.clientId === clientId && <RecruitmentMailConversation clientId={clientId} sourceId={mailbox.sourceId} sourceType={mailbox.sourceType}
       candidateName={mailbox.candidateName} presentation="quick" onClose={() => setMailbox(null)} />}
@@ -708,7 +728,7 @@ function OfferCandidatePicker({ clientId, activeOffers, onClose, onPick, onOpenP
     <div className="recruitment-q-offer-picker-tools">
       <Input aria-label="Search candidate or job" placeholder="Search candidate or job" value={search} allowClear onChange={event => setSearch(event.target.value)} />
       <Select aria-label="Candidate stage filter" value={allStages ? 'all' : 'ready'}
-        options={[{ value: 'ready', label: 'Offer stage' }, { value: 'all', label: 'All stages' }]}
+        options={recruitmentQFilterOptions('steps', [{ value: 'ready', label: 'Offer stage' }, { value: 'all', label: 'All stages' }])}
         onChange={value => { setAllStages(value === 'all'); setPage(1) }} />
     </div>
     {error && <Alert showIcon type="warning" message={error} action={<Button size="small" onClick={applications.error ? applications.reload : facets.reload}>Retry</Button>} />}

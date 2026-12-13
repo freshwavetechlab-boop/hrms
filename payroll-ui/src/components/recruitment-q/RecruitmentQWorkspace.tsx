@@ -14,6 +14,7 @@ import { apiUtcDate } from '../../utils/apiDateTime'
 import { hasRecruitmentPermission } from '../../utils/requisitionAccess'
 import { recruitmentQLane, recruitmentQLanes, recruitmentQSections, type RecruitmentQNavigation, type RecruitmentQPanel, type RecruitmentQSection } from '../../utils/recruitmentQMode'
 import RecruitmentQModeSwitch from './RecruitmentQModeSwitch'
+import RecruitmentQFilterLabel, { RecruitmentQMenuIcon } from './RecruitmentQFilterLabel'
 import RecruitmentQNavWater from './RecruitmentQNavWater'
 import './RecruitmentQWorkspace.css'
 import './RecruitmentQLiquidGlass.css'
@@ -51,26 +52,12 @@ const font = '"Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif'
 const theme: ThemeConfig = {
   token: { fontFamily: font, colorText: '#231d39', colorTextSecondary: '#625a79', colorPrimary: '#6343d7', colorLink: '#6343d7', colorBorder: '#c9c0dc', borderRadius: 13, controlHeight: 40 },
   components: {
-    Select: { colorBgContainer: 'rgba(255,255,255,.58)' },
+    Select: { colorBgContainer: 'rgba(255,255,255,.58)', colorBgElevated: '#f2edfc', controlItemBgHover: '#eee4fa', controlItemBgActive: '#e4d5fb' },
+    Dropdown: { colorBgElevated: '#f2edfc', controlItemBgHover: '#eee4fa', controlItemBgActive: '#e4d5fb' },
     Input: { colorBgContainer: 'rgba(255,255,255,.58)' },
     InputNumber: { colorBgContainer: 'rgba(255,255,255,.58)' },
     Modal: { titleFontSize: 20, headerBg: 'transparent' },
   },
-}
-
-const menuIconPositions: Record<RecruitmentQSection | 'tasks', string> = {
-  home: '0% 0%',
-  pipeline: '33.3333% 0%',
-  needs: '66.6667% 0%',
-  jobs: '100% 0%',
-  candidates: '0% 100%',
-  interviews: '33.3333% 100%',
-  offers: '66.6667% 100%',
-  tasks: '100% 100%',
-}
-
-function HubIcon({ name }: { name: RecruitmentQSection | 'tasks' }) {
-  return <span className="recruitment-q-menu-art" aria-hidden="true" style={{ backgroundPosition: menuIconPositions[name] }} />
 }
 
 const metricIconPaths = {
@@ -199,10 +186,10 @@ export default function RecruitmentQWorkspace({ clientId, clients, clientLoad, c
             </span>
             {recruitmentQSections.filter(item => availableSections.includes(item.key)).map(item => <button type="button" key={item.key}
               className="recruitment-q-nav-item recruitment-q-press" aria-current={!panel && item.key === section ? 'page' : undefined} onClick={() => onShellNavigate(item.key)}>
-              <HubIcon name={item.key} /><span className="recruitment-q-nav-label">{item.label}</span>
+              <RecruitmentQMenuIcon name={item.key} /><span className="recruitment-q-nav-label">{item.label}</span>
             </button>)}
             {canViewTasks && <button type="button" className="recruitment-q-nav-item recruitment-q-press" aria-current={panel === 'tasks' ? 'page' : undefined}
-              onClick={() => onOpenPanel('tasks')}><HubIcon name="tasks" /><span className="recruitment-q-nav-label">My Tasks</span></button>}
+              onClick={() => onOpenPanel('tasks')}><RecruitmentQMenuIcon name="tasks" /><span className="recruitment-q-nav-label">My Tasks</span></button>}
             </div>
           </nav>
         </aside>
@@ -213,7 +200,7 @@ export default function RecruitmentQWorkspace({ clientId, clients, clientLoad, c
                 <RecruitmentQModeSwitch active onClick={onClassic} />
                 {canChooseClient ? <Select {...clientSelect} className="recruitment-q-client-select" value={clientId || undefined} aria-label="Hiring client" placement="bottomRight"
                   loading={clientLoad === 'loading'} disabled={busy} title={client?.name}
-                  placeholder={clientPrompt} onChange={onClientChange} />
+                  placeholder={clientLoad === 'ready' ? <RecruitmentQFilterLabel kind="client">{clientPrompt}</RecruitmentQFilterLabel> : clientPrompt} onChange={onClientChange} />
                   : <span className="recruitment-q-bound-client recruitment-q-glass" title={client?.name}>
                     {client ? <ClientOptionLabel choice={clientChoice(client)} selected /> : 'Assigned client'}
                   </span>}
@@ -250,7 +237,9 @@ export default function RecruitmentQWorkspace({ clientId, clients, clientLoad, c
 
 const date = new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' })
 const calendarDate = new Intl.DateTimeFormat('en-CA', { day: 'numeric', month: 'numeric', year: 'numeric', timeZone: 'Asia/Kolkata' })
-type HomeData = { jobs?: number | null; candidates?: RecruitmentApplicationsPage | null; interviews?: RecruitmentInterview[] | null; offers?: number | null }
+type UpcomingInterview = Pick<RecruitmentInterview, 'id' | 'candidateName' | 'roundCode' | 'scheduledStart'>
+type InterviewSummary = { today: number; upcoming: UpcomingInterview[] }
+type HomeData = { jobs?: number | null; candidates?: RecruitmentApplicationsPage | null; interviews?: InterviewSummary | null; offers?: number | null }
 
 function RecruitmentQHome({ clientId, availableSections, revision, canCreate, onNavigate }: {
   clientId: number; availableSections: readonly RecruitmentQSection[]; revision: number; canCreate: boolean; onNavigate: RecruitmentQNavigation
@@ -275,21 +264,30 @@ function RecruitmentQHome({ clientId, availableSections, revision, canCreate, on
     })
     if (canReadCandidates) void getApplicationsPage({ clientId, pageSize: 6, sort: 'newest', includeFacets: true }, options)
       .then(result => update({ candidates: result.ok ? result.data : null }))
-    if (canReadInterviews) void getJsonResult<RecruitmentInterview[]>(`/api/recruitment/interviews?clientId=${clientId}`, [], options)
-      .then(result => update({ interviews: result.ok ? result.data.filter(row => row.clientId === clientId) : null }))
+    if (canReadInterviews) void getJsonResult<InterviewSummary | null>(`/api/recruitment/interviews/summary?clientId=${clientId}`, null, options)
+      .then(async result => {
+        if (result.ok || controller.signal.aborted || ![404, 405].includes(result.status)) {
+          update({ interviews: result.ok ? result.data : null })
+          return
+        }
+        const legacy = await getJsonResult<RecruitmentInterview[]>(`/api/recruitment/interviews?clientId=${clientId}`, [], options)
+        if (!legacy.ok) { update({ interviews: null }); return }
+        const today = calendarDate.format(new Date())
+        const now = Date.now()
+        const rows = legacy.data.filter(row => row.clientId === clientId)
+          .map(row => ({ row, start: apiUtcDate(row.scheduledStart) })).filter(item => Number.isFinite(item.start.getTime()))
+        update({ interviews: {
+          today: rows.filter(({ row, start }) => calendarDate.format(start) === today && !['Cancelled', 'No Show'].includes(row.status)).length,
+          upcoming: rows.filter(({ row, start }) => ['Scheduled', 'Rescheduled'].includes(row.status) && start.getTime() >= now - 3_600_000)
+            .sort((a, b) => a.start.getTime() - b.start.getTime()).slice(0, 5).map(({ row }) => row),
+        } })
+      })
     if (canReadOffers) void getRosterClientSummary(controller.signal)
       .then(result => update({ offers: result.ok ? result.data.find(row => row.clientId === clientId)?.offerCount ?? 0 : null }))
     return () => controller.abort()
   }, [clientId, revision, canReadJobs, canReadCandidates, canReadInterviews, canReadOffers])
 
-  const today = calendarDate.format(new Date())
-  const interviewsToday = data?.interviews?.filter(interview => {
-    const start = apiUtcDate(interview.scheduledStart)
-    return Number.isFinite(start.getTime()) && calendarDate.format(start) === today && !['Cancelled', 'No Show'].includes(interview.status)
-  }).length
-  const upcoming = data?.interviews?.map(interview => ({ interview, start: apiUtcDate(interview.scheduledStart).getTime() }))
-    .filter(({ interview, start }) => ['Scheduled', 'Rescheduled'].includes(interview.status) && start >= Date.now() - 3_600_000)
-    .sort((a, b) => a.start - b.start).slice(0, 5)
+  const upcoming = data.interviews?.upcoming
   const stageTotals = new Map<string, number>()
   for (const [key, total] of Object.entries(data?.candidates?.counts ?? {})) {
     if (!key.startsWith('stage:') || total == null) continue
@@ -301,7 +299,7 @@ function RecruitmentQHome({ clientId, availableSections, revision, canCreate, on
   const tiles = [
     { key: 'jobs', label: 'Live jobs', count: data?.jobs },
     { key: 'candidates', label: 'Candidates', count: data.candidates === null ? null : data.candidates?.total },
-    { key: 'interviews', label: 'Interviews today', count: data.interviews === null ? null : interviewsToday },
+    { key: 'interviews', label: 'Interviews today', count: data.interviews === null ? null : data.interviews?.today },
     { key: 'offers', label: 'Offers made', count: data?.offers },
   ] as const
 
@@ -329,9 +327,11 @@ function RecruitmentQHome({ clientId, availableSections, revision, canCreate, on
       </section>}
       {canReadInterviews && <section className="recruitment-q-glass recruitment-q-rise recruitment-q-home-panel" style={{ animationDelay: '220ms' }}>
         <h2>Coming interviews</h2>
-        {data.interviews === undefined ? <Spin size="small" /> : upcoming?.length ? <ul className="recruitment-q-home-list">{upcoming.map(({ interview, start }) => <li key={interview.id}>
-          <span><strong>{interview.candidateName}</strong> · <span>{interview.roundCode}</span></span><time dateTime={new Date(start).toISOString()}>{date.format(start)}</time>
-        </li>)}</ul> : <p>{upcoming ? 'No interviews planned yet.' : 'Interviews are unavailable.'}</p>}
+        {data.interviews === undefined ? <Spin size="small" /> : upcoming?.length ? <ul className="recruitment-q-home-list">{upcoming.map(interview => {
+          const start = apiUtcDate(interview.scheduledStart)
+          return <li key={interview.id}><span><strong>{interview.candidateName}</strong> · <span>{interview.roundCode}</span></span>
+            <time dateTime={start.toISOString()}>{date.format(start)}</time></li>
+        })}</ul> : <p>{upcoming ? 'No interviews planned yet.' : 'Interviews are unavailable.'}</p>}
       </section>}
     </div>}
 

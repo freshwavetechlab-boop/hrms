@@ -13,9 +13,9 @@ import RecruitmentEligibilityReviewButton from './RecruitmentEligibilityReviewBu
 import { recruitmentEligibility } from '../utils/recruitmentEligibility'
 import RecruitmentGlobalTalentPool from './RecruitmentGlobalTalentPool'
 import RecruitmentResumeIntake, { type RecruitmentResumeIntakeMode } from './RecruitmentResumeIntake'
+import RecruitmentResumeFilePreview, { downloadRecruitmentResumeFile, loadRecruitmentResumeFile, resumeDownloadLabel, type RecruitmentResumeFile } from './RecruitmentResumeFilePreview'
 import RecruitmentSeedPackModal from './RecruitmentSeedPackModal'
 import RecruitmentWorkspaceLayout from './RecruitmentWorkspaceLayout'
-import { downloadAttachmentBlob, openAttachmentWithTicket } from '../services/attachmentService'
 import { getClients } from '../services/payrollService'
 import { getDropdowns } from '../services/settingsService'
 import { getRecruitmentOpenPositions } from '../services/recruitmentService'
@@ -58,8 +58,10 @@ export default function RecruitmentAtsWorkspace({ initialClientId = 0, clientSco
   const [detail, setDetail] = useState<RecruitmentCandidateDetail | null>(null)
   const [detailLoading, setDetailLoading] = useState(false)
   const [detailTab, setDetailTab] = useState('evidence')
-  const [preview, setPreview] = useState<{ url: string; type: string } | null>(null)
+  const [preview, setPreview] = useState<RecruitmentResumeFile | null>(null)
   const [previewLoading, setPreviewLoading] = useState(false)
+  const [previewError, setPreviewError] = useState('')
+  const [previewRetry, setPreviewRetry] = useState(0)
   const [configurationOpen, setConfigurationOpen] = useState(() => typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('manage') === '1')
   const [seedPackOpen, setSeedPackOpen] = useState(false)
   const [intakeDirty, setIntakeDirty] = useState(false)
@@ -145,21 +147,19 @@ export default function RecruitmentAtsWorkspace({ initialClientId = 0, clientSco
     : detail?.resumes.find(row => row.isPrimary) || detail?.resumes[0]
 
   useEffect(() => {
-    let active = true
+    const controller = new AbortController()
     setPreview(null)
+    setPreviewError('')
     setPreviewLoading(false)
     if (detailTab !== 'resume' || !selectedResume) return
     setPreviewLoading(true)
-    void downloadAttachmentBlob(selectedResume.attachmentPublicId).then(response => {
-      if (!active || !response.ok || !response.blob) return
-      const type = response.blob.type || ''
-      const pdf = /\.pdf$/i.test(selectedResume.originalFileName)
-      const blob = pdf && type === 'application/octet-stream' ? new Blob([response.blob], { type: 'application/pdf' }) : response.blob
-      setPreview({ url: URL.createObjectURL(blob), type: blob.type })
-    }).finally(() => { if (active) setPreviewLoading(false) })
-    return () => { active = false }
-  }, [detailTab, selectedResume?.attachmentPublicId])
-  useEffect(() => () => { if (preview) URL.revokeObjectURL(preview.url) }, [preview])
+    void loadRecruitmentResumeFile(selectedResume.attachmentPublicId, selectedResume.originalFileName, controller.signal).then(file => {
+      if (!controller.signal.aborted) setPreview(file)
+    }).catch(error => {
+      if (!controller.signal.aborted) setPreviewError(error instanceof Error ? error.message : 'The resume could not be opened.')
+    }).finally(() => { if (!controller.signal.aborted) setPreviewLoading(false) })
+    return () => controller.abort()
+  }, [detailTab, previewRetry, selectedResume?.attachmentPublicId, selectedResume?.originalFileName])
   useEffect(() => () => { ++detailRequest.current }, [])
 
   const closeDetail = () => { ++detailRequest.current; setSelection(null); setDetail(null); setDetailLoading(false); setPreview(null) }
@@ -301,7 +301,13 @@ export default function RecruitmentAtsWorkspace({ initialClientId = 0, clientSco
           {selectedApplication && <div className="ats-selected-application"><strong>{selectedApplication.positionTitle}</strong><span>{selectedApplication.applicationCode} · {selectedApplication.clientName}</span></div>}
           <Tabs activeKey={detailTab} onChange={setDetailTab} items={[
             { key: 'evidence', label: <span><RobotOutlined /> ATS evidence</span>, children: selectedApplication ? <RecruitmentAtsScoreDetails onReviewed={async () => { await load(); await openCandidate(detail.candidate.id, selectedApplication.id) }} key={selectedApplication.id} display="inline" scores={selectedScores} applications={[selectedApplication]} /> : <Alert type="info" showIcon message={detailApplications.length > 1 ? 'Choose an application to view the correct job assessment.' : 'This resume is not linked to a job in the current view.'} description="Use Resume bank to choose an approved job and run ATS or select the candidate directly." /> },
-            { key: 'resume', label: <span><FileSearchOutlined /> Original resume</span>, children: <div className="ats-resume-panel">{!selectedResume ? <Empty description="No resume is linked to this application." /> : <><div className="ats-resume-heading"><strong>{selectedResume.originalFileName}</strong><Button icon={<DownloadOutlined />} onClick={() => void openAttachmentWithTicket(selectedResume.attachmentPublicId, 'Download')}>Download</Button></div>{previewLoading ? <div className="ats-workbench-loading"><Spin /><span>Opening secure resume…</span></div> : preview && /^(application\/pdf|text\/plain|image\/(png|jpeg|gif|webp))/.test(preview.type) ? <iframe data-testid="ats-resume-preview" src={preview.url} title={selectedResume.originalFileName} /> : <Alert type="info" showIcon message="Download the original file to view this format." />}</>}</div> },
+            { key: 'resume', label: <span><FileSearchOutlined /> Original resume</span>, children: <div className="ats-resume-panel">{!selectedResume ? <Empty description="No resume is linked to this application." /> : <>
+              <div className="ats-resume-heading"><strong>{selectedResume.originalFileName}</strong><Button icon={<DownloadOutlined />} disabled={!preview}
+                onClick={() => preview && downloadRecruitmentResumeFile(preview)}>{resumeDownloadLabel(preview, selectedResume.originalFileName)}</Button></div>
+              {previewLoading ? <div className="ats-workbench-loading"><Spin /><span>Opening secure resume…</span></div>
+                : previewError ? <Alert type="error" showIcon message={previewError} action={<Button size="small" onClick={() => setPreviewRetry(value => value + 1)}>Retry</Button>} />
+                  : preview && <div data-testid="ats-resume-preview"><RecruitmentResumeFilePreview file={preview} /></div>}
+            </>}</div> },
           ]} />
         </>}
       </section>}
