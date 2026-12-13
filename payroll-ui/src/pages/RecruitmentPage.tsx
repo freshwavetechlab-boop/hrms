@@ -130,13 +130,13 @@ export default function RecruitmentPage({ view = 'Dashboard', onRequestNavigatio
   useEffect(() => {
     let active = true
     setClientLoad('loading')
-    void getClientsResult(!quickMode, true, { loader: false }).then(result => {
+    void getClientsResult(true, true, { loader: false }).then(result => {
       if (!active) return
       setClients(result.data)
       setClientLoad(result.ok ? 'ready' : 'error')
     })
     return () => { active = false }
-  }, [clientScopeKey, clientLoadAttempt, quickMode])
+  }, [clientScopeKey, clientLoadAttempt])
   useEffect(() => {
     if (!isRequestWorkspace) return
     void getRecruitmentMasterOptions('Position Status').then(position => {

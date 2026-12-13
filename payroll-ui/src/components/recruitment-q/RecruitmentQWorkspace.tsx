@@ -143,6 +143,8 @@ export default function RecruitmentQWorkspace({ clientId, clients, clientLoad, c
   const canPublish = hasRecruitmentPermission(user, 'recruitment.publish')
   const canOpenJobs = availableSections.includes('jobs')
   const canOpenPipeline = availableSections.includes('pipeline')
+  const clientPrompt = clientLoad === 'loading' ? 'Loading clients…' : clientLoad === 'error' ? 'Clients unavailable'
+    : clients.length ? 'Choose a client' : 'No accessible clients'
 
   let content
   if (panel === 'profile' && user) {
@@ -157,7 +159,10 @@ export default function RecruitmentQWorkspace({ clientId, clients, clientLoad, c
   } else if (!clientId) {
     content = <div className="recruitment-q-view recruitment-q-rise">
       <header className="recruitment-q-view-header"><h1>{recruitmentQSections.find(item => item.key === section)?.label}</h1></header>
-      <div className="recruitment-q-glass recruitment-q-empty"><span aria-hidden="true">✦</span><h2>Choose a client</h2><p>Select the company you want to hire for from the top right.</p></div>
+      <div className="recruitment-q-glass recruitment-q-empty"><span aria-hidden="true">✦</span><h2>{clientPrompt}</h2>
+        {clientLoad === 'error' && <p>Use Reload clients to try again.</p>}
+        {clientLoad === 'ready' && clients.length > 0 && <p>Select the company you want to hire for from the top right.</p>}
+      </div>
     </div>
   } else if (section === 'home') {
     content = <RecruitmentQHome clientId={clientId} availableSections={availableSections} revision={revision}
@@ -208,7 +213,7 @@ export default function RecruitmentQWorkspace({ clientId, clients, clientLoad, c
                 <RecruitmentQModeSwitch active onClick={onClassic} />
                 {canChooseClient ? <Select {...clientSelect} className="recruitment-q-client-select" value={clientId || undefined} aria-label="Hiring client" placement="bottomRight"
                   loading={clientLoad === 'loading'} disabled={busy} title={client?.name}
-                  placeholder={clientLoad === 'error' ? 'Clients unavailable' : 'Choose a client'} onChange={onClientChange} />
+                  placeholder={clientPrompt} onChange={onClientChange} />
                   : <span className="recruitment-q-bound-client recruitment-q-glass" title={client?.name}>
                     {client ? <ClientOptionLabel choice={clientChoice(client)} selected /> : 'Assigned client'}
                   </span>}
