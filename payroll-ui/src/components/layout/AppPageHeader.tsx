@@ -15,13 +15,17 @@ export default function AppPageHeader({ title, description, icon, breadcrumbs, a
 }) {
   const slots = workspace || (recruitment ? 'recruitment' : '')
   const attendance = slots === 'attendance-review'
+  const recruitmentClientActions = slots === 'recruitment'
   return <header className={`hrms-page-header${slots ? ' recruitment-page-header' : ''}${attendance ? ' attendance-review-header' : ''}`}>
     <div className="hrms-page-heading">
       <span className="hrms-page-icon" aria-hidden="true">{icon}</span>
       <div className="hrms-page-copy">
         <div className="hrms-page-context-row">
           <Breadcrumb className="hrms-page-breadcrumb" items={breadcrumbs} />
-          <div className="hrms-page-actions">{actions}{slots && !externalClientScope && <span id={`${slots}-client-controls`} />}</div>
+          <div className={`hrms-page-actions${recruitmentClientActions ? ' recruitment-header-client-actions' : ''}`}>
+            {recruitmentClientActions && <span id="recruitment-mode-controls" />}
+            {actions}{slots && !externalClientScope && <span id={`${slots}-client-controls`} />}
+          </div>
         </div>
         {attendance ? <div className="attendance-review-title-row"><h1>{title}</h1><span id="attendance-review-navigation-controls" /></div> : <h1>{title}</h1>}
         {slots ? <div className="recruitment-title-controls"><span id={`${slots}-view-controls`} /><span id={`${slots}-page-controls`} /></div> : <p>{description}</p>}

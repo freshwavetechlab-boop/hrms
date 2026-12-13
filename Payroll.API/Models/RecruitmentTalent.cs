@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Payroll.API.Repositories;
 using Payroll.API.Services;
 
@@ -151,7 +152,17 @@ public class RecruitmentResumeParsedSkill
 
 public class RecruitmentCandidateApplication
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<RecruitmentApplicationStageMove>? StageMoves { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? QuickPassScore { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? QuickRejectScore { get; set; }
     public long? PipelineInstanceId { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? PipelineVersionId { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? CurrentPipelineStageId { get; set; }
     public bool InterviewSettingsMissing { get; set; }
     public bool CanMoveToGlobalTalentPool { get; set; }
     public bool IsInterviewReady { get; set; }
@@ -178,6 +189,8 @@ public class RecruitmentCandidateApplication
     public string SourceType { get; set; } = "Direct";
     public long? SourceReferenceId { get; set; }
     public long? ResumeId { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? ResumeAttachmentPublicId { get; set; }
     public bool ResumeAvailable { get; set; }
     public string CurrentStatus { get; set; } = "New";
     public string CurrentStage { get; set; } = "New";
@@ -203,6 +216,8 @@ public class RecruitmentCandidateApplication
     public DateTime CreatedAt { get; set; }
     public DateTime UpdatedAt { get; set; }
 }
+
+public sealed record RecruitmentApplicationStageMove(long Id, string StageName, string ActionLabel, bool RequiresReason, bool PendingApproval);
 
 public class MoveRecruitmentApplicationsToTalentPoolRequest
 {
@@ -452,6 +467,7 @@ public class OverrideApplicationScoreRequest
 {
     public decimal Score { get; set; }
     public string Reason { get; set; } = "";
+    public bool KeepCurrentStage { get; set; }
 }
 
 public class RecruitmentInterview

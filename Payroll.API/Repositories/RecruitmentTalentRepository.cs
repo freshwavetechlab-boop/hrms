@@ -1705,7 +1705,7 @@ JOIN recruitment_interview_feedback feedbackRow ON feedbackRow.Id=scoreRow.Inter
         var application = await ApplicationByIdAsync(db, applicationId, user);
         if (application is null) return (null, "Application was not found.");
         var eligibilityError = RecruitmentEligibility.InterviewSchedulingBlockReason(application);
-        if (eligibilityError.Length > 0) return (null, eligibilityError);
+        if (eligibilityError.Length > 0 && !await RecruitmentQuickPipelinePolicy.IsSeededAsync(db, applicationId)) return (null, eligibilityError);
         if (standalone)
         {
             if (IsPanelScoped(user)) return (null, "Scheduling permission is required.");
@@ -1782,7 +1782,7 @@ WHERE ApplicationId=@ApplicationId AND PipelineStageInstanceId=@StageInstanceId 
         if (request.Id <= 0 && request.ApplicationId > 0)
         {
             var eligibilityError = RecruitmentEligibility.InterviewSchedulingBlockReason(application);
-            if (eligibilityError.Length > 0) return (null, eligibilityError);
+            if (eligibilityError.Length > 0 && !await RecruitmentQuickPipelinePolicy.IsSeededAsync(db, request.ApplicationId)) return (null, eligibilityError);
         }
         await using var roundLease = await RecruitmentInterviewRounds.LockAsync(db, application.ClientId, application.PositionId);
         var existingDecision = request.Id > 0
@@ -3871,9 +3871,17 @@ THEN EXISTS(SELECT 1 FROM recruitment_application_pipeline_instances pi
 ELSE a.CurrentStage IN ('Shortlisted','Interview') AND NOT EXISTS(SELECT 1 FROM recruitment_interviews scheduled
  WHERE scheduled.ApplicationId=a.Id AND scheduled.Status IN ('Scheduled','Rescheduled','Completed')) END";
 
-    private static async Task<IEnumerable<RecruitmentCandidateApplication>> ApplicationsAsync(MySqlConnection db, AuthUser user, long? positionId = null, long? candidateId = null, string stage = "", long? applicationId = null, int? clientId = null, long[]? pageIds = null, CancellationToken cancellationToken = default)
+    private static async Task<IEnumerable<RecruitmentCandidateApplication>> ApplicationsAsync(MySqlConnection db, AuthUser user, long? positionId = null, long? candidateId = null, string stage = "", long? applicationId = null, int? clientId = null, long[]? pageIds = null, CancellationToken cancellationToken = default, bool includePipelineStage = false)
     {
         var pageProjection = pageIds is not null && CanReadApplicationPayTerms(user) ? "c.CurrentCtc,c.ExpectedCtc,c.NoticePeriodDays," : "";
+        const string quickMetadata = "CASE WHEN quick.SourceType='Quick Recruitment' AND JSON_VALID(quick.SourceParsedJson) THEN quick.SourceParsedJson ELSE '{}' END";
+        if (pageIds is not null) pageProjection += $@"CAST(JSON_UNQUOTE(JSON_EXTRACT({quickMetadata},'$.quickRecruitment.passScore')) AS SIGNED) QuickPassScore,
+ CAST(JSON_UNQUOTE(JSON_EXTRACT({quickMetadata},'$.quickRecruitment.rejectScore')) AS SIGNED) QuickRejectScore,";
+        if (pageIds is not null && RecruitmentPermissions.Has(user, "attachment.recruitment.view", "recruitment.manage", "security.manage"))
+            pageProjection += @"(SELECT resume.AttachmentPublicId FROM recruitment_candidate_resumes resume
+ JOIN entity_attachments file ON file.public_id=CAST(resume.AttachmentPublicId AS CHAR(36)) AND file.is_current=TRUE AND file.is_deleted=FALSE
+ WHERE resume.Id=a.ResumeId AND resume.CandidateId=a.CandidateId) ResumeAttachmentPublicId,";
+        if (includePipelineStage) pageProjection += "currentFlow.PipelineVersionId,currentFlowStage.PipelineStageId CurrentPipelineStageId,";
         var rows = await db.QueryAsync<RecruitmentCandidateApplication>(new CommandDefinition(@"SELECT a.*," + pageProjection + @"c.CandidateCode,TRIM(CONCAT(COALESCE(c.FirstName,''),' ',COALESCE(c.LastName,''))) CandidateName,c.Email CandidateEmail,c.Phone CandidatePhone,p.PositionCode,p.PositionTitle,p.JobLocation,p.ExperienceRange RequiredExperienceRange,COALESCE(applicationFacts.TotalExperienceMonths,NULLIF(c.TotalExperienceMonths,0)) CandidateExperienceMonths,cl.Name ClientName,COALESCE(u.DisplayName,u.Email,'') RecruiterName,COALESCE(s.OverrideScore,s.TotalScore) AtsScore,COALESCE(s.ShortlistThreshold,60) AtsShortlistThreshold,COALESCE(s.ScoreStatus,'Not Scored') ScoreStatus,(s.OverrideScore IS NOT NULL) AtsOverridden,COALESCE(posting.AutoRunAts,FALSE) AutoRunAts,(c.ClientId=@GlobalClientId) IsInGlobalTalentPool,EXISTS(SELECT 1 FROM recruitment_candidate_resumes availableResume JOIN entity_attachments availableAttachment ON availableAttachment.public_id=CAST(availableResume.AttachmentPublicId AS CHAR(36)) AND availableAttachment.is_deleted=FALSE WHERE availableResume.Id=a.ResumeId AND availableResume.CandidateId=a.CandidateId) ResumeAvailable,
 (SELECT job.Status FROM recruitment_ats_scoring_jobs job WHERE job.ApplicationId=a.Id ORDER BY job.Id DESC LIMIT 1) AtsJobStatus,
 (SELECT job.LastError FROM recruitment_ats_scoring_jobs job WHERE job.ApplicationId=a.Id ORDER BY job.Id DESC LIMIT 1) AtsJobError,
@@ -3881,6 +3889,9 @@ ELSE a.CurrentStage IN ('Shortlisted','Interview') AND NOT EXISTS(SELECT 1 FROM 
 " + InterviewReadySql + @" IsInterviewReady,
 EXISTS(SELECT 1 FROM recruitment_application_pipeline_instances flow JOIN recruitment_application_stage_instances stage ON stage.Id=flow.CurrentStageInstanceId JOIN recruitment_pipeline_stages definition ON definition.Id=stage.PipelineStageId AND definition.StageType='Interview' WHERE flow.ApplicationId=a.Id AND NOT EXISTS(SELECT 1 FROM recruitment_interview_stage_configurations config WHERE config.PipelineStageId=definition.Id)) InterviewSettingsMissing
 FROM recruitment_candidate_applications a JOIN recruitment_candidates c ON c.Id=a.CandidateId JOIN recruitment_open_positions p ON p.Id=a.PositionId LEFT JOIN clients cl ON cl.Id=a.ClientId LEFT JOIN authusers u ON u.Id=a.RecruiterUserId LEFT JOIN recruitment_candidate_resumes applicationResume ON applicationResume.Id=a.ResumeId AND applicationResume.CandidateId=c.Id LEFT JOIN recruitment_resume_parse_facts applicationFacts ON applicationFacts.ResumeId=applicationResume.Id LEFT JOIN recruitment_application_scores s ON s.ApplicationId=a.Id AND s.IsCurrent=TRUE AND (a.ResumeId IS NULL OR s.ResumeId=a.ResumeId) LEFT JOIN recruitment_job_postings posting ON posting.Id=a.JobPostingId
+" + (pageIds is null ? "" : " LEFT JOIN recruitment_requisitions quick ON quick.Id=p.RequisitionId AND quick.ClientId=a.ClientId") + @"
+" + (includePipelineStage ? @" LEFT JOIN recruitment_application_pipeline_instances currentFlow ON currentFlow.ApplicationId=a.Id
+ LEFT JOIN recruitment_application_stage_instances currentFlowStage ON currentFlowStage.Id=currentFlow.CurrentStageInstanceId" : "") + @"
 WHERE a.ApplicationType='Application' AND (@ApplicationId IS NULL OR a.Id=@ApplicationId)" + (pageIds is null ? "" : " AND a.Id IN @PageIds") + @"
 AND (@ClientId IS NULL OR a.ClientId=@ClientId) AND (@SelectedClients=FALSE OR a.ClientId IN @AssignedClientIds)
 AND (@PositionId IS NULL OR a.PositionId=@PositionId) AND (@CandidateId IS NULL OR a.CandidateId=@CandidateId) AND (@Stage='' OR a.CurrentStage=@Stage)
@@ -4107,6 +4118,8 @@ WHERE pi.ApplicationId=@ApplicationId AND pi.Status='Active'", new { Application
             return (null, policy.BudgetBasis == "SalaryRangeMaximum"
                 ? "The offer stage uses salary-range maximum, but the open position has no approved maximum salary."
                 : "The offer stage uses approved budget, but the open position has no positive approved budget amount.");
+        if (offeredCtc > policy.ApprovedBudgetAmount && await RecruitmentQuickPipelinePolicy.IsSeededAsync(db, applicationId))
+            return (null, $"The annual CTC must be within the approved limit of {policy.PositionCurrency} {policy.ApprovedBudgetAmount.ToString("N2", CultureInfo.GetCultureInfo("en-IN"))}.");
         if (!string.IsNullOrWhiteSpace(policy.PositionCurrency)
             && !policy.PositionCurrency.Equals(currency, StringComparison.OrdinalIgnoreCase))
             return (null, $"Offer currency must match the approved position currency ({policy.PositionCurrency.ToUpperInvariant()}).");

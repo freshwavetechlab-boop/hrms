@@ -199,7 +199,7 @@ test('resolving duplicate rows preserves reconciliation purpose through the actu
     const resolve = expression(pageArrow('resolveEmployeeDuplicates'), { employeePreviewSource, resolveDuplicateEmployeeSheets: sheets => sheets, buildXlsxBlob: () => new Blob(['synthetic']), parseEmployeePreviewData: async (_, __, allowBlank) => { assert.equal(allowBlank, reconcile); return parsed }, mappedPreviewColumns: {}, setPreview: value => { nextPreview = value }, setEmployeePreviewSource: value => { nextSource = value } })
     await resolve('skip', 'Employees', { sheets: [sheet] }); assert.equal(nextSource.reconcile, reconcile)
     const rosterFiles = [], imports = [], file = originalFile()
-    const confirm = expression(pageArrow('confirmEmployeePreview'), { employeePreviewSource: nextSource, currentClientFilter: { current: 7 }, dataScope: 'auth-scope', setPreviewImporting() {}, setPreview() {}, setEmployeePreviewSource() {}, emptyBulkUploadPreview: {}, employeePreviewFile: () => file, setRosterFile: value => rosterFiles.push(value), reviewEmployeeImportIdentity: (...args) => imports.push(args) })
+    const confirm = expression(pageArrow('confirmEmployeePreview'), { employeePreviewSource: nextSource, currentClientFilter: { current: 7 }, dataScope: 'auth-scope', previewImportPending: { current: false }, setPreviewImporting() {}, setPreviewImportError() {}, setPreview() {}, setEmployeePreviewSource() {}, emptyBulkUploadPreview: {}, employeePreviewFile: () => file, setRosterFile: value => rosterFiles.push(value), reviewEmployeeImportIdentity: (...args) => imports.push(args) })
     await confirm(nextPreview)
     assert.equal(rosterFiles.length, reconcile ? 1 : 0); assert.equal(imports.length, reconcile ? 0 : 1)
     if (reconcile) assert.equal(rosterFiles[0].file, file)
@@ -213,9 +213,10 @@ test('the actual Bulk tools handler starts reconciliation in Upsert and full exp
   const nodes = []; const visit = node => { nodes.push(node); ts.forEachChild(node, visit) }; visit(pageAst)
   const component = nodes.filter(ts.isJsxSelfClosingElement).find(node => node.tagName.getText(pageAst) === 'EmployeeRosterReconciliation')
   const onExport = component.attributes.properties.find(prop => prop.name?.text === 'onExportAll').initializer.expression
-  const employees = [{ id: 1, clientId: 7, visible: true }, { id: 2, clientId: 7, visible: false }, { id: 3, clientId: 9, visible: true }], exported = []
+  const employees = [{ id: 1, clientId: 7, visible: true, isActive: true }, { id: 2, clientId: 7, visible: false, isActive: true },
+    { id: 3, clientId: 9, visible: true, isActive: true }, { id: 4, clientId: 7, visible: true, isActive: false }], exported = []
   expression(onExport.getText(pageAst), { employees, clientFilter: 7, exportEmployees: rows => exported.push(rows) })()
-  assert.deepEqual(exported[0].map(row => row.id), [1, 2], 'full authorized client data, including hidden rows')
+  assert.deepEqual(exported[0].map(row => row.id), [1, 2], 'active employees of the selected client, including hidden rows')
 })
 
 test('code resolution changes only proven code cells and preserves salary zeros, decimal strings and other worksheets', async () => {

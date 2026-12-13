@@ -35,6 +35,7 @@ public sealed class PayrollLocationAttendanceRow
     public decimal? PresentDays { get; set; }
     public decimal? PayableDays { get; set; }
     public int? LockedPayRunId { get; set; }
+    public int? SavedPayRunId { get; set; }
     public string Issue { get; set; } = "";
     public bool Recorded => PresentDays.HasValue && PayableDays.HasValue;
 }

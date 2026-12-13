@@ -19,9 +19,10 @@ const text = node => Array.isArray(node) ? node.map(text).join(' ') : typeof nod
 
 // Actual PayRunsPanel hooks and command construction; API services are synthetic
 // transports and no application, payroll worker or database is started.
-function mount({ runs = [], adjustments = [], bonusOptions = [], reconciliationResults = [], searchParams = '', auth = { user: { id: 9, clientId: null, isActive: true, roles: ['super_admin'], permissions: ['payroll.run', 'security.manage'] } }, extraPolicy = false, missingAttendance = [], missingAttendanceByPeriod = {}, attendanceOverrides = {}, locationIssues = {}, workspaceResult, defaultOnly = false, defaultReadError = '', actionResult } = {}) {
-  const slots = [], effects = [], detailRequests = [], creates = [], retries = [], forbiddenWrites = [], locationReads = []
+function mount({ runs = [], adjustments = [], bonusOptions = [], reconciliationResults = [], searchParams = '', auth = { user: { id: 9, clientId: null, isActive: true, roles: ['super_admin'], permissions: ['payroll.run', 'security.manage'] } }, extraPolicy = false, missingAttendance = [], missingAttendanceByPeriod = {}, attendanceOverrides = {}, employeeOverrides = {}, locationIssues = {}, savedPayrollByEmployee = {}, workspaceResult, attendanceResult, defaultOnly = false, defaultReadError = '', actionResult } = {}) {
+  const slots = [], effects = [], detailRequests = [], creates = [], retries = [], forbiddenWrites = [], locationReads = [], confirmations = []
   const employees = [employee(1), employee(2), employee(3, 8, 30), ...(extraPolicy ? [employee(4, 7, 20)] : [])]
+    .map(row => ({ ...row, ...employeeOverrides[row.id] }))
   const groups = [...(defaultOnly ? [] : [group(11, 7, 'P1', [1, 2])]), group(21, 8, 'P3', [3]), ...(extraPolicy ? [group(12, 7, 'P2', [4])] : [])]
   const clients = [{ id: 7, name: 'Client 7', code: 'C007', isActive: true }, { id: 8, name: 'Client 8', code: 'C008', isActive: true }]
   const locations = [{ id: 10, clientId: 7, name: 'HQ', isActive: true }, { id: 20, clientId: 7, name: 'Site', isActive: true }, { id: 30, clientId: 8, name: 'Other client HQ', isActive: true }]
@@ -58,10 +59,11 @@ function mount({ runs = [], adjustments = [], bonusOptions = [], reconciliationR
   function dependency(request, owner) {
     if (request === 'react') return react
     if (request === 'react/jsx-runtime') return jsx
-    if (request === 'antd' || request === '@ant-design/icons') return new Proxy({}, { get: (_, name) => String(name) })
+    if (request === 'antd' || request === '@ant-design/icons') return new Proxy({}, { get: (_, name) => name === 'Modal' ? { confirm: options => confirmations.push(options) } : String(name) })
     if (request === 'react-router-dom') return { Link: 'Link', useSearchParams: () => [search, () => { throw Error('Unexpected route write') }] }
     if (request.endsWith('.css')) return {}
     if (request === '../services/payrollService') return services
+    if (request === '../services/employeeMasterChanges') return { onEmployeeMasterSaved: () => () => {} }
     if (request === '../services/payrollWorkspaceService') return { getPayrollWorkspaceResult: async (_locations, forceRefresh) => workspaceResult ? workspaceResult(forceRefresh, { clients, employees, runs, setup: defaults, adjustments, groups, locations }) : ({ ok: true, data: { clients, employees, runs, setup: defaults, adjustments, groups, locations } }) }
     if (request === '../services/settingsService') return { getSetup: async () => defaults, getWorkLocations: async () => locations }
     if (request === '../services/leaveAttendanceService') return {
@@ -70,7 +72,7 @@ function mount({ runs = [], adjustments = [], bonusOptions = [], reconciliationR
         clientId, isConfigured: true, workWeek: 'Saturday-Sunday off', attendanceCycleStartDay: 1, attendanceCycleEndDay: 31,
       } }),
       getMonthlyAttendance: async (clientId, month) => attendanceRows(clientId, month),
-      getMonthlyAttendanceResult: async (clientId, month) => ({ ok: true, data: attendanceRows(clientId, month) }),
+      getMonthlyAttendanceResult: async (clientId, month) => attendanceResult ? attendanceResult({ ok: true, data: attendanceRows(clientId, month) }) : ({ ok: true, data: attendanceRows(clientId, month) }),
     }
     if (request === '../services/payrollLocationService') return { getPayrollLocationAttendance: async (clientId, month, policyBatchId, groupIds) => {
       locationReads.push({ clientId, month, policyBatchId, groupIds })
@@ -78,7 +80,7 @@ function mount({ runs = [], adjustments = [], bonusOptions = [], reconciliationR
       const scopedIds = new Set(groups.filter(row => row.clientId === clientId && row.isActive).flatMap(row => row.employeeIds))
       const ids = new Set(isDefault ? employees.filter(row => row.clientId === clientId && !scopedIds.has(row.id)).map(row => row.id)
         : groups.filter(row => groupIds.includes(row.id) && row.clientId === clientId).flatMap(row => row.employeeIds))
-      return { ok: true, data: { clientId, month, policyBatchId, groupIds, storageAvailable: false, version: `scope-${clientId}-${policyBatchId}`, rows: employees.filter(row => ids.has(row.id) && row.clientId === clientId).map(row => ({ key: `employee:${row.id}`, employeeId: row.id, workLocationId: row.workLocationId, workLocationName: locations.find(location => location.id === row.workLocationId)?.name, nativePart: false, recorded: true, issue: locationIssues[row.id] || '' })) } }
+      return { ok: true, data: { clientId, month, policyBatchId, groupIds, storageAvailable: false, version: `scope-${clientId}-${policyBatchId}`, rows: employees.filter(row => ids.has(row.id) && row.clientId === clientId).map(row => ({ key: `employee:${row.id}`, employeeId: row.id, workLocationId: row.workLocationId, workLocationName: locations.find(location => location.id === row.workLocationId)?.name, nativePart: false, recorded: true, issue: locationIssues[row.id] || '', savedPayRunId: savedPayrollByEmployee[row.id] })) } }
     } }
     if (request === './AuthGate') return { useAuthSession: () => auth }
     if (request === './agentic/PayrollAgenticBridge') return { usePayrollNativeTool: () => null, usePayrollNativeState() {}, usePayrollAgenticPage() {} }
@@ -113,7 +115,7 @@ function mount({ runs = [], adjustments = [], bonusOptions = [], reconciliationR
   const all = (predicate, node) => {
     if (Array.isArray(node)) return node.flatMap(child => all(predicate, child))
     if (!node?.props) return []
-    return [...(predicate(node.props, node) ? [node.props] : []), ...['children', 'action', 'notice', 'footer', 'message', 'description'].flatMap(key => all(predicate, node.props[key]))]
+    return [...(predicate(node.props, node) ? [node.props] : []), ...['children', 'action', 'notice', 'footer', 'message', 'description', 'leading', 'employeeSelection', 'monthlyProgress'].flatMap(key => all(predicate, node.props[key]))]
   }
   const render = () => {
     let iterations = 0
@@ -121,7 +123,7 @@ function mount({ runs = [], adjustments = [], bonusOptions = [], reconciliationR
   }
   render()
   const one = predicate => all(predicate, tree)[0]
-  return { render, creates, retries, detailRequests, forbiddenWrites, locationReads, one, text: () => text(tree),
+  return { render, creates, retries, detailRequests, forbiddenWrites, locationReads, confirmations, one, text: () => text(tree),
     review: props => {
       const view = load(panelFile).PayRunReview({ busy: false, materialVarianceCount: 0, action: noWrite('payroll action'), diagnostics: null, ...props })
       return { one: predicate => all(predicate, view)[0], text: () => text(view) }
@@ -130,7 +132,8 @@ function mount({ runs = [], adjustments = [], bonusOptions = [], reconciliationR
     picker: () => one(props => Array.isArray(props.includedIds) && typeof props.onChange === 'function' && props.clientId !== undefined),
     action: () => one(props => props['data-testid'] === 'regular-run-payroll'),
     journey: () => one(props => typeof props.preparation === 'boolean' && Array.isArray(props.steps)),
-    client: () => one(props => props.ariaLabel === 'Client'), location: () => one(props => props.ariaLabel === 'Location'),
+    progress: () => one(props => props.progress?.total !== undefined)?.progress,
+    client: () => one(props => props.ariaLabel === 'Client'), location: () => one(props => props.ariaLabel === 'Working locations'),
     policy: () => one(props => props.optionFilterProp === 'label' && props.options?.some(option => option.value === 'P1' || option.value === 'P2' || option.value === 'default:7')),
     nav: label => one(props => props.type === 'button' && text(props.children) === label),
     retry: () => one(props => props['data-testid'] === 'retry-failed-payroll'),
@@ -153,7 +156,6 @@ test('Continue from Attendance reopens the one matching Draft at its blocker whi
   h.detailRequests[0].resolve(draft); await flush(h)
   assert.equal(h.journey().preparation, false)
   assert.deepEqual(h.journey().resumeAt, { runId: 17, stepId: 'validation' })
-  assert.equal(h.picker().savedRunId, 17)
   assert.equal(h.forbiddenWrites.length, 0)
   assert.equal(h.creates.length, 0)
 
@@ -185,20 +187,17 @@ test('changing month while reopening a saved Draft ignores the late result', asy
   h.detailRequests[0].resolve(draft); await flush(h)
   assert.equal(h.journey().preparation, true)
   assert.equal(h.journey().resumeAt, undefined)
-  assert.equal(h.picker().savedRunId, undefined)
   assert.equal(h.forbiddenWrites.length, 0)
 })
 
-test('Attendance & leave names the selected employee and surfaces the salary-template issue from Attendance Review', async () => {
+test('employees with missing attendance remain visible in progress and cannot enter the next selection', async () => {
   const message = 'Review the effective salary template; no template was guessed.'
   const h = mount({ missingAttendance: [1], locationIssues: { 1: message } })
   await flush(h)
   h.picker().onChange([1]); await flush(h)
-  const attendance = h.journey().steps.find(step => step.id === 'attendance')
-  const summary = h.checklist(attendance.content, props => Array.isArray(props.blockers))
-  assert.equal(attendance.state, 'blocked')
-  assert.deepEqual(summary.blockers.map(row => [row.employeeCode, row.employeeName, row.message]), [['EMP1', 'Employee 1 Synthetic', message]])
-  assert.match(text(attendance.content), /Open attendance review/)
+  assert.deepEqual(h.progress().attendancePending.map(row => row.employeeCode), ['EMP1'])
+  assert.deepEqual(h.picker().includedIds, [2])
+  assert.match(text(h.journey().steps.find(step => step.id === 'attendance').content), /Open attendance review/)
   assert.equal(h.creates.length, 0)
 })
 
@@ -272,9 +271,9 @@ test('a saved reconciliation failure highlights the affected employee first and 
     ] },
   ] }
   const review = h.review({ selected, diagnostics })
-  assert.match(review.text(), /1 blocking issue · 1 affected employee/)
+  assert.match(review.text(), /Payroll needs attention · 1 affected employee/)
   assert.match(review.text(), /GL debit equals GL credit failed\. Difference ₹1,849\.68/)
-  const table = review.one(props => props.title === 'Employee payroll review')
+  const table = review.one(props => props.rowLabel === 'Employees')
   assert.deepEqual(table.rows.map(row => row.employeeId), [2, 1])
   assert.equal(table.rowClassName(table.rows[0]), 'payroll-review-blocking-row')
   assert.equal(table.rowClassName(table.rows[1]), '')
@@ -283,14 +282,14 @@ test('a saved reconciliation failure highlights the affected employee first and 
   assert.equal(lock.disabled, true)
   assert.match(lock.title, /Resolve the blocking checks/)
   assert.ok(review.text().includes(lock.title))
-  assert.equal(review.one(props => props.className === 'approve-action').disabled, true)
-  assert.equal(review.one(props => props.className === 'secondary recall-action').disabled, true)
+  assert.equal(review.one(props => props.className === 'approve-action'), undefined)
+  assert.equal(review.one(props => props.className === 'secondary recall-action'), undefined)
   const otherRunReport = h.review({ selected, diagnostics: { ...diagnostics, payRunId: 18 } })
   const lockWithoutReport = otherRunReport.one(props => props.className === 'lock-action')
   assert.equal(lockWithoutReport.disabled, true)
   assert.match(lockWithoutReport.title, /check|diagnostic/i)
   assert.ok(otherRunReport.text().includes(lockWithoutReport.title))
-  assert.deepEqual(otherRunReport.one(props => props.title === 'Employee payroll review').rows.map(row => row.employeeId), [1, 2])
+  assert.deepEqual(otherRunReport.one(props => props.rowLabel === 'Employees').rows.map(row => row.employeeId), [1, 2])
   const cleared = h.review({ selected, diagnostics: { ...diagnostics, reconciliationResults: [] } })
   assert.equal(cleared.one(props => props.className === 'lock-action').disabled, false)
   assert.equal(h.forbiddenWrites.length, 0)
@@ -314,7 +313,7 @@ test('an approver can recall an unpaid pending run with a blocker and cannot app
   assert.equal(approve(blocked).disabled, true)
   assert.equal(recall(blocked).disabled, false)
   const paidEmployee = { ...selected.employees[0], paymentStatus: 'Paid' }
-  assert.equal(recall(h.review({ selected: { ...selected, employees: [paidEmployee] } })).disabled, true)
+  assert.equal(recall(h.review({ selected: { ...selected, employees: [paidEmployee] } })), undefined)
   const withoutPermission = mount().review({ selected, diagnostics: { ...diagnostics, reconciliationResults: [] } })
   assert.equal(approve(withoutPermission).disabled, true)
   assert.ok(withoutPermission.text().includes(approve(withoutPermission).title))
@@ -358,9 +357,10 @@ test('the employee roster shows gross for the active client alongside its curren
   assert.equal(h.creates.length, 0)
 })
 
-test('first-screen single employee choice queues only that employee and explicitly excludes the others', async () => {
+test('excluding an employee queues the remaining selection with the automatic calculation date', async () => {
   const h = mount(); await flush(h)
   assert.deepEqual(h.picker().employees.map(row => row.id), [1, 2])
+  assert.equal(h.one(props => props.type === 'date'), undefined)
   h.picker().onChange([1]); h.render(); await flush(h)
   assert.equal(h.action().disabled, false)
   h.action().onClick(); await flush(h)
@@ -369,6 +369,7 @@ test('first-screen single employee choice queues only that employee and explicit
   assert.deepEqual(h.creates[0].body.excludedEmployeeIds, [2])
   assert.equal(h.creates[0].body.clientId, 7)
   assert.equal(h.creates[0].body.payPeriod, '2026-10')
+  assert.equal(h.creates[0].body.payDate, '2026-10-28')
   assert.deepEqual(h.forbiddenWrites, [])
 })
 
@@ -418,19 +419,77 @@ test('Regular Run defaults to payroll-ready employees in each period and locatio
   const h = mount({ defaultOnly: true, missingAttendanceByPeriod: { '2026-10': [1], '2026-11': [2], '2026-12': [1, 2] } })
   await flush(h)
   assert.deepEqual(h.picker().includedIds, [2])
-  assert.equal(h.picker().payrollReadyCount, 1)
-  h.picker().onSelectPayrollReady(); await flush(h)
-  assert.deepEqual(h.picker().includedIds, [2])
+  assert.deepEqual(h.picker().employees.map(row => row.id), [2])
 
   h.location().onChange(10); await flush(h)
-  assert.deepEqual(h.picker().includedIds, [])
+  assert.equal(h.picker(), undefined)
   const changeMonth = value => h.one(props => props.type === 'month').onChange({ target: { value } })
   changeMonth('2026-11'); await flush(h)
   assert.deepEqual(h.picker().includedIds, [1])
   changeMonth('2026-12'); await flush(h)
-  assert.deepEqual(h.picker().includedIds, [])
+  assert.equal(h.picker(), undefined)
   assert.equal(h.creates.length, 0)
   assert.deepEqual(h.forbiddenWrites, [])
+})
+
+test('reload waits for saved attendance before showing readiness or employee counts', async () => {
+  const attendance = deferred()
+  let result
+  const h = mount({ attendanceResult: response => { result = response; return attendance.promise } })
+  await flush(h)
+  assert.equal(h.journey().status, 'loading')
+  assert.equal(h.journey().metrics.find(metric => metric.kind === 'employees').value, '—')
+  assert.equal(h.journey().monthlyProgress.props.progress, null)
+  assert.equal(h.picker(), undefined)
+  assert.equal(h.action(), undefined)
+  assert.doesNotMatch(h.text(), /Payroll needs attention|Select at least one employee/)
+  attendance.resolve(result); await flush(h)
+  assert.equal(h.journey().status, 'ready')
+  assert.deepEqual(h.picker().includedIds, [1, 2])
+  assert.equal(h.journey().metrics.find(metric => metric.kind === 'employees').value, '2')
+  assert.equal(h.action().disabled, false)
+})
+
+test('the completed payroll shows saved actions and totals without an empty employee picker', async () => {
+  const approved = savedRun(17, [1, 2])
+  const h = mount({ runs: [approved], savedPayrollByEmployee: { 1: approved.id, 2: approved.id } })
+  await flush(h)
+  assert.equal(h.journey().statusLabel, 'Payroll calculated')
+  h.detailRequests[0].resolve(approved); await flush(h)
+  const journey = h.journey()
+  assert.equal(journey.status, 'approved')
+  assert.equal(h.picker(), undefined)
+  assert.equal(journey.action, undefined)
+  assert.match(text(journey.savedActions), /Review.*Open payslip register/)
+  assert.equal(journey.metrics.find(metric => metric.kind === 'employees').value, '2')
+  assert.equal(journey.metrics.find(metric => metric.kind === 'net').value, 'INR 90')
+})
+
+test('a calculated draft with zero ready employees has no exclusion button or payment plan', async () => {
+  const draft = savedRun(17, [1], { status: 'Draft' })
+  const h = mount({ runs: [draft], savedPayrollByEmployee: { 1: draft.id }, missingAttendance: [2] })
+  await flush(h); h.detailRequests[0].resolve(draft); await flush(h)
+  assert.equal(h.picker(), undefined)
+  assert.equal(h.progress().attendancePending.length, 1)
+  h.nav('Review & correct').onClick(); await flush(h)
+  assert.ok(!h.one(props => props.selected?.id === draft.id)?.paymentPlan)
+})
+
+test('payment planning appears for approved Regular payroll and updates only the matching saved run', async () => {
+  const approved = savedRun(17, [1, 2])
+  const h = mount({ runs: [approved], savedPayrollByEmployee: { 1: approved.id, 2: approved.id }, auth: {
+    user: { id: 9, clientId: 7, isActive: true, roles: ['super_admin'], permissions: ['payroll.run', 'payroll.approve', 'payroll.payments'] },
+  } })
+  await flush(h); h.detailRequests[0].resolve(approved); await flush(h)
+  h.nav('Review & correct').onClick(); await flush(h)
+  const reviewed = () => h.one(props => props.selected?.id === approved.id)
+  assert.equal(reviewed().paymentPlan.props.editable, true)
+  assert.equal(reviewed().paymentPlan.props.run.plannedPaymentDate, undefined)
+  reviewed().paymentPlan.props.onSaved(approved.id + 1, '2026-11-02'); await flush(h)
+  assert.equal(reviewed().selected.plannedPaymentDate, undefined)
+  reviewed().paymentPlan.props.onSaved(approved.id, '2026-11-02'); await flush(h)
+  assert.equal(reviewed().selected.plannedPaymentDate, '2026-11-02')
+  assert.equal(reviewed().selected.payDate, approved.payDate)
 })
 
 test('payroll-ready selection excludes zero Payable days and includes paid leave with zero Present days', async () => {
@@ -440,15 +499,88 @@ test('payroll-ready selection excludes zero Payable days and includes paid leave
   } })
   await flush(h)
   assert.deepEqual(h.picker().includedIds, [2])
-  assert.equal(h.picker().payrollReadyCount, 1)
+  assert.deepEqual(h.picker().employees.map(row => row.id), [2])
 
   h.picker().onChange([1, 2]); await flush(h)
-  h.picker().onSelectPayrollReady(); await flush(h)
   assert.deepEqual(h.picker().includedIds, [2])
 
   h.action().onClick(); await flush(h)
   assert.deepEqual(h.creates[0].body.includedEmployeeIds, [2])
   assert.deepEqual(h.creates[0].body.excludedEmployeeIds, [1])
+})
+
+test('a saved employee counts as calculated and the next batch contains only outstanding payroll-ready employees', async () => {
+  const approved = savedRun()
+  const h = mount({ runs: [approved], savedPayrollByEmployee: { 1: approved.id } })
+  await flush(h)
+  h.detailRequests[0].resolve(approved); await flush(h)
+  assert.equal(h.journey().preparation, true)
+  assert.equal(h.progress().total, 2)
+  assert.deepEqual(h.progress().completed.map(row => row.id), [1])
+  assert.deepEqual(h.picker().employees.map(row => row.id), [2])
+  assert.deepEqual(h.picker().includedIds, [2])
+  h.picker().onChange([1, 2]); await flush(h)
+  assert.deepEqual(h.picker().includedIds, [2])
+  assert.equal(h.creates.length, 0)
+})
+
+test('saving a payable half day adds the employee to readiness and preserves earlier deselections', async () => {
+  const previousWindow = globalThis.window
+  globalThis.window = new EventTarget()
+  const attendanceOverrides = { 2: { presentDays: 0, payableDays: 0, lopDays: 31 } }
+  const h = mount({ attendanceOverrides })
+  try {
+    await flush(h)
+    assert.deepEqual(h.progress().attendancePending.map(row => row.id), [2])
+    assert.deepEqual(h.picker().includedIds, [1])
+    h.picker().onChange([]); await flush(h)
+    attendanceOverrides[2] = { presentDays: 0.5, payableDays: 0.5, lopDays: 30.5 }
+    globalThis.window.dispatchEvent(new Event('focus')); await flush(h)
+    assert.deepEqual(h.progress().ready.map(row => row.id), [1, 2])
+    assert.deepEqual(h.picker().includedIds, [2])
+    assert.equal(h.creates.length, 0)
+  } finally { h.unmount(); globalThis.window = previousWindow }
+})
+
+test('the regular picker excludes employees with zero CTC or inactive status even with valid attendance', async () => {
+  const h = mount({ defaultOnly: true, employeeOverrides: { 1: { annualCtc: 0 }, 2: { isActive: false } } })
+  await flush(h)
+  assert.equal(h.picker(), undefined)
+  assert.equal(h.creates.length, 0)
+})
+
+test('Restart confirms the unapproved run and returns to payroll preparation after deletion', async () => {
+  const draft = savedRun(17, [1], { status: 'Draft' })
+  const actions = []
+  const h = mount({ runs: [draft], actionResult: async (id, action) => {
+    actions.push([id, action])
+    return { ok: true, data: { id, clientId: 7, payPeriod: '2026-10', status: 'Restarted' } }
+  }, workspaceResult: (force, data) => ({ ok: true, data: { ...data, runs: force ? [] : data.runs } }) })
+  await flush(h)
+  h.detailRequests[0].resolve(draft); await flush(h)
+  h.nav('Review & correct').onClick(); await flush(h)
+  const restart = h.one(props => props['data-testid'] === 'restart-regular-payroll')
+  assert.equal(restart.disabled, false)
+  restart.onClick()
+  assert.deepEqual(actions, [])
+  assert.match(h.confirmations[0].content, /Restart deletes this run/)
+  await h.confirmations[0].onOk(); await flush(h)
+  assert.deepEqual(actions, [[17, 'restart']])
+  assert.equal(h.journey().preparation, true)
+  assert.equal(h.creates.length, 0)
+  assert.equal(h.detailRequests.length, 1)
+})
+
+test('Restart is unavailable for an approved run', async () => {
+  const approved = savedRun()
+  const h = mount({ runs: [approved] })
+  await flush(h)
+  h.detailRequests[0].resolve(approved); await flush(h)
+  const restart = h.one(props => props['data-testid'] === 'restart-regular-payroll')
+  assert.equal(restart.disabled, true)
+  restart.onClick()
+  assert.deepEqual(h.confirmations, [])
+  assert.deepEqual(h.forbiddenWrites, [])
 })
 
 test('a one-person request includes only that employee’s approved current-period Regular adjustments', async () => {
@@ -556,12 +688,12 @@ test('Failed run Retry posts the saved ID once, independently of the next employ
   const { h, failed } = await openFailedReview({ missingAttendance: [2] })
   try {
     h.nav('Run payroll').onClick(); h.render(); await flush(h)
-    h.picker().onChange([2]); h.render(); await flush(h)
-    assert.deepEqual(h.picker().includedIds, [2])
+    h.picker().onChange([]); h.render(); await flush(h)
+    assert.deepEqual(h.picker().includedIds, [])
     h.nav('Run history').onClick(); h.render(); await flush(h)
     const opened = h.one(p => typeof p.openRun === 'function').openRun(failed)
     h.render(); h.detailRequests.at(-1).resolve(failed); await opened; await flush(h)
-    assert.deepEqual(h.picker().includedIds, [2])
+    assert.deepEqual(h.picker().includedIds, [])
     h.nav('Review & correct').onClick(); h.render(); await flush(h)
     assert.equal(h.retry().disabled, false, 'unrelated next-selection readiness must not replace the saved retry scope')
     const retryClick = h.retry().onClick
@@ -596,7 +728,7 @@ test('retry guards inactive/unauthorized users, changed clients and stale non-Fa
 
 test('an accepted retry refreshes the same queued run and existing polling advances its saved review', async () => {
   const previousWindow = globalThis.window, timers = new Map(); let nextTimer = 0
-  globalThis.window = { setInterval: fn => { timers.set(++nextTimer, fn); return nextTimer }, clearInterval: id => timers.delete(id) }
+  globalThis.window = Object.assign(new EventTarget(), { setInterval: fn => { timers.set(++nextTimer, fn); return nextTimer }, clearInterval: id => timers.delete(id) })
   const { h, failed } = await openFailedReview()
   try {
     h.retry().onClick(); h.render()

@@ -298,6 +298,8 @@ export const getEmployeeInfotypes = (id: number, activeOnly = false) => getJson<
 export const getEmployeeAuditTrail = (id: number) => getJson<EmployeeAuditTrail[]>(`/api/employees/${id}/audit`, [])
 export const getActiveEmployeeInfotypes = (clientId: number) => getJson<EmployeeInfotypeRecord[]>(`/api/employees/infotypes/active?clientId=${clientId}`, [])
 export const processEmployeeAction = (request: EmployeeActionRequest) => postJson<EmployeeActionRequest, Employee | null>('/api/employees/actions', request, null)
+export const setEmployeeActiveStatus = (id: number, clientId: number, isActive: boolean) =>
+  postJson<{ clientId: number; isActive: boolean }, { isActive: boolean } | null>(`/api/employees/${id}/active-status`, { clientId, isActive }, null, { toast: false })
 export const getEmployeeDeletePreview = (id: number) => getJson<EmployeeDeletePreview>(`/api/employees/${id}/delete-preview`, { employeeId: id, employeeCode: '', employeeName: '', links: ['Unable to validate employee links.'], canDelete: false })
 export const deleteEmployee = (id: number) => deleteJson(`/api/employees/${id}`, null, { toast: false })
 export const downloadEmployeeImportTemplate = (clientId: number) => getBlob(`/api/employees/import-template?clientId=${clientId}`)

@@ -47,6 +47,7 @@ function mount(clientId = 42, options = {}) {
   const componentDependencies = {
     Grid: { useBreakpoint: () => ({ md: true }) }, RecruitmentViewContext: { Provider: "RecruitmentViewContext" },
     useAuthSession: () => ({ user: { id: 7, permissions: options.permissions ?? ['employees.manage'] } }),
+    useToast: () => () => {},
     useEmployeeProfileCompletion: () => ({ bulkActionFor: () => null, openProfileSettings: options.openProfileSettings }), useSessionPreference: (_, value) => [value, () => {}],
     useMemo: build => build(), useRef: value => { const index = refIndex++; return refs[index] ??= { current: value } },
     useState: value => { const index = stateIndex++; if (!(index in state)) state[index] = value; return [state[index], next => { state[index] = typeof next === 'function' ? next(state[index]) : next }] }, useEffect() {},

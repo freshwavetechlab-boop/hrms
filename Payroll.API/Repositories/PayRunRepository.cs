@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS payruns (
     RunName VARCHAR(120) NOT NULL DEFAULT '',
     Reason VARCHAR(500) NOT NULL DEFAULT '',
     PayDate DATE NOT NULL,
+    PlannedPaymentDate DATE NULL,
     TotalWorkingDays INT NOT NULL,
     Status VARCHAR(30) NOT NULL DEFAULT 'Draft',
     RequestJson JSON NULL,
@@ -188,6 +189,7 @@ CREATE TABLE IF NOT EXISTS payroll_reconciliation_results (
         await EnsureColumnAsync(connection, "payruns", "RunType", "VARCHAR(30) NOT NULL DEFAULT 'Regular'");
         await EnsureColumnAsync(connection, "payruns", "RunName", "VARCHAR(120) NOT NULL DEFAULT ''");
         await EnsureColumnAsync(connection, "payruns", "Reason", "VARCHAR(500) NOT NULL DEFAULT ''");
+        await EnsureColumnAsync(connection, "payruns", "PlannedPaymentDate", "DATE NULL");
         await EnsureColumnAsync(connection, "payruns", "RequestJson", "JSON NULL");
         await EnsureColumnAsync(connection, "payruns", "ProcessingStartedAt", "DATETIME NULL");
         await EnsureColumnAsync(connection, "payruns", "ProcessingCompletedAt", "DATETIME NULL");
@@ -284,8 +286,16 @@ SELECT * FROM payrunemployees WHERE PayRunId = @Id ORDER BY EmployeeName;", new 
             {
                 if (selectScheduledEmployees is not null) return null;
                 await transaction.RollbackAsync();
-                throw new InvalidOperationException("All selected employees are already covered by another payroll run for this client and month. Select employees who have not been processed yet.");
+                throw new InvalidOperationException("No eligible employees remain. Select active employees with a positive CTC who are not covered by another payroll run for this month.");
             }
+        }
+        else
+        {
+            var adjustments = await GetApplicableAdjustmentsAsync(connection, transaction, request.ClientId, request.PayPeriod, runType, request.AdjustmentIds.ToArray());
+            var candidates = request.IncludedEmployeeIds.Concat(adjustments.Select(item => item.EmployeeId)).Distinct().ToArray();
+            var eligible = await ReadPayrollEligibleIdsAsync(connection, transaction, request, candidates, offCycle: true);
+            if (eligible.Count == 0) throw new InvalidOperationException("Off-cycle payroll needs an active employee with a positive CTC.");
+            request.IncludedEmployeeIds = eligible.Order().ToList();
         }
         var runCode = runType == "Regular" ? RegularRunCode(request) : $"OFF-{DateTime.UtcNow:yyyyMMddHHmmss}";
         var existing = runType == "Regular" ? await FindExistingRegularRunAsync(connection, transaction, request, runCode) : null;
@@ -401,12 +411,12 @@ AND IS_FREE_LOCK(CONCAT('payroll:',MD5(DATABASE()),':',Id))=1", new { Minutes = 
         if (runType == "Regular")
         {
             includedEmployeeIds = await NormalizeRegularEmployeeScopeAsync(connection, transaction, request, employees);
+            if (includedEmployeeIds.Count == 0) throw new InvalidOperationException("No active employees with a positive CTC are eligible for this payroll run.");
             await AttendanceApprovalStore.RequireApprovedAsync(connection, transaction, request.ClientId, request.PayPeriod, includedEmployeeIds);
-            requestedIncludedIds = request.IncludedEmployeeIds.Distinct().ToHashSet();
         }
+        else includedEmployeeIds = await ReadPayrollEligibleIdsAsync(connection, transaction, request, includedEmployeeIds, offCycle: true);
         await LoadEmployeeTablesAsync(connection, transaction, employees.Where(e => includedEmployeeIds.Contains(e.Id)).ToList(), request.PayPeriod);
-        if (runType == "Regular" && requestedIncludedIds.Count > 0)
-            adjustments = adjustments.Where(item => includedEmployeeIds.Contains(item.EmployeeId)).ToList();
+        adjustments = adjustments.Where(item => includedEmployeeIds.Contains(item.EmployeeId)).ToList();
         var adjustmentByEmployee = adjustments.GroupBy(item => item.EmployeeId).ToDictionary(group => group.Key, group => group.ToList());
         if (runType == "Regular")
             await LoadPfPolicyPeriodsAsync(connection, transaction, employees.Where(employee => includedEmployeeIds.Contains(employee.Id)).ToList(), request.PayPeriod, setupJson, usePolicyCycle: true);
@@ -588,20 +598,19 @@ SELECT LAST_INSERT_ID();", new { request.ClientId, ClientName = client.Name, req
         {
             includedEmployeeIds = await NormalizeRegularEmployeeScopeAsync(connection, transaction, request, employees, payRunId);
             await AttendanceApprovalStore.RequireApprovedAsync(connection, transaction, request.ClientId, request.PayPeriod, includedEmployeeIds);
-            requestedIncludedIds = request.IncludedEmployeeIds.Distinct().ToHashSet();
             if (preserveQueuedEvidence) RequireUnchangedSelectedScope(request, includedEmployeeIds, reviewedEmployeeIds);
         }
+        else includedEmployeeIds = await ReadPayrollEligibleIdsAsync(connection, transaction, request, includedEmployeeIds, offCycle: true);
         await LoadEmployeeTablesAsync(connection, transaction, employees.Where(e => includedEmployeeIds.Contains(e.Id)).ToList(), request.PayPeriod);
-        if (runType == "Regular" && requestedIncludedIds.Count > 0)
-            adjustments = adjustments.Where(item => includedEmployeeIds.Contains(item.EmployeeId)).ToList();
+        adjustments = adjustments.Where(item => includedEmployeeIds.Contains(item.EmployeeId)).ToList();
         var adjustmentByEmployee = adjustments.GroupBy(item => item.EmployeeId).ToDictionary(group => group.Key, group => group.ToList());
         if (runType == "Regular")
             await LoadPfPolicyPeriodsAsync(connection, transaction, employees.Where(employee => includedEmployeeIds.Contains(employee.Id)).ToList(), request.PayPeriod, setupJson, usePolicyCycle: true);
         var validationIssues = ValidatePayRunInputs(payRunId, request, runType, employees.Where(employee => includedEmployeeIds.Contains(employee.Id)).ToList(), attendance, setupJson);
         if (runType == "Off Cycle" && includedEmployeeIds.Count == 0)
-            validationIssues.Add(Issue(payRunId, null, "", "Run", "Critical", "Payroll Validation", "Off-cycle payroll needs at least one employee or approved adjustment.", true));
+            validationIssues.Add(Issue(payRunId, null, "", "Run", "Critical", "Payroll Validation", "Off-cycle payroll needs an active employee with a positive CTC.", true));
         if (runType == "Regular" && includedEmployeeIds.Count == 0)
-            validationIssues.Add(Issue(payRunId, null, "", "Run", "Critical", "Payroll Validation", "All selected employees are already covered by another payroll run for this client and month.", true));
+            validationIssues.Add(Issue(payRunId, null, "", "Run", "Critical", "Payroll Validation", "No active employees with a positive CTC remain eligible for this payroll run.", true));
         if (runType == "Regular")
         {
             var employmentError = await EmployeeAttendanceEligibility.ValidateMonthlyWithOptionalPresenceAsync(connection, transaction, request.ClientId, request.PayPeriod,
@@ -2623,6 +2632,7 @@ WHERE e.ClientId=@ClientId AND e.Id IN @EmployeeIds AND " + DefaultPayrollAttend
         var includedEmployeeIds = requestedIncludedIds.Count > 0
             ? activeEmployeeIds.Where(requestedIncludedIds.Contains).ToHashSet()
             : activeEmployeeIds.Except(request.ExcludedEmployeeIds).ToHashSet();
+        includedEmployeeIds = await ReadPayrollEligibleIdsAsync(connection, transaction, request, includedEmployeeIds);
 
         if (includedEmployeeIds.Count == 0)
         {

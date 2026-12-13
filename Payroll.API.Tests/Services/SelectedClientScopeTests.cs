@@ -50,6 +50,32 @@ public sealed class SelectedClientScopeTests
         var c=Context(Selected(20),method,path);var called=false;
         await new SelectedClientScopeMiddleware(_=>{called=true;return Task.CompletedTask;}).InvokeAsync(c,new Ownership());Assert.False(called);Assert.Equal(403,c.Response.StatusCode);
     }
+    [Theory]
+    [InlineData(20, 20, 20, true)]
+    [InlineData(21, 20, 20, false)]
+    [InlineData(20, 21, 20, false)]
+    [InlineData(20, 20, 21, false)]
+    public async Task LocationPayslipPartDownloadChecksTheRunEmployeeAndLocation(
+        int runOwner, int employeeOwner, int locationOwner, bool allowed)
+    {
+        var ownership = new Ownership();
+        ownership.Rows[new("payrun", "44")] = runOwner;
+        ownership.Rows[new("employee", "19")] = employeeOwner;
+        ownership.Rows[new("location", "42")] = locationOwner;
+        var context = Context(Selected(20, 21), "GET", "/api/pay-runs/44/location-payslips/part-pdf",
+            query: "?employeeId=19&workLocationId=42&partKey=location%3A42");
+        var output = context.Response.Body;
+        var called = false;
+        await new SelectedClientScopeMiddleware(ctx =>
+        {
+            called = true;
+            Assert.Same(output, ctx.Response.Body);
+            Assert.Equal("location:42", ctx.Request.Query["partKey"].ToString());
+            return Task.CompletedTask;
+        }).InvokeAsync(context, ownership);
+        Assert.Equal(allowed, called);
+        Assert.Equal(allowed ? 200 : 403, context.Response.StatusCode);
+    }
     [Fact] public async Task NestedEmployeeSelectionsAreValidated()
     {
         var owner=new Ownership();owner.Rows[new("employee","1")]=20;owner.Rows[new("employee","2")]=21;

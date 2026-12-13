@@ -6,6 +6,29 @@ namespace Payroll.API.Tests.Repositories;
 
 public sealed class RecruitmentAssistantPipelineTests
 {
+    [Fact]
+    public void Quick_journey_passes_native_rules_with_interview_skips_and_an_offer_budget_guard()
+    {
+        Assert.Empty(RecruitmentPipelineRepository.QuickPipelineValidation());
+        var draft = RecruitmentPipelineRepository.BuildQuickPipeline(37);
+        Assert.Equal(7, draft.Stages.Count(stage => stage.CardScope == "Application" && stage.StageCode != "INTERNAL_JOINING"));
+        Assert.All(draft.Stages, stage => Assert.Null(stage.AtsConfiguration));
+        Assert.True(Assert.Single(draft.Stages, stage => stage.StageCode == "SHORTLISTED").AllowSkip);
+        Assert.Contains(draft.Transitions, step => step.FromStageCode == "SHORTLISTED" && step.ToStageCode == "OFFER");
+        Assert.Contains(draft.Transitions, step => step.FromStageCode == "OFFER" && step.ToStageCode == "INTERNAL_JOINING");
+        var offer = Assert.Single(draft.Stages, stage => stage.StageCode == "OFFER").OfferConfiguration!;
+        Assert.Equal("SalaryRangeMaximum", offer.BudgetBasis);
+        Assert.Equal(37L, offer.OfferTemplateId);
+    }
+
+    [Fact]
+    public void Quick_skill_suggestions_match_words_and_supported_punctuation_without_phantom_skills()
+    {
+        Assert.True(RecruitmentQuickRepository.ContainsSkillPhrase("Experience with C++ and Microsoft Excel.", "C++"));
+        Assert.True(RecruitmentQuickRepository.ContainsSkillPhrase("Experience with C++ and Microsoft Excel.", "excel"));
+        Assert.False(RecruitmentQuickRepository.ContainsSkillPhrase("Excellent communication.", "Excel"));
+        Assert.False(RecruitmentQuickRepository.ContainsSkillPhrase("JavaScript development.", "Java"));
+    }
     private static AuthUser OfferUser() => new() { Id = 11, IsActive = true, ClientAccessMode = "Selected", AssignedClientIds = [55], Permissions = ["recruitment.offer.manage"] };
     private static RecruitmentPipelineRepository Repository()
     {

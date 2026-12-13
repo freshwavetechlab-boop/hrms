@@ -11,6 +11,7 @@ import {
 } from 'antd'
 import { useAuthSession } from './AuthGate'
 import RecruitmentWorkspaceLayout from './RecruitmentWorkspaceLayout'
+import RecruitmentQJdEdit from './recruitment-q/RecruitmentQJdEdit'
 import EntityAttachmentPanel from './EntityAttachmentPanel'
 import RecruitmentJdTemplateDownload from './RecruitmentJdTemplateDownload'
 import RecruitmentSourceAttachmentSetup, { findRecruitmentSourceAttachment } from './RecruitmentSourceAttachmentSetup'
@@ -53,6 +54,10 @@ type Props = {
   initialDescription?: RecruitmentJobDescriptionVersion | null
   onDraftChange?: (description: RecruitmentJobDescriptionVersion) => void
   suspendAutoSave?: boolean
+  quickPane?: 'role' | 'screening'
+  quickReadOnly?: boolean
+  screeningThresholds?: [number, number]
+  onScreeningThresholdsChange?: (values: [number, number]) => void
 }
 
 export type RecruitmentJobDescriptionManagerHandle = {
@@ -72,7 +77,7 @@ const draftPart = (value: unknown) => JSON.stringify(value, (key, item) => ['id'
 type EditorStep = 'role' | 'screening'
 type EditorSection = 'role' | 'responsibilities' | 'skills' | 'qualifications' | 'additional'
 
-const RecruitmentJobDescriptionManager = forwardRef<RecruitmentJobDescriptionManagerHandle, Props>(function RecruitmentJobDescriptionManager({ initialClientId = 0, clientScopeManaged = false, initialRequisitionId = 0, onSaved, onApprovalChanged, onNavigationStateChange, onWeightChange, embedded = false, historyOnly = false, onDeleted, requireSourceAttachment = false, draftRequest, initialDescription, onDraftChange, suspendAutoSave = false }, ref) {
+const RecruitmentJobDescriptionManager = forwardRef<RecruitmentJobDescriptionManagerHandle, Props>(function RecruitmentJobDescriptionManager({ initialClientId = 0, clientScopeManaged = false, initialRequisitionId = 0, onSaved, onApprovalChanged, onNavigationStateChange, onWeightChange, embedded = false, historyOnly = false, onDeleted, requireSourceAttachment = false, draftRequest, initialDescription, onDraftChange, suspendAutoSave = false, quickPane, quickReadOnly, screeningThresholds, onScreeningThresholdsChange }, ref) {
   const session = useAuthSession()
   const navigate = useNavigate()
   const canDelete = Boolean(session?.user.permissions.includes('settings.manage'))
@@ -168,7 +173,7 @@ const RecruitmentJobDescriptionManager = forwardRef<RecruitmentJobDescriptionMan
       if (sequence !== scopeLoad.current) return
       // Administrators also need access to saved JD history when the parent
       // request is pending/rejected; keep preparation read-only in those states.
-      const eligibleRequests = requestRows.filter(row => canDelete || ['Draft', 'Sent Back', 'Approved'].includes(row.status))
+      const eligibleRequests = requestRows.filter(row => canDelete || Boolean(quickPane && row.id === initialRequisitionId) || ['Draft', 'Sent Back', 'Approved'].includes(row.status))
       setRequisitions(eligibleRequests)
       requisitionsRef.current = eligibleRequests
       setLookups(lookupRows)
@@ -213,7 +218,7 @@ const RecruitmentJobDescriptionManager = forwardRef<RecruitmentJobDescriptionMan
   }, [draft?.workflowInstanceId, draft?.status, approvalProgressRefreshKey])
 
   const selectedRequisition = localRequest || requisitions.find(row => row.id === requisitionId)
-  const requestReadOnly = !!selectedRequisition && !['Draft', 'Sent Back', 'Approved'].includes(selectedRequisition.status)
+  const requestReadOnly = Boolean(quickReadOnly || selectedRequisition && !['Draft', 'Sent Back', 'Approved'].includes(selectedRequisition.status))
   const readOnly = requestReadOnly || (!!draft?.id && !editableStatuses.has(draft.status))
   const editingDisabled = readOnly || saving || sourceParsing || Boolean(deletingId)
   const hasUnsavedChanges = Boolean(sourceFile || (draft && !readOnly && (!draft.id || descriptionSnapshot(draft) !== draftBaseline.current)))
@@ -224,7 +229,7 @@ const RecruitmentJobDescriptionManager = forwardRef<RecruitmentJobDescriptionMan
   useImperativeHandle(ref, () => ({
     saveDraftIfNeeded: async () => {
       lastSaveFailure.current = null
-      return hasUnsavedChanges ? await saveDraft() : true
+      return (quickPane ? hasUserEdits : hasUnsavedChanges) ? await saveDraft() : true
     },
     getLastSaveFailure: () => lastSaveFailure.current,
     getCurrentDescription: () => savedDescription.current || draft,
@@ -232,8 +237,11 @@ const RecruitmentJobDescriptionManager = forwardRef<RecruitmentJobDescriptionMan
     hasDraftEdits: () => localSeed.current && draft ? draftPart(JSON.parse(descriptionSnapshot(draft))) !== draftPart(JSON.parse(descriptionSnapshot(localSeed.current))) : hasUserEdits,
   }))
   useEffect(() => {
-    onNavigationStateChange?.({ dirty: hasUserEdits, busy: saving || sourceParsing })
-  }, [hasUserEdits, saving, sourceParsing, onNavigationStateChange])
+    onNavigationStateChange?.({ dirty: hasUserEdits, busy: saving || sourceParsing || Boolean(quickPane && loading) })
+  }, [hasUserEdits, saving, sourceParsing, quickPane, loading, onNavigationStateChange])
+  useEffect(() => {
+    if (quickPane && draft && !localRequest && hasUserEdits) onDraftChange?.(draft)
+  }, [quickPane, draft, hasUserEdits]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => () => onNavigationStateChange?.({ dirty: false, busy: false }), [onNavigationStateChange])
   useEffect(() => { onWeightChange?.(draft ? skillWeightTotal(draft.skills) : 0) }, [draft?.skills, onWeightChange])
   useEffect(() => {
@@ -413,7 +421,12 @@ const RecruitmentJobDescriptionManager = forwardRef<RecruitmentJobDescriptionMan
   }
 
   function patch(value: Partial<RecruitmentJobDescriptionVersion>) {
-    setDraft(current => current ? { ...current, ...value } : current)
+    setDraft(current => {
+      if (!current) return current
+      // Start a new draft only when a recruiter changes an approved JD in Q mode.
+      if (quickPane && current.id && current.status === 'Approved') return cloneDescription({ ...current, ...value })
+      return { ...current, ...value }
+    })
   }
 
   function updateSkillNames(names: string[], isRequired: boolean) {
@@ -583,6 +596,42 @@ const RecruitmentJobDescriptionManager = forwardRef<RecruitmentJobDescriptionMan
             <List.Item.Meta title={<Space><span>Version {row.versionNumber}</span><StatusTag status={row.status} /></Space>} description={row.title || 'Untitled job description'} />
           </List.Item>} />
   </>
+
+  const approvalDialog = <Modal width={760} className={quickPane ? 'recruitment-q-modal' : undefined} title="Review job-description approval route" open={approvalOpen} okText={approvalMode === 'direct' ? 'Approve directly' : 'Submit to workflow'} confirmLoading={saving}
+      okButtonProps={{ disabled: approvalMode === 'workflow' && !workflowId }} onOk={() => void completeApprovalRoute()} onCancel={() => { setApprovalOpen(false); setWorkflowId(undefined) }}>
+      {draft && <Descriptions bordered size="small" column={2} style={{ marginBottom: 16 }}>
+        <Descriptions.Item label="Role">{draft.title}</Descriptions.Item>
+        <Descriptions.Item label="Version">v{draft.versionNumber}</Descriptions.Item>
+        <Descriptions.Item label="Hiring request">{selectedRequisition?.rfrNumber || '—'}</Descriptions.Item>
+        <Descriptions.Item label="Openings">{selectedRequisition?.numberOfOpenings ?? '—'}</Descriptions.Item>
+        <Descriptions.Item label="Summary" span={2}>{draft.summary}</Descriptions.Item>
+        <Descriptions.Item label="Must-have skills" span={2}>{draft.skills.filter(row => row.isRequired).map(row => row.skillName).filter(Boolean).join(', ') || 'None'}</Descriptions.Item>
+        <Descriptions.Item label="Preferred skills" span={2}>{draft.skills.filter(row => !row.isRequired).map(row => row.skillName).filter(Boolean).join(', ') || 'None'}</Descriptions.Item>
+      </Descriptions>}
+      {canDirectApprove && <Form layout="vertical"><Form.Item label="Approval route" required>
+        <Radio.Group optionType="button" buttonStyle="solid" value={approvalMode} onChange={event => { setApprovalMode(event.target.value); setWorkflowId(undefined) }} options={[{ value: 'workflow', label: 'Send to approver' }, { value: 'direct', label: 'Approve directly' }]} />
+      </Form.Item></Form>}
+      {approvalMode === 'workflow' && <Alert showIcon type="info" message="The complete JD snapshot will be sent to My Tasks. This version becomes read-only while approval is pending." />}
+      {approvalMode === 'workflow' ? <><Form layout="vertical" style={{ marginTop: 16 }}><Form.Item label="Job-description approval workflow" required>
+        <Select value={workflowId} showSearch optionFilterProp="label" placeholder="Select the configured approval chain" onChange={setWorkflowId}
+          options={approvalWorkflows.map(row => ({ value: row.id, label: `${row.name}${row.code ? ` · ${row.code}` : ''}` }))} />
+      </Form.Item></Form>
+      {!approvalWorkflows.length && <Alert type="warning" showIcon message="No JD approval workflow is configured" description="Only a workflow whose resource type is RecruitmentJobDescription is accepted. Configure one in Workflow Setup, or use direct approval if your role permits it." />}</> :
+      <Alert type="warning" showIcon message="Direct approval is restricted to system administrators" description="This immediately approves the saved version, links it to the vacancy and records the administrator, timestamp and complete JD snapshot in the recruitment audit." />}
+    </Modal>
+
+  if (quickPane) return <Spin spinning={loading}>
+    {draft ? <RecruitmentQJdEdit pane={quickPane} draft={draft}
+      disabled={requestReadOnly || saving || Boolean(draft.id && !editableStatuses.has(draft.status) && draft.status !== 'Approved')}
+      revised={Boolean(!draft.id && draft.versionNumber > 1)}
+      issue={lastSaveFailure.current?.requestSent === false ? lastSaveFailure.current.error : undefined}
+      thresholds={screeningThresholds} onThresholdsChange={onScreeningThresholdsChange}
+      onPatch={patch} onSkillNamesChange={updateSkillNames}
+      onSkillWeightChange={(index, value) => patch({ skills: adjustSkillWeight(draft.skills, index, value) })}
+      onApprove={draft.id && editableStatuses.has(draft.status) && !requestReadOnly && !hasUserEdits && selectedRequisition?.status === 'Approved' && (canDirectApprove || approvalWorkflows.length) ? openApprovalDialog : undefined}
+    /> : !loading && <Empty description="No job description is available for this hiring need." />}
+    {approvalDialog}
+  </Spin>
 
   if (historyOnly) return <Spin spinning={loading}>
     <p>Delete the linked JD versions here, then retry deleting the hiring request. Versions linked to jobs or ATS scoring history cannot be deleted.</p>
@@ -801,28 +850,7 @@ const RecruitmentJobDescriptionManager = forwardRef<RecruitmentJobDescriptionMan
       {selectedRequisition && selectedRequisition.id > 0 && <EntityAttachmentPanel key={`${selectedRequisition.id}-${attachmentRefresh}`} entityType="RECRUITMENT_REQUISITION" entityId={selectedRequisition.id} clientId={selectedRequisition.clientId} moduleCode="RECRUITMENT" formCodes={['HIRING_REQUEST']} title="Hiring documents" description="Original documents linked to this hiring request. Preview or download a saved version." readOnly />}
     </Modal>
 
-    <Modal width={760} title="Review job-description approval route" open={approvalOpen} okText={approvalMode === 'direct' ? 'Approve directly' : 'Submit to workflow'} confirmLoading={saving}
-      okButtonProps={{ disabled: approvalMode === 'workflow' && !workflowId }} onOk={() => void completeApprovalRoute()} onCancel={() => { setApprovalOpen(false); setWorkflowId(undefined) }}>
-      {draft && <Descriptions bordered size="small" column={2} style={{ marginBottom: 16 }}>
-        <Descriptions.Item label="Role">{draft.title}</Descriptions.Item>
-        <Descriptions.Item label="Version">v{draft.versionNumber}</Descriptions.Item>
-        <Descriptions.Item label="Hiring request">{selectedRequisition?.rfrNumber || '—'}</Descriptions.Item>
-        <Descriptions.Item label="Openings">{selectedRequisition?.numberOfOpenings ?? '—'}</Descriptions.Item>
-        <Descriptions.Item label="Summary" span={2}>{draft.summary}</Descriptions.Item>
-        <Descriptions.Item label="Must-have skills" span={2}>{draft.skills.filter(row => row.isRequired).map(row => row.skillName).filter(Boolean).join(', ') || 'None'}</Descriptions.Item>
-        <Descriptions.Item label="Preferred skills" span={2}>{draft.skills.filter(row => !row.isRequired).map(row => row.skillName).filter(Boolean).join(', ') || 'None'}</Descriptions.Item>
-      </Descriptions>}
-      {canDirectApprove && <Form layout="vertical"><Form.Item label="Approval route" required>
-        <Radio.Group optionType="button" buttonStyle="solid" value={approvalMode} onChange={event => { setApprovalMode(event.target.value); setWorkflowId(undefined) }} options={[{ value: 'workflow', label: 'Send to approver' }, { value: 'direct', label: 'Approve directly' }]} />
-      </Form.Item></Form>}
-      {approvalMode === 'workflow' && <Alert showIcon type="info" message="The complete JD snapshot will be sent to My Tasks. This version becomes read-only while approval is pending." />}
-      {approvalMode === 'workflow' ? <><Form layout="vertical" style={{ marginTop: 16 }}><Form.Item label="Job-description approval workflow" required>
-        <Select value={workflowId} showSearch optionFilterProp="label" placeholder="Select the configured approval chain" onChange={setWorkflowId}
-          options={approvalWorkflows.map(row => ({ value: row.id, label: `${row.name}${row.code ? ` · ${row.code}` : ''}` }))} />
-      </Form.Item></Form>
-      {!approvalWorkflows.length && <Alert type="warning" showIcon message="No JD approval workflow is configured" description="Only a workflow whose resource type is RecruitmentJobDescription is accepted. Configure one in Workflow Setup, or use direct approval if your role permits it." />}</> :
-      <Alert type="warning" showIcon message="Direct approval is restricted to system administrators" description="This immediately approves the saved version, links it to the vacancy and records the administrator, timestamp and complete JD snapshot in the recruitment audit." />}
-    </Modal>
+    {approvalDialog}
   </section>
 })
 

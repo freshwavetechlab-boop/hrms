@@ -99,3 +99,25 @@ test('ordinary native PDF retains its run/employee fallback filename', async () 
   globalThis.__payslipResponse = new Response('%PDF-1.7 synthetic', { headers: { 'content-type': 'application/pdf' } })
   assert.equal((await service.getRegisterPayslipPdf(82, 1)).data.fileName, 'payslip-82-1.pdf')
 })
+
+test('location preview requests one saved payroll part using its employee and location IDs', async () => {
+  const selection = { employeeId: 19, partKey: 'location:42 / regular', workLocationId: 42 }
+  const signal = new AbortController().signal
+  globalThis.__payslipResponse = new Response('%PDF-1.7 synthetic', { headers: { 'content-type': 'application/pdf' } })
+  const result = await service.getLocationPayslipPdf(82, selection, { signal })
+  const request = new URL(globalThis.__payslipCall.path, 'https://example.test')
+  assert.equal(request.pathname, '/api/pay-runs/82/location-payslips/part-pdf')
+  assert.deepEqual(Object.fromEntries(request.searchParams), { employeeId: '19', partKey: selection.partKey, workLocationId: '42' })
+  assert.equal(globalThis.__payslipCall.options.signal, signal)
+  assert.equal(result.ok, true)
+  assert.equal(result.data.fileName, 'payslip-82-19.pdf')
+})
+
+test('location list and bulk PDF retain their separate scopes and surface master rendering errors', async () => {
+  const list = await service.getLocationPayslips(82)
+  assert.equal(list.path, '/api/pay-runs/82/location-payslips?summaryOnly=true')
+  globalThis.__payslipResponse = new Response('Save a payslip template for this client.', { status: 409 })
+  const result = await service.getLocationPayslipsPdf(82, 42)
+  assert.equal(globalThis.__payslipCall.path, '/api/pay-runs/82/location-payslips/pdf?workLocationId=42')
+  assert.deepEqual(result, { ok: false, data: null, error: 'Save a payslip template for this client.', status: 409 })
+})

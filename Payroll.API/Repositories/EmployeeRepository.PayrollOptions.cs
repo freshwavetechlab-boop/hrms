@@ -1,4 +1,5 @@
 using Dapper;
+using MySqlConnector;
 using Payroll.API.Models;
 
 namespace Payroll.API.Repositories;
@@ -18,17 +19,22 @@ public partial class EmployeeRepository
         await ApplyEmploymentStatusAsync(db, rows);
         if (includeCtc && rows.Count > 0)
         {
-            var dated = await CurrentDirectorySalaryAsync(db, clientId);
-            var recurring = await ReadRecurringSalaryAsync(db, null, clientId, rows.Select(row => row.Id).ToArray());
-            foreach (var row in rows)
-            {
-                if (recurring.GetValueOrDefault(row.Id)?.AnnualCtc is decimal annualCtc)
-                    row.AnnualCtc = annualCtc;
-                else if (dated.GetValueOrDefault(row.Id) is { IsBulkSalaryInput: true } effectiveSalary)
-                    row.AnnualCtc = effectiveSalary.AnnualCtc;
-            }
+            var ctc = await ReadCurrentPayrollCtcAsync(db, null, clientId, rows);
+            foreach (var row in rows) row.AnnualCtc = ctc[row.Id];
         }
         return rows;
+    }
+
+    internal static async Task<Dictionary<int, decimal>> ReadCurrentPayrollCtcAsync(MySqlConnection db, MySqlTransaction? tx,
+        int? clientId, IReadOnlyCollection<Employee> employees)
+    {
+        if (employees.Count == 0) return [];
+        var ids = employees.Select(employee => employee.Id).ToArray();
+        var dated = await CurrentDirectorySalaryAsync(db, clientId, tx: tx, employeeIds: ids);
+        var recurring = await ReadRecurringSalaryAsync(db, tx, clientId, ids);
+        return employees.ToDictionary(employee => employee.Id, employee =>
+            recurring.GetValueOrDefault(employee.Id)?.AnnualCtc ??
+            (dated.GetValueOrDefault(employee.Id) is { IsBulkSalaryInput: true } salary ? salary.AnnualCtc : employee.AnnualCtc));
     }
 
     public async Task<IEnumerable<Employee>> GetPayrollOptionsAsync(int? clientId = null) =>

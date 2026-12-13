@@ -150,11 +150,19 @@ public sealed partial class PayslipDesignRepository
     internal async Task<PayrollReferenceInformationOverride> ReadReferenceInformationOverrideAsync(MySqlConnection db,MySqlTransaction tx,
         PayslipDesignProfile profile,PayslipDesignTemplate template,int runId,string payPeriod,int employeeId)
     {
-        if(tx.Connection!=db||profile is null||template is null||profile.ClientId<=0||runId<=0||employeeId<=0
+        var overrides = await ReadReferenceInformationOverridesAsync(db, tx, profile, template, runId, payPeriod, [employeeId]);
+        return overrides is null ? new(PayrollReferenceStatus.NotApplicable,null,null,null,null,"") : overrides[employeeId];
+    }
+
+    private async Task<IReadOnlyDictionary<int, PayrollReferenceInformationOverride>?> ReadReferenceInformationOverridesAsync(
+        MySqlConnection db, MySqlTransaction tx, PayslipDesignProfile profile, PayslipDesignTemplate template, int runId,
+        string payPeriod, IReadOnlyCollection<int> employeeIds)
+    {
+        if(tx.Connection!=db||profile is null||template is null||profile.ClientId<=0||runId<=0||employeeIds.Any(id => id <= 0)
             ||template.Id!=profile.TemplateId||template.ClientId!=profile.ClientId)
             throw new InvalidOperationException("Reference Information rendering requires the exact caller transaction, profile and saved employee.");
         var manifest=await ReadReferenceProtectedAsync<ReferenceManifest>(db,tx,profile.ClientId,ReferenceManifestCode(runId));
-        if(manifest is null)return new(PayrollReferenceStatus.NotApplicable,null,null,null,null,"");
+        if(manifest is null)return null;
         if(manifest.Version!=1||manifest.Kind!="ReferenceInformationManifest"||manifest.ActorId<=0||manifest.Request is null||manifest.Declaration is null
             ||manifest.Request.RunId!=runId||manifest.Request.ClientId!=profile.ClientId
             ||manifest.Request.PayPeriod!=payPeriod||manifest.Request.TemplateId!=profile.TemplateId||profile.TemplateId!=template.Id||template.ClientId!=profile.ClientId
@@ -175,8 +183,11 @@ public sealed partial class PayslipDesignRepository
                 throw new InvalidOperationException("The protected complete reference snapshot contains a foreign or invalid row.");
             PayrollReferenceInformation.ValidateSnapshot(row.Snapshot,row.Binding,row.Binding.Field);
         }
-        var selected=manifest.Employees.SingleOrDefault(row=>row.Binding.Scope.EmployeeId==employeeId)
-            ??throw new InvalidOperationException("The requested employee is outside this complete manifested payroll roster.");
-        return new(PayrollReferenceStatus.Resolved,manifest.Request.SourceInfoColumn,manifest.Label,PayrollReferenceUnit.Amount,selected.Snapshot.Value,ReferenceHash(manifest));
+        var savedEmployees = manifest.Employees.ToDictionary(row => row.Binding.Scope.EmployeeId);
+        var manifestHash = ReferenceHash(manifest);
+        return employeeIds.ToDictionary(id => id, id => new PayrollReferenceInformationOverride(
+            PayrollReferenceStatus.Resolved, manifest.Request.SourceInfoColumn, manifest.Label, PayrollReferenceUnit.Amount,
+            (savedEmployees.GetValueOrDefault(id) ?? throw new InvalidOperationException("The requested employee is outside this complete manifested payroll roster.")).Snapshot.Value,
+            manifestHash));
     }
 }

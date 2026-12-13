@@ -176,6 +176,7 @@ builder.Services.AddSingleton<BrandedOfferPdfService>();
 builder.Services.AddSingleton<RecruitmentTalentRepository>();
 builder.Services.AddSingleton<RecruitmentFormRepository>();
 builder.Services.AddSingleton<RecruitmentPipelineRepository>();
+builder.Services.AddScoped<RecruitmentQuickRepository>();
 builder.Services.AddSingleton<RecruitmentCandidateActionRepository>();
 builder.Services.AddSingleton<RecruitmentCaseRepository>();
 builder.Services.AddHttpContextAccessor();
@@ -2219,7 +2220,7 @@ app.MapPost("/api/recruitment/application-scores/{id:long}/override", async (Rec
     if (!HasPermission(context, "recruitment.manage") && !HasPermission(context, "settings.manage")) return Results.StatusCode(403);
     var user = CurrentUser(context);
     var (row, error) = await repository.OverrideScoreAsync(id, request, user);
-    if (row is not null) await ApplyAtsSelectionAsync(row.ApplicationId, user, pipelines, actions, candidateActions, hiringCases, true, true);
+    if (row is not null && !request.KeepCurrentStage) await ApplyAtsSelectionAsync(row.ApplicationId, user, pipelines, actions, candidateActions, hiringCases, true, true);
     return row is null ? Results.BadRequest(new { error }) : Results.Ok(row);
 });
 app.MapPost("/api/recruitment/applications/{id:long}/global-talent-pool", async (RecruitmentTalentRepository repository, long id, HttpContext context) =>
@@ -2803,6 +2804,7 @@ app.MapImportedRecruitmentJourneys(CurrentUser);
 RecruitmentRosterSetupEndpoints.Map(app, CurrentUser);
 app.MapAgenticSuggestions(CurrentUser);
 app.MapAssistantRecruitmentPipeline(CurrentUser);
+app.MapQuickRecruitment(CurrentUser);
 RecruitmentClientConfigurationEndpoints.Map(app, CurrentUser);
 RecruitmentJoiningEndpoints.Map(app, CurrentUser, async (context, applicationId, decision, user) =>
     await ApplyRecruitmentDecisionAsync(applicationId, decision, user,
@@ -5038,6 +5040,16 @@ app.MapGet("/api/employees/clients", async (EmployeeRepository repository, HttpC
 .WithName("GetEmployeeDirectoryClients")
 .WithOpenApi();
 
+app.MapGet("/api/employees/directory", async (EmployeeRepository repository, HttpContext context, int clientId) =>
+{
+    if (clientId <= 0) return Results.BadRequest(new { error = "Select a client." });
+    if (!CanReadEmployeeDirectory(context) || !SelectedClientAccess.Allows(CurrentUser(context), clientId)
+        || !CanAccessClient(context, clientId)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+    return Results.Ok(await repository.GetAsync(clientId));
+})
+.WithName("GetEmployeeDirectory")
+.WithOpenApi();
+
 app.MapGet("/api/employees", async (EmployeeRepository repository, HttpContext context, bool? lookup) =>
     CanReadEmployeeDirectory(context)
         ? lookup == true ? Results.Ok(await repository.GetSettingsReferencesAsync(CurrentUser(context).ClientId))
@@ -5145,6 +5157,18 @@ app.MapPost("/api/employees/actions", async (EmployeeRepository repository, Empl
 })
 .WithName("ProcessEmployeeAction")
 .WithOpenApi();
+
+app.MapPost("/api/employees/{id:int}/active-status", async (EmployeeRepository repository, int id, SetEmployeeActiveStatusRequest request, HttpContext context) =>
+{
+    if (!HasPermission(context, "employees.manage") || !CanAccessClient(context, request.ClientId)) return Results.StatusCode(403);
+    if (request.ClientId <= 0 || request.IsActive is not bool isActive) return Results.BadRequest(new { error = "Select an employee and an active status." });
+    try
+    {
+        return await repository.SetActiveStatusAsync(id, request.ClientId, isActive, CurrentUser(context).Email)
+            ? Results.Ok(new { isActive }) : Results.NotFound(new { error = "Employee not found for this client." });
+    }
+    catch (InvalidOperationException error) { return Results.BadRequest(new { error = error.Message }); }
+}).WithName("SetEmployeeActiveStatus");
 
 app.MapEmployeeRosterReconciliation();
 app.MapEmployeeBulkDelete();
@@ -5372,34 +5396,47 @@ app.MapGet("/api/pay-runs/{id:int}/payslips/{employeeId:int}", async (PayRunRepo
     return document is null ? Results.NotFound() : Results.Ok(document);
 }).WithName("GetRegisterPayslip").WithOpenApi();
 
-app.MapGet("/api/pay-runs/{id:int}/location-payslips", async (PayRunRepository repository, EssMssRepository payslips,
-    int id, int? workLocationId, HttpContext context) =>
+app.MapGet("/api/pay-runs/{id:int}/location-payslips", async (ISelectedClientOwnershipLookup ownership, EssMssRepository payslips,
+    int id, int? workLocationId, bool? summaryOnly, HttpContext context) =>
 {
     if (!CanViewPayslipRegister(context)) return Results.StatusCode(403);
-    var run = await repository.GetAsync(id);
-    if (run is null) return Results.NotFound();
-    if (!CanAccessClient(context, run.ClientId)) return Results.StatusCode(403);
-    try { return Results.Ok(await payslips.GetLocationPayslipDocumentsAsync(run.ClientId, id, workLocationId ?? 0)); }
+    var owner = await ownership.ClientIdAsync(new("payrun", id.ToString()), context.RequestAborted);
+    if (owner is not int clientId) return Results.NotFound();
+    if (!CanAccessClient(context, clientId)) return Results.StatusCode(403);
+    try
+    {
+        if (summaryOnly == true) return Results.Ok(await payslips.GetLocationPayslipSummariesAsync(clientId, id, workLocationId ?? 0));
+        return Results.Ok(await payslips.GetLocationPayslipDocumentsAsync(clientId, id, workLocationId ?? 0));
+    }
     catch (InvalidOperationException error) { return Results.BadRequest(new { error = error.Message }); }
 }).WithName("GetLocationPayslips").WithOpenApi();
 
-app.MapGet("/api/pay-runs/{id:int}/location-payslips/pdf", async (PayRunRepository repository, EssMssRepository payslips,
-    ExcelPayslipPdfService pdf, int id, int? workLocationId, HttpContext context) =>
+app.MapGet("/api/pay-runs/{id:int}/location-payslips/pdf", (ISelectedClientOwnershipLookup ownership, PayslipDesignRepository designs,
+    int id, int? workLocationId, HttpContext context) =>
+    RenderLocationPayslipPdfAsync(ownership, designs, context, id, workLocationId ?? 0))
+    .WithName("GetLocationPayslipsPdf").WithOpenApi();
+
+app.MapGet("/api/pay-runs/{id:int}/location-payslips/part-pdf", (ISelectedClientOwnershipLookup ownership, PayslipDesignRepository designs,
+    int id, int? workLocationId, int employeeId, string partKey, HttpContext context) =>
+    RenderLocationPayslipPdfAsync(ownership, designs, context, id, workLocationId ?? 0, employeeId, partKey))
+    .WithName("GetLocationPayslipPartPdf").WithOpenApi();
+
+static async Task<IResult> RenderLocationPayslipPdfAsync(ISelectedClientOwnershipLookup ownership, PayslipDesignRepository designs,
+    HttpContext context, int id, int workLocationId, int? employeeId = null, string? partKey = null)
 {
     if (!CanViewPayslipRegister(context)) return Results.StatusCode(403);
-    var run = await repository.GetAsync(id);
-    if (run is null) return Results.NotFound();
-    if (!CanAccessClient(context, run.ClientId)) return Results.StatusCode(403);
+    var owner = await ownership.ClientIdAsync(new("payrun", id.ToString()), context.RequestAborted);
+    if (owner is not int clientId) return Results.NotFound();
+    if (!CanAccessClient(context, clientId)) return Results.StatusCode(403);
     try
     {
-        var documents = await payslips.GetLocationPayslipDocumentsAsync(run.ClientId, id, workLocationId ?? 0);
-        if (documents.Count == 0) return Results.BadRequest(new { error = "No saved slips belong to this payroll/location." });
-        var batch = new ExcelPayslipBatch { ClientId = run.ClientId, ClientName = run.ClientName + (run.Status is "Draft" or "Pending Approval" ? " — DRAFT" : ""),
-            Month = run.PayPeriod, Rows = documents.Select(d => d.PrintSnapshot).ToList() };
-        return Results.File(pdf.Create(batch, batch.Rows, includeSeal: false, amountDecimalPlaces: 2), "application/pdf", $"payroll-{id}-{run.PayPeriod}-locations.pdf");
+        var result = await designs.CreateLocationPdfAsync(clientId, id, workLocationId, employeeId, partKey);
+        if (result is not null) return Results.File(result.Bytes, "application/pdf", result.FileName);
+        var error = new { error = "No saved slips belong to this payroll/location selection." };
+        return employeeId.HasValue ? Results.NotFound(error) : Results.BadRequest(error);
     }
     catch (InvalidOperationException error) { return Results.BadRequest(new { error = error.Message }); }
-}).WithName("GetLocationPayslipsPdf").WithOpenApi();
+}
 
 app.MapPost("/api/pay-runs/{id:int}/payslips/send", async (PayRunRepository repository, EssMssRepository payslips, NotificationRepository notifications, int id, SendPayslipsRequest request, HttpContext context) =>
 {
@@ -5748,7 +5785,7 @@ app.MapPost("/api/pay-runs/{id:int}/restart", async (PayRunRepository repository
     var actor = CurrentUser(context);
     try
     {
-        var payRun = await repository.RestartAsync(id, existing.ClientId, actor.Id, actor.Email, HasPermission(context, "payroll.approve"));
+        var payRun = await repository.RestartAsync(id, existing.ClientId, actor.Id, HasPermission(context, "payroll.approve"));
         return payRun is null ? Results.NotFound(new { error = "Pay run not found." }) : Results.Ok(payRun);
     }
     catch (UnauthorizedAccessException error) { return Results.Json(new { error = error.Message }, statusCode: StatusCodes.Status403Forbidden); }
@@ -5771,6 +5808,22 @@ app.MapPost("/api/pay-runs/{id:int}/payments", async (PayRunRepository repositor
 })
 .WithName("RecordPayRunPayments")
 .WithOpenApi();
+
+app.MapPut("/api/pay-runs/{id:int}/planned-payment-date", async (PayRunRepository repository, int id,
+    UpdatePlannedPaymentDateRequest request, HttpContext context) =>
+{
+    var actor = CurrentUser(context);
+    if (actor.Id <= 0 || !actor.IsActive || actor.MustChangePassword || !HasPermission(context, "payroll.payments"))
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+    try
+    {
+        var result = await repository.UpdatePlannedPaymentDateAsync(id, actor, request.PlannedPaymentDate, context.RequestAborted);
+        return result is null ? Results.NotFound(new { error = "Pay run not found." }) : Results.Ok(result);
+    }
+    catch (UnauthorizedAccessException) { return Results.StatusCode(StatusCodes.Status403Forbidden); }
+    catch (ArgumentOutOfRangeException) { return Results.BadRequest(new { error = "Choose a planned payment date on or after the start of the pay period." }); }
+    catch (InvalidOperationException error) { return Results.Conflict(new { error = error.Message }); }
+}).WithName("UpdatePayRunPlannedPaymentDate").WithOpenApi();
 
 app.MapGet("/api/pay-runs/{id:int}/export", async (PayRunRepository repository, int id, HttpContext context) =>
 {

@@ -21,7 +21,7 @@ public partial class PayRunRepository
     public Task<PayRun?> ProcessSelectedRunAsync(int id, SelectedPayRunProcessingRequest request, string actor) =>
         SelectedPayRunGate.RunAsync(id, () => ProcessQueuedRunCoreAsync(id, actor, request));
 
-    private async Task<SelectedRunState?> ReadSelectedRunStateAsync(MySqlConnection connection, MySqlTransaction? transaction,
+    private async Task<SelectedRunState?> ReadSelectedRunStateAsync(MySqlConnection connection, MySqlTransaction transaction,
         int id, int clientId, string payPeriod, bool lockRows)
     {
         // GET preview performs SELECTs only. POST repeats this under the existing same-run advisory lock
@@ -37,6 +37,11 @@ public partial class PayRunRepository
         var employees = ids.Length == 0 ? [] : (await connection.QueryAsync<SelectedPayRunEmployee>(
             "SELECT e.Id AS EmployeeId,e.EmployeeCode,CONCAT_WS(' ',e.FirstName,e.LastName) AS EmployeeName FROM employees e WHERE e.ClientId=@ClientId AND e.Id IN @Ids AND " + EmployeeEmploymentRules.EligibleInPolicyCycle("e", "@PayPeriod") + (lockRows ? " FOR UPDATE" : ""),
             new { ClientId = clientId, PayPeriod = payPeriod, Ids = ids }, transaction)).ToList();
+        if (request is not null && employees.Count > 0)
+        {
+            var eligible = await ReadPayrollEligibleIdsAsync(connection, transaction, request, employees.Select(employee => employee.EmployeeId).ToArray());
+            employees.RemoveAll(employee => !eligible.Contains(employee.EmployeeId));
+        }
         var covered = ids.Length == 0 ? [] : (await connection.QueryAsync<int>(@"
 SELECT DISTINCT pe.EmployeeId FROM payrunemployees pe JOIN payruns r ON r.Id=pe.PayRunId
 WHERE r.Id<>@Id AND r.ClientId=@ClientId AND r.PayPeriod=@PayPeriod AND r.RunType='Regular'

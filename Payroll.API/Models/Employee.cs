@@ -1,5 +1,7 @@
 namespace Payroll.API.Models;
 
+public sealed record SetEmployeeActiveStatusRequest(int ClientId, bool? IsActive);
+
 public class Employee
 {
     public string EmploymentStatus { get; set; } = "";

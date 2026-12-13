@@ -37,6 +37,7 @@ import { billingOnlySettings, canOpenReport, hasReportWorkspace } from './utils/
 import { assignedClients, isSelectedClientUser, isUnrestrictedClientAdmin } from './utils/clientAccess'
 import type { ReportDefinition, ReportingMenu } from './pages/ReportingPage'
 import RecruitmentPage, { recruitmentViews, type RecruitmentPageView, type RecruitmentRequestNavigation } from './pages/RecruitmentPage'
+import { permittedRecruitmentQSections } from './utils/recruitmentQMode'
 import RecruitmentOfferClientSelect from './components/RecruitmentOfferClientSelect'
 import { getJsonResult } from './services/apiClient'
 import MyProfilePage from './pages/MyProfilePage'
@@ -454,6 +455,7 @@ export default function SettingsApp() {
     if (destination === '/dashboard/excel-payslips') return excelAdminAccess && hasAnyPermission('reports.view', 'reports.payroll.view')
     return true
   }
+  const quickRecruitmentSections = permittedRecruitmentQSections(currentUser).filter(section => navigationVisible(section.path) && canUseDestination(section.path))
   const firstVisibleDestination = (moduleCode?: ModuleCode) => (moduleCode ? [moduleCode] : modules.map(module => module.code))
     .filter(code => canAccessModule(code)).flatMap(code => navigationVisibleRoutes(hiddenNavigationIds, `module:${code}`)).find(canUseDestination)
   const visibleModules = modules.filter(module => canAccessModule(module.code) && navigationVisibleRoutes(hiddenNavigationIds, `module:${module.code}`).some(canUseDestination))
@@ -1001,7 +1003,7 @@ export default function SettingsApp() {
     if (mainModule === 'LeaveAttendance') return <PayrollAttendancePage />
     if (mainModule === 'Payroll') return isPayHistory ? <PayHistoryPage /> : payrollTab === 'Employee Tax Profile' ? hasAnyPermission('employees.view', 'employees.manage') ? <EmployeeTaxProfileManager /> : <div className="card">Employee tax profile access is not assigned to this login.</div> : payrollTab === 'Travel Advances' ? <TravelAdvancesPage /> : <PayrollPage key={payrollTab} mode={payrollTab === 'Adjustments' ? 'adjustments' : 'payrun'} runType={payrollTab === 'Off-cycle Run' ? 'Off-cycle Run' : 'Regular Run'} />
     if (mainModule === 'Employees') return employeeTab === 'Employee Communication' ? <EmployeeCommunicationPage /> : <EmployeePage view={(employeeTab === 'Org Structure' ? 'org' : 'master') as EmployeePageView} />
-    if (mainModule === 'TalentAcquisition') return <RecruitmentPage view={interviewOnly ? 'Interviews' : recruitmentView} onRequestNavigationChange={setRequestNavigation} />
+    if (mainModule === 'TalentAcquisition') return <RecruitmentPage view={interviewOnly ? 'Interviews' : recruitmentView} onRequestNavigationChange={setRequestNavigation} quickSections={quickRecruitmentSections} />
     if (mainModule === 'Reports') return <ReportingPage activeMenu={reportingTab} activeReport={reportingReport} />
     if (mainModule === 'Workflows') return <WorkflowPage activeMenu={hasAnyPermission('workflow.manage') ? workflowTab : 'API Catalog'} />
     if (billingOnly || (billingSettingsRoute && canManageBilling)) return billingChild === billingSettingsPages[1]
@@ -1019,6 +1021,10 @@ export default function SettingsApp() {
       : <Select aria-label="Assigned client" style={{ width: 280, maxWidth: '100%' }} value={session?.activeClientId || undefined} placeholder="Select assigned client" loading={assignedClientLoading} disabled={!assignedClientOptions.length} {...clientSelectProps(assignedClientOptions.map(clientChoice))} onChange={value => { if (!session?.selectClient(value)) void message.info('Wait for the current save or upload to finish before switching clients.') }} />
     : clientScopedAdmin && scopedClient ? <span className="scoped-client-chip" data-testid="scoped-client-chip"><ClientOptionLabel choice={clientChoice(scopedClient)} selected /></span> : undefined
   const shellClassName = ['hrms-shell', navOpen ? '' : 'rail-collapsed', appDrawerOpen ? 'drawer-open' : '', mobileShell && navOpen ? 'mobile-nav-open' : ''].filter(Boolean).join(' ')
+
+  if (routeModule === 'TalentAcquisition' && recruitmentQuery.get('q') === '1' && quickRecruitmentSections.some(section => section.path === routeLocation.pathname)) {
+    return <ClientMetadataProvider><RecruitmentPage view={recruitmentView} quickSections={quickRecruitmentSections} canViewQuickTasks={canUseDestination('/tasks')} /></ClientMetadataProvider>
+  }
 
   return <AgenticModeProvider><PayrollAgenticProvider enabled={!showMyTasks && !isProfile && ['Settings', 'Employees', 'LeaveAttendance', 'Payroll'].includes(mainModule)}><ClientMetadataProvider><div className={shellClassName}>
     <MailAutomationProvider enabled={!selectedClientAccess && Boolean(currentUser?.permissions.includes('settings.manage'))} />

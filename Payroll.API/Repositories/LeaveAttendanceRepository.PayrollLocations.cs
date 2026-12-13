@@ -111,10 +111,11 @@ ORDER BY pay_period DESC,source_part_key", new { ClientId = clientId, Ids = lega
         var inputs = !storage || legacyLocationIds.Length == 0 ? [] : (await db.QueryAsync<LocationAttendanceSavedInput>(@"SELECT employee_id EmployeeId,
 part_key PartKey,payroll_days PayrollDays,present_days PresentDays,payable_days PayableDays FROM payroll_location_attendance_inputs
 WHERE client_id=@ClientId AND pay_period=@Month AND employee_id IN @EmployeeIds", new { ClientId = clientId, Month = month, EmployeeIds = legacyLocationIds }, tx)).ToList();
-        var locks = ids.Length == 0 ? [] : (await db.QueryAsync<LocationAttendanceLock>(@"SELECT p.EmployeeId,r.Id PayRunId FROM payrunemployees p
+        var savedRuns = ids.Length == 0 ? new Dictionary<int, int>() : (await db.QueryAsync<LocationAttendanceLock>(@"SELECT p.EmployeeId,MAX(r.Id) PayRunId FROM payrunemployees p
 JOIN payruns r ON r.Id=p.PayRunId WHERE r.ClientId=@ClientId AND r.PayPeriod=@Month AND r.RunType='Regular'
-AND r.Status IN ('Draft','Pending Approval','Approved','Partially Paid','Paid','AwaitingProcessing','Queued','Processing')
-AND p.IsSkipped=FALSE AND p.EmployeeId IN @Ids", new { ClientId = clientId, Month = month, Ids = ids }, tx)).ToList();
+AND r.Status IN ('Draft','Pending Approval','Approved','Partially Paid','Paid')
+AND p.IsSkipped=FALSE AND p.EmployeeId IN @Ids GROUP BY p.EmployeeId",
+            new { ClientId = clientId, Month = month, Ids = ids }, tx)).ToDictionary(row => row.EmployeeId, row => row.PayRunId);
         var running = await db.ExecuteScalarAsync<int?>(@"SELECT Id FROM payruns WHERE ClientId=@ClientId AND PayPeriod=@Month
 AND RunType='Regular' AND Status IN ('AwaitingProcessing','Queued','Processing') ORDER BY Id DESC LIMIT 1", new { ClientId = clientId, Month = month }, tx);
         var setupJson = await PayrollDataTableStore.GetSetupJsonAsync(db, tx);
@@ -153,6 +154,7 @@ AND RunType='Regular' AND Status IN ('AwaitingProcessing','Queued','Processing')
             var monthlyDays = PayrollLocationAttendanceTemplates.ResolveMonthlyDays(e.HasMonthlyAttendance, effectiveDays,
                 useDefaultCycle && e.WorkingDays > 0 ? effectiveDays : e.WorkingDays, e.PresentDays, e.PayableDays);
             var monthly = monthlyDays.PayrollDays;
+            int? savedPayRunId = savedRuns.TryGetValue(e.EmployeeId, out var runId) ? runId : null;
             if (usesEmployeePolicy || assigned.Count == 0) Add(null, null);
             else if (parts.Count > 0) foreach (var part in parts) Add(assignments.SingleOrDefault(a => a.Id == part.AssignmentId), part);
             else foreach (var assignment in assigned) Add(assignment, null);
@@ -175,7 +177,7 @@ AND RunType='Regular' AND Status IN ('AwaitingProcessing','Queued','Processing')
                     PayrollDays = !native ? monthly : saved?.PayrollDays ?? (currentSource ? sourcePart!.PayrollDays : monthly), MonthlyPayrollDays = monthly,
                     PresentDays = !native ? monthlyDays.PresentDays : saved?.PresentDays ?? (currentSource ? sourcePart!.PresentDays : null),
                     PayableDays = !native ? monthlyDays.PayableDays : saved?.PayableDays ?? (currentSource ? sourcePart!.PayableDays : null),
-                    LockedPayRunId = running ?? locks.FirstOrDefault(l => l.EmployeeId == e.EmployeeId)?.PayRunId };
+                    LockedPayRunId = running ?? savedPayRunId, SavedPayRunId = savedPayRunId };
                 var template = ClientTemplate(row.TemplateId, usesEmployeePolicy);
                 if (row.WorkLocationId <= 0 || string.IsNullOrWhiteSpace(row.WorkLocationName)) row.Issue = "Review the employee's client Location Master mapping.";
                 if (template is null || template["active"]?.ToString().Equals("true", StringComparison.OrdinalIgnoreCase) != true)

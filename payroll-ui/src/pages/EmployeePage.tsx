@@ -1,6 +1,6 @@
 import { clientChoice } from '../components/ClientOption'
 import { usePayrollAgenticPage, usePayrollNativeTool, usePayrollNativeState } from '../components/agentic/PayrollAgenticBridge'
-import { isGlobalSuperAdmin, isUnrestrictedClientAdmin } from '../utils/clientAccess'
+import { isGlobalSuperAdmin, isSelectedClientUser, isUnrestrictedClientAdmin } from '../utils/clientAccess'
 import EmployeeResignationAction from '../components/EmployeeResignationAction'
 import EmployeeBulkSelectionAction, { type EmployeeBulkSelectionKind } from '../components/EmployeeBulkSelectionAction'
 import EmployeeRosterReconciliation from '../components/EmployeeRosterReconciliation'
@@ -36,9 +36,9 @@ import PayrollScopeSelect, { type PayrollScopeOption } from '../components/Payro
 import { employeeClientOptions } from '../utils/employeeClientOptions'
 import { useToast } from '../components/ToastProvider'
 import { employee0, setup0 } from '../data/payrollDefaults'
-import { getEmployeeDirectoryClients, getEmployeeDirectoryResult } from '../services/payrollService'
+import { getEmployeeDirectoryClients, getEmployeeDirectoryResult, type EmployeeDirectoryClient } from '../services/payrollService'
 import { notifyEmployeeMasterSaved, onEmployeeMasterSaved } from '../services/employeeMasterChanges'
-import { getDropdowns, getEmployeeInfotypes, getEmployeeManagerUsers, getSetup, getWorkLocations, getWorkLocationsResult, preflightEmployeeImport, processEmployeeAction, saveEmployee as persistEmployee, updateEmployeeCode, startEmployeeImport, type EmployeeImportDecision, type EmployeeImportPreflight } from '../services/settingsService'
+import { getDropdowns, getEmployeeInfotypes, getEmployeeManagerUsers, getSetup, getWorkLocations, getWorkLocationsResult, preflightEmployeeImport, processEmployeeAction, saveEmployee as persistEmployee, setEmployeeActiveStatus, updateEmployeeCode, startEmployeeImport, type EmployeeImportDecision, type EmployeeImportPreflight } from '../services/settingsService'
 import type { Client, Component, Drop, Employee, EmployeeActionRequest, EmployeeInfotypeRecord, EmployeePaymentDetails, EmployeePersonalDetails, Setup, Structure, WorkLocation, WorkflowApprover } from '../types/payroll'
 import { calculateSalaryDetails, calculateSalaryJson, calculateSalaryTotals, canOverrideSalaryComponent, hasDailyRateComponents, money } from '../utils/salary'
 import { usesEmployeeCategoryFormula } from '../utils/employeeSkillFormula'
@@ -94,7 +94,11 @@ const employeeInfotypes = [
 ] as const
 type EmployeeInfotypeCode = typeof employeeInfotypes[number]['code']
 type EmployeeEditorReferences = { setup: Setup; dropdowns: Drop[]; managers: WorkflowApprover[]; locations: WorkLocation[] }
-type EmployeeDirectoryReads = { clients: Client[]; employees: Awaited<ReturnType<typeof getEmployeeDirectoryResult>>; locations: WorkLocation[] }
+type ScopedEmployeeRead = { clientId: number; result: Awaited<ReturnType<typeof getEmployeeDirectoryResult>> }
+type EmployeeDirectoryReads = { clients: EmployeeDirectoryClient[]; employees: ScopedEmployeeRead | null; locations: WorkLocation[] }
+type LoadedEmployeeDirectory = { scope: string; clientId: number; rows: Employee[]; error: string }
+const noClients: EmployeeDirectoryClient[] = []
+const noEmployees: Employee[] = []
 const personal0 = employee0.personalDetails
 const payment0 = employee0.paymentDetails
 
@@ -109,18 +113,19 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
     && session.user.roles.some(role => role.toLowerCase() === 'super_admin')
     && ['employees.manage', 'payroll.approve', 'payroll.payments'].every(permission => session.user.permissions.includes(permission))
   const scopedClientId = Number(session?.user.clientId || 0)
-  const clientScoped = scopedClientId > 0 && !session?.user.permissions.includes('security.manage')
+  const clientScoped = isSelectedClientUser(session?.user) || (scopedClientId > 0 && !session?.user.permissions.includes('security.manage'))
   const dataScope = `${session?.user.id || 0}:${session?.user.clientAccessMode || ''}:${scopedClientId}:${clientScoped}:${session?.user.assignedClientIds?.join(',') || ''}`
   const currentDataScope = useRef(dataScope); currentDataScope.current = dataScope
   const pageReads = useRef<{ scope: string; loader: ReturnType<typeof createEmployeePageLoader<EmployeeDirectoryReads, EmployeeEditorReferences>> } | null>(null)
   const locationRead = useRef<{ scope: string; promise: Promise<WorkLocation[]> } | null>(null)
+  const employeeRead = useRef<AbortController | null>(null)
   const editorGeneration = useRef(0)
-  const [clients, setClients] = useState<Client[]>([]), [locations, setLocations] = useState<WorkLocation[]>([]), [drops, setDrops] = useState<Drop[]>([]), [setup, setSetup] = useState<Setup>(setup0), [managerUsers, setManagerUsers] = useState<WorkflowApprover[]>([])
-  const [employees, setEmployees] = useState<Employee[]>([]), [employee, setEmployee] = useState(employee0), [employeeInfotype, setEmployeeInfotype] = useState<EmployeeInfotypeCode>('0001')
-  const rosterRef = useRef(employees); rosterRef.current = employees
+  const [clientDirectory, setClientDirectory] = useState<{ scope: string; rows: EmployeeDirectoryClient[] } | null>(null)
+  const clients = clientDirectory?.scope === dataScope ? clientDirectory.rows : noClients
+  const [locations, setLocations] = useState<WorkLocation[]>([]), [drops, setDrops] = useState<Drop[]>([]), [setup, setSetup] = useState<Setup>(setup0), [managerUsers, setManagerUsers] = useState<WorkflowApprover[]>([])
+  const [directory, setDirectory] = useState<LoadedEmployeeDirectory | null>(null)
+  const [employee, setEmployee] = useState(employee0), [employeeInfotype, setEmployeeInfotype] = useState<EmployeeInfotypeCode>('0001')
   const editorRosterTemplate = useRef('')
-  const [directoryLoaded, setDirectoryLoaded] = useState(false)
-  const [directoryError, setDirectoryError] = useState('')
   const [savedEmployee, setSavedEmployee] = useState<Employee | null>(null)
   const [savingEmployee, setSavingEmployee] = useState(false)
   const [saveError, setSaveError] = useState('')
@@ -150,9 +155,18 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
   const linkedRelation = searchParams.get('employeeLink') || ''
   const linkedManagerUserIds = new Set((searchParams.get('managerUserIds') || '').split(',').map(Number).filter(id => id > 0))
   const [savedClient, setClientFilter] = useSessionPreference((assistant ? 'employees.assistant:' : 'employees.ui:') + session?.user.id + ':client', 0)
-  useEffect(() => { const id = Number(searchParams.get('clientId')); if (!assistant && !fromDashboard && clients.some(client => client.id === id) && (!clientScoped || id === scopedClientId)) setClientFilter(id) }, [searchParams, clients, clientScoped, scopedClientId, fromDashboard, !!assistant])
-  const clientFilter = assistant?.clientId || (clientScoped ? scopedClientId : fromDashboard || fromEmployeeLinks ? Number(searchParams.get('clientId') || 0) : savedClient)
+  const linkedClientId = Number(searchParams.get('clientId') || 0)
+  const requestedClientId = searchParams.has('clientId') || fromDashboard || fromEmployeeLinks ? linkedClientId : savedClient
+  const clientFilter = clientScoped ? scopedClientId : assistant?.clientId || (clients.some(client => client.id === requestedClientId) ? requestedClientId : 0)
+  useEffect(() => {
+    if (!assistant && !fromDashboard && linkedClientId > 0 && linkedClientId === clientFilter) setClientFilter(linkedClientId)
+  }, [assistant, fromDashboard, linkedClientId, clientFilter, setClientFilter])
   const currentClientFilter = useRef(clientFilter); currentClientFilter.current = clientFilter
+  const currentDirectory = directory?.scope === dataScope && directory.clientId === clientFilter ? directory : null
+  const employees = currentDirectory?.rows ?? noEmployees
+  const rosterRef = useRef(employees); rosterRef.current = employees
+  const directoryLoaded = currentDirectory !== null
+  const directoryError = currentDirectory?.error ?? ''
   useEffect(() => { setDeleteTarget(null); setResignTarget(null) }, [dataScope, clientFilter])
   useEffect(() => {
     let active = true; setFieldExchange(emptyEmployeeFields); setFieldError('')
@@ -251,15 +265,28 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
     if (pageReads.current?.scope === dataScope) return pageReads.current.loader
     pageReads.current?.loader.dispose()
     const loader = createEmployeePageLoader<EmployeeDirectoryReads, EmployeeEditorReferences>({
-      clients: getEmployeeDirectoryClients, employees: () => getEmployeeDirectoryResult({ loader: false }),
+      clients: getEmployeeDirectoryClients,
+      employees: async () => {
+        const clientId = currentClientFilter.current
+        if (!clientId) return null
+        employeeRead.current?.abort()
+        const controller = new AbortController()
+        employeeRead.current = controller
+        const result = await getEmployeeDirectoryResult(clientId, controller.signal)
+        return controller.signal.aborted ? null : { clientId, result }
+      },
       locations: () => {
         const promise = getWorkLocations(); locationRead.current = { scope: dataScope, promise }; return promise
       },
     }, {
-      clients: rows => { setClients(rows); if (clientScoped) setClientFilter(scopedClientId) },
-      employees: result => {
-        setEmployees(result.data.map(normalizeEmployeeDetails)); setDirectoryLoaded(true)
-        setDirectoryError(result.ok ? '' : result.error || 'Unable to load the employee directory.')
+      clients: rows => setClientDirectory({ scope: dataScope, rows }),
+      employees: read => {
+        if (!read || read.clientId !== currentClientFilter.current || dataScope !== currentDataScope.current) return
+        const { clientId, result } = read
+        const valid = result.ok && Array.isArray(result.data)
+        setDirectory({ scope: dataScope, clientId,
+          rows: valid ? result.data.filter(row => row.clientId === clientId).map(normalizeEmployeeDetails) : noEmployees,
+          error: valid ? '' : result.error || 'Unable to load the employee directory.' })
       }, locations: setLocations,
     }, async () => {
       const [dropdowns, rawSetup, managers, editorLocations] = await Promise.all([
@@ -273,24 +300,39 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
   }
   // Employee mutations do not change client identities or work locations.
   // Refresh only the roster and retain the already available selector options.
-  const load = () => readers()?.load(['employees']) ?? Promise.resolve()
-  useEffect(() => onEmployeeMasterSaved(clientFilter, change => {
+  const load = () => clientFilter > 0 && clientFilter === currentClientFilter.current
+    ? readers()?.load(['employees']) ?? Promise.resolve() : Promise.resolve()
+  useEffect(() => clientFilter > 0 ? onEmployeeMasterSaved(clientFilter, change => {
     if (change?.reportingManagersChanged) {
       readers()?.invalidateEditor()
       if (modalOpen) void editorReferences()
     }
     void load()
-  }), [dataScope, clientFilter, modalOpen])
+  }) : undefined, [dataScope, clientFilter, modalOpen])
   const editorReferences = async () => {
     try { const refs = await readers()?.editor(); return currentDataScope.current === dataScope ? refs : undefined }
     catch (error) { if (currentDataScope.current === dataScope) notify(error instanceof Error ? error.message : 'Unable to load employee settings.', 'error'); return undefined }
   }
   useEffect(() => {
-    setClients([]); setEmployees([]); setDirectoryLoaded(false); setDirectoryError(''); setLocations([]); setDrops([]); setManagerUsers([]); setSetup(setup0)
-    const current = readers(); void current?.load()
+    setLocations([]); setDrops([]); setManagerUsers([]); setSetup(setup0)
+    const current = readers(); void current?.load(['clients', 'locations'])
     return () => { current?.dispose(); if (pageReads.current?.loader === current) pageReads.current = null }
   }, [dataScope])
-  const changeClientFilter = (id: number) => { if (assistant) return; setClientFilter(id); if (fromDashboard || fromEmployeeLinks) setSearchParams(id ? { clientId: String(id) } : {}) }
+  useEffect(() => {
+    setDirectory(current => current?.scope === dataScope && current.clientId === clientFilter ? current : null)
+    void load()
+    return () => { employeeRead.current?.abort(); employeeRead.current = null }
+  }, [dataScope, clientFilter])
+  const changeClientFilter = (id: number) => {
+    if (assistant) return
+    setClientFilter(id)
+    if (fromEmployeeLinks) setSearchParams(id ? { clientId: String(id) } : {})
+    else if (fromDashboard || searchParams.has('clientId')) {
+      const next = new URLSearchParams(searchParams)
+      next.set('clientId', String(id))
+      setSearchParams(next)
+    }
+  }
   const calcSalary = (ctc: number, salaryStructure = chosenStructure, overrides: Record<string, string | number> = {}, sourceSetup = setup, category = employee.personalDetails.skillCategory) => calculateSalaryJson(ctc, sourceSetup.salaryComponents, salaryStructure, overrides, { skillCategory: category })
   const withSalary = (row: Employee, salaryJson: string): Employee => ({ ...row, salaryJson, salaryComponents: numberRecord(salaryJson) })
   const inferSalaryOverrides = (row: Employee, salaryStructure?: Structure, sourceSetup = setup) => {
@@ -461,7 +503,8 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
         notify('Employee created. Add the configured documents now.', 'success')
         void loadEmployeeHistory(saved.id)
       } else {
-        if (editedCode) setEmployees(rows => rows.map(row => row.id === employee.id && row.clientId === employee.clientId ? { ...row, employeeCode: code } : row))
+        if (editedCode) setDirectory(current => current?.scope === dataScope && current.clientId === employee.clientId
+          ? { ...current, rows: current.rows.map(row => row.id === employee.id ? { ...row, employeeCode: code } : row) } : current)
         closeModal()
         notify(editedCode ? `Employee code updated to ${code}.` : 'Employee updated successfully.', 'success')
       }
@@ -728,28 +771,31 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
     setPreview({ open: true, title: employeePreviewSource.reconcile ? 'Employee Sanitization · Working preview' : 'Employee bulk upload preview', fileName: resolvedFile.name, headers: data.headers, rows: data.rows, issues: [...clientIssues, ...data.issues], sheets: data.sheets, columnMeta: mappedPreviewColumns })
     setEmployeePreviewSource({ ...employeePreviewSource, sheets: data.sourceSheets, fileName: resolvedFile.name })
   }
-  const visibleEmployees = useMemo(() => employees.filter(row => (fromEmployeeLinks ? Number(row.id) === linkedEmployeeId : row.isActive || !fromDashboard && !!row.lastWorkingDate) && (!clientFilter || row.clientId === clientFilter) && (!fromDashboard || matchesWorkforce(row, searchParams, locations))), [employees, clientFilter, fromDashboard, fromEmployeeLinks, linkedEmployeeId, searchParams, locations])
+  const visibleEmployees = useMemo(() => employees.filter(row => (fromEmployeeLinks ? Number(row.id) === linkedEmployeeId : !fromDashboard || row.isActive) && (!fromDashboard || matchesWorkforce(row, searchParams, locations))), [employees, fromDashboard, fromEmployeeLinks, linkedEmployeeId, searchParams, locations])
   const linkedEmployee = employees.find(row => Number(row.id) === linkedEmployeeId)
   const linkedEmployeeLabel = linkedEmployee ? `${linkedEmployee.firstName} ${linkedEmployee.lastName} / ${linkedEmployee.employeeCode}` : `Employee #${linkedEmployeeId}`
-  const linkedOrgEmployees = fromEmployeeLinks ? employees.filter(row => row.isActive && (!clientFilter || row.clientId === clientFilter)
+  const linkedOrgEmployees = fromEmployeeLinks ? employees.filter(row => row.isActive
     && (linkedRelation === 'manager-users' ? linkedManagerUserIds.has(Number(row.reportingManagerUserId)) : Number(row.reportingManagerId) === linkedEmployeeId)) : employees.filter(row => row.isActive)
-  const clientScopeOptions = useMemo(() => employeeClientOptions(clients, employees, !directoryLoaded), [clients, employees, directoryLoaded])
+  const loadedClientId = directoryLoaded && !directoryError ? clientFilter : undefined
+  const clientScopeOptions = useMemo(() => employeeClientOptions(clients, employees, { loadedClientId, includeAll: view === 'org' }), [clients, employees, loadedClientId, view])
   usePayrollAgenticPage({ clientId: clientFilter, task: 'employees', onClientChange: changeClientFilter, refresh: () => { void load() } })
   useEffect(() => {
-    if (!assistant || !assistant.action || !directoryLoaded || assistantAction.current) return
+    if (!assistant || !assistant.action || !directoryLoaded || directoryError || assistantAction.current) return
     assistantAction.current = `${assistant.clientId}:${assistant.action}`
     openSalaryTools(assistant.action, employees.filter(row => row.clientId === assistant.clientId && row.isActive))
-  }, [assistant?.clientId, assistant?.action, directoryLoaded])
+  }, [assistant?.clientId, assistant?.action, directoryLoaded, directoryError])
 
   return <section className={`employee-master${view === 'master' ? ' employee-record-page' : ' employee-org-workspace'}`}>
     {!clientScoped && !assistant && <PageHeaderPortal slot="employees-client-controls">
-      <div data-testid="employee-client-filter"><PayrollScopeSelect ariaLabel={view === 'org' ? 'Organization chart client' : 'Employee Master client'} value={clientFilter} onChange={value => changeClientFilter(Number(value))} options={clientScopeOptions} /></div>
+      <div data-testid="employee-client-filter"><PayrollScopeSelect ariaLabel={view === 'org' ? 'Organization chart client' : 'Employee Master client'} placeholder="Select a client" value={clientFilter} onChange={value => changeClientFilter(Number(value))} options={clientScopeOptions} /></div>
     </PageHeaderPortal>}
     {fieldError && <Alert type="error" showIcon message={fieldError} action={<Button onClick={() => setDocumentRevision(value => value + 1)}>Retry</Button>} />}
     {fromEmployeeLinks && view === 'org' && <div className="employee-dashboard-scope"><Tag color="blue">Linked reporting records: {linkedEmployeeLabel}</Tag><Button size="small" onClick={() => changeClientFilter(clientFilter)}>Show full organization</Button></div>}
-    {view === 'master' ? <EmployeeDirectory onEmployeesChanged={load} loadDetailsReferences={editorReferences} managers={managerUsers} components={setup.salaryComponents} fieldExchange={fieldExchange} configureFields={setFieldClient} onExcelExport={exportEmployees} documentRevision={documentRevision} clients={clients} clientScopeOptions={clientScopeOptions} locations={locations} employees={visibleEmployees} clientFilter={clientFilter} dashboardKey={fromDashboard || fromEmployeeLinks ? route.key : ''} referenceContext={fromEmployeeLinks} dashboardFilters={fromEmployeeLinks ? linkedEmployeeLabel : fromDashboard ? workforceFields.filter(key => searchParams.has(key)).map(key => searchParams.get(key)!).join(' / ') || 'All active employees' : ''} clearDashboard={() => { setClientFilter(clientFilter); setSearchParams({}) }} onNew={newEmployee} onEdit={editEmployee} onDelete={deleteEmployee} onResign={setResignTarget} onDownloadTemplate={downloadTemplate} onBulkTool={openSalaryTools} onApplySalaryRevision={canApplySalaryRevision ? () => setSalaryRevisionClient(clientFilter) : undefined} /> : !directoryLoaded ? <div role="status" className="card"><Spin size="small" /> Loading employee directory…</div>
-      : directoryError ? <Alert type="error" showIcon message={directoryError} action={<Button onClick={() => { setDirectoryLoaded(false); void load() }}>Retry</Button>} />
-      : <EmployeeOrgStructure clients={clients} locations={locations} employees={linkedOrgEmployees} lookupEmployees={employees} reference={fromEmployeeLinks ? linkedEmployeeLabel : undefined} clientFilter={clientFilter} setClientFilter={changeClientFilter} />}
+    {clientFilter > 0 && !directoryLoaded && <div role="status" className="card"><Spin size="small" /> Loading employee directory…</div>}
+    {directoryError && <Alert type="error" showIcon message={directoryError} action={<Button onClick={() => { setDirectory(null); void load() }}>Retry</Button>} />}
+    {view === 'master' && !clientFilter && <div className="card">Select a client to view employees.</div>}
+    {view === 'master' && directoryLoaded && !directoryError && <EmployeeDirectory key={clientFilter} onEmployeesChanged={load} loadDetailsReferences={editorReferences} managers={managerUsers} components={setup.salaryComponents} fieldExchange={fieldExchange} configureFields={setFieldClient} onExcelExport={exportEmployees} documentRevision={documentRevision} clients={clients} clientScopeOptions={clientScopeOptions} locations={locations} employees={visibleEmployees} clientFilter={clientFilter} dashboardKey={fromDashboard || fromEmployeeLinks ? route.key : ''} referenceContext={fromEmployeeLinks} dashboardFilters={fromEmployeeLinks ? linkedEmployeeLabel : fromDashboard ? workforceFields.filter(key => searchParams.has(key)).map(key => searchParams.get(key)!).join(' / ') || 'All active employees' : ''} clearDashboard={() => { setClientFilter(clientFilter); setSearchParams({}) }} onNew={newEmployee} onEdit={editEmployee} onDelete={deleteEmployee} onResign={setResignTarget} onDownloadTemplate={downloadTemplate} onBulkTool={openSalaryTools} onApplySalaryRevision={canApplySalaryRevision ? () => setSalaryRevisionClient(clientFilter) : undefined} />}
+    {view === 'org' && (!clientFilter || directoryLoaded && !directoryError) && <EmployeeOrgStructure clients={clients} locations={locations} employees={linkedOrgEmployees} lookupEmployees={employees} reference={fromEmployeeLinks && clientFilter ? linkedEmployeeLabel : undefined} clientFilter={clientFilter} setClientFilter={changeClientFilter} />}
     {deleteTarget && <EmployeeLifecycleDialog key={deleteTarget.id} employee={deleteTarget} onClose={() => setDeleteTarget(null)} onChanged={load} onResign={row => { setDeleteTarget(null); setResignTarget(row) }} />}
     {resignTarget && <EmployeeResignationAction key={resignTarget.id} clientId={resignTarget.clientId} employees={[{ id: resignTarget.id, employeeCode: resignTarget.employeeCode, name: `${resignTarget.firstName} ${resignTarget.lastName}`.trim() }]} open hideTrigger onOpenChange={open => { if (!open) setResignTarget(null) }} onSaved={async () => { await load(); notify('Resignation saved. Employment and linked ESS access follow the last working date.', 'success') }} />}
     {modalOpen && <div className="employee-modal-backdrop" onClick={() => { if (!saveInFlight.current) closeModal() }}>
@@ -873,17 +919,13 @@ function sensitiveEmployeeImportField(value: string) {
   return ['mobile', 'phone', 'aadhaar', 'aadhar', 'pan', 'bank', 'ifsc', 'salary', 'ctc', 'payment', 'portalaccess', 'active', 'workemail'].some(field => key.includes(field))
 }
 
-function EmployeeOrgStructure(p: { clients: Client[]; locations: WorkLocation[]; employees: Employee[]; clientFilter: number; setClientFilter: (id: number) => void; reference?: string; lookupEmployees?: Employee[] }) {
+function EmployeeOrgStructure(p: { clients: EmployeeDirectoryClient[]; locations: WorkLocation[]; employees: Employee[]; clientFilter: number; setClientFilter: (id: number) => void; reference?: string; lookupEmployees?: Employee[] }) {
   const [orientation, setOrientation] = useState<'vertical' | 'horizontal'>('vertical')
   const [selectedEmployee, setSelectedEmployee] = useState<Employee | null>(null)
   const detailEmployee = selectedEmployee && (!p.clientFilter || selectedEmployee.clientId === p.clientFilter)
     ? p.employees.find(row => row.id === selectedEmployee.id && row.clientId === selectedEmployee.clientId) : undefined
   const clientRows = p.clients.filter(client => !p.clientFilter || client.id === p.clientFilter)
-  const clientSummaries = useMemo(() => {
-    const counts = new Map<number, number>()
-    for (const row of p.employees) counts.set(row.clientId, (counts.get(row.clientId) ?? 0) + 1)
-    return p.clients.map(client => ({ client, count: counts.get(client.id) ?? 0 }))
-  }, [p.clients, p.employees])
+  const clientSummaries = p.clients.map(client => ({ client, count: client.activeEmployeeCount ?? 0 }))
   const teamEmployees = useMemo(() => p.employees.filter(row => row.clientId === p.clientFilter), [p.employees, p.clientFilter])
   return <section className="employee-org-page">
     {!!p.clientFilter && !p.reference && <>
@@ -901,7 +943,7 @@ function EmployeeOrgStructure(p: { clients: Client[]; locations: WorkLocation[];
         { key: 'manager', label: 'Reporting manager', value: row => employeeOrgManagerName(row, p.lookupEmployees || p.employees) },
         { key: 'reportingManagerUserId', label: 'Manager login reference' }
       ]} /> : !p.clientFilter ? <div className="employee-org-overview" aria-label="Client organization overview">
-        <div className="employee-org-overview-copy"><b>Choose a client hierarchy</b><span>{clientRows.length} clients · {p.employees.length} employees</span></div>
+        <div className="employee-org-overview-copy"><b>Choose a client hierarchy</b><span>{clientRows.length} clients · {clientSummaries.reduce((total, { count }) => total + count, 0)} employees</span></div>
         <div className="employee-org-overview-grid">
           {clientSummaries.map(({ client, count }) => <button type="button" key={client.id} data-employee-count={count} aria-label={`Open ${client.name} hierarchy, ${count} employees`} onClick={() => p.setClientFilter(client.id)}>
             <span>{client.code || 'Client'}</span><strong>{client.name}</strong><b>{count} employee{count === 1 ? '' : 's'}</b><small>Open hierarchy</small>
@@ -1259,6 +1301,27 @@ function EmployeeDirectory(p: { onEmployeesChanged: () => Promise<void>; loadDet
   const scope = session?.user.id + ':' + p.clientFilter
   const activeScope = useRef(scope); activeScope.current = scope
   const canManage = session?.user.permissions.includes('employees.manage')
+  const notify = useToast()
+  const changeActiveStatus = (row: Employee) => {
+    const isActive = !row.isActive
+    const label = isActive ? 'Set active' : 'Set inactive'
+    Modal.confirm({
+      title: `${label} for ${row.employeeCode}?`, okText: label, cancelText: 'Cancel',
+      content: isActive ? 'This employee can be selected for payroll when eligible.' : 'This employee will be excluded from new payroll runs.',
+      onOk: async () => {
+        if (activeScope.current !== scope) return
+        const result = await setEmployeeActiveStatus(row.id, row.clientId, isActive)
+        if (!result.ok || result.data?.isActive !== isActive) {
+          const message = result.error || 'The employee status could not be confirmed.'
+          notify(message, 'error')
+          throw Error(message)
+        }
+        notifyEmployeeMasterSaved(row.clientId, { payrollEligibilityChanged: true })
+        notify(`${row.employeeCode} is now ${isActive ? 'active' : 'inactive'}.`, 'success')
+        if (activeScope.current === scope) await p.onEmployeesChanged()
+      },
+    })
+  }
   const wideScreen = Grid.useBreakpoint().md
   const canManagePasswords = !!canManage && !!session?.user.isActive && !session.user.mustChangePassword && isGlobalSuperAdmin(session.user)
   const canChangePassword = (row: Employee) => canManagePasswords && row.isActive && row.id !== session?.user.employeeId
@@ -1385,7 +1448,7 @@ function EmployeeDirectory(p: { onEmployeesChanged: () => Promise<void>; loadDet
       <div><dt>Annual CTC</dt><dd>{employeeCtcAmount.format(row.annualCtc)}</dd></div>
     </dl>
     {row.lastWorkingDate ? <Space><Tag color="red">{row.employmentStatus}</Tag><span>Last working: {row.lastWorkingDate}</span></Space>
-      : <EmployeeMissingInformation additionalIssues={[...completion.additionalMissing(row), ...p.fieldExchange.fields.filter(field => field.field.isRequired && !p.fieldExchange.values[row.id]?.[field.code]).map(field => ({ infotype: field.infotypeCode, label: field.field.label }))]} employee={row} checkDocuments={checkDocuments} onOpen={infotype => p.onEdit(row, infotype)} />}
+      : !row.isActive ? <Tag>Inactive</Tag> : <EmployeeMissingInformation additionalIssues={[...completion.additionalMissing(row), ...p.fieldExchange.fields.filter(field => field.field.isRequired && !p.fieldExchange.values[row.id]?.[field.code]).map(field => ({ infotype: field.infotypeCode, label: field.field.label }))]} employee={row} checkDocuments={checkDocuments} onOpen={infotype => p.onEdit(row, infotype)} />}
   </>
   return <RecruitmentViewContext.Provider value={{ view, scope, namespace: 'employees.ui' }}>
     <PageHeaderPortal slot="employees-view-controls"><Space wrap><Segmented options={[{ label: 'Card view', value: 'Cards' }, { label: 'Table view', value: 'Table' }]} value={view} onChange={value => setView(value as RecruitmentView)} /><Checkbox checked={unassignedOnly} onChange={event => setUnassignedOnly(event.target.checked)}>Without salary template</Checkbox></Space></PageHeaderPortal>
@@ -1424,7 +1487,7 @@ function EmployeeDirectory(p: { onEmployeesChanged: () => Promise<void>; loadDet
             <Button size="small" icon={<IdcardOutlined aria-hidden />} aria-label={`All Details for ${row.employeeCode}`} onClick={() => openProfile(row, 'details')}>All Details</Button>
             <Button size="small" onClick={() => p.onEdit(row)}>{canManage ? 'Edit' : 'View'}</Button>
             {canChangePassword(row) && <Button size="small" aria-label={`Change password for ${row.employeeCode}`} onClick={() => openProfile(row, 'password')}>Change password</Button>}
-            {canManage && <>{row.isActive && !row.lastWorkingDate && <Button size="small" onClick={() => p.onResign(row)}>Resign</Button>}<Button size="small" danger onClick={() => p.onDelete(row)}>Delete</Button></>}</span>} />
+            {canManage && <>{!row.lastWorkingDate && <Button size="small" onClick={() => changeActiveStatus(row)}>{row.isActive ? 'Set inactive' : 'Set active'}</Button>}{row.isActive && !row.lastWorkingDate && <Button size="small" onClick={() => p.onResign(row)}>Resign</Button>}<Button size="small" danger onClick={() => p.onDelete(row)}>Delete</Button></>}</span>} />
       </div></div>
     </section>
     {bulkSelectionEnabled && selectionAction?.scope === scope && <EmployeeBulkSelectionAction key={`${scope}:${selectionAction.kind}`} kind={selectionAction.kind}

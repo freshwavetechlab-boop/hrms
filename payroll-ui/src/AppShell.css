@@ -1485,6 +1485,12 @@ body.portal-shell-mounted .ant-select-dropdown {
 .recruitment-title-controls { align-items: center; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; }
 :is(#recruitment-client-controls, #employees-client-controls, #dashboard-client-controls):empty, :is(#recruitment-page-controls, #employees-page-controls, #dashboard-page-controls):empty { display: none; }
 :is(#recruitment-client-controls, #employees-client-controls, #dashboard-client-controls) .ant-select { width: min(410px, 36vw); min-width: 220px; }
+.recruitment-header-client-actions { flex-wrap: nowrap; min-width: 0; max-width: 100%; }
+.recruitment-header-client-actions > #recruitment-mode-controls { display: flex; flex: 0 0 auto; }
+.recruitment-header-client-actions > #recruitment-mode-controls:empty { display: none; }
+.recruitment-header-client-actions > #recruitment-client-controls:not(:empty) { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.recruitment-header-client-actions > .ant-select,
+.recruitment-header-client-actions > #recruitment-client-controls .ant-select { min-width: 0; max-width: 100%; }
 :is(#recruitment-page-controls, #employees-page-controls, #dashboard-page-controls) { margin-left: auto; }
 :is(#recruitment-page-controls, #employees-page-controls, #dashboard-page-controls) .ant-space { flex-wrap: wrap; justify-content: flex-end; }
 .shared-record-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); gap: 12px; padding: 12px 0; }

@@ -33,9 +33,10 @@ public sealed partial class PayslipDesignRepository
     // guard and currency load, before YTD append/PDF rendering. No connection,
     // transaction, profile, financial line or global InfoToken is replaced.
     internal async Task<ExcelPayslipRow> ProjectWithFrozenReferenceInformationAsync(MySqlConnection db,MySqlTransaction tx,
-        PayslipDesignProfile profile,PayslipDesignTemplate template,NativePayslipDesignData data,NativeCurrencyFrozenRow? currency,int payRunId)
+        PayslipDesignProfile profile,PayslipDesignTemplate template,NativePayslipDesignData data,NativeCurrencyFrozenRow? currency,int payRunId,
+        bool allowDraft = false)
     {
-        var row=NativePayslipDesignService.ProjectWithFrozenCurrency(profile,template,data,currency);
+        var row=NativePayslipDesignService.ProjectWithFrozenCurrency(profile,template,data,currency,allowDraft);
         var reference=await ReadReferenceInformationOverrideAsync(db,tx,profile,template,payRunId,data.Month,data.EmployeeId);
         ApplyFrozenReferenceInformation(profile,template,data,row,reference);return row;
     }

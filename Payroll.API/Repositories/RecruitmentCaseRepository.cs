@@ -476,7 +476,7 @@ FROM recruitment_work_orders WHERE Id=@Id AND (@ClientId IS NULL OR ClientId=@Cl
 FROM recruitment_pipeline_definitions definition
 JOIN recruitment_pipeline_versions versionRow ON versionRow.Id=definition.CurrentPublishedVersionId
 WHERE definition.ClientId=@ClientId AND definition.IsActive=TRUE AND versionRow.Status='Published'
-  AND versionRow.ScopeType IN ('Position','Hybrid')", new { workOrder.ClientId })).ToList();
+  AND versionRow.ScopeType IN ('Position','Hybrid') AND definition.PipelineCode<>'QUICK_HIRING'", new { workOrder.ClientId })).ToList();
         if (pipelineVersions.Count != 1) return ([], pipelineVersions.Count == 0
             ? "Publish one Position or Hybrid pipeline to start the work-order SLA automatically."
             : "Keep one current Position or Hybrid pipeline for this client so the work-order SLA can start automatically.");
@@ -733,14 +733,14 @@ LIMIT 1", new { RequisitionId = requisitionId, user.ClientId });
 FROM recruitment_pipeline_definitions definition
 JOIN recruitment_pipeline_versions versionRow ON versionRow.Id=definition.CurrentPublishedVersionId
 WHERE definition.ClientId=@ClientId AND definition.IsActive=TRUE AND versionRow.Status='Published'
-  AND versionRow.ScopeType IN ('Position','Hybrid')", new { link.ClientId })).ToList();
+  AND versionRow.ScopeType IN ('Position','Hybrid') AND definition.PipelineCode<>'QUICK_HIRING'", new { link.ClientId })).ToList();
             if (published.Count == 0)
             {
                 published = (await db.QueryAsync<long>(@"SELECT DISTINCT versionRow.Id
 FROM recruitment_pipeline_versions versionRow
 JOIN recruitment_pipeline_definitions definition ON definition.Id=versionRow.PipelineDefinitionId
 WHERE definition.ClientId=@ClientId AND definition.IsActive=TRUE AND versionRow.Status='Published'
-  AND versionRow.ScopeType IN ('Position','Hybrid')", new { link.ClientId })).ToList();
+  AND versionRow.ScopeType IN ('Position','Hybrid') AND definition.PipelineCode<>'QUICK_HIRING'", new { link.ClientId })).ToList();
             }
             if (published.Count != 1) return (null, published.Count == 0
                 ? "Publish one Position or Hybrid pipeline to start the request SLA automatically."

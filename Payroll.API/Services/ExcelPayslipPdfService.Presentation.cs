@@ -5,6 +5,8 @@ public sealed class ExcelPayslipPdfPresentationOptions
 {
     // Native receipt-only accounting total. Never accepted from a source workbook or request.
     internal decimal? NativeEmployerTotal { get; init; }
+    internal IReadOnlyDictionary<string, decimal>? NativeEmployerTotalsByRow { get; init; }
+    internal bool Draft { get; init; }
     public bool ShowLogo { get; init; } = true;
     public bool ShowClient { get; init; } = true;
     public bool KeepMappedZeroRows { get; init; }

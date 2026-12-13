@@ -1,0 +1,75 @@
+@property --payroll-completed-share {
+  syntax: '<percentage>';
+  inherits: false;
+  initial-value: 0%;
+}
+@property --payroll-ready-share {
+  syntax: '<percentage>';
+  inherits: false;
+  initial-value: 0%;
+}
+
+.regular-payroll-progress {
+  --payroll-calculated: #218762;
+  --payroll-ready: #7756f5;
+  --payroll-attendance-pending: #9b6b12;
+  --payroll-review: #807990;
+  min-width: 0;
+  border: 1px solid var(--journey-line);
+  border-radius: 13px;
+  background: #fbfaff;
+  padding: 10px 12px;
+}
+.regular-payroll-progress h3 { margin: 0 0 8px; color: var(--journey-ink); font-size: 14px; font-weight: 650; }
+.regular-payroll-progress p { margin: 0; color: var(--journey-muted); font-size: 12px; }
+.regular-payroll-progress-summary { display: grid; grid-template-columns: clamp(88px, 36%, 112px) minmax(0, 1fr); align-items: center; gap: 10px; }
+.regular-payroll-progress-placeholder-ring { width: 100%; aspect-ratio: 1; border-radius: 50%; border: 10px solid #eae5f3; }
+.regular-payroll-progress-placeholder-legend { display: grid; gap: 12px; padding-right: 10px; }
+.regular-payroll-progress-placeholder-legend span { height: 9px; border-radius: 6px; background: #eae5f3; }
+.regular-payroll-progress-placeholder-legend span:nth-child(even) { width: 80%; }
+.regular-payroll-progress-summary + p { margin-top: 8px; }
+.regular-payroll-progress-ring, .regular-payroll-progress-inner { border-radius: 50%; display: grid; place-items: center; aspect-ratio: 1; }
+.regular-payroll-progress-ring {
+  width: 100%;
+  background: conic-gradient(var(--payroll-calculated) var(--payroll-completed-share), #e4efeb 0);
+  transition: --payroll-completed-share .65s cubic-bezier(.22, .8, .36, 1);
+}
+.regular-payroll-progress-inner {
+  width: 84%;
+  border: 2px solid #fbfaff;
+  background: conic-gradient(var(--payroll-ready) var(--payroll-ready-share), #eae4f9 0);
+  transition: --payroll-ready-share .65s cubic-bezier(.22, .8, .36, 1);
+}
+@starting-style {
+  .regular-payroll-progress-ring { --payroll-completed-share: 0% !important; }
+  .regular-payroll-progress-inner { --payroll-ready-share: 0% !important; }
+}
+.regular-payroll-progress-total { display: grid; align-content: center; justify-items: center; gap: 2px; width: 82%; aspect-ratio: 1; border-radius: 50%; background: #fbfaff; text-align: center; }
+.regular-payroll-progress-total strong { font-size: 22px; line-height: 1; color: var(--journey-ink); }
+.regular-payroll-progress-total span { font-size: 9px; color: var(--journey-muted); }
+.regular-payroll-progress-legend { min-width: 0; display: grid; gap: 2px; }
+.regular-payroll-progress-legend button {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 7px;
+  min-height: 24px; padding: 3px 4px; border: 0; border-radius: 5px; background: transparent; color: var(--journey-ink);
+  box-shadow: none; font-size: 12px; line-height: 1.35; text-align: left;
+}
+.regular-payroll-progress-legend button > span:nth-child(2) { overflow-wrap: anywhere; }
+.regular-payroll-progress-legend button:disabled { opacity: 1; cursor: default; }
+.regular-payroll-progress-legend button:hover:not(:disabled) { background: #f0ecfc; }
+.regular-payroll-progress-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--payroll-review); }
+.regular-payroll-progress-legend [data-status='completed'] .regular-payroll-progress-dot { background: var(--payroll-calculated); }
+.regular-payroll-progress-legend [data-status='ready'] .regular-payroll-progress-dot { background: var(--payroll-ready); }
+.regular-payroll-progress-legend [data-status='attendancePending'] .regular-payroll-progress-dot { background: var(--payroll-attendance-pending); }
+.regular-payroll-progress-legend strong { font-variant-numeric: tabular-nums; }
+.regular-payroll-progress-ready { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding-top: 7px; margin-top: 7px; border-top: 1px solid var(--journey-line); }
+.regular-payroll-progress-ready > span { color: var(--journey-muted); font-size: 11px; }
+.regular-payroll-progress-ready > div { display: flex; flex-wrap: wrap; gap: 5px; min-width: 0; }
+.regular-payroll-progress-ready button { color: #563db5; background: #f0eaff; border: 0; border-radius: 5px; box-shadow: none; font-size: 11px; line-height: 1.4; max-width: 100%; padding: 3px 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.regular-payroll-progress-ready button:hover { background: #e3d9fb; }
+.regular-payroll-progress-roster p { color: var(--text, #6b657d); margin: 10px 0; }
+.regular-payroll-progress-roster ul { list-style: none; padding: 0 6px 0 0; margin: 0; max-height: min(46vh, 340px); overflow-y: auto; }
+.regular-payroll-progress-roster li { padding: 8px 4px; border-bottom: 1px solid var(--border, #e9e5f4); display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; overflow-wrap: anywhere; }
+.regular-payroll-progress-roster li span { color: var(--text, #6b657d); }
+@media (prefers-reduced-motion: reduce) {
+  .regular-payroll-progress-ring, .regular-payroll-progress-inner { transition: none; }
+}

@@ -35,7 +35,9 @@ export function OfferMailProgress({ jobId, jobs, loading, error, onRefresh, onRe
   </>
 }
 
-export default function RecruitmentOfferMail({ clientId, ids, retryFailed, resend = false, onClose, onQueued }: { clientId: number; ids: number[]; retryFailed: boolean; resend?: boolean; onClose: () => void; onQueued: (job: OfferMailJob) => void }) {
+export default function RecruitmentOfferMail({ clientId, ids, retryFailed, resend = false, presentation, onClose, onQueued }: {
+  clientId: number; ids: number[]; retryFailed: boolean; resend?: boolean; presentation?: 'quick'; onClose: () => void; onQueued: (job: OfferMailJob) => void
+}) {
   const [items, setItems] = useState<OfferMailItem[]>([]), [loading, setLoading] = useState(true), [busy, setBusy] = useState(false), [error, setError] = useState('')
   const documents = useOfferDocumentRequests(clientId, !resend)
   const composer = useRecruitmentMailComposer(clientId, `roster:${ids.join(',')}:${retryFailed}:${resend}`)
@@ -103,7 +105,12 @@ export default function RecruitmentOfferMail({ clientId, ids, retryFailed, resen
     } catch (failure) { if (alive.current) setError(failure instanceof Error ? failure.message : 'Unable to queue offer emails. Retry this same action to check its result.') }
     finally { sending.current = false; if (alive.current) setBusy(false) }
   }
-  return <><Drawer open title={loading ? 'Checking selected offer emails…' : resend ? 'Resend offer' : `Email offer letters (${readyCount} to send)`} className="document-roster-mail-drawer" width="min(1150px, 98vw)" onClose={() => { if (!busy) onClose() }} closable={!busy} maskClosable={!busy} footer={<>{error && <Alert className="offer-mail-footer-feedback" type="error" showIcon message={error} />}<Space wrap>{!!error && !locked && <Button disabled={busy || loading} onClick={() => setCheckVersion(value => value + 1)}>Retry checks</Button>}<Button disabled={busy} onClick={onClose}>Cancel</Button><Button type="primary" loading={busy} disabled={loading || !readyCount || !!error && !locked || items.length !== ids.length || !composer.ready || composer.uploading || !!composer.validationError || !resend && !documents.ready && !documentSnapshot.current} onClick={() => void send()}>{locked && error ? 'Retry same send' : resend ? 'Resend email' : 'Send email'} ({readyCount})</Button></Space></>}>
+  const title = loading ? 'Checking selected offer emails…' : resend ? 'Resend offer' : `Email offer letters (${readyCount} to send)`
+  const quick = presentation === 'quick'
+  return <><Drawer open title={quick ? <div className="recruitment-q-editor-header"><span>Employee-list offer</span><strong>{title}</strong>
+    {items.length === 1 && <small>{items[0].candidateName}</small>}</div> : title}
+    className={quick ? 'document-roster-mail-drawer recruitment-q-editor-drawer' : 'document-roster-mail-drawer'}
+    width="min(1150px, 98vw)" onClose={() => { if (!busy) onClose() }} closable={!busy} maskClosable={!busy} footer={<>{error && <Alert className="offer-mail-footer-feedback" type="error" showIcon message={error} />}<Space wrap>{!!error && !locked && <Button disabled={busy || loading} onClick={() => setCheckVersion(value => value + 1)}>Retry checks</Button>}<Button disabled={busy} onClick={onClose}>Cancel</Button><Button type="primary" loading={busy} disabled={loading || !readyCount || !!error && !locked || items.length !== ids.length || !composer.ready || composer.uploading || !!composer.validationError || !resend && !documents.ready && !documentSnapshot.current} onClick={() => void send()}>{locked && error ? 'Retry same send' : resend ? 'Resend email' : 'Send email'} ({readyCount})</Button></Space></>}>
     <Space wrap><Tag>{ids.length} selected</Tag><Tag color="blue">{readyCount} ready to send</Tag><Tag color="orange">{blocked.length} need review</Tag><Tag>{skippedCount} already sent or queued</Tag></Space>
     {blocked.length > 0 && <Alert type="warning" showIcon message={`${readyCount} of ${ids.length} selected offers are ready to send`}
       description={<>{mainReasons.map(([reason, count]) => <div key={reason}>{reason} <strong>({count})</strong></div>)}{reasons.size > mainReasons.length && <div>See the recipient table for the remaining reasons.</div>}</>} />}
@@ -116,7 +123,7 @@ export default function RecruitmentOfferMail({ clientId, ids, retryFailed, resen
     {!resend && <OfferDocumentRequestFields fields={documents.fields} value={documents.documentRequests} onChange={documents.setDocumentRequests} loading={documents.loading} error={documents.error} disabled={busy || locked} onRetry={documents.refresh} />}</>}
     <div className="offer-mail-recipient-region"><OfferMailTable rows={items} loading={loading} onConversation={setConversationId} /></div>
   </Drawer>
-    <Drawer title="Offer preview" open={!!previewItem} width="min(1050px, 98vw)" onClose={() => setPreviewItem(null)}>
+    <Drawer title="Offer preview" className={quick ? 'recruitment-q-editor-drawer' : undefined} open={!!previewItem} width="min(1050px, 98vw)" onClose={() => setPreviewItem(null)}>
       {previewItem && <OfferLetterPreview inline title={previewItem.candidateName} rosterPreviewPath={previewItem.releaseId && !previewItem.needsRelease
         ? `/api/recruitment/document-roster/rows/${previewItem.rosterId}/released-pdf?clientId=${clientId}&releaseId=${previewItem.releaseId}`
         : rosterOfferPreviewPath(clientId, previewItem.rosterId, true, applySignature, previewItem.revision)} />}

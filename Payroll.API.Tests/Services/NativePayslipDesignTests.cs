@@ -92,6 +92,30 @@ public sealed class NativePayslipDesignTests
     public void Final_pdf_requires_approved_saved_payroll(string status)
     {var data=Data();data.Status=status;Assert.Throws<InvalidOperationException>(()=>NativePayslipDesignService.Project(Profile(),Template(),data));}
 
+    [Theory]
+    [InlineData("Draft", true)]
+    [InlineData("Pending Approval", false)]
+    public void Location_preview_marks_draft_even_if_the_saved_design_hides_the_client(string status, bool simple)
+    {
+        var template = Template();
+        template.ShowClient = false;
+        template.Note = "Saved layout footer";
+        var profile = Profile();
+        var data = Data();
+        data.Status = status;
+        var row = NativePayslipDesignService.ProjectWithFrozenCurrency(profile, template, data, null, allowDraft: true);
+        var batch = new ExcelPayslipBatch { ClientName = data.ClientName, Month = data.Month, SimpleLayout = simple };
+        var content = Content(new ExcelPayslipPdfService().Create(batch, [row], amountDecimalPlaces: 2,
+            presentation: NativePayslipDesignService.Presentation(profile, template, draft: true)));
+
+        Assert.Contains("DRAFT - PAYROLL APPROVAL PENDING", content);
+        Assert.Contains("Saved layout footer", content);
+        Assert.Contains("14,199.95", content);
+        Assert.DoesNotContain(data.ClientName, content);
+        data.Status = "Failed";
+        Assert.Throws<InvalidOperationException>(() => NativePayslipDesignService.ProjectWithFrozenCurrency(profile, template, data, null, allowDraft: true));
+    }
+
     [Fact]
     public void Explicit_hide_affects_presentation_only_and_never_drops_component_from_totals()
     {

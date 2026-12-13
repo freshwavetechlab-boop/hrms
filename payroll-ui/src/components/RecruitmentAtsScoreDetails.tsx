@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import RecruitmentEligibilityBadge from './RecruitmentEligibilityBadge'
 import RecruitmentEligibilityReviewButton from './RecruitmentEligibilityReviewButton'
 import { recruitmentEligibility } from '../utils/recruitmentEligibility'
@@ -16,6 +16,8 @@ type Props = {
   onOverride?: (score: RecruitmentApplicationScore) => void
   onReviewed?: () => void | Promise<void>
   display?: 'drawer' | 'inline'
+  showEligibilityReview?: boolean
+  featuredScoreId?: number
 }
 
 const effectiveScore = (score: RecruitmentApplicationScore) => score.overrideScore ?? score.totalScore
@@ -25,7 +27,7 @@ const statusClass = (status: string) => status === 'Matched' ? 'is-matched' : st
 const confidencePercent = (value: number) => Math.max(0, Math.min(100, Math.round(Number(value || 0) * 100)))
 const scorePercent = (value: number) => Math.max(0, Math.min(100, Math.round(Number(value || 0))))
 
-export default function RecruitmentAtsScoreDetails({ scores, applications, onOverride, onReviewed, display = 'drawer' }: Props) {
+export default function RecruitmentAtsScoreDetails({ scores, applications, onOverride, onReviewed, display = 'drawer', showEligibilityReview = true, featuredScoreId }: Props) {
   const [selected, setSelected] = useState<RecruitmentApplicationScore | null>(null)
   const applicationsById = useMemo(() => new Map(applications.map(row => [row.id, row])), [applications])
   const orderedScores = useMemo(() => scores.slice().sort((a, b) => Number(b.isCurrent) - Number(a.isCurrent) || new Date(b.scoredAt).getTime() - new Date(a.scoredAt).getTime()), [scores])
@@ -58,9 +60,9 @@ export default function RecruitmentAtsScoreDetails({ scores, applications, onOve
         <Typography.Text strong>Assessment history</Typography.Text>
         <Select aria-label="Assessment version" value={inlineScore.id} onChange={id => setSelected(orderedScores.find(row => row.id === id) || null)} options={orderedScores.map(row => ({ value: row.id, label: `${row.isCurrent ? 'Current' : 'Previous'} · ${new Date(row.scoredAt).toLocaleString('en-IN')} · ${recruitmentEligibility(row).showScore ? effectiveScore(row).toFixed(1) + " / 100" : recruitmentEligibility(row).label}` }))} />
         {inlineScore.isCurrent && onOverride && <Button onClick={() => onOverride(inlineScore)}>Override</Button>}
-        {inlineScore.isCurrent && <RecruitmentEligibilityReviewButton applicationId={inlineScore.applicationId} onChanged={async () => { await onReviewed?.(); setSelected(null) }} />}
+        {showEligibilityReview && inlineScore.isCurrent && <RecruitmentEligibilityReviewButton applicationId={inlineScore.applicationId} onChanged={async () => { await onReviewed?.(); setSelected(null) }} />}
       </Space>
-      <ScoreEvidence score={inlineScore} application={applicationsById.get(inlineScore.applicationId)} />
+      <ScoreEvidence score={inlineScore} application={applicationsById.get(inlineScore.applicationId)} hideSummary={inlineScore.id === featuredScoreId} />
     </>}
   </section>
 
@@ -74,7 +76,7 @@ export default function RecruitmentAtsScoreDetails({ scores, applications, onOve
         ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No ATS score has been generated for this candidate." />
         : <>
           <div className="ats-score-latest">
-            <RecruitmentEligibilityReviewButton applicationId={latest.applicationId} onChanged={async () => { await onReviewed?.(); setSelected(null) }} />
+            {showEligibilityReview && <RecruitmentEligibilityReviewButton applicationId={latest.applicationId} onChanged={async () => { await onReviewed?.(); setSelected(null) }} />}
             {recruitmentEligibility(latest).showScore
               ? <Progress type="circle" size={72} percent={scorePercent(effectiveScore(latest))} strokeColor={recruitmentEligibility(latest).provisional ? '#d97706' : scoreColor(effectiveScore(latest), latest.shortlistThreshold)} format={() => <b>{effectiveScore(latest).toFixed(1)}</b>} />
               : <RecruitmentEligibilityBadge row={latest} showReason />}
@@ -95,7 +97,38 @@ export default function RecruitmentAtsScoreDetails({ scores, applications, onOve
   </>
 }
 
-function ScoreEvidence({ score, application }: { score: RecruitmentApplicationScore; application?: RecruitmentCandidateApplication }) {
+export function RecruitmentAtsAssessmentHeader({ score, application, compact = false, children }: {
+  score: RecruitmentApplicationScore
+  application?: RecruitmentCandidateApplication
+  compact?: boolean
+  children?: ReactNode
+}) {
+  const value = effectiveScore(score)
+  const eligibility = recruitmentEligibility(score)
+  const thresholdReached = value >= score.shortlistThreshold
+  return <section className={`ats-report-hero${compact ? ' recruitment-q-ats-summary' : ''}`} aria-label="Explainable ATS assessment">
+    <div className="ats-report-identity">
+      <span className="ats-report-eyebrow">Explainable ATS assessment</span>
+      <Typography.Title level={2}>{application?.positionTitle ?? score.positionSnapshot?.positionTitle ?? 'Application score'}</Typography.Title>
+      <Typography.Text>{application?.applicationCode ?? `Application #${score.applicationId}`} · Profile v{score.profileVersionNumber || 1} · {new Date(score.scoredAt).toLocaleString('en-IN')}</Typography.Text>
+      <Space wrap className="ats-report-tags">
+        <RecruitmentEligibilityBadge row={score} />
+        {eligibility.isEligible && <Tag color={thresholdReached ? 'green' : 'orange'}>{thresholdReached ? 'Meets configured shortlist threshold' : 'Needs recruiter review'}</Tag>}
+        <Tag color="blue">Threshold {score.shortlistThreshold.toFixed(0)}%</Tag>
+        <Tag color="purple">{score.scoringMethod || 'Rule based'}</Tag>
+        {score.humanReviewRequired && <Tag color="gold">{eligibility.isEligible ? 'Pipeline confirmation required' : 'Eligibility evidence review required'}</Tag>}
+        {children}
+      </Space>
+    </div>
+    <div className="ats-report-score">
+      {eligibility.showScore
+        ? <><Progress type="circle" size={compact ? 91 : 126} strokeWidth={8} percent={scorePercent(value)} strokeColor={eligibility.provisional ? '#d97706' : scoreColor(value, score.shortlistThreshold)} format={() => <span><b>{value.toFixed(1)}</b><small>out of 100</small></span>} /><strong>{eligibility.provisional ? 'Provisional score' : 'Overall score'}{eligibility.provisional && !compact && ' — eligibility pending'}</strong></>
+        : <RecruitmentEligibilityBadge row={score} showReason />}
+    </div>
+  </section>
+}
+
+function ScoreEvidence({ score, application, hideSummary }: { score: RecruitmentApplicationScore; application?: RecruitmentCandidateApplication; hideSummary?: boolean }) {
   const value = effectiveScore(score)
   const components = score.components ?? []
   const skillMatches = score.skillMatches ?? []
@@ -114,25 +147,7 @@ function ScoreEvidence({ score, application }: { score: RecruitmentApplicationSc
   const verdict = value >= score.shortlistThreshold ? 'Meets configured shortlist threshold' : 'Needs recruiter review'
 
   return <div className="ats-report" data-testid="ats-evidence-report">
-    <section className="ats-report-hero">
-      <div className="ats-report-identity">
-        <span className="ats-report-eyebrow">Explainable ATS assessment</span>
-        <Typography.Title level={2}>{application?.positionTitle ?? snapshot?.positionTitle ?? 'Application score'}</Typography.Title>
-        <Typography.Text>{application?.applicationCode ?? `Application #${score.applicationId}`} · Profile v{score.profileVersionNumber || 1} · {new Date(score.scoredAt).toLocaleString('en-IN')}</Typography.Text>
-        <Space wrap className="ats-report-tags">
-          <RecruitmentEligibilityBadge row={score} />
-          {recruitmentEligibility(score).isEligible && <Tag color={value >= score.shortlistThreshold ? 'green' : 'orange'}>{verdict}</Tag>}
-          <Tag color="blue">Threshold {score.shortlistThreshold.toFixed(0)}%</Tag>
-          <Tag color="purple">{score.scoringMethod || 'Rule based'}</Tag>
-          {score.humanReviewRequired && <Tag color="gold">{recruitmentEligibility(score).isEligible ? 'Pipeline confirmation required' : 'Eligibility evidence review required'}</Tag>}
-        </Space>
-      </div>
-      <div className="ats-report-score">
-        {recruitmentEligibility(score).showScore
-          ? <><Progress type="circle" size={126} strokeWidth={8} percent={scorePercent(value)} strokeColor={recruitmentEligibility(score).provisional ? '#d97706' : scoreColor(value, score.shortlistThreshold)} format={() => <span><b>{value.toFixed(1)}</b><small>out of 100</small></span>} /><strong>{recruitmentEligibility(score).provisional ? 'Provisional score — eligibility pending' : 'Overall score'}</strong></>
-          : <RecruitmentEligibilityBadge row={score} showReason />}
-      </div>
-    </section>
+    {!hideSummary && <RecruitmentAtsAssessmentHeader score={score} application={application} />}
 
     {recruitmentEligibility(score).provisional && <Alert type="warning" showIcon message="Eligibility review is pending — this ATS score is provisional" description={<ul>{score.eligibilityReasons?.map(reason => <li key={reason}>{reason}</li>)}</ul>} />}
     <section className="ats-report-section is-blue">

@@ -3,9 +3,9 @@ import { useRecruitmentRefresh } from '../hooks/useRecruitmentRefresh'
 import { RecruitmentViewContext, useSessionPreference, type RecruitmentView } from '../hooks/useRecruitmentPreferences'
 import { PageHeaderPortal } from '../components/layout/AppPageHeader'
 import '../RecruitmentViewport.css'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AppstoreOutlined, BranchesOutlined, DeleteOutlined, FormOutlined, PlusOutlined, ReloadOutlined, RocketOutlined, TableOutlined } from '@ant-design/icons'
-import { Button, Card, Drawer, Input, InputNumber, Modal, Popconfirm, Segmented, Select, Space, Tabs, Tag, message } from 'antd'
+import { Button, Card, Drawer, Input, InputNumber, Modal, Popconfirm, Segmented, Select, Space, Spin, Tabs, Tag, message } from 'antd'
 import { useLocation, useNavigate } from 'react-router-dom'
 import RecruitmentRecordList from '../components/RecruitmentRecordList'
 import { recruitmentPipelineDisplayOptions, type RecruitmentPipelineDisplayMode } from '../types/recruitmentPipelineView'
@@ -26,6 +26,10 @@ import { assignedClients, isSelectedClientUser } from '../utils/clientAccess'
 import { recruitmentClientSelection } from '../utils/recruitmentClientScope'
 import { RecruitmentAgenticProvider } from '../components/agentic/RecruitmentAgenticContext'
 import RecruitmentAgenticApprovals from '../components/RecruitmentAgenticApprovals'
+import { recruitmentQSections, recruitmentQPanelUrl, recruitmentQUrl, type RecruitmentQNavigation, type RecruitmentQPanel } from '../utils/recruitmentQMode'
+import RecruitmentQModeSwitch from '../components/recruitment-q/RecruitmentQModeSwitch'
+
+const RecruitmentQWorkspace = lazy(() => import('../components/recruitment-q/RecruitmentQWorkspace'))
 
 const fallbackPositionStatuses = ['Open', 'Recruiter Assigned', 'Published', 'Candidate Screening', 'Interview In Progress', 'Offer Released', 'Offer Accepted', 'Joining Pending', 'Filled', 'Partially Filled', 'Cancelled', 'Closed', 'On Hold']
 const money = (value: number, currency = 'INR') => `${currency} ${Number(value || 0).toLocaleString('en-IN')}`
@@ -61,25 +65,32 @@ const workspaceCopy: Record<RecruitmentWorkspace, { group: string; title: string
 
 export type RecruitmentRequestNavigation = { workflowEnabled: boolean; openPositions: number; pendingApproval: number }
 
-export default function RecruitmentPage({ view = 'Dashboard', onRequestNavigationChange }: { view?: RecruitmentPageView; onRequestNavigationChange?: (value: RecruitmentRequestNavigation) => void }) {
+export default function RecruitmentPage({ view = 'Dashboard', onRequestNavigationChange, quickSections = [], canViewQuickTasks = false }: {
+  view?: RecruitmentPageView; onRequestNavigationChange?: (value: RecruitmentRequestNavigation) => void; quickSections?: ReadonlyArray<(typeof recruitmentQSections)[number]>; canViewQuickTasks?: boolean
+}) {
   const session = useAuthSession()
   const canDelete = Boolean(session?.user.permissions.includes('settings.manage'))
   const navigate = useNavigate()
   const location = useLocation()
   const routeQuery = useMemo(() => new URLSearchParams(location.search), [location.search])
   const workspace = recruitmentWorkspace(view)
-  const isRequestWorkspace = workspace === 'requests'
+  const quickSection = quickSections.find(section => section.path === location.pathname) ?? quickSections[0]
+  const quickMode = routeQuery.get('q') === '1' && Boolean(quickSection)
+  const requestedPanel = routeQuery.get('panel')
+  const quickPanel = requestedPanel === 'profile' || requestedPanel === 'tasks' && canViewQuickTasks ? requestedPanel : undefined
+  const isRequestWorkspace = workspace === 'requests' && !quickMode
   const scopeUser = session?.originalUser || session?.user
   const boundClientId = isSelectedClientUser(scopeUser) ? 0 : Number(scopeUser?.clientId || 0)
   const canChooseClient = !boundClientId && Boolean(scopeUser?.isActive)
-  const defaultAllClients = view === 'Dashboard' || view === 'Hiring Pipeline'
+  const defaultAllClients = !quickMode && (view === 'Dashboard' || view === 'Hiring Pipeline')
   const [clients, setClients] = useState<Client[]>([])
   const [clientLoad, setClientLoad] = useState<'loading' | 'ready' | 'error'>('loading')
   const [clientLoadAttempt, setClientLoadAttempt] = useState(0)
   const [workspacePending, setWorkspacePending] = useState({ dirty: false, busy: false })
   const preferenceScope = 'recruitment.ui:' + session?.user.id + ':' + boundClientId
   const [savedClientId, setSavedClientId] = useSessionPreference(preferenceScope + ':client', 0)
-  const [selectedClientId, setSelectedClientId] = useState(() => recruitmentClientSelection(scopeUser, routeQuery.get('clientId'), savedClientId, defaultAllClients))
+  const clientPreference = quickMode && isSelectedClientUser(scopeUser) ? session?.activeClientId || savedClientId : savedClientId
+  const [selectedClientId, setSelectedClientId] = useState(() => recruitmentClientSelection(scopeUser, routeQuery.get('clientId'), clientPreference, defaultAllClients))
   const [recordView, setRecordView] = useSessionPreference<RecruitmentView>(preferenceScope + ':view', 'Cards')
   const [pipelineDisplay, setPipelineDisplay] = useSessionPreference<RecruitmentPipelineDisplayMode>(preferenceScope + ':' + selectedClientId + ':pipeline-view', 'pipeline')
   const [dashboard, setDashboard] = useState<RecruitmentDashboard>(dashboard0)
@@ -119,13 +130,13 @@ export default function RecruitmentPage({ view = 'Dashboard', onRequestNavigatio
   useEffect(() => {
     let active = true
     setClientLoad('loading')
-    void getClientsResult(true, true, { loader: false }).then(result => {
+    void getClientsResult(!quickMode, true, { loader: false }).then(result => {
       if (!active) return
       setClients(result.data)
       setClientLoad(result.ok ? 'ready' : 'error')
     })
     return () => { active = false }
-  }, [clientScopeKey, clientLoadAttempt])
+  }, [clientScopeKey, clientLoadAttempt, quickMode])
   useEffect(() => {
     if (!isRequestWorkspace) return
     void getRecruitmentMasterOptions('Position Status').then(position => {
@@ -134,8 +145,8 @@ export default function RecruitmentPage({ view = 'Dashboard', onRequestNavigatio
     void getRecruitmentOperationsOptions().then(setOps)
   }, [isRequestWorkspace])
   useEffect(() => {
-    setSelectedClientId(recruitmentClientSelection(scopeUser, routeQuery.get('clientId'), savedClientId, defaultAllClients))
-  }, [clientScopeKey, routeQuery, defaultAllClients]) // eslint-disable-line react-hooks/exhaustive-deps
+    setSelectedClientId(recruitmentClientSelection(scopeUser, routeQuery.get('clientId'), clientPreference, defaultAllClients))
+  }, [clientScopeKey, routeQuery, defaultAllClients, quickMode]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (!defaultAllClients || routeQuery.has('clientId') || selectedClientId) setSavedClientId(selectedClientId) }, [selectedClientId, defaultAllClients, routeQuery, setSavedClientId])
   useEffect(() => {
     const controller = new AbortController()
@@ -166,11 +177,16 @@ export default function RecruitmentPage({ view = 'Dashboard', onRequestNavigatio
     const next = recruitmentClientSelection(scopeUser, String(Number(value || 0)))
     if (next === selectedClientId) return
     confirmWorkspaceNavigation(() => {
+      if (quickMode && isSelectedClientUser(scopeUser) && (!next || !session?.selectClient(next))) {
+        void message.info('Wait for the current save or upload to finish before switching clients.')
+        return
+      }
       setSelectedClientId(next)
       setSavedClientId(next)
       setDetail(null)
       const params = new URLSearchParams(location.search)
       for (const key of ['positionId', 'requisitionId', 'jobDescriptionVersionId', 'jobPostingId', 'workOrderId', 'workOrderLineId', 'upload']) params.delete(key)
+      if (quickMode) for (const key of ['applicationId', 'new']) params.delete(key)
       if (next) params.set('clientId', String(next))
       else params.delete('clientId')
       const query = params.toString()
@@ -183,6 +199,32 @@ export default function RecruitmentPage({ view = 'Dashboard', onRequestNavigatio
     const separator = path.includes('?') ? '&' : '?'
     return `${path}${separator}clientId=${selectedClientId}`
   }
+
+  const navigateQuick: RecruitmentQNavigation = (section, positionId, jobPostingId, destination) => {
+    if (!quickSections.some(item => item.key === section)) return
+    navigate(recruitmentQUrl(section, selectedClientId, positionId, jobPostingId, destination))
+  }
+
+  const openQuickPanel = (panel: RecruitmentQPanel) => confirmWorkspaceNavigation(() => {
+    if (!quickSection || panel === 'tasks' && !canViewQuickTasks) return
+    const path = quickSections.find(section => section.key === 'home')?.path ?? quickSection.path
+    navigate(recruitmentQPanelUrl(path, panel, selectedClientId))
+  })
+
+  const switchRecruitmentMode = () => confirmWorkspaceNavigation(() => {
+    setDetail(null)
+    if (quickMode) {
+      const next = new URLSearchParams(location.search)
+      for (const key of ['q', 'panel', 'applicationId', 'new']) next.delete(key)
+      const pathname = quickPanel === 'profile' ? '/profile' : quickPanel === 'tasks' ? '/tasks' : location.pathname
+      navigate({ pathname, search: next.toString(), hash: location.hash })
+    } else if (quickSection) {
+      const client = selectedClientId || (isSelectedClientUser(scopeUser) ? session?.activeClientId : savedClientId) || (permittedClients.length === 1 ? Number(permittedClients[0].id) : 0)
+      const sameJobView = quickSection.path === location.pathname && client === selectedClientId
+      navigate(recruitmentQUrl(quickSection.key, client, sameJobView ? Number(routeQuery.get('positionId')) : undefined,
+        sameJobView ? Number(routeQuery.get('jobPostingId')) : undefined))
+    }
+  })
 
   const openDetail = async (row: RecruitmentOpenPosition) => {
     const next = await getRecruitmentOpenPositionDetail(row.id)
@@ -304,18 +346,37 @@ export default function RecruitmentPage({ view = 'Dashboard', onRequestNavigatio
                   ? <RecruitmentTalentWorkspace key={`offers-${selectedClientId}`} mode="offers" initialClientId={selectedClientId} />
                   : <RecruitmentTalentWorkspace key={`interviews-${selectedClientId}`} mode="interviews" initialClientId={selectedClientId} />
 
-  return <RecruitmentAgenticProvider clientId={selectedClientId} clients={permittedClients} permissions={session?.user.permissions || []} user={session?.user} allowGlobalTalent={session?.user.clientId == null} scope={JSON.stringify([session?.user.id, session?.originalUser?.id, session?.user.permissions])} historyScope={JSON.stringify([session?.user.id, session?.originalUser?.id])} onClientChange={changeClientScope}>
-    <RecruitmentViewContext.Provider value={{ view: workspace === 'pipeline' ? pipelineDisplay === 'table' ? 'Table' : 'Cards' : recordView, pipelineDisplay: workspace === 'pipeline' ? pipelineDisplay : undefined, scope: String(session?.user.id) + ':' + selectedClientId }}><section className={`recruitment-monitor-page recruitment-experience${workspace !== 'overview' ? ' recruitment-viewport' : ''}${workspace === 'pipeline' && pipelineDisplay === 'both' ? ' recruitment-pipeline-both' : ''}`} aria-label={copy.title}>
-    <PageHeaderPortal slot="recruitment-client-controls">{canChooseClient && <>
+  const clientControls = <PageHeaderPortal slot="recruitment-client-controls">{canChooseClient && <>
       <RecruitmentOfferClientSelect includeSetup data-testid="recruitment-client-scope" aria-label="Recruitment client scope" value={selectedClientId || undefined}
-        placeholder={clientLoad === 'loading' ? 'Loading clients…' : clientLoad === 'error' ? 'Clients unavailable' : clientOptions.length ? 'All accessible clients' : 'No accessible clients'}
+        placeholder={clientLoad === 'loading' ? 'Loading clients…' : clientLoad === 'error' ? 'Clients unavailable' : !clientOptions.length ? 'No accessible clients' : quickMode ? 'Choose client' : 'All accessible clients'}
         loading={clientLoad === 'loading'} options={clientOptions} onChange={changeClientScope} />
       {clientLoad === 'error' && <Button icon={<ReloadOutlined />} title="Retry loading clients" aria-label="Retry loading clients" onClick={() => setClientLoadAttempt(attempt => attempt + 1)} />}
     </>}</PageHeaderPortal>
+  const modeToggle = quickSection && <PageHeaderPortal slot="recruitment-mode-controls"><RecruitmentQModeSwitch onClick={switchRecruitmentMode} /></PageHeaderPortal>
+
+  if (quickMode && quickSection) return <Suspense fallback={<div role="status" className="recruitment-q-starting"><Spin /> Loading TalentFlow…</div>}>
+    <RecruitmentQWorkspace key={`${clientScopeKey}:${selectedClientId}`} clientId={selectedClientId} clients={permittedClients}
+      clientLoad={clientLoad} canChooseClient={canChooseClient} onClientChange={changeClientScope} onClientRetry={() => setClientLoadAttempt(value => value + 1)}
+      availableSections={quickSections.map(section => section.key)} section={quickSection.key} panel={quickPanel} canViewTasks={canViewQuickTasks}
+      positionId={Number(routeQuery.get('positionId')) || 0} initialApplicationId={Number(routeQuery.get('applicationId')) || 0}
+      createRequested={routeQuery.get('new') === '1' ? 1 : 0} onCreateOpened={() => {
+        const next = new URLSearchParams(location.search)
+        next.delete('new')
+        navigate({ pathname: location.pathname, search: next.toString() }, { replace: true })
+      }}
+      onNavigate={navigateQuick} onShellNavigate={section => confirmWorkspaceNavigation(() => navigateQuick(section))}
+      onClassic={switchRecruitmentMode} onOpenPanel={openQuickPanel}
+      onSignOut={() => confirmWorkspaceNavigation(() => { void session?.logout() })} onPendingChange={setWorkspacePending} />
+  </Suspense>
+
+  return <RecruitmentAgenticProvider clientId={selectedClientId} clients={permittedClients} permissions={session?.user.permissions || []} user={session?.user} allowGlobalTalent={session?.user.clientId == null} scope={JSON.stringify([session?.user.id, session?.originalUser?.id, session?.user.permissions])} historyScope={JSON.stringify([session?.user.id, session?.originalUser?.id])} onClientChange={changeClientScope}>
+    <RecruitmentViewContext.Provider value={{ view: workspace === 'pipeline' ? pipelineDisplay === 'table' ? 'Table' : 'Cards' : recordView, pipelineDisplay: workspace === 'pipeline' ? pipelineDisplay : undefined, scope: String(session?.user.id) + ':' + selectedClientId }}><section className={`recruitment-monitor-page recruitment-experience${workspace !== 'overview' ? ' recruitment-viewport' : ''}${workspace === 'pipeline' && pipelineDisplay === 'both' ? ' recruitment-pipeline-both' : ''}`} aria-label={copy.title}>
+    {clientControls}
     <PageHeaderPortal slot="recruitment-view-controls">{workspace === 'pipeline' ? <Segmented aria-label="Pipeline display view" options={recruitmentPipelineDisplayOptions.map(option => option.value === 'pipeline' ? { ...option, label: 'Card view' } : option)} value={pipelineDisplay} onChange={value => setPipelineDisplay(value as RecruitmentPipelineDisplayMode)} /> : <Segmented aria-label="Recruitment display view" options={[
       { label: 'Card view', value: 'Cards', icon: view === 'Offers & Pre-Onboarding' ? <AppstoreOutlined aria-hidden="true" /> : undefined },
       { label: 'Table view', value: 'Table', icon: view === 'Offers & Pre-Onboarding' ? <TableOutlined aria-hidden="true" /> : undefined },
     ]} value={recordView} onChange={value => setRecordView(value as RecruitmentView)} />}</PageHeaderPortal>
+    {modeToggle}
     {workspace === 'requests' && <PageHeaderPortal slot="recruitment-page-controls"><Space wrap>
         {canDelete && !requisitionWorkflowEnabled && <Button onClick={() => setManageVacanciesOpen(true)}>Manage vacancies</Button>}
         <Button data-testid="recruitment-new-hiring-request" type="primary" icon={<PlusOutlined />} onClick={() => navigate(scopedPath(`/recruitment/requisitions?new=1&draft=${crypto.randomUUID()}`))}>New hiring request</Button>

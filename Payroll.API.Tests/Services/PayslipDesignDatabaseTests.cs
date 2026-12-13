@@ -242,6 +242,36 @@ UPDATE payrunemployees SET GrossPay=65432.10,NetPay=60000,DetailsJson=JSON_ARRAY
     }
 
     [IsolatedFact]
+    public async Task Location_preview_and_bulk_export_share_the_saved_design_and_require_the_exact_part()
+    {
+        var repo = Repo;
+        var request = Request(await repo.PreviewAsync(new() { ClientId = Client, SourceBatchId = Batch }));
+        request.Template.Note = "Saved location design footer";
+        request.Template.ShowYtd = true;
+        await repo.SaveAsync(request, Actor);
+        await using (var db = await F.OpenAsync())
+            await db.ExecuteAsync("UPDATE payruns SET Status='Draft' WHERE Id=@Id", new { Id = runId });
+
+        var before = await AllReadStateAsync();
+        var partKey = $"employee:{Employee}";
+        var preview = await repo.CreateLocationPdfAsync(Client, runId, Client, Employee, partKey);
+        Assert.NotNull(preview);
+        var batch = await repo.CreateLocationPdfAsync(Client, runId, Client);
+        Assert.NotNull(batch);
+        var content = PdfContent(preview);
+        Assert.Equal(content, PdfContent(batch));
+        Assert.Contains("Saved location design footer", content);
+        Assert.Contains("DRAFT - PAYROLL APPROVAL PENDING", content);
+        Assert.Contains("14,200", content);
+        Assert.DoesNotContain("YTD", content);
+        Assert.Null(await repo.CreateLocationPdfAsync(Client, runId, Client, Employee, "different-part"));
+        Assert.Null(await repo.CreateLocationPdfAsync(Client, runId, Client + 1, Employee, partKey));
+        Assert.Null(await repo.CreateLocationPdfAsync(Client + 1, runId, Client, Employee, partKey));
+        Assert.Null(await repo.CreatePdfAsync(Client, runId, Employee));
+        Assert.Equal(before, await AllReadStateAsync());
+    }
+
+    [IsolatedFact]
     public async Task Reviewed_metadata_order_kinds_and_existing_profile_hash_guard_against_lost_updates()
     {
         var repo=Repo;var preview=await repo.PreviewAsync(new(){ClientId=Client,SourceBatchId=Batch});

@@ -5,7 +5,7 @@ import ts from 'typescript'
 const exports = {}
 new Function('exports', ts.transpileModule(readFileSync(new URL('../src/utils/regularRunJourney.ts', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText)(exports)
 const { buildRegularRunJourney: journey, payRunActionDisabledReason } = exports
-const input = overrides => ({ run: null, diagnostics: null, clientId: 7, policySelected: true, includedCount: 12, attendanceReady: true, attendanceIssues: 0, locationLoading: false, adjustmentCount: 0, workingDays: 30, policyName: 'Monthly policy', ...overrides })
+const input = overrides => ({ run: null, diagnostics: null, clientId: 7, policySelected: true, includedCount: 12, attendanceReady: true, attendanceIssues: 0, inputsStatus: 'loaded', adjustmentCount: 0, workingDays: 30, policyName: 'Monthly policy', ...overrides })
 const run = status => ({ id: 41, clientId: 7, clientName: 'Example client', payPeriod: '2026-10', status, employeeCount: 12, employees: [], processingError: '' })
 const diagnostics = overrides => ({ payRunId: 41, stepLogs: [], validationIssues: [], exceptions: [], calculationTraces: [], reconciliationResults: [], ...overrides })
 const step = (number, overrides) => ({ id: number, payRunId: 41, stepNumber: number, stepName: number === 3 ? 'Salary Structure Validation' : `Check ${number}`, status: 'Success', warning: '', errorMessage: '', ...overrides })
@@ -28,15 +28,28 @@ test('missing policy and unready attendance retain actual preconditions', () => 
   assert.equal(getStep(value, 'attendance').state, 'blocked')
 })
 test('loading a client or policy only prepares inputs and never claims payroll has started', () => {
-  const value = journey(input({ locationLoading: true, attendanceReady: false }))
-  assert.equal(value.status, 'ready')
-  assert.equal(value.title, 'Loading payroll inputs')
-  assert.match(value.subtitle, /Loading saved inputs only/)
-  assert.match(value.subtitle, /Use Run payroll to start calculation/)
+  const value = journey(input({ inputsStatus: 'loading', policySelected: false, includedCount: 0, attendanceReady: false }))
+  assert.equal(value.status, 'loading')
+  assert.equal(value.title, 'Checking payroll inputs')
+  assert.match(value.subtitle, /saved roster and attendance/)
+  assert.equal(getStep(value, 'scope').state, 'pending')
   assert.equal(getStep(value, 'attendance').state, 'pending')
   assert.equal(getStep(value, 'calculation').state, 'pending')
   assert.equal(value.steps.some(step => step.state === 'active'), false)
   assert.equal(value.blockers.length, 0)
+})
+test('a read failure reports unavailable inputs, and a verified zero selection remains a blocker', () => {
+  const unavailable = journey(input({ inputsStatus: 'unavailable', includedCount: 0, attendanceReady: false }))
+  assert.match(unavailable.title, /inputs unavailable/)
+  assert.equal(unavailable.blockers.length, 0)
+  const zero = journey(input({ includedCount: 0, attendanceReady: false }))
+  assert.match(zero.blockers[0].message, /Select at least one employee/)
+})
+test('an entirely calculated scope remains complete while its saved run is opening', () => {
+  const value = journey(input({ allCalculated: true, includedCount: 0, attendanceReady: false }))
+  assert.equal(value.title, 'Payroll calculated')
+  assert.equal(value.blockers.length, 0)
+  assert.equal(getStep(value, 'scope').state, 'done')
 })
 test('a prepared client selection still needs an explicit Run payroll action', () => {
   const value = journey(input())
@@ -107,6 +120,19 @@ test('nonblocking warnings remain review hints rather than new business blockers
   assert.equal(value.status, 'review')
   assert.equal(value.blockers.length, 0)
   assert.equal(getStep(value, 'salary').state, 'warning')
+  assert.equal(getStep(value, 'salary').completedWithWarnings, true)
+  const missingLog = journey(input({ run: run('Draft'), diagnostics: diagnostics({ validationIssues: [{ stepName: 'Formula Validation', message: 'Review the optional field.', isBlocking: false }] }) }))
+  assert.equal(getStep(missingLog, 'salary').state, 'warning')
+  assert.equal(getStep(missingLog, 'salary').completedWithWarnings, undefined)
+})
+test('the third salary checkpoint and fourth adjustments checkpoint reflect their own logs', () => {
+  const logs = Array.from({ length: 59 }, (_, i) => step(i + 1, i === 2 ? { warning: 'Review the salary configuration.' } : {}))
+  const confirmed = journey(input({ run: run('Approved'), diagnostics: diagnostics({ stepLogs: logs }) }))
+  assert.deepEqual(confirmed.steps.slice(2, 4).map(check => [check.id, check.state, !!check.completedWithWarnings]), [
+    ['salary', 'warning', true], ['adjustments', 'done', false],
+  ])
+  const missing = journey(input({ run: run('Approved'), diagnostics: diagnostics({ stepLogs: logs.filter(log => log.stepNumber !== 3) }) }))
+  assert.deepEqual(missing.steps.slice(2, 4).map(check => [check.id, check.state]), [['salary', 'pending'], ['adjustments', 'done']])
 })
 test('saved approved run remains authoritative when live policy/roster/attendance selection changes', () => {
   const value = journey(input({ run: run('Approved'), policySelected: false, includedCount: 0, attendanceReady: false, attendanceIssues: 30, workingDays: 31, policyName: 'Different live policy' }))

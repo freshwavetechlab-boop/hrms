@@ -37,6 +37,8 @@ WHERE g.id IN @GroupIds AND COALESCE(g.policy_batch_id,'')=@PolicyBatchId FOR UP
         var eligible = (await connection.QueryAsync<int>("SELECT e.Id FROM employees e WHERE e.ClientId=@ClientId AND e.Id IN @EmployeeIds AND "
             + EmployeeEmploymentRules.EligibleInPolicyCycle("e", "@PayPeriod") + " FOR UPDATE",
             new { request.ClientId, request.PayPeriod, EmployeeIds = request.IncludedEmployeeIds }, transaction)).ToHashSet();
+        if (!(await ReadPayrollEligibleIdsAsync(connection, transaction, request, eligible)).SetEquals(eligible))
+            throw new SelectedPayRunConflictException("A selected employee is inactive or has zero CTC. Refresh the payroll selection before saving this draft.");
         var covered = (await connection.QueryAsync<int>(@"
 SELECT DISTINCT e.EmployeeId FROM payrunemployees e JOIN payruns r ON r.Id=e.PayRunId
 WHERE r.ClientId=@ClientId AND r.PayPeriod=@PayPeriod AND r.RunType='Regular'

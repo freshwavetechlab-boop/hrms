@@ -1,0 +1,168 @@
+.recruitment-q-water-card { position: relative; isolation: isolate; }
+
+.recruitment-q-water-fill {
+  --q-water-light: #9bd8ed;
+  --q-water-depth: #49a9d7;
+  --q-water-ripple: #2887a9;
+  --q-water-highlight: #e3faff;
+  --q-water-line: #24769c;
+  position: absolute;
+  z-index: -1;
+  inset-block: 0;
+  inset-inline-start: 0;
+  inline-size: var(--q-water-level);
+  overflow: hidden;
+  border-radius: inherit;
+  opacity: .64;
+  pointer-events: none;
+  animation: recruitment-q-water-rise .8s cubic-bezier(.2, .75, .3, 1) backwards;
+  transition: inline-size .7s cubic-bezier(.24, .74, .28, 1);
+}
+
+.recruitment-q-water-fill[data-tone='green'] {
+  --q-water-light: #89ddce;
+  --q-water-depth: #36af98;
+  --q-water-ripple: #208e7d;
+  --q-water-highlight: #e3fff4;
+  --q-water-line: #136e60;
+}
+.recruitment-q-water-fill[data-tone='red'] {
+  --q-water-light: #f3a6b2;
+  --q-water-depth: #db647d;
+  --q-water-ripple: #b23c5b;
+  --q-water-highlight: #ffede2;
+  --q-water-line: #a43150;
+}
+.recruitment-q-water-fill[data-tone='amber'] {
+  --q-water-light: #f5d48e;
+  --q-water-depth: #daa044;
+  --q-water-ripple: #c18830;
+  --q-water-highlight: #fff7dc;
+  --q-water-line: #925e23;
+}
+.recruitment-q-water-fill[data-tone='violet'] {
+  --q-water-light: #c2aaf2;
+  --q-water-depth: #916fda;
+  --q-water-ripple: #7551bc;
+  --q-water-highlight: #f5ebff;
+  --q-water-line: #62419f;
+}
+
+.recruitment-q-water-fill::before {
+  position: absolute;
+  inset: 0;
+  inset-inline-end: min(22px, 30%);
+  background: radial-gradient(ellipse at 26% 35%, var(--q-water-highlight), transparent 56%), linear-gradient(90deg, var(--q-water-light), var(--q-water-depth) 88%);
+  content: '';
+}
+.recruitment-q-water-edge {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  inline-size: min(38px, 100%);
+  block-size: 100%;
+  fill: var(--q-water-depth);
+  animation: recruitment-q-water-lap 3.6s ease-in-out infinite alternate;
+}
+.recruitment-q-water-edge path:nth-child(2) { fill: none; stroke: var(--q-water-highlight); stroke-width: 1.5; opacity: .9; }
+.recruitment-q-waterline { fill: none; stroke: var(--q-water-line); stroke-width: 1.5; stroke-opacity: .86; }
+.recruitment-q-water-fill[data-full] .recruitment-q-waterline { stroke-width: 2; }
+.recruitment-q-water-fill[data-direction='horizontal'][data-full] .recruitment-q-water-edge { inset-inline-end: -3px; }
+.recruitment-q-water-current {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: -30%;
+  inline-size: 150%;
+  block-size: 100%;
+  fill: var(--q-water-ripple);
+  opacity: .65;
+  animation: recruitment-q-water-drift 6.4s ease-in-out infinite alternate;
+}
+.recruitment-q-water-current path:first-child { opacity: .22; }
+.recruitment-q-water-current path + path { fill: none; stroke: var(--q-water-highlight); stroke-width: 2; }
+
+.recruitment-q-water-fill[data-direction='vertical'] {
+  inset: auto 0 0;
+  inline-size: 100%;
+  block-size: var(--q-water-level);
+  animation-name: recruitment-q-water-rise-vertical;
+  transition-property: block-size;
+}
+.recruitment-q-water-fill[data-direction='vertical']:not([data-full]) {
+  border-start-start-radius: 0;
+  border-start-end-radius: 0;
+}
+.recruitment-q-water-fill[data-direction='vertical']::before {
+  inset: min(23px, 100%) 0 0;
+  background: linear-gradient(to bottom, var(--q-water-light), var(--q-water-depth));
+}
+.recruitment-q-water-fill[data-direction='vertical'][data-full]::before { inset-block-start: min(21px, 100%); }
+.recruitment-q-water-fill[data-direction='vertical'] .recruitment-q-water-edge {
+  inset: 0 auto auto 0;
+  inline-size: 200%;
+  block-size: min(24px, 100%);
+  fill: var(--q-water-light);
+  animation: recruitment-q-water-surface 5.2s linear infinite;
+}
+.recruitment-q-water-fill[data-direction='vertical'][data-full] .recruitment-q-water-edge { inset-block-start: -2px; }
+.recruitment-q-water-fill[data-empty] { block-size: 21px; }
+.recruitment-q-water-fill[data-empty]::before { content: none; }
+.recruitment-q-water-fill[data-empty] .recruitment-q-water-edge { fill: none; }
+.recruitment-q-water-fill[data-empty] .recruitment-q-waterline { stroke-width: 2; }
+
+.recruitment-q-water-bubbles, .recruitment-q-water-hover-bubbles { position: absolute; inset: 0; }
+.recruitment-q-water-bubbles > i {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: var(--q-bubble-origin);
+  inline-size: var(--q-bubble-size);
+  animation: recruitment-q-water-bubble var(--q-bubble-duration) var(--q-bubble-delay) infinite;
+}
+.recruitment-q-water-bubbles > i::after, .recruitment-q-water-hover-bubbles > i {
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: radial-gradient(circle at 31% 29%, #fff 0 9%, transparent 29%),
+    radial-gradient(circle at 57% 58%, transparent 26%, #fff8 62%, var(--q-water-ripple) 100%);
+  box-shadow: inset 0 -1px 1px var(--q-water-highlight), 0 0 0 1px rgb(255 255 255 / .48);
+}
+.recruitment-q-water-bubbles > i::after {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-end: 0;
+  content: '';
+}
+.recruitment-q-water-hover-bubbles > i {
+  position: absolute;
+  inline-size: var(--q-bubble-size);
+  animation: recruitment-q-water-hover-rise ease-out both;
+}
+.recruitment-q-water-bubbles > i:nth-child(1) { --q-bubble-origin: 15%; --q-bubble-size: 5px; --q-bubble-duration: 6.1s; --q-bubble-delay: -1.5s; }
+.recruitment-q-water-bubbles > i:nth-child(2) { --q-bubble-origin: 34%; --q-bubble-size: 8px; --q-bubble-duration: 8.4s; --q-bubble-delay: -5.2s; }
+.recruitment-q-water-bubbles > i:nth-child(3) { --q-bubble-origin: 63%; --q-bubble-size: 4px; --q-bubble-duration: 5.5s; --q-bubble-delay: -3s; }
+.recruitment-q-water-bubbles > i:nth-child(4) { --q-bubble-origin: 81%; --q-bubble-size: 6px; --q-bubble-duration: 7.2s; --q-bubble-delay: -1s; }
+
+@keyframes recruitment-q-water-rise { from { inline-size: 0; } }
+@keyframes recruitment-q-water-lap { from { transform: translate(-4px, -1px) scaleY(1.06); } to { transform: translate(2px, 2px) scaleY(1.06); } }
+@keyframes recruitment-q-water-drift { from { transform: translate(-4%, 4%); } to { transform: translate(17%, -7%); } }
+@keyframes recruitment-q-water-rise-vertical { from { block-size: 0; } }
+@keyframes recruitment-q-water-surface { to { transform: translateX(-50%); } }
+@keyframes recruitment-q-water-bubble {
+  0% { transform: translate(0, 3%); opacity: 0; }
+  15% { opacity: .75; }
+  42% { transform: translate(4px, -34%); }
+  74% { transform: translate(-2px, -69%); opacity: .75; }
+  100% { transform: translate(3px, -98%); opacity: 0; }
+}
+@keyframes recruitment-q-water-hover-rise {
+  0% { transform: scale(.65); opacity: 0; }
+  14% { opacity: 1; }
+  45% { transform: translate3d(calc(var(--q-bubble-drift) * -.25), calc(var(--q-bubble-rise) * .45), 0); }
+  75% { opacity: .87; }
+  100% { transform: translate3d(var(--q-bubble-drift), var(--q-bubble-rise), 0) scale(.8); opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .recruitment-q-water-fill, .recruitment-q-water-fill[data-direction='vertical'], .recruitment-q-water-fill[data-direction='vertical'] .recruitment-q-water-edge,
+  .recruitment-q-water-edge, .recruitment-q-water-current { animation: none; transition: none; }
+  .recruitment-q-water-bubbles, .recruitment-q-water-hover-bubbles { display: none; }
+}

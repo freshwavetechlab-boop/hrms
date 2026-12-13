@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Text.Json;
 using Dapper;
 using MySqlConnector;
 using Payroll.API.Models;
@@ -11,7 +10,7 @@ public sealed class PayrollRunRestartWorkflowReset { }
 
 public partial class PayRunRepository
 {
-    public async Task<PayRun?> RestartAsync(int id, int expectedClientId, int actorId, string actor, bool canRecallApproval)
+    public async Task<PayRun?> RestartAsync(int id, int expectedClientId, int actorId, bool canRecallApproval)
     {
         if (id <= 0 || expectedClientId <= 0 || actorId <= 0)
             throw new InvalidOperationException("Select an existing payroll run and client before restarting.");
@@ -28,14 +27,11 @@ public partial class PayRunRepository
                 "SELECT * FROM payruns WHERE Id=@Id AND ClientId=@ClientId FOR UPDATE",
                 new { Id = id, ClientId = expectedClientId }, tx);
             if (run is null) return null;
-            if (run.Status == "Restarted") { await tx.CommitAsync(); return await GetAsync(id); }
             if (run.RunType != "Regular") throw new InvalidOperationException("Restart is available for a Regular payroll run.");
-            if (run.Status is "Paid" or "Partially Paid")
-                throw new InvalidOperationException("A paid or partially paid payroll cannot be restarted.");
-            if (run.Status is ("Approved" or "Pending Approval") && !canRecallApproval)
-                throw new UnauthorizedAccessException("Payroll approval permission is required to restart an approved or approval-pending run.");
-            if (run.Status is not ("Draft" or "Pending Approval" or "Approved" or "Failed" or "Queued" or "Processing" or "AwaitingProcessing"))
-                throw new InvalidOperationException("This payroll state cannot be restarted. Refresh the saved run.");
+            if (!CanRestartPayrollStatus(run.Status))
+                throw new InvalidOperationException("Restart is available for unapproved payroll. Recall an unpaid approved run before restarting it.");
+            if (run.Status == "Pending Approval" && !canRecallApproval)
+                throw new UnauthorizedAccessException("Payroll approval permission is required to restart a run awaiting approval.");
             var employees = (await db.QueryAsync<PayRunEmployee>(
                 "SELECT * FROM payrunemployees WHERE PayRunId=@Id ORDER BY Id FOR UPDATE", new { Id = id }, tx)).ToList();
             if (employees.Any(employee => employee.PaymentStatus is not ("" or "Pending") || employee.PaymentDate is not null))
@@ -51,26 +47,16 @@ public partial class PayRunRepository
                 await db.ExecuteAsync("DELETE FROM modulesettings WHERE client_id=@ClientId AND ModuleCode IN @Codes",
                     new { run.ClientId, Codes = new[] { CurrencyPointerCode(id), "prfi:run:" + id.ToString(CultureInfo.InvariantCulture) } }, tx);
 
-            // Retain the old header/request and a restart audit; release its unique run code for a fresh calculation.
-            await db.ExecuteAsync(@"UPDATE payruns SET Status='Restarted',RunCode=@RunCode,PayrollCost=0,NetPay=0,
-ProcessingStartedAt=NULL,ProcessingCompletedAt=NULL,ProcessingError=''
-WHERE Id=@Id AND ClientId=@ClientId", new { Id = id, run.ClientId, RunCode = "RESTARTED-" + id.ToString(CultureInfo.InvariantCulture) }, tx);
-            await db.ExecuteAsync(@"INSERT INTO payrun_step_logs
-(PayRunId,StepNumber,StepName,StartTime,EndTime,InputJson,OldValueJson,NewValueJson,OutputJson,Status,PerformedBy,MachineName)
-VALUES(@Id,0,'Payroll restarted',UTC_TIMESTAMP(),UTC_TIMESTAMP(),@Input,@Before,@After,@After,'Success',@Actor,@Machine)",
-                new
-                {
-                    Id = id,
-                    Input = JsonSerializer.Serialize(new { ActorId = actorId, Scope = "Exact saved payroll run", SavedInputsRetained = true }),
-                    Before = JsonSerializer.Serialize(new { run.Status, run.RunCode, run.PayrollCost, run.NetPay, EmployeeCount = employees.Count }),
-                    After = JsonSerializer.Serialize(new { Status = "Restarted", SavedSalaryInputsRetained = true, AttendanceRetained = true, CalculationStarted = false }),
-                    Actor = Trunc(actor, 120), Machine = Trunc(Environment.MachineName, 120)
-                }, tx);
+            await db.ExecuteAsync("DELETE FROM payruns WHERE Id=@Id AND ClientId=@ClientId", new { Id = id, run.ClientId }, tx);
             await tx.CommitAsync();
-            return await GetAsync(id);
+            // Receipt for the calling screen. The original run no longer exists.
+            return new PayRun { Id = id, ClientId = run.ClientId, PayPeriod = run.PayPeriod, Status = "Restarted" };
         }
         finally { await db.ExecuteAsync("SELECT RELEASE_LOCK(@Name)", new { Name = lockName }); }
     }
+
+    internal static bool CanRestartPayrollStatus(string status) =>
+        status is "Draft" or "Pending Approval" or "Failed" or "Queued" or "Processing" or "AwaitingProcessing";
 
     private static async Task CancelRestartNotificationsAsync(MySqlConnection db, MySqlTransaction tx, PayRun run)
     {

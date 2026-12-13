@@ -127,7 +127,8 @@ public sealed partial class ExcelPayslipPdfService
         var deductions = row.Deductions.Where(item => presentation?.KeepMappedZeroRows == true || item.Amount != 0).Select(item => new SimpleField(item.Label, Amount(item.Amount, decimals))).ToList();
         var employerAmounts = row.EmployerContributions.Where(item => presentation?.KeepMappedZeroRows == true || item.Amount != 0).ToList();
         var employer = employerAmounts.Select(item => new SimpleField(EmployerLabel(item.Label), Amount(item.Amount, decimals))).ToList();
-        var employerTotal = presentation?.NativeEmployerTotal ?? employerAmounts.Sum(item => item.Amount);
+        var employerTotal = presentation?.NativeEmployerTotalsByRow?.TryGetValue(row.Id, out var rowTotal) == true
+            ? rowTotal : presentation?.NativeEmployerTotal ?? employerAmounts.Sum(item => item.Amount);
         for (var size = 11d; size >= 7; size -= .5)
         {
             double Height(string text, double width, bool bold = false) => Math.Max(1, Wrap(gfx, text, Font(size, bold), width).Count) * size * 1.36 + 12;

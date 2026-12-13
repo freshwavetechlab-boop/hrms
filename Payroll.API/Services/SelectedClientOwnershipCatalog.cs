@@ -54,6 +54,7 @@ public static class SelectedClientOwnershipCatalog
         new("/api/attachment-attributes", "attachment-attribute"), new("/api/attachment-configurations", "attachment-configuration"),
         new("/api/attachments", "attachment"),
         new("/api/recruitment/requisitions", "requisition"), new("/api/recruitment/open-positions", "position"),
+        new("/api/recruitment/quick/roles", "requisition"),
         new("/api/recruitment/clients", "client"), new("/api/recruitment-admin/ai-scoring", "client"),
         new("/api/recruitment/candidates", "candidate"), new("/api/recruitment/applications", "application"),
         new("/api/recruitment/application-scores", "application-score"),

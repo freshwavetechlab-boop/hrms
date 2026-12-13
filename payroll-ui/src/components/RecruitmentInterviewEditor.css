@@ -73,6 +73,43 @@
   gap: 14px;
 }
 
+.recruitment-q-editor-drawer .recruitment-q-interview-sections { display: grid; gap: 12px; }
+.recruitment-q-editor-drawer .recruitment-q-interview-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  gap: 12px;
+  margin: 0;
+}
+.recruitment-q-editor-drawer .recruitment-q-interview-summary dt {
+  color: var(--q-muted, #665887);
+  font-size: .75rem;
+  font-weight: 700;
+}
+.recruitment-q-editor-drawer .recruitment-q-interview-summary dd {
+  margin: 2px 0 0;
+  overflow-wrap: anywhere;
+}
+.recruitment-q-editor-drawer .recruitment-q-interview-summary small { display: block; margin-top: 2px; }
+.recruitment-q-editor-drawer .recruitment-q-feedback-reports { display: grid; gap: 8px; margin-top: 4px; }
+.recruitment-q-editor-drawer .recruitment-q-feedback-report {
+  border: 1px solid #d9ccef;
+  border-radius: 12px;
+  background: #fff9;
+}
+.recruitment-q-editor-drawer .recruitment-q-feedback-report summary { padding: 10px 12px; cursor: pointer; }
+.recruitment-q-editor-drawer .recruitment-q-feedback-report summary > * { margin-inline-start: 8px; }
+.recruitment-q-editor-drawer .recruitment-q-feedback-score {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: #ede3ff;
+  color: #52338c;
+  font-weight: 700;
+}
+.recruitment-q-editor-drawer .recruitment-q-feedback-body { display: grid; gap: 8px; padding: 0 12px 12px; justify-items: start; }
+.recruitment-q-editor-drawer .recruitment-q-feedback-body p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.recruitment-q-editor-drawer .feedback-editor .ant-card { border-color: #ded2f3; background: #fff8; }
+
 @media (max-width: 760px) {
   .interview-editor-grid,
   .competency-score-row {

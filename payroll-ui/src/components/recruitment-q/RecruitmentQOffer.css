@@ -1,0 +1,195 @@
+.recruitment-q-offer-card {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+  padding: 20px;
+  border-radius: 28px;
+}
+
+.recruitment-q-offer-card[data-offer-tone] {
+  --q-muted: #413d53;
+  --q-accent: #3e2e91;
+  background: linear-gradient(145deg, rgb(255 255 255 / .86), rgb(var(--q-offer-tint) / .8));
+  border-color: color-mix(in srgb, rgb(var(--q-offer-tint)), var(--q-ink) 18%);
+}
+
+.recruitment-q-offer-card[data-offer-tone='violet'] { --q-offer-tint: 231 224 248; }
+.recruitment-q-offer-card[data-offer-tone='amber'] { --q-offer-tint: 251 235 192; }
+.recruitment-q-offer-card[data-offer-tone='aqua'] { --q-offer-tint: 209 236 247; }
+.recruitment-q-offer-card[data-offer-tone='green'] { --q-offer-tint: 207 238 217; }
+.recruitment-q-offer-card[data-offer-tone='red'] { --q-offer-tint: 251 217 222; }
+
+.recruitment-q-offer-card-heading {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px;
+}
+
+.recruitment-q-offer-card-heading h3 {
+  margin: 0;
+  color: var(--q-ink);
+  font-size: clamp(1.08rem, 2vw, 1.2rem);
+  font-weight: 800;
+  overflow-wrap: anywhere;
+}
+
+.recruitment-q-offer-reference { display: block; margin-block-end: 4px; color: var(--q-muted); font-size: .72rem; font-weight: 700; overflow-wrap: anywhere; }
+
+.recruitment-q-offer-card-heading p,
+.recruitment-q-offer-review-card p {
+  margin: 0;
+  color: var(--q-muted);
+  font-size: .875rem;
+  overflow-wrap: anywhere;
+}
+
+.recruitment-q-offer-status {
+  display: inline-block;
+  justify-self: start;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--q-soft);
+  color: var(--q-ink);
+  font-size: .75rem;
+  font-weight: 700;
+}
+
+.recruitment-q-offer-status.is-success { background: oklch(.58 .16 155 / 15%); color: oklch(.43 .122 155); }
+.recruitment-q-offer-status.is-waiting { background: oklch(.68 .16 65 / 15%); color: oklch(.45 .118 65); }
+.recruitment-q-offer-status.is-closed { background: oklch(.6 .23 22 / 12%); color: oklch(.48 .19 22); }
+
+.recruitment-q-offer-badge-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  max-width: 100%;
+  text-align: start;
+  font-family: inherit;
+  border: 1px solid color-mix(in srgb, currentColor 38%, transparent);
+  cursor: pointer;
+}
+
+.recruitment-q-offer-badge-action .anticon { flex: none; font-size: 10px; }
+.recruitment-q-offer-badge-action:hover { border-color: currentColor; }
+.recruitment-q-offer-badge-action:disabled { cursor: default; opacity: .7; }
+.recruitment-q-offer-card-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.recruitment-q-offer-badge-letter { margin-block-start: 12px; }
+.recruitment-q-offer-card .offer-email-status-action {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--q-accent) 44%, transparent);
+  border-radius: 9px;
+  background: var(--q-soft);
+  color: var(--q-accent);
+  font: inherit;
+  cursor: pointer;
+}
+.recruitment-q-offer-card .offer-email-status-action strong::after { content: '›'; margin-inline-start: 2px; font-size: 1em; }
+.recruitment-q-offer-card .offer-email-status-action:hover { border-color: currentColor; }
+.recruitment-q-offer-card .offer-email-status > strong, .recruitment-q-offer-card .offer-email-status-action > strong {
+  font-size: .75rem;
+  line-height: 1.45;
+  white-space: normal;
+}
+
+.recruitment-q-offer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.recruitment-q-offer-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; margin: 0; }
+.recruitment-q-offer-facts div { min-width: 0; }
+.recruitment-q-offer-facts dt { color: var(--q-muted); font-size: .75rem; }
+.recruitment-q-offer-facts dd { margin: 2px 0 0; color: var(--q-ink); font-weight: 600; overflow-wrap: anywhere; }
+.recruitment-q-offer-facts .ant-tag { max-width: 100%; white-space: normal; }
+.recruitment-q-offer-terms, .recruitment-q-offer-lifecycle { grid-template-columns: repeat(auto-fit, minmax(min(100%, 112px), 1fr)); }
+.recruitment-q-offer-terms {
+  gap: 0;
+  padding: 2px 4px;
+  border: 1px solid #ffffffce;
+  border-radius: 16px;
+  background: #ffffff94;
+}
+.recruitment-q-offer-terms > div { padding: 7px 9px; }
+.recruitment-q-offer-terms dt, .recruitment-q-offer-lifecycle dt { font-weight: 700; }
+.recruitment-q-offer-terms dd { font-weight: 800; }
+.recruitment-q-offer-lifecycle { gap: 6px; }
+.recruitment-q-offer-lifecycle > div { min-width: 0; padding: 7px 8px; border-radius: 12px; background: #ffffff70; }
+.recruitment-q-offer-lifecycle dd { margin-block-start: 4px; }
+.recruitment-q-offer-delivery-note {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  color: var(--q-muted);
+  font-size: .75rem;
+  overflow-wrap: anywhere;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+.recruitment-q-offer-secondary { display: flex; flex-wrap: wrap; gap: 5px; }
+.recruitment-q-offer-secondary span {
+  min-width: 0;
+  padding: 3px 7px;
+  border: 1px solid #ffffffa6;
+  border-radius: 8px;
+  background: #ffffff8c;
+  color: var(--q-ink);
+  font-size: .725rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.recruitment-q-offer-details summary { color: var(--q-accent); cursor: pointer; font-weight: 600; }
+.recruitment-q-offer-details[open] .recruitment-q-offer-facts { margin-block-start: 8px; }
+.recruitment-q-offer-card .ant-tag { margin-inline-end: 0; }
+.recruitment-q-offers-page-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 390px), 1fr)); align-items: start; gap: 14px; }
+
+.recruitment-q-offers-toolbar,
+.recruitment-q-offer-picker-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.recruitment-q-offers-toolbar { padding: 12px 16px; border-radius: 20px; }
+.recruitment-q-offers-toolbar > .ant-input-affix-wrapper,
+.recruitment-q-offer-picker-tools > .ant-input-affix-wrapper { flex: 1 1 230px; min-width: 0; }
+.recruitment-q-offers-toolbar > .ant-select,
+.recruitment-q-offer-picker-tools > .ant-select { min-width: 138px; }
+.recruitment-q-offer-empty { padding: 16px; border-radius: 20px; }
+.recruitment-q-offer-candidates { display: grid; gap: 8px; padding: 0; margin: 12px 0; list-style: none; }
+.recruitment-q-offer-candidates li { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 10px 12px; border: 1px solid var(--q-line); border-radius: 12px; }
+.recruitment-q-offer-candidates li > div { flex: 1 1 170px; min-width: 0; overflow-wrap: anywhere; }
+.recruitment-q-offer-candidates p { margin: 2px 0 0; color: var(--q-muted); font-size: .8125rem; }
+
+.recruitment-q-offer-editor-form { display: grid; gap: 14px; min-width: 0; }
+.recruitment-q-editor-drawer .recruitment-q-offer-editor-form > :is(.ant-alert, p) { margin: 0; }
+.recruitment-q-editor-drawer .ant-drawer-body > .ant-alert { margin-block-end: 12px; }
+.recruitment-q-editor-drawer .ant-drawer-body :is(.recruitment-q-offer-picker-tools, .recruitment-q-offer-facts) { margin-block-end: 10px; }
+
+.recruitment-q-offer-review-card {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+}
+
+.recruitment-q-offer-review-card > .anticon {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 14px;
+  background: var(--q-gradient);
+  color: #fff;
+  font-size: 18px;
+}
+
+.recruitment-q-offer-review-card strong { overflow-wrap: anywhere; }
+
+@media (max-width: 520px) {
+  .recruitment-q-offer-card { padding: 16px; }
+  .recruitment-q-offer-card-heading { grid-template-columns: minmax(0, 1fr); }
+  .recruitment-q-offer-review-card { grid-template-columns: auto minmax(0, 1fr); }
+  .recruitment-q-offer-review-card > .ant-btn { grid-column: 1 / -1; justify-self: start; }
+}

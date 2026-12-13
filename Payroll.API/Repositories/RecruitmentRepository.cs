@@ -126,7 +126,10 @@ ORDER BY r.UpdatedAt DESC LIMIT 500";
         return null;
     }
 
-    public async Task<(RecruitmentRequisition? Row, string Error)> SaveDraftAsync(SaveRecruitmentRequisition request, AuthUser user)
+    public Task<(RecruitmentRequisition? Row, string Error)> SaveDraftAsync(SaveRecruitmentRequisition request, AuthUser user) =>
+        SaveDraftCoreAsync(request, user, quickRecruitment: false);
+
+    private async Task<(RecruitmentRequisition? Row, string Error)> SaveDraftCoreAsync(SaveRecruitmentRequisition request, AuthUser user, bool quickRecruitment)
     {
         var textErrors = RecruitmentRequisitionTextLimits.Validate(request);
         if (textErrors.Count > 0) return (null, string.Join("\n", textErrors.Select(error => error.Message)));
@@ -186,7 +189,7 @@ FROM recruitment_open_positions WHERE RequisitionId=@Id", new { request.Id });
         if (!await RecruitmentAccessScope.CanAccessLocationAsync(db, user, clientId, request.JobLocation)) return (null, "The selected job location is outside your recruitment visibility scope.");
         var enabled = canManage || await IsRequesterAllowedAsync(user);
         if (!enabled) return (null, "Your role does not allow hiring request creation.");
-        var validation = await ValidateAsync(db, request, clientId);
+        var validation = await ValidateAsync(db, request, clientId, quickRecruitment, existing);
         if (!string.IsNullOrWhiteSpace(validation)) return (null, validation);
         if (existing is not null && request.WorkOrderId is null && request.WorkOrderLineNumber is null)
         {
@@ -198,7 +201,7 @@ FROM recruitment_open_positions WHERE RequisitionId=@Id", new { request.Id });
         if (request.WorkOrderId is not > 0 && request.WorkOrderReview is null)
         {
             var activeWorkOrders = (await db.QueryAsync<long>(@"SELECT Id FROM recruitment_work_orders
-WHERE ClientId=@ClientId AND Status IN ('Draft','Active') ORDER BY ReceivedAtUtc DESC,Id DESC LIMIT 2",
+ WHERE ClientId=@ClientId AND Status IN ('Draft','Active') AND WorkOrderNumber NOT LIKE 'Q-INTERNAL-%' ORDER BY ReceivedAtUtc DESC,Id DESC LIMIT 2",
                 new { ClientId = clientId })).ToList();
             if (activeWorkOrders.Count == 1) request.WorkOrderId = activeWorkOrders[0];
         }
@@ -296,8 +299,8 @@ FROM recruitment_work_orders WHERE Id=@WorkOrderId FOR UPDATE", new { request.Wo
 FROM recruitment_work_order_lines line
 JOIN recruitment_work_orders workOrder ON workOrder.Id=line.WorkOrderId
 WHERE line.WorkOrderId=@WorkOrderId AND line.Status<>'Superseded'
-AND ((@RequisitionId>0 AND line.RequisitionId=@RequisitionId) OR (line.RequisitionId IS NULL AND line.PositionId IS NULL))
-ORDER BY (line.RequisitionId=@RequisitionId) DESC,line.LineNumber,line.Id LIMIT 1 FOR UPDATE", new { request.WorkOrderId, RequisitionId = request.Id }, transaction);
+ AND ((@RequisitionId>0 AND line.RequisitionId=@RequisitionId) OR (@QuickRecruitment=FALSE AND line.RequisitionId IS NULL AND line.PositionId IS NULL))
+ ORDER BY (line.RequisitionId=@RequisitionId) DESC,line.LineNumber,line.Id LIMIT 1 FOR UPDATE", new { request.WorkOrderId, RequisitionId = request.Id, QuickRecruitment = quickRecruitment }, transaction);
                     if (availableLine is not null)
                     {
                         request.WorkOrderLineNumber = availableLine.LineNumber;
@@ -390,6 +393,18 @@ PositionId=COALESCE(@PositionId,PositionId) WHERE WorkOrderLineId=@LineId AND St
             await transaction.CommitAsync();
             return (await GetAsync(request.Id, user), "");
         }
+        if (quickRecruitment)
+        {
+            var (department, departmentError) = await EnsureQuickDropdownAsync(db, transaction, clientId, "Department", request.Department.Trim().ToUpperInvariant());
+            if (departmentError.Length > 0) return (null, departmentError);
+            request.Department = department;
+            if (request.ExperienceRange.Length > 0)
+            {
+                var (experience, experienceError) = await EnsureQuickDropdownAsync(db, transaction, clientId, "Experience Range", request.ExperienceRange);
+                if (experienceError.Length > 0) return (null, experienceError);
+                request.ExperienceRange = experience;
+            }
+        }
         var id = await db.ExecuteScalarAsync<long>(InsertSql + " SELECT LAST_INSERT_ID();", Payload(request, user, employee, clientId, newRfrNumber, 0, request.RequestDate?.Date ?? DateTime.Today), transaction);
         if (workOrderLink is not null)
         {
@@ -400,6 +415,7 @@ PositionName=@PositionName,NumberOfPositions=@NumberOfPositions,Location=@Locati
                 new { RequisitionId = id, LineId = workOrderLink.Id }, transaction);
         }
         await AuditAsync(db, id, "Create Draft", user.Id, request, transaction);
+        if (quickRecruitment) await AuditAsync(db, id, QuickRequestCreatedAction, user.Id, new { ClientId = clientId }, transaction);
         try { await PrepareBudgetApprovalAsync(db, transaction, id, clientId, request, user, existing, budgetChanged); }
         catch (InvalidOperationException exception) { return (null, exception.Message); }
         await transaction.CommitAsync();
@@ -1012,7 +1028,7 @@ WHERE PositionId=@PositionId AND PipelineVersionId=@PipelineVersionId AND IsActi
             ?? await db.ExecuteScalarAsync<int?>("SELECT WorkflowId FROM recruitment_approval_mappings WHERE ClientId=@ClientId AND ProcessCode='RFR_APPROVAL' AND IsActive=TRUE AND WorkflowId>0 LIMIT 1", new { ClientId = clientId });
     }
 
-    private static async Task<string> ValidateAsync(MySqlConnection db, SaveRecruitmentRequisition request, int clientId)
+    private static async Task<string> ValidateAsync(MySqlConnection db, SaveRecruitmentRequisition request, int clientId, bool quickRecruitment, RecruitmentRequisition? existing)
     {
         if (string.IsNullOrWhiteSpace(request.PositionTitle)) return "Position title is required.";
         if (string.IsNullOrWhiteSpace(request.Department)) return "Department is required.";
@@ -1022,10 +1038,11 @@ WHERE PositionId=@PositionId AND PipelineVersionId=@PipelineVersionId AND IsActi
             return "Selected work location is not active for this client.";
         if (request.IsReplacement && await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM employees WHERE Id=@Id AND ClientId=@ClientId AND IsActive=TRUE", new { Id = request.ReplacementEmployeeId, ClientId = clientId }) == 0)
             return "Replacement employee is not active for this client.";
-        if (request.TargetJoiningDate is not null && request.TargetJoiningDate.Value.Date < DateTime.Today.AddDays(-1)) return "Target joining date cannot be in the past.";
-        if (!string.IsNullOrWhiteSpace(request.HiringType) && !await ExistsMasterAsync(db, clientId, "Hiring Type", request.HiringType)) return "Selected hiring type is not active in Dropdown Masters.";
-        if (!string.IsNullOrWhiteSpace(request.PositionCategory) && !await ExistsMasterAsync(db, clientId, "Position Category", request.PositionCategory)) return "Selected position category is not active in Dropdown Masters.";
-        if (!string.IsNullOrWhiteSpace(request.ExperienceRange) && !await ExistsMasterAsync(db, clientId, "Experience Range", request.ExperienceRange)) return "Selected experience range is not active in Dropdown Masters.";
+        if (request.TargetJoiningDate is not null && request.TargetJoiningDate.Value.Date != existing?.TargetJoiningDate?.Date
+            && request.TargetJoiningDate.Value.Date < DateTime.Today.AddDays(-1)) return "Target joining date cannot be in the past.";
+        if (MasterSelectionChanged(request.HiringType, existing?.HiringType) && !await ExistsMasterAsync(db, clientId, "Hiring Type", request.HiringType)) return "Selected hiring type is not active in Dropdown Masters.";
+        if (MasterSelectionChanged(request.PositionCategory, existing?.PositionCategory) && !await ExistsMasterAsync(db, clientId, "Position Category", request.PositionCategory)) return "Selected position category is not active in Dropdown Masters.";
+        if (!quickRecruitment && MasterSelectionChanged(request.ExperienceRange, existing?.ExperienceRange) && !await ExistsMasterAsync(db, clientId, "Experience Range", request.ExperienceRange)) return "Selected experience range is not active in Dropdown Masters.";
         if (!string.IsNullOrWhiteSpace(request.ExternalPositionCode))
         {
             var duplicate = await db.ExecuteScalarAsync<int>(@"SELECT
@@ -1038,6 +1055,9 @@ WHERE PositionId=@PositionId AND PipelineVersionId=@PipelineVersionId AND IsActi
         if (request.NegotiationSlaExtensionMinutes is < 0 or > 525600) return "Negotiation SLA extension must be between 0 and 365 days.";
         return "";
     }
+
+    private static bool MasterSelectionChanged(string value, string? previous)
+        => !string.IsNullOrWhiteSpace(value) && !string.Equals(value.Trim(), previous?.Trim(), StringComparison.OrdinalIgnoreCase);
 
     internal const string DefaultHiringType = "Contract";
 

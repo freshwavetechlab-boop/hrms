@@ -5,7 +5,7 @@ import { useRecruitmentPreference, useRecruitmentView } from '../hooks/useRecrui
 import RecruitmentHiringProgress from './RecruitmentHiringProgress'
 import { RecruitmentFilterPanel, RecruitmentQuickFilters } from './RecruitmentRecordList'
 import { formatPublicJobSalary, formatRecruitmentExperience } from '../utils/publicJobsBoard'
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import dayjs from 'dayjs'
 import {
@@ -13,7 +13,7 @@ import {
   LaptopOutlined, LinkOutlined, RocketOutlined, SearchOutlined, TeamOutlined, UserAddOutlined,
 } from '@ant-design/icons'
 import {
-  Alert, Avatar, Badge, Button, Card, Col, DatePicker, Descriptions, Empty, Form, Input,
+  Alert, Avatar, Badge, Button, Card, Col, DatePicker, Descriptions, Empty, Form, Input, InputNumber,
   Modal, Popconfirm, Row, Select, Space, Spin, Switch, Tag, Tooltip, Typography,
 } from 'antd'
 import { useAuthSession } from './AuthGate'
@@ -39,6 +39,8 @@ import { getRecruitmentRequisitions } from '../services/recruitmentService'
 import type { RecruitmentRequisition } from '../types/payroll'
 import { hasRecruitmentPermission } from '../utils/requisitionAccess'
 import { rosterDraftRequest, withRosterDraftJobs } from '../utils/recruitmentRosterDraftJobs'
+import RecruitmentQEditorDrawer from './recruitment-q/RecruitmentQEditorDrawer'
+import RecruitmentQEditField, { RecruitmentQEditIssues } from './recruitment-q/RecruitmentQEditField'
 
 type Props = {
   initialClientId?: number
@@ -619,6 +621,178 @@ export default function RecruitmentJobPostingManager({ initialClientId = 0, clie
   </section>
 }
 
+const resumeAutomationFields = ['autoRunAts', 'enableResumeParsing', 'enableAiParsing'] as const
+const quickPostingFields = ['publicTitle', 'opensAtUtc', 'closesAtUtc', 'maximumApplications', 'searchEngineVisible',
+  ...resumeAutomationFields, 'requireEmailOtp'] as const
+type QuickPostingField = typeof quickPostingFields[number]
+
+export function RecruitmentJobPostingEditor({ posting, displayStatus, statusBadge, onClose, onSaved, onPendingChange }: {
+  posting: RecruitmentJobPosting; onClose: () => void; onSaved: (row: RecruitmentJobPosting) => void;
+  displayStatus?: string;
+  statusBadge?: { icon: ReactNode; tone: string };
+  onPendingChange?: (state: { dirty: boolean; busy: boolean }) => void;
+}) {
+  const [base, setBase] = useState<RecruitmentJobPosting>()
+  const [draft, setDraft] = useState<RecruitmentJobPosting>()
+  const [activeField, setActiveField] = useState<QuickPostingField>()
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [needsReload, setNeedsReload] = useState(false)
+  const [attempt, setAttempt] = useState(0)
+  const inFlight = useRef(false)
+  const mutable = draft?.status === 'Draft' || draft?.status === 'Closed'
+  const changes = draft && base ? quickPostingFields.filter(field => draft[field] !== base[field]) : []
+  const dirty = changes.length > 0
+  const blocker = draft && mutable ? validatePosting(draft, false) : ''
+  const blockerField = blocker === 'Enter the public job title.' ? 'publicTitle'
+    : blocker === 'Closing date must be after the opening date.' ? 'closesAtUtc' : undefined
+
+  useEffect(() => {
+    let active = true
+    void getRecruitmentJobPosting(posting.id).then(row => {
+      if (!active) return
+      if (row?.clientId === posting.clientId && row.id === posting.id) {
+        setBase(row); setDraft(row); setActiveField(undefined); setNeedsReload(false); setError('')
+      }
+      else setError('Could not load this job posting. Refresh and try again.')
+      setLoading(false)
+    }).catch(() => { if (active) { setError('Could not load this job posting.'); setLoading(false) } })
+    return () => { active = false }
+  }, [attempt, posting.clientId, posting.id])
+  useEffect(() => { onPendingChange?.({ dirty, busy: saving }) }, [dirty, saving, onPendingChange])
+  useEffect(() => () => onPendingChange?.({ dirty: false, busy: false }), [onPendingChange])
+
+  function edit(change: Partial<RecruitmentJobPosting>) {
+    if (saving || loading) return
+    setDraft(current => current ? { ...current, ...change } : current)
+  }
+
+  async function save() {
+    if (!draft || !base || !dirty || blocker || needsReload || inFlight.current) return
+    inFlight.current = true
+    setSaving(true)
+    setError('')
+    try {
+      const latest = await getRecruitmentJobPosting(draft.id)
+      if (!latest || latest.id !== draft.id || latest.clientId !== draft.clientId) throw new Error('Could not confirm the latest posting. Try saving again.')
+      const fieldsToSave = resumeAutomationFields.some(field => changes.includes(field))
+        ? [...new Set([...changes, ...resumeAutomationFields])] : changes
+      if (latest.status !== base.status || fieldsToSave.some(field => latest[field] !== base[field] && latest[field] !== draft[field])) {
+        setNeedsReload(true)
+        throw new Error('This job or a field you edited changed. Reload the posting before saving changes.')
+      }
+      const pending = { ...latest, ...Object.fromEntries(fieldsToSave.map(field => [field, draft[field]])) }
+      if (mutable) {
+        const invalid = validatePosting(pending, false)
+        if (invalid) throw new Error(invalid)
+      }
+      const automation = {
+        autoRunAts: pending.autoRunAts, enableResumeParsing: pending.enableResumeParsing,
+        enableAiParsing: pending.enableAiParsing, requireEmailOtp: pending.requireEmailOtp,
+      }
+      const result = mutable ? await saveRecruitmentJobPosting({ ...automation,
+        id: pending.id, positionId: pending.positionId, jobDescriptionVersionId: pending.jobDescriptionVersionId,
+        applicationFormVersionId: pending.applicationFormVersionId, publicTitle: pending.publicTitle.trim(),
+        opensAtUtc: pending.opensAtUtc, closesAtUtc: pending.closesAtUtc, maximumApplications: pending.maximumApplications,
+        searchEngineVisible: pending.searchEngineVisible,
+      }) : await updateRecruitmentJobPostingAutomation(pending.id, automation)
+      if (!result.ok || !result.data || result.data.id !== draft.id) throw new Error(result.error || 'Could not save the job posting.')
+      setBase(result.data); setDraft(result.data)
+      onSaved(result.data)
+      onClose()
+    } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not save the job posting.') }
+    finally { inFlight.current = false; setSaving(false) }
+  }
+
+  function cancel() {
+    if (inFlight.current) return
+    if (dirty) Modal.confirm({ className: 'recruitment-q-modal', title: 'Discard changes to the job?', okText: 'Discard', cancelText: 'Keep editing', onOk: onClose })
+    else onClose()
+  }
+
+  function reloadPosting() {
+    const reload = () => { setLoading(true); setError(''); setAttempt(value => value + 1) }
+    if (dirty) Modal.confirm({ className: 'recruitment-q-modal', title: 'Reload this job and discard your edits?', okText: 'Reload posting', cancelText: 'Keep editing', onOk: reload })
+    else reload()
+  }
+
+  const editField = (field: QuickPostingField, label: string, value: ReactNode, input: ReactNode, wide = false) => (
+    <RecruitmentQEditField label={label} value={value} changed={changes.includes(field)} disabled={saving || loading} wide={wide}
+      error={blockerField === field ? blocker : undefined} open={activeField === field}
+      onOpenChange={open => setActiveField(open ? field : undefined)}>{input}</RecruitmentQEditField>
+  )
+  const automationField = (field: 'autoRunAts' | 'enableResumeParsing' | 'enableAiParsing' | 'requireEmailOtp', label: string,
+    description: string, checked: boolean, onChange: (value: boolean) => void, disabled = false) => (
+    <div className="recruitment-q-posting-switch" data-changed={changes.includes(field) || undefined}>
+      <div><strong>{label}</strong><small>{description}</small></div>
+      <Switch aria-label={label} checked={checked} checkedChildren="On" unCheckedChildren="Off"
+        disabled={disabled || saving || loading} onChange={onChange} />
+    </div>
+  )
+  const opens = draft?.opensAtUtc ? dayjs(draft.opensAtUtc).format('DD MMM YYYY, h:mm A') : 'Open immediately'
+  const closes = draft?.closesAtUtc ? dayjs(draft.closesAtUtc).format('DD MMM YYYY, h:mm A') : 'No closing date'
+
+  return <RecruitmentQEditorDrawer open width="min(720px, 100vw)" eyebrow="Jobs" title="Posting settings"
+    description={draft?.publicTitle || posting.publicTitle || posting.positionTitle}
+    onClose={cancel} closable={!saving} maskClosable={false} keyboard={!saving}
+    footer={<div className="recruitment-q-editor-footer">
+      <Button onClick={cancel} disabled={saving}>Cancel</Button>
+      <Button type="primary" icon={<EditOutlined />} loading={saving} disabled={!dirty || !draft || loading || Boolean(blocker) || needsReload} onClick={() => void save()}>Save settings</Button>
+    </div>}>
+    {error && <Alert type="error" showIcon message={error} action={(!draft || needsReload) && <Button size="small" onClick={reloadPosting}>{needsReload ? 'Reload posting' : 'Retry'}</Button>} />}
+    {loading && <Spin size="small" aria-label="Loading job posting" />}
+    {draft && <div className="recruitment-q-editor-stack">
+      <div className="recruitment-q-editor-meta">
+        <span className={`recruitment-q-hiring-pill ${statusBadge?.tone || 'is-muted'}`}>{statusBadge?.icon} {displayStatus || draft.status}</span>
+        {draft.positionCode && <Tag>{draft.positionCode}</Tag>}{draft.clientName && <Tag>{draft.clientName}</Tag>}
+      </div>
+      {blocker && <RecruitmentQEditIssues issues={[{
+        label: blockerField === 'publicTitle' ? 'Public job title' : blockerField === 'closesAtUtc' ? 'Closes at' : 'Job requirements',
+        message: blocker, fix: blockerField ? () => setActiveField(blockerField) : undefined,
+      }]} />}
+      <section className="recruitment-q-editor-section">
+        <h3>Public posting</h3>
+        {mutable ? <div className="recruitment-q-editor-grid">
+          {editField('publicTitle', 'Public job title', draft.publicTitle, <Input aria-label="Public job title" aria-invalid={blockerField === 'publicTitle'} disabled={saving || loading}
+            value={draft.publicTitle} onChange={event => edit({ publicTitle: event.target.value })} />, true)}
+          {editField('opensAtUtc', 'Opens at', opens, <DatePicker aria-label="Opens at" disabled={saving || loading} showTime
+            value={draft.opensAtUtc ? dayjs(draft.opensAtUtc) : null} onChange={value => edit({ opensAtUtc: value?.toISOString() ?? null })} />)}
+          {editField('closesAtUtc', 'Closes at', closes, <DatePicker aria-label="Closes at" disabled={saving || loading} showTime
+            status={blockerField === 'closesAtUtc' ? 'error' : undefined}
+            value={draft.closesAtUtc ? dayjs(draft.closesAtUtc) : null} onChange={value => edit({ closesAtUtc: value?.toISOString() ?? null })} />)}
+          {editField('maximumApplications', 'Application limit', draft.maximumApplications ?? 'No limit',
+            <InputNumber aria-label="Application limit" min={1} precision={0} disabled={saving || loading} value={draft.maximumApplications} onChange={value => edit({ maximumApplications: value })} />)}
+          {editField('searchEngineVisible', 'Visible to search engines', draft.searchEngineVisible ? 'On' : 'Off',
+            <Switch aria-label="Visible to search engines" checked={draft.searchEngineVisible} checkedChildren="On" unCheckedChildren="Off"
+              disabled={saving || loading} onChange={value => edit({ searchEngineVisible: value })} />)}
+        </div> : <>
+          <p>The title, schedule, approved job description and application form are locked after publishing.</p>
+          <dl className="recruitment-q-editor-grid recruitment-q-hiring-drawer-facts">
+            <div><dt>Opens</dt><dd>{opens}</dd></div>
+            <div><dt>Closes</dt><dd>{closes}</dd></div>
+            <div><dt>Application limit</dt><dd>{draft.maximumApplications ?? 'No limit'}</dd></div>
+            <div><dt>Applications received</dt><dd>{draft.applicationCount}</dd></div>
+          </dl>
+        </>}
+      </section>
+      <section className="recruitment-q-editor-section">
+        <h3>Application &amp; screening</h3>
+        <div className="recruitment-q-editor-grid">
+          {automationField('autoRunAts', 'Auto run ATS', 'Score parsed resumes and queue current applicants when enabled.', draft.autoRunAts,
+            value => edit({ autoRunAts: value, enableResumeParsing: value || draft.enableResumeParsing }))}
+          {automationField('enableResumeParsing', 'Resume parsing', 'Extract candidate details from uploaded resumes.', draft.enableResumeParsing,
+            value => edit(value ? { enableResumeParsing: true } : { enableResumeParsing: false, autoRunAts: false, enableAiParsing: false }))}
+          {automationField('enableAiParsing', 'AI parsing', draft.enableResumeParsing ? 'Use the configured AI provider to help extract resume details.' : 'Turn on Resume parsing to enable AI parsing.', draft.enableAiParsing,
+            value => edit({ enableAiParsing: value }), !draft.enableResumeParsing)}
+          {automationField('requireEmailOtp', 'Email OTP verification', 'Require applicants to verify their email before opening the application form.', draft.requireEmailOtp,
+            value => edit({ requireEmailOtp: value }))}
+        </div>
+      </section>
+    </div>}
+  </RecruitmentQEditorDrawer>
+}
+
 function PostingStatus({ status }: { status: string }) {
   const color = status === 'Published' ? 'green' : status === 'Closed' ? 'default' : 'gold'
   const label = status === 'Published' ? 'Active' : status === 'Closed' ? 'Archived' : status || 'Draft'
@@ -657,7 +831,9 @@ function blankPosting(clientId: number, positionId = 0, positionTitle = ''): Rec
 }
 
 function AutomationToggle({ label, description, checked, busy, disabled = false, onChange }: { label: string; description: string; checked: boolean; busy: boolean; disabled?: boolean; onChange: (value: boolean) => void }) {
-  return <div className="posting-automation-row"><div><strong>{label}</strong><span>{description}</span></div><Switch checked={checked} loading={busy} disabled={busy || disabled} onChange={onChange} /></div>
+  return <div className="posting-automation-row"><div><strong>{label}</strong><span>{description}</span></div>
+    <Switch aria-label={label} checked={checked} loading={busy} disabled={busy || disabled} onChange={onChange} />
+  </div>
 }
 
 function withPublishDates(posting: RecruitmentJobPosting, positions: RecruitmentPositionOption[]) {
@@ -676,7 +852,7 @@ function formDefinitionBelongsToClient(row: DynamicFormDefinition, clientId: num
 
 function uniqueCurrentPublishedApplicationFormVersionId(forms: DynamicFormDefinition[], clientId: number) {
   const ids = [...new Set(forms
-    .filter(row => row.status?.toLowerCase() === 'active' && formDefinitionBelongsToClient(row, clientId) && row.currentPublishedVersionId)
+    .filter(row => row.status?.toLowerCase() === 'active' && formDefinitionBelongsToClient(row, clientId) && row.currentPublishedVersionId && row.formCode !== 'QUICK_CANDIDATE_APPLICATION_V1')
     .map(row => Number(row.currentPublishedVersionId))
     .filter(id => Number.isFinite(id) && id > 0))]
   return ids.length === 1 ? ids[0] : null

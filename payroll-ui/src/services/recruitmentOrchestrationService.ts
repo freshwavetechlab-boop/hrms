@@ -1,6 +1,8 @@
 import { apiRequest, apiUrl, deleteJson, getJson, getJsonResult, postFormWithProgress, postJson, putJson, readError, type ApiOptions } from './apiClient'
 import { currentRecruitmentJobPostings } from './recruitmentJobVersions'
-import type { RecruitmentOpenPosition, WorkLocation } from '../types/payroll'
+import type { AuthUser, RecruitmentOpenPosition, WorkLocation } from '../types/payroll'
+import type { RecruitmentApplicationsPipelineLayout } from './recruitmentTalentService'
+import { hasRecruitmentPermission } from '../utils/requisitionAccess'
 export { normalizePublicCareerUrl } from './publicCareerUrl'
 import type {
   CandidateActionDecision,
@@ -105,6 +107,55 @@ export const getRecruitmentPipelineVersions = (definitionId: number) =>
 
 export const getRecruitmentPipelineVersion = (versionId: number) =>
   getJson<RecruitmentPipelineVersion | null>(`${internalBase}/pipeline-versions/${versionId}`, null)
+
+export async function getLegacyRecruitmentPipelineLayout(clientId: number, positionId: number, user: AuthUser | null | undefined, signal: AbortSignal): Promise<RecruitmentApplicationsPipelineLayout | null> {
+  if (!user?.isActive || user.mustChangePassword || !hasRecruitmentPermission(user, 'recruitment.configuration.manage')) return null
+  const options = { signal, toast: false, loader: false } as const
+  const [result, assignment] = await Promise.all([
+    getJsonResult<RecruitmentPipelineDefinition[] | null>(`${internalBase}/pipelines?clientId=${clientId}`, null, options),
+    positionId > 0 && hasRecruitmentPermission(user, 'recruitment.position.manage', 'recruitment.position.view', 'recruitment.publish')
+      ? getJsonResult<RecruitmentPositionPipelineAssignment | null>(`${internalBase}/pipeline-assignments/${positionId}`, null, options)
+      : null,
+  ])
+  if (!result.ok || !Array.isArray(result.data) || result.data.some(definition => definition.clientId !== clientId)) return null
+  if (!result.data.length) return { hasConfiguredPipeline: false, pipelines: [] }
+
+  const definitions = new Map(result.data.map(definition => [definition.id, definition]))
+  const assignedVersionId = assignment?.ok && assignment.data?.positionId === positionId ? assignment.data.pipelineVersionId : undefined
+  const knownVersion = async (versionId: number) => {
+    const version = await getJsonResult<RecruitmentPipelineVersion | null>(`${internalBase}/pipeline-versions/${versionId}`, null, options)
+    return version.ok && version.data?.id === versionId && Array.isArray(version.data.stages) ? version.data : null
+  }
+  const workingVersion = async (definition: RecruitmentPipelineDefinition) => {
+    if (definition.currentPublishedVersionId) return knownVersion(definition.currentPublishedVersionId)
+    const versions = await getJsonResult<RecruitmentPipelineVersion[] | null>(`${internalBase}/pipelines/${definition.id}/versions`, null, options)
+    if (!versions.ok || !Array.isArray(versions.data)) return null
+    const draft = versions.data.find(version => version.status === 'Draft' && version.pipelineDefinitionId === definition.id)
+    return draft ? knownVersion(draft.id) : undefined
+  }
+  const assigned = assignedVersionId ? await knownVersion(assignedVersionId) : null
+  const versions = assigned && definitions.has(assigned.pipelineDefinitionId) ? [assigned]
+    : await Promise.all(result.data.filter(definition => definition.isActive).map(workingVersion))
+  if (versions.includes(null) && !versions.some(Boolean)) return null
+  const administrator = user.permissions.some(permission => permission.toLowerCase() === 'settings.manage')
+    || user.clientId == null && user.roles.some(role => role.toLowerCase() === 'super_admin')
+  const roles = user.roles.map(role => role.toLowerCase())
+  const pipelines = versions.flatMap(version => {
+    const definition = version && definitions.get(version.pipelineDefinitionId)
+    if (!version || !definition) return []
+    const stages = version.stages.filter(stage => {
+      const access = stage.accessPolicy
+      return stage.isActive && (administrator || !access?.restricted || access.allowedUserIds?.includes(user.id)
+        || access.allowedRoleCodes?.some(role => roles.includes(role.toLowerCase())))
+    }).sort((left, right) => left.displayOrder - right.displayOrder || left.id - right.id)
+      .map(stage => ({
+        id: stage.id, pipelineVersionId: version.id, stageName: stage.stageName, stageType: stage.stageType,
+        cardScope: stage.cardScope ?? (version.scopeType === 'Position' ? 'Position' : 'Application'), isTerminal: stage.isTerminal,
+      } as const))
+    return stages.length ? [{ versionId: version.id, pipelineName: definition.pipelineName, status: version.status, stages }] : []
+  })
+  return { hasConfiguredPipeline: true, pipelines }
+}
 
 export const saveRecruitmentPipelineDefinition = (definition: SaveRecruitmentPipelineDefinition) =>
   postJson(`${internalBase}/pipelines`, definition, null as RecruitmentPipelineDefinition | null, { successMessage: 'Pipeline definition saved.' })

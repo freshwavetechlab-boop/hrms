@@ -1,5 +1,6 @@
 import { FileTextOutlined, SafetyCertificateOutlined } from '@ant-design/icons'
 import { Tag } from 'antd'
+import type { ReactNode } from 'react'
 import type { Column } from './DataTable'
 import type { RosterOfferPay } from '../services/recruitmentDocumentService'
 
@@ -15,6 +16,10 @@ type OfferCompensation = {
 
 const approvedStatuses = new Set(['Approved', 'Released', 'Pending Candidate', 'Accepted'])
 const amountFormat = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 })
+
+export function RecruitmentCtcBadge({ children, title }: { children: ReactNode; title?: string }) {
+  return <Tag color="green" icon={<SafetyCertificateOutlined aria-hidden="true" />} title={title}>{children}</Tag>
+}
 
 export function approvedCtcColumn<T extends OfferCompensation>(status: (row: T) => string, showProposed = false, sentOnly = false): Column<T> {
   const pay = (row: T): (RosterOfferPay & { proposed?: boolean }) | null => {
@@ -46,10 +51,10 @@ export function approvedCtcColumn<T extends OfferCompensation>(status: (row: T) 
       if (value.proposed) return <Tag color="orange">Proposed · {amount}</Tag>
       if (value.fromRosterHistory) return <Tag color="blue" icon={<FileTextOutlined aria-hidden="true" />}
         title={value.annualized ? 'Recorded roster remuneration × 12' : 'Recorded roster amount for the legacy offer'}>Recorded · {amount}</Tag>
-      return <Tag color="green" icon={<SafetyCertificateOutlined aria-hidden="true" />}
+      return <RecruitmentCtcBadge
         title={value.annualized ? 'Issued monthly remuneration × 12' : value.monthly ? 'Issued monthly remuneration' : 'Approved annual CTC'}>
         {amount}
-      </Tag>
+      </RecruitmentCtcBadge>
     },
   }
 }

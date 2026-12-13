@@ -1,6 +1,6 @@
 import { postJson } from '../services/apiClient'
-import { useEffect, useMemo, useState } from 'react'
-import { Alert, Button, Card, Checkbox, DatePicker, Descriptions, Form, Input, InputNumber, Progress, Radio, Select, Space, Statistic, Switch, Table, Tag, Typography } from 'antd'
+import { useEffect, useMemo, useState, type ComponentProps, type ReactNode } from 'react'
+import { Alert, Button, Card, Checkbox, DatePicker, Descriptions, Form, Input, InputNumber, Modal, Progress, Radio, Select, Space, Spin, Statistic, Switch, Table, Tag, Typography } from 'antd'
 import dayjs, { type Dayjs } from 'dayjs'
 import { useNavigate } from 'react-router-dom'
 import { getInternalInterviewCapabilities } from '../services/internalInterviewService'
@@ -10,6 +10,7 @@ import { getInterviewFeedback, getInterviewSchedulingContext, saveInterview, sav
 import type { RecruitmentCandidateApplication, RecruitmentInterview, RecruitmentInterviewFeedback, RecruitmentInterviewSchedulingContext, RecruitmentOpenPosition, SaveRecruitmentInterviewFeedbackCompetencyScore, WorkflowApprover } from '../types/payroll'
 import SearchSelect, { selectOptions } from './SearchSelect'
 import RecruitmentEditorDrawer from './RecruitmentEditorDrawer'
+import RecruitmentQEditorDrawer from './recruitment-q/RecruitmentQEditorDrawer'
 import RecruitmentInterviewRounds from './RecruitmentInterviewRounds'
 import { useAuthSession } from './AuthGate'
 import { useToast } from './ToastProvider'
@@ -17,6 +18,7 @@ import './RecruitmentInterviewEditor.css'
 
 type CommonProps = {
   open: boolean
+  presentation?: 'q'
   applications: RecruitmentCandidateApplication[]
   panelUsers: WorkflowApprover[]
   positions?: RecruitmentOpenPosition[]
@@ -24,6 +26,7 @@ type CommonProps = {
   onCreateStandaloneApplication?: (input: { fullName: string; email: string; phone: string; positionId: number }) => Promise<RecruitmentCandidateApplication | null>
   onClose: () => void
   onSaved: (interview?: RecruitmentInterview) => void | Promise<void>
+  onPendingChange?: (state: { dirty: boolean; busy: boolean }) => void
 }
 
 type ScheduleProps = CommonProps & {
@@ -41,6 +44,26 @@ type FeedbackProps = CommonProps & {
 }
 
 export type RecruitmentInterviewEditorProps = ScheduleProps | FeedbackProps
+
+function InterviewEditorSurface({ presentation, dirty = false, ...props }: ComponentProps<typeof RecruitmentEditorDrawer> & { presentation?: 'q'; dirty?: boolean }) {
+  const [confirmClose, setConfirmClose] = useState(false)
+  if (presentation !== 'q') return <RecruitmentEditorDrawer {...props} />
+  const { open, width, title, eyebrow, description, onClose, onSubmit, submitText, submitLoading, submitDisabled, children } = props
+  const close = () => { if (!submitLoading) { if (dirty) setConfirmClose(true); else onClose() } }
+  return <><RecruitmentQEditorDrawer open={open} width={width} title={title} eyebrow={eyebrow} description={description} onClose={close}
+    keyboard={!submitLoading} maskClosable={!submitLoading} footer={<div className="recruitment-q-editor-footer">
+      <Button disabled={submitLoading} onClick={close}>{props.closeText ?? 'Cancel'}</Button>
+      {onSubmit && <Button type="primary" loading={submitLoading} disabled={submitDisabled} onClick={onSubmit}>{submitText}</Button>}
+    </div>}>{children}</RecruitmentQEditorDrawer>
+    {confirmClose && <Modal open centered title="Discard interview changes?" className="recruitment-q-modal" okText="Discard changes" cancelText="Keep editing"
+      onOk={() => { setConfirmClose(false); onClose() }} onCancel={() => setConfirmClose(false)} />}
+  </>
+}
+
+function InterviewEditorSection({ quick, title, children }: { quick: boolean; title: string; children: ReactNode }) {
+  return quick ? <section className="recruitment-q-editor-section"><h3>{title}</h3>
+    <div className="recruitment-q-editor-grid">{children}</div></section> : <>{children}</>
+}
 
 type ScheduleDraft = {
   id: number
@@ -123,7 +146,8 @@ export default function RecruitmentInterviewEditor(props: RecruitmentInterviewEd
   return props.mode === 'schedule' ? <ScheduleEditor {...props} /> : <FeedbackEditor {...props} />
 }
 
-function ScheduleEditor({ open, interview, initialApplicationId = 0, initialStartNow = false, initialDecision, applications, panelUsers, positions = [], standalone = false, onCreateStandaloneApplication, onClose, onSaved }: ScheduleProps) {
+function ScheduleEditor({ open, presentation, interview, initialApplicationId = 0, initialStartNow = false, initialDecision, applications, panelUsers, positions = [], standalone = false, onCreateStandaloneApplication, onClose, onSaved, onPendingChange }: ScheduleProps) {
+  const quick = presentation === 'q'
   const session = useAuthSession()
   const notify = useToast()
   const canSchedule = !!session?.user.permissions.some(permission => ['recruitment.interview.schedule', 'recruitment.manage', 'settings.manage'].includes(permission))
@@ -141,6 +165,7 @@ function ScheduleEditor({ open, interview, initialApplicationId = 0, initialStar
   const [candidateMode, setCandidateMode] = useState<'existing' | 'new'>('existing')
   const [newCandidate, setNewCandidate] = useState({ fullName: '', email: '', phone: '', positionId: 0 })
   const [roundsRevision, setRoundsRevision] = useState(0)
+  const [initialDraft, setInitialDraft] = useState<ScheduleDraft | null>(null)
 
   useEffect(() => {
     if (!open) return
@@ -148,7 +173,9 @@ function ScheduleEditor({ open, interview, initialApplicationId = 0, initialStar
     const next = initialSchedule(interview, initialApplicationId)
     if (interview?.canRecordDecision && initialDecision) { next.status = 'Completed'; next.result = initialDecision }
     if (!interview?.id && initialStartNow) next.range = [dayjs(), dayjs().add(60, 'minute')]
-    setDraft({ ...next, ...(!canSchedule && interview?.canRecordDecision ? { status: 'Completed', result: interview.result === 'Pending' ? 'Selected' : interview.result } : {}) })
+    const workspaceDraft = { ...next, ...(!canSchedule && interview?.canRecordDecision ? { status: 'Completed', result: interview.result === 'Pending' ? 'Selected' : interview.result } : {}) }
+    setDraft(workspaceDraft)
+    if (quick) setInitialDraft(workspaceDraft)
     setContext(interview ? contextFromInterview(interview) : null)
     setSendInvite(!interview?.id)
     setInternalDelivery(!!interview && isFrevoInterview(interview.mode, interview.locationOrLink))
@@ -158,7 +185,7 @@ function ScheduleEditor({ open, interview, initialApplicationId = 0, initialStar
     let active = true
     void getInternalInterviewCapabilities().then(value => { if (active) setInternalAvailable(value.enabled && value.canManage && value.acceptingNewSessions !== false) })
     return () => { active = false }
-  }, [open, interview, initialApplicationId, initialStartNow, initialDecision, canSchedule])
+  }, [open, interview, initialApplicationId, initialStartNow, initialDecision, canSchedule, quick])
 
   useEffect(() => {
     if (!open || interview?.id || !draft.applicationId) return
@@ -200,6 +227,9 @@ function ScheduleEditor({ open, interview, initialApplicationId = 0, initialStar
   const hasTarget = candidateMode === 'new' ? hasNewCandidate : draft.applicationId > 0
   const roundAvailable = Boolean(interview?.id) || !context?.roundPlan || context.roundPlan.rounds.some(round => round.canSchedule)
   const canSave = candidateEligible && roundAvailable && !savingApprover && savedInterview?.status !== 'Completed' && decisionReady && (canSchedule || canRecordDecision) && hasTarget && Boolean(draft.decisionApproverUserId) && rangeValid && completionValid && destinationValid && draft.panelUserIds.length >= minimumPanelCount && !contextLoading && (Boolean(interview?.id) || standalone || context !== null)
+  const dirty = quick && Boolean(initialDraft && (JSON.stringify(draft) !== JSON.stringify(initialDraft)
+    || internalDelivery !== Boolean(interview && isFrevoInterview(interview.mode, interview.locationOrLink)) || sendInvite !== !interview?.id))
+  useEffect(() => { onPendingChange?.({ dirty, busy: saving || savingApprover }) }, [dirty, saving, savingApprover, onPendingChange])
 
   const saveApprover = async () => {
     if (!savedInterview?.id || !canSchedule || !approverChanged || savedInterview.status === 'Completed' || saving || savingApprover) return
@@ -261,12 +291,15 @@ function ScheduleEditor({ open, interview, initialApplicationId = 0, initialStar
     if (internalDelivery && !recordingDecision && response.data?.id) navigate(`/recruitment/interview-session/${response.data.id}`)
   }
 
-  return <RecruitmentEditorDrawer
+  return <InterviewEditorSurface
     open={open}
-    width="min(900px, 96vw)"
+    presentation={presentation}
+    dirty={dirty}
+    width={quick ? 'min(720px, 100vw)' : 'min(900px, 96vw)'}
     eyebrow="Recruitment interview"
-    title={interview?.id ? 'Update interview' : standalone ? 'New interview' : 'Schedule interview'}
-    description={standalone ? 'Schedule by email or choose an application. A linked job can continue from the interview decision.' : 'Set the interview round, schedule, panel and result in one workspace.'}
+    title={interview?.id ? quick ? 'Edit interview' : 'Update interview' : standalone ? 'New interview' : 'Schedule interview'}
+    description={quick ? [interview?.candidateName || selectedApplication?.candidateName, interview?.positionTitle || selectedApplication?.positionTitle].filter(Boolean).join(' · ')
+      : standalone ? 'Schedule by email or choose an application. A linked job can continue from the interview decision.' : 'Set the interview round, schedule, panel and result in one workspace.'}
     onClose={onClose}
     onSubmit={() => void submit()}
     submitText={recordingDecision ? 'Record final decision' : internalDelivery ? 'Save & configure Frevo One interview' : sendInvite ? (interview?.id ? 'Save & resend invite' : 'Schedule & send invite') : (interview?.id ? 'Save changes' : 'Schedule interview')}
@@ -279,7 +312,8 @@ function ScheduleEditor({ open, interview, initialApplicationId = 0, initialStar
       <Select style={{ width: '100%' }} value={linkApplicationId} onChange={setLinkApplicationId} placeholder="Select this candidate's job application" options={applications.filter(row => row.candidateEmail.toLowerCase() === interview.directEmail?.toLowerCase()).map(row => ({ value: row.id, label: row.positionTitle + ' · ' + row.applicationCode }))} />
       <Button disabled={!linkApplicationId} onClick={async () => { const result = await postJson('/api/recruitment/interviews/' + interview.id + '/link-application', { applicationId: linkApplicationId }, null as RecruitmentInterview | null); if (result.ok) { if (result.data?.pipelineTransitionMessage) notify(result.data.pipelineTransitionMessage, 'info'); await onSaved(); onClose() } }}>Link & update pipeline</Button>
     </Space></Card>}
-    <Form disabled={!canSchedule} layout="vertical" className="interview-editor-grid">
+    <Form disabled={!canSchedule} layout="vertical" className={quick ? 'recruitment-q-interview-sections' : 'interview-editor-grid'}>
+      <InterviewEditorSection quick={quick} title="Round and schedule">
         {standalone && !interview?.id && <Form.Item className="interview-editor-span" label="Meeting participant" required><Radio.Group value={candidateMode} onChange={event => { setCandidateMode(event.target.value); if (event.target.value === 'new') setInternalDelivery(false) }}><Radio.Button value="existing">Existing application</Radio.Button><Radio.Button value="new">Email / new candidate</Radio.Button></Radio.Group></Form.Item>}
         {candidateMode === 'existing' ? <Form.Item label="Application" required>
           <SearchSelect disabled={!canSchedule || Boolean(interview?.id)} value={draft.applicationId} onChange={value => { setContext(null); setDraft({ ...draft, applicationId: Number(value), panelUserIds: [] }) }} options={selectOptions(schedulableApplications.map(row => ({ value: row.id, label: `${row.applicationCode} - ${row.candidateName} / ${row.positionTitle}` })), 'Select application', 0)} />
@@ -294,6 +328,8 @@ function ScheduleEditor({ open, interview, initialApplicationId = 0, initialStar
         <Form.Item className="interview-editor-span" label="Date and time" required extra={cannotReschedule ? 'Rescheduling is disabled in this pipeline round.' : `${context?.defaultDurationMinutes || 60} minute minimum duration.`}>
           <DatePicker.RangePicker disabled={!canSchedule || cannotReschedule} showTime={{ format: 'HH:mm' }} format="DD MMM YYYY, HH:mm" value={draft.range} onChange={values => values?.[0] && values?.[1] && setDraft({ ...draft, range: [values[0], values[1]] })} style={{ width: '100%' }} />
         </Form.Item>
+      </InterviewEditorSection>
+      <InterviewEditorSection quick={quick} title="Panel and meeting">
         <Form.Item label="Mode"><Select value={draft.mode} onChange={mode => { setDraft({ ...draft, mode }); if (mode !== 'Virtual') setInternalDelivery(false) }} options={['Virtual', 'Face-to-Face', 'Telephonic'].map(value => ({ value, label: value }))} /></Form.Item>
         {draft.mode === 'Virtual' && <Form.Item label="Interview with Frevo One" extra={internalAvailable ? 'ON: interview inside this portal. OFF: use your existing Meet / Teams / Zoom link.' : 'Frevo One video is not enabled or is paused on this server. External meeting links remain available.'}><Switch aria-label="Interview with Frevo One" checked={internalDelivery} disabled={!canSchedule || (candidateMode === 'new' && !newCandidate.positionId) || (!internalAvailable && !internalDelivery)} onChange={setInternalDelivery} checkedChildren="ON" unCheckedChildren="OFF" /></Form.Item>}
         {!internalDelivery && <Form.Item label={draft.mode === 'Virtual' ? 'Meeting link' : 'Location / contact'}><Input value={draft.locationOrLink} onChange={event => setDraft({ ...draft, locationOrLink: event.target.value })} /></Form.Item>}
@@ -306,9 +342,12 @@ function ScheduleEditor({ open, interview, initialApplicationId = 0, initialStar
         {internalDelivery ? <Alert className="interview-editor-span" type="info" message="Next: choose Human / AI / Hybrid, questions and consent settings. Send separate candidate/panel invites from the internal session page after configuration." /> : <Form.Item className="interview-editor-span" extra={sendInvite && !draft.locationOrLink.trim() ? 'Add the meeting link or location before sending the invite.' : 'Uses the configured notification email service.'}>
           <Checkbox checked={sendInvite} onChange={event => setSendInvite(event.target.checked)}>Email invite to candidate and selected panel after saving</Checkbox>
         </Form.Item>}
+      </InterviewEditorSection>
+      <InterviewEditorSection quick={quick} title="Status and decision">
         <Form.Item label="Status"><Select disabled={!canSchedule} value={draft.status} onChange={status => setDraft({ ...draft, status })} options={['Scheduled', 'Rescheduled', ...(canRecordDecision ? ['Completed'] : []), 'Cancelled', 'No Show'].map(value => ({ value, label: value }))} /></Form.Item>
         <Form.Item label="Result"><Select disabled={!canRecordDecision} value={draft.result} onChange={result => setDraft({ ...draft, result })} options={['Pending', 'Selected', 'Rejected', 'On Hold', 'No Show', 'Reschedule'].map(value => ({ value, label: value }))} /></Form.Item>
         <Form.Item className="interview-editor-span" label="HR summary"><Input.TextArea disabled={!canSchedule && !interview?.canRecordDecision} rows={3} value={draft.overallFeedback} onChange={event => setDraft({ ...draft, overallFeedback: event.target.value })} /></Form.Item>
+      </InterviewEditorSection>
       </Form>
 
       {!candidateEligible && draft.applicationId > 0 && <Alert type="warning" showIcon message="Review candidate eligibility before scheduling" description="The application must have verified eligibility and meet its ATS shortlist cutoff." />}
@@ -328,10 +367,11 @@ function ScheduleEditor({ open, interview, initialApplicationId = 0, initialStar
         {!!context.competencies.length && <div className="interview-competency-tags">{context.competencies.map(row => <Tag key={row.id}>{row.competencyName} · {row.weightPercent}%</Tag>)}</div>}
       </Card>}
     </div>
-  </RecruitmentEditorDrawer>
+  </InterviewEditorSurface>
 }
 
-function FeedbackEditor({ open, interview, panelUsers, onClose, onSaved, readOnly: requestedReadOnly = false }: FeedbackProps) {
+function FeedbackEditor({ open, presentation, interview, panelUsers, onClose, onSaved, onPendingChange, readOnly: requestedReadOnly = false }: FeedbackProps) {
+  const quick = presentation === 'q'
   const [rows, setRows] = useState<RecruitmentInterviewFeedback[]>([])
   const session = useAuthSession()
   const canChoosePanel = session?.user.clientId == null && Boolean(session?.user.roles.includes('super_admin'))
@@ -382,6 +422,9 @@ function FeedbackEditor({ open, interview, panelUsers, onClose, onSaved, readOnl
   const pendingPanelIds = panelIds.filter(id => !visibleRows.some(row => row.panelUserId === id))
   const nextPendingPanelId = pendingPanelIds[0] || 0
   const showFeedbackForm = !loading && !readOnly && !feedbackBlocked && (editing || visibleRows.length === 0 || pendingPanelIds.length > 0)
+  const dirty = quick && showFeedbackForm && (editing || recommendation !== 'Hire' || overallScore !== 0 || Boolean(comments.trim())
+    || Object.values(competencyDraft).some(item => item.score != null || Boolean(item.comments.trim())))
+  useEffect(() => { onPendingChange?.({ dirty, busy: saving }) }, [dirty, saving, onPendingChange])
 
   useEffect(() => {
     if (open && canChoosePanel && !loading && !editing && !panelUserId && nextPendingPanelId)
@@ -415,12 +458,14 @@ function FeedbackEditor({ open, interview, panelUsers, onClose, onSaved, readOnl
     await onSaved(interview)
   }
 
-  return <RecruitmentEditorDrawer
+  return <InterviewEditorSurface
     open={open}
-    width="min(980px, 96vw)"
+    presentation={presentation}
+    dirty={dirty}
+    width={quick ? 'min(720px, 100vw)' : 'min(980px, 96vw)'}
     eyebrow={interview.status === 'Completed' ? 'Completed interview' : readOnly ? 'Panel feedback review' : 'Panel feedback'}
     title={`${interview.candidateName} · ${interview.roundCode}`}
-    description={readOnly ? 'Review submitted panel scores, recommendations and comments.' : "Review submitted feedback and capture this panel member's evidence and recommendation."}
+    description={quick ? interview.positionTitle : readOnly ? 'Review submitted panel scores, recommendations and comments.' : "Review submitted feedback and capture this panel member's evidence and recommendation."}
     onClose={onClose}
     onSubmit={showFeedbackForm ? () => void submit() : undefined}
     submitText="Save feedback"
@@ -430,14 +475,43 @@ function FeedbackEditor({ open, interview, panelUsers, onClose, onSaved, readOnl
     destroyOnClose
   >
     <div className="interview-editor feedback-editor">
-      <Descriptions size="small" bordered column={{ xs: 1, sm: 2, md: 4 }}>
+      {quick ? <section className="recruitment-q-editor-section">
+        <h3>Interview overview</h3>
+        <dl className="recruitment-q-interview-summary">
+          <div><dt>Schedule</dt><dd>{dayjs(interview.scheduledStart).format('DD MMM YYYY, HH:mm')}</dd></div>
+          <div><dt>Status</dt><dd>{interview.status}</dd></div>
+          <div><dt>Passing score</dt><dd>{interview.minimumPassingScore || 0}%</dd></div>
+          <div><dt>Panel feedback</dt><dd>{interview.feedbackRequired ? 'Required' : 'Optional'}</dd></div>
+        </dl>
+      </section> : <Descriptions size="small" bordered column={{ xs: 1, sm: 2, md: 4 }}>
         <Descriptions.Item label="Position">{interview.positionTitle}</Descriptions.Item>
         <Descriptions.Item label="Schedule">{dayjs(interview.scheduledStart).format('DD MMM YYYY, HH:mm')}</Descriptions.Item>
         <Descriptions.Item label="Passing score">{interview.minimumPassingScore || 0}%</Descriptions.Item>
         <Descriptions.Item label="Status"><Space size={4}><Tag color={interviewStatusColor(interview.status)}>{interview.status}</Tag>{interview.feedbackRequired ? <Tag color="red">Feedback required</Tag> : <Tag>Feedback optional</Tag>}</Space></Descriptions.Item>
-      </Descriptions>
+      </Descriptions>}
 
-      {!readOnly && (loading || visibleRows.length > 0) && <Card size="small" title={canChoosePanel ? 'Submitted panel feedback' : 'Your submitted feedback'} loading={loading}>
+      {quick && <section className="recruitment-q-editor-section">
+        <h3>Submitted feedback</h3>
+        {loading ? <Spin aria-label="Loading panel feedback" /> : visibleRows.length === 0 ? <p className="recruitment-q-editor-meta">No panel feedback has been submitted.</p>
+          : <div className="recruitment-q-feedback-reports">{visibleRows.map(row => <details className="recruitment-q-feedback-report" key={row.id}>
+            <summary>
+              <strong>{row.panelUserName || session?.user.displayName || session?.user.email || 'Panel member'}</strong>
+              <span className="recruitment-q-feedback-score">{Number(row.overallScore || 0).toFixed(2)} / 100</span>
+              <span>{panelRecommendationLabel(row.recommendation || 'Not provided')}</span>
+            </summary>
+            <div className="recruitment-q-feedback-body">
+              <span className="recruitment-q-editor-meta">{row.scoreSource || 'Panel feedback'} · {dayjs(row.submittedAt).format('DD MMM YYYY, HH:mm')}</span>
+              <p>{row.comments || 'No comments recorded.'}</p>
+              {!!row.competencyScores?.length && <dl className="recruitment-q-interview-summary">{row.competencyScores.map(competency =>
+                <div key={competency.id}><dt>{competency.competencyName}</dt><dd>{Number(competency.score || 0).toFixed(2)} {pointsMode ? 'points' : '/ 100'}
+                  {competency.comments && <small>{competency.comments}</small>}</dd></div>)}</dl>}
+              {!readOnly && !feedbackBlocked && (canChoosePanel || row.panelUserId === session?.user.id) &&
+                <Button size="small" className="recruitment-q-record-edit" onClick={() => editFeedback(row)}>{canChoosePanel ? 'Edit feedback' : 'Edit my feedback'}</Button>}
+            </div>
+          </details>)}</div>}
+      </section>}
+
+      {!quick && !readOnly && (loading || visibleRows.length > 0) && <Card size="small" title={canChoosePanel ? 'Submitted panel feedback' : 'Your submitted feedback'} loading={loading}>
         <Table<RecruitmentInterviewFeedback> rowKey="id" size="small" pagination={false} dataSource={visibleRows} columns={[
           { title: 'Panel member', dataIndex: 'panelUserName', render: value => <Tag color="blue">{String(value || session?.user.displayName || session?.user.email || 'You')}</Tag> },
           { title: 'Score', dataIndex: 'overallScore', render: value => <Tag color={Number(value || 0) >= (interview.minimumPassingScore || 0) ? 'green' : 'red'}>{Number(value || 0).toFixed(2)}%</Tag> },
@@ -447,7 +521,7 @@ function FeedbackEditor({ open, interview, panelUsers, onClose, onSaved, readOnl
         ]} locale={{ emptyText: 'No panel feedback submitted yet.' }} />
       </Card>}
 
-      {readOnly && <Card size="small" title="Submitted panel feedback" loading={loading}>
+      {!quick && readOnly && <Card size="small" title="Submitted panel feedback" loading={loading}>
         {!loading && !visibleRows.length && <Alert type="info" showIcon message="No panel feedback has been submitted." />}
         <div className="submitted-feedback-list">{visibleRows.map(row => <Card size="small" key={row.id} title={row.panelUserName || session?.user.displayName || session?.user.email || 'Your feedback'} extra={<Space wrap><Tag color={Number(row.overallScore || 0) >= (interview.minimumPassingScore || 0) ? 'green' : 'red'}>{Number(row.overallScore || 0).toFixed(2)} / 100</Tag><Tag color={recommendationColor(row.recommendation || '')}>Panel recommendation: {panelRecommendationLabel(row.recommendation || 'Not provided')}</Tag></Space>}>
           <Descriptions size="small" bordered column={{ xs: 1, sm: 2 }}>
@@ -466,7 +540,8 @@ function FeedbackEditor({ open, interview, panelUsers, onClose, onSaved, readOnl
 
       {!readOnly && !panelIds.length && <Alert type="warning" showIcon message="No panel members are assigned to this interview." />}
       {!readOnly && feedbackBlocked && <Alert type="error" showIcon message={`Feedback cannot be submitted for an interview marked ${interview.status}.`} />}
-      {showFeedbackForm && <Form layout="vertical" className="interview-editor-grid">
+      {showFeedbackForm && <Form layout="vertical" className={quick ? 'recruitment-q-interview-sections' : 'interview-editor-grid'}>
+      <InterviewEditorSection quick={quick} title="Recommendation and scores">
         <Form.Item label="Panel member" required>
           {canChoosePanel ? <SearchSelect value={panelUserId} onChange={value => { const id = Number(value); const existing = visibleRows.find(row => row.panelUserId === id); existing ? editFeedback(existing) : resetFormWithPanel(id, competencies, setPanelUserId, setRecommendation, setOverallScore, setComments, setCompetencyDraft) }} options={selectOptions(panelIds.map(id => ({ value: id, label: panelUsers.find(user => user.id === id)?.displayName || `User #${id}` })), 'Select panel member', 0)} /> : <Tag className="feedback-panel-chip" color="blue">{session?.user.displayName || session?.user.email || 'Assigned panel member'}</Tag>}
         </Form.Item>
@@ -489,9 +564,10 @@ function FeedbackEditor({ open, interview, panelUsers, onClose, onSaved, readOnl
 
         {!competencies.length && <Form.Item label="Overall score" required><InputNumber min={0} max={100} precision={2} value={overallScore} onChange={value => setOverallScore(Number(value || 0))} /></Form.Item>}
         <Form.Item className="interview-editor-span" label="Overall comments"><Input.TextArea rows={4} value={comments} onChange={event => setComments(event.target.value)} placeholder="Capture evidence, strengths, concerns and hiring rationale." /></Form.Item>
+      </InterviewEditorSection>
       </Form>}
     </div>
-  </RecruitmentEditorDrawer>
+  </InterviewEditorSurface>
 }
 
 function resetFormWithPanel(

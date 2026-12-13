@@ -158,6 +158,8 @@ VALUES(@Id,0,@Step,UTC_TIMESTAMP(),UTC_TIMESTAMP(),@Proof,@Before,@After,@After,
             : EmployeeEmploymentRules.EligibleInPolicyCycle("e", "@PayPeriod");
         var eligible = (await db.QueryAsync<int>("SELECT e.Id FROM employees e WHERE e.ClientId=@ClientId AND e.Id IN @Ids AND "
             + eligibility + " ORDER BY e.Id FOR UPDATE", new { run.ClientId, run.PayPeriod, Ids = ids }, tx)).ToHashSet();
+        if (!(await ReadPayrollEligibleIdsAsync(db, tx, request, eligible)).SetEquals(eligible))
+            throw new PayRunRetryConflictException("A saved employee is inactive or has zero CTC. Restart the run and select the current eligible employees.");
         if (!eligible.SetEquals(ids)) throw new PayRunRetryConflictException(defaultScope
             ? "A saved selected employee is no longer eligible for this client's Default Attendance Policy. Retry cannot change the saved employee selection."
             : "A saved selected employee is missing, outside this client or ineligible for this month. Retry will not silently remove or add employees.");

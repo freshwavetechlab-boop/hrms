@@ -1,5 +1,5 @@
 import { useEffect, useRef, type ReactNode } from 'react'
-import { CheckOutlined, ClockCircleOutlined, DownOutlined, ExclamationOutlined, LoadingOutlined, PlayCircleOutlined, SafetyCertificateOutlined } from '@ant-design/icons'
+import { CheckOutlined, ClockCircleOutlined, DownOutlined, ExclamationOutlined, LoadingOutlined, PlayCircleOutlined, SafetyCertificateOutlined, TeamOutlined } from '@ant-design/icons'
 import './RegularRunJourney.css'
 
 export type JourneyStep = {
@@ -7,24 +7,38 @@ export type JourneyStep = {
   title: string
   detail: string
   state: 'done' | 'active' | 'blocked' | 'warning' | 'pending'
+  completedWithWarnings?: boolean
   content?: ReactNode
+}
+
+type JourneyMetric = {
+  label: string
+  value: string
+  kind?: 'employees' | 'gross' | 'net'
+  hint?: string
+  unavailable?: boolean
 }
 
 type Props = {
   title: string
   subtitle: string
-  status: 'ready' | 'running' | 'blocked' | 'review' | 'approval' | 'approved'
+  status: 'loading' | 'ready' | 'running' | 'blocked' | 'review' | 'approval' | 'approved'
   statusLabel?: string
   preparation?: boolean
   steps: JourneyStep[]
   resumeAt?: { runId: number; stepId: string }
   action?: ReactNode
   notice?: ReactNode
-  metrics: Array<{ label: string; value: string; hint?: string }>
+  savedActions?: ReactNode
+  savedNotice?: ReactNode
+  employeeSelection?: ReactNode
+  monthlyProgress?: ReactNode
+  metrics: JourneyMetric[]
   children?: ReactNode
 }
 
 const statusLabels: Record<Props['status'], string> = {
+  loading: 'Loading payroll data',
   ready: 'Ready to begin',
   running: 'Payroll in progress',
   blocked: 'Action required',
@@ -37,6 +51,9 @@ const stepLabels: Record<JourneyStep['state'], string> = {
   done: 'Complete', active: 'In progress', blocked: 'Blocked', warning: 'Review', pending: 'Not started',
 }
 
+const hasCompletedWarning = (step: JourneyStep) => step.state === 'warning' && step.completedWithWarnings === true
+const stepLabel = (step: JourneyStep) => hasCompletedWarning(step) ? 'Complete with warnings' : stepLabels[step.state]
+
 function StepIcon({ state, index }: { state: JourneyStep['state']; index: number }) {
   if (state === 'done') return <CheckOutlined />
   if (state === 'active') return <LoadingOutlined spin />
@@ -44,35 +61,45 @@ function StepIcon({ state, index }: { state: JourneyStep['state']; index: number
   return <span>{index + 1}</span>
 }
 
-export default function RegularRunJourney({ title, subtitle, status, statusLabel, preparation = false, steps, resumeAt, action, notice, metrics, children }: Props) {
+export default function RegularRunJourney({ title, subtitle, status, statusLabel, preparation = false, steps, resumeAt, action, notice, savedActions, savedNotice, employeeSelection, monthlyProgress, metrics, children }: Props) {
   const resumeStep = useRef<HTMLDetailsElement>(null)
   const { runId, stepId } = resumeAt ?? {}
   useEffect(() => {
     if (runId && stepId) resumeStep.current?.scrollIntoView({ block: 'start', inline: 'nearest' })
   }, [runId, stepId])
-  const completed = steps.filter(step => step.state === 'done').length
-  const Icon = status === 'approved' ? SafetyCertificateOutlined : status === 'blocked' ? ExclamationOutlined : status === 'running' ? LoadingOutlined : status === 'approval' ? ClockCircleOutlined : PlayCircleOutlined
+  const completed = steps.filter(step => step.state === 'done' || hasCompletedWarning(step)).length
+  const percentage = steps.length ? Math.round(completed / steps.length * 100) : 0
+  const loading = status === 'loading' || status === 'running'
+  const Icon = loading ? LoadingOutlined : status === 'approved' ? SafetyCertificateOutlined : status === 'blocked' ? ExclamationOutlined : status === 'approval' ? ClockCircleOutlined : PlayCircleOutlined
 
   return <section className={`regular-journey regular-journey--${status}`} aria-label="Payroll run workspace">
     <div className="regular-journey-layout">
       <div className="regular-journey-main">
-        <section className="regular-journey-hero" aria-label="Current payroll status">
-          <div className="regular-journey-heading">
-            <span className="regular-journey-run-icon" aria-hidden="true"><Icon spin={status === 'running'} /></span>
-            <div className="regular-journey-heading-copy">
-              <span className="regular-journey-status" role="status" aria-live="polite"><span aria-hidden="true" />{statusLabel || statusLabels[status]}</span>
-              <h2>{title}</h2>
-              <p>{subtitle}</p>
+        <section className={`regular-journey-hero${monthlyProgress ? ' has-monthly-progress' : ''}`} aria-label="Current payroll status">
+          <div className="regular-journey-hero-main">
+            <div className="regular-journey-heading">
+              <span className="regular-journey-run-icon" aria-hidden="true"><Icon spin={loading} /></span>
+              <div className="regular-journey-heading-copy">
+                <span className="regular-journey-status" role="status" aria-live="polite"><span aria-hidden="true" />{statusLabel || statusLabels[status]}</span>
+                <h2>{title}</h2>
+                <p>{subtitle}</p>
+                {savedNotice && <div className="regular-journey-saved-notice">{savedNotice}</div>}
+              </div>
             </div>
+            {savedActions && <div className="regular-journey-saved-actions" role="group" aria-label="Saved payroll actions">{savedActions}</div>}
+            {!preparation && steps.length > 0 && <>
+              <div className="regular-journey-progress-copy" aria-hidden="true"><span>Run checklist</span><span>{completed} of {steps.length} complete <b>· {percentage}%</b></span></div>
+              <div className="regular-journey-progress" role="img" aria-label={`${completed} of ${steps.length} payroll checks complete, ${percentage}%`}>
+                {steps.map(step => <span key={step.id} className={`regular-journey-segment is-${step.state}`} title={`${step.title}: ${stepLabel(step)}`} />)}
+              </div>
+            </>}
+            {employeeSelection && <div className="regular-journey-selection">{employeeSelection}</div>}
+            {(notice || action) && <div className={`regular-journey-acknowledgment is-${status}`}>
+              {notice && <div className="regular-journey-notice">{notice}</div>}
+              {action && <div className="regular-journey-next-action">{action}</div>}
+            </div>}
           </div>
-          {preparation ? <p className="regular-journey-preparation-note">Select the client and inputs. Calculation starts only when you choose <b>Run payroll</b>.</p> : <><div className="regular-journey-progress-copy"><span>Payroll progress</span><span>{completed} of {steps.length} checks complete</span></div>
-          <div className="regular-journey-progress" role="img" aria-label={`${completed} of ${steps.length} payroll checks complete`}>
-            {steps.map(step => <span key={step.id} className={`regular-journey-segment is-${step.state}`} title={`${step.title}: ${stepLabels[step.state]}`} />)}
-          </div></>}
-          {(notice || action) && <div className={`regular-journey-acknowledgment is-${status}`}>
-            {notice && <div className="regular-journey-notice">{notice}</div>}
-            {action && <div className="regular-journey-next-action">{action}</div>}
-          </div>}
+          {monthlyProgress}
         </section>
 
         <section className="regular-journey-checklist" aria-label="Payroll checklist">
@@ -82,7 +109,7 @@ export default function RegularRunJourney({ title, subtitle, status, statusLabel
               <summary>
                 <span className="regular-journey-step-icon" aria-hidden="true"><StepIcon state={step.state} index={index} /></span>
                 <span className="regular-journey-step-copy"><strong>{step.title}</strong><span>{step.detail}</span></span>
-                <span className="regular-journey-step-state">{preparation && step.state === 'done' ? 'Ready' : stepLabels[step.state]}</span>
+                <span className="regular-journey-step-state">{preparation && step.state === 'done' ? 'Ready' : stepLabel(step)}</span>
                 <DownOutlined className="regular-journey-step-chevron" aria-hidden="true" />
               </summary>
               <div className="regular-journey-step-content">{step.content || <p>{step.detail}</p>}</div>
@@ -94,7 +121,14 @@ export default function RegularRunJourney({ title, subtitle, status, statusLabel
       <aside className="regular-journey-sidebar" aria-label="Payroll summary and runs">
         {metrics.length > 0 && <section className="regular-journey-metrics" aria-label="Payroll totals">
           <h3>At a glance</h3>
-          <dl>{metrics.map(metric => <div key={metric.label} className="regular-journey-metric"><dt>{metric.label}</dt><dd>{metric.value}</dd>{metric.hint && <span>{metric.hint}</span>}</div>)}</dl>
+          <dl>{metrics.map(metric => <div key={metric.label} className={`regular-journey-metric${metric.kind ? ` is-${metric.kind}` : ''}${metric.unavailable ? ' is-unavailable' : ''}`}>
+            <dt>
+              {metric.kind && <span className="regular-journey-metric-icon" aria-hidden="true">{metric.kind === 'employees' ? <TeamOutlined /> : '₹'}</span>}
+              {metric.label}
+            </dt>
+            <dd className="regular-journey-metric-value">{metric.value}</dd>
+            {metric.hint && <dd className="regular-journey-metric-hint">{metric.hint}</dd>}
+          </div>)}</dl>
         </section>}
         {children && <div className="regular-journey-sidebar-content">{children}</div>}
       </aside>

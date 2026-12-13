@@ -1,0 +1,731 @@
+import { CheckCircleOutlined, DownOutlined, EditOutlined, FileTextOutlined, LoadingOutlined, MailOutlined, PlusOutlined, ReloadOutlined, RightOutlined, SendOutlined } from '@ant-design/icons'
+import { Alert, Button, DatePicker, Dropdown, Empty, Form, Input, InputNumber, Modal, Pagination, Select, Spin, Tag, type MenuProps } from 'antd'
+import dayjs, { type Dayjs } from 'dayjs'
+import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useOfferDocumentRequests } from '../../hooks/useOfferDocumentRequests'
+import { useRecruitmentApplicationsPage } from '../../hooks/useRecruitmentApplicationsPage'
+import { useRecruitmentMailComposer } from '../../hooks/useRecruitmentMailComposer'
+import { getJsonResult } from '../../services/apiClient'
+import { getEntityAttachmentsResult, openAttachmentWithTicket } from '../../services/attachmentService'
+import { getDocumentRoster, type DocumentRosterRow } from '../../services/recruitmentDocumentService'
+import { getRecruitmentJoiningCandidates, type RecruitmentJoiningCandidate } from '../../services/recruitmentJoiningService'
+import { getRecruitmentOpenPositionDetail } from '../../services/recruitmentService'
+import { generateOfferLetter, getApplicationsPage, getOfferReleaseIntent, saveOffer, sendFinalOffer, updateOfferStatus, type OfferReleaseIntent } from '../../services/recruitmentTalentService'
+import type { EntityAttachment, RecruitmentOffer, RecruitmentOpenPosition } from '../../types/payroll'
+import { allRecruitmentOffers, type OfferListRecord } from '../../utils/recruitmentOfferLists'
+import { wasRosterOfferSent } from '../../utils/recruitmentRosterMail'
+import { hasRecruitmentPermission } from '../../utils/requisitionAccess'
+import { useAuthSession } from '../AuthGate'
+import FinalOfferActions from '../FinalOfferActions'
+import OfferDocumentRequestFields from '../OfferDocumentRequestFields'
+import OfferLetterPreview, { RosterOfferPreview } from '../OfferLetterPreview'
+import RecruitmentOfferEmailStatus, { offerEmailState } from '../RecruitmentOfferEmailStatus'
+import RecruitmentOfferMail from '../RecruitmentOfferMail'
+import RecruitmentMailConversation from '../RecruitmentMailConversation'
+import { RecruitmentRosterOfferEditor } from '../RecruitmentDocumentRoster'
+import { approvedCtcColumn } from '../RecruitmentOfferCtc'
+import RecruitmentMailComposerFields from '../RecruitmentMailComposerFields'
+import type { RecruitmentQApplication } from './RecruitmentQPeople'
+import RecruitmentQEditorDrawer from './RecruitmentQEditorDrawer'
+import RecruitmentQEditField, { RecruitmentQEditIssues, type RecruitmentQEditIssue } from './RecruitmentQEditField'
+import RecruitmentQProgressWater from './RecruitmentQProgressWater'
+import './RecruitmentQOffer.css'
+
+const RecruitmentQCandidateEdit = lazy(() => import('./RecruitmentQCandidateEdit'))
+
+type EditorCallbacks = {
+  onClose: () => void
+  onChanged: () => void
+  onPendingChange: (state: { dirty: boolean; busy: boolean }) => void
+}
+
+const offerPay = approvedCtcColumn<OfferListRecord>(row => row.status, true)
+
+const successStatuses = new Set(['Approved', 'Released', 'Accepted'])
+const waitingStatuses = new Set(['Pending Candidate', 'Pending Approval', 'Negotiation'])
+const closedStatuses = new Set(['Rejected', 'Withdrawn', 'Expired'])
+const offeredStatuses = new Set(['Pending Candidate', 'Released', 'Negotiation'])
+const failedDeliveryStates = new Set(['Bounced', 'Delivery issue', 'Send failed', 'Failed'])
+const mailingStates = new Set(['Sent', 'Queued', 'Resend queued', 'Check delivery', ...failedDeliveryStates])
+const invalidRecipientStates = new Set(['Email missing', 'Invalid email'])
+const money = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 })
+const quiet = { loader: false, toast: false } as const
+const offerLabel = (stage: string) => ['Pending Candidate', 'Released'].includes(stage) ? 'Awaiting acceptance' : stage
+const visibleOfferLabel = (row: OfferListRecord, joining?: RecruitmentJoiningCandidate) =>
+  row.sourceType === 'Roster' && row.status === 'Released' && !joining ? 'Released' : offerLabel(row.status)
+const offerDeliveryMessage = (row: OfferListRecord) => row.rosterOffer?.offerMailMessage || row.finalOfferMailMessage || row.offerMailMessage
+const offerDocumentId = (row: OfferListRecord) => row.finalOfferLetterAttachmentPublicId || row.lastSentFinalOfferDocumentPublicId
+  || row.offerLetterAttachmentPublicId || row.lastSentOfferDocumentPublicId
+
+function offerStatusTone(status: string) {
+  if (successStatuses.has(status)) return 'success'
+  if (waitingStatuses.has(status)) return 'waiting'
+  if (closedStatuses.has(status)) return 'closed'
+  return 'draft'
+}
+
+function offerProgress(status: string, emailState: string): {
+  tone: 'aqua' | 'green' | 'red' | 'amber' | 'violet'; percent: number
+} {
+  if (closedStatuses.has(status)) return { tone: 'red', percent: 100 }
+  if (status === 'Accepted') return { tone: 'green', percent: 100 }
+  if (failedDeliveryStates.has(emailState)) return { tone: 'red', percent: 60 }
+  if (status === 'Negotiation') return { tone: 'amber', percent: 80 }
+  if (status === 'Pending Approval' || emailState === 'Awaiting approval') return { tone: 'amber', percent: 40 }
+  if (emailState === 'Sent') return { tone: 'aqua', percent: 75 }
+  if (emailState === 'Queued' || emailState === 'Resend queued' || offeredStatuses.has(status)) return { tone: 'aqua', percent: 65 }
+  if (status === 'Approved') return { tone: 'aqua', percent: 55 }
+  return { tone: 'violet', percent: 25 }
+}
+
+type OfferBadgeAction = { label: string; run: () => void }
+
+function offerDate(value?: string | null) {
+  if (!value || /^000[01]-/.test(value)) return undefined
+  const date = dayjs(value.slice(0, 10))
+  return date.isValid() ? date.format('D MMM YYYY') : undefined
+}
+
+function candidateResponse(status: string) {
+  switch (status) {
+    case 'Accepted': return { label: 'Accepted', tone: 'is-success' }
+    case 'Rejected': return { label: 'Rejected', tone: 'is-closed' }
+    case 'Withdrawn': return { label: 'Offer withdrawn', tone: 'is-closed' }
+    case 'Expired': return { label: 'Offer expired', tone: 'is-closed' }
+    case 'Negotiation': return { label: 'In negotiation', tone: 'is-waiting' }
+    case 'Released':
+    case 'Pending Candidate': return { label: 'Awaiting response', tone: 'is-waiting' }
+    default: return { label: 'Not released', tone: '' }
+  }
+}
+
+export function RecruitmentQOfferCard({ row, joining, children, statusMenu, statusAction, deliveryAction, letterAction, editAction }: {
+  row: OfferListRecord; children?: ReactNode; statusMenu?: MenuProps['items']; statusAction?: OfferBadgeAction;
+  joining?: RecruitmentJoiningCandidate;
+  deliveryAction?: OfferBadgeAction; letterAction?: OfferBadgeAction; editAction?: OfferBadgeAction & { busy?: boolean; disabled?: boolean };
+}) {
+  const joiningDate = offerDate(row.proposedJoiningDate)
+  const expires = offerDate(row.expiryDate)
+  const roster = row.rosterOffer
+  const released = Boolean(roster?.releasedAt || row.sourceType === 'Roster' && !roster)
+  const letterId = offerDocumentId(row)
+  const finalLetter = Boolean(row.finalOfferLetterAttachmentPublicId || row.lastSentFinalOfferDocumentPublicId)
+  const emailState = offerEmailState(row)
+  const emailSent = offerDate(roster?.offerMailSentAtUtc)
+  const progress = offerProgress(row.status, emailState)
+  const statusLabel = visibleOfferLabel(row, joining)
+  const statusClass = `recruitment-q-offer-status is-${offerStatusTone(row.status)}`
+  const letterLabel = finalLetter ? 'Final letter ready' : released ? 'Released' : letterId ? 'Letter ready' : 'Letter pending'
+  const response = roster && released && !joining ? { label: 'Status unavailable', tone: '' }
+    : candidateResponse(joining?.acceptanceRecorded ? 'Accepted' : row.status)
+  const employeeCode = joining?.employeeCode || roster?.employeeCode
+  const linked = Boolean(joining?.employeeId || roster?.employeeId || employeeCode)
+  const joiningStatus = linked ? 'Employee linked' : joining?.importStatus === 'Ready' ? 'Ready to import'
+    : joining?.importStatus === 'Review' && joining.acceptanceRecorded ? 'Joining needs review' : undefined
+  const finalStatus = row.finalApprovalStatus && row.finalApprovalStatus !== 'Not requested' ? row.finalApprovalStatus : undefined
+  const showDetails = Boolean(row.offerTemplateName || row.approvedBudgetAmount > 0 || row.stageOfferConfigurationId || row.approvalPolicy || roster?.documentIssues?.length || row.finalOfferMailState && row.offerMailState)
+  return <article className="recruitment-q-glass recruitment-q-rise recruitment-q-offer-card recruitment-q-water-card" data-offer-tone={progress.tone}>
+    <RecruitmentQProgressWater {...progress} direction="vertical" />
+    <header className="recruitment-q-offer-card-heading">
+      <div>
+        <span className="recruitment-q-offer-reference">{row.sourceType === 'Roster' ? 'Employee list' : 'Pipeline offer'} · {row.offerNumber}</span>
+        <h3>{row.candidateName}</h3>
+        <p>{row.positionTitle}</p>
+      </div>
+      <div className="recruitment-q-offer-card-badges">
+        {row.status && (statusMenu?.length
+          ? <Dropdown trigger={['click']} menu={{ items: statusMenu }}>
+            <button type="button" className={`${statusClass} recruitment-q-offer-badge-action`} aria-label={`${statusLabel}: offer actions for ${row.candidateName}`} aria-haspopup="menu">
+              {statusLabel}<DownOutlined aria-hidden="true" />
+            </button>
+          </Dropdown>
+          : statusAction ? <button type="button" className={`${statusClass} recruitment-q-offer-badge-action`} aria-label={`${statusLabel}: ${statusAction.label}`} onClick={statusAction.run}>
+            {statusLabel}<RightOutlined aria-hidden="true" />
+          </button> : <span className={statusClass}>{statusLabel}</span>)}
+        {editAction && <button type="button" className="recruitment-q-offer-status recruitment-q-offer-badge-action recruitment-q-record-edit"
+          aria-label={`${editAction.label}: ${row.candidateName}`} disabled={editAction.busy || editAction.disabled} onClick={editAction.run}>
+          {editAction.busy ? <LoadingOutlined aria-hidden="true" /> : <EditOutlined aria-hidden="true" />} Edit
+        </button>}
+      </div>
+    </header>
+    <dl className="recruitment-q-offer-facts recruitment-q-offer-terms">
+      <div><dt>{row.releasedOfferPay?.monthly ? 'Monthly remuneration' : 'Annual CTC'}</dt><dd>{offerPay.render?.(row)}</dd></div>
+      <div><dt>Proposed start</dt><dd>{joiningDate || 'Not set'}</dd></div>
+      {expires && <div><dt>Respond by</dt><dd>{expires}</dd></div>}
+    </dl>
+    <dl className="recruitment-q-offer-facts recruitment-q-offer-lifecycle">
+      <div><dt><FileTextOutlined aria-hidden="true" /> Letter</dt><dd>{letterAction
+        ? <button type="button" className={`recruitment-q-offer-status recruitment-q-offer-badge-action ${released || letterId ? 'is-success' : 'is-waiting'}`}
+          aria-label={`${letterLabel}: ${letterAction.label}`} onClick={letterAction.run}>{letterLabel}<RightOutlined aria-hidden="true" /></button>
+        : <span className={`recruitment-q-offer-status ${released || letterId ? 'is-success' : 'is-waiting'}`}>{letterLabel}</span>}</dd></div>
+      <div><dt>{row.finalOfferMailState ? 'Final email' : 'Offer email'}</dt><dd>
+        <RecruitmentOfferEmailStatus state={emailState} onAction={deliveryAction?.run} actionLabel={deliveryAction?.label} />
+      </dd></div>
+      <div><dt>Candidate response</dt><dd><span className={`recruitment-q-offer-status ${response.tone}`}>{response.label}</span></dd></div>
+    </dl>
+    {offerDeliveryMessage(row) && <p className="recruitment-q-offer-delivery-note" title={offerDeliveryMessage(row)}>{offerDeliveryMessage(row)}</p>}
+    {(joiningStatus || finalStatus || emailSent || roster?.documentIssues?.length) ? <div className="recruitment-q-offer-secondary">
+      {joiningStatus && <span title={joining?.issue}><CheckCircleOutlined aria-hidden="true" /> {joiningStatus}{employeeCode && ` · ${employeeCode}`}</span>}
+      {finalStatus && <span>Final approval · {finalStatus}</span>}
+      {emailSent && <span>Last emailed · {emailSent}</span>}
+      {!!roster?.documentIssues?.length && <span>Letter fields incomplete · {roster.documentIssues.length}</span>}
+    </div> : null}
+    {showDetails && <details className="recruitment-q-offer-details">
+      <summary>Offer details</summary>
+      <dl className="recruitment-q-offer-facts">
+        {row.offerTemplateName && <div><dt>Template</dt><dd>{row.offerTemplateName}</dd></div>}
+        {row.approvedBudgetAmount > 0 && <div><dt>Approved budget</dt><dd>{row.currency} {money.format(row.approvedBudgetAmount)}</dd></div>}
+        {row.stageOfferConfigurationId && <div><dt>Budget variance</dt><dd><Tag color={row.varianceExceeded ? 'red' : 'green'}>{row.variancePercent.toFixed(2)}%</Tag></dd></div>}
+        {row.approvalPolicy && <div><dt>Approval policy</dt><dd>{row.approvalPolicy}</dd></div>}
+        {row.finalOfferMailState && row.offerMailState && <div><dt>Original offer email</dt><dd>{row.offerMailState}</dd></div>}
+        {!!roster?.documentIssues?.length && <div><dt>Check letter fields</dt><dd>{roster.documentIssues.join(' · ')}</dd></div>}
+      </dl>
+    </details>}
+    {children && <div className="recruitment-q-offer-actions">{children}</div>}
+  </article>
+}
+
+export function RecruitmentQOffer({ row, offer, canIssue, onClose, onChanged, onPendingChange, onReview }: EditorCallbacks & {
+  row: RecruitmentQApplication; offer?: RecruitmentOffer; canIssue: boolean; onReview: (offer: RecruitmentOffer) => void
+}) {
+  type OfferField = 'ctc' | 'joining' | 'expiry' | 'attachment' | 'remarks'
+  const fieldId = useId()
+  const initialCtc = offer?.offeredCtc ?? row.expectedCtc ?? null
+  const [position, setPosition] = useState<RecruitmentOpenPosition>()
+  const [ctc, setCtc] = useState<number | null>(initialCtc)
+  const [joining, setJoining] = useState<Dayjs | null>(offer?.proposedJoiningDate ? dayjs(offer.proposedJoiningDate) : null)
+  const [expiry, setExpiry] = useState<Dayjs | null>(offer?.expiryDate ? dayjs(offer.expiryDate) : null)
+  const [remarks, setRemarks] = useState(offer?.remarks ?? '')
+  const [attachments, setAttachments] = useState<EntityAttachment[]>([])
+  const [attachmentId, setAttachmentId] = useState(offer?.offerLetterAttachmentPublicId ?? null)
+  const [dirty, setDirty] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [editing, setEditing] = useState<OfferField | null>(offer ? null : initialCtc ? 'joining' : 'ctc')
+  const saving = useRef(false)
+  const [confirm, confirmHolder] = Modal.useModal()
+
+  useEffect(() => {
+    let current = true
+    void getRecruitmentOpenPositionDetail(row.positionId).then(result => {
+      if (current && result?.position?.clientId === row.clientId) setPosition(result.position)
+    })
+    return () => { current = false }
+  }, [row.clientId, row.positionId])
+
+  useEffect(() => {
+    let active = true
+    void getEntityAttachmentsResult('CANDIDATE', row.candidateId).then(result => {
+      if (active && result.ok) {
+        setAttachments(result.data.filter(file => file.clientId === row.clientId && file.attributeCode === 'OFFER_LETTER' && file.isCurrent !== false && !file.isDeleted))
+      }
+    })
+    return () => { active = false }
+  }, [row.candidateId, row.clientId])
+
+  useEffect(() => { onPendingChange({ dirty, busy }) }, [dirty, busy, onPendingChange])
+
+  const currency = offer?.currency || position?.currency || 'INR'
+  // A saved offer carries its effective ceiling after the server applies the policy.
+  const ceiling = row.quickPassScore != null ? position?.salaryMax || offer?.approvedBudgetAmount || 0 : 0
+  const ctcError = ctc == null || ctc <= 0 ? 'Enter an annual amount above zero.'
+    : ceiling > 0 && ctc > ceiling ? `Use an annual CTC within the approved limit of ${currency} ${money.format(ceiling)}.` : ''
+  const joiningError = !joining?.isValid() ? 'Select a proposed start date.' : joining.isBefore(dayjs(), 'day') ? 'Pick today or a future date.' : ''
+  const expiryError = expiry && !expiry.isValid() ? 'Enter a valid response deadline.'
+    : expiry?.isBefore(dayjs(), 'day') ? 'Pick today or a future date.'
+    : expiry && joining && expiry.isAfter(joining, 'day') ? 'Set the deadline on or before the proposed start date.' : ''
+  const issues: RecruitmentQEditIssue[] = []
+  if (ctcError) issues.push({ label: 'Annual CTC', message: ctcError, fix: () => setEditing('ctc') })
+  if (joiningError) issues.push({ label: 'Proposed start date', message: joiningError, fix: () => setEditing('joining') })
+  if (expiryError) issues.push({ label: 'Response deadline', message: expiryError, fix: () => setEditing('expiry') })
+  const canSave = !issues.length
+  const field = (key: OfferField) => ({ open: editing === key, disabled: busy, onOpenChange: (open: boolean) => setEditing(open ? key : null) })
+
+  function close() {
+    if (saving.current) return
+    if (dirty) confirm.confirm({ title: 'Discard unsaved offer changes?', okText: 'Discard changes', cancelText: 'Keep editing', onOk: onClose })
+    else onClose()
+  }
+
+  async function save(review: boolean) {
+    if (!canSave || ctc == null || !joining || saving.current) return
+    saving.current = true
+    setBusy(true); setError('')
+    try {
+      const response = await saveOffer({ id: offer?.id ?? 0, status: 'Draft', applicationId: row.id, offeredCtc: ctc, currency, remarks,
+        offerLetterAttachmentPublicId: attachmentId, proposedJoiningDate: joining.format('YYYY-MM-DD'), expiryDate: expiry?.format('YYYY-MM-DD') ?? null })
+      if (!response.ok || !response.data) { setError(response.error || 'The offer could not be saved.'); return }
+      onChanged()
+      if (canIssue && review) onReview(response.data)
+      else onClose()
+    } finally { saving.current = false; setBusy(false) }
+  }
+
+  return <RecruitmentQEditorDrawer open width="min(720px, 100vw)" eyebrow={offer?.offerNumber || 'Offers'}
+    title={offer ? 'Edit offer letter' : 'Make offer letter'} description={`${row.candidateName} · ${row.positionTitle || position?.positionTitle || 'Candidate offer'}`}
+    onClose={close} closable={!busy} keyboard={!busy} maskClosable={false}
+    footer={<div className="recruitment-q-editor-footer">
+      <Button onClick={close} disabled={busy}>Cancel</Button>
+      <Button type={canIssue ? 'default' : 'primary'} disabled={!canSave || busy} onClick={() => void save(false)}>Save draft</Button>
+      {canIssue && <Button type="primary" disabled={!canSave} loading={busy} onClick={() => void save(true)}>Save &amp; review</Button>}
+    </div>}>
+    {confirmHolder}
+    <Form layout="vertical" className="recruitment-q-offer-editor-form" onFinish={() => void save(false)} disabled={busy}>
+      {error && <Alert type="error" showIcon message={error} />}
+      <RecruitmentQEditIssues issues={issues} />
+      <section className="recruitment-q-editor-section">
+        <header><h3>Offer terms</h3>{position?.jobLocation && <p>Work location · {position.jobLocation}</p>}</header>
+        <div className="recruitment-q-editor-grid">
+          <RecruitmentQEditField {...field('ctc')} wide label="Annual CTC" value={ctc == null ? undefined : `${currency} ${money.format(ctc)}`}
+            changed={ctc !== initialCtc} error={ctcError}>
+            <InputNumber id={`${fieldId}-ctc`} aria-label={`Annual CTC (${currency})`} min={1} precision={2}
+              value={ctc} onChange={value => { setCtc(value); setDirty(true) }} />
+            {ceiling > 0 && <p className="recruitment-q-editor-meta">Approved limit {currency} {money.format(ceiling)}</p>}
+          </RecruitmentQEditField>
+          <RecruitmentQEditField {...field('joining')} label="Proposed start date" value={joining?.format('D MMM YYYY')} error={joiningError}
+            changed={(joining?.format('YYYY-MM-DD') ?? '') !== (offer?.proposedJoiningDate?.slice(0, 10) ?? '')}>
+            <DatePicker id={`${fieldId}-joining`} aria-label="Proposed start date" format="DD/MM/YYYY" value={joining} disabledDate={value => value.isBefore(dayjs(), 'day')}
+              onChange={value => { setJoining(value); setDirty(true) }} />
+          </RecruitmentQEditField>
+          <RecruitmentQEditField {...field('expiry')} label="Response deadline" value={expiry?.format('D MMM YYYY')} error={expiryError}
+            changed={(expiry?.format('YYYY-MM-DD') ?? '') !== (offer?.expiryDate?.slice(0, 10) ?? '')}>
+            <DatePicker id={`${fieldId}-expiry`} aria-label="Response deadline" format="DD/MM/YYYY" value={expiry} disabledDate={value => value.isBefore(dayjs(), 'day')}
+              onChange={value => { setExpiry(value); setDirty(true) }} />
+          </RecruitmentQEditField>
+        </div>
+      </section>
+      <section className="recruitment-q-editor-section">
+        <header><h3>Letter and notes</h3>{offer?.offerTemplateName && <p>{offer.offerTemplateName}</p>}</header>
+        <div className="recruitment-q-editor-grid">
+          {(attachments.length > 0 || attachmentId) && <RecruitmentQEditField {...field('attachment')} wide label="Offer letter"
+            value={attachments.find(file => file.publicId === attachmentId)?.originalFileName || (attachmentId ? 'Attached letter' : 'Pipeline template')}
+            changed={attachmentId !== (offer?.offerLetterAttachmentPublicId ?? null)}>
+            <Select aria-label="Offer letter" allowClear value={attachmentId || undefined} placeholder="Generate from the pipeline template"
+              onChange={value => { setAttachmentId(value || null); setDirty(true) }}
+              options={attachments.map(file => ({ value: file.publicId, label: file.originalFileName }))} />
+          </RecruitmentQEditField>}
+          <RecruitmentQEditField {...field('remarks')} wide label="Offer remarks" value={remarks} changed={remarks !== (offer?.remarks ?? '')}>
+            <Input.TextArea id={`${fieldId}-remarks`} aria-label="Offer remarks" value={remarks} onChange={event => { setRemarks(event.target.value); setDirty(true) }} autoSize={{ minRows: 2, maxRows: 4 }} />
+          </RecruitmentQEditField>
+        </div>
+      </section>
+    </Form>
+  </RecruitmentQEditorDrawer>
+}
+
+export function RecruitmentQOfferRelease({ offer, finalSigned = false, onClose, onChanged, onPendingChange }: EditorCallbacks & { offer: RecruitmentOffer; finalSigned?: boolean }) {
+  const [prepared, setPrepared] = useState<RecruitmentOffer | null>(null)
+  const [intent, setIntent] = useState<OfferReleaseIntent | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [revision, setRevision] = useState(0)
+  const [manual, setManual] = useState(false)
+  const sending = useRef(false)
+  const requestId = useState(() => crypto.randomUUID())[0]
+  const needsDelivery = Boolean(intent && !intent.requiresApproval)
+  const emailMissing = needsDelivery && !/^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/.test(intent?.candidateEmail?.trim() || '')
+  const manualAvailable = needsDelivery && !finalSigned && ['Draft', 'Approved'].includes(offer.status)
+  const useManual = manualAvailable && (manual || emailMissing)
+  const sendEmail = needsDelivery && !useManual && !emailMissing
+  const documents = useOfferDocumentRequests(offer.clientId, !finalSigned && Boolean(intent))
+  const composer = useRecruitmentMailComposer(sendEmail ? offer.clientId : 0, `q-offer:${offer.id}:${finalSigned}`)
+  const documentId = finalSigned ? prepared?.finalOfferLetterAttachmentPublicId : prepared?.offerLetterAttachmentPublicId
+
+  useEffect(() => {
+    let current = true
+    setLoading(true); setError(''); setIntent(null); setPrepared(null)
+    async function prepare() {
+      const generated = finalSigned || offer.offerLetterAttachmentPublicId ? null : await generateOfferLetter(offer.id)
+      if (!current) return
+      if (generated && (!generated.ok || !generated.data?.offerLetterAttachmentPublicId)) {
+        setError(generated.error || 'The offer letter is unavailable.'); return
+      }
+      const response = await getOfferReleaseIntent(offer.id, finalSigned)
+      if (!current) return
+      if (!response.ok || !response.data) { setError(response.error || 'Offer approval requirements could not be checked.'); return }
+      setPrepared(generated?.data ?? offer); setIntent(response.data)
+    }
+    void prepare().catch(() => { if (current) setError('Offer review could not be opened.') }).finally(() => { if (current) setLoading(false) })
+    return () => { current = false }
+  }, [offer, finalSigned, revision])
+
+  useEffect(() => { onPendingChange({ dirty: Boolean(intent), busy: busy || loading }) }, [intent, busy, loading, onPendingChange])
+
+  const sendDisabled = !documentId || !intent || (needsDelivery && !sendEmail && !useManual)
+    || (!finalSigned && !documents.ready)
+    || (sendEmail && (!composer.ready || composer.uploading || !!composer.validationError))
+  async function send() {
+    if (!intent || sendDisabled || sending.current) return
+    const compose = sendEmail ? composer.capture() : null
+    if (sendEmail && !compose) return
+    sending.current = true
+    setBusy(true); setError('')
+    try {
+      const response = finalSigned && documentId && compose
+        ? await sendFinalOffer(offer, documentId, compose, requestId, false)
+        : await updateOfferStatus(offer.id, 'Pending Candidate', offer.remarks, documents.documentRequests, compose, intent.requiresApproval, useManual ? 'Manual' : undefined)
+      if (!response.ok || !response.data) { setError(response.error || 'The offer action could not be confirmed.'); return }
+      onChanged(); onClose()
+    } finally { sending.current = false; setBusy(false) }
+  }
+
+  return <RecruitmentQEditorDrawer open width="min(840px, 100vw)" eyebrow={offer.offerNumber || 'Offers'} description={`${offer.candidateName} · ${offer.positionTitle}`}
+    title={finalSigned ? 'Email final signed offer' : intent?.requiresApproval ? 'Submit offer for approval' : 'Review offer letter'}
+    onClose={() => { if (!busy) onClose() }} closable={!busy} keyboard={!busy} maskClosable={false}
+    footer={<div className="recruitment-q-editor-footer">
+      <Button disabled={busy} onClick={onClose}>Cancel</Button>
+      <Button type="primary" icon={<SendOutlined />} loading={busy} disabled={sendDisabled} onClick={() => void send()}>{intent?.requiresApproval ? 'Submit for approval' : useManual ? 'Record manual release' : finalSigned ? 'Send final offer' : 'Send offer'}</Button>
+    </div>}>
+    {error && <Alert type="error" showIcon message={error} action={!intent && <Button size="small" onClick={() => setRevision(value => value + 1)}>Retry</Button>} />}
+    <Spin spinning={loading}>
+      <div className="recruitment-q-offer-editor-form">
+      {documentId && <div className="recruitment-q-editor-section recruitment-q-offer-review-card">
+        <FileTextOutlined aria-hidden="true" />
+        <div><strong>{finalSigned ? 'Final signed letter' : 'Offer letter'}</strong>
+          <p>{[offer.offeredCtc > 0 && `${offer.currency || 'INR'} ${money.format(offer.offeredCtc)} / year`, offerDate(offer.proposedJoiningDate)].filter(Boolean).join(' · ')}</p></div>
+        <OfferLetterPreview publicId={documentId} title={`${offer.candidateName} · ${offer.offerNumber}`} downloadInPreview />
+      </div>}
+      {intent?.requiresApproval && <Alert type="info" showIcon message="This offer needs approval before delivery. Review the requested documents to submit it for approval." />}
+      {emailMissing && <Alert type="warning" showIcon message={manualAvailable ? 'Candidate email is missing or invalid. You can record a manual release.' : 'Update the candidate’s email before sending this offer.'} />}
+      {manualAvailable && !emailMissing && !busy && <Button type="link" onClick={() => setManual(value => !value)}>{useManual ? 'Switch to email' : 'Deliver manually'}</Button>}
+      {useManual && <p>Manual release marks this offer as awaiting acceptance without sending an email.</p>}
+      {sendEmail && intent && <section className="recruitment-q-editor-section">
+        <header><h3><MailOutlined aria-hidden="true" /> Candidate email</h3></header>
+        <RecruitmentMailComposerFields composer={composer} recipients={[{ id: String(offer.id), name: offer.candidateName, email: intent.candidateEmail }]}
+          lockedFiles={documentId ? [{ id: documentId, name: intent.fileName || `${offer.offerNumber}.pdf`, sizeBytes: intent.fileSizeBytes, locked: true }] : []}
+          onPreviewLocked={async file => { await openAttachmentWithTicket(file.id, 'Preview') }} />
+      </section>}
+      {!finalSigned && intent && <section className="recruitment-q-editor-section">
+        <OfferDocumentRequestFields fields={documents.fields} value={documents.documentRequests} onChange={documents.setDocumentRequests}
+          loading={documents.loading} error={documents.error} onRetry={documents.refresh} disabled={busy} />
+      </section>}
+      </div>
+    </Spin>
+  </RecruitmentQEditorDrawer>
+}
+
+const listPageSize = 18
+const pageOptions = { ...quiet, timeoutMs: 30_000 }
+const canReviewOffer = (row: RecruitmentOffer) => ['Draft', 'Approved', 'Pending Candidate'].includes(row.status)
+  && !['Queued', 'Sent', 'Bounced'].includes(row.offerMailState ?? '')
+const canSendFinal = (row: RecruitmentOffer) => row.status === 'Accepted' && row.finalApprovalStatus === 'Approved'
+  && Boolean(row.finalOfferLetterAttachmentPublicId) && ['Ready to send', 'Send failed', 'Bounced'].includes(row.finalOfferMailState ?? '')
+
+type OfferStatusAction = { row: RecruitmentOffer; status: 'Accepted' | 'Rejected' | 'Withdrawn' | 'Negotiation' }
+const actionLabels: Record<OfferStatusAction['status'], string> = {
+  Accepted: 'Record acceptance', Rejected: 'Record rejection', Withdrawn: 'Withdraw offer', Negotiation: 'Start negotiation',
+}
+
+function OfferBadgeDetails({ row, joining, kind, canIssue, onClose, onOpenTasks, onChanged }: {
+  row: OfferListRecord; kind: 'Status' | 'Delivery' | 'Letter'; canIssue: boolean;
+  joining?: RecruitmentJoiningCandidate;
+  onClose: () => void; onOpenTasks?: () => void; onChanged: () => void
+}) {
+  const native = row.nativeOffer
+  const roster = row.rosterOffer
+  const pdf = offerDocumentId(row)
+  const emailState = offerEmailState(row)
+  const pendingApproval = row.status === 'Pending Approval' || native?.finalApprovalStatus === 'Pending'
+  return <RecruitmentQEditorDrawer open title={`Offer ${kind.toLowerCase()}`} eyebrow={row.offerNumber} description={`${row.candidateName} · ${row.positionTitle}`}
+    width={kind === 'Letter' && pdf ? 'min(920px, 100vw)' : 'min(600px, 100vw)'} onClose={onClose}
+    footer={<div className="recruitment-q-editor-footer">
+      {pendingApproval && onOpenTasks && <Button onClick={onOpenTasks}>View My Tasks</Button>}
+      <Button type="primary" onClick={onClose}>Close</Button>
+    </div>}>
+    {pendingApproval && <Alert type="info" showIcon message="Approval pending" description="Assigned approvers can review this offer in My Tasks." />}
+    <section className="recruitment-q-editor-section">
+      <dl className="recruitment-q-offer-facts">
+        <div><dt>Offer status</dt><dd>{visibleOfferLabel(row, joining)}</dd></div>
+        <div><dt>Delivery status</dt><dd>{emailState}</dd></div>
+      </dl>
+      {offerDeliveryMessage(row) && <p>{offerDeliveryMessage(row)}</p>}
+    </section>
+    {kind === 'Letter' && <div className="recruitment-q-offer-badge-letter">
+      {pdf ? <OfferLetterPreview publicId={pdf} title={`${row.candidateName} · ${row.offerNumber}`} inline />
+        : roster ? <RosterOfferPreview row={roster} canIssue={canIssue} sentOnly={wasRosterOfferSent(roster)} />
+          : <span>No offer letter is linked yet.</span>}
+    </div>}
+    {kind !== 'Letter' && native && canIssue && native.status === 'Accepted' && <FinalOfferActions offer={native} showDocument={false} reload={async () => { onChanged(); onClose() }} />}
+  </RecruitmentQEditorDrawer>
+}
+
+export function RecruitmentQOffersPage({ clientId, refreshKey, onChanged, onPendingChange, onOpenPipeline, onOpenTasks }: {
+  clientId: number; refreshKey: number; onChanged: () => void; onPendingChange: EditorCallbacks['onPendingChange']; onOpenPipeline?: () => void; onOpenTasks?: () => void
+}) {
+  const user = useAuthSession()?.user
+  const canManage = hasRecruitmentPermission(user, 'recruitment.offer.manage', 'recruitment.proposal.manage')
+  const canClose = hasRecruitmentPermission(user, 'recruitment.offer.manage')
+  const canIssue = hasRecruitmentPermission(user, 'recruitment.offer.issue')
+  const canManageRoster = hasRecruitmentPermission(user, 'recruitment.offer.manage', 'recruitment.candidate.manage')
+  const canReadRoster = canIssue || canManageRoster
+  const canReadJoining = hasRecruitmentPermission(user, 'recruitment.offer.issue', 'recruitment.candidate.manage', 'employees.manage')
+  const canEditCandidate = Boolean(user?.permissions.some(value => ['recruitment.manage', 'settings.manage'].includes(value.toLowerCase())))
+  const [offers, setOffers] = useState<RecruitmentOffer[]>([])
+  const [rosters, setRosters] = useState<DocumentRosterRow[]>([])
+  const [joining, setJoining] = useState<RecruitmentJoiningCandidate[]>([])
+  const [nativeLoading, setNativeLoading] = useState(true)
+  const [rosterLoading, setRosterLoading] = useState(canReadRoster)
+  const [loadError, setLoadError] = useState('')
+  const [rosterError, setRosterError] = useState('')
+  const [actionError, setActionError] = useState('')
+  const [revision, setRevision] = useState(0)
+  const [search, setSearch] = useState('')
+  const [status, setStatus] = useState<string>()
+  const [page, setPage] = useState(1)
+  const [picking, setPicking] = useState(false)
+  const [opening, setOpening] = useState<number | null>(null)
+  const [editor, setEditor] = useState<{ row: RecruitmentQApplication; offer?: RecruitmentOffer } | null>(null)
+  const [recipientEdit, setRecipientEdit] = useState<RecruitmentQApplication | null>(null)
+  const [release, setRelease] = useState<{ offer: RecruitmentOffer; finalSigned?: boolean } | null>(null)
+  const [childState, setChildState] = useState({ dirty: false, busy: false })
+  const [statusAction, setStatusAction] = useState<OfferStatusAction | null>(null)
+  const [statusReason, setStatusReason] = useState('')
+  const [changingStatus, setChangingStatus] = useState(false)
+  const [rosterEdit, setRosterEdit] = useState<DocumentRosterRow | null>(null)
+  const [rosterMail, setRosterMail] = useState<{ row: DocumentRosterRow; resend: boolean } | null>(null)
+  const rosterMailIds = useMemo(() => rosterMail ? [rosterMail.row.id] : [], [rosterMail])
+  const [mailbox, setMailbox] = useState<OfferListRecord | null>(null)
+  const [badgeDetails, setBadgeDetails] = useState<{ row: OfferListRecord; kind: 'Status' | 'Delivery' | 'Letter' } | null>(null)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    setNativeLoading(true); setLoadError('')
+    void getJsonResult<RecruitmentOffer[]>(`/api/recruitment/offers?clientId=${clientId}`, [], { ...pageOptions, signal: controller.signal }).then(result => {
+      if (controller.signal.aborted) return
+      if (result.ok) setOffers(result.data.filter(row => row.clientId === clientId))
+      else setLoadError(result.error || 'Could not load pipeline offers.')
+    }).catch(() => { if (!controller.signal.aborted) setLoadError('Could not load pipeline offers.') })
+      .finally(() => { if (!controller.signal.aborted) setNativeLoading(false) })
+    return () => controller.abort()
+  }, [clientId, refreshKey, revision])
+
+  useEffect(() => {
+    if (!canReadRoster) return
+    let active = true
+    setRosterLoading(true); setRosterError('')
+    void getDocumentRoster(clientId).then(result => {
+      if (!active) return
+      if (result.ok) setRosters(result.data.filter(row => row.clientId === clientId))
+      else setRosterError(result.error || 'Could not load offers from employee lists.')
+    }).catch(() => { if (active) setRosterError('Could not load offers from employee lists.') })
+      .finally(() => { if (active) setRosterLoading(false) })
+    return () => { active = false }
+  }, [canReadRoster, clientId, refreshKey, revision])
+
+  useEffect(() => {
+    if (!canReadJoining) return
+    let active = true
+    void getRecruitmentJoiningCandidates(clientId).then(result => {
+      if (active) setJoining(result.ok ? result.data.filter(row => row.clientId === clientId) : [])
+    }).catch(() => { if (active) setJoining([]) })
+    return () => { active = false }
+  }, [canReadJoining, clientId, refreshKey, revision])
+
+  useEffect(() => {
+    onPendingChange({ dirty: childState.dirty || Boolean(rosterEdit || rosterMail || statusReason),
+      busy: childState.busy || opening != null || changingStatus })
+  }, [childState, changingStatus, onPendingChange, opening, rosterEdit, rosterMail, statusReason])
+
+  const joiningByOffer = useMemo(() => new Map((canReadJoining ? joining : []).filter(row => row.clientId === clientId)
+    .map(row => [`${row.sourceType.toLowerCase()}:${row.rosterRowId || row.sourceId}`, row])), [canReadJoining, clientId, joining])
+  const allRows = useMemo(() => {
+    const visibleRoster = canReadRoster ? rosters : []
+    const rosterJoining = visibleRoster.map(row => joiningByOffer.get(`roster:${row.id}`)).filter(row => row !== undefined)
+    return allRecruitmentOffers(offers, rosterJoining, clientId, visibleRoster)
+  }, [offers, rosters, clientId, canReadRoster, joiningByOffer])
+  const activeOffers = useMemo(() => new Map(offers.filter(row => !closedStatuses.has(row.status)).map(row => [row.applicationId, row])), [offers])
+  const filtered = useMemo(() => {
+    const term = search.trim().toLowerCase()
+    return allRows.filter(row => {
+      const label = visibleOfferLabel(row, joiningByOffer.get(row.id))
+      return (!status || label === status)
+        && (!term || [row.candidateName, row.positionTitle, row.offerNumber, label, offerEmailState(row)].join(' ').toLowerCase().includes(term))
+    })
+  }, [allRows, joiningByOffer, search, status])
+  const currentPage = Math.min(page, Math.max(1, Math.ceil(filtered.length / listPageSize)))
+  const statuses = [...new Set(allRows.map(row => visibleOfferLabel(row, joiningByOffer.get(row.id))))].filter(Boolean).map(value => ({ value, label: value }))
+  const refresh = () => setRevision(value => value + 1)
+  const closeEditor = () => { setEditor(null); setRelease(null); setChildState({ dirty: false, busy: false }) }
+
+  async function openApplicationEditor(offer: RecruitmentOffer, onReady: (row: RecruitmentQApplication) => void, fallback?: () => void) {
+    if (opening != null) return
+    setOpening(offer.id); setActionError('')
+    try {
+      const result = await getApplicationsPage({ clientId, applicationId: offer.applicationId, pageSize: 1, includeFacets: false })
+      const row = result.data?.rows.find(item => item.clientId === clientId && item.id === offer.applicationId)
+      if (result.ok && row) onReady(row)
+      else { setActionError(result.error || 'This application is unavailable in your client or pipeline scope.'); fallback?.() }
+    } finally { setOpening(null) }
+  }
+
+  async function changeStatus() {
+    if (!statusAction || changingStatus || (statusAction.status !== 'Accepted' && !statusReason.trim())) return
+    setChangingStatus(true); setActionError('')
+    try {
+      const result = await updateOfferStatus(statusAction.row.id, statusAction.status, statusReason.trim() || statusAction.row.remarks)
+      if (!result.ok) { setActionError(result.error || 'The offer status could not be saved.'); return }
+      setStatusAction(null); setStatusReason(''); onChanged()
+    } finally { setChangingStatus(false) }
+  }
+
+  function offerCard(row: OfferListRecord) {
+    const native = row.nativeOffer
+    const roster = row.rosterOffer
+    const sent = Boolean(roster && wasRosterOfferSent(roster))
+    const pdf = offerDocumentId(row)
+    const emailState = offerEmailState(row)
+    const details = (kind: 'Status' | 'Delivery' | 'Letter') => ({ label: `View ${kind.toLowerCase()} details`, run: () => setBadgeDetails({ row, kind }) })
+    const nativeEdit = native && canManage && native.status === 'Draft' ? () => void openApplicationEditor(native, row => setEditor({ row, offer: native })) : null
+    const rosterEditAction = roster && canManageRoster ? () => setRosterEdit(roster) : null
+    const review: OfferBadgeAction | null = native && canIssue && canReviewOffer(native)
+      ? { label: native.status === 'Pending Candidate' ? 'Review email' : 'Review & send', run: () => setRelease({ offer: native }) } : null
+    const sendFinal: OfferBadgeAction | null = native && canIssue && canSendFinal(native)
+      ? { label: 'Send final offer', run: () => setRelease({ offer: native, finalSigned: true }) } : null
+    const sendRoster: OfferBadgeAction | null = roster && canIssue && (sent ? roster.canResendOffer : roster.canEmailOffer)
+      ? { label: sent ? 'Resend' : 'Review & send', run: () => setRosterMail({ row: roster, resend: sent }) } : null
+    const openMailbox = canIssue && mailingStates.has(emailState) ? { label: 'Open mailbox', run: () => setMailbox(row) } : null
+    const deliveryDetails = details('Delivery')
+    const correctRecipient = native && canEditCandidate && invalidRecipientStates.has(emailState)
+      ? { label: 'Edit candidate email', run: () => void openApplicationEditor(native, application => {
+        if (application.isInGlobalTalentPool) deliveryDetails.run()
+        else setRecipientEdit(application)
+      }, deliveryDetails.run) } : null
+    const deliveryAction = emailState === 'Awaiting approval' ? details('Delivery')
+      : rosterEditAction && (invalidRecipientStates.has(emailState) || emailState === 'Needs details') ? { label: 'Edit offer details', run: rosterEditAction }
+      : correctRecipient
+        || (['Sent', 'Queued', 'Resend queued'].includes(emailState) || emailState === 'Check delivery' && row.status !== 'Draft' ? openMailbox : null)
+        || sendFinal || sendRoster || review || openMailbox || deliveryDetails
+    const options: OfferStatusAction['status'][] = []
+    if (native && offeredStatuses.has(native.status)) {
+      if (canIssue) options.push('Accepted')
+      if (canClose) options.push('Rejected')
+      if (canManage && native.status !== 'Negotiation') options.push('Negotiation')
+    }
+    if (native && canClose && ['Draft', 'Approved', 'Pending Candidate', 'Released'].includes(native.status)) options.push('Withdrawn')
+    const statusMenu: NonNullable<MenuProps['items']> = []
+    if (review && !offeredStatuses.has(row.status)) statusMenu.push({ key: 'review', label: review.label, onClick: review.run })
+    if (native) for (const key of options) statusMenu.push({ key, label: actionLabels[key], danger: key === 'Rejected' || key === 'Withdrawn',
+      onClick: () => { setActionError(''); setStatusReason(''); setStatusAction({ row: native, status: key }) } })
+
+    const editAction = nativeEdit ? { label: 'Edit draft', run: nativeEdit, busy: opening === native?.id, disabled: opening != null && opening !== native?.id }
+      : rosterEditAction ? { label: 'Edit offer', run: rosterEditAction } : undefined
+    return <RecruitmentQOfferCard key={row.id} row={row} joining={joiningByOffer.get(row.id)} statusMenu={statusMenu} statusAction={sendFinal || details('Status')} editAction={editAction}
+      deliveryAction={deliveryAction} letterAction={pdf || roster ? details('Letter') : review || details('Letter')}>
+      {pdf && <OfferLetterPreview publicId={pdf} title={`${row.candidateName} · ${row.offerNumber}`} downloadInPreview />}
+      {review && <Button size="small" type="primary" icon={<SendOutlined />} onClick={review.run}>{review.label}</Button>}
+      {sendFinal && <Button size="small" type="primary" icon={<SendOutlined />} onClick={sendFinal.run}>{sendFinal.label}</Button>}
+      {native && canIssue && <FinalOfferActions offer={native} reload={async () => { onChanged() }} showDocument={false} />}
+      {roster && <RosterOfferPreview row={roster} canIssue={canIssue} sentOnly={sent} />}
+      {sendRoster && <Button size="small" type="primary" icon={<SendOutlined />} onClick={sendRoster.run}>{sendRoster.label}</Button>}
+    </RecruitmentQOfferCard>
+  }
+
+  const loading = nativeLoading || canReadRoster && rosterLoading
+  const error = [loadError, canReadRoster ? rosterError : ''].filter(Boolean).join(' ')
+  return <section className="recruitment-q-view">
+    <header className="recruitment-q-view-header recruitment-q-rise">
+      <div><h1>Offers</h1><p>Prepare offer letters, manage approvals and follow candidate replies.</p></div>
+      {canManage && <Button type="primary" icon={<PlusOutlined />} onClick={() => { setActionError(''); setPicking(true) }}>Create offer</Button>}
+    </header>
+    <div className="recruitment-q-glass recruitment-q-offers-toolbar">
+      <Input value={search} placeholder="Search by candidate, role or offer number" aria-label="Search offers" allowClear
+        onChange={event => { setSearch(event.target.value); setPage(1) }} />
+      <Select allowClear aria-label="Offer status" placeholder="All statuses" options={statuses} value={status}
+        onChange={value => { setStatus(value); setPage(1) }} />
+      <Button icon={<ReloadOutlined />} onClick={refresh} disabled={loading}>Refresh</Button>
+    </div>
+    {error && <Alert type="warning" showIcon message={error} action={<Button size="small" onClick={refresh}>Retry</Button>} />}
+    {actionError && !statusAction && <Alert type="error" showIcon message={actionError} />}
+    {filtered.length ? <div className="recruitment-q-offers-page-list" aria-busy={loading}>
+      {filtered.slice((currentPage - 1) * listPageSize, currentPage * listPageSize).map(offerCard)}
+    </div> : loading ? <Spin /> : <div className="recruitment-q-offer-empty recruitment-q-glass">
+      <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={search || status ? 'No offers match the search.' : 'No offers yet.'}>
+        {canManage && !search && !status && <Button type="primary" onClick={() => setPicking(true)}>Create the first offer</Button>}
+      </Empty>
+    </div>}
+    {filtered.length > listPageSize && <Pagination size="small" current={currentPage} total={filtered.length} pageSize={listPageSize} showSizeChanger={false}
+      showTotal={(total, range) => `${range[0]}–${range[1]} of ${total}`} onChange={setPage} />}
+
+    {picking && <OfferCandidatePicker clientId={clientId} activeOffers={activeOffers} onClose={() => setPicking(false)} onOpenPipeline={onOpenPipeline}
+      onPick={(row, offer) => { setPicking(false); setEditor({ row, offer }) }} />}
+    {editor && <RecruitmentQOffer row={editor.row} offer={editor.offer} canIssue={canIssue} onClose={closeEditor} onChanged={onChanged} onPendingChange={setChildState}
+      onReview={offer => { closeEditor(); setRelease({ offer }) }} />}
+    {recipientEdit?.clientId === clientId && <Suspense fallback={<Spin />}>
+      <RecruitmentQCandidateEdit row={recipientEdit} onPendingChange={setChildState} onSaved={onChanged}
+        onClose={() => { setRecipientEdit(null); setChildState({ dirty: false, busy: false }) }} />
+    </Suspense>}
+    {release && <RecruitmentQOfferRelease offer={release.offer} finalSigned={release.finalSigned} onClose={closeEditor} onChanged={onChanged} onPendingChange={setChildState} />}
+    {statusAction && <Modal open title={actionLabels[statusAction.status]} className="recruitment-q-modal recruitment-q-editor-drawer" centered maskClosable={false} confirmLoading={changingStatus}
+      onCancel={() => { if (!changingStatus) { setStatusAction(null); setStatusReason(''); setActionError('') } }} onOk={() => void changeStatus()}
+      okText={actionLabels[statusAction.status]} okButtonProps={{ disabled: statusAction.status !== 'Accepted' && !statusReason.trim() }}>
+      <p>{statusAction.row.candidateName} · {statusAction.row.offerNumber}</p>
+      {statusAction.status !== 'Accepted' && <Form layout="vertical"><Form.Item label="Reason" required>
+        <Input.TextArea value={statusReason} maxLength={1000} onChange={event => setStatusReason(event.target.value)} disabled={changingStatus} />
+      </Form.Item></Form>}
+      {actionError && <Alert type="error" showIcon message={actionError} />}
+    </Modal>}
+    {rosterEdit && <RecruitmentRosterOfferEditor row={rosterEdit} presentation="quick" onClose={() => setRosterEdit(null)} onSaved={async () => { setRosterEdit(null); onChanged() }} />}
+    {rosterMail && <RecruitmentOfferMail clientId={clientId} ids={rosterMailIds} resend={rosterMail.resend} retryFailed
+      presentation="quick" onClose={() => setRosterMail(null)} onQueued={() => { setRosterMail(null); onChanged() }} />}
+    {mailbox?.clientId === clientId && <RecruitmentMailConversation clientId={clientId} sourceId={mailbox.sourceId} sourceType={mailbox.sourceType}
+      candidateName={mailbox.candidateName} presentation="quick" onClose={() => setMailbox(null)} />}
+    {badgeDetails?.row.clientId === clientId && <OfferBadgeDetails row={badgeDetails.row} joining={joiningByOffer.get(badgeDetails.row.id)} kind={badgeDetails.kind} canIssue={canIssue} onChanged={onChanged}
+      onClose={() => setBadgeDetails(null)} onOpenTasks={onOpenTasks && (() => { setBadgeDetails(null); onOpenTasks() })} />}
+  </section>
+}
+
+const isOfferStage = (stage: string) => /\b(offer|negotiation|selected)\b/i.test(stage) && !/shortlist|reject|withdraw|not selected|declin|expired|accepted|joined|released/i.test(stage)
+const isClosedApplication = (row: RecruitmentQApplication) => /\b(rejected|withdrawn|declined|hired|joined|not selected)\b/i.test(`${row.currentStage} ${row.currentStatus}`) || Boolean(row.joinedEmployeeId)
+
+function OfferCandidatePicker({ clientId, activeOffers, onClose, onPick, onOpenPipeline }: {
+  clientId: number; activeOffers: ReadonlyMap<number, RecruitmentOffer>; onClose: () => void
+  onPick: (row: RecruitmentQApplication, offer?: RecruitmentOffer) => void; onOpenPipeline?: () => void
+}) {
+  const [search, setSearch] = useState('')
+  const [query, setQuery] = useState('')
+  const [page, setPage] = useState(1)
+  const [allStages, setAllStages] = useState(false)
+  const facetQuery = useMemo(() => ({ clientId, pageSize: 1, includeFacets: true }), [clientId])
+  const facets = useRecruitmentApplicationsPage(facetQuery)
+  const stages = useMemo(() => (facets.data?.stages ?? []).filter(isOfferStage), [facets.data])
+  const dataQuery = useMemo(() => {
+    if (!allStages && !stages.length) return null
+    return { clientId, search: query || undefined, page, pageSize: 15, includeFacets: false,
+      columnFilters: allStages ? undefined : JSON.stringify({ currentStage: stages }) }
+  }, [allStages, clientId, page, query, stages])
+  const applications = useRecruitmentApplicationsPage(dataQuery)
+
+  useEffect(() => {
+    const timeout = window.setTimeout(() => { setQuery(search.trim()); setPage(1) }, 220)
+    return () => window.clearTimeout(timeout)
+  }, [search])
+
+  const rows = applications.data?.rows.filter(row => row.clientId === clientId && !isClosedApplication(row)) ?? []
+  const loading = (!allStages && facets.loading) || applications.loading
+  const error = applications.error || (!allStages && facets.error)
+  return <RecruitmentQEditorDrawer open title="Choose a candidate" eyebrow="Offers" onClose={onClose} width="min(680px, 100vw)">
+    <div className="recruitment-q-offer-picker-tools">
+      <Input aria-label="Search candidate or job" placeholder="Search candidate or job" value={search} allowClear onChange={event => setSearch(event.target.value)} />
+      <Select aria-label="Candidate stage filter" value={allStages ? 'all' : 'ready'}
+        options={[{ value: 'ready', label: 'Offer stage' }, { value: 'all', label: 'All stages' }]}
+        onChange={value => { setAllStages(value === 'all'); setPage(1) }} />
+    </div>
+    {error && <Alert showIcon type="warning" message={error} action={<Button size="small" onClick={applications.error ? applications.reload : facets.reload}>Retry</Button>} />}
+    <Spin spinning={loading}>
+      {rows.length > 0 ? <ul className="recruitment-q-offer-candidates">{rows.map(row => {
+        const existing = activeOffers.get(row.id)
+        const editable = !existing || existing.status === 'Draft'
+        return <li key={row.id}>
+          <div><strong>{row.candidateName}</strong><p>{row.positionTitle} · {row.currentStage || row.currentStatus || 'Application'}</p></div>
+          {editable ? <Button size="small" type="primary" onClick={() => onPick(row, existing)}>{existing ? 'Edit draft' : 'Create offer'}</Button>
+            : <Tag color="blue">{offerLabel(existing.status)}</Tag>}
+        </li>
+      })}</ul> : !loading && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={allStages ? 'No active applications match this search.' : 'Nobody is at an Offer step yet.'}>
+        {onOpenPipeline && <Button onClick={onOpenPipeline}>Open Pipeline</Button>}
+      </Empty>}
+      {(applications.data?.total ?? 0) > 15 && <Pagination size="small" current={applications.data?.page ?? page} total={applications.data?.total}
+        pageSize={15} showSizeChanger={false} onChange={setPage} />}
+    </Spin>
+  </RecruitmentQEditorDrawer>
+}

@@ -426,7 +426,7 @@ public sealed class SelectedClientScopeMiddleware(RequestDelegate next)
         context.Response.StatusCode=403;context.Response.ContentLength=null;context.Response.ContentType="application/json";
         await context.Response.WriteAsJsonAsync(new {error=message});
     }
-    private static bool IsDownload(string path)=>new[]{"/download","/export","/pdf","/content","/recordings/","/stream","/formula-workbook","/import-template"}
+    private static bool IsDownload(string path)=>new[]{"/download","/export","/pdf","/location-payslips/part-pdf","/content","/recordings/","/stream","/formula-workbook","/import-template"}
         .Any(part=>path.Contains(part,StringComparison.OrdinalIgnoreCase));
     private static bool IsSharedDefinition(string resource)=>resource is "form" or "form-version" or "form-field" or "recruitment-template" or "workflow" or "pipeline" or "pipeline-version" or "pipeline-stage" or "pipeline-transition" or "scoring-profile";
 }

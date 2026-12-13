@@ -12,12 +12,15 @@ public static class NativePayslipDesignService
     public static readonly (string Label,string Token)[] SupplementalFields=[("Designation","DESIGNATION"),("Department","DEPARTMENT"),("Grade","GRADE"),("Work Location","WORK_LOCATION"),("Email","EMAIL"),("Phone","MOBILE"),("Annual CTC","CURRENT_ANNUAL_CTC")];
     internal static bool SourceKeepsMappedZeroRows(bool simpleLayout) => !simpleLayout;
     internal static ExcelPayslipPdfPresentationOptions Presentation(PayslipDesignProfile? profile, PayslipDesignTemplate template,
-        NativeCurrencyFrozenRow? currency = null) => new()
+        NativeCurrencyFrozenRow? currency = null, bool draft = false, IReadOnlyDictionary<string, decimal>? employerTotals = null) => new()
     {
         ShowLogo = template.ShowLogo, ShowClient = template.ShowClient, KeepMappedZeroRows = profile?.KeepMappedZeroRows ?? false,
         ExplicitSimpleInformation = true, Footer = template.Note,
-        NativeEmployerTotal = currency?.Lines.Where(line => LineKind(line.Category) == "employer").Sum(line => line.AccountedEarned)
+        NativeEmployerTotal = currency is null ? null : AccountedEmployerTotal(currency),
+        NativeEmployerTotalsByRow = employerTotals, Draft = draft
     };
+    internal static decimal AccountedEmployerTotal(NativeCurrencyFrozenRow currency)
+        => currency.Lines.Where(line => LineKind(line.Category) == "employer").Sum(line => line.AccountedEarned);
     public static string Category(string kind) => kind switch { "earning" => "Earning", "deduction" => "Deduction", "employer" => "Employer", _ => "" };
     public static string LineKind(string category) => category.ToLowerInvariant() switch
     { "earning" or "reimbursement" => "earning", "deduction" => "deduction", "benefit" or "employer" or "employer contribution" or "employercontribution" => "employer", _ => "" };
@@ -41,10 +44,13 @@ public static class NativePayslipDesignService
     }
 
     public static ExcelPayslipRow Project(PayslipDesignProfile profile, PayslipDesignTemplate template, NativePayslipDesignData data)
+        => Project(profile, template, data, allowDraft: false);
+
+    private static ExcelPayslipRow Project(PayslipDesignProfile profile, PayslipDesignTemplate template, NativePayslipDesignData data, bool allowDraft)
     {
         ValidateProfile(profile,template);
         if(!NativePayslipDesignScope.Applies(profile,data.Month))throw new InvalidOperationException("This source design does not apply to the saved payroll month.");
-        return ProjectFields(profile.Fields, template, data);
+        return ProjectFields(profile.Fields, template, data, allowDraft);
     }
 
     internal static List<PayslipDesignField> DefaultFields(IEnumerable<PayslipDesignCode> codes)
@@ -58,17 +64,19 @@ public static class NativePayslipDesignService
         return fields;
     }
 
-    internal static ExcelPayslipRow ProjectStandard(PayslipDesignTemplate template, NativePayslipDesignData data)
+    internal static ExcelPayslipRow ProjectStandard(PayslipDesignTemplate template, NativePayslipDesignData data, bool allowDraft = false)
     {
         var codes = data.Lines.DistinctBy(line => (line.Code, LineKind(line.Category)))
             .Select(line => new PayslipDesignCode(line.Code, string.IsNullOrWhiteSpace(line.Name) ? line.Code : line.Name, line.Category));
-        return ProjectFields(DefaultFields(codes), template, data);
+        return ProjectFields(DefaultFields(codes), template, data, allowDraft);
     }
 
-    private static ExcelPayslipRow ProjectFields(IReadOnlyList<PayslipDesignField> fields, PayslipDesignTemplate template, NativePayslipDesignData data)
+    private static ExcelPayslipRow ProjectFields(IReadOnlyList<PayslipDesignField> fields, PayslipDesignTemplate template,
+        NativePayslipDesignData data, bool allowDraft)
     {
         if (data.ClientId != template.ClientId || data.EmployeeId <= 0) throw new InvalidOperationException("The saved payroll and payslip design belong to different clients.");
-        if (data.Status is not ("Approved" or "Partially Paid" or "Paid")) throw new InvalidOperationException("Only approved payroll can use the final payslip design.");
+        if (data.Status is not ("Approved" or "Partially Paid" or "Paid") && !(allowDraft && data.Status is "Draft" or "Pending Approval"))
+            throw new InvalidOperationException("Only approved payroll can use the final payslip design.");
         var mapped = fields.Where(f => f.Kind != "info").Select(f => (f.Kind,f.NativeCode)).ToHashSet();
         foreach (var line in data.Lines.Where(line => line.Amount != 0))
             if (!mapped.Contains((LineKind(line.Category),line.Code))) throw new InvalidOperationException($"Saved component {line.Code} is not mapped in this payslip design. Review the presentation mapping before downloading.");
@@ -102,9 +110,9 @@ public static class NativePayslipDesignService
     // in its current transaction. Financial validation always uses saved accounting;
     // the original native earned stage changes only the displayed component value.
     internal static ExcelPayslipRow ProjectWithFrozenCurrency(PayslipDesignProfile profile, PayslipDesignTemplate template,
-        NativePayslipDesignData data, NativeCurrencyFrozenRow? currency)
+        NativePayslipDesignData data, NativeCurrencyFrozenRow? currency, bool allowDraft = false)
     {
-        var row = Project(profile, template, data);
+        var row = Project(profile, template, data, allowDraft);
         if (currency is null) return row;
         if (profile.AmountDecimalPlaces != 0 || data.NativeRowId <= 0 || currency.NativeRowId != data.NativeRowId
             || currency.EmployeeId != data.EmployeeId || currency.Lines.IsDefault || currency.Lines.Length != data.Lines.Count

@@ -169,6 +169,8 @@ public sealed partial class ExcelPayslipPdfService
         if (presentation?.ShowLogo != false) Image(gfx, logo, Left + 10, Top + 8, 67, 50);
         Text(gfx, "GA DIGITAL WEB WORD (P) LTD", Font(16, true), Left + 85, Top + 12, Width - 98, 22, centered: true);
         Text(gfx, "NO.1, HARGOBIND ENCLAVE, VIKAS MARG EXTN., DELHI-110092", Font(8), Left + 84, Top + 39, Width - 96, 20, centered: true);
+        if (presentation?.Draft == true)
+            Text(gfx, "DRAFT - PAYROLL APPROVAL PENDING", Font(9, true), Left, Top - 16, Width, 14, centered: true);
     }
 
     private static void DrawPage(XGraphics gfx, ExcelPayslipBatch batch, ExcelPayslipRow row, XImage logo, int amountDecimalPlaces, ExcelPayslipPdfPresentationOptions? presentation = null)

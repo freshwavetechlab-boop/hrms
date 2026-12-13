@@ -29,6 +29,8 @@ import { useRegisterAgenticAction } from './agentic/AgenticModeProvider'
 import { useRecruitmentAgenticTask } from './agentic/RecruitmentAgenticContext'
 import type { RosterExchangeMode, RosterExchangeResult } from '../services/recruitmentRosterExchangeService'
 import RecruitmentOfferSalaryBreakdown, { offerSalaryAmounts } from './RecruitmentOfferSalaryBreakdown'
+import RecruitmentQEditField from './recruitment-q/RecruitmentQEditField'
+import RecruitmentQEditorDrawer from './recruitment-q/RecruitmentQEditorDrawer'
 type AgenticBulkRosterMode = RosterExchangeMode | 'Release'
 
 export default function RecruitmentDocumentRosterLauncher({ clientId, onChanged, openRequest = 0 }: { clientId: number; onChanged: () => Promise<void>; openRequest?: number }) {
@@ -374,15 +376,16 @@ const offerContactFields: DocumentTemplate['fields'] = [
   { key: 'candidatePhone', label: 'Phone on offer', type: 'text', required: false, sourceHeaders: [], defaultValue: '', blankText: '' },
 ]
 
-export function RecruitmentRosterOfferEditor({ row, template, readOnly = false, onClose, onSaved }: {
-  row: DocumentRosterRow; template?: DocumentTemplate; readOnly?: boolean; onClose: () => void; onSaved: () => Promise<void>
+export function RecruitmentRosterOfferEditor({ row, template, readOnly = false, presentation, onClose, onSaved }: {
+  row: DocumentRosterRow; template?: DocumentTemplate; readOnly?: boolean; presentation?: 'quick'; onClose: () => void; onSaved: () => Promise<void>
 }) {
   const [templateFields, setTemplateFields] = useState(template?.fields)
   const fields = templateFields && [...offerContactFields, ...templateFields.filter(field => !offerContactFields.some(contact => contact.key.toLowerCase() === field.key.toLowerCase()))]
-  const original = { ...row.values, candidateName: row.candidateName, candidateEmail: row.email, candidatePhone: row.phone }
+  const original: Record<string, string> = { ...row.values, candidateName: row.candidateName, candidateEmail: row.email, candidatePhone: row.phone }
   const [values, setValues] = useState<Record<string, string>>(original)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [openField, setOpenField] = useState<string>()
   const saving = useRef(false)
   const includeSalaryBreakdown = values.includeSalaryBreakdown?.toLowerCase() === 'true'
   const salaryAmounts = offerSalaryAmounts(values.offerSalaryComponentsJson)
@@ -403,6 +406,7 @@ export function RecruitmentRosterOfferEditor({ row, template, readOnly = false, 
     if (!fields || readOnly || saving.current) return
     const amounts = Object.values(salaryAmounts)
     if (includeSalaryBreakdown && (!amounts.length || amounts.some(amount => amount === null))) {
+      if (presentation === 'quick') setOpenField('compensation')
       setError('Select salary components and enter a monthly amount for each.'); return
     }
     saving.current = true; setBusy(true); setError('')
@@ -416,16 +420,17 @@ export function RecruitmentRosterOfferEditor({ row, template, readOnly = false, 
     } catch (failure) { setError(failure instanceof Error ? failure.message : 'Unable to save the offer.') }
     finally { saving.current = false; setBusy(false) }
   }
-  return <Drawer open title={`${readOnly ? 'Offer details' : 'Edit offer'} · ${row.candidateName}`} width="min(850px, 96vw)"
-    onClose={() => { if (!busy) onClose() }} closable={!busy} maskClosable={!busy} footer={<Space>
+  const closeButtons = <>
       <Button disabled={busy} onClick={onClose}>{readOnly ? 'Close' : 'Cancel'}</Button>
       {!readOnly && <Button type="primary" loading={busy} disabled={!fields} onClick={() => void save()}>Save offer</Button>}
-    </Space>}>
+    </>
+  const notices = <>
     {error && <Alert type="error" showIcon message={error} />}
     {!!row.documentIssues.length && <Alert type="warning" showIcon message={row.documentIssues.join('; ')} />}
     {!readOnly && row.syncedEmployeeId && <Alert type="info" showIcon message="Edits here apply to this offer." />}
     {!fields && !error && <Spin />}
-    {fields && <Form layout="vertical" className="document-roster-offer-pay">
+  </>
+  const pay = fields && <>
       <Form.Item label="Annual CTC (INR/year)" required={fields.some(field => field.key.toLowerCase() === 'annualctc' && field.required)}>
         <Input aria-label="Annual CTC (INR/year)" inputMode="decimal" disabled={readOnly || busy}
           value={values.annualCtc || ''} placeholder={row.releasedOfferPay && !row.releasedOfferPay.monthly ? String(row.releasedOfferPay.amount) : undefined}
@@ -434,16 +439,61 @@ export function RecruitmentRosterOfferEditor({ row, template, readOnly = false, 
       <RecruitmentOfferSalaryBreakdown clientId={row.clientId} checked={includeSalaryBreakdown} amounts={salaryAmounts} disabled={readOnly || busy} readOnly={readOnly}
         onChecked={enabled => setValues(previous => ({ ...previous, includeSalaryBreakdown: String(enabled) }))}
         onAmounts={amounts => setValues(previous => ({ ...previous, offerSalaryComponentsJson: JSON.stringify(amounts) }))} />
-    </Form>}
-    <Form layout="vertical" className="document-roster-fields">{fields?.filter(field => field.key.toLowerCase() !== 'annualctc').map(field => {
-      return <Form.Item key={field.key} label={field.label} required={field.required}
+    </>
+  const editableFields = fields?.filter(field => field.key.toLowerCase() !== 'annualctc')
+  const renderField = (field: DocumentTemplate['fields'][number]) => <Form.Item key={field.key} label={field.label} required={field.required}
         extra={field.type === 'percent' ? 'Enter 30% or 0.30 for thirty percent.' : undefined}>
         <Input aria-label={`Document ${field.key}`} type={field.type === 'date' ? 'date' : 'text'} maxLength={4000}
           inputMode={['money', 'number', 'percent'].includes(field.type) ? 'decimal' : undefined}
           disabled={readOnly || busy} readOnly={rosterGeneratedField(field.key)} value={values[field.key] || ''}
           onChange={event => setValues(previous => ({ ...previous, [field.key]: event.target.value }))} />
       </Form.Item>
-    })}</Form>
+  if (presentation === 'quick') {
+    const contacts = new Set(offerContactFields.map(field => field.key.toLowerCase()))
+    const contactFields = editableFields?.filter(field => contacts.has(field.key.toLowerCase()))
+    const compensationFields = editableFields?.filter(field => !contacts.has(field.key.toLowerCase()) && ['money', 'percent'].includes(field.type))
+    const letterFields = editableFields?.filter(field => !contacts.has(field.key.toLowerCase()) && !['money', 'percent'].includes(field.type))
+    const fieldState = (key: string) => ({
+      open: openField === key,
+      onOpenChange: (open: boolean) => setOpenField(open ? key : undefined),
+      disabled: readOnly || busy,
+    })
+    const compactField = (field: DocumentTemplate['fields'][number]) => <RecruitmentQEditField key={field.key}
+      label={field.label} value={values[field.key]} changed={values[field.key] !== original[field.key]}
+      {...fieldState(field.key)} disabled={readOnly || busy || rosterGeneratedField(field.key)}>
+      {renderField(field)}
+    </RecruitmentQEditField>
+    const annualPay = values.annualCtc || (row.releasedOfferPay && !row.releasedOfferPay.monthly ? row.releasedOfferPay.amount : undefined)
+    return <RecruitmentQEditorDrawer open eyebrow={row.offerNumber || 'Employee-list offer'} title={readOnly ? 'Offer details' : 'Edit offer'}
+      description={[row.candidateName, row.values.positionTitle].filter(Boolean).join(' · ')}
+      onClose={() => { if (!busy) onClose() }} closable={!busy} keyboard={!busy} maskClosable={false}
+      footer={<div className="recruitment-q-editor-footer">{closeButtons}</div>}>
+      <div className="recruitment-q-editor-stack">{notices}
+        {fields && <Form layout="vertical" className="recruitment-q-editor-stack">
+          <section className="recruitment-q-editor-section"><h3>Candidate and delivery</h3><div className="recruitment-q-editor-grid">{contactFields?.map(compactField)}</div></section>
+          <section className="recruitment-q-editor-section"><h3>Compensation</h3><div className="recruitment-q-editor-grid">
+            <RecruitmentQEditField label="Annual CTC & salary components"
+              value={[annualPay !== undefined && `INR ${annualPay}/year`, includeSalaryBreakdown && 'Breakdown included'].filter(Boolean).join(' · ')}
+              changed={values.annualCtc !== original.annualCtc || values.includeSalaryBreakdown !== original.includeSalaryBreakdown ||
+                values.offerSalaryComponentsJson !== original.offerSalaryComponentsJson} wide {...fieldState('compensation')}>
+              {pay}
+            </RecruitmentQEditField>
+            {compensationFields?.map(compactField)}
+          </div>
+          </section>
+          {!!letterFields?.length && <section className="recruitment-q-editor-section"><header><h3>Letter fields</h3>
+            {row.templateName && <p className="recruitment-q-editor-meta">{row.templateName}</p>}</header>
+            <div className="recruitment-q-editor-grid">{letterFields.map(compactField)}</div>
+          </section>}
+        </Form>}
+      </div>
+    </RecruitmentQEditorDrawer>
+  }
+  return <Drawer open title={`${readOnly ? 'Offer details' : 'Edit offer'} · ${row.candidateName}`} width="min(850px, 96vw)"
+    onClose={() => { if (!busy) onClose() }} closable={!busy} maskClosable={!busy} footer={<Space>{closeButtons}</Space>}>
+    {notices}
+    {pay && <Form layout="vertical" className="document-roster-offer-pay">{pay}</Form>}
+    <Form layout="vertical" className="document-roster-fields">{editableFields?.map(renderField)}</Form>
   </Drawer>
 }
 

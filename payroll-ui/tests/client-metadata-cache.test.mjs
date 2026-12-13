@@ -107,6 +107,18 @@ function payrollDirectory() {
   return { service, requests, nextScope() { scope++; active.clear(); active.add(10) } }
 }
 
+test('employee directory requests require a client and carry its scope and cancellation signal', async () => {
+  const { service, requests } = payrollDirectory()
+  const controller = new AbortController()
+  assert.equal((await service.getEmployeeDirectoryResult(0, controller.signal)).ok, false)
+  assert.equal(requests.length, 0)
+  const read = service.getEmployeeDirectoryResult(9, controller.signal)
+  assert.deepEqual(requests.map(request => request.path), ['/api/employees/directory?clientId=9'])
+  assert.equal(requests[0].options.signal, controller.signal)
+  requests[0].resolve({ ok: true, data: [{ id: 4, clientId: 9 }] })
+  assert.deepEqual((await read).data, [{ id: 4, clientId: 9 }])
+})
+
 test('existing full/lookup/summary directory reads deduplicate per auth scope and failed summaries do not poison retries', async () => {
   const h = payrollDirectory(), { service } = h
   const a = service.getClients(false, false, { loader: false }), b = service.getClients(false)

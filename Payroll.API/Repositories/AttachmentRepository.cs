@@ -364,7 +364,10 @@ WHERE (@ClientId IS NULL OR a.client_id IN (0,@ClientId))
 ORDER BY CASE WHEN a.client_id=0 THEN 0 ELSE 1 END,c.Name,a.attribute_name;", new { ClientId = clientId });
     }
 
-    public async Task<(AttachmentAttribute? Item, string? Error)> SaveAttributeAsync(AttachmentAttribute item, AuthUser user)
+    public Task<(AttachmentAttribute? Item, string? Error)> SaveAttributeAsync(AttachmentAttribute item, AuthUser user) =>
+        SaveAttributeCoreAsync(item, user, quickPreset: false);
+
+    private async Task<(AttachmentAttribute? Item, string? Error)> SaveAttributeCoreAsync(AttachmentAttribute item, AuthUser user, bool quickPreset)
     {
         item.ClientId = Math.Max(0, item.ClientId);
         item.AttributeCode = NormalizeCode(item.AttributeCode);
@@ -373,7 +376,8 @@ ORDER BY CASE WHEN a.client_id=0 THEN 0 ELSE 1 END,c.Name,a.attribute_name;", ne
         item.DataClassification = NormalizeChoice(item.DataClassification, ["Public", "Internal", "Confidential", "Restricted"], "Internal");
         if (string.IsNullOrWhiteSpace(item.AttributeCode) || string.IsNullOrWhiteSpace(item.AttributeName))
             return (null, "Attribute code and name are required.");
-        if (!CanManageClient(user, item.ClientId)) return (null, "You cannot configure attachments for this client.");
+        if (!(quickPreset ? item.Id == 0 && CanProvisionQuickAttachments(user, item.ClientId) : CanManageClient(user, item.ClientId)))
+            return (null, "You cannot configure attachments for this client.");
 
         await using var db = Connection();
         await db.OpenAsync();
@@ -431,7 +435,10 @@ ORDER BY f.module_code,f.form_code,f.display_order,f.field_label;", new { Client
         return rows.GroupBy(row => row.FieldKey, StringComparer.OrdinalIgnoreCase).Select(group => group.First()).OrderBy(row => row.DisplayOrder);
     }
 
-    public async Task<(AttachmentFieldConfiguration? Item, string? Error)> SaveConfigurationAsync(AttachmentFieldConfiguration item, AuthUser user)
+    public Task<(AttachmentFieldConfiguration? Item, string? Error)> SaveConfigurationAsync(AttachmentFieldConfiguration item, AuthUser user) =>
+        SaveConfigurationCoreAsync(item, user, quickPreset: false);
+
+    private async Task<(AttachmentFieldConfiguration? Item, string? Error)> SaveConfigurationCoreAsync(AttachmentFieldConfiguration item, AuthUser user, bool quickPreset)
     {
         item.ClientId = Math.Max(0, item.ClientId);
         item.ModuleCode = NormalizeCode(item.ModuleCode);
@@ -446,7 +453,8 @@ ORDER BY f.module_code,f.form_code,f.display_order,f.field_label;", new { Client
         item.AllowedExtensionsJson = NormalizeStringListJson(item.AllowedExtensionsJson, true);
         item.AllowedMimeTypesJson = NormalizeStringListJson(item.AllowedMimeTypesJson, false);
         item.RequirementScope = NormalizeChoice(item.RequirementScope, ["AllEntities", "NewEntitiesOnly"], "NewEntitiesOnly");
-        if (!CanManageClient(user, item.ClientId)) return (null, "You cannot configure attachments for this client.");
+        if (!(quickPreset ? item.Id == 0 && CanProvisionQuickAttachments(user, item.ClientId) : CanManageClient(user, item.ClientId)))
+            return (null, "You cannot configure attachments for this client.");
         if (item.AttachmentAttributeId <= 0 || string.IsNullOrWhiteSpace(item.ModuleCode) || string.IsNullOrWhiteSpace(item.FormCode) || string.IsNullOrWhiteSpace(item.FieldKey) || string.IsNullOrWhiteSpace(item.FieldLabel))
             return (null, "Attribute, module, form, field key and label are required.");
         if (ReadJsonList(item.AllowedExtensionsJson).Count == 0) return (null, "Select at least one allowed file extension.");

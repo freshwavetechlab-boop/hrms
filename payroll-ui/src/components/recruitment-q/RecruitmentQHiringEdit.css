@@ -1,0 +1,113 @@
+.recruitment-q-hiring-compact-fields,
+.recruitment-q-hiring-panes,
+.recruitment-q-jd-skill {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.recruitment-q-hiring-panes { margin-top: 24px; }
+.recruitment-q-hiring-stage[hidden] { display: none; }
+
+.recruitment-q-hiring-files ul { display: grid; gap: 7px; padding: 0; margin: 0; list-style: none; }
+.recruitment-q-hiring-files li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 0;
+  overflow-wrap: anywhere;
+}
+.recruitment-q-hiring-files li > div { display: flex; flex-wrap: wrap; gap: 6px; }
+
+.recruitment-q-hiring-pane-trigger {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 11px;
+  padding: 12px 15px;
+  text-align: start;
+  color: inherit;
+  background: linear-gradient(115deg, rgb(243 237 255 / 85%), rgb(255 255 255 / 84%));
+  border: 1px solid rgb(115 83 211 / 18%);
+  border-radius: 16px;
+  cursor: pointer;
+  transition: transform 180ms ease, box-shadow 180ms ease, border-color 180ms ease;
+}
+
+.recruitment-q-hiring-pane-trigger:hover,
+.recruitment-q-hiring-pane-trigger:focus-visible {
+  transform: translateY(-2px);
+  border-color: rgb(115 83 211 / 49%);
+  box-shadow: 0 8px 22px rgb(84 60 159 / 13%);
+}
+
+.recruitment-q-hiring-pane-trigger small {
+  display: block;
+  color: #535976;
+  overflow-wrap: anywhere;
+  margin-top: 2px;
+}
+
+.recruitment-q-hiring-pane-icon {
+  display: grid;
+  place-items: center;
+  height: 34px;
+  width: 34px;
+  border-radius: 11px;
+  color: #5b3bac;
+  background: #e9e0ff;
+}
+
+.recruitment-q-hiring-openings { position: relative; }
+.recruitment-q-hiring-opening-stepper {
+  position: absolute;
+  top: 10px;
+  right: 45px;
+  display: flex;
+  gap: 5px;
+}
+.recruitment-q-hiring-opening-stepper .ant-btn {
+  width: 31px;
+  height: 31px;
+  padding-inline: 0;
+}
+
+.recruitment-q-hiring-optional,
+.recruitment-q-hiring-work-order {
+  padding: 14px 16px;
+  border: 1px solid rgb(115 83 211 / 18%);
+  background: rgb(247 243 255 / 68%);
+  border-radius: 14px;
+}
+
+.recruitment-q-hiring-optional > summary { cursor: pointer; font-weight: 650; }
+.recruitment-q-hiring-optional[open] > summary { margin-bottom: 14px; }
+.recruitment-q-hiring-work-order { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.recruitment-q-hiring-work-order > span { flex: 1 1 auto; color: #535976; }
+
+.recruitment-q-jd-edit,
+.recruitment-q-jd-scoring { display: grid; gap: 12px; }
+.recruitment-q-jd-scoring { margin-top: 14px; }
+.recruitment-q-jd-note { color: #535976; }
+.recruitment-q-jd-skill {
+  padding: 14px 16px;
+  border: 1px solid rgb(115 83 211 / 16%);
+  border-radius: 14px;
+  background: rgb(255 255 255 / 63%);
+}
+.recruitment-q-jd-skill > strong { grid-column: 1 / -1; }
+.recruitment-q-jd-skill .ant-form-item { margin-bottom: 0; }
+.recruitment-q-jd-skill .ant-input-number { width: 100%; }
+
+@media (max-width: 480px) {
+  .recruitment-q-hiring-compact-fields,
+  .recruitment-q-hiring-panes,
+  .recruitment-q-jd-skill { grid-template-columns: 1fr; }
+  .recruitment-q-hiring-files li { grid-template-columns: auto minmax(0, 1fr); }
+  .recruitment-q-hiring-files li > div { grid-column: 2; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .recruitment-q-hiring-pane-trigger { transition: none; }
+}

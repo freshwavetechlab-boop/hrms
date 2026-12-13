@@ -12,6 +12,7 @@ public class PayRun
     public string RunName { get; set; } = string.Empty;
     public string Reason { get; set; } = string.Empty;
     public DateTime PayDate { get; set; }
+    public DateTime? PlannedPaymentDate { get; set; }
     public int TotalWorkingDays { get; set; }
     public string Status { get; set; } = "Draft";
     public string RequestJson { get; set; } = "{}";
@@ -201,6 +202,11 @@ public class RecordPaymentRequest
     public List<int> EmployeeIds { get; set; } = [];
     public DateOnly PaymentDate { get; set; }
 }
+
+public sealed record UpdatePlannedPaymentDateRequest(
+    [property: System.Text.Json.Serialization.JsonRequired] DateOnly? PlannedPaymentDate);
+
+public sealed record UpdatePlannedPaymentDateResult(DateOnly? PlannedPaymentDate);
 
 public class PayrollAdjustment
 {

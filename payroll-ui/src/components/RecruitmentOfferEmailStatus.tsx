@@ -37,13 +37,17 @@ export function offerEmailRowClass(state: string) {
   return `offer-email-row offer-email-row--${statusTone(state)}`
 }
 
-export default function RecruitmentOfferEmailStatus({ state, message }: { state: string; message?: string }) {
+export default function RecruitmentOfferEmailStatus({ state, message, onAction, actionLabel }: {
+  state: string; message?: string; onAction?: () => void; actionLabel?: string
+}) {
   const tone = statusTone(state)
   const icon = tone === 'sent' ? <CheckCircleOutlined />
     : tone === 'queued' ? <ClockCircleOutlined />
       : ['missing', 'failed', 'attention'].includes(tone) ? <ExclamationCircleOutlined /> : <MailOutlined />
   return <div className={`offer-email-status offer-email-status--${tone}`}>
-    <strong>{icon}{state}</strong>
+    {onAction ? <button type="button" className="offer-email-status-action" aria-label={actionLabel ? `${state}. ${actionLabel}` : state} onClick={onAction}>
+      <strong>{icon}{state}</strong>
+    </button> : <strong>{icon}{state}</strong>}
     {message && <small>{message}</small>}
   </div>
 }

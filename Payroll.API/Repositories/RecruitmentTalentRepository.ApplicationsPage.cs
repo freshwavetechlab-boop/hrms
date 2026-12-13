@@ -71,6 +71,11 @@ public sealed partial class RecruitmentTalentRepository
             case "needs-score": filters.Add($"{PageScore} IS NULL"); break;
             case "scored": filters.Add($"{PageScore} IS NOT NULL"); break;
             case "rejected": filters.Add(PageRejected); break;
+            case "interview-ready": filters.Add("(" + InterviewReadySql + ")"); break;
+            case "interview-queue":
+                filters.Add("NOT (" + PageRejected + ") AND (a.CurrentStage IN ('Shortlisted','Selected for Interview','Ready for Interview') OR (" + InterviewReadySql + "))");
+                filters.Add("NOT EXISTS(SELECT 1 FROM recruitment_interviews scheduled WHERE scheduled.ApplicationId=a.Id AND scheduled.Status IN ('Scheduled','Rescheduled'))");
+                break;
             case "pipeline":
                 filters.Add($"{PageScore} >= COALESCE(NULLIF(s.ShortlistThreshold,0),60)");
                 filters.Add($"NOT ({PageNew}) AND NOT ({PageRejected})");
@@ -133,11 +138,19 @@ public sealed partial class RecruitmentTalentRepository
             ids = (await db.QueryAsync<long>(new CommandDefinition($"SELECT a.Id{PageApplicationJoin}{where} ORDER BY {order} LIMIT @Limit OFFSET @Offset",
                 parameters, cancellationToken: cancellationToken))).ToArray();
         }
-        if (ids.Length == 0) return result;
-
-        var rows = (await ApplicationsAsync(db, user, clientId: clientId, pageIds: ids, cancellationToken: cancellationToken))
-            .ToDictionary(row => row.Id);
-        result.Rows = ids.Where(rows.ContainsKey).Select(id => rows[id]).ToArray();
+        var includePipelineLayout = query.IncludePipelineLayout == true && clientId is > 0;
+        if (ids.Length > 0)
+        {
+            var rows = (await ApplicationsAsync(db, user, clientId: clientId, pageIds: ids, cancellationToken: cancellationToken, includePipelineStage: includePipelineLayout))
+                .ToDictionary(row => row.Id);
+            result.Rows = ids.Where(rows.ContainsKey).Select(id => rows[id]).ToArray();
+        }
+        if (includePipelineLayout)
+            result.PipelineLayout = await ReadApplicationsPipelineLayoutAsync(db, user, clientId!.Value, query.PositionId, result.Rows, cancellationToken);
+        if (query.QuickFilter == "interview-queue") result.Counts[query.QuickFilter] = result.Total;
+        if (query.IncludeStageMoves == true && user.Permissions.Any(permission =>
+            permission.Equals("recruitment.manage", StringComparison.OrdinalIgnoreCase) || permission.Equals("settings.manage", StringComparison.OrdinalIgnoreCase)))
+            await PopulateStageMovesAsync(db, result.Rows, user, cancellationToken);
         return result;
 
         void Add(string clause, string parameter, object? value)
@@ -145,6 +158,91 @@ public sealed partial class RecruitmentTalentRepository
             filters.Add(clause);
             parameters.Add(parameter, value);
         }
+    }
+
+    private static async Task<RecruitmentApplicationsPipelineLayout> ReadApplicationsPipelineLayoutAsync(MySqlConnection db,
+        AuthUser user, int clientId, long? positionId, IReadOnlyList<RecruitmentCandidateApplication> applications, CancellationToken ct)
+    {
+        var assignedVersions = Array.Empty<long>();
+        if (positionId is > 0)
+        {
+            var location = await db.QueryFirstOrDefaultAsync<string>(new CommandDefinition(
+                "SELECT COALESCE(JobLocation,'') FROM recruitment_open_positions WHERE ClientId=@ClientId AND Id=@PositionId",
+                new { ClientId = clientId, PositionId = positionId }, cancellationToken: ct));
+            if (location is not null && await RecruitmentAccessScope.CanAccessLocationAsync(db, user, clientId, location))
+                assignedVersions = (await db.QueryAsync<long>(new CommandDefinition(
+                    "SELECT DISTINCT PipelineVersionId FROM recruitment_position_pipeline_assignments WHERE PositionId=@PositionId AND IsActive=TRUE",
+                    new { PositionId = positionId }, cancellationToken: ct))).ToArray();
+        }
+        var runtimeVersions = assignedVersions.Concat(applications.Where(row => row.PipelineVersionId is > 0)
+            .Select(row => row.PipelineVersionId!.Value)).Distinct().ToArray();
+        var pipelines = (await db.QueryAsync<RecruitmentApplicationsPipeline>(new CommandDefinition("""
+            SELECT COALESCE(v.Id,0) VersionId,d.PipelineName,COALESCE(v.Status,'') Status
+            FROM recruitment_pipeline_definitions d
+            LEFT JOIN recruitment_pipeline_versions v ON v.PipelineDefinitionId=d.Id AND
+              (v.Id IN @RuntimeVersions OR (d.IsActive=TRUE AND @IncludeClientPipelines=TRUE AND
+                v.Id=COALESCE(d.CurrentPublishedVersionId,CASE WHEN @IncludeDrafts=TRUE THEN (
+                  SELECT latest.Id FROM recruitment_pipeline_versions latest WHERE latest.PipelineDefinitionId=d.Id AND latest.Status='Draft'
+                  ORDER BY latest.VersionNumber DESC,latest.Id DESC LIMIT 1) END)))
+            WHERE d.ClientId=@ClientId
+            ORDER BY d.IsActive DESC,d.PipelineName,v.VersionNumber DESC
+            """, new { ClientId = clientId, RuntimeVersions = runtimeVersions, IncludeClientPipelines = assignedVersions.Length == 0,
+                IncludeDrafts = RecruitmentPermissions.CanConfigure(user) }, cancellationToken: ct))).ToArray();
+        var versions = pipelines.Where(row => row.VersionId > 0).ToArray();
+        if (versions.Length == 0) return new(pipelines.Length > 0, []);
+
+        var currentStageIds = applications.Where(row => row.CurrentPipelineStageId is > 0).Select(row => row.CurrentPipelineStageId!.Value).Distinct().ToArray();
+        var stages = (await db.QueryAsync<RecruitmentApplicationsPipelineStage>(new CommandDefinition("""
+            SELECT Id,PipelineVersionId,StageName,StageType,CardScope,IsTerminal
+            FROM recruitment_pipeline_stages
+            WHERE PipelineVersionId IN @VersionIds AND (IsActive=TRUE OR Id IN @CurrentStageIds)
+            ORDER BY DisplayOrder,Id
+            """, new { VersionIds = versions.Select(row => row.VersionId).ToArray(), CurrentStageIds = currentStageIds },
+            cancellationToken: ct))).ToArray();
+        var allowed = await RecruitmentPipelineStageAccess.AllowedStageIdsAsync(db, stages.Select(stage => stage.Id), user);
+        var stagesByVersion = stages.Where(stage => allowed.Contains(stage.Id)).ToLookup(stage => stage.PipelineVersionId);
+        foreach (var pipeline in versions) pipeline.Stages = stagesByVersion[pipeline.VersionId].ToArray();
+        return new(true, versions.Where(pipeline => pipeline.Stages.Count > 0).ToArray());
+    }
+
+    private static async Task PopulateStageMovesAsync(MySqlConnection db, IReadOnlyList<RecruitmentCandidateApplication> applications, AuthUser user, CancellationToken cancellationToken)
+    {
+        var managed = applications.Where(row => row.PipelineInstanceId is > 0).ToDictionary(row => row.Id);
+        if (managed.Count == 0) return;
+        var moves = (await db.QueryAsync<StageMoveRow>(new CommandDefinition(@"
+SELECT a.Id ApplicationId,a.ClientId,p.BranchId,a.LastStageChangedAt,t.Id,n.StageName,t.ActionLabel,t.RequiresReason,
+EXISTS(SELECT 1 FROM recruitment_pipeline_transition_requests requests
+WHERE requests.ApplicationId=a.Id AND requests.StageInstanceId=si.Id AND requests.TransitionId=t.Id
+AND requests.Status IN ('Requested','Pending Approval')) PendingApproval"
+            + RecruitmentPipelineRepository.ActiveApplicationTransitionsSql + @"
+JOIN recruitment_open_positions p ON p.Id=a.PositionId AND p.ClientId=a.ClientId
+WHERE a.Id IN @Ids ORDER BY t.DisplayOrder,t.Id", new { Ids = managed.Keys.ToArray() }, cancellationToken: cancellationToken))).ToArray();
+
+        var visible = moves.Where(move => managed[move.ApplicationId].LastStageChangedAt == move.LastStageChangedAt);
+        if (RecruitmentAccessScope.IsRestricted(user))
+        {
+            var permitted = new HashSet<(int ClientId, int BranchId)>();
+            foreach (var clientId in moves.Select(move => move.ClientId).Distinct())
+                foreach (var location in await RecruitmentAccessScope.WorkLocationsAsync(db, user, clientId))
+                    permitted.Add((clientId, location.Id));
+            visible = visible.Where(move => permitted.Contains((move.ClientId, move.BranchId)));
+        }
+        var byApplication = visible.ToLookup(move => move.ApplicationId);
+        foreach (var row in managed.Values)
+            row.StageMoves = byApplication[row.Id].Select(move => new RecruitmentApplicationStageMove(move.Id, move.StageName, move.ActionLabel, move.RequiresReason, move.PendingApproval)).ToArray();
+    }
+
+    private sealed class StageMoveRow
+    {
+        public long ApplicationId { get; set; }
+        public int ClientId { get; set; }
+        public int BranchId { get; set; }
+        public DateTime LastStageChangedAt { get; set; }
+        public long Id { get; set; }
+        public string StageName { get; set; } = "";
+        public string ActionLabel { get; set; } = "";
+        public bool RequiresReason { get; set; }
+        public bool PendingApproval { get; set; }
     }
 
     private static async Task<string> ApplicationsPageScopeAsync(MySqlConnection db, AuthUser user, DynamicParameters parameters,
@@ -202,6 +300,8 @@ public sealed partial class RecruitmentTalentRepository
         result.Counts["scored"] = groups.Sum(group => group.Scored);
         result.Counts["needs-score"] = result.Counts["all"] - result.Counts["scored"];
         result.Counts["rejected"] = groups.Sum(group => group.Rejected);
+        foreach (var stage in groups.GroupBy(group => group.CurrentStage, StringComparer.OrdinalIgnoreCase))
+            result.Counts[$"stage:{stage.Key}"] = stage.Sum(group => group.Total);
         result.FilterOptions["currentStage"] = result.Stages.ToArray();
         result.FilterOptions["sourceType"] = Facets(row => row.SourceType);
         result.FilterOptions["positionTitle"] = Facets(row => row.PositionTitle);

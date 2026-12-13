@@ -2,11 +2,18 @@ import { apiRequest, getJsonResult, postJson, readError, type ApiOptions, type A
 import type { PayRun, PayslipTemplate } from '../types/payroll'
 
 export type PayslipDocument = { payRunId: number; payPeriod: string; employeeCode: string; fileName: string; html: string; pdfPreferred?: boolean }
+export type LocationPayslip = {
+  employeeId: number; employeeCode: string; employeeName: string; partKey: string
+  workLocationId: number; workLocationName: string; grossPay: number; totalDeductions: number; netPay: number
+  presentDays: number | null; payableDays: number
+}
 export type PayslipDeliveryItem = { employeeId: number; employeeCode: string; email?: string; queueId?: number; reason?: string; status: 'Queued' | 'Already queued' | 'Excluded'; message: string }
 export type PayslipDeliveryResult = { items: PayslipDeliveryItem[]; queuedCount: number; alreadyQueuedCount: number; excludedCount: number }
 export const getRegisterPayRun = (payRunId: number, options: ApiOptions = {}) => getJsonResult<PayRun | null>('/api/pay-runs/' + payRunId, null, { loader: false, toast: false, ...options })
 
 export const getRegisterPayslip = (payRunId: number, employeeId: number, options: ApiOptions = {}) => getJsonResult<PayslipDocument | null>(`/api/pay-runs/${payRunId}/payslips/${employeeId}`, null, { loader: false, ...options })
+export const getLocationPayslips = (payRunId: number, options: ApiOptions = {}) =>
+  getJsonResult<LocationPayslip[]>(`/api/pay-runs/${payRunId}/location-payslips?summaryOnly=true`, [], { loader: false, toast: false, timeoutMs: 120000, ...options })
 export const sendRegisterPayslips = (payRunId: number, employeeIds: number[]) => postJson(`/api/pay-runs/${payRunId}/payslips/send`, { employeeIds }, { items: [], queuedCount: 0, alreadyQueuedCount: 0, excludedCount: 0 } as PayslipDeliveryResult, { loader: false, toast: false, timeoutMs: 120000 })
 
 export type PayslipEmailStatus = { employeeId: number; employeeCode: string; email: string; lastRecipient: string; status: string; sentCopyStatus: string; sentAtUtc?: string; canSend: boolean; canResend: boolean; message: string }
@@ -56,6 +63,13 @@ export const savePayslipDesign = (request: SavePayslipDesignRequest, options: Ap
 
 export async function getRegisterPayslipPdf(payRunId: number, employeeId: number, options: ApiOptions = {}): Promise<ApiResult<PayslipPdf | null>> {
   return requestPayslipPdf('/api/pay-runs/' + payRunId + '/payslips/' + employeeId + '/pdf', options, 'payslip-' + payRunId + '-' + employeeId + '.pdf')
+}
+export function getLocationPayslipPdf(payRunId: number, selection: Pick<LocationPayslip, 'employeeId' | 'partKey' | 'workLocationId'>, options: ApiOptions = {}) {
+  const query = new URLSearchParams({ employeeId: String(selection.employeeId), partKey: selection.partKey, workLocationId: String(selection.workLocationId) })
+  return requestPayslipPdf(`/api/pay-runs/${payRunId}/location-payslips/part-pdf?${query}`, options, `payslip-${payRunId}-${selection.employeeId}.pdf`)
+}
+export function getLocationPayslipsPdf(payRunId: number, workLocationId: number, options: ApiOptions = {}) {
+  return requestPayslipPdf(`/api/pay-runs/${payRunId}/location-payslips/pdf?workLocationId=${workLocationId}`, options, `payroll-${payRunId}-location-${workLocationId || 'all'}.pdf`)
 }
 export async function previewPayslipDesignPdf(request: SavePayslipDesignRequest, options: ApiOptions = {}): Promise<ApiResult<PayslipPdf | null>> {
   return requestPayslipPdf('/api/payslip-designs/preview-pdf', { ...options, method: 'POST', body: JSON.stringify({ ...request, reviewed: false }) }, 'payslip-design-sample.pdf')

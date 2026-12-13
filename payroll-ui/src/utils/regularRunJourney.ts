@@ -1,8 +1,9 @@
 import type { AuthUser, PayrollReconciliationResult, PayRun, PayRunDiagnostics, PayRunStepLog } from '../types/payroll'
 
 export type RegularRunJourneyState = 'done' | 'active' | 'blocked' | 'warning' | 'pending'
+export type RegularPayrollInputsStatus = 'loading' | 'unavailable' | 'loaded'
 type JourneyStepId = 'scope' | 'attendance' | 'salary' | 'adjustments' | 'calculation' | 'validation' | 'lock' | 'approval'
-export type RegularRunJourneyStep = { id: JourneyStepId; title: string; detail: string; state: RegularRunJourneyState; blockers?: PayRunBlocker[] }
+export type RegularRunJourneyStep = { id: JourneyStepId; title: string; detail: string; state: RegularRunJourneyState; blockers?: PayRunBlocker[]; completedWithWarnings?: boolean }
 export type RegularRunJourneyInput = {
   run: PayRun | null
   diagnostics: PayRunDiagnostics | null
@@ -12,13 +13,14 @@ export type RegularRunJourneyInput = {
   attendanceReady: boolean
   attendanceIssues: number
   attendanceBlockers?: PayRunBlocker[]
-  locationLoading: boolean
+  inputsStatus: RegularPayrollInputsStatus
+  allCalculated?: boolean
   adjustmentCount: number
   workingDays: number
   policyName: string
 }
 export type RegularRunJourney = {
-  status: 'ready' | 'running' | 'blocked' | 'review' | 'approval' | 'approved'
+  status: 'loading' | 'ready' | 'running' | 'blocked' | 'review' | 'approval' | 'approved'
   steps: RegularRunJourneyStep[]
   title: string
   subtitle: string
@@ -155,12 +157,13 @@ export function buildRegularRunJourney(input: RegularRunJourneyInput): RegularRu
   const isRunning = !!run && running.has(run.status)
   const isLocked = !!run && (run.status === 'Pending Approval' || approvedCalculation.has(run.status))
   const isApproved = !!run && approvedCalculation.has(run.status)
-  const canPrepare = input.clientId > 0 && input.policySelected && input.includedCount > 0
-  if (!run) {
+  const inputsLoaded = input.inputsStatus === 'loaded'
+  const canPrepare = inputsLoaded && input.clientId > 0 && input.policySelected && input.includedCount > 0
+  if (!run && inputsLoaded && !input.allCalculated) {
     if (!input.clientId) addBlocker('Select a client to prepare payroll.', 'Run scope')
     else if (!input.policySelected) addBlocker('Select an attendance policy for this client.', 'Run scope')
     else if (!input.includedCount) addBlocker('Select at least one employee.', 'Run scope')
-    else if (!input.locationLoading && !input.attendanceReady) {
+    else if (!input.attendanceReady) {
       if (input.attendanceBlockers?.length) blockers.push(...input.attendanceBlockers)
       else addBlocker(input.attendanceIssues > 0
         ? `Resolve ${input.attendanceIssues} attendance issue${input.attendanceIssues === 1 ? '' : 's'} before calculation.`
@@ -168,6 +171,9 @@ export function buildRegularRunJourney(input: RegularRunJourneyInput): RegularRu
     }
   }
 
+  const successfulSteps = new Set(logs.filter(log => log.status === 'Success').map(log => log.stepNumber))
+  // A saved diagnostic report writes these checks together after calculation.
+  const groupCompleted = (id: JourneyStepId) => hasResult && !!diagnostics && checklistChecks[id].numbers.every(number => successfulSteps.has(number))
   const groupState = (id: JourneyStepId): RegularRunJourneyState => {
     const { numbers, names: aliases } = checklistChecks[id]
     const names = new Set(aliases.map(name => name.toLowerCase()))
@@ -175,27 +181,27 @@ export function buildRegularRunJourney(input: RegularRunJourneyInput): RegularRu
     rows.forEach(row => names.add(row.stepName.toLowerCase()))
     const groupIssues = issues.filter(issue => names.has(issue.stepName.toLowerCase()))
     if (rows.some(row => !!row.warning) || groupIssues.some(issue => !issue.isBlocking)) return 'warning'
-    // These final reports are written together, not streamed while the worker calculates.
-    if (!hasResult || !diagnostics || !numbers.every(number => rows.some(row => row.stepNumber === number && row.status === 'Success'))) return 'pending'
-    return 'done'
+    return groupCompleted(id) ? 'done' : 'pending'
   }
-  const attendanceState = run ? groupState('attendance')
-    : input.locationLoading && canPrepare ? 'pending'
-      : !canPrepare ? 'pending' : input.attendanceReady ? 'done' : 'blocked'
+  const attendanceState = run ? groupState('attendance') : !canPrepare ? 'pending' : input.attendanceReady ? 'done' : 'blocked'
   const salaryState = groupState('salary')
   const adjustmentState = groupState('adjustments')
   const validationState = groupState('validation')
   const scopeDetail = run
     ? `${run.clientName || 'Selected client'} · ${run.payPeriod} · ${run.employeeCount > 0 ? run.employeeCount + ' saved employees' : 'saved employee selection'} · Run #${run.id}`
-    : canPrepare ? `${input.includedCount} employees · ${input.policyName} · ${input.workingDays}-day basis`
+    : !inputsLoaded ? input.inputsStatus === 'loading' ? 'Checking saved employee scope' : 'Payroll scope could not be checked'
+      : input.allCalculated ? 'Payroll is calculated for all active employees in this scope'
+      : canPrepare ? `${input.includedCount} employees · ${input.policyName} · ${input.workingDays}-day basis`
       : 'Choose client, policy and employees'
   const steps: RegularRunJourneyStep[] = [
-    { id: 'scope', title: 'Payroll scope', detail: scopeDetail, state: run || canPrepare ? 'done' : 'blocked' },
+    { id: 'scope', title: 'Payroll scope', detail: scopeDetail, state: run || canPrepare || input.allCalculated ? 'done' : inputsLoaded ? 'blocked' : 'pending' },
     { id: 'attendance', title: 'Attendance & leave', detail: run
       ? attendanceState === 'done' ? 'Attendance and payable-day checks recorded for this calculation' : 'Saved calculation attendance checks'
-      : input.locationLoading ? 'Loading selected attendance inputs' : input.attendanceReady ? 'Selected attendance inputs are ready' : 'Review payable days and attendance issues', state: attendanceState },
+      : input.inputsStatus === 'loading' ? 'Checking saved attendance' : !inputsLoaded ? 'Attendance could not be checked'
+        : input.attendanceReady ? 'Selected attendance inputs are ready' : 'Review payable days and attendance issues', state: attendanceState },
     { id: 'salary', title: 'Salary structures & formulas', detail: salaryState === 'done' ? 'Salary checks recorded for this calculation' : 'Validated by the payroll engine during calculation', state: salaryState },
-    { id: 'adjustments', title: 'Variable pay & adjustments', detail: run ? 'Period earnings, arrears and recoveries in this calculation' : `${input.adjustmentCount} approved period adjustment${input.adjustmentCount === 1 ? '' : 's'} available for review`, state: adjustmentState },
+    { id: 'adjustments', title: 'Variable pay & adjustments', detail: run ? 'Period earnings, arrears and recoveries in this calculation'
+      : !inputsLoaded ? 'Available when employee selection is ready' : `${input.adjustmentCount} approved period adjustment${input.adjustmentCount === 1 ? '' : 's'} available for review`, state: adjustmentState },
     { id: 'calculation', title: 'Calculate payroll', detail: isRunning ? 'Engine is processing this saved run; awaiting its result' : hasResult ? `${run!.employeeCount} saved employee results` : run?.status === 'AwaitingProcessing' ? 'Review saved employee selection, then process this run' : 'Calculate earnings, deductions and net pay', state: isRunning ? 'active' : run?.status === 'Failed' ? 'blocked' : hasResult ? 'done' : 'pending' },
     { id: 'validation', title: 'PF, ESI, tax & reconciliation', detail: !diagnostics ? 'Saved validation results are not available yet' : validationState === 'warning' ? 'Calculation checks include warnings to review' : validationState === 'done' ? 'Statutory and reconciliation checks recorded' : 'Waiting for completed calculation checks', state: validationState },
     { id: 'lock', title: 'Review & lock payroll', detail: isLocked ? 'Payroll submitted for approval' : run?.status === 'Draft' && blockers.length ? 'Resolve blocking checks before locking' : hasResult ? 'Review employee amounts before locking' : 'Available after calculation', state: isLocked ? 'done' : run?.status === 'Draft' ? (blockers.length ? 'blocked' : 'active') : 'pending' },
@@ -214,6 +220,7 @@ export function buildRegularRunJourney(input: RegularRunJourneyInput): RegularRu
     target.blockers.push(blocker)
   }
   for (const step of steps) {
+    if (step.state === 'warning' && groupCompleted(step.id)) step.completedWithWarnings = true
     if (!step.blockers?.length) continue
     const issueCount = step.blockers.length
     step.state = 'blocked'
@@ -226,7 +233,9 @@ export function buildRegularRunJourney(input: RegularRunJourneyInput): RegularRu
   if (run?.status === 'Pending Approval') return { status: 'approval', steps, title: 'Waiting for approval', subtitle: 'Payroll is locked. An authorized approver can review and approve.', blockers }
   if (run?.status === 'Draft') return { status: 'review', steps, title: 'Payroll ready for review', subtitle: 'Review employee amounts, then lock this payroll for approval.', blockers }
   if (run?.status === 'AwaitingProcessing') return { status: 'ready', steps, title: 'Draft ready to process', subtitle: 'Review the saved employee selection before calculating this run.', blockers }
-  if (!run && input.locationLoading && canPrepare) return { status: 'ready', steps, title: 'Loading payroll inputs', subtitle: 'Loading saved inputs only. Use Run payroll to start calculation.', blockers }
   if (run) return { status: 'review', steps, title: 'Saved payroll run', subtitle: `Current state: ${run.status}`, blockers }
+  if (input.inputsStatus === 'loading') return { status: 'loading', steps, title: 'Checking payroll inputs', subtitle: 'Loading the saved roster and attendance for this period.', blockers }
+  if (!inputsLoaded) return { status: 'blocked', steps, title: 'Payroll inputs unavailable', subtitle: 'Retry the failed read to check this period’s employees.', blockers }
+  if (input.allCalculated) return { status: 'review', steps, title: 'Payroll calculated', subtitle: 'All active employees in this scope have saved payroll results.', blockers }
   return { status: 'ready', steps, title: 'Ready to run payroll', subtitle: `${input.includedCount} selected employees · ${input.workingDays}-day basis. Use Run payroll to start calculation.`, blockers }
 }

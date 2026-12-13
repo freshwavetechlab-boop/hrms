@@ -4,7 +4,7 @@ import { CheckSquareOutlined, FileSearchOutlined, ReloadOutlined } from '@ant-de
 import { useAuthSession } from './AuthGate'
 import { useToast } from './ToastProvider'
 import RecruitmentEligibilityBadge from './RecruitmentEligibilityBadge'
-import { getJsonResult, postJson } from '../services/apiClient'
+import { getApplicationEligibilityReview, saveApplicationEligibilityReview } from '../services/recruitmentTalentService'
 import { openAttachmentWithTicket } from '../services/attachmentService'
 import type { EligibilityReviewContext, EligibilityReviewDecision, SaveEligibilityReview } from '../types/recruitmentEligibilityReview'
 import './RecruitmentEligibilityReview.css'
@@ -33,7 +33,7 @@ export default function RecruitmentEligibilityReviewButton({ applicationId, onCh
   const launch = async () => {
     setOpen(true); setLoading(true); setError(''); setContext(null)
     try {
-      const result = await getJsonResult(`/api/recruitment/applications/${applicationId}/eligibility-review`, null as EligibilityReviewContext | null, { loader: false, toast: false })
+      const result = await getApplicationEligibilityReview(applicationId)
       if (!result.ok || !result.data) setError(result.error || 'The eligibility checklist could not be loaded. Refresh and retry.')
       else apply(result.data)
     } finally { setLoading(false) }
@@ -63,8 +63,7 @@ export default function RecruitmentEligibilityReviewButton({ applicationId, onCh
       const request: SaveEligibilityReview = { expectedResumeId: context.resumeId, expectedScoreId: context.scoreId,
         requirementsHash: context.requirementsHash, decisions: runAtsOnly ? [] : decisions, experienceChanged: !runAtsOnly && experienceChanged,
         verifiedExperienceMonths: useExperience ? experienceMonths : null, experienceEvidence: experienceNote, runAtsOnly }
-      const response = await postJson(`/api/recruitment/applications/${applicationId}/eligibility-review`, request,
-        null as { review: EligibilityReviewContext; scoringError: string } | null, { loader: false, toast: false, timeoutMs: 180000 })
+      const response = await saveApplicationEligibilityReview(applicationId, request)
       if (!response.ok || !response.data) {
         setError(response.error || 'The review could not be saved. Check the latest assessment before retrying.')
         if (/assessment.*changed|resume.*changed|jd.*changed/i.test(response.error || '')) setContext(old => old ? { ...old, scoreIsStale: true } : old)

@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { Button, Radio, Select } from 'antd'
-import { CheckCircleOutlined } from '@ant-design/icons'
+import { useMemo, useRef, useState } from 'react'
+import { Button, Input, Modal, Pagination } from 'antd'
+import { SearchOutlined, UserDeleteOutlined } from '@ant-design/icons'
 import type { Employee } from '../types/payroll'
 import './RegularPayrollEmployeePicker.css'
 
@@ -13,17 +13,15 @@ type Props = {
   onChange: (ids: number[]) => void
   disabled?: boolean
   loading?: boolean
-  savedRunId?: number | null
-  payrollReadyCount?: number
-  onSelectPayrollReady?: () => void
-  selectingPayrollReady?: boolean
 }
-type SelectionMode = 'one' | 'multiple'
-type EmployeeOption = { value: number; label: string; searchText: string }
+const rosterPageSize = 40
 
-/** Uses the eligible policy/location roster supplied by the payroll workspace. */
-export default function RegularPayrollEmployeePicker({ clientId, employees, includedIds, onChange, disabled = false, loading = false, savedRunId, payrollReadyCount, onSelectPayrollReady, selectingPayrollReady = false }: Props) {
-  const [mode, setMode] = useState<SelectionMode>(includedIds.length > 1 ? 'multiple' : 'one')
+/** Exclusions apply to the payroll-ready roster for the current run scope. */
+export default function RegularPayrollEmployeePicker({ clientId, employees, includedIds, onChange, disabled = false, loading = false }: Props) {
+  const [open, setOpen] = useState(false)
+  const [search, setSearch] = useState('')
+  const [excludedOnly, setExcludedOnly] = useState(false)
+  const [page, setPage] = useState(1)
   const eligible = useMemo(() => {
     const seen = new Set<number>()
     return employees.filter(employee => {
@@ -32,68 +30,77 @@ export default function RegularPayrollEmployeePicker({ clientId, employees, incl
       return true
     })
   }, [clientId, employees])
-  const eligibleIds = eligible.map(employee => employee.id)
-  const selectedIds = [...new Set(includedIds)].filter(id => eligibleIds.includes(id))
-  const invalidSelection = includedIds.some(id => !eligibleIds.includes(id)) || new Set(includedIds).size !== includedIds.length
+  const eligibleIds = useMemo(() => new Set(eligible.map(employee => employee.id)), [eligible])
+  const included = new Set(includedIds.filter(id => eligibleIds.has(id)))
+  const excludedCount = eligibleIds.size - included.size
   const blocked = disabled || loading
-  const selectionScope = JSON.stringify([clientId, [...eligibleIds].sort((a, b) => a - b), mode])
-  const current = useRef({ scope: selectionScope, blocked })
-  current.current = { scope: selectionScope, blocked }
-
-  // External roster/code selection may contain multiple people. A deliberate
-  // multiple mode remains available when the selection becomes one or empty.
-  useEffect(() => { if (includedIds.length > 1) setMode('multiple') }, [includedIds.length])
+  const selectionScope = useMemo(() => JSON.stringify([clientId, [...eligibleIds].sort((a, b) => a - b)]), [clientId, eligibleIds])
+  const current = useRef({ scope: selectionScope, blocked, included })
+  current.current = { scope: selectionScope, blocked, included }
 
   const emit = (ids: number[]) => {
-    if (current.current.blocked || current.current.scope !== selectionScope
-      || ids.length !== new Set(ids).size || ids.some(id => !Number.isSafeInteger(id) || !eligibleIds.includes(id))) return
-    onChange([...ids])
+    if (!current.current.blocked && current.current.scope === selectionScope) onChange(ids)
   }
-  const chooseMode = (next: unknown) => {
-    if (current.current.blocked || current.current.scope !== selectionScope || next !== 'one' && next !== 'multiple' || next === mode) return
-    setMode(next)
-    // Selecting one person must be explicit; never take the first of a bulk roster.
-    if (next === 'one' && includedIds.length > 1) emit([])
+  const options = useMemo(() => eligible.map(employee => {
+    const name = `${employee.firstName || ''} ${employee.lastName || ''}`.replace(/\s+/g, ' ').trim() || `Employee ${employee.id}`
+    const code = employee.employeeCode?.trim() ?? ''
+    return { id: employee.id, code, name, searchText: `${code} ${name}`.toLocaleLowerCase() }
+  }), [eligible])
+  const searchText = search.trim().toLocaleLowerCase()
+  const filtered = options.filter(employee => (!excludedOnly || !included.has(employee.id)) && employee.searchText.includes(searchText))
+  const currentPage = Math.min(page, Math.max(1, Math.ceil(filtered.length / rosterPageSize)))
+  const visible = filtered.slice((currentPage - 1) * rosterPageSize, currentPage * rosterPageSize)
+  const setExcluded = (id: number, exclude: boolean) => {
+    const next = new Set(current.current.included)
+    if (exclude) next.delete(id)
+    else next.add(id)
+    emit([...next])
   }
-  const options: EmployeeOption[] = eligible.map(employee => {
-    const name = `${employee.firstName || ''} ${employee.lastName || ''}`.replace(/\s+/g, ' ').trim()
-    const label = [employee.employeeCode?.trim(), name].filter(Boolean).join(' · ') || `Employee ${employee.id}`
-    return { value: employee.id, label, searchText: label.toLocaleLowerCase() }
-  })
-  const filterOption = (input: string, option?: EmployeeOption) => (option?.searchText || '').includes(input.trim().toLocaleLowerCase())
-  const commonSelectProps = {
-    className: 'app-search-select regular-employee-picker-select', options, disabled: blocked, loading,
-    allowClear: true, showSearch: true, optionFilterProp: 'searchText', filterOption,
-    notFoundContent: loading ? 'Loading employees…' : 'No employees in this policy and location.',
-  }
+  const close = () => { setOpen(false); setSearch(''); setExcludedOnly(false); setPage(1) }
 
-  return <section className="regular-employee-picker" aria-label="Payroll employee selection">
-    <div className="regular-employee-picker-heading">
-      <strong>{savedRunId ? 'Employees for next payroll' : 'Employees to run'}</strong>
-      <Radio.Group className="regular-employee-picker-mode" aria-label="Payroll employee selection mode" size="small" optionType="button" buttonStyle="solid"
-        options={[{ label: 'One employee', value: 'one' }, { label: 'Multiple employees', value: 'multiple' }]} value={mode} disabled={blocked}
-        onChange={event => chooseMode(event.target.value)} />
-    </div>
-    <div className="regular-employee-picker-controls">
-      {mode === 'one'
-        ? <Select<number, EmployeeOption> {...commonSelectProps} aria-label="Employee for payroll" data-testid="regular-payroll-single-employee"
-          placeholder="Search employee name or code" value={selectedIds.length === 1 ? selectedIds[0] : undefined}
-          onChange={value => emit(value == null ? [] : [value])} />
-        : <Select<number[], EmployeeOption> {...commonSelectProps} aria-label="Employees for payroll" data-testid="regular-payroll-multiple-employees"
-          mode="multiple" maxTagCount="responsive" placeholder="Select one or more employees by name or code" value={selectedIds}
-          onChange={values => { if (Array.isArray(values)) emit(values) }} />}
-      <div className="regular-employee-picker-actions">
-        {onSelectPayrollReady && <Button size="small" type="primary" icon={<CheckCircleOutlined />} data-testid="regular-select-payroll-ready"
-          loading={selectingPayrollReady} disabled={blocked || !eligibleIds.length} onClick={() => { if (!current.current.blocked && current.current.scope === selectionScope) onSelectPayrollReady() }}>
-          Select payroll-ready employees{payrollReadyCount != null ? ` (${payrollReadyCount})` : ''}
-        </Button>}
-        {mode === 'multiple' && <Button size="small" disabled={blocked || !eligibleIds.length} onClick={() => { if (eligibleIds.length) emit(eligibleIds) }}>Select all ({eligibleIds.length})</Button>}
-        <Button size="small" disabled={blocked || !includedIds.length} onClick={() => emit([])}>Clear selection</Button>
+  if (clientId <= 0 || !eligible.length) return null
+
+  return <>
+    <Button danger className="regular-employee-picker-trigger" icon={<UserDeleteOutlined aria-hidden="true" />}
+      aria-haspopup="dialog" aria-expanded={open} data-testid="regular-exclude-employees"
+      disabled={blocked} onClick={() => { if (!current.current.blocked && current.current.scope === selectionScope) setOpen(true) }}>
+      Exclude employees{excludedCount > 0 ? ` (${excludedCount})` : ''}
+    </Button>
+    <Modal open={open} destroyOnClose title="Exclude employees" className="regular-employee-picker-modal" width={650}
+      onCancel={close} footer={<div className="regular-employee-picker-footer">
+        <Button disabled={blocked || !excludedCount} onClick={() => emit([...eligibleIds])}>Clear exclusions</Button>
+        <Button type="primary" onClick={close}>Done</Button>
+      </div>}>
+      <div className="regular-employee-picker-toolbar">
+        <p>Check an employee to exclude them from this run. Uncheck to include them again.</p>
+        <span role="status">{included.size} included · {excludedCount} excluded</span>
       </div>
-    </div>
-    <div className="regular-employee-picker-status"><span role="status">{selectedIds.length} selected · {eligible.length} available in this policy and location</span>
-      {invalidSelection && <span className="regular-employee-picker-warning" role="alert">Review the employee selection for this scope.</span>}
-    </div>
-    {savedRunId != null && savedRunId > 0 && <p className="regular-employee-picker-saved-note">Choosing employees prepares a new payroll. Saved run #{savedRunId} remains in Run history.</p>}
-  </section>
+      <div className="regular-employee-picker-filters">
+        <Input aria-label="Search employee name or code" placeholder="Search employee name or code" prefix={<SearchOutlined />}
+          value={search} allowClear onChange={event => { setSearch(event.target.value); setPage(1) }} />
+        <label className="regular-employee-picker-excluded-only">
+          <input type="checkbox" checked={excludedOnly} onChange={event => { setExcludedOnly(event.target.checked); setPage(1) }} />
+          Excluded only
+        </label>
+      </div>
+      {visible.length ? <ul key={`${currentPage}:${searchText}:${excludedOnly}`} className="regular-employee-picker-roster" aria-label="Payroll-ready employees">
+        {visible.map(employee => {
+          const excluded = !included.has(employee.id)
+          return <li key={employee.id}>
+            <label className={excluded ? 'is-excluded' : undefined}>
+              <input type="checkbox" data-employee-id={employee.id} checked={excluded} disabled={blocked}
+                aria-label={`Exclude ${employee.name}${employee.code ? ` · ${employee.code}` : ''}`}
+                onChange={event => setExcluded(employee.id, event.target.checked)} />
+              <span className="regular-employee-picker-name"><strong>{employee.name}</strong>{employee.code && <small>{employee.code}</small>}</span>
+              <span className="regular-employee-picker-row-status">{excluded ? 'Excluded' : 'Included'}</span>
+            </label>
+          </li>
+        })}
+      </ul> : <p className="regular-employee-picker-empty" role="status">
+        {excludedOnly && !excludedCount ? 'No employees excluded.' : 'No matching employees.'}
+      </p>}
+      {filtered.length > rosterPageSize && <Pagination className="regular-employee-picker-pagination" current={currentPage} total={filtered.length}
+        pageSize={rosterPageSize} size="small" showSizeChanger={false} onChange={setPage} />}
+    </Modal>
+  </>
 }

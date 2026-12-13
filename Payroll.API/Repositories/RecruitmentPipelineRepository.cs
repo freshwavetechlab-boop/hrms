@@ -571,10 +571,8 @@ WHERE RequisitionId=@Id ORDER BY VersionNumber DESC,Id DESC LIMIT 1", new { Id =
         var fieldLengthError = ValidateJobDescriptionFieldLengths(request);
         if (fieldLengthError.Length > 0) return (null, fieldLengthError);
         if (request.Responsibilities.Count == 0 || request.Responsibilities.All(x => string.IsNullOrWhiteSpace(x.ResponsibilityText))) return (null, "Add at least one responsibility.");
-        if (request.Skills.Count == 0 || request.Skills.Any(skill => string.IsNullOrWhiteSpace(skill.SkillName)))
+        if (request.Skills.Any(skill => string.IsNullOrWhiteSpace(skill.SkillName)))
             return (null, "Add at least one skill and complete every skill name.");
-        if (!request.Skills.Any(skill => skill.IsRequired))
-            return (null, "Mark at least one skill as must-have. Preferred skills are optional scoring evidence.");
         if (request.Skills.Any(skill => skill.MinimumYears < 0 || skill.WeightPercent is < 0 or > 100))
             return (null, "Skill experience and relative weights must be valid non-negative values; weights cannot exceed 100.");
         foreach (var bucket in request.Skills.GroupBy(skill => skill.IsRequired))
@@ -590,6 +588,9 @@ WHERE RequisitionId=@Id ORDER BY VersionNumber DESC,Id DESC LIMIT 1", new { Id =
         int? clientId = source?.ClientId;
         if (clientId is null || (user.ClientId is not null && user.ClientId != clientId)) return (null, "Recruitment requisition was not found.");
         if (!await RecruitmentAccessScope.CanAccessLocationAsync(db, user, clientId.Value, source!.JobLocation)) return (null, "Recruitment requisition was not found.");
+        if (!request.Skills.Any(skill => skill.IsRequired) && !await RecruitmentQuickPipelinePolicy.IsSeededRequestAsync(db, request.RequisitionId))
+            return (null, request.Skills.Count == 0 ? "Add at least one skill and complete every skill name."
+                : "Mark at least one skill as must-have. Preferred skills are optional scoring evidence.");
         var proofConfigurationError = await ValidateJobDescriptionCandidateProofConfigurationsAsync(db, request, clientId.Value);
         if (proofConfigurationError.Length > 0) return (null, proofConfigurationError);
 
@@ -631,7 +632,7 @@ Status='Draft',WorkflowInstanceId=NULL,ApprovedByUserId=NULL,ApprovedAtUtc=NULL,
         if (!row.Status.Equals("Draft", StringComparison.OrdinalIgnoreCase) && !row.Status.Equals("Sent Back", StringComparison.OrdinalIgnoreCase)) return (null, "Only a draft or sent-back job description can be submitted.");
         var requisitionStatus = await db.ExecuteScalarAsync<string>("SELECT Status FROM recruitment_requisitions WHERE Id=@Id", new { Id = row.RequisitionId });
         if (!string.Equals(requisitionStatus, "Approved", StringComparison.OrdinalIgnoreCase)) return (null, "Approve the hiring request before submitting its job description.");
-        var completenessError = ValidateJobDescriptionCompleteness(row);
+        var completenessError = await ValidateJobDescriptionCompletenessAsync(db, row);
         if (completenessError.Length > 0) return (null, completenessError);
         var workflow = await db.QueryFirstOrDefaultAsync<WorkflowMaster>(@"SELECT * FROM workflowmasters
 WHERE Id=@WorkflowId AND IsActive=TRUE AND (ClientId=@ClientId OR ClientId IS NULL)", new { WorkflowId = workflowId, row.ClientId });
@@ -655,7 +656,7 @@ WHERE Id=@WorkflowId AND IsActive=TRUE AND (ClientId=@ClientId OR ClientId IS NU
             return (null, "Only a draft or sent-back job description can be approved directly.");
         var requisitionStatus = await db.ExecuteScalarAsync<string>("SELECT Status FROM recruitment_requisitions WHERE Id=@Id", new { Id = row.RequisitionId });
         if (!string.Equals(requisitionStatus, "Approved", StringComparison.OrdinalIgnoreCase)) return (null, "Approve the hiring request before approving its job description.");
-        var completenessError = ValidateJobDescriptionCompleteness(row);
+        var completenessError = await ValidateJobDescriptionCompletenessAsync(db, row);
         if (completenessError.Length > 0) return (null, completenessError);
 
         var snapshotJson = await BuildJobDescriptionApprovalSnapshotAsync(db, row, user);
@@ -886,7 +887,8 @@ ORDER BY applicationRow.Id", new { JobPostingId = jobPostingId, user.ClientId })
         var candidates = (await db.QueryAsync<long>(@"SELECT DISTINCT d.CurrentPublishedVersionId
 FROM form_definitions d
 JOIN form_versions v ON v.Id=d.CurrentPublishedVersionId AND v.Status='Published'
-WHERE d.Status='Active' AND d.CurrentPublishedVersionId IS NOT NULL AND d.ClientId IN (0,@ClientId)",
+WHERE d.Status='Active' AND d.CurrentPublishedVersionId IS NOT NULL AND d.ClientId IN (0,@ClientId)
+  AND d.FormCode<>'QUICK_CANDIDATE_APPLICATION_V1'",
             new { ClientId = clientId })).ToList();
         return candidates.Count == 1 ? candidates[0] : null;
     }
@@ -1461,6 +1463,7 @@ JOIN recruitment_pipeline_definitions definition ON definition.Id=versionRow.Pip
 WHERE definition.ClientId=@ClientId AND definition.IsActive=TRUE
   AND definition.CurrentPublishedVersionId=versionRow.Id AND versionRow.Status='Published'
   AND versionRow.ScopeType IN ('Application','Hybrid')
+  AND definition.PipelineCode<>'QUICK_HIRING'
   AND EXISTS (SELECT 1 FROM recruitment_pipeline_stages stageRow
               WHERE stageRow.PipelineVersionId=versionRow.Id AND stageRow.CardScope='Application' AND stageRow.IsActive=TRUE)",
             new { application.ClientId })).Distinct().ToList();
@@ -1710,6 +1713,7 @@ JOIN recruitment_pipeline_definitions definition ON definition.Id=versionRow.Pip
 WHERE versionRow.Status='Published' AND definition.IsActive=TRUE
   AND definition.CurrentPublishedVersionId=versionRow.Id
   AND versionRow.ScopeType IN ('Position','Hybrid')
+  AND definition.PipelineCode<>'QUICK_HIRING'
   AND (@ClientId IS NULL OR definition.ClientId=@ClientId)", new { ClientId = effectiveClientId })).ToList();
         var publishedApplicationVersions = (await db.QueryAsync<long>(@"SELECT versionRow.Id
 FROM recruitment_pipeline_versions versionRow
@@ -1917,9 +1921,12 @@ WHERE a.Id=@ApplicationId", new { ApplicationId = applicationId, request.Transit
             || context.OutcomeCode.Contains("WITHDRAW", StringComparison.OrdinalIgnoreCase);
         if (!dispositionTransition)
         {
-            var eligibility = (await RecruitmentTalentRepository.ApplicationEligibilityByIdAsync(db, [applicationId])).GetValueOrDefault(applicationId);
-            if (eligibility is null || !RecruitmentEligibility.CanEnterPipeline(eligibility.EligibilityStatus, eligibility.AtsScore, eligibility.AtsShortlistThreshold))
-                return (null, "Review mandatory eligibility requirements or approve explicit exceptions, and meet the ATS cutoff before moving this candidate forward.");
+            if (!await RecruitmentQuickPipelinePolicy.IsSeededAsync(db, applicationId))
+            {
+                var eligibility = (await RecruitmentTalentRepository.ApplicationEligibilityByIdAsync(db, [applicationId])).GetValueOrDefault(applicationId);
+                if (eligibility is null || !RecruitmentEligibility.CanEnterPipeline(eligibility.EligibilityStatus, eligibility.AtsScore, eligibility.AtsShortlistThreshold))
+                    return (null, "Review mandatory eligibility requirements or approve explicit exceptions, and meet the ATS cutoff before moving this candidate forward.");
+            }
             var stageRequirementError = await ValidateStageExitRequirementsAsync(db, applicationId, context.CurrentStageId, request.TransitionId);
             if (stageRequirementError.Length > 0) return (null, stageRequirementError);
             var ruleError = await ValidateTransitionRulesAsync(db, applicationId, request.TransitionId);
@@ -1958,19 +1965,22 @@ VALUES (@ApplicationId,@StageInstanceId,@TransitionId,@Reason,@Status,@UserId);S
         return applied.Result is null ? (null, applied.Error) : (applied.Result, "");
     }
 
+    internal const string ActiveApplicationTransitionsSql = @"
+FROM recruitment_candidate_applications a
+JOIN recruitment_application_pipeline_instances pi ON pi.ApplicationId=a.Id
+JOIN recruitment_application_stage_instances si ON si.Id=pi.CurrentStageInstanceId AND si.Status IN ('Active','Paused')
+JOIN recruitment_pipeline_transitions t ON t.FromStageId=si.PipelineStageId AND t.PipelineVersionId=pi.PipelineVersionId AND t.IsActive=TRUE
+JOIN recruitment_pipeline_stages f ON f.Id=t.FromStageId AND f.CardScope='Application' AND f.IsActive=TRUE
+JOIN recruitment_pipeline_stages n ON n.Id=t.ToStageId AND n.CardScope='Application' AND n.IsActive=TRUE";
+
     public async Task<IEnumerable<RecruitmentPipelineTransition>> GetAvailableTransitionsAsync(long applicationId, AuthUser user)
     {
         await using var db = Db();
         await db.OpenAsync();
         if (!await RecruitmentPipelineStageAccess.AllowsApplicationAsync(db, applicationId, user)) return [];
         if (RecruitmentAccessScope.IsRestricted(user) && !await RecruitmentAccessScope.CanAccessApplicationWorkLocationAsync(db, user, applicationId)) return [];
-        var rows = (await db.QueryAsync<RecruitmentPipelineTransition>(@"SELECT t.*,f.StageCode FromStageCode,n.StageCode ToStageCode
-FROM recruitment_candidate_applications a
-JOIN recruitment_application_pipeline_instances pi ON pi.ApplicationId=a.Id
-JOIN recruitment_application_stage_instances si ON si.Id=pi.CurrentStageInstanceId AND si.Status IN ('Active','Paused')
-JOIN recruitment_pipeline_transitions t ON t.FromStageId=si.PipelineStageId AND t.PipelineVersionId=pi.PipelineVersionId AND t.IsActive=TRUE
-JOIN recruitment_pipeline_stages f ON f.Id=t.FromStageId AND f.CardScope='Application' AND f.IsActive=TRUE
-JOIN recruitment_pipeline_stages n ON n.Id=t.ToStageId AND n.CardScope='Application' AND n.IsActive=TRUE
+        var rows = (await db.QueryAsync<RecruitmentPipelineTransition>("SELECT t.*,f.StageCode FromStageCode,n.StageCode ToStageCode"
+            + ActiveApplicationTransitionsSql + @"
 WHERE a.Id=@ApplicationId AND (@ClientId IS NULL OR a.ClientId=@ClientId) ORDER BY t.DisplayOrder,t.Id",
             new { ApplicationId = applicationId, user.ClientId })).ToList();
         foreach (var row in rows)
@@ -2331,7 +2341,8 @@ DueAtUtc=CASE WHEN @ShiftDue=TRUE AND DueAtUtc IS NOT NULL THEN TIMESTAMPADD(SEC
 JOIN recruitment_candidate_applications a ON a.Id=r.ApplicationId WHERE r.Id=@Id",new { Id=requestId });
         if (roundJob is null) return (null,"Transition request was not found.");
         await using var roundLease = await RecruitmentInterviewRounds.LockAsync(db,roundJob.ClientId,roundJob.PositionId);
-        var eligibility = (await RecruitmentTalentRepository.ApplicationEligibilityByIdAsync(db, [roundJob.Id])).GetValueOrDefault(roundJob.Id);
+        var advisoryAts = await RecruitmentQuickPipelinePolicy.IsSeededAsync(db, roundJob.Id);
+        var eligibility = advisoryAts ? null : (await RecruitmentTalentRepository.ApplicationEligibilityByIdAsync(db, [roundJob.Id])).GetValueOrDefault(roundJob.Id);
         await using var tx = await db.BeginTransactionAsync();
         var request = await db.QueryFirstOrDefaultAsync<ApplyTransitionRow>(@"SELECT r.*,t.FromStageId,t.ToStageId,t.OutcomeCode,
 f.StageName FromStageName,f.StageType FromStageType,n.StageName ToStageName,n.SlaDurationMinutes,n.IsTerminal,n.StageType ToStageType
@@ -2346,7 +2357,7 @@ WHERE r.Id=@Id FOR UPDATE", new { Id = requestId }, tx);
         if (request.Status is not ("Approved" or "Pending Approval")) return (null, "Transition request is not approved.");
         var disposition = request.ToStageType is "Rejected" or "Withdrawn"
             || request.OutcomeCode.Contains("REJECT", StringComparison.OrdinalIgnoreCase) || request.OutcomeCode.Contains("WITHDRAW", StringComparison.OrdinalIgnoreCase);
-        if (!disposition && (eligibility is null || !RecruitmentEligibility.CanEnterPipeline(eligibility.EligibilityStatus, eligibility.AtsScore, eligibility.AtsShortlistThreshold)))
+        if (!disposition && !advisoryAts && (eligibility is null || !RecruitmentEligibility.CanEnterPipeline(eligibility.EligibilityStatus, eligibility.AtsScore, eligibility.AtsShortlistThreshold)))
             return (null, "Candidate eligibility or ATS cutoff no longer permits this transition. Review the current assessment before proceeding.");
         var current = await db.QueryFirstOrDefaultAsync<StageLockRow>(@"SELECT s.*,stageDefinition.PauseBehavior,p.CurrentStageInstanceId,p.Id PipelineInstanceId
 FROM recruitment_application_stage_instances s JOIN recruitment_application_pipeline_instances p ON p.Id=s.ApplicationPipelineInstanceId
@@ -2936,15 +2947,16 @@ VALUES (@ConfigId,@CompetencyId,@WeightPercent,@MinimumScore,@DisplayOrder)", ne
         return row;
     }
 
-    private static string ValidateJobDescriptionCompleteness(RecruitmentJobDescriptionVersion row)
+    private static async Task<string> ValidateJobDescriptionCompletenessAsync(MySqlConnection db, RecruitmentJobDescriptionVersion row)
     {
         if (string.IsNullOrWhiteSpace(row.Title)) return "Job-description title is required before approval.";
         if (string.IsNullOrWhiteSpace(row.Summary)) return "Job-description summary is required before approval.";
         if (row.Responsibilities.Count == 0 || row.Responsibilities.All(item => string.IsNullOrWhiteSpace(item.ResponsibilityText)))
             return "Add at least one responsibility before approval.";
-        if (row.Skills.Count == 0 || row.Skills.Any(item => string.IsNullOrWhiteSpace(item.SkillName)))
+        if (row.Skills.Any(item => string.IsNullOrWhiteSpace(item.SkillName)))
             return "Add at least one skill and complete every skill name before approval.";
-        if (!row.Skills.Any(item => item.IsRequired)) return "Mark at least one skill as must-have before approval.";
+        if (!row.Skills.Any(item => item.IsRequired) && !await RecruitmentQuickPipelinePolicy.IsSeededRequestAsync(db, row.RequisitionId))
+            return row.Skills.Count == 0 ? "Add at least one skill and complete every skill name before approval." : "Mark at least one skill as must-have before approval.";
         if (row.Skills.Any(item => item.MinimumYears < 0 || item.WeightPercent is < 0 or > 100))
             return "Skill experience and relative weights must be valid before approval.";
         foreach (var bucket in row.Skills.GroupBy(item => item.IsRequired))
@@ -3068,7 +3080,7 @@ FROM recruitment_pipeline_versions versionRow
 JOIN recruitment_pipeline_definitions definition ON definition.Id=versionRow.PipelineDefinitionId
 WHERE definition.ClientId=@ClientId AND definition.IsActive=TRUE
   AND definition.CurrentPublishedVersionId=versionRow.Id
-  AND versionRow.Status='Published' AND versionRow.ScopeType IN ('Position','Hybrid')",
+  AND versionRow.Status='Published' AND versionRow.ScopeType IN ('Position','Hybrid') AND definition.PipelineCode<>'QUICK_HIRING'",
             new { source.ClientId }, transaction)).ToList();
         if (publishedVersions.Count != 1) return;
 

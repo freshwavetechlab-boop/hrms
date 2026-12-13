@@ -167,11 +167,14 @@ ON DUPLICATE KEY UPDATE IsEnabled=TRUE,SettingsJson=VALUES(SettingsJson)",new{te
         await Store(Code(templateId),profile);await Store(receiptCode,new Receipt(requestHash,templateId));await tx.CommitAsync();return template;
     }
 
+    private static Task<PayslipDesignTemplate?> ReadActiveTemplateAsync(MySqlConnection db, MySqlTransaction tx, int clientId)
+        => db.QueryFirstOrDefaultAsync<PayslipDesignTemplate>(@"SELECT * FROM paysliptemplates WHERE Active=TRUE AND (ClientId=@ClientId OR ClientId=0)
+ORDER BY CASE WHEN ClientId=@ClientId THEN 0 ELSE 1 END,Id DESC LIMIT 1", new { ClientId = clientId }, tx);
+
     public async Task<PayslipDesignPdf?> CreatePdfAsync(int clientId,int payRunId,int employeeId)
     {
         await using var db=Db();await db.OpenAsync();await using var tx=await db.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead);
-        var template=await db.QueryFirstOrDefaultAsync<PayslipDesignTemplate>(@"SELECT * FROM paysliptemplates WHERE Active=TRUE AND (ClientId=@ClientId OR ClientId=0)
-ORDER BY CASE WHEN ClientId=@ClientId THEN 0 ELSE 1 END,Id DESC LIMIT 1",new{ClientId=clientId},tx);
+        var template=await ReadActiveTemplateAsync(db,tx,clientId);
         await RequireReferenceProfileBeforeFallbackAsync(db,tx,clientId,payRunId,template);
         if (template is null || template.ClientId != clientId ||
             template.Theme is not (NativePayslipDesignService.Theme or NativePayslipDesignService.StandardTheme)) return null;

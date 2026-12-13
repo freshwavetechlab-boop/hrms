@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Payroll.API.Models;
 
 public sealed class RecruitmentApplicationsPageQuery
@@ -19,6 +21,8 @@ public sealed class RecruitmentApplicationsPageQuery
     public int? Page { get; init; }
     public int? PageSize { get; init; }
     public bool? IncludeFacets { get; init; }
+    public bool? IncludeStageMoves { get; init; }
+    public bool? IncludePipelineLayout { get; init; }
     public bool? ExcludeTalentPool { get; init; }
 }
 
@@ -31,4 +35,26 @@ public sealed class RecruitmentApplicationsPage
     public IReadOnlyList<string> Stages { get; set; } = [];
     public Dictionary<string, long> Counts { get; } = [];
     public Dictionary<string, string[]> FilterOptions { get; } = [];
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RecruitmentApplicationsPipelineLayout? PipelineLayout { get; set; }
+}
+
+public sealed record RecruitmentApplicationsPipelineLayout(bool HasConfiguredPipeline, IReadOnlyList<RecruitmentApplicationsPipeline> Pipelines);
+
+public sealed class RecruitmentApplicationsPipeline
+{
+    public long VersionId { get; init; }
+    public string PipelineName { get; init; } = "";
+    public string Status { get; init; } = "";
+    public IReadOnlyList<RecruitmentApplicationsPipelineStage> Stages { get; set; } = [];
+}
+
+public sealed class RecruitmentApplicationsPipelineStage
+{
+    public long Id { get; init; }
+    public long PipelineVersionId { get; init; }
+    public string StageName { get; init; } = "";
+    public string StageType { get; init; } = "";
+    public string CardScope { get; init; } = "";
+    public bool IsTerminal { get; init; }
 }

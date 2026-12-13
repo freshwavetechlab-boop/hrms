@@ -1,0 +1,338 @@
+import { useEffect, useRef, useState } from 'react'
+import { Alert, AutoComplete, Button, Form, Input, InputNumber, Modal, Select, Slider, Space, Tag, Typography } from 'antd'
+import { FileAddOutlined, LinkOutlined } from '@ant-design/icons'
+import { getEffectiveAttachmentConfigurationsResult, getEntityAttachmentsResult, uploadEntityAttachment } from '../../services/attachmentService'
+import { getJsonResult } from '../../services/apiClient'
+import { getRecruitmentRequesters, parseRecruitmentRequestDocument } from '../../services/recruitmentService'
+import type { RecruitmentWorkOrder } from '../../types/recruitmentCases'
+import type { Drop, SaveRecruitmentRequisition, WorkLocation } from '../../types/payroll'
+import { recruitmentRequesterOptions, recruitmentRequesterSelection } from '../../utils/recruitmentRequesters'
+import { useAuthSession } from '../AuthGate'
+import { findRecruitmentSourceAttachment } from '../RecruitmentSourceAttachmentSetup'
+import { createRecruitmentQRole, publishRecruitmentQRole, type RecruitmentQRoleResult } from './recruitmentQRoleService'
+
+type RoleFields = {
+  title: string
+  department: string
+  location: string
+  workOrderId?: number
+  openings: number
+  experienceMin: number
+  experienceMax: number
+  salaryBudget: string
+  priority: string
+  requesterUserId: number
+  notes?: string
+  description: string
+}
+
+type EditorProps = {
+  clientId: number
+  clientName: string
+  view: 'needs' | 'jobs'
+  onClose: () => void
+  onSaved: (result: RecruitmentQRoleResult) => void
+  onPendingChange?: (status: { dirty: boolean; busy: boolean }) => void
+}
+
+type SourceFieldTrace = { sourceType?: string }
+
+function sourceFieldMetadata(draft: SaveRecruitmentRequisition): Record<string, SourceFieldTrace> {
+  try {
+    return JSON.parse(draft.sourceParsedJson || '{}').fieldMetadata || {}
+  } catch {
+    return {}
+  }
+}
+
+const salaryFormat = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 })
+const minimumDescriptionWords = 30
+// Ant Design passes these per-handle labels through to the range input.
+const thresholdHandleLabels = { ariaLabelForHandle: ['Suggest rejection at or below', 'Suggest shortlist at or above'] }
+const wordCount = (text: string) => text.match(/[\p{L}\p{N}][\p{L}\p{M}\p{N}]*(?:['’-][\p{L}\p{N}][\p{L}\p{M}\p{N}]*)*/gu)?.length ?? 0
+const upperText = (value?: string) => value?.trim().toUpperCase() || ''
+
+function annualBudget(input: string) {
+  const raw = input.toUpperCase().replace(/[₹,]/g, '').replace(/\bINR\b/g, '').trim()
+  const match = /^(\d+(?:\.\d{1,2})?)\s*(LPA|LAKHS?|LACS?)?(?:\s*(?:[-–—]|TO)\s*(\d+(?:\.\d{1,2})?)\s*(LPA|LAKHS?|LACS?)?)?$/.exec(raw)
+  if (!match) return null
+  const salaryMin = Number(match[1]) * (match[2] || match[4] ? 100_000 : 1)
+  const salaryMax = match[3] ? Number(match[3]) * (match[4] || match[2] ? 100_000 : 1) : salaryMin
+  return salaryMin > 0 && salaryMax >= salaryMin && salaryMax <= Number.MAX_SAFE_INTEGER / 100 ? { salaryMin, salaryMax } : null
+}
+
+function suggestMasterOption(input: string, option?: { value: string }) {
+  const normalized = upperText(input)
+  const value = option?.value || ''
+  const compact = normalized.replace(/\s+/g, '')
+  const initials = value.split(/\s+/).map(part => part[0]).join('')
+  return value.includes(normalized) || value.replace(/\s+/g, '').includes(compact) || Boolean(compact && initials === compact)
+}
+
+function optionsFor(values: string[]) {
+  return [...new Set(values.map(upperText).filter(Boolean))].sort((a, b) => a.localeCompare(b)).map(value => ({ value }))
+}
+
+function locationLabel(location: WorkLocation) {
+  return upperText(location.name || location.city)
+}
+
+const terms = (text?: string) => text?.split(/[,;\n]+/).map(term => term.trim()).filter(Boolean)
+
+export default function RecruitmentQRoleEditor({ clientId, clientName, view, onClose, onSaved, onPendingChange }: EditorProps) {
+  const [form] = Form.useForm<RoleFields>()
+  const session = useAuthSession()
+  const userId = session?.user.id
+  const [requestKey] = useState(() => crypto.randomUUID())
+  const [requestOptions, setRequestOptions] = useState<Array<{ value: number; label: string }>>([])
+  const [departments, setDepartments] = useState<Drop[]>([])
+  const [locations, setLocations] = useState<WorkLocation[]>([])
+  const [lookupsLoading, setLookupsLoading] = useState(true)
+  const [lookupAttempt, setLookupAttempt] = useState(0)
+  const [lookupError, setLookupError] = useState('')
+  const [workOrders, setWorkOrders] = useState<RecruitmentWorkOrder[]>([])
+  const [linkOrder, setLinkOrder] = useState(false)
+  const [orderLoading, setOrderLoading] = useState(false)
+  const [orderError, setOrderError] = useState('')
+  const [thresholds, setThresholds] = useState<[number, number]>([30, 60])
+  const [sourceFile, setSourceFile] = useState<File | null>(null)
+  const [sourceDetails, setSourceDetails] = useState<SaveRecruitmentRequisition | null>(null)
+  const [sourceMessage, setSourceMessage] = useState('')
+  const [sourceReading, setSourceReading] = useState(false)
+  const [sourceStored, setSourceStored] = useState(false)
+  const [receipt, setReceipt] = useState<RecruitmentQRoleResult | null>(null)
+  const [dirty, setDirty] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const savingGuard = useRef(false)
+  const mounted = useRef(false)
+  const sourceRequest = useRef(0)
+  const uploadInput = useRef<HTMLInputElement>(null)
+  const description = Form.useWatch('description', form) || ''
+  const words = wordCount(description)
+  const busy = saving || sourceReading
+
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false; sourceRequest.current++ }
+  }, [])
+
+  useEffect(() => {
+    onPendingChange?.({ dirty, busy })
+  }, [busy, dirty, onPendingChange])
+
+  useEffect(() => () => { onPendingChange?.({ dirty: false, busy: false }) }, [onPendingChange])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    setLookupsLoading(true)
+    setLookupError('')
+    void Promise.all([
+      getRecruitmentRequesters(clientId, controller.signal),
+      getJsonResult<Drop[]>(`/api/dropdowns?clientId=${clientId}`, [], { signal: controller.signal, toast: false, loader: false }),
+      getJsonResult<WorkLocation[]>(`/api/recruitment/work-locations?clientId=${clientId}`, [], { signal: controller.signal, toast: false, loader: false }),
+    ]).then(([requesters, masters, workLocations]) => {
+      if (controller.signal.aborted) return
+      const snapshot = { clientId, rows: requesters.data, status: requesters.ok ? 'ready' as const : 'error' as const, error: requesters.error }
+      const activeLocations = workLocations.data.filter(row => row.isActive && row.clientId === clientId)
+      setRequestOptions(recruitmentRequesterOptions(snapshot, clientId))
+      setDepartments(masters.ok ? masters.data.filter(row => row.isActive && (!row.clientId || row.clientId === clientId) && row.type.toLowerCase() === 'department') : [])
+      setLocations(activeLocations)
+      const defaultRequester = recruitmentRequesterSelection(snapshot, clientId, form.getFieldValue('requesterUserId'), userId)
+      if (defaultRequester) form.setFieldValue('requesterUserId', defaultRequester)
+      const primaryLocation = activeLocations.length === 1 ? activeLocations[0] : activeLocations.find(row => row.isPrimary)
+      if (primaryLocation && !form.getFieldValue('location')) form.setFieldValue('location', locationLabel(primaryLocation))
+      if (!requesters.ok) setLookupError(requesters.error || 'Could not load hiring managers.')
+      setLookupsLoading(false)
+    })
+    return () => controller.abort()
+  }, [clientId, form, lookupAttempt, userId])
+
+  async function openWorkOrder() {
+    setLinkOrder(true)
+    if (workOrders.length || orderLoading) return
+    setOrderError('')
+    setOrderLoading(true)
+    const result = await getJsonResult<RecruitmentWorkOrder[]>(`/api/recruitment/work-orders?clientId=${clientId}`, [], { toast: false, loader: false })
+    if (!mounted.current) return
+    setWorkOrders(result.data.filter(row => row.clientId === clientId && ['Draft', 'Active'].includes(row.status)))
+    if (!result.ok) setOrderError(result.error || 'Could not load work orders.')
+    setOrderLoading(false)
+  }
+
+  async function readSource(file: File) {
+    if (!/\.(pdf|docx|txt)$/i.test(file.name) || file.size > 10 * 1024 * 1024) {
+      setSourceMessage('Choose a PDF, DOCX or TXT up to 10 MB.')
+      return
+    }
+    const attempt = ++sourceRequest.current
+    setSourceFile(file)
+    setSourceDetails(null)
+    setSourceMessage('')
+    setSourceReading(true)
+    setDirty(true)
+    const response = await parseRecruitmentRequestDocument(file, clientId)
+    if (!mounted.current || attempt !== sourceRequest.current) return
+    setSourceReading(false)
+    if (!response.ok || !response.data?.draft) {
+      setSourceMessage(response.error || 'Could not read the JD. Enter the role details manually and keep the file attached.')
+      return
+    }
+
+    const { draft, detectedFields, warnings } = response.data
+    const detected = new Set(detectedFields)
+    const metadata = sourceFieldMetadata(draft)
+    const readFromSource = (field: keyof SaveRecruitmentRequisition) => detected.has(field) && metadata[field]?.sourceType === 'exact'
+    setSourceDetails({
+      ...draft,
+      requiredSkills: readFromSource('requiredSkills') ? draft.requiredSkills : '',
+      preferredSkills: readFromSource('preferredSkills') ? draft.preferredSkills : '',
+      qualification: readFromSource('qualification') ? draft.qualification : '',
+      certifications: readFromSource('certifications') ? draft.certifications : '',
+    })
+    const patch: Partial<RoleFields> = {}
+    if (detected.has('positionTitle') && draft.positionTitle) patch.title = draft.positionTitle
+    if (detected.has('department') && draft.department) patch.department = upperText(draft.department)
+    if (detected.has('jobLocation') && draft.jobLocation) patch.location = upperText(draft.jobLocation)
+    if (detected.has('numberOfOpenings') && draft.numberOfOpenings > 0) patch.openings = draft.numberOfOpenings
+    if (detected.has('experienceRange')) {
+      const years = draft.experienceRange?.match(/\d+(?:\.\d+)?/g)?.map(Number) || []
+      if (years.length) { patch.experienceMin = years[0]; patch.experienceMax = years[1] ?? years[0] }
+    }
+    if (draft.salaryMax > 0 && (detected.has('salaryMax') || detected.has('salaryMin')) && (!draft.currency || upperText(draft.currency) === 'INR')) {
+      patch.salaryBudget = draft.salaryMin > 0 && draft.salaryMin !== draft.salaryMax
+        ? `${salaryFormat.format(draft.salaryMin)} – ${salaryFormat.format(draft.salaryMax)}` : salaryFormat.format(draft.salaryMax)
+    }
+    for (const name of Object.keys(patch) as Array<keyof RoleFields>) if (form.isFieldTouched(name)) delete patch[name]
+    form.setFieldsValue(patch)
+    setSourceMessage(Object.keys(patch).length ? 'JD details filled. Check the salary and location before publishing.' : warnings[0] || 'JD ready to attach. Complete the role fields to publish.')
+  }
+
+  async function attachSource(result: RecruitmentQRoleResult, file: File) {
+    const configuration = await getEffectiveAttachmentConfigurationsResult(clientId, 'RECRUITMENT', 'HIRING_REQUEST')
+    const field = configuration.ok ? findRecruitmentSourceAttachment(configuration.data) : undefined
+    if (!field) return configuration.error || 'The source attachment field is unavailable.'
+    const target = 'RECRUITMENT_REQUISITION'
+    const id = result.requisition.id
+    const existing = await getEntityAttachmentsResult(target, id)
+    if (existing.ok && existing.data.some(row => row.fieldConfigurationId === field.id && row.isCurrent !== false && !row.isDeleted
+      && row.originalFileName === file.name && row.fileSizeBytes === file.size)) return ''
+    const upload = await uploadEntityAttachment(field.id, target, id, file, {}, () => undefined)
+    return upload.ok ? '' : upload.error || 'Could not attach the source JD.'
+  }
+
+  async function save(values?: RoleFields) {
+    if (savingGuard.current || sourceReading) return
+    if (!receipt && (!values || !annualBudget(values.salaryBudget))) return
+    savingGuard.current = true
+    setSaving(true)
+    setError('')
+    try {
+      let result = receipt
+      if (receipt?.job?.status !== 'Published') {
+        let response
+        if (receipt) {
+          response = await publishRecruitmentQRole(clientId, receipt.requisition.id)
+        } else if (values) {
+          const budget = annualBudget(values.salaryBudget)!
+          const location = upperText(values.location)
+          const matchedLocations = locations.filter(row => [locationLabel(row), upperText(row.city)].includes(location))
+          response = await createRecruitmentQRole({
+            clientId, requestKey, ...budget,
+            title: values.title.trim(), department: upperText(values.department), location,
+            workLocationId: matchedLocations.length === 1 ? matchedLocations[0].id : undefined,
+            workOrderId: values.workOrderId, openings: values.openings, experienceMin: values.experienceMin, experienceMax: values.experienceMax,
+            priority: values.priority, requesterUserId: values.requesterUserId, notes: values.notes?.trim(), description: values.description.trim(),
+            passScore: thresholds[1], rejectScore: thresholds[0], skills: terms(sourceDetails?.requiredSkills), preferredSkills: terms(sourceDetails?.preferredSkills),
+            qualification: sourceDetails?.qualification, certifications: sourceDetails?.certifications, employmentType: sourceDetails?.employmentType,
+            sourceDocumentName: sourceFile?.name,
+          })
+        }
+        if (!mounted.current) return
+        if (!response?.ok || !response.data?.requisition) throw new Error(response?.error || 'Could not publish this role. Try again to reuse this request.')
+        result = response.data
+        setReceipt(result)
+      }
+      if (!result) return
+      if (sourceFile && !sourceStored) {
+        const attachmentError = await attachSource(result, sourceFile)
+        if (!mounted.current) return
+        if (attachmentError) throw new Error(`${result.job?.status === 'Published' ? 'The job is published.' : 'The hiring need is saved.'} ${attachmentError}`)
+        setSourceStored(true)
+      }
+      if (result.error) throw new Error(result.error)
+      if (!result.job || result.job.status !== 'Published') throw new Error('The hiring need is saved. Finish publishing from this dialog.')
+      onSaved(result)
+    } catch (cause) {
+      if (mounted.current) setError(cause instanceof Error ? cause.message : 'Could not publish this role.')
+    } finally {
+      savingGuard.current = false
+      if (mounted.current) setSaving(false)
+    }
+  }
+
+  const addingJob = view === 'jobs'
+  const saveButtonText = receipt?.job?.status === 'Published' ? 'Retry attachment' : receipt ? 'Finish publishing' : addingJob ? 'Save and make it live' : 'Save and publish hiring need'
+  const requiredText = (label: string) => [{ required: true, whitespace: true, message: `Enter ${label}.` }]
+
+  return (
+    <Modal open centered width={672} rootClassName="recruitment-q-role-overlay" className="recruitment-q-modal recruitment-q-role-editor"
+      title={addingJob ? 'New job' : 'Add hiring need'} onCancel={onClose} closable={!busy} keyboard={!busy} maskClosable={false}
+      footer={<Button block type="primary" className="recruitment-q-role-publish" loading={saving} disabled={sourceReading || (!receipt && lookupsLoading)}
+        onClick={() => receipt ? void save() : form.submit()}>{saveButtonText}</Button>}>
+      <Form className="recruitment-q-role-form" form={form} layout="vertical" requiredMark={false} scrollToFirstError disabled={busy || Boolean(receipt)}
+        onValuesChange={() => setDirty(true)} onFinish={values => void save(values)}
+        initialValues={{ openings: 1, experienceMin: 0, experienceMax: 0, priority: 'Normal' }}>
+        {lookupError && <Alert type="warning" showIcon message={lookupError} action={<Button size="small" onClick={() => setLookupAttempt(value => value + 1)}>Retry</Button>} />}
+        {error && <Alert type="error" showIcon message={error} />}
+        <div className="recruitment-q-fields">
+          <Form.Item name="title" label={addingJob ? 'Job title' : 'Role needed'} className="recruitment-q-field-wide" rules={requiredText('the role')}><Input maxLength={180} placeholder="e.g. Sales Manager" /></Form.Item>
+          <Form.Item label="Client" htmlFor="recruitment-q-role-client"><Input id="recruitment-q-role-client" readOnly value={clientName} /></Form.Item>
+          <Form.Item name="department" label="Team / department" rules={requiredText('the department')} getValueFromEvent={value => String(value || '').toUpperCase()}>
+            <AutoComplete options={optionsFor(departments.map(row => row.value))} filterOption={suggestMasterOption} maxLength={120} popupClassName="recruitment-q-role-options" />
+          </Form.Item>
+          <Form.Item name="openings" label="How many people?" rules={[{ required: true, type: 'number', min: 1, max: 999, message: 'Enter 1 to 999 openings.' }]}><InputNumber min={1} max={999} precision={0} /></Form.Item>
+          <Form.Item name="location" label="City" rules={requiredText('the city')} getValueFromEvent={value => String(value || '').toUpperCase()}>
+            <AutoComplete options={optionsFor(locations.flatMap(row => [row.name, row.city]))} filterOption={suggestMasterOption} maxLength={160} popupClassName="recruitment-q-role-options" />
+          </Form.Item>
+          <Form.Item name="experienceMin" label="Least years of work" rules={[{ required: true, type: 'number', min: 0, message: 'Enter the minimum years.' }]}><InputNumber min={0} max={60} step={0.5} /></Form.Item>
+          <Form.Item name="experienceMax" label="Most years of work" dependencies={['experienceMin']} rules={[{ required: true, type: 'number', min: 0, message: 'Enter the maximum years.' }, ({ getFieldValue }) => ({
+            validator: (_rule, value) => value == null || value >= Number(getFieldValue('experienceMin') || 0) ? Promise.resolve() : Promise.reject(new Error('Use at least the minimum years.')),
+          })]}><InputNumber min={0} max={60} step={0.5} /></Form.Item>
+          <Form.Item name="salaryBudget" label="Salary budget (INR per year)" rules={[{ required: true, message: 'Enter the salary budget.' }, {
+            validator: (_rule, value) => !value || annualBudget(value) ? Promise.resolve() : Promise.reject(new Error('Enter an annual amount or a range such as ₹8–12 LPA.')),
+          }]}><Input maxLength={80} placeholder="e.g. ₹8–12 LPA" /></Form.Item>
+          <Form.Item name="priority" label="How urgent?" rules={[{ required: true }]}><Select popupClassName="recruitment-q-role-options" options={[{ value: 'High', label: 'Urgent' }, { value: 'Normal', label: 'Normal' }, { value: 'Low', label: 'Can wait' }]} /></Form.Item>
+          <Form.Item name="requesterUserId" label="Who is asking? (manager)" className="recruitment-q-field-wide" rules={[{ required: true, message: 'Select an authorized manager.' }]}>
+            <Select showSearch loading={lookupsLoading} optionFilterProp="label" options={requestOptions} placeholder="Search managers" popupClassName="recruitment-q-role-options" notFoundContent={lookupsLoading ? 'Loading managers…' : 'No matching manager'} />
+          </Form.Item>
+          <Form.Item name="notes" label="Notes" className="recruitment-q-field-wide"><Input.TextArea rows={2} maxLength={2000} /></Form.Item>
+          <Form.Item name="description" label="About the job" className="recruitment-q-field-wide" extra={`${words} / ${minimumDescriptionWords} words minimum`} rules={[
+            { required: true, whitespace: true, message: 'Describe the job in at least 30 words.' },
+            { validator: (_rule, value) => !value || wordCount(value) >= minimumDescriptionWords ? Promise.resolve() : Promise.reject(new Error('Write at least 30 words about the job.')) },
+          ]}><Input.TextArea rows={3} maxLength={8000} /></Form.Item>
+          {linkOrder && <Form.Item name="workOrderId" label="Work order" className="recruitment-q-field-wide" extra={orderError}>
+            <Select allowClear showSearch optionFilterProp="label" loading={orderLoading} placeholder="Use internal work order" popupClassName="recruitment-q-role-options" options={workOrders.map(row => ({ value: row.id, label: [row.workOrderNumber, row.subject].filter(Boolean).join(' · ') }))} />
+          </Form.Item>}
+        </div>
+        <Space wrap className="recruitment-q-source-actions">
+          <Button size="small" icon={<FileAddOutlined />} loading={sourceReading} onClick={() => uploadInput.current?.click()}>Prefill from JD</Button>
+          <input hidden ref={uploadInput} type="file" accept=".pdf,.docx,.txt" aria-label="Job description file" onChange={event => {
+            const file = event.currentTarget.files?.[0]
+            event.currentTarget.value = ''
+            if (file) void readSource(file)
+          }} />
+          {sourceFile && <Tag closable={!busy && !receipt} onClose={() => { setSourceFile(null); setSourceDetails(null); setSourceMessage('') }}>{sourceFile.name}{sourceStored ? ' · Attached' : ''}</Tag>}
+          {!linkOrder && <Button size="small" type="text" icon={<LinkOutlined />} onClick={() => void openWorkOrder()}>Link work order</Button>}
+        </Space>
+        {sourceMessage && <Typography.Paragraph type="secondary" className="recruitment-q-source-message">{sourceMessage}</Typography.Paragraph>}
+        <details className="recruitment-q-ats-thresholds">
+          <summary>ATS score thresholds</summary>
+          <Slider {...thresholdHandleLabels} range min={0} max={100} value={thresholds} disabled={busy || Boolean(receipt)}
+            onChange={value => { if (value[0] < value[1]) { setThresholds([value[0], value[1]]); setDirty(true) } }} />
+          <Typography.Text type="secondary">Suggest reject ≤ {thresholds[0]}% · Suggest shortlist ≥ {thresholds[1]}% · Recruiter decides</Typography.Text>
+        </details>
+      </Form>
+    </Modal>
+  )
+}

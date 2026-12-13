@@ -6,7 +6,7 @@ function openChannel() {
   try { return new BroadcastChannel(eventName) } catch { return null }
 }
 
-type MasterChange = { reportingManagersChanged?: boolean; testPayrollRemoved?: boolean }
+type MasterChange = { reportingManagersChanged?: boolean; testPayrollRemoved?: boolean; payrollEligibilityChanged?: boolean }
 
 export function notifyEmployeeMasterSaved(clientId: number, detail: boolean | MasterChange = false) {
   const change = typeof detail === 'object' ? { ...detail, clientId } : detail ? { clientId, testPayrollRemoved: true } : clientId
@@ -20,14 +20,15 @@ export function notifyEmployeeMasterSaved(clientId: number, detail: boolean | Ma
   finally { channel.close() }
 }
 
-export function onEmployeeMasterSaved(clientId: number, refresh: (change?: MasterChange) => void, filter?: 'testPayrollRemoved') {
+export function onEmployeeMasterSaved(clientId: number, refresh: (change?: MasterChange) => void, filter?: 'testPayrollRemoved' | 'payrollEligibilityChanged') {
   const channel = openChannel()
   const receive = (changed: unknown) => {
-    const detail = changed !== null && typeof changed === 'object' && 'clientId' in changed ? changed : undefined
+    const detail = changed !== null && typeof changed === 'object' && 'clientId' in changed
+      ? changed as MasterChange & { clientId: unknown } : undefined
     const id = detail ? detail.clientId : changed
     if (typeof id !== 'number' || id <= 0 || (clientId && id !== clientId)) return
-    if (filter && !(detail && filter in detail && detail[filter] === true)) return
-    refresh(detail as MasterChange | undefined)
+    if (filter && detail?.[filter] !== true) return
+    refresh(detail)
   }
   if (channel) channel.onmessage = event => receive(event.data)
   const onLocal = (event: Event) => receive((event as CustomEvent).detail)

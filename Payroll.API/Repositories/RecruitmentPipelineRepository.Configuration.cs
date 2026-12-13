@@ -21,9 +21,14 @@ public partial class RecruitmentPipelineRepository
             version.AllRejectedRollback, version.Stages, version.Transitions, version.CloneWarnings
         }))));
 
-    public async Task<(RecruitmentPipelineConfigurationResult? Row, string Error)> SavePipelineConfigurationAsync(SaveRecruitmentPipelineConfiguration request, AuthUser user)
+    public Task<(RecruitmentPipelineConfigurationResult? Row, string Error)> SavePipelineConfigurationAsync(SaveRecruitmentPipelineConfiguration request, AuthUser user) =>
+        SavePipelineConfigurationCoreAsync(request, user, quickPreset: false);
+
+    private async Task<(RecruitmentPipelineConfigurationResult? Row, string Error)> SavePipelineConfigurationCoreAsync(SaveRecruitmentPipelineConfiguration request, AuthUser user, bool quickPreset)
     {
-        if (user.Id <= 0 || !user.IsActive || user.MustChangePassword || !RecruitmentPermissions.CanConfigure(user)) throw new UnauthorizedAccessException();
+        if (user.Id <= 0 || !user.IsActive || user.MustChangePassword
+            || !(quickPreset ? RecruitmentPermissions.CanCreateRequisitions(user) && RecruitmentPermissions.CanPublishJobs(user) : RecruitmentPermissions.CanConfigure(user)))
+            throw new UnauthorizedAccessException();
         if (request.Definition is null || request.Configuration is null) return (null, "Provide the pipeline details and configuration.");
         var details = request.Definition; var configuration = request.Configuration;
         if (details.ClientId <= 0 || !SelectedClientAccess.Allows(user, details.ClientId) || user.ClientId.HasValue && user.ClientId != details.ClientId) throw new UnauthorizedAccessException();

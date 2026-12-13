@@ -3,6 +3,7 @@ import { deleteJson, getJson, getJsonResult, postFormWithProgress, postJson, put
 import { toast } from '../components/ToastProvider'
 import type { OfferDocumentRequestSelection, OfferMailCompose } from './recruitmentOfferMailService'
 import type { RecruitmentApplicationListRow } from '../types/payroll'
+import type { EligibilityReviewContext, SaveEligibilityReview } from '../types/recruitmentEligibilityReview'
 
 export const getTalentDashboard = (clientId = 0) => getJson<RecruitmentTalentDashboard>(`/api/recruitment/talent/dashboard${clientId ? `?clientId=${clientId}` : ''}`, { talentProfiles: 0, activeApplications: 0, interviewsScheduled: 0, offersPending: 0, preOnboardingPending: 0, joined: 0 })
 export const getCandidates = (query = '', status = '', clientId?: number, options?: ApiOptions) => {
@@ -10,6 +11,11 @@ export const getCandidates = (query = '', status = '', clientId?: number, option
   return getJson<RecruitmentCandidate[]>(`/api/recruitment/candidates?${search}`, [], options)
 }
 export const getCandidate = (id: number) => getJson<RecruitmentCandidateDetail | null>(`/api/recruitment/candidates/${id}`, null)
+export const getApplicationEligibilityReview = (id: number, signal?: AbortSignal) => getJsonResult<EligibilityReviewContext | null>(
+  `/api/recruitment/applications/${id}/eligibility-review`, null, { signal, loader: false, toast: false })
+export const saveApplicationEligibilityReview = (id: number, review: SaveEligibilityReview) => postJson(
+  `/api/recruitment/applications/${id}/eligibility-review`, review, null as { review: EligibilityReviewContext; scoringError: string } | null,
+  { loader: false, toast: false, timeoutMs: 180000 })
 export const saveCandidate = (row: SaveRecruitmentCandidate) => postJson('/api/recruitment/candidates', row, null as RecruitmentCandidate | null, { successMessage: 'Talent profile saved.' })
 export const updateCandidateIntakeDetails = (id: number, row: { noticePeriodDays?: number | null; currentCtc?: number | null; expectedCtc?: number | null }) =>
   putJson(`/api/recruitment/candidates/${id}/intake-details`, row, null as RecruitmentCandidate | null)
@@ -23,10 +29,20 @@ export type RecruitmentApplicationsPageQuery = {
   clientId: number; page?: number; pageSize?: number; positionId?: number; candidateId?: number; applicationId?: number
   search?: string; source?: string; stage?: string; eligibility?: string; scoreBand?: string; quickFilter?: string; sort?: string
   columnSort?: string; direction?: string; columnFilters?: string; includeFacets?: boolean; excludeTalentPool?: boolean
+  includeStageMoves?: boolean; includePipelineLayout?: boolean
+}
+export type RecruitmentApplicationsPipelineStage = {
+  id: number; pipelineVersionId: number; stageName: string; stageType: string
+  cardScope: 'Position' | 'Application'; isTerminal: boolean
+}
+export type RecruitmentApplicationsPipelineLayout = {
+  hasConfiguredPipeline: boolean
+  pipelines: { versionId: number; pipelineName: string; status: string; stages: RecruitmentApplicationsPipelineStage[] }[]
 }
 export type RecruitmentApplicationsPage = {
   rows: RecruitmentApplicationListRow[]; total: number; page: number; pageSize: number
   counts: Partial<Record<string, number>>; stages: string[]; filterOptions?: Record<string, string[]>
+  pipelineLayout?: RecruitmentApplicationsPipelineLayout
 }
 export const getApplicationsPage = (query: RecruitmentApplicationsPageQuery, options?: ApiOptions) => {
   const search = new URLSearchParams()
@@ -74,7 +90,9 @@ export function scoreApplication(id: number): Promise<ApiResult<null>> {
 }
 export const moveApplicationCandidateToGlobalTalentPool = (id: number) => postJson(`/api/recruitment/applications/${id}/global-talent-pool`, {}, null as RecruitmentCandidateApplication | null, { successMessage: 'Candidate moved to the Global Talent Pool.' })
 export const moveApplicationsToGlobalTalentPool = (applicationIds: number[]) => postJson('/api/recruitment/applications/global-talent-pool', { applicationIds }, null as { moved: number; failed: number; errors: string[] } | null, { successMessage: 'Selected candidates moved to the Global Talent Pool.' })
-export const overrideApplicationScore = (scoreId: number, score: number, reason: string) => postJson(`/api/recruitment/application-scores/${scoreId}/override`, { score, reason }, null as RecruitmentApplicationScore | null, { successMessage: 'ATS score override saved.' })
+export const overrideApplicationScore = (scoreId: number, score: number, reason: string, keepCurrentStage = false) => postJson(
+  `/api/recruitment/application-scores/${scoreId}/override`, { score, reason, ...(keepCurrentStage ? { keepCurrentStage } : {}) },
+  null as RecruitmentApplicationScore | null, { successMessage: 'ATS score override saved.' })
 export const getInterviews = (clientId = 0, options?: ApiOptions) => getJson<RecruitmentInterview[]>(`/api/recruitment/interviews${clientId ? `?clientId=${clientId}` : ''}`, [], options)
 export const getInterviewSchedulingContext = (applicationId: number, standalone = false) => getJson<RecruitmentInterviewSchedulingContext | null>(`/api/recruitment/interviews/scheduling-context/${applicationId}${standalone ? '?standalone=true' : ''}`, null)
 export const saveInterview = (row: Partial<RecruitmentInterview> & { applicationId: number; panelUserIds?: number[] }) => postJson('/api/recruitment/interviews', row, null as RecruitmentInterview | null, { successMessage: 'Interview saved.' })

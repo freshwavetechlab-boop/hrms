@@ -8,17 +8,16 @@ new Function('exports',ts.transpileModule(readFileSync(new URL('../src/utils/emp
 const {employeeClientOptions}=exports
 const clients=[{id:7,name:'Research Office',isActive:true},{id:8,name:'Empty client',isActive:true},{id:9,name:'Another location',isActive:true}]
 
-test('employee clients retain full-roster counts for main and Manage selectors, with empty clients remaining zero',()=>{
+test('Employee Master lists individual clients with no All option, including empty clients',()=>{
  const rows=[{id:1,clientId:7,isActive:true},{id:2,clientId:7,isActive:true},{id:3,clientId:9,isActive:true}]
  const options=employeeClientOptions(clients,rows)
- assert.deepEqual(options.map(row=>[row.value,row.count]),[[0,3],[7,2],[8,0],[9,1]])
+ assert.deepEqual(options.map(row=>[row.value,row.count]),[[7,2],[8,0],[9,1]])
  assert.equal(options.find(row=>row.value===9).label,'Another location')
- assert.deepEqual(options.filter(row=>row.value!==0).map(row=>row.count),[2,0,1])
 })
 
 test('duplicate, inactive and out-of-scope records never inflate or leak client counts',()=>{
  const rows=[{id:1,clientId:7,isActive:true},{id:1,clientId:7,isActive:true},{id:2,clientId:7,isActive:false},{id:3,clientId:99,isActive:true},{id:0,clientId:8,isActive:true}]
- assert.deepEqual(employeeClientOptions([...clients,{id:10,name:'Inactive',isActive:false}],rows).map(row=>[row.value,row.count]),[[0,1],[7,1],[8,0],[9,0]])
+ assert.deepEqual(employeeClientOptions([...clients,{id:10,name:'Inactive',isActive:false}],rows).map(row=>[row.value,row.count]),[[7,1],[8,0],[9,0]])
 })
 
 test('client names appear before roster data arrives and later counts do not change the selected client value',()=>{
@@ -26,4 +25,10 @@ test('client names appear before roster data arrives and later counts do not cha
  assert.deepEqual(early.map(row=>row.value),late.map(row=>row.value))
  assert.equal(early.find(row=>row.value===7).label,'Research Office')
  assert.equal(late.find(row=>row.value===7).count,1)
+})
+
+test('only a loaded client uses live roster counts, while the Org Structure overview uses metadata',()=>{
+ const summaries=clients.map((client,index)=>({...client,activeEmployeeCount:[12,0,7][index]}))
+ assert.deepEqual(employeeClientOptions(summaries,[],{loadedClientId:7}).map(row=>[row.value,row.count]),[[7,0],[8,0],[9,7]])
+ assert.deepEqual(employeeClientOptions(summaries,[],{includeAll:true}).map(row=>[row.value,row.count]),[[0,19],[7,12],[8,0],[9,7]])
 })
