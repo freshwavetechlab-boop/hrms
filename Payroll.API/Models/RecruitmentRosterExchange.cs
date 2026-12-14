@@ -12,7 +12,7 @@ public sealed class RosterExchangeSettings
     public string PreviewToken { get; set; } = "";
 }
 
-public sealed record RosterExchangeColumn(string Key, string Header, string Infotype, string Type = "text", bool ReadOnly = false, bool RequiredOnInsert = false, string Description = "");
+public sealed record RosterExchangeColumn(string Key, string Header, string Infotype, string Type = "text", bool ReadOnly = false, bool RequiredOnInsert = false, string Description = "", bool RequiredForOffer = false);
 public sealed class RosterExchangeTemplate
 {
     public string Version { get; set; } = "FREVO-EMPLOYEE-1";

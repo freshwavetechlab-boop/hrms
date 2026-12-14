@@ -4,6 +4,7 @@ using System.Text;
 using Microsoft.Extensions.Configuration;
 using Payroll.API.Models;
 using Payroll.API.Repositories;
+using Payroll.API.Services;
 
 namespace Payroll.API.Tests.Services;
 
@@ -135,13 +136,28 @@ public sealed class RecruitmentRosterExchangeTests
     public void SameStandardWorkbookCarriesAllFieldsAndKeepsAccountDigits()
     {
         var columns = Columns();
-        var values = new Dictionary<string, string> { ["profileCode"] = "CAN-SYN-001", ["revision"] = new('a', 64), ["firstName"] = "Synthetic", ["bankAccountNo"] = "000123456789012345", ["SALARY:BASIC"] = "12345.67" };
-        var bytes = Workbook(columns, values);
+        var layout = new RecruitmentDocumentLayout { Inputs = [new() { Key = "branch", Label = "Regional Office", Required = true },
+            new() { Key = "workState", Label = "Work location state", Required = true }, new() { Key = "monthlyGross", Label = "Monthly gross" }] };
+        RecruitmentDocumentRepository.AddRequiredOfferColumns(columns, layout, annualizeRemuneration: false);
+        Assert.Contains(columns, c => c.Key == "OFFER:branch" && c.RequiredForOffer);
+        Assert.Contains(columns, c => c.Key == "workLocationState" && c.RequiredForOffer);
+        Assert.DoesNotContain(columns, c => c.Key is "OFFER:workState" or "OFFER:monthlyGross");
+        var values = new Dictionary<string, string> { ["profileCode"] = "CAN-SYN-001", ["revision"] = new('a', 64), ["firstName"] = "Synthetic", ["bankAccountNo"] = "000123456789012345", ["SALARY:BASIC"] = "12345.67",
+            ["OFFER:branch"] = "Southern Office", ["workLocationState"] = "Tamil Nadu" };
+        var workbookColumns = columns.Select(column => column.RequiredOnInsert || column.RequiredForOffer
+            ? column with { Header = "* " + column.Header } : column).ToList();
+        var bytes = Workbook(workbookColumns, values);
         var read = Assert.Single(RecruitmentDocumentRepository.ReadStandardRosterWorkbook(bytes, new() { ClientId = 4, TemplateId = 6, SourceGroup = "Synthetic", Mode = "Update" }, columns));
         Assert.Equal("CAN-SYN-001", read.ProfileCode); Assert.Equal("000123456789012345", read.Values["bankAccountNo"]); Assert.Equal("12345.67", read.Values["SALARY:BASIC"]);
         Assert.All(new[] { "0000", "0001", "0002", "0006", "0008", "0009" }, code => Assert.Contains(columns, c => c.Infotype == code));
         Assert.Equal(columns.Count, read.Values.Count);
         Assert.DoesNotContain(columns, c => c.Key is "rowAction" or "changeReason" or "salaryStructureId" or "active");
+        read.Values = RecruitmentDocumentRepository.NormalizeStandardRosterValues(read.Values, columns);
+        var stored = RecruitmentDocumentRepository.StandardStoredMasterInputs([], read, new Employee { FirstName = "Synthetic" }, null);
+        var prepared = LayoutDocumentPdfService.PrepareValues(layout, stored, true, out var missing);
+        Assert.Empty(missing);
+        Assert.Equal("Southern Office", prepared["branch"]);
+        Assert.Equal("Tamil Nadu", prepared["workState"]);
     }
 
     [Fact]

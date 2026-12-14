@@ -46,7 +46,11 @@ public sealed partial class RecruitmentDocumentRepository
             foreach (var row in preview.Rows)
             {
                 if (row.Action == "Unchanged") { result.Unchanged++; result.Items.Add(row); continue; }
-                if (row.Action == "Skip" || !selected.Contains(row.SourceRow)) { row.Action = "Skip"; if (row.Reason.Length == 0) row.Reason = "Not selected for this upload."; result.Skipped++; result.Items.Add(row); continue; }
+                if (row.Action == "Skip" || !selected.Contains(row.SourceRow))
+                {
+                    if (row.Action != "Skip" || row.Reason.Length == 0) row.Reason = "Not selected for this upload.";
+                    row.Action = "Skip"; result.Skipped++; result.Items.Add(row); continue;
+                }
                 try
                 {
                     var existing = row.RosterId.HasValue ? context.Rows.Single(r => r.Id == row.RosterId) : null;

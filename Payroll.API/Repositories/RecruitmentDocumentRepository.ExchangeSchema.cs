@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using Payroll.API.Models;
+using Payroll.API.Services;
 
 namespace Payroll.API.Repositories;
 
@@ -48,6 +49,42 @@ public sealed partial class RecruitmentDocumentRepository
         new("annualCtc", "Approved Annual CTC INR/year [annualCtc]", "0008", "money", Description: "Approved annual amount in INR. Enter it when the offer does not have a client-approved monthly remuneration conversion."),
         new("revision", "Record Version [revision]", "Identity", ReadOnly: true, Description: "Keep the downloaded version unchanged. Stale rows are skipped for review.")
     ];
+
+    internal static void AddRequiredOfferColumns(List<RosterExchangeColumn> columns, RecruitmentDocumentLayout layout, bool annualizeRemuneration)
+    {
+        var required = new HashSet<string>(["candidateEmail", "joiningDate", "workLocation"], StringComparer.OrdinalIgnoreCase);
+        if (!annualizeRemuneration) required.Add("annualCtc");
+        var suppliedBySystem = new HashSet<string>(["candidateCode", "clientName", "organizationName", "offerNumber", "offerDate",
+            "salaryStructureId", "salaryComponentsJson", "standardTemplateVersion", "active"], StringComparer.OrdinalIgnoreCase);
+        var inputs = layout.Inputs.Where(field => field.Required && (string.IsNullOrWhiteSpace(field.DefaultValue)
+            || field.EmptyValues.Contains(field.DefaultValue.Trim(), StringComparer.OrdinalIgnoreCase))).ToList();
+        var grossEntered = inputs.Any(field => field.Key.Equals("monthlyGross", StringComparison.OrdinalIgnoreCase));
+        foreach (var field in inputs)
+        {
+            if (suppliedBySystem.Contains(field.Key) || grossEntered && field.Key.Equals("salaryInWords", StringComparison.OrdinalIgnoreCase)) continue;
+            var sourceKey = LayoutDocumentPdfService.WorkLocationInputSource(field.Key) ?? (field.Key.ToLowerInvariant() switch
+            {
+                "candidatename" => "firstName",
+                "joblocation" or "worklocationname" or "institutename" or "institutionname" or "institutionshortname" => "workLocation",
+                "instituteaddress" or "institutionaddress" => "workLocationAddress",
+                "city" or "institutionlocation" => "workLocationCity",
+                "state" => "workLocationState",
+                "reportingmanageruserid" => "reportingManagerEmail",
+                "monthlybasic" when columns.Any(column => column.Key == "SALARY:BASIC") => "SALARY:BASIC",
+                _ => field.Key
+            });
+            if (columns.Any(column => column.Key.Equals(sourceKey, StringComparison.OrdinalIgnoreCase)))
+                required.Add(sourceKey);
+            else
+            {
+                var key = "OFFER:" + field.Key;
+                var label = field.Label.Length > 0 ? field.Label : field.Key;
+                columns.Add(new(key, $"{label} [{key}]", "Offer", field.Type, RequiredForOffer: true));
+            }
+        }
+        for (var i = 0; i < columns.Count; i++)
+            if (required.Contains(columns[i].Key)) columns[i] = columns[i] with { RequiredForOffer = true };
+    }
 
     // This exchange collects master inputs. Payroll formulas and client-specific
     // salary catalogs belong to salary templates, not this employee workbook.

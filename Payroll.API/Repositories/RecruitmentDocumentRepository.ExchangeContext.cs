@@ -21,6 +21,8 @@ public sealed partial class RecruitmentDocumentRepository
     private sealed class StandardContext
     {
         public RosterExchangeTemplate Template { get; set; } = new();
+        public RecruitmentDocumentLayout OfferLayout { get; set; } = new();
+        public string OrganizationName { get; set; } = "";
         public List<RecruitmentDocumentRosterRow> Rows { get; set; } = [];
         public Dictionary<int, Employee> Employees { get; set; } = [];
         public List<WorkflowApprover> Managers { get; set; } = [];
@@ -51,8 +53,10 @@ public sealed partial class RecruitmentDocumentRepository
         StandardAccess(settings, user);
         var clientName = await db.QuerySingleOrDefaultAsync<string>("SELECT Name FROM clients WHERE Id=@ClientId AND IsActive=TRUE", settings)
             ?? throw new InvalidOperationException("Select an active client.");
-        _ = await TemplateAsync(db, settings.ClientId, settings.TemplateId);
-        var context = new StandardContext();
+        var template = await TemplateAsync(db, settings.ClientId, settings.TemplateId);
+        var context = new StandardContext { OfferLayout = LayoutDocumentPdfService.Parse(template.BodyTemplate) };
+        if (readingWorkbook && context.OfferLayout.Inputs.Any(field => field.Key.Equals("organizationName", StringComparison.OrdinalIgnoreCase)))
+            context.OrganizationName = await db.ExecuteScalarAsync<string>("SELECT Name FROM organizations ORDER BY Id LIMIT 1") ?? "";
         context.AllowedLocations = (await RecruitmentAccessScope.WorkLocationsAsync(db, user, settings.ClientId)).Select(l => l.Id).ToHashSet();
         context.Locations = (await db.QueryAsync<WorkLocation>("SELECT * FROM worklocations WHERE ClientId=@ClientId", settings)).ToList();
         var allRows = (await db.QueryAsync<RecruitmentDocumentRosterRow>(RosterJoiningRowsSql.Replace("r.TemplateId,r.WorkLocationId", "r.TemplateId,r.SourceGroup,r.WorkLocationId")
@@ -97,6 +101,7 @@ public sealed partial class RecruitmentDocumentRepository
             var key = OfferWorkbookComponentPrefix + component.Id;
             columns.Add(new(key, $"{component.Name} INR/month [{key}]", "Offer", "money", Description: "Monthly amount shown in the offer salary breakdown."));
         }
+        AddRequiredOfferColumns(columns, context.OfferLayout, AnnualizeRosterRemuneration(configuration, settings.ClientId));
         columns.Add(revision);
         context.Template = new() { ClientId = settings.ClientId, ClientName = clientName, TemplateId = settings.TemplateId, SourceGroup = settings.SourceGroup, Columns = columns, ImportBatches = groups };
         foreach (var row in context.Rows)

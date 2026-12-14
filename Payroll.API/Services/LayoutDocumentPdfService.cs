@@ -118,6 +118,13 @@ public sealed class LayoutDocumentPdfService
     public static bool HasSignatureSlot(RecruitmentDocumentLayout layout) => layout.Header.Concat(layout.Footer).Any(e => e.Kind == "signature" || e.Kind == "text" && IsSignaturePlaceholder(e))
         || layout.Sections.Any(section => section.Elements.Any(e => e.Kind == "signature" || e.Kind == "text" && IsSignaturePlaceholder(e)) || section.Blocks.Any(block => block.Kind == "signature" || block.Kind == "paragraph" && IsSignaturePlaceholder(block)));
 
+    internal static string? WorkLocationInputSource(string key) => key.ToLowerInvariant() switch
+    {
+        "workstate" => "workLocationState",
+        "workcity" => "workLocationCity",
+        _ => null
+    };
+
     public static Dictionary<string, string> PrepareValues(RecruitmentDocumentLayout layout, IReadOnlyDictionary<string, string> input, bool requireAll, out List<string> missing)
     {
         var values = new Dictionary<string, string>(input, StringComparer.OrdinalIgnoreCase);
@@ -126,6 +133,8 @@ public sealed class LayoutDocumentPdfService
         foreach (var f in layout.Inputs)
         {
             var raw = values.GetValueOrDefault(f.Key, f.DefaultValue)?.Trim() ?? "";
+            if (raw.Length == 0 && WorkLocationInputSource(f.Key) is { } source)
+                raw = values.GetValueOrDefault(source, "").Trim();
             if (f.EmptyValues.Contains(raw, StringComparer.OrdinalIgnoreCase)) raw = "";
             if (raw.Length == 0)
             {

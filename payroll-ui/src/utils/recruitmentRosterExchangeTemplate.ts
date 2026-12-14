@@ -10,16 +10,17 @@ export function standardRosterCell(column: RosterExchangeColumn, text: string): 
 export function standardRosterSheets(template: RosterExchangeTemplate, mode: RosterExchangeMode): XlsxSheet[] {
   const rows = mode === 'Update' ? template.rows : [{} as Record<string, string>]
   const columns = mode === 'Update' ? template.columns : template.columns.filter(column => column.key !== 'employeeCode')
+  const headers = columns.map(column => `${column.requiredOnInsert || column.requiredForOffer || (mode === 'Update' && column.key === 'profileCode') ? '* ' : ''}${column.header}`)
   const reference = '__FREVO_TEMPLATE__:' + JSON.stringify({ version: template.version, clientId: template.clientId, templateId: template.templateId, importBatch: template.sourceGroup })
   const plainCell = (column: RosterExchangeColumn, value: string): XlsxCell => {
     const cell = standardRosterCell(column, value)
     return typeof cell === 'object' && cell.style === 'operand' ? { ...cell, style: undefined } : cell
   }
   return [
-    { name: 'Employees', rows: [[...columns.map(c => ({ value: c.header, type: 'text' as const, style: 'text' as const })), { value: reference, type: 'text' }],
+    { name: 'Employees', rows: [[...headers.map(value => ({ value, type: 'text' as const, style: 'text' as const })), { value: reference, type: 'text' }],
       ...rows.map(row => [...columns.map(c => plainCell(c, row[c.key] ?? '')), ''])],
       hiddenColumns: [...columns.flatMap((c, i) => c.key === 'revision' ? [i] : []), columns.length],
-      freezeRows: 1, freezeColumns: 5, columnWidths: [...columns.map(c => Math.min(54, Math.max(18, c.header.length + 2))), 10] },
+      freezeRows: 1, freezeColumns: 5, columnWidths: [...headers.map(header => Math.min(54, Math.max(18, header.length + 2))), 10] },
   ]
 }
 
