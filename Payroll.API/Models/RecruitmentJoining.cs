@@ -5,8 +5,8 @@ public sealed class RecruitmentJoiningSelection
     public int ClientId { get; set; }
     public List<long> OfferIds { get; set; } = [];
     public List<long> RosterRowIds { get; set; } = [];
-    // Explicit Employee Master intake. Importing a released letter does not
-    // attest candidate acceptance or create a candidate signature.
+    // Enable portal access for new employees on the bulk ESS intake path.
+    // Both intake paths require recorded acceptance of the current offer.
     public bool ImportReleasedForEss { get; set; }
 }
 

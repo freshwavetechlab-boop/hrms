@@ -37,11 +37,10 @@ public sealed class RecruitmentRosterJoiningTests
         Assert.Equal("Released", projected.OfferStatus); Assert.Equal("Imported", projected.ImportStatus); Assert.Equal("SYN-EMP", projected.EmployeeCode);
         Assert.Equal(120000, projected.OfferedCtc); // Never multiply monthly emoluments into guessed CTC.
         row.EmployeeId = null; row.EmployeeCode = "";
-        Assert.Equal("Review", RecruitmentDocumentRepository.RosterJoiningProjection(row, "Synthetic client", 81, false).ImportStatus);
+        var pending = RecruitmentDocumentRepository.RosterJoiningProjection(row, "Synthetic client", 81, false);
+        Assert.Equal("Pending acceptance", pending.ImportStatus);
+        Assert.Contains("Record candidate acceptance", pending.Issue);
         Assert.Equal("Ready", RecruitmentDocumentRepository.RosterJoiningProjection(row, "Synthetic client", 81, true).ImportStatus);
-        var simple = RecruitmentDocumentRepository.RosterJoiningProjection(row, "Synthetic client", 81, false, importReleasedForEss: true);
-        Assert.Equal("Ready", simple.ImportStatus); Assert.Empty(simple.Issue);
-        Assert.False(simple.AcceptanceRecorded); Assert.Equal("Released", simple.OfferStatus);
     }
 
     [Fact]
@@ -116,14 +115,17 @@ public sealed class RecruitmentRosterJoiningTests
         var simpleCandidate = await db.ExecuteScalarAsync<long>("INSERT INTO recruitment_candidates(CandidateCode,ClientId,FirstName,LastName,Email,Phone,PreferredLocationsJson,CreatedByUserId) VALUES(@Code,@ClientId,'Simple','Joiner',@Email,'','[]',1);SELECT LAST_INSERT_ID();", new { Code = "SIMPLE-" + token, ClientId = client, Email = token + "simple@example.invalid" });
         var simpleRoster = await db.ExecuteScalarAsync<long>("INSERT INTO recruitment_document_roster(ClientId,CandidateId,TemplateId,WorkLocationId,SourceGroup,SourceFileName,SourceFileHash,SourceSheetName,SourceRow,TemplateHash,ValuesJson,SourceValuesJson,CreatedByUserId,UpdatedByUserId) VALUES(@ClientId,@CandidateId,@TemplateId,@Location,'Synthetic','synthetic.xlsx',@Hash,'Employees',2,@Hash,@Json,@Json,1,1);SELECT LAST_INSERT_ID();", new { ClientId = client, CandidateId = simpleCandidate, TemplateId = template, Location = location, Hash = new string('a', 64), Json = values });
         await repository.ReleaseAsync(client, simpleRoster, false, user);
-        Assert.Equal("Review", (await repository.GetRosterJoiningCandidatesAsync(client, user)).Single(row => row.SourceId == simpleRoster).ImportStatus);
-        Assert.Equal("Ready", (await repository.GetRosterJoiningCandidatesAsync(client, user, true)).Single(row => row.SourceId == simpleRoster).ImportStatus);
+        Assert.Equal("Pending acceptance", (await repository.GetRosterJoiningCandidatesAsync(client, user)).Single(row => row.SourceId == simpleRoster).ImportStatus);
+        var earlyImport = await repository.ImportSelectedRosterJoiningCandidatesAsync(client, [simpleRoster], employeeOnly, true);
+        Assert.Equal(0, earlyImport.Imported);
+        Assert.Contains("Record candidate acceptance", Assert.Single(earlyImport.Items).Message);
+        Assert.Equal(1, (await repository.AcceptSelectedRosterOffersAsync(client, [simpleRoster], user)).Accepted);
         var simpleImport = await repository.ImportSelectedRosterJoiningCandidatesAsync(client, [simpleRoster, long.MaxValue], employeeOnly, true);
         Assert.Equal(1, simpleImport.Imported); Assert.Equal(1, simpleImport.Review);
         var simpleEmployeeId = Assert.Single(simpleImport.Items, row => row.Status == "Imported").EmployeeId;
         Assert.True(await db.ExecuteScalarAsync<bool>("SELECT PortalAccess FROM employees WHERE Id=@Id", new { Id = simpleEmployeeId }));
-        Assert.Equal(0, await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM recruitment_document_roster_audit WHERE RosterId=@Id AND Action='Candidate acceptance recorded'", new { Id = simpleRoster }));
-        Assert.False((await repository.GetRosterJoiningCandidatesAsync(client, user, true)).Single(row => row.SourceId == simpleRoster).AcceptanceRecorded);
+        Assert.Equal(1, await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM recruitment_document_roster_audit WHERE RosterId=@Id AND Action='Candidate acceptance recorded'", new { Id = simpleRoster }));
+        Assert.True((await repository.GetRosterJoiningCandidatesAsync(client, user)).Single(row => row.SourceId == simpleRoster).AcceptanceRecorded);
         Assert.Equal(1, (await repository.ImportSelectedRosterJoiningCandidatesAsync(client, [simpleRoster], employeeOnly, true)).AlreadyImported);
         Assert.Equal(2, await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM employees WHERE ClientId=@Client", new { Client = client }));
     }

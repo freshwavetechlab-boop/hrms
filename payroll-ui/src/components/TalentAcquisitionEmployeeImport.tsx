@@ -3,15 +3,16 @@ import { Alert, Button, Modal, Space, Tag } from 'antd'
 import { ImportOutlined, ReloadOutlined } from '@ant-design/icons'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useAuthSession } from './AuthGate'
-import { clearOnboardingSelection, readOnboardingSelection, releasedForEmployeeMaster, saveOnboardingSelection } from '../utils/employeeOnboardingSelection'
+import { acceptedForEmployeeMaster, clearOnboardingSelection, readOnboardingSelection, saveOnboardingSelection } from '../utils/employeeOnboardingSelection'
 import DataTable, { type Column } from './DataTable'
+import { approvedCtcColumn } from './RecruitmentOfferCtc'
 import { getRecruitmentJoiningCandidates, importRecruitmentJoiningCandidates, type RecruitmentJoiningCandidate, type RecruitmentJoiningImportResult } from '../services/recruitmentJoiningService'
 import './TalentAcquisitionEmployeeImport.css'
 
 type Props = { clientId: number; clientName: string; onImported: () => Promise<void>;
   launch?: { request: number; rowKeys: string[] }; showLauncher?: boolean; onClosed?: () => void;
   onImportResult?: (result: RecruitmentJoiningImportResult) => void }
-const ready = (row: RecruitmentJoiningCandidate, clientId: number) => releasedForEmployeeMaster(row, clientId) && row.importStatus === 'Ready'
+const ready = (row: RecruitmentJoiningCandidate, clientId: number) => acceptedForEmployeeMaster(row, clientId) && row.importStatus === 'Ready'
 const date = (value: string) => value ? value.slice(0, 10).split('-').reverse().join('/') : 'Not supplied'
 
 export default function TalentAcquisitionEmployeeImport({ clientId, clientName, onImported, launch, showLauncher = true, onClosed, onImportResult }: Props) {
@@ -41,7 +42,7 @@ export default function TalentAcquisitionEmployeeImport({ clientId, clientName, 
     void getRecruitmentJoiningCandidates(clientId, true).then(response => {
       if (token !== generation.current) return
       if (!response.ok) { setError(response.error || 'Unable to load candidates from Talent Acquisition.'); return }
-      const scoped = response.data.filter(row => row.clientId === clientId && (releasedForEmployeeMaster(row, clientId) || row.importStatus === 'Imported'))
+      const scoped = response.data.filter(row => row.clientId === clientId)
       const prior = readOnboardingSelection(sessionStorage, actorId, clientId, 'offers')
       setRows(scoped); setVisibleRows(scoped); setSelected(scoped.filter(row => ready(row, clientId) && (prior === null || prior.includes(row.rowKey))).map(row => row.rowKey))
     }).catch(failure => { if (token === generation.current) setError(failure instanceof Error ? failure.message : 'Unable to load joining candidates.') })
@@ -60,8 +61,8 @@ export default function TalentAcquisitionEmployeeImport({ clientId, clientName, 
     { key: 'candidateName', label: 'Candidate', render: row => <><strong>{row.candidateName}</strong><small>{row.candidateCode}</small></> },
     { key: 'positionTitle', label: 'Position' }, { key: 'jobLocation', label: 'Location' },
     { key: 'proposedJoiningDate', label: 'Joining date', render: row => date(row.proposedJoiningDate) },
-    { key: 'offeredCtc', label: 'Annual CTC', render: row => `${row.currency || 'INR'} ${Number(row.offeredCtc || 0).toLocaleString('en-IN')}` },
-    { key: 'importStatus', label: 'Employee Master', render: row => <Tag color={row.employeeId ? 'green' : row.importStatus === 'Review' ? 'orange' : 'blue'}>{row.employeeId ? 'Already imported' : row.importStatus}</Tag> },
+    { ...approvedCtcColumn<RecruitmentJoiningCandidate>(row => row.offerStatus), label: 'Offer pay' },
+    { key: 'importStatus', label: 'Employee Master', render: row => <Tag color={row.employeeId ? 'green' : row.importStatus === 'Ready' ? 'blue' : 'orange'}>{row.employeeId ? 'Already imported' : row.importStatus}</Tag> },
     { key: 'employeeCode', label: 'Employee code' }, { key: 'issue', label: 'Details', wrap: true },
   ], [])
   const importSelected = async () => {
@@ -98,7 +99,7 @@ export default function TalentAcquisitionEmployeeImport({ clientId, clientName, 
     {showLauncher && <Button className="talent-import-launcher" icon={<ImportOutlined aria-hidden />} disabled={!clientId || busy} title={!clientId ? 'Select a client first.' : undefined} onClick={() => setOpen(true)}>Import selected from Talent Acquisition</Button>}
     <Modal open={open} title="Import selected from Talent Acquisition" width={1180} className="talent-employee-import-modal" maskClosable={!busy} closable={!busy} onCancel={() => { if (!busy) { setOpen(false); onClosed?.() } }} footer={<Space wrap><Button disabled={busy} onClick={() => { setOpen(false); onClosed?.() }}>Close</Button><Button type="primary" icon={<ImportOutlined />} loading={busy} disabled={loading || !selectedRows.length} onClick={() => void importSelected()}>Import selected ({selectedRows.length})</Button></Space>}>
       <div className="talent-employee-import-context"><strong>{clientName}</strong><span>{rows.filter(row => ready(row, clientId)).length} ready · {rows.filter(row => !!row.employeeId).length} imported</span></div>
-      <p className="talent-employee-import-note">Select released offer letters to create Employee Master records for ESS. Candidate acceptance stays separate; importing does not mark an offer accepted. Existing employees are reused.</p>
+      <p className="talent-employee-import-note">Record the candidate’s acceptance in Offers &amp; Pre-boarding before importing. New employees get their code on import. Existing employees keep their code.</p>
       {error && <Alert type="error" showIcon message={error} />}
       {result && <Alert type={result.review ? 'warning' : 'success'} showIcon message={`${result.imported} imported · ${result.alreadyImported} already imported${result.review ? ` · ${result.review} need review` : ''}`} description={<Space direction="vertical"><span>{result.review ? 'The Details column shows each item needing attention. Successful imports are kept.' : 'Employee Master has been refreshed.'}</span>{result.items.some(item => item.status !== 'Review' && item.employeeId) && session?.user.permissions.some(permission => ['security.manage', 'client.users.manage'].includes(permission)) && <Button type="primary" onClick={() => navigate(`/security/users?clientId=${clientId}&provision=1`)}>Create ESS logins for these employees</Button>}</Space>} />}
       <div className="talent-employee-import-controls"><Space wrap><Button size="small" disabled={loading || busy || !eligibleVisible.length} onClick={() => setSelected(current => [...new Set([...current, ...eligibleVisible.map(row => row.rowKey)])])}>Select all matching</Button><Button size="small" disabled={busy || !selected.length} onClick={() => setSelected([])}>Clear selection</Button><span>{selectedRows.length} selected</span></Space><Button icon={<ReloadOutlined />} size="small" disabled={busy} loading={loading} onClick={() => setRevision(value => value + 1)}>Refresh</Button></div>

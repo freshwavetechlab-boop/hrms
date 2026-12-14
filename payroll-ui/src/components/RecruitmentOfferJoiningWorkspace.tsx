@@ -3,7 +3,7 @@ import { Alert, Button, Checkbox, Modal, Segmented, Space, Tag } from 'antd'
 import { CheckCircleOutlined, MailOutlined, SyncOutlined, UserAddOutlined } from '@ant-design/icons'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useAuthSession } from './AuthGate'
-import { releasedForEmployeeMaster, saveOnboardingSelection } from '../utils/employeeOnboardingSelection'
+import { acceptedForEmployeeMaster, saveOnboardingSelection } from '../utils/employeeOnboardingSelection'
 import type { Column } from './DataTable'
 import RecruitmentRecordList from './RecruitmentRecordList'
 import { approvedCtcColumn } from './RecruitmentOfferCtc'
@@ -88,7 +88,7 @@ export default function RecruitmentOfferJoiningWorkspace({ clientId, offers, off
   const selection = useMemo(() => joiningAcceptanceSelection(records, selected, visible, clientId), [records, selected, visible, clientId])
   const selectedCount = selection.offerIds.length + selection.rosterRowIds.length
   const paneRecords = linkedEmployeeId || pane === 'joining' ? joining : released
-  const importSelection = paneRecords.filter(row => selected.includes(row.id) && visible.includes(row.id) && releasedForEmployeeMaster(row, clientId))
+  const importSelection = paneRecords.filter(row => selected.includes(row.id) && visible.includes(row.id) && acceptedForEmployeeMaster(row, clientId))
   const linkedSelectionCount = released.filter(row => row.importStatus === 'Imported' && visible.includes(row.id) && selected.includes(row.id)).length
   const joiningTask = useRecruitmentAgenticTask({
     id: 'joining', clientId, ready: canAccept && !!clientId && !loading && !busy,
@@ -135,19 +135,19 @@ export default function RecruitmentOfferJoiningWorkspace({ clientId, offers, off
       const response = await getRecruitmentJoiningCandidates(clientId, true)
       if (activeScope.current !== clientId) return
       if (!response.ok) throw new Error(response.error || 'Unable to load released employee-list offers. Please retry.')
-      const candidates = joiningRecords(response.data || [], clientId).filter(row => releasedForEmployeeMaster(row, clientId) && row.importStatus === 'Ready')
-      if (!candidates.length) throw new Error('No current released offers are ready for Employee Master import.')
+      const candidates = joiningRecords(response.data || [], clientId).filter(row => acceptedForEmployeeMaster(row, clientId) && row.importStatus === 'Ready')
+      if (!candidates.length) throw new Error('No accepted offers are ready for Employee Master import. Record candidate acceptance first.')
       const preferred = candidates.find(row => context.rosterId && row.sourceType === 'Roster' && (row.rosterRowId || row.sourceId) === context.rosterId)
         || candidates.find(row => context.offerId && row.sourceType === 'Offer' && row.offerId === context.offerId)
       const chosen = await rosterOnboardingTask.choose({
-        title: 'Which released employee list would you like to onboard?',
+        title: 'Which accepted offers would you like to import into Employee Master?',
         description: 'Review the selected offer in the existing Employee Master import. You can adjust the selection there before importing.',
         choices: [{ value: 'all', label: `Review all ready offers (${candidates.length})` }, ...candidates.map(row => ({ value: row.id, label: `${row.candidateName} · ${row.offerNumber || row.candidateCode}`, description: row.jobLocation }))],
         initialValue: preferred?.id,
       })
       if (chosen == null || activeScope.current !== clientId) return
       const keys = chosen === 'all' ? candidates.map(row => row.id) : candidates.filter(row => row.id === chosen).map(row => row.id)
-      if (!keys.length) throw new Error('No current released offers are ready for Employee Master import.')
+      if (!keys.length) throw new Error('Select an accepted offer to import into Employee Master.')
       setAgenticImport(current => ({ request: (current?.request || 0) + 1, rowKeys: keys }))
     },
   })
@@ -206,11 +206,11 @@ export default function RecruitmentOfferJoiningWorkspace({ clientId, offers, off
   const awaitingAcceptance = currentPane === 'released'
   const canSelectRecords = canImport || awaitingAcceptance && canAccept
   const canSelectRow = (row: JoiningRecord) => !loading && !busy
-    && (awaitingAcceptance && canAccept || canImport && releasedForEmployeeMaster(row, clientId))
+    && (awaitingAcceptance && canAccept || canImport && acceptedForEmployeeMaster(row, clientId))
   return <section className="recruitment-offer-joining-workspace">
     <PageHeaderPortal slot="recruitment-page-controls"><div className="offer-joining-header-actions">
       {currentPane === 'released' && canAccept && <Button className="offer-header-action offer-header-action--accept" icon={<CheckCircleOutlined />} disabled={!selectedCount || loading} loading={busy} onClick={() => void accept()}>Mark selected accepted ({selectedCount})</Button>}
-      {!isOffersList && canImport && <Button className="offer-header-action offer-header-action--import" icon={<UserAddOutlined />} disabled={!importSelection.length || loading || busy} onClick={importIntoMaster}>Import unlinked to Employee Master ({importSelection.length})</Button>}
+      {!isOffersList && canImport && <Button className="offer-header-action offer-header-action--import" icon={<UserAddOutlined />} disabled={!importSelection.length || loading || busy} onClick={importIntoMaster}>Import accepted into Employee Master ({importSelection.length})</Button>}
       <Button className="offer-header-action offer-header-action--refresh" icon={<SyncOutlined />} disabled={busy} loading={loading} onClick={() => void Promise.all([refresh(), onChanged()])}>Refresh</Button>
     </div></PageHeaderPortal>
     <Segmented className="recruitment-offer-joining-tabs" aria-label="Offer and joining lists" value={currentPane} disabled={busy} options={[

@@ -5,7 +5,7 @@ import ts from 'typescript'
 
 const exports = {}
 new Function('exports', ts.transpileModule(readFileSync(new URL('../src/utils/employeeOnboardingSelection.ts', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText)(exports)
-const { saveOnboardingSelection, readOnboardingSelection, clearOnboardingSelection, releasedForEmployeeMaster, createdEmployeeCredentials } = exports
+const { saveOnboardingSelection, readOnboardingSelection, clearOnboardingSelection, acceptedForEmployeeMaster, createdEmployeeCredentials } = exports
 const storage = () => { const rows = new Map(); return { rows, getItem: key => rows.get(key) ?? null, setItem: (key, value) => rows.set(key, value), removeItem: key => rows.delete(key) } }
 
 test('offer and roster identities survive handoff without cross-client, cross-user or step mixing', () => {
@@ -31,16 +31,15 @@ test('invalid scope, malformed storage and unavailable session storage never aut
   assert.doesNotThrow(() => saveOnboardingSelection(unavailable, 10, 55, 'offers', ['offer:1']))
   assert.equal(readOnboardingSelection(unavailable, 10, 55, 'offers'), null)
 })
-test('released letters can be imported without recording acceptance; draft, imported and other-client rows cannot', () => {
-  const row = { clientId: 55, sourceType: 'Offer', offerStatus: 'Released', acceptanceRecorded: false, importStatus: 'Ready', employeeId: null }
-  assert.equal(releasedForEmployeeMaster(row, 55), true)
-  assert.equal(releasedForEmployeeMaster({ ...row, sourceType: 'Roster' }, 55), true)
-  assert.equal(releasedForEmployeeMaster({ ...row, offerStatus: 'Accepted', acceptanceRecorded: true }, 55), true)
-  assert.equal(releasedForEmployeeMaster({ ...row, offerStatus: 'Draft' }, 55), false)
-  assert.equal(releasedForEmployeeMaster({ ...row, employeeId: 3 }, 55), false)
-  assert.equal(releasedForEmployeeMaster({ ...row, importStatus: 'Imported' }, 55), false)
-  assert.equal(releasedForEmployeeMaster(row, 56), false)
-  assert.equal(row.acceptanceRecorded, false)
+test('Employee Master selection requires recorded acceptance and an unlinked offer in the selected client', () => {
+  const row = { clientId: 55, sourceType: 'Offer', offerStatus: 'Accepted', acceptanceRecorded: true, importStatus: 'Ready', employeeId: null }
+  assert.equal(acceptedForEmployeeMaster(row, 55), true)
+  assert.equal(acceptedForEmployeeMaster({ ...row, sourceType: 'Roster' }, 55), true)
+  assert.equal(acceptedForEmployeeMaster({ ...row, offerStatus: 'Released', acceptanceRecorded: false }, 55), false)
+  assert.equal(acceptedForEmployeeMaster({ ...row, offerStatus: 'Draft', acceptanceRecorded: false }, 55), false)
+  assert.equal(acceptedForEmployeeMaster({ ...row, employeeId: 3 }, 55), false)
+  assert.equal(acceptedForEmployeeMaster({ ...row, importStatus: 'Imported' }, 55), false)
+  assert.equal(acceptedForEmployeeMaster(row, 56), false)
 })
 test('credential export includes only created accounts and actual per-row passwords, never skipped-account passwords', () => {
   const response = { temporaryPassword: 'Batch-Temporary', results: [

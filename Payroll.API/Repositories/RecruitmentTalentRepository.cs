@@ -2736,7 +2736,7 @@ Remarks=@Remarks,UpdatedAt=UTC_TIMESTAMP() WHERE Id=@Id", new { Id = id, Status 
             return existing?.ClientId == application.ClientId ? (existing, "") : (null, "Candidate is linked to a missing employee or a different client.");
         }
         var acceptedOffer = await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM recruitment_offers WHERE ApplicationId=@Id AND Status='Accepted'", new { Id = applicationId });
-        if (!importReleasedForEss && acceptedOffer == 0) return (null, "Accept the candidate offer before converting the profile to an employee.");
+        if (acceptedOffer == 0) return (null, "Accept the candidate offer before converting the profile to an employee.");
         if (!importReleasedForEss && (await ResolveSigningSettingsAsync(db, application.ClientId)).Enabled)
         {
             var joiningError = await RecruitmentCandidateJourneyGate.JoiningAsync(db, applicationId);
@@ -2751,11 +2751,11 @@ Remarks=@Remarks,UpdatedAt=UTC_TIMESTAMP() WHERE Id=@Id", new { Id = id, Status 
         await EmployeeRepository.PrepareRecruitmentSaveAsync(db);
         await using var tx = await db.BeginTransactionAsync();
         await db.ExecuteScalarAsync<int>("SELECT Id FROM clients WHERE Id=@ClientId FOR UPDATE", new { application.ClientId }, tx);
-        if (importReleasedForEss)
+        if (selectedOfferId.HasValue)
         {
             var latest = await db.QueryFirstOrDefaultAsync<RecruitmentOffer>("SELECT * FROM recruitment_offers WHERE ApplicationId=@Id AND ClientId=@ClientId ORDER BY Id DESC LIMIT 1 FOR UPDATE", new { Id = applicationId, application.ClientId }, tx);
-            if (latest?.Id != selectedOfferId || latest.Status is not ("Accepted" or "Released" or "Pending Candidate"))
-                return (null, "The released offer changed or was superseded. Refresh the list before importing.");
+            if (latest?.Id != selectedOfferId || latest.Status != "Accepted")
+                return (null, "The accepted offer changed or was superseded. Refresh the list before importing.");
             if (latest.ProposedJoiningDate.Date != DateTime.Parse(request.DateOfJoining, CultureInfo.InvariantCulture).Date || latest.OfferedCtc != request.AnnualCtc)
                 return (null, "The released offer details changed. Refresh the list before importing.");
             if (!await db.ExecuteScalarAsync<bool>("SELECT IsActive FROM clients WHERE Id=@Id", new { Id = application.ClientId }, tx))

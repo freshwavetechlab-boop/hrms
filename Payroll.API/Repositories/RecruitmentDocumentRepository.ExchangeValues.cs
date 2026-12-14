@@ -23,11 +23,16 @@ public sealed partial class RecruitmentDocumentRepository
             else if (column.Type is "money" or "amount")
             {
                 var precision = column.Type == "amount" ? 4 : 2;
-                if (!decimal.TryParse(value.Replace(",", ""), NumberStyles.Number, CultureInfo.InvariantCulture, out var amount)
-                    || Math.Abs(amount) > 999999999999.99m || decimal.Round(amount, precision) != amount
+                var isAnnualCtc = column.Key == "annualCtc";
+                var number = value.Replace(",", "");
+                // Drop extra Excel precision before parsing can round it into the next rupee.
+                if (isAnnualCtc) number = Regex.Replace(number, @"^(\+?[0-9]+)\.[0-9]+(?:\s*\+)?$", "$1");
+                if (!decimal.TryParse(number, NumberStyles.Number, CultureInfo.InvariantCulture, out var amount)
+                    || Math.Abs(amount) > 999999999999.99m || !isAnnualCtc && decimal.Round(amount, precision) != amount
                     || column.Type == "money" && amount < 0)
-                    throw new InvalidOperationException($"{column.Header}: enter a valid amount with at most {precision} decimal places.");
-                value = amount.ToString(CultureInfo.InvariantCulture);
+                    throw new InvalidOperationException(isAnnualCtc ? $"{column.Header}: enter a valid amount."
+                        : $"{column.Header}: enter a valid amount with at most {precision} decimal places.");
+                value = (isAnnualCtc ? decimal.Truncate(amount) : amount).ToString(CultureInfo.InvariantCulture);
             }
             else if (column.Type == "integer" && (!int.TryParse(value, out var id) || id < 0))
                 throw new InvalidOperationException($"{column.Header}: enter a valid nonnegative ID.");

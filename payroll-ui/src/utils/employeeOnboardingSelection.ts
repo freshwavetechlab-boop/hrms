@@ -20,9 +20,9 @@ export function readOnboardingSelection(storage: SelectionStorage, actorId: numb
 export function clearOnboardingSelection(storage: SelectionStorage, actorId: number, clientId: number, step: Step) {
   if (validScope(actorId, clientId)) try { storage.removeItem(key(actorId, clientId, step)) } catch { /* Optional navigation convenience only. */ }
 }
-export function releasedForEmployeeMaster(row: RecruitmentJoiningCandidate, clientId: number) {
+export function acceptedForEmployeeMaster(row: RecruitmentJoiningCandidate, clientId: number) {
   return row.clientId === clientId && ['Offer', 'Roster'].includes(row.sourceType) && !row.employeeId && row.importStatus !== 'Imported'
-    && (row.acceptanceRecorded || ['Released', 'Pending Candidate', 'Accepted'].includes(row.offerStatus))
+    && row.acceptanceRecorded
 }
 /** Only freshly created credentials are downloadable. Never infer an existing password. */
 export function createdEmployeeCredentials(response: EmployeeLoginProvisionResponse) {

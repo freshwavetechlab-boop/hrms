@@ -124,7 +124,7 @@ export default function RecruitmentRosterExchangeDrawer({ clientId, templates, e
       </>}
       {includeBreakdown && file && <span>Breakdown amounts come from the salary component columns in the uploaded workbook.</span>}
     </Space>}
-    <div className="document-roster-template-download"><div><strong>{mode === 'Update' ? `1. Download current version (${schema?.rows.length || 0} rows)` : '1. Download the blank standard template'}</strong><p>Fill the single Employees sheet and keep its headers. For updates, keep Profile Code unchanged.</p></div>
+    <div className="document-roster-template-download"><div><strong>{mode === 'Update' ? `1. Download current version (${schema?.rows.length || 0} rows)` : '1. Download the blank standard template'}</strong><p>{mode === 'Update' ? 'Keep the sheet headers and Profile Code unchanged.' : 'Fill the Employees sheet and keep its headers. Employee codes are assigned at Employee Master import.'}</p></div>
       <Button icon={<DownloadOutlined />} loading={loading} disabled={!schema || busy || !!result || !group.trim() || mode === 'Update' && !schema.rows.length || includeBreakdown && !componentIds.length} onClick={() => { if (schema) downloadStandardRosterTemplate({ ...schema, sourceGroup: group.trim() }, mode) }}>{mode === 'Update' ? 'Download current version' : 'Download standard template'}</Button></div>
     {!result && <FileDropZone accept=".xlsx" title="2. Upload the completed standard workbook" hint="Excel .xlsx · up to 10 MB · Employees sheet" fileName={file?.name || ''} onFile={upload => { if (!busy) { setFile(upload); setPreview(null); setSelected([]); setError('') } }} />}
     {(preview || result) && <section ref={review} aria-label="Standard employee import review">

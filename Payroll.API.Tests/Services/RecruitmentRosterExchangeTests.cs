@@ -68,10 +68,13 @@ public sealed class RecruitmentRosterExchangeTests
     public void StandardTemplateDatesAcceptCommonEmployeeWorkbookFormats(string raw, string expected)
         => Assert.Equal(expected, RecruitmentDocumentRepository.NormalizeStandardRosterValues(new Dictionary<string, string> { ["joiningDate"] = raw }, Columns())["joiningDate"]);
 
-    [Fact]
-    public void PayrollOutputsAndOtherClientCatalogEntriesAreNotMasterInputs()
+    [Theory]
+    [InlineData("420000")]
+    [InlineData("4,20,000.99")]
+    [InlineData("420000.999999999999999999999999999999")]
+    public void WorkbookUsesWholeRupeeCtcAndIgnoresOtherClientPayrollOutputs(string annualCtc)
     {
-        var values = RecruitmentDocumentRepository.NormalizeStandardRosterValues(new Dictionary<string, string> { ["firstName"] = "User supplied", ["monthlyGross"] = "35,000", ["annualCtc"] = "420000", ["SALARY:HRA"] = "8000", ["SALARY:C52_DAILY_WAGES"] = "900" }, Columns());
+        var values = RecruitmentDocumentRepository.NormalizeStandardRosterValues(new Dictionary<string, string> { ["firstName"] = "User supplied", ["monthlyGross"] = "35,000", ["annualCtc"] = annualCtc, ["SALARY:HRA"] = "8000", ["SALARY:C52_DAILY_WAGES"] = "900" }, Columns());
         var employee = RecruitmentDocumentRepository.StandardRosterEmployee(null, 4, values, MasterInputs);
         Assert.Empty(employee.SalaryComponents); Assert.Equal(420000, employee.AnnualCtc); Assert.Empty(employee.SalaryStructureId);
         Assert.Equal(2, values.Count); Assert.Equal("User supplied", values["firstName"]);

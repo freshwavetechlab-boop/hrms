@@ -78,7 +78,7 @@ ORDER BY o.ProposedJoiningDate,c.FirstName,o.Id", new { ClientId = clientId, Imp
             row.AcceptanceRecorded = row.OfferStatus == "Accepted";
             if (row.Issue.Length == 0 && row.EmployeeId.HasValue) row.ImportStatus = "Imported";
             else if (row.Issue.Length > 0) row.ImportStatus = "Review";
-            else if (!row.AcceptanceRecorded && !importReleasedForEss) row.ImportStatus = "Pending acceptance";
+            else if (!row.AcceptanceRecorded) row.ImportStatus = "Pending acceptance";
         }
         return await RecruitmentAccessScope.FilterWorkLocationsAsync(db, scoped, permitted, row => row.ClientId, row => row.WorkLocationId);
     }
@@ -105,8 +105,8 @@ ORDER BY o.ProposedJoiningDate,c.FirstName,o.Id", new { ClientId = clientId, Imp
             var item = new RecruitmentJoiningItemResult { OfferId = id, SourceId = id, RowKey = "offer:" + id }; result.Items.Add(item);
             if (!available.TryGetValue(id, out var row)) { item.Message = "This accepted offer is unavailable in the selected client or has been superseded."; continue; }
             item.ApplicationId = row.ApplicationId; item.CandidateName = row.CandidateName;
-            if (!row.AcceptanceRecorded && !request.ImportReleasedForEss) { item.Message = "Record candidate acceptance before importing this offer."; continue; }
             if (row.ImportStatus == "Imported") { item.Status = "Already imported"; item.EmployeeId = row.EmployeeId; item.EmployeeCode = row.EmployeeCode; continue; }
+            if (!row.AcceptanceRecorded) { item.Message = "Record candidate acceptance before importing this offer."; continue; }
             if (row.ImportStatus == "Review") { item.Message = row.Issue; continue; }
             try
             {

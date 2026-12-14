@@ -11,7 +11,7 @@ import type { WorkflowTask } from '../../WorkflowTasks'
 import { candidateAttachmentConfigurations, candidateDocumentGroups } from '../../../utils/candidateAttachmentConfigurations'
 import { attachmentUploadSizeError } from '../../../utils/attachmentUploadSize'
 import { joiningRecords, releasedJoiningRecords, joiningAcceptanceSelection } from '../../../utils/recruitmentJoiningSelection'
-import { releasedForEmployeeMaster } from '../../../utils/employeeOnboardingSelection'
+import { acceptedForEmployeeMaster } from '../../../utils/employeeOnboardingSelection'
 import { mailAddressTokens, offerMailComposeError, candidateMailTemplate } from '../../../utils/recruitmentMailComposer'
 import { parseOfferTermsInput } from '../../../utils/offerTermsInput'
 import { parseImportSourceSheets, selectImportHeader } from '../../../utils/importPreview'
@@ -245,13 +245,13 @@ async function joining(ctx: Ctx, onboarding = false): Promise<InlineWorkflowResu
   const source = await read(ctx, 'Checking released letters and employee links', () => getRecruitmentJoiningCandidates(ctx.clientId, onboarding))
   if (!source) return pending('Joining records could not be checked.')
   const all = joiningRecords(source, ctx.clientId)
-  const eligible = onboarding ? all.filter(row => releasedForEmployeeMaster(row, ctx.clientId)) : releasedJoiningRecords(all)
-  if (!eligible.length) return pending(onboarding ? 'No released records are waiting for Employee Master import.' : 'No released offers are waiting for acceptance.')
+  const eligible = onboarding ? all.filter(row => acceptedForEmployeeMaster(row, ctx.clientId) && row.importStatus === 'Ready') : releasedJoiningRecords(all)
+  if (!eligible.length) return pending(onboarding ? 'No accepted offers are ready for Employee Master import.' : 'No released offers are waiting for acceptance.')
   const mode = await ask<string>(ctx, { kind: 'choice', title: onboarding ? 'Import one person or a group into Employee Master?' : 'Record acceptance for one person or a group?', choices: [{ value: 'single', label: 'One person' }, { value: 'bulk', label: 'Select several people' }, ...(onboarding ? [{ value: 'all', label: 'Review all ready records' }] : [])] })
   const choices = eligible.map(row => ({ value: row.id, label: `${row.candidateName} · ${row.candidateCode} · ${row.sourceType} · ${row.positionTitle}`, description: row.issue || row.jobLocation }))
   let selected: string[] = []
   for (;;) {
-    selected = mode === 'single' ? [await ask<string>(ctx, { kind: 'choice', title: 'Which person?', choices, initialValue: selected[0] })] : await ask<string[]>(ctx, { kind: 'multi', title: onboarding ? 'Which released records should we import?' : 'Which people have actually accepted their offers?', choices, initialValue: selected.length ? selected : mode === 'all' ? eligible.map(row => row.id) : [] })
+    selected = mode === 'single' ? [await ask<string>(ctx, { kind: 'choice', title: 'Which person?', choices, initialValue: selected[0] })] : await ask<string[]>(ctx, { kind: 'multi', title: onboarding ? 'Which accepted offers should we import?' : 'Which people have actually accepted their offers?', choices, initialValue: selected.length ? selected : mode === 'all' ? eligible.map(row => row.id) : [] })
     const chosen = eligible.filter(row => selected.includes(row.id))
     const confirmed = await review(ctx, onboarding ? 'Review the actual Employee Master import' : 'Confirm that these people accepted their offers', chosen.map(row => ({ label: `${row.candidateName} · ${row.candidateCode}`, value: { Source: row.id, Joining: row.proposedJoiningDate, 'Annual CTC': row.offeredCtc, Location: row.jobLocation, Review: row.issue, 'Acceptance recorded': row.acceptanceRecorded } })), onboarding ? 'Import reviewed people' : 'Record selected acceptances')
     if (!confirmed) continue

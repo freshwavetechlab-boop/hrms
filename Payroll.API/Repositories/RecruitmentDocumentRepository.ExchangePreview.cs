@@ -72,8 +72,11 @@ public sealed partial class RecruitmentDocumentRepository
             var existing = MatchStandardRosterProfile(row.ProfileCode, context.Rows);
             try
             {
-                row.Values = NormalizeStandardRosterValues(row.Values, context.Template.Columns);
                 var current = existing is null ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) : context.Current[existing.Id];
+                if (row.Values.TryGetValue("annualCtc", out var suppliedCtc) && current.TryGetValue("annualCtc", out var currentCtc)
+                    && StandardRosterCellEquals(suppliedCtc, currentCtc, "money"))
+                    row.Values.Remove("annualCtc");
+                row.Values = NormalizeStandardRosterValues(row.Values, context.Template.Columns);
                 if (existing is not null)
                 {
                     row.RosterId = existing.Id; row.EmployeeId = existing.EmployeeId; row.Revision = context.Revisions[existing.Id];

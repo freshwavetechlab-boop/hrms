@@ -139,21 +139,22 @@ public sealed class RecruitmentJoiningTests
         await db.ExecuteAsync("INSERT INTO recruitment_candidate_checklist_items(ApplicationId,CandidateId,ChecklistConfigurationId,ChecklistName,Mandatory,Status) VALUES(@Application,@Candidate,1,'Complete later in ESS',TRUE,'Pending')", new { simple.Application, simple.Candidate });
         Assert.Equal("Review", (await repository.GetJoiningCandidatesAsync(client, user)).Single(row => row.OfferId == simple.Offer).ImportStatus);
         var simpleRow = (await repository.GetJoiningCandidatesAsync(client, user, true)).Single(row => row.OfferId == simple.Offer);
-        Assert.Equal("Ready", simpleRow.ImportStatus); Assert.False(simpleRow.AcceptanceRecorded);
+        Assert.Equal("Pending acceptance", simpleRow.ImportStatus); Assert.False(simpleRow.AcceptanceRecorded);
         var simpleSelection = new RecruitmentJoiningSelection { ClientId = client, OfferIds = [simple.Offer, draft.Offer], ImportReleasedForEss = true };
+        var earlyImport = await repository.ImportSelectedJoiningCandidatesAsync(simpleSelection, user);
+        Assert.Equal(0, earlyImport.Imported); Assert.Equal(2, earlyImport.Review);
+        Assert.Contains("Record candidate acceptance", earlyImport.Items.Single(row => row.OfferId == simple.Offer).Message);
+        var acceptedBeforeImport = await repository.UpdateOfferStatusAsync(simple.Offer, "Accepted", "Candidate acceptance confirmed before import.", user);
+        Assert.NotNull(acceptedBeforeImport.Row); Assert.Empty(acceptedBeforeImport.Error);
         var simpleImport = await repository.ImportSelectedJoiningCandidatesAsync(simpleSelection, user);
         Assert.Equal(1, simpleImport.Imported); Assert.Equal(1, simpleImport.Review);
         var simpleEmployeeId = Assert.Single(simpleImport.Items, row => row.Status == "Imported").EmployeeId;
         Assert.True(await db.ExecuteScalarAsync<bool>("SELECT PortalAccess FROM employees WHERE Id=@Id", new { Id = simpleEmployeeId }));
         Assert.Equal("", await db.ExecuteScalarAsync<string>("SELECT SalaryStructureId FROM employees WHERE Id=@Id", new { Id = simpleEmployeeId }));
-        Assert.Equal("Pending Candidate", await db.ExecuteScalarAsync<string>("SELECT Status FROM recruitment_offers WHERE Id=@Id", new { Id = simple.Offer }));
         Assert.Equal("Pending", await db.ExecuteScalarAsync<string>("SELECT Status FROM recruitment_candidate_checklist_items WHERE ApplicationId=@Id", new { Id = simple.Application }));
-        var acceptedLater = await repository.UpdateOfferStatusAsync(simple.Offer, "Accepted", "Legitimate response received after Employee Master intake.", user);
-        Assert.NotNull(acceptedLater.Row); Assert.Empty(acceptedLater.Error);
         Assert.Equal("Accepted", await db.ExecuteScalarAsync<string>("SELECT Status FROM recruitment_offers WHERE Id=@Id", new { Id = simple.Offer }));
         var joinedState = await db.QuerySingleAsync<(string CurrentStage,string CurrentStatus)>("SELECT CurrentStage,CurrentStatus FROM recruitment_candidate_applications WHERE Id=@Id", new { Id = simple.Application });
         Assert.Equal("Joined", joinedState.CurrentStage); Assert.Equal("Joined", joinedState.CurrentStatus);
-        Assert.Equal(0, await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM recruitment_application_stage_history WHERE ApplicationId=@Id AND ToStage='Offer Accepted'", new { Id = simple.Application }));
         Assert.Equal(1, (await repository.ImportSelectedJoiningCandidatesAsync(simpleSelection, user)).AlreadyImported);
         Assert.Equal(beforeMail, await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM notification_queue"));
     }
