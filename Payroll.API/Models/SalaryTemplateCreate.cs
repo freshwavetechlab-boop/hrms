@@ -51,6 +51,6 @@ public sealed record SalaryTemplateSavedDraft(JsonObject? Template, string? Vers
 public sealed record SalaryTemplateDraftOption(long Id, string Name);
 
 public sealed record SalaryTemplateCtcImpactRow(int EmployeeId, string EmployeeCode, string EmployeeName,
-    decimal OldCtc, decimal NewCtc, decimal OldNet, decimal NewNet);
+    decimal? OldCtc, decimal NewCtc, decimal? OldNet, decimal NewNet);
 
 public sealed record SalaryTemplateCtcImpact(IReadOnlyList<SalaryTemplateCtcImpactRow> Rows, string ReviewToken);

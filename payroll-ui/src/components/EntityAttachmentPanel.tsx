@@ -12,7 +12,7 @@ export type EntityAttachmentUploadResult = { ok: boolean; error?: string }
 type Props = {
   entityType: string; entityId: number; clientId: number; moduleCode: string; formCodes: string[]
   title?: string; description?: string; selfService?: boolean; readOnly?: boolean; emptyMessage?: string
-  singleFieldLabel?: string; singleFieldHelp?: string
+  singleFieldLabel?: string; singleFieldHelp?: string; showMaskedDocumentNumber?: boolean
   uploadOverride?: (configuration: AttachmentFieldConfiguration, draft: EntityAttachmentDraft, onProgress: (percent: number) => void) => Promise<EntityAttachmentUploadResult>
   onChanged?: () => void
 }
@@ -22,7 +22,7 @@ const extensions = (row: AttachmentFieldConfiguration) => { try { return JSON.pa
 const formatBytes = (value: number) => value >= 1048576 ? `${(value / 1048576).toFixed(value >= 10485760 ? 0 : 1)} MB` : `${Math.ceil(value / 1024)} KB`
 const statusColor = (value: string) => value === 'Verified' ? 'green' : value === 'Rejected' ? 'red' : value === 'Pending' ? 'orange' : 'default'
 
-export default function EntityAttachmentPanel({ entityType, entityId, clientId, moduleCode, formCodes, title = 'Documents', description = 'Files are private and open only through an authorized short-lived link.', selfService = false, readOnly = false, emptyMessage, singleFieldLabel, singleFieldHelp, uploadOverride, onChanged }: Props) {
+export default function EntityAttachmentPanel({ entityType, entityId, clientId, moduleCode, formCodes, title = 'Documents', description = 'Files are private and open only through an authorized short-lived link.', selfService = false, readOnly = false, emptyMessage, singleFieldLabel, singleFieldHelp, showMaskedDocumentNumber = false, uploadOverride, onChanged }: Props) {
   const notify = useToast()
   const [configurations, setConfigurations] = useState<AttachmentFieldConfiguration[]>([])
   const [attachments, setAttachments] = useState<EntityAttachment[]>([])
@@ -104,7 +104,9 @@ export default function EntityAttachmentPanel({ entityType, entityId, clientId, 
         <header><div><strong>{displayConfigurations.length === 1 && singleFieldLabel ? singleFieldLabel : configuration.fieldLabel}{configuration.isRequired ? ' *' : ''}</strong><span>{configuration.attributeName} · {configuration.dataClassification}</span></div><Tag>{configuration.allowMultiple ? `${files.length}/${configuration.maximumFileCount} files` : files.length ? 'Uploaded' : 'Single file'}</Tag></header>
         <p>{displayConfigurations.length === 1 && singleFieldHelp ? singleFieldHelp : configuration.helpText || `${allowed.map(value => value.toUpperCase()).join(', ')} · Maximum ${formatBytes(configuration.maximumFileSizeBytes)}`}</p>
         {!!files.length && <div className="employee-document-files">{files.map(file => <div className="employee-document-file" key={file.publicId}>
-          <div><b title={file.originalFileName}>{file.originalFileName}</b><span>{formatBytes(file.fileSizeBytes)} · v{file.versionNumber} · {new Date(file.uploadedAtUtc).toLocaleString('en-IN')}</span></div><Tag color={statusColor(file.verificationStatus)}>{file.verificationStatus}</Tag>
+          <div><b title={file.originalFileName}>{file.originalFileName}</b><span>{formatBytes(file.fileSizeBytes)} · v{file.versionNumber} · {new Date(file.uploadedAtUtc).toLocaleString('en-IN')}</span>
+            {showMaskedDocumentNumber && file.documentNumber && <span>Submitted number · ••••{file.documentNumber.length > 4 ? file.documentNumber.slice(-4) : ''}</span>}
+          </div><Tag color={statusColor(file.verificationStatus)}>{file.verificationStatus}</Tag>
           <Space size={4} wrap><Button size="small" onClick={() => void open(file, 'Preview')}>Preview</Button><Button size="small" onClick={() => void open(file, 'Download')}>Download</Button>
             {!readOnly && !selfService && file.verificationStatus === 'Pending' && <><Button size="small" type="primary" onClick={() => void review(file, true)}>Verify</Button><Button size="small" danger onClick={() => void review(file, false)}>Reject</Button></>}
             {!fieldReadOnly && (!selfService || configuration.ownerCanDelete) && <Button size="small" danger onClick={() => void remove(file)}>Delete</Button>}</Space>

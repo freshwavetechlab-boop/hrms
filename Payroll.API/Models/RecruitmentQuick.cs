@@ -29,3 +29,19 @@ public sealed class SaveRecruitmentQuickRole
 }
 
 public sealed record RecruitmentQuickRoleResult(RecruitmentRequisition Requisition, RecruitmentJobPosting? Job = null, string Error = "");
+
+public sealed record RecruitmentQuickBulkRow(int RowNumber, Dictionary<string, string> Cells);
+public sealed record RecruitmentQuickBulkRequest(Guid BatchKey, List<RecruitmentQuickBulkRow> Rows, bool UpdateExisting = false);
+public sealed record RecruitmentQuickBulkIssue(int RowNumber, string Column, string Message);
+public sealed record RecruitmentQuickBulkResult(int RowCount, int Published, List<RecruitmentQuickBulkIssue> Issues, int Updated = 0);
+public sealed record RecruitmentQuickCandidateIntake(Guid RequestKey, int Openings = 1, decimal AnnualCtc = 0, bool Replacement = false);
+public sealed record RecruitmentQuickCandidateBatch(List<long> PostingIds, List<RecruitmentQuickBulkRow> Rows, List<string> ResumeNames,
+    bool UpdateExisting = false, RecruitmentQuickCandidateIntake? Intake = null);
+public sealed record RecruitmentQuickCandidateJob(long Id, string Code, string Title, string Location, List<string> Stages);
+public sealed record RecruitmentQuickCandidateJobChoice(long Id, long PositionId, string Code, string Title, string Location, int CandidateCount);
+public sealed record RecruitmentQuickCandidateTemplate(List<RecruitmentQuickCandidateJob> Jobs, List<Dictionary<string, string>> Records);
+public sealed record RecruitmentQuickCandidateResult(int Imported, int OfferDrafts, List<RecruitmentQuickBulkIssue> Issues)
+{
+    public HashSet<long> PositionIds { get; } = [];
+}
+public sealed record RecruitmentQuickReplacement(long[] PositionIds, int[] EmployeeIds);

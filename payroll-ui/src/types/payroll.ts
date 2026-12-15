@@ -120,6 +120,8 @@ export type RecruitmentCandidateResume = { id: number; candidateId: number; atta
 export type RecruitmentCandidateApplication = { pipelineInstanceId?: number | null; eligibilityStatus?: string; eligibilityReasons?: string[]; candidateExperienceMonths?: number | null; requiredExperienceRange?: string; interviewSettingsMissing?: boolean; isInterviewReady?: boolean; canMoveToGlobalTalentPool?: boolean; atsJobStatus?: string | null; atsJobError?: string | null; id: number; applicationCode: string; candidateId: number; candidateCode: string; candidateName: string; candidateEmail: string; candidatePhone: string; positionId: number; jobPostingId?: number | null; positionCode: string; positionTitle: string; clientId: number; clientName: string; applicationType: 'Application' | 'TalentPoolMatch'; sourceType: string; sourceReferenceId?: number | null; resumeId?: number | null; resumeAvailable: boolean; currentStatus: string; currentStage: string; recruiterUserId?: number | null; recruiterName: string; appliedAt: string; lastStageChangedAt: string; dispositionReason: string; joinedEmployeeId?: number | null; atsScore?: number | null; atsShortlistThreshold: number; scoreStatus: string; atsOverridden: boolean; autoRunAts: boolean; isInGlobalTalentPool: boolean; pipelineWarning?: string }
 export type RecruitmentApplicationStageMove = { id: number; stageName: string; actionLabel: string; requiresReason: boolean; pendingApproval: boolean }
 export type RecruitmentApplicationListRow = RecruitmentCandidateApplication & {
+  importedAtsScore?: number | null
+  interviewSkipped?: boolean
   currentCtc?: number | null; expectedCtc?: number | null; noticePeriodDays?: number | null
   resumeAttachmentPublicId?: string | null; stageMoves?: RecruitmentApplicationStageMove[]
   pipelineVersionId?: number; currentPipelineStageId?: number
@@ -150,6 +152,7 @@ export type RecruitmentInterviewFeedbackCompetencyScore = { id: number; intervie
 export type SaveRecruitmentInterviewFeedbackCompetencyScore = { interviewStageCompetencyId: number; score: number; comments: string }
 export type RecruitmentInterviewFeedback = { id: number; interviewId: number; panelUserId: number; panelUserName: string; overallScore: number; recommendation: string; competencyScoresJson: string; weightedScore: number; scoreSource: string; comments: string; submittedAt: string; competencyScores: RecruitmentInterviewFeedbackCompetencyScore[] }
 export type RecruitmentOffer = {
+  documentUploadUrl?: string | null
   offerMailState?: string; offerMailMessage?: string; lastSentOfferDocumentPublicId?: string | null;
   finalOfferMailState?: string; finalOfferMailMessage?: string; lastSentFinalOfferDocumentPublicId?: string | null;
   previousFinalOfferLetterAttachmentPublicId?: string | null; finalOfferDisplayName?: string | null; finalOfferRevisionNote?: string | null;

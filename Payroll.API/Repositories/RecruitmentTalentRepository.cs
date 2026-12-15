@@ -2072,7 +2072,8 @@ WHERE o.Id=@Id AND (@ClientId IS NULL OR o.ClientId=@ClientId)", new { Id = id, 
         string ipAddress,
         string userAgent,
         CancellationToken cancellationToken,
-        long? finalApprovalInstanceId = null)
+        long? finalApprovalInstanceId = null,
+        bool renderOnDemand = false)
     {
         await using var db = Db();
         await db.OpenAsync(cancellationToken);
@@ -2083,14 +2084,15 @@ WHERE o.Id=@Id AND (@ClientId IS NULL OR o.ClientId=@ClientId)", new { Id = id, 
         var lockName = OfferDocumentLockName(applicationId.Value);
         if (await db.ExecuteScalarAsync<int>("SELECT GET_LOCK(@Name,10)", new { Name = lockName }) != 1)
             return (null, "This offer is being saved. Try again shortly.");
-        try { return await GenerateOfferLetterCoreAsync(db, offerId, user, ipAddress, userAgent, cancellationToken, finalApprovalInstanceId); }
+        try { return await GenerateOfferLetterCoreAsync(db, offerId, user, ipAddress, userAgent, cancellationToken, finalApprovalInstanceId, renderOnDemand); }
         finally { await db.ExecuteAsync("SELECT RELEASE_LOCK(@Name)", new { Name = lockName }); }
     }
 
     private static string OfferDocumentLockName(long applicationId) => "frevo:offer-document:" + applicationId.ToString(CultureInfo.InvariantCulture);
 
     private async Task<(RecruitmentOffer? Row, string Error)> GenerateOfferLetterCoreAsync(
-        MySqlConnection db, long offerId, AuthUser user, string ipAddress, string userAgent, CancellationToken cancellationToken, long? finalApprovalInstanceId = null)
+        MySqlConnection db, long offerId, AuthUser user, string ipAddress, string userAgent, CancellationToken cancellationToken,
+        long? finalApprovalInstanceId = null, bool renderOnDemand = false)
     {
         var context = await db.QueryFirstOrDefaultAsync<OfferLetterContext>(@"SELECT o.*,a.CandidateId,
 c.FirstName CandidateFirstName,c.LastName CandidateLastName,TRIM(CONCAT(COALESCE(c.FirstName,''),' ',COALESCE(c.LastName,''))) CandidateName,
@@ -2105,6 +2107,9 @@ LEFT JOIN recruitment_templates t ON t.Id=o.OfferTemplateId
 WHERE o.Id=@OfferId AND (@ClientId IS NULL OR o.ClientId=@ClientId)", new { OfferId = offerId, user.ClientId });
         if (context is null) return (null, "Offer was not found.");
         if (!await RecruitmentPipelineStageAccess.AllowsApplicationAsync(db, context.ApplicationId, user)) return (null, "Offer was not found in your assigned pipeline stages.");
+        if (!renderOnDemand && context.OfferLetterAttachmentPublicId is Guid currentDocument)
+            renderOnDemand = await db.ExecuteScalarAsync<bool>(@"SELECT EXISTS(SELECT 1 FROM entity_attachments
+WHERE public_id=@PublicId AND storage_key LIKE 'generated-final-offer/v1/%')", new { PublicId = currentDocument.ToString("D") });
         FinalOfferApproval? finalApproval = null;
         string? finalOfferRevisionNote = null;
         var displayName = context.CandidateName.Trim();
@@ -2176,10 +2181,12 @@ AND NOT EXISTS(SELECT 1 FROM workflowinstances newer WHERE newer.ResourceType=i.
         byte[]? bytes;
         string renderError;
         FinalOfferRenderSnapshot? snapshot = null;
+        var salaryBreakdown = (await ReadQuickOfferSalaryAsync(db, context.Id, context.OfferedCtc))?.Lines;
         if (branded)
         {
             var (text, textError) = templatePdf.RenderOfferText(context.BodyTemplate, values);
             if (text is null) return (null, textError);
+            if (salaryBreakdown is { Count: > 0 }) text += "\n\n" + TemplatePdfService.SalaryBreakdownText(salaryBreakdown);
             if (!string.IsNullOrWhiteSpace(finalOfferRevisionNote))
                 text = text.Replace(BrandedOfferPdfService.SignatoryBlockMarker,
                     $"Correction: {finalOfferRevisionNote.ReplaceLineEndings(" ").Replace('\t', ' ')}\n\n{BrandedOfferPdfService.SignatoryBlockMarker}", StringComparison.Ordinal);
@@ -2221,8 +2228,8 @@ AND NOT EXISTS (SELECT 1 FROM workflowstages later WHERE later.WorkflowId=instan
             try
             {
                 var logoBytes = Convert.FromBase64String(logo[(logo.IndexOf(',') + 1)..]);
-                if (finalApproval is not null)
-                    snapshot = new FinalOfferRenderSnapshot(text, logoBytes, signature!);
+                if (finalApproval is not null || renderOnDemand)
+                    snapshot = new FinalOfferRenderSnapshot(text, logoBytes, signature ?? []);
                 bytes = snapshot?.Render(brandedOfferPdf) ?? brandedOfferPdf.Create(text, logoBytes, signature);
                 renderError = "";
             }
@@ -2237,7 +2244,9 @@ AND NOT EXISTS (SELECT 1 FROM workflowstages later WHERE later.WorkflowId=instan
             byte[]? layoutLogo = null;
             if (LayoutDocumentPdfService.IsLayout(context.BodyTemplate) && organization?.LogoDataUrl is { } logo && logo.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase) && logo.Contains(";base64,"))
             { try { layoutLogo = Convert.FromBase64String(logo[(logo.IndexOf(',') + 1)..]); } catch (FormatException) { } }
-            (bytes, renderError) = templatePdf.Create(context.SubjectTemplate, context.BodyTemplate, values, layoutLogo);
+            (bytes, renderError) = templatePdf.Create(context.SubjectTemplate, context.BodyTemplate, values, layoutLogo, salaryBreakdown);
+            if (bytes is not null && renderOnDemand)
+                snapshot = FinalOfferRenderSnapshot.ForTemplate(context.SubjectTemplate, context.BodyTemplate, values, layoutLogo, salaryBreakdown);
         }
         if (bytes is null) return (null, renderError);
 
@@ -2337,6 +2346,9 @@ WHERE Id=@Id AND Status=@ExpectedStatus AND WorkflowInstanceId <=> @WorkflowInst
         var application = await ApplicationByIdAsync(db, request.ApplicationId, user);
         if (application is null) return (null, "Application was not found.");
         if (application.CurrentStage is "Rejected" or "Withdrawn" or "Joined") return (null, $"An offer cannot be saved for an application in {application.CurrentStage} stage.");
+        QuickOfferSalary? salarySetup;
+        try { salarySetup = await PrepareQuickOfferSalaryAsync(db, application.ClientId, request); }
+        catch (InvalidOperationException error) { return (null, error.Message); }
         if (request.PipelineNegotiation)
         {
             var negotiationError = await NegotiationCandidateErrorAsync(db, application, user);
@@ -2459,6 +2471,8 @@ OfferLetterAttachmentPublicId=@Attachment,Remarks=@Remarks,UpdatedAt=UTC_TIMESTA
             if (updated == 0 && !await db.ExecuteScalarAsync<bool>("SELECT EXISTS(SELECT 1 FROM recruitment_offers WHERE Id=@Id AND Status='Draft')", new { Id = id }))
                 return (null, "Offer status changed. Refresh before editing it.");
         }
+        if (salarySetup is not null)
+            await WriteRecruitmentAuditAsync(db, "RecruitmentOffer", id, QuickOfferSalaryAudit, user.Id, salarySetup);
         await AddPositionTimelineAsync(db, application.PositionId, "Offer", $"Offer saved: {application.CandidateName}", request.Remarks, user.Id);
         var offerSummary = pipelineOfferPolicy is null
             ? $"{application.PositionTitle} / {request.Currency} {request.OfferedCtc:0.##}"
@@ -2470,7 +2484,8 @@ OfferLetterAttachmentPublicId=@Attachment,Remarks=@Remarks,UpdatedAt=UTC_TIMESTA
         {
             try
             {
-                var generated = await GenerateOfferLetterCoreAsync(db, id, user, "", "Automatic draft offer", CancellationToken.None);
+                var generated = await GenerateOfferLetterCoreAsync(db, id, user, "", "Automatic draft offer", CancellationToken.None,
+                    renderOnDemand: request.RenderOnDemand);
                 if (generated.Row is not null) return generated;
                 logger.LogWarning("Draft offer {OfferId} was saved but automatic PDF generation needs attention: {Reason}", id, generated.Error);
             }
@@ -2770,6 +2785,8 @@ Remarks=@Remarks,UpdatedAt=UTC_TIMESTAMP() WHERE Id=@Id", new { Id = id, Status 
             var linked = await EmployeeRepository.LoadRecruitmentEmployeeAsync(db, linkedId.Value, tx);
             return linked?.ClientId == application.ClientId ? (linked, "") : (null, "Candidate employee link does not belong to this client.");
         }
+        var quickDetailsError = await ApplyQuickJoiningDetailsAsync(db, tx, application, employee);
+        if (quickDetailsError.Length > 0) return (null, quickDetailsError);
         var identity = (await employees.PreviewRecruitmentAsync(employee, db, tx)).Rows.Single();
         if (identity.BlockingReasons.Count > 0) return (null, string.Join(" ", identity.BlockingReasons));
         if (importReleasedForEss && identity.MatchStatus == "ProbableDuplicate") return (null, "The employee identity needs review before importing this candidate.");
@@ -3883,14 +3900,15 @@ ELSE a.CurrentStage IN ('Shortlisted','Interview') AND NOT EXISTS(SELECT 1 FROM 
  JOIN entity_attachments file ON file.public_id=CAST(resume.AttachmentPublicId AS CHAR(36)) AND file.is_current=TRUE AND file.is_deleted=FALSE
  WHERE resume.Id=a.ResumeId AND resume.CandidateId=a.CandidateId) ResumeAttachmentPublicId,";
         if (includePipelineStage) pageProjection += "currentFlow.PipelineVersionId,currentFlowStage.PipelineStageId CurrentPipelineStageId,";
-        var rows = await db.QueryAsync<RecruitmentCandidateApplication>(new CommandDefinition(@"SELECT a.*," + pageProjection + @"c.CandidateCode,TRIM(CONCAT(COALESCE(c.FirstName,''),' ',COALESCE(c.LastName,''))) CandidateName,c.Email CandidateEmail,c.Phone CandidatePhone,p.PositionCode,p.PositionTitle,p.JobLocation,p.ExperienceRange RequiredExperienceRange,COALESCE(applicationFacts.TotalExperienceMonths,NULLIF(c.TotalExperienceMonths,0)) CandidateExperienceMonths,cl.Name ClientName,COALESCE(u.DisplayName,u.Email,'') RecruiterName,COALESCE(s.OverrideScore,s.TotalScore) AtsScore,COALESCE(s.ShortlistThreshold,60) AtsShortlistThreshold,COALESCE(s.ScoreStatus,'Not Scored') ScoreStatus,(s.OverrideScore IS NOT NULL) AtsOverridden,COALESCE(posting.AutoRunAts,FALSE) AutoRunAts,(c.ClientId=@GlobalClientId) IsInGlobalTalentPool,EXISTS(SELECT 1 FROM recruitment_candidate_resumes availableResume JOIN entity_attachments availableAttachment ON availableAttachment.public_id=CAST(availableResume.AttachmentPublicId AS CHAR(36)) AND availableAttachment.is_deleted=FALSE WHERE availableResume.Id=a.ResumeId AND availableResume.CandidateId=a.CandidateId) ResumeAvailable,
+        pageProjection += BulkScoreSql + " ImportedAtsScore," + BulkInterviewSkippedSql + " InterviewSkipped,";
+        var rows = await db.QueryAsync<RecruitmentCandidateApplication>(new CommandDefinition(@"SELECT a.*," + pageProjection + @"c.CandidateCode,TRIM(CONCAT(COALESCE(c.FirstName,''),' ',COALESCE(c.LastName,''))) CandidateName,c.Email CandidateEmail,c.Phone CandidatePhone,p.PositionCode,p.PositionTitle,p.JobLocation,p.ExperienceRange RequiredExperienceRange,COALESCE(applicationFacts.TotalExperienceMonths,c.TotalExperienceMonths) CandidateExperienceMonths,cl.Name ClientName,COALESCE(u.DisplayName,u.Email,'') RecruiterName," + PageScore + @" AtsScore,COALESCE(s.ShortlistThreshold,60) AtsShortlistThreshold,COALESCE(s.ScoreStatus,'Not Scored') ScoreStatus,(s.OverrideScore IS NOT NULL) AtsOverridden,COALESCE(posting.AutoRunAts,FALSE) AutoRunAts,(c.ClientId=@GlobalClientId) IsInGlobalTalentPool,EXISTS(SELECT 1 FROM recruitment_candidate_resumes availableResume JOIN entity_attachments availableAttachment ON availableAttachment.public_id=CAST(availableResume.AttachmentPublicId AS CHAR(36)) AND availableAttachment.is_deleted=FALSE WHERE availableResume.Id=a.ResumeId AND availableResume.CandidateId=a.CandidateId) ResumeAvailable,
 (SELECT job.Status FROM recruitment_ats_scoring_jobs job WHERE job.ApplicationId=a.Id ORDER BY job.Id DESC LIMIT 1) AtsJobStatus,
 (SELECT job.LastError FROM recruitment_ats_scoring_jobs job WHERE job.ApplicationId=a.Id ORDER BY job.Id DESC LIMIT 1) AtsJobError,
 " + GlobalPoolEligibilitySql + @" CanMoveToGlobalTalentPool,
 " + InterviewReadySql + @" IsInterviewReady,
 EXISTS(SELECT 1 FROM recruitment_application_pipeline_instances flow JOIN recruitment_application_stage_instances stage ON stage.Id=flow.CurrentStageInstanceId JOIN recruitment_pipeline_stages definition ON definition.Id=stage.PipelineStageId AND definition.StageType='Interview' WHERE flow.ApplicationId=a.Id AND NOT EXISTS(SELECT 1 FROM recruitment_interview_stage_configurations config WHERE config.PipelineStageId=definition.Id)) InterviewSettingsMissing
 FROM recruitment_candidate_applications a JOIN recruitment_candidates c ON c.Id=a.CandidateId JOIN recruitment_open_positions p ON p.Id=a.PositionId LEFT JOIN clients cl ON cl.Id=a.ClientId LEFT JOIN authusers u ON u.Id=a.RecruiterUserId LEFT JOIN recruitment_candidate_resumes applicationResume ON applicationResume.Id=a.ResumeId AND applicationResume.CandidateId=c.Id LEFT JOIN recruitment_resume_parse_facts applicationFacts ON applicationFacts.ResumeId=applicationResume.Id LEFT JOIN recruitment_application_scores s ON s.ApplicationId=a.Id AND s.IsCurrent=TRUE AND (a.ResumeId IS NULL OR s.ResumeId=a.ResumeId) LEFT JOIN recruitment_job_postings posting ON posting.Id=a.JobPostingId
-" + (pageIds is null ? "" : " LEFT JOIN recruitment_requisitions quick ON quick.Id=p.RequisitionId AND quick.ClientId=a.ClientId") + @"
+" + BulkProfileJoin + (pageIds is null ? "" : " LEFT JOIN recruitment_requisitions quick ON quick.Id=p.RequisitionId AND quick.ClientId=a.ClientId") + @"
 " + (includePipelineStage ? @" LEFT JOIN recruitment_application_pipeline_instances currentFlow ON currentFlow.ApplicationId=a.Id
  LEFT JOIN recruitment_application_stage_instances currentFlowStage ON currentFlowStage.Id=currentFlow.CurrentStageInstanceId" : "") + @"
 WHERE a.ApplicationType='Application' AND (@ApplicationId IS NULL OR a.Id=@ApplicationId)" + (pageIds is null ? "" : " AND a.Id IN @PageIds") + @"
@@ -4118,6 +4136,12 @@ WHERE pi.ApplicationId=@ApplicationId AND pi.Status='Active'", new { Application
             return (null, "The offer stage uses an approved-budget basis, but budget availability is not approved for this open position.");
         policy.ApprovedBudgetAmount = EffectiveOfferBudgetCeiling(policy.BudgetBasis, policy.BudgetAvailable,
             policy.BudgetAmount, policy.ApprovedPositions, policy.SalaryMax);
+        if (policy.ApprovedBudgetAmount <= 0 && policy.BudgetBasis == "SalaryRangeMaximum" &&
+            await db.ExecuteScalarAsync<bool>(@"SELECT EXISTS(SELECT 1 FROM recruitment_open_positions positionRow
+WHERE positionRow.Id=@PositionId AND positionRow.ClientId=@ClientId AND positionRow.PositionCode LIKE @Code)",
+                new { policy.PositionId, policy.ClientId, Code = RecruitmentQuickRepository.CandidateIntakeCodePrefix + "%" }) &&
+            await RecruitmentQuickPipelinePolicy.IsSeededAsync(db, applicationId))
+            policy.ApprovedBudgetAmount = offeredCtc;
         if (policy.ApprovedBudgetAmount <= 0)
             return (null, policy.BudgetBasis == "SalaryRangeMaximum"
                 ? "The offer stage uses salary-range maximum, but the open position has no approved maximum salary."

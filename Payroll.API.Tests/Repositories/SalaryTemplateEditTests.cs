@@ -85,6 +85,89 @@ public sealed partial class SalaryTemplateCreateTests
     }
 
     [LocalWorkflowScopeDatabaseFact]
+    public async Task Revision_replaces_an_invalid_pending_baseline_and_prior_revisions_even_after_payroll()
+    {
+        await using var f = await Fixture.CreateAsync();
+        await f.Db.ExecuteAsync("""
+            CREATE TABLE employees (
+                Id INT PRIMARY KEY, ClientId INT, IsActive BOOLEAN, EmployeeCode VARCHAR(80),
+                FirstName VARCHAR(80), LastName VARCHAR(80), WorkLocationId INT,
+                AnnualCtc DECIMAL(18,2), SalaryStructureId VARCHAR(80), SalaryJson JSON, PersonalJson JSON
+            );
+            CREATE TABLE employee_it0008_basic_pay (Id INT PRIMARY KEY, EmployeeId INT, ClientId INT,
+                EffectiveFrom DATE, EffectiveTo DATE, SalaryStructureId VARCHAR(80), AnnualCtc DECIMAL(18,2),
+                ActionType VARCHAR(80), SalaryJson JSON);
+            CREATE TABLE employee_audit_trail (EmployeeId INT, InfotypeCode VARCHAR(4), ActionType VARCHAR(80),
+                EffectiveFrom DATE, FieldName VARCHAR(80), NewValue VARCHAR(80) COLLATE utf8mb4_0900_ai_ci);
+            CREATE TABLE worklocations (Id INT PRIMARY KEY, ClientId INT, Name VARCHAR(80), State VARCHAR(80),
+                City VARCHAR(80), IsActive BOOLEAN);
+            CREATE TABLE payruns (Id INT PRIMARY KEY, ClientId INT, PayPeriod VARCHAR(7), Status VARCHAR(30));
+            ALTER TABLE payrunemployees ADD PayRunId INT, ADD ClientId INT, ADD EmployeeId INT, ADD IsSkipped BOOLEAN;
+            INSERT INTO payruns VALUES (1,20,'2026-12','Paid'), (2,20,'2026-12','Draft');
+            UPDATE payrunemployees SET PayRunId=1,ClientId=20,EmployeeId=42,IsSkipped=FALSE WHERE Id=1;
+            INSERT INTO payrunemployees VALUES (2,9999,2,20,42,FALSE);
+            UPDATE salarycomponents SET Priority=1 WHERE Id=1;
+            UPDATE salarycomponents SET StatutoryType='PF Employee', Priority=10 WHERE Id=4;
+            UPDATE salarycomponents SET StatutoryType='PF Employer', Priority=11 WHERE Id=6;
+            INSERT INTO modulesettings VALUES
+                (0,'payroll-pf-wage-ceilings',TRUE,'{"versions":[{"id":"limit","versionNumber":1,"effectiveFrom":"2026-01-01","monthlyWageCeiling":25000}]}'),
+                (20,'salary.revision:31:2026-10',TRUE,'{}'),
+                (10,'salary.revision:31:2026-10',TRUE,'{}');
+            """);
+        var previous = Request();
+        previous.Lines[0].Value = "10000";
+        previous.Lines[4].Formula = "BASIC + BASIC * 12%";
+        var id = (await f.Repository.CreateClientSalaryTemplateAsync(20, previous))["id"]!.GetValue<long>();
+        var older = $"salary.revision:{id}:2026-11";
+        var latest = $"salary.revision:{id}:2026-12";
+        var pending = $"salary.revision.pending:20:{id}";
+        await f.Db.ExecuteAsync("""
+            INSERT INTO employees VALUES(42,20,TRUE,'TEST-42','Sample','Employee',0,120000,@id,'{}','{}');
+            INSERT INTO modulesettings VALUES (20,@older,TRUE,'{}'), (20,@latest,TRUE,'{}'), (10,@older,TRUE,'{}');
+            """, new { id, older, latest });
+        var draft = Request();
+        draft.Lines[0].Value = "12000";
+        await f.Repository.UpdateClientSalaryTemplateAsync(20, id, new()
+        {
+            Expected = previous, Template = draft, SaveWithoutRevision = true,
+        });
+        var pendingDraft = await f.Repository.GetSalaryTemplateDraftAsync(20, id);
+        Assert.True(pendingDraft?.Saved);
+        var actor = new AuthUser { Id = 1, IsActive = true, Permissions = ["settings.manage", "employees.manage"] };
+        var protector = new EphemeralDataProtectionProvider().CreateProtector("replace-salary-revision");
+        var stateBeforeReview = await f.SnapshotAsync();
+        var preview = await f.Repository.PreviewSalaryTemplateCtcImpactAsync(20, id, new()
+        {
+            Expected = draft, Template = draft, EffectiveMonth = "2026-12", DraftVersion = pendingDraft!.Version,
+        }, actor, protector);
+        var affected = Assert.Single(preview!.Rows);
+        Assert.Null(affected.OldNet);
+        Assert.Null(affected.OldCtc);
+        Assert.True(affected.NewNet > 0);
+        Assert.Equal(stateBeforeReview, await f.SnapshotAsync());
+
+        var update = new SalaryTemplateUpdateRequest
+        {
+            Expected = draft, Template = draft,
+            Revision = new("2026-12", preview.ReviewToken, pendingDraft.Version),
+        };
+        Assert.NotNull(await f.Repository.UpdateClientSalaryTemplateAsync(20, id, update, actor, protector));
+        Assert.NotNull(await f.Repository.UpdateClientSalaryTemplateAsync(20, id, update, actor, protector));
+        Assert.Equal(new[] { latest }, await f.Db.QueryAsync<string>("""
+            SELECT ModuleCode FROM modulesettings WHERE client_id=20 AND ModuleCode IN (@older,@latest,@pending)
+            """, new { older, latest, pending }));
+        Assert.Equal(1, await f.Db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM modulesettings WHERE client_id=10 AND ModuleCode=@older", new { older }));
+        Assert.Equal(1, await f.Db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM modulesettings WHERE client_id=20 AND ModuleCode='salary.revision:31:2026-10'"));
+        Assert.Equal(120000m, await f.Db.ExecuteScalarAsync<decimal>("SELECT AnnualCtc FROM employees WHERE Id=42"));
+        Assert.Equal(new[] { "Paid", "Draft" }, await f.Db.QueryAsync<string>("SELECT Status FROM payruns ORDER BY Id"));
+        Assert.Equal(new[] { 12345.67m, 9999m }, await f.Db.QueryAsync<decimal>("SELECT NetPay FROM payrunemployees ORDER BY Id"));
+        Assert.Empty(await SalaryTemplateRevisionStore.ReadPriorTemplatesAsync(f.Db, null, 20, "2026-12"));
+        var earlier = Assert.Single(await SalaryTemplateRevisionStore.ReadPriorTemplatesAsync(f.Db, null, 20, "2026-11"));
+        Assert.False(earlier.Previous.Active);
+        Assert.Empty(earlier.Previous.Lines);
+    }
+
+    [LocalWorkflowScopeDatabaseFact]
     public async Task Salary_template_edit_saves_one_formula_while_unrelated_setup_rows_are_locked()
     {
         await using var f = await Fixture.CreateAsync();

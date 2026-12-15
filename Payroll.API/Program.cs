@@ -2435,11 +2435,12 @@ app.MapDelete("/api/recruitment/offers/{id:long}", async (RecruitmentTalentRepos
         context.Connection.RemoteIpAddress?.ToString() ?? "", context.Request.Headers.UserAgent.ToString());
     return ok ? Results.NoContent() : Results.BadRequest(new { error });
 });
-app.MapPost("/api/recruitment/offers/{id:long}/generate-letter", async (RecruitmentTalentRepository repository, long id, HttpContext context) =>
+app.MapPost("/api/recruitment/offers/{id:long}/generate-letter", async (RecruitmentTalentRepository repository, long id, bool? renderOnDemand, HttpContext context) =>
 {
     if (!RecruitmentPermissions.Has(CurrentUser(context), "recruitment.offer.issue")) return Results.StatusCode(403);
     var (row, error) = await repository.GenerateOfferLetterAsync(id, CurrentUser(context),
-        context.Connection.RemoteIpAddress?.ToString() ?? "", context.Request.Headers.UserAgent.ToString(), context.RequestAborted);
+        context.Connection.RemoteIpAddress?.ToString() ?? "", context.Request.Headers.UserAgent.ToString(), context.RequestAborted,
+        renderOnDemand: renderOnDemand == true);
     return row is null ? Results.BadRequest(new { error }) : Results.Ok(row);
 });
 app.MapGet("/api/recruitment/offers/{id:long}/conversation", async (RecruitmentTalentRepository repository, RecruitmentLifecycleNotificationService lifecycleNotifications, long id, int clientId, HttpContext context) =>
@@ -2521,6 +2522,8 @@ app.MapPost("/api/recruitment/offers/{id:long}/status", async (RecruitmentTalent
         if (manualOfferDelivery && status != "Pending Candidate") return Results.BadRequest(new { error = "Manual delivery applies only to offer release." });
     }
     var manualDocumentLinkReady = true;
+    var includeDeliveryDetails = request.TryGetProperty("includeDeliveryDetails", out var deliveryDetails) && deliveryDetails.ValueKind == JsonValueKind.True;
+    string? documentUploadUrl = null;
     if (status == "Pending Candidate")
     {
         var currentOffer = await repository.GetOfferAsync(id, user);
@@ -2556,7 +2559,12 @@ app.MapPost("/api/recruitment/offers/{id:long}/status", async (RecruitmentTalent
                 if (offerCompose is not null) return Results.BadRequest(new { error = "Manual delivery must not include an email send request." });
                 remarks = $"{remarks}\nManual offer delivery selected; no email requested.".Trim();
             }
-            else _ = RecruitmentDocumentCollectionMail.BuildUploadUrl(app.Configuration, "configuration-check");
+            else
+            {
+                _ = RecruitmentDocumentCollectionMail.BuildUploadUrl(app.Configuration, "configuration-check");
+                if (includeDeliveryDetails && !await lifecycleNotifications.CanEmailReleasedOfferAsync(currentOffer.ClientId))
+                    return Results.BadRequest(new { error = "Candidate email for offer release is disabled for this client. Use Release only or enable the offer email notification." });
+            }
         }
         catch (UnauthorizedAccessException) { return Results.StatusCode(403); }
         catch (JsonException) { return Results.BadRequest(new { error = "The requested document list is invalid." }); }
@@ -2571,8 +2579,14 @@ app.MapPost("/api/recruitment/offers/{id:long}/status", async (RecruitmentTalent
     {
         if (manualOfferDelivery)
         {
-            try { manualDocumentLinkReady = await lifecycleNotifications.PrepareManualOfferDocumentsAsync(id, user, documentRequests!); }
-            catch (Exception exception) when (exception is InvalidOperationException or UnauthorizedAccessException or MySqlConnector.MySqlException)
+            try
+            {
+                var token = await lifecycleNotifications.PrepareManualOfferDocumentsAsync(id, user, documentRequests!);
+                manualDocumentLinkReady = !string.IsNullOrWhiteSpace(token);
+                if (includeDeliveryDetails && manualDocumentLinkReady)
+                    documentUploadUrl = RecruitmentDocumentCollectionMail.BuildUploadUrl(app.Configuration, token!);
+            }
+            catch (Exception exception) when (exception is InvalidOperationException or UnauthorizedAccessException or RecruitmentDocumentCollectionValidationException or MySqlConnector.MySqlException)
             {
                 manualDocumentLinkReady = false;
                 app.Logger.LogWarning("Manual offer {OfferId} released, but its document request needs review ({ErrorType}).", id, exception.GetType().Name);
@@ -2588,6 +2602,16 @@ app.MapPost("/api/recruitment/offers/{id:long}/status", async (RecruitmentTalent
     if (row?.Status == "Pending Candidate" && manualOfferDelivery && !manualDocumentLinkReady)
         row.PipelineTransitionMessage = "Manual release recorded without email. The external document-upload link is pending; review the candidate email and document configuration.";
     if (row?.Status == "Accepted") await repository.TryRequestAcceptedFinalOfferAsync(row.Id,user);
+    if (includeDeliveryDetails && row?.Status == "Pending Candidate")
+    {
+        var delivery = await repository.GetOfferAsync(id, user, row.ClientId, includeMailState: true);
+        if (delivery is not null)
+        {
+            delivery.PipelineTransitionMessage = row.PipelineTransitionMessage;
+            delivery.DocumentUploadUrl = documentUploadUrl;
+            row = delivery;
+        }
+    }
     return row is null ? Results.BadRequest(new { error }) : Results.Ok(row);
 });
 app.MapPost("/api/recruitment/applications/{applicationId:long}/checklist/{itemId:long}/complete", async (RecruitmentTalentRepository repository, RecruitmentPipelineRepository pipelines, RecruitmentCandidateActionRepository candidateActions, RecruitmentPipelineActionService pipelineActions, RecruitmentCaseRepository hiringCases, long applicationId, long itemId, JsonElement request, HttpContext context) =>

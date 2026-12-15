@@ -130,9 +130,9 @@ export const getOffers = (clientId = 0, options?: ApiOptions, includeMailState =
   if (!includeMailState) params.set('includeMailState', 'false')
   return getJson<RecruitmentOffer[]>(`/api/recruitment/offers${params.size ? `?${params}` : ''}`, [], options)
 }
-export const saveOffer = (row: Partial<RecruitmentOffer> & { applicationId: number; pipelineNegotiation?: boolean }) => postJson('/api/recruitment/offers', row, null as RecruitmentOffer | null, { successMessage: 'Offer saved.' })
+export const saveOffer = (row: Partial<RecruitmentOffer> & { applicationId: number; pipelineNegotiation?: boolean; renderOnDemand?: boolean }) => postJson('/api/recruitment/offers', row, null as RecruitmentOffer | null, { successMessage: 'Offer saved.' })
 export const deleteOffer = (id: number) => deleteJson(`/api/recruitment/offers/${id}`, null, { successMessage: 'Offer deleted.' })
-export const generateOfferLetter = (id: number) => postJson(`/api/recruitment/offers/${id}/generate-letter`, {}, null as RecruitmentOffer | null, { successMessage: 'Offer letter ready to review.' })
+export const generateOfferLetter = (id: number, renderOnDemand = false) => postJson(`/api/recruitment/offers/${id}/generate-letter${renderOnDemand ? '?renderOnDemand=true' : ''}`, {}, null as RecruitmentOffer | null, { successMessage: 'Offer letter ready to review.' })
 export const updateOfferStatus = async (id: number, status: string, remarks = '', documentRequests?: OfferDocumentRequestSelection[], compose?: OfferMailCompose | null, expectedApprovalRequired?: boolean, deliveryMode?: 'Email' | 'Manual') => { const result = await postJson(`/api/recruitment/offers/${id}/status`, { status, remarks, documentRequests, compose, expectedApprovalRequired, ...(deliveryMode ? { deliveryMode } : {}) }, null as RecruitmentOffer | null, { successMessage: 'Offer status updated.' })
 ; if (result.ok && result.data?.pipelineTransitionMessage) toast.info(result.data.pipelineTransitionMessage); return result }
 export type OfferReleaseIntent = { requiresApproval: boolean; candidateEmail: string; fileName: string; fileSizeBytes: number }

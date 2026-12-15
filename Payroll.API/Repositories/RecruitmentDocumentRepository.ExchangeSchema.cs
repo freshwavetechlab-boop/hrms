@@ -50,7 +50,7 @@ public sealed partial class RecruitmentDocumentRepository
         new("revision", "Record Version [revision]", "Identity", ReadOnly: true, Description: "Keep the downloaded version unchanged. Stale rows are skipped for review.")
     ];
 
-    internal static void AddRequiredOfferColumns(List<RosterExchangeColumn> columns, RecruitmentDocumentLayout layout, bool annualizeRemuneration)
+    internal static void AddRequiredOfferColumns(List<RosterExchangeColumn> columns, RecruitmentDocumentLayout layout, bool annualizeRemuneration, string? offerBasicColumn = null)
     {
         var required = new HashSet<string>(["candidateEmail", "joiningDate", "workLocation"], StringComparer.OrdinalIgnoreCase);
         if (!annualizeRemuneration) required.Add("annualCtc");
@@ -62,6 +62,11 @@ public sealed partial class RecruitmentDocumentRepository
         foreach (var field in inputs)
         {
             if (suppliedBySystem.Contains(field.Key) || grossEntered && field.Key.Equals("salaryInWords", StringComparison.OrdinalIgnoreCase)) continue;
+            if (field.Key.Equals("monthlyBasic", StringComparison.OrdinalIgnoreCase))
+            {
+                if (offerBasicColumn is not null) required.Add(offerBasicColumn);
+                continue;
+            }
             var sourceKey = LayoutDocumentPdfService.WorkLocationInputSource(field.Key) ?? (field.Key.ToLowerInvariant() switch
             {
                 "candidatename" => "firstName",
@@ -70,7 +75,6 @@ public sealed partial class RecruitmentDocumentRepository
                 "city" or "institutionlocation" => "workLocationCity",
                 "state" => "workLocationState",
                 "reportingmanageruserid" => "reportingManagerEmail",
-                "monthlybasic" when columns.Any(column => column.Key == "SALARY:BASIC") => "SALARY:BASIC",
                 _ => field.Key
             });
             if (columns.Any(column => column.Key.Equals(sourceKey, StringComparison.OrdinalIgnoreCase)))

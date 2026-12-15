@@ -3,6 +3,7 @@ import type { CandidateDocumentMetadata, CandidateDocumentRequirement } from '..
 export type CandidateDocumentSelection<T extends Pick<File, 'name' | 'size'> = File> = {
   files: T[]
   documentNumber: string
+  bankIfsc?: string
   issueDate: string
   expiryDate: string
 }
@@ -42,6 +43,7 @@ export function validateCandidateDocuments(documents: CandidateDocumentRequireme
     if (!selected.files.length) continue
     if (selected.documentNumber.trim().length > maximumCandidateDocumentNumberLength) return `${document.label}: document number must be ${maximumCandidateDocumentNumberLength} characters or fewer.`
     if (document.requiresDocumentNumber && !selected.documentNumber.trim()) return `Enter the document number for ${document.label}.`
+    if (document.requiresBankIfsc && !/^[A-Z]{4}0[A-Z0-9]{6}$/i.test(selected.bankIfsc?.trim() || '')) return 'Enter a valid IFSC code for the bank document.'
     if (document.requiresIssueDate && !selected.issueDate) return `Enter the issue date for ${document.label}.`
     if (document.requiresExpiryDate && !selected.expiryDate) return `Enter the expiry date for ${document.label}.`
     if (selected.issueDate && selected.expiryDate && selected.expiryDate < selected.issueDate) return `${document.label}: expiry date cannot be before the issue date.`
@@ -53,6 +55,7 @@ export function validateCandidateDocuments(documents: CandidateDocumentRequireme
 export function candidateDocumentMetadata(documents: CandidateDocumentRequirement[], selections: Record<string, CandidateDocumentSelection>): CandidateDocumentMetadata[] {
   return documents.filter(document => selections[document.id]?.files.length).map(document => {
     const selected = selections[document.id]
-    return { id: document.id, documentNumber: selected.documentNumber.trim(), issueDate: selected.issueDate || undefined, expiryDate: selected.expiryDate || undefined }
+    return { id: document.id, documentNumber: selected.documentNumber.trim(), issueDate: selected.issueDate || undefined,
+      expiryDate: selected.expiryDate || undefined, bankIfsc: selected.bankIfsc?.trim().toUpperCase() || undefined }
   })
 }

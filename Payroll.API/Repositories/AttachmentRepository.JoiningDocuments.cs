@@ -26,6 +26,7 @@ public partial class AttachmentRepository
         ("PREVIOUS_APPOINTMENT", "PREVIOUS_APPOINTMENT_LETTER", "Previous appointment letter", false, ["PREVIOUSAPPOINTMENT", "PREVIOUSAPPOINTMENTLETTER", "APPOINTMENTLETTER"]),
         ("REFERENCES", "REFERENCES", "References", false, ["REFERENCE", "REFERENCES", "TWOREFERENCES", "2REFERENCES"]),
         ("UAN", "UAN_PROOF", "UAN proof", false, ["UAN", "UANPROOF", "UANCARD"]),
+        ("ESIC", "ESIC_PROOF", "ESIC proof", false, ["ESIC", "ESICNUMBER", "ESICPROOF", "ESICCARD", "ESICINSURANCE"]),
         ("RESUME", "RESUME", "Resume / CV", true, ["RESUME", "CV", "RESUMECV", "CURRICULUMVITAE"])
     ];
 

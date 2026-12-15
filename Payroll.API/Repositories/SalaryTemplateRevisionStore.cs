@@ -14,15 +14,15 @@ internal static class SalaryTemplateRevisionStore
     private const string PendingPrefix = "salary.revision.pending:";
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
-    private sealed record EmployeeImpact(decimal OldCtc, decimal NewCtc, decimal OldNet, decimal NewNet);
+    private sealed record EmployeeImpact(decimal? OldCtc, decimal NewCtc, decimal? OldNet, decimal NewNet);
     private sealed record Revision(long TemplateId, string EffectiveMonth, SalaryTemplateCreateRequest Previous,
-        IReadOnlyList<LocationSalaryBinding> PreviousBindings, Dictionary<int, EmployeeImpact> Employees);
+        IReadOnlyList<LocationSalaryBinding> PreviousBindings, Dictionary<int, EmployeeImpact> Employees, string? PreviousEffectiveMonth);
     internal sealed record PriorTemplate(long TemplateId, SalaryTemplateCreateRequest Previous,
-        IReadOnlyList<LocationSalaryBinding> PreviousBindings);
+        IReadOnlyList<LocationSalaryBinding> PreviousBindings, string? PreviousEffectiveMonth = null);
     internal sealed record PendingTemplate(long TemplateId, string Version, SalaryTemplateCreateRequest Previous,
         IReadOnlyList<LocationSalaryBinding> PreviousBindings);
     private sealed record ImpactRecord(long Id, int ClientId, string EffectiveMonth, long TemplateId, string TemplateName,
-        decimal OldCtc, decimal NewCtc, decimal OldNet, decimal NewNet, DateTime CreatedAt);
+        decimal? OldCtc, decimal NewCtc, decimal? OldNet, decimal NewNet, DateTime CreatedAt);
 
     private static string TemplateKey(long templateId) => Prefix + templateId.ToString(CultureInfo.InvariantCulture) + ":";
     private static string PendingKey(int clientId, long templateId) =>
@@ -75,7 +75,7 @@ internal static class SalaryTemplateRevisionStore
             SELECT EXISTS(SELECT 1 FROM modulesettings WHERE client_id=@clientId AND IsEnabled=TRUE AND ModuleCode=@code)
             """, new { clientId, code = TemplateKey(templateId) + effectiveMonth }, tx);
 
-    internal static async Task ValidateEffectiveMonthAsync(MySqlConnection db, MySqlTransaction tx, int clientId,
+    internal static async Task<string?> ValidateEffectiveMonthAsync(MySqlConnection db, MySqlTransaction tx, int clientId,
         long templateId, string effectiveMonth)
     {
         if (!DateOnly.TryParseExact(effectiveMonth + "-01", "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date)
@@ -86,22 +86,30 @@ internal static class SalaryTemplateRevisionStore
             SELECT MAX(RIGHT(ModuleCode,7)) FROM modulesettings
             WHERE client_id=@clientId AND IsEnabled=TRUE AND ModuleCode LIKE @pattern
             """, new { clientId, pattern = TemplateKey(templateId) + "%" }, tx);
-        if (last is not null && string.CompareOrdinal(effectiveMonth, last) <= 0)
-            throw new InvalidOperationException($"Choose a payroll month after the latest approved salary revision ({last}).");
+        if (last is not null && string.CompareOrdinal(effectiveMonth, last) < 0)
+            throw new InvalidOperationException($"Choose a payroll month at or after the latest approved salary revision ({last}).");
+        return last;
     }
 
-    internal static async Task SaveAsync(MySqlConnection db, MySqlTransaction tx, int clientId, long templateId,
-        string effectiveMonth, SalaryTemplateCreateRequest previousTemplate, IReadOnlyList<SalaryTemplateCtcImpactRow> rows,
+    internal static async Task ReplaceAsync(MySqlConnection db, MySqlTransaction tx, int clientId, long templateId,
+        string effectiveMonth, string? previousEffectiveMonth, SalaryTemplateCreateRequest previousTemplate, IReadOnlyList<SalaryTemplateCtcImpactRow> rows,
         IReadOnlyList<LocationSalaryBinding>? previousBindings = null)
     {
         var impact = rows.ToDictionary(row => row.EmployeeId,
             row => new EmployeeImpact(row.OldCtc, row.NewCtc, row.OldNet, row.NewNet));
-        var bindings = previousBindings ?? await ReadTemplateBindingsAsync(db, tx, clientId, templateId);
+        var canUsePrevious = rows.All(row => row.OldCtc.HasValue);
+        var baseline = canUsePrevious ? previousTemplate : new SalaryTemplateCreateRequest { Name = previousTemplate.Name, Active = false };
+        var bindings = canUsePrevious ? previousBindings ?? await ReadTemplateBindingsAsync(db, tx, clientId, templateId) : [];
+        var prefix = TemplateKey(templateId);
+        var pending = PendingKey(clientId, templateId);
+        var code = prefix + effectiveMonth;
+        var revision = new Revision(templateId, effectiveMonth, baseline, bindings, impact, previousEffectiveMonth);
         await db.ExecuteAsync("""
+            DELETE FROM modulesettings
+            WHERE client_id=@clientId AND (ModuleCode=@pending OR ModuleCode LIKE @pattern);
             INSERT INTO modulesettings (client_id,ModuleCode,IsEnabled,SettingsJson)
             VALUES (@clientId,@code,TRUE,CAST(@document AS JSON))
-            """, new { clientId, code = TemplateKey(templateId) + effectiveMonth,
-                document = JsonSerializer.Serialize(new Revision(templateId, effectiveMonth, previousTemplate, bindings, impact), Json) }, tx);
+            """, new { clientId, pending, pattern = prefix + "%", code, document = JsonSerializer.Serialize(revision, Json) }, tx);
     }
 
     private static async Task<LocationSalaryBinding[]> ReadTemplateBindingsAsync(MySqlConnection db,
@@ -138,7 +146,11 @@ internal static class SalaryTemplateRevisionStore
         return snapshots.OrderBy(row => row.Pending)
             .Select(row => JsonSerializer.Deserialize<PriorTemplate>(row.Snapshot, Json)
                 ?? throw new InvalidOperationException("Could not read the reviewed salary template version."))
-            .DistinctBy(row => row.TemplateId).ToArray();
+            .DistinctBy(row => row.TemplateId)
+            // The retained baseline only covers months from the previous cutover onward.
+            .Select(row => row.PreviousEffectiveMonth is { } from && string.CompareOrdinal(payPeriod, from) < 0
+                ? row with { Previous = new() { Name = row.Previous.Name, Active = false }, PreviousBindings = [] }
+                : row).ToArray();
     }
 
     internal static async Task ApplyToSetupAsync(MySqlConnection db, MySqlTransaction? tx, JsonArray structures,
@@ -166,9 +178,9 @@ internal static class SalaryTemplateRevisionStore
                 SELECT CAST(m.Id AS SIGNED) AS Id, e.ClientId, RIGHT(m.ModuleCode,7) AS EffectiveMonth,
                   CAST(JSON_UNQUOTE(JSON_EXTRACT(m.SettingsJson,'$.templateId')) AS SIGNED) AS TemplateId,
                   JSON_UNQUOTE(JSON_EXTRACT(m.SettingsJson,'$.previous.name')) AS TemplateName,
-                  CAST(JSON_UNQUOTE(JSON_EXTRACT(JSON_EXTRACT(m.SettingsJson,@path),'$.oldCtc')) AS DECIMAL(18,2)) AS OldCtc,
+                  CAST(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(JSON_EXTRACT(m.SettingsJson,@path),'$.oldCtc')), 'null') AS DECIMAL(18,2)) AS OldCtc,
                   CAST(JSON_UNQUOTE(JSON_EXTRACT(JSON_EXTRACT(m.SettingsJson,@path),'$.newCtc')) AS DECIMAL(18,2)) AS NewCtc,
-                  CAST(JSON_UNQUOTE(JSON_EXTRACT(JSON_EXTRACT(m.SettingsJson,@path),'$.oldNet')) AS DECIMAL(18,2)) AS OldNet,
+                  CAST(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(JSON_EXTRACT(m.SettingsJson,@path),'$.oldNet')), 'null') AS DECIMAL(18,2)) AS OldNet,
                   CAST(JSON_UNQUOTE(JSON_EXTRACT(JSON_EXTRACT(m.SettingsJson,@path),'$.newNet')) AS DECIMAL(18,2)) AS NewNet,
                   m.CreatedAt
                 FROM employees e JOIN modulesettings m ON m.client_id=e.ClientId

@@ -70,14 +70,26 @@ export default function TalentAcquisitionEmployeeImport({ clientId, clientName, 
     importing.current = true; setBusy(true); setError(''); setResult(null)
     const token = generation.current
     try {
-      const response = await importRecruitmentJoiningCandidates({ clientId,
-        importReleasedForEss: true,
-        offerIds: selectedRows.filter(row => row.sourceType === 'Offer').map(row => row.offerId),
-        rosterRowIds: selectedRows.filter(row => row.sourceType === 'Roster').map(row => row.rosterRowId || row.sourceId),
-      })
-      if (token !== generation.current) { if (response.ok && response.data && (response.data.imported || response.data.alreadyImported)) await onImported(); return }
-      if (!response.ok || !response.data) { setError(response.error || 'The selected candidates could not be imported.'); return }
-      const imported = response.data
+      const imported: RecruitmentJoiningImportResult = { items: [], imported: 0, alreadyImported: 0, review: 0 }
+      for (let start = 0; start < selectedRows.length; start += 50) {
+        if (token !== generation.current) break
+        const chunk = selectedRows.slice(start, start + 50)
+        const response = await importRecruitmentJoiningCandidates({ clientId,
+          importReleasedForEss: true,
+          offerIds: chunk.filter(row => row.sourceType === 'Offer').map(row => row.offerId),
+          rosterRowIds: chunk.filter(row => row.sourceType === 'Roster').map(row => row.rosterRowId || row.sourceId),
+        })
+        if (!response.ok || !response.data) {
+          if (token === generation.current) setError(response.error || 'The current import batch could not be confirmed. Refresh before retrying.')
+          break
+        }
+        imported.items.push(...response.data.items)
+        imported.imported += response.data.imported
+        imported.alreadyImported += response.data.alreadyImported
+        imported.review += response.data.review
+      }
+      if (token !== generation.current) { if (imported.imported || imported.alreadyImported) await onImported(); return }
+      if (!imported.items.length) return
       const resultFor = (row: RecruitmentJoiningCandidate) => imported.items.find(item => item.rowKey ? item.rowKey === row.rowKey
         : row.sourceType === 'Roster' ? item.sourceType === 'Roster' && (item.rosterRowId || item.sourceId) === (row.rosterRowId || row.sourceId)
           : item.sourceType !== 'Roster' && item.offerId === row.offerId)

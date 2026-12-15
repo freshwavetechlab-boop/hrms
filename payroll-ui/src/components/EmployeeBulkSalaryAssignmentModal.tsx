@@ -28,15 +28,17 @@ type Props = {
 }
 
 const impactCurrency = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 0, maximumFractionDigits: 2 })
+const impactAmount = (amount: number | null) => amount == null ? 'Unavailable' : impactCurrency.format(amount)
 const impactColumns = [
   { title: 'Employee', key: 'employee', width: 185, render: (_: unknown, row: SalaryTemplateCtcImpactRow) => <>{row.employeeName}<br /><small>{row.employeeCode}</small></> },
-  { title: 'Old monthly CTC', key: 'oldCtc', width: 120, render: (_: unknown, row: SalaryTemplateCtcImpactRow) => impactCurrency.format(row.oldCtc) },
+  { title: 'Old monthly CTC', key: 'oldCtc', width: 120, render: (_: unknown, row: SalaryTemplateCtcImpactRow) => impactAmount(row.oldCtc) },
   { title: 'New monthly CTC', key: 'newCtc', width: 120, render: (_: unknown, row: SalaryTemplateCtcImpactRow) => impactCurrency.format(row.newCtc) },
   { title: 'Difference', key: 'difference', width: 110, render: (_: unknown, row: SalaryTemplateCtcImpactRow) => {
+    if (row.oldCtc == null) return '—'
     const difference = Math.round((row.newCtc - row.oldCtc) * 100) / 100
     return `${difference > 0 ? '+' : ''}${impactCurrency.format(difference)}`
   } },
-  { title: 'Monthly net pay', key: 'netPay', width: 160, render: (_: unknown, row: SalaryTemplateCtcImpactRow) => `${impactCurrency.format(row.oldNet)} → ${impactCurrency.format(row.newNet)}` },
+  { title: 'Monthly net pay', key: 'netPay', width: 160, render: (_: unknown, row: SalaryTemplateCtcImpactRow) => `${impactAmount(row.oldNet)} → ${impactCurrency.format(row.newNet)}` },
 ]
 
 export default function EmployeeBulkSalaryAssignmentModal({ clientId, clientName, employees, locations, templates, loading, filtered, canRemoveTestPayroll, onCancel, onAssign, initialTemplateId, afterTemplateSave = false, ctcImpact }: Props) {
@@ -48,8 +50,9 @@ export default function EmployeeBulkSalaryAssignmentModal({ clientId, clientName
   const [effectiveMonth, setEffectiveMonth] = useState(() => new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Kolkata' }).slice(0, 7))
   const [impactReview, setImpactReview] = useState<SalaryTemplateCtcImpact>()
   const impactTotals = useMemo(() => impactReview?.rows.reduce((totals, row) => ({
-    old: totals.old + row.oldCtc, revised: totals.revised + row.newCtc,
-  }), { old: 0, revised: 0 }), [impactReview])
+    old: totals.old == null || row.oldCtc == null ? null : totals.old + row.oldCtc,
+    revised: totals.revised + row.newCtc,
+  }), { old: 0 as number | null, revised: 0 }), [impactReview])
   const [removeTestPayroll, setRemoveTestPayroll] = useState(false)
   const submitting = useRef(false)
   const templateOptions = useMemo(() => {
@@ -128,13 +131,14 @@ export default function EmployeeBulkSalaryAssignmentModal({ clientId, clientName
       <div><label htmlFor="ctc-impact-month">Effective payroll month</label>
         <Input id="ctc-impact-month" type="month" value={effectiveMonth} disabled={busy}
           onChange={event => { setEffectiveMonth(event.target.value); setImpactReview(undefined); setError('') }} />
-        <small>The revision takes effect on the first day of this month.</small>
+        <small>The revision applies to new calculations from this month. Applying it clears this template's older revisions. Existing payroll runs keep their saved results.</small>
       </div>
       <section aria-label="CTC impact">
         <strong>CTC impact</strong>
         {impactReview ? impactReview.rows.length ? <>
           <p role="status">{impactReview.rows.length} active employees on this template will receive the revision.</p>
-          {impactTotals && <p>Total monthly CTC <strong>{impactCurrency.format(impactTotals.old)} → {impactCurrency.format(impactTotals.revised)}</strong></p>}
+          {impactTotals && <p>Total monthly CTC <strong>{impactAmount(impactTotals.old)} → {impactCurrency.format(impactTotals.revised)}</strong></p>}
+          {impactTotals?.old === null && <Alert type="warning" showIcon message="The previous template could not be calculated. The revised amounts are available for review." />}
           <Table size="small" columns={impactColumns} dataSource={impactReview.rows} rowKey="employeeId"
             pagination={{ pageSize: 10, hideOnSinglePage: true, showSizeChanger: false }} scroll={{ x: 695, y: 280 }} />
         </> : <Alert type="info" showIcon message="No active employees are assigned to this template." />

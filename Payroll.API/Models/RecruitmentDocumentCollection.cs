@@ -19,6 +19,10 @@ public sealed class PublicRecruitmentDocumentRequest
     public string Status { get; set; } = "Open";
     public string Message { get; set; } = "Upload your requested documents and submit once.";
     public DateTime? ExpiresAtUtc { get; set; }
+    public string? CandidateName { get; set; }
+    public string? CandidateEmail { get; set; }
+    public string? PositionTitle { get; set; }
+    public bool CollectDateOfBirth { get; set; }
     public IReadOnlyList<PublicRecruitmentRequestedDocument> Documents { get; set; } = [];
 }
 
@@ -32,6 +36,7 @@ public sealed class PublicRecruitmentRequestedDocument
     public long MaximumFileSizeBytes { get; set; }
     public string[] AllowedExtensions { get; set; } = [];
     public bool RequiresDocumentNumber { get; set; }
+    public bool RequiresBankIfsc { get; set; }
     public bool RequiresIssueDate { get; set; }
     public bool RequiresExpiryDate { get; set; }
 }
@@ -39,12 +44,14 @@ public sealed class PublicRecruitmentRequestedDocument
 public sealed class PublicRecruitmentDocumentMetadata
 {
     public List<PublicRecruitmentDocumentMetadataItem> Documents { get; set; } = [];
+    public string? DateOfBirth { get; set; }
 }
 
 public sealed class PublicRecruitmentDocumentMetadataItem
 {
     public string Id { get; set; } = "";
     public string DocumentNumber { get; set; } = "";
+    public string? BankIfsc { get; set; }
     public DateTime? IssueDate { get; set; }
     public DateTime? ExpiryDate { get; set; }
 }

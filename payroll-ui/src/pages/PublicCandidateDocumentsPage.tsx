@@ -16,6 +16,7 @@ export default function PublicCandidateDocumentsPage({ token: suppliedToken }: {
   const [context, setContext] = useState<CandidateDocumentRequest | null>(null)
   const [loading, setLoading] = useState(true), [loadError, setLoadError] = useState(''), [attempt, setAttempt] = useState(0)
   const [email, setEmail] = useState(''), [selections, setSelections] = useState<Record<string, CandidateDocumentSelection>>({})
+  const [dateOfBirth, setDateOfBirth] = useState('')
   const [error, setError] = useState(''), [submitting, setSubmitting] = useState(false), [completed, setCompleted] = useState<CandidateDocumentSubmission | null>(null)
   const saving = useRef(false), generation = useRef(0)
   const feedback = useRef<HTMLDivElement | null>(null)
@@ -28,12 +29,14 @@ export default function PublicCandidateDocumentsPage({ token: suppliedToken }: {
   useEffect(() => {
     const current = ++generation.current, controller = new AbortController()
     saving.current = false; setSubmitting(false)
-    setLoading(true); setLoadError(''); setContext(null); setCompleted(null); setEmail(''); setSelections({}); setError('')
+    setLoading(true); setLoadError(''); setContext(null); setCompleted(null); setEmail(''); setDateOfBirth(''); setSelections({}); setError('')
     if (!token) { setContext({ status: 'Unavailable', message: '', documents: [] }); setLoading(false); return }
     void getCandidateDocumentRequest(token, controller.signal).then(response => {
       if (current !== generation.current) return
-      if (response.ok && response.data && ['Open', 'Completed', 'Expired', 'Unavailable'].includes(response.data.status))
+      if (response.ok && response.data && ['Open', 'Completed', 'Expired', 'Unavailable'].includes(response.data.status)) {
         setContext({ ...response.data, documents: Array.isArray(response.data.documents) ? response.data.documents : [] })
+        setEmail(response.data.candidateEmail || '')
+      }
       else if ([404, 410].includes(response.status)) setContext({ status: response.status === 410 ? 'Expired' : 'Unavailable', message: '', documents: [] })
       else setLoadError(response.error || 'We could not load this link. Please try again.')
       setLoading(false)
@@ -60,7 +63,7 @@ export default function PublicCandidateDocumentsPage({ token: suppliedToken }: {
     const current = generation.current
     try {
       const response = await submitCandidateDocuments(token, email, candidateDocumentMetadata(context.documents, selections),
-        Object.fromEntries(context.documents.map(document => [document.id, selections[document.id]?.files || []])))
+        Object.fromEntries(context.documents.map(document => [document.id, selections[document.id]?.files || []])), dateOfBirth)
       if (current !== generation.current) return
       if (response.ok && response.data?.status === 'Completed') { setCompleted(response.data); setSelections({}); return }
       // If another tab completed while this page was open, reflect the permanent
@@ -85,7 +88,12 @@ export default function PublicCandidateDocumentsPage({ token: suppliedToken }: {
         : <Card className="candidate-documents-card">
           <div className="candidate-documents-heading"><h1>Submit your documents</h1><p>Enter the email address that received your offer letter and upload the documents listed below.</p></div>
           <Form layout="vertical" requiredMark={false} onFinish={() => void submit()}>
-            <Form.Item label="Email address" required><Input aria-label="Email address" type="email" autoComplete="email" maxLength={254} value={email} disabled={submitting} onChange={event => { setEmail(event.target.value); setError('') }} placeholder="Email used for your offer letter" /></Form.Item>
+            {context.candidateName && <p><strong>{context.candidateName}</strong>{context.positionTitle && <> · {context.positionTitle}</>}</p>}
+            <Form.Item label="Email address" required><Input aria-label="Email address" type="email" autoComplete="email" maxLength={254}
+              value={email} disabled={submitting} readOnly={Boolean(context.candidateEmail)} onChange={event => { setEmail(event.target.value); setError('') }}
+              placeholder="Email used for your offer letter" /></Form.Item>
+            {context.collectDateOfBirth && <Form.Item label="Date of Birth"><Input aria-label="Date of Birth" type="date"
+              value={dateOfBirth} disabled={submitting} onChange={event => setDateOfBirth(event.target.value)} /></Form.Item>}
             <fieldset disabled={submitting} className="candidate-documents-fields">
               {context.documents.map(document => {
                 const selected = selections[document.id] || emptyDocumentSelection()
@@ -96,7 +104,11 @@ export default function PublicCandidateDocumentsPage({ token: suppliedToken }: {
                     onFile={file => pickFiles(document, [file])} onFiles={document.maximumFileCount > 1 ? files => pickFiles(document, files) : undefined} />
                   {!!selected.files.length && <ul className="candidate-document-files">{selected.files.map((file, index) => <li key={`${file.name}:${index}`}><span>{file.name}<small>{documentSizeLabel(file.size)}</small></span><Button type="text" icon={<DeleteOutlined />} aria-label={`Remove ${file.name}`} disabled={submitting} onClick={() => setSelection(document.id, { files: selected.files.filter((_, i) => i !== index) })} /></li>)}</ul>}
                   {(document.requiresDocumentNumber || document.requiresIssueDate || document.requiresExpiryDate) && <div className="candidate-document-metadata">
-                    {document.requiresDocumentNumber && <Form.Item label="Document number" required><Input aria-label={`${document.label} document number`} value={selected.documentNumber} maxLength={maximumCandidateDocumentNumberLength} onChange={event => setSelection(document.id, { documentNumber: event.target.value })} /></Form.Item>}
+                    {document.requiresDocumentNumber && <Form.Item label={document.requiresBankIfsc ? 'Bank account number' : 'Document number'} required>
+                      <Input aria-label={`${document.label} document number`} value={selected.documentNumber} maxLength={maximumCandidateDocumentNumberLength}
+                        onChange={event => setSelection(document.id, { documentNumber: event.target.value })} /></Form.Item>}
+                    {document.requiresBankIfsc && <Form.Item label="IFSC" required><Input aria-label="IFSC" maxLength={11}
+                      value={selected.bankIfsc || ''} onChange={event => setSelection(document.id, { bankIfsc: event.target.value.toUpperCase() })} /></Form.Item>}
                     {document.requiresIssueDate && <Form.Item label="Issue date" required><Input aria-label={`${document.label} issue date`} type="date" value={selected.issueDate} onChange={event => setSelection(document.id, { issueDate: event.target.value })} /></Form.Item>}
                     {document.requiresExpiryDate && <Form.Item label="Expiry date" required><Input aria-label={`${document.label} expiry date`} type="date" value={selected.expiryDate} onChange={event => setSelection(document.id, { expiryDate: event.target.value })} /></Form.Item>}
                   </div>}

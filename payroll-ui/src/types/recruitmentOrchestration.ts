@@ -658,6 +658,7 @@ export type RecruitmentJobPosting = {
   id: number
   clientId: number
   positionId: number
+  jobLocation?: string
   jobDescriptionVersionId: number
   applicationFormVersionId?: number | null
   publicSlug: string

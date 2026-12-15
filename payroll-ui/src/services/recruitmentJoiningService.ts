@@ -10,6 +10,7 @@ export type RecruitmentJoiningCandidate = {
   offeredCtc: number; currency: string; offerStatus: string; employeeId?: number | null; employeeCode?: string | null
   releasedOfferPay?: RosterOfferPay | null
   importStatus: 'Pending acceptance' | 'Ready' | 'Imported' | 'Review'; issue: string
+  usesQuickDocuments?: boolean; documentVerificationStatus?: string
 }
 export type RecruitmentJoiningResultItem = {
   offerId: number; applicationId: number; candidateName: string; employeeId?: number | null; employeeCode?: string | null; message: string

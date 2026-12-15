@@ -129,7 +129,8 @@ ORDER BY r.UpdatedAt DESC LIMIT 500";
     public Task<(RecruitmentRequisition? Row, string Error)> SaveDraftAsync(SaveRecruitmentRequisition request, AuthUser user) =>
         SaveDraftCoreAsync(request, user, quickRecruitment: false);
 
-    private async Task<(RecruitmentRequisition? Row, string Error)> SaveDraftCoreAsync(SaveRecruitmentRequisition request, AuthUser user, bool quickRecruitment)
+    private async Task<(RecruitmentRequisition? Row, string Error)> SaveDraftCoreAsync(SaveRecruitmentRequisition request, AuthUser user, bool quickRecruitment,
+        BulkHiringCorrection? bulkCorrection = null)
     {
         var textErrors = RecruitmentRequisitionTextLimits.Validate(request);
         if (textErrors.Count > 0) return (null, string.Join("\n", textErrors.Select(error => error.Message)));
@@ -259,7 +260,12 @@ FROM recruitment_open_positions WHERE RequisitionId=@Id", new { request.Id });
         }
         await using var transaction = await db.BeginTransactionAsync();
         if (existing is not null)
-            await db.ExecuteScalarAsync<long>("SELECT Id FROM recruitment_requisitions WHERE Id=@Id FOR UPDATE", new { existing.Id }, transaction);
+        {
+            var locked = await db.QuerySingleOrDefaultAsync<RecruitmentRequisition>(
+                "SELECT Id,Status,UpdatedAt FROM recruitment_requisitions WHERE Id=@Id FOR UPDATE", new { existing.Id }, transaction);
+            if (bulkCorrection is not null && (locked is null || locked.UpdatedAt != bulkCorrection.UpdatedAt || locked.Status != existing.Status))
+                return (null, "This hiring need changed while you were editing it. Download the latest template.");
+        }
         if (reviewedWorkOrder is not null)
         {
             if (reviewedWorkOrder.WorkOrderNumber.Length == 0)
@@ -331,7 +337,42 @@ SELECT LAST_INSERT_ID();", new { request.WorkOrderId, LineNumber = lineNumber, P
         }
         if (existing is not null)
         {
-            await db.ExecuteAsync(UpdateSql, Payload(request, user, employee, clientId, existing.RfrNumber, existing.Id, existing.RequestDate), transaction);
+            int? projectId = null;
+            if (bulkCorrection is not null)
+            {
+                if (existing.OpenPositionId is > 0)
+                {
+                    var used = await db.ExecuteScalarAsync<int?>(@"SELECT FilledPositions+CancelledPositions+OnHoldPositions
+FROM recruitment_open_positions WHERE Id=@Id AND RequisitionId=@RequestId FOR UPDATE",
+                        new { Id = existing.OpenPositionId, RequestId = existing.Id }, transaction);
+                    if (used > request.NumberOfOpenings) return (null, $"Enter at least {used} openings. That many are already in use.");
+                }
+                projectId = await db.ExecuteScalarAsync<int?>("SELECT ClientProjectId FROM recruitment_requisitions WHERE Id=@Id", new { existing.Id }, transaction);
+                if (MasterSelectionChanged(request.Department, existing.Department))
+                {
+                    var (department, error) = await EnsureQuickDropdownAsync(db, transaction, clientId, "Department", request.Department.Trim().ToUpperInvariant());
+                    if (error.Length > 0) return (null, error);
+                    request.Department = department;
+                }
+                if (MasterSelectionChanged(request.ExperienceRange, existing.ExperienceRange))
+                {
+                    var (experience, error) = await EnsureQuickDropdownAsync(db, transaction, clientId, "Experience Range", request.ExperienceRange);
+                    if (error.Length > 0) return (null, error);
+                    request.ExperienceRange = experience;
+                }
+                if (bulkCorrection.Posting is { } correction)
+                {
+                    if (correction.OpensAtUtc >= correction.ClosesAtUtc)
+                        return (null, "The job end date must be after its start date.");
+                    var postingId = await db.ExecuteScalarAsync<long?>(@"SELECT Id FROM recruitment_job_postings
+WHERE ClientId=@ClientId AND PositionId=@PositionId ORDER BY (Status='Published') DESC,(Status='Draft') DESC,Id DESC LIMIT 1 FOR UPDATE",
+                        new { ClientId = clientId, correction.PositionId }, transaction);
+                    if (postingId != correction.Id) return (null, "The job changed. Download the latest template.");
+                    await db.ExecuteAsync(@"UPDATE recruitment_job_postings SET PublicTitle=COALESCE(@Title,PublicTitle),
+OpensAtUtc=@OpensAtUtc,ClosesAtUtc=@ClosesAtUtc,UpdatedAtUtc=UTC_TIMESTAMP() WHERE Id=@Id", correction, transaction);
+                }
+            }
+            await db.ExecuteAsync(UpdateSql, Payload(request, user, employee, clientId, existing.RfrNumber, existing.Id, existing.RequestDate, projectId), transaction);
             if (existing.Status == "Approved")
             {
                 var snapshot = JsonSerializer.Serialize(request);
@@ -1033,10 +1074,13 @@ WHERE PositionId=@PositionId AND PipelineVersionId=@PipelineVersionId AND IsActi
         if (string.IsNullOrWhiteSpace(request.PositionTitle)) return "Position title is required.";
         if (string.IsNullOrWhiteSpace(request.Department)) return "Department is required.";
         if (request.NumberOfOpenings <= 0) return "Number of openings must be greater than zero.";
-        if (request.IsReplacement && (request.ReplacementEmployeeId ?? 0) <= 0) return "Replacement employee is required for replacement hiring.";
+        if (request.IsReplacement && (request.ReplacementEmployeeId ?? 0) <= 0 && !quickRecruitment)
+            return "Replacement employee is required for replacement hiring.";
         if (request.BranchId > 0 && await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM worklocations WHERE Id=@Id AND ClientId=@ClientId AND IsActive=TRUE", new { Id = request.BranchId, ClientId = clientId }) == 0)
             return "Selected work location is not active for this client.";
-        if (request.IsReplacement && await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM employees WHERE Id=@Id AND ClientId=@ClientId AND IsActive=TRUE", new { Id = request.ReplacementEmployeeId, ClientId = clientId }) == 0)
+        if (request.IsReplacement && request.ReplacementEmployeeId is > 0 && await db.ExecuteScalarAsync<int>(
+            "SELECT COUNT(*) FROM employees WHERE Id=@Id AND ClientId=@ClientId AND (IsActive=TRUE OR @QuickRecruitment=TRUE)",
+            new { Id = request.ReplacementEmployeeId, ClientId = clientId, QuickRecruitment = quickRecruitment }) == 0)
             return "Replacement employee is not active for this client.";
         if (request.TargetJoiningDate is not null && request.TargetJoiningDate.Value.Date != existing?.TargetJoiningDate?.Date
             && request.TargetJoiningDate.Value.Date < DateTime.Today.AddDays(-1)) return "Target joining date cannot be in the past.";
@@ -1258,7 +1302,7 @@ WHERE Id=@Id AND BudgetApprovalWorkflowInstanceId=@InstanceId AND BudgetApproval
 WHERE IsActive=TRUE AND (ClientId=@ClientId OR ClientId IS NULL) ORDER BY DisplayName,Id", new { ClientId = scope });
     }
 
-    private static object Payload(SaveRecruitmentRequisition request, AuthUser user, RequesterRow employee, int clientId, string number, long id, DateTime requestDate) => new
+    private static object Payload(SaveRecruitmentRequisition request, AuthUser user, RequesterRow employee, int clientId, string number, long id, DateTime requestDate, int? projectId = null) => new
     {
         Id = id,
         RfrNumber = number,
@@ -1281,7 +1325,7 @@ WHERE IsActive=TRUE AND (ClientId=@ClientId OR ClientId IS NULL) ORDER BY Displa
         request.TargetJoiningDate,
         request.JobLocation,
         request.WorkMode,
-        ClientProjectId = (int?)null,
+        ClientProjectId = projectId,
         request.Project,
         request.BudgetAvailable,
         request.BudgetAmount,
@@ -1323,7 +1367,8 @@ VALUES (@RfrNumber,@RequestDate,@RequestedByEmployeeId,@RequestedByUserId,@Reque
         try { using var _ = JsonDocument.Parse(value); return value; }
         catch { return "{}"; }
     }
-    private static string ListSql(string where) => $@"SELECT r.*,c.Name ClientName,COALESCE(w.Name,'') BranchName,COALESCE(NULLIF(requesterUser.DisplayName,''),NULLIF(requesterUser.Email,''),CONCAT(requester.FirstName,' ',COALESCE(requester.LastName,'')),'') RequestedByName,CONCAT(repl.FirstName,' ',COALESCE(repl.LastName,'')) ReplacementEmployeeName,
+    private static string ListSql(string where) => $@"SELECT r.*,c.Name ClientName,COALESCE(w.Name,'') BranchName,COALESCE(NULLIF(requesterUser.DisplayName,''),NULLIF(requesterUser.Email,''),CONCAT(requester.FirstName,' ',COALESCE(requester.LastName,'')),'') RequestedByName,
+COALESCE(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(CASE WHEN JSON_VALID(r.SourceParsedJson) THEN r.SourceParsedJson ELSE '{{}}' END,'$.replacementEmployeeNames')),''),CONCAT(repl.FirstName,' ',COALESCE(repl.LastName,'')),'') ReplacementEmployeeName,
 EXISTS(SELECT 1 FROM recruitment_open_positions linkedPosition WHERE linkedPosition.RequisitionId=r.Id) HasLinkedOpenPosition,
 EXISTS(SELECT 1 FROM recruitment_job_description_versions linkedJd WHERE linkedJd.RequisitionId=r.Id) HasLinkedJobDescription,
 (SELECT jd.Id FROM recruitment_job_description_versions jd WHERE jd.RequisitionId=r.Id ORDER BY jd.VersionNumber DESC,jd.Id DESC LIMIT 1) LatestJobDescriptionVersionId,

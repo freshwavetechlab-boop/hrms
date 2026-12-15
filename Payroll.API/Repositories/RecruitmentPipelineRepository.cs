@@ -689,12 +689,14 @@ ApprovedAtUtc=CASE WHEN @Status='Approved' THEN UTC_TIMESTAMP() ELSE NULL END,Up
         return (await LoadJobDescriptionAsync(db, id, user.ClientId), "");
     }
 
-    public async Task<IEnumerable<RecruitmentJobPosting>> GetJobPostingsAsync(int? clientId, AuthUser user)
+    public async Task<IEnumerable<RecruitmentJobPosting>> GetJobPostingsAsync(int? clientId, AuthUser user, long[]? postingIds = null)
     {
         var scope = user.ClientId ?? (clientId is > 0 ? clientId : null);
         await using var db = Db();
         await db.OpenAsync();
-        var rows = await db.QueryAsync<RecruitmentJobPosting>(JobPostingSelect + " WHERE (@ClientId IS NULL OR p.ClientId=@ClientId) ORDER BY p.CreatedAtUtc DESC", new { ClientId = scope });
+        var postingFilter = postingIds is null ? "" : " AND p.Id IN @PostingIds";
+        var rows = await db.QueryAsync<RecruitmentJobPosting>(JobPostingSelect + " WHERE (@ClientId IS NULL OR p.ClientId=@ClientId)"
+            + postingFilter + " ORDER BY p.CreatedAtUtc DESC", new { ClientId = scope, PostingIds = postingIds });
         return await RecruitmentAccessScope.FilterAsync(db, user, rows, row => row.ClientId, row => row.JobLocation);
     }
 
@@ -779,7 +781,7 @@ WHERE Id=@Id AND ClientId=@ClientId AND PositionId=@PositionId AND Status IN ('D
         return (await GetJobPostingAsync(db, id, user.ClientId), "");
     }
 
-    public async Task<(RecruitmentJobPosting? Row, string Error)> PublishJobPostingAsync(long id, AuthUser user)
+    public async Task<(RecruitmentJobPosting? Row, string Error)> PublishJobPostingAsync(long id, AuthUser user, bool allowEndedWindow = false)
     {
         await using var db = Db();
         await db.OpenAsync();
@@ -787,7 +789,8 @@ WHERE Id=@Id AND ClientId=@ClientId AND PositionId=@PositionId AND Status IN ('D
         if (posting is null) return (null, "Job posting was not found.");
         if (!await RecruitmentAccessScope.CanAccessLocationAsync(db, user, posting.ClientId, posting.JobLocation)) return (null, "Job posting was not found.");
         if (posting.Status is not ("Draft" or "Closed")) return (null, "Only a draft or closed job posting can be published.");
-        if (posting.ClosesAtUtc is not null && posting.ClosesAtUtc <= DateTime.UtcNow) return (null, "Posting close time must be in the future.");
+        if (!allowEndedWindow && posting.ClosesAtUtc is not null && posting.ClosesAtUtc <= DateTime.UtcNow)
+            return (null, "Posting close time must be in the future.");
         if (posting.ApplicationFormVersionId is null)
         {
             posting.ApplicationFormVersionId = await ResolveUniquePublishedApplicationFormVersionAsync(db, posting.ClientId);
@@ -1439,22 +1442,28 @@ CurrentStage=@StageName,LastStageChangedAt=UTC_TIMESTAMP(),UpdatedAt=UTC_TIMESTA
         return (pipelineId, "");
     }
 
+    private static Task<RecruitmentPositionPipelineAssignment?> ReadApplicationPipelineAssignmentAsync(MySqlConnection db, ApplicationSourceRow application) =>
+        db.QueryFirstOrDefaultAsync<RecruitmentPositionPipelineAssignment>(
+            ApplicationPipelineAssignmentSql("assignmentRow.*", "@PositionId", "@JobPostingId"), application);
+
+    private static string ApplicationPipelineAssignmentSql(string projection, string positionId, string postingId) => $@"SELECT {projection}
+FROM recruitment_position_pipeline_assignments assignmentRow
+JOIN recruitment_pipeline_versions versionRow ON versionRow.Id=assignmentRow.PipelineVersionId
+JOIN recruitment_pipeline_definitions definition ON definition.Id=versionRow.PipelineDefinitionId AND definition.CurrentPublishedVersionId=versionRow.Id
+WHERE assignmentRow.PositionId={positionId} AND assignmentRow.IsActive=TRUE
+  AND versionRow.Status='Published'
+  AND versionRow.ScopeType IN ('Application','Hybrid')
+  AND (assignmentRow.JobPostingId={postingId} OR assignmentRow.JobPostingId IS NULL)
+  AND EXISTS (SELECT 1 FROM recruitment_pipeline_stages stageRow
+              WHERE stageRow.PipelineVersionId=versionRow.Id AND stageRow.CardScope='Application' AND stageRow.IsActive=TRUE)
+ORDER BY (assignmentRow.JobPostingId={postingId}) DESC,assignmentRow.AssignedAtUtc DESC,assignmentRow.Id DESC LIMIT 1";
+
     private static async Task<RecruitmentPositionPipelineAssignment?> ResolveApplicationPipelineAssignmentAsync(
         MySqlConnection db,
         ApplicationSourceRow application,
         int actorUserId)
     {
-        var assignment = await db.QueryFirstOrDefaultAsync<RecruitmentPositionPipelineAssignment>(@"SELECT assignmentRow.*
-FROM recruitment_position_pipeline_assignments assignmentRow
-JOIN recruitment_pipeline_versions versionRow ON versionRow.Id=assignmentRow.PipelineVersionId
-JOIN recruitment_pipeline_definitions definition ON definition.Id=versionRow.PipelineDefinitionId AND definition.CurrentPublishedVersionId=versionRow.Id
-WHERE assignmentRow.PositionId=@PositionId AND assignmentRow.IsActive=TRUE
-  AND versionRow.Status='Published'
-  AND versionRow.ScopeType IN ('Application','Hybrid')
-  AND (assignmentRow.JobPostingId=@JobPostingId OR assignmentRow.JobPostingId IS NULL)
-  AND EXISTS (SELECT 1 FROM recruitment_pipeline_stages stageRow
-              WHERE stageRow.PipelineVersionId=versionRow.Id AND stageRow.CardScope='Application' AND stageRow.IsActive=TRUE)
-ORDER BY (assignmentRow.JobPostingId=@JobPostingId) DESC,assignmentRow.AssignedAtUtc DESC,assignmentRow.Id DESC LIMIT 1", application);
+        var assignment = await ReadApplicationPipelineAssignmentAsync(db, application);
         if (assignment is not null) return assignment;
 
         var versions = (await db.QueryAsync<long>(@"SELECT versionRow.Id

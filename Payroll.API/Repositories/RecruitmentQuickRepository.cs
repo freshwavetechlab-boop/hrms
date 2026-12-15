@@ -17,7 +17,10 @@ public sealed partial class RecruitmentQuickRepository(
     private const decimal MaximumAnnualSalary = 9999999999999999.99m;
     private MySqlConnection Db() => new(configuration.GetConnectionString("Default"));
 
-    public Task<RecruitmentQuickRoleResult> SaveAsync(int clientId, SaveRecruitmentQuickRole request, AuthUser user)
+    public Task<RecruitmentQuickRoleResult> SaveAsync(int clientId, SaveRecruitmentQuickRole request, AuthUser user) =>
+        SaveRoleAsync(clientId, request, user);
+
+    private Task<RecruitmentQuickRoleResult> SaveRoleAsync(int clientId, SaveRecruitmentQuickRole request, AuthUser user, BulkPostingWindow? window = null)
     {
         RequireAccess(clientId, user);
         if (clientId != request.ClientId) throw new UnauthorizedAccessException();
@@ -33,11 +36,11 @@ WHERE ClientId=@ClientId AND ExternalPositionCode=@PositionCode", new { ClientId
             if (existingId is > 0 && (requisition is null || requisition.RequestedByUserId != user.Id)) throw new UnauthorizedAccessException();
             if (requisition is null)
             {
-                var draft = await BuildRequestAsync(db, clientName, request, positionCode, user);
+                var draft = await BuildRequestAsync(db, clientName, request, positionCode, user, window);
                 var (saved, error) = await requests.SaveQuickDraftAsync(draft, user);
                 requisition = saved ?? throw new InvalidOperationException(error);
             }
-            if (RecruitmentPermissions.CanPublishJobs(user)) return await TryPublishAsync(db, requisition, user, republish: false);
+            if (RecruitmentPermissions.CanPublishJobs(user)) return await TryPublishAsync(db, requisition, user, republish: false, window);
             return new(requisition, Error: "Hiring request saved. A user with publish access can publish this role.");
         });
     }
@@ -53,7 +56,8 @@ WHERE ClientId=@ClientId AND ExternalPositionCode=@PositionCode", new { ClientId
         });
     }
 
-    private async Task<RecruitmentQuickRoleResult> TryPublishAsync(MySqlConnection db, RecruitmentRequisition request, AuthUser user, bool republish)
+    private async Task<RecruitmentQuickRoleResult> TryPublishAsync(MySqlConnection db, RecruitmentRequisition request, AuthUser user,
+        bool republish, BulkPostingWindow? window = null, bool internalIntake = false)
     {
         RecruitmentJobPosting? job = null;
         try
@@ -61,9 +65,9 @@ WHERE ClientId=@ClientId AND ExternalPositionCode=@PositionCode", new { ClientId
             job = await FindPostingAsync(db, request, user);
             if (job?.Status == "Published" || !republish && job?.Status == "Closed") return new(request, job);
             if (request.Status is not ("Draft" or "Approved")) throw new InvalidOperationException("Finish the current approval before publishing this role.");
-            if (!ValidSalary(request.SalaryMin, request.SalaryMax) || WordCount(request.BusinessJustification) < 30)
+            if ((!internalIntake && !ValidSalary(request.SalaryMin, request.SalaryMax)) || WordCount(request.BusinessJustification) < 30)
                 throw new InvalidOperationException("Add an annual salary range and at least 30 words about the role before publishing.");
-            if (string.IsNullOrWhiteSpace(urls.ResolveBaseUrl(null))) throw new InvalidOperationException("The public Careers URL is unavailable. Check the candidate portal deployment before publishing.");
+            if (!internalIntake && string.IsNullOrWhiteSpace(urls.ResolveBaseUrl(null))) throw new InvalidOperationException("The public Careers URL is unavailable. Check the candidate portal deployment before publishing.");
 
             var formVersionId = await EnsureQuickFormAsync(db, request.ClientId, user);
             var templateId = await EnsureQuickOfferAsync(db, request.ClientId, user);
@@ -90,9 +94,11 @@ AND line.WorkOrderId=@WorkOrderId AND line.LineNumber=@WorkOrderLineNumber AND l
             {
                 Id = job?.Id ?? 0, PositionId = request.OpenPositionId ?? 0, JobDescriptionVersionId = jd.Id,
                 ApplicationFormVersionId = formVersionId, PublicTitle = request.PositionTitle,
-                OpensAtUtc = job?.OpensAtUtc, ClosesAtUtc = job?.ClosesAtUtc, MaximumApplications = job?.MaximumApplications,
+                OpensAtUtc = window is null ? job?.OpensAtUtc : window.OpensAtUtc,
+                ClosesAtUtc = window is null ? job?.ClosesAtUtc : window.ClosesAtUtc,
+                MaximumApplications = job?.MaximumApplications,
                 EnableResumeParsing = true, EnableAiParsing = false, AutoRunAts = true,
-                RequireEmailOtp = job?.RequireEmailOtp ?? true, SearchEngineVisible = true
+                RequireEmailOtp = job?.RequireEmailOtp ?? true, SearchEngineVisible = !internalIntake
             }, user);
             job = prepared ?? job;
             if (prepared is null) throw new InvalidOperationException(prepareError);
@@ -110,7 +116,7 @@ AND line.WorkOrderId=@WorkOrderId AND line.LineNumber=@WorkOrderLineNumber AND l
             if (!hiringCase.Stages.Any(stage => stage.Id == hiringCase.CurrentStageInstanceId && stage.StageCode == RecruitmentPipelineRepository.QuickOfferStageCode))
                 throw new InvalidOperationException("The position's Q offer stage is unavailable. Review its hiring journey before publishing.");
 
-            var (published, publishError) = await pipelines.PublishJobPostingAsync(prepared.Id, user);
+            var (published, publishError) = await pipelines.PublishJobPostingAsync(prepared.Id, user, allowEndedWindow: window is not null);
             if (published is null) throw new InvalidOperationException(publishError);
             published.PublicPortalBaseUrl = urls.ResolveBaseUrl(published.PublicPortalBaseUrl);
             return new(request, published);
@@ -131,13 +137,14 @@ ORDER BY (Status='Published') DESC,(Status='Draft') DESC,Id DESC LIMIT 1", new {
         return job;
     }
 
-    private async Task<SaveRecruitmentRequisition> BuildRequestAsync(MySqlConnection db, string clientName, SaveRecruitmentQuickRole role, string positionCode, AuthUser user)
+    private async Task<SaveRecruitmentRequisition> BuildRequestAsync(MySqlConnection db, string clientName, SaveRecruitmentQuickRole role, string positionCode,
+        AuthUser user, BulkPostingWindow? window)
     {
         var requesters = await requests.GetRequestersAsync(role.ClientId, user);
         var requester = role.RequesterUserId ?? (requesters.Any(item => item.UserId == user.Id) ? user.Id : requesters.Count == 1 ? requesters[0].UserId : null);
         if (requester is not > 0 || !requesters.Any(item => item.UserId == requester)) throw new InvalidOperationException("Select an authorized requester for this client.");
 
-        var (locationId, location) = await ResolveWorkLocationAsync(db, role, user);
+        var (locationId, location) = window is null ? await ResolveWorkLocationAsync(db, role, user) : await ResolveBulkWorkLocationAsync(db, role, window, user);
         var workOrderId = await ResolveWorkOrderAsync(db, role, clientName, user);
         var skills = CleanList(role.Skills);
         var preferred = CleanList(role.PreferredSkills).Concat(await SuggestedSkillsAsync(db, role.ClientId, role.Title, role.Description))

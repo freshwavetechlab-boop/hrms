@@ -3,8 +3,10 @@ const cellStyleIds = { header: 1, input: 2, currency: 3, text: 4, operand: 5, ..
 export type XlsxCell = string | number | { value: string | number; formula?: string; type?: 'text' | 'number' | 'error'; missingCachedValue?: boolean; style?: keyof typeof cellStyleIds }
 export type XlsxTable = { name: string; columns: { name: string; formula?: string }[] }
 export type OfficeImage = { bytes: Uint8Array; extension: 'png' | 'jpeg'; widthPx: number; heightPx: number }
+type XlsxDefinedName = { name: string; formula: string }
 export type XlsxSheet = { name: string; rows: XlsxCell[][]; rowNumbers?: number[]; hidden?: boolean; hiddenColumns?: number[]; textColumns?: number[]; columnOptions?: { column: number; options: string[] }[]; dateSystem?: '1900' | '1904'; columnWidths?: number[]; freezeRows?: number; freezeColumns?: number; headerRowHeight?: number; styleHeaderRow?: boolean; table?: XlsxTable; mergedCells?: { row: number; firstColumn: number; lastColumn: number }[]
   rowHeights?: Record<number, number>; printFitWidth?: boolean; printHeaderRow?: number; image?: OfficeImage & { row: number; column: number; name: string }
+  definedNames?: XlsxDefinedName[]; listValidations?: { column: number; formula: string }[]
 }
 
 const encoder = new TextEncoder()
@@ -135,6 +137,7 @@ function workbookRels(count: number) { return `<?xml version="1.0" encoding="UTF
 function workbookXml(sheets: XlsxSheet[]) {
   const titles = sheets.map((s, i) => s.printHeaderRow
     ? `<definedName name="_xlnm.Print_Titles" localSheetId="${i}">'${esc(s.name.replaceAll("'", "''"))}'!$${s.printHeaderRow}:$${s.printHeaderRow}</definedName>` : '').join('')
+    + sheets.flatMap(sheet => sheet.definedNames ?? []).map(({ name, formula }) => `<definedName name="${esc(name)}">${esc(formula)}</definedName>`).join('')
   return `<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><workbookPr date1904="${sheets[0]?.dateSystem === '1904' ? 1 : 0}"/><sheets>${sheets.map((sheet, i) => `<sheet name="${esc(sheet.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"${sheet.hidden ? ' state="hidden"' : ''}/>`).join('')}</sheets>${titles ? `<definedNames>${titles}</definedNames>` : ''}<calcPr calcMode="auto" fullCalcOnLoad="1"/></workbook>`
 }
 function sheetXml(sheet: XlsxSheet, tableId?: number) { return `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"${tableId || sheet.image ? ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"' : ''}>${sheet.printFitWidth ? '<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>' : ''}${sheetViewXml(sheet)}${sheet.columnWidths?.length ? `<cols>${sheet.columnWidths.map((width,index)=>`<col min="${index+1}" max="${index+1}" width="${width}" customWidth="1"${sheet.textColumns?.includes(index) ? ' style="4"' : ''}${sheet.hiddenColumns?.includes(index) ? ' hidden="1"' : ''}/>`).join('')}</cols>` : ''}<sheetData>${sheet.rows.map((row, r) => {
@@ -143,15 +146,16 @@ function sheetXml(sheet: XlsxSheet, tableId?: number) { return `<?xml version="1
     (cell.style === 'header' || cell.style === 'borderedHeader' || cell.style === 'verticalHeader'))
   const height = sheet.rowHeights?.[number] ?? (headerHeight ? sheet.headerRowHeight || 34 : undefined)
   return `<row r="${number}"${height ? ` ht="${height}" customHeight="1"` : ''}>${row.map((cell, c) => cellXml(tableHeader ? typeof cell === 'object' ? { ...cell, style: cell.style || 'header' } : { value: cell, style: 'header' } : cell, `${col(c + 1)}${number}`)).join('')}</row>`
-}).join('')}</sheetData>${mergedCellsXml(sheet.mergedCells)}${columnOptionsXml(sheet.columnOptions)}${sheet.printFitWidth ? '<pageMargins left="0.35" right="0.35" top="0.5" bottom="0.5" header="0.2" footer="0.2"/><pageSetup paperSize="9" orientation="portrait" fitToWidth="1" fitToHeight="0"/>' : ''}${sheet.image ? '<drawing r:id="rIdDrawing"/>' : ''}${tableId ? '<tableParts count="1"><tablePart r:id="rId1"/></tableParts>' : ''}</worksheet>` }
+}).join('')}</sheetData>${mergedCellsXml(sheet.mergedCells)}${columnOptionsXml(sheet.columnOptions, sheet.listValidations)}${sheet.printFitWidth ? '<pageMargins left="0.35" right="0.35" top="0.5" bottom="0.5" header="0.2" footer="0.2"/><pageSetup paperSize="9" orientation="portrait" fitToWidth="1" fitToHeight="0"/>' : ''}${sheet.image ? '<drawing r:id="rIdDrawing"/>' : ''}${tableId ? '<tableParts count="1"><tablePart r:id="rId1"/></tableParts>' : ''}</worksheet>` }
 
-function columnOptionsXml(columns: XlsxSheet['columnOptions']) {
+function columnOptionsXml(columns: XlsxSheet['columnOptions'], ranges: XlsxSheet['listValidations']) {
   // Excel limits literal lists to 255 characters and treats commas as separators. Longer client lists stay editable.
-  const lists = columns?.filter(({ options }) => options.length && options.join(',').length + 2 <= 255 && options.every(option => !/[,"\r\n]/.test(option)))
-  if (!lists?.length) return ''
-  return `<dataValidations count="${lists.length}">${lists.map(({ column, options }) => {
+  const lists = (columns ?? []).filter(({ options }) => options.length && options.join(',').length + 2 <= 255 && options.every(option => !/[,"\r\n]/.test(option)))
+    .map(({ column, options }) => ({ column, formula: '"' + options.join(',') + '"' })).concat(ranges ?? [])
+  if (!lists.length) return ''
+  return `<dataValidations count="${lists.length}">${lists.map(({ column, formula }) => {
     const letter = col(column + 1)
-    return `<dataValidation type="list" allowBlank="1" showErrorMessage="1" sqref="${letter}2:${letter}1048576"><formula1>${esc('"' + options.join(',') + '"')}</formula1></dataValidation>`
+    return `<dataValidation type="list" allowBlank="1" showErrorMessage="1" sqref="${letter}2:${letter}1048576"><formula1>${esc(formula)}</formula1></dataValidation>`
   }).join('')}</dataValidations>`
 }
 

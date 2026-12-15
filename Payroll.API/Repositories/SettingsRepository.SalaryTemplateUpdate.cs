@@ -63,8 +63,6 @@ public partial class SettingsRepository
                     throw new DBConcurrencyException("The saved salary template changed. Reopen it and review the CTC impact again.");
                 await ApplyReviewedTemplateRevisionAsync(db, tx, clientId, templateId, revision, actor,
                     revisionProtector, previous, draft, RevisionTemplateContent(previous), wanted, pending?.PreviousBindings);
-                if (pending is not null)
-                    await SalaryTemplateRevisionStore.DeletePendingAsync(db, tx, clientId, templateId);
                 await DeleteSalaryTemplateDraftAsync(db, tx, clientId, templateId);
             }
             else if (HasPayrollChanges(current, wanted))

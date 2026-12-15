@@ -1,5 +1,5 @@
 import { CheckCircleOutlined, DownOutlined, EditOutlined, FileTextOutlined, LoadingOutlined, MailOutlined, PlusOutlined, ReloadOutlined, RightOutlined, SendOutlined } from '@ant-design/icons'
-import { Alert, Button, DatePicker, Dropdown, Empty, Form, Input, InputNumber, Modal, Pagination, Select, Spin, Tag, type MenuProps } from 'antd'
+import { Alert, Button, DatePicker, Dropdown, Empty, Form, Input, InputNumber, Modal, Pagination, Segmented, Select, Space, Spin, Tag, type MenuProps } from 'antd'
 import dayjs, { type Dayjs } from 'dayjs'
 import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useOfferDocumentRequests } from '../../hooks/useOfferDocumentRequests'
@@ -28,6 +28,7 @@ import RecruitmentMailComposerFields from '../RecruitmentMailComposerFields'
 import RecruitmentQFilterLabel, { recruitmentQFilterOptions } from './RecruitmentQFilterLabel'
 import type { RecruitmentQApplication } from './RecruitmentQPeople'
 import RecruitmentQEditorDrawer from './RecruitmentQEditorDrawer'
+import RecruitmentQBulkOffers from './RecruitmentQBulkOffers'
 import RecruitmentQEditField, { RecruitmentQEditIssues, type RecruitmentQEditIssue } from './RecruitmentQEditField'
 import RecruitmentQProgressWater from './RecruitmentQProgressWater'
 import './RecruitmentQOffer.css'
@@ -55,8 +56,16 @@ const offerLabel = (stage: string) => ['Pending Candidate', 'Released'].includes
 const visibleOfferLabel = (row: OfferListRecord, joining?: RecruitmentJoiningCandidate) =>
   row.sourceType === 'Roster' && row.status === 'Released' && !joining ? 'Released' : offerLabel(row.status)
 const offerDeliveryMessage = (row: OfferListRecord) => row.rosterOffer?.offerMailMessage || row.finalOfferMailMessage || row.offerMailMessage
-const offerDocumentId = (row: OfferListRecord) => row.finalOfferLetterAttachmentPublicId || row.lastSentFinalOfferDocumentPublicId
-  || row.offerLetterAttachmentPublicId || row.lastSentOfferDocumentPublicId
+const sentDocumentId = (row: OfferListRecord) => row.lastSentFinalOfferDocumentPublicId || row.lastSentOfferDocumentPublicId
+const offerDocumentId = (row: OfferListRecord) => sentDocumentId(row) || row.finalOfferLetterAttachmentPublicId || row.offerLetterAttachmentPublicId
+
+function emailBucket(row: OfferListRecord) {
+  const state = offerEmailState(row)
+  if (state === 'Sent') return 'Sent'
+  if (state === 'Queued' || state === 'Resend queued') return 'Queued'
+  if (['Send failed', 'Failed', 'Bounced', 'Delivery issue'].includes(state)) return 'Failed'
+  return 'Not sent'
+}
 
 function offerStatusTone(status: string) {
   if (successStatuses.has(status)) return 'success'
@@ -254,7 +263,7 @@ export function RecruitmentQOffer({ row, offer, canIssue, onClose, onChanged, on
     setBusy(true); setError('')
     try {
       const response = await saveOffer({ id: offer?.id ?? 0, status: 'Draft', applicationId: row.id, offeredCtc: ctc, currency, remarks,
-        offerLetterAttachmentPublicId: attachmentId, proposedJoiningDate: joining.format('YYYY-MM-DD'), expiryDate: expiry?.format('YYYY-MM-DD') ?? null })
+        offerLetterAttachmentPublicId: attachmentId, proposedJoiningDate: joining.format('YYYY-MM-DD'), expiryDate: expiry?.format('YYYY-MM-DD') ?? null, renderOnDemand: true })
       if (!response.ok || !response.data) { setError(response.error || 'The offer could not be saved.'); return }
       onChanged()
       if (canIssue && review) onReview(response.data)
@@ -338,7 +347,7 @@ export function RecruitmentQOfferRelease({ offer, finalSigned = false, onClose, 
     let current = true
     setLoading(true); setError(''); setIntent(null); setPrepared(null)
     async function prepare() {
-      const generated = finalSigned || offer.offerLetterAttachmentPublicId ? null : await generateOfferLetter(offer.id)
+      const generated = finalSigned || offer.offerLetterAttachmentPublicId ? null : await generateOfferLetter(offer.id, true)
       if (!current) return
       if (generated && (!generated.ok || !generated.data?.offerLetterAttachmentPublicId)) {
         setError(generated.error || 'The offer letter is unavailable.'); return
@@ -476,8 +485,10 @@ export function RecruitmentQOffersPage({ clientId, refreshKey, onChanged, onPend
   const [reloads, setReloads] = useState({ offers: 0, roster: 0, joining: 0 })
   const [search, setSearch] = useState('')
   const [status, setStatus] = useState<string>()
+  const [emailFilter, setEmailFilter] = useState('All email')
   const [page, setPage] = useState(1)
   const [picking, setPicking] = useState(false)
+  const [bulkOffers, setBulkOffers] = useState(false)
   const [opening, setOpening] = useState<number | null>(null)
   const [editor, setEditor] = useState<{ row: RecruitmentQApplication; offer?: RecruitmentOffer } | null>(null)
   const [recipientEdit, setRecipientEdit] = useState<RecruitmentQApplication | null>(null)
@@ -552,8 +563,9 @@ export function RecruitmentQOffersPage({ clientId, refreshKey, onChanged, onPend
   }), [allRows, joiningByOffer])
   const filtered = useMemo(() => {
     const term = search.trim().toLowerCase()
-    return searchableRows.filter(row => (!status || row.label === status) && (!term || row.text.includes(term))).map(row => row.row)
-  }, [searchableRows, search, status])
+    return searchableRows.filter(row => (!status || row.label === status) && (!term || row.text.includes(term))
+      && (emailFilter === 'All email' || emailBucket(row.row) === emailFilter)).map(row => row.row)
+  }, [searchableRows, search, status, emailFilter])
   const currentPage = Math.min(page, Math.max(1, Math.ceil(filtered.length / listPageSize)))
   const statuses = useMemo(() => [...new Set(searchableRows.map(row => row.label))]
     .filter(Boolean).map(value => ({ value, label: value })), [searchableRows])
@@ -629,7 +641,8 @@ export function RecruitmentQOffersPage({ clientId, refreshKey, onChanged, onPend
       : rosterEditAction ? { label: 'Edit offer', run: rosterEditAction } : undefined
     return <RecruitmentQOfferCard key={row.id} row={row} joining={joiningByOffer.get(row.id)} statusMenu={statusMenu} statusAction={sendFinal || details('Status')} editAction={editAction}
       deliveryAction={deliveryAction} letterAction={pdf || roster ? details('Letter') : review || details('Letter')}>
-      {pdf && <OfferLetterPreview publicId={pdf} title={`${row.candidateName} · ${row.offerNumber}`} downloadInPreview />}
+      {pdf && <OfferLetterPreview publicId={pdf} title={`${row.candidateName} · ${row.offerNumber}`}
+        label={sentDocumentId(row) ? 'Generate sent offer' : 'View offer'} downloadInPreview />}
       {review && <Button size="small" type="primary" icon={<SendOutlined />} onClick={review.run}>{review.label}</Button>}
       {sendFinal && <Button size="small" type="primary" icon={<SendOutlined />} onClick={sendFinal.run}>{sendFinal.label}</Button>}
       {native && canIssue && <FinalOfferActions offer={native} reload={async () => { onChanged() }} showDocument={false} />}
@@ -644,7 +657,10 @@ export function RecruitmentQOffersPage({ clientId, refreshKey, onChanged, onPend
   return <section className="recruitment-q-view">
     <header className="recruitment-q-view-header recruitment-q-rise">
       <div><h1>Offers</h1><p>Prepare offer letters, manage approvals and follow candidate replies.</p></div>
-      {canManage && <Button type="primary" icon={<PlusOutlined />} onClick={() => { setActionError(''); setPicking(true) }}>Create offer</Button>}
+      {(canManage || canIssue) && <Space wrap>
+        <Button onClick={() => setBulkOffers(true)}>Bulk create offer</Button>
+        {canManage && <Button type="primary" icon={<PlusOutlined />} onClick={() => { setActionError(''); setPicking(true) }}>Create offer</Button>}
+      </Space>}
     </header>
     <div className="recruitment-q-glass recruitment-q-offers-toolbar">
       <Input value={search} placeholder="Search by candidate, role or offer number" aria-label="Search offers" allowClear
@@ -654,12 +670,14 @@ export function RecruitmentQOffersPage({ clientId, refreshKey, onChanged, onPend
         onChange={value => { setStatus(value); setPage(1) }} />
       <Button icon={<ReloadOutlined />} onClick={refresh} disabled={loading}>Refresh</Button>
     </div>
+    <Segmented aria-label="Offer email status" options={['All email', 'Not sent', 'Queued', 'Sent', 'Failed']} value={emailFilter}
+      onChange={value => { setEmailFilter(String(value)); setPage(1) }} />
     {error && <Alert type="warning" showIcon message={error} action={<Button size="small" onClick={retryFailed}>Retry</Button>} />}
     {actionError && !statusAction && <Alert type="error" showIcon message={actionError} />}
     {filtered.length ? <div className="recruitment-q-offers-page-list" aria-busy={syncing}>
       {filtered.slice((currentPage - 1) * listPageSize, currentPage * listPageSize).map(offerCard)}
     </div> : loading ? <Spin /> : <div className="recruitment-q-offer-empty recruitment-q-glass">
-      <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={error ? 'Offer results may be incomplete.' : search || status ? 'No offers match the search.' : 'No offers yet.'}>
+      <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={error ? 'Offer results may be incomplete.' : search || status || emailFilter !== 'All email' ? 'No offers match these filters.' : 'No offers yet.'}>
         {canManage && !error && !search && !status && <Button type="primary" onClick={() => setPicking(true)}>Create the first offer</Button>}
       </Empty>
     </div>}
@@ -668,6 +686,8 @@ export function RecruitmentQOffersPage({ clientId, refreshKey, onChanged, onPend
 
     {picking && <OfferCandidatePicker clientId={clientId} activeOffers={activeOffers} onClose={() => setPicking(false)} onOpenPipeline={onOpenPipeline}
       onPick={(row, offer) => { setPicking(false); setEditor({ row, offer }) }} />}
+    {bulkOffers && <RecruitmentQBulkOffers key={clientId} clientId={clientId} offers={offers} canManage={canManage} canIssue={canIssue}
+      onClose={() => setBulkOffers(false)} onChanged={onChanged} onBusy={busy => setChildState({ dirty: false, busy })} />}
     {editor && <RecruitmentQOffer row={editor.row} offer={editor.offer} canIssue={canIssue} onClose={closeEditor} onChanged={onChanged} onPendingChange={setChildState}
       onReview={offer => { closeEditor(); setRelease({ offer }) }} />}
     {recipientEdit?.clientId === clientId && <Suspense fallback={<Spin />}>

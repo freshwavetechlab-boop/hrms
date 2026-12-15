@@ -24,6 +24,7 @@ const RecruitmentQPeople = lazy(() => import('./RecruitmentQPeople'))
 const RecruitmentQOffers = lazy(() => import('./RecruitmentQOffer').then(module => ({ default: module.RecruitmentQOffersPage })))
 const RecruitmentQAccount = lazy(() => import('./RecruitmentQAccount'))
 const WorkflowTasks = lazy(() => import('../WorkflowTasks'))
+const RecruitmentQDocumentTasks = lazy(() => import('./RecruitmentQDocumentTasks'))
 
 type Props = {
   clientId: number
@@ -142,6 +143,8 @@ export default function RecruitmentQWorkspace({ clientId, clients, clientLoad, c
       <WorkflowTasks onBusyChange={onTaskBusy} onActionRecorded={receipt => {
         if (receipt.clientId) notifyRecruitmentChanged({ clientId: receipt.clientId })
       }} />
+      {clientId > 0 && hasRecruitmentPermission(user, 'recruitment.offer.issue', 'recruitment.candidate.manage', 'employees.manage') &&
+        <RecruitmentQDocumentTasks key={clientId} clientId={clientId} refreshKey={revision} />}
     </div>
   } else if (!clientId) {
     content = <div className="recruitment-q-view recruitment-q-rise">
@@ -155,7 +158,7 @@ export default function RecruitmentQWorkspace({ clientId, clients, clientLoad, c
     content = <RecruitmentQHome clientId={clientId} availableSections={availableSections} revision={revision}
       canCreate={canCreate && canPublish && canOpenJobs} onNavigate={onNavigate} />
   } else if (section === 'needs' || section === 'jobs') {
-    content = <RecruitmentQHiring clientId={clientId} clientName={client?.name ?? ''} view={section}
+    content = <RecruitmentQHiring clientId={clientId} clientName={client?.name ?? ''} clients={clients} view={section}
       canCreate={canCreate} canPublish={canPublish} canViewJobs={canOpenJobs} canViewCandidates={canOpenPipeline || availableSections.includes('candidates')}
       createRequested={createRequested} onCreateOpened={onCreateOpened} refreshKey={revision} onChanged={onChanged} onPendingChange={onPending}
       onOpenCandidates={(id, postingId) => onNavigate(canOpenPipeline ? 'pipeline' : 'candidates', id, postingId)} />

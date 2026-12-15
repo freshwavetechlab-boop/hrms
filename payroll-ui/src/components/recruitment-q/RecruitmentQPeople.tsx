@@ -1,6 +1,6 @@
 import { Alert, Button, Dropdown, Form, Input, Modal, Pagination, Select, Spin, Tag, message } from 'antd'
 import { ArrowLeftOutlined, CalendarOutlined, CheckCircleOutlined, ClockCircleOutlined, CloseCircleOutlined, DownloadOutlined, DownOutlined, EditOutlined, EllipsisOutlined,
-  FileSearchOutlined, FileTextOutlined, MailOutlined, PhoneOutlined, PlusOutlined, ReloadOutlined, StarOutlined, TeamOutlined, ThunderboltOutlined, UploadOutlined, VideoCameraOutlined } from '@ant-design/icons'
+  FileExcelOutlined, FileSearchOutlined, FileTextOutlined, MailOutlined, PhoneOutlined, PlusOutlined, ReloadOutlined, StarOutlined, TeamOutlined, ThunderboltOutlined, UploadOutlined, VideoCameraOutlined } from '@ant-design/icons'
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react'
 import { useRecruitmentApplicationsPage } from '../../hooks/useRecruitmentApplicationsPage'
 import { getJsonResult } from '../../services/apiClient'
@@ -22,6 +22,8 @@ import RecruitmentEligibilityReviewButton from '../RecruitmentEligibilityReviewB
 import RecruitmentInterviewEditor from '../RecruitmentInterviewEditor'
 import OfferLetterPreview from '../OfferLetterPreview'
 import RecruitmentQInterview from './RecruitmentQInterview'
+import RecruitmentQBulkCandidates from './RecruitmentQBulkCandidates'
+import RecruitmentQCandidateHiring, { prepareCandidateIntakeJob, saveCandidateReplacement, type CandidateHiring } from './RecruitmentQCandidateHiring'
 import RecruitmentQEditorDrawer from './RecruitmentQEditorDrawer'
 import RecruitmentQFilterLabel, { RecruitmentQMenuIcon, recruitmentQFilterOptions } from './RecruitmentQFilterLabel'
 import RecruitmentQJobSelect from './RecruitmentQJobSelect'
@@ -255,7 +257,7 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
   const [jobTitle, setJobTitle] = useState('')
   const [page, setPage] = useState(1)
   const [queuePage, setQueuePage] = useState(1)
-  const [interviewTab, setInterviewTab] = useState<'waiting' | 'records'>('records')
+  const [interviewTab, setInterviewTab] = useState<'waiting' | 'records' | 'selected'>('records')
   const [interviewStatus, setInterviewStatus] = useState('')
   const [candidateFacets, setCandidateFacets] = useState<{ clientId: number; data: RecruitmentApplicationsPage }>()
   const [positions, setPositions] = useState<RecruitmentOpenPosition[]>([])
@@ -266,6 +268,7 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
   const [scoringId, setScoringId] = useState<number>()
   const [editorState, setEditorState] = useState({ dirty: false, busy: false })
   const [addOpen, setAddOpen] = useState(false)
+  const [bulkCandidatesOpen, setBulkCandidatesOpen] = useState(false)
   const [intakeOpen, setIntakeOpen] = useState(false)
   const [intakeBusy, setIntakeBusy] = useState(false)
   const [intakePending, setIntakePending] = useState(false)
@@ -310,15 +313,16 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
       .catch(() => { if (!controller.signal.aborted) setLegacyPipeline({ scope: pipelineScope, layout: null }) })
     return () => controller.abort()
   }, [clientId, loadingLegacyLayout, pipelineScope, positionId, user])
-  const showInterviewQueue = interviewView && canReadInterviewQueue && interviewTab === 'waiting'
+  const showInterviewQueue = interviewView && canReadInterviewQueue && interviewTab !== 'records'
+  const showSelectedInterviews = showInterviewQueue && interviewTab === 'selected'
   const showInterviewRecords = interviewView && !showInterviewQueue
   const interviewScope = JSON.stringify([clientId, page, interviewStatus, term])
   const currentInterviews = interviewRecords?.scope === interviewScope ? interviewRecords : undefined
   const listLoading = showInterviewRecords && (!currentInterviews || currentInterviews.refreshKey !== refreshKey || currentInterviews.attempt !== interviewAttempt)
   const interviewListError = !listLoading ? currentInterviews?.error : ''
   const interviewQueue = useMemo(() => showInterviewQueue && clientId > 0
-    ? { clientId, page: queuePage, pageSize, search: term || undefined, quickFilter: 'interview-queue', includeFacets: false }
-    : null, [showInterviewQueue, clientId, queuePage, term])
+    ? { clientId, page: queuePage, pageSize, search: term || undefined, quickFilter: showSelectedInterviews ? 'interview-skipped' : 'interview-queue', includeFacets: false }
+    : null, [showInterviewQueue, showSelectedInterviews, clientId, queuePage, term])
   const shortlist = useRecruitmentApplicationsPage(interviewQueue)
   const reload = applications.reload
   const reloadShortlist = shortlist.reload
@@ -604,6 +608,8 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
   }
 
   function atsScoreBadge(row: Candidate) {
+    if (row.importedAtsScore != null && row.atsScore === row.importedAtsScore && !row.atsOverridden)
+      return <Tag title="Score supplied in the bulk candidate workbook">{row.importedAtsScore} · Imported</Tag>
     const label = row.atsScore == null ? `View ATS assessment for ${row.candidateName}` : `ATS score ${Math.round(row.atsScore)} for ${row.candidateName}`
     return <ScoreChip score={row.atsScore} label={label} onClick={() => setAtsReview({ row, mode: 'score' })} />
   }
@@ -669,7 +675,6 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
   const rows = applications.data?.rows ?? []
   const interviewRows = currentInterviews?.data?.rows.filter(row => row.clientId === clientId) ?? []
   const interviewStatuses = currentInterviews?.data?.statuses ?? Object.keys(interviewStatusLabels)
-  const waitingCount = shortlist.data?.total
   const waitingRows = shortlist.data?.rows.filter(row => row.clientId === clientId) ?? []
   const waitingLoading = shortlist.loading
   const total = candidateView ? applications.data?.total ?? 0 : showInterviewRecords ? currentInterviews?.data?.total ?? 0 : 0
@@ -761,6 +766,7 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
     const resumeVisible = canPreviewResume && (applicationResume || hasResume(row))
     const wordResume = isWordResumeFile(applicationResume?.originalFileName || '')
     const resumeActionLabel = wordResume ? 'Download Word file' : 'View resume'
+    const importedProfile = row.sourceType === 'Q bulk candidate' && !resumeVisible
     const tabs = [['overview', 'Overview'], ['interviews', `Interviews (${profileInterviews.length})`], ['documents', `Documents (${documents.length + Number(Boolean(resumeVisible))})`],
       ['offers', `Offer letter (${profileOffers.length})`], ['history', 'History']]
     return <div className="recruitment-q-candidate-profile recruitment-q-rise">
@@ -778,7 +784,8 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
             {canManagePipeline && canScore(row) && <Button type="primary" icon={<ThunderboltOutlined />} loading={scoringId === row.id}
               disabled={scoringId != null && scoringId !== row.id} onClick={() => void runScore(row)}>{row.atsScore == null ? 'Score resume' : 'Rescore resume'}</Button>}</div>
         </div>
-        <div className="recruitment-q-profile-rings"><ScoreRing label="ATS score" score={row.atsScore} onClick={() => setAtsReview({ row, mode: 'score' })} />
+        <div className="recruitment-q-profile-rings"><ScoreRing label={importedProfile && row.importedAtsScore != null ? 'Imported ATS score' : 'ATS score'}
+          score={row.atsScore} onClick={importedProfile && row.importedAtsScore != null ? undefined : () => setAtsReview({ row, mode: 'score' })} />
           <ScoreRing label="AI score" score={score?.aiScore} onClick={score?.aiScore != null ? () => setAtsReview({ row, mode: 'review' }) : undefined} /></div>
       </section>
       <div className="recruitment-q-profile-tabs recruitment-q-glass" aria-label="Candidate profile sections">
@@ -786,7 +793,7 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
           onClick={() => setProfileTab(value)}>{label}</button>)}
       </div>
       {profileTab === 'overview' && <div className="recruitment-q-profile-detail">
-        <section className="recruitment-q-glass recruitment-q-profile-panel"><h3>Details</h3><dl>{facts.map(([label, value]) =>
+        <section className="recruitment-q-glass recruitment-q-profile-panel"><h3>{importedProfile ? 'Imported profile summary' : 'Details'}</h3><dl>{facts.map(([label, value]) =>
           <div key={label}><dt>{label}</dt><dd>{value === '' || value == null ? '—' : value}</dd></div>)}</dl></section>
         <div className="recruitment-q-profile-extra">
           <section className="recruitment-q-glass recruitment-q-profile-panel"><h3>Skill match</h3>
@@ -905,7 +912,8 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
           aria-label={`Change application stage for ${row.candidateName}`} onClick={() => void openMove(row)}><StarOutlined /> {stage}</button>
           : <span className="recruitment-q-lane-chip shortlisted"><StarOutlined /> {stage}</span>}
         <span className={`recruitment-q-lane-chip recruitment-q-interview-badge ${ready ? 'is-scheduled' : 'is-waiting'}`}>
-          {ready ? <CalendarOutlined /> : <ClockCircleOutlined />}{ready ? 'Ready to schedule' : 'Awaiting interview stage'}</span>
+          {showSelectedInterviews ? <CheckCircleOutlined /> : ready ? <CalendarOutlined /> : <ClockCircleOutlined />}
+          {showSelectedInterviews ? 'Interview skipped' : ready ? 'Ready to schedule' : 'Awaiting interview stage'}</span>
         {row.atsScore != null && atsScoreBadge(row)}
       </div>
       <div className="recruitment-q-interview-actions">
@@ -923,6 +931,7 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
       <div><h1>{titles[view]}</h1>{subtitles[view] && <p>{subtitles[view]}</p>}</div>
       {view === 'candidates' && permissions.canManageCandidates && <div className="recruitment-q-people-actions">
         <Button icon={<UploadOutlined />} onClick={() => setIntakeOpen(true)}>Resume intake</Button>
+        {canManagePipeline && <Button icon={<FileExcelOutlined />} onClick={() => setBulkCandidatesOpen(true)}>Bulk candidates</Button>}
         <Button type="primary" className="recruitment-q-pop" icon={<PlusOutlined />} onClick={() => setAddOpen(true)}>New application</Button>
       </div>}
       {view === 'interviews' && permissions.canScheduleInterview && <Button type="primary" className="recruitment-q-pop" icon={<PlusOutlined />} onClick={() => setPlanning(true)}>Plan interview</Button>}
@@ -947,8 +956,10 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
       {canReadInterviewQueue && <div className="recruitment-q-interview-tabs" role="group" aria-label="Interview view">
         <Button icon={<CalendarOutlined />} type={!showInterviewQueue ? 'primary' : 'text'} aria-pressed={!showInterviewQueue}
           onClick={() => setInterviewTab('records')}>Interview records</Button>
-        <Button icon={<ClockCircleOutlined />} type={showInterviewQueue ? 'primary' : 'text'} aria-pressed={showInterviewQueue}
-          onClick={() => setInterviewTab('waiting')}>Waiting to schedule</Button>
+        <Button icon={<ClockCircleOutlined />} type={interviewTab === 'waiting' ? 'primary' : 'text'} aria-pressed={interviewTab === 'waiting'}
+          onClick={() => { setInterviewTab('waiting'); setQueuePage(1) }}>Waiting to schedule</Button>
+        <Button icon={<StarOutlined />} type={showSelectedInterviews ? 'primary' : 'text'} aria-pressed={showSelectedInterviews}
+          onClick={() => { setInterviewTab('selected'); setQueuePage(1) }}>Selected</Button>
       </div>}
       <input value={search} onChange={event => setSearch(event.target.value)}
         placeholder={showInterviewQueue ? 'Search by candidate or job' : 'Search candidate, job or interviewer'} aria-label="Search interviews" />
@@ -959,12 +970,13 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
     {resultsError && <Alert type="error" showIcon message={resultsError} />}
     {profile && profileDetail()}
     {!profile && showInterviewQueue && <section className="recruitment-q-interview-section" aria-labelledby="recruitment-q-waiting-heading">
-      <h2 id="recruitment-q-waiting-heading">Waiting to schedule{waitingCount != null && !waitingLoading ? ` (${waitingCount})` : ''}</h2>
+      <h2 id="recruitment-q-waiting-heading">{showSelectedInterviews ? 'Selected · Interview skipped' : 'Waiting to schedule'}
+        {shortlist.data && !waitingLoading ? ` (${shortlist.data.total})` : ''}</h2>
       {shortlist.error && <Alert type="error" showIcon message={shortlist.error} action={<Button size="small" onClick={reloadShortlist}>Retry</Button>} />}
       {waitingLoading && <Spin size="small" aria-label="Loading interview queue" />}
       {!waitingLoading && waitingRows.length > 0 && <ul className="recruitment-q-people-list" aria-label="Waiting to schedule">{waitingRows.map(interviewQueueRow)}</ul>}
       {!waitingLoading && !shortlist.error && !waitingRows.length && <p className="recruitment-q-person-subtitle">
-        {term ? 'No candidates match this search.' : 'No candidates are waiting to schedule an interview.'}</p>}
+        {term ? 'No candidates match this search.' : showSelectedInterviews ? 'No candidates have skipped the interview.' : 'No candidates are waiting to schedule an interview.'}</p>}
       {shortlist.data && shortlist.data.total > pageSize && <Pagination size="small" current={shortlist.data.page} total={shortlist.data.total}
         pageSize={pageSize} showSizeChanger={false} onChange={setQueuePage} />}
     </section>}
@@ -1014,6 +1026,8 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
     {addOpen && <QuickCandidateForm clientId={clientId} positionId={positionId} jobs={positionOptions}
       onPending={setEditorState} onClose={() => { setAddOpen(false); setEditorState({ dirty: false, busy: false }) }}
       onSaved={() => { setAddOpen(false); setEditorState({ dirty: false, busy: false }); changed() }} />}
+    {bulkCandidatesOpen && <RecruitmentQBulkCandidates key={clientId} clientId={clientId} clientName={clientName} positionId={positionId}
+      onClose={() => setBulkCandidatesOpen(false)} onImported={changed} onBusy={busy => setEditorState({ dirty: false, busy })} />}
     {intakeOpen && <Suspense fallback={<Spin aria-label="Loading resume intake" />}><ResumeIntake open title="Resume intake" initialMode="bulk" initialClientId={clientId} quickJobSelect
       initialPositionId={positionId} contextClients={intakeClients} contextPositions={positions} onPendingChange={setIntakePending} onBusyChange={setIntakeBusy}
       onCompleted={changed} onClose={() => { setIntakeOpen(false); setIntakePending(false); setIntakeBusy(false) }} /></Suspense>}
@@ -1074,8 +1088,11 @@ function QuickCandidateForm({ clientId, positionId, jobs, onPending, onClose, on
   const [error, setError] = useState('')
   const [experienceYears, setExperienceYears] = useState(0)
   const [candidateId, setCandidateId] = useState<number>()
-  const [positionChoice, setPositionChoice] = useState<number>()
-  const pickedPosition = positionChoice ?? (jobs.some(job => job.value === positionId) ? positionId : jobs[0]?.value)
+  const [positionChoice, setPositionChoice] = useState<number | null>()
+  const pickedPosition = positionChoice === undefined ? jobs.find(job => job.value === positionId)?.value : positionChoice ?? undefined
+  const [hiring, setHiring] = useState<CandidateHiring>({ replacement: false, employeeIds: [] })
+  const [intakeKey] = useState(() => crypto.randomUUID())
+  const [savedPosition, setSavedPosition] = useState<number>()
   const requestInFlight = useRef(false)
   useEffect(() => { onPending({ dirty, busy }) }, [dirty, busy, onPending])
 
@@ -1085,7 +1102,6 @@ function QuickCandidateForm({ clientId, positionId, jobs, onPending, onClose, on
     const data = new FormData(event.currentTarget)
     const text = (key: string) => String(data.get(key) ?? '').trim()
     const file = data.get('resume')
-    if (!pickedPosition || !jobs.some(job => job.value === pickedPosition)) { setError('Choose the job for this candidate.'); return }
     const [firstName = '', ...otherNames] = text('name').split(/\s+/)
     const lastName = otherNames.join(' ')
     const email = text('email'), phone = text('phone')
@@ -1098,15 +1114,21 @@ function QuickCandidateForm({ clientId, positionId, jobs, onPending, onClose, on
     requestInFlight.current = true
     setBusy(true); setError('')
     try {
-      if (file instanceof File && file.size > 0) {
-        const response = await intakeRecruitmentResumes({ clientId, positionId: pickedPosition, sourceType: 'Direct Sourcing', files: [file],
+      let jobId = savedPosition ?? pickedPosition
+      if (!jobId) {
+        const prepared = await prepareCandidateIntakeJob(clientId, intakeKey, hiring.replacement)
+        if (!prepared.ok || !prepared.data) throw new Error(prepared.error || 'Could not prepare the internal job.')
+        jobId = prepared.data.positionId
+      }
+      if (!savedPosition && file instanceof File && file.size > 0) {
+        const response = await intakeRecruitmentResumes({ clientId, positionId: jobId, sourceType: 'Direct Sourcing', files: [file],
           drafts: [{ file, fileName: file.name, firstName, lastName, email, phone, currentTitle, currentCompany, totalExperienceMonths,
             address: '', highestQualification: '', skills: [], certifications: [], parsingError: '', parsingStatus: '',
             existingCandidateCode: '', existingApplicationCode: '' }] }, () => undefined)
         const item = response.data.items[0]
         if (!response.ok || !item?.success || !item.application) throw new Error(item?.error || response.error || 'The candidate and resume could not be saved.')
         void message.success('Candidate added.')
-      } else {
+      } else if (!savedPosition) {
         let savedId = candidateId
         if (!savedId) {
           const response = await saveCandidate({ id: 0, clientId, firstName, lastName, email, phone, currentTitle, currentCompany, totalExperienceMonths,
@@ -1116,8 +1138,13 @@ function QuickCandidateForm({ clientId, positionId, jobs, onPending, onClose, on
           savedId = response.data.id
           setCandidateId(savedId)
         }
-        const application = await createApplication({ candidateId: savedId, positionId: pickedPosition, sourceType: 'Direct Sourcing' })
+        const application = await createApplication({ candidateId: savedId, positionId: jobId, sourceType: 'Direct Sourcing' })
         if (!application.ok || !application.data) throw new Error(application.error || 'The candidate profile is saved. Retry to link it to this job.')
+      }
+      setSavedPosition(jobId)
+      if (hiring.replacement) {
+        const result = await saveCandidateReplacement(clientId, [jobId], hiring.employeeIds)
+        if (!result.ok) throw new Error(result.error || 'The candidate was saved. Could not finish the replacement.')
       }
       onSaved()
     } catch (cause) {
@@ -1129,10 +1156,12 @@ function QuickCandidateForm({ clientId, positionId, jobs, onPending, onClose, on
     closable={!busy} maskClosable={!busy} keyboard={!busy} onCancel={onClose} footer={null}>
     {error && <Alert type="error" showIcon message={error} />}
     <form className="recruitment-q-person-form" onChange={() => setDirty(true)} onSubmit={save}>
-      <label className="wide" htmlFor="recruitment-q-new-application-job"><RecruitmentQFilterLabel kind="job">For which job?</RecruitmentQFilterLabel>
-        <RecruitmentQJobSelect<number> id="recruitment-q-new-application-job" aria-required="true" value={pickedPosition} options={jobs}
-          showSearch placeholder={jobs.length ? 'Choose a job' : 'No jobs available'} disabled={busy || !jobs.length}
-          onChange={value => { setPositionChoice(value); setDirty(true) }} />
+      <RecruitmentQCandidateHiring clientId={clientId} value={hiring} disabled={busy}
+        onChange={value => { setHiring(value); setDirty(true) }} />
+      <label className="wide recruitment-q-job-field" htmlFor="recruitment-q-new-application-job"><RecruitmentQFilterLabel kind="job">For which job?</RecruitmentQFilterLabel>
+        <RecruitmentQJobSelect<number> id="recruitment-q-new-application-job" value={pickedPosition} options={jobs}
+          allowClear placeholder="Choose a job (optional)" disabled={busy || Boolean(candidateId || savedPosition)}
+          onChange={value => { setPositionChoice(value ?? null); setDirty(true) }} />
       </label>
       <label>Full name<input name="name" required maxLength={120} readOnly={Boolean(candidateId) || busy} /></label>
       <label>Email<input name="email" type="email" required maxLength={190} readOnly={Boolean(candidateId) || busy} /></label>
@@ -1145,8 +1174,8 @@ function QuickCandidateForm({ clientId, positionId, jobs, onPending, onClose, on
       <label>Current company<input name="company" maxLength={120} readOnly={Boolean(candidateId) || busy} /></label>
       <label className="wide">Resume (PDF)<input name="resume" type="file" accept=".pdf,application/pdf" disabled={Boolean(candidateId) || busy} />
         <small>Optional. PDF only, up to 5 MB.</small></label>
-      <Button type="primary" htmlType="submit" className="wide" loading={busy} disabled={!pickedPosition}>
-        {candidateId ? 'Link candidate to job' : 'Add candidate'}
+      <Button type="primary" htmlType="submit" className="wide" loading={busy}>
+        {savedPosition ? 'Finish replacement' : candidateId ? 'Link candidate to job' : 'Add candidate'}
       </Button>
     </form>
   </Modal>

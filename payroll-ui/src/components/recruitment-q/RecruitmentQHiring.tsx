@@ -1,12 +1,12 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Alert, Button, Dropdown, Input, message, Modal, Pagination, Popconfirm, Popover, Select, Space, Spin } from 'antd'
-import { BranchesOutlined, CalendarOutlined, CheckCircleOutlined, ClockCircleOutlined, CopyOutlined, DownOutlined, EditOutlined,
+import { BranchesOutlined, CalendarOutlined, CheckCircleOutlined, ClockCircleOutlined, CopyOutlined, DownOutlined, EditOutlined, FileExcelOutlined,
   ExportOutlined, FileTextOutlined, InfoCircleOutlined, LockOutlined, PlusOutlined, RocketOutlined, SearchOutlined, SettingOutlined, StopOutlined, TeamOutlined } from '@ant-design/icons'
 import { getJsonResult, postJson } from '../../services/apiClient'
 import { currentRecruitmentJobPostings } from '../../services/recruitmentJobVersions'
 import { closeRecruitmentJobPosting, getPublicCareerJobResult, normalizePublicCareerUrl, publishRecruitmentJobPosting } from '../../services/recruitmentOrchestrationService'
 import { submitRecruitmentRequisition } from '../../services/recruitmentService'
-import type { RecruitmentOpenPosition, RecruitmentRequisition } from '../../types/payroll'
+import type { Client, RecruitmentOpenPosition, RecruitmentRequisition } from '../../types/payroll'
 import type { RecruitmentJobPosting, RecruitmentPositionOption } from '../../types/recruitmentOrchestration'
 import { apiUtcDate } from '../../utils/apiDateTime'
 import { formatPublicJobSalary, formatRecruitmentExperience } from '../../utils/publicJobsBoard'
@@ -18,6 +18,8 @@ import type { WorkflowTask } from '../WorkflowTasks'
 import RecruitmentQFilterLabel, { recruitmentQFilterOptions } from './RecruitmentQFilterLabel'
 import RecruitmentQProgressWater from './RecruitmentQProgressWater'
 import RecruitmentQRoleEditor from './RecruitmentQRoleEditor'
+import RecruitmentQBulkHiring from './RecruitmentQBulkHiring'
+import RecruitmentQBulkCandidates from './RecruitmentQBulkCandidates'
 import { publishRecruitmentQRole, type RecruitmentQRoleResult } from './recruitmentQRoleService'
 import './RecruitmentQHiring.css'
 
@@ -28,6 +30,7 @@ const RecruitmentJobEditor = lazy(() => import('../RecruitmentJobPostingManager'
 type HiringProps = {
   clientId: number
   clientName: string
+  clients: readonly Client[]
   view: 'needs' | 'jobs'
   active?: boolean
   canCreate: boolean
@@ -50,11 +53,17 @@ const money = (value: number, currency?: string) => new Intl.NumberFormat('en-IN
 }).format(value)
 
 const dateFormatter = new Intl.DateTimeFormat('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })
+const postingDateFormatter = new Intl.DateTimeFormat('en-IN', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' })
 
 function factDate(value?: string | null, fallback = '—') {
   if (!value) return fallback
   const date = new Date(value)
   return Number.isFinite(date.getTime()) ? dateFormatter.format(date) : fallback
+}
+
+function postingDate(value: string, end = false) {
+  const date = apiUtcDate(value)
+  return Number.isFinite(date.getTime()) ? postingDateFormatter.format(end ? date.getTime() - 1 : date) : '—'
 }
 
 const requestStages: Record<string, string> = {
@@ -186,7 +195,7 @@ function HiringStatusDialog({ row, mode, onClose, onChanged, onPendingChange }: 
 function postingStatus(row: RecruitmentJobPosting) {
   if (row.status === 'Published') {
     const now = Date.now()
-    if (row.closesAtUtc && apiUtcDate(row.closesAtUtc).getTime() <= now) return 'Expired'
+    if (row.closesAtUtc && apiUtcDate(row.closesAtUtc).getTime() <= now) return 'Ended'
     return row.opensAtUtc && apiUtcDate(row.opensAtUtc).getTime() > now ? 'Scheduled' : 'Live'
   }
   return row.status
@@ -202,7 +211,7 @@ function openingProgress(position?: JobCardPosition) {
 const statusTone = (status: string) => {
   if (['Approved', 'Live'].includes(status)) return 'is-success'
   if (['Pending Approval', 'Sent Back', 'Scheduled', 'On Hold'].includes(status)) return 'is-warning'
-  if (['Rejected', 'Closed', 'Withdrawn', 'Expired'].includes(status)) return 'is-destructive'
+  if (['Rejected', 'Closed', 'Withdrawn', 'Ended'].includes(status)) return 'is-destructive'
   return 'is-muted'
 }
 
@@ -210,7 +219,7 @@ const statusLabel = (status: string, view: HiringProps['view']) => status === 'D
 const postingBadges: Record<string, { icon: ReactNode; tone: string }> = {
   Live: { icon: <CheckCircleOutlined />, tone: 'is-success' },
   Scheduled: { icon: <CalendarOutlined />, tone: 'is-warning' },
-  Expired: { icon: <ClockCircleOutlined />, tone: 'is-destructive' },
+  Ended: { icon: <ClockCircleOutlined />, tone: 'is-destructive' },
   Closed: { icon: <LockOutlined />, tone: 'is-closed' },
   Draft: { icon: <FileTextOutlined />, tone: 'is-muted' },
 }
@@ -220,7 +229,7 @@ function experienceLabel(range?: string) {
   return !range || /^0(?:\s*(?:–|-|to)\s*0|\+)?\s*years?$/i.test(range.trim()) ? 'Any experience' : range
 }
 
-export default function RecruitmentQHiring({ clientId, clientName, view, active = true, canCreate, canPublish, canViewJobs = true,
+export default function RecruitmentQHiring({ clientId, clientName, clients, view, active = true, canCreate, canPublish, canViewJobs = true,
   canViewCandidates = true, onOpenCandidates, refreshKey = 0, createRequested = 0, onCreateOpened, onChanged, onPendingChange }: HiringProps) {
   const user = useAuthSession()?.user
   const canReadPositionDetails = hasRecruitmentPermission(user, 'recruitment.interview.schedule', 'recruitment.offer.manage',
@@ -229,6 +238,8 @@ export default function RecruitmentQHiring({ clientId, clientName, view, active 
   const [jobs, setJobs] = useState<JobCardPosting[]>([])
   const [positions, setPositions] = useState<JobCardPosition[]>([])
   const [editorOpen, setEditorOpen] = useState(false)
+  const [bulkOpen, setBulkOpen] = useState(false)
+  const [bulkCandidateJob, setBulkCandidateJob] = useState<RecruitmentJobPosting>()
   const [focusedNeed, setFocusedNeed] = useState<RecruitmentRequisition>()
   const [focusedJob, setFocusedJob] = useState<RecruitmentJobPosting>()
   const [needTransition, setNeedTransition] = useState<{ row: RecruitmentRequisition; mode: 'submit' | 'approval' }>()
@@ -248,6 +259,7 @@ export default function RecruitmentQHiring({ clientId, clientName, view, active 
   const subtitle = view === 'needs' ? 'What a client asked for, before it becomes a job post.' : 'Write a job, make it live and share its link to get resumes.'
   const addLabel = view === 'needs' ? 'Add hiring need' : 'New job'
   const canAdd = clientId > 0 && canCreate && canPublish
+  const canImportCandidates = canViewCandidates && hasRecruitmentPermission(user, 'recruitment.manage')
   const hasHiringNeeds = needs.length > 0
   useEffect(() => {
     if (view !== 'needs' || !active || !hasHiringNeeds) return
@@ -437,7 +449,10 @@ export default function RecruitmentQHiring({ clientId, clientName, view, active 
   return <section className="recruitment-q-view recruitment-q-hiring recruitment-q-rise" aria-label={headings}>
     <header className="recruitment-q-view-header recruitment-q-hiring-header">
       <div><h1>{headings}</h1><p>{subtitle}</p></div>
-      {canAdd && <Button type="primary" icon={<PlusOutlined />} disabled={Boolean(action)} onClick={() => setEditorOpen(true)}>{addLabel}</Button>}
+      {canAdd && <Space wrap>
+        {view === 'needs' && <Button icon={<FileExcelOutlined />} disabled={Boolean(action)} onClick={() => setBulkOpen(true)}>Bulk hiring needs</Button>}
+        <Button type="primary" icon={<PlusOutlined />} disabled={Boolean(action)} onClick={() => setEditorOpen(true)}>{addLabel}</Button>
+      </Space>}
     </header>
     {((view === 'needs' ? scopedNeeds.length : scopedJobs.length) > pageSize || query || filter) && <div className="recruitment-q-filters recruitment-q-hiring-filters">
       <Input value={query} allowClear prefix={<SearchOutlined />} placeholder={`Search ${headings.toLowerCase()}`}
@@ -496,6 +511,7 @@ export default function RecruitmentQHiring({ clientId, clientName, view, active 
             </dl>
             <dl className="recruitment-q-hiring-facts recruitment-q-need-lifecycle">
               <CardFact label="Client & team"><strong>{row.clientName || clientName || '—'}</strong><small>{row.department || 'No department'}</small></CardFact>
+              {row.isReplacement && <CardFact label="Replacement Hiring"><strong>{row.replacementEmployeeName || 'Replacement'}</strong></CardFact>}
               <CardFact label="Current stage"><span className="recruitment-q-hiring-pill is-accent"><BranchesOutlined aria-hidden="true" />
                 {row.pipelineStageName || (row.openPositionId ? 'Pipeline not started' : requestStages[status] || 'Request draft')}</span></CardFact>
               <CardFact label="Updated"><strong>{factDate(row.updatedAt)}</strong></CardFact>
@@ -541,24 +557,26 @@ export default function RecruitmentQHiring({ clientId, clientName, view, active 
           </div>
           const statusDetails = <div className="recruitment-q-hiring-popover">
             <dl><dt>Status</dt><dd>{statusLabel(status, view)}</dd>
-              {row.opensAtUtc && <><dt>Opens</dt><dd>{factDate(row.opensAtUtc)}</dd></>}
-              {row.closesAtUtc && <><dt>Closes</dt><dd>{factDate(row.closesAtUtc)}</dd></>}
+              {row.opensAtUtc && <><dt>Opens</dt><dd>{postingDate(row.opensAtUtc)}</dd></>}
+              {row.closesAtUtc && <><dt>Last day</dt><dd>{postingDate(row.closesAtUtc, true)}</dd></>}
               {row.publishedAtUtc && <><dt>Published</dt><dd>{factDate(row.publishedAtUtc)}</dd></>}
               {row.maximumApplications != null && <><dt>Application limit</dt><dd>{row.maximumApplications}</dd></>}
             </dl>
             <Space wrap>
-              {published && status !== 'Expired' && url && <Button size="small" icon={<ExportOutlined />} href={url} target="_blank" rel="noopener noreferrer">See job page</Button>}
+              {published && status !== 'Ended' && url && <Button size="small" icon={<ExportOutlined />} href={url} target="_blank" rel="noopener noreferrer">See job page</Button>}
               {candidateLink}
             </Space>
           </div>
           return <article className="recruitment-q-card recruitment-q-glass recruitment-q-hiring-card recruitment-q-water-card" data-posting-status={status} key={row.id}>
             {live && <RecruitmentQProgressWater percent={openings?.percent ?? null} tone="green" direction="vertical" />}
-            {status === 'Expired' && <RecruitmentQProgressWater percent={100} tone="red" direction="vertical" />}
+            {status === 'Ended' && <RecruitmentQProgressWater percent={100} tone="red" direction="vertical" />}
             {status === 'Closed' && <RecruitmentQProgressWater percent={100} tone="violet" direction="vertical" />}
             <div className="recruitment-q-hiring-card-head recruitment-q-hiring-edit-head">
               <div>
                 <h2>{row.publicTitle || row.positionTitle}</h2>
                 <div className="recruitment-q-job-card-reference"><span className="recruitment-q-hiring-pill is-accent">ID: {row.positionCode || row.id}</span><p>{row.clientName || clientName}</p></div>
+                {(row.opensAtUtc || row.closesAtUtc) && <p>{row.opensAtUtc && `Opens ${postingDate(row.opensAtUtc)}`}
+                  {row.opensAtUtc && row.closesAtUtc && ' · '}{row.closesAtUtc && `Last day ${postingDate(row.closesAtUtc, true)}`}</p>}
               </div>
               {canPublish && row.id > 0 && <Button className="recruitment-q-record-edit" size="small" icon={<SettingOutlined />} disabled={Boolean(action)} onClick={() => setFocusedJob(row)}
                 aria-label={`Posting settings for ${row.publicTitle || row.positionTitle}`}>Posting settings</Button>}
@@ -609,7 +627,9 @@ export default function RecruitmentQHiring({ clientId, clientName, view, active 
               <RecruitmentHiringProgress progress={position?.hiringProgress} />
             </details>
             <div className="recruitment-q-hiring-actions">
-              {published && status !== 'Expired' && url && <>
+              {canImportCandidates && ['Published', 'Closed'].includes(row.status) && <Button size="small" icon={<FileExcelOutlined />}
+                onClick={() => setBulkCandidateJob(row)}>Bulk candidates</Button>}
+              {published && status !== 'Ended' && url && <>
                 <Button type="primary" size="small" icon={<CopyOutlined />} disabled={Boolean(action) && action !== `copy:${row.id}`}
                   loading={action === `copy:${row.id}`} onClick={() => void copyJobLink(row)}>Copy job link</Button>
                 <Button size="small" icon={<ExportOutlined />} href={url} target="_blank" rel="noopener noreferrer">See job page</Button>
@@ -633,6 +653,12 @@ export default function RecruitmentQHiring({ clientId, clientName, view, active 
     {total > pageSize && <Pagination size="small" current={current} total={total} pageSize={pageSize} showSizeChanger={false}
       showTotal={(count, bounds) => `${bounds[0]}–${bounds[1]} of ${count}`} onChange={setPage} />}
     {editorOpen && <RecruitmentQRoleEditor key={clientId} clientId={clientId} clientName={clientName} view={view} onClose={closeEditor} onSaved={handlePublished} onPendingChange={onPendingChange} />}
+    {bulkOpen && <RecruitmentQBulkHiring key={clientId} clientId={clientId} clientName={clientName} clients={clients}
+      onClose={() => setBulkOpen(false)} onImported={() => refreshNeed()}
+      onBusy={busy => onPendingChange?.({ dirty: false, busy })} />}
+    {bulkCandidateJob?.clientId === clientId && <RecruitmentQBulkCandidates key={bulkCandidateJob.id} clientId={clientId}
+      clientName={clientName} positionId={bulkCandidateJob.positionId} postingId={bulkCandidateJob.id} onClose={() => setBulkCandidateJob(undefined)}
+      onImported={refreshNeed} onBusy={busy => onPendingChange?.({ dirty: false, busy })} />}
     {focusedNeed && <Suspense fallback={<Spin size="small" />}>
       <RecruitmentRequisitionEditor key={focusedNeed.id} focusedRequest={focusedNeed} initialClientId={clientId} clientScopeManaged embedded
         onFocusedClose={() => setFocusedNeed(undefined)} onFocusedPendingChange={onPendingChange} onChanged={refreshNeed} />

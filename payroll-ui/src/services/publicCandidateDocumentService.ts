@@ -10,6 +10,7 @@ export type CandidateDocumentRequirement = {
   maximumFileSizeBytes: number
   allowedExtensions: string[]
   requiresDocumentNumber: boolean
+  requiresBankIfsc?: boolean
   requiresIssueDate: boolean
   requiresExpiryDate: boolean
 }
@@ -17,10 +18,14 @@ export type CandidateDocumentRequest = {
   status: 'Open' | 'Completed' | 'Expired' | 'Unavailable'
   message: string
   expiresAtUtc?: string | null
+  candidateName?: string | null
+  candidateEmail?: string | null
+  positionTitle?: string | null
+  collectDateOfBirth?: boolean
   documents: CandidateDocumentRequirement[]
 }
 export type CandidateDocumentSubmission = { status: 'Completed'; alreadySubmitted: boolean; message: string }
-export type CandidateDocumentMetadata = { id: string; documentNumber: string; issueDate?: string; expiryDate?: string }
+export type CandidateDocumentMetadata = { id: string; documentNumber: string; issueDate?: string; expiryDate?: string; bankIfsc?: string }
 export type CandidateDocumentResult<T> = { ok: boolean; data: T | null; error: string; status: number }
 const root = '/api/public/recruitment/document-requests'
 
@@ -49,10 +54,10 @@ async function request<T>(token: string, init: RequestInit, signal?: AbortSignal
 
 export const getCandidateDocumentRequest = (token: string, signal?: AbortSignal) => request<CandidateDocumentRequest>(token, { method: 'GET' }, signal)
 
-export function submitCandidateDocuments(token: string, email: string, documents: CandidateDocumentMetadata[], files: Record<string, File[]>) {
+export function submitCandidateDocuments(token: string, email: string, documents: CandidateDocumentMetadata[], files: Record<string, File[]>, dateOfBirth?: string) {
   const form = new FormData()
   form.append('email', email.trim())
-  form.append('metadata', JSON.stringify({ documents }))
+  form.append('metadata', JSON.stringify({ documents, dateOfBirth: dateOfBirth || undefined }))
   for (const [id, selected] of Object.entries(files)) for (const file of selected) form.append(`files-${id}`, file, file.name)
   return request<CandidateDocumentSubmission>(token, { method: 'POST', body: form })
 }

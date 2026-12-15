@@ -203,6 +203,8 @@ public class RecruitmentCandidateApplication
     public DateTime? WithdrawnAt { get; set; }
     public int? JoinedEmployeeId { get; set; }
     public decimal? AtsScore { get; set; }
+    public decimal? ImportedAtsScore { get; set; }
+    public bool InterviewSkipped { get; set; }
     public decimal AtsShortlistThreshold { get; set; } = 60;
     public string EligibilityStatus { get; set; } = "";
     public List<string> EligibilityReasons { get; set; } = [];
@@ -714,6 +716,7 @@ public class RecruitmentOffer
     public string FinalOfferMailState { get; set; } = "";
     public string FinalOfferMailMessage { get; set; } = "";
     public Guid? LastSentFinalOfferDocumentPublicId { get; set; }
+    public string? DocumentUploadUrl { get; set; }
     public string Remarks { get; set; } = "";
     public string PipelineTransitionMessage { get; set; } = "";
     public int CreatedByUserId { get; set; }
@@ -724,6 +727,9 @@ public class RecruitmentOffer
 public class SaveRecruitmentOffer
 {
     public bool PipelineNegotiation { get; set; }
+    public bool RenderOnDemand { get; set; }
+    public long? QuickSalaryTemplateId { get; set; }
+    public Dictionary<string, decimal>? QuickSalaryAmounts { get; set; }
     public long Id { get; set; }
     public long ApplicationId { get; set; }
     public decimal OfferedCtc { get; set; }

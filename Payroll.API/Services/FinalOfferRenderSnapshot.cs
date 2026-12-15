@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using Dapper;
 using MySqlConnector;
 using Payroll.API.Models;
@@ -10,6 +11,7 @@ namespace Payroll.API.Services;
 internal sealed record FinalOfferRenderSnapshot(string Text, byte[] LogoBytes, byte[] SignatureBytes)
 {
     private const string Prefix = "generated-final-offer/v1/";
+    private const string TemplatePrefix = "recruitment-template-offer/v1\n";
     internal const string SetupTableSql = """
         CREATE TABLE IF NOT EXISTS recruitment_document_offer_render_setups (
          ClientId INT NOT NULL,SetupHash CHAR(64) NOT NULL,TemplateBody LONGTEXT NOT NULL,
@@ -30,7 +32,22 @@ internal sealed record FinalOfferRenderSnapshot(string Text, byte[] LogoBytes, b
     internal string StorageKey(int clientId) => FormattableString.Invariant(
         $"{Prefix}{clientId}/{BrandedOfferPdfService.TemplateHash(Prefix + "text:" + Text)}/{AssetsHash()}");
 
-    internal byte[] Render(BrandedOfferPdfService renderer) => renderer.Create(Text, LogoBytes, SignatureBytes);
+    private sealed record TemplateInputs(string Subject, string Body, Dictionary<string, string> Values, List<RecruitmentRosterSalaryLine>? SalaryBreakdown);
+
+    internal static FinalOfferRenderSnapshot ForTemplate(string subject, string body, Dictionary<string, string> values, byte[]? logo,
+        List<RecruitmentRosterSalaryLine>? salaryBreakdown = null) =>
+        new(TemplatePrefix + JsonSerializer.Serialize(new TemplateInputs(subject, body, values, salaryBreakdown)), logo ?? [], []);
+
+    internal byte[] Render(BrandedOfferPdfService renderer)
+    {
+        if (!Text.StartsWith(TemplatePrefix, StringComparison.Ordinal))
+            return renderer.Create(Text, LogoBytes, SignatureBytes.Length == 0 ? null : SignatureBytes);
+        var inputs = JsonSerializer.Deserialize<TemplateInputs>(Text[TemplatePrefix.Length..])
+            ?? throw new InvalidOperationException("The offer render input is missing.");
+        var result = new TemplatePdfService().Create(inputs.Subject, inputs.Body,
+            new Dictionary<string, string>(inputs.Values, StringComparer.OrdinalIgnoreCase), LogoBytes.Length == 0 ? null : LogoBytes, inputs.SalaryBreakdown);
+        return result.Bytes ?? throw new InvalidOperationException(result.Error);
+    }
 
     internal Task SaveAsync(MySqlConnection db, MySqlTransaction transaction, int clientId, string storageKey, CancellationToken cancellationToken)
     {

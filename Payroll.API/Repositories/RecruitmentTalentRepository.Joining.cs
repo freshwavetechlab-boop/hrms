@@ -59,6 +59,8 @@ public sealed partial class RecruitmentTalentRepository
         var rows = (await db.QueryAsync<RecruitmentJoiningCandidate>(@"SELECT o.Id OfferId,o.OfferNumber,o.ApplicationId,a.CandidateId,c.CandidateCode,
 TRIM(CONCAT_WS(' ',c.FirstName,NULLIF(c.LastName,''))) CandidateName,a.ClientId,client.Name ClientName,
 p.PositionTitle,p.JobLocation,p.BranchId WorkLocationId,o.ProposedJoiningDate,o.OfferedCtc,o.Currency,o.Status OfferStatus,
+(a.SourceType='Q bulk candidate' OR EXISTS(SELECT 1 FROM entity_attachments letter
+ WHERE letter.public_id=o.OfferLetterAttachmentPublicId AND letter.storage_key LIKE 'generated-final-offer/v1/%')) UsesQuickDocuments,
 COALESCE(a.JoinedEmployeeId,c.EmployeeId) EmployeeId,COALESCE(employee.EmployeeCode,'') EmployeeCode,
 CASE WHEN COALESCE(a.JoinedEmployeeId,c.EmployeeId) IS NOT NULL AND (employee.Id IS NULL OR employee.ClientId<>a.ClientId) THEN 'The existing employee link needs review.'
  WHEN a.CurrentStatus IN ('Rejected','Withdrawn','Offer Rejected','Offer Withdrawn') THEN 'This application is no longer joining.'
@@ -71,22 +73,31 @@ WHERE o.ClientId=@ClientId AND a.ClientId=@ClientId AND o.Status IN ('Accepted',
 AND NOT EXISTS (SELECT 1 FROM recruitment_offers newer WHERE newer.ApplicationId=o.ApplicationId AND newer.ClientId=o.ClientId AND newer.Id>o.Id)
 ORDER BY o.ProposedJoiningDate,c.FirstName,o.Id", new { ClientId = clientId, ImportReleasedForEss = importReleasedForEss })).ToList();
         var permittedIds = await RecruitmentPipelineStageAccess.AllowedApplicationIdsAsync(db, rows.Select(row => row.ApplicationId), scoped);
-        var permitted = rows.Where(row => permittedIds.Contains(row.ApplicationId)).ToList();
+        var permitted = (await RecruitmentAccessScope.FilterWorkLocationsAsync(db, scoped, rows.Where(row => permittedIds.Contains(row.ApplicationId)),
+            row => row.ClientId, row => row.WorkLocationId)).ToList();
+        var documentReviews = await RecruitmentDocumentCollectionRepository.ReadQuickDocumentReviewsAsync(db, clientId,
+            permitted.Where(row => row.UsesQuickDocuments && !row.EmployeeId.HasValue).Select(row => row.CandidateId));
         foreach (var row in permitted)
         {
             row.SourceId = row.OfferId; row.RowKey = "offer:" + row.OfferId;
             row.AcceptanceRecorded = row.OfferStatus == "Accepted";
+            if (row.UsesQuickDocuments && !row.EmployeeId.HasValue)
+            {
+                var review = documentReviews.GetValueOrDefault(row.CandidateId);
+                row.DocumentVerificationStatus = review?.Status ?? "Awaiting documents";
+                if (row.AcceptanceRecorded && review?.Ready != true && row.Issue.Length == 0) row.Issue = row.DocumentVerificationStatus;
+            }
             if (row.Issue.Length == 0 && row.EmployeeId.HasValue) row.ImportStatus = "Imported";
             else if (row.Issue.Length > 0) row.ImportStatus = "Review";
             else if (!row.AcceptanceRecorded) row.ImportStatus = "Pending acceptance";
         }
-        return await RecruitmentAccessScope.FilterWorkLocationsAsync(db, scoped, permitted, row => row.ClientId, row => row.WorkLocationId);
+        return permitted;
     }
 
     internal static ConvertCandidateToEmployeeRequest JoiningDefaults(RecruitmentJoiningCandidate row, IReadOnlyList<int> locationIds, IReadOnlyList<long> templateIds, bool importReleasedForEss = false) => new()
     {
         EmployeeCode = row.CandidateCode.Trim(), DateOfJoining = row.ProposedJoiningDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-        WorkLocationId = locationIds.Count == 1 ? locationIds[0] : 0,
+        WorkLocationId = row.UsesQuickDocuments && row.WorkLocationId > 0 ? row.WorkLocationId : locationIds.Count == 1 ? locationIds[0] : 0,
         SalaryStructureId = !importReleasedForEss && templateIds.Count == 1 ? templateIds[0].ToString(CultureInfo.InvariantCulture) : "",
         AnnualCtc = row.OfferedCtc, PortalAccess = importReleasedForEss
     };

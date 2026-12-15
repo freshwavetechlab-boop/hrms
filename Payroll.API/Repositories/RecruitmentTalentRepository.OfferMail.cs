@@ -97,6 +97,34 @@ ORDER BY q.Id DESC
             .OrderByDescending(attempt => attempt.SentAt ?? attempt.CreatedAt)
             .Select(attempt => (Guid?)attempt.DocumentPublicId).FirstOrDefault();
 
+    internal async Task RetryQuickOfferMailAsync(long offerId, int clientId, AuthUser user)
+    {
+        var offer = await GetOfferAsync(offerId, user, clientId, includeMailState: true);
+        if (offer is null || !RecruitmentPermissions.Has(user, "recruitment.offer.issue")) throw new UnauthorizedAccessException();
+        if (offer.Status is not ("Pending Candidate" or "Released") || offer.OfferMailState != "Send failed"
+            || !offer.OfferLetterAttachmentPublicId.HasValue)
+            throw new InvalidOperationException("Only a failed email for the current released offer can be retried.");
+        await using var db = Db();
+        await db.OpenAsync();
+        var queueId = await db.QueryFirstOrDefaultAsync<long?>(@"
+SELECT q.Id FROM notification_queue q
+JOIN notification_queue_attachments queued ON queued.QueueId=q.Id
+JOIN entity_attachments file ON file.id=queued.EntityAttachmentId AND file.public_id=@DocumentId AND file.is_deleted=FALSE
+WHERE q.ClientId=@ClientId AND q.ResourceType='RecruitmentOffer' AND q.ResourceId=@OfferId
+AND q.EventCode='RECRUITMENT_OFFER_MILESTONE' AND q.Status='Failed' AND q.SentAt IS NULL
+AND LOWER(TRIM(JSON_UNQUOTE(JSON_EXTRACT(q.ToJson,'$[0]'))))=LOWER(TRIM(@Email))
+ORDER BY q.Id DESC LIMIT 1", new
+        {
+            ClientId = clientId, OfferId = offerId.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            Email = offer.MailRecipient, DocumentId = offer.OfferLetterAttachmentPublicId.Value.ToString()
+        });
+        if (!queueId.HasValue || await db.ExecuteAsync(@"
+UPDATE notification_queue SET Status='Pending',RetryCount=0,ErrorMessage=''
+WHERE Id=@QueueId AND Status='Failed' AND SentAt IS NULL
+AND NOT EXISTS(SELECT 1 FROM notification_logs WHERE QueueId=@QueueId AND Status='Sent')", new { QueueId = queueId.Value }) != 1)
+            throw new InvalidOperationException("No failed unsent delivery was found. Refresh the offer before retrying.");
+    }
+
     private static (string State, string Message) MailState(NativeOfferMailReceipt receipt) => receipt switch
     {
         { DeliveryReport: "Bounced" } => ("Bounced", "The email bounced. Review the recipient address."),

@@ -46,7 +46,6 @@ public partial class SettingsRepository
         RequireRevisionChange(previous, draft, baseline, wanted);
         var rows = await PayRunRepository.CalculateSalaryTemplateCtcImpactAsync(db, tx, clientId, templateId, month, previous, draft,
             previousBindings: pending?.PreviousBindings);
-        await RequireUnprocessedEmployeePeriodsAsync(db, tx, clientId, month, rows);
         var token = protector.Protect(RevisionFingerprint(clientId, templateId, actor.Id, month, baseline, wanted, rows));
         await tx.CommitAsync();
         return new(rows, token);
@@ -67,7 +66,7 @@ public partial class SettingsRepository
             throw new DBConcurrencyException("The CTC impact review is no longer valid. Review the current amounts again.");
         }
 
-        await SalaryTemplateRevisionStore.ValidateEffectiveMonthAsync(db, tx, clientId, templateId, month);
+        var previousEffectiveMonth = await SalaryTemplateRevisionStore.ValidateEffectiveMonthAsync(db, tx, clientId, templateId, month);
         await db.QueryAsync<int>("SELECT Id FROM employees WHERE ClientId=@clientId AND IsActive=TRUE ORDER BY Id FOR UPDATE",
             new { clientId }, tx);
         var componentIds = previous.Lines.Concat(draft.Lines)
@@ -81,8 +80,7 @@ public partial class SettingsRepository
         var freshFingerprint = RevisionFingerprint(clientId, templateId, actor.Id, month, current, wanted, rows);
         if (!string.Equals(fingerprint, freshFingerprint, StringComparison.Ordinal))
             throw new DBConcurrencyException("The employee CTC impact changed. Review the current amounts before applying this revision.");
-        await RequireUnprocessedEmployeePeriodsAsync(db, tx, clientId, month, rows);
-        await SalaryTemplateRevisionStore.SaveAsync(db, tx, clientId, templateId, month, previous, rows, previousBindings);
+        await SalaryTemplateRevisionStore.ReplaceAsync(db, tx, clientId, templateId, month, previousEffectiveMonth, previous, rows, previousBindings);
     }
 
     private static async Task RequireNoRevisionNeededAsync(MySqlConnection db, MySqlTransaction tx, int clientId, long templateId)
@@ -94,29 +92,6 @@ public partial class SettingsRepository
         var employees = await PayRunRepository.ReadSalaryTemplateRevisionEmployeeIdsAsync(db, tx, clientId, templateId, currentMonth);
         if (employees.Length > 0)
             throw new DBConcurrencyException("Review the employee CTC impact to save this salary template change.");
-    }
-
-    private static async Task RequireUnprocessedEmployeePeriodsAsync(MySqlConnection db, MySqlTransaction tx, int clientId,
-        string effectiveMonth, IReadOnlyList<SalaryTemplateCtcImpactRow> rows)
-    {
-        if (rows.Count == 0) return;
-        (string? PayPeriod, string? Status) run;
-        try
-        {
-            run = await db.QueryFirstOrDefaultAsync<(string?, string?)>("""
-                SELECT r.PayPeriod, r.Status
-                FROM payruns r JOIN payrunemployees p ON p.PayRunId=r.Id
-                WHERE r.ClientId=@clientId AND r.PayPeriod>=@effectiveMonth
-                  AND r.Status IN ('Draft','Pending Approval','Approved','Partially Paid','Paid')
-                  AND p.EmployeeId IN @ids AND p.IsSkipped=FALSE
-                ORDER BY r.PayPeriod, r.Status='Draft' LIMIT 1
-                """, new { clientId, effectiveMonth, ids = rows.Select(row => row.EmployeeId).ToArray() }, tx);
-        }
-        catch (MySqlException error) when (error.Number == 1146) { return; }
-        if (run.PayPeriod is not null)
-            throw new InvalidOperationException(run.Status == "Draft"
-                ? $"A calculated draft payroll includes employees in this revision for {run.PayPeriod}. Restart that draft or choose a later effective month."
-                : $"Payroll for {run.PayPeriod} is pending approval or finalized for employees in this revision. Choose a later effective month.");
     }
 
     private static bool HasPayrollChanges(JsonObject current, JsonObject wanted) =>

@@ -656,6 +656,26 @@ ORDER BY COALESCE(c.Name, w.ClientName, ''), w.IsPrimary DESC, w.Name", new { Cl
         return location.Id;
     }
 
+    internal static async Task FillWorkLocationAddressAsync(MySqlConnection connection, int clientId, int id, string street, string state)
+    {
+        await using var tx = await connection.BeginTransactionAsync();
+        var location = await connection.QuerySingleOrDefaultAsync<WorkLocation>(@"SELECT Address, City, State FROM worklocations
+WHERE Id=@Id AND ClientId=@ClientId AND IsActive=TRUE FOR UPDATE", new { Id = id, ClientId = clientId }, tx)
+            ?? throw new InvalidOperationException("The work location is no longer active. Review the city in Excel.");
+        static bool Conflicts(string existing, string proposed) => !string.IsNullOrWhiteSpace(existing) && proposed.Length > 0
+            && !string.Equals(existing.Trim(), proposed, StringComparison.OrdinalIgnoreCase);
+        if (Conflicts(location.Address, street) || Conflicts(location.State, state))
+            throw new InvalidOperationException("The work location address changed. Check the street and state in Excel.");
+        var fillStreet = string.IsNullOrWhiteSpace(location.Address) && street.Length > 0;
+        var fillState = string.IsNullOrWhiteSpace(location.State) && state.Length > 0;
+        if (fillStreet || fillState)
+            await connection.ExecuteAsync(@"UPDATE worklocations SET Address=CASE WHEN @FillStreet THEN @Street ELSE Address END,
+ State=CASE WHEN @FillState THEN @State ELSE State END WHERE Id=@Id AND ClientId=@ClientId",
+                new { Id = id, ClientId = clientId, FillStreet = fillStreet, FillState = fillState, Street = street, State = state }, tx);
+        if (fillState) await EnsureLocationDropdownMastersAsync(connection, state, location.City, tx);
+        await tx.CommitAsync();
+    }
+
     public async Task<byte[]> BuildWorkLocationImportTemplateAsync(AuthUser actor)
     {
         await using var connection = CreateConnection();

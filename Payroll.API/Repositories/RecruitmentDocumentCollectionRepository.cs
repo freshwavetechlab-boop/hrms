@@ -98,8 +98,11 @@ TokenCipherText=VALUES(TokenCipherText),RequirementsJson=VALUES(RequirementsJson
         var fields = await AttachmentRepository.LoadJoiningDocumentConfigurationsAsync(db, null, row.ClientId, includeAll: true);
         if (requirements.Count == 0 || requirements.Any(r => !fields.Any(f => f.Id == r.FieldConfigurationId))) return State("Unavailable");
         requirements = WithOptionalResume(requirements, fields, row.ClientId);
+        var identity = await ReadQuickIdentityAsync(db, row);
         return new PublicRecruitmentDocumentRequest { ExpiresAtUtc = row.ExpiresAtUtc,
-            Documents = requirements.Select(r => PublicDocument(r, fields.Single(f => f.Id == r.FieldConfigurationId))).ToArray() };
+            CandidateName = identity?.Name, CandidateEmail = identity?.Email, PositionTitle = identity?.PositionTitle,
+            CollectDateOfBirth = identity is not null,
+            Documents = requirements.Select(r => PublicDocument(r, fields.Single(f => f.Id == r.FieldConfigurationId), identity is not null)).ToArray() };
     }
 
     public async Task<RecruitmentDocumentCollectionResult?> SubmitAsync(string token, string email,
@@ -125,6 +128,15 @@ TokenCipherText=VALUES(TokenCipherText),RequirementsJson=VALUES(RequirementsJson
                 throw new RecruitmentDocumentCollectionValidationException("Document collection is unavailable. Please contact HR.");
             if (!IsEmail(email) || !CryptographicOperations.FixedTimeEquals(Convert.FromHexString(row.RecipientHash), Convert.FromHexString(EmailHash(email))))
                 throw new RecruitmentDocumentCollectionValidationException("Enter the email address that received this offer letter.");
+            var quickIdentity = await ReadQuickIdentityAsync(db, row, tx);
+            string? dateOfBirth = null;
+            if (!string.IsNullOrWhiteSpace(metadata.DateOfBirth) && quickIdentity is not null)
+            {
+                if (!DateOnly.TryParseExact(metadata.DateOfBirth, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var dob)
+                    || dob >= DateOnly.FromDateTime(DateTime.UtcNow))
+                    throw new RecruitmentDocumentCollectionValidationException("Enter a valid date of birth.");
+                dateOfBirth = dob.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            }
             var requirements = ReadRequirements(row.RequirementsJson);
             var fields = await AttachmentRepository.LoadJoiningDocumentConfigurationsAsync(db, tx, row.ClientId, includeAll: true);
             if (requirements.Count == 0 || requirements.Any(r => !fields.Any(f => f.Id == r.FieldConfigurationId)))
@@ -133,11 +145,19 @@ TokenCipherText=VALUES(TokenCipherText),RequirementsJson=VALUES(RequirementsJson
             ValidateSubmission(requirements.Select(r => (Id: r.FieldConfigurationId.ToString(CultureInfo.InvariantCulture), r.Required,
                 Minimum: Math.Max(1, fields.Single(f => f.Id == r.FieldConfigurationId).MinimumFileCount),
                 Maximum: DocumentMaximum(fields.Single(f => f.Id == r.FieldConfigurationId)))).ToArray(), metadata, files);
+            var bankIfsc = new Dictionary<string, string>();
             var uploads = files.Select(file =>
             {
                 var id = file.Name[6..];
                 var field = fields.Single(f => f.Id.ToString(CultureInfo.InvariantCulture) == id);
                 var item = metadata.Documents.SingleOrDefault(d => d.Id == id);
+                if (quickIdentity is not null && field.RequiresDocumentNumber && AttachmentRepository.JoiningDocumentKind(field) == "BANK")
+                {
+                    var ifsc = item?.BankIfsc?.Trim().ToUpperInvariant() ?? "";
+                    if (!Regex.IsMatch(ifsc, @"^[A-Z]{4}0[A-Z0-9]{6}$", RegexOptions.CultureInvariant))
+                        throw new RecruitmentDocumentCollectionValidationException("Enter a valid IFSC code for the bank document.");
+                    bankIfsc[id] = ifsc;
+                }
                 return new AttachmentRepository.DocumentCollectionUpload(field, new AttachmentUploadMetadata
                 { FieldConfigurationId = field.Id, EntityType = "CANDIDATE", EntityId = row.CandidateId,
                     DocumentNumber = item?.DocumentNumber?.Trim() ?? "", IssueDate = item?.IssueDate, ExpiryDate = item?.ExpiryDate }, file);
@@ -156,14 +176,16 @@ TokenCipherText=VALUES(TokenCipherText),RequirementsJson=VALUES(RequirementsJson
             }
             await db.ExecuteAsync("UPDATE recruitment_document_collection_requests SET Status='Completed',CompletedAtUtc=UTC_TIMESTAMP(6),UpdatedAtUtc=UTC_TIMESTAMP(6) WHERE Id=@Id AND Status='Open'", new { row.Id }, tx);
             var activityMetadata = JsonSerializer.Serialize(new { requestId = row.Id, attachmentCount = batch.Attachments.Count, resumeIds }, Json);
+            var verifiedDetails = JsonSerializer.Serialize(new { requestId = row.Id, attachmentCount = batch.Attachments.Count, resumeIds, dateOfBirth, bankIfsc }, Json);
             await db.ExecuteAsync(@"INSERT INTO person_activity_events
 (ClientId,CandidateId,EmployeeId,ModuleCode,EventType,EventTitle,EventSummary,ResourceType,ResourceId,ActorUserId,Visibility,IsSensitive,MetadataJson,OccurredAt)
 SELECT @ClientId,c.Id,c.EmployeeId,'RECRUITMENT','OFFER_DOCUMENTS_SUBMITTED','Candidate submitted joining documents',
 'External document request completed','RecruitmentDocumentCollection',@ResourceId,NULL,'HR',TRUE,@Metadata,UTC_TIMESTAMP()
 FROM recruitment_candidates c WHERE c.Id=@CandidateId;
 INSERT INTO recruitment_audit(EntityType,EntityId,Action,NewValueJson,ChangedByUserId)
-VALUES('RecruitmentDocumentCollection',@RequestId,'Candidate submitted documents',@Metadata,0)",
-                new { row.ClientId, row.CandidateId, RequestId = row.Id, ResourceId = row.Id.ToString(CultureInfo.InvariantCulture), Metadata = activityMetadata }, tx);
+VALUES('RecruitmentDocumentCollection',@RequestId,'Candidate submitted documents',@VerifiedDetails,0)",
+                new { row.ClientId, row.CandidateId, RequestId = row.Id, ResourceId = row.Id.ToString(CultureInfo.InvariantCulture),
+                    Metadata = activityMetadata, VerifiedDetails = verifiedDetails }, tx);
             await tx.CommitAsync(cancellationToken);
             committed = true;
             return Completed(false);
@@ -219,6 +241,24 @@ VALUES('RecruitmentDocumentCollection',@RequestId,'Candidate submitted documents
     }
 
     private static string Hash(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value))).ToLowerInvariant();
+    private sealed record QuickDocumentIdentity(string Name, string Email, string PositionTitle);
+
+    private static async Task<QuickDocumentIdentity?> ReadQuickIdentityAsync(MySqlConnection db, RequestRow row, MySqlTransaction? tx = null)
+    {
+        if (row.ApplicationId is null) return null;
+        var identity = await db.QuerySingleOrDefaultAsync<QuickDocumentIdentity>(@"
+SELECT TRIM(CONCAT_WS(' ', candidate.FirstName, NULLIF(candidate.LastName,''))) Name,candidate.Email,position.PositionTitle
+FROM recruitment_candidate_applications application
+JOIN recruitment_candidates candidate ON candidate.Id=application.CandidateId
+JOIN recruitment_open_positions position ON position.Id=application.PositionId
+LEFT JOIN recruitment_requisitions request ON request.Id=position.RequisitionId AND request.ClientId=application.ClientId
+LEFT JOIN recruitment_offers offer ON offer.Id=@OfferId AND offer.ApplicationId=application.Id
+WHERE application.Id=@ApplicationId AND application.ClientId=@ClientId AND candidate.Id=@CandidateId
+AND (application.SourceType='Q bulk candidate' OR request.SourceType='Quick Recruitment' OR EXISTS(
+ SELECT 1 FROM entity_attachments letter WHERE letter.public_id=offer.OfferLetterAttachmentPublicId
+ AND letter.storage_key LIKE 'generated-final-offer/v1/%'))", row, tx);
+        return identity is not null && IsEmail(identity.Email) && EmailHash(identity.Email) == row.RecipientHash ? identity : null;
+    }
     private static async Task<bool> CandidateInRequestScopeAsync(MySqlConnection db, MySqlTransaction? tx, RequestRow row) =>
         await db.ExecuteScalarAsync<int>(@"SELECT COUNT(*) FROM recruitment_candidates c WHERE c.Id=@CandidateId
 AND (c.ClientId=@ClientId OR EXISTS(SELECT 1 FROM recruitment_candidate_applications a WHERE a.CandidateId=c.Id AND a.ClientId=@ClientId))",
@@ -229,12 +269,13 @@ AND (c.ClientId=@ClientId OR EXISTS(SELECT 1 FROM recruitment_candidate_applicat
     private static RecruitmentDocumentCollectionResult Completed(bool already) => new("Completed", already, already ? "Already submitted." : "Your documents were submitted successfully.");
     private static PublicRecruitmentDocumentRequest State(string status) => new() { Status = status, Message = status == "Completed" ? "Already submitted." : status == "Expired" ? "This link has expired. Please contact HR." : "Document collection is unavailable. Please contact HR." };
     private static List<RequirementSnapshot> ReadRequirements(string json) => JsonSerializer.Deserialize<List<RequirementSnapshot>>(json, Json) ?? [];
-    private static PublicRecruitmentRequestedDocument PublicDocument(RequirementSnapshot r, AttachmentFieldConfiguration f) => new()
+    private static PublicRecruitmentRequestedDocument PublicDocument(RequirementSnapshot r, AttachmentFieldConfiguration f, bool quick) => new()
     {
         Id = f.Id.ToString(CultureInfo.InvariantCulture), Label = r.Label, Required = r.Required,
         MinimumFileCount = r.Required ? Math.Max(1, f.MinimumFileCount) : 0, MaximumFileCount = DocumentMaximum(f),
         MaximumFileSizeBytes = f.MaximumFileSizeBytes, AllowedExtensions = JsonSerializer.Deserialize<string[]>(f.AllowedExtensionsJson) ?? [],
-        RequiresDocumentNumber = f.RequiresDocumentNumber, RequiresIssueDate = f.RequiresIssueDate, RequiresExpiryDate = f.RequiresExpiryDate
+        RequiresDocumentNumber = f.RequiresDocumentNumber, RequiresIssueDate = f.RequiresIssueDate, RequiresExpiryDate = f.RequiresExpiryDate,
+        RequiresBankIfsc = quick && f.RequiresDocumentNumber && AttachmentRepository.JoiningDocumentKind(f) == "BANK"
     };
     private sealed class RequirementSnapshot
     {
@@ -247,6 +288,8 @@ AND (c.ClientId=@ClientId OR EXISTS(SELECT 1 FROM recruitment_candidate_applicat
         public long Id { get; set; }
         public int ClientId { get; set; }
         public long CandidateId { get; set; }
+        public long? OfferId { get; set; }
+        public long? ApplicationId { get; set; }
         public string RecipientHash { get; set; } = "";
         public string TokenCipherText { get; set; } = "";
         public string Status { get; set; } = "";

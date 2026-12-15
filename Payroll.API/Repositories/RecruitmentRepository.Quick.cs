@@ -13,6 +13,13 @@ public partial class RecruitmentRepository
     internal Task<(RecruitmentRequisition? Row, string Error)> SaveQuickDraftAsync(SaveRecruitmentRequisition request, AuthUser user) =>
         SaveDraftCoreAsync(request, user, quickRecruitment: true);
 
+    internal sealed record BulkPostingCorrection(long Id, long? PositionId, string? Title, DateTime? OpensAtUtc, DateTime? ClosesAtUtc);
+    private sealed record BulkHiringCorrection(DateTime UpdatedAt, BulkPostingCorrection? Posting);
+
+    internal Task<(RecruitmentRequisition? Row, string Error)> SaveQuickBulkEditAsync(SaveRecruitmentRequisition request,
+        DateTime updatedAt, BulkPostingCorrection? posting, AuthUser user) =>
+        SaveDraftCoreAsync(request, user, quickRecruitment: true, bulkCorrection: new(updatedAt, posting));
+
     private static async Task<(string Value, string Error)> EnsureQuickDropdownAsync(MySqlConnection db, MySqlTransaction tx, int clientId, string type, string value)
     {
         var found = await db.QueryFirstOrDefaultAsync<DropdownMaster>(@"SELECT Value,IsActive FROM dropdownmasters

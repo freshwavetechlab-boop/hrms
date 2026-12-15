@@ -261,22 +261,22 @@ WHERE EventKey=@EventKey AND RecipientEmail=@Email", new { EventKey = eventKey +
             "RECRUITMENT_OFFER_MILESTONE", "RecruitmentOffer", context.Id.ToString(), context.ClientId, actor);
     }
 
-    public async Task<bool> PrepareManualOfferDocumentsAsync(long offerId, AuthUser actor, IReadOnlyList<RecruitmentRequestedDocument> requests)
+    public async Task<string?> PrepareManualOfferDocumentsAsync(long offerId, AuthUser actor, IReadOnlyList<RecruitmentRequestedDocument> requests)
     {
         await using var db = Db(); await db.OpenAsync();
         var recipient = await db.QuerySingleOrDefaultAsync<(long CandidateId, long ApplicationId, int ClientId, string Email)>(@"SELECT a.CandidateId,a.Id ApplicationId,o.ClientId,c.Email
 FROM recruitment_offers o JOIN recruitment_candidate_applications a ON a.Id=o.ApplicationId JOIN recruitment_candidates c ON c.Id=a.CandidateId
 WHERE o.Id=@Id AND (@ClientId IS NULL OR o.ClientId=@ClientId)", new { Id = offerId, actor.ClientId });
         if (recipient.CandidateId <= 0) throw new UnauthorizedAccessException();
-        if (!ValidEmail(recipient.Email)) return false;
+        if (!ValidEmail(recipient.Email)) return null;
         if (documentCollections is null) throw new InvalidOperationException("The candidate document collection service is unavailable.");
         await RecruitmentDocumentCollectionRepository.EnsureSchemaAsync(db);
         await RecruitmentDocumentCollectionRepository.EnsureCatalogAsync(db);
         await using var tx = await db.BeginTransactionAsync();
-        await documentCollections.EnsureLinkAsync(db, tx, recipient.ClientId, recipient.CandidateId, recipient.Email, actor.Id,
+        var token = await documentCollections.EnsureLinkAsync(db, tx, recipient.ClientId, recipient.CandidateId, recipient.Email, actor.Id,
             offerId: offerId, applicationId: recipient.ApplicationId, documentRequests: requests);
         await tx.CommitAsync();
-        return true;
+        return token;
     }
 
     public async Task QueueOfferMilestoneForApplicationAsync(long applicationId, string status, AuthUser actor)
@@ -286,6 +286,14 @@ WHERE o.Id=@Id AND (@ClientId IS NULL OR o.ClientId=@ClientId)", new { Id = offe
         var offerId = await db.ExecuteScalarAsync<long?>(@"SELECT Id FROM recruitment_offers
 WHERE ApplicationId=@ApplicationId ORDER BY UpdatedAt DESC,Id DESC LIMIT 1", new { ApplicationId = applicationId });
         if (offerId is > 0) await QueueOfferMilestoneAsync(offerId.Value, status, actor);
+    }
+
+    public async Task<bool> CanEmailReleasedOfferAsync(int clientId)
+    {
+        await using var db = Db();
+        await db.OpenAsync();
+        var rule = await GetRuleAsync(db, clientId, "OFFER_RELEASED");
+        return rule?.SendToCandidate == true;
     }
 
     private async Task QueueAsync(MySqlConnection db, string eventKey, IEnumerable<string> emails, string subject,

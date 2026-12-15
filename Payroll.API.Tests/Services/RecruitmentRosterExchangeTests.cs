@@ -161,6 +161,20 @@ public sealed class RecruitmentRosterExchangeTests
     }
 
     [Fact]
+    public void BasicOfferColumnRequiresASelectedSalaryComponent()
+    {
+        var layout = new RecruitmentDocumentLayout { Inputs = [new() { Key = "monthlyBasic", Label = "Basic Salary", Type = "money", Required = true }] };
+        var columns = RecruitmentDocumentRepository.StandardRosterColumns();
+        RecruitmentDocumentRepository.AddRequiredOfferColumns(columns, layout, annualizeRemuneration: false);
+        Assert.DoesNotContain(columns, column => column.Key is "SALARY:BASIC" or "OFFER:monthlyBasic");
+
+        const string selectedBasic = "OFFER_SALARY:12";
+        columns.Add(new(selectedBasic, $"Basic INR/month [{selectedBasic}]", "Offer", "money"));
+        RecruitmentDocumentRepository.AddRequiredOfferColumns(columns, layout, annualizeRemuneration: false, offerBasicColumn: selectedBasic);
+        Assert.True(Assert.Single(columns, column => column.Key == selectedBasic).RequiredForOffer);
+    }
+
+    [Fact]
     public void WorkbookClientTemplateBatchVersionAndHeadersAreCheckedBeforeSaving()
     {
         var columns = Columns(); var row = new Dictionary<string, string> { ["profileCode"] = "CAN-SYN-1" };

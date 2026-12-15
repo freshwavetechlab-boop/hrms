@@ -108,6 +108,8 @@ public sealed partial class RecruitmentDocumentRepository
                 if (location.ImportIssues.Count > 0) throw new InvalidOperationException(string.Join(" ", location.ImportIssues));
                 if (location.WorkLocationId is > 0) employee.WorkLocationId = location.WorkLocationId.Value;
                 var offerValues = StandardStoredValues(new Dictionary<string, string>(current, StringComparer.OrdinalIgnoreCase), row, employee, context);
+                if (context.OfferBasicColumn is { } basicColumn && row.Values.TryGetValue(basicColumn, out var monthlyBasic))
+                    offerValues["monthlyBasic"] = monthlyBasic;
                 row.Reason = StandardOfferReview(context, existing, location.ProposedWorkLocation, offerValues);
                 var email = employee.WorkEmail.Trim().ToLowerInvariant(); var phone = Phones(employee.PersonalDetails.Mobile).FirstOrDefault() ?? "";
                 if (await db.ExecuteScalarAsync<bool>("SELECT EXISTS(SELECT 1 FROM recruitment_candidates WHERE Id<>@Id AND ProfileStatus<>'Archived' AND ((@Email<>'' AND NormalizedEmail=@Email) OR (@Phone<>'' AND RIGHT(NormalizedPhone,10)=RIGHT(@Phone,10))))", new { Id = existing?.CandidateId ?? 0, Email = email, Phone = phone }))

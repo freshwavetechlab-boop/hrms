@@ -29,6 +29,7 @@ public sealed partial class RecruitmentDocumentRepository
         public List<StandardComponent> Components { get; set; } = [];
         public Dictionary<string, string> ComponentIds { get; set; } = new(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, string> BaselineComponentIds { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+        public string? OfferBasicColumn { get; set; }
         public EmployeeFieldExchange Custom { get; set; } = new([], [], []);
         public List<WorkLocation> Locations { get; set; } = [];
         public HashSet<int> AllowedLocations { get; set; } = [];
@@ -89,19 +90,24 @@ public sealed partial class RecruitmentDocumentRepository
             throw new InvalidOperationException($"Choose up to {MaximumOfferComponents} offer salary components.");
         if (!readingWorkbook && settings.OfferComponentIds.Distinct().Count() != offerComponents.Count)
             throw new InvalidOperationException("Choose active Salary Components before downloading the offer workbook.");
-        foreach (var component in context.Components.Where(c => StandardRosterSalaryInput(c.Code, c.Active)))
+        // Workbooks downloaded before the optional breakdown still use this key.
+        if (readingWorkbook)
         {
-            const string key = "SALARY:BASIC";
-            if (readingWorkbook || !offerComponents.Any(c => c.Id == component.Id))
-                columns.Add(new(key, "Basic Salary INR/month [SALARY:BASIC]", "0008", "money", Description: "Employee's monthly Basic input. Salary templates calculate allowances, increments and other pay components."));
-            context.ComponentIds[key] = component.Id;
+            foreach (var component in context.Components.Where(c => StandardRosterSalaryInput(c.Code, c.Active)))
+            {
+                const string key = "SALARY:BASIC";
+                columns.Add(new(key, "Basic Salary INR/month [SALARY:BASIC]", "0008", "money"));
+                context.ComponentIds[key] = component.Id;
+            }
         }
         foreach (var component in offerComponents)
         {
             var key = OfferWorkbookComponentPrefix + component.Id;
             columns.Add(new(key, $"{component.Name} INR/month [{key}]", "Offer", "money", Description: "Monthly amount shown in the offer salary breakdown."));
         }
-        AddRequiredOfferColumns(columns, context.OfferLayout, AnnualizeRosterRemuneration(configuration, settings.ClientId));
+        var offerBasic = offerComponents.FirstOrDefault(c => StandardRosterSalaryInput(c.Code, c.Active) && c.Category.Equals("Earning", StringComparison.OrdinalIgnoreCase));
+        context.OfferBasicColumn = offerBasic is null ? null : OfferWorkbookComponentPrefix + offerBasic.Id;
+        AddRequiredOfferColumns(columns, context.OfferLayout, AnnualizeRosterRemuneration(configuration, settings.ClientId), context.OfferBasicColumn);
         columns.Add(revision);
         context.Template = new() { ClientId = settings.ClientId, ClientName = clientName, TemplateId = settings.TemplateId, SourceGroup = settings.SourceGroup, Columns = columns, ImportBatches = groups };
         foreach (var row in context.Rows)

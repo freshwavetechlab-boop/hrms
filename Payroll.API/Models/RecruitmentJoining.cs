@@ -38,6 +38,8 @@ public sealed class RecruitmentJoiningCandidate
     public string EmployeeCode { get; set; } = "";
     public string ImportStatus { get; set; } = "Ready";
     public string Issue { get; set; } = "";
+    public bool UsesQuickDocuments { get; set; }
+    public string DocumentVerificationStatus { get; set; } = "";
 }
 
 public sealed class RecruitmentJoiningItemResult

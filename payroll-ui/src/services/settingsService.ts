@@ -120,9 +120,9 @@ export type SalaryTemplateCtcImpactRow = {
   employeeId: number
   employeeCode: string
   employeeName: string
-  oldCtc: number
+  oldCtc: number | null
   newCtc: number
-  oldNet: number
+  oldNet: number | null
   newNet: number
 }
 export type SalaryTemplateCtcImpact = { rows: SalaryTemplateCtcImpactRow[]; reviewToken: string }

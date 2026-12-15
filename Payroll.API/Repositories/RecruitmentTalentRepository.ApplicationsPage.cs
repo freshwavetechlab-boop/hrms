@@ -16,9 +16,9 @@ public sealed partial class RecruitmentTalentRepository
         LEFT JOIN clients cl ON cl.Id=a.ClientId
         LEFT JOIN authusers u ON u.Id=a.RecruiterUserId
         LEFT JOIN recruitment_application_scores s ON s.ApplicationId=a.Id AND s.IsCurrent=TRUE AND (a.ResumeId IS NULL OR s.ResumeId=a.ResumeId)
-        """;
+        """ + BulkProfileJoin;
     private const string PageCandidateName = "TRIM(CONCAT(COALESCE(c.FirstName,''),' ',COALESCE(c.LastName,'')))";
-    private const string PageScore = "COALESCE(s.OverrideScore,s.TotalScore)";
+    private const string PageScore = "COALESCE(s.OverrideScore,s.TotalScore," + BulkScoreSql + ")";
     private const string PageNew = "LOWER(COALESCE(a.CurrentStage,'')) REGEXP 'new|application|intake'";
     private const string PageRejected = "LOWER(CONCAT_WS(' ',a.CurrentStage,a.CurrentStatus)) REGEXP 'reject|withdraw'";
     private const string PagePublished = "LOWER(COALESCE(a.SourceType,'')) REGEXP 'public[[:space:]]*job|career'";
@@ -72,6 +72,11 @@ public sealed partial class RecruitmentTalentRepository
             case "scored": filters.Add($"{PageScore} IS NOT NULL"); break;
             case "rejected": filters.Add(PageRejected); break;
             case "interview-ready": filters.Add("(" + InterviewReadySql + ")"); break;
+            case "interview-skipped": filters.Add(BulkInterviewSkippedSql); filters.Add("NOT (" + PageRejected + ")"); break;
+            case "offer-ready":
+                filters.Add("EXISTS(SELECT 1 FROM recruitment_application_stage_instances visit JOIN recruitment_pipeline_stages stage ON stage.Id=visit.PipelineStageId WHERE visit.Id=a.CurrentPipelineStageInstanceId AND stage.StageType='Offer')");
+                filters.Add("NOT (" + PageRejected + ")");
+                break;
             case "interview-queue":
                 filters.Add("NOT (" + PageRejected + ") AND (a.CurrentStage IN ('Shortlisted','Selected for Interview','Ready for Interview') OR (" + InterviewReadySql + "))");
                 filters.Add("NOT EXISTS(SELECT 1 FROM recruitment_interviews scheduled WHERE scheduled.ApplicationId=a.Id AND scheduled.Status IN ('Scheduled','Rescheduled'))");
@@ -246,10 +251,15 @@ WHERE a.Id IN @Ids ORDER BY t.DisplayOrder,t.Id", new { Ids = managed.Keys.ToArr
     }
 
     private static async Task<string> ApplicationsPageScopeAsync(MySqlConnection db, AuthUser user, DynamicParameters parameters,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, long[]? positionIds = null)
     {
         var scope = " WHERE a.ApplicationType='Application' AND a.ClientId>0 AND (@ClientId IS NULL OR a.ClientId=@ClientId)";
         if (SelectedClientAccess.IsSelected(user)) scope += " AND a.ClientId IN @AssignedClientIds";
+        if (positionIds is not null)
+        {
+            parameters.Add("RequestedPositionIds", positionIds);
+            scope += " AND a.PositionId IN @RequestedPositionIds";
+        }
 
         if (RecruitmentAccessScope.IsRestricted(user))
         {
@@ -324,13 +334,13 @@ WHERE a.Id IN @Ids ORDER BY t.DisplayOrder,t.Id", new { Ids = managed.Keys.ToArr
         for (long offset = 0; ; offset += assessmentBatchSize)
         {
             parameters.Add("AssessmentOffset", offset);
-            var ids = (await db.QueryAsync<long>(new CommandDefinition(
-                $"SELECT a.Id{PageApplicationJoin}{where} ORDER BY {order} LIMIT @AssessmentLimit OFFSET @AssessmentOffset",
+            var slice = (await db.QueryAsync<(long Id, decimal? ImportedScore)>(new CommandDefinition(
+                $"SELECT a.Id,{BulkScoreSql} ImportedScore{PageApplicationJoin}{where} ORDER BY {order} LIMIT @AssessmentLimit OFFSET @AssessmentOffset",
                 parameters, cancellationToken: cancellationToken))).ToArray();
-            if (ids.Length == 0) break;
-            var assessments = await ApplicationEligibilityByIdAsync(db, ids);
+            if (slice.Length == 0) break;
+            var assessments = await ApplicationEligibilityByIdAsync(db, slice.Select(row => row.Id).ToArray());
             cancellationToken.ThrowIfCancellationRequested();
-            foreach (var id in ids)
+            foreach (var (id, imported) in slice)
             {
                 if (!assessments.TryGetValue(id, out var assessment)) continue;
                 var (status, label) = assessment.EligibilityStatus switch
@@ -343,14 +353,14 @@ WHERE a.Id IN @Ids ORDER BY t.DisplayOrder,t.Id", new { Ids = managed.Keys.ToArr
                 if (!string.IsNullOrEmpty(query.Eligibility) && status != query.Eligibility) continue;
                 if (query.QuickFilter is ("review" or "ineligible") && status != query.QuickFilter) continue;
                 if (query.QuickFilter == "pipeline" && status != "eligible") continue;
-                if (query.ScoreBand is ("below-60" or "60-79" or "80-plus") && status is not ("eligible" or "review")) continue;
+                if (query.ScoreBand is ("below-60" or "60-79" or "80-plus") && status is not ("eligible" or "review") && imported is null) continue;
                 if (columnFilters.TryGetValue("eligibilityStatus", out var eligibilityFilters) && !eligibilityFilters.Contains(label)) continue;
-                var score = status is "eligible" or "review" ? assessment.AtsScore : null;
-                var scoreLabel = status is "eligible" or "review" ? score?.ToString("0.##", CultureInfo.InvariantCulture) ?? "" : label;
+                var score = (status is "eligible" or "review" ? assessment.AtsScore : null) ?? imported;
+                var scoreLabel = score?.ToString("0.##", CultureInfo.InvariantCulture) ?? label;
                 if (columnFilters.TryGetValue("atsScore", out var scoreFilters) && !scoreFilters.Contains(scoreLabel)) continue;
                 matches.Add((id, score, label));
             }
-            if (ids.Length < assessmentBatchSize) break;
+            if (slice.Length < assessmentBatchSize) break;
         }
 
         var ordered = sortScore ? (ascending ? matches.OrderBy(row => row.Score) : matches.OrderByDescending(row => row.Score))

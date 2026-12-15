@@ -124,24 +124,38 @@ public partial class PayRunRepository
         var globalCeilings = versions.Count == 0 ? await PfPolicyRepository.ReadGlobalCeilingsAsync(db, tx) : [];
         PfPolicyPeriod? PfPeriod(PayrollSetupData basis) => FullMonthRevisionPfPeriod(versions.Count > 0 ? versions
             : ApplicableGlobalPfVersions(basis, basis.Structures.Single(row => row.Id == templateKey), globalCeilings, start, end), start, end);
-        var oldPfPeriod = PfPeriod(oldSetup);
         var newPfPeriod = PfPeriod(newSetup);
+        PfPolicyPeriod? oldPfPeriod = null;
+        var oldPolicyAvailable = true;
+        try { oldPfPeriod = PfPeriod(oldSetup); }
+        catch (InvalidOperationException) { oldPolicyAvailable = false; }
+
         var output = new List<SalaryTemplateCtcImpactRow>(employees.Count);
         foreach (var employee in employees)
         {
+            (decimal Ctc, decimal Net, decimal Gross) newAmount;
             try
             {
-                employee.PfPolicyPeriod = oldPfPeriod;
-                var oldAmount = CalculateRevisionCompensation(employee.HistoricalContextClone(), oldSetup, oldRules, locations, effectiveMonth, payrollDays);
                 employee.PfPolicyPeriod = newPfPeriod;
-                var newAmount = CalculateRevisionCompensation(employee.HistoricalContextClone(), newSetup, rules, locations, effectiveMonth, payrollDays);
-                output.Add(new(employee.Id, employee.EmployeeCode, $"{employee.FirstName} {employee.LastName}".Trim(),
-                    oldAmount.Ctc, newAmount.Ctc, oldAmount.Net, newAmount.Net));
+                newAmount = CalculateRevisionCompensation(employee.HistoricalContextClone(), newSetup, rules, locations, effectiveMonth, payrollDays);
             }
             catch (InvalidOperationException error)
             {
                 throw new InvalidOperationException($"{employee.EmployeeCode}: {error.Message}", error);
             }
+
+            (decimal Ctc, decimal Net, decimal Gross)? oldAmount = null;
+            if (oldPolicyAvailable)
+            {
+                try
+                {
+                    employee.PfPolicyPeriod = oldPfPeriod;
+                    oldAmount = CalculateRevisionCompensation(employee.HistoricalContextClone(), oldSetup, oldRules, locations, effectiveMonth, payrollDays);
+                }
+                catch (Exception error) when (error is InvalidOperationException or ArithmeticException) { }
+            }
+            output.Add(new(employee.Id, employee.EmployeeCode, $"{employee.FirstName} {employee.LastName}".Trim(),
+                oldAmount?.Ctc, newAmount.Ctc, oldAmount?.Net, newAmount.Net));
         }
         return output;
     }

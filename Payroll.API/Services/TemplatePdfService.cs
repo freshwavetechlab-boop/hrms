@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using System.Text.RegularExpressions;
+using Payroll.API.Models;
 
 namespace Payroll.API.Services;
 
@@ -23,10 +24,11 @@ public sealed class TemplatePdfService
         string subjectTemplate,
         string bodyTemplate,
         IReadOnlyDictionary<string, string> values,
-        byte[]? organizationLogo = null)
+        byte[]? organizationLogo = null,
+        IReadOnlyList<RecruitmentRosterSalaryLine>? salaryBreakdown = null)
     {
         if (LayoutDocumentPdfService.IsLayout(bodyTemplate))
-            return new LayoutDocumentPdfService().Create(bodyTemplate, values, organizationLogo);
+            return new LayoutDocumentPdfService().Create(bodyTemplate, values, organizationLogo, salaryBreakdown: salaryBreakdown);
         var unresolved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var subject = Render(subjectTemplate, values, unresolved);
         var body = Render(bodyTemplate, values, unresolved);
@@ -39,8 +41,12 @@ public sealed class TemplatePdfService
             return (null, "The configured template has no printable content.");
 
         var text = string.Join("\n\n", new[] { subject, body }.Where(value => !string.IsNullOrWhiteSpace(value)));
+        if (salaryBreakdown is { Count: > 0 }) text += "\n\n" + SalaryBreakdownText(salaryBreakdown);
         return (BuildPdf(Wrap(text, 100)), "");
     }
+
+    internal static string SalaryBreakdownText(IReadOnlyList<RecruitmentRosterSalaryLine> items) =>
+        "Salary breakdown (INR/month)\n" + string.Join("\n", items.Select(row => $"{row.Name} ({row.Category})  {row.Amount:0.00}"));
 
     public (string? Text, string Error) RenderOfferText(string bodyTemplate, IReadOnlyDictionary<string, string> values)
     {
