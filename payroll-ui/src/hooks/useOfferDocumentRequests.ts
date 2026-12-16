@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { getOfferDocumentRequestFields, type OfferDocumentRequestField, type OfferDocumentRequestSelection } from '../services/recruitmentOfferMailService'
+import { createOfferDocumentRequestField, getOfferDocumentRequestFields, type NewOfferDocument, type OfferDocumentRequestField, type OfferDocumentRequestSelection } from '../services/recruitmentOfferMailService'
 
 export function useOfferDocumentRequests(clientId: number, enabled = true) {
   const [fields, setFields] = useState<OfferDocumentRequestField[]>([])
@@ -15,12 +15,14 @@ export function useOfferDocumentRequests(clientId: number, enabled = true) {
       if (!active) return
       const items = result.data?.items
       if (!result.ok || !Array.isArray(items) || items.some(item => !Number.isSafeInteger(item.fieldConfigurationId) || item.fieldConfigurationId <= 0 || typeof item.label !== 'string'
-        || item.defaultRequired !== undefined && typeof item.defaultRequired !== 'boolean')
+        || item.defaultRequired !== undefined && typeof item.defaultRequired !== 'boolean'
+        || item.defaultSelected !== undefined && typeof item.defaultSelected !== 'boolean')
         || new Set(items.map(item => item.fieldConfigurationId)).size !== items.length) {
         setError(result.error || 'Unable to load the requested documents. Please try again.'); return
       }
       setFields(items)
-      setDocumentRequests(items.map(item => ({ fieldConfigurationId: item.fieldConfigurationId, required: item.defaultRequired ?? true })))
+      setDocumentRequests(items.filter(item => item.defaultSelected !== false)
+        .map(item => ({ fieldConfigurationId: item.fieldConfigurationId, required: item.defaultRequired ?? true, documentNumberMode: item.defaultDocumentNumberMode })))
       setLoadedClientId(clientId)
       if (!items.length) setError('No requestable documents are configured. Add the document fields before emailing offers.')
     }).catch(() => { if (active) setError('Unable to load the requested documents. Please try again.') })
@@ -28,6 +30,16 @@ export function useOfferDocumentRequests(clientId: number, enabled = true) {
     return () => { active = false }
   }, [clientId, enabled, revision])
   const current = enabled && loadedClientId === clientId
+  const add = async (document: NewOfferDocument) => {
+    const result = await createOfferDocumentRequestField(clientId, document)
+    const field = result.data
+    if (!result.ok || !field?.fieldConfigurationId) throw new Error(result.error || 'Could not add the document. Please try again.')
+    setError('')
+    setFields(items => items.some(item => item.fieldConfigurationId === field.fieldConfigurationId) ? items : [...items, field])
+    setDocumentRequests(items => items.some(item => item.fieldConfigurationId === field.fieldConfigurationId) ? items : [...items, {
+      fieldConfigurationId: field.fieldConfigurationId, required: field.defaultRequired ?? true, documentNumberMode: field.defaultDocumentNumberMode,
+    }])
+  }
   return { fields: current ? fields : [], documentRequests: current ? documentRequests : [], setDocumentRequests, loading: loading || enabled && !current && !error, error, ready: current && !loading && !error && fields.length > 0 && documentRequests.length > 0,
-    refresh: () => setRevision(value => value + 1) }
+    add, refresh: () => setRevision(value => value + 1) }
 }

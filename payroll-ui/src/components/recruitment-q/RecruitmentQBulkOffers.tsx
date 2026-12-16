@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Alert, Button, Checkbox, DatePicker, Input, InputNumber, Select, Space, Table, Tag } from 'antd'
-import { SendOutlined } from '@ant-design/icons'
+import { EyeOutlined, SendOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import { useRecruitmentApplicationsPage } from '../../hooks/useRecruitmentApplicationsPage'
 import { useOfferDocumentRequests } from '../../hooks/useOfferDocumentRequests'
@@ -13,11 +13,11 @@ import OfferDocumentRequestFields from '../OfferDocumentRequestFields'
 import OfferLetterPreview from '../OfferLetterPreview'
 import RecruitmentMailConversation from '../RecruitmentMailConversation'
 import RecruitmentQEditorDrawer from './RecruitmentQEditorDrawer'
+import RecruitmentQOfferDeliveryPreview, { type OfferDeliveryPreviewSettings } from './RecruitmentQOfferDeliveryPreview'
 
 const options = { toast: false as const, loader: false, timeoutMs: 120_000 }
 type Terms = { ctc?: number; joining?: string }
-type DeliveryResult = { applicationId: number; name: string; email?: string; state: string; documentId?: string; number?: string; offerId?: number; documentUploadUrl?: string }
-type Mode = 'draft' | 'manual' | 'email'
+type DeliveryResult = { applicationId: number; name: string; email?: string; state: string; documentId?: string; number?: string; offerId?: number }
 const dateFormat = 'DD-MM-YYYY'
 
 export default function RecruitmentQBulkOffers({ clientId, offers, canManage, canIssue, onClose, onChanged, onBusy }: {
@@ -33,6 +33,7 @@ export default function RecruitmentQBulkOffers({ clientId, offers, canManage, ca
   const [progress, setProgress] = useState('')
   const [results, setResults] = useState<DeliveryResult[]>([])
   const [mailbox, setMailbox] = useState<DeliveryResult>()
+  const [deliveryPreview, setDeliveryPreview] = useState<OfferDeliveryPreviewSettings>()
   const [error, setError] = useState('')
   const [includeSalary, setIncludeSalary] = useState(false)
   const [salaryEdited, setSalaryEdited] = useState(false)
@@ -68,6 +69,13 @@ export default function RecruitmentQBulkOffers({ clientId, offers, canManage, ca
       joining: terms[row.id]?.joining ?? offer?.proposedJoiningDate?.slice(0, 10) ?? common.joining,
     }
   }
+  function openDeliveryPreview() {
+    const row = chosen[0]
+    if (!row) return
+    const values = effective(row)
+    setDeliveryPreview({ applicationId: row.id, offerId: active.get(row.id)?.id, annualCtc: values.ctc,
+      joiningDate: values.joining, documentRequests: documents.documentRequests })
+  }
   function available(row: RecruitmentApplicationListRow) {
     const offer = active.get(row.id)
     return !offer ? canManage : offer.status === 'Draft' ? canManage || canIssue : canIssue && (offer.status === 'Approved'
@@ -96,7 +104,7 @@ export default function RecruitmentQBulkOffers({ clientId, offers, canManage, ca
       onBusy(false)
     }
   }
-  async function run(mode: Mode) {
+  async function releaseAndEmail() {
     if (!chosen.length || busy) return
     const next: DeliveryResult[] = []
     setError('')
@@ -115,7 +123,7 @@ export default function RecruitmentQBulkOffers({ clientId, offers, canManage, ca
         const entry: DeliveryResult = { applicationId: row.id, name: row.candidateName, email: row.candidateEmail, state: '' }
         setProgress(`Processing ${next.length + 1} of ${chosen.length}`)
         try {
-          if (mode === 'email' && offer && ['Send failed', 'Failed'].includes(offer.offerMailState || '')) {
+          if (offer && ['Send failed', 'Failed'].includes(offer.offerMailState || '')) {
             const retry = await postJson(`/api/recruitment/quick/offers/${offer.id}/retry-email?clientId=${clientId}`, {}, null as { status: string } | null, options)
             if (!retry.ok) throw new Error(retry.error || 'Could not retry the failed email.')
             next.push({ ...entry, state: 'Queued', documentId: offer.offerLetterAttachmentPublicId || undefined, number: offer.offerNumber, offerId: offer.id })
@@ -138,31 +146,27 @@ export default function RecruitmentQBulkOffers({ clientId, offers, canManage, ca
             if (!saved.ok || !saved.data) throw new Error(saved.error || 'Offer draft could not be saved.')
             offer = saved.data
           }
-          if (mode !== 'draft') {
-            const intent = await getOfferReleaseIntent(offer.id)
-            if (!intent.ok || !intent.data) throw new Error(intent.error || 'Could not check the offer approval policy.')
-            if (mode === 'email' && !intent.data.requiresApproval && !/^[^\s@<>;,]+@[^\s@<>;,]+\.[^\s@<>;,]+$/.test(intent.data.candidateEmail.trim()))
-              throw new Error('Valid candidate email required.')
-            if (!offer.offerLetterAttachmentPublicId) {
-              const generated = await postJson(`/api/recruitment/offers/${offer.id}/generate-letter?renderOnDemand=true`, {}, null as RecruitmentOffer | null, options)
-              if (!generated.ok || !generated.data?.offerLetterAttachmentPublicId)
-                throw new Error(generated.error || 'Could not generate the offer letter.')
-              offer = generated.data
-            }
-            const released = await postJson(`/api/recruitment/offers/${offer.id}/status`, {
-              status: 'Pending Candidate', remarks: offer.remarks, documentRequests: documents.documentRequests,
-              deliveryMode: mode === 'email' ? 'Email' : 'Manual', expectedApprovalRequired: intent.data.requiresApproval, includeDeliveryDetails: true,
-              compose: mode === 'email' ? { cc: [], bcc: [] } : undefined,
-            }, null as RecruitmentOffer | null, options)
-            if (!released.ok || !released.data) throw new Error(released.error || 'Could not confirm offer release.')
-            offer = released.data
+          const intent = await getOfferReleaseIntent(offer.id)
+          if (!intent.ok || !intent.data) throw new Error(intent.error || 'Could not check the offer approval policy.')
+          if (!intent.data.requiresApproval && !/^[^\s@<>;,]+@[^\s@<>;,]+\.[^\s@<>;,]+$/.test(intent.data.candidateEmail.trim()))
+            throw new Error('Valid candidate email required.')
+          if (!offer.offerLetterAttachmentPublicId) {
+            const generated = await postJson(`/api/recruitment/offers/${offer.id}/generate-letter?renderOnDemand=true`, {}, null as RecruitmentOffer | null, options)
+            if (!generated.ok || !generated.data?.offerLetterAttachmentPublicId)
+              throw new Error(generated.error || 'Could not generate the offer letter.')
+            offer = generated.data
           }
-          entry.state = offer.status === 'Pending Approval' ? 'Pending approval' : mode === 'draft' ? 'Draft'
-            : mode === 'manual' ? offer.pipelineTransitionMessage || 'Released · Not sent' : offer.offerMailState || 'Released · Check email status'
+          const released = await postJson(`/api/recruitment/offers/${offer.id}/status`, {
+            status: 'Pending Candidate', remarks: offer.remarks, documentRequests: documents.documentRequests,
+            deliveryMode: 'Email', expectedApprovalRequired: intent.data.requiresApproval, includeDeliveryDetails: true,
+            compose: { cc: [], bcc: [] },
+          }, null as RecruitmentOffer | null, options)
+          if (!released.ok || !released.data) throw new Error(released.error || 'Could not confirm offer release.')
+          offer = released.data
+          entry.state = offer.status === 'Pending Approval' ? 'Pending approval' : offer.offerMailState || 'Released · Check email status'
           entry.documentId = offer.lastSentOfferDocumentPublicId || offer.offerLetterAttachmentPublicId || undefined
           entry.number = offer.offerNumber
-          entry.offerId = mode === 'email' && offer.status === 'Pending Candidate' ? offer.id : undefined
-          entry.documentUploadUrl = offer.documentUploadUrl || undefined
+          entry.offerId = offer.status === 'Pending Candidate' ? offer.id : undefined
         } catch (cause) {
           entry.state = cause instanceof Error ? cause.message : 'Could not process this offer.'
         }
@@ -181,11 +185,7 @@ export default function RecruitmentQBulkOffers({ clientId, offers, canManage, ca
 
   return <RecruitmentQEditorDrawer open width="min(950px, 100vw)" title="Bulk create offer" description="Select Offer-stage candidates and review their terms."
     closable={!busy} keyboard={!busy} maskClosable={false} onClose={onClose}
-    footer={<Space wrap><Button disabled={busy} onClick={onClose}>Close</Button>
-      {canManage && <Button disabled={busy || !chosen.length} onClick={() => void run('draft')}>Save drafts</Button>}
-      {canIssue && <><Button disabled={busy || !chosen.length || !documents.ready} onClick={() => void run('manual')}>Release only</Button>
-        <Button type="primary" icon={<SendOutlined />} loading={busy} disabled={!chosen.length || !documents.ready} onClick={() => void run('email')}>Release + Email</Button></>}
-    </Space>}>
+    footer={canIssue ? <Button type="primary" icon={<SendOutlined />} loading={busy} disabled={!chosen.length || !documents.ready} onClick={() => void releaseAndEmail()}>Release + Email</Button> : null}>
     <Space direction="vertical" style={{ width: '100%' }}>
       <Input aria-label="Search offer candidates" value={search} allowClear placeholder="Search candidate or job"
         onChange={event => { setSearch(event.target.value); setPage(1) }} disabled={busy} />
@@ -241,17 +241,19 @@ export default function RecruitmentQBulkOffers({ clientId, offers, canManage, ca
         {chosen.length > 0 && <><span>{chosen.length} selected</span><Button size="small" disabled={busy} onClick={() => setSelected({})}>Clear selection</Button></>}
       </Space>
       {canIssue && <OfferDocumentRequestFields fields={documents.fields} value={documents.documentRequests} onChange={documents.setDocumentRequests}
-        loading={documents.loading} error={documents.error} onRetry={documents.refresh} disabled={busy} />}
+        loading={documents.loading} error={documents.error} onRetry={documents.refresh} onAdd={documents.add} disabled={busy}
+        action={<Button size="small" icon={<EyeOutlined />} disabled={busy || !chosen.length || !documents.ready}
+          onClick={openDeliveryPreview}>Preview email &amp; form</Button>} />}
       {progress && <Alert type="info" showIcon message={progress} />}
       {results.length > 0 && <Table size="small" rowKey="applicationId" dataSource={results} pagination={{ pageSize: 10, hideOnSinglePage: true }}
         columns={[{ title: 'Candidate', dataIndex: 'name' }, { title: 'Recipient', dataIndex: 'email' }, { title: 'Result', dataIndex: 'state' },
           { title: 'Actions', render: (_, entry) => <Space wrap>
             {entry.documentId && <OfferLetterPreview publicId={entry.documentId} title={entry.number || entry.name} downloadInPreview />}
             {entry.offerId && <Button size="small" onClick={() => setMailbox(entry)}>Open mailbox</Button>}
-            {entry.documentUploadUrl && <Button size="small" href={entry.documentUploadUrl} target="_blank" rel="noreferrer">Document link</Button>}
           </Space> }]} />}
     </Space>
     {mailbox?.offerId && <RecruitmentMailConversation clientId={clientId} sourceId={mailbox.offerId} sourceType="Offer"
       candidateName={mailbox.name} presentation="quick" onClose={() => setMailbox(undefined)} />}
+    {deliveryPreview && <RecruitmentQOfferDeliveryPreview clientId={clientId} settings={deliveryPreview} onClose={() => setDeliveryPreview(undefined)} />}
   </RecruitmentQEditorDrawer>
 }

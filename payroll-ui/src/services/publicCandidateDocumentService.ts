@@ -1,5 +1,6 @@
 import { apiUrl } from './apiClient'
 import { readHttpErrorText } from '../utils/httpErrorMessage'
+import type { PublicCandidateActionContext, PublicFormValue } from '../types/recruitmentOrchestration'
 
 export type CandidateDocumentRequirement = {
   id: string
@@ -10,7 +11,10 @@ export type CandidateDocumentRequirement = {
   maximumFileSizeBytes: number
   allowedExtensions: string[]
   requiresDocumentNumber: boolean
+  collectsDocumentNumber?: boolean
+  documentNumberLabel?: string | null
   requiresBankIfsc?: boolean
+  collectsBankIfsc?: boolean
   requiresIssueDate: boolean
   requiresExpiryDate: boolean
 }
@@ -22,9 +26,10 @@ export type CandidateDocumentRequest = {
   candidateEmail?: string | null
   positionTitle?: string | null
   collectDateOfBirth?: boolean
+  offerReview?: PublicCandidateActionContext | null
   documents: CandidateDocumentRequirement[]
 }
-export type CandidateDocumentSubmission = { status: 'Completed'; alreadySubmitted: boolean; message: string }
+export type CandidateDocumentSubmission = { status: 'Completed'; alreadySubmitted: boolean; message: string; offerAccepted?: boolean }
 export type CandidateDocumentMetadata = { id: string; documentNumber: string; issueDate?: string; expiryDate?: string; bankIfsc?: string }
 export type CandidateDocumentResult<T> = { ok: boolean; data: T | null; error: string; status: number }
 const root = '/api/public/recruitment/document-requests'
@@ -54,10 +59,10 @@ async function request<T>(token: string, init: RequestInit, signal?: AbortSignal
 
 export const getCandidateDocumentRequest = (token: string, signal?: AbortSignal) => request<CandidateDocumentRequest>(token, { method: 'GET' }, signal)
 
-export function submitCandidateDocuments(token: string, email: string, documents: CandidateDocumentMetadata[], files: Record<string, File[]>, dateOfBirth?: string) {
+export function submitCandidateDocuments(token: string, email: string, documents: CandidateDocumentMetadata[], files: Record<string, File[]>, dateOfBirth?: string, acceptOffer = false, offerValues: PublicFormValue[] = []) {
   const form = new FormData()
   form.append('email', email.trim())
-  form.append('metadata', JSON.stringify({ documents, dateOfBirth: dateOfBirth || undefined }))
+  form.append('metadata', JSON.stringify({ documents, dateOfBirth: dateOfBirth || undefined, ...(acceptOffer && { acceptOffer, offerValues }) }))
   for (const [id, selected] of Object.entries(files)) for (const file of selected) form.append(`files-${id}`, file, file.name)
   return request<CandidateDocumentSubmission>(token, { method: 'POST', body: form })
 }

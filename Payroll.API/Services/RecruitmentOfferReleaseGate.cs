@@ -77,10 +77,10 @@ o.OfferedCtc,o.Currency,p.Currency PositionCurrency,
 COALESCE((SELECT SUM(other.OfferedCtc) FROM recruitment_offers other JOIN recruitment_candidate_applications a ON a.Id=other.ApplicationId
  WHERE a.PositionId=p.Id AND other.Id<>o.Id AND other.Status NOT IN ('Rejected','Expired','Withdrawn')),0) OtherExposure,
 EXISTS(SELECT 1 FROM workflowinstances w WHERE w.Id=o.WorkflowInstanceId AND w.Status='Approved'
- AND w.ResourceType='RecruitmentOffer' AND w.ResourceId=CAST(o.Id AS CHAR) AND o.ApprovalPolicy='BudgetVariance'
+ AND w.ResourceType='RecruitmentOffer' AND CONVERT(w.ResourceId USING ascii)=CONVERT(o.Id USING ascii) AND o.ApprovalPolicy='BudgetVariance'
  AND JSON_VALID(w.PayloadJson) AND CAST(JSON_UNQUOTE(JSON_EXTRACT(w.PayloadJson,'$.OfferedCtc')) AS DECIMAL(18,2))=o.OfferedCtc
- AND JSON_UNQUOTE(JSON_EXTRACT(w.PayloadJson,'$.Currency'))=o.Currency
- AND LEFT(JSON_UNQUOTE(JSON_EXTRACT(w.PayloadJson,'$.ProposedJoiningDate')),10)=DATE_FORMAT(o.ProposedJoiningDate,'%Y-%m-%d')) VarianceApproved,
+ AND CONVERT(JSON_UNQUOTE(JSON_EXTRACT(w.PayloadJson,'$.Currency')) USING ascii)=CONVERT(o.Currency USING ascii)
+ AND CONVERT(LEFT(JSON_UNQUOTE(JSON_EXTRACT(w.PayloadJson,'$.ProposedJoiningDate')),10) USING ascii)=CONVERT(DATE_FORMAT(o.ProposedJoiningDate,'%Y-%m-%d') USING ascii)) VarianceApproved,
 config.RequireApprovalWhenVarianceExceeded CanRequestVariance
 FROM recruitment_offers o JOIN recruitment_candidate_applications a ON a.Id=o.ApplicationId
 JOIN recruitment_open_positions p ON p.Id=a.PositionId

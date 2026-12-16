@@ -1,6 +1,6 @@
 import { clientChoice } from './ClientOption'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Button, Card, Checkbox, Col, Drawer, Form, Input, InputNumber, Modal, Popconfirm, Row, Select, Space, Switch, Tabs, Tag } from 'antd'
+import { Button, Card, Checkbox, Col, Drawer, Form, Input, InputNumber, Modal, Popconfirm, Radio, Row, Select, Space, Switch, Tabs, Tag } from 'antd'
 import DataTable from './DataTable'
 import SearchSelect, { selectOptions } from './SearchSelect'
 import { useToast } from './ToastProvider'
@@ -552,6 +552,11 @@ export default function AttachmentSettings({ mode = 'attachments' }: { mode?: 'a
         <Col xs={24} md={8}><Form.Item label="Document number"><Switch checked={attribute.requiresDocumentNumber} onChange={value => setAttribute({ ...attribute, requiresDocumentNumber: value })} /></Form.Item></Col>
         <Col xs={24} md={8}><Form.Item label="Issue date"><Switch checked={attribute.requiresIssueDate} onChange={value => setAttribute({ ...attribute, requiresIssueDate: value })} /></Form.Item></Col>
         <Col xs={24} md={8}><Form.Item label="Expiry date"><Switch checked={attribute.requiresExpiryDate} onChange={value => setAttribute({ ...attribute, requiresExpiryDate: value })} /></Form.Item></Col>
+        <Col xs={24} md={10}><Form.Item label="Offer text field name"><Input maxLength={180} placeholder="Use the default field name"
+          value={attribute.documentNumberLabel ?? ''} onChange={event => setAttribute({ ...attribute, documentNumberLabel: event.target.value })} /></Form.Item></Col>
+        <Col xs={24} md={14}><Form.Item label="Offer text field default"><Radio.Group optionType="button" value={attribute.offerDocumentNumberMode ?? 'Default'}
+          options={['Default', 'Hidden', 'Optional', 'Required']}
+          onChange={event => setAttribute({ ...attribute, offerDocumentNumberMode: event.target.value === 'Default' ? null : event.target.value })} /></Form.Item></Col>
         <Col span={24}><Form.Item label="Active"><Switch checked={attribute.isActive} onChange={value => setAttribute({ ...attribute, isActive: value })} /></Form.Item></Col>
       </Row></Form>}
 

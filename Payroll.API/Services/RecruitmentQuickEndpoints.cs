@@ -47,6 +47,9 @@ public static class RecruitmentQuickEndpoints
                     pipelines, actions, candidateActions, hiringCases, recruitment, context.Connection.RemoteIpAddress?.ToString() ?? "",
                     context.Request.Headers.UserAgent.ToString(), context.RequestAborted);
             })).DisableAntiforgery();
+        app.MapPost("/api/recruitment/quick/offers/preview", (int clientId, QuickOfferPreviewRequest request,
+            RecruitmentLifecycleNotificationService mail, HttpContext context) =>
+            RunAsync(() => mail.PreviewQuickOfferAsync(clientId, request, currentUser(context))));
         app.MapPost("/api/recruitment/quick/offers/{offerId:long}/retry-email", (long offerId, int clientId, RecruitmentTalentRepository talent, HttpContext context) =>
             RunAsync(async () =>
             {
@@ -59,6 +62,7 @@ public static class RecruitmentQuickEndpoints
     {
         try { return Results.Ok(await run()); }
         catch (UnauthorizedAccessException) { return Results.StatusCode(StatusCodes.Status403Forbidden); }
+        catch (RecruitmentDocumentCollectionValidationException error) { return Results.BadRequest(new { error = error.Message }); }
         catch (InvalidOperationException error) { return Results.BadRequest(new { error = error.Message }); }
         catch (JsonException) { return Results.BadRequest(new { error = "The bulk request could not be read." }); }
     }

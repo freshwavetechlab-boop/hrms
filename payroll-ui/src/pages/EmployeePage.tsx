@@ -1617,12 +1617,13 @@ function EmployeePanel(p: { dirty: boolean; saving: boolean; saveError: string; 
     return () => { window.clearTimeout(timer); controller.abort() }
   }, [nativeRequest])
   const currentNative = nativePreview?.request === nativeRequest ? nativePreview : undefined
-  const usesPayrollPreview = hasPf || hasHardship || usesCategory || effectiveDays != null
+  const usesPayrollPreview = hasPf || hasHardship || usesCategory || effectiveDays != null || !!nativeRequest?.employeeId
   const pendingPreview = !!nativeRequest && !currentNative && usesPayrollPreview
   const nativeError = usesPayrollPreview ? currentNative?.error : undefined
   const unavailablePreview = pendingPreview || !!nativeError || hasHardship && !canPreviewPay
   const pfApplied = currentNative?.result?.lines.some(line => line.source.startsWith('Effective-dated PF policy'))
-  const policyResult = (hasHardship || pfApplied || effectiveDays != null) && !nativeError ? currentNative?.result : undefined
+  const professionalTax = currentNative?.result?.lines.find(line => line.code === 'PT' && !line.componentId && line.category === 'Deduction')
+  const policyResult = (hasHardship || pfApplied || effectiveDays != null || professionalTax) && !nativeError ? currentNative?.result : undefined
   const calculatePay = (days: number) => calculateSalaryDetails(p.employee.annualCtc, p.salaryComponents, assignedTemplate, p.salaryOverrides, { payrollDays, payableDays: days, skillCategory: p.employee.personalDetails.skillCategory })
   const fullMonthRows = currentBasicPay && assignedTemplate ? calculatePay(payrollDays) : []
   const previewRows = !fullMonthRows.length || !validDays ? [] : payableDays === payrollDays ? fullMonthRows : calculatePay(payableDays)
@@ -1687,6 +1688,11 @@ function EmployeePanel(p: { dirty: boolean; saving: boolean; saveError: string; 
             <output aria-label={`${component.name} calculated amount`}>{calculated !== undefined && Number.isFinite(calculated) ? `Rs ${calculated.toLocaleString('en-IN', { maximumFractionDigits: 2 })}` : '—'}</output>
           </div>
         }) : <p className="employee-salary-empty">Select a salary template to preview the salary breakup for this CTC.</p>}
+        {policyResult && professionalTax && <div className="employee-salary-row">
+          <div className="employee-salary-code"><span className="salary-badge deduction">Deduction</span><b>PT</b></div>
+          <strong>Professional Tax</strong><small>{professionalTax.source}</small><span>—</span>
+          <output aria-label="Professional Tax calculated amount">Rs {professionalTax.earned.toLocaleString('en-IN', { maximumFractionDigits: 2 })}</output>
+        </div>}
       </div>
     </div>)}
     {p.employeeInfotype === '0009' && <div className="grid"><F l="Bank"><input value={payment.bankName || ''} onChange={event => setPayment('bankName', event.target.value)} /></F><F l="Account no"><input value={payment.bankAccountNo || ''} onChange={event => setPayment('bankAccountNo', event.target.value)} /></F><F l="IFSC"><input value={payment.ifscCode || ''} onChange={event => setPayment('ifscCode', event.target.value)} /></F><F l="Payment mode"><Sel v={payment.paymentMode || ''} set={value => setPayment('paymentMode', value)} a={['Bank Transfer', 'Cheque', 'Cash']} /></F></div>}

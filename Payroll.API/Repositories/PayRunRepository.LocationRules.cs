@@ -321,11 +321,12 @@ public partial class PayRunRepository
                 }
             }
         }
-        if (LocationSalaryRules.LegacyComponentIds(rules, request.TemplateId, templateIds, selectedLocations).Count == 0
-            && LocationSalaryRules.AutomaticComponentIds(rules, templateIds, selectedLocations, requireAllLocations: false, templateId: request.TemplateId).Count == 0 && request.LocationInputs is null
-            && LocationSalaryRules.ReferencedOperands(request.Snapshot!.Lines.Select(l=>l.Formula+" "+l.Value)).Count==0)
-            return SimulateTemplate(request, interactive: true, policyDivisor: policyDivisor, pfPeriod: pfPeriod, presentLimit: basis?.CycleDays);
-        var result = SimulateManagedTemplate(request, rules, locations, pfPeriod, policyDivisor, basis?.CycleDays);
+        var usesManagedLocations = LocationSalaryRules.LegacyComponentIds(rules, request.TemplateId, templateIds, selectedLocations).Count > 0
+            || LocationSalaryRules.AutomaticComponentIds(rules, templateIds, selectedLocations, requireAllLocations: false, templateId: request.TemplateId).Count > 0
+            || request.LocationInputs is not null || LocationSalaryRules.ReferencedOperands(request.Snapshot!.Lines.Select(l => l.Formula + " " + l.Value)).Count > 0;
+        var result = usesManagedLocations ? SimulateManagedTemplate(request, rules, locations, pfPeriod, policyDivisor, basis?.CycleDays)
+            : SimulateTemplate(request, interactive: true, policyDivisor: policyDivisor, pfPeriod: pfPeriod, presentLimit: basis?.CycleDays);
+        await AddSimulationProfessionalTaxAsync(db, tx, result, request, basicPayEmployeeId, setupJson);
         await tx.RollbackAsync(token); return result;
     }
 

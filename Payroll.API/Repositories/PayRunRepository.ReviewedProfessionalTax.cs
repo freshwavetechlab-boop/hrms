@@ -94,7 +94,7 @@ public partial class PayRunRepository
             Structure = structure,
             Components = setup.Components.Where(value => componentIds.Contains(value.Id)).OrderBy(value => value.Id, StringComparer.Ordinal),
             ProfessionalTax = new { setup.ProfessionalTax.Enabled, setup.ProfessionalTax.DefaultState, setup.ProfessionalTax.Cycle,
-                Slabs = ApplicableProfessionalTaxSlabs(employee, setup, month).OrderBy(value => value.SalaryFrom).ThenBy(value => value.SalaryTo).ThenBy(value => value.DeductionAmount).ThenBy(value => value.Gender, StringComparer.Ordinal) }
+                Slabs = ApplicableProfessionalTaxSlabs(employee, setup.ProfessionalTax, month).OrderBy(value => value.SalaryFrom).ThenBy(value => value.SalaryTo).ThenBy(value => value.DeductionAmount).ThenBy(value => value.Gender, StringComparer.Ordinal) }
         });
         return ReviewedNamedFormulaInputs.Signature(legacy,employee.NamedInputs);
     }

@@ -286,6 +286,34 @@ ORDER BY s.Id DESC LIMIT 1", new { ApplicationId = applicationId, user.ClientId 
         return await CreateForCurrentStageAsync(applicationId, user);
     }
 
+    internal async Task<(RecruitmentCandidateActionSession? Session, string Error)> EnsureForOfferResponseAsync(long applicationId, long offerId, AuthUser user)
+    {
+        await using var db = Db();
+        await db.OpenAsync();
+        var existingId = await db.ExecuteScalarAsync<long?>(@"SELECT s.Id
+FROM recruitment_candidate_action_sessions s
+JOIN recruitment_application_pipeline_instances p ON p.ApplicationId=s.ApplicationId AND p.CurrentStageInstanceId=s.PipelineStageInstanceId
+WHERE s.ApplicationId=@ApplicationId AND s.OfferId=@OfferId AND s.PurposeCode='OFFER_RESPONSE' AND s.Status='Open'
+AND s.RevokedAtUtc IS NULL AND s.ExpiresAtUtc>UTC_TIMESTAMP(6) AND s.UseCount<s.MaximumUses
+AND (@ClientId IS NULL OR s.ClientId=@ClientId) ORDER BY s.Id DESC LIMIT 1", new { ApplicationId = applicationId, OfferId = offerId, user.ClientId });
+        if (existingId.HasValue && await GetInternalAsync(db, existingId.Value, user.ClientId) is { } existing)
+        {
+            existing.ActionToken = UnprotectToken(existing.TokenCipherText);
+            if (!string.IsNullOrEmpty(existing.ActionToken)) return (existing, "");
+        }
+        var validityDays = await db.ExecuteScalarAsync<int?>(@"SELECT oc.CandidateResponseValidityDays
+FROM recruitment_application_pipeline_instances p
+JOIN recruitment_application_stage_instances s ON s.Id=p.CurrentStageInstanceId
+JOIN recruitment_stage_offer_configurations oc ON oc.PipelineStageId=s.PipelineStageId
+WHERE p.ApplicationId=@ApplicationId", new { ApplicationId = applicationId });
+        return await CreateAsync(new CreateRecruitmentCandidateActionRequest
+        {
+            ApplicationId = applicationId, OfferId = offerId, PurposeCode = "OFFER_RESPONSE",
+            ValidForMinutes = Math.Clamp(validityDays ?? 7, 1, 365) * 1440, MaximumUses = 100,
+            Instructions = "Review your offer and submit the requested joining documents."
+        }, user);
+    }
+
     public async Task<PublicRecruitmentCandidateActionContext?> GetPublicAsync(string token)
     {
         await using var db = Db();
@@ -453,42 +481,75 @@ SET a.uploaded_by_external_subject_id=s.ExternalSubjectId WHERE a.id=@Attachment
         var decision = NormalizeDecision(request.Decision);
         if (session.PurposeCode == "OFFER_RESPONSE" && decision.Length == 0)
             return (null, "Select Accept, Reject or Request negotiation.");
-        var preserveEmployeeApplication = false;
         await using var transaction = await db.BeginTransactionAsync();
         try
         {
-            await LockCurrentStageAsync(db, transaction, session.ApplicationId);
-            var locked = await db.QueryFirstOrDefaultAsync<ActionSessionRow>(SessionSql + " FOR UPDATE", new { TokenHash = Hash(token) }, transaction);
-            if (CanRetryCompletedSubmission(locked, request))
+            var result = await CompleteInTransactionAsync(db, transaction, token, session.ApplicationId, request, decision, ipAddress, userAgent);
+            if (result.Result is not null) await transaction.CommitAsync();
+            return result;
+        }
+        catch (Exception exception)
+        {
+            await transaction.RollbackAsync();
+            return (null, exception.Message);
+        }
+    }
+
+    internal sealed record OfferResponseBinding(int ClientId, long CandidateId, long OfferId, long? ApplicationId);
+
+    private static bool MatchesOffer(ActionSessionRow session, OfferResponseBinding binding) =>
+        session.PurposeCode == "OFFER_RESPONSE" && session.OfferId == binding.OfferId
+        && session.ClientId == binding.ClientId && session.CandidateId == binding.CandidateId
+        && (!binding.ApplicationId.HasValue || session.ApplicationId == binding.ApplicationId);
+
+    internal async Task<bool> MatchesOfferAsync(MySqlConnection db, string token, OfferResponseBinding binding)
+    {
+        var session = await db.QueryFirstOrDefaultAsync<ActionSessionRow>(SessionSql, new { TokenHash = Hash(token) });
+        return session is not null && MatchesOffer(session, binding);
+    }
+
+    internal async Task<(PublicCandidateActionResult? Result, string Error)> AcceptWithDocumentsAsync(MySqlConnection db,
+        MySqlTransaction transaction, string token, OfferResponseBinding binding, List<PublicFormValue> values, string ipAddress, string userAgent)
+    {
+        var session = await db.QueryFirstOrDefaultAsync<ActionSessionRow>(SessionSql, new { TokenHash = Hash(token) }, transaction);
+        if (session is null || !MatchesOffer(session, binding)) return (null, "This offer link is unavailable. Please contact HR.");
+        return await CompleteInTransactionAsync(db, transaction, token, session.ApplicationId,
+            new CompletePublicCandidateActionRequest { Decision = "Accepted", Values = values }, "ACCEPTED", ipAddress, userAgent, binding);
+    }
+
+    private async Task<(PublicCandidateActionResult? Result, string Error)> CompleteInTransactionAsync(MySqlConnection db,
+        MySqlTransaction transaction, string token, long applicationId, CompletePublicCandidateActionRequest request, string decision,
+        string ipAddress, string userAgent, OfferResponseBinding? binding = null)
+    {
+        var preserveEmployeeApplication = false;
+        await LockCurrentStageAsync(db, transaction, applicationId);
+        var locked = await db.QueryFirstOrDefaultAsync<ActionSessionRow>(SessionSql + " FOR UPDATE", new { TokenHash = Hash(token) }, transaction);
+        if (CanRetryCompletedSubmission(locked, request))
+        {
+            return (CompletedSubmissionResult(locked!), "");
+        }
+        if (!IsValid(locked) || binding is not null && !MatchesOffer(locked!, binding))
+        {
+            return (null, "Candidate action is invalid or expired.");
+        }
+        if (locked!.FormSubmissionId.HasValue)
+        {
+            var saved = await forms.SaveSubmissionValuesAsync(locked.FormSubmissionId.Value, locked.ClientId, new SavePublicFormValuesRequest { Values = request.Values });
+            if (!saved.Ok)
             {
-                await transaction.RollbackAsync();
-                return (CompletedSubmissionResult(locked!), "");
+                return (null, saved.Error);
             }
-            if (!IsValid(locked))
+            var required = await forms.ValidateRequiredSubmissionAsync(locked.FormSubmissionId.Value);
+            if (!required.Ok)
             {
-                await transaction.RollbackAsync();
-                return (null, "Candidate action is invalid or expired.");
+                return (null, required.Error);
             }
-            if (locked!.FormSubmissionId.HasValue)
-            {
-                var saved = await forms.SaveSubmissionValuesAsync(locked.FormSubmissionId.Value, locked.ClientId, new SavePublicFormValuesRequest { Values = request.Values });
-                if (!saved.Ok)
-                {
-                    await transaction.RollbackAsync();
-                    return (null, saved.Error);
-                }
-                var required = await forms.ValidateRequiredSubmissionAsync(locked.FormSubmissionId.Value);
-                if (!required.Ok)
-                {
-                    await transaction.RollbackAsync();
-                    return (null, required.Error);
-                }
-            }
-            if (locked.PurposeCode == "OFFER_RESPONSE" && locked.OfferId.HasValue)
-            {
-                var releaseError = await RecruitmentOfferReleaseGate.ValidateAsync(db, locked.ApplicationId, transaction: transaction, offerId: locked.OfferId);
-                if (releaseError.Length > 0) return (null, releaseError);
-                var offer = await db.QueryFirstOrDefaultAsync<OfferResponseRow>(@"SELECT offer.Id,offer.Status,offer.ExpiryDate,
+        }
+        if (locked.PurposeCode == "OFFER_RESPONSE" && locked.OfferId.HasValue)
+        {
+            var releaseError = await RecruitmentOfferReleaseGate.ValidateAsync(db, locked.ApplicationId, transaction: transaction, offerId: locked.OfferId);
+            if (releaseError.Length > 0) return (null, releaseError);
+            var offer = await db.QueryFirstOrDefaultAsync<OfferResponseRow>(@"SELECT offer.Id,offer.Status,offer.ExpiryDate,
 applicationRow.ClientId,applicationRow.CandidateId,applicationRow.PositionId,applicationRow.CurrentStage,applicationRow.CurrentStatus,
 employeeRow.Id EmployeeId
 FROM recruitment_offers offer
@@ -496,131 +557,124 @@ JOIN recruitment_candidate_applications applicationRow ON applicationRow.Id=offe
 JOIN recruitment_candidates candidateRow ON candidateRow.Id=applicationRow.CandidateId AND candidateRow.ClientId=applicationRow.ClientId
 LEFT JOIN employees employeeRow ON employeeRow.Id=COALESCE(applicationRow.JoinedEmployeeId,candidateRow.EmployeeId) AND employeeRow.ClientId=applicationRow.ClientId
 WHERE offer.Id=@Id AND offer.ApplicationId=@ApplicationId FOR UPDATE",
-                    new { Id = locked.OfferId.Value, locked.ApplicationId }, transaction);
-                if (offer is null) return (null, "The offer linked to this action is no longer available.");
-                preserveEmployeeApplication = RecruitmentEmployeeApplicationState.PreserveOfferResponse(offer.EmployeeId, offer.CurrentStage, offer.CurrentStatus);
-                if (offer.Status is not ("Pending Candidate" or "Released"))
-                    return (null, $"This offer can no longer be changed because it is {offer.Status}.");
-                if (offer.ExpiryDate.HasValue && offer.ExpiryDate.Value.Date < DateTime.UtcNow.Date)
-                    return (null, "This offer has expired. Contact HR for a revised offer.");
+                new { Id = locked.OfferId.Value, locked.ApplicationId }, transaction);
+            if (offer is null) return (null, "The offer linked to this action is no longer available.");
+            preserveEmployeeApplication = RecruitmentEmployeeApplicationState.PreserveOfferResponse(offer.EmployeeId, offer.CurrentStage, offer.CurrentStatus);
+            if (offer.Status is not ("Pending Candidate" or "Released"))
+                return (null, $"This offer can no longer be changed because it is {offer.Status}.");
+            if (offer.ExpiryDate.HasValue && offer.ExpiryDate.Value.Date < DateTime.UtcNow.Date)
+                return (null, "This offer has expired. Contact HR for a revised offer.");
 
-                var offerStatus = decision == "ACCEPTED" ? "Accepted" : decision == "REJECTED" ? "Rejected" : "Negotiation";
-                var remarks = Truncate(request.Remarks, 1000);
-                await db.ExecuteAsync(@"UPDATE recruitment_offers
+            var offerStatus = decision == "ACCEPTED" ? "Accepted" : decision == "REJECTED" ? "Rejected" : "Negotiation";
+            var remarks = Truncate(request.Remarks, 1000);
+            await db.ExecuteAsync(@"UPDATE recruitment_offers
 SET Status=@Status,Remarks=CASE WHEN @Remarks='' THEN Remarks ELSE @Remarks END,UpdatedAt=UTC_TIMESTAMP()
 WHERE Id=@Id AND ApplicationId=@ApplicationId", new { Id = offer.Id, locked.ApplicationId, Status = offerStatus, Remarks = remarks }, transaction);
 
-                var applicationStage = offerStatus == "Accepted" ? "Offer Accepted"
-                    : offerStatus == "Rejected" ? "Rejected" : "Offer Negotiation";
-                if (!preserveEmployeeApplication && IsBoundToCurrentStage(locked))
-                {
-                    // A published pipeline owns CurrentStage. Offer response is a
-                    // business status used by the stage-exit rule; overwriting the
-                    // configured stage here strands the card outside its pipeline.
-                    await db.ExecuteAsync(@"UPDATE recruitment_candidate_applications
+            var applicationStage = offerStatus == "Accepted" ? "Offer Accepted"
+                : offerStatus == "Rejected" ? "Rejected" : "Offer Negotiation";
+            if (!preserveEmployeeApplication && IsBoundToCurrentStage(locked))
+            {
+                // A published pipeline owns CurrentStage. Offer response is a
+                // business status used by the stage-exit rule; overwriting the
+                // configured stage here strands the card outside its pipeline.
+                await db.ExecuteAsync(@"UPDATE recruitment_candidate_applications
 SET CurrentStatus=@Stage,UpdatedAt=UTC_TIMESTAMP()
 WHERE Id=@ApplicationId AND " + RecruitmentEmployeeApplicationState.MutableApplicationSql, new { locked.ApplicationId, Stage = applicationStage }, transaction);
-                }
-                else if (!preserveEmployeeApplication && !offer.CurrentStage.Equals(applicationStage, StringComparison.OrdinalIgnoreCase))
-                {
-                    var changed = await db.ExecuteAsync(@"UPDATE recruitment_candidate_applications
+            }
+            else if (!preserveEmployeeApplication && !offer.CurrentStage.Equals(applicationStage, StringComparison.OrdinalIgnoreCase))
+            {
+                var changed = await db.ExecuteAsync(@"UPDATE recruitment_candidate_applications
 SET CurrentStage=@Stage,CurrentStatus=@Stage,LastStageChangedAt=UTC_TIMESTAMP(),UpdatedAt=UTC_TIMESTAMP()
 WHERE Id=@ApplicationId AND " + RecruitmentEmployeeApplicationState.MutableApplicationSql, new { locked.ApplicationId, Stage = applicationStage }, transaction);
-                    if (changed > 0) await db.ExecuteAsync(@"INSERT INTO recruitment_application_stage_history (ApplicationId,FromStage,ToStage,Reason,ChangedByUserId)
+                if (changed > 0) await db.ExecuteAsync(@"INSERT INTO recruitment_application_stage_history (ApplicationId,FromStage,ToStage,Reason,ChangedByUserId)
 VALUES (@ApplicationId,@FromStage,@Stage,@Reason,0);", new
-                    {
-                        locked.ApplicationId,
-                        FromStage = offer.CurrentStage,
-                        Stage = applicationStage,
-                        Reason = $"Candidate offer response: {offerStatus}. {remarks}".Trim()
-                    }, transaction);
-                }
-
-                if (!preserveEmployeeApplication && offerStatus == "Accepted")
                 {
-                    var checklist = (await db.QueryAsync<CandidateChecklistConfigurationRow>(@"SELECT d.Id,d.DocumentName,d.Stage,d.Mandatory,
+                    locked.ApplicationId,
+                    FromStage = offer.CurrentStage,
+                    Stage = applicationStage,
+                    Reason = $"Candidate offer response: {offerStatus}. {remarks}".Trim()
+                }, transaction);
+            }
+
+            if (!preserveEmployeeApplication && offerStatus == "Accepted")
+            {
+                var checklist = (await db.QueryAsync<CandidateChecklistConfigurationRow>(@"SELECT d.Id,d.DocumentName,d.Stage,d.Mandatory,
 d.AttachmentAttributeId,d.RequiresVerification,d.DueOffsetDays,d.DisplayOrder
 FROM recruitment_document_checklist d
 JOIN recruitment_open_positions positionRow ON positionRow.Id=@PositionId
 WHERE d.IsActive=TRUE AND d.ClientId IN (0,@ClientId)
 AND (d.HiringType='' OR d.HiringType=positionRow.HiringType)
 ORDER BY d.ClientId DESC,d.Mandatory DESC,d.DisplayOrder,d.DocumentName",
-                        new { offer.PositionId, offer.ClientId }, transaction)).ToList();
-                    foreach (var item in checklist
-                        .GroupBy(value => $"{value.Stage}|{value.DocumentName}", StringComparer.OrdinalIgnoreCase)
-                        .Select(group => group.First()))
-                        await db.ExecuteAsync(@"INSERT INTO recruitment_candidate_checklist_items
+                    new { offer.PositionId, offer.ClientId }, transaction)).ToList();
+                foreach (var item in checklist
+                    .GroupBy(value => $"{value.Stage}|{value.DocumentName}", StringComparer.OrdinalIgnoreCase)
+                    .Select(group => group.First()))
+                    await db.ExecuteAsync(@"INSERT INTO recruitment_candidate_checklist_items
 (ApplicationId,CandidateId,ChecklistConfigurationId,ChecklistName,Stage,Mandatory,AttachmentAttributeId,RequiresVerification,DueDate,Status,DisplayOrder)
 VALUES (@ApplicationId,@CandidateId,@Id,@DocumentName,@Stage,@Mandatory,@AttachmentAttributeId,@RequiresVerification,
 DATE_ADD(UTC_DATE(),INTERVAL @DueOffsetDays DAY),'Pending',@DisplayOrder)
 ON DUPLICATE KEY UPDATE Mandatory=VALUES(Mandatory),AttachmentAttributeId=VALUES(AttachmentAttributeId),
 RequiresVerification=VALUES(RequiresVerification),DueDate=VALUES(DueDate),DisplayOrder=VALUES(DisplayOrder)", new
-                        {
-                            locked.ApplicationId,
-                            offer.CandidateId,
-                            item.Id,
-                            item.DocumentName,
-                            item.Stage,
-                            item.Mandatory,
-                            item.AttachmentAttributeId,
-                            item.RequiresVerification,
-                            item.DueOffsetDays,
-                            item.DisplayOrder
-                        }, transaction);
-                }
+                    {
+                        locked.ApplicationId,
+                        offer.CandidateId,
+                        item.Id,
+                        item.DocumentName,
+                        item.Stage,
+                        item.Mandatory,
+                        item.AttachmentAttributeId,
+                        item.RequiresVerification,
+                        item.DueOffsetDays,
+                        item.DisplayOrder
+                    }, transaction);
+            }
 
-                await db.ExecuteAsync(@"INSERT INTO recruitment_position_timeline
+            await db.ExecuteAsync(@"INSERT INTO recruitment_position_timeline
 (PositionId,EventType,EventTitle,EventDetails,ActorUserId)
 VALUES (@PositionId,'Offer Status',@Title,@Details,NULL);
 INSERT INTO person_activity_events
 (ClientId,CandidateId,EmployeeId,ModuleCode,EventType,EventTitle,EventSummary,ResourceType,ResourceId,ActorUserId,Visibility,IsSensitive,MetadataJson,OccurredAt)
 VALUES (@ClientId,@CandidateId,NULL,'RECRUITMENT','OFFER_STATUS_CHANGED',@Title,@Details,'RecruitmentOffer',@ResourceId,NULL,'HR',FALSE,JSON_OBJECT(),UTC_TIMESTAMP());",
-                    new
-                    {
-                        offer.PositionId,
-                        offer.ClientId,
-                        offer.CandidateId,
-                        Title = $"Candidate offer response: {offerStatus}",
-                        Details = remarks,
-                        ResourceId = offer.Id.ToString()
-                    }, transaction);
-            }
-            if (decision.Length > 0)
-                await db.ExecuteAsync(@"INSERT INTO recruitment_candidate_action_decisions
+                new
+                {
+                    offer.PositionId,
+                    offer.ClientId,
+                    offer.CandidateId,
+                    Title = $"Candidate offer response: {offerStatus}",
+                    Details = remarks,
+                    ResourceId = offer.Id.ToString()
+                }, transaction);
+        }
+        if (decision.Length > 0)
+            await db.ExecuteAsync(@"INSERT INTO recruitment_candidate_action_decisions
 (CandidateActionSessionId,ApplicationId,OfferId,DecisionCode,Remarks,IpAddress,UserAgent)
 VALUES (@SessionId,@ApplicationId,@OfferId,@Decision,@Remarks,@Ip,@Agent)", new { SessionId = locked.Id, locked.ApplicationId, locked.OfferId, Decision = decision, Remarks = Truncate(request.Remarks, 1000), Ip = ipAddress ?? "", Agent = Truncate(userAgent, 500) }, transaction);
-            if (locked.FormSubmissionId.HasValue)
-            {
-                // Files are uploaded against the temporary form submission so the
-                // public endpoint never needs direct candidate access. Once the
-                // candidate completes the action, promote the same secured global
-                // attachments to the candidate profile; no file copy is performed.
-                await db.ExecuteAsync(@"UPDATE entity_attachments a
+        if (locked.FormSubmissionId.HasValue)
+        {
+            // Files are uploaded against the temporary form submission so the
+            // public endpoint never needs direct candidate access. Once the
+            // candidate completes the action, promote the same secured global
+            // attachments to the candidate profile; no file copy is performed.
+            await db.ExecuteAsync(@"UPDATE entity_attachments a
 JOIN form_submission_attachments fa ON fa.AttachmentId=a.id AND fa.SubmissionId=@SubmissionId
 JOIN form_submissions fs ON fs.Id=fa.SubmissionId
 SET a.entity_type='CANDIDATE',a.entity_id=@CandidateId,a.uploaded_by_external_subject_id=fs.ExternalSubjectId
 WHERE a.entity_type='FORM_SUBMISSION' AND a.entity_id=@SubmissionId AND a.is_deleted=FALSE;
 UPDATE form_submissions SET CandidateId=@CandidateId,ApplicationId=@ApplicationId,EntityType='CANDIDATE',EntityId=@CandidateId,
 Status='Submitted',SubmittedAtUtc=UTC_TIMESTAMP(6),UpdatedAtUtc=UTC_TIMESTAMP(6) WHERE Id=@SubmissionId",
-                    new { SubmissionId = locked.FormSubmissionId.Value, locked.CandidateId, locked.ApplicationId }, transaction);
-                await ProjectSubmissionToCandidateAsync(db, transaction, locked.FormSubmissionId.Value, locked.CandidateId);
-            }
-            await db.ExecuteAsync("UPDATE recruitment_candidate_action_sessions SET Status='Completed',CompletedAtUtc=UTC_TIMESTAMP(6),LastUsedAtUtc=UTC_TIMESTAMP(6),UseCount=UseCount+1 WHERE Id=@Id", new { locked.Id }, transaction);
-            await transaction.CommitAsync();
-            return (new PublicCandidateActionResult
-            {
-                ApplicationId = locked.ApplicationId,
-                PipelineStageInstanceId = locked.PipelineStageInstanceId,
-                ShouldResumePipeline = !preserveEmployeeApplication && IsBoundToCurrentStage(locked),
-                Status = decision.Length > 0 ? decision : "COMPLETED",
-                Message = locked.PurposeCode == "OFFER_RESPONSE" ? "Your offer response was submitted successfully." : "Your documents and information were submitted successfully."
-            }, "");
+                new { SubmissionId = locked.FormSubmissionId.Value, locked.CandidateId, locked.ApplicationId }, transaction);
+            await ProjectSubmissionToCandidateAsync(db, transaction, locked.FormSubmissionId.Value, locked.CandidateId);
         }
-        catch (Exception exception)
+        await db.ExecuteAsync("UPDATE recruitment_candidate_action_sessions SET Status='Completed',CompletedAtUtc=UTC_TIMESTAMP(6),LastUsedAtUtc=UTC_TIMESTAMP(6),UseCount=UseCount+1 WHERE Id=@Id", new { locked.Id }, transaction);
+        return (new PublicCandidateActionResult
         {
-            await transaction.RollbackAsync();
-            return (null, exception.Message);
-        }
+            ApplicationId = locked.ApplicationId,
+            PipelineStageInstanceId = locked.PipelineStageInstanceId,
+            ShouldResumePipeline = !preserveEmployeeApplication && IsBoundToCurrentStage(locked),
+            Status = decision.Length > 0 ? decision : "COMPLETED",
+            Message = locked.PurposeCode == "OFFER_RESPONSE" ? "Your offer response was submitted successfully." : "Your documents and information were submitted successfully."
+        }, "");
     }
 
     private static async Task ProjectSubmissionToCandidateAsync(MySqlConnection db, MySqlTransaction transaction, long submissionId, long candidateId)

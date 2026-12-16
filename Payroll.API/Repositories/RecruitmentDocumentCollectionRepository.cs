@@ -60,18 +60,16 @@ WHERE ClientId=@ClientId AND CandidateId=@CandidateId FOR UPDATE", new { ClientI
 
         var available = await AttachmentRepository.LoadJoiningDocumentConfigurationsAsync(db, tx, clientId, includeAll: existing is not null);
         var previousRequirements = existing is null ? null : ReadRequirements(existing.RequirementsJson);
-        var selections = documentRequests ?? previousRequirements?.Select(r => new RecruitmentRequestedDocument { FieldConfigurationId = r.FieldConfigurationId, Required = r.Required }).ToArray()
-            ?? available.Select(f => new RecruitmentRequestedDocument { FieldConfigurationId = f.Id }).ToArray();
+        var selections = documentRequests ?? previousRequirements?.Select(r => new RecruitmentRequestedDocument
+            { FieldConfigurationId = r.FieldConfigurationId, Required = r.Required, DocumentNumberMode = r.DocumentNumberMode }).ToArray()
+            ?? available.Where(IsSelectedByDefault).Select(f => new RecruitmentRequestedDocument { FieldConfigurationId = f.Id }).ToArray();
         ValidateSelections(selections, available.Select(f => f.Id));
         if (previousRequirements is not null && !PreservesRequestedDocuments(previousRequirements, selections, available))
             throw new RecruitmentDocumentCollectionValidationException("This recipient already has an open document request. Keep the originally requested documents and mandatory settings when resending the offer.");
-        var snapshots = selections.Select(s =>
-        {
-            var field = available.Single(f => f.Id == s.FieldConfigurationId);
-            return new RequirementSnapshot { FieldConfigurationId = field.Id, Required = s.Required, Label = AttachmentRepository.JoiningDocumentDisplayLabel(field) };
-        }).ToArray();
+        var snapshots = SnapshotRequirements(selections, available);
         var recipientHash = EmailHash(recipientEmail);
-        var reuse = existing is not null && existing.RecipientHash == recipientHash && existing.ExpiresAtUtc > DateTime.UtcNow;
+        var reuse = existing is not null && existing.RecipientHash == recipientHash && existing.ExpiresAtUtc > DateTime.UtcNow
+            && (!offerId.HasValue || !existing.OfferId.HasValue || existing.OfferId == offerId);
         var token = reuse ? tokenProtector.Unprotect(existing!.TokenCipherText) : NewToken();
         var expiry = DateTime.UtcNow.AddDays(Math.Clamp(configuration.GetValue("PublicPortal:DocumentRequestValidityDays", 30), 1, 365));
         await db.ExecuteAsync(@"INSERT INTO recruitment_document_collection_requests
@@ -85,49 +83,137 @@ TokenCipherText=VALUES(TokenCipherText),RequirementsJson=VALUES(RequirementsJson
         return token;
     }
 
-    public async Task<PublicRecruitmentDocumentRequest?> GetPublicAsync(string token)
+    public async Task<PublicRecruitmentDocumentRequest?> GetPublicAsync(string token, RecruitmentCandidateActionRepository? candidateActions = null)
     {
-        if (!IsToken(token)) return null;
+        var access = ReadCombinedOfferLink(token);
+        var documentToken = access?.DocumentToken ?? token;
+        if (!IsToken(documentToken)) return null;
         await using var db = Db(); await db.OpenAsync();
-        var row = await db.QuerySingleOrDefaultAsync<RequestRow>("SELECT * FROM recruitment_document_collection_requests WHERE TokenHash=@Hash", new { Hash = Hash(token) });
+        var row = await db.QuerySingleOrDefaultAsync<RequestRow>("SELECT * FROM recruitment_document_collection_requests WHERE TokenHash=@Hash", new { Hash = Hash(documentToken) });
         if (row is null) return null;
         var status = PublicStatus(row.Status, row.ExpiresAtUtc, DateTime.UtcNow);
-        if (status != "Open") return State(status);
+        if (status != "Open" && (access is null || status != "Completed")) return State(status);
         if (!await CandidateInRequestScopeAsync(db, null, row)) return State("Unavailable");
+        PublicRecruitmentCandidateActionContext? offerReview = null;
+        if (access is not null)
+        {
+            if (candidateActions is null || OfferBinding(row, access) is not { } binding
+                || !await candidateActions.MatchesOfferAsync(db, access.ActionToken, binding)) return State("Unavailable");
+            offerReview = await candidateActions.GetPublicAsync(access.ActionToken);
+            if (offerReview?.Offer is null) return State("Unavailable");
+            if (offerReview.Offer.Status is "Pending Candidate" or "Released"
+                && offerReview.Offer.ExpiryDate?.Date < DateTime.UtcNow.Date) return State("Expired");
+            if (!string.IsNullOrEmpty(offerReview.Offer.DocumentUrl))
+                offerReview.Offer.DocumentUrl = $"/api/public/recruitment/actions/{Uri.EscapeDataString(token)}/offer-document";
+        }
+        var identity = await ReadQuickIdentityAsync(db, row);
+        if (status == "Completed")
+        {
+            var completed = State(status);
+            completed.OfferReview = offerReview;
+            completed.CandidateEmail = identity?.Email;
+            return completed;
+        }
         var requirements = ReadRequirements(row.RequirementsJson);
         var fields = await AttachmentRepository.LoadJoiningDocumentConfigurationsAsync(db, null, row.ClientId, includeAll: true);
         if (requirements.Count == 0 || requirements.Any(r => !fields.Any(f => f.Id == r.FieldConfigurationId))) return State("Unavailable");
-        requirements = WithOptionalResume(requirements, fields, row.ClientId);
-        var identity = await ReadQuickIdentityAsync(db, row);
-        return new PublicRecruitmentDocumentRequest { ExpiresAtUtc = row.ExpiresAtUtc,
+        var response = BuildPublicRequest(row.ClientId, requirements, fields, identity, row.ExpiresAtUtc);
+        response.OfferReview = offerReview;
+        return response;
+    }
+
+    internal static async Task<PublicRecruitmentDocumentRequest> PreviewQuickRequestAsync(MySqlConnection db, int clientId, long candidateId,
+        string candidateName, string candidateEmail, string positionTitle, IReadOnlyList<RecruitmentRequestedDocument> selections,
+        long? applicationId = null, long? generatedOfferId = null)
+    {
+        var existing = await db.QuerySingleOrDefaultAsync<RequestRow>(@"SELECT Status,RequirementsJson FROM recruitment_document_collection_requests
+WHERE ClientId=@ClientId AND CandidateId=@CandidateId", new { ClientId = clientId, CandidateId = candidateId });
+        if (existing?.Status == "Completed") return State("Completed");
+        var fields = await AttachmentRepository.LoadJoiningDocumentConfigurationsAsync(db, null, clientId, includeAll: existing is not null);
+        ValidateSelections(selections, fields.Select(field => field.Id));
+        var requirements = existing is null ? SnapshotRequirements(selections, fields) : ReadRequirements(existing.RequirementsJson);
+        if (existing is not null && !PreservesRequestedDocuments(requirements, selections, fields))
+            throw new RecruitmentDocumentCollectionValidationException("This candidate already has a document request. Keep their original document choices when resending.");
+        if (requirements.Any(requirement => !fields.Any(field => field.Id == requirement.FieldConfigurationId))) return State("Unavailable");
+        var identity = generatedOfferId.HasValue ? await ReadQuickIdentityAsync(db, new RequestRow
+        {
+            ClientId = clientId, CandidateId = candidateId, ApplicationId = applicationId, OfferId = generatedOfferId,
+            RecipientHash = EmailHash(candidateEmail)
+        }) : new QuickDocumentIdentity(candidateName, candidateEmail, positionTitle);
+        return BuildPublicRequest(clientId, requirements, fields, identity);
+    }
+
+    private static List<RequirementSnapshot> SnapshotRequirements(IReadOnlyList<RecruitmentRequestedDocument> selections,
+        IReadOnlyList<AttachmentFieldConfiguration> fields) => selections.Select(selection =>
+        {
+            var field = fields.Single(field => field.Id == selection.FieldConfigurationId);
+            return new RequirementSnapshot
+            {
+                FieldConfigurationId = field.Id, Required = selection.Required, Label = AttachmentRepository.JoiningDocumentDisplayLabel(field),
+                DocumentNumberMode = selection.DocumentNumberMode ?? DefaultNumberMode(field), DocumentNumberLabel = NumberFieldLabel(field)
+            };
+        }).ToList();
+
+    private static PublicRecruitmentDocumentRequest BuildPublicRequest(int clientId, List<RequirementSnapshot> requirements,
+        IReadOnlyList<AttachmentFieldConfiguration> fields, QuickDocumentIdentity? identity, DateTime? expiry = null)
+    {
+        requirements = WithOptionalResume(requirements, fields, clientId);
+        return new PublicRecruitmentDocumentRequest { ExpiresAtUtc = expiry,
             CandidateName = identity?.Name, CandidateEmail = identity?.Email, PositionTitle = identity?.PositionTitle,
             CollectDateOfBirth = identity is not null,
             Documents = requirements.Select(r => PublicDocument(r, fields.Single(f => f.Id == r.FieldConfigurationId), identity is not null)).ToArray() };
     }
 
     public async Task<RecruitmentDocumentCollectionResult?> SubmitAsync(string token, string email,
-        PublicRecruitmentDocumentMetadata metadata, IFormFileCollection files, string ipAddress, string userAgent, CancellationToken cancellationToken)
+        PublicRecruitmentDocumentMetadata metadata, IFormFileCollection files, string ipAddress, string userAgent, CancellationToken cancellationToken,
+        RecruitmentCandidateActionRepository? candidateActions = null)
     {
-        if (!IsToken(token)) return null;
+        var access = ReadCombinedOfferLink(token);
+        var documentToken = access?.DocumentToken ?? token;
+        if (!IsToken(documentToken)) return null;
+        if (metadata.AcceptOffer && (access is null || candidateActions is null))
+            throw new RecruitmentDocumentCollectionValidationException("Use the offer review link to accept this offer.");
         await using var db = Db(); await db.OpenAsync(cancellationToken);
         await using var tx = await db.BeginTransactionAsync(cancellationToken);
         AttachmentRepository.DocumentCollectionBatch? batch = null;
         var committed = false;
         try
         {
-            var initial = await db.QuerySingleOrDefaultAsync<RequestRow>("SELECT * FROM recruitment_document_collection_requests WHERE TokenHash=@Hash", new { Hash = Hash(token) }, tx);
+            var initial = await db.QuerySingleOrDefaultAsync<RequestRow>("SELECT * FROM recruitment_document_collection_requests WHERE TokenHash=@Hash", new { Hash = Hash(documentToken) }, tx);
             if (initial is null) return null;
+            PublicCandidateActionResult? accepted = null;
+            if (metadata.AcceptOffer)
+            {
+                if (OfferBinding(initial, access!) is not { } binding || !await CandidateInRequestScopeAsync(db, tx, initial))
+                    throw new RecruitmentDocumentCollectionValidationException("The offer link is unavailable. Please contact HR.");
+                VerifyRecipient(initial, email);
+                // Lock the pipeline before the candidate row, matching the ordinary offer response path.
+                var (result, error) = await candidateActions!.AcceptWithDocumentsAsync(db, tx, access!.ActionToken, binding,
+                    metadata.OfferValues ?? [], ipAddress, userAgent);
+                accepted = result ?? throw new RecruitmentDocumentCollectionValidationException(error);
+            }
             // Match the candidate -> request lock order used by outgoing mail.
             var candidate = await db.ExecuteScalarAsync<long?>("SELECT Id FROM recruitment_candidates WHERE Id=@Id FOR UPDATE", new { Id = initial.CandidateId }, tx);
-            var row = await db.QuerySingleOrDefaultAsync<RequestRow>("SELECT * FROM recruitment_document_collection_requests WHERE Id=@Id AND TokenHash=@Hash FOR UPDATE", new { initial.Id, Hash = Hash(token) }, tx);
+            var row = await db.QuerySingleOrDefaultAsync<RequestRow>("SELECT * FROM recruitment_document_collection_requests WHERE Id=@Id AND TokenHash=@Hash FOR UPDATE", new { initial.Id, Hash = Hash(documentToken) }, tx);
             if (row is null) return null;
             var state = PublicStatus(row.Status, row.ExpiresAtUtc, DateTime.UtcNow);
+            if (accepted is not null)
+            {
+                VerifyRecipient(row, email);
+                if (OfferBinding(row, access!) is null)
+                    throw new RecruitmentDocumentCollectionValidationException("The offer link has changed. Please reopen it and try again.");
+                if (state == "Completed")
+                {
+                    await tx.CommitAsync(cancellationToken);
+                    committed = true;
+                    return Completed(true) with { OfferAccepted = true, OfferResponse = accepted };
+                }
+            }
             if (state == "Completed") return Completed(true);
             if (state != "Open") throw new RecruitmentDocumentCollectionValidationException("This link has expired or is unavailable. Please contact HR.");
             if (candidate is null || !await CandidateInRequestScopeAsync(db, tx, row))
                 throw new RecruitmentDocumentCollectionValidationException("Document collection is unavailable. Please contact HR.");
-            if (!IsEmail(email) || !CryptographicOperations.FixedTimeEquals(Convert.FromHexString(row.RecipientHash), Convert.FromHexString(EmailHash(email))))
-                throw new RecruitmentDocumentCollectionValidationException("Enter the email address that received this offer letter.");
+            VerifyRecipient(row, email);
             var quickIdentity = await ReadQuickIdentityAsync(db, row, tx);
             string? dateOfBirth = null;
             if (!string.IsNullOrWhiteSpace(metadata.DateOfBirth) && quickIdentity is not null)
@@ -151,16 +237,19 @@ TokenCipherText=VALUES(TokenCipherText),RequirementsJson=VALUES(RequirementsJson
                 var id = file.Name[6..];
                 var field = fields.Single(f => f.Id.ToString(CultureInfo.InvariantCulture) == id);
                 var item = metadata.Documents.SingleOrDefault(d => d.Id == id);
-                if (quickIdentity is not null && field.RequiresDocumentNumber && AttachmentRepository.JoiningDocumentKind(field) == "BANK")
+                var requirement = requirements.Single(r => r.FieldConfigurationId == field.Id);
+                var numberMode = StoredNumberMode(requirement, field);
+                var number = numberMode == "Hidden" ? "" : item?.DocumentNumber?.Trim() ?? "";
+                var ifsc = item?.BankIfsc?.Trim().ToUpperInvariant() ?? "";
+                if (CollectsBankIfsc(field, quickIdentity is not null, numberMode) && (numberMode == "Required" || number.Length > 0 || ifsc.Length > 0))
                 {
-                    var ifsc = item?.BankIfsc?.Trim().ToUpperInvariant() ?? "";
                     if (!Regex.IsMatch(ifsc, @"^[A-Z]{4}0[A-Z0-9]{6}$", RegexOptions.CultureInvariant))
                         throw new RecruitmentDocumentCollectionValidationException("Enter a valid IFSC code for the bank document.");
                     bankIfsc[id] = ifsc;
                 }
                 return new AttachmentRepository.DocumentCollectionUpload(field, new AttachmentUploadMetadata
                 { FieldConfigurationId = field.Id, EntityType = "CANDIDATE", EntityId = row.CandidateId,
-                    DocumentNumber = item?.DocumentNumber?.Trim() ?? "", IssueDate = item?.IssueDate, ExpiryDate = item?.ExpiryDate }, file);
+                    DocumentNumber = number, IssueDate = item?.IssueDate, ExpiryDate = item?.ExpiryDate }, file, numberMode == "Required");
             }).ToArray();
             var resumeFieldIds = uploads.Where(upload => AttachmentRepository.JoiningDocumentKind(upload.Field) == "RESUME")
                 .Select(upload => upload.Field.Id).ToHashSet();
@@ -188,7 +277,7 @@ VALUES('RecruitmentDocumentCollection',@RequestId,'Candidate submitted documents
                     Metadata = activityMetadata, VerifiedDetails = verifiedDetails }, tx);
             await tx.CommitAsync(cancellationToken);
             committed = true;
-            return Completed(false);
+            return Completed(false) with { OfferAccepted = accepted is not null, OfferResponse = accepted };
         }
         finally
         {
@@ -206,6 +295,8 @@ VALUES('RecruitmentDocumentCollection',@RequestId,'Candidate submitted documents
         if (selections.Count == 0) throw new RecruitmentDocumentCollectionValidationException("Select at least one requested document.");
         if (selections.Count > 64 || selections.Any(s => s is null) || selections.Select(s => s.FieldConfigurationId).Distinct().Count() != selections.Count || selections.Any(s => !allowed.Contains(s.FieldConfigurationId)))
             throw new RecruitmentDocumentCollectionValidationException("One or more requested documents are unavailable. Refresh the document list.");
+        if (selections.Any(s => s.DocumentNumberMode is not (null or "Hidden" or "Optional" or "Required")))
+            throw new RecruitmentDocumentCollectionValidationException("Select Hidden, Optional or Required for the document number.");
     }
 
     internal static void ValidateSubmission(IReadOnlyList<(string Id, bool Required, int Minimum, int Maximum)> requirements,
@@ -269,19 +360,33 @@ AND (c.ClientId=@ClientId OR EXISTS(SELECT 1 FROM recruitment_candidate_applicat
     private static RecruitmentDocumentCollectionResult Completed(bool already) => new("Completed", already, already ? "Already submitted." : "Your documents were submitted successfully.");
     private static PublicRecruitmentDocumentRequest State(string status) => new() { Status = status, Message = status == "Completed" ? "Already submitted." : status == "Expired" ? "This link has expired. Please contact HR." : "Document collection is unavailable. Please contact HR." };
     private static List<RequirementSnapshot> ReadRequirements(string json) => JsonSerializer.Deserialize<List<RequirementSnapshot>>(json, Json) ?? [];
-    private static PublicRecruitmentRequestedDocument PublicDocument(RequirementSnapshot r, AttachmentFieldConfiguration f, bool quick) => new()
+    private static string StoredNumberMode(RequirementSnapshot requirement, AttachmentFieldConfiguration field) =>
+        requirement.DocumentNumberMode ?? (field.RequiresDocumentNumber ? "Required" : "Hidden");
+
+    private static bool CollectsBankIfsc(AttachmentFieldConfiguration field, bool quick, string numberMode) =>
+        quick && numberMode != "Hidden" && AttachmentRepository.JoiningDocumentKind(field) == "BANK";
+
+    private static PublicRecruitmentRequestedDocument PublicDocument(RequirementSnapshot r, AttachmentFieldConfiguration f, bool quick)
     {
-        Id = f.Id.ToString(CultureInfo.InvariantCulture), Label = r.Label, Required = r.Required,
-        MinimumFileCount = r.Required ? Math.Max(1, f.MinimumFileCount) : 0, MaximumFileCount = DocumentMaximum(f),
-        MaximumFileSizeBytes = f.MaximumFileSizeBytes, AllowedExtensions = JsonSerializer.Deserialize<string[]>(f.AllowedExtensionsJson) ?? [],
-        RequiresDocumentNumber = f.RequiresDocumentNumber, RequiresIssueDate = f.RequiresIssueDate, RequiresExpiryDate = f.RequiresExpiryDate,
-        RequiresBankIfsc = quick && f.RequiresDocumentNumber && AttachmentRepository.JoiningDocumentKind(f) == "BANK"
-    };
+        var numberMode = StoredNumberMode(r, f);
+        var collectsBankIfsc = CollectsBankIfsc(f, quick, numberMode);
+        return new()
+        {
+            Id = f.Id.ToString(CultureInfo.InvariantCulture), Label = r.Label, Required = r.Required,
+            MinimumFileCount = r.Required ? Math.Max(1, f.MinimumFileCount) : 0, MaximumFileCount = DocumentMaximum(f),
+            MaximumFileSizeBytes = f.MaximumFileSizeBytes, AllowedExtensions = JsonSerializer.Deserialize<string[]>(f.AllowedExtensionsJson) ?? [],
+            CollectsDocumentNumber = numberMode != "Hidden", RequiresDocumentNumber = numberMode == "Required",
+            DocumentNumberLabel = r.DocumentNumberLabel ?? NumberFieldLabel(f), RequiresIssueDate = f.RequiresIssueDate, RequiresExpiryDate = f.RequiresExpiryDate,
+            CollectsBankIfsc = collectsBankIfsc, RequiresBankIfsc = collectsBankIfsc && numberMode == "Required"
+        };
+    }
     private sealed class RequirementSnapshot
     {
         public long FieldConfigurationId { get; set; }
         public bool Required { get; set; }
         public string Label { get; set; } = "Document";
+        public string? DocumentNumberMode { get; set; }
+        public string? DocumentNumberLabel { get; set; }
     }
     private sealed class RequestRow
     {

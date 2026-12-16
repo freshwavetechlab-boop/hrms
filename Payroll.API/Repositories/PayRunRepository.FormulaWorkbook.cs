@@ -103,7 +103,7 @@ WHERE e.ClientId=@ClientId AND e.Id IN @Ids AND "+EmployeeEmploymentRules.Eligib
             var setup=ReadPayrollSetup(json);
             if (employee.ReviewedProfessionalTax is not null)
                 throw new InvalidOperationException($"{employee.EmployeeCode}: reviewed period Professional Tax is bound to this exact online source and month. Offline attendance formulas cannot carry that reviewed control; use Employee simulation or the saved core draft.");
-            if(ApplicableProfessionalTaxSlabs(employee,setup,request.PayPeriod).Any() && !calculation.Lines.Any(line=>(line.Code is "PT" or "PT_LWF_WC") && line.CalculationType.Length>0)
+            if(ApplicableProfessionalTaxSlabs(employee,setup.ProfessionalTax,request.PayPeriod).Any() && !calculation.Lines.Any(line=>(line.Code is "PT" or "PT_LWF_WC") && line.CalculationType.Length>0)
                 && !ReadSeededPayrollDeductions(employee).Any(line=>line.Code is "PT" or "PT_LWF_WC"))
                 throw new InvalidOperationException($"{employee.EmployeeCode}: professional tax uses live policy slabs. Configure an explicit template rule before relying on offline attendance changes.");
             var regular=new PayrollFormulaWorkbookEmployee(employee.Id,employee.EmployeeCode,($"{employee.FirstName} {employee.LastName}").Trim(),calculation,attendance[employee.Id].PayableOnlyEvidence?.ReviewedExtraDutyUnits==true);

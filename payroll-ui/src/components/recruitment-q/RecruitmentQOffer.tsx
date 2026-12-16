@@ -408,7 +408,7 @@ export function RecruitmentQOfferRelease({ offer, finalSigned = false, onClose, 
           onPreviewLocked={async file => { await openAttachmentWithTicket(file.id, 'Preview') }} />
       </section>}
       {!finalSigned && intent && <section className="recruitment-q-editor-section">
-        <OfferDocumentRequestFields fields={documents.fields} value={documents.documentRequests} onChange={documents.setDocumentRequests}
+        <OfferDocumentRequestFields fields={documents.fields} value={documents.documentRequests} onChange={documents.setDocumentRequests} onAdd={documents.add}
           loading={documents.loading} error={documents.error} onRetry={documents.refresh} disabled={busy} />
       </section>}
       </div>

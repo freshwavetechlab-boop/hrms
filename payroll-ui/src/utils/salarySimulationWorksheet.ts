@@ -110,7 +110,8 @@ export function salarySimulationSummary(result: SimulationResult, context: Param
       source: description, inputKey, inputValue, inputUnit: inputKey ? daily ? 'Daily rate' : 'Monthly amount' : undefined,
       ruleComponentId: policy || locationControlled || mainFallback ? undefined : rule?.ruleComponentId })
   }
-  const extra = result.lines.filter(line => !consumed.has(line) && line.category !== 'Summary' && line.earned !== 0)
+  const extra = result.lines.filter(line => !consumed.has(line) && line.category !== 'Summary' && line.earned !== 0
+    && !(context.template && line.code === 'PT' && !line.componentId && line.category === 'Deduction' && line.source !== 'Approved period adjustment'))
   const notice = [extra.length ? `Additional payroll items included in totals: ${extra.map(line => `${line.name} (${line.code}): ${line.earned}`).join('; ')}.` : '', detail.notice ? 'Source inputs and dated policy outputs stay controlled by the payroll engine. Select a component to review its resolved calculation.' : ''].filter(Boolean).join(' ')
   return { cells: cells.map((cell, index) => ({ ...cell, address: `${salaryColumnLetter(index)}2` })), attendance, identity, notice }
 }

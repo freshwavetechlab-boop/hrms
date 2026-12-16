@@ -60,7 +60,23 @@ public sealed class AttachmentJoiningDocumentCatalogTests
         fields[2].IsActive = false;
         fields[3].EffectiveFromUtc = now.AddDays(1);
         Assert.Empty(AttachmentRepository.ResolveJoiningDocuments(fields, 55, now: now));
-        Assert.Equal(12, AttachmentRepository.JoiningDocumentDefaults.Count(item => item.SeedMissing));
+        Assert.Equal(17, AttachmentRepository.JoiningDocumentDefaults.Count(item => item.SeedMissing));
+    }
+
+    [Fact]
+    public void Additional_documents_are_optional_choices_and_custom_fields_stay_in_client_scope()
+    {
+        var uan = Field(1, 0, "UAN_PROOF", "PRE_ONBOARDING");
+        var custom = Field(2, 55, "PROFESSIONAL_REGISTRATION", "PRE_ONBOARDING");
+        var otherClient = Field(3, 20, "INSURANCE_PROOF", "PRE_ONBOARDING");
+        var payrollOnly = Field(4, 55, "TAX_DECLARATION");
+        custom.AttachmentAttributeId = 100;
+        otherClient.AttachmentAttributeId = 101;
+
+        var fields = AttachmentRepository.ResolveJoiningDocuments([uan, custom, otherClient, payrollOnly], 55);
+
+        Assert.Equal(new long[] { uan.Id, custom.Id }, fields.Select(field => field.Id));
+        Assert.All(fields, field => Assert.False(AttachmentRepository.IsDefaultJoiningDocument(field)));
     }
 
     [Fact]

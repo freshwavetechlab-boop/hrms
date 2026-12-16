@@ -6,7 +6,7 @@ namespace Payroll.API.Repositories;
 
 public partial class AttachmentRepository
 {
-    internal sealed record DocumentCollectionUpload(AttachmentFieldConfiguration Field, AttachmentUploadMetadata Metadata, IFormFile File);
+    internal sealed record DocumentCollectionUpload(AttachmentFieldConfiguration Field, AttachmentUploadMetadata Metadata, IFormFile File, bool? RequiresDocumentNumber = null);
     internal sealed record DocumentCollectionStored(long AttachmentId, long FieldConfigurationId, Guid PublicId, int VersionNumber);
     internal sealed class DocumentCollectionBatch
     {
@@ -43,7 +43,7 @@ AND (f.effective_until_utc IS NULL OR f.effective_until_utc>=UTC_TIMESTAMP(6)) L
                     new { upload.Field.Id, ClientId = clientId }, tx);
                 if (currentField is null) throw new RecruitmentDocumentCollectionValidationException("Document configuration changed. Please refresh and try again.");
                 var currentUpload = upload with { Field = currentField };
-                var validation = ValidateMetadata(currentField, upload.Metadata, upload.File);
+                var validation = ValidateMetadata(currentField, upload.Metadata, upload.File, upload.RequiresDocumentNumber);
                 if (validation is not null) throw new RecruitmentDocumentCollectionValidationException(validation);
                 var inspection = await InspectFileAsync(upload.File, cancellationToken);
                 if (!inspection.Ok) throw new RecruitmentDocumentCollectionValidationException(inspection.Error);

@@ -68,6 +68,13 @@ public static class RecruitmentDocumentEndpoints
             Results.Ok(await repository.CreateSimpleJdsAsync(clientId, request, currentUser(context))));
         routes.MapGet("/document-request-fields",async(RecruitmentDocumentCollectionRepository repository,int clientId,HttpContext context)=>
             Results.Ok(new {Items=await repository.GetCatalogAsync(clientId,currentUser(context))}));
+        routes.MapPost("/document-request-fields", async (RecruitmentDocumentCollectionRepository repository, int clientId,
+            CreateRecruitmentDocumentRequestField request, HttpContext context) =>
+        {
+            try { return Results.Ok(await repository.AddCatalogFieldAsync(clientId, request, currentUser(context))); }
+            catch (UnauthorizedAccessException) { return Results.StatusCode(StatusCodes.Status403Forbidden); }
+            catch (InvalidOperationException error) { return Results.BadRequest(new { error = error.Message }); }
+        });
         routes.MapPost("/mail-preview",async(RecruitmentDocumentRepository repository,int clientId,RecruitmentOfferMailRequest request,HttpContext context)=>
             Results.Ok(new {Items=await repository.PreviewOfferMailAsync(clientId,request,currentUser(context))}));
         routes.MapGet("/mail-compose",async(RecruitmentDocumentRepository repository,int clientId,HttpContext context)=>Results.Ok(await repository.OfferMailComposeAsync(clientId,currentUser(context))));

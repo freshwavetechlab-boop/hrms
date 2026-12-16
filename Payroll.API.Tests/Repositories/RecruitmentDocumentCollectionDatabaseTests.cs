@@ -29,7 +29,8 @@ public sealed class RecruitmentDocumentCollectionDatabaseTests
     {
         await using var f = await Fixture.CreateAsync();
         var fields = await f.Repository.GetCatalogAsync(55, f.User);
-        Assert.Equal(12, fields.Count);
+        Assert.Equal(17, fields.Count);
+        Assert.Equal(12, fields.Count(field => field.DefaultSelected));
         var selected = new[] { new RecruitmentRequestedDocument { FieldConfigurationId = fields[0].FieldConfigurationId, Required = true }, new RecruitmentRequestedDocument { FieldConfigurationId = fields[1].FieldConfigurationId, Required = false } };
         var first = await f.LinkAsync(selected);
         Assert.Equal(first, await f.LinkAsync(selected));
@@ -69,10 +70,10 @@ public sealed class RecruitmentDocumentCollectionDatabaseTests
         Assert.Equal(900, Assert.Single(aadhaarFields, field => AttachmentRepository.JoiningDocumentKind(field) == "AADHAAR").AttachmentAttributeId);
         Assert.Equal(0, await f.Db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM attachment_field_configurations WHERE form_code='DOCUMENT_REQUEST'"));
         await f.Repository.InitializeAsync();
-        Assert.Equal(12, (await f.Repository.GetCatalogAsync(55, f.User)).Count);
+        Assert.Equal(17, (await f.Repository.GetCatalogAsync(55, f.User)).Count);
         await f.Db.ExecuteAsync("UPDATE attachment_attributes SET is_active=FALSE WHERE attribute_code='PAN_CARD' AND client_id=0");
         await f.Repository.InitializeAsync();
-        Assert.Equal(11, (await f.Repository.GetCatalogAsync(55, f.User)).Count);
+        Assert.Equal(16, (await f.Repository.GetCatalogAsync(55, f.User)).Count);
         Assert.Equal(0, await f.Db.ExecuteScalarAsync<int>("SELECT is_active FROM attachment_attributes WHERE attribute_code='PAN_CARD' AND client_id=0"));
     }
 
@@ -116,15 +117,19 @@ public sealed class RecruitmentDocumentCollectionDatabaseTests
     {
         await using var f = await Fixture.CreateAsync(seedLegacyJoiningDocuments: true);
         await f.Db.ExecuteAsync(@"
-INSERT INTO recruitment_open_positions VALUES(20,55,9);
-INSERT INTO recruitment_candidate_applications VALUES(10,1,55,20);
+INSERT INTO recruitment_open_positions (Id,ClientId,BranchId) VALUES(20,55,9);
+INSERT INTO recruitment_candidate_applications (Id,CandidateId,ClientId,PositionId) VALUES(10,1,55,20);
 INSERT INTO worklocations VALUES(9,55,'Posting one',TRUE);
+UPDATE attachment_attributes SET requires_document_number=TRUE WHERE id=900;
 INSERT INTO entity_attachments(public_id,client_id,attachment_attribute_id,field_configuration_id,storage_server_id,entity_type,entity_id,original_file_name,stored_file_name,storage_key,file_extension,detected_mime_type,file_size_bytes,sha256_hash,uploaded_by_user_id)
 SELECT '00000000-0000-0000-0000-000000000002',55,901,8701,id,'CANDIDATE',1,'legacy-pan.pdf','legacy-pan.pdf','unchanged/legacy-pan.pdf','pdf','application/pdf',10,REPEAT('b',64),1 FROM attachment_storage_servers WHERE server_code='API_LOCAL';");
         var viewer = new AuthUser { Id = 20, IsActive = true, ClientAccessMode = "Selected", AssignedClientIds = [55], Permissions = ["attachment.recruitment.view"] };
         var legacy = Assert.Single(await f.Attachments.GetAttachmentsAsync("CANDIDATE", 1, viewer));
         Assert.Equal(8701, legacy.FieldConfigurationId);
-        var token = await f.LinkAsync([new() { FieldConfigurationId = 8700, Required = true }], applicationId: 10);
+        var token = await f.LinkAsync([new() { FieldConfigurationId = 8700, Required = true, DocumentNumberMode = "Optional" }], applicationId: 10);
+        var optional = Assert.Single((await f.Repository.GetPublicAsync(token))!.Documents, document => document.Id == "8700");
+        Assert.True(optional.CollectsDocumentNumber);
+        Assert.False(optional.RequiresDocumentNumber);
         await f.Repository.SubmitAsync(token, "recipient@example.com", new(), f.Files(8700), "", "", default);
         var files = (await f.Attachments.GetAttachmentsAsync("CANDIDATE", 1, viewer)).ToList();
         Assert.Equal(2, files.Count);
@@ -176,7 +181,8 @@ INSERT INTO form_fields VALUES(99,14,1,8801,TRUE,'PAN');");
         var resentDocuments = (await f.Repository.GetPublicAsync(token))!.Documents;
         Assert.Contains(resentDocuments, document => document.Id == "8701");
         Assert.Equal(2, resentDocuments.Count);
-        await f.Repository.SubmitAsync(token, "recipient@example.com", new(), f.Files(8701), "", "", default);
+        var metadata = new PublicRecruitmentDocumentMetadata { Documents = [new() { Id = "8701", DocumentNumber = "PAN-FIXTURE" }] };
+        await f.Repository.SubmitAsync(token, "recipient@example.com", metadata, f.Files(8701), "", "", default);
         Assert.Equal(8701, await f.Db.ExecuteScalarAsync<long>("SELECT field_configuration_id FROM entity_attachments WHERE entity_type='CANDIDATE' AND entity_id=1"));
     }
 
@@ -209,8 +215,8 @@ INSERT INTO form_fields VALUES(99,14,1,8801,TRUE,'PAN');");
         await f.Db.ExecuteAsync(@"
 UPDATE recruitment_candidates SET ClientId=0,EmployeeId=222 WHERE Id=1;
 INSERT INTO clients VALUES(70,'Second client','SECOND');
-INSERT INTO recruitment_open_positions VALUES(20,55,9),(21,70,10);
-INSERT INTO recruitment_candidate_applications VALUES(10,1,55,20),(11,1,70,21);
+INSERT INTO recruitment_open_positions (Id,ClientId,BranchId) VALUES(20,55,9),(21,70,10);
+INSERT INTO recruitment_candidate_applications (Id,CandidateId,ClientId,PositionId) VALUES(10,1,55,20),(11,1,70,21);
 INSERT INTO worklocations VALUES(9,55,'Posting one',TRUE),(10,70,'Posting two',TRUE);");
         var field = await f.ResumeFieldAsync();
         var selected = new[] { new RecruitmentRequestedDocument { FieldConfigurationId = field, Required = true } };
@@ -250,6 +256,85 @@ INSERT INTO worklocations VALUES(9,55,'Posting one',TRUE),(10,70,'Posting two',T
         var token = await f.LinkAsync();
         var open = (await f.Repository.GetPublicAsync(token))!;
         Assert.True(Assert.Single(open.Documents, document => document.Id == resumeId.ToString()).Required);
+    }
+
+    [IsolatedFact]
+    public async Task Quick_preview_uses_the_issued_form_upload_rules_without_creating_a_request()
+    {
+        await using var f = await Fixture.CreateAsync();
+        var catalog = await f.Repository.GetCatalogAsync(55, f.User);
+        var uan = Assert.Single(catalog, field => field.Label == "UAN proof");
+        Assert.False(uan.DefaultSelected);
+        RecruitmentRequestedDocument[] selected = [new() { FieldConfigurationId = uan.FieldConfigurationId, Required = true }];
+
+        var preview = await RecruitmentDocumentCollectionRepository.PreviewQuickRequestAsync(f.Db, 55, 1,
+            "Synthetic Recipient", "recipient@example.com", "Data Entry Operator", selected);
+
+        Assert.Equal("recipient@example.com", preview.CandidateEmail);
+        Assert.True(preview.CollectDateOfBirth);
+        var uanField = Assert.Single(preview.Documents, document => document.Id == uan.FieldConfigurationId.ToString());
+        Assert.True(uanField.CollectsDocumentNumber);
+        Assert.False(uanField.RequiresDocumentNumber);
+        Assert.Equal(0, await f.Db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM recruitment_document_collection_requests"));
+        var token = await f.LinkAsync(selected);
+        var issued = await f.Repository.GetPublicAsync(token);
+        Assert.Equal(JsonSerializer.Serialize(issued!.Documents), JsonSerializer.Serialize(preview.Documents));
+    }
+
+    [IsolatedFact]
+    public async Task Combined_offer_acceptance_rolls_back_with_invalid_files_and_saves_once_with_valid_documents()
+    {
+        await using var f = await Fixture.CreateAsync();
+        var actionToken = new string('a', 43);
+        await f.SeedOfferActionAsync(actionToken);
+        var field = (await f.Repository.GetCatalogAsync(55, f.User))[0].FieldConfigurationId;
+        string documentToken;
+        await using (var tx = await f.Db.BeginTransactionAsync())
+        {
+            documentToken = await f.Repository.EnsureLinkAsync(f.Db, tx, 55, 1, "recipient@example.com", 1, offerId: 31, applicationId: 10,
+                documentRequests: [new() { FieldConfigurationId = field }]);
+            await tx.CommitAsync();
+        }
+        var link = f.Repository.CombineOfferLink(documentToken, actionToken, 31);
+        var invalid = f.Repository.CombineOfferLink(documentToken, actionToken, 32);
+        Assert.Equal("Unavailable", (await f.Repository.GetPublicAsync(invalid, f.CandidateActions))!.Status);
+        var context = (await f.Repository.GetPublicAsync(link, f.CandidateActions))!;
+        Assert.Equal("Pending Candidate", context.OfferReview?.Offer?.Status);
+        Assert.Null((await f.Repository.GetPublicAsync(documentToken))!.OfferReview);
+        var accept = new PublicRecruitmentDocumentMetadata { AcceptOffer = true };
+        await Assert.ThrowsAsync<RecruitmentDocumentCollectionValidationException>(() => f.Repository.SubmitAsync(link, "recipient@example.com",
+            accept, new FormFileCollection(), "", "", default, f.CandidateActions));
+        Assert.Equal("Pending Candidate", await f.Db.ExecuteScalarAsync<string>("SELECT Status FROM recruitment_offers WHERE Id=31"));
+        Assert.Equal("Open", await f.Db.ExecuteScalarAsync<string>("SELECT Status FROM recruitment_candidate_action_sessions"));
+        var result = await f.Repository.SubmitAsync(link, "recipient@example.com", accept, f.Files(field), "", "", default, f.CandidateActions);
+        Assert.True(result!.OfferAccepted);
+        Assert.Equal("Accepted", await f.Db.ExecuteScalarAsync<string>("SELECT Status FROM recruitment_offers WHERE Id=31"));
+        Assert.Equal("Completed", await f.Db.ExecuteScalarAsync<string>("SELECT Status FROM recruitment_document_collection_requests"));
+        Assert.Equal(1, await f.Db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM recruitment_candidate_action_decisions"));
+        Assert.Equal(1, await f.Db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM entity_attachments"));
+    }
+
+    [IsolatedFact]
+    public async Task Custom_field_is_reusable_and_issued_required_mode_overrides_the_optional_master_default()
+    {
+        await using var f = await Fixture.CreateAsync();
+        var request = new CreateRecruitmentDocumentRequestField("Registration certificate", "Registration reference", Required: false);
+        var first = await f.Repository.AddCatalogFieldAsync(55, request, f.User);
+        var second = await f.Repository.AddCatalogFieldAsync(55, request, f.User);
+        Assert.Equal(first.FieldConfigurationId, second.FieldConfigurationId);
+        Assert.True(first.DefaultSelected);
+        Assert.Equal("Optional", first.DefaultDocumentNumberMode);
+        var selected = new[] { new RecruitmentRequestedDocument { FieldConfigurationId = first.FieldConfigurationId, DocumentNumberMode = "Required" } };
+        var token = await f.LinkAsync(selected);
+        var form = (await f.Repository.GetPublicAsync(token))!;
+        var field = Assert.Single(form.Documents, value => value.Id == first.FieldConfigurationId.ToString());
+        Assert.True(field.RequiresDocumentNumber);
+        Assert.Equal("Registration reference", field.DocumentNumberLabel);
+        await Assert.ThrowsAsync<RecruitmentDocumentCollectionValidationException>(() => f.Repository.SubmitAsync(token, "recipient@example.com",
+            new(), f.Files(first.FieldConfigurationId), "", "", default));
+        var metadata = new PublicRecruitmentDocumentMetadata { Documents = [new() { Id = field.Id, DocumentNumber = "REG-100" }] };
+        Assert.Equal("Completed", (await f.Repository.SubmitAsync(token, "recipient@example.com", metadata, f.Files(first.FieldConfigurationId), "", "", default))!.Status);
+        Assert.Equal("REG-100", await f.Db.ExecuteScalarAsync<string>("SELECT document_number FROM entity_attachments"));
     }
 
     [IsolatedFact]
@@ -416,11 +501,13 @@ FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Synthetic resume registra
         Assert.False((await f.Repository.SubmitAsync(token, "recipient@example.com", new(), f.Files(resumeField), "", "", default))!.AlreadySubmitted);
     }
 
-    private sealed class Fixture(MySqlConnection owner, MySqlConnection db, string name, string folder, RecruitmentDocumentCollectionRepository repository, AttachmentRepository attachments) : IAsyncDisposable
+    private sealed class Fixture(MySqlConnection owner, MySqlConnection db, string name, string folder, RecruitmentDocumentCollectionRepository repository,
+        AttachmentRepository attachments, RecruitmentCandidateActionRepository candidateActions) : IAsyncDisposable
     {
         public MySqlConnection Db => db;
         public RecruitmentDocumentCollectionRepository Repository => repository;
         public AttachmentRepository Attachments => attachments;
+        public RecruitmentCandidateActionRepository CandidateActions => candidateActions;
         public string UploadRoot => Path.Combine(folder, "uploads");
         public string[] StoredFiles => Directory.Exists(UploadRoot) ? Directory.GetFiles(UploadRoot, "*", SearchOption.AllDirectories) : [];
         public AuthUser User { get; } = new() { Id = 1, IsActive = true, ClientAccessMode = "Selected", AssignedClientIds = [55], Permissions = ["recruitment.offer.manage"] };
@@ -448,13 +535,15 @@ CREATE TABLE recruitment_candidates(Id BIGINT PRIMARY KEY,ClientId INT NOT NULL,
 FirstName VARCHAR(120) NOT NULL DEFAULT '',LastName VARCHAR(120) NOT NULL DEFAULT '',Email VARCHAR(180) NOT NULL DEFAULT '',Phone VARCHAR(40) NOT NULL DEFAULT '',
 ConsentStatus VARCHAR(30) NOT NULL DEFAULT 'Granted',RetentionUntil DATETIME NULL);
 INSERT INTO recruitment_candidates(Id,ClientId,EmployeeId,FirstName,LastName,Email,Phone) VALUES(1,55,NULL,'Synthetic','Recipient','recipient@example.com','9000000000');
-CREATE TABLE recruitment_candidate_applications(Id BIGINT PRIMARY KEY,CandidateId BIGINT,ClientId INT,PositionId BIGINT);
+CREATE TABLE recruitment_candidate_applications(Id BIGINT PRIMARY KEY,CandidateId BIGINT,ClientId INT,PositionId BIGINT,SourceType VARCHAR(80));
 CREATE TABLE recruitment_candidate_resumes(
 Id BIGINT PRIMARY KEY AUTO_INCREMENT,CandidateId BIGINT NOT NULL,AttachmentPublicId CHAR(36) NOT NULL,VersionNumber INT NOT NULL DEFAULT 1,
 IsPrimary BOOLEAN NOT NULL DEFAULT TRUE,ParsingStatus VARCHAR(40) NOT NULL DEFAULT 'Pending',ParsedText LONGTEXT NULL,ParsedJson JSON NOT NULL,
 ParserName VARCHAR(100) NOT NULL DEFAULT '',ParserVersion VARCHAR(50) NOT NULL DEFAULT '',ParsedAt DATETIME NULL,ParsingError VARCHAR(1000) NOT NULL DEFAULT '',
 CreatedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,UNIQUE KEY UX_recruitment_candidate_resume_attachment(AttachmentPublicId),INDEX IX_recruitment_candidate_resume(CandidateId,IsPrimary,CreatedAt));
-CREATE TABLE recruitment_open_positions(Id BIGINT PRIMARY KEY,ClientId INT,BranchId INT);
+CREATE TABLE recruitment_open_positions(Id BIGINT PRIMARY KEY,ClientId INT,BranchId INT,RequisitionId BIGINT,PositionTitle VARCHAR(180));
+CREATE TABLE recruitment_requisitions(Id BIGINT PRIMARY KEY,ClientId INT,SourceType VARCHAR(80));
+CREATE TABLE recruitment_offers(Id BIGINT PRIMARY KEY,ApplicationId BIGINT,OfferLetterAttachmentPublicId CHAR(36));
 CREATE TABLE worklocations(Id INT PRIMARY KEY,ClientId INT,Name VARCHAR(80),IsActive BOOLEAN);
 CREATE TABLE authusers(Id INT PRIMARY KEY,DisplayName VARCHAR(80),Email VARCHAR(100));
 CREATE TABLE recruitment_employee_referrals(CandidateId BIGINT,ReferrerEmployeeId INT);
@@ -484,7 +573,7 @@ INSERT INTO form_fields VALUES(96,13,1,8701,TRUE,'UIDAI_JOIN_PAN'),(97,13,1,8702
 INSERT INTO entity_attachments(public_id,client_id,attachment_attribute_id,field_configuration_id,storage_server_id,entity_type,entity_id,original_file_name,stored_file_name,storage_key,file_extension,detected_mime_type,file_size_bytes,sha256_hash,uploaded_by_user_id)
 SELECT '00000000-0000-0000-0000-000000000001',20,901,8701,id,'EMPLOYEE',42,'proof.pdf','proof.pdf','unchanged/private-proof.pdf','pdf','application/pdf',10,REPEAT('a',64),1 FROM attachment_storage_servers WHERE server_code='API_LOCAL';");
             var repository = new RecruitmentDocumentCollectionRepository(config, attachments, protector); await repository.InitializeAsync();
-            return new(owner, db, name, folder, repository, attachments);
+            return new(owner, db, name, folder, repository, attachments, new RecruitmentCandidateActionRepository(config, null!, protector));
         }
         public async Task<string> LinkAsync(IReadOnlyList<RecruitmentRequestedDocument>? selected = null, string recipient = "recipient@example.com", long? applicationId = null)
         {
@@ -496,6 +585,47 @@ SELECT '00000000-0000-0000-0000-000000000001',20,901,8701,id,'EMPLOYEE',42,'proo
         public async Task<long> ResumeFieldAsync() => Assert.Single(
             await AttachmentRepository.LoadJoiningDocumentConfigurationsAsync(db, null, 55),
             field => AttachmentRepository.JoiningDocumentKind(field) == "RESUME").Id;
+
+        public async Task SeedOfferActionAsync(string actionToken)
+        {
+            await db.ExecuteAsync("""
+                ALTER TABLE recruitment_candidate_applications ADD CurrentStage VARCHAR(60), ADD CurrentStatus VARCHAR(60),
+                    ADD JoinedEmployeeId INT, ADD UpdatedAt DATETIME, ADD TermsVersion INT DEFAULT 0;
+                ALTER TABLE recruitment_requisitions ADD BudgetApprovalStatus VARCHAR(60), ADD BudgetAvailable BOOLEAN, ADD BudgetApproverUserId INT;
+                ALTER TABLE recruitment_open_positions ADD BudgetAvailable BOOLEAN, ADD BudgetAmount DECIMAL(18,2), ADD ApprovedPositions INT,
+                    ADD SalaryMax DECIMAL(18,2), ADD Currency VARCHAR(12), ADD HiringType VARCHAR(30);
+                ALTER TABLE recruitment_offers ADD ClientId INT, ADD Status VARCHAR(40), ADD ExpiryDate DATE, ADD OfferNumber VARCHAR(80),
+                    ADD OfferedCtc DECIMAL(18,2), ADD ProposedJoiningDate DATE, ADD Currency VARCHAR(12), ADD WorkflowInstanceId BIGINT,
+                    ADD StageOfferConfigurationId BIGINT, ADD ApprovalPolicy VARCHAR(60), ADD Remarks VARCHAR(1000), ADD UpdatedAt DATETIME;
+                CREATE TABLE form_versions (Id BIGINT PRIMARY KEY);
+                CREATE TABLE form_submissions (Id BIGINT PRIMARY KEY);
+                CREATE TABLE employees (Id INT PRIMARY KEY,ClientId INT);
+                CREATE TABLE recruitment_application_pipeline_instances (ApplicationId BIGINT PRIMARY KEY,CurrentStageInstanceId BIGINT);
+                CREATE TABLE recruitment_application_stage_instances (Id BIGINT PRIMARY KEY,PipelineStageId BIGINT);
+                CREATE TABLE recruitment_stage_external_form_configurations (PipelineStageId BIGINT,AllowSaveDraft BOOLEAN);
+                CREATE TABLE recruitment_position_pipeline_instances (Id BIGINT PRIMARY KEY,PositionId BIGINT,Status VARCHAR(50),PipelineVersionId BIGINT,CurrentStageInstanceId BIGINT);
+                CREATE TABLE recruitment_position_stage_instances (Id BIGINT PRIMARY KEY,PipelineStageId BIGINT);
+                CREATE TABLE recruitment_pipeline_stages (Id BIGINT PRIMARY KEY,PipelineVersionId BIGINT,DisplayOrder INT,StageCode VARCHAR(80),StageType VARCHAR(80),StageName VARCHAR(80));
+                CREATE TABLE recruitment_stage_process_document_requirements (PipelineStageId BIGINT,DocumentType VARCHAR(80),IsRequired BOOLEAN);
+                CREATE TABLE recruitment_stage_offer_configurations (Id BIGINT PRIMARY KEY,BudgetBasis VARCHAR(40),MaximumVariancePercent DECIMAL(8,2),RequireApprovalWhenVarianceExceeded BOOLEAN);
+                CREATE TABLE workflowinstances (Id BIGINT PRIMARY KEY,Status VARCHAR(40),ResourceType VARCHAR(80),ResourceId VARCHAR(80),PayloadJson JSON);
+                CREATE TABLE recruitment_document_checklist (Id BIGINT PRIMARY KEY,DocumentName VARCHAR(80),Stage VARCHAR(40),Mandatory BOOLEAN,
+                    AttachmentAttributeId BIGINT,RequiresVerification BOOLEAN,DueOffsetDays INT,DisplayOrder INT,IsActive BOOLEAN,ClientId INT,HiringType VARCHAR(30));
+                CREATE TABLE recruitment_position_timeline (PositionId BIGINT,EventType VARCHAR(40),EventTitle VARCHAR(120),EventDetails VARCHAR(1000),ActorUserId INT);
+                INSERT INTO recruitment_open_positions (Id,ClientId,PositionTitle,Currency,HiringType) VALUES (20,55,'Synthetic role','INR','Permanent');
+                INSERT INTO recruitment_candidate_applications (Id,CandidateId,ClientId,PositionId,CurrentStage,CurrentStatus,SourceType)
+                    VALUES (10,1,55,20,'Offer','Pending Candidate','Q bulk candidate');
+                INSERT INTO recruitment_offers (Id,ClientId,ApplicationId,Status,OfferNumber,OfferedCtc,ProposedJoiningDate,Currency)
+                    VALUES (31,55,10,'Pending Candidate','OFFER-FIXTURE',400000,UTC_DATE(),'INR');
+                INSERT INTO recruitment_application_stage_instances VALUES (40,41);
+                INSERT INTO recruitment_application_pipeline_instances VALUES (10,40);
+                """);
+            await candidateActions.InitializeAsync();
+            await db.ExecuteAsync(@"INSERT INTO recruitment_candidate_action_sessions
+(ClientId,ApplicationId,CandidateId,PipelineStageInstanceId,OfferId,PurposeCode,TokenHash,TokenCipherText,ExpiresAtUtc,CreatedByUserId)
+VALUES (55,10,1,40,31,'OFFER_RESPONSE',SHA2(@Token,256),'fixture',DATE_ADD(UTC_TIMESTAMP(),INTERVAL 1 DAY),1)", new { Token = actionToken });
+        }
+
         public IFormFile File(long id)
         {
             var bytes = Encoding.ASCII.GetBytes("%PDF-1.4\nsynthetic joining document\n%%EOF");

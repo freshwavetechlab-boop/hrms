@@ -31,6 +31,8 @@ public sealed class PayrollSimulationRequest
     public bool ClearAnnualCtc { get; set; }
     public int? WorkLocationId { get; set; }
     public List<PayrollSimulationLocationInput>? LocationInputs { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public PayrollSimulationProfessionalTax? ProfessionalTax { get; set; }
     [System.Text.Json.Serialization.JsonIgnore]
     internal Payroll.API.Services.HardshipPayrollContext? Hardship { get; set; }
     // Unsaved source/scope choices are what-if inputs only, never persisted here.
@@ -38,6 +40,7 @@ public sealed class PayrollSimulationRequest
     [System.Text.Json.Serialization.JsonIgnore]
     public IReadOnlySet<string>? LocationOperandTokens { get; set; }
 }
+public sealed record PayrollSimulationProfessionalTax(string State, string Gender);
 public sealed record PayrollSimulationLocationInput(int WorkLocationId, decimal PresentDays, decimal PayableDays);
 public sealed record PayrollSimulationLocationState(int WorkLocationId, decimal? PresentDays, decimal? PayableDays);
 public sealed record PayrollSimulationEmployeeOption(int Id, string Code, string Name, bool IsActive);

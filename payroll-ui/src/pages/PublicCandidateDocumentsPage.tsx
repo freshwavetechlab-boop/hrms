@@ -1,48 +1,80 @@
 import { useEffect, useRef, useState } from 'react'
 import { useParams } from 'react-router-dom'
-import { Alert, Button, Card, Form, Input, Result, Skeleton } from 'antd'
+import { Alert, Button, Card, Form, Input, Modal, Result, Skeleton } from 'antd'
 import { DeleteOutlined, FileTextOutlined } from '@ant-design/icons'
 import FileDropZone from '../components/FileDropZone'
+import OfferLetterPreview from '../components/OfferLetterPreview'
+import RecruitmentDynamicForm, { validateDynamicForm } from '../components/RecruitmentDynamicForm'
 import { getCandidateDocumentRequest, submitCandidateDocuments, type CandidateDocumentRequest, type CandidateDocumentRequirement, type CandidateDocumentSubmission } from '../services/publicCandidateDocumentService'
 import { candidateDocumentMetadata, documentAccept, documentSizeLabel, emptyDocumentSelection, maximumCandidateDocumentNumberLength, validateCandidateDocuments, validateDocumentFiles, type CandidateDocumentSelection } from '../utils/candidateDocumentUpload'
 import { publicRecruitmentEmployer } from '../utils/publicRecruitmentPresentation'
+import { completePublicCandidateAction, loadPublicCandidateActionOptions, uploadPublicCandidateActionFile } from '../services/recruitmentOrchestrationService'
+import type { PublicCandidateOffer, PublicFormValue, PublicUploadedFile } from '../types/recruitmentOrchestration'
 import './PublicCandidateDocumentsPage.css'
 
 function pathToken() { try { return decodeURIComponent(window.location.pathname.split('/').filter(Boolean).at(-1) || '') } catch { return '' } }
 
-export default function PublicCandidateDocumentsPage({ token: suppliedToken }: { token?: string }) {
+function CandidateOfferReview({ offer, preview }: { offer: PublicCandidateOffer; preview: boolean }) {
+  return <section className="candidate-documents-offer" aria-label="Offer details">
+    <dl>
+      <div><dt>Offer number</dt><dd>{offer.offerNumber}</dd></div>
+      <div><dt>Annual CTC</dt><dd>{offer.offeredCtc ? `${offer.currency} ${Number(offer.offeredCtc).toLocaleString('en-IN')}` : 'Pending'}</dd></div>
+      <div><dt>Joining date</dt><dd>{offer.proposedJoiningDate && !offer.proposedJoiningDate.startsWith('0001-') ? new Date(offer.proposedJoiningDate).toLocaleDateString('en-IN') : 'Pending'}</dd></div>
+      {offer.expiryDate && <div><dt>Respond by</dt><dd>{new Date(offer.expiryDate).toLocaleDateString('en-IN')}</dd></div>}
+    </dl>
+    {offer.documentUrl ? <OfferLetterPreview documentUrl={offer.documentUrl} title={`Offer ${offer.offerNumber}`} label="View offer letter" downloadInPreview />
+      : preview && <Button disabled>View offer letter</Button>}
+  </section>
+}
+
+export default function PublicCandidateDocumentsPage({ token: suppliedToken, preview }: { token?: string; preview?: CandidateDocumentRequest }) {
   const { token: routeToken } = useParams<{ token: string }>()
   const token = suppliedToken ?? routeToken ?? pathToken()
-  const [context, setContext] = useState<CandidateDocumentRequest | null>(null)
+  const [loadedContext, setContext] = useState<CandidateDocumentRequest | null>(null)
+  const context = preview ?? loadedContext
+  const isPreview = Boolean(preview)
+  const review = context?.offerReview
+  const offer = review?.offer
+  const canAccept = review?.status === 'Open' && (offer?.status === 'Released' || offer?.status === 'Pending Candidate')
+  const documentsSubmitted = context?.status === 'Completed'
   const [loading, setLoading] = useState(true), [loadError, setLoadError] = useState(''), [attempt, setAttempt] = useState(0)
   const [email, setEmail] = useState(''), [selections, setSelections] = useState<Record<string, CandidateDocumentSelection>>({})
   const [dateOfBirth, setDateOfBirth] = useState('')
+  const [offerValues, setOfferValues] = useState<PublicFormValue[]>([])
+  const [offerFiles, setOfferFiles] = useState<PublicUploadedFile[]>([])
+  const [decision, setDecision] = useState<'Rejected' | 'Negotiation'>()
+  const [remarks, setRemarks] = useState('')
+  const [decisionMessage, setDecisionMessage] = useState('')
   const [error, setError] = useState(''), [submitting, setSubmitting] = useState(false), [completed, setCompleted] = useState<CandidateDocumentSubmission | null>(null)
   const saving = useRef(false), generation = useRef(0)
   const feedback = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
+    if (isPreview) return
     const previous = document.title
-    document.title = 'Submit documents | GA Digital'
+    document.title = offer ? 'Review your offer | GA Digital' : 'Submit documents | GA Digital'
     return () => { document.title = previous }
-  }, [])
+  }, [isPreview, offer])
   useEffect(() => {
+    if (isPreview) return
     const current = ++generation.current, controller = new AbortController()
     saving.current = false; setSubmitting(false)
-    setLoading(true); setLoadError(''); setContext(null); setCompleted(null); setEmail(''); setDateOfBirth(''); setSelections({}); setError('')
+    setLoading(true); setLoadError(''); setContext(null); setCompleted(null); setEmail(''); setDateOfBirth(''); setSelections({}); setError(''); setDecisionMessage('')
     if (!token) { setContext({ status: 'Unavailable', message: '', documents: [] }); setLoading(false); return }
     void getCandidateDocumentRequest(token, controller.signal).then(response => {
       if (current !== generation.current) return
       if (response.ok && response.data && ['Open', 'Completed', 'Expired', 'Unavailable'].includes(response.data.status)) {
         setContext({ ...response.data, documents: Array.isArray(response.data.documents) ? response.data.documents : [] })
         setEmail(response.data.candidateEmail || '')
+        setOfferValues(response.data.offerReview?.existingValues ?? [])
+        setOfferFiles(response.data.offerReview?.uploadedFiles ?? [])
       }
       else if ([404, 410].includes(response.status)) setContext({ status: response.status === 410 ? 'Expired' : 'Unavailable', message: '', documents: [] })
       else setLoadError(response.error || 'We could not load this link. Please try again.')
       setLoading(false)
     })
     return () => { generation.current++; controller.abort() }
-  }, [token, attempt])
+  }, [token, attempt, isPreview])
   useEffect(() => { if (error) feedback.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }) }, [error])
 
   const setSelection = (id: string, patch: Partial<CandidateDocumentSelection>) => {
@@ -56,71 +88,117 @@ export default function PublicCandidateDocumentsPage({ token: suppliedToken }: {
     setSelection(document.id, { files })
   }
   const submit = async () => {
-    if (!context || context.status !== 'Open' || saving.current || completed) return
-    const problem = validateCandidateDocuments(context.documents, email, selections)
+    if (isPreview || !context || context.status !== 'Open' && !canAccept || saving.current || completed) return
+    const problem = documentsSubmitted ? (email.trim() ? '' : 'Enter the email address that received your offer.') : validateCandidateDocuments(context.documents, email, selections)
     if (problem) { setError(problem); return }
+    if (canAccept && review.form) {
+      const offerFormError = validateDynamicForm(review.form, offerValues, offerFiles)
+      if (offerFormError) { setError(offerFormError); return }
+    }
     saving.current = true; setSubmitting(true); setError('')
     const current = generation.current
     try {
       const response = await submitCandidateDocuments(token, email, candidateDocumentMetadata(context.documents, selections),
-        Object.fromEntries(context.documents.map(document => [document.id, selections[document.id]?.files || []])), dateOfBirth)
+        Object.fromEntries(context.documents.map(document => [document.id, selections[document.id]?.files || []])), dateOfBirth, canAccept, offerValues)
       if (current !== generation.current) return
       if (response.ok && response.data?.status === 'Completed') { setCompleted(response.data); setSelections({}); return }
       // If another tab completed while this page was open, reflect the permanent
       // state instead of offering another upload after the server rejected it.
-      if ([409, 410].includes(response.status)) {
+      if ([409, 410].includes(response.status) || canAccept && response.status === 400) {
         const refreshed = await getCandidateDocumentRequest(token)
         if (current !== generation.current) return
-        if (refreshed.ok && refreshed.data?.status === 'Completed') { setContext(refreshed.data); setSelections({}); return }
+        if (refreshed.ok && refreshed.data?.status === 'Completed' && (!canAccept || refreshed.data.offerReview?.offer?.status === 'Accepted')) { setContext(refreshed.data); setSelections({}); return }
       }
       setError(response.error || 'Your documents were not submitted. Please try again.')
     } finally { if (current === generation.current) { saving.current = false; setSubmitting(false) } }
   }
 
+  const respond = async () => {
+    if (!decision || !canAccept || isPreview || saving.current) return
+    saving.current = true; setSubmitting(true); setError('')
+    const current = generation.current
+    try {
+      const response = await completePublicCandidateAction(token, offerValues, decision, remarks)
+      if (current !== generation.current) return
+      if (response.ok) setDecisionMessage(decision === 'Rejected' ? 'Offer declined' : 'Discussion requested')
+      else setError(response.error || 'Your response could not be submitted. Please try again.')
+      setDecision(undefined)
+    } finally { if (current === generation.current) { saving.current = false; setSubmitting(false) } }
+  }
+
   const alreadySubmitted = context?.status === 'Completed' || completed?.alreadySubmitted
-  return <main className="candidate-documents-page">
-    <meta name="referrer" content="no-referrer" />
+  const Container = isPreview ? 'div' : 'main'
+  return <Container className={`candidate-documents-page${isPreview ? ' is-preview' : ''}`}>
+    {!isPreview && <meta name="referrer" content="no-referrer" />}
     <div className="candidate-documents-shell">
       <header className="candidate-documents-brand"><FileTextOutlined aria-hidden="true" /><span>{publicRecruitmentEmployer}</span></header>
-      {loading ? <Card><Skeleton active paragraph={{ rows: 6 }} /></Card> : loadError ? <Card><Result status="warning" title="We could not load this link" subTitle={loadError} extra={<Button onClick={() => setAttempt(value => value + 1)}>Try again</Button>} /></Card>
-        : alreadySubmitted || completed ? <Card><Result status="success" title={alreadySubmitted ? 'Already submitted' : 'Documents submitted'} subTitle="Your documents have been submitted to HR. This link no longer accepts uploads." /></Card>
-        : !context || context.status !== 'Open' ? <Card><Result status="warning" title={context?.status === 'Expired' ? 'Link expired' : 'Link unavailable'} subTitle="Please contact the HR team for help with your document request." /></Card>
+      {loading && !isPreview ? <Card><Skeleton active paragraph={{ rows: 6 }} /></Card> : loadError ? <Card><Result status="warning" title="We could not load this link" subTitle={loadError} extra={<Button onClick={() => setAttempt(value => value + 1)}>Try again</Button>} /></Card>
+        : decisionMessage || offer?.status === 'Rejected' || offer?.status === 'Negotiation' ? <Card><Result status="info" title={decisionMessage || (offer?.status === 'Rejected' ? 'Offer declined' : 'Discussion requested')} /></Card>
+        : completed || alreadySubmitted && !canAccept ? <Card><Result status="success" title={completed?.offerAccepted || offer?.status === 'Accepted' ? 'Offer accepted' : alreadySubmitted ? 'Already submitted' : 'Documents submitted'} subTitle="Your documents have been submitted to HR." />
+          {offer && <CandidateOfferReview offer={offer} preview={isPreview} />}</Card>
+        : !context || context.status !== 'Open' && !canAccept ? <Card><Result status="warning" title={context?.status === 'Expired' ? 'Link expired' : 'Link unavailable'} subTitle="Please contact the HR team for help with your document request." /></Card>
         : <Card className="candidate-documents-card">
-          <div className="candidate-documents-heading"><h1>Submit your documents</h1><p>Enter the email address that received your offer letter and upload the documents listed below.</p></div>
-          <Form layout="vertical" requiredMark={false} onFinish={() => void submit()}>
-            {context.candidateName && <p><strong>{context.candidateName}</strong>{context.positionTitle && <> · {context.positionTitle}</>}</p>}
+          <div className="candidate-documents-heading"><h1>{offer ? 'Review your offer' : 'Submit your documents'}</h1>
+            <p>{offer ? 'Review the offer details and submit your joining documents to accept.' : 'Enter the email address that received your offer letter and upload the documents listed below.'}</p></div>
+          {offer && <CandidateOfferReview offer={offer} preview={isPreview} />}
+          <Form layout="vertical" requiredMark onFinish={() => void submit()}>
+            {(context.candidateName || review?.candidateName) && <p><strong>{context.candidateName || review?.candidateName}</strong>{(context.positionTitle || review?.positionTitle) && <> · {context.positionTitle || review?.positionTitle}</>}</p>}
             <Form.Item label="Email address" required><Input aria-label="Email address" type="email" autoComplete="email" maxLength={254}
-              value={email} disabled={submitting} readOnly={Boolean(context.candidateEmail)} onChange={event => { setEmail(event.target.value); setError('') }}
+              value={preview?.candidateEmail ?? email} disabled={submitting} readOnly={isPreview || Boolean(context.candidateEmail)} onChange={event => { setEmail(event.target.value); setError('') }}
               placeholder="Email used for your offer letter" /></Form.Item>
-            {context.collectDateOfBirth && <Form.Item label="Date of Birth"><Input aria-label="Date of Birth" type="date"
-              value={dateOfBirth} disabled={submitting} onChange={event => setDateOfBirth(event.target.value)} /></Form.Item>}
-            <fieldset disabled={submitting} className="candidate-documents-fields">
+            {canAccept && review.form && <RecruitmentDynamicForm disabled={submitting || isPreview} form={review.form} values={offerValues} files={offerFiles}
+              onChange={next => { setOfferValues(next); setError('') }} onLoadOptions={(field, search) => loadPublicCandidateActionOptions(token, field.id, search)}
+              onUpload={async (field, file, metadata, onProgress) => {
+                if (isPreview) return { ok: false, error: 'Preview only' }
+                const response = await uploadPublicCandidateActionFile(token, field.id, file, metadata, onProgress)
+                if (response.ok && response.data) setOfferFiles(current => [...current, response.data!])
+                return { ok: response.ok, error: response.error }
+              }} />}
+            {!documentsSubmitted && context.collectDateOfBirth && <Form.Item label="Date of Birth"><Input aria-label="Date of Birth" type="date"
+              value={dateOfBirth} disabled={submitting} readOnly={isPreview} onChange={event => setDateOfBirth(event.target.value)} /></Form.Item>}
+            {!documentsSubmitted && <fieldset disabled={submitting || isPreview} className="candidate-documents-fields">
               {context.documents.map(document => {
                 const selected = selections[document.id] || emptyDocumentSelection()
+                const numberLabel = document.documentNumberLabel || (document.requiresBankIfsc ? 'Bank account number' : 'Document number')
+                const showNumber = document.collectsDocumentNumber ?? document.requiresDocumentNumber
+                const showIfsc = document.collectsBankIfsc ?? document.requiresBankIfsc
                 return <section key={document.id} className="candidate-document-item" aria-label={document.label}>
                   <div className="candidate-document-title"><h2>{document.label}</h2><span>{document.required || document.minimumFileCount > 0 ? 'Required' : 'Optional'}</span></div>
                   <FileDropZone title={`Choose ${document.label}`} hint={`${document.allowedExtensions.join(', ')}${document.maximumFileSizeBytes > 0 ? ` · Up to ${documentSizeLabel(document.maximumFileSizeBytes)} per file` : ''}${document.maximumFileCount > 1 ? ` · Up to ${document.maximumFileCount} files` : ''}`}
-                    accept={documentAccept(document)} fileName={selected.files.length ? `${selected.files.length} file${selected.files.length === 1 ? '' : 's'} selected` : ''}
+                    accept={documentAccept(document)} disabled={isPreview || submitting} fileName={selected.files.length ? `${selected.files.length} file${selected.files.length === 1 ? '' : 's'} selected` : ''}
                     onFile={file => pickFiles(document, [file])} onFiles={document.maximumFileCount > 1 ? files => pickFiles(document, files) : undefined} />
                   {!!selected.files.length && <ul className="candidate-document-files">{selected.files.map((file, index) => <li key={`${file.name}:${index}`}><span>{file.name}<small>{documentSizeLabel(file.size)}</small></span><Button type="text" icon={<DeleteOutlined />} aria-label={`Remove ${file.name}`} disabled={submitting} onClick={() => setSelection(document.id, { files: selected.files.filter((_, i) => i !== index) })} /></li>)}</ul>}
-                  {(document.requiresDocumentNumber || document.requiresIssueDate || document.requiresExpiryDate) && <div className="candidate-document-metadata">
-                    {document.requiresDocumentNumber && <Form.Item label={document.requiresBankIfsc ? 'Bank account number' : 'Document number'} required>
-                      <Input aria-label={`${document.label} document number`} value={selected.documentNumber} maxLength={maximumCandidateDocumentNumberLength}
+                  {(showNumber || showIfsc || document.requiresIssueDate || document.requiresExpiryDate) && <div className="candidate-document-metadata">
+                    {showNumber && <Form.Item label={numberLabel} required={document.requiresDocumentNumber}>
+                      <Input aria-label={numberLabel} value={selected.documentNumber} maxLength={maximumCandidateDocumentNumberLength}
                         onChange={event => setSelection(document.id, { documentNumber: event.target.value })} /></Form.Item>}
-                    {document.requiresBankIfsc && <Form.Item label="IFSC" required><Input aria-label="IFSC" maxLength={11}
+                    {showIfsc && <Form.Item label="IFSC" required={document.requiresBankIfsc || Boolean(selected.documentNumber.trim())}><Input aria-label="IFSC" maxLength={11}
                       value={selected.bankIfsc || ''} onChange={event => setSelection(document.id, { bankIfsc: event.target.value.toUpperCase() })} /></Form.Item>}
                     {document.requiresIssueDate && <Form.Item label="Issue date" required><Input aria-label={`${document.label} issue date`} type="date" value={selected.issueDate} onChange={event => setSelection(document.id, { issueDate: event.target.value })} /></Form.Item>}
                     {document.requiresExpiryDate && <Form.Item label="Expiry date" required><Input aria-label={`${document.label} expiry date`} type="date" value={selected.expiryDate} onChange={event => setSelection(document.id, { expiryDate: event.target.value })} /></Form.Item>}
                   </div>}
                 </section>
               })}
-            </fieldset>
-            {!context.documents.length && <Alert showIcon type="info" message="No documents are listed for this request. Please contact HR." />}
+            </fieldset>}
+            {documentsSubmitted ? <Alert showIcon type="success" message="Joining documents already submitted" />
+              : !context.documents.length && <Alert showIcon type="info" message="No documents are listed for this request. Please contact HR." />}
             <div ref={feedback} role={error ? 'alert' : undefined}>{error && <Alert type="error" showIcon message={error} />}</div>
-            <footer className="candidate-documents-submit"><p>Check your files before submitting. Once submitted, this link cannot be used to upload again.</p><Button type="primary" size="large" htmlType="submit" loading={submitting} disabled={!context.documents.length || submitting}>Submit documents</Button></footer>
+            <footer className="candidate-documents-submit">
+              {canAccept && <div className="candidate-documents-secondary-actions">
+                <Button type="link" disabled={isPreview || submitting} onClick={() => { setRemarks(''); setDecision('Negotiation') }}>Request discussion</Button>
+                <Button type="link" disabled={isPreview || submitting} onClick={() => { setRemarks(''); setDecision('Rejected') }}>Decline offer</Button>
+              </div>}
+              <Button type="primary" size="large" htmlType="submit" loading={submitting} disabled={isPreview || !documentsSubmitted && !context.documents.length || submitting}>
+                {canAccept ? documentsSubmitted ? 'Accept offer' : 'Submit documents and accept offer' : 'Submit documents'}
+              </Button>
+            </footer>
           </Form>
         </Card>}
-      <p className="candidate-documents-private">This is a personal document-upload link. Do not forward it.</p>
+      <p className="candidate-documents-private">This is your personal link. Do not forward it.</p>
     </div>
-  </main>
+    <Modal open={Boolean(decision)} title={decision === 'Rejected' ? 'Decline offer' : 'Request discussion'} okText="Submit response" confirmLoading={submitting}
+      onCancel={() => { if (!submitting) setDecision(undefined) }} onOk={() => void respond()}>
+      <Input.TextArea aria-label="Remarks" placeholder="Remarks (optional)" maxLength={1000} value={remarks} onChange={event => setRemarks(event.target.value)} />
+    </Modal>
+  </Container>
 }

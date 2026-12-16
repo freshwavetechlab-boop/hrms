@@ -28,11 +28,30 @@ public sealed partial class RecruitmentDocumentCollectionRepository
         await using var db = Db(); await db.OpenAsync();
         await EnsureCatalogAsync(db);
         var fields = await LoadConfigurationsAsync(db, null, clientId);
-        return fields.Select(field => new RecruitmentDocumentRequestField
-        {
-            FieldConfigurationId = field.Id, Label = AttachmentRepository.JoiningDocumentDisplayLabel(field), IsRequired = field.IsRequired
-        }).ToArray();
+        return fields.Select(CatalogField).ToArray();
     }
+
+    public async Task<RecruitmentDocumentRequestField> AddCatalogFieldAsync(int clientId, CreateRecruitmentDocumentRequestField request, AuthUser user)
+        => CatalogField(await attachments.CreateOfferDocumentFieldAsync(clientId, request, user));
+
+    private static RecruitmentDocumentRequestField CatalogField(AttachmentFieldConfiguration field) => new()
+    {
+        FieldConfigurationId = field.Id, Label = AttachmentRepository.JoiningDocumentDisplayLabel(field), IsRequired = field.IsRequired,
+        DefaultSelected = IsSelectedByDefault(field),
+        DocumentNumberLabel = NumberFieldLabel(field), DefaultDocumentNumberMode = DefaultNumberMode(field)
+    };
+
+    private static bool IsSelectedByDefault(AttachmentFieldConfiguration field) => AttachmentRepository.IsDefaultJoiningDocument(field)
+        || field.IsRequired && AttachmentRepository.JoiningDocumentKind(field) is null;
+
+    private static string DefaultNumberMode(AttachmentFieldConfiguration field) => field.OfferDocumentNumberMode ?? "Optional";
+
+    private static string NumberFieldLabel(AttachmentFieldConfiguration field) => field.DocumentNumberLabel
+        ?? (AttachmentRepository.JoiningDocumentKind(field) switch
+        {
+            "AADHAAR" => "Aadhaar number", "PAN" => "PAN number", "BANK" => "Bank account number",
+            "UAN" => "UAN number", "ESIC" => "ESIC number", _ => "Document number"
+        });
 
     // Request delivery is a consumer of the attachment core, not another catalog.
     public static Task EnsureCatalogAsync(MySqlConnection db) => AttachmentRepository.EnsureJoiningDocumentCatalogAsync(db);

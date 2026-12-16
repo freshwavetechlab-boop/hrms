@@ -1,4 +1,7 @@
 .candidate-documents-page { min-height: 100dvh; padding: 26px 18px 38px; background: #f5f7fa; color: #1b2d3e; }
+.candidate-documents-page.is-preview { min-height: 0; padding: 16px; border-radius: 12px; }
+.candidate-documents-page.is-preview .candidate-documents-submit { position: static; }
+.candidate-documents-page.is-preview .file-drop-zone { cursor: default; opacity: 1; }
 .candidate-documents-shell { width: min(860px, 100%); margin: 0 auto; min-width: 0; }
 .candidate-documents-brand { display: flex; align-items: center; gap: 11px; margin: 0 0 22px; font-size: 16px; font-weight: 650; overflow-wrap: anywhere; }
 .candidate-documents-brand .anticon { color: #117ab5; font-size: 24px; flex-shrink: 0; }
@@ -8,6 +11,10 @@
 .candidate-documents-heading h1 { margin: 0 0 9px; font-size: clamp(25px, 4vw, 32px); line-height: 1.25; color: #1b2d3e; }
 .candidate-documents-heading p, .candidate-documents-submit p, .candidate-documents-private { color: #637487; line-height: 1.65; }
 .candidate-documents-heading p { margin: 0; }
+.candidate-documents-offer { margin: 0 0 18px; padding: 14px; background: #f6f8fc; border: 1px solid #e0e7ef; border-radius: 10px; }
+.candidate-documents-offer dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(125px, 1fr)); gap: 10px 16px; margin: 0 0 12px; }
+.candidate-documents-offer dt { color: #637487; font-size: 12px; }
+.candidate-documents-offer dd { margin: 2px 0 0; font-weight: 650; overflow-wrap: anywhere; }
 .candidate-documents-fields { padding: 0; margin: 0; min-width: 0; border: 0; }
 .candidate-document-item { padding: 21px 0; border-top: 1px solid #e4e9ef; min-width: 0; }
 .candidate-document-title { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 8px 18px; margin-bottom: 12px; }
@@ -32,6 +39,8 @@
 .candidate-documents-submit { position: sticky; bottom: 0; background: white; margin-top: 14px; padding: 17px 0 0; border-top: 1px solid #e4e9ef; }
 .candidate-documents-submit p { font-size: 12px; margin: 0 0 12px; }
 .candidate-documents-submit .ant-btn { width: 100%; }
+.candidate-documents-secondary-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 4px 8px; margin-bottom: 8px; }
+.candidate-documents-secondary-actions .ant-btn { width: auto; padding-inline: 6px; }
 .candidate-documents-private { margin: 20px 0 0; font-size: 12px; text-align: center; }
 @media (max-width: 600px) {
   .candidate-documents-page { padding: 18px 10px 28px; }

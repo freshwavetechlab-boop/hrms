@@ -65,7 +65,7 @@ public partial class PayRunRepository
         PfPolicyPeriod? pfPeriod = null, int? presentLimit = null)
     {
         ValidateSimulationRequest(request);
-        var result = new PayrollSimulationResult { Mode = "Template", ClientId = request.ClientId, PayPeriod = request.PayPeriod, TemplateId = request.TemplateId, AttendanceCycleDays = presentLimit, Coverage = "Draft template arithmetic using the payroll engine. The selected period's applicable PF policy is used when available. Employee amounts, approved adjustments, professional tax and projected TDS require Employee mode." };
+        var result = new PayrollSimulationResult { Mode = "Template", ClientId = request.ClientId, PayPeriod = request.PayPeriod, TemplateId = request.TemplateId, AttendanceCycleDays = presentLimit, Coverage = "Template arithmetic and applicable PF policy for the selected period. Choose a PT state and gender to preview Professional Tax. Saved employee amounts, approved adjustments and projected TDS are available in employee payroll simulation." };
         var (components, structure) = SimulationSetup(request.Snapshot!, request.TemplateId);
         var (divisor, divisorSource) = interactive ? InteractiveSimulationDivisor(request, policyDivisor: policyDivisor) : (request.PayrollDays, "What-if input");
         result.Inputs = [new("PAYROLL_DAYS", divisor, divisorSource, "Days"), new("PRESENT_DAYS", request.PresentDays, "What-if input", "Days"), new("PAYABLE_DAYS", request.PayableDays, "What-if input", "Days"), new("ANNUAL_CTC", request.AnnualCtc, "Template / what-if input", "Amount")];
@@ -111,8 +111,10 @@ public partial class PayRunRepository
         var basis = basicPayPreview
             ? await ApplyBasicPaySalaryDivisorAsync(db, tx, request, cycle, basicPayEmployeeId)
             : await ReadSimulationSalaryDivisorAsync(db, tx, request, cycle);
-        return SimulateTemplate(request, interactive: true, policyDivisor: basis?.Days ?? SimulationCycleDivisor(cycle),
+        var result = SimulateTemplate(request, interactive: true, policyDivisor: basis?.Days ?? SimulationCycleDivisor(cycle),
             pfPeriod: pfPeriod, presentLimit: basis?.CycleDays);
+        await AddSimulationProfessionalTaxAsync(db, tx, result, request, basicPayEmployeeId);
+        return result;
     }
 
     private static bool HasHardshipInput(PayrollSimulationRequest request) =>

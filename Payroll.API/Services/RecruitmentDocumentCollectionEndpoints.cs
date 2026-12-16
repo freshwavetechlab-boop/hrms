@@ -7,25 +7,27 @@ namespace Payroll.API.Services;
 
 public static class RecruitmentDocumentCollectionEndpoints
 {
-    public static void Map(WebApplication app)
+    public static void Map(WebApplication app, Func<PublicCandidateActionResult, CompletePublicCandidateActionRequest, HttpContext, Task> finishOfferResponse)
     {
-        app.MapGet("/api/public/recruitment/document-requests/{token}", async (string token, HttpContext context, RecruitmentDocumentCollectionRepository repo) =>
+        app.MapGet("/api/public/recruitment/document-requests/{token}", async (string token, HttpContext context, RecruitmentDocumentCollectionRepository repo, RecruitmentCandidateActionRepository candidateActions) =>
         {
             PrivateResponse(context);
-            var response = await repo.GetPublicAsync(token);
+            var response = await repo.GetPublicAsync(token, candidateActions);
             return response is null ? Results.NotFound(new { error = "This document link is unavailable. Please contact HR." }) : Results.Ok(response);
         }).AllowAnonymous();
 
-        app.MapPost("/api/public/recruitment/document-requests/{token}", async (string token, HttpContext context, RecruitmentDocumentCollectionRepository repo) =>
+        app.MapPost("/api/public/recruitment/document-requests/{token}", async (string token, HttpContext context, RecruitmentDocumentCollectionRepository repo, RecruitmentCandidateActionRepository candidateActions) =>
         {
             PrivateResponse(context);
             try
             {
                 // A consumed bearer only returns a minimal receipt, with no file parsing or HR details.
-                var state = await repo.GetPublicAsync(token);
+                var state = await repo.GetPublicAsync(token, candidateActions);
                 if (state is null) return Results.NotFound(new { error = "This document link is unavailable. Please contact HR." });
-                if (state.Status == "Completed") return Results.Ok(new RecruitmentDocumentCollectionResult("Completed", true, "Already submitted."));
-                if (state.Status != "Open") return Results.BadRequest(new { error = state.Message });
+                var awaitingResponse = state.OfferReview?.Offer?.Status is "Pending Candidate" or "Released" && state.OfferReview.Status == "Open";
+                if (state.Status == "Completed" && !awaitingResponse)
+                    return Results.Ok(new RecruitmentDocumentCollectionResult("Completed", true, "Already submitted.") { OfferAccepted = state.OfferReview?.Offer?.Status == "Accepted" });
+                if (state.Status != "Open" && !awaitingResponse) return Results.BadRequest(new { error = state.Message });
                 if (!context.Request.HasFormContentType) return Results.BadRequest(new { error = "Submit the document upload form." });
                 var form = await context.Request.ReadFormAsync(context.RequestAborted);
                 if (form["email"].Count != 1 || form["metadata"].Count > 1 || form.Keys.Any(k => k is not ("email" or "metadata")))
@@ -36,7 +38,15 @@ public static class RecruitmentDocumentCollectionEndpoints
                     : JsonSerializer.Deserialize<PublicRecruitmentDocumentMetadata>(metadataJson, new JsonSerializerOptions(JsonSerializerDefaults.Web));
                 if (metadata is null) return Results.BadRequest(new { error = "Document details are invalid." });
                 var result = await repo.SubmitAsync(token, form["email"].ToString(), metadata, form.Files,
-                    context.Connection.RemoteIpAddress?.ToString() ?? "", context.Request.Headers.UserAgent.ToString(), context.RequestAborted);
+                    context.Connection.RemoteIpAddress?.ToString() ?? "", context.Request.Headers.UserAgent.ToString(), context.RequestAborted, candidateActions);
+                if (result?.OfferResponse is { } accepted)
+                {
+                    try { await finishOfferResponse(accepted, new() { Decision = "Accepted" }, context); }
+                    catch (Exception error)
+                    {
+                        app.Logger.LogWarning(error, "Offer acceptance and documents were saved. Follow-up processing failed for application {ApplicationId}.", accepted.ApplicationId);
+                    }
+                }
                 return result is null ? Results.NotFound(new { error = "This document link is unavailable. Please contact HR." }) : Results.Ok(result);
             }
             catch (RecruitmentDocumentCollectionValidationException ex) { return Results.BadRequest(new { error = ex.Message }); }

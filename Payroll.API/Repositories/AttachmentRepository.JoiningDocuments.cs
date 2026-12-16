@@ -22,11 +22,11 @@ public partial class AttachmentRepository
         ("BANK", "BANK_PASS_BOOK", "Bank Pass Book", true, ["BANK", "BANKDETAILS", "BANKPASSBOOK", "BANKPROOF", "CANCELLEDCHEQUE"]),
         ("POLICE", "POLICE_VERIFICATION_CERTIFICATE", "Police Verification Certificate", true, ["POLICEVERIFICATION", "POLICEVERIFICATIONCERTIFICATE", "PVC"]),
         ("OFFER", "OFFER_LETTER", "Offer letter", true, ["OFFERLETTER", "SIGNEDOFFERLETTER"]),
-        ("DOB", "DATE_OF_BIRTH_PROOF", "Date of birth proof", false, ["DOB", "DOBPROOF", "DATEOFBIRTH", "DATEOFBIRTHPROOF", "BIRTHCERTIFICATE"]),
-        ("PREVIOUS_APPOINTMENT", "PREVIOUS_APPOINTMENT_LETTER", "Previous appointment letter", false, ["PREVIOUSAPPOINTMENT", "PREVIOUSAPPOINTMENTLETTER", "APPOINTMENTLETTER"]),
-        ("REFERENCES", "REFERENCES", "References", false, ["REFERENCE", "REFERENCES", "TWOREFERENCES", "2REFERENCES"]),
-        ("UAN", "UAN_PROOF", "UAN proof", false, ["UAN", "UANPROOF", "UANCARD"]),
-        ("ESIC", "ESIC_PROOF", "ESIC proof", false, ["ESIC", "ESICNUMBER", "ESICPROOF", "ESICCARD", "ESICINSURANCE"]),
+        ("DOB", "DATE_OF_BIRTH_PROOF", "Date of birth proof", true, ["DOB", "DOBPROOF", "DATEOFBIRTH", "DATEOFBIRTHPROOF", "BIRTHCERTIFICATE"]),
+        ("PREVIOUS_APPOINTMENT", "PREVIOUS_APPOINTMENT_LETTER", "Previous appointment letter", true, ["PREVIOUSAPPOINTMENT", "PREVIOUSAPPOINTMENTLETTER", "APPOINTMENTLETTER"]),
+        ("REFERENCES", "REFERENCES", "References", true, ["REFERENCE", "REFERENCES", "TWOREFERENCES", "2REFERENCES"]),
+        ("UAN", "UAN_PROOF", "UAN proof", true, ["UAN", "UANPROOF", "UANCARD"]),
+        ("ESIC", "ESIC_PROOF", "ESIC proof", true, ["ESIC", "ESICNUMBER", "ESICPROOF", "ESICCARD", "ESICINSURANCE"]),
         ("RESUME", "RESUME", "Resume / CV", true, ["RESUME", "CV", "RESUMECV", "CURRICULUMVITAE"])
     ];
 
@@ -57,6 +57,12 @@ public partial class AttachmentRepository
         return JoiningDocumentDefaults.FirstOrDefault(item => item.Kind == kind).Label ?? field.FieldLabel;
     }
 
+    internal static bool IsDefaultJoiningDocument(AttachmentFieldConfiguration field) => JoiningDocumentKind(field) is
+        "EDUCATION" or "EXPERIENCE" or "PAYSLIPS" or "ADDRESS" or "PHOTO" or "PAN" or "AADHAAR" or "FAMILY_DOB" or "BANK" or "POLICE" or "OFFER" or "RESUME";
+
+    private static bool IsPreOnboardingField(AttachmentFieldConfiguration field) => field.ModuleCode.Equals("RECRUITMENT", StringComparison.OrdinalIgnoreCase)
+        && field.FormCode.Equals("PRE_ONBOARDING", StringComparison.OrdinalIgnoreCase);
+
     private static bool JoiningContext(AttachmentFieldConfiguration field, IReadOnlySet<long> publishedIds) => publishedIds.Contains(field.Id)
         || field.ModuleCode.Equals("EMPLOYEE", StringComparison.OrdinalIgnoreCase) && field.FormCode is "EMPLOYEE_CREATE_EDIT" or "EMPLOYEE_PROFILE"
         || field.ModuleCode.Equals("RECRUITMENT", StringComparison.OrdinalIgnoreCase)
@@ -73,17 +79,19 @@ public partial class AttachmentRepository
         // Preserve the core context/key override, then display each document kind once.
         return applicable.GroupBy(field => (Module: field.ModuleCode.ToUpperInvariant(), Form: field.FormCode.ToUpperInvariant(), Key: field.FieldKey.ToUpperInvariant()))
             .Select(group => group.OrderByDescending(field => field.ClientId == clientId).ThenBy(field => field.Id).First())
-            .GroupBy(field => JoiningDocumentKind(field)!)
+            .GroupBy(field => JoiningDocumentKind(field) ?? $"attribute:{field.AttachmentAttributeId}")
             .Select(group => group.OrderByDescending(field => field.ClientId == clientId)
                 .ThenByDescending(field => publishedConfigIds.Contains(field.Id)).ThenBy(field => field.Id).First())
-            .OrderBy(field => Array.FindIndex(JoiningDocumentDefaults, item => item.Kind == JoiningDocumentKind(field)))
+            .OrderByDescending(IsDefaultJoiningDocument)
+            .ThenBy(field => JoiningDocumentKind(field) is null ? int.MaxValue
+                : Array.FindIndex(JoiningDocumentDefaults, item => item.Kind == JoiningDocumentKind(field)))
             .ThenBy(field => field.DisplayOrder).ThenBy(field => field.Id).ToArray();
     }
 
     private static IEnumerable<AttachmentFieldConfiguration> ApplicableJoiningDocuments(IEnumerable<AttachmentFieldConfiguration> fields, int clientId,
         IReadOnlySet<long> publishedConfigIds, DateTime now) => fields.Where(field => field.Id > 0 && field.IsActive && (field.ClientId == 0 || field.ClientId == clientId)
             && (!field.EffectiveFromUtc.HasValue || field.EffectiveFromUtc <= now) && (!field.EffectiveUntilUtc.HasValue || field.EffectiveUntilUtc >= now)
-            && JoiningContext(field, publishedConfigIds) && JoiningDocumentKind(field) is not null);
+            && (IsPreOnboardingField(field) || JoiningContext(field, publishedConfigIds) && JoiningDocumentKind(field) is not null));
 
     private static async Task<HashSet<long>> PublishedJoiningConfigurationIdsAsync(MySqlConnection db, MySqlTransaction? tx)
     {

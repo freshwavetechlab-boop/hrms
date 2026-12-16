@@ -37,6 +37,8 @@ CREATE TABLE IF NOT EXISTS attachment_attributes (
     description VARCHAR(500) NOT NULL DEFAULT '',
     data_classification VARCHAR(30) NOT NULL DEFAULT 'Internal',
     requires_document_number BOOLEAN NOT NULL DEFAULT FALSE,
+    document_number_label VARCHAR(180) NULL,
+    offer_document_number_mode VARCHAR(12) NULL,
     requires_issue_date BOOLEAN NOT NULL DEFAULT FALSE,
     requires_expiry_date BOOLEAN NOT NULL DEFAULT FALSE,
     is_active BOOLEAN NOT NULL DEFAULT TRUE,
@@ -188,6 +190,7 @@ CREATE TABLE IF NOT EXISTS attachment_audit_logs (
 );");
 
         await EnsureStorageAccountLabelColumnAsync(db);
+        await EnsureOfferDocumentNumberColumnsAsync(db);
 
         var externalSubjectColumnExists = await db.ExecuteScalarAsync<int>(@"SELECT COUNT(*)
 FROM INFORMATION_SCHEMA.COLUMNS
@@ -357,7 +360,8 @@ AND NOT EXISTS (SELECT 1 FROM attachment_field_configurations WHERE client_id=0 
         await db.OpenAsync();
         return await db.QueryAsync<AttachmentAttribute>(@"SELECT a.id Id,a.client_id ClientId,COALESCE(c.Name,'Global') ClientName,
 a.attribute_code AttributeCode,a.attribute_name AttributeName,a.description Description,a.data_classification DataClassification,
-a.requires_document_number RequiresDocumentNumber,a.requires_issue_date RequiresIssueDate,a.requires_expiry_date RequiresExpiryDate,
+a.requires_document_number RequiresDocumentNumber,a.document_number_label DocumentNumberLabel,a.offer_document_number_mode OfferDocumentNumberMode,
+a.requires_issue_date RequiresIssueDate,a.requires_expiry_date RequiresExpiryDate,
 a.is_active IsActive,a.created_by_user_id CreatedByUserId,a.created_at_utc CreatedAtUtc,a.updated_by_user_id UpdatedByUserId,a.updated_at_utc UpdatedAtUtc
 FROM attachment_attributes a LEFT JOIN clients c ON c.Id=a.client_id
 WHERE (@ClientId IS NULL OR a.client_id IN (0,@ClientId))
@@ -373,6 +377,9 @@ ORDER BY CASE WHEN a.client_id=0 THEN 0 ELSE 1 END,c.Name,a.attribute_name;", ne
         item.AttributeCode = NormalizeCode(item.AttributeCode);
         item.AttributeName = item.AttributeName.Trim();
         item.Description = item.Description.Trim();
+        item.DocumentNumberLabel = string.IsNullOrWhiteSpace(item.DocumentNumberLabel) ? null : item.DocumentNumberLabel.Trim();
+        if (item.DocumentNumberLabel?.Length > 180 || item.OfferDocumentNumberMode is not (null or "Hidden" or "Optional" or "Required"))
+            return (null, "Enter a field name of up to 180 characters and a valid offer document setting.");
         item.DataClassification = NormalizeChoice(item.DataClassification, ["Public", "Internal", "Confidential", "Restricted"], "Internal");
         if (string.IsNullOrWhiteSpace(item.AttributeCode) || string.IsNullOrWhiteSpace(item.AttributeName))
             return (null, "Attribute code and name are required.");
@@ -395,14 +402,15 @@ ORDER BY CASE WHEN a.client_id=0 THEN 0 ELSE 1 END,c.Name,a.attribute_name;", ne
             }
             if (item.Id == 0)
                 item.Id = await db.ExecuteScalarAsync<long>(@"INSERT INTO attachment_attributes
-(client_id,attribute_code,attribute_name,description,data_classification,requires_document_number,requires_issue_date,requires_expiry_date,is_active,created_by_user_id,updated_by_user_id)
-VALUES (@ClientId,@AttributeCode,@AttributeName,@Description,@DataClassification,@RequiresDocumentNumber,@RequiresIssueDate,@RequiresExpiryDate,@IsActive,@UserId,@UserId);
-SELECT LAST_INSERT_ID();", new { item.ClientId, item.AttributeCode, item.AttributeName, item.Description, item.DataClassification, item.RequiresDocumentNumber, item.RequiresIssueDate, item.RequiresExpiryDate, item.IsActive, UserId = user.Id });
+(client_id,attribute_code,attribute_name,description,data_classification,requires_document_number,document_number_label,offer_document_number_mode,requires_issue_date,requires_expiry_date,is_active,created_by_user_id,updated_by_user_id)
+VALUES (@ClientId,@AttributeCode,@AttributeName,@Description,@DataClassification,@RequiresDocumentNumber,@DocumentNumberLabel,@OfferDocumentNumberMode,@RequiresIssueDate,@RequiresExpiryDate,@IsActive,@UserId,@UserId);
+SELECT LAST_INSERT_ID();", new { item.ClientId, item.AttributeCode, item.AttributeName, item.Description, item.DataClassification, item.RequiresDocumentNumber, item.DocumentNumberLabel, item.OfferDocumentNumberMode, item.RequiresIssueDate, item.RequiresExpiryDate, item.IsActive, UserId = user.Id });
             else
                 await db.ExecuteAsync(@"UPDATE attachment_attributes SET client_id=@ClientId,attribute_code=@AttributeCode,attribute_name=@AttributeName,
-description=@Description,data_classification=@DataClassification,requires_document_number=@RequiresDocumentNumber,requires_issue_date=@RequiresIssueDate,
+description=@Description,data_classification=@DataClassification,requires_document_number=@RequiresDocumentNumber,
+document_number_label=@DocumentNumberLabel,offer_document_number_mode=@OfferDocumentNumberMode,requires_issue_date=@RequiresIssueDate,
 requires_expiry_date=@RequiresExpiryDate,is_active=@IsActive,updated_by_user_id=@UserId WHERE id=@Id",
-                    new { item.Id, item.ClientId, item.AttributeCode, item.AttributeName, item.Description, item.DataClassification, item.RequiresDocumentNumber, item.RequiresIssueDate, item.RequiresExpiryDate, item.IsActive, UserId = user.Id });
+                    new { item.Id, item.ClientId, item.AttributeCode, item.AttributeName, item.Description, item.DataClassification, item.RequiresDocumentNumber, item.DocumentNumberLabel, item.OfferDocumentNumberMode, item.RequiresIssueDate, item.RequiresExpiryDate, item.IsActive, UserId = user.Id });
         }
         catch (MySqlException exception) when (exception.Number == 1062)
         {
@@ -470,14 +478,7 @@ ORDER BY f.module_code,f.form_code,f.display_order,f.field_label;", new { Client
         try
         {
             if (item.Id == 0)
-                item.Id = await db.ExecuteScalarAsync<long>(@"INSERT INTO attachment_field_configurations
-(client_id,attachment_attribute_id,module_code,form_code,section_code,field_key,field_label,help_text,is_required,allow_multiple,minimum_file_count,maximum_file_count,
-allowed_extensions_json,allowed_mime_types_json,maximum_file_size_bytes,maximum_total_size_bytes,owner_can_view,owner_can_upload,owner_can_replace,owner_can_delete,
-requires_verification,versioning_enabled,requirement_scope,display_order,effective_from_utc,effective_until_utc,is_active,created_by_user_id,updated_by_user_id)
-VALUES (@ClientId,@AttachmentAttributeId,@ModuleCode,@FormCode,@SectionCode,@FieldKey,@FieldLabel,@HelpText,@IsRequired,@AllowMultiple,@MinimumFileCount,@MaximumFileCount,
-@AllowedExtensionsJson,@AllowedMimeTypesJson,@MaximumFileSizeBytes,@MaximumTotalSizeBytes,@OwnerCanView,@OwnerCanUpload,@OwnerCanReplace,@OwnerCanDelete,
-@RequiresVerification,@VersioningEnabled,@RequirementScope,@DisplayOrder,@EffectiveFromUtc,@EffectiveUntilUtc,@IsActive,@UserId,@UserId);
-SELECT LAST_INSERT_ID();", ConfigParameters(item, user.Id), transaction);
+                item.Id = await InsertConfigurationAsync(db, transaction, item, user.Id);
             else
                 await db.ExecuteAsync(@"UPDATE attachment_field_configurations SET client_id=@ClientId,attachment_attribute_id=@AttachmentAttributeId,module_code=@ModuleCode,
 form_code=@FormCode,section_code=@SectionCode,field_key=@FieldKey,field_label=@FieldLabel,help_text=@HelpText,is_required=@IsRequired,
@@ -495,6 +496,16 @@ effective_from_utc=@EffectiveFromUtc,effective_until_utc=@EffectiveUntilUtc,is_a
         }
         return ((await GetConfigurationsAsync(item.ClientId)).FirstOrDefault(row => row.Id == item.Id), null);
     }
+
+    private static Task<long> InsertConfigurationAsync(MySqlConnection db, MySqlTransaction transaction, AttachmentFieldConfiguration item, int userId) =>
+        db.ExecuteScalarAsync<long>(@"INSERT INTO attachment_field_configurations
+(client_id,attachment_attribute_id,module_code,form_code,section_code,field_key,field_label,help_text,is_required,allow_multiple,minimum_file_count,maximum_file_count,
+allowed_extensions_json,allowed_mime_types_json,maximum_file_size_bytes,maximum_total_size_bytes,owner_can_view,owner_can_upload,owner_can_replace,owner_can_delete,
+requires_verification,versioning_enabled,requirement_scope,display_order,effective_from_utc,effective_until_utc,is_active,created_by_user_id,updated_by_user_id)
+VALUES (@ClientId,@AttachmentAttributeId,@ModuleCode,@FormCode,@SectionCode,@FieldKey,@FieldLabel,@HelpText,@IsRequired,@AllowMultiple,@MinimumFileCount,@MaximumFileCount,
+@AllowedExtensionsJson,@AllowedMimeTypesJson,@MaximumFileSizeBytes,@MaximumTotalSizeBytes,@OwnerCanView,@OwnerCanUpload,@OwnerCanReplace,@OwnerCanDelete,
+@RequiresVerification,@VersioningEnabled,@RequirementScope,@DisplayOrder,@EffectiveFromUtc,@EffectiveUntilUtc,@IsActive,@UserId,@UserId);
+SELECT LAST_INSERT_ID();", ConfigParameters(item, userId), transaction);
 
     public async Task<IEnumerable<AttachmentStorageServer>> GetStorageServersAsync(bool includeCredential = false)
     {
@@ -1920,13 +1931,13 @@ WHERE Id=@EntityId AND CreatedByUserId=@UserId AND Status='Draft'", new { Entity
     private static bool HasAnyPermission(AuthUser user, params string[] permissions) =>
         permissions.Any(permission => user.Permissions.Contains(permission, StringComparer.OrdinalIgnoreCase));
 
-    internal string? ValidateMetadata(AttachmentFieldConfiguration config, AttachmentUploadMetadata metadata, IFormFile file)
+    internal string? ValidateMetadata(AttachmentFieldConfiguration config, AttachmentUploadMetadata metadata, IFormFile file, bool? requiresDocumentNumber = null)
     {
         if (file.Length <= 0) return "Select a non-empty file.";
         if (file.Length > config.MaximumFileSizeBytes) return $"File exceeds the configured {FormatBytes(config.MaximumFileSizeBytes)} limit.";
         if (file.Length > GlobalMaximumBytes()) return $"File exceeds the global {FormatBytes(GlobalMaximumBytes())} limit.";
         if (config.AttachmentAttributeId <= 0) return "Attachment attribute is invalid.";
-        if (config.RequiresDocumentNumber && string.IsNullOrWhiteSpace(metadata.DocumentNumber)) return "Document number is required.";
+        if ((requiresDocumentNumber ?? config.RequiresDocumentNumber) && string.IsNullOrWhiteSpace(metadata.DocumentNumber)) return "Document number is required.";
         if (config.RequiresIssueDate && !metadata.IssueDate.HasValue) return "Issue date is required.";
         if (config.RequiresExpiryDate && !metadata.ExpiryDate.HasValue) return "Expiry date is required.";
         if (metadata.ExpiryDate.HasValue && metadata.IssueDate.HasValue && metadata.ExpiryDate < metadata.IssueDate) return "Expiry date cannot be before issue date.";
@@ -2315,7 +2326,8 @@ VALUES (@AttachmentId,@ClientId,@EntityType,@EntityId,@Action,@ActorUserId,@Succ
 
     private const string ConfigurationSelect = @"SELECT f.id Id,f.client_id ClientId,COALESCE(c.Name,'Global') ClientName,
 f.attachment_attribute_id AttachmentAttributeId,a.attribute_code AttributeCode,a.attribute_name AttributeName,
-a.data_classification DataClassification,a.requires_document_number RequiresDocumentNumber,a.requires_issue_date RequiresIssueDate,
+a.data_classification DataClassification,a.requires_document_number RequiresDocumentNumber,a.document_number_label DocumentNumberLabel,
+a.offer_document_number_mode OfferDocumentNumberMode,a.requires_issue_date RequiresIssueDate,
 a.requires_expiry_date RequiresExpiryDate,
 f.module_code ModuleCode,f.form_code FormCode,f.section_code SectionCode,f.field_key FieldKey,f.field_label FieldLabel,f.help_text HelpText,
 f.is_required IsRequired,f.allow_multiple AllowMultiple,f.minimum_file_count MinimumFileCount,f.maximum_file_count MaximumFileCount,

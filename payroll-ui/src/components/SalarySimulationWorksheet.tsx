@@ -54,6 +54,8 @@ export default function SalarySimulationWorksheet({ result, employeeCode, employ
   const inputUnit = (item: SalaryWorksheetCell) => item.inputUnit || (/daily rate/i.test(item.source || '') ? 'Daily rate' : 'Monthly amount')
   if (!source || !model) return null
   const currentResult = source.result
+  const professionalTax = template && currentResult.lines.find(line => line.code === 'PT' && !line.componentId
+    && line.category === 'Deduction' && line.source !== 'Approved period adjustment')
   const payableText = source.edits.PAYABLE_DAYS
   const payableDays = payableText === undefined ? currentResult.inputs.find(item => item.name === 'PAYABLE_DAYS')?.value ?? null
     : payableText.trim() ? Number(payableText) : null
@@ -117,6 +119,7 @@ export default function SalarySimulationWorksheet({ result, employeeCode, employ
         </details>}
       </div>
       <aside className={`salary-worksheet-totals${hasPreviousResult ? ' is-stale' : ''}`} aria-label="Selected simulation totals"><strong>Totals</strong><small>{hasPreviousResult ? 'Previous amounts · recalculation or review needed' : currentResult.complete ? 'Native payroll result' : 'Calculation pending'}</small>
+        {professionalTax && <div title={professionalTax.source}><span>Professional Tax</span><b>₹{display(professionalTax.earned)}</b></div>}
         {([['Gross earnings', currentResult.gross], ['Employee deductions', currentResult.deductions], ['Employer contributions', currentResult.benefits], ['Monthly net pay', currentResult.net]] as const).map(([label, amount]) => <div key={label} className={label === 'Monthly net pay' ? 'is-net' : ''}><span>{label}</span><b>{display(amount) || 'Pending'}</b></div>)}
       </aside>
     </div>

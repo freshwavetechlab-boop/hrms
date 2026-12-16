@@ -13,6 +13,51 @@ public class PayrollSimulationTests
         ClientId = 11, TemplateId = "1", PayrollDays = 30, PresentDays = 14, PayableDays = 14, AnnualCtc = 184968,
         Snapshot = new("Template", 11, "", 184968, components.ToList(), components.Select(c => new PayrollReviewLine(c.Id)).ToList())
     };
+
+    private const string MaharashtraPtSetup = """
+        { "statutory": { "pt": true, "ptStateSlabs": [
+          { "state": "Maharashtra", "gender": "Male", "salaryFrom": "10000.01", "deductionAmount": "200", "effectiveTo": "2027-01-31" },
+          { "state": "Maharashtra", "gender": "Male", "salaryFrom": "10000.01", "deductionAmount": "300", "effectiveFrom": "2027-02-01", "effectiveTo": "2027-02-28" },
+          { "state": "Maharashtra", "gender": "Female", "salaryFrom": "25000.01", "deductionAmount": "200", "effectiveTo": "2027-01-31" }
+        ] } }
+        """;
+
+    [Theory]
+    [InlineData("2026-11", "Male", 15414, 200)]
+    [InlineData("2026-11", "Female", 15414, 0)]
+    [InlineData("2026-11", "Female", 26000, 200)]
+    [InlineData("2027-02", "Male", 15414, 300)]
+    public void ProfessionalTaxPreviewUsesEarnedGrossGenderAndEffectiveDates(string month, string gender, int gross, int deduction)
+    {
+        var request = Request(Wage((gross * 2).ToString(System.Globalization.CultureInfo.InvariantCulture)));
+        request.PayPeriod = month;
+        request.PresentDays = 15;
+        request.PayableDays = 15;
+        var result = PayRunRepository.SimulateTemplate(request);
+
+        PayRunRepository.ApplySimulationProfessionalTax(result, request, MaharashtraPtSetup, "Maharashtra", gender);
+
+        Assert.Equal(gross, result.Gross);
+        Assert.Equal(deduction, result.Deductions);
+        Assert.Equal(gross - deduction, result.Net);
+        Assert.Equal(deduction, Assert.Single(result.Lines, line => line.Code == "PT").Earned);
+    }
+
+    [Fact]
+    public void ProfessionalTaxPreviewDoesNotAddASlabOnTopOfTheTemplateDeduction()
+    {
+        var existing = Deduction() with { Code = "CUSTOM_PT", StatutoryType = "Professional Tax", Formula = "85" };
+        var request = Request(Wage("35000"), existing);
+        request.PayPeriod = "2026-11";
+        var result = PayRunRepository.SimulateTemplate(request);
+
+        PayRunRepository.ApplySimulationProfessionalTax(result, request, MaharashtraPtSetup, "Maharashtra", "Male");
+
+        Assert.True(result.Complete);
+        Assert.Equal(85, result.Deductions);
+        Assert.DoesNotContain(result.Lines, line => line.Code == "PT");
+    }
+
     [Theory]
     [InlineData("2026-01", 31)]
     [InlineData("2026-02", 28)]

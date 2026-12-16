@@ -209,6 +209,22 @@ CREATE TABLE IF NOT EXISTS payrunemployeelines (
         var templates = (await connection.QueryAsync<PayslipTemplateRow>("SELECT * FROM paysliptemplates ORDER BY Name", transaction: transaction)).ToList();
         if (templates.Count > 0) root["payslipTemplates"] = JsonSerializer.SerializeToNode(templates.Select(ToDto), JsonOptions);
 
+        await LoadProfessionalTaxSlabsAsync(connection, transaction, root);
+        return root.ToJsonString(JsonOptions);
+    }
+
+    internal static async Task<string> GetProfessionalTaxSetupJsonAsync(MySqlConnection connection, IDbTransaction? transaction)
+    {
+        var fallback = await connection.ExecuteScalarAsync<string?>("""
+            SELECT CAST(JSON_EXTRACT(SetupJson, '$.statutory') AS CHAR) FROM payrollsetups ORDER BY Id LIMIT 1
+            """, transaction: transaction);
+        var root = new JsonObject { ["statutory"] = ParseRoot(fallback ?? "{}") };
+        await LoadProfessionalTaxSlabsAsync(connection, transaction, root);
+        return root.ToJsonString(JsonOptions);
+    }
+
+    private static async Task LoadProfessionalTaxSlabsAsync(MySqlConnection connection, IDbTransaction? transaction, JsonObject root)
+    {
         var ptSlabs = (await connection.QueryAsync<ProfessionalTaxSlabDto>(@"SELECT Id id, State state, CAST(SalaryFrom AS CHAR) salaryFrom, CAST(SalaryTo AS CHAR) salaryTo, CAST(DeductionAmount AS CHAR) deductionAmount, DATE_FORMAT(EffectiveFrom,'%Y-%m-%d') effectiveFrom, DATE_FORMAT(EffectiveTo,'%Y-%m-%d') effectiveTo, Gender gender, Notes notes, Active active FROM professionaltaxslabs ORDER BY State, SalaryFrom, Id", transaction: transaction)).ToList();
         if (ptSlabs.Count > 0)
         {
@@ -216,8 +232,6 @@ CREATE TABLE IF NOT EXISTS payrunemployeelines (
             statutory["ptStateSlabs"] = JsonSerializer.SerializeToNode(ptSlabs, JsonOptions);
             root["statutory"] = statutory;
         }
-
-        return root.ToJsonString(JsonOptions);
     }
 
     internal static async Task SaveSelectedClientSetupJsonAsync(MySqlConnection connection, MySqlTransaction transaction, int clientId, JsonObject before, JsonObject after,bool singleStructureAppendOnly=false)

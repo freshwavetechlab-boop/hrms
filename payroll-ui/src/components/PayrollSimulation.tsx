@@ -66,6 +66,8 @@ function TemplatePayrollSimulation({ template, components, clients, fixedClientI
   const [postingSite, setPostingSite] = useState<number>()
   const templateIds = new Set(template.lines.map(line => String(line.componentId)))
   const usesHardship = components.some(c => templateIds.has(String(c.id)) && c.code.toUpperCase() === 'HARDSHIP_RATE')
+  const templateHasPt = components.some(c => templateIds.has(String(c.id)) && c.category === 'Deduction'
+    && (['PT', 'PT_LWF_WC'].includes(c.code.toUpperCase()) || c.statutoryType === 'Professional Tax'))
   const locationContext = useLocationSimulationContext(sourceScenario && !usesHardship ? undefined : clientId, template.id ? String(template.id) : undefined, sourceScenario ? [] : locationBindings, [...templateIds])
   const initialEdits = (): Record<string, string> => {
     const annualCtc = sourceScenario ? String(sourceScenario.annualCtc) : template.annualCtc.trim()
@@ -130,14 +132,19 @@ function TemplatePayrollSimulation({ template, components, clients, fixedClientI
   const snapshot = sourceScenario ? { ...sourceScenario.snapshot, lines: sourceScenario.snapshot.lines.map(line => Object.hasOwn(rules, line.componentId) ? { ...line, value: '', calculationType: 'Formula', formula: rules[line.componentId] } : line) } : undefined
   const usesCategory = categoryRules.length > 0 || usesEmployeeCategoryFormula(draft, components) || locationContext.usesSkillCategory
   const skillCategory = usesCategory ? edits.SKILL_CATEGORY || undefined : undefined
-  const key = JSON.stringify({ clientId, month, skillCategory, payrollDays: requestedDays, presentDays: requestedPresent, payableDays: requestedPayable, edits, draft, components, snapshot, retry, locationRows, workLocationId, locationBindings, locationRulesRevision: locationContext.revision, managed })
+  const ptStates = [...new Set(locationContext.locations.map(location => location.state?.trim()).filter(Boolean))].sort()
+  const showPtInputs = !sourceScenario && !templateHasPt && ptStates.length > 0
+  const ptState = showPtInputs ? edits.PT_STATE || (ptStates.length === 1 ? ptStates[0] : '') : ''
+  const ptGender = showPtInputs ? edits.PT_GENDER : ''
+  const professionalTax = ptState && ptGender ? { state: ptState, gender: ptGender } : undefined
+  const key = JSON.stringify({ clientId, month, skillCategory, payrollDays: requestedDays, presentDays: requestedPresent, payableDays: requestedPayable, edits, draft, components, snapshot, retry, locationRows, workLocationId, locationBindings, locationRulesRevision: locationContext.revision, managed, professionalTax })
   const responseCurrent = state.key === key, current = responseCurrent && !state.error, result = state.scope === scope ? state.result : null
   useEffect(() => {
     if (!valid || !clientId || invalidPfSplit) { setLoading(false); return }
     let active = true
     setLoading(true)
     const timer = window.setTimeout(() => {
-      void simulateSalary({ mode: 'Template', clientId, template: draft, components, skillCategory,
+      void simulateSalary({ mode: 'Template', clientId, template: draft, components, skillCategory, professionalTax,
         ...(snapshot ? { snapshot, reviewedExtraDutyUnits: sourceScenario?.reviewedExtraDutyUnits } : {}), payPeriod: month,
         payrollDays: requestedDays, presentDays: requestedPresent, payableDays: requestedPayable, pfPayableDaysBeforeChange: pfSplit?.before, annualCtc: annual, amountOverrides: overrides,
         workLocationId, ...(managed && locationPrepared.valid ? { locationInputs: locationPrepared.inputs } : {}), ...(!sourceScenario && locationBindings ? { locationBindings } : {}) }).then(response => {
@@ -169,10 +176,14 @@ function TemplatePayrollSimulation({ template, components, clients, fixedClientI
   return <Modal open title={`Payroll worksheet · ${template.name}`} width={1400} zIndex={1600} className="payroll-simulation salary-form-controls salary-worksheet-modal" onCancel={onClose} footer={<><SalarySimulationPayslipPreview mode="Template" design={payslipDesign} result={result} template={draft} components={components} clientId={clientId} clientName={clients.find(client => client.id === clientId)?.name || ''} month={month} current={current && valid} loading={loading} employeeCode={edits.SCENARIO_EMPLOYEE_CODE || 'EMPLOYEE-001'} employeeName={edits.SCENARIO_EMPLOYEE_NAME || 'Template scenario'} /><Button onClick={onClose}>Close</Button></>}>
     <div className="simulation-run"><Tag color="purple">Template draft · what-if only</Tag>{onEmployeeMode && <Button onClick={event => { event.currentTarget.blur(); onEmployeeMode() }}>Use employee & saved attendance</Button>}<Button onClick={() => { setEdits(initialEdits()); setRules({}); setPostingSite(undefined); setLocationRows(undefined); setRetry(value => value + 1) }}>Reset worksheet</Button></div>
     <div className="payroll-simulation-controls">
-      {!fixedClientId && <label className="simulation-field">Client<Select aria-label="Simulation client" value={clientId} {...clientSelectProps(clients.filter(client => !ids.length || ids.includes(client.id)).map(clientChoice))} onChange={value => { setClientId(value); setPostingSite(undefined); setLocationRows(undefined); setEdits(current => ({ ...current, SKILL_CATEGORY: '', [pfBeforeChangeInput]: '' })) }} /></label>}
+      {!fixedClientId && <label className="simulation-field">Client<Select aria-label="Simulation client" value={clientId} {...clientSelectProps(clients.filter(client => !ids.length || ids.includes(client.id)).map(clientChoice))} onChange={value => { setClientId(value); setPostingSite(undefined); setLocationRows(undefined); setEdits(current => ({ ...current, SKILL_CATEGORY: '', PT_STATE: '', PT_GENDER: '', [pfBeforeChangeInput]: '' })) }} /></label>}
       <label className="simulation-field">Pay month<input aria-label="Template simulation month" type="month" value={month} onChange={event => changeMonth(event.target.value)} /><small>{calendarDays ?? '—'} calendar days · clear the divisor to use the attendance cycle or saved scenario</small></label>
       {usesCategory && <SimulationCategorySelect clientId={clientId} value={skillCategory} policyCategories={categoryRules.map(rule => rule.category)} onChange={value => editInput('SKILL_CATEGORY', value)} />}
       {choosePosting && <HardshipPostingSelect locations={locationContext.locations} value={workLocationId} onChange={setPostingSite} />}
+      {showPtInputs && <>
+        <label className="simulation-field">PT state<Select aria-label="Professional Tax state" value={ptState || undefined} placeholder="Choose work state" options={ptStates.map(state => ({ value: state, label: state }))} onChange={value => editInput('PT_STATE', value)} /></label>
+        <label className="simulation-field">PT gender<Select aria-label="Professional Tax gender" allowClear value={ptGender || undefined} placeholder="Choose to preview PT" options={['Male', 'Female', 'Other'].map(gender => ({ value: gender, label: gender }))} onChange={value => editInput('PT_GENDER', value || '')} /></label>
+      </>}
       <div className="simulation-field"><span>Template</span><b>{template.name}</b></div>
     </div>
     {managed && <LocationSimulationControls locations={locationContext.locations} rows={locationRows || []} onChange={setLocationRows} payrollDays={days} loading={locationContext.loading} error={locationContext.error} onRetry={locationContext.reload} defaultPresentDays={present} defaultPayableDays={payable} />}

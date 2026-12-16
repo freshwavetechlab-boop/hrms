@@ -1028,7 +1028,7 @@ AND NOT EXISTS (
             throw new InvalidOperationException("Location allocations span different work states. Review an explicit monthly or source-part Professional Tax component instead of choosing one state implicitly.");
         if (!isSkipped && !hasProfessionalTaxLine)
         {
-            var professionalTax = CalculateProfessionalTax(employee, setup, grossPay, payPeriod);
+            var professionalTax = CalculateProfessionalTax(employee, setup.ProfessionalTax, grossPay, payPeriod);
             if (professionalTax > 0)
             {
                 deductions += professionalTax;
@@ -1556,9 +1556,9 @@ AND NOT EXISTS (
         return 0;
     }
 
-    private static decimal CalculateProfessionalTax(PayRunSourceEmployee employee, PayrollSetupData setup, decimal baseAmount, string payPeriod)
+    private static decimal CalculateProfessionalTax(PayRunSourceEmployee employee, ProfessionalTaxSetup setup, decimal baseAmount, string payPeriod)
     {
-        if (!setup.ProfessionalTax.Enabled || baseAmount <= 0) return 0;
+        if (!setup.Enabled || baseAmount <= 0) return 0;
         var slab = ApplicableProfessionalTaxSlabs(employee,setup,payPeriod)
             .Where(row => baseAmount >= row.SalaryFrom && (row.SalaryTo is null || baseAmount <= row.SalaryTo.Value))
             .OrderByDescending(row => row.SalaryFrom)
@@ -1567,14 +1567,14 @@ AND NOT EXISTS (
         return slab is null ? 0 : Math.Max(0, decimal.Round(slab.DeductionAmount, 2));
     }
 
-    private static IEnumerable<ProfessionalTaxSlab> ApplicableProfessionalTaxSlabs(PayRunSourceEmployee employee,PayrollSetupData setup,string payPeriod)
+    private static IEnumerable<ProfessionalTaxSlab> ApplicableProfessionalTaxSlabs(PayRunSourceEmployee employee,ProfessionalTaxSetup setup,string payPeriod)
     {
-        if(!setup.ProfessionalTax.Enabled)return [];
-        var state = FirstText(employee.PersonalState, employee.WorkState, setup.ProfessionalTax.DefaultState);
+        if(!setup.Enabled)return [];
+        var state = FirstText(employee.PersonalState, employee.WorkState, setup.DefaultState);
         if (string.IsNullOrWhiteSpace(state)) return [];
         var gender = FirstText(employee.Gender, "All");
         var payDate = DateTime.TryParse($"{payPeriod}-01", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed) ? parsed.Date : DateTime.Today;
-        return setup.ProfessionalTax.Slabs
+        return setup.Slabs
             .Where(row => row.Active)
             .Where(row => row.State.Equals(state, StringComparison.OrdinalIgnoreCase))
             .Where(row => row.Gender.Equals("All", StringComparison.OrdinalIgnoreCase) || row.Gender.Equals(gender, StringComparison.OrdinalIgnoreCase))

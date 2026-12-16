@@ -31,7 +31,8 @@ public sealed partial class RecruitmentDocumentCollectionRepository
         // A new mail draft may use today's CV default. A previously issued link
         // keeps its original saved requirements on retry.
         return previous.All(requirement => selections.Any(selection => selection.FieldConfigurationId == requirement.FieldConfigurationId
-                && (selection.Required == requirement.Required || resumeIds.Contains(selection.FieldConfigurationId))))
+                && (selection.Required == requirement.Required || resumeIds.Contains(selection.FieldConfigurationId))
+                && (requirement.DocumentNumberMode is null || selection.DocumentNumberMode is null || selection.DocumentNumberMode == requirement.DocumentNumberMode)))
             && selections.Where(selection => !previousIds.Contains(selection.FieldConfigurationId))
                 .All(selection => resumeIds.Contains(selection.FieldConfigurationId));
     }

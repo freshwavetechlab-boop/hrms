@@ -516,3 +516,10 @@
 .recruitment-q-hiring-type .ant-radio-button-wrapper-disabled {
   opacity: .6;
 }
+.recruitment-q-offer-delivery-preview .ant-modal-body { max-height: min(680px, 72dvh); overflow: auto; }
+.recruitment-q-preview-email { padding: 16px; border: 1px solid #e4deef; border-radius: 12px; background: #fff; overflow-wrap: anywhere; }
+.recruitment-q-preview-email dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 12px; margin: 0; padding-bottom: 12px; border-bottom: 1px solid #e4deef; }
+.recruitment-q-preview-email dt { font-weight: 650; }
+.recruitment-q-preview-email dd { margin: 0; }
+.recruitment-q-preview-email-body { padding: 10px 0; }
+.recruitment-q-preview-email-body a { color: #4d37a8; text-decoration: underline; }

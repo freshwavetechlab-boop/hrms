@@ -2003,7 +2003,7 @@ app.MapDelete("/api/recruitment/open-positions/{id:long}", async (RecruitmentRep
 });
 RecruitmentDocumentEndpoints.Map(app, CurrentUser);
 CommunicationMailboxEndpoints.Map(app, CurrentUser);
-RecruitmentDocumentCollectionEndpoints.Map(app);
+RecruitmentDocumentCollectionEndpoints.Map(app, FinishPublicCandidateActionAsync);
 app.MapPost("/api/recruitment/candidates", async (RecruitmentTalentRepository repository, SaveRecruitmentCandidate request, HttpContext context) =>
 {
     if (!HasPermission(context, "recruitment.manage") && !HasPermission(context, "settings.manage")) return Results.StatusCode(403);
@@ -2593,7 +2593,18 @@ app.MapPost("/api/recruitment/offers/{id:long}/status", async (RecruitmentTalent
             }
         }
         await pipelineActions.ExecuteAsync(row.ApplicationId, "OnEntry", user, row.PipelineStageInstanceId, suppressNotifications: manualOfferDelivery);
-        (candidateAction, _) = await candidateActions.EnsureForCurrentStageAsync(row.ApplicationId, user);
+        if (manualOfferDelivery) (candidateAction, _) = await candidateActions.EnsureForCurrentStageAsync(row.ApplicationId, user);
+        else
+        {
+            (candidateAction, _) = await candidateActions.EnsureForOfferResponseAsync(row.ApplicationId, row.Id, user);
+            if (candidateAction is null && includeDeliveryDetails)
+            {
+                await EnsureRecruitmentApplicationAutomationAsync(row.ApplicationId, user, pipelines, pipelineActions, candidateActions);
+                var (session, linkError) = await candidateActions.EnsureForOfferResponseAsync(row.ApplicationId, row.Id, user);
+                if (session is null) return Results.BadRequest(new { error = linkError });
+                candidateAction = session;
+            }
+        }
     }
     if (row?.Status is "Accepted" or "Rejected" or "Withdrawn")
         row.PipelineTransitionMessage = await ApplyRecruitmentDecisionAsync(row.ApplicationId, row.Status, user, pipelines, pipelineActions, candidateActions, hiringCases);
@@ -3199,11 +3210,15 @@ app.MapPut("/api/public/recruitment/actions/{token}/values", async (RecruitmentC
     var (ok, error) = await repository.SaveValuesAsync(token, request);
     return ok ? Results.NoContent() : Results.BadRequest(new { error });
 });
-app.MapGet("/api/public/recruitment/actions/{token}/fields/{fieldId:long}/options", async (RecruitmentCandidateActionRepository actions, string token, long fieldId, string? search) =>
-    Results.Ok(await actions.ResolveLookupAsync(token, fieldId, search ?? "")));
-app.MapPost("/api/public/recruitment/actions/{token}/files/{fieldId:long}", async (RecruitmentCandidateActionRepository actions, AttachmentRepository attachments, string token, long fieldId, [FromForm] PublicFormAttachmentUploadRequest request, HttpContext context) =>
+app.MapGet("/api/public/recruitment/actions/{token}/fields/{fieldId:long}/options", async (RecruitmentCandidateActionRepository actions, RecruitmentDocumentCollectionRepository documents, string token, long fieldId, string? search) =>
+{
+    if (RecruitmentDocumentCollectionRepository.IsCombinedOfferLink(token)) token = await documents.ResolveOfferActionTokenAsync(token, actions) ?? "";
+    return Results.Ok(await actions.ResolveLookupAsync(token, fieldId, search ?? ""));
+});
+app.MapPost("/api/public/recruitment/actions/{token}/files/{fieldId:long}", async (RecruitmentCandidateActionRepository actions, RecruitmentDocumentCollectionRepository documents, AttachmentRepository attachments, string token, long fieldId, [FromForm] PublicFormAttachmentUploadRequest request, HttpContext context) =>
 {
     if (request.File is null || request.File.Length == 0) return Results.BadRequest(new { error = "Select a non-empty file." });
+    if (RecruitmentDocumentCollectionRepository.IsCombinedOfferLink(token)) token = await documents.ResolveOfferActionTokenAsync(token, actions) ?? "";
     var (authorization, authorizationError) = await actions.AuthorizeUploadAsync(token, fieldId);
     if (authorization is null) return Results.BadRequest(new { error = authorizationError });
     var externalUser = new AuthUser { Id = 0, ClientId = authorization.ClientId, IsActive = true, DisplayName = "External candidate", Permissions = ["attachment.recruitment.upload"] };
@@ -3220,33 +3235,24 @@ app.MapPost("/api/public/recruitment/actions/{token}/files/{fieldId:long}", asyn
     await actions.LinkAttachmentAsync(token, fieldId, attachment.Id, attachment.PublicId);
     return Results.Ok(new { fieldId, attachmentPublicId = attachment.PublicId, attachment.OriginalFileName, attachment.FileSizeBytes, attachment.UploadedAtUtc });
 }).DisableAntiforgery().WithMetadata(new RequestSizeLimitAttribute(30L * 1024 * 1024));
-app.MapPost("/api/public/recruitment/actions/{token}", async (RecruitmentCandidateActionRepository repository, RecruitmentTalentRepository talent, RecruitmentPipelineRepository pipelines, RecruitmentPipelineActionService pipelineActions, RecruitmentCaseRepository hiringCases, RecruitmentLifecycleNotificationService lifecycleNotifications, string token, CompletePublicCandidateActionRequest request, HttpContext context) =>
+app.MapPost("/api/public/recruitment/actions/{token}", async (RecruitmentCandidateActionRepository repository, RecruitmentDocumentCollectionRepository documents, string token, CompletePublicCandidateActionRequest request, HttpContext context) =>
 {
+    if (RecruitmentDocumentCollectionRepository.IsCombinedOfferLink(token))
+    {
+        if (request.Decision is not ("Rejected" or "Negotiation"))
+            return Results.BadRequest(new { error = "Use Submit documents and accept offer to accept this offer." });
+        token = await documents.ResolveOfferActionTokenAsync(token, repository) ?? "";
+    }
     var (row, error) = await repository.CompleteAsync(token, request, context.Connection.RemoteIpAddress?.ToString() ?? "", context.Request.Headers.UserAgent.ToString());
     if (row is null) return Results.BadRequest(new { error });
-    var systemUser = new AuthUser { Id = 0, ClientId = null, IsActive = true, DisplayName = "External candidate portal" };
-    if (row.Status.Equals("NEGOTIATION_REQUESTED", StringComparison.OrdinalIgnoreCase))
-        await talent.ApplyNegotiationSlaExtensionForApplicationAsync(row.ApplicationId, request.Remarks, systemUser);
-    if (row?.ShouldResumePipeline == true)
-    {
-        var submissionActions = await pipelineActions.ExecuteAsync(row.ApplicationId, "OnSubmission", systemUser, row.PipelineStageInstanceId);
-        if (request.Decision.Trim().Equals("Accepted", StringComparison.OrdinalIgnoreCase)
-            || request.Decision.Trim().Equals("Rejected", StringComparison.OrdinalIgnoreCase))
-            await ApplyRecruitmentDecisionAsync(row.ApplicationId, request.Decision, systemUser, pipelines, pipelineActions, repository, hiringCases, row.PipelineStageInstanceId);
-        else if (string.IsNullOrWhiteSpace(request.Decision) && !submissionActions.HasBlockingFailure)
-        {
-            var transitionMessage = await ApplyRecruitmentDecisionAsync(row.ApplicationId, "Submitted", systemUser, pipelines, pipelineActions, repository, hiringCases, row.PipelineStageInstanceId);
-            if (!string.IsNullOrWhiteSpace(transitionMessage)) row.Message = $"{row.Message} {transitionMessage}";
-        }
-    }
-    if (row!.Status is "NEGOTIATION_REQUESTED" or "ACCEPTED" or "REJECTED")
-        await lifecycleNotifications.QueueOfferMilestoneForApplicationAsync(row.ApplicationId,
-            row.Status == "NEGOTIATION_REQUESTED" ? "Negotiation" : row.Status == "ACCEPTED" ? "Accepted" : "Rejected", systemUser);
-    if (row.Status == "ACCEPTED") await talent.TryRequestAcceptedFinalOfferForApplicationAsync(row.ApplicationId,systemUser);
+    await FinishPublicCandidateActionAsync(row, request, context);
     return Results.Ok(row);
 });
-app.MapGet("/api/public/recruitment/actions/{token}/offer-document", async (RecruitmentCandidateActionRepository actions, AttachmentRepository attachments, AttachmentStorageService storage, string token, HttpContext context) =>
+app.MapGet("/api/public/recruitment/actions/{token}/offer-document", async (RecruitmentCandidateActionRepository actions, RecruitmentDocumentCollectionRepository documents, AttachmentRepository attachments, AttachmentStorageService storage, string token, HttpContext context) =>
 {
+    if (RecruitmentDocumentCollectionRepository.IsCombinedOfferLink(token)) token = await documents.ResolveOfferActionTokenAsync(token, actions) ?? "";
+    context.Response.Headers.CacheControl = "no-store, private";
+    context.Response.Headers["Referrer-Policy"] = "no-referrer";
     var document = await actions.GetOfferDocumentAsync(token);
     if (!document.PublicId.HasValue) return Results.NotFound();
     var externalUser = new AuthUser { Id = 0, ClientId = document.ClientId, IsActive = true, DisplayName = "External candidate", Permissions = ["attachment.recruitment.view"] };
@@ -6022,6 +6028,35 @@ static bool CanAccessClient(HttpContext context, int clientId)
 {
     var user = CurrentUser(context);
     return !user.ClientId.HasValue || user.ClientId.Value == clientId;
+}
+
+static async Task FinishPublicCandidateActionAsync(PublicCandidateActionResult row, CompletePublicCandidateActionRequest request, HttpContext context)
+{
+    var repository = context.RequestServices.GetRequiredService<RecruitmentCandidateActionRepository>();
+    var talent = context.RequestServices.GetRequiredService<RecruitmentTalentRepository>();
+    var pipelines = context.RequestServices.GetRequiredService<RecruitmentPipelineRepository>();
+    var pipelineActions = context.RequestServices.GetRequiredService<RecruitmentPipelineActionService>();
+    var hiringCases = context.RequestServices.GetRequiredService<RecruitmentCaseRepository>();
+    var lifecycleNotifications = context.RequestServices.GetRequiredService<RecruitmentLifecycleNotificationService>();
+    var systemUser = new AuthUser { Id = 0, ClientId = null, IsActive = true, DisplayName = "External candidate portal" };
+    if (row.Status.Equals("NEGOTIATION_REQUESTED", StringComparison.OrdinalIgnoreCase))
+        await talent.ApplyNegotiationSlaExtensionForApplicationAsync(row.ApplicationId, request.Remarks, systemUser);
+    if (row.ShouldResumePipeline)
+    {
+        var submissionActions = await pipelineActions.ExecuteAsync(row.ApplicationId, "OnSubmission", systemUser, row.PipelineStageInstanceId);
+        if (request.Decision.Trim().Equals("Accepted", StringComparison.OrdinalIgnoreCase)
+            || request.Decision.Trim().Equals("Rejected", StringComparison.OrdinalIgnoreCase))
+            await ApplyRecruitmentDecisionAsync(row.ApplicationId, request.Decision, systemUser, pipelines, pipelineActions, repository, hiringCases, row.PipelineStageInstanceId);
+        else if (string.IsNullOrWhiteSpace(request.Decision) && !submissionActions.HasBlockingFailure)
+        {
+            var transitionMessage = await ApplyRecruitmentDecisionAsync(row.ApplicationId, "Submitted", systemUser, pipelines, pipelineActions, repository, hiringCases, row.PipelineStageInstanceId);
+            if (!string.IsNullOrWhiteSpace(transitionMessage)) row.Message = $"{row.Message} {transitionMessage}";
+        }
+    }
+    if (row.Status is "NEGOTIATION_REQUESTED" or "ACCEPTED" or "REJECTED")
+        await lifecycleNotifications.QueueOfferMilestoneForApplicationAsync(row.ApplicationId,
+            row.Status == "NEGOTIATION_REQUESTED" ? "Negotiation" : row.Status == "ACCEPTED" ? "Accepted" : "Rejected", systemUser);
+    if (row.Status == "ACCEPTED") await talent.TryRequestAcceptedFinalOfferForApplicationAsync(row.ApplicationId,systemUser);
 }
 
 static async Task<string> ApplyRecruitmentDecisionAsync(long applicationId, string decision, AuthUser user,

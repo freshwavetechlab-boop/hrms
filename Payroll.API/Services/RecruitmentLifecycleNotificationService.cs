@@ -210,27 +210,9 @@ WHERE offerRow.Id=@Id", new { Id = offerId });
         var candidateRecipient = rule.SendToCandidate && ValidEmail(context.CandidateEmail) ? new[] { context.CandidateEmail.Trim() } : [];
         var eventKey = $"OFFER_{status.ToUpperInvariant().Replace(' ', '_')}:{context.Id}";
         var portalUrl = await CandidateActionUrlAsync(db, context.ClientId, candidateActionToken);
-        var tokens = new Dictionary<string, string>
-        {
-            ["candidateName"] = context.CandidateName,
-            ["candidateFirstName"] = context.CandidateFirstName,
-            ["candidateCode"] = context.CandidateCode,
-            ["recipientEmail"] = context.CandidateEmail,
-            ["positionTitle"] = context.PositionTitle,
-            ["offerNumber"] = context.OfferNumber,
-            ["currency"] = context.Currency,
-            ["offeredCtc"] = context.OfferedCtc.ToString("N0"),
-            ["proposedJoiningDate"] = context.ProposedJoiningDate.ToString("dd MMM yyyy"),
-            ["joiningDate"] = context.ProposedJoiningDate.ToString("dd MMM yyyy"),
-            ["clientName"] = context.ClientName,
-            ["workLocation"] = context.WorkLocation,
-            ["organizationName"] = context.OrganizationName,
-            ["candidateActionUrl"] = portalUrl,
-            ["status"] = status
-        };
+        var tokens = OfferTokens(context, status, portalUrl);
         var candidateCompose = triggerCode == "OFFER_RELEASED" ? CommunicationRepository.NormalizeOfferCompose(compose) : null;
-        var candidateBody = Render(candidateCompose?.Body ?? rule.CandidateBodyTemplate, tokens);
-        if (candidateCompose is not null) candidateBody = EnsureOfferReviewLink(candidateBody, portalUrl);
+        var candidateBody = OfferCandidateBody(candidateCompose, rule, tokens, portalUrl);
         var candidateAlreadyReserved = triggerCode == "OFFER_RELEASED" && candidateRecipient.Length > 0
             && await db.ExecuteScalarAsync<int>(@"SELECT COUNT(*) FROM recruitment_lifecycle_notification_deliveries
 WHERE EventKey=@EventKey AND RecipientEmail=@Email", new { EventKey = eventKey + ":CANDIDATE", Email = candidateRecipient[0] }) > 0;
@@ -243,9 +225,16 @@ WHERE EventKey=@EventKey AND RecipientEmail=@Email", new { EventKey = eventKey +
             var token = await documentCollections.EnsureLinkAsync(db, tx, context.ClientId, context.CandidateId,
                 context.CandidateEmail, actor.Id, offerId: context.Id, applicationId: context.ApplicationId,
                 documentRequests: documentRequests);
-            var uploadUrl = RecruitmentDocumentCollectionMail.BuildUploadUrl(configuration, token);
+            var combined = !string.IsNullOrWhiteSpace(candidateActionToken);
+            var uploadUrl = RecruitmentDocumentCollectionMail.BuildUploadUrl(configuration,
+                combined ? documentCollections.CombineOfferLink(token, candidateActionToken, context.Id) : token);
             await tx.CommitAsync();
-            candidateBody = RecruitmentDocumentCollectionMail.AppendUploadLink(candidateBody, uploadUrl);
+            if (combined)
+            {
+                var offerTokens = OfferTokens(context, status, RecruitmentDocumentCollectionMail.OfferLinkPlaceholder);
+                candidateBody = RecruitmentDocumentCollectionMail.AppendCombinedOfferLink(Render(candidateCompose?.Body ?? rule.CandidateBodyTemplate, offerTokens), uploadUrl);
+            }
+            else candidateBody = RecruitmentDocumentCollectionMail.AppendUploadLink(candidateBody, uploadUrl);
         }
         var subject = Render(rule.SubjectTemplate, tokens);
         if (!candidateAlreadyReserved)
@@ -366,6 +355,32 @@ WHERE positionRow.Id=@PositionId", new { PositionId = positionId }));
 WHERE ClientId=@ClientId AND RecruitmentEnabled=TRUE AND EnableCandidatePortal=TRUE AND IsActive=TRUE LIMIT 1", new { ClientId = clientId });
         var baseUrl = publicPortalUrls.ResolveBaseUrl(configured);
         return baseUrl.Length == 0 ? "" : $"{baseUrl}/candidate-action/{Uri.EscapeDataString(token)}";
+    }
+
+    private static Dictionary<string, string> OfferTokens(OfferContext context, string status, string portalUrl) => new()
+    {
+        ["candidateName"] = context.CandidateName,
+        ["candidateFirstName"] = context.CandidateFirstName,
+        ["candidateCode"] = context.CandidateCode,
+        ["recipientEmail"] = context.CandidateEmail,
+        ["positionTitle"] = context.PositionTitle,
+        ["offerNumber"] = context.OfferNumber,
+        ["currency"] = context.Currency,
+        ["offeredCtc"] = context.OfferedCtc.ToString("N0"),
+        ["proposedJoiningDate"] = context.ProposedJoiningDate.ToString("dd MMM yyyy"),
+        ["joiningDate"] = context.ProposedJoiningDate.ToString("dd MMM yyyy"),
+        ["clientName"] = context.ClientName,
+        ["workLocation"] = context.WorkLocation,
+        ["organizationName"] = context.OrganizationName,
+        ["candidateActionUrl"] = portalUrl,
+        ["status"] = status
+    };
+
+    private static string OfferCandidateBody(RecruitmentOfferMailCompose? compose, RecruitmentLifecycleNotificationRule rule,
+        IReadOnlyDictionary<string, string> tokens, string portalUrl)
+    {
+        var body = Render(compose?.Body ?? rule.CandidateBodyTemplate, tokens);
+        return compose is null ? body : EnsureOfferReviewLink(body, portalUrl);
     }
 
     private static bool ValidEmail(string? value) => System.Net.Mail.MailAddress.TryCreate((value ?? "").Trim(), out _);

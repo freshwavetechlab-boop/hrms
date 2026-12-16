@@ -120,7 +120,7 @@ export default function RecruitmentOfferMail({ clientId, ids, retryFailed, resen
       onPreviewLocked={file => setPreviewItem(readyItems.find(item => String(item.rosterId) === file.id) || null)} />
     <Alert type="info" showIcon message={<>Added below your message · <strong>Upload joining documents</strong></>}
       description="Each candidate receives their own secure upload link in the email. No login is required." />
-    {!resend && <OfferDocumentRequestFields fields={documents.fields} value={documents.documentRequests} onChange={documents.setDocumentRequests} loading={documents.loading} error={documents.error} disabled={busy || locked} onRetry={documents.refresh} />}</>}
+    {!resend && <OfferDocumentRequestFields fields={documents.fields} value={documents.documentRequests} onChange={documents.setDocumentRequests} loading={documents.loading} error={documents.error} disabled={busy || locked} onRetry={documents.refresh} onAdd={documents.add} />}</>}
     <div className="offer-mail-recipient-region"><OfferMailTable rows={items} loading={loading} onConversation={setConversationId} /></div>
   </Drawer>
     <Drawer title="Offer preview" className={quick ? 'recruitment-q-editor-drawer' : undefined} open={!!previewItem} width="min(1050px, 98vw)" onClose={() => setPreviewItem(null)}>

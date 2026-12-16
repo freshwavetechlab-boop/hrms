@@ -12,6 +12,8 @@ public class AttachmentAttribute
     public string Description { get; set; } = string.Empty;
     public string DataClassification { get; set; } = "Internal";
     public bool RequiresDocumentNumber { get; set; }
+    public string? DocumentNumberLabel { get; set; }
+    public string? OfferDocumentNumberMode { get; set; }
     public bool RequiresIssueDate { get; set; }
     public bool RequiresExpiryDate { get; set; }
     public bool IsActive { get; set; } = true;
@@ -31,6 +33,8 @@ public class AttachmentFieldConfiguration
     public string AttributeName { get; set; } = string.Empty;
     public string DataClassification { get; set; } = "Internal";
     public bool RequiresDocumentNumber { get; set; }
+    public string? DocumentNumberLabel { get; set; }
+    public string? OfferDocumentNumberMode { get; set; }
     public bool RequiresIssueDate { get; set; }
     public bool RequiresExpiryDate { get; set; }
     public string ModuleCode { get; set; } = "EMPLOYEE";

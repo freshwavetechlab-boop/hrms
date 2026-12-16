@@ -43,4 +43,16 @@ public sealed class RecruitmentDocumentCollectionMailTests
         Assert.Contains("Already submitted", body);
         Assert.Throws<InvalidOperationException>(() => RecruitmentDocumentCollectionMail.AppendUploadLink("", "javascript:alert(1)"));
     }
+
+    [Fact]
+    public void Combined_mail_replaces_the_separate_offer_and_document_links()
+    {
+        var template = $"<p>Offer attached.</p><a class='offer' href='{RecruitmentDocumentCollectionMail.OfferLinkPlaceholder}'>Review and respond</a>"
+            + "<p><a href=\"https://example.invalid/candidate-documents/old\">Upload joining documents</a></p>";
+        var body = RecruitmentDocumentCollectionMail.AppendCombinedOfferLink(template, "https://example.invalid/candidate-documents/combined");
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(body, "href="));
+        Assert.Contains("href=\"https://example.invalid/candidate-documents/combined\"", body);
+        Assert.Contains("Offer attached.", body);
+        Assert.DoesNotContain("/old", body);
+    }
 }

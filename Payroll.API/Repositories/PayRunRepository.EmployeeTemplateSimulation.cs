@@ -28,7 +28,7 @@ ORDER BY EmployeeCode,Id", new { ClientId = clientId, Search = text, Pattern = "
         return new(rows, total);
     }
 
-    // Calculate the draft and applicable PF policy with temporary employee inputs.
+    // Calculate the draft and applicable PF and PT rules with temporary employee inputs.
     // The actual salary assignment, projected taxes and adjustments are separate.
     public async Task<PayrollSimulationResult> SimulateEmployeeTemplateAsync(PayrollSimulationRequest request, CancellationToken token)
     {
@@ -263,7 +263,8 @@ ORDER BY EffectiveFrom DESC,Id DESC LIMIT 1", new { EmployeeId = employee.Id, Pe
             PolicyValidationError = attendanceError,
             Explanation = "Selected-template what-if only. " + DescribeAttendanceInput(usableAttendance, request).Explanation
         };
-        result.Coverage = "Selected salary template and effective-dated PF calculated with temporary inputs. Projected TDS and approved adjustments require Saved employee payroll.";
+        await AddSimulationProfessionalTaxAsync(db, tx, result, request, employee.Id, setupJson);
+        result.Coverage = "Selected salary template, effective-dated PF and Professional Tax calculated with temporary inputs. Projected TDS and approved adjustments require Saved employee payroll.";
         if (!employee.IsActive) result.Issues.Add(new("Info", "Employee", "This Employee Master record is inactive; it is available for a temporary what-if only.", "Actual payroll retains its employment eligibility checks."));
         await tx.RollbackAsync(token);
         return result;
