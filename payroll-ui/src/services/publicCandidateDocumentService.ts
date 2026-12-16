@@ -1,6 +1,7 @@
 import { apiUrl } from './apiClient'
 import { readHttpErrorText } from '../utils/httpErrorMessage'
 import type { PublicCandidateActionContext, PublicFormValue } from '../types/recruitmentOrchestration'
+import type { JoiningHeaders } from './joiningOfferService'
 
 export type CandidateDocumentRequirement = {
   id: string
@@ -42,7 +43,7 @@ async function request<T>(token: string, init: RequestInit, signal?: AbortSignal
     const response = await fetch(apiUrl(`${root}/${encodeURIComponent(token)}`), {
       ...init, credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer',
       signal: signal ? AbortSignal.any([signal, timeout.signal]) : timeout.signal,
-      headers: { Accept: 'application/json' },
+      headers: { Accept: 'application/json', ...init.headers },
     })
     const text = await response.text()
     let body: T | null = null
@@ -57,12 +58,13 @@ async function request<T>(token: string, init: RequestInit, signal?: AbortSignal
   } finally { window.clearTimeout(timer) }
 }
 
-export const getCandidateDocumentRequest = (token: string, signal?: AbortSignal) => request<CandidateDocumentRequest>(token, { method: 'GET' }, signal)
+export const getCandidateDocumentRequest = (token: string, signal?: AbortSignal, headers?: JoiningHeaders) =>
+  request<CandidateDocumentRequest>(token, { method: 'GET', headers }, signal)
 
-export function submitCandidateDocuments(token: string, email: string, documents: CandidateDocumentMetadata[], files: Record<string, File[]>, dateOfBirth?: string, acceptOffer = false, offerValues: PublicFormValue[] = []) {
+export function submitCandidateDocuments(token: string, email: string, documents: CandidateDocumentMetadata[], files: Record<string, File[]>, dateOfBirth?: string, acceptOffer = false, offerValues: PublicFormValue[] = [], headers?: JoiningHeaders) {
   const form = new FormData()
   form.append('email', email.trim())
   form.append('metadata', JSON.stringify({ documents, dateOfBirth: dateOfBirth || undefined, ...(acceptOffer && { acceptOffer, offerValues }) }))
   for (const [id, selected] of Object.entries(files)) for (const file of selected) form.append(`files-${id}`, file, file.name)
-  return request<CandidateDocumentSubmission>(token, { method: 'POST', body: form })
+  return request<CandidateDocumentSubmission>(token, { method: 'POST', body: form, headers })
 }

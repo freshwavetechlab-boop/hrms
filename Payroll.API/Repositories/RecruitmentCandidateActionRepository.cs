@@ -314,11 +314,14 @@ WHERE p.ApplicationId=@ApplicationId", new { ApplicationId = applicationId });
         }, user);
     }
 
-    public async Task<PublicRecruitmentCandidateActionContext?> GetPublicAsync(string token)
+    public Task<PublicRecruitmentCandidateActionContext?> GetPublicAsync(string token)
+        => GetPublicByHashAsync(ActionTokenHash(token), $"/api/public/recruitment/actions/{Uri.EscapeDataString(token)}/offer-document");
+
+    internal async Task<PublicRecruitmentCandidateActionContext?> GetPublicByHashAsync(string tokenHash, string? documentUrl = null)
     {
         await using var db = Db();
         await db.OpenAsync();
-        var session = await ValidateAsync(db, token, true, allowCompleted: true);
+        var session = await ValidateByHashAsync(db, tokenHash, true, allowCompleted: true);
         if (session is null) return null;
         await RefreshFormAndPrefillAsync(db, session);
         var context = await db.QueryFirstAsync<PublicRecruitmentCandidateActionContext>(@"SELECT s.PurposeCode,CONCAT(c.FirstName,' ',c.LastName) CandidateName,
@@ -360,7 +363,7 @@ ORDER BY FieldId,UploadedAtUtc", new { Id = session.FormSubmissionId.Value })).T
             context.Offer = await db.QueryFirstOrDefaultAsync<PublicCandidateOffer>(@"SELECT Id,OfferNumber,OfferedCtc,Currency,ProposedJoiningDate,ExpiryDate,OfferLetterAttachmentPublicId,Status
 FROM recruitment_offers WHERE Id=@Id AND ApplicationId=@ApplicationId", new { Id = session.OfferId.Value, session.ApplicationId });
             if (context.Offer?.OfferLetterAttachmentPublicId is not null)
-                context.Offer.DocumentUrl = $"/api/public/recruitment/actions/{Uri.EscapeDataString(token)}/offer-document";
+                context.Offer.DocumentUrl = documentUrl ?? "";
             if (context.Offer is not null && (context.Offer.Status is not ("Pending Candidate" or "Released")
                 || (context.Offer.ExpiryDate.HasValue && context.Offer.ExpiryDate.Value.Date < DateTime.UtcNow.Date)))
             {
@@ -415,11 +418,14 @@ WHERE stageInstance.Id=@Id", new { Id = locked.PipelineStageInstanceId }, transa
         }
     }
 
-    public async Task<(PublicUploadAuthorization? Authorization, string Error)> AuthorizeUploadAsync(string token, long fieldId)
+    public Task<(PublicUploadAuthorization? Authorization, string Error)> AuthorizeUploadAsync(string token, long fieldId)
+        => AuthorizeUploadByHashAsync(ActionTokenHash(token), fieldId);
+
+    internal async Task<(PublicUploadAuthorization? Authorization, string Error)> AuthorizeUploadByHashAsync(string tokenHash, long fieldId)
     {
         await using var db = Db();
         await db.OpenAsync();
-        var session = await ValidateAsync(db, token, false);
+        var session = await ValidateByHashAsync(db, tokenHash, false);
         if (session?.FormSubmissionId is null) return (null, "Candidate action is invalid or expired.");
         var row = await db.QueryFirstOrDefaultAsync<PublicUploadAuthorization>(@"SELECT s.Id SubmissionId,COALESCE(s.ExternalSubjectId,0) ExternalSubjectId,s.ClientId,f.Id FieldId,f.AttachmentFieldConfigurationId
 FROM form_submissions s JOIN form_fields f ON f.FormVersionId=s.FormVersionId JOIN form_field_types t ON t.Id=f.FieldTypeId
@@ -427,26 +433,32 @@ WHERE s.Id=@SubmissionId AND f.Id=@FieldId AND f.IsActive=TRUE AND t.TypeCode='U
         return row is null ? (null, "This field is not an active upload field.") : (row, "");
     }
 
-    public async Task<IEnumerable<DynamicLookupOption>> ResolveLookupAsync(string token, long fieldId, string search)
+    public Task<IEnumerable<DynamicLookupOption>> ResolveLookupAsync(string token, long fieldId, string search)
+        => ResolveLookupByHashAsync(ActionTokenHash(token), fieldId, search);
+
+    internal async Task<IEnumerable<DynamicLookupOption>> ResolveLookupByHashAsync(string tokenHash, long fieldId, string search)
     {
         await using var db = Db();
         await db.OpenAsync();
-        var session = await ValidateAsync(db, token, false);
+        var session = await ValidateByHashAsync(db, tokenHash, false);
         if (session?.FormSubmissionId is null) return [];
         var (items, _) = await forms.ResolveSubmissionLookupAsync(session.FormSubmissionId.Value, session.ClientId, fieldId, search ?? "");
         return items;
     }
 
-    public async Task LinkAttachmentAsync(string token, long fieldId, long attachmentId, Guid publicId)
+    public Task LinkAttachmentAsync(string token, long fieldId, long attachmentId, Guid publicId)
+        => LinkAttachmentByHashAsync(ActionTokenHash(token), fieldId, attachmentId, publicId);
+
+    internal async Task LinkAttachmentByHashAsync(string tokenHash, long fieldId, long attachmentId, Guid publicId)
     {
         await using var db = Db();
         await db.OpenAsync();
-        var session = await ValidateAsync(db, token, false) ?? throw new InvalidOperationException("Candidate action is invalid or expired.");
+        var session = await ValidateByHashAsync(db, tokenHash, false) ?? throw new InvalidOperationException("Candidate action is invalid or expired.");
         await using var transaction = await db.BeginTransactionAsync();
         try
         {
             await LockCurrentStageAsync(db, transaction, session.ApplicationId);
-            var locked = await db.QueryFirstOrDefaultAsync<ActionSessionRow>(SessionSql + " FOR UPDATE", new { TokenHash = Hash(token) }, transaction);
+            var locked = await db.QueryFirstOrDefaultAsync<ActionSessionRow>(SessionSql + " FOR UPDATE", new { TokenHash = tokenHash }, transaction);
             if (!IsValid(locked)) throw new InvalidOperationException("Candidate action is invalid or expired.");
             if (!locked!.FormSubmissionId.HasValue) throw new InvalidOperationException("Candidate action does not contain an upload form.");
             await db.ExecuteAsync(@"INSERT IGNORE INTO form_submission_attachments (SubmissionId,FieldId,AttachmentId,AttachmentPublicId)
@@ -464,16 +476,19 @@ SET a.uploaded_by_external_subject_id=s.ExternalSubjectId WHERE a.id=@Attachment
         }
     }
 
-    public async Task<(PublicCandidateActionResult? Result, string Error)> CompleteAsync(string token, CompletePublicCandidateActionRequest request, string ipAddress, string userAgent)
+    public Task<(PublicCandidateActionResult? Result, string Error)> CompleteAsync(string token, CompletePublicCandidateActionRequest request, string ipAddress, string userAgent)
+        => CompleteByHashAsync(ActionTokenHash(token), request, ipAddress, userAgent);
+
+    internal async Task<(PublicCandidateActionResult? Result, string Error)> CompleteByHashAsync(string tokenHash, CompletePublicCandidateActionRequest request, string ipAddress, string userAgent)
     {
         await using var db = Db();
         await db.OpenAsync();
-        var session = await ValidateAsync(db, token, false);
+        var session = await ValidateByHashAsync(db, tokenHash, false);
         if (session is null)
         {
-            var completed = string.IsNullOrWhiteSpace(token)
+            var completed = string.IsNullOrWhiteSpace(tokenHash)
                 ? null
-                : await db.QueryFirstOrDefaultAsync<ActionSessionRow>(SessionSql, new { TokenHash = Hash(token) });
+                : await db.QueryFirstOrDefaultAsync<ActionSessionRow>(SessionSql, new { TokenHash = tokenHash });
             if (CanRetryCompletedSubmission(completed, request))
                 return (CompletedSubmissionResult(completed!), "");
         }
@@ -484,7 +499,7 @@ SET a.uploaded_by_external_subject_id=s.ExternalSubjectId WHERE a.id=@Attachment
         await using var transaction = await db.BeginTransactionAsync();
         try
         {
-            var result = await CompleteInTransactionAsync(db, transaction, token, session.ApplicationId, request, decision, ipAddress, userAgent);
+            var result = await CompleteInTransactionAsync(db, transaction, tokenHash, session.ApplicationId, request, decision, ipAddress, userAgent);
             if (result.Result is not null) await transaction.CommitAsync();
             return result;
         }
@@ -502,28 +517,31 @@ SET a.uploaded_by_external_subject_id=s.ExternalSubjectId WHERE a.id=@Attachment
         && session.ClientId == binding.ClientId && session.CandidateId == binding.CandidateId
         && (!binding.ApplicationId.HasValue || session.ApplicationId == binding.ApplicationId);
 
-    internal async Task<bool> MatchesOfferAsync(MySqlConnection db, string token, OfferResponseBinding binding)
+    internal Task<bool> MatchesOfferAsync(MySqlConnection db, string token, OfferResponseBinding binding)
+        => MatchesOfferByHashAsync(db, ActionTokenHash(token), binding);
+
+    internal async Task<bool> MatchesOfferByHashAsync(MySqlConnection db, string tokenHash, OfferResponseBinding binding)
     {
-        var session = await db.QueryFirstOrDefaultAsync<ActionSessionRow>(SessionSql, new { TokenHash = Hash(token) });
+        var session = await db.QueryFirstOrDefaultAsync<ActionSessionRow>(SessionSql, new { TokenHash = tokenHash });
         return session is not null && MatchesOffer(session, binding);
     }
 
-    internal async Task<(PublicCandidateActionResult? Result, string Error)> AcceptWithDocumentsAsync(MySqlConnection db,
-        MySqlTransaction transaction, string token, OfferResponseBinding binding, List<PublicFormValue> values, string ipAddress, string userAgent)
+    internal async Task<(PublicCandidateActionResult? Result, string Error)> AcceptWithDocumentsByHashAsync(MySqlConnection db,
+        MySqlTransaction transaction, string tokenHash, OfferResponseBinding binding, List<PublicFormValue> values, string ipAddress, string userAgent)
     {
-        var session = await db.QueryFirstOrDefaultAsync<ActionSessionRow>(SessionSql, new { TokenHash = Hash(token) }, transaction);
+        var session = await db.QueryFirstOrDefaultAsync<ActionSessionRow>(SessionSql, new { TokenHash = tokenHash }, transaction);
         if (session is null || !MatchesOffer(session, binding)) return (null, "This offer link is unavailable. Please contact HR.");
-        return await CompleteInTransactionAsync(db, transaction, token, session.ApplicationId,
+        return await CompleteInTransactionAsync(db, transaction, tokenHash, session.ApplicationId,
             new CompletePublicCandidateActionRequest { Decision = "Accepted", Values = values }, "ACCEPTED", ipAddress, userAgent, binding);
     }
 
     private async Task<(PublicCandidateActionResult? Result, string Error)> CompleteInTransactionAsync(MySqlConnection db,
-        MySqlTransaction transaction, string token, long applicationId, CompletePublicCandidateActionRequest request, string decision,
+        MySqlTransaction transaction, string tokenHash, long applicationId, CompletePublicCandidateActionRequest request, string decision,
         string ipAddress, string userAgent, OfferResponseBinding? binding = null)
     {
         var preserveEmployeeApplication = false;
         await LockCurrentStageAsync(db, transaction, applicationId);
-        var locked = await db.QueryFirstOrDefaultAsync<ActionSessionRow>(SessionSql + " FOR UPDATE", new { TokenHash = Hash(token) }, transaction);
+        var locked = await db.QueryFirstOrDefaultAsync<ActionSessionRow>(SessionSql + " FOR UPDATE", new { TokenHash = tokenHash }, transaction);
         if (CanRetryCompletedSubmission(locked, request))
         {
             return (CompletedSubmissionResult(locked!), "");
@@ -767,12 +785,15 @@ VALUES (@CandidateId,@CertificationName,'',NULL,NULL,'')", new { CandidateId = c
         }
     }
 
-    public async Task<(Guid? PublicId, int ClientId, long CandidateId)> GetOfferDocumentAsync(string token)
+    public Task<(Guid? PublicId, int ClientId, long CandidateId)> GetOfferDocumentAsync(string token)
+        => GetOfferDocumentByHashAsync(ActionTokenHash(token));
+
+    internal async Task<(Guid? PublicId, int ClientId, long CandidateId)> GetOfferDocumentByHashAsync(string tokenHash)
     {
         await using var db = Db();
         await db.OpenAsync();
         // Acceptance consumes the write action, not its still-valid read-only document access.
-        var session = await ValidateAsync(db, token, true, allowCompleted: true);
+        var session = await ValidateByHashAsync(db, tokenHash, true, allowCompleted: true);
         if (session?.OfferId is null) return (null, 0, 0);
         // An existing, valid candidate session may read the new final copy after approval.
         // A pending revision must not replace the previously approved final copy.
@@ -1138,10 +1159,15 @@ FROM form_submission_values WHERE SubmissionId=@Id ORDER BY FieldId", new { Id =
         catch { return ""; }
     }
 
-    private static async Task<ActionSessionRow?> ValidateAsync(MySqlConnection db, string token, bool touch, bool allowCompleted = false)
+    internal static string ActionTokenHash(string token) => string.IsNullOrWhiteSpace(token) ? "" : Hash(token);
+
+    private static Task<ActionSessionRow?> ValidateAsync(MySqlConnection db, string token, bool touch)
+        => ValidateByHashAsync(db, ActionTokenHash(token), touch);
+
+    private static async Task<ActionSessionRow?> ValidateByHashAsync(MySqlConnection db, string tokenHash, bool touch, bool allowCompleted = false)
     {
-        if (string.IsNullOrWhiteSpace(token)) return null;
-        var row = await db.QueryFirstOrDefaultAsync<ActionSessionRow>(SessionSql, new { TokenHash = Hash(token) });
+        if (string.IsNullOrWhiteSpace(tokenHash)) return null;
+        var row = await db.QueryFirstOrDefaultAsync<ActionSessionRow>(SessionSql, new { TokenHash = tokenHash });
         if (allowCompleted && IsAccessibleCompleted(row))
         {
             if (touch)

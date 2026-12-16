@@ -209,7 +209,8 @@ WHERE offerRow.Id=@Id", new { Id = offerId });
         var internalRecipients = await ResolveInternalRecipientsAsync(db, context.PositionId, rule);
         var candidateRecipient = rule.SendToCandidate && ValidEmail(context.CandidateEmail) ? new[] { context.CandidateEmail.Trim() } : [];
         var eventKey = $"OFFER_{status.ToUpperInvariant().Replace(' ', '_')}:{context.Id}";
-        var portalUrl = await CandidateActionUrlAsync(db, context.ClientId, candidateActionToken);
+        var portalUrl = triggerCode == "OFFER_RELEASED" ? RecruitmentDocumentCollectionMail.JoiningUrl
+            : await CandidateActionUrlAsync(db, context.ClientId, candidateActionToken);
         var tokens = OfferTokens(context, status, portalUrl);
         var candidateCompose = triggerCode == "OFFER_RELEASED" ? CommunicationRepository.NormalizeOfferCompose(compose) : null;
         var candidateBody = OfferCandidateBody(candidateCompose, rule, tokens, portalUrl);
@@ -222,26 +223,20 @@ WHERE EventKey=@EventKey AND RecipientEmail=@Email", new { EventKey = eventKey +
             await RecruitmentDocumentCollectionRepository.EnsureSchemaAsync(db);
             await RecruitmentDocumentCollectionRepository.EnsureCatalogAsync(db);
             await using var tx = await db.BeginTransactionAsync();
-            var token = await documentCollections.EnsureLinkAsync(db, tx, context.ClientId, context.CandidateId,
+            await documentCollections.EnsureLinkAsync(db, tx, context.ClientId, context.CandidateId,
                 context.CandidateEmail, actor.Id, offerId: context.Id, applicationId: context.ApplicationId,
-                documentRequests: documentRequests);
-            var combined = !string.IsNullOrWhiteSpace(candidateActionToken);
-            var uploadUrl = RecruitmentDocumentCollectionMail.BuildUploadUrl(configuration,
-                combined ? documentCollections.CombineOfferLink(token, candidateActionToken, context.Id) : token);
+                documentRequests: documentRequests, requiresLegacyToken: false);
             await tx.CommitAsync();
-            if (combined)
-            {
-                var offerTokens = OfferTokens(context, status, RecruitmentDocumentCollectionMail.OfferLinkPlaceholder);
-                candidateBody = RecruitmentDocumentCollectionMail.AppendCombinedOfferLink(Render(candidateCompose?.Body ?? rule.CandidateBodyTemplate, offerTokens), uploadUrl);
-            }
-            else candidateBody = RecruitmentDocumentCollectionMail.AppendUploadLink(candidateBody, uploadUrl);
+            var offerTokens = OfferTokens(context, status, RecruitmentDocumentCollectionMail.OfferLinkPlaceholder);
+            candidateBody = RecruitmentDocumentCollectionMail.AppendCombinedOfferLink(
+                Render(candidateCompose?.Body ?? rule.CandidateBodyTemplate, offerTokens), portalUrl);
         }
         var subject = Render(rule.SubjectTemplate, tokens);
         if (!candidateAlreadyReserved)
         {
-            if (candidateCompose is not null && candidateRecipient.Length > 0)
+            if (triggerCode == "OFFER_RELEASED" && candidateRecipient.Length > 0)
                 await QueueReleasedOfferAsync(db, context, eventKey + ":CANDIDATE", candidateRecipient[0],
-                    Render(candidateCompose.Subject ?? rule.SubjectTemplate, tokens), candidateBody, actor, candidateCompose);
+                    Render(candidateCompose?.Subject ?? rule.SubjectTemplate, tokens), candidateBody, actor, candidateCompose ?? new());
             else
                 await QueueAsync(db, eventKey + ":CANDIDATE", candidateRecipient, subject, candidateBody,
                     "RECRUITMENT_OFFER_MILESTONE", "RecruitmentOffer", context.Id.ToString(), context.ClientId, actor);

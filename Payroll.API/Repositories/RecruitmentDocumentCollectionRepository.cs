@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS recruitment_document_collection_files (
     public async Task<string> EnsureLinkAsync(MySqlConnection db, MySqlTransaction tx,
         int clientId, long candidateId, string recipientEmail, int actorUserId,
         long? rosterId = null, long? offerId = null, long? applicationId = null,
-        IReadOnlyList<RecruitmentRequestedDocument>? documentRequests = null)
+        IReadOnlyList<RecruitmentRequestedDocument>? documentRequests = null, bool requiresLegacyToken = true)
     {
         if (clientId <= 0 || candidateId <= 0 || actorUserId <= 0 || !IsEmail(recipientEmail))
             throw new RecruitmentDocumentCollectionValidationException("A valid offer recipient is required for document collection.");
@@ -56,7 +56,7 @@ WHERE o.Id=@Id AND o.ClientId=@ClientId AND a.ClientId=@ClientId AND a.Candidate
             throw new UnauthorizedAccessException("The hiring application does not match the recipient.");
         var existing = await db.QuerySingleOrDefaultAsync<RequestRow>(@"SELECT * FROM recruitment_document_collection_requests
 WHERE ClientId=@ClientId AND CandidateId=@CandidateId FOR UPDATE", new { ClientId = clientId, CandidateId = candidateId }, tx);
-        if (existing?.Status == "Completed") return tokenProtector.Unprotect(existing.TokenCipherText);
+        if (existing?.Status == "Completed") return requiresLegacyToken ? tokenProtector.Unprotect(existing.TokenCipherText) : "";
 
         var available = await AttachmentRepository.LoadJoiningDocumentConfigurationsAsync(db, tx, clientId, includeAll: existing is not null);
         var previousRequirements = existing is null ? null : ReadRequirements(existing.RequirementsJson);
@@ -70,7 +70,7 @@ WHERE ClientId=@ClientId AND CandidateId=@CandidateId FOR UPDATE", new { ClientI
         var recipientHash = EmailHash(recipientEmail);
         var reuse = existing is not null && existing.RecipientHash == recipientHash && existing.ExpiresAtUtc > DateTime.UtcNow
             && (!offerId.HasValue || !existing.OfferId.HasValue || existing.OfferId == offerId);
-        var token = reuse ? tokenProtector.Unprotect(existing!.TokenCipherText) : NewToken();
+        var token = reuse ? (requiresLegacyToken ? tokenProtector.Unprotect(existing!.TokenCipherText) : "") : NewToken();
         var expiry = DateTime.UtcNow.AddDays(Math.Clamp(configuration.GetValue("PublicPortal:DocumentRequestValidityDays", 30), 1, 365));
         await db.ExecuteAsync(@"INSERT INTO recruitment_document_collection_requests
 (ClientId,CandidateId,RosterId,OfferId,ApplicationId,RecipientHash,TokenHash,TokenCipherText,RequirementsJson,ExpiresAtUtc,CreatedByUserId)
@@ -79,7 +79,9 @@ ON DUPLICATE KEY UPDATE RosterId=COALESCE(VALUES(RosterId),RosterId),OfferId=COA
 ApplicationId=COALESCE(VALUES(ApplicationId),ApplicationId),RecipientHash=VALUES(RecipientHash),TokenHash=VALUES(TokenHash),
 TokenCipherText=VALUES(TokenCipherText),RequirementsJson=VALUES(RequirementsJson),ExpiresAtUtc=VALUES(ExpiresAtUtc),UpdatedAtUtc=UTC_TIMESTAMP(6)",
             new { ClientId = clientId, CandidateId = candidateId, RosterId = rosterId, OfferId = offerId, ApplicationId = applicationId,
-                RecipientHash = recipientHash, TokenHash = Hash(token), Cipher = tokenProtector.Protect(token), Requirements = existing?.RequirementsJson ?? JsonSerializer.Serialize(snapshots, Json), Expiry = expiry, Actor = actorUserId }, tx);
+                RecipientHash = recipientHash, TokenHash = reuse ? existing!.TokenHash : Hash(token),
+                Cipher = reuse ? existing!.TokenCipherText : tokenProtector.Protect(token),
+                Requirements = existing?.RequirementsJson ?? JsonSerializer.Serialize(snapshots, Json), Expiry = expiry, Actor = actorUserId }, tx);
         return token;
     }
 
@@ -88,23 +90,29 @@ TokenCipherText=VALUES(TokenCipherText),RequirementsJson=VALUES(RequirementsJson
         var access = ReadCombinedOfferLink(token);
         var documentToken = access?.DocumentToken ?? token;
         if (!IsToken(documentToken)) return null;
+        return await GetPublicByHashAsync(Hash(documentToken), access?.OfferId,
+            access is null ? null : Hash(access.ActionToken), candidateActions,
+            $"/api/public/recruitment/actions/{Uri.EscapeDataString(token)}/offer-document");
+    }
+
+    internal async Task<PublicRecruitmentDocumentRequest?> GetPublicByHashAsync(string documentHash, long? offerId,
+        string? actionHash, RecruitmentCandidateActionRepository? candidateActions, string documentUrl)
+    {
         await using var db = Db(); await db.OpenAsync();
-        var row = await db.QuerySingleOrDefaultAsync<RequestRow>("SELECT * FROM recruitment_document_collection_requests WHERE TokenHash=@Hash", new { Hash = Hash(documentToken) });
+        var row = await db.QuerySingleOrDefaultAsync<RequestRow>("SELECT * FROM recruitment_document_collection_requests WHERE TokenHash=@Hash", new { Hash = documentHash });
         if (row is null) return null;
         var status = PublicStatus(row.Status, row.ExpiresAtUtc, DateTime.UtcNow);
-        if (status != "Open" && (access is null || status != "Completed")) return State(status);
+        if (status != "Open" && (offerId is null || status != "Completed")) return State(status);
         if (!await CandidateInRequestScopeAsync(db, null, row)) return State("Unavailable");
         PublicRecruitmentCandidateActionContext? offerReview = null;
-        if (access is not null)
+        if (offerId.HasValue)
         {
-            if (candidateActions is null || OfferBinding(row, access) is not { } binding
-                || !await candidateActions.MatchesOfferAsync(db, access.ActionToken, binding)) return State("Unavailable");
-            offerReview = await candidateActions.GetPublicAsync(access.ActionToken);
+            if (candidateActions is null || actionHash is null || OfferBinding(row, offerId.Value) is not { } binding
+                || !await candidateActions.MatchesOfferByHashAsync(db, actionHash, binding)) return State("Unavailable");
+            offerReview = await candidateActions.GetPublicByHashAsync(actionHash, documentUrl);
             if (offerReview?.Offer is null) return State("Unavailable");
             if (offerReview.Offer.Status is "Pending Candidate" or "Released"
                 && offerReview.Offer.ExpiryDate?.Date < DateTime.UtcNow.Date) return State("Expired");
-            if (!string.IsNullOrEmpty(offerReview.Offer.DocumentUrl))
-                offerReview.Offer.DocumentUrl = $"/api/public/recruitment/actions/{Uri.EscapeDataString(token)}/offer-document";
         }
         var identity = await ReadQuickIdentityAsync(db, row);
         if (status == "Completed")
@@ -171,7 +179,15 @@ WHERE ClientId=@ClientId AND CandidateId=@CandidateId", new { ClientId = clientI
         var access = ReadCombinedOfferLink(token);
         var documentToken = access?.DocumentToken ?? token;
         if (!IsToken(documentToken)) return null;
-        if (metadata.AcceptOffer && (access is null || candidateActions is null))
+        return await SubmitByHashAsync(Hash(documentToken), access?.OfferId, access is null ? null : Hash(access.ActionToken),
+            email, metadata, files, ipAddress, userAgent, cancellationToken, candidateActions);
+    }
+
+    internal async Task<RecruitmentDocumentCollectionResult?> SubmitByHashAsync(string documentHash, long? offerId, string? actionHash,
+        string email, PublicRecruitmentDocumentMetadata metadata, IFormFileCollection files, string ipAddress,
+        string userAgent, CancellationToken cancellationToken, RecruitmentCandidateActionRepository? candidateActions)
+    {
+        if (metadata.AcceptOffer && (!offerId.HasValue || actionHash is null || candidateActions is null))
             throw new RecruitmentDocumentCollectionValidationException("Use the offer review link to accept this offer.");
         await using var db = Db(); await db.OpenAsync(cancellationToken);
         await using var tx = await db.BeginTransactionAsync(cancellationToken);
@@ -179,28 +195,28 @@ WHERE ClientId=@ClientId AND CandidateId=@CandidateId", new { ClientId = clientI
         var committed = false;
         try
         {
-            var initial = await db.QuerySingleOrDefaultAsync<RequestRow>("SELECT * FROM recruitment_document_collection_requests WHERE TokenHash=@Hash", new { Hash = Hash(documentToken) }, tx);
+            var initial = await db.QuerySingleOrDefaultAsync<RequestRow>("SELECT * FROM recruitment_document_collection_requests WHERE TokenHash=@Hash", new { Hash = documentHash }, tx);
             if (initial is null) return null;
             PublicCandidateActionResult? accepted = null;
             if (metadata.AcceptOffer)
             {
-                if (OfferBinding(initial, access!) is not { } binding || !await CandidateInRequestScopeAsync(db, tx, initial))
+                if (OfferBinding(initial, offerId!.Value) is not { } binding || !await CandidateInRequestScopeAsync(db, tx, initial))
                     throw new RecruitmentDocumentCollectionValidationException("The offer link is unavailable. Please contact HR.");
                 VerifyRecipient(initial, email);
                 // Lock the pipeline before the candidate row, matching the ordinary offer response path.
-                var (result, error) = await candidateActions!.AcceptWithDocumentsAsync(db, tx, access!.ActionToken, binding,
+                var (result, error) = await candidateActions!.AcceptWithDocumentsByHashAsync(db, tx, actionHash!, binding,
                     metadata.OfferValues ?? [], ipAddress, userAgent);
                 accepted = result ?? throw new RecruitmentDocumentCollectionValidationException(error);
             }
             // Match the candidate -> request lock order used by outgoing mail.
             var candidate = await db.ExecuteScalarAsync<long?>("SELECT Id FROM recruitment_candidates WHERE Id=@Id FOR UPDATE", new { Id = initial.CandidateId }, tx);
-            var row = await db.QuerySingleOrDefaultAsync<RequestRow>("SELECT * FROM recruitment_document_collection_requests WHERE Id=@Id AND TokenHash=@Hash FOR UPDATE", new { initial.Id, Hash = Hash(documentToken) }, tx);
+            var row = await db.QuerySingleOrDefaultAsync<RequestRow>("SELECT * FROM recruitment_document_collection_requests WHERE Id=@Id AND TokenHash=@Hash FOR UPDATE", new { initial.Id, Hash = documentHash }, tx);
             if (row is null) return null;
             var state = PublicStatus(row.Status, row.ExpiresAtUtc, DateTime.UtcNow);
             if (accepted is not null)
             {
                 VerifyRecipient(row, email);
-                if (OfferBinding(row, access!) is null)
+                if (OfferBinding(row, offerId!.Value) is null)
                     throw new RecruitmentDocumentCollectionValidationException("The offer link has changed. Please reopen it and try again.");
                 if (state == "Completed")
                 {
@@ -396,6 +412,7 @@ AND (c.ClientId=@ClientId OR EXISTS(SELECT 1 FROM recruitment_candidate_applicat
         public long? OfferId { get; set; }
         public long? ApplicationId { get; set; }
         public string RecipientHash { get; set; } = "";
+        public string TokenHash { get; set; } = "";
         public string TokenCipherText { get; set; } = "";
         public string Status { get; set; } = "";
         public string RequirementsJson { get; set; } = "[]";

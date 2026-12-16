@@ -2567,7 +2567,6 @@ app.MapPost("/api/recruitment/offers/{id:long}/status", async (RecruitmentTalent
             }
             else
             {
-                _ = RecruitmentDocumentCollectionMail.BuildUploadUrl(app.Configuration, "configuration-check");
                 if (includeDeliveryDetails && !await lifecycleNotifications.CanEmailReleasedOfferAsync(currentOffer.ClientId))
                     return Results.BadRequest(new { error = "Candidate email for offer release is disabled for this client. Use Release only or enable the offer email notification." });
             }
@@ -2603,7 +2602,7 @@ app.MapPost("/api/recruitment/offers/{id:long}/status", async (RecruitmentTalent
         else
         {
             (candidateAction, _) = await candidateActions.EnsureForOfferResponseAsync(row.ApplicationId, row.Id, user);
-            if (candidateAction is null && includeDeliveryDetails)
+            if (candidateAction is null)
             {
                 await EnsureRecruitmentApplicationAutomationAsync(row.ApplicationId, user, pipelines, pipelineActions, candidateActions);
                 var (session, linkError) = await candidateActions.EnsureForOfferResponseAsync(row.ApplicationId, row.Id, user);
@@ -3216,16 +3215,18 @@ app.MapPut("/api/public/recruitment/actions/{token}/values", async (RecruitmentC
     var (ok, error) = await repository.SaveValuesAsync(token, request);
     return ok ? Results.NoContent() : Results.BadRequest(new { error });
 });
-app.MapGet("/api/public/recruitment/actions/{token}/fields/{fieldId:long}/options", async (RecruitmentCandidateActionRepository actions, RecruitmentDocumentCollectionRepository documents, string token, long fieldId, string? search) =>
+app.MapGet("/api/public/recruitment/actions/{token}/fields/{fieldId:long}/options", async (RecruitmentCandidateActionRepository actions, RecruitmentDocumentCollectionRepository documents, string token, long fieldId, string? search, HttpContext context) =>
 {
-    if (RecruitmentDocumentCollectionRepository.IsCombinedOfferLink(token)) token = await documents.ResolveOfferActionTokenAsync(token, actions) ?? "";
-    return Results.Ok(await actions.ResolveLookupAsync(token, fieldId, search ?? ""));
+    var hash = await ResolvePublicOfferActionHashAsync(token, actions, documents, context);
+    if (hash is null) return RecruitmentJoiningSignInEndpoints.SignInRequired();
+    return Results.Ok(await actions.ResolveLookupByHashAsync(hash, fieldId, search ?? ""));
 });
 app.MapPost("/api/public/recruitment/actions/{token}/files/{fieldId:long}", async (RecruitmentCandidateActionRepository actions, RecruitmentDocumentCollectionRepository documents, AttachmentRepository attachments, string token, long fieldId, [FromForm] PublicFormAttachmentUploadRequest request, HttpContext context) =>
 {
     if (request.File is null || request.File.Length == 0) return Results.BadRequest(new { error = "Select a non-empty file." });
-    if (RecruitmentDocumentCollectionRepository.IsCombinedOfferLink(token)) token = await documents.ResolveOfferActionTokenAsync(token, actions) ?? "";
-    var (authorization, authorizationError) = await actions.AuthorizeUploadAsync(token, fieldId);
+    var hash = await ResolvePublicOfferActionHashAsync(token, actions, documents, context);
+    if (hash is null) return RecruitmentJoiningSignInEndpoints.SignInRequired();
+    var (authorization, authorizationError) = await actions.AuthorizeUploadByHashAsync(hash, fieldId);
     if (authorization is null) return Results.BadRequest(new { error = authorizationError });
     var externalUser = new AuthUser { Id = 0, ClientId = authorization.ClientId, IsActive = true, DisplayName = "External candidate", Permissions = ["attachment.recruitment.upload"] };
     var (attachment, uploadError) = await attachments.UploadAsync(new AttachmentUploadMetadata
@@ -3238,33 +3239,43 @@ app.MapPost("/api/public/recruitment/actions/{token}/files/{fieldId:long}", asyn
         ExpiryDate = request.ExpiryDate
     }, request.File, externalUser, context.Connection.RemoteIpAddress?.ToString() ?? "", context.Request.Headers.UserAgent.ToString(), context.RequestAborted);
     if (attachment is null) return Results.BadRequest(new { error = uploadError });
-    await actions.LinkAttachmentAsync(token, fieldId, attachment.Id, attachment.PublicId);
+    await actions.LinkAttachmentByHashAsync(hash, fieldId, attachment.Id, attachment.PublicId);
     return Results.Ok(new { fieldId, attachmentPublicId = attachment.PublicId, attachment.OriginalFileName, attachment.FileSizeBytes, attachment.UploadedAtUtc });
 }).DisableAntiforgery().WithMetadata(new RequestSizeLimitAttribute(30L * 1024 * 1024));
 app.MapPost("/api/public/recruitment/actions/{token}", async (RecruitmentCandidateActionRepository repository, RecruitmentDocumentCollectionRepository documents, string token, CompletePublicCandidateActionRequest request, HttpContext context) =>
 {
-    if (RecruitmentDocumentCollectionRepository.IsCombinedOfferLink(token))
-    {
-        if (request.Decision is not ("Rejected" or "Negotiation"))
-            return Results.BadRequest(new { error = "Use Submit documents and accept offer to accept this offer." });
-        token = await documents.ResolveOfferActionTokenAsync(token, repository) ?? "";
-    }
-    var (row, error) = await repository.CompleteAsync(token, request, context.Connection.RemoteIpAddress?.ToString() ?? "", context.Request.Headers.UserAgent.ToString());
+    var hash = await ResolvePublicOfferActionHashAsync(token, repository, documents, context);
+    if (hash is null) return RecruitmentJoiningSignInEndpoints.SignInRequired();
+    if ((RecruitmentDocumentCollectionRepository.IsCombinedOfferLink(token) || token == RecruitmentJoiningSignInEndpoints.RouteToken)
+        && request.Decision is not ("Rejected" or "Negotiation"))
+        return Results.BadRequest(new { error = "Use Submit documents and accept offer to accept this offer." });
+    var (row, error) = await repository.CompleteByHashAsync(hash, request, context.Connection.RemoteIpAddress?.ToString() ?? "", context.Request.Headers.UserAgent.ToString());
     if (row is null) return Results.BadRequest(new { error });
     await FinishPublicCandidateActionAsync(row, request, context);
     return Results.Ok(row);
 });
 app.MapGet("/api/public/recruitment/actions/{token}/offer-document", async (RecruitmentCandidateActionRepository actions, RecruitmentDocumentCollectionRepository documents, AttachmentRepository attachments, AttachmentStorageService storage, string token, HttpContext context) =>
 {
-    if (RecruitmentDocumentCollectionRepository.IsCombinedOfferLink(token)) token = await documents.ResolveOfferActionTokenAsync(token, actions) ?? "";
+    var hash = await ResolvePublicOfferActionHashAsync(token, actions, documents, context);
+    if (hash is null) return RecruitmentJoiningSignInEndpoints.SignInRequired();
     context.Response.Headers.CacheControl = "no-store, private";
     context.Response.Headers["Referrer-Policy"] = "no-referrer";
-    var document = await actions.GetOfferDocumentAsync(token);
+    var document = await actions.GetOfferDocumentByHashAsync(hash);
     if (!document.PublicId.HasValue) return Results.NotFound();
     var externalUser = new AuthUser { Id = 0, ClientId = document.ClientId, IsActive = true, DisplayName = "External candidate", Permissions = ["attachment.recruitment.view"] };
     var (attachment, server, _) = await attachments.GetForContentAsync(document.PublicId.Value, externalUser, "CANDIDATE_OFFER_PREVIEW", context.Connection.RemoteIpAddress?.ToString() ?? "", context.Request.Headers.UserAgent.ToString());
     return attachment is null || server is null ? Results.NotFound() : new AttachmentContentResult(storage, server, attachment, true);
 });
+
+static async Task<string?> ResolvePublicOfferActionHashAsync(string token, RecruitmentCandidateActionRepository actions,
+    RecruitmentDocumentCollectionRepository documents, HttpContext context)
+{
+    if (token == RecruitmentJoiningSignInEndpoints.RouteToken)
+        return (await RecruitmentJoiningSignInEndpoints.ResolveAsync(context, documents))?.Offer.ActionHash;
+    if (RecruitmentDocumentCollectionRepository.IsCombinedOfferLink(token))
+        token = await documents.ResolveOfferActionTokenAsync(token, actions) ?? "";
+    return RecruitmentCandidateActionRepository.ActionTokenHash(token);
+}
 
 app.MapGet("/api/travel-advances", async (EssMssRepository repository, int? clientId, string? status, HttpContext context) =>
 {

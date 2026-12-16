@@ -9,6 +9,7 @@ import PdfCanvasPreview from './PdfCanvasPreview'
 type Props = {
   publicId?: string
   documentUrl?: string
+  requestHeaders?: HeadersInit
   rosterPreviewPath?: `/api/recruitment/document-roster/rows/${number}/${'preview-pdf' | 'released-pdf' | 'draft' | 'current-pdf'}?${string}`
   title?: string
   label?: string
@@ -20,7 +21,7 @@ type Props = {
   onReady?: (publicId: string, ready: boolean) => void
 }
 
-type PdfSource = Pick<Props, 'publicId' | 'documentUrl' | 'rosterPreviewPath'>
+type PdfSource = Pick<Props, 'publicId' | 'documentUrl' | 'rosterPreviewPath' | 'requestHeaders'>
 
 export function RosterOfferPreview({ row, canIssue, sentOnly = false, disabled = false }: {
   row: DocumentRosterRow; canIssue: boolean; sentOnly?: boolean; disabled?: boolean
@@ -41,7 +42,7 @@ export function RosterOfferPreview({ row, canIssue, sentOnly = false, disabled =
   />
 }
 
-async function readOfferPdf({ publicId, documentUrl, rosterPreviewPath }: PdfSource, signal: AbortSignal, timeoutMs: number) {
+async function readOfferPdf({ publicId, documentUrl, rosterPreviewPath, requestHeaders }: PdfSource, signal: AbortSignal, timeoutMs: number) {
   let response: Response
   if (publicId) {
     response = await apiRequest(`/api/attachments/${encodeURIComponent(publicId)}/content?download=false`, { signal, loader: false, toast: false })
@@ -51,7 +52,7 @@ async function readOfferPdf({ publicId, documentUrl, rosterPreviewPath }: PdfSou
     if (!response.ok) throw new Error(readHttpErrorText(await response.text(), response.status, false, 'Unable to open the current offer letter.'))
   } else if (documentUrl) {
     // The candidate already holds a narrowly scoped, expiring access ticket.
-    response = await fetch(apiUrl(documentUrl), { signal, credentials: 'omit', referrerPolicy: 'no-referrer' })
+    response = await fetch(apiUrl(documentUrl), { signal, headers: requestHeaders, credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer' })
   } else throw new Error('No offer letter is linked.')
   if (!response.ok) throw new Error('The offer letter is unavailable or access has expired. Refresh the page or contact HR.')
   const blob = await response.blob()
@@ -70,7 +71,7 @@ function saveOfferPdf(blob: Blob, name: string) {
 
 // Both the admin portal and candidate action link use the existing secured
 // attachment reads. No public asset URL, new permission, or stored copy.
-export default function OfferLetterPreview({ publicId, documentUrl, rosterPreviewPath, title = 'Offer letter', label = 'View offer', disabled = false, inline = false, downloadInPreview = false, downloadLabel = 'Download offer', downloadFileName = title, onReady }: Props) {
+export default function OfferLetterPreview({ publicId, documentUrl, requestHeaders, rosterPreviewPath, title = 'Offer letter', label = 'View offer', disabled = false, inline = false, downloadInPreview = false, downloadLabel = 'Download offer', downloadFileName = title, onReady }: Props) {
   const [open, setOpen] = useState(false)
   const [loadedPreview, setPreview] = useState<{ url: string; blob: Blob; source: string } | null>(null)
   const [error, setError] = useState('')
@@ -91,7 +92,7 @@ export default function OfferLetterPreview({ publicId, documentUrl, rosterPrevie
     const timeout = window.setTimeout(() => controller.abort(), timeoutMs)
     void (async () => {
       try {
-        const pdf = await readOfferPdf({ publicId, rosterPreviewPath, documentUrl }, controller.signal, timeoutMs)
+        const pdf = await readOfferPdf({ publicId, rosterPreviewPath, documentUrl, requestHeaders }, controller.signal, timeoutMs)
         if (!active) return
         objectUrl = URL.createObjectURL(pdf)
         setPreview({ url: objectUrl, blob: pdf, source })
@@ -107,7 +108,7 @@ export default function OfferLetterPreview({ publicId, documentUrl, rosterPrevie
       window.clearTimeout(timeout)
       if (objectUrl) URL.revokeObjectURL(objectUrl)
     }
-  }, [open, inline, downloadInPreview, publicId, documentUrl, rosterPreviewPath, source, timeoutMs, attempt])
+  }, [open, inline, downloadInPreview, publicId, documentUrl, requestHeaders, rosterPreviewPath, source, timeoutMs, attempt])
 
   const exportPdf = () => {
     if (!preview) return

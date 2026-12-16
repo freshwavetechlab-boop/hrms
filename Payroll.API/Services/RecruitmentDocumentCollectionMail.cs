@@ -6,6 +6,7 @@ namespace Payroll.API.Services;
 public static class RecruitmentDocumentCollectionMail
 {
     internal const string OfferLinkPlaceholder = "__CANDIDATE_OFFER_LINK__";
+    internal const string JoiningUrl = EmployeeProfileCompletionService.EssUrl + "joining-documents";
 
     public static string BuildUploadUrl(IConfiguration configuration, string token)
     {
@@ -35,9 +36,10 @@ public static class RecruitmentDocumentCollectionMail
             var target = WebUtility.HtmlDecode(match.Groups["url"].Value);
             return target.Contains(OfferLinkPlaceholder, StringComparison.OrdinalIgnoreCase)
                 || target.Contains("/candidate-action/", StringComparison.OrdinalIgnoreCase)
-                || target.Contains("/candidate-documents/", StringComparison.OrdinalIgnoreCase) ? "" : match.Value;
+                || target.Contains("/candidate-documents/", StringComparison.OrdinalIgnoreCase)
+                || target.Contains("/joining-documents", StringComparison.OrdinalIgnoreCase) ? "" : match.Value;
         }, RegexOptions.IgnoreCase | RegexOptions.Singleline, TimeSpan.FromSeconds(1)).Replace(OfferLinkPlaceholder, "", StringComparison.OrdinalIgnoreCase);
-        return content + $"<p>Review your offer, upload your joining documents and submit your response on the same page.</p><p><a href=\"{link}\">Review offer and upload joining documents</a></p>";
+        return content + $"<p>Sign in with the email address that received this offer. We will send you a one-time code to review your offer, upload joining documents and submit your response.</p><p><a href=\"{link}\">Review offer and upload joining documents</a></p>";
     }
 
     private static string EncodePublicLink(string url)

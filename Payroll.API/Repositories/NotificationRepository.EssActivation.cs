@@ -11,7 +11,13 @@ public partial class NotificationRepository
 {
     // Authentication secrets must never enter notification_queue, templates or logs.
     // The message exists only in memory and in the sender/recipient mailboxes.
-    internal async Task SendEssActivationCodeAsync(string email, string code, CancellationToken cancellationToken)
+    internal Task SendEssActivationCodeAsync(string email, string code, CancellationToken cancellationToken)
+        => SendVerificationCodeAsync(email, code, "ESS email", cancellationToken);
+
+    internal Task SendJoiningCodeAsync(string email, string code, CancellationToken cancellationToken)
+        => SendVerificationCodeAsync(email, code, "joining documents", cancellationToken);
+
+    private async Task SendVerificationCodeAsync(string email, string code, string purpose, CancellationToken cancellationToken)
     {
         if (DeliverySuppressed) throw new InvalidOperationException("Authentication email delivery is unavailable.");
         await using var db = Db();
@@ -26,11 +32,11 @@ public partial class NotificationRepository
         var message = new MimeMessage();
         message.From.Add(new MailboxAddress(setting.FromName ?? "", from.Address));
         message.To.Add(recipient);
-        message.Subject = "Your ESS email verification code";
+        message.Subject = $"Your {purpose} verification code";
         message.Body = new BodyBuilder
         {
-            TextBody = $"Your ESS verification code is {code}. It expires in 10 minutes. Do not share this code. If you did not request it, ignore this email.",
-            HtmlBody = $"<p>Your ESS verification code:</p><p style=\"font-size:28px;font-weight:700;letter-spacing:5px\">{code}</p><p>It expires in 10 minutes. Do not share this code.</p><p>If you did not request it, ignore this email.</p>"
+            TextBody = $"Your {purpose} verification code is {code}. It expires in 10 minutes. Do not share this code. If you did not request it, ignore this email.",
+            HtmlBody = $"<p>Your {purpose} verification code:</p><p style=\"font-size:28px;font-weight:700;letter-spacing:5px\">{code}</p><p>It expires in 10 minutes. Do not share this code.</p><p>If you did not request it, ignore this email.</p>"
         }.ToMessageBody();
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);

@@ -1,4 +1,7 @@
 .candidate-documents-page { min-height: 100dvh; padding: 26px 18px 38px; background: #f5f7fa; color: #1b2d3e; }
+.candidate-documents-signin { max-width: 470px; margin-top: clamp(12px, 7vh, 70px); }
+.candidate-documents-signin-error { margin-bottom: 18px; }
+.candidate-documents-session-actions { display: flex; gap: 8px; justify-content: flex-end; padding: 12px 18px 0; background: #f5f7fa; }
 .candidate-documents-page.is-preview { min-height: 0; padding: 10px; border-radius: 12px; }
 .candidate-documents-page.is-preview .candidate-documents-submit { position: static; }
 .candidate-documents-page.is-preview .file-drop-zone { cursor: default !important; opacity: 1; }

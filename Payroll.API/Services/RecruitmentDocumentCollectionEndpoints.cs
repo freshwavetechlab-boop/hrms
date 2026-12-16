@@ -9,20 +9,28 @@ public static class RecruitmentDocumentCollectionEndpoints
 {
     public static void Map(WebApplication app, Func<PublicCandidateActionResult, CompletePublicCandidateActionRequest, HttpContext, Task> finishOfferResponse)
     {
+        RecruitmentJoiningSignInEndpoints.Map(app);
         app.MapGet("/api/public/recruitment/document-requests/{token}", async (string token, HttpContext context, RecruitmentDocumentCollectionRepository repo, RecruitmentCandidateActionRepository candidateActions) =>
         {
-            PrivateResponse(context);
-            var response = await repo.GetPublicAsync(token, candidateActions);
+            RecruitmentJoiningSignInEndpoints.PrivateResponse(context);
+            var joining = token == RecruitmentJoiningSignInEndpoints.RouteToken;
+            var access = joining ? await RecruitmentJoiningSignInEndpoints.ResolveAsync(context, repo) : null;
+            if (joining && access is null) return RecruitmentJoiningSignInEndpoints.SignInRequired();
+            var response = await ReadRequestAsync(repo, candidateActions, token, access);
+            if (response is not null && access is { } verified) response.CandidateEmail = verified.Session.Email;
             return response is null ? Results.NotFound(new { error = "This document link is unavailable. Please contact HR." }) : Results.Ok(response);
         }).AllowAnonymous();
 
         app.MapPost("/api/public/recruitment/document-requests/{token}", async (string token, HttpContext context, RecruitmentDocumentCollectionRepository repo, RecruitmentCandidateActionRepository candidateActions) =>
         {
-            PrivateResponse(context);
+            RecruitmentJoiningSignInEndpoints.PrivateResponse(context);
             try
             {
+                var joining = token == RecruitmentJoiningSignInEndpoints.RouteToken;
+                var access = joining ? await RecruitmentJoiningSignInEndpoints.ResolveAsync(context, repo) : null;
+                if (joining && access is null) return RecruitmentJoiningSignInEndpoints.SignInRequired();
                 // A consumed bearer only returns a minimal receipt, with no file parsing or HR details.
-                var state = await repo.GetPublicAsync(token, candidateActions);
+                var state = await ReadRequestAsync(repo, candidateActions, token, access);
                 if (state is null) return Results.NotFound(new { error = "This document link is unavailable. Please contact HR." });
                 var awaitingResponse = state.OfferReview?.Offer?.Status is "Pending Candidate" or "Released" && state.OfferReview.Status == "Open";
                 if (state.Status == "Completed" && !awaitingResponse)
@@ -37,8 +45,12 @@ public static class RecruitmentDocumentCollectionEndpoints
                 var metadata = string.IsNullOrWhiteSpace(metadataJson) ? new PublicRecruitmentDocumentMetadata()
                     : JsonSerializer.Deserialize<PublicRecruitmentDocumentMetadata>(metadataJson, new JsonSerializerOptions(JsonSerializerDefaults.Web));
                 if (metadata is null) return Results.BadRequest(new { error = "Document details are invalid." });
-                var result = await repo.SubmitAsync(token, form["email"].ToString(), metadata, form.Files,
-                    context.Connection.RemoteIpAddress?.ToString() ?? "", context.Request.Headers.UserAgent.ToString(), context.RequestAborted, candidateActions);
+                var ip = context.Connection.RemoteIpAddress?.ToString() ?? "";
+                var agent = context.Request.Headers.UserAgent.ToString();
+                var result = access is { } verified
+                    ? await repo.SubmitByHashAsync(verified.Offer.DocumentHash, verified.Offer.OfferId, verified.Offer.ActionHash,
+                        verified.Session.Email, metadata, form.Files, ip, agent, context.RequestAborted, candidateActions)
+                    : await repo.SubmitAsync(token, form["email"].ToString(), metadata, form.Files, ip, agent, context.RequestAborted, candidateActions);
                 if (result?.OfferResponse is { } accepted)
                 {
                     try { await finishOfferResponse(accepted, new() { Decision = "Accepted" }, context); }
@@ -60,11 +72,9 @@ public static class RecruitmentDocumentCollectionEndpoints
                 new RequestFormLimitsAttribute { MultipartBodyLengthLimit = 128L * 1024 * 1024, ValueLengthLimit = 65536, MultipartHeadersCountLimit = 16 });
     }
 
-    private static void PrivateResponse(HttpContext context)
-    {
-        context.Response.Headers.CacheControl = "no-store, private";
-        context.Response.Headers.Pragma = "no-cache";
-        context.Response.Headers["Referrer-Policy"] = "no-referrer";
-        context.Response.Headers["X-Content-Type-Options"] = "nosniff";
-    }
+    private static Task<PublicRecruitmentDocumentRequest?> ReadRequestAsync(RecruitmentDocumentCollectionRepository repo,
+        RecruitmentCandidateActionRepository actions, string token,
+        (AuthRepository.JoiningSession Session, RecruitmentDocumentCollectionRepository.DeliveredJoiningOffer Offer)? access)
+        => access is { } verified ? repo.GetPublicByHashAsync(verified.Offer.DocumentHash, verified.Offer.OfferId,
+            verified.Offer.ActionHash, actions, "/api/public/recruitment/actions/joining/offer-document") : repo.GetPublicAsync(token, actions);
 }

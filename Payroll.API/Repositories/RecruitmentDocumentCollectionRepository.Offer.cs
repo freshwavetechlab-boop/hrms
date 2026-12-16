@@ -40,17 +40,17 @@ public sealed partial class RecruitmentDocumentCollectionRepository
         await using var db = Db();
         await db.OpenAsync();
         var row = await db.QuerySingleOrDefaultAsync<RequestRow>("SELECT * FROM recruitment_document_collection_requests WHERE TokenHash=@Hash", new { Hash = Hash(access.DocumentToken) });
-        return row is not null && OfferBinding(row, access) is { } binding && await CandidateInRequestScopeAsync(db, null, row)
+        return row is not null && OfferBinding(row, access.OfferId) is { } binding && await CandidateInRequestScopeAsync(db, null, row)
             && await candidateActions.MatchesOfferAsync(db, access.ActionToken, binding) ? access.ActionToken : null;
     }
 
-    private static RecruitmentCandidateActionRepository.OfferResponseBinding? OfferBinding(RequestRow row, CombinedOfferLink access)
+    private static RecruitmentCandidateActionRepository.OfferResponseBinding? OfferBinding(RequestRow row, long offerId)
     {
         var status = PublicStatus(row.Status, row.ExpiresAtUtc, DateTime.UtcNow);
         if (status is not ("Open" or "Completed")) return null;
-        if (row.OfferId == access.OfferId && row.ApplicationId.HasValue) return new(row.ClientId, row.CandidateId, access.OfferId, row.ApplicationId);
+        if (row.OfferId == offerId && row.ApplicationId.HasValue) return new(row.ClientId, row.CandidateId, offerId, row.ApplicationId);
         // The existing document request is candidate-wide. A later offer can reuse a completed upload for the same recipient.
-        return status == "Completed" ? new(row.ClientId, row.CandidateId, access.OfferId, null) : null;
+        return status == "Completed" ? new(row.ClientId, row.CandidateId, offerId, null) : null;
     }
 
     private sealed record CombinedOfferLink(string DocumentToken, string ActionToken, long OfferId);

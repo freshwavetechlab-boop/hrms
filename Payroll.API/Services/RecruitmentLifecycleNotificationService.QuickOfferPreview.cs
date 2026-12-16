@@ -46,7 +46,7 @@ WHERE ClientId=@ClientId AND TriggerCode='OFFER_RELEASED'", new { ClientId = cli
         var emailNotice = !canSend ? "Candidate email is turned off for this client."
             : !ValidEmail(offer.CandidateEmail) ? "Add a valid candidate email address before sending." : "";
 
-        const string previewUrl = "https://preview.invalid/offer-and-documents";
+        const string previewUrl = RecruitmentDocumentCollectionMail.JoiningUrl;
         if (offer.Status is not ("Approved" or "Pending Candidate"))
         {
             offer.OfferedCtc = request.AnnualCtc ?? offer.OfferedCtc;
