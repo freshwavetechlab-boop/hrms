@@ -477,6 +477,15 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
       setSaveError('Open 0001 - Organizational Assignment to save the employee code change.')
       return
     }
+    const pfChange = employee.pfApplicabilityChange
+    if (pfChange && employee.id && employeeInfotype !== '0002') {
+      setSaveError('Open Personal Data to save the PF Applicable change.')
+      return
+    }
+    if (pfChange?.applicable === false && !(Number(pfChange.joiningPfWages) > 0)) {
+      setSaveError('Enter the monthly PF wages at joining to turn off PF.')
+      return
+    }
     if (editKind !== 'code' && (!employee.id || employeeInfotype !== '0002') && chosenStructure && (employee.annualCtc || dailyRateSalary)) {
       const invalid = calculateSalaryDetails(employee.annualCtc, setup.salaryComponents, chosenStructure, salaryOverrides, { skillCategory: employee.personalDetails.skillCategory }).find(row => row.error || !Number.isFinite(row.monthly))
       if (invalid) { setSaveError(`Salary calculation needs correction: ${invalid.component.code}: ${invalid.error || 'Invalid amount'}`); return }

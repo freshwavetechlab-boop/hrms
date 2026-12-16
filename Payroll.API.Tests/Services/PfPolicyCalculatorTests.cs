@@ -136,8 +136,12 @@ public class PfPolicyCalculatorTests
         PfWageCeilingVersion[] ceilings = [new("g1", 1, Start, 25000)];
         var change = new EmployeePfApplicabilityChange(false, "2026-09", 30000, true);
         Assert.False(EmployeePfCoverage.IsExcluded("{\"uanNumber\":\"\"}", "2026-09"));
-        Assert.Throws<InvalidOperationException>(() => EmployeePfCoverage.ValidateChange(change with { VerifiedNonMember = false }, "2026-09-01", ceilings));
-        Assert.Throws<InvalidOperationException>(() => EmployeePfCoverage.ValidateChange(change with { JoiningPfWages = 25000 }, "2026-09-01", ceilings));
+        Assert.Contains("Confirm that the employee", Assert.Throws<InvalidOperationException>(() =>
+            EmployeePfCoverage.ValidateChange(change with { VerifiedNonMember = false }, "2026-09-01", ceilings)).Message);
+        Assert.Contains("Enter the monthly PF wages", Assert.Throws<InvalidOperationException>(() =>
+            EmployeePfCoverage.ValidateChange(change with { JoiningPfWages = null }, "2026-09-01", ceilings)).Message);
+        Assert.Contains("must be above ₹25,000", Assert.Throws<InvalidOperationException>(() =>
+            EmployeePfCoverage.ValidateChange(change with { JoiningPfWages = 25000 }, "2026-09-01", ceilings)).Message);
         Assert.Throws<InvalidOperationException>(() => EmployeePfCoverage.ValidateChange(change, "2026-10-01", ceilings));
         var root = new JsonObject { ["skillCategory"] = "Fixed" };
         var history = EmployeePfCoverage.Update([], EmployeePfCoverage.ValidateChange(change, "2026-09-01", ceilings));

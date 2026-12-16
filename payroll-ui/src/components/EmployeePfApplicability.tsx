@@ -1,36 +1,41 @@
-import { Checkbox } from 'antd'
+import { Checkbox, Space } from 'antd'
 import type { EmployeePfApplicabilityChange } from '../types/payroll'
 import { safeJsonObject } from '../shared/json'
 
 type Props = {
   personalJson: string
   change?: EmployeePfApplicabilityChange
-  onChange: (change: EmployeePfApplicabilityChange) => void
+  onChange: (change: EmployeePfApplicabilityChange | undefined) => void
 }
 
 export default function EmployeePfApplicability({ personalJson, change, onChange }: Props) {
   const { pfApplicabilityHistory: history } = safeJsonObject<{ pfApplicabilityHistory: EmployeePfApplicabilityChange[] }>(personalJson, { pfApplicabilityHistory: [] })
-  const saved = Array.isArray(history) ? history.at(-1) : undefined
-  const applicable = change?.applicable ?? saved?.applicable ?? true
+  const entries = Array.isArray(history) ? history : []
+  const saved = entries.at(-1)
+  const savedApplicable = saved?.applicable ?? true
+  const applicable = change?.applicable ?? savedApplicable
 
-  return <>
-    <div><Checkbox checked={applicable} onChange={event => {
-      const month = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Kolkata' }).slice(0, 7)
-      onChange({ applicable: event.target.checked, effectiveMonth: change?.effectiveMonth || month })
-    }}>PF Applicable</Checkbox>
-      {!change && saved && <div>Effective from {saved.effectiveMonth}</div>}
-    </div>
-    {change && <>
-      <label>PF effective payroll month<input type="month" value={change.effectiveMonth}
-        onChange={event => onChange({ ...change, effectiveMonth: event.target.value })} /></label>
-      {!applicable && <>
-        <label>Joining PF wages<input type="number" min="0" step="0.01" value={change.joiningPfWages ?? ''}
-          onChange={event => onChange({ ...change, joiningPfWages: event.target.value === '' ? null : Number(event.target.value) })} /></label>
-        <Checkbox checked={change.verifiedNonMember ?? false}
-          onChange={event => onChange({ ...change, verifiedNonMember: event.target.checked })}>
-          Verified no EPF membership or voluntary enrolment
-        </Checkbox>
-      </>}
+  const changeApplicable = (next: boolean) => {
+    if (next === savedApplicable) { onChange(undefined); return }
+    const month = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Kolkata' }).slice(0, 7)
+    const effectiveMonth = saved?.effectiveMonth && saved.effectiveMonth > month ? saved.effectiveMonth : month
+    const previousExclusion = [...entries].reverse().find(entry => entry.verifiedNonMember && entry.joiningPfWages != null)
+    onChange(next ? { applicable: true, effectiveMonth }
+      : { applicable: false, effectiveMonth, verifiedNonMember: true, joiningPfWages: previousExclusion?.joiningPfWages })
+  }
+
+  return <Space direction="vertical" size="small">
+    <Checkbox checked={applicable} onChange={event => changeApplicable(event.target.checked)}>PF Applicable</Checkbox>
+    {!change && saved && <small>Effective from {saved.effectiveMonth}</small>}
+    {change && !applicable && <>
+      <label>Monthly PF wages at joining <input type="number" min="0.01" step="0.01" required value={change.joiningPfWages ?? ''}
+        onChange={event => onChange({ ...change, joiningPfWages: event.target.value === '' ? null : event.target.valueAsNumber })} /></label>
+      <small>Saving confirms you verified that the employee has no existing EPF membership and did not opt in.</small>
     </>}
-  </>
+    {change && <details>
+      <summary>Effective month · {change.effectiveMonth || 'Choose month'}</summary>
+      <label>PF effective payroll month <input type="month" value={change.effectiveMonth}
+        onChange={event => onChange({ ...change, effectiveMonth: event.target.value })} /></label>
+    </details>}
+  </Space>
 }

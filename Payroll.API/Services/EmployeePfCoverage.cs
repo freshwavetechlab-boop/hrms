@@ -52,8 +52,12 @@ internal static class EmployeePfCoverage
             .OrderByDescending(row => row.EffectiveFrom).FirstOrDefault();
         if (ceiling is null)
             throw new InvalidOperationException("A published global PF wage ceiling is required to verify this exclusion.");
-        if (!change.VerifiedNonMember || change.JoiningPfWages is not decimal wages || wages <= ceiling.MonthlyWageCeiling)
-            throw new InvalidOperationException($"PF can be turned off only after verifying no PF membership or opt-in and joining PF wages above ₹{ceiling.MonthlyWageCeiling:N0}.");
+        if (!change.VerifiedNonMember)
+            throw new InvalidOperationException("Confirm that the employee has no existing EPF membership and did not opt in before turning off PF.");
+        if (change.JoiningPfWages is not decimal wages || wages <= 0)
+            throw new InvalidOperationException("Enter the monthly PF wages at joining to turn off PF.");
+        if (wages <= ceiling.MonthlyWageCeiling)
+            throw new InvalidOperationException($"The monthly PF wages at joining must be above ₹{ceiling.MonthlyWageCeiling.ToString("N0", CultureInfo.InvariantCulture)} to turn off PF.");
         if (decimal.Round(wages, 2) != wages)
             throw new InvalidOperationException("Enter joining PF wages with at most two decimal places.");
         return change;
