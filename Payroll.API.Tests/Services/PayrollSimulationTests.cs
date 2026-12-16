@@ -173,6 +173,13 @@ public class PayrollSimulationTests
         Assert.Equal(1950m, result.Benefits);
         Assert.Equal(13498.40m, result.Net);
         Assert.Equal(13448.72m, PayRunRepository.SimulateTemplate(request).Net);
+
+        var excluded = PayRunRepository.SimulateTemplate(request, excludePf: true);
+        Assert.True(excluded.Complete);
+        Assert.Equal(0m, excluded.Lines.Single(line => line.Code == "PF").Earned);
+        Assert.Equal(0m, excluded.Lines.Single(line => line.Code == "EPF_ER").Earned);
+        Assert.Equal(result.Net + 1800m, excluded.Net);
+        Assert.Equal("Employee Master verified PF exclusion", excluded.Lines.Single(line => line.Code == "PF").Source);
     }
 
     [Fact] public void ZeroPayableDaysIsDifferentFromMissingDays()

@@ -1,12 +1,13 @@
 using Dapper;
 using MySqlConnector;
 using Payroll.API.Models;
+using Payroll.API.Services;
 
 namespace Payroll.API.Repositories;
 
 public sealed partial class RecruitmentQuickRepository
 {
-    private const string QuickOfferTemplateCode = "QUICK_ANNUAL_OFFER_V1";
+    private const string QuickOfferTemplateCode = IrctcQuickOfferContract.DefaultQuickTemplateCode;
 
     private async Task<long> EnsureQuickFormAsync(MySqlConnection db, int clientId, AuthUser user)
     {
@@ -64,6 +65,8 @@ public sealed partial class RecruitmentQuickRepository
     private async Task<long> EnsureQuickOfferAsync(MySqlConnection db, int clientId, AuthUser user)
     {
         await attachments.EnsureQuickRecruitmentAttachmentAsync(clientId, resume: false, user);
+        if (await IrctcQuickOfferContract.FindReplacementAsync(db, clientId) is long contractId)
+            return contractId;
         var existing = await db.QuerySingleOrDefaultAsync<RecruitmentTemplate>(@"SELECT * FROM recruitment_templates WHERE ClientId=@ClientId AND TemplateCode=@QuickOfferTemplateCode",
             new { ClientId = clientId, QuickOfferTemplateCode });
         if (existing is not null)

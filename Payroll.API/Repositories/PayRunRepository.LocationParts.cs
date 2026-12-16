@@ -67,6 +67,7 @@ public sealed partial class PayRunRepository
         SalaryComponents=new(part.SalaryInputs,StringComparer.OrdinalIgnoreCase),SalaryJson=JsonSerializer.Serialize(part.SalaryInputs),NamedInputs=part.NamedInputs,
         IsBulkSalaryInput=part.UsesMainTemplateInputs,LocationOperands=new(part.LocationOperands,StringComparer.OrdinalIgnoreCase),LocationFormulas=new(part.LocationFormulas,StringComparer.Ordinal),
         PersonalDetails=employee.PersonalDetails, PersonalJson=employee.PersonalJson,
+        PfExcluded=employee.PfExcluded,
         Hardship=employee.Hardship, HardshipSite=part.WorkLocationId, HardshipWhatIf=employee.HardshipWhatIf, HardshipProjection=projection
     };
 
@@ -300,7 +301,7 @@ public sealed partial class PayRunRepository
             var siteRate = hardshipActive && component.Code=="HARDSHIP_RATE";
             if(type=="Fixed Amount"&&!siteRate&&entry.Select(item=>item.Line.Monthly).Distinct().Count()!=1)
                 throw new InvalidOperationException($"{component.Code}: monthly fixed inputs differ across location assignments. Review one explicit monthly amount.");
-            var raw=managedPf?.Contribution ?? (siteRate ? (payableDays==0 ? 0 : entry.Sum(item=>item.Line.Monthly*item.Item.Part.PayableDays)/payableDays)
+            var raw=employee.PfExcluded && IsPfContribution(component) ? 0 : managedPf?.Contribution ?? (siteRate ? (payableDays==0 ? 0 : entry.Sum(item=>item.Line.Monthly*item.Item.Part.PayableDays)/payableDays)
                 : managedMonthlyLiterals.TryGetValue(id, out var monthlyLiteral) ? monthlyLiteral : type switch
             {
                 "Formula"=>EvaluateComponentFormula(component,component.Formula,target,payrollDays,presentDays,payableDays,values),
@@ -325,7 +326,9 @@ public sealed partial class PayRunRepository
         if(trace is not null)foreach(var line in output)
             trace.Add(new(line.Component.Code,line.Component.Name,line.Component.Category,line.Component.Formula,
                 monthly.ContainsKey(line.Component.Id)?"Settings monthly rule evaluated once over reviewed location inputs":"Settings formulas evaluated per location part; earned amounts summed once",
-                line.EarnedOverride!.Value,line.Monthly,line.EarnedOverride.Value,false,hardshipActive && (line.Component.Code=="HARDSHIP_RATE" || ReferencesHardshipRate(line.Component.Formula))
+                line.EarnedOverride!.Value,line.Monthly,line.EarnedOverride.Value,false,
+                employee.PfExcluded && IsPfContribution(line.Component) ? "Employee Master verified PF exclusion"
+                : hardshipActive && (line.Component.Code=="HARDSHIP_RATE" || ReferencesHardshipRate(line.Component.Formula))
                 ? calculated.SelectMany(item=>item.Trace).Where(t=>t.Code==line.Component.Code && t.Source.Contains("hardship rate",StringComparison.Ordinal)).OrderByDescending(t=>t.Source.StartsWith("Estimate:",StringComparison.Ordinal)).Select(t=>t.Source).FirstOrDefault()??"Posting site / effective hardship rate"
                 : line.PfPolicy is not null?"Effective-dated PF policy (combined location base)":period.ManagedRules?"Main template / current location rules":"Reviewed saved location attendance allocations",
                 "Actual engine component rounding retained; no second attendance proration.",[]) {ComponentId=period.ManagedRules?line.Component.Id:"",CalculationType=period.ManagedRules?line.Component.CalculationType:"",BaseComponent=period.ManagedRules?line.Component.BaseComponent:"",

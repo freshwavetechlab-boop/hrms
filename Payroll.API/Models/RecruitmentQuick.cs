@@ -39,7 +39,7 @@ public sealed record RecruitmentQuickCandidateBatch(List<long> PostingIds, List<
     bool UpdateExisting = false, RecruitmentQuickCandidateIntake? Intake = null);
 public sealed record RecruitmentQuickCandidateJob(long Id, string Code, string Title, string Location, List<string> Stages);
 public sealed record RecruitmentQuickCandidateJobChoice(long Id, long PositionId, string Code, string Title, string Location, int CandidateCount);
-public sealed record RecruitmentQuickCandidateTemplate(List<RecruitmentQuickCandidateJob> Jobs, List<Dictionary<string, string>> Records);
+public sealed record RecruitmentQuickCandidateTemplate(List<RecruitmentQuickCandidateJob> Jobs, List<Dictionary<string, string>> Records, bool IrctcContract = false);
 public sealed record RecruitmentQuickCandidateResult(int Imported, int OfferDrafts, List<RecruitmentQuickBulkIssue> Issues)
 {
     public HashSet<long> PositionIds { get; } = [];

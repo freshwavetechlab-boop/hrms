@@ -1,5 +1,9 @@
 # Frevo HRMS project guidance
 
+## Verify payroll calculation across entry points
+
+For changes to payroll calculations or their inputs, apply the owner's `frevo-payroll-wiring` skill when available at `C:/Users/APPC0024/.codex/skills/frevo-payroll-wiring/SKILL.md`. Trace regular payroll, Apply Revision, Attendance Net Pay Preview, Employee Master Basic Pay, and both payslip simulations to the shared calculation and verify the affected entry points.
+
 ## Learn from Excel import incidents
 
 For payroll Excel import, suggested-mapping, formula/source, duplicate-row, reconciliation or payslip-display incidents, apply the owner's `frevo-excel-import-learning` skill when available. Its local entrypoint is `C:/Users/APPC0024/.codex/skills/frevo-excel-import-learning/SKILL.md`.

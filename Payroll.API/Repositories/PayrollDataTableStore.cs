@@ -421,7 +421,9 @@ LEFT JOIN (
         employee.SalaryComponents = new Dictionary<string, decimal>(salaryRows, StringComparer.OrdinalIgnoreCase);
         employee.SalaryJson = JsonSerializer.Serialize(employee.SalaryComponents, JsonOptions);
         employee.PersonalDetails = personal;
-        employee.PersonalJson = ToPersonalJson(personal).ToJsonString(JsonOptions);
+        var personalJson = ToPersonalJson(personal);
+        EmployeePfCoverage.Write(personalJson, EmployeePfCoverage.Read(employee.PersonalJson));
+        employee.PersonalJson = personalJson.ToJsonString(JsonOptions);
         employee.PaymentDetails = payment;
         employee.PaymentJson = ToPaymentJson(payment).ToJsonString(JsonOptions);
     }
@@ -439,6 +441,13 @@ LEFT JOIN (
         Set(root, "aadhaar", personal.AadhaarNumber); Set(root, "aadhaarNumber", personal.AadhaarNumber);
         Set(root, "uan", personal.UanNumber); Set(root, "uanNumber", personal.UanNumber);
         Set(root, "esic", personal.EsicNumber); Set(root, "esicNumber", personal.EsicNumber);
+        employee.PersonalJson = root.ToJsonString(JsonOptions);
+    }
+
+    internal static void SetEmployeePfApplicability(Employee employee, IReadOnlyList<EmployeePfApplicabilityChange> history)
+    {
+        var root = ParseRoot(employee.PersonalJson);
+        EmployeePfCoverage.Write(root, history);
         employee.PersonalJson = root.ToJsonString(JsonOptions);
     }
 

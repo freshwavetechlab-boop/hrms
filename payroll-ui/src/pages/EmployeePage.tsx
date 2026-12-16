@@ -7,6 +7,7 @@ import EmployeeRosterReconciliation from '../components/EmployeeRosterReconcilia
 import EmployeeLifecycleDialog from '../components/EmployeeLifecycleDialog'
 import EmptySalarySetupCleanup from '../components/EmptySalarySetupCleanup'
 import EmployeeBasicPayHistoryPreview from '../components/EmployeeBasicPayHistoryPreview'
+import EmployeePfApplicability from '../components/EmployeePfApplicability'
 import EmployeeMailConversation from '../components/EmployeeMailConversation'
 import DirectoryPasswordDialog from '../components/DirectoryPasswordDialog'
 import EmployeeDetailsDrawer from '../components/EmployeeDetailsDrawer'
@@ -476,7 +477,7 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
       setSaveError('Open 0001 - Organizational Assignment to save the employee code change.')
       return
     }
-    if (editKind !== 'code' && chosenStructure && (employee.annualCtc || dailyRateSalary)) {
+    if (editKind !== 'code' && (!employee.id || employeeInfotype !== '0002') && chosenStructure && (employee.annualCtc || dailyRateSalary)) {
       const invalid = calculateSalaryDetails(employee.annualCtc, setup.salaryComponents, chosenStructure, salaryOverrides, { skillCategory: employee.personalDetails.skillCategory }).find(row => row.error || !Number.isFinite(row.monthly))
       if (invalid) { setSaveError(`Salary calculation needs correction: ${invalid.component.code}: ${invalid.error || 'Invalid amount'}`); return }
     }
@@ -496,7 +497,7 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
         void load()
         return
       }
-      notifyEmployeeMasterSaved(employee.clientId)
+      notifyEmployeeMasterSaved(employee.clientId, { pfApplicabilityChanged: !!employee.pfApplicabilityChange })
       if (isNew) {
         const saved = { ...employee, id: response.data.id, employeeCode: response.data.employeeCode ?? code }
         setEmployee(saved); setSavedEmployee(saved); setChangeReason(''); setEmployeeInfotype('DOCS')
@@ -1621,7 +1622,8 @@ function EmployeePanel(p: { dirty: boolean; saving: boolean; saveError: string; 
   const pendingPreview = !!nativeRequest && !currentNative && usesPayrollPreview
   const nativeError = usesPayrollPreview ? currentNative?.error : undefined
   const unavailablePreview = pendingPreview || !!nativeError || hasHardship && !canPreviewPay
-  const pfApplied = currentNative?.result?.lines.some(line => line.source.startsWith('Effective-dated PF policy'))
+  const pfExclusionSource = 'Employee Master verified PF exclusion'
+  const pfApplied = currentNative?.result?.lines.some(line => line.source.startsWith('Effective-dated PF policy') || line.source === pfExclusionSource)
   const professionalTax = currentNative?.result?.lines.find(line => line.code === 'PT' && !line.componentId && line.category === 'Deduction')
   const policyResult = (hasHardship || pfApplied || effectiveDays != null || professionalTax) && !nativeError ? currentNative?.result : undefined
   const calculatePay = (days: number) => calculateSalaryDetails(p.employee.annualCtc, p.salaryComponents, assignedTemplate, p.salaryOverrides, { payrollDays, payableDays: days, skillCategory: p.employee.personalDetails.skillCategory })
@@ -1630,7 +1632,7 @@ function EmployeePanel(p: { dirty: boolean; saving: boolean; saveError: string; 
   const fullMonthById = new Map(fullMonthRows.map(row => [String(row.component.id), row]))
   const calculatedById = new Map(policyResult ? policyResult.lines.map(line => [line.componentId, line.earned])
     : unavailablePreview ? [] : previewRows.map(row => [String(row.component.id), row.earned]))
-  const policyMonthly = new Map(policyResult?.lines.filter(line => payableDays === payrollDays || line.source.toLowerCase().includes('hardship rate')).map(line => [line.componentId, line.dailyRate ?? line.monthly]))
+  const policyMonthly = new Map(policyResult?.lines.filter(line => payableDays === payrollDays || line.source === pfExclusionSource || line.source.toLowerCase().includes('hardship rate')).map(line => [line.componentId, line.dailyRate ?? line.monthly]))
   const totals = calculateSalaryTotals(fullMonthRows.length ? fullMonthRows : p.structureComponents.map(component => {
     const componentId = String(component.id)
     const monthly = Number(p.savedAmounts[componentId] || 0) * (component.calculationType === 'Daily Rate' ? payrollDays : 1)
@@ -1651,7 +1653,19 @@ function EmployeePanel(p: { dirty: boolean; saving: boolean; saveError: string; 
     <section className="employee-infotype-editor"><h4>{selectedInfotype.code} - {selectedInfotype.name}</h4>
     {p.employeeInfotype === '0000' && <EmployeeActionEditor employee={p.employee} locations={p.locations} deps={p.deps} desigs={p.desigs} grades={p.grades} runEmployeeAction={p.runEmployeeAction} />}
     {p.employeeInfotype === '0001' && <div className="grid">{!p.clientScoped && <F l="Client"><Sel v={String(p.employee.clientId || '')} set={p.applyClient} a={p.clients.map(clientChoice)} /></F>}<F l="Employee code"><input value={p.employee.employeeCode} onChange={event => p.setEmployeeCode(event.target.value)} /></F><F l="Work email"><input value={p.employee.workEmail} onChange={event => p.setEmployee({ ...p.employee, workEmail: event.target.value })} /></F><F l="Department"><Sel v={p.employee.department} set={value => p.setEmployee({ ...p.employee, department: value })} a={p.deps} /></F><F l="Designation"><Sel v={p.employee.designation} set={value => p.setEmployee({ ...p.employee, designation: value })} a={p.desigs} /></F><F l="Employee Grade"><Sel v={p.employee.grade} set={value => p.setEmployee({ ...p.employee, grade: value })} a={p.grades} /></F><F l="Employee type"><Sel v={personal.employmentType || ''} set={value => setPersonal('employmentType', value)} a={p.employmentTypes} /></F><F l="Employee category"><Sel v={personal.skillCategory || ''} set={value => setPersonal('skillCategory', value)} a={p.skillCategories} /></F><F l="Work location"><Sel v={String(p.employee.workLocationId || '')} set={value => p.setEmployee({ ...p.employee, workLocationId: Number(value.split(':')[0] || 0) })} a={p.locations.filter(item => item.isActive && item.clientId === p.employee.clientId).map(item => `${item.id}:${item.name}`)} /></F><F l="Reporting manager"><SearchSelect value={p.employee.reportingManagerUserId ?? ''} onChange={value => p.setEmployee({ ...p.employee, reportingManagerUserId: value ? Number(value) : null })} options={managerOptions} /></F><Chk l="Portal access" v={p.employee.portalAccess} set={value => p.setEmployee({ ...p.employee, portalAccess: value })} /><Chk l="Active" v={p.employee.isActive} set={value => p.setEmployee({ ...p.employee, isActive: value })} /></div>}
-    {p.employeeInfotype === '0002' && <div className="grid"><F l="First name"><input value={p.employee.firstName} onChange={event => p.setEmployee({ ...p.employee, firstName: event.target.value })} /></F><F l="Last name"><input value={p.employee.lastName} onChange={event => p.setEmployee({ ...p.employee, lastName: event.target.value })} /></F><F l="Gender"><Sel v={p.employee.gender} set={value => p.setEmployee({ ...p.employee, gender: value })} a={['Male', 'Female', 'Other']} /></F><F l="Date of joining"><input type="date" value={p.employee.dateOfJoining} onChange={event => p.setEmployee({ ...p.employee, dateOfJoining: event.target.value })} /></F><F l="Date of birth"><input type="date" value={personal.dateOfBirth || ''} onChange={event => setPersonal('dateOfBirth', event.target.value)} /></F><F l="PAN"><input value={personal.panNumber || ''} onChange={event => setPersonal('panNumber', event.target.value)} /></F><F l="Aadhaar"><input value={personal.aadhaarNumber || ''} onChange={event => setPersonal('aadhaarNumber', event.target.value)} /></F><F l="UAN Number"><input value={personal.uanNumber || ''} onChange={event => setPersonal('uanNumber', event.target.value)} /></F><F l="Mobile"><input value={personal.mobile || ''} onChange={event => setPersonal('mobile', event.target.value)} /></F></div>}
+    {p.employeeInfotype === '0002' && <div className="grid">
+      <F l="First name"><input value={p.employee.firstName} onChange={event => p.setEmployee({ ...p.employee, firstName: event.target.value })} /></F>
+      <F l="Last name"><input value={p.employee.lastName} onChange={event => p.setEmployee({ ...p.employee, lastName: event.target.value })} /></F>
+      <F l="Gender"><Sel v={p.employee.gender} set={value => p.setEmployee({ ...p.employee, gender: value })} a={['Male', 'Female', 'Other']} /></F>
+      <F l="Date of joining"><input type="date" value={p.employee.dateOfJoining} onChange={event => p.setEmployee({ ...p.employee, dateOfJoining: event.target.value })} /></F>
+      <F l="Date of birth"><input type="date" value={personal.dateOfBirth || ''} onChange={event => setPersonal('dateOfBirth', event.target.value)} /></F>
+      <F l="PAN"><input value={personal.panNumber || ''} onChange={event => setPersonal('panNumber', event.target.value)} /></F>
+      <F l="Aadhaar"><input value={personal.aadhaarNumber || ''} onChange={event => setPersonal('aadhaarNumber', event.target.value)} /></F>
+      <F l="UAN Number"><input value={personal.uanNumber || ''} onChange={event => setPersonal('uanNumber', event.target.value)} /></F>
+      <EmployeePfApplicability personalJson={p.employee.personalJson} change={p.employee.pfApplicabilityChange}
+        onChange={pfApplicabilityChange => p.setEmployee({ ...p.employee, pfApplicabilityChange })} />
+      <F l="Mobile"><input value={personal.mobile || ''} onChange={event => setPersonal('mobile', event.target.value)} /></F>
+    </div>}
     {p.employeeInfotype === '0006' && <div className="grid"><F l="Address" w><input value={personal.address || ''} onChange={event => setPersonal('address', event.target.value)} /></F><F l="Correspondence Address" w><input value={personal.correspondenceAddress || ''} onChange={event => setPersonal('correspondenceAddress', event.target.value)} /></F><label className="employee-same-address"><input type="checkbox" checked={!!personal.correspondenceAddress && personal.permanentAddress === personal.correspondenceAddress} onChange={event => copyCorrespondence(event.target.checked)} />Same as correspondence address</label><F l="Permanent Address" w><input value={personal.permanentAddress || ''} onChange={event => setPersonal('permanentAddress', event.target.value)} /></F></div>}
     {p.employeeInfotype === '0008' && (historicalPay
       ? <EmployeeBasicPayHistoryPreview key={historicalPay.id} record={historicalPay} templates={p.templates} components={p.salaryComponents} onBack={returnToCurrentPay} />

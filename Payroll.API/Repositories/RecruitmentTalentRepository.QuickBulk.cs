@@ -23,6 +23,12 @@ AND bulkDetails.ApplicationId=a.Id AND bulkDetails.Reason='Q bulk candidate deta
 WHERE skipRequest.ApplicationId=a.Id AND skipRequest.Status='Applied' AND skipRequest.Reason='Q bulk import: interview skipped.')";
     private static readonly string[] BulkEmployeeKeys =
         ["grade", "employmentType", "skillCategory", "reportingManagerEmail", "gender", "address", "district", "state"];
+    private static readonly Dictionary<string, string> IrctcOfferWorkbookFields = new()
+    {
+        [IrctcQuickOfferContract.Designation] = "Offer Designation",
+        [IrctcQuickOfferContract.WorkState] = "Offer Work State",
+        [IrctcQuickOfferContract.RegionalOffice] = "IRCTC Regional Office",
+    };
 
     private sealed record BulkJob(RecruitmentJobPosting Posting, RecruitmentPipelineVersion Pipeline, RecruitmentPipelineStage Initial)
     {
@@ -96,6 +102,7 @@ WHERE skipRequest.ApplicationId=a.Id AND skipRequest.Status='Applied' AND skipRe
             .Where(email => email.Length is > 0 and <= 190).Distinct().ToArray();
         await using var previewDb = Db();
         await previewDb.OpenAsync(cancellationToken);
+        var irctcContract = await IrctcQuickOfferContract.FindReplacementAsync(previewDb, clientId) is not null;
         var profiles = (await previewDb.QueryAsync<RecruitmentCandidate>(@"SELECT Id,ClientId,FirstName,LastName,NormalizedEmail Email
 FROM recruitment_candidates WHERE NormalizedEmail IN @Emails AND ProfileStatus<>'Archived'", new { Emails = emailKeys }))
             .ToLookup(profile => profile.Email, StringComparer.OrdinalIgnoreCase);
@@ -238,6 +245,12 @@ WHERE p.ClientId=@ClientId AND p.Id IN @Positions", new { ClientId = clientId, P
             }
             Email("reportingManagerEmail", "Reporting Manager Email", required: false);
             var employeeDetails = BulkEmployeeKeys.ToDictionary(key => key, Cell);
+            if (irctcContract)
+                foreach (var (key, label) in IrctcOfferWorkbookFields)
+                {
+                    var value = Text(key, label, 180, required: autoJob && saveOffer);
+                    if (value.Length > 0) employeeDetails[key] = value;
+                }
             foreach (var (key, value) in employeeDetails)
                 if (value.Length > (key.Contains("address", StringComparison.OrdinalIgnoreCase) ? 1000 : 190))
                     Issue(key, "This value is too long.");

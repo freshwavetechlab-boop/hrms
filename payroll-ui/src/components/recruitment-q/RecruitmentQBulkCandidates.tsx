@@ -23,17 +23,22 @@ const columns: QWorkbookColumn[] = [
   { key: 'district', label: 'District' }, { key: 'state', label: 'State' },
 ]
 const applicationCode: QWorkbookColumn = { key: 'applicationCode', label: 'Application Code', allowMissing: true }
+const irctcOfferFields: QWorkbookColumn[] = [
+  { key: 'offerDesignation', label: 'Offer Designation', allowMissing: true },
+  { key: 'offerWorkState', label: 'Offer Work State', allowMissing: true },
+  { key: 'offerRegionalOffice', label: 'IRCTC Regional Office', allowMissing: true },
+]
 const root = '/api/recruitment/quick/bulk-candidates'
 const options = { toast: false as const, loader: false, timeoutMs: 120_000 }
 type CandidateResult = { imported: number; offerDrafts: number; issues: QWorkbookIssue[]; positionIds: number[] }
 type WorkbookJob = { id: number; code: string; title: string; location: string; stages: string[] }
 type JobChoice = Omit<WorkbookJob, 'stages'> & { positionId: number; candidateCount: number }
-type CandidateTemplate = { jobs: WorkbookJob[]; records: Record<string, string>[] }
+type CandidateTemplate = { jobs: WorkbookJob[]; records: Record<string, string>[]; irctcContract?: boolean }
 
 const loadJobChoices = (clientId: number) => getJsonResult(`${root}/choices?clientId=${clientId}`, [] as JobChoice[], options)
 
-function downloadTemplate(jobs: WorkbookJob[], records?: Record<string, string>[]) {
-  const exportColumns = records ? [...columns, applicationCode] : columns
+function downloadTemplate(jobs: WorkbookJob[], records: Record<string, string>[] | undefined, irctcContract: boolean) {
+  const exportColumns = [...columns, ...(irctcContract ? irctcOfferFields : []), ...(records ? [applicationCode] : [])]
   const sheet = qWorkbookSheet(sheetName, exportColumns, !records && jobs.length === 1 ? [jobs[0].code] : undefined)
   if (records) sheet.rows.push(...qWorkbookDataRows(exportColumns, records))
   sheet.textColumns = [0, 4]
@@ -91,7 +96,7 @@ export default function RecruitmentQBulkCandidates({ clientId, clientName, posit
       if (!result.ok || !result.data || result.data.jobs.length !== Math.max(1, selected.length))
         throw new Error('Could not download the template. Check the selected jobs and try again.')
       const { jobs, records } = result.data
-      downloadTemplate(jobs, records.length ? records : undefined)
+      downloadTemplate(jobs, records.length ? records : undefined, Boolean(result.data.irctcContract))
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not download the workbook.')
     } finally { setBusy(false) }
@@ -105,7 +110,7 @@ export default function RecruitmentQBulkCandidates({ clientId, clientName, posit
     setProgress('')
     setBusy(true)
     try {
-      const { batch, issues: workbookIssues } = await readQWorkbook(file, sheetName, [...columns, applicationCode],
+      const { batch, issues: workbookIssues } = await readQWorkbook(file, sheetName, [...columns, ...irctcOfferFields, applicationCode],
         cells => Object.entries(cells).some(([key, value]) => key !== 'job' && value))
       if (workbookIssues.length) { setIssues(workbookIssues); return }
       batch.updateExisting ||= batch.rows.some(row => Boolean(row.cells.applicationCode))

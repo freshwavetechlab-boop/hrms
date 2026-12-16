@@ -2096,8 +2096,8 @@ WHERE o.Id=@Id AND (@ClientId IS NULL OR o.ClientId=@ClientId)", new { Id = id, 
     {
         var context = await db.QueryFirstOrDefaultAsync<OfferLetterContext>(@"SELECT o.*,a.CandidateId,
 c.FirstName CandidateFirstName,c.LastName CandidateLastName,TRIM(CONCAT(COALESCE(c.FirstName,''),' ',COALESCE(c.LastName,''))) CandidateName,
-p.PositionTitle,p.JobLocation,c.Email CandidateEmail,c.Phone CandidatePhone,COALESCE(client.Name,'') ClientName,
-t.Id TemplateId,t.ClientId TemplateClientId,t.TemplateType,t.SubjectTemplate,t.BodyTemplate,t.IsActive TemplateIsActive
+ p.PositionTitle,p.PositionCode,p.JobLocation,c.Email CandidateEmail,c.Phone CandidatePhone,COALESCE(client.Name,'') ClientName,
+ t.Id TemplateId,t.ClientId TemplateClientId,t.TemplateType,t.TemplateCode,t.SubjectTemplate,t.BodyTemplate,t.IsActive TemplateIsActive
 FROM recruitment_offers o
 JOIN recruitment_candidate_applications a ON a.Id=o.ApplicationId
 JOIN recruitment_candidates c ON c.Id=a.CandidateId
@@ -2182,7 +2182,40 @@ AND NOT EXISTS(SELECT 1 FROM workflowinstances newer WHERE newer.ResourceType=i.
         string renderError;
         FinalOfferRenderSnapshot? snapshot = null;
         var salaryBreakdown = (await ReadQuickOfferSalaryAsync(db, context.Id, context.OfferedCtc))?.Lines;
-        if (branded)
+        if (finalApproval is null && context.TemplateCode == IrctcQuickOfferContract.TemplateCode
+            && await RecruitmentQuickPipelinePolicy.IsSeededAsync(db, context.ApplicationId))
+        {
+            var detailsJson = await db.ExecuteScalarAsync<string?>(@"
+SELECT CAST(JSON_EXTRACT(MetadataJson,'$.EmployeeDetails') AS CHAR)
+FROM recruitment_application_stage_history WHERE ApplicationId=@ApplicationId AND Reason=@Reason
+ORDER BY Id DESC LIMIT 1", new { context.ApplicationId, Reason = BulkDetailsReason });
+            var details = string.IsNullOrEmpty(detailsJson)
+                ? new Dictionary<string, string>()
+                : JsonSerializer.Deserialize<Dictionary<string, string>>(detailsJson) ?? [];
+            var designation = details.GetValueOrDefault(IrctcQuickOfferContract.Designation);
+            if (string.IsNullOrWhiteSpace(designation) && !context.PositionCode.StartsWith(RecruitmentQuickRepository.CandidateIntakeCodePrefix, StringComparison.OrdinalIgnoreCase))
+                designation = context.PositionTitle;
+            var workState = details.GetValueOrDefault(IrctcQuickOfferContract.WorkState);
+            if (string.IsNullOrWhiteSpace(workState))
+                workState = await db.ExecuteScalarAsync<string?>(@"
+SELECT w.State FROM recruitment_candidate_applications a JOIN recruitment_open_positions p ON p.Id=a.PositionId
+JOIN worklocations w ON w.Id=p.BranchId AND w.ClientId=a.ClientId
+WHERE a.Id=@ApplicationId AND p.PositionCode NOT LIKE @IntakeCode",
+                    new { context.ApplicationId, IntakeCode = RecruitmentQuickRepository.CandidateIntakeCodePrefix + "%" });
+            values["positionTitle"] = designation ?? "";
+            values["workState"] = workState ?? "";
+            values["branch"] = details.GetValueOrDefault(IrctcQuickOfferContract.RegionalOffice) ?? "";
+            var contract = IrctcQuickOfferContract.AnnualCtcLayout(context.BodyTemplate);
+            LayoutDocumentPdfService.PrepareValues(LayoutDocumentPdfService.Parse(contract), values, true, out var missing);
+            if (missing.Count > 0) return (null, "Complete these IRCTC offer details: " + string.Join(", ", missing) + ".");
+            var logoData = organization?.LogoDataUrl ?? "";
+            if (!logoData.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase) || !logoData.Contains(";base64,", StringComparison.Ordinal))
+                return (null, "Upload the organization logo before generating the IRCTC contract.");
+            var logo = Convert.FromBase64String(logoData[(logoData.IndexOf(',') + 1)..]);
+            (bytes, renderError) = new LayoutDocumentPdfService().Create(contract, values, logo, draft: false, salaryBreakdown: salaryBreakdown);
+            snapshot = FinalOfferRenderSnapshot.ForTemplate(context.SubjectTemplate, contract, values, logo, salaryBreakdown, issuedLayout: true);
+        }
+        else if (branded)
         {
             var (text, textError) = templatePdf.RenderOfferText(context.BodyTemplate, values);
             if (text is null) return (null, textError);
@@ -2536,6 +2569,9 @@ OfferLetterAttachmentPublicId=@Attachment,Remarks=@Remarks,UpdatedAt=UTC_TIMESTA
             if (offer.StageOfferConfigurationId.HasValue && resolvedPolicy is null)
                 return (null, "The pipeline offer configuration used by this offer is no longer available. Restore the published pipeline configuration before release.");
             pipelineOfferPolicy = resolvedPolicy;
+            if (pipelineOfferPolicy is not null && offer.OfferTemplateId != pipelineOfferPolicy.OfferTemplateId
+                && await IrctcQuickOfferContract.FindReplacementAsync(db, offer.ClientId, offer.OfferTemplateId) == pipelineOfferPolicy.OfferTemplateId)
+                return (null, "Save the offer draft again to generate the IRCTC contract before releasing.");
             if (pipelineOfferPolicy is { VarianceExceeded: true, RequireApprovalWhenVarianceExceeded: false })
                 return (null, "The offer exceeds the allowed budget. Reduce the CTC or configure a budget-variance approval workflow before release.");
             if (offer.Status == "Approved" && pipelineOfferPolicy is { VarianceExceeded: true }
@@ -4158,6 +4194,9 @@ WHERE positionRow.Id=@PositionId AND positionRow.ClientId=@ClientId AND position
             return (null, $"Offer currency must match the approved position currency ({policy.PositionCurrency.ToUpperInvariant()}).");
         if (policy.OfferTemplateId is > 0)
         {
+            var contract = await IrctcQuickOfferContract.FindReplacementAsync(db, policy.ClientId, policy.OfferTemplateId);
+            if (contract.HasValue && await RecruitmentQuickPipelinePolicy.IsSeededAsync(db, applicationId))
+                policy.OfferTemplateId = contract.Value;
             var validTemplate = await db.ExecuteScalarAsync<int>(@"SELECT COUNT(*) FROM recruitment_templates
 WHERE Id=@Id AND IsActive=TRUE AND ClientId IN (0,@ClientId)
 AND LOWER(TemplateType) LIKE '%offer%'", new { Id = policy.OfferTemplateId.Value, policy.ClientId });
@@ -5575,6 +5614,8 @@ CREATE TABLE IF NOT EXISTS person_activity_events (
         public long? TemplateId { get; set; }
         public int TemplateClientId { get; set; }
         public string TemplateType { get; set; } = "";
+        public string TemplateCode { get; set; } = "";
+        public string PositionCode { get; set; } = "";
         public string SubjectTemplate { get; set; } = "";
         public string BodyTemplate { get; set; } = "";
         public bool TemplateIsActive { get; set; }

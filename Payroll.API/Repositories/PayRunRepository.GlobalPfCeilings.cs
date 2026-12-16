@@ -12,7 +12,7 @@ public partial class PayRunRepository
     internal static (string WageBase, decimal Rate, int? Digits)? ReadGlobalPfFormula(string formula)
     {
         if (string.IsNullOrWhiteSpace(formula)) return null;
-        var expression = ExcelPayrollSetupRepository.NormalizeTransferCapFormula(formula.Trim());
+        var expression = ExcelPayrollSetupRepository.NormalizeTransferCapFormula(PfFormulaWithoutLegacyFixedGuard(formula).Trim());
         int? digits = null;
         var round = Regex.Match(expression, @"\AROUND\((?<inner>.+?)(?:,(?<digits>[0-8]))?\)\z");
         if (round.Success)
@@ -44,6 +44,16 @@ public partial class PayRunRepository
         if (!Regex.IsMatch(wage, @"\A[A-Z][A-Z0-9_]*(?:\+[A-Z][A-Z0-9_]*)*\z")) return null;
         var bases = wage.Split('+').Select(BaseComponentToken).Order(StringComparer.Ordinal).ToArray();
         return bases.Distinct(StringComparer.Ordinal).Count() == bases.Length ? (string.Join('+', bases), value, digits) : null;
+    }
+
+    // The old RPCAU formula used Fixed as an exclusion proxy. For a mapped PF
+    // policy the employee's verified coverage now owns that decision.
+    private static string PfFormulaWithoutLegacyFixedGuard(string formula)
+    {
+        var compact = Regex.Replace(formula.Trim().TrimStart('=').ToUpperInvariant(), @"\s+", "");
+        const string guard = "IF(SKILL_IS_FIXED,0,";
+        return compact.StartsWith(guard, StringComparison.Ordinal) && compact.EndsWith(')')
+            ? compact[guard.Length..^1] : formula;
     }
 
     private static List<PfPolicyVersion> GlobalPfVersions(PayrollSetupData setup, SalaryStructureSetup structure,

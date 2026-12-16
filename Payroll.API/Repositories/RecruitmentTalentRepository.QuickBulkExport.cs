@@ -3,6 +3,7 @@ using System.Text.Json;
 using Dapper;
 using MySqlConnector;
 using Payroll.API.Models;
+using Payroll.API.Services;
 
 namespace Payroll.API.Repositories;
 
@@ -55,19 +56,20 @@ public sealed partial class RecruitmentTalentRepository
         AuthUser user, RecruitmentPipelineRepository pipelines, CancellationToken cancellationToken)
     {
         RequireBulkCandidateAccess(user, clientId);
+        await using var db = Db();
+        await db.OpenAsync(cancellationToken);
+        var irctcContract = await IrctcQuickOfferContract.FindReplacementAsync(db, clientId) is not null;
         var ids = postingIds.Distinct().ToArray();
         if (ids.Length == 0)
         {
             var job = await BulkCandidateIntakeJobAsync(clientId);
-            return new([new(0, job.Posting.PositionCode, job.Posting.PublicTitle, "", BulkTemplateStages(job))], []);
+            return new([new(0, job.Posting.PositionCode, job.Posting.PublicTitle, "", BulkTemplateStages(job))], [], irctcContract);
         }
         var postings = (await pipelines.GetJobPostingsAsync(clientId, user, ids))
             .Where(row => row.ClientId == clientId && row.Status is "Published" or "Closed").ToArray();
         if (postings.Length != ids.Length || postings.Select(job => job.PositionId).Distinct().Count() != postings.Length)
             throw new InvalidOperationException("Choose jobs available for this client.");
 
-        await using var db = Db();
-        await db.OpenAsync(cancellationToken);
         var graphs = await RecruitmentPipelineRepository.ReadBulkCandidateTemplateGraphsAsync(db, clientId, ids, cancellationToken);
         var jobs = postings.Select(posting =>
         {
@@ -77,9 +79,9 @@ public sealed partial class RecruitmentTalentRepository
             return new RecruitmentQuickCandidateJob(posting.Id, posting.PositionCode,
                 string.IsNullOrWhiteSpace(posting.PublicTitle) ? posting.PositionTitle : posting.PublicTitle, posting.JobLocation, stages);
         }).ToList();
-        if (!includeExisting) return new(jobs, []);
+        if (!includeExisting) return new(jobs, [], irctcContract);
         var rows = await ReadBulkApplicationsAsync(db, clientId, postings, user, null, cancellationToken);
-        return new(jobs, FormatBulkCandidateRows(rows, postings));
+        return new(jobs, FormatBulkCandidateRows(rows, postings), irctcContract);
     }
 
     private static List<string> BulkTemplateStages(BulkJob job) =>
@@ -132,7 +134,7 @@ public sealed partial class RecruitmentTalentRepository
             {
                 using var details = JsonDocument.Parse(row.EmployeeDetails);
                 if (details.RootElement.ValueKind == JsonValueKind.Object)
-                    foreach (var key in BulkEmployeeKeys)
+                    foreach (var key in BulkEmployeeKeys.Concat(IrctcOfferWorkbookFields.Keys))
                         if (details.RootElement.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String)
                             cells[key] = value.GetString() ?? "";
             }

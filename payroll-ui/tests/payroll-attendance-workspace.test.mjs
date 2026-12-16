@@ -14,8 +14,12 @@ const monthlyImportUtilities = {}
 new Function('exports', compile('../src/utils/monthlyAttendanceImport.ts'))(monthlyImportUtilities)
 const monthlyWorkbookUtilities = {}
 new Function('exports', compile('../src/utils/monthlyAttendanceWorkbook.ts'))(monthlyWorkbookUtilities)
+const attendanceShift = {}
+new Function('exports', compile('../src/shared/attendanceShift.ts'))(attendanceShift)
 const navigationUtilities = {}
 new Function('exports', compile('../src/utils/payrollAttendanceNavigation.ts'))(navigationUtilities)
+const attendancePolicyScope = {}
+new Function('exports', compile('../src/utils/attendancePolicyScope.ts'))(attendancePolicyScope)
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no }); return { promise, resolve, reject } }
 
 // Exercise the actual hook effects, rendered controls and save payloads without
@@ -161,9 +165,12 @@ function page(search, readDefault = async id => ({ ok: true, data: defaultPolicy
     '../components/AuthGate': () => ({ useAuthSession: () => auth }),
     '../components/ClientOption': () => ({ clientChoice: c => ({ value: c.id, label: c.name, code: c.code }) }),
     '../components/ToastProvider': () => ({ useToast: () => () => {} }),
+    '../hooks/useClientMetadata': () => ({ useClientMetadata: () => new Map() }),
+    '../hooks/useAttendanceReviewDefault': () => ({ useAttendanceReviewDefault: () => ({ policyKey: null, canSave: false, loading: false, saving: false, error: '' }) }),
     '../services/payrollService': () => ({ getClientsResult: () => clients.promise.then(data => Array.isArray(data) ? { ok: true, data } : data) }),
     '../services/leaveAttendanceService': () => ({ getDefaultPayrollAttendancePolicyResult: readDefault, getAttendanceGroupsResult: id => { const pending = deferred(); policies.push({ id, ...pending }); return pending.promise } }),
     '../utils/payrollAttendanceNavigation': () => navigationUtilities,
+    '../utils/attendancePolicyScope': () => attendancePolicyScope,
   })
   return Object.assign(h, { clients, policies, route, navigations, policy: () => h.one(p => p.testId === 'attendance-policy-select'), review: () => h.one(p => p.groupIds && p.group) })
 }
@@ -346,15 +353,20 @@ const monthlyRow = (id, extras = {}) => ({ employeeId: id, employeeCode: `EMP${i
 const monthlyMeta = (id, extras = {}) => row(id, { nativePart: false, usesEmployeeTemplatePolicy: true, ...extras })
 function monthly(meta = [monthlyMeta(1)], extras = {}) {
   const loads = [], saves = [], messages = [], downloads = [], previews = []
+  let refreshPf
   const h = mount(monthlySource, { clientId: 7, reviewMonth: '2026-09', metadata: meta, navigationLocationId: 0, onMessage: (...args) => messages.push(args), ...extras.props }, {
     './AuthGate': () => ({ useAuthSession: () => extras.session || null }),
     '../hooks/useClientMetadata': () => ({ useClientMetadata: () => new Map([[7, { id: 7, name: 'Synthetic client' }]]) }),
     '../utils/clientAccess': () => ({ isSelectedClientUser: user => user.clientAccessMode === 'Selected', assignedClients: user => user.assignedClientIds || [] }),
     '../services/payrollCalculationService': () => ({ simulateSavedEmployeeSalary: (...args) => { const pending = deferred(); previews.push({ args, ...pending }); return pending.promise } }),
+    '../services/employeeMasterChanges': () => ({ onEmployeeMasterSaved: (_client, refresh, filter) => {
+      assert.equal(filter, 'pfApplicabilityChanged'); refreshPf = refresh; return () => { refreshPf = undefined }
+    } }),
     '../services/leaveAttendanceService': () => ({ getMonthlyAttendanceResult: (...args) => { const pending = deferred(); loads.push({ args, ...pending }); return pending.promise }, saveMonthlyAttendance: (...args) => { saves.push(args); return extras.save ? extras.save(...args) : Promise.resolve({ ok: true, data: args[2] }) } }),
     '../utils/importPreview': () => ({ parseImportPreviewSheets: extras.parse || (async file => file.sheets) }),
     '../utils/monthlyAttendanceImport': () => monthlyImportUtilities,
     '../utils/monthlyAttendanceWorkbook': () => monthlyWorkbookUtilities,
+    '../shared/attendanceShift': () => attendanceShift,
     '../utils/xlsx': () => ({ downloadXlsx: (...args) => downloads.push(args) }),
     '../services/settingsService': () => ({ getWorkLocationsResult: extras.locationRead || (async () => ({ ok: true, data: extras.locations || [{ id: 10, clientId: 7, name: 'Synthetic HQ', state: 'Delhi' }] })) }),
   })
@@ -364,7 +376,7 @@ function monthly(meta = [monthlyMeta(1)], extras = {}) {
     return column.render ? column.render(value) : column.value ? column.value(value) : value[field]
   }
   const input = node => Array.isArray(node) ? node.map(input).find(Boolean) : node?.props?.type === 'number' ? node : node?.props ? input(node.props.children) : undefined
-  return Object.assign(h, { loads, saves, messages, downloads, previews, cell, load: async (rows = [monthlyRow(1)]) => { loads.at(-1).resolve({ ok: true, data: rows }); await flush(h) }, table,
+  return Object.assign(h, { loads, saves, messages, downloads, previews, cell, refreshPf: () => refreshPf?.(), load: async (rows = [monthlyRow(1)]) => { loads.at(-1).resolve({ ok: true, data: rows }); await flush(h) }, table,
     day: (id, field) => input(cell(id, field)), cellText: (id, field) => text(cell(id, field)), status: id => table().columns.find(c => c.key === 'status').value(table().rows.find(r => r.employeeId === id)) })
 }
 
@@ -764,6 +776,19 @@ test('Net Pay rejects mismatched payroll attendance without affecting the save, 
   assert.equal(h.previews.length, 2)
   h.render({ reviewMonth: '2026-10' }); await flush(h)
   assert.equal(h.previews[1].args[3].aborted, true)
+})
+
+test('an Employee Master PF change invalidates Attendance Net Pay without changing attendance', async () => {
+  const h = monthly(undefined, { session: netPaySession }); await h.load()
+  h.cell(1, 'netPay').props.children.props.onClick(); await flush(h)
+  h.previews[0].resolve(simulatedNet(30, 27000)); await flush(h)
+  assert.match(h.cellText(1, 'netPay'), /27,000/)
+  h.refreshPf(); await flush(h)
+  assert.match(h.cellText(1, 'netPay'), /Preview/)
+  h.cell(1, 'netPay').props.children.props.onClick(); await flush(h)
+  h.previews[1].resolve(simulatedNet(30, 30000)); await flush(h)
+  assert.match(h.cellText(1, 'netPay'), /30,000/)
+  assert.equal(h.saves.length, 0)
 })
 
 test('attendance-only users save monthly inputs without the Net Pay column or a simulation request', async () => {

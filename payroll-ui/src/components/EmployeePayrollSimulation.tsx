@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Alert, Button, Collapse, Modal, Select, Spin, Tag } from 'antd'
 import { getSimulationClientEmployees, simulateSalary, type SimulationEmployee, type SimulationMode, type SimulationResult } from '../services/payrollCalculationService'
 import { getPayRuns } from '../services/payrollService'
+import { onEmployeeMasterSaved } from '../services/employeeMasterChanges'
 import { employeeSimulationInput } from '../utils/employeeSimulationInput'
 import { calendarDaysForSimulation, employeePresentScenario, pfBeforeChangeInput, simulationPfPayableSplit } from '../utils/employeePresentSimulation'
 import { roundPayroll } from '../utils/payrollFormula'
@@ -122,6 +123,10 @@ export default function EmployeePayrollSimulation({ template, components, client
   const [editsByEmployee, setEditsByEmployee] = useState<Record<number, Record<string, string>>>({}), [states, setStates] = useState<Record<number, RowState>>({})
   const [retry, setRetry] = useState(0), [activeEmployeeId, setActiveEmployeeId] = useState<number>(), [advanced, setAdvanced] = useState(false)
   const [searchRetry, setSearchRetry] = useState(0)
+  useEffect(() => {
+    if (!clientId) return
+    return onEmployeeMasterSaved(clientId, () => { setStates({}); setRetry(value => value + 1) }, 'pfApplicabilityChanged')
+  }, [clientId])
   useEffect(() => {
     if (fixedClientId && fixedClientId !== clientId) setClientId(fixedClientId)
   }, [fixedClientId, clientId])

@@ -62,7 +62,7 @@ public partial class PayRunRepository
     }
 
     public static PayrollSimulationResult SimulateTemplate(PayrollSimulationRequest request, bool interactive = false, int? policyDivisor = null,
-        PfPolicyPeriod? pfPeriod = null, int? presentLimit = null)
+        PfPolicyPeriod? pfPeriod = null, int? presentLimit = null, bool excludePf = false)
     {
         ValidateSimulationRequest(request);
         var result = new PayrollSimulationResult { Mode = "Template", ClientId = request.ClientId, PayPeriod = request.PayPeriod, TemplateId = request.TemplateId, AttendanceCycleDays = presentLimit, Coverage = "Template arithmetic and applicable PF policy for the selected period. Choose a PT state and gender to preview Professional Tax. Saved employee amounts, approved adjustments and projected TDS are available in employee payroll simulation." };
@@ -85,7 +85,8 @@ public partial class PayRunRepository
             ValidateRuntimePfMappings(components, structure, pfPeriod);
             CalculateStructureLines(components, structure, decimal.Round((request.AnnualCtc ?? 0) / 12m, 2), divisor!.Value, request.PresentDays!.Value, request.PayableDays!.Value,
                 pfPeriod, overrides: request.AmountOverrides, trace: result.Lines, reviewedExtraDutyUnits: request.ReviewedExtraDutyUnits,namedInputs:request.NamedInputs,
-                hardship: request.Hardship?.ForLocation(null, request.PayableDays.Value, estimate: true), employeeCategory: request.SkillCategory);
+                hardship: request.Hardship?.ForLocation(null, request.PayableDays.Value, estimate: true), employeeCategory: request.SkillCategory,
+                excludePf: excludePf);
             AddHardshipPreviewIssue(result);
             result.Gross = result.Lines.Where(l => IsPayableEarningCategory(l.Category)).Sum(l => l.Earned);
             result.Deductions = result.Lines.Where(l => IsDeductionCategory(l.Category)).Sum(l => l.Earned);
@@ -107,14 +108,25 @@ public partial class PayRunRepository
         await db.OpenAsync(token);
         await using var tx = await db.BeginTransactionAsync(IsolationLevel.RepeatableRead, isReadOnly: true, token);
         var cycle = await ReadClientSimulationCycleAsync(db, tx, request);
-        var pfPeriod = await ReadTemplateSimulationPfPeriodAsync(db, tx, request, cycle);
+        var excludePf = await ReadBasicPayPfExclusionAsync(db, tx, request, basicPayEmployeeId);
+        var pfPeriod = excludePf ? null : await ReadTemplateSimulationPfPeriodAsync(db, tx, request, cycle);
         var basis = basicPayPreview
             ? await ApplyBasicPaySalaryDivisorAsync(db, tx, request, cycle, basicPayEmployeeId)
             : await ReadSimulationSalaryDivisorAsync(db, tx, request, cycle);
         var result = SimulateTemplate(request, interactive: true, policyDivisor: basis?.Days ?? SimulationCycleDivisor(cycle),
-            pfPeriod: pfPeriod, presentLimit: basis?.CycleDays);
+            pfPeriod: pfPeriod, presentLimit: basis?.CycleDays, excludePf: excludePf);
         await AddSimulationProfessionalTaxAsync(db, tx, result, request, basicPayEmployeeId);
         return result;
+    }
+
+    private static async Task<bool> ReadBasicPayPfExclusionAsync(MySqlConnection db, MySqlTransaction tx,
+        PayrollSimulationRequest request, int? employeeId)
+    {
+        if (employeeId is not int id) return false;
+        var personalJson = await db.QuerySingleOrDefaultAsync<string>("""
+            SELECT CAST(PersonalJson AS CHAR) FROM employees WHERE Id=@id AND ClientId=@ClientId
+            """, new { id, request.ClientId }, tx);
+        return EmployeePfCoverage.IsExcluded(personalJson, request.PayPeriod);
     }
 
     private static bool HasHardshipInput(PayrollSimulationRequest request) =>

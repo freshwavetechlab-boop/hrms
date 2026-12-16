@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Payroll.API.Models;
 using Payroll.API.Repositories;
 using Payroll.API.Services;
@@ -105,12 +106,14 @@ public class PfPolicyCalculatorTests
     [InlineData("MIN(BASIC * PAYABLE_DAYS / PAYROLL_DAYS, 25000) * 12%", "BASIC", 12, null)]
     [InlineData("MIN(BASIC_EARNED, 25000) * 13%", "BASIC", 13, null)]
     [InlineData("(BASIC + VDA) * 12%", "BASIC+VDA", 12, null)]
+    [InlineData("IF(SKILL_IS_FIXED, 0, ROUND(BASIC * 12%, 0))", "BASIC", 12, 0)]
     public void GlobalCeilingUsesTheTemplateWageBaseRateAndRounding(string formula, string basis, int rate, int? digits) =>
         Assert.Equal((basis, (decimal)rate, digits), PayRunRepository.ReadGlobalPfFormula(formula));
 
     [Theory]
     [InlineData("BASIC+DA*12%")]
     [InlineData("IF(BASIC>15000,15000*13%,BASIC*12%)")]
+    [InlineData("IF(SKILL_IS_FIXED,5,BASIC*12%)")]
     public void GlobalCeilingDoesNotGuessAnAmbiguousRate(string formula) =>
         Assert.Null(PayRunRepository.ReadGlobalPfFormula(formula));
 
@@ -125,6 +128,45 @@ public class PfPolicyCalculatorTests
         Assert.Equal(1975.12m, lines["EPF_ER"].GetProperty("amount").GetDecimal());
         Assert.Equal(15193.2m, lines["PF"].GetProperty("pfPolicy").GetProperty("EpfWages").GetDecimal());
         Assert.Equal(0m, Build(0, null, globalCeilings: ceilings).StatutoryDeductions);
+    }
+
+    [Fact]
+    public void EmployeeMasterKeepsPfOnUntilAnExclusionIsVerifiedAndEffective()
+    {
+        PfWageCeilingVersion[] ceilings = [new("g1", 1, Start, 25000)];
+        var change = new EmployeePfApplicabilityChange(false, "2026-09", 30000, true);
+        Assert.False(EmployeePfCoverage.IsExcluded("{\"uanNumber\":\"\"}", "2026-09"));
+        Assert.Throws<InvalidOperationException>(() => EmployeePfCoverage.ValidateChange(change with { VerifiedNonMember = false }, "2026-09-01", ceilings));
+        Assert.Throws<InvalidOperationException>(() => EmployeePfCoverage.ValidateChange(change with { JoiningPfWages = 25000 }, "2026-09-01", ceilings));
+        Assert.Throws<InvalidOperationException>(() => EmployeePfCoverage.ValidateChange(change, "2026-10-01", ceilings));
+        var root = new JsonObject { ["skillCategory"] = "Fixed" };
+        var history = EmployeePfCoverage.Update([], EmployeePfCoverage.ValidateChange(change, "2026-09-01", ceilings));
+        EmployeePfCoverage.Write(root, EmployeePfCoverage.Update(history, new(true, "2026-10")));
+        Assert.Equal("Fixed", root["skillCategory"]!.GetValue<string>());
+        Assert.False(EmployeePfCoverage.IsExcluded(root.ToJsonString(), "2026-08"));
+        Assert.True(EmployeePfCoverage.IsExcluded(root.ToJsonString(), "2026-09"));
+        Assert.False(EmployeePfCoverage.IsExcluded(root.ToJsonString(), "2026-10"));
+    }
+
+    [Fact]
+    public void OneTemplateCapsMembersAndZerosBothPfLinesForVerifiedExclusionsInPayrollAndRevision()
+    {
+        PfWageCeilingVersion[] ceilings = [new("g1", 1, Start, 25000)];
+        var member = new JsonObject { ["skillCategory"] = "Fixed" };
+        var excluded = new JsonObject { ["skillCategory"] = "Skilled" };
+        EmployeePfCoverage.Write(excluded, [new(false, "2026-09", 32000, true)]);
+        var memberRun = Build(30, null, globalCeilings: ceilings, personalJson: member.ToJsonString(), basic: 32000, checkRevision: true);
+        var excludedRun = Build(30, null, globalCeilings: ceilings, personalJson: excluded.ToJsonString(), basic: 32000, checkRevision: true);
+        using var first = JsonDocument.Parse(memberRun.DetailsJson);
+        using var second = JsonDocument.Parse(excludedRun.DetailsJson);
+        var memberLines = first.RootElement.EnumerateArray().ToDictionary(line => line.GetProperty("Id").GetString()!);
+        var excludedLines = second.RootElement.EnumerateArray().ToDictionary(line => line.GetProperty("Id").GetString()!);
+        Assert.Equal(3000m, memberLines["PF"].GetProperty("amount").GetDecimal());
+        Assert.Equal(3250m, memberLines["EPF_ER"].GetProperty("amount").GetDecimal());
+        Assert.Equal(0m, excludedLines["PF"].GetProperty("amount").GetDecimal());
+        Assert.Equal(0m, excludedLines["EPF_ER"].GetProperty("amount").GetDecimal());
+        Assert.Equal(memberLines["ESIC"].GetRawText(), excludedLines["ESIC"].GetRawText());
+        Assert.Equal(memberRun.NetPay + 3000m, excludedRun.NetPay);
     }
 
     [Theory]
@@ -244,28 +286,38 @@ public class PfPolicyCalculatorTests
     }
 
     private static PayRunEmployee Build(decimal paid, PfPolicyPeriod? period, bool removePf = false, bool reclassifyPf = false,
-        IReadOnlyList<PfWageCeilingVersion>? globalCeilings = null)
+        IReadOnlyList<PfWageCeilingVersion>? globalCeilings = null, string personalJson = "{}", int basic = 15414, bool checkRevision = false)
     {
         var repo = typeof(PayRunRepository); var sourceType = repo.GetNestedType("PayRunSourceEmployee", BindingFlags.NonPublic)!;
         var source = Activator.CreateInstance(sourceType)!;
         void Set(string name, object value) => sourceType.GetProperty(name)!.SetValue(source, value);
-        Set("Id", 1); Set("ClientId", 11); Set("EmployeeCode", "TEST1"); Set("FirstName", "Test"); Set("SalaryStructureId", "1"); Set("AnnualCtc", 214380m);
+        Set("Id", 1); Set("ClientId", 11); Set("EmployeeCode", "TEST1"); Set("FirstName", "Test"); Set("SalaryStructureId", "1"); Set("AnnualCtc", 214380m); Set("PersonalJson", personalJson);
         if (period is not null) Set("PfPolicyPeriod", period);
         object Component(string id, string code, string category, string type, bool proRata, int priority) => new { id, code, name = code, category, componentRole = category == "Benefit" ? "Employer Contribution" : category == "Deduction" ? "Statutory Deduction" : "Regular Earning", statutoryType = type, proRata, priority, active = true, calculationType = "Formula", formula = "0" };
         object Line(string id, string formula, string proRataOverride = "") => new { componentId = id, calculationType = "Formula", formula, proRataOverride };
         var components = new[] { Component("101", "BASIC", "Earning", "None", true, 10), Component("109", "PF", reclassifyPf ? "Benefit" : "Deduction", "PF Employee", true, 110), Component("110", "ESIC", "Deduction", "ESI Employee", false, 120), Component("201", "EPF_ER", "Benefit", "PF Employer", true, 210), Component("202", "EPS", "Benefit", "EPS", true, 220) };
-        var lines = new List<object> { Line("101", "15414"), Line("110", "BASIC * PAYABLE_DAYS / PAYROLL_DAYS * 0.75%"), Line("201", "MIN(BASIC * PAYABLE_DAYS / PAYROLL_DAYS,15000) * 13%"), Line("202", "BASIC * PAYABLE_DAYS / PAYROLL_DAYS * 3.25%") };
-        if (!removePf) lines.Add(Line("109", "MIN(BASIC * PAYABLE_DAYS / PAYROLL_DAYS,15000) * 12%", "false"));
+        string PfFormula(string formula) => checkRevision ? $"IF(SKILL_IS_FIXED, 0, {formula})" : formula;
+        var lines = new List<object> { Line("101", basic.ToString(System.Globalization.CultureInfo.InvariantCulture)), Line("110", "BASIC * PAYABLE_DAYS / PAYROLL_DAYS * 0.75%"), Line("201", PfFormula("MIN(BASIC * PAYABLE_DAYS / PAYROLL_DAYS,15000) * 13%")), Line("202", "BASIC * PAYABLE_DAYS / PAYROLL_DAYS * 3.25%") };
+        if (!removePf) lines.Add(Line("109", PfFormula("MIN(BASIC * PAYABLE_DAYS / PAYROLL_DAYS,15000) * 12%"), "false"));
         var setup = JsonSerializer.Serialize(new { salaryComponents = components, salaryStructures = new[] { new { id = "1", clientId = "11", active = true, annualCtc = "214380", lines } } });
+        const BindingFlags privateStatic = BindingFlags.NonPublic | BindingFlags.Static;
+        var parsed = repo.GetMethod("ReadPayrollSetup", privateStatic)!.Invoke(null, [setup])!;
         if (globalCeilings is not null)
         {
-            const BindingFlags privateStatic = BindingFlags.NonPublic | BindingFlags.Static;
-            var parsed = repo.GetMethod("ReadPayrollSetup", privateStatic)!.Invoke(null, [setup])!;
             var structures = (System.Collections.IList)parsed.GetType().GetProperty("Structures")!.GetValue(parsed)!;
             var versions = (IReadOnlyList<PfPolicyVersion>)repo.GetMethod("ApplicableGlobalPfVersions", privateStatic)!
                 .Invoke(null, [parsed, structures[0], globalCeilings, Start, End, null])!;
             Set("PfPolicyPeriod", new PfPolicyPeriod(Start, End, versions, Days(defaultPaid: paid == 0 ? 0 : 1)));
         }
-        return (PayRunEmployee)repo.GetMethod("BuildEmployee", BindingFlags.NonPublic | BindingFlags.Static)!.Invoke(null, [0, source, setup, "2026-09", 30, paid, paid, Array.Empty<PayrollAdjustment>(), 0m, 0m, 0m, false, "TDS"])!;
+        var run = (PayRunEmployee)repo.GetMethod("BuildEmployee", privateStatic)!.Invoke(null, [0, source, setup, "2026-09", 30, paid, paid, Array.Empty<PayrollAdjustment>(), 0m, 0m, 0m, false, "TDS"])!;
+        if (checkRevision)
+        {
+            var revision = ((decimal Ctc, decimal Net, decimal Gross))repo.GetMethod("CalculateRevisionCompensation", privateStatic)!
+                .Invoke(null, [source, parsed, new LocationSalaryRulesDocument { ClientId = 11 }, new Dictionary<int, WorkLocation>(), "2026-09", 30])!;
+            Assert.Equal(run.GrossPay, revision.Gross);
+            Assert.Equal(run.NetPay, revision.Net);
+            Assert.Equal(run.GrossPay + 1040m + (EmployeePfCoverage.IsExcluded(personalJson, "2026-09") ? 0 : 3250m), revision.Ctc);
+        }
+        return run;
     }
 }

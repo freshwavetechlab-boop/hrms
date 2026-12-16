@@ -32,11 +32,15 @@ internal sealed record FinalOfferRenderSnapshot(string Text, byte[] LogoBytes, b
     internal string StorageKey(int clientId) => FormattableString.Invariant(
         $"{Prefix}{clientId}/{BrandedOfferPdfService.TemplateHash(Prefix + "text:" + Text)}/{AssetsHash()}");
 
-    private sealed record TemplateInputs(string Subject, string Body, Dictionary<string, string> Values, List<RecruitmentRosterSalaryLine>? SalaryBreakdown);
+    private sealed record TemplateInputs(string Subject, string Body, Dictionary<string, string> Values, List<RecruitmentRosterSalaryLine>? SalaryBreakdown)
+    {
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+        public bool IssuedLayout { get; init; }
+    }
 
     internal static FinalOfferRenderSnapshot ForTemplate(string subject, string body, Dictionary<string, string> values, byte[]? logo,
-        List<RecruitmentRosterSalaryLine>? salaryBreakdown = null) =>
-        new(TemplatePrefix + JsonSerializer.Serialize(new TemplateInputs(subject, body, values, salaryBreakdown)), logo ?? [], []);
+        List<RecruitmentRosterSalaryLine>? salaryBreakdown = null, bool issuedLayout = false) =>
+        new(TemplatePrefix + JsonSerializer.Serialize(new TemplateInputs(subject, body, values, salaryBreakdown) { IssuedLayout = issuedLayout }), logo ?? [], []);
 
     internal byte[] Render(BrandedOfferPdfService renderer)
     {
@@ -44,8 +48,11 @@ internal sealed record FinalOfferRenderSnapshot(string Text, byte[] LogoBytes, b
             return renderer.Create(Text, LogoBytes, SignatureBytes.Length == 0 ? null : SignatureBytes);
         var inputs = JsonSerializer.Deserialize<TemplateInputs>(Text[TemplatePrefix.Length..])
             ?? throw new InvalidOperationException("The offer render input is missing.");
-        var result = new TemplatePdfService().Create(inputs.Subject, inputs.Body,
-            new Dictionary<string, string>(inputs.Values, StringComparer.OrdinalIgnoreCase), LogoBytes.Length == 0 ? null : LogoBytes, inputs.SalaryBreakdown);
+        var values = new Dictionary<string, string>(inputs.Values, StringComparer.OrdinalIgnoreCase);
+        var logo = LogoBytes.Length == 0 ? null : LogoBytes;
+        var result = inputs.IssuedLayout
+            ? new LayoutDocumentPdfService().Create(inputs.Body, values, logo, draft: false, salaryBreakdown: inputs.SalaryBreakdown)
+            : new TemplatePdfService().Create(inputs.Subject, inputs.Body, values, logo, inputs.SalaryBreakdown);
         return result.Bytes ?? throw new InvalidOperationException(result.Error);
     }
 

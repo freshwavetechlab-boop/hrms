@@ -186,6 +186,7 @@ ORDER BY EffectiveFrom DESC,Id DESC LIMIT 1", new { EmployeeId = employee.Id, Pe
                 var pfEmployee = new PayRunSourceEmployee
                 {
                     Id = employee.Id, ClientId = employee.ClientId, EmployeeCode = employee.EmployeeCode,
+                    PersonalJson = employee.PersonalJson,
                     WorkLocationId = employee.WorkLocationId,
                     SalaryStructureId = request.TemplateId, PayableOnlyAttendance = usableAttendance?.PayableOnlyEvidence,
                     ManagedLocationMonth = request.PayPeriod,
@@ -217,9 +218,11 @@ ORDER BY EffectiveFrom DESC,Id DESC LIMIT 1", new { EmployeeId = employee.Id, Pe
                 {
                     var locations = (await db.QueryAsync<WorkLocation>("SELECT Id,ClientId,Name,State,City,IsActive FROM worklocations WHERE ClientId=@ClientId AND IsActive=TRUE",
                         new { request.ClientId }, tx)).ToDictionary(row => row.Id);
-                    result = SimulateManagedTemplate(temporary, locationRules, locations, pfPeriod, presentLimit: usableAttendance?.ActualCycleDays);
+                    result = SimulateManagedTemplate(temporary, locationRules, locations, pfPeriod, presentLimit: usableAttendance?.ActualCycleDays,
+                        excludePf: pfEmployee.PfExcluded);
                 }
-                else result = SimulateTemplate(temporary, pfPeriod: pfPeriod, presentLimit: usableAttendance?.ActualCycleDays);
+                else result = SimulateTemplate(temporary, pfPeriod: pfPeriod, presentLimit: usableAttendance?.ActualCycleDays,
+                    excludePf: pfEmployee.PfExcluded);
             }
             catch (InvalidOperationException error)
             {

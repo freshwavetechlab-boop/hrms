@@ -6,7 +6,7 @@ function openChannel() {
   try { return new BroadcastChannel(eventName) } catch { return null }
 }
 
-type MasterChange = { reportingManagersChanged?: boolean; testPayrollRemoved?: boolean; payrollEligibilityChanged?: boolean }
+type MasterChange = { reportingManagersChanged?: boolean; testPayrollRemoved?: boolean; payrollEligibilityChanged?: boolean; pfApplicabilityChanged?: boolean }
 
 export function notifyEmployeeMasterSaved(clientId: number, detail: boolean | MasterChange = false) {
   const change = typeof detail === 'object' ? { ...detail, clientId } : detail ? { clientId, testPayrollRemoved: true } : clientId
@@ -20,7 +20,7 @@ export function notifyEmployeeMasterSaved(clientId: number, detail: boolean | Ma
   finally { channel.close() }
 }
 
-export function onEmployeeMasterSaved(clientId: number, refresh: (change?: MasterChange) => void, filter?: 'testPayrollRemoved' | 'payrollEligibilityChanged') {
+export function onEmployeeMasterSaved(clientId: number, refresh: (change?: MasterChange) => void, filter?: 'testPayrollRemoved' | 'payrollEligibilityChanged' | 'pfApplicabilityChanged') {
   const channel = openChannel()
   const receive = (changed: unknown) => {
     const detail = changed !== null && typeof changed === 'object' && 'clientId' in changed

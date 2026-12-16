@@ -10,6 +10,7 @@ import { PageHeaderPortal } from './layout/AppPageHeader'
 import { getMonthlyAttendanceResult, saveMonthlyAttendance } from '../services/leaveAttendanceService'
 import { formatPolicyTimings } from '../shared/attendanceShift'
 import { simulateSavedEmployeeSalary } from '../services/payrollCalculationService'
+import { onEmployeeMasterSaved } from '../services/employeeMasterChanges'
 import type { LocationAttendanceRow } from '../services/payrollLocationService'
 import type { EmployeeMonthlyAttendance } from '../types/payroll'
 import type { ToastType } from './ToastProvider'
@@ -143,11 +144,11 @@ export default function MonthlyAttendanceInputs(p: Props) {
   const updateAutoSaving = () => setAutoSaving(pendingCellSave())
   const changes = rows.filter(row => edits[row.employeeId] && (Object.keys(edits[row.employeeId]) as DayField[]).some(field => edits[row.employeeId][field] !== inputs(row)[field]))
 
-  const clearNetPay = () => {
+  const clearNetPay = useCallback(() => {
     netPayRequests.current.forEach(request => request.abort())
     netPayRequests.current.clear()
     setNetPay({})
-  }
+  }, [])
 
   const previewNetPay = async (row: EmployeeMonthlyAttendance) => {
     const { employeeId, presentDays, payableDays } = row
@@ -181,6 +182,7 @@ export default function MonthlyAttendanceInputs(p: Props) {
   useEffect(() => { if (p.reviewMonth) setMonth(p.reviewMonth) }, [p.reviewMonth])
   useEffect(() => { p.onReviewMonthChange?.(month) }, [month, p.onReviewMonthChange])
   useEffect(() => { if (!canPreviewNetPay) clearNetPay() }, [canPreviewNetPay])
+  useEffect(() => onEmployeeMasterSaved(p.clientId, clearNetPay, 'pfApplicabilityChanged'), [p.clientId, clearNetPay])
   useEffect(() => {
     const requested = scope, id = ++sequence.current
     activeScope.current = requested

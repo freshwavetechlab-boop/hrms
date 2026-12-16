@@ -192,6 +192,8 @@ public partial class PayRunRepository
         string effectiveMonth, int payrollDays)
     {
         var structure = setup.Structures.Single(item => item.Id == employee.SalaryStructureId);
+        employee.PfExcluded = EmployeePfCoverage.IsExcluded(employee.PersonalJson, effectiveMonth);
+        if (employee.PfExcluded) employee.PfPolicyPeriod = null;
         var componentIds = structure.Lines.Select(line => line.ComponentId).ToArray();
         var employeeLocations = new[] { employee.WorkLocationId };
         employee.Hardship = HardshipPayrollContext.ForTemplate(rules, effectiveMonth, employee.WorkLocationId);

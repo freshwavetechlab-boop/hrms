@@ -1,6 +1,8 @@
 namespace Payroll.API.Models;
 
 public sealed record SetEmployeeActiveStatusRequest(int ClientId, bool? IsActive);
+public sealed record EmployeePfApplicabilityChange(bool Applicable, string EffectiveMonth,
+    decimal? JoiningPfWages = null, bool VerifiedNonMember = false);
 
 public class Employee
 {
@@ -45,6 +47,8 @@ public class Employee
     public decimal AnnualCtc { get; set; }
     public string SalaryJson { get; set; } = "{}";
     public string PersonalJson { get; set; } = "{}";
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public EmployeePfApplicabilityChange? PfApplicabilityChange { get; set; }
     public string PaymentJson { get; set; } = "{}";
     public Dictionary<string, decimal> SalaryComponents { get; set; } = [];
     public EmployeePersonalDetails PersonalDetails { get; set; } = new();
