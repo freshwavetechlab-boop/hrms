@@ -1,5 +1,7 @@
 import { evaluatePayrollFormula, inspectPayrollFormula } from './payrollFormula'
-import type { Component } from '../types/payroll'
+import { calculateSalaryDetails } from './salary'
+import type { Component, Structure } from '../types/payroll'
+import type { PayrollValue } from '../services/payrollCalculationService'
 
 export const nonNegativeSalaryAmount = (component?: Pick<Component, 'category' | 'componentRole'>) => component?.category === 'Earning' && component.componentRole !== 'Arrear / Correction'
 type AmountValidation = { nonNegative?: boolean }
@@ -15,6 +17,31 @@ export function validateSalaryTemplateFormula(text: string, knownTokens?: Set<st
     const missing = variables.filter(token => !known.has(token))
     return missing.length ? [`Unknown value: ${[...new Set(missing)].join(', ')}.`] : []
   } catch (error) { return [error instanceof Error ? error.message : 'Invalid salary formula.'] }
+}
+
+export function calculateSalaryTemplateForValidation(
+  template: Structure,
+  components: Component[],
+  catalogue: Pick<PayrollValue, 'token' | 'meaning' | 'source'>[],
+) {
+  const ctc = Number(template.annualCtc || 0)
+  const baseline = calculateSalaryDetails(ctc, components, template)
+  const tokens = new Set(baseline
+    .filter(row => row.categoryBased || row.error?.startsWith('Select an employee category to calculate '))
+    .flatMap(row => row.source?.toUpperCase().match(/\bSKILL_IS_[A-Z0-9_]*\b/g) ?? []))
+  if (!tokens.size) return { rows: baseline, needsCatalogue: false, unknownTokens: [] }
+  if (!catalogue.length) return { rows: [], needsCatalogue: true, unknownTokens: [] }
+
+  const categories = catalogue.filter(value => value.source === 'Employee category')
+  const unknownTokens = [...tokens].filter(token => !categories.some(category => category.token === token))
+  if (unknownTokens.length) return { rows: [], needsCatalogue: false, unknownTokens }
+
+  const scenarios = categories.filter(category => tokens.has(category.token))
+  // One other category covers every case where the referenced flags are all false.
+  const otherCategory = categories.find(category => !tokens.has(category.token))
+  if (otherCategory) scenarios.push(otherCategory)
+  const rows = scenarios.flatMap(category => calculateSalaryDetails(ctc, components, template, {}, { skillCategory: category.meaning }))
+  return { rows, needsCatalogue: false, unknownTokens }
 }
 
 // IF(left) >= threshold, yes, no. Keep the original left operand grouped and

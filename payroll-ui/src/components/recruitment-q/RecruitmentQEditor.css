@@ -516,7 +516,11 @@
 .recruitment-q-hiring-type .ant-radio-button-wrapper-disabled {
   opacity: .6;
 }
-.recruitment-q-offer-delivery-preview .ant-modal-body { max-height: min(680px, 72dvh); overflow: auto; }
+.recruitment-q-offer-delivery-preview .ant-modal-body { display: flex; flex-direction: column; gap: 6px; max-height: min(680px, 72dvh); overflow: hidden; }
+.recruitment-q-offer-delivery-preview .ant-modal-body > .ant-alert { flex-shrink: 0; }
+.recruitment-q-offer-delivery-preview .ant-tabs { min-height: 0; }
+.recruitment-q-offer-delivery-preview .ant-tabs-nav { margin-bottom: 8px; }
+.recruitment-q-offer-delivery-preview .ant-tabs-content-holder { min-height: 0; overflow-y: auto; }
 .recruitment-q-preview-email { padding: 16px; border: 1px solid #e4deef; border-radius: 12px; background: #fff; overflow-wrap: anywhere; }
 .recruitment-q-preview-email dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 12px; margin: 0; padding-bottom: 12px; border-bottom: 1px solid #e4deef; }
 .recruitment-q-preview-email dt { font-weight: 650; }

@@ -43,12 +43,12 @@ export default function RecruitmentQOfferDeliveryPreview({ clientId, settings, o
     return () => controller.abort()
   }, [clientId, settings])
 
-  return <Modal open centered zIndex={1800} width={800} className="recruitment-q-modal recruitment-q-offer-delivery-preview"
+  return <Modal open centered zIndex={1800} width={880} className="recruitment-q-modal recruitment-q-offer-delivery-preview"
     title="Preview email & form" onCancel={onClose} footer={<Button onClick={onClose}>Close</Button>}>
     {error ? <Alert type="error" showIcon message={error} /> : !preview ? <Skeleton active paragraph={{ rows: 5 }} /> : <>
       <Alert showIcon type="info" message="Preview only. Links and uploads are inactive." />
-      <Tabs activeKey={tab} onChange={setTab} items={[
-        { key: 'email', label: <><MailOutlined /> Candidate email</>, children: <>
+      <Tabs activeKey={tab} onChange={setTab} tabBarGutter={16} items={[
+        { key: 'email', label: <><MailOutlined /> Email</>, children: <>
           {preview.emailNotice && <Alert showIcon type="warning" message={preview.emailNotice} />}
           <article className="recruitment-q-preview-email">
             <dl><dt>To</dt><dd>{preview.recipient || 'Email pending'}</dd><dt>Subject</dt><dd>{preview.subject}</dd></dl>

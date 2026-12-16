@@ -162,9 +162,10 @@ export default function PublicCandidateDocumentsPage({ token: suppliedToken, pre
                 const numberLabel = document.documentNumberLabel || (document.requiresBankIfsc ? 'Bank account number' : 'Document number')
                 const showNumber = document.collectsDocumentNumber ?? document.requiresDocumentNumber
                 const showIfsc = document.collectsBankIfsc ?? document.requiresBankIfsc
+                const fileRequired = document.required || document.minimumFileCount > 0
                 return <section key={document.id} className="candidate-document-item" aria-label={document.label}>
-                  <div className="candidate-document-title"><h2>{document.label}</h2><span>{document.required || document.minimumFileCount > 0 ? 'Required' : 'Optional'}</span></div>
-                  <FileDropZone title={`Choose ${document.label}`} hint={`${document.allowedExtensions.join(', ')}${document.maximumFileSizeBytes > 0 ? ` · Up to ${documentSizeLabel(document.maximumFileSizeBytes)} per file` : ''}${document.maximumFileCount > 1 ? ` · Up to ${document.maximumFileCount} files` : ''}`}
+                  <div className="candidate-document-title"><h2>{document.label}</h2><span className={fileRequired ? 'is-required' : undefined}>{fileRequired ? 'Required' : 'Optional'}</span></div>
+                  <FileDropZone title={document.maximumFileCount > 1 ? 'Choose files' : 'Choose file'} hint={`${document.allowedExtensions.join(', ')}${document.maximumFileSizeBytes > 0 ? ` · Up to ${documentSizeLabel(document.maximumFileSizeBytes)} per file` : ''}${document.maximumFileCount > 1 ? ` · Up to ${document.maximumFileCount} files` : ''}`}
                     accept={documentAccept(document)} disabled={isPreview || submitting} fileName={selected.files.length ? `${selected.files.length} file${selected.files.length === 1 ? '' : 's'} selected` : ''}
                     onFile={file => pickFiles(document, [file])} onFiles={document.maximumFileCount > 1 ? files => pickFiles(document, files) : undefined} />
                   {!!selected.files.length && <ul className="candidate-document-files">{selected.files.map((file, index) => <li key={`${file.name}:${index}`}><span>{file.name}<small>{documentSizeLabel(file.size)}</small></span><Button type="text" icon={<DeleteOutlined />} aria-label={`Remove ${file.name}`} disabled={submitting} onClick={() => setSelection(document.id, { files: selected.files.filter((_, i) => i !== index) })} /></li>)}</ul>}

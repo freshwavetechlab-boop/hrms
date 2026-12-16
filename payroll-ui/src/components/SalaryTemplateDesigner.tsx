@@ -7,7 +7,6 @@ import type { Client, Component, Employee, Structure, StructureLine, WorkLocatio
 import type { LocationSalaryRulesDocument } from '../types/locationSalaryRules'
 import { getLocationSalaryRules } from '../services/locationSalaryRulesService'
 import { locationSalaryToken } from '../utils/locationSalaryRules'
-import { calculateSalaryDetails } from '../utils/salary'
 import { PageHeaderPortal } from './layout/AppPageHeader'
 import PayrollScopeSelect from './PayrollScopeSelect'
 import { useAuthSession } from './AuthGate'
@@ -22,7 +21,7 @@ import { getSalaryTemplateDraft, type SalaryTemplateBulkDeletion, type SalaryTem
 import SalaryFormulaInput from './SalaryFormulaInput'
 import { salaryFormulaSuggestions } from '../utils/salaryFormulaSuggestions'
 import { moveSalaryTemplateLine } from '../utils/salaryTemplateComponentOrder'
-import { nonNegativeSalaryAmount, validateSalaryTemplateFormula } from '../utils/salaryTemplateFormulaValidation'
+import { calculateSalaryTemplateForValidation, nonNegativeSalaryAmount, validateSalaryTemplateFormula } from '../utils/salaryTemplateFormulaValidation'
 import { salaryTemplateClientIds, scopeSalaryTemplates, preferredSalaryTemplate, templateForClient } from '../utils/salaryTemplateContext'
 import { salaryTemplateReadiness } from '../utils/salaryTemplateReadiness'
 import SalaryFieldHelp from './SalaryFieldHelp'
@@ -159,14 +158,7 @@ export default function SalaryTemplateDesigner({ fixedClientId, initialClientId,
     const component = components.find(item => item.active && String(item.id) === rule.componentId)
     return component ? [locationSalaryToken(component.code, rule.calculationType)] : []
   }))
-  const calculated = calculateSalaryDetails(Number(structure.annualCtc || 0), components, { ...structure, lines })
   const playerTemplate = simulationTemplate ?? structure
-  const pendingLocationRows = calculated.filter(row => { const token = /^Unknown or unresolved value: (LOCATION_[A-Z0-9_]+)\.$/.exec(row.error || '')?.[1]; return token && declaredLocationTokens.has(token) })
-  const calculationErrors = calculated.filter(row => row.error && !pendingLocationRows.includes(row)).map(row => `${row.component.code}: ${row.error}`)
-  const amountReadiness = salaryTemplateReadiness({ ...structure, lines }, components)
-  if (amountReadiness.reason.includes('salary amount cannot be negative')) calculationErrors.push(amountReadiness.reason)
-  if (lines.some(line => !components.some(component => String(component.id) === String(line.componentId) && component.active))) calculationErrors.push('Template contains missing or inactive components.')
-  if (new Set(lines.map(line => String(line.componentId))).size !== lines.length) calculationErrors.push('Template contains duplicate components.')
   const clientName = (id: string | number) => clients.find(client => String(client.id) === String(id).split(':')[0])?.name || (id ? `Client #${String(id).split(':')[0]}` : 'Default')
   const componentById = useMemo(() => new Map(components.map(component => [String(component.id), component])), [components])
   const selectedLine = lines.find(line => String(line.componentId) === selectedLineId) ?? lines[0]
@@ -175,6 +167,23 @@ export default function SalaryTemplateDesigner({ fixedClientId, initialClientId,
   const includedComponentIds = lines.map(line => String(line.componentId))
   const catalogueComponents = components.filter(component => includedComponentIds.includes(String(component.id)))
   const catalogue = usePayrollCatalogue(catalogueComponents, view === 'Designer' && editorReady, includedComponentIds, undefined, { clientId, templateId: structure.id ? String(structure.id) : undefined })
+  const validation = useMemo(() => calculateSalaryTemplateForValidation(structure, components, catalogue.values), [structure, components, catalogue.values])
+  const pendingLocationRows = new Map<string, (typeof validation.rows)[number]>()
+  const calculationErrors = new Set<string>()
+  for (const row of validation.rows) {
+    if (!row.error) continue
+    const token = /^Unknown or unresolved value: (LOCATION_[A-Z0-9_]+)\.$/.exec(row.error)?.[1]
+    if (token && declaredLocationTokens.has(token)) pendingLocationRows.set(String(row.component.id), row)
+    else calculationErrors.add(`${row.component.code}: ${row.error}`)
+  }
+  if (validation.needsCatalogue) calculationErrors.add(catalogue.error
+    ? 'Retry loading formula suggestions to check employee categories before saving.'
+    : 'Loading employee categories for formula validation.')
+  if (validation.unknownTokens.length) calculationErrors.add(`Unknown employee category values for this client: ${validation.unknownTokens.join(', ')}.`)
+  const amountReadiness = salaryTemplateReadiness(structure, components)
+  if (amountReadiness.reason.includes('salary amount cannot be negative')) calculationErrors.add(amountReadiness.reason)
+  if (lines.some(line => !components.some(component => String(component.id) === String(line.componentId) && component.active))) calculationErrors.add('Template contains missing or inactive components.')
+  if (new Set(lines.map(line => String(line.componentId))).size !== lines.length) calculationErrors.add('Template contains duplicate components.')
   const configuredLocationValues: PayrollValue[] = (locationRules?.clientId === clientId ? locationRules.rules : []).filter(rule => rule.active && rule.value != null && rule.calculationType !== 'Formula' && includedComponentIds.includes(rule.componentId)).flatMap(rule => {
     const component = componentById.get(rule.componentId)
     return component?.active ? [{ token: locationSalaryToken(component.code, rule.calculationType), meaning: `${component.name} location ${rule.calculationType === 'Percent' ? 'percentage points' : 'value'}`, source: 'Work Location salary rules', unit: rule.calculationType === 'Percent' ? 'PercentPoints' : 'Amount', example: '', availability: 'Requires a matching location rule during simulation/payroll', legacy: false }] : []
@@ -183,12 +192,12 @@ export default function SalaryTemplateDesigner({ fixedClientId, initialClientId,
   const availableFormulaValues = salaryFormulaSuggestions(formulaValues, '', { includedComponentIds, excludeComponentId: selectedComponent ? String(selectedComponent.id) : undefined, limit: Number.MAX_SAFE_INTEGER })
   const baseOptions = valueOptions(availableFormulaValues)
   const knownFormulaTokens = new Set(availableFormulaValues.map(value => value.token))
-  if (pendingLocationRows.length) {
-    if (catalogue.loading || catalogue.error) calculationErrors.push('Wait for the payroll input catalogue, or retry it, before saving location formulas.')
-    else for (const row of pendingLocationRows) {
+  if (pendingLocationRows.size) {
+    if (catalogue.loading || catalogue.error) calculationErrors.add('Wait for the payroll input catalogue, or retry it, before saving location formulas.')
+    else for (const row of pendingLocationRows.values()) {
       const line = lines.find(item => String(item.componentId) === String(row.component.id))
       const expression = [line?.formula, line?.value, row.component.formula, row.component.value].find(value => value?.trim()) || ''
-      calculationErrors.push(...validateSalaryTemplateFormula(expression, new Set(formulaValues.map(value => value.token))).map(error => `${row.component.code}: ${error}`))
+      for (const error of validateSalaryTemplateFormula(expression, new Set(formulaValues.map(value => value.token)))) calculationErrors.add(`${row.component.code}: ${error}`)
     }
   }
   const reviewTokens = catalogue.loading || catalogue.error || !catalogue.values.length ? undefined : knownFormulaTokens
@@ -425,7 +434,7 @@ export default function SalaryTemplateDesigner({ fixedClientId, initialClientId,
     return true
   }
   const saveAndClose = async () => {
-    if (busy || revisionLoadError || assignmentPrompt?.expected || !clientId || !structure.name.trim() || !lines.length || calculationErrors.length || (structure.id && !hasUnsavedChanges)) return
+    if (busy || revisionLoadError || assignmentPrompt?.expected || !clientId || !structure.name.trim() || !lines.length || calculationErrors.size || (structure.id && !hasUnsavedChanges)) return
     setTemplateSaveError('')
     const baseline = structure.id ? editorBaseline.current : undefined
     const owners = idsFor(structure.clientId)
@@ -458,8 +467,8 @@ export default function SalaryTemplateDesigner({ fixedClientId, initialClientId,
       {view === 'Designer' && editorReady && <>
         <Button disabled={busy || !!revisionLoadError || !structure.lines.length} onClick={event => { event.currentTarget.blur(); openSimulation(structure, !!structure.id && matchesBaseline) }}>Excel simulation</Button>
         <PayrollAdvisor components={components} template={structure} clients={clients} fixedClientId={clientId || fixedClientId} onDisableProration={code => { const c = components.find(item => item.code === code); if (c) updateLine(String(c.id), { proRataOverride: 'false' }) }} />
-        <Button type="primary" loading={busy} disabled={!!revisionLoadError || !clientId || !structure.name.trim() || !lines.length || calculationErrors.length > 0 || (!!structure.id && !hasUnsavedChanges)} onClick={() => void saveAndClose()}>Save template</Button>
-        {savedRevision?.saved && savedRevision.version && canApplyTemplate && <Button disabled={busy || !!revisionLoadError || structure.active === false || !structure.name.trim() || !lines.length || calculationErrors.length > 0 || hasUnsavedChanges}
+        <Button type="primary" loading={busy} disabled={!!revisionLoadError || !clientId || !structure.name.trim() || !lines.length || calculationErrors.size > 0 || (!!structure.id && !hasUnsavedChanges)} onClick={() => void saveAndClose()}>Save template</Button>
+        {savedRevision?.saved && savedRevision.version && canApplyTemplate && <Button disabled={busy || !!revisionLoadError || structure.active === false || !structure.name.trim() || !lines.length || calculationErrors.size > 0 || hasUnsavedChanges}
           onClick={() => setAssignmentPrompt({ clientId, template: { ...structure, name: structure.name.trim() }, expected: editorBaseline.current })}>Apply revision</Button>}
       </>}
       {(view === 'Templates' || !editorReady) && <Button type="primary" icon={<PlusOutlined />} disabled={!clientId || busy} onClick={createTemplate}>Create template</Button>}
@@ -530,11 +539,11 @@ export default function SalaryTemplateDesigner({ fixedClientId, initialClientId,
           <span className={`salary-template-edit-state${hasUnsavedChanges ? ' is-dirty' : ''}`}>{hasUnsavedChanges ? 'Unsaved changes' : structure.id ? 'Saved template' : 'New client template'}</span>
           <Checkbox disabled={busy} checked={structure.active} onChange={event => setStructure({ ...structure, active: event.target.checked })}>Active</Checkbox>
         </div>
-        {calculationErrors.length > 0 && <Alert type="error" showIcon message="Review template calculation" description={calculationErrors.join(' ')} />}
+        {calculationErrors.size > 0 && <Alert type="error" showIcon message="Review template calculation" description={[...calculationErrors].join(' ')} />}
         {templateSaveError && <Alert type="error" showIcon message={templateSaveError} />}
         {catalogue.error && <Alert type="warning" showIcon message="Formula suggestions are unavailable" description={catalogue.error} action={<Button onClick={catalogue.reload}>Retry</Button>} />}
         {locationRulesError && <Alert type="warning" showIcon message={locationRulesError} action={<Button disabled={busy || locationRulesLoading} onClick={() => setLocationRulesReload(value => value + 1)}>Reload location rules</Button>} />}
-        {pendingLocationRows.length > 0 && <Alert type="info" showIcon message="Location values are pending" description="The Main formulas are kept. Choose a location in simulation to test its configured values and rates." />}
+        {pendingLocationRows.size > 0 && <Alert type="info" showIcon message="Location values are pending" description="The Main formulas are kept. Choose a location in simulation to test its configured values and rates." />}
         <SalaryTemplateComponents key={`${clientId}:${openedTemplateId || 'new'}`} components={components} lines={lines} formulaValues={formulaValues} reviewTokens={builderOpen ? undefined : reviewTokens} onCreateComponent={onCreateComponent} selectedLineId={selectedLineId} onSelect={setSelectedLineId} onAdd={add} onRemove={remove} onMove={moveTo} onUpdate={updateLine} onConfigure={configure} disabled={busy} onOpenLocationRules={onOpenLocationSalaryRules ? () => onOpenLocationSalaryRules(clientId, includedComponentIds, lines.map(line => ({ ...line })), structure.id ? String(structure.id) : undefined) : undefined} />
         <details className="salary-workspace-advanced"><summary>Optional template simulation basis</summary><p>Employee simulation uses the employee’s saved salary and attendance. This optional value is used only by template-input simulation.</p><label>Test annual package<input aria-label="Template test annual package" inputMode="decimal" value={structure.annualCtc} disabled={busy} onChange={event => setStructure({ ...structure, annualCtc: event.target.value.replace(/\D/g, '') })} /></label></details>
         {structure.excelSource && <details className="salary-workspace-advanced"><summary>Imported Excel source · {structure.excelSource.sheetName}</summary><p>{structure.excelSource.fileName} · Header row {structure.excelSource.headerRow} · {structure.excelSource.payPeriod}{structure.excelSource.workLocationLabel ? ` · ${structure.excelSource.workLocationLabel}` : ''}. Sample employee amounts are used only in the temporary simulation. Employee salary inputs and location assignments remain in their existing Master flows.</p><div className="salary-template-source-formulas">{structure.excelSource.columns.filter(column => column.originalFormula).map(column => <div key={column.columnIndex}><strong>{column.sourceHeader}</strong><code>Excel: {column.originalFormula}</code><code>Native: {column.nativeFormula || 'Control / source input'}</code></div>)}</div></details>}

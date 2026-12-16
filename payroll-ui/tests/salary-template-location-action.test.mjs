@@ -128,10 +128,10 @@ async function designer(saveResult = true, options = {}) {
   const structure = { id: 70, clientId: '42', name: 'Main template', annualCtc: '120000', active: true, lines: structuredClone(lines) }
   const revisionStore = options.revisionStore || { template: null, version: null }
   let editable = structuredClone(structure)
-  const catalogue = { loading: false, error: '', values: [{ token: 'BASIC', componentId: '1', meaning: 'Monthly Basic', source: 'Template', unit: 'Amount', availability: 'Available' }], reload() {} }
+  const catalogue = options.catalogue ?? { loading: false, error: '', values: [{ token: 'BASIC', componentId: '1', meaning: 'Monthly Basic', source: 'Template', unit: 'Amount', availability: 'Available' }], reload() {} }
   const transports = new Proxy({}, { get: (_target, name) => name === 'getLocationSalaryRules' ? async clientId => ({ ok: true, data: { clientId, revision: 3, locations: [], rules: [], bindings: [] } }) : async (...args) => { writes.push({ name: String(name), args }); throw Error('Designer must not write location bindings') } })
   const defaults = Object.fromEntries(['RecruitmentRecordList', 'PayrollScopeSelect', 'SalaryTemplateDeleteDialog', 'SalaryTemplateBulkDeleteDialog', 'SalaryTemplateApplyEmployees', 'SalaryFieldHelp', 'PayrollAdvisor', 'PayrollSimulation', 'SalaryTemplateExcelExtractor', 'SalaryTemplateExcelDownload'].map(name => ['./' + name, { default: symbol(name) }]))
-  const host = mount('SalaryTemplateDesigner', setProps => ({ fixedClientId: 42, clients: [{ id: 42, code: 'C42', name: 'Synthetic client', isActive: true }], components,
+  const host = mount('SalaryTemplateDesigner', setProps => ({ fixedClientId: 42, clients: [{ id: 42, code: 'C42', name: 'Synthetic client', isActive: true }], components: options.components ?? components,
     structure: editable, templates: [structuredClone(structure), ...(options.templates || [])], onTemplateDeleted() {}, setStructure: value => { editable = value; setProps({ structure: value }) },
     onTemplatesBulkDeleted: options.onTemplatesBulkDeleted || (() => {}), onOpenLocationSalaryRules: (...args) => opened.push(args), saveTemplate: async (...args) => {
       saves.push(args)
@@ -149,7 +149,7 @@ async function designer(saveResult = true, options = {}) {
       getSalaryTemplateDraft: async () => ({ ok: true, data: { ...revisionStore } }),
     },
     '../services/payrollCalculationService': { usePayrollCatalogue: () => catalogue, valueOptions: items => items.map(item => ({ value: item.token, label: item.token })), valueHints: () => '' },
-    '../services/payrollAdvisorService': { reviewSnapshot: () => ({}) }, '../utils/salary': { calculateSalaryDetails: () => [] },
+    '../services/payrollAdvisorService': { reviewSnapshot: () => ({}) },
   })
   await host.settle()
   if (!options.list) {
@@ -219,6 +219,43 @@ test('designer location action receives the client and current Main lines; Save 
     save.props.onClick(); await host.settle()
     assert.equal(fixture.saves.length, 1); assert.deepEqual(fixture.saves[0][0], []); assert.deepEqual(fixture.saves[0][1], fixture.structure)
     assert.deepEqual(fixture.writes, [], 'Main Save must not issue a second location-binding PUT')
+  } finally { fixture.close() }
+})
+
+test('Designer validates both Basic category branches automatically before saving the original formula', async () => {
+  const catalogue = { loading: true, error: '', values: [], reload() {} }
+  const pf = { ...component(2, 'PF', 'Employee EPF'), category: 'Deduction' }
+  const fixture = await designer(true, { catalogue, components: [components[0], pf] })
+  try {
+    const { host, saves } = fixture
+    const change = (id, formula) => {
+      host.one(node => node.type === ComponentsPanel).props.onUpdate(id, { formula, value: '', calculationType: 'Formula' })
+      host.render()
+    }
+    const basic = 'IF(SKILL_IS_FIXED, MONTHLY_CTC, MONTHLY_CTC * 86.02%)'
+    change('1', basic)
+    change('2', 'BASIC * 12%')
+    const review = () => host.all(node => node.type === antd.Alert && node.props.message === 'Review template calculation')
+    assert.equal(host.button('Save template').props.disabled, true)
+    assert.match(review()[0].props.description, /Loading employee categories/)
+
+    catalogue.loading = false
+    catalogue.values = ['Fixed', 'Unskilled'].map(meaning => ({ token: `SKILL_IS_${meaning.toUpperCase()}`, meaning, source: 'Employee category', availability: 'Available' }))
+    host.setProps({}); host.render()
+    assert.equal(host.button('Save template').props.disabled, false)
+
+    for (const badFormula of ['IF(SKILL_IS_FIXED, 1 / 0, MONTHLY_CTC)', 'IF(SKILL_IS_FIXED, MONTHLY_CTC, 1 / 0)', 'IF(SKILL_IS_FIXED, MONTHLY_CTC, SKILL_IS_FIXD)']) {
+      change('1', badFormula)
+      assert.equal(host.button('Save template').props.disabled, true)
+      host.button('Save template').props.onClick(); await host.settle()
+      assert.equal(saves.length, 0)
+    }
+
+    change('1', basic)
+    assert.equal(review().length, 0)
+    host.button('Save template').props.onClick(); await host.settle()
+    assert.equal(saves.length, 1)
+    assert.deepEqual(host.props().structure.lines.map(line => line.formula), [basic, 'BASIC * 12%'])
   } finally { fixture.close() }
 })
 
@@ -406,6 +443,7 @@ test('native Main template editor blocks negative BASIC before saving but keeps 
     assert.ok(host.all(node => node.type === antd.Alert && String(node.props.description).includes('salary amount cannot be negative')).length || host.all(node => /cannot be negative/.test(JSON.stringify(node.props.children))).length)
     assert.equal(fixture.saves.length, 0)
     change('0'); assert.equal(host.button('Save template').props.disabled, false)
-    change('CTC - HRA'); assert.equal(host.button('Save template').props.disabled, false, 'employee-dependent formulas are checked during simulation')
+    change('CTC - 100'); assert.equal(host.button('Save template').props.disabled, false, 'variable subtraction is allowed')
+    change('CTC - HRA'); assert.equal(host.button('Save template').props.disabled, true, 'HRA already depends on BASIC')
   } finally { fixture.close() }
 })
