@@ -23,4 +23,15 @@ public class RecruitmentOfferExpiryTests
         Assert.Equal(new DateTime(2026, 12, 3), RecruitmentTalentRepository.ResolveOfferExpiry(new DateTime(2026, 12, 3), null, 7, today));
         Assert.Null(RecruitmentTalentRepository.ResolveOfferExpiry(new DateTime(2026, 12, 15), null, null, today));
     }
+
+    [Fact]
+    public void Backdated_quick_offers_keep_a_response_window()
+    {
+        var today = new DateTime(2026, 11, 30);
+        var joining = today.AddDays(-10);
+        var reviewed = today.AddDays(3);
+        Assert.Equal(today.AddDays(7), RecruitmentTalentRepository.ResolveOfferExpiry(joining, null, 7, today, capAtJoining: false));
+        Assert.Equal(reviewed, RecruitmentTalentRepository.ResolveOfferExpiry(joining, reviewed, 7, today, capAtJoining: false));
+        Assert.Null(RecruitmentTalentRepository.ResolveOfferExpiry(joining, null, null, today, capAtJoining: false));
+    }
 }

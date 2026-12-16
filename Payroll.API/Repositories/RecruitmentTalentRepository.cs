@@ -2325,9 +2325,10 @@ WHERE Id=@Id AND Status=@ExpectedStatus AND WorkflowInstanceId <=> @WorkflowInst
         return ((await OfferRowsAsync(db, user, context.ApplicationId, null)).FirstOrDefault(row => row.Id == context.Id), "");
     }
 
-    public async Task<(RecruitmentOffer? Row, string Error)> SaveOfferAsync(SaveRecruitmentOffer request, AuthUser user)
+    public async Task<(RecruitmentOffer? Row, string Error)> SaveOfferAsync(SaveRecruitmentOffer request, AuthUser user, bool allowPastJoiningDate = false)
     {
         if (request.ApplicationId <= 0 || request.OfferedCtc <= 0) return (null, "Application and offered CTC are required.");
+        if (allowPastJoiningDate && request.ProposedJoiningDate == default) return (null, "Enter a valid proposed joining date.");
         if (!OfferStatuses.Contains(request.Status, StringComparer.OrdinalIgnoreCase)) return (null, "Select a valid offer status.");
         if (!Regex.IsMatch(request.Currency?.Trim() ?? "", "^[A-Za-z]{3}$")) return (null, "Currency must be a three-letter code such as INR.");
         request.Currency = (request.Currency ?? "").Trim().ToUpperInvariant();
@@ -2337,11 +2338,11 @@ WHERE Id=@Id AND Status=@ExpectedStatus AND WorkflowInstanceId <=> @WorkflowInst
         var lockName = OfferDocumentLockName(request.ApplicationId);
         if (await db.ExecuteScalarAsync<int>("SELECT GET_LOCK(@Name,10)", new { Name = lockName }) != 1)
             return (null, "This offer is being saved. Try again shortly.");
-        try { return await SaveOfferCoreAsync(db, request, user); }
+        try { return await SaveOfferCoreAsync(db, request, user, allowPastJoiningDate); }
         finally { await db.ExecuteAsync("SELECT RELEASE_LOCK(@Name)", new { Name = lockName }); }
     }
 
-    private async Task<(RecruitmentOffer? Row, string Error)> SaveOfferCoreAsync(MySqlConnection db, SaveRecruitmentOffer request, AuthUser user)
+    private async Task<(RecruitmentOffer? Row, string Error)> SaveOfferCoreAsync(MySqlConnection db, SaveRecruitmentOffer request, AuthUser user, bool allowPastJoiningDate)
     {
         var application = await ApplicationByIdAsync(db, request.ApplicationId, user);
         if (application is null) return (null, "Application was not found.");
@@ -2384,10 +2385,14 @@ WHERE hiringCase.PositionId=@PositionId AND hiringCase.ClientId=@ClientId AND hi
         if (!string.IsNullOrWhiteSpace(policyError)) return (null, policyError);
         if (existingOffer?.StageOfferConfigurationId is > 0 && pipelineOfferPolicy is null)
             return (null, "The pipeline offer configuration used by this offer is no longer available. Restore the published pipeline configuration before editing it.");
-        if (request.ProposedJoiningDate.Date < DateTime.Today) return (null, "Proposed joining date cannot be in the past.");
-        request.ExpiryDate = ResolveOfferExpiry(request.ProposedJoiningDate, request.ExpiryDate, pipelineOfferPolicy?.CandidateResponseValidityDays, DateTime.Today);
-        if (request.ExpiryDate.HasValue && request.ExpiryDate.Value.Date < DateTime.Today) return (null, "Offer expiry date cannot be in the past.");
-        if (request.ExpiryDate.HasValue && request.ExpiryDate.Value.Date > request.ProposedJoiningDate.Date) return (null, "Offer expiry date cannot be after the proposed joining date.");
+        var today = DateTime.Today;
+        var backdated = request.ProposedJoiningDate.Date < today;
+        if (backdated && !allowPastJoiningDate) return (null, "Proposed joining date cannot be in the past.");
+        request.ExpiryDate = ResolveOfferExpiry(request.ProposedJoiningDate, request.ExpiryDate, pipelineOfferPolicy?.CandidateResponseValidityDays,
+            today, capAtJoining: !backdated);
+        if (request.ExpiryDate.HasValue && request.ExpiryDate.Value.Date < today) return (null, "Offer expiry date cannot be in the past.");
+        if (!backdated && request.ExpiryDate.HasValue && request.ExpiryDate.Value.Date > request.ProposedJoiningDate.Date)
+            return (null, "Offer expiry date cannot be after the proposed joining date.");
         var termsChanged = existingOffer is not null
             && (existingOffer.OfferedCtc != request.OfferedCtc || existingOffer.Currency != request.Currency
                 || existingOffer.ProposedJoiningDate.Date != request.ProposedJoiningDate.Date || existingOffer.ExpiryDate?.Date != request.ExpiryDate?.Date
@@ -4198,12 +4203,13 @@ WHERE applicationRow.Id=@ApplicationId LIMIT 1", new { ApplicationId = applicati
     private static DateTime CandidateResponseExpiry(DateTime proposedJoiningDate, int validityDays)
         => ResolveOfferExpiry(proposedJoiningDate, null, validityDays, DateTime.Today)!.Value;
 
-    internal static DateTime? ResolveOfferExpiry(DateTime proposedJoiningDate, DateTime? reviewedExpiry, int? validityDays, DateTime today)
+    internal static DateTime? ResolveOfferExpiry(DateTime proposedJoiningDate, DateTime? reviewedExpiry, int? validityDays, DateTime today,
+        bool capAtJoining = true)
     {
         if (reviewedExpiry.HasValue) return reviewedExpiry.Value.Date;
         if (!validityDays.HasValue) return null;
         var configuredExpiry = today.Date.AddDays(Math.Clamp(validityDays.Value, 1, 365));
-        return proposedJoiningDate.Date < configuredExpiry ? proposedJoiningDate.Date : configuredExpiry;
+        return capAtJoining && proposedJoiningDate.Date < configuredExpiry ? proposedJoiningDate.Date : configuredExpiry;
     }
 
     internal static decimal EffectiveOfferBudgetCeiling(string basis, bool available, decimal budget, int openings, decimal salaryMax)

@@ -224,8 +224,8 @@ WHERE p.ClientId=@ClientId AND p.Id IN @Positions", new { ClientId = clientId, P
                 if (termsChanged && existing?.OfferStatus is not (null or "Draft"))
                     Issue("Approved Annual CTC (INR/year)", "This offer has already been sent or is under review. Open it from Offers to change its terms.");
                 if (ctc is null or <= 0) Issue("Approved Annual CTC (INR/year)", "Enter a positive approved annual CTC for Offer.");
-                if (joining is null || joining.Value < DateOnly.FromDateTime(DateTime.UtcNow.AddMinutes(330)))
-                    Issue("Joining Date (DD-MM-YYYY)", "Enter a joining date on or after today for Offer.");
+                if (joiningInput.Length == 0)
+                    Issue("Joining Date (DD-MM-YYYY)", "Enter a joining date for Offer.");
                 if (job.Length == 1 && selectedStage?.OfferConfiguration is { } offerPolicy
                     && budgets.TryGetValue(job[0].Posting.PositionId, out var budget))
                 {
@@ -489,7 +489,7 @@ WHERE ApplicationId=@ApplicationId AND Status NOT IN ('Rejected','Withdrawn','Ex
         {
             Id = existing?.Id ?? 0, ApplicationId = applicationId, OfferedCtc = row.OfferedCtc!.Value, RenderOnDemand = true,
             ProposedJoiningDate = row.Joining!.Value.ToDateTime(TimeOnly.MinValue)
-        }, user);
+        }, user, allowPastJoiningDate: true);
         if (offer is null) throw new InvalidOperationException(error);
     }
 

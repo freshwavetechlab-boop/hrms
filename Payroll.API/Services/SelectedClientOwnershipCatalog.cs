@@ -61,7 +61,7 @@ public static class SelectedClientOwnershipCatalog
         new("/api/recruitment/interviews/rounds", "application"),
         new("/api/recruitment/interviews/scheduling-context", "application"),
         new("/api/recruitment/interviews", "interview"), new("/api/recruitment/internal-interviews", "interview"),
-        new("/api/recruitment/offers", "offer"), new("/api/recruitment/work-orders", "work-order"),
+        new("/api/recruitment/offers", "offer"), new("/api/recruitment/quick/offers", "offer"), new("/api/recruitment/work-orders", "work-order"),
         new("/api/recruitment/hiring-cases", "hiring-case"),
         new("/api/recruitment/process-documents", "process-document"),
         new("/api/recruitment/profile-submission-batches", "profile-batch"),

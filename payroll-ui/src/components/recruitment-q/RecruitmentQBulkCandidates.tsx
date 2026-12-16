@@ -202,7 +202,7 @@ export default function RecruitmentQBulkCandidates({ clientId, clientName, posit
         </Button>
         <Checkbox checked={includeExisting} disabled={busy} onChange={event => setIncludeExisting(event.target.checked)}>Include existing data</Checkbox>
         <Upload accept=".xlsx" showUploadList={false} disabled={busy} beforeUpload={file => { void preview(file); return false }}>
-          <Button icon={<UploadOutlined />} disabled={busy || !selected.length}>Upload completed Excel</Button>
+          <Button icon={<UploadOutlined />} disabled={busy}>Upload completed Excel</Button>
         </Upload>
       </Space>
       <span>{selected.length ? 'Choose the Job Code in Excel to see its statuses. Keep the Application Code when editing a saved candidate.'

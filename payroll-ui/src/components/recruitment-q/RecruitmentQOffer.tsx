@@ -10,7 +10,7 @@ import { getEntityAttachmentsResult, openAttachmentWithTicket } from '../../serv
 import { getDocumentRoster, type DocumentRosterRow } from '../../services/recruitmentDocumentService'
 import { getRecruitmentJoiningCandidates, type RecruitmentJoiningCandidate } from '../../services/recruitmentJoiningService'
 import { getRecruitmentOpenPositionDetail } from '../../services/recruitmentService'
-import { generateOfferLetter, getApplicationsPage, getOfferReleaseIntent, saveOffer, sendFinalOffer, updateOfferStatus, type OfferReleaseIntent } from '../../services/recruitmentTalentService'
+import { generateOfferLetter, getApplicationsPage, getOfferReleaseIntent, saveQuickOffer, sendFinalOffer, updateOfferStatus, type OfferReleaseIntent } from '../../services/recruitmentTalentService'
 import type { EntityAttachment, RecruitmentOffer, RecruitmentOpenPosition } from '../../types/payroll'
 import { allRecruitmentOffers, type OfferListRecord } from '../../utils/recruitmentOfferLists'
 import { wasRosterOfferSent } from '../../utils/recruitmentRosterMail'
@@ -240,10 +240,11 @@ export function RecruitmentQOffer({ row, offer, canIssue, onClose, onChanged, on
   const ceiling = row.quickPassScore != null ? position?.salaryMax || offer?.approvedBudgetAmount || 0 : 0
   const ctcError = ctc == null || ctc <= 0 ? 'Enter an annual amount above zero.'
     : ceiling > 0 && ctc > ceiling ? `Use an annual CTC within the approved limit of ${currency} ${money.format(ceiling)}.` : ''
-  const joiningError = !joining?.isValid() ? 'Select a proposed start date.' : joining.isBefore(dayjs(), 'day') ? 'Pick today or a future date.' : ''
+  const today = dayjs()
+  const joiningError = !joining?.isValid() ? 'Select a proposed start date.' : ''
   const expiryError = expiry && !expiry.isValid() ? 'Enter a valid response deadline.'
-    : expiry?.isBefore(dayjs(), 'day') ? 'Pick today or a future date.'
-    : expiry && joining && expiry.isAfter(joining, 'day') ? 'Set the deadline on or before the proposed start date.' : ''
+    : expiry?.isBefore(today, 'day') ? 'Pick today or a future date.'
+    : expiry && joining && !joining.isBefore(today, 'day') && expiry.isAfter(joining, 'day') ? 'Set the deadline on or before the proposed start date.' : ''
   const issues: RecruitmentQEditIssue[] = []
   if (ctcError) issues.push({ label: 'Annual CTC', message: ctcError, fix: () => setEditing('ctc') })
   if (joiningError) issues.push({ label: 'Proposed start date', message: joiningError, fix: () => setEditing('joining') })
@@ -262,8 +263,8 @@ export function RecruitmentQOffer({ row, offer, canIssue, onClose, onChanged, on
     saving.current = true
     setBusy(true); setError('')
     try {
-      const response = await saveOffer({ id: offer?.id ?? 0, status: 'Draft', applicationId: row.id, offeredCtc: ctc, currency, remarks,
-        offerLetterAttachmentPublicId: attachmentId, proposedJoiningDate: joining.format('YYYY-MM-DD'), expiryDate: expiry?.format('YYYY-MM-DD') ?? null, renderOnDemand: true })
+      const response = await saveQuickOffer({ id: offer?.id ?? 0, status: 'Draft', applicationId: row.id, offeredCtc: ctc, currency, remarks,
+        offerLetterAttachmentPublicId: attachmentId, proposedJoiningDate: joining.format('YYYY-MM-DD'), expiryDate: expiry?.format('YYYY-MM-DD') ?? null })
       if (!response.ok || !response.data) { setError(response.error || 'The offer could not be saved.'); return }
       onChanged()
       if (canIssue && review) onReview(response.data)
@@ -294,7 +295,7 @@ export function RecruitmentQOffer({ row, offer, canIssue, onClose, onChanged, on
           </RecruitmentQEditField>
           <RecruitmentQEditField {...field('joining')} label="Proposed start date" value={joining?.format('D MMM YYYY')} error={joiningError}
             changed={(joining?.format('YYYY-MM-DD') ?? '') !== (offer?.proposedJoiningDate?.slice(0, 10) ?? '')}>
-            <DatePicker id={`${fieldId}-joining`} aria-label="Proposed start date" format="DD/MM/YYYY" value={joining} disabledDate={value => value.isBefore(dayjs(), 'day')}
+            <DatePicker id={`${fieldId}-joining`} aria-label="Proposed start date" format="DD/MM/YYYY" value={joining}
               onChange={value => { setJoining(value); setDirty(true) }} />
           </RecruitmentQEditField>
           <RecruitmentQEditField {...field('expiry')} label="Response deadline" value={expiry?.format('D MMM YYYY')} error={expiryError}

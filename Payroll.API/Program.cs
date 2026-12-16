@@ -2422,12 +2422,18 @@ app.MapPost("/api/recruitment/interviews/{id:long}/feedback", async (Recruitment
 });
 app.MapGet("/api/recruitment/offers", async (RecruitmentTalentRepository repository, long? applicationId, int? clientId, bool? includeMailState, HttpContext context) =>
     RecruitmentPermissions.Has(CurrentUser(context), "recruitment.offer.manage", "recruitment.offer.issue", "recruitment.proposal.manage", "recruitment.proposal.approve") ? Results.Ok(await repository.GetOffersAsync(CurrentUser(context), applicationId, clientId, includeMailState != false)) : Results.StatusCode(403));
-app.MapPost("/api/recruitment/offers", async (RecruitmentTalentRepository repository, SaveRecruitmentOffer request, HttpContext context) =>
+app.MapPost("/api/recruitment/offers", (RecruitmentTalentRepository repository, SaveRecruitmentOffer request, HttpContext context) =>
+    SaveRecruitmentOfferAsync(repository, request, context, allowPastJoiningDate: false));
+app.MapPost("/api/recruitment/quick/offers", (RecruitmentTalentRepository repository, SaveRecruitmentOffer request, HttpContext context) =>
+    SaveRecruitmentOfferAsync(repository, request, context, allowPastJoiningDate: true));
+
+static async Task<IResult> SaveRecruitmentOfferAsync(RecruitmentTalentRepository repository, SaveRecruitmentOffer request, HttpContext context,
+    bool allowPastJoiningDate)
 {
     if (!RecruitmentPermissions.Has(CurrentUser(context), "recruitment.offer.manage", "recruitment.proposal.manage")) return Results.StatusCode(403);
-    var (row, error) = await repository.SaveOfferAsync(request, CurrentUser(context));
+    var (row, error) = await repository.SaveOfferAsync(request, CurrentUser(context), allowPastJoiningDate);
     return row is null ? Results.BadRequest(new { error }) : Results.Ok(row);
-});
+}
 app.MapDelete("/api/recruitment/offers/{id:long}", async (RecruitmentTalentRepository repository, long id, HttpContext context) =>
 {
     if (!RecruitmentPermissions.CanHardDeleteOffers(CurrentUser(context))) return Results.StatusCode(403);

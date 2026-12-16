@@ -5,7 +5,7 @@ import dayjs from 'dayjs'
 import { useRecruitmentApplicationsPage } from '../../hooks/useRecruitmentApplicationsPage'
 import { useOfferDocumentRequests } from '../../hooks/useOfferDocumentRequests'
 import { getJsonResult, postJson } from '../../services/apiClient'
-import { getApplicationsPage, getOfferReleaseIntent } from '../../services/recruitmentTalentService'
+import { getApplicationsPage, getOfferReleaseIntent, saveQuickOffer } from '../../services/recruitmentTalentService'
 import type { RecruitmentApplicationListRow, RecruitmentOffer, Setup } from '../../types/payroll'
 import { calculateSalaryDetails } from '../../utils/salary'
 import { scopeSalaryTemplates } from '../../utils/salaryTemplateContext'
@@ -138,11 +138,11 @@ export default function RecruitmentQBulkOffers({ clientId, offers, canManage, ca
           if (template && !salaryRows.length) throw new Error('The selected salary template has no usable components.')
           const salaryAmounts = template ? Object.fromEntries(salaryRows.map(line => [String(line.component.id), Number(line.monthly.toFixed(2))])) : undefined
           if (!offer || offer.status === 'Draft' && (salaryEdited || offer.offeredCtc !== values.ctc || offer.proposedJoiningDate?.slice(0, 10) !== values.joining)) {
-            const saved = await postJson('/api/recruitment/offers', {
+            const saved = await saveQuickOffer({
               id: offer?.id ?? 0, applicationId: row.id, offeredCtc: values.ctc, proposedJoiningDate: values.joining,
-              currency: offer?.currency ?? 'INR', renderOnDemand: true,
+              currency: offer?.currency ?? 'INR',
               quickSalaryTemplateId: template ? Number(template.id) : salaryEdited ? 0 : undefined, quickSalaryAmounts: salaryAmounts,
-            }, null as RecruitmentOffer | null, options)
+            }, options)
             if (!saved.ok || !saved.data) throw new Error(saved.error || 'Offer draft could not be saved.')
             offer = saved.data
           }
