@@ -56,7 +56,7 @@ public partial class PayRunRepository
         var components = snapshot.Components.Select(c => new PayrollComponent(c.Id, c.Code, c.Code, c.Category, c.ComponentRole, c.StatutoryType,
             c.CalculationType, c.Value, c.Formula, c.BaseComponent, c.ProRata, c.Active, c.Priority, c.PayType, c.Taxable)).ToList();
         var structure = new SalaryStructureSetup(id, snapshot.ClientId.ToString(CultureInfo.InvariantCulture), snapshot.AnnualCtc.ToString(CultureInfo.InvariantCulture),
-            snapshot.Lines.Select(l => new SalaryStructureLine(l.ComponentId, l.Value, l.CalculationType, l.Formula, l.BaseComponent, l.ProRataOverride, "")).ToList(), true);
+            snapshot.Lines.Select(l => new SalaryStructureLine(l.ComponentId, l.Value, l.CalculationType, l.Formula, l.BaseComponent, l.ProRataOverride, l.RoundingMode ?? "")).ToList(), true);
         return (components, structure);
     }
 
@@ -126,7 +126,14 @@ public partial class PayRunRepository
         await using var db = CreateConnection();
         await db.OpenAsync(token);
         await using var tx = await db.BeginTransactionAsync(IsolationLevel.RepeatableRead, isReadOnly: true, token);
-        var policies = SettingsRepository.PoliciesFromSetup(await PayrollDataTableStore.GetSetupJsonAsync(db, tx));
+        var setupJson = await PayrollDataTableStore.GetSetupJsonAsync(db, tx, request.ClientId, basicPayPreview ? request.PayPeriod : null);
+        if (basicPayPreview)
+        {
+            UseEffectiveBasicPayTemplate(request, setupJson);
+            if (HasHardshipInput(request))
+                return await SimulateTemplateWithLocationsAsync(request, token, basicPayEmployeeId, basicPayPreview);
+        }
+        var policies = SettingsRepository.PoliciesFromSetup(setupJson);
         var statutoryBonusId = policies.BonusComponentId?.ToString(CultureInfo.InvariantCulture);
         var personalJson = await ReadBasicPayPersonalJsonAsync(db, tx, request, basicPayEmployeeId);
         var excludePf = EmployeePfCoverage.IsExcluded(personalJson);

@@ -71,6 +71,29 @@ public static class SalaryTemplateEndpoints
             return draft is null ? Results.NotFound() : Results.Ok(draft);
         }).WithName("GetClientSalaryTemplateDraft").WithOpenApi();
 
+        app.MapGet(TemplateRoute + "/revision-date", async (int clientId, long templateId, SettingsRepository repository, HttpContext context) =>
+        {
+            if (!canAccessClient(context, clientId) || !PayrollAdvisorService.CanAccess(currentUser(context), clientId))
+                return Results.StatusCode(403);
+            context.Response.Headers.CacheControl = "no-store";
+            var date = await repository.GetSalaryTemplateRevisionDateAsync(clientId, templateId);
+            return date is null ? Results.NotFound() : Results.Ok(date);
+        }).WithName("GetSalaryTemplateRevisionDate").WithOpenApi();
+
+        app.MapPut(TemplateRoute + "/revision-date", async (int clientId, long templateId, SalaryTemplateRevisionDateChange change,
+            SettingsRepository repository, HttpContext context) =>
+        {
+            if (!canAccessClient(context, clientId) || !SettingsRepository.CanReviewSalaryImpact(currentUser(context), clientId))
+                return Results.StatusCode(403);
+            try
+            {
+                var date = await repository.UpdateSalaryTemplateRevisionDateAsync(clientId, templateId, change);
+                return date is null ? Results.NotFound() : Results.Ok(date);
+            }
+            catch (System.Data.DBConcurrencyException error) { return Results.Conflict(new { error = error.Message }); }
+            catch (InvalidOperationException error) { return Results.BadRequest(new { error = error.Message }); }
+        }).WithName("UpdateSalaryTemplateRevisionDate").WithOpenApi();
+
         app.MapPost(TemplateRoute + "/ctc-impact", async (int clientId, long templateId, SalaryTemplateCtcImpactRequest request,
             SettingsRepository repository, IDataProtectionProvider protection, HttpContext context) =>
         {

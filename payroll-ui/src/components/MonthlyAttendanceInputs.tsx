@@ -182,7 +182,9 @@ export default function MonthlyAttendanceInputs(p: Props) {
   useEffect(() => { if (p.reviewMonth) setMonth(p.reviewMonth) }, [p.reviewMonth])
   useEffect(() => { p.onReviewMonthChange?.(month) }, [month, p.onReviewMonthChange])
   useEffect(() => { if (!canPreviewNetPay) clearNetPay() }, [canPreviewNetPay])
-  useEffect(() => onEmployeeMasterSaved(p.clientId, clearNetPay, 'pfApplicabilityChanged'), [p.clientId, clearNetPay])
+  useEffect(() => onEmployeeMasterSaved(p.clientId, change => {
+    if (change?.pfApplicabilityChanged || change?.salaryTemplateRevisionChanged) clearNetPay()
+  }), [p.clientId, clearNetPay])
   useEffect(() => {
     const requested = scope, id = ++sequence.current
     activeScope.current = requested

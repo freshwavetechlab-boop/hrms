@@ -15,11 +15,13 @@ public sealed class IrctcQuickOfferContractTests
                 ]},
                 {"x":45,"y":180,"width":475,"height":24,"text":"Designation: {{positionTitle}}"}
             ]}],"inputs":[
-                {"key":"monthlyGross","type":"money"},{"key":"salaryInWords"},{"key":"positionTitle","required":true}
+                {"key":"monthlyGross","type":"money","required":true},{"key":"salaryInWords","required":true},{"key":"positionTitle","required":true}
             ]}
             """;
 
         var issued = LayoutDocumentPdfService.Parse(IrctcQuickOfferContract.AnnualCtcLayout(contract));
+        Assert.DoesNotContain(issued.Inputs, input => input.Key != "positionTitle" && input.Required);
+        Assert.True(issued.Inputs.Single(input => input.Key == "positionTitle").Required);
         Assert.Collection(issued.Sections.Single().Elements,
             salary =>
             {
@@ -27,6 +29,16 @@ public sealed class IrctcQuickOfferContractTests
                 Assert.Empty(salary.Runs);
             },
             role => Assert.Equal("Designation: {{positionTitle}}", role.Text));
+    }
+
+    [Fact]
+    public void Preview_identifies_missing_contract_details_and_keeps_provided_fields()
+    {
+        var values = new Dictionary<string, string> { ["branch"] = "Existing office", ["workState"] = "" };
+        IrctcQuickOfferContract.MarkMissingPreviewDetails(values);
+        Assert.Equal("Existing office", values["branch"]);
+        Assert.Equal("[Designation missing]", values["positionTitle"]);
+        Assert.Equal("[Work state missing]", values["workState"]);
     }
 
     [Fact]

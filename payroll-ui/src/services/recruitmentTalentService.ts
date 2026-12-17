@@ -131,7 +131,7 @@ export const getOffers = (clientId = 0, options?: ApiOptions, includeMailState =
   return getJson<RecruitmentOffer[]>(`/api/recruitment/offers${params.size ? `?${params}` : ''}`, [], options)
 }
 export const saveOffer = (row: Partial<RecruitmentOffer> & { applicationId: number; pipelineNegotiation?: boolean; renderOnDemand?: boolean }) => postJson('/api/recruitment/offers', row, null as RecruitmentOffer | null, { successMessage: 'Offer saved.' })
-export const saveQuickOffer = (row: Partial<RecruitmentOffer> & { applicationId: number; quickSalaryTemplateId?: number; quickSalaryAmounts?: Record<string, number> }, options: ApiOptions = { successMessage: 'Offer saved.' }) =>
+export const saveQuickOffer = (row: Partial<RecruitmentOffer> & { applicationId: number; expectedOfferTemplateId?: number; quickSalaryTemplateId?: number; quickSalaryAmounts?: Record<string, number> }, options: ApiOptions = { successMessage: 'Offer saved.' }) =>
   postJson('/api/recruitment/quick/offers', { ...row, renderOnDemand: true }, null as RecruitmentOffer | null, options)
 export const deleteOffer = (id: number) => deleteJson(`/api/recruitment/offers/${id}`, null, { successMessage: 'Offer deleted.' })
 export const generateOfferLetter = (id: number, renderOnDemand = false) => postJson(`/api/recruitment/offers/${id}/generate-letter${renderOnDemand ? '?renderOnDemand=true' : ''}`, {}, null as RecruitmentOffer | null, { successMessage: 'Offer letter ready to review.' })

@@ -2,3 +2,25 @@
 .profile-document-section .profile-document-error button { padding: 6px 12px; border: 1px solid #d8d0f8; border-radius: 7px; background: #fff; color: #6546e8; cursor: pointer; font: inherit; }
 .profile-document-section .profile-document-source { width: fit-content; margin-top: 5px; padding: 3px 7px; border-radius: 6px; background: #f1edff; color: #6546e8; font-size: 10px; }
 .profile-document-section .profile-document-lock-note { margin: 12px 16px; padding: 9px 12px; border: 1px solid #e4def8; border-radius: 8px; background: #faf8ff; color: #6c5c96; font-size: 12px; line-height: 1.5; }
+.profile-issued-offers {
+  margin: 14px 16px;
+  padding: 12px;
+  border: 1px solid var(--profile-line, #dcd6f9);
+  border-radius: 12px;
+  background: var(--profile-tint, #f6f4ff);
+}
+.profile-issued-offers h5 { margin: 0 0 8px; font-size: .82rem; color: var(--profile-accent, #5036ae); }
+.profile-issued-offers .profile-document-file { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; }
+.profile-issued-offers .profile-document-file + .profile-document-file { margin-top: 8px; }
+.profile-issued-offers .profile-document-file > div:first-child { flex: 1 1 210px; overflow-wrap: anywhere; }
+.profile-issued-offers .profile-document-file b { font-size: .8rem; }
+.profile-issued-offers .profile-document-file span { font-size: .75rem; }
+.profile-issued-offers .profile-document-file button { min-height: 36px; font-size: .74rem; padding-inline: 11px; color: var(--profile-accent, #5133cc); border-color: var(--profile-line, #d8d2ff); }
+.profile-issued-offers .profile-document-file button .anticon { color: inherit; }
+.profile-issued-offers .profile-document-file button:disabled { opacity: .65; cursor: progress; }
+.profile-issued-offers .profile-document-file button:hover:enabled { background: var(--profile-tint, #f6f4ff); }
+@media (max-width: 520px) {
+  .profile-issued-offers { margin: 10px; padding: 9px; }
+  .profile-issued-offers .profile-document-file > div:last-child { width: 100%; }
+  .profile-issued-offers .profile-document-file button { flex: 1 0 auto; min-height: 42px; }
+}

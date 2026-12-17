@@ -5,7 +5,9 @@ public sealed record PayrollReviewComponent(string Id, string Code, string Categ
     string StatutoryType, string CalculationType, string Value, string Formula, string BaseComponent,
     bool ProRata, bool Taxable, bool Active, int Priority, string PayType);
 public sealed record PayrollReviewLine(string ComponentId, string Value = "", string Formula = "",
-    string CalculationType = "", string BaseComponent = "", string ProRataOverride = "");
+    string CalculationType = "", string BaseComponent = "", string ProRataOverride = "",
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    string? RoundingMode = null);
 public sealed record PayrollReviewSnapshot(string Mode, int ClientId, string FocusCode,
     decimal AnnualCtc, List<PayrollReviewComponent> Components, List<PayrollReviewLine> Lines);
 public sealed record PayrollReviewRequest(PayrollReviewSnapshot Snapshot, bool Consent);

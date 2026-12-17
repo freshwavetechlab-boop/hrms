@@ -1492,7 +1492,7 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
           : <PayslipDesignerWorkspace preview={payslipSample(payslip)}>
             {payslipPresentationFields()}
             <div className="payslip-design-simulator-toolbar"><label><span>Salary template for simulation</span><AntSelect aria-label="Legacy payslip simulation salary template" value={legacyPayslipSalary ? String(legacyPayslipSalary.id) : undefined} showSearch optionFilterProp="label" placeholder="Select salary template / location" options={payslipSalaryTemplates.map(value => ({ value: String(value.id), label: value.name }))} onChange={setLegacyPayslipSalaryId} /></label><Button type="primary" disabled={!legacyPayslipSalary || payslipSaving} onClick={() => setLegacyPayslipSimulationOpen(true)}>Simulate & preview payslip</Button></div>
-            {legacyPayslipSimulationOpen && legacyPayslipSalary && <PayrollSimulation template={legacyPayslipSalary} components={setup.salaryComponents} clients={clients} fixedClientId={payslipClientId} onClose={() => setLegacyPayslipSimulationOpen(false)} />}
+            {legacyPayslipSimulationOpen && legacyPayslipSalary && <PayrollSimulation template={legacyPayslipSalary} components={setup.salaryComponents} clients={clients} fixedClientId={payslipClientId} preferEmployeeSalary onClose={() => setLegacyPayslipSimulationOpen(false)} />}
           </PayslipDesignerWorkspace>}
       </section>}
       <Divider orientation="left">Saved payslip designs</Divider>

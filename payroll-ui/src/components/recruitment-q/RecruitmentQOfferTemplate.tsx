@@ -14,7 +14,7 @@ const pipelineBase = '/api/recruitment-orchestration'
 const quickTemplateCode = 'QUICK_ANNUAL_OFFER_V1'
 const irctcContractCode = 'IRCTC_FIXED_TERM_MONTHLY_PAY_OPTIONAL'
 
-export type OfferTemplateMapping = { clientId: number; stageConfigurationId: number; templateId: number }
+export type OfferTemplateMapping = { clientId: number; stageConfigurationId: number; templateId: number; templateName: string; layout: boolean }
 
 export function draftNeedsOfferTemplate(offer: RecruitmentOffer | undefined, mapping?: OfferTemplateMapping) {
   return Boolean(mapping && offer?.status === 'Draft' && offer.clientId === mapping.clientId
@@ -27,8 +27,11 @@ type Setup = {
   templates: RecruitmentTemplate[]
 }
 
-const candidateOfferStage = (version?: RecruitmentPipelineVersion) => version?.stages.find(stage =>
-  stage.isActive && stage.stageCode === 'OFFER' && stage.stageType === 'Offer' && stage.cardScope !== 'Position')
+function candidateOfferStage(version?: RecruitmentPipelineVersion) {
+  const stages = version?.stages.filter(stage => stage.isActive && stage.stageType === 'Offer'
+    && stage.cardScope !== 'Position' && stage.offerConfiguration) ?? []
+  return stages.find(stage => stage.stageCode === 'OFFER') ?? (stages.length === 1 ? stages[0] : undefined)
+}
 
 export default function RecruitmentQOfferTemplate({ clientId, refreshKey, disabled, onMapping }: {
   clientId: number; refreshKey: number; disabled: boolean; onMapping: (mapping?: OfferTemplateMapping) => void
@@ -53,8 +56,11 @@ export default function RecruitmentQOfferTemplate({ clientId, refreshKey, disabl
           getRecruitmentHiringTemplates(clientId, controller.signal),
         ])
         if (!pipelines.ok || !library.ok) throw new Error(pipelines.error || library.error || 'Could not load offer templates.')
-        const definition = pipelines.data.find(row => row.clientId === clientId && row.isActive && row.pipelineCode === 'QUICK_HIRING')
-        if (!definition?.currentPublishedVersionId) throw new Error('The client’s Quick Hiring pipeline is set up when its first Q Mode hiring need is created.')
+        const published = pipelines.data.filter(row => row.clientId === clientId && row.isActive && row.currentPublishedVersionId)
+        const definition = published.find(row => row.pipelineCode === 'QUICK_HIRING') ?? (published.length === 1 ? published[0] : undefined)
+        if (!definition?.currentPublishedVersionId) throw new Error(published.length
+          ? 'Choose the offer template in Manage pipelines for the relevant pipeline.'
+          : 'Publish a hiring pipeline for this client first.')
         const response = await getJsonResult<RecruitmentPipelineVersion | null>(
           `${pipelineBase}/pipeline-versions/${definition.currentPublishedVersionId}`, null, options)
         if (!response.ok || !response.data || !candidateOfferStage(response.data)?.offerConfiguration)
@@ -83,8 +89,9 @@ export default function RecruitmentQOfferTemplate({ clientId, refreshKey, disabl
   const configurationId = configuration?.id
   const effectiveId = effective?.id
   useEffect(() => {
-    onMapping(configurationId && effectiveId ? { clientId, stageConfigurationId: configurationId, templateId: effectiveId } : undefined)
-  }, [clientId, configurationId, effectiveId, onMapping])
+    onMapping(configurationId && effective ? { clientId, stageConfigurationId: configurationId, templateId: effective.id,
+      templateName: effective.templateName, layout: Boolean(effective.bodyTemplate?.trimStart().startsWith(documentLayoutMarker)) } : undefined)
+  }, [clientId, configurationId, effective, onMapping])
 
   async function apply(template: RecruitmentTemplate) {
     if (!setup || !stage || !configuration || setup.definition.clientId !== clientId) throw new Error('Reload the client’s Offer stage and try again.')
@@ -96,6 +103,8 @@ export default function RecruitmentQOfferTemplate({ clientId, refreshKey, disabl
       expectedConfigurationHash: setup.version.configurationHash,
     })
     if (!result.ok || !result.data) throw new Error(result.error || 'Could not apply this offer template.')
+    if (candidateOfferStage(result.data.version)?.offerConfiguration?.offerTemplateId !== template.id)
+      throw new Error('The template was not applied. Refresh Offers and select it again.')
     setSetup({ ...result.data, templates: [...templates.filter(row => row.id !== template.id), template] })
   }
 

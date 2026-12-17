@@ -1,9 +1,11 @@
 import type { AdminMaintenanceResult, AttachmentAccessTicket, AttachmentFieldConfiguration, AttendanceBatchJob, AttendanceGroup, AttendanceSummary, Birthday, DailyAttendance, EmployeeProfileDocuments, EntityAttachment, ExpenseClaim, ExpenseDashboard, ExpenseOptions, FeatureAccess, Holiday, LeaveBalance, LeaveRequest, ManagedDailyAttendance, ManagedMonthlyAttendance, OrganizationBrand, Payslip, PayslipDocument, ProfileData, RecruitmentDashboard, RecruitmentEmployeeReferral, RecruitmentInternalOpening, RecruitmentOptions, RecruitmentRequisition, SaveEmployeeReferral, SaveExpenseClaim, SaveProfileData, SaveRecruitmentRequisition, SaveTravelRequest, Task, TaxPortal, TravelDashboard, TravelOptions, TravelRequest, User, WorkflowTrail } from '../types'
 import { currentBrowserSessionOwner, ensureBrowserSession } from './browserSession'
+import type { ProfileOfferLetter } from '../types'
 
 export const apiBase = import.meta.env.VITE_API_URL ?? 'http://localhost:5062'
 const tokenKey = 'ess.auth.token'
 const profilePhotoPath = '/api/auth/profile/photo'
+const profileOffersPath = '/api/ess/profile/offer-letters'
 export const essSessionEndedEvent = 'ess:session-ended'
 
 export function getToken() {
@@ -173,6 +175,20 @@ export const essApi = {
     const response = await essFetch('/api/ess/profile/documents', { cache: 'no-store' })
     if (response.status === 404) throw new Error('Your employee document list is unavailable. Please contact HR or retry.')
     return jsonOrThrow<EmployeeProfileDocuments>(response)
+  },
+  profileOfferLetters: async (signal: AbortSignal) => {
+    const response = await essFetch(profileOffersPath, { cache: 'no-store', signal })
+    const letters = await jsonOrThrow<ProfileOfferLetter[]>(response)
+    if (!Array.isArray(letters) || letters.some(letter => !['Offer', 'Roster'].includes(letter.sourceType)
+      || !Number.isSafeInteger(letter.sourceId) || letter.sourceId <= 0)) throw new Error('Offer list unavailable.')
+    return letters
+  },
+  profileOfferPdf: async ({ sourceType, sourceId }: ProfileOfferLetter, signal: AbortSignal) => {
+    const response = await essFetch(`${profileOffersPath}/${sourceType}/${sourceId}/pdf`, { cache: 'no-store', signal })
+    if (!response.ok) throw new Error('Offer unavailable.')
+    const file = await response.blob()
+    if (await file.slice(0, 5).text() !== '%PDF-') throw new Error('Invalid offer PDF.')
+    return file.type === 'application/pdf' ? file : new Blob([file], { type: 'application/pdf' })
   },
   attachmentConfigurations: async (clientId: number) => {
     const forms = ['EMPLOYEE_PROFILE', 'EMPLOYEE_CREATE_EDIT']

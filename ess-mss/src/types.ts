@@ -24,6 +24,7 @@ export type AttachmentFieldConfiguration = { id: number; fieldKey: string; field
 export type EntityAttachment = { publicId: string; fieldConfigurationId: number; originalFileName: string; detectedMimeType: string; fileSizeBytes: number; versionNumber: number; documentNumber: string; issueDate?: string | null; expiryDate?: string | null; verificationStatus: string; rejectionReason: string; uploadedAtUtc: string }
 export type ProfileDocumentAttachment = EntityAttachment & { displayFieldConfigurationId: number; fromOfferDocuments: boolean; readOnly: boolean }
 export type EmployeeProfileDocuments = { configurations: AttachmentFieldConfiguration[]; attachments: ProfileDocumentAttachment[] }
+export type ProfileOfferLetter = { sourceType: 'Offer' | 'Roster'; sourceId: number; offerNumber: string; positionTitle: string }
 export type AttachmentAccessTicket = { url: string; expiresAtUtc: string; purpose?: 'Preview' | 'Download' }
 export type LeaveBalance = { leaveCode: string; leaveType: string; balance: number; balanceDate: string; allowHalfDay: boolean }
 export type LeaveRequest = { id: number; leaveCode: string; leaveType: string; fromDate: string; toDate: string; dayType: string; days: number; reason: string; status: string; createdAt: string }

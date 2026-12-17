@@ -4,7 +4,9 @@ import type { Employee, Structure, WorkLocation } from '../types/payroll'
 import type { EmployeeTestPayslip, SalaryTemplateCtcImpact, SalaryTemplateCtcImpactRow, SalaryTemplateRevisionApproval } from '../services/settingsService'
 import { emptyEmployeeLocationScope, employeeLocationSelection } from '../utils/employeeLocationScope'
 import { employeeSalaryTemplates } from '../utils/employeeSalaryTemplate'
+import { salaryTemplateClientIds } from '../utils/salaryTemplateContext'
 import EmployeeLocationScopePicker from './EmployeeLocationScopePicker'
+import SalaryTemplateRevisionBadge from './SalaryTemplateRevisionBadge'
 
 export type SalaryAssignmentRequest = { employeeIds: number[]; templateId: string; removeTestPayroll: boolean }
 export type SalaryAssignmentReview = {
@@ -70,7 +72,10 @@ export default function EmployeeBulkSalaryAssignmentModal({ clientId, clientName
   const eligibleEmployees = useMemo(() => employees.filter(employee => employee.clientId === clientId && employee.isActive), [employees, clientId])
   const { matchingEmployees, selectedEmployees } = useMemo(() => employeeLocationSelection(clientId, eligibleEmployees, locations, scope), [clientId, eligibleEmployees, locations, scope])
   const selected = selectedEmployees.map(employee => employee.id)
-  const template = templateOptions.find(option => option.value === templateId)
+  const template = templateOptions.find(option => option.value === templateId) ?? (templateOptions.length === 1 ? templateOptions[0] : undefined)
+  const selectedTemplate = templates.find(row => String(row.id) === template?.value)
+  const owners = salaryTemplateClientIds(selectedTemplate?.clientId)
+  const ownedTemplate = owners.length === 1 && owners[0] === clientId ? selectedTemplate : undefined
   const reviewKey = JSON.stringify([clientId, template?.value, canRemoveTestPayroll && removeTestPayroll, [...selected].sort((a, b) => a - b)])
   const review = reviewState?.key === reviewKey ? reviewState.result : undefined
   const removals = review?.testPayslips ?? []
@@ -148,10 +153,12 @@ export default function EmployeeBulkSalaryAssignmentModal({ clientId, clientName
     </Space> : <Space direction="vertical" size="middle" style={{ width: '100%' }}>
       <div><label htmlFor="bulk-assignment-template">Salary template</label>
         <Select id="bulk-assignment-template" aria-label="Salary template to assign" showSearch optionFilterProp="label"
-          style={{ width: '100%' }} value={templateId} onChange={value => { setTemplateId(value); setReview(undefined) }} placeholder="Choose salary template"
+          style={{ width: '100%' }} value={template?.value} onChange={value => { setTemplateId(value); setReview(undefined) }} placeholder="Choose salary template"
           options={templateOptions} loading={loading} disabled={afterTemplateSave || loading || busy || !!review}
           notFoundContent="No active salary template for this client" />
-        <small>New payroll calculations use this template for any pay month, including earlier months.</small></div>
+      </div>
+      {ownedTemplate && <SalaryTemplateRevisionBadge key={ownedTemplate.id} clientId={clientId} templateId={ownedTemplate.id}
+        disabled={loading || busy || !!review} />}
       <EmployeeLocationScopePicker clientId={clientId} employees={eligibleEmployees} locations={locations} scope={scope}
         onChange={next => { setScope(next); setReview(undefined); setError('') }} disabled={loading || busy || !!review} />
       {filtered && <small>Employee Master filters also apply.</small>}

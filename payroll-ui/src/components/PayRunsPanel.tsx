@@ -497,7 +497,9 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
   useEffect(() => { void load(); return () => { ++loadSequence.current; ++runOpenSequence.current } }, [])
   useEffect(() => {
     if (mode !== 'payrun' || !clientId || busy) return
-    return onEmployeeMasterSaved(clientId, () => { void load(true) }, 'payrollEligibilityChanged')
+    return onEmployeeMasterSaved(clientId, change => {
+      if (change?.payrollEligibilityChanged || change?.salaryTemplateRevisionChanged) void load(true)
+    })
   }, [mode, clientId, busy, tab, session?.user.id]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!workspaceReady || !clientId || tab !== 'Regular Run' || mode === 'adjustments') return

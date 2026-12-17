@@ -22,7 +22,7 @@ import { hasRecruitmentPermission } from '../../utils/requisitionAccess'
 import { useAuthSession } from '../AuthGate'
 import RecruitmentEligibilityReviewButton from '../RecruitmentEligibilityReviewButton'
 import RecruitmentInterviewEditor from '../RecruitmentInterviewEditor'
-import OfferLetterPreview from '../OfferLetterPreview'
+import { NativeOfferPreview } from '../OfferLetterPreview'
 import { RecruitmentCtcBadge } from '../RecruitmentOfferCtc'
 import RecruitmentQInterview from './RecruitmentQInterview'
 import RecruitmentQBulkCandidates from './RecruitmentQBulkCandidates'
@@ -934,12 +934,11 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
           className="recruitment-q-profile-tab-action" icon={<PlusOutlined />} onClick={() => void openOffer(row)}>Make offer letter</Button>}
         {profileOffers.length ? <div className="recruitment-q-offer-list">{allRecruitmentOffers(profileOffers, [], clientId).map(item => {
           const native = item.nativeOffer
-          const document = item.lastSentFinalOfferDocumentPublicId || item.lastSentOfferDocumentPublicId || item.offerLetterAttachmentPublicId
           const canReviewSend = native && permissions.canIssueOffers && canSend(native)
           return <RecruitmentQOfferCard key={item.id} row={item}
             editAction={native && permissions.canManageOffers && native.status === 'Draft' ? { label: 'Edit draft', run: () => void editOffer(native) } : undefined}
             deliveryAction={canReviewSend ? { label: 'Review & send', run: () => setRelease(native) } : undefined}>
-            {document && <OfferLetterPreview downloadInPreview publicId={document} title={item.offerNumber} />}
+            {native && <NativeOfferPreview row={native} />}
             {canReviewSend && <Button type="primary" size="small" onClick={() => setRelease(native)}>Review &amp; send</Button>}
           </RecruitmentQOfferCard>
         })}</div> : <PeopleEmpty title="No offer letters yet" />}

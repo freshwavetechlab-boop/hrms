@@ -30,14 +30,18 @@ public partial class SettingsRepository
             return DescribeDraft(new(saved.Version, current), current, templateId, scope.Value.Header) with { Saved = true };
 
         var record = await ReadSalaryTemplateDraftAsync(db, tx, clientId, templateId);
-        return DescribeDraft(record, current, templateId, scope.Value.Header);
+        if (record is not null || !scope.Value.Header.Active)
+            return DescribeDraft(record, current, templateId, scope.Value.Header);
+        var approved = await SalaryTemplateRevisionStore.ReadLatestApprovedAsync(db, tx, clientId, templateId);
+        return approved is null ? DescribeDraft(null, current, templateId, scope.Value.Header)
+            : DescribeDraft(new(approved.Version, current), current, templateId, scope.Value.Header) with { ApprovedEffectiveMonth = approved.EffectiveMonth };
     }
 
     public async Task<IReadOnlyList<SalaryTemplateDraftOption>> ListSalaryTemplateDraftsAsync(int clientId)
     {
         await using var db = Connection();
         await db.OpenAsync();
-        var savedIds = (await SalaryTemplateRevisionStore.ListPendingTemplateIdsAsync(db, clientId)).ToArray();
+        var savedIds = (await SalaryTemplateRevisionStore.ListReviewableTemplateIdsAsync(db, clientId)).ToArray();
         IEnumerable<(long Id, string Name, string Ownership)> saved = savedIds.Length == 0 ? [] :
             await db.QueryAsync<(long Id, string Name, string Ownership)>("""
                 SELECT Id,Name,COALESCE(NULLIF(TRIM(ClientRef),''),CAST(ClientId AS CHAR)) AS Ownership

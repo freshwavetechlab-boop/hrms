@@ -172,6 +172,7 @@ builder.Services.AddSingleton<PortableIntegrationCredentialProtector>();
 builder.Services.AddSingleton<TemplatePdfService>();
 builder.Services.AddSingleton<LayoutDocumentPdfService>();
 builder.Services.AddScoped<RecruitmentDocumentRepository>();
+builder.Services.AddScoped<CurrentOfferLetterService>();
 builder.Services.AddSingleton<BrandedOfferPdfService>();
 builder.Services.AddSingleton<RecruitmentTalentRepository>();
 builder.Services.AddSingleton<RecruitmentFormRepository>();
@@ -2002,6 +2003,7 @@ app.MapDelete("/api/recruitment/open-positions/{id:long}", async (RecruitmentRep
     return ok ? Results.NoContent() : Results.BadRequest(new { error });
 });
 RecruitmentDocumentEndpoints.Map(app, CurrentUser);
+CurrentOfferLetterService.Map(app, CurrentUser);
 CommunicationMailboxEndpoints.Map(app, CurrentUser);
 RecruitmentDocumentCollectionEndpoints.Map(app, FinishPublicCandidateActionAsync);
 app.MapPost("/api/recruitment/candidates", async (RecruitmentTalentRepository repository, SaveRecruitmentCandidate request, HttpContext context) =>
@@ -2440,6 +2442,17 @@ app.MapDelete("/api/recruitment/offers/{id:long}", async (RecruitmentTalentRepos
     var (ok, error) = await repository.DeleteOfferAsync(id, CurrentUser(context),
         context.Connection.RemoteIpAddress?.ToString() ?? "", context.Request.Headers.UserAgent.ToString());
     return ok ? Results.NoContent() : Results.BadRequest(new { error });
+});
+app.MapGet("/api/recruitment/quick/offers/{id:long}/preview-pdf", async (RecruitmentTalentRepository repository, long id, int clientId, long templateId, HttpContext context) =>
+{
+    context.Response.Headers.CacheControl = "private, no-store";
+    try
+    {
+        var (bytes, error) = await repository.PreviewOfferTemplateAsync(clientId, id, templateId, CurrentUser(context), context.RequestAborted);
+        return bytes is null ? Results.BadRequest(new { error }) : Results.File(bytes, "application/pdf");
+    }
+    catch (UnauthorizedAccessException) { return Results.StatusCode(403); }
+    catch (InvalidOperationException error) { return Results.BadRequest(new { error = error.Message }); }
 });
 app.MapPost("/api/recruitment/offers/{id:long}/generate-letter", async (RecruitmentTalentRepository repository, long id, bool? renderOnDemand, HttpContext context) =>
 {

@@ -24,6 +24,12 @@ internal static class IrctcQuickOfferContract
                     AND currentTemplate.TemplateCode=@QuickCode))
             """, new { ClientId = clientId, ContractCode = TemplateCode, QuickCode = DefaultQuickTemplateCode, TemplateId = templateId });
 
+    internal static void MarkMissingPreviewDetails(Dictionary<string, string> values)
+    {
+        foreach (var (key, label) in new[] { ("positionTitle", "Designation"), ("branch", "Regional office"), ("workState", "Work state") })
+            if (string.IsNullOrWhiteSpace(values.GetValueOrDefault(key))) values[key] = $"[{label} missing]";
+    }
+
     internal static string AnnualCtcLayout(string body)
     {
         var layout = LayoutDocumentPdfService.Parse(body);
@@ -38,6 +44,8 @@ internal static class IrctcQuickOfferContract
             throw new InvalidOperationException("Review the salary paragraph in the IRCTC offer template.");
         paragraph.Runs.Clear();
         paragraph.Text = "Your approved annual CTC is {{currency}} {{formattedCtc}}.";
+        foreach (var input in layout.Inputs.Where(input => input.Key is "monthlyGross" or "salaryInWords"))
+            input.Required = false;
         return LayoutDocumentPdfService.Marker + JsonSerializer.Serialize(layout, new JsonSerializerOptions(JsonSerializerDefaults.Web));
     }
 }

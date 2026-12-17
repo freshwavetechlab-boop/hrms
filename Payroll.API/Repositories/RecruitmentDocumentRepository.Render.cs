@@ -8,16 +8,20 @@ namespace Payroll.API.Repositories;
 
 public sealed partial class RecruitmentDocumentRepository
 {
-    public async Task<byte[]> PreviewCurrentOfferAsync(int clientId, long id, bool applySignature, string? revision, AuthUser user)
+    public async Task<byte[]> PreviewCurrentOfferAsync(int clientId, long id, bool applySignature, string? revision, AuthUser user, int? templateId = null)
     {
         IssueAccess(user, clientId);
-        await using var db = Db(); await db.OpenAsync(); await EnsureAsync(db);
-        await using var tx = await db.BeginTransactionAsync();
+        if (templateId is <= 0) throw new InvalidOperationException("Select an active offer letter layout for this client.");
+        await using var db = Db(); await db.OpenAsync();
+        if (templateId is null) await EnsureAsync(db);
+        await using var tx = templateId.HasValue
+            ? await db.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, isReadOnly: true)
+            : await db.BeginTransactionAsync();
         var documents = await ReleaseDocumentsInTransactionAsync(db, tx, clientId, new()
         {
-            Ids = [id], ApplySignature = applySignature,
+            Ids = [id], ApplySignature = templateId is null && applySignature,
             Revisions = revision is null ? null : new() { [id.ToString(CultureInfo.InvariantCulture)] = revision },
-        }, user, persist: false);
+        }, user, persist: false, previewTemplateId: templateId);
         return documents[0].Bytes;
     }
 

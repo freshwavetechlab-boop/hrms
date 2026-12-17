@@ -77,6 +77,15 @@ public sealed class SelectedClientScopeMiddleware(RequestDelegate next)
         IFormCollection? form = null;
         try
         {
+            // ESS has no client selector. Derive the scope from this user's own employee record.
+            if (HttpMethods.IsGet(context.Request.Method) && context.Request.Path.StartsWithSegments("/api/ess/profile/offer-letters")
+                && identity.EmployeeId is > 0)
+            {
+                var owner = new ScopeOwnershipReference("employee", identity.EmployeeId.Value.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                if (await ownership.ClientIdAsync(owner, context.RequestAborted) is not int employeeClient)
+                { await Deny(context, "Employee record unavailable."); return; }
+                requested.Add(employeeClient);
+            }
             if (context.Request.Headers.TryGetValue(Header,out var active)) ReadClients(active.ToString(),requested);
             foreach (var pair in context.Request.Query)
             {

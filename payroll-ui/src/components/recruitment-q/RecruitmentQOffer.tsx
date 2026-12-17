@@ -12,13 +12,13 @@ import { getRecruitmentJoiningCandidates, type RecruitmentJoiningCandidate } fro
 import { getRecruitmentOpenPositionDetail } from '../../services/recruitmentService'
 import { generateOfferLetter, getApplicationsPage, getOfferReleaseIntent, saveQuickOffer, sendFinalOffer, updateOfferStatus, type OfferReleaseIntent } from '../../services/recruitmentTalentService'
 import type { EntityAttachment, RecruitmentOffer, RecruitmentOpenPosition } from '../../types/payroll'
-import { allRecruitmentOffers, type OfferListRecord } from '../../utils/recruitmentOfferLists'
+import { allRecruitmentOffers, issuedOfferPdfPath, type OfferListRecord } from '../../utils/recruitmentOfferLists'
 import { wasRosterOfferSent } from '../../utils/recruitmentRosterMail'
 import { hasRecruitmentPermission } from '../../utils/requisitionAccess'
 import { useAuthSession } from '../AuthGate'
 import FinalOfferActions from '../FinalOfferActions'
 import OfferDocumentRequestFields from '../OfferDocumentRequestFields'
-import OfferLetterPreview, { RosterOfferPreview } from '../OfferLetterPreview'
+import OfferLetterPreview, { NativeOfferPreview, RosterOfferPreview } from '../OfferLetterPreview'
 import RecruitmentOfferEmailStatus, { offerEmailState } from '../RecruitmentOfferEmailStatus'
 import RecruitmentOfferMail from '../RecruitmentOfferMail'
 import RecruitmentMailConversation from '../RecruitmentMailConversation'
@@ -57,8 +57,8 @@ const offerLabel = (stage: string) => ['Pending Candidate', 'Released'].includes
 const visibleOfferLabel = (row: OfferListRecord, joining?: RecruitmentJoiningCandidate) =>
   row.sourceType === 'Roster' && row.status === 'Released' && !joining ? 'Released' : offerLabel(row.status)
 const offerDeliveryMessage = (row: OfferListRecord) => row.rosterOffer?.offerMailMessage || row.finalOfferMailMessage || row.offerMailMessage
-const sentDocumentId = (row: OfferListRecord) => row.lastSentFinalOfferDocumentPublicId || row.lastSentOfferDocumentPublicId
-const offerDocumentId = (row: OfferListRecord) => sentDocumentId(row) || row.finalOfferLetterAttachmentPublicId || row.offerLetterAttachmentPublicId
+const hasOfferDocument = (row: OfferListRecord) => Boolean(row.offerLetterAttachmentPublicId || row.finalOfferLetterAttachmentPublicId
+  || row.previousFinalOfferLetterAttachmentPublicId || row.lastSentFinalOfferDocumentPublicId || row.lastSentOfferDocumentPublicId)
 
 function emailBucket(row: OfferListRecord) {
   const state = offerEmailState(row)
@@ -119,14 +119,14 @@ export function RecruitmentQOfferCard({ row, joining, children, statusMenu, stat
   const expires = offerDate(row.expiryDate)
   const roster = row.rosterOffer
   const released = Boolean(roster?.releasedAt || row.sourceType === 'Roster' && !roster)
-  const letterId = offerDocumentId(row)
+  const letterReady = hasOfferDocument(row)
   const finalLetter = Boolean(row.finalOfferLetterAttachmentPublicId || row.lastSentFinalOfferDocumentPublicId)
   const emailState = offerEmailState(row)
   const emailSent = offerDate(roster?.offerMailSentAtUtc)
   const progress = offerProgress(row.status, emailState)
   const statusLabel = visibleOfferLabel(row, joining)
   const statusClass = `recruitment-q-offer-status is-${offerStatusTone(row.status)}`
-  const letterLabel = finalLetter ? 'Final letter ready' : released ? 'Released' : letterId ? 'Letter ready' : 'Letter pending'
+  const letterLabel = finalLetter ? 'Final letter ready' : released ? 'Released' : letterReady ? 'Letter ready' : 'Letter pending'
   const response = roster && released && !joining ? { label: 'Status unavailable', tone: '' }
     : candidateResponse(joining?.acceptanceRecorded ? 'Accepted' : row.status)
   const employeeCode = joining?.employeeCode || roster?.employeeCode
@@ -166,9 +166,9 @@ export function RecruitmentQOfferCard({ row, joining, children, statusMenu, stat
     </dl>
     <dl className="recruitment-q-offer-facts recruitment-q-offer-lifecycle">
       <div><dt><FileTextOutlined aria-hidden="true" /> Letter</dt><dd>{letterAction
-        ? <button type="button" className={`recruitment-q-offer-status recruitment-q-offer-badge-action ${released || letterId ? 'is-success' : 'is-waiting'}`}
+        ? <button type="button" className={`recruitment-q-offer-status recruitment-q-offer-badge-action ${released || letterReady ? 'is-success' : 'is-waiting'}`}
           aria-label={`${letterLabel}: ${letterAction.label}`} onClick={letterAction.run}>{letterLabel}<RightOutlined aria-hidden="true" /></button>
-        : <span className={`recruitment-q-offer-status ${released || letterId ? 'is-success' : 'is-waiting'}`}>{letterLabel}</span>}</dd></div>
+        : <span className={`recruitment-q-offer-status ${released || letterReady ? 'is-success' : 'is-waiting'}`}>{letterLabel}</span>}</dd></div>
       <div><dt>{row.finalOfferMailState ? 'Final email' : 'Offer email'}</dt><dd>
         <RecruitmentOfferEmailStatus state={emailState} onAction={deliveryAction?.run} actionLabel={deliveryAction?.label} />
       </dd></div>
@@ -196,8 +196,8 @@ export function RecruitmentQOfferCard({ row, joining, children, statusMenu, stat
   </article>
 }
 
-export function RecruitmentQOffer({ row, offer, canIssue, onClose, onChanged, onPendingChange, onReview }: EditorCallbacks & {
-  row: RecruitmentQApplication; offer?: RecruitmentOffer; canIssue: boolean; onReview: (offer: RecruitmentOffer) => void
+export function RecruitmentQOffer({ row, offer, canIssue, templateMapping, onClose, onChanged, onPendingChange, onReview }: EditorCallbacks & {
+  row: RecruitmentQApplication; offer?: RecruitmentOffer; canIssue: boolean; templateMapping?: OfferTemplateMapping; onReview: (offer: RecruitmentOffer) => void
 }) {
   type OfferField = 'ctc' | 'joining' | 'expiry' | 'attachment' | 'remarks'
   const fieldId = useId()
@@ -208,7 +208,7 @@ export function RecruitmentQOffer({ row, offer, canIssue, onClose, onChanged, on
   const [expiry, setExpiry] = useState<Dayjs | null>(offer?.expiryDate ? dayjs(offer.expiryDate) : null)
   const [remarks, setRemarks] = useState(offer?.remarks ?? '')
   const [attachments, setAttachments] = useState<EntityAttachment[]>([])
-  const [attachmentId, setAttachmentId] = useState(offer?.offerLetterAttachmentPublicId ?? null)
+  const [attachmentId, setAttachmentId] = useState(draftNeedsOfferTemplate(offer, templateMapping) ? null : offer?.offerLetterAttachmentPublicId ?? null)
   const [dirty, setDirty] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -265,6 +265,7 @@ export function RecruitmentQOffer({ row, offer, canIssue, onClose, onChanged, on
     setBusy(true); setError('')
     try {
       const response = await saveQuickOffer({ id: offer?.id ?? 0, status: 'Draft', applicationId: row.id, offeredCtc: ctc, currency, remarks,
+        expectedOfferTemplateId: templateMapping?.templateId,
         offerLetterAttachmentPublicId: attachmentId, proposedJoiningDate: joining.format('YYYY-MM-DD'), expiryDate: expiry?.format('YYYY-MM-DD') ?? null })
       if (!response.ok || !response.data) { setError(response.error || 'The offer could not be saved.'); return }
       onChanged()
@@ -307,7 +308,7 @@ export function RecruitmentQOffer({ row, offer, canIssue, onClose, onChanged, on
         </div>
       </section>
       <section className="recruitment-q-editor-section">
-        <header><h3>Letter and notes</h3>{offer?.offerTemplateName && <p>{offer.offerTemplateName}</p>}</header>
+        <header><h3>Letter and notes</h3><p>{templateMapping?.templateName || offer?.offerTemplateName}</p></header>
         <div className="recruitment-q-editor-grid">
           {(attachments.length > 0 || attachmentId) && <RecruitmentQEditField {...field('attachment')} wide label="Offer letter"
             value={attachments.find(file => file.publicId === attachmentId)?.originalFileName || (attachmentId ? 'Attached letter' : 'Pipeline template')}
@@ -354,11 +355,15 @@ export function RecruitmentQOfferRelease({ offer, finalSigned = false, templateM
       let currentOffer = offer
       if (!finalSigned && draftNeedsOfferTemplate(offer, templateMapping)) {
         const saved = await saveQuickOffer({ id: offer.id, applicationId: offer.applicationId, status: 'Draft',
+          expectedOfferTemplateId: templateMapping?.templateId,
           offeredCtc: offer.offeredCtc, proposedJoiningDate: offer.proposedJoiningDate, expiryDate: offer.expiryDate,
           currency: offer.currency, remarks: offer.remarks, offerLetterAttachmentPublicId: offer.offerLetterAttachmentPublicId })
         if (!current) return
         if (!saved.ok || !saved.data) { setError(saved.error || 'Could not update the draft to use the selected offer template.'); return }
         currentOffer = saved.data
+      }
+      if (!finalSigned && currentOffer.status === 'Draft' && templateMapping && currentOffer.offerTemplateId !== templateMapping.templateId) {
+        setError('This draft uses a different template. Refresh Offers and check the template before sending.'); return
       }
       const generated = finalSigned || currentOffer.offerLetterAttachmentPublicId ? null : await generateOfferLetter(offer.id, true)
       if (!current) return
@@ -441,18 +446,28 @@ const actionLabels: Record<OfferStatusAction['status'], string> = {
   Accepted: 'Record acceptance', Rejected: 'Record rejection', Withdrawn: 'Withdraw offer', Negotiation: 'Start negotiation',
 }
 
-function OfferBadgeDetails({ row, joining, kind, canIssue, onClose, onOpenTasks, onChanged }: {
+function selectedTemplatePreview(row: OfferListRecord, mapping?: OfferTemplateMapping) {
+  if (!mapping || mapping.clientId !== row.clientId) return
+  if (row.rosterOffer && !mapping.layout) return
+  const path = row.rosterOffer ? 'document-roster/rows' : 'quick/offers'
+  return `/api/recruitment/${path}/${row.sourceId}/preview-pdf?clientId=${row.clientId}&templateId=${mapping.templateId}` as const
+}
+
+function OfferBadgeDetails({ row, joining, kind, canIssue, templateMapping, onClose, onOpenTasks, onChanged }: {
   row: OfferListRecord; kind: 'Status' | 'Delivery' | 'Letter'; canIssue: boolean;
+  templateMapping?: OfferTemplateMapping
   joining?: RecruitmentJoiningCandidate;
   onClose: () => void; onOpenTasks?: () => void; onChanged: () => void
 }) {
   const native = row.nativeOffer
   const roster = row.rosterOffer
-  const pdf = offerDocumentId(row)
+  const issuedPath = native ? issuedOfferPdfPath(native) : canIssue && roster ? issuedOfferPdfPath(roster) : undefined
+  const pdf = hasOfferDocument(row)
+  const preview = canIssue && selectedTemplatePreview(row, templateMapping)
   const emailState = offerEmailState(row)
   const pendingApproval = row.status === 'Pending Approval' || native?.finalApprovalStatus === 'Pending'
   return <RecruitmentQEditorDrawer open title={`Offer ${kind.toLowerCase()}`} eyebrow={row.offerNumber} description={`${row.candidateName} · ${row.positionTitle}`}
-    width={kind === 'Letter' && pdf ? 'min(920px, 100vw)' : 'min(600px, 100vw)'} onClose={onClose}
+    width={kind === 'Letter' && (issuedPath || pdf || preview) ? 'min(920px, 100vw)' : 'min(600px, 100vw)'} onClose={onClose}
     footer={<div className="recruitment-q-editor-footer">
       {pendingApproval && onOpenTasks && <Button onClick={onOpenTasks}>View My Tasks</Button>}
       <Button type="primary" onClick={onClose}>Close</Button>
@@ -466,7 +481,10 @@ function OfferBadgeDetails({ row, joining, kind, canIssue, onClose, onOpenTasks,
       {offerDeliveryMessage(row) && <p>{offerDeliveryMessage(row)}</p>}
     </section>
     {kind === 'Letter' && <div className="recruitment-q-offer-badge-letter">
-      {pdf ? <OfferLetterPreview publicId={pdf} title={`${row.candidateName} · ${row.offerNumber}`} inline />
+      {issuedPath ? <OfferLetterPreview issuedPath={issuedPath} title={`${row.candidateName} · ${row.offerNumber}`} inline />
+        : preview ? <><strong>Draft preview · {templateMapping?.templateName}</strong>
+        <OfferLetterPreview templatePreviewPath={preview} title={`Draft · ${row.candidateName} · ${row.offerNumber}`} inline /></>
+        : native && pdf ? <NativeOfferPreview row={native} inline />
         : roster ? <RosterOfferPreview row={roster} canIssue={canIssue} sentOnly={wasRosterOfferSent(roster)} />
           : <span>No offer letter is linked yet.</span>}
     </div>}
@@ -617,7 +635,8 @@ export function RecruitmentQOffersPage({ clientId, refreshKey, onChanged, onPend
     const native = row.nativeOffer
     const roster = row.rosterOffer
     const sent = Boolean(roster && wasRosterOfferSent(roster))
-    const pdf = offerDocumentId(row)
+    const pdf = hasOfferDocument(row)
+    const preview = canIssue && selectedTemplatePreview(row, templateMapping)
     const emailState = offerEmailState(row)
     const details = (kind: 'Status' | 'Delivery' | 'Letter') => ({ label: `View ${kind.toLowerCase()} details`, run: () => setBadgeDetails({ row, kind }) })
     const nativeEdit = native && canManage && native.status === 'Draft' ? () => void openApplicationEditor(native, row => setEditor({ row, offer: native })) : null
@@ -626,8 +645,10 @@ export function RecruitmentQOffersPage({ clientId, refreshKey, onChanged, onPend
       ? { label: native.status === 'Pending Candidate' ? 'Review email' : 'Review & send', run: () => setRelease({ offer: native }) } : null
     const sendFinal: OfferBadgeAction | null = native && canIssue && canSendFinal(native)
       ? { label: 'Send final offer', run: () => setRelease({ offer: native, finalSigned: true }) } : null
+    const otherLayout = templateMapping && roster && templateMapping.templateId !== roster.templateId
     const sendRoster: OfferBadgeAction | null = roster && canIssue && (sent ? roster.canResendOffer : roster.canEmailOffer)
-      ? { label: sent ? 'Resend' : 'Review & send', run: () => setRosterMail({ row: roster, resend: sent }) } : null
+      ? { label: otherLayout ? (sent ? 'Resend saved offer' : 'Review saved offer') : sent ? 'Resend' : 'Review & send',
+        run: () => setRosterMail({ row: roster, resend: sent }) } : null
     const openMailbox = canIssue && mailingStates.has(emailState) ? { label: 'Open mailbox', run: () => setMailbox(row) } : null
     const deliveryDetails = details('Delivery')
     const correctRecipient = native && canEditCandidate && invalidRecipientStates.has(emailState)
@@ -655,13 +676,14 @@ export function RecruitmentQOffersPage({ clientId, refreshKey, onChanged, onPend
     const editAction = nativeEdit ? { label: 'Edit draft', run: nativeEdit, busy: opening === native?.id, disabled: opening != null && opening !== native?.id }
       : rosterEditAction ? { label: 'Edit offer', run: rosterEditAction } : undefined
     return <RecruitmentQOfferCard key={row.id} row={row} joining={joiningByOffer.get(row.id)} statusMenu={statusMenu} statusAction={sendFinal || details('Status')} editAction={editAction}
-      deliveryAction={deliveryAction} letterAction={pdf || roster ? details('Letter') : review || details('Letter')}>
-      {pdf && <OfferLetterPreview publicId={pdf} title={`${row.candidateName} · ${row.offerNumber}`}
-        label={sentDocumentId(row) ? 'Generate sent offer' : 'View offer'} downloadInPreview />}
+      deliveryAction={deliveryAction} letterAction={preview || pdf || roster ? details('Letter') : review || details('Letter')}>
+      {native && !(preview && draftNeedsOfferTemplate(native, templateMapping)) && <NativeOfferPreview row={native} savedLabel={preview ? 'View saved offer' : undefined} />}
+      {roster && <RosterOfferPreview row={roster} canIssue={canIssue} label={preview ? 'View saved offer' : undefined} />}
+      {preview && <OfferLetterPreview templatePreviewPath={preview} title={`Draft preview · ${templateMapping?.templateName} · ${row.candidateName}`}
+        label="Preview selected template" downloadLabel="Download draft" downloadInPreview />}
       {review && <Button size="small" type="primary" icon={<SendOutlined />} onClick={review.run}>{review.label}</Button>}
       {sendFinal && <Button size="small" type="primary" icon={<SendOutlined />} onClick={sendFinal.run}>{sendFinal.label}</Button>}
       {native && canIssue && <FinalOfferActions offer={native} reload={async () => { onChanged() }} showDocument={false} />}
-      {roster && <RosterOfferPreview row={roster} canIssue={canIssue} sentOnly={sent} />}
       {sendRoster && <Button size="small" type="primary" icon={<SendOutlined />} onClick={sendRoster.run}>{sendRoster.label}</Button>}
     </RecruitmentQOfferCard>
   }
@@ -705,7 +727,7 @@ export function RecruitmentQOffersPage({ clientId, refreshKey, onChanged, onPend
       onPick={(row, offer) => { setPicking(false); setEditor({ row, offer }) }} />}
     {bulkOffers && <RecruitmentQBulkOffers key={clientId} clientId={clientId} offers={offers} canManage={canManage} canIssue={canIssue} templateMapping={templateMapping}
       onClose={() => setBulkOffers(false)} onChanged={onChanged} onBusy={busy => setChildState({ dirty: false, busy })} />}
-    {editor && <RecruitmentQOffer row={editor.row} offer={editor.offer} canIssue={canIssue} onClose={closeEditor} onChanged={onChanged} onPendingChange={setChildState}
+    {editor && <RecruitmentQOffer row={editor.row} offer={editor.offer} canIssue={canIssue} templateMapping={templateMapping} onClose={closeEditor} onChanged={onChanged} onPendingChange={setChildState}
       onReview={offer => { closeEditor(); setRelease({ offer }) }} />}
     {recipientEdit?.clientId === clientId && <Suspense fallback={<Spin />}>
       <RecruitmentQCandidateEdit row={recipientEdit} onPendingChange={setChildState} onSaved={onChanged}
@@ -728,7 +750,7 @@ export function RecruitmentQOffersPage({ clientId, refreshKey, onChanged, onPend
       presentation="quick" onClose={() => setRosterMail(null)} onQueued={() => { setRosterMail(null); onChanged() }} />}
     {mailbox?.clientId === clientId && <RecruitmentMailConversation clientId={clientId} sourceId={mailbox.sourceId} sourceType={mailbox.sourceType}
       candidateName={mailbox.candidateName} presentation="quick" onClose={() => setMailbox(null)} />}
-    {badgeDetails?.row.clientId === clientId && <OfferBadgeDetails row={badgeDetails.row} joining={joiningByOffer.get(badgeDetails.row.id)} kind={badgeDetails.kind} canIssue={canIssue} onChanged={onChanged}
+    {badgeDetails?.row.clientId === clientId && <OfferBadgeDetails row={badgeDetails.row} joining={joiningByOffer.get(badgeDetails.row.id)} kind={badgeDetails.kind} canIssue={canIssue} templateMapping={templateMapping} onChanged={onChanged}
       onClose={() => setBadgeDetails(null)} onOpenTasks={onOpenTasks && (() => { setBadgeDetails(null); onOpenTasks() })} />}
   </section>
 }

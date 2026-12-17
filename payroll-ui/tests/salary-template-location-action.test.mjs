@@ -9,6 +9,7 @@ const root = fileURLToPath(new URL('../src/', import.meta.url))
 const symbol = name => Object.assign(() => null, { displayName: name })
 const antd = Object.fromEntries(['Alert', 'Button', 'Checkbox', 'Drawer', 'Dropdown', 'Input', 'Modal', 'Segmented', 'Select', 'Space', 'Spin', 'Table', 'Tag'].map(name => [name, symbol(name)]))
 const FormulaInput = symbol('SalaryFormulaInput'), ComponentsPanel = symbol('SalaryTemplateComponents')
+const RevisionBadge = symbol('SalaryTemplateRevisionBadge')
 const equalDeps = (a, b) => a && b && a.length === b.length && a.every((value, index) => Object.is(value, b[index]))
 
 // Render the production component and exercise its real event handlers. Child
@@ -141,6 +142,7 @@ async function designer(saveResult = true, options = {}) {
       return saved
     } }), {
     ...defaults, './SalaryFormulaInput': { default: FormulaInput }, './SalaryTemplateComponents': { default: ComponentsPanel },
+    './SalaryTemplateRevisionBadge': { default: RevisionBadge },
     './layout/AppPageHeader': { PageHeaderPortal: symbol('PageHeaderPortal') },
     './AuthGate': { useAuthSession: () => ({ user: { id: 1, isActive: true, permissions: options.permissions ?? ['settings.manage'] }, originalUser: options.originalUser }) },
     '../hooks/useRecruitmentPreferences': { RecruitmentViewContext: { Provider: symbol('ViewProvider') } },
@@ -319,7 +321,7 @@ test('salary revisions reuse Bulk Assign and persist only after confirming the p
   } finally { fixture.close() }
 })
 
-test('Skip saves the actual salary template, subsequent saves bypass the popup, and later review uses the saved revision', async () => {
+test('Skip saves the salary template and the reopened Designer offers its shared revision badge', async () => {
   const saved = { id: 70, clientId: '42', name: 'Saved Main template', active: true, lines }
   const revisionStore = { template: null, version: null }
   const options = { permissions: ['settings.manage', 'employees.manage'], revisionStore }
@@ -356,14 +358,65 @@ test('Skip saves the actual salary template, subsequent saves bypass the popup, 
   const later = await designer(saved, options)
   try {
     const { host, saves } = later
-    host.button('Apply revision').props.onClick(); host.render()
-    const prompt = host.one(node => node.type?.displayName === 'SalaryTemplateApplyEmployees')
-    assert.deepEqual(prompt.props.revision.expected, revisionStore.expected)
-    assert.equal(prompt.props.revision.draftVersion, revisionStore.version)
-    const approval = { effectiveMonth: '2026-12', reviewToken: 'review-token' }
-    await prompt.props.revision.onApply(approval); await host.settle()
-    assert.deepEqual(saves, [[[], revisionStore.expected, { ...approval, draftVersion: revisionStore.version }]])
+    const badge = host.one(node => node.type === RevisionBadge)
+    assert.equal(badge.props.clientId, 42)
+    assert.equal(badge.props.templateId, 70)
+    assert.equal(host.all(node => node.type === antd.Button && node.props.children === 'Apply revision').length, 0)
+    assert.deepEqual(saves, [])
   } finally { later.close() }
+})
+
+test('Bulk assign shows the sole template revision and shares edits and clearing with Designer', async () => {
+  const fixture = await designer(true, { permissions: ['settings.manage', 'employees.manage'] })
+  try {
+    const assignment = mount('EmployeeBulkSalaryAssignmentModal', {
+      clientId: 42, clientName: 'Synthetic client', employees: [], locations: [], templates: [], loading: true,
+      filtered: false, canRemoveTestPayroll: false, onCancel() {}, onAssign() { assert.fail('Revision is saved separately from assignment.') },
+    }, {
+      './EmployeeLocationScopePicker': { default: symbol('EmployeeLocationScopePicker') },
+      './SalaryTemplateRevisionBadge': { default: RevisionBadge },
+    })
+    assignment.setProps({ templates: [fixture.structure], loading: false })
+    assignment.render()
+    const fromDesigner = fixture.host.one(node => node.type === RevisionBadge).props
+    const fromAssignment = assignment.one(node => node.type === RevisionBadge).props
+    assert.equal(assignment.one(node => node.type === antd.Select).props.value, '70')
+    assert.equal(assignment.all(node => node.type === antd.Input && node.props.type === 'month').length, 0)
+    assert.equal(fromAssignment.templateId, fromDesigner.templateId)
+    assert.equal(fromAssignment.clientId, fromDesigner.clientId)
+
+    let saved = { effectiveMonth: '2026-11', version: 'initial', pending: false }
+    const listeners = new Set()
+    const dependencies = {
+      './AuthGate': { useAuthSession: () => ({ user: { permissions: ['employees.manage'] } }) },
+      './ToastProvider': { useToast: () => () => {} },
+      '../services/employeeMasterChanges': {
+        onEmployeeMasterSaved(clientId, callback) { assert.equal(clientId, 42); listeners.add(callback); return () => listeners.delete(callback) },
+        notifyEmployeeMasterSaved(clientId) { assert.equal(clientId, 42); listeners.forEach(callback => callback()) },
+      },
+      '../services/settingsService': {
+        async getSalaryTemplateRevisionDate(clientId, id) { assert.equal(clientId, 42); assert.equal(id, 70); return { ok: true, data: saved } },
+        async saveSalaryTemplateRevisionDate(clientId, id, month, version) {
+          assert.equal(clientId, 42); assert.equal(id, 70); assert.equal(version, saved.version)
+          saved = { effectiveMonth: month, version: month, pending: false }
+          return { ok: true, data: saved }
+        },
+      },
+    }
+    const designerBadge = mount('SalaryTemplateRevisionBadge', { ...fromDesigner, onSaved: undefined, onMonth: undefined }, dependencies)
+    const assignmentBadge = mount('SalaryTemplateRevisionBadge', fromAssignment, dependencies)
+    await designerBadge.settle(); await assignmentBadge.settle()
+    assignmentBadge.button('Revision · Nov 2026').props.onClick(); assignmentBadge.render()
+    assert.equal(assignmentBadge.one(node => node.type === antd.Input).props.value, '2026-11')
+    assignmentBadge.button('Clear month').props.onClick(); assignmentBadge.render()
+    assignmentBadge.button('Save').props.onClick()
+    await assignmentBadge.settle(); await designerBadge.settle()
+    designerBadge.button('Revision · No date').props.onClick(); designerBadge.render()
+    designerBadge.one(node => node.type === antd.Input).props.onChange({ target: { value: '2026-11' } }); designerBadge.render()
+    designerBadge.button('Save').props.onClick()
+    await designerBadge.settle(); await assignmentBadge.settle()
+    assert.ok(assignmentBadge.button('Revision · Nov 2026'))
+  } finally { fixture.close() }
 })
 
 test('CTC impact accepts a previous month and invalidates the reviewed token when the month changes', async () => {
@@ -381,7 +434,7 @@ test('CTC impact accepts a previous month and invalidates the reviewed token whe
       },
       async onApply(approval) { applied.push(approval) },
     },
-  }, { './EmployeeLocationScopePicker': { default: symbol('EmployeeLocationScopePicker') } })
+  }, { './EmployeeLocationScopePicker': { default: symbol('EmployeeLocationScopePicker') }, './SalaryTemplateRevisionBadge': { default: RevisionBadge } })
   const monthInput = () => host.one(node => node.type === antd.Input && node.props.type === 'month')
   const month = monthInput().props.value
   const previousDate = new Date(`${month}-01T00:00:00Z`)

@@ -34,6 +34,30 @@ public sealed class SelectedClientScopeTests
         var c=Context(Selected(20,21),"GET","/api/employees",active,query:query);var called=false;
         await new SelectedClientScopeMiddleware(_=>{called=true;return Task.CompletedTask;}).InvokeAsync(c,new Ownership());Assert.False(called);Assert.Equal(403,c.Response.StatusCode);
     }
+    [Theory]
+    [InlineData("/api/recruitment/offers/current/Offer/61/pdf","offer",20,true)]
+    [InlineData("/api/recruitment/offers/current/Roster/61/pdf","document-roster",21,false)]
+    [InlineData("/api/ess/profile/offer-letters/Offer/61/pdf","offer",20,true)]
+    [InlineData("/api/ess/profile/offer-letters/Roster/61/pdf","document-roster",20,true)]
+    [InlineData("/api/ess/profile/offer-letters/Offer/61/pdf","offer",21,false)]
+    public async Task Current_offer_checks_source_client_and_ess_employee_scope(string path,string source,int ownerClient,bool allowed)
+    {
+        var user = Selected(20,21);
+        user.EmployeeId = 39;
+        var owner = new Ownership();
+        owner.Rows[new("employee","39")] = 20;
+        owner.Rows[new(source,"61")] = ownerClient;
+        var ctx = Context(user, "GET", path, null, query: path.StartsWith("/api/ess/") ? "" : "?clientId=20");
+        var reached = false;
+        await new SelectedClientScopeMiddleware(request =>
+        {
+            reached = true;
+            Assert.Equal(20, ((AuthUser)request.Items["User"]!).ClientId);
+            return Task.CompletedTask;
+        }).InvokeAsync(ctx,owner);
+        Assert.Equal(allowed,reached);
+    }
+
     [Fact] public async Task ExplicitAssignedContextWithoutHeaderWorksForNativeDownloads()
     {
         var c=Context(Selected(20,21),"GET","/api/reports/payroll-summary",null,query:"?clientId=21");var called=false;

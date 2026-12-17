@@ -218,18 +218,23 @@ ON DUPLICATE KEY UPDATE FileName=VALUES(FileName),ContentType=VALUES(ContentType
         await tx.CommitAsync();
         return results;
     }
-    private async Task<List<ReleasedDocument>> ReleaseDocumentsInTransactionAsync(MySqlConnection db, MySqlTransaction tx, int clientId, RecruitmentRosterReleaseSelection request, AuthUser user, bool persist = true, bool returnPdfBytes = true)
+    private async Task<List<ReleasedDocument>> ReleaseDocumentsInTransactionAsync(MySqlConnection db, MySqlTransaction tx, int clientId, RecruitmentRosterReleaseSelection request, AuthUser user, bool persist = true, bool returnPdfBytes = true, int? previewTemplateId = null)
     {
         IssueAccess(user, clientId); ValidateIds(request.Ids);
+        if (previewTemplateId.HasValue && (persist || request.ApplySignature))
+            throw new InvalidOperationException("A selected template preview must be an unsigned draft.");
         var allowed = await RecruitmentAccessScope.WorkLocationsAsync(db, user, clientId, tx);
         var rows = (await db.QueryAsync<RecruitmentDocumentRosterRow>("""
 SELECT r.*,CAST(r.ValuesJson AS CHAR) ValuesJson,c.CandidateCode,TRIM(CONCAT(c.FirstName,' ',c.LastName)) CandidateName,c.Email,c.Phone,COALESCE(r.EmployeeId,c.EmployeeId) EmployeeId
 FROM recruitment_document_roster r JOIN recruitment_candidates c ON c.Id=r.CandidateId AND c.ClientId=r.ClientId AND c.ProfileStatus<>'Archived'
 WHERE r.ClientId=@ClientId AND r.Id IN @Ids ORDER BY r.Id
 """ + (persist ? " FOR UPDATE" : ""), new { ClientId = clientId, request.Ids }, tx)).ToList();
+        // Employee Master projects fields from the layout on this in-memory row.
+        if (previewTemplateId is int selectedId)
+            foreach (var draft in rows) draft.TemplateId = selectedId;
         await RecruitmentEmployeeMasterSync.ApplyAsync(db, rows, tx);
         if (rows.Count != request.Ids.Count || rows.Any(row => !CanSeeLocation(user, row.WorkLocationId, allowed))) throw new UnauthorizedAccessException("One or more selected employee rows are unavailable in your permitted locations.");
-        if (rows.Any(row => row.WorkLocationId is null or <= 0)) throw new InvalidOperationException("Link an existing work location for every selected employee before releasing offer letters. Unlinked rows may still be downloaded as unsigned drafts.");
+        if (previewTemplateId is null && rows.Any(row => row.WorkLocationId is null or <= 0)) throw new InvalidOperationException("Link an existing work location for every selected employee before releasing offer letters. Unlinked rows may still be downloaded as unsigned drafts.");
         var client = await db.QuerySingleAsync<Client>("SELECT * FROM clients WHERE Id=@ClientId AND IsActive=TRUE", new { ClientId = clientId }, tx);
         var organization = await db.QueryFirstOrDefaultAsync<Organization>("SELECT * FROM organizations ORDER BY Id LIMIT 1", transaction: tx);
         byte[]? logo = LogoBytes(organization?.LogoDataUrl);
@@ -247,7 +252,15 @@ WHERE r.ClientId=@ClientId AND r.Id IN @Ids ORDER BY r.Id
             if (request.Revisions is not null && (!request.Revisions.TryGetValue(row.Id.ToString(CultureInfo.InvariantCulture), out var expected) || expected != RowRevision(row.ValuesJson, row.WorkLocationId))) throw new InvalidOperationException("A selected row changed. Refresh and review before release.");
             var template = await TemplateAsync(db, clientId, row.TemplateId, tx);
             var values = ReadValues(row.ValuesJson);
-            WorkLocation? location = row.WorkLocationId.HasValue ? await ActiveLocationAsync(db, clientId, row.WorkLocationId.Value, tx) : null;
+            WorkLocation? location = null;
+            if (row.WorkLocationId is > 0)
+            {
+                // Use the active, scoped location already read in the preview snapshot. Releases still lock the location.
+                location = previewTemplateId.HasValue
+                    ? allowed.FirstOrDefault(item => item.Id == row.WorkLocationId)
+                        ?? throw new InvalidOperationException("Select an active work location for this client.")
+                    : await ActiveLocationAsync(db, clientId, row.WorkLocationId.Value, tx);
+            }
             if (location is not null) ApplyLocationValues(values, location);
             var offerNumber = row.OfferNumber.Length > 0 ? row.OfferNumber : NewOfferNumber(client.Code, india.Year, row.Id);
             PrepareReleaseValues(row,values,client.Name,organization?.Name ?? "",offerNumber);
@@ -275,7 +288,7 @@ WHERE r.RosterId=@Id AND r.ClientId=@ClientId ORDER BY r.ReleasedAt DESC,r.Id DE
                 values["offerDate"] = india.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture);
                 // Mail workers render one recipient's frozen inputs at a time.
                 // Check the new PDF here without keeping it in the batch result.
-                var rendered = RenderCurrentOfferPdf(row, template, values, logo, asset?.Bytes);
+                var rendered = RenderCurrentOfferPdf(row, template, values, logo, asset?.Bytes, draft: previewTemplateId.HasValue);
                 if (returnPdfBytes) bytes = rendered;
                 fileName = SafeFileName(client.Name + "-" + row.CandidateCode + "-" + row.CandidateName + "-offer.pdf");
                 if (persist)
@@ -303,9 +316,9 @@ VALUES(@Id,@ClientId,@OfferNumber,@RevisionKey,@TemplateHash,@InputsHash,@Locati
         return results;
     }
     private byte[] RenderCurrentOfferPdf(RecruitmentDocumentRosterRow row, RecruitmentTemplate template,
-        Dictionary<string, string> values, byte[]? logo, byte[]? signature)
+        Dictionary<string, string> values, byte[]? logo, byte[]? signature, bool draft = false)
     {
-        var rendered = pdf.Create(template.BodyTemplate, values, logo, draft: false, signatureAndStamp: signature, salaryBreakdown: OfferSalaryLines(values));
+        var rendered = pdf.Create(template.BodyTemplate, values, logo, draft: draft, signatureAndStamp: signature, salaryBreakdown: OfferSalaryLines(values));
         if (rendered.Bytes is null)
             throw new InvalidOperationException($"Offer letter for profile {row.CandidateCode} could not be generated with template '{template.TemplateName}'. {rendered.Error}");
         if (rendered.Bytes.Length > MaximumOfferPdfBytes) throw new InvalidOperationException("The offer PDF exceeds 10 MB. Reduce the signature image size.");

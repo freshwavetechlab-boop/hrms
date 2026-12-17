@@ -122,9 +122,14 @@ const salaryTemplatePayload = (template: Structure) => ({
 export const createClientSalaryTemplate = (clientId: number, template: Structure, options: ApiOptions = {}) =>
   postJson(`/api/clients/${clientId}/salary-templates`, salaryTemplatePayload(template), template, options)
 export type SalaryTemplateRevisionApproval = { effectiveMonth: string; reviewToken: string; draftVersion?: string }
-export type SalaryTemplateDraft = { template: Structure | null; version: string | null; expected?: Structure; saved?: boolean }
+export type SalaryTemplateDraft = { template: Structure | null; version: string | null; expected?: Structure; saved?: boolean; approvedEffectiveMonth?: string | null }
 export const getSalaryTemplateDraft = (clientId: number, templateId: number, signal: AbortSignal) =>
   getJsonResult<SalaryTemplateDraft | null>(`${salaryTemplatePath(clientId, templateId)}/draft`, null, { signal, loader: false, toast: false, cache: 'no-store' })
+export type SalaryTemplateRevisionDate = { effectiveMonth: string | null; version: string | null; pending: boolean }
+export const getSalaryTemplateRevisionDate = (clientId: number, templateId: number, signal: AbortSignal) =>
+  getJsonResult<SalaryTemplateRevisionDate | null>(`${salaryTemplatePath(clientId, templateId)}/revision-date`, null, { signal, loader: false, toast: false, cache: 'no-store' })
+export const saveSalaryTemplateRevisionDate = (clientId: number, templateId: number, effectiveMonth: string | null, expectedVersion: string | null) =>
+  putJson(`${salaryTemplatePath(clientId, templateId)}/revision-date`, { effectiveMonth, expectedVersion }, null as SalaryTemplateRevisionDate | null, { loader: false, toast: false })
 export type SalaryTemplateCtcImpactRow = {
   employeeId: number
   employeeCode: string

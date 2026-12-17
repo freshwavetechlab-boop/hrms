@@ -728,6 +728,7 @@ public class SaveRecruitmentOffer
 {
     public bool PipelineNegotiation { get; set; }
     public bool RenderOnDemand { get; set; }
+    public long? ExpectedOfferTemplateId { get; set; }
     public long? QuickSalaryTemplateId { get; set; }
     public Dictionary<string, decimal>? QuickSalaryAmounts { get; set; }
     public long Id { get; set; }

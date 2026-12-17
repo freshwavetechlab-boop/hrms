@@ -33,7 +33,13 @@ SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()
             attempts = (await db.QueryAsync<NativeOfferMailReceipt>($"""
 SELECT offerRow.Id,q.Status,{NativeOfferAcceptedAtSql} SentAt,q.CreatedAt,attachment.public_id DocumentPublicId,
  COALESCE(JSON_UNQUOTE(JSON_EXTRACT(q.ToJson,'$[0]')),'') Recipient,q.EventCode=@FinalEvent IsFinal,
- {NativeOfferDeliveryReportSql} DeliveryReport
+ {NativeOfferDeliveryReportSql} DeliveryReport,
+ EXISTS(SELECT 1 FROM recruitment_audit correction
+ WHERE correction.EntityType='RecruitmentOffer' AND correction.EntityId=offerRow.Id
+ AND correction.Action='OFFER_PDF_CORRECTED'
+ AND JSON_UNQUOTE(JSON_EXTRACT(correction.OldValueJson,'$.attachmentPublicId'))=attachment.public_id
+ AND JSON_UNQUOTE(JSON_EXTRACT(correction.NewValueJson,'$.attachmentPublicId'))=offerRow.OfferLetterAttachmentPublicId
+ AND JSON_EXTRACT(correction.NewValueJson,'$.clientId')=offerRow.ClientId) IsCorrectionSource
 FROM recruitment_offers offerRow
 JOIN recruitment_candidate_applications applicationRow ON applicationRow.Id=offerRow.ApplicationId AND applicationRow.ClientId=offerRow.ClientId
 JOIN notification_queue q ON q.ClientId=offerRow.ClientId
@@ -63,6 +69,15 @@ ORDER BY q.Id DESC
                 (offer.OfferMailState, offer.OfferMailMessage) = (string.IsNullOrWhiteSpace(email) ? "Email missing" : "Invalid email", "Add a valid candidate email address.");
             else if (receipt is not null)
                 (offer.OfferMailState, offer.OfferMailMessage) = MailState(receipt);
+            else if (originalAttempts.FirstOrDefault(attempt => attempt.IsCorrectionSource
+                && (attempt.SentAt.HasValue || attempt.Status == "Sent")
+                && attempt.Recipient.Trim().Equals(destination, StringComparison.OrdinalIgnoreCase)) is { } original)
+            {
+                var delivery = MailState(original);
+                offer.OfferMailState = delivery.State;
+                offer.OfferMailMessage = (delivery.State == "Sent" ? "The original letter was emailed." : delivery.Message)
+                    + " The corrected PDF is available in the portal only.";
+            }
             else
                 (offer.OfferMailState, offer.OfferMailMessage) = offer.Status switch
                 {
@@ -143,6 +158,7 @@ AND NOT EXISTS(SELECT 1 FROM notification_logs WHERE QueueId=@QueueId AND Status
         public DateTime CreatedAt { get; set; }
         public string? DeliveryReport { get; set; }
         public bool IsFinal { get; set; }
+        public bool IsCorrectionSource { get; set; }
         public Guid DocumentPublicId { get; set; }
         public string Recipient { get; set; } = "";
     }

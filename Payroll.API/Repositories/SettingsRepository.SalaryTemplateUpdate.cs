@@ -38,7 +38,10 @@ public partial class SettingsRepository
         var changed = !JsonNode.DeepEquals(current, wanted);
         var pending = request.Revision is not null || request.SaveWithoutRevision
             ? await SalaryTemplateRevisionStore.ReadPendingAsync(db, tx, clientId, templateId) : null;
-        if (changed || (request.Revision is not null && pending is not null))
+        var approvedMove = request.Revision is { } confirmation && SalaryTemplateRevisionStore.IsApprovedVersion(confirmation.DraftVersion);
+        var moveToNewMonth = approvedMove && (await SalaryTemplateRevisionStore.ReadLatestApprovedAsync(db, tx, clientId, templateId))?.EffectiveMonth
+            != request.Revision!.EffectiveMonth;
+        if (changed || (request.Revision is not null && pending is not null) || moveToNewMonth)
         {
             RequireExpectedTemplate(current, request.Expected);
             await RequireEditableTemplateAsync(db, tx, templateId);
@@ -58,8 +61,9 @@ public partial class SettingsRepository
             {
                 if (actor is null || revisionProtector is null || !CanReviewSalaryImpact(actor, clientId))
                     throw new InvalidOperationException("Employee and salary template management permissions are required to apply a salary revision.");
-                var version = pending?.Version ?? (await ReadSalaryTemplateDraftAsync(db, tx, clientId, templateId))?.Version;
-                if (!string.Equals(version, revision.DraftVersion, StringComparison.Ordinal))
+                var savedDraft = pending is null ? await ReadSalaryTemplateDraftAsync(db, tx, clientId, templateId) : null;
+                if (approvedMove ? changed || pending is not null || savedDraft is not null || !header.Active
+                    : !string.Equals(pending?.Version ?? savedDraft?.Version, revision.DraftVersion, StringComparison.Ordinal))
                     throw new DBConcurrencyException("The saved salary template changed. Reopen it and review the CTC impact again.");
                 await ApplyReviewedTemplateRevisionAsync(db, tx, clientId, templateId, revision, actor,
                     revisionProtector, previous, draft, RevisionTemplateContent(previous), wanted, pending?.PreviousBindings);

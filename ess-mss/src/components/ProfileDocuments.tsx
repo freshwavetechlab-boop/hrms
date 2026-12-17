@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { AttachmentFieldConfiguration, EntityAttachment, ProfileDocumentAttachment } from '../types'
 import { apiBase, essApi } from '../services/essApi'
 import { showToast } from '../utils/ui'
+import { ProfileOfferLetters } from './ProfileOfferLetters'
 import './ProfileDocuments.css'
 
 type Draft = { file: File | null; documentNumber: string; issueDate: string; expiryDate: string }
@@ -119,11 +120,14 @@ export function ProfileDocuments({ employeeId, clientId, canEdit, onBusyChange, 
   }
 
   const documentsLabel = translate('Documents', 'दस्तावेज़')
+  const heading = <><h4>{documentsLabel}</h4>
+    {Boolean(employeeId && clientId) && <ProfileOfferLetters key={scope} translate={translate} />}
+  </>
   const errorMessage = loadError && <div className="profile-document-error" role="alert"><span>{loadError}</span><button type="button" disabled={loading} onClick={() => void load()}>{translate('Retry', 'फिर कोशिश करें')}</button></div>
-  if (loadedScope !== scope) return <section className="profile-form-section profile-document-section"><h4>{documentsLabel}</h4>{errorMessage || <p className="profile-document-empty">{translate('Loading configured documents...', 'दस्तावेज़ लोड हो रहे हैं…')}</p>}</section>
+  if (loadedScope !== scope) return <section className="profile-form-section profile-document-section">{heading}{errorMessage || <p className="profile-document-empty">{translate('Loading configured documents...', 'दस्तावेज़ लोड हो रहे हैं…')}</p>}</section>
 
   return <section className="profile-form-section profile-document-section">
-    <h4>{documentsLabel}</h4>
+    {heading}
     {errorMessage}
     {!configurations.length && <p className="profile-document-empty">{translate('No document fields are configured for your employee profile. Contact HR if a document is missing.', 'आपकी प्रोफ़ाइल में दस्तावेज़ के फ़ील्ड सेट नहीं हैं। कोई दस्तावेज़ चाहिए तो HR से संपर्क करें।')}</p>}
     {!canEdit && configurations.some(row => row.ownerCanUpload) && <p className="profile-document-lock-note">{translate('To upload pending documents, request profile edit access above.', 'बाकी दस्तावेज़ अपलोड करने के लिए ऊपर प्रोफ़ाइल बदलने की अनुमति माँगें।')}</p>}

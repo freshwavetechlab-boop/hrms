@@ -2,15 +2,19 @@ import { useEffect, useRef, useState } from 'react'
 import { Alert, Button, Drawer, Space, Spin } from 'antd'
 import { DownloadOutlined, ExportOutlined, FilePdfOutlined } from '@ant-design/icons'
 import { apiRequest, apiUrl } from '../services/apiClient'
+import type { RecruitmentOffer } from '../types/payroll'
 import { rosterCurrentOfferPath, rosterOfferPreviewPath, rosterReleasedOfferPath, type DocumentRosterRow } from '../services/recruitmentDocumentService'
 import { readHttpErrorText } from '../utils/httpErrorMessage'
+import { issuedOfferPdfPath } from '../utils/recruitmentOfferLists'
 import PdfCanvasPreview from './PdfCanvasPreview'
 
 type Props = {
+  issuedPath?: ReturnType<typeof issuedOfferPdfPath>
   publicId?: string
   documentUrl?: string
   requestHeaders?: HeadersInit
   rosterPreviewPath?: `/api/recruitment/document-roster/rows/${number}/${'preview-pdf' | 'released-pdf' | 'draft' | 'current-pdf'}?${string}`
+  templatePreviewPath?: `/api/recruitment/${'quick/offers' | 'document-roster/rows'}/${number}/preview-pdf?clientId=${number}&templateId=${number}`
   title?: string
   label?: string
   disabled?: boolean
@@ -21,30 +25,57 @@ type Props = {
   onReady?: (publicId: string, ready: boolean) => void
 }
 
-type PdfSource = Pick<Props, 'publicId' | 'documentUrl' | 'rosterPreviewPath' | 'requestHeaders'>
+type PdfSource = Pick<Props, 'issuedPath' | 'publicId' | 'documentUrl' | 'rosterPreviewPath' | 'templatePreviewPath' | 'requestHeaders'>
 
-export function RosterOfferPreview({ row, canIssue, sentOnly = false, disabled = false }: {
-  row: DocumentRosterRow; canIssue: boolean; sentOnly?: boolean; disabled?: boolean
+export function NativeOfferPreview({ row, showSent, savedLabel, inline }: {
+  row: RecruitmentOffer; showSent?: boolean; savedLabel?: string; inline?: boolean
 }) {
+  const title = `${row.candidateName} · ${row.offerNumber}`
+  const issuedPath = issuedOfferPdfPath(row)
+  const sent = row.lastSentFinalOfferDocumentPublicId || row.lastSentOfferDocumentPublicId
+  const saved = (row.finalApprovalStatus === 'Approved' && row.finalOfferLetterAttachmentPublicId)
+    || row.previousFinalOfferLetterAttachmentPublicId || row.offerLetterAttachmentPublicId
+  const history = sent && <OfferLetterPreview publicId={sent} title={`Sent offer · ${title}`} label="View sent offer" inline={inline} downloadInPreview />
+  if (issuedPath) return <>
+    <OfferLetterPreview issuedPath={issuedPath} title={title} inline={inline} downloadInPreview />
+    {showSent && sent !== saved && history}
+  </>
+  if (history && (showSent || !saved || row.status === 'Withdrawn')) return history
+  if (!saved) return null
+  return <OfferLetterPreview publicId={saved} title={title} label={row.status === 'Withdrawn' ? 'View withdrawn offer' : savedLabel} inline={inline} downloadInPreview />
+}
+
+export function RosterOfferPreview({ row, canIssue, sentOnly = false, disabled = false, label }: {
+  row: DocumentRosterRow; canIssue: boolean; sentOnly?: boolean; disabled?: boolean; label?: string
+}) {
+  const issuedPath = canIssue && issuedOfferPdfPath(row)
+  if (issuedPath) return <>
+    <OfferLetterPreview issuedPath={issuedPath} title={`Offer · ${row.candidateName} · ${row.offerNumber}`} disabled={disabled} downloadInPreview />
+    {sentOnly && !!row.lastSentOfferReleaseId && <OfferLetterPreview
+      rosterPreviewPath={rosterReleasedOfferPath(row.clientId, row.id, row.lastSentOfferReleaseId)}
+      title={`Sent offer · ${row.candidateName} · ${row.offerNumber}`} label="View sent offer" disabled={disabled} downloadInPreview />}
+  </>
   const canOpenCurrent = canIssue && !!row.workLocationId
-  const canRenderCurrent = canOpenCurrent && !row.documentIssues.length
-  const sentReleaseId = canIssue && (sentOnly || !canRenderCurrent) ? row.lastSentOfferReleaseId : undefined
-  const draft = !sentReleaseId && !canOpenCurrent
-  const path = sentReleaseId ? rosterReleasedOfferPath(row.clientId, row.id, sentReleaseId)
-    : canOpenCurrent ? rosterCurrentOfferPath(row.clientId, row.id) : rosterOfferPreviewPath(row.clientId, row.id, false)
+  const draft = !canOpenCurrent
+  const path = canOpenCurrent ? rosterCurrentOfferPath(row.clientId, row.id) : rosterOfferPreviewPath(row.clientId, row.id, false)
   return <OfferLetterPreview
     rosterPreviewPath={path}
-    title={`${sentReleaseId ? 'Sent offer' : draft ? 'Offer draft' : 'Offer'} · ${row.candidateName}`}
-    label={draft ? 'View draft' : 'View offer'}
+    title={`${draft ? 'Offer draft' : 'Offer'} · ${row.candidateName}`}
+    label={label || (draft ? 'View draft' : 'View offer')}
     downloadLabel={draft ? 'Download draft' : 'Download offer'}
-    disabled={disabled || (!sentReleaseId && !!row.documentIssues.length)}
+    disabled={disabled || !!row.documentIssues.length}
     downloadInPreview
   />
 }
 
-async function readOfferPdf({ publicId, documentUrl, rosterPreviewPath, requestHeaders }: PdfSource, signal: AbortSignal, timeoutMs: number) {
+async function readOfferPdf({ issuedPath, publicId, documentUrl, rosterPreviewPath, templatePreviewPath, requestHeaders }: PdfSource, signal: AbortSignal, timeoutMs: number) {
   let response: Response
-  if (publicId) {
+  const previewPath = issuedPath || templatePreviewPath
+  if (previewPath) {
+    response = await apiRequest(previewPath, { signal, timeoutMs, cache: 'no-store', loader: false, toast: false })
+    if (!response.ok) throw new Error(readHttpErrorText(await response.text(), response.status, false,
+      issuedPath ? 'Could not open the current offer. Refresh Offers and try again.' : 'Could not preview the selected template. Refresh Offers and try again.'))
+  } else if (publicId) {
     response = await apiRequest(`/api/attachments/${encodeURIComponent(publicId)}/content?download=false`, { signal, loader: false, toast: false })
   } else if (rosterPreviewPath) {
     const method = /\/(?:draft|current-pdf)\?/.test(rosterPreviewPath) ? 'POST' : 'GET'
@@ -71,19 +102,18 @@ function saveOfferPdf(blob: Blob, name: string) {
 
 // Both the admin portal and candidate action link use the existing secured
 // attachment reads. No public asset URL, new permission, or stored copy.
-export default function OfferLetterPreview({ publicId, documentUrl, requestHeaders, rosterPreviewPath, title = 'Offer letter', label = 'View offer', disabled = false, inline = false, downloadInPreview = false, downloadLabel = 'Download offer', downloadFileName = title, onReady }: Props) {
+export default function OfferLetterPreview({ issuedPath, publicId, documentUrl, requestHeaders, rosterPreviewPath, templatePreviewPath, title = 'Offer letter', label = 'View offer', disabled = false, inline = false, downloadInPreview = false, downloadLabel = 'Download offer', downloadFileName = title, onReady }: Props) {
   const [open, setOpen] = useState(false)
   const [loadedPreview, setPreview] = useState<{ url: string; blob: Blob; source: string } | null>(null)
   const [error, setError] = useState('')
   const [attempt, setAttempt] = useState(0)
-  const readyCallback = useRef(onReady); readyCallback.current = onReady
-  const source = publicId || rosterPreviewPath || documentUrl || ''
+  const readyCallback = useRef(onReady)
+  useEffect(() => { readyCallback.current = onReady }, [onReady])
+  const source = issuedPath || templatePreviewPath || publicId || rosterPreviewPath || documentUrl || ''
   const preview = loadedPreview?.source === source ? loadedPreview : null
   const timeoutMs = rosterPreviewPath?.includes('/current-pdf?') ? 120000 : 30000
 
   useEffect(() => {
-    setPreview(null)
-    setError('')
     readyCallback.current?.(publicId || '', false)
     if (!open && !inline) return
     let active = true
@@ -92,7 +122,7 @@ export default function OfferLetterPreview({ publicId, documentUrl, requestHeade
     const timeout = window.setTimeout(() => controller.abort(), timeoutMs)
     void (async () => {
       try {
-        const pdf = await readOfferPdf({ publicId, rosterPreviewPath, documentUrl, requestHeaders }, controller.signal, timeoutMs)
+        const pdf = await readOfferPdf({ issuedPath, publicId, rosterPreviewPath, templatePreviewPath, documentUrl, requestHeaders }, controller.signal, timeoutMs)
         if (!active) return
         objectUrl = URL.createObjectURL(pdf)
         setPreview({ url: objectUrl, blob: pdf, source })
@@ -107,8 +137,10 @@ export default function OfferLetterPreview({ publicId, documentUrl, requestHeade
       controller.abort()
       window.clearTimeout(timeout)
       if (objectUrl) URL.revokeObjectURL(objectUrl)
+      setPreview(null)
+      setError('')
     }
-  }, [open, inline, downloadInPreview, publicId, documentUrl, requestHeaders, rosterPreviewPath, source, timeoutMs, attempt])
+  }, [open, inline, downloadInPreview, issuedPath, publicId, documentUrl, requestHeaders, rosterPreviewPath, templatePreviewPath, source, timeoutMs, attempt])
 
   const exportPdf = () => {
     if (!preview) return

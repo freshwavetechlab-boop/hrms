@@ -110,10 +110,10 @@ public static class RecruitmentDocumentEndpoints
         }).WithMetadata(new Microsoft.AspNetCore.Mvc.RequestSizeLimitAttribute(3 * 1024 * 1024));
         routes.MapDelete("/signing-asset", async (RecruitmentDocumentRepository repository, int clientId, HttpContext context) =>
         { await repository.DeleteSigningAssetAsync(clientId, currentUser(context)); return Results.NoContent(); });
-        routes.MapGet("/rows/{id:long}/preview-pdf", async (RecruitmentDocumentRepository repository, int clientId, long id, bool? applySignature, string? revision, HttpContext context) =>
+        routes.MapGet("/rows/{id:long}/preview-pdf", async (RecruitmentDocumentRepository repository, int clientId, long id, bool? applySignature, string? revision, int? templateId, HttpContext context) =>
         {
             context.Response.Headers.CacheControl = "no-store";
-            return Results.File(await repository.PreviewCurrentOfferAsync(clientId, id, applySignature ?? false, revision, currentUser(context)), "application/pdf");
+            return Results.File(await repository.PreviewCurrentOfferAsync(clientId, id, applySignature ?? false, revision, currentUser(context), templateId), "application/pdf");
         });
         routes.MapPost("/rows/{id:long}/current-pdf", async (RecruitmentDocumentRepository repository, int clientId, long id, HttpContext context) =>
         {

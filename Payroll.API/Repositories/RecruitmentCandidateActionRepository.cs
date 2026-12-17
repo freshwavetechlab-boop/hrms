@@ -795,18 +795,9 @@ VALUES (@CandidateId,@CertificationName,'',NULL,NULL,'')", new { CandidateId = c
         // Acceptance consumes the write action, not its still-valid read-only document access.
         var session = await ValidateByHashAsync(db, tokenHash, true, allowCompleted: true);
         if (session?.OfferId is null) return (null, 0, 0);
-        // An existing, valid candidate session may read the new final copy after approval.
-        // A pending revision must not replace the previously approved final copy.
-        var publicId = await db.ExecuteScalarAsync<string>(@"SELECT COALESCE(
-(SELECT h.Comment FROM workflowinstances w JOIN workflowhistory h ON h.InstanceId=w.Id AND h.Action='FinalDocumentGenerated'
- JOIN entity_attachments attachment ON CONVERT(attachment.public_id USING ascii)=CONVERT(h.Comment USING ascii)
-    AND attachment.is_current=TRUE AND attachment.is_deleted=FALSE
-    AND attachment.client_id=o.ClientId AND attachment.entity_type='CANDIDATE' AND attachment.entity_id=@CandidateId
- WHERE w.ResourceType='RecruitmentFinalOffer' AND w.ResourceId=CAST(o.Id AS CHAR) AND w.Status='Approved' AND o.Status='Accepted'
- ORDER BY w.Id DESC,h.Id DESC LIMIT 1),o.OfferLetterAttachmentPublicId)
-FROM recruitment_offers o WHERE o.Id=@Id AND o.ApplicationId=@ApplicationId AND o.ClientId=@ClientId",
-            new { Id = session.OfferId.Value, session.ApplicationId, session.ClientId, session.CandidateId });
-        return Guid.TryParse(publicId, out var parsed) ? (parsed, session.ClientId, session.CandidateId) : (null, 0, 0);
+        var publicId = await CurrentOfferLetterService.CandidateDocumentAsync(db, session.OfferId.Value,
+            session.ClientId, session.ApplicationId, session.CandidateId);
+        return publicId.HasValue ? (publicId, session.ClientId, session.CandidateId) : (null, 0, 0);
     }
 
     public async Task<bool> RevokeAsync(long id, AuthUser user)

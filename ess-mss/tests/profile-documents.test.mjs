@@ -47,8 +47,8 @@ const attachment = (publicId, displayFieldConfigurationId, overrides = {}) => ({
 
 // Run real component handlers and the real essApi against synthetic fetch only. Timers
 // and hook dependencies model commits so scope changes also exercise effect cleanup.
-function fixture(initialProps = {}) {
-  const globalNames = ['fetch', 'window', 'document', 'localStorage']
+function fixture(initialProps = {}, issuedLetters = false) {
+  const globalNames = ['fetch', 'window', 'document', 'sessionStorage']
   const originals = new Map(globalNames.map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]))
   const slots = [], timers = new Map()
   let cursor = 0, dirty = true, output, effects = [], timerId = 0, alive = true
@@ -56,7 +56,7 @@ function fixture(initialProps = {}) {
     requests: [], toasts: [], busy: [], opened: [], downloads: [], confirmations: [],
     respond: () => { throw new Error('No synthetic response configured.') },
   }
-  let props = { employeeId: 420, clientId: 42, canEdit: true, onBusyChange: value => h.busy.push(value), ...initialProps }
+  let props = { employeeId: 420, clientId: 42, canEdit: true, translate: english => english, onBusyChange: value => h.busy.push(value), ...initialProps }
   const hooks = {
     useState(initial) {
       const index = cursor++
@@ -91,7 +91,7 @@ function fixture(initialProps = {}) {
       h.requests.push({ url, options })
       return h.respond(url, options)
     } },
-    localStorage: { configurable: true, value: { getItem: () => 'synthetic-token' } },
+    sessionStorage: { configurable: true, value: { getItem: () => 'synthetic-token' } },
     window: { configurable: true, value: {
       setTimeout: callback => { timers.set(++timerId, callback); return timerId },
       clearTimeout: id => timers.delete(id),
@@ -109,14 +109,19 @@ function fixture(initialProps = {}) {
       return anchor
     } } },
   })
-  const api = load('services/essApi.ts')
+  const api = load('services/essApi.ts', { './browserSession': { ensureBrowserSession: async () => 'synthetic-tab' } })
+  const offers = load('components/ProfileOfferLetters.tsx', {
+    react: hooks, 'react/jsx-runtime': jsx, '../services/essApi': api,
+    '@ant-design/icons': { DownloadOutlined: 'download-icon', FilePdfOutlined: 'file-icon', EyeOutlined: 'view-icon' },
+  })
   const { ProfileDocuments } = load('components/ProfileDocuments.tsx', {
     react: hooks, 'react/jsx-runtime': jsx, '../services/essApi': api,
-    '../utils/ui': { showToast: (...args) => h.toasts.push(args) }, './ProfileDocuments.css': {},
+    '../utils/ui': { showToast: (...args) => h.toasts.push(args) }, './ProfileDocuments.css': {}, './ProfileOfferLetters': offers,
   })
+  const Component = issuedLetters ? offers.ProfileOfferLetters : ProfileDocuments
   h.render = () => {
     for (let attempt = 0; dirty && attempt < 30; attempt++) {
-      dirty = false; cursor = 0; effects = []; output = ProfileDocuments(props)
+      dirty = false; cursor = 0; effects = []; output = Component(props)
       effects.forEach(effect => effect())
     }
     assert.equal(dirty, false, 'component hook updates settle')
@@ -133,7 +138,7 @@ function fixture(initialProps = {}) {
     return tile
   }
   h.buttons = tree => h.findAll(node => node.type === 'button', tree)
-  h.button = (label, tree) => { const button = h.buttons(tree).find(node => text(node) === label); assert.ok(button, `Button: ${label}`); return button }
+  h.button = (label, tree) => { const button = h.buttons(tree).find(node => text(node).trim() === label); assert.ok(button, `Button: ${label}`); return button }
   h.hasButton = (label, tree) => h.buttons(tree).some(node => text(node) === label)
   h.input = id => h.find(node => node.type === 'input' && node.props.id === `profile-document-file-${id}`)
   h.error = () => text(h.find(node => node.props?.role === 'alert'))
@@ -265,6 +270,7 @@ test('upload submits the canonical configuration and self employee ID using synt
     h.button('Upload document', h.tile('Certificate')).props.onClick(); h.render()
     assert.equal(h.button('Uploading...', h.tile('Certificate')).props.disabled, true)
     assert.equal(h.busy.at(-1), true)
+    await h.flush() // essFetch waits for the tab's session owner before dispatch.
     const request = h.requests[1], body = request.options.body
     assert.ok(body instanceof FormData)
     assert.deepEqual(Object.fromEntries([...body.entries()].filter(([key]) => key !== 'file')), {
@@ -391,5 +397,79 @@ for (const [changed, nextProps] of [
     assert.equal(h.text().includes('old-private-file'), false)
     assert.equal(h.error(), '')
     assert.equal(h.requests.length, 2)
+  } finally { h.restore() }
+})
+
+const offersEndpoint = `${apiOrigin}/api/ess/profile/offer-letters`
+const issued = { sourceType: 'Offer', sourceId: 17, offerNumber: 'A/17', positionTitle: 'Researcher' }
+
+test('HR letters use the logged-in employee service for View and Download, separate from uploaded documents', async () => {
+  const h = fixture({ canEdit: false }, true)
+  try {
+    h.respond = url => url === offersEndpoint
+      ? Response.json([issued, { ...issued, sourceType: 'Roster', offerNumber: 'B/17' }])
+      : new Response('%PDF-1.7 synthetic')
+    await h.flush()
+    assert.match(h.text(), /Offer letters issued by HR/)
+    const files = h.findAll(node => node.props?.className === 'profile-document-file')
+    assert.equal(files.length, 2)
+    assert.notEqual(files[0].key, files[1].key)
+    assert.equal(h.hasButton('Delete'), false)
+    assert.equal(h.findAll(node => node.type === 'input').length, 0)
+    await h.click('View', files[0])
+    await h.click('Download', files[0])
+    await h.click('Download', files[1])
+    assert.deepEqual(h.requests.map(req => req.url), [
+      offersEndpoint, `${offersEndpoint}/Offer/17/pdf`, `${offersEndpoint}/Offer/17/pdf`, `${offersEndpoint}/Roster/17/pdf`,
+    ])
+    for (const { options } of h.requests) {
+      assert.equal(options.cache, 'no-store')
+      assert.equal(options.method ?? 'GET', 'GET')
+      assert.equal(options.headers.get('Authorization'), 'Bearer synthetic-token')
+      assert.equal(options.headers.get('X-Session-Owner'), 'synthetic-tab')
+    }
+    assert.equal(h.opened[0].opener, null)
+    assert.match(h.opened[0].replaced, /^blob:/)
+    assert.deepEqual(h.downloads.map(file => file.clicked && file.download), ['A-17.pdf', 'B-17.pdf'])
+  } finally { h.restore() }
+})
+
+test('offer list is independent of upload failures, scoped to employee and client, and hidden when empty', async () => {
+  const h = fixture()
+  try {
+    h.respond = () => Response.json({}, { status: 500 })
+    await h.flush()
+    const key = () => h.find(node => node.type?.name === 'ProfileOfferLetters')?.key
+    assert.equal(key(), '42:420')
+    h.update({ employeeId: 481, clientId: 96 })
+    assert.equal(key(), '96:481')
+    h.update({ employeeId: 0 })
+    assert.equal(key(), undefined)
+  } finally { h.restore() }
+  const headers = fixture({}, true)
+  try {
+    headers.respond = () => Response.json([], { status: 503 })
+    await headers.flush()
+    assert.match(headers.error(), /Could not load/)
+    headers.respond = () => Response.json([])
+    await headers.click('Retry')
+    assert.equal(headers.render(), null)
+  } finally { headers.restore() }
+})
+
+test('a failed or non-PDF response cannot open or download another document', async () => {
+  const h = fixture({}, true)
+  try {
+    h.respond = () => Response.json([issued])
+    await h.flush()
+    h.respond = () => Response.json({}, { status: 403 })
+    await h.click('View')
+    assert.equal(h.opened[0].closed, true)
+    assert.match(h.error(), /Could not open/)
+    h.respond = () => new Response('<html>Sign in</html>')
+    await h.click('Download')
+    assert.equal(h.downloads.length, 0)
+    assert.match(h.error(), /Could not open/)
+    assert.equal(h.requests.length, 3)
   } finally { h.restore() }
 })

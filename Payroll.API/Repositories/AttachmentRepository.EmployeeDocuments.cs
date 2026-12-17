@@ -142,6 +142,8 @@ AND ((a.entity_type='EMPLOYEE' AND a.entity_id=@EmployeeId)" + candidateClause +
             && EmployeeDocumentAttachmentAllowed(attachment, source, employeeId, clientId, linkedCandidateIds, includeHiddenAttachments)).ToArray();
         var existingKeys = visible.Select(attachment => EmployeeDocumentKey(byId[attachment.FieldConfigurationId])).ToHashSet();
         var canonical = ResolveJoiningDocuments(applicable, clientId, publishedIds, instant)
+            // Resolve custom attributes once across both pre-onboarding and employee profile fields below.
+            .Where(field => JoiningDocumentKind(field) is not null)
             .Concat(effective.Where(field => JoiningDocumentKind(field) is null)
                 .GroupBy(EmployeeDocumentKey).Select(group => group.OrderByDescending(field => field.ClientId == clientId)
                     .ThenByDescending(field => field.FormCode.Equals("EMPLOYEE_PROFILE", StringComparison.OrdinalIgnoreCase)).ThenBy(field => field.Id).First()))

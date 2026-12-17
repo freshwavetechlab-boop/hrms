@@ -17,6 +17,7 @@ import SalaryTemplateComponents from './SalaryTemplateComponents'
 import SalaryTemplateDeleteDialog from './SalaryTemplateDeleteDialog'
 import SalaryTemplateBulkDeleteDialog from './SalaryTemplateBulkDeleteDialog'
 import SalaryTemplateApplyEmployees from './SalaryTemplateApplyEmployees'
+import SalaryTemplateRevisionBadge from './SalaryTemplateRevisionBadge'
 import { getSalaryTemplateDraft, type SalaryTemplateBulkDeletion, type SalaryTemplateDraft, type SalaryTemplateRevisionApproval } from '../services/settingsService'
 import SalaryFormulaInput from './SalaryFormulaInput'
 import { salaryFormulaSuggestions } from '../utils/salaryFormulaSuggestions'
@@ -145,6 +146,7 @@ export default function SalaryTemplateDesigner({ fixedClientId, initialClientId,
   const [simulationOpen, setSimulationOpen] = useState(false)
   const [simulationTemplate, setSimulationTemplate] = useState<Structure | null>(null)
   const [simulationFromMaster, setSimulationFromMaster] = useState(false)
+  const [effectiveMonth, setEffectiveMonth] = useState<string | null>(null)
   const [formulaMode, setFormulaMode] = useState<FormulaMode>('default')
   const [baseToken, setBaseToken] = useState('')
   const [percent, setPercent] = useState('')
@@ -319,7 +321,7 @@ export default function SalaryTemplateDesigner({ fixedClientId, initialClientId,
     setRevisionLoadError('')
     setTemplateSaveError('')
   }
-  const loadSavedRevision = async (baseline: Structure) => {
+  const loadSavedRevision = async (baseline: Structure, keepEdits = false) => {
     clearSavedRevision()
     const owners = idsFor(baseline.clientId)
     if (!baseline.id || baseline.active === false || owners.length !== 1 || owners[0] !== clientId) return
@@ -333,7 +335,7 @@ export default function SalaryTemplateDesigner({ fixedClientId, initialClientId,
       const saved = normalizeSavedRevision(result.data, baseline)
       editorBaseline.current = saved.expected ?? baseline
       setSavedRevision(saved)
-      setStructure(saved.template ?? editorBaseline.current)
+      if (!keepEdits) setStructure(saved.template ?? editorBaseline.current)
     } catch (error) {
       if (!request.signal.aborted) setRevisionLoadError(error instanceof Error ? error.message : 'Could not load the saved salary template.')
     } finally {
@@ -447,7 +449,7 @@ export default function SalaryTemplateDesigner({ fixedClientId, initialClientId,
         setAssignmentPrompt({ clientId, template: { ...structure, name: structure.name.trim() }, expected: baseline })
         return
       }
-      if (calculationChanged || savedRevision?.version) {
+      if (calculationChanged || (savedRevision?.version && !savedRevision.approvedEffectiveMonth)) {
         try { await commitTemplate(baseline, undefined, true) }
         catch (error) { setTemplateSaveError(error instanceof Error ? error.message : 'Unable to save the salary template.') }
         return
@@ -469,10 +471,11 @@ export default function SalaryTemplateDesigner({ fixedClientId, initialClientId,
     <PageHeaderPortal slot="salary-templates-page-controls"><div className="salary-workspace-actions">
       {view === 'Designer' && editorReady && <>
         <Button disabled={busy || !!revisionLoadError || !structure.lines.length} onClick={event => { event.currentTarget.blur(); openSimulation(structure, !!structure.id && matchesBaseline) }}>Excel simulation</Button>
+        {!!structure.id && structure.active !== false && idsFor(structure.clientId).length === 1 &&
+          <SalaryTemplateRevisionBadge key={`${clientId}:${structure.id}`} clientId={clientId} templateId={structure.id}
+            disabled={saving} onMonth={setEffectiveMonth} onSaved={() => void loadSavedRevision(editorBaseline.current, true)} />}
         <PayrollAdvisor components={components} template={structure} clients={clients} fixedClientId={clientId || fixedClientId} onDisableProration={code => { const c = components.find(item => item.code === code); if (c) updateLine(String(c.id), { proRataOverride: 'false' }) }} />
         <Button type="primary" loading={busy} disabled={!!revisionLoadError || !clientId || !structure.name.trim() || !lines.length || calculationErrors.size > 0 || (!!structure.id && !hasUnsavedChanges)} onClick={() => void saveAndClose()}>Save template</Button>
-        {savedRevision?.saved && savedRevision.version && canApplyTemplate && <Button disabled={busy || !!revisionLoadError || structure.active === false || !structure.name.trim() || !lines.length || calculationErrors.size > 0 || hasUnsavedChanges}
-          onClick={() => setAssignmentPrompt({ clientId, template: { ...structure, name: structure.name.trim() }, expected: editorBaseline.current })}>Apply revision</Button>}
       </>}
       {(view === 'Templates' || !editorReady) && <Button type="primary" icon={<PlusOutlined />} disabled={!clientId || busy} onClick={createTemplate}>Create template</Button>}
       {view === 'Templates' && canBulkDelete && <Button danger icon={<DeleteOutlined aria-hidden />} disabled={busy || !selectedIds.length || selectedIds.length > bulkDeleteLimit}
@@ -570,13 +573,13 @@ export default function SalaryTemplateDesigner({ fixedClientId, initialClientId,
           },
           onApply: async approval => {
             if (busy || contextClient.current !== clientId) throw new Error('Review the current client and template again.')
-            const version = savedRevision?.version
+            const version = savedRevision?.approvedEffectiveMonth ? undefined : savedRevision?.version
             if (!await commitTemplate(reviewBaseline, version ? { ...approval, draftVersion: version } : approval)) throw new Error('The salary revision could not be saved.')
           },
         } : undefined} />}
       {extractOpen && clientId > 0 && <SalaryTemplateExcelExtractor clientId={clientId} clientName={clientName(clientId)} components={savedComponents} locations={locations.filter(location => location.clientId === clientId && location.isActive)} canCreateComponentMasters={canCreateComponentMasters} onClose={() => setExtractOpen(false)} onUseDraft={useExtractedDraft} />}
       {formulaDownloadOpen && clientId > 0 && <SalaryTemplateExcelDownload key={`download:${clientId}`} clientId={clientId} clientName={clientName(clientId)} templates={templates} components={savedComponents} locations={locations} preferredTemplateId={openedTemplateId} onClose={() => setFormulaDownloadOpen(false)} />}
-      {simulationOpen && <PayrollSimulation template={playerTemplate} components={components} clients={clients} fixedClientId={clientId || fixedClientId} clientEmployeeCounts={Object.fromEntries(clientOptions.map(option => [option.value, option.count]))} sourceScenario={simulationSourceScenario} preferEmployeeSalary={simulationFromMaster} onClose={() => setSimulationOpen(false)} />}
+      {simulationOpen && <PayrollSimulation template={playerTemplate} components={components} clients={clients} fixedClientId={clientId || fixedClientId} clientEmployeeCounts={Object.fromEntries(clientOptions.map(option => [option.value, option.count]))} sourceScenario={simulationSourceScenario} preferEmployeeSalary={simulationFromMaster} initialMonth={view === 'Designer' && simulationFromMaster ? effectiveMonth ?? undefined : undefined} onClose={() => setSimulationOpen(false)} />}
       {builderOpen && <div className="formula-modal-backdrop" role="dialog" aria-modal="true">
         <section className="salary-formula-builder formula-modal">
           <button type="button" className="formula-modal-close" onClick={() => setBuilderOpen(false)} aria-label="Close formula builder">x</button>

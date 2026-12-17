@@ -41,9 +41,19 @@ public partial class SettingsRepository
         var pending = await SalaryTemplateRevisionStore.ReadPendingAsync(db, tx, clientId, templateId);
         var previous = pending?.Previous ?? published;
         var baseline = RevisionTemplateContent(previous);
-        if (pending is not null && !string.Equals(pending.Version, request.DraftVersion, StringComparison.Ordinal))
-            throw new DBConcurrencyException("Reopen the saved salary template and review the current revision.");
-        RequireRevisionChange(previous, draft, baseline, wanted);
+        if (SalaryTemplateRevisionStore.IsApprovedVersion(request.DraftVersion))
+        {
+            if (pending is not null || !draft.Active || !JsonNode.DeepEquals(current, wanted)
+                || await ReadSalaryTemplateDraftAsync(db, tx, clientId, templateId) is not null)
+                throw new DBConcurrencyException("Reopen the saved salary template and review the current revision.");
+            await RequireApprovedMoveAsync(db, tx, clientId, templateId, cutover, request.DraftVersion!);
+        }
+        else
+        {
+            if (pending is not null && !string.Equals(pending.Version, request.DraftVersion, StringComparison.Ordinal))
+                throw new DBConcurrencyException("Reopen the saved salary template and review the current revision.");
+            RequireRevisionChange(previous, draft, baseline, wanted);
+        }
         var rows = await PayRunRepository.CalculateSalaryTemplateCtcImpactAsync(db, tx, clientId, templateId, month,
             cutover.ReviewBaseline?.Previous ?? previous, draft, cutover.ReviewBaseline?.PreviousBindings ?? pending?.PreviousBindings);
         var token = protector.Protect(RevisionFingerprint(clientId, templateId, actor.Id, month, baseline, wanted, cutover, rows));
@@ -56,7 +66,8 @@ public partial class SettingsRepository
         SalaryTemplateCreateRequest draft, JsonObject current, JsonObject wanted, IReadOnlyList<LocationSalaryBinding>? previousBindings = null)
     {
         var month = confirmation.EffectiveMonth;
-        RequireRevisionChange(previous, draft, current, wanted);
+        var movingApprovedRevision = SalaryTemplateRevisionStore.IsApprovedVersion(confirmation.DraftVersion);
+        if (!movingApprovedRevision) RequireRevisionChange(previous, draft, current, wanted);
         if (string.IsNullOrEmpty(confirmation.ReviewToken) || confirmation.ReviewToken.Length > 2000)
             throw new InvalidOperationException("Review the employee CTC impact before applying this salary revision.");
         string fingerprint;
@@ -67,6 +78,8 @@ public partial class SettingsRepository
         }
 
         var cutover = await SalaryTemplateRevisionStore.ResolveCutoverAsync(db, tx, clientId, templateId, month);
+        if (movingApprovedRevision)
+            await RequireApprovedMoveAsync(db, tx, clientId, templateId, cutover, confirmation.DraftVersion!);
         await db.QueryAsync<int>("SELECT Id FROM employees WHERE ClientId=@clientId AND IsActive=TRUE ORDER BY Id FOR UPDATE",
             new { clientId }, tx);
         var componentIds = previous.Lines.Concat(draft.Lines)
@@ -82,6 +95,16 @@ public partial class SettingsRepository
             throw new DBConcurrencyException("The employee CTC impact changed. Review the current amounts before applying this revision.");
         await SalaryTemplateRevisionStore.ReplaceAsync(db, tx, clientId, templateId, month, cutover.PreviousEffectiveMonth,
             previous, rows, previousBindings, cutover.EarlierBaseline);
+    }
+
+    private static async Task RequireApprovedMoveAsync(MySqlConnection db, MySqlTransaction tx, int clientId, long templateId,
+        SalaryTemplateRevisionStore.RevisionCutover cutover, string version)
+    {
+        var approved = await SalaryTemplateRevisionStore.ReadLatestApprovedAsync(db, tx, clientId, templateId);
+        if (approved is null || !string.Equals(version, approved.Version, StringComparison.Ordinal))
+            throw new DBConcurrencyException("The approved revision changed. Reopen it and review the CTC impact again.");
+        if (cutover.ReviewBaseline is null)
+            throw new InvalidOperationException($"Choose a payroll month before the approved revision ({approved.EffectiveMonth}).");
     }
 
     private static async Task RequireNoRevisionNeededAsync(MySqlConnection db, MySqlTransaction tx, int clientId, long templateId)

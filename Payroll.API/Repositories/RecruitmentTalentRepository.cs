@@ -155,6 +155,10 @@ WHERE (panel.PanelUserId=@UserId OR interviewRow.DecisionApproverUserId=@UserId)
             ? new List<RecruitmentApplicationScore>()
             : (await db.QueryAsync<RecruitmentApplicationScore>("SELECT * FROM recruitment_application_scores WHERE ApplicationId IN @Ids ORDER BY IsCurrent DESC,ScoredAt DESC", new { Ids = applicationIds })).ToList();
         await HydrateScoresAsync(db, scores);
+        var offers = IsPanelScoped(user) || applicationIds.Length == 0
+            ? new List<RecruitmentOffer>() : (await OfferRowsAsync(db, user, null, applicationIds)).ToList();
+        if (RecruitmentPermissions.Has(user, "recruitment.offer.issue"))
+            await ApplyNativeOfferMailStatesAsync(db, offers);
         return new RecruitmentCandidateDetail
         {
             Candidate = candidate,
@@ -166,7 +170,7 @@ WHERE (panel.PanelUserId=@UserId OR interviewRow.DecisionApproverUserId=@UserId)
             Certifications = await db.QueryAsync<RecruitmentCandidateCertification>("SELECT * FROM recruitment_candidate_certifications WHERE CandidateId=@Id ORDER BY IssueDate DESC", new { Id = id }),
             Scores = scores,
             Interviews = applicationIds.Length == 0 ? [] : await InterviewRowsAsync(db, user, null, applicationIds, IsPanelScoped(user) ? user.Id : null),
-            Offers = IsPanelScoped(user) || applicationIds.Length == 0 ? [] : await OfferRowsAsync(db, user, null, applicationIds),
+            Offers = offers,
             Checklist = IsPanelScoped(user) || applicationIds.Length == 0 ? [] : await db.QueryAsync<RecruitmentCandidateChecklistItem>("SELECT * FROM recruitment_candidate_checklist_items WHERE ApplicationId IN @Ids ORDER BY ApplicationId,Mandatory DESC,DisplayOrder,ChecklistName", new { Ids = applicationIds }),
             Activity = await ActivityForCandidateAsync(db, id, user)
         };
@@ -2084,17 +2088,14 @@ WHERE o.Id=@Id AND (@ClientId IS NULL OR o.ClientId=@ClientId)", new { Id = id, 
         var lockName = OfferDocumentLockName(applicationId.Value);
         if (await db.ExecuteScalarAsync<int>("SELECT GET_LOCK(@Name,10)", new { Name = lockName }) != 1)
             return (null, "This offer is being saved. Try again shortly.");
-        try { return await GenerateOfferLetterCoreAsync(db, offerId, user, ipAddress, userAgent, cancellationToken, finalApprovalInstanceId, renderOnDemand); }
+        try { return await GenerateOfferLetterCoreAsync(db, offerId, user, ipAddress, userAgent, cancellationToken, finalApprovalInstanceId, renderOnDemand, refreshDraftTemplate: true); }
         finally { await db.ExecuteAsync("SELECT RELEASE_LOCK(@Name)", new { Name = lockName }); }
     }
 
     private static string OfferDocumentLockName(long applicationId) => "frevo:offer-document:" + applicationId.ToString(CultureInfo.InvariantCulture);
 
-    private async Task<(RecruitmentOffer? Row, string Error)> GenerateOfferLetterCoreAsync(
-        MySqlConnection db, long offerId, AuthUser user, string ipAddress, string userAgent, CancellationToken cancellationToken,
-        long? finalApprovalInstanceId = null, bool renderOnDemand = false)
-    {
-        var context = await db.QueryFirstOrDefaultAsync<OfferLetterContext>(@"SELECT o.*,a.CandidateId,
+    private static Task<OfferLetterContext?> LetterContextAsync(MySqlConnection db, long offerId, int? clientId, long? templateId = null) =>
+        db.QueryFirstOrDefaultAsync<OfferLetterContext>(@"SELECT o.*,a.CandidateId,
 c.FirstName CandidateFirstName,c.LastName CandidateLastName,TRIM(CONCAT(COALESCE(c.FirstName,''),' ',COALESCE(c.LastName,''))) CandidateName,
  p.PositionTitle,p.PositionCode,p.JobLocation,c.Email CandidateEmail,c.Phone CandidatePhone,COALESCE(client.Name,'') ClientName,
  t.Id TemplateId,t.ClientId TemplateClientId,t.TemplateType,t.TemplateCode,t.SubjectTemplate,t.BodyTemplate,t.IsActive TemplateIsActive
@@ -2103,10 +2104,50 @@ JOIN recruitment_candidate_applications a ON a.Id=o.ApplicationId
 JOIN recruitment_candidates c ON c.Id=a.CandidateId
 JOIN recruitment_open_positions p ON p.Id=a.PositionId
 LEFT JOIN clients client ON client.Id=o.ClientId
-LEFT JOIN recruitment_templates t ON t.Id=o.OfferTemplateId
-WHERE o.Id=@OfferId AND (@ClientId IS NULL OR o.ClientId=@ClientId)", new { OfferId = offerId, user.ClientId });
+LEFT JOIN recruitment_templates t ON t.Id=COALESCE(@TemplateId,o.OfferTemplateId)
+WHERE o.Id=@OfferId AND (@ClientId IS NULL OR o.ClientId=@ClientId)", new { OfferId = offerId, ClientId = clientId, TemplateId = templateId });
+
+    public async Task<(byte[]? Bytes, string Error)> PreviewOfferTemplateAsync(int clientId, long offerId, long templateId,
+        AuthUser user, CancellationToken cancellationToken)
+    {
+        if (user.Id <= 0 || !user.IsActive || user.MustChangePassword || !RecruitmentPermissions.Has(user, "recruitment.offer.issue")
+            || !AllowsListClient(user, clientId)) throw new UnauthorizedAccessException();
+        if (templateId <= 0) return (null, "Select an offer template.");
+        await using var db = Db();
+        await db.OpenAsync(cancellationToken);
+        var context = await LetterContextAsync(db, offerId, clientId, templateId);
+        if (context is null || !await RecruitmentAccessScope.CanAccessApplicationWorkLocationAsync(db, user, context.ApplicationId)
+            || !await RecruitmentPipelineStageAccess.AllowsApplicationAsync(db, context.ApplicationId, user))
+            return (null, "Offer was not found.");
+        if (context.TemplateId != templateId || context.TemplateType != "Offer Letter" || !context.TemplateIsActive
+            || context.TemplateClientId != 0 && context.TemplateClientId != clientId)
+            return (null, "Select an active offer letter template for this client.");
+
+        var (pdf, error) = await RenderOfferLetterAsync(db, context, context.CandidateName.Trim(), cancellationToken, previewOnly: true);
+        return (pdf?.Bytes, error);
+    }
+
+    private async Task<(RecruitmentOffer? Row, string Error)> GenerateOfferLetterCoreAsync(
+        MySqlConnection db, long offerId, AuthUser user, string ipAddress, string userAgent, CancellationToken cancellationToken,
+        long? finalApprovalInstanceId = null, bool renderOnDemand = false, bool refreshDraftTemplate = false)
+    {
+        var context = await LetterContextAsync(db, offerId, user.ClientId);
         if (context is null) return (null, "Offer was not found.");
         if (!await RecruitmentPipelineStageAccess.AllowsApplicationAsync(db, context.ApplicationId, user)) return (null, "Offer was not found in your assigned pipeline stages.");
+        // A manual Generate can follow a template change without an intervening draft save.
+        if (refreshDraftTemplate && !finalApprovalInstanceId.HasValue && context.Status == "Draft" && context.StageOfferConfigurationId.HasValue)
+        {
+            var (policy, policyError) = await PipelineOfferPolicyAsync(db, context.ApplicationId, context.OfferedCtc, context.Currency,
+                offerId, context.StageOfferConfigurationId, context.PipelineStageInstanceId);
+            if (policyError.Length > 0) return (null, policyError);
+            if (policy?.StageOfferConfigurationId != context.StageOfferConfigurationId || policy?.OfferTemplateId is not > 0)
+                return (null, "Check the offer template for this candidate’s pipeline, then save the draft again.");
+            if (policy.OfferTemplateId != context.TemplateId)
+            {
+                context = await LetterContextAsync(db, offerId, context.ClientId, policy.OfferTemplateId);
+                if (context?.Status != "Draft") return (null, "The offer changed. Refresh Offers and review the draft.");
+            }
+        }
         if (!renderOnDemand && context.OfferLetterAttachmentPublicId is Guid currentDocument)
             renderOnDemand = await db.ExecuteScalarAsync<bool>(@"SELECT EXISTS(SELECT 1 FROM entity_attachments
 WHERE public_id=@PublicId AND storage_key LIKE 'generated-final-offer/v1/%')", new { PublicId = currentDocument.ToString("D") });
@@ -2152,6 +2193,19 @@ AND NOT EXISTS(SELECT 1 FROM workflowinstances newer WHERE newer.ResourceType=i.
             || (context.TemplateClientId != 0 && context.TemplateClientId != context.ClientId)))
             return (null, "Select an active Offer Letter template in the current pipeline Offer stage, then save the draft again.");
 
+        var (pdf, error) = await RenderOfferLetterAsync(db, context, displayName, cancellationToken, false,
+            renderOnDemand, finalApproval, finalOfferRevisionNote);
+        if (pdf is null) return (null, error);
+        return await StoreOfferLetterAsync(db, context, pdf, finalApproval, user, ipAddress, userAgent, cancellationToken);
+    }
+
+    private sealed record RenderedOfferLetter(byte[] Bytes, FinalOfferRenderSnapshot? Snapshot);
+
+    private async Task<(RenderedOfferLetter? Pdf, string Error)> RenderOfferLetterAsync(MySqlConnection db, OfferLetterContext context,
+        string displayName, CancellationToken cancellationToken, bool previewOnly, bool renderOnDemand = false,
+        FinalOfferApproval? finalApproval = null, string? finalOfferRevisionNote = null)
+    {
+        var branded = context.BodyTemplate.Contains(BrandedOfferPdfService.Marker, StringComparison.Ordinal);
         var culture = CultureInfo.GetCultureInfo("en-IN");
         var organization = await db.QueryFirstOrDefaultAsync<Organization>("SELECT * FROM organizations ORDER BY Id LIMIT 1");
         var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
@@ -2182,7 +2236,9 @@ AND NOT EXISTS(SELECT 1 FROM workflowinstances newer WHERE newer.ResourceType=i.
         string renderError;
         FinalOfferRenderSnapshot? snapshot = null;
         var salaryBreakdown = (await ReadQuickOfferSalaryAsync(db, context.Id, context.OfferedCtc))?.Lines;
-        if (finalApproval is null && context.TemplateCode == IrctcQuickOfferContract.TemplateCode
+        if (finalApproval is null && (context.TemplateCode == IrctcQuickOfferContract.TemplateCode
+            || context.TemplateCode == DefaultRecruitmentOfferTemplate.Code && context.BodyTemplate.Contains("Your Total Emolument ", StringComparison.OrdinalIgnoreCase)
+                && await IrctcQuickOfferContract.FindReplacementAsync(db, context.ClientId) is not null)
             && await RecruitmentQuickPipelinePolicy.IsSeededAsync(db, context.ApplicationId))
         {
             var detailsJson = await db.ExecuteScalarAsync<string?>(@"
@@ -2206,14 +2262,18 @@ WHERE a.Id=@ApplicationId AND p.PositionCode NOT LIKE @IntakeCode",
             values["workState"] = workState ?? "";
             values["branch"] = details.GetValueOrDefault(IrctcQuickOfferContract.RegionalOffice) ?? "";
             var contract = IrctcQuickOfferContract.AnnualCtcLayout(context.BodyTemplate);
-            LayoutDocumentPdfService.PrepareValues(LayoutDocumentPdfService.Parse(contract), values, true, out var missing);
+            if (previewOnly)
+                IrctcQuickOfferContract.MarkMissingPreviewDetails(values);
+            LayoutDocumentPdfService.PrepareValues(LayoutDocumentPdfService.Parse(contract), values, false, out var missing);
             if (missing.Count > 0) return (null, "Complete these IRCTC offer details: " + string.Join(", ", missing) + ".");
             var logoData = organization?.LogoDataUrl ?? "";
             if (!logoData.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase) || !logoData.Contains(";base64,", StringComparison.Ordinal))
                 return (null, "Upload the organization logo before generating the IRCTC contract.");
             var logo = Convert.FromBase64String(logoData[(logoData.IndexOf(',') + 1)..]);
-            (bytes, renderError) = new LayoutDocumentPdfService().Create(contract, values, logo, draft: false, salaryBreakdown: salaryBreakdown);
-            snapshot = FinalOfferRenderSnapshot.ForTemplate(context.SubjectTemplate, contract, values, logo, salaryBreakdown, issuedLayout: true);
+            (bytes, renderError) = new LayoutDocumentPdfService().Create(contract, values, logo, draft: previewOnly, salaryBreakdown: salaryBreakdown);
+            if (!previewOnly && bytes is not null)
+                snapshot = FinalOfferRenderSnapshot.ForTemplate(context.SubjectTemplate, contract, values, logo, salaryBreakdown,
+                    issuedLayout: true, issuedPdf: bytes);
         }
         else if (branded)
         {
@@ -2227,7 +2287,7 @@ WHERE a.Id=@ApplicationId AND p.PositionCode NOT LIKE @IntakeCode",
             if (!logo.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase) || !logo.Contains(";base64,"))
                 return (null, "Upload the organization's PNG or JPEG logo before generating the branded offer letter.");
             byte[]? signature = null;
-            if (context.Status == "Approved" || finalApproval is not null)
+            if (!previewOnly && (context.Status == "Approved" || finalApproval is not null))
             {
                 var authorizedUserId = configuration.GetValue<int>("OfferSigning:Uidai:FinalApproverUserId");
                 var authorizedClientId = configuration.GetValue<int>("OfferSigning:Uidai:ClientId");
@@ -2268,7 +2328,7 @@ AND NOT EXISTS (SELECT 1 FROM workflowstages later WHERE later.WorkflowId=instan
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
-                logger.LogError(exception, "Branded offer PDF generation failed for offer {OfferId}.", offerId);
+                logger.LogError(exception, "Branded offer PDF generation failed for offer {OfferId}.", context.Id);
                 return (null, "The branded offer could not be rendered. Check the organization logo and private signing asset.");
             }
         }
@@ -2279,10 +2339,17 @@ AND NOT EXISTS (SELECT 1 FROM workflowstages later WHERE later.WorkflowId=instan
             { try { layoutLogo = Convert.FromBase64String(logo[(logo.IndexOf(',') + 1)..]); } catch (FormatException) { } }
             (bytes, renderError) = templatePdf.Create(context.SubjectTemplate, context.BodyTemplate, values, layoutLogo, salaryBreakdown);
             if (bytes is not null && renderOnDemand)
-                snapshot = FinalOfferRenderSnapshot.ForTemplate(context.SubjectTemplate, context.BodyTemplate, values, layoutLogo, salaryBreakdown);
+                snapshot = FinalOfferRenderSnapshot.ForTemplate(context.SubjectTemplate, context.BodyTemplate, values, layoutLogo,
+                    salaryBreakdown, issuedPdf: LayoutDocumentPdfService.IsLayout(context.BodyTemplate) ? bytes : null);
         }
-        if (bytes is null) return (null, renderError);
+        return bytes is null ? (null, renderError) : (new RenderedOfferLetter(bytes, snapshot), "");
+    }
 
+    private async Task<(RecruitmentOffer? Row, string Error)> StoreOfferLetterAsync(MySqlConnection db, OfferLetterContext context,
+        RenderedOfferLetter pdf, FinalOfferApproval? finalApproval, AuthUser user, string ipAddress, string userAgent, CancellationToken cancellationToken)
+    {
+        var (bytes, snapshot) = pdf;
+        var offerId = context.Id;
         var fieldConfigurationId = await db.ExecuteScalarAsync<long?>(@"SELECT field.id
 FROM attachment_field_configurations field
 JOIN attachment_attributes attribute ON attribute.id=field.attachment_attribute_id
@@ -2342,8 +2409,8 @@ AND NOT EXISTS(SELECT 1 FROM workflowinstances newer WHERE newer.ResourceType=i.
         }
 
         var linked = await db.ExecuteAsync(@"UPDATE recruitment_offers
-SET OfferLetterAttachmentPublicId=@PublicId,UpdatedAt=UTC_TIMESTAMP()
-WHERE Id=@Id AND Status=@ExpectedStatus AND WorkflowInstanceId <=> @WorkflowInstanceId", new { Id = context.Id, PublicId = upload.Attachment.PublicId.ToString(), ExpectedStatus = context.Status, context.WorkflowInstanceId });
+SET OfferLetterAttachmentPublicId=@PublicId,OfferTemplateId=@TemplateId,UpdatedAt=UTC_TIMESTAMP()
+WHERE Id=@Id AND Status=@ExpectedStatus AND WorkflowInstanceId <=> @WorkflowInstanceId", new { Id = context.Id, PublicId = upload.Attachment.PublicId.ToString(), context.TemplateId, ExpectedStatus = context.Status, context.WorkflowInstanceId });
         if (linked == 0)
         {
             await attachments.DeleteAsync(upload.Attachment.PublicId, user, ipAddress, userAgent);
@@ -2416,6 +2483,8 @@ WHERE hiringCase.PositionId=@PositionId AND hiringCase.ClientId=@ClientId AND hi
         }
         var (pipelineOfferPolicy, policyError) = await PipelineOfferPolicyAsync(db, request.ApplicationId, request.OfferedCtc, request.Currency, request.Id > 0 ? request.Id : null, existingOffer?.StageOfferConfigurationId, existingOffer?.PipelineStageInstanceId);
         if (!string.IsNullOrWhiteSpace(policyError)) return (null, policyError);
+        if (request.ExpectedOfferTemplateId.HasValue && request.ExpectedOfferTemplateId != pipelineOfferPolicy?.OfferTemplateId)
+            return (null, "This candidate’s pipeline uses a different offer template. Refresh Offers and check the template before saving.");
         if (existingOffer?.StageOfferConfigurationId is > 0 && pipelineOfferPolicy is null)
             return (null, "The pipeline offer configuration used by this offer is no longer available. Restore the published pipeline configuration before editing it.");
         var today = DateTime.Today;
@@ -2569,9 +2638,8 @@ OfferLetterAttachmentPublicId=@Attachment,Remarks=@Remarks,UpdatedAt=UTC_TIMESTA
             if (offer.StageOfferConfigurationId.HasValue && resolvedPolicy is null)
                 return (null, "The pipeline offer configuration used by this offer is no longer available. Restore the published pipeline configuration before release.");
             pipelineOfferPolicy = resolvedPolicy;
-            if (pipelineOfferPolicy is not null && offer.OfferTemplateId != pipelineOfferPolicy.OfferTemplateId
-                && await IrctcQuickOfferContract.FindReplacementAsync(db, offer.ClientId, offer.OfferTemplateId) == pipelineOfferPolicy.OfferTemplateId)
-                return (null, "Save the offer draft again to generate the IRCTC contract before releasing.");
+            if (pipelineOfferPolicy is not null && offer.OfferTemplateId != pipelineOfferPolicy.OfferTemplateId)
+                return (null, "The offer template changed. Review a new draft before releasing this letter.");
             if (pipelineOfferPolicy is { VarianceExceeded: true, RequireApprovalWhenVarianceExceeded: false })
                 return (null, "The offer exceeds the allowed budget. Reduce the CTC or configure a budget-variance approval workflow before release.");
             if (offer.Status == "Approved" && pipelineOfferPolicy is { VarianceExceeded: true }
@@ -5598,6 +5666,8 @@ CREATE TABLE IF NOT EXISTS person_activity_events (
     private sealed class OfferLetterContext
     {
         public long Id { get; set; }
+        public long? StageOfferConfigurationId { get; set; }
+        public long? PipelineStageInstanceId { get; set; }
         public long ApplicationId { get; set; }
         public int ClientId { get; set; }
         public long CandidateId { get; set; }

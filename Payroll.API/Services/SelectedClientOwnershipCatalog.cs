@@ -62,6 +62,8 @@ public static class SelectedClientOwnershipCatalog
         new("/api/recruitment/interviews/scheduling-context", "application"),
         new("/api/recruitment/interviews", "interview"), new("/api/recruitment/internal-interviews", "interview"),
         new("/api/recruitment/offers", "offer"), new("/api/recruitment/quick/offers", "offer"), new("/api/recruitment/work-orders", "work-order"),
+        new("/api/recruitment/offers/current/offer", "offer"), new("/api/recruitment/offers/current/roster", "document-roster"),
+        new("/api/ess/profile/offer-letters/offer", "offer"), new("/api/ess/profile/offer-letters/roster", "document-roster"),
         new("/api/recruitment/hiring-cases", "hiring-case"),
         new("/api/recruitment/process-documents", "process-document"),
         new("/api/recruitment/profile-submission-batches", "profile-batch"),
@@ -112,7 +114,7 @@ public static class SelectedClientOwnershipCatalog
         if (Under(path, "/api/recruitment-orchestration/applications")) AddNested("transitions", "pipeline-transition");
         if (Under(path, "/api/employees")) AddNested("dynamic-fields", "form-field");
         if (Under(path, "/api/clients")) AddNested("pf-policy-versions", "pf-policy-version");
-        if (Regex.IsMatch(path, @"^/api/clients/\d+/salary-templates/\d+(/(deletion-preview|editable-mappings|unlink|draft|ctc-impact))?$"))
+        if (Regex.IsMatch(path, @"^/api/clients/\d+/salary-templates/\d+(/(deletion-preview|editable-mappings|unlink|draft|ctc-impact|revision-date))?$"))
             AddNested("salary-templates", "salary-structure", allowGlobal: path.EndsWith("/deletion-preview", StringComparison.Ordinal)
                 || path.EndsWith("/editable-mappings", StringComparison.Ordinal));
         return result.Distinct().ToArray();

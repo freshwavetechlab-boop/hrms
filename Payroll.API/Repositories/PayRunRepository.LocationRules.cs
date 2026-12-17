@@ -292,9 +292,20 @@ public partial class PayRunRepository
         if(request.Snapshot is not {Components:not null,Lines:not null})throw new InvalidOperationException("Provide the selected client's template draft.");
         await using var db = CreateConnection(); await db.OpenAsync(token);
         await using var tx = await db.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, isReadOnly: true, token);
-        var setupJson = await PayrollDataTableStore.GetSetupJsonAsync(db, tx);
+        var setupJson = await PayrollDataTableStore.GetSetupJsonAsync(db, tx, request.ClientId, basicPayPreview ? request.PayPeriod : null);
         var savedSetup = ReadPayrollSetup(setupJson);
         var rules = SimulationLocationRules(await LocationSalaryRulesRepository.ReadAsync(db, tx, request.ClientId), request);
+        if (basicPayPreview)
+        {
+            UseEffectiveBasicPayTemplate(request, setupJson);
+            var prior = (await SalaryTemplateRevisionStore.ReadPriorTemplatesAsync(db, tx, request.ClientId, request.PayPeriod))
+                .FirstOrDefault(version => version.TemplateId.ToString(CultureInfo.InvariantCulture) == request.TemplateId);
+            if (prior is not null)
+            {
+                rules.Bindings.RemoveAll(binding => binding.TemplateId == request.TemplateId);
+                rules.Bindings.AddRange(prior.PreviousBindings);
+            }
+        }
         request.LocationOperandTokens = await LocationSalaryRulesRepository.ReadDeclaredOperandsAsync(db, tx, request.ClientId,
             request.Snapshot?.Components.Select(c=>new PayrollCatalogueComponent(c.Id,c.Code,c.Code,c.Active)).ToArray() ?? []);
         var selectedLocations = request.LocationInputs?.Select(row => row.WorkLocationId).ToArray() ?? (request.WorkLocationId is > 0 ? [request.WorkLocationId.Value] : []);

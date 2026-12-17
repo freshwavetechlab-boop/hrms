@@ -18,10 +18,34 @@ public partial class PayRunRepository
         var structures=setup.Structures.Where(s=>s.Active&&s.ClientId.Split([';',',','|']).Any(v=>v.Split(':')[0].Trim()==clientId.ToString(CultureInfo.InvariantCulture))).Take(101).ToList();
         if(structures.Count>100)throw new InvalidOperationException("This client has more than 100 active templates. Review a narrower template catalogue before simulation.");
         var result=structures.Select(s=>{
-            var components=setup.Components.Where(c=>s.Lines.Any(l=>l.ComponentId==c.Id)).Select(c=>new PayrollReviewComponent(c.Id,c.Code,c.Category,c.ComponentRole,c.StatutoryType,c.CalculationType,c.Value,c.Formula,c.BaseComponent,c.ProRata,c.Taxable,c.Active,c.Priority,c.PayType)).ToList();
-            var snapshot=new PayrollReviewSnapshot("Template",clientId,"",NumberFrom(s.AnnualCtc),components,s.Lines.Select(l=>new PayrollReviewLine(l.ComponentId,l.Value,l.Formula,l.CalculationType,l.BaseComponent,l.ProRataOverride)).ToList());
+            var snapshot=TemplateSimulationSnapshot(clientId, setup.Components, s);
             return new {id=s.Id,snapshotHash=PayrollAdvisorService.Hash(snapshot),snapshot};
         }).ToList();
         await tx.CommitAsync(token);return result;
+    }
+
+    private static PayrollReviewSnapshot TemplateSimulationSnapshot(int clientId, List<PayrollComponent> components,
+        SalaryStructureSetup structure, bool useRounding = false) =>
+        new("Template", clientId, "", NumberFrom(structure.AnnualCtc),
+            components.Where(c => structure.Lines.Any(l => l.ComponentId == c.Id)).Select(c =>
+                new PayrollReviewComponent(c.Id, c.Code, c.Category, c.ComponentRole, c.StatutoryType, c.CalculationType,
+                    c.Value, c.Formula, c.BaseComponent, c.ProRata, c.Taxable, c.Active, c.Priority, c.PayType)).ToList(),
+            structure.Lines.Select(l => new PayrollReviewLine(l.ComponentId, l.Value, l.Formula, l.CalculationType,
+                l.BaseComponent, l.ProRataOverride, useRounding ? l.RoundingMode : null)).ToList());
+
+    internal static void UseEffectiveBasicPayTemplate(PayrollSimulationRequest request, string setupJson)
+    {
+        var setup = ReadPayrollSetup(setupJson);
+        var client = request.ClientId.ToString(CultureInfo.InvariantCulture);
+        var template = setup.Structures.SingleOrDefault(s => s.Id == request.TemplateId
+            && (IsSharedSalaryTemplate(s) || s.ClientId.Split([';', ',', '|']).Any(v => v.Split(':')[0].Trim() == client)));
+        if (template is not { Active: true })
+            throw new InvalidOperationException("The salary template is not active for the selected payroll month.");
+        request.Snapshot = TemplateSimulationSnapshot(request.ClientId, setup.Components, template, useRounding: true);
+        if (request.AmountOverrides is { Count: > 0 } overrides)
+        {
+            var ids = template.Lines.Select(line => line.ComponentId).ToHashSet(StringComparer.Ordinal);
+            request.AmountOverrides = overrides.Where(entry => ids.Contains(entry.Key)).ToDictionary();
+        }
     }
 }

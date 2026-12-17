@@ -10,7 +10,7 @@ import type { RecruitmentApplicationListRow, RecruitmentOffer, Setup } from '../
 import { calculateSalaryDetails } from '../../utils/salary'
 import { scopeSalaryTemplates } from '../../utils/salaryTemplateContext'
 import OfferDocumentRequestFields from '../OfferDocumentRequestFields'
-import OfferLetterPreview from '../OfferLetterPreview'
+import { NativeOfferPreview } from '../OfferLetterPreview'
 import RecruitmentMailConversation from '../RecruitmentMailConversation'
 import RecruitmentQEditorDrawer from './RecruitmentQEditorDrawer'
 import RecruitmentQOfferDeliveryPreview, { type OfferDeliveryPreviewSettings } from './RecruitmentQOfferDeliveryPreview'
@@ -18,7 +18,7 @@ import { draftNeedsOfferTemplate, type OfferTemplateMapping } from './Recruitmen
 
 const options = { toast: false as const, loader: false, timeoutMs: 120_000 }
 type Terms = { ctc?: number; joining?: string }
-type DeliveryResult = { applicationId: number; name: string; email?: string; state: string; documentId?: string; number?: string; offerId?: number }
+type DeliveryResult = { applicationId: number; name: string; email?: string; state: string; offer?: RecruitmentOffer; offerId?: number }
 const dateFormat = 'DD-MM-YYYY'
 
 export default function RecruitmentQBulkOffers({ clientId, offers, canManage, canIssue, templateMapping, onClose, onChanged, onBusy }: {
@@ -128,7 +128,7 @@ export default function RecruitmentQBulkOffers({ clientId, offers, canManage, ca
           if (offer && ['Send failed', 'Failed'].includes(offer.offerMailState || '')) {
             const retry = await postJson(`/api/recruitment/quick/offers/${offer.id}/retry-email?clientId=${clientId}`, {}, null as { status: string } | null, options)
             if (!retry.ok) throw new Error(retry.error || 'Could not retry the failed email.')
-            next.push({ ...entry, state: 'Queued', documentId: offer.offerLetterAttachmentPublicId || undefined, number: offer.offerNumber, offerId: offer.id })
+            next.push({ ...entry, state: 'Queued', offer, offerId: offer.id })
             if (next.length % 5 === 0) setResults([...next])
             continue
           }
@@ -143,6 +143,7 @@ export default function RecruitmentQBulkOffers({ clientId, offers, canManage, ca
             || offer.proposedJoiningDate?.slice(0, 10) !== values.joining || draftNeedsOfferTemplate(offer, templateMapping))) {
             const saved = await saveQuickOffer({
               id: offer?.id ?? 0, applicationId: row.id, offeredCtc: values.ctc, proposedJoiningDate: values.joining,
+              expectedOfferTemplateId: templateMapping?.templateId,
               currency: offer?.currency ?? 'INR', remarks: offer?.remarks, expiryDate: offer?.expiryDate,
               offerLetterAttachmentPublicId: salaryEdited ? undefined : offer?.offerLetterAttachmentPublicId,
               quickSalaryTemplateId: template ? Number(template.id) : salaryEdited ? 0 : undefined, quickSalaryAmounts: salaryAmounts,
@@ -150,6 +151,8 @@ export default function RecruitmentQBulkOffers({ clientId, offers, canManage, ca
             if (!saved.ok || !saved.data) throw new Error(saved.error || 'Offer draft could not be saved.')
             offer = saved.data
           }
+          if (templateMapping && offer.offerTemplateId !== templateMapping.templateId)
+            throw new Error('This offer uses a different template. Check the draft before sending.')
           const intent = await getOfferReleaseIntent(offer.id)
           if (!intent.ok || !intent.data) throw new Error(intent.error || 'Could not check the offer approval policy.')
           if (!intent.data.requiresApproval && !/^[^\s@<>;,]+@[^\s@<>;,]+\.[^\s@<>;,]+$/.test(intent.data.candidateEmail.trim()))
@@ -168,8 +171,7 @@ export default function RecruitmentQBulkOffers({ clientId, offers, canManage, ca
           if (!released.ok || !released.data) throw new Error(released.error || 'Could not confirm offer release.')
           offer = released.data
           entry.state = offer.status === 'Pending Approval' ? 'Pending approval' : offer.offerMailState || 'Released · Check email status'
-          entry.documentId = offer.lastSentOfferDocumentPublicId || offer.offerLetterAttachmentPublicId || undefined
-          entry.number = offer.offerNumber
+          entry.offer = offer
           entry.offerId = offer.status === 'Pending Candidate' ? offer.id : undefined
         } catch (cause) {
           entry.state = cause instanceof Error ? cause.message : 'Could not process this offer.'
@@ -229,7 +231,11 @@ export default function RecruitmentQBulkOffers({ clientId, offers, canManage, ca
           }) }}
         columns={[
           { title: 'Candidate', render: (_, row) => <><strong>{row.candidateName}</strong><div>{row.positionTitle}</div></> },
-          { title: 'Template', render: (_, row) => active.get(row.id)?.offerTemplateName || 'Pipeline template' },
+          { title: 'Template', render: (_, row) => {
+            const offer = active.get(row.id)
+            return (!offer || draftNeedsOfferTemplate(offer, templateMapping)) && templateMapping
+              ? templateMapping.templateName : offer?.offerTemplateName || 'Pipeline template'
+          } },
           { title: 'Approved annual CTC', render: (_, row) => <InputNumber min={1} value={effective(row).ctc}
             disabled={busy || !canManage || Boolean(active.get(row.id) && active.get(row.id)?.status !== 'Draft')}
             aria-label={`Approved annual CTC for ${row.candidateName}`}
@@ -252,7 +258,7 @@ export default function RecruitmentQBulkOffers({ clientId, offers, canManage, ca
       {results.length > 0 && <Table size="small" rowKey="applicationId" dataSource={results} pagination={{ pageSize: 10, hideOnSinglePage: true }}
         columns={[{ title: 'Candidate', dataIndex: 'name' }, { title: 'Recipient', dataIndex: 'email' }, { title: 'Result', dataIndex: 'state' },
           { title: 'Actions', render: (_, entry) => <Space wrap>
-            {entry.documentId && <OfferLetterPreview publicId={entry.documentId} title={entry.number || entry.name} downloadInPreview />}
+            {entry.offer && <NativeOfferPreview row={entry.offer} />}
             {entry.offerId && <Button size="small" onClick={() => setMailbox(entry)}>Open mailbox</Button>}
           </Space> }]} />}
     </Space>

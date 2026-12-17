@@ -6,7 +6,7 @@ function openChannel() {
   try { return new BroadcastChannel(eventName) } catch { return null }
 }
 
-type MasterChange = { reportingManagersChanged?: boolean; testPayrollRemoved?: boolean; payrollEligibilityChanged?: boolean; pfApplicabilityChanged?: boolean }
+type MasterChange = { reportingManagersChanged?: boolean; testPayrollRemoved?: boolean; payrollEligibilityChanged?: boolean; pfApplicabilityChanged?: boolean; salaryTemplateRevisionChanged?: boolean }
 
 export function notifyEmployeeMasterSaved(clientId: number, detail: boolean | MasterChange = false) {
   const change = typeof detail === 'object' ? { ...detail, clientId } : detail ? { clientId, testPayrollRemoved: true } : clientId

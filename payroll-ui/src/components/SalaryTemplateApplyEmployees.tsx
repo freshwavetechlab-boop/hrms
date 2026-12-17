@@ -88,7 +88,7 @@ export default function SalaryTemplateApplyEmployees({ clientId, clientName, tem
       },
       onApply: async approval => {
         await revision.onApply(approval)
-        notifyEmployeeMasterSaved(clientId)
+        notifyEmployeeMasterSaved(clientId, { salaryTemplateRevisionChanged: true })
       },
     } : undefined} />
 }

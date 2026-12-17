@@ -58,7 +58,7 @@ function mount(clientId = 42, options = {}) {
   const actualDirectory = load(directory.getText(ast), componentDependencies, 'EmployeeDirectory')
   const render = (selectedClient = clientId) => {
     stateIndex = 0; refIndex = 0
-    tree = actualDirectory({ clientFilter: selectedClient, clients: [{ id: 42, name: 'Synthetic' }], clientScopeOptions: [], locations: [], employees, fieldExchange: { fields: [], values: {} }, onDownloadTemplate, onExcelExport: fullExport, onApplySalaryRevision: options.onApplySalaryRevision })
+    tree = actualDirectory({ clientFilter: selectedClient, clients: [{ id: 42, name: 'Synthetic' }], clientScopeOptions: [], locations: [], employees, fieldExchange: { fields: [], values: {} }, onDownloadTemplate, onExcelExport: fullExport, onBulkTool: options.onBulkTool })
   }
   render()
   const find = predicate => walk(predicate, tree)[0]
@@ -67,13 +67,13 @@ function mount(clientId = 42, options = {}) {
     bulkMenu: walk((_, node) => node.type === 'Dropdown', tree)[0].menu, fullExport }
 }
 
-test('Bulk tools shows Apply revision only when the client-scoped review action is available', () => {
-  assert.ok(!mount().bulkMenu.items.some(item => item.key === 'apply-revision'))
-  let opened = 0
-  const { bulkMenu } = mount(42, { onApplySalaryRevision: () => { opened++ } })
-  assert.equal(bulkMenu.items.find(item => item.key === 'apply-revision').label, 'Apply revision')
-  bulkMenu.onClick({ key: 'apply-revision' })
-  assert.equal(opened, 1)
+test('Bulk tools has one entry point for salary template assignment and revision', () => {
+  const opened = []
+  const { bulkMenu } = mount(42, { onBulkTool: action => opened.push(action) })
+  assert.equal(bulkMenu.items.find(item => item.key === 'assign').label, 'Bulk assign salary template')
+  assert.ok(!bulkMenu.items.some(item => item.key === 'apply-revision'))
+  bulkMenu.onClick({ key: 'assign' })
+  assert.deepEqual(opened, ['assign'])
 })
 
 test('Excel template is available from Bulk tools and downloads a blank insert workbook', async () => {

@@ -10,6 +10,18 @@ export type OfferListRecord = Omit<RecruitmentOffer, 'id'> & {
   sentOfferPay?: RosterOfferPay | null
 }
 
+// Only issued letters have a current server-side version. Drafts and sent-mail
+// history have their own preview paths and must never replace this result.
+const issuedStatuses = new Set(['Pending Candidate', 'Released', 'Accepted', 'Negotiation', 'Expired', 'Rejected'])
+export function issuedOfferPdfPath(row: RecruitmentOffer | DocumentRosterRow) {
+  if ('status' in row) {
+    if (!issuedStatuses.has(row.status) || !(row.offerLetterAttachmentPublicId || row.finalOfferLetterAttachmentPublicId || row.previousFinalOfferLetterAttachmentPublicId)) return
+    return `/api/recruitment/offers/current/Offer/${row.id}/pdf?clientId=${row.clientId}` as const
+  }
+  if (row.releasedAt || row.lastSentOfferReleaseId)
+    return `/api/recruitment/offers/current/Roster/${row.id}/pdf?clientId=${row.clientId}` as const
+}
+
 // Keep the two ID namespaces separate. A roster release is not a pipeline
 // offer and must never be submitted to a native offer mutation endpoint.
 export function allRecruitmentOffers(offers: RecruitmentOffer[], joining: RecruitmentJoiningCandidate[], clientId: number, roster: DocumentRosterRow[] = []): OfferListRecord[] {

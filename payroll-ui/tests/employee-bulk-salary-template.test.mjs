@@ -161,6 +161,7 @@ test('scoped salary-template navigation overrides an old preference once, respec
 test('bulk salary assignment reviews only the selected location employees and refreshes a stale review', async () => {
   const scope = pure(path.join(src, 'utils/employeeLocationScope.ts'))
   const templates = pure(path.join(src, 'utils/employeeSalaryTemplate.ts'))
+  const templateContext = pure(path.join(src, 'utils/salaryTemplateContext.ts'))
   const employees = [
     { id: 1, clientId: 7, isActive: true, workLocationId: 71 },
     { id: 2, clientId: 7, isActive: true, workLocationId: 72 },
@@ -187,11 +188,13 @@ test('bulk salary assignment reviews only the selected location employees and re
     if (name === 'antd') return { Alert: 'Alert', Button: 'Button', Checkbox: 'Checkbox', Modal: 'Modal', Select: 'Select', Space: 'Space' }
     if (name === '../utils/employeeLocationScope') return scope
     if (name === '../utils/employeeSalaryTemplate') return templates
+    if (name === '../utils/salaryTemplateContext') return templateContext
+    if (name === './SalaryTemplateRevisionBadge') return { default: 'SalaryTemplateRevisionBadge' }
     return { default: 'EmployeeLocationScopePicker' }
   })
   const props = {
     clientId: 7, clientName: 'Synthetic client', employees, locations, initialTemplateId: '101',
-    templates: [template(), { ...template(), id: 102, name: 'Second salary template' }],
+    templates: [{ ...template(), id: 101 }, { ...template(), id: 102, name: 'Second salary template' }],
     loading: false, filtered: false, canRemoveTestPayroll: true, onCancel() {},
     async onAssign(request) {
       requests.push(request)
@@ -208,6 +211,7 @@ test('bulk salary assignment reviews only the selected location employees and re
   const picker = view => walk(view, p => p.scope && p.locations === locations && typeof p.onChange === 'function')[0]
   const main = view => walk(view, p => p.type === 'primary')[0]
   let view = render()
+  assert.ok(walk(view, p => p.clientId === 7 && p.templateId === 101).length)
   assert.match(text(main(view).children), /Assign template \(3\)/)
   picker(view).onChange({ state: 'delhi', locationIds: [71], employeeIds: [] })
   view = render()
@@ -232,6 +236,7 @@ test('bulk salary assignment reviews only the selected location employees and re
   walk(view.props.footer, p => text(p.children) === 'Edit selection')[0].onClick()
   view = render(refreshed)
   walk(view, p => p.id === 'bulk-assignment-template')[0].onChange('102')
+  assert.ok(walk(render(refreshed), p => p.clientId === 7 && p.templateId === 102).length)
   walk(view, p => text(p.children) === 'Remove old test payroll (including paid)')[0].onChange({ target: { checked: true } })
   main(render(refreshed)).onClick()
   await Promise.resolve()

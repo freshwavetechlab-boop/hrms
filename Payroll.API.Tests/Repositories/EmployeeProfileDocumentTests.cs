@@ -44,6 +44,26 @@ public sealed class EmployeeProfileDocumentTests
     }
 
     [Fact]
+    public void Custom_joining_and_profile_fields_share_one_tile_alongside_the_uploaded_offer()
+    {
+        var joining = Field(1, "SITE_MEDICAL_FITNESS"); joining.IsRequired = true;
+        var profile = Field(2, "SITE_MEDICAL_FITNESS", employee: true);
+        profile.AttachmentAttributeId = joining.AttachmentAttributeId;
+        var offer = Field(3, "OFFER_LETTER");
+        var medical = File(1, "CANDIDATE", 901); Complete(medical);
+        var signed = File(3, "CANDIDATE", 901); Complete(signed);
+        var generated = File(3, "CANDIDATE", 901);
+
+        var result = Build([joining, profile, offer], [medical, signed, generated], linked: [901], hasRequest: true);
+
+        Assert.Equal(new long[] { 2, 3 }, result.Configurations.Select(field => field.Id));
+        Assert.True(result.Configurations.Single(field => field.Id == profile.Id).IsRequired);
+        Assert.DoesNotContain(result.Attachments, file => file.PublicId == generated.PublicId);
+        Assert.Equal(profile.Id, result.Attachments.Single(file => file.PublicId == medical.PublicId).DisplayFieldConfigurationId);
+        Assert.True(result.Attachments.Single(file => file.PublicId == signed.PublicId).ReadOnly);
+    }
+
+    [Fact]
     public void Linked_offer_files_keep_original_identity_and_map_aliases_to_one_tile()
     {
         var global = Field(1, "AADHAAR_CARD", employee: true);

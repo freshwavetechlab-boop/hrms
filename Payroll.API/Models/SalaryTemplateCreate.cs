@@ -47,8 +47,17 @@ public sealed class SalaryTemplateCtcImpactRequest
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record SalaryTemplateRevisionConfirmation(string EffectiveMonth, string ReviewToken, string? DraftVersion = null);
 
-public sealed record SalaryTemplateSavedDraft(JsonObject? Template, string? Version, JsonObject Expected, bool Saved = false);
+public sealed record SalaryTemplateSavedDraft(JsonObject? Template, string? Version, JsonObject Expected, bool Saved = false, string? ApprovedEffectiveMonth = null);
 public sealed record SalaryTemplateDraftOption(long Id, string Name);
+
+public sealed record SalaryTemplateRevisionDate(string? EffectiveMonth, string? Version, bool Pending);
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class SalaryTemplateRevisionDateChange
+{
+    public required string? EffectiveMonth { get; init; }
+    public required string? ExpectedVersion { get; init; }
+}
 
 public sealed record SalaryTemplateCtcImpactRow(int EmployeeId, string EmployeeCode, string EmployeeName,
     decimal? OldCtc, decimal NewCtc, decimal? OldNet, decimal NewNet);

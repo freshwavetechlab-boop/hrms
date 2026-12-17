@@ -12,6 +12,7 @@ internal static class SalaryTemplateRevisionStore
 {
     private const string Prefix = "salary.revision:";
     private const string PendingPrefix = "salary.revision.pending:";
+    private const string ApprovedVersionPrefix = "approved:";
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     private sealed record EmployeeImpact(decimal? OldCtc, decimal NewCtc, decimal? OldNet, decimal NewNet);
@@ -20,6 +21,7 @@ internal static class SalaryTemplateRevisionStore
     internal sealed record PriorTemplate(long TemplateId, SalaryTemplateCreateRequest Previous,
         IReadOnlyList<LocationSalaryBinding> PreviousBindings, string? PreviousEffectiveMonth = null);
     internal sealed record RevisionCutover(string? PreviousEffectiveMonth, PriorTemplate? ReviewBaseline = null, PriorTemplate? EarlierBaseline = null);
+    internal sealed record ApprovedCutover(string EffectiveMonth, string Version, string Snapshot);
     internal sealed record PendingTemplate(long TemplateId, string Version, SalaryTemplateCreateRequest Previous,
         IReadOnlyList<LocationSalaryBinding> PreviousBindings);
     private sealed record ImpactRecord(long Id, int ClientId, string EffectiveMonth, long TemplateId, string TemplateName,
@@ -58,12 +60,26 @@ internal static class SalaryTemplateRevisionStore
         db.ExecuteAsync("DELETE FROM modulesettings WHERE client_id=@clientId AND ModuleCode=@code",
             new { clientId, code = PendingKey(clientId, templateId) }, tx);
 
-    internal static async Task<IReadOnlyList<long>> ListPendingTemplateIdsAsync(MySqlConnection db, int clientId,
+    internal static async Task<IReadOnlyList<long>> ListReviewableTemplateIdsAsync(MySqlConnection db, int clientId,
         MySqlTransaction? tx = null) =>
         (await db.QueryAsync<long>("""
-            SELECT CAST(SUBSTRING_INDEX(ModuleCode,':',-1) AS SIGNED) FROM modulesettings
-            WHERE client_id=@clientId AND IsEnabled=TRUE AND ModuleCode LIKE @pattern
-            """, new { clientId, pattern = PendingPrefix + "%" }, tx)).ToArray();
+            SELECT DISTINCT CAST(CASE WHEN ModuleCode LIKE @pending
+                THEN SUBSTRING_INDEX(ModuleCode,':',-1)
+                ELSE SUBSTRING_INDEX(SUBSTRING_INDEX(ModuleCode,':',2),':',-1) END AS SIGNED)
+            FROM modulesettings
+            WHERE client_id=@clientId AND IsEnabled=TRUE AND (ModuleCode LIKE @pending OR ModuleCode LIKE @approved)
+            """, new { clientId, pending = PendingPrefix + "%", approved = Prefix + "%" }, tx)).ToArray();
+
+    internal static bool IsApprovedVersion(string? version) => version?.StartsWith(ApprovedVersionPrefix, StringComparison.Ordinal) == true;
+
+    internal static Task<ApprovedCutover?> ReadLatestApprovedAsync(MySqlConnection db, MySqlTransaction tx, int clientId, long templateId) =>
+        db.QuerySingleOrDefaultAsync<ApprovedCutover>("""
+            SELECT RIGHT(ModuleCode,7) EffectiveMonth,
+                CONCAT(@versionPrefix, RIGHT(ModuleCode,7), ':', SHA2(CAST(SettingsJson AS CHAR),256)) Version,
+                CAST(JSON_REMOVE(SettingsJson,'$.employees') AS CHAR) Snapshot
+            FROM modulesettings WHERE client_id=@clientId AND IsEnabled=TRUE AND ModuleCode LIKE @pattern
+            ORDER BY ModuleCode DESC LIMIT 1
+            """, new { clientId, versionPrefix = ApprovedVersionPrefix, pattern = TemplateKey(templateId) + "%" }, tx);
 
     internal static async Task<bool> HasRevisionsAsync(MySqlConnection db, MySqlTransaction tx, int clientId, long templateId) =>
         await db.ExecuteScalarAsync<bool>("""
@@ -119,16 +135,32 @@ internal static class SalaryTemplateRevisionStore
         var canUsePrevious = rows.All(row => row.OldCtc.HasValue);
         var baseline = earlierBaseline?.Previous ?? (canUsePrevious ? previousTemplate : new SalaryTemplateCreateRequest { Name = previousTemplate.Name, Active = false });
         var bindings = earlierBaseline?.PreviousBindings ?? (canUsePrevious ? previousBindings ?? await ReadTemplateBindingsAsync(db, tx, clientId, templateId) : []);
-        var prefix = TemplateKey(templateId);
-        var pending = PendingKey(clientId, templateId);
-        var code = prefix + effectiveMonth;
+        var code = TemplateKey(templateId) + effectiveMonth;
         var revision = new Revision(templateId, effectiveMonth, baseline, bindings, impact, previousEffectiveMonth);
+        await ClearAsync(db, tx, clientId, templateId);
         await db.ExecuteAsync("""
-            DELETE FROM modulesettings
-            WHERE client_id=@clientId AND (ModuleCode=@pending OR ModuleCode LIKE @pattern);
             INSERT INTO modulesettings (client_id,ModuleCode,IsEnabled,SettingsJson)
             VALUES (@clientId,@code,TRUE,CAST(@document AS JSON))
-            """, new { clientId, pending, pattern = prefix + "%", code, document = JsonSerializer.Serialize(revision, Json) }, tx);
+            """, new { clientId, code, document = JsonSerializer.Serialize(revision, Json) }, tx);
+    }
+
+    internal static Task ClearAsync(MySqlConnection db, MySqlTransaction tx, int clientId, long templateId) =>
+        db.ExecuteAsync("""
+            DELETE FROM modulesettings
+            WHERE client_id=@clientId AND (ModuleCode=@pending OR ModuleCode LIKE @pattern)
+            """, new { clientId, pending = PendingKey(clientId, templateId), pattern = TemplateKey(templateId) + "%" }, tx);
+
+    internal static async Task SetDateAsync(MySqlConnection db, MySqlTransaction tx, int clientId, long templateId,
+        string month, ApprovedCutover? approved, PendingTemplate? pending)
+    {
+        var cutover = await ResolveCutoverAsync(db, tx, clientId, templateId, month);
+        var previous = cutover.EarlierBaseline;
+        if (previous is null && pending is not null && month != approved?.EffectiveMonth)
+            previous = new(templateId, pending.Previous, pending.PreviousBindings, approved?.EffectiveMonth);
+        if (previous is null && approved is not null)
+            previous = ReadPriorTemplate(approved.Snapshot);
+        previous ??= new(templateId, new() { Active = false }, [], month);
+        await ReplaceAsync(db, tx, clientId, templateId, month, previous.PreviousEffectiveMonth, previous.Previous, [], earlierBaseline: previous);
     }
 
     private static async Task<LocationSalaryBinding[]> ReadTemplateBindingsAsync(MySqlConnection db,

@@ -1,5 +1,9 @@
 # Frevo HRMS project guidance
 
+## Verify offer letters end to end
+
+For offer-letter investigations and changes, use `frevo-offer-letter-wiring` when available at `C:/Users/APPC0024/.codex/skills/frevo-offer-letter-wiring/SKILL.md`. Trace the selected template and generated PDF through the actual mail attachment, HRMS sent copy, candidate joining link and logged-in employee ESS documents. Check pipeline and employee-list sources separately. Report any unverified step and preserve existing deliveries during diagnosis.
+
 ## Verify payroll calculation across entry points
 
 For changes to payroll calculations or their inputs, apply the owner's `frevo-payroll-wiring` skill when available at `C:/Users/APPC0024/.codex/skills/frevo-payroll-wiring/SKILL.md`. Trace regular payroll, Apply Revision, Attendance Net Pay Preview, Employee Master Basic Pay, and both payslip simulations to the shared calculation and verify the affected entry points.

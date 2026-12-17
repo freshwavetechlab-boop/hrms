@@ -36,11 +36,18 @@ internal sealed record FinalOfferRenderSnapshot(string Text, byte[] LogoBytes, b
     {
         [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
         public bool IssuedLayout { get; init; }
+
+        // PDFsharp generates a new document identifier on each render. Preserve the
+        // exact issued bytes inside the existing hash-verified snapshot as well as
+        // the inputs used by readers that predate this field.
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public byte[]? IssuedPdf { get; init; }
     }
 
     internal static FinalOfferRenderSnapshot ForTemplate(string subject, string body, Dictionary<string, string> values, byte[]? logo,
-        List<RecruitmentRosterSalaryLine>? salaryBreakdown = null, bool issuedLayout = false) =>
-        new(TemplatePrefix + JsonSerializer.Serialize(new TemplateInputs(subject, body, values, salaryBreakdown) { IssuedLayout = issuedLayout }), logo ?? [], []);
+        List<RecruitmentRosterSalaryLine>? salaryBreakdown = null, bool issuedLayout = false, byte[]? issuedPdf = null) =>
+        new(TemplatePrefix + JsonSerializer.Serialize(new TemplateInputs(subject, body, values, salaryBreakdown)
+            { IssuedLayout = issuedLayout, IssuedPdf = issuedPdf }), logo ?? [], []);
 
     internal byte[] Render(BrandedOfferPdfService renderer)
     {
@@ -48,6 +55,11 @@ internal sealed record FinalOfferRenderSnapshot(string Text, byte[] LogoBytes, b
             return renderer.Create(Text, LogoBytes, SignatureBytes.Length == 0 ? null : SignatureBytes);
         var inputs = JsonSerializer.Deserialize<TemplateInputs>(Text[TemplatePrefix.Length..])
             ?? throw new InvalidOperationException("The offer render input is missing.");
+        if (inputs.IssuedPdf is { } issued)
+        {
+            if (!issued.AsSpan().StartsWith("%PDF-"u8)) throw new InvalidDataException("The issued offer is not a PDF.");
+            return issued;
+        }
         var values = new Dictionary<string, string>(inputs.Values, StringComparer.OrdinalIgnoreCase);
         var logo = LogoBytes.Length == 0 ? null : LogoBytes;
         var result = inputs.IssuedLayout

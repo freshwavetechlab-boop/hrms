@@ -25,7 +25,7 @@ import { Alert, Avatar, Button, Card, Checkbox, Drawer, Dropdown, Empty, Form, I
 import { BranchesOutlined, CalendarOutlined, DeleteOutlined, EditOutlined, FileAddOutlined, FileSearchOutlined, MailOutlined, PhoneOutlined, RobotOutlined, SearchOutlined, UploadOutlined, UserAddOutlined } from '@ant-design/icons'
 import DataTable, { type RemoteTableState } from './DataTable'
 import RecruitmentRecordList, { RecruitmentQuickFilters, RecruitmentFilterPanel } from './RecruitmentRecordList'
-import OfferLetterPreview, { RosterOfferPreview } from './OfferLetterPreview'
+import OfferLetterPreview, { NativeOfferPreview, RosterOfferPreview } from './OfferLetterPreview'
 import FinalOfferActions from './FinalOfferActions'
 import FinalOfferSettings from './FinalOfferSettings'
 import OfferDocumentRequestFields from './OfferDocumentRequestFields'
@@ -898,14 +898,9 @@ export default function RecruitmentTalentWorkspace({ mode, initialClientId = 0, 
     const mayReviseFinal = !negotiationMode && row.status === 'Accepted' && (row.finalApprovalStatus === 'Approved'
       ? !!(row.finalOfferLetterAttachmentPublicId || row.finalOfferError && row.previousFinalOfferLetterAttachmentPublicId)
       : ['Rejected', 'Sent Back'].includes(row.finalApprovalStatus || '') && !!row.previousFinalOfferLetterAttachmentPublicId)
-    const sentDocument = canIssueOffers && !negotiationMode ? sentNativeOfferDocument(row) : null
-    const finalDocument = !negotiationMode && row.status === 'Accepted' && (row.canRequestFinalOffer || row.finalApprovalWorkflowInstanceId)
-      ? (row.finalApprovalStatus === 'Approved' && row.finalOfferLetterAttachmentPublicId) || row.previousFinalOfferLetterAttachmentPublicId
-      : undefined
-    const documentId = sentOnly ? sentDocument : finalDocument || row.offerLetterAttachmentPublicId || sentDocument
     return <div className="offer-row-actions">
       <div className="offer-row-action-group">
-        {documentId && <OfferLetterPreview publicId={documentId} title={`${sentOnly ? 'Sent offer' : 'Offer'} · ${row.candidateName} · ${row.offerNumber}`} downloadInPreview />}
+        <NativeOfferPreview row={row} showSent={sentOnly && canIssueOffers && !negotiationMode} />
         {!!row.candidateId && <RecruitmentOfferResumeActions candidateId={row.candidateId} clientId={row.clientId} resumeAttachmentPublicId={row.resumeAttachmentPublicId}
           canUpload={canUploadOfferResume} onUploaded={() => { void load(); window.dispatchEvent(new Event('recruitment:roster-changed')) }} />}
       </div>
@@ -1095,7 +1090,7 @@ export default function RecruitmentTalentWorkspace({ mode, initialClientId = 0, 
       </article>)}</div></Card>
       <RecruitmentAtsScoreDetails onReviewed={async () => { await load(); await refreshDetail() }} scores={detail.scores} applications={detail.applications} />
       <Card size="small" title="Interview feedback & decisions"><DataTable rows={detail.interviews} emptyText="No interviews recorded." actions={row => <Space wrap><Button size="small" icon={<FileSearchOutlined />} onClick={() => void viewApplicationResume(row.applicationId)}>Resume</Button>{canScheduleInterviews && !['Completed', 'Cancelled', 'No Show'].includes(row.status) && <Button size="small" onClick={() => setInterviewDraft({ applicationId: row.applicationId, interview: row })}>Update</Button>}<Button size="small" type="primary" onClick={() => setFeedbackInterview(row)}>{row.status === 'Completed' || (row.submittedPanelUserIds || []).length > 0 ? 'View feedback' : 'Panel feedback'}</Button></Space>} columns={[{ key: 'roundCode', label: 'Round' }, { key: 'scheduledStart', label: 'Schedule', render: row => new Date(row.scheduledStart).toLocaleString('en-IN') }, { key: 'status', label: 'Status', render: row => <Tag color={row.status === 'Completed' ? 'green' : 'blue'}>{row.status}</Tag> }, { key: 'result', label: 'Decision' }, { key: 'overallScore', label: 'Score', render: row => `${Number(row.overallScore || 0).toFixed(1)} / 100` }]} /></Card>
-      <Card size="small" title="Offers"><DataTable rows={detail.offers} emptyText="No offer recorded." actions={row => row.offerLetterAttachmentPublicId ? <OfferLetterPreview publicId={row.offerLetterAttachmentPublicId} title={`${row.candidateName} · ${row.offerNumber}`} /> : null} columns={[{ key: 'offerNumber', label: 'Offer' }, { key: 'positionTitle', label: 'Position' }, { key: 'offeredCtc', label: 'CTC', render: row => `${row.currency} ${Number(row.offeredCtc).toLocaleString('en-IN')}` }, { key: 'proposedJoiningDate', label: 'Joining', render: row => new Date(row.proposedJoiningDate).toLocaleDateString('en-IN') }, { key: 'status', label: 'Status', render: row => <Tag color={row.status === 'Accepted' ? 'green' : row.status === 'Rejected' ? 'red' : 'blue'}>{row.status}</Tag> }]} /></Card>
+      <Card size="small" title="Offers"><DataTable rows={detail.offers} emptyText="No offer recorded." actions={row => <NativeOfferPreview row={row} />} columns={[{ key: 'offerNumber', label: 'Offer' }, { key: 'positionTitle', label: 'Position' }, { key: 'offeredCtc', label: 'CTC', render: row => `${row.currency} ${Number(row.offeredCtc).toLocaleString('en-IN')}` }, { key: 'proposedJoiningDate', label: 'Joining', render: row => new Date(row.proposedJoiningDate).toLocaleDateString('en-IN') }, { key: 'status', label: 'Status', render: row => <Tag color={row.status === 'Accepted' ? 'green' : row.status === 'Rejected' ? 'red' : 'blue'}>{row.status}</Tag> }]} /></Card>
       <EntityAttachmentPanel entityType="CANDIDATE" entityId={candidateFromDetail.id} clientId={initialClientId || candidateFromDetail.clientId} moduleCode="RECRUITMENT" formCodes={['CANDIDATE_APPLICATION', 'EMPLOYEE_REFERRAL', 'PRE_ONBOARDING']} title="Candidate documents" uploadOverride={(configuration: AttachmentFieldConfiguration, draft: EntityAttachmentDraft, onProgress) => !draft.file ? Promise.resolve({ ok: false, error: 'Select a file.' }) : configuration.attributeCode === 'RESUME' ? uploadCandidateResume(candidateFromDetail.id, configuration.id, draft.file, { ...draft, applicationId: resumeApplicationId }, onProgress) : uploadEntityAttachment(configuration.id, 'CANDIDATE', candidateFromDetail.id, draft.file, draft, onProgress)} onChanged={() => void refreshDetail()} />
       <Card size="small" title="Activity timeline"><div className="candidate-activity">{detail.activity.map(item => <article key={`${item.moduleCode}-${item.id}`}><i /><div><b>{item.eventTitle}</b><p>{item.eventSummary}</p><small>{new Date(item.occurredAt).toLocaleString('en-IN')} · {item.actorName || 'System'}</small></div></article>)}{!detail.activity.length && <p>No activity recorded.</p>}</div></Card>
     </div>}</Drawer>
