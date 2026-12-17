@@ -38,9 +38,10 @@ public partial class PayRunRepository
             [(employee.Id, present, payable)], lockEmployees: false);
         if (employmentError is not null) throw new InvalidOperationException(employmentError);
         employee.LocationParts = parts;
-        await LoadPfPolicyPeriodsAsync(db, tx, [employee], run.PayPeriod, setupJson);
+        await LoadStatutoryPolicyPeriodsAsync(db, tx, [employee], run.PayPeriod, setupJson);
         if (employee.PfPolicyPeriod is not null)
             throw new InvalidOperationException("Published PF period snapshots require their dated review; this location correction cannot bypass them.");
+        setupJson = ApplyStatutoryBonusSnapshot(setupJson, ReadStatutoryBonusSnapshot(run.RequestJson));
         var periodBonus = ResolvePeriodBonus(SavedPeriodBonusComponentId(run.RequestJson), run.RunType, setupJson);
         var row = BuildEmployeeForPeriod(run.Id, employee, setupJson, run.PayPeriod, run.TotalWorkingDays, present, payable, [], 0, 0, -1, false, periodBonus: periodBonus);
         var taxInputs = new List<object>();

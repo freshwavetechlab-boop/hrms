@@ -147,7 +147,8 @@ export function buildPayrollFormulaWorkbook(clientName: string, period: string, 
       const position = positions.get(key)!, rawCell = `${letter(position)}${rowNumber}`, monthly = `${letter(position + 1)}${rowNumber}`, earned = `${letter(position + 2)}${rowNumber}`
       Object.assign(tokens, { EARNINGS_BEFORE_THIS: sum(monthlyEarnings), MONTHLY_EARNINGS_BEFORE_THIS: sum(monthlyEarnings), FIXED_EARNINGS: sum(fixedEarnings), FIXED_EARNINGS_BEFORE_THIS: sum(fixedEarnings), GROSS_EARNED: sum(earnedEarnings), EARNED_EARNINGS_BEFORE_THIS: sum(earnedEarnings) })
       let expression: string | null = null
-      if (line.dailyRate != null) row[position] = input(line.dailyRate)
+      if (line.source === 'Statutory deduction is off in Employee Master' || line.source === 'PF Applicable is off in Employee Master') expression = '0'
+      else if (line.dailyRate != null) row[position] = input(line.dailyRate)
       else if (line.amountOverride || ['Fixed Amount', 'Manual / Variable', ''].includes(line.calculationType || '')) row[position] = input(line.raw)
       else if (line.calculationType === 'Slab Based') expression = slabFormula(line.formula, tokens.GROSS_EARNED)
       else if (line.calculationType === 'Residual / Balancing' && !/SUM/i.test(line.formula)) expression = `MAX(0,${translatePayrollExcelFormula(line.baseComponent || 'GROSS', tokens)}-${tokens.EARNINGS_BEFORE_THIS})`

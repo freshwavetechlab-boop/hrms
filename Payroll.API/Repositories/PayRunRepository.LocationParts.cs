@@ -60,7 +60,7 @@ public sealed partial class PayRunRepository
     private sealed record LocationPartCalculation(PayrollLocationPart Part, List<CalculatedPayrollComponent> Salary,
         List<CalculatedPayrollComponent> Projection, List<PayrollSimulationLine> Trace);
 
-    private static PayRunSourceEmployee LocationPartEmployee(PayRunSourceEmployee employee, PayrollLocationPart part, bool projection = false) => new()
+    private static PayRunSourceEmployee LocationPartEmployee(PayRunSourceEmployee employee, PayrollLocationPart part, bool projection = false, bool deferEsic = false) => new()
     {
         Id=employee.Id,ClientId=employee.ClientId,EmployeeCode=employee.EmployeeCode,FirstName=employee.FirstName,LastName=employee.LastName,
         SalaryStructureId=part.SalaryStructureId,AnnualCtc=part.AnnualCtc,WorkLocationId=part.WorkLocationId,WorkState=part.WorkState,
@@ -68,6 +68,7 @@ public sealed partial class PayRunRepository
         IsBulkSalaryInput=part.UsesMainTemplateInputs,LocationOperands=new(part.LocationOperands,StringComparer.OrdinalIgnoreCase),LocationFormulas=new(part.LocationFormulas,StringComparer.Ordinal),
         PersonalDetails=employee.PersonalDetails, PersonalJson=employee.PersonalJson,
         PfExcluded=employee.PfExcluded,
+        EsicCoveredEarlier=employee.EsicCoveredEarlier, DeferEsicToMonthly=deferEsic,
         Hardship=employee.Hardship, HardshipSite=part.WorkLocationId, HardshipWhatIf=employee.HardshipWhatIf, HardshipProjection=projection
     };
 
@@ -123,7 +124,7 @@ public sealed partial class PayRunRepository
         var constantMonthlyDependencies = new Dictionary<string, decimal>(StringComparer.Ordinal);
         foreach(var part in period.Parts)
         {
-            var effectiveSetup = period.ManagedRules ? ManagedFormulaSetup(setup, part.SalaryStructureId, part.LocationFormulas) : setup;
+            var effectiveSetup = period.ManagedRules ? ManagedFormulaSetup(setup, part.SalaryStructureId, part.LocationFormulas, employee.PfExcluded) : setup;
             var structure=effectiveSetup.Structures.SingleOrDefault(item=>item.Id==part.SalaryStructureId&&item.Active
                 &&item.ClientId.Split([';',',','|']).Any(value=>value.Split(':')[0].Trim()==employee.ClientId.ToString(CultureInfo.InvariantCulture)))
                 ??throw new InvalidOperationException("A reviewed location salary template is missing, inactive or belongs to another client.");
@@ -140,8 +141,8 @@ public sealed partial class PayRunRepository
             if (period.ManagedRules && employee.PfPolicyPeriod?.Versions.Any(v => v.Contributions.Any(c => part.ComponentScopes.GetValueOrDefault(c.ComponentId) != "Monthly")) == true)
                 throw new InvalidOperationException("Published PF contributions must use Monthly scope and the combined employee base, never one contribution per location.");
             var partTrace=new List<PayrollSimulationLine>();
-            var salary=CalculateConfiguredSalary(LocationPartEmployee(employee,part),effectiveSetup,part.PayrollDays,part.PresentDays,part.PayableDays,partTrace);
-            var projection=CalculateConfiguredSalary(LocationPartEmployee(employee,part,projection:true),effectiveSetup,part.PayrollDays,part.PayrollDays,part.PayrollDays);
+            var salary=CalculateConfiguredSalary(LocationPartEmployee(employee,part,deferEsic:true),effectiveSetup,part.PayrollDays,part.PresentDays,part.PayableDays,partTrace);
+            var projection=CalculateConfiguredSalary(LocationPartEmployee(employee,part,projection:true,deferEsic:true),effectiveSetup,part.PayrollDays,part.PayrollDays,part.PayrollDays);
             foreach(var line in salary)
             {
                 var formula=line.Component.Formula;
@@ -151,6 +152,8 @@ public sealed partial class PayRunRepository
                     foreach(var token in FormulaReferences(formula))
                     {
                         var dependency=components.FirstOrDefault(component=>component.Id==BaseComponentToken(token)||component.Code.Equals(BaseComponentToken(token),StringComparison.OrdinalIgnoreCase));
+                        if (dependency is not null && setup.Esic is { Enabled: true } && IsEsicContribution(dependency))
+                            throw new InvalidOperationException($"{line.Component.Code}: a per-location formula cannot use a once-per-employee ESIC contribution.");
                         if(dependency is not null&&part.ComponentScopes[dependency.Id]=="Monthly")
                         {
                             var basis = salary.Single(item => item.Component.Id == dependency.Id);
@@ -195,6 +198,8 @@ public sealed partial class PayRunRepository
             reference=calculated[0];
         }
         var grouped=calculated.SelectMany(item=>item.Salary.Select(line=>(Item:item,Line:line))).GroupBy(item=>item.Line.Component.Id,StringComparer.Ordinal).ToList();
+        var excludedStatutoryIds = ExcludedStatutoryIds(grouped.Select(group => group.First().Line.Component).ToArray(), employee.PersonalJson);
+        var esicRule = ResolveEsicRule(setup.Esic, grouped.Select(group => group.First().Line.Component), excludedStatutoryIds, employee.EsicCoveredEarlier);
         var hardshipActive=calculated.Any(item=>item.Trace.Any(line=>line.Code=="HARDSHIP_RATE" && line.Source.Contains("hardship rate",StringComparison.Ordinal)));
         var hardshipBases=new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "HARDSHIP_RATE" };
         if(hardshipActive)
@@ -211,6 +216,11 @@ public sealed partial class PayRunRepository
             if(group.Any(item=>item.Line.Component.Code!=first.Code||item.Line.Component.Category!=first.Category||item.Line.Component.StatutoryType!=first.StatutoryType
                 ||item.Line.Component.ComponentRole!=first.ComponentRole||item.Line.Component.Taxable!=first.Taxable))
                 throw new InvalidOperationException("Location salary components have incompatible classifications; review their Settings templates.");
+            if (setup.Esic is { Enabled: true } && IsEsicContribution(first))
+            {
+                monthly[group.Key] = group.ToList();
+                continue;
+            }
             var scopes=group.Select(item=>item.Item.Part.ComponentScopes[group.Key]).Distinct(StringComparer.Ordinal).ToArray();
             if(scopes.Length!=1)throw new InvalidOperationException($"{first.Code}: location assignments disagree on monthly versus source-part scope.");
             if(scopes[0]=="Monthly")
@@ -250,6 +260,39 @@ public sealed partial class PayRunRepository
         {
             if(visited.Contains(id))return;if(!visiting.Add(id))throw new InvalidOperationException("Monthly location salary components contain a circular dependency.");
             var entry=monthly[id];var component=entry[0].Line.Component;
+            var excluded = excludedStatutoryIds.Contains(id) || employee.PfExcluded && IsPfContribution(component);
+            var managedEsic = setup.Esic is { Enabled: true } && IsEsicContribution(component);
+            if (excluded || managedEsic)
+            {
+                var formula = "0";
+                var amount = 0m;
+                bool? covered = null;
+                if (managedEsic && !excluded)
+                {
+                    var bases = new Dictionary<string, decimal>(values, StringComparer.OrdinalIgnoreCase);
+                    foreach (var wage in esicRule!.WageComponents)
+                    {
+                        var isMonthly = monthly.ContainsKey(wage.Id);
+                        if (isMonthly) EvaluateMonthly(wage.Id);
+                        var wageResult = results[wage.Id];
+                        if (!isMonthly && string.IsNullOrEmpty(period.ReferenceAssignmentId)
+                            && calculated.Select(item => item.Projection.FirstOrDefault(line => line.Component.Id == wage.Id)?.Monthly).Distinct().Count() > 1)
+                            throw new InvalidOperationException($"{wage.Code}: choose the employee's reference work location for the monthly ESIC wage base.");
+                        var referenceWage = reference.Projection.FirstOrDefault(line => line.Component.Id == wage.Id)?.Monthly;
+                        bases[wage.Code + "_MONTHLY"] = isMonthly ? wageResult.Monthly : referenceWage ?? wageResult.Monthly;
+                        bases[wage.Code + "_EARNED"] = wageResult.EarnedOverride!.Value;
+                    }
+                    formula = esicRule.Formula(component);
+                    amount = EvaluateComponentFormula(component, formula, reference.Part.AnnualCtc / 12m, payrollDays, presentDays, payableDays, bases);
+                    covered = esicRule.IsCovered(bases);
+                }
+                results[id] = new(component with { ProRata = false, Formula = formula, CalculationType = excluded ? "Fixed Amount" : "Formula" },
+                    amount, EarnedOverride: amount, EsicCovered: covered);
+                values[id] = values[component.Code] = values[id + "_MONTHLY"] = values[component.Code + "_MONTHLY"] = amount;
+                SetEarned(results[id]);
+                visiting.Remove(id); visited.Add(id);
+                return;
+            }
             var policyMapped=period.ManagedRules&&employee.PfPolicyPeriod?.Versions.Any(v=>v.Contributions.Any(c=>c.ComponentId==id))==true;
             foreach(var token in FormulaReferences(component.Formula))
             {
@@ -327,7 +370,9 @@ public sealed partial class PayRunRepository
             trace.Add(new(line.Component.Code,line.Component.Name,line.Component.Category,line.Component.Formula,
                 monthly.ContainsKey(line.Component.Id)?"Settings monthly rule evaluated once over reviewed location inputs":"Settings formulas evaluated per location part; earned amounts summed once",
                 line.EarnedOverride!.Value,line.Monthly,line.EarnedOverride.Value,false,
-                employee.PfExcluded && IsPfContribution(line.Component) ? "Employee Master verified PF exclusion"
+                employee.PfExcluded && IsPfContribution(line.Component) ? EmployeePfCoverage.ExclusionSource
+                : excludedStatutoryIds.Contains(line.Component.Id) ? EmployeeStatutorySelections.ExclusionSource
+                : line.EsicCovered.HasValue ? SavedEsicPolicySource
                 : hardshipActive && (line.Component.Code=="HARDSHIP_RATE" || ReferencesHardshipRate(line.Component.Formula))
                 ? calculated.SelectMany(item=>item.Trace).Where(t=>t.Code==line.Component.Code && t.Source.Contains("hardship rate",StringComparison.Ordinal)).OrderByDescending(t=>t.Source.StartsWith("Estimate:",StringComparison.Ordinal)).Select(t=>t.Source).FirstOrDefault()??"Posting site / effective hardship rate"
                 : line.PfPolicy is not null?"Effective-dated PF policy (combined location base)":period.ManagedRules?"Main template / current location rules":"Reviewed saved location attendance allocations",

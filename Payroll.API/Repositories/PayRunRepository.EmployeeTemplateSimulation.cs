@@ -40,13 +40,17 @@ ORDER BY EmployeeCode,Id", new { ClientId = clientId, Search = text, Pattern = "
         var locationRules=SimulationLocationRules(await LocationSalaryRulesRepository.ReadAsync(db,tx,request.ClientId),request);
         request.LocationOperandTokens=await LocationSalaryRulesRepository.ReadDeclaredOperandsAsync(db,tx,request.ClientId,
             request.Snapshot?.Components.Select(c=>new PayrollCatalogueComponent(c.Id,c.Code,c.Code,c.Active)).ToArray()??[]);
-        ValidateManagedSimulationRequest(request, locationRules, preliminary: true);
         var employee = await db.QuerySingleOrDefaultAsync<EmployeeTemplateMaster>(new CommandDefinition(@"
 SELECT e.Id,e.ClientId,e.EmployeeCode,e.FirstName,e.LastName,e.IsActive,e.WorkLocationId,
        e.AnnualCtc,e.SalaryStructureId,CAST(e.PersonalJson AS CHAR) PersonalJson,CAST(e.SalaryJson AS CHAR) SalaryJson,COALESCE(w.Name,'') WorkLocationName
 FROM employees e LEFT JOIN worklocations w ON w.Id=e.WorkLocationId AND w.ClientId=e.ClientId
 WHERE e.Id=@EmployeeId AND e.ClientId=@ClientId", new { request.EmployeeId, request.ClientId }, tx, cancellationToken: token));
         if (employee is null) throw new InvalidOperationException("This employee does not belong to the selected client.");
+        var excludePf = EmployeePfCoverage.IsExcluded(employee.PersonalJson);
+        var setupJson = await PayrollDataTableStore.GetSetupJsonAsync(db, tx, request.ClientId, request.PayPeriod);
+        var savedSetup = ReadPayrollSetup(setupJson);
+        var managedEsic = savedSetup.Esic is { Enabled: true };
+        ValidateManagedSimulationRequest(request, locationRules, preliminary: true, excludePf: excludePf, managedEsic: managedEsic);
         var start = PayPeriodStart(request.PayPeriod);
         var history = await db.QuerySingleOrDefaultAsync<EmployeeBasicPayInfotypeRow>(new CommandDefinition($@"
 SELECT Id,EmployeeId,SalaryStructureId,AnnualCtc,ActionType,CAST(SalaryJson AS CHAR) SalaryJson, {EmployeeRepository.IsBulkSalaryInputSql} IsBulkSalaryInput
@@ -103,8 +107,6 @@ ORDER BY EffectiveFrom DESC,Id DESC LIMIT 1", new { EmployeeId = employee.Id, Pe
         var annualSource = request.ClearAnnualCtc ? "Cleared temporary input" : request.AnnualCtc.HasValue ? "Temporary what-if input"
             : recurringSalary?.AnnualCtc.HasValue == true ? "Employee recurring annual CTC (temporary scenario)"
             : annual.HasValue ? history is null ? "Current Employee Master annual CTC (temporary scenario)" : "Effective Basic Pay annual CTC (temporary scenario)" : "Not supplied";
-        var setupJson = await PayrollDataTableStore.GetSetupJsonAsync(db, tx, request.ClientId, request.PayPeriod);
-        var savedSetup = ReadPayrollSetup(setupJson);
         var savedComponents = savedSetup.Components;
         var sourceTemplateId = usedCurrentSalary ? employee.SalaryStructureId : history!.SalaryStructureId;
         if (recurringSalary is not null)
@@ -131,7 +133,7 @@ ORDER BY EffectiveFrom DESC,Id DESC LIMIT 1", new { EmployeeId = employee.Id, Pe
             foreach (var key in salaryWithMatchingBasis.Keys.Where(key => key.Equals(component.Id, StringComparison.OrdinalIgnoreCase) || key.Equals(component.Code, StringComparison.OrdinalIgnoreCase)).ToList())
                 salaryWithMatchingBasis.Remove(key);
         }
-        var componentInputs = ResolveEmployeeTemplateComponentInputs(request, salaryWithMatchingBasis, salarySource);
+        var componentInputs = ResolveEmployeeTemplateComponentInputs(request, salaryWithMatchingBasis, salarySource, excludePf, managedEsic);
         ManualLocationAttendanceDocument? manualLocationDocument=null;
         var manualLocationError="";
         if(request.LocationInputs is null)
@@ -211,7 +213,7 @@ ORDER BY EffectiveFrom DESC,Id DESC LIMIT 1", new { EmployeeId = employee.Id, Pe
                     ? new PfSimulationAttendance(days, payable, HasTemporaryPfAttendance(request),
                         usableAttendance?.SourceType is "Monthly" or SalaryDivisorRules.OverrideSource)
                     : null;
-                await LoadPfPolicyPeriodsAsync(db, tx, [pfEmployee], request.PayPeriod, setupJson,
+                await LoadStatutoryPolicyPeriodsAsync(db, tx, [pfEmployee], request.PayPeriod, setupJson,
                     usePolicyCycle: true, scenarioSetup: scenario, previewAttendance: previewAttendance);
                 var pfPeriod = pfEmployee.PfPolicyPeriod;
                 if (managed)
@@ -219,10 +221,12 @@ ORDER BY EffectiveFrom DESC,Id DESC LIMIT 1", new { EmployeeId = employee.Id, Pe
                     var locations = (await db.QueryAsync<WorkLocation>("SELECT Id,ClientId,Name,State,City,IsActive FROM worklocations WHERE ClientId=@ClientId AND IsActive=TRUE",
                         new { request.ClientId }, tx)).ToDictionary(row => row.Id);
                     result = SimulateManagedTemplate(temporary, locationRules, locations, pfPeriod, presentLimit: usableAttendance?.ActualCycleDays,
-                        excludePf: pfEmployee.PfExcluded);
+                        excludePf: pfEmployee.PfExcluded, personalJson: employee.PersonalJson, statutoryBonusId: savedSetup.StatutoryBonusId,
+                        esicPolicy: savedSetup.Esic, esicCoveredEarlier: pfEmployee.EsicCoveredEarlier);
                 }
                 else result = SimulateTemplate(temporary, pfPeriod: pfPeriod, presentLimit: usableAttendance?.ActualCycleDays,
-                    excludePf: pfEmployee.PfExcluded);
+                    excludePf: pfEmployee.PfExcluded, personalJson: employee.PersonalJson, statutoryBonusId: savedSetup.StatutoryBonusId,
+                    esicPolicy: savedSetup.Esic, esicCoveredEarlier: pfEmployee.EsicCoveredEarlier);
             }
             catch (InvalidOperationException error)
             {
@@ -275,7 +279,8 @@ ORDER BY EffectiveFrom DESC,Id DESC LIMIT 1", new { EmployeeId = employee.Id, Pe
 
     private const string TemplateInputDefault = "Component / template default";
 
-    internal static Dictionary<string, PayrollSimulationInput> ResolveEmployeeTemplateComponentInputs(PayrollSimulationRequest request, IReadOnlyDictionary<string, decimal> salary, string salarySource)
+    internal static Dictionary<string, PayrollSimulationInput> ResolveEmployeeTemplateComponentInputs(PayrollSimulationRequest request, IReadOnlyDictionary<string, decimal> salary, string salarySource,
+        bool excludePf = false, bool managedEsic = false)
     {
         var (components, structure) = SimulationSetup(request.Snapshot!, request.TemplateId);
         ValidateOverrides(structure, request.AmountOverrides);
@@ -289,6 +294,7 @@ ORDER BY EffectiveFrom DESC,Id DESC LIMIT 1", new { EmployeeId = employee.Id, Pe
         var output = new Dictionary<string, PayrollSimulationInput>();
         foreach (var (line, component) in editable)
         {
+            if (excludePf && IsPfContribution(component) || managedEsic && IsEsicContribution(component)) continue;
             decimal? value = null;
             string source;
             if (request.AmountOverrides.TryGetValue(component.Id, out var entered)) { value = entered; source = "Temporary what-if input"; }

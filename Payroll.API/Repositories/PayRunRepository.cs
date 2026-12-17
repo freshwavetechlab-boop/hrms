@@ -262,8 +262,11 @@ SELECT * FROM payrunemployees WHERE PayRunId = @Id ORDER BY EmployeeName;", new 
         var client = await connection.QueryFirstOrDefaultAsync<Client>("SELECT * FROM clients WHERE Id = @Id AND IsActive = TRUE FOR UPDATE", new { Id = request.ClientId }, transaction);
         if (client is null) return null;
         var runType = string.Equals(request.RunType, "Off Cycle", StringComparison.OrdinalIgnoreCase) ? "Off Cycle" : "Regular";
+        var statutorySetup = await PayrollDataTableStore.GetSetupJsonAsync(connection, transaction);
+        var statutoryPolicies = SettingsRepository.PoliciesFromSetup(statutorySetup);
+        request.StatutoryBonusSnapshot = new(statutoryPolicies.BonusComponentId, statutoryPolicies.Bonus);
         if (request.BonusComponentId.HasValue)
-            ResolvePeriodBonus(request.BonusComponentId, runType, await PayrollDataTableStore.GetSetupJsonAsync(connection, transaction));
+            ValidateRequestedStatutoryBonus(request.BonusComponentId.Value, runType, statutorySetup);
         request.AttendancePolicyBatchId = await ResolveAttendancePolicyBatchIdAsync(connection, transaction, request);
         var runName = string.IsNullOrWhiteSpace(request.RunName) ? (runType == "Regular" ? "Regular payroll" : "Off-cycle payroll") : request.RunName.Trim();
         if (runType == "Regular")
@@ -393,7 +396,7 @@ AND IS_FREE_LOCK(CONCAT('payroll:',MD5(DATABASE()),':',Id))=1", new { Minutes = 
         request.AttendancePolicyBatchId = await ResolveAttendancePolicyBatchIdAsync(connection, transaction, request);
         var runName = string.IsNullOrWhiteSpace(request.RunName) ? (runType == "Regular" ? "Regular payroll" : "Off-cycle payroll") : request.RunName.Trim();
 
-        var setupJson = await PayrollDataTableStore.GetSetupJsonAsync(connection, transaction, request.ClientId, request.PayPeriod);
+        var setupJson = ApplyStatutoryBonusSnapshot(await PayrollDataTableStore.GetSetupJsonAsync(connection, transaction, request.ClientId, request.PayPeriod), request.StatutoryBonusSnapshot);
         var periodBonus = ResolvePeriodBonus(request.BonusComponentId, runType, setupJson);
         var employmentEligibility = runType == "Regular" ? EmployeeEmploymentRules.EligibleInPolicyCycle("e", "@PayPeriod") : EmployeeEmploymentRules.EligibleInMonth("e", "@PayPeriod");
         var employees = (await connection.QueryAsync<PayRunSourceEmployee>("SELECT e.*, c.Name AS ClientName, COALESCE(w.State,'') AS WorkState FROM employees e LEFT JOIN clients c ON c.Id = e.ClientId LEFT JOIN worklocations w ON w.Id = e.WorkLocationId WHERE " + employmentEligibility + " AND e.ClientId=@ClientId ORDER BY e.FirstName,e.LastName FOR UPDATE", new { request.ClientId, request.PayPeriod }, transaction)).ToList();
@@ -419,7 +422,7 @@ AND IS_FREE_LOCK(CONCAT('payroll:',MD5(DATABASE()),':',Id))=1", new { Minutes = 
         adjustments = adjustments.Where(item => includedEmployeeIds.Contains(item.EmployeeId)).ToList();
         var adjustmentByEmployee = adjustments.GroupBy(item => item.EmployeeId).ToDictionary(group => group.Key, group => group.ToList());
         if (runType == "Regular")
-            await LoadPfPolicyPeriodsAsync(connection, transaction, employees.Where(employee => includedEmployeeIds.Contains(employee.Id)).ToList(), request.PayPeriod, setupJson, usePolicyCycle: true);
+            await LoadStatutoryPolicyPeriodsAsync(connection, transaction, employees.Where(employee => includedEmployeeIds.Contains(employee.Id)).ToList(), request.PayPeriod, setupJson, usePolicyCycle: true);
         if (runType == "Off Cycle" && includedEmployeeIds.Count == 0)
         {
             await transaction.RollbackAsync();
@@ -449,7 +452,7 @@ AND IS_FREE_LOCK(CONCAT('payroll:',MD5(DATABASE()),':',Id))=1", new { Minutes = 
         var payRunId = (int)await connection.ExecuteScalarAsync<long>(@"
 INSERT INTO payruns (ClientId, ClientName, PayPeriod, RunCode, AttendancePolicyBatchId, RunType, RunName, Reason, PayDate, TotalWorkingDays, Status, ProcessingError) VALUES (@ClientId, @ClientName, @PayPeriod, @RunCode, @AttendancePolicyBatchId, @RunType, @RunName, @Reason, @PayDate, @TotalWorkingDays, @Status, @ProcessingError);
 SELECT LAST_INSERT_ID();", new { request.ClientId, ClientName = client.Name, request.PayPeriod, RunCode = runCode, AttendancePolicyBatchId = request.AttendancePolicyBatchId, RunType = runType, RunName = runName, Reason = request.Reason.Trim(), PayDate = request.PayDate.ToDateTime(TimeOnly.MinValue), request.TotalWorkingDays, Status = hasBlockingIssues ? "Failed" : "Draft", ProcessingError = processingError }, transaction);
-        if (periodBonus is not null || DefaultPayrollAttendanceScope.IsSelected(request.ClientId, request.AttendancePolicyBatchId))
+        if (periodBonus is not null || request.StatutoryBonusSnapshot is not null || DefaultPayrollAttendanceScope.IsSelected(request.ClientId, request.AttendancePolicyBatchId))
             await connection.ExecuteAsync("UPDATE payruns SET RequestJson=@Request WHERE Id=@Id", new { Request = JsonSerializer.Serialize(request), Id = payRunId }, transaction);
         validationIssues.ForEach(issue => issue.PayRunId = payRunId);
         await WriteValidationIssuesAsync(connection, transaction, validationIssues);
@@ -535,7 +538,7 @@ SELECT LAST_INSERT_ID();", new { request.ClientId, ClientName = client.Name, req
         var payRunId = (int)await connection.ExecuteScalarAsync<long>(@"
 INSERT INTO payruns (ClientId, ClientName, PayPeriod, RunCode, AttendancePolicyBatchId, RunType, RunName, Reason, PayDate, TotalWorkingDays, Status, ProcessingError) VALUES (@ClientId, @ClientName, @PayPeriod, @RunCode, @AttendancePolicyBatchId, @RunType, @RunName, @Reason, @PayDate, @TotalWorkingDays, 'Failed', @ProcessingError);
 SELECT LAST_INSERT_ID();", new { request.ClientId, ClientName = client.Name, request.PayPeriod, RunCode = runCode, AttendancePolicyBatchId = request.AttendancePolicyBatchId, RunType = runType, RunName = runName, Reason = FirstText(request.Reason, "Payroll engine exception").Trim(), PayDate = request.PayDate.ToDateTime(TimeOnly.MinValue), request.TotalWorkingDays, ProcessingError = Trunc(exception.Message, 1000) }, transaction);
-        if (request.BonusComponentId.HasValue)
+        if (request.BonusComponentId.HasValue || request.StatutoryBonusSnapshot is not null)
             await connection.ExecuteAsync("UPDATE payruns SET RequestJson=@Request WHERE Id=@Id", new { Request = JsonSerializer.Serialize(request), Id = payRunId }, transaction);
         var issue = Issue(payRunId, null, "", "Run", "Critical", "Payroll Validation", exception.Message, true);
         issue.IssueType = "Exception";
@@ -570,7 +573,7 @@ SELECT LAST_INSERT_ID();", new { request.ClientId, ClientName = client.Name, req
         var reviewedEmployeeIds = request.IncludedEmployeeIds.ToArray();
 
         var runType = string.Equals(request.RunType, "Off Cycle", StringComparison.OrdinalIgnoreCase) ? "Off Cycle" : "Regular";
-        var setupJson = await PayrollDataTableStore.GetSetupJsonAsync(connection, transaction, request.ClientId, request.PayPeriod);
+        var setupJson = ApplyStatutoryBonusSnapshot(await PayrollDataTableStore.GetSetupJsonAsync(connection, transaction, request.ClientId, request.PayPeriod), request.StatutoryBonusSnapshot);
         var periodBonus = ResolvePeriodBonus(request.BonusComponentId, runType, setupJson);
         var employmentEligibility = runType == "Regular" ? EmployeeEmploymentRules.EligibleInPolicyCycle("e", "@PayPeriod") : EmployeeEmploymentRules.EligibleInMonth("e", "@PayPeriod");
         var employees = (await connection.QueryAsync<PayRunSourceEmployee>("SELECT e.*, c.Name AS ClientName, COALESCE(w.State,'') AS WorkState FROM employees e LEFT JOIN clients c ON c.Id = e.ClientId LEFT JOIN worklocations w ON w.Id = e.WorkLocationId WHERE " + employmentEligibility + " AND e.ClientId=@ClientId ORDER BY e.FirstName,e.LastName FOR UPDATE", new { request.ClientId, request.PayPeriod }, transaction)).ToList();
@@ -605,7 +608,7 @@ SELECT LAST_INSERT_ID();", new { request.ClientId, ClientName = client.Name, req
         adjustments = adjustments.Where(item => includedEmployeeIds.Contains(item.EmployeeId)).ToList();
         var adjustmentByEmployee = adjustments.GroupBy(item => item.EmployeeId).ToDictionary(group => group.Key, group => group.ToList());
         if (runType == "Regular")
-            await LoadPfPolicyPeriodsAsync(connection, transaction, employees.Where(employee => includedEmployeeIds.Contains(employee.Id)).ToList(), request.PayPeriod, setupJson, usePolicyCycle: true);
+            await LoadStatutoryPolicyPeriodsAsync(connection, transaction, employees.Where(employee => includedEmployeeIds.Contains(employee.Id)).ToList(), request.PayPeriod, setupJson, usePolicyCycle: true);
         var validationIssues = ValidatePayRunInputs(payRunId, request, runType, employees.Where(employee => includedEmployeeIds.Contains(employee.Id)).ToList(), attendance, setupJson);
         if (runType == "Off Cycle" && includedEmployeeIds.Count == 0)
             validationIssues.Add(Issue(payRunId, null, "", "Run", "Critical", "Payroll Validation", "Off-cycle payroll needs an active employee with a positive CTC.", true));
@@ -707,10 +710,11 @@ SELECT LAST_INSERT_ID();", new { request.ClientId, ClientName = client.Name, req
         var setupJson = await PayrollDataTableStore.GetSetupJsonAsync(connection, transaction, payRun.ClientId, payRun.PayPeriod);
         if (payRun.RunType == "Regular")
         {
-            await LoadPfPolicyPeriodsAsync(connection, transaction, [employee], payRun.PayPeriod, setupJson, usePolicyCycle: true);
+            await LoadStatutoryPolicyPeriodsAsync(connection, transaction, [employee], payRun.PayPeriod, setupJson, usePolicyCycle: true);
             if (employee.PfPolicyPeriod is not null)
                 throw new InvalidOperationException("An effective PF policy applies to this employee. Use Recalculate to review the current PF and attendance before saving.");
         }
+        setupJson = ApplyStatutoryBonusSnapshot(setupJson, ReadStatutoryBonusSnapshot(payRun.RequestJson));
         var periodBonus = ResolvePeriodBonus(SavedPeriodBonusComponentId(payRun.RequestJson), payRun.RunType, setupJson);
         var adjustments = (await connection.QueryAsync<PayrollAdjustment>("SELECT * FROM payrolladjustments WHERE PayRunId=@PayRunId AND EmployeeId=@EmployeeId AND ClientId=@ClientId AND Status='Applied'", new { PayRunId = payRunId, EmployeeId = employeeId, payRun.ClientId }, transaction)).ToList();
         if (request.IsSkipped && adjustments.Count > 0)
@@ -923,10 +927,15 @@ AND NOT EXISTS (
         if(!presentDays.HasValue&&employee.PayableOnlyAttendance?.PayPeriod!=payPeriod&&employee.ReportedPendingSeed?.PayPeriod!=payPeriod)
             throw new InvalidOperationException("Unknown actual presence requires reviewed payable-only attendance for this exact payroll period.");
         var setup = ReadPayrollSetup(setupJson);
-        employee.PfExcluded = EmployeePfCoverage.IsExcluded(employee.PersonalJson, payPeriod);
+        employee.PfExcluded = EmployeePfCoverage.IsExcluded(employee.PersonalJson);
         if (employee.PfExcluded) employee.PfPolicyPeriod = null;
         var salary = CalculateConfiguredSalary(employee, setup, totalWorkingDays, presentDays, payableDays, nativeTrace);
-        var reviewedPt = employee.ReviewedProfessionalTax;
+        var excludedStatutoryIds = ExcludedStatutoryIds(salary.Select(row => row.Component).ToArray(), employee.PersonalJson);
+        var excludedTypes = setup.Components.Where(component => excludedStatutoryIds.Contains(component.Id))
+            .Select(component => component.StatutoryType).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var excludedPt = excludedTypes.Contains("Professional Tax");
+        if (excludedTypes.Contains("TDS")) manualTds = 0;
+        var reviewedPt = excludedPt ? null : employee.ReviewedProfessionalTax;
         var replaceTds = manualTds >= 0;
         var salaryDeductionCodes = salary.Where(row => IsDeductionCategory(row.Component.Category) && (row.EarnedOverride ?? row.Monthly) > 0).Select(row => row.Component.Code).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var salaryDeductionStatutoryTypes = salary.Where(row => IsDeductionCategory(row.Component.Category) && (row.EarnedOverride ?? row.Monthly) > 0 && !string.IsNullOrWhiteSpace(row.Component.StatutoryType)).Select(row => row.Component.StatutoryType).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -955,9 +964,15 @@ AND NOT EXISTS (
                 sourceType=SourcePayableAttendance.SourceType,sourceEvidence=employee.PayableOnlyAttendance });
         decimal monthlyGross = 0, grossPay = 0, deductions = 0, totalTds = 0, taxableMonthly = 0, taxableEarned = 0;
         var taxableComponents = new List<object>();
+        var esicCoveredInPeriod = false;
 
         foreach (var row in salary)
         {
+            if (row.Component.Id == setup.StatutoryBonusId)
+            {
+                nativeTrace?.RemoveAll(line => line.ComponentId == row.Component.Id);
+                continue;
+            }
             var isTds = row.Component.StatutoryType.Equals("TDS", StringComparison.OrdinalIgnoreCase) || row.Component.Code.Equals(tdsComponentCode, StringComparison.OrdinalIgnoreCase) || row.Component.Code == "TDS";
             if (replaceTds && IsDeductionCategory(row.Component.Category) && isTds)
             {
@@ -973,6 +988,8 @@ AND NOT EXISTS (
                 lines.Add(new { Id = row.Component.Code, row.Component.Name, row.Component.Category, row.Component.ComponentRole, row.Component.StatutoryType, monthlyAmount = row.Monthly, amount, row.Component.ProRata });
             else
                 lines.Add(new { Id = row.Component.Code, row.Component.Name, row.Component.Category, row.Component.ComponentRole, row.Component.StatutoryType, monthlyAmount = row.Monthly, amount, row.Component.ProRata, pfPolicy = row.PfPolicy });
+            if (!isSkipped && row.EsicCovered == true)
+                esicCoveredInPeriod = true;
             if (IsDeductionCategory(row.Component.Category))
             {
                 deductions += amount;
@@ -991,11 +1008,16 @@ AND NOT EXISTS (
             }
         }
 
+        if (esicCoveredInPeriod)
+            lines.Add(new { Id = "ESIC_COVERAGE", Name = "ESIC coverage", Category = "Summary", monthlyAmount = 0, amount = 0, esicCovered = true });
         var seededDeductions = ReadSeededPayrollDeductions(employee);
         if (reviewedPt is not null && seededDeductions.Any(row => row.Code is "PT" or "PT_LWF_WC"))
             throw new InvalidOperationException("A positive seeded PT input conflicts with reviewed period PT. Review the existing evidence; no deduction is silently removed.");
         foreach (var seededDeduction in seededDeductions)
         {
+            if (setup.Esic is { Enabled: true } && IsEmployeeEsic(seededDeduction.Code, "Deduction", seededDeduction.StatutoryType)) continue;
+            if (setup.Components.Any(component => excludedStatutoryIds.Contains(component.Id) &&
+                (component.Code == seededDeduction.Code || component.StatutoryType == seededDeduction.StatutoryType))) continue;
             if (replaceTds && seededDeduction.StatutoryType == "TDS") continue;
             if (combinedLevy is not null && seededDeduction.Code == "PT")
             {
@@ -1028,7 +1050,7 @@ AND NOT EXISTS (
         if(employee.LocationParts is not null&&setup.ProfessionalTax.Enabled&&!hasProfessionalTaxLine
             &&employee.LocationParts.Parts.Select(part=>part.WorkState.Trim().ToUpperInvariant()).Distinct().Count()>1)
             throw new InvalidOperationException("Location allocations span different work states. Review an explicit monthly or source-part Professional Tax component instead of choosing one state implicitly.");
-        if (!isSkipped && !hasProfessionalTaxLine)
+        if (!isSkipped && !hasProfessionalTaxLine && !excludedPt)
         {
             var professionalTax = CalculateProfessionalTax(employee, setup.ProfessionalTax, grossPay, payPeriod);
             if (professionalTax > 0)
@@ -1044,7 +1066,8 @@ AND NOT EXISTS (
         var oneTimeDeductions = isSkipped ? 0 : manualOneTimeDeductions + adjustmentRows.Where(IsDeduction).Sum(item => item.Amount);
         if (!isSkipped && periodBonus is not null)
         {
-            var (bonusAmount, basicAmount, basis) = CalculatePeriodBonus(periodBonus, employee, salary, adjustmentRows, totalWorkingDays, presentDays, payableDays, factor);
+            var bonusBasis = salary.Where(row => row.Component.Id != setup.StatutoryBonusId).ToArray();
+            var (bonusAmount, basicAmount, basis) = CalculatePeriodBonus(periodBonus, employee, bonusBasis, adjustmentRows, totalWorkingDays, presentDays, payableDays, factor);
             if (bonusAmount > 0)
             {
                 oneTimeEarnings += bonusAmount;
@@ -1137,7 +1160,7 @@ AND NOT EXISTS (
         ValidateSourcePayableTemplate(employee, setup);
         if (employee.LocationParts is not null)
             return CalculateLocationPartSalary(employee, setup, payrollDays, presentDays!.Value, payableDays, trace);
-        if (employee.LocationFormulas.Count > 0) setup = ManagedFormulaSetup(setup, employee.SalaryStructureId, employee.LocationFormulas);
+        if (employee.LocationFormulas.Count > 0) setup = ManagedFormulaSetup(setup, employee.SalaryStructureId, employee.LocationFormulas, employee.PfExcluded);
         var salaryJson = employee.SalaryComponents.Count > 0 ? new Dictionary<string, decimal>(employee.SalaryComponents, StringComparer.OrdinalIgnoreCase) : JsonSerializer.Deserialize<Dictionary<string, decimal>>(employee.SalaryJson, new JsonSerializerOptions { NumberHandling = JsonNumberHandling.AllowReadingFromString }) ?? [];
         if (employee.ReviewedProfessionalTax is not null && (employee.LocationParts is not null || string.IsNullOrWhiteSpace(employee.SalaryStructureId)))
             throw new InvalidOperationException("Reviewed period PT requires one explicit ordinary salary assignment; effective location allocations cannot be replaced.");
@@ -1149,6 +1172,9 @@ AND NOT EXISTS (
         if (!string.IsNullOrWhiteSpace(employee.SalaryStructureId) && structure is null)
             throw new InvalidOperationException($"{employee.EmployeeCode}: assigned salary template is inactive, missing, or belongs to another client.");
         structure ??= activeStructures.FirstOrDefault(MatchesClient);
+        var assignedIds = structure?.Lines.Select(line => line.ComponentId).ToHashSet(StringComparer.Ordinal);
+        var excludedStatutoryIds = ExcludedStatutoryIds(setup.Components.Where(component => assignedIds is not null
+            ? assignedIds.Contains(component.Id) : salaryJson.ContainsKey(component.Id) || salaryJson.ContainsKey(component.Code)).ToArray(), employee.PersonalJson);
         if (employee.SalaryInputTemplateId is not null && structure?.Lines.Count is not > 0)
             throw new InvalidOperationException($"{employee.EmployeeCode}: the assigned salary template has no calculation lines.");
         var hasDailyRates = structure?.Lines.Any(line => componentById.TryGetValue(line.ComponentId, out var c) && c.CalculationType == "Daily Rate") == true;
@@ -1187,7 +1213,8 @@ AND NOT EXISTS (
             }
             else CalculateStructureLines(setup.Components, structure, monthlyTarget, 30, 30, 30, employee.PfPolicyPeriod,
                 storedAmounts: salaryJson, inferredOverrides: overrides, namedInputs: employee.NamedInputs,
-                employeeCategory: employee.PayrollSkillCategory, excludePf: employee.PfExcluded);
+                employeeCategory: employee.PayrollSkillCategory, excludePf: employee.PfExcluded, statutoryBonusId: setup.StatutoryBonusId, excludedStatutoryIds: excludedStatutoryIds,
+                esicPolicy: setup.Esic, esicCoveredEarlier: employee.EsicCoveredEarlier, deferEsicToMonthly: employee.DeferEsicToMonthly);
             // Unknown presence has been explicitly proved irrelevant to every
             // effective expression above. This unused arithmetic operand is not
             // stored, exposed, or permitted to resolve a PRESENT_DAYS formula.
@@ -1197,16 +1224,21 @@ AND NOT EXISTS (
                 reviewedExtraDutyUnits: employee.PayableOnlyAttendance?.ReviewedExtraDutyUnits == true, reviewedProfessionalTax: employee.ReviewedProfessionalTax?.Amount, namedInputs: employee.NamedInputs,
                 reviewedSourceZeroCodes: employee.ReviewedProfessionalTax is { Version: 2, SourceZeroStatutoryColumns: { } zeros } ? zeros.Keys.ToHashSet(StringComparer.Ordinal) : null, locationOperands: employee.LocationOperands,
                 locationFormulaIds: employee.LocationFormulas.Keys.ToHashSet(StringComparer.Ordinal), hardship: hardship,
-                employeeCategory: employee.PayrollSkillCategory, excludePf: employee.PfExcluded);
+                employeeCategory: employee.PayrollSkillCategory, excludePf: employee.PfExcluded, statutoryBonusId: setup.StatutoryBonusId, excludedStatutoryIds: excludedStatutoryIds,
+                esicPolicy: setup.Esic, esicCoveredEarlier: employee.EsicCoveredEarlier, deferEsicToMonthly: employee.DeferEsicToMonthly);
         }
         if (employee.PfPolicyPeriod is not null)
             throw new InvalidOperationException("The published PF policy requires its salary template and a positive monthly salary base.");
+        if (setup.Esic is { Enabled: true } && setup.Components.Any(component => IsEsicContribution(component)
+            && !excludedStatutoryIds.Contains(component.Id) && (salaryJson.ContainsKey(component.Id) || salaryJson.ContainsKey(component.Code))))
+            throw new InvalidOperationException("Assign a salary template containing the saved ESIC wage base before calculating ESIC.");
         if (salaryJson.Keys.Any(key => componentById.TryGetValue(key, out var c) && c.CalculationType == "Daily Rate"))
             throw new InvalidOperationException("Daily-rate pay requires an assigned salary template; a daily rate cannot be treated as a monthly salary.");
 
         return salaryJson
             .Select(entry => componentById.TryGetValue(entry.Key, out var component)
-                ? new CalculatedPayrollComponent(component, employee.PfExcluded && IsPfContribution(component) ? 0 : entry.Value)
+                ? new CalculatedPayrollComponent(component, employee.PfExcluded && IsPfContribution(component)
+                    || component.Id == setup.StatutoryBonusId || excludedStatutoryIds.Contains(component.Id) ? 0 : entry.Value)
                 : new CalculatedPayrollComponent(new PayrollComponent(entry.Key, entry.Key, "Component", "Earning", "Regular Earning", "None", "Fixed Amount", "", "", "", true, true, 999, "Fixed Pay"), entry.Value))
             .Where(row => row.Component.Active)
             .OrderBy(row => row.Component.Priority)
@@ -1285,11 +1317,15 @@ AND NOT EXISTS (
                 r.DailyRate is decimal rate ? decimal.Round(rate * payableDays, 2) : r.Component.ProRata ? decimal.Round(r.Monthly * payableDays / payrollDays, 2) : r.Monthly)).ToList();
     }
 
-    private static bool IsPfContribution(PayrollComponent component) => component.StatutoryType is "PF Employee" or "PF Employer"
-        || IsDeductionCategory(component.Category) && (component.Code is "PF" or "EPF")
-        || component.Category == "Benefit" && (component.Code is "EPF_ER" or "PF_ER");
+    private static bool IsPfContribution(PayrollComponent component) =>
+        IsPfContribution(component.Code, component.Category, component.StatutoryType);
 
-    private static List<CalculatedPayrollComponent> CalculateStructureLines(List<PayrollComponent> components, SalaryStructureSetup structure, decimal monthlyTarget, int payrollDays, decimal presentDays, decimal payableDays, PfPolicyPeriod? pfPeriod = null, Dictionary<string, decimal>? overrides = null, Dictionary<string, decimal>? storedAmounts = null, Dictionary<string, decimal>? inferredOverrides = null, List<PayrollSimulationLine>? trace = null, bool reviewedExtraDutyUnits = false, decimal? reviewedProfessionalTax = null, NamedFormulaInputContext? namedInputs = null, IReadOnlySet<string>? reviewedSourceZeroCodes = null, IReadOnlyDictionary<string, decimal>? locationOperands = null, IReadOnlySet<string>? locationFormulaIds = null, HardshipRateSplit? hardship = null, string? employeeCategory = null, bool excludePf = false)
+    private static bool IsPfContribution(string code, string category, string statutoryType) => statutoryType is "PF Employee" or "PF Employer"
+        || IsDeductionCategory(category) && (code is "PF" or "EPF")
+        || category == "Benefit" && (code is "EPF_ER" or "PF_ER");
+
+    private static List<CalculatedPayrollComponent> CalculateStructureLines(List<PayrollComponent> components, SalaryStructureSetup structure, decimal monthlyTarget, int payrollDays, decimal presentDays, decimal payableDays, PfPolicyPeriod? pfPeriod = null, Dictionary<string, decimal>? overrides = null, Dictionary<string, decimal>? storedAmounts = null, Dictionary<string, decimal>? inferredOverrides = null, List<PayrollSimulationLine>? trace = null, bool reviewedExtraDutyUnits = false, decimal? reviewedProfessionalTax = null, NamedFormulaInputContext? namedInputs = null, IReadOnlySet<string>? reviewedSourceZeroCodes = null, IReadOnlyDictionary<string, decimal>? locationOperands = null, IReadOnlySet<string>? locationFormulaIds = null, HardshipRateSplit? hardship = null, string? employeeCategory = null, bool excludePf = false, string? statutoryBonusId = null, IReadOnlySet<string>? excludedStatutoryIds = null,
+        EsicPolicy? esicPolicy = null, bool esicCoveredEarlier = false, bool deferEsicToMonthly = false)
     {
         if (hardship is not null && !UsesHardshipFormula(components, structure)) hardship = null;
         if (excludePf) pfPeriod = null;
@@ -1332,6 +1368,9 @@ AND NOT EXISTS (
             .Where(item => item.component is not null && item.component.Active)
             .OrderBy(item => item.component!.Priority)
             .ThenBy(item => item.index).ToList();
+        var esicRule = deferEsicToMonthly ? null : ResolveEsicRule(esicPolicy,
+            orderedLines.Select(item => item.component!).Where(component => reviewedSourceZeroCodes?.Contains(component.Code) != true),
+            excludedStatutoryIds, esicCoveredEarlier);
 
         var categoryBased = new HashSet<string>(StringComparer.Ordinal);
         var sorted = new List<SalaryStructureLine>();
@@ -1342,9 +1381,12 @@ AND NOT EXISTS (
             if (visited.Contains(line.ComponentId)) return;
             var component = componentById[line.ComponentId];
             if (!visiting.Add(line.ComponentId)) throw new InvalidOperationException($"Circular salary formula dependency: {component.Code}.");
+            var policyEsic = esicPolicy is { Enabled: true } && IsEsicContribution(component);
+            if (policyEsic && esicRule is not null && excludedStatutoryIds?.Contains(component.Id) != true && reviewedSourceZeroCodes?.Contains(component.Code) != true)
+                foreach (var wage in esicRule.WageComponents) Visit(orderedLines.Single(item => item.line.ComponentId == wage.Id).line);
             var type = FirstText(line.CalculationType, component.CalculationType);
             var normalizedType = NormalizeCalculationType(type);
-            if (!(excludePf && IsPfContribution(component)) && (normalizedType is "Formula" or "Residual / Balancing"
+            if (!policyEsic && !(excludePf && IsPfContribution(component)) && component.Id != statutoryBonusId && excludedStatutoryIds?.Contains(component.Id) != true && (normalizedType is "Formula" or "Residual / Balancing"
                 || normalizedType == "Daily Rate" && locationFormulaIds?.Contains(component.Id) == true))
             {
                 var formula = EffectiveFormula(line, component);
@@ -1381,20 +1423,24 @@ AND NOT EXISTS (
             values["FIXED_EARNINGS"] = values["FIXED_EARNINGS_BEFORE_THIS"];
             values["GROSS_EARNED"] = earnedRows.Sum(row => row.DailyRate is decimal rate ? decimal.Round(rate * payableDays, 2) : row.Component.ProRata && payrollDays > 0 ? decimal.Round(row.Monthly * payableDays / payrollDays, 2) : row.Monthly);
             var pfExcludedLine = excludePf && IsPfContribution(component);
-            var calculationType = pfExcludedLine ? "Fixed Amount" : FirstText(line.CalculationType, component.CalculationType);
-            var formula = pfExcludedLine ? "0" : EffectiveFormula(line, component);
-            var proRata = !pfExcludedLine && (NullableBool(line.ProRataOverride) ?? component.ProRata);
+            var runBonus = component.Id == statutoryBonusId;
+            var excludedStatutoryLine = excludedStatutoryIds?.Contains(component.Id) == true;
+            var policyEsic = esicPolicy is { Enabled: true } && IsEsicContribution(component);
+            var forceZero = pfExcludedLine || runBonus || excludedStatutoryLine || policyEsic && (deferEsicToMonthly || reviewedSourceZeroCodes?.Contains(component.Code) == true);
+            var calculationType = forceZero ? "Fixed Amount" : policyEsic ? "Formula" : FirstText(line.CalculationType, component.CalculationType);
+            var formula = forceZero ? "0" : policyEsic ? esicRule!.Formula(component) : EffectiveFormula(line, component);
+            var proRata = !forceZero && !policyEsic && (NullableBool(line.ProRataOverride) ?? component.ProRata);
             var effectiveComponent = component with
             {
                 CalculationType = calculationType,
                 Formula = formula,
-                Value = pfExcludedLine ? "0" : FirstText(line.Value, component.Value),
+                Value = forceZero ? "0" : FirstText(line.Value, component.Value),
                 BaseComponent = FirstText(line.BaseComponent, component.BaseComponent),
                 ProRata = proRata
             };
             var type = NormalizeCalculationType(calculationType);
             var traceInputs = trace is null ? null : PayrollValueCatalogue.Resolve(monthlyTarget, payrollDays, presentDays, payableDays, values);
-            if (!pfExcludedLine && (component.CalculationType == "Daily Rate") != (type == "Daily Rate"))
+            if (!forceZero && !policyEsic && (component.CalculationType == "Daily Rate") != (type == "Daily Rate"))
                 throw new InvalidOperationException($"{component.Code}: daily-rate calculation cannot be converted by a template override. Use a separate component.");
             decimal? dailyRate = null;
             if (type == "Daily Rate")
@@ -1423,7 +1469,7 @@ AND NOT EXISTS (
             }
             var reviewedPtComponent = reviewedProfessionalTax.HasValue && IsDeductionCategory(component.Category)
                 && ReviewedPeriodProfessionalTax.IsPt(component.Code, component.StatutoryType);
-            var monthly = pfExcludedLine ? 0 : type switch
+            var monthly = forceZero ? 0 : type switch
             {
                 "Daily Rate" => dailyRate!.Value * payrollDays,
                 "Manual / Variable" => 0,
@@ -1435,7 +1481,7 @@ AND NOT EXISTS (
             if (reviewedProfessionalTax.HasValue && IsDeductionCategory(component.Category)
                 && ReviewedPeriodProfessionalTax.IsPt(component.Code, component.StatutoryType) && monthly > 0)
                 throw new InvalidOperationException("A positive configured PT rule cannot be hidden by a zero employee override or reviewed period amount.");
-            if (!pfExcludedLine && dailyRate is null && storedAmounts is not null && !categoryBased.Contains(component.Id) && (storedAmounts.TryGetValue(component.Id, out var stored) || storedAmounts.TryGetValue(component.Code, out stored))
+            if (!forceZero && !policyEsic && dailyRate is null && storedAmounts is not null && !categoryBased.Contains(component.Id) && (storedAmounts.TryGetValue(component.Id, out var stored) || storedAmounts.TryGetValue(component.Code, out stored))
                 && !IsCalculatedSalaryTotal(component.Code)
                 && ((Math.Abs(stored - monthly) > 0.009m && stored != Math.Round(monthly, 0, MidpointRounding.AwayFromZero))
                     || type == "Fixed Amount" && !decimal.TryParse(formula, NumberStyles.Number, CultureInfo.InvariantCulture, out _)))
@@ -1443,7 +1489,7 @@ AND NOT EXISTS (
                 inferredOverrides![component.Id] = stored;
                 monthly = stored;
             }
-            if (!pfExcludedLine && dailyRate is null && overrides?.TryGetValue(component.Id, out var overridden) == true) monthly = overridden;
+            if (!forceZero && !policyEsic && dailyRate is null && overrides?.TryGetValue(component.Id, out var overridden) == true) monthly = overridden;
             var hardshipSource = false;
             if (hardship is not null && component.Code.Equals("HARDSHIP_RATE", StringComparison.OrdinalIgnoreCase))
             {
@@ -1458,14 +1504,14 @@ AND NOT EXISTS (
                     presentDays, payableDays, new(values, StringComparer.OrdinalIgnoreCase) { ["HARDSHIP_RATE"] = rate ?? defaultHardshipRate }));
                 hardshipSource = true;
             }
-            var pfSnapshot = storedAmounts is null ? PfPolicyCalculator.Calculate(pfPeriod, structure.Id, component.Id, component.Code,
+            var pfSnapshot = !forceZero && storedAmounts is null ? PfPolicyCalculator.Calculate(pfPeriod, structure.Id, component.Id, component.Code,
                 component.StatutoryType, values, payrollDays, payableDays) : null;
             if (pfSnapshot is not null)
             {
                 monthly = pfSnapshot.Contribution;
                 effectiveComponent = effectiveComponent with { ProRata = false };
             }
-            var reviewedPtLine = reviewedProfessionalTax.HasValue && IsDeductionCategory(component.Category)
+            var reviewedPtLine = !forceZero && reviewedProfessionalTax.HasValue && IsDeductionCategory(component.Category)
                 && ReviewedPeriodProfessionalTax.IsPt(component.Code, component.StatutoryType);
             if (reviewedPtLine)
             {
@@ -1495,10 +1541,13 @@ AND NOT EXISTS (
             var earned = dailyRate is decimal rateValue ? decimal.Round(rateValue * payableDays, 2) : effectiveComponent.ProRata && payrollDays > 0 ? decimal.Round(monthly * payableDays / payrollDays, 2) : monthly;
             values[$"{component.Id}_EARNED"] = earned;
             values[$"{component.Code}_EARNED"] = earned;
-            rows.Add(new CalculatedPayrollComponent(effectiveComponent, monthly, pfSnapshot, dailyRate));
-            if (trace is not null) trace.Add(CreateSimulationTrace(effectiveComponent, reviewedPtLine || reviewedSourceZero ? effectiveComponent.Formula : formula, raw, monthly, earned, dailyRate, payableDays, pfSnapshot is not null, overrides?.ContainsKey(component.Id) == true, traceInputs!) with
+            rows.Add(new CalculatedPayrollComponent(effectiveComponent, monthly, pfSnapshot, dailyRate,
+                EsicCovered: policyEsic && !forceZero ? esicRule!.IsCovered(values) : null));
+            if (trace is not null) trace.Add(CreateSimulationTrace(effectiveComponent, reviewedPtLine || reviewedSourceZero ? effectiveComponent.Formula : formula, raw, monthly, earned, dailyRate, payableDays, pfSnapshot is not null, !policyEsic && overrides?.ContainsKey(component.Id) == true, traceInputs!) with
             {
-                Source = pfExcludedLine ? "Employee Master verified PF exclusion" : hardshipSource ? hardship!.Source : reviewedSourceZero ? "Reviewed source-bound PF/ESIC zero for this payroll month" : reviewedPtLine ? "Reviewed source-bound period Professional Tax amount" : pfSnapshot is not null ? "Effective-dated PF policy (overrides formula)" : overrides?.ContainsKey(component.Id) == true ? "Employee / what-if amount override" : "Component / template default",
+                Source = pfExcludedLine ? EmployeePfCoverage.ExclusionSource : runBonus ? "Statutory Bonus is applied from Regular Run"
+                    : excludedStatutoryLine ? EmployeeStatutorySelections.ExclusionSource : reviewedSourceZero ? "Reviewed source-bound PF/ESIC zero for this payroll month"
+                    : policyEsic ? SavedEsicPolicySource : hardshipSource ? hardship!.Source : reviewedPtLine ? "Reviewed source-bound period Professional Tax amount" : pfSnapshot is not null ? "Effective-dated PF policy (overrides formula)" : overrides?.ContainsKey(component.Id) == true ? "Employee / what-if amount override" : "Component / template default",
                 // Observational trace only: retain the actual input to the earned currency-rounding stage.
                 NamedOperands = namedInputs,
                 UnroundedEarned = dailyRate is decimal tracedRate ? tracedRate * payableDays
@@ -1612,7 +1661,8 @@ AND NOT EXISTS (
             var structures = root.TryGetProperty("salaryStructures", out var structureJson) && structureJson.ValueKind == JsonValueKind.Array
                 ? structureJson.EnumerateArray().Select(ReadStructure).Where(item => !string.IsNullOrWhiteSpace(item.Id)).ToList()
                 : [];
-            return new PayrollSetupData(components, structures, ReadProfessionalTaxSetup(root));
+            var policies = root.TryGetProperty("statutoryPolicies", out var policyNode) ? SettingsRepository.ReadStatutoryPolicies(policyNode.GetRawText()) : null;
+            return new PayrollSetupData(components, structures, ReadProfessionalTaxSetup(root), policies?.BonusComponentId?.ToString(CultureInfo.InvariantCulture), policies?.Esic);
         }
         catch
         {
@@ -1759,15 +1809,15 @@ AND NOT EXISTS (
         new(59, "Reconciliation")
     ];
 
-    private sealed record PayrollSetupData(List<PayrollComponent> Components, List<SalaryStructureSetup> Structures, ProfessionalTaxSetup ProfessionalTax);
+    private sealed record PayrollSetupData(List<PayrollComponent> Components, List<SalaryStructureSetup> Structures, ProfessionalTaxSetup ProfessionalTax, string? StatutoryBonusId = null, EsicPolicy? Esic = null);
     private sealed record PayrollPipelineStep(int Number, string Name);
     private sealed record SalaryStructureSetup(string Id, string ClientId, string AnnualCtc, List<SalaryStructureLine> Lines, bool Active);
     private sealed record SalaryStructureLine(string ComponentId, string Value, string CalculationType, string Formula, string BaseComponent, string ProRataOverride, string RoundingMode);
-    private sealed record PayrollComponent(string Id, string Code, string Name, string Category, string ComponentRole, string StatutoryType, string CalculationType, string Value, string Formula, string BaseComponent, bool ProRata, bool Active, int Priority, string PayType, bool Taxable = true, string ComponentType = "");
+    private sealed record PayrollComponent(string Id, string Code, string Name, string Category, string ComponentRole, string StatutoryType, string CalculationType, string Value, string Formula, string BaseComponent, bool ProRata, bool Active, int Priority, string PayType, bool Taxable = true, string ComponentType = "", bool IsCentrallyConfiguredBonus = false);
     private sealed record ProfessionalTaxSetup(bool Enabled, string DefaultState, string Cycle, List<ProfessionalTaxSlab> Slabs);
     private sealed record ProfessionalTaxSlab(string State, decimal SalaryFrom, decimal? SalaryTo, decimal DeductionAmount, DateTime? EffectiveFrom, DateTime? EffectiveTo, string Gender, bool Active);
     private sealed record CalculatedPayrollComponent(PayrollComponent Component, decimal Monthly, PfComponentSnapshot? PfPolicy = null, decimal? DailyRate = null,
-        decimal? EarnedOverride = null, IReadOnlyList<PayrollLocationComponentPart>? LocationParts = null);
+        decimal? EarnedOverride = null, IReadOnlyList<PayrollLocationComponentPart>? LocationParts = null, bool? EsicCovered = null);
     private sealed record SeededPayrollDeduction(string Code, string Name, decimal Amount, string StatutoryType);
 
     private static async Task SaveEmployeeAsync(MySqlConnection connection, MySqlTransaction transaction, PayRunEmployee row)
@@ -2800,6 +2850,8 @@ LIMIT 1;", new { request.ClientId, GroupIds = groupIds }, transaction) ?? string
         [JsonIgnore] public bool UsesMatchingSalaryHistory => SalaryInputTemplateId is null || SalaryInputTemplateId == SalaryStructureId;
         [JsonIgnore] public PfPolicyPeriod? PfPolicyPeriod { get; set; }
         [JsonIgnore] public bool PfExcluded { get; set; }
+        [JsonIgnore] public bool EsicCoveredEarlier { get; set; }
+        [JsonIgnore] public bool DeferEsicToMonthly { get; set; }
         [JsonIgnore] public PayrollAttendanceSnapshot? AttendancePolicySnapshot { get; set; }
         [JsonIgnore] public PayrollLocationPartPeriod? LocationParts { get; set; }
         [JsonIgnore] public ManagedLocationSalaryContext? ManagedLocationContext { get; set; }
@@ -2858,26 +2910,28 @@ JOIN attendance_groups g ON g.id=membership.attendance_group_id AND g.client_id=
 LEFT JOIN attendance_groups g ON g.id=current_group.group_id
 WHERE e.ClientId=@ClientId AND e.Id IN @EmployeeIds", new { ClientId = clientId, PayPeriod = payPeriod, EmployeeIds = employeeIds }, transaction)).ToDictionary(c => c.EmployeeId);
 
-    private static async Task LoadPfPolicyPeriodsAsync(MySqlConnection connection, MySqlTransaction transaction, List<PayRunSourceEmployee> employees, string payPeriod, string setupJson,
+    private static async Task LoadStatutoryPolicyPeriodsAsync(MySqlConnection connection, MySqlTransaction transaction, List<PayRunSourceEmployee> employees, string payPeriod, string setupJson,
         bool usePolicyCycle = false, PayrollSetupData? scenarioSetup = null, PfSimulationAttendance? previewAttendance = null)
     {
         if (employees.Count == 0) return;
+        var setup = scenarioSetup ?? ReadPayrollSetup(setupJson);
+        await LoadEsicCoverageAsync(connection, transaction, setup.Esic, employees, payPeriod);
         foreach (var employee in employees)
         {
-            employee.PfExcluded = EmployeePfCoverage.IsExcluded(employee.PersonalJson, payPeriod);
+            employee.PfExcluded = EmployeePfCoverage.IsExcluded(employee.PersonalJson);
             if (employee.PfExcluded) employee.PfPolicyPeriod = null;
         }
+        var applicableEmployees = employees.Where(employee => !employee.PfExcluded).ToList();
+        if (applicableEmployees.Count == 0) return;
         var clientId = employees[0].ClientId;
         var allVersions = await PfPolicyRepository.ReadVersionsAsync(connection, transaction, clientId);
         var globalCeilings = await PfPolicyRepository.ReadGlobalCeilingsAsync(connection, transaction);
         if (globalCeilings.Count == 0 && !allVersions.Any(v => v.Status == "Published")) return;
-        var setup = scenarioSetup ?? ReadPayrollSetup(setupJson);
         var globalByScope = new Dictionary<(string Template, DateOnly Start, DateOnly End), IReadOnlyList<PfPolicyVersion>>();
-        var employeeIds = employees.Select(e => e.Id).ToArray();
+        var employeeIds = applicableEmployees.Select(e => e.Id).ToArray();
         var cycles = await ReadEmployeePayrollCyclesAsync(connection, transaction, clientId, employeeIds, payPeriod);
-        foreach (var employee in employees)
+        foreach (var employee in applicableEmployees)
         {
-            if (employee.PfExcluded) continue;
             if(employee.LocationParts is { ManagedRules: false } allocation)
             {
                 var allocationStructures=allocation.Parts.Select(part=>part.SalaryStructureId).ToHashSet(StringComparer.Ordinal);

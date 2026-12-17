@@ -45,8 +45,33 @@ public class PayrollPeriodBonusTests
         Assert.Equal(15150m, recurring.GrossPay);
     }
 
+    [Theory]
+    [InlineData(null, 0)]
+    [InlineData(2L, 150)]
+    public void Statutory_bonus_checkbox_controls_even_a_template_bonus_line(long? selected, decimal expected)
+    {
+        var row = Calculate(selected, recurring: true, central: true);
+        Assert.Equal(15000m, row.GrossPay);
+        Assert.Equal(expected, row.OneTimeEarnings);
+        Assert.Equal(15000m + expected, row.NetPay);
+        using var details = JsonDocument.Parse(row.DetailsJson);
+        Assert.Equal(selected.HasValue ? 1 : 0, details.RootElement.EnumerateArray()
+            .Count(line => line.GetProperty("Id").GetString() == "PERIOD_BONUS"));
+    }
+
+    [Theory]
+    [InlineData(40000, 20000, 100)]
+    [InlineData(20000, 20000, 0)]
+    public void Statutory_setup_owns_the_rate_and_both_ceilings(int eligibility, int ceiling, decimal expected)
+    {
+        var policy = new StatutoryBonusPolicy("BASIC", 1, eligibility, ceiling);
+        var row = Calculate(2, formula: "9", central: true, policy: policy);
+        Assert.Equal(expected, row.OneTimeEarnings);
+        Assert.Equal(15000m + expected, row.NetPay);
+    }
+
     private static PayRunEmployee Calculate(long? selectedBonus, bool prorata = false, string formula = "BASIC * 0.5%",
-        bool recurring = false, PayrollAdjustment[]? adjustments = null)
+        bool recurring = false, PayrollAdjustment[]? adjustments = null, bool central = false, StatutoryBonusPolicy? policy = null)
     {
         var repository = typeof(PayRunRepository);
         var employeeType = repository.GetNestedType("PayRunSourceEmployee", BindingFlags.NonPublic)!;
@@ -62,7 +87,7 @@ public class PayrollPeriodBonusTests
             new { id = "2", code = "PERIOD_BONUS", name = "Performance bonus", calculationType = "Formula", formula, proRata = prorata },
         };
         var lines = components.Take(recurring ? 2 : 1).Select(component => new { componentId = component.id });
-        var setup = JsonSerializer.Serialize(new { salaryComponents = components,
+        var setup = JsonSerializer.Serialize(new { salaryComponents = components, statutoryPolicies = new { bonusComponentId = central ? 2 : (int?)null, bonus = policy },
             salaryStructures = new[] { new { id = "1", clientId = "10", active = true, lines } } });
         const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Static;
         var bonus = repository.GetMethod("ResolvePeriodBonus", flags)!.Invoke(null, [selectedBonus, "Regular", setup]);

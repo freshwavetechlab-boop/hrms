@@ -1,8 +1,7 @@
 namespace Payroll.API.Models;
 
 public sealed record SetEmployeeActiveStatusRequest(int ClientId, bool? IsActive);
-public sealed record EmployeePfApplicabilityChange(bool Applicable, string EffectiveMonth,
-    decimal? JoiningPfWages = null, bool VerifiedNonMember = false);
+public sealed record EmployeePfApplicabilityChange(bool? Applicable);
 
 public class Employee
 {
@@ -49,6 +48,7 @@ public class Employee
     public string PersonalJson { get; set; } = "{}";
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public EmployeePfApplicabilityChange? PfApplicabilityChange { get; set; }
+    public Dictionary<string, bool>? StatutoryDeductionChanges { get; set; }
     public string PaymentJson { get; set; } = "{}";
     public Dictionary<string, decimal> SalaryComponents { get; set; } = [];
     public EmployeePersonalDetails PersonalDetails { get; set; } = new();

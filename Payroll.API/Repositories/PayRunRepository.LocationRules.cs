@@ -110,6 +110,11 @@ public partial class PayRunRepository
             foreach (var line in structure.Lines)
             {
                 var component = setup.Components.Single(c => c.Id == line.ComponentId && c.Active);
+                if (employee.PfExcluded && IsPfContribution(component) || setup.Esic is { Enabled: true } && IsEsicContribution(component))
+                {
+                    part.ComponentScopes[component.Id] = "Monthly";
+                    continue;
+                }
                 var type = NormalizeCalculationType(FirstText(line.CalculationType, component.CalculationType));
                 var formula = ComponentFormula(line, component);
                 bindings.TryGetValue(component.Id, out var binding);
@@ -164,7 +169,7 @@ public partial class PayRunRepository
         return period;
     }
 
-    private static PayrollSetupData ManagedFormulaSetup(PayrollSetupData setup, string templateId, IReadOnlyDictionary<string, string> formulas)
+    private static PayrollSetupData ManagedFormulaSetup(PayrollSetupData setup, string templateId, IReadOnlyDictionary<string, string> formulas, bool excludePf = false)
     {
         if (formulas.Count == 0) return setup;
         var structure = setup.Structures.SingleOrDefault(item => item.Id == templateId && item.Active)
@@ -175,6 +180,7 @@ public partial class PayRunRepository
         {
             if (!formulas.TryGetValue(line.ComponentId, out var formula)) return line;
             var component = setup.Components.Single(c => c.Id == line.ComponentId && c.Active);
+            if (excludePf && IsPfContribution(component) || setup.Esic is { Enabled: true } && IsEsicContribution(component)) return line;
             PayrollFormulaEvaluator.Validate(formula);
             var daily = NormalizeCalculationType(FirstText(line.CalculationType, component.CalculationType)) == "Daily Rate";
             return line with { Formula = formula, Value = "", CalculationType = daily ? "Daily Rate" : "Formula" };
@@ -183,12 +189,12 @@ public partial class PayRunRepository
     }
 
     private static void ValidateManagedSimulationRequest(PayrollSimulationRequest request, LocationSalaryRulesDocument rules,
-        IReadOnlyCollection<int>? locationIds = null, bool preliminary = false)
+        IReadOnlyCollection<int>? locationIds = null, bool preliminary = false, bool excludePf = false, bool managedEsic = false)
     {
         if (rules.ClientId != request.ClientId) throw new InvalidOperationException("Location salary formulas belong to another client.");
         var original = request.Snapshot;
         if (original?.Components is null || original.Lines is null || original.Components.Any(c => c is null) || original.Lines.Any(l => l is null))
-        { ValidateSimulationRequest(request); return; }
+        { ValidateSimulationRequest(request, excludePf, managedEsic); return; }
         var ids = original.Lines.Select(line => line.ComponentId).ToArray();
         var covered = preliminary
             ? rules.Rules.Where(rule => LocationSalaryRules.IsAutomaticRule(rule) && ids.Contains(rule.ComponentId)).Select(rule => rule.ComponentId).ToHashSet(StringComparer.Ordinal)
@@ -201,18 +207,18 @@ public partial class PayRunRepository
             Components = original.Components.Select(c => covered.Contains(c.Id) ? c with { Formula = "", Value = "0" } : c).ToList(),
             Lines = original.Lines.Select(line => covered.Contains(line.ComponentId) ? line with { Formula = "0", Value = "0" } : line).ToList()
         };
-        try { ValidateSimulationRequest(request); }
+        try { ValidateSimulationRequest(request, excludePf, managedEsic); }
         finally { request.Snapshot = original; }
     }
 
     private static Dictionary<string, decimal?> ManagedMainInputs(List<PayrollComponent> components, SalaryStructureSetup structure,
-        IReadOnlyDictionary<string, decimal> salary)
+        IReadOnlyDictionary<string, decimal> salary, bool excludePf = false, bool managedEsic = false)
     {
         var inputs = new Dictionary<string, decimal?>(StringComparer.Ordinal);
         foreach (var line in structure.Lines)
         {
             var component = components.Single(c => c.Id == line.ComponentId);
-            if (!IsEmployeeTemplateManualInput(line, component)) continue;
+            if (excludePf && IsPfContribution(component) || managedEsic && IsEsicContribution(component) || !IsEmployeeTemplateManualInput(line, component)) continue;
             if (TryReadEmployeeTemplateAmount(salary, component.Id, component.Code, out var amount)) inputs[component.Id] = amount;
             else if (decimal.TryParse(ComponentFormula(line, component), NumberStyles.Number, CultureInfo.InvariantCulture, out var literal)) inputs[component.Id] = literal;
             else if (NormalizeCalculationType(FirstText(line.CalculationType, component.CalculationType)) == "Manual / Variable") inputs[component.Id] = 0;
@@ -292,14 +298,18 @@ public partial class PayRunRepository
         request.LocationOperandTokens = await LocationSalaryRulesRepository.ReadDeclaredOperandsAsync(db, tx, request.ClientId,
             request.Snapshot?.Components.Select(c=>new PayrollCatalogueComponent(c.Id,c.Code,c.Code,c.Active)).ToArray() ?? []);
         var selectedLocations = request.LocationInputs?.Select(row => row.WorkLocationId).ToArray() ?? (request.WorkLocationId is > 0 ? [request.WorkLocationId.Value] : []);
-        ValidateLocationSimulationInputs(request); ValidateManagedSimulationRequest(request, rules, selectedLocations);
+        var personalJson = await ReadBasicPayPersonalJsonAsync(db, tx, request, basicPayEmployeeId);
+        var excludePf = EmployeePfCoverage.IsExcluded(personalJson);
+        var esicCoverage = basicPayEmployeeId is int employeeId
+            && (await ReadEsicCoverageAsync(db, tx, savedSetup.Esic, request.ClientId, request.PayPeriod, [employeeId])).Contains(employeeId);
+        ValidateLocationSimulationInputs(request); ValidateManagedSimulationRequest(request, rules, selectedLocations, excludePf: excludePf,
+            managedEsic: savedSetup.Esic is { Enabled: true });
         var templateIds = request.Snapshot!.Lines.Select(line => line.ComponentId).ToArray();
         var cycle = await ReadClientSimulationCycleAsync(db, tx, request);
         var basis = basicPayPreview
             ? await ApplyBasicPaySalaryDivisorAsync(db, tx, request, cycle, basicPayEmployeeId)
             : await ReadSimulationSalaryDivisorAsync(db, tx, request, cycle);
         var policyDivisor = basis?.Days ?? SimulationCycleDivisor(cycle);
-        var excludePf = await ReadBasicPayPfExclusionAsync(db, tx, request, basicPayEmployeeId);
         var pfPeriod = excludePf ? null : await ReadTemplateSimulationPfPeriodAsync(db, tx, request, cycle);
         var locations = (await db.QueryAsync<WorkLocation>("SELECT Id,ClientId,Name,State,City,IsActive FROM worklocations WHERE ClientId=@ClientId AND IsActive=TRUE",
             new { request.ClientId }, tx)).ToDictionary(l => l.Id);
@@ -325,32 +335,39 @@ public partial class PayRunRepository
         var usesManagedLocations = LocationSalaryRules.LegacyComponentIds(rules, request.TemplateId, templateIds, selectedLocations).Count > 0
             || LocationSalaryRules.AutomaticComponentIds(rules, templateIds, selectedLocations, requireAllLocations: false, templateId: request.TemplateId).Count > 0
             || request.LocationInputs is not null || LocationSalaryRules.ReferencedOperands(request.Snapshot!.Lines.Select(l => l.Formula + " " + l.Value)).Count > 0;
-        var result = usesManagedLocations ? SimulateManagedTemplate(request, rules, locations, pfPeriod, policyDivisor, basis?.CycleDays, excludePf)
-            : SimulateTemplate(request, interactive: true, policyDivisor: policyDivisor, pfPeriod: pfPeriod, presentLimit: basis?.CycleDays, excludePf: excludePf);
+        var result = usesManagedLocations ? SimulateManagedTemplate(request, rules, locations, pfPeriod, policyDivisor, basis?.CycleDays, excludePf, personalJson, savedSetup.StatutoryBonusId,
+                esicPolicy: savedSetup.Esic, esicCoveredEarlier: esicCoverage)
+            : SimulateTemplate(request, interactive: true, policyDivisor: policyDivisor, pfPeriod: pfPeriod, presentLimit: basis?.CycleDays, excludePf: excludePf,
+                personalJson: personalJson, statutoryBonusId: savedSetup.StatutoryBonusId, esicPolicy: savedSetup.Esic, esicCoveredEarlier: esicCoverage);
         await AddSimulationProfessionalTaxAsync(db, tx, result, request, basicPayEmployeeId, setupJson);
         await tx.RollbackAsync(token); return result;
     }
 
     internal static PayrollSimulationResult SimulateManagedTemplate(PayrollSimulationRequest request, LocationSalaryRulesDocument rules,
-        Dictionary<int, WorkLocation> locations, PfPolicyPeriod? pfPeriod = null, int? policyDivisor = null, int? presentLimit = null, bool excludePf = false)
+        Dictionary<int, WorkLocation> locations, PfPolicyPeriod? pfPeriod = null, int? policyDivisor = null, int? presentLimit = null, bool excludePf = false,
+        string? personalJson = null, string? statutoryBonusId = null, EsicPolicy? esicPolicy = null, bool esicCoveredEarlier = false)
     {
         ValidateLocationSimulationInputs(request);
         if (rules.ClientId != request.ClientId) throw new InvalidOperationException("Location salary formulas belong to another client.");
+        if (excludePf) pfPeriod = null;
         var selectedLocations = request.LocationInputs?.Select(row => row.WorkLocationId).ToArray() ?? (request.WorkLocationId is > 0 ? [request.WorkLocationId.Value] : []);
-        ValidateManagedSimulationRequest(request, rules, selectedLocations);
+        var managedEsic = esicPolicy is { Enabled: true };
+        ValidateManagedSimulationRequest(request, rules, selectedLocations, excludePf: excludePf, managedEsic: managedEsic);
         var (components, structure) = SimulationSetup(request.Snapshot!, request.TemplateId);
+        var excludedStatutoryIds = ExcludedStatutoryIds(components, personalJson);
         var (divisor, source) = InteractiveSimulationDivisor(request, policyDivisor: policyDivisor);
         var result = new PayrollSimulationResult { Mode = "Template", ClientId = request.ClientId, TemplateId = request.TemplateId, AttendanceCycleDays = presentLimit,
             PayPeriod = request.PayPeriod, Coverage = "Current Main template with location rates and temporary location days. Payroll engine arithmetic; no employee, attendance, settings or payroll is saved." };
         result.Inputs = [new("PAYROLL_DAYS", divisor, source, "Days"), new("PRESENT_DAYS", request.PresentDays, "Temporary location inputs", "Days"),
             new("PAYABLE_DAYS", request.PayableDays, "Temporary location inputs", "Days"), new("ANNUAL_CTC", request.AnnualCtc, "Temporary scenario input", "Amount")];
-        result.ComponentInputs = ManagedMainInputs(components, structure, request.AmountOverrides);
+        result.ComponentInputs = ManagedMainInputs(components, structure, request.AmountOverrides, excludePf, managedEsic);
         result.LocationComponentIds = LocationSalaryRules.LegacyComponentIds(rules, request.TemplateId, structure.Lines.Select(line => line.ComponentId).ToArray(), selectedLocations).ToList();
         if (!CheckDays(result, divisor, request.PresentDays, request.PayableDays, presentLimit: presentLimit)) return result;
         if (request.AnnualCtc is null && structure.Lines.Any(line =>
             (selectedLocations.Length == 0 ? [0] : selectedLocations).Any(location =>
             {
                 var component = components.Single(c => c.Id == line.ComponentId);
+                if (excludePf && IsPfContribution(component) || managedEsic && IsEsicContribution(component) || excludedStatutoryIds.Contains(component.Id) || component.Id == statutoryBonusId) return false;
                 var automatic = location > 0 ? LocationSalaryRules.ResolveAutomatic(rules, line.ComponentId, location, structure.Id) : null;
                 var expression = automatic?.Rule.Formula ?? ComponentFormula(line, component);
                 return FormulaReferences(expression).Any(token => token is "CTC" or "GROSS" or "MONTHLY_CTC" or "ANNUAL_CTC")
@@ -362,6 +379,8 @@ public partial class PayRunRepository
             AnnualCtc = request.AnnualCtc ?? 0, SimulationAnnualCtc = request.AnnualCtc, IsBulkSalaryInput = true,
             SalaryComponents = new(request.AmountOverrides), WorkLocationId = request.WorkLocationId ?? 0,
             PfExcluded = excludePf,
+            EsicCoveredEarlier = esicCoveredEarlier,
+            PersonalJson = personalJson ?? "{}",
             PfPolicyPeriod=pfPeriod, Hardship=request.Hardship, HardshipWhatIf=true,
             PersonalDetails = new() { SkillCategory = request.SkillCategory ?? "" },
             ManagedLocationMonth = request.PayPeriod, ManagedLocationContext = new() { Rules = rules, Locations = locations,
@@ -369,7 +388,7 @@ public partial class PayRunRepository
         try
         {
             employee.PfPolicyPeriod = ApplyPfPreviewAttendance(result, pfPeriod, divisor!.Value, request.PayableDays!.Value, request.PfPayableDaysBeforeChange);
-            CalculateConfiguredSalary(employee, new(components, [structure], new ProfessionalTaxSetup(false, "", "Monthly", [])), divisor!.Value,
+            CalculateConfiguredSalary(employee, new(components, [structure], new ProfessionalTaxSetup(false, "", "Monthly", []), statutoryBonusId, esicPolicy), divisor!.Value,
                 request.PresentDays, request.PayableDays!.Value, result.Lines);
             AddHardshipPreviewIssue(result);
             result.LocationAllocations = employee.LocationParts;

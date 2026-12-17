@@ -131,34 +131,31 @@ public class PfPolicyCalculatorTests
     }
 
     [Fact]
-    public void EmployeeMasterKeepsPfOnUntilAnExclusionIsVerifiedAndEffective()
+    public void EmployeeMasterDefaultsToPfOnAndPersistsTheCheckboxWithoutOtherInputs()
     {
-        PfWageCeilingVersion[] ceilings = [new("g1", 1, Start, 25000)];
-        var change = new EmployeePfApplicabilityChange(false, "2026-09", 30000, true);
-        Assert.False(EmployeePfCoverage.IsExcluded("{\"uanNumber\":\"\"}", "2026-09"));
-        Assert.Contains("Confirm that the employee", Assert.Throws<InvalidOperationException>(() =>
-            EmployeePfCoverage.ValidateChange(change with { VerifiedNonMember = false }, "2026-09-01", ceilings)).Message);
-        Assert.Contains("Enter the monthly PF wages", Assert.Throws<InvalidOperationException>(() =>
-            EmployeePfCoverage.ValidateChange(change with { JoiningPfWages = null }, "2026-09-01", ceilings)).Message);
-        Assert.Contains("must be above ₹25,000", Assert.Throws<InvalidOperationException>(() =>
-            EmployeePfCoverage.ValidateChange(change with { JoiningPfWages = 25000 }, "2026-09-01", ceilings)).Message);
-        Assert.Throws<InvalidOperationException>(() => EmployeePfCoverage.ValidateChange(change, "2026-10-01", ceilings));
+        Assert.False(EmployeePfCoverage.IsExcluded("{\"uanNumber\":\"\"}"));
         var root = new JsonObject { ["skillCategory"] = "Fixed" };
-        var history = EmployeePfCoverage.Update([], EmployeePfCoverage.ValidateChange(change, "2026-09-01", ceilings));
-        EmployeePfCoverage.Write(root, EmployeePfCoverage.Update(history, new(true, "2026-10")));
+        EmployeePfCoverage.Copy(root, new JsonObject(), change: false);
         Assert.Equal("Fixed", root["skillCategory"]!.GetValue<string>());
-        Assert.False(EmployeePfCoverage.IsExcluded(root.ToJsonString(), "2026-08"));
-        Assert.True(EmployeePfCoverage.IsExcluded(root.ToJsonString(), "2026-09"));
-        Assert.False(EmployeePfCoverage.IsExcluded(root.ToJsonString(), "2026-10"));
+        Assert.True(EmployeePfCoverage.IsExcluded(root.ToJsonString()));
+        var savedAgain = new JsonObject();
+        EmployeePfCoverage.Copy(savedAgain, root);
+        Assert.True(EmployeePfCoverage.IsExcluded(savedAgain.ToJsonString()));
+
+        var legacy = JsonNode.Parse("""{"pfApplicabilityHistory":[{"applicable":true,"effectiveMonth":"2026-10"},{"applicable":false,"effectiveMonth":"2026-11"}]}""")!.AsObject();
+        Assert.True(EmployeePfCoverage.IsExcluded(legacy.ToJsonString()));
+        EmployeePfCoverage.Copy(root, legacy, change: true);
+        Assert.True(JsonNode.DeepEquals(legacy["pfApplicabilityHistory"], root["pfApplicabilityHistory"]));
+        Assert.False(EmployeePfCoverage.IsExcluded(root.ToJsonString()));
     }
 
     [Fact]
-    public void OneTemplateCapsMembersAndZerosBothPfLinesForVerifiedExclusionsInPayrollAndRevision()
+    public void OneTemplateCapsMembersAndZerosBothPfLinesWhenUncheckedInPayrollAndRevision()
     {
         PfWageCeilingVersion[] ceilings = [new("g1", 1, Start, 25000)];
         var member = new JsonObject { ["skillCategory"] = "Fixed" };
         var excluded = new JsonObject { ["skillCategory"] = "Skilled" };
-        EmployeePfCoverage.Write(excluded, [new(false, "2026-09", 32000, true)]);
+        EmployeePfCoverage.Copy(excluded, new JsonObject(), change: false);
         var memberRun = Build(30, null, globalCeilings: ceilings, personalJson: member.ToJsonString(), basic: 32000, checkRevision: true);
         var excludedRun = Build(30, null, globalCeilings: ceilings, personalJson: excluded.ToJsonString(), basic: 32000, checkRevision: true);
         using var first = JsonDocument.Parse(memberRun.DetailsJson);
@@ -320,7 +317,7 @@ public class PfPolicyCalculatorTests
                 .Invoke(null, [source, parsed, new LocationSalaryRulesDocument { ClientId = 11 }, new Dictionary<int, WorkLocation>(), "2026-09", 30])!;
             Assert.Equal(run.GrossPay, revision.Gross);
             Assert.Equal(run.NetPay, revision.Net);
-            Assert.Equal(run.GrossPay + 1040m + (EmployeePfCoverage.IsExcluded(personalJson, "2026-09") ? 0 : 3250m), revision.Ctc);
+            Assert.Equal(run.GrossPay + 1040m + (EmployeePfCoverage.IsExcluded(personalJson) ? 0 : 3250m), revision.Ctc);
         }
         return run;
     }

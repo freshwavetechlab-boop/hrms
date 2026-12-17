@@ -63,7 +63,9 @@ public partial class PayRunRepository
         var structure=setup.Structures.SingleOrDefault(s=>s.Active&&s.Id==employee.SalaryStructureId
             &&s.ClientId.Split([';',',','|']).Any(c=>c.Split(':')[0].Trim()==batch.ClientId.ToString(CultureInfo.InvariantCulture)));
         if(structure is null)throw new InvalidOperationException("Assign an active salary template for this client in Employee Master.");
-        var issues=InspectTemplate(setup.Components,structure,employee.SalaryComponents).Where(i=>i.Severity=="Error").ToArray();
+        var issues=InspectTemplate(setup.Components,structure,employee.SalaryComponents, excludePf: EmployeePfCoverage.IsExcluded(employee.PersonalJson),
+            excludedStatutoryIds: ExcludedStatutoryIds(setup.Components, employee.PersonalJson), statutoryBonusId: setup.StatutoryBonusId,
+            managedEsic: setup.Esic is { Enabled: true }).Where(i=>i.Severity=="Error").ToArray();
         if(issues.Length>0)throw new InvalidOperationException(string.Join(" ",issues.Select(i=>i.Message)));
         if(link.PresentDays is null)
             employee.PayableOnlyAttendance=new(link.ReviewedExtraDutyUnits?2:1,batch.ClientId,employee.Id,batch.Month,link.SourceBatchId,link.RowId,
@@ -74,7 +76,7 @@ public partial class PayRunRepository
         // reviewed amount cannot silently follow a changed current assignment.
         // Source reads annotate identity only and never recurse into projection.
         await LoadReviewedProfessionalTaxAsync(db,tx,[employee],batch.Month);
-        await LoadPfPolicyPeriodsAsync(db,tx,[employee],batch.Month,setupJson);
+        await LoadStatutoryPolicyPeriodsAsync(db,tx,[employee],batch.Month,setupJson);
         var selected=adjustments.Where(a=>a.EmployeeId==employee.Id).ToList();
         var result=BuildCurrentMasterSalary(employee,setupJson,batch,link,selected);
         var tax=await CalculateMonthlyTdsAsync(db,tx,employee,result,batch.Month,persistSnapshot:false,setupJson:setupJson);

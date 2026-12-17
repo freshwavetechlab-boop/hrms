@@ -227,13 +227,13 @@ VALUES(@RunId,@EmployeeId,61,'Reviewed single employee recalculation',UTC_TIMEST
             await LoadEmployeeTablesAsync(db, tx, [employee], run.PayPeriod);
             if (employee.LocationParts is not null)
                 throw new InvalidOperationException("This employee has protected location allocations requiring a separate reviewed correction. This action did not change them.");
-            state.SetupJson = await PayrollDataTableStore.GetSetupJsonAsync(db, tx, run.ClientId, run.PayPeriod);
+            state.SetupJson = ApplyStatutoryBonusSnapshot(await PayrollDataTableStore.GetSetupJsonAsync(db, tx, run.ClientId, run.PayPeriod), request.StatutoryBonusSnapshot);
             state.PeriodBonus = ResolvePeriodBonus(request.BonusComponentId, run.RunType, state.SetupJson);
             state.Attendance = (await GetPayRunAttendanceAsync(db, tx, run.ClientId, run.PayPeriod, employeeId, usePolicyDivisor: true)).SingleOrDefault()
                 ?? throw new InvalidOperationException("Saved monthly or dated attendance is required. No present or payable days are inferred.");
             var savedDivisor = await SavedEmployeePayrollDivisorAsync(db, tx, run.Id, employeeId, run.TotalWorkingDays);
             employee.AttendancePolicySnapshot = state.Attendance.PolicySnapshot; employee.PayableOnlyAttendance = state.Attendance.PayableOnlyEvidence;
-            await LoadPfPolicyPeriodsAsync(db, tx, [employee], run.PayPeriod, state.SetupJson, usePolicyCycle: true);
+            await LoadStatutoryPolicyPeriodsAsync(db, tx, [employee], run.PayPeriod, state.SetupJson, usePolicyCycle: true);
             var attendance = new Dictionary<int, PayRunAttendance> { [employeeId] = state.Attendance };
             var issues = ValidatePayRunInputs(run.Id, new() { ClientId = run.ClientId, PayPeriod = run.PayPeriod, TotalWorkingDays = run.TotalWorkingDays, IncludedEmployeeIds = [employeeId] }, "Regular", [employee], attendance, state.SetupJson);
             state.Blockers.AddRange(issues.Where(issue => issue.IsBlocking).Select(issue => issue.Message));

@@ -69,7 +69,7 @@ WHERE e.ClientId=@ClientId AND e.Id IN @Ids AND "+EmployeeEmploymentRules.Eligib
         var missing=rows.Where(row=>!attendance.ContainsKey(row.Id)).ToArray();
         if(missing.Length>0)throw new InvalidOperationException($"Attendance is missing for {missing.Length} selected employees in {request.PayPeriod}. Save/review attendance before downloading the formula workbook; no days are invented.");
         var json=await PayrollDataTableStore.GetSetupJsonAsync(db,tx,request.ClientId,request.PayPeriod);
-        await LoadPfPolicyPeriodsAsync(db,tx,rows,request.PayPeriod,json);
+        await LoadStatutoryPolicyPeriodsAsync(db,tx,rows,request.PayPeriod,json);
         var adjustments=await GetApplicableAdjustmentsAsync(db,tx,request.ClientId,request.PayPeriod,"Regular",[]);
         var employmentError=await EmployeeAttendanceEligibility.ValidateMonthlyWithOptionalPresenceAsync(db,tx,request.ClientId,request.PayPeriod,
             rows.Select(row=>(row.Id,attendance[row.Id].PresentDays,attendance[row.Id].PayableDays)),lockEmployees:false);
@@ -94,6 +94,8 @@ WHERE e.ClientId=@ClientId AND e.Id IN @Ids AND "+EmployeeEmploymentRules.Eligib
             if(employee.LocationParts is not null)
             {
                 if(!request.IncludeLocationParts)throw new InvalidOperationException($"{employee.EmployeeCode}: per-location payroll needs its separate attendance inputs; an aggregate attendance workbook cannot represent it.");
+                if (employee.LocationParts.Parts.Count > 1 && calculation.Lines.Any(line => line.Source == SavedEsicPolicySource))
+                    throw new InvalidOperationException($"{employee.EmployeeCode}: ESIC is calculated once on combined location wages. Use the online employee simulation for that monthly result.");
                 output.AddRange(LocationFormulaWorkbookRows(employee,calculation,json,request,locationNames,rawTemplates,rawMasters));
                 continue;
             }

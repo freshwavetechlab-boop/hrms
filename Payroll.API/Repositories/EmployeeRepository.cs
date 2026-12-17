@@ -108,9 +108,20 @@ ORDER BY u.DisplayName,u.Email", new { ClientId = clientId });
             throw new InvalidOperationException("Employee does not belong to the selected client. Use the employee transfer action to change its client.");
         var personalOnly = employee.Id > 0 && NormalizeInfotypeCodes(infotypeCode)?.SetEquals(["0002"]) == true;
         var bankOnly = employee.Id > 0 && NormalizeInfotypeCodes(infotypeCode)?.SetEquals(["0009"]) == true;
+        var basicPayOnly = employee.Id > 0 && NormalizeInfotypeCodes(infotypeCode)?.SetEquals(["0008"]) == true;
         var pfChange = employee.PfApplicabilityChange;
-        if (pfChange is not null && employee.Id > 0 && !personalOnly)
-            throw new InvalidOperationException("Save PF applicability from the employee's Personal Data tab.");
+        var statutoryChanges = employee.StatutoryDeductionChanges;
+        if ((pfChange is not null && !personalOnly || statutoryChanges is { Count: > 0 }) && employee.Id > 0 && !basicPayOnly)
+            throw new InvalidOperationException("Save statutory deduction selections from the employee's Basic Pay tab.");
+        if (statutoryChanges is not null && (statutoryChanges.Count > 100 || statutoryChanges.Keys.Any(id => !long.TryParse(id, out var number) || number <= 0)))
+            throw new InvalidOperationException("Submit valid salary component IDs for statutory deduction selections.");
+        if (basicPayOnly && (pfChange?.Applicable is not null || statutoryChanges is { Count: > 0 }))
+        {
+            var savedJson = await db.QuerySingleAsync<string>("SELECT CAST(PersonalJson AS CHAR) FROM employees WHERE Id=@Id AND ClientId=@ClientId", employee, tx);
+            var coverage = new Employee { Id = employee.Id, ClientId = employee.ClientId, PersonalJson = savedJson };
+            PayrollDataTableStore.SetEmployeeStatutoryCoverage(coverage, savedJson, pfChange?.Applicable, statutoryChanges);
+            await db.ExecuteAsync("UPDATE employees SET PersonalJson=@PersonalJson WHERE Id=@Id AND ClientId=@ClientId", coverage, tx);
+        }
         if (personalOnly)
             employee = PersonalInfotypeState(await LoadEmployeeAsync(db, employee.Id, tx)
                 ?? throw new InvalidOperationException("Employee not found."), employee);
@@ -149,14 +160,10 @@ ORDER BY u.DisplayName,u.Email", new { ClientId = clientId });
         var before = employee.Id > 0 ? await LoadEmployeeAsync(db, employee.Id, tx) : null;
         if (!salaryOnly && !bankOnly)
         {
-            var pfHistory = EmployeePfCoverage.Read(before?.PersonalJson);
-            if ((wasNew || personalOnly) && employee.PfApplicabilityChange is { } pfChange)
-            {
-                IReadOnlyList<PfWageCeilingVersion> ceilings = pfChange.Applicable ? [] : await PfPolicyRepository.ReadGlobalCeilingsAsync(db, tx);
-                pfHistory = EmployeePfCoverage.Update(pfHistory, EmployeePfCoverage.ValidateChange(pfChange, employee.DateOfJoining, ceilings));
-            }
             // PF coverage is server-owned, including through ordinary profile saves and imports.
-            PayrollDataTableStore.SetEmployeePfApplicability(employee, pfHistory);
+            var change = wasNew || personalOnly ? employee.PfApplicabilityChange?.Applicable : null;
+            PayrollDataTableStore.SetEmployeeStatutoryCoverage(employee, before?.PersonalJson, change,
+                wasNew ? employee.StatutoryDeductionChanges : null);
         }
         await ValidateSalaryTemplateAssignmentAsync(db, employee, before, tx);
         if (!wasNew && employee.IsActive && await db.ExecuteScalarAsync<bool>("SELECT COALESCE(" + EmployeeEmploymentRules.LatestAction("e", "@Today") + ", 'Rehire') IN ('Resign','Retire','Terminate') FROM employees e WHERE e.Id=@Id AND e.ClientId=@ClientId", new { employee.Id, employee.ClientId, Today = EmployeeEmploymentRules.Today }, tx))
@@ -2036,7 +2043,7 @@ WHERE EmployeeId=@EmployeeId AND Status='Active' AND EffectiveFrom<=@EffectiveFr
     {
         yield return ("0000", "Actions", JsonSerializer.Serialize(new { employee.IsActive, employee.DateOfJoining }));
         yield return ("0001", "Organizational Assignment", JsonSerializer.Serialize(new { employee.ClientId, employee.Department, employee.Designation, employee.Grade, employee.PersonalDetails.SkillCategory, employee.PersonalDetails.EmploymentType, employee.WorkLocationId, employee.ReportingManagerId, employee.ReportingManagerUserId, employee.WorkEmail }));
-        yield return ("0002", "Personal Data", JsonSerializer.Serialize(new { employee.FirstName, employee.LastName, employee.Gender, employee.PersonalDetails, PfApplicability = EmployeePfCoverage.Read(employee.PersonalJson) }));
+        yield return ("0002", "Personal Data", JsonSerializer.Serialize(new { employee.FirstName, employee.LastName, employee.Gender, employee.PersonalDetails, PfApplicable = !EmployeePfCoverage.IsExcluded(employee.PersonalJson) }));
         yield return ("0006", "Addresses", JsonSerializer.Serialize(new { employee.PersonalDetails.Address, employee.PersonalDetails.CorrespondenceAddress, employee.PersonalDetails.PermanentAddress }));
         yield return ("0008", "Basic Pay", JsonSerializer.Serialize(new { employee.SalaryStructureId, employee.AnnualCtc, employee.SalaryComponents }));
         yield return ("0009", "Bank Details", JsonSerializer.Serialize(employee.PaymentDetails));
@@ -2070,7 +2077,7 @@ VALUES (@Id,@EmployeeCode,@ActionType,@InfotypeCode,@FieldName,@OldValue,@NewVal
         ["0002:FirstName"] = employee.FirstName ?? "",
         ["0002:LastName"] = employee.LastName ?? "",
         ["0002:Gender"] = employee.Gender ?? "",
-        ["0002:PfApplicability"] = JsonSerializer.Serialize(EmployeePfCoverage.Read(employee.PersonalJson)),
+        ["0002:PfApplicability"] = (!EmployeePfCoverage.IsExcluded(employee.PersonalJson)).ToString(),
         ["0008:SalaryStructureId"] = employee.SalaryStructureId ?? "",
         ["0008:AnnualCtc"] = employee.AnnualCtc.ToString("0.##"),
         ["0008:SalaryJson"] = employee.SalaryJson ?? "{}",

@@ -14,6 +14,35 @@ public class PayrollSimulationTests
         Snapshot = new("Template", 11, "", 184968, components.ToList(), components.Select(c => new PayrollReviewLine(c.Id)).ToList())
     };
 
+    [Fact]
+    public void StoredEsicExclusionOverridesBothConfiguredAmounts()
+    {
+        var employeeEsic = Deduction("WAGES_EARNED*0.75%") with { Code = "CUSTOM_ESIC", StatutoryType = "ESI Employee" };
+        var employerEsic = Deduction("WAGES_EARNED*3.25%") with { Id = "3", Code = "CUSTOM_ESIC_ER", Category = "Benefit", StatutoryType = "ESI Employer" };
+        var included = PayRunRepository.SimulateTemplate(Request(Wage(), employeeEsic, employerEsic));
+        Assert.True(included.Complete);
+        Assert.All(included.Lines.Where(line => line.ComponentId is "2" or "3"), line => Assert.True(line.Earned > 0));
+
+        var excluded = PayRunRepository.SimulateTemplate(Request(Wage(), employeeEsic, employerEsic),
+            personalJson: """{"statutoryDeductions":{"2":false}}""");
+        Assert.True(excluded.Complete);
+        Assert.Equal(excluded.Gross, excluded.Net);
+        Assert.Equal(0, excluded.Benefits);
+        Assert.Equal(2, excluded.Lines.Count(line => line.Source == EmployeeStatutorySelections.ExclusionSource && line.Earned == 0));
+    }
+
+    [Fact]
+    public void CentrallySelectedBonusIsReservedForRegularRun()
+    {
+        var bonus = Wage("1000") with { Id = "4", Code = "STAT_BONUS", ProRata = false };
+        var request = Request(Wage(), bonus);
+        Assert.Equal(1000, PayRunRepository.SimulateTemplate(request).Lines.Single(row => row.ComponentId == "4").Earned);
+
+        var withCentralPolicy = PayRunRepository.SimulateTemplate(request, statutoryBonusId: "4");
+        Assert.True(withCentralPolicy.Complete);
+        Assert.Equal(0, withCentralPolicy.Lines.Single(row => row.ComponentId == "4").Earned);
+    }
+
     private const string MaharashtraPtSetup = """
         { "statutory": { "pt": true, "ptStateSlabs": [
           { "state": "Maharashtra", "gender": "Male", "salaryFrom": "10000.01", "deductionAmount": "200", "effectiveTo": "2027-01-31" },
@@ -179,7 +208,27 @@ public class PayrollSimulationTests
         Assert.Equal(0m, excluded.Lines.Single(line => line.Code == "PF").Earned);
         Assert.Equal(0m, excluded.Lines.Single(line => line.Code == "EPF_ER").Earned);
         Assert.Equal(result.Net + 1800m, excluded.Net);
-        Assert.Equal("Employee Master verified PF exclusion", excluded.Lines.Single(line => line.Code == "PF").Source);
+        Assert.Equal(EmployeePfCoverage.ExclusionSource, excluded.Lines.Single(line => line.Code == "PF").Source);
+    }
+
+    [Theory]
+    [InlineData("2026-10", "Fixed Amount", "")]
+    [InlineData("2026-11", "Formula", "MISSING_WAGES * 12%")]
+    public void EmployeeSimulationSkipsBothPfLinesEvenWhenTheirFormulaIsMissingOrUnusable(string month, string method, string formula)
+    {
+        var employeePf = Deduction(formula) with { Code = "PF", CalculationType = method };
+        var employerPf = employeePf with { Id = "3", Code = "EPF_ER", Category = "Benefit", StatutoryType = "PF Employer" };
+        var request = Request(Wage(), employeePf, employerPf);
+        request.PayPeriod = month;
+
+        Assert.False(PayRunRepository.SimulateTemplate(request).Complete);
+        Assert.Empty(PayRunRepository.ResolveEmployeeTemplateComponentInputs(request, new Dictionary<string, decimal>(), "Saved", excludePf: true)
+            .Where(input => input.Key is "2" or "3"));
+        var excluded = PayRunRepository.SimulateTemplate(request, excludePf: true);
+        Assert.True(excluded.Complete);
+        Assert.Equal(0m, excluded.Lines.Single(line => line.Code == "PF").Earned);
+        Assert.Equal(0m, excluded.Lines.Single(line => line.Code == "EPF_ER").Earned);
+        Assert.Equal(excluded.Gross, excluded.Net);
     }
 
     [Fact] public void ZeroPayableDaysIsDifferentFromMissingDays()

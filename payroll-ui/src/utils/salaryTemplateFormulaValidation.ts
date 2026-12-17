@@ -2,6 +2,7 @@ import { evaluatePayrollFormula, inspectPayrollFormula } from './payrollFormula'
 import { calculateSalaryDetails } from './salary'
 import type { Component, Structure } from '../types/payroll'
 import type { PayrollValue } from '../services/payrollCalculationService'
+import { isEsicComponent } from './salaryComponentConfig'
 
 export const nonNegativeSalaryAmount = (component?: Pick<Component, 'category' | 'componentRole'>) => component?.category === 'Earning' && component.componentRole !== 'Arrear / Correction'
 type AmountValidation = { nonNegative?: boolean }
@@ -19,11 +20,25 @@ export function validateSalaryTemplateFormula(text: string, knownTokens?: Set<st
   } catch (error) { return [error instanceof Error ? error.message : 'Invalid salary formula.'] }
 }
 
+export function salaryValidationInputs(template: Structure, components: Component[], managedEsic = false) {
+  if (!managedEsic) return { template, components }
+  // Authoring validation only. The native engine calculates the actual contribution.
+  const ids = new Set(components.filter(isEsicComponent).map(component => String(component.id)))
+  const placeholder = { calculationType: 'Fixed Amount', formula: '0', value: '0' }
+  return {
+    template: { ...template, lines: template.lines.map(line => ids.has(String(line.componentId))
+      ? { ...line, ...placeholder, proRataOverride: 'false' } : line) },
+    components: components.map(component => ids.has(String(component.id)) ? { ...component, ...placeholder, proRata: false } : component),
+  }
+}
+
 export function calculateSalaryTemplateForValidation(
-  template: Structure,
-  components: Component[],
+  draft: Structure,
+  masters: Component[],
   catalogue: Pick<PayrollValue, 'token' | 'meaning' | 'source'>[],
+  managedEsic = false,
 ) {
+  const { template, components } = salaryValidationInputs(draft, masters, managedEsic)
   const ctc = Number(template.annualCtc || 0)
   const baseline = calculateSalaryDetails(ctc, components, template)
   const tokens = new Set(baseline

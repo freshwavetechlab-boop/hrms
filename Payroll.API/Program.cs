@@ -3963,6 +3963,18 @@ app.MapPost("/api/setup", async (SettingsRepository repository, JsonElement setu
 .WithName("SavePayrollSetup")
 .WithOpenApi();
 
+app.MapGet("/api/payroll/statutory-policies", async (SettingsRepository repository, HttpContext context) =>
+    HasPermission(context, "tax.statutory.manage") && !SelectedClientAccess.IsSelected(CurrentUser(context))
+        ? Results.Ok(await repository.GetStatutoryPoliciesAsync()) : Results.StatusCode(StatusCodes.Status403Forbidden));
+
+app.MapPost("/api/payroll/statutory-policies/{section}", async (SettingsRepository repository, string section, StatutoryPolicies policy, HttpContext context) =>
+{
+    if (!HasPermission(context, "tax.statutory.manage") || SelectedClientAccess.IsSelected(CurrentUser(context)))
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+    try { return Results.Ok(await repository.SaveStatutoryPolicyAsync(section, policy)); }
+    catch (InvalidOperationException exception) { return Results.BadRequest(new { error = exception.Message }); }
+});
+
 app.MapGet("/api/payroll/pf-wage-ceilings", async (PfPolicyRepository repository, HttpContext context) =>
     PfPolicyRepository.CanReadGlobalCeilings(CurrentUser(context))
         ? Results.Ok(await repository.ListGlobalCeilingsAsync()) : Results.StatusCode(StatusCodes.Status403Forbidden))

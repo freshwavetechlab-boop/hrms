@@ -62,17 +62,21 @@ public partial class PayRunRepository
             &&(template.ClientId.Split([';',',','|']).Any(value=>value.Split(':')[0].Trim()==employee.ClientId.ToString(CultureInfo.InvariantCulture))
                 || employee.UsesExplicitTemplateInputs && IsSharedSalaryTemplate(template)));
         if(structure is null)throw new InvalidOperationException("Payable-only payroll requires an explicitly assigned active salary template for this client.");
+        var excludePf = employee.PfExcluded || EmployeePfCoverage.IsExcluded(employee.PersonalJson);
+        var excludedStatutoryIds = ExcludedStatutoryIds(setup.Components, employee.PersonalJson);
         var expressions=structure.Lines.SelectMany(line=>
         {
             var component=setup.Components.SingleOrDefault(component=>component.Id==line.ComponentId&&component.Active)
                 ??throw new InvalidOperationException("Payable-only payroll references an inactive or missing salary component.");
+            if (excludePf && IsPfContribution(component) || setup.Esic is { Enabled: true } && IsEsicContribution(component)
+                || excludedStatutoryIds.Contains(component.Id) || component.Id == setup.StatutoryBonusId) return Array.Empty<string>();
             var type=NormalizeCalculationType(FirstText(line.CalculationType,component.CalculationType));
             return type is "Formula" or "Residual / Balancing" or "Slab Based"
                 ?new[] {ComponentFormula(line,component),FirstText(line.BaseComponent,component.BaseComponent)}
                 :Array.Empty<string>();
         });
         SourcePayableAttendance.EnsureIndependent(expressions,employee.AttendancePolicySnapshot is not null,
-            employee.PfPolicyPeriod?.Versions.Count>1,employee.LocationParts is not null);
+            !excludePf && employee.PfPolicyPeriod?.Versions.Count>1,employee.LocationParts is not null);
     }
 
     private static void RequireReportedPayableScope(PayRunSourceEmployee employee,int payrollDays,decimal payableDays)

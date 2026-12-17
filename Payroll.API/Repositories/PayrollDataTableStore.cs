@@ -271,7 +271,7 @@ VALUES (@StructureId,@ComponentId,@ValueText,@CalculationType,@Formula,@BaseComp
         }
         if (!JsonNode.DeepEquals(before["tax"], after["tax"]))
         {
-            var saved = await connection.QueryFirstOrDefaultAsync<(int Id, string SetupJson)>("SELECT Id,SetupJson FROM payrollsetups ORDER BY Id LIMIT 1", transaction: transaction);
+            var saved = await connection.QueryFirstOrDefaultAsync<(int Id, string SetupJson)>("SELECT Id,SetupJson FROM payrollsetups ORDER BY Id LIMIT 1 FOR UPDATE", transaction: transaction);
             var retained = ParseRoot(saved.SetupJson); retained["tax"] = after["tax"]?.DeepClone();
             var setupJson = retained.ToJsonString(JsonOptions);
             if (saved.Id > 0) await connection.ExecuteAsync("UPDATE payrollsetups SET SetupJson=@setupJson WHERE Id=@Id", new { saved.Id, setupJson }, transaction);
@@ -310,7 +310,10 @@ VALUES (@StructureId,@ComponentId,@ValueText,@CalculationType,@Formula,@BaseComp
         if (id is null)
             await connection.ExecuteAsync("INSERT INTO payrollsetups (SetupJson) VALUES (@setupJson)", new { setupJson });
         else
-            await connection.ExecuteAsync("UPDATE payrollsetups SET SetupJson=@setupJson WHERE Id=@id", new { setupJson, id });
+            await connection.ExecuteAsync("""
+                UPDATE payrollsetups SET SetupJson=JSON_MERGE_PATCH(@setupJson,
+                    JSON_OBJECT('statutoryPolicies', JSON_EXTRACT(SetupJson, '$.statutoryPolicies'))) WHERE Id=@id
+                """, new { setupJson, id });
     }
 
     public static async Task SyncClientPayScheduleAsync(MySqlConnection connection, int clientId, string payScheduleJson)
@@ -422,7 +425,8 @@ LEFT JOIN (
         employee.SalaryJson = JsonSerializer.Serialize(employee.SalaryComponents, JsonOptions);
         employee.PersonalDetails = personal;
         var personalJson = ToPersonalJson(personal);
-        EmployeePfCoverage.Write(personalJson, EmployeePfCoverage.Read(employee.PersonalJson));
+        EmployeePfCoverage.Copy(personalJson, ParseRoot(employee.PersonalJson));
+        EmployeeStatutorySelections.Copy(personalJson, ParseRoot(employee.PersonalJson));
         employee.PersonalJson = personalJson.ToJsonString(JsonOptions);
         employee.PaymentDetails = payment;
         employee.PaymentJson = ToPaymentJson(payment).ToJsonString(JsonOptions);
@@ -444,10 +448,12 @@ LEFT JOIN (
         employee.PersonalJson = root.ToJsonString(JsonOptions);
     }
 
-    internal static void SetEmployeePfApplicability(Employee employee, IReadOnlyList<EmployeePfApplicabilityChange> history)
+    internal static void SetEmployeeStatutoryCoverage(Employee employee, string? savedPersonalJson, bool? pfChange, IReadOnlyDictionary<string, bool>? otherChanges = null)
     {
         var root = ParseRoot(employee.PersonalJson);
-        EmployeePfCoverage.Write(root, history);
+        var saved = ParseRoot(savedPersonalJson);
+        EmployeePfCoverage.Copy(root, saved, pfChange);
+        EmployeeStatutorySelections.Copy(root, saved, otherChanges);
         employee.PersonalJson = root.ToJsonString(JsonOptions);
     }
 

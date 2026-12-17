@@ -13,8 +13,9 @@ public sealed class PayrollFormulaWorkbookTests
         var type=repo.GetNestedType("PayRunSourceEmployee",BindingFlags.NonPublic)!;var employee=Activator.CreateInstance(type)!;
         type.GetProperty("PersonalState")!.SetValue(employee,personal);type.GetProperty("WorkState")!.SetValue(employee,work);type.GetProperty("Gender")!.SetValue(employee,gender);
         var json=JsonSerializer.Serialize(new{statutory=new{pt=true,ptState="Maharashtra",ptStateSlabs=new[]{new{state="Maharashtra",salaryFrom=10000,deductionAmount=200,effectiveFrom="2026-01-01",effectiveTo="2026-12-31",gender="Male",active=true}}}});
-        var setup=repo.GetMethod("ReadPayrollSetup",flags)!.Invoke(null,[json]);
-        return ((System.Collections.IEnumerable)repo.GetMethod("ApplicableProfessionalTaxSlabs",flags)!.Invoke(null,[employee,setup,month])!).Cast<object>().Count();
+        var setup=repo.GetMethod("ReadPayrollSetup",flags)!.Invoke(null,[json])!;
+        var professionalTax=setup.GetType().GetProperty("ProfessionalTax")!.GetValue(setup);
+        return ((System.Collections.IEnumerable)repo.GetMethod("ApplicableProfessionalTaxSlabs",flags)!.Invoke(null,[employee,professionalTax,month])!).Cast<object>().Count();
     }
     [Fact]public void GlobalPtSettingDoesNotBlockAnEmployeeWithoutApplicableStateGenderOrDateRules()
     {

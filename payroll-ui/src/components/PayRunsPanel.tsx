@@ -181,8 +181,10 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
   useEffect(() => {
     if (!bonusScope) return
     let current = true
-    void getPayrollBonusOptions(clientId).then(rows => { if (current) setBonusOptions({ scope: bonusScope, rows }) })
-    return () => { current = false }
+    const load = () => { void getPayrollBonusOptions(clientId).then(rows => { if (current) setBonusOptions({ scope: bonusScope, rows }) }) }
+    load()
+    window.addEventListener('statutory-policies-updated', load)
+    return () => { current = false; window.removeEventListener('statutory-policies-updated', load) }
   }, [bonusScope, clientId])
   usePayrollNativeState({ busy: busy || formulaBusy })
   const [stage, setStage] = useState<PayrollStage>('Employees')
@@ -640,7 +642,7 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
     if (bonusChoice > 0 && !selectedBonus) {
       if (bonusOptions.scope !== bonusScope) return setMessage('Wait for the saved bonus options to load, then run payroll.')
       setBonusChoice(0)
-      return setMessage('The chosen bonus formula is unavailable. Select another bonus or run this month with bonus off.')
+      return setMessage('The statutory bonus setting changed. Review the checkbox before running payroll.')
     }
     setPreparingRegularScope(regularSelectionScope)
     setBusy(true)
@@ -1040,13 +1042,9 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
     }
     const bonusControl = !run && !allCalculated && inputsStatus === 'loaded' && workspaceReady && !!clientId && canRun && bonusComponents.length > 0 && (
       <div className="regular-run-bonus-control">
-        {bonusComponents.length === 1 ? <Checkbox disabled={busy} checked={!!selectedBonus} onChange={event => setBonusChoice(event.target.checked ? bonusComponents[0].id : 0)}>
-          Apply {bonusComponents[0].name} this month
-        </Checkbox> : <label>
-          <span>Bonus this month</span>
-          <Select aria-label="Bonus this month" disabled={busy} value={selectedBonus?.id ?? 0} onChange={setBonusChoice}
-            options={[{ value: 0, label: 'Off' }, ...bonusComponents.map(component => ({ value: component.id, label: component.name }))]} />
-        </label>}
+        <Checkbox disabled={busy} checked={!!selectedBonus} onChange={event => setBonusChoice(event.target.checked ? bonusComponents[0].id : 0)}>
+          Apply Statutory Bonus this month
+        </Checkbox>
       </div>
     )
     const roster = <RosterCard key={regularSelectionScope} selectionScope={{ clientId, period, policyBatchId: attendancePolicyBatchId }} disabled={busy || !canRun || inputsUpdating} employees={regularEmployees} readyIds={readyEmployeeSet} includedIds={includedIds} setIncludedIds={changeRegularEmployeeSelection} adjustments={regularAdjustments} monthlyGross={currentGrossPreview?.amounts}

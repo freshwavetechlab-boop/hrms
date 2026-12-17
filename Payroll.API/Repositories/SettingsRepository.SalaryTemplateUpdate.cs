@@ -120,7 +120,7 @@ public partial class SettingsRepository
             FROM salarystructurelines WHERE StructureId=@templateId ORDER BY SortOrder, Id
             """, (line, sortOrder) => new(line, sortOrder), new { templateId }, tx, splitOn: "SortOrder")).AsList();
 
-    private sealed record TemplateEditMaster(long Id, string Code, string Category, string CalculationType, string Formula, string Value, bool Active);
+    private sealed record TemplateEditMaster(long Id, string Code, string Category, string StatutoryType, string CalculationType, string Formula, string Value, bool Active);
 
     private static async Task UpdateTemplateLinesAsync(MySqlConnection db, MySqlTransaction tx, int clientId, long templateId,
         List<StoredTemplateLine> currentLines, List<SalaryTemplateCreateLine> lines, JsonArray wantedLines, AuthUser? actor)
@@ -147,11 +147,13 @@ public partial class SettingsRepository
         {
             var ids = changed.Select(line => long.TryParse(line.ComponentId, NumberStyles.None, CultureInfo.InvariantCulture, out var id) ? id : 0).ToArray();
             var masters = await db.QueryAsync<TemplateEditMaster>("""
-                SELECT Id, Code, Category, CalculationType, Formula, ValueText AS Value, Active FROM salarycomponents WHERE Id IN @ids LOCK IN SHARE MODE
+                SELECT Id, Code, Category, StatutoryType, CalculationType, Formula, ValueText AS Value, Active FROM salarycomponents WHERE Id IN @ids LOCK IN SHARE MODE
                 """, new { ids }, tx);
             var masterJson = JsonSerializer.SerializeToNode(masters, TemplateUpdateJson)!.AsArray();
             var dailyPlaceholders = await LocationDailyPlaceholdersAsync(db, tx, clientId, changed, masterJson);
-            ValidateNewTemplateLines(changed, masterJson, dailyPlaceholders);
+            var policiesJson = await db.ExecuteScalarAsync<string>("SELECT CAST(JSON_EXTRACT(SetupJson, '$.statutoryPolicies') AS CHAR) FROM payrollsetups ORDER BY Id LIMIT 1",
+                transaction: tx);
+            ValidateNewTemplateLines(changed, masterJson, dailyPlaceholders, ReadStatutoryPolicies(policiesJson).Esic is { Enabled: true });
         }
         await ValidateLocationTemplateOperandsAsync(db, tx, clientId, lines, changedExpressions: changed);
         await PayrollFormulaStorage.RequireAsync(db, tx, lines.Select(line => line.Formula));

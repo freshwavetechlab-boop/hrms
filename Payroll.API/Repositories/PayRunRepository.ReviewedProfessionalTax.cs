@@ -190,7 +190,7 @@ WHERE e.ClientId=@ClientId AND e.Id IN @Ids AND " + EmployeeEmploymentRules.Elig
         var attendance = (await GetPayRunAttendanceAsync(db, tx, request.ClientId, request.PayPeriod)).ToDictionary(row => row.EmployeeId);
         BindReviewedMonthAttendance(employees, attendance);
         var setupJson = await PayrollDataTableStore.GetSetupJsonAsync(db, tx); var setup = ReadPayrollSetup(setupJson);
-        await LoadPfPolicyPeriodsAsync(db, tx, employees.Where(employee => request.Rows.Any(row => row.EmployeeId == employee.Id && row.Mode == ReviewedPeriodProfessionalTax.Reviewed)).ToList(), request.PayPeriod, setupJson);
+        await LoadStatutoryPolicyPeriodsAsync(db, tx, employees.Where(employee => request.Rows.Any(row => row.EmployeeId == employee.Id && row.Mode == ReviewedPeriodProfessionalTax.Reviewed)).ToList(), request.PayPeriod, setupJson);
         var records = (await db.QueryAsync<PtSetting>(@"SELECT ModuleCode Code,CAST(SettingsJson AS CHAR) Json,IsEnabled Enabled FROM modulesettings
 WHERE client_id=@ClientId AND ModuleCode IN @Codes" + (locked ? " FOR UPDATE" : ""),
             new { request.ClientId, Codes = ids.Select(id => ReviewedPeriodProfessionalTax.Key(id, request.PayPeriod)).ToArray() }, tx)).ToDictionary(setting => setting.Code.Trim(), StringComparer.OrdinalIgnoreCase);

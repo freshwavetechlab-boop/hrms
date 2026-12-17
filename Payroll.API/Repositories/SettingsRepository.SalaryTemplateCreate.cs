@@ -36,7 +36,8 @@ public partial class SettingsRepository
                 && string.Equals(ReadProperty(row, "name")?.ToString().Trim(), name, StringComparison.OrdinalIgnoreCase)))
             throw new InvalidOperationException("A salary template with this name already exists for this client. Choose another name; the saved template has not been overwritten.");
         var dailyPlaceholders = await LocationDailyPlaceholdersAsync(db, tx, clientId, request.Lines, before["salaryComponents"] as JsonArray ?? []);
-        ValidateNewTemplateLines(request.Lines, before["salaryComponents"] as JsonArray ?? [], dailyPlaceholders);
+        var managedEsic = ReadStatutoryPolicies(before["statutoryPolicies"]?.ToJsonString()).Esic is { Enabled: true };
+        ValidateNewTemplateLines(request.Lines, before["salaryComponents"] as JsonArray ?? [], dailyPlaceholders, managedEsic);
         await ValidateLocationTemplateOperandsAsync(db, tx, clientId, request.Lines, before["salaryComponents"] as JsonArray);
         var lastId = oldRows.Select(ReadRowId).DefaultIfEmpty(0).Max();
         var id = await PayrollDataTableStore.NextSalaryTemplateIdAsync(db, tx, lastId);
@@ -60,7 +61,8 @@ public partial class SettingsRepository
         return result;
     }
 
-    private static void ValidateNewTemplateLines(List<SalaryTemplateCreateLine> lines, JsonArray masters, IReadOnlySet<string>? locationDailyPlaceholders = null)
+    private static void ValidateNewTemplateLines(List<SalaryTemplateCreateLine> lines, JsonArray masters, IReadOnlySet<string>? locationDailyPlaceholders = null,
+        bool managedEsic = false)
     {
         var components = masters.OfType<JsonObject>().ToDictionary(ReadRowId);
         var seen = new HashSet<long>();
@@ -84,7 +86,9 @@ public partial class SettingsRepository
             if (type == "Daily Rate" && (component["category"]?.ToString() != "Earning"
                 || !decimal.TryParse(source, NumberStyles.Number, CultureInfo.InvariantCulture, out var rate) || rate < 0 || rate == 0 && locationDailyPlaceholders?.Contains(line.ComponentId) != true))
                 throw new InvalidOperationException("A Daily Rate component must be an earning with a positive numeric daily rate.");
-            if (type == "Formula") PayrollFormulaEvaluator.Validate(source);
+            if (type == "Formula" && !(managedEsic && PayRunRepository.IsEsicContribution(component["code"]?.ToString() ?? "",
+                component["category"]?.ToString() ?? "", component["statutoryType"]?.ToString() ?? "")))
+                PayrollFormulaEvaluator.Validate(source);
         }
     }
 }

@@ -100,7 +100,7 @@ WHERE e.ClientId=@ClientId AND e.Id IN @Ids AND "+EmployeeEmploymentRules.Eligib
         }
         var pfRows=map.Values.Where(e=>!result.PreparationErrors.ContainsKey(e.Id)).ToList();
         foreach(var employee in pfRows)employee.PayableOnlyAttendance=data.Attendance.GetValueOrDefault(employee.Id)?.PayableOnlyEvidence;
-        try{await LoadPfPolicyPeriodsAsync(db,tx,pfRows,period,setupJson);}
+        try{await LoadStatutoryPolicyPeriodsAsync(db,tx,pfRows,period,setupJson);}
         catch(InvalidOperationException)
         {
             foreach(var employee in pfRows){employee.PfPolicyPeriod=null;result.DeferredPf.Add(employee.Id);}

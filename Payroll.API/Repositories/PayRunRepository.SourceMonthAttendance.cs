@@ -31,7 +31,7 @@ WHERE e.ClientId=@ClientId AND e.Id IN @Ids AND "+EmployeeEmploymentRules.Eligib
         await LoadEmployeeTablesAsync(db,tx,employees,request.PayPeriod,loadReviewedProfessionalTax:false);
         if(locked)await LockPtConfigurationAsync(db,tx,employees);
         var setupJson=await PayrollDataTableStore.GetSetupJsonAsync(db,tx);var setup=ReadPayrollSetup(setupJson);
-        await LoadPfPolicyPeriodsAsync(db,tx,employees,request.PayPeriod,setupJson);
+        await LoadStatutoryPolicyPeriodsAsync(db,tx,employees,request.PayPeriod,setupJson);
         var cycle=NativeAttendanceCycle(request.PayPeriod,request.CycleStartDay,request.CycleEndDay);
         var monthly=(await db.QueryAsync<int>("SELECT employee_id FROM employee_monthly_attendance WHERE client_id=@ClientId AND attendance_month=@Month AND employee_id IN @Ids",new {request.ClientId,Month=request.PayPeriod,Ids=ids},tx)).ToHashSet();
         var daily=(await db.QueryAsync<int>("SELECT DISTINCT employee_id FROM employee_daily_attendance WHERE client_id=@ClientId AND employee_id IN @Ids AND attendance_date BETWEEN @Start AND @End",new {request.ClientId,Ids=ids,Start=cycle.Start,End=cycle.End},tx)).ToHashSet();

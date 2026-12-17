@@ -72,9 +72,12 @@ FROM excel_payroll_setup_imports WHERE id=@ImportId AND client_id=@ClientId AND 
             && (t.ClientId.Split([';', ',', '|']).Any(value => value.Split(':')[0].Trim() == employee.ClientId.ToString(CultureInfo.InvariantCulture))
                 || employee.UsesExplicitTemplateInputs && IsSharedSalaryTemplate(t)))
             ?? throw new InvalidOperationException("Excel payable override requires an explicitly assigned active salary template.");
+        var excludedStatutoryIds = ExcludedStatutoryIds(setup.Components, employee.PersonalJson);
         var expressions = template.Lines.SelectMany(line => {
             var component = setup.Components.SingleOrDefault(c => c.Id == line.ComponentId && c.Active)
                 ?? throw new InvalidOperationException("Excel payable override references an unavailable component.");
+            if (employee.PfExcluded && IsPfContribution(component) || setup.Esic is { Enabled: true } && IsEsicContribution(component)
+                || excludedStatutoryIds.Contains(component.Id) || component.Id == setup.StatutoryBonusId) return Array.Empty<string>();
             return new[] { ComponentFormula(line, component), FirstText(line.BaseComponent, component.BaseComponent) };
         });
         SourcePayableAttendance.EnsureIndependent(expressions, hasSplitPf: employee.PfPolicyPeriod?.Versions.Count > 1,

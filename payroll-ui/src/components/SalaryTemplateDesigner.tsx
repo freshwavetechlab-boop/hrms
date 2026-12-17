@@ -22,6 +22,7 @@ import SalaryFormulaInput from './SalaryFormulaInput'
 import { salaryFormulaSuggestions } from '../utils/salaryFormulaSuggestions'
 import { moveSalaryTemplateLine } from '../utils/salaryTemplateComponentOrder'
 import { calculateSalaryTemplateForValidation, nonNegativeSalaryAmount, validateSalaryTemplateFormula } from '../utils/salaryTemplateFormulaValidation'
+import { isEsicComponent } from '../utils/salaryComponentConfig'
 import { salaryTemplateClientIds, scopeSalaryTemplates, preferredSalaryTemplate, templateForClient } from '../utils/salaryTemplateContext'
 import { salaryTemplateReadiness } from '../utils/salaryTemplateReadiness'
 import SalaryFieldHelp from './SalaryFieldHelp'
@@ -52,6 +53,7 @@ type SalaryTemplateDesignerProps = {
   clients: Client[]
   employees?: Pick<Employee, 'id' | 'clientId' | 'isActive'>[]
   employeesLoaded?: boolean
+  managedEsic?: boolean
   locations?: WorkLocation[]
   canCreateComponentMasters?: boolean
   onCreateComponent?: (category: string, onCreated: (component: Component) => void) => void
@@ -90,7 +92,7 @@ function normalizeSavedRevision(draft: SalaryTemplateDraft, baseline: Structure)
   return { ...draft, expected, template: { ...expected, ...draft.template } }
 }
 
-export default function SalaryTemplateDesigner({ fixedClientId, initialClientId, clients, employees = [], employeesLoaded = false, locations = [], canCreateComponentMasters = false, onCreateComponent, onOpenLocationSalaryRules, components: savedComponents, structure, setStructure, templates, onTemplateDeleted, onTemplatesBulkDeleted, onRefreshReferences, saveTemplate, saving = false, templateDownloaded = false, onDownloadTemplate, onUploadTemplate }: SalaryTemplateDesignerProps) {
+export default function SalaryTemplateDesigner({ fixedClientId, initialClientId, clients, employees = [], employeesLoaded = false, managedEsic = false, locations = [], canCreateComponentMasters = false, onCreateComponent, onOpenLocationSalaryRules, components: savedComponents, structure, setStructure, templates, onTemplateDeleted, onTemplatesBulkDeleted, onRefreshReferences, saveTemplate, saving = false, templateDownloaded = false, onDownloadTemplate, onUploadTemplate }: SalaryTemplateDesignerProps) {
   const session = useAuthSession()
   const templateNameId = useId()
   const [draftComponents, setDraftComponents] = useState<Component[]>([])
@@ -167,7 +169,7 @@ export default function SalaryTemplateDesigner({ fixedClientId, initialClientId,
   const includedComponentIds = lines.map(line => String(line.componentId))
   const catalogueComponents = components.filter(component => includedComponentIds.includes(String(component.id)))
   const catalogue = usePayrollCatalogue(catalogueComponents, view === 'Designer' && editorReady, includedComponentIds, undefined, { clientId, templateId: structure.id ? String(structure.id) : undefined })
-  const validation = useMemo(() => calculateSalaryTemplateForValidation(structure, components, catalogue.values), [structure, components, catalogue.values])
+  const validation = useMemo(() => calculateSalaryTemplateForValidation(structure, components, catalogue.values, managedEsic), [structure, components, catalogue.values, managedEsic])
   const pendingLocationRows = new Map<string, (typeof validation.rows)[number]>()
   const calculationErrors = new Set<string>()
   for (const row of validation.rows) {
@@ -252,7 +254,8 @@ export default function SalaryTemplateDesigner({ fixedClientId, initialClientId,
     setSimulationOpen(true)
   }
   const formulaText = selectedLine?.formula || selectedLine?.value || selectedComponent?.formula || selectedComponent?.value || ''
-  const formulaProblems = validateSalaryTemplateFormula(formulaText, knownFormulaTokens, { nonNegative: nonNegativeSalaryAmount(selectedComponent) })
+  const selectedUsesEsicPolicy = managedEsic && !!selectedComponent && isEsicComponent(selectedComponent)
+  const formulaProblems = selectedUsesEsicPolicy ? [] : validateSalaryTemplateFormula(formulaText, knownFormulaTokens, { nonNegative: nonNegativeSalaryAmount(selectedComponent) })
   const componentTokenRows = availableFormulaValues.filter(v => v.componentId && (!tokenSearch.trim() || (v.token + ' ' + v.meaning).toLowerCase().includes(tokenSearch.toLowerCase()))).map(v => ({ token: v.token, meaning: v.meaning + '. ' + v.availability, unavailable: false }))
   const insertFormulaToken = (token: string) => {
     if (!selectedLine) return
@@ -627,8 +630,8 @@ export default function SalaryTemplateDesigner({ fixedClientId, initialClientId,
 
             </section>
             <div className={`formula-check ${formulaProblems.length ? 'danger' : 'ok'}`}>
-              <b>{catalogue.loading || catalogue.error ? 'Engine catalogue required' : formulaProblems.length ? 'Needs attention' : 'Known values; run simulation to validate'}</b>
-              <p>{formulaProblems.length ? formulaProblems.join(' ') : 'Save the template to use this formula in the next payroll run.'}</p>
+              <b>{selectedUsesEsicPolicy ? 'Managed in Statutory Setup' : catalogue.loading || catalogue.error ? 'Engine catalogue required' : formulaProblems.length ? 'Needs attention' : 'Known values; run simulation to validate'}</b>
+              <p>{selectedUsesEsicPolicy ? 'Payroll and simulation use the saved ESIC policy for this component.' : formulaProblems.length ? formulaProblems.join(' ') : 'Save the template to use this formula in the next payroll run.'}</p>
             </div>
             <div className="formula-modal-actions">
               <button type="button" className="formula-remove" onClick={() => { remove(selectedLine.componentId); setBuilderOpen(false) }}>Remove component</button>

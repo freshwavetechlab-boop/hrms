@@ -95,6 +95,15 @@ export const getOrganization = (fallback: Org) => getJson<Org>('/api/organizatio
 export const getPublicOrganizationBrand = () => getJson<{ name: string; logoDataUrl: string } | null>('/api/public/organization-brand', null, { loader: false, toast: false })
 export const saveOrganization = (organization: Org) => postJson('/api/organization', organization, organization)
 export const getSetup = (fallback: Setup, effectiveSalary = false) => getJson<Setup>(effectiveSalary ? '/api/setup?effectiveSalary=true' : '/api/setup', fallback)
+export type EsicPolicy = { enabled: boolean; wageCeiling: number; employeeRate: number; employerRate: number; wageComponentCodes: string[] }
+export type GratuityPolicy = { minimumServiceYears: number; daysPerYear: number; wageDivisor: number; maximumPayout: number }
+export type LwfPolicy = { state: string; deductionMonths: number[]; wageCeiling: number | null; employeeAmount: number; employerAmount: number }
+export type StatutoryBonusPolicy = { wageComponentCode: string; rate: number; eligibilityCeiling?: number; calculationCeiling?: number }
+export type StatutoryPolicies = { esic?: EsicPolicy; gratuity?: GratuityPolicy; lwf?: LwfPolicy[]; bonusComponentId?: number; bonus?: StatutoryBonusPolicy }
+export type StatutoryPolicySection = 'esic' | 'gratuity' | 'lwf' | 'bonus'
+export const getStatutoryPolicies = () => getJsonResult<StatutoryPolicies>('/api/payroll/statutory-policies', {}, { toast: false })
+export const saveStatutoryPolicy = (section: StatutoryPolicySection, policy: StatutoryPolicies) =>
+  postJson(`/api/payroll/statutory-policies/${section}`, policy, policy, { toast: false })
 // Payslip templates have their own save endpoints. Other settings may have an older copy open.
 export const saveSetup = (setup: Setup, options: ApiOptions = {}) =>
   postJson('/api/setup', { ...setup, payslipTemplates: undefined }, setup, options)

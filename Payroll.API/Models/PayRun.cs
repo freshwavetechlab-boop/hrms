@@ -181,6 +181,8 @@ public class CreatePayRunRequest
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public long? BonusComponentId { get; set; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public PayRunBonusPolicySnapshot? StatutoryBonusSnapshot { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public List<SelectedPayRunAdjustmentReview>? SelectedAdjustmentReviews { get; set; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public SelectedSourceReviewAcknowledgement? AdjustmentSourceReviewAcknowledgement { get; set; }

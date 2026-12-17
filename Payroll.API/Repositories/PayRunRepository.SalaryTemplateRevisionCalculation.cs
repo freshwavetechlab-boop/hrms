@@ -30,6 +30,7 @@ public partial class PayRunRepository
 
         await LoadEmployeeBasicPayAsync(db, tx, employees, month, applyTemplatePolicy: true, effectiveOn: today);
         var setup = ReadPayrollSetup(await PayrollDataTableStore.GetSetupJsonAsync(db, tx, clientId, month));
+        await LoadEsicCoverageAsync(db, tx, setup.Esic, employees, month);
         var rules = await LocationSalaryRulesRepository.ReadAsync(db, tx, clientId);
         var locations = await ReadRevisionLocationsAsync(db, tx, clientId);
         var pfVersions = await PfPolicyRepository.ReadVersionsAsync(db, tx, clientId);
@@ -41,22 +42,20 @@ public partial class PayRunRepository
             .GroupBy(employee => employee.SalaryStructureId, StringComparer.Ordinal))
         {
             token.ThrowIfCancellationRequested();
-            PfPolicyPeriod? pfPeriod;
-            try
+            var pfPeriod = new Lazy<PfPolicyPeriod?>(() =>
             {
                 var versions = PfPolicyCalculator.ApplicableVersions(pfVersions, group.Key, start, end);
                 if (versions.Count == 0 && globalCeilings.Count > 0)
                     versions = ApplicableGlobalPfVersions(setup, setup.Structures.Single(row => row.Id == group.Key), globalCeilings, start, end);
-                pfPeriod = FullMonthRevisionPfPeriod(versions, start, end);
-            }
-            catch (InvalidOperationException) { continue; }
+                return FullMonthRevisionPfPeriod(versions, start, end);
+            });
 
             foreach (var employee in group)
             {
                 token.ThrowIfCancellationRequested();
                 try
                 {
-                    employee.PfPolicyPeriod = pfPeriod;
+                    employee.PfPolicyPeriod = EmployeePfCoverage.IsExcluded(employee.PersonalJson) ? null : pfPeriod.Value;
                     gross[employee.Id] = CalculateRevisionCompensation(employee, setup, rules, locations, month, days).Gross;
                 }
                 catch (Exception error) when (error is InvalidOperationException or ArithmeticException or JsonException or ArgumentException)
@@ -120,23 +119,26 @@ public partial class PayRunRepository
         var start = DateOnly.FromDateTime(PayPeriodStart(effectiveMonth));
         var end = start.AddMonths(1).AddDays(-1);
         var payrollDays = end.Day;
-        var versions = PfPolicyCalculator.ApplicableVersions(await PfPolicyRepository.ReadVersionsAsync(db, tx, clientId), templateKey, start, end);
-        var globalCeilings = versions.Count == 0 ? await PfPolicyRepository.ReadGlobalCeilingsAsync(db, tx) : [];
+        await LoadEsicCoverageAsync(db, tx, newSetup.Esic, employees, effectiveMonth);
+        var needsPf = employees.Any(employee => !EmployeePfCoverage.IsExcluded(employee.PersonalJson));
+        var versions = needsPf ? PfPolicyCalculator.ApplicableVersions(await PfPolicyRepository.ReadVersionsAsync(db, tx, clientId), templateKey, start, end) : [];
+        var globalCeilings = needsPf && versions.Count == 0 ? await PfPolicyRepository.ReadGlobalCeilingsAsync(db, tx) : [];
         PfPolicyPeriod? PfPeriod(PayrollSetupData basis) => FullMonthRevisionPfPeriod(versions.Count > 0 ? versions
             : ApplicableGlobalPfVersions(basis, basis.Structures.Single(row => row.Id == templateKey), globalCeilings, start, end), start, end);
-        var newPfPeriod = PfPeriod(newSetup);
+        var newPfPeriod = needsPf ? PfPeriod(newSetup) : null;
         PfPolicyPeriod? oldPfPeriod = null;
         var oldPolicyAvailable = true;
-        try { oldPfPeriod = PfPeriod(oldSetup); }
+        try { if (needsPf) oldPfPeriod = PfPeriod(oldSetup); }
         catch (InvalidOperationException) { oldPolicyAvailable = false; }
 
         var output = new List<SalaryTemplateCtcImpactRow>(employees.Count);
         foreach (var employee in employees)
         {
+            var excludePf = EmployeePfCoverage.IsExcluded(employee.PersonalJson);
             (decimal Ctc, decimal Net, decimal Gross) newAmount;
             try
             {
-                employee.PfPolicyPeriod = newPfPeriod;
+                employee.PfPolicyPeriod = excludePf ? null : newPfPeriod;
                 newAmount = CalculateRevisionCompensation(employee.HistoricalContextClone(), newSetup, rules, locations, effectiveMonth, payrollDays);
             }
             catch (InvalidOperationException error)
@@ -145,11 +147,11 @@ public partial class PayRunRepository
             }
 
             (decimal Ctc, decimal Net, decimal Gross)? oldAmount = null;
-            if (oldPolicyAvailable)
+            if (excludePf || oldPolicyAvailable)
             {
                 try
                 {
-                    employee.PfPolicyPeriod = oldPfPeriod;
+                    employee.PfPolicyPeriod = excludePf ? null : oldPfPeriod;
                     oldAmount = CalculateRevisionCompensation(employee.HistoricalContextClone(), oldSetup, oldRules, locations, effectiveMonth, payrollDays);
                 }
                 catch (Exception error) when (error is InvalidOperationException or ArithmeticException) { }
@@ -192,7 +194,7 @@ public partial class PayRunRepository
         string effectiveMonth, int payrollDays)
     {
         var structure = setup.Structures.Single(item => item.Id == employee.SalaryStructureId);
-        employee.PfExcluded = EmployeePfCoverage.IsExcluded(employee.PersonalJson, effectiveMonth);
+        employee.PfExcluded = EmployeePfCoverage.IsExcluded(employee.PersonalJson);
         if (employee.PfExcluded) employee.PfPolicyPeriod = null;
         var componentIds = structure.Lines.Select(line => line.ComponentId).ToArray();
         var employeeLocations = new[] { employee.WorkLocationId };

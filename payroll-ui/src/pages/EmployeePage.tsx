@@ -7,7 +7,11 @@ import EmployeeRosterReconciliation from '../components/EmployeeRosterReconcilia
 import EmployeeLifecycleDialog from '../components/EmployeeLifecycleDialog'
 import EmptySalarySetupCleanup from '../components/EmptySalarySetupCleanup'
 import EmployeeBasicPayHistoryPreview from '../components/EmployeeBasicPayHistoryPreview'
-import EmployeePfApplicability from '../components/EmployeePfApplicability'
+import EmployeePfApplicability, { readEmployeePfApplicability } from '../components/EmployeePfApplicability'
+import { safeJsonObject } from '../shared/json'
+import { getPfWageCeilings, type PfWageCeilingVersion } from '../services/pfPolicyService'
+import { isEsicComponent } from '../utils/salaryComponentConfig'
+import { salaryValidationInputs } from '../utils/salaryTemplateFormulaValidation'
 import EmployeeMailConversation from '../components/EmployeeMailConversation'
 import DirectoryPasswordDialog from '../components/DirectoryPasswordDialog'
 import EmployeeDetailsDrawer from '../components/EmployeeDetailsDrawer'
@@ -478,16 +482,15 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
       return
     }
     const pfChange = employee.pfApplicabilityChange
-    if (pfChange && employee.id && employeeInfotype !== '0002') {
-      setSaveError('Open Personal Data to save the PF Applicable change.')
+    const hasStatutoryChanges = !!pfChange || !!Object.keys(employee.statutoryDeductionChanges ?? {}).length
+    if (hasStatutoryChanges && employee.id && employeeInfotype !== '0008') {
+      setSaveError('Open Basic Pay to save statutory deduction selections.')
       return
     }
-    if (pfChange?.applicable === false && !(Number(pfChange.joiningPfWages) > 0)) {
-      setSaveError('Enter the monthly PF wages at joining to turn off PF.')
-      return
-    }
-    if (editKind !== 'code' && (!employee.id || employeeInfotype !== '0002') && chosenStructure && (employee.annualCtc || dailyRateSalary)) {
-      const invalid = calculateSalaryDetails(employee.annualCtc, setup.salaryComponents, chosenStructure, salaryOverrides, { skillCategory: employee.personalDetails.skillCategory }).find(row => row.error || !Number.isFinite(row.monthly))
+    if (editKind !== 'code' && (!hasStatutoryChanges || salaryEdited) && (!employee.id || employeeInfotype !== '0002') && chosenStructure && (employee.annualCtc || dailyRateSalary)) {
+      const validation = salaryValidationInputs(chosenStructure, setup.salaryComponents, setup.statutoryPolicies?.esic?.enabled)
+      const invalid = calculateSalaryDetails(employee.annualCtc, validation.components, validation.template, salaryOverrides,
+        { skillCategory: employee.personalDetails.skillCategory }).find(row => row.error || !Number.isFinite(row.monthly))
       if (invalid) { setSaveError(`Salary calculation needs correction: ${invalid.component.code}: ${invalid.error || 'Invalid amount'}`); return }
     }
     const isNew = !employee.id
@@ -506,7 +509,7 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
         void load()
         return
       }
-      notifyEmployeeMasterSaved(employee.clientId, { pfApplicabilityChanged: !!employee.pfApplicabilityChange })
+      notifyEmployeeMasterSaved(employee.clientId, { pfApplicabilityChanged: hasStatutoryChanges })
       if (isNew) {
         const saved = { ...employee, id: response.data.id, employeeCode: response.data.employeeCode ?? code }
         setEmployee(saved); setSavedEmployee(saved); setChangeReason(''); setEmployeeInfotype('DOCS')
@@ -1582,6 +1585,14 @@ function EmployeePanel(p: { dirty: boolean; saving: boolean; saveError: string; 
   const unavailableAssignment = !!salaryAssignment && salaryAssignment !== '0' && !assignedTemplate
   const hasDailyRates = p.structureComponents.some(component => component.calculationType === 'Daily Rate')
   const personal = p.employee.personalDetails, payment = p.employee.paymentDetails
+  const statutorySelections = safeJsonObject<{ statutoryDeductions?: Record<string, boolean>; optionalStatutoryDeductions?: string[] }>(p.employee.personalJson, {})
+  const pfEligibility = readEmployeePfApplicability(p.employee.personalJson)
+  const setDeduction = (id: string, included: boolean) => {
+    const changes = { ...p.employee.statutoryDeductionChanges }
+    if (included === (statutorySelections.statutoryDeductions?.[id] ?? true)) delete changes[id]
+    else changes[id] = included
+    p.setEmployee({ ...p.employee, statutoryDeductionChanges: changes })
+  }
   const currentMonth = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Kolkata' }).slice(0, 7)
   const linkedMonth = searchParams.get('month') ?? searchParams.get('payPeriod') ?? ''
   const payPeriod = previewMonth ?? (calendarDaysForSimulation(linkedMonth) ? linkedMonth : currentMonth)
@@ -1600,6 +1611,18 @@ function EmployeePanel(p: { dirty: boolean; saving: boolean; saveError: string; 
   const canPreviewPay = !!user?.isActive && !user.mustChangePassword && (user.permissions.some(permission => ['employees.manage', 'payroll.run', 'settings.manage'].includes(permission))
     || (user.clientId ?? 0) > 0 && user.permissions.includes('client.settings.manage'))
   const currentBasicPay = p.employeeInfotype === '0008' && !historicalPay
+  const [pfCeilings, setPfCeilings] = useState<PfWageCeilingVersion[]>([])
+  useEffect(() => {
+    if (!currentBasicPay || !pfEligibility.verifiedNonMember) return
+    let current = true
+    void getPfWageCeilings().then(result => { if (current) setPfCeilings(result.ok ? result.data : []) })
+    return () => { current = false }
+  }, [currentBasicPay, pfEligibility.verifiedNonMember])
+  const activePfCeiling = pfCeilings.filter(entry => entry.effectiveFrom.slice(0, 7) <= payPeriod)
+    .sort((a, b) => b.effectiveFrom.localeCompare(a.effectiveFrom))[0]?.monthlyWageCeiling
+  const hasUan = !!(personal.uanNumber ?? '').replace(/0/g, '').trim()
+  const knownOptionalPf = !hasUan && pfEligibility.verifiedNonMember && activePfCeiling !== undefined
+    && (pfEligibility.joiningPfWages ?? 0) > activePfCeiling
   const hasHardship = p.structureComponents.some(component => component.code.toUpperCase() === 'HARDSHIP_RATE')
   const usesCategory = usesEmployeeCategoryFormula(assignedTemplate, p.salaryComponents)
   const hasPf = p.structureComponents.some(component => component.statutoryType === 'PF Employee' || component.statutoryType === 'PF Employer')
@@ -1631,17 +1654,22 @@ function EmployeePanel(p: { dirty: boolean; saving: boolean; saveError: string; 
   const pendingPreview = !!nativeRequest && !currentNative && usesPayrollPreview
   const nativeError = usesPayrollPreview ? currentNative?.error : undefined
   const unavailablePreview = pendingPreview || !!nativeError || hasHardship && !canPreviewPay
-  const pfExclusionSource = 'Employee Master verified PF exclusion'
-  const pfApplied = currentNative?.result?.lines.some(line => line.source.startsWith('Effective-dated PF policy') || line.source === pfExclusionSource)
+  const pfExclusionSource = 'PF Applicable is off in Employee Master'
+  const excludedPfLines = currentNative?.result?.lines.filter(line => line.source === pfExclusionSource) ?? []
+  const statutoryZeroLines = currentNative?.result?.lines.filter(line => line.source === 'Statutory deduction is off in Employee Master'
+    || line.source === 'Statutory Bonus is applied from Regular Run') ?? []
+  const esicApplied = currentNative?.result?.lines.some(line => line.source === 'Saved ESIC policy')
+  const pfApplied = currentNative?.result?.lines.some(line => line.source.startsWith('Effective-dated PF policy'))
   const professionalTax = currentNative?.result?.lines.find(line => line.code === 'PT' && !line.componentId && line.category === 'Deduction')
-  const policyResult = (hasHardship || pfApplied || effectiveDays != null || professionalTax) && !nativeError ? currentNative?.result : undefined
+  const policyResult = (hasHardship || pfApplied || esicApplied || excludedPfLines.length || statutoryZeroLines.length || effectiveDays != null || professionalTax) && !nativeError ? currentNative?.result : undefined
   const calculatePay = (days: number) => calculateSalaryDetails(p.employee.annualCtc, p.salaryComponents, assignedTemplate, p.salaryOverrides, { payrollDays, payableDays: days, skillCategory: p.employee.personalDetails.skillCategory })
   const fullMonthRows = currentBasicPay && assignedTemplate ? calculatePay(payrollDays) : []
   const previewRows = !fullMonthRows.length || !validDays ? [] : payableDays === payrollDays ? fullMonthRows : calculatePay(payableDays)
   const fullMonthById = new Map(fullMonthRows.map(row => [String(row.component.id), row]))
   const calculatedById = new Map(policyResult ? policyResult.lines.map(line => [line.componentId, line.earned])
     : unavailablePreview ? [] : previewRows.map(row => [String(row.component.id), row.earned]))
-  const policyMonthly = new Map(policyResult?.lines.filter(line => payableDays === payrollDays || line.source === pfExclusionSource || line.source.toLowerCase().includes('hardship rate')).map(line => [line.componentId, line.dailyRate ?? line.monthly]))
+  const policyMonthly = new Map(policyResult?.lines.filter(line => payableDays === payrollDays || line.source === pfExclusionSource
+    || line.source === 'Saved ESIC policy' || line.source.toLowerCase().includes('hardship rate')).map(line => [line.componentId, line.dailyRate ?? line.monthly]))
   const totals = calculateSalaryTotals(fullMonthRows.length ? fullMonthRows : p.structureComponents.map(component => {
     const componentId = String(component.id)
     const monthly = Number(p.savedAmounts[componentId] || 0) * (component.calculationType === 'Daily Rate' ? payrollDays : 1)
@@ -1671,8 +1699,6 @@ function EmployeePanel(p: { dirty: boolean; saving: boolean; saveError: string; 
       <F l="PAN"><input value={personal.panNumber || ''} onChange={event => setPersonal('panNumber', event.target.value)} /></F>
       <F l="Aadhaar"><input value={personal.aadhaarNumber || ''} onChange={event => setPersonal('aadhaarNumber', event.target.value)} /></F>
       <F l="UAN Number"><input value={personal.uanNumber || ''} onChange={event => setPersonal('uanNumber', event.target.value)} /></F>
-      <EmployeePfApplicability personalJson={p.employee.personalJson} change={p.employee.pfApplicabilityChange}
-        onChange={pfApplicabilityChange => p.setEmployee({ ...p.employee, pfApplicabilityChange })} />
       <F l="Mobile"><input value={personal.mobile || ''} onChange={event => setPersonal('mobile', event.target.value)} /></F>
     </div>}
     {p.employeeInfotype === '0006' && <div className="grid"><F l="Address" w><input value={personal.address || ''} onChange={event => setPersonal('address', event.target.value)} /></F><F l="Correspondence Address" w><input value={personal.correspondenceAddress || ''} onChange={event => setPersonal('correspondenceAddress', event.target.value)} /></F><label className="employee-same-address"><input type="checkbox" checked={!!personal.correspondenceAddress && personal.permanentAddress === personal.correspondenceAddress} onChange={event => copyCorrespondence(event.target.checked)} />Same as correspondence address</label><F l="Permanent Address" w><input value={personal.permanentAddress || ''} onChange={event => setPersonal('permanentAddress', event.target.value)} /></F></div>}
@@ -1687,7 +1713,7 @@ function EmployeePanel(p: { dirty: boolean; saving: boolean; saveError: string; 
         <F l="Payable days"><input type="number" inputMode="decimal" min={0} max={payrollDays} step={0.01} value={payableDaysText} aria-invalid={!validDays} onChange={event => setPayableDaysInput(event.target.value)} /></F>
       </div>
       <div className="employee-salary-summary"><article><span>{policyResult ? 'Preview gross' : hasDailyRates ? `${payrollDays}-day gross equivalent` : 'Monthly gross'}</span><b>{unavailablePreview ? '—' : money(policyResult?.gross ?? totals.gross)}</b></article><article><span>{policyResult ? 'Preview deductions' : hasDailyRates ? `${payrollDays}-day deduction equivalent` : 'Monthly deductions'}</span><b>{unavailablePreview ? '—' : money(policyResult?.deductions ?? totals.deductions)}</b></article>
-        <article className="employee-net-preview"><span><WalletOutlined /> Net salary preview</span><output aria-label="Net salary preview" aria-live="polite">{pendingPreview ? 'Calculating…' : previewNet !== null && Number.isFinite(previewNet) ? `Rs ${previewNet.toLocaleString('en-IN', { maximumFractionDigits: 2 })}` : '—'}</output><small>{calendarDays === null ? 'Select a preview month.' : !validDays ? `Enter 0 to ${payrollDays} days.` : `${payableDays} of ${payrollDays} days${pfApplied ? ' · PF policy applied' : policyResult ? ' · Payroll engine' : pendingPreview || previewError ? '' : ' · Template estimate'}`}</small></article>
+        <article className="employee-net-preview"><span><WalletOutlined /> Net salary preview</span><output aria-label="Net salary preview" aria-live="polite">{pendingPreview ? 'Calculating…' : previewNet !== null && Number.isFinite(previewNet) ? `Rs ${previewNet.toLocaleString('en-IN', { maximumFractionDigits: 2 })}` : '—'}</output><small>{calendarDays === null ? 'Select a preview month.' : !validDays ? `Enter 0 to ${payrollDays} days.` : `${payableDays} of ${payrollDays} days${excludedPfLines.length ? ' · PF off' : pfApplied ? ' · PF policy applied' : policyResult ? ' · Payroll engine' : pendingPreview || previewError ? '' : ' · Template estimate'}`}</small></article>
         <article><span>{revisedMonthlyCtc ? 'Annual CTC at revision' : 'Annual CTC'}</span><b>{money(revisedMonthlyCtc ? Number(revisedMonthlyCtc) * 12 : p.employee.annualCtc)}</b>
           {revisedMonthlyCtc && currentRevision && <small>Effective {dateText(currentRevision.effectiveFrom)}</small>}</article></div>
       {policyResult?.issues.filter(issue => issue.component === 'Hardship allowance' && issue.severity === 'Warning').map(issue => <Alert key={issue.message} type="warning" showIcon message={issue.message} description={issue.action} />)}
@@ -1698,12 +1724,28 @@ function EmployeePanel(p: { dirty: boolean; saving: boolean; saveError: string; 
           const id = String(component.id), fullAmount = fullMonthById.get(id), calculated = calculatedById.get(id)
           const dailyRate = component.calculationType === 'Daily Rate'
           const testedMonthly = policyMonthly.get(id)
+          const excluded = [...excludedPfLines, ...statutoryZeroLines].some(line => line.componentId === id)
+          const statutoryDeduction = ['Deduction', 'Deduction at Pay Day'].includes(component.category) && !!component.statutoryType && component.statutoryType !== 'None'
+          const pfDeduction = component.statutoryType === 'PF Employee' || ['PF', 'EPF'].includes(component.code.toUpperCase())
+          const esicDeduction = component.category === 'Deduction' && isEsicComponent(component)
+          const explicitlyOptional = Array.isArray(statutorySelections.optionalStatutoryDeductions) && statutorySelections.optionalStatutoryDeductions.includes(id)
+          const optional = pfDeduction ? !hasUan && (knownOptionalPf || explicitlyOptional)
+            : explicitlyOptional || esicDeduction || component.statutoryType === 'VPF'
           const postingRate = component.code.toUpperCase() === 'HARDSHIP_RATE' && !!policyResult?.lines.some(line => line.componentId === id && line.source.toLowerCase().includes('hardship rate'))
-          const value = postingRate && testedMonthly !== undefined ? String(testedMonthly) : p.salaryOverrides[id] ?? (testedMonthly !== undefined ? String(testedMonthly) : fullAmount ? fullAmount.error ? '' : String(fullAmount.dailyRate ?? fullAmount.monthly) : p.savedAmounts[id] ?? '')
-          const update = !postingRate && editableAmount(component) && !p.saving ? (amount: string) => p.empLine(id, amount) : undefined
+          const esicPolicyAmount = !!policyResult?.lines.some(line => line.componentId === id && line.source === 'Saved ESIC policy')
+          const value = excluded ? '0' : (postingRate || esicPolicyAmount) && testedMonthly !== undefined ? String(testedMonthly) : p.salaryOverrides[id] ?? (testedMonthly !== undefined ? String(testedMonthly) : fullAmount ? fullAmount.error ? '' : String(fullAmount.dailyRate ?? fullAmount.monthly) : p.savedAmounts[id] ?? '')
+          const update = !excluded && !postingRate && !esicPolicyAmount && editableAmount(component) && !p.saving ? (amount: string) => p.empLine(id, amount) : undefined
           return <div className="employee-salary-row" key={`${salaryAssignment}:${id}`}>
             <div className="employee-salary-code"><span className={`salary-badge ${badgeClass(component.category)}`}>{component.category}</span><b title={component.code}>{component.code}</b></div>
-            <strong title={component.name}>{component.name}</strong>
+            <div><strong title={component.name}>{component.name}</strong>
+              {(statutoryDeduction || pfDeduction || esicDeduction) && <div title={esicDeduction ? 'Controls both Employee and Employer ESIC' : optional ? 'Optional statutory deduction' : 'Edit available for optional deductions'}>
+                {pfDeduction ? <EmployeePfApplicability personalJson={p.employee.personalJson} change={p.employee.pfApplicabilityChange}
+                  disabled={p.saving || !optional} label={`Include ${component.name}`} onChange={pfApplicabilityChange => p.setEmployee({ ...p.employee, pfApplicabilityChange })} />
+                  : <Checkbox aria-label={`Include ${component.name}`} disabled={p.saving || !optional}
+                    checked={p.employee.statutoryDeductionChanges?.[id] ?? statutorySelections.statutoryDeductions?.[id] ?? true}
+                    onChange={event => setDeduction(id, event.target.checked)}>Include</Checkbox>}
+              </div>}
+            </div>
             <div><BasicPayAmountInput label={`${component.name} ${dailyRate ? 'daily rate' : 'monthly'}`} value={value} onChange={update} />
               {dailyRate && <small>Rs / day · {employeeSalaryPeriodAmount(value, payrollDays) || '—'} this month</small>}</div>
             <div><BasicPayAmountInput label={`${component.name} annual`} value={value} units={dailyRate ? payrollDays * 12 : 12} onChange={update} />
