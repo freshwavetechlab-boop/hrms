@@ -143,17 +143,45 @@ public partial class PayRunRepository
         var result = SimulateTemplate(request, interactive: true, policyDivisor: basis?.Days ?? SimulationCycleDivisor(cycle),
             pfPeriod: pfPeriod, presentLimit: basis?.CycleDays, excludePf: excludePf, personalJson: personalJson, statutoryBonusId: statutoryBonusId,
             esicPolicy: policies.Esic, esicCoveredEarlier: esicCoverage);
-        await AddSimulationProfessionalTaxAsync(db, tx, result, request, basicPayEmployeeId);
+        if (basicPayPreview) await AddBasicPayPfWageAsync(db, tx, result, request, pfPeriod);
+        await AddSimulationProfessionalTaxAsync(db, tx, result, request, basicPayEmployeeId, personalJson: personalJson);
         return result;
     }
 
     private static async Task<string?> ReadBasicPayPersonalJsonAsync(MySqlConnection db, MySqlTransaction tx,
         PayrollSimulationRequest request, int? employeeId)
     {
-        if (employeeId is not int id) return null;
-        return await db.QuerySingleOrDefaultAsync<string>("""
+        var saved = employeeId is int id ? await db.QuerySingleOrDefaultAsync<string>("""
             SELECT CAST(PersonalJson AS CHAR) FROM employees WHERE Id=@id AND ClientId=@ClientId
-            """, new { id, request.ClientId }, tx);
+            """, new { id, request.ClientId }, tx) : null;
+        if (request.PreviewPfApplicable is null && request.PreviewDeductionChanges is not { Count: > 0 }) return saved;
+        var preview = new Employee { PersonalJson = saved ?? "{}" };
+        PayrollDataTableStore.SetEmployeeStatutoryCoverage(preview, saved, request.PreviewPfApplicable, request.PreviewDeductionChanges);
+        return preview.PersonalJson;
+    }
+
+    private static async Task AddBasicPayPfWageAsync(MySqlConnection db, MySqlTransaction tx,
+        PayrollSimulationResult result, PayrollSimulationRequest request, PfPolicyPeriod? period)
+    {
+        if (!result.Complete) return;
+        var wageBase = period?.Versions.LastOrDefault()?.BaseComponentCode;
+        if (string.IsNullOrWhiteSpace(wageBase))
+        {
+            var (components, structure) = SimulationSetup(request.Snapshot!, request.TemplateId);
+            var deduction = components.FirstOrDefault(component => IsDeductionCategory(component.Category) && IsPfContribution(component)
+                && structure.Lines.Any(line => line.ComponentId == component.Id));
+            if (deduction is not null)
+                wageBase = ReadGlobalPfFormula(ComponentFormula(structure.Lines.Single(line => line.ComponentId == deduction.Id), deduction))?.WageBase;
+        }
+        if (string.IsNullOrWhiteSpace(wageBase)) return;
+        var wages = wageBase.Split('+').Select(code => result.Lines.FirstOrDefault(line => line.Code.Equals(code, StringComparison.OrdinalIgnoreCase))).ToArray();
+        if (wages.Any(line => line is null)) return;
+        result.Inputs.Add(new("PF_MONTHLY_WAGE", wages.Sum(line => line!.Monthly), "Salary template PF wage base", "Amount"));
+        var cutoff = DateOnly.FromDateTime(PayPeriodStart(request.PayPeriod).AddMonths(1));
+        var ceiling = (await PfPolicyRepository.ReadGlobalCeilingsAsync(db, tx))
+            .Where(version => version.EffectiveFrom < cutoff).MaxBy(version => version.EffectiveFrom);
+        if (ceiling is not null)
+            result.Inputs.Add(new("PF_MONTHLY_CEILING", ceiling.MonthlyWageCeiling, "Global PF wage ceiling", "Amount"));
     }
 
     private static bool HasHardshipInput(PayrollSimulationRequest request) =>

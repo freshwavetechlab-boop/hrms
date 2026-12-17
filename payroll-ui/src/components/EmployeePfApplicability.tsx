@@ -12,11 +12,10 @@ type Props = {
 
 export function readEmployeePfApplicability(personalJson: string) {
   const { pfApplicable, pfApplicabilityHistory } = safeJsonObject<{
-    pfApplicable?: boolean; pfApplicabilityHistory?: (EmployeePfApplicabilityChange & { verifiedNonMember?: boolean; joiningPfWages?: number })[]
+    pfApplicable?: boolean; pfApplicabilityHistory?: EmployeePfApplicabilityChange[]
   }>(personalJson, {})
   const latest = Array.isArray(pfApplicabilityHistory) ? pfApplicabilityHistory.at(-1) : undefined
-  return { saved: typeof pfApplicable === 'boolean' ? pfApplicable : latest?.applicable !== false,
-    verifiedNonMember: latest?.verifiedNonMember === true, joiningPfWages: latest?.joiningPfWages }
+  return { saved: typeof pfApplicable === 'boolean' ? pfApplicable : latest?.applicable !== false }
 }
 
 export default function EmployeePfApplicability({ personalJson, change, onChange, disabled, label = 'Include PF' }: Props) {

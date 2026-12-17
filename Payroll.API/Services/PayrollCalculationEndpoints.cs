@@ -62,7 +62,8 @@ public static class PayrollCalculationEndpoints
             {
                 ClientId = request.ClientId, TemplateId = request.TemplateId, Snapshot = request.Snapshot, PayPeriod = request.PayPeriod,
                 PayrollDays = request.PayrollDays, PresentDays = request.PayableDays, PayableDays = request.PayableDays,
-                AnnualCtc = request.AnnualCtc, AmountOverrides = request.AmountOverrides, WorkLocationId = request.WorkLocationId, SkillCategory = request.SkillCategory
+                AnnualCtc = request.AnnualCtc, AmountOverrides = request.AmountOverrides, WorkLocationId = request.WorkLocationId, SkillCategory = request.SkillCategory,
+                PreviewPfApplicable = request.PfApplicable, PreviewDeductionChanges = request.DeductionChanges
             };
             return Results.Ok(request.WorkLocationId.HasValue
                 ? await repository.SimulateTemplateWithLocationsAsync(scenario, context.RequestAborted, request.EmployeeId, basicPayPreview: true)
@@ -82,5 +83,6 @@ public static class PayrollCalculationEndpoints
 
     private sealed record BasicPayPreviewRequest(int ClientId, string TemplateId, PayrollReviewSnapshot Snapshot, string PayPeriod,
         int PayrollDays, decimal? PayableDays, decimal AnnualCtc, Dictionary<string, decimal> AmountOverrides,
-        int? WorkLocationId = null, int? EmployeeId = null, string? SkillCategory = null);
+        int? WorkLocationId = null, int? EmployeeId = null, string? SkillCategory = null,
+        bool? PfApplicable = null, Dictionary<string, bool>? DeductionChanges = null);
 }

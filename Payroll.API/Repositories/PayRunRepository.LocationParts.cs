@@ -199,7 +199,14 @@ public sealed partial class PayRunRepository
         }
         var grouped=calculated.SelectMany(item=>item.Salary.Select(line=>(Item:item,Line:line))).GroupBy(item=>item.Line.Component.Id,StringComparer.Ordinal).ToList();
         var excludedStatutoryIds = ExcludedStatutoryIds(grouped.Select(group => group.First().Line.Component).ToArray(), employee.PersonalJson);
-        var esicRule = ResolveEsicRule(setup.Esic, grouped.Select(group => group.First().Line.Component), excludedStatutoryIds, employee.EsicCoveredEarlier);
+        var esicRule = ResolveEsicRule(setup.Esic, grouped.Select(group => group.First().Line.Component), excludedStatutoryIds, employee.EsicCoveredEarlier, component =>
+        {
+            var master = setup.Components.Single(item => item.Id == component.Id);
+            var formulas = period.Parts.Select(part => setup.Structures.Single(template => template.Id == part.SalaryStructureId))
+                .SelectMany(template => template.Lines.Where(line => line.ComponentId == component.Id))
+                .Select(line => ComponentFormula(line, master)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            return formulas.Length == 1 ? formulas[0] : throw new InvalidOperationException($"{component.Code}: use the same ESIC formula across the employee's location templates.");
+        });
         var hardshipActive=calculated.Any(item=>item.Trace.Any(line=>line.Code=="HARDSHIP_RATE" && line.Source.Contains("hardship rate",StringComparison.Ordinal)));
         var hardshipBases=new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "HARDSHIP_RATE" };
         if(hardshipActive)
@@ -283,6 +290,8 @@ public sealed partial class PayRunRepository
                         bases[wage.Code + "_EARNED"] = wageResult.EarnedOverride!.Value;
                     }
                     formula = esicRule.Formula(component);
+                    foreach (var token in FormulaReferences(formula).Where(EmployeeSkillFormula.IsToken))
+                        bases.TryAdd(token, EmployeeSkillFormula.Value(token, employee.PayrollSkillCategory));
                     amount = EvaluateComponentFormula(component, formula, reference.Part.AnnualCtc / 12m, payrollDays, presentDays, payableDays, bases);
                     covered = esicRule.IsCovered(bases);
                 }

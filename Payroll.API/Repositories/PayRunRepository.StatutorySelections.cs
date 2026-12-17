@@ -8,8 +8,8 @@ public partial class PayRunRepository
     {
         var selections = EmployeeStatutorySelections.Excluded(personalJson);
         if (selections.Count == 0) return selections;
-        var deductions = components.Where(component => selections.Contains(component.Id) && IsDeductionCategory(component.Category)
-            && (component.StatutoryType is not ("None" or "") || IsEsicContribution(component))).ToArray();
+        var deductions = components.Where(component => IsDeductionCategory(component.Category) && (selections.Contains(component.Id)
+            || selections.Contains("PT") && ReviewedPeriodProfessionalTax.IsPt(component.Code, component.StatutoryType))).ToArray();
         var employerTypes = deductions.Select(component => EmployeeStatutorySelections.EmployerType(component.StatutoryType))
             .Where(type => type is not null).ToHashSet(StringComparer.Ordinal);
         var excludeEmployerEsic = deductions.Any(IsEsicContribution);

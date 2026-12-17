@@ -933,8 +933,10 @@ AND NOT EXISTS (
         var excludedStatutoryIds = ExcludedStatutoryIds(salary.Select(row => row.Component).ToArray(), employee.PersonalJson);
         var excludedTypes = setup.Components.Where(component => excludedStatutoryIds.Contains(component.Id))
             .Select(component => component.StatutoryType).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var excludedPt = excludedTypes.Contains("Professional Tax");
-        if (excludedTypes.Contains("TDS")) manualTds = 0;
+        var excludedPt = excludedTypes.Contains("Professional Tax") || EmployeeStatutorySelections.Excluded(employee.PersonalJson).Contains("PT");
+        var excludedTds = salary.Any(row => excludedStatutoryIds.Contains(row.Component.Id)
+            && IsTaxDeduction(row.Component.Code, row.Component.StatutoryType, tdsComponentCode));
+        if (excludedTds) manualTds = -1;
         var reviewedPt = excludedPt ? null : employee.ReviewedProfessionalTax;
         var replaceTds = manualTds >= 0;
         var salaryDeductionCodes = salary.Where(row => IsDeductionCategory(row.Component.Category) && (row.EarnedOverride ?? row.Monthly) > 0).Select(row => row.Component.Code).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -973,7 +975,7 @@ AND NOT EXISTS (
                 nativeTrace?.RemoveAll(line => line.ComponentId == row.Component.Id);
                 continue;
             }
-            var isTds = row.Component.StatutoryType.Equals("TDS", StringComparison.OrdinalIgnoreCase) || row.Component.Code.Equals(tdsComponentCode, StringComparison.OrdinalIgnoreCase) || row.Component.Code == "TDS";
+            var isTds = IsTaxDeduction(row.Component.Code, row.Component.StatutoryType, tdsComponentCode);
             if (replaceTds && IsDeductionCategory(row.Component.Category) && isTds)
             {
                 nativeTrace?.RemoveAll(line => line.Code == row.Component.Code);
@@ -1015,9 +1017,11 @@ AND NOT EXISTS (
             throw new InvalidOperationException("A positive seeded PT input conflicts with reviewed period PT. Review the existing evidence; no deduction is silently removed.");
         foreach (var seededDeduction in seededDeductions)
         {
+            if (excludedPt && seededDeduction.Code == "PT") continue;
             if (setup.Esic is { Enabled: true } && IsEmployeeEsic(seededDeduction.Code, "Deduction", seededDeduction.StatutoryType)) continue;
             if (setup.Components.Any(component => excludedStatutoryIds.Contains(component.Id) &&
-                (component.Code == seededDeduction.Code || component.StatutoryType == seededDeduction.StatutoryType))) continue;
+                (component.Code.Equals(seededDeduction.Code, StringComparison.OrdinalIgnoreCase)
+                    || seededDeduction.StatutoryType != "None" && component.StatutoryType == seededDeduction.StatutoryType))) continue;
             if (replaceTds && seededDeduction.StatutoryType == "TDS") continue;
             if (combinedLevy is not null && seededDeduction.Code == "PT")
             {
@@ -1036,6 +1040,8 @@ AND NOT EXISTS (
         }
 
         var configuredPt = salary.Any(row => IsDeductionCategory(row.Component.Category) && ReviewedPeriodProfessionalTax.IsPt(row.Component.Code, row.Component.StatutoryType));
+        if (excludedPt && !configuredPt && (setup.ProfessionalTax.Enabled || seededDeductions.Any(row => row.Code == "PT")))
+            lines.Add(new { Id = "PT", Name = "Professional Tax", Category = "Deduction", ComponentRole = "Statutory Deduction", StatutoryType = "Professional Tax", monthlyAmount = 0, amount = 0, ProRata = false });
         if (reviewedPt is not null && !configuredPt)
         {
             var periodAmount = isSkipped ? 0 : reviewedPt.Amount!.Value;
@@ -1370,7 +1376,8 @@ AND NOT EXISTS (
             .ThenBy(item => item.index).ToList();
         var esicRule = deferEsicToMonthly ? null : ResolveEsicRule(esicPolicy,
             orderedLines.Select(item => item.component!).Where(component => reviewedSourceZeroCodes?.Contains(component.Code) != true),
-            excludedStatutoryIds, esicCoveredEarlier);
+            excludedStatutoryIds, esicCoveredEarlier,
+            component => ComponentFormula(structure.Lines.Single(line => line.ComponentId == component.Id), component));
 
         var categoryBased = new HashSet<string>(StringComparer.Ordinal);
         var sorted = new List<SalaryStructureLine>();
@@ -1383,7 +1390,11 @@ AND NOT EXISTS (
             if (!visiting.Add(line.ComponentId)) throw new InvalidOperationException($"Circular salary formula dependency: {component.Code}.");
             var policyEsic = esicPolicy is { Enabled: true } && IsEsicContribution(component);
             if (policyEsic && esicRule is not null && excludedStatutoryIds?.Contains(component.Id) != true && reviewedSourceZeroCodes?.Contains(component.Code) != true)
+            {
                 foreach (var wage in esicRule.WageComponents) Visit(orderedLines.Single(item => item.line.ComponentId == wage.Id).line);
+                foreach (var token in FormulaReferences(esicRule.Formula(component)).Where(EmployeeSkillFormula.IsToken))
+                    values.TryAdd(token, EmployeeSkillFormula.Value(token, employeeCategory));
+            }
             var type = FirstText(line.CalculationType, component.CalculationType);
             var normalizedType = NormalizeCalculationType(type);
             if (!policyEsic && !(excludePf && IsPfContribution(component)) && component.Id != statutoryBonusId && excludedStatutoryIds?.Contains(component.Id) != true && (normalizedType is "Formula" or "Residual / Balancing"
@@ -2015,6 +2026,17 @@ VALUES (@PayRunId,@EmployeeId,@EmployeeCode,@ComponentCode,@ComponentName,@Paren
         var taxSetting = availability.Setting;
         var componentCode = FirstText(taxSetting?.TaxDeductionComponentCode ?? "", "TDS").ToUpperInvariant();
         recordInputs?.Invoke(new { financialYear,taxSetting,componentCode });
+        var excludedIds = EmployeeStatutorySelections.Excluded(employee.PersonalJson);
+        if (excludedIds.Count > 0)
+        {
+            using var details = JsonDocument.Parse(preliminaryRow.DetailsJson);
+            var taxCodes = details.RootElement.EnumerateArray().Where(line => IsDeductionCategory(Text(line, "Category"))
+                    && IsTaxDeduction(Text(line, "Id"), Text(line, "StatutoryType"), componentCode))
+                .Select(line => Text(line, "Id")).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (taxCodes.Count > 0 && ReadPayrollSetup(setupJson ?? await PayrollDataTableStore.GetSetupJsonAsync(connection, transaction)).Components
+                    .Any(component => IsDeductionCategory(component.Category) && excludedIds.Contains(component.Id) && taxCodes.Contains(component.Code)))
+                return new TdsProjectionResult(0, componentCode);
+        }
         if (taxSetting is null)
         {
             var hasActiveTaxMaster = availability.HasActiveTaxMaster;
@@ -2073,6 +2095,9 @@ WHERE l.PayRunEmployeeId IN @HistoryIds AND (l.StatutoryType='TDS' OR l.Componen
         }
         return new TdsProjectionResult(amount, componentCode, true, sourceTds);
     }
+
+    private static bool IsTaxDeduction(string code, string statutoryType, string projectedCode) =>
+        statutoryType.Equals("TDS", StringComparison.OrdinalIgnoreCase) || code.Equals(projectedCode, StringComparison.OrdinalIgnoreCase) || code == "TDS";
 
     private static decimal TaxableSnapshotValue(PayRunEmployee row, bool monthly)
     {

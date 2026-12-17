@@ -45,8 +45,6 @@ public partial class SettingsRepository
         if (section == "bonus" && policy.BonusComponentId.HasValue)
             PayRunRepository.ValidateStatutoryBonusComponent(policy.BonusComponentId.Value, next.Bonus!,
                 await PayrollDataTableStore.GetSetupJsonAsync(db, tx));
-        if (section == "esic" && next.Esic is { Enabled: true } esic)
-            PayRunRepository.ValidateEsicWageComponents(esic, await PayrollDataTableStore.GetSetupJsonAsync(db, tx));
 
         var json = JsonSerializer.Serialize(next, StatutoryPolicyJson);
         if (saved.Id > 0)
@@ -66,10 +64,9 @@ public partial class SettingsRepository
 
     private static EsicPolicy ValidateEsic(EsicPolicy? policy)
     {
-        if (policy is null || policy.WageCeiling <= 0 || policy.EmployeeRate is < 0 or > 100 || policy.EmployerRate is < 0 or > 100
-            || policy.WageComponentCodes is not { Count: > 0 } || policy.WageComponentCodes.Any(string.IsNullOrWhiteSpace))
-            throw new InvalidOperationException("Enter an ESIC wage ceiling, valid rates and at least one wage component.");
-        return policy with { WageComponentCodes = policy.WageComponentCodes.Select(code => code.Trim().ToUpperInvariant()).Distinct().ToArray() };
+        if (policy is null || policy.WageCeiling <= 0)
+            throw new InvalidOperationException("Enter an ESIC wage ceiling above zero.");
+        return policy with { Enabled = true };
     }
 
     private static GratuityPolicy ValidateGratuity(GratuityPolicy? policy)

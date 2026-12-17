@@ -113,7 +113,7 @@ ORDER BY u.DisplayName,u.Email", new { ClientId = clientId });
         var statutoryChanges = employee.StatutoryDeductionChanges;
         if ((pfChange is not null && !personalOnly || statutoryChanges is { Count: > 0 }) && employee.Id > 0 && !basicPayOnly)
             throw new InvalidOperationException("Save statutory deduction selections from the employee's Basic Pay tab.");
-        if (statutoryChanges is not null && (statutoryChanges.Count > 100 || statutoryChanges.Keys.Any(id => !long.TryParse(id, out var number) || number <= 0)))
+        if (statutoryChanges is not null && (statutoryChanges.Count > 100 || statutoryChanges.Keys.Any(id => id != "PT" && (!long.TryParse(id, out var number) || number <= 0))))
             throw new InvalidOperationException("Submit valid salary component IDs for statutory deduction selections.");
         if (basicPayOnly && (pfChange?.Applicable is not null || statutoryChanges is { Count: > 0 }))
         {

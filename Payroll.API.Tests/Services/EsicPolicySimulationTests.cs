@@ -7,7 +7,7 @@ namespace Payroll.API.Tests.Services;
 
 public class EsicPolicySimulationTests
 {
-    private static readonly EsicPolicy Policy = new(true, 21000, 0.75m, 3.25m, ["WAGES", "HRA"]);
+    private static readonly EsicPolicy Policy = new(true, 21000);
 
     [Theory]
     [InlineData("2026-10")]
@@ -42,6 +42,47 @@ public class EsicPolicySimulationTests
     }
 
     [Fact]
+    public void MismatchedWageBasesReportTheTemplateFormula()
+    {
+        var request = Template("2026-11");
+        var snapshot = request.Snapshot!;
+        const string formula = "WAGES_EARNED*3.25%";
+        snapshot.Components[3] = snapshot.Components[3] with { Formula = formula };
+        var result = PayRunRepository.SimulateTemplate(request, esicPolicy: Policy);
+        Assert.False(result.Complete);
+        Assert.Contains(result.Issues, issue => issue.Message.Contains(formula, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void TemplateBaseAndRateDriveEsicWithTheSavedCeiling()
+    {
+        var request = Template("2026-11");
+        var snapshot = request.Snapshot!;
+        snapshot.Components[2] = snapshot.Components[2] with { Formula = "IF(WAGES<=15000,WAGES*0.5%,0)" };
+        snapshot.Components[3] = snapshot.Components[3] with { Formula = "WAGES*2%" };
+
+        var result = PayRunRepository.SimulateTemplate(request, esicPolicy: Policy);
+
+        Assert.True(result.Complete);
+        Assert.Equal(50, result.Deductions);
+        Assert.Equal(200, result.Benefits);
+    }
+
+    [Fact]
+    public void OrdinaryRecoveryCanBeExcludedWithoutRemovingEsic()
+    {
+        var request = Template("2026-11");
+        request.Snapshot!.Components.Add(new("5", "RECOVERY", "Deduction", "Regular Deduction", "None", "Fixed Amount", "400", "", "", false, false, true, 50, "Fixed Pay"));
+        request.Snapshot.Lines.Add(new("5"));
+
+        var result = PayRunRepository.SimulateTemplate(request,
+            personalJson: """{"statutoryDeductions":{"5":false}}""", esicPolicy: Policy);
+        Assert.True(result.Complete);
+        Assert.Equal(79, result.Deductions);
+        Assert.Equal(0, result.Lines.Single(line => line.Code == "RECOVERY").Earned);
+    }
+
+    [Fact]
     public void EmployeeIncludeOffWinsOverAnActivePolicyEarlierCoverageAndOverrides()
     {
         var request = Template("2026-11");
@@ -49,7 +90,7 @@ public class EsicPolicySimulationTests
         request.AmountOverrides["4"] = 1200;
         var result = PayRunRepository.SimulateTemplate(request,
             personalJson: """{"statutoryDeductions":{"3":false}}""",
-            esicPolicy: Policy with { WageComponentCodes = ["MISSING_WAGE"] }, esicCoveredEarlier: true);
+            esicPolicy: Policy, esicCoveredEarlier: true);
 
         Assert.True(result.Complete);
         Assert.Equal(0, result.Deductions);
@@ -124,8 +165,8 @@ public class EsicPolicySimulationTests
         [
             new("1", "WAGES", "Earning", "Regular Earning", "None", "Fixed Amount", wages, "", "", true, true, true, 20, "Fixed Pay"),
             new("2", "HRA", "Earning", "Regular Earning", "None", "Fixed Amount", "1000", "", "", true, true, true, 30, "Fixed Pay"),
-            new("3", "CUSTOM_ESIC", "Deduction", "Statutory Deduction", "ESI Employee", "Formula", "", "OBSOLETE_ESIC_INPUT", "", true, false, true, 1, "Fixed Pay"),
-            new("4", "CUSTOM_ESIC_ER", "Benefit", "Employer Contribution", "ESI Employer", "Fixed Amount", "", "", "", false, false, true, 2, "Fixed Pay")
+            new("3", "CUSTOM_ESIC", "Deduction", "Statutory Deduction", "ESI Employee", "Formula", "", "ROUNDUP((WAGES_EARNED+HRA_EARNED)*0.75%,0)", "", true, false, true, 1, "Fixed Pay"),
+            new("4", "CUSTOM_ESIC_ER", "Benefit", "Employer Contribution", "ESI Employer", "Formula", "", "ROUNDUP((WAGES_EARNED+HRA_EARNED)*3.25%,0)", "", false, false, true, 2, "Fixed Pay")
         ];
         return new()
         {

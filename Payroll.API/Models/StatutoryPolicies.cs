@@ -1,7 +1,6 @@
 namespace Payroll.API.Models;
 
-public sealed record EsicPolicy(bool Enabled, decimal WageCeiling, decimal EmployeeRate, decimal EmployerRate,
-    IReadOnlyList<string> WageComponentCodes);
+public sealed record EsicPolicy(bool Enabled, decimal WageCeiling);
 
 public sealed record GratuityPolicy(decimal MinimumServiceYears, decimal DaysPerYear, int WageDivisor, decimal MaximumPayout);
 

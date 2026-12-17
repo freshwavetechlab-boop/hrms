@@ -87,6 +87,20 @@ public class PayrollSimulationTests
         Assert.DoesNotContain(result.Lines, line => line.Code == "PT");
     }
 
+    [Fact]
+    public void ProfessionalTaxPreviewRetainsAZeroRowWhenExcluded()
+    {
+        var request = Request(Wage("35000"));
+        request.PayPeriod = "2026-11";
+        var result = PayRunRepository.SimulateTemplate(request);
+
+        PayRunRepository.ApplySimulationProfessionalTax(result, request, MaharashtraPtSetup, "Maharashtra", "Male", excluded: true);
+
+        Assert.Equal(0, result.Deductions);
+        Assert.Equal(result.Gross, result.Net);
+        Assert.Equal(0, Assert.Single(result.Lines, line => line.Code == "PT").Earned);
+    }
+
     [Theory]
     [InlineData("2026-01", 31)]
     [InlineData("2026-02", 28)]

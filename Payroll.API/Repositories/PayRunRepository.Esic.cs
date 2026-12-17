@@ -23,22 +23,12 @@ public partial class PayRunRepository
 
     private static bool IsEsicContribution(PayrollComponent component) => IsEsicContribution(component.Code, component.Category, component.StatutoryType);
 
-    internal static void ValidateEsicWageComponents(EsicPolicy policy, string setupJson)
-    {
-        var components = ReadPayrollSetup(setupJson).Components;
-        if (policy.WageComponentCodes.Any(code => !Regex.IsMatch(code, "^[A-Z][A-Z0-9_]*$")
-            || !components.Any(component => component.Active && IsPayableEarningCategory(component.Category)
-                && component.Code.Equals(code, StringComparison.OrdinalIgnoreCase))))
-            throw new InvalidOperationException("Select active earnings as ESIC wage components.");
-    }
-
-    private sealed record EsicContributionRule(EsicPolicy Policy, IReadOnlyList<PayrollComponent> WageComponents, bool CoveredEarlier)
+    private sealed record EsicContributionRule(EsicPolicy Policy, IReadOnlyList<PayrollComponent> WageComponents,
+        Dictionary<string, string> Formulas, bool CoveredEarlier)
     {
         public string Formula(PayrollComponent contribution)
         {
-            var rate = IsEmployeeEsic(contribution.Code, contribution.Category, contribution.StatutoryType) ? Policy.EmployeeRate : Policy.EmployerRate;
-            var earned = string.Join("+", WageComponents.Select(component => component.Code + "_EARNED"));
-            var amount = FormattableString.Invariant($"ROUNDUP(MAX(0,{earned})*{rate}%,0)");
+            var amount = Formulas[contribution.Id];
             if (CoveredEarlier) return amount;
             var monthly = string.Join("+", WageComponents.Select(component => component.Code + "_MONTHLY"));
             return FormattableString.Invariant($"IF({monthly}<={Policy.WageCeiling},{amount},0)");
@@ -49,7 +39,7 @@ public partial class PayRunRepository
     }
 
     private static EsicContributionRule? ResolveEsicRule(EsicPolicy? policy, IEnumerable<PayrollComponent> templateComponents,
-        IReadOnlySet<string>? excludedIds, bool coveredEarlier)
+        IReadOnlySet<string>? excludedIds, bool coveredEarlier, Func<PayrollComponent, string> readFormula)
     {
         if (policy is not { Enabled: true }) return null;
         var components = templateComponents.ToArray();
@@ -57,13 +47,32 @@ public partial class PayRunRepository
         if (contributions.Length == 0) return null;
         if (contributions.GroupBy(component => component.Category, StringComparer.OrdinalIgnoreCase).Any(group => group.Count() > 1))
             throw new InvalidOperationException("Use one Employee ESIC and one Employer ESIC component at most in a salary template.");
-        var codes = policy.WageComponentCodes.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var wages = components.Where(component => IsPayableEarningCategory(component.Category) && codes.Contains(component.Code)).ToArray();
-        if (wages.Length == 0)
-            throw new InvalidOperationException("The saved ESIC policy has no wage component in this salary template. Review the eligible earnings in Statutory Setup → ESIC.");
-        return new(policy, wages, coveredEarlier);
+        var formulas = new Dictionary<string, string>(StringComparer.Ordinal);
+        string? wageBase = null;
+        foreach (var contribution in contributions)
+        {
+            var original = readFormula(contribution).Trim().TrimStart('=').ToUpperInvariant();
+            var formula = Regex.Replace(original, @"\s+", "");
+            var previousCeiling = Regex.Match(formula, @"\AIF\((?<wage>[A-Z0-9_+()]+)<=\d+(?:\.\d+)?,(?<amount>.+),0\)\z");
+            if (previousCeiling.Success) formula = previousCeiling.Groups["amount"].Value;
+            var parsed = ReadGlobalPfFormula(Regex.Replace(formula, @"\bROUND(?:UP|DOWN)\s*\(", "ROUND("));
+            if (parsed is null || wageBase is not null && wageBase != parsed.Value.WageBase || previousCeiling.Success
+                && string.Join('+', previousCeiling.Groups["wage"].Value.Trim('(', ')').Split('+').Select(BaseComponentToken).Order(StringComparer.Ordinal)) != parsed.Value.WageBase)
+                throw new InvalidOperationException($"{contribution.Code}: ESIC formulas must use the same recognizable wage base times a rate. Review: {original}");
+            wageBase = parsed.Value.WageBase;
+            var codes = wageBase.Split('+').ToHashSet(StringComparer.Ordinal);
+            formulas[contribution.Id] = FormulaReferences(formula).Any(token => token is "PAYABLE_DAYS" or "PRESENT_DAYS")
+                ? formula
+                : Regex.Replace(formula, @"\b[A-Z][A-Z0-9_]*\b", token =>
+                    codes.Contains(BaseComponentToken(token.Value)) ? BaseComponentToken(token.Value) + "_EARNED" : token.Value);
+        }
+        var wageCodes = wageBase!.Split('+');
+        var wages = components.Where(component => IsPayableEarningCategory(component.Category)
+            && wageCodes.Contains(component.Code, StringComparer.OrdinalIgnoreCase)).ToArray();
+        if (wages.Length != wageCodes.Length)
+            throw new InvalidOperationException($"ESIC wages {wageBase} must reference earnings in this salary template.");
+        return new(policy, wages, formulas, coveredEarlier);
     }
-
     internal static string? EsicContributionPeriodStart(string payPeriod)
     {
         if (!DateTime.TryParseExact(payPeriod + "-01", "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var month) || month.Year < 2) return null;

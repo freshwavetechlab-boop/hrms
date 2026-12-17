@@ -339,7 +339,8 @@ public partial class PayRunRepository
                 esicPolicy: savedSetup.Esic, esicCoveredEarlier: esicCoverage)
             : SimulateTemplate(request, interactive: true, policyDivisor: policyDivisor, pfPeriod: pfPeriod, presentLimit: basis?.CycleDays, excludePf: excludePf,
                 personalJson: personalJson, statutoryBonusId: savedSetup.StatutoryBonusId, esicPolicy: savedSetup.Esic, esicCoveredEarlier: esicCoverage);
-        await AddSimulationProfessionalTaxAsync(db, tx, result, request, basicPayEmployeeId, setupJson);
+        if (basicPayPreview) await AddBasicPayPfWageAsync(db, tx, result, request, pfPeriod);
+        await AddSimulationProfessionalTaxAsync(db, tx, result, request, basicPayEmployeeId, setupJson, personalJson);
         await tx.RollbackAsync(token); return result;
     }
 

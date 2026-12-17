@@ -9,7 +9,7 @@ namespace Payroll.API.Repositories;
 public partial class PayRunRepository
 {
     private static async Task AddSimulationProfessionalTaxAsync(MySqlConnection db, MySqlTransaction tx,
-        PayrollSimulationResult result, PayrollSimulationRequest request, int? employeeId, string? setupJson = null)
+        PayrollSimulationResult result, PayrollSimulationRequest request, int? employeeId, string? setupJson = null, string? personalJson = null)
     {
         if (!result.Complete || result.Gross is null || (employeeId is null && request.ProfessionalTax is null)) return;
         if (employeeId is int id)
@@ -26,7 +26,8 @@ public partial class PayRunRepository
                 ?? throw new InvalidOperationException("This employee does not belong to the selected client.");
             var savedDeduction = ReadSeededPayrollDeductions(employee).FirstOrDefault(line => line.Code == "PT")?.Amount ?? 0;
             ApplySimulationProfessionalTax(result, request, setupJson ?? await PayrollDataTableStore.GetProfessionalTaxSetupJsonAsync(db, tx),
-                FirstText(employee.PersonalState, employee.WorkState), employee.Gender, savedDeduction);
+                FirstText(employee.PersonalState, employee.WorkState), employee.Gender, savedDeduction,
+                EmployeeStatutorySelections.Excluded(personalJson ?? employee.PersonalJson).Contains("PT"));
             return;
         }
 
@@ -39,7 +40,7 @@ public partial class PayRunRepository
     }
 
     internal static void ApplySimulationProfessionalTax(PayrollSimulationResult result, PayrollSimulationRequest request,
-        string setupJson, string state, string gender, decimal savedDeduction = 0)
+        string setupJson, string state, string gender, decimal savedDeduction = 0, bool excluded = false)
     {
         if (!result.Complete || result.Gross is not decimal gross || result.Deductions is not decimal deductions
             || result.Lines.Any(line => IsDeductionCategory(line.Category)
@@ -50,6 +51,11 @@ public partial class PayRunRepository
         using var document = JsonDocument.Parse(setupJson);
         var setup = ReadProfessionalTaxSetup(document.RootElement);
         if (savedDeduction == 0 && !setup.Enabled) return;
+        if (excluded)
+        {
+            result.Lines.Add(new("PT", "Professional Tax", "Deduction", "0", "0", 0, 0, 0, false, EmployeeStatutorySelections.ExclusionSource, "", []));
+            return;
+        }
         if (savedDeduction == 0 && result.LocationAllocations?.Parts.Select(part => part.WorkState.Trim())
                 .Distinct(StringComparer.OrdinalIgnoreCase).Skip(1).Any() == true)
         {

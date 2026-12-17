@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Alert, Button, Card, Checkbox, Col, Form, InputNumber, Row, Select, Space, Spin } from 'antd'
+import { Alert, Button, Card, Col, Form, InputNumber, Row, Select, Space, Spin } from 'antd'
 import { getStatutoryPolicies, saveStatutoryPolicy, type StatutoryPolicies, type StatutoryPolicySection } from '../services/settingsService'
 import type { Component } from '../types/payroll'
 
@@ -23,7 +23,7 @@ export default function StatutoryPolicyEditor({ section, components, states }: {
       if (!result.ok) setError(result.error || 'Could not load statutory policies.')
       else {
         form.setFieldsValue({
-          esic: result.data.esic ?? { enabled: true, wageCeiling: 21000, employeeRate: 0.75, employerRate: 3.25, wageComponentCodes: [] },
+          esic: result.data.esic ?? { wageCeiling: 21000 },
           gratuity: result.data.gratuity,
           lwf: result.data.lwf ?? [],
           bonusComponentId: result.data.bonusComponentId ?? undefined,
@@ -48,7 +48,6 @@ export default function StatutoryPolicyEditor({ section, components, states }: {
     setSaving(false)
   }
   const earnings = components.filter(component => component.active && component.category === 'Earning')
-  const options = earnings.map(component => ({ value: component.code, label: `${component.name} (${component.code})` }))
   const bonusOptions = earnings.filter(component => /bonus/i.test(`${component.code} ${component.name} ${component.componentType}`))
     .map(component => ({ value: component.id, label: `${component.name} (${component.code})` }))
   const selectedBonusId = Form.useWatch('bonusComponentId', form)
@@ -60,17 +59,9 @@ export default function StatutoryPolicyEditor({ section, components, states }: {
       <Space direction="vertical" size="middle" style={{ width: '100%' }}>
         {error && <Alert type="error" showIcon message={error} />}
         {saved && <Alert type="success" showIcon message={`${sectionNames[section]} policy saved.`} />}
-        {section === 'esic' && <>
-          <Form.Item name={['esic', 'enabled']} valuePropName="checked"><Checkbox>Enable ESIC policy</Checkbox></Form.Item>
-          <Row gutter={16}>
-            <Col xs={24} md={8}><Form.Item name={['esic', 'wageCeiling']} label="Monthly coverage ceiling (₹)" rules={[{ required: true }]}><InputNumber min={1} /></Form.Item></Col>
-            <Col xs={24} md={8}><Form.Item name={['esic', 'employeeRate']} label="Employee rate (%)" rules={[{ required: true }]}><InputNumber min={0} max={100} /></Form.Item></Col>
-            <Col xs={24} md={8}><Form.Item name={['esic', 'employerRate']} label="Employer rate (%)" rules={[{ required: true }]}><InputNumber min={0} max={100} /></Form.Item></Col>
-          </Row>
-          <Form.Item name={['esic', 'wageComponentCodes']} label="ESIC wage components" rules={[{ required: true }]}>
-            <Select mode="multiple" options={options} optionFilterProp="label" />
-          </Form.Item>
-        </>}
+        {section === 'esic' && <Form.Item name={['esic', 'wageCeiling']} label="Monthly coverage ceiling (₹)" rules={[{ required: true }]}>
+          <InputNumber min={1} />
+        </Form.Item>}
         {section === 'gratuity' && <Row gutter={16}>
           <Col xs={24} md={6}><Form.Item name={['gratuity', 'minimumServiceYears']} label="Minimum service (years)" rules={[{ required: true }]}><InputNumber min={0} /></Form.Item></Col>
           <Col xs={24} md={6}><Form.Item name={['gratuity', 'daysPerYear']} label="Wage days per year" rules={[{ required: true }]}><InputNumber min={1} /></Form.Item></Col>

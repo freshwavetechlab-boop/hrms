@@ -7,6 +7,8 @@ public sealed record PayrollCatalogueRequest(List<PayrollCatalogueComponent> Com
 public sealed class PayrollSimulationRequest
 {
     internal DateTime? TaxPaymentDate { get; set; }
+    internal bool? PreviewPfApplicable { get; set; }
+    internal Dictionary<string, bool>? PreviewDeductionChanges { get; set; }
     public string Mode { get; set; } = "Template";
     public int ClientId { get; set; }
     public int? EmployeeId { get; set; }
