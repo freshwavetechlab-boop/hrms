@@ -41,7 +41,7 @@ WHERE (@clientId IS NULL OR p.ClientId=@clientId) AND p.EmployeeId IN @employeeI
     private static async Task WriteBulkTemplateAssignmentAsync(MySqlConnection db, MySqlTransaction tx, Employee employee,
         string? previous, string selected, RecurringSalaryState? recurring, string actor)
     {
-        if (recurring?.TemplateId is not null)
+        if (recurring?.TemplateId is not null && NeedsBulkTemplateAssignment(selected, previous, recurring))
         {
             // Keep the saved amounts and CTC, but retire the previous template override so
             // a later assignment cannot activate it again by returning to an old policy.

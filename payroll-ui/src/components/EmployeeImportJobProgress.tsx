@@ -61,6 +61,6 @@ export default function EmployeeImportJobProgress({ tracked, previewError, open,
     stage={state === 'uploading' ? current?.message || (!job ? 'Loading job progress…' : job.state === 'Queued' ? 'Queued for processing' : 'Track this job in Notifications.') : undefined}
     errorMessage={current?.unavailable ? 'Could not open job details' : state === 'error' ? 'Employee job needs attention' : undefined}
     successMessage={`${title} completed`} successDescription={kind === 'salary-template-assignment-cleanup' ? `${job?.updated ?? 0} employee${job?.updated === 1 ? '' : 's'} updated` : assignment
-      ? `${job?.updated ?? 0} assigned · ${assignment.alreadyAssigned} already assigned · ${assignment.blocked.length} blocked`
+      ? `${job?.updated ?? 0} assigned${assignment.alreadyAssigned ? ` · ${assignment.alreadyAssigned} already assigned` : ''} · ${assignment.blocked.length} blocked`
       : job && 'kind' in job && job.kind === 'salary-template-assignment' ? `${job.updated} assigned` : undefined} />
 }

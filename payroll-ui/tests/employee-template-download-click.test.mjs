@@ -76,8 +76,14 @@ test('Bulk tools has one entry point for salary template assignment and revision
   assert.deepEqual(opened, ['assign'])
 })
 
-test('Excel template is available from Bulk tools and downloads a blank insert workbook', async () => {
-  const view = mount()
+test('Bulk tools combines the employee Excel actions and retains blank download for read-only users', async () => {
+  const actions = []
+  const manager = mount(42, { onBulkTool: action => actions.push(action) })
+  assert.equal(manager.bulkMenu.items.find(item => item.key === 'excel-template').label, 'Bulk employee Excel')
+  assert.ok(!manager.bulkMenu.items.some(item => item.key === 'insert' || item.key === 'update'))
+  manager.bulkMenu.onClick({ key: 'excel-template' })
+  assert.deepEqual(actions, ['excel'])
+  const view = mount(42, { permissions: ['employees.view'] })
   assert.equal(view.button, undefined)
   assert.equal(view.bulkMenu.items.find(item => item.key === 'excel-template').label, 'Download Excel template')
   await view.bulkMenu.onClick({ key: 'excel-template' })
@@ -161,7 +167,7 @@ test('Employee Master Select all is available immediately and uses every matchin
   assert.equal(action().kind, 'annual-ctc')
   assert.deepEqual(action().employeeIds, matches.map(row => row.id))
   action().onClose(); view.render()
-  button('Mark for deletion').onClick(); view.render()
+  button('Bulk delete').onClick(); view.render()
   assert.equal(action().kind, 'delete')
   assert.equal(action().clientId, 42)
   assert.deepEqual(action().employeeIds, matches.map(row => row.id))

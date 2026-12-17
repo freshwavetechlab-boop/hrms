@@ -63,7 +63,9 @@ import EmployeeBulkSalaryComponents from '../components/EmployeeBulkSalaryCompon
 import { reviewedEmployeeSalaryInputs, salaryInputPreviewComparisons } from '../utils/employeeSalaryImportReview'
 import RecruitmentFormBuilder from '../components/RecruitmentFormBuilder'
 import { emptyEmployeeFields, getEmployeeFields, employeeImportDefinition, exportCompleteEmployees, type EmployeeFieldExchange } from '../utils/employeeFields'
-import { buildEmployeeTemplateDownload, defaultSkillCategories, prepareEmployeeTemplateUpload, stripEmployeeCalculatedColumns } from '../utils/employeeTemplateDownload'
+import { buildEmployeeTemplateDownload, completeEmployeeWorkbookFields, defaultSkillCategories, prepareEmployeeTemplateUpload, stripEmployeeCalculatedColumns } from '../utils/employeeTemplateDownload'
+import { employeeWorkbookReferences } from '../utils/employeeWorkbookDocuments'
+import EmployeeBulkWorkbookModal from '../components/EmployeeBulkWorkbookModal'
 import { clientExportLabel } from '../utils/clientExportName'
 import { preferredSalaryTemplate as preferredClientSalaryTemplate } from '../utils/salaryTemplateContext'
 import { filterEmployeeSummaryRows, inferEmployeeCodeDigits, nextEmployeeCodePreview, type BulkImportOperation, type PreparedBulkImport } from '../utils/smartBulkImport'
@@ -212,8 +214,9 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
   const [rosterFile, setRosterFile] = useState<{ file: File; clientId: number; scope: string; recurringSalaryImport: boolean } | null>(null)
   useEffect(() => { setRosterFile(null) }, [dataScope, clientFilter])
   const [assignmentClient, setAssignmentClient] = useState<number>()
+  const [workbookClient, setWorkbookClient] = useState<number>()
   const [salaryComponentsClient, setSalaryComponentsClient] = useState<number>()
-  useEffect(() => { setSalaryComponentsClient(undefined) }, [dataScope, clientFilter])
+  useEffect(() => { setSalaryComponentsClient(undefined); setWorkbookClient(undefined) }, [dataScope, clientFilter])
   const [assignmentIds, setAssignmentIds] = useState<Set<number>>(new Set())
   const assignmentEmployees = useMemo(() => employees.filter(row => row.clientId === clientFilter && row.isActive && assignmentIds.has(row.id)), [employees, clientFilter, assignmentIds])
   const filteredAssignment = assignmentEmployees.length < employees.filter(row => row.clientId === clientFilter && row.isActive).length
@@ -245,7 +248,7 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
   const [importReview, setImportReview] = useState<{ file: File; clientId: number; operation: BulkImportOperation; mappedSalaryImport: boolean; review: EmployeeImportPreflight } | null>(null)
   const [importReviewBusy, setImportReviewBusy] = useState(false)
   const [importReviewError, setImportReviewError] = useState('')
-  usePayrollNativeState({ busy: savingEmployee || previewImporting || importReviewBusy || bulkSalaryLoading, locked: modalOpen || bulkMapperOpen || preview.open || !!importReview || !!rosterFile || assignmentClient !== undefined || salaryComponentsClient !== undefined || !!deleteTarget || !!resignTarget || !!templateDownloadChoice || !!fieldClient })
+  usePayrollNativeState({ busy: savingEmployee || previewImporting || importReviewBusy || bulkSalaryLoading, locked: modalOpen || bulkMapperOpen || preview.open || !!importReview || !!rosterFile || assignmentClient !== undefined || workbookClient !== undefined || salaryComponentsClient !== undefined || !!deleteTarget || !!resignTarget || !!templateDownloadChoice || !!fieldClient })
   const chosenStructure = assignedEmployeeSalaryTemplate(setup.salaryStructures, employee.clientId, employee.salaryStructureId)
   const rawEmployeeSalary = salaryRecord(employee)
   const structureLineIds = chosenStructure?.lines.map(line => String(line.componentId)) ?? []
@@ -531,7 +534,7 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
     setSalaryOverrides(overrides); setEmployee(normalized); setSavedEmployee(normalized); setSaveError(''); await loadEmployeeHistory(normalized.id); await load(); notify(`${request.actionType} saved with history.`, 'success')
   }
   const deleteEmployee = (row: Employee) => setDeleteTarget(row)
-  const downloadTemplate = async (operation?: BulkImportOperation, selectedFieldCodes?: string[], selectedSalaryTemplateId?: string) => {
+  const downloadTemplate = async (operation?: BulkImportOperation, selectedFieldCodes?: string[], selectedSalaryTemplateId?: string, completeWorkbook = false) => {
     if (!clientFilter) { setUploadError({ totalRows: 0, errors: ['Select a client before downloading employee template.'] }); return }
     operation = operation === 'update' || operation === 'upsert' ? operation : 'insert'
     try {
@@ -551,14 +554,31 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
       }
       const exchange = await getEmployeeFields(clientFilter, operation === 'update', operation === 'update')
       if (currentClientFilter.current !== clientFilter || currentDataScope.current !== dataScope) return
-      const workbook = buildEmployeeTemplateDownload({ exchange, clientId: clientFilter, operation, selectedFieldCodes, template,
+      const fields = completeWorkbook ? completeEmployeeWorkbookFields(exchange, operation === 'update') : selectedFieldCodes
+      const workbook = buildEmployeeTemplateDownload({ exchange, clientId: clientFilter, operation, selectedFieldCodes: fields, template,
         employees, locations: refs.locations, managers: refs.managers, templates: refs.setup.salaryStructures, components: refs.setup.salaryComponents, dropdowns: refs.dropdowns })
+      if (completeWorkbook) {
+        const [employeeSheet] = workbook.sheets
+        const annual = employeeSheet.rows[0].indexOf('Annual CTC')
+        if (operation === 'update' && annual >= 0)
+          employeeSheet.rows.slice(1).forEach(row => { row[annual] = '' })
+        const documents = operation === 'update' ? employees.filter(row => row.clientId === clientFilter && row.isActive) : []
+        workbook.sheets.push(await employeeWorkbookReferences(clientFilter, documents, available), { name: 'Instructions', rows: [
+          ['Edit the Employees sheet, then upload it for review. For new employees, leave Employee ID blank and use a new Employee Code.'],
+          ['For updates, keep Employee ID and Employee Code. Blank cells retain saved values. Change either Annual CTC or Monthly CTC and clear the other.'],
+          ['The References sheet lists salary templates and documents. Use Bulk assign salary template for existing assignments and the Documents tab for files.'],
+        ] })
+      }
+      if (currentClientFilter.current !== clientFilter || currentDataScope.current !== dataScope) return
       const blob = buildXlsxBlob(workbook.sheets)
       const selectedClient = clients.find(client => client.id === clientFilter) ?? { name: `Client-${clientFilter}` }
       const prefix = [...new Set([clientExportLabel(selectedClient), clientExportLabel({ name: selectedClient.name })])].join('-')
       saveBlob(blob, `${prefix}-employee-${operation}.xlsx`)
       notify(`${operation === 'update' ? 'Update' : 'Insert'} template downloaded with ${workbook.fieldCount} selected field(s).`, 'info')
-    } catch (error) { notify(error instanceof Error ? error.message : 'Employee template could not be downloaded.', 'error') }
+    } catch (error) {
+      if (completeWorkbook) throw error
+      notify(error instanceof Error ? error.message : 'Employee template could not be downloaded.', 'error')
+    }
   }
   const payrollDataContext = async (operation: BulkImportOperation, templateId: string) => {
     if (!clientFilter) throw Error('Select a client before preparing payroll data.')
@@ -695,8 +715,9 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
       }
     } finally { previewImportPending.current = false; setPreviewImporting(false) }
   }
-  const openSalaryTools = (action: 'assign' | 'insert' | 'update' | 'reconcile' | 'salary-components', matching?: Employee[]) => {
+  const openSalaryTools = (action: 'assign' | 'insert' | 'update' | 'reconcile' | 'salary-components' | 'excel', matching?: Employee[]) => {
     if (!clientFilter) { notify('Select a client first.', 'warning'); return }
+    if (action === 'excel') { setWorkbookClient(clientFilter); return }
     if (action === 'salary-components') { setSalaryComponentsClient(clientFilter); return }
     if (action === 'assign') {
       const ids = (matching ?? []).filter(row => row.clientId === clientFilter && row.isActive).map(row => row.id)
@@ -749,13 +770,13 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
     const columnMeta = Object.fromEntries(result.columns.map(column => [column.targetHeader, { sourceHeader: column.sourceHeader, color: column.color, kind: column.kind } satisfies BulkUploadPreviewColumnMeta] as const))
     await previewEmployeeUpload(result.file, columnMeta, result.operation, reconcileUpload, result)
   }
-  const reviewTemplateEmployeeUpload = async (file: File, operation: BulkImportOperation, salaryContext?: { templateId: string }) => {
+  const reviewTemplateEmployeeUpload = async (file: File, operation: BulkImportOperation, salaryContext?: { templateId: string }, reconcile = reconcileUpload) => {
     const clientEmployees = employees.filter(row => row.clientId === clientFilter)
     const prepared = await prepareEmployeeTemplateUpload(file, salaryContext, operation, clientEmployees.map(row => row.employeeCode), clientEmployees)
     if (currentClientFilter.current !== clientFilter || currentDataScope.current !== dataScope) return
     setBulkMapperOpen(false)
     setMappedPreviewColumns({})
-    await previewEmployeeUpload(prepared, {}, operation, reconcileUpload)
+    await previewEmployeeUpload(prepared, {}, operation, reconcile)
   }
   const reviewPayrollEmployeeUpload = async (file: File, operation: BulkImportOperation, salary: { templateId: string }) => {
     const context = await payrollDataContext(operation, salary.templateId)
@@ -813,6 +834,12 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
       </section>
     </div>}
     {assignmentClient === clientFilter && clientFilter > 0 && <EmployeeBulkSalaryAssignmentModal initialTemplateId={assistant?.templateId ? String(assistant.templateId) : undefined} key={clientFilter} clientId={clientFilter} clientName={clients.find(row => row.id === clientFilter)?.name ?? ''} employees={assignmentEmployees} locations={locations} filtered={filteredAssignment} templates={bulkSalaryTemplates} canRemoveTestPayroll={canRemoveTestPayroll} loading={bulkSalaryLoading || !directoryLoaded} onCancel={() => setAssignmentClient(undefined)} onAssign={reviewSalaryAssignment} />}
+    {workbookClient === clientFilter && <EmployeeBulkWorkbookModal key={`${dataScope}:${clientFilter}`}
+      clientName={clients.find(row => row.id === clientFilter)?.name ?? ''}
+      onClose={() => setWorkbookClient(undefined)}
+      onDownload={includeExisting => downloadTemplate(includeExisting ? 'update' : 'insert', undefined, undefined, true)}
+      onUpload={async file => { await reviewTemplateEmployeeUpload(file, 'upsert', undefined, false); setWorkbookClient(undefined) }}
+      onMap={() => { setWorkbookClient(undefined); openSalaryTools('insert') }} />}
     {salaryComponentsClient === clientFilter && clientFilter > 0 && session?.user.isActive && session.user.permissions.includes('employees.manage') && <EmployeeBulkSalaryComponents key={`salary-inputs:${dataScope}:${clientFilter}`}
       clientId={clientFilter} clientName={clients.find(row => row.id === clientFilter)?.name || ''} onClose={() => setSalaryComponentsClient(undefined)} onPrepared={async (file, unchangedRows) => {
         if (currentClientFilter.current !== clientFilter || currentDataScope.current !== dataScope) return
@@ -1297,7 +1324,7 @@ function EmployeeMailIcon({ name, manager, onClick }: { name: string; manager?: 
     icon={<MailOutlined aria-hidden />} aria-label={label} title={label} onClick={onClick} />
 }
 
-function EmployeeDirectory(p: { onEmployeesChanged: () => Promise<void>; loadDetailsReferences: () => Promise<EmployeeEditorReferences | undefined>; managers: WorkflowApprover[]; components: Component[]; fieldExchange: EmployeeFieldExchange; configureFields: (clientId: number) => void; onExcelExport: (rows: Employee[]) => void; documentRevision: number; clients: Client[]; clientScopeOptions: PayrollScopeOption[]; locations: WorkLocation[]; employees: Employee[]; clientFilter: number; dashboardKey: string; referenceContext?: boolean; dashboardFilters: string; clearDashboard: () => void; onNew: () => void; onEdit: (employee: Employee, infotype?: EmployeeInfotypeCode) => void; onDelete: (employee: Employee) => void; onResign: (employee: Employee) => void; onDownloadTemplate: () => void; onBulkTool: (action: 'insert' | 'update' | 'assign' | 'reconcile' | 'salary-components', matching?: Employee[]) => void }) {
+function EmployeeDirectory(p: { onEmployeesChanged: () => Promise<void>; loadDetailsReferences: () => Promise<EmployeeEditorReferences | undefined>; managers: WorkflowApprover[]; components: Component[]; fieldExchange: EmployeeFieldExchange; configureFields: (clientId: number) => void; onExcelExport: (rows: Employee[]) => void; documentRevision: number; clients: Client[]; clientScopeOptions: PayrollScopeOption[]; locations: WorkLocation[]; employees: Employee[]; clientFilter: number; dashboardKey: string; referenceContext?: boolean; dashboardFilters: string; clearDashboard: () => void; onNew: () => void; onEdit: (employee: Employee, infotype?: EmployeeInfotypeCode) => void; onDelete: (employee: Employee) => void; onResign: (employee: Employee) => void; onDownloadTemplate: () => void; onBulkTool: (action: 'excel' | 'assign' | 'reconcile' | 'salary-components', matching?: Employee[]) => void }) {
   const session = useAuthSession()
   const completion = useEmployeeProfileCompletion(p.employees, p.clients, p.clientFilter, p.documentRevision, p.configureFields, p.clientScopeOptions)
   const scope = session?.user.id + ':' + p.clientFilter
@@ -1465,18 +1492,17 @@ function EmployeeDirectory(p: { onEmployeesChanged: () => Promise<void>; loadDet
     </Space>}
       {canManage && <TalentAcquisitionEmployeeImport clientId={p.clientFilter} clientName={clientName(p.clientFilter)} onImported={p.onEmployeesChanged} />}
       <Dropdown trigger={['click']} disabled={!p.clientFilter && !canManage} menu={{ items: [
-        { key: 'excel-template', label: 'Download Excel template' },
+        { key: 'excel-template', label: canManage ? 'Bulk employee Excel' : 'Download Excel template' },
         ...(canManage ? [
-          { key: 'insert', label: 'Bulk Upload Employee Master' }, { key: 'update', label: 'Bulk Update Employee Master' },
           { key: 'salary-components', label: 'Bulk update salary component' }, { key: 'reconcile', label: 'Employee Sanitization' },
           { key: 'assign', label: 'Bulk assign salary template' },
           { key: 'profile-settings', label: 'Employee profile settings' },
         ] : []),
       ].map(item => ({ ...item, disabled: !p.clientFilter && item.key !== 'profile-settings' })), onClick: ({ key }) => {
-        if (key === 'excel-template') return p.onDownloadTemplate()
+        if (key === 'excel-template') return canManage ? p.onBulkTool('excel') : p.onDownloadTemplate()
         if (key === 'profile-settings') completion.openProfileSettings()
         else if (key === 'assign') p.onBulkTool('assign', matchingRows.current)
-        else if (key === 'insert' || key === 'update' || key === 'reconcile' || key === 'salary-components') p.onBulkTool(key)
+        else if (key === 'reconcile' || key === 'salary-components') p.onBulkTool(key)
       } }}><Button data-testid="employee-bulk-tools" aria-label="Bulk tools" aria-haspopup="menu" disabled={!p.clientFilter && !canManage}>Bulk tools <DownOutlined aria-hidden /></Button></Dropdown>
       {canManage && <Button type="primary" onClick={p.onNew}>New employee</Button>}
     </PageHeaderPortal>

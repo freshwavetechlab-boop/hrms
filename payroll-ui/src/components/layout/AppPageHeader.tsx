@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from '
 import { createPortal } from 'react-dom'
 import { Breadcrumb } from 'antd'
 import type { BreadcrumbProps } from 'antd'
+import { useOwnedPortalTarget } from './useOwnedPortalTarget'
 
 export default function AppPageHeader({ title, description, icon, breadcrumbs, actions, recruitment = false, workspace, externalClientScope = false }: {
   title: string
@@ -39,7 +40,8 @@ export const PageHeaderPortalScope = HeaderPortalScope.Provider
 export function PageHeaderPortal({ slot, children }: { slot: string; children: ReactNode }) {
   const prefix = useContext(HeaderPortalScope)
   const [target, setTarget] = useState<HTMLElement | null>(null)
+  const container = useOwnedPortalTarget(target)
   // Route state can add / replace the header slots after this child first mounts.
   useEffect(() => { const element = document.getElementById(prefix ? `${prefix}:${slot}` : slot); if (element !== target) setTarget(element) })
-  return target ? createPortal(children, target) : null
+  return container ? createPortal(children, container) : null
 }

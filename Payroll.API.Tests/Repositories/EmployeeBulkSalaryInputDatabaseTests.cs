@@ -169,7 +169,13 @@ public sealed class EmployeeBulkSalaryInputDatabaseTests
         Assert.Contains((await Apply(monthly, review)).Errors, error => error.Contains("changed after review", StringComparison.Ordinal));
         Assert.Equal(1, (await Apply(monthly)).Updated);
         await AssertCurrent("101", "101", 408000m, 26250m);
-        Assert.Empty(Assert.Single((await repository.PreflightImportCsvAsync(42, monthly, "update")).Rows).Changes);
+        var reapply = await repository.PreflightImportCsvAsync(42, monthly, "update");
+        var reapplyChange = Assert.Single(Assert.Single(reapply.Rows).Changes);
+        Assert.Equal(("salaryTemplateId", "101", "101"), (reapplyChange.Field, reapplyChange.OldValue, reapplyChange.NewValue));
+        await db.ExecuteAsync("UPDATE employee_salary_template_policies SET AssignedAtUtc='2000-01-01' WHERE EmployeeId=202");
+        Assert.Equal(1, (await Apply(monthly, reapply)).Updated);
+        Assert.True(await db.ExecuteScalarAsync<bool>("SELECT AssignedAtUtc>'2000-01-01' FROM employee_salary_template_policies WHERE EmployeeId=202"));
+        await AssertCurrent("101", "101", 408000m, 26250m);
         Assert.Equal(1, (await Apply(later)).Updated);
         await AssertCurrent("102", "102", 408000m, 26250m);
         Assert.Equal(1, (await Apply(monthly)).Updated);
@@ -331,7 +337,7 @@ public sealed class EmployeeBulkSalaryInputDatabaseTests
         Assert.NotEmpty((await repository.ImportCsvAsync(42, cleanup, "update", null, null, cleanupActor:actor)).Errors);
         var review = await repository.PreflightImportCsvAsync(42, cleanup, "update", cleanupActor:actor);
         var row = Assert.Single(review.Rows);
-        Assert.Equal("removeTestPayslips", Assert.Single(row.Changes).Field);
+        Assert.Equal(new[] { "salaryTemplateId", "removeTestPayslips" }, row.Changes.Select(change => change.Field));
         Assert.Equal(new[]
         {
             (801, true, false, "Partially Paid"), (802, false, true, "Approved"), (803, true, false, "Paid"),
@@ -373,7 +379,7 @@ public sealed class EmployeeBulkSalaryInputDatabaseTests
         var report = await new ReportingRepository(config).RunAsync("salary-register", new() { ClientId=42, Month="2026-10" });
         Assert.Equal("TEST-2",Assert.Single(report.Rows)["Employee Code"]);
         var repeat = await repository.PreflightImportCsvAsync(42, cleanup, "update", cleanupActor:actor);
-        Assert.Empty(Assert.Single(repeat.Rows).Changes);
+        Assert.Equal("salaryTemplateId", Assert.Single(Assert.Single(repeat.Rows).Changes).Field);
         Assert.Empty(repeat.Rows[0].TestPayslips!);
 
         await db.ExecuteAsync("""
@@ -804,7 +810,8 @@ public sealed class EmployeeBulkSalaryInputDatabaseTests
         await db.ExecuteAsync("""
             ALTER TABLE employees ADD Grade VARCHAR(100) DEFAULT '', ADD PortalAccess BOOL DEFAULT FALSE, ADD PersonalJson JSON, ADD PaymentJson JSON;
             ALTER TABLE worklocations ADD ClientId INT NOT NULL DEFAULT 0, ADD City VARCHAR(100), ADD State VARCHAR(100), ADD IsActive BOOL DEFAULT TRUE;
-            ALTER TABLE authusers ADD Email VARCHAR(190);
+            ALTER TABLE authusers ADD Email VARCHAR(190), ADD ClientAccessMode VARCHAR(30) NOT NULL DEFAULT 'Legacy';
+            CREATE TABLE authuser_clients (UserId INT NOT NULL, ClientId INT NOT NULL, PRIMARY KEY (UserId, ClientId));
             CREATE TABLE dropdownmasters (Type VARCHAR(100), Value VARCHAR(100), ClientId INT, IsActive BOOL);
             CREATE TABLE payrollsetups (Id INT PRIMARY KEY, SetupJson JSON);
             CREATE TABLE modulesettings (client_id INT, ModuleCode VARCHAR(100), SettingsJson JSON);

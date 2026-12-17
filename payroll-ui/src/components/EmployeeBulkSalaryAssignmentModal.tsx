@@ -179,7 +179,7 @@ export default function EmployeeBulkSalaryAssignmentModal({ clientId, clientName
         </>} />}
       {error && <Alert showIcon type="error" message={error} />}
       {review && <div role="status" data-testid="salary-assignment-exceptions">
-        <Alert showIcon type={review.blocked.length ? 'warning' : 'success'} message={`${template?.label} · ${review.ready} ready · ${review.alreadyAssigned} already assigned · ${review.blocked.length} blocked`}
+        <Alert showIcon type={review.blocked.length ? 'warning' : 'success'} message={`${template?.label} · ${review.ready} ready${review.alreadyAssigned ? ` · ${review.alreadyAssigned} already assigned` : ''} · ${review.blocked.length} blocked`}
           description={review.blocked.length > 0 && <ul style={{ margin: 0, paddingInlineStart: 18, maxHeight: 190, overflowY: 'auto' }}>
             {review.blocked.map(row => <li key={row.id}><strong>{row.employee}</strong> — {row.reason}</li>)}
           </ul>} />

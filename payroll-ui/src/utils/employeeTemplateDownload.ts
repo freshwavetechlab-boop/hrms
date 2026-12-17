@@ -37,6 +37,13 @@ const masterSalaryControlFields = new Set(['AnnualCtc', 'SalaryTemplate', 'Salar
 export const employeeMasterUpdateFields = (fields: BulkImportFieldDefinition[]) =>
   fields.filter(field => !masterSalaryControlFields.has(field.code))
 
+export function completeEmployeeWorkbookFields(exchange: EmployeeFieldExchange, includeExisting: boolean) {
+  const fields = employeeImportDefinition(exchange).fields
+  const alternateIdentifiers = new Set(['SalaryJson', 'SalaryTemplate', 'WorkLocationId', 'ReportingManagerUserId'])
+  return (includeExisting ? employeeMasterUpdateFields(fields) : fields.filter(field => field.code !== 'EntryLevelCtc'))
+    .filter(field => !alternateIdentifiers.has(field.code)).map(field => field.code)
+}
+
 /** Workbook previews are never recurring employee inputs, even after Excel caches a result. */
 export function stripEmployeeCalculatedColumns(sheet: ImportPreviewSheet): ImportPreviewSheet {
   const keep = sheet.headers.map((header, index) => calculatedHeader(header) ? -1 : index).filter(index => index >= 0)
@@ -296,7 +303,7 @@ export async function prepareEmployeeTemplateUpload(file: File, context?: { temp
     const rowNumber = cleaned.sourceRowNumbers?.[offset] ?? offset + 2
     const material = row.some((value, column) => value.trim() && column !== idColumn)
     if (!material) continue
-    if (operation === 'update' && monthlyColumn >= 0 && row[monthlyColumn]?.trim() && !row[annualColumn]?.trim()) {
+    if (operation !== 'insert' && monthlyColumn >= 0 && row[monthlyColumn]?.trim() && !row[annualColumn]?.trim()) {
       const employee = currentEmployees.get(row[codeColumn]?.trim().toUpperCase())
       if (employee && (!row[employeeIdColumn]?.trim() || row[employeeIdColumn].trim() === String(employee.id))) {
         const incoming = resolveEmployeeCtc('', row[monthlyColumn], false)

@@ -63,6 +63,7 @@ public partial class EmployeeRepository
     {
         public bool NewHireDefaults => !AssignmentOnly && AnnualCtc is null && Inputs.Count == 0;
         public bool ImportedMonthlyOnly { get; init; }
+        public bool ReapplyPolicy { get; init; }
         public decimal? ChangedMasterCtc(decimal annual)
         {
             if (!MasterAmounts || !AnnualCtc.HasValue) return AnnualCtc;
@@ -201,7 +202,8 @@ WHERE s.Id IN @Ids AND s.Active=TRUE AND c.Active=TRUE";
         var allowed = rules[templateId].ToArray();
         if (!ctcOnly && (allowed.Length == 0 || inputs.Keys.Any(id => allowed.Count(rule => rule.ComponentId == id && rule.Editable) != 1)))
             throw new InvalidOperationException("Choose an active salary template for this client and map only its editable inputs. Calculated amounts cannot be imported.");
-        return new(templateId, date, annual, inputs, assignmentOnly, IsPolicy: policy, IsRecurring: recurring);
+        return new(templateId, date, annual, inputs, assignmentOnly, IsPolicy: policy, IsRecurring: recurring)
+            { ReapplyPolicy = policyHeader == AssignTemplatePolicy };
     }
 
     private static async Task<List<ClosedSalaryHistoryRow>> ReadBulkSalaryHistoryAsync(MySqlConnection db, MySqlTransaction? tx, int clientId, int[] ids, bool forUpdate = false) =>
@@ -577,7 +579,6 @@ FROM employees e WHERE ClientId=@clientId AND Id IN @ids AND " + EmployeeEmploym
         {
             var previous = policies.GetValueOrDefault(employee.Id);
             var state = recurring.GetValueOrDefault(employee.Id);
-            if (!NeedsBulkTemplateAssignment(templateId, previous, state)) continue;
             await WriteBulkTemplateAssignmentAsync(db, tx, employee, previous, templateId, state, actor);
             updated.Add(employee.Id);
         }
@@ -653,7 +654,7 @@ FROM employees e WHERE ClientId=@clientId AND Id IN @ids AND " + EmployeeEmploym
                         var cleanup = workbook.TestPayrollReviews.GetValueOrDefault(id);
                         if (cleanup?.Blocker is string blocker) throw new InvalidOperationException(blocker);
                         List<EmployeeImportFieldChange> changes = [];
-                        if (NeedsBulkTemplateAssignment(patch.TemplateId, previous, state))
+                        if (patch.ReapplyPolicy || NeedsBulkTemplateAssignment(patch.TemplateId, previous, state))
                         {
                             var before = previous ?? "";
                             if (before == patch.TemplateId && state is not null)
@@ -751,7 +752,7 @@ FROM employees e WHERE ClientId=@clientId AND Id IN @ids AND " + EmployeeEmploym
             var recurring = (await ReadRecurringSalaryAsync(db, tx, current.ClientId, [current.Id], true)).GetValueOrDefault(current.Id);
             if (!workbook.TemplatePolicyWitnesses.TryGetValue(current.Id, out var reviewed))
                 throw new InvalidOperationException("Review this employee's payroll template before assigning it.");
-            if (!NeedsBulkTemplateAssignment(patch.TemplateId, previous, recurring)) { draft.SalaryPatch = null; return; }
+            if (!patch.ReapplyPolicy && !NeedsBulkTemplateAssignment(patch.TemplateId, previous, recurring)) { draft.SalaryPatch = null; return; }
             if (reviewed != (previous, recurring?.Revision)) throw new InvalidOperationException("This employee's payroll template changed after review. Refresh Employee Master and review again.");
             await WriteBulkTemplateAssignmentAsync(db, tx, current, previous, patch.TemplateId, recurring, workbook.AssignmentActor);
             return;

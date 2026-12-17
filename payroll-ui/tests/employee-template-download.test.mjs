@@ -34,13 +34,62 @@ const employee = (id=11,clientId=42,assignment='81') => ({ id,clientId,employeeC
 const archived = { ...employee(90), isActive: false, lastWorkingDate: '2026-05-31' }
 const scheduledExit = { ...employee(91), lastWorkingDate: '2026-12-31' }
 const options = overrides => ({ exchange,clientId:42,operation:'insert',template,employees:[],locations:[],managers:[],templates:[template],components,...overrides })
-const { buildEmployeeTemplateDownload: build } = helper()
+const { buildEmployeeTemplateDownload: build, completeEmployeeWorkbookFields } = helper()
 const smartImport = load('utils/smartBulkImport', { './xlsx': xlsx, './employeeCtc': ctc })
 function salaryComponentsWorkbook(parse, write = xlsx.buildXlsxBlob) {
   return load('utils/employeeSalaryComponentsWorkbook', { './employeeSalaryImport': salaryImport, './employeeSalaryTemplate': salaryTemplates,
     './salaryTemplateInput': input, './employeeCtc': ctc, './smartBulkImport': smartImport,
     './importPreview': { parseImportPreviewSheets: parse }, './xlsx': { buildXlsxBlob: write } })
 }
+
+test('Bulk employee workbook keeps master and custom columns with blank and data download options', async () => {
+  const person = { ...employee(), department: 'Operations', personalDetails: { address: 'Old address' },
+    paymentDetails: { bankName: 'Test bank', bankAccountNo: '00123' } }
+  const saved = { ...exchange, values: { [person.id]: { [custom.code]: 'Class A' } } }
+  const inputs = { exchange: saved, employees: [person, employee(12, 99)], template: undefined }
+  const blank = build(options({ ...inputs, selectedFieldCodes: completeEmployeeWorkbookFields(saved, false) })).sheets[0]
+  assert.equal(blank.rows.length, 1)
+  assert.ok(blank.rows[0].includes('Salary Template Id'))
+  const update = build(options({ ...inputs, operation: 'update', selectedFieldCodes: completeEmployeeWorkbookFields(saved, true) })).sheets[0]
+  const [headers, row] = update.rows
+  const value = name => row[headers.indexOf(name)]
+  assert.equal(update.rows.length, 2)
+  assert.equal(value('Employee ID'), '11')
+  assert.equal(value('Department'), 'Operations')
+  assert.equal(value('First Name'), 'Synthetic')
+  assert.equal(value('Address'), 'Old address')
+  assert.equal(value('Monthly CTC'), 10000)
+  assert.equal(value('Bank Name'), 'Test bank')
+  assert.equal(value('Account No'), '00123')
+  assert.equal(value(custom.header), 'Class A')
+  row[headers.indexOf('Address')] = 'New address'
+  let normalized
+  const parsed = [{ name: 'Employees', headers, rows: [row.map(String)] },
+    { name: 'References', headers: ['DOCS'], rows: [['Protected attachment']] }]
+  const loader = helper(async () => parsed, sheets => { normalized = sheets; return new Blob(['xlsx']) })
+  await loader.prepareEmployeeTemplateUpload(new File(['fixture'], 'employees.xlsx'), undefined, 'upsert', [person.employeeCode], [person])
+  assert.equal(normalized[0].rows[1][normalized[0].rows[0].indexOf('Address')], 'New address')
+  assert.equal(normalized[1].name, 'References')
+})
+
+test('Bulk workbook document references keep current files for the selected client only', async () => {
+  const person = employee(), requests = []
+  const { employeeWorkbookReferences } = load('utils/employeeWorkbookDocuments', { '../services/attachmentService': {
+    async getEffectiveAttachmentConfigurationsResult() { return { ok: true, data: [{ id: 1, fieldLabel: 'Photo ID', isRequired: true }] } },
+    async getEntityAttachmentsResult(type, id) {
+      requests.push([type, id])
+      const current = { entityType: type, entityId: id, clientId: 42, fieldLabel: 'Photo ID', originalFileName: 'proof.pdf',
+        verificationStatus: 'Verified', documentNumber: '001122' }
+      return { ok: true, data: [current, { ...current, clientId: 99, originalFileName: 'foreign.pdf' }, { ...current, isCurrent: false }] }
+    },
+  } })
+  const sheet = await employeeWorkbookReferences(42, [person, employee(12, 99)], [template])
+  assert.equal(sheet.name, 'References')
+  assert.deepEqual(requests, [['EMPLOYEE', person.id]])
+  assert.equal(sheet.rows.filter(row => row.includes('proof.pdf')).length, 1)
+  assert.ok(!sheet.rows.some(row => row.includes('foreign.pdf')))
+  assert.ok(sheet.rows.some(row => row.includes('001122')))
+})
 
 test('bulk salary component roundtrip sends only edited amounts and leaves untouched employees out of the job', async () => {
   const first = employee(11), second = employee(12)
