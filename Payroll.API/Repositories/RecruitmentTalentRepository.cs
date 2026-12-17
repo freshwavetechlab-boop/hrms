@@ -2777,7 +2777,7 @@ Remarks=@Remarks,UpdatedAt=UTC_TIMESTAMP() WHERE Id=@Id", new { Id = id, Status 
     private async Task<(Employee? Employee, string Error)> ConvertToEmployeeAsync(long applicationId, ConvertCandidateToEmployeeRequest request, AuthUser user, bool importReleasedForEss, long? selectedOfferId)
     {
         if (importReleasedForEss && !RecruitmentJoiningEndpoints.CanImport(user)) throw new UnauthorizedAccessException();
-        if (string.IsNullOrWhiteSpace(request.EmployeeCode)) return (null, "Employee code is required.");
+        if (!selectedOfferId.HasValue && string.IsNullOrWhiteSpace(request.EmployeeCode)) return (null, "Employee code is required.");
         if (string.IsNullOrWhiteSpace(request.DateOfJoining)) return (null, "Date of joining is required.");
         if (!DateOnly.TryParse(request.DateOfJoining, CultureInfo.InvariantCulture, DateTimeStyles.None, out _)) return (null, "Enter a valid date of joining.");
         await using var db = Db();
@@ -2806,7 +2806,7 @@ Remarks=@Remarks,UpdatedAt=UTC_TIMESTAMP() WHERE Id=@Id", new { Id = id, Status 
             return (null, "Work location does not belong to this client.");
         await EmployeeRepository.PrepareRecruitmentSaveAsync(db);
         await using var tx = await db.BeginTransactionAsync();
-        await db.ExecuteScalarAsync<int>("SELECT Id FROM clients WHERE Id=@ClientId FOR UPDATE", new { application.ClientId }, tx);
+        var clientCode = await db.ExecuteScalarAsync<string>("SELECT Code FROM clients WHERE Id=@ClientId FOR UPDATE", new { application.ClientId }, tx);
         if (selectedOfferId.HasValue)
         {
             var latest = await db.QueryFirstOrDefaultAsync<RecruitmentOffer>("SELECT * FROM recruitment_offers WHERE ApplicationId=@Id AND ClientId=@ClientId ORDER BY Id DESC LIMIT 1 FOR UPDATE", new { Id = applicationId, application.ClientId }, tx);
@@ -2828,6 +2828,8 @@ Remarks=@Remarks,UpdatedAt=UTC_TIMESTAMP() WHERE Id=@Id", new { Id = id, Status 
         }
         var quickDetailsError = await ApplyQuickJoiningDetailsAsync(db, tx, application, employee);
         if (quickDetailsError.Length > 0) return (null, quickDetailsError);
+        // Probe for an employee linked by the legacy import convention before allocating a new Master code.
+        if (selectedOfferId.HasValue) employee.EmployeeCode = candidate.CandidateCode.Trim();
         var identity = (await employees.PreviewRecruitmentAsync(employee, db, tx)).Rows.Single();
         if (identity.BlockingReasons.Count > 0) return (null, string.Join(" ", identity.BlockingReasons));
         if (importReleasedForEss && identity.MatchStatus == "ProbableDuplicate") return (null, "The employee identity needs review before importing this candidate.");
@@ -2844,6 +2846,11 @@ Remarks=@Remarks,UpdatedAt=UTC_TIMESTAMP() WHERE Id=@Id", new { Id = id, Status 
                 || existing.WorkLocationId > 0 && employee.WorkLocationId > 0 && existing.WorkLocationId != employee.WorkLocationId))
                 return (null, "This candidate's identity or posting differs from the matched Employee Master record.");
             employee = FillEmployeeBlanks(existing, employee);
+        }
+        if (employee.Id == 0 && selectedOfferId.HasValue)
+        {
+            var existingCodes = await db.QueryAsync<string>("SELECT EmployeeCode FROM employees WHERE ClientId=@ClientId", new { application.ClientId }, tx);
+            employee.EmployeeCode = EmployeeRepository.NextRecruitmentEmployeeCode(clientCode, existingCodes);
         }
         var forms = await EmployeeAttributeRepository.ExchangeFormsAsync(db, application.ClientId, tx);
         List<EmployeeFieldInput> values;

@@ -15,9 +15,11 @@ public sealed class RecruitmentOfferMailTests
         var row=new RecruitmentDocumentRosterRow{ClientId=7,WorkLocationId=9,CandidateCode="SYNTH-17",CandidateName="Test Person",Email="test@example.invalid",Phone="9000000017"};
         var values=new Dictionary<string,string>{["joiningDate"]="2026-11-02",["monthlyGross"]="70000",["monthlyBasic"]="50000",["accountNo"]="000000000017",["ifsc"]="TEST0000017",["positionTitle"]="Researcher"};
         var employee=RecruitmentDocumentRepository.BuildRosterEmployee(row,values,new(){Id=9,ClientId=7,Name="Test Institute",City="Test City"});
-        Assert.Equal("SYNTH-17",employee.EmployeeCode);Assert.Equal("2026-11-02",employee.DateOfJoining);Assert.Equal("Researcher",employee.Designation);Assert.Equal("000000000017",employee.PaymentDetails.BankAccountNo);Assert.Equal("TEST0000017",employee.PaymentDetails.IfscCode);
+        Assert.Empty(employee.EmployeeCode);Assert.Equal("2026-11-02",employee.DateOfJoining);Assert.Equal("Researcher",employee.Designation);Assert.Equal("000000000017",employee.PaymentDetails.BankAccountNo);Assert.Equal("TEST0000017",employee.PaymentDetails.IfscCode);
         Assert.Equal(0,employee.AnnualCtc);Assert.False(employee.PortalAccess);Assert.Empty(employee.SalaryStructureId);Assert.Empty(employee.SalaryComponents);
-        values["annualCtc"]="8,40,000";Assert.Equal(840000,RecruitmentDocumentRepository.BuildRosterEmployee(row,values,new(){Id=9,ClientId=7}).AnnualCtc);
+        values["annualCtc"]="8,40,000";values["employeeCode"]="TEST00017";
+        var withCode=RecruitmentDocumentRepository.BuildRosterEmployee(row,values,new(){Id=9,ClientId=7});
+        Assert.Equal(840000,withCode.AnnualCtc);Assert.Equal("TEST00017",withCode.EmployeeCode);
         values["joiningDate"]="";Assert.Throws<InvalidOperationException>(()=>RecruitmentDocumentRepository.BuildRosterEmployee(row,values,new(){Id=9,ClientId=7}));
     }
 

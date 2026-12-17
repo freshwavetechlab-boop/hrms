@@ -4,10 +4,12 @@ using Payroll.API.Models;
 using Payroll.API.Services;
 using System.Collections.Concurrent;
 using System.Globalization;
+using System.Data;
 using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using System.Xml.Linq;
 
 namespace Payroll.API.Repositories;
@@ -413,24 +415,51 @@ WHERE Id = @Id;";
         await using var connection = CreateConnection();
         await connection.OpenAsync();
         await PrepareDatabaseAsync(connection);
+        await using var tx = await connection.BeginTransactionAsync(IsolationLevel.Serializable);
+        var clients = await connection.QueryAsync<Client>("SELECT Id,Code FROM clients ORDER BY Id FOR UPDATE", transaction: tx);
+        var savedCode = clients.FirstOrDefault(row => row.Id == client.Id)?.Code ?? "";
+        if (client.Id == 0 || client.Code != savedCode)
+        {
+            client.Code = ClientCodeFromName(string.IsNullOrWhiteSpace(client.Code) ? client.Name : client.Code);
+            if (client.Code.Length == 0) throw new ClientCodeValidationException("Enter a client code with letters or numbers.");
+            if (ClientCodeConflicts(clients, client.Id, client.Code))
+                throw new ClientCodeValidationException($"Client code \"{client.Code}\" is already in use.");
+        }
         client.PayScheduleJson = NormalizeJsonObject(client.PayScheduleJson);
         if (client.Id == 0)
         {
             const string sql = "INSERT INTO clients (Name, Code, ContactPerson, Email, Phone, Address, LogoDataUrl, PayScheduleJson, IsActive) VALUES (@Name, @Code, @ContactPerson, @Email, @Phone, @Address, @LogoDataUrl, @PayScheduleJson, @IsActive); SELECT LAST_INSERT_ID();";
-            await using var tx = await connection.BeginTransactionAsync();
             var clientId = (int)await connection.ExecuteScalarAsync<long>(sql, client, tx);
             await LeaveAttendanceRepository.SeedNewClientAttendancePolicyAsync(connection, tx, clientId);
-            await tx.CommitAsync();
             client.Id = clientId;
-            await PayrollDataTableStore.SyncClientPayScheduleAsync(connection, client.Id, client.PayScheduleJson);
-            return client.Id;
         }
-
-        await connection.ExecuteAsync("UPDATE clients SET Name=@Name, Code=@Code, ContactPerson=@ContactPerson, Email=@Email, Phone=@Phone, Address=@Address, LogoDataUrl=@LogoDataUrl, PayScheduleJson=@PayScheduleJson, IsActive=@IsActive WHERE Id=@Id", client);
-        await connection.ExecuteAsync("UPDATE worklocations SET ClientName=@Name WHERE ClientId=@Id", client);
+        else
+        {
+            await connection.ExecuteAsync("UPDATE clients SET Name=@Name, Code=@Code, ContactPerson=@ContactPerson, Email=@Email, Phone=@Phone, Address=@Address, LogoDataUrl=@LogoDataUrl, PayScheduleJson=@PayScheduleJson, IsActive=@IsActive WHERE Id=@Id", client, tx);
+            await connection.ExecuteAsync("UPDATE worklocations SET ClientName=@Name WHERE ClientId=@Id", client, tx);
+        }
+        await tx.CommitAsync();
         await PayrollDataTableStore.SyncClientPayScheduleAsync(connection, client.Id, client.PayScheduleJson);
         return client.Id;
     }
+
+    internal static string ClientCodeFromName(string value)
+    {
+        var code = Regex.Replace(value.ToUpperInvariant(), "[^A-Z0-9]+", "_").Trim('_');
+        return code[..Math.Min(code.Length, 50)].TrimEnd('_');
+    }
+
+    private static string ClientCodeKey(string? code) =>
+        string.Concat((code ?? "").Where(character => character != '_' && !char.IsWhiteSpace(character))).ToUpperInvariant();
+
+    internal static bool ClientCodeConflicts(IEnumerable<Client> clients, int clientId, string code)
+    {
+        var key = ClientCodeKey(code);
+        return key.Length > 0 && !clients.Any(row => row.Id == clientId && row.Code == code)
+            && clients.Any(row => row.Id != clientId && ClientCodeKey(row.Code) == key);
+    }
+
+    public sealed class ClientCodeValidationException(string message) : InvalidOperationException(message);
 
     private static string NormalizeJsonObject(string? json)
     {
@@ -493,12 +522,14 @@ WHERE Id = @Id;";
         await using var connection = CreateConnection();
         await connection.OpenAsync();
         await PrepareDatabaseAsync(connection);
-        await using var tx = await connection.BeginTransactionAsync();
+        await using var tx = await connection.BeginTransactionAsync(IsolationLevel.Serializable);
         try
         {
             var totalRows = Math.Max(0, rows.Skip(1).Count(row => row.Any(value => !string.IsNullOrWhiteSpace(value))));
             if (rows.Count < 2 || totalRows == 0)
                 return new ClientImportResult(0, 0, 0, ["Import file has no data rows."]);
+
+            var clients = (await connection.QueryAsync<Client>("SELECT Id,Code FROM clients ORDER BY Id FOR UPDATE", transaction: tx)).ToList();
 
             var header = rows[0].Select(Norm).ToList();
             var inserted = 0;
@@ -531,7 +562,6 @@ WHERE Id = @Id;";
 
                 if (string.IsNullOrWhiteSpace(name)) rowErrors.Add($"Row {rowNumber}: Client Name is required.");
                 if (!string.IsNullOrWhiteSpace(name) && !seenNames.Add(name)) rowErrors.Add($"Row {rowNumber}: Client Name \"{name}\" is repeated in the file.");
-                if (!string.IsNullOrWhiteSpace(code) && !seenCodes.Add(code)) rowErrors.Add($"Row {rowNumber}: Code \"{code}\" is repeated in the file.");
                 if (!string.IsNullOrWhiteSpace(email) && (!email.Contains('@') || !email.Contains('.'))) rowErrors.Add($"Row {rowNumber}: Email is invalid.");
                 ValidateLength(name, "Client Name", 250, rowNumber, rowErrors);
                 ValidateLength(code, "Code", 50, rowNumber, rowErrors);
@@ -540,14 +570,25 @@ WHERE Id = @Id;";
                 ValidateLength(phone, "Phone", 50, rowNumber, rowErrors);
                 ValidateLength(address, "Address", 500, rowNumber, rowErrors);
 
-                Client? existingByCode = null;
-                if (!string.IsNullOrWhiteSpace(code))
-                    existingByCode = await connection.QueryFirstOrDefaultAsync<Client>("SELECT * FROM clients WHERE Code=@code LIMIT 1", new { code }, tx);
                 var existingByName = !string.IsNullOrWhiteSpace(name)
                     ? await connection.QueryFirstOrDefaultAsync<Client>("SELECT * FROM clients WHERE Name=@name LIMIT 1", new { name }, tx)
                     : null;
+                var exactMatches = string.IsNullOrWhiteSpace(code) ? [] : (await connection.QueryAsync<Client>(
+                    "SELECT * FROM clients WHERE Code=@code", new { code }, tx)).ToArray();
+                var existingByCode = exactMatches.Length == 1 ? exactMatches[0] : exactMatches.FirstOrDefault(row => row.Id == existingByName?.Id);
+                if (exactMatches.Length > 1 && existingByCode is null)
+                    rowErrors.Add($"Row {rowNumber}: More than one client has code \"{code}\". Use the exact existing client name.");
                 if (existingByCode is not null && existingByName is not null && existingByCode.Id != existingByName.Id)
                     rowErrors.Add($"Row {rowNumber}: Code \"{code}\" belongs to another client.");
+
+                var existing = existingByCode ?? existingByName;
+                if (string.IsNullOrWhiteSpace(code) && !string.IsNullOrWhiteSpace(existing?.Code)) code = existing.Code;
+                if (existing is null || string.IsNullOrWhiteSpace(code) || code != existing.Code)
+                    code = ClientCodeFromName(string.IsNullOrWhiteSpace(code) ? name : code);
+                var codeKey = ClientCodeKey(code);
+                if (codeKey.Length == 0) rowErrors.Add($"Row {rowNumber}: Enter a client code with letters or numbers.");
+                else if (!seenCodes.Add(codeKey)) rowErrors.Add($"Row {rowNumber}: Code \"{code}\" is repeated in the file.");
+                else if (ClientCodeConflicts(clients, existing?.Id ?? 0, code)) rowErrors.Add($"Row {rowNumber}: Code \"{code}\" belongs to another client.");
 
                 if (rowErrors.Count > 0)
                 {
@@ -557,7 +598,6 @@ WHERE Id = @Id;";
                     continue;
                 }
 
-                var existing = existingByCode ?? existingByName;
                 var args = new
                 {
                     Id = existing?.Id ?? 0,
@@ -575,12 +615,14 @@ WHERE Id = @Id;";
                 {
                     var clientId = (int)await connection.ExecuteScalarAsync<long>("INSERT INTO clients (Name, Code, ContactPerson, Email, Phone, Address, PayScheduleJson, IsActive) VALUES (@Name, @Code, @ContactPerson, @Email, @Phone, @Address, @PayScheduleJson, @IsActive); SELECT LAST_INSERT_ID();", args, tx);
                     await LeaveAttendanceRepository.SeedNewClientAttendancePolicyAsync(connection, tx, clientId);
+                    clients.Add(new Client { Id = clientId, Code = code });
                     inserted++;
                 }
                 else
                 {
                     await connection.ExecuteAsync("UPDATE clients SET Name=@Name, Code=@Code, ContactPerson=@ContactPerson, Email=@Email, Phone=@Phone, Address=@Address, IsActive=@IsActive WHERE Id=@Id", args, tx);
                     await connection.ExecuteAsync("UPDATE worklocations SET ClientName=@Name WHERE ClientId=@Id", args, tx);
+                    clients.Single(row => row.Id == existing.Id).Code = code;
                     updated++;
                 }
 

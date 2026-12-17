@@ -7,6 +7,11 @@
 .recruitment-mail-conversation .communication-compose-surface { flex: 0 0 auto; }
 .recruitment-mail-workspace .ant-drawer-body { overflow: hidden; }
 .recruitment-mail-workspace .ant-drawer-body > .mail-workspace { flex: 1; min-height: 0; }
+.recruitment-mail-workspace .email-message-body a[href] {
+  color: #0758b0;
+  text-decoration: underline;
+  text-underline-offset: 0.14em;
+}
 .document-roster-mail-drawer .compose-file-list { max-height: 240px; overflow-y: auto; }
 @media (max-width: 640px) {
   .document-roster-mail-drawer .offer-mail-recipient-region { flex-basis: 300px; }

@@ -96,7 +96,7 @@ ORDER BY o.ProposedJoiningDate,c.FirstName,o.Id", new { ClientId = clientId, Imp
 
     internal static ConvertCandidateToEmployeeRequest JoiningDefaults(RecruitmentJoiningCandidate row, IReadOnlyList<int> locationIds, IReadOnlyList<long> templateIds, bool importReleasedForEss = false) => new()
     {
-        EmployeeCode = row.CandidateCode.Trim(), DateOfJoining = row.ProposedJoiningDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+        DateOfJoining = row.ProposedJoiningDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
         WorkLocationId = row.UsesQuickDocuments && row.WorkLocationId > 0 ? row.WorkLocationId : locationIds.Count == 1 ? locationIds[0] : 0,
         SalaryStructureId = !importReleasedForEss && templateIds.Count == 1 ? templateIds[0].ToString(CultureInfo.InvariantCulture) : "",
         AnnualCtc = row.OfferedCtc, PortalAccess = importReleasedForEss

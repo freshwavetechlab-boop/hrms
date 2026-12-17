@@ -68,7 +68,7 @@ export default function EmployeeLifecycleDialog({ employee, onClose, onChanged, 
     footer={<div className="employee-lifecycle-footer">
       {canResign && <Button icon={<LogoutOutlined />} disabled={busy !== null} onClick={() => { if (changed.current) void onChanged(); onResign(employee) }}>Resign instead</Button>}
       <span className="employee-lifecycle-footer-end"><Button disabled={busy !== null} onClick={close}>Cancel</Button>
-        <Button danger type="primary" icon={<DeleteOutlined />} loading={busy === 'employee'} disabled={loading || busy !== null || !preview?.canDelete} onClick={() => void removeEmployee()}>Delete employee</Button></span>
+        <Button danger type="primary" icon={<DeleteOutlined />} loading={busy === 'employee'} disabled={loading || busy !== null || !preview?.canDelete} onClick={() => void removeEmployee()}>Permanently delete employee</Button></span>
     </div>}>
     <div className="employee-lifecycle-person"><span className="employee-lifecycle-avatar"><UserOutlined /></span><div><strong>{name}</strong><span>{employee.employeeCode}</span></div><Tag color={employee.isActive ? 'green' : 'default'}>{employee.employmentStatus || (employee.isActive ? 'Active' : 'Inactive')}</Tag></div>
     {error && <Alert showIcon type="error" message={error} action={<Button size="small" icon={<ReloadOutlined />} disabled={busy !== null} onClick={() => void refresh()}>Retry</Button>} />}
@@ -85,9 +85,9 @@ export default function EmployeeLifecycleDialog({ employee, onClose, onChanged, 
         {!!preview.links.length && <details className="employee-lifecycle-dependencies"><summary>Where this employee is used <Tag>{preview.dependencies?.length || preview.links.length}</Tag></summary>
           {preview.dependencies?.length ? preview.dependencies.map(item => <div key={item.key}><span>{item.label}</span><Tag>{item.count}</Tag>{item.route && <Link to={item.route} onClick={close}>View</Link>}</div>) : preview.links.map(link => <div key={link}>{link}</div>)}
         </details>}
-        <Alert showIcon type={preview.canDelete ? 'info' : hasHistory ? 'warning' : 'info'}
-          message={preview.canDelete ? 'Ready to remove from Employee Master' : hasHistory ? 'Keep history and end employment with Resign' : 'Remove the linked login, then delete the employee here'}
-          description={hasHistory ? 'Payroll, attendance and other linked records are kept. Resign stops future active eligibility and linked ESS access after the last working date.' : preview.canDelete ? 'This employee will leave the active employee list.' : 'No need to leave this screen. Linked records refresh after removal.'} />
+        <Alert showIcon type={preview.canDelete || hasHistory ? 'warning' : 'info'}
+          message={preview.canDelete ? 'This permanently removes the employee record.' : hasHistory ? 'Review linked records before deleting' : 'Remove the linked login, then delete the employee here'}
+          description={hasHistory ? 'Open the linked records to resolve them before deleting this employee.' : preview.canDelete ? undefined : 'Linked records refresh after removal.'} />
       </>}
     </Spin>
   </Modal>

@@ -65,7 +65,7 @@ public sealed class RecruitmentRosterMailDatabaseTests
         Assert.Null(Assert.Single(await repository.RowsAsync(client,user)).EmployeeId);
         Assert.Equal(1,(await repository.AcceptSelectedRosterOffersAsync(client,[rowId],user)).Accepted);
         Assert.Equal(1,(await repository.ImportSelectedRosterJoiningCandidatesAsync(client,[rowId],user)).Imported);
-        var releasedRows=await repository.RowsAsync(client,user);var row=Assert.Single(releasedRows);Assert.True(row.EmployeeId>0);Assert.Equal(row.CandidateCode,row.EmployeeCode);
+        var releasedRows=await repository.RowsAsync(client,user);var row=Assert.Single(releasedRows);Assert.True(row.EmployeeId>0);Assert.Equal("TEST"+token.ToUpperInvariant()+"00001",row.EmployeeCode);
         Assert.Equal(600000,await db.ExecuteScalarAsync<decimal>("SELECT AnnualCtc FROM employees WHERE Id=@Id",new{Id=row.EmployeeId}));
         Assert.Equal("2026-11-02",await db.ExecuteScalarAsync<string>("SELECT DateOfJoining FROM employees WHERE Id=@Id",new{Id=row.EmployeeId}));
         Assert.Equal(OfferPageContent(release.Bytes),OfferPageContent((await repository.ReleaseAsync(client,rowId,true,user)).Bytes));

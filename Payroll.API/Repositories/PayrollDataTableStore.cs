@@ -385,29 +385,31 @@ LEFT JOIN (
         WHERE Status='Active' AND EmployeeId IN @ids
         GROUP BY EmployeeId
     ) latest ON latest.Id=t.Id
-) it9 ON it9.EmployeeId=base.EmployeeId", new { ids }, tx)).ToDictionary(x => x.EmployeeId);
+) it9 ON it9.EmployeeId=base.EmployeeId
+WHERE base.HasCurrentPaymentRow=1 OR it9.EmployeeId IS NOT NULL", new { ids }, tx)).ToDictionary(x => x.EmployeeId);
 
         foreach (var employee in list)
         {
             if (personalRows.TryGetValue(employee.Id, out var personal))
             {
                 var root = ParseRoot(employee.PersonalJson);
-                Set(root, "dob", personal.DateOfBirth); Set(root, "mobile", personal.Mobile); Set(root, "pan", personal.PanNumber); Set(root, "aadhaar", personal.AadhaarNumber);
-                Set(root, "uan", personal.UanNumber); Set(root, "esic", personal.EsicNumber); Set(root, "address", personal.Address); Set(root, "source", personal.Source); Set(root, "sourceLocation", personal.SourceLocation);
+                employee.PersonalDetails = ToPersonalDetails(personal);
+                WritePersonalDataJson(root, employee.PersonalDetails);
+                root["address"] = personal.Address;
+                root["correspondenceAddress"] = personal.CorrespondenceAddress;
+                root["permanentAddress"] = personal.PermanentAddress;
+                Set(root, "source", personal.Source); Set(root, "sourceLocation", personal.SourceLocation);
                 Set(root, "city", personal.City); Set(root, "district", personal.District); Set(root, "state", personal.State); Set(root, "rawDesignation", personal.RawDesignation);
                 Set(root, "originalEmployeeCode", personal.OriginalEmployeeCode); Set(root, "duplicateResolution", personal.DuplicateResolution);
                 root["excelRow"] = personal.ExcelRow; root["esicEmployee"] = personal.EsicEmployee; root["ptLwfWorkmenComp"] = personal.PtLwfWorkmenComp; root["tds"] = personal.Tds; root["recovery"] = personal.Recovery;
-                employee.PersonalDetails = ToPersonalDetails(personal);
                 employee.PersonalDetails.SkillCategory = Text(root, "skillCategory");
                 employee.PersonalDetails.EmploymentType = Text(root, "employmentType");
                 employee.PersonalJson = root.ToJsonString(JsonOptions);
             }
             if (paymentRows.TryGetValue(employee.Id, out var payment))
             {
-                var root = ParseRoot(employee.PaymentJson);
-                Set(root, "bank", payment.BankName); Set(root, "bankName", payment.BankName); Set(root, "account", payment.BankAccountNo); Set(root, "bankAccountNo", payment.BankAccountNo); Set(root, "ifsc", payment.IfscCode); Set(root, "ifscCode", payment.IfscCode); Set(root, "mode", payment.PaymentMode); Set(root, "paymentMode", payment.PaymentMode);
                 employee.PaymentDetails = ToPaymentDetails(payment);
-                employee.PaymentJson = root.ToJsonString(JsonOptions);
+                employee.PaymentJson = ToPaymentJson(employee.PaymentDetails, ParseRoot(employee.PaymentJson)).ToJsonString(JsonOptions);
             }
         }
     }
@@ -439,12 +441,7 @@ LEFT JOIN (
         await SaveEmployeePersonalAsync(connection, employee.Id, personal, tx);
         // Preserve source metadata/custom fields and unrelated address/org fields.
         var root = ParseRoot(employee.PersonalJson);
-        Set(root, "dob", personal.DateOfBirth); Set(root, "dateOfBirth", personal.DateOfBirth);
-        Set(root, "mobile", personal.Mobile);
-        Set(root, "pan", personal.PanNumber); Set(root, "panNumber", personal.PanNumber);
-        Set(root, "aadhaar", personal.AadhaarNumber); Set(root, "aadhaarNumber", personal.AadhaarNumber);
-        Set(root, "uan", personal.UanNumber); Set(root, "uanNumber", personal.UanNumber);
-        Set(root, "esic", personal.EsicNumber); Set(root, "esicNumber", personal.EsicNumber);
+        WritePersonalDataJson(root, personal);
         employee.PersonalJson = root.ToJsonString(JsonOptions);
     }
 
@@ -462,13 +459,7 @@ LEFT JOIN (
         if (employee.Id <= 0) throw new InvalidOperationException("Bank-data correction requires an existing employee.");
         var payment = employee.PaymentDetails;
         await SaveEmployeePaymentAsync(connection, employee.Id, payment, tx);
-        var root = ParseRoot(employee.PaymentJson);
-        Set(root, "bank", payment.BankName); Set(root, "bankName", payment.BankName);
-        Set(root, "account", payment.BankAccountNo); Set(root, "bankAccountNo", payment.BankAccountNo);
-        if (root.ContainsKey("accountNumber")) Set(root, "accountNumber", payment.BankAccountNo);
-        Set(root, "ifsc", payment.IfscCode); Set(root, "ifscCode", payment.IfscCode);
-        Set(root, "mode", payment.PaymentMode); Set(root, "paymentMode", payment.PaymentMode);
-        employee.PaymentJson = root.ToJsonString(JsonOptions);
+        employee.PaymentJson = ToPaymentJson(payment, ParseRoot(employee.PaymentJson)).ToJsonString(JsonOptions);
     }
 
     // Salary configuration must never copy an effective personal/bank overlay
@@ -756,50 +747,62 @@ ON DUPLICATE KEY UPDATE BankName=@BankName,BankAccountNo=@BankAccountNo,IfscCode
     private static EmployeePaymentDetails ToPaymentDetails(EmployeePaymentRow row) => new() { BankName = row.BankName, BankAccountNo = row.BankAccountNo, IfscCode = row.IfscCode, PaymentMode = row.PaymentMode };
     private static EmployeePaymentDetails ToPaymentDetails(JsonObject root) => new() { BankName = Text(root, "bankName", Text(root, "bank")), BankAccountNo = Text(root, "bankAccountNo", Text(root, "account", Text(root, "accountNumber"))), IfscCode = Text(root, "ifscCode", Text(root, "ifsc")), PaymentMode = Text(root, "paymentMode", Text(root, "mode")) };
 
-    private static JsonObject ToPersonalJson(EmployeePersonalDetails personal) => new()
+    private static void WritePersonalDataJson(JsonObject root, EmployeePersonalDetails personal)
     {
-        ["employmentType"] = personal.EmploymentType,
-        ["skillCategory"] = personal.SkillCategory,
-        ["dob"] = personal.DateOfBirth,
-        ["dateOfBirth"] = personal.DateOfBirth,
-        ["mobile"] = personal.Mobile,
-        ["pan"] = personal.PanNumber,
-        ["panNumber"] = personal.PanNumber,
-        ["aadhaar"] = personal.AadhaarNumber,
-        ["aadhaarNumber"] = personal.AadhaarNumber,
-        ["uan"] = personal.UanNumber,
-        ["uanNumber"] = personal.UanNumber,
-        ["esic"] = personal.EsicNumber,
-        ["esicNumber"] = personal.EsicNumber,
-        ["address"] = personal.Address,
-        ["correspondenceAddress"] = personal.CorrespondenceAddress,
-        ["permanentAddress"] = personal.PermanentAddress,
-        ["source"] = personal.Source,
-        ["sourceLocation"] = personal.SourceLocation,
-        ["city"] = personal.City,
-        ["district"] = personal.District,
-        ["state"] = personal.State,
-        ["rawDesignation"] = personal.RawDesignation,
-        ["originalEmployeeCode"] = personal.OriginalEmployeeCode,
-        ["duplicateResolution"] = personal.DuplicateResolution,
-        ["excelRow"] = personal.ExcelRow,
-        ["esicEmployee"] = personal.EsicEmployee,
-        ["ptLwfWorkmenComp"] = personal.PtLwfWorkmenComp,
-        ["tds"] = personal.Tds,
-        ["recovery"] = personal.Recovery
-    };
+        root["dob"] = personal.DateOfBirth;
+        root["dateOfBirth"] = personal.DateOfBirth;
+        root["mobile"] = personal.Mobile;
+        root["pan"] = personal.PanNumber;
+        root["panNumber"] = personal.PanNumber;
+        root["aadhaar"] = personal.AadhaarNumber;
+        root["aadhaarNumber"] = personal.AadhaarNumber;
+        root["uan"] = personal.UanNumber;
+        root["uanNumber"] = personal.UanNumber;
+        root["esic"] = personal.EsicNumber;
+        root["esicNumber"] = personal.EsicNumber;
+    }
 
-    private static JsonObject ToPaymentJson(EmployeePaymentDetails payment) => new()
+    private static JsonObject ToPersonalJson(EmployeePersonalDetails personal)
     {
-        ["bank"] = payment.BankName,
-        ["bankName"] = payment.BankName,
-        ["account"] = payment.BankAccountNo,
-        ["bankAccountNo"] = payment.BankAccountNo,
-        ["ifsc"] = payment.IfscCode,
-        ["ifscCode"] = payment.IfscCode,
-        ["mode"] = payment.PaymentMode,
-        ["paymentMode"] = payment.PaymentMode
-    };
+        var root = new JsonObject
+        {
+            ["employmentType"] = personal.EmploymentType,
+            ["skillCategory"] = personal.SkillCategory,
+            ["address"] = personal.Address,
+            ["correspondenceAddress"] = personal.CorrespondenceAddress,
+            ["permanentAddress"] = personal.PermanentAddress,
+            ["source"] = personal.Source,
+            ["sourceLocation"] = personal.SourceLocation,
+            ["city"] = personal.City,
+            ["district"] = personal.District,
+            ["state"] = personal.State,
+            ["rawDesignation"] = personal.RawDesignation,
+            ["originalEmployeeCode"] = personal.OriginalEmployeeCode,
+            ["duplicateResolution"] = personal.DuplicateResolution,
+            ["excelRow"] = personal.ExcelRow,
+            ["esicEmployee"] = personal.EsicEmployee,
+            ["ptLwfWorkmenComp"] = personal.PtLwfWorkmenComp,
+            ["tds"] = personal.Tds,
+            ["recovery"] = personal.Recovery
+        };
+        WritePersonalDataJson(root, personal);
+        return root;
+    }
+
+    private static JsonObject ToPaymentJson(EmployeePaymentDetails payment, JsonObject? root = null)
+    {
+        root ??= new JsonObject();
+        root["bank"] = payment.BankName;
+        root["bankName"] = payment.BankName;
+        root["account"] = payment.BankAccountNo;
+        root["bankAccountNo"] = payment.BankAccountNo;
+        if (root.ContainsKey("accountNumber")) root["accountNumber"] = payment.BankAccountNo;
+        root["ifsc"] = payment.IfscCode;
+        root["ifscCode"] = payment.IfscCode;
+        root["mode"] = payment.PaymentMode;
+        root["paymentMode"] = payment.PaymentMode;
+        return root;
+    }
 
     private static bool HasPersonalDetails(EmployeePersonalDetails personal) =>
         !string.IsNullOrWhiteSpace(personal.EmploymentType) || !string.IsNullOrWhiteSpace(personal.SkillCategory) || !string.IsNullOrWhiteSpace(personal.DateOfBirth) || !string.IsNullOrWhiteSpace(personal.Mobile) || !string.IsNullOrWhiteSpace(personal.PanNumber) || !string.IsNullOrWhiteSpace(personal.AadhaarNumber) || !string.IsNullOrWhiteSpace(personal.UanNumber) || !string.IsNullOrWhiteSpace(personal.EsicNumber) || !string.IsNullOrWhiteSpace(personal.Address) || !string.IsNullOrWhiteSpace(personal.CorrespondenceAddress) || !string.IsNullOrWhiteSpace(personal.PermanentAddress) || !string.IsNullOrWhiteSpace(personal.Source) || !string.IsNullOrWhiteSpace(personal.SourceLocation) || !string.IsNullOrWhiteSpace(personal.City) || !string.IsNullOrWhiteSpace(personal.District) || !string.IsNullOrWhiteSpace(personal.State) || !string.IsNullOrWhiteSpace(personal.RawDesignation) || !string.IsNullOrWhiteSpace(personal.OriginalEmployeeCode) || !string.IsNullOrWhiteSpace(personal.DuplicateResolution) || personal.ExcelRow != 0 || personal.EsicEmployee != 0 || personal.PtLwfWorkmenComp != 0 || personal.Tds != 0 || personal.Recovery != 0;

@@ -14,7 +14,7 @@ public sealed partial class RecruitmentDocumentRepository
     // an inactive employee or overwrite an existing master's salary/bank values.
     private static async Task LinkReleasedEmployeeAsync(MySqlConnection db, MySqlTransaction tx,
         RecruitmentDocumentRosterRow row, Dictionary<string,string> values, IReadOnlyDictionary<string,string> issuedValues, WorkLocation location,
-        List<Employee> current, AuthUser user, string reference, IReadOnlySet<int> permittedLocations, bool enableNewEssAccess = false)
+        List<Employee> current, AuthUser user, string reference, IReadOnlySet<int> permittedLocations, string clientCode, bool enableNewEssAccess = false)
     {
         var candidateEmployeeId = await db.ExecuteScalarAsync<int?>("SELECT EmployeeId FROM recruitment_candidates WHERE Id=@CandidateId AND ClientId=@ClientId FOR UPDATE", row, tx);
         if(row.EmployeeId.HasValue && candidateEmployeeId.HasValue && row.EmployeeId!=candidateEmployeeId)throw new InvalidOperationException("The source profile and roster have conflicting employee links. Review Employee Master before import.");
@@ -31,6 +31,9 @@ public sealed partial class RecruitmentDocumentRepository
             return;
         }
         var incoming = BuildRosterEmployee(row, values, location);
+        var candidateCode = row.CandidateCode.Trim();
+        var useGeneratedCode = string.IsNullOrWhiteSpace(incoming.EmployeeCode) || incoming.EmployeeCode.Equals(candidateCode, StringComparison.OrdinalIgnoreCase);
+        if (useGeneratedCode) incoming.EmployeeCode = candidateCode;
         var identity = EmployeeRepository.ExcelPayrollIdentityRows([incoming], current).Single();
         if (identity.BlockingReasons.Count > 0 || identity.MatchStatus == "ProbableDuplicate")
             throw new InvalidOperationException($"{row.CandidateCode}: review the Employee Master identity match before import. " + string.Join(" ", identity.BlockingReasons));
@@ -47,6 +50,8 @@ public sealed partial class RecruitmentDocumentRepository
         }
         if (enableNewEssAccess && incoming.Id == 0) incoming.PortalAccess = true;
         var isNewMaster = incoming.Id == 0;
+        if (isNewMaster && useGeneratedCode)
+            incoming.EmployeeCode = EmployeeRepository.NextRecruitmentEmployeeCode(clientCode, current.Select(employee => employee.EmployeeCode));
         if (isNewMaster) await ApplyReleasedSalaryInputsAsync(db, tx, incoming, issuedValues);
         incoming.Id = await EmployeeRepository.SaveRecruitmentEmployeeAsync(db, tx, incoming, user, reference);
         if (isNewMaster && values.GetValueOrDefault("standardTemplateVersion") == "FREVO-EMPLOYEE-1")
@@ -132,7 +137,7 @@ WHERE UPPER(Code) IN ('BASIC','HRA') OR CAST(Id AS CHAR) IN @Ids
         var annual = Value("annualCtc"); decimal ctc=0;
         if (annual.Length>0 && (!decimal.TryParse(annual.Replace(",", ""),NumberStyles.Number,CultureInfo.InvariantCulture,out ctc) || ctc<0))
             throw new InvalidOperationException($"{row.CandidateCode}: annual CTC is invalid.");
-        var employee=new Employee { ClientId=row.ClientId,EmployeeCode=Value("employeeCode") is {Length:>0} code ? code : row.CandidateCode,
+        var employee=new Employee { ClientId=row.ClientId,EmployeeCode=Value("employeeCode"),
             FirstName=name[0],LastName=name.Length>1?name[1]:"",WorkEmail=row.Email,DateOfJoining=joining.ToString("yyyy-MM-dd"),
             Designation=Value("positionTitle"),Department=Value("department"),WorkLocationId=location.Id,AnnualCtc=ctc,
             PersonalDetails=new(){Mobile=row.Phone,DateOfBirth=Value("dateOfBirth"),PanNumber=Value("pan","panNumber"),AadhaarNumber=Value("aadhaar","aadhaarNumber"),UanNumber=Value("uan","uanNumber"),EsicNumber=Value("esicNumber"),Source="Recruitment offer",SourceLocation=location.Name,City=location.City,State=location.State},

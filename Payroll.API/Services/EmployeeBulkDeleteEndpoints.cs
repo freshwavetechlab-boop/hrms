@@ -39,6 +39,7 @@ public static class EmployeeBulkDeleteEndpoints
         {
             if (context.Items["User"] is not AuthUser actor || !EmployeeRepository.CanManageClientRoster(actor, request.ClientId))
                 return Results.StatusCode(403);
+            if (!request.Permanent) return Results.BadRequest(new { error = "Open the current employee review to confirm permanent deletion." });
             var review = ReadReview(request.ReviewToken, protection);
             if (review?.ClientId != request.ClientId || review.UserId != actor.Id || review.Eligible.Length == 0)
                 return Results.BadRequest(new { error = "Review the employee selection again before confirming." });
@@ -47,7 +48,7 @@ public static class EmployeeBulkDeleteEndpoints
     }
 
     private static ITimeLimitedDataProtector Protector(IDataProtectionProvider provider) =>
-        provider.CreateProtector("EmployeeBulkDelete.Review.v1").ToTimeLimitedDataProtector();
+        provider.CreateProtector("EmployeeBulkDelete.Review.v2").ToTimeLimitedDataProtector();
 
     private static Review? ReadReview(string? token, IDataProtectionProvider protection)
     {

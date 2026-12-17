@@ -11,6 +11,7 @@ import BulkUploadProgressModal, { type BulkUploadState, type BulkUploadSummary }
 import DataTable from '../components/DataTable'
 import ClientMasterLogo from '../components/ClientMasterLogo'
 import ClientProfileDrawer from '../components/ClientProfileDrawer'
+import ClientDataCleanup from '../components/ClientDataCleanup'
 import FileDropZone from '../components/FileDropZone'
 import OrganizationInvoiceSettings from '../components/OrganizationInvoiceSettings'
 import { Card, Chk, F, Sel } from '../components/FormPrimitives'
@@ -239,6 +240,8 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
   const [salaryTemplateDownloaded, setSalaryTemplateDownloaded] = useState(false)
   const [salaryTemplateUpload, setSalaryTemplateUpload] = useState<SettingsBulkUpload>({ open: false, state: 'uploading', percent: 0, summary: { totalRows: 0 } })
   const [clientDrawerOpen, setClientDrawerOpen] = useState(false)
+  const [clientDeleteTarget, setClientDeleteTarget] = useState<Client | null>(null)
+  const [deactivatingClient, setDeactivatingClient] = useState(false)
   const [clientProfileId, setClientProfileId] = useState<number | null>(null)
   const [savingClientLogoId, setSavingClientLogoId] = useState<number | null>(null)
   const clientLogoTarget = useRef<Client | null>(null)
@@ -471,14 +474,16 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
   }
   const clientDeleteLinks = (row: Client) => {
     const id = String(row.id)
+    const active = activeEmployees.filter(item => item.clientId === row.id).length
+    const inactive = employees.filter(item => item.clientId === row.id && !item.isActive).length
     return [
-      countLink(locations.filter(item => item.isActive && String(item.clientId) === id).length, 'work location'),
-      countLink(activeEmployees.filter(item => String(item.clientId) === id).length, 'employee'),
-      namedLink('Salary templates', setup.salaryStructures.filter(item => refId(item.clientId) === id).map(item => item.name)),
-      namedLink('Payslip templates', setup.payslipTemplates.filter(item => refId(item.clientId) === id).map(item => item.name)),
-      countLink(setup.tax.clientSettings.filter(item => refId(item.clientId) === id && item.active).length, 'tax rule'),
-      namedLink('Attendance policies', activeGroups.filter(item => String(item.clientId) === id).map(item => item.name))
-    ]
+      { label: 'Work locations', detail: countLink(locations.filter(item => item.isActive && item.clientId === row.id).length, 'active work location'), path: '/settings/work-locations', blocks: true },
+      { label: 'Employees', detail: active || inactive ? `${active} active · ${inactive} inactive` : '', path: '/employees/master', blocks: active > 0 },
+      { label: 'Salary templates', detail: countLink(setup.salaryStructures.filter(item => refId(item.clientId) === id).length, 'salary template'), path: '/settings/salary-templates', blocks: true },
+      { label: 'Payslip templates', detail: countLink(setup.payslipTemplates.filter(item => refId(item.clientId) === id).length, 'payslip template'), path: '/settings/payslip-templates', blocks: true },
+      { label: 'Tax rules', detail: countLink(setup.tax.clientSettings.filter(item => refId(item.clientId) === id && item.active).length, 'active tax rule'), path: '/settings/statutory-setup', blocks: true },
+      { label: 'Attendance policies', detail: countLink(activeGroups.filter(item => String(item.clientId) === id).length, 'active attendance policy'), path: '/settings/leave-attendance/attendance-policies', blocks: true },
+    ].filter(link => link.detail)
   }
   const locationDeleteLinks = (row: WorkLocation) => [
     countLink(activeEmployees.filter(item => item.workLocationId === row.id).length, 'employee'),
@@ -519,13 +524,20 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
     countLink(setup.tax.clientSettings.filter(item => item.active && item.taxDeductionComponentCode === row.code).length, 'client tax setting')
   ]
   const saveAll = async (event: FormEvent) => { event.preventDefault(); setSaving(true); await saveOrganization(org); await saveSetup({ ...setup, tax: { ...setup.tax, pan: org.pan || setup.tax.pan, tan: org.tanNumber || setup.tax.tan }, statutory: { ...setup.statutory, ptNumber: org.professionalTaxNumber || setup.statutory.ptNumber } }); window.dispatchEvent(new CustomEvent('organization-updated', { detail: org })); notify('Settings saved.'); setSaving(false) }
+  const clientCodePreview = client.code || (!client.id ? client.name.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 50).replace(/_+$/, '') : '')
   const saveClient = async () => { if (!client.name.trim()) return notify('Client name is required.', 'error'); const response = await persistClient(client, { toast: false }); notify(response.ok ? client.id ? 'Client updated.' : 'Client saved.' : response.error || 'Unable to save client.', response.ok ? 'success' : 'error'); if (response.ok) { clearClientDirectoryCache(); setClient(client0); setClientDrawerOpen(false); await load() } }
-  const deleteClient = async (row: Client) => {
-    if (blockDeleteIfLinked(row.name, clientDeleteLinks(row))) return
-    if (!window.confirm(`Delete ${row.name}?`)) return
-    const response = await persistClient({ ...row, isActive: false }, { toast: false })
-    notify(response.ok ? 'Client deleted.' : response.error || 'Unable to delete client.', response.ok ? 'success' : 'error')
-    if (response.ok) { if (client.id === row.id) setClient(client0); await load() }
+  const deactivateClient = async (row: Client) => {
+    if (deactivatingClient || clientDeleteLinks(row).some(link => link.blocks)) return
+    setDeactivatingClient(true)
+    try {
+      const response = await persistClient({ ...row, isActive: false }, { toast: false })
+      notify(response.ok ? 'Client deactivated.' : response.error || 'Unable to deactivate client.', response.ok ? 'success' : 'error')
+      if (response.ok) {
+        clearClientDirectoryCache()
+        if (client.id === row.id) setClient(client0)
+        await load()
+      }
+    } finally { setDeactivatingClient(false) }
   }
   const runBulkUploadJob = async (file: File, setUpload: Dispatch<SetStateAction<SettingsBulkUpload>>, startImport: ImportStart, getImportJob: ImportStatus, failureText: string) => {
     setUpload({ open: true, state: 'uploading', percent: 0, summary: { totalRows: 0 } })
@@ -1292,7 +1304,9 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
 
   const dedicatedStatutoryTab = tab === 'Statutory Setup' && statutoryTab !== 'Professional Tax' && statutoryTab !== 'Income Tax Rules'
   const profileClient = tab === 'Clients' ? clients.find(item => item.id === clientProfileId && item.isActive) : undefined
+  const clientDeleteDependencies = clientDeleteTarget ? clientDeleteLinks(clientDeleteTarget) : []
   const canEditClients = canCreateSharedSalaryMaster
+  const canPermanentlyDeleteClients = canEditClients && isUnrestrictedClientAdmin(session?.originalUser ?? session?.user)
   const openClientEditor = (row: Client) => {
     setClientProfileId(null)
     setClient(row)
@@ -1302,7 +1316,11 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
     <Button size="small" icon={<EyeOutlined />} aria-label={`View client ${row.name}`} onClick={() => setClientProfileId(row.id)}>View</Button>
     {canEditClients && <>
       <Button size="small" type="primary" disabled={savingClientLogoId === row.id} onClick={() => openClientEditor(row)}>Edit</Button>
-      <Button size="small" danger disabled={savingClientLogoId === row.id} onClick={() => void deleteClient(row)}>Delete</Button>
+      <Button size="small" disabled={deactivatingClient || savingClientLogoId === row.id} onClick={() => {
+        if (blockDeleteIfLinked(row.name, clientDeleteLinks(row).filter(link => link.blocks).map(link => link.detail))) return
+        Modal.confirm({ title: `Set ${row.name} inactive?`, okText: 'Set inactive', onOk: () => deactivateClient(row) })
+      }}>Set inactive</Button>
+      {canPermanentlyDeleteClients && <Button size="small" danger disabled={savingClientLogoId === row.id} onClick={() => setClientDeleteTarget(row)}>Delete</Button>}
     </>}
   </Space>
   const clientsWorkspace = () => {
@@ -1365,6 +1383,25 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
           </Space>
       </PageHeaderPortal>}
       {clientsWorkspace()}
+      {clientDeleteTarget && <Modal open title={`Delete ${clientDeleteTarget.name}`} footer={null}
+        onCancel={() => setClientDeleteTarget(null)}>
+        <Space direction="vertical" style={{ width: '100%' }}>
+          <Tag>{clientDeleteTarget.code} · Client #{clientDeleteTarget.id}</Tag>
+          <p>Review the linked records before permanently deleting this client.</p>
+          {clientDeleteDependencies.map(link => <div key={link.label}>
+            <Button type="link" href={`${link.path}?clientId=${clientDeleteTarget.id}`} target="_blank" rel="noopener">{link.label}</Button>
+            <span>{link.detail}</span>
+          </div>)}
+          {locations.filter(row => row.clientId === clientDeleteTarget.id && row.isActive).map(row => <Space key={row.id}>
+            <span>{row.name}</span>
+            <Button size="small" danger onClick={() => void deleteLocation(row)}>Deactivate location</Button>
+          </Space>)}
+          {clientDeleteDependencies.length ? <Button onClick={() => void load()}>Refresh linked records</Button> : <span>No active links found.</span>}
+          <ClientDataCleanup key={clientDeleteTarget.id} clientId={clientDeleteTarget.id}
+            onCleared={async () => { clearClientDirectoryCache(); await load(); notify('Linked client data removed.') }}
+            onDeleted={async () => { clearClientDirectoryCache(); setClientDeleteTarget(null); await load(); notify('Client permanently deleted.') }} />
+        </Space>
+      </Modal>}
       <input hidden type="file" ref={clientLogoInput} accept="image/png,image/jpeg,image/webp" onChange={event => {
         const row = clientLogoTarget.current
         const file = event.currentTarget.files?.[0]
@@ -1377,7 +1414,7 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
         logoBusy={savingClientLogoId === profileClient.id}
         onEditClient={canEditClients && savingClientLogoId !== profileClient.id ? () => openClientEditor(profileClient) : undefined} />}
       <Drawer className="settings-master-drawer client-master-drawer" title={<div className="settings-drawer-title"><span>Client</span><h3>{client.id ? 'Edit client' : 'Add client'}</h3><p>Maintain client account details used across payroll, attendance, billing, and reports.</p></div>} open={clientDrawerOpen} width="min(760px, 100vw)" contentWrapperStyle={{ maxWidth: '100vw' }} onClose={() => { setClientDrawerOpen(false); setClient(client0) }} destroyOnClose>
-        <Form component="div" layout="vertical" className="settings-quick-form"><Form.Item label="Client logo"><FileDropZone accept="image/png,image/jpeg,image/webp" title="Drop client logo here or browse" hint="PNG, JPG or WebP, up to 1 MB." onFile={uploadClientLogo} preview={client.logoDataUrl ? <img className="client-logo-preview" src={client.logoDataUrl} alt="Client logo preview" /> : undefined} />{client.logoDataUrl && <Button className="client-logo-remove" onClick={() => setClient({ ...client, logoDataUrl: '' })}>Remove logo</Button>}</Form.Item><Form.Item label="Client name" required><Input value={client.name} onChange={event => setClient({ ...client, name: event.target.value })} /></Form.Item><Form.Item label="Code"><Input value={client.code} onChange={event => setClient({ ...client, code: event.target.value })} /></Form.Item><Form.Item label="Contact"><Input value={client.contactPerson} onChange={event => setClient({ ...client, contactPerson: event.target.value })} /></Form.Item><Form.Item label="Email"><Input value={client.email} onChange={event => setClient({ ...client, email: event.target.value })} /></Form.Item><Form.Item label="Phone"><Input value={client.phone} onChange={event => setClient({ ...client, phone: event.target.value })} /></Form.Item><Form.Item label="Address"><Input value={client.address} onChange={event => setClient({ ...client, address: event.target.value })} /></Form.Item><Divider /><Row justify="end"><Space><Button onClick={() => setClient(client0)}>Reset</Button><Button type="primary" onClick={saveClient}>{client.id ? 'Update client' : 'Add client'}</Button></Space></Row></Form>
+        <Form component="div" layout="vertical" className="settings-quick-form"><Form.Item label="Client logo"><FileDropZone accept="image/png,image/jpeg,image/webp" title="Drop client logo here or browse" hint="PNG, JPG or WebP, up to 1 MB." onFile={uploadClientLogo} preview={client.logoDataUrl ? <img className="client-logo-preview" src={client.logoDataUrl} alt="Client logo preview" /> : undefined} />{client.logoDataUrl && <Button className="client-logo-remove" onClick={() => setClient({ ...client, logoDataUrl: '' })}>Remove logo</Button>}</Form.Item><Form.Item label="Client name" required><Input value={client.name} onChange={event => setClient({ ...client, name: event.target.value })} /></Form.Item><Form.Item label="Client code"><Input aria-label="Client code" value={clientCodePreview} onChange={event => setClient({ ...client, code: event.target.value.toUpperCase().replace(/\s/g, '_') })} /></Form.Item><Form.Item label="Contact"><Input value={client.contactPerson} onChange={event => setClient({ ...client, contactPerson: event.target.value })} /></Form.Item><Form.Item label="Email"><Input value={client.email} onChange={event => setClient({ ...client, email: event.target.value })} /></Form.Item><Form.Item label="Phone"><Input value={client.phone} onChange={event => setClient({ ...client, phone: event.target.value })} /></Form.Item><Form.Item label="Address"><Input value={client.address} onChange={event => setClient({ ...client, address: event.target.value })} /></Form.Item><Divider /><Row justify="end"><Space><Button onClick={() => setClient(client0)}>Reset</Button><Button type="primary" onClick={saveClient}>{client.id ? 'Update client' : 'Add client'}</Button></Space></Row></Form>
       </Drawer>
     </>}
     {tab === 'Work Locations' && <><PageHeaderPortal slot="work-locations-client-controls"><label className="payslip-settings-client-control"><span>Client</span><AntSelect aria-label="Work locations client" value={requestedLocationClient?.id} placeholder="All clients" allowClear={!payslipFixedClientId} disabled={!!payslipFixedClientId} {...clientSelectProps(clients.map(item => ({ ...clientChoice(item), value: item.id })))} onChange={id => setSearchParams(current => { const next = new URLSearchParams(current); if (id) next.set('clientId', String(id)); else next.delete('clientId'); return next }, { replace: true })} /></label></PageHeaderPortal><AntCard size="small" className="settings-panel settings-table-panel" aria-label="Work-location master"><div className="component-table-head"><div><b>Work-location master</b><span>Maintain operating locations, state/city, GST, and primary-location flags.</span></div><Space className="settings-master-actions" size={8} wrap><Button onClick={() => openLocationRules()}>Salary component rules</Button><Button className="settings-toolbar-secondary" icon={<DownloadOutlined />} onClick={downloadLocationTemplate}>Template</Button><Button icon={<DownloadOutlined />} loading={exportingSites} disabled={!requestedLocationClient} title={requestedLocationClient ? undefined : 'Select a client to export its sites'} onClick={() => void exportSiteCategories()}>Export site categories</Button><label className="settings-upload-action" title="Upload Excel or CSV"><input type="file" accept=".xlsx,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv" onChange={event => { void uploadWorkLocations(event.target.files?.[0] ?? null); event.currentTarget.value = '' }} /><UploadOutlined />Bulk upload</label><Button type="primary" icon={<PlusOutlined />} onClick={() => { setLocation(newLocation); setLocationDrawerOpen(true) }}>Add work location</Button></Space></div><DataTable rows={locations.filter(item => item.isActive && (!requestedLocationClient || item.clientId === requestedLocationClient.id))} columns={[{ key: 'clientName', label: 'Client', value: row => row.clientName || clients.find(item => item.id === row.clientId)?.name || '-' }, { key: 'name', label: 'Location' }, { key: 'city', label: 'City' }, { key: 'state', label: 'State' }, { key: 'salaryCityCategory', label: 'Salary city category', value: row => row.salaryCityCategoryError ? 'Unavailable' : salaryCityCategoryLabel(row.salaryCityCategory) }, { key: 'hardshipCategory', label: 'Hardship category', value: row => row.salaryCityCategoryError ? 'Unavailable' : row.hardshipCategory || 'Not set' }, { key: 'postalCode', label: 'PIN' }, { key: 'gstin', label: 'GST Number' }, { key: 'isPrimary', label: 'Primary', render: item => item.isPrimary ? 'Yes' : 'No' }]} actions={row => <Space size={6}><Button size="small" type="primary" onClick={() => { setLocation(row); setLocationDrawerOpen(true) }}>Edit</Button><Button size="small" onClick={() => openLocationRules(row.clientId, row.id)}>Salary rules</Button><Button size="small" danger onClick={() => void deleteLocation(row)}>Delete</Button></Space>} /></AntCard><Drawer className="settings-master-drawer work-location-master-drawer" title={<div className="settings-drawer-title"><span>Work location</span><h3>{location.id ? 'Edit work location' : 'Add work location'}</h3><p>Maintain client location, address, GST, and primary-location details.</p></div>} open={locationDrawerOpen} width="min(760px, 100vw)" contentWrapperStyle={{ maxWidth: '100vw' }} onClose={() => { setLocationDrawerOpen(false); setLocation(location0) }} destroyOnClose><Form component="div" layout="vertical" className="settings-quick-form"><Form.Item label="Client" required><Sel v={location.clientId || ''} set={applyLocationClient} a={clients.map(clientChoice)} /></Form.Item><Form.Item label="Location name" required><Input value={location.name} onChange={event => setLocation({ ...location, name: event.target.value })} placeholder="Head Office / WFH - Employee Name" /></Form.Item><Row gutter={12}><Col xs={24} md={12}><Form.Item label="State"><Sel v={location.state} set={value => setLocation({ ...location, state: value, city: '' })} a={stateOptions} /></Form.Item></Col><Col xs={24} md={12}><Form.Item label="City"><CitySelectWithAdd value={location.city} stateName={location.state} options={cityOptions(location.state)} onChange={value => setLocation({ ...location, city: value })} onAddCity={addCityForSelectedState} /></Form.Item></Col></Row><Row gutter={12}><Col xs={24} md={12}><WorkLocationSalaryCategory value={location.salaryCityCategory} error={location.salaryCityCategoryError} onChange={value => setLocation({ ...location, salaryCityCategory: value })} /></Col><Col xs={24} md={12}><WorkLocationHardshipCategory clientId={location.clientId} value={location.hardshipCategory} disabled={!!location.salaryCityCategoryError} onChange={value => setLocation({ ...location, hardshipCategory: value })} /></Col></Row><Row gutter={12}><Col xs={24} md={12}><Form.Item label="PIN code"><Input value={location.postalCode} onChange={event => setLocation({ ...location, postalCode: event.target.value.replace(/\D/g, '').slice(0, 6) })} /></Form.Item></Col><Col xs={24} md={12}><Form.Item label="GST Number"><Input value={location.gstin} onChange={event => setLocation({ ...location, gstin: event.target.value.toUpperCase() })} /></Form.Item></Col></Row><Form.Item label="Address"><Input value={location.address} onChange={event => setLocation({ ...location, address: event.target.value })} /></Form.Item><Form.Item><Space direction="vertical"><AntCheckbox checked={location.isPrimary} onChange={event => setLocation({ ...location, isPrimary: event.target.checked })}>Primary work location</AntCheckbox><AntCheckbox checked={location.isActive} onChange={event => setLocation({ ...location, isActive: event.target.checked })}>Active</AntCheckbox></Space></Form.Item><Divider />{location.id > 0 && <Button onClick={() => openLocationRules(location.clientId, location.id)}>Salary component rules</Button>}<Row justify="end"><Space><Button onClick={() => setLocation(location0)}>Reset</Button><Button type="primary" onClick={saveLocation}>{location.id ? 'Update location' : 'Add location'}</Button></Space></Row></Form></Drawer></>}

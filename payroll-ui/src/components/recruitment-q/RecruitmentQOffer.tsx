@@ -29,6 +29,7 @@ import RecruitmentQFilterLabel, { recruitmentQFilterOptions } from './Recruitmen
 import type { RecruitmentQApplication } from './RecruitmentQPeople'
 import RecruitmentQEditorDrawer from './RecruitmentQEditorDrawer'
 import RecruitmentQBulkOffers from './RecruitmentQBulkOffers'
+import RecruitmentQOfferTemplate, { draftNeedsOfferTemplate, type OfferTemplateMapping } from './RecruitmentQOfferTemplate'
 import RecruitmentQEditField, { RecruitmentQEditIssues, type RecruitmentQEditIssue } from './RecruitmentQEditField'
 import RecruitmentQProgressWater from './RecruitmentQProgressWater'
 import './RecruitmentQOffer.css'
@@ -325,7 +326,9 @@ export function RecruitmentQOffer({ row, offer, canIssue, onClose, onChanged, on
   </RecruitmentQEditorDrawer>
 }
 
-export function RecruitmentQOfferRelease({ offer, finalSigned = false, onClose, onChanged, onPendingChange }: EditorCallbacks & { offer: RecruitmentOffer; finalSigned?: boolean }) {
+export function RecruitmentQOfferRelease({ offer, finalSigned = false, templateMapping, onClose, onChanged, onPendingChange }: EditorCallbacks & {
+  offer: RecruitmentOffer; finalSigned?: boolean; templateMapping?: OfferTemplateMapping
+}) {
   const [prepared, setPrepared] = useState<RecruitmentOffer | null>(null)
   const [intent, setIntent] = useState<OfferReleaseIntent | null>(null)
   const [loading, setLoading] = useState(true)
@@ -348,7 +351,16 @@ export function RecruitmentQOfferRelease({ offer, finalSigned = false, onClose, 
     let current = true
     setLoading(true); setError(''); setIntent(null); setPrepared(null)
     async function prepare() {
-      const generated = finalSigned || offer.offerLetterAttachmentPublicId ? null : await generateOfferLetter(offer.id, true)
+      let currentOffer = offer
+      if (!finalSigned && draftNeedsOfferTemplate(offer, templateMapping)) {
+        const saved = await saveQuickOffer({ id: offer.id, applicationId: offer.applicationId, status: 'Draft',
+          offeredCtc: offer.offeredCtc, proposedJoiningDate: offer.proposedJoiningDate, expiryDate: offer.expiryDate,
+          currency: offer.currency, remarks: offer.remarks, offerLetterAttachmentPublicId: offer.offerLetterAttachmentPublicId })
+        if (!current) return
+        if (!saved.ok || !saved.data) { setError(saved.error || 'Could not update the draft to use the selected offer template.'); return }
+        currentOffer = saved.data
+      }
+      const generated = finalSigned || currentOffer.offerLetterAttachmentPublicId ? null : await generateOfferLetter(offer.id, true)
       if (!current) return
       if (generated && (!generated.ok || !generated.data?.offerLetterAttachmentPublicId)) {
         setError(generated.error || 'The offer letter is unavailable.'); return
@@ -356,11 +368,11 @@ export function RecruitmentQOfferRelease({ offer, finalSigned = false, onClose, 
       const response = await getOfferReleaseIntent(offer.id, finalSigned)
       if (!current) return
       if (!response.ok || !response.data) { setError(response.error || 'Offer approval requirements could not be checked.'); return }
-      setPrepared(generated?.data ?? offer); setIntent(response.data)
+      setPrepared(generated?.data ?? currentOffer); setIntent(response.data)
     }
     void prepare().catch(() => { if (current) setError('Offer review could not be opened.') }).finally(() => { if (current) setLoading(false) })
     return () => { current = false }
-  }, [offer, finalSigned, revision])
+  }, [offer, finalSigned, templateMapping, revision])
 
   useEffect(() => { onPendingChange({ dirty: Boolean(intent), busy: busy || loading }) }, [intent, busy, loading, onPendingChange])
 
@@ -469,6 +481,7 @@ export function RecruitmentQOffersPage({ clientId, refreshKey, onChanged, onPend
   const canManage = hasRecruitmentPermission(user, 'recruitment.offer.manage', 'recruitment.proposal.manage')
   const canClose = hasRecruitmentPermission(user, 'recruitment.offer.manage')
   const canIssue = hasRecruitmentPermission(user, 'recruitment.offer.issue')
+  const canConfigureTemplate = hasRecruitmentPermission(user, 'recruitment.configuration.manage')
   const canManageRoster = hasRecruitmentPermission(user, 'recruitment.offer.manage', 'recruitment.candidate.manage')
   const canReadRoster = canIssue || canManageRoster
   const canReadJoining = hasRecruitmentPermission(user, 'recruitment.offer.issue', 'recruitment.candidate.manage', 'employees.manage')
@@ -490,6 +503,7 @@ export function RecruitmentQOffersPage({ clientId, refreshKey, onChanged, onPend
   const [page, setPage] = useState(1)
   const [picking, setPicking] = useState(false)
   const [bulkOffers, setBulkOffers] = useState(false)
+  const [templateMapping, setTemplateMapping] = useState<OfferTemplateMapping>()
   const [opening, setOpening] = useState<number | null>(null)
   const [editor, setEditor] = useState<{ row: RecruitmentQApplication; offer?: RecruitmentOffer } | null>(null)
   const [recipientEdit, setRecipientEdit] = useState<RecruitmentQApplication | null>(null)
@@ -658,8 +672,10 @@ export function RecruitmentQOffersPage({ clientId, refreshKey, onChanged, onPend
   return <section className="recruitment-q-view">
     <header className="recruitment-q-view-header recruitment-q-rise">
       <div><h1>Offers</h1><p>Prepare offer letters, manage approvals and follow candidate replies.</p></div>
-      {(canManage || canIssue) && <Space wrap>
-        <Button onClick={() => setBulkOffers(true)}>Bulk create offer</Button>
+      {(canManage || canIssue || canConfigureTemplate) && <Space wrap>
+        {canConfigureTemplate && <RecruitmentQOfferTemplate key={clientId} clientId={clientId} refreshKey={refreshKey + reloads.offers}
+          disabled={childState.busy} onMapping={setTemplateMapping} />}
+        {(canManage || canIssue) && <Button onClick={() => setBulkOffers(true)}>Bulk create offer</Button>}
         {canManage && <Button type="primary" icon={<PlusOutlined />} onClick={() => { setActionError(''); setPicking(true) }}>Create offer</Button>}
       </Space>}
     </header>
@@ -687,7 +703,7 @@ export function RecruitmentQOffersPage({ clientId, refreshKey, onChanged, onPend
 
     {picking && <OfferCandidatePicker clientId={clientId} activeOffers={activeOffers} onClose={() => setPicking(false)} onOpenPipeline={onOpenPipeline}
       onPick={(row, offer) => { setPicking(false); setEditor({ row, offer }) }} />}
-    {bulkOffers && <RecruitmentQBulkOffers key={clientId} clientId={clientId} offers={offers} canManage={canManage} canIssue={canIssue}
+    {bulkOffers && <RecruitmentQBulkOffers key={clientId} clientId={clientId} offers={offers} canManage={canManage} canIssue={canIssue} templateMapping={templateMapping}
       onClose={() => setBulkOffers(false)} onChanged={onChanged} onBusy={busy => setChildState({ dirty: false, busy })} />}
     {editor && <RecruitmentQOffer row={editor.row} offer={editor.offer} canIssue={canIssue} onClose={closeEditor} onChanged={onChanged} onPendingChange={setChildState}
       onReview={offer => { closeEditor(); setRelease({ offer }) }} />}
@@ -695,7 +711,8 @@ export function RecruitmentQOffersPage({ clientId, refreshKey, onChanged, onPend
       <RecruitmentQCandidateEdit row={recipientEdit} onPendingChange={setChildState} onSaved={onChanged}
         onClose={() => { setRecipientEdit(null); setChildState({ dirty: false, busy: false }) }} />
     </Suspense>}
-    {release && <RecruitmentQOfferRelease offer={release.offer} finalSigned={release.finalSigned} onClose={closeEditor} onChanged={onChanged} onPendingChange={setChildState} />}
+    {release && <RecruitmentQOfferRelease offer={release.offer} finalSigned={release.finalSigned} templateMapping={templateMapping}
+      onClose={closeEditor} onChanged={onChanged} onPendingChange={setChildState} />}
     {statusAction && <Modal open title={actionLabels[statusAction.status]} className="recruitment-q-modal recruitment-q-editor-drawer" centered maskClosable={false} confirmLoading={changingStatus}
       onCancel={() => { if (!changingStatus) { setStatusAction(null); setStatusReason(''); setActionError('') } }} onOk={() => void changeStatus()}
       okText={actionLabels[statusAction.status]} okButtonProps={{ disabled: statusAction.status !== 'Accepted' && !statusReason.trim() }}>

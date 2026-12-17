@@ -241,6 +241,11 @@ export const saveScheduledJob = (job: ScheduledJob) => postJson<ScheduledJob, Sc
 export const setScheduledJobEnabled = (id: number, isEnabled: boolean) => postJson(`/api/scheduled-jobs/${id}/enabled?isEnabled=${isEnabled}`, {}, null as ScheduledJob | null)
 export const runScheduledJobNow = (id: number) => postJson(`/api/scheduled-jobs/${id}/run-now`, {}, null as ScheduledJobRun | null)
 export const saveClient = (client: Client, options: ApiOptions = {}) => postJson('/api/clients', client, { id: client.id }, options)
+export type ClientCleanupPreview = { clientId: number; clientName: string; clientCode: string; records: { table: string; count: number }[]; reviewRequired: { table: string; count: number }[]; version: string }
+export const getClientCleanupPreview = (clientId: number, signal?: AbortSignal) =>
+  getJsonResult<ClientCleanupPreview | null>(`/api/clients/${clientId}/cleanup-preview`, null, { toast: false, signal })
+export const applyClientCleanup = (clientId: number, request: { confirmation: string; version: string; deleteClient: boolean }) =>
+  postJson<typeof request, { success: boolean } | null>(`/api/clients/${clientId}/cleanup`, request, null, { toast: false })
 export const downloadClientImportTemplate = () => getBlob('/api/clients/import-template')
 export const startClientImport = (file: File) => {
   const body = new FormData()
@@ -310,7 +315,7 @@ export const processEmployeeAction = (request: EmployeeActionRequest) => postJso
 export const setEmployeeActiveStatus = (id: number, clientId: number, isActive: boolean) =>
   postJson<{ clientId: number; isActive: boolean }, { isActive: boolean } | null>(`/api/employees/${id}/active-status`, { clientId, isActive }, null, { toast: false })
 export const getEmployeeDeletePreview = (id: number) => getJson<EmployeeDeletePreview>(`/api/employees/${id}/delete-preview`, { employeeId: id, employeeCode: '', employeeName: '', links: ['Unable to validate employee links.'], canDelete: false })
-export const deleteEmployee = (id: number) => deleteJson(`/api/employees/${id}`, null, { toast: false })
+export const deleteEmployee = (id: number) => deleteJson(`/api/employees/${id}?permanent=true`, null, { toast: false })
 export const downloadEmployeeImportTemplate = (clientId: number) => getBlob(`/api/employees/import-template?clientId=${clientId}`)
 const emptyEmployeeImportPreflight: EmployeeImportPreflight = { reviewToken: '', totalRows: 0, canImport: false, requiresConfirmation: false, rows: [], errors: [] }
 export const preflightEmployeeImport = async (clientId: number, file: File, mode: 'insert' | 'update' | 'upsert' = 'upsert', forceSalaryAssignment = false, removeTestPayroll = false): Promise<ApiResult<EmployeeImportPreflight>> => {

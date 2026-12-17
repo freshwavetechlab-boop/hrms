@@ -84,10 +84,10 @@ export default function EmployeeBulkSelectionAction({ kind, clientId, clientName
     : preview?.employees ?? []
   const blocked = deleteResult ? reviewRows.length : employeeIds.length - eligibleCount
 
-  return <Modal open title={deleting ? 'Review employee deletion' : 'Set Annual CTC'} width={deleting ? 'min(820px, 96vw)' : 'min(460px, 96vw)'}
+  return <Modal open title={deleting ? 'Review permanent employee deletion' : 'Set Annual CTC'} width={deleting ? 'min(820px, 96vw)' : 'min(460px, 96vw)'}
     bodyStyle={{ maxHeight: '65dvh', overflowY: 'auto' }} closable={!busy} maskClosable={!busy} keyboard={!busy}
     onCancel={() => { if (!busy) onClose() }} confirmLoading={busy} onOk={() => void apply()}
-    okText={deleting ? `Confirm delete${eligibleCount ? ` (${eligibleCount})` : ''}` : `Apply to ${employeeIds.length}`}
+    okText={deleting ? `Permanently delete${eligibleCount ? ` (${eligibleCount})` : ''}` : `Apply to ${employeeIds.length}`}
     okButtonProps={{ danger: deleting, disabled: !canApply }} cancelButtonProps={{ disabled: busy }}
     footer={completed ? <Button onClick={onClose}>Close</Button> : undefined}>
     <Space direction="vertical" size="middle" style={{ display: 'flex' }}>
@@ -95,7 +95,8 @@ export default function EmployeeBulkSelectionAction({ kind, clientId, clientName
       {error && <Alert type="error" showIcon message={error} action={deleting && !preview && !loading ? <Button size="small" onClick={() => setRetry(value => value + 1)}>Retry review</Button> : undefined} />}
       {loading && <div role="status"><Spin size="small" /> Checking employee mappings…</div>}
       {ctcResult && <Alert type="success" showIcon message={`${ctcResult.updated} updated · ${ctcResult.unchanged} already had this CTC`} />}
-      {deleteResult && <Alert type={blocked ? 'warning' : 'success'} showIcon message={`${deleteResult.deletedEmployeeIds.length} deleted · ${blocked} blocked`} />}
+      {deleteResult && <Alert type={blocked ? 'warning' : 'success'} showIcon message={`${deleteResult.deletedEmployeeIds.length} permanently deleted · ${blocked} blocked`} />}
+      {preview && !deleteResult && eligibleCount > 0 && <Alert type="warning" showIcon message="This permanently removes the eligible employee records." />}
       {preview && !deleteResult && <Space wrap><Tag color="green">{eligibleCount} eligible</Tag>{blocked > 0 && <Tag color="orange">{blocked} blocked</Tag>}</Space>}
       {reviewRows.length > 0 && <DataTable rows={reviewRows} getRowId={row => row.employeeId} hideExport pageSizeOptions={[10, 25, 50]} columns={[
         { key: 'employeeCode', label: 'Code', width: 120 },

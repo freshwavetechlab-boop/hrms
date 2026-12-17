@@ -25,6 +25,35 @@ public class EmployeeClassificationTests
     }
 
     [Fact]
+    public void BlankPersonalDataOverwritesItsOldAliases()
+    {
+        string[] keys = ["dob", "dateOfBirth", "mobile", "pan", "panNumber", "aadhaar", "aadhaarNumber", "uan", "uanNumber", "esic", "esicNumber"];
+        var json = new JsonObject { ["skillCategory"] = "Skilled", ["pfApplicable"] = true };
+        foreach (var key in keys) json[key] = "previous value";
+
+        var store = typeof(PayrollDataTableStore);
+        store.GetMethod("WritePersonalDataJson", StaticPrivate)!.Invoke(null, [json, new EmployeePersonalDetails()]);
+
+        Assert.All(keys, key => Assert.Equal("", json[key]!.GetValue<string>()));
+        Assert.Equal("Skilled", json["skillCategory"]!.GetValue<string>());
+        Assert.True(json["pfApplicable"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public void BlankBankDetailsOverwritesBothCurrentAndLegacyAliases()
+    {
+        string[] keys = ["bank", "bankName", "account", "accountNumber", "bankAccountNo", "ifsc", "ifscCode", "mode", "paymentMode"];
+        var json = new JsonObject { ["reference"] = "saved metadata" };
+        foreach (var key in keys) json[key] = "previous value";
+
+        var store = typeof(PayrollDataTableStore);
+        store.GetMethod("ToPaymentJson", StaticPrivate)!.Invoke(null, [new EmployeePaymentDetails(), json]);
+
+        Assert.All(keys, key => Assert.Equal("", json[key]!.GetValue<string>()));
+        Assert.Equal("saved metadata", json["reference"]!.GetValue<string>());
+    }
+
+    [Fact]
     public void ImportPlansNewValuesOnceWithoutChangingAnotherClientsMasters()
     {
         var current = new Dictionary<string, HashSet<string>> { ["Department"] = new(StringComparer.OrdinalIgnoreCase) { "Finance" } };

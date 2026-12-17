@@ -10,10 +10,27 @@ public partial class EmployeeRepository
     private sealed class EmployeeDependencyCount
     {
         public int EmployeeId { get; set; }
+        public int SourceIndex { get; set; }
         public string Key { get; set; } = "";
         public int Count { get; set; }
     }
-    private sealed record EmployeeDependencyColumn(string TableName, string ColumnName);
+    private sealed class EmployeeDependencyColumn
+    {
+        public string TableName { get; set; } = "";
+        public string ColumnName { get; set; } = "";
+        public string? Engine { get; set; }
+    }
+    private sealed record EmployeeOwnedTable(string Table, string Column = "EmployeeId");
+    // Copies of the employee's own master data can be removed with that master.
+    private static readonly EmployeeOwnedTable[] EmployeeOwnedDeleteTables =
+    [
+        new("employee_profile_photos"), new("employeesalarycomponents"), new("employeepersonaldetails"),
+        new("employeepaymentdetails"), new("employee_salary_template_policies"), new("employee_infotype_records"),
+        new("employee_it0000_actions"), new("employee_it0001_org_assignment"), new("employee_it0002_personal_data"),
+        new("employee_it0006_addresses"), new("employee_it0008_basic_pay"), new("employee_it0009_bank_details"),
+        new("employee_tax_regime_selections", "employee_id"), new("employee_audit_trail"),
+        new("ess_profile_update_audit"), new("auth_ess_activation_challenges")
+    ];
     private sealed class EmployeeLinkRouteContext
     {
         public int? ClientId { get; set; }
@@ -26,10 +43,11 @@ public partial class EmployeeRepository
 
     private static readonly EmployeeDependencySpec[] EmployeeDependencySources =
     [
-            new("reporting", "reporting employee", "employees", "ReportingManagerId", "/employees/org-structure", "AND IsActive=TRUE"),
+            new("reporting", "reporting employee", "employees", "ReportingManagerId", "/employees/org-structure"),
             new("offers", "released offer employee link", "recruitment_document_roster", "EmployeeId", "/recruitment/offers-and-pre-onboarding"),
-            new("manager-users", "reporting manager user mapping", "employees", "ReportingManagerUserId", "/employees/org-structure", "AND IsActive=TRUE"),
-            new("logins", "login user", "authusers", "EmployeeId", "/security/users", "AND IsActive=TRUE"),
+            new("manager-users", "reporting manager user mapping", "employees", "ReportingManagerUserId", "/employees/org-structure"),
+            new("logins", "login user", "authusers", "EmployeeId", "/security/users"),
+            new("profile-documents", "profile document", "entity_attachments", "entity_id", "/employees/master", "AND entity_type='EMPLOYEE' AND is_deleted=FALSE"),
             new("payroll", "pay run row", "payrunemployees", "EmployeeId", "/reports/payroll-reports?report=employee-payroll-history"),
             new("adjustments", "payroll adjustment", "payrolladjustments", "EmployeeId", "/payroll/adjustments"),
             new("attendance-policy", "attendance group mapping", "attendance_group_employees", "employee_id", "/settings/leave-attendance/attendance-policies"),
@@ -43,25 +61,55 @@ public partial class EmployeeRepository
             new("tax-computations", "tax computation", "tax_computation_snapshots", "employee_id", "/reports/tax-reports?report=tax-computation-history")
     ];
 
-    private static async Task<(EmployeeDependencySpec[] Available, ILookup<int, EmployeeDependencyCount> Counts, bool HasLinkedUsers)>
+    private static string EmployeeDeleteIdentifier(string value) => $"`{value.Replace("`", "``")}`";
+
+    private static async Task<(EmployeeDependencySpec[] Available, ILookup<int, EmployeeDependencyCount> Counts, bool HasLinkedUsers, EmployeeOwnedTable[] Owned)>
         ReadEmployeeDependenciesAsync(MySqlConnection db, MySqlTransaction? tx, int[] employeeIds, CancellationToken token = default)
     {
-        // Optional modules may not have created their tables yet. Inspect once,
-        // then count all dependency types in one read for the selected employees.
-        var columns = (await db.QueryAsync<EmployeeDependencyColumn>(new CommandDefinition(@"SELECT TABLE_NAME TableName,COLUMN_NAME ColumnName
-FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN @Tables",
-            new { Tables = EmployeeDependencySources.Select(row => row.Table).Distinct().ToArray() }, tx, cancellationToken: token)))
-            .Select(row => $"{row.TableName}.{row.ColumnName}").ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var definitions = (await db.QueryAsync<EmployeeDependencyColumn>(new CommandDefinition("""
+            SELECT c.TABLE_NAME TableName,c.COLUMN_NAME ColumnName,t.ENGINE Engine FROM information_schema.COLUMNS c
+            JOIN information_schema.TABLES t ON t.TABLE_SCHEMA=c.TABLE_SCHEMA AND t.TABLE_NAME=c.TABLE_NAME
+            WHERE c.TABLE_SCHEMA=DATABASE() AND t.TABLE_TYPE='BASE TABLE'
+              AND (LOWER(REPLACE(c.COLUMN_NAME,'_','')) IN ('employeeid','clientid') OR c.TABLE_NAME IN @Tables)
+            """, new { Tables = EmployeeDependencySources.Select(row => row.Table).Concat(EmployeeOwnedDeleteTables.Select(row => row.Table)).Distinct().ToArray() }, tx, cancellationToken: token))).ToArray();
+        string Key(string table, string column) => $"{table}.{column}";
+        var columns = definitions.Select(row => Key(row.TableName, row.ColumnName)).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var hasLinkedUsers = columns.Contains("authusers.EmployeeId");
-        var available = EmployeeDependencySources.Where(row => columns.Contains($"{row.Table}.{row.Column}")
-            && (row.Key != "manager-users" || hasLinkedUsers)).ToArray();
-        var counts = available.Length == 0 ? [] : await db.QueryAsync<EmployeeDependencyCount>(new CommandDefinition(
-            string.Join(" UNION ALL ", available.Select(row => row.Key == "manager-users"
-                ? @"SELECT u.EmployeeId, 'manager-users' `Key`, COUNT(*) Count FROM employees e
-                  JOIN authusers u ON u.Id=e.ReportingManagerUserId WHERE u.EmployeeId IN @EmployeeIds AND e.IsActive=TRUE GROUP BY u.EmployeeId"
-                : $"SELECT `{row.Column}` EmployeeId,'{row.Key}' `Key`,COUNT(*) Count FROM `{row.Table}` WHERE `{row.Column}` IN @EmployeeIds {row.Filter} GROUP BY `{row.Column}`")),
-            new { EmployeeIds = employeeIds }, tx, cancellationToken: token));
-        return (available, counts.ToLookup(row => row.EmployeeId), hasLinkedUsers);
+        var transactionalColumns = definitions.Where(row => string.Equals(row.Engine, "InnoDB", StringComparison.OrdinalIgnoreCase))
+            .Select(row => Key(row.TableName, row.ColumnName)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var owned = EmployeeOwnedDeleteTables.Where(row => transactionalColumns.Contains(Key(row.Table, row.Column))).ToArray();
+        var available = EmployeeDependencySources.Where(row => columns.Contains(Key(row.Table, row.Column))
+            && (row.Key != "manager-users" || hasLinkedUsers)
+            && (row.Key != "profile-documents" || columns.Contains("entity_attachments.entity_type") && columns.Contains("entity_attachments.is_deleted"))).ToList();
+        var known = available.Select(row => Key(row.Table, row.Column)).Concat(owned.Select(row => Key(row.Table, row.Column)))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var foreignKeys = await db.QueryAsync<EmployeeDependencyColumn>(new CommandDefinition("""
+            SELECT TABLE_NAME TableName,COLUMN_NAME ColumnName,NULL Engine FROM information_schema.KEY_COLUMN_USAGE
+            WHERE TABLE_SCHEMA=DATABASE() AND REFERENCED_TABLE_SCHEMA=DATABASE()
+              AND LOWER(REFERENCED_TABLE_NAME)='employees' AND LOWER(REFERENCED_COLUMN_NAME)='id'
+            """, transaction: tx, cancellationToken: token));
+        foreach (var column in definitions.Where(row => row.ColumnName.Replace("_", "").Equals("employeeid", StringComparison.OrdinalIgnoreCase)).Concat(foreignKeys))
+        {
+            var key = Key(column.TableName, column.ColumnName);
+            if (known.Add(key)) available.Add(new(key, $"linked {column.TableName.Replace('_', ' ')} record", column.TableName, column.ColumnName, ""));
+        }
+        foreach (var row in owned)
+        {
+            var clientColumn = definitions.FirstOrDefault(column => column.TableName.Equals(row.Table, StringComparison.OrdinalIgnoreCase)
+                && column.ColumnName.Replace("_", "").Equals("clientid", StringComparison.OrdinalIgnoreCase));
+            if (clientColumn is null) continue;
+            var clientKey = EmployeeDeleteIdentifier(clientColumn.ColumnName);
+            var employeeKey = EmployeeDeleteIdentifier(row.Column);
+            available.Add(new("other-client:" + row.Table, "employee history belonging to another client", row.Table, row.Column, "",
+                $"AND {clientKey}>0 AND {clientKey}<>(SELECT e.ClientId FROM employees e WHERE e.Id={EmployeeDeleteIdentifier(row.Table)}.{employeeKey})"));
+        }
+        var results = available.Count == 0 ? [] : (await db.QueryAsync<EmployeeDependencyCount>(new CommandDefinition(
+            string.Join(" UNION ALL ", available.Select((row, index) => row.Key == "manager-users"
+                ? $"SELECT u.EmployeeId, {index} SourceIndex, COUNT(*) Count FROM employees e JOIN authusers u ON u.Id=e.ReportingManagerUserId WHERE u.EmployeeId IN @EmployeeIds GROUP BY u.EmployeeId"
+                : $"SELECT {EmployeeDeleteIdentifier(row.Column)} EmployeeId,{index} SourceIndex,COUNT(*) Count FROM {EmployeeDeleteIdentifier(row.Table)} WHERE {EmployeeDeleteIdentifier(row.Column)} IN @EmployeeIds {row.Filter} GROUP BY {EmployeeDeleteIdentifier(row.Column)}")),
+            new { EmployeeIds = employeeIds }, tx, cancellationToken: token))).ToArray();
+        foreach (var row in results) row.Key = available[row.SourceIndex].Key;
+        return (available.ToArray(), results.ToLookup(row => row.EmployeeId), hasLinkedUsers, owned);
     }
 
     private async Task<EmployeeDeletePreview?> ReadManagementPreviewAsync(int id, int? clientId)
@@ -69,7 +117,7 @@ FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN 
         await using var db = Connection(); await db.OpenAsync();
         var employee = await db.QueryFirstOrDefaultAsync<Employee>("SELECT Id,ClientId,EmployeeCode,FirstName,LastName FROM employees WHERE Id=@id AND (@clientId IS NULL OR ClientId=@clientId)", new { id, clientId });
         if (employee is null) return null;
-        var (available, dependencyCounts, hasLinkedUsers) = await ReadEmployeeDependenciesAsync(db, null, [id]);
+        var (available, dependencyCounts, hasLinkedUsers, _) = await ReadEmployeeDependenciesAsync(db, null, [id]);
         var counts = dependencyCounts[id].ToDictionary(row => row.Key, row => row.Count);
         var linkedUsers = hasLinkedUsers
             ? (await db.QueryAsync<EmployeeLinkedLogin>("SELECT Id,DisplayName,Email,IsActive FROM authusers WHERE EmployeeId=@id ORDER BY IsActive DESC,DisplayName,Id", new { id })).ToList()
@@ -98,6 +146,7 @@ FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN 
         }
         string Route(EmployeeDependencySpec source)
         {
+            if (source.Route.Length == 0) return "";
             var context = contexts.GetValueOrDefault(source.Key);
             var parameters = new Dictionary<string, string>
             {

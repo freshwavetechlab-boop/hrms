@@ -46,6 +46,20 @@ public partial class EmployeeRepository
     }
 
     internal static Task<Employee?> LoadRecruitmentEmployeeAsync(MySqlConnection db, int id, MySqlTransaction? tx = null) => LoadEmployeeAsync(db, id, tx);
+
+    internal static string NextRecruitmentEmployeeCode(string? clientCode, IEnumerable<string> existingCodes)
+    {
+        var prefix = (clientCode ?? "").Trim().ToUpperInvariant();
+        if (prefix.Length == 0)
+            throw new InvalidOperationException("Set a client code in Client Settings before importing new employees.");
+        // Match Employee Master Bulk Upload: use the client prefix and widest existing suffix, defaulting to five digits.
+        var reserved = existingCodes.Select(code => code.Trim()).Where(code => code.Length > 0).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var suffixes = EmployeeCodeSuffixes(prefix, reserved);
+        var width = suffixes.Length == 0 ? 5 : Math.Clamp(suffixes.Max(suffix => suffix.Length), 1, 12);
+        var next = NextEmployeeCodeSuffix(suffixes);
+        return ReserveEmployeeCode(prefix, width, reserved, ref next);
+    }
+
     internal static bool CanInitializeRecruitmentSalary(Employee employee, IReadOnlyDictionary<string, decimal> inputs, decimal annualCtc = 0, bool hasComponentHistory = false) =>
         employee.Id > 0 && employee.ClientId > 0 && employee.IsActive && employee.AnnualCtc == 0 && string.IsNullOrWhiteSpace(employee.SalaryStructureId)
         && annualCtc >= 0 && annualCtc <= 9999999999999999.99m && decimal.Round(annualCtc, 2) == annualCtc

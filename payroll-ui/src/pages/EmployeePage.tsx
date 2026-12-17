@@ -1350,17 +1350,19 @@ function EmployeeDirectory(p: { onEmployeesChanged: () => Promise<void>; loadDet
   }
   const [unassignedOnly, setUnassignedOnly] = useSessionPreference('employees.ui:' + scope + ':withoutSalaryTemplate', false)
   const directoryRows = useMemo(() => unassignedOnly ? p.employees.filter(row => !currentSalaryTemplateId(row)) : p.employees, [p.employees, unassignedOnly])
+  const activeCount = directoryRows.filter(row => row.isActive).length
   const matchingRows = useRef<Employee[]>([])
   const [employeeSelection, setEmployeeSelection] = useState<{ scope: string; ids: number[] }>({ scope, ids: [] })
   const [selectionAction, setSelectionAction] = useState<{ kind: EmployeeBulkSelectionKind; scope: string; employeeIds: number[] }>()
   const bulkSelectionEnabled = !!canManage && !!p.clientFilter
-  const canSelectEmployee = (row: Employee) => !!p.clientFilter && row.clientId === p.clientFilter && row.isActive
+  const canSelectEmployee = (row: Employee) => !!p.clientFilter && row.clientId === p.clientFilter
   const selectedIds = new Set(bulkSelectionEnabled && employeeSelection.scope === scope ? employeeSelection.ids : [])
   const setBulkIds = (update: number[] | ((ids: number[]) => number[])) => setEmployeeSelection(current => ({
     scope, ids: typeof update === 'function' ? update(current.scope === scope ? current.ids : []) : update,
   }))
   const bulkEmployees = p.employees.filter(row => selectedIds.has(Number(row.id)) && canSelectEmployee(row))
-  const exitEmployees = bulkEmployees.filter(row => row.isActive && !row.lastWorkingDate)
+  const activeBulkEmployees = bulkEmployees.filter(row => row.isActive)
+  const exitEmployees = activeBulkEmployees.filter(row => !row.lastWorkingDate)
   const toggleEmployee = (row: Employee, checked: boolean) => {
     if (!canSelectEmployee(row)) return
     const id = Number(row.id)
@@ -1379,7 +1381,8 @@ function EmployeeDirectory(p: { onEmployeesChanged: () => Promise<void>; loadDet
     getCheckboxProps: row => ({ disabled: !canSelectEmployee(row) }),
   }
   const openSelectionAction = (kind: EmployeeBulkSelectionKind) => {
-    if (bulkSelectionEnabled && bulkEmployees.length) setSelectionAction({ kind, scope, employeeIds: bulkEmployees.map(row => row.id) })
+    const employees = kind === 'delete' ? bulkEmployees : activeBulkEmployees
+    if (bulkSelectionEnabled && employees.length) setSelectionAction({ kind, scope, employeeIds: employees.map(row => row.id) })
   }
   useEffect(() => { setEmployeeSelection({ scope, ids: [] }); setSelectionAction(undefined) }, [scope])
   const [view, setView] = useSessionPreference<RecruitmentView>('employees.ui:' + scope + ':view:v2', 'Table')
@@ -1463,11 +1466,11 @@ function EmployeeDirectory(p: { onEmployeesChanged: () => Promise<void>; loadDet
       : !row.isActive ? <Tag>Inactive</Tag> : <EmployeeMissingInformation additionalIssues={[...completion.additionalMissing(row), ...p.fieldExchange.fields.filter(field => field.field.isRequired && !p.fieldExchange.values[row.id]?.[field.code]).map(field => ({ infotype: field.infotypeCode, label: field.field.label }))]} employee={row} checkDocuments={checkDocuments} onOpen={infotype => p.onEdit(row, infotype)} />}
   </>
   return <RecruitmentViewContext.Provider value={{ view, scope, namespace: 'employees.ui' }}>
-    <PageHeaderPortal slot="employees-view-controls"><Space wrap><Segmented options={[{ label: 'Card view', value: 'Cards' }, { label: 'Table view', value: 'Table' }]} value={view} onChange={value => setView(value as RecruitmentView)} /><Checkbox checked={unassignedOnly} onChange={event => setUnassignedOnly(event.target.checked)}>Without salary template</Checkbox></Space></PageHeaderPortal>
-    <PageHeaderPortal slot="employees-page-controls">{bulkSelectionEnabled ? completion.bulkActionFor(bulkEmployees) : completion.bulkAction}{bulkSelectionEnabled && bulkEmployees.length > 0 && <Space wrap>
+    <PageHeaderPortal slot="employees-view-controls"><Space wrap><Segmented options={[{ label: 'Card view', value: 'Cards' }, { label: 'Table view', value: 'Table' }]} value={view} onChange={value => setView(value as RecruitmentView)} /><Checkbox checked={unassignedOnly} onChange={event => setUnassignedOnly(event.target.checked)}>Without salary template</Checkbox>{directoryRows.length > activeCount && <Tag>{activeCount} active · {directoryRows.length - activeCount} inactive</Tag>}</Space></PageHeaderPortal>
+    <PageHeaderPortal slot="employees-page-controls">{bulkSelectionEnabled ? completion.bulkActionFor(activeBulkEmployees) : completion.bulkAction}{bulkSelectionEnabled && bulkEmployees.length > 0 && <Space wrap>
       <Tag>{bulkEmployees.length} selected</Tag>
-      <Button onClick={() => openSelectionAction('annual-ctc')}>Set Annual CTC</Button>
-      <Button danger onClick={() => openSelectionAction('delete')}>Mark for deletion</Button>
+      <Button disabled={!activeBulkEmployees.length} onClick={() => openSelectionAction('annual-ctc')}>Set Annual CTC</Button>
+      <Button danger onClick={() => openSelectionAction('delete')}>Bulk delete</Button>
       <EmployeeResignationAction clientId={p.clientFilter} employees={exitEmployees.map(row => ({ id: row.id, employeeCode: row.employeeCode, name: employeeName(row) }))} onSaved={async () => { setBulkIds([]); await p.onEmployeesChanged() }} />
     </Space>}
       {canManage && <TalentAcquisitionEmployeeImport clientId={p.clientFilter} clientName={clientName(p.clientFilter)} onImported={p.onEmployeesChanged} />}
@@ -1611,9 +1614,8 @@ function EmployeePanel(p: { dirty: boolean; saving: boolean; saveError: string; 
     || (user.clientId ?? 0) > 0 && user.permissions.includes('client.settings.manage'))
   const currentBasicPay = p.employeeInfotype === '0008' && !historicalPay
   const activePfCeiling = lastPreview?.inputs.find(input => input.name === 'PF_MONTHLY_CEILING')?.value
-  const hasUan = /[1-9]/.test(personal.uanNumber ?? '')
   const monthlyPfWage = lastPreview?.inputs.find(input => input.name === 'PF_MONTHLY_WAGE')?.value
-  const knownOptionalPf = !hasUan && activePfCeiling != null && monthlyPfWage != null && monthlyPfWage > activePfCeiling
+  const knownOptionalPf = activePfCeiling != null && monthlyPfWage != null && monthlyPfWage > activePfCeiling
   const hasHardship = p.structureComponents.some(component => component.code.toUpperCase() === 'HARDSHIP_RATE')
   const usesCategory = usesEmployeeCategoryFormula(assignedTemplate, p.salaryComponents)
   const hasPf = p.structureComponents.some(component => component.statutoryType === 'PF Employee' || component.statutoryType === 'PF Employer')

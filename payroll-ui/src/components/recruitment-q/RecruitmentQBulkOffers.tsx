@@ -14,14 +14,16 @@ import OfferLetterPreview from '../OfferLetterPreview'
 import RecruitmentMailConversation from '../RecruitmentMailConversation'
 import RecruitmentQEditorDrawer from './RecruitmentQEditorDrawer'
 import RecruitmentQOfferDeliveryPreview, { type OfferDeliveryPreviewSettings } from './RecruitmentQOfferDeliveryPreview'
+import { draftNeedsOfferTemplate, type OfferTemplateMapping } from './RecruitmentQOfferTemplate'
 
 const options = { toast: false as const, loader: false, timeoutMs: 120_000 }
 type Terms = { ctc?: number; joining?: string }
 type DeliveryResult = { applicationId: number; name: string; email?: string; state: string; documentId?: string; number?: string; offerId?: number }
 const dateFormat = 'DD-MM-YYYY'
 
-export default function RecruitmentQBulkOffers({ clientId, offers, canManage, canIssue, onClose, onChanged, onBusy }: {
+export default function RecruitmentQBulkOffers({ clientId, offers, canManage, canIssue, templateMapping, onClose, onChanged, onBusy }: {
   clientId: number; offers: readonly RecruitmentOffer[]; canManage: boolean; canIssue: boolean
+  templateMapping?: OfferTemplateMapping
   onClose: () => void; onChanged: () => void; onBusy: (busy: boolean) => void
 }) {
   const [search, setSearch] = useState('')
@@ -137,10 +139,12 @@ export default function RecruitmentQBulkOffers({ clientId, offers, canManage, ca
           if (calculationError) throw new Error(calculationError)
           if (template && !salaryRows.length) throw new Error('The selected salary template has no usable components.')
           const salaryAmounts = template ? Object.fromEntries(salaryRows.map(line => [String(line.component.id), Number(line.monthly.toFixed(2))])) : undefined
-          if (!offer || offer.status === 'Draft' && (salaryEdited || offer.offeredCtc !== values.ctc || offer.proposedJoiningDate?.slice(0, 10) !== values.joining)) {
+          if (!offer || offer.status === 'Draft' && (salaryEdited || offer.offeredCtc !== values.ctc
+            || offer.proposedJoiningDate?.slice(0, 10) !== values.joining || draftNeedsOfferTemplate(offer, templateMapping))) {
             const saved = await saveQuickOffer({
               id: offer?.id ?? 0, applicationId: row.id, offeredCtc: values.ctc, proposedJoiningDate: values.joining,
-              currency: offer?.currency ?? 'INR',
+              currency: offer?.currency ?? 'INR', remarks: offer?.remarks, expiryDate: offer?.expiryDate,
+              offerLetterAttachmentPublicId: salaryEdited ? undefined : offer?.offerLetterAttachmentPublicId,
               quickSalaryTemplateId: template ? Number(template.id) : salaryEdited ? 0 : undefined, quickSalaryAmounts: salaryAmounts,
             }, options)
             if (!saved.ok || !saved.data) throw new Error(saved.error || 'Offer draft could not be saved.')

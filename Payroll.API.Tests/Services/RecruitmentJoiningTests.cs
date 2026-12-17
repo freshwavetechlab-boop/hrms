@@ -39,11 +39,20 @@ public sealed class RecruitmentJoiningTests
     {
         var row = new RecruitmentJoiningCandidate { CandidateCode = "CAND-17", ProposedJoiningDate = new DateTime(2026, 11, 2), OfferedCtc = 840000 };
         var request = RecruitmentTalentRepository.JoiningDefaults(row, [9], [15]);
-        Assert.Equal("CAND-17", request.EmployeeCode); Assert.Equal("2026-11-02", request.DateOfJoining); Assert.Equal(840000, request.AnnualCtc);
+        Assert.Empty(request.EmployeeCode); Assert.Equal("2026-11-02", request.DateOfJoining); Assert.Equal(840000, request.AnnualCtc);
         Assert.Equal(9, request.WorkLocationId); Assert.Equal("15", request.SalaryStructureId); Assert.False(request.PortalAccess);
         var ambiguous = RecruitmentTalentRepository.JoiningDefaults(row, [9, 10], [15, 16]);
         Assert.Equal(0, ambiguous.WorkLocationId); Assert.Empty(ambiguous.SalaryStructureId);
         Assert.Empty(request.WorkEmail); Assert.Equal(0, request.ReportingManagerId);
+    }
+
+    [Theory]
+    [InlineData("DEMO00001", new[] { "CAN-001900", "DEMO-EZ0002" })]
+    [InlineData("DEMO00012", new[] { "demo009", "DEMO00011", "DEMO123-W", "CAN-001900" })]
+    [InlineData("DEMO1000", new[] { "DEMO999" })]
+    public void NewJoiningEmployeeCodeUsesTheBulkUploadSequence(string expected, string[] existingCodes)
+    {
+        Assert.Equal(expected, EmployeeRepository.NextRecruitmentEmployeeCode(" demo ", existingCodes));
     }
 
     [Fact]
@@ -63,7 +72,7 @@ public sealed class RecruitmentJoiningTests
         var row = new RecruitmentJoiningCandidate { CandidateCode = "CAND-17", ProposedJoiningDate = new DateTime(2026, 11, 2), OfferedCtc = 840000, OfferStatus = "Released", AcceptanceRecorded = false };
         var request = RecruitmentTalentRepository.JoiningDefaults(row, [9], [15], importReleasedForEss: true);
         Assert.True(request.PortalAccess); Assert.Empty(request.SalaryStructureId);
-        Assert.Equal("CAND-17", request.EmployeeCode); Assert.Equal("2026-11-02", request.DateOfJoining); Assert.Equal(840000, request.AnnualCtc);
+        Assert.Empty(request.EmployeeCode); Assert.Equal("2026-11-02", request.DateOfJoining); Assert.Equal(840000, request.AnnualCtc);
         Assert.False(row.AcceptanceRecorded); Assert.Equal("Released", row.OfferStatus);
         Assert.True(RecruitmentTalentRepository.SameIntakeName("Synthetic A. Person", "SYNTHETIC A PERSON"));
         Assert.False(RecruitmentTalentRepository.SameIntakeName("Synthetic Person", "Different Person"));
@@ -122,7 +131,7 @@ public sealed class RecruitmentJoiningTests
         await db.ExecuteAsync("INSERT INTO recruitment_candidate_checklist_items(ApplicationId,CandidateId,ChecklistConfigurationId,ChecklistName,Mandatory,Status) VALUES(@Application,@Candidate,1,'Synthetic required document',TRUE,'Pending')", new { pending.Application, pending.Candidate });
         var imported = await repository.ImportSelectedJoiningCandidatesAsync(selection, user);
         Assert.Equal(1, imported.Imported); Assert.Equal(2, imported.Review);
-        var employee = Assert.Single(imported.Items, row => row.Status == "Imported"); Assert.True(employee.EmployeeId > 0); Assert.Equal("CAND" + token + "ready", employee.EmployeeCode);
+        var employee = Assert.Single(imported.Items, row => row.Status == "Imported"); Assert.True(employee.EmployeeId > 0); Assert.Equal("JOIN" + token.ToUpperInvariant() + "00001", employee.EmployeeCode);
         Assert.Equal(1, (await repository.ImportSelectedJoiningCandidatesAsync(selection,user)).AlreadyImported);
         Assert.Equal(1, await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM employees WHERE ClientId=@Client", new { Client = client }));
         Assert.Equal(location, await db.ExecuteScalarAsync<int>("SELECT WorkLocationId FROM employees WHERE Id=@Id", new { Id = employee.EmployeeId }));
@@ -148,7 +157,9 @@ public sealed class RecruitmentJoiningTests
         Assert.NotNull(acceptedBeforeImport.Row); Assert.Empty(acceptedBeforeImport.Error);
         var simpleImport = await repository.ImportSelectedJoiningCandidatesAsync(simpleSelection, user);
         Assert.Equal(1, simpleImport.Imported); Assert.Equal(1, simpleImport.Review);
-        var simpleEmployeeId = Assert.Single(simpleImport.Items, row => row.Status == "Imported").EmployeeId;
+        var simpleEmployee = Assert.Single(simpleImport.Items, row => row.Status == "Imported");
+        Assert.Equal("JOIN" + token.ToUpperInvariant() + "00002", simpleEmployee.EmployeeCode);
+        var simpleEmployeeId = simpleEmployee.EmployeeId;
         Assert.True(await db.ExecuteScalarAsync<bool>("SELECT PortalAccess FROM employees WHERE Id=@Id", new { Id = simpleEmployeeId }));
         Assert.Equal("", await db.ExecuteScalarAsync<string>("SELECT SalaryStructureId FROM employees WHERE Id=@Id", new { Id = simpleEmployeeId }));
         Assert.Equal("Pending", await db.ExecuteScalarAsync<string>("SELECT Status FROM recruitment_candidate_checklist_items WHERE ApplicationId=@Id", new { Id = simple.Application }));

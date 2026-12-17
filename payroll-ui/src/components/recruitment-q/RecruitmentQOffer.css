@@ -193,3 +193,31 @@
   .recruitment-q-offer-review-card { grid-template-columns: auto minmax(0, 1fr); }
   .recruitment-q-offer-review-card > .ant-btn { grid-column: 1 / -1; justify-self: start; }
 }
+.recruitment-q-offer-template-trigger.ant-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  inline-size: min(14rem, 75vw);
+  min-inline-size: 0;
+  overflow: hidden;
+}
+.recruitment-q-offer-template-trigger .ant-btn-icon { flex: none; line-height: 1; }
+.recruitment-q-offer-template-trigger.ant-btn > .recruitment-q-offer-template-content {
+  display: grid;
+  flex: 1;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: .5rem;
+  min-inline-size: 0;
+  text-align: start;
+}
+.recruitment-q-offer-template-content .anticon { font-size: .8em; line-height: 1; }
+.recruitment-q-offer-template-content > .recruitment-q-offer-template-label {
+  display: block;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.recruitment-q-offer-template-menu .ant-dropdown-menu { max-inline-size: min(26rem, 85vw); }
+.recruitment-q-offer-template-menu .ant-dropdown-menu-title-content { white-space: normal; overflow-wrap: anywhere; }

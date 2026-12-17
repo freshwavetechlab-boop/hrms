@@ -172,9 +172,8 @@ public partial class EmployeeRepository
         }
         if (prefix.Length > 40 || prefix.Any(char.IsControl) || prefix.Any(char.IsWhiteSpace))
             throw new InvalidOperationException("Enter an employee code prefix up to 40 characters, without spaces or control characters.");
-        var suffixes = prefix.Length == 0 ? [] : reserved.Where(code => code.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-            .Select(code => code[prefix.Length..]).Where(suffix => Regex.IsMatch(suffix, @"^\d+$")).ToArray();
-        var next = suffixes.Select(suffix => BigInteger.Parse(suffix, CultureInfo.InvariantCulture)).DefaultIfEmpty(BigInteger.Zero).Max() + 1;
+        var suffixes = EmployeeCodeSuffixes(prefix, reserved);
+        var next = NextEmployeeCodeSuffix(suffixes);
         var widths = suffixes.GroupBy(suffix => suffix.Length).OrderByDescending(group => group.Count()).ThenByDescending(group => group.Key).ToArray();
         var width = widths.FirstOrDefault()?.Key ?? 4;
         var result = new List<EmployeeRosterCodeResolution>();
@@ -189,11 +188,25 @@ public partial class EmployeeRepository
             }
             if (prefix.Length == 0 || !row.CanGenerateEmployeeCode || row.MatchedEmployeeId.HasValue
                 || row.CandidateEmployees?.Count > 0 || row.CodeSuggestions?.Count > 0) continue;
-            string code;
-            do { code = prefix + (next++).ToString(CultureInfo.InvariantCulture).PadLeft(width, '0'); } while (reserved.Contains(code));
-            if (code.Length > 50) throw new InvalidOperationException("The generated employee code exceeds 50 characters. Review the prefix.");
-            reserved.Add(code); result.Add(new(row.Sheet, row.RowNumber, code, "Generated"));
+            var code = ReserveEmployeeCode(prefix, width, reserved, ref next);
+            result.Add(new(row.Sheet, row.RowNumber, code, "Generated"));
         }
         return result;
+    }
+
+    private static string[] EmployeeCodeSuffixes(string prefix, IEnumerable<string> codes) => prefix.Length == 0 ? [] : codes
+        .Where(code => code.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+        .Select(code => code[prefix.Length..]).Where(suffix => Regex.IsMatch(suffix, @"^[0-9]+$")).ToArray();
+
+    private static BigInteger NextEmployeeCodeSuffix(IEnumerable<string> suffixes) => suffixes
+        .Select(suffix => BigInteger.Parse(suffix, CultureInfo.InvariantCulture)).DefaultIfEmpty(BigInteger.Zero).Max() + 1;
+
+    private static string ReserveEmployeeCode(string prefix, int width, HashSet<string> reserved, ref BigInteger next)
+    {
+        string code;
+        do { code = prefix + (next++).ToString(CultureInfo.InvariantCulture).PadLeft(width, '0'); } while (reserved.Contains(code));
+        if (code.Length > 50) throw new InvalidOperationException("The generated employee code exceeds 50 characters. Review the prefix.");
+        reserved.Add(code);
+        return code;
     }
 }

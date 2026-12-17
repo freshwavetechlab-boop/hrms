@@ -159,7 +159,7 @@ public sealed partial class RecruitmentDocumentRepository
                     throw new InvalidOperationException("The recorded CTC differs from the verified offer. Release the corrected offer before importing.");
                 values["annualCtc"] = pay.Amount.ToString(CultureInfo.InvariantCulture);
                 var current = await EmployeeRepository.ReadExcelPayrollIdentitySnapshotAsync(db, transaction, clientId);
-                await LinkReleasedEmployeeAsync(db, transaction, row, values, issuedValues, location, current, user, row.OfferNumber, locations.Select(item => item.Id).ToHashSet(), importReleasedForEss);
+                await LinkReleasedEmployeeAsync(db, transaction, row, values, issuedValues, location, current, user, row.OfferNumber, locations.Select(item => item.Id).ToHashSet(), client.Code, importReleasedForEss);
                 item.EmployeeId = row.EmployeeId;
                 item.EmployeeCode = await db.ExecuteScalarAsync<string>("SELECT EmployeeCode FROM employees WHERE Id=@Id AND ClientId=@ClientId", new { Id = row.EmployeeId, ClientId = clientId }, transaction) ?? "";
                 item.Status = "Imported"; item.Message = "Candidate imported into Employee Master.";

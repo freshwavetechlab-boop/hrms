@@ -6,7 +6,7 @@ using Payroll.API.Models;
 namespace Payroll.API.Repositories;
 
 public sealed record BulkEmployeeDeletePreviewRequest(int ClientId, int[] EmployeeIds);
-public sealed record BulkEmployeeDeleteConfirmRequest(int ClientId, string ReviewToken);
+public sealed record BulkEmployeeDeleteConfirmRequest(int ClientId, string ReviewToken, bool Permanent = false);
 public sealed record BulkEmployeeDeleteRow(int EmployeeId, string EmployeeCode, string EmployeeName, IReadOnlyList<string> Links, bool CanDelete);
 public sealed record BulkEmployeeDeleteResult(IReadOnlyList<int> DeletedEmployeeIds, IReadOnlyList<BulkEmployeeDeleteRow> BlockedEmployees);
 
@@ -31,7 +31,7 @@ public partial class EmployeeRepository
         await db.OpenAsync(token);
         await using var tx = await db.BeginTransactionAsync(IsolationLevel.RepeatableRead, isReadOnly: true, token);
         var selected = await ReadDeletionSelectionAsync(db, tx, request.ClientId, ids, lockRows: false, token);
-        var rows = BuildBulkDeleteRows(ids, selected, includeInactive: false);
+        var rows = BuildBulkDeleteRows(ids, selected);
         var eligible = rows.Where(row => row.CanDelete).Select(row =>
         {
             var employee = selected.Employees[row.EmployeeId];
@@ -49,27 +49,27 @@ public partial class EmployeeRepository
     {
         await using var db = Connection();
         await db.OpenAsync(token);
-        // Lock selected rows and read dependencies in the same transaction as the
-        // employee update. The serializable read also protects new matching links.
+        // Recheck dependencies and remove owned records in the same transaction.
         await using var tx = await db.BeginTransactionAsync(IsolationLevel.Serializable, token);
         var selected = await ReadDeletionSelectionAsync(db, tx, clientId, employeeIds, lockRows: true, token);
-        var rows = BuildBulkDeleteRows(employeeIds, selected, includeInactive: review is null, review);
+        var rows = BuildBulkDeleteRows(employeeIds, selected, review);
         var eligibleIds = rows.Where(row => row.CanDelete).Select(row => row.EmployeeId).ToArray();
-        var activeIds = eligibleIds.Where(id => selected.Employees[id].IsActive).ToArray();
-        if (activeIds.Length > 0)
+        if (eligibleIds.Length > 0)
         {
+            foreach (var owned in selected.Owned)
+                await db.ExecuteAsync(new CommandDefinition($"DELETE FROM {EmployeeDeleteIdentifier(owned.Table)} WHERE {EmployeeDeleteIdentifier(owned.Column)} IN @EmployeeIds",
+                    new { EmployeeIds = eligibleIds }, tx, cancellationToken: token));
             var count = await db.ExecuteAsync(new CommandDefinition("""
-                UPDATE employees SET IsActive=FALSE
-                WHERE Id IN @EmployeeIds AND (@ClientId IS NULL OR ClientId=@ClientId) AND IsActive=TRUE
-                """, new { EmployeeIds = activeIds, ClientId = clientId }, tx, cancellationToken: token));
-            if (count != activeIds.Length)
+                DELETE FROM employees WHERE Id IN @EmployeeIds AND (@ClientId IS NULL OR ClientId=@ClientId)
+                """, new { EmployeeIds = eligibleIds, ClientId = clientId }, tx, cancellationToken: token));
+            if (count != eligibleIds.Length)
                 throw new DBConcurrencyException("The selection changed. Review the employees again.");
         }
         await tx.CommitAsync(token);
         return new(eligibleIds, rows.Where(row => !row.CanDelete).ToArray());
     }
 
-    private static async Task<(Dictionary<int, EmployeeDeleteSelection> Employees, Dictionary<int, string[]> Links)>
+    private static async Task<(Dictionary<int, EmployeeDeleteSelection> Employees, Dictionary<int, string[]> Links, EmployeeOwnedTable[] Owned)>
         ReadDeletionSelectionAsync(MySqlConnection db, MySqlTransaction tx, int? clientId, int[] employeeIds, bool lockRows, CancellationToken token)
     {
         var employees = (await db.QueryAsync<EmployeeDeleteSelection>(new CommandDefinition("""
@@ -78,26 +78,24 @@ public partial class EmployeeRepository
             ORDER BY Id
             """ + (lockRows ? " FOR UPDATE" : ""), new { EmployeeIds = employeeIds, ClientId = clientId }, tx, cancellationToken: token)))
             .ToDictionary(employee => employee.Id);
-        if (employees.Count == 0) return (employees, []);
-        await ApplyEmploymentStatusAsync(db, employees.Values, tx);
-        var (available, counts, _) = await ReadEmployeeDependenciesAsync(db, tx, employees.Keys.ToArray(), token);
+        if (employees.Count == 0) return (employees, [], []);
+        var (available, counts, _, owned) = await ReadEmployeeDependenciesAsync(db, tx, employees.Keys.ToArray(), token);
         var links = employees.Keys.ToDictionary(id => id, id =>
         {
             var byType = counts[id].ToDictionary(row => row.Key, row => row.Count);
             return available.Where(source => byType.ContainsKey(source.Key))
                 .Select(source => EmployeeDependencyLabel(source.Label, byType[source.Key])).ToArray();
         });
-        return (employees, links);
+        return (employees, links, owned);
     }
 
     private static BulkEmployeeDeleteRow[] BuildBulkDeleteRows(int[] ids,
-        (Dictionary<int, EmployeeDeleteSelection> Employees, Dictionary<int, string[]> Links) selection,
-        bool includeInactive, IReadOnlyDictionary<int, EmployeeDeleteReviewRow>? review = null) => ids.Select(id =>
+        (Dictionary<int, EmployeeDeleteSelection> Employees, Dictionary<int, string[]> Links, EmployeeOwnedTable[] Owned) selection,
+        IReadOnlyDictionary<int, EmployeeDeleteReviewRow>? review = null) => ids.Select(id =>
     {
         if (!selection.Employees.TryGetValue(id, out var employee))
             return new BulkEmployeeDeleteRow(id, "", "", ["Employee no longer belongs to this client or was removed."], false);
         List<string> links = [.. selection.Links[id]];
-        if (!includeInactive && !employee.IsActive) links.Add(BulkExitReason);
         if (review is not null && review.TryGetValue(id, out var prior) &&
             (prior.EmployeeCode != employee.EmployeeCode || prior.UpdatedAt != employee.UpdatedAt))
             links.Add("Employee changed after review. Refresh the selection to review again.");

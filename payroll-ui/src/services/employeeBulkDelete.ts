@@ -28,7 +28,7 @@ export function previewBulkEmployeeDelete(clientId: number, employeeIds: number[
 }
 
 export function applyBulkEmployeeDelete(clientId: number, reviewToken: string) {
-  const body = { clientId, reviewToken }
+  const body = { clientId, reviewToken, permanent: true }
   return postJson<typeof body, BulkEmployeeDeleteResult | null>(path, body, null,
     { loader: false, toast: false, timeoutMs: 120000 })
 }

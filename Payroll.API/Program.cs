@@ -4911,11 +4911,29 @@ app.MapPost("/api/clients", async (OrganizationRepository repository, Client cli
         }
     }
     client.Name = client.Name.Trim();
-    var id = await repository.SaveClientAsync(client);
-    return Results.Ok(new { id });
+    try { return Results.Ok(new { id = await repository.SaveClientAsync(client) }); }
+    catch (OrganizationRepository.ClientCodeValidationException ex) { return Results.BadRequest(new { error = ex.Message }); }
 })
 .WithName("SaveClient")
 .WithOpenApi();
+
+app.MapGet("/api/clients/{clientId:int}/cleanup-preview", async (OrganizationRepository repository, int clientId, HttpContext context) =>
+{
+    if (!HasPermission(context, "settings.manage") || !SelectedClientAccess.IsUnrestrictedAdministrator(CurrentUser(context))) return Results.StatusCode(403);
+    var preview = await repository.PreviewClientCleanupAsync(clientId);
+    return preview is null ? Results.NotFound() : Results.Ok(preview);
+});
+
+app.MapPost("/api/clients/{clientId:int}/cleanup", async (OrganizationRepository repository, int clientId, ClientCleanupRequest request, HttpContext context) =>
+{
+    if (!HasPermission(context, "settings.manage") || !SelectedClientAccess.IsUnrestrictedAdministrator(CurrentUser(context))) return Results.StatusCode(403);
+    try { return await repository.ApplyClientCleanupAsync(clientId, request) ? Results.Ok(new { success = true }) : Results.NotFound(); }
+    catch (InvalidOperationException ex) { return Results.Conflict(new { error = ex.Message }); }
+    catch (MySqlConnector.MySqlException ex) when (ex.Number is 1205 or 1213 or 1451)
+    {
+        return Results.Conflict(new { error = "Client data changed or still has linked records. Refresh the review and try again." });
+    }
+});
 
 app.MapGet("/api/clients/import-template", async (OrganizationRepository repository) =>
     Results.File(await repository.BuildClientImportTemplateAsync(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "client-import-template.xlsx"))
@@ -5253,13 +5271,21 @@ app.MapPost("/api/employees/mark-resigned", async (EmployeeRepository repository
     catch (InvalidOperationException issue) { return Results.BadRequest(new { error = issue.Message }); }
 }).WithName("BulkMarkEmployeesResigned");
 
-app.MapDelete("/api/employees/{id:int}", async (EmployeeRepository repository, int id, HttpContext context) =>
+app.MapDelete("/api/employees/{id:int}", async (EmployeeRepository repository, int id, bool? permanent, HttpContext context) =>
 {
     if (!HasPermission(context, "employees.manage")) return Results.StatusCode(StatusCodes.Status403Forbidden);
     var clientId = await repository.GetClientIdAsync(id);
     if (!clientId.HasValue || !CanAccessClient(context, clientId.Value)) return Results.StatusCode(StatusCodes.Status403Forbidden);
-    var (ok, error) = await repository.DeleteAsync(id, clientId.Value, context.RequestAborted);
-    return ok ? Results.NoContent() : Results.BadRequest(new { error });
+    if (permanent != true) return Results.BadRequest(new { error = "Open the current employee review to confirm permanent deletion." });
+    try
+    {
+        var (ok, error) = await repository.DeleteAsync(id, clientId.Value, context.RequestAborted);
+        return ok ? Results.NoContent() : Results.BadRequest(new { error });
+    }
+    catch (System.Data.DBConcurrencyException)
+    { return Results.Conflict(new { error = "Employee records changed. Refresh the deletion review." }); }
+    catch (MySqlConnector.MySqlException ex) when (ex.Number is 1205 or 1213 or 1451)
+    { return Results.Conflict(new { error = "Employee records changed or are still linked. Refresh the deletion review." }); }
 })
 .WithName("DeleteEmployee")
 .WithOpenApi();
