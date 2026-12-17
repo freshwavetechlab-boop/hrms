@@ -18,11 +18,19 @@ public static class PayRunEmployeeRecalculationEndpoints
             catch (InvalidOperationException error) { return Results.BadRequest(new { error = error.Message }); }
             catch (MySqlConnector.MySqlException) { return Results.Json(new { error = "Employee recalculation could not be confirmed. Refresh the run before retrying; no automatic retry is performed." }, statusCode: 503); }
         });
-        routes.MapGet("/recalculation-preview", async (int runId, int employeeId, PayRunRepository repository, HttpContext context) =>
+        routes.MapGet("/recalculation-preview", async (int runId, int employeeId, bool? forAdjustment, PayRunRepository repository, HttpContext context) =>
         {
             var run = await repository.GetAsync(runId); if (run is null) return Results.NotFound();
             if (!CanUse(context, run.ClientId)) return Results.StatusCode(403);
-            var preview = await repository.PreviewEmployeeRecalculationAsync(runId, employeeId);
+            var preview = await repository.PreviewEmployeeRecalculationAsync(runId, employeeId, forAdjustment: forAdjustment == true);
+            return preview is null ? Results.NotFound() : Results.Ok(preview);
+        }).WithMetadata(new CalculationOnlyPayrollReview());
+        routes.MapPost("/recalculation-preview", async (int runId, int employeeId, PayRunEmployeeAdjustmentInput adjustment,
+            PayRunRepository repository, HttpContext context) =>
+        {
+            var run = await repository.GetAsync(runId); if (run is null) return Results.NotFound();
+            if (!CanUse(context, run.ClientId)) return Results.StatusCode(403);
+            var preview = await repository.PreviewEmployeeRecalculationAsync(runId, employeeId, adjustment);
             return preview is null ? Results.NotFound() : Results.Ok(preview);
         }).WithMetadata(new CalculationOnlyPayrollReview());
         routes.MapPost("/recalculate", async (int runId, int employeeId, RecalculatePayRunEmployeeRequest request, PayRunRepository repository, HttpContext context) =>

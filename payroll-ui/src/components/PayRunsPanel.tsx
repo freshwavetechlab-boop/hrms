@@ -1120,7 +1120,7 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
           metrics={[
             { label: 'Employees', kind: 'employees', value: showUnknownMetrics ? '—' : String(run ? run.employeeCount : allCalculated ? payrollProgress.total : includedCount), unavailable: showUnknownMetrics,
               hint: run ? `Saved run #${run.id}` : showUnknownMetrics ? undefined : allCalculated ? 'Payroll calculated' : 'Selected for this cycle' },
-            { label: 'Gross pay', kind: 'gross', value: run?.employees.length ? money(run.employees.filter(row => !row.isSkipped).reduce((sum, row) => sum + row.grossPay, 0)) : showUnknownMetrics ? '—' : 'Not calculated', unavailable: !run?.employees.length },
+            { label: 'Gross pay', kind: 'gross', value: run?.employees.length ? money(run.employees.filter(row => !row.isSkipped).reduce((sum, row) => sum + row.grossPay + row.oneTimeEarnings, 0)) : showUnknownMetrics ? '—' : 'Not calculated', unavailable: !run?.employees.length },
             { label: 'Net payable', kind: 'net', value: run?.employees.length ? money(run.netPay) : showUnknownMetrics ? '—' : 'Not calculated', unavailable: !run?.employees.length },
           ]}>
           <div className="regular-cycle-facts"><h3>Cycle details</h3><dl><div><dt>Salary divisor</dt><dd>{showUnknownMetrics ? '—' : !run && differentDivisors.length > 1 ? `${differentDivisors.join(', ')} days by employee` : `${run ? run.totalWorkingDays : derivedWorkingDays} days`} {!showUnknownMetrics && <small>Automatic</small>}</dd></div><div><dt>{run ? 'Saved run' : 'Attendance policy'}</dt><dd>{run ? run.runName || run.runCode : selectedPolicyLabel || (policyLoading ? 'Checking policy…' : 'Not selected')}</dd></div><div><dt>{run ? 'Employee scope' : 'Location'}</dt><dd>{run ? `${run.employeeCount} saved employees` : locationOptions.find(option => option.value === selectedPayrollLocationId)?.label || 'All locations'}</dd></div>{run && <div><dt>Run status</dt><dd>{run.status}</dd></div>}</dl><Button type="link" onClick={() => setRegularView('Run history')}>View saved runs →</Button></div>
@@ -1433,8 +1433,9 @@ export function PayRunReview(p: {
     })
   const employeeActions = changesAllowed ? (row: RunEmployee) => (
     <EmployeePayrollRecalculation key={`${selected.id}:${row.employeeId}:${row.detailsJson}`} run={selected} employee={row} disabled={p.busy} onChanged={changesAllowed}
-      renderTrigger={(recalculate, recalculateDisabled) => <DraftPayrollAdjustments run={selected} employee={row} disabled={p.busy} onChanged={changesAllowed}
+      renderTrigger={(recalculate, recalculateDisabled, addAdjustment) => <DraftPayrollAdjustments run={selected} employee={row} disabled={p.busy} onChanged={changesAllowed}
         renderTrigger={(editAmounts, amountsDisabled) => <Dropdown trigger={['click']} menu={{ items: [
+          ...(selected.runType === 'Regular' ? [{ key: 'adjustment', label: 'Add extra pay or recovery', disabled: recalculateDisabled, onClick: addAdjustment }] : []),
           { key: 'recalculate', label: 'Recalculate from saved inputs', disabled: recalculateDisabled, onClick: recalculate },
           { key: 'amounts', label: 'Edit one-time amounts', disabled: amountsDisabled, onClick: editAmounts },
         ] }}><Button size="small" disabled={recalculateDisabled && amountsDisabled}>Correct pay <DownOutlined /></Button></Dropdown>} />}

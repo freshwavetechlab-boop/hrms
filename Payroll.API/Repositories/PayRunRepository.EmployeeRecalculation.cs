@@ -11,9 +11,8 @@ namespace Payroll.API.Repositories;
 
 public partial class PayRunRepository
 {
-    // This path intentionally accepts no days, component amounts, CTC or template
-    // overrides. It re-reads the real dated native inputs under one transaction.
-    // The old manual editor remains unchanged and retains its frozen-policy guard.
+    // Re-read dated native inputs. A component adjustment is a separate
+    // one-time entry on this Draft, with no override to recurring inputs.
     private sealed class EmployeeRecalculationState
     {
         public required PayRun Run { get; init; }
@@ -25,6 +24,8 @@ public partial class PayRunRepository
         public string SetupJson { get; set; } = "";
         public PayrollComponent? PeriodBonus { get; set; }
         public List<PayrollAdjustment> Adjustments { get; set; } = [];
+        public PayrollAdjustment? NewAdjustment { get; set; }
+        public List<PayRunEmployeeAdjustmentComponent> AdjustmentComponents { get; set; } = [];
         public List<object> TaxInputs { get; set; } = [];
         public List<string> Blockers { get; } = [];
         public string OldTaxJson { get; set; } = "";
@@ -121,23 +122,25 @@ public partial class PayRunRepository
     {
         var preview = new PayRunEmployeeRecalculationPreview { PayRunId = state.Run.Id, ClientId = state.Run.ClientId, PayPeriod = state.Run.PayPeriod,
             Status = state.Run.Status, EmployeeId = employeeId, EmployeeCode = state.Before?.EmployeeCode ?? "", EmployeeName = state.Before?.EmployeeName ?? "",
-            Before = state.Before is null ? null : RecalculationTotals(state.Before), After = state.After is null ? null : RecalculationTotals(state.After), Blockers = state.Blockers.ToList() };
+            Before = state.Before is null ? null : RecalculationTotals(state.Before), After = state.After is null ? null : RecalculationTotals(state.After),
+            Blockers = state.Blockers.ToList(), AdjustmentComponents = state.AdjustmentComponents };
         if (state.Before is not null && state.After is not null) preview.Changes = EmployeeRecalculationChanges(state.Before.DetailsJson, state.After.DetailsJson);
         preview.ExpectedFingerprint = RecalculationHash(new { Version = 1, state.Run, state.Cohort, state.Employee, state.Attendance, state.SetupJson,
-            state.Adjustments, state.TaxInputs, state.OldTaxJson, state.OldLinesJson, state.OldTracesJson, state.PolicyScopeJson,
+            state.Adjustments, state.NewAdjustment, state.TaxInputs, state.OldTaxJson, state.OldLinesJson, state.OldTracesJson, state.PolicyScopeJson,
             Policies = state.Employee is null ? null : new { state.Employee.PfPolicyPeriod, state.Employee.AttendancePolicySnapshot,
                 state.Employee.PayableOnlyAttendance, state.Employee.NamedInputs }, state.After, state.Blockers });
         preview.CanApply = state.Blockers.Count == 0 && state.After is not null;
         return preview;
     }
 
-    public async Task<PayRunEmployeeRecalculationPreview?> PreviewEmployeeRecalculationAsync(int runId, int employeeId)
+    public async Task<PayRunEmployeeRecalculationPreview?> PreviewEmployeeRecalculationAsync(int runId, int employeeId,
+        PayRunEmployeeAdjustmentInput? adjustment = null, bool forAdjustment = false)
     {
         await using var db = CreateConnection(); await db.OpenAsync();
         await using var tx = await db.BeginTransactionAsync(IsolationLevel.RepeatableRead, isReadOnly: true);
         var run = await db.QuerySingleOrDefaultAsync<PayRun>("SELECT * FROM payruns WHERE Id=@Id", new { Id = runId }, tx);
         if (run is null) return null;
-        var state = await ReadEmployeeRecalculationAsync(db, tx, run, employeeId);
+        var state = await ReadEmployeeRecalculationAsync(db, tx, run, employeeId, adjustment, forAdjustment || adjustment is not null);
         var preview = RecalculationPreview(state, employeeId); await tx.RollbackAsync(); return preview;
     }
 
@@ -150,7 +153,7 @@ public partial class PayRunRepository
         await using var tx = await db.BeginTransactionAsync(IsolationLevel.Serializable);
         var run = await db.QuerySingleOrDefaultAsync<PayRun>("SELECT * FROM payruns WHERE Id=@Id FOR UPDATE", new { Id = runId }, tx);
         if (run is null) return null;
-        var state = await ReadEmployeeRecalculationAsync(db, tx, run, employeeId);
+        var state = await ReadEmployeeRecalculationAsync(db, tx, run, employeeId, request.Adjustment, request.Adjustment is not null);
         var preview = RecalculationPreview(state, employeeId);
         if (!preview.CanApply) throw new InvalidOperationException(string.Join(" ", preview.Blockers));
         if (!string.Equals(preview.ExpectedFingerprint, request.ExpectedFingerprint, StringComparison.Ordinal))
@@ -165,6 +168,15 @@ public partial class PayRunRepository
         var saved = await CalculateEmployeeRecalculationAsync(db, tx, state, persistTax: true);
         if (saved.DetailsJson != state.After!.DetailsJson || saved.NetPay != state.After.NetPay || saved.PresentDays != state.After.PresentDays)
             throw new InvalidOperationException("The confirmed native calculation changed while saving; no replacement was committed.");
+        int? adjustmentId = null;
+        if (state.NewAdjustment is { } adjustment)
+        {
+            adjustment.Notes = request.Reason.Trim();
+            adjustmentId = await db.ExecuteScalarAsync<int>(@"
+INSERT INTO payrolladjustments (ClientId,EmployeeId,EmployeeName,EmployeeCode,ComponentId,ComponentCode,ComponentName,AdjustmentType,Amount,PayPeriod,PayRunType,ReasonCode,Notes,Taxable,Status,PayRunId)
+VALUES (@ClientId,@EmployeeId,@EmployeeName,@EmployeeCode,@ComponentId,@ComponentCode,@ComponentName,@AdjustmentType,@Amount,@PayPeriod,@PayRunType,@ReasonCode,@Notes,@Taxable,@Status,@PayRunId);
+SELECT LAST_INSERT_ID();", adjustment, tx);
+        }
         await SaveEmployeeAsync(db, tx, saved);
         if (saved.Id != originalId) throw new InvalidOperationException("Recalculation must update the original payroll employee row; no duplicate is accepted.");
         await db.ExecuteAsync("DELETE FROM payroll_calculation_traces WHERE PayRunId=@RunId AND EmployeeId=@EmployeeId", new { RunId = runId, EmployeeId = employeeId }, tx);
@@ -172,13 +184,14 @@ public partial class PayRunRepository
         await RefreshTotalsAsync(db, tx, runId); await WriteReconciliationResultsAsync(db, tx, runId); await EnsureReconciledAsync(db, tx, runId);
         await db.ExecuteAsync(@"INSERT INTO payrun_step_logs(PayRunId,EmployeeId,StepNumber,StepName,StartTime,EndTime,InputJson,OldValueJson,NewValueJson,OutputJson,Status,PerformedBy,MachineName)
 VALUES(@RunId,@EmployeeId,61,'Reviewed single employee recalculation',UTC_TIMESTAMP(),UTC_TIMESTAMP(),@Input,@Old,@New,@Output,'Success',@Actor,@Machine)",
-            new { RunId = runId, EmployeeId = employeeId, Input = JsonSerializer.Serialize(new { request.Reason, request.ExpectedFingerprint }),
+            new { RunId = runId, EmployeeId = employeeId, Input = JsonSerializer.Serialize(new { request.Reason, request.ExpectedFingerprint, AdjustmentId = adjustmentId, request.Adjustment }),
                 Old = archive, New = JsonSerializer.Serialize(saved), Output = JsonSerializer.Serialize(new { EmployeeCount = 1, OriginalEmployeeRowId = originalId, OtherEmployeesUnchanged = true }),
                 Actor = actor, Machine = Environment.MachineName }, tx);
         await tx.CommitAsync(); return await GetAsync(runId);
     }
 
-    private async Task<EmployeeRecalculationState> ReadEmployeeRecalculationAsync(MySqlConnection db, MySqlTransaction tx, PayRun run, int employeeId)
+    private async Task<EmployeeRecalculationState> ReadEmployeeRecalculationAsync(MySqlConnection db, MySqlTransaction tx, PayRun run, int employeeId,
+        PayRunEmployeeAdjustmentInput? adjustment, bool forAdjustment)
     {
         var cohort = (await db.QueryAsync<PayRunEmployee>("SELECT * FROM payrunemployees WHERE PayRunId=@Id ORDER BY EmployeeId", new { Id = run.Id }, tx)).ToList();
         var state = new EmployeeRecalculationState { Run = run, Cohort = cohort, Before = cohort.SingleOrDefault(row => row.EmployeeId == employeeId) };
@@ -201,7 +214,7 @@ VALUES(@RunId,@EmployeeId,61,'Reviewed single employee recalculation',UTC_TIMEST
             using (var stored = JsonDocument.Parse(state.Before!.DetailsJson))
             {
                 if (stored.RootElement.ValueKind != JsonValueKind.Array) throw new InvalidOperationException("The saved employee calculation details are invalid; no calculation was changed.");
-                if (stored.RootElement.EnumerateArray().Any(line => line.TryGetProperty("locationParts", out _)))
+                if (!forAdjustment && stored.RootElement.EnumerateArray().Any(line => line.TryGetProperty("locationParts", out _)))
                     throw new InvalidOperationException("This employee has protected location-part calculations requiring a separate reviewed correction. This action did not change their allocation evidence.");
             }
             var request = JsonSerializer.Deserialize<CreatePayRunRequest>(run.RequestJson, new JsonSerializerOptions { PropertyNameCaseInsensitive = true })
@@ -215,19 +228,30 @@ VALUES(@RunId,@EmployeeId,61,'Reviewed single employee recalculation',UTC_TIMEST
             if (!emptyLegacyRequest && (request.ClientId != run.ClientId || request.PayPeriod != run.PayPeriod)
                 || groupIds.Length == 0 && string.IsNullOrWhiteSpace(run.AttendancePolicyBatchId))
                 throw new InvalidOperationException("The saved payroll requires an exact client, month and explicit attendance-policy scope before this correction.");
-            var scopes = (await db.QueryAsync("SELECT g.id,g.policy_batch_id,g.attendance_cycle_start_day,g.attendance_cycle_end_day,g.attendance_mode FROM attendance_groups g JOIN attendance_group_employees m ON m.attendance_group_id=g.id WHERE m.employee_id=@EmployeeId AND g.client_id=@ClientId AND g.is_active=TRUE ORDER BY g.id", new { EmployeeId = employeeId, run.ClientId }, tx)).ToList();
-            if (scopes.Count == 0 || groupIds.Length > 0 && !groupIds.Contains((int)scopes[0].id)
-                || !string.IsNullOrWhiteSpace(run.AttendancePolicyBatchId) && (string?)scopes[0].policy_batch_id != run.AttendancePolicyBatchId)
+            var scopes = (await db.QueryAsync("SELECT g.id,CAST(g.policy_batch_id AS CHAR(64)) policy_batch_id,g.attendance_cycle_start_day,g.attendance_cycle_end_day,g.attendance_mode FROM attendance_groups g JOIN attendance_group_employees m ON m.attendance_group_id=g.id WHERE m.employee_id=@EmployeeId AND g.client_id=@ClientId AND g.is_active=TRUE ORDER BY g.id", new { EmployeeId = employeeId, run.ClientId }, tx)).ToList();
+            RequireStoredDefaultRegularScope(run, request);
+            var defaultScope = DefaultPayrollAttendanceScope.IsSelected(run.ClientId, run.AttendancePolicyBatchId);
+            if (defaultScope ? scopes.Count != 0 || !request.IncludedEmployeeIds.Contains(employeeId)
+                : scopes.Count == 0 || groupIds.Length > 0 && !groupIds.Contains((int)scopes[0].id)
+                    || !string.IsNullOrWhiteSpace(run.AttendancePolicyBatchId) && (string?)scopes[0].policy_batch_id != run.AttendancePolicyBatchId)
                 throw new InvalidOperationException("This employee's active attendance-policy scope differs from the saved payroll. Review the policy assignment before recalculating.");
             state.PolicyScopeJson = JsonSerializer.Serialize(scopes);
             var employee = await db.QuerySingleOrDefaultAsync<PayRunSourceEmployee>("SELECT e.*,c.Name ClientName,COALESCE(w.State,'') WorkState FROM employees e JOIN clients c ON c.Id=e.ClientId LEFT JOIN worklocations w ON w.Id=e.WorkLocationId WHERE e.Id=@EmployeeId AND e.ClientId=@ClientId AND "
-                + "c.IsActive=TRUE AND " + EmployeeEmploymentRules.EligibleInMonth("e", "@PayPeriod"), new { EmployeeId = employeeId, run.ClientId, run.PayPeriod }, tx)
+                + "c.IsActive=TRUE AND " + (defaultScope ? EmployeeEmploymentRules.EligibleInPolicyCycle("e", "@PayPeriod")
+                    : EmployeeEmploymentRules.EligibleInMonth("e", "@PayPeriod")), new { EmployeeId = employeeId, run.ClientId, run.PayPeriod }, tx)
                 ?? throw new InvalidOperationException("The payroll employee is unavailable or no longer eligible in this client and period.");
             state.Employee = employee;
             await LoadEmployeeTablesAsync(db, tx, [employee], run.PayPeriod);
-            if (employee.LocationParts is not null)
-                throw new InvalidOperationException("This employee has protected location allocations requiring a separate reviewed correction. This action did not change them.");
             state.SetupJson = ApplyStatutoryBonusSnapshot(await PayrollDataTableStore.GetSetupJsonAsync(db, tx, run.ClientId, run.PayPeriod), request.StatutoryBonusSnapshot);
+            var adjustmentComponents = ReadPayrollSetup(state.SetupJson).Components
+                .Where(component => component.Active && (component.Category is "Earning" or "Deduction")
+                    && component.Code.Length is > 0 and <= 50 && component.Name.Length is > 0 and <= 150
+                    && (component.StatutoryType is "" or "None"))
+                .OrderBy(component => component.Name, StringComparer.OrdinalIgnoreCase).ToArray();
+            state.AdjustmentComponents = adjustmentComponents.Select(component =>
+                new PayRunEmployeeAdjustmentComponent(component.Id, component.Code, component.Name, component.Category)).ToList();
+            if (!forAdjustment && employee.LocationParts is not null)
+                throw new InvalidOperationException("This employee has protected location allocations requiring a separate reviewed correction. This action did not change them.");
             state.PeriodBonus = ResolvePeriodBonus(request.BonusComponentId, run.RunType, state.SetupJson);
             state.Attendance = (await GetPayRunAttendanceAsync(db, tx, run.ClientId, run.PayPeriod, employeeId, usePolicyDivisor: true)).SingleOrDefault()
                 ?? throw new InvalidOperationException("Saved monthly or dated attendance is required. No present or payable days are inferred.");
@@ -258,6 +282,29 @@ VALUES(@RunId,@EmployeeId,61,'Reviewed single employee recalculation',UTC_TIMEST
             state.OldLinesJson = JsonSerializer.Serialize(await db.QueryAsync("SELECT * FROM payrunemployeelines WHERE PayRunId=@RunId AND EmployeeId=@EmployeeId ORDER BY Id", new { RunId = run.Id, EmployeeId = employeeId }, tx));
             state.OldTracesJson = JsonSerializer.Serialize(await db.QueryAsync("SELECT * FROM payroll_calculation_traces WHERE PayRunId=@RunId AND EmployeeId=@EmployeeId ORDER BY Id", new { RunId = run.Id, EmployeeId = employeeId }, tx));
             state.After = await CalculateEmployeeRecalculationAsync(db, tx, state, persistTax: false);
+            if (adjustment is not null)
+            {
+                if (RecalculationTotals(state.Before) != RecalculationTotals(state.After)
+                    || !NativeRecaptureJson.Equivalent(state.Before.DetailsJson, state.After.DetailsJson))
+                    throw new InvalidOperationException("Saved payroll inputs changed. Review and save a recalculation before adding this adjustment.");
+                var component = adjustmentComponents.SingleOrDefault(component => component.Id == adjustment.ComponentId)
+                    ?? throw new InvalidOperationException("Select an active earning or recovery component for this payroll.");
+                if (adjustment.Amount <= 0 || adjustment.Amount > 1_000_000_000m || decimal.Round(adjustment.Amount, 2) != adjustment.Amount)
+                    throw new InvalidOperationException("Enter a positive adjustment amount with up to two decimal places.");
+                state.NewAdjustment = new PayrollAdjustment
+                {
+                    ClientId = run.ClientId, EmployeeId = employeeId, EmployeeCode = state.Before.EmployeeCode, EmployeeName = state.Before.EmployeeName,
+                    ComponentId = int.TryParse(component.Id, out var id) ? id : 0, ComponentCode = component.Code, ComponentName = component.Name,
+                    AdjustmentType = component.Category, Amount = adjustment.Amount, PayPeriod = run.PayPeriod, PayRunType = run.RunType,
+                    ReasonCode = component.Category == "Deduction" ? "Recovery/Correction" : "Arrears",
+                    Taxable = component.Category == "Earning" && component.Taxable, Status = "Applied", PayRunId = run.Id
+                };
+                state.Adjustments.Add(state.NewAdjustment);
+                state.After = await CalculateEmployeeRecalculationAsync(db, tx, state, persistTax: false);
+                var totals = RecalculationTotals(state.After);
+                if (totals.Deductions > totals.Gross)
+                    throw new InvalidOperationException("This adjustment would make deductions exceed this employee's gross pay.");
+            }
             if (EmployeeRecalculationPolicyBinding(state.Before.DetailsJson) != EmployeeRecalculationPolicyBinding(state.After.DetailsJson))
                 throw new InvalidOperationException("The frozen dated policy or reviewed source-period attendance identity changed. Review that dated/source correction first; this action cannot replace its proof.");
         }

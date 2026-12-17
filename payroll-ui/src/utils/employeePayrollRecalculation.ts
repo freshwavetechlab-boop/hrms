@@ -1,11 +1,13 @@
 import type { PayRun, RunEmployee } from '../types/payroll'
 
 export type EmployeeRecalculationTotals = { gross: number; deductions: number; net: number; presentDays: number | null; payableDays: number }
+export type EmployeeAdjustmentComponent = { id: string; code: string; name: string; category: 'Earning' | 'Deduction' }
 export type EmployeeRecalculationPreview = {
   payRunId: number; clientId: number; payPeriod: string; employeeId: number; employeeCode: string; employeeName: string;
   status: string; expectedFingerprint: string; canApply: boolean; blockers: string[];
   before: EmployeeRecalculationTotals | null; after: EmployeeRecalculationTotals | null;
   changes: Array<{ code: string; name: string; category: string; before: number; after: number }>
+  adjustmentComponents?: EmployeeAdjustmentComponent[]
 }
 
 export function recalculationPreviewError(preview: EmployeeRecalculationPreview, run: Pick<PayRun, 'id' | 'clientId' | 'payPeriod' | 'status'>, employee: Pick<RunEmployee, 'employeeId'>): string {

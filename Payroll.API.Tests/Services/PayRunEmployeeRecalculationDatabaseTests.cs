@@ -19,7 +19,7 @@ public sealed class PayRunEmployeeRecalculationDatabaseTests : IAsyncLifetime
     {
         if (fixture is null) return;
         await using var db = await F.OpenAsync();
-        Assert.Equal(0, await db.ExecuteScalarAsync<int>("SELECT (SELECT COUNT(*) FROM clients WHERE Id=97972)+(SELECT COUNT(*) FROM employees WHERE ClientId=97972)+(SELECT COUNT(*) FROM salarycomponents WHERE Id=9797201)+(SELECT COUNT(*) FROM salarystructures WHERE Id=9797200)+(SELECT COUNT(*) FROM payruns WHERE ClientId=97972)"));
+        Assert.Equal(0, await db.ExecuteScalarAsync<int>("SELECT (SELECT COUNT(*) FROM clients WHERE Id=97972)+(SELECT COUNT(*) FROM employees WHERE ClientId=97972)+(SELECT COUNT(*) FROM salarycomponents WHERE Id IN(9797201,9797203,979720004000))+(SELECT COUNT(*) FROM salarystructures WHERE Id=9797200)+(SELECT COUNT(*) FROM payruns WHERE ClientId=97972)"));
         if (await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='workflowinstances'") > 0)
             Assert.Equal(0, await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM workflowinstances WHERE WorkflowId=97972"));
         F.Config["Payroll:PayableOnlyAttendanceEnabled"] = "true";
@@ -32,11 +32,13 @@ INSERT INTO employees(Id,ClientId,EmployeeCode,FirstName,LastName,DateOfJoining,
 (9797202,97972,'RECALC-TWO','Synthetic','Two','2026-01-01',240000,'9797200',JSON_OBJECT('9797201',20000),JSON_OBJECT(),JSON_OBJECT(),97972,FALSE,TRUE);
 INSERT INTO employeesalarycomponents(EmployeeId,ComponentId,Amount) VALUES(9797201,'9797201',10000),(9797202,'9797201',20000);
 INSERT INTO salarycomponents(Id,Code,Name,Category,ComponentRole,StatutoryType,CalculationType,ValueText,Formula,BaseComponent,ProRata,Taxable,Priority,PayType,Active)
-VALUES(9797201,'RECALC_BASIC','Basic','Earning','Other Earning','None','Manual / Variable','0','','',TRUE,TRUE,1,'Monthly',TRUE);
+VALUES(9797201,'RECALC_BASIC','Basic','Earning','Other Earning','None','Manual / Variable','0','','',TRUE,TRUE,1,'Monthly',TRUE),
+(9797203,'RECALC_EXTRA','Extra pay','Earning','Other Earning','None','Manual / Variable','0','','',FALSE,TRUE,2,'Monthly',TRUE),
+(979720004000,'RECALC_RECOVERY','Recovery','Deduction','Recovery','None','Manual / Variable','0','','',FALSE,FALSE,3,'Monthly',TRUE);
 INSERT INTO salarystructures(Id,ClientId,ClientRef,Name,AnnualCtc,Active) VALUES(9797200,97972,'97972','Synthetic correction template',240000,TRUE);
 INSERT INTO salarystructurelines(StructureId,ComponentId,ValueText,CalculationType,Formula,BaseComponent,ProRataOverride,RoundingMode,SortOrder) VALUES(9797200,9797201,'0','Manual / Variable','','','true','',1);
-INSERT INTO attendance_groups(id,client_id,name,policy_batch_id,attendance_mode,work_week,attendance_cycle_start_day,attendance_cycle_end_day,payroll_report_generation_day,is_active)
-VALUES(97972,97972,'Synthetic Monthly','synthetic-recalc-97972','Monthly','Sunday off',1,31,28,TRUE);
+INSERT INTO attendance_groups(id,client_id,name,policy_batch_id,attendance_mode,work_location_id,work_week,attendance_cycle_start_day,attendance_cycle_end_day,payroll_report_generation_day,is_active)
+VALUES(97972,97972,'Synthetic Monthly','synthetic-recalc-97972','Monthly',0,'Sunday off',1,31,28,TRUE);
 INSERT INTO attendance_group_employees(attendance_group_id,employee_id) VALUES(97972,9797201),(97972,9797202);
 INSERT INTO tax_client_settings(client_id,financial_year,enabled,project_monthly_tds,active) VALUES(97972,'2026-27',FALSE,FALSE,TRUE);
 INSERT INTO employee_monthly_attendance(client_id,employee_id,attendance_month,working_days,present_days,payable_days,lop_days,source_type,remarks) VALUES
@@ -60,7 +62,48 @@ DELETE FROM payrolladjustments WHERE ClientId=97972; DELETE FROM tax_client_sett
 DELETE FROM attendance_group_employees WHERE employee_id IN(9797201,9797202);DELETE FROM attendance_groups WHERE client_id=97972;
 DELETE FROM employee_monthly_attendance WHERE client_id=97972; DELETE FROM employeesalarycomponents WHERE EmployeeId IN(9797201,9797202);
 DELETE FROM employees WHERE ClientId=97972; DELETE FROM worklocations WHERE ClientId=97972; DELETE FROM clients WHERE Id=97972;
-DELETE FROM salarystructurelines WHERE StructureId=9797200; DELETE FROM salarystructures WHERE Id=9797200; DELETE FROM salarycomponents WHERE Id=9797201;");
+DELETE FROM salarystructurelines WHERE StructureId=9797200; DELETE FROM salarystructures WHERE Id=9797200; DELETE FROM salarycomponents WHERE Id IN(9797201,9797203,979720004000);");
+    }
+
+    [IsolatedFact]
+    public async Task Default_policy_draft_applies_component_earnings_and_recovery_only_to_reviewed_employee()
+    {
+        await using var db = await F.OpenAsync();
+        await db.ExecuteAsync("DELETE FROM attendance_group_employees WHERE employee_id IN(9797201,9797202)");
+        var run = await F.Runs.CreateAsync(new() { ClientId = Client, PayPeriod = "2026-10", PayDate = new(2026, 11, 1),
+            TotalWorkingDays = 30, AttendancePolicyBatchId = DefaultPayrollAttendanceScope.Key(Client), IncludedEmployeeIds = [One, Two] }, "Synthetic correction");
+        Assert.NotNull(run);
+        Assert.Equal("Draft", run!.Status);
+        var original = Assert.Single(run.Employees, row => row.EmployeeId == One);
+        var other = await SavedAsync(run.Id, Two);
+        var originalRun = await SavedAsync(run.Id);
+        var extra = new PayRunEmployeeAdjustmentInput("9797203", 1000m);
+        var preview = (await F.Runs.PreviewEmployeeRecalculationAsync(run.Id, One, extra))!;
+        Assert.True(preview.CanApply, string.Join(" ", preview.Blockers));
+        Assert.Equal(preview.Before!.Gross + 1000m, preview.After!.Gross);
+        Assert.Equal(original.NetPay + 1000m, preview.After.Net);
+        Assert.Null(preview.After.PresentDays);
+        Assert.Equal(originalRun, await SavedAsync(run.Id));
+        var request = new RecalculatePayRunEmployeeRequest(preview.ExpectedFingerprint, true, "Synthetic component adjustment", extra);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => F.Runs.RecalculateEmployeeAsync(run.Id, One,
+            request with { Adjustment = extra with { Amount = 1001m } }, "Synthetic correction"));
+        var withExtra = (await F.Runs.RecalculateEmployeeAsync(run.Id, One, request, "Synthetic correction"))!;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => F.Runs.RecalculateEmployeeAsync(run.Id, One, request, "Synthetic correction"));
+        Assert.Equal(run.Id, withExtra.Id);
+        Assert.Equal(run.PayrollCost + 1000m, withExtra.PayrollCost);
+        Assert.Equal(original.Id, Assert.Single(withExtra.Employees, row => row.EmployeeId == One).Id);
+        Assert.Equal(other, await SavedAsync(run.Id, Two));
+        var recovery = new PayRunEmployeeAdjustmentInput("979720004000", 200m);
+        preview = (await F.Runs.PreviewEmployeeRecalculationAsync(run.Id, One, recovery))!;
+        Assert.True(preview.CanApply, string.Join(" ", preview.Blockers));
+        Assert.Equal(preview.Before!.Gross, preview.After!.Gross);
+        Assert.Equal(200m, preview.After.Deductions - preview.Before.Deductions);
+        var final = (await F.Runs.RecalculateEmployeeAsync(run.Id, One, request with
+        { ExpectedFingerprint = preview.ExpectedFingerprint, Adjustment = recovery }, "Synthetic correction"))!;
+        Assert.Equal(withExtra.NetPay - 200m, final.NetPay);
+        Assert.Equal(other, await SavedAsync(run.Id, Two));
+        Assert.Equal(new[] { "RECALC_EXTRA", "RECALC_RECOVERY" }, await db.QueryAsync<string>(
+            "SELECT ComponentCode FROM payrolladjustments WHERE PayRunId=@Id AND EmployeeId=9797201 AND Status='Applied' ORDER BY Id", new { run.Id }));
     }
 
     private async Task<string> SavedAsync(int runId, int? employeeId = null)
