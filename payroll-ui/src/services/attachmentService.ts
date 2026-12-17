@@ -43,7 +43,8 @@ export const verifyEntityAttachment = (publicId: string) => postEmpty<EntityAtta
 export const rejectEntityAttachment = (publicId: string, reason: string) => postJson(`/api/attachments/${publicId}/reject`, { reason }, null as EntityAttachment | null, { successMessage: 'Attachment rejected.' })
 export const isWordResumeFile = (name: string) => /\.docx?$/i.test(name.trim())
 
-export const issueAttachmentTicket = (publicId: string, purpose: 'Preview' | 'Download') => postJson(`/api/attachments/${publicId}/access-ticket`, { purpose }, null as AttachmentAccessTicket | null, { toast: false })
+export const issueAttachmentTicket = (publicId: string, purpose: 'Preview' | 'Download', options?: ApiOptions) =>
+  postJson(`/api/attachments/${encodeURIComponent(publicId)}/access-ticket`, { purpose }, null as AttachmentAccessTicket | null, { toast: false, ...options })
 export const openAttachmentWithTicket = async (publicId: string, purpose: 'Preview' | 'Download') => {
   const previewWindow = purpose === 'Preview' ? window.open('', '_blank') : null
   if (previewWindow) previewWindow.opener = null

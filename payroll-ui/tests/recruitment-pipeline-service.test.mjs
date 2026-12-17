@@ -12,7 +12,7 @@ const code = ts.transpileModule(readFileSync(new URL('../src/services/recruitmen
 }).outputText
 new Function('exports', 'require', code)(service, path => {
   if (path === './apiClient') return api
-  if (path === './recruitmentJobVersions' || path === './publicCareerUrl') return {}
+  if (path === './recruitmentJobVersions' || path === './publicCareerUrl' || path === '../utils/requisitionAccess') return {}
   throw new Error(`Unexpected service dependency: ${path}`)
 })
 

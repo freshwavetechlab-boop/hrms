@@ -1,9 +1,9 @@
 import { useEffect, useEffectEvent, useState } from 'react'
 import { DownloadOutlined } from '@ant-design/icons'
 import { Alert, Button, Drawer, Space, Spin } from 'antd'
-import { apiRequest, getJsonResult } from '../services/apiClient'
+import { getJsonResult } from '../services/apiClient'
 import type { RecruitmentApplicationListRow, RecruitmentCandidateDetail } from '../types/payroll'
-import RecruitmentResumeFilePreview, { downloadRecruitmentResumeFile, isOriginalWordResume, readRecruitmentResumeFile, resumeDownloadLabel, type RecruitmentResumeFile } from './RecruitmentResumeFilePreview'
+import RecruitmentResumeFilePreview, { downloadRecruitmentResumeFile, isOriginalWordResume, loadRecruitmentResumeFile, resumeDownloadLabel, type RecruitmentResumeFile } from './RecruitmentResumeFilePreview'
 
 export type RecruitmentResumeReference = Pick<RecruitmentApplicationListRow, 'candidateId' | 'candidateName' | 'clientId' | 'resumeId' | 'resumeAttachmentPublicId'>
 type Props = { row: RecruitmentResumeReference; publicId?: string; onClose: () => void; className?: string }
@@ -26,8 +26,7 @@ export default function RecruitmentResumeDrawer({ row, publicId, onClose, classN
         if (!id) throw Error('The resume linked to this application is unavailable.')
       }
       if (!id) throw Error('No resume is linked to this application.')
-      const response = await apiRequest(`/api/attachments/${encodeURIComponent(id)}/content?download=false`, options)
-      const original = await readRecruitmentResumeFile(response, (row.candidateName.trim() || 'Candidate') + ' resume')
+      const original = await loadRecruitmentResumeFile(id, (row.candidateName.trim() || 'Candidate') + ' resume', controller.signal, row.clientId)
       if (controller.signal.aborted) return
       if (isOriginalWordResume(original)) {
         downloadRecruitmentResumeFile(original)

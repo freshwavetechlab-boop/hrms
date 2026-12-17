@@ -1,0 +1,147 @@
+.recruitment-q-ats-drawer .ant-drawer-header { flex-wrap: wrap; gap: 10px; }
+.recruitment-q-ats-drawer .ant-drawer-header-title { min-width: 0; flex: 1 1 250px; }
+.recruitment-q-ats-drawer .ant-drawer-title { min-width: 0; overflow-wrap: anywhere; }
+.recruitment-q-ats-drawer .ant-drawer-extra { margin-inline-start: auto; }
+.recruitment-q-ats-drawer .recruitment-q-editor-stack[hidden] { display: none; }
+.recruitment-q-ats-drawer.is-comparing .ant-drawer-header { padding: 12px 18px; }
+.recruitment-q-ats-drawer.is-comparing .ant-drawer-body { padding: 12px; }
+
+.recruitment-q-comparison {
+  display: grid;
+  grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 12px;
+  height: 100%;
+  min-height: 280px;
+  color: var(--q-ink);
+  overflow-wrap: anywhere;
+}
+.recruitment-q-comparison-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  min-height: 0;
+  padding: 12px;
+  overflow: auto;
+  border: 1px solid #fffe;
+  border-radius: 18px;
+  background: var(--q-editor-glass);
+  box-shadow: var(--q-editor-rim), var(--q-editor-shadow);
+}
+.recruitment-q-comparison header,
+.recruitment-q-comparison h2 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin: 0;
+}
+.recruitment-q-comparison-pane > header { flex-shrink: 0; min-height: 30px; }
+.recruitment-q-comparison h2 { font-size: .93rem; font-weight: 800; }
+.recruitment-q-comparison h2 .anticon { color: var(--q-accent); }
+.recruitment-q-comparison .ant-tag { margin: 0; }
+.recruitment-q-comparison .local-pdf-preview { flex: 1; min-height: 210px; }
+.recruitment-q-comparison .local-pdf-pages { max-height: none; }
+.recruitment-q-comparison .recruitment-resume-file-preview { overflow: auto; }
+.recruitment-q-comparison .recruitment-resume-file-preview:has(iframe) { flex: 1; display: flex; flex-direction: column; }
+.recruitment-q-comparison .recruitment-resume-file-preview iframe { flex: 1; height: auto; }
+
+.recruitment-q-comparison-evidence {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 9px;
+  min-height: 0;
+  overflow: auto;
+  padding-inline-end: 3px;
+  font-size: .82rem;
+}
+.recruitment-q-comparison-evidence p { margin: 0; color: var(--q-muted); line-height: 1.5; white-space: pre-wrap; }
+.recruitment-q-comparison-evidence summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  list-style: none;
+  cursor: pointer;
+  font-weight: 650;
+}
+.recruitment-q-comparison-evidence summary::-webkit-details-marker { display: none; }
+.recruitment-q-comparison-evidence summary:hover { color: var(--q-accent); }
+.recruitment-q-comparison-evidence summary:focus-visible { outline: 2px solid var(--q-accent); outline-offset: -2px; }
+.recruitment-q-comparison-evidence summary .anticon { color: var(--q-accent); font-size: 10px; }
+.recruitment-q-comparison-evidence details[open] > summary .anticon { transform: rotate(90deg); }
+.recruitment-q-comparison-notes, .recruitment-q-comparison-scores {
+  border: 1px solid #ded8ef;
+  border-radius: 12px;
+  background: #ffffffbd;
+  box-shadow: var(--q-editor-rim);
+}
+.recruitment-q-comparison-notes { background: var(--q-editor-control); }
+.recruitment-q-comparison-notes > summary { padding: 9px 12px; color: #4d3684; }
+.recruitment-q-comparison-notes p, .recruitment-q-comparison-scores p { padding: 0 12px 10px; font-size: .77rem; }
+.recruitment-q-comparison-scores > * { --score: #665c82; }
+.recruitment-q-comparison-scores > * + * { border-top: 1px solid #eae5f6; }
+.recruitment-q-comparison-evidence [data-score="high"] { --score: #117552; }
+.recruitment-q-comparison-evidence [data-score="medium"] { --score: #975509; }
+.recruitment-q-comparison-evidence [data-score="low"] { --score: #b22e4c; }
+.recruitment-q-comparison-scores > div, .recruitment-q-comparison-scores summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) 6em 10px;
+  gap: 9px;
+  padding: 7px 12px;
+  align-items: center;
+  font-size: .79rem;
+  font-weight: 650;
+}
+.recruitment-q-comparison-track {
+  height: 6px;
+  overflow: hidden;
+  border-radius: 6px;
+  background: #eae8f4;
+  box-shadow: inset 0 1px 2px #5143771f;
+}
+.recruitment-q-comparison-track > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(180deg, #ffffff50, transparent), var(--score);
+}
+.recruitment-q-comparison-scores strong {
+  padding: 3px 5px;
+  border-radius: 8px;
+  color: var(--score);
+  background: var(--q-liquid-badge-sheen), color-mix(in srgb, var(--score) 12%, #fff);
+  box-shadow: var(--q-liquid-badge-rim);
+  text-align: center;
+  font-size: .74rem;
+  font-variant-numeric: tabular-nums;
+}
+.recruitment-q-comparison-evidence article {
+  --match: #6851b5;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--match) 24%, white);
+  background: linear-gradient(155deg, #fff, color-mix(in srgb, var(--match) 6%, white));
+}
+.recruitment-q-comparison-evidence [data-match="Matched"] { --match: #147859; }
+.recruitment-q-comparison-evidence :is([data-match="Partial"], [data-match="NeedsReview"]) { --match: #925205; }
+.recruitment-q-comparison-evidence :is([data-match="NotMatched"], [data-match="Missing"], [data-match="InsufficientExperience"]) { --match: #b4344b; }
+.recruitment-q-comparison-evidence article header { justify-content: flex-end; margin-bottom: 5px; }
+.recruitment-q-comparison-evidence article header strong { margin-inline-end: auto; }
+.recruitment-q-comparison-evidence article summary { justify-content: start; color: var(--q-accent); font-size: .75rem; }
+.recruitment-q-comparison-evidence article details p { margin-top: 6px; }
+.recruitment-q-comparison-evidence article header span {
+  color: var(--score, var(--match));
+  background: color-mix(in srgb, var(--score, var(--match)) 10%, white);
+  padding: 2px 8px;
+  font-size: .72rem;
+  border-radius: 8px;
+  font-weight: 750;
+}
+@media (max-width: 720px) {
+  .recruitment-q-comparison { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 2fr) minmax(0, 3fr); min-height: 500px; }
+  .recruitment-q-comparison-pane { padding: 9px; }
+}

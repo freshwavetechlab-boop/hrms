@@ -199,13 +199,13 @@ export const getRecruitmentPipelineBoard = (positionId: number, jobPostingId?: n
   return getJson<RecruitmentPipelineBoard | null>(`${internalBase}/pipeline-board?${query}`, null)
 }
 
-export const getRecruitmentPipelineWorkspace = (clientId = 0, positionId = 0, jobPostingId = 0, workLocationId = 0) => {
+export const getRecruitmentPipelineWorkspace = (clientId = 0, positionId = 0, jobPostingId = 0, workLocationId = 0, options?: ApiOptions) => {
   const query = new URLSearchParams()
   if (clientId) query.set('clientId', String(clientId))
   if (positionId) query.set('positionId', String(positionId))
   if (jobPostingId) query.set('jobPostingId', String(jobPostingId))
   if (workLocationId) query.set('workLocationId', String(workLocationId))
-  return getJson<RecruitmentPipelineWorkspace>('/api/recruitment/pipeline-workspace' + (query.size ? `?${query}` : ''), { clientId, lanes: [], unassignedDemandCards: [] })
+  return getJson<RecruitmentPipelineWorkspace>('/api/recruitment/pipeline-workspace' + (query.size ? `?${query}` : ''), { clientId, lanes: [], unassignedDemandCards: [] }, options)
 }
 
 export const getRecruitmentApplicationTransitions = (applicationId: number) =>

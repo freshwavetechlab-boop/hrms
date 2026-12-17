@@ -50,10 +50,12 @@ export async function readRecruitmentResumeFile(response: Response, fallbackName
   return { blob, name: recovered && !name.endsWith('.recovered.txt') ? name.replace(/\.[^.]+$/, '') + '.recovered.txt' : name, format, recovered }
 }
 
-export async function loadRecruitmentResumeFile(publicId: string, fallbackName: string, signal?: AbortSignal) {
-  const ticket = await issueAttachmentTicket(publicId, 'Preview')
+export async function loadRecruitmentResumeFile(publicId: string, fallbackName: string, signal?: AbortSignal, clientId?: number) {
+  // The ticket route can read the shared server's original when this API has no local copy.
+  const options = { signal, loader: false, toast: false, headers: clientId ? { 'X-Client-Id': String(clientId) } : undefined }
+  const ticket = await issueAttachmentTicket(publicId, 'Preview', options)
   if (!ticket.ok || !ticket.data) throw Error(ticket.error || 'The original resume is unavailable.')
-  const response = await apiRequest(ticket.data.url, { signal, loader: false, toast: false })
+  const response = await apiRequest(ticket.data.url, options)
   return readRecruitmentResumeFile(response, fallbackName)
 }
 

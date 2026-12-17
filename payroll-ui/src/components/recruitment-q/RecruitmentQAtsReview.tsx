@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Alert, Button, Form, Input, InputNumber, Modal, Spin, Tag } from 'antd'
-import { ArrowRightOutlined, CheckOutlined, CloseOutlined, FileSearchOutlined, ReloadOutlined } from '@ant-design/icons'
+import { ArrowLeftOutlined, ArrowRightOutlined, CheckOutlined, CloseOutlined, FileSearchOutlined, ReloadOutlined, SplitCellsOutlined } from '@ant-design/icons'
 import { getJsonResult } from '../../services/apiClient'
 import { openAttachmentWithTicket } from '../../services/attachmentService'
 import { getApplicationEligibilityReview, overrideApplicationScore, saveApplicationEligibilityReview } from '../../services/recruitmentTalentService'
@@ -10,14 +10,19 @@ import RecruitmentAtsScoreDetails, { RecruitmentAtsAssessmentHeader } from '../R
 import RecruitmentEligibilityBadge from '../RecruitmentEligibilityBadge'
 import RecruitmentExperienceInput from '../RecruitmentExperienceInput'
 import RecruitmentQEditorDrawer from './RecruitmentQEditorDrawer'
+import RecruitmentQAtsComparison from './RecruitmentQAtsComparison'
 
 type Pending = { dirty: boolean; busy: boolean }
-type Assessment = { application: RecruitmentCandidateApplication; scores: RecruitmentApplicationScore[] }
+type Assessment = Pick<RecruitmentCandidateDetail, 'candidate' | 'resumes'> & {
+  application: RecruitmentCandidateApplication
+  scores: RecruitmentApplicationScore[]
+}
 type EvidenceUpdate = Pick<SaveEligibilityReview, 'decisions' | 'experienceChanged' | 'verifiedExperienceMonths' | 'experienceEvidence' | 'runAtsOnly'>
 type Props = {
   row: RecruitmentApplicationListRow
   mode: 'score' | 'review'
   canOverride: boolean
+  canPreviewResume: boolean
   onChanged: () => void | Promise<void>
   onClose: () => void
   onPendingChange?: (pending: Pending) => void
@@ -47,12 +52,13 @@ function currentAssessmentScore(scores: RecruitmentApplicationScore[], review?: 
   return scores.find(item => item.isCurrent && item.id === review?.scoreId) ?? scores.find(item => item.isCurrent)
 }
 
-export default function RecruitmentQAtsReview({ row, mode, canOverride, onChanged, onClose, onPendingChange, children }: Props) {
+export default function RecruitmentQAtsReview({ row, mode, canOverride, canPreviewResume, onChanged, onClose, onPendingChange, children }: Props) {
   const { id, candidateId, clientId } = row
   const [assessment, setAssessment] = useState<Assessment>()
   const [review, setReview] = useState<EligibilityReviewContext | null>(null)
   const [showOverride, setShowOverride] = useState(mode === 'score')
   const [historyOpen, setHistoryOpen] = useState(false)
+  const [comparing, setComparing] = useState(false)
   const [selectedItem, setSelectedItem] = useState<string>()
   const [skipped, setSkipped] = useState<string[]>([])
   const [experienceDraft, setExperienceDraft] = useState<{ months: number | null }>()
@@ -95,7 +101,7 @@ export default function RecruitmentQAtsReview({ row, mode, canOverride, onChange
       const scores = profile.data.scores.filter(item => item.applicationId === id)
       const context = confirmedReview?.applicationId === id ? confirmedReview
         : checklist?.ok && checklist.data?.applicationId === id ? checklist.data : null
-      setAssessment({ application, scores })
+      setAssessment({ application, scores, candidate: profile.data.candidate, resumes: profile.data.resumes })
       setReview(context)
       if (!context) setReviewError(checklist?.error || 'The eligibility checklist could not be loaded.')
       if (context) setConfirmBeforeRetry(false)
@@ -116,6 +122,7 @@ export default function RecruitmentQAtsReview({ row, mode, canOverride, onChange
   }, [load])
 
   const current = currentAssessmentScore(assessment?.scores ?? [], review)
+  const importedScore = !current && !row.atsOverridden ? row.importedAtsScore : null
   const currentScore = current?.overrideScore ?? current?.totalScore ?? null
   const score = manualScore === undefined ? currentScore : manualScore
   const stage = assessment?.application.currentStage || row.currentStage
@@ -279,22 +286,32 @@ export default function RecruitmentQAtsReview({ row, mode, canOverride, onChange
     </section>
   }
 
-  return <RecruitmentQEditorDrawer open width="min(1040px, 100vw)" eyebrow="Candidates / ATS" title={mode === 'review' ? 'Review ATS assessment' : 'ATS score and evidence'}
-    description={[row.candidateName, row.positionTitle].filter(Boolean).join(' · ')} className="recruitment-q-ats-drawer"
+  return <RecruitmentQEditorDrawer open width={comparing ? 'min(1500px, 100vw)' : 'min(1040px, 100vw)'}
+    eyebrow={comparing ? 'ATS comparison' : 'Candidates / ATS'}
+    title={comparing ? row.candidateName : mode === 'review' ? 'Review ATS assessment' : 'ATS score and evidence'}
+    description={(comparing ? [row.positionTitle, row.applicationCode, stage] : [row.candidateName, row.positionTitle]).filter(Boolean).join(' · ')}
+    className={comparing ? 'recruitment-q-ats-drawer is-comparing' : 'recruitment-q-ats-drawer'}
+    extra={assessment && <Button type={comparing ? 'default' : 'primary'} disabled={fieldsDisabled}
+      icon={comparing ? <ArrowLeftOutlined /> : <SplitCellsOutlined />} onClick={() => setComparing(value => !value)}>
+      {comparing ? 'Back to assessment' : 'View comparison'}
+    </Button>}
     onClose={close} closable={!busy} maskClosable={false} keyboard={!busy}
-    footer={<div className="recruitment-q-editor-footer"><Button onClick={close} disabled={Boolean(busy)}>Close</Button>
+    footer={!comparing && <div className="recruitment-q-editor-footer"><Button onClick={close} disabled={Boolean(busy)}>Close</Button>
       {showOverride && canEdit && <Button type="primary" loading={busy === 'score'} disabled={!overrideDirty || !validScore || fieldsDisabled || evidenceDirty}
         onClick={() => void saveScore()}>Save score override</Button>}
     </div>}>
     {dialogHolder}
-    <div className="recruitment-q-editor-stack">
+    {comparing && assessment && <RecruitmentQAtsComparison row={row} score={current} importedScore={importedScore}
+      application={assessment.application} candidate={assessment.candidate} resumes={assessment.resumes}
+      review={review} stale={checklistStale} canPreviewResume={canPreviewResume} />}
+    <div className="recruitment-q-editor-stack" hidden={comparing}>
       {assessment && (current
         ? <RecruitmentAtsAssessmentHeader score={current} application={assessment.application} compact>
           {current.overrideScore != null && <Tag>Calculated {scoreText(current.totalScore)} / 100</Tag>}
           {stage && <Tag>Pipeline step · {stage}</Tag>}
         </RecruitmentAtsAssessmentHeader>
         : <section className="recruitment-q-ats-metrics" aria-label="Current ATS assessment">
-          <div><span>ATS score</span><strong>{loading ? 'Loading…' : 'Pending'}</strong></div>
+          <div><span>{importedScore != null ? 'Imported ATS score' : 'ATS score'}</span><strong>{loading ? 'Loading…' : scoreText(importedScore)}</strong></div>
           <div><span>Eligibility</span><RecruitmentEligibilityBadge row={assessment.application} /></div>
           <div><span>Pipeline step</span><strong>{stage || '—'}</strong></div>
         </section>)}
@@ -313,7 +330,7 @@ export default function RecruitmentQAtsReview({ row, mode, canOverride, onChange
               message={checklistStale ? 'Checklist and current resume or job requirements differ.' : 'No current ATS score for this resume.'}
               description={review.resumeId ? 'Recalculate ATS before reviewing individual requirements.' : 'Attach a resume before running ATS.'} />}
             {review?.resumeId ? <div className="recruitment-q-ats-tools">
-              {review.attachmentPublicId && <Button icon={<FileSearchOutlined />} size="small"
+              {canPreviewResume && review.attachmentPublicId && <Button icon={<FileSearchOutlined />} size="small"
                 onClick={() => void openAttachmentWithTicket(review.attachmentPublicId!, 'Preview')}>View source resume</Button>}
               {canOverride && !locked && <Button icon={<ReloadOutlined />} size="small" loading={busy === 'recalculate'}
                 disabled={fieldsDisabled || evidenceDirty || confirmBeforeRetry} onClick={() => void saveEvidence({ runAtsOnly: true })}>Recalculate ATS</Button>}
@@ -349,12 +366,13 @@ export default function RecruitmentQAtsReview({ row, mode, canOverride, onChange
           </section>
           <div className="recruitment-q-editor-stack">
             <section className="recruitment-q-editor-section">
-              <header className="recruitment-q-ats-section-title"><h2>Proposed ATS score</h2>
+              <header className="recruitment-q-ats-section-title"><h2>{importedScore != null ? 'Imported ATS score' : 'Proposed ATS score'}</h2>
                 {!showOverride && canEdit && <Button size="small" onClick={() => setShowOverride(true)}>Manual override</Button>}</header>
               <div className="recruitment-q-ats-proposed-score" aria-live="polite">
-                <strong>{scoreText(current?.totalScore)}</strong>{current && <span>/ 100</span>}
+                <strong>{scoreText(current?.totalScore ?? importedScore)}</strong>{(current || importedScore != null) && <span>/ 100</span>}
                 {(busy === 'evidence' || busy === 'recalculate') && <Spin size="small" aria-label="Recalculating ATS" />}
               </div>
+              {importedScore != null && <p className="recruitment-q-editor-meta">This score came from the bulk candidate workbook.</p>}
               {showOverride && (canEdit || manualScore !== undefined || Boolean(reason.trim())) &&
                 <Form layout="vertical" disabled={fieldsDisabled || !canEdit} className="recruitment-q-editor-grid" onFinish={() => void saveScore()}>
                   <Form.Item label="Manual override score" required className="recruitment-q-editor-wide" htmlFor="recruitment-q-ats-override-score">

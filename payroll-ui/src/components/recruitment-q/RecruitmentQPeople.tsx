@@ -1,8 +1,10 @@
-import { Alert, Button, Dropdown, Form, Input, Modal, Pagination, Select, Spin, Tag, message } from 'antd'
+import { Alert, Button, Dropdown, Form, Input, Modal, Pagination, Popover, Select, Spin, Tag, message } from 'antd'
 import { ArrowLeftOutlined, CalendarOutlined, CheckCircleOutlined, ClockCircleOutlined, CloseCircleOutlined, DownloadOutlined, DownOutlined, EditOutlined, EllipsisOutlined,
-  FileExcelOutlined, FileSearchOutlined, FileTextOutlined, MailOutlined, PhoneOutlined, PlusOutlined, ReloadOutlined, StarOutlined, TeamOutlined, ThunderboltOutlined, UploadOutlined, VideoCameraOutlined } from '@ant-design/icons'
+  FileExcelOutlined, FileSearchOutlined, FileTextOutlined, InfoCircleOutlined, MailOutlined, MinusOutlined, PhoneOutlined, PlusOutlined, ReloadOutlined, SearchOutlined, StarOutlined, TeamOutlined, ThunderboltOutlined, UploadOutlined, VideoCameraOutlined } from '@ant-design/icons'
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react'
 import { useRecruitmentApplicationsPage } from '../../hooks/useRecruitmentApplicationsPage'
+import { useRecruitmentPipelineTimings } from '../../hooks/useRecruitmentPipelineTimings'
+import { useSessionPreference } from '../../hooks/useRecruitmentPreferences'
 import { getJsonResult } from '../../services/apiClient'
 import { isWordResumeFile, openAttachmentWithTicket } from '../../services/attachmentService'
 import { getApplicationDecisionOptions, recordApplicationDecision, type ApplicationDecisionOption } from '../../services/recruitmentApplicationDecisionService'
@@ -21,12 +23,14 @@ import { useAuthSession } from '../AuthGate'
 import RecruitmentEligibilityReviewButton from '../RecruitmentEligibilityReviewButton'
 import RecruitmentInterviewEditor from '../RecruitmentInterviewEditor'
 import OfferLetterPreview from '../OfferLetterPreview'
+import { RecruitmentCtcBadge } from '../RecruitmentOfferCtc'
 import RecruitmentQInterview from './RecruitmentQInterview'
 import RecruitmentQBulkCandidates from './RecruitmentQBulkCandidates'
 import RecruitmentQCandidateHiring, { prepareCandidateIntakeJob, saveCandidateReplacement, type CandidateHiring } from './RecruitmentQCandidateHiring'
 import RecruitmentQEditorDrawer from './RecruitmentQEditorDrawer'
 import RecruitmentQFilterLabel, { RecruitmentQMenuIcon, recruitmentQFilterOptions } from './RecruitmentQFilterLabel'
 import RecruitmentQJobSelect from './RecruitmentQJobSelect'
+import { PipelineSla } from './RecruitmentQPipelineSla'
 import { RecruitmentQOffer, RecruitmentQOfferCard, RecruitmentQOfferRelease } from './RecruitmentQOffer'
 import RecruitmentQProgressWater from './RecruitmentQProgressWater'
 import './RecruitmentQPeople.css'
@@ -90,6 +94,49 @@ function transitionLane(code: string, fallback = '') {
   return alternative === 'New' ? undefined : alternative
 }
 
+function availableStageMoves(row: Candidate): QuickMove[] | undefined {
+  return row.stageMoves?.map(option => ({ value: `transition:${option.id}`, transitionId: option.id,
+    label: option.actionLabel, stageName: option.stageName, requiresReason: option.requiresReason, pendingApproval: option.pendingApproval }))
+}
+
+function PipelineMove({ row, disabled, loadOptions, onChoose }: {
+  row: Candidate; disabled: boolean
+  loadOptions: () => Promise<{ options: QuickMove[]; error?: string }>; onChoose: (choice: QuickMove) => void
+}) {
+  const [fallback, setFallback] = useState<QuickMove[]>()
+  const [error, setError] = useState('')
+  const loading = useRef(false)
+  const options = availableStageMoves(row) ?? fallback
+  async function onOpenChange(open: boolean) {
+    if (!open || options || loading.current) return
+    loading.current = true
+    setError('')
+    try {
+      const result = await loadOptions()
+      if (result.error) setError(result.error)
+      else setFallback(result.options)
+    } catch {
+      setError('Could not load steps. Try again.')
+    } finally { loading.current = false }
+  }
+
+  return <Dropdown trigger={['hover', 'click']} placement="bottomLeft" overlayClassName="recruitment-q-move-menu"
+    mouseEnterDelay={0.08} mouseLeaveDelay={0.2} onOpenChange={onOpenChange} disabled={disabled}
+    menu={{
+      items: options?.length ? options.map(option => ({
+        key: option.value, disabled: option.pendingApproval,
+        label: (option.label || option.stageName) + (option.pendingApproval ? ' · Pending' : ''),
+      })) : [{ key: 'empty', disabled: true, label: error || (options ? 'No moves available' : 'Loading steps…') }],
+      onClick: ({ key }) => {
+        const choice = options?.find(option => option.value === key)
+        if (choice && !disabled) onChoose(choice)
+      },
+    }}>
+    <Button className="recruitment-q-step-button recruitment-q-press" size="small" disabled={disabled}
+      aria-label={`Move ${row.candidateName}, currently ${row.currentStage}`}><span>Move</span><DownOutlined /></Button>
+  </Dropdown>
+}
+
 function CandidateStepBadges({ row, canMove, disabled, loadOptions, onChoose }: {
   row: Candidate; canMove: boolean; disabled: boolean
   loadOptions: () => Promise<{ options: QuickMove[]; error?: string }>; onChoose: (choice: QuickMove) => void
@@ -98,8 +145,7 @@ function CandidateStepBadges({ row, canMove, disabled, loadOptions, onChoose }: 
   const [loading, setLoading] = useState(false)
   const [expanded, setExpanded] = useState(false)
   const lane = recruitmentQLane(row.currentStage, row.currentStatus)
-  const options = row.stageMoves?.map(option => ({ value: `transition:${option.id}`, transitionId: option.id,
-    label: option.actionLabel, stageName: option.stageName, requiresReason: option.requiresReason, pendingApproval: option.pendingApproval })) ?? fallback
+  const options = availableStageMoves(row) ?? fallback
   const labels = new Map<string, number>()
   for (const option of options ?? []) {
     const label = option.stageName || option.label
@@ -200,11 +246,42 @@ function candidateFacts(row: Candidate) {
   ] as const
 }
 
+function CandidateFacts({ row }: { row: Candidate }) {
+  return <dl>{candidateFacts(row).map(([label, detail]) => <div key={label}><dt>{label}</dt><dd>{detail === '' || detail == null ? '—' : detail}</dd></div>)}</dl>
+}
+
 function CandidateMoreDetails({ row }: { row: Candidate }) {
   const [expanded, setExpanded] = useState(false)
   return <details className="recruitment-q-candidate-details" onToggle={event => setExpanded(event.currentTarget.open)}><summary>More details</summary>
-    {expanded && <dl>{candidateFacts(row).map(([label, detail]) => <div key={label}><dt>{label}</dt><dd>{detail === '' || detail == null ? '—' : detail}</dd></div>)}</dl>}
+    {expanded && <CandidateFacts row={row} />}
   </details>
+}
+
+function PipelineBadges({ row }: { row: Candidate }) {
+  return <div className="recruitment-q-pipeline-badges">
+    {(row.currentCtc != null || row.expectedCtc != null) && <Popover trigger="click" placement="top" title="Annual CTC"
+      content={<div className="recruitment-q-pipeline-popover">
+        <span>Current <strong>{formatCtc(row.currentCtc) || '—'}</strong></span>
+        <span>Expected <strong>{formatCtc(row.expectedCtc) || '—'}</strong></span>
+      </div>}>
+      <button type="button" aria-label={`Annual CTC for ${row.candidateName}`}><RecruitmentCtcBadge>CTC</RecruitmentCtcBadge></button>
+    </Popover>}
+    {(row.candidateEmail || row.candidatePhone) && <Popover trigger="click" placement="top" title={row.candidateName}
+      content={<div className="recruitment-q-pipeline-popover">
+        {row.candidateEmail && <a href={`mailto:${row.candidateEmail}`}><MailOutlined /> {row.candidateEmail}</a>}
+        {row.candidatePhone && <a href={`tel:${row.candidatePhone}`}><PhoneOutlined /> {row.candidatePhone}</a>}
+      </div>}>
+      <button type="button" aria-label={`Contact ${row.candidateName}`}><Tag color="blue" icon={row.candidateEmail ? <MailOutlined /> : <PhoneOutlined />}>
+        {row.candidateEmail ? 'Email' : 'Phone'}
+      </Tag></button>
+    </Popover>}
+    <Popover trigger="click" placement="right" title={row.candidateName}
+      content={<div className="recruitment-q-candidate-details recruitment-q-pipeline-facts"><CandidateFacts row={row} /></div>}>
+      <button type="button" className="recruitment-q-pipeline-info" aria-label={`More details for ${row.candidateName}`} title="More details">
+        <InfoCircleOutlined />
+      </button>
+    </Popover>
+  </div>
 }
 
 function ScoreChip({ score, label, onClick }: { score?: number | null; label: string; onClick?: () => void }) {
@@ -256,6 +333,7 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
   const [sort, setSort] = useState('newest')
   const [jobTitle, setJobTitle] = useState('')
   const [page, setPage] = useState(1)
+  const [pipelineZoom, setPipelineZoom] = useSessionPreference(`recruitment.q:${user?.id}:${clientId}:pipeline-zoom`, 100)
   const [queuePage, setQueuePage] = useState(1)
   const [interviewTab, setInterviewTab] = useState<'waiting' | 'records' | 'selected'>('records')
   const [interviewStatus, setInterviewStatus] = useState('')
@@ -294,13 +372,14 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
   const includeFacets = page === 1 && !term && !stage && !jobTitle && sort === 'newest'
   // The initial read supplies filters. Paging and searching do not have to rebuild client-wide facets.
   const canReviewAts = Boolean(user?.permissions.some(permission => ['recruitment.manage', 'settings.manage'].includes(permission.toLowerCase())))
-  const includeStageMoves = view === 'candidates' && canReviewAts
+  const includeStageMoves = (view === 'candidates' && canReviewAts) || (view === 'pipeline' && canManagePipeline)
   const query = useMemo(() => candidateView && clientId > 0 ? { clientId, page, pageSize, positionId: positionId || undefined, includeFacets, includeStageMoves: includeStageMoves || undefined,
     includePipelineLayout: view === 'pipeline' || undefined,
     search: term || undefined, stage: stage || undefined, sort: view === 'candidates' ? sort : undefined,
     columnFilters: jobTitle && !positionId ? JSON.stringify({ positionTitle: [jobTitle] }) : undefined }
     : null, [candidateView, clientId, page, positionId, stage, term, sort, jobTitle, view, includeFacets, includeStageMoves])
   const applications = useRecruitmentApplicationsPage(query)
+  const timings = useRecruitmentPipelineTimings(view === 'pipeline' && canManagePipeline && applications.facets?.total ? clientId : 0, positionId, applications.revision)
   const pipelineScope = `${clientId}:${positionId}`
   const savedLegacyPipeline = legacyPipeline?.scope === pipelineScope ? legacyPipeline : undefined
   const needsLegacyLayout = view === 'pipeline' && !!applications.data && !applications.data.pipelineLayout && !applications.loading
@@ -572,14 +651,14 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
     ...(positionOptions.length ? [] : (facets?.filterOptions?.positionTitle ?? []).map(title => ({ value: title, title, location: 'All positions with this title' }))),
   ]
 
-  function stepButton(row: Candidate, wide = false, configuredStage?: RecruitmentApplicationsPipelineStage) {
+  function stepButton(row: Candidate) {
     const lane = recruitmentQLane(row.currentStage, row.currentStatus)
-    const name = configuredStage?.stageName || row.currentStage || lane
+    const name = row.currentStage || lane
     if (view === 'candidates') return <CandidateStepBadges key={`${row.id}:${row.currentStage}:${row.lastStageChangedAt}`} row={row}
       canMove={includeStageMoves && canMoveFrom(lane)} disabled={busy || Boolean(move) || applications.loading}
       loadOptions={() => loadOptions(row)} onChoose={choice => chooseInlineMove(row, choice)} />
-    return canManagePipeline && (configuredStage ? !configuredStage.isTerminal : canMoveFrom(lane))
-      ? <Button className={`recruitment-q-step-button recruitment-q-press ${wide ? 'wide' : ''}`} aria-label={`Move ${row.candidateName}, currently ${name}`}
+    return canManagePipeline && canMoveFrom(lane)
+      ? <Button className="recruitment-q-step-button recruitment-q-press" aria-label={`Move ${row.candidateName}, currently ${name}`}
         onClick={() => void openMove(row)} disabled={busy || Boolean(move)}><span>{name}</span><DownOutlined /></Button>
       : <span className={`recruitment-q-lane-chip ${laneStyles[lane]}`}>{name}</span>
   }
@@ -602,22 +681,25 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
       aria-label={`View resume for ${row.candidateName}`} title={iconOnly ? 'View resume' : undefined} onClick={() => showResume(row)}>{!iconOnly && 'View resume'}</Button> : null
   }
 
-  function candidateEditButton(row: Candidate) {
+  function candidateEditButton(row: Candidate, iconOnly = false) {
     return canReviewAts && !row.isInGlobalTalentPool && row.clientId === clientId ? <Button size="small" className="recruitment-q-record-edit"
-      icon={<EditOutlined />} disabled={busy} aria-label={`Edit candidate ${row.candidateName}`} onClick={() => setCandidateEdit(row)}>Edit</Button> : null
+      icon={<EditOutlined />} title={iconOnly ? 'Edit candidate' : undefined} disabled={busy} aria-label={`Edit candidate ${row.candidateName}`} onClick={() => setCandidateEdit(row)}>{!iconOnly && 'Edit'}</Button> : null
   }
 
   function atsScoreBadge(row: Candidate) {
-    if (row.importedAtsScore != null && row.atsScore === row.importedAtsScore && !row.atsOverridden)
+    const imported = row.importedAtsScore != null && row.atsScore === row.importedAtsScore && !row.atsOverridden
+    if (view !== 'pipeline' && imported)
       return <Tag title="Score supplied in the bulk candidate workbook">{row.importedAtsScore} · Imported</Tag>
-    const label = row.atsScore == null ? `View ATS assessment for ${row.candidateName}` : `ATS score ${Math.round(row.atsScore)} for ${row.candidateName}`
+    const label = row.atsScore == null ? `View ATS assessment for ${row.candidateName}` : `${imported ? 'Imported ' : ''}ATS score ${Math.round(row.atsScore)} for ${row.candidateName}`
     return <ScoreChip score={row.atsScore} label={label} onClick={() => setAtsReview({ row, mode: 'score' })} />
   }
 
-  function atsSuggestionBadge(row: Candidate) {
+  function atsSuggestionBadge(row: Candidate, compact = false) {
     const suggestion = scoreLabel(row)
     return suggestion ? <button type="button" className={`recruitment-q-score-suggestion recruitment-q-action-badge ${suggestion.tone}`}
-      aria-label={`${suggestion.text} ATS assessment for ${row.candidateName}`} onClick={() => setAtsReview({ row, mode: 'review' })}>{suggestion.text}</button> : '—'
+      title={suggestion.text} aria-label={`${suggestion.text} ATS assessment for ${row.candidateName}`} onClick={() => setAtsReview({ row, mode: 'review' })}>
+      {compact && suggestion.text.endsWith(' suggested') ? <>{suggestion.text.split(' ')[0]}<span> suggested</span></> : suggestion.text}
+    </button> : '—'
   }
 
   function candidateRow(row: Candidate) {
@@ -653,21 +735,32 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
   }
 
   function pipelineCard(row: Candidate, stage?: RecruitmentApplicationsPipelineStage, allowDrag = true) {
-    const canDrag = allowDrag && canManagePipeline && (stage ? !stage.isTerminal : canMoveFrom(recruitmentQLane(row.currentStage, row.currentStatus))) && !busy && !move
+    const terminal = stage?.isTerminal ?? !canMoveFrom(recruitmentQLane(row.currentStage, row.currentStatus))
+    const canDrag = allowDrag && canManagePipeline && !terminal && !busy && !move
+    const identity = positionId || jobTitle ? row.applicationCode : row.positionTitle
     return <article key={row.id} className={`recruitment-q-glass-strong recruitment-q-pipeline-card ${dragging === row.id ? 'dragging' : ''} ${landed === row.id ? 'landed' : ''}`}
       draggable={canDrag} onDragStart={event => { event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', String(row.id)); setDragging(row.id) }}
       onDragEnd={() => { setDragging(null); setDropLane(null) }}>
       <div className="recruitment-q-pipeline-card-title">
-        <button className="recruitment-q-person-name" type="button" disabled={busy} onClick={() => void viewCandidate(row)}>
-          <strong>{row.candidateName}</strong><span>{row.candidateEmail || row.positionTitle}</span>
+        <button className="recruitment-q-person-name" type="button" disabled={busy} title={row.candidateName} onClick={() => void viewCandidate(row)}>
+          <strong>{row.candidateName}</strong>
         </button>
-        <span className="recruitment-q-candidate-actions">{candidateEditButton(row)}{resumeButton(row, true)}{candidateActions(row)}</span>
+        {candidateActions(row)}
       </div>
-      <div className="recruitment-q-pipeline-score">{atsScoreBadge(row)} ATS
-        {scoreLabel(row) && atsSuggestionBadge(row)}
+      <div className="recruitment-q-pipeline-job" title={identity}>{identity || row.applicationCode}</div>
+      <div className="recruitment-q-pipeline-score">
+        <span>ATS {atsScoreBadge(row)}</span>
+        {row.atsScore != null && atsSuggestionBadge(row, true)}
       </div>
-      {stepButton(row, true, stage)}
-      <CandidateMoreDetails row={row} />
+      <PipelineSla row={row} timing={timings?.get(row.id)} terminal={terminal} />
+      <PipelineBadges row={row} />
+      <div className="recruitment-q-candidate-actions">
+        {!allowDrag && <span className="recruitment-q-pipeline-current">{row.currentStage}</span>}
+        {!terminal && canManagePipeline && <PipelineMove key={`${row.id}:${row.currentStage}:${row.lastStageChangedAt}:${applications.revision}`}
+          row={row} disabled={busy || Boolean(move) || applications.loading || Boolean(dragging)}
+          loadOptions={() => loadOptions(row)} onChoose={choice => chooseInlineMove(row, choice)} />}
+        {candidateEditButton(row, true)}{resumeButton(row, true)}
+      </div>
     </article>
   }
 
@@ -681,7 +774,7 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
   const currentPage = (candidateView ? applications.data?.page : currentInterviews?.data?.page) ?? page
   const titles = { candidates: 'Candidates', pipeline: 'Pipeline', interviews: 'Interviews' }
   const canDragPipelineCards = canManagePipeline && (applications.data?.pipelineLayout || savedLegacyPipeline?.layout?.hasConfiguredPipeline === false)
-  const subtitles = { candidates: 'Everyone who applied, with their scores and current step.', pipeline: canDragPipelineCards ? 'Drag a card to move a candidate to another stage.' : '',
+  const subtitles = { candidates: 'Everyone who applied, with their scores and current step.', pipeline: canDragPipelineCards ? 'Drag a card or hover over Move.' : '',
     interviews: '' }
   const busyList = candidateView ? applications.loading : listLoading
   const resultsError = error || (candidateView ? applications.error : '')
@@ -710,13 +803,23 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
     const assigned = new Set(stages.map(stage => stage.id))
     const unassigned = rows.filter(row => !assigned.has(stageByCandidate.get(row.id) ?? 0))
     return <>
-      {layout.pipelines.map(pipeline => <section className="recruitment-q-pipeline-section" key={pipeline.versionId}>
-        <h2>{pipeline.pipelineName}{pipeline.status === 'Draft' && <Tag>Draft</Tag>}{pipeline.status === 'Retired' && <Tag>Earlier version</Tag>}</h2>
-        {renderBoard(pipeline.pipelineName, pipeline.stages.map(stage => ({
-          key: stage.id, title: stage.stageName, tone: laneStyles[recruitmentQLane(stage.stageName, stage.stageType)], stage,
-          rows: rows.filter(row => stageByCandidate.get(row.id) === stage.id),
-        })))}
-      </section>)}
+      {layout.pipelines.map(pipeline => {
+        const positions = pipeline.stages.filter(stage => stage.cardScope === 'Position' && !rows.some(row => stageByCandidate.get(row.id) === stage.id))
+        const candidateStages = pipeline.stages.filter(stage => !positions.includes(stage))
+        return <section className="recruitment-q-pipeline-section" key={pipeline.versionId}>
+          <header>
+            <h2>{pipeline.pipelineName}</h2>
+            {pipeline.status === 'Draft' && <Tag>Draft</Tag>}{pipeline.status === 'Retired' && <Tag>Earlier version</Tag>}
+            {!!positions.length && <div className="recruitment-q-position-stages">Position stages
+              {positions.map(stage => <span key={stage.id}>{stage.stageName}</span>)}
+            </div>}
+          </header>
+          {renderBoard(pipeline.pipelineName, candidateStages.map(stage => ({
+            key: stage.id, title: stage.stageName, tone: laneStyles[recruitmentQLane(stage.stageName, stage.stageType)], stage,
+            rows: rows.filter(row => stageByCandidate.get(row.id) === stage.id),
+          })))}
+        </section>
+      })}
       {!layout.pipelines.length && <PeopleEmpty title="No pipeline stages available" />}
       {!!unassigned.length && <section className="recruitment-q-pipeline-section">
         <h2>{unassigned.every(row => !row.pipelineInstanceId) ? 'Unassigned candidates' : 'Other candidates'}</h2>
@@ -725,8 +828,10 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
     </>
 
     function renderBoard(name: string, boardLanes: BoardLane[]) {
+      if (!boardLanes.length) return null
       return <div className="recruitment-q-pipeline-board" role="region" aria-label={name} tabIndex={0}>
-        {boardLanes.map(lane => <section key={lane.key} aria-label={lane.title} className={`recruitment-q-pipeline-lane recruitment-q-glass ${dropLane === lane.key ? 'drop-target' : ''}`}
+        {boardLanes.map(lane => <section key={lane.key} aria-label={lane.title} data-tone={lane.tone}
+          className={`recruitment-q-pipeline-lane recruitment-q-glass ${dropLane === lane.key ? 'drop-target' : ''}`}
           onDragOver={event => {
             if (!canDropOn(draggingRow, lane)) return
             event.preventDefault(); event.dataTransfer.dropEffect = 'move'; setDropLane(lane.key)
@@ -734,7 +839,7 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
             if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget))
               setDropLane(current => current === lane.key ? null : current)
           }} onDrop={event => dropOn(event, lane, rows)}>
-          <header><h3 className={`recruitment-q-lane-chip ${lane.tone}`}>{lane.title}</h3>
+          <header><h3>{lane.title}</h3>
             {lane.stage?.cardScope === 'Position' ? <small>Position stage</small> : <strong title="Candidates on this page">{lane.rows.length}</strong>}
           </header>
           <div className="recruitment-q-lane-cards">{lane.rows.length ? lane.rows.map(row => pipelineCard(row, lane.stage, Boolean(exactLayout) || !lane.stage))
@@ -926,7 +1031,7 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
     </li>
   }
 
-  return <section className="recruitment-q-view recruitment-q-people-view">
+  return <section className={`recruitment-q-view recruitment-q-people-view${!profile && view === 'pipeline' ? ' recruitment-q-pipeline-view' : ''}`}>
     {!profile && <header className="recruitment-q-view-header recruitment-q-rise">
       <div><h1>{titles[view]}</h1>{subtitles[view] && <p>{subtitles[view]}</p>}</div>
       {view === 'candidates' && permissions.canManageCandidates && <div className="recruitment-q-people-actions">
@@ -935,9 +1040,24 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
         <Button type="primary" className="recruitment-q-pop" icon={<PlusOutlined />} onClick={() => setAddOpen(true)}>New application</Button>
       </div>}
       {view === 'interviews' && permissions.canScheduleInterview && <Button type="primary" className="recruitment-q-pop" icon={<PlusOutlined />} onClick={() => setPlanning(true)}>Plan interview</Button>}
-      {view === 'pipeline' && <Button className="recruitment-q-glass recruitment-q-press recruitment-q-pipeline-refresh" size="small" icon={<ReloadOutlined />}
-        loading={applications.loading || loadingLegacyLayout} onClick={() => { setLegacyPipeline(undefined); reload() }}>Refresh</Button>}
+      {view === 'pipeline' && <div className="recruitment-q-pipeline-filter">
+        <label htmlFor="recruitment-q-pipeline-job"><RecruitmentQFilterLabel kind="job">Job</RecruitmentQFilterLabel></label>
+        <RecruitmentQJobSelect<number | string> id="recruitment-q-pipeline-job" value={positionId || jobTitle} options={jobOptions} showSearch onChange={pickJob} />
+        <span>{total} {total === 1 ? 'candidate' : 'candidates'}</span>
+        <div className="recruitment-q-pipeline-zoom" role="group" aria-label="Pipeline zoom">
+          <Button size="small" aria-label="Zoom out pipeline" icon={<MinusOutlined />} disabled={pipelineZoom <= 70}
+            onClick={() => setPipelineZoom(value => value - 10)} />
+          <button type="button" title="Reset zoom" aria-label="Reset pipeline zoom" onClick={() => setPipelineZoom(100)}>{pipelineZoom}%</button>
+          <Button size="small" aria-label="Zoom in pipeline" icon={<PlusOutlined />} disabled={pipelineZoom >= 150}
+            onClick={() => setPipelineZoom(value => value + 10)} />
+        </div>
+        <Button className="recruitment-q-glass recruitment-q-press recruitment-q-pipeline-refresh" size="small" icon={<ReloadOutlined />}
+          loading={applications.loading || loadingLegacyLayout} onClick={() => { setLegacyPipeline(undefined); reload() }}>Refresh</Button>
+      </div>}
     </header>}
+    {!profile && view === 'pipeline' && <Input className="recruitment-q-pipeline-search" prefix={<SearchOutlined />} allowClear
+      aria-label="Search candidates across all pipeline stages" placeholder="Search by name, email, phone, job or code"
+      value={search} onChange={event => setSearch(event.target.value)} maxLength={200} />}
     {!profile && view === 'candidates' && <div className="recruitment-q-glass recruitment-q-people-filter">
       <input value={search} onChange={event => setSearch(event.target.value)} placeholder="Search by name or email" aria-label="Search candidates" />
       <RecruitmentQJobSelect<number | string> aria-label="Job" value={positionId || jobTitle} options={jobOptions} showSearch onChange={pickJob}
@@ -946,11 +1066,6 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
         options={recruitmentQFilterOptions('steps', [{ value: '', label: 'All steps' }, ...(facets?.stages ?? []).map(value => ({ value, label: value }))])} />
       <Select<string> aria-label="Order" size="large" value={sort} onChange={value => { setSort(value); setPage(1) }}
         options={recruitmentQFilterOptions('order', [{ value: 'newest', label: 'Newest first' }, { value: 'score', label: 'Best ATS score first' }, { value: 'oldest', label: 'Oldest first' }])} />
-    </div>}
-    {!profile && view === 'pipeline' && <div className="recruitment-q-glass recruitment-q-pipeline-filter">
-      <label htmlFor="recruitment-q-pipeline-job"><RecruitmentQFilterLabel kind="job">Job</RecruitmentQFilterLabel></label>
-      <RecruitmentQJobSelect<number | string> id="recruitment-q-pipeline-job" value={positionId || jobTitle} options={jobOptions} showSearch onChange={pickJob} />
-      <p>{total} {total === 1 ? 'candidate' : 'candidates'}{positionId || jobTitle ? ' in this job' : ''}</p>
     </div>}
     {!profile && interviewView && <div className="recruitment-q-glass recruitment-q-people-filter recruitment-q-interview-filter">
       {canReadInterviewQueue && <div className="recruitment-q-interview-tabs" role="group" aria-label="Interview view">
@@ -981,7 +1096,7 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
         pageSize={pageSize} showSizeChanger={false} onChange={setQueuePage} />}
     </section>}
     {!profile && !showInterviewQueue && <Spin spinning={busyList || loadingLegacyLayout}>
-      {view === 'pipeline' && renderPipelineBoard()}
+      {view === 'pipeline' && <div className="recruitment-q-pipeline-results" style={{ zoom: pipelineZoom / 100 }}>{renderPipelineBoard()}</div>}
       {view === 'candidates' && (rows.length ? <ul className="recruitment-q-people-list" aria-label="Candidates">
         <li className="recruitment-q-candidate-columns" aria-hidden="true">
           <span>Name</span><span>Job</span><span>ATS score</span><span>Suggestion</span><span>Step</span><span>Applied</span><span>Actions</span>
@@ -1007,13 +1122,15 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
       {move?.loading ? <Spin /> : move?.options.length ? <Form layout="vertical">
         {move.options.length === 1 && move.selected ? <p>{move.selected.stageName || move.selected.label}</p>
           : <Form.Item label={<RecruitmentQFilterLabel kind="steps">Move to</RecruitmentQFilterLabel>} required><Select value={move.selected?.value} options={move.options} onChange={value => setMove({ ...move, selected: move.options.find(option => option.value === value) })} /></Form.Item>}
-        {move.selected?.requiresReason && <Form.Item label="Reason" required><Input.TextArea value={reason} onChange={event => setReason(event.target.value)} rows={2} maxLength={1000} /></Form.Item>}
+        {move.selected?.requiresReason && <Form.Item label="Reason" htmlFor="recruitment-q-move-reason" required>
+          <Input.TextArea id="recruitment-q-move-reason" value={reason} onChange={event => setReason(event.target.value)} rows={2} maxLength={1000} />
+        </Form.Item>}
       </Form> : <p>No moves are available for this stage.</p>}
       {permissions.canManageCandidates && move?.row.resumeId && <RecruitmentEligibilityReviewButton applicationId={move.row.id} onChanged={async () => { changed(); await openMove(move.row) }} />}
     </Modal>
 
     {atsReview && <Suspense fallback={<Spin aria-label="Loading ATS review" />}><RecruitmentQAtsReview key={`${atsReview.row.id}:${atsReview.mode}`}
-      row={atsReview.row} mode={atsReview.mode} canOverride={canReviewAts} onPendingChange={setEditorState} onClose={closeAtsReview}
+      row={atsReview.row} mode={atsReview.mode} canOverride={canReviewAts} canPreviewResume={canPreviewResume} onPendingChange={setEditorState} onClose={closeAtsReview}
       onChanged={async () => { changed(); await refreshCandidate(atsReview.row) }}>
       {atsReview.mode === 'review' && <CandidateStepBadges key={`${atsReview.row.id}:${atsReview.row.currentStage}:${atsReview.row.lastStageChangedAt}`} row={atsReview.row}
         canMove={canReviewAts && canMoveFrom(recruitmentQLane(atsReview.row.currentStage, atsReview.row.currentStatus))}

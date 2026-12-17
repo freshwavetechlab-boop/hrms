@@ -29,6 +29,7 @@ import type { RecruitmentPipelineDisplayMode } from '../types/recruitmentPipelin
 import { readRecruitmentPipelineDisplay, recruitmentPipelineDisplayOptions, saveRecruitmentPipelineDisplay } from '../types/recruitmentPipelineView'
 import { usePipelineScroller } from '../utils/usePipelineScroller'
 import { usePipelineClock } from '../utils/usePipelineClock'
+import { recruitmentCandidateSla as slaState } from '../utils/recruitmentSla'
 import DataTable from './DataTable'
 import RecruitmentCandidateActionManager from './RecruitmentCandidateActionManager'
 import RecruitmentProcessDocumentPanel from './RecruitmentProcessDocumentPanel'
@@ -488,15 +489,6 @@ function CandidateElapsedClock({ card, loadedAt }: { card: RecruitmentPipelineBo
   const now = usePipelineClock(card.stageStatus !== 'Paused')
   const elapsed = card.elapsedSeconds + (card.stageStatus === 'Paused' ? 0 : elapsedAt(loadedAt, now))
   return <>{formatClock(elapsed * 1000)}</>
-}
-function slaState(lane: RecruitmentPipelineBoardLane, card: RecruitmentPipelineBoardCard, elapsedSinceLoad: number) {
-  if (lane.isTerminal) return { label: 'Completed', className: 'safe', clock: '' }
-  if (card.stageStatus === 'Paused') return { label: 'Paused', className: 'warning', clock: formatClock(card.elapsedSeconds * 1000) }
-  if (!card.dueAtUtc) return { label: 'In stage', className: 'safe', clock: formatClock((card.elapsedSeconds + elapsedSinceLoad) * 1000) }
-  const remaining = card.remainingSeconds - elapsedSinceLoad
-  if (card.isSlaBreached || remaining < 0) return { label: 'Overdue', className: 'danger', clock: formatClock(Math.abs(remaining) * 1000) }
-  if (card.isSlaWarning || remaining <= lane.slaWarningMinutes * 60) return { label: 'Due soon', className: 'warning', clock: formatClock(remaining * 1000) }
-  return { label: 'On track', className: 'safe', clock: formatClock(remaining * 1000) }
 }
 function isRecoveryLane(lane: RecruitmentPipelineBoardLane) { return lane.isTerminal && ['Rejected', 'Withdrawn'].includes(lane.stageType) }
 function formatClock(milliseconds: number) { const seconds = Math.max(0, Math.floor(milliseconds / 1000)); const days = Math.floor(seconds / 86400); const hours = Math.floor((seconds % 86400) / 3600); const minutes = Math.floor((seconds % 3600) / 60); const rest = seconds % 60; return `${days ? `${days}d ` : ''}${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(rest).padStart(2, '0')}` }

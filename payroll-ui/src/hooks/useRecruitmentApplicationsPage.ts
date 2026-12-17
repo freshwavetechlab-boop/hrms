@@ -26,6 +26,7 @@ export function useRecruitmentApplicationsPage(query: RecruitmentApplicationsPag
     facets: result?.clientId === query?.clientId ? result?.data : null,
     loading: Boolean(query && current?.revision !== revision),
     error: current?.revision === revision ? current.error : '',
+    revision,
     reload,
   }
 }

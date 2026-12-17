@@ -4,6 +4,10 @@ import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 
 const require = createRequire(import.meta.url), ts = require('typescript'), react = require('react'), jsx = require('react/jsx-runtime')
+const sla = {}
+new Function('exports', ts.transpileModule(readFileSync(new URL('../src/utils/recruitmentSla.ts', import.meta.url), 'utf8'), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText)(sla)
 const node = name => Object.assign(() => null, { displayName: name })
 const antd = Object.fromEntries(['Badge', 'Button', 'Card', 'Checkbox', 'Drawer', 'Empty', 'Form', 'Input', 'Modal', 'Popconfirm', 'Select', 'Space', 'Tag'].map(name => [name, node(name)]))
 antd.Form.Item = node('Form.Item'); antd.Input.TextArea = node('Input.TextArea'); antd.Empty.PRESENTED_IMAGE_SIMPLE = 'empty'; antd.message = { success() {}, warning() {} }
@@ -44,6 +48,7 @@ function mount(extra = {}, choose = async question => question.choices[0]?.value
     if (name === '../hooks/useRecruitmentPreferences') return { useSessionPreference: (_, initial) => hooks.useState(initial) }
     if (name === '../utils/recruitmentWorkLocation') return { matchesRecruitmentWorkLocation: () => true, recruitmentWorkLocationLabel: () => '' }
     if (name === '../utils/usePipelineClock') return { usePipelineClock: () => 0 }
+    if (name === '../utils/recruitmentSla') return sla
     if (name === '../utils/usePipelineScroller') return { usePipelineScroller: () => ({ ref: { current: null }, onKeyDown() {} }) }
     if (name.endsWith('.css')) return {}
     return { __esModule: true, default: node(name) }

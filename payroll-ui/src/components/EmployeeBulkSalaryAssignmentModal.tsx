@@ -131,7 +131,7 @@ export default function EmployeeBulkSalaryAssignmentModal({ clientId, clientName
       <div><label htmlFor="ctc-impact-month">Effective payroll month</label>
         <Input id="ctc-impact-month" type="month" value={effectiveMonth} disabled={busy}
           onChange={event => { setEffectiveMonth(event.target.value); setImpactReview(undefined); setError('') }} />
-        <small>The revision applies to new calculations from this month. Applying it clears this template's older revisions. Existing payroll runs keep their saved results.</small>
+        <small>The revision applies to new calculations from this month and replaces this template's previous revisions. Existing payroll runs keep their saved results.</small>
       </div>
       <section aria-label="CTC impact">
         <strong>CTC impact</strong>

@@ -78,7 +78,7 @@ test('the actual PipelineWorkspace event refresh reads new demand without automa
     if (name === '../services/recruitmentCaseService') return { startRecruitmentHiringCase: async (...args) => { starts.push(args); return { ok: true } } }
     if (name === '../utils/recruitmentPipelineJourney') return { recruitmentJourneyLanes: () => [] }
     if (name === '../utils/recruitmentPipelineOwnership') return { pipelineOwnershipLegend: [] }
-    if (name === '../types/recruitmentPipelineView') return { recruitmentPipelineDisplayOptions: [] }
+    if (name === '../types/recruitmentPipelineView') return { recruitmentPipelineDisplayOptions: [], saveRecruitmentPipelineDisplay() {} }
     if (name === './agentic/RecruitmentAgenticContext') return { useRecruitmentAgenticTask: () => ({ active: false }) }
     if (name === 'antd' || name === '@ant-design/icons') return new Proxy({}, { get: (_, key) => String(key) })
     return { __esModule: true, default: name }

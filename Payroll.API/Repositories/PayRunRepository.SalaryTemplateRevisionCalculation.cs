@@ -128,7 +128,7 @@ public partial class PayRunRepository
         var newPfPeriod = needsPf ? PfPeriod(newSetup) : null;
         PfPolicyPeriod? oldPfPeriod = null;
         var oldPolicyAvailable = true;
-        try { if (needsPf) oldPfPeriod = PfPeriod(oldSetup); }
+        try { if (needsPf && previous.Active) oldPfPeriod = PfPeriod(oldSetup); }
         catch (InvalidOperationException) { oldPolicyAvailable = false; }
 
         var output = new List<SalaryTemplateCtcImpactRow>(employees.Count);
@@ -147,7 +147,7 @@ public partial class PayRunRepository
             }
 
             (decimal Ctc, decimal Net, decimal Gross)? oldAmount = null;
-            if (excludePf || oldPolicyAvailable)
+            if (previous.Active && (excludePf || oldPolicyAvailable))
             {
                 try
                 {

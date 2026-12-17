@@ -1,5 +1,4 @@
 using System.Data;
-using System.Globalization;
 using System.Text.Json.Nodes;
 using Dapper;
 using Microsoft.AspNetCore.DataProtection;
@@ -13,7 +12,7 @@ namespace Payroll.API.Tests.Repositories;
 public sealed partial class SalaryTemplateCreateTests
 {
     [LocalWorkflowScopeDatabaseFact]
-    public async Task Salary_template_revision_accepts_a_previous_payroll_month_and_preserves_the_earlier_version()
+    public async Task Backdated_salary_template_revision_replaces_December_and_preserves_the_earlier_version()
     {
         await using var f = await Fixture.CreateAsync();
         await f.Db.ExecuteAsync("""
@@ -27,8 +26,7 @@ public sealed partial class SalaryTemplateCreateTests
         var id = (await f.Repository.CreateClientSalaryTemplateAsync(20, expected))["id"]!.GetValue<long>();
         var edited = Request();
         edited.Lines[0].Value = "22500";
-        var month = EmployeeEmploymentRules.Today.AddMonths(-1).ToString("yyyy-MM", CultureInfo.InvariantCulture);
-        var earlierMonth = EmployeeEmploymentRules.Today.AddMonths(-2).ToString("yyyy-MM", CultureInfo.InvariantCulture);
+        const string month = "2026-12", earlierMonth = "2026-11";
         var actor = new AuthUser { Id = 1, IsActive = true, Permissions = ["settings.manage", "employees.manage"] };
         var protector = new EphemeralDataProtectionProvider().CreateProtector("salary-template-revision-test");
 
@@ -46,10 +44,27 @@ public sealed partial class SalaryTemplateCreateTests
         var earlier = Assert.Single(await SalaryTemplateRevisionStore.ReadPriorTemplatesAsync(f.Db, null, 20, earlierMonth));
         Assert.Equal(expected.Lines[0].Value, earlier.Previous.Lines[0].Value);
 
-        await using var tx = await f.Db.BeginTransactionAsync();
-        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            SalaryTemplateRevisionStore.ValidateEffectiveMonthAsync(f.Db, tx, 20, id, earlierMonth));
-        Assert.Contains("latest approved salary revision", error.Message);
+        var backdated = Request();
+        backdated.Lines[0].Value = "23000";
+        var backdatedReview = await f.Repository.PreviewSalaryTemplateCtcImpactAsync(20, id, new()
+        {
+            Expected = edited, Template = backdated, EffectiveMonth = earlierMonth,
+        }, actor, protector);
+        Assert.NotNull(backdatedReview);
+        var backdatedSaved = await f.Repository.UpdateClientSalaryTemplateAsync(20, id, new()
+        {
+            Expected = edited, Template = backdated, Revision = new(earlierMonth, backdatedReview.ReviewToken),
+        }, actor, protector);
+        Assert.Equal("23000", backdatedSaved?["lines"]?[0]?["value"]?.GetValue<string>());
+        Assert.False(await f.Db.ExecuteScalarAsync<bool>("SELECT EXISTS(SELECT 1 FROM modulesettings WHERE client_id=20 AND ModuleCode=@code)",
+            new { code = $"salary.revision:{id}:{month}" }));
+        Assert.True(await f.Db.ExecuteScalarAsync<bool>("SELECT EXISTS(SELECT 1 FROM modulesettings WHERE client_id=20 AND ModuleCode=@code)",
+            new { code = $"salary.revision:{id}:{earlierMonth}" }));
+        Assert.Empty(await SalaryTemplateRevisionStore.ReadPriorTemplatesAsync(f.Db, null, 20, earlierMonth));
+        Assert.Empty(await SalaryTemplateRevisionStore.ReadPriorTemplatesAsync(f.Db, null, 20, month));
+        var october = Assert.Single(await SalaryTemplateRevisionStore.ReadPriorTemplatesAsync(f.Db, null, 20, "2026-10"));
+        Assert.Equal(expected.Lines[0].Value, october.Previous.Lines[0].Value);
+        Assert.Equal(12345.67m, await f.Db.ExecuteScalarAsync<decimal>("SELECT NetPay FROM payrunemployees WHERE Id=1"));
     }
 
     [LocalWorkflowScopeDatabaseFact]
@@ -165,6 +180,32 @@ public sealed partial class SalaryTemplateCreateTests
         var earlier = Assert.Single(await SalaryTemplateRevisionStore.ReadPriorTemplatesAsync(f.Db, null, 20, "2026-11"));
         Assert.False(earlier.Previous.Active);
         Assert.Empty(earlier.Previous.Lines);
+
+        var moved = Request();
+        moved.Lines[0].Value = "13000";
+        await f.Repository.UpdateClientSalaryTemplateAsync(20, id, new()
+        {
+            Expected = draft, Template = moved, SaveWithoutRevision = true,
+        });
+        var pendingMove = (await f.Repository.GetSalaryTemplateDraftAsync(20, id))!;
+        var moveReview = await f.Repository.PreviewSalaryTemplateCtcImpactAsync(20, id, new()
+        {
+            Expected = moved, Template = moved, EffectiveMonth = "2026-11", DraftVersion = pendingMove.Version,
+        }, actor, protector);
+        var movedEmployee = Assert.Single(moveReview!.Rows);
+        Assert.Null(movedEmployee.OldNet);
+        Assert.Null(movedEmployee.OldCtc);
+        Assert.True(movedEmployee.NewNet > 0);
+        Assert.NotNull(await f.Repository.UpdateClientSalaryTemplateAsync(20, id, new()
+        {
+            Expected = moved, Template = moved, Revision = new("2026-11", moveReview.ReviewToken, pendingMove.Version),
+        }, actor, protector));
+        Assert.Equal(new[] { older }, await f.Db.QueryAsync<string>("""
+            SELECT ModuleCode FROM modulesettings WHERE client_id=20 AND ModuleCode IN (@older,@latest,@pending)
+            """, new { older, latest, pending }));
+        Assert.False(Assert.Single(await SalaryTemplateRevisionStore.ReadPriorTemplatesAsync(f.Db, null, 20, "2026-10")).Previous.Active);
+        Assert.Equal(new[] { "Paid", "Draft" }, await f.Db.QueryAsync<string>("SELECT Status FROM payruns ORDER BY Id"));
+        Assert.Equal(new[] { 12345.67m, 9999m }, await f.Db.QueryAsync<decimal>("SELECT NetPay FROM payrunemployees ORDER BY Id"));
     }
 
     [LocalWorkflowScopeDatabaseFact]

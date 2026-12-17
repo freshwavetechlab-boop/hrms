@@ -19,6 +19,7 @@ internal static class SalaryTemplateRevisionStore
         IReadOnlyList<LocationSalaryBinding> PreviousBindings, Dictionary<int, EmployeeImpact> Employees, string? PreviousEffectiveMonth);
     internal sealed record PriorTemplate(long TemplateId, SalaryTemplateCreateRequest Previous,
         IReadOnlyList<LocationSalaryBinding> PreviousBindings, string? PreviousEffectiveMonth = null);
+    internal sealed record RevisionCutover(string? PreviousEffectiveMonth, PriorTemplate? ReviewBaseline = null, PriorTemplate? EarlierBaseline = null);
     internal sealed record PendingTemplate(long TemplateId, string Version, SalaryTemplateCreateRequest Previous,
         IReadOnlyList<LocationSalaryBinding> PreviousBindings);
     private sealed record ImpactRecord(long Id, int ClientId, string EffectiveMonth, long TemplateId, string TemplateName,
@@ -75,31 +76,49 @@ internal static class SalaryTemplateRevisionStore
             SELECT EXISTS(SELECT 1 FROM modulesettings WHERE client_id=@clientId AND IsEnabled=TRUE AND ModuleCode=@code)
             """, new { clientId, code = TemplateKey(templateId) + effectiveMonth }, tx);
 
-    internal static async Task<string?> ValidateEffectiveMonthAsync(MySqlConnection db, MySqlTransaction tx, int clientId,
+    internal static async Task<RevisionCutover> ResolveCutoverAsync(MySqlConnection db, MySqlTransaction tx, int clientId,
         long templateId, string effectiveMonth)
     {
         if (!DateOnly.TryParseExact(effectiveMonth + "-01", "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date)
             || date.ToString("yyyy-MM", CultureInfo.InvariantCulture) != effectiveMonth)
             throw new InvalidOperationException("Choose a valid effective payroll month for the salary revision.");
 
-        var last = await db.ExecuteScalarAsync<string?>("""
-            SELECT MAX(RIGHT(ModuleCode,7)) FROM modulesettings
+        var revisions = (await db.QueryAsync<(string Month, string? Snapshot)>("""
+            SELECT RIGHT(ModuleCode,7), CASE WHEN RIGHT(ModuleCode,7)>=@effectiveMonth
+                THEN CAST(JSON_REMOVE(SettingsJson,'$.employees') AS CHAR) END
+            FROM modulesettings
             WHERE client_id=@clientId AND IsEnabled=TRUE AND ModuleCode LIKE @pattern
-            """, new { clientId, pattern = TemplateKey(templateId) + "%" }, tx);
-        if (last is not null && string.CompareOrdinal(effectiveMonth, last) < 0)
-            throw new InvalidOperationException($"Choose a payroll month at or after the latest approved salary revision ({last}).");
-        return last;
+            ORDER BY ModuleCode
+            """, new { clientId, effectiveMonth, pattern = TemplateKey(templateId) + "%" }, tx)).AsList();
+        var latest = revisions.LastOrDefault().Month;
+        if (latest is null || string.CompareOrdinal(effectiveMonth, latest) >= 0) return new(latest);
+
+        // For a backdated change, the next cutover holds the template in effect
+        // during the review month. A cutover on that month holds its earlier basis.
+        var next = revisions.First(row => string.CompareOrdinal(row.Month, effectiveMonth) > 0);
+        var atOrAfter = revisions.First(row => string.CompareOrdinal(row.Month, effectiveMonth) >= 0);
+        var review = ReadPriorTemplate(next.Snapshot);
+        var earlier = next.Month == atOrAfter.Month ? review : ReadPriorTemplate(atOrAfter.Snapshot);
+        var previousEffectiveMonth = earlier.PreviousEffectiveMonth;
+        if (review.PreviousEffectiveMonth is { } reviewFrom && string.CompareOrdinal(effectiveMonth, reviewFrom) < 0)
+            review = WithoutBaseline(review);
+        if (previousEffectiveMonth is { } earlierFrom && string.CompareOrdinal(effectiveMonth, earlierFrom) <= 0)
+        {
+            earlier = WithoutBaseline(earlier);
+            previousEffectiveMonth = effectiveMonth;
+        }
+        return new(previousEffectiveMonth, review, earlier);
     }
 
     internal static async Task ReplaceAsync(MySqlConnection db, MySqlTransaction tx, int clientId, long templateId,
         string effectiveMonth, string? previousEffectiveMonth, SalaryTemplateCreateRequest previousTemplate, IReadOnlyList<SalaryTemplateCtcImpactRow> rows,
-        IReadOnlyList<LocationSalaryBinding>? previousBindings = null)
+        IReadOnlyList<LocationSalaryBinding>? previousBindings = null, PriorTemplate? earlierBaseline = null)
     {
         var impact = rows.ToDictionary(row => row.EmployeeId,
             row => new EmployeeImpact(row.OldCtc, row.NewCtc, row.OldNet, row.NewNet));
         var canUsePrevious = rows.All(row => row.OldCtc.HasValue);
-        var baseline = canUsePrevious ? previousTemplate : new SalaryTemplateCreateRequest { Name = previousTemplate.Name, Active = false };
-        var bindings = canUsePrevious ? previousBindings ?? await ReadTemplateBindingsAsync(db, tx, clientId, templateId) : [];
+        var baseline = earlierBaseline?.Previous ?? (canUsePrevious ? previousTemplate : new SalaryTemplateCreateRequest { Name = previousTemplate.Name, Active = false });
+        var bindings = earlierBaseline?.PreviousBindings ?? (canUsePrevious ? previousBindings ?? await ReadTemplateBindingsAsync(db, tx, clientId, templateId) : []);
         var prefix = TemplateKey(templateId);
         var pending = PendingKey(clientId, templateId);
         var code = prefix + effectiveMonth;
@@ -144,14 +163,20 @@ internal static class SalaryTemplateRevisionStore
         catch (MySqlException error) when (error.Number == 1146) { return []; }
 
         return snapshots.OrderBy(row => row.Pending)
-            .Select(row => JsonSerializer.Deserialize<PriorTemplate>(row.Snapshot, Json)
-                ?? throw new InvalidOperationException("Could not read the reviewed salary template version."))
+            .Select(row => ReadPriorTemplate(row.Snapshot))
             .DistinctBy(row => row.TemplateId)
             // The retained baseline only covers months from the previous cutover onward.
             .Select(row => row.PreviousEffectiveMonth is { } from && string.CompareOrdinal(payPeriod, from) < 0
-                ? row with { Previous = new() { Name = row.Previous.Name, Active = false }, PreviousBindings = [] }
+                ? WithoutBaseline(row)
                 : row).ToArray();
     }
+
+    private static PriorTemplate ReadPriorTemplate(string? snapshot) =>
+        (snapshot is null ? null : JsonSerializer.Deserialize<PriorTemplate>(snapshot, Json)) is { Previous: not null } prior
+            ? prior : throw new InvalidOperationException("Could not read the reviewed salary template version.");
+
+    private static PriorTemplate WithoutBaseline(PriorTemplate prior) =>
+        prior with { Previous = new() { Name = prior.Previous.Name, Active = false }, PreviousBindings = [] };
 
     internal static async Task ApplyToSetupAsync(MySqlConnection db, MySqlTransaction? tx, JsonArray structures,
         int? clientId, string payPeriod)

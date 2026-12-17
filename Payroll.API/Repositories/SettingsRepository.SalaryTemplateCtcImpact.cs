@@ -37,16 +37,16 @@ public partial class SettingsRepository
         var wanted = TemplateContent(draft.Name.Trim(), annualCtc, draft.Active, draft.Lines);
         RequireExpectedTemplate(current, request.Expected);
         await RequireEditableTemplateAsync(db, tx, templateId);
-        await SalaryTemplateRevisionStore.ValidateEffectiveMonthAsync(db, tx, clientId, templateId, month);
+        var cutover = await SalaryTemplateRevisionStore.ResolveCutoverAsync(db, tx, clientId, templateId, month);
         var pending = await SalaryTemplateRevisionStore.ReadPendingAsync(db, tx, clientId, templateId);
         var previous = pending?.Previous ?? published;
         var baseline = RevisionTemplateContent(previous);
         if (pending is not null && !string.Equals(pending.Version, request.DraftVersion, StringComparison.Ordinal))
             throw new DBConcurrencyException("Reopen the saved salary template and review the current revision.");
         RequireRevisionChange(previous, draft, baseline, wanted);
-        var rows = await PayRunRepository.CalculateSalaryTemplateCtcImpactAsync(db, tx, clientId, templateId, month, previous, draft,
-            previousBindings: pending?.PreviousBindings);
-        var token = protector.Protect(RevisionFingerprint(clientId, templateId, actor.Id, month, baseline, wanted, rows));
+        var rows = await PayRunRepository.CalculateSalaryTemplateCtcImpactAsync(db, tx, clientId, templateId, month,
+            cutover.ReviewBaseline?.Previous ?? previous, draft, cutover.ReviewBaseline?.PreviousBindings ?? pending?.PreviousBindings);
+        var token = protector.Protect(RevisionFingerprint(clientId, templateId, actor.Id, month, baseline, wanted, cutover, rows));
         await tx.CommitAsync();
         return new(rows, token);
     }
@@ -66,7 +66,7 @@ public partial class SettingsRepository
             throw new DBConcurrencyException("The CTC impact review is no longer valid. Review the current amounts again.");
         }
 
-        var previousEffectiveMonth = await SalaryTemplateRevisionStore.ValidateEffectiveMonthAsync(db, tx, clientId, templateId, month);
+        var cutover = await SalaryTemplateRevisionStore.ResolveCutoverAsync(db, tx, clientId, templateId, month);
         await db.QueryAsync<int>("SELECT Id FROM employees WHERE ClientId=@clientId AND IsActive=TRUE ORDER BY Id FOR UPDATE",
             new { clientId }, tx);
         var componentIds = previous.Lines.Concat(draft.Lines)
@@ -75,12 +75,13 @@ public partial class SettingsRepository
         if (componentIds.Length > 0)
             await db.QueryAsync<long>("SELECT Id FROM salarycomponents WHERE Id IN @componentIds ORDER BY Id LOCK IN SHARE MODE",
                 new { componentIds }, tx);
-        var rows = await PayRunRepository.CalculateSalaryTemplateCtcImpactAsync(db, tx, clientId, templateId, month, previous, draft,
-            previousBindings: previousBindings);
-        var freshFingerprint = RevisionFingerprint(clientId, templateId, actor.Id, month, current, wanted, rows);
+        var rows = await PayRunRepository.CalculateSalaryTemplateCtcImpactAsync(db, tx, clientId, templateId, month,
+            cutover.ReviewBaseline?.Previous ?? previous, draft, cutover.ReviewBaseline?.PreviousBindings ?? previousBindings);
+        var freshFingerprint = RevisionFingerprint(clientId, templateId, actor.Id, month, current, wanted, cutover, rows);
         if (!string.Equals(fingerprint, freshFingerprint, StringComparison.Ordinal))
             throw new DBConcurrencyException("The employee CTC impact changed. Review the current amounts before applying this revision.");
-        await SalaryTemplateRevisionStore.ReplaceAsync(db, tx, clientId, templateId, month, previousEffectiveMonth, previous, rows, previousBindings);
+        await SalaryTemplateRevisionStore.ReplaceAsync(db, tx, clientId, templateId, month, cutover.PreviousEffectiveMonth,
+            previous, rows, previousBindings, cutover.EarlierBaseline);
     }
 
     private static async Task RequireNoRevisionNeededAsync(MySqlConnection db, MySqlTransaction tx, int clientId, long templateId)
@@ -109,10 +110,10 @@ public partial class SettingsRepository
     }
 
     private static string RevisionFingerprint(int clientId, long templateId, int userId, string month, JsonObject current,
-        JsonObject wanted, IReadOnlyList<SalaryTemplateCtcImpactRow> rows) =>
+        JsonObject wanted, SalaryTemplateRevisionStore.RevisionCutover cutover, IReadOnlyList<SalaryTemplateCtcImpactRow> rows) =>
         Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
         {
-            clientId, templateId, userId, month, current, wanted, rows = rows.OrderBy(row => row.EmployeeId)
+            clientId, templateId, userId, month, current, wanted, cutover, rows = rows.OrderBy(row => row.EmployeeId)
         }, TemplateUpdateJson)));
 
     private static SalaryTemplateCreateRequest CreatePreviousTemplate(DeletionHeader header, List<StoredTemplateLine> lines) => new()
