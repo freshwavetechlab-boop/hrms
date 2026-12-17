@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Alert, Button, Checkbox, Drawer, Input, Space, Tag, Tooltip } from 'antd'
-import { CalendarOutlined, CloseOutlined, DownloadOutlined, EnvironmentOutlined, ReloadOutlined, SaveOutlined, UndoOutlined, UploadOutlined } from '@ant-design/icons'
+import { Alert, Button, Checkbox, Drawer, Dropdown, Input, Modal, Space, Tag, Tooltip } from 'antd'
+import { CalendarOutlined, CloseOutlined, DownOutlined, EditOutlined, FileExcelOutlined, SaveOutlined, ToolOutlined } from '@ant-design/icons'
 import DataTable from './DataTable'
-import SearchSelect, { selectOptions } from './SearchSelect'
+import { AttendanceBulkWorkbookModal } from './EmployeeBulkWorkbookModal'
 import { useAuthSession } from './AuthGate'
 import AttendanceApprovalNotice from './AttendanceApprovalNotice'
 import AttendancePayrollNavigation, { type AttendancePayrollNavigate } from './AttendancePayrollNavigation'
 import { PageHeaderPortal } from './layout/AppPageHeader'
-import { getMonthlyAttendanceResult, saveMonthlyAttendance } from '../services/leaveAttendanceService'
+import { getMonthlyAttendanceResult, saveMonthlyAttendance, saveMonthlyOvertime } from '../services/leaveAttendanceService'
 import { formatPolicyTimings } from '../shared/attendanceShift'
 import { simulateSavedEmployeeSalary } from '../services/payrollCalculationService'
 import { onEmployeeMasterSaved } from '../services/employeeMasterChanges'
@@ -18,7 +18,6 @@ import { parseImportPreviewSheets } from '../utils/importPreview'
 import { hasCalculatedMonthlyPresent, monthlyAttendanceRemarks, prepareMonthlyAttendanceImport, resolveMonthlyAttendancePresent, type MonthlyAttendanceReviewedRow } from '../utils/monthlyAttendanceImport'
 import { buildMonthlyAttendanceWorkbook, monthlyAttendanceCalendarDays } from '../utils/monthlyAttendanceWorkbook'
 import { attendanceCycleRange } from '../utils/attendanceCycle'
-import { employeeSkillToken } from '../utils/employeeSkillFormula'
 import { assignedClients, isSelectedClientUser } from '../utils/clientAccess'
 import { downloadXlsx } from '../utils/xlsx'
 import { getWorkLocationsResult } from '../services/settingsService'
@@ -32,7 +31,7 @@ type ReviewDayField = FillDayField | 'lopDays'
 type Inputs = Record<DayField, string>
 type CellSaveState = { status: 'editing' | 'saving' | 'saved' | 'error'; field?: DayField; message?: string; presentNote?: string }
 type CellSaveJob = { scope: string; generation: number; clientId: number; month: string; row: MonthlyAttendanceReviewedRow; version: number; field: DayField; allowBeforeJoiningDate: boolean }
-type NetPayPreview = { status: 'loading' } | { status: 'ready'; amount: number } | { status: 'error'; message: string }
+type NetPayPreview = { status: 'loading' } | { status: 'ready'; amount: number; overtime: number; overtimeLabel: string } | { status: 'error'; message: string }
 type FillReview = { scope: string; generation: number; field: FillDayField; value: number; matches: number; unchanged: number; skipped: [string, number][]; selectedIds: Set<number> }
 
 const netPayFormat = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' })
@@ -43,13 +42,7 @@ const validDays = (text: string, limit: number) => {
 }
 
 const presentLabels = { calculated: 'Auto-calculated', attendance: 'From dated attendance', saved: 'From saved Present' }
-const skillLabels: Record<string, string> = { SKILL_IS_UNSKILLED: 'Unskilled', SKILL_IS_SEMI_SKILLED: 'Semi-skilled',
-  SKILL_IS_SKILLED: 'Skilled', SKILL_IS_HIGHLY_SKILLED: 'Highly Skilled' }
-const categoryLabel = (row: EmployeeMonthlyAttendance) => {
-  const label = row.skillCategory?.trim()
-  if (!label) return ''
-  return /^fixed(?:\s|$)/i.test(label) ? 'Fixed' : skillLabels[employeeSkillToken(label)] ?? label
-}
+const categoryLabel = (row: EmployeeMonthlyAttendance) => row.skillCategory?.trim() || 'Unassigned'
 
 export default function MonthlyAttendanceInputs(p: Props) {
   const session = useAuthSession()
@@ -61,10 +54,7 @@ export default function MonthlyAttendanceInputs(p: Props) {
   const [month, setMonth] = useState(p.reviewMonth || new Date().toISOString().slice(0, 7))
   const calendarDays = monthlyAttendanceCalendarDays(month)
   const [rows, setRows] = useState<EmployeeMonthlyAttendance[]>([]), [edits, setEdits] = useState<Record<number, Inputs>>({})
-  const [category, setCategory] = useState('')
-  const categories = useMemo(() => [...new Set(rows.map(categoryLabel).filter(Boolean))].sort((a, b) => a.localeCompare(b)), [rows])
-  const selectedCategory = categories.includes(category) ? category : ''
-  const categoryRows = useMemo(() => selectedCategory ? rows.filter(row => categoryLabel(row) === selectedCategory) : rows, [rows, selectedCategory])
+  const [tool, setTool] = useState<'upload' | 'fill' | null>(null)
   const [draft, setDraft] = useState<MonthlyAttendanceReviewedRow[] | null>(null)
   const [fillDays, setFillDays] = useState(''), [fillReview, setFillReview] = useState<FillReview | null>(null)
   const selectedDraft = fillReview ? draft?.filter(row => fillReview.selectedIds.has(row.employeeId)) : draft
@@ -79,6 +69,12 @@ export default function MonthlyAttendanceInputs(p: Props) {
   const netPayRequests = useRef(new Map<number, AbortController>())
   const netPayAccess = useRef(canPreviewNetPay); netPayAccess.current = canPreviewNetPay
   const [allowBeforeJoiningDate, setAllowBeforeJoiningDate] = useState(false)
+  const [overtimeEnabled, setOvertimeEnabled] = useState(false)
+  const overtimeEnabledRef = useRef(false)
+  const overtimeHours = useRef<Record<number, number>>({})
+  const overtimePending = useRef(new Set<number>())
+  const [overtimeEdits, setOvertimeEdits] = useState<Record<number, string>>({})
+  const [overtimeErrors, setOvertimeErrors] = useState<Record<number, string>>({})
   const earlierJoining = useRef(false)
   const rowValues = useRef(rows), editValues = useRef(edits)
   rowValues.current = rows; editValues.current = edits
@@ -135,12 +131,17 @@ export default function MonthlyAttendanceInputs(p: Props) {
   }
   const receiveVisibleRows = useCallback((visible: EmployeeMonthlyAttendance[]) => {
     const ids = [...new Set(visible.map(row => row.employeeId))]
-    setMatches(current => current?.source === categoryRows && ids.length === current.ids.length && ids.every((id, index) => id === current.ids[index])
-      ? current : { source: categoryRows, ids })
-  }, [categoryRows])
+    setMatches(current => current?.source === rows && ids.length === current.ids.length && ids.every((id, index) => id === current.ids[index])
+      ? current : { source: rows, ids })
+  }, [rows])
+  const matchingRows = useMemo(() => {
+    if (matches?.source !== rows) return rows
+    const ids = new Set(matches.ids)
+    return rows.filter(row => ids.has(row.employeeId))
+  }, [matches, rows])
   const updateEdits = (next: Record<number, Inputs>) => { editValues.current = next; editScope.current = JSON.stringify(next); setEdits(next) }
   const currentCellJob = (job: CellSaveJob | null) => !!job && job.scope === activeScope.current && job.generation === sequence.current
-  const pendingCellSave = () => currentCellJob(inFlight.current) || [...cellQueue.current.values()].some(currentCellJob)
+  const pendingCellSave = () => overtimePending.current.size > 0 || currentCellJob(inFlight.current) || [...cellQueue.current.values()].some(currentCellJob)
   const updateAutoSaving = () => setAutoSaving(pendingCellSave())
   const changes = rows.filter(row => edits[row.employeeId] && (Object.keys(edits[row.employeeId]) as DayField[]).some(field => edits[row.employeeId][field] !== inputs(row)[field]))
 
@@ -165,12 +166,20 @@ export default function MonthlyAttendanceInputs(p: Props) {
         throw Error(result.error || data?.issues.find(issue => issue.severity === 'Error')?.message || 'Net pay could not be calculated.')
       }
       const inputValue = (name: string) => data.inputs.find(input => input.name === name)?.value
+      const expectedOvertime = overtimeEnabledRef.current ? overtimeHours.current[employeeId] ?? 0 : 0
       if (data.mode !== 'Employee' || data.clientId !== p.clientId || data.employeeId !== employeeId || data.payPeriod !== month
-        || inputValue('PAYROLL_DAYS') !== payrollDays || inputValue('PRESENT_DAYS') !== presentDays || inputValue('PAYABLE_DAYS') !== payableDays) {
+        || inputValue('PAYROLL_DAYS') !== payrollDays || inputValue('PRESENT_DAYS') !== presentDays || inputValue('PAYABLE_DAYS') !== payableDays
+        || (inputValue('OT_HOURS') ?? 0) !== expectedOvertime
+        || expectedOvertime > 0 && inputValue('SHIFT_HOURS') !== row.overtimeShiftHours) {
         throw Error('Payroll read different attendance totals. Refresh attendance and preview again.')
       }
       const amount = data.net
-      setNetPay(current => ({ ...current, [employeeId]: { status: 'ready', amount } }))
+      // Exclude one-time adjustments, even if they share the Extra Duty code.
+      const hourLines = data.lines.filter(line => line.category === 'Earning' && /\bOT_HOURS\b/i.test(line.formula))
+      const extraDuty = hourLines.find(line => line.code?.toUpperCase() === 'EXTRA_DUTY')
+      const overtime = extraDuty?.earned ?? hourLines.reduce((sum, line) => sum + line.earned, 0)
+      const overtimeLabel = extraDuty ? 'Extra Duty' : 'OT pay'
+      setNetPay(current => ({ ...current, [employeeId]: { status: 'ready', amount, overtime, overtimeLabel } }))
     } catch (failure) {
       if (!controller.signal.aborted) setNetPay(current => ({ ...current, [employeeId]: { status: 'error', message: failure instanceof Error ? failure.message : 'Net pay could not be calculated.' } }))
     } finally {
@@ -178,7 +187,8 @@ export default function MonthlyAttendanceInputs(p: Props) {
     }
   }
 
-  useEffect(() => { p.onViewStateChange?.({ dirty: changes.length > 0 || !!draft, busy: saving || autoSaving || uploading || downloading }) }, [changes.length, draft, saving, autoSaving, uploading, downloading, p.onViewStateChange])
+  const overtimeDirty = Object.keys(overtimeEdits).length > 0
+  useEffect(() => { p.onViewStateChange?.({ dirty: changes.length > 0 || !!draft || overtimeDirty, busy: saving || autoSaving || uploading || downloading }) }, [changes.length, draft, overtimeDirty, saving, autoSaving, uploading, downloading, p.onViewStateChange])
   useEffect(() => { if (p.reviewMonth) setMonth(p.reviewMonth) }, [p.reviewMonth])
   useEffect(() => { p.onReviewMonthChange?.(month) }, [month, p.onReviewMonthChange])
   useEffect(() => { if (!canPreviewNetPay) clearNetPay() }, [canPreviewNetPay])
@@ -188,14 +198,21 @@ export default function MonthlyAttendanceInputs(p: Props) {
   useEffect(() => {
     const requested = scope, id = ++sequence.current
     activeScope.current = requested
+    setTool(null)
     earlierJoining.current = false; setAllowBeforeJoiningDate(false)
+    overtimeEnabledRef.current = false; setOvertimeEnabled(false)
+    overtimeHours.current = {}; overtimePending.current.clear(); setOvertimeEdits({}); setOvertimeErrors({})
     cellQueue.current.clear(); editVersions.current = {}; rowValues.current = []; clearNetPay()
     setLoading(true); setRows([]); updateEdits({}); setCellSaves({}); setDraft(null); setFillReview(null); setFillDays(''); setError(''); setUploading(false); setDownloading(false); updateAutoSaving()
     void getMonthlyAttendanceResult(p.clientId, month, p.navigationLocationId, false, true).then(result => {
       if (activeScope.current !== requested || sequence.current !== id) return
       if (!result.ok) throw Error(result.error || 'Monthly attendance could not be loaded.')
       const ids = new Set(p.metadata.map(row => row.employeeId))
-      setRows(result.data.filter(row => ids.has(row.employeeId) && row.month === month)); setLoading(false)
+      const matching = result.data.filter(row => ids.has(row.employeeId) && row.month === month)
+      overtimeHours.current = Object.fromEntries(matching.filter(row => row.approvedOvertimeHours != null).map(row => [row.employeeId, row.approvedOvertimeHours!]))
+      overtimeEnabledRef.current = result.data.some(row => row.month === month && row.overtimeEnabled === true)
+      setOvertimeEnabled(overtimeEnabledRef.current)
+      setRows(matching); setLoading(false)
     }).catch(e => { if (activeScope.current === requested && sequence.current === id) { setLoading(false); setError(e instanceof Error ? e.message : 'Monthly attendance could not be loaded.') } })
     return () => { sequence.current += 1; activeScope.current = 'inactive'; netPayRequests.current.forEach(request => request.abort()) }
   }, [scope, revision]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -236,12 +253,12 @@ export default function MonthlyAttendanceInputs(p: Props) {
     && hasCalculatedMonthlyPresent(row.remarks) === hasCalculatedMonthlyPresent(next.remarks)
 
   const fillValue = validDays(fillDays, 31)
-  const matchingCount = matches?.source === categoryRows ? matches.ids.length : 0
+  const matchingCount = matches?.source === rows ? matches.ids.length : 0
   const skippedCount = fillReview?.skipped.reduce((total, [, count]) => total + count, 0) ?? 0
-  const fillDisabled = !matchingCount || loading || saving || autoSaving || uploading || downloading || !!changes.length || !!draft
+  const fillDisabled = !matchingCount || loading || saving || autoSaving || uploading || downloading || !!changes.length || !!draft || overtimeDirty
   const canFill = !fillDisabled && fillValue !== null
   const reviewFill = (field: FillDayField) => {
-    if (!canFill || !matches || fillValue == null || busy.current || pendingCellSave() || matches.source !== categoryRows || rowValues.current !== rows || activeScope.current !== scope) return
+    if (!canFill || !matches || fillValue == null || busy.current || pendingCellSave() || matches.source !== rows || rowValues.current !== rows || activeScope.current !== scope) return
     const currentByEmployee = new Map(rowValues.current.map(row => [row.employeeId, row]))
     const skipped = new Map<string, number>()
     const reviewed: MonthlyAttendanceReviewedRow[] = []
@@ -269,6 +286,7 @@ export default function MonthlyAttendanceInputs(p: Props) {
       if (reason) skipped.set(reason, (skipped.get(reason) ?? 0) + 1)
     }
     setError('')
+    setTool(null)
     setFillReview({ scope, generation: sequence.current, field, value: fillValue, matches: matches.ids.length, unchanged, skipped: [...skipped],
       selectedIds: new Set(reviewed.map(row => row.employeeId)) })
     setDraft(reviewed)
@@ -293,13 +311,14 @@ export default function MonthlyAttendanceInputs(p: Props) {
           if (!saved || saved.workingDays !== job.row.workingDays || saved.presentDays !== job.row.presentDays || saved.payableDays !== job.row.payableDays
             || (saved.payrollDaysOverride ?? null) !== (job.row.payrollDaysOverride ?? null))
             throw Error('Save response did not confirm these days. Leave this cell again to retry, or refresh attendance.')
-          const nextRows = rowValues.current.map(row => row.employeeId === employeeId ? { ...saved, presentCalculation: row.presentCalculation } : row)
+          const updated = { ...saved, presentCalculation: job.row.presentCalculation, overtimeShiftHours: job.row.overtimeShiftHours }
+          const nextRows = rowValues.current.map(row => row.employeeId === employeeId ? updated : row)
           rowValues.current = nextRows; setRows(nextRows)
           // A slower response must never replace text entered after this blur.
           if (editVersions.current[employeeId] === job.version) {
             const nextEdits = { ...editValues.current }; delete nextEdits[employeeId]; updateEdits(nextEdits)
             setCellSaves(current => ({ ...current, [employeeId]: { status: 'saved', field: job.field, presentNote: job.row.autoPresentExplanation } }))
-            void previewNetPay(saved)
+            void previewNetPay(updated)
           }
         } catch (failure) {
           if (currentCellJob(job)) setCellSaves(current => ({ ...current, [employeeId]: { status: 'error', field: job.field,
@@ -312,6 +331,12 @@ export default function MonthlyAttendanceInputs(p: Props) {
     if (activeScope.current !== cellScope || sequence.current !== generation || loading || busy.current || uploading || draft) return
     const row = rowValues.current.find(row => row.employeeId === employeeId), values = editValues.current[employeeId]
     if (!row || !values) return
+    if (row.workingDays <= 0 && row.presentDays == null && !values.presentDays && !values.payableDays
+      && values.payrollDaysOverride === inputs(row).payrollDaysOverride && inFlight.current?.row.employeeId !== employeeId) {
+      const nextEdits = { ...editValues.current }; delete nextEdits[employeeId]; updateEdits(nextEdits)
+      setCellSaves(current => { const next = { ...current }; delete next[employeeId]; return next })
+      return
+    }
     const checked = validatedCellRow(row, values, field)
     if ('message' in checked) { setCellSaves(current => ({ ...current, [employeeId]: { status: 'error', field: checked.field, message: checked.message } })); return }
     const version = editVersions.current[employeeId] || 0
@@ -344,45 +369,40 @@ export default function MonthlyAttendanceInputs(p: Props) {
       if (activeScope.current !== requested || sequence.current !== generation) return
       if (!result.ok) throw Error(result.error || 'Save could not be confirmed. Refresh before retrying.')
       const ids = new Set(p.metadata.map(row => row.employeeId))
-      const calculations = new Map(rowValues.current.map(row => [row.employeeId, row.presentCalculation]))
+      const calculations = new Map(rowValues.current.map(row => [row.employeeId, row]))
       const refreshed = result.data.filter(row => ids.has(row.employeeId) && row.month === month)
-        .map(row => ({ ...row, presentCalculation: calculations.get(row.employeeId) }))
+        .map(row => ({ ...row, presentCalculation: calculations.get(row.employeeId)?.presentCalculation, overtimeShiftHours: calculations.get(row.employeeId)?.overtimeShiftHours }))
       const savedByEmployee = new Map(refreshed.map(row => [row.employeeId, row]))
       if (selectedDraft.some(row => {
         const saved = savedByEmployee.get(row.employeeId)
         return !saved || saved.workingDays !== row.workingDays || saved.presentDays !== row.presentDays || saved.payableDays !== row.payableDays
       })) throw Error('Save response did not confirm every reviewed row. Refresh attendance before retrying.')
-      const applied = fillReview ? new Set(selectedDraft.map(row => row.employeeId)) : null
-      const nextRows = applied ? rowValues.current.map(row => applied.has(row.employeeId) ? savedByEmployee.get(row.employeeId) ?? row : row) : refreshed
+      const applied = new Set(selectedDraft.map(row => row.employeeId))
+      const nextRows = rowValues.current.map(row => applied.has(row.employeeId) ? savedByEmployee.get(row.employeeId) ?? row : row)
       rowValues.current = nextRows; setRows(nextRows); updateEdits({}); setCellSaves({}); closeReview()
-      if (applied) {
-        for (const id of applied) { netPayRequests.current.get(id)?.abort(); netPayRequests.current.delete(id) }
-        setNetPay(current => Object.fromEntries(Object.entries(current).filter(([id]) => !applied.has(Number(id)))))
-      } else clearNetPay()
+      for (const id of applied) { netPayRequests.current.get(id)?.abort(); netPayRequests.current.delete(id) }
+      setNetPay(current => Object.fromEntries(Object.entries(current).filter(([id]) => !applied.has(Number(id)))))
       p.onMessage(`${selectedDraft.length} employee monthly attendance rows saved.`)
     } catch (e) { if (activeScope.current === requested && sequence.current === generation) setError(e instanceof Error ? e.message : 'Monthly attendance save could not be confirmed.') }
     finally { busy.current = false; if (activeScope.current !== 'unmounted') setSaving(false) }
   }
   const importFile = async (file: File) => {
-    if (loading || busy.current || pendingCellSave() || uploading || changes.length || draft) return
-    if (calendarDays === undefined) { setError('Select a valid payroll month before uploading attendance.'); return }
+    if (loading || busy.current || pendingCellSave() || uploading || changes.length || draft || overtimeDirty) return
+    if (calendarDays === undefined) throw Error('Select a valid payroll month before uploading attendance.')
     const requested = activeScope.current, editVersion = editScope.current, id = ++importSequence.current
     setError('')
     setUploading(true)
     try {
       const sheets = await parseImportPreviewSheets(file), sheet = sheets.find(item => item.name === 'Attendance') || sheets[0]
       if (!sheet) throw Error('No attendance worksheet found.')
-      const reviewed = prepareMonthlyAttendanceImport([sheet.headers, ...sheet.rows], categoryRows.map(row => ({ ...row, payrollDays: payrollDaysForRow(row), workLocationName: locationName(row) })), month, calendarDays)
-      for (const row of reviewed) {
-        const reason = readOnlyReason(rows.find(saved => saved.employeeId === row.employeeId) || row)
-        if (reason) throw Error(`${row.employeeName}: ${reason}`)
-      }
+      const reviewed = prepareMonthlyAttendanceImport([sheet.headers, ...sheet.rows], matchingRows.map(row => ({ ...row,
+        payrollDays: payrollDaysForRow(row), workLocationName: locationName(row), readOnlyReason: readOnlyReason(row) })), month, calendarDays)
       if (activeScope.current !== requested || editScope.current !== editVersion || importSequence.current !== id) return
+      setTool(null)
       setDraft(reviewed)
-    } catch (e) { if (activeScope.current === requested && editScope.current === editVersion && importSequence.current === id) setError(e instanceof Error ? e.message : 'Review the monthly attendance upload.') }
-    finally { if (activeScope.current === requested && importSequence.current === id) setUploading(false) }
+    } finally { if (activeScope.current === requested && importSequence.current === id) setUploading(false) }
   }
-  const downloadTemplate = async () => {
+  const downloadTemplate = async (includeExisting: boolean) => {
     if (downloading || loading || saving || pendingCellSave()) return
     const requested = activeScope.current
     setDownloading(true)
@@ -391,12 +411,10 @@ export default function MonthlyAttendanceInputs(p: Props) {
       if (activeScope.current !== requested) return
       if (!result.ok) throw Error(result.error || 'Work locations could not be read for the attendance template.')
       const locations = new Map(result.data.filter(location => location.clientId === p.clientId).map(location => [location.id, location]))
-      downloadXlsx(`monthly-attendance-${month}.xlsx`, buildMonthlyAttendanceWorkbook(categoryRows.map(row => ({ ...row,
-        ...(hasCalculatedMonthlyPresent(row.remarks) ? { presentDays: null, remarks: monthlyAttendanceRemarks(row.remarks) } : {}),
+      downloadXlsx(`monthly-attendance-${month}.xlsx`, buildMonthlyAttendanceWorkbook(matchingRows.map(row => ({ ...row,
         payrollDays: payrollDaysForRow(row), useRecordedDivisor: useRecordedDivisor(row), workLocationName: locationName(row), workLocationState: locations.get(row.workLocationId)?.state || '',
-      })), month))
-    } catch (e) { if (activeScope.current === requested) setError(e instanceof Error ? e.message : 'Attendance template could not be downloaded.') }
-    finally { if (activeScope.current === requested) setDownloading(false) }
+      })), month, includeExisting))
+    } finally { if (activeScope.current === requested) setDownloading(false) }
   }
   const dayCell = (row: EmployeeMonthlyAttendance, field: DayField) => {
     const cellScope = activeScope.current, generation = sequence.current, state = cellSaves[row.employeeId]
@@ -428,6 +446,80 @@ export default function MonthlyAttendanceInputs(p: Props) {
       {issue && <small id={messageId} role="alert">{issue}</small>}
       {field === 'presentDays' && !issue && !edits[row.employeeId] && hasCalculatedMonthlyPresent(row.remarks) && <small title={state?.presentNote}>Auto-calculated</small>}
       {!issue && state?.field === field && (state.status === 'saving' || state.status === 'saved') && <small className={`monthly-attendance-cell-${state.status}`} role="status">{state.status === 'saving' ? 'Saving…' : 'Saved'}</small>}</div>
+  }
+  const toggleOvertime = async (enabled: boolean) => {
+    if (loading || busy.current || pendingCellSave() || overtimeDirty) return
+    const requested = scope, generation = sequence.current
+    busy.current = true; setSaving(true); setError('')
+    try {
+      const result = await saveMonthlyOvertime(p.clientId, month, { enabled })
+      if (activeScope.current !== requested || sequence.current !== generation) return
+      if (!result.ok || result.data?.clientId !== p.clientId || result.data.month !== month || result.data.enabled !== enabled)
+        throw Error(result.error || 'Overtime setting could not be confirmed.')
+      overtimeEnabledRef.current = enabled
+      overtimeHours.current = result.data.hours
+      setOvertimeEnabled(enabled); clearNetPay()
+    } catch (failure) {
+      if (activeScope.current === requested && sequence.current === generation) setError(failure instanceof Error ? failure.message : 'Overtime setting could not be saved.')
+    } finally { busy.current = false; setSaving(false) }
+  }
+  const saveOvertimeOnBlur = async (row: EmployeeMonthlyAttendance, value: string, cellScope: string, generation: number) => {
+    const { employeeId } = row
+    if (activeScope.current !== cellScope || sequence.current !== generation || !overtimeEnabledRef.current
+      || busy.current || loading || uploading || draft || overtimePending.current.has(employeeId) || readOnlyReason(row)) return
+    const hours = value.trim() ? validDays(value, (calendarDays ?? 0) * 24) : 0
+    if (hours === null) { setOvertimeErrors(current => ({ ...current, [employeeId]: 'Enter valid OT hours with up to two decimals.' })); return }
+    const previous = overtimeHours.current[employeeId] ?? 0
+    if (overtimeErrors[employeeId]) setOvertimeErrors(current => ({ ...current, [employeeId]: '' }))
+    const clearEdit = () => setOvertimeEdits(current => { const next = { ...current }; delete next[employeeId]; return next })
+    if (hours === previous) { clearEdit(); return }
+    overtimePending.current.add(employeeId); updateAutoSaving()
+    try {
+      const result = await saveMonthlyOvertime(p.clientId, month, { employeeId, hours: hours || null, expectedHours: previous })
+      if (activeScope.current !== cellScope || sequence.current !== generation) return
+      if (!result.ok || result.data?.clientId !== p.clientId || result.data.month !== month || (result.data.hours[employeeId] ?? 0) !== hours)
+        throw Error(result.error || 'OT hours could not be confirmed. Leave the cell again to retry.')
+      overtimeHours.current[employeeId] = hours
+      clearEdit()
+      netPayRequests.current.get(employeeId)?.abort()
+      netPayRequests.current.delete(employeeId)
+      setNetPay(current => { const next = { ...current }; delete next[employeeId]; return next })
+      const savedAttendance = rowValues.current.find(item => item.employeeId === employeeId)
+      if (savedAttendance?.workingDays && savedAttendance.presentDays != null && !editValues.current[employeeId]) void previewNetPay(savedAttendance)
+    } catch (failure) {
+      if (activeScope.current === cellScope && sequence.current === generation)
+        setOvertimeErrors(current => ({ ...current, [employeeId]: failure instanceof Error ? failure.message : 'OT hours could not be saved.' }))
+    } finally {
+      if (activeScope.current === cellScope && sequence.current === generation) {
+        overtimePending.current.delete(employeeId); updateAutoSaving()
+      }
+    }
+  }
+  const overtimeCell = (row: EmployeeMonthlyAttendance) => {
+    const { employeeId } = row, cellScope = activeScope.current, generation = sequence.current
+    const saved = overtimeHours.current[employeeId] || ''
+    const edit = overtimeEdits[employeeId]
+    const issue = overtimeErrors[employeeId]
+    const preview = netPay[employeeId]
+    return <div className="monthly-attendance-day-cell">
+      <Input type="number" className="attendance-day-input" min={0} max={(calendarDays ?? 0) * 24} step={0.01}
+        aria-label={`${row.employeeName} approved OT hours`} value={edit ?? saved} status={issue ? 'error' : undefined}
+        disabled={loading || saving || uploading || !!draft || overtimePending.current.has(employeeId) || !!readOnlyReason(row)}
+        onChange={event => {
+          const value = event.target.value
+          setOvertimeEdits(current => ({ ...current, [employeeId]: value }))
+          setOvertimeErrors(current => ({ ...current, [employeeId]: '' }))
+        }}
+        onBlur={event => void saveOvertimeOnBlur(row, event.currentTarget.value, cellScope, generation)}
+        onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur() } }} />
+      {issue ? <small role="alert">{issue}</small> : overtimePending.current.has(employeeId) ? <small role="status">Saving…</small>
+        : edit == null && !!saved && (preview?.status === 'loading' ? <small role="status">Calculating OT…</small>
+          : preview?.status === 'ready' ? <small role="status" className="attendance-ot-amount">{preview.overtimeLabel} {netPayFormat.format(preview.overtime)}</small>
+            : preview?.status === 'error' ? <small role="alert">{preview.message}</small>
+              : canPreviewNetPay && !readOnlyReason(row) && row.workingDays > 0 && row.presentDays != null
+                ? <button type="button" className="attendance-ot-preview" onClick={() => void previewNetPay(row)}>Preview OT pay</button> : null)}
+      <small>{row.overtimeShiftHours == null ? 'Review shift hours' : `Policy shift · ${Number(row.overtimeShiftHours.toFixed(2))} hrs/day`}</small>
+    </div>
   }
   const draftPresentCell = (row: MonthlyAttendanceReviewedRow) => <div className="monthly-attendance-day-cell">
     <Input type="number" min={0} max={row.attendanceCycleDays ?? row.workingDays} step={0.01} value={row.presentDays ?? ''}
@@ -466,7 +558,7 @@ export default function MonthlyAttendanceInputs(p: Props) {
   }
   const netPayCell = (row: EmployeeMonthlyAttendance) => {
     const preview = netPay[row.employeeId]
-    if (edits[row.employeeId] || readOnlyReason(row) || dayLimitIssue(row) || row.presentDays == null || row.workingDays <= 0) return '—'
+    if (edits[row.employeeId] || overtimeEdits[row.employeeId] != null || readOnlyReason(row) || dayLimitIssue(row) || row.presentDays == null || row.workingDays <= 0) return '—'
     if (preview?.status === 'loading') return <span role="status">Calculating…</span>
     if (preview?.status === 'ready') return <strong className="monthly-attendance-net-pay" title="Net pay preview">{netPayFormat.format(preview.amount)}</strong>
     return <Tooltip title={preview?.message}>
@@ -503,51 +595,73 @@ export default function MonthlyAttendanceInputs(p: Props) {
       }
     } finally { if (activeScope.current === requested && sequence.current === generation) setLoading(false) }
   }
-  const joiningDateControl = () => <div style={{ marginBlock: 8 }}>
-    <span onMouseDown={event => event.preventDefault()}><Checkbox checked={allowBeforeJoiningDate} disabled={loading || saving || autoSaving || uploading || !!fillReview}
-      onChange={event => { void confirmEarlierJoining(event.target.checked) }}>Allow attendance before recorded joining date</Checkbox></span>
-    <small style={{ display: 'block', color: 'var(--hrms-muted, #756e85)', marginTop: 4 }}>Confirm the employee actually worked earlier. Applies only to saved employee rows in {month}; the recorded joining date stays unchanged.</small>
-  </div>
-  const toolbar = <div className="attendance-review-toolbar">
-    <AttendancePayrollNavigation headerSlot={p.headerControlsSlot === 'attendance-review-page-controls' ? 'attendance-review-navigation-controls' : undefined} onNavigate={p.onPayrollNavigate} month={month} workLocationId={p.navigationLocationId} employeeIds={rows.map(row => row.employeeId)} busy={saving || autoSaving || uploading} canContinue={!loading && !!rows.length} hasUnsavedChanges={changes.length > 0 || !!draft} />
-    <div className="attendance-review-controls">{p.clientControl}{categories.length > 0 && <label className="attendance-review-field attendance-review-location">
-      <span>Category</span><SearchSelect ariaLabel="Employee category" value={selectedCategory} options={selectOptions(categories, 'All categories')}
-        disabled={saving || autoSaving || uploading || downloading || !!changes.length || !!draft} onChange={setCategory} />
-    </label>}<label className="attendance-review-field attendance-review-month"><span><CalendarOutlined /> Payroll month</span><Input type="month" disabled={saving || autoSaving || uploading} value={month} onChange={event => setMonth(event.target.value)} /></label>
-      <Button className="attendance-review-refresh" aria-label="Refresh review" title="Refresh review" icon={<ReloadOutlined />} disabled={saving || autoSaving || uploading || !!changes.length || !!draft} onClick={() => setRevision(value => value + 1)}>Refresh review</Button>{p.viewControls}
+  const joiningDateControl = <Tooltip title="Allow attendance before the recorded joining date for this month.">
+    <span onMouseDown={event => event.preventDefault()}>
+      <Checkbox checked={allowBeforeJoiningDate} disabled={loading || saving || autoSaving || uploading || !!fillReview || overtimeDirty}
+        onChange={event => { void confirmEarlierJoining(event.target.checked) }}>Allow pre-joining days</Checkbox>
+    </span>
+  </Tooltip>
+  const toolbar = <div className="attendance-review-toolbar monthly-attendance-toolbar">
+    <AttendancePayrollNavigation headerSlot={p.headerControlsSlot === 'attendance-review-page-controls' ? 'attendance-review-navigation-controls' : undefined}
+      onNavigate={p.onPayrollNavigate} month={month} workLocationId={p.navigationLocationId} employeeIds={rows.map(row => row.employeeId)}
+      busy={saving || autoSaving || uploading} canContinue={!loading && !!rows.length} hasUnsavedChanges={changes.length > 0 || !!draft || overtimeDirty} />
+    {p.viewControls}
+    <div className="attendance-review-controls">
+      {p.clientControl}
+      <label className="attendance-review-field attendance-review-month">
+        <span><CalendarOutlined /> Payroll month</span>
+        <Input type="month" disabled={saving || autoSaving || uploading || !!draft || overtimeDirty || !!changes.length} value={month} onChange={event => setMonth(event.target.value)} />
+      </label>
+      <div className="monthly-attendance-options">
+        {joiningDateControl}
+        <Checkbox checked={overtimeEnabled} disabled={loading || saving || autoSaving || uploading || !!draft || overtimeDirty || !rows.length}
+          onChange={event => void toggleOvertime(event.target.checked)}>Calculate overtime</Checkbox>
+      </div>
+      <Dropdown trigger={['click']} disabled={fillDisabled} menu={{
+        items: [
+          { key: 'upload', label: 'Bulk upload', icon: <FileExcelOutlined /> },
+          { key: 'fill', label: 'Bulk filling', icon: <EditOutlined /> },
+        ],
+        onClick: ({ key }) => { setFillDays(''); setTool(key === 'upload' ? 'upload' : 'fill') },
+      }}>
+        <Button className="attendance-tools" icon={<ToolOutlined />} disabled={fillDisabled}>Tools <DownOutlined /></Button>
+      </Dropdown>
     </div>
-    <div className="attendance-review-actions">
-      {!p.viewControls && p.onOpenLocationGrid && <Button icon={<EnvironmentOutlined />} disabled={saving || autoSaving || !!changes.length || !!draft} onClick={p.onOpenLocationGrid}>Location-wise attendance</Button>}
-      <Space size={6} wrap>
-        <Input type="number" min={0} max={31} step={0.01} value={fillDays} disabled={fillDisabled} style={{ width: 82 }}
-          aria-label="Days to fill" placeholder="Days" onChange={event => setFillDays(event.target.value)} />
-        <Button data-testid="monthly-fill-present" disabled={!canFill} title={`Review Present for all ${matchingCount} matching employees`}
-          onClick={() => reviewFill('presentDays')}>Fill Present</Button>
-        <Button data-testid="monthly-fill-payable" disabled={!canFill} title={`Review Payable for all ${matchingCount} matching employees`}
-          onClick={() => reviewFill('payableDays')}>Fill Payable</Button>
-      </Space>
-      <Button icon={<DownloadOutlined />} loading={downloading} disabled={loading || saving || autoSaving || downloading || !!changes.length || !!draft || !rows.length} onClick={downloadTemplate}>Download template</Button>
-      <label className={`attendance-file-action ant-btn ant-btn-default${loading || saving || autoSaving || uploading || changes.length || draft ? ' ant-btn-disabled' : ''}`}><input style={{ display: 'none' }} aria-label="Upload monthly attendance" type="file" accept=".xlsx,.csv" disabled={loading || saving || autoSaving || uploading || !!changes.length || !!draft} onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; if (file) void importFile(file) }} /><UploadOutlined />{uploading ? 'Reading attendance…' : 'Upload & review'}</label>
-      <Button icon={<UndoOutlined />} disabled={saving || autoSaving || uploading || !Object.keys(edits).length} onClick={() => { updateEdits({}); setCellSaves({}); closeReview(); setError('') }}>Cancel edits</Button></div></div>
+  </div>
   return <section className="card payroll-location-attendance monthly-attendance-inputs">
     <AttendanceApprovalNotice clientId={p.clientId} month={month} />
     {p.headerControlsSlot ? <PageHeaderPortal slot={p.headerControlsSlot}>{toolbar}</PageHeaderPortal> : toolbar}
-    <div className="attendance-review-readiness"><strong>{categoryRows.length} employees</strong><span>Monthly attendance</span><span className="attendance-review-edit-hint">Leave a cell to save. Clear Payroll Days to use the policy. Leave Present blank to use the available attendance calculation.</span></div>
-    {joiningDateControl()}
-    {error && <Alert type="error" showIcon message={error} />}
-    <DataTable rows={categoryRows} fillHeight hideExport loading={loading} getRowId={row => row.employeeId} onVisibleRowsChange={receiveVisibleRows} rowLabel="employees" emptyText={error ? 'Attendance could not be loaded. Review the message above.' : 'No employees belong to this attendance scope.'} columns={[
-      { key: 'employeeName', label: 'Employee', width: 220, value: row => `${row.employeeName} ${row.employeeCode}`, render: row => <>{row.employeeName}<small>{row.employeeCode}</small></> },
-      { key: 'workLocationId', label: 'Location', width: 180, value: locationName },
-      { key: 'salaryTemplate', label: 'Salary template', width: 260, value: row => metadata(row.employeeId)?.employeeTemplateName || metadata(row.employeeId)?.templateName, wrap: true },
-      { key: 'workingDays', label: 'Payroll days', width: 130, value: row => payrollDaysForRow(row) ?? '', render: row => dayCell(row, 'payrollDaysOverride') },
-      { key: 'presentDays', label: 'Present', width: 150, wrap: true, render: row => {
+    {tool === 'upload' && <AttendanceBulkWorkbookModal clientName={clientName} month={month}
+      onClose={() => setTool(null)} onDownload={downloadTemplate} onUpload={importFile} />}
+    <Modal title="Bulk filling" open={tool === 'fill'} width={410} onCancel={() => setTool(null)} footer={null}>
+      <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+        <div>{month} · {matchingCount} matching {matchingCount === 1 ? 'employee' : 'employees'}</div>
+        <label className="attendance-review-field"><span>Days to fill</span>
+          <Input type="number" min={0} max={31} step={0.01} value={fillDays} disabled={fillDisabled}
+            autoFocus aria-label="Days to fill" placeholder="Enter days" onChange={event => setFillDays(event.target.value)} />
+        </label>
+        <Space wrap>
+          <Button data-testid="monthly-fill-present" type="primary" disabled={!canFill} onClick={() => reviewFill('presentDays')}>Fill Present</Button>
+          <Button data-testid="monthly-fill-payable" disabled={!canFill} onClick={() => reviewFill('payableDays')}>Fill Payable</Button>
+        </Space>
+      </Space>
+    </Modal>
+    {error && <Alert type="error" showIcon message={error} action={!rows.length && !loading
+      ? <Button onClick={() => setRevision(value => value + 1)}>Retry attendance</Button> : undefined} />}
+    <DataTable rows={rows} fillHeight hideExport loading={loading} getRowId={row => row.employeeId} onVisibleRowsChange={receiveVisibleRows} rowLabel="employees" emptyText={error ? 'Attendance could not be loaded. Review the message above.' : 'No employees belong to this attendance scope.'} columns={[
+      { key: 'employeeName', label: 'Employee', width: 164, wrap: true, value: row => `${row.employeeName} ${row.employeeCode}`, render: row => <>{row.employeeName}<small>{row.employeeCode}</small></> },
+      { key: 'skillCategory', label: 'Category', width: 118, value: categoryLabel, wrap: true },
+      { key: 'workingDays', label: 'Payroll days', width: 141, wrap: true, value: row => payrollDaysForRow(row) ?? '', render: row => dayCell(row, 'payrollDaysOverride') },
+      { key: 'presentDays', label: 'Present', width: 108, wrap: true, render: row => {
         const timings = formatPolicyTimings(row.policyTimings)
         return <>{dayCell(row, 'presentDays')}{timings && <small title="Scheduled In/Out for the monthly total">Policy {timings}</small>}</>
       } },
-      { key: 'payableDays', label: 'Payable', width: 130, wrap: true, render: row => dayCell(row, 'payableDays') },
-      { key: 'status', label: 'Status / next step', width: 280, wrap: true, value: rowStatus,
+      { key: 'payableDays', label: 'Payable', width: 106, wrap: true, render: row => dayCell(row, 'payableDays') },
+      ...(overtimeEnabled ? [{ key: 'approvedOvertimeHours', label: 'Approved OT (hrs)', width: 170, wrap: true,
+        value: (row: EmployeeMonthlyAttendance) => overtimeHours.current[row.employeeId] ?? '', render: overtimeCell }] : []),
+      { key: 'status', label: 'Status', width: 100, wrap: true, value: rowStatus,
         render: row => <Tag title={cellSaves[row.employeeId]?.message || dayLimitIssue(row) || undefined} color={cellSaves[row.employeeId]?.status === 'error' ? 'error' : cellSaves[row.employeeId]?.status === 'saving' ? 'processing' : cellSaves[row.employeeId]?.status === 'saved' ? 'success' : dayLimitIssue(row) || row.presentDays == null || row.workingDays <= 0 ? 'gold' : undefined}>{rowStatus(row)}</Tag> },
-      ...(canPreviewNetPay ? [{ key: 'netPay', label: 'Net Pay', width: 150, sortable: false, filterable: false, render: netPayCell }] : []),
+      ...(canPreviewNetPay ? [{ key: 'netPay', label: 'Net Pay', width: 106, wrap: true, sortable: false, filterable: false, render: netPayCell }] : []),
     ]} />
     <Drawer title={fillReview ? `Review ${fillReview.field === 'presentDays' ? 'Present' : 'Payable'} fill` : 'Review monthly attendance'}
       open={!!draft} width="min(820px,96vw)" onClose={() => { if (!saving) closeReview() }} closable={!saving} maskClosable={!saving}
@@ -559,7 +673,7 @@ export default function MonthlyAttendanceInputs(p: Props) {
         {allowBeforeJoiningDate && <p>Joining-date override is enabled for this review.</p>}
         {skippedCount > 0 && <Alert type="warning" showIcon message={`${skippedCount} matching employee${skippedCount === 1 ? '' : 's'} skipped`}
           description={<ul>{fillReview.skipped.map(([reason, count]) => <li key={reason}>{count} · {reason}</li>)}</ul>} />}
-      </> : <><p>{month} · {draft?.length || 0} reviewed employee monthly totals.</p>{joiningDateControl()}</>}
+      </> : <><p>{month} · {draft?.length || 0} reviewed employee monthly totals.</p>{joiningDateControl}</>}
       {error && <Alert type="error" showIcon message={error} />}
       {(!fillReview || !!draft?.length) && <DataTable rows={draft || []} getRowId={row => row.employeeId} hideExport
         rowSelection={fillReview && draft ? {

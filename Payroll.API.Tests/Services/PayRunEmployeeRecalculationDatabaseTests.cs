@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Dapper;
 using Payroll.API.Models;
+using Payroll.API.Repositories;
 using Payroll.API.Services;
 using Payroll.API.Tests.Fixtures;
 
@@ -59,10 +60,63 @@ DELETE l FROM payroll_validation_issues l JOIN payruns r ON r.Id=l.PayRunId WHER
 DELETE l FROM payrun_step_logs l JOIN payruns r ON r.Id=l.PayRunId WHERE r.ClientId=97972;
 DELETE FROM tax_computation_snapshots WHERE client_id=97972; DELETE FROM payrunemployees WHERE ClientId=97972; DELETE FROM payruns WHERE ClientId=97972;
 DELETE FROM payrolladjustments WHERE ClientId=97972; DELETE FROM tax_client_settings WHERE client_id=97972;
+DELETE FROM modulesettings WHERE client_id=97972;
 DELETE FROM attendance_group_employees WHERE employee_id IN(9797201,9797202);DELETE FROM attendance_groups WHERE client_id=97972;
+DELETE FROM attendance_shifts WHERE client_id=97972 AND shift_code='SYN-OT-8';
 DELETE FROM employee_monthly_attendance WHERE client_id=97972; DELETE FROM employeesalarycomponents WHERE EmployeeId IN(9797201,9797202);
 DELETE FROM employees WHERE ClientId=97972; DELETE FROM worklocations WHERE ClientId=97972; DELETE FROM clients WHERE Id=97972;
 DELETE FROM salarystructurelines WHERE StructureId=9797200; DELETE FROM salarystructures WHERE Id=9797200; DELETE FROM salarycomponents WHERE Id IN(9797201,9797203,979720004000);");
+    }
+
+    [IsolatedFact]
+    public async Task MonthlyOvertimeIsSavedAndUsedByPreviewRegularRunAndCorrectPay()
+    {
+        const string month = "2026-10";
+        var attendance = new LeaveAttendanceRepository(F.Config);
+        await using var db = await F.OpenAsync();
+        await db.ExecuteAsync("""
+UPDATE salarycomponents SET CalculationType='Formula',Formula='OT_HOURS * SHIFT_HOURS * 10' WHERE Id=9797203;
+INSERT INTO salarystructurelines(StructureId,ComponentId,ValueText,CalculationType,Formula,ProRataOverride,RoundingMode,SortOrder)
+VALUES(9797200,9797203,'0','Formula','OT_HOURS * SHIFT_HOURS * 10','true','',2);
+INSERT INTO attendance_shifts(client_id,shift_code,shift_name,shift_type,start_time,end_time,effective_from)
+VALUES(97972,'SYN-OT-8','Synthetic 8-hour shift','Fixed','08:00:00','16:00:00','2026-01-01');
+UPDATE attendance_groups SET shift_id=LAST_INSERT_ID() WHERE id=97972;
+""");
+        await attendance.SaveMonthlyOvertimeAsync(new(Client, month, true, null, null, null));
+        var saved = await attendance.SaveMonthlyOvertimeAsync(new(Client, month, null, Two, 2.5m, 0));
+        Assert.Equal(2.5m, saved.Hours[Two]);
+        var attendanceRow = Assert.Single(await attendance.GetMonthlyAttendanceAsync(Client, month, includePresentCalculation: true, includePolicyTiming: true), row => row.EmployeeId == Two);
+        Assert.True(attendanceRow.OvertimeEnabled);
+        Assert.Equal(2.5m, attendanceRow.ApprovedOvertimeHours);
+        Assert.Equal(8, attendanceRow.OvertimeShiftHours);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => attendance.SaveMonthlyOvertimeAsync(new(Client, month, null, Two, 3, 0)));
+        var request = new PayrollSimulationRequest { Mode = "Employee", ClientId = Client, EmployeeId = Two, PayPeriod = month };
+        var simulation = await F.Runs.SimulateEmployeeAsync(request, default);
+        Assert.True(simulation.Complete, string.Join(" | ", simulation.Issues.Select(issue => issue.Message)));
+        var shift = Assert.Single(simulation.Inputs, input => input.Name == "SHIFT_HOURS");
+        Assert.Equal(8, shift.Value);
+        const decimal expected = 200;
+        Assert.Equal(expected, Assert.Single(simulation.Lines, line => line.Code == "RECALC_EXTRA").Earned);
+        var basic = new PayrollReviewComponent("9797201", "RECALC_BASIC", "Earning", "Other Earning", "None", "Manual / Variable", "0", "", "", true, true, true, 1, "Monthly");
+        var ot = basic with { Id = "9797203", Code = "RECALC_EXTRA", CalculationType = "Formula", Formula = "OT_HOURS * SHIFT_HOURS * 10", Priority = 2 };
+        var snapshot = new PayrollReviewSnapshot("Template", Client, "", 240000, [basic, ot], [new(basic.Id), new(ot.Id)]);
+        var basicPay = await F.Runs.SimulateInteractiveTemplateAsync(new() { Mode = "Template", ClientId = Client, TemplateId = Template.ToString(),
+            PayPeriod = month, AnnualCtc = 240000, PayrollDays = 31, PayableDays = 30, Snapshot = snapshot,
+            AmountOverrides = new() { [basic.Id] = 20000 } }, default, basicPayEmployeeId: Two, basicPayPreview: true);
+        Assert.True(basicPay.Complete, string.Join(" | ", basicPay.Issues.Select(issue => issue.Message)));
+        Assert.Equal(expected, Assert.Single(basicPay.Lines, line => line.Code == "RECALC_EXTRA").Earned);
+        await attendance.SaveMonthlyOvertimeAsync(new(Client, month, false, null, null, null));
+        var disabled = await F.Runs.SimulateEmployeeAsync(request, default);
+        Assert.Equal(0, Assert.Single(disabled.Lines, line => line.Code == "RECALC_EXTRA").Earned);
+        await attendance.SaveMonthlyOvertimeAsync(new(Client, month, true, null, null, null));
+        var run = await F.Runs.CreateAsync(new() { ClientId = Client, PayPeriod = month, PayDate = new(2026, 11, 1),
+            TotalWorkingDays = 31, AttendanceGroupId = Client, IncludedEmployeeIds = [Two] }, "Synthetic overtime test");
+        Assert.Equal("Draft", run?.Status);
+        Assert.Equal(simulation.Net, Assert.Single(run!.Employees).NetPay);
+        var preview = await F.Runs.PreviewEmployeeRecalculationAsync(run.Id, Two);
+        Assert.True(preview!.CanApply, string.Join(" | ", preview.Blockers));
+        Assert.Equal(simulation.Net, preview.After!.Net);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => attendance.SaveMonthlyOvertimeAsync(new(Client, month, null, Two, null, 2.5m)));
     }
 
     [IsolatedFact]

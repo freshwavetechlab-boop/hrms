@@ -52,31 +52,34 @@ function navigation(initial) {
   return { render, one: predicate => find(tree, predicate)[0] }
 }
 
-test('Back and Continue require explicit discard of unsaved edits and do not run or save payroll', () => {
+test('the single Continue action requires explicit discard of unsaved edits', () => {
   const calls = [], h = navigation({ onNavigate: (...args) => calls.push(args), month: '2026-10', workLocationId: 10, hasUnsavedChanges: true, busy: false, canContinue: true })
+  assert.equal(h.one(p => p['data-testid'] === 'attendance-back-payroll'), undefined)
   h.one(p => p['data-testid'] === 'attendance-next-payroll').onClick(); h.render()
   assert.equal(calls.length, 0); assert.equal(h.one(p => p.title === 'Leave unsaved attendance edits?').open, true)
   h.one(p => p.title === 'Leave unsaved attendance edits?').onCancel(); h.render()
   assert.equal(calls.length, 0)
-  h.one(p => p['data-testid'] === 'attendance-back-payroll').onClick(); h.render()
+  h.one(p => p['data-testid'] === 'attendance-next-payroll').onClick(); h.render()
   h.one(p => p.title === 'Leave unsaved attendance edits?').onOk(); h.render()
-  assert.deepEqual(calls, [['employees', { month: '2026-10', workLocationId: 10 }]])
+  assert.deepEqual(calls, [['run', { month: '2026-10', workLocationId: 10 }]])
 })
 
-test('saving disables both navigation actions and loading disables Continue while Back remains available', () => {
+test('saving or loading attendance prevents continuing to payroll', () => {
   const calls = [], h = navigation({ onNavigate: (...args) => calls.push(args), month: '2026-10', workLocationId: 10, hasUnsavedChanges: false, busy: true, canContinue: true })
-  for (const testId of ['attendance-back-payroll', 'attendance-next-payroll']) { const button = h.one(p => p['data-testid'] === testId); assert.equal(button.disabled, true); button.onClick() }
-  assert.equal(calls.length, 0)
-  h.render({ busy: false, canContinue: false })
-  h.one(p => p['data-testid'] === 'attendance-next-payroll').onClick(); assert.equal(calls.length, 0)
-  h.one(p => p['data-testid'] === 'attendance-back-payroll').onClick(); assert.equal(calls.length, 1)
+  for (const busy of [true, false]) {
+    h.render({ busy, canContinue: busy })
+    const button = h.one(p => p['data-testid'] === 'attendance-next-payroll')
+    assert.equal(button.disabled, true)
+    button.onClick()
+    assert.equal(calls.length, 0)
+  }
 })
 
-test('navigation carries only the displayed cohort, including an explicitly empty cohort', () => {
+test('navigation carries only the displayed cohort and stops for an empty cohort', () => {
   const calls = [], h = navigation({ onNavigate: (...args) => calls.push(args), month: '2026-10', workLocationId: 10, employeeIds: [2], hasUnsavedChanges: false, busy: false, canContinue: true })
   h.one(p => p['data-testid'] === 'attendance-next-payroll').onClick()
   assert.deepEqual(calls[0][1].employeeIds, [2])
   h.render({ employeeIds: [], canContinue: false })
-  h.one(p => p['data-testid'] === 'attendance-back-payroll').onClick()
-  assert.deepEqual(calls[1][1].employeeIds, [])
+  h.one(p => p['data-testid'] === 'attendance-next-payroll').onClick()
+  assert.equal(calls.length, 1)
 })

@@ -2,7 +2,7 @@ import { attendanceTimeRange, calculateReviewShift, isPolicyTimedPresent, manual
 import { hasReviewedExtraPaidUnits, monthlyAttendanceHasIssue } from '../utils/reviewedExtraPaidUnits'
 import { usePayrollNativeTool, usePayrollNativeState } from './agentic/PayrollAgenticBridge'
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
-import { CalendarOutlined, CheckOutlined, CheckSquareOutlined, ClearOutlined, DownloadOutlined, EnvironmentOutlined, ReloadOutlined, SaveOutlined, SearchOutlined, SelectOutlined, TableOutlined, UploadOutlined } from '@ant-design/icons'
+import { CalendarOutlined, CheckOutlined, CheckSquareOutlined, ClearOutlined, DownloadOutlined, EnvironmentOutlined, SaveOutlined, SearchOutlined, SelectOutlined, TableOutlined, UploadOutlined } from '@ant-design/icons'
 import { Alert, Button, Card, Input, Space, Typography } from 'antd'
 import type { AttendanceBatchJobStatus, AttendanceGroup, AttendanceReviewContext, Drop, EmployeeDailyAttendance, EmployeeMonthlyAttendance, LeaveAttendancePreferences, LeaveType } from '../types/payroll'
 import { getAttendanceReviewContextResult, getDailyAttendanceBatchJob, getDailyAttendanceGridResult, getLeaveTypesResult, getMonthlyAttendanceResult, saveMonthlyAttendance, startDailyAttendanceBatchJob } from '../services/leaveAttendanceService'
@@ -217,14 +217,16 @@ export default function ManualAttendanceManager(props: Props) {
     viewStateRef.current = { dirty: false, busy: false }; setViewState(viewStateRef.current)
     setMode(next)
   }
-  const viewControls = <div className="attendance-views">
-    <div className="attendance-view-tabs" role="tablist" aria-label="Attendance views"><span>Views</span>
+  const tabs = <div className="attendance-views">
+    <div className="attendance-view-tabs" role="tablist" aria-label="Attendance views"
+      title={viewState.busy ? 'Saving attendance…' : viewState.dirty ? 'Finish reviewing your edits before switching tabs.' : undefined}>
       <Button role="tab" aria-selected={mode === 'monthly'} icon={<TableOutlined />} disabled={viewState.dirty || viewState.busy || !props.monthlyInputRows} onClick={() => selectView('monthly')}>Monthly inputs</Button>
       <Button role="tab" aria-selected={mode === 'calendar'} icon={<CalendarOutlined />} disabled={viewState.dirty || viewState.busy} onClick={() => selectView('calendar')}>Date calendar</Button>
       <Button role="tab" aria-selected={mode === 'locations'} icon={<EnvironmentOutlined />} disabled={viewState.dirty || viewState.busy} onClick={() => selectView('locations')}>Location calendar</Button>
     </div>
-    {(viewState.dirty || viewState.busy) && <small role="status">{viewState.busy ? 'Finish the current upload or save before changing view.' : 'Save or cancel the current edits/review before changing view.'}</small>}
   </div>
+  const viewControls = props.headerControlsSlot === 'attendance-review-page-controls'
+    ? <PageHeaderPortal slot="attendance-review-view-controls">{tabs}</PageHeaderPortal> : tabs
   const shared = { ...props, viewControls, onViewStateChange }
   if (mode === 'locations') return <ManualLocationAttendanceGrid {...shared} clientControl={props.locationGridClientControl ?? props.clientControl} employeeIds={props.locationGridEmployeeIds ?? props.group?.employeeIds} initialContext={initialContext} onBack={() => selectView(defaultView)} />
   if (mode === 'monthly' && props.monthlyInputRows) return <MonthlyAttendanceInputs {...shared} metadata={props.monthlyInputRows} navigationLocationId={props.navigationLocationId || 0} onOpenLocationGrid={() => selectView('locations')} />
@@ -803,8 +805,8 @@ function AttendanceCalendar({ clientId, group = null, useDefaultPolicy = false, 
       >
         {clientControl}
       </div>
-      <label className={headerControlsSlot ? 'attendance-review-field attendance-review-month' : 'attendance-cycle-field'}><span><CalendarOutlined /> Payroll month / cycle</span><Input disabled={saving || uploading} type="month" value={month} onChange={(event) => setMonth(event.target.value)} /><small>{cycleRangeDisplay}</small></label>
-      <Button className="attendance-review-refresh" aria-label="Refresh review" title="Refresh review" icon={<ReloadOutlined />} onClick={loadMonthly} loading={loadingMonthly} disabled={saving || uploading}>Refresh review</Button>{!viewControls && <Button icon={<EnvironmentOutlined />} disabled={saving || uploading || dirtyCellKeys.size > 0} onClick={onOpenLocationGrid}>Location-wise attendance</Button>}
+      <label className={headerControlsSlot ? 'attendance-review-field attendance-review-month' : 'attendance-cycle-field'}><span><CalendarOutlined /> Payroll month</span><Input disabled={saving || uploading || !!dirtyCellKeys.size} type="month" value={month} onChange={(event) => setMonth(event.target.value)} /></label>
+      {!viewControls && <Button icon={<EnvironmentOutlined />} disabled={saving || uploading || dirtyCellKeys.size > 0} onClick={onOpenLocationGrid}>Location-wise attendance</Button>}
       {viewControls}
       </div>
     </div>

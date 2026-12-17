@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
-import { Alert, Button, Drawer, Input, Select, Space } from 'antd'
-import { ArrowLeftOutlined, CalendarOutlined, CheckOutlined, CheckSquareOutlined, CloseOutlined, DeleteOutlined, DownloadOutlined, EnvironmentOutlined, FilterOutlined, PlusOutlined, ReloadOutlined, SearchOutlined, SwapOutlined, UploadOutlined } from '@ant-design/icons'
+import { Alert, Button, Drawer, Input, Popover, Select, Space } from 'antd'
+import { ArrowLeftOutlined, CalendarOutlined, CheckOutlined, CheckSquareOutlined, CloseOutlined, DeleteOutlined, DownOutlined, DownloadOutlined, EnvironmentOutlined, FilterOutlined, PlusOutlined, ReloadOutlined, SearchOutlined, SwapOutlined, ToolOutlined, UploadOutlined } from '@ant-design/icons'
 import DataTable from './DataTable'
 import AttendanceCalendarGrid from './AttendanceCalendarGrid'
 import { PageHeaderPortal } from './layout/AppPageHeader'
@@ -27,6 +27,7 @@ export default function ManualLocationAttendanceGrid(p: Props) {
   const [loading, setLoading] = useState(false), [saving, setSaving] = useState(false), [uploading, setUploading] = useState(false), [revision, setRevision] = useState(0), [review, setReview] = useState(false)
   const [addEmployeeIds, setAddEmployeeIds] = useState<number[]>([]), [addSearch, setAddSearch] = useState(''), [addLocationId, setAddLocationId] = useState<number>(), [addOpen, setAddOpen] = useState(false)
   const [importMessage, setImportMessage] = useState('')
+  const [toolsOpen, setToolsOpen] = useState(false)
   const [fillKey, setFillKey] = useState(''), [from, setFrom] = useState(1), [to, setTo] = useState(1), [fill, setFill] = useState('P')
   const [locationId, setLocationId] = useState(p.navigationLocationId || 0)
   const [query, setQuery] = useState(''), [rowFilter, setRowFilter] = useState('')
@@ -120,7 +121,7 @@ export default function ManualLocationAttendanceGrid(p: Props) {
   const upload = async (files: File[]) => {
     if (!context || busy.current || uploadBusy.current || !files.length) return
     const requestScope = scope, editVersion = stateVersion.current, requestId = ++uploadSequence.current
-    uploadBusy.current = true; setUploading(true); setError('')
+    uploadBusy.current = true; setToolsOpen(false); setUploading(true); setError('')
     try {
       let working = rows
       const allowed = new Set(employeeRows.keys()), affected = new Set<number>()
@@ -182,15 +183,23 @@ export default function ManualLocationAttendanceGrid(p: Props) {
   </label>
   const toolbar = <div className="attendance-review-toolbar">
     <AttendancePayrollNavigation headerSlot={p.headerControlsSlot === 'attendance-review-page-controls' ? 'attendance-review-navigation-controls' : undefined} onNavigate={p.onPayrollNavigate} month={month} workLocationId={locationId} employeeIds={readyIds} busy={workingBusy} canContinue={!loading && readyIds.length > 0} hasUnsavedChanges={!!changedIds.length} />
-    <div className="attendance-review-controls">{p.clientControl}<label className="attendance-review-field attendance-review-location"><span><EnvironmentOutlined /> Work location</span><Select aria-label="Location day grid work location" style={{ minWidth: 0, width: '100%' }} showSearch optionFilterProp="label" value={locationId} disabled={loading || workingBusy} onChange={value => { setLocationId(value); setFillKey(''); setSelectedCells(new Set()); setSelectionAnchor(null); setGridEdit(null) }} options={[{ value: 0, label: 'All locations' }, ...(context?.locations.map(location => ({ value: location.id, label: location.name })) || [])]} /></label><label className="attendance-review-field attendance-review-month"><span><CalendarOutlined /> Payroll month</span><Input type="month" aria-label="Location attendance payroll month" value={month} disabled={workingBusy || !!changedIds.length} onChange={event => setMonth(event.target.value)} /></label>
-      <Button className="attendance-review-refresh" aria-label="Refresh location attendance" title="Refresh location attendance" icon={<ReloadOutlined />} disabled={workingBusy || !!changedIds.length} onClick={() => setRevision(value => value + 1)}>Refresh</Button>{p.viewControls}
+    {p.viewControls}
+    <div className="attendance-review-controls">{p.clientControl}
+      <label className="attendance-review-field attendance-review-month"><span><CalendarOutlined /> Payroll month</span><Input type="month" aria-label="Location attendance payroll month" value={month} disabled={workingBusy || !!changedIds.length} onChange={event => setMonth(event.target.value)} /></label>
     </div>
     <div className="attendance-review-actions">
       {!p.viewControls && <Button icon={<ArrowLeftOutlined />} disabled={workingBusy || !!changedIds.length} onClick={p.onBack}>Monthly / daily attendance</Button>}
-      <Button icon={<DownloadOutlined />} disabled={!context || loading || workingBusy || !visibleRows.length} onClick={() => { if (context) downloadXlsx(`location-attendance-${month}.xlsx`, locationAttendanceWorkbook(context, visibleRows, { baselineRows: rows })) }}>Download template</Button>
-      {uploadControl()}
-      <Button icon={<PlusOutlined />} disabled={!context || loading || workingBusy} onClick={() => setAddOpen(true)}>Add employees / location</Button><Button icon={<CheckOutlined />} type="primary" disabled={loading || workingBusy || !reviewIds.length || !!summary.issue} onClick={() => setReview(true)}>Review ({reviewIds.length})</Button>
-      <Button icon={<CloseOutlined />} disabled={workingBusy || !changedIds.length} onClick={() => { setRows(saved.map(row => ({ ...row, days: { ...row.days } }))); setReview(false); setError(''); setImportMessage(''); setGridEdit(null); setSelectedCells(new Set()); setSelectionAnchor(null); stateVersion.current++ }}>Cancel edits</Button></div></div>
+      <Popover trigger="click" placement="bottomRight" open={toolsOpen} onOpenChange={setToolsOpen} content={<Space direction="vertical" className="attendance-review-actions">
+        <Button icon={<DownloadOutlined />} disabled={!context || loading || workingBusy || !visibleRows.length} onClick={() => { if (context) downloadXlsx(`location-attendance-${month}.xlsx`, locationAttendanceWorkbook(context, visibleRows, { baselineRows: rows })) }}>Download template</Button>
+        {uploadControl()}
+        <Button icon={<PlusOutlined />} disabled={!context || loading || workingBusy} onClick={() => { setToolsOpen(false); setAddOpen(true) }}>Add employees / location</Button>
+        {!!changedIds.length && <Button disabled={workingBusy} onClick={() => { setToolsOpen(false); setRows(saved.map(row => ({ ...row, days: { ...row.days } }))); setReview(false); setError(''); setImportMessage(''); setGridEdit(null); setSelectedCells(new Set()); setSelectionAnchor(null); stateVersion.current++ }}>Restore saved grid</Button>}
+      </Space>}>
+        <Button className="attendance-tools" icon={<ToolOutlined />} disabled={loading || workingBusy || !context}>Tools <DownOutlined /></Button>
+      </Popover>
+      {!!reviewIds.length && <Button icon={<CheckOutlined />} type="primary" disabled={loading || workingBusy || !!summary.issue} onClick={() => setReview(true)}>Review ({reviewIds.length})</Button>}
+    </div>
+  </div>
   const calendarDates = Array.from({ length: context?.calendarDays || 0 }, (_, day) => `${month}-${String(day + 1).padStart(2, '0')}`)
   const calendarRows = new Map(rows.map(row => [locationAttendanceKey(row), row]))
   const calendarKeys = visibleRows.map(locationAttendanceKey)
@@ -293,7 +302,8 @@ export default function ManualLocationAttendanceGrid(p: Props) {
     <div className="attendance-review-readiness"><strong>Location-wise attendance · {visibleIds.size} employees · {visibleRows.length} location rows</strong><span>{context?.calendarDays || '—'} calendar days</span><span>Blank = Pending · N/A = other location · 0 = absent · 0.5 = half-day · 1 = present</span></div>
     {importMessage && <Alert type="info" showIcon message={importMessage} />}
     {previewLoading && <span className="attendance-review-edit-hint">Checking current day totals and weekly-off entitlement…</span>}
-    {(error || summary.issue) && <Alert type="error" showIcon message={error || summary.issue} />}
+    {(error || summary.issue) && <Alert type="error" showIcon message={error || summary.issue} action={!context && !loading
+      ? <Button onClick={() => setRevision(value => value + 1)}>Retry attendance</Button> : undefined} />}
     {visiblePolicyReviews.length > 0 && <Alert type="warning" showIcon message={`${visiblePolicyReviews.length} employee reviews need current daily attendance, employment dates or weekly-off policy. Review and save their grid again before payroll.`} />}
     <div className="attendance-next-actions location-calendar-actions">
       <label className="attendance-action-field"><span>Attendance status</span><Select aria-label="Calendar attendance status" disabled={workingBusy} value={fill} onChange={setFill} options={statuses.map(option => ({ ...option, label: option.value === 'P' ? 'Present (1)' : option.value === 'A' ? 'Absent (0)' : option.value === 'HD' ? 'Half-day (0.5)' : option.label }))} /></label>
@@ -305,7 +315,11 @@ export default function ManualLocationAttendanceGrid(p: Props) {
       {selectedCells.size > 0 && <Button icon={<CheckOutlined />} className="apply-selected-action" disabled={workingBusy} onClick={applySelected}>Apply selected ({selectedCells.size})</Button>}
       {selectedCells.size > 0 && <Button icon={<CloseOutlined />} disabled={workingBusy} onClick={() => { setSelectedCells(new Set()); setSelectionAnchor(null); setSelectionMode(null) }}>Clear selection</Button>}
     </div>
-    <div className="attendance-filterbar location-calendar-filters"><Input aria-label="Search employee or location" prefix={<SearchOutlined />} placeholder="Search employee or location" allowClear value={query} disabled={workingBusy} onChange={event => { setQuery(event.target.value); setSelectedCells(new Set()); setSelectionAnchor(null); setGridEdit(null) }} /><Select aria-label="Location attendance status filter" suffixIcon={<FilterOutlined />} value={rowFilter} disabled={workingBusy} onChange={value => { setRowFilter(value); setSelectedCells(new Set()); setSelectionAnchor(null); setGridEdit(null) }} options={[{ value: '', label: 'All status' }, { value: 'Ready', label: 'Ready' }, { value: 'Pending', label: 'Pending attendance' }, { value: 'Review', label: 'Needs review' }, { value: 'Saved payroll', label: 'Saved payroll' }]} /></div>
+    <div className="attendance-filterbar location-calendar-filters">
+      <Input aria-label="Search employee or location" prefix={<SearchOutlined />} placeholder="Search employee or location" allowClear value={query} disabled={workingBusy} onChange={event => { setQuery(event.target.value); setSelectedCells(new Set()); setSelectionAnchor(null); setGridEdit(null) }} />
+      <Select aria-label="Location day grid work location" suffixIcon={<EnvironmentOutlined />} showSearch optionFilterProp="label" value={locationId} disabled={loading || workingBusy} onChange={value => { setLocationId(value); setFillKey(''); setSelectedCells(new Set()); setSelectionAnchor(null); setGridEdit(null) }} options={[{ value: 0, label: 'All locations' }, ...(context?.locations.map(location => ({ value: location.id, label: location.name })) || [])]} />
+      <Select aria-label="Location attendance status filter" suffixIcon={<FilterOutlined />} value={rowFilter} disabled={workingBusy} onChange={value => { setRowFilter(value); setSelectedCells(new Set()); setSelectionAnchor(null); setGridEdit(null) }} options={[{ value: '', label: 'All status' }, { value: 'Ready', label: 'Ready' }, { value: 'Pending', label: 'Pending attendance' }, { value: 'Review', label: 'Needs review' }, { value: 'Saved payroll', label: 'Saved payroll' }]} />
+    </div>
     <div className="attendance-table-head"><div><strong>Attendance Calendar</strong><span>{visibleRows.length} location rows · Ctrl/⌘ + click selects cells · Shift selects a range · click a date header to select its column · paste cells from Excel</span></div></div>
     <details className="location-calendar-move"><summary><SwapOutlined /> Move location dates</summary><div className="location-grid-range"><Select aria-label="Location row to fill" showSearch optionFilterProp="label" placeholder="Choose employee / location row" value={fillKey || undefined} style={{ minWidth: 230, flex: 1 }} options={visibleRows.filter(row => !locked(row)).map(row => ({ value: locationAttendanceKey(row), label: `${employee(row.employeeId)?.employeeCode} · ${employee(row.employeeId)?.employeeName} · ${locationMap.get(row.workLocationId)?.name}` }))} onChange={setFillKey} disabled={workingBusy} />
       <label>From <Input type="number" aria-label="Fill from day" min={1} max={context?.calendarDays || 31} value={from} onChange={event => setFrom(Number(event.target.value))} /></label><label>To <Input type="number" aria-label="Fill to day" min={from} max={context?.calendarDays || 31} value={to} onChange={event => setTo(Number(event.target.value))} /></label><Select aria-label="Fill attendance status" value={fill} onChange={setFill} options={statuses} style={{ width: 108 }} disabled={workingBusy} />

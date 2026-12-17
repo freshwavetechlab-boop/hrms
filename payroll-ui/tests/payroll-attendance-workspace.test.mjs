@@ -16,6 +16,8 @@ const monthlyWorkbookUtilities = {}
 new Function('exports', compile('../src/utils/monthlyAttendanceWorkbook.ts'))(monthlyWorkbookUtilities)
 const attendanceShift = {}
 new Function('exports', compile('../src/shared/attendanceShift.ts'))(attendanceShift)
+const skillFormula = {}
+new Function('exports', compile('../src/utils/employeeSkillFormula.ts'))(skillFormula)
 const navigationUtilities = {}
 new Function('exports', compile('../src/utils/payrollAttendanceNavigation.ts'))(navigationUtilities)
 const attendancePolicyScope = {}
@@ -47,7 +49,7 @@ function mount(source, initialProps, dependencies) {
   const all = (predicate, node) => {
     if (Array.isArray(node)) return node.flatMap(child => all(predicate, child))
     if (!node?.props) return []
-    return [...(predicate(node.props, node) ? [node.props] : []), ...['children', 'footer', 'message', 'description', 'clientControl'].flatMap(key => all(predicate, node.props[key]))]
+    return [...(predicate(node.props, node) ? [node.props] : []), ...['children', 'footer', 'message', 'description', 'clientControl', 'action', 'content'].flatMap(key => all(predicate, node.props[key]))]
   }
   render()
   return { render, all: predicate => all(predicate, tree), one: predicate => all(predicate, tree)[0], unmount: () => slots.forEach(slot => slot?.cleanup?.()), text: () => text(tree) }
@@ -126,6 +128,25 @@ test('selected employees scope the displayed rows, download and upload together'
   assert.equal(h.saves.length, 0)
 })
 
+test('native location inputs retain location selection, row scope and workbook filtering', async () => {
+  const h = location(context([row(1), row(2, { workLocationId: 20, workLocationName: 'South' })]), { props: { group: group({ employeeIds: [1, 2] }) } })
+  await h.load()
+  const tools = () => h.one((p, node) => node.type === 'Popover' && p.children.props.className === 'attendance-tools')
+  assert.equal(tools().open, false)
+  tools().onOpenChange(true); h.render()
+  assert.equal(tools().open, true)
+  assert.match(text(tools().content), /Download template.*Upload & review/)
+  assert.equal(h.one(p => p['aria-label'] === 'Refresh location attendance'), undefined)
+  const picker = () => h.one(p => p.options?.some(option => option.value === 20))
+  assert.equal(picker().value, 0)
+  picker().onChange(20); h.render()
+  assert.deepEqual(h.table().rows.map(r => r.employeeId), [2])
+  await h.one(p => p['aria-label'] === 'Download template').onClick()
+  assert.deepEqual(cells(h.downloads[0][1][0]).rows.map(r => r[0]), ['EMP2'])
+  picker().onChange(0); h.render()
+  assert.deepEqual(h.table().rows.map(r => r.employeeId), [1, 2])
+})
+
 test('late context responses and errors never replace a newer client/month or an unmounted review', async () => {
   const h = location(context([row(1)]))
   const first = h.loads[0]
@@ -137,6 +158,11 @@ test('late context responses and errors never replace a newer client/month or an
   assert.doesNotMatch(h.text(), /could not be loaded/)
   const rejected = location(context([row(1)])); rejected.loads[0].reject(Error('offline')); await flush(rejected)
   assert.match(rejected.text(), /could not be loaded/)
+  rejected.one(p => p.children === 'Retry attendance').onClick(); rejected.render()
+  assert.equal(rejected.loads.length, 2)
+  await rejected.load()
+  assert.deepEqual(rejected.table().rows.map(r => r.employeeId), [1])
+  assert.equal(rejected.one(p => p.children === 'Retry attendance'), undefined)
   const gone = location(context([row(1)])); gone.unmount(); gone.loads[0].resolve({ ok: true, data: context([row(1)]) }); await flush(gone)
   assert.equal(gone.table(), undefined)
 })
@@ -158,7 +184,7 @@ test('an unselected source employee does not block ordinary employees behind the
 })
 
 const defaultPolicy = (clientId, extras = {}) => ({ clientId, isConfigured: false, workWeek: 'Sunday off', attendanceCycleStartDay: 1, attendanceCycleEndDay: 31, ...extras })
-function page(search, readDefault = async id => ({ ok: true, data: defaultPolicy(id) })) {
+function page(search, readDefault = async id => ({ ok: true, data: defaultPolicy(id) }), savedReview = {}) {
   const clients = deferred(), policies = [], navigations = [], route = { search, key: 'route-1', state: null }
   const h = mount(pageSource, {}, {
     'react-router-dom': () => ({ useLocation: () => route, useNavigate: () => destination => navigations.push(destination) }),
@@ -166,7 +192,7 @@ function page(search, readDefault = async id => ({ ok: true, data: defaultPolicy
     '../components/ClientOption': () => ({ clientChoice: c => ({ value: c.id, label: c.name, code: c.code }) }),
     '../components/ToastProvider': () => ({ useToast: () => () => {} }),
     '../hooks/useClientMetadata': () => ({ useClientMetadata: () => new Map() }),
-    '../hooks/useAttendanceReviewDefault': () => ({ useAttendanceReviewDefault: () => ({ policyKey: null, canSave: false, loading: false, saving: false, error: '' }) }),
+    '../hooks/useAttendanceReviewDefault': () => ({ useAttendanceReviewDefault: () => ({ policyKey: null, canSave: false, loading: false, saving: false, error: '', ...savedReview }) }),
     '../services/payrollService': () => ({ getClientsResult: () => clients.promise.then(data => Array.isArray(data) ? { ok: true, data } : data) }),
     '../services/leaveAttendanceService': () => ({ getDefaultPayrollAttendancePolicyResult: readDefault, getAttendanceGroupsResult: id => { const pending = deferred(); policies.push({ id, ...pending }); return pending.promise } }),
     '../utils/payrollAttendanceNavigation': () => navigationUtilities,
@@ -243,21 +269,35 @@ test('a client with no scoped policies opens its standard default attendance rev
   const h = page('?clientId=7')
   h.clients.resolve([{ id: 7, isActive: true }]); await flush(h)
   h.policies[0].resolve({ ok: true, data: [] }); await flush(h)
-  assert.equal(h.policy().disabled, false)
-  assert.equal(h.policy().value, 'default:7')
+  assert.equal(h.review().policyBatchId, 'default:7')
+  assert.doesNotMatch(h.text(), /Set as default|Clear default/)
   assert.equal(h.review().group.attendanceCycleEndDay, 31)
   assert.deepEqual(h.review().groupIds, [])
   assert.equal(h.review().focusedEmployeeIds, undefined)
 })
 
-test('an existing scoped review opens while the optional default policy read is still pending', async () => {
+test('selecting a permitted review policy remembers it without a separate default button', async () => {
+  for (const canSave of [false, true]) {
+    const saved = []
+    const h = page('?clientId=7', undefined, { canSave, policyKey: 'group:151', save: async key => { saved.push(key); return true } })
+    h.clients.resolve([{ id: 7, isActive: true }]); await flush(h)
+    h.policies[0].resolve({ ok: true, data: [policy(151), policy(152)] }); await flush(h)
+    assert.deepEqual(h.review().groupIds, [151])
+    assert.doesNotMatch(h.text(), /Set as default|Clear default/)
+    assert.deepEqual(saved, [])
+    h.policy().onChange('group:152'); await flush(h)
+    assert.deepEqual(h.review().groupIds, [152])
+    assert.deepEqual(saved, canSave ? ['group:152'] : [])
+  }
+})
+
+test('a sole scoped policy opens automatically when the optional default cannot be loaded', async () => {
   const pending = deferred()
   const h = page('?clientId=7', () => pending.promise)
   h.clients.resolve([{ id: 7, isActive: true }]); await flush(h)
   h.policies[0].resolve({ ok: true, data: [policy(151, [1])] }); await flush(h)
-  assert.equal(h.policy().value, 'all')
-  assert.deepEqual(h.review().groupIds, [151])
   pending.resolve({ ok: false, data: null, error: 'Unable to load default settings' }); await flush(h)
+  assert.equal(h.policy().value, 'group:151')
   assert.deepEqual(h.review().groupIds, [151])
 })
 
@@ -285,7 +325,7 @@ test('changing clients ignores delayed default attendance settings from the prev
   h.policies.at(-1).resolve({ ok: true, data: [] })
   pending.get(8).resolve({ ok: true, data: defaultPolicy(8, { attendanceCycleEndDay: 25 }) }); await flush(h)
   pending.get(7).resolve({ ok: true, data: defaultPolicy(7) }); await flush(h)
-  assert.equal(h.policy().value, 'default:8')
+  assert.equal(h.review().policyBatchId, 'default:8')
   assert.equal(h.review().group.clientId, 8)
   assert.equal(h.review().group.attendanceCycleEndDay, 25)
 })
@@ -359,10 +399,12 @@ function monthly(meta = [monthlyMeta(1)], extras = {}) {
     '../hooks/useClientMetadata': () => ({ useClientMetadata: () => new Map([[7, { id: 7, name: 'Synthetic client' }]]) }),
     '../utils/clientAccess': () => ({ isSelectedClientUser: user => user.clientAccessMode === 'Selected', assignedClients: user => user.assignedClientIds || [] }),
     '../services/payrollCalculationService': () => ({ simulateSavedEmployeeSalary: (...args) => { const pending = deferred(); previews.push({ args, ...pending }); return pending.promise } }),
-    '../services/employeeMasterChanges': () => ({ onEmployeeMasterSaved: (_client, refresh, filter) => {
-      assert.equal(filter, 'pfApplicabilityChanged'); refreshPf = refresh; return () => { refreshPf = undefined }
+    '../services/employeeMasterChanges': () => ({ onEmployeeMasterSaved: (_client, refresh) => {
+      refreshPf = () => refresh({ pfApplicabilityChanged: true }); return () => { refreshPf = undefined }
     } }),
-    '../services/leaveAttendanceService': () => ({ getMonthlyAttendanceResult: (...args) => { const pending = deferred(); loads.push({ args, ...pending }); return pending.promise }, saveMonthlyAttendance: (...args) => { saves.push(args); return extras.save ? extras.save(...args) : Promise.resolve({ ok: true, data: args[2] }) } }),
+    '../utils/employeeSkillFormula': () => skillFormula,
+    './EmployeeBulkWorkbookModal': () => ({ AttendanceBulkWorkbookModal: 'AttendanceBulkWorkbookModal' }),
+    '../services/leaveAttendanceService': () => ({ saveMonthlyOvertime: extras.saveOvertime, getMonthlyAttendanceResult: (...args) => { const pending = deferred(); loads.push({ args, ...pending }); return pending.promise }, saveMonthlyAttendance: (...args) => { saves.push(args); return extras.save ? extras.save(...args) : Promise.resolve({ ok: true, data: args[2] }) } }),
     '../utils/importPreview': () => ({ parseImportPreviewSheets: extras.parse || (async file => file.sheets) }),
     '../utils/monthlyAttendanceImport': () => monthlyImportUtilities,
     '../utils/monthlyAttendanceWorkbook': () => monthlyWorkbookUtilities,
@@ -376,7 +418,9 @@ function monthly(meta = [monthlyMeta(1)], extras = {}) {
     return column.render ? column.render(value) : column.value ? column.value(value) : value[field]
   }
   const input = node => Array.isArray(node) ? node.map(input).find(Boolean) : node?.props?.type === 'number' ? node : node?.props ? input(node.props.children) : undefined
-  return Object.assign(h, { loads, saves, messages, downloads, previews, cell, refreshPf: () => refreshPf?.(), load: async (rows = [monthlyRow(1)]) => { loads.at(-1).resolve({ ok: true, data: rows }); await flush(h) }, table,
+  return Object.assign(h, { loads, saves, messages, downloads, previews, cell, refreshPf: () => refreshPf?.(), load: async (rows = [monthlyRow(1)]) => {
+    loads.at(-1).resolve({ ok: true, data: rows }); await flush(h); matchingMonthlyRows(h)
+  }, table,
     day: (id, field) => input(cell(id, field)), cellText: (id, field) => text(cell(id, field)), status: id => table().columns.find(c => c.key === 'status').value(table().rows.find(r => r.employeeId === id)) })
 }
 
@@ -391,9 +435,48 @@ test('monthly day edits save explicit zero and balanced LOP through the existing
 })
 
 const fillControl = (h, action) => h.one(p => p['data-testid'] === `monthly-fill-${action}`)
-const setFillDays = (h, value) => { h.one(p => p['aria-label'] === 'Days to fill').onChange({ target: { value } }); h.render() }
+const openMonthlyTool = (h, key) => {
+  const menu = h.one(p => p.menu?.items).menu
+  const item = menu.items.find(item => item.key === key)
+  assert.ok(item && !item.disabled, `Monthly tool ${key} is available`)
+  const select = item.onClick ?? menu.onClick
+  select({ key }); h.render()
+}
+const openWorkbook = h => {
+  openMonthlyTool(h, 'upload')
+  return h.one((_, node) => node.type === 'AttendanceBulkWorkbookModal')
+}
+const setFillDays = (h, value) => {
+  openMonthlyTool(h, 'fill')
+  h.one(p => p['aria-label'] === 'Days to fill').onChange({ target: { value } }); h.render()
+}
 const matchingMonthlyRows = (h, predicate = () => true) => { const table = h.table(); table.onVisibleRowsChange(table.rows.filter(predicate)); h.render() }
 const applyMonthlyReview = h => h.one(p => p['data-testid'] === 'monthly-attendance-apply')
+
+test('monthly tools respect the Category filter and retain the filtered employee identities in blank and populated workbooks', async () => {
+  const h = monthly([monthlyMeta(1), monthlyMeta(2), monthlyMeta(3)])
+  await h.load([monthlyRow(1, { skillCategory: 'Skilled' }), monthlyRow(2, { skillCategory: 'Fixed' }), monthlyRow(3, { skillCategory: 'Skilled' })])
+  const table = h.table()
+  assert.deepEqual(table.columns.slice(0, 2).map(column => column.label), ['Employee', 'Category'])
+  assert.equal(table.columns.some(column => ['Location', 'Salary template'].includes(column.label)), false)
+  assert.equal(h.one(p => p.ariaLabel === 'Employee category'), undefined)
+  assert.doesNotMatch(h.text(), /Cancel edits|Refresh review/)
+  const category = table.columns.find(column => column.key === 'skillCategory')
+  assert.notEqual(category.filterable, false)
+  matchingMonthlyRows(h, row => category.value(row) === 'Skilled')
+  const workbook = openWorkbook(h)
+  for (const includeExisting of [true, false]) {
+    await workbook.onDownload(includeExisting); h.render()
+    const sheet = cells(h.downloads.at(-1)[1][0])
+    assert.deepEqual(sheet.rows.map(row => row[sheet.headers.indexOf('EmployeeCode')]), ['EMP1', 'EMP3'])
+    assert.equal(sheet.rows[0][sheet.headers.indexOf('PresentDays')], includeExisting ? '30' : '')
+  }
+  workbook.onClose(); h.render()
+  setFillDays(h, '22')
+  fillControl(h, 'present').onClick(); h.render()
+  assert.deepEqual(h.one(p => p.columns && p.rowSelection).rows.map(row => row.employeeId), [1, 3])
+  assert.equal(h.saves.length, 0)
+})
 
 test('Payable fill reviews every matching row beyond page size and skips locked, source, invalid and unchanged rows', async () => {
   const attendance = Array.from({ length: 40 }, (_, i) => monthlyRow(i + 1))
@@ -496,12 +579,12 @@ test('Present fill copies to blank or linked Payable and preserves reviewed diff
 
 test('empty matching scopes and stale bulk reviews cannot write attendance', async () => {
   const h = monthly(); await h.load()
-  setFillDays(h, '15')
   matchingMonthlyRows(h, () => false)
-  assert.equal(fillControl(h, 'payable').disabled, true)
-  fillControl(h, 'payable').onClick(); h.render()
+  const tools = h.one(p => p.menu?.items)
+  assert.ok(tools.disabled || tools.menu.items.find(item => item.key === 'fill').disabled)
   assert.equal(h.one(p => p.title === 'Review monthly attendance').open, false)
   matchingMonthlyRows(h)
+  setFillDays(h, '15')
   fillControl(h, 'payable').onClick(); h.render()
   const applyPreviousMonth = applyMonthlyReview(h).onClick
   h.render({ reviewMonth: '2026-10' })
@@ -570,6 +653,9 @@ test('monthly unknown presence stays blank, missing inputs cannot become zero an
   h.day(1, 'payableDays').props.onChange({ target: { value: '0' } }); h.render()
   h.day(1, 'payableDays').props.onBlur(); h.render()
   assert.match(h.cellText(1, 'presentDays'), /verified Present days/); assert.equal(h.saves.length, 0)
+  h.day(1, 'payableDays').props.onChange({ target: { value: '' } }); h.render()
+  h.day(1, 'payableDays').props.onBlur(); h.render()
+  assert.equal(h.status(1), 'Pending days'); assert.equal(h.saves.length, 0)
   const locked = monthly([row(1, { nativePart: false, lockedPayRunId: 81 })]); await locked.load()
   assert.equal(locked.day(1, 'presentDays').props.disabled, true)
   locked.day(1, 'presentDays').props.onChange({ target: { value: '1' } }); locked.render()
@@ -588,8 +674,7 @@ test('monthly view shows saved location totals read-only and rejects edits or up
   assert.equal(h.one(p => p.title === 'Review monthly attendance').open, false)
   const upload = monthly(); await upload.load([monthlyRow(1, { sourceType: 'ManualLocation' })])
   const sheet = { name: 'Attendance', headers: ['EmployeeCode', 'WorkingDays', 'PresentDays', 'PayableDays', 'LopDays'], rows: [['EMP1', '30', '30', '30', '0']] }
-  upload.one(p => p['aria-label'] === 'Upload monthly attendance').onChange({ target: { files: [{ sheets: [sheet] }], value: '' } }); await flush(upload)
-  assert.match(upload.text(), /Edit (?:its )?dates in Location calendar/)
+  await assert.rejects(openWorkbook(upload).onUpload({ sheets: [sheet] }), /Edit (?:its )?dates in Location calendar/); await flush(upload)
   assert.equal(upload.one(p => p.title === 'Review monthly attendance').open, false)
   assert.equal(h.saves.length + upload.saves.length, 0)
   const locked = monthly([row(1, { lockedPayRunId: 81 })]); await locked.load([monthlyRow(1, { sourceType: 'ManualLocation' })])
@@ -603,9 +688,9 @@ test('monthly uploads report busy during parsing, dirty through review, and unlo
   assert.deepEqual(states.at(-1), { dirty: false, busy: false })
   assert.ok(h.one(p => p.role === 'tablist'))
   assert.equal(h.one(p => p.children === 'Location-wise attendance'), undefined)
-  h.one(p => p['aria-label'] === 'Upload monthly attendance').onChange({ target: { files: [{}], value: '' } }); h.render()
+  const uploading = openWorkbook(h).onUpload({}); h.render()
   assert.deepEqual(states.at(-1), { dirty: false, busy: true })
-  pending.resolve([{ name: 'Attendance', headers: ['EmployeeCode', 'WorkingDays', 'PresentDays', 'PayableDays', 'LopDays'], rows: [['EMP1', '30', '19', '19', '11']] }]); await flush(h)
+  pending.resolve([{ name: 'Attendance', headers: ['EmployeeCode', 'WorkingDays', 'PresentDays', 'PayableDays', 'LopDays'], rows: [['EMP1', '30', '19', '19', '11']] }]); await uploading; await flush(h)
   assert.deepEqual(states.at(-1), { dirty: true, busy: false })
   h.one(p => p.title === 'Review monthly attendance').onClose(); h.render()
   assert.deepEqual(states.at(-1), { dirty: false, busy: false })
@@ -627,15 +712,36 @@ test('monthly scope changes ignore stale reads, save results and notifications w
   assert.equal(stale.table().rows[0].month, '2026-10'); assert.doesNotMatch(stale.text(), /old month failed/)
 })
 
+test('populated download keeps calculated Present and leaves unchanged locked employees out of an upload', async () => {
+  const h = monthly([monthlyMeta(1), monthlyMeta(2, { lockedPayRunId: 81 })])
+  await h.load([monthlyRow(1, { presentDays: 26, remarks: '[Calculated Present] Monthly attendance.',
+    presentCalculation: { paidNonWorkDays: 4, weeklyOffDays: 4, holidayDays: 0, paidLeaveDays: 0 } }), monthlyRow(2)])
+  const workbook = openWorkbook(h)
+  await workbook.onDownload(true)
+  const data = cells(h.downloads[0][1][0])
+  assert.equal(data.rows[0][data.headers.indexOf('PresentDays')], '26')
+  const paid = data.headers.indexOf('PayableDays')
+  data.rows[0][paid] = '28'
+  data.rows[1][paid] = '29'
+  await assert.rejects(workbook.onUpload({ sheets: [data] }), /locked by saved payroll/)
+  data.rows[1][paid] = '30'
+  await workbook.onUpload({ sheets: [data] }); await flush(h)
+  assert.equal(h.saves.length, 0)
+  applyMonthlyReview(h).onClick(); await flush(h)
+  assert.deepEqual(h.saves[0][2].map(r => [r.employeeId, r.presentDays, r.payableDays]), [[1, 24, 28]])
+  assert.deepEqual(h.table().rows.map(r => r.employeeId), [1, 2])
+})
+
 test('monthly template upload reuses the scoped monthly importer and requires review before saving', async () => {
   const h = monthly(); await h.load()
-  await h.one(p => p.children === 'Download template').onClick()
+  const workbook = openWorkbook(h)
+  await workbook.onDownload(true)
   const data = cells(h.downloads[0][1][0]); data.rows[0][data.headers.indexOf('PresentDays')] = '0'; data.rows[0][data.headers.indexOf('PayableDays')] = '0'
   assert.equal(data.rows[0][data.headers.indexOf('WorkLocation')], 'Synthetic HQ')
   assert.equal(data.rows[0][data.headers.indexOf('WorkLocationId')], '10')
   assert.equal(data.rows[0][data.headers.indexOf('State')], 'Delhi')
   assert.equal(data.headers.includes('LopDays'), false)
-  h.one(p => p['aria-label'] === 'Upload monthly attendance').onChange({ target: { files: [{ sheets: [data] }], value: '' } }); await flush(h)
+  await workbook.onUpload({ sheets: [data] }); await flush(h)
   assert.equal(h.saves.length, 0); assert.equal(h.one(p => p.title === 'Review monthly attendance').open, true)
   h.one(p => p['data-testid'] === 'monthly-attendance-apply').onClick(); await flush(h)
   assert.equal(h.saves[0][2][0].presentDays, 0); assert.equal(h.saves[0][2][0].lopDays, 30)
@@ -650,7 +756,7 @@ test('payroll divisor uses the policy by default and stored day precision is val
   h.day(1, 'presentDays').props.onBlur(); h.render()
   assert.match(h.cellText(1, 'presentDays'), /two decimals/); assert.equal(h.saves.length, 0)
   const retry = monthly(); retry.loads[0].reject(Error('temporary failure')); await flush(retry)
-  retry.one(p => p.children === 'Refresh review').onClick(); await flush(retry)
+  retry.one(p => p.children === 'Retry attendance').onClick(); await flush(retry)
   await retry.load(); assert.equal(retry.table().rows.length, 1); assert.doesNotMatch(retry.text(), /temporary failure/)
 })
 
@@ -664,7 +770,8 @@ test('August adopts 31 days for display, cell save and upload without replacing 
   h.day(1, 'presentDays').props.onBlur(); await flush(h)
   assert.deepEqual(h.saves[0][2].map(row => [row.workingDays, row.presentDays, row.payableDays, row.lopDays]), [[31, 25, 29, 2]])
   const sheet = { name: 'Attendance', headers: ['EmployeeCode', 'WorkingDays', 'PresentDays', 'PayableDays'], rows: [['EMP1', '30', '25', '29']] }
-  h.one(p => p['aria-label'] === 'Upload monthly attendance').onChange({ target: { files: [{ sheets: [sheet] }], value: '' } }); await flush(h)
+  matchingMonthlyRows(h)
+  await openWorkbook(h).onUpload({ sheets: [sheet] }); await flush(h)
   h.one(p => p['data-testid'] === 'monthly-attendance-apply').onClick(); await flush(h)
   assert.deepEqual(h.saves[1][2].map(row => [row.workingDays, row.presentDays, row.payableDays, row.lopDays]), [[31, 25, 29, 2]])
 })
@@ -698,15 +805,17 @@ test('a monthly Payroll Days edit saves only the employee divisor and clearing r
 
 test('monthly uploads cannot apply rows outside the cohort or overwrite edits made while parsing', async () => {
   const pending = deferred(), h = monthly(undefined, { parse: () => pending.promise }); await h.load()
-  await h.one(p => p.children === 'Download template').onClick()
+  const workbook = openWorkbook(h)
+  await workbook.onDownload(true)
   const data = cells(h.downloads[0][1][0])
-  h.one(p => p['aria-label'] === 'Upload monthly attendance').onChange({ target: { files: [{}], value: '' } })
+  const uploading = workbook.onUpload({})
   h.day(1, 'presentDays').props.onChange({ target: { value: '19' } }); h.render()
-  pending.resolve([data]); await flush(h)
+  pending.resolve([data]); await uploading; await flush(h)
   assert.equal(h.one(p => p.title === 'Review monthly attendance').open, false)
   const outside = monthly(); await outside.load()
-  outside.one(p => p['aria-label'] === 'Upload monthly attendance').onChange({ target: { files: [{ sheets: [{ headers: data.headers, rows: [[...data.rows[0]].map((cell, i) => i === data.headers.indexOf('EmployeeCode') ? 'OTHER-EMPLOYEE' : cell)] }] }], value: '' } }); await flush(outside)
-  assert.match(outside.text(), /outside the selected policy/); assert.equal(outside.saves.length, 0)
+  const foreign = [...data.rows[0]].map((cell, i) => i === data.headers.indexOf('EmployeeCode') ? 'OTHER-EMPLOYEE' : cell)
+  await assert.rejects(openWorkbook(outside).onUpload({ sheets: [{ headers: data.headers, rows: [foreign] }] }), /outside the selected policy/)
+  assert.equal(outside.saves.length, 0)
 })
 
 test('monthly State uses the actual client/location master and keeps blank or missing master states blank', async () => {
@@ -714,7 +823,7 @@ test('monthly State uses the actual client/location master and keeps blank or mi
   const before = JSON.stringify(locations)
   const h = monthly([row(1), row(2, { workLocationId: 20 }), row(3, { workLocationId: 30 })], { locations })
   await h.load([monthlyRow(1), monthlyRow(2, { workLocationId: 20 }), monthlyRow(3, { workLocationId: 30 })])
-  await h.one(p => p.children === 'Download template').onClick()
+  await openWorkbook(h).onDownload(true)
   const data = cells(h.downloads[0][1][0]), state = data.headers.indexOf('State')
   assert.equal(state, data.headers.indexOf('WorkLocation') + 1)
   assert.deepEqual(data.rows.map(row => row[state]), ['Delhi', '', ''])
@@ -724,10 +833,10 @@ test('monthly State uses the actual client/location master and keeps blank or mi
 
 test('monthly State export does not silently download after failed master read or changed client scope', async () => {
   const h = monthly(undefined, { locationRead: async () => ({ ok: false, error: 'Synthetic master read failed' }) }); await h.load()
-  await h.one(p => p.children === 'Download template').onClick(); h.render()
-  assert.equal(h.downloads.length, 0); assert.match(h.text(), /master read failed/)
+  await assert.rejects(openWorkbook(h).onDownload(true), /master read failed/); h.render()
+  assert.equal(h.downloads.length, 0)
   const pending = deferred(), stale = monthly(undefined, { locationRead: () => pending.promise }); await stale.load()
-  const download = stale.one(p => p.children === 'Download template').onClick()
+  const download = openWorkbook(stale).onDownload(true)
   stale.render({ clientId: 8 })
   pending.resolve({ ok: true, data: [{ id: 10, clientId: 7, state: 'Delhi' }] }); await download
   assert.equal(stale.downloads.length, 0)
@@ -737,14 +846,46 @@ const editMonthlyDay = (h, id, field, value) => { h.day(id, field).props.onChang
 const blurMonthlyDay = (h, id, field) => { h.day(id, field).props.onBlur(); h.render() }
 
 const netPaySession = { user: { ...auth.user, isActive: true } }
-const simulatedNet = (payable, net) => ({ ok: true, data: { mode: 'Employee', clientId: 7, employeeId: 1, payPeriod: '2026-09', complete: true, net,
+const simulatedNet = (payable, net) => ({ ok: true, data: { mode: 'Employee', clientId: 7, employeeId: 1, payPeriod: '2026-09', complete: true, net, lines: [],
   inputs: [{ name: 'PAYROLL_DAYS', value: 30 }, { name: 'PRESENT_DAYS', value: 30 }, { name: 'PAYABLE_DAYS', value: payable }] } })
+
+test('approved hours show only the Extra Duty formula amount under the input and keep the same Net Pay preview', async () => {
+  const h = monthly(undefined, { session: netPaySession, saveOvertime: async (clientId, month, { employeeId, hours }) =>
+    ({ ok: true, data: { clientId, month, hours: { [employeeId]: hours } } }) })
+  await h.load([monthlyRow(1, { overtimeEnabled: true, overtimeShiftHours: 8 })])
+  const field = 'approvedOvertimeHours'
+  const edit = value => editMonthlyDay(h, 1, field, value)
+  const blur = async value => { await h.day(1, field).props.onBlur({ currentTarget: { value } }); await flush(h) }
+  edit('2.5')
+  assert.equal(h.previews.length, 0)
+  await blur('2.5')
+  assert.equal(h.previews.length, 1)
+  const result = simulatedNet(30, 20850)
+  result.data.inputs.push({ name: 'OT_HOURS', value: 2.5 }, { name: 'SHIFT_HOURS', value: 8 })
+  result.data.lines = [
+    { code: 'EXTRA_DUTY', category: 'Earning', formula: '', earned: 500 },
+    { code: 'OTHER_OT', category: 'Earning', formula: 'OT_HOURS * 40', earned: 100 },
+    { code: 'EXTRA_DUTY', category: 'Earning', formula: 'OT_HOURS * 100', earned: 250 },
+  ]
+  h.previews[0].resolve(result); await flush(h)
+  const hint = h.cell(1, field).props.children[1]
+  assert.equal(hint.props.className, 'attendance-ot-amount')
+  assert.match(text(hint), /Extra Duty\s+₹\s*250\.00/)
+  assert.match(h.cellText(1, 'netPay'), /20,850\.00/)
+  edit('')
+  assert.doesNotMatch(h.cellText(1, field), /₹/)
+  assert.doesNotMatch(h.cellText(1, 'netPay'), /20,850/)
+  await blur('')
+  h.previews[1].resolve(simulatedNet(30, 20500)); await flush(h)
+  assert.doesNotMatch(h.cellText(1, field), /₹/)
+  assert.match(h.cellText(1, 'netPay'), /20,500\.00/)
+})
 
 test('Net Pay previews the confirmed blur save, ignores older edits and displays a genuine zero', async () => {
   const save = deferred()
   const h = monthly(undefined, { session: netPaySession, save: (...args) => args[2][0].payableDays === 23 ? save.promise : Promise.resolve({ ok: true, data: args[2] }) })
   await h.load()
-  assert.deepEqual(h.table().columns.slice(-2).map(column => column.label), ['Status / next step', 'Net Pay'])
+  assert.deepEqual(h.table().columns.slice(-2).map(column => column.label), ['Status', 'Net Pay'])
   assert.equal(h.previews.length, 0)
   editMonthlyDay(h, 1, 'payableDays', '2')
   editMonthlyDay(h, 1, 'payableDays', '23')

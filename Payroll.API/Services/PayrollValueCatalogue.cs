@@ -17,6 +17,8 @@ public static class PayrollValueCatalogue
         new("PAYABLE_DAYS", "Days payable, including fractions under attendance policy.", "Attendance result", "Days", "22.5", "Required input; zero is valid"),
         new("PRESENT_DAYS", "Recorded present days, which may differ from payable days.", "Attendance result", "Days", "20 present plus 2 paid leave may mean 22 payable", "Required input; zero is valid"),
         new("LOP_DAYS", "Payroll days minus payable days, minimum zero.", "Payroll engine", "Days", "30 - 26 = 4", "Resolved attendance"),
+        new("OT_HOURS", "Approved hours entered for the employee's payroll month.", "Monthly Attendance", "Hours", "12.5", "Zero when overtime is off or hours are blank"),
+        new("SHIFT_HOURS", "Normal hours per shift for this employee in the attendance cycle.", "Attendance policy", "Hours", "8", "Resolved for approved overtime"),
         new("EARNINGS_BEFORE_THIS", "Full-period earnings/reimbursements calculated before this line.", "Earlier components", "Amount", "10000 + 2000 = 12000", "Order-dependent; not final gross"),
         new("FIXED_EARNINGS_BEFORE_THIS", "Earlier full-period earnings marked Fixed Pay.", "Earlier components", "Amount", "Excludes Variable Pay incentive", "Order-dependent; not final gross"),
         new("FIXED_EARNINGS", "Alias of FIXED_EARNINGS_BEFORE_THIS.", "Earlier components", "Amount", "Excludes Variable Pay incentive", "Order-dependent; not final gross"),
@@ -31,6 +33,7 @@ public static class PayrollValueCatalogue
         ["CTC"] = monthly, ["GROSS"] = monthly, ["MONTHLY_CTC"] = monthly, ["ANNUAL_CTC"] = monthly * 12,
         ["PAYROLL_DAYS"] = period, ["TOTAL_DAYS"] = period, ["WORKING_DAYS"] = period,
         ["PRESENT_DAYS"] = present, ["PAYABLE_DAYS"] = payable, ["LOP_DAYS"] = Math.Max(0, period - payable),
+        ["OT_HOURS"] = calculated.GetValueOrDefault("OT_HOURS"), ["SHIFT_HOURS"] = calculated.GetValueOrDefault("SHIFT_HOURS"),
         ["EARNED_EARNINGS_BEFORE_THIS"] = calculated.GetValueOrDefault("GROSS_EARNED"),
         ["MONTHLY_EARNINGS_BEFORE_THIS"] = calculated.GetValueOrDefault("EARNINGS_BEFORE_THIS")
     };

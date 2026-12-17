@@ -225,6 +225,9 @@ public class SaveAttendanceGroupBatchRequest : AttendancePolicyShiftConfig
 
 public class EmployeeMonthlyAttendance
 {
+    public bool? OvertimeEnabled { get; set; }
+    public decimal? ApprovedOvertimeHours { get; set; }
+    public decimal? OvertimeShiftHours { get; set; }
     public string SkillCategory { get; set; } = string.Empty;
     public int? PolicyPayrollDays { get; set; }
     public int? PayrollDaysOverride { get; set; }

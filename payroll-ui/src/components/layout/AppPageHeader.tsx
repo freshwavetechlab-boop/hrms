@@ -28,8 +28,14 @@ export default function AppPageHeader({ title, description, icon, breadcrumbs, a
             {actions}{slots && !externalClientScope && <span id={`${slots}-client-controls`} />}
           </div>
         </div>
-        {attendance ? <div className="attendance-review-title-row"><h1>{title}</h1><span id="attendance-review-navigation-controls" /></div> : <h1>{title}</h1>}
-        {slots ? <div className="recruitment-title-controls"><span id={`${slots}-view-controls`} /><span id={`${slots}-page-controls`} /></div> : <p>{description}</p>}
+        {attendance ? <>
+          <h1>{title}</h1>
+          <span id="attendance-review-view-controls" />
+          <div className="attendance-review-title-row"><span id="attendance-review-page-controls" /><span id="attendance-review-navigation-controls" /></div>
+        </> : <>
+          <h1>{title}</h1>
+          {slots ? <div className="recruitment-title-controls"><span id={`${slots}-view-controls`} /><span id={`${slots}-page-controls`} /></div> : <p>{description}</p>}
+        </>}
       </div>
     </div>
   </header>

@@ -1,5 +1,5 @@
-import { ApartmentOutlined, PushpinOutlined, ReloadOutlined, TeamOutlined } from '@ant-design/icons'
-import { Alert, Button, Tag } from 'antd'
+import { ApartmentOutlined, ReloadOutlined } from '@ant-design/icons'
+import { Alert, Button } from 'antd'
 import { clientChoice } from '../components/ClientOption'
 import { usePayrollAgenticPage, usePayrollNativeTool } from '../components/agentic/PayrollAgenticBridge'
 import { useEffect, useMemo, useState } from 'react'
@@ -219,30 +219,19 @@ export default function PayrollAttendancePage() {
     setClientId(id); setReviewScope(''); setRequestedBatchId(''); setFocusedEmployeeIds(undefined)
   }
   const headerClient = <PageHeaderPortal slot="attendance-review-client-controls">
-    {!clientScoped && !assistant && <label className="attendance-review-client"><span><TeamOutlined /> Client</span><SearchSelect testId="attendance-client-select" value={clientId || ''} placeholder="Select client" onChange={value => changeClient(Number(value))} options={clients.map(clientChoice)} /></label>}
+    {!clientScoped && !assistant && <label className="attendance-review-client"><span>Client</span><SearchSelect ariaLabel="Client" testId="attendance-client-select" value={clientId || ''} placeholder="Select client" onChange={value => changeClient(Number(value))} options={clients.map(clientChoice)} /></label>}
   </PageHeaderPortal>
-  const selectedSingle = selectedGroups.length === 1 ? selectedGroups[0] : undefined
-  const singleBatch = selectedSingle?.policyBatchId?.trim()
-  const saveKey = !mixedAttendanceModes && (selectedDefault ? defaultKey : selectedGroups.length > 0 && reviewScope.startsWith('batch:') ? reviewScope
-    : selectedSingle && reviewScope.startsWith('group:')
-      ? singleBatch && groups.filter(group => policyBatchKey(group) === singleBatch).length === 1 ? `batch:${singleBatch}` : reviewScope
-      : '')
-  const isSavedDefault = !!savedKey && (savedKey === reviewScope || savedKey === saveKey)
-  const showDefaultControls = !assistant && !loadingPolicies && reviewDefault.canSave
-  const updateReviewDefault = async () => {
-    if (!saveKey || reviewDefault.saving) return
-    // Keep the open review on this policy even when clearing its future default.
-    setReviewScope(reviewScope)
-    if (await reviewDefault.save(isSavedDefault ? null : saveKey)) {
-      toast(isSavedDefault ? 'Attendance Review default cleared.' : 'Default policy saved for this client’s Attendance Review.', 'success')
-    }
+  const choosePolicy = (value: string) => {
+    setReviewScope(value); setRequestedBatchId(''); setFocusedEmployeeIds(undefined)
+    if (assistant || !reviewDefault.canSave || loadingPolicies || value.startsWith('groups:')) return
+    const batch = groups.filter(group => `batch:${policyBatchKey(group)}` === value)
+    if (new Set(batch.map(group => group.attendanceMode || 'Legacy')).size > 1) return
+    const key = value === 'all' ? null : value
+    if (key !== savedKey) void reviewDefault.save(key)
   }
   const clientControl = <div className="attendance-review-field attendance-review-policy">
-    <span><ApartmentOutlined /> Attendance policy {isSavedDefault && <Tag color="green">Saved default</Tag>}</span>
-    <div className="attendance-review-policy-picker">
-      <SearchSelect testId="attendance-policy-select" ariaLabel="Attendance policy" value={reviewScopeOptions.some(option => option.value === reviewScope) ? reviewScope : ''} placeholder={!clientId ? 'Select client first' : loadingPolicies ? 'Loading policies...' : 'Select attendance policy'} disabled={!clientId || !reviewScopeOptions.length || reviewDefault.saving} onChange={value => { setReviewScope(value); setRequestedBatchId(''); setFocusedEmployeeIds(undefined) }} options={reviewScopeOptions} />
-      {showDefaultControls && saveKey && <Button size="small" icon={isSavedDefault ? undefined : <PushpinOutlined />} loading={reviewDefault.saving} onClick={() => void updateReviewDefault()}>{isSavedDefault ? 'Clear default' : 'Set as default'}</Button>}
-    </div>
+    <span><ApartmentOutlined /> Attendance policy</span>
+    <SearchSelect testId="attendance-policy-select" ariaLabel="Attendance policy" value={reviewScopeOptions.some(option => option.value === reviewScope) ? reviewScope : ''} placeholder={!clientId ? 'Select client first' : loadingPolicies ? 'Loading policies...' : 'Select attendance policy'} disabled={!clientId || !reviewScopeOptions.length || reviewDefault.saving} onChange={choosePolicy} options={reviewScopeOptions} />
     {reviewDefault.error && <small className="attendance-review-default-error" role="status">{reviewDefault.error} <button type="button" onClick={reviewDefault.reload}>Reload setting</button></small>}
   </div>
   usePayrollAgenticPage({ clientId, task: 'attendance', period: routeContext.period, onClientChange: changeClient })

@@ -77,10 +77,6 @@
   margin-left: auto;
   justify-content: flex-end;
 }
-.hrms-topbar > .attendance-review-header .hrms-page-copy {
-  grid-template-columns: minmax(0, 1fr);
-  row-gap: 6px;
-}
 #salary-templates-client-controls { display: flex; justify-content: flex-end; max-width: 100%; }
 
 /* Footer is a flex sibling of the middle scroller, so it never depends on
@@ -151,14 +147,14 @@
   max-height: none;
 }
 
-.hrms-content .hrms-page-body:not(:has(.salary-template-workspace, .clients-workspace, .client-billing-final)) .ant-smart-table.table-fill-height {
+.hrms-content .hrms-page-body:not(:has(.salary-template-workspace, .clients-workspace, .client-billing-final, .monthly-attendance-inputs)) .ant-smart-table.table-fill-height {
   flex: 0 0 auto !important;
   height: auto;
   max-height: none;
   overflow: visible;
 }
 
-.hrms-content .hrms-page-body:not(:has(.salary-template-workspace, .clients-workspace, .client-billing-final)) .ant-smart-table :is(
+.hrms-content .hrms-page-body:not(:has(.salary-template-workspace, .clients-workspace, .client-billing-final, .monthly-attendance-inputs)) .ant-smart-table :is(
   .ant-table-wrapper, .ant-spin-nested-loading, .ant-spin-container,
   .ant-table, .ant-table-container, .shared-record-cards
 ) {
@@ -167,7 +163,7 @@
   max-height: none;
 }
 
-.hrms-content .hrms-page-body:not(:has(.salary-template-workspace, .clients-workspace, .client-billing-final)) .ant-smart-table .zoho-ant-table :is(.ant-table-body, .ant-table-content) {
+.hrms-content .hrms-page-body:not(:has(.salary-template-workspace, .clients-workspace, .client-billing-final, .monthly-attendance-inputs)) .ant-smart-table .zoho-ant-table :is(.ant-table-body, .ant-table-content) {
   flex: 0 0 auto;
   height: auto !important;
   min-height: 0 !important;

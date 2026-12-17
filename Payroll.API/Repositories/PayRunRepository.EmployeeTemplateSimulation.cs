@@ -89,7 +89,7 @@ ORDER BY EffectiveFrom DESC,Id DESC LIMIT 1", new { EmployeeId = employee.Id, Pe
         try
         {
             attendance = (await GetPayRunAttendanceAsync(db, tx, request.ClientId, request.PayPeriod, employee.Id,
-                includeApprovalState: false, usePolicyDivisor: !request.PayrollDays.HasValue)).SingleOrDefault();
+                includeApprovalState: false, usePolicyDivisor: !request.PayrollDays.HasValue, includeOvertime: true)).SingleOrDefault();
             attendanceError = attendance?.PolicyError ?? "";
         }
         catch (InvalidOperationException e)
@@ -167,6 +167,7 @@ ORDER BY EffectiveFrom DESC,Id DESC LIMIT 1", new { EmployeeId = employee.Id, Pe
         var temporary = new PayrollSimulationRequest
         {
             Mode = "Template", ClientId = request.ClientId, TemplateId = request.TemplateId, Snapshot = request.Snapshot,
+            Overtime = usableAttendance?.Overtime,
             SkillCategory = JsonValue(employee.PersonalJson, "skillCategory"),
             PayPeriod = request.PayPeriod, PayrollDays = divisor, PresentDays = request.PresentDays ?? usableAttendance?.PresentDays,
             PayableDays = request.PayableDays ?? usableAttendance?.PayableDays, AnnualCtc = annual,
@@ -265,6 +266,7 @@ ORDER BY EffectiveFrom DESC,Id DESC LIMIT 1", new { EmployeeId = employee.Id, Pe
             new("ANNUAL_CTC", annual, annualSource, "Amount")
         ];
         result.Inputs.AddRange(componentInputs.Values);
+        if (temporary.Overtime is not null) result.Inputs.AddRange(OvertimeSimulationInputs(temporary.Overtime));
         result.AttendanceEvidence = DescribeAttendanceInput(usableAttendance, request) with
         {
             PolicyValidationError = attendanceError,

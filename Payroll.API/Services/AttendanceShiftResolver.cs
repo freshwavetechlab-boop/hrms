@@ -47,6 +47,30 @@ WHERE (@EmployeeId IS NULL OR e.Id=@EmployeeId) AND (@ManagerId IS NULL OR e.Rep
 
     public AttendanceSettings Resolve(int employeeId, DateTime date) => Resolve(employeeId, date, displayMonthlyTiming: false);
 
+    internal decimal? MonthlyOvertimeShiftHours(int employeeId, string month, int startDay, int endDay)
+    {
+        var (start, end) = MonthlyPayrollCalendar.CycleRange(month, startDay, endDay);
+        decimal? agreed = null;
+        for (var date = start; date <= end; date = date.AddDays(1))
+        {
+            var policy = Resolve(employeeId, date, displayMonthlyTiming: true);
+            if (policy.ResolutionError is not null) return null;
+            var hours = policy.MinimumHoursForFullDay;
+            if (policy.Shift is not { ShiftType: "Flexible" } && policy.CheckInTime != policy.CheckOutTime)
+            {
+                var duration = policy.CheckOutTime - policy.CheckInTime;
+                if (duration < TimeSpan.Zero) duration += TimeSpan.FromDays(1);
+                var segments = policy.Shift?.Rules.Segments;
+                var minutes = segments is { Count: > 0 } ? segments.Sum(segment => segment.EndMinute - segment.StartMinute) : (decimal)duration.TotalMinutes;
+                if (policy.Shift?.Rules.BreakMode == "Fixed") minutes -= policy.Shift.BreakMinutes;
+                hours = minutes / 60m;
+            }
+            if (hours <= 0 || (agreed.HasValue && agreed.Value != hours)) return null;
+            agreed = hours;
+        }
+        return agreed;
+    }
+
     internal IReadOnlyList<AttendancePolicyTiming> MonthlyTimings(int employeeId, string month, int startDay, int endDay)
     {
         var (start, end) = MonthlyPayrollCalendar.CycleRange(month, startDay, endDay);

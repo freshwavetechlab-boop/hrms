@@ -51,7 +51,7 @@ function mount(ctx, options = {}) {
     return { default: name, PageHeaderPortal: 'PageHeaderPortal' }
   })
   function render(next) { if (next) { props = { ...props, ...next }; dirty = true } let count = 0; do { dirty = false; cursor = 0; effects = []; tree = output.default(props); effects.forEach(fn => fn()); if (++count > 25) throw Error('Render did not settle') } while (dirty); return tree }
-  const walk = (predicate, node) => Array.isArray(node) ? node.flatMap(item => walk(predicate, item)) : node?.props ? [...(predicate(node.props, node) ? [node.props] : []), ...['children', 'footer', 'message', 'description'].flatMap(key => walk(predicate, node.props[key]))] : []
+  const walk = (predicate, node) => Array.isArray(node) ? node.flatMap(item => walk(predicate, item)) : node?.props ? [...(predicate(node.props, node) ? [node.props] : []), ...['children', 'footer', 'message', 'description', 'content', 'action'].flatMap(key => walk(predicate, node.props[key]))] : []
   const all = predicate => walk(predicate, tree)
   render()
   return { render, all, one: predicate => all(predicate)[0], text: () => text(tree), previews, saves, downloads, messages,
@@ -296,7 +296,14 @@ test('a normal cell click opens only that cell editor while names, location and 
       assert.ok(control)
       assert.ok(Array.isArray(control.children) && control.children[0]?.props, `${name} has an icon`)
     }
-    for (const name of ['Download template', 'Add employees / location', 'Refresh', 'Select cells', 'Select all cells', 'Apply scope']) assert.ok(view.button(name)?.icon, `${name} has an icon`)
+    const tools = view.one((p, node) => node.type === 'Popover' && label(p.children) === 'Tools')
+    assert.ok(tools?.children.props.icon)
+    for (const name of ['Download template', 'Add employees / location']) {
+      assert.ok(view.within(tools.content, p => label(p.children) === name && p.icon).length, `${name} is in Tools`)
+    }
+    for (const name of ['Select cells', 'Select all cells', 'Apply scope']) assert.ok(view.button(name)?.icon, `${name} has an icon`)
+    assert.equal(view.one(p => p['aria-label'] === 'Refresh location attendance'), undefined)
+    assert.equal(view.button('Cancel edits'), undefined)
     assert.ok(view.one(p => p['aria-label'] === 'Search employee or location').prefix)
     assert.ok(view.one(p => p['aria-label'] === 'Location attendance status filter').suffixIcon)
     assert.ok(view.one((p, node) => node.type === 'details' && /Move location dates/.test(text(p.children)) && !p.open), 'optional date transfer starts collapsed')

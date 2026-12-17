@@ -4662,6 +4662,14 @@ app.MapPost("/api/leave-attendance/attendance/monthly", async (LeaveAttendanceRe
 .WithName("SaveMonthlyAttendance")
 .WithOpenApi();
 
+app.MapPut("/api/leave-attendance/attendance/monthly/overtime", async (LeaveAttendanceRepository repository,
+    MonthlyOvertimeChange request, HttpContext context) =>
+{
+    if (!HasAttendanceManagement(context) || !CanAccessClient(context, request.ClientId)) return Results.StatusCode(403);
+    try { return Results.Ok(await repository.SaveMonthlyOvertimeAsync(request)); }
+    catch (InvalidOperationException error) { return Results.BadRequest(new { error = error.Message }); }
+}).WithName("SaveMonthlyOvertime").WithOpenApi();
+
 app.MapGet("/api/leave-attendance/attendance/payroll-locations", async (LeaveAttendanceRepository repository,
     int clientId, string month, string? policyBatchId, string? groupIds, HttpContext context) =>
 {
@@ -6261,6 +6269,11 @@ static async Task RunDatabaseSetupAsync(IServiceProvider services, IConfiguratio
 
     await using var workflowDb = new MySqlConnector.MySqlConnection(configuration.GetConnectionString("Default"));
     await workflowDb.OpenAsync();
+    using (var seed = typeof(PayrollDataTableStore).Assembly.GetManifestResourceStream("Payroll.API.Database.ExtraDutyEarning.sql")
+        ?? throw new InvalidOperationException("Extra Duty earning seed is unavailable."))
+    using (var sql = new StreamReader(seed))
+        await workflowDb.ExecuteAsync(await sql.ReadToEndAsync());
+
     await workflowDb.ExecuteAsync(@"CREATE TABLE IF NOT EXISTS essleaverequests (
     Id BIGINT PRIMARY KEY AUTO_INCREMENT,
     EmployeeId INT NOT NULL,

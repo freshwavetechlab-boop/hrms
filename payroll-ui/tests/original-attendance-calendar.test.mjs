@@ -164,7 +164,7 @@ test('Date calendar finishes loading and shows eligible employees after React St
     view.replayMountEffects()
     await view.flush()
     assert.equal(view.grid().rows.length, 2, 'a replayed mount must not discard every roster response')
-    assert.equal(view.button('Refresh review').loading, false)
+    assert.equal(view.grid().disabled, false)
     assert.deepEqual(view.messages, [])
     assert.equal(view.saves.length, 0)
   } finally { view.close() }
@@ -175,7 +175,7 @@ test('a failed Date calendar request after a mount replay ends loading and repor
   try {
     view.replayMountEffects()
     await view.flush()
-    assert.equal(view.button('Refresh review').loading, false)
+    assert.ok(view.button('Retry attendance'))
     assert.deepEqual(view.messages, [['Synthetic unavailable attendance context', 'error']])
     assert.equal(view.saves.length, 0)
   } finally { view.close() }

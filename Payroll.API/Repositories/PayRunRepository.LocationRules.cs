@@ -372,6 +372,7 @@ public partial class PayRunRepository
             PayPeriod = request.PayPeriod, Coverage = "Current Main template with location rates and temporary location days. Payroll engine arithmetic; no employee, attendance, settings or payroll is saved." };
         result.Inputs = [new("PAYROLL_DAYS", divisor, source, "Days"), new("PRESENT_DAYS", request.PresentDays, "Temporary location inputs", "Days"),
             new("PAYABLE_DAYS", request.PayableDays, "Temporary location inputs", "Days"), new("ANNUAL_CTC", request.AnnualCtc, "Temporary scenario input", "Amount")];
+        if (request.Overtime is not null) result.Inputs.AddRange(OvertimeSimulationInputs(request.Overtime));
         result.ComponentInputs = ManagedMainInputs(components, structure, request.AmountOverrides, excludePf, managedEsic);
         result.LocationComponentIds = LocationSalaryRules.LegacyComponentIds(rules, request.TemplateId, structure.Lines.Select(line => line.ComponentId).ToArray(), selectedLocations).ToList();
         if (!CheckDays(result, divisor, request.PresentDays, request.PayableDays, presentLimit: presentLimit)) return result;
@@ -392,6 +393,7 @@ public partial class PayRunRepository
             SalaryComponents = new(request.AmountOverrides), WorkLocationId = request.WorkLocationId ?? 0,
             PfExcluded = excludePf,
             EsicCoveredEarlier = esicCoveredEarlier,
+            Overtime = request.Overtime,
             PersonalJson = personalJson ?? "{}",
             PfPolicyPeriod=pfPeriod, Hardship=request.Hardship, HardshipWhatIf=true,
             PersonalDetails = new() { SkillCategory = request.SkillCategory ?? "" },

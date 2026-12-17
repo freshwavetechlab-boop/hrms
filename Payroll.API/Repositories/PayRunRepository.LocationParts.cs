@@ -69,6 +69,7 @@ public sealed partial class PayRunRepository
         PersonalDetails=employee.PersonalDetails, PersonalJson=employee.PersonalJson,
         PfExcluded=employee.PfExcluded,
         EsicCoveredEarlier=employee.EsicCoveredEarlier, DeferEsicToMonthly=deferEsic,
+        Overtime=employee.Overtime,
         Hardship=employee.Hardship, HardshipSite=part.WorkLocationId, HardshipWhatIf=employee.HardshipWhatIf, HardshipProjection=projection
     };
 
@@ -98,6 +99,8 @@ public sealed partial class PayRunRepository
         int payrollDays, decimal presentDays, decimal payableDays, List<PayrollSimulationLine>? trace)
     {
         var period=employee.LocationParts!;
+        if (employee.Overtime is { Hours: > 0 } && period.Parts.Count > 1)
+            throw new InvalidOperationException("Monthly overtime cannot be distributed across multiple location salary parts. Review the employee's overtime and location allocation.");
         if(payrollDays is <1 or >31||presentDays<0||payableDays<0||presentDays>payrollDays||payableDays>payrollDays)
             throw new InvalidOperationException("Review the native monthly payroll/present/payable totals for location allocations.");
         if(period.Version!=1||period.ClientId!=employee.ClientId||period.EmployeeId!=employee.Id
@@ -256,6 +259,8 @@ public sealed partial class PayRunRepository
             results[group.Key]=new(first with{ProRata=false},monthlyEquivalent,EarnedOverride:earnedTotal,LocationParts:parts);
         }
         var values=reference.Part.NamedInputs is null?new Dictionary<string,decimal>(StringComparer.OrdinalIgnoreCase):new Dictionary<string,decimal>(reference.Part.NamedInputs.Values,StringComparer.OrdinalIgnoreCase);
+        values["OT_HOURS"]=employee.Overtime?.Hours ?? 0;
+        values["SHIFT_HOURS"]=employee.Overtime?.ShiftHours ?? 0;
         foreach (var input in reference.Part.LocationOperands) values.Add(input.Key,input.Value);
         foreach(var line in reference.Projection)
         {values[line.Component.Id]=values[line.Component.Code]=line.Monthly;values[line.Component.Id+"_MONTHLY"]=values[line.Component.Code+"_MONTHLY"]=line.Monthly;}

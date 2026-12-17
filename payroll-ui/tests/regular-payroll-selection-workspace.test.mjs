@@ -108,7 +108,7 @@ function mount({ runs = [], adjustments = [], bonusOptions = [], reconciliationR
     if (cache.has(file)) return cache.get(file)
     if (!existsSync(file)) throw Error(`Missing test dependency ${file}`)
     const exports = {}; cache.set(file, exports)
-    new Function('exports', 'require', compile(file))(exports, request => dependency(request, file))
+    new Function('exports', 'require', 'window', compile(file))(exports, request => dependency(request, file), globalThis.window ?? new EventTarget())
     return exports
   }
   const panel = load(panelFile).default

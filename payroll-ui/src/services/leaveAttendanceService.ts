@@ -68,6 +68,9 @@ export const getAttendanceReviewContextResult = (clientId: number, month: string
 export async function saveMonthlyAttendance(clientId: number, month: string, rows: EmployeeMonthlyAttendance[], options: { background?: boolean; allowBeforeJoiningDate?: boolean } = {}) {
   return postJson('/api/leave-attendance/attendance/monthly', { clientId, month, rows, ...(options.allowBeforeJoiningDate ? { allowBeforeJoiningDate: true } : {}) }, [] as EmployeeMonthlyAttendance[], { timeoutMs: 180000, timeoutMessage: 'Monthly attendance save could not be confirmed. Refresh the review before retrying.', ...(options.background ? { loader: false, toast: false } : {}) })
 }
+export const saveMonthlyOvertime = (clientId: number, month: string, change: { enabled: boolean } | { employeeId: number; hours: number | null; expectedHours: number | null }) =>
+  putJson('/api/leave-attendance/attendance/monthly/overtime', { clientId, month, ...change },
+    null as { clientId: number; month: string; enabled: boolean; hours: Record<number, number> } | null, { loader: false, toast: false })
 export const getDailyAttendance = (clientId: number, employeeId: number, month: string) => getJson<EmployeeDailyAttendance[]>(`/api/leave-attendance/attendance/daily?clientId=${clientId}&employeeId=${employeeId}&month=${month}`, [])
 export const getDailyAttendanceGrid = (clientId: number, month: string, workLocationId = 0) => getJson<EmployeeDailyAttendance[]>(`/api/leave-attendance/attendance/daily-grid?${new URLSearchParams({ clientId: String(clientId), month, ...(workLocationId ? { workLocationId: String(workLocationId) } : {}) })}`, [])
 export const getDailyAttendanceGridResult = (clientId: number, month: string, workLocationId = 0) => getJsonResult<EmployeeDailyAttendance[]>(`/api/leave-attendance/attendance/daily-grid?${new URLSearchParams({ clientId: String(clientId), month, ...(workLocationId ? { workLocationId: String(workLocationId) } : {}) })}`, [])

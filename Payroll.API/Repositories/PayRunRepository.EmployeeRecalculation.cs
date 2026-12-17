@@ -89,6 +89,8 @@ public partial class PayRunRepository
             }
             if (line.TryGetProperty("sourceEvidence", out var evidence))
                 values.Add(new { Kind = "PayableOnly", Evidence = JsonSerializer.Deserialize<SourcePayableAttendanceEvidence>(evidence.GetRawText(), new JsonSerializerOptions { PropertyNameCaseInsensitive = true }) });
+            if (line.TryGetProperty("overtime", out var overtime))
+                values.Add(new { Kind = "Overtime", Evidence = JsonSerializer.Deserialize<PayrollOvertime>(overtime.GetRawText()) });
             if (line.TryGetProperty("reviewedProfessionalTax", out var pt))
                 values.Add(new { Kind = "ReviewedPT", Evidence = JsonSerializer.Deserialize<ReviewedProfessionalTaxControl>(pt.GetRawText(), new JsonSerializerOptions { PropertyNameCaseInsensitive = true }) });
             if (line.TryGetProperty("sourceTds", out var tds))
@@ -253,10 +255,11 @@ VALUES(@RunId,@EmployeeId,61,'Reviewed single employee recalculation',UTC_TIMEST
             if (!forAdjustment && employee.LocationParts is not null)
                 throw new InvalidOperationException("This employee has protected location allocations requiring a separate reviewed correction. This action did not change them.");
             state.PeriodBonus = ResolvePeriodBonus(request.BonusComponentId, run.RunType, state.SetupJson);
-            state.Attendance = (await GetPayRunAttendanceAsync(db, tx, run.ClientId, run.PayPeriod, employeeId, usePolicyDivisor: true)).SingleOrDefault()
+            state.Attendance = (await GetPayRunAttendanceAsync(db, tx, run.ClientId, run.PayPeriod, employeeId, usePolicyDivisor: true, includeOvertime: true)).SingleOrDefault()
                 ?? throw new InvalidOperationException("Saved monthly or dated attendance is required. No present or payable days are inferred.");
             var savedDivisor = await SavedEmployeePayrollDivisorAsync(db, tx, run.Id, employeeId, run.TotalWorkingDays);
             employee.AttendancePolicySnapshot = state.Attendance.PolicySnapshot; employee.PayableOnlyAttendance = state.Attendance.PayableOnlyEvidence;
+            employee.Overtime = state.Attendance.Overtime;
             await LoadStatutoryPolicyPeriodsAsync(db, tx, [employee], run.PayPeriod, state.SetupJson, usePolicyCycle: true);
             var attendance = new Dictionary<int, PayRunAttendance> { [employeeId] = state.Attendance };
             var issues = ValidatePayRunInputs(run.Id, new() { ClientId = run.ClientId, PayPeriod = run.PayPeriod, TotalWorkingDays = run.TotalWorkingDays, IncludedEmployeeIds = [employeeId] }, "Regular", [employee], attendance, state.SetupJson);

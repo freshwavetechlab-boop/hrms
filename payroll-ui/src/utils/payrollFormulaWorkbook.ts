@@ -15,7 +15,7 @@ const namedDefinitionKey = (definition: NamedFormulaInputDefinition) => JSON.str
 function workbookNamedDefinitions(employee: FormulaWorkbookEmployee) {
   const context = employee.namedInputs
   if (context == null) return []
-  const system = ['CTC', 'GROSS', 'MONTHLY_CTC', 'ANNUAL_CTC', 'PAYROLL_DAYS', 'TOTAL_DAYS', 'WORKING_DAYS', 'PRESENT_DAYS', 'PAYABLE_DAYS', 'LOP_DAYS', 'EARNINGS_BEFORE_THIS', 'MONTHLY_EARNINGS_BEFORE_THIS', 'FIXED_EARNINGS', 'FIXED_EARNINGS_BEFORE_THIS', 'GROSS_EARNED', 'EARNED_EARNINGS_BEFORE_THIS']
+  const system = ['CTC', 'GROSS', 'MONTHLY_CTC', 'ANNUAL_CTC', 'PAYROLL_DAYS', 'TOTAL_DAYS', 'WORKING_DAYS', 'PRESENT_DAYS', 'PAYABLE_DAYS', 'LOP_DAYS', 'OT_HOURS', 'SHIFT_HOURS', 'EARNINGS_BEFORE_THIS', 'MONTHLY_EARNINGS_BEFORE_THIS', 'FIXED_EARNINGS', 'FIXED_EARNINGS_BEFORE_THIS', 'GROSS_EARNED', 'EARNED_EARNINGS_BEFORE_THIS']
   const forbidden = new Set([...system, ...functions, ...employee.calculation.lines.flatMap(line => [line.code, line.componentId || ''].flatMap(key => [key, `${key}_MONTHLY`, `${key}_EARNED`]))].map(key => key.toUpperCase()))
   if (!Array.isArray(context.definitions) || context.definitions.length < 1 || context.definitions.length > 16 || !context.values
     || !/^[a-f0-9]{64}$/.test(context.declarationHash) || !/^[a-f0-9]{64}$/.test(context.manifestHash)
@@ -140,6 +140,7 @@ export function buildPayrollFormulaWorkbook(clientName: string, period: string, 
     const tokens: Record<string, string> = {
       CTC: `E${rowNumber}`, GROSS: `E${rowNumber}`, MONTHLY_CTC: `E${rowNumber}`, ANNUAL_CTC: `E${rowNumber}*12`,
       PAYROLL_DAYS: days, TOTAL_DAYS: days, WORKING_DAYS: days, PRESENT_DAYS: present, PAYABLE_DAYS: payable, LOP_DAYS: `MAX(0,${days}-${payable})`,
+      OT_HOURS: String(get('OT_HOURS') ?? 0), SHIFT_HOURS: String(get('SHIFT_HOURS') ?? 0),
       ...namedTokens,
     }
     for (const { key, line } of employee.lines) {

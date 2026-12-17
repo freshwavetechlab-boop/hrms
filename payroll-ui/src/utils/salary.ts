@@ -82,7 +82,8 @@ export function calculateSalaryDetails(ctc: number, components: Component[], sal
   }
   candidates.forEach(visit)
   const evaluate = (text: string, byCode: Record<string, number>) => {
-    return evaluatePayrollFormula(text, { ...employeeSkillValues(text, context.skillCategory, byCode), ...byCode, GROSS: monthlyCtc, CTC: monthlyCtc, MONTHLY_CTC: monthlyCtc, ANNUAL_CTC: monthlyCtc * 12, PAYROLL_DAYS: payrollDays, TOTAL_DAYS: payrollDays, WORKING_DAYS: payrollDays, PAYABLE_DAYS: payableDays, PRESENT_DAYS: presentDays, LOP_DAYS: Math.max(0, payrollDays - payableDays) })
+    if (/\bOT_HOURS\b/i.test(text)) return 0
+    return evaluatePayrollFormula(text, { ...employeeSkillValues(text, context.skillCategory, byCode), ...byCode, SHIFT_HOURS: 0, GROSS: monthlyCtc, CTC: monthlyCtc, MONTHLY_CTC: monthlyCtc, ANNUAL_CTC: monthlyCtc * 12, PAYROLL_DAYS: payrollDays, TOTAL_DAYS: payrollDays, WORKING_DAYS: payrollDays, PAYABLE_DAYS: payableDays, PRESENT_DAYS: presentDays, LOP_DAYS: Math.max(0, payrollDays - payableDays) })
   }
   const rows: SalaryCalculationRow[] = []
   const categoryCodes = new Set<string>()

@@ -44,56 +44,92 @@
   min-width: 0;
 }
 .payroll-attendance-page > .payroll-location-attendance { gap: 8px; padding: 12px; overflow: visible; }
+.hrms-shell .hrms-main > .hrms-content:has(.monthly-attendance-inputs),
+.hrms-content > .hrms-page-body:has(.monthly-attendance-inputs),
+.hrms-page-body .payroll-attendance-page:has(> .monthly-attendance-inputs),
+.hrms-page-body .payroll-attendance-page > .monthly-attendance-inputs {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+.hrms-page-body .payroll-attendance-page > .monthly-attendance-inputs { min-height: 180px; padding-block: 8px; }
+.monthly-attendance-inputs .ant-smart-table .ant-table-toolbar {
+  flex-direction: row !important;
+  align-items: center !important;
+  gap: 6px !important;
+  margin: 0;
+  padding-block: 0;
+}
+.monthly-attendance-inputs .ant-table-toolbar .ant-table-summary { min-width: 0 !important; }
+.monthly-attendance-inputs .ant-table-toolbar .ant-table-actions { flex: 0 1 240px; width: auto !important; min-width: 0; gap: 6px; }
+.monthly-attendance-inputs .ant-table-toolbar .table-filter { flex: 1; min-width: 80px; width: auto !important; }
+.monthly-attendance-inputs .ant-table-toolbar .ant-btn { width: auto !important; }
+.monthly-attendance-inputs .ant-smart-table.table-fill-height { gap: 6px !important; }
 .payroll-attendance-page > .manual-attendance { min-height: 0; min-width: 0; overflow: visible; }
 .payroll-attendance-page .payroll-location-attendance > :is(.ant-alert, .attendance-review-readiness) { flex: 0 0 auto; }
 .payroll-attendance-page > .attendance-policy-empty { display: flex !important; flex: 1; min-height: 0 !important; }
-.attendance-review-client { display: flex; align-items: center; gap: 8px; min-width: 0; color: #475569; font-size: 12px; }
-.attendance-review-client > span:first-child { margin:0; font-size:12px; }
-.attendance-review-client > .app-search-select { width: 300px; max-width: 100%; }
+.attendance-review-header { container: attendance-header / inline-size; }
+.hrms-topbar .hrms-page-header.attendance-review-header .hrms-page-copy {
+  display: grid;
+  grid-template-columns: max-content auto minmax(0, 1fr);
+  grid-template-areas: "crumb tabs client" "title tabs client" "controls controls controls";
+  gap: 0 14px;
+}
+.attendance-review-header .hrms-page-context-row { display: contents; }
+.attendance-review-header .hrms-page-breadcrumb { grid-area: crumb; }
+.hrms-topbar .attendance-review-header.hrms-page-header h1 { grid-area: title; font-size: 18px; }
+.attendance-review-header .hrms-page-actions { grid-area: client; width: 100%; min-width: 0; max-width: 100%; }
+#attendance-review-client-controls { min-width: 0; width: min(100%, 365px); }
+#attendance-review-client-controls:empty, #attendance-review-navigation-controls:empty { display: none; }
+.attendance-review-client { display: flex; align-items: center; gap: 8px; min-width: 0; margin: 0; color: #475569; font-size: 12px; }
+.attendance-review-client > span:first-child { margin: 0; font-size: 12px; }
+.attendance-review-client .app-search-select { flex: 1; min-width: 0; width: 0; }
+#attendance-review-view-controls { grid-area: tabs; min-width: 0; }
+.attendance-views { min-width: 0; max-width: 100%; }
+.attendance-view-tabs {
+  display: flex; gap: 4px; width: fit-content; max-width: 100%;
+  padding: 3px; border: 1px solid #ebe5f6; border-radius: 12px; background: #f7f4fd;
+}
+.attendance-view-tabs .ant-btn {
+  min-width: 0; height: 38px; padding-inline: 12px; border: none; border-radius: 8px;
+  background: transparent; box-shadow: none; color: #4b4160; font-size: 14px; font-weight: 650;
+}
+.attendance-view-tabs .ant-btn:not(:disabled):hover { background: #eee8fb; color: #4b32a7; }
+.attendance-view-tabs .ant-btn[aria-selected="true"],
+.attendance-view-tabs .ant-btn[aria-selected="true"]:hover { color: #fff; background: #6546db; }
+.attendance-view-tabs .ant-btn:disabled:not([aria-selected="true"]) { opacity: .65; }
+.attendance-review-title-row {
+  grid-area: controls; display: flex; align-items: flex-end; gap: 10px; min-width: 0; margin-top: 7px;
+}
 #attendance-review-page-controls { display: flex; flex: 1; min-width: 0; }
-.hrms-topbar .attendance-review-header .hrms-page-copy { grid-template-columns: minmax(0, 1fr); row-gap: 6px; }
-.attendance-review-header .recruitment-title-controls { display:block; margin:0; }
-.attendance-review-header .hrms-page-actions { min-width:0; max-width:100%; }
-.attendance-review-title-row { display:flex; align-items:center; flex-wrap:wrap; gap:8px 14px; min-width:0; }
-.attendance-review-title-row > h1 { flex:0 0 auto; }
-#attendance-review-navigation-controls { display:flex; flex:1; min-width:0; }
-.attendance-payroll-navigation { display:flex; flex:1; align-items:center; flex-wrap:wrap; gap:8px; min-width:0; }
-.attendance-review-toolbar { display: flex; flex: 1; flex-wrap: wrap; min-width: 0; gap: 6px; }
-.attendance-review-controls { display:flex; flex:1 1 100%; align-items:flex-start; flex-wrap:wrap; gap:8px; min-width:0; }
+.attendance-review-toolbar, .attendance-review-controls, .attendance-review-actions {
+  display: flex; align-items: flex-end; flex-wrap: wrap; gap: 8px; min-width: 0;
+}
+.attendance-review-toolbar, .attendance-review-controls { flex: 1 1 auto; }
 .attendance-review-field { display: grid; gap: 3px; min-width: 0; margin: 0; color: #475569; font-size: 11px; font-weight: 600; }
-.attendance-review-field > span { margin: 0; line-height: 1.3; }
-.attendance-review-field > small { margin:0; color: #64748b; font-size: 10px; font-weight: 400; }
-.attendance-review-field :is(.app-search-select, .ant-select, .ant-input) { width: 100%; min-width: 0; max-width:100%; }
-.attendance-review-policy { flex: 1 1 210px; max-width: 320px; }
-.attendance-review-policy-picker { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; min-width: 0; }
-.attendance-review-policy-picker > .app-search-select { flex: 1 1 150px; width: auto; }
-.attendance-review-policy-picker > .ant-btn { flex: 0 0 auto; }
-.attendance-review-policy > span .ant-tag { margin: 0; line-height: 15px; }
-.attendance-review-policy > .attendance-review-default-error { color: #a84f00; }
+.attendance-review-field > span:first-child { display: flex; align-items: center; gap: 5px; margin: 0; font-size: 11px; line-height: 14px; }
+.attendance-review-field > span .anticon { color: #754cff; }
+.attendance-review-field :is(.app-search-select, .ant-select, .ant-input) { width: 100%; min-width: 0; max-width: 100%; height: 34px; }
+.attendance-review-policy { flex: 1 1 180px; max-width: 270px; }
+.attendance-review-policy > .attendance-review-default-error { color: #a84f00; font-weight: 400; }
 .attendance-review-default-error button { border: 0; background: transparent; color: inherit; padding: 0; text-decoration: underline; cursor: pointer; }
-.attendance-review-location { flex: 1 1 150px; max-width: 220px; }
-.attendance-review-month { flex: 0 1 165px; }
-.attendance-review-field :is(.ant-select,.ant-input) { height:34px; }
-.attendance-review-refresh { flex:0 0 34px; width:34px; margin-top:17px; padding:0!important; }
-.attendance-review-refresh > span:not(.ant-btn-icon) { display:none; }
-.attendance-review-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-.attendance-views { display:flex; flex:0 1 auto; flex-wrap:wrap; align-items:center; gap:4px 8px; min-width:0; max-width:100%; margin-left:auto; padding-top:17px; }
-.attendance-view-tabs { position:relative; display:flex; flex-wrap:wrap; align-items:center; gap:3px; padding:2px; max-width:100%; border:1px solid #e9e2f8; border-radius:7px; background:#faf8ff; }
-.attendance-view-tabs > span { position:absolute; top:-18px; left:0; color:#475569; font-size:11px; font-weight:600; line-height:14px; }
-.attendance-review-toolbar .attendance-view-tabs .ant-btn { height:28px; padding-inline:9px; border-color:transparent; box-shadow:none; background:transparent; color:#746b86; font-size:12px; }
-.attendance-review-toolbar .attendance-view-tabs .ant-btn[aria-selected="true"] { color:#673bd7; background:#fff; border-color:#d9ccfa; box-shadow:0 1px 4px #754cff12; }
-.attendance-views > small { color:#967020; font-size:11px; }
+.attendance-review-location { flex: 1 1 150px; max-width: 205px; }
+.attendance-review-month { flex: 0 1 163px; }
+.monthly-attendance-options, .monthly-attendance-options > span { display: flex; align-items: center; }
+.monthly-attendance-options { min-height: 34px; flex-wrap: wrap; gap: 6px 14px; margin-inline: 6px; }
+.monthly-attendance-options .ant-checkbox-wrapper { display: inline-flex; align-items: center; font-size: 12px; margin: 0; line-height: 1.25; }
+.monthly-attendance-options .ant-checkbox-wrapper > span { margin: 0; padding-right: 0; }
+.monthly-attendance-options .ant-checkbox { top: 0; align-self: center; }
+.attendance-review-actions { align-items: center; margin-left: auto; }
 .attendance-review-actions .attendance-file-action { display: inline-flex; gap: 6px; align-items: center; justify-content: center; }
 .attendance-review-actions .ant-btn-disabled { color: rgba(0,0,0,.25); background: rgba(0,0,0,.04); border-color: #d9d9d9; cursor: not-allowed; }
-.attendance-review-toolbar > .attendance-review-actions { flex:1 1 100%; justify-content:flex-end; width:100%; gap:6px; }
-.attendance-review-toolbar .attendance-review-field > span:first-child { display:flex; align-items:center; gap:5px; margin:0; font-size:11px; line-height:14px; }
-.attendance-review-toolbar .attendance-review-field > span .anticon { color:#754cff; }
-.attendance-review-toolbar :is(.ant-btn,.attendance-file-action), .attendance-payroll-navigation .ant-btn { height:34px; border-radius:7px; font-size:12px; font-weight:600; }
-.attendance-payroll-navigation .attendance-back-payroll:not(:disabled) { background:#754cff; border-color:#754cff; color:#fff; box-shadow:0 3px 8px #754cff20; }
-.attendance-payroll-navigation .attendance-back-payroll:not(:disabled):hover { background:#6740df; border-color:#6740df; color:#fff; }
-.attendance-payroll-navigation .attendance-next-payroll { margin-left:auto; }
-.attendance-review-actions > .ant-btn:not(.ant-btn-primary):not(:disabled) { color:#5e4098; border-color:#ddd4f3; background:#faf8ff; }
-.attendance-review-actions .attendance-file-action:not(.ant-btn-disabled) { color:#086b8d; border-color:#b7dbe8; background:#f1fbff; }
+.attendance-review-toolbar :is(.ant-btn,.attendance-file-action), .attendance-payroll-navigation .ant-btn { height: 34px; border-radius: 7px; font-size: 12px; font-weight: 600; }
+.attendance-payroll-navigation .attendance-next-payroll:not(:disabled) { background: #6546db; border-color: #6546db; color: #fff; }
+.attendance-payroll-navigation .attendance-next-payroll:not(:disabled):hover { background: #5336be; }
+.attendance-review-toolbar .attendance-tools { margin-left: auto; padding-inline: 11px; }
+.attendance-review-toolbar .attendance-tools:not(:disabled) { color: #5439b8; background: #f6f3ff; border-color: #ded5f8; }
 .attendance-review-readiness { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; font-size: 12px; color: #64748b; }
 .attendance-review-readiness strong { color: #253047; }
 .attendance-review-readiness .ant-tag { margin: 0; }
@@ -104,32 +140,71 @@
 .attendance-pending-value { color: #7d899b; }
 .attendance-day-input { min-width: 76px; }
 .monthly-attendance-day-cell { min-width: 0; }
-.monthly-attendance-day-cell > small { display: block; margin-top: 4px; color: #b42318; font-size: 11px; line-height: 1.4; white-space: normal; overflow-wrap: anywhere; }
+.monthly-attendance-inputs .zoho-ant-table .ant-table-tbody td:has(.monthly-attendance-day-cell) { vertical-align: top; }
+.monthly-attendance-inputs .zoho-ant-table .ant-table-tbody .attendance-day-input { display: block; height: 34px; width: 100%; font-variant-numeric: tabular-nums; }
+.monthly-attendance-inputs .ant-table-cell .ant-tag { white-space: normal; margin: 0; overflow-wrap: anywhere; }
+.monthly-attendance-inputs td small, .monthly-attendance-day-cell > small {
+  display: block; margin-top: 3px; color: #617089; font-size: 11px; line-height: 1.35; white-space: normal; overflow-wrap: anywhere;
+}
+.monthly-attendance-day-cell > small[role="alert"] { color: #b42318; }
 .monthly-attendance-day-cell input[aria-invalid="true"] { border-color: #d92d20 !important; }
 .monthly-attendance-day-cell > .monthly-attendance-cell-saving { color: #0b6fad; }
 .monthly-attendance-day-cell > .monthly-attendance-cell-saved { color: #15803d; }
-.monthly-attendance-net-pay { color: #15803d; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.monthly-attendance-inputs .monthly-attendance-net-pay,
+.monthly-attendance-inputs .monthly-attendance-day-cell > .attendance-ot-amount { color: #15803d; font-variant-numeric: tabular-nums; font-weight: 650; }
+.monthly-attendance-inputs .monthly-attendance-day-cell > .attendance-ot-amount { font-size: 11px; line-height: 14px; }
+.monthly-attendance-inputs .monthly-attendance-day-cell .attendance-ot-preview {
+  display: block; background: transparent; color: #0b6fad; border: 0; padding: 0; margin-top: 3px;
+  height: auto; min-height: 0; font: inherit; font-size: 11px; box-shadow: none; cursor: pointer;
+}
 .attendance-database-details { margin-top: 4px; font-size: 11px; }
 .attendance-database-details > summary { cursor: pointer; }
-@media (max-width: 820px) {
-  .attendance-review-title-row > h1, #attendance-review-navigation-controls { flex-basis:100%; }
-  .attendance-review-actions { flex: 1 1 100%; }
+@container attendance-header (max-width: 1020px) {
+  .hrms-topbar .hrms-page-header.attendance-review-header .hrms-page-copy {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas: "crumb client client" "title client client" "tabs tabs next" "scope scope scope";
+  }
+  .attendance-review-title-row { display: contents; }
+  #attendance-review-view-controls { margin-top: 6px; }
+  #attendance-review-navigation-controls { grid-area: next; margin-top: 6px; }
+  #attendance-review-page-controls { grid-area: scope; margin-top: 6px; }
+  .attendance-view-tabs .ant-btn { padding-inline: 9px; font-size: 13px; }
+  .monthly-attendance-options { gap: 6px; margin-inline: 0; }
+  .attendance-review-month { flex-basis: 153px; }
+}
+@container attendance-header (max-width: 770px) {
+  .hrms-topbar .attendance-review-header .hrms-page-icon { display: none; }
+  .attendance-view-tabs .ant-btn .ant-btn-icon { display: none; }
+  .monthly-attendance-options { order: 1; flex: 1 1 100%; min-height: 26px; gap: 8px 16px; }
+  .attendance-review-policy { max-width: none; }
+  .attendance-review-client > span:first-child { display: none; }
+}
+@container attendance-header (max-width: 570px) {
+  .hrms-topbar .hrms-page-header.attendance-review-header .hrms-page-copy {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "title client" "tabs tabs" "scope scope" "next next";
+    column-gap: 8px;
+  }
+  .hrms-topbar .attendance-review-header .hrms-page-breadcrumb { display: none; }
+  .hrms-topbar .attendance-review-header.hrms-page-header h1 { font-size: 15px; }
+  .attendance-review-header .hrms-page-actions { width: min(50vw, 240px); }
+  #attendance-review-view-controls, .attendance-view-tabs { width: 100%; }
+  .attendance-view-tabs { gap: 2px; }
+  .attendance-view-tabs .ant-btn { flex: 1 1 auto; padding-inline: 4px; font-size: 12px; line-height: 1.2; white-space: normal; }
+  .attendance-review-policy, .attendance-review-month { flex: 1 1 130px; max-width: none; }
+  .monthly-attendance-options { flex: 1 1 100%; order: 0; }
+  .attendance-review-title-row:has(.monthly-attendance-toolbar) { display: flex; flex-wrap: wrap; grid-area: scope; margin-top: 6px; gap: 8px; }
+  .attendance-review-title-row:has(.monthly-attendance-toolbar) #attendance-review-page-controls,
+  .monthly-attendance-toolbar, .monthly-attendance-toolbar .attendance-review-controls { display: contents; }
+  .monthly-attendance-toolbar .attendance-tools { margin-left: 0; }
+  .attendance-review-title-row:has(.monthly-attendance-toolbar) #attendance-review-navigation-controls { margin: 0 0 0 auto; }
+  .attendance-payroll-navigation .ant-btn { width: 100%; }
   .attendance-review-edit-hint { margin-left: 0; flex-basis: 100%; }
-  .attendance-views { flex:1 1 100%; margin-left:0; }
 }
-@media (max-width: 480px) {
-  .attendance-review-title-row > h1 { flex-basis:100%; }
-  #attendance-review-navigation-controls { flex-basis:100%; }
-  .attendance-payroll-navigation .ant-btn { flex:1 1 125px; padding-inline:8px; font-size:11px; }
-  .attendance-review-client { width: 100%; }
-  .attendance-review-client > .app-search-select { flex: 1; width: 0; }
-  .attendance-review-policy { flex: 1 1 100%; max-width: none; }
-  .attendance-review-location, .attendance-review-month { flex: 1 1 130px; max-width: none; }
-  .attendance-review-actions > :not([aria-label="Refresh location attendance"]) { flex: 1 1 auto; }
-  .attendance-review-toolbar > .attendance-review-actions { justify-content:flex-start; }
-  .attendance-review-toolbar .attendance-view-tabs .ant-btn { padding-inline:6px; font-size:11px; }
-  .payroll-attendance-page > .payroll-location-attendance { padding: 8px; }
+@media (max-width: 840px) {
+  .monthly-attendance-inputs .ant-table-toolbar .ant-table-actions { flex: 1 1 140px; max-width: 240px; }
 }
+
 @media (max-width: 700px) {
   .payroll-location-flow .payroll-control-panel .pay-run-form.enterprise {
     grid-template-columns: repeat(2, minmax(0, 1fr)) !important;

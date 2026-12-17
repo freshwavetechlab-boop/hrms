@@ -14,6 +14,7 @@ if (runtime.browserPath) process.env.PLAYWRIGHT_BROWSERS_PATH = runtime.browserP
 const { chromium } = await import(pathToFileURL(runtime.module).href)
 const output = path.join(repo, 'outputs/monthly-blur-ui'); await fs.mkdir(output, { recursive: true })
 const seed = () => Array.from({ length: 4 }, (_, i) => ({ employeeId: i + 1, employeeCode: `SYN${i + 1}`, employeeName: `Synthetic Employee ${i + 1}`, month: '2026-12', workLocationId: i === 1 ? 20 : 10,
+  skillCategory: i === 1 ? 'Fixed' : 'Skilled', overtimeEnabled: true, overtimeShiftHours: 8,
   workingDays: i === 2 ? 0 : 31, presentDays: i === 2 ? null : 31, payableDays: i === 2 ? 0 : 31, lopDays: 0, sourceType: 'Monthly', remarks: '' }))
 const metadata = seed().map(row => ({ ...row, key: `row-${row.employeeId}`, workLocationName: row.workLocationId === 10 ? 'Synthetic HQ' : 'Other location', payrollDays: 31, employeeTemplateId: 'MAIN', employeeTemplateName: 'Synthetic Main', rulesHash: 'synthetic', lockedPayRunId: row.employeeId === 4 ? 88 : null, issue: '' }))
 let rows = seed(), writes = [], rejectNext = false, holdNext = false, held = [], origin = ''
@@ -96,9 +97,16 @@ try {
     await page.screenshot({ path: path.join(output, `${width}-saved-cells.png`) })
     checks.push(`${width}: explicit actual presence remains required, Present fills Payable, saved payroll stays read-only, no manual review step`)
 
-    await page.getByPlaceholder('Search table...').fill('Synthetic HQ')
+    const inputTops = await Promise.all(['Payroll days', 'presentDays', 'payableDays', 'approved OT hours'].map(async field => {
+      const input = page.getByLabel(`Synthetic Employee 1 ${field}`, { exact: true })
+      return input.evaluate(element => element.getBoundingClientRect().top)
+    }))
+    assert.ok(Math.max(...inputTops) - Math.min(...inputTops) <= 1, `Day and overtime inputs align at ${width}px`)
+    await page.getByPlaceholder('Search table...').fill('Skilled')
+    await page.getByRole('button', { name: /Tools/ }).click()
+    await page.getByRole('menuitem', { name: /Bulk filling/ }).click()
     await page.getByLabel('Days to fill', { exact: true }).fill('19')
-    const fill = page.getByRole('button', { name: 'Fill Payable', exact: true })
+    const fill = page.getByTestId('monthly-fill-payable')
     assert.ok(await fill.evaluate(el => { const bounds = el.getBoundingClientRect(); return bounds.left >= 0 && bounds.right <= innerWidth }))
     await fill.click()
     const review = page.getByRole('dialog').filter({ hasText: 'Review Payable fill' })

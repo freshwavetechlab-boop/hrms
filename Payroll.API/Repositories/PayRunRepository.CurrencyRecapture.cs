@@ -195,6 +195,7 @@ public partial class PayRunRepository
         await LoadEmployeeTablesAsync(db, tx, employees, period);
         await LoadStatutoryPolicyPeriodsAsync(db, tx, employees, period, setup);
         var attendance = (await GetSelectedPayRunAttendanceAsync(db, tx, clientId, period, ids)).ToDictionary(r => r.EmployeeId);
+        await LoadPayrollOvertimeAsync(db, tx, clientId, period, attendance.Values.ToList());
         var adjustments = (await db.QueryAsync<PayrollAdjustment>("SELECT * FROM payrolladjustments WHERE ClientId=@ClientId AND PayRunId=@Id AND Status='Applied' ORDER BY Id", new { ClientId = clientId, Id = id }, tx)).ToArray();
         if (adjustments.Any(a => !ids.Contains(a.EmployeeId))) throw new InvalidOperationException("An applied adjustment is outside the complete saved Draft roster.");
         var context = await BeginCurrencyProcessingAsync(db, tx, id, request, "Regular", setup, employees, attendance, locked)
@@ -208,6 +209,7 @@ public partial class PayRunRepository
             var days = AttendanceWorkingDays(entry, request.TotalWorkingDays);
             var present = ClampKnownPresence(entry.PresentDays, entry.ActualCycleDays ?? days); var payable = NativePayableUnits(entry, days);
             employee.AttendancePolicySnapshot = entry.PolicySnapshot; employee.PayableOnlyAttendance = entry.PayableOnlyEvidence;
+            employee.Overtime = entry.Overtime;
             List<PayrollSimulationLine> raw = []; List<object> tax = [];
             var applied = adjustments.Where(a => a.EmployeeId == employee.Id).ToArray();
             var row = BuildEmployeeWithCurrencyTrace(id, employee, setup, period, days, present, payable, applied, 0, 0, -1, false, raw, periodBonus: periodBonus);

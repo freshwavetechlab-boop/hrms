@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Alert, Button, Drawer, Input, Space, Spin, Tag } from 'antd'
-import { CalendarOutlined, CheckCircleOutlined, CloseOutlined, DownloadOutlined, EditOutlined, EnvironmentOutlined, ReloadOutlined, SaveOutlined, UndoOutlined, UploadOutlined } from '@ant-design/icons'
+import { Alert, Button, Drawer, Input, Popover, Space, Spin, Tag } from 'antd'
+import { CalendarOutlined, CheckCircleOutlined, CloseOutlined, DownOutlined, DownloadOutlined, EditOutlined, EnvironmentOutlined, SaveOutlined, ToolOutlined, UploadOutlined } from '@ant-design/icons'
 import SearchSelect from './SearchSelect'
 import DataTable from './DataTable'
 import ManualAttendanceManager from './ManualAttendanceManager'
@@ -34,6 +34,7 @@ export default function PayrollLocationAttendance(p: Props) {
   const [legacyApi, setLegacyApi] = useState(false)
   const [error, setError] = useState(''), [loading, setLoading] = useState(false), [saving, setSaving] = useState(false)
   const [downloading, setDownloading] = useState(false)
+  const [toolsOpen, setToolsOpen] = useState(false)
   const [draft, setDraft] = useState<LocationAttendanceRequest | null>(null)
   const [editing, setEditing] = useState(false)
   const [attendancePath, setAttendancePath] = useState<'main' | 'location'>('main')
@@ -51,7 +52,7 @@ export default function PayrollLocationAttendance(p: Props) {
   useEffect(() => { if (p.initialLocationId != null) setLocationId(p.initialLocationId) }, [p.initialLocationId]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     const id = ++sequence.current
-    setLoading(true); setContext(null); setLegacyApi(false); setDraft(null); setError('')
+    setLoading(true); setContext(null); setLegacyApi(false); setDraft(null); setToolsOpen(false); setError('')
     setEditing(false); setDayEdits({})
     void getPayrollLocationAttendance(p.clientId, month, p.policyBatchId, p.groupIds).then(result => {
       if (sequence.current !== id) return
@@ -89,7 +90,7 @@ export default function PayrollLocationAttendance(p: Props) {
     }
     return locations
   }, [scopedContext, defaultScope, locationId, p.initialLocationId])
-  const selectedLocation = options.some(option => option.value === locationId) ? locationId : 0
+  const selectedLocation = mainPath ? p.initialLocationId || 0 : options.some(option => option.value === locationId) ? locationId : 0
   activeScope.current = JSON.stringify([scope, employeeScope, selectedLocation, context?.version, revision, mainPath])
   const rows = scopedContext?.rows.filter(row => !selectedLocation || row.workLocationId === selectedLocation) || []
   const editableRows = rows.filter(row => !row.lockedPayRunId && !row.issue)
@@ -97,6 +98,7 @@ export default function PayrollLocationAttendance(p: Props) {
   const monthly = p.group.attendanceMode === 'Monthly' || scopedContext?.rows.some(row => row.nativePart)
   const importFile = async (file: File) => {
     if (!context?.storageAvailable || !scopedContext || busy.current) return
+    setToolsOpen(false)
     const requested = activeScope.current, version = context.version, importId = ++importSequence.current
     setError('')
     try {
@@ -142,7 +144,20 @@ export default function PayrollLocationAttendance(p: Props) {
   const renderDays = (row: LocationAttendanceRow, field: DayField) => editing && context?.storageAvailable && !row.lockedPayRunId && !row.issue
     ? <Input type="number" className="attendance-day-input" aria-label={`${row.employeeName} (${row.employeeCode}) ${field === 'payrollDays' ? 'payroll' : field === 'presentDays' ? 'present' : 'payable'} days`} min={field === 'payrollDays' ? 1 : 0} step={field === 'payrollDays' ? 1 : 0.0001} disabled={saving} value={(dayEdits[row.key] || dayInputs(row))[field]} onChange={event => { const value = event.target.value; setDayEdits(current => ({ ...current, [row.key]: { ...(current[row.key] || dayInputs(row)), [field]: value } })); setDraft(null) }} />
     : row[field] ?? <span className="attendance-pending-value">Pending</span>
-  const controls = <>{p.clientControl}{mainCount > 0 && legacyCount > 0 && <label className="attendance-review-field attendance-review-location"><span>Attendance inputs</span><SearchSelect testId="attendance-input-path" value={mainPath ? 'main' : 'location'} disabled={loading || saving} options={[{ value: 'main', label: `Employee attendance (${mainCount} employees)` }, { value: 'location', label: `Reviewed location inputs (${legacyCount} parts)` }]} onChange={value => { setAttendancePath(value as 'main' | 'location'); setDraft(null); setDayEdits({}); setEditing(false) }} /></label>}<label className="attendance-review-field attendance-review-location"><span><EnvironmentOutlined /> Location</span><SearchSelect value={selectedLocation} disabled={loading || saving || !context} options={options} onChange={value => { setLocationId(Number(value)); setDraft(null); setDayEdits({}); setEditing(false) }} /></label></>
+  const controls = <>
+    {p.clientControl}
+    {mainCount > 0 && legacyCount > 0 && <label className="attendance-review-field attendance-review-location">
+      <span>Attendance inputs</span>
+      <SearchSelect testId="attendance-input-path" value={mainPath ? 'main' : 'location'} disabled={loading || saving}
+        options={[{ value: 'main', label: `Employee attendance (${mainCount} employees)` }, { value: 'location', label: `Reviewed location inputs (${legacyCount} parts)` }]}
+        onChange={value => { setAttendancePath(value as 'main' | 'location'); setDraft(null); setDayEdits({}); setEditing(false) }} />
+    </label>}
+    {mainPath && selectedLocation > 0 && <Tag icon={<EnvironmentOutlined />}>{options.find(item => item.value === selectedLocation)?.label || 'Selected location'}</Tag>}
+    {context && !mainPath && legacyCount > 0 && <label className="attendance-review-field attendance-review-location">
+      <span><EnvironmentOutlined /> Location</span>
+      <SearchSelect value={selectedLocation} disabled={loading || saving} options={options} onChange={value => { setLocationId(Number(value)); setDraft(null); setDayEdits({}); setEditing(false) }} />
+    </label>}
+  </>
   if (legacyApi) return <ManualAttendanceManager clientId={p.clientId} group={p.group} reviewMonth={month} onReviewMonthChange={setMonth} clientControl={p.clientControl} headerControlsSlot="attendance-review-page-controls" onPayrollNavigate={p.onPayrollNavigate} navigationLocationId={p.initialLocationId} onMessage={p.onMessage} />
   if (context && mainPath) return <ManualAttendanceManager clientId={p.clientId} group={{ ...p.group, workLocationId: selectedLocation, employeeIds: rows.map(row => row.employeeId) }} useDefaultPolicy={defaultScope} locationGridEmployeeIds={scopedContext?.rows.map(row => row.employeeId)} locationGridClientControl={p.clientControl} monthlyInputRows={rows} preferMonthlyInputs={p.preferMonthlyInputs} reviewMonth={month} onReviewMonthChange={setMonth} clientControl={controls} headerControlsSlot="attendance-review-page-controls" onPayrollNavigate={p.onPayrollNavigate} navigationLocationId={selectedLocation} onMessage={p.onMessage} />
   if (context && !defaultScope && (!monthly || !context.storageAvailable && !scopedContext?.rows.some(row => row.nativePart))) return <ManualAttendanceManager clientId={p.clientId} group={{ ...p.group, workLocationId: selectedLocation,
@@ -150,8 +165,9 @@ export default function PayrollLocationAttendance(p: Props) {
   return <section className="card payroll-location-attendance">
     <PageHeaderPortal slot="attendance-review-page-controls"><div className="attendance-review-toolbar">
       <div aria-disabled={saving} style={{ display: 'contents', ...(saving ? { pointerEvents: 'none' as const } : {}) }}>{controls}</div><label className="attendance-review-field attendance-review-month"><span><CalendarOutlined /> Payroll month</span><Input type="month" value={month} disabled={saving} onChange={e => { setMonth(e.target.value); setDraft(null) }} /></label>
-      <div className="attendance-review-actions">
+      {context && <div className="attendance-review-actions">
       <AttendancePayrollNavigation headerSlot="attendance-review-navigation-controls" onNavigate={p.onPayrollNavigate} month={month} workLocationId={selectedLocation} employeeIds={[...new Set(rows.map(row => row.employeeId))]} busy={saving} canContinue={!!context && !loading && !!rows.length} hasUnsavedChanges={!!draft || changedRows.length > 0} />
+      <Popover trigger="click" placement="bottomRight" open={toolsOpen} onOpenChange={setToolsOpen} content={<Space direction="vertical" className="attendance-review-actions">
       <Button aria-label="Download template" icon={<DownloadOutlined />} loading={downloading} disabled={!context || loading || saving || downloading || !rows.length} onClick={async () => {
         const downloadScope = activeScope.current
         setDownloading(true)
@@ -165,12 +181,16 @@ export default function PayrollLocationAttendance(p: Props) {
         finally { setDownloading(false) }
       }}>Download template</Button>
       <label title={!context?.storageAvailable ? 'Attendance saving is unavailable. See the warning below.' : undefined} className={`attendance-file-action ant-btn ant-btn-default${!context?.storageAvailable || loading || saving ? ' ant-btn-disabled' : ''}`}><input style={{ display: 'none' }} aria-label="Upload location attendance" type="file" accept=".xlsx,.csv" disabled={!context?.storageAvailable || loading || saving} onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void importFile(f) }} /><UploadOutlined />Upload &amp; review</label>
-      {editing ? <><Button icon={<UndoOutlined />} disabled={saving} onClick={() => { setEditing(false); setDayEdits({}); setDraft(null) }}>Cancel edits</Button><Button icon={<CheckCircleOutlined />} data-testid="attendance-review-changes" type="primary" disabled={saving || !changedRows.length} onClick={reviewEdits}>Review changes ({changedRows.length})</Button></> : <Button data-testid="attendance-edit" icon={<EditOutlined />} disabled={!context?.storageAvailable || loading || saving || !editableRows.length} title={!context?.storageAvailable ? 'Attendance saving is unavailable. See the warning below.' : !editableRows.length ? 'Resolve the row issues below before editing attendance.' : 'Enter days directly in the table'} onClick={() => setEditing(true)}>Edit attendance</Button>}
-      <Button aria-label="Refresh location attendance" icon={<ReloadOutlined />} disabled={saving} onClick={() => setRevision(v => v + 1)} />
-      </div>
+      {editing && <Button disabled={saving} onClick={() => { setToolsOpen(false); setEditing(false); setDayEdits({}); setDraft(null) }}>Restore saved rows</Button>}
+      </Space>}>
+        <Button className="attendance-tools" icon={<ToolOutlined />} disabled={!context || loading || saving}>Tools <DownOutlined /></Button>
+      </Popover>
+      {editing ? <Button icon={<CheckCircleOutlined />} data-testid="attendance-review-changes" type="primary" disabled={saving || !changedRows.length} onClick={reviewEdits}>Review changes ({changedRows.length})</Button> : <Button data-testid="attendance-edit" icon={<EditOutlined />} disabled={!context?.storageAvailable || loading || saving || !editableRows.length} title={!context?.storageAvailable ? 'Attendance saving is unavailable. See the warning below.' : !editableRows.length ? 'Resolve the row issues below before editing attendance.' : 'Enter days directly in the table'} onClick={() => setEditing(true)}>Edit attendance</Button>}
+      </div>}
     </div></PageHeaderPortal>
-    <div className="attendance-review-readiness"><strong>{new Set(rows.map(row => row.employeeId)).size} employees</strong><span>{rows.length} location parts</span><Tag color="green">{rows.filter(row => row.recorded && !row.issue && !row.lockedPayRunId).length} ready parts</Tag>{rows.some(row => row.issue) && <Tag color="orange">{rows.filter(row => row.issue).length} need review</Tag>}{rows.some(row => row.lockedPayRunId) && <Tag>{rows.filter(row => row.lockedPayRunId).length} payroll locked</Tag>}<span className="attendance-review-edit-hint">{loading ? 'Loading the selected attendance scope...' : !context?.storageAvailable ? 'Read-only review · database setup required to save.' : !editableRows.length ? 'Review the row issues below before editing.' : editing ? 'Edit days, then review changes before saving.' : 'Edit attendance in the table, or download and upload the template.'}</span></div>
-    {error && <Alert type="error" showIcon message={error} />}
+    {context && <div className="attendance-review-readiness"><strong>{new Set(rows.map(row => row.employeeId)).size} employees</strong><span>{rows.length} location parts</span><Tag color="green">{rows.filter(row => row.recorded && !row.issue && !row.lockedPayRunId).length} ready parts</Tag>{rows.some(row => row.issue) && <Tag color="orange">{rows.filter(row => row.issue).length} need review</Tag>}{rows.some(row => row.lockedPayRunId) && <Tag>{rows.filter(row => row.lockedPayRunId).length} payroll locked</Tag>}</div>}
+    {error && <Alert type="error" showIcon message={error} action={!context && !loading
+      ? <Button onClick={() => setRevision(value => value + 1)}>Retry attendance</Button> : undefined} />}
     {context && !context.storageAvailable && <Alert type="warning" showIcon message="Database setup required to save attendance" description={<><span>You can review or download rows. Editing and upload will become available after location attendance storage is added to this API's database.</span><details className="attendance-database-details"><summary>Database details</summary>The additive location attendance migration has not been applied. Refresh this review after the database is updated.</details></>} />}
     {rows.some(row => row.nativePart) && <Alert type="info" showIcon message="Each location keeps its wages and days. Employee monthly totals become ready after every location part is recorded." />}
     {loading ? <div className="attendance-review-loading"><Spin tip="Loading attendance..." /></div> : <DataTable rows={rows} fillHeight loading={loading} getRowId={row => row.key} hideExport rowLabel="location parts" emptyText={error ? 'Attendance could not be loaded. See the message above.' : 'No employees belong to this attendance scope and location.'} columns={[

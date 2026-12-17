@@ -20,7 +20,7 @@ const policyDays = [6, 13, 20, 27].map(day => ({ employeeId: 1, day, status: 'WO
 policyDays.push({ employeeId: 1, day: 8, status: 'CL', present: 0, payable: 1, pending: false, reason: 'Approved paid leave' })
 let manual = { calendarDays: 31, hasLocationRules: true, policyVersion: 'synthetic-v1', employeePolicyVersions: Object.fromEntries(employees.map(employee => [employee.employeeId, 'policy-' + employee.employeeId])), needsPolicyReview: false, needsPolicyReviewEmployeeIds: [], document: { version: 1, origin: 'ManualLocationGrid', clientId: 7, month: '2026-12', revision: 0, rows: [] }, employees, locations: [{ id: 10, clientId: 7, name: 'North location with a long readable title', state: 'Synthetic State', city: 'North', isActive: true }, { id: 20, clientId: 7, name: 'South location', state: 'Synthetic State', city: 'South', isActive: true }], policyDays, recordedWorkingDays: [] }
 const metadata = employees.map(employee => ({ key: 'employee:' + employee.employeeId, ...employee, employeeTemplateId: 'MAIN', employeeTemplateName: 'Single Main template', templateId: 'MAIN', templateName: 'Single Main template', payrollDays: 31, nativePart: false, issue: '' }))
-const monthly = employees.map(employee => ({ ...employee, clientId: 7, month: '2026-12', department: 'Operations', workWeek: 'Sunday off', workingDays: 31, presentDays: null, payableDays: 0, lopDays: 31, sourceType: 'Monthly', remarks: '' }))
+const monthly = employees.map(employee => ({ ...employee, clientId: 7, month: '2026-12', department: 'Operations', skillCategory: 'Skilled', workWeek: 'Sunday off', workingDays: 31, presentDays: 0, payableDays: 0, lopDays: 31, sourceType: 'Monthly', remarks: '' }))
 const group = { id: 1, name: 'Synthetic monthly policy', clientId: 7, employeeIds: employees.map(employee => employee.employeeId), attendanceMode: 'Monthly', workLocationId: 0, workWeek: 'Sunday off', attendanceCycleStartDay: 1, attendanceCycleEndDay: 31 }
 const jsx = `import React from 'react';import ReactDOM from'react-dom/client';import{BrowserRouter}from'react-router-dom';import{ConfigProvider}from'antd';import theme from'/src/theme/hrmsTheme.ts';import AuthGate from'/src/components/AuthGate.tsx';import ToastProvider from'/src/components/ToastProvider.tsx';import Manager from'/src/components/ManualAttendanceManager.tsx';import Header from'/src/components/layout/AppPageHeader.tsx';import'/src/index.css';import'/src/OrganizationSetup.css';import'/src/AppShell.css';import'/src/components/PayrollLocationFlow.css';function Fixture(){const[month,setMonth]=React.useState('2026-12');return <ConfigProvider theme={theme}><BrowserRouter><ToastProvider><AuthGate><div className="fixture-root"><Header title="Attendance Review" icon={null} breadcrumbs={[]} workspace="attendance-review"/><main className="pay-runs payroll-attendance-page"><Manager clientId={7} group={${JSON.stringify(group)}} monthlyInputRows={${JSON.stringify(metadata)}} reviewMonth={month} onReviewMonthChange={setMonth} clientControl={<span>Synthetic client · Attendance policy</span>} headerControlsSlot="attendance-review-page-controls" onMessage={()=>{}} onPayrollNavigate={()=>{}}/></main></div></AuthGate></ToastProvider></BrowserRouter></ConfigProvider>}ReactDOM.createRoot(document.getElementById('root')).render(<Fixture/>);`
 fs.writeFileSync(fixturePath, jsx)
@@ -77,7 +77,15 @@ await context.route('**/*', route => {
     manual = { ...manual, document: { ...manual.document, revision: manual.document.revision + 1, rows: [...manual.document.rows.filter(row => !ids.has(row.employeeId)), ...payload.rows] } }
     saves.push(payload); return reply(manual)
   }
-  if (pathname === '/api/leave-attendance/attendance/monthly') return reply(monthly)
+  if (pathname === '/api/leave-attendance/attendance/monthly' && request.method() === 'GET') return reply(monthly)
+  if (pathname === '/api/payroll-calculation/simulate' && request.method() === 'POST') {
+    const input = request.postDataJSON()
+    const row = monthly.find(item => item.employeeId === input.employeeId)
+    assert.deepEqual(input, { mode: 'Employee', clientId: 7, employeeId: row.employeeId, payPeriod: row.month })
+    return reply({ ...input, complete: true, net: 0, lines: [], inputs: [
+      { name: 'PAYROLL_DAYS', value: row.workingDays }, { name: 'PRESENT_DAYS', value: row.presentDays }, { name: 'PAYABLE_DAYS', value: row.payableDays },
+    ] })
+  }
   if (pathname === '/api/leave-attendance/attendance/approval') return reply({ enabled: false, rows: [] })
   if (pathname === '/api/leave-attendance/attendance/context') return reply({ settings: { checkInTime: '09:00:00', checkOutTime: '18:00:00', minimumHoursForHalfDay: 4, minimumHoursForFullDay: 8, maximumHoursAllowedForFullDay: 12, rules: { allowManualHalfDay: true } }, preferences: { workLocationId: 0, workWeek: 'Sunday off', attendanceCycleStartDay: 1, attendanceCycleEndDay: 31 }, schedule: { workWeek: 'Sunday off' }, holidays: [], leaveBalances: [] })
   if (pathname.endsWith('/leave-types')) return reply([{ id: 1, code: 'CL', name: 'Casual Leave', isActive: true, type: 'Paid', allowNegativeLeaveBalance: false }])
@@ -99,32 +107,38 @@ try {
     await page.setViewportSize({ width, height })
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), `No document overflow at ${width}`)
     await expect(page.getByRole('tab', { name: /Location calendar/ })).toBeVisible()
-    await expect(page.getByRole('button', { name: /Back to payroll/ })).toBeVisible()
+    await expect(page.getByRole('button', { name: /Continue to payroll/ })).toBeVisible()
+    await expect(page.getByRole('button', { name: /Back to payroll/ })).toHaveCount(0)
     const bounds = await grid.boundingBox(); assert.ok(bounds?.height >= 140, `Calendar has usable height at ${width}`)
     await page.screenshot({ path: path.join(output, `location-calendar-${width}.png`) })
   }
   await page.setViewportSize({ width: 1366, height: 768 })
+  const tools = page.getByRole('button', { name: /Tools/ })
+  await tools.click()
+  await expect(page.getByRole('button', { name: 'Download template' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Add employees / location' })).toBeVisible()
+  await tools.click()
+  await expect(page.getByRole('button', { name: 'Download template' })).toBeHidden()
   await grid.getByRole('button', { name: 'Select attendance column 2026-12-01', exact: true }).click()
   await expect(grid.getByRole('gridcell', { name: '1:10 2026-12-01 Pending', exact: true })).toHaveAttribute('aria-selected', 'true')
   await page.getByRole('button', { name: /Clear selection/ }).click()
   await page.getByRole('tab', { name: /Monthly inputs/ }).click()
   await expect(page.getByRole('spinbutton').first()).toBeVisible()
-  await expect(page.getByRole('columnheader', { name: 'Salary template', exact: true })).toBeVisible()
+  await expect(page.getByRole('columnheader', { name: /Category/i })).toBeVisible()
+  await expect(page.getByRole('columnheader', { name: /Salary template/i })).toHaveCount(0)
   await page.screenshot({ path: path.join(output, 'monthly-inputs.png') })
-  await page.getByRole('spinbutton').first().fill('30')
-  await page.getByRole('spinbutton', { name: 'Synthetic employee with a deliberately long readable name presentDays', exact: true }).fill('19.5')
+  const present = page.getByRole('spinbutton', { name: 'Synthetic employee with a deliberately long readable name presentDays', exact: true })
+  await present.fill('19.5')
   await expect(page.getByRole('spinbutton', { name: 'Synthetic employee with a deliberately long readable name payableDays', exact: true })).toHaveValue('19.5')
   await expect(page.getByRole('tab', { name: /Location calendar/ })).toBeDisabled()
-  await page.getByTestId('monthly-attendance-review').click()
-  const monthlyReview = page.getByRole('dialog').filter({ hasText: 'Review monthly attendance' })
-  await expect(monthlyReview).toBeVisible()
-  await expect(monthlyReview.getByRole('cell', { name: '10.5', exact: true })).toBeVisible()
-  await monthlyReview.getByRole('button', { name: 'Close', exact: true }).click()
-  await page.getByRole('button', { name: /Cancel edits/ }).click()
+  await expect(page.getByRole('button', { name: /Cancel edits/ })).toHaveCount(0)
+  await present.fill('0')
+  await present.blur()
+  await expect(page.getByRole('tab', { name: /Date calendar/ })).toBeEnabled()
   await page.getByRole('tab', { name: /Date calendar/ }).click()
   await expect(page.getByRole('grid', { name: 'Employee attendance calendar', exact: true })).toBeVisible()
   await page.screenshot({ path: path.join(output, 'original-date-calendar.png') })
-  checks.push('All three real views retained; Monthly Present fills Payable, review derives fractional LOP, unsaved edits block switching, and the original calendar remains available.')
+  checks.push('All three real views retained. Monthly Present fills Payable. Unsaved edits block switching until reverted and the original calendar remains available.')
   // Saved split-location dates use the same source in the flat read-only calendar.
   const splitRows = [10, 20].map((workLocationId, part) => {
     const days = {}, resolvedDays = {}

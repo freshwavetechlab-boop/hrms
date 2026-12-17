@@ -949,11 +949,22 @@ ORDER BY e.FirstName, e.LastName, e.EmployeeCode;", new { ClientId = clientId, M
         if (includePolicyTiming)
         {
             var manualRows = monthlyRows.Where(row => row.PresentDays > 0 && MonthlyPayrollCalendar.IsManualMonthly(row.SourceType)).ToList();
-            if (manualRows.Count > 0)
+            if (manualRows.Count > 0 || includePresentCalculation && monthlyRows.Count > 0)
             {
                 var resolver = await AttendanceShiftResolver.LoadAsync(connection, null, clientId, reportingManagerUserId: reportingManagerUserId);
                 foreach (var row in manualRows)
                     row.PolicyTimings = resolver.MonthlyTimings(row.EmployeeId, month, row.AttendanceCycleStartDay ?? 1, row.AttendanceCycleEndDay ?? 31);
+                if (includePresentCalculation)
+                {
+                    var overtime = await MonthlyOvertime.ReadAsync(connection, null, clientId, month);
+                    foreach (var row in monthlyRows)
+                    {
+                        row.OvertimeEnabled = overtime.Enabled;
+                        row.ApprovedOvertimeHours = overtime.Hours.TryGetValue(row.EmployeeId, out var hours) ? hours : null;
+                        row.OvertimeShiftHours = resolver.MonthlyOvertimeShiftHours(row.EmployeeId, month,
+                            row.AttendanceCycleStartDay ?? 1, row.AttendanceCycleEndDay ?? 31);
+                    }
+                }
             }
         }
         foreach (var row in monthlyRows)

@@ -40,16 +40,17 @@ function mount(extra = {}) {
   return { render, loads, active: () => tree, kind: () => typeof tree.type === 'function' ? tree.type.name : tree.type,
     tabs: () => all(p => p.role === 'tab'), tab: name => all(p => p.role === 'tab' && text(p.children).trim() === name)[0],
     selected: () => all(p => p.role === 'tab' && p['aria-selected'])[0],
-    text: () => text(tree.props.viewControls), report(state) { tree.props.onViewStateChange(state); render() },
+    tabList: () => all(p => p.role === 'tablist')[0], report(state) { tree.props.onViewStateChange(state); render() },
     async flush() { for (let i = 0; i < 5; i++) { await Promise.resolve(); render() } },
     close() { slots.forEach(slot => slot?.cleanup?.()) },
   }
 }
 
-test('Views retains Monthly inputs, the original date calendar and location calendar with only the active child mounted', async () => {
-  const view = mount()
+test('the header view slot retains all three tabs with only the active child mounted', async () => {
+  const view = mount({ headerControlsSlot: 'attendance-review-page-controls' })
   try {
     assert.match(view.kind(), /MonthlyAttendanceInputs/)
+    assert.equal(view.active().props.viewControls.props.slot, 'attendance-review-view-controls')
     assert.equal(view.tabs().length, 3)
     assert.equal(text(view.selected().children).trim(), 'Monthly inputs')
     view.tab('Date calendar').onClick(); view.render()
@@ -88,7 +89,7 @@ test('dirty edits, open review and upload/save busy states disable switching and
     for (const state of [{ dirty: true, busy: false }, { dirty: false, busy: true }, { dirty: true, busy: true }]) {
       view.report(state)
       assert.ok(view.tabs().every(tab => tab.disabled))
-      assert.match(view.text(), /before changing view/)
+      assert.match(view.tabList().title, /Saving attendance|before switching tabs/)
       staleClick(); view.render()
       assert.match(view.kind(), /MonthlyAttendanceInputs/)
     }

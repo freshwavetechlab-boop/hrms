@@ -87,6 +87,12 @@ public partial class PayRunRepository
         var excludedStatutoryIds = ExcludedStatutoryIds(components.Where(component => assignedIds.Contains(component.Id)).ToArray(), personalJson);
         var (divisor, divisorSource) = interactive ? InteractiveSimulationDivisor(request, policyDivisor: policyDivisor) : (request.PayrollDays, "What-if input");
         result.Inputs = [new("PAYROLL_DAYS", divisor, divisorSource, "Days"), new("PRESENT_DAYS", request.PresentDays, "What-if input", "Days"), new("PAYABLE_DAYS", request.PayableDays, "What-if input", "Days"), new("ANNUAL_CTC", request.AnnualCtc, "Template / what-if input", "Amount")];
+        if (request.Overtime is not null) result.Inputs.AddRange(OvertimeSimulationInputs(request.Overtime));
+        if (OvertimeTemplateIssue(structure, components, request.Overtime) is { } overtimeIssue)
+        {
+            result.Issues.Add(new("Error", "Overtime", overtimeIssue, "Review monthly attendance and the salary template."));
+            return result;
+        }
         if (!CheckDays(result, divisor, request.PresentDays, request.PayableDays, extraDutyUnits: request.ReviewedExtraDutyUnits, presentLimit: presentLimit)) return result;
         var usesCtc = structure.Lines.Any(l => {
             var c = components.First(x => x.Id == l.ComponentId);
@@ -107,7 +113,7 @@ public partial class PayRunRepository
                 pfPeriod, overrides: request.AmountOverrides, trace: result.Lines, reviewedExtraDutyUnits: request.ReviewedExtraDutyUnits,namedInputs:request.NamedInputs,
                 hardship: request.Hardship?.ForLocation(null, request.PayableDays.Value, estimate: true), employeeCategory: request.SkillCategory,
                 excludePf: excludePf, statutoryBonusId: statutoryBonusId, excludedStatutoryIds: excludedStatutoryIds,
-                esicPolicy: esicPolicy, esicCoveredEarlier: esicCoveredEarlier);
+                esicPolicy: esicPolicy, esicCoveredEarlier: esicCoveredEarlier, overtime: request.Overtime);
             AddHardshipPreviewIssue(result);
             result.Gross = result.Lines.Where(l => IsPayableEarningCategory(l.Category)).Sum(l => l.Earned);
             result.Deductions = result.Lines.Where(l => IsDeductionCategory(l.Category)).Sum(l => l.Earned);
@@ -233,6 +239,9 @@ ORDER BY COALESCE(work_location_id,0) DESC,id DESC LIMIT 1", new { request.Clien
         AttendanceSalaryDivisor? basis = null;
         if (employeeId is int id)
         {
+            var overtimeInput = new PayRunAttendance { EmployeeId = id };
+            await LoadPayrollOvertimeAsync(db, tx, request.ClientId, request.PayPeriod, [overtimeInput]);
+            request.Overtime = overtimeInput.Overtime;
             var bases = await WeeklyOffAttendanceService.ReadSalaryDivisorsAsync(db, tx, request.ClientId, request.PayPeriod, [id]);
             basis = bases.GetValueOrDefault(id);
             var manual = await db.ExecuteScalarAsync<int?>("""
@@ -555,7 +564,7 @@ ORDER BY COALESCE(work_location_id,0) DESC,id DESC LIMIT 1", new { request.Clien
         if (!string.IsNullOrWhiteSpace(request.TemplateId) && (allocationTemplateIds is null ? request.TemplateId!=structure!.Id : !allocationTemplateIds.Contains(request.TemplateId))) { result.Issues.Add(new("Error", "Salary assignment", "This employee is assigned to a different salary template for this period.", "Select an employee assigned to this template, or simulate their assigned template.")); return result; }
         if(employee.LocationParts is null)ValidateOverrides(structure!, request.AmountOverrides);
         var attendance = shared is not null ? shared.Attendance.GetValueOrDefault(employee.Id) : (await GetPayRunAttendanceAsync(db, tx, request.ClientId, request.PayPeriod, employee.Id,
-            includeApprovalState: false, usePolicyDivisor: interactive && !request.PayrollDays.HasValue)).FirstOrDefault(a => a.EmployeeId == employee.Id);
+            includeApprovalState: false, usePolicyDivisor: interactive && !request.PayrollDays.HasValue, includeOvertime: historicalAssignment is null)).FirstOrDefault(a => a.EmployeeId == employee.Id);
         if(historicalAssignment?.ReportedAttendanceSeed is { } reportedSeed)
         {
             if(shared is not null&&(historicalData is null||historicalContext!.Mode!="Proposed"||attendance is not null)
@@ -626,6 +635,8 @@ ORDER BY COALESCE(work_location_id,0) DESC,id DESC LIMIT 1", new { request.Clien
             if (interactive)
                 employee.PfPolicyPeriod = ApplyPfPreviewAttendance(result, employee.PfPolicyPeriod, period!.Value, payable!.Value, request.PfPayableDaysBeforeChange);
             employee.AttendancePolicySnapshot = attendance?.PolicySnapshot;
+            employee.Overtime = historicalAssignment is null ? attendance?.Overtime : null;
+            if (employee.Overtime is not null) result.Inputs.AddRange(OvertimeSimulationInputs(employee.Overtime));
             employee.PayableOnlyAttendance = attendance?.PayableOnlyEvidence;
             var adjustments = shared is not null ? shared.Adjustments.Where(row=>row.EmployeeId==employee.Id).ToList() : await GetApplicableAdjustmentsAsync(db, tx, request.ClientId, request.PayPeriod, "Regular", [], employee.Id);
             var row = BuildEmployee(0, employee, json, request.PayPeriod, period!.Value, present, payable!.Value, adjustments, 0, 0, -1, false);

@@ -25,7 +25,7 @@ export function isEsicComponent({ code, category, statutoryType }: Pick<Componen
   return category === 'Deduction' && (statutoryType === 'ESI Employee' || legacy && ['ESI', 'ESIC', 'ESI_EE', 'ESIC_EE'].includes(code.toUpperCase()))
     || category === 'Benefit' && (statutoryType === 'ESI Employer' || legacy && ['ESI_ER', 'ESIC_ER'].includes(code.toUpperCase()))
 }
-export const formulaValues = ['CTC', 'MONTHLY_CTC', 'ANNUAL_CTC', 'GROSS', 'GROSS_EARNED', 'PAYROLL_DAYS', 'TOTAL_DAYS', 'WORKING_DAYS', 'PAYABLE_DAYS', 'PRESENT_DAYS', 'LOP_DAYS', 'EARNINGS_BEFORE_THIS', 'EARNED_EARNINGS_BEFORE_THIS', 'MONTHLY_EARNINGS_BEFORE_THIS', 'FIXED_EARNINGS_BEFORE_THIS', 'FIXED_EARNINGS']
+export const formulaValues = ['CTC', 'MONTHLY_CTC', 'ANNUAL_CTC', 'GROSS', 'GROSS_EARNED', 'PAYROLL_DAYS', 'TOTAL_DAYS', 'WORKING_DAYS', 'PAYABLE_DAYS', 'PRESENT_DAYS', 'LOP_DAYS', 'OT_HOURS', 'SHIFT_HOURS', 'EARNINGS_BEFORE_THIS', 'EARNED_EARNINGS_BEFORE_THIS', 'MONTHLY_EARNINGS_BEFORE_THIS', 'FIXED_EARNINGS_BEFORE_THIS', 'FIXED_EARNINGS']
 export const calculationKind = (value: string) => value.startsWith('Percentage of ') ? 'Formula' : value === 'Balancing Amount' ? 'Residual / Balancing' : ['Manual Entry', 'Manual Override'].includes(value) ? 'Manual / Variable' : value
 export function displayFormula(row: Component) {
   if (row.formula?.trim()) return row.formula

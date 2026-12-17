@@ -1,6 +1,6 @@
 import type { EmployeeMonthlyAttendance } from '../types/payroll'
 
-type MonthlyAttendanceImportRow = EmployeeMonthlyAttendance & { workLocationName?: string }
+type MonthlyAttendanceImportRow = EmployeeMonthlyAttendance & { workLocationName?: string; readOnlyReason?: string }
 type MonthlyAttendancePresentResolution = {
   presentDays: number | null
   autoPresentSource?: 'saved' | 'attendance' | 'calculated'
@@ -83,7 +83,9 @@ export function prepareMonthlyAttendanceImport(cells: string[][], roster: Monthl
     else byCode.set(code, [employee])
   }
   const seen = new Set<number>()
-  return data.map((row, index) => {
+  const rosterTemplate = fallbackPayrollDays !== undefined && ['employeeid', 'worklocationid', 'presentdays', 'payabledays'].every(field => headers.includes(field))
+  const reviewed: MonthlyAttendanceReviewedRow[] = []
+  for (const [index, row] of data.entries()) {
     const get = (name: string) => (row[headers.indexOf(headerKey(name))] ?? '').trim()
     const has = (name: string) => headers.includes(headerKey(name))
     const code = get('EmployeeCode').toUpperCase()
@@ -103,8 +105,14 @@ export function prepareMonthlyAttendanceImport(cells: string[][], roster: Monthl
     const location = get('WorkLocation'), currentLocation = employee.workLocationName?.trim() || ''
     if (has('WorkLocation') && (location ? location.toLocaleLowerCase() !== currentLocation.toLocaleLowerCase() : !has('WorkLocationId') && !!employee.workLocationId))
       throw Error(`Row ${index + 2}: WorkLocation does not match ${employee.employeeCode}'s current attendance location. Download a fresh template; use Location calendar for split locations.`)
-    if (employee.sourceType?.trim().toLowerCase() === 'manuallocation')
-      throw Error(`Row ${index + 2}: ${employee.employeeCode} has location attendance. Edit its dates in Location calendar so earlier location parts remain intact.`)
+    if (rosterTemplate && !get('PresentDays') && !get('PayableDays')) continue
+    const locked = employee.readOnlyReason || (employee.sourceType?.trim().toLowerCase() === 'manuallocation' && 'Edit its dates in Location calendar so earlier location parts remain intact.')
+    if (locked) {
+      // A populated download includes locked employees. Only untouched rows can be skipped.
+      if (rosterTemplate && get('PresentDays') === String(employee.presentDays ?? '') && get('PayableDays') === String(employee.payableDays)
+        && get('Remarks') === (employee.remarks || '').trim()) continue
+      throw Error(`Row ${index + 2}: ${employee.employeeCode}. ${locked}`)
+    }
     const days = (name: string, fallback?: number) => {
       const text = get(name)
       if (!text && fallback !== undefined) return fallback
@@ -126,7 +134,7 @@ export function prepareMonthlyAttendanceImport(cells: string[][], roster: Monthl
         ? `Row ${index + 2}: PresentDays and PayableDays must be within the ${workingDays} payroll days.`
         : `Row ${index + 2}: PresentDays must be within ${presentLimit} cycle days and PayableDays within ${workingDays} payroll days.`)
     const remarks = get('Remarks') || 'Reviewed monthly attendance totals import.'
-    // An older exported file may carry a previously calculated value and its marker.
+    // An exported file may carry a previously calculated value and its marker.
     const wasCalculated = fallbackPayrollDays !== undefined && explicitPresent !== undefined && explicitPresent === employee.presentDays
       && hasCalculatedMonthlyPresent(remarks) && hasCalculatedMonthlyPresent(employee.remarks ?? '')
     let present: MonthlyAttendancePresentResolution = { presentDays: explicitPresent ?? null }
@@ -138,7 +146,9 @@ export function prepareMonthlyAttendanceImport(cells: string[][], roster: Monthl
     // Old files may still contain a LOP column. It is a derived result, never
     // a competing editable basis or a reason to discard explicit paid leave.
     const lopDays = Math.round((workingDays - payableDays) * 100) / 100
-    return { ...employee, ...present, month, workingDays, payableDays, lopDays, actualPresenceKnown: present.presentDays !== null,
-      sourceType: 'Monthly', remarks: fallbackPayrollDays === undefined ? remarks : monthlyAttendanceRemarks(remarks, present.autoPresentSource) }
-  })
+    reviewed.push({ ...employee, ...present, month, workingDays, payableDays, lopDays, actualPresenceKnown: present.presentDays !== null,
+      sourceType: 'Monthly', remarks: fallbackPayrollDays === undefined ? remarks : monthlyAttendanceRemarks(remarks, present.autoPresentSource) })
+  }
+  if (!reviewed.length) throw Error('Enter Present or Payable days for at least one employee. Enter 0 for zero days.')
+  return reviewed
 }

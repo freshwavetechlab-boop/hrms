@@ -41,6 +41,30 @@ test('saved payable-only totals retain known paid units and zero while unknown a
   assert.equal(value(sheet.rows[3][8]),''); assert.equal(sheet.rows[3][8].formula,'IF(H4="","",H4)')
 })
 
+test('blank roster templates keep identity and payroll days, and only entered rows reach review', () => {
+  const roster = [
+    { ...employee(11, '00017', 18, 22), payrollDays: 26, remarks: 'Paid leave', workLocationState: 'Delhi' },
+    { ...employee(12, 'SYN-2', null, 31), sourceType: 'ManualLocation' },
+    employee(13, 'SYN-3', 15, 15),
+  ]
+  const [sheet] = workbook(roster, '2026-10', false)
+  const cells = sheet.rows.map(row => row.map(cell => String(value(cell))))
+  assert.deepEqual(cells[1], ['11', '00017', 'Synthetic 11', '42', 'North location', 'Delhi', '26', '', '', ''])
+  assert.equal(sheet.rows[1][8].formula, 'IF(H2="","",H2)')
+  assert.equal(sheet.rows[1][8].type, 'text')
+  assert.throws(() => prepare(cells, roster, '2026-10', 31), /at least one employee/)
+  cells[1][7] = '0'
+  cells[3][7] = '21.5'
+  const reviewed = prepare(cells, roster, '2026-10', 31)
+  assert.deepEqual(reviewed.map(row => [row.employeeCode, row.presentDays, row.payableDays, row.lopDays]),
+    [['00017', 0, 0, 26], ['SYN-3', 21.5, 21.5, 9.5]])
+  cells[2][3] = '99'
+  assert.throws(() => prepare(cells, roster, '2026-10', 31), /WorkLocationId does not match/)
+  cells[2][3] = '42'
+  cells[2][7] = '12'
+  assert.throws(() => prepare(cells, roster, '2026-10', 31), /Location calendar/)
+})
+
 test('monthly workbook uses employee cycle days for pending rows and preserves protected divisors', () => {
   const [sheet] = workbook([
     { ...employee(11,'SYN-NORMAL',19,23), workingDays: 30 },

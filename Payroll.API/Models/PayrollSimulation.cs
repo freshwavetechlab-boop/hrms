@@ -6,6 +6,7 @@ public sealed record PayrollCatalogueRequest(List<PayrollCatalogueComponent> Com
     int? ClientId = null, string? TemplateId = null);
 public sealed class PayrollSimulationRequest
 {
+    internal Payroll.API.Services.PayrollOvertime? Overtime { get; set; }
     internal DateTime? TaxPaymentDate { get; set; }
     internal bool? PreviewPfApplicable { get; set; }
     internal Dictionary<string, bool>? PreviewDeductionChanges { get; set; }
