@@ -163,7 +163,7 @@ export default function RecruitmentQWorkspace({ clientId, clients, clientLoad, c
       createRequested={createRequested} onCreateOpened={onCreateOpened} refreshKey={revision} onChanged={onChanged} onPendingChange={onPending}
       onOpenCandidates={(id, postingId) => onNavigate(canOpenPipeline ? 'pipeline' : 'candidates', id, postingId)} />
   } else if (section === 'offers') {
-    content = <RecruitmentQOffers clientId={clientId} refreshKey={revision} onChanged={onChanged} onPendingChange={onPending}
+    content = <RecruitmentQOffers clientId={clientId} clientName={client?.name} refreshKey={revision} onChanged={onChanged} onPendingChange={onPending}
       onOpenPipeline={canOpenPipeline ? () => onShellNavigate('pipeline') : undefined}
       onOpenTasks={canViewTasks ? () => onOpenPanel('tasks') : undefined} />
   } else {

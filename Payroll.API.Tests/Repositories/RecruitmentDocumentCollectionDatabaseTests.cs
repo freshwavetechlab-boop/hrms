@@ -408,6 +408,47 @@ INSERT INTO worklocations VALUES(9,55,'Posting one',TRUE),(10,70,'Posting two',T
     }
 
     [IsolatedFact]
+    public async Task Client_number_rule_applies_to_new_and_open_forms_without_changing_another_client_or_upload_rules()
+    {
+        await using var f = await Fixture.CreateAsync();
+        var pan = Assert.Single(await f.Repository.GetCatalogAsync(55, f.User), d => d.DocumentNumberLabel == "PAN number");
+        var id = pan.FieldConfigurationId;
+        RecruitmentRequestedDocument[] Mode(string mode) => [new() { FieldConfigurationId = id, DocumentNumberMode = mode }];
+        var link = await f.LinkAsync(Mode("Optional"));
+        async Task<PublicRecruitmentRequestedDocument> Read() =>
+            Assert.Single((await f.Repository.GetPublicAsync(link))!.Documents, doc => doc.Id == id.ToString());
+        Assert.False((await Read()).RequiresDocumentNumber);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => f.Repository.SaveNumberSettingsAsync(70, Mode("Required"), f.User));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => f.Repository.SaveNumberSettingsAsync(55, Mode("Required"),
+            new AuthUser { Id = 8, IsActive = true, ClientId = 55, Permissions = ["recruitment.candidate.manage"] }));
+        await Assert.ThrowsAsync<RecruitmentDocumentCollectionValidationException>(() => f.Repository.SaveNumberSettingsAsync(55, Mode("Unknown"), f.User));
+        await f.Repository.SaveNumberSettingsAsync(55, Mode("Required"), f.User);
+        Assert.True((await Read()).RequiresDocumentNumber);
+        var current = Assert.Single(await f.Repository.GetCatalogAsync(55, f.User), d => d.FieldConfigurationId == id);
+        Assert.Equal("Required", current.DefaultDocumentNumberMode);
+        Assert.True(current.ClientNumberRule);
+        Assert.Equal(pan.DefaultRequired, current.DefaultRequired);
+        var preview = await RecruitmentDocumentCollectionRepository.PreviewQuickRequestAsync(f.Db, 55, 99, "Test", "test@example.invalid", "Role", Mode("Optional"));
+        Assert.True(Assert.Single(preview.Documents, doc => doc.Id == id.ToString()).RequiresDocumentNumber);
+        Assert.True(Assert.Single(await f.Attachments.GetConfigurationsAsync(55), field => field.Id == id).RequiresDocumentNumber);
+        Assert.False(Assert.Single(await f.Attachments.GetConfigurationsAsync(70), field => field.Id == id).RequiresDocumentNumber);
+        await f.Db.ExecuteAsync("CREATE TABLE employees(Id INT PRIMARY KEY, ClientId INT); INSERT INTO employees VALUES(98,55)");
+        var profile = await f.Attachments.GetEmployeeProfileDocumentsAsync(new AuthUser
+            { Id = 8, IsActive = true, EmployeeId = 98, ClientId = 55, Permissions = ["ess.self"] });
+        Assert.True(Assert.Single(profile!.Configurations, c => c.Id == id).RequiresDocumentNumber);
+        await Assert.ThrowsAsync<RecruitmentDocumentCollectionValidationException>(() => f.Repository.SubmitAsync(link, "recipient@example.com",
+            new() { Documents = [new() { Id = id.ToString() }] }, f.Files(id), "", "", default));
+        Assert.Equal("Open", await f.Db.ExecuteScalarAsync<string>("SELECT Status FROM recruitment_document_collection_requests"));
+        await f.Repository.SaveNumberSettingsAsync(55, Mode("Hidden"), f.User);
+        Assert.False((await Read()).CollectsDocumentNumber);
+        await f.Repository.SaveNumberSettingsAsync(55, Mode("Optional"), f.User);
+        Assert.True((await Read()).CollectsDocumentNumber);
+        Assert.False((await Read()).RequiresDocumentNumber);
+        Assert.Equal(1, await f.Db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM modulesettings"));
+        Assert.Equal(3, await f.Db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM recruitment_audit WHERE Action='Updated document number settings'"));
+    }
+
+    [IsolatedFact]
     public Task Plain_roster_link_reuses_saved_documents_and_records_acceptance_once() => CheckRosterAcceptanceAsync(false);
 
     [IsolatedFact]
@@ -549,7 +590,11 @@ INSERT INTO worklocations VALUES(9,55,'Posting one',TRUE),(10,70,'Posting two',T
             f.Repository.SubmitByHashAsync(reopened.DocumentHash, reopened.OfferId, reopened.ActionHash, email,
                 new() { AcceptOffer = true, Documents = [new() { Id = pan.Id, DocumentNumber = number }] },
                 new FormFileCollection(), "", "", default, f.CandidateActions, roster: reopened);
-        await f.Db.ExecuteAsync("UPDATE recruitment_document_collection_requests SET RequirementsJson=JSON_SET(RequirementsJson,'$[0].documentNumberMode','Required')");
+        var original = await f.Db.ExecuteScalarAsync<string>("SELECT CAST(RequirementsJson AS CHAR) FROM recruitment_document_collection_requests");
+        await f.Repository.SaveNumberSettingsAsync(55, [new() { FieldConfigurationId = field.FieldConfigurationId, DocumentNumberMode = "Required" }], f.User);
+        Assert.Equal(original, await f.Db.ExecuteScalarAsync<string>("SELECT CAST(RequirementsJson AS CHAR) FROM recruitment_document_collection_requests"));
+        Assert.True(Assert.Single((await f.Repository.ReadRosterFormAsync(reopened))!.Documents, d => d.Id == pan.Id).RequiresDocumentNumber);
+        Assert.True(Assert.Single((await f.Repository.ResolveAdminJoiningAsync(actor, hash, "", null, true, default))!.Request!.Documents, d => d.Id == pan.Id).RequiresDocumentNumber);
         await Assert.ThrowsAsync<RecruitmentDocumentCollectionValidationException>(() => Accept(""));
         Assert.Equal(0, await f.Db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM recruitment_document_roster_audit"));
         var results = await Task.WhenAll(Accept("ABCDE1234F"), Accept("ABCDE1234F"));
@@ -793,6 +838,7 @@ FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Synthetic resume registra
             await attachments.InitializeAsync();
             await db.ExecuteAsync(@"
 CREATE TABLE clients(Id INT PRIMARY KEY,Name VARCHAR(180),Code VARCHAR(80)); INSERT INTO clients VALUES(55,'ICMR','ICMR');
+CREATE TABLE modulesettings(client_id INT,ModuleCode VARCHAR(80) UNIQUE,IsEnabled BOOLEAN,SettingsJson JSON);
 CREATE TABLE recruitment_candidates(Id BIGINT PRIMARY KEY,ClientId INT NOT NULL,EmployeeId INT NULL,
 FirstName VARCHAR(120) NOT NULL DEFAULT '',LastName VARCHAR(120) NOT NULL DEFAULT '',Email VARCHAR(180) NOT NULL DEFAULT '',Phone VARCHAR(40) NOT NULL DEFAULT '',
 ConsentStatus VARCHAR(30) NOT NULL DEFAULT 'Granted',RetentionUntil DATETIME NULL);

@@ -92,6 +92,7 @@ export type PublicAttachmentConstraints = {
   maximumTotalSizeBytes?: number | null
   allowedExtensions: string[]
   allowedMimeTypes: string[]
+  collectsDocumentNumber?: boolean
   requiresDocumentNumber: boolean
   requiresIssueDate: boolean
   requiresExpiryDate: boolean

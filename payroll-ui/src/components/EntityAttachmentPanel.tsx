@@ -66,6 +66,7 @@ export default function EntityAttachmentPanel({ entityType, entityId, clientId, 
   const upload = async (configuration: AttachmentFieldConfiguration) => {
     const draft = drafts[configuration.id] ?? blankDraft()
     if (!draft.file) { notify('Select a file first.', 'warning'); return }
+    if (configuration.requiresDocumentNumber && !draft.documentNumber.trim()) { notify(`Enter the document number for ${configuration.fieldLabel}.`, 'warning'); return }
     const sizeError = attachmentUploadSizeError(configuration, draft.file, attachments)
     if (sizeError) { notify(sizeError, 'warning'); return }
     setBusy(current => ({ ...current, [configuration.id]: true })); setProgress(current => ({ ...current, [configuration.id]: 1 }))
@@ -112,8 +113,8 @@ export default function EntityAttachmentPanel({ entityType, entityId, clientId, 
             {!fieldReadOnly && (!selfService || configuration.ownerCanDelete) && <Button size="small" danger onClick={() => void remove(file)}>Delete</Button>}</Space>
         </div>)}</div>}
         {canAdd && <div className="employee-document-upload">
-          {(configuration.requiresDocumentNumber || configuration.requiresIssueDate || configuration.requiresExpiryDate) && <div className="employee-document-metadata">
-            {configuration.requiresDocumentNumber && <label><span>Document number</span><Input value={draft.documentNumber} onChange={event => patchDraft(configuration.id, { documentNumber: event.target.value })} /></label>}
+          {(configuration.requiresDocumentNumber || configuration.clientDocumentNumberMode === 'Optional' || configuration.requiresIssueDate || configuration.requiresExpiryDate) && <div className="employee-document-metadata">
+            {(configuration.requiresDocumentNumber || configuration.clientDocumentNumberMode === 'Optional') && <label><span>Document number {configuration.requiresDocumentNumber ? <b aria-hidden="true" style={{ color: '#ce1836' }}>*</b> : '(optional)'}</span><Input aria-required={configuration.requiresDocumentNumber} value={draft.documentNumber} onChange={event => patchDraft(configuration.id, { documentNumber: event.target.value })} /></label>}
             {configuration.requiresIssueDate && <label><span>Issue date</span><Input type="date" value={draft.issueDate} onChange={event => patchDraft(configuration.id, { issueDate: event.target.value })} /></label>}
             {configuration.requiresExpiryDate && <label><span>Expiry date</span><Input type="date" value={draft.expiryDate} onChange={event => patchDraft(configuration.id, { expiryDate: event.target.value })} /></label>}
           </div>}

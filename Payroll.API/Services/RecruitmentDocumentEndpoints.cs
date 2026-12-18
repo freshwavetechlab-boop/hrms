@@ -68,6 +68,12 @@ public static class RecruitmentDocumentEndpoints
             Results.Ok(await repository.CreateSimpleJdsAsync(clientId, request, currentUser(context))));
         routes.MapGet("/document-request-fields",async(RecruitmentDocumentCollectionRepository repository,int clientId,HttpContext context)=>
             Results.Ok(new {Items=await repository.GetCatalogAsync(clientId,currentUser(context))}));
+        routes.MapPost("/document-number-settings", async (RecruitmentDocumentCollectionRepository repository, int clientId,
+            RecruitmentRequestedDocument[] changes, HttpContext context) =>
+        {
+            await repository.SaveNumberSettingsAsync(clientId, changes, currentUser(context));
+            return Results.Ok(new { saved = true });
+        });
         routes.MapPost("/document-request-fields", async (RecruitmentDocumentCollectionRepository repository, int clientId,
             CreateRecruitmentDocumentRequestField request, HttpContext context) =>
         {

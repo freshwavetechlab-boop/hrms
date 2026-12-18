@@ -167,7 +167,7 @@ WHERE ClientId=@ClientId AND CandidateId=@CandidateId", new { ClientId = clientI
             return new RequirementSnapshot
             {
                 FieldConfigurationId = field.Id, Required = selection.Required, Label = AttachmentRepository.JoiningDocumentDisplayLabel(field),
-                DocumentNumberMode = selection.DocumentNumberMode ?? DefaultNumberMode(field), DocumentNumberLabel = NumberFieldLabel(field)
+                DocumentNumberMode = field.ClientDocumentNumberMode ?? selection.DocumentNumberMode ?? DefaultNumberMode(field), DocumentNumberLabel = NumberFieldLabel(field)
             };
         }).ToList();
 
@@ -455,7 +455,7 @@ AND (c.ClientId=@ClientId OR EXISTS(SELECT 1 FROM recruitment_candidate_applicat
     private static PublicRecruitmentDocumentRequest State(string status) => new() { Status = status, Message = status == "Completed" ? "Already submitted." : status == "Expired" ? "This link has expired. Please contact HR." : "Document collection is unavailable. Please contact HR." };
     private static List<RequirementSnapshot> ReadRequirements(string json) => JsonSerializer.Deserialize<List<RequirementSnapshot>>(json, Json) ?? [];
     private static string StoredNumberMode(RequirementSnapshot requirement, AttachmentFieldConfiguration field) =>
-        requirement.DocumentNumberMode ?? LegacyNumberMode(field);
+        field.ClientDocumentNumberMode ?? requirement.DocumentNumberMode ?? LegacyNumberMode(field);
 
     // A newer offer default must not add a mandatory step to an already issued request.
     internal static string LegacyNumberMode(AttachmentFieldConfiguration field) =>

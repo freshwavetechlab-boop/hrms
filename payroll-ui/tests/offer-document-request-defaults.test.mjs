@@ -68,6 +68,19 @@ test('Resume/CV starts mandatory on new offer emails and HR can switch it to opt
   } finally { view.close() }
 })
 
+test('client number requirements follow the selected client independently of the file requirement', async () => {
+  const view = mount(async id => ({ ok: true, data: { items: [
+    { fieldConfigurationId: 2, label: 'PAN card', defaultRequired: false, defaultDocumentNumberMode: id === 55 ? 'Required' : 'Optional' },
+  ] } }))
+  try {
+    await view.flush()
+    assert.deepEqual(view.value().documentRequests, [{ fieldConfigurationId: 2, required: false, documentNumberMode: 'Required' }])
+    view.render(70)
+    await view.flush()
+    assert.deepEqual(view.value().documentRequests, [{ fieldConfigurationId: 2, required: false, documentNumberMode: 'Optional' }])
+  } finally { view.close() }
+})
+
 test('a malformed server default cannot silently make an offer document mandatory', async () => {
   const view = mount(async () => ({ ok: true, data: { items: [
     { fieldConfigurationId: 2, label: 'Resume / CV', isRequired: true, defaultRequired: 'false' },

@@ -52,6 +52,7 @@ public partial class AttachmentRepository
         var fields = (await db.QueryAsync<AttachmentFieldConfiguration>(ConfigurationSelect + @"
 WHERE f.client_id IN(0,@ClientId) AND a.client_id IN(0,@ClientId) AND a.is_active=TRUE",
             new { ClientId = clientId.Value }, tx)).ToArray();
+        await ClientDocumentNumbers.ApplyAsync(db, tx, clientId.Value, fields);
         var published = await PublishedJoiningConfigurationIdsAsync(db, tx);
         var columns = (await db.QueryAsync<EmployeeDocumentSchemaColumn>(@"SELECT TABLE_NAME TableName,COLUMN_NAME ColumnName
 FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA=DATABASE()
@@ -207,6 +208,7 @@ AND ((a.entity_type='EMPLOYEE' AND a.entity_id=@EmployeeId)" + candidateClause +
     {
         Id = field.Id, ClientId = field.ClientId, ClientName = field.ClientName, AttachmentAttributeId = field.AttachmentAttributeId,
         AttributeCode = field.AttributeCode, AttributeName = field.AttributeName, DataClassification = field.DataClassification,
+        ClientDocumentNumberMode = field.ClientDocumentNumberMode,
         RequiresDocumentNumber = field.RequiresDocumentNumber, RequiresIssueDate = field.RequiresIssueDate, RequiresExpiryDate = field.RequiresExpiryDate,
         ModuleCode = field.ModuleCode, FormCode = field.FormCode, SectionCode = field.SectionCode, FieldKey = field.FieldKey,
         FieldLabel = field.FieldLabel, HelpText = field.HelpText, IsRequired = field.IsRequired, AllowMultiple = field.AllowMultiple,

@@ -108,6 +108,10 @@ public class DynamicFormField
     [JsonIgnore]
     public bool RequiresDocumentNumber { get; set; }
     [JsonIgnore]
+    public int DocumentClientId { get; set; }
+    [JsonIgnore]
+    public long DocumentAttributeId { get; set; }
+    [JsonIgnore]
     public bool RequiresIssueDate { get; set; }
     [JsonIgnore]
     public bool RequiresExpiryDate { get; set; }
@@ -122,6 +126,7 @@ public class PublicAttachmentConstraints
     public long? MaximumTotalSizeBytes { get; set; }
     public List<string> AllowedExtensions { get; set; } = [];
     public List<string> AllowedMimeTypes { get; set; } = [];
+    public bool CollectsDocumentNumber { get; set; }
     public bool RequiresDocumentNumber { get; set; }
     public bool RequiresIssueDate { get; set; }
     public bool RequiresExpiryDate { get; set; }

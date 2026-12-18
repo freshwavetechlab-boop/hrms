@@ -1,6 +1,12 @@
 import { useEffect, useState } from 'react'
 import { createOfferDocumentRequestField, getOfferDocumentRequestFields, type NewOfferDocument, type OfferDocumentRequestField, type OfferDocumentRequestSelection } from '../services/recruitmentOfferMailService'
 
+function requestFor(field: OfferDocumentRequestField): OfferDocumentRequestSelection {
+  const request: OfferDocumentRequestSelection = { fieldConfigurationId: field.fieldConfigurationId, required: field.defaultRequired ?? true }
+  if (field.defaultDocumentNumberMode) request.documentNumberMode = field.defaultDocumentNumberMode
+  return request
+}
+
 export function useOfferDocumentRequests(clientId: number, enabled = true) {
   const [fields, setFields] = useState<OfferDocumentRequestField[]>([])
   const [documentRequests, setDocumentRequests] = useState<OfferDocumentRequestSelection[]>([])
@@ -21,8 +27,7 @@ export function useOfferDocumentRequests(clientId: number, enabled = true) {
         setError(result.error || 'Unable to load the requested documents. Please try again.'); return
       }
       setFields(items)
-      setDocumentRequests(items.filter(item => item.defaultSelected !== false)
-        .map(item => ({ fieldConfigurationId: item.fieldConfigurationId, required: item.defaultRequired ?? true, documentNumberMode: item.defaultDocumentNumberMode })))
+      setDocumentRequests(items.filter(item => item.defaultSelected !== false).map(requestFor))
       setLoadedClientId(clientId)
       if (!items.length) setError('No requestable documents are configured. Add the document fields before emailing offers.')
     }).catch(() => { if (active) setError('Unable to load the requested documents. Please try again.') })
@@ -36,9 +41,7 @@ export function useOfferDocumentRequests(clientId: number, enabled = true) {
     if (!result.ok || !field?.fieldConfigurationId) throw new Error(result.error || 'Could not add the document. Please try again.')
     setError('')
     setFields(items => items.some(item => item.fieldConfigurationId === field.fieldConfigurationId) ? items : [...items, field])
-    setDocumentRequests(items => items.some(item => item.fieldConfigurationId === field.fieldConfigurationId) ? items : [...items, {
-      fieldConfigurationId: field.fieldConfigurationId, required: field.defaultRequired ?? true, documentNumberMode: field.defaultDocumentNumberMode,
-    }])
+    setDocumentRequests(items => items.some(item => item.fieldConfigurationId === field.fieldConfigurationId) ? items : [...items, requestFor(field)])
   }
   return { fields: current ? fields : [], documentRequests: current ? documentRequests : [], setDocumentRequests, loading: loading || enabled && !current && !error, error, ready: current && !loading && !error && fields.length > 0 && documentRequests.length > 0,
     add, refresh: () => setRevision(value => value + 1) }

@@ -30,6 +30,7 @@ import RecruitmentQFilterLabel, { recruitmentQFilterOptions } from './Recruitmen
 import type { RecruitmentQApplication } from './RecruitmentQPeople'
 import RecruitmentQEditorDrawer from './RecruitmentQEditorDrawer'
 import RecruitmentQBulkOffers from './RecruitmentQBulkOffers'
+import RecruitmentQDocumentSettings from './RecruitmentQDocumentSettings'
 import RecruitmentQOfferTemplate, { draftNeedsOfferTemplate, type OfferTemplateMapping } from './RecruitmentQOfferTemplate'
 import RecruitmentQEditField, { RecruitmentQEditIssues, type RecruitmentQEditIssue } from './RecruitmentQEditField'
 import RecruitmentQProgressWater from './RecruitmentQProgressWater'
@@ -479,12 +480,12 @@ function OfferBadgeDetails({ row, joining, kind, canIssue, templateMapping, onCl
   </RecruitmentQEditorDrawer>
 }
 
-export function RecruitmentQOffersPage({ clientId, refreshKey, onChanged, onPendingChange, onOpenPipeline, onOpenTasks }: {
-  clientId: number; refreshKey: number; onChanged: () => void; onPendingChange: EditorCallbacks['onPendingChange']; onOpenPipeline?: () => void; onOpenTasks?: () => void
+export function RecruitmentQOffersPage({ clientId, clientName, refreshKey, onChanged, onPendingChange, onOpenPipeline, onOpenTasks }: {
+  clientId: number; clientName?: string; refreshKey: number; onChanged: () => void; onPendingChange: EditorCallbacks['onPendingChange']; onOpenPipeline?: () => void; onOpenTasks?: () => void
 }) {
   const user = useAuthSession()?.user
   const canManage = hasRecruitmentPermission(user, 'recruitment.offer.manage', 'recruitment.proposal.manage')
-  const canClose = hasRecruitmentPermission(user, 'recruitment.offer.manage')
+  const canManageOffers = hasRecruitmentPermission(user, 'recruitment.offer.manage')
   const canIssue = hasRecruitmentPermission(user, 'recruitment.offer.issue')
   const canConfigureTemplate = hasRecruitmentPermission(user, 'recruitment.configuration.manage')
   const canManageRoster = hasRecruitmentPermission(user, 'recruitment.offer.manage', 'recruitment.candidate.manage')
@@ -673,10 +674,10 @@ export function RecruitmentQOffersPage({ clientId, refreshKey, onChanged, onPend
     const options: OfferStatusAction['status'][] = []
     if (native && offeredStatuses.has(native.status)) {
       if (canIssue) options.push('Accepted')
-      if (canClose) options.push('Rejected')
+      if (canManageOffers) options.push('Rejected')
       if (canManage && native.status !== 'Negotiation') options.push('Negotiation')
     }
-    if (native && canClose && ['Draft', 'Approved', 'Pending Candidate', 'Released'].includes(native.status)) options.push('Withdrawn')
+    if (native && canManageOffers && ['Draft', 'Approved', 'Pending Candidate', 'Released'].includes(native.status)) options.push('Withdrawn')
     const statusMenu: NonNullable<MenuProps['items']> = []
     if (review && !offeredStatuses.has(row.status)) statusMenu.push({ key: 'review', label: review.label, onClick: review.run })
     if (native) for (const key of options) statusMenu.push({ key, label: actionLabels[key], danger: key === 'Rejected' || key === 'Withdrawn',
@@ -703,9 +704,10 @@ export function RecruitmentQOffersPage({ clientId, refreshKey, onChanged, onPend
   return <section className="recruitment-q-view">
     <header className="recruitment-q-view-header recruitment-q-rise">
       <div><h1>Offers</h1><p>Prepare offer letters, manage approvals and follow candidate replies.</p></div>
-      {(canManage || canIssue || canConfigureTemplate) && <Space wrap>
+      {(canManage || canIssue || canConfigureTemplate) && <Space wrap className="recruitment-q-offer-controls">
         {canConfigureTemplate && <RecruitmentQOfferTemplate key={clientId} clientId={clientId} refreshKey={refreshKey + reloads.offers}
           disabled={childState.busy} onMapping={setTemplateMapping} />}
+        {(canManageOffers || canIssue) && <RecruitmentQDocumentSettings key={`numbers-${clientId}`} clientId={clientId} clientName={clientName} />}
         {(canManage || canIssue) && <Button onClick={() => setBulkOffers(true)}>Bulk create offer</Button>}
         {canManage && <Button type="primary" icon={<PlusOutlined />} onClick={() => { setActionError(''); setPicking(true) }}>Create offer</Button>}
       </Space>}

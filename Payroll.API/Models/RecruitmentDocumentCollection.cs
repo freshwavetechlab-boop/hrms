@@ -21,6 +21,7 @@ public sealed class RecruitmentDocumentRequestField
     public bool DefaultSelected { get; set; } = true;
     public string DocumentNumberLabel { get; set; } = "Document number";
     public string DefaultDocumentNumberMode { get; set; } = "Hidden";
+    public bool ClientNumberRule { get; set; }
 }
 
 public sealed class PublicRecruitmentDocumentRequest

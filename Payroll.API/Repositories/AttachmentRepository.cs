@@ -424,9 +424,11 @@ requires_expiry_date=@RequiresExpiryDate,is_active=@IsActive,updated_by_user_id=
     {
         await using var db = Connection();
         await db.OpenAsync();
-        return await db.QueryAsync<AttachmentFieldConfiguration>($@"{ConfigurationSelect}
+        var rows = await db.QueryAsync<AttachmentFieldConfiguration>($@"{ConfigurationSelect}
 WHERE (@ClientId IS NULL OR f.client_id IN (0,@ClientId))
 ORDER BY f.module_code,f.form_code,f.display_order,f.field_label;", new { ClientId = clientId });
+        if (clientId is > 0) await ClientDocumentNumbers.ApplyAsync(db, null, clientId.Value, rows);
+        return rows;
     }
 
     public async Task<IEnumerable<AttachmentFieldConfiguration>> GetEffectiveConfigurationsAsync(int clientId, string moduleCode, string formCode)
@@ -1272,6 +1274,8 @@ AND f.is_active=TRUE AND a.is_active=TRUE
 AND (f.effective_from_utc IS NULL OR f.effective_from_utc<=UTC_TIMESTAMP(6))
 AND (f.effective_until_utc IS NULL OR f.effective_until_utc>=UTC_TIMESTAMP(6)) LOCK IN SHARE MODE",
                 new { Id = configurationRow.Id, ClientId = clientId.Value }, transaction);
+            if (currentConfiguration is not null)
+                await ClientDocumentNumbers.ApplyAsync(db, transaction, clientId.Value, [currentConfiguration]);
             var currentError = currentConfiguration is null ? "Document configuration changed. Please refresh and upload again."
                 : ValidateMetadata(currentConfiguration, metadata, file);
             if (currentConfiguration is not null && (currentError is not null

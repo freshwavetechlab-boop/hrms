@@ -29,6 +29,7 @@ public class AttachmentFieldConfiguration
     public int ClientId { get; set; }
     public string ClientName { get; set; } = string.Empty;
     public long AttachmentAttributeId { get; set; }
+    public string? ClientDocumentNumberMode { get; set; }
     public string AttributeCode { get; set; } = string.Empty;
     public string AttributeName { get; set; } = string.Empty;
     public string DataClassification { get; set; } = "Internal";

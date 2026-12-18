@@ -68,6 +68,7 @@ export function ProfileDocuments({ employeeId, clientId, canEdit, onBusyChange, 
     if (!canEdit) return
     const draft = drafts[configuration.id] ?? emptyDraft()
     if (!draft.file) return showToast('Choose a document first.', 'error')
+    if (configuration.requiresDocumentNumber && !draft.documentNumber.trim()) return showToast(translate('Enter the document number.', 'दस्तावेज़ संख्या भरें।'), 'error')
     if (draft.file.size > configuration.maximumFileSizeBytes) return showToast(`Maximum allowed size is ${formatBytes(configuration.maximumFileSizeBytes)}.`, 'error')
     setBusy(current => ({ ...current, [configuration.id]: true }))
     try {
@@ -154,8 +155,8 @@ export function ProfileDocuments({ employeeId, clientId, canEdit, onBusyChange, 
             </div>
           </div>)}
           {canUpload && <div className="profile-document-upload">
-            {(configuration.requiresDocumentNumber || configuration.requiresIssueDate || configuration.requiresExpiryDate) && <div className="profile-document-metadata">
-              {configuration.requiresDocumentNumber && <label><span>{translate('Document number', 'दस्तावेज़ संख्या')}</span><input value={draft.documentNumber} onChange={event => patchDraft(configuration.id, { documentNumber: event.target.value })} /></label>}
+            {(configuration.requiresDocumentNumber || configuration.clientDocumentNumberMode === 'Optional' || configuration.requiresIssueDate || configuration.requiresExpiryDate) && <div className="profile-document-metadata">
+              {(configuration.requiresDocumentNumber || configuration.clientDocumentNumberMode === 'Optional') && <label><span>{translate('Document number', 'दस्तावेज़ संख्या')} {configuration.requiresDocumentNumber ? <b aria-hidden="true" style={{ color: '#ce1836' }}>*</b> : translate('(optional)', '(वैकल्पिक)')}</span><input aria-required={configuration.requiresDocumentNumber} value={draft.documentNumber} onChange={event => patchDraft(configuration.id, { documentNumber: event.target.value })} /></label>}
               {configuration.requiresIssueDate && <label><span>{translate('Issue date', 'जारी होने की तारीख')}</span><input type="date" value={draft.issueDate} onChange={event => patchDraft(configuration.id, { issueDate: event.target.value })} /></label>}
               {configuration.requiresExpiryDate && <label><span>{translate('Expiry date', 'समाप्ति की तारीख')}</span><input type="date" value={draft.expiryDate} onChange={event => patchDraft(configuration.id, { expiryDate: event.target.value })} /></label>}
             </div>}

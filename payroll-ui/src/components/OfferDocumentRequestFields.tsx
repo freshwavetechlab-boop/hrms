@@ -49,10 +49,11 @@ export default function OfferDocumentRequestFields({ fields, value, onChange, lo
         {fields.map(field => <div className="offer-document-request-row" role="row" key={field.fieldConfigurationId}>
           <div role="cell"><strong>{field.label}</strong>
             {requested.has(field.fieldConfigurationId) && <div className="offer-document-number-options">
-              <span>{field.documentNumberLabel || 'Document number'}</span>
-              <Radio.Group size="small" optionType="button" options={numberOptions} aria-label={`${field.label} text field`}
+              <span>{requested.get(field.fieldConfigurationId)?.documentNumberMode === 'Required' && <b aria-hidden="true" style={{ color: '#ce1836' }}>* </b>}{field.documentNumberLabel || 'Document number'}</span>
+              {field.clientNumberRule ? <strong title="Set for this client in Document Settings">{field.defaultDocumentNumberMode} · Client setting</strong>
+                : <Radio.Group size="small" optionType="button" options={numberOptions} aria-label={`${field.label} text field`}
                 value={requested.get(field.fieldConfigurationId)?.documentNumberMode ?? field.defaultDocumentNumberMode ?? 'Optional'} disabled={disabled}
-                onChange={event => update(field.fieldConfigurationId, { documentNumberMode: event.target.value as DocumentNumberMode })} />
+                onChange={event => update(field.fieldConfigurationId, { documentNumberMode: event.target.value as DocumentNumberMode })} />}
             </div>}
           </div>
           <span role="cell"><Checkbox aria-label={`Request ${field.label}`} checked={requested.has(field.fieldConfigurationId)} disabled={disabled} onChange={event => onChange(event.target.checked

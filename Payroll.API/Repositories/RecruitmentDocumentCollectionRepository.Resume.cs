@@ -35,7 +35,8 @@ public sealed partial class RecruitmentDocumentCollectionRepository
         // keeps its original saved requirements on retry.
         return previous.All(requirement => selections.Any(selection => selection.FieldConfigurationId == requirement.FieldConfigurationId
                 && (selection.Required == requirement.Required || resumeIds.Contains(selection.FieldConfigurationId))
-                && (requirement.DocumentNumberMode is null || selection.DocumentNumberMode is null || selection.DocumentNumberMode == requirement.DocumentNumberMode)))
+                && (requirement.DocumentNumberMode is null || selection.DocumentNumberMode is null || selection.DocumentNumberMode == requirement.DocumentNumberMode
+                    || available.Any(f => f.Id == requirement.FieldConfigurationId && f.ClientDocumentNumberMode is not null))))
             && selections.Where(selection => !previousIds.Contains(selection.FieldConfigurationId))
                 .All(selection => resumeIds.Contains(selection.FieldConfigurationId));
     }

@@ -2236,7 +2236,7 @@ ORDER BY Id DESC LIMIT 1", new { row.ApplicationId })
 COALESCE(cfg.allow_multiple,FALSE) AllowMultipleFiles,COALESCE(cfg.minimum_file_count,0) MinimumFileCount,COALESCE(cfg.maximum_file_count,1) MaximumFileCount,
 COALESCE(cfg.maximum_file_size_bytes,0) MaximumFileSizeBytes,cfg.maximum_total_size_bytes MaximumTotalSizeBytes,
 COALESCE(CAST(cfg.allowed_extensions_json AS CHAR),'[]') AllowedExtensionsJson,COALESCE(CAST(cfg.allowed_mime_types_json AS CHAR),'[]') AllowedMimeTypesJson,
-COALESCE(attributeRow.requires_document_number,FALSE) RequiresDocumentNumber,
+d.ClientId DocumentClientId,attributeRow.id DocumentAttributeId,COALESCE(attributeRow.requires_document_number,FALSE) RequiresDocumentNumber,
 COALESCE(attributeRow.requires_issue_date,FALSE) RequiresIssueDate,
 COALESCE(attributeRow.requires_expiry_date,FALSE) RequiresExpiryDate
 FROM form_fields f JOIN form_versions v ON v.Id=f.FormVersionId JOIN form_definitions d ON d.Id=v.FormDefinitionId
@@ -2249,6 +2249,9 @@ LEFT JOIN attachment_attributes attributeRow ON attributeRow.id=cfg.attachment_a
 WHERE f.FormVersionId=@Id ORDER BY f.DisplayOrder", new { Id = version.Id })).ToList();
         if (fields.Count > 0)
         {
+            var clientId = fields[0].DocumentClientId;
+            Dictionary<long, string> numberModes = clientId > 0 && fields.Any(f => f.DocumentAttributeId > 0)
+                ? await ClientDocumentNumbers.ReadAsync(db, null, clientId) : [];
             var ids = fields.Select(row => row.Id).ToArray();
             var options = await db.QueryAsync<DynamicFormFieldOption>("SELECT Id,FieldId,OptionCode,OptionLabel,DisplayOrder,IsActive FROM form_field_options WHERE FieldId IN @Ids ORDER BY DisplayOrder", new { Ids = ids });
             var semantics = await db.QueryAsync<FieldSemanticRow>("SELECT m.FieldId,a.SemanticCode FROM form_field_semantic_mappings m JOIN form_semantic_attributes a ON a.Id=m.SemanticAttributeId WHERE m.FieldId IN @Ids", new { Ids = ids });
@@ -2263,6 +2266,8 @@ WHERE r.FieldId IN @Ids ORDER BY r.DisplayOrder,r.Id", new { Ids = ids });
                 field.ValidationRules = rules.Where(row => row.FieldId == field.Id).ToList();
                 if (field.FieldTypeCode == "UPLOAD" && field.AttachmentFieldConfigurationId.HasValue && field.MaximumFileSizeBytes > 0)
                 {
+                    var mode = numberModes.GetValueOrDefault(field.DocumentAttributeId);
+                    if (mode is not null) field.RequiresDocumentNumber = mode == "Required";
                     field.AttachmentConstraints = new PublicAttachmentConstraints
                     {
                         AllowMultiple = field.AllowMultipleFiles,
@@ -2272,6 +2277,7 @@ WHERE r.FieldId IN @Ids ORDER BY r.DisplayOrder,r.Id", new { Ids = ids });
                         MaximumTotalSizeBytes = field.MaximumTotalSizeBytes,
                         AllowedExtensions = ReadStringList(field.AllowedExtensionsJson),
                         AllowedMimeTypes = ReadStringList(field.AllowedMimeTypesJson),
+                        CollectsDocumentNumber = field.RequiresDocumentNumber || mode == "Optional",
                         RequiresDocumentNumber = field.RequiresDocumentNumber,
                         RequiresIssueDate = field.RequiresIssueDate,
                         RequiresExpiryDate = field.RequiresExpiryDate

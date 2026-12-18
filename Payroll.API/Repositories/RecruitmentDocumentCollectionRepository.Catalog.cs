@@ -1,3 +1,5 @@
+using System.Text.Json;
+using Dapper;
 using MySqlConnector;
 using Payroll.API.Models;
 using Payroll.API.Services;
@@ -34,11 +36,40 @@ public sealed partial class RecruitmentDocumentCollectionRepository
     public async Task<RecruitmentDocumentRequestField> AddCatalogFieldAsync(int clientId, CreateRecruitmentDocumentRequestField request, AuthUser user)
         => CatalogField(await attachments.CreateOfferDocumentFieldAsync(clientId, request, user));
 
+    public async Task SaveNumberSettingsAsync(int clientId, IReadOnlyList<RecruitmentRequestedDocument> changes, AuthUser user)
+    {
+        if (clientId <= 0 || user.Id <= 0 || !user.IsActive || user.MustChangePassword
+            || !SelectedClientAccess.Allows(user, clientId) || user.ClientId.HasValue && user.ClientId != clientId
+            || !RecruitmentPermissions.Has(user, "recruitment.offer.manage", "recruitment.offer.issue"))
+            throw new UnauthorizedAccessException();
+        await using var db = Db();
+        await db.OpenAsync();
+        await using var tx = await db.BeginTransactionAsync();
+        if (!await db.ExecuteScalarAsync<bool>("SELECT EXISTS(SELECT 1 FROM clients WHERE Id=@clientId)", new { clientId }, tx))
+            throw new RecruitmentDocumentCollectionValidationException("Select an available client.");
+        var modes = await ClientDocumentNumbers.ReadAsync(db, tx, clientId, locked: true);
+        var fields = (await LoadConfigurationsAsync(db, tx, clientId)).ToDictionary(f => f.Id);
+        ValidateSelections(changes, fields.Keys);
+        foreach (var change in changes)
+        {
+            if (change.DocumentNumberMode is null)
+                throw new RecruitmentDocumentCollectionValidationException("Choose a document number setting.");
+            modes[fields[change.FieldConfigurationId].AttachmentAttributeId] = change.DocumentNumberMode;
+        }
+        await ClientDocumentNumbers.SaveAsync(db, tx, clientId, modes);
+        await db.ExecuteAsync("""
+            INSERT INTO recruitment_audit(EntityType,EntityId,Action,NewValueJson,ChangedByUserId)
+            VALUES ('Client',@clientId,'Updated document number settings',@payload,@actor)
+            """, new { clientId, payload = JsonSerializer.Serialize(changes.Select(c => new { c.FieldConfigurationId, c.DocumentNumberMode }), Json), actor = user.Id }, tx);
+        await tx.CommitAsync();
+    }
+
     private static RecruitmentDocumentRequestField CatalogField(AttachmentFieldConfiguration field) => new()
     {
         FieldConfigurationId = field.Id, Label = AttachmentRepository.JoiningDocumentDisplayLabel(field), IsRequired = field.IsRequired,
         DefaultSelected = IsSelectedByDefault(field),
-        DocumentNumberLabel = NumberFieldLabel(field), DefaultDocumentNumberMode = DefaultNumberMode(field)
+        DocumentNumberLabel = NumberFieldLabel(field), DefaultDocumentNumberMode = DefaultNumberMode(field),
+        ClientNumberRule = field.ClientDocumentNumberMode is not null
     };
 
     private static bool IsSelectedByDefault(AttachmentFieldConfiguration field) => AttachmentRepository.IsDefaultJoiningDocument(field)
@@ -47,6 +78,7 @@ public sealed partial class RecruitmentDocumentCollectionRepository
     // These uploads have no standard number. Keep any explicit HR selection or custom field.
     internal static string DefaultNumberMode(AttachmentFieldConfiguration field)
     {
+        if (field.ClientDocumentNumberMode is { } clientMode) return clientMode;
         if (field.OfferDocumentNumberMode is { } mode) return mode;
         if (string.IsNullOrWhiteSpace(field.DocumentNumberLabel)
             && AttachmentRepository.JoiningDocumentKind(field) is "RESUME" or "PREVIOUS_APPOINTMENT" or "REFERENCES")

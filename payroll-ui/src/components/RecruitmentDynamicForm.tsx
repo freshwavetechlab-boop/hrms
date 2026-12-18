@@ -177,7 +177,7 @@ export default function RecruitmentDynamicForm({ form, values, files, disabled =
             </div>
           })}</div>}
           {requiresUploadMetadata(field) && <div className="public-upload-metadata" data-testid={`upload-metadata-${field.stableFieldCode}`}>
-            {field.attachmentConstraints?.requiresDocumentNumber && <label><span>Credential / document number <b aria-hidden="true">*</b></span><Input disabled={disabled} value={metadata.documentNumber} onChange={event => patchUploadMetadata(field.id, { documentNumber: event.target.value })} placeholder="Enter the number shown on the certificate" /></label>}
+            {(field.attachmentConstraints?.requiresDocumentNumber || field.attachmentConstraints?.collectsDocumentNumber) && <label><span>Credential / document number {field.attachmentConstraints.requiresDocumentNumber ? <b aria-hidden="true" style={{ color: '#ce1836' }}>*</b> : '(optional)'}</span><Input aria-required={field.attachmentConstraints.requiresDocumentNumber} disabled={disabled} value={metadata.documentNumber} onChange={event => patchUploadMetadata(field.id, { documentNumber: event.target.value })} placeholder="Enter the number shown on the certificate" /></label>}
             {field.attachmentConstraints?.requiresIssueDate && <label><span>Issue date <b aria-hidden="true">*</b></span><Input disabled={disabled} type="date" max={metadata.expiryDate || undefined} value={metadata.issueDate ?? ''} onChange={event => patchUploadMetadata(field.id, { issueDate: event.target.value || null })} /></label>}
             {field.attachmentConstraints?.requiresExpiryDate && <label><span>Expiry date <b aria-hidden="true">*</b></span><Input disabled={disabled} type="date" min={metadata.issueDate || undefined} value={metadata.expiryDate ?? ''} onChange={event => patchUploadMetadata(field.id, { expiryDate: event.target.value || null })} /></label>}
           </div>}
@@ -229,7 +229,7 @@ function validateUpload(field: DynamicFormField, file: File, existing: PublicUpl
 
 function requiresUploadMetadata(field: DynamicFormField) {
   const rules = field.attachmentConstraints
-  return Boolean(rules?.requiresDocumentNumber || rules?.requiresIssueDate || rules?.requiresExpiryDate)
+  return Boolean(rules?.requiresDocumentNumber || rules?.collectsDocumentNumber || rules?.requiresIssueDate || rules?.requiresExpiryDate)
 }
 
 function validateUploadMetadata(field: DynamicFormField, metadata: PublicUploadMetadata) {
