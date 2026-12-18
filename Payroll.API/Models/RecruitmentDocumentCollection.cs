@@ -8,6 +8,10 @@ public sealed class RecruitmentRequestedDocument
     public bool Required { get; set; } = true;
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? DocumentNumberMode { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? FileMode { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DocumentInputType { get; set; }
 }
 
 public sealed record CreateRecruitmentDocumentRequestField(string AttachmentName, string FieldName, bool Required = true);
@@ -22,6 +26,8 @@ public sealed class RecruitmentDocumentRequestField
     public string DocumentNumberLabel { get; set; } = "Document number";
     public string DefaultDocumentNumberMode { get; set; } = "Hidden";
     public bool ClientNumberRule { get; set; }
+    public string? ClientFileMode { get; set; }
+    public string DocumentInputType { get; set; } = "Text";
 }
 
 public sealed class PublicRecruitmentDocumentRequest
@@ -52,6 +58,7 @@ public sealed class PublicRecruitmentRequestedDocument
     public string[] AllowedExtensions { get; set; } = [];
     public bool RequiresDocumentNumber { get; set; }
     public bool CollectsDocumentNumber { get; set; }
+    public string DocumentInputType { get; set; } = "Text";
     public string? DocumentNumberLabel { get; set; }
     public bool RequiresBankIfsc { get; set; }
     public bool CollectsBankIfsc { get; set; }

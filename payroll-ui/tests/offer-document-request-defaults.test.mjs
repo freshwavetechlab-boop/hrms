@@ -81,6 +81,20 @@ test('client number requirements follow the selected client independently of the
   } finally { view.close() }
 })
 
+test('hidden uploads stay in settings but only enabled uploads go into new offer requests', async () => {
+  const fields = [
+    { fieldConfigurationId: 1, label: 'Resume', clientFileMode: 'Hidden', defaultSelected: false },
+    { fieldConfigurationId: 2, label: 'DOB proof', clientFileMode: 'Required', defaultSelected: true, defaultRequired: true,
+      documentInputType: 'Date', defaultDocumentNumberMode: 'Optional' },
+  ]
+  const view = mount(async () => ({ ok: true, data: { items: fields } }))
+  try {
+    await view.flush()
+    assert.deepEqual(view.value().fields, fields)
+    assert.deepEqual(view.value().documentRequests, [{ fieldConfigurationId: 2, required: true, documentNumberMode: 'Optional' }])
+  } finally { view.close() }
+})
+
 test('a malformed server default cannot silently make an offer document mandatory', async () => {
   const view = mount(async () => ({ ok: true, data: { items: [
     { fieldConfigurationId: 2, label: 'Resume / CV', isRequired: true, defaultRequired: 'false' },

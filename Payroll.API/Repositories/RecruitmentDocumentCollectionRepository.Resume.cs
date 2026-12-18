@@ -28,6 +28,9 @@ public sealed partial class RecruitmentDocumentCollectionRepository
     private static bool PreservesRequestedDocuments(IReadOnlyList<RequirementSnapshot> previous,
         IReadOnlyList<RecruitmentRequestedDocument> selections, IReadOnlyList<AttachmentFieldConfiguration> available)
     {
+        var managed = available.Where(f => f.ClientFileMode is not null).Select(f => f.Id).ToHashSet();
+        previous = previous.Where(r => !managed.Contains(r.FieldConfigurationId)).ToList();
+        selections = selections.Where(s => !managed.Contains(s.FieldConfigurationId)).ToList();
         var previousIds = previous.Select(requirement => requirement.FieldConfigurationId).ToHashSet();
         var resumeIds = available.Where(field => AttachmentRepository.JoiningDocumentKind(field) == "RESUME")
             .Select(field => field.Id).ToHashSet();

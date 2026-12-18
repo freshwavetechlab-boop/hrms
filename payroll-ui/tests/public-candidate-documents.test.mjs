@@ -33,6 +33,11 @@ test('file and number requirements are independent on new and previously uploade
     doc.requiresDocumentNumber = true
     assert.doesNotMatch(heading(), /candidate-document-star/)
     assert.match(fields(), /aria-required="true"/)
+    assert.match(fields(), /type="text"/)
+    doc.documentInputType = 'Number'
+    assert.match(fields(), /inputMode="numeric"/i)
+    doc.documentInputType = 'Date'
+    assert.match(fields(), /type="date"/)
     doc.requiresDocumentNumber = doc.collectsDocumentNumber = false
     assert.equal(fields(), '')
   }
@@ -51,6 +56,18 @@ test('optional documents can be omitted, with no number or dates required until 
   assert.equal(validate([document, optional], 'synthetic@example.invalid', { [document.id]: selected() }), '')
   assert.match(validate([optional], 'synthetic@example.invalid', { [optional.id]: { ...selected(), files: [], documentNumber: '', issueDate: '', expiryDate: '' } }), /at least one document/)
   assert.match(validate([optional], 'synthetic@example.invalid', { [optional.id]: { ...selected(), documentNumber: '' } }), /document number/)
+})
+
+test('accepting an offer can skip optional uploads but still checks required files and typed fields', () => {
+  const email = 'synthetic@example.invalid'
+  const rule = { ...document, documentInputType: 'Number' }
+  const values = { [rule.id]: selected() }
+  assert.equal(validate([{ ...rule, required: false, minimumFileCount: 0 }], email, {}, true), '')
+  assert.match(validate([rule], email, {}, true), /Identity proof/)
+  assert.match(validate([rule], email, values, true), /digits only/)
+  values[rule.id].documentNumber = '001234'
+  assert.equal(validate([rule], email, values, true), '')
+  assert.equal(candidateDocumentMetadata([rule], values)[0].documentNumber, '001234')
 })
 
 test('aggregate file count and bytes allow exact boundaries and reject excess before upload', () => {

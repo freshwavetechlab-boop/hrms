@@ -29,7 +29,7 @@ export function validateDocumentFiles(document: CandidateDocumentRequirement, fi
   return ''
 }
 
-export function validateCandidateDocuments(documents: CandidateDocumentRequirement[], email: string, selections: Record<string, CandidateDocumentSelection<Pick<File, 'name' | 'size'>>>) {
+export function validateCandidateDocuments(documents: CandidateDocumentRequirement[], email: string, selections: Record<string, CandidateDocumentSelection<Pick<File, 'name' | 'size'>>>, allowEmpty = false) {
   if (!/^[^\s@<>;,]+@[^\s@<>;,]+\.[^\s@<>;,]+$/.test(email.trim())) return 'Enter the email address that received your offer letter.'
   const files = documents.flatMap(document => selections[document.id]?.files || [])
   if (files.length > maximumCandidateDocumentFiles) return `Choose up to ${maximumCandidateDocumentFiles} files in total.`
@@ -43,13 +43,14 @@ export function validateCandidateDocuments(documents: CandidateDocumentRequireme
     if (!selected.files.length) continue
     if (selected.documentNumber.trim().length > maximumCandidateDocumentNumberLength) return `${document.label}: document number must be ${maximumCandidateDocumentNumberLength} characters or fewer.`
     if (document.requiresDocumentNumber && !selected.documentNumber.trim()) return `Enter ${document.documentNumberLabel || 'the document number'} for ${document.label}.`
+    if (document.documentInputType === 'Number' && /\D/.test(selected.documentNumber)) return `${document.label}: use digits only.`
     if ((document.requiresBankIfsc || document.collectsBankIfsc && (selected.documentNumber.trim() || selected.bankIfsc?.trim()))
       && !/^[A-Z]{4}0[A-Z0-9]{6}$/i.test(selected.bankIfsc?.trim() || '')) return 'Enter a valid IFSC code for the bank document.'
     if (document.requiresIssueDate && !selected.issueDate) return `Enter the issue date for ${document.label}.`
     if (document.requiresExpiryDate && !selected.expiryDate) return `Enter the expiry date for ${document.label}.`
     if (selected.issueDate && selected.expiryDate && selected.expiryDate < selected.issueDate) return `${document.label}: expiry date cannot be before the issue date.`
   }
-  if (!files.length) return 'Select at least one document to submit.'
+  if (!files.length && !allowEmpty) return 'Select at least one document to submit.'
   return ''
 }
 

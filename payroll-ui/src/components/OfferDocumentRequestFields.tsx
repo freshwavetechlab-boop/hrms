@@ -56,10 +56,10 @@ export default function OfferDocumentRequestFields({ fields, value, onChange, lo
                 onChange={event => update(field.fieldConfigurationId, { documentNumberMode: event.target.value as DocumentNumberMode })} />}
             </div>}
           </div>
-          <span role="cell"><Checkbox aria-label={`Request ${field.label}`} checked={requested.has(field.fieldConfigurationId)} disabled={disabled} onChange={event => onChange(event.target.checked
+          <span role="cell" title={field.clientFileMode ? 'Set in Document Settings' : undefined}><Checkbox aria-label={`Request ${field.label}`} checked={requested.has(field.fieldConfigurationId)} disabled={disabled || !!field.clientFileMode} onChange={event => onChange(event.target.checked
             ? [...value, { fieldConfigurationId: field.fieldConfigurationId, required: field.defaultRequired ?? true, documentNumberMode: field.defaultDocumentNumberMode }]
             : value.filter(item => item.fieldConfigurationId !== field.fieldConfigurationId))} /></span>
-          <span role="cell"><Switch aria-label={`${field.label} file required`} checked={requested.get(field.fieldConfigurationId)?.required === true} disabled={disabled || !requested.has(field.fieldConfigurationId)} size="small" onChange={required => update(field.fieldConfigurationId, { required })} /></span>
+          <span role="cell" title={field.clientFileMode ? 'Set in Document Settings' : undefined}><Switch aria-label={`${field.label} file required`} checked={requested.get(field.fieldConfigurationId)?.required === true} disabled={disabled || !!field.clientFileMode || !requested.has(field.fieldConfigurationId)} size="small" onChange={required => update(field.fieldConfigurationId, { required })} /></span>
         </div>)}
       </div>
       {!value.length && fields.length > 0 && <p className="offer-document-request-required" role="status">Select at least one document to include the upload link.</p>}

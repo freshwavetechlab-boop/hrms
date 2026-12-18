@@ -27,7 +27,11 @@ export function CandidateDocumentFields({ doc, selection, onChange, readOnly }: 
   return <div className="candidate-document-metadata">
     {showNumber && <Form.Item label={label} required={doc.requiresDocumentNumber}>
       <Input aria-label={label} aria-required={doc.requiresDocumentNumber} value={number} readOnly={readOnly || !!doc.documentNumber}
-        maxLength={maximumCandidateDocumentNumberLength} onChange={event => onChange(doc.id, { documentNumber: event.target.value })} />
+        type={doc.documentInputType === 'Date' && !doc.documentNumber ? 'date' : 'text'}
+        inputMode={doc.documentInputType === 'Number' ? 'numeric' : undefined}
+        maxLength={maximumCandidateDocumentNumberLength} onChange={event => {
+          if (doc.documentInputType !== 'Number' || /^\d*$/.test(event.target.value)) onChange(doc.id, { documentNumber: event.target.value })
+        }} />
     </Form.Item>}
     {showIfsc && <Form.Item label="IFSC" required={requireIfsc}>
       <Input aria-label="IFSC" aria-required={requireIfsc} value={doc.bankIfsc || selection?.bankIfsc || ''} readOnly={readOnly || !!doc.bankIfsc}

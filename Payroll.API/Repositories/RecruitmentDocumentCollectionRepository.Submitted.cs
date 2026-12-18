@@ -3,6 +3,7 @@ using System.Text.Json;
 using Dapper;
 using MySqlConnector;
 using Payroll.API.Models;
+using Payroll.API.Services;
 
 namespace Payroll.API.Repositories;
 
@@ -41,7 +42,7 @@ public sealed partial class RecruitmentDocumentCollectionRepository
     {
         var submitted = await SubmittedFilesAsync(db, row, tx);
         var fields = await AttachmentRepository.LoadJoiningDocumentConfigurationsAsync(db, tx, row.ClientId, includeAll: true);
-        var items = WithOptionalResume(ReadRequirements(row.RequirementsJson), fields, row.ClientId);
+        var items = EffectiveDocuments(row.ClientId, ReadRequirements(row.RequirementsJson), fields, submitted.Select(f => f.FieldId).ToHashSet());
         var form = State("Completed");
         form.CandidateName = identity?.Name;
         form.CandidateEmail = identity?.Email;
@@ -53,7 +54,7 @@ public sealed partial class RecruitmentDocumentCollectionRepository
         {
             var files = submitted.Where(file => file.FieldId == item.FieldConfigurationId).ToArray();
             var field = fields.FirstOrDefault(f => f.Id == item.FieldConfigurationId);
-            if (field is null || files.Length == 0)
+            if (field is null || files.Length == 0 && field.ClientFileMode is null)
             {
                 if (item.Required) return State("Unavailable");
                 continue;
@@ -71,10 +72,8 @@ public sealed partial class RecruitmentDocumentCollectionRepository
     }
 
     private static async Task CompleteNumbersAsync(MySqlConnection db, MySqlTransaction tx, RequestRow row,
-        PublicRecruitmentDocumentMetadata metadata, IFormFileCollection files)
+        PublicRecruitmentDocumentMetadata metadata, PublicRecruitmentDocumentRequest form)
     {
-        if (files.Count != 0) throw new RecruitmentDocumentCollectionValidationException("Your documents are already uploaded. Reopen the link to check them.");
-        var form = await SubmittedFormAsync(db, row, await ReadQuickIdentityAsync(db, row, tx), tx);
         if (form.Status != "Completed") throw new RecruitmentDocumentCollectionValidationException("Some saved documents are unavailable. Please contact HR.");
         var numbers = metadata.Documents;
         if (numbers is null || numbers.Any(n => n is null || !form.Documents.Any(d => d.Id == n.Id))
@@ -82,7 +81,7 @@ public sealed partial class RecruitmentDocumentCollectionRepository
             throw new RecruitmentDocumentCollectionValidationException("Check the submitted document list and try again.");
         var changed = new List<string>();
         var bank = new Dictionary<string, string>();
-        foreach (var doc in form.Documents.Where(d => d.CollectsDocumentNumber))
+        foreach (var doc in form.Documents.Where(d => d.CollectsDocumentNumber && d.SubmittedFiles.Count > 0))
         {
             var input = numbers.SingleOrDefault(n => n.Id == doc.Id);
             var number = input?.DocumentNumber?.Trim() ?? "";
@@ -96,6 +95,8 @@ public sealed partial class RecruitmentDocumentCollectionRepository
             }
             if (doc.RequiresDocumentNumber && number.Length == 0)
                 throw new RecruitmentDocumentCollectionValidationException($"Enter {doc.DocumentNumberLabel} for {doc.Label}.");
+            if (string.IsNullOrEmpty(doc.DocumentNumber) && ClientDocumentNumbers.Validate(doc.DocumentInputType, number) is { } problem)
+                throw new RecruitmentDocumentCollectionValidationException($"{doc.Label}: {problem}");
             if (doc.CollectsBankIfsc)
             {
                 var ifsc = doc.BankIfsc ?? input?.BankIfsc?.Trim().ToUpperInvariant() ?? "";

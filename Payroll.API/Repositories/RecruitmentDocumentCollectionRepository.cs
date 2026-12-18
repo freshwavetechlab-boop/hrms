@@ -171,10 +171,36 @@ WHERE ClientId=@ClientId AND CandidateId=@CandidateId", new { ClientId = clientI
             };
         }).ToList();
 
+    // Keep the IDs bound to old uploads. Add a newly requested attribute only once, even if bound to several forms.
+    private static List<RequirementSnapshot> EffectiveDocuments(int clientId, List<RequirementSnapshot> original,
+        IReadOnlyList<AttachmentFieldConfiguration> fields, IReadOnlySet<long>? saved = null)
+    {
+        var items = WithOptionalResume(original, fields, clientId);
+        var byId = fields.ToDictionary(f => f.Id);
+        var seen = new HashSet<long>();
+        var result = new List<RequirementSnapshot>();
+        foreach (var item in items)
+        {
+            if (!byId.TryGetValue(item.FieldConfigurationId, out var field)) { result.Add(item); continue; }
+            seen.Add(field.AttachmentAttributeId);
+            if (field.ClientFileMode == "Hidden" && saved?.Contains(field.Id) != true) continue;
+            if (field.ClientFileMode is not null) item.Required = field.ClientFileMode == "Required";
+            result.Add(item);
+        }
+        foreach (var field in fields.Where(f => f.ClientFileMode is "Optional" or "Required").OrderByDescending(f => f.ClientId == clientId))
+        {
+            if (!seen.Add(field.AttachmentAttributeId)) continue;
+            result.Add(new RequirementSnapshot { FieldConfigurationId = field.Id, Required = field.ClientFileMode == "Required",
+                Label = AttachmentRepository.JoiningDocumentDisplayLabel(field), DocumentNumberMode = DefaultNumberMode(field),
+                DocumentNumberLabel = NumberFieldLabel(field) });
+        }
+        return result;
+    }
+
     private static PublicRecruitmentDocumentRequest BuildPublicRequest(int clientId, List<RequirementSnapshot> requirements,
         IReadOnlyList<AttachmentFieldConfiguration> fields, QuickDocumentIdentity? identity, DateTime? expiry = null)
     {
-        requirements = WithOptionalResume(requirements, fields, clientId);
+        requirements = EffectiveDocuments(clientId, requirements, fields);
         return new PublicRecruitmentDocumentRequest { ExpiresAtUtc = expiry,
             CandidateName = identity?.Name, CandidateEmail = identity?.Email, PositionTitle = identity?.PositionTitle,
             CollectDateOfBirth = identity is not null,
@@ -283,22 +309,22 @@ WHERE ClientId=@ClientId AND CandidateId=@CandidateId", new { ClientId = clientI
                 if (OfferBinding(row, offerId!.Value) is null)
                     throw new RecruitmentDocumentCollectionValidationException("The offer link has changed. Please reopen it and try again.");
             }
-            if (state == "Completed" && (accepted is not null || acceptRoster))
+            var finishing = state == "Completed";
+            if (finishing && accepted is null && !acceptRoster) return Completed(true);
+            if (finishing && !row.IsRosterOnly && row.OfferId != offerId)
             {
-                if (row.IsRosterOnly || row.OfferId == offerId)
-                    await CompleteNumbersAsync(db, tx, row, metadata, files);
+                if (files.Count > 0) throw new RecruitmentDocumentCollectionValidationException("Reopen the current offer to upload documents.");
                 await tx.CommitAsync(cancellationToken);
                 committed = true;
                 return Completed(true) with { OfferAccepted = true, OfferResponse = accepted, AcceptedAtUtc = acceptedAt };
             }
-            if (state == "Completed") return Completed(true);
-            if (state != "Open") throw new RecruitmentDocumentCollectionValidationException("This link has expired or is unavailable. Please contact HR.");
+            if (!finishing && state != "Open") throw new RecruitmentDocumentCollectionValidationException("This link has expired or is unavailable. Please contact HR.");
             if (candidate is null || !await CandidateInRequestScopeAsync(db, tx, row))
                 throw new RecruitmentDocumentCollectionValidationException("Document collection is unavailable. Please contact HR.");
             VerifyRecipient(row, email);
             var quickIdentity = await ReadQuickIdentityAsync(db, row, tx);
             string? dateOfBirth = null;
-            if (!string.IsNullOrWhiteSpace(metadata.DateOfBirth) && quickIdentity is not null)
+            if (!finishing && !string.IsNullOrWhiteSpace(metadata.DateOfBirth) && quickIdentity is not null)
             {
                 if (!DateOnly.TryParseExact(metadata.DateOfBirth, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var dob)
                     || dob >= DateOnly.FromDateTime(DateTime.UtcNow))
@@ -309,10 +335,31 @@ WHERE ClientId=@ClientId AND CandidateId=@CandidateId", new { ClientId = clientI
             var fields = await AttachmentRepository.LoadJoiningDocumentConfigurationsAsync(db, tx, row.ClientId, includeAll: true);
             if (requirements.Count == 0 || requirements.Any(r => !fields.Any(f => f.Id == r.FieldConfigurationId)))
                 throw new RecruitmentDocumentCollectionValidationException("Document collection is unavailable. Please contact HR.");
-            requirements = WithOptionalResume(requirements, fields, row.ClientId);
+            HashSet<long> saved = [];
+            if (finishing)
+            {
+                var form = await SubmittedFormAsync(db, row, quickIdentity, tx);
+                await CompleteNumbersAsync(db, tx, row, metadata, form);
+                saved = form.Documents.Where(d => d.SubmittedFiles.Count > 0).Select(d => long.Parse(d.Id, CultureInfo.InvariantCulture)).ToHashSet();
+                var pending = form.Documents.Where(d => d.SubmittedFiles.Count == 0).Select(d => d.Id).ToHashSet();
+                metadata = new() { Documents = metadata.Documents.Where(d => pending.Contains(d.Id)).ToList() };
+            }
+            var effective = EffectiveDocuments(row.ClientId, requirements, fields, saved);
+            requirements = effective.Where(r => !saved.Contains(r.FieldConfigurationId) &&
+                (!finishing || fields.Any(f => f.Id == r.FieldConfigurationId && f.ClientFileMode is "Required" or "Optional"))).ToList();
             ValidateSubmission(requirements.Select(r => (Id: r.FieldConfigurationId.ToString(CultureInfo.InvariantCulture), r.Required,
                 Minimum: Math.Max(1, fields.Single(f => f.Id == r.FieldConfigurationId).MinimumFileCount),
-                Maximum: DocumentMaximum(fields.Single(f => f.Id == r.FieldConfigurationId)))).ToArray(), metadata, files);
+                Maximum: DocumentMaximum(fields.Single(f => f.Id == r.FieldConfigurationId)))).ToArray(), metadata, files,
+                allowEmpty: finishing || accepted is not null || acceptRoster);
+            if (fields.Any(f => f.ClientFileMode is not null))
+                await db.ExecuteAsync("UPDATE recruitment_document_collection_requests SET RequirementsJson=@items WHERE Id=@Id",
+                    new { row.Id, items = JsonSerializer.Serialize(effective, Json) }, tx);
+            if (finishing && files.Count == 0)
+            {
+                await tx.CommitAsync(cancellationToken);
+                committed = true;
+                return Completed(true) with { OfferAccepted = true, OfferResponse = accepted, AcceptedAtUtc = acceptedAt };
+            }
             var bankIfsc = new Dictionary<string, string>();
             var uploads = files.Select(file =>
             {
@@ -348,7 +395,11 @@ WHERE ClientId=@ClientId AND CandidateId=@CandidateId", new { ClientId = clientI
             }
             await db.ExecuteAsync("UPDATE recruitment_document_collection_requests SET Status='Completed',CompletedAtUtc=UTC_TIMESTAMP(6),UpdatedAtUtc=UTC_TIMESTAMP(6) WHERE Id=@Id AND Status='Open'", new { row.Id }, tx);
             var activityMetadata = JsonSerializer.Serialize(new { requestId = row.Id, attachmentCount = batch.Attachments.Count, resumeIds }, Json);
-            var verifiedDetails = JsonSerializer.Serialize(new { requestId = row.Id, attachmentCount = batch.Attachments.Count, resumeIds, dateOfBirth, bankIfsc }, Json);
+            var verifiedDetails = finishing
+                ? await db.ExecuteScalarAsync<string>("SELECT JSON_MERGE_PATCH(@previous,@patch)",
+                    new { previous = await SubmissionDetailsAsync(db, row.Id, tx) ?? "{}",
+                        patch = JsonSerializer.Serialize(new { additionalFiles = batch.Attachments.Count, bankIfsc }, Json) }, tx)
+                : JsonSerializer.Serialize(new { requestId = row.Id, attachmentCount = batch.Attachments.Count, resumeIds, dateOfBirth, bankIfsc }, Json);
             await db.ExecuteAsync(@"INSERT INTO person_activity_events
 (ClientId,CandidateId,EmployeeId,ModuleCode,EventType,EventTitle,EventSummary,ResourceType,ResourceId,ActorUserId,Visibility,IsSensitive,MetadataJson,OccurredAt)
 SELECT @ClientId,c.Id,c.EmployeeId,'RECRUITMENT','OFFER_DOCUMENTS_SUBMITTED',@EventTitle,
@@ -394,7 +445,7 @@ VALUES('RecruitmentDocumentCollection',@RequestId,@AuditAction,@VerifiedDetails,
     }
 
     internal static void ValidateSubmission(IReadOnlyList<(string Id, bool Required, int Minimum, int Maximum)> requirements,
-        PublicRecruitmentDocumentMetadata metadata, IFormFileCollection files)
+        PublicRecruitmentDocumentMetadata metadata, IFormFileCollection files, bool allowEmpty = false)
     {
         var ids = requirements.Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
         if (files.Count > 64 || files.Sum(f => f.Length) > MaximumSubmissionBytes)
@@ -409,7 +460,7 @@ VALUES('RecruitmentDocumentCollection',@RequestId,@AuditAction,@VerifiedDetails,
             if (count < (requirement.Required ? requirement.Minimum : 0) || count > requirement.Maximum)
                 throw new RecruitmentDocumentCollectionValidationException("Upload all mandatory documents within the allowed file counts.");
         }
-        if (files.Count == 0) throw new RecruitmentDocumentCollectionValidationException("Select at least one document to submit.");
+        if (files.Count == 0 && !allowEmpty) throw new RecruitmentDocumentCollectionValidationException("Select at least one document to submit.");
     }
 
     internal static string PublicStatus(string status, DateTime expires, DateTime now) => status == "Completed" ? "Completed" : status != "Open" ? "Unavailable" : expires <= now ? "Expired" : "Open";
@@ -466,7 +517,7 @@ AND (c.ClientId=@ClientId OR EXISTS(SELECT 1 FROM recruitment_candidate_applicat
 
     private static PublicRecruitmentRequestedDocument PublicDocument(RequirementSnapshot r, AttachmentFieldConfiguration f, bool quick)
     {
-        var numberMode = StoredNumberMode(r, f);
+        var numberMode = f.ClientFileMode == "Hidden" ? "Hidden" : StoredNumberMode(r, f);
         var collectsBankIfsc = CollectsBankIfsc(f, quick, numberMode);
         return new()
         {
@@ -474,7 +525,11 @@ AND (c.ClientId=@ClientId OR EXISTS(SELECT 1 FROM recruitment_candidate_applicat
             MinimumFileCount = r.Required ? Math.Max(1, f.MinimumFileCount) : 0, MaximumFileCount = DocumentMaximum(f),
             MaximumFileSizeBytes = f.MaximumFileSizeBytes, AllowedExtensions = JsonSerializer.Deserialize<string[]>(f.AllowedExtensionsJson) ?? [],
             CollectsDocumentNumber = numberMode != "Hidden", RequiresDocumentNumber = numberMode == "Required",
-            DocumentNumberLabel = r.DocumentNumberLabel ?? NumberFieldLabel(f), RequiresIssueDate = f.RequiresIssueDate, RequiresExpiryDate = f.RequiresExpiryDate,
+            DocumentInputType = f.DocumentInputType,
+            DocumentNumberLabel = f.DocumentInputType == "Date" && (r.DocumentNumberLabel ?? NumberFieldLabel(f)) == "Document number"
+                ? AttachmentRepository.JoiningDocumentKind(f) == "DOB" ? "Date of birth" : "Date"
+                : r.DocumentNumberLabel ?? NumberFieldLabel(f),
+            RequiresIssueDate = f.RequiresIssueDate, RequiresExpiryDate = f.RequiresExpiryDate,
             CollectsBankIfsc = collectsBankIfsc, RequiresBankIfsc = collectsBankIfsc && numberMode == "Required"
         };
     }

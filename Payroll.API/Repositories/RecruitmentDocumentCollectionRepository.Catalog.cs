@@ -47,33 +47,41 @@ public sealed partial class RecruitmentDocumentCollectionRepository
         await using var tx = await db.BeginTransactionAsync();
         if (!await db.ExecuteScalarAsync<bool>("SELECT EXISTS(SELECT 1 FROM clients WHERE Id=@clientId)", new { clientId }, tx))
             throw new RecruitmentDocumentCollectionValidationException("Select an available client.");
-        var modes = await ClientDocumentNumbers.ReadAsync(db, tx, clientId, locked: true);
+        var settings = await ClientDocumentNumbers.ReadAsync(db, tx, clientId, locked: true);
         var fields = (await LoadConfigurationsAsync(db, tx, clientId)).ToDictionary(f => f.Id);
         ValidateSelections(changes, fields.Keys);
         foreach (var change in changes)
         {
-            if (change.DocumentNumberMode is null)
-                throw new RecruitmentDocumentCollectionValidationException("Choose a document number setting.");
-            modes[fields[change.FieldConfigurationId].AttachmentAttributeId] = change.DocumentNumberMode;
+            if (change.FileMode is not (null or "Hidden" or "Optional" or "Required")
+                || change.DocumentInputType is not (null or "Text" or "Number" or "Date")
+                || change.DocumentNumberMode is null && change.FileMode is null && change.DocumentInputType is null)
+                throw new RecruitmentDocumentCollectionValidationException("Choose a valid file, field or input type.");
+            var attributeId = fields[change.FieldConfigurationId].AttachmentAttributeId;
+            if (change.DocumentNumberMode is { } number) settings.Modes[attributeId] = number;
+            if (change.FileMode is { } upload) settings.Files[attributeId] = upload;
+            if (change.DocumentInputType is { } type) settings.InputTypes[attributeId] = type;
         }
-        await ClientDocumentNumbers.SaveAsync(db, tx, clientId, modes);
+        await ClientDocumentNumbers.SaveAsync(db, tx, settings);
         await db.ExecuteAsync("""
             INSERT INTO recruitment_audit(EntityType,EntityId,Action,NewValueJson,ChangedByUserId)
-            VALUES ('Client',@clientId,'Updated document number settings',@payload,@actor)
-            """, new { clientId, payload = JsonSerializer.Serialize(changes.Select(c => new { c.FieldConfigurationId, c.DocumentNumberMode }), Json), actor = user.Id }, tx);
+            VALUES ('Client',@clientId,@action,@payload,@actor)
+            """, new { clientId, action = changes.Any(c => c.FileMode is not null || c.DocumentInputType is not null) ? "Updated document settings" : "Updated document number settings",
+                payload = JsonSerializer.Serialize(changes.Select(c => new { c.FieldConfigurationId, c.FileMode, c.DocumentNumberMode, c.DocumentInputType }), Json), actor = user.Id }, tx);
         await tx.CommitAsync();
     }
 
     private static RecruitmentDocumentRequestField CatalogField(AttachmentFieldConfiguration field) => new()
     {
         FieldConfigurationId = field.Id, Label = AttachmentRepository.JoiningDocumentDisplayLabel(field), IsRequired = field.IsRequired,
-        DefaultSelected = IsSelectedByDefault(field),
+        DefaultSelected = IsSelectedByDefault(field), DefaultRequired = field.ClientFileMode is null or "Required",
+        ClientFileMode = field.ClientFileMode, DocumentInputType = field.DocumentInputType,
         DocumentNumberLabel = NumberFieldLabel(field), DefaultDocumentNumberMode = DefaultNumberMode(field),
         ClientNumberRule = field.ClientDocumentNumberMode is not null
     };
 
-    private static bool IsSelectedByDefault(AttachmentFieldConfiguration field) => AttachmentRepository.IsDefaultJoiningDocument(field)
-        || field.IsRequired && AttachmentRepository.JoiningDocumentKind(field) is null;
+    private static bool IsSelectedByDefault(AttachmentFieldConfiguration field) => field.ClientFileMode is { } mode
+        ? mode != "Hidden" : AttachmentRepository.IsDefaultJoiningDocument(field)
+            || field.IsRequired && AttachmentRepository.JoiningDocumentKind(field) is null;
 
     // These uploads have no standard number. Keep any explicit HR selection or custom field.
     internal static string DefaultNumberMode(AttachmentFieldConfiguration field)

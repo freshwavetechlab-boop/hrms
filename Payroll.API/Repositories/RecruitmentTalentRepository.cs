@@ -2388,9 +2388,7 @@ ORDER BY CASE WHEN field.client_id=@ClientId THEN 0 ELSE 1 END,field.display_ord
             IssueDate = DateTime.Today,
             ExpiryDate = context.ExpiryDate
         };
-        var upload = snapshot is null
-            ? await attachments.UploadAsync(metadata, file, uploadActor, ipAddress, userAgent, cancellationToken)
-            : await attachments.RegisterGeneratedFinalOfferAsync(metadata, file, uploadActor, ipAddress, userAgent, snapshot, cancellationToken);
+        var upload = await attachments.RegisterGeneratedOfferAsync(metadata, file, uploadActor, ipAddress, userAgent, snapshot, cancellationToken);
         if (upload.Attachment is null) return (null, upload.Error ?? "Offer letter could not be stored.");
 
         if (finalApproval is not null)

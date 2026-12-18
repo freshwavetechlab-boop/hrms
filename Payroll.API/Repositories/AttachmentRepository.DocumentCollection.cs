@@ -67,6 +67,7 @@ AND (f.effective_from_utc IS NULL OR f.effective_from_utc<=UTC_TIMESTAMP(6))
 AND (f.effective_until_utc IS NULL OR f.effective_until_utc>=UTC_TIMESTAMP(6)) LOCK IN SHARE MODE",
                     new { upload.Field.Id, ClientId = clientId }, tx);
                 if (currentField is null) throw new RecruitmentDocumentCollectionValidationException("Document configuration changed. Please refresh and try again.");
+                currentField.DocumentInputType = upload.Field.DocumentInputType;
                 var currentUpload = upload with { Field = currentField };
                 var validation = ValidateMetadata(currentField, upload.Metadata, upload.File, upload.RequiresDocumentNumber);
                 if (validation is not null) throw new RecruitmentDocumentCollectionValidationException(validation);

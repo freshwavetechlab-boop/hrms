@@ -93,6 +93,7 @@ export type PublicAttachmentConstraints = {
   allowedExtensions: string[]
   allowedMimeTypes: string[]
   collectsDocumentNumber?: boolean
+  documentInputType?: 'Text' | 'Number' | 'Date'
   requiresDocumentNumber: boolean
   requiresIssueDate: boolean
   requiresExpiryDate: boolean

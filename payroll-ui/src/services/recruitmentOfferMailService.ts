@@ -12,13 +12,15 @@ export type OfferMailItem = { rosterId: number; workLocationId: number | null; c
 export type OfferMailReleaseOptions = { releaseBeforeSend: boolean; applySignature: boolean; sendUpdated?: boolean; resend?: boolean }
 export type OfferMailJob = BulkMailJob & { clientId: number; clientName: string; createdBy: string; dismissedAtUtc: string | null; items: OfferMailItem[] }
 export type DocumentNumberMode = 'Hidden' | 'Optional' | 'Required'
-export type OfferDocumentRequestField = { fieldConfigurationId: number; label: string; isRequired: boolean; defaultRequired?: boolean; defaultSelected?: boolean; documentNumberLabel?: string; defaultDocumentNumberMode?: DocumentNumberMode; clientNumberRule?: boolean }
+export type DocumentInputType = 'Text' | 'Number' | 'Date'
+export type DocumentSettingsChange = { fieldConfigurationId: number; fileMode?: DocumentNumberMode; documentNumberMode?: DocumentNumberMode; documentInputType?: DocumentInputType }
+export type OfferDocumentRequestField = { fieldConfigurationId: number; label: string; isRequired: boolean; defaultRequired?: boolean; defaultSelected?: boolean; documentNumberLabel?: string; defaultDocumentNumberMode?: DocumentNumberMode; clientNumberRule?: boolean; clientFileMode?: DocumentNumberMode | null; documentInputType?: DocumentInputType }
 export type OfferDocumentRequestSelection = { fieldConfigurationId: number; required: boolean; documentNumberMode?: DocumentNumberMode }
 export type NewOfferDocument = { attachmentName: string; fieldName: string; required: boolean }
 const root = '/api/recruitment/document-roster'
 export const getOfferMailRecipients = (clientId: number, search: string, limit = 25) => getJsonResult<{ items: MailRecipientSuggestion[] }>(`${root}/mail-recipients?${new URLSearchParams({ clientId: String(clientId), search, limit: String(limit) })}`, { items: [] }, { toast: false, loader: false })
 export const getOfferDocumentRequestFields = (clientId: number) => getJsonResult<{ items: OfferDocumentRequestField[] }>(`${root}/document-request-fields?clientId=${clientId}`, { items: [] }, { toast: false, loader: false })
-export const saveDocumentNumberSettings = (clientId: number, changes: { fieldConfigurationId: number; documentNumberMode: DocumentNumberMode }[]) =>
+export const saveDocumentNumberSettings = (clientId: number, changes: DocumentSettingsChange[]) =>
   postJson(`${root}/document-number-settings?clientId=${clientId}`, changes, { saved: false }, { toast: false, loader: false })
 export const createOfferDocumentRequestField = (clientId: number, document: NewOfferDocument) => postJson(`${root}/document-request-fields?clientId=${clientId}`, document, null as OfferDocumentRequestField | null, { toast: false, loader: false })
 export const previewOfferMail = (clientId: number, ids: number[], retryFailed = false, release?: OfferMailReleaseOptions) => postJson(`${root}/mail-preview?clientId=${clientId}`, { ids, retryFailed, ...release }, { items: [] as OfferMailItem[] }, { toast: false, loader: false, timeoutMs: 120000 })

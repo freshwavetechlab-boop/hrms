@@ -156,7 +156,14 @@ export function ProfileDocuments({ employeeId, clientId, canEdit, onBusyChange, 
           </div>)}
           {canUpload && <div className="profile-document-upload">
             {(configuration.requiresDocumentNumber || configuration.clientDocumentNumberMode === 'Optional' || configuration.requiresIssueDate || configuration.requiresExpiryDate) && <div className="profile-document-metadata">
-              {(configuration.requiresDocumentNumber || configuration.clientDocumentNumberMode === 'Optional') && <label><span>{translate('Document number', 'दस्तावेज़ संख्या')} {configuration.requiresDocumentNumber ? <b aria-hidden="true" style={{ color: '#ce1836' }}>*</b> : translate('(optional)', '(वैकल्पिक)')}</span><input aria-required={configuration.requiresDocumentNumber} value={draft.documentNumber} onChange={event => patchDraft(configuration.id, { documentNumber: event.target.value })} /></label>}
+              {(configuration.requiresDocumentNumber || configuration.clientDocumentNumberMode === 'Optional') && <label>
+                <span>{configuration.documentInputType === 'Date' ? translate('Date', 'तारीख') : translate('Document number', 'दस्तावेज़ संख्या')} {configuration.requiresDocumentNumber ? <b aria-hidden="true" style={{ color: '#ce1836' }}>*</b> : translate('(optional)', '(वैकल्पिक)')}</span>
+                <input aria-required={configuration.requiresDocumentNumber} value={draft.documentNumber}
+                  type={configuration.documentInputType === 'Date' ? 'date' : 'text'} inputMode={configuration.documentInputType === 'Number' ? 'numeric' : undefined}
+                  onChange={event => {
+                    if (configuration.documentInputType !== 'Number' || /^\d*$/.test(event.target.value)) patchDraft(configuration.id, { documentNumber: event.target.value })
+                  }} />
+              </label>}
               {configuration.requiresIssueDate && <label><span>{translate('Issue date', 'जारी होने की तारीख')}</span><input type="date" value={draft.issueDate} onChange={event => patchDraft(configuration.id, { issueDate: event.target.value })} /></label>}
               {configuration.requiresExpiryDate && <label><span>{translate('Expiry date', 'समाप्ति की तारीख')}</span><input type="date" value={draft.expiryDate} onChange={event => patchDraft(configuration.id, { expiryDate: event.target.value })} /></label>}
             </div>}

@@ -111,7 +111,7 @@ WHERE d.Status='Active' AND d.PurposeCode='DOCUMENT_REQUEST' AND f.AttachmentFie
     {
         var rows = await db.QueryAsync<AttachmentFieldConfiguration>(ConfigurationSelect + @"
 WHERE f.client_id IN(0,@ClientId) AND a.client_id IN(0,@ClientId) AND a.is_active=TRUE", new { ClientId = clientId }, tx);
-        await ClientDocumentNumbers.ApplyAsync(db, tx, clientId, rows);
+        await ClientDocumentNumbers.ApplyAsync(db, tx, clientId, rows, joiningRequest: true);
         var published = await PublishedJoiningConfigurationIdsAsync(db, tx);
         return includeAll ? ApplicableJoiningDocuments(rows, clientId, published, DateTime.UtcNow).DistinctBy(field => field.Id)
             .OrderBy(field => field.DisplayOrder).ThenBy(field => field.Id).ToArray() : ResolveJoiningDocuments(rows, clientId, published);

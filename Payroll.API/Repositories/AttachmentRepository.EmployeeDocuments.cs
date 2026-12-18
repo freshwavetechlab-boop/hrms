@@ -130,7 +130,7 @@ AND ((a.entity_type='EMPLOYEE' AND a.entity_id=@EmployeeId)" + candidateClause +
             && (!field.EffectiveUntilUtc.HasValue || field.EffectiveUntilUtc >= instant)
             && (JoiningDocumentKind(field) != "RESUME" || EmployeeDocumentContext(field) || collectedConfigurationIds.Contains(field.Id))
             && (EmployeeDocumentContext(field) || JoiningContext(field, publishedIds)
-                && (JoiningDocumentKind(field) is not null || field.IsRequired && PreOnboardingDocumentContext(field)
+                && (JoiningDocumentKind(field) is not null || (field.IsRequired || field.ClientFileMode is not null) && PreOnboardingDocumentContext(field)
                     || collectedConfigurationIds.Contains(field.Id)))).ToArray();
         var byId = applicable.ToDictionary(field => field.Id);
         var effective = applicable.GroupBy(field => (field.ModuleCode.ToUpperInvariant(), field.FormCode.ToUpperInvariant(), field.FieldKey.ToUpperInvariant()))
@@ -149,7 +149,8 @@ AND ((a.entity_type='EMPLOYEE' AND a.entity_id=@EmployeeId)" + candidateClause +
                 .GroupBy(EmployeeDocumentKey).Select(group => group.OrderByDescending(field => field.ClientId == clientId)
                     .ThenByDescending(field => field.FormCode.Equals("EMPLOYEE_PROFILE", StringComparison.OrdinalIgnoreCase)).ThenBy(field => field.Id).First()))
             .Where(field => field.OwnerCanView || field.OwnerCanUpload)
-            .Where(field => !hasDocumentRequest || effectiveGroups[EmployeeDocumentKey(field)].Any(source => source.IsRequired || EmployeeDocumentContext(source))
+            .Where(field => field.ClientFileMode != "Hidden" || existingKeys.Contains(EmployeeDocumentKey(field)))
+            .Where(field => field.ClientFileMode is not null || !hasDocumentRequest || effectiveGroups[EmployeeDocumentKey(field)].Any(source => source.IsRequired || EmployeeDocumentContext(source))
                 || requested.ContainsKey(EmployeeDocumentKey(field)) || existingKeys.Contains(EmployeeDocumentKey(field)))
             .Select(field =>
             {
@@ -157,7 +158,9 @@ AND ((a.entity_type='EMPLOYEE' AND a.entity_id=@EmployeeId)" + candidateClause +
                 var key = EmployeeDocumentKey(field);
                 var collectedResume = JoiningDocumentKind(field) == "RESUME" && !EmployeeDocumentContext(field);
                 // Native recruitment requirements govern an application upload, not an employee's mandatory ESS tiles.
-                copy.IsRequired = (!collectedResume && effectiveGroups[key].Any(source => source.IsRequired)) || requested.GetValueOrDefault(key);
+                copy.IsRequired = field.ClientFileMode is not null ? field.ClientFileMode == "Required"
+                    : (!collectedResume && effectiveGroups[key].Any(source => source.IsRequired)) || requested.GetValueOrDefault(key);
+                if (field.ClientFileMode == "Hidden") copy.OwnerCanUpload = copy.OwnerCanReplace = copy.OwnerCanDelete = false;
                 if (collectedResume)
                 {
                     copy.OwnerCanUpload = copy.OwnerCanReplace = copy.OwnerCanDelete = false;
@@ -209,6 +212,7 @@ AND ((a.entity_type='EMPLOYEE' AND a.entity_id=@EmployeeId)" + candidateClause +
         Id = field.Id, ClientId = field.ClientId, ClientName = field.ClientName, AttachmentAttributeId = field.AttachmentAttributeId,
         AttributeCode = field.AttributeCode, AttributeName = field.AttributeName, DataClassification = field.DataClassification,
         ClientDocumentNumberMode = field.ClientDocumentNumberMode,
+        ClientFileMode = field.ClientFileMode, DocumentInputType = field.DocumentInputType,
         RequiresDocumentNumber = field.RequiresDocumentNumber, RequiresIssueDate = field.RequiresIssueDate, RequiresExpiryDate = field.RequiresExpiryDate,
         ModuleCode = field.ModuleCode, FormCode = field.FormCode, SectionCode = field.SectionCode, FieldKey = field.FieldKey,
         FieldLabel = field.FieldLabel, HelpText = field.HelpText, IsRequired = field.IsRequired, AllowMultiple = field.AllowMultiple,

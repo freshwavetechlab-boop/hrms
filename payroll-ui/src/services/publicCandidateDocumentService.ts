@@ -17,6 +17,7 @@ export type CandidateDocumentRequirement = {
   requiresDocumentNumber: boolean
   collectsDocumentNumber?: boolean
   documentNumberLabel?: string | null
+  documentInputType?: 'Text' | 'Number' | 'Date'
   requiresBankIfsc?: boolean
   collectsBankIfsc?: boolean
   requiresIssueDate: boolean

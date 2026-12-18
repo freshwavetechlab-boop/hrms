@@ -449,12 +449,55 @@ INSERT INTO worklocations VALUES(9,55,'Posting one',TRUE),(10,70,'Posting two',T
     }
 
     [IsolatedFact]
+    public async Task Upload_choices_and_typed_values_are_client_scoped_and_checked_on_existing_links()
+    {
+        await using var f = await Fixture.CreateAsync();
+        var catalog = await f.Repository.GetCatalogAsync(55, f.User);
+        var pan = catalog.Single(d => d.DocumentNumberLabel == "PAN number").FieldConfigurationId;
+        var id = catalog.Single(d => d.DocumentNumberLabel == "Aadhaar number").FieldConfigurationId;
+        var link = await f.LinkAsync([new() { FieldConfigurationId = pan }]);
+        await f.Db.ExecuteAsync(@"INSERT INTO modulesettings(client_id,ModuleCode,IsEnabled,SettingsJson)
+            VALUES(55,'recruitment.document-numbers:client:55',1,JSON_OBJECT('ClientId',55,'Modes',JSON_OBJECT()))");
+        await Assert.ThrowsAsync<RecruitmentDocumentCollectionValidationException>(() => f.Repository.SaveNumberSettingsAsync(55,
+            [new() { FieldConfigurationId = id, DocumentInputType = "Unknown" }], f.User));
+        await f.Repository.SaveNumberSettingsAsync(55, [
+            new() { FieldConfigurationId = pan, FileMode = "Optional" },
+            new() { FieldConfigurationId = id, FileMode = "Required", DocumentInputType = "Number", DocumentNumberMode = "Optional" }
+        ], f.User);
+        var docs = (await f.Repository.GetPublicAsync(link))!.Documents;
+        Assert.False(docs.Single(d => d.Id == pan.ToString()).Required);
+        var proof = docs.Single(d => d.Id == id.ToString());
+        Assert.Equal("Number", proof.DocumentInputType);
+        Assert.True(proof.Required);
+        Assert.False(proof.RequiresDocumentNumber);
+        var other = (await f.Attachments.GetConfigurationsAsync(70)).Single(d => d.Id == id);
+        Assert.Equal("Text", other.DocumentInputType);
+        Assert.Null(other.ClientFileMode);
+        var birth = catalog.Single(d => d.Label == "Date of birth proof").FieldConfigurationId;
+        await f.Repository.SaveNumberSettingsAsync(55, [new() { FieldConfigurationId = birth, DocumentInputType = "Date" }], f.User);
+        var employeeField = (await f.Attachments.GetConfigurationsAsync(55)).Single(d => d.Id == birth);
+        Assert.Equal("Date", employeeField.DocumentInputType);
+        Assert.Equal("Optional", employeeField.ClientDocumentNumberMode);
+        Assert.False(employeeField.RequiresDocumentNumber);
+        await f.Repository.SaveNumberSettingsAsync(55, [new() { FieldConfigurationId = pan, FileMode = "Hidden" }], f.User);
+        Assert.DoesNotContain((await f.Repository.GetPublicAsync(link))!.Documents, d => d.Id == pan.ToString());
+        Task<RecruitmentDocumentCollectionResult?> Upload(string value) => f.Repository.SubmitAsync(link, "recipient@example.com",
+            new() { Documents = [new() { Id = id.ToString(), DocumentNumber = value }] }, f.Files(id), "", "", default);
+        await Assert.ThrowsAsync<RecruitmentDocumentCollectionValidationException>(() => Upload("1e6"));
+        Assert.Equal("Completed", (await Upload("001234"))!.Status);
+        Assert.Equal("001234", await f.Db.ExecuteScalarAsync<string>("SELECT document_number FROM entity_attachments"));
+    }
+
+    [IsolatedFact]
     public Task Plain_roster_link_reuses_saved_documents_and_records_acceptance_once() => CheckRosterAcceptanceAsync(false);
 
     [IsolatedFact]
     public Task Plain_roster_link_accepts_documents_and_the_offer_atomically() => CheckRosterAcceptanceAsync(true);
 
-    private static async Task CheckRosterAcceptanceAsync(bool firstVisit)
+    [IsolatedFact]
+    public Task Submitted_roster_adds_only_the_newly_required_upload_and_checks_the_date() => CheckRosterAcceptanceAsync(false, true);
+
+    private static async Task CheckRosterAcceptanceAsync(bool firstVisit, bool additional = false)
     {
         await using var f = await Fixture.CreateAsync();
         // The same candidate also has an unrelated pipeline offer. It must never be used for this link.
@@ -586,6 +629,29 @@ INSERT INTO worklocations VALUES(9,55,'Posting one',TRUE),(10,70,'Posting two',T
         Assert.NotNull(card.DocumentsSubmittedAtUtc);
         Assert.Null(otherCard.DocumentsSubmittedAtUtc);
         Assert.Null(receipt.AcceptedAtUtc);
+        if (additional)
+        {
+            var birth = (await f.Repository.GetCatalogAsync(55, f.User)).Single(d => d.Label == "Date of birth proof");
+            await f.Repository.SaveNumberSettingsAsync(55, [new() { FieldConfigurationId = birth.FieldConfigurationId,
+                FileMode = "Required", DocumentInputType = "Date", DocumentNumberMode = "Required" }], f.User);
+            var updated = (await f.Repository.ReadRosterFormAsync(reopened))!.Documents;
+            Assert.Equal(uploaded.PublicId, updated.Single(d => d.Id == pan.Id).SubmittedFiles.Single().PublicId);
+            var pending = updated.Single(d => d.Id == birth.FieldConfigurationId.ToString());
+            Assert.Empty(pending.SubmittedFiles);
+            Assert.Equal("Date", pending.DocumentInputType);
+            Task<RecruitmentDocumentCollectionResult?> Finish(string value, FormFileCollection files) =>
+                f.Repository.SubmitByHashAsync(reopened.DocumentHash, reopened.OfferId, reopened.ActionHash, email,
+                    new() { AcceptOffer = true, Documents = [new() { Id = pending.Id, DocumentNumber = value }] },
+                    files, "", "", default, f.CandidateActions, roster: reopened);
+            await Assert.ThrowsAsync<RecruitmentDocumentCollectionValidationException>(() => Finish("2000-02-29", []));
+            await Assert.ThrowsAsync<RecruitmentDocumentCollectionValidationException>(() => Finish("2001-02-29", f.Files(birth.FieldConfigurationId)));
+            await Assert.ThrowsAsync<RecruitmentDocumentCollectionValidationException>(() => Finish("2000-02-29", f.Files(field.FieldConfigurationId)));
+            Assert.Equal(0, await f.Db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM recruitment_document_roster_audit"));
+            Assert.True((await Finish("2000-02-29", f.Files(birth.FieldConfigurationId)))!.OfferAccepted);
+            Assert.Equal(2, await f.Db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM recruitment_document_collection_files"));
+            Assert.Equal("2000-02-29", await f.Db.ExecuteScalarAsync<string>("SELECT document_number FROM entity_attachments WHERE field_configuration_id=@Id", new { Id = birth.FieldConfigurationId }));
+            return;
+        }
         Task<RecruitmentDocumentCollectionResult?> Accept(string number) =>
             f.Repository.SubmitByHashAsync(reopened.DocumentHash, reopened.OfferId, reopened.ActionHash, email,
                 new() { AcceptOffer = true, Documents = [new() { Id = pan.Id, DocumentNumber = number }] },

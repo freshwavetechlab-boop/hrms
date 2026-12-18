@@ -70,6 +70,7 @@
   border: 0;
 }
 .candidate-document-item { padding: 12px; border: 1px solid #e0e7ef; border-radius: 12px; background: #fff; min-width: 0; }
+.candidate-documents-fields + .candidate-documents-fields { margin-top: 12px; }
 .candidate-document-title { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 8px; margin-bottom: 9px; }
 .candidate-document-title h2 { margin: 0; font-size: 15px; font-weight: 650; line-height: 1.35; color: #243b50; overflow-wrap: anywhere; }
 .candidate-document-star,

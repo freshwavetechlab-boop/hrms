@@ -1117,13 +1117,13 @@ ORDER BY f.display_order,a.uploaded_at_utc DESC;", new { ClientId = clientId.Val
     public Task<(EntityAttachment? Attachment, string? Error)> UploadAsync(AttachmentUploadMetadata metadata, IFormFile file, AuthUser user, string ipAddress, string userAgent, CancellationToken cancellationToken, bool restoreMissingContent = false, bool registerCandidateResume = false)
         => UploadCoreAsync(metadata, file, user, ipAddress, userAgent, cancellationToken, restoreMissingContent, registerCandidateResume);
 
-    internal Task<(EntityAttachment? Attachment, string? Error)> RegisterGeneratedFinalOfferAsync(AttachmentUploadMetadata metadata,
-        IFormFile file, AuthUser user, string ipAddress, string userAgent, FinalOfferRenderSnapshot snapshot, CancellationToken cancellationToken)
-        => UploadCoreAsync(metadata, file, user, ipAddress, userAgent, cancellationToken, false, false, snapshot);
+    internal Task<(EntityAttachment? Attachment, string? Error)> RegisterGeneratedOfferAsync(AttachmentUploadMetadata metadata,
+        IFormFile file, AuthUser user, string ipAddress, string userAgent, FinalOfferRenderSnapshot? snapshot, CancellationToken cancellationToken)
+        => UploadCoreAsync(metadata, file, user, ipAddress, userAgent, cancellationToken, false, false, snapshot, generatedOffer: true);
 
     private async Task<(EntityAttachment? Attachment, string? Error)> UploadCoreAsync(AttachmentUploadMetadata metadata, IFormFile file,
         AuthUser user, string ipAddress, string userAgent, CancellationToken cancellationToken, bool restoreMissingContent, bool registerCandidateResume,
-        FinalOfferRenderSnapshot? finalOffer = null)
+        FinalOfferRenderSnapshot? finalOffer = null, bool generatedOffer = false)
     {
         metadata.EntityType = NormalizeCode(metadata.EntityType ?? "");
         metadata.DocumentNumber = metadata.DocumentNumber?.Trim() ?? "";
@@ -1145,7 +1145,7 @@ ORDER BY f.display_order,a.uploaded_at_utc DESC;", new { ClientId = clientId.Val
             if (!(await EssMssRepository.ProfileEditAccessAsync(editDb, (int)metadata.EntityId)).CanEdit)
                 return (null, "Your profile is locked. Request edit access before uploading documents.");
         }
-        var validationError = ValidateMetadata(configurationRow, metadata, file);
+        var validationError = ValidateMetadata(configurationRow, metadata, file, generatedOffer: generatedOffer);
         if (validationError is not null) return (null, validationError);
 
         var inspection = await InspectFileAsync(file, cancellationToken);
@@ -1277,7 +1277,7 @@ AND (f.effective_until_utc IS NULL OR f.effective_until_utc>=UTC_TIMESTAMP(6)) L
             if (currentConfiguration is not null)
                 await ClientDocumentNumbers.ApplyAsync(db, transaction, clientId.Value, [currentConfiguration]);
             var currentError = currentConfiguration is null ? "Document configuration changed. Please refresh and upload again."
-                : ValidateMetadata(currentConfiguration, metadata, file);
+                : ValidateMetadata(currentConfiguration, metadata, file, generatedOffer: generatedOffer);
             if (currentConfiguration is not null && (currentError is not null
                 || !ReadJsonList(currentConfiguration.AllowedExtensionsJson).Contains(extension, StringComparer.OrdinalIgnoreCase)
                 || ReadJsonList(currentConfiguration.AllowedMimeTypesJson) is var currentMimeTypes && currentMimeTypes.Count > 0 && !currentMimeTypes.Contains(inspection.DetectedMimeType, StringComparer.OrdinalIgnoreCase)
@@ -1947,13 +1947,17 @@ WHERE Id=@EntityId AND CreatedByUserId=@UserId AND Status='Draft'", new { Entity
     private static bool HasAnyPermission(AuthUser user, params string[] permissions) =>
         permissions.Any(permission => user.Permissions.Contains(permission, StringComparer.OrdinalIgnoreCase));
 
-    internal string? ValidateMetadata(AttachmentFieldConfiguration config, AttachmentUploadMetadata metadata, IFormFile file, bool? requiresDocumentNumber = null)
+    internal string? ValidateMetadata(AttachmentFieldConfiguration config, AttachmentUploadMetadata metadata, IFormFile file, bool? requiresDocumentNumber = null, bool generatedOffer = false)
     {
         if (file.Length <= 0) return "Select a non-empty file.";
         if (file.Length > config.MaximumFileSizeBytes) return $"File exceeds the configured {FormatBytes(config.MaximumFileSizeBytes)} limit.";
         if (file.Length > GlobalMaximumBytes()) return $"File exceeds the global {FormatBytes(GlobalMaximumBytes())} limit.";
         if (config.AttachmentAttributeId <= 0) return "Attachment attribute is invalid.";
         if ((requiresDocumentNumber ?? config.RequiresDocumentNumber) && string.IsNullOrWhiteSpace(metadata.DocumentNumber)) return "Document number is required.";
+        // Client upload rules govern user input. A server-rendered letter always carries its own offer reference.
+        if (!generatedOffer && config.ClientFileMode == "Hidden") return "This upload is no longer requested. Refresh the form.";
+        if (!generatedOffer && ClientDocumentNumbers.Validate(config.DocumentInputType, metadata.DocumentNumber) is { } problem)
+            return $"{config.FieldLabel}: {problem}";
         if (config.RequiresIssueDate && !metadata.IssueDate.HasValue) return "Issue date is required.";
         if (config.RequiresExpiryDate && !metadata.ExpiryDate.HasValue) return "Expiry date is required.";
         if (metadata.ExpiryDate.HasValue && metadata.IssueDate.HasValue && metadata.ExpiryDate < metadata.IssueDate) return "Expiry date cannot be before issue date.";

@@ -1155,6 +1155,10 @@ VALUES (@SubmissionId,@FieldId,@SelectedValue,@DisplayLabel,@DisplayOrder)", new
 
     internal static async Task<List<RequiredProfileField>> RequiredSubmissionMissingFieldsAsync(MySqlConnection db, MySqlTransaction? transaction, long submissionId, long versionId)
     {
+        var clientId = await db.ExecuteScalarAsync<int>(@"SELECT d.ClientId FROM form_definitions d
+JOIN form_versions v ON v.FormDefinitionId=d.Id JOIN form_fields f ON f.FormVersionId=v.Id
+WHERE v.Id=@versionId AND f.AttachmentFieldConfigurationId IS NOT NULL LIMIT 1", new { versionId }, transaction);
+        var files = clientId > 0 ? (await ClientDocumentNumbers.ReadAsync(db, transaction, clientId)).Files : [];
         var missing = (await db.QueryAsync<RequiredProfileField>(@"SELECT f.Id,f.Label,t.TypeCode FieldTypeCode,
 f.AttachmentFieldConfigurationId,GREATEST(1,COALESCE(attachmentConfiguration.minimum_file_count,1)) MinimumFileCount,
 COALESCE((SELECT semantic.SemanticCode FROM form_field_semantic_mappings mapping
@@ -1162,7 +1166,9 @@ COALESCE((SELECT semantic.SemanticCode FROM form_field_semantic_mappings mapping
  WHERE mapping.FieldId=f.Id ORDER BY mapping.SemanticAttributeId LIMIT 1),f.StableFieldCode) SemanticCode
 FROM form_fields f JOIN form_sections sectionRow ON sectionRow.Id=f.SectionId JOIN form_field_types t ON t.Id=f.FieldTypeId
 LEFT JOIN attachment_field_configurations attachmentConfiguration ON attachmentConfiguration.id=f.AttachmentFieldConfigurationId
-WHERE f.FormVersionId=@VersionId AND f.IsActive=TRUE AND f.IsRequired=TRUE AND (
+WHERE f.FormVersionId=@VersionId AND f.IsActive=TRUE
+AND CASE WHEN t.TypeCode='UPLOAD' AND attachmentConfiguration.attachment_attribute_id IN @Overrides
+         THEN attachmentConfiguration.attachment_attribute_id IN @Mandatory ELSE f.IsRequired=TRUE END AND (
  (t.TypeCode='UPLOAD' AND ((SELECT COUNT(*) FROM form_submission_attachments a
        JOIN entity_attachments attachment ON attachment.id=a.AttachmentId AND attachment.is_current=TRUE AND attachment.is_deleted=FALSE
        WHERE a.SubmissionId=@SubmissionId AND a.FieldId=f.Id)
@@ -1186,7 +1192,8 @@ WHERE f.FormVersionId=@VersionId AND f.IsActive=TRUE AND f.IsRequired=TRUE AND (
  OR (t.TypeCode='DATETIME' AND NOT EXISTS (SELECT 1 FROM form_submission_values v WHERE v.SubmissionId=@SubmissionId AND v.FieldId=f.Id AND v.DateTimeValue IS NOT NULL))
  OR (t.TypeCode='CHECKBOX' AND NOT EXISTS (SELECT 1 FROM form_submission_values v WHERE v.SubmissionId=@SubmissionId AND v.FieldId=f.Id AND v.BooleanValue=TRUE))
 )
-ORDER BY sectionRow.DisplayOrder,sectionRow.Id,f.DisplayOrder,f.Id", new { VersionId = versionId, SubmissionId = submissionId }, transaction)).ToList();
+ORDER BY sectionRow.DisplayOrder,sectionRow.Id,f.DisplayOrder,f.Id", new { VersionId = versionId, SubmissionId = submissionId,
+            Overrides = files.Keys.ToArray(), Mandatory = files.Where(p => p.Value == "Required").Select(p => p.Key).ToArray() }, transaction)).ToList();
         return missing;
     }
 
@@ -2250,8 +2257,8 @@ WHERE f.FormVersionId=@Id ORDER BY f.DisplayOrder", new { Id = version.Id })).To
         if (fields.Count > 0)
         {
             var clientId = fields[0].DocumentClientId;
-            Dictionary<long, string> numberModes = clientId > 0 && fields.Any(f => f.DocumentAttributeId > 0)
-                ? await ClientDocumentNumbers.ReadAsync(db, null, clientId) : [];
+            var settings = clientId > 0 && fields.Any(f => f.DocumentAttributeId > 0)
+                ? await ClientDocumentNumbers.ReadAsync(db, null, clientId) : null;
             var ids = fields.Select(row => row.Id).ToArray();
             var options = await db.QueryAsync<DynamicFormFieldOption>("SELECT Id,FieldId,OptionCode,OptionLabel,DisplayOrder,IsActive FROM form_field_options WHERE FieldId IN @Ids ORDER BY DisplayOrder", new { Ids = ids });
             var semantics = await db.QueryAsync<FieldSemanticRow>("SELECT m.FieldId,a.SemanticCode FROM form_field_semantic_mappings m JOIN form_semantic_attributes a ON a.Id=m.SemanticAttributeId WHERE m.FieldId IN @Ids", new { Ids = ids });
@@ -2266,7 +2273,11 @@ WHERE r.FieldId IN @Ids ORDER BY r.DisplayOrder,r.Id", new { Ids = ids });
                 field.ValidationRules = rules.Where(row => row.FieldId == field.Id).ToList();
                 if (field.FieldTypeCode == "UPLOAD" && field.AttachmentFieldConfigurationId.HasValue && field.MaximumFileSizeBytes > 0)
                 {
-                    var mode = numberModes.GetValueOrDefault(field.DocumentAttributeId);
+                    var upload = settings?.Files.GetValueOrDefault(field.DocumentAttributeId);
+                    if (upload == "Hidden") field.IsActive = false;
+                    if (upload is not null) field.IsRequired = upload == "Required";
+                    if (upload == "Optional") field.MinimumFileCount = 0;
+                    var mode = settings?.Modes.GetValueOrDefault(field.DocumentAttributeId);
                     if (mode is not null) field.RequiresDocumentNumber = mode == "Required";
                     field.AttachmentConstraints = new PublicAttachmentConstraints
                     {
@@ -2277,7 +2288,9 @@ WHERE r.FieldId IN @Ids ORDER BY r.DisplayOrder,r.Id", new { Ids = ids });
                         MaximumTotalSizeBytes = field.MaximumTotalSizeBytes,
                         AllowedExtensions = ReadStringList(field.AllowedExtensionsJson),
                         AllowedMimeTypes = ReadStringList(field.AllowedMimeTypesJson),
-                        CollectsDocumentNumber = field.RequiresDocumentNumber || mode == "Optional",
+                        CollectsDocumentNumber = field.RequiresDocumentNumber || mode == "Optional"
+                            || mode is null && settings?.InputTypes.ContainsKey(field.DocumentAttributeId) == true,
+                        DocumentInputType = settings?.InputTypes.GetValueOrDefault(field.DocumentAttributeId) ?? "Text",
                         RequiresDocumentNumber = field.RequiresDocumentNumber,
                         RequiresIssueDate = field.RequiresIssueDate,
                         RequiresExpiryDate = field.RequiresExpiryDate

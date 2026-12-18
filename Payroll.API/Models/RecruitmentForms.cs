@@ -127,6 +127,7 @@ public class PublicAttachmentConstraints
     public List<string> AllowedExtensions { get; set; } = [];
     public List<string> AllowedMimeTypes { get; set; } = [];
     public bool CollectsDocumentNumber { get; set; }
+    public string DocumentInputType { get; set; } = "Text";
     public bool RequiresDocumentNumber { get; set; }
     public bool RequiresIssueDate { get; set; }
     public bool RequiresExpiryDate { get; set; }

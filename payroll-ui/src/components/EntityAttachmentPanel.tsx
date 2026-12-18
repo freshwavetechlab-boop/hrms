@@ -99,7 +99,8 @@ export default function EntityAttachmentPanel({ entityType, entityId, clientId, 
     <div className="employee-document-summary"><div><h4>{title}</h4><p>{description}</p></div><Tag color={requiredMissing.length ? 'orange' : hasRequiredFields ? 'green' : 'default'}>{requiredMissing.length ? `${requiredMissing.length} required pending` : hasRequiredFields ? 'Required documents complete' : visibleFileCount ? `${visibleFileCount} file${visibleFileCount === 1 ? '' : 's'} uploaded` : 'No files uploaded'}</Tag></div>
     <div className="employee-document-grid">{displayConfigurations.map(configuration => {
       const files = grouped.get(configuration.id) ?? []; const draft = drafts[configuration.id] ?? blankDraft(); const allowed = extensions(configuration)
-      const fieldReadOnly = readOnly || supplementalConfigurationIds.has(configuration.id)
+      if (configuration.clientFileMode === 'Hidden' && !files.length) return null
+      const fieldReadOnly = readOnly || configuration.clientFileMode === 'Hidden' || supplementalConfigurationIds.has(configuration.id)
       const canAdd = !fieldReadOnly && (!selfService || configuration.ownerCanUpload) && (configuration.allowMultiple ? files.length < configuration.maximumFileCount : files.length === 0 || ((!selfService || configuration.ownerCanReplace) && configuration.versioningEnabled))
       return <article className={`employee-document-card${configuration.isRequired && !files.length ? ' required-missing' : ''}`} key={configuration.id}>
         <header><div><strong>{displayConfigurations.length === 1 && singleFieldLabel ? singleFieldLabel : configuration.fieldLabel}{configuration.isRequired ? ' *' : ''}</strong><span>{configuration.attributeName} · {configuration.dataClassification}</span></div><Tag>{configuration.allowMultiple ? `${files.length}/${configuration.maximumFileCount} files` : files.length ? 'Uploaded' : 'Single file'}</Tag></header>
@@ -114,7 +115,14 @@ export default function EntityAttachmentPanel({ entityType, entityId, clientId, 
         </div>)}</div>}
         {canAdd && <div className="employee-document-upload">
           {(configuration.requiresDocumentNumber || configuration.clientDocumentNumberMode === 'Optional' || configuration.requiresIssueDate || configuration.requiresExpiryDate) && <div className="employee-document-metadata">
-            {(configuration.requiresDocumentNumber || configuration.clientDocumentNumberMode === 'Optional') && <label><span>Document number {configuration.requiresDocumentNumber ? <b aria-hidden="true" style={{ color: '#ce1836' }}>*</b> : '(optional)'}</span><Input aria-required={configuration.requiresDocumentNumber} value={draft.documentNumber} onChange={event => patchDraft(configuration.id, { documentNumber: event.target.value })} /></label>}
+            {(configuration.requiresDocumentNumber || configuration.clientDocumentNumberMode === 'Optional') && <label>
+              <span>{configuration.documentInputType === 'Date' ? 'Date' : 'Document number'} {configuration.requiresDocumentNumber ? <b aria-hidden="true" style={{ color: '#ce1836' }}>*</b> : '(optional)'}</span>
+              <Input aria-required={configuration.requiresDocumentNumber} value={draft.documentNumber}
+                type={configuration.documentInputType === 'Date' ? 'date' : 'text'} inputMode={configuration.documentInputType === 'Number' ? 'numeric' : undefined}
+                onChange={event => {
+                  if (configuration.documentInputType !== 'Number' || /^\d*$/.test(event.target.value)) patchDraft(configuration.id, { documentNumber: event.target.value })
+                }} />
+            </label>}
             {configuration.requiresIssueDate && <label><span>Issue date</span><Input type="date" value={draft.issueDate} onChange={event => patchDraft(configuration.id, { issueDate: event.target.value })} /></label>}
             {configuration.requiresExpiryDate && <label><span>Expiry date</span><Input type="date" value={draft.expiryDate} onChange={event => patchDraft(configuration.id, { expiryDate: event.target.value })} /></label>}
           </div>}
