@@ -14,11 +14,11 @@ public partial class AttachmentRepository
         public List<(AttachmentStorageServer Server, string Key)> Blobs { get; } = [];
     }
 
-    // Only the document-request repository calls this after locking and verifying the bearer request.
+    // Only the document-request repository calls this after locking and verifying the request.
     // Every entity_attachments/audit write shares its completion transaction. No public download grant is issued.
     internal async Task<DocumentCollectionBatch> StoreDocumentCollectionAsync(MySqlConnection db, MySqlTransaction tx,
         int clientId, long candidateId, IReadOnlyList<DocumentCollectionUpload> uploads,
-        string ipAddress, string userAgent, CancellationToken cancellationToken)
+        string ipAddress, string userAgent, CancellationToken cancellationToken, int? adminUserId = null)
     {
         var batch = new DocumentCollectionBatch();
         try
@@ -86,14 +86,16 @@ AND field_configuration_id=@FieldId AND is_current=TRUE AND is_deleted=FALSE FOR
 original_file_name,stored_file_name,storage_key,file_extension,declared_mime_type,detected_mime_type,file_size_bytes,sha256_hash,
 version_number,document_number,issue_date,expiry_date,verification_status,uploaded_by_user_id)
 VALUES(@PublicId,@ClientId,@AttributeId,@FieldId,@StorageId,'CANDIDATE',@CandidateId,@Original,@Stored,@Key,@Extension,
-@DeclaredMime,@DetectedMime,@Size,@Hash,@Version,@DocumentNumber,@IssueDate,@ExpiryDate,@Verification,0); SELECT LAST_INSERT_ID();",
+@DeclaredMime,@DetectedMime,@Size,@Hash,@Version,@DocumentNumber,@IssueDate,@ExpiryDate,@Verification,@UploaderId); SELECT LAST_INSERT_ID();",
                         new { PublicId = publicId.ToString(), ClientId = clientId, AttributeId = field.AttachmentAttributeId, FieldId = field.Id,
                             StorageId = written.Server.Id, CandidateId = candidateId, Original = SafeDisplayFileName(file.FileName), Stored = storedFileName,
                             Key = written.StorageKey, item.Extension, DeclaredMime = file.ContentType ?? "", DetectedMime = item.Inspection.DetectedMimeType,
                             Size = file.Length, Hash = item.Inspection.Sha256Hash, Version = version++, metadata.DocumentNumber,
-                            metadata.IssueDate, metadata.ExpiryDate, Verification = field.RequiresVerification ? "Pending" : "NotRequired" }, tx);
+                            metadata.IssueDate, metadata.ExpiryDate, Verification = field.RequiresVerification ? "Pending" : "NotRequired",
+                            UploaderId = adminUserId ?? 0 }, tx);
                     batch.Attachments.Add(new(id, field.Id, publicId, version - 1));
-                    await WriteAuditAsync(db, tx, id, clientId, "CANDIDATE", candidateId, "EXTERNAL_DOCUMENT_UPLOAD", null, true, "",
+                    await WriteAuditAsync(db, tx, id, clientId, "CANDIDATE", candidateId,
+                        adminUserId.HasValue ? "ADMIN_DOCUMENT_UPLOAD" : "EXTERNAL_DOCUMENT_UPLOAD", adminUserId, true, "",
                         (ipAddress ?? "")[..Math.Min(ipAddress?.Length ?? 0, 80)], (userAgent ?? "")[..Math.Min(userAgent?.Length ?? 0, 500)],
                         new { publicId, field.FieldKey, file.Length });
                 }

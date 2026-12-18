@@ -8,6 +8,7 @@ using Dapper;
 using Microsoft.AspNetCore.DataProtection;
 using MySqlConnector;
 using Payroll.API.Models;
+using Payroll.API.Services;
 
 namespace Payroll.API.Repositories;
 
@@ -185,8 +186,17 @@ WHERE ClientId=@ClientId AND CandidateId=@CandidateId", new { ClientId = clientI
 
     internal async Task<RecruitmentDocumentCollectionResult?> SubmitByHashAsync(string documentHash, long? offerId, string? actionHash,
         string email, PublicRecruitmentDocumentMetadata metadata, IFormFileCollection files, string ipAddress,
-        string userAgent, CancellationToken cancellationToken, RecruitmentCandidateActionRepository? candidateActions)
+        string userAgent, CancellationToken cancellationToken, RecruitmentCandidateActionRepository? candidateActions,
+        AdminJoiningScope? admin = null)
     {
+        if (admin is not null)
+        {
+            if (!RecruitmentAdminJoiningEndpoints.Allowed(admin.Actor) || documentHash != admin.DocumentHash
+                || offerId != admin.OfferId || actionHash != admin.ActionHash
+                || !IsEmail(admin.Email) || !string.Equals(email, admin.Email, StringComparison.OrdinalIgnoreCase)) return null;
+            if (metadata.AcceptOffer || metadata.OfferValues is { Count: > 0 })
+                throw new RecruitmentDocumentCollectionValidationException("Only the candidate can respond to the offer.");
+        }
         if (metadata.AcceptOffer && (!offerId.HasValue || actionHash is null || candidateActions is null))
             throw new RecruitmentDocumentCollectionValidationException("Use the offer review link to accept this offer.");
         await using var db = Db(); await db.OpenAsync(cancellationToken);
@@ -198,7 +208,13 @@ WHERE ClientId=@ClientId AND CandidateId=@CandidateId", new { ClientId = clientI
             var initial = await db.QuerySingleOrDefaultAsync<RequestRow>("SELECT * FROM recruitment_document_collection_requests WHERE TokenHash=@Hash", new { Hash = documentHash }, tx);
             if (initial is null) return null;
             PublicCandidateActionResult? accepted = null;
-            if (metadata.AcceptOffer)
+            if (admin is not null)
+            {
+                // Match offer response lock order before locking the candidate and request.
+                await db.ExecuteScalarAsync<long?>("SELECT CurrentStageInstanceId FROM recruitment_application_pipeline_instances WHERE ApplicationId=@ApplicationId FOR UPDATE",
+                    new { admin.ApplicationId }, tx);
+            }
+            if (admin is null && metadata.AcceptOffer)
             {
                 if (OfferBinding(initial, offerId!.Value) is not { } binding || !await CandidateInRequestScopeAsync(db, tx, initial))
                     throw new RecruitmentDocumentCollectionValidationException("The offer link is unavailable. Please contact HR.");
@@ -213,6 +229,12 @@ WHERE ClientId=@ClientId AND CandidateId=@CandidateId", new { ClientId = clientI
             var row = await db.QuerySingleOrDefaultAsync<RequestRow>("SELECT * FROM recruitment_document_collection_requests WHERE Id=@Id AND TokenHash=@Hash FOR UPDATE", new { initial.Id, Hash = documentHash }, tx);
             if (row is null) return null;
             var state = PublicStatus(row.Status, row.ExpiresAtUtc, DateTime.UtcNow);
+            // A candidate-wide document request can be reassigned when HR sends a later offer.
+            if (admin is not null && (state != "Open" || row.Id != admin.RequestId || row.ClientId != admin.ClientId
+                || candidate != admin.CandidateId || row.CandidateId != admin.CandidateId
+                || row.ApplicationId != admin.ApplicationId || row.OfferId != admin.OfferId
+                || row.TokenHash != admin.DocumentHash || row.RecipientHash != EmailHash(admin.Email)
+                || !await AdminScopeStillOpenAsync(db, tx, admin, cancellationToken))) return null;
             if (accepted is not null)
             {
                 VerifyRecipient(row, email);
@@ -270,7 +292,8 @@ WHERE ClientId=@ClientId AND CandidateId=@CandidateId", new { ClientId = clientI
             var resumeFieldIds = uploads.Where(upload => AttachmentRepository.JoiningDocumentKind(upload.Field) == "RESUME")
                 .Select(upload => upload.Field.Id).ToHashSet();
             if (resumeFieldIds.Count > 0) await ValidateCollectedResumeCandidateAsync(db, tx, row.CandidateId);
-            batch = await attachments.StoreDocumentCollectionAsync(db, tx, row.ClientId, row.CandidateId, uploads, ipAddress, userAgent, cancellationToken);
+            batch = await attachments.StoreDocumentCollectionAsync(db, tx, row.ClientId, row.CandidateId, uploads, ipAddress, userAgent,
+                cancellationToken, admin?.Actor.Id);
             var resumeIds = new List<long>();
             foreach (var stored in batch.Attachments)
             {
@@ -284,12 +307,16 @@ WHERE ClientId=@ClientId AND CandidateId=@CandidateId", new { ClientId = clientI
             var verifiedDetails = JsonSerializer.Serialize(new { requestId = row.Id, attachmentCount = batch.Attachments.Count, resumeIds, dateOfBirth, bankIfsc }, Json);
             await db.ExecuteAsync(@"INSERT INTO person_activity_events
 (ClientId,CandidateId,EmployeeId,ModuleCode,EventType,EventTitle,EventSummary,ResourceType,ResourceId,ActorUserId,Visibility,IsSensitive,MetadataJson,OccurredAt)
-SELECT @ClientId,c.Id,c.EmployeeId,'RECRUITMENT','OFFER_DOCUMENTS_SUBMITTED','Candidate submitted joining documents',
-'External document request completed','RecruitmentDocumentCollection',@ResourceId,NULL,'HR',TRUE,@Metadata,UTC_TIMESTAMP()
+SELECT @ClientId,c.Id,c.EmployeeId,'RECRUITMENT','OFFER_DOCUMENTS_SUBMITTED',@EventTitle,
+@EventSummary,'RecruitmentDocumentCollection',@ResourceId,@ActorId,'HR',TRUE,@Metadata,UTC_TIMESTAMP()
 FROM recruitment_candidates c WHERE c.Id=@CandidateId;
 INSERT INTO recruitment_audit(EntityType,EntityId,Action,NewValueJson,ChangedByUserId)
-VALUES('RecruitmentDocumentCollection',@RequestId,'Candidate submitted documents',@VerifiedDetails,0)",
+VALUES('RecruitmentDocumentCollection',@RequestId,@AuditAction,@VerifiedDetails,COALESCE(@ActorId,0))",
                 new { row.ClientId, row.CandidateId, RequestId = row.Id, ResourceId = row.Id.ToString(CultureInfo.InvariantCulture),
+                    ActorId = admin?.Actor.Id,
+                    EventTitle = admin is null ? "Candidate submitted joining documents" : "Superadmin submitted joining documents",
+                    EventSummary = admin is null ? "External document request completed" : $"Documents uploaded for offer #{admin.OfferId} on behalf of the candidate",
+                    AuditAction = admin is null ? "Candidate submitted documents" : "Superadmin submitted documents",
                     Metadata = activityMetadata, VerifiedDetails = verifiedDetails }, tx);
             await tx.CommitAsync(cancellationToken);
             committed = true;

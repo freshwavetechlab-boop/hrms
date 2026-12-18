@@ -2007,6 +2007,7 @@ RecruitmentDocumentEndpoints.Map(app, CurrentUser);
 CurrentOfferLetterService.Map(app, CurrentUser);
 CommunicationMailboxEndpoints.Map(app, CurrentUser);
 RecruitmentDocumentCollectionEndpoints.Map(app, FinishPublicCandidateActionAsync);
+RecruitmentAdminJoiningEndpoints.Map(app, CurrentUser);
 app.MapPost("/api/recruitment/candidates", async (RecruitmentTalentRepository repository, SaveRecruitmentCandidate request, HttpContext context) =>
 {
     if (!HasPermission(context, "recruitment.manage") && !HasPermission(context, "settings.manage")) return Results.StatusCode(403);

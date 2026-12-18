@@ -41,7 +41,7 @@ public sealed class CurrentOfferLetterService(IConfiguration configuration, Atta
                AND f.client_id=o.ClientId AND f.entity_type='CANDIDATE' AND f.entity_id=a.CandidateId
                AND f.is_current=1 AND f.is_deleted=0
              JOIN attachment_attributes fa ON fa.id=f.attachment_attribute_id AND fa.attribute_code='OFFER_LETTER'
-             WHERE o.Status='Accepted' AND w.ResourceType='RecruitmentFinalOffer' AND w.ResourceId=CAST(o.Id AS CHAR)
+             WHERE o.Status='Accepted' AND w.ResourceType='RecruitmentFinalOffer' AND w.ResourceId=CAST(o.Id AS BINARY)
                AND w.Status='Approved' ORDER BY w.Id DESC,h.Id DESC LIMIT 1),o.OfferLetterAttachmentPublicId)
           AND letter.client_id=o.ClientId AND letter.entity_type='CANDIDATE' AND letter.entity_id=a.CandidateId
           AND letter.is_current=1 AND letter.is_deleted=0 AND letter.detected_mime_type='application/pdf'

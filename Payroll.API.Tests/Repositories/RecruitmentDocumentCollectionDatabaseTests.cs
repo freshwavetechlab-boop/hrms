@@ -315,6 +315,80 @@ INSERT INTO worklocations VALUES(9,55,'Posting one',TRUE),(10,70,'Posting two',T
     }
 
     [IsolatedFact]
+    public async Task Superadmin_upload_uses_the_sent_offer_and_audits_the_actor_without_answering_for_the_candidate()
+    {
+        await using var f = await Fixture.CreateAsync();
+        await f.SeedOfferActionAsync(new string('a', 43));
+        var field = (await f.Repository.GetCatalogAsync(55, f.User))[0].FieldConfigurationId;
+        const string email = "recipient@example.com";
+        await using (var tx = await f.Db.BeginTransactionAsync())
+        {
+            await f.Repository.EnsureLinkAsync(f.Db, tx, 55, 1, email, 1, offerId: 31, applicationId: 10,
+                documentRequests: [new() { FieldConfigurationId = field }], requiresLegacyToken: false);
+            await tx.CommitAsync();
+        }
+
+        // A sent receipt with a legacy URL whose original key is unavailable. No mail is sent.
+        var hash = await f.Db.ExecuteScalarAsync<string>("""
+            ALTER TABLE recruitment_candidates ADD ProfileStatus VARCHAR(30) DEFAULT 'Active';
+            ALTER TABLE recruitment_candidate_applications ADD SourceReferenceId BIGINT;
+            CREATE TABLE recruitment_application_stage_history(Id BIGINT PRIMARY KEY,ApplicationId BIGINT,Reason VARCHAR(100),MetadataJson JSON);
+            CREATE TABLE recruitment_document_roster(ClientId INT,CandidateId BIGINT,EmployeeId INT);
+            CREATE TABLE workflowhistory(Id BIGINT PRIMARY KEY,InstanceId BIGINT,Action VARCHAR(80),Comment TEXT);
+            CREATE TABLE notification_queue(Id BIGINT PRIMARY KEY,ClientId INT,ResourceType VARCHAR(80),ResourceId VARCHAR(80),
+                EventCode VARCHAR(80),Status VARCHAR(40),SentAt DATETIME,ToJson JSON,BodyHtml TEXT);
+            CREATE TABLE notification_queue_attachments(QueueId BIGINT,EntityAttachmentId BIGINT);
+            UPDATE recruitment_offers SET OfferLetterAttachmentPublicId='00000000-0000-0000-0000-000000000031' WHERE Id=31;
+            INSERT INTO entity_attachments(public_id,client_id,attachment_attribute_id,field_configuration_id,storage_server_id,
+                entity_type,entity_id,original_file_name,stored_file_name,storage_key,file_extension,detected_mime_type,
+                file_size_bytes,sha256_hash,uploaded_by_user_id)
+            SELECT o.OfferLetterAttachmentPublicId,55,a.id,f.id,s.id,'CANDIDATE',1,'offer.pdf','offer.pdf','fixture/offer.pdf',
+                'pdf','application/pdf',10,REPEAT('a',64),1
+            FROM attachment_attributes a JOIN attachment_field_configurations f ON f.attachment_attribute_id=a.id
+            JOIN attachment_storage_servers s ON s.server_code='API_LOCAL' JOIN recruitment_offers o ON o.Id=31
+            WHERE a.attribute_code='OFFER_LETTER' LIMIT 1;
+            INSERT INTO notification_queue VALUES(81,55,'RecruitmentOffer','31','RECRUITMENT_OFFER_MILESTONE','Sent',UTC_TIMESTAMP(),
+                JSON_ARRAY(@Email),CONCAT('<a href="https://example.invalid/candidate-documents/',@Link,'">Review</a>'));
+            INSERT INTO notification_queue_attachments SELECT 81,id FROM entity_attachments;
+            SELECT SHA2(@Link,256);
+            """, new { Email = email, Link = "offer-" + new string('x', 64) });
+
+        var actor = new AuthUser { Id = 76, IsActive = true, Roles = ["super_admin"] };
+        Assert.NotNull(hash);
+        Assert.Null(await f.Repository.ResolveAdminJoiningAsync(f.User, hash, "", null, true, default));
+        var result = await f.Repository.ResolveAdminJoiningAsync(actor, hash, "", null, true, default);
+        Assert.NotNull(result?.Request);
+        Assert.Equal(email, result.Request.CandidateEmail);
+        Assert.Equal("OFFER-FIXTURE", result.Request.OfferReview?.Offer?.OfferNumber);
+        var scope = result.Scope;
+        Assert.NotNull(scope);
+        Task<RecruitmentDocumentCollectionResult?> Submit(PublicRecruitmentDocumentMetadata metadata) =>
+            f.Repository.SubmitByHashAsync(scope.DocumentHash, scope.OfferId, scope.ActionHash, scope.Email, metadata,
+                f.Files(field), "", "", default, candidateActions: null, admin: scope);
+        await Assert.ThrowsAsync<RecruitmentDocumentCollectionValidationException>(() => Submit(new() { AcceptOffer = true }));
+        await Assert.ThrowsAsync<RecruitmentDocumentCollectionValidationException>(() => Submit(new() { OfferValues = [new() { FieldId = 1 }] }));
+        await f.Db.ExecuteAsync("UPDATE recruitment_application_pipeline_instances SET CurrentStageInstanceId=42 WHERE ApplicationId=10");
+        Assert.Null(await Submit(new()));
+        await f.Db.ExecuteAsync("UPDATE recruitment_application_pipeline_instances SET CurrentStageInstanceId=40 WHERE ApplicationId=10");
+
+        var saved = await Submit(new() { DateOfBirth = "1990-01-01" });
+        Assert.NotNull(saved);
+        Assert.Equal("Completed", saved.Status);
+        Assert.False(saved.OfferAccepted);
+        Assert.Equal(actor.Id, await f.Db.ExecuteScalarAsync<int>("SELECT uploaded_by_user_id FROM entity_attachments WHERE entity_id=1 AND field_configuration_id=@Field", new { Field = field }));
+        Assert.Equal(actor.Id, await f.Db.ExecuteScalarAsync<int>("SELECT actor_user_id FROM attachment_audit_logs WHERE action='ADMIN_DOCUMENT_UPLOAD'"));
+        Assert.Equal(actor.Id, await f.Db.ExecuteScalarAsync<int>("SELECT ActorUserId FROM person_activity_events WHERE EventType='OFFER_DOCUMENTS_SUBMITTED'"));
+        Assert.Equal(actor.Id, await f.Db.ExecuteScalarAsync<int>("SELECT ChangedByUserId FROM recruitment_audit WHERE EntityId=@RequestId AND Action='Superadmin submitted documents'", new { scope.RequestId }));
+        Assert.Equal("1990-01-01", (await RecruitmentDocumentCollectionRepository.ReadQuickDocumentReviewsAsync(f.Db, 55, [1]))[1].DateOfBirth);
+        var reopened = await f.Repository.ResolveAdminJoiningAsync(actor, "", RecruitmentDocumentCollectionRepository.EmailHash(email), 31, true, default);
+        Assert.Equal("Completed", reopened?.Request?.Status);
+        Assert.Equal(scope.RequestId, reopened?.Scope?.RequestId);
+        Assert.Equal("Pending Candidate", await f.Db.ExecuteScalarAsync<string>("SELECT Status FROM recruitment_offers WHERE Id=31"));
+        Assert.Equal(1, await f.Db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM recruitment_candidate_action_sessions WHERE Status='Open' AND UseCount=0 AND LastUsedAtUtc IS NULL"));
+        Assert.Equal(0, await f.Db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM recruitment_candidate_action_decisions"));
+    }
+
+    [IsolatedFact]
     public async Task Custom_field_is_reusable_and_issued_required_mode_overrides_the_optional_master_default()
     {
         await using var f = await Fixture.CreateAsync();
@@ -514,7 +588,9 @@ FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Synthetic resume registra
         internal static async Task<Fixture> CreateAsync(bool seedLegacyJoiningDocuments = false)
         {
             var parsed = new MySqlConnectionStringBuilder(Environment.GetEnvironmentVariable("FREVO_DOCUMENT_COLLECTION_TEST_DB")!);
-            Assert.Equal("127.0.0.1", parsed.Server); Assert.Equal(33332u, parsed.Port); Assert.Equal("collection_fixture", parsed.Database);
+            // An isolated, ephemeral Docker binding can be pinned separately from the connection string.
+            var testPort = uint.Parse(Environment.GetEnvironmentVariable("FREVO_DOCUMENT_COLLECTION_TEST_PORT") ?? "33332");
+            Assert.Equal("127.0.0.1", parsed.Server); Assert.Equal(testPort, parsed.Port); Assert.Equal("collection_fixture", parsed.Database);
             parsed.Database = ""; var owner = new MySqlConnection(parsed.ConnectionString); await owner.OpenAsync();
             var name = "collection_test_" + Guid.NewGuid().ToString("N");
             await owner.ExecuteAsync($"CREATE DATABASE `{name}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");

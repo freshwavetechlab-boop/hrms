@@ -17,6 +17,7 @@ const notifications = [], scopeChanges = []
 const api = load('services/apiClient', {
   '../components/ToastProvider': { toast: { error: message => notifications.push(message), success() {} } },
   './apiBaseUrl': { resolveRuntimeApiBase: () => 'https://example.invalid' },
+  './browserSession': { ensureBrowserSession: async () => 'test-owner' },
   './recruitmentDeleteFeedback': { recruitmentDeleteActions: () => [] },
   './clientRequestScope': { activeClientHeader: () => '55', beginClientScopedWrite: () => () => {}, configureClientRequestScope: value => scopeChanges.push(value) },
   '../utils/httpErrorMessage': errors,
@@ -44,7 +45,7 @@ test('actual progress uploads surface friendly proxy errors and keep authenticat
   const removed = [], events = [], requests = []
   let nextStatus = 413, nextText = '<html>Request Entity Too Large</html>'
   globalThis.window = { dispatchEvent: event => events.push(event.type) }
-  globalThis.sessionStorage = globalThis.localStorage = { getItem: () => null, removeItem: key => removed.push(key) }
+  globalThis.sessionStorage = globalThis.localStorage = { getItem: () => 'test-session', removeItem: key => removed.push(key) }
   globalThis.XMLHttpRequest = class {
     upload = {}; headers = {}; status = nextStatus; responseText = nextText
     constructor() { requests.push(this) }
@@ -59,6 +60,7 @@ test('actual progress uploads surface friendly proxy errors and keep authenticat
     assert.equal(tooLarge.status, 413); assert.equal(tooLarge.error, errors.uploadTooLargeMessage)
     assert.equal(notifications.at(-1), errors.uploadTooLargeMessage)
     assert.equal(requests.at(-1).body.get('file').name, 'proof.pdf')
+    assert.equal(requests.at(-1).headers['X-Session-Owner'], 'test-owner')
     nextStatus = 400; nextText = JSON.stringify({ error: 'Maximum file size: 10 MB.' })
     assert.equal((await api.postFormWithProgress('/api/attachments', form, null, () => {})).error, 'Maximum file size: 10 MB.')
     nextStatus = 401; nextText = ''

@@ -61,10 +61,15 @@ async function request<T>(token: string, init: RequestInit, signal?: AbortSignal
 export const getCandidateDocumentRequest = (token: string, signal?: AbortSignal, headers?: JoiningHeaders) =>
   request<CandidateDocumentRequest>(token, { method: 'GET', headers }, signal)
 
-export function submitCandidateDocuments(token: string, email: string, documents: CandidateDocumentMetadata[], files: Record<string, File[]>, dateOfBirth?: string, acceptOffer = false, offerValues: PublicFormValue[] = [], headers?: JoiningHeaders) {
+export function candidateDocumentForm(email: string, documents: CandidateDocumentMetadata[], files: Record<string, File[]>, dateOfBirth?: string, acceptOffer = false, offerValues: PublicFormValue[] = []) {
   const form = new FormData()
   form.append('email', email.trim())
   form.append('metadata', JSON.stringify({ documents, dateOfBirth: dateOfBirth || undefined, ...(acceptOffer && { acceptOffer, offerValues }) }))
   for (const [id, selected] of Object.entries(files)) for (const file of selected) form.append(`files-${id}`, file, file.name)
+  return form
+}
+
+export function submitCandidateDocuments(token: string, email: string, documents: CandidateDocumentMetadata[], files: Record<string, File[]>, dateOfBirth?: string, acceptOffer = false, offerValues: PublicFormValue[] = [], headers?: JoiningHeaders) {
+  const form = candidateDocumentForm(email, documents, files, dateOfBirth, acceptOffer, offerValues)
   return request<CandidateDocumentSubmission>(token, { method: 'POST', body: form, headers })
 }

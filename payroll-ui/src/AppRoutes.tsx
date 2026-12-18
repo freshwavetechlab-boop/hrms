@@ -3,7 +3,6 @@ import AuthGate from './components/AuthGate'
 import AppGlobalLoader from './components/AppGlobalLoader'
 import ToastProvider from './components/ToastProvider'
 import PublicCandidateActionPage from './pages/PublicCandidateActionPage'
-import PublicCandidateDocumentsPage from './pages/PublicCandidateDocumentsPage'
 import PublicCareersPage from './pages/PublicCareersPage'
 import SettingsApp from './SettingsApp'
 import { lazy, Suspense } from 'react'
@@ -19,7 +18,7 @@ export default function AppRoutes() {
         <Route path="/careers" element={<Suspense fallback={<p>Loading open opportunities…</p>}><PublicJobsBoardPage /></Suspense>} />
         <Route path="/careers/:slug" element={<PublicCareersPage />} />
         <Route path="/candidate-action/:token" element={<PublicCandidateActionPage />} />
-        <Route path="/candidate-documents/:token" element={<PublicCandidateDocumentsPage />} />
+        <Route path="/candidate-documents/:token" element={<Suspense fallback={null}><JoiningOfferSignInPage /></Suspense>} />
         <Route path="/joining-offer" element={<Suspense fallback={<p>Loading your offer…</p>}><JoiningOfferSignInPage /></Suspense>} />
         <Route path="/interview/:id" element={<Suspense fallback={<p>Loading secured interview…</p>}><InternalInterviewPage candidate /></Suspense>} />
         <Route path="/recruitment/interview-session/:id" element={<AuthGate><Suspense fallback={<p>Loading secured interview…</p>}><InternalInterviewPage /></Suspense></AuthGate>} />

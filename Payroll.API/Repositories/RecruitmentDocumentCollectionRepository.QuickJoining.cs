@@ -51,7 +51,8 @@ WHERE files.RequestId IN @RequestIds"
         var details = (await db.QueryAsync<(long Id, string Json)>(@"SELECT request.Id,audit.NewValueJson
 FROM recruitment_document_collection_requests request
 JOIN recruitment_audit audit ON audit.Id=(SELECT MAX(entry.Id) FROM recruitment_audit entry
- WHERE entry.EntityType='RecruitmentDocumentCollection' AND entry.EntityId=request.Id AND entry.Action='Candidate submitted documents')
+ WHERE entry.EntityType='RecruitmentDocumentCollection' AND entry.EntityId=request.Id
+ AND entry.Action IN ('Candidate submitted documents','Superadmin submitted documents'))
 WHERE request.Id IN @RequestIds", new { RequestIds = requestIds }, tx)).ToDictionary(row => row.Id, row => row.Json);
 
         foreach (var request in completed)

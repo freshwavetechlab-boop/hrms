@@ -11,6 +11,7 @@ import { navigationIsVisible } from '../utils/navigationVisibility'
 import { useToast } from './ToastProvider'
 import { assignedClients, isSelectedClientUser, projectClientAccess } from '../utils/clientAccess'
 import { configureClientRequestScope, setActiveClientRequestScope } from '../services/clientRequestScope'
+import { registerJoiningTab } from '../services/adminJoining'
 import './SessionConflict.css'
 
 const productLogo = '/assets/FrevoOneLogo.png'
@@ -30,6 +31,7 @@ export default function AuthGate({ children }: { children: ReactNode }) {
   const [sessionConflict, setSessionConflict] = useState<{ detail: SessionConflict; email: string; password: string } | null>(null)
   const loginBusy = useRef(false)
   const currentUser = useRef<AuthUser | null>(null)
+  useEffect(() => user ? registerJoiningTab(user) : undefined, [user])
   const acceptUser = (data: AuthUser) => {
     currentUser.current = data
     setActiveClientId(configureClientRequestScope(data, Number(new URLSearchParams(window.location.search).get('clientId'))))

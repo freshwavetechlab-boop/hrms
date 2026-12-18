@@ -30,9 +30,20 @@ public sealed partial class RecruitmentDocumentCollectionRepository
         string? legacyLinkHash, long? offerId = null, MySqlTransaction? tx = null, CancellationToken cancellationToken = default)
     {
         // The request, exact To recipient, action session and offer must all belong to the same candidate and client.
-        var rows = await db.QueryAsync<DeliveredJoiningOffer>(new CommandDefinition("""
+        var rows = await db.QueryAsync<DeliveredJoiningOffer>(new CommandDefinition($"""
             SELECT o.Id OfferId,o.OfferNumber,p.PositionTitle,docs.TokenHash DocumentHash,action.TokenHash ActionHash,
                 IF(@Legacy,q.BodyHtml,NULL) BodyHtml
+            {DeliveredOfferSource()}
+                AND docs.RecipientHash=@EmailHash AND (@OfferId IS NULL OR o.Id=@OfferId)
+                AND LOWER(TRIM(JSON_UNQUOTE(JSON_EXTRACT(q.ToJson,'$[0]'))))=@Email
+            ORDER BY q.Id DESC
+            """, new { Email = email, EmailHash = EmailHash(email), OfferId = offerId, Legacy = legacyLinkHash is not null },
+            tx, cancellationToken: cancellationToken));
+        return rows.Where(row => legacyLinkHash is null || MatchesDeliveredLink(row.BodyHtml, legacyLinkHash))
+            .DistinctBy(row => row.OfferId).ToArray();
+    }
+
+    private static string DeliveredOfferSource(bool lockRows = false) => $"""
             FROM recruitment_document_collection_requests docs
             JOIN recruitment_candidate_applications a ON a.ClientId=docs.ClientId AND a.CandidateId=docs.CandidateId
             JOIN recruitment_offers o ON o.ApplicationId=a.Id AND o.ClientId=docs.ClientId
@@ -41,27 +52,20 @@ public sealed partial class RecruitmentDocumentCollectionRepository
             JOIN recruitment_candidate_action_sessions action ON action.Id=(
                 SELECT s.Id FROM recruitment_candidate_action_sessions s WHERE s.OfferId=o.Id AND s.ApplicationId=a.Id
                     AND s.CandidateId=docs.CandidateId AND s.ClientId=docs.ClientId AND s.PurposeCode='OFFER_RESPONSE'
-                    AND s.Status IN ('Open','Completed') AND s.RevokedAtUtc IS NULL ORDER BY s.Id DESC LIMIT 1)
-            JOIN notification_queue q ON q.ResourceType='RecruitmentOffer' AND q.ResourceId=CAST(o.Id AS CHAR)
+                    AND s.Status IN ('Open','Completed') AND s.RevokedAtUtc IS NULL ORDER BY s.Id DESC LIMIT 1 {(lockRows ? "FOR SHARE" : "")})
+            JOIN notification_queue q ON q.ResourceType='RecruitmentOffer' AND q.ResourceId=CAST(o.Id AS BINARY)
                 AND q.ClientId=docs.ClientId AND q.EventCode='RECRUITMENT_OFFER_MILESTONE'
-            WHERE docs.RecipientHash=@EmailHash AND (@OfferId IS NULL OR o.Id=@OfferId)
-                AND o.OfferLetterAttachmentPublicId IS NOT NULL
+            WHERE o.OfferLetterAttachmentPublicId IS NOT NULL
                 AND o.Status IN ('Pending Candidate','Released','Accepted','Rejected','Negotiation','Expired')
                 AND JSON_LENGTH(q.ToJson)=1
-                AND LOWER(TRIM(JSON_UNQUOTE(JSON_EXTRACT(q.ToJson,'$[0]'))))=@Email
                 AND (q.Status='Sent' OR q.SentAt IS NOT NULL)
                 AND (q.BodyHtml LIKE '%/candidate-documents/%' OR q.BodyHtml LIKE '%/joining-documents%')
                 AND EXISTS (SELECT 1 FROM notification_queue_attachments qa
                     JOIN entity_attachments attachment ON attachment.id=qa.EntityAttachmentId
                     JOIN attachment_attributes attributeRow ON attributeRow.id=attachment.attachment_attribute_id
                     WHERE qa.QueueId=q.Id AND attachment.client_id=docs.ClientId AND attachment.entity_id=docs.CandidateId
-                        AND attachment.entity_type='CANDIDATE' AND attributeRow.attribute_code='OFFER_LETTER')
-            ORDER BY q.Id DESC
-            """, new { Email = email, EmailHash = EmailHash(email), OfferId = offerId, Legacy = legacyLinkHash is not null },
-            tx, cancellationToken: cancellationToken));
-        return rows.Where(row => legacyLinkHash is null || MatchesDeliveredLink(row.BodyHtml, legacyLinkHash))
-            .DistinctBy(row => row.OfferId).ToArray();
-    }
+                        AND attachment.entity_type='CANDIDATE' AND attributeRow.attribute_code='OFFER_LETTER' {(lockRows ? "FOR SHARE" : "")})
+            """;
 
     internal static bool MatchesDeliveredLink(string? bodyHtml, string linkHash)
     {

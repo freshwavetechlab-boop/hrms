@@ -12,6 +12,7 @@ type Props = {
   issuedPath?: ReturnType<typeof issuedOfferPdfPath>
   publicId?: string
   documentUrl?: string
+  readPdf?: (signal: AbortSignal, download?: boolean) => Promise<Blob>
   requestHeaders?: HeadersInit
   rosterPreviewPath?: `/api/recruitment/document-roster/rows/${number}/${'preview-pdf' | 'released-pdf' | 'draft' | 'current-pdf'}?${string}`
   templatePreviewPath?: `/api/recruitment/${'quick/offers' | 'document-roster/rows'}/${number}/preview-pdf?clientId=${number}&templateId=${number}`
@@ -25,7 +26,7 @@ type Props = {
   onReady?: (publicId: string, ready: boolean) => void
 }
 
-type PdfSource = Pick<Props, 'issuedPath' | 'publicId' | 'documentUrl' | 'rosterPreviewPath' | 'templatePreviewPath' | 'requestHeaders'>
+type PdfSource = Pick<Props, 'issuedPath' | 'publicId' | 'documentUrl' | 'rosterPreviewPath' | 'templatePreviewPath' | 'requestHeaders' | 'readPdf'>
 
 export function NativeOfferPreview({ row, showSent, savedLabel, inline }: {
   row: RecruitmentOffer; showSent?: boolean; savedLabel?: string; inline?: boolean
@@ -68,7 +69,8 @@ export function RosterOfferPreview({ row, canIssue, sentOnly = false, disabled =
   />
 }
 
-async function readOfferPdf({ issuedPath, publicId, documentUrl, rosterPreviewPath, templatePreviewPath, requestHeaders }: PdfSource, signal: AbortSignal, timeoutMs: number) {
+async function readOfferPdf({ issuedPath, publicId, documentUrl, rosterPreviewPath, templatePreviewPath, requestHeaders, readPdf }: PdfSource, signal: AbortSignal, timeoutMs: number) {
+  if (readPdf) return validateOfferPdf(await readPdf(signal))
   let response: Response
   const previewPath = issuedPath || templatePreviewPath
   if (previewPath) {
@@ -86,7 +88,10 @@ async function readOfferPdf({ issuedPath, publicId, documentUrl, rosterPreviewPa
     response = await fetch(apiUrl(documentUrl), { signal, headers: requestHeaders, credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer' })
   } else throw new Error('No offer letter is linked.')
   if (!response.ok) throw new Error('The offer letter is unavailable or access has expired. Refresh the page or contact HR.')
-  const blob = await response.blob()
+  return validateOfferPdf(await response.blob())
+}
+
+async function validateOfferPdf(blob: Blob) {
   if (await blob.slice(0, 5).text() !== '%PDF-') throw new Error('This attachment is not a PDF. Ask HR to generate or upload a PDF offer letter.')
   return blob.type === 'application/pdf' ? blob : new Blob([blob], { type: 'application/pdf' })
 }
@@ -102,14 +107,14 @@ function saveOfferPdf(blob: Blob, name: string) {
 
 // Both the admin portal and candidate action link use the existing secured
 // attachment reads. No public asset URL, new permission, or stored copy.
-export default function OfferLetterPreview({ issuedPath, publicId, documentUrl, requestHeaders, rosterPreviewPath, templatePreviewPath, title = 'Offer letter', label = 'View offer', disabled = false, inline = false, downloadInPreview = false, downloadLabel = 'Download offer', downloadFileName = title, onReady }: Props) {
+export default function OfferLetterPreview({ issuedPath, publicId, documentUrl, readPdf, requestHeaders, rosterPreviewPath, templatePreviewPath, title = 'Offer letter', label = 'View offer', disabled = false, inline = false, downloadInPreview = false, downloadLabel = 'Download offer', downloadFileName = title, onReady }: Props) {
   const [open, setOpen] = useState(false)
-  const [loadedPreview, setPreview] = useState<{ url: string; blob: Blob; source: string } | null>(null)
+  const source = readPdf || issuedPath || templatePreviewPath || publicId || rosterPreviewPath || documentUrl || ''
+  const [loadedPreview, setPreview] = useState<{ url: string; blob: Blob; source: typeof source } | null>(null)
   const [error, setError] = useState('')
   const [attempt, setAttempt] = useState(0)
   const readyCallback = useRef(onReady)
   useEffect(() => { readyCallback.current = onReady }, [onReady])
-  const source = issuedPath || templatePreviewPath || publicId || rosterPreviewPath || documentUrl || ''
   const preview = loadedPreview?.source === source ? loadedPreview : null
   const timeoutMs = rosterPreviewPath?.includes('/current-pdf?') ? 120000 : 30000
 
@@ -122,7 +127,7 @@ export default function OfferLetterPreview({ issuedPath, publicId, documentUrl, 
     const timeout = window.setTimeout(() => controller.abort(), timeoutMs)
     void (async () => {
       try {
-        const pdf = await readOfferPdf({ issuedPath, publicId, rosterPreviewPath, templatePreviewPath, documentUrl, requestHeaders }, controller.signal, timeoutMs)
+        const pdf = await readOfferPdf({ issuedPath, publicId, rosterPreviewPath, templatePreviewPath, documentUrl, requestHeaders, readPdf }, controller.signal, timeoutMs)
         if (!active) return
         objectUrl = URL.createObjectURL(pdf)
         setPreview({ url: objectUrl, blob: pdf, source })
@@ -140,7 +145,15 @@ export default function OfferLetterPreview({ issuedPath, publicId, documentUrl, 
       setPreview(null)
       setError('')
     }
-  }, [open, inline, downloadInPreview, issuedPath, publicId, documentUrl, requestHeaders, rosterPreviewPath, templatePreviewPath, source, timeoutMs, attempt])
+  }, [open, inline, downloadInPreview, issuedPath, publicId, documentUrl, requestHeaders, readPdf, rosterPreviewPath, templatePreviewPath, source, timeoutMs, attempt])
+
+  const downloadPdf = async () => {
+    if (!preview) return
+    if (!readPdf) { saveOfferPdf(preview.blob, downloadFileName); return }
+    // Staff downloads get a separate live permission check and audit entry.
+    try { saveOfferPdf(await validateOfferPdf(await readPdf(AbortSignal.timeout(timeoutMs), true)), downloadFileName) }
+    catch { setError('Could not download this offer letter. Check your session and try again.') }
+  }
 
   const exportPdf = () => {
     if (!preview) return
@@ -167,7 +180,7 @@ export default function OfferLetterPreview({ issuedPath, publicId, documentUrl, 
     <Drawer title={title} open={open} width="min(1050px, 98vw)" onClose={() => setOpen(false)}
       bodyStyle={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 12 }}
       extra={downloadInPreview
-        ? <Button type="primary" icon={<DownloadOutlined />} disabled={!preview} onClick={() => { if (preview) saveOfferPdf(preview.blob, downloadFileName) }}>{downloadLabel}</Button>
+        ? <Button type="primary" icon={<DownloadOutlined />} disabled={!preview} onClick={() => void downloadPdf()}>{downloadLabel}</Button>
         : <Button type="primary" icon={<ExportOutlined />} disabled={!preview} onClick={exportPdf}>Export PDF</Button>}>
       {content}
     </Drawer>

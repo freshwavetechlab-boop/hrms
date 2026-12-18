@@ -5,7 +5,7 @@ import { DeleteOutlined, FileTextOutlined } from '@ant-design/icons'
 import FileDropZone from '../components/FileDropZone'
 import OfferLetterPreview from '../components/OfferLetterPreview'
 import RecruitmentDynamicForm, { validateDynamicForm } from '../components/RecruitmentDynamicForm'
-import { getCandidateDocumentRequest, submitCandidateDocuments, type CandidateDocumentRequest, type CandidateDocumentRequirement, type CandidateDocumentSubmission } from '../services/publicCandidateDocumentService'
+import { candidateDocumentForm, getCandidateDocumentRequest, submitCandidateDocuments, type CandidateDocumentRequest, type CandidateDocumentRequirement, type CandidateDocumentResult, type CandidateDocumentSubmission } from '../services/publicCandidateDocumentService'
 import { candidateDocumentMetadata, documentAccept, documentSizeLabel, emptyDocumentSelection, maximumCandidateDocumentNumberLength, validateCandidateDocuments, validateDocumentFiles, type CandidateDocumentSelection } from '../utils/candidateDocumentUpload'
 import { publicRecruitmentEmployer } from '../utils/publicRecruitmentPresentation'
 import { completePublicCandidateAction, loadPublicCandidateActionOptions, uploadPublicCandidateActionFile } from '../services/recruitmentOrchestrationService'
@@ -15,7 +15,13 @@ import './PublicCandidateDocumentsPage.css'
 
 function pathToken() { try { return decodeURIComponent(window.location.pathname.split('/').filter(Boolean).at(-1) || '') } catch { return '' } }
 
-function CandidateOfferReview({ offer, preview, joiningHeaders }: { offer: PublicCandidateOffer; preview: boolean; joiningHeaders?: JoiningHeaders }) {
+type AdminDocumentAccess = {
+  request: CandidateDocumentRequest
+  readPdf: (signal: AbortSignal, download?: boolean) => Promise<Blob>
+  submit: (form: FormData) => Promise<CandidateDocumentResult<CandidateDocumentSubmission>>
+}
+
+function CandidateOfferReview({ offer, preview, joiningHeaders, readPdf }: { offer: PublicCandidateOffer; preview: boolean; joiningHeaders?: JoiningHeaders; readPdf?: AdminDocumentAccess['readPdf'] }) {
   return <section className="candidate-documents-offer" aria-label="Offer details">
     <dl>
       <div><dt>Offer number</dt><dd>{offer.offerNumber}</dd></div>
@@ -23,25 +29,27 @@ function CandidateOfferReview({ offer, preview, joiningHeaders }: { offer: Publi
       <div><dt>Joining date</dt><dd>{offer.proposedJoiningDate && !offer.proposedJoiningDate.startsWith('0001-') ? new Date(offer.proposedJoiningDate).toLocaleDateString('en-IN') : 'Pending'}</dd></div>
       {offer.expiryDate && <div><dt>Respond by</dt><dd>{new Date(offer.expiryDate).toLocaleDateString('en-IN')}</dd></div>}
     </dl>
-    {offer.documentUrl ? <OfferLetterPreview documentUrl={offer.documentUrl} requestHeaders={joiningHeaders} title={`Offer ${offer.offerNumber}`} label="View offer letter" downloadInPreview />
+    {readPdf || offer.documentUrl ? <OfferLetterPreview readPdf={readPdf} documentUrl={readPdf ? undefined : offer.documentUrl ?? undefined} requestHeaders={joiningHeaders} title={`Offer ${offer.offerNumber}`} label="View offer letter" downloadInPreview />
       : preview && <Button disabled>View offer letter</Button>}
   </section>
 }
 
-export default function PublicCandidateDocumentsPage({ token: suppliedToken, preview, joiningHeaders, onJoiningSessionEnded }: {
+export default function PublicCandidateDocumentsPage({ token: suppliedToken, preview, joiningHeaders, onJoiningSessionEnded, admin }: {
   token?: string; preview?: CandidateDocumentRequest; joiningHeaders?: JoiningHeaders; onJoiningSessionEnded?: () => void
+  admin?: AdminDocumentAccess
 }) {
   const { token: routeToken } = useParams<{ token: string }>()
-  const token = suppliedToken ?? routeToken ?? pathToken()
+  const token = admin ? '' : suppliedToken ?? routeToken ?? pathToken()
   const [loadedContext, setContext] = useState<CandidateDocumentRequest | null>(null)
-  const context = preview ?? loadedContext
+  const context = admin?.request ?? preview ?? loadedContext
   const isPreview = Boolean(preview)
   const review = context?.offerReview
   const offer = review?.offer
-  const canAccept = review?.status === 'Open' && (offer?.status === 'Released' || offer?.status === 'Pending Candidate')
+  const canAccept = !admin && review?.status === 'Open' && (offer?.status === 'Released' || offer?.status === 'Pending Candidate')
   const documentsSubmitted = context?.status === 'Completed'
   const [loading, setLoading] = useState(true), [loadError, setLoadError] = useState(''), [attempt, setAttempt] = useState(0)
-  const [email, setEmail] = useState(''), [selections, setSelections] = useState<Record<string, CandidateDocumentSelection>>({})
+  const [enteredEmail, setEmail] = useState(''), [selections, setSelections] = useState<Record<string, CandidateDocumentSelection>>({})
+  const email = admin ? admin.request.candidateEmail ?? '' : enteredEmail
   const [dateOfBirth, setDateOfBirth] = useState('')
   const [offerValues, setOfferValues] = useState<PublicFormValue[]>([])
   const [offerFiles, setOfferFiles] = useState<PublicUploadedFile[]>([])
@@ -55,11 +63,11 @@ export default function PublicCandidateDocumentsPage({ token: suppliedToken, pre
   useEffect(() => {
     if (isPreview) return
     const previous = document.title
-    document.title = offer ? 'Review your offer | GA Digital' : 'Submit documents | GA Digital'
+    document.title = offer && !admin ? 'Review your offer | GA Digital' : 'Submit documents | GA Digital'
     return () => { document.title = previous }
-  }, [isPreview, offer])
+  }, [isPreview, offer, admin])
   useEffect(() => {
-    if (isPreview) return
+    if (isPreview || admin) return
     const current = ++generation.current, controller = new AbortController()
     saving.current = false; setSubmitting(false)
     setLoading(true); setLoadError(''); setContext(null); setCompleted(null); setEmail(''); setDateOfBirth(''); setSelections({}); setError(''); setDecisionMessage('')
@@ -82,7 +90,7 @@ export default function PublicCandidateDocumentsPage({ token: suppliedToken, pre
       setLoading(false)
     })
     return () => { generation.current++; controller.abort() }
-  }, [token, attempt, isPreview, joiningHeaders, onJoiningSessionEnded])
+  }, [token, attempt, isPreview, joiningHeaders, onJoiningSessionEnded, admin])
   useEffect(() => { if (error) feedback.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }) }, [error])
 
   const setSelection = (id: string, patch: Partial<CandidateDocumentSelection>) => {
@@ -106,19 +114,25 @@ export default function PublicCandidateDocumentsPage({ token: suppliedToken, pre
     saving.current = true; setSubmitting(true); setError('')
     const current = generation.current
     try {
-      const response = await submitCandidateDocuments(token, email, candidateDocumentMetadata(context.documents, selections),
-        Object.fromEntries(context.documents.map(document => [document.id, selections[document.id]?.files || []])), dateOfBirth, canAccept, offerValues, joiningHeaders)
+      const documents = candidateDocumentMetadata(context.documents, selections)
+      const files = Object.fromEntries(context.documents.map(document => [document.id, selections[document.id]?.files || []]))
+      const response = admin
+        ? await admin.submit(candidateDocumentForm(email, documents, files, dateOfBirth))
+        : await submitCandidateDocuments(token, email, documents, files, dateOfBirth, canAccept, offerValues, joiningHeaders)
       if (current !== generation.current) return
-      if (joiningHeaders && response.status === 401) { onJoiningSessionEnded?.(); return }
+      if (!admin && joiningHeaders && response.status === 401) { onJoiningSessionEnded?.(); return }
       if (response.ok && response.data?.status === 'Completed') { setCompleted(response.data); setSelections({}); return }
       // If another tab completed while this page was open, reflect the permanent
       // state instead of offering another upload after the server rejected it.
-      if ([409, 410].includes(response.status) || canAccept && response.status === 400) {
+      if (!admin && ([409, 410].includes(response.status) || canAccept && response.status === 400)) {
         const refreshed = await getCandidateDocumentRequest(token, undefined, joiningHeaders)
         if (current !== generation.current) return
         if (refreshed.ok && refreshed.data?.status === 'Completed' && (!canAccept || refreshed.data.offerReview?.offer?.status === 'Accepted')) { setContext(refreshed.data); setSelections({}); return }
       }
       setError(response.error || 'Your documents were not submitted. Please try again.')
+    } catch (reason) {
+      if (!admin) throw reason
+      if (current === generation.current) setError('Could not submit the documents. Check your session and try again.')
     } finally { if (current === generation.current) { saving.current = false; setSubmitting(false) } }
   }
 
@@ -166,19 +180,19 @@ export default function PublicCandidateDocumentsPage({ token: suppliedToken, pre
     {!isPreview && <meta name="referrer" content="no-referrer" />}
     <div className="candidate-documents-shell">
       <header className="candidate-documents-brand"><FileTextOutlined aria-hidden="true" /><span>{publicRecruitmentEmployer}</span></header>
-      {loading && !isPreview ? <Card><Skeleton active paragraph={{ rows: 6 }} /></Card> : loadError ? <Card><Result status="warning" title="We could not load this link" subTitle={loadError} extra={<Button onClick={() => setAttempt(value => value + 1)}>Try again</Button>} /></Card>
+      {loading && !isPreview && !admin ? <Card><Skeleton active paragraph={{ rows: 6 }} /></Card> : loadError ? <Card><Result status="warning" title="We could not load this link" subTitle={loadError} extra={<Button onClick={() => setAttempt(value => value + 1)}>Try again</Button>} /></Card>
         : decisionMessage || offer?.status === 'Rejected' || offer?.status === 'Negotiation' ? <Card><Result status="info" title={decisionMessage || (offer?.status === 'Rejected' ? 'Offer declined' : 'Discussion requested')} /></Card>
-        : completed || alreadySubmitted && !canAccept ? <Card><Result status="success" title={completed?.offerAccepted || offer?.status === 'Accepted' ? 'Offer accepted' : alreadySubmitted ? 'Already submitted' : 'Documents submitted'} subTitle="Your documents have been submitted to HR." />
-          {offer && <CandidateOfferReview offer={offer} preview={isPreview} joiningHeaders={joiningHeaders} />}</Card>
+        : completed || alreadySubmitted && !canAccept ? <Card><Result status="success" title={completed?.offerAccepted || offer?.status === 'Accepted' ? 'Offer accepted' : alreadySubmitted ? 'Already submitted' : 'Documents submitted'} subTitle={admin ? 'The candidate’s documents have been submitted to HR.' : 'Your documents have been submitted to HR.'} />
+          {offer && <CandidateOfferReview offer={offer} preview={isPreview} joiningHeaders={joiningHeaders} readPdf={admin?.readPdf} />}</Card>
         : !context || context.status !== 'Open' && !canAccept ? <Card><Result status="warning" title={context?.status === 'Expired' ? 'Link expired' : 'Link unavailable'} subTitle="Please contact the HR team for help with your document request." /></Card>
         : <Card className="candidate-documents-card">
-          <div className="candidate-documents-heading"><h1>{offer ? 'Review your offer' : 'Submit your documents'}</h1>
-            <p>{offer ? 'Review the offer details and submit your joining documents to accept.' : 'Enter the email address that received your offer letter and upload the documents listed below.'}</p></div>
-          {offer && <CandidateOfferReview offer={offer} preview={isPreview} joiningHeaders={joiningHeaders} />}
+          <div className="candidate-documents-heading"><h1>{admin ? 'Review offer' : offer ? 'Review your offer' : 'Submit your documents'}</h1>
+            <p>{admin ? 'Review the offer and upload the candidate’s joining documents.' : offer ? 'Review the offer details and submit your joining documents to accept.' : 'Enter the email address that received your offer letter and upload the documents listed below.'}</p></div>
+          {offer && <CandidateOfferReview offer={offer} preview={isPreview} joiningHeaders={joiningHeaders} readPdf={admin?.readPdf} />}
           <Form layout="vertical" requiredMark onFinish={() => void submit()}>
             {(context.candidateName || review?.candidateName) && <p><strong>{context.candidateName || review?.candidateName}</strong>{(context.positionTitle || review?.positionTitle) && <> · {context.positionTitle || review?.positionTitle}</>}</p>}
             <Form.Item label="Email address" required><Input aria-label="Email address" type="email" autoComplete="email" maxLength={254}
-              value={preview?.candidateEmail ?? email} disabled={submitting} readOnly={isPreview || Boolean(context.candidateEmail)} onChange={event => { setEmail(event.target.value); setError('') }}
+              value={preview?.candidateEmail ?? email} disabled={submitting} readOnly={!!admin || isPreview || Boolean(context.candidateEmail)} onChange={event => { setEmail(event.target.value); setError('') }}
               placeholder="Email used for your offer letter" /></Form.Item>
             {canAccept && review.form && <RecruitmentDynamicForm disabled={submitting || isPreview} form={review.form} values={offerValues} files={offerFiles}
               onChange={next => { setOfferValues(next); setError('') }} onLoadOptions={(field, search) => loadOfferOptions(field.id, search)}
@@ -229,11 +243,11 @@ export default function PublicCandidateDocumentsPage({ token: suppliedToken, pre
             </footer>
           </Form>
         </Card>}
-      {!joiningHeaders && <p className="candidate-documents-private">This is your personal link. Do not forward it.</p>}
+      {!admin && !joiningHeaders && <p className="candidate-documents-private">This is your personal link. Do not forward it.</p>}
     </div>
-    <Modal open={Boolean(decision)} title={decision === 'Rejected' ? 'Decline offer' : 'Request discussion'} okText="Submit response" confirmLoading={submitting}
+    {!admin && <Modal open={Boolean(decision)} title={decision === 'Rejected' ? 'Decline offer' : 'Request discussion'} okText="Submit response" confirmLoading={submitting}
       onCancel={() => { if (!submitting) setDecision(undefined) }} onOk={() => void respond()}>
       <Input.TextArea aria-label="Remarks" placeholder="Remarks (optional)" maxLength={1000} value={remarks} onChange={event => setRemarks(event.target.value)} />
-    </Modal>
+    </Modal>}
   </Container>
 }

@@ -65,7 +65,8 @@ test('required dates and ordered issue/expiry dates remain explicit candidate in
 
 test('metadata includes only selected known requirements and never adds a login or client', () => {
   const metadata = candidateDocumentMetadata([document], { [document.id]: selected(), unknown: selected() })
-  assert.deepEqual(metadata, [{ id: document.id, documentNumber: 'SYN-001', issueDate: undefined, expiryDate: undefined }])
+  assert.deepEqual(metadata, [{ id: document.id, documentNumber: 'SYN-001', issueDate: undefined, expiryDate: undefined, bankIfsc: undefined }])
+  assert.deepEqual(JSON.parse(JSON.stringify(metadata)), [{ id: document.id, documentNumber: 'SYN-001' }])
   assert.deepEqual(candidateDocumentMetadata([document], {}), [])
 })
 

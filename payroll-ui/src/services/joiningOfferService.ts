@@ -32,9 +32,13 @@ export const verifyJoiningCode = (challengeToken: string, code: string) =>
 export const signOutJoining = (sessionToken: string) =>
   joiningRequest(`${root}/sign-out`, { method: 'POST' }, { Authorization: `Bearer ${sessionToken}` })
 
+export async function joiningDigest(value: string) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+}
+
 export async function redirectToJoiningDocuments(legacyToken: string) {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(legacyToken))
   const url = new URL(joiningDocumentsUrl)
-  url.searchParams.set('offer', Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join(''))
+  url.searchParams.set('offer', await joiningDigest(legacyToken))
   window.location.replace(url.toString())
 }
