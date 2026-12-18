@@ -5704,7 +5704,7 @@ app.MapPost("/api/pay-runs/{id:int}/retry", async (PayRunRepository repository, 
     catch { return Results.Conflict(new { error = "Payroll workflow approval could not be verified. The failed run and its diagnostics were retained." }); }
     try
     {
-        var run = await repository.RetryFailedAsync(id, saved.ClientId, user.Email);
+        var run = await repository.RetryFailedAsync(id, saved.ClientId, user.Email, processLocally: PayrollRunWorker.ProcessOnLocalApi(context));
         return run is null ? Results.NotFound() : Results.Ok(run);
     }
     catch (InvalidOperationException error) { return Results.Conflict(new { error = error.Message }); }
@@ -5723,7 +5723,7 @@ app.MapPost("/api/pay-runs", async (PayRunRepository repository, CreatePayRunReq
         return Results.BadRequest(new { error = "Off-cycle payroll needs at least one employee or approved adjustment." });
     try
     {
-        var payRun = await repository.QueueAsync(request, CurrentUser(context).Email);
+        var payRun = await repository.QueueAsync(request, CurrentUser(context).Email, processLocally: PayrollRunWorker.ProcessOnLocalApi(context));
         return payRun is null ? Results.Conflict(new { error = "An approved or pending payroll already exists for this period." }) : Results.Created($"/api/pay-runs/{payRun.Id}", payRun);
     }
     catch (PayRunAttemptConflictException exception)

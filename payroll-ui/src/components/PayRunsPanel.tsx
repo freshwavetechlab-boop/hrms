@@ -13,7 +13,7 @@ import { savedPayrollDays } from '../utils/savedPayrollAttendance'
 import { setup0 } from '../data/payrollDefaults'
 import { canCreateSelectedPayRunDraft, matchesSelectedPayRunDraftResponse, selectedPayRunDraftRequest, selectedDraftApplicableAdjustments, selectedDraftAdjustmentReviewKey, selectedDraftSourceReviewKey, withSelectedDraftSourceReview, type SelectedDraftSourceReviewChoice } from '../utils/selectedPayRunDraft'
 import { presentDayText, presentDayTotal } from '../utils/payrollAttendanceDisplay'
-import { matchesAttendanceReturnDraft, matchesPayRunReviewScope } from '../utils/payRunReviewScope'
+import { matchesAttendanceReturnDraft, matchesPayRunEmployees, matchesPayRunReviewScope, payRunEmployeeIds } from '../utils/payRunReviewScope'
 import { resolveAdjustmentComponentId } from '../utils/payrollAdjustmentIdentity'
 import { money } from '../utils/salary'
 import { monthlyAttendanceHasIssue } from '../utils/reviewedExtraPaidUnits'
@@ -68,6 +68,7 @@ type AttendancePolicyBatch = { id: string; name: string; groups: AttendanceGroup
 const stageItems: readonly PayrollStage[] = ['Employees', 'Setup', 'Review']
 const adjustmentStages: readonly AdjustmentStage[] = ['Entry', 'Import']
 const processingStatuses = new Set(['Queued', 'Processing'])
+const failedPayrollHint = 'Fix the issue, then open Review & correct and choose Retry calculation for this saved run.'
 const restartableStatuses = new Set(['Draft', 'Pending Approval', 'Failed', 'Queued', 'Processing', 'AwaitingProcessing'])
 const regularRunCodeFor = (policyBatchId: string, ids: number[]) => {
   const batchId = policyBatchId.trim()
@@ -206,7 +207,7 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
     return () => controller.abort()
   }, [clientId, grossRetry, regularView, session?.user.id, tab, workspaceReady])
   const [preparingRegularScope, setPreparingRegularScope] = useState('')
-  const [attendanceDraftRead, setAttendanceDraftRead] = useState<{ id: number; sequence: number } | null>(null)
+  const [attendanceDraftRead, setAttendanceDraftRead] = useState<{ id: number; sequence: number; failedRun?: boolean; unavailable?: boolean } | null>(null)
   const runOpenSequence = useRef(0)
   const selectedDraftPending = useRef(false)
   const payrollActionPending = useRef(false)
@@ -423,13 +424,14 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
   const attendanceIssues = attendanceBlockers.length
   const savedAttendanceReady = inputsStatus === 'loaded' && defaultRosterCurrent && !rosterMismatch && includedCount > 0 && attendanceRows.length > 0 && attendanceIssues === 0
   const attendanceReady = !locationLoading && !attendanceRefreshing && savedAttendanceReady
-  const reviewRuns = useMemo(() => runs.filter(run => run.status !== 'Restarted' && matchesPayRunReviewScope(run, {
+  const reviewScope = useMemo(() => ({
     clientId,
     offCycle: tab === 'Off-cycle Run',
     policyBatchId: selectedPolicyBatch?.id,
     regularRunCode: selectedRegularRunCode,
     legacyRegularRunCode: selectedLegacyRegularRunCode,
-  })), [clientId, runs, selectedLegacyRegularRunCode, selectedRegularRunCode, selectedPolicyBatch?.id, tab])
+  }), [clientId, selectedLegacyRegularRunCode, selectedRegularRunCode, selectedPolicyBatch?.id, tab])
+  const reviewRuns = useMemo(() => runs.filter(run => run.status !== 'Restarted' && matchesPayRunReviewScope(run, reviewScope)), [runs, reviewScope])
   const scopedReviewRuns = useMemo(() => {
     if (tab !== 'Regular Run' || !selectedPayrollLocationId) return reviewRuns
     if (!currentLocationContext) return []
@@ -463,8 +465,12 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
     const nextClientId = assistant?.clientId || (clientScoped ? scopedClientId : clientRows.some(row => row.id === choice.clientId) ? choice.clientId : clientRows[0]?.id || 0)
     const activeGroups = groupRows.filter(group => group.isActive)
     const nextBatches = buildPolicyBatches(activeGroups.filter(group => group.clientId === nextClientId))
-    const nextBatch = nextBatches.find(batch => batch.id === choice.policyBatchId) || null
-    const fallbackBatch = nextBatches[0] || null
+    // A direct refresh has no policy choice yet. Resume the latest failed regular run before falling back to the first policy.
+    const lastRun = tab === 'Regular Run' && mode === 'payrun' && !assistant && !choice.policyBatchId && !attendanceReturnKey && nextClientId === clientId
+      ? runRows.find(run => run.clientId === clientId && run.payPeriod === period && run.runType !== 'Off Cycle' && run.status !== 'Restarted') : null
+    const resumePolicy = lastRun?.status === 'Failed' ? lastRun.attendancePolicyBatchId : ''
+    const nextBatch = nextBatches.find(batch => batch.id === (choice.policyBatchId || resumePolicy)) || null
+    const fallbackBatch = resumePolicy === defaultPayrollPolicyKey(nextClientId) ? null : nextBatches[0] || null
     setWorkspaceReady(true)
     if (nextClientId !== clientId) setClientId(nextClientId)
     setEmployees(employeeRows)
@@ -494,6 +500,27 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
     } catch { return null }
   }
 
+  const restoreFailedRun = async (id: number, employeeIds: number[], fromConflict = false) => {
+    const pending = open(id, run => run.status === 'Failed' && run.payPeriod === period && matchesPayRunReviewScope(run, reviewScope)
+      && (!employeeIds.length || matchesPayRunEmployees(run, employeeIds)))
+    const sequence = runOpenSequence.current
+    setAttendanceDraftRead({ id, sequence, failedRun: true })
+    const opened = await pending
+    if (sequence !== runOpenSequence.current) return
+    if (!opened && !fromConflict) {
+      setAttendanceDraftRead({ id, sequence, failedRun: true, unavailable: true })
+      return
+    }
+    setAttendanceDraftRead(null)
+    if (!opened) return false
+    if (fromConflict) setRuns(current => [opened, ...current.filter(row => row.id !== id)])
+    const requested = payRunEmployeeIds(opened)
+    if (requested.length) setIncludedIds({ only: requested })
+    setPreparingRegularScope('')
+    setMessage('')
+    return true
+  }
+
   useEffect(() => { void load(); return () => { ++loadSequence.current; ++runOpenSequence.current } }, [])
   useEffect(() => {
     if (mode !== 'payrun' || !clientId || busy) return
@@ -517,7 +544,7 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
   useEffect(() => {
     if (!workspaceReady || !defaultPolicy || attendancePolicyBatchId || scopeChoice.current.policyBatchId
       || attendanceReturnKey && appliedAttendanceReturn.current !== attendanceReturnKey) return
-    const batch = attendancePolicyBatches.find(candidate => candidate.id === defaultPayrollPolicyKey(clientId))
+    const batch = attendancePolicyBatches.find(candidate => candidate.id === defaultPayrollPolicyKey(clientId)) ?? attendancePolicyBatches[0]
     if (!batch) return
     scopeChoice.current = { clientId, policyBatchId: batch.id }
     setAttendancePolicyBatchId(batch.id)
@@ -543,15 +570,23 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
     window.addEventListener('hrms:actions-changed', refresh)
     return () => { window.removeEventListener('focus', refresh); window.removeEventListener('hrms:actions-changed', refresh) }
   }, [tab, clientId, period, busy, workspaceReady])
+  const restorableRun = useMemo(() => {
+    const preparing = tab === 'Regular Run' && (preparingRegularScope === regularSelectionScope
+      || preparingRegularScope === JSON.stringify([clientId, period, attendancePolicyBatchId, payrollLocationId]))
+    if (!preparing) return scopedReviewRuns.find(run => run.payPeriod === period)
+    // Attendance may link the whole roster even when only a subset was ready to run.
+    if (busy || attendanceReturn?.step !== 'run' || !regularSelection || !('only' in regularSelection)) return
+    return scopedReviewRuns.find(run => run.payPeriod === period && run.status === 'Failed'
+      && (matchesPayRunEmployees(run, attendanceReturn.employeeIds) || matchesPayRunEmployees(run, includedIds)))
+  }, [clientId, period, scopedReviewRuns, tab, preparingRegularScope, regularSelectionScope, attendancePolicyBatchId, payrollLocationId, attendanceReturn, regularSelection, includedIds, busy])
   useEffect(() => {
-    if (mode === 'adjustments' || (stage !== 'Review' && tab !== 'Regular Run') || !clientId || !period) return
+    if (mode === 'adjustments' || (stage !== 'Review' && tab !== 'Regular Run') || !clientId || !period || !restorableRun) return
     if (attendanceReturnPending || attendanceDraftRead?.sequence === runOpenSequence.current) return
-    if (tab === 'Regular Run' && (preparingRegularScope === regularSelectionScope
-      || preparingRegularScope === JSON.stringify([clientId, period, attendancePolicyBatchId, payrollLocationId]))) return
     if (selected?.clientId === clientId && selected.payPeriod === period && scopedReviewRuns.some(run => run.id === selected.id)) return
-    const latest = scopedReviewRuns.find(run => run.clientId === clientId && run.payPeriod === period)
-    if (latest) void open(latest.id)
-  }, [mode, stage, clientId, period, selected?.id, selected?.clientId, selected?.payPeriod, scopedReviewRuns, tab, preparingRegularScope, regularSelectionScope, attendanceReturnPending, attendanceDraftRead, attendancePolicyBatchId, payrollLocationId])
+    if (tab === 'Regular Run' && restorableRun.status === 'Failed') {
+      if (selectedPolicyBatch) void restoreFailedRun(restorableRun.id, payRunEmployeeIds(restorableRun))
+    } else void open(restorableRun.id)
+  }, [mode, stage, clientId, period, selected?.id, selected?.clientId, selected?.payPeriod, scopedReviewRuns, tab, restorableRun, attendanceReturnPending, attendanceDraftRead])
   useEffect(() => {
     if (!selected || !processingStatuses.has(selected.status)) return
     let active = true
@@ -563,7 +598,8 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
       setSelected(payRun)
       setDiagnostics(nextDiagnostics)
       if (!processingStatuses.has(payRun.status)) {
-        setMessage(payRun.status === 'Failed' ? 'Payroll failed. Review diagnostics below, fix the issue, then run the draft again.' : 'Payroll draft is ready for review.')
+        setMessage(payRun.status !== 'Failed' ? 'Payroll draft is ready for review.'
+          : tab === 'Regular Run' ? failedPayrollHint : 'Payroll failed. Review diagnostics below, fix the issue, then run the draft again.')
         await load()
       }
     }, 5000)
@@ -648,8 +684,14 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
     }
     setPreparingRegularScope(regularSelectionScope)
     setBusy(true)
+    const sequence = runOpenSequence.current
     const excludedEmployeeIds = defaultPolicySelected ? [] : clientEmployees.filter(employee => !includedIds.includes(employee.id)).map(employee => employee.id)
     const response = await createPayRun({ clientId, payPeriod: period, payDate: `${period}-28`, totalWorkingDays: derivedWorkingDays, runType: 'Regular', runName: `Regular payroll - ${selectedPolicyLabel}`, reason: selectedPolicyLabel, attendanceGroupId: selectedAttendanceGroupIds[0] || 0, attendanceGroupIds: selectedAttendanceGroupIds, attendancePolicyBatchId: selectedPolicyBatch?.id || '', attendanceGroupName: selectedPolicyLabel, includedEmployeeIds: includedIds, excludedEmployeeIds, adjustmentIds: includedRegularAdjustments.map(item => item.id), ...(selectedBonus && { bonusComponentId: selectedBonus.id }) })
+    if (response.status === 409 && response.existingPayRunId) {
+      if (sequence !== runOpenSequence.current) { setBusy(false); return }
+      const opened = await restoreFailedRun(response.existingPayRunId, includedIds, true)
+      if (opened !== false) { setBusy(false); return }
+    }
     await afterCreate(response, 'Draft payroll prepared with approved one-time adjustments.')
   }
 
@@ -700,11 +742,14 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
   const afterCreate = async (response: { ok: boolean; data: PayRun | null; error?: string }, success: string) => {
     if (response.ok && response.data) {
       ++runOpenSequence.current
-      explicitlyStartedRuns.current.add(response.data.id)
-      setSelected(response.data)
-      setDiagnostics(await getPayRunDiagnostics(response.data.id))
+      const run = response.data
+      explicitlyStartedRuns.current.add(run.id)
+      if (tab === 'Regular Run') setRuns(current => [run, ...current.filter(row => row.id !== run.id)])
+      setSelected(run)
+      setDiagnostics(await getPayRunDiagnostics(run.id))
       setStage('Review')
-      setMessage(processingStatuses.has(response.data.status) ? 'Payroll request is under process. Review will refresh automatically and show pass/fail here.' : response.data.status === 'Failed' ? 'Payroll validation failed. Open diagnostics below to trace and fix blocking issues.' : success)
+      setMessage(processingStatuses.has(run.status) ? 'Payroll request is under process. Review will refresh automatically and show pass/fail here.'
+        : run.status !== 'Failed' ? success : tab === 'Regular Run' ? failedPayrollHint : 'Payroll validation failed. Open diagnostics below to trace and fix blocking issues.')
       await load()
       setPreparingRegularScope('')
     } else {
@@ -978,7 +1023,8 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
     const showingNextBatch = savedRun && regularView === 'Run payroll' && readyEmployeeIds.length > 0 && !!payrollProgress?.completed.length
       && ['Draft', 'Pending Approval', 'Approved', 'Partially Paid', 'Paid'].includes(savedRun.status)
       && !attendanceReturnKey && explicitlyOpenedRunId.current !== savedRun.id && !explicitlyStartedRuns.current.has(savedRun.id)
-    const run = showingNextBatch ? null : savedRun
+    const run = showingNextBatch ? null : savedRun?.status === 'Failed' && !savedRun.employeeCount
+      ? { ...savedRun, employeeCount: payRunEmployeeIds(savedRun).length } : savedRun
     const allCalculated = !!payrollProgress?.total && payrollProgress.completed.length === payrollProgress.total
     const approvedSummary = !!run && ['Approved', 'Paid', 'Partially Paid'].includes(run.status)
     const showEmployeePicker = inputsStatus === 'loaded' && readyEmployeeIds.length > 0 && !allCalculated
@@ -990,7 +1036,7 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
     const journey = buildRegularRunJourney({ run, diagnostics: run ? diagnostics : null, clientId,
       policySelected: !!selectedPolicyBatch, includedCount, attendanceReady: savedAttendanceReady, attendanceIssues, attendanceBlockers, inputsStatus, allCalculated,
       adjustmentCount: includedRegularAdjustments.length, workingDays: derivedWorkingDays, policyName: selectedPolicyLabel })
-    const blockedStep = run?.status === 'Draft' && journey.steps.find(step => step.blockers?.length)
+    const blockedStep = (run?.status === 'Draft' || run?.status === 'Failed') && journey.steps.find(step => step.blockers?.length)
     const periodLabel = /^\d{4}-\d{2}$/.test(period) ? new Date(`${period}-01T12:00:00`).toLocaleDateString('en-IN', { month: 'long', year: 'numeric' }) : period
     const processingPermitted = !!session?.user.isActive && session.user.clientId == null && !!session.user.roles.includes('super_admin') && !!session.user.permissions.includes('payroll.run')
     const canRun = !!session?.user.isActive && !!session.user.permissions.includes('payroll.run')
@@ -1105,8 +1151,10 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
       {locationReadError && <Alert type="error" showIcon message={locationReadError} action={<Button onClick={() => setLocationReload(value => value + 1)}>Retry employees</Button>} />}
       {currentAttendanceRead?.error && <Alert type="error" showIcon message={currentAttendanceRead.error} action={<Button onClick={() => setAttendanceReload(value => value + 1)}>Retry attendance</Button>} />}
       <div className="regular-workspace-content" ref={regularContent}>
-        {regularView === 'Run payroll' && (openingAttendanceDraft ? <p role="status">Opening saved draft #{openingAttendanceDraft.id}…</p> :
-        <RegularRunJourney title={`${periodLabel} payroll`} preparation={!run} subtitle={previouslySaved ? `Previously saved · ${run!.employeeCount} employees · Run #${run!.id}` : journey.subtitle}
+        {regularView === 'Run payroll' && (openingAttendanceDraft ? <p role="status">{openingAttendanceDraft.unavailable
+          ? <>Could not open payroll #{openingAttendanceDraft.id}. <Button onClick={() => setAttendanceDraftRead(null)}>Try again</Button></>
+          : `Opening saved ${openingAttendanceDraft.failedRun ? 'payroll' : 'draft'} #${openingAttendanceDraft.id}…`}</p> :
+        <RegularRunJourney title={`${periodLabel} payroll`} preparation={!run} subtitle={previouslySaved ? `Previously saved · ${run!.employeeCount} employee${run!.employeeCount === 1 ? '' : 's'} · Run #${run!.id}` : journey.subtitle}
           status={journey.status} statusLabel={previouslySaved ? `Saved payroll · ${run!.status}` : journey.title} steps={checklistSteps}
           resumeAt={run && blockedStep ? { runId: run.id, stepId: blockedStep.id } : undefined}
           savedActions={savedActions} action={primaryAction && <>{primaryAction}{bonusControl}</>}

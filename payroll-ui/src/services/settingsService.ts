@@ -246,11 +246,12 @@ export const saveScheduledJob = (job: ScheduledJob) => postJson<ScheduledJob, Sc
 export const setScheduledJobEnabled = (id: number, isEnabled: boolean) => postJson(`/api/scheduled-jobs/${id}/enabled?isEnabled=${isEnabled}`, {}, null as ScheduledJob | null)
 export const runScheduledJobNow = (id: number) => postJson(`/api/scheduled-jobs/${id}/run-now`, {}, null as ScheduledJobRun | null)
 export const saveClient = (client: Client, options: ApiOptions = {}) => postJson('/api/clients', client, { id: client.id }, options)
-export type ClientCleanupPreview = { clientId: number; clientName: string; clientCode: string; records: { table: string; count: number }[]; reviewRequired: { table: string; count: number }[]; version: string }
+export type ClientCleanupGroup = { table: string; count: number; requires?: string[] | null }
+export type ClientCleanupPreview = { clientId: number; clientName: string; clientCode: string; records: ClientCleanupGroup[]; reviewRequired: ClientCleanupGroup[]; version: string }
 export const getClientCleanupPreview = (clientId: number, signal?: AbortSignal) =>
-  getJsonResult<ClientCleanupPreview | null>(`/api/clients/${clientId}/cleanup-preview`, null, { toast: false, signal })
-export const applyClientCleanup = (clientId: number, request: { confirmation: string; version: string; deleteClient: boolean }) =>
-  postJson<typeof request, { success: boolean } | null>(`/api/clients/${clientId}/cleanup`, request, null, { toast: false })
+  getJsonResult<ClientCleanupPreview | null>(`/api/clients/${clientId}/cleanup-preview`, null, { toast: false, signal, cache: 'no-store', loader: false })
+export const applyClientCleanup = (clientId: number, version: string, table?: string) =>
+  postJson<object, { success: boolean } | null>(`/api/clients/${clientId}/cleanup`, { clientId, version, deleteClient: table === undefined, table }, null, { toast: false, loader: false })
 export const downloadClientImportTemplate = () => getBlob('/api/clients/import-template')
 export const startClientImport = (file: File) => {
   const body = new FormData()

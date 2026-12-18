@@ -17,6 +17,7 @@ const notifications = [], successes = [], events = [], scopes = []
 const api = load('services/apiClient', {
   '../components/ToastProvider': { toast: { error: value => notifications.push(value), success: value => successes.push(value) } },
   './apiBaseUrl': { resolveRuntimeApiBase: () => 'https://synthetic.invalid' },
+  './browserSession': { ensureBrowserSession: async () => 'synthetic-session' },
   './recruitmentDeleteFeedback': { recruitmentDeleteActions: () => [] },
   './clientRequestScope': { activeClientHeader: () => '55', beginClientScopedWrite: () => () => {}, configureClientRequestScope: value => scopes.push(value) },
   '../utils/httpErrorMessage': load('utils/httpErrorMessage'),
@@ -53,6 +54,28 @@ test('an existing salary template edit sends the opened and edited formulas to i
     assert.deepEqual(Object.keys(body).sort(), ['expected', 'template'])
     assert.equal(body.expected.lines[0].formula, 'BASIC * 5%')
     assert.equal(body.template.lines[0].formula, '(BASIC + DA) * 5%')
+  } finally { restore() }
+})
+
+test('regular payroll forwards a retained failed run ID only from a structured 409 response', async () => {
+  const restore = browser()
+  const { createPayRun } = load('services/payrollService', {
+    './apiClient': api, './clientRequestScope': {}, '../utils/payrollAdjustmentIdentity': {},
+  }, source => source.replaceAll('import.meta.env', '({})'))
+  const error = 'Existing payroll run 132 (Failed) is retained.'
+  const blocked = { error, existingPayRunId: 132, status: 'Failed' }
+  try {
+    for (const [status, data, expected, runType = 'Regular'] of [
+      [409, blocked, 132], [409, { error }], [409, { ...blocked, status: 'Approved' }],
+      [409, { ...blocked, existingPayRunId: -1 }], [400, blocked], [409, blocked, undefined, 'Off Cycle'],
+    ]) {
+      notifications.length = 0
+      globalThis.fetch = async () => Response.json(data, { status })
+      const result = await createPayRun({ runType, clientId: 71, payPeriod: '2026-11', includedEmployeeIds: [101] })
+      assert.equal(result.existingPayRunId, expected)
+      assert.equal(result.error, error)
+      assert.deepEqual(notifications, expected ? [] : [error])
+    }
   } finally { restore() }
 })
 
@@ -102,6 +125,7 @@ test('received responses preserve exact validation, access handling, and safe co
     globalThis.fetch = async () => new Response(JSON.stringify({ error: 'Outside your permitted scope.' }), { status: 403 })
     assert.equal((await api.postJson('/api/recruitment/requisitions', {}, null)).error, 'Outside your permitted scope.')
     assert.ok(events.includes('payroll:client-access-refresh'))
+    sessionStorage.getItem = key => key === 'payroll.auth.token' ? 'synthetic-token' : null
     globalThis.fetch = async () => new Response(JSON.stringify({ error: 'Authentication is required.' }), { status: 401 })
     await api.postJson('/api/recruitment/requisitions', {}, null)
     assert.deepEqual(scopes, [null]); assert.ok(events.includes('payroll:unauthorized'))

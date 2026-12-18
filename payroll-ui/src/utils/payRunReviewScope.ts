@@ -31,7 +31,12 @@ export function matchesPayRunReviewScope(run: ReviewRun, scope: ReviewScope): bo
 export function matchesAttendanceReturnDraft(run: PayRun, route: AttendancePayrollReturn, scope: ReviewScope): boolean {
   if (route.step !== 'run' || !route.employeeIds.length || run.status !== 'Draft' || run.clientId !== route.clientId || run.payPeriod !== route.period
     || !matchesPayRunReviewScope(run, scope)) return false
-  let savedIds: unknown = run.employees?.length ? run.employees.map(row => row.employeeId) : undefined
+  return matchesPayRunEmployees(run, route.employeeIds)
+}
+
+// Failed calculations can have no saved rows, or only a partial set of results.
+export function payRunEmployeeIds(run: PayRun): number[] {
+  let savedIds: unknown = run.status !== 'Failed' && run.employees?.length ? run.employees.map(row => row.employeeId) : undefined
   if (!savedIds) {
     try {
       const request: unknown = JSON.parse(run.requestJson || '{}')
@@ -39,9 +44,13 @@ export function matchesAttendanceReturnDraft(run: PayRun, route: AttendancePayro
         if ('includedEmployeeIds' in request) savedIds = request.includedEmployeeIds
         else if ('IncludedEmployeeIds' in request) savedIds = request.IncludedEmployeeIds
       }
-    } catch { return false }
+    } catch { return [] }
   }
-  if (!Array.isArray(savedIds) || savedIds.length !== route.employeeIds.length) return false
-  const ids = new Set(savedIds)
-  return ids.size === route.employeeIds.length && route.employeeIds.every(id => ids.has(id))
+  if (savedIds == null && run.status === 'Failed') savedIds = run.employees?.map(row => row.employeeId)
+  return Array.isArray(savedIds) && savedIds.every(id => Number.isSafeInteger(id) && id > 0) && new Set(savedIds).size === savedIds.length ? savedIds : []
+}
+
+export function matchesPayRunEmployees(run: PayRun, employeeIds: number[]): boolean {
+  const ids = new Set(payRunEmployeeIds(run))
+  return ids.size > 0 && ids.size === employeeIds.length && employeeIds.every(id => ids.has(id))
 }

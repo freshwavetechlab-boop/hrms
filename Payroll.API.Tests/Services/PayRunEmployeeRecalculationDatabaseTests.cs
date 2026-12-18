@@ -109,14 +109,40 @@ UPDATE attendance_groups SET shift_id=LAST_INSERT_ID() WHERE id=97972;
         var disabled = await F.Runs.SimulateEmployeeAsync(request, default);
         Assert.Equal(0, Assert.Single(disabled.Lines, line => line.Code == "RECALC_EXTRA").Earned);
         await attendance.SaveMonthlyOvertimeAsync(new(Client, month, true, null, null, null));
-        var run = await F.Runs.CreateAsync(new() { ClientId = Client, PayPeriod = month, PayDate = new(2026, 11, 1),
-            TotalWorkingDays = 31, AttendanceGroupId = Client, IncludedEmployeeIds = [Two] }, "Synthetic overtime test");
-        Assert.Equal("Draft", run?.Status);
+        var run = await F.Runs.QueueAsync(new() { ClientId = Client, PayPeriod = month, PayDate = new(2026, 11, 1),
+            TotalWorkingDays = 31, AttendanceGroupId = Client, IncludedEmployeeIds = [Two] }, "Synthetic overtime test", processLocally: true);
+        Assert.True(run?.Status == "Draft", run?.ProcessingError);
         Assert.Equal(simulation.Net, Assert.Single(run!.Employees).NetPay);
         var preview = await F.Runs.PreviewEmployeeRecalculationAsync(run.Id, Two);
         Assert.True(preview!.CanApply, string.Join(" | ", preview.Blockers));
         Assert.Equal(simulation.Net, preview.After!.Net);
         await Assert.ThrowsAsync<InvalidOperationException>(() => attendance.SaveMonthlyOvertimeAsync(new(Client, month, null, Two, null, 2.5m)));
+    }
+
+    [IsolatedFact]
+    public async Task LocalRegularRunRetriesOnlyTheOriginalFailedSelection()
+    {
+        await using var db = await F.OpenAsync();
+        await db.ExecuteAsync("""
+DELETE FROM attendance_group_employees WHERE employee_id IN(9797201,9797202);
+UPDATE salarystructurelines SET CalculationType='Formula', Formula='UNKNOWN_SHIFT_HOURS' WHERE StructureId=9797200;
+""");
+        var request = new CreatePayRunRequest { ClientId = Client, PayPeriod = "2026-10", PayDate = new(2026, 11, 1),
+            TotalWorkingDays = 30, AttendancePolicyBatchId = DefaultPayrollAttendanceScope.Key(Client), IncludedEmployeeIds = [Two] };
+        var failed = (await F.Runs.QueueAsync(request, "Local API", processLocally: true))!;
+        Assert.Equal("Failed", failed.Status);
+        Assert.Contains("UNKNOWN_SHIFT_HOURS", failed.ProcessingError);
+        var again = (await F.Runs.RetryFailedAsync(failed.Id, Client, "Local API", processLocally: true))!;
+        Assert.Equal("Failed", again.Status);
+        Assert.Equal(failed.Id, again.Id);
+        await db.ExecuteAsync("UPDATE salarystructurelines SET CalculationType='Manual / Variable', Formula='' WHERE StructureId=9797200");
+        var draft = (await F.Runs.RetryFailedAsync(failed.Id, Client, "Local API", processLocally: true))!;
+        Assert.True(draft.Status == "Draft", draft.ProcessingError);
+        Assert.Equal(failed.Id, draft.Id);
+        Assert.Equal(failed.RequestJson, draft.RequestJson);
+        Assert.Equal(Two, Assert.Single(draft.Employees).EmployeeId);
+        Assert.Equal(1, await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM payruns WHERE ClientId=97972"));
+        Assert.Equal(0, await F.Runs.ProcessQueuedAsync());
     }
 
     [IsolatedFact]

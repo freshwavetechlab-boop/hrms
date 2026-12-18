@@ -376,7 +376,7 @@ test('excluding an employee queues the remaining selection with the automatic ca
 test('monthly formula bonus remains off in a new period and queues with the selected employee only when opted in', async () => {
   const bonus = { id: 1791277117578, name: 'Performance Bonus' }
   const h = mount({ bonusOptions: [bonus] }); await flush(h)
-  const bonusToggle = () => h.one(props => typeof props.checked === 'boolean' && /Apply.*Performance Bonus.*this month/.test(text(props.children)))
+  const bonusToggle = () => h.one(props => typeof props.checked === 'boolean' && /Apply Statutory Bonus this month/.test(text(props.children)))
   assert.equal(bonusToggle().checked, false)
   bonusToggle().onChange({ target: { checked: true } }); h.render(); await flush(h)
   assert.equal(h.creates.length, 0)
@@ -674,6 +674,94 @@ test('unauthorized and busy states cannot change the payroll selection or create
   assert.deepEqual(h.picker().includedIds, [1])
   assert.equal(h.creates.length, 1)
   assert.deepEqual(h.forbiddenWrites, [])
+})
+
+const formulaFailure = 'EXTRA_DUTY: reference SHIFT_HOURS is not in this salary template.'
+const failedAttempt = (ids, extra = {}) => savedRun(132, ids, {
+  status: 'Failed', processingError: formulaFailure, employeeCount: 0, employees: [], netPay: 0, payrollCost: 0, ...extra,
+})
+const assertRestoredFailure = (h, count) => {
+  const journey = h.journey()
+  assert.equal(journey.preparation, false)
+  assert.equal(journey.status, 'blocked')
+  assert.deepEqual(journey.resumeAt, { runId: 132, stepId: 'calculation' })
+  assert.ok(text(journey.notice).includes(formulaFailure))
+  assert.equal(journey.metrics.find(row => row.kind === 'employees').value, String(count))
+  assert.equal(h.action(), undefined)
+  assert.deepEqual(h.retries, [])
+  assert.deepEqual(h.forbiddenWrites, [])
+}
+
+test('refresh from Attendance restores the failed Default Policy request with 16 selected and zero saved payroll rows', async () => {
+  const ids = Array.from({ length: 16 }, (_, index) => 100 + index)
+  const failed = failedAttempt(ids, {
+    clientId: 71, payPeriod: '2026-11', attendancePolicyBatchId: 'default:71',
+    requestJson: JSON.stringify({ AttendancePolicyBatchId: 'default:71', AttendanceGroupIds: [], IncludedEmployeeIds: ids }),
+  })
+  const h = mount({
+    searchParams: 'source=attendance-review&clientId=71&period=2026-11&policyBatchId=default%3A71&groupIds=&step=run&employeeIds=' + [...ids].reverse().join(','),
+    runs: [failed],
+    workspaceResult: (_, data) => {
+      data.clients.push({ id: 71, name: 'Synthetic client', isActive: true })
+      data.employees.push(...ids.map(id => employee(id, 71, 10)))
+      return { ok: true, data }
+    },
+  })
+  await flush(h)
+  assert.deepEqual(h.detailRequests.map(request => request.id), [132])
+  assert.ok(!h.action() || h.action().disabled, 'no new request while the failed run loads')
+  h.detailRequests[0].resolve(failed); await flush(h)
+  assertRestoredFailure(h, 16)
+  assert.deepEqual(new Set(h.picker().includedIds), new Set(ids))
+  assert.deepEqual(h.creates, [])
+  assert.deepEqual(h.locationReads.at(-1), { clientId: 71, month: '2026-11', policyBatchId: 'default:71', groupIds: [] })
+  h.nav('Review & correct').onClick(); await flush(h)
+  h.retry().onClick(); await flush(h)
+  assert.deepEqual(h.retries.map(row => row.args), [[132]])
+  assert.deepEqual(h.creates, [])
+  h.unmount()
+})
+
+test('refresh restores the one failed employee, including when Attendance linked a wider roster with only one ready', async () => {
+  const failed = failedAttempt([2])
+  for (const options of [{}, {
+    searchParams: 'source=attendance-review&clientId=7&period=2026-10&policyBatchId=P1&groupIds=11&step=run&employeeIds=1,2',
+    missingAttendance: [1],
+  }]) {
+    const h = mount({ ...options, runs: [failed] })
+    await flush(h)
+    assert.deepEqual(h.detailRequests.map(request => request.id), [132])
+    assert.ok(!h.action() || h.action().disabled)
+    h.detailRequests[0].resolve(failed); await flush(h)
+    assertRestoredFailure(h, 1)
+    assert.deepEqual(h.picker().includedIds, [2])
+    assert.deepEqual(h.creates, [])
+    h.unmount()
+  }
+})
+
+test('a retained-run conflict opens the saved failure only for the requested employees and policy', async () => {
+  for (const [failed, matches] of [
+    [failedAttempt([2]), true], [failedAttempt([1]), false], [failedAttempt([2], { attendancePolicyBatchId: 'P2' }), false],
+  ]) {
+    const h = mount(); await flush(h)
+    h.picker().onChange([2]); await flush(h)
+    h.action().onClick(); await flush(h)
+    h.creates[0].resolve({ ok: false, data: null, status: 409, existingPayRunId: 132, error: 'Existing payroll run 132 (Failed) is retained.' })
+    await flush(h)
+    assert.deepEqual(h.detailRequests.map(request => request.id), [132])
+    h.detailRequests[0].resolve(failed); await flush(h)
+    if (matches) assertRestoredFailure(h, 1)
+    else {
+      assert.equal(h.journey().preparation, true)
+      assert.ok(!h.text().includes(formulaFailure))
+    }
+    assert.deepEqual(h.picker().includedIds, [2])
+    assert.equal(h.creates.length, 1)
+    assert.deepEqual(h.retries, [])
+    assert.deepEqual(h.forbiddenWrites, [])
+    h.unmount()
+  }
 })
 
 async function openFailedReview(options = {}) {

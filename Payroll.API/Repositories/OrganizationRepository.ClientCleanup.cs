@@ -7,14 +7,14 @@ using Payroll.API.Models;
 
 namespace Payroll.API.Repositories;
 
-public sealed record ClientCleanupCount(string Table, long Count);
+public sealed record ClientCleanupCount(string Table, long Count, string[]? Requires = null);
 public sealed record ClientCleanupPreview(int ClientId, string ClientName, string ClientCode,
     IReadOnlyList<ClientCleanupCount> Records, IReadOnlyList<ClientCleanupCount> ReviewRequired, string Version);
-public sealed record ClientCleanupRequest(string Confirmation, string Version, bool DeleteClient);
+public sealed record ClientCleanupRequest(int ClientId, string Version, bool DeleteClient, string? Table = null);
 
 public partial class OrganizationRepository
 {
-    // Dependents come first. Only tables with reviewed ownership are eligible for removal.
+    // Only tables with reviewed ownership are eligible for removal.
     private static readonly (string Table, string Column, string Scope)[] ClientCleanupTables =
     [
         ("payrunemployeelines", "PayRunId", "run"),
@@ -91,8 +91,8 @@ public partial class OrganizationRepository
 
     public async Task<bool> ApplyClientCleanupAsync(int clientId, ClientCleanupRequest request)
     {
-        if (!string.Equals(request.Confirmation, FormattableString.Invariant($"DELETE {clientId}"), StringComparison.Ordinal))
-            throw new InvalidOperationException("Enter the delete confirmation for this client ID.");
+        if (clientId <= 0 || request.ClientId != clientId || (request.DeleteClient ? request.Table is not null : string.IsNullOrWhiteSpace(request.Table)))
+            throw new InvalidOperationException("Confirm one record group or the empty client from the current review.");
         await using var db = CreateConnection();
         await db.OpenAsync();
         await using var tx = await db.BeginTransactionAsync(IsolationLevel.Serializable);
@@ -108,11 +108,17 @@ public partial class OrganizationRepository
             await db.ExecuteAsync("DELETE FROM clients WHERE Id=@clientId", new { clientId }, tx);
         else
         {
-            foreach (var statement in statements)
-                await db.ExecuteAsync($"DELETE FROM {CleanupIdentifier(statement.Table)} WHERE {statement.Predicate}", new { clientId }, tx);
+            var statement = statements.SingleOrDefault(row => row.Table == request.Table)
+                ?? throw new InvalidOperationException("This record group is not in the current review.");
+            var group = preview.Records.Single(row => row.Table == statement.Table);
+            if (group.Requires is { Length: > 0 })
+                throw new InvalidOperationException($"Delete {string.Join(", ", group.Requires)} first.");
+            var deleted = await db.ExecuteAsync($"DELETE FROM {CleanupIdentifier(statement.Table)} WHERE {statement.Predicate}", new { clientId }, tx);
             var remaining = (await ReadClientCleanupAsync(db, tx, client)).Preview;
-            if (remaining.Records.Count + remaining.ReviewRequired.Count > 0)
-                throw new InvalidOperationException("Some linked records could not be cleared. The cleanup was rolled back.");
+            if (deleted != group.Count || remaining.ReviewRequired.Count > 0 ||
+                !remaining.Records.Select(r => (r.Table, r.Count)).SequenceEqual(
+                    preview.Records.Where(r => r.Table != group.Table).Select(r => (r.Table, r.Count))))
+                throw new InvalidOperationException("Other linked records would change. The deletion was rolled back.");
         }
         await tx.CommitAsync();
         return true;
@@ -136,6 +142,12 @@ public partial class OrganizationRepository
             .ToDictionary(row => row.Table, StringComparer.OrdinalIgnoreCase);
 
         var blockers = new List<ClientCleanupQuery>();
+        // The ownership predicates also describe links that have no database foreign key.
+        // A parent must stay visible until all its children have been reviewed and removed.
+        var links = new List<(string Parent, string Child, string Predicate)>();
+        foreach (var row in ClientCleanupTables)
+            if (allowed.TryGetValue(row.Table, out var child) && ParentTable(row.Scope) is { } parent)
+                links.Add((parent, row.Table, child.Predicate));
         foreach (var table in columns)
         {
             var scopes = table.Select(column => (column.ColumnName, Scope: CleanupColumnScope(column.ColumnName)))
@@ -144,6 +156,10 @@ public partial class OrganizationRepository
             var matches = string.Join(" OR ", scopes.Select(column => ClientCleanupPredicate(column.ColumnName, column.Scope!)));
             var outside = allowed.TryGetValue(table.Key, out var listed) ? $" AND NOT COALESCE(({listed.Predicate}), FALSE)" : "";
             blockers.Add(new(table.Key, $"({matches}){outside}"));
+            if (listed is not null)
+                foreach (var column in scopes)
+                    if (ParentTable(column.Scope!) is { } parent)
+                        links.Add((parent, listed.Table, ClientCleanupPredicate(column.ColumnName, column.Scope!)));
         }
 
         var references = (await db.QueryAsync<ClientCleanupReference>("""
@@ -157,30 +173,43 @@ public partial class OrganizationRepository
             if (!tracked.TryGetValue(link.Key.ReferencedTableName, out var parent)) continue;
             var relation = string.Join(" AND ", link.Select(row => $"parent.{CleanupIdentifier(row.ReferencedColumnName)}={CleanupIdentifier(link.Key.TableName)}.{CleanupIdentifier(row.ColumnName)}"));
             var outside = allowed.TryGetValue(link.Key.TableName, out var child) ? $" AND NOT COALESCE(({child.Predicate}), FALSE)" : "";
-            blockers.Add(new(link.Key.TableName, $"EXISTS(SELECT 1 FROM {CleanupIdentifier(parent.Table)} parent WHERE {relation} AND ({parent.Predicate})){outside}"));
+            var match = $"EXISTS(SELECT 1 FROM {CleanupIdentifier(parent.Table)} parent WHERE {relation} AND ({parent.Predicate}))";
+            blockers.Add(new(link.Key.TableName, match + outside));
+            if (child is not null) links.Add((parent.Table, child.Table, match));
         }
         if (columns.Contains("payruns"))
             blockers.Add(new("payruns", "ClientId=@clientId AND Status IN ('Queued','Processing','AwaitingProcessing')"));
 
         var records = await Counts(allowed.Values);
+        var tablesWithRecords = records.Select(row => row.Table).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var dependencies = links.Distinct().Where(link => link.Parent != link.Child
+            && tablesWithRecords.Contains(link.Parent) && tablesWithRecords.Contains(link.Child)).ToArray();
+        if (dependencies.Length > 0)
+        {
+            var sql = string.Join(" UNION ALL ", dependencies.Select((link, i) =>
+                $"SELECT {i} WHERE EXISTS(SELECT 1 FROM {CleanupIdentifier(link.Child)} WHERE ({allowed[link.Child].Predicate}) AND ({link.Predicate}))"));
+            var required = (await db.QueryAsync<int>(sql, new { clientId }, tx))
+                .Select(i => dependencies[i]).ToLookup(link => link.Parent, link => link.Child, StringComparer.OrdinalIgnoreCase);
+            records = records.Select(row => row with { Requires = required[row.Table].Distinct().Order(StringComparer.Ordinal).ToArray() }).ToArray();
+        }
         var reviewRequired = await Counts(blockers.GroupBy(row => row.Table, StringComparer.OrdinalIgnoreCase)
             .Select(rows => new ClientCleanupQuery(rows.Key, string.Join(" OR ", rows.Select(row => $"({row.Predicate})")))));
         var versionData = System.Text.Json.JsonSerializer.Serialize(new { client.Id, client.Code, client.Name, records, reviewRequired });
         var version = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(versionData)));
-        var tablesWithRecords = records.Select(row => row.Table).ToHashSet(StringComparer.OrdinalIgnoreCase);
         return (new(client.Id, client.Name, client.Code, records, reviewRequired, version),
             allowed.Values.Where(row => tablesWithRecords.Contains(row.Table)).ToArray());
 
-        bool ScopeExists(string scope) => scope switch
+        bool ScopeExists(string scope) => ParentTable(scope) is not { } parent || columns.Contains(parent);
+        static string? ParentTable(string scope) => scope switch
         {
-            "employee" => columns.Contains("employees"),
-            "run" => columns.Contains("payruns"),
-            "payrun-employee" => columns.Contains("payrunemployees"),
-            "location" => columns.Contains("worklocations"),
-            "attendance-job" => columns.Contains("attendance_batch_jobs"),
-            "tax-input" => columns.Contains("employee_payroll_tax_inputs"),
-            "incoming-mail" or "incoming-link" => columns.Contains("notification_incoming_mail"),
-            _ => true
+            "employee" => "employees",
+            "run" => "payruns",
+            "payrun-employee" => "payrunemployees",
+            "location" => "worklocations",
+            "attendance-job" => "attendance_batch_jobs",
+            "tax-input" => "employee_payroll_tax_inputs",
+            "incoming-mail" or "incoming-link" => "notification_incoming_mail",
+            _ => null
         };
 
         async Task<ClientCleanupCount[]> Counts(IEnumerable<ClientCleanupQuery> queries)

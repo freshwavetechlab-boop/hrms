@@ -13,7 +13,7 @@ export const api = resolveRuntimeApiBase(
 )
 
 type ToastMode = boolean | 'error-only'
-export type ApiOptions = RequestInit & { timeoutMs?: number; timeoutMessage?: string; toast?: ToastMode; successMessage?: string; loader?: boolean }
+export type ApiOptions = RequestInit & { timeoutMs?: number; timeoutMessage?: string; toast?: ToastMode; successMessage?: string; loader?: boolean; handleConflict?: (body: unknown) => boolean }
 export type ApiResult<TResult> = { ok: boolean; data: TResult; error: string; status: number; requestId?: string }
 type LoadingListener = (activeRequests: number) => void
 
@@ -219,9 +219,10 @@ async function mutateJson<TResult>(path: string, options: ApiOptions, fallback: 
   try {
     response = await apiRequest(path, options)
     requestId = serverRequestId(name => response?.headers?.get(name))
+    const handled = response.status === 409 && options.handleConflict?.(await response.clone().json().catch(() => null))
     const error = response.ok ? '' : await readError(response)
     const data = response.ok ? await readJson<TResult>(response, fallback) : fallback
-    notifyMutation(path, options.method, response.ok, error, options)
+    if (!handled) notifyMutation(path, options.method, response.ok, error, options)
     return { ok: response.ok, data, error, status: response.status, ...(requestId ? { requestId } : {}) }
   } catch (error) {
     const message = response ? unreadableApiResponse(response.status, true)

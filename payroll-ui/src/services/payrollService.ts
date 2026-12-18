@@ -70,7 +70,20 @@ export const getPayRun = (id: number, options?: ApiOptions) => getJson<PayRun | 
 export const getPayRunDiagnostics = (id: number) => getJson<PayRunDiagnostics | null>(`/api/pay-runs/${id}/diagnostics`, null)
 export type PayrollBonusOption = { id: number; name: string }
 export const getPayrollBonusOptions = (clientId: number) => getJson<PayrollBonusOption[]>(`/api/payroll/bonus-options?clientId=${clientId}`, [], { loader: false, toast: false })
-export const createPayRun = (body: { clientId: number; payPeriod: string; payDate: string; totalWorkingDays: number; runType?: string; runName?: string; reason?: string; attendanceGroupId?: number; attendanceGroupIds?: number[]; attendancePolicyBatchId?: string; attendanceGroupName?: string; excludedEmployeeIds?: number[]; includedEmployeeIds?: number[]; adjustmentIds?: number[]; bonusComponentId?: number }) => postJson<typeof body, PayRun | null>('/api/pay-runs', body, null, { timeoutMs: 180000 })
+export const createPayRun = async (body: { clientId: number; payPeriod: string; payDate: string; totalWorkingDays: number; runType?: string; runName?: string; reason?: string; attendanceGroupId?: number; attendanceGroupIds?: number[]; attendancePolicyBatchId?: string; attendanceGroupName?: string; excludedEmployeeIds?: number[]; includedEmployeeIds?: number[]; adjustmentIds?: number[]; bonusComponentId?: number }) => {
+  let existingPayRunId: number | undefined
+  const result = await postJson<typeof body, PayRun | null>('/api/pay-runs', body, null, {
+    timeoutMs: 180000,
+    handleConflict: body.runType !== 'Regular' ? undefined : payload => {
+      const conflict = payload as { existingPayRunId?: number; status?: string } | null
+      const id = conflict?.existingPayRunId
+      if (conflict?.status !== 'Failed' || !id || !Number.isSafeInteger(id) || id <= 0) return false
+      existingPayRunId = id
+      return true
+    },
+  })
+  return { ...result, existingPayRunId }
+}
 export type CreatePayRunRequest = Parameters<typeof createPayRun>[0] & { adjustmentSourceReviewAcknowledgement?: { expectedFingerprint: string; confirmed: true } }
 export const createSelectedPayRunDraft = (body: CreatePayRunRequest) => postJson<CreatePayRunRequest, PayRun | null>('/api/pay-runs/selected-draft', body, null, { timeoutMs: 180000, toast: false })
 export const retryPayRun = (id: number) => postEmpty<PayRun | null>(`/api/pay-runs/${id}/retry`, null, { timeoutMs: 180000, toast: false })

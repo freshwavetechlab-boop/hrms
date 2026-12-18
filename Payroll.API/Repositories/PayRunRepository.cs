@@ -250,11 +250,11 @@ SELECT * FROM payrunemployees WHERE PayRunId = @Id ORDER BY EmployeeName;", new 
         return diagnostics;
     }
 
-    public Task<PayRun?> QueueAsync(CreatePayRunRequest request, string performedBy = "System") =>
-        QueueCoreAsync(request, performedBy, null);
+    public Task<PayRun?> QueueAsync(CreatePayRunRequest request, string performedBy = "System", bool processLocally = false) =>
+        QueueCoreAsync(request, performedBy, null, processLocally);
 
     private async Task<PayRun?> QueueCoreAsync(CreatePayRunRequest request, string performedBy,
-        Func<MySqlConnection, MySqlTransaction, Task<List<int>>>? selectScheduledEmployees)
+        Func<MySqlConnection, MySqlTransaction, Task<List<int>>>? selectScheduledEmployees, bool processLocally = false)
     {
         await using var connection = CreateConnection();
         await connection.OpenAsync();
@@ -314,6 +314,8 @@ INSERT INTO payruns (ClientId, ClientName, PayPeriod, RunCode, AttendancePolicyB
 VALUES (@ClientId, @ClientName, @PayPeriod, @RunCode, @AttendancePolicyBatchId, @RunType, @RunName, @Reason, @PayDate, @TotalWorkingDays, 'Queued', @RequestJson, '');
 SELECT LAST_INSERT_ID();", new { request.ClientId, ClientName = client.Name, request.PayPeriod, RunCode = runCode, AttendancePolicyBatchId = request.AttendancePolicyBatchId, RunType = runType, RunName = runName, Reason = request.Reason.Trim(), PayDate = request.PayDate.ToDateTime(TimeOnly.MinValue), request.TotalWorkingDays, RequestJson = requestJson }, transaction);
         await WritePipelineStepLogsAsync(connection, transaction, payRunId, performedBy, []);
+        if (processLocally && runType == "Regular" && selectScheduledEmployees is null)
+            return await ProcessQueuedRunCoreAsync(payRunId, performedBy, null, transaction);
         await transaction.CommitAsync();
         return await GetAsync(payRunId);
     }
@@ -336,14 +338,16 @@ AND IS_FREE_LOCK(CONCAT('payroll:',MD5(DATABASE()),':',Id))=1", new { Minutes = 
     public Task<PayRun?> ProcessQueuedRunAsync(int payRunId, string performedBy = "Payroll worker") =>
         ProcessQueuedRunCoreAsync(payRunId, performedBy, null);
 
-    private async Task<PayRun?> ProcessQueuedRunCoreAsync(int payRunId, string performedBy, SelectedPayRunProcessingRequest? selected)
+    private async Task<PayRun?> ProcessQueuedRunCoreAsync(int payRunId, string performedBy, SelectedPayRunProcessingRequest? selected,
+        MySqlTransaction? localClaim = null, bool retryLockHeld = false)
     {
-        await using var connection = CreateConnection();
-        await connection.OpenAsync();
-        var lockName = await connection.ExecuteScalarAsync<string>("SELECT CONCAT('payroll:',MD5(DATABASE()),':',@Id)", new { Id = payRunId });
-        if (await connection.ExecuteScalarAsync<int?>("SELECT GET_LOCK(@Name,0)", new { Name = lockName }) != 1)
+        await using var workerConnection = localClaim is null ? CreateConnection() : null;
+        if (workerConnection is not null) await workerConnection.OpenAsync();
+        var connection = workerConnection ?? localClaim!.Connection!;
+        var lockName = retryLockHeld ? null : await connection.ExecuteScalarAsync<string>("SELECT CONCAT('payroll:',MD5(DATABASE()),':',@Id)", new { Id = payRunId }, localClaim);
+        if (!retryLockHeld && await connection.ExecuteScalarAsync<int?>("SELECT GET_LOCK(@Name,0)", new { Name = lockName }, localClaim) != 1)
         {
-            if (selected is not null) throw new SelectedPayRunConflictException("This exact run is already locked for processing. Refresh before retrying.");
+            if (selected is not null || localClaim is not null) throw new SelectedPayRunConflictException("This exact run is already locked for processing. Refresh before retrying.");
             return null;
         }
         try
@@ -362,13 +366,27 @@ AND IS_FREE_LOCK(CONCAT('payroll:',MD5(DATABASE()),':',Id))=1", new { Minutes = 
         }
         else
         {
-            var requestJson = await connection.ExecuteScalarAsync<string?>("SELECT CAST(RequestJson AS CHAR) FROM payruns WHERE Id=@PayRunId AND Status='Queued'", new { PayRunId = payRunId });
+            var requestJson = await connection.ExecuteScalarAsync<string?>("SELECT CAST(RequestJson AS CHAR) FROM payruns WHERE Id=@PayRunId AND Status='Queued'", new { PayRunId = payRunId }, localClaim);
             if (string.IsNullOrWhiteSpace(requestJson)) return null;
             request = JsonSerializer.Deserialize<CreatePayRunRequest>(requestJson, new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
             if (request is null) return null;
         }
         using var observation = engineMonitor?.Observe("payroll",new EngineActivityContext("Process queued payroll", "Pay run", payRunId.ToString(CultureInfo.InvariantCulture), ClientId: request.ClientId));
-        if (selected is null && await connection.ExecuteAsync("UPDATE payruns SET Status='Processing', ProcessingStartedAt=UTC_TIMESTAMP(), ProcessingCompletedAt=NULL, ProcessingError='' WHERE Id=@PayRunId AND Status='Queued'", new { PayRunId = payRunId }) != 1) return null;
+        // A rolled-back retry restores the previous failure and the retry proof.
+        // Remember only those pre-existing diagnostics, never any salary results.
+        var priorDiagnostics = retryLockHeld
+            ? await connection.QuerySingleAsync<(long Issue, long Step)>(@"SELECT
+                COALESCE((SELECT MAX(Id) FROM payroll_validation_issues WHERE PayRunId=@Id),0),
+                COALESCE((SELECT MAX(Id) FROM payrun_step_logs WHERE PayRunId=@Id),0)", new { Id = payRunId }, localClaim)
+            : default;
+        if (selected is null && await connection.ExecuteAsync("UPDATE payruns SET Status='Processing', ProcessingStartedAt=UTC_TIMESTAMP(), ProcessingCompletedAt=NULL, ProcessingError='' WHERE Id=@PayRunId AND Status='Queued'", new { PayRunId = payRunId }, localClaim) != 1) return null;
+        // Commit creation/retry and claim together. A worker on another server
+        // can never see this local request in the Queued state.
+        if (localClaim is not null)
+        {
+            await localClaim.CommitAsync();
+            localClaim = null;
+        }
         try
         {
             var processed = await ProcessExistingAsync(payRunId, request, performedBy, selected is not null);
@@ -377,12 +395,16 @@ AND IS_FREE_LOCK(CONCAT('payroll:',MD5(DATABASE()),':',Id))=1", new { Minutes = 
         }
         catch (Exception exception)
         {
-            var resolved = await ResolveProcessingExceptionAsync(connection, payRunId, performedBy, exception);
+            var resolved = await ResolveProcessingExceptionAsync(connection, payRunId, performedBy, exception, priorDiagnostics);
             if (observation is not null) observation.Succeeded = resolved.Status != "Failed";
             return resolved;
         }
         }
-        finally { await connection.ExecuteAsync("SELECT RELEASE_LOCK(@Name)", new { Name = lockName }); }
+        finally
+        {
+            if (lockName is not null)
+                await connection.ExecuteAsync("SELECT RELEASE_LOCK(@Name)", new { Name = lockName }, localClaim);
+        }
     }
 
     public async Task<PayRun?> CreateAsync(CreatePayRunRequest request, string performedBy = "System")

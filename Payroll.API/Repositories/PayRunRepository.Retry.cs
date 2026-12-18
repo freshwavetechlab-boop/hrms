@@ -86,7 +86,7 @@ public partial class PayRunRepository
         return new(run, true);
     }
 
-    public async Task<PayRun?> RetryFailedAsync(int id, int expectedClientId, string performedBy = "System")
+    public async Task<PayRun?> RetryFailedAsync(int id, int expectedClientId, string performedBy = "System", bool processLocally = false)
     {
         if (id <= 0 || expectedClientId <= 0) throw new PayRunRetryConflictException("Select the exact failed payroll run before retrying.");
         await using var db = CreateConnection(); await db.OpenAsync();
@@ -122,6 +122,8 @@ VALUES(@Id,0,@Step,UTC_TIMESTAMP(),UTC_TIMESTAMP(),@Proof,@Before,@After,@After,
                     new { Id = id, Step = FailedRetryStep, Proof = JsonSerializer.Serialize(proof),
                         Before = JsonSerializer.Serialize(new { Status = "Failed", run.ProcessingError, run.ProcessingStartedAt, run.ProcessingCompletedAt }),
                         After = JsonSerializer.Serialize(new { Status = "Queued", PayRunId = id }), Actor = performedBy, Machine = Environment.MachineName }, tx);
+                if (processLocally)
+                    return await ProcessQueuedRunCoreAsync(id, performedBy, null, tx, retryLockHeld: true);
             }
             transition.Run.Employees = (await db.QueryAsync<PayRunEmployee>("SELECT * FROM payrunemployees WHERE PayRunId=@Id ORDER BY EmployeeName", new { Id = id }, tx)).ToList();
             transition.Run.EmployeeCount = transition.Run.Employees.Count(employee => !employee.IsSkipped);

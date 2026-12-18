@@ -1383,24 +1383,25 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
           </Space>
       </PageHeaderPortal>}
       {clientsWorkspace()}
-      {clientDeleteTarget && <Modal open title={`Delete ${clientDeleteTarget.name}`} footer={null}
+      {clientDeleteTarget && <Modal open title={`Delete ${clientDeleteTarget.name}`} footer={null} width={550} centered
+        className="client-cleanup-overview"
         onCancel={() => setClientDeleteTarget(null)}>
-        <Space direction="vertical" style={{ width: '100%' }}>
-          <Tag>{clientDeleteTarget.code} · Client #{clientDeleteTarget.id}</Tag>
-          <p>Review the linked records before permanently deleting this client.</p>
-          {clientDeleteDependencies.map(link => <div key={link.label}>
+        <div className="cleanup-overview">
+          <div><Tag color="blue">{clientDeleteTarget.code}</Tag> Client ID #{clientDeleteTarget.id}</div>
+          {clientDeleteDependencies.map(link => <div className="cleanup-overview-row" key={link.label}>
             <Button type="link" href={`${link.path}?clientId=${clientDeleteTarget.id}`} target="_blank" rel="noopener">{link.label}</Button>
             <span>{link.detail}</span>
           </div>)}
-          {locations.filter(row => row.clientId === clientDeleteTarget.id && row.isActive).map(row => <Space key={row.id}>
+          {locations.filter(row => row.clientId === clientDeleteTarget.id && row.isActive).map(row => <div className="cleanup-overview-row" key={row.id}>
             <span>{row.name}</span>
             <Button size="small" danger onClick={() => void deleteLocation(row)}>Deactivate location</Button>
-          </Space>)}
-          {clientDeleteDependencies.length ? <Button onClick={() => void load()}>Refresh linked records</Button> : <span>No active links found.</span>}
+          </div>)}
           <ClientDataCleanup key={clientDeleteTarget.id} clientId={clientDeleteTarget.id}
-            onCleared={async () => { clearClientDirectoryCache(); await load(); notify('Linked client data removed.') }}
+            onCleared={async table => {
+              if (!table || table === 'employees' || table === 'worklocations') { clearClientDirectoryCache(); await load() }
+            }}
             onDeleted={async () => { clearClientDirectoryCache(); setClientDeleteTarget(null); await load(); notify('Client permanently deleted.') }} />
-        </Space>
+        </div>
       </Modal>}
       <input hidden type="file" ref={clientLogoInput} accept="image/png,image/jpeg,image/webp" onChange={event => {
         const row = clientLogoTarget.current

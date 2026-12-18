@@ -1,0 +1,64 @@
+.client-cleanup-overview .ant-modal-title { padding-inline-end: 28px; overflow-wrap: anywhere; }
+.client-cleanup-overview .ant-modal-body { max-height: 70dvh; overflow-y: auto; }
+.cleanup-overview, .cleanup-modal .ant-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.cleanup-overview-row, .cleanup-actions, .cleanup-context, .cleanup-confirm > div {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+}
+.cleanup-overview-row { border-bottom: 1px solid #edf0f6; padding-bottom: 8px; }
+.cleanup-overview-row .ant-btn-link { padding-inline: 0; font-weight: 600; }
+.cleanup-summary.ant-btn {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  gap: 14px;
+  height: auto;
+  padding: 14px;
+  background: #f5f8ff;
+  border-color: #d3dffa;
+  color: #174d90;
+  text-align: left;
+  white-space: normal;
+}
+.cleanup-summary > .anticon:first-child { font-size: 22px; }
+.cleanup-summary small, .cleanup-note, .cleanup-label small {
+  display: block;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #576680;
+  overflow-wrap: anywhere;
+}
+.cleanup-modal .ant-modal-body { max-height: 68dvh; overflow-y: auto; }
+.cleanup-context { padding: 10px 12px; background: #f5f8ff; color: #174d90; border-radius: 8px; }
+.cleanup-rows { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.cleanup-group { padding: 8px 4px; border-bottom: 1px solid #e8edf5; }
+.cleanup-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 14px; }
+.cleanup-label.ant-btn {
+  display: block;
+  white-space: normal;
+  text-align: left;
+  height: auto;
+  padding: 4px 6px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.cleanup-count { font-variant-numeric: tabular-nums; padding: 2px 9px; border-radius: 8px; background: #eef3fb; color: #274775; }
+.cleanup-group .cleanup-note { padding-inline: 7px; color: #865909; }
+.cleanup-confirm { padding: 12px; margin-top: 6px; background: #fff4f3; border: 1px solid #ffccc7; border-radius: 8px; color: #812422; }
+.cleanup-confirm > div { margin-top: 10px; justify-content: flex-end; }
+.cleanup-complete { color: #137653; padding-block: 8px; }
+@media (max-width: 520px) {
+  .cleanup-row { gap: 6px; }
+  .cleanup-count { padding-inline: 5px; }
+  .cleanup-label.ant-btn { padding-inline: 0; }
+  .cleanup-label small { font-size: 11px; }
+  .cleanup-summary.ant-btn { padding: 10px; gap: 9px; }
+}

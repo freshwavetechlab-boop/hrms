@@ -52,6 +52,21 @@ public class MonthlyOvertimeTests
     }
 
     [Fact]
+    public void ExtraDutyUsesBasicAndDaWithShiftHoursFromAttendance()
+    {
+        var request = Scenario(new(2.5m, 8));
+        var snapshot = request.Snapshot!;
+        snapshot.Components.Add(snapshot.Components[0] with { Id = "3", Code = "DA", Formula = "BASIC * 10%", Priority = 2 });
+        snapshot.Components[1] = snapshot.Components[1] with { Code = "EXTRA_DUTY", CalculationType = "Manual / Variable",
+            Formula = "", PayType = "Variable Pay", ProRata = false, Priority = 3 };
+        snapshot.Lines.Insert(1, new("3"));
+        snapshot.Lines[2] = new("2", Formula: "ROUND(((BASIC + DA) / PAYROLL_DAYS / SHIFT_HOURS) * OT_HOURS, 0)", CalculationType: "Formula");
+        var result = PayRunRepository.SimulateTemplate(request);
+        Assert.True(result.Complete, string.Join(" | ", result.Issues.Select(issue => issue.Message)));
+        Assert.Equal(275m, Assert.Single(result.Lines, line => line.Code == "EXTRA_DUTY").Earned);
+    }
+
+    [Fact]
     public void NoHoursProducesZeroWithoutEvaluatingTheShiftDivisor()
     {
         var result = PayRunRepository.SimulateTemplate(Scenario(null));

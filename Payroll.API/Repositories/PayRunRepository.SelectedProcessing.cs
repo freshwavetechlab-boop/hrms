@@ -49,8 +49,7 @@ AND r.Status IN ('Draft','Pending Approval','Approved','Partially Paid','Paid') 
             new { Id = id, ClientId = clientId, PayPeriod = payPeriod, Ids = ids }, transaction)).ToArray();
         var otherRuns = (await connection.QueryAsync<int>(@"SELECT Id FROM payruns WHERE Id<>@Id AND ClientId=@ClientId AND PayPeriod=@PayPeriod AND RunType='Regular' AND Status IN ('AwaitingProcessing','Queued','Processing')",
             new { Id = id, ClientId = clientId, PayPeriod = payPeriod }, transaction)).ToArray();
-        var evidence = await connection.ExecuteScalarAsync<long>(ProcessingResultEvidenceSql,
-            new { Id = id }, transaction);
+        var evidence = await ProcessingResultEvidenceAsync(connection, transaction, id);
         var adjustmentState = request is null || ids.Length==0 ? new SelectedAdjustmentState()
             : await ReadSelectedAdjustmentsAsync(connection,transaction,request,lockRows,true);
         return new SelectedRunState
