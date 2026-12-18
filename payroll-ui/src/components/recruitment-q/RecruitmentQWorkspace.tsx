@@ -175,7 +175,8 @@ export default function RecruitmentQWorkspace({ clientId, clients, clientLoad, c
         canIssueOffers: hasRecruitmentPermission(user, 'recruitment.offer.issue') }} />
   }
 
-  return <ConfigProvider theme={theme} getPopupContainer={trigger => trigger?.closest<HTMLElement>('.ant-modal, .ant-drawer-content') ?? popups.current ?? document.body}>
+  // Ant's outer modal ignores pointer events. Mount dropdowns inside its interactive content.
+  return <ConfigProvider theme={theme} getPopupContainer={trigger => trigger?.closest<HTMLElement>('.ant-modal-content, .ant-drawer-content') ?? popups.current ?? document.body}>
     <div className="recruitment-q" ref={scrollRegion}>
       <div className="recruitment-q-layout">
         <aside className="recruitment-q-sidebar recruitment-q-glass" aria-label="TalentFlow sidebar">
