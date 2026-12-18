@@ -125,6 +125,16 @@ test('nonblocking warnings remain review hints rather than new business blockers
   assert.equal(getStep(missingLog, 'salary').state, 'warning')
   assert.equal(getStep(missingLog, 'salary').completedWithWarnings, undefined)
 })
+test('missing employee data shows on the payroll scope step without holding up the run', () => {
+  const logs = Array.from({ length: 59 }, (_, i) => step(i + 1))
+  const issue = { stepName: 'Employee Master Validation', issueType: 'MissingPersonalData', employeeId: 93, message: 'Gender and date of birth are missing.', isBlocking: false }
+  const value = journey(input({ run: run('Draft'), diagnostics: diagnostics({ stepLogs: logs, validationIssues: [issue] }) }))
+  assert.equal(value.status, 'review')
+  assert.equal(value.blockers.length, 0)
+  assert.equal(getStep(value, 'scope').completedWithWarnings, true)
+  assert.match(getStep(value, 'scope').detail, /Missing gender or date of birth for 1 employee/)
+  assert.equal(getStep(value, 'lock').state, 'active')
+})
 test('the third salary checkpoint and fourth adjustments checkpoint reflect their own logs', () => {
   const logs = Array.from({ length: 59 }, (_, i) => step(i + 1, i === 2 ? { warning: 'Review the salary configuration.' } : {}))
   const confirmed = journey(input({ run: run('Approved'), diagnostics: diagnostics({ stepLogs: logs }) }))

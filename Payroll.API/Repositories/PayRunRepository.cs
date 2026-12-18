@@ -958,7 +958,7 @@ AND NOT EXISTS (
         var setup = ReadPayrollSetup(setupJson);
         employee.PfExcluded = EmployeePfCoverage.IsExcluded(employee.PersonalJson);
         if (employee.PfExcluded) employee.PfPolicyPeriod = null;
-        var salary = CalculateConfiguredSalary(employee, setup, totalWorkingDays, presentDays, payableDays, nativeTrace);
+        var salary = CalculateConfiguredSalary(employee, setup, payPeriod, totalWorkingDays, presentDays, payableDays, nativeTrace);
         var excludedStatutoryIds = ExcludedStatutoryIds(salary.Select(row => row.Component).ToArray(), employee.PersonalJson);
         var excludedTypes = setup.Components.Where(component => excludedStatutoryIds.Contains(component.Id))
             .Select(component => component.StatutoryType).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -1187,7 +1187,7 @@ AND NOT EXISTS (
         };
     }
 
-    private static List<CalculatedPayrollComponent> CalculateConfiguredSalary(PayRunSourceEmployee employee, PayrollSetupData setup, int payrollDays, decimal? presentDays, decimal payableDays, List<PayrollSimulationLine>? trace = null)
+    private static List<CalculatedPayrollComponent> CalculateConfiguredSalary(PayRunSourceEmployee employee, PayrollSetupData setup, string payPeriod, int payrollDays, decimal? presentDays, decimal payableDays, List<PayrollSimulationLine>? trace = null)
     {
         if (OvertimeIssue(employee, setup, employee.Overtime) is { } overtimeIssue)
             throw new InvalidOperationException(overtimeIssue);
@@ -1233,6 +1233,7 @@ AND NOT EXISTS (
                             && ReviewedPeriodProfessionalTax.CanReviewSourceZero(component.Category, component.StatutoryType)) != 1)
                         throw new InvalidOperationException("A reviewed source-zero PF/ESIC component is missing, duplicated or changed in the effective template.");
             ValidateRuntimePfMappings(setup.Components, structure, employee.PfPolicyPeriod);
+            var birthday = BirthdayEligibility(employee.PayrollDateOfBirth, payPeriod);
             var overrides = new Dictionary<string, decimal>();
             // Legacy employee salary maps contain calculated values as well as overrides. Compare sequential full-month values, not earned-period values.
             if (ReportedPeriodCalculationContext.IsReported(employee.NamedInputs))
@@ -1254,7 +1255,7 @@ AND NOT EXISTS (
             else CalculateStructureLines(setup.Components, structure, monthlyTarget, 30, 30, 30, employee.PfPolicyPeriod,
                 storedAmounts: salaryJson, inferredOverrides: overrides, namedInputs: employee.NamedInputs,
                 employeeCategory: employee.PayrollSkillCategory, excludePf: employee.PfExcluded, statutoryBonusId: setup.StatutoryBonusId, excludedStatutoryIds: excludedStatutoryIds,
-                esicPolicy: setup.Esic, esicCoveredEarlier: employee.EsicCoveredEarlier, deferEsicToMonthly: employee.DeferEsicToMonthly, overtime: employee.Overtime);
+                esicPolicy: setup.Esic, esicCoveredEarlier: employee.EsicCoveredEarlier, deferEsicToMonthly: employee.DeferEsicToMonthly, overtime: employee.Overtime, birthday: birthday);
             // Unknown presence has been explicitly proved irrelevant to every
             // effective expression above. This unused arithmetic operand is not
             // stored, exposed, or permitted to resolve a PRESENT_DAYS formula.
@@ -1265,7 +1266,7 @@ AND NOT EXISTS (
                 reviewedSourceZeroCodes: employee.ReviewedProfessionalTax is { Version: 2, SourceZeroStatutoryColumns: { } zeros } ? zeros.Keys.ToHashSet(StringComparer.Ordinal) : null, locationOperands: employee.LocationOperands,
                 locationFormulaIds: employee.LocationFormulas.Keys.ToHashSet(StringComparer.Ordinal), hardship: hardship,
                 employeeCategory: employee.PayrollSkillCategory, excludePf: employee.PfExcluded, statutoryBonusId: setup.StatutoryBonusId, excludedStatutoryIds: excludedStatutoryIds,
-                esicPolicy: setup.Esic, esicCoveredEarlier: employee.EsicCoveredEarlier, deferEsicToMonthly: employee.DeferEsicToMonthly, overtime: employee.Overtime);
+                esicPolicy: setup.Esic, esicCoveredEarlier: employee.EsicCoveredEarlier, deferEsicToMonthly: employee.DeferEsicToMonthly, overtime: employee.Overtime, birthday: birthday);
         }
         if (employee.PfPolicyPeriod is not null)
             throw new InvalidOperationException("The published PF policy requires its salary template and a positive monthly salary base.");
@@ -1365,7 +1366,7 @@ AND NOT EXISTS (
         || category == "Benefit" && (code is "EPF_ER" or "PF_ER");
 
     private static List<CalculatedPayrollComponent> CalculateStructureLines(List<PayrollComponent> components, SalaryStructureSetup structure, decimal monthlyTarget, int payrollDays, decimal presentDays, decimal payableDays, PfPolicyPeriod? pfPeriod = null, Dictionary<string, decimal>? overrides = null, Dictionary<string, decimal>? storedAmounts = null, Dictionary<string, decimal>? inferredOverrides = null, List<PayrollSimulationLine>? trace = null, bool reviewedExtraDutyUnits = false, decimal? reviewedProfessionalTax = null, NamedFormulaInputContext? namedInputs = null, IReadOnlySet<string>? reviewedSourceZeroCodes = null, IReadOnlyDictionary<string, decimal>? locationOperands = null, IReadOnlySet<string>? locationFormulaIds = null, HardshipRateSplit? hardship = null, string? employeeCategory = null, bool excludePf = false, string? statutoryBonusId = null, IReadOnlySet<string>? excludedStatutoryIds = null,
-        EsicPolicy? esicPolicy = null, bool esicCoveredEarlier = false, bool deferEsicToMonthly = false, PayrollOvertime? overtime = null)
+        EsicPolicy? esicPolicy = null, bool esicCoveredEarlier = false, bool deferEsicToMonthly = false, PayrollOvertime? overtime = null, decimal birthday = 0)
     {
         if (hardship is not null && !UsesHardshipFormula(components, structure)) hardship = null;
         if (excludePf) pfPeriod = null;
@@ -1380,6 +1381,7 @@ AND NOT EXISTS (
         var values = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
         values["OT_HOURS"] = overtime?.Hours ?? 0;
         values["SHIFT_HOURS"] = overtime?.ShiftHours ?? 0;
+        values[PayrollValueCatalogue.BirthdayMonth] = birthday;
         if (locationOperands is not null)
             foreach (var input in locationOperands)
             {
@@ -1415,7 +1417,8 @@ AND NOT EXISTS (
             excludedStatutoryIds, esicCoveredEarlier,
             component => ComponentFormula(structure.Lines.Single(line => line.ComponentId == component.Id), component));
 
-        var categoryBased = new HashSet<string>(StringComparer.Ordinal);
+        // Recompute employee and period formulas, including their dependents, even in legacy salary maps.
+        var dynamicLines = new HashSet<string>(StringComparer.Ordinal);
         var sorted = new List<SalaryStructureLine>();
         var visiting = new HashSet<string>();
         var visited = new HashSet<string>();
@@ -1444,15 +1447,16 @@ AND NOT EXISTS (
                     if (EmployeeSkillFormula.IsToken(token) && !componentById.Values.Any(c => c.Code.Equals(token, StringComparison.OrdinalIgnoreCase)) && namedInputs?.Values.ContainsKey(token) != true)
                     {
                         values.TryAdd(token, EmployeeSkillFormula.Value(token, employeeCategory));
-                        categoryBased.Add(component.Id);
+                        dynamicLines.Add(component.Id);
                         continue;
                     }
+                    if (token == PayrollValueCatalogue.BirthdayMonth) dynamicLines.Add(component.Id);
                     if (KnownFormulaTokens.Contains(token) || token == "GROSS_EARNED" || namedInputs?.Values.ContainsKey(token)==true || locationOperands?.ContainsKey(token)==true) continue;
                     var dependency = orderedLines.FirstOrDefault(other => other.component!.Code.Equals(token, StringComparison.OrdinalIgnoreCase) || other.component.Id == token)
                         ?? orderedLines.FirstOrDefault(other => other.component!.Code.Equals(BaseComponentToken(token), StringComparison.OrdinalIgnoreCase) || other.component.Id == BaseComponentToken(token));
                     if (dependency is null) throw new InvalidOperationException($"{component.Code}: reference {token} is not in this salary template.");
                     Visit(dependency.line);
-                    if (categoryBased.Contains(dependency.component!.Id)) categoryBased.Add(component.Id);
+                    if (dynamicLines.Contains(dependency.component!.Id)) dynamicLines.Add(component.Id);
                 }
             }
             visiting.Remove(line.ComponentId);
@@ -1530,7 +1534,7 @@ AND NOT EXISTS (
             if (reviewedProfessionalTax.HasValue && IsDeductionCategory(component.Category)
                 && ReviewedPeriodProfessionalTax.IsPt(component.Code, component.StatutoryType) && monthly > 0)
                 throw new InvalidOperationException("A positive configured PT rule cannot be hidden by a zero employee override or reviewed period amount.");
-            if (!forceZero && !policyEsic && !overtimeLine && dailyRate is null && storedAmounts is not null && !categoryBased.Contains(component.Id) && (storedAmounts.TryGetValue(component.Id, out var stored) || storedAmounts.TryGetValue(component.Code, out stored))
+            if (!forceZero && !policyEsic && !overtimeLine && dailyRate is null && storedAmounts is not null && !dynamicLines.Contains(component.Id) && (storedAmounts.TryGetValue(component.Id, out var stored) || storedAmounts.TryGetValue(component.Code, out stored))
                 && !IsCalculatedSalaryTotal(component.Code)
                 && ((Math.Abs(stored - monthly) > 0.009m && stored != Math.Round(monthly, 0, MidpointRounding.AwayFromZero))
                     || type == "Fixed Amount" && !decimal.TryParse(formula, NumberStyles.Number, CultureInfo.InvariantCulture, out _)))
@@ -1910,6 +1914,16 @@ SELECT LAST_INSERT_ID();", row, transaction);
                 issues.Add(Issue(payRunId, employee.Id, employee.EmployeeCode, "Employee", "Critical", "Employee Master Validation", "Employee code is missing.", true));
             if (string.IsNullOrWhiteSpace(employee.FirstName))
                 issues.Add(Issue(payRunId, employee.Id, employee.EmployeeCode, "Employee", "Critical", "Employee Master Validation", "Employee name is missing.", true));
+            var missingGender = string.IsNullOrWhiteSpace(employee.Gender);
+            var missingDob = employee.PayrollDateOfBirth is null;
+            if (missingGender || missingDob)
+            {
+                var message = missingGender && missingDob ? "Gender and date of birth are missing."
+                    : missingGender ? "Gender is missing." : "Date of birth is missing.";
+                var warning = Issue(payRunId, employee.Id, employee.EmployeeCode, "Employee", "Warning", "Employee Master Validation", message, false);
+                warning.IssueType = "MissingPersonalData";
+                issues.Add(warning);
+            }
             if (string.IsNullOrWhiteSpace(employee.Department))
                 issues.Add(Issue(payRunId, employee.Id, employee.EmployeeCode, "Employee", "Warning", "Employee Master Validation", "Department is missing; reporting and GL allocation may be incomplete.", false));
             if (employee.WorkLocationId <= 0)
@@ -2898,12 +2912,27 @@ LIMIT 1;", new { request.ClientId, GroupIds = groupIds }, transaction) ?? string
         public bool IsBulkSalaryInput { get; set; }
         public string ActionType { get; set; } = "";
     }
-    private sealed record EmployeePersonalPayrollRow(int EmployeeId, string State, string PanNumber, string UanNumber, string EsicNumber, decimal EsicEmployee, decimal PtLwfWorkmenComp, decimal Tds, decimal Recovery);
+    private sealed record EmployeePersonalPayrollRow(int EmployeeId, string State, string PanNumber, string UanNumber, string EsicNumber, decimal EsicEmployee, decimal PtLwfWorkmenComp, decimal Tds, decimal Recovery, string DateOfBirth);
+
+    private static DateOnly? ReadBirthDate(string? saved, string? personalJson)
+    {
+        var value = saved ?? FirstText(JsonValue(personalJson ?? "", "dob"), JsonValue(personalJson ?? "", "dateOfBirth"));
+        return EmployeeImportDate.TryNormalize(value, out var iso) && DateOnly.TryParseExact(iso, "yyyy-MM-dd",
+            CultureInfo.InvariantCulture, DateTimeStyles.None, out var birth) ? birth : null;
+    }
+
+    private static decimal BirthdayEligibility(DateOnly? birth, string payPeriod) =>
+        birth.HasValue && DateOnly.TryParseExact(payPeriod + "-01", "yyyy-MM-dd", CultureInfo.InvariantCulture,
+            DateTimeStyles.None, out var month) && birth.Value.Month == month.Month ? 1m : 0m;
+
     private sealed record EmployeePaymentPayrollRow(int EmployeeId, string BankAccountNo, string IfscCode);
     private sealed class PayRunSourceEmployee : Employee
     {
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public PayrollOvertime? Overtime { get; set; }
         [JsonIgnore] public string PayrollSkillCategory => FirstText(PersonalDetails.SkillCategory, JsonValue(PersonalJson, "skillCategory"));
+        [JsonIgnore] public string? DateOfBirth { get; set; }
+        [JsonIgnore] public DateOnly? PayrollDateOfBirth => ReadBirthDate(DateOfBirth ??
+            (string.IsNullOrWhiteSpace(PersonalDetails.DateOfBirth) ? null : PersonalDetails.DateOfBirth), PersonalJson);
         internal PayRunSourceEmployee HistoricalContextClone()
         {
             var clone=(PayRunSourceEmployee)MemberwiseClone();
@@ -3077,7 +3106,8 @@ SELECT
     CASE WHEN CAST(EsicEmployee AS CHAR) REGEXP '^-?[0-9]+(\\.[0-9]+)?$' THEN CAST(EsicEmployee AS DECIMAL(18,4)) ELSE 0 END EsicEmployee,
     PtLwfWorkmenComp,
     Tds,
-    Recovery
+    Recovery,
+    DateOfBirth
 FROM employeepersonaldetails
 WHERE EmployeeId IN @EmployeeIds", new { EmployeeIds = employeeIds }, transaction)).ToDictionary(row => row.EmployeeId);
         var paymentRows = (await connection.QueryAsync<EmployeePaymentPayrollRow>(@"
@@ -3106,6 +3136,7 @@ LEFT JOIN (
             if (personalRows.TryGetValue(employee.Id, out var personal))
             {
                 employee.HasPersonalDetails = true;
+                employee.DateOfBirth = personal.DateOfBirth;
                 employee.PersonalState = personal.State;
                 employee.PanNumber = personal.PanNumber;
                 employee.UanNumber = personal.UanNumber;

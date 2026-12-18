@@ -1433,10 +1433,11 @@ export function PayRunReview(p: {
   const deductions = includedEmployees.reduce((sum, row) => sum + row.statutoryDeductions + row.oneTimeDeductions, 0)
   const issues = useMemo(() => [...new Map([...(diagnostics?.validationIssues ?? []), ...(diagnostics?.exceptions ?? [])]
     .map(issue => [JSON.stringify([issue.employeeId ?? issue.employeeCode, issue.stepName, issue.message, issue.isBlocking]), issue])).values()], [diagnostics])
-  const warningCount = new Set([
-    ...issues.filter(issue => !issue.isBlocking).map(issue => JSON.stringify([issue.employeeId ?? null, issue.stepName, issue.message])),
-    ...(diagnostics?.stepLogs ?? []).filter(step => step.warning).map(step => JSON.stringify([step.employeeId ?? null, step.stepName, step.warning])),
-  ]).size
+  const warnings = issues.filter(issue => !issue.isBlocking)
+  const profileWarnings = new Map(warnings.filter(issue => issue.issueType === 'MissingPersonalData').map(issue => [issue.employeeId, issue.message]))
+  // A step log also summarizes the first few employee warnings. Count each warning once.
+  const warningCount = warnings.length + (diagnostics?.stepLogs ?? []).filter(step => step.warning && !step.warning.split(' | ').every(message =>
+    warnings.some(issue => issue.stepName === step.stepName && issue.message === message && (step.employeeId == null || issue.employeeId === step.employeeId)))).length
   const passedChecks = diagnostics?.reconciliationResults.filter(row => row.status === 'Passed').length ?? 0
   const checksPassed = !!diagnostics?.reconciliationResults.length && passedChecks === diagnostics.reconciliationResults.length
   const calculated = !isHeld && !isProcessing && selected.status !== 'Failed'
@@ -1472,8 +1473,9 @@ export function PayRunReview(p: {
   ]
   const employeeColumns = columns.filter(column => ['employeeName', 'blockingIssue', 'presentDays', 'payableDays', 'grossPay', 'deductions', 'netPay'].includes(String(column.key)))
     .map(column => {
-      if (column.key === 'employeeName') return { ...column, width: '205px', value: (row: RunEmployee) => `${row.employeeName} ${row.employeeCode}`,
-        render: (row: RunEmployee) => <span className="payroll-review-person"><strong>{row.employeeName}</strong><small>{row.employeeCode}{row.isSkipped && ' · Skipped'}</small></span> }
+      if (column.key === 'employeeName') return { ...column, width: '205px', wrap: profileWarnings.size > 0, value: (row: RunEmployee) => `${row.employeeName} ${row.employeeCode}`,
+        render: (row: RunEmployee) => <span className="payroll-review-person"><strong>{row.employeeName}</strong><small>{row.employeeCode}{row.isSkipped && ' · Skipped'}</small>
+          {profileWarnings.has(row.employeeId) && <small className="payroll-review-variance"><WarningOutlined /> {profileWarnings.get(row.employeeId)}</small>}</span> }
       if (column.key === 'grossPay') return { ...column, label: 'Gross pay', value: (row: RunEmployee) => row.grossPay + row.oneTimeEarnings,
         render: (row: RunEmployee) => money(row.grossPay + row.oneTimeEarnings) }
       if (column.key === 'netPay') return { ...column, label: 'Take-home pay', render: (row: RunEmployee) => <strong className="payroll-review-net">{money(row.netPay)}</strong> }

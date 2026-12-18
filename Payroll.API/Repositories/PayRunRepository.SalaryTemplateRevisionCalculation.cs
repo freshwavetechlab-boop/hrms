@@ -23,6 +23,7 @@ public partial class PayRunRepository
         await using var tx = await db.BeginTransactionAsync(IsolationLevel.RepeatableRead, isReadOnly: true, token);
         var employees = (await db.QueryAsync<PayRunSourceEmployee>(new CommandDefinition("""
             SELECT Id, ClientId, EmployeeCode, WorkLocationId, AnnualCtc, SalaryStructureId,
+                   (SELECT DateOfBirth FROM employeepersonaldetails WHERE EmployeeId=employees.Id) DateOfBirth,
                    CAST(SalaryJson AS CHAR) SalaryJson, CAST(PersonalJson AS CHAR) PersonalJson
             FROM employees WHERE ClientId=@clientId
             """, new { clientId }, tx, cancellationToken: token))).AsList();
@@ -80,6 +81,7 @@ public partial class PayRunRepository
         if (!await TableExistsAsync(db, tx, "employees")) return [];
         var employees = (await db.QueryAsync<PayRunSourceEmployee>("""
             SELECT Id, ClientId, EmployeeCode, FirstName, LastName, WorkLocationId, AnnualCtc, SalaryStructureId,
+                   (SELECT DateOfBirth FROM employeepersonaldetails WHERE EmployeeId=employees.Id) DateOfBirth,
                    CAST(SalaryJson AS CHAR) SalaryJson, CAST(PersonalJson AS CHAR) PersonalJson
             FROM employees
             WHERE ClientId=@clientId AND IsActive=TRUE
@@ -209,7 +211,7 @@ public partial class PayRunRepository
 
         // Full-month salary structure at the employee's current Work Location.
         // Attendance, period adjustments and tax projection belong to the pay run.
-        var salary = CalculateConfiguredSalary(employee, setup, payrollDays, payrollDays, payrollDays);
+        var salary = CalculateConfiguredSalary(employee, setup, effectiveMonth, payrollDays, payrollDays, payrollDays);
         if (!salary.Select(line => line.Component.Id).ToHashSet(StringComparer.Ordinal).SetEquals(componentIds))
             throw new InvalidOperationException("Review this employee's Basic Pay inputs before applying the template revision.");
         var gross = salary.Where(line => IsPayableEarningCategory(line.Component.Category)).Sum(line => PayrollEarnedAmount(line, 1, payrollDays));

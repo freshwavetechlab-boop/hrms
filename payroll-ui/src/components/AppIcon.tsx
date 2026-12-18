@@ -1,7 +1,8 @@
-export type IconName = 'apps' | 'bell' | 'check' | 'chevron' | 'close' | 'collapse' | 'expand' | 'settings' | 'employees' | 'payruns' | 'reports' | 'security' | 'calendar' | 'dashboard' | 'tasks' | 'adjustments' | 'run' | 'history' | 'tax' | 'building' | 'location' | 'dropdown' | 'holiday' | 'template' | 'component' | 'workflow' | 'notification' | 'job' | 'org' | 'attendance' | 'billing' | 'money' | 'document' | 'payslip' | 'server' | 'shield' | 'user' | 'role' | 'paperclip' | 'api' | 'offcycle' | 'talent' | 'request' | 'candidate' | 'application' | 'resume' | 'pipeline' | 'onboarding'
+export type IconName = 'trash' | 'apps' | 'bell' | 'check' | 'chevron' | 'close' | 'collapse' | 'expand' | 'settings' | 'employees' | 'payruns' | 'reports' | 'security' | 'calendar' | 'dashboard' | 'tasks' | 'adjustments' | 'run' | 'history' | 'tax' | 'building' | 'location' | 'dropdown' | 'holiday' | 'template' | 'component' | 'workflow' | 'notification' | 'job' | 'org' | 'attendance' | 'billing' | 'money' | 'document' | 'payslip' | 'server' | 'shield' | 'user' | 'role' | 'paperclip' | 'api' | 'offcycle' | 'talent' | 'request' | 'candidate' | 'application' | 'resume' | 'pipeline' | 'onboarding'
 
 export default function AppIcon({ name }: { name: IconName }) {
   const paths = {
+    trash: 'M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7',
     apps: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
     bell: 'M18 8a6 6 0 10-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4',
     check: 'M5 12l4 4L19 6',

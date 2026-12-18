@@ -13,6 +13,21 @@ const { buildPayrollFormulaWorkbook, translatePayrollExcelFormula, excelCurrency
 const { buildXlsxBlob } = load('xlsx')
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/payroll-formula-workbook.json', import.meta.url), 'utf8'))
 
+test('Excel keeps the payroll birthday flag per employee without guessing missing eligibility', () => {
+  const rows = structuredClone(fixture.slice(0, 2))
+  for (const [value, { calculation }] of rows.entries()) {
+    calculation.inputs.push({ name: 'BIRTHDAY_MONTH_ELIGIBLE', value })
+    calculation.lines.push({ code: 'GIFT', category: 'Earning', componentId: 'gift', source: 'Formula', calculationType: 'Formula',
+      formula: 'BIRTHDAY_MONTH_ELIGIBLE*1000', monthly: value * 1000, earned: value * 1000, raw: value * 1000 })
+  }
+  const [sheet] = buildPayrollFormulaWorkbook('Synthetic', '2026-09', rows)
+  const col = sheet.rows[0].findIndex(cell => cell.value === 'GIFT input / raw')
+  assert.match(sheet.rows[1][col].formula, /\(0\)\*1000/)
+  assert.match(sheet.rows[2][col].formula, /\(1\)\*1000/)
+  rows[1].calculation.inputs.pop()
+  assert.throws(() => buildPayrollFormulaWorkbook('Synthetic', '2026-09', rows), /BIRTHDAY_MONTH_ELIGIBLE/)
+})
+
 test('one employee keeps two formula rows and linked attendance identities for different location wages', () => {
   const rows = [0, 1].map(index => {
     const row = structuredClone(fixture.employees?.[0] || fixture[0])

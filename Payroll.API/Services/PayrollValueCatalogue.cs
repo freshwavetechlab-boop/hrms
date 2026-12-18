@@ -5,6 +5,7 @@ namespace Payroll.API.Services;
 
 public static class PayrollValueCatalogue
 {
+    internal const string BirthdayMonth = "BIRTHDAY_MONTH_ELIGIBLE";
     public static readonly IReadOnlyList<PayrollValueDefinition> SystemValues = new List<PayrollValueDefinition>
     {
         new("CTC", "Monthly CTC target, not actual gross pay.", "Annual CTC / 12", "Amount", "300000 / 12 = 25000", "Annual salary or template target"),
@@ -19,6 +20,7 @@ public static class PayrollValueCatalogue
         new("LOP_DAYS", "Payroll days minus payable days, minimum zero.", "Payroll engine", "Days", "30 - 26 = 4", "Resolved attendance"),
         new("OT_HOURS", "Approved hours entered for the employee's payroll month.", "Monthly Attendance", "Hours", "12.5", "Zero when overtime is off or hours are blank"),
         new("SHIFT_HOURS", "Normal hours per shift for this employee in the attendance cycle.", "Attendance policy", "Hours", "8", "Resolved for approved overtime"),
+        new(BirthdayMonth, "1 when the employee's birth month matches the payroll month, otherwise 0.", "Employee Master / payroll month", "Flag", "BIRTHDAY_MONTH_ELIGIBLE * 500", "Zero without a valid employee date of birth or payroll month"),
         new("EARNINGS_BEFORE_THIS", "Full-period earnings/reimbursements calculated before this line.", "Earlier components", "Amount", "10000 + 2000 = 12000", "Order-dependent; not final gross"),
         new("FIXED_EARNINGS_BEFORE_THIS", "Earlier full-period earnings marked Fixed Pay.", "Earlier components", "Amount", "Excludes Variable Pay incentive", "Order-dependent; not final gross"),
         new("FIXED_EARNINGS", "Alias of FIXED_EARNINGS_BEFORE_THIS.", "Earlier components", "Amount", "Excludes Variable Pay incentive", "Order-dependent; not final gross"),
@@ -34,6 +36,7 @@ public static class PayrollValueCatalogue
         ["PAYROLL_DAYS"] = period, ["TOTAL_DAYS"] = period, ["WORKING_DAYS"] = period,
         ["PRESENT_DAYS"] = present, ["PAYABLE_DAYS"] = payable, ["LOP_DAYS"] = Math.Max(0, period - payable),
         ["OT_HOURS"] = calculated.GetValueOrDefault("OT_HOURS"), ["SHIFT_HOURS"] = calculated.GetValueOrDefault("SHIFT_HOURS"),
+        [BirthdayMonth] = calculated.GetValueOrDefault(BirthdayMonth),
         ["EARNED_EARNINGS_BEFORE_THIS"] = calculated.GetValueOrDefault("GROSS_EARNED"),
         ["MONTHLY_EARNINGS_BEFORE_THIS"] = calculated.GetValueOrDefault("EARNINGS_BEFORE_THIS")
     };

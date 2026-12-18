@@ -356,7 +356,7 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
       const component = componentById.get(componentId)
       if (!component || !canOverrideSalaryComponent(component)) return false
       const calculated = baseline.get(componentId)
-      return !calculated?.categoryBased && (component.calculationType === 'Daily Rate' || Math.abs(Number(value || 0) - Number(calculated?.monthly || 0)) > 0.009)
+      return !calculated?.categoryBased && !calculated?.birthdayBased && (component.calculationType === 'Daily Rate' || Math.abs(Number(value || 0) - Number(calculated?.monthly || 0)) > 0.009)
     }))
   }
   const normalizeEmployeeSalary = (row: Employee, overrides?: Record<string, string | number>, sourceSetup = setup) => {
@@ -1675,7 +1675,10 @@ function EmployeePanel(p: { dirty: boolean; saving: boolean; saveError: string; 
   const esicOff = p.structureComponents.some(component => component.category === 'Deduction' && isEsicComponent(component) && !deductionIncluded(String(component.id)))
   const pfOff = !(p.employee.pfApplicabilityChange?.applicable ?? readEmployeePfApplicability(p.employee.personalJson).saved)
   const policyResult = !nativeError ? currentNative?.result : undefined
-  const calculatePay = (days: number) => calculateSalaryDetails(p.employee.annualCtc, p.salaryComponents, assignedTemplate, p.salaryOverrides, { payrollDays, payableDays: days, skillCategory: p.employee.personalDetails.skillCategory })
+  const calculatePay = (days: number) => calculateSalaryDetails(p.employee.annualCtc, p.salaryComponents, assignedTemplate, p.salaryOverrides, {
+    payrollDays, payableDays: days, skillCategory: p.employee.personalDetails.skillCategory,
+    birthdayMonthEligible: policyResult?.inputs.find(input => input.name === 'BIRTHDAY_MONTH_ELIGIBLE')?.value,
+  })
   const fullMonthRows = currentBasicPay && assignedTemplate ? calculatePay(payrollDays) : []
   const previewRows = !fullMonthRows.length || !validDays ? [] : payableDays === payrollDays ? fullMonthRows : calculatePay(payableDays)
   const fullMonthById = new Map(fullMonthRows.map(row => [String(row.component.id), row]))

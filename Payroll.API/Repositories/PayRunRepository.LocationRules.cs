@@ -394,6 +394,7 @@ public partial class PayRunRepository
             PfExcluded = excludePf,
             EsicCoveredEarlier = esicCoveredEarlier,
             Overtime = request.Overtime,
+            DateOfBirth = request.DateOfBirth,
             PersonalJson = personalJson ?? "{}",
             PfPolicyPeriod=pfPeriod, Hardship=request.Hardship, HardshipWhatIf=true,
             PersonalDetails = new() { SkillCategory = request.SkillCategory ?? "" },
@@ -402,7 +403,8 @@ public partial class PayRunRepository
         try
         {
             employee.PfPolicyPeriod = ApplyPfPreviewAttendance(result, pfPeriod, divisor!.Value, request.PayableDays!.Value, request.PfPayableDaysBeforeChange);
-            CalculateConfiguredSalary(employee, new(components, [structure], new ProfessionalTaxSetup(false, "", "Monthly", []), statutoryBonusId, esicPolicy), divisor!.Value,
+            result.Inputs.Add(BirthdayInput(BirthdayEligibility(employee.PayrollDateOfBirth, request.PayPeriod)));
+            CalculateConfiguredSalary(employee, new(components, [structure], new ProfessionalTaxSetup(false, "", "Monthly", []), statutoryBonusId, esicPolicy), request.PayPeriod, divisor!.Value,
                 request.PresentDays, request.PayableDays!.Value, result.Lines);
             AddHardshipPreviewIssue(result);
             result.LocationAllocations = employee.LocationParts;

@@ -87,6 +87,8 @@ public partial class PayRunRepository
         var excludedStatutoryIds = ExcludedStatutoryIds(components.Where(component => assignedIds.Contains(component.Id)).ToArray(), personalJson);
         var (divisor, divisorSource) = interactive ? InteractiveSimulationDivisor(request, policyDivisor: policyDivisor) : (request.PayrollDays, "What-if input");
         result.Inputs = [new("PAYROLL_DAYS", divisor, divisorSource, "Days"), new("PRESENT_DAYS", request.PresentDays, "What-if input", "Days"), new("PAYABLE_DAYS", request.PayableDays, "What-if input", "Days"), new("ANNUAL_CTC", request.AnnualCtc, "Template / what-if input", "Amount")];
+        var birthday = BirthdayEligibility(ReadBirthDate(request.DateOfBirth, personalJson), request.PayPeriod);
+        result.Inputs.Add(BirthdayInput(birthday));
         if (request.Overtime is not null) result.Inputs.AddRange(OvertimeSimulationInputs(request.Overtime));
         if (OvertimeTemplateIssue(structure, components, request.Overtime) is { } overtimeIssue)
         {
@@ -113,7 +115,7 @@ public partial class PayRunRepository
                 pfPeriod, overrides: request.AmountOverrides, trace: result.Lines, reviewedExtraDutyUnits: request.ReviewedExtraDutyUnits,namedInputs:request.NamedInputs,
                 hardship: request.Hardship?.ForLocation(null, request.PayableDays.Value, estimate: true), employeeCategory: request.SkillCategory,
                 excludePf: excludePf, statutoryBonusId: statutoryBonusId, excludedStatutoryIds: excludedStatutoryIds,
-                esicPolicy: esicPolicy, esicCoveredEarlier: esicCoveredEarlier, overtime: request.Overtime);
+                esicPolicy: esicPolicy, esicCoveredEarlier: esicCoveredEarlier, overtime: request.Overtime, birthday: birthday);
             AddHardshipPreviewIssue(result);
             result.Gross = result.Lines.Where(l => IsPayableEarningCategory(l.Category)).Sum(l => l.Earned);
             result.Deductions = result.Lines.Where(l => IsDeductionCategory(l.Category)).Sum(l => l.Earned);
@@ -161,12 +163,19 @@ public partial class PayRunRepository
         return result;
     }
 
+    private static PayrollSimulationInput BirthdayInput(decimal eligible) =>
+        new(PayrollValueCatalogue.BirthdayMonth, eligible, "Employee Master / payroll month", "Flag");
+
     private static async Task<string?> ReadBasicPayPersonalJsonAsync(MySqlConnection db, MySqlTransaction tx,
         PayrollSimulationRequest request, int? employeeId)
     {
-        var saved = employeeId is int id ? await db.QuerySingleOrDefaultAsync<string>("""
-            SELECT CAST(PersonalJson AS CHAR) FROM employees WHERE Id=@id AND ClientId=@ClientId
+        var employee = employeeId is int id ? await db.QuerySingleOrDefaultAsync<PayRunSourceEmployee>("""
+            SELECT CAST(e.PersonalJson AS CHAR) PersonalJson, p.DateOfBirth
+            FROM employees e LEFT JOIN employeepersonaldetails p ON p.EmployeeId=e.Id
+            WHERE e.Id=@id AND e.ClientId=@ClientId
             """, new { id, request.ClientId }, tx) : null;
+        request.DateOfBirth = employee?.DateOfBirth;
+        var saved = employee?.PersonalJson;
         if (request.PreviewPfApplicable is null && request.PreviewDeductionChanges is not { Count: > 0 }) return saved;
         var preview = new Employee { PersonalJson = saved ?? "{}" };
         PayrollDataTableStore.SetEmployeeStatutoryCoverage(preview, saved, request.PreviewPfApplicable, request.PreviewDeductionChanges);
@@ -645,7 +654,8 @@ ORDER BY COALESCE(work_location_id,0) DESC,id DESC LIMIT 1", new { request.Clien
                 recordInputs:capture is null ? null : taxInputs.Add,availability:request.TaxPaymentDate.HasValue ? null : shared?.TaxAvailability,setupJson:json,paymentDate:request.TaxPaymentDate);
             if (tds.Calculated) row = BuildEmployee(0, employee, json, request.PayPeriod, period.Value, present, payable.Value, adjustments, 0, 0, tds.Amount, false, tds.ComponentCode);
             row = WithSourceTdsEvidence(row, tds);
-            CalculateConfiguredSalary(employee, setup, period.Value, present, payable.Value, result.Lines);
+            result.Inputs.Add(BirthdayInput(BirthdayEligibility(employee.PayrollDateOfBirth, request.PayPeriod)));
+            CalculateConfiguredSalary(employee, setup, request.PayPeriod, period.Value, present, payable.Value, result.Lines);
             if (result.Lines.Count == 0 && (structure?.Lines.Count > 0 || employee.LocationParts is not null)) throw new InvalidOperationException("Employee salary target is missing. The legacy salary fallback cannot simulate the assigned template. Supply an annual target or correct the salary assignment.");
             using var details = JsonDocument.Parse(row.DetailsJson);
             var final = new List<PayrollSimulationLine>();

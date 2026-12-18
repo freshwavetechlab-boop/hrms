@@ -14,6 +14,27 @@ const { evaluatePayrollFormula: evaluate, inspectPayrollFormula, payrollFormulaE
 const { validateSalaryTemplateFormula: validate, suggestSalaryTemplateFormula: suggest } = load('salaryTemplateFormulaValidation')
 const { calculateSalaryDetails, calculateSalaryTotals } = load('salary')
 
+test('birthday eligibility is reserved, calculated for the selected month and checked in both Designer branches', () => {
+  const { validateSalaryComponent } = load('salaryComponentConfig')
+  const { calculateSalaryTemplateForValidation } = load('salaryTemplateFormulaValidation')
+  const token = 'BIRTHDAY_MONTH_ELIGIBLE'
+  const allowance = { id: '1', code: 'BIRTHDAY_ALLOWANCE', name: 'Birthday allowance', active: true, category: 'Earning',
+    proRata: false, calculationType: 'Formula', formula: 'IF(BIRTHDAY_MONTH_ELIGIBLE, 1000, 0)' }
+  const deduction = { ...allowance, id: '2', code: 'DEDUCTION', category: 'Deduction', formula: 'BIRTHDAY_ALLOWANCE * 10%' }
+  const template = { lines: [{ componentId: '1' }, { componentId: '2' }] }
+  const components = [allowance, deduction]
+  assert.deepEqual(validateSalaryComponent(allowance, []), [])
+  assert.match(validateSalaryComponent({ ...allowance, code: token }, []).join(' '), /reserved/)
+  const preview = birthdayMonthEligible => calculateSalaryDetails(0, components, template, {}, { birthdayMonthEligible })
+  assert.equal(calculateSalaryTotals(preview(1)).net, 900)
+  assert.equal(calculateSalaryTotals(preview(0)).net, 0)
+  assert.equal(calculateSalaryTotals(preview()).net, 0)
+  assert.ok(preview(1).every(row => row.birthdayBased))
+  assert.deepEqual(calculateSalaryTemplateForValidation(template, components, []).rows.map(r => r.monthly), [0, 0, 1000, 100])
+  allowance.formula = 'IF(BIRTHDAY_MONTH_ELIGIBLE, MISSING_TOKEN, 0)'
+  assert.ok(calculateSalaryTemplateForValidation(template, components, []).rows.some(r => r.error?.includes('MISSING_TOKEN')))
+})
+
 test('Employee Master Basic Pay uses the selected employee category with the same half-month calculation as payroll', () => {
   const component = { id: '1', code: 'BASIC', active: true, category: 'Earning', proRata: true, calculationType: 'Formula',
     formula: 'MONTHLY_CTC * IF(SKILL_IS_SKILLED, 13%, IF(SKILL_IS_SEMI_SKILLED, 14%, 5%))' }

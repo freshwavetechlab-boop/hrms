@@ -187,6 +187,7 @@ export function buildRegularRunJourney(input: RegularRunJourneyInput): RegularRu
   const salaryState = groupState('salary')
   const adjustmentState = groupState('adjustments')
   const validationState = groupState('validation')
+  const incompleteProfiles = issues.filter(issue => issue.issueType === 'MissingPersonalData').length
   const scopeDetail = run
     ? `${run.clientName || 'Selected client'} · ${run.payPeriod} · ${run.employeeCount > 0 ? run.employeeCount + ' saved employees' : 'saved employee selection'} · Run #${run.id}`
     : !inputsLoaded ? input.inputsStatus === 'loading' ? 'Checking saved employee scope' : 'Payroll scope could not be checked'
@@ -194,7 +195,9 @@ export function buildRegularRunJourney(input: RegularRunJourneyInput): RegularRu
       : canPrepare ? `${input.includedCount} employees · ${input.policyName} · ${input.workingDays}-day basis`
       : 'Choose client, policy and employees'
   const steps: RegularRunJourneyStep[] = [
-    { id: 'scope', title: 'Payroll scope', detail: scopeDetail, state: run || canPrepare || input.allCalculated ? 'done' : inputsLoaded ? 'blocked' : 'pending' },
+    { id: 'scope', title: 'Payroll scope',
+      detail: incompleteProfiles ? `${scopeDetail} · Missing gender or date of birth for ${incompleteProfiles} ${incompleteProfiles === 1 ? 'employee' : 'employees'}. See Review & correct.` : scopeDetail,
+      state: incompleteProfiles ? 'warning' : run || canPrepare || input.allCalculated ? 'done' : inputsLoaded ? 'blocked' : 'pending' },
     { id: 'attendance', title: 'Attendance & leave', detail: run
       ? attendanceState === 'done' ? 'Attendance and payable-day checks recorded for this calculation' : 'Saved calculation attendance checks'
       : input.inputsStatus === 'loading' ? 'Checking saved attendance' : !inputsLoaded ? 'Attendance could not be checked'

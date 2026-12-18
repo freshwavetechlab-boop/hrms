@@ -17,6 +17,7 @@ import EssSettings from './components/EssSettings'
 import EngineMonitoring from './components/EngineMonitoring'
 import FrevoPilot from './components/FrevoPilot'
 import SecurityPanel from './components/SecurityPanel'
+import DeleteOperations from './components/DeleteOperations'
 import NotificationSettings from './components/NotificationSettings'
 import AiIntegrationSettings from './components/AiIntegrationSettings'
 import AttendanceApiIntegrator from './components/AttendanceApiIntegrator'
@@ -288,7 +289,7 @@ const employeeMenuIcons: Record<EmployeeTab, IconName> = {
   'Employee Communication': 'notification',
   'Org Structure': 'org',
 }
-const securityMenuIcons: Record<SecurityTab, IconName> = { Users: 'user', Roles: 'role', Audit: 'shield' }
+const securityMenuIcons: Record<SecurityTab, IconName> = { Users: 'user', Roles: 'role', Audit: 'shield', 'Delete Operations': 'trash' }
 const workflowMenuIcons: Record<WorkflowMenu, IconName> = {
   'Workflow Setup': 'workflow',
   'API Catalog': 'api',
@@ -438,6 +439,7 @@ export default function SettingsApp() {
     const code = moduleForDestination(destination)
     if (!canUseModule(code)) return false
     if (destination.startsWith('/reports/')) return reportingMenus.some(menu => permittedReportItems(menu).some(report => destination === `/reports/${slug(menu)}?report=${slug(report.name)}`))
+    if (destination === '/security/delete-operations') return canManageSecurity && isSuperAdmin
     if (destination.startsWith('/security/apps/')) return canManageApps
     if (destination.startsWith('/security/app-settings/')) return canManageSecurity && !clientScopedAdmin && (!destination.endsWith('/engine-monitor') || isSuperAdmin)
     if (destination.startsWith('/security/')) return canManageSecurity && (!destination.endsWith('/audit') || grantedPermissions.has('audit.view'))
@@ -698,7 +700,7 @@ export default function SettingsApp() {
         return
       }
       const nextTab = fromSlug(securityMenus, tabSlug, 'Users')
-      if (nextTab === 'Audit' && !grantedPermissions.has('audit.view')) {
+      if ((nextTab === 'Audit' && !grantedPermissions.has('audit.view')) || (nextTab === 'Delete Operations' && !isSuperAdmin)) {
         navigate('/security/users', { replace: true })
         return
       }
@@ -962,7 +964,7 @@ export default function SettingsApp() {
       const appSettingsExpanded = navOpen ? securityAppSettingsOpen : collapsedFlyout === 'security-app-settings'
       return <>
         {tasks}
-        {canManageSecurity && securityMenus.filter(item => item !== 'Audit' || grantedPermissions.has('audit.view')).map(item => <Fragment key={item}>{menuLink(`/security/${slug(item)}`, item, !securityAppsTab && !securityAppSettingsTab && securityTab === item, () => setSecurityModuleTab(item), undefined, securityMenuIcons[item])}</Fragment>)}
+        {canManageSecurity && securityMenus.filter(item => (item !== 'Audit' || grantedPermissions.has('audit.view')) && (item !== 'Delete Operations' || isSuperAdmin)).map(item => <Fragment key={item}>{menuLink(`/security/${slug(item)}`, item, !securityAppsTab && !securityAppSettingsTab && securityTab === item, () => setSecurityModuleTab(item), undefined, securityMenuIcons[item])}</Fragment>)}
         {canManageApps && navigationVisible('group:security:integrations') && integrationMenus.some(item => navigationVisible(`/security/apps/${slug(item)}`)) && <div className={`settings-nav-group flyout-align-end ${integrationsExpanded ? 'expanded' : ''} ${collapsedFlyout === 'security-apps' ? 'flyout-open' : ''}`}>
           <button {...navAttrs('Integrations')} className={securityAppsTab ? 'active' : ''} type="button" aria-expanded={integrationsExpanded} onClick={() => toggleNavGroup('security-apps', () => setIntegrationsOpen(open => navOpen ? !open : true))}>{menuLabel('Integrations', 'api')}<DownOutlined aria-hidden="true" className="nav-group-chevron" /></button>
           {integrationsExpanded && <div className="settings-nav-submenu">{integrationMenus.map(item => <Fragment key={item}>{menuLink(`/security/apps/${slug(item)}`, item, securityAppsTab === item, () => { setShowMyTasks(false); navigate(`/security/apps/${slug(item)}`) }, undefined, generalSettingsIcons[item])}</Fragment>)}</div>}
@@ -997,9 +999,12 @@ export default function SettingsApp() {
     if (mainModule === 'Dashboard') return isExcelDashboard ? <ExcelPayslipDashboard /> : <DashboardPage view={dashboardView} />
     if (mainModule === 'Security' && securityAppsTab) return canManageApps ? securityAppsTab === 'AI Integration' ? <AiIntegrationSettings /> : securityAppsTab === 'Attendance API Integrator' ? <AttendanceApiIntegrator /> : <NotificationSettings /> : <DashboardPage view={dashboardView} />
     if (mainModule === 'Security' && !canManageSecurity) return <DashboardPage view={dashboardView} />
+    if (mainModule === 'Security' && !securityAppSettingsTab && securityTab === 'Delete Operations')
+      return isSuperAdmin ? <DeleteOperations /> : <SecurityPanel initialTab="Users" />
+    const directoryTab = securityTab === 'Delete Operations' ? 'Users' : securityTab
     if (mainModule === 'Security') return clientScopedAdmin
-      ? <SecurityPanel initialTab={securityTab === 'Audit' ? 'Users' : securityTab} />
-      : securityAppSettingsTab === 'ESS Settings' ? <EssSettings /> : securityAppSettingsTab === 'Storage Servers' ? <AttachmentSettings mode="storage" /> : securityAppSettingsTab === 'Engine Monitor' && isSuperAdmin ? <EngineMonitoring /> : <SecurityPanel initialTab={securityTab} />
+      ? <SecurityPanel initialTab={directoryTab === 'Audit' ? 'Users' : directoryTab} />
+      : securityAppSettingsTab === 'ESS Settings' ? <EssSettings /> : securityAppSettingsTab === 'Storage Servers' ? <AttachmentSettings mode="storage" /> : securityAppSettingsTab === 'Engine Monitor' && isSuperAdmin ? <EngineMonitoring /> : <SecurityPanel initialTab={directoryTab} />
     if (mainModule === 'LeaveAttendance') return <PayrollAttendancePage />
     if (mainModule === 'Payroll') return isPayHistory ? <PayHistoryPage /> : payrollTab === 'Employee Tax Profile' ? hasAnyPermission('employees.view', 'employees.manage') ? <EmployeeTaxProfileManager /> : <div className="card">Employee tax profile access is not assigned to this login.</div> : payrollTab === 'Travel Advances' ? <TravelAdvancesPage /> : <PayrollPage key={payrollTab} mode={payrollTab === 'Adjustments' ? 'adjustments' : 'payrun'} runType={payrollTab === 'Off-cycle Run' ? 'Off-cycle Run' : 'Regular Run'} />
     if (mainModule === 'Employees') return employeeTab === 'Employee Communication' ? <EmployeeCommunicationPage /> : <EmployeePage view={(employeeTab === 'Org Structure' ? 'org' : 'master') as EmployeePageView} />

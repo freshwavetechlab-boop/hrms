@@ -40,7 +40,13 @@ export function calculateSalaryTemplateForValidation(
 ) {
   const { template, components } = salaryValidationInputs(draft, masters, managedEsic)
   const ctc = Number(template.annualCtc || 0)
-  const baseline = calculateSalaryDetails(ctc, components, template)
+  const scenariosFor = (skillCategory?: string) => {
+    const rows = calculateSalaryDetails(ctc, components, template, {}, { skillCategory })
+    return rows.some(row => row.birthdayBased)
+      ? rows.concat(calculateSalaryDetails(ctc, components, template, {}, { skillCategory, birthdayMonthEligible: 1 }))
+      : rows
+  }
+  const baseline = scenariosFor()
   const tokens = new Set(baseline
     .filter(row => row.categoryBased || row.error?.startsWith('Select an employee category to calculate '))
     .flatMap(row => row.source?.toUpperCase().match(/\bSKILL_IS_[A-Z0-9_]*\b/g) ?? []))
@@ -55,7 +61,7 @@ export function calculateSalaryTemplateForValidation(
   // One other category covers every case where the referenced flags are all false.
   const otherCategory = categories.find(category => !tokens.has(category.token))
   if (otherCategory) scenarios.push(otherCategory)
-  const rows = scenarios.flatMap(category => calculateSalaryDetails(ctc, components, template, {}, { skillCategory: category.meaning }))
+  const rows = scenarios.flatMap(category => scenariosFor(category.meaning))
   return { rows, needsCatalogue: false, unknownTokens }
 }
 

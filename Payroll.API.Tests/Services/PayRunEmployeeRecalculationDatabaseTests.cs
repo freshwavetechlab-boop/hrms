@@ -20,6 +20,7 @@ public sealed class PayRunEmployeeRecalculationDatabaseTests : IAsyncLifetime
     {
         if (fixture is null) return;
         await using var db = await F.OpenAsync();
+        Assert.Equal(0, await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM employeepersonaldetails WHERE EmployeeId=9797202"));
         Assert.Equal(0, await db.ExecuteScalarAsync<int>("SELECT (SELECT COUNT(*) FROM clients WHERE Id=97972)+(SELECT COUNT(*) FROM employees WHERE ClientId=97972)+(SELECT COUNT(*) FROM salarycomponents WHERE Id IN(9797201,9797203,979720004000))+(SELECT COUNT(*) FROM salarystructures WHERE Id=9797200)+(SELECT COUNT(*) FROM payruns WHERE ClientId=97972)"));
         if (await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='workflowinstances'") > 0)
             Assert.Equal(0, await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM workflowinstances WHERE WorkflowId=97972"));
@@ -64,6 +65,7 @@ DELETE FROM modulesettings WHERE client_id=97972;
 DELETE FROM attendance_group_employees WHERE employee_id IN(9797201,9797202);DELETE FROM attendance_groups WHERE client_id=97972;
 DELETE FROM attendance_shifts WHERE client_id=97972 AND shift_code='SYN-OT-8';
 DELETE FROM employee_monthly_attendance WHERE client_id=97972; DELETE FROM employeesalarycomponents WHERE EmployeeId IN(9797201,9797202);
+DELETE FROM employeepersonaldetails WHERE EmployeeId=9797202;
 DELETE FROM employees WHERE ClientId=97972; DELETE FROM worklocations WHERE ClientId=97972; DELETE FROM clients WHERE Id=97972;
 DELETE FROM salarystructurelines WHERE StructureId=9797200; DELETE FROM salarystructures WHERE Id=9797200; DELETE FROM salarycomponents WHERE Id IN(9797201,9797203,979720004000);");
     }
@@ -117,6 +119,87 @@ UPDATE attendance_groups SET shift_id=LAST_INSERT_ID() WHERE id=97972;
         Assert.True(preview!.CanApply, string.Join(" | ", preview.Blockers));
         Assert.Equal(simulation.Net, preview.After!.Net);
         await Assert.ThrowsAsync<InvalidOperationException>(() => attendance.SaveMonthlyOvertimeAsync(new(Client, month, null, Two, null, 2.5m)));
+    }
+
+    [IsolatedFact]
+    public async Task BirthdayEligibilityFollowsPayrollMonthAcrossPreviewsRevisionAndDraft()
+    {
+        const string month = "2026-10", formula = "IF(BIRTHDAY_MONTH_ELIGIBLE, 500, 0)";
+        await using var db = await F.OpenAsync();
+        await db.ExecuteAsync("""
+UPDATE employees SET Gender='Female' WHERE Id=9797202;
+INSERT INTO employeepersonaldetails(EmployeeId,DateOfBirth) VALUES(9797202,'1991-10-31');
+INSERT INTO worklocations(Id,ClientId,Name,City,State) VALUES(9797202,97972,'Second office','Synthetic city','Synthetic state');
+UPDATE employee_monthly_attendance SET working_days=31,present_days=31,payable_days=31,lop_days=0,source_type='Monthly',remarks='' WHERE client_id=97972;
+INSERT INTO employee_monthly_attendance(client_id,employee_id,attendance_month,working_days,present_days,payable_days,lop_days,source_type)
+VALUES(97972,9797202,'2026-11',30,30,30,0,'Monthly');
+UPDATE salarycomponents SET CalculationType='Formula',Formula=@formula WHERE Id=9797203;
+INSERT INTO salarystructurelines(StructureId,ComponentId,ValueText,CalculationType,Formula,ProRataOverride,RoundingMode,SortOrder)
+VALUES(9797200,9797203,'0','Formula',@formula,'false','',2);
+""", new { formula });
+
+        static void Check(PayrollSimulationResult result, decimal eligible)
+        {
+            Assert.True(result.Complete, string.Join(" | ", result.Issues.Select(issue => issue.Message)));
+            Assert.Equal(eligible, Assert.Single(result.Inputs, input => input.Name == "BIRTHDAY_MONTH_ELIGIBLE").Value);
+            Assert.Equal(500m * eligible, Assert.Single(result.Lines, line => line.Code == "RECALC_EXTRA").Earned);
+        }
+        var employee = new PayrollSimulationRequest { Mode = "Employee", ClientId = Client, EmployeeId = Two, PayPeriod = month };
+        var preview = await F.Runs.SimulateEmployeeAsync(employee, default);
+        Check(preview, 1);
+        employee.PresentDays = employee.PayableDays = 15;
+        Check(await F.Runs.SimulateEmployeeAsync(employee, default), 1);
+        employee.PresentDays = employee.PayableDays = null;
+        employee.PayPeriod = "2026-11";
+        Check(await F.Runs.SimulateEmployeeAsync(employee, default), 0);
+        var workbook = await F.Runs.FormulaWorkbookAsync(new(Client, month, [One, Two])
+            { AttendancePolicyBatchId = "synthetic-recalc-97972", AttendanceGroupIds = [Client] }, default);
+        Check(workbook.Single(row => row.EmployeeId == One).Calculation, 0);
+        var excel = workbook.Single(row => row.EmployeeId == Two).Calculation;
+        Check(excel, 1);
+        Assert.Equal(preview.Net, excel.Net);
+
+        var basic = new PayrollReviewComponent("9797201", "RECALC_BASIC", "Earning", "Other Earning", "None", "Manual / Variable", "0", "", "", true, true, true, 1, "Monthly");
+        var allowance = basic with { Id = "9797203", Code = "RECALC_EXTRA", CalculationType = "Formula", Formula = formula, ProRata = false, Priority = 2 };
+        var snapshot = new PayrollReviewSnapshot("Template", Client, "", 240000, [basic, allowance], [new(basic.Id), new(allowance.Id)]);
+        var whatIf = await F.Runs.SimulateEmployeeTemplateAsync(new() { Mode = "EmployeeTemplate", ClientId = Client, EmployeeId = Two,
+            TemplateId = Template.ToString(), PayPeriod = month, Snapshot = snapshot }, default);
+        Check(whatIf, 1);
+        Assert.Equal(preview.Net, whatIf.Net);
+        var request = new PayrollSimulationRequest { Mode = "Template", ClientId = Client, TemplateId = Template.ToString(),
+            PayPeriod = month, AnnualCtc = 240000, PayrollDays = 31, PayableDays = 31, AmountOverrides = new() { [basic.Id] = 20000 },
+            Snapshot = snapshot };
+        var basicPay = await F.Runs.SimulateInteractiveTemplateAsync(request, default, basicPayEmployeeId: Two, basicPayPreview: true);
+        Check(basicPay, 1);
+        Assert.Equal(preview.Net, basicPay.Net);
+        request.WorkLocationId = Client;
+        request.LocationInputs = [new(Client, 15, 15), new(Two, 16, 16)];
+        var split = await F.Runs.SimulateTemplateWithLocationsAsync(request, default, basicPayEmployeeId: Two, basicPayPreview: true);
+        Check(split, 1);
+        Assert.Equal(preview.Net, split.Net);
+        await using (var tx = await db.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, isReadOnly: true))
+        {
+            var current = new SalaryTemplateCreateRequest { Lines = [new() { ComponentId = basic.Id, CalculationType = basic.CalculationType }] };
+            var proposed = new SalaryTemplateCreateRequest { Lines = [.. current.Lines, new() { ComponentId = allowance.Id, CalculationType = "Formula", Formula = formula }] };
+            var impact = await PayRunRepository.CalculateSalaryTemplateCtcImpactAsync(db, tx, Client, Template, month, current, proposed);
+            Assert.Equal(2, impact.Count);
+            Assert.All(impact, row => Assert.Equal(row.EmployeeId == Two ? 500m : 0m, row.NewNet - row.OldNet));
+        }
+
+        var run = (await F.Runs.QueueAsync(new() { ClientId = Client, PayPeriod = month, PayDate = new(2026, 11, 1),
+            TotalWorkingDays = 31, AttendanceGroupId = Client, IncludedEmployeeIds = [One, Two] }, "Synthetic birthday", processLocally: true))!;
+        Assert.True(run.Status == "Draft", run.ProcessingError);
+        Assert.Equal(20500m, preview.Net);
+        Assert.Equal(preview.Net, run.Employees.Single(row => row.EmployeeId == Two).NetPay);
+        Assert.Equal(10000m, run.Employees.Single(row => row.EmployeeId == One).NetPay);
+        var warning = Assert.Single((await F.Runs.GetDiagnosticsAsync(run.Id))!.ValidationIssues, row => row.IssueType == "MissingPersonalData");
+        Assert.Equal(One, warning.EmployeeId);
+        Assert.Equal("Warning", warning.Severity);
+        Assert.False(warning.IsBlocking);
+        Assert.Contains("Gender and date of birth", warning.Message);
+        var correction = (await F.Runs.PreviewEmployeeRecalculationAsync(run.Id, Two))!;
+        Assert.True(correction.CanApply, string.Join(" | ", correction.Blockers));
+        Assert.Equal(preview.Net, correction.After!.Net);
     }
 
     [IsolatedFact]

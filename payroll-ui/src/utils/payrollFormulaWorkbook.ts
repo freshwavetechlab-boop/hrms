@@ -15,7 +15,7 @@ const namedDefinitionKey = (definition: NamedFormulaInputDefinition) => JSON.str
 function workbookNamedDefinitions(employee: FormulaWorkbookEmployee) {
   const context = employee.namedInputs
   if (context == null) return []
-  const system = ['CTC', 'GROSS', 'MONTHLY_CTC', 'ANNUAL_CTC', 'PAYROLL_DAYS', 'TOTAL_DAYS', 'WORKING_DAYS', 'PRESENT_DAYS', 'PAYABLE_DAYS', 'LOP_DAYS', 'OT_HOURS', 'SHIFT_HOURS', 'EARNINGS_BEFORE_THIS', 'MONTHLY_EARNINGS_BEFORE_THIS', 'FIXED_EARNINGS', 'FIXED_EARNINGS_BEFORE_THIS', 'GROSS_EARNED', 'EARNED_EARNINGS_BEFORE_THIS']
+  const system = ['CTC', 'GROSS', 'MONTHLY_CTC', 'ANNUAL_CTC', 'PAYROLL_DAYS', 'TOTAL_DAYS', 'WORKING_DAYS', 'PRESENT_DAYS', 'PAYABLE_DAYS', 'LOP_DAYS', 'OT_HOURS', 'SHIFT_HOURS', 'BIRTHDAY_MONTH_ELIGIBLE', 'EARNINGS_BEFORE_THIS', 'MONTHLY_EARNINGS_BEFORE_THIS', 'FIXED_EARNINGS', 'FIXED_EARNINGS_BEFORE_THIS', 'GROSS_EARNED', 'EARNED_EARNINGS_BEFORE_THIS']
   const forbidden = new Set([...system, ...functions, ...employee.calculation.lines.flatMap(line => [line.code, line.componentId || ''].flatMap(key => [key, `${key}_MONTHLY`, `${key}_EARNED`]))].map(key => key.toUpperCase()))
   if (!Array.isArray(context.definitions) || context.definitions.length < 1 || context.definitions.length > 16 || !context.values
     || !/^[a-f0-9]{64}$/.test(context.declarationHash) || !/^[a-f0-9]{64}$/.test(context.manifestHash)
@@ -143,6 +143,8 @@ export function buildPayrollFormulaWorkbook(clientName: string, period: string, 
       OT_HOURS: String(get('OT_HOURS') ?? 0), SHIFT_HOURS: String(get('SHIFT_HOURS') ?? 0),
       ...namedTokens,
     }
+    const birthday = get('BIRTHDAY_MONTH_ELIGIBLE')
+    if (birthday === 0 || birthday === 1) tokens.BIRTHDAY_MONTH_ELIGIBLE = String(birthday)
     for (const { key, line } of employee.lines) {
       if (line.source.includes('Effective-dated PF') || line.source.startsWith('Projected TDS')) throw Error(`${line.code}: offline export cannot replace dated policy calculations.`)
       const position = positions.get(key)!, rawCell = `${letter(position)}${rowNumber}`, monthly = `${letter(position + 1)}${rowNumber}`, earned = `${letter(position + 2)}${rowNumber}`

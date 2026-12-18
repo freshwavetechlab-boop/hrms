@@ -262,6 +262,26 @@ test('Run payroll checks a timed-out lock without resending it and can then appr
   assert.equal(h.forbiddenWrites.length, 0)
 })
 
+test('profile warnings identify affected employees once and keep the draft ready to lock', () => {
+  const h = mount()
+  const selected = savedRun(17, [1, 2, 3], { status: 'Draft' })
+  const stepName = 'Employee Master Validation'
+  const validationIssues = ['Gender is missing.', 'Date of birth is missing.'].map((message, i) =>
+    ({ employeeId: i + 1, issueType: 'MissingPersonalData', stepName, message, isBlocking: false }))
+  const diagnostics = { payRunId: 17, validationIssues, exceptions: [], reconciliationResults: [], calculationTraces: [],
+    stepLogs: [{ stepName, status: 'Success', warning: validationIssues.map(row => row.message).join(' | ') }] }
+  const review = h.review({ selected, diagnostics })
+  assert.match(review.text(), /2 warnings to review/)
+  assert.equal(review.one(props => props.className === 'lock-action').disabled, false)
+  const table = review.one(props => props.rowLabel === 'Employees')
+  const render = table.columns.find(column => column.key === 'employeeName').render
+  assert.match(text(render(table.rows[0])), /Employee 1.*Gender is missing/)
+  assert.match(text(render(table.rows[1])), /Employee 2.*Date of birth is missing/)
+  assert.doesNotMatch(text(render(table.rows[2])), /missing/)
+  const other = h.review({ selected, diagnostics: { ...diagnostics, payRunId: 18 } })
+  assert.doesNotMatch(other.text(), /warnings to review/)
+})
+
 test('a saved reconciliation failure highlights the affected employee first and blocks locking the draft', () => {
   const h = mount()
   const selected = savedRun(17, [1, 2], { status: 'Draft' })

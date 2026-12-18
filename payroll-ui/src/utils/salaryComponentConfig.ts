@@ -25,7 +25,7 @@ export function isEsicComponent({ code, category, statutoryType }: Pick<Componen
   return category === 'Deduction' && (statutoryType === 'ESI Employee' || legacy && ['ESI', 'ESIC', 'ESI_EE', 'ESIC_EE'].includes(code.toUpperCase()))
     || category === 'Benefit' && (statutoryType === 'ESI Employer' || legacy && ['ESI_ER', 'ESIC_ER'].includes(code.toUpperCase()))
 }
-export const formulaValues = ['CTC', 'MONTHLY_CTC', 'ANNUAL_CTC', 'GROSS', 'GROSS_EARNED', 'PAYROLL_DAYS', 'TOTAL_DAYS', 'WORKING_DAYS', 'PAYABLE_DAYS', 'PRESENT_DAYS', 'LOP_DAYS', 'OT_HOURS', 'SHIFT_HOURS', 'EARNINGS_BEFORE_THIS', 'EARNED_EARNINGS_BEFORE_THIS', 'MONTHLY_EARNINGS_BEFORE_THIS', 'FIXED_EARNINGS_BEFORE_THIS', 'FIXED_EARNINGS']
+export const formulaValues = ['CTC', 'MONTHLY_CTC', 'ANNUAL_CTC', 'GROSS', 'GROSS_EARNED', 'PAYROLL_DAYS', 'TOTAL_DAYS', 'WORKING_DAYS', 'PAYABLE_DAYS', 'PRESENT_DAYS', 'LOP_DAYS', 'OT_HOURS', 'SHIFT_HOURS', 'BIRTHDAY_MONTH_ELIGIBLE', 'EARNINGS_BEFORE_THIS', 'EARNED_EARNINGS_BEFORE_THIS', 'MONTHLY_EARNINGS_BEFORE_THIS', 'FIXED_EARNINGS_BEFORE_THIS', 'FIXED_EARNINGS']
 export const calculationKind = (value: string) => value.startsWith('Percentage of ') ? 'Formula' : value === 'Balancing Amount' ? 'Residual / Balancing' : ['Manual Entry', 'Manual Override'].includes(value) ? 'Manual / Variable' : value
 export function displayFormula(row: Component) {
   if (row.formula?.trim()) return row.formula
@@ -52,14 +52,17 @@ export function validateSalaryComponent(row: Component, components: Component[],
     if (kind === 'Daily Rate' && (row.category !== 'Earning' || !/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(row.value.trim()) || Number(row.value) <= 0)) errors.push('Daily rate is available for earnings and must be a positive number, such as 700 or 700.50.')
     if (kind === 'Formula') {
       const source = displayFormula(row)
-      const tokens = source.toUpperCase().match(/\b[A-Z_][A-Z0-9_]*\b/g) || []
+      const tokens: string[] = source.toUpperCase().match(/\b[A-Z_][A-Z0-9_]*\b/g) || []
       const self = row.code.toUpperCase()
       if (tokens.some(token => [self, `${self}_MONTHLY`, `${self}_EARNED`].includes(token))) errors.push('A formula cannot refer to itself.')
       const values: Record<string, number> = Object.fromEntries(formulaValues.map(token => [token, 30]))
       for (const item of components.filter(item => item.active && item.id !== row.id))
         for (const token of [item.code, `${item.code}_MONTHLY`, `${item.code}_EARNED`]) values[token.toUpperCase()] = 1000
       for (const token of tokens.filter(value => value.startsWith('SKILL_IS_'))) values[token] ??= 1
-      try { evaluatePayrollFormula(source, values) } catch (error) { errors.push(error instanceof Error ? error.message : 'Invalid formula.') }
+      try {
+        evaluatePayrollFormula(source, { ...values, BIRTHDAY_MONTH_ELIGIBLE: 0 })
+        if (tokens.includes('BIRTHDAY_MONTH_ELIGIBLE')) evaluatePayrollFormula(source, { ...values, BIRTHDAY_MONTH_ELIGIBLE: 1 })
+      } catch (error) { errors.push(error instanceof Error ? error.message : 'Invalid formula.') }
     }
     if (kind === 'Slab Based') {
       const slabs = (row.formula || row.value).split(';').filter(Boolean)

@@ -10,7 +10,7 @@ public class PayrollCalculationSafetyTests
     private static object Component(string id, string code, string formula, string category = "Earning", int priority = 10, bool prorata = false, bool taxable = true, string statutory = "None", string calculation = "Formula") =>
         new { id, code, name = code, formula, value = formula, category, priority, proRata = prorata, taxable, statutoryType = statutory, calculationType = calculation, active = true, payType = "Fixed Pay" };
 
-    private static PayRunEmployee Calculate(object[] components, decimal days = 30, Dictionary<string, decimal>? overrides = null, decimal tds = -1, decimal seedTds = 0, PayrollAdjustment[]? adjustments = null, string client = "11", decimal annualCtc = 360000m, int payrollDays = 30, PfPolicyPeriod? pfPeriod = null, string salaryStructureId = "1", object? statutory = null, bool bulkSalaryInputs = false, string? salaryInputTemplateId = null, string? skillCategory = null)
+    private static PayRunEmployee Calculate(object[] components, decimal days = 30, Dictionary<string, decimal>? overrides = null, decimal tds = -1, decimal seedTds = 0, PayrollAdjustment[]? adjustments = null, string client = "11", decimal annualCtc = 360000m, int payrollDays = 30, PfPolicyPeriod? pfPeriod = null, string salaryStructureId = "1", object? statutory = null, bool bulkSalaryInputs = false, string? salaryInputTemplateId = null, string? skillCategory = null, string? dob = null)
     {
         var repo = typeof(PayRunRepository);
         var type = repo.GetNestedType("PayRunSourceEmployee", BindingFlags.NonPublic)!;
@@ -18,7 +18,7 @@ public class PayrollCalculationSafetyTests
         void Set(string name, object value) => type.GetProperty(name)!.SetValue(employee, value);
         Set("Id", 1); Set("ClientId", 11); Set("EmployeeCode", "TEST"); Set("FirstName", "Test"); Set("AnnualCtc", annualCtc); Set("SalaryStructureId", salaryStructureId);
         Set("IsBulkSalaryInput", bulkSalaryInputs);
-        if (skillCategory is not null) Set("PersonalJson", JsonSerializer.Serialize(new { skillCategory }));
+        if (skillCategory is not null || dob is not null) Set("PersonalJson", JsonSerializer.Serialize(new { skillCategory, dob }));
         if (salaryInputTemplateId is not null) Set("SalaryInputTemplateId", salaryInputTemplateId);
         if (pfPeriod is not null) Set("PfPolicyPeriod", pfPeriod);
         Set("SalaryComponents", overrides ?? []); Set("HasPersonalDetails", true); Set("Tds", seedTds);
@@ -32,6 +32,16 @@ public class PayrollCalculationSafetyTests
     {
         using var doc = JsonDocument.Parse(row.DetailsJson);
         return doc.RootElement.EnumerateArray().Where(line => line.GetProperty("Id").GetString() == code).Sum(line => line.GetProperty("amount").GetDecimal());
+    }
+
+    [Fact]
+    public void BirthdayFormulaAndDependentsIgnoreSavedAmountsFromOtherMonths()
+    {
+        object[] components = [Component("1", "GIFT", "BIRTHDAY_MONTH_ELIGIBLE * 500"), Component("2", "EXTRA", "GIFT * 10%")];
+        var stored = new Dictionary<string, decimal> { ["GIFT"] = 700, ["EXTRA"] = 70 };
+        Assert.Equal(550, Calculate(components, overrides: stored, dob: "30/09/1990").NetPay);
+        Assert.Equal(0, Calculate(components, overrides: stored, dob: "1990-10-01").NetPay);
+        Assert.Equal(0, Calculate(components, overrides: stored).NetPay);
     }
 
     [Fact]

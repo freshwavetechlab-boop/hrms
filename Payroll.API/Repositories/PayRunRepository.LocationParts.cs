@@ -22,7 +22,7 @@ public sealed partial class PayRunRepository
             var structure = setup.Structures.Single(item => item.Id == part.SalaryStructureId);
             if (!structure.Lines.Any(line => oneOffs.Contains(line.ComponentId))) return "";
             var trace = new List<PayrollSimulationLine>();
-            CalculateConfiguredSalary(LocationPartEmployee(new() { ClientId = clientId }, part), setup,
+            CalculateConfiguredSalary(LocationPartEmployee(new() { ClientId = clientId }, part), setup, month,
                 part.PayrollDays, part.PayrollDays, part.PayrollDays, trace);
             // A zero at full attendance does not prove that a conditional
             // arrear will stay zero after days are edited in a future month.
@@ -48,7 +48,7 @@ public sealed partial class PayRunRepository
                 SalaryStructureId=primary.SalaryStructureId,AnnualCtc=primary.AnnualCtc,WorkLocationId=primary.WorkLocationId,WorkState=primary.WorkState,
                 SalaryComponents=new(primary.SalaryInputs),SalaryJson=JsonSerializer.Serialize(primary.SalaryInputs),LocationParts=period};
             var row=BuildEmployee(0,employee,setupJson,period.PayPeriod,payrollDays,presentDays,payableDays,[],0,0,-1,false);
-            CalculateConfiguredSalary(employee,ReadPayrollSetup(setupJson),payrollDays,presentDays,payableDays,result.Lines);
+            CalculateConfiguredSalary(employee,ReadPayrollSetup(setupJson),period.PayPeriod,payrollDays,presentDays,payableDays,result.Lines);
             result.Gross=row.GrossPay+row.OneTimeEarnings;result.Deductions=row.StatutoryDeductions+row.OneTimeDeductions;result.Net=row.NetPay;
             result.Benefits=result.Lines.Where(line=>line.Category=="Benefit").Sum(line=>line.Earned);
         }
@@ -66,7 +66,7 @@ public sealed partial class PayRunRepository
         SalaryStructureId=part.SalaryStructureId,AnnualCtc=part.AnnualCtc,WorkLocationId=part.WorkLocationId,WorkState=part.WorkState,
         SalaryComponents=new(part.SalaryInputs,StringComparer.OrdinalIgnoreCase),SalaryJson=JsonSerializer.Serialize(part.SalaryInputs),NamedInputs=part.NamedInputs,
         IsBulkSalaryInput=part.UsesMainTemplateInputs,LocationOperands=new(part.LocationOperands,StringComparer.OrdinalIgnoreCase),LocationFormulas=new(part.LocationFormulas,StringComparer.Ordinal),
-        PersonalDetails=employee.PersonalDetails, PersonalJson=employee.PersonalJson,
+        PersonalDetails=employee.PersonalDetails, PersonalJson=employee.PersonalJson, DateOfBirth=employee.DateOfBirth,
         PfExcluded=employee.PfExcluded,
         EsicCoveredEarlier=employee.EsicCoveredEarlier, DeferEsicToMonthly=deferEsic,
         Overtime=employee.Overtime,
@@ -104,7 +104,7 @@ public sealed partial class PayRunRepository
         if(payrollDays is <1 or >31||presentDays<0||payableDays<0||presentDays>payrollDays||payableDays>payrollDays)
             throw new InvalidOperationException("Review the native monthly payroll/present/payable totals for location allocations.");
         if(period.Version!=1||period.ClientId!=employee.ClientId||period.EmployeeId!=employee.Id
-            ||!Regex.IsMatch(period.PayPeriod??"",@"^\d{4}-(0[1-9]|1[0-2])$")||period.Parts is null||period.Parts.Count is <1 or >1000)
+            ||period.PayPeriod is null||!Regex.IsMatch(period.PayPeriod,@"^\d{4}-(0[1-9]|1[0-2])$")||period.Parts is null||period.Parts.Count is <1 or >1000)
             throw new InvalidOperationException("Review the exact employee/client/period location allocation scope.");
         if(employee.SimulationAnnualCtc.HasValue && !period.ManagedRules)
             throw new InvalidOperationException("Review salary inputs per location assignment; an aggregate annual-target override cannot redistribute location allocations.");
@@ -144,8 +144,8 @@ public sealed partial class PayRunRepository
             if (period.ManagedRules && employee.PfPolicyPeriod?.Versions.Any(v => v.Contributions.Any(c => part.ComponentScopes.GetValueOrDefault(c.ComponentId) != "Monthly")) == true)
                 throw new InvalidOperationException("Published PF contributions must use Monthly scope and the combined employee base, never one contribution per location.");
             var partTrace=new List<PayrollSimulationLine>();
-            var salary=CalculateConfiguredSalary(LocationPartEmployee(employee,part,deferEsic:true),effectiveSetup,part.PayrollDays,part.PresentDays,part.PayableDays,partTrace);
-            var projection=CalculateConfiguredSalary(LocationPartEmployee(employee,part,projection:true,deferEsic:true),effectiveSetup,part.PayrollDays,part.PayrollDays,part.PayrollDays);
+            var salary=CalculateConfiguredSalary(LocationPartEmployee(employee,part,deferEsic:true),effectiveSetup,period.PayPeriod,part.PayrollDays,part.PresentDays,part.PayableDays,partTrace);
+            var projection=CalculateConfiguredSalary(LocationPartEmployee(employee,part,projection:true,deferEsic:true),effectiveSetup,period.PayPeriod,part.PayrollDays,part.PayrollDays,part.PayrollDays);
             foreach(var line in salary)
             {
                 var formula=line.Component.Formula;
@@ -261,6 +261,7 @@ public sealed partial class PayRunRepository
         var values=reference.Part.NamedInputs is null?new Dictionary<string,decimal>(StringComparer.OrdinalIgnoreCase):new Dictionary<string,decimal>(reference.Part.NamedInputs.Values,StringComparer.OrdinalIgnoreCase);
         values["OT_HOURS"]=employee.Overtime?.Hours ?? 0;
         values["SHIFT_HOURS"]=employee.Overtime?.ShiftHours ?? 0;
+        values[PayrollValueCatalogue.BirthdayMonth]=BirthdayEligibility(employee.PayrollDateOfBirth, period.PayPeriod);
         foreach (var input in reference.Part.LocationOperands) values.Add(input.Key,input.Value);
         foreach(var line in reference.Projection)
         {values[line.Component.Id]=values[line.Component.Code]=line.Monthly;values[line.Component.Id+"_MONTHLY"]=values[line.Component.Code+"_MONTHLY"]=line.Monthly;}

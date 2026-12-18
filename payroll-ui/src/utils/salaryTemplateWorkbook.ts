@@ -60,6 +60,8 @@ export function buildSalaryTemplateWorkbook(template: Structure, components: Com
     row[6] = input(annual === '' ? requiresCtc ? '' : 0 : roundPayroll(annual / 12))
     const monthlyEarnings: string[] = [], earnedEarnings: string[] = [], fixedEarnings: string[] = [], deductions: string[] = [], benefits: string[] = [], required = [days, payable]
     const tokens: Record<string, string> = { CTC: monthlyCtc, GROSS: monthlyCtc, MONTHLY_CTC: monthlyCtc, ANNUAL_CTC: `${monthlyCtc}*12`, PAYROLL_DAYS: days, TOTAL_DAYS: days, WORKING_DAYS: days, PRESENT_DAYS: present, PAYABLE_DAYS: payable, LOP_DAYS: `MAX(0,${days}-${payable})` }
+    // This blank configuration workbook has no selected employee.
+    tokens.BIRTHDAY_MONTH_ELIGIBLE = '0'
     if (requiresCtc) required.push(`G${n}`)
     if (lines.some(line => /\bPRESENT_DAYS\b/i.test(line.source || ''))) required.push(present)
     for (const [position, item] of lines.entries()) {

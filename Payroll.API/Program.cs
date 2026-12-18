@@ -173,6 +173,7 @@ builder.Services.AddSingleton<TemplatePdfService>();
 builder.Services.AddSingleton<LayoutDocumentPdfService>();
 builder.Services.AddScoped<RecruitmentDocumentRepository>();
 builder.Services.AddScoped<CurrentOfferLetterService>();
+builder.Services.AddScoped<TalentAcquisitionCleanup>();
 builder.Services.AddSingleton<BrandedOfferPdfService>();
 builder.Services.AddSingleton<RecruitmentTalentRepository>();
 builder.Services.AddSingleton<RecruitmentFormRepository>();
@@ -3327,6 +3328,7 @@ app.MapPost("/api/auth/logout", async (AuthRepository repository, HttpContext co
 .WithName("Logout")
 .WithOpenApi();
 
+app.MapTalentDeletion(CurrentUser);
 app.MapGet("/api/security/users", async (AuthRepository repository, HttpContext context) =>
     HasClientUserManagement(context) ? Results.Ok(await repository.GetUsersAsync(ResolveClientAdministrationScope(context))) : Results.StatusCode(StatusCodes.Status403Forbidden))
 .WithName("GetSecurityUsers")

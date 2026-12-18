@@ -14,6 +14,28 @@ public class PayrollSimulationTests
         Snapshot = new("Template", 11, "", 184968, components.ToList(), components.Select(c => new PayrollReviewLine(c.Id)).ToList())
     };
 
+    [Theory]
+    [InlineData("2000-02-29", "2026-02", 1)]
+    [InlineData("2000-02-29", "2026-03", 0)]
+    [InlineData("2001-02-29", "2026-02", 0)]
+    [InlineData(null, "2026-02", 0)]
+    public void BirthdayFlagUsesPayrollMonthInTemplateAndLocationPreview(string? dob, string period, int eligible)
+    {
+        var request = Request(Wage() with { CalculationType = "Formula", Formula = "IF(BIRTHDAY_MONTH_ELIGIBLE, 300, 0)" });
+        request.DateOfBirth = dob;
+        request.PayPeriod = period;
+        var template = PayRunRepository.SimulateTemplate(request);
+        request.LocationInputs = [new(1, 7, 7), new(2, 7, 7)];
+        var sites = new[] { 1, 2 }.ToDictionary(id => id, id => new WorkLocation { Id = id, ClientId = 11, Name = $"Site {id}" });
+        var locations = PayRunRepository.SimulateManagedTemplate(request, new() { ClientId = 11 }, sites);
+        foreach (var result in new[] { template, locations })
+        {
+            Assert.True(result.Complete, string.Join(" | ", result.Issues.Select(issue => issue.Message)));
+            Assert.Equal(eligible, Assert.Single(result.Inputs, input => input.Name == "BIRTHDAY_MONTH_ELIGIBLE").Value);
+            Assert.Equal(eligible * 140m, result.Net);
+        }
+    }
+
     [Fact]
     public void StoredEsicExclusionOverridesBothConfiguredAmounts()
     {

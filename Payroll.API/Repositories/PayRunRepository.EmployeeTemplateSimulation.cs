@@ -41,9 +41,10 @@ ORDER BY EmployeeCode,Id", new { ClientId = clientId, Search = text, Pattern = "
         request.LocationOperandTokens=await LocationSalaryRulesRepository.ReadDeclaredOperandsAsync(db,tx,request.ClientId,
             request.Snapshot?.Components.Select(c=>new PayrollCatalogueComponent(c.Id,c.Code,c.Code,c.Active)).ToArray()??[]);
         var employee = await db.QuerySingleOrDefaultAsync<EmployeeTemplateMaster>(new CommandDefinition(@"
-SELECT e.Id,e.ClientId,e.EmployeeCode,e.FirstName,e.LastName,e.IsActive,e.WorkLocationId,
+SELECT e.Id,e.ClientId,e.EmployeeCode,e.FirstName,e.LastName,e.IsActive,e.WorkLocationId,p.DateOfBirth,
        e.AnnualCtc,e.SalaryStructureId,CAST(e.PersonalJson AS CHAR) PersonalJson,CAST(e.SalaryJson AS CHAR) SalaryJson,COALESCE(w.Name,'') WorkLocationName
 FROM employees e LEFT JOIN worklocations w ON w.Id=e.WorkLocationId AND w.ClientId=e.ClientId
+LEFT JOIN employeepersonaldetails p ON p.EmployeeId=e.Id
 WHERE e.Id=@EmployeeId AND e.ClientId=@ClientId", new { request.EmployeeId, request.ClientId }, tx, cancellationToken: token));
         if (employee is null) throw new InvalidOperationException("This employee does not belong to the selected client.");
         var excludePf = EmployeePfCoverage.IsExcluded(employee.PersonalJson);
@@ -168,6 +169,7 @@ ORDER BY EffectiveFrom DESC,Id DESC LIMIT 1", new { EmployeeId = employee.Id, Pe
         {
             Mode = "Template", ClientId = request.ClientId, TemplateId = request.TemplateId, Snapshot = request.Snapshot,
             Overtime = usableAttendance?.Overtime,
+            DateOfBirth = employee.DateOfBirth,
             SkillCategory = JsonValue(employee.PersonalJson, "skillCategory"),
             PayPeriod = request.PayPeriod, PayrollDays = divisor, PresentDays = request.PresentDays ?? usableAttendance?.PresentDays,
             PayableDays = request.PayableDays ?? usableAttendance?.PayableDays, AnnualCtc = annual,
@@ -266,6 +268,7 @@ ORDER BY EffectiveFrom DESC,Id DESC LIMIT 1", new { EmployeeId = employee.Id, Pe
             new("ANNUAL_CTC", annual, annualSource, "Amount")
         ];
         result.Inputs.AddRange(componentInputs.Values);
+        result.Inputs.Add(BirthdayInput(BirthdayEligibility(ReadBirthDate(employee.DateOfBirth, employee.PersonalJson), request.PayPeriod)));
         if (temporary.Overtime is not null) result.Inputs.AddRange(OvertimeSimulationInputs(temporary.Overtime));
         result.AttendanceEvidence = DescribeAttendanceInput(usableAttendance, request) with
         {
@@ -342,6 +345,7 @@ ORDER BY EffectiveFrom DESC,Id DESC LIMIT 1", new { EmployeeId = employee.Id, Pe
 
     private sealed class EmployeeTemplateMaster : Employee
     {
+        public string? DateOfBirth { get; set; }
         public string WorkLocationName { get; set; } = "";
     }
 }

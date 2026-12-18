@@ -1743,6 +1743,18 @@ is_read_enabled=TRUE,is_write_enabled=TRUE,is_active=TRUE;", new { RootPath = ro
         return ready;
     }
 
+    internal async Task<Dictionary<long, AttachmentStorageServer>> CleanupServersAsync(long[] ids)
+    {
+        if (ids.Length == 0) return [];
+        await using var db = Connection();
+        var rows = await db.QueryAsync<StorageServerRow>("""
+            SELECT id Id, server_code ServerCode, storage_type StorageType, base_path BasePath, service_url ServiceUrl,
+                credential_cipher_text CredentialCipherText, is_active IsActive
+            FROM attachment_storage_servers WHERE id IN @ids AND is_active=1
+            """, new { ids });
+        return rows.ToDictionary(row => row.Id, row => ToStorageServer(row, true));
+    }
+
     private async Task<AttachmentStorageServer?> GetStorageServerAsync(long id, bool includeCredential)
     {
         return (await GetStorageServersAsync(includeCredential)).FirstOrDefault(row => row.Id == id);

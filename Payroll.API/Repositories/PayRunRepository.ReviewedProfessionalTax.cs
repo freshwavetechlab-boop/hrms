@@ -226,7 +226,7 @@ AND p.IsSkipped=FALSE AND p.EmployeeId IN @Ids)", new { request.ClientId, reques
                 if (!attendance.TryGetValue(employee.Id, out var days) || days.WorkingDays is < 1 or > 31 || days.PolicyError.Length > 0) blockers.Add("Valid native monthly attendance is required to review existing configured PT amounts.");
                 else try
                 {
-                    var salary = CalculateConfiguredSalary(employee, setup, (int)days.WorkingDays, days.PresentDays, days.PayableDays);
+                    var salary = CalculateConfiguredSalary(employee, setup, request.PayPeriod, (int)days.WorkingDays, days.PresentDays, days.PayableDays);
                     var pt = salary.Where(value => IsDeductionCategory(value.Component.Category) && ReviewedPeriodProfessionalTax.IsPt(value.Component.Code, value.Component.StatutoryType)).ToArray();
                     if (pt.Length > 1 || pt.Any(value => (value.EarnedOverride ?? value.Monthly) > 0)
                         || salary.Any(value => value.Component.Code.Equals("PT_LWF_WC", StringComparison.OrdinalIgnoreCase)))
@@ -243,7 +243,7 @@ AND p.IsSkipped=FALSE AND p.EmployeeId IN @Ids)", new { request.ClientId, reques
                         Reason = request.Reason.Trim(), ReviewedById = actor.Id, ReviewedBy = actor.Email,
                         ReviewedAtUtc = DateTime.UtcNow, RequestId = Guid.NewGuid().ToString("N")
                     };
-                    _ = CalculateConfiguredSalary(employee, setup, (int)days.WorkingDays, days.PresentDays, days.PayableDays);
+                    _ = CalculateConfiguredSalary(employee, setup, request.PayPeriod, (int)days.WorkingDays, days.PresentDays, days.PayableDays);
                 }
                 catch (InvalidOperationException error) { blockers.Add(error.Message); }
                 finally { employee.ReviewedProfessionalTax = null; }
