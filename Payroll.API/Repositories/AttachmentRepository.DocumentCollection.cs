@@ -1,11 +1,36 @@
 using Dapper;
 using MySqlConnector;
 using Payroll.API.Models;
+using Payroll.API.Services;
 
 namespace Payroll.API.Repositories;
 
 public partial class AttachmentRepository
 {
+    internal async Task<IResult> ReadSubmittedFileAsync(Guid publicId, long requestId, int clientId, long candidateId,
+        string documentHash, HttpContext http, int actorId = 0)
+    {
+        await using var db = Connection();
+        await db.OpenAsync(http.RequestAborted);
+        var file = await db.QuerySingleOrDefaultAsync<AttachmentAccessRow>(AccessSelect + """
+
+            WHERE a.public_id=@PublicId AND a.client_id=@ClientId AND a.entity_type='CANDIDATE'
+                AND a.entity_id=@CandidateId AND a.is_current=1 AND a.is_deleted=0
+                AND a.malware_scan_status IN ('NotScanned','Clean','Skipped','NotRequired')
+                AND EXISTS (SELECT 1 FROM recruitment_document_collection_files f
+                    JOIN recruitment_document_collection_requests d ON d.Id=f.RequestId
+                    WHERE f.AttachmentId=a.id AND f.FieldConfigurationId=a.field_configuration_id
+                        AND d.Id=@RequestId AND d.ClientId=a.client_id AND d.CandidateId=a.entity_id
+                        AND d.TokenHash=@DocumentHash AND d.Status='Completed' AND d.ExpiresAtUtc>UTC_TIMESTAMP(6))
+            """, new { PublicId = publicId.ToString(), RequestId = requestId, ClientId = clientId,
+                CandidateId = candidateId, DocumentHash = documentHash });
+        if (file is null) return Results.NotFound();
+        var server = await GetStorageServerAsync(file.StorageServerId, true);
+        if (server is null || !server.IsActive || !server.IsReadEnabled) return Results.NotFound();
+        await LogAccessAsync(file, "JOINING_FILE_VIEW", actorId, http.Connection.RemoteIpAddress?.ToString() ?? "", http.Request.Headers.UserAgent.ToString());
+        return new AttachmentContentResult(storageService, server, file, true);
+    }
+
     internal sealed record DocumentCollectionUpload(AttachmentFieldConfiguration Field, AttachmentUploadMetadata Metadata, IFormFile File, bool? RequiresDocumentNumber = null);
     internal sealed record DocumentCollectionStored(long AttachmentId, long FieldConfigurationId, Guid PublicId, int VersionNumber);
     internal sealed class DocumentCollectionBatch

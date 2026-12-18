@@ -104,7 +104,7 @@ public sealed partial class RecruitmentDocumentCollectionRepository
             WHERE Id=@OfferId AND ClientId=@ClientId AND ApplicationId=@ApplicationId AND Status IN ('Pending Candidate','Released')
             """, scope);
         if (offer is null) return null;
-        var form = State(request.Status);
+        var form = request.Status == "Completed" ? await SubmittedFormAsync(db, request, await ReadQuickIdentityAsync(db, request)) : State(request.Status);
         if (request.Status == "Open")
         {
             var requirements = ReadRequirements(request.RequirementsJson);

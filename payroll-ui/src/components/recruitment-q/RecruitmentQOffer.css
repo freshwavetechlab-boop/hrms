@@ -56,6 +56,16 @@
 }
 
 .recruitment-q-offer-status.is-success { background: oklch(.58 .16 155 / 15%); color: oklch(.43 .122 155); }
+.recruitment-q-offer-card-heading .recruitment-q-offer-status:is(.is-aqua,.is-violet,.is-green) {
+  background: linear-gradient(180deg, #ffffffed, var(--stage-glass));
+  box-shadow: inset 0 1px 1px white, 0 2px 4px #14224721;
+  border: 1px solid var(--stage-edge);
+  color: var(--stage-ink);
+}
+.recruitment-q-offer-status.is-aqua { --stage-glass: #beeafa; --stage-edge: #70bdd5; --stage-ink: #07516d; }
+.recruitment-q-offer-status.is-violet { --stage-glass: #dfccff; --stage-edge: #ae8bdd; --stage-ink: #532296; }
+.recruitment-q-offer-status.is-green { --stage-glass: #a6efce; --stage-edge: #54b989; --stage-ink: #03582f; }
+.recruitment-q-offer-lifecycle time { display: block; font-size: .85rem; line-height: 1.4; font-weight: 600; text-wrap: balance; }
 .recruitment-q-offer-status.is-waiting { background: oklch(.68 .16 65 / 15%); color: oklch(.45 .118 65); }
 .recruitment-q-offer-status.is-closed { background: oklch(.6 .23 22 / 12%); color: oklch(.48 .19 22); }
 
@@ -188,6 +198,7 @@
 .recruitment-q-offer-review-card strong { overflow-wrap: anywhere; }
 
 @media (max-width: 520px) {
+  .recruitment-q-offer-lifecycle > div:has(time) { grid-column: 1 / -1; }
   .recruitment-q-offer-card { padding: 16px; }
   .recruitment-q-offer-card-heading { grid-template-columns: minmax(0, 1fr); }
   .recruitment-q-offer-review-card { grid-template-columns: auto minmax(0, 1fr); }

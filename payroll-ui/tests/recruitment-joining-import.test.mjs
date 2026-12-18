@@ -32,6 +32,7 @@ function mount(transport, initialProps = {}) {
     if (name === 'antd') return antd
     if (name === '@ant-design/icons') return new Proxy({}, { get: (_, key) => node(String(key)) })
     if (name === './DataTable') return { __esModule: true, default: DataTable }
+    if (name === './RecruitmentOfferCtc') return { approvedCtcColumn: () => ({ key: 'approvedCtc' }) }
     if (name === '../services/recruitmentJoiningService') return transport
     if (name === 'react-router-dom') return { useNavigate: () => path => navigation.push(path), useSearchParams: () => [params, () => {}] }
     if (name === './AuthGate') return { useAuthSession: () => auth }
@@ -57,13 +58,14 @@ function mount(transport, initialProps = {}) {
 }
 
 const row = (offerId, extra = {}) => ({ sourceType: 'Offer', sourceId: offerId, rowKey: 'offer:' + offerId, acceptanceRecorded: true, offerId, applicationId: offerId * 10, candidateId: offerId, candidateCode: 'EX-' + offerId, candidateName: 'Synthetic ' + offerId, clientId: 42, clientName: 'Synthetic client', positionTitle: 'Technician', jobLocation: 'Site A', proposedJoiningDate: '2026-11-01', offeredCtc: 240000, currency: 'INR', offerStatus: 'Accepted', employeeId: null, employeeCode: '', importStatus: 'Ready', issue: '', ...extra })
-const rows = [row(1), row(2), row(3, { employeeId: 300, employeeCode: 'EX-3', importStatus: 'Imported' }), row(4, { importStatus: 'Review', issue: 'Identity needs review' }), row(5, { acceptanceRecorded: false, offerStatus: 'Draft', importStatus: 'Pending acceptance' }), row(6, { clientId: 99 }), row(0, { sourceType: 'Roster', sourceId: 92, rowKey: 'roster:92', rosterRowId: 92 }), row(0, { sourceType: 'Roster', sourceId: 91, rowKey: 'roster:91', rosterRowId: 91, acceptanceRecorded: false, employeeId: 900, employeeCode: 'EX-900', importStatus: 'Imported' })]
+const rows = [row(1), row(2), row(3, { employeeId: 300, employeeCode: 'EX-3', importStatus: 'Imported' }), row(4, { importStatus: 'Review', issue: 'Identity needs review' }), row(5, { acceptanceRecorded: false, offerStatus: 'Released', importStatus: 'Pending acceptance' }), row(6, { clientId: 99 }), row(0, { sourceType: 'Roster', sourceId: 92, rowKey: 'roster:92', rosterRowId: 92 }), row(0, { sourceType: 'Roster', sourceId: 91, rowKey: 'roster:91', rosterRowId: 91, acceptanceRecorded: false, employeeId: 900, employeeCode: 'EX-900', importStatus: 'Imported' })]
 
 test('accepted candidates default selected, deselection submits once, imported/roster identities cannot be resubmitted', async () => {
   const requests = []; let refreshed = 0
   const host = mount({ getRecruitmentJoiningCandidates: async () => ({ ok: true, data: structuredClone(rows) }), importRecruitmentJoiningCandidates: async selection => { requests.push(selection); return { ok: true, data: { imported: 1, alreadyImported: 0, review: 0, items: [{ offerId: 2, applicationId: 20, candidateName: 'Synthetic 2', status: 'Imported', employeeId: 200, employeeCode: 'EX-2', message: 'Created' }] } } } }, { onImported: async () => { refreshed++ } })
   host.button('Import selected from Talent Acquisition').props.onClick(); await host.settle()
-  assert.deepEqual(host.table().props.rows.map(row => row.rowKey), ['offer:1', 'offer:2', 'offer:3', 'offer:4', 'roster:92', 'roster:91'])
+  assert.deepEqual(host.table().props.rows.map(row => row.rowKey), ['offer:1', 'offer:2', 'offer:3', 'offer:4', 'offer:5', 'roster:92', 'roster:91'])
+  assert.equal(host.table().props.rowSelection.getCheckboxProps(rows[4]).disabled, true)
   assert.deepEqual(host.table().props.rowSelection.selectedRowKeys, ['offer:1', 'offer:2', 'roster:92'])
   assert.equal(host.table().props.rowSelection.getCheckboxProps(rows.at(-1)).disabled, true)
   assert.equal(host.table().props.rows.at(-1).acceptanceRecorded, false, 'legacy imported employees remain visible without inventing an acceptance audit')
@@ -148,18 +150,24 @@ test('joining transport uses dedicated scoped paths and retains mixed-source acc
   assert.equal(requests[4][2].importReleasedForEss, true)
 })
 
-test('current released letters import directly without an acceptance write and carry successful employees to ESS user creation', async () => {
-  const calls = [], released = row(21, { offerStatus: 'Released', acceptanceRecorded: false })
+test('submitted documents are not acceptance, a refreshed acceptance enables import and ESS user creation', async () => {
+  const calls = [], released = row(21, { offerStatus: 'Released', documentsSubmittedAtUtc: '2026-12-07T05:00:00Z', acceptanceRecorded: false, importStatus: 'Pending acceptance' })
+  let current = released
   const host = mount({
-    getRecruitmentJoiningCandidates: async (...args) => { calls.push(['GET', ...args]); return { ok: true, data: [released] } },
+    getRecruitmentJoiningCandidates: async (...args) => { calls.push(['GET', ...args]); return { ok: true, data: [current] } },
     importRecruitmentJoiningCandidates: async selection => { calls.push(['IMPORT', selection]); return { ok: true, data: { imported: 1, alreadyImported: 0, review: 0, items: [{ rowKey: 'offer:21', sourceType: 'Offer', offerId: 21, status: 'Imported', employeeId: 821, employeeCode: 'EX-21', message: 'Created for ESS' }] } } },
     acceptRecruitmentJoiningOffers: async () => { throw Error('Acceptance must remain separate') },
   })
   host.button('Import selected from Talent Acquisition').props.onClick(); await host.settle()
   assert.deepEqual(calls, [['GET', 42, true]])
+  assert.deepEqual(host.table().props.rowSelection.selectedRowKeys, [])
+  assert.equal(host.table().props.rowSelection.getCheckboxProps(released).disabled, true)
+  current = { ...released, offerStatus: 'Accepted', acceptanceRecorded: true, acceptedAtUtc: '2026-12-08T05:00:00Z', importStatus: 'Ready' }
+  host.button('Refresh').props.onClick(); await host.settle()
+  assert.deepEqual(calls[1], ['GET', 42, true])
   assert.deepEqual(host.table().props.rowSelection.selectedRowKeys, ['offer:21'])
   host.button('Import selected (1)').props.onClick(); await host.settle()
-  assert.deepEqual(calls[1], ['IMPORT', { clientId: 42, importReleasedForEss: true, offerIds: [21], rosterRowIds: [] }])
+  assert.deepEqual(calls[2], ['IMPORT', { clientId: 42, importReleasedForEss: true, offerIds: [21], rosterRowIds: [] }])
   assert.equal(released.acceptanceRecorded, false)
   assert.deepEqual(onboarding.readOnboardingSelection(sessionStorage, host.actorId, 42, 'employees'), ['821'])
   assert.equal(onboarding.readOnboardingSelection(sessionStorage, host.actorId, 99, 'employees'), null)

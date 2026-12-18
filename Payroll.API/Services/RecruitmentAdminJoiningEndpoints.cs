@@ -42,6 +42,8 @@ internal static class RecruitmentAdminJoiningEndpoints
             CurrentOfferLetterService letters) => HandleAsync(http, currentUser(http), repo, auth, "pdf", letters));
         group.MapGet("/download", (HttpContext http, RecruitmentDocumentCollectionRepository repo, AuthRepository auth,
             CurrentOfferLetterService letters) => HandleAsync(http, currentUser(http), repo, auth, "download", letters));
+        group.MapGet("/file", (HttpContext http, RecruitmentDocumentCollectionRepository repo, AuthRepository auth)
+            => HandleAsync(http, currentUser(http), repo, auth, "file"));
         group.MapPost("/documents", (HttpContext http, RecruitmentDocumentCollectionRepository repo, AuthRepository auth)
             => HandleAsync(http, currentUser(http), repo, auth, "documents"))
             .DisableAntiforgery().WithMetadata(new RequestSizeLimitAttribute(128L * 1024 * 1024),
@@ -92,6 +94,12 @@ internal static class RecruitmentAdminJoiningEndpoints
 
             // Log access before returning any data. Never serialize the internal scope, link or recipient.
             var scope = result.Scope;
+            if (action == "file")
+            {
+                if (scope is null || !Guid.TryParse(headers["X-Joining-File"], out var fileId)) return unavailable;
+                return await http.RequestServices.GetRequiredService<AttachmentRepository>().ReadSubmittedFileAsync(
+                    fileId, scope.RequestId, scope.ClientId, scope.CandidateId, scope.DocumentHash, http, actor.Id);
+            }
             IResult output = letters is null ? Results.Ok(new { result.Offers, result.Request })
                 : scope is null ? unavailable
                 : scope.RosterId is long rosterId ? await letters.ReadDeliveredRosterAsync(scope.ClientId, rosterId, scope.OfferId, scope.PdfHash!, http)

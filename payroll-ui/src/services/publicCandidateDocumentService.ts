@@ -4,6 +4,9 @@ import type { PublicCandidateActionContext, PublicFormValue } from '../types/rec
 import type { JoiningHeaders } from './joiningOfferService'
 
 export type CandidateDocumentRequirement = {
+  submittedFiles?: { publicId: string; fileName: string; size: number }[]
+  documentNumber?: string | null
+  bankIfsc?: string | null
   id: string
   label: string
   required: boolean
@@ -20,6 +23,7 @@ export type CandidateDocumentRequirement = {
   requiresExpiryDate: boolean
 }
 export type CandidateDocumentRequest = {
+  acceptedAtUtc?: string | null
   status: 'Open' | 'Completed' | 'Expired' | 'Unavailable'
   message: string
   expiresAtUtc?: string | null
@@ -30,7 +34,7 @@ export type CandidateDocumentRequest = {
   offerReview?: PublicCandidateActionContext | null
   documents: CandidateDocumentRequirement[]
 }
-export type CandidateDocumentSubmission = { status: 'Completed'; alreadySubmitted: boolean; message: string; offerAccepted?: boolean }
+export type CandidateDocumentSubmission = { status: 'Completed'; alreadySubmitted: boolean; message: string; offerAccepted?: boolean; acceptedAtUtc?: string | null }
 export type CandidateDocumentMetadata = { id: string; documentNumber: string; issueDate?: string; expiryDate?: string; bankIfsc?: string }
 export type CandidateDocumentResult<T> = { ok: boolean; data: T | null; error: string; status: number }
 const root = '/api/public/recruitment/document-requests'
@@ -60,6 +64,15 @@ async function request<T>(token: string, init: RequestInit, signal?: AbortSignal
 
 export const getCandidateDocumentRequest = (token: string, signal?: AbortSignal, headers?: JoiningHeaders) =>
   request<CandidateDocumentRequest>(token, { method: 'GET', headers }, signal)
+
+export async function readSubmittedDocument(id: string, headers: JoiningHeaders, signal: AbortSignal, onExpired?: () => void) {
+  const response = await fetch(apiUrl('/api/public/recruitment/joining/files/' + encodeURIComponent(id)), {
+    headers, signal, credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer',
+  })
+  if (response.status === 401) onExpired?.()
+  if (!response.ok) throw new Error('Document unavailable')
+  return response.blob()
+}
 
 export function candidateDocumentForm(email: string, documents: CandidateDocumentMetadata[], files: Record<string, File[]>, dateOfBirth?: string, acceptOffer = false, offerValues: PublicFormValue[] = []) {
   const form = new FormData()

@@ -62,6 +62,11 @@
 .candidate-document-files li { display: flex; align-items: center; justify-content: space-between; gap: 10px; border-bottom: 1px solid #edf0f4; padding: 6px 0; }
 .candidate-document-files li > span { min-width: 0; overflow-wrap: anywhere; font-size: 13px; }
 .candidate-document-files small { display: block; font-size: 11px; color: #758493; }
+.candidate-document-title span.is-saved { background: #e2f7ed; color: #12634c; }
+.candidate-document-files.saved-files { margin: 0; padding: 0; }
+.candidate-document-files.saved-files li { display: flex; gap: 12px; justify-content: space-between; align-items: center; background: #f5f8fd; border-radius: 10px; padding: 10px; }
+.candidate-document-files.saved-files li > span { overflow-wrap: anywhere; min-width: 0; font-size: 13px; }
+.candidate-documents-fields:has(.saved-files) ~ .candidate-documents-submit { position: static; }
 .candidate-document-metadata { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 116px), 1fr)); align-items: end; gap: 8px; margin-top: 10px; }
 .candidate-document-metadata .ant-form-item { min-width: 0; margin: 0; }
 .candidate-document-metadata .ant-form-item-label { padding-bottom: 4px; white-space: normal; }

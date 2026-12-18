@@ -9,7 +9,7 @@ namespace Payroll.API.Repositories;
 
 public sealed partial class RecruitmentDocumentRepository
 {
-    private const string RosterAcceptanceAction = "Candidate acceptance recorded";
+    internal const string RosterAcceptanceAction = "Candidate acceptance recorded";
     private const string RosterAnnualPayRequired = "Enter a positive annual CTC and release the updated offer before importing into Employee Master.";
 
     // Letter release, HR-recorded acceptance and explicit Employee Master import
@@ -29,15 +29,16 @@ public sealed partial class RecruitmentDocumentRepository
         if (rows.Count == 0) return [];
         var releases = (await ReadRosterOfferReleasesAsync(db, clientId, rows.Select(row => row.Id).ToArray(), []))
             .ToDictionary(release => release.RosterId);
-        var audits = (await db.QueryAsync<RosterJoiningAudit>("SELECT RosterId,CAST(NewValuesJson AS CHAR) Payload FROM recruitment_document_roster_audit WHERE ClientId=@ClientId AND RosterId IN @Ids AND Action=@Action ORDER BY Id DESC", new { ClientId = clientId, Ids = rows.Select(row => row.Id).ToArray(), Action = RosterAcceptanceAction }))
-            .GroupBy(audit => audit.RosterId).ToDictionary(group => group.Key, group => group.Select(audit => audit.Payload).ToList());
+        var audits = (await db.QueryAsync<RosterJoiningAudit>("SELECT RosterId,CreatedAt,CAST(NewValuesJson AS CHAR) Payload FROM recruitment_document_roster_audit WHERE ClientId=@ClientId AND RosterId IN @Ids AND Action=@Action ORDER BY Id", new { ClientId = clientId, Ids = rows.Select(row => row.Id).ToArray(), Action = RosterAcceptanceAction }))
+            .ToLookup(audit => audit.RosterId);
         var clientName = await db.ExecuteScalarAsync<string>("SELECT Name FROM clients WHERE Id=@ClientId", new { ClientId = clientId }) ?? "";
         var annualizeRemuneration = AnnualizeRosterRemuneration(configuration, clientId);
         return rows.Where(row => releases.ContainsKey(row.Id)).Select(row =>
         {
             var release = releases[row.Id];
-            var accepted = audits.GetValueOrDefault(row.Id)?.Any(payload => IsRosterAcceptanceForRelease(payload, release.Id, release.PdfHash, release.RevisionKey)) == true;
-            var candidate = RosterJoiningProjection(row, clientName, release.Id, accepted);
+            var receipt = audits[row.Id].FirstOrDefault(audit => IsRosterAcceptanceForRelease(audit.Payload, release.Id, release.PdfHash, release.RevisionKey));
+            var candidate = RosterJoiningProjection(row, clientName, release.Id, receipt is not null);
+            if (receipt is not null) candidate.AcceptedAtUtc = DateTime.SpecifyKind(receipt.CreatedAt, DateTimeKind.Utc);
             candidate.ReleasedOfferPay = RosterOfferPay(release, annualizeRemuneration);
             if (candidate.ImportStatus == "Ready" && candidate.ReleasedOfferPay is not { Monthly: false, Amount: > 0 })
             {
@@ -200,7 +201,10 @@ public sealed partial class RecruitmentDocumentRepository
                 && root.TryGetProperty("pdfHash", out var pdf) && pdf.ValueKind == JsonValueKind.String && pdf.GetString() == pdfHash
                 && root.TryGetProperty("revisionKey", out var revision) && revision.ValueKind == JsonValueKind.String && revision.GetString() == revisionKey
                 && root.TryGetProperty("acceptedForJoining", out var accepted) && accepted.ValueKind == JsonValueKind.True
-                && root.TryGetProperty("source", out var source) && source.ValueKind == JsonValueKind.String && source.GetString() == "HR bulk confirmation";
+                && root.TryGetProperty("source", out var source) && source.ValueKind == JsonValueKind.String
+                && (source.GetString() == "HR bulk confirmation" || source.GetString() == "Candidate portal"
+                    && root.TryGetProperty("requestId", out var request) && request.ValueKind == JsonValueKind.Number
+                    && request.TryGetInt64(out var requestId) && requestId > 0);
         }
         catch (JsonException) { return false; }
     }
@@ -238,5 +242,5 @@ LEFT JOIN worklocations w ON w.Id=r.WorkLocationId AND w.ClientId=r.ClientId
         public string? ReleasedValuesJson { get; set; }
         public string? LegacyValuesJson { get; set; }
     }
-    private sealed class RosterJoiningAudit { public long RosterId { get; set; } public string Payload { get; set; } = ""; }
+    private sealed class RosterJoiningAudit { public long RosterId { get; set; } public DateTime CreatedAt { get; set; } public string Payload { get; set; } = ""; }
 }

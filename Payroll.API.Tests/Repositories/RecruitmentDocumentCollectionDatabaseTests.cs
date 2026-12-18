@@ -312,6 +312,14 @@ INSERT INTO worklocations VALUES(9,55,'Posting one',TRUE),(10,70,'Posting two',T
         Assert.Equal("Completed", await f.Db.ExecuteScalarAsync<string>("SELECT Status FROM recruitment_document_collection_requests"));
         Assert.Equal(1, await f.Db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM recruitment_candidate_action_decisions"));
         Assert.Equal(1, await f.Db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM entity_attachments"));
+        var card = new RecruitmentJoiningCandidate
+        {
+            SourceType = "Offer", ClientId = 55, CandidateId = 1, OfferId = 31, ApplicationId = 10, AcceptanceRecorded = true
+        };
+        await f.Documents.ApplyJoiningProgressAsync(55, [card]);
+        Assert.NotNull(card.DocumentsSubmittedAtUtc);
+        Assert.NotNull(result.AcceptedAtUtc);
+        Assert.Equal(result.AcceptedAtUtc, card.AcceptedAtUtc);
     }
 
     [IsolatedFact]
@@ -386,10 +394,26 @@ INSERT INTO worklocations VALUES(9,55,'Posting one',TRUE),(10,70,'Posting two',T
         Assert.Equal("Pending Candidate", await f.Db.ExecuteScalarAsync<string>("SELECT Status FROM recruitment_offers WHERE Id=31"));
         Assert.Equal(1, await f.Db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM recruitment_candidate_action_sessions WHERE Status='Open' AND UseCount=0 AND LastUsedAtUtc IS NULL"));
         Assert.Equal(0, await f.Db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM recruitment_candidate_action_decisions"));
+        var unverified = await f.Repository.GetPublicByHashAsync(scope.DocumentHash, scope.OfferId, scope.ActionHash, f.CandidateActions, "");
+        Assert.Equal("SignInRequired", unverified?.Status);
+        Assert.Empty(unverified!.Documents);
+        var verified = await f.Repository.GetPublicByHashAsync(scope.DocumentHash, scope.OfferId, scope.ActionHash, f.CandidateActions, "", verifiedJoining: true);
+        Assert.Equal("Open", verified?.OfferReview?.Status);
+        Assert.Single(Assert.Single(verified!.Documents).SubmittedFiles);
+        var response = await f.Repository.SubmitByHashAsync(scope.DocumentHash, scope.OfferId, scope.ActionHash, email,
+            new() { AcceptOffer = true }, new FormFileCollection(), "", "", default, f.CandidateActions);
+        Assert.True(response?.OfferAccepted);
+        Assert.NotNull(response!.AcceptedAtUtc);
+        Assert.Equal(1, await f.Db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM recruitment_document_collection_files"));
     }
 
     [IsolatedFact]
-    public async Task Plain_roster_link_binds_the_sent_release_and_allows_audited_documents_only()
+    public Task Plain_roster_link_reuses_saved_documents_and_records_acceptance_once() => CheckRosterAcceptanceAsync(false);
+
+    [IsolatedFact]
+    public Task Plain_roster_link_accepts_documents_and_the_offer_atomically() => CheckRosterAcceptanceAsync(true);
+
+    private static async Task CheckRosterAcceptanceAsync(bool firstVisit)
     {
         await using var f = await Fixture.CreateAsync();
         // The same candidate also has an unrelated pipeline offer. It must never be used for this link.
@@ -403,7 +427,9 @@ INSERT INTO worklocations VALUES(9,55,'Posting one',TRUE),(10,70,'Posting two',T
             CREATE TABLE recruitment_document_roster(Id BIGINT PRIMARY KEY,ClientId INT,CandidateId BIGINT,
                 EmployeeId INT,WorkLocationId INT,OfferNumber VARCHAR(160),ValuesJson JSON);
             CREATE TABLE recruitment_document_roster_releases(Id BIGINT PRIMARY KEY,RosterId BIGINT,ClientId INT,
-                OfferNumber VARCHAR(160),PdfHash CHAR(64),PdfBytes LONGBLOB,ReleasedAt DATETIME(6));
+                OfferNumber VARCHAR(160),PdfHash CHAR(64),PdfBytes LONGBLOB,ReleasedAt DATETIME(6),RevisionKey CHAR(64));
+            CREATE TABLE recruitment_document_roster_audit(Id BIGINT PRIMARY KEY AUTO_INCREMENT,ClientId INT,RosterId BIGINT,
+                Action VARCHAR(40),NewValuesJson JSON,ActorUserId INT,CreatedAt DATETIME(6));
             CREATE TABLE recruitment_document_offer_render_inputs(ReleaseId BIGINT PRIMARY KEY,ClientId INT,ValuesJson JSON);
             CREATE TABLE recruitment_document_mail_deliveries(Id BIGINT PRIMARY KEY,ClientId INT,RosterId BIGINT,
                 ReleaseId BIGINT,QueueId BIGINT,Recipient VARCHAR(254),PdfHash CHAR(64));
@@ -413,7 +439,7 @@ INSERT INTO worklocations VALUES(9,55,'Posting one',TRUE),(10,70,'Posting two',T
             INSERT INTO worklocations VALUES(9,55,'Test posting',TRUE);
             INSERT INTO recruitment_document_roster VALUES(@RosterId,55,1,NULL,9,'ROSTER-103',
                 JSON_OBJECT('positionTitle','Roster role','annualCtc','400000','joiningDate','2026-10-27'));
-            INSERT INTO recruitment_document_roster_releases VALUES(@ReleaseId,@RosterId,55,'ROSTER-103',SHA2(@Pdf,256),@Pdf,UTC_TIMESTAMP(6));
+            INSERT INTO recruitment_document_roster_releases VALUES(@ReleaseId,@RosterId,55,'ROSTER-103',SHA2(@Pdf,256),@Pdf,UTC_TIMESTAMP(6),REPEAT('a',64));
             INSERT INTO recruitment_document_offer_render_inputs SELECT @ReleaseId,55,ValuesJson FROM recruitment_document_roster WHERE Id=@RosterId;
             INSERT INTO recruitment_document_mail_deliveries VALUES(63,55,@RosterId,@ReleaseId,81,@Email,SHA2(@Pdf,256));
             """, new { RosterId = rosterId, ReleaseId = releaseId, Email = email, Pdf = pdf });
@@ -442,7 +468,28 @@ INSERT INTO worklocations VALUES(9,55,'Posting one',TRUE),(10,70,'Posting two',T
         Assert.Null(await f.Repository.SubmitAsync(token, email, new(), f.Files(field.FieldConfigurationId), "", "", default));
         var authorized = await f.Repository.ReadDeliveredJoiningOfferAsync(new(email, hash), releaseId, default);
         Assert.NotNull(authorized);
+        if (firstVisit)
+        {
+            Task<RecruitmentDocumentCollectionResult?> Confirm(IFormFileCollection files) =>
+                f.Repository.SubmitByHashAsync(hash, releaseId, "", email, new() { AcceptOffer = true },
+                    files, "", "", default, f.CandidateActions, roster: authorized);
+            await Assert.ThrowsAsync<RecruitmentDocumentCollectionValidationException>(() => Confirm(new FormFileCollection()));
+            Assert.Equal(0, await f.Db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM recruitment_document_roster_audit"));
+            await f.Db.ExecuteAsync("INSERT INTO recruitment_document_roster_releases SELECT 104,RosterId,ClientId,OfferNumber,PdfHash,PdfBytes,UTC_TIMESTAMP(6)+INTERVAL 1 DAY,RevisionKey FROM recruitment_document_roster_releases WHERE Id=103");
+            await Assert.ThrowsAsync<RecruitmentDocumentCollectionValidationException>(() => Confirm(f.Files(field.FieldConfigurationId)));
+            await f.Db.ExecuteAsync("DELETE FROM recruitment_document_roster_releases WHERE Id=104");
+            var combined = await Confirm(f.Files(field.FieldConfigurationId));
+            Assert.True(combined?.OfferAccepted);
+            Assert.NotNull(combined?.AcceptedAtUtc);
+            Assert.Null(combined?.OfferResponse);
+            var audit = await f.Db.QuerySingleAsync<string>("SELECT NewValuesJson FROM recruitment_document_roster_audit");
+            Assert.True(RecruitmentDocumentRepository.IsRosterAcceptanceForRelease(audit, releaseId, delivered.PdfHash, delivered.RevisionKey));
+            Assert.False(RecruitmentDocumentRepository.IsRosterAcceptanceForRelease(audit, releaseId + 1, delivered.PdfHash, delivered.RevisionKey));
+            Assert.Equal(1, await f.Db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM recruitment_document_collection_files"));
+            return;
+        }
         var candidate = await f.Repository.ReadRosterFormAsync(authorized);
+        Assert.Equal("Open", candidate?.OfferReview?.Status);
         Assert.Equal("/api/public/recruitment/joining/roster-pdf", candidate?.OfferReview?.Offer?.DocumentUrl);
         Assert.Equal(400000m, candidate?.OfferReview?.Offer?.OfferedCtc);
         Assert.Equal(new DateTime(2026,10,27), candidate?.OfferReview?.Offer?.ProposedJoiningDate);
@@ -464,7 +511,7 @@ INSERT INTO worklocations VALUES(9,55,'Posting one',TRUE),(10,70,'Posting two',T
         Assert.NotNull(scope);
         Task<RecruitmentDocumentCollectionResult?> Submit(bool accept = false) =>
             f.Repository.SubmitByHashAsync(scope.DocumentHash, scope.OfferId, scope.ActionHash, scope.Email,
-                new() { AcceptOffer = accept, Documents = [new() { Id = pan.Id, DocumentNumber = "ABCDE1234F" }] },
+                new() { AcceptOffer = accept, Documents = [new() { Id = pan.Id }] },
                 f.Files(field.FieldConfigurationId), "", "", default, candidateActions: null, admin: scope);
         await Assert.ThrowsAsync<RecruitmentDocumentCollectionValidationException>(() => Submit(true));
         await f.Db.ExecuteAsync("UPDATE recruitment_document_mail_deliveries SET PdfHash=REPEAT('0',64) WHERE Id=63");
@@ -479,13 +526,43 @@ INSERT INTO worklocations VALUES(9,55,'Posting one',TRUE),(10,70,'Posting two',T
         Assert.NotNull(saved);
         Assert.Equal("Completed", saved.Status);
         Assert.False(saved.OfferAccepted);
-        Assert.Equal("ABCDE1234F", await f.Db.QuerySingleAsync<string>("SELECT document_number FROM entity_attachments WHERE entity_id=1"));
+        Assert.Empty(await f.Db.QuerySingleAsync<string>("SELECT document_number FROM entity_attachments WHERE entity_id=1"));
         Assert.Equal("SignInRequired", (await f.Repository.GetPublicAsync(token))?.Status);
         var reopened = await f.Repository.ReadDeliveredJoiningOfferAsync(new(email, hash), releaseId, default);
         Assert.NotNull(reopened);
         var receipt = await f.Repository.ReadRosterFormAsync(reopened);
         Assert.Equal("Completed", receipt?.Status);
         Assert.Equal("/api/public/recruitment/joining/roster-pdf", receipt?.OfferReview?.Offer?.DocumentUrl);
+        Assert.Equal("Open", receipt?.OfferReview?.Status);
+        var uploaded = Assert.Single(Assert.Single(receipt!.Documents).SubmittedFiles);
+        Assert.IsType<AttachmentContentResult>(await f.Attachments.ReadSubmittedFileAsync(uploaded.PublicId,
+            delivered.RequestId, 55, 1, hash, new DefaultHttpContext()));
+        Assert.IsNotType<AttachmentContentResult>(await f.Attachments.ReadSubmittedFileAsync(uploaded.PublicId,
+            delivered.RequestId + 1, 55, 1, hash, new DefaultHttpContext()));
+        var card = new RecruitmentJoiningCandidate { ClientId=55, CandidateId=1, SourceType="Roster", RosterRowId=rosterId };
+        var otherCard = new RecruitmentJoiningCandidate { ClientId=55, CandidateId=1, SourceType="Roster", RosterRowId=rosterId+1 };
+        await f.Documents.ApplyJoiningProgressAsync(55, [card, otherCard]);
+        Assert.NotNull(card.DocumentsSubmittedAtUtc);
+        Assert.Null(otherCard.DocumentsSubmittedAtUtc);
+        Assert.Null(receipt.AcceptedAtUtc);
+        Task<RecruitmentDocumentCollectionResult?> Accept(string number) =>
+            f.Repository.SubmitByHashAsync(reopened.DocumentHash, reopened.OfferId, reopened.ActionHash, email,
+                new() { AcceptOffer = true, Documents = [new() { Id = pan.Id, DocumentNumber = number }] },
+                new FormFileCollection(), "", "", default, f.CandidateActions, roster: reopened);
+        await f.Db.ExecuteAsync("UPDATE recruitment_document_collection_requests SET RequirementsJson=JSON_SET(RequirementsJson,'$[0].documentNumberMode','Required')");
+        await Assert.ThrowsAsync<RecruitmentDocumentCollectionValidationException>(() => Accept(""));
+        Assert.Equal(0, await f.Db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM recruitment_document_roster_audit"));
+        var results = await Task.WhenAll(Accept("ABCDE1234F"), Accept("ABCDE1234F"));
+        Assert.All(results, result => Assert.True(result?.OfferAccepted));
+        var acceptedAt = results[0]!.AcceptedAtUtc;
+        Assert.NotNull(acceptedAt);
+        Assert.Equal(acceptedAt, results[1]!.AcceptedAtUtc);
+        var after = await f.Repository.ReadRosterFormAsync(reopened);
+        Assert.Equal("Accepted", after!.OfferReview!.Offer!.Status);
+        Assert.Equal(acceptedAt, after.AcceptedAtUtc);
+        Assert.Equal("ABCDE1234F", await f.Db.QuerySingleAsync<string>("SELECT document_number FROM entity_attachments WHERE entity_id=1"));
+        Assert.Equal(1, await f.Db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM recruitment_document_collection_files"));
+        Assert.Equal(1, await f.Db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM recruitment_document_roster_audit"));
         await f.Db.ExecuteAsync("UPDATE recruitment_document_collection_requests SET ExpiresAtUtc=UTC_TIMESTAMP(6)-INTERVAL 1 DAY");
         Assert.Null(await f.Repository.ReadDeliveredJoiningOfferAsync(new(email, hash), releaseId, default));
         Assert.Equal("Expired", (await f.Repository.GetPublicAsync(token))?.Status);
@@ -682,13 +759,15 @@ FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Synthetic resume registra
     }
 
     private sealed class Fixture(MySqlConnection owner, MySqlConnection db, string name, string folder, RecruitmentDocumentCollectionRepository repository,
-        AttachmentRepository attachments, RecruitmentCandidateActionRepository candidateActions, CurrentOfferLetterService letters) : IAsyncDisposable
+        AttachmentRepository attachments, RecruitmentCandidateActionRepository candidateActions, CurrentOfferLetterService letters,
+        RecruitmentDocumentRepository documents) : IAsyncDisposable
     {
         public MySqlConnection Db => db;
         public RecruitmentDocumentCollectionRepository Repository => repository;
         public AttachmentRepository Attachments => attachments;
         public RecruitmentCandidateActionRepository CandidateActions => candidateActions;
         public CurrentOfferLetterService Letters => letters;
+        public RecruitmentDocumentRepository Documents => documents;
         public string UploadRoot => Path.Combine(folder, "uploads");
         public string[] StoredFiles => Directory.Exists(UploadRoot) ? Directory.GetFiles(UploadRoot, "*", SearchOption.AllDirectories) : [];
         public AuthUser User { get; } = new() { Id = 1, IsActive = true, ClientAccessMode = "Selected", AssignedClientIds = [55], Permissions = ["recruitment.offer.manage"] };
@@ -757,7 +836,7 @@ INSERT INTO entity_attachments(public_id,client_id,attachment_attribute_id,field
 SELECT '00000000-0000-0000-0000-000000000001',20,901,8701,id,'EMPLOYEE',42,'proof.pdf','proof.pdf','unchanged/private-proof.pdf','pdf','application/pdf',10,REPEAT('a',64),1 FROM attachment_storage_servers WHERE server_code='API_LOCAL';");
             var repository = new RecruitmentDocumentCollectionRepository(config, attachments, protector); await repository.InitializeAsync();
             return new(owner, db, name, folder, repository, attachments, new RecruitmentCandidateActionRepository(config, null!, protector),
-                new CurrentOfferLetterService(config, attachments, storage));
+                new CurrentOfferLetterService(config, attachments, storage), new RecruitmentDocumentRepository(config, null!, new LayoutDocumentPdfService()));
         }
         public async Task<string> LinkAsync(IReadOnlyList<RecruitmentRequestedDocument>? selected = null, string recipient = "recipient@example.com", long? applicationId = null)
         {

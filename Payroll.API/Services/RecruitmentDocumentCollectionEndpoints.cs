@@ -34,9 +34,10 @@ public static class RecruitmentDocumentCollectionEndpoints
                 var state = await ReadRequestAsync(repo, candidateActions, token, access);
                 if (state?.Status == "SignInRequired") return RecruitmentJoiningSignInEndpoints.SignInRequired();
                 if (state is null) return Results.NotFound(new { error = "This document link is unavailable. Please contact HR." });
-                var awaitingResponse = state.OfferReview?.Offer?.Status is "Pending Candidate" or "Released" && state.OfferReview.Status == "Open";
+                var awaitingResponse = state.OfferReview?.Offer?.Status is "Pending Candidate" or "Released" or "Issued" && state.OfferReview.Status == "Open";
                 if (state.Status == "Completed" && !awaitingResponse)
-                    return Results.Ok(new RecruitmentDocumentCollectionResult("Completed", true, "Already submitted.") { OfferAccepted = state.OfferReview?.Offer?.Status == "Accepted" });
+                    return Results.Ok(new RecruitmentDocumentCollectionResult("Completed", true, "Already submitted.") { OfferAccepted = state.OfferReview?.Offer?.Status == "Accepted", AcceptedAtUtc = state.AcceptedAtUtc });
+                if (state.Status == "Unavailable") return Results.BadRequest(new { error = state.Message });
                 if (state.Status != "Open" && !awaitingResponse) return Results.BadRequest(new { error = state.Message });
                 if (!context.Request.HasFormContentType) return Results.BadRequest(new { error = "Submit the document upload form." });
                 var form = await context.Request.ReadFormAsync(context.RequestAborted);
@@ -82,6 +83,6 @@ public static class RecruitmentDocumentCollectionEndpoints
         if (access is not { } verified) return repo.GetPublicAsync(token, actions);
         if (verified.Offer.RosterId.HasValue) return repo.ReadRosterFormAsync(verified.Offer);
         return repo.GetPublicByHashAsync(verified.Offer.DocumentHash, verified.Offer.OfferId,
-            verified.Offer.ActionHash, actions, "/api/public/recruitment/actions/joining/offer-document");
+            verified.Offer.ActionHash, actions, "/api/public/recruitment/actions/joining/offer-document", verifiedJoining: true);
     }
 }

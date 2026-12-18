@@ -92,7 +92,16 @@ function AdminDocuments({ admin, token, link }: { admin: JoiningAdmin; token?: s
   if (request && offerId && target) {
     const selected = { ...target, offerId }
     return <PublicCandidateDocumentsPage key={offerId} admin={{ request,
-      readPdf: (signal, download) => admin.readPdf(selected, signal, download), submit: form => admin.submit(selected, form) }} />
+      readFile: (id, signal) => admin.readFile(selected, id, signal),
+      readPdf: (signal, download) => admin.readPdf(selected, signal, download),
+      submit: async form => {
+        const result = await admin.submit(selected, form)
+        if (result.ok && result.data?.status === 'Completed') {
+          setRequest(undefined)
+          setTarget(selected)
+        }
+        return result
+      } }} />
   }
   if (token || link !== null) return <main className="candidate-documents-page">
     {error ? <Alert showIcon type="error" message={error} /> : <p>Loading your offer…</p>}

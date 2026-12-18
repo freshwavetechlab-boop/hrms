@@ -32,7 +32,8 @@ public static class RecruitmentJoiningEndpoints
                 if (simple && !CanImport(user)) return Results.StatusCode(403);
                 var sources = await Task.WhenAll(repository.GetJoiningCandidatesAsync(clientId, user, simple),
                     documents.GetRosterJoiningCandidatesAsync(clientId, user));
-                var rows = sources.SelectMany(source => source);
+                var rows = sources.SelectMany(source => source).ToArray();
+                await documents.ApplyJoiningProgressAsync(clientId, rows);
                 return Results.Ok(rows.OrderBy(row => row.ProposedJoiningDate).ThenBy(row => row.CandidateName).ThenBy(row => row.RowKey));
             }
             catch (UnauthorizedAccessException) { return Results.StatusCode(403); }

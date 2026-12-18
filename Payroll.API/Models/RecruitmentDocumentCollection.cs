@@ -32,12 +32,16 @@ public sealed class PublicRecruitmentDocumentRequest
     public string? CandidateEmail { get; set; }
     public string? PositionTitle { get; set; }
     public bool CollectDateOfBirth { get; set; }
+    public DateTime? AcceptedAtUtc { get; set; }
     public PublicRecruitmentCandidateActionContext? OfferReview { get; set; }
     public IReadOnlyList<PublicRecruitmentRequestedDocument> Documents { get; set; } = [];
 }
 
 public sealed class PublicRecruitmentRequestedDocument
 {
+    public IReadOnlyList<SubmittedJoiningFile> SubmittedFiles { get; set; } = [];
+    public string? DocumentNumber { get; set; }
+    public string? BankIfsc { get; set; }
     public string Id { get; set; } = "";
     public string Label { get; set; } = "";
     public bool Required { get; set; }
@@ -53,6 +57,8 @@ public sealed class PublicRecruitmentRequestedDocument
     public bool RequiresIssueDate { get; set; }
     public bool RequiresExpiryDate { get; set; }
 }
+
+public sealed record SubmittedJoiningFile(Guid PublicId, string FileName, long Size);
 
 public sealed class PublicRecruitmentDocumentMetadata
 {
@@ -74,6 +80,7 @@ public sealed class PublicRecruitmentDocumentMetadataItem
 public sealed record RecruitmentDocumentCollectionResult(string Status, bool AlreadySubmitted, string Message)
 {
     public bool OfferAccepted { get; init; }
+    public DateTime? AcceptedAtUtc { get; init; }
     [JsonIgnore] public PublicCandidateActionResult? OfferResponse { get; init; }
 }
 

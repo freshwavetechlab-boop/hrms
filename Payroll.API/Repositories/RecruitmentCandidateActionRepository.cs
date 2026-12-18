@@ -666,8 +666,8 @@ VALUES (@ClientId,@CandidateId,NULL,'RECRUITMENT','OFFER_STATUS_CHANGED',@Title,
         }
         if (decision.Length > 0)
             await db.ExecuteAsync(@"INSERT INTO recruitment_candidate_action_decisions
-(CandidateActionSessionId,ApplicationId,OfferId,DecisionCode,Remarks,IpAddress,UserAgent)
-VALUES (@SessionId,@ApplicationId,@OfferId,@Decision,@Remarks,@Ip,@Agent)", new { SessionId = locked.Id, locked.ApplicationId, locked.OfferId, Decision = decision, Remarks = Truncate(request.Remarks, 1000), Ip = ipAddress ?? "", Agent = Truncate(userAgent, 500) }, transaction);
+(CandidateActionSessionId,ApplicationId,OfferId,DecisionCode,Remarks,IpAddress,UserAgent,DecidedAtUtc)
+VALUES (@SessionId,@ApplicationId,@OfferId,@Decision,@Remarks,@Ip,@Agent,UTC_TIMESTAMP(6))", new { SessionId = locked.Id, locked.ApplicationId, locked.OfferId, Decision = decision, Remarks = Truncate(request.Remarks, 1000), Ip = ipAddress ?? "", Agent = Truncate(userAgent, 500) }, transaction);
         if (locked.FormSubmissionId.HasValue)
         {
             // Files are uploaded against the temporary form submission so the

@@ -6,7 +6,7 @@ import type { CandidateDocumentRequest, CandidateDocumentResult, CandidateDocume
 
 type Selection = { link?: string; recipient?: string; offerId?: number }
 type Opened = { offers: JoiningOfferChoice[]; request?: CandidateDocumentRequest }
-type Operation = Selection & { action: 'session' | 'request' | 'pdf' | 'download' | 'documents'; fields?: [string, FormDataEntryValue][] }
+type Operation = Selection & { action: 'session' | 'request' | 'pdf' | 'download' | 'documents' | 'file'; fileId?: string; fields?: [string, FormDataEntryValue][] }
 type Reply = CandidateDocumentResult<unknown>
 const failure = (status = 0, error = 'Could not check your session. Please try again.'): Reply =>
   ({ ok: false, data: null, status, error })
@@ -14,11 +14,12 @@ const rendezvous = () => new SharedWorker(new URL('./adminJoining.worker.ts', im
 
 // Only this fixed set of HRMS operations can run in the signed-in tab. No URL, bearer or owner ID crosses tabs.
 async function execute(op: Operation, signal: AbortSignal): Promise<Reply> {
-  if (!['session', 'request', 'pdf', 'download', 'documents'].includes(op.action) || !sessionStorage.getItem('payroll.auth.token')) return failure(403)
+  if (!['session', 'request', 'pdf', 'download', 'documents', 'file'].includes(op.action) || !sessionStorage.getItem('payroll.auth.token')) return failure(403)
   const headers = new Headers()
   if (op.link) headers.set('X-Joining-Link', op.link)
   if (op.recipient) headers.set('X-Joining-Recipient', op.recipient)
   if (op.offerId) headers.set('X-Joining-Offer', String(op.offerId))
+  if (op.action === 'file' && op.fileId) headers.set('X-Joining-File', op.fileId)
   const body = op.action === 'documents' ? new FormData() : undefined
   if (body) for (const [key, entry] of op.fields ?? []) body.append(key, entry)
   const response = await apiRequest('/api/recruitment/joining-admin/' + op.action, {
@@ -26,7 +27,7 @@ async function execute(op: Operation, signal: AbortSignal): Promise<Reply> {
     timeoutMs: body ? 180000 : 30000, loader: false, toast: false, signal,
   })
   if (!response.ok) return failure(response.status, (await response.json().catch(() => null))?.error)
-  const data = op.action === 'pdf' || op.action === 'download' ? await response.blob() : op.action === 'session' ? null : await response.json()
+  const data = op.action === 'pdf' || op.action === 'download' || op.action === 'file' ? await response.blob() : op.action === 'session' ? null : await response.json()
   return { ok: true, status: response.status, data, error: '' }
 }
 
@@ -123,6 +124,11 @@ export async function connectJoiningAdmin(signal: AbortSignal, onEnd: () => void
     verified = true
     return {
       open: (target: Selection) => run<Opened>({ ...target, action: 'request' }),
+      readFile: async (target: Selection, fileId: string, signal: AbortSignal) => {
+        const response = await run<Blob>({ ...target, action: 'file', fileId }, signal)
+        if (!response.data) throw new Error('Document unavailable')
+        return response.data
+      },
       readPdf: async (target: Selection, abort: AbortSignal, download = false) => {
         const response = await run<Blob>({ ...target, action: download ? 'download' : 'pdf' }, abort)
         if (!response.data) throw new Error('Could not open this offer letter.')

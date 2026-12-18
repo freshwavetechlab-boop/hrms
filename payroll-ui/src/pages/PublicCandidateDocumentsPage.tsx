@@ -8,6 +8,9 @@ import RecruitmentDynamicForm, { validateDynamicForm } from '../components/Recru
 import { candidateDocumentForm, getCandidateDocumentRequest, submitCandidateDocuments, type CandidateDocumentRequest, type CandidateDocumentRequirement, type CandidateDocumentResult, type CandidateDocumentSubmission } from '../services/publicCandidateDocumentService'
 import { candidateDocumentMetadata, documentAccept, documentSizeLabel, emptyDocumentSelection, maximumCandidateDocumentNumberLength, validateCandidateDocuments, validateDocumentFiles, type CandidateDocumentSelection } from '../utils/candidateDocumentUpload'
 import { publicRecruitmentEmployer } from '../utils/publicRecruitmentPresentation'
+import { offerDateTime } from '../utils/offerAcceptance'
+import { readSubmittedDocument } from '../services/publicCandidateDocumentService'
+import SubmittedJoiningDocuments from '../components/SubmittedJoiningDocuments'
 import { completePublicCandidateAction, loadPublicCandidateActionOptions, uploadPublicCandidateActionFile } from '../services/recruitmentOrchestrationService'
 import { joiningDigest, joiningRequest, redirectToJoiningDocuments, type JoiningHeaders } from '../services/joiningOfferService'
 import type { DynamicLookupOption, PublicCandidateOffer, PublicFormValue, PublicUploadedFile, PublicUploadMetadata } from '../types/recruitmentOrchestration'
@@ -17,6 +20,7 @@ function pathToken() { try { return decodeURIComponent(window.location.pathname.
 
 type AdminDocumentAccess = {
   request: CandidateDocumentRequest
+  readFile: (id: string, signal: AbortSignal) => Promise<Blob>
   readPdf: (signal: AbortSignal, download?: boolean) => Promise<Blob>
   submit: (form: FormData) => Promise<CandidateDocumentResult<CandidateDocumentSubmission>>
 }
@@ -47,9 +51,10 @@ export default function PublicCandidateDocumentsPage({ token: suppliedToken, pre
   const isPreview = Boolean(preview)
   const review = context?.offerReview
   const offer = review?.offer
-  const issuedOffer = review?.status === 'Documents' && offer?.status === 'Issued'
-  const canAccept = !admin && review?.status === 'Open' && (offer?.status === 'Released' || offer?.status === 'Pending Candidate')
+  const issuedOffer = offer?.status === 'Issued'
+  const canAccept = !admin && review?.status === 'Open' && (offer?.status === 'Released' || offer?.status === 'Pending Candidate' || (issuedOffer && !!joiningHeaders))
   const documentsSubmitted = context?.status === 'Completed'
+  const storedDocuments = documentsSubmitted && !!context?.documents.some(item => item.submittedFiles?.length)
   const [loading, setLoading] = useState(true), [loadError, setLoadError] = useState(''), [attempt, setAttempt] = useState(0)
   const [enteredEmail, setEmail] = useState(''), [selections, setSelections] = useState<Record<string, CandidateDocumentSelection>>({})
   const email = admin ? admin.request.candidateEmail ?? '' : enteredEmail
@@ -89,7 +94,7 @@ export default function PublicCandidateDocumentsPage({ token: suppliedToken, pre
         }
         return
       }
-      if (!joiningHeaders && !onJoiningRequired && token.startsWith('offer-') && (response.status === 404 || response.data?.status === 'Unavailable')) {
+      if (!joiningHeaders && !onJoiningRequired && token.startsWith('offer-') && (response.status === 401 || response.status === 404 || response.data?.status === 'Unavailable')) {
         try { await redirectToJoiningDocuments(token); return }
         catch { if (current !== generation.current) return }
       }
@@ -121,6 +126,19 @@ export default function PublicCandidateDocumentsPage({ token: suppliedToken, pre
     if (isPreview || !context || context.status !== 'Open' && !canAccept || saving.current || completed) return
     const problem = documentsSubmitted ? (email.trim() ? '' : 'Enter the email address that received your offer.') : validateCandidateDocuments(context.documents, email, selections)
     if (problem) { setError(problem); return }
+    const savedNumbers = []
+    if (storedDocuments) for (const doc of context.documents) {
+      if (!doc.collectsDocumentNumber || !doc.submittedFiles?.length) continue
+      const documentNumber = (doc.documentNumber || selections[doc.id]?.documentNumber || '').trim()
+      const bankIfsc = (doc.bankIfsc || selections[doc.id]?.bankIfsc || '').trim().toUpperCase()
+      if (doc.requiresDocumentNumber && !documentNumber) {
+        setError(`Enter ${doc.documentNumberLabel || 'the document number'} for ${doc.label}.`); return
+      }
+      if (doc.collectsBankIfsc && (doc.requiresBankIfsc || documentNumber || bankIfsc) && !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(bankIfsc)) {
+        setError('Enter a valid IFSC for the bank document.'); return
+      }
+      savedNumbers.push({ id: doc.id, documentNumber, bankIfsc: bankIfsc || undefined })
+    }
     if (canAccept && review.form) {
       const offerFormError = validateDynamicForm(review.form, offerValues, offerFiles)
       if (offerFormError) { setError(offerFormError); return }
@@ -128,7 +146,7 @@ export default function PublicCandidateDocumentsPage({ token: suppliedToken, pre
     saving.current = true; setSubmitting(true); setError('')
     const current = generation.current
     try {
-      const documents = candidateDocumentMetadata(context.documents, selections)
+      const documents = storedDocuments ? savedNumbers : candidateDocumentMetadata(context.documents, selections)
       const files = Object.fromEntries(context.documents.map(document => [document.id, selections[document.id]?.files || []]))
       const response = admin
         ? await admin.submit(candidateDocumentForm(email, documents, files, dateOfBirth))
@@ -188,7 +206,9 @@ export default function PublicCandidateDocumentsPage({ token: suppliedToken, pre
     return response
   }
 
-  const alreadySubmitted = context?.status === 'Completed' || completed?.alreadySubmitted
+  const accepted = completed?.offerAccepted || offer?.status === 'Accepted'
+  const acceptedOn = offerDateTime(completed?.acceptedAtUtc || context?.acceptedAtUtc)
+  const showReceipt = !!completed || documentsSubmitted && (accepted || !canAccept && !storedDocuments)
   const Container = isPreview ? 'div' : 'main'
   return <Container className={`candidate-documents-page${isPreview ? ' is-preview' : ''}`}>
     {!isPreview && <meta name="referrer" content="no-referrer" />}
@@ -196,12 +216,14 @@ export default function PublicCandidateDocumentsPage({ token: suppliedToken, pre
       <header className="candidate-documents-brand"><FileTextOutlined aria-hidden="true" /><span>{publicRecruitmentEmployer}</span></header>
       {loading && !isPreview && !admin ? <Card><Skeleton active paragraph={{ rows: 6 }} /></Card> : loadError ? <Card><Result status="warning" title="We could not load this link" subTitle={loadError} extra={<Button onClick={() => setAttempt(value => value + 1)}>Try again</Button>} /></Card>
         : decisionMessage || offer?.status === 'Rejected' || offer?.status === 'Negotiation' ? <Card><Result status="info" title={decisionMessage || (offer?.status === 'Rejected' ? 'Offer declined' : 'Discussion requested')} /></Card>
-        : completed || alreadySubmitted && !canAccept ? <Card><Result status="success" title={completed?.offerAccepted || offer?.status === 'Accepted' ? 'Offer accepted' : alreadySubmitted ? 'Already submitted' : 'Documents submitted'} subTitle={admin ? 'The candidate’s documents have been submitted to HR.' : 'Your documents have been submitted to HR.'} />
+        : showReceipt ? <Card><Result status="success" title={accepted ? 'Offer accepted' : 'Documents submitted'}
+            subTitle={accepted ? (acceptedOn ? `Accepted on ${acceptedOn}` : 'Offer acceptance recorded.') : admin ? 'The candidate’s documents have been submitted to HR.' : 'Your documents have been submitted to HR.'} />
           {offer && <CandidateOfferReview offer={offer} preview={isPreview} joiningHeaders={joiningHeaders} readPdf={admin?.readPdf} />}</Card>
-        : !context || context.status !== 'Open' && !canAccept ? <Card><Result status="warning" title={context?.status === 'Expired' ? 'Link expired' : 'Link unavailable'} subTitle="Please contact the HR team for help with your document request." /></Card>
+        : !context || context.status === 'Unavailable' || review?.status === 'Superseded' || context.status !== 'Open' && !canAccept && !storedDocuments ? <Card><Result status="warning" title={context?.status === 'Expired' ? 'Link expired' : 'Link unavailable'} subTitle="Please contact the HR team for help with your document request." /></Card>
         : <Card className="candidate-documents-card">
           <div className="candidate-documents-heading"><h1>{issuedOffer ? 'Offer letter and joining documents' : admin ? 'Review offer' : offer ? 'Review your offer' : 'Submit your documents'}</h1>
-            <p>{admin ? 'Review the offer and upload the candidate’s joining documents.'
+            <p>{storedDocuments ? admin ? 'These documents are on file. The candidate can review them and accept the offer.' : 'Your files are saved. Check the document numbers below before accepting your offer.'
+              : admin ? 'Review the offer and upload the candidate’s joining documents.'
               : issuedOffer ? 'View or download your offer letter and upload the requested joining documents.'
               : offer ? 'Review the offer details and submit your joining documents to accept.'
               : 'Enter the email address that received your offer letter and upload the documents listed below.'}</p></div>
@@ -246,18 +268,20 @@ export default function PublicCandidateDocumentsPage({ token: suppliedToken, pre
                 </section>
               })}
             </fieldset>}
-            {documentsSubmitted ? <Alert showIcon type="success" message="Joining documents already submitted" />
-              : !context.documents.length && <Alert showIcon type="info" message="No documents are listed for this request. Please contact HR." />}
+            {storedDocuments && <SubmittedJoiningDocuments documents={context.documents} selections={selections}
+              onChange={setSelection} disabled={submitting} readOnly={!canAccept}
+              read={admin?.readFile ?? ((id, signal) => readSubmittedDocument(id, joiningHeaders!, signal, onJoiningSessionEnded))} />}
+            {!documentsSubmitted && !context.documents.length && <Alert showIcon type="info" message="No documents are listed for this request. Please contact HR." />}
             <div ref={feedback} role={error ? 'alert' : undefined}>{error && <Alert type="error" showIcon message={error} />}</div>
-            <footer className="candidate-documents-submit">
-              {canAccept && <div className="candidate-documents-secondary-actions">
+            {(!documentsSubmitted || canAccept) && <footer className="candidate-documents-submit">
+              {canAccept && !issuedOffer && <div className="candidate-documents-secondary-actions">
                 <Button type="link" disabled={isPreview || submitting} onClick={() => { setRemarks(''); setDecision('Negotiation') }}>Request discussion</Button>
                 <Button type="link" disabled={isPreview || submitting} onClick={() => { setRemarks(''); setDecision('Rejected') }}>Decline offer</Button>
               </div>}
               <Button type="primary" size="large" htmlType="submit" loading={submitting} disabled={isPreview || !documentsSubmitted && !context.documents.length || submitting}>
                 {canAccept ? documentsSubmitted ? 'Accept offer' : 'Submit documents and accept offer' : 'Submit documents'}
               </Button>
-            </footer>
+            </footer>}
           </Form>
         </Card>}
       {!admin && !joiningHeaders && <p className="candidate-documents-private">This is your personal link. Do not forward it.</p>}

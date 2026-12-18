@@ -16,6 +16,22 @@ function load(file, modules = {}, expose = '') {
 }
 
 const layout = load('utils/recruitmentDocumentLayout.ts')
+
+test('one Q milestone advances from pending to documents to acceptance, using the recorded time in IST', () => {
+  const { offerMilestone, offerDateTime } = load('utils/offerAcceptance.ts')
+  const docs = { documentsSubmittedAtUtc: '2026-12-07T05:00:00Z', acceptanceRecorded: false }
+  const accepted = { ...docs, acceptanceRecorded: true, acceptedAtUtc: '2026-12-09T20:31:00' }
+  for (const status of ['Released', 'Pending Candidate']) {
+    assert.deepEqual(offerMilestone(status), { label: 'Awaiting acceptance', time: null, tone: 'aqua', percent: 65 })
+    assert.deepEqual(offerMilestone(status, docs), { label: 'Documents submitted', time: docs.documentsSubmittedAtUtc, tone: 'violet', percent: 85 })
+    assert.deepEqual(offerMilestone(status, accepted), { label: 'Offer accepted', time: accepted.acceptedAtUtc, tone: 'green', percent: 100 })
+  }
+  assert.equal(offerMilestone('Accepted', accepted).percent, 100)
+  assert.equal(offerMilestone('Declined', docs), undefined)
+  assert.match(offerDateTime(accepted.acceptedAtUtc), /10 Dec 2026.*2:01.*IST/)
+  assert.equal(offerDateTime(null), '')
+})
+
 const published = { clientId: 55, pipelineCode: 'ICMR', isActive: true, currentPublishedVersionId: 10 }
 const quick = { ...published, pipelineCode: 'QUICK_HIRING', currentPublishedVersionId: 20 }
 const mapping = { clientId: 55, stageConfigurationId: 17, templateId: 82, templateName: 'ICMR contract', layout: true }
@@ -168,6 +184,7 @@ test('roster release with the same numeric ID uses the roster endpoint and retai
 
 test('the Q Mode letter badge prioritizes the issued document even with a different template selected', () => {
   const { OfferBadgeDetails } = load('components/recruitment-q/RecruitmentQOffer.tsx', {
+    '../../utils/offerAcceptance': load('utils/offerAcceptance.ts'),
     react: { lazy: () => null }, '../RecruitmentOfferCtc': { approvedCtcColumn: () => null },
     '../RecruitmentOfferEmailStatus': { offerEmailState: () => 'Sent' },
     '../../utils/recruitmentOfferLists': lists,

@@ -18,6 +18,8 @@ public sealed class RecruitmentJoiningCandidate
     public long? RosterRowId { get; set; }
     public long? ReleaseId { get; set; }
     public bool AcceptanceRecorded { get; set; }
+    public DateTime? AcceptedAtUtc { get; set; }
+    public DateTime? DocumentsSubmittedAtUtc { get; set; }
     public long OfferId { get; set; }
     public string OfferNumber { get; set; } = "";
     public long ApplicationId { get; set; }

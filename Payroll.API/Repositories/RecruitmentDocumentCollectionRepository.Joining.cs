@@ -25,6 +25,7 @@ public sealed partial class RecruitmentDocumentCollectionRepository
         public int? WorkLocationId { get; init; }
         public string Recipient { get; init; } = "";
         public string PdfHash { get; init; } = "";
+        public string RevisionKey { get; init; } = "";
         public long OfferId { get; init; }
         public string OfferNumber { get; init; } = "";
         public string PositionTitle { get; init; } = "";
@@ -44,7 +45,8 @@ public sealed partial class RecruitmentDocumentCollectionRepository
         }
         // The request, exact To recipient, action session and offer must all belong to the same candidate and client.
         var rows = await db.QueryAsync<DeliveredJoiningOffer>(new CommandDefinition($"""
-            SELECT o.Id OfferId,o.OfferNumber,p.PositionTitle,docs.TokenHash DocumentHash,action.TokenHash ActionHash,
+            SELECT o.Id OfferId,o.OfferNumber,p.PositionTitle,docs.Id RequestId,docs.CandidateId,docs.ClientId,
+                docs.TokenHash DocumentHash,action.TokenHash ActionHash,
                 IF(@Legacy,q.BodyHtml,NULL) BodyHtml
             {DeliveredOfferSource()}
                 AND docs.RecipientHash=@EmailHash AND (@OfferId IS NULL OR o.Id=@OfferId)

@@ -14,6 +14,7 @@ import { generateOfferLetter, getApplicationsPage, getOfferReleaseIntent, saveQu
 import type { EntityAttachment, RecruitmentOffer, RecruitmentOpenPosition } from '../../types/payroll'
 import { allRecruitmentOffers, issuedOfferPdfPath, type OfferListRecord } from '../../utils/recruitmentOfferLists'
 import { wasRosterOfferSent } from '../../utils/recruitmentRosterMail'
+import { offerDateTime, offerMilestone } from '../../utils/offerAcceptance'
 import { hasRecruitmentPermission } from '../../utils/requisitionAccess'
 import { useAuthSession } from '../AuthGate'
 import FinalOfferActions from '../FinalOfferActions'
@@ -53,9 +54,8 @@ const mailingStates = new Set(['Sent', 'Queued', 'Resend queued', 'Check deliver
 const invalidRecipientStates = new Set(['Email missing', 'Invalid email'])
 const money = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 })
 const quiet = { loader: false, toast: false } as const
-const offerLabel = (stage: string) => ['Pending Candidate', 'Released'].includes(stage) ? 'Awaiting acceptance' : stage
 const visibleOfferLabel = (row: OfferListRecord, joining?: RecruitmentJoiningCandidate) =>
-  row.sourceType === 'Roster' && row.status === 'Released' && !joining ? 'Released' : offerLabel(row.status)
+  row.sourceType === 'Roster' && row.status === 'Released' && !joining ? 'Released' : offerMilestone(row.status, joining)?.label ?? row.status
 const offerDeliveryMessage = (row: OfferListRecord) => row.rosterOffer?.offerMailMessage || row.finalOfferMailMessage || row.offerMailMessage
 const hasOfferDocument = (row: OfferListRecord) => Boolean(row.offerLetterAttachmentPublicId || row.finalOfferLetterAttachmentPublicId
   || row.previousFinalOfferLetterAttachmentPublicId || row.lastSentFinalOfferDocumentPublicId || row.lastSentOfferDocumentPublicId)
@@ -97,19 +97,6 @@ function offerDate(value?: string | null) {
   return date.isValid() ? date.format('D MMM YYYY') : undefined
 }
 
-function candidateResponse(status: string) {
-  switch (status) {
-    case 'Accepted': return { label: 'Accepted', tone: 'is-success' }
-    case 'Rejected': return { label: 'Rejected', tone: 'is-closed' }
-    case 'Withdrawn': return { label: 'Offer withdrawn', tone: 'is-closed' }
-    case 'Expired': return { label: 'Offer expired', tone: 'is-closed' }
-    case 'Negotiation': return { label: 'In negotiation', tone: 'is-waiting' }
-    case 'Released':
-    case 'Pending Candidate': return { label: 'Awaiting response', tone: 'is-waiting' }
-    default: return { label: 'Not released', tone: '' }
-  }
-}
-
 export function RecruitmentQOfferCard({ row, joining, children, statusMenu, statusAction, deliveryAction, letterAction, editAction }: {
   row: OfferListRecord; children?: ReactNode; statusMenu?: MenuProps['items']; statusAction?: OfferBadgeAction;
   joining?: RecruitmentJoiningCandidate;
@@ -123,12 +110,11 @@ export function RecruitmentQOfferCard({ row, joining, children, statusMenu, stat
   const finalLetter = Boolean(row.finalOfferLetterAttachmentPublicId || row.lastSentFinalOfferDocumentPublicId)
   const emailState = offerEmailState(row)
   const emailSent = offerDate(roster?.offerMailSentAtUtc)
-  const progress = offerProgress(row.status, emailState)
+  const milestone = offerMilestone(row.status, joining)
+  const progress = milestone ?? offerProgress(row.status, emailState)
   const statusLabel = visibleOfferLabel(row, joining)
-  const statusClass = `recruitment-q-offer-status is-${offerStatusTone(row.status)}`
+  const statusClass = `recruitment-q-offer-status is-${milestone?.tone ?? offerStatusTone(row.status)}`
   const letterLabel = finalLetter ? 'Final letter ready' : released ? 'Released' : letterReady ? 'Letter ready' : 'Letter pending'
-  const response = roster && released && !joining ? { label: 'Status unavailable', tone: '' }
-    : candidateResponse(joining?.acceptanceRecorded ? 'Accepted' : row.status)
   const employeeCode = joining?.employeeCode || roster?.employeeCode
   const linked = Boolean(joining?.employeeId || roster?.employeeId || employeeCode)
   const joiningStatus = linked ? 'Employee linked' : joining?.importStatus === 'Ready' ? 'Ready to import'
@@ -172,7 +158,8 @@ export function RecruitmentQOfferCard({ row, joining, children, statusMenu, stat
       <div><dt>{row.finalOfferMailState ? 'Final email' : 'Offer email'}</dt><dd>
         <RecruitmentOfferEmailStatus state={emailState} onAction={deliveryAction?.run} actionLabel={deliveryAction?.label} />
       </dd></div>
-      <div><dt>Candidate response</dt><dd><span className={`recruitment-q-offer-status ${response.tone}`}>{response.label}</span></dd></div>
+      {milestone?.time && <div><dt>{milestone.tone === 'green' ? 'Accepted on' : 'Submitted on'}</dt>
+        <dd><time dateTime={milestone.time}>{offerDateTime(milestone.time)}</time></dd></div>}
     </dl>
     {offerDeliveryMessage(row) && <p className="recruitment-q-offer-delivery-note" title={offerDeliveryMessage(row)}>{offerDeliveryMessage(row)}</p>}
     {(joiningStatus || finalStatus || emailSent || roster?.documentIssues?.length) ? <div className="recruitment-q-offer-secondary">
@@ -567,13 +554,35 @@ export function RecruitmentQOffersPage({ clientId, refreshKey, onChanged, onPend
     if (!canReadJoining) return
     const controller = new AbortController()
     setJoiningLoading(true); setJoiningError('')
-    void getRecruitmentJoiningCandidates(clientId, false, { signal: controller.signal, timeoutMessage: 'Joining statuses took too long to load.' }).then(result => {
-      if (controller.signal.aborted) return
-      if (result.ok) setJoining(result.data.filter(row => row.clientId === clientId))
-      else setJoiningError(result.error || 'Could not load joining statuses.')
-    }).catch(() => { if (!controller.signal.aborted) setJoiningError('Could not load joining statuses.') })
-      .finally(() => { if (!controller.signal.aborted) setJoiningLoading(false) })
-    return () => controller.abort()
+    let reading = false
+    const refreshJoining = async (initial = false) => {
+      if (reading || (!initial && document.hidden)) return
+      reading = true
+      try {
+        const result = await getRecruitmentJoiningCandidates(clientId, false, { signal: controller.signal, timeoutMessage: 'Joining statuses took too long to load.' })
+        if (controller.signal.aborted) return
+        if (result.ok) {
+          const rows = result.data.filter(row => row.clientId === clientId)
+          setJoining(rows)
+          setJoiningError('')
+          const accepted = new Set(rows.filter(r => r.sourceType === 'Offer' && r.acceptanceRecorded).map(r => r.offerId))
+          if (accepted.size) setOffers(current => current.map(o => o.clientId === clientId && accepted.has(o.id) && offeredStatuses.has(o.status)
+            ? { ...o, status: 'Accepted' } : o))
+        } else if (initial) setJoiningError(result.error || 'Could not load joining statuses.')
+      } catch { if (initial && !controller.signal.aborted) setJoiningError('Could not load joining statuses.') }
+      finally { reading = false; if (!controller.signal.aborted) setJoiningLoading(false) }
+    }
+    const update = () => void refreshJoining()
+    void refreshJoining(true)
+    const timer = window.setInterval(update, 30000)
+    window.addEventListener('focus', update)
+    document.addEventListener('visibilitychange', update)
+    return () => {
+      controller.abort()
+      window.clearInterval(timer)
+      window.removeEventListener('focus', update)
+      document.removeEventListener('visibilitychange', update)
+    }
   }, [canReadJoining, clientId, refreshKey, reloads.joining])
 
   useEffect(() => {
@@ -799,7 +808,7 @@ function OfferCandidatePicker({ clientId, activeOffers, onClose, onPick, onOpenP
         return <li key={row.id}>
           <div><strong>{row.candidateName}</strong><p>{row.positionTitle} · {row.currentStage || row.currentStatus || 'Application'}</p></div>
           {editable ? <Button size="small" type="primary" onClick={() => onPick(row, existing)}>{existing ? 'Edit draft' : 'Create offer'}</Button>
-            : <Tag color="blue">{offerLabel(existing.status)}</Tag>}
+            : <Tag color="blue">{offerMilestone(existing.status)?.label ?? existing.status}</Tag>}
         </li>
       })}</ul> : !loading && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={allStages ? 'No active applications match this search.' : 'Nobody is at an Offer step yet.'}>
         {onOpenPipeline && <Button onClick={onOpenPipeline}>Open Pipeline</Button>}

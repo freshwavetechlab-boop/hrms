@@ -97,7 +97,7 @@ TokenCipherText=VALUES(TokenCipherText),RequirementsJson=VALUES(RequirementsJson
     }
 
     internal async Task<PublicRecruitmentDocumentRequest?> GetPublicByHashAsync(string documentHash, long? offerId,
-        string? actionHash, RecruitmentCandidateActionRepository? candidateActions, string documentUrl)
+        string? actionHash, RecruitmentCandidateActionRepository? candidateActions, string documentUrl, bool verifiedJoining = false)
     {
         await using var db = Db(); await db.OpenAsync();
         var row = await db.QuerySingleOrDefaultAsync<RequestRow>("SELECT * FROM recruitment_document_collection_requests WHERE TokenHash=@Hash", new { Hash = documentHash });
@@ -120,9 +120,15 @@ TokenCipherText=VALUES(TokenCipherText),RequirementsJson=VALUES(RequirementsJson
         var identity = await ReadQuickIdentityAsync(db, row);
         if (status == "Completed")
         {
-            var completed = State(status);
+            var reviewUploads = offerReview?.Status == "Open" && row.OfferId == offerId;
+            // Never expose saved numbers or documents on the original, unverified bearer.
+            if (reviewUploads && row.ExpiresAtUtc <= DateTime.UtcNow) return State("Expired");
+            if (reviewUploads && !verifiedJoining) return State("SignInRequired");
+            var completed = reviewUploads ? await SubmittedFormAsync(db, row, identity) : State(status);
             completed.OfferReview = offerReview;
             completed.CandidateEmail = identity?.Email;
+            if (offerReview?.Offer?.Status == "Accepted")
+                completed.AcceptedAtUtc = await PipelineAcceptedAtAsync(db, offerId);
             return completed;
         }
         var requirements = ReadRequirements(row.RequirementsJson);
@@ -200,9 +206,10 @@ WHERE ClientId=@ClientId AND CandidateId=@CandidateId", new { ClientId = clientI
                 throw new RecruitmentDocumentCollectionValidationException("Only the candidate can respond to the offer.");
         }
         var rosterId = admin?.RosterId ?? roster?.RosterId;
-        if (rosterId.HasValue && (metadata.AcceptOffer || metadata.OfferValues is { Count: > 0 }))
-            throw new RecruitmentDocumentCollectionValidationException("This request only accepts documents.");
-        if (metadata.AcceptOffer && (!offerId.HasValue || actionHash is null || candidateActions is null))
+        var acceptRoster = roster is { RosterId: not null } && admin is null && metadata.AcceptOffer;
+        if (rosterId.HasValue && metadata.OfferValues is { Count: > 0 })
+            throw new RecruitmentDocumentCollectionValidationException("This offer has no extra response fields.");
+        if (metadata.AcceptOffer && !acceptRoster && (!offerId.HasValue || actionHash is null || candidateActions is null))
             throw new RecruitmentDocumentCollectionValidationException("Use the offer review link to accept this offer.");
         await using var db = Db(); await db.OpenAsync(cancellationToken);
         await using var tx = await db.BeginTransactionAsync(cancellationToken);
@@ -213,13 +220,21 @@ WHERE ClientId=@ClientId AND CandidateId=@CandidateId", new { ClientId = clientI
             var initial = await db.QuerySingleOrDefaultAsync<RequestRow>("SELECT * FROM recruitment_document_collection_requests WHERE TokenHash=@Hash", new { Hash = documentHash }, tx);
             if (initial is null) return null;
             PublicCandidateActionResult? accepted = null;
+            DateTime? acceptedAt = null;
+            if (rosterId.HasValue)
+            {
+                if (initial.RosterId != rosterId || !initial.IsRosterOnly) return null;
+                // Serialize with release, HR acceptance and other candidate clicks on this exact roster row.
+                await db.ExecuteScalarAsync<long?>("SELECT Id FROM recruitment_document_roster WHERE Id=@RosterId AND ClientId=@ClientId FOR UPDATE",
+                    new { initial.RosterId, initial.ClientId }, tx);
+            }
             if (admin is { RosterId: null })
             {
                 // Match offer response lock order before locking the candidate and request.
                 await db.ExecuteScalarAsync<long?>("SELECT CurrentStageInstanceId FROM recruitment_application_pipeline_instances WHERE ApplicationId=@ApplicationId FOR UPDATE",
                     new { admin.ApplicationId }, tx);
             }
-            if (admin is null && metadata.AcceptOffer)
+            if (admin is null && metadata.AcceptOffer && !acceptRoster)
             {
                 if (OfferBinding(initial, offerId!.Value) is not { } binding || !await CandidateInRequestScopeAsync(db, tx, initial))
                     throw new RecruitmentDocumentCollectionValidationException("The offer link is unavailable. Please contact HR.");
@@ -228,6 +243,7 @@ WHERE ClientId=@ClientId AND CandidateId=@CandidateId", new { ClientId = clientI
                 var (result, error) = await candidateActions!.AcceptWithDocumentsByHashAsync(db, tx, actionHash!, binding,
                     metadata.OfferValues ?? [], ipAddress, userAgent);
                 accepted = result ?? throw new RecruitmentDocumentCollectionValidationException(error);
+                acceptedAt = await PipelineAcceptedAtAsync(db, offerId, tx);
             }
             // Match the candidate -> request lock order used by outgoing mail.
             var candidate = await db.ExecuteScalarAsync<long?>("SELECT Id FROM recruitment_candidates WHERE Id=@Id FOR UPDATE", new { Id = initial.CandidateId }, tx);
@@ -237,14 +253,24 @@ WHERE ClientId=@ClientId AND CandidateId=@CandidateId", new { ClientId = clientI
             // A candidate-wide document request can be reassigned when HR sends a later offer.
             if (row.IsRosterOnly || rosterId.HasValue)
             {
-                if (!row.IsRosterOnly || row.RosterId != rosterId || state != "Open" || offerId is null) return null;
+                if (!row.IsRosterOnly || row.RosterId != rosterId || state is not ("Open" or "Completed") || offerId is null) return null;
                 var delivery = await RosterDeliveryAsync(db, documentHash, offerId, tx, cancellationToken, lockRows: true);
                 if (delivery is null || delivery.RequestId != row.Id || delivery.CandidateId != candidate
                     || delivery.RosterId != rosterId || delivery.ClientId != row.ClientId
                     || delivery.PdfHash != (admin?.PdfHash ?? roster?.PdfHash)
+                    || roster is not null && (roster.DocumentHash != row.TokenHash || roster.OfferId != offerId
+                        || roster.RequestId != row.Id || roster.RevisionKey != delivery.RevisionKey)
                     || !string.Equals(delivery.Recipient, email.Trim(), StringComparison.OrdinalIgnoreCase)
                     || admin is not null && (admin.RequestId != row.Id || admin.ClientId != row.ClientId
                         || admin.CandidateId != candidate || admin.LinkHash != documentHash)) return null;
+                if (acceptRoster)
+                {
+                    if (!await CurrentReleaseAsync(db, delivery, tx))
+                        throw new RecruitmentDocumentCollectionValidationException("This letter was replaced. Please ask HR for the current offer.");
+                    var previous = await RosterAcceptedAtAsync(db, delivery, tx);
+                    if (previous.HasValue) return Completed(true) with { OfferAccepted = true, AcceptedAtUtc = previous };
+                    acceptedAt = await AcceptRosterAsync(db, tx, delivery);
+                }
             }
             else if (admin is not null && (state != "Open" || row.Id != admin.RequestId || row.ClientId != admin.ClientId
                 || candidate != admin.CandidateId || row.CandidateId != admin.CandidateId
@@ -256,12 +282,14 @@ WHERE ClientId=@ClientId AND CandidateId=@CandidateId", new { ClientId = clientI
                 VerifyRecipient(row, email);
                 if (OfferBinding(row, offerId!.Value) is null)
                     throw new RecruitmentDocumentCollectionValidationException("The offer link has changed. Please reopen it and try again.");
-                if (state == "Completed")
-                {
-                    await tx.CommitAsync(cancellationToken);
-                    committed = true;
-                    return Completed(true) with { OfferAccepted = true, OfferResponse = accepted };
-                }
+            }
+            if (state == "Completed" && (accepted is not null || acceptRoster))
+            {
+                if (row.IsRosterOnly || row.OfferId == offerId)
+                    await CompleteNumbersAsync(db, tx, row, metadata, files);
+                await tx.CommitAsync(cancellationToken);
+                committed = true;
+                return Completed(true) with { OfferAccepted = true, OfferResponse = accepted, AcceptedAtUtc = acceptedAt };
             }
             if (state == "Completed") return Completed(true);
             if (state != "Open") throw new RecruitmentDocumentCollectionValidationException("This link has expired or is unavailable. Please contact HR.");
@@ -336,7 +364,7 @@ VALUES('RecruitmentDocumentCollection',@RequestId,@AuditAction,@VerifiedDetails,
                     Metadata = activityMetadata, VerifiedDetails = verifiedDetails }, tx);
             await tx.CommitAsync(cancellationToken);
             committed = true;
-            return Completed(false) with { OfferAccepted = accepted is not null, OfferResponse = accepted };
+            return Completed(false) with { OfferAccepted = accepted is not null || acceptRoster, OfferResponse = accepted, AcceptedAtUtc = acceptedAt };
         }
         finally
         {
@@ -346,6 +374,13 @@ VALUES('RecruitmentDocumentCollection',@RequestId,@AuditAction,@VerifiedDetails,
                 if (batch is not null) await attachments.DeleteDocumentCollectionBlobsAsync(batch);
             }
         }
+    }
+
+    private static async Task<DateTime?> PipelineAcceptedAtAsync(MySqlConnection db, long? offerId, MySqlTransaction? tx = null)
+    {
+        var time = await db.ExecuteScalarAsync<DateTime?>("SELECT MAX(DecidedAtUtc) FROM recruitment_candidate_action_decisions WHERE OfferId=@OfferId AND DecisionCode='ACCEPTED'",
+            new { OfferId = offerId }, tx);
+        return time.HasValue ? DateTime.SpecifyKind(time.Value, DateTimeKind.Utc) : null;
     }
 
     internal static void ValidateSelections(IReadOnlyList<RecruitmentRequestedDocument> selections, IEnumerable<long> available)

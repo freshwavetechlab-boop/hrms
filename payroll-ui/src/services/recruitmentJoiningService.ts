@@ -3,6 +3,8 @@ import type { RosterOfferPay } from './recruitmentDocumentService'
 
 export type RecruitmentJoiningSelection = { clientId: number; offerIds: number[]; rosterRowIds?: number[]; importReleasedForEss?: boolean }
 export type RecruitmentJoiningCandidate = {
+  documentsSubmittedAtUtc?: string | null
+  acceptedAtUtc?: string | null
   offerNumber?: string
   sourceType: 'Offer' | 'Roster'; sourceId: number; rowKey: string; rosterRowId?: number | null; releaseId?: number | null; acceptanceRecorded: boolean
   offerId: number; applicationId: number; candidateId: number; candidateCode: string; candidateName: string
