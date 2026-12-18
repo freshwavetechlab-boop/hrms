@@ -19,7 +19,10 @@ public sealed partial class RecruitmentDocumentCollectionRepository
         var resume = resumeFields.OrderByDescending(field => field.ClientId == clientId)
             .ThenByDescending(field => field.FormCode == "CANDIDATE_APPLICATION").ThenBy(field => field.Id).FirstOrDefault();
         return resume is null ? requirements : [..requirements, new RequirementSnapshot
-        { FieldConfigurationId = resume.Id, Required = false, Label = AttachmentRepository.JoiningDocumentDisplayLabel(resume) }];
+        {
+            FieldConfigurationId = resume.Id, Required = false, Label = AttachmentRepository.JoiningDocumentDisplayLabel(resume),
+            DocumentNumberMode = resume.RequiresDocumentNumber ? "Required" : "Hidden"
+        }];
     }
 
     private static bool PreservesRequestedDocuments(IReadOnlyList<RequirementSnapshot> previous,

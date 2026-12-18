@@ -17,6 +17,7 @@ public static class RecruitmentDocumentCollectionEndpoints
             var access = joining ? await RecruitmentJoiningSignInEndpoints.ResolveAsync(context, repo) : null;
             if (joining && access is null) return RecruitmentJoiningSignInEndpoints.SignInRequired();
             var response = await ReadRequestAsync(repo, candidateActions, token, access);
+            if (response?.Status == "SignInRequired") return RecruitmentJoiningSignInEndpoints.SignInRequired();
             if (response is not null && access is { } verified) response.CandidateEmail = verified.Session.Email;
             return response is null ? Results.NotFound(new { error = "This document link is unavailable. Please contact HR." }) : Results.Ok(response);
         }).AllowAnonymous();
@@ -31,6 +32,7 @@ public static class RecruitmentDocumentCollectionEndpoints
                 if (joining && access is null) return RecruitmentJoiningSignInEndpoints.SignInRequired();
                 // A consumed bearer only returns a minimal receipt, with no file parsing or HR details.
                 var state = await ReadRequestAsync(repo, candidateActions, token, access);
+                if (state?.Status == "SignInRequired") return RecruitmentJoiningSignInEndpoints.SignInRequired();
                 if (state is null) return Results.NotFound(new { error = "This document link is unavailable. Please contact HR." });
                 var awaitingResponse = state.OfferReview?.Offer?.Status is "Pending Candidate" or "Released" && state.OfferReview.Status == "Open";
                 if (state.Status == "Completed" && !awaitingResponse)
@@ -49,7 +51,8 @@ public static class RecruitmentDocumentCollectionEndpoints
                 var agent = context.Request.Headers.UserAgent.ToString();
                 var result = access is { } verified
                     ? await repo.SubmitByHashAsync(verified.Offer.DocumentHash, verified.Offer.OfferId, verified.Offer.ActionHash,
-                        verified.Session.Email, metadata, form.Files, ip, agent, context.RequestAborted, candidateActions)
+                        verified.Session.Email, metadata, form.Files, ip, agent, context.RequestAborted, candidateActions,
+                        roster: verified.Offer.RosterId.HasValue ? verified.Offer : null)
                     : await repo.SubmitAsync(token, form["email"].ToString(), metadata, form.Files, ip, agent, context.RequestAborted, candidateActions);
                 if (result?.OfferResponse is { } accepted)
                 {
@@ -75,6 +78,10 @@ public static class RecruitmentDocumentCollectionEndpoints
     private static Task<PublicRecruitmentDocumentRequest?> ReadRequestAsync(RecruitmentDocumentCollectionRepository repo,
         RecruitmentCandidateActionRepository actions, string token,
         (AuthRepository.JoiningSession Session, RecruitmentDocumentCollectionRepository.DeliveredJoiningOffer Offer)? access)
-        => access is { } verified ? repo.GetPublicByHashAsync(verified.Offer.DocumentHash, verified.Offer.OfferId,
-            verified.Offer.ActionHash, actions, "/api/public/recruitment/actions/joining/offer-document") : repo.GetPublicAsync(token, actions);
+    {
+        if (access is not { } verified) return repo.GetPublicAsync(token, actions);
+        if (verified.Offer.RosterId.HasValue) return repo.ReadRosterFormAsync(verified.Offer);
+        return repo.GetPublicByHashAsync(verified.Offer.DocumentHash, verified.Offer.OfferId,
+            verified.Offer.ActionHash, actions, "/api/public/recruitment/actions/joining/offer-document");
+    }
 }

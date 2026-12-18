@@ -103,6 +103,8 @@ TokenCipherText=VALUES(TokenCipherText),RequirementsJson=VALUES(RequirementsJson
         var row = await db.QuerySingleOrDefaultAsync<RequestRow>("SELECT * FROM recruitment_document_collection_requests WHERE TokenHash=@Hash", new { Hash = documentHash });
         if (row is null) return null;
         var status = PublicStatus(row.Status, row.ExpiresAtUtc, DateTime.UtcNow);
+        if (row.IsRosterOnly)
+            return State(status == "Unavailable" ? status : row.ExpiresAtUtc <= DateTime.UtcNow ? "Expired" : "SignInRequired");
         if (status != "Open" && (offerId is null || status != "Completed")) return State(status);
         if (!await CandidateInRequestScopeAsync(db, null, row)) return State("Unavailable");
         PublicRecruitmentCandidateActionContext? offerReview = null;
@@ -187,7 +189,7 @@ WHERE ClientId=@ClientId AND CandidateId=@CandidateId", new { ClientId = clientI
     internal async Task<RecruitmentDocumentCollectionResult?> SubmitByHashAsync(string documentHash, long? offerId, string? actionHash,
         string email, PublicRecruitmentDocumentMetadata metadata, IFormFileCollection files, string ipAddress,
         string userAgent, CancellationToken cancellationToken, RecruitmentCandidateActionRepository? candidateActions,
-        AdminJoiningScope? admin = null)
+        AdminJoiningScope? admin = null, DeliveredJoiningOffer? roster = null)
     {
         if (admin is not null)
         {
@@ -197,6 +199,9 @@ WHERE ClientId=@ClientId AND CandidateId=@CandidateId", new { ClientId = clientI
             if (metadata.AcceptOffer || metadata.OfferValues is { Count: > 0 })
                 throw new RecruitmentDocumentCollectionValidationException("Only the candidate can respond to the offer.");
         }
+        var rosterId = admin?.RosterId ?? roster?.RosterId;
+        if (rosterId.HasValue && (metadata.AcceptOffer || metadata.OfferValues is { Count: > 0 }))
+            throw new RecruitmentDocumentCollectionValidationException("This request only accepts documents.");
         if (metadata.AcceptOffer && (!offerId.HasValue || actionHash is null || candidateActions is null))
             throw new RecruitmentDocumentCollectionValidationException("Use the offer review link to accept this offer.");
         await using var db = Db(); await db.OpenAsync(cancellationToken);
@@ -208,7 +213,7 @@ WHERE ClientId=@ClientId AND CandidateId=@CandidateId", new { ClientId = clientI
             var initial = await db.QuerySingleOrDefaultAsync<RequestRow>("SELECT * FROM recruitment_document_collection_requests WHERE TokenHash=@Hash", new { Hash = documentHash }, tx);
             if (initial is null) return null;
             PublicCandidateActionResult? accepted = null;
-            if (admin is not null)
+            if (admin is { RosterId: null })
             {
                 // Match offer response lock order before locking the candidate and request.
                 await db.ExecuteScalarAsync<long?>("SELECT CurrentStageInstanceId FROM recruitment_application_pipeline_instances WHERE ApplicationId=@ApplicationId FOR UPDATE",
@@ -230,7 +235,18 @@ WHERE ClientId=@ClientId AND CandidateId=@CandidateId", new { ClientId = clientI
             if (row is null) return null;
             var state = PublicStatus(row.Status, row.ExpiresAtUtc, DateTime.UtcNow);
             // A candidate-wide document request can be reassigned when HR sends a later offer.
-            if (admin is not null && (state != "Open" || row.Id != admin.RequestId || row.ClientId != admin.ClientId
+            if (row.IsRosterOnly || rosterId.HasValue)
+            {
+                if (!row.IsRosterOnly || row.RosterId != rosterId || state != "Open" || offerId is null) return null;
+                var delivery = await RosterDeliveryAsync(db, documentHash, offerId, tx, cancellationToken, lockRows: true);
+                if (delivery is null || delivery.RequestId != row.Id || delivery.CandidateId != candidate
+                    || delivery.RosterId != rosterId || delivery.ClientId != row.ClientId
+                    || delivery.PdfHash != (admin?.PdfHash ?? roster?.PdfHash)
+                    || !string.Equals(delivery.Recipient, email.Trim(), StringComparison.OrdinalIgnoreCase)
+                    || admin is not null && (admin.RequestId != row.Id || admin.ClientId != row.ClientId
+                        || admin.CandidateId != candidate || admin.LinkHash != documentHash)) return null;
+            }
+            else if (admin is not null && (state != "Open" || row.Id != admin.RequestId || row.ClientId != admin.ClientId
                 || candidate != admin.CandidateId || row.CandidateId != admin.CandidateId
                 || row.ApplicationId != admin.ApplicationId || row.OfferId != admin.OfferId
                 || row.TokenHash != admin.DocumentHash || row.RecipientHash != EmailHash(admin.Email)
@@ -404,7 +420,11 @@ AND (c.ClientId=@ClientId OR EXISTS(SELECT 1 FROM recruitment_candidate_applicat
     private static PublicRecruitmentDocumentRequest State(string status) => new() { Status = status, Message = status == "Completed" ? "Already submitted." : status == "Expired" ? "This link has expired. Please contact HR." : "Document collection is unavailable. Please contact HR." };
     private static List<RequirementSnapshot> ReadRequirements(string json) => JsonSerializer.Deserialize<List<RequirementSnapshot>>(json, Json) ?? [];
     private static string StoredNumberMode(RequirementSnapshot requirement, AttachmentFieldConfiguration field) =>
-        requirement.DocumentNumberMode ?? (field.RequiresDocumentNumber ? "Required" : "Hidden");
+        requirement.DocumentNumberMode ?? LegacyNumberMode(field);
+
+    // A newer offer default must not add a mandatory step to an already issued request.
+    internal static string LegacyNumberMode(AttachmentFieldConfiguration field) =>
+        field.RequiresDocumentNumber ? "Required" : field.OfferDocumentNumberMode == "Hidden" ? "Hidden" : "Optional";
 
     private static bool CollectsBankIfsc(AttachmentFieldConfiguration field, bool quick, string numberMode) =>
         quick && numberMode != "Hidden" && AttachmentRepository.JoiningDocumentKind(field) == "BANK";
@@ -436,6 +456,8 @@ AND (c.ClientId=@ClientId OR EXISTS(SELECT 1 FROM recruitment_candidate_applicat
         public long Id { get; set; }
         public int ClientId { get; set; }
         public long CandidateId { get; set; }
+        public long? RosterId { get; set; }
+        public bool IsRosterOnly => RosterId.HasValue && !OfferId.HasValue && !ApplicationId.HasValue;
         public long? OfferId { get; set; }
         public long? ApplicationId { get; set; }
         public string RecipientHash { get; set; } = "";

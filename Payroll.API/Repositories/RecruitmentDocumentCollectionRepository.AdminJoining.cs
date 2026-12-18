@@ -8,7 +8,8 @@ namespace Payroll.API.Repositories;
 public sealed partial class RecruitmentDocumentCollectionRepository
 {
     internal sealed record AdminJoiningScope(AuthUser Actor, int ClientId, long OfferId, long CandidateId,
-        long ApplicationId, long RequestId, string Email, string DocumentHash, string ActionHash, string LinkHash);
+        long ApplicationId, long RequestId, string Email, string DocumentHash, string ActionHash, string LinkHash,
+        long? RosterId = null, string? PdfHash = null);
 
     private sealed class AdminDelivery
     {
@@ -72,6 +73,8 @@ public sealed partial class RecruitmentDocumentCollectionRepository
         if (!RecruitmentAdminJoiningEndpoints.Allowed(actor)) return null;
         await using var db = Db();
         await db.OpenAsync(ct);
+        if (linkHash.Length != 0 && await IsRosterLinkAsync(db, linkHash, null))
+            return await RosterAdminAccessAsync(db, actor, linkHash, offerId, includeForm, ct);
         var deliveries = await AdminDeliveriesAsync(db, linkHash, recipientHash, offerId, null, ct);
         if (linkHash.Length != 0 && deliveries.Length != 1) return null;
         var eligible = new List<AdminDelivery>();

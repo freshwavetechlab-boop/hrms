@@ -18,6 +18,13 @@ public sealed partial class RecruitmentDocumentCollectionRepository
 
     internal sealed class DeliveredJoiningOffer
     {
+        public long? RosterId { get; init; }
+        public long RequestId { get; init; }
+        public long CandidateId { get; init; }
+        public int ClientId { get; init; }
+        public int? WorkLocationId { get; init; }
+        public string Recipient { get; init; } = "";
+        public string PdfHash { get; init; } = "";
         public long OfferId { get; init; }
         public string OfferNumber { get; init; } = "";
         public string PositionTitle { get; init; } = "";
@@ -29,6 +36,12 @@ public sealed partial class RecruitmentDocumentCollectionRepository
     internal static async Task<DeliveredJoiningOffer[]> FindDeliveredOffersAsync(MySqlConnection db, string email,
         string? legacyLinkHash, long? offerId = null, MySqlTransaction? tx = null, CancellationToken cancellationToken = default)
     {
+        if (legacyLinkHash is not null && await IsRosterLinkAsync(db, legacyLinkHash, tx))
+        {
+            var issued = await RosterDeliveryAsync(db, legacyLinkHash, offerId, tx, cancellationToken);
+            return issued is not null && string.Equals(issued.Recipient, email.Trim(), StringComparison.OrdinalIgnoreCase)
+                ? [issued] : [];
+        }
         // The request, exact To recipient, action session and offer must all belong to the same candidate and client.
         var rows = await db.QueryAsync<DeliveredJoiningOffer>(new CommandDefinition($"""
             SELECT o.Id OfferId,o.OfferNumber,p.PositionTitle,docs.TokenHash DocumentHash,action.TokenHash ActionHash,

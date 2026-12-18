@@ -94,6 +94,26 @@ public sealed class CurrentOfferLetterService(IConfiguration configuration, Atta
         catch { await db.DisposeAsync(); throw; }
     }
 
+    // Only use a release already bound to the authenticated joining session or the authorized staff request.
+    internal async Task<IResult> ReadDeliveredRosterAsync(int clientId, long rosterId, long releaseId, string hash, HttpContext http)
+    {
+        RecruitmentJoiningSignInEndpoints.PrivateResponse(http);
+        await using var db = await OpenAsync(http.RequestAborted);
+        return await ReadRosterPdfAsync(db, clientId, rosterId, releaseId, hash);
+    }
+
+    private static async Task<IResult> ReadRosterPdfAsync(MySqlConnection db, int clientId, long rosterId,
+        long releaseId, string? expectedHash = null)
+    {
+        var release = await db.QuerySingleOrDefaultAsync<(byte[] Bytes, string Hash)>("""
+            SELECT PdfBytes,PdfHash FROM recruitment_document_roster_releases
+            WHERE Id=@ReleaseId AND ClientId=@ClientId AND RosterId=@RosterId
+            """, new { ReleaseId = releaseId, ClientId = clientId, RosterId = rosterId });
+        if (release.Bytes is null || expectedHash is not null && expectedHash != release.Hash) return Results.NotFound();
+        var bytes = await RecruitmentDocumentRepository.MaterializeOfferPdfAsync(db, releaseId, clientId, release.Bytes, release.Hash);
+        return Results.File(bytes, "application/pdf");
+    }
+
     private static async Task<int?> EmployeeClientAsync(MySqlConnection db, AuthUser actor)
     {
         if (!AttachmentRepository.CanUseEmployeeProfileDocuments(actor)) return null;
@@ -141,15 +161,7 @@ public sealed class CurrentOfferLetterService(IConfiguration configuration, Atta
             if (!allowed) return Results.NotFound();
         }
         if (letter.ReleaseId is long releaseId)
-        {
-            var release = await db.QuerySingleOrDefaultAsync<(byte[] Bytes, string Hash)>("""
-                SELECT PdfBytes,PdfHash FROM recruitment_document_roster_releases
-                WHERE Id=@ReleaseId AND ClientId=@ClientId AND RosterId=@SourceId
-                """, new { ReleaseId = releaseId, letter.ClientId, letter.SourceId });
-            if (release.Bytes is null) return Results.NotFound();
-            var bytes = await RecruitmentDocumentRepository.MaterializeOfferPdfAsync(db, releaseId, letter.ClientId, release.Bytes, release.Hash);
-            return Results.File(bytes, "application/pdf");
-        }
+            return await ReadRosterPdfAsync(db, letter.ClientId, letter.SourceId, releaseId);
         if (letter.PublicId is not Guid publicId) return Results.NotFound();
         var ip = http.Connection.RemoteIpAddress?.ToString() ?? "";
         var agent = http.Request.Headers.UserAgent.ToString();

@@ -11,6 +11,14 @@ internal static class RecruitmentJoiningSignInEndpoints
     internal static void Map(WebApplication app)
     {
         var routes = app.MapGroup("/api/public/recruitment/joining").AllowAnonymous();
+        routes.MapGet("/roster-pdf", (HttpContext http, RecruitmentDocumentCollectionRepository documents,
+            CurrentOfferLetterService letters) => ExecuteAsync(http, async () =>
+        {
+            var access = await ResolveAsync(http, documents);
+            if (access is not { } verified || verified.Offer.RosterId is not long rosterId) return SignInRequired();
+            return await letters.ReadDeliveredRosterAsync(verified.Offer.ClientId, rosterId,
+                verified.Offer.OfferId, verified.Offer.PdfHash, http);
+        }));
         routes.MapPost("/request-code", (JoiningCodeRequest request, AuthRepository auth, NotificationRepository notifications, HttpContext context) =>
             ExecuteAsync(context, async () =>
             {

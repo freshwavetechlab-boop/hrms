@@ -9,7 +9,7 @@ import { candidateDocumentForm, getCandidateDocumentRequest, submitCandidateDocu
 import { candidateDocumentMetadata, documentAccept, documentSizeLabel, emptyDocumentSelection, maximumCandidateDocumentNumberLength, validateCandidateDocuments, validateDocumentFiles, type CandidateDocumentSelection } from '../utils/candidateDocumentUpload'
 import { publicRecruitmentEmployer } from '../utils/publicRecruitmentPresentation'
 import { completePublicCandidateAction, loadPublicCandidateActionOptions, uploadPublicCandidateActionFile } from '../services/recruitmentOrchestrationService'
-import { joiningRequest, redirectToJoiningDocuments, type JoiningHeaders } from '../services/joiningOfferService'
+import { joiningDigest, joiningRequest, redirectToJoiningDocuments, type JoiningHeaders } from '../services/joiningOfferService'
 import type { DynamicLookupOption, PublicCandidateOffer, PublicFormValue, PublicUploadedFile, PublicUploadMetadata } from '../types/recruitmentOrchestration'
 import './PublicCandidateDocumentsPage.css'
 
@@ -27,15 +27,17 @@ function CandidateOfferReview({ offer, preview, joiningHeaders, readPdf }: { off
       <div><dt>Offer number</dt><dd>{offer.offerNumber}</dd></div>
       <div><dt>Annual CTC</dt><dd>{offer.offeredCtc ? `${offer.currency} ${Number(offer.offeredCtc).toLocaleString('en-IN')}` : 'Pending'}</dd></div>
       <div><dt>Joining date</dt><dd>{offer.proposedJoiningDate && !offer.proposedJoiningDate.startsWith('0001-') ? new Date(offer.proposedJoiningDate).toLocaleDateString('en-IN') : 'Pending'}</dd></div>
-      {offer.expiryDate && <div><dt>Respond by</dt><dd>{new Date(offer.expiryDate).toLocaleDateString('en-IN')}</dd></div>}
+      {offer.status !== 'Issued' && offer.expiryDate && <div><dt>Respond by</dt><dd>{new Date(offer.expiryDate).toLocaleDateString('en-IN')}</dd></div>}
     </dl>
-    {readPdf || offer.documentUrl ? <OfferLetterPreview readPdf={readPdf} documentUrl={readPdf ? undefined : offer.documentUrl ?? undefined} requestHeaders={joiningHeaders} title={`Offer ${offer.offerNumber}`} label="View offer letter" downloadInPreview />
+    {readPdf || offer.documentUrl ? <OfferLetterPreview readPdf={readPdf} documentUrl={readPdf ? undefined : offer.documentUrl ?? undefined}
+      requestHeaders={joiningHeaders} title={`Offer ${offer.offerNumber}`} label="View offer letter" downloadInPreview directDownload={!preview} />
       : preview && <Button disabled>View offer letter</Button>}
   </section>
 }
 
-export default function PublicCandidateDocumentsPage({ token: suppliedToken, preview, joiningHeaders, onJoiningSessionEnded, admin }: {
+export default function PublicCandidateDocumentsPage({ token: suppliedToken, preview, joiningHeaders, onJoiningSessionEnded, onJoiningRequired, admin }: {
   token?: string; preview?: CandidateDocumentRequest; joiningHeaders?: JoiningHeaders; onJoiningSessionEnded?: () => void
+  onJoiningRequired?: (linkHash: string) => void
   admin?: AdminDocumentAccess
 }) {
   const { token: routeToken } = useParams<{ token: string }>()
@@ -45,6 +47,7 @@ export default function PublicCandidateDocumentsPage({ token: suppliedToken, pre
   const isPreview = Boolean(preview)
   const review = context?.offerReview
   const offer = review?.offer
+  const issuedOffer = review?.status === 'Documents' && offer?.status === 'Issued'
   const canAccept = !admin && review?.status === 'Open' && (offer?.status === 'Released' || offer?.status === 'Pending Candidate')
   const documentsSubmitted = context?.status === 'Completed'
   const [loading, setLoading] = useState(true), [loadError, setLoadError] = useState(''), [attempt, setAttempt] = useState(0)
@@ -75,7 +78,18 @@ export default function PublicCandidateDocumentsPage({ token: suppliedToken, pre
     void getCandidateDocumentRequest(token, controller.signal, joiningHeaders).then(async response => {
       if (current !== generation.current) return
       if (joiningHeaders && response.status === 401) { onJoiningSessionEnded?.(); return }
-      if (!joiningHeaders && token.startsWith('offer-') && (response.status === 404 || response.data?.status === 'Unavailable')) {
+      if (!joiningHeaders && response.status === 401 && onJoiningRequired) {
+        try {
+          const hash = await joiningDigest(token)
+          if (current === generation.current) onJoiningRequired(hash)
+        } catch {
+          if (current !== generation.current) return
+          setLoadError('Could not verify this link. Please try again.')
+          setLoading(false)
+        }
+        return
+      }
+      if (!joiningHeaders && !onJoiningRequired && token.startsWith('offer-') && (response.status === 404 || response.data?.status === 'Unavailable')) {
         try { await redirectToJoiningDocuments(token); return }
         catch { if (current !== generation.current) return }
       }
@@ -90,7 +104,7 @@ export default function PublicCandidateDocumentsPage({ token: suppliedToken, pre
       setLoading(false)
     })
     return () => { generation.current++; controller.abort() }
-  }, [token, attempt, isPreview, joiningHeaders, onJoiningSessionEnded, admin])
+  }, [token, attempt, isPreview, joiningHeaders, onJoiningSessionEnded, onJoiningRequired, admin])
   useEffect(() => { if (error) feedback.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }) }, [error])
 
   const setSelection = (id: string, patch: Partial<CandidateDocumentSelection>) => {
@@ -186,8 +200,11 @@ export default function PublicCandidateDocumentsPage({ token: suppliedToken, pre
           {offer && <CandidateOfferReview offer={offer} preview={isPreview} joiningHeaders={joiningHeaders} readPdf={admin?.readPdf} />}</Card>
         : !context || context.status !== 'Open' && !canAccept ? <Card><Result status="warning" title={context?.status === 'Expired' ? 'Link expired' : 'Link unavailable'} subTitle="Please contact the HR team for help with your document request." /></Card>
         : <Card className="candidate-documents-card">
-          <div className="candidate-documents-heading"><h1>{admin ? 'Review offer' : offer ? 'Review your offer' : 'Submit your documents'}</h1>
-            <p>{admin ? 'Review the offer and upload the candidate’s joining documents.' : offer ? 'Review the offer details and submit your joining documents to accept.' : 'Enter the email address that received your offer letter and upload the documents listed below.'}</p></div>
+          <div className="candidate-documents-heading"><h1>{issuedOffer ? 'Offer letter and joining documents' : admin ? 'Review offer' : offer ? 'Review your offer' : 'Submit your documents'}</h1>
+            <p>{admin ? 'Review the offer and upload the candidate’s joining documents.'
+              : issuedOffer ? 'View or download your offer letter and upload the requested joining documents.'
+              : offer ? 'Review the offer details and submit your joining documents to accept.'
+              : 'Enter the email address that received your offer letter and upload the documents listed below.'}</p></div>
           {offer && <CandidateOfferReview offer={offer} preview={isPreview} joiningHeaders={joiningHeaders} readPdf={admin?.readPdf} />}
           <Form layout="vertical" requiredMark onFinish={() => void submit()}>
             {(context.candidateName || review?.candidateName) && <p><strong>{context.candidateName || review?.candidateName}</strong>{(context.positionTitle || review?.positionTitle) && <> · {context.positionTitle || review?.positionTitle}</>}</p>}
@@ -245,7 +262,7 @@ export default function PublicCandidateDocumentsPage({ token: suppliedToken, pre
         </Card>}
       {!admin && !joiningHeaders && <p className="candidate-documents-private">This is your personal link. Do not forward it.</p>}
     </div>
-    {!admin && <Modal open={Boolean(decision)} title={decision === 'Rejected' ? 'Decline offer' : 'Request discussion'} okText="Submit response" confirmLoading={submitting}
+    {canAccept && <Modal open={Boolean(decision)} title={decision === 'Rejected' ? 'Decline offer' : 'Request discussion'} okText="Submit response" confirmLoading={submitting}
       onCancel={() => { if (!submitting) setDecision(undefined) }} onOk={() => void respond()}>
       <Input.TextArea aria-label="Remarks" placeholder="Remarks (optional)" maxLength={1000} value={remarks} onChange={event => setRemarks(event.target.value)} />
     </Modal>}

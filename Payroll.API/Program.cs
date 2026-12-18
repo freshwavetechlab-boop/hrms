@@ -3286,7 +3286,10 @@ static async Task<string?> ResolvePublicOfferActionHashAsync(string token, Recru
     RecruitmentDocumentCollectionRepository documents, HttpContext context)
 {
     if (token == RecruitmentJoiningSignInEndpoints.RouteToken)
-        return (await RecruitmentJoiningSignInEndpoints.ResolveAsync(context, documents))?.Offer.ActionHash;
+    {
+        var verified = await RecruitmentJoiningSignInEndpoints.ResolveAsync(context, documents);
+        return verified is { } access && !access.Offer.RosterId.HasValue ? access.Offer.ActionHash : null;
+    }
     if (RecruitmentDocumentCollectionRepository.IsCombinedOfferLink(token))
         token = await documents.ResolveOfferActionTokenAsync(token, actions) ?? "";
     return RecruitmentCandidateActionRepository.ActionTokenHash(token);

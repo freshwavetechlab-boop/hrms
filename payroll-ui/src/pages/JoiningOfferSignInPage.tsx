@@ -11,9 +11,17 @@ import PublicCandidateDocumentsPage from './PublicCandidateDocumentsPage'
 export default function JoiningOfferSignInPage() {
   const { token } = useParams()
   const [params] = useSearchParams()
+  if (token && /^[A-Za-z0-9_-]{43}$/.test(token)) return <LegacyDocumentLink key={token} token={token} />
   if (token && !token.startsWith('offer-')) return <PublicCandidateDocumentsPage token={token} />
   const hash = token ? null : params.get('offer')
   return <JoiningAccess key={token ?? hash ?? ''} token={token} legacyLinkHash={hash} />
+}
+
+function LegacyDocumentLink({ token }: { token: string }) {
+  const [linkHash, setLinkHash] = useState<string>()
+  // Standalone uploads still open directly. A protected roster link stays on this page for verification.
+  return linkHash ? <JoiningAccess legacyLinkHash={linkHash} />
+    : <PublicCandidateDocumentsPage token={token} onJoiningRequired={setLinkHash} />
 }
 
 function JoiningAccess({ token, legacyLinkHash }: { token?: string; legacyLinkHash: string | null }) {

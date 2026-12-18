@@ -93,10 +93,12 @@ internal static class RecruitmentAdminJoiningEndpoints
             // Log access before returning any data. Never serialize the internal scope, link or recipient.
             var scope = result.Scope;
             IResult output = letters is null ? Results.Ok(new { result.Offers, result.Request })
-                : scope is null ? unavailable : await letters.ReadAsync("Offer", scope.OfferId, scope.ClientId, actor, http);
-            await auth.WriteAuditAsync(actor, "joining.admin." + action, "RecruitmentOffer", http.Request.Method,
+                : scope is null ? unavailable
+                : scope.RosterId is long rosterId ? await letters.ReadDeliveredRosterAsync(scope.ClientId, rosterId, scope.OfferId, scope.PdfHash!, http)
+                : await letters.ReadAsync("Offer", scope.OfferId, scope.ClientId, actor, http);
+            await auth.WriteAuditAsync(actor, "joining.admin." + action, scope?.RosterId is null ? "RecruitmentOffer" : "RecruitmentRosterOffer", http.Request.Method,
                 http.Request.Path, (output as IStatusCodeHttpResult)?.StatusCode ?? 200, ip, agent,
-                JsonSerializer.Serialize(new { scope?.ClientId, scope?.CandidateId, scope?.ApplicationId, scope?.RequestId,
+                JsonSerializer.Serialize(new { scope?.ClientId, scope?.CandidateId, scope?.ApplicationId, scope?.RequestId, scope?.RosterId,
                     OfferIds = result.Offers.Select(o => o.OfferId) }));
             return output;
         }
