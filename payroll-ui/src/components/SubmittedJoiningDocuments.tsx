@@ -1,7 +1,8 @@
-import { Alert, Button, Form, Input, Modal } from 'antd'
+import { Alert, Button, Modal } from 'antd'
 import { useEffect, useRef, useState } from 'react'
 import type { CandidateDocumentRequirement } from '../services/publicCandidateDocumentService'
-import { documentSizeLabel, maximumCandidateDocumentNumberLength, type CandidateDocumentSelection } from '../utils/candidateDocumentUpload'
+import { documentSizeLabel, type CandidateDocumentSelection } from '../utils/candidateDocumentUpload'
+import { CandidateDocumentFields, CandidateDocumentTitle } from './CandidateDocumentFields'
 
 type Selection = CandidateDocumentSelection
 type SavedFile = NonNullable<CandidateDocumentRequirement['submittedFiles']>[number]
@@ -35,11 +36,9 @@ export default function SubmittedJoiningDocuments({ documents, selections, onCha
   }
   return <>
     <fieldset disabled={disabled} className="candidate-documents-fields">
-      {documents.map(doc => {
-        const number = doc.documentNumber || selections[doc.id]?.documentNumber || ''
-        const label = doc.documentNumberLabel || 'Document number'
-        return <section className="candidate-document-item" key={doc.id} aria-label={doc.label}>
-          <div className="candidate-document-title"><h2>{doc.label}</h2><span className="is-saved">Uploaded</span></div>
+      {documents.map(doc => (
+        <section className="candidate-document-item" key={doc.id} aria-label={doc.label}>
+          <CandidateDocumentTitle doc={doc} />
           <ul className="candidate-document-files saved-files">
             {doc.submittedFiles?.map(file => <li key={file.publicId}>
               <span>{file.fileName}<small>{documentSizeLabel(file.size)}</small>
@@ -48,18 +47,9 @@ export default function SubmittedJoiningDocuments({ documents, selections, onCha
                 onClick={() => void preview(file)}>View</Button>
             </li>)}
           </ul>
-          {doc.collectsDocumentNumber && <div className="candidate-document-metadata">
-            <Form.Item label={label} required={doc.requiresDocumentNumber}>
-              <Input aria-label={label} value={number} readOnly={readOnly || !!doc.documentNumber}
-                maxLength={maximumCandidateDocumentNumberLength} onChange={event => onChange(doc.id, { documentNumber: event.target.value })} />
-            </Form.Item>
-            {doc.collectsBankIfsc && <Form.Item label="IFSC" required={doc.requiresBankIfsc || !!number.trim()}>
-              <Input aria-label="IFSC" value={doc.bankIfsc || selections[doc.id]?.bankIfsc || ''} readOnly={readOnly || !!doc.bankIfsc}
-                maxLength={11} onChange={event => onChange(doc.id, { bankIfsc: event.target.value.toUpperCase() })} />
-            </Form.Item>}
-          </div>}
+          <CandidateDocumentFields doc={doc} selection={selections[doc.id]} onChange={onChange} readOnly={readOnly} />
         </section>
-      })}
+      ))}
     </fieldset>
     {view && <Modal open title={view.name} footer={null} onCancel={() => setView(undefined)} width={850}>
       {view.mime === 'application/pdf' ? <iframe title={view.name} src={view.url} style={{ width: '100%', height: '65vh', border: 0 }} />

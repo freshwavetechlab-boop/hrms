@@ -4,9 +4,11 @@ import { Alert, Button, Card, Form, Input, Modal, Result, Skeleton } from 'antd'
 import { DeleteOutlined, FileTextOutlined } from '@ant-design/icons'
 import FileDropZone from '../components/FileDropZone'
 import OfferLetterPreview from '../components/OfferLetterPreview'
+import { RecruitmentCtcBadge } from '../components/RecruitmentOfferCtc'
+import { CandidateDocumentFields, CandidateDocumentTitle } from '../components/CandidateDocumentFields'
 import RecruitmentDynamicForm, { validateDynamicForm } from '../components/RecruitmentDynamicForm'
 import { candidateDocumentForm, getCandidateDocumentRequest, submitCandidateDocuments, type CandidateDocumentRequest, type CandidateDocumentRequirement, type CandidateDocumentResult, type CandidateDocumentSubmission } from '../services/publicCandidateDocumentService'
-import { candidateDocumentMetadata, documentAccept, documentSizeLabel, emptyDocumentSelection, maximumCandidateDocumentNumberLength, validateCandidateDocuments, validateDocumentFiles, type CandidateDocumentSelection } from '../utils/candidateDocumentUpload'
+import { candidateDocumentMetadata, documentAccept, documentSizeLabel, emptyDocumentSelection, validateCandidateDocuments, validateDocumentFiles, type CandidateDocumentSelection } from '../utils/candidateDocumentUpload'
 import { publicRecruitmentEmployer } from '../utils/publicRecruitmentPresentation'
 import { offerDateTime } from '../utils/offerAcceptance'
 import { readSubmittedDocument } from '../services/publicCandidateDocumentService'
@@ -29,13 +31,14 @@ function CandidateOfferReview({ offer, preview, joiningHeaders, readPdf }: { off
   return <section className="candidate-documents-offer" aria-label="Offer details">
     <dl>
       <div><dt>Offer number</dt><dd>{offer.offerNumber}</dd></div>
-      <div><dt>Annual CTC</dt><dd>{offer.offeredCtc ? `${offer.currency} ${Number(offer.offeredCtc).toLocaleString('en-IN')}` : 'Pending'}</dd></div>
+      <div><dt>Annual CTC</dt><dd>{offer.offeredCtc
+        ? <RecruitmentCtcBadge>{offer.currency === 'INR' ? '₹' : offer.currency + ' '}{Number(offer.offeredCtc).toLocaleString('en-IN')} / year</RecruitmentCtcBadge>
+        : 'Pending'}</dd></div>
       <div><dt>Joining date</dt><dd>{offer.proposedJoiningDate && !offer.proposedJoiningDate.startsWith('0001-') ? new Date(offer.proposedJoiningDate).toLocaleDateString('en-IN') : 'Pending'}</dd></div>
       {offer.status !== 'Issued' && offer.expiryDate && <div><dt>Respond by</dt><dd>{new Date(offer.expiryDate).toLocaleDateString('en-IN')}</dd></div>}
     </dl>
-    {readPdf || offer.documentUrl ? <OfferLetterPreview readPdf={readPdf} documentUrl={readPdf ? undefined : offer.documentUrl ?? undefined}
-      requestHeaders={joiningHeaders} title={`Offer ${offer.offerNumber}`} label="View offer letter" downloadInPreview directDownload={!preview} />
-      : preview && <Button disabled>View offer letter</Button>}
+    {(readPdf || offer.documentUrl || preview) && <OfferLetterPreview readPdf={readPdf} documentUrl={readPdf ? undefined : offer.documentUrl ?? undefined}
+      requestHeaders={joiningHeaders} title={`Offer ${offer.offerNumber}`} label="View offer letter" downloadInPreview directDownload disabled={preview} />}
   </section>
 }
 
@@ -223,14 +226,14 @@ export default function PublicCandidateDocumentsPage({ token: suppliedToken, pre
         : <Card className="candidate-documents-card">
           <div className="candidate-documents-heading"><h1>{issuedOffer ? 'Offer letter and joining documents' : admin ? 'Review offer' : offer ? 'Review your offer' : 'Submit your documents'}</h1>
             <p>{storedDocuments ? admin ? 'These documents are on file. The candidate can review them and accept the offer.' : 'Your files are saved. Check the document numbers below before accepting your offer.'
-              : admin ? 'Review the offer and upload the candidate’s joining documents.'
-              : issuedOffer ? 'View or download your offer letter and upload the requested joining documents.'
+              : admin ? 'You can upload the joining documents here. The candidate accepts the offer after signing in with their email code.'
+              : issuedOffer ? 'Review your offer letter and upload the requested documents. Use the button at the end to submit and accept.'
               : offer ? 'Review the offer details and submit your joining documents to accept.'
               : 'Enter the email address that received your offer letter and upload the documents listed below.'}</p></div>
           {offer && <CandidateOfferReview offer={offer} preview={isPreview} joiningHeaders={joiningHeaders} readPdf={admin?.readPdf} />}
-          <Form layout="vertical" requiredMark onFinish={() => void submit()}>
+          <Form layout="vertical" requiredMark="optional" onFinish={() => void submit()}>
             {(context.candidateName || review?.candidateName) && <p><strong>{context.candidateName || review?.candidateName}</strong>{(context.positionTitle || review?.positionTitle) && <> · {context.positionTitle || review?.positionTitle}</>}</p>}
-            <Form.Item label="Email address" required><Input aria-label="Email address" type="email" autoComplete="email" maxLength={254}
+            <Form.Item label="Email address" required><Input aria-label="Email address" aria-required type="email" autoComplete="email" maxLength={254}
               value={preview?.candidateEmail ?? email} disabled={submitting} readOnly={!!admin || isPreview || Boolean(context.candidateEmail)} onChange={event => { setEmail(event.target.value); setError('') }}
               placeholder="Email used for your offer letter" /></Form.Item>
             {canAccept && review.form && <RecruitmentDynamicForm disabled={submitting || isPreview} form={review.form} values={offerValues} files={offerFiles}
@@ -246,25 +249,13 @@ export default function PublicCandidateDocumentsPage({ token: suppliedToken, pre
             {!documentsSubmitted && <fieldset disabled={submitting || isPreview} className="candidate-documents-fields">
               {context.documents.map(document => {
                 const selected = selections[document.id] || emptyDocumentSelection()
-                const numberLabel = document.documentNumberLabel || (document.requiresBankIfsc ? 'Bank account number' : 'Document number')
-                const showNumber = document.collectsDocumentNumber ?? document.requiresDocumentNumber
-                const showIfsc = document.collectsBankIfsc ?? document.requiresBankIfsc
-                const fileRequired = document.required || document.minimumFileCount > 0
                 return <section key={document.id} className="candidate-document-item" aria-label={document.label}>
-                  <div className="candidate-document-title"><h2>{document.label}</h2><span className={fileRequired ? 'is-required' : undefined}>{fileRequired ? 'Required' : 'Optional'}</span></div>
+                  <CandidateDocumentTitle doc={document} />
                   <FileDropZone title={document.maximumFileCount > 1 ? 'Choose files' : 'Choose file'} hint={`${document.allowedExtensions.join(', ')}${document.maximumFileSizeBytes > 0 ? ` · Up to ${documentSizeLabel(document.maximumFileSizeBytes)} per file` : ''}${document.maximumFileCount > 1 ? ` · Up to ${document.maximumFileCount} files` : ''}`}
                     accept={documentAccept(document)} disabled={isPreview || submitting} fileName={selected.files.length ? `${selected.files.length} file${selected.files.length === 1 ? '' : 's'} selected` : ''}
                     onFile={file => pickFiles(document, [file])} onFiles={document.maximumFileCount > 1 ? files => pickFiles(document, files) : undefined} />
                   {!!selected.files.length && <ul className="candidate-document-files">{selected.files.map((file, index) => <li key={`${file.name}:${index}`}><span>{file.name}<small>{documentSizeLabel(file.size)}</small></span><Button type="text" icon={<DeleteOutlined />} aria-label={`Remove ${file.name}`} disabled={submitting} onClick={() => setSelection(document.id, { files: selected.files.filter((_, i) => i !== index) })} /></li>)}</ul>}
-                  {(showNumber || showIfsc || document.requiresIssueDate || document.requiresExpiryDate) && <div className="candidate-document-metadata">
-                    {showNumber && <Form.Item label={numberLabel} required={document.requiresDocumentNumber}>
-                      <Input aria-label={numberLabel} value={selected.documentNumber} maxLength={maximumCandidateDocumentNumberLength}
-                        onChange={event => setSelection(document.id, { documentNumber: event.target.value })} /></Form.Item>}
-                    {showIfsc && <Form.Item label="IFSC" required={document.requiresBankIfsc || Boolean(selected.documentNumber.trim())}><Input aria-label="IFSC" maxLength={11}
-                      value={selected.bankIfsc || ''} onChange={event => setSelection(document.id, { bankIfsc: event.target.value.toUpperCase() })} /></Form.Item>}
-                    {document.requiresIssueDate && <Form.Item label="Issue date" required><Input aria-label={`${document.label} issue date`} type="date" value={selected.issueDate} onChange={event => setSelection(document.id, { issueDate: event.target.value })} /></Form.Item>}
-                    {document.requiresExpiryDate && <Form.Item label="Expiry date" required><Input aria-label={`${document.label} expiry date`} type="date" value={selected.expiryDate} onChange={event => setSelection(document.id, { expiryDate: event.target.value })} /></Form.Item>}
-                  </div>}
+                  <CandidateDocumentFields doc={document} selection={selected} onChange={setSelection} />
                 </section>
               })}
             </fieldset>}

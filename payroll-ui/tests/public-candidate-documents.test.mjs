@@ -1,6 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { renderToStaticMarkup } from 'react-dom/server'
 import ts from 'typescript'
 
 function load(file, imports = {}) {
@@ -11,6 +13,30 @@ function load(file, imports = {}) {
 const { validateCandidateDocuments: validate, validateDocumentFiles, candidateDocumentMetadata, documentAccept } = load('utils/candidateDocumentUpload')
 const document = { id: 'syn-proof', label: 'Identity proof', required: true, minimumFileCount: 1, maximumFileCount: 2, maximumFileSizeBytes: 10000, allowedExtensions: ['pdf', '.jpg'], requiresDocumentNumber: true, requiresIssueDate: false, requiresExpiryDate: false }
 const selected = () => ({ files: [{ name: 'synthetic.PDF', size: 9000 }], documentNumber: 'SYN-001', issueDate: '', expiryDate: '' })
+
+test('file and number requirements are independent on new and previously uploaded documents', () => {
+  const source = readFileSync(new URL('../src/components/CandidateDocumentFields.tsx', import.meta.url), 'utf8')
+  const code = ts.transpileModule(source, { compilerOptions: {
+    module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX,
+  } }).outputText
+  const components = {}, require = createRequire(import.meta.url)
+  new Function('exports', 'require', code)(components, name =>
+    name === '../utils/candidateDocumentUpload' ? load('utils/candidateDocumentUpload') : require(name))
+  for (const submittedFiles of [undefined, [{ publicId: 'test', fileName: 'proof.pdf' }]]) {
+    const doc = { ...document, submittedFiles, requiresDocumentNumber: false, collectsDocumentNumber: true }
+    const heading = () => renderToStaticMarkup(components.CandidateDocumentTitle({ doc }))
+    const fields = () => renderToStaticMarkup(components.CandidateDocumentFields({ doc, readOnly: true }))
+    assert.match(heading(), /candidate-document-star/)
+    assert.match(fields(), /aria-required="false"/)
+    doc.required = false
+    doc.minimumFileCount = 0
+    doc.requiresDocumentNumber = true
+    assert.doesNotMatch(heading(), /candidate-document-star/)
+    assert.match(fields(), /aria-required="true"/)
+    doc.requiresDocumentNumber = doc.collectsDocumentNumber = false
+    assert.equal(fields(), '')
+  }
+})
 
 test('candidate must enter email, required documents and only configured metadata', () => {
   assert.match(validate([document], '', {}), /email address/)

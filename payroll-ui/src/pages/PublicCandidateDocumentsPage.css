@@ -3,7 +3,6 @@
 .candidate-documents-signin-error { margin-bottom: 18px; }
 .candidate-documents-session-actions { display: flex; gap: 8px; justify-content: flex-end; padding: 12px 18px 0; background: #f5f7fa; }
 .candidate-documents-page.is-preview { min-height: 0; padding: 10px; border-radius: 12px; }
-.candidate-documents-page.is-preview .candidate-documents-submit { position: static; }
 .candidate-documents-page.is-preview .file-drop-zone { cursor: default !important; opacity: 1; }
 .candidate-documents-shell { width: min(860px, 100%); margin: 0 auto; min-width: 0; }
 .candidate-documents-brand { display: flex; align-items: center; gap: 11px; margin: 0 0 22px; font-size: 16px; font-weight: 650; overflow-wrap: anywhere; }
@@ -16,10 +15,49 @@
 .candidate-documents-heading p, .candidate-documents-submit p, .candidate-documents-private { color: #637487; line-height: 1.65; }
 .candidate-documents-heading p { margin: 0; }
 .candidate-documents-offer { margin: 0 0 18px; padding: 14px; background: #f6f8fc; border: 1px solid #e0e7ef; border-radius: 10px; }
-.candidate-documents-offer dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(125px, 1fr)); gap: 10px 16px; margin: 0 0 12px; }
+.candidate-documents-offer dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 146px), 1fr)); gap: 12px 16px; margin: 0 0 16px; }
 .candidate-documents-offer dt { color: #637487; font-size: 12px; }
 .candidate-documents-offer dd { margin: 2px 0 0; font-weight: 650; overflow-wrap: anywhere; }
-.candidate-documents-offer-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.candidate-documents-offer dd .ant-tag-green {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  margin: 0;
+  padding: 3px 9px;
+  border: 1px solid #86d9ae;
+  border-radius: 9px;
+  background: linear-gradient(#fcfffd, #ddf8e9);
+  color: #08693f;
+  font-size: 14px;
+  font-weight: 700;
+  white-space: normal;
+}
+.candidate-documents-offer dd .ant-tag-green .anticon { font-size: 16px; }
+.candidate-documents-offer-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.candidate-documents-offer-actions .ant-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 46px;
+  padding: 6px 16px;
+  border-radius: 12px;
+  font-size: 15px;
+  font-weight: 600;
+}
+.candidate-documents-offer-actions .ant-btn:not(:disabled) {
+  color: #413095;
+  border-color: #b7abed;
+  background: linear-gradient(#fff, #eeeafd);
+  box-shadow: inset 0 1px 0 #fff, 0 2px 4px #30246014;
+}
+.candidate-documents-offer-actions .ant-btn:first-child:not(:disabled) {
+  color: white;
+  border-color: #5942bd;
+  background: linear-gradient(#7963e7, #5235b1);
+  box-shadow: inset 0 1px 0 #ffffff70, 0 3px 7px #48209126;
+}
+.candidate-documents-offer-actions .ant-btn:not(:disabled):hover { filter: brightness(.94); }
+.candidate-documents-offer-actions .ant-btn .anticon { font-size: 22px; }
 .candidate-documents-offer-actions .ant-alert { flex-basis: 100%; }
 .candidate-documents-fields {
   display: grid;
@@ -34,6 +72,16 @@
 .candidate-document-item { padding: 12px; border: 1px solid #e0e7ef; border-radius: 12px; background: #fff; min-width: 0; }
 .candidate-document-title { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 8px; margin-bottom: 9px; }
 .candidate-document-title h2 { margin: 0; font-size: 15px; font-weight: 650; line-height: 1.35; color: #243b50; overflow-wrap: anywhere; }
+.candidate-document-star,
+.candidate-documents-page .ant-form-item-label > label.ant-form-item-required::before {
+  display: inline-block;
+  margin-inline-end: 4px;
+  color: #ce1836;
+  font: 700 18px/1 Arial, sans-serif;
+  vertical-align: middle;
+}
+.candidate-documents-page .ant-form-item-label > label.ant-form-item-required::before { content: "*"; }
+.candidate-documents-page .ant-form-item-label > label .ant-form-item-optional { margin-inline-start: 4px; color: #617085; font-size: 12px; }
 .candidate-document-title > span { padding: 2px 7px; border-radius: 6px; background: #edf1f6; color: #4f6173; font-size: 11px; }
 .candidate-document-title > .is-required { background: #f0eafa; color: #57368d; }
 .candidate-documents-page .file-drop-zone {
@@ -66,13 +114,12 @@
 .candidate-document-files.saved-files { margin: 0; padding: 0; }
 .candidate-document-files.saved-files li { display: flex; gap: 12px; justify-content: space-between; align-items: center; background: #f5f8fd; border-radius: 10px; padding: 10px; }
 .candidate-document-files.saved-files li > span { overflow-wrap: anywhere; min-width: 0; font-size: 13px; }
-.candidate-documents-fields:has(.saved-files) ~ .candidate-documents-submit { position: static; }
 .candidate-document-metadata { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 116px), 1fr)); align-items: end; gap: 8px; margin-top: 10px; }
 .candidate-document-metadata .ant-form-item { min-width: 0; margin: 0; }
 .candidate-document-metadata .ant-form-item-label { padding-bottom: 4px; white-space: normal; }
-.candidate-document-metadata .ant-form-item-label > label { min-height: 0; height: auto; padding: 0; border: 0; gap: 0; font-size: 13px; line-height: 1.35; }
+.candidate-document-metadata .ant-form-item-label > label { display: inline; min-height: 0; height: auto; padding: 0; border: 0; gap: 0; font-size: 13px; line-height: 1.35; overflow-wrap: anywhere; }
 .candidate-document-metadata .ant-input { position: static; opacity: 1; width: 100%; }
-.candidate-documents-submit { position: sticky; bottom: 0; background: white; margin-top: 14px; padding: 17px 0 0; border-top: 1px solid #e4e9ef; }
+.candidate-documents-submit { background: white; margin-top: 14px; padding: 17px 0 0; border-top: 1px solid #e4e9ef; }
 .candidate-documents-submit p { font-size: 12px; margin: 0 0 12px; }
 .candidate-documents-submit .ant-btn { width: 100%; }
 .candidate-documents-secondary-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 4px 8px; margin-bottom: 8px; }
@@ -82,7 +129,7 @@
   .candidate-documents-page { padding: 18px 10px 28px; }
   .candidate-documents-page .ant-card-body { padding: 20px 16px; }
   .candidate-documents-brand { font-size: 14px; }
-  .candidate-documents-offer-actions .ant-btn { flex: 1 0 auto; min-height: 36px; }
-  .candidate-documents-submit { position: static; }
+  .candidate-documents-offer-actions .ant-btn { flex: 1 1 180px; }
+  .candidate-documents-submit > .ant-btn { height: auto; min-height: 44px; white-space: normal; }
   .candidate-documents-page .ant-result { padding: 20px 0; }
 }

@@ -459,7 +459,7 @@ AND (c.ClientId=@ClientId OR EXISTS(SELECT 1 FROM recruitment_candidate_applicat
 
     // A newer offer default must not add a mandatory step to an already issued request.
     internal static string LegacyNumberMode(AttachmentFieldConfiguration field) =>
-        field.RequiresDocumentNumber ? "Required" : field.OfferDocumentNumberMode == "Hidden" ? "Hidden" : "Optional";
+        field.RequiresDocumentNumber ? "Required" : DefaultNumberMode(field) == "Hidden" ? "Hidden" : "Optional";
 
     private static bool CollectsBankIfsc(AttachmentFieldConfiguration field, bool quick, string numberMode) =>
         quick && numberMode != "Hidden" && AttachmentRepository.JoiningDocumentKind(field) == "BANK";

@@ -44,7 +44,15 @@ public sealed partial class RecruitmentDocumentCollectionRepository
     private static bool IsSelectedByDefault(AttachmentFieldConfiguration field) => AttachmentRepository.IsDefaultJoiningDocument(field)
         || field.IsRequired && AttachmentRepository.JoiningDocumentKind(field) is null;
 
-    private static string DefaultNumberMode(AttachmentFieldConfiguration field) => field.OfferDocumentNumberMode ?? "Optional";
+    // These uploads have no standard number. Keep any explicit HR selection or custom field.
+    internal static string DefaultNumberMode(AttachmentFieldConfiguration field)
+    {
+        if (field.OfferDocumentNumberMode is { } mode) return mode;
+        if (string.IsNullOrWhiteSpace(field.DocumentNumberLabel)
+            && AttachmentRepository.JoiningDocumentKind(field) is "RESUME" or "PREVIOUS_APPOINTMENT" or "REFERENCES")
+            return field.RequiresDocumentNumber ? "Required" : "Hidden";
+        return "Optional";
+    }
 
     private static string NumberFieldLabel(AttachmentFieldConfiguration field) => field.DocumentNumberLabel
         ?? (AttachmentRepository.JoiningDocumentKind(field) switch
