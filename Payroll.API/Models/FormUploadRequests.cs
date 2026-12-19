@@ -17,6 +17,7 @@ public class LeaveBalancePreviewUploadRequest : ClientFileUploadRequest
 
 public sealed class EmployeeFileUploadRequest : ClientFileUploadRequest
 {
+    public bool CodeReviewOnly { get; set; }
     public bool ForceSalaryAssignment { get; set; }
     public bool RemoveTestPayroll { get; set; }
 

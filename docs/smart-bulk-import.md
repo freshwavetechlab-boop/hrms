@@ -39,7 +39,8 @@ To add another module, create another `BulkImportDefinition`, pass it to `SmartB
 
 - Existing HRMS template and multi-sheet Employee imports remain available.
 - Arbitrary mapping generates a flat `Employees` sheet.
-- `Employee Code` is required.
+- In a flat new or mixed employee workbook, a blank code can update an employee identified by an existing Employee ID or get a new code for a clear, unmatched new employee. Same-name hints and conflicting identifiers still require review. Update-only and infotype workbooks retain their existing code requirements.
+- Employee Code Apply runs an identity-only check. Import runs complete validation and queues the reviewed workbook in the background. These requests allow up to two minutes. Check Notifications if the browser times out while starting an import.
 - `Portal Access` and `Active` default to `TRUE` when not mapped.
 - `Change Reason` defaults to `Smart spreadsheet import`.
 - Employee master validation, lookups, infotypes, upsert and login provisioning continue through the current API.

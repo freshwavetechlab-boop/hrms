@@ -1,13 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { Alert, Button, Input, Popconfirm, Space } from 'antd'
-import { preflightEmployeeImport, type EmployeeImportCodeSuggestion } from '../services/settingsService'
+import { reviewEmployeeCodes, type EmployeeImportCodeSuggestion } from '../services/settingsService'
 import { captureEmployeeCodeHints, employeeCodeColumn, employeeDraftPrefix, resolveDraftEmployeeCodes, type EmployeeCodeHintSnapshot } from '../utils/employeePreviewCodes'
 import { inferEmployeeCodeDigits, nextEmployeeCodePreview, type BulkImportOperation } from '../utils/smartBulkImport'
 import { buildXlsxBlob } from '../utils/xlsx'
 import type { BulkUploadPreviewSheet } from './BulkUploadPreviewModal'
 import './EmployeePreviewCodes.css'
-
-const identityHeaders = new Set(['employeeid', 'employeecode', 'firstname', 'lastname', 'workemail', 'mobile', 'pan', 'aadhaar', 'bankaccountno', 'address', 'correspondenceaddress', 'permanentaddress'])
 
 export default function EmployeePreviewCodes(p: { sheet: BulkUploadPreviewSheet; clientId: number; clientCode: string; reserved: string[]; operation: BulkImportOperation; onApply: (rows: string[][], mode: BulkImportOperation) => void; onHints?: (snapshot: EmployeeCodeHintSnapshot) => void;
   autoResolve?: boolean; autoResolveKey?: string; initialPrefix?: string; codeDigits?: number }) {
@@ -39,19 +37,13 @@ export default function EmployeePreviewCodes(p: { sheet: BulkUploadPreviewSheet;
       && scope.current.headers === requestScope.headers && scope.current.name === requestScope.name && scope.current.operation === requestScope.operation
     setWorking(true)
     try {
-      const indexes = p.sheet.headers.flatMap((header, i) => identityHeaders.has(header.replace(/[\s_-]/g, '').toLowerCase()) ? [i] : [])
-      const rowsForReview: string[][] = []
-      const sourceNumbers: number[] = []
-      originalRows.forEach((row, i) => {
-        if (indexes.some(index => row[index]?.trim())) { rowsForReview.push(row); sourceNumbers.push(i + 2) }
-      })
-      const file = new File([buildXlsxBlob([{ name: 'Employees', rows: [p.sheet.headers, ...rowsForReview] }])], 'employee-code-review.xlsx')
-      const result = await preflightEmployeeImport(p.clientId, file, mode === 'insert' ? 'insert' : 'upsert')
+      const file = new File([buildXlsxBlob([{ name: 'Employees', rows: [p.sheet.headers, ...originalRows] }])], 'employee-code-review.xlsx')
+      const result = await reviewEmployeeCodes(p.clientId, file, mode === 'insert' ? 'insert' : 'upsert')
       if (!isCurrent()) return
       if (!result.ok) throw new Error(result.error || 'Could not check employee identities.')
-      const review = result.data.rows.filter(row => row.sheet.toLowerCase() === 'employees' && sourceNumbers[row.rowNumber - 2] !== undefined)
-        .map(row => ({ ...row, rowNumber: sourceNumbers[row.rowNumber - 2] }))
-      const plan = resolveDraftEmployeeCodes(p.sheet, review, mode, prefix, p.reserved, p.codeDigits)
+      const review = result.data.rows.filter(row => row.sheet.toLowerCase() === 'employees' && row.rowNumber > 1)
+      const reserved = [...p.reserved, ...(result.data.reservedEmployeeCodes ?? [])]
+      const plan = resolveDraftEmployeeCodes(p.sheet, review, mode, prefix, reserved, p.codeDigits)
       p.onHints?.(captureEmployeeCodeHints(p.clientId, p.sheet, review))
       setSwitchRows(mode === 'update' && plan.newCount ? plan.rows : null)
       const messages = [`${plan.recovered} existing codes filled · ${plan.generated} new codes generated.`]

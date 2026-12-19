@@ -355,12 +355,12 @@ ON DUPLICATE KEY UPDATE WorkWeek=@WorkWeek,SalaryDays=@SalaryDays,FixedDays=@Fix
         }
     }
 
-    public static async Task ApplyEmployeeTablesAsync(MySqlConnection connection, IEnumerable<Employee> employees, MySqlTransaction? tx = null)
+    public static async Task ApplyEmployeeTablesAsync(MySqlConnection connection, IEnumerable<Employee> employees, MySqlTransaction? tx = null, bool includeSalary = true)
     {
         var list = employees.ToList();
         if (list.Count == 0) return;
         var ids = list.Select(x => x.Id).ToArray();
-        await ApplyEmployeeSalaryTableAsync(connection, list, tx);
+        if (includeSalary) await ApplyEmployeeSalaryTableAsync(connection, list, tx);
         var personalRows = (await connection.QueryAsync<EmployeePersonalRow>("SELECT * FROM employeepersonaldetails WHERE EmployeeId IN @ids", new { ids }, tx)).ToDictionary(x => x.EmployeeId);
         var paymentRows = (await connection.QueryAsync<EmployeePaymentRow>(@"
 SELECT

@@ -1,6 +1,7 @@
 import type { Client, ClientBillingAdvancedSetup, ClientBillingConfiguration, ClientBillingCostRuleHeader, ClientBillingCostRuleLine, ClientBillingModule, Drop, Employee, EmployeeActionRequest, EmployeeAuditTrail, EmployeeInfotypeRecord, EssClientSetting, Org, PayTravelAdvanceRequest, RecoverTravelAdvanceRequest, RecruitmentAdminSetup, RecruitmentApprovalMapping, RecruitmentAssignmentRule, RecruitmentDocumentChecklist, RecruitmentMasterValue, RecruitmentPartner, RecruitmentSetting, RecruitmentSlaRule, RecruitmentTemplate, ScheduledJob, ScheduledJobAction, ScheduledJobHandlerOption, ScheduledJobRun, SettleTravelAdvanceRequest, Setup, TravelAdvance, TravelExpenseCategory, TravelExpenseClientSetting, TravelExpenseSetup, TravelPolicy, TravelPolicyAssignment, TravelPolicyRule, WorkLocation, WorkflowApprover } from '../types/payroll'
 import { apiRequest, deleteJson, getBlob, getJson, getJsonResult, postForm, postJson, putJson, type ApiOptions, type ApiResult } from './apiClient'
 import type { BillingServiceCharge, Component, Structure } from '../types/payroll'
+import { apiTransportError } from '../utils/apiTransportFeedback'
 
 export type BulkImportStatus = { jobId: string; state: 'Queued' | 'Processing' | 'NeedsConfirmation' | 'Completed' | 'Failed'; totalRows: number; completedRows: number; inserted: number; updated: number; errors: string[] }
 export type EmployeeDeletePreview = { employeeId: number; employeeCode: string; employeeName: string; clientId?: number; links: string[]; canDelete: boolean; linkedUsers?: { id: number; displayName: string; email: string; isActive: boolean }[]; dependencies?: { key: string; label: string; count: number; route: string }[] }
@@ -81,6 +82,7 @@ export type EmployeeImportPreflight = {
   canImport: boolean
   requiresConfirmation: boolean
   rows: EmployeeImportReviewRow[]
+  reservedEmployeeCodes?: string[]
   errors?: string[]
 }
 export type EmployeeImportDecision = {
@@ -324,15 +326,18 @@ export const getEmployeeDeletePreview = (id: number) => getJson<EmployeeDeletePr
 export const deleteEmployee = (id: number) => deleteJson(`/api/employees/${id}?permanent=true`, null, { toast: false })
 export const downloadEmployeeImportTemplate = (clientId: number) => getBlob(`/api/employees/import-template?clientId=${clientId}`)
 const emptyEmployeeImportPreflight: EmployeeImportPreflight = { reviewToken: '', totalRows: 0, canImport: false, requiresConfirmation: false, rows: [], errors: [] }
-export const preflightEmployeeImport = async (clientId: number, file: File, mode: 'insert' | 'update' | 'upsert' = 'upsert', forceSalaryAssignment = false, removeTestPayroll = false): Promise<ApiResult<EmployeeImportPreflight>> => {
+const employeeImportTimeoutMs = 120_000
+const employeePreflightTimeoutMessage = 'Checking the Excel file took too long. Your preview is still open. Please try again.'
+export const preflightEmployeeImport = async (clientId: number, file: File, mode: 'insert' | 'update' | 'upsert' = 'upsert', forceSalaryAssignment = false, removeTestPayroll = false, codeReviewOnly = false): Promise<ApiResult<EmployeeImportPreflight>> => {
   const body = new FormData()
   body.append('clientId', String(clientId))
   body.append('mode', mode)
   body.append('file', file)
+  if (codeReviewOnly) body.append('codeReviewOnly', 'true')
   if (forceSalaryAssignment) body.append('forceSalaryAssignment', 'true')
   if (removeTestPayroll) body.append('removeTestPayroll', 'true')
   try {
-    const response = await apiRequest('/api/employees/import-preflight', { method: 'POST', body, toast: false, loader: false })
+    const response = await apiRequest('/api/employees/import-preflight', { method: 'POST', body, toast: false, loader: false, timeoutMs: employeeImportTimeoutMs })
     const text = await response.text()
     const data: EmployeeImportPreflight & { error?: string; detail?: string; message?: string } = text
       ? JSON.parse(text) as EmployeeImportPreflight & { error?: string; detail?: string; message?: string }
@@ -342,9 +347,11 @@ export const preflightEmployeeImport = async (clientId: number, file: File, mode
     if (response.ok || response.status === 422) return { ok: true, data, error: '', status: response.status }
     return { ok: false, data: emptyEmployeeImportPreflight, error: data.error || data.detail || data.message || `Employee identity preflight failed with status ${response.status}.`, status: response.status }
   } catch (error) {
-    return { ok: false, data: emptyEmployeeImportPreflight, error: error instanceof Error ? error.message : 'Employee identity preflight failed.', status: 0 }
+    return { ok: false, data: emptyEmployeeImportPreflight, error: apiTransportError(error, false, employeePreflightTimeoutMessage), status: 0 }
   }
 }
+export const reviewEmployeeCodes = (clientId: number, file: File, mode: 'insert' | 'upsert') =>
+  preflightEmployeeImport(clientId, file, mode, false, false, true)
 export const startEmployeeImport = (clientId: number, file: File, mode: 'insert' | 'update' | 'upsert' = 'upsert', reviewToken = '', decisions: EmployeeImportDecision[] = [], forceSalaryAssignment = false, removeTestPayroll = false) => {
   const body = new FormData()
   body.append('clientId', String(clientId))
@@ -354,6 +361,9 @@ export const startEmployeeImport = (clientId: number, file: File, mode: 'insert'
   if (removeTestPayroll) body.append('removeTestPayroll', 'true')
   if (forceSalaryAssignment) body.append('forceSalaryAssignment', 'true')
   if (decisions.length) body.append('decisionsJson', JSON.stringify(decisions))
-  return postForm<BulkImportStatus>('/api/employees/import-jobs', body, { jobId: '', state: 'Failed', totalRows: 0, completedRows: 0, inserted: 0, updated: 0, errors: [] }, { toast: false, loader: false })
+  return postForm<BulkImportStatus>('/api/employees/import-jobs', body, { jobId: '', state: 'Failed', totalRows: 0, completedRows: 0, inserted: 0, updated: 0, errors: [] }, {
+    toast: false, loader: false, timeoutMs: employeeImportTimeoutMs,
+    timeoutMessage: 'The import may have started. Check Notifications for its status before starting it again.'
+  })
 }
 export const getEmployeeImportJob = (jobId: string) => getJson<BulkImportStatus>(`/api/employees/import-jobs/${jobId}`, { jobId, state: 'Failed', totalRows: 0, completedRows: 0, inserted: 0, updated: 0, errors: ['Import job not found.'] })

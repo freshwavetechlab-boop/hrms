@@ -191,7 +191,9 @@ export default function SmartBulkUploadMapper(p: Props) {
 
   const mappedSourceColumns = useMemo(() => new Set(Object.values(mappings)), [mappings])
   const chooseEmployeeCodeSource = activeSheet && mappings.EmployeeCode === undefined && employeeCodeSourceColumns(activeSheet.headers, definition).length > 1
-  const missingRequired = useMemo(() => definition.fields.filter(field => field.required && !(field.requiredForNew && operation === 'update') && mappings[field.code] === undefined && !(field.code === 'EmployeeCode' && !chooseEmployeeCodeSource && (p.resolveEmployeeCodesOnReview || generateEmployeeCodes && operation !== 'update'))), [generateEmployeeCodes, chooseEmployeeCodeSource, mappings, operation, definition.fields, p.resolveEmployeeCodesOnReview])
+  const canLeaveCodeBlank = !chooseEmployeeCodeSource && (p.resolveEmployeeCodesOnReview || operation !== 'update' && (definition.moduleCode === 'EMPLOYEE' || generateEmployeeCodes))
+  const missingRequired = useMemo(() => definition.fields.filter(field => field.required && !(field.requiredForNew && operation === 'update')
+    && mappings[field.code] === undefined && !(field.code === 'EmployeeCode' && canLeaveCodeBlank)), [canLeaveCodeBlank, mappings, operation, definition.fields])
   const salaryReviewProblem = salaryIntakeBlocked
     ? p.salaryLoading ? 'Wait for this client’s salary templates to finish loading.' : 'Choose a saved salary template before reviewing these employees.'
     : ''
@@ -655,7 +657,7 @@ export default function SmartBulkUploadMapper(p: Props) {
                       onKeyDown={event => onTargetKey(event, field.code)}
                       onDragOver={event => { event.preventDefault(); event.dataTransfer.dropEffect = 'link' }}
                       onDrop={event => onTargetDrop(event, field.code)}
-                    ><i /><div><b>{field.label}{field.required && <sup>Required</sup>}</b><span>{mapped ? `From: ${sourceColumns[sourceIndex]?.header}` : field.description || `${field.type} field${field.defaultValue !== undefined ? ` / Default ${field.defaultValue}` : ''}`}</span></div>{mapped && <button type="button" aria-label={`Remove ${field.label} mapping`} onClick={event => { event.stopPropagation(); unmapTarget(field.code) }}><DeleteOutlined /></button>}</div>
+                    ><i /><div><b>{field.label}{field.required && !(field.code === 'EmployeeCode' && canLeaveCodeBlank) && <sup>Required</sup>}</b><span>{mapped ? `From: ${sourceColumns[sourceIndex]?.header}` : field.description || `${field.type} field${field.defaultValue !== undefined ? ` / Default ${field.defaultValue}` : ''}`}</span></div>{mapped && <button type="button" aria-label={`Remove ${field.label} mapping`} onClick={event => { event.stopPropagation(); unmapTarget(field.code) }}><DeleteOutlined /></button>}</div>
                   })}</section>)}
                 </div>
               </div>

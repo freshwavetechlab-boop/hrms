@@ -26,7 +26,7 @@ public partial class EmployeeRepository
     // Results expose masked evidence and employee codes, never raw identifier values.
     internal static List<EmployeeImportPreflightRow> BuildImportIdentityPreflightRows(
         EmployeeImportWorkbook workbook, string importMode, IReadOnlyList<Employee> existing, bool includeFieldChanges = true, bool allowEmployeeCodeCorrection = false,
-        bool allowDuplicateRowChoice = false)
+        bool allowDuplicateRowChoice = false, bool includeCodeSuggestions = false)
     {
         var byId = existing.ToDictionary(employee => employee.Id);
         var byCode = BuildIdentityMap(existing, employee => NormalizeCode(employee.EmployeeCode));
@@ -163,9 +163,10 @@ public partial class EmployeeRepository
                 hardConflict = true;
             }
 
+            var sameName = LookupIdentity(byName, NormalizeWords($"{Cell(source, map, "First Name")} {Cell(source, map, "Last Name")}"));
             if (blocking.Count == 0 && stableMatch is null)
             {
-                var probable = FindNameAddressMatches(existing, source, map);
+                var probable = FindNameAddressMatches(sameName, source, map);
                 if (probable.Count > 1)
                 {
                     blocking.Add($"Name and address match multiple employees: {string.Join(", ", probable.Select(employee => employee.EmployeeCode))}.");
@@ -186,7 +187,7 @@ public partial class EmployeeRepository
             // never an automatic match or permission to merge employee records.
             var nameOnlyCodeReview = blocking.Count == 0 && stableMatch is null && reviewCandidates.Count == 0
                 && string.IsNullOrWhiteSpace(code)
-                && LookupIdentity(byName, NormalizeWords($"{Cell(source, map, "First Name")} {Cell(source, map, "Last Name")}")).Count > 0;
+                && sameName.Count > 0;
             if (nameOnlyCodeReview)
             {
                 blocking.Add(EmployeeNameOnlyCodeReviewMessage);
@@ -245,8 +246,8 @@ public partial class EmployeeRepository
                 identityEvidence,
                 canResolveConflict) {
                     CanGenerateEmployeeCode = needsNewCode && blocking.Count == 1,
-                    CodeSuggestions = includeFieldChanges && string.IsNullOrWhiteSpace(code)
-                        ? BuildCodeSuggestions(reviewCandidates, LookupIdentity(byName, NormalizeWords($"{Cell(source, map, "First Name")} {Cell(source, map, "Last Name")}")))
+                    CodeSuggestions = (includeFieldChanges || includeCodeSuggestions) && string.IsNullOrWhiteSpace(code)
+                        ? BuildCodeSuggestions(reviewCandidates, sameName)
                         : null
                 });
             if (allowDuplicateRowChoice)

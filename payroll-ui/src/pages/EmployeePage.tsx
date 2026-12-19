@@ -1164,16 +1164,19 @@ async function parseEmployeePreviewData(file: File, operation: BulkImportOperati
   })
   const clientId = employeeClientIdFromSheets(sheets)
   const importSheets = sheets.filter(sheet => !['references', 'reference', 'masters', 'instructions'].includes(sheet.name.trim().toLowerCase()) && sheet.rows.length)
-  const ctcHeaders: Record<string, string> = { annualctc: 'Annual CTC', monthlyctc: 'Monthly CTC' }
+  const displayHeaders: Record<string, string> = { annualctc: 'Annual CTC', monthlyctc: 'Monthly CTC', empcode: 'Employee Code' }
   const previewSheets = importSheets.map(sheet => {
-    const headers = sheet.headers.map(header => ctcHeaders[importNorm(header)] ?? header)
+    const flat = !/^000[12689]\b/i.test(sheet.name.trim())
+    const headers = sheet.headers.map(header => displayHeaders[importNorm(header)] ?? header)
+    if (flat && operation !== 'update' && employeeCodeColumn(headers) < 0)
+      headers.push('Employee Code')
     const hasCtc = headers.includes('Annual CTC') || headers.includes('Monthly CTC')
     if (hasCtc) {
       for (const header of ['Annual CTC', 'Monthly CTC']) if (!headers.includes(header)) headers.push(header)
     }
     const rows = sheet.rows.map(row => {
-      const values = headers.map(header => {
-        const value = previewCell(sheet.headers, row, header)
+      const values = headers.map((header, index) => {
+        const value = index < sheet.headers.length ? row[index] ?? '' : ''
         return /\[SALARY_INPUT:\d+\]$/i.test(header) ? normalizeEmployeeSalaryAmount(value) : value
       })
       if (hasCtc) {
@@ -1185,7 +1188,7 @@ async function parseEmployeePreviewData(file: File, operation: BulkImportOperati
       }
       return values
     })
-    const issues = validateEmployeePreviewSheet({ headers, rows }, operation, allowBlankCodes)
+    const issues = validateEmployeePreviewSheet({ name: sheet.name, headers, rows }, operation, allowBlankCodes)
     return { name: sheet.name, headers, rows, issues }
   })
   const rows = previewSheets.flatMap(sheet => sheet.rows)
@@ -1217,14 +1220,15 @@ function employeeClientIdFromSheets(sheets: ImportPreviewSheet[]) {
   return 0
 }
 
-function validateEmployeePreviewSheet(data: ImportPreviewData, operation: BulkImportOperation, allowBlankCodes = false) {
-  return validateImportPreview(data, employeeSheetPreviewRules(data.headers, operation, allowBlankCodes))
+function validateEmployeePreviewSheet(data: ImportPreviewData & { name?: string }, operation: BulkImportOperation, allowBlankCodes = false) {
+  const flat = !/^000[12689]\b/i.test(data.name?.trim() ?? '')
+  return validateImportPreview(data, employeeSheetPreviewRules(data.headers, operation, allowBlankCodes || flat && operation !== 'update'))
 }
 
 function employeeSheetPreviewRules(headers: string[], operation: BulkImportOperation, allowBlankCodes = false): ImportPreviewRules {
   const has = (name: string) => headers.some(header => importNorm(header) === importNorm(name))
   return {
-    required: allowBlankCodes || operation === 'insert' && (has('Employee Name') || has('Emp Name')) ? [] : ['Employee Code'],
+    required: allowBlankCodes ? [] : ['Employee Code'],
     unique: [['Employee Code']],
     booleans: ['Portal Access', 'Active'].filter(has),
     numbers: ['Work Location Id'].filter(has),

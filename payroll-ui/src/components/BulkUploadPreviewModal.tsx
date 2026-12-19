@@ -114,7 +114,7 @@ export default function BulkUploadPreviewModal(p: { preview: BulkUploadPreviewSt
         description="These amounts apply only to the date ranges shown." />}
       {current && p.renderSheetTools?.(current, replaceSheetRows, sheets)}
       {hasErrors && <Alert type={reviewableDuplicates ? 'warning' : 'error'} showIcon message={reviewableDuplicates ? 'Repeated employee codes need row selection.' : 'Review highlighted cells before import.'} description={<>{reviewableDuplicates && <p>Continue to identity review to compare the employee and row numbers, then choose which row to keep. All rows remain in this preview.</p>}{draft.issues.slice(0, 8).map(issue => <div key={`${issue.rowNumber}-${issue.column}-${issue.message}`}>Row {issue.rowNumber}{issue.column ? `, ${issue.column}` : ''}: {issue.message}</div>)}</>} />}
-      {p.importError && <Alert type="error" showIcon message="Import was not started" description={`${p.importError} Your preview is still here. Correct the issue or click Import to retry.`} />}
+      {p.importError && <Alert type="error" showIcon message="Could not confirm the import" description={p.importError} />}
       {!hasErrors && !p.importError && <Alert type="info" showIcon message={p.importing ? 'Checking employee matches before starting the background import…' : p.readyMessage || 'Preview looks okay. Click Import to start upload.'} />}
       {hasDuplicateIssues && p.onResolveDuplicates && !p.reviewEmployeeDuplicates && <div className="bulk-preview-resolve">
         <span>Repeated employee codes found. Choose which row supplies the Employee Master values.</span>

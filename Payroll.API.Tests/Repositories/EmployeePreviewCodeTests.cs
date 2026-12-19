@@ -5,6 +5,64 @@ namespace Payroll.API.Tests.Repositories;
 
 public sealed class EmployeePreviewCodeTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MixedWorkbookKeepsExistingCodesAndAllocatesTheMissingOnes(bool fullName)
+    {
+        var employees = Enumerable.Range(1, 200).Select(id => new Employee
+        {
+            Id = id, EmployeeCode = $"SYN{id:000}", FirstName = $"Current{id}", LastName = "Person"
+        }).ToArray();
+        List<List<string>> sheet = [fullName
+            ? ["Employee ID", "Employee Code", "Employee Name"]
+            : ["Employee ID", "Employee Code", "First Name", "Last Name"]];
+        for (var i = 1; i <= 400; i++)
+        {
+            var identity = i <= 200 ? i.ToString() : "";
+            var code = i == 201 ? "SYN450" : "";
+            var firstName = i <= 200 ? $"Current{i}" : $"New{i}";
+            sheet.Add(fullName ? [identity, code, $"{firstName} Person"] : [identity, code, firstName, "Person"]);
+        }
+        var workbook = new EmployeeImportWorkbook(new() { ["Employees"] = sheet });
+        EmployeeRepository.PrepareBasicEmployeeHeaders(workbook);
+        var rows = EmployeeRepository.BuildImportIdentityPreflightRows(workbook, "upsert", employees, allowDuplicateRowChoice: true);
+        EmployeeRepository.ApplyGeneratedEmployeeCodes(workbook, rows, employees, "SYN");
+
+        Assert.Equal(400, rows.Count);
+        Assert.All(rows, row => Assert.Empty(row.BlockingReasons));
+        Assert.Equal(employees.Select(employee => employee.EmployeeCode), rows.Take(200).Select(row => row.MatchedEmployeeCode));
+        Assert.Equal("SYN450", rows[200].ProposedEmployeeCode);
+        Assert.Equal(Enumerable.Range(451, 199).Select(i => $"SYN{i}"), rows.Skip(201).Select(row => row.ProposedEmployeeCode));
+
+        var review = new EmployeeImportPreflightResult(Guid.NewGuid(), rows.Count, true, false, rows, DateTime.UtcNow);
+        var (prepared, error) = EmployeeRepository.ApplyImportReviewDecisions(workbook, review, null);
+        Assert.Null(error);
+        Assert.Equal("SYN001", prepared!.Sheets["Employees"][1][1]);
+        Assert.Equal("SYN451", prepared.Sheets["Employees"][202][1]);
+        Assert.Equal(200, prepared.ReviewedNewEmployeeCodes.Count);
+    }
+
+    [Fact]
+    public void CodeReviewPreservesNameHintsWhileFullReviewStillChecksSalary()
+    {
+        var employees = new Employee[] { new() { Id = 1, EmployeeCode = "SYN001", FirstName = "Existing", LastName = "Person" } };
+        var workbook = new EmployeeImportWorkbook(new() { ["Employees"] = [
+            ["Employee Name", "Employee Code", "Annual CTC"],
+            ["Existing Person", "", ""],
+            ["New Person", "", "invalid"]
+        ] });
+        EmployeeRepository.PrepareBasicEmployeeHeaders(workbook);
+        var codeReview = EmployeeRepository.BuildImportIdentityPreflightRows(workbook, "upsert", employees,
+            includeFieldChanges: false, allowDuplicateRowChoice: true, includeCodeSuggestions: true);
+        Assert.Equal("SYN001", Assert.Single(codeReview[0].CodeSuggestions!).EmployeeCode);
+        Assert.False(codeReview[0].CanGenerateEmployeeCode);
+        Assert.True(codeReview[1].CanGenerateEmployeeCode);
+        var fullReview = EmployeeRepository.BuildImportIdentityPreflightRows(workbook, "upsert", employees);
+        Assert.False(fullReview[1].CanGenerateEmployeeCode);
+        Assert.NotEmpty(fullReview[1].BlockingReasons);
+    }
+
     [Fact]
     public void OnlyAnUnmatchedBlankCodeWithoutConflictsCanBeGenerated()
     {

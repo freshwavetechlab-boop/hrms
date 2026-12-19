@@ -108,35 +108,16 @@ public partial class EmployeeRepository
 
     private static async Task ReviewBasicEmployeeSheetAsync(MySqlConnection db, MySqlTransaction? tx, int clientId,
         EmployeeImportWorkbook workbook, List<List<string>> rows, Dictionary<string,int> map, List<Employee> existing,
-        List<EmployeeImportPreflightRow> reviews, string mode)
+        List<EmployeeImportPreflightRow> reviews, string mode, bool generateMissingCodes)
     {
         var hasFullName = HasHeader(map, "Employee Name");
         var usesManagers = UsesImportManagerDirectory(map);
-        if (!hasFullName && !usesManagers) return;
-        if (hasFullName && mode == InsertImportMode && reviews.Any(row => row.CanGenerateEmployeeCode))
+        if (generateMissingCodes && (mode is InsertImportMode or UpsertImportMode) && reviews.Any(row => row.CanGenerateEmployeeCode))
         {
-            var repeatedNames = reviews.Where(review => review.CanGenerateEmployeeCode)
-                .GroupBy(review => NormalizeWords(Cell(rows[review.RowNumber - 1], map, "Employee Name")))
-                .Where(group => group.Count() > 1).Select(group => group.Key).ToHashSet();
-            for (var i = 0; i < reviews.Count; i++)
-            {
-                var review = reviews[i];
-                var source = rows[review.RowNumber - 1];
-                if (review.CanGenerateEmployeeCode && repeatedNames.Contains(NormalizeWords(Cell(source, map, "Employee Name"))) &&
-                    !new[] { "Work Email", "Mobile", "PAN", "Aadhaar", "Bank Account No", "UAN Number" }.Any(field => Cell(source, map, field).Length > 0))
-                    reviews[i] = BlockSalaryRow(review, "This employee name occurs more than once in the upload. Enter a distinct identifier or an explicit employee code.");
-            }
             var prefix = await db.ExecuteScalarAsync<string>("SELECT Code FROM clients WHERE Id=@clientId", new { clientId }, tx);
-            var resolutions = ResolveRosterCodes(workbook, reviews, existing, prefix).Where(item => item.Kind == "Generated").ToDictionary(item => item.RowNumber);
-            EnsureImportHeader(rows, map, "Employee Code");
-            for (var i = 0; i < reviews.Count; i++)
-            {
-                var review = reviews[i];
-                if (!review.CanGenerateEmployeeCode || !resolutions.TryGetValue(review.RowNumber, out var next)) continue;
-                SetImportCell(rows[review.RowNumber - 1], map, "Employee Code", next.EmployeeCode);
-                reviews[i] = review with { MatchStatus = "New", ProposedEmployeeCode = next.EmployeeCode, CanGenerateEmployeeCode = false, BlockingReasons = [] };
-            }
+            ApplyGeneratedEmployeeCodes(workbook, reviews, existing, prefix, map);
         }
+        if (!hasFullName && !usesManagers) return;
         var directory = usesManagers && rows.Skip(1).Any(row => HasImportedManager(row, map))
             ? await ReadImportManagersAsync(db, tx, clientId) : [];
         var currentById = existing.ToDictionary(employee => employee.Id);
@@ -166,6 +147,40 @@ public partial class EmployeeRepository
                 SetImportCell(source, map, "Reporting Manager User Id", manager.Id.ToString());
             }
             catch (InvalidOperationException error) { reviews[i] = BlockSalaryRow(review, error.Message); }
+        }
+    }
+
+    private static void BlockAmbiguousNewEmployeeNames(List<List<string>> rows, Dictionary<string, int> map, List<EmployeeImportPreflightRow> reviews)
+    {
+        string Name(List<string> row) => NormalizeWords($"{Cell(row, map, "First Name")} {Cell(row, map, "Last Name")}");
+        var repeatedNames = reviews.Where(review => review.CanGenerateEmployeeCode || review.MatchStatus == "New")
+            .GroupBy(review => Name(rows[review.RowNumber - 1]))
+            .Where(group => group.Count() > 1).Select(group => group.Key).ToHashSet();
+        for (var i = 0; i < reviews.Count; i++)
+        {
+            var review = reviews[i];
+            var source = rows[review.RowNumber - 1];
+            if (review.CanGenerateEmployeeCode && repeatedNames.Contains(Name(source)) &&
+                !new[] { "Work Email", "Mobile", "PAN", "Aadhaar", "Bank Account No", "UAN Number" }.Any(field => Cell(source, map, field).Length > 0))
+                reviews[i] = BlockSalaryRow(review, "This employee name occurs more than once in the upload. Enter a distinct identifier or an explicit employee code.");
+        }
+    }
+
+    internal static void ApplyGeneratedEmployeeCodes(EmployeeImportWorkbook workbook,
+        List<EmployeeImportPreflightRow> reviews, IReadOnlyList<Employee> existing, string? prefix, Dictionary<string, int>? map = null)
+    {
+        var rows = GetEmployeeDataSheet(workbook);
+        map ??= HeaderMap(rows[0]);
+        BlockAmbiguousNewEmployeeNames(rows, map, reviews);
+        var resolutions = ResolveRosterCodes(workbook, reviews, existing, prefix).Where(item => item.Kind == "Generated").ToDictionary(item => item.RowNumber);
+        if (resolutions.Count == 0) return;
+        EnsureImportHeader(rows, map, "Employee Code");
+        for (var i = 0; i < reviews.Count; i++)
+        {
+            var review = reviews[i];
+            if (!resolutions.TryGetValue(review.RowNumber, out var next)) continue;
+            SetImportCell(rows[review.RowNumber - 1], map, "Employee Code", next.EmployeeCode);
+            reviews[i] = review with { MatchStatus = "New", ProposedEmployeeCode = next.EmployeeCode, CanGenerateEmployeeCode = false, BlockingReasons = [] };
         }
     }
 

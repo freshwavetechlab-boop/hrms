@@ -405,10 +405,35 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
                 [new EmployeeImportPreflightRow(1, "Employees", "", "Blocked", null, null, null, [], [modeError], [])],
                 DateTime.UtcNow);
         var workbook = (await ParseImportWorkbookAsync(file)) with { ForceSalaryActor = forceSalaryActor ?? "", CleanupActor = cleanupActor };
-        var result = await BuildImportPreflightAsync(clientId, workbook, normalizedMode);
+        var result = await BuildImportPreflightAsync(clientId, workbook, normalizedMode, generateMissingCodes: true);
         if (result.ReviewToken != Guid.Empty)
             ImportReviews[result.ReviewToken] = new EmployeeImportReviewState(clientId, normalizedMode, workbook, result, result.ExpiresAtUtc, await HashFileAsync(file));
         return result;
+    }
+
+    internal async Task<EmployeeImportPreflightResult> ReviewImportCodesAsync(int clientId, IFormFile file, string? mode)
+    {
+        if (!TryNormalizeImportMode(mode, out var normalizedMode, out var error))
+            throw new InvalidOperationException(error);
+        var workbook = await ParseImportWorkbookAsync(file);
+        var sheet = GetEmployeeDataSheet(workbook);
+        if (sheet.Count < 2)
+            return new(Guid.Empty, 0, false, false, [], DateTime.UtcNow);
+        await using var db = Connection();
+        await db.OpenAsync();
+        var existing = (await db.QueryAsync<Employee>("""
+            SELECT Id,EmployeeCode,FirstName,LastName,WorkEmail,PersonalJson,PaymentJson
+            FROM employees WHERE ClientId=@clientId
+            """, new { clientId })).ToList();
+        await PayrollDataTableStore.ApplyEmployeeTablesAsync(db, existing, includeSalary: false);
+        var rows = BuildImportIdentityPreflightRows(workbook, normalizedMode, existing, includeFieldChanges: false,
+            allowDuplicateRowChoice: true, includeCodeSuggestions: true);
+        BlockAmbiguousNewEmployeeNames(sheet, HeaderMap(sheet[0]), rows);
+        await ApplyUnavailableImportEmployeesAsync(db, clientId, rows, null);
+        return new(Guid.Empty, rows.Count, false, false, rows, DateTime.UtcNow)
+        {
+            ReservedEmployeeCodes = existing.Select(employee => employee.EmployeeCode).Where(code => !string.IsNullOrWhiteSpace(code)).ToArray()
+        };
     }
 
     private async Task<(EmployeeImportWorkbook? Workbook, EmployeeImportResult? Error)> PrepareReviewedImportAsync(
@@ -461,7 +486,7 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
         if (file is null || file.Length == 0)
             return (null, new EmployeeImportResult(0, 0, 0, ["Select an employee CSV or Excel file."]));
         var workbook = await ParseImportWorkbookAsync(file);
-        var preflight = await BuildImportPreflightAsync(clientId, workbook, normalizedMode);
+        var preflight = await BuildImportPreflightAsync(clientId, workbook, normalizedMode, generateMissingCodes: true);
         if (!preflight.CanImport || preflight.RequiresConfirmation)
         {
             ImportReviews[preflight.ReviewToken] = new EmployeeImportReviewState(clientId, normalizedMode, workbook, preflight, preflight.ExpiresAtUtc, await HashFileAsync(file));
@@ -470,10 +495,11 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
                 : ["Employee import needs explicit review before any rows are saved."];
             return (null, new EmployeeImportResult(preflight.TotalRows, 0, 0, errors, preflight.ReviewToken, preflight.RequiresConfirmation, preflight.Rows));
         }
+        workbook.ReviewedNewEmployeeCodes.UnionWith(preflight.Rows.Where(row => row.MatchStatus == "New").Select(row => row.ProposedEmployeeCode.Trim()));
         return (workbook, null);
     }
 
-    private async Task<EmployeeImportPreflightResult> BuildImportPreflightAsync(int clientId, EmployeeImportWorkbook workbook, string importMode, MySqlConnection? activeDb = null, MySqlTransaction? tx = null, bool validateConfigured = true, bool identityOnly = false)
+    private async Task<EmployeeImportPreflightResult> BuildImportPreflightAsync(int clientId, EmployeeImportWorkbook workbook, string importMode, MySqlConnection? activeDb = null, MySqlTransaction? tx = null, bool validateConfigured = true, bool identityOnly = false, bool generateMissingCodes = false)
     {
         var token = Guid.NewGuid();
         var expiresAt = DateTime.UtcNow.Add(ImportReviewLifetime);
@@ -536,18 +562,9 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
             : BuildImportIdentityPreflightRows(workbook, importMode, existing, includeFieldChanges: !identityOnly, allowDuplicateRowChoice: !identityOnly);
 
         if (!identityOnly && !assignmentOnly)
-            await ReviewBasicEmployeeSheetAsync(db, tx, clientId, workbook, rows, map, existing, resultRows, importMode);
-
-        if (!identityOnly && !assignmentOnly)
         {
-            var matched = resultRows.Where(row => row.MatchedEmployeeId.HasValue).Select(row => row.MatchedEmployeeId!.Value).Distinct().ToArray();
-            var unavailable = await UnavailableBulkEmployeesAsync(db, clientId, matched, tx);
-            for (var i = 0; i < resultRows.Count; i++)
-            {
-                var row = resultRows[i];
-                if (row.MatchedEmployeeId is int id && unavailable.Contains(id))
-                    resultRows[i] = row with { MatchStatus = "Blocked", BlockingReasons = [..row.BlockingReasons, BulkExitReason], CanResolveConflict = false, CanGenerateEmployeeCode = false };
-            }
+            await ReviewBasicEmployeeSheetAsync(db, tx, clientId, workbook, rows, map, existing, resultRows, importMode, generateMissingCodes);
+            await ApplyUnavailableImportEmployeesAsync(db, clientId, resultRows, tx);
         }
 
         if (validateConfigured && !assignmentOnly)
@@ -555,20 +572,29 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
             var forms = await EmployeeAttributeRepository.ExchangeFormsAsync(db, clientId, tx);
             var columns = EmployeeAttributeRepository.Columns(forms).ToDictionary(column => column.Code, StringComparer.OrdinalIgnoreCase);
             var customHeaders = rows[0].Select((header, index) => (Code: EmployeeAttributeRepository.HeaderKey(header), Index: index)).Where(column => column.Code.Length > 0).ToList();
+            var suppliedColumns = customHeaders.Select(header => columns.GetValueOrDefault(header.Code)).OfType<EmployeeFieldColumn>().DistinctBy(column => column.Code).ToList();
+            var employeeIdsWithValues = resultRows.Where(item => item.MatchedEmployeeId.HasValue && customHeaders.Any(header =>
+                !string.IsNullOrWhiteSpace(rows[item.RowNumber - 1].ElementAtOrDefault(header.Index))))
+                .Select(item => item.MatchedEmployeeId!.Value).Distinct().ToArray();
+            var savedValues = await EmployeeAttributeRepository.ReadExchangeValuesAsync(db, clientId, suppliedColumns, employeeIdsWithValues, tx);
+            var inactiveColumns = customHeaders.Any(header => !columns.ContainsKey(header.Code));
+            var duplicateColumns = customHeaders.GroupBy(header => header.Code).Any(group => group.Count() > 1);
             for (var index = 0; index < resultRows.Count; index++)
             {
                 var item = resultRows[index]; var source = rows[item.RowNumber - 1];
                 var input = customHeaders.Select(header => new EmployeeFieldInput(header.Code, header.Index < source.Count ? source[header.Index] : "")).ToList();
                 var errors = new List<string>();
-                if (customHeaders.Any(header => !columns.ContainsKey(header.Code))) errors.Add("A configured field is no longer active. Download the latest template.");
-                if (customHeaders.GroupBy(header => header.Code).Any(group => group.Count() > 1)) errors.Add("A configured field header is duplicated.");
+                if (inactiveColumns) errors.Add("A configured field is no longer active. Download the latest template.");
+                if (duplicateColumns) errors.Add("A configured field header is duplicated.");
                 foreach (var value in input.Where(value => columns.ContainsKey(value.Code) && !string.IsNullOrWhiteSpace(value.Value)))
                     try { EmployeeAttributeRepository.ParseCell(columns[value.Code].Field, value.Value); }
                     catch (InvalidOperationException error) { errors.Add(error.Message); }
                 if (!item.MatchedEmployeeId.HasValue)
                     foreach (var required in columns.Values.Where(column => column.Field.IsRequired))
                         if (!input.Any(value => value.Code == required.Code && !string.IsNullOrWhiteSpace(value.Value))) errors.Add(required.Field.Label + " is required.");
-                var changes = errors.Count > 0 || input.Count == 0 ? [] : await EmployeeAttributeRepository.TransferChangesAsync(db, item.MatchedEmployeeId ?? 0, clientId, forms, input.Where(value => !string.IsNullOrWhiteSpace(value.Value)).ToList(), tx);
+                var current = savedValues.GetValueOrDefault(item.MatchedEmployeeId ?? 0);
+                List<EmployeeImportFieldChange> changes = errors.Count > 0 ? [] : input.Where(value => !string.IsNullOrWhiteSpace(value.Value))
+                    .Select(value => new EmployeeImportFieldChange(value.Code, columns[value.Code].Field.Label, current?.GetValueOrDefault(value.Code) ?? "", value.Value, false, false)).ToList();
                 resultRows[index] = item with { Changes = [..item.Changes, ..changes.Where(change => change.OldValue != change.NewValue)], BlockingReasons = [..item.BlockingReasons, ..errors], MatchStatus = errors.Count > 0 ? "Blocked" : item.MatchStatus, CanResolveConflict = errors.Count == 0 && item.CanResolveConflict, CanGenerateEmployeeCode = errors.Count == 0 && item.CanGenerateEmployeeCode };
             }
         }
@@ -585,6 +611,18 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
         var canImport = resultRows.Any(row => row.BlockingReasons.Count == 0 || row.CanResolveConflict);
         var requiresConfirmation = resultRows.Any(RowRequiresConfirmation);
         return new EmployeeImportPreflightResult(token, totalRows, canImport, requiresConfirmation, resultRows, expiresAt);
+    }
+
+    private static async Task ApplyUnavailableImportEmployeesAsync(MySqlConnection db, int clientId, List<EmployeeImportPreflightRow> rows, MySqlTransaction? tx)
+    {
+        var matched = rows.Where(row => row.MatchedEmployeeId.HasValue).Select(row => row.MatchedEmployeeId!.Value).Distinct().ToArray();
+        var unavailable = await UnavailableBulkEmployeesAsync(db, clientId, matched, tx);
+        for (var i = 0; i < rows.Count; i++)
+        {
+            var row = rows[i];
+            if (row.MatchedEmployeeId is int id && unavailable.Contains(id))
+                rows[i] = row with { MatchStatus = "Blocked", BlockingReasons = [..row.BlockingReasons, BulkExitReason], CanResolveConflict = false, CanGenerateEmployeeCode = false };
+        }
     }
 
     private static (EmployeeImportWorkbook? Workbook, EmployeeImportResult? Error) ApplyImportReviewDecisions(EmployeeImportReviewState review, string? decisionsJson)
@@ -743,6 +781,7 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
                     errors.Add($"{prefix}: Employee Code is required before inserting.");
                     continue;
                 }
+                workbook.ReviewedNewEmployeeCodes.Add(reviewRow.ProposedEmployeeCode.Trim());
             }
         }
 
@@ -849,17 +888,16 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
 
     private static List<Employee> FindNameAddressMatches(IEnumerable<Employee> existing, List<string> row, Dictionary<string, int> map)
     {
-        var name = NormalizeWords($"{Cell(row, map, "First Name")} {Cell(row, map, "Last Name")}");
+        if (!existing.Any()) return [];
         var addresses = new[]
         {
             Cell(row, map, "Address"),
             Cell(row, map, "Correspondence Address"),
             Cell(row, map, "Permanent Address")
         }.Select(NormalizeWords).Where(value => !string.IsNullOrWhiteSpace(value)).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        if (string.IsNullOrWhiteSpace(name) || addresses.Count == 0) return [];
+        if (addresses.Count == 0) return [];
         return existing.Where(employee =>
         {
-            if (!string.Equals(NormalizeWords($"{employee.FirstName} {employee.LastName}"), name, StringComparison.OrdinalIgnoreCase)) return false;
             var personal = employee.PersonalDetails ?? new EmployeePersonalDetails();
             var employeeAddresses = new[] { personal.Address, personal.CorrespondenceAddress, personal.PermanentAddress }
                 .Select(NormalizeWords)
@@ -1204,6 +1242,11 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
                 }
 
                 var matched = foundById ?? foundByCode;
+                if (matched is not null && workbook.ReviewedNewEmployeeCodes.Contains(code))
+                {
+                    errors.Add($"{sheet} row {rowNumber}: Employee Code \"{code}\" is now in use. Review the upload again.");
+                    return null;
+                }
                 if (importMode == InsertImportMode && matched is not null)
                 {
                     errors.Add($"{sheet} row {rowNumber}: Employee Code \"{matched.EmployeeCode}\" already exists. Insert mode accepts new employees only.");
@@ -2391,6 +2434,7 @@ WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=@table AND COLUMN_NAME=@column", ne
 
 public record EmployeeImportWorkbook(Dictionary<string, List<List<string>>> Sheets)
 {
+    internal HashSet<string> ReviewedNewEmployeeCodes { get; } = new(StringComparer.OrdinalIgnoreCase);
     internal string ForceSalaryActor { get; init; } = "";
     internal string? CleanupActor { get; init; }
     internal Dictionary<int, PayRunRepository.TemplateCleanupReview> TestPayrollReviews { get; init; } = [];
@@ -2470,6 +2514,8 @@ public record EmployeeImportPreflightResult(
     List<EmployeeImportPreflightRow> Rows,
     DateTime ExpiresAtUtc)
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string[]? ReservedEmployeeCodes { get; init; }
     [System.Text.Json.Serialization.JsonPropertyName("supportsDatedSalaryInputs")]
     public bool SupportsDatedSalaryInputs => true;
     public bool SupportsEmployeeSalaryTemplatePolicy => true;

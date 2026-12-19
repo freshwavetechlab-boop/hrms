@@ -5392,6 +5392,8 @@ app.MapPost("/api/employees/import-preflight", async (EmployeeRepository reposit
     if (request.ClientId <= 0) return Results.BadRequest(new { error = "Select a client." });
     if (request.File is null || request.File.Length == 0) return Results.BadRequest(new { error = "Select an employee CSV or Excel file." });
     if (!request.TryAuthorizeTestCleanup(CurrentUser(context), out var cleanupActor)) return Results.StatusCode(403);
+    if (request.CodeReviewOnly)
+        return Results.Ok(await repository.ReviewImportCodesAsync(request.ClientId, request.File, request.Mode));
     var result = await repository.PreflightImportCsvAsync(request.ClientId, request.File, request.Mode, forceSalaryActor, cleanupActor);
     return result.CanImport ? Results.Ok(result) : Results.UnprocessableEntity(result);
 })

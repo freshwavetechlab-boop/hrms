@@ -10,7 +10,7 @@ type WorkbookActions = {
 
 export default function EmployeeBulkWorkbookModal({ clientName, ...actions }: WorkbookActions & { clientName: string; onMap: () => void }) {
   return <BulkWorkbookModal {...actions} title={`Bulk employee Excel · ${clientName}`} defaultIncludeExisting={false}
-    hint="Keep the Employee ID and code for updates. Leave the ID blank for a new employee. Manage document files in the employee’s Documents tab." />
+    hint="Keep the Employee ID and code for updates. Leave them blank for a new employee to generate a code automatically. Manage document files in the employee’s Documents tab." />
 }
 
 export function AttendanceBulkWorkbookModal({ clientName, month, ...actions }: WorkbookActions & { clientName: string; month: string }) {
