@@ -12,6 +12,9 @@ export type BulkEmployeeDeletePreview = {
   employees: BulkEmployeeDeleteRow[]
   eligibleEmployeeIds: number[]
   reviewToken: string
+  unlinkReviewToken?: string
+  unlinkableLoginLinks?: number
+  unlinkableAttendanceMappings?: number
 }
 
 export type BulkEmployeeDeleteResult = {
@@ -30,5 +33,11 @@ export function previewBulkEmployeeDelete(clientId: number, employeeIds: number[
 export function applyBulkEmployeeDelete(clientId: number, reviewToken: string) {
   const body = { clientId, reviewToken, permanent: true }
   return postJson<typeof body, BulkEmployeeDeleteResult | null>(path, body, null,
+    { loader: false, toast: false, timeoutMs: 120000 })
+}
+
+export function unlinkBulkEmployeeDependencies(clientId: number, reviewToken: string, loginLinks: boolean, attendanceMappings: boolean) {
+  const body = { clientId, reviewToken, loginLinks, attendanceMappings }
+  return postJson<typeof body, { loginLinks: number; attendanceMappings: number } | null>(`${path}/unlink`, body, null,
     { loader: false, toast: false, timeoutMs: 120000 })
 }

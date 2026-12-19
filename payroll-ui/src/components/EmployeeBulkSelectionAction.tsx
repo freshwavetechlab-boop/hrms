@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { Alert, Button, Form, Input, Modal, Space, Spin, Tag } from 'antd'
+import { Alert, Button, Checkbox, Form, Input, Modal, Space, Spin, Tag } from 'antd'
 import { setEmployeeAnnualCtc } from '../services/employeeBulkAnnualCtc'
-import { applyBulkEmployeeDelete, previewBulkEmployeeDelete } from '../services/employeeBulkDelete'
+import { applyBulkEmployeeDelete, previewBulkEmployeeDelete, unlinkBulkEmployeeDependencies } from '../services/employeeBulkDelete'
 import DataTable from './DataTable'
 
 export type EmployeeBulkSelectionKind = 'annual-ctc' | 'delete'
@@ -26,6 +26,10 @@ export default function EmployeeBulkSelectionAction({ kind, clientId, clientName
   const [retry, setRetry] = useState(0)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [loginLinks, setLoginLinks] = useState(false)
+  const [attendanceMappings, setAttendanceMappings] = useState(false)
+  const [unlinking, setUnlinking] = useState(false)
+  const [unlinkNotice, setUnlinkNotice] = useState('')
   const pending = useRef(false)
   const [deleteResult, setDeleteResult] = useState<DeleteResult | null>(null)
   const [ctcResult, setCtcResult] = useState<{ updated: number; unchanged: number } | null>(null)
@@ -53,7 +57,26 @@ export default function EmployeeBulkSelectionAction({ kind, clientId, clientName
 
   const eligibleCount = preview?.eligibleEmployeeIds.length ?? 0
   const completed = !!deleteResult || !!ctcResult
-  const canApply = !busy && !loading && !completed && (deleting ? eligibleCount > 0 : amountValid)
+  const canApply = !busy && !unlinking && !loading && !completed && (deleting ? eligibleCount > 0 : amountValid)
+  const unlink = async () => {
+    if (!preview?.unlinkReviewToken || (!loginLinks && !attendanceMappings) || pending.current || loading) return
+    pending.current = true
+    setUnlinking(true); setError(''); setUnlinkNotice('')
+    try {
+      const result = await unlinkBulkEmployeeDependencies(clientId, preview.unlinkReviewToken, loginLinks, attendanceMappings)
+      if (!result.ok || !result.data) throw Error(result.error || 'Could not remove the selected links. Review them again.')
+      setLoginLinks(false); setAttendanceMappings(false)
+      setUnlinkNotice(`${result.data.loginLinks} employee login links removed · ${result.data.attendanceMappings} attendance mappings removed`)
+      setPreview(null); setLoading(true); setRetry(value => value + 1)
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : 'Could not remove the selected links. Review them again.')
+      setLoginLinks(false); setAttendanceMappings(false)
+      setPreview(null)
+    } finally {
+      pending.current = false
+      setUnlinking(false)
+    }
+  }
   const apply = async () => {
     if (!canApply || pending.current) return
     pending.current = true
@@ -85,10 +108,10 @@ export default function EmployeeBulkSelectionAction({ kind, clientId, clientName
   const blocked = deleteResult ? reviewRows.length : employeeIds.length - eligibleCount
 
   return <Modal open title={deleting ? 'Review permanent employee deletion' : 'Set Annual CTC'} width={deleting ? 'min(820px, 96vw)' : 'min(460px, 96vw)'}
-    bodyStyle={{ maxHeight: '65dvh', overflowY: 'auto' }} closable={!busy} maskClosable={!busy} keyboard={!busy}
-    onCancel={() => { if (!busy) onClose() }} confirmLoading={busy} onOk={() => void apply()}
+    bodyStyle={{ maxHeight: '65dvh', overflowY: 'auto' }} closable={!busy && !unlinking} maskClosable={!busy && !unlinking} keyboard={!busy && !unlinking}
+    onCancel={() => { if (!pending.current) onClose() }} confirmLoading={busy} onOk={() => void apply()}
     okText={deleting ? `Permanently delete${eligibleCount ? ` (${eligibleCount})` : ''}` : `Apply to ${employeeIds.length}`}
-    okButtonProps={{ danger: deleting, disabled: !canApply }} cancelButtonProps={{ disabled: busy }}
+    okButtonProps={{ danger: deleting, disabled: !canApply }} cancelButtonProps={{ disabled: busy || unlinking }}
     footer={completed ? <Button onClick={onClose}>Close</Button> : undefined}>
     <Space direction="vertical" size="middle" style={{ display: 'flex' }}>
       <Space wrap><strong>{clientName}</strong><Tag>{employeeIds.length} selected employees</Tag></Space>
@@ -98,6 +121,22 @@ export default function EmployeeBulkSelectionAction({ kind, clientId, clientName
       {deleteResult && <Alert type={blocked ? 'warning' : 'success'} showIcon message={`${deleteResult.deletedEmployeeIds.length} permanently deleted · ${blocked} blocked`} />}
       {preview && !deleteResult && eligibleCount > 0 && <Alert type="warning" showIcon message="This permanently removes the eligible employee records." />}
       {preview && !deleteResult && <Space wrap><Tag color="green">{eligibleCount} eligible</Tag>{blocked > 0 && <Tag color="orange">{blocked} blocked</Tag>}</Space>}
+      {unlinkNotice && <Alert type="success" showIcon message={unlinkNotice} />}
+      {preview?.unlinkReviewToken && !deleteResult && <Alert type="warning" showIcon message="Remove links from selected employees"
+        description={<Space direction="vertical" size="small">
+          {!!preview.unlinkableLoginLinks && <Checkbox checked={loginLinks} disabled={busy || unlinking}
+            onChange={event => setLoginLinks(event.target.checked)}>
+            Unlink {preview.unlinkableLoginLinks} employee login accounts
+          </Checkbox>}
+          {!!preview.unlinkableAttendanceMappings && <Checkbox checked={attendanceMappings} disabled={busy || unlinking}
+            onChange={event => setAttendanceMappings(event.target.checked)}>
+            Remove {preview.unlinkableAttendanceMappings} attendance policy mappings
+          </Checkbox>}
+          {loginLinks && <small>Linked users will be signed out. Their login accounts will be kept.</small>}
+          {attendanceMappings && <small>Attendance policies and recorded attendance will be kept.</small>}
+          <Button danger size="small" loading={unlinking} disabled={busy || unlinking || (!loginLinks && !attendanceMappings)}
+            onClick={() => void unlink()}>Remove selected links</Button>
+        </Space>} />}
       {reviewRows.length > 0 && <DataTable rows={reviewRows} getRowId={row => row.employeeId} hideExport pageSizeOptions={[10, 25, 50]} columns={[
         { key: 'employeeCode', label: 'Code', width: 120 },
         { key: 'employeeName', label: 'Employee', width: 220, wrap: true },

@@ -20,8 +20,8 @@ public partial class EmployeeRepository
         public DateTime UpdatedAt { get; set; }
     }
 
-    internal async Task<(BulkEmployeeDeleteRow[] Rows, EmployeeDeleteReviewRow[] Eligible)> PreviewBulkDeleteAsync(
-        BulkEmployeeDeletePreviewRequest request, CancellationToken token)
+    internal async Task<(BulkEmployeeDeleteRow[] Rows, EmployeeDeleteReviewRow[] Eligible, EmployeeUnlinkPlan Unlink)> PreviewBulkDeleteAsync(
+        BulkEmployeeDeletePreviewRequest request, CancellationToken token, AuthUser? actor = null)
     {
         var ids = request.EmployeeIds;
         if (ids is null || ids.Length is < 1 or > BulkDeleteLimit || ids.Any(id => id <= 0) || ids.Distinct().Count() != ids.Length)
@@ -37,7 +37,12 @@ public partial class EmployeeRepository
             var employee = selected.Employees[row.EmployeeId];
             return new EmployeeDeleteReviewRow(employee.Id, employee.EmployeeCode, employee.UpdatedAt);
         }).ToArray();
-        return (rows, eligible);
+        var selectedIds = selected.Employees.Keys.ToArray();
+        var unlink = actor is null || selectedIds.Length == 0 ? new EmployeeUnlinkPlan([], []) : await ReadUnlinkPlanAsync(
+            db, tx, request.ClientId, selectedIds, actor.Id,
+            CanUnlinkLogins(actor) && selected.Available.Contains("logins"),
+            CanUnlinkAttendance(actor) && selected.Available.Contains("attendance-policy"), lockRows: false, token);
+        return (rows, eligible, unlink);
     }
 
     internal Task<BulkEmployeeDeleteResult> ConfirmBulkDeleteAsync(int clientId, EmployeeDeleteReviewRow[] review, CancellationToken token) =>
@@ -69,7 +74,10 @@ public partial class EmployeeRepository
         return new(eligibleIds, rows.Where(row => !row.CanDelete).ToArray());
     }
 
-    private static async Task<(Dictionary<int, EmployeeDeleteSelection> Employees, Dictionary<int, string[]> Links, EmployeeOwnedTable[] Owned)>
+    private sealed record EmployeeDeletionSelection(Dictionary<int, EmployeeDeleteSelection> Employees,
+        Dictionary<int, string[]> Links, EmployeeOwnedTable[] Owned, HashSet<string> Available);
+
+    private static async Task<EmployeeDeletionSelection>
         ReadDeletionSelectionAsync(MySqlConnection db, MySqlTransaction tx, int? clientId, int[] employeeIds, bool lockRows, CancellationToken token)
     {
         var employees = (await db.QueryAsync<EmployeeDeleteSelection>(new CommandDefinition("""
@@ -78,7 +86,7 @@ public partial class EmployeeRepository
             ORDER BY Id
             """ + (lockRows ? " FOR UPDATE" : ""), new { EmployeeIds = employeeIds, ClientId = clientId }, tx, cancellationToken: token)))
             .ToDictionary(employee => employee.Id);
-        if (employees.Count == 0) return (employees, [], []);
+        if (employees.Count == 0) return new(employees, [], [], []);
         var (available, counts, _, owned) = await ReadEmployeeDependenciesAsync(db, tx, employees.Keys.ToArray(), token);
         var links = employees.Keys.ToDictionary(id => id, id =>
         {
@@ -86,11 +94,10 @@ public partial class EmployeeRepository
             return available.Where(source => byType.ContainsKey(source.Key))
                 .Select(source => EmployeeDependencyLabel(source.Label, byType[source.Key])).ToArray();
         });
-        return (employees, links, owned);
+        return new(employees, links, owned, available.Select(source => source.Key).ToHashSet());
     }
 
-    private static BulkEmployeeDeleteRow[] BuildBulkDeleteRows(int[] ids,
-        (Dictionary<int, EmployeeDeleteSelection> Employees, Dictionary<int, string[]> Links, EmployeeOwnedTable[] Owned) selection,
+    private static BulkEmployeeDeleteRow[] BuildBulkDeleteRows(int[] ids, EmployeeDeletionSelection selection,
         IReadOnlyDictionary<int, EmployeeDeleteReviewRow>? review = null) => ids.Select(id =>
     {
         if (!selection.Employees.TryGetValue(id, out var employee))
