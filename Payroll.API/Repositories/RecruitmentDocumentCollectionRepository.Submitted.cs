@@ -33,7 +33,7 @@ public sealed partial class RecruitmentDocumentCollectionRepository
     private static async Task<string?> SubmissionDetailsAsync(MySqlConnection db, long id, MySqlTransaction? tx)
         => await db.ExecuteScalarAsync<string>("""
             SELECT NewValueJson FROM recruitment_audit WHERE EntityType='RecruitmentDocumentCollection' AND EntityId=@Id
-             AND Action IN ('Candidate submitted documents','Superadmin submitted documents','Candidate completed document numbers')
+             AND Action IN ('Candidate submitted documents','Superadmin submitted documents','Candidate completed document numbers','Superadmin completed document details')
             ORDER BY Id DESC LIMIT 1
             """, new { Id = id }, tx);
 
@@ -54,11 +54,12 @@ public sealed partial class RecruitmentDocumentCollectionRepository
         {
             var files = submitted.Where(file => file.FieldId == item.FieldConfigurationId).ToArray();
             var field = fields.FirstOrDefault(f => f.Id == item.FieldConfigurationId);
-            if (field is null || files.Length == 0 && field.ClientFileMode is null)
+            if (field is null)
             {
                 if (item.Required) return State("Unavailable");
                 continue;
             }
+            if (files.Length == 0 && !item.Required && field.ClientFileMode is null) continue;
             var doc = PublicDocument(item, field, identity is not null);
             doc.SubmittedFiles = files.Select(f => new SubmittedJoiningFile(f.PublicId, f.FileName, f.Size)).ToArray();
             if (doc.CollectsDocumentNumber)
@@ -72,7 +73,7 @@ public sealed partial class RecruitmentDocumentCollectionRepository
     }
 
     private static async Task CompleteNumbersAsync(MySqlConnection db, MySqlTransaction tx, RequestRow row,
-        PublicRecruitmentDocumentMetadata metadata, PublicRecruitmentDocumentRequest form)
+        PublicRecruitmentDocumentMetadata metadata, PublicRecruitmentDocumentRequest form, int? adminId)
     {
         if (form.Status != "Completed") throw new RecruitmentDocumentCollectionValidationException("Some saved documents are unavailable. Please contact HR.");
         var numbers = metadata.Documents;
@@ -87,15 +88,19 @@ public sealed partial class RecruitmentDocumentCollectionRepository
             var number = input?.DocumentNumber?.Trim() ?? "";
             if (number.Length > 180 || number.Any(char.IsControl))
                 throw new RecruitmentDocumentCollectionValidationException($"Check the number for {doc.Label}. Use up to 180 characters.");
-            if (!string.IsNullOrEmpty(doc.DocumentNumber))
+            var previousNumber = doc.DocumentNumber ?? "";
+            var replacingDate = adminId.HasValue && doc.DocumentInputType == "Date" && input?.PreviousDocumentNumber is not null;
+            if (replacingDate && !string.Equals(input!.PreviousDocumentNumber, previousNumber, StringComparison.Ordinal))
+                throw new RecruitmentDocumentCollectionValidationException($"The saved value for {doc.Label} has changed. Check the latest value and try again.");
+            if (previousNumber.Length > 0 && !replacingDate)
             {
-                if (number.Length > 0 && number != doc.DocumentNumber)
+                if (number.Length > 0 && number != previousNumber)
                     throw new RecruitmentDocumentCollectionValidationException($"The saved number for {doc.Label} has changed. Reopen this link.");
-                number = doc.DocumentNumber;
+                number = previousNumber;
             }
             if (doc.RequiresDocumentNumber && number.Length == 0)
                 throw new RecruitmentDocumentCollectionValidationException($"Enter {doc.DocumentNumberLabel} for {doc.Label}.");
-            if (string.IsNullOrEmpty(doc.DocumentNumber) && ClientDocumentNumbers.Validate(doc.DocumentInputType, number) is { } problem)
+            if ((replacingDate || previousNumber.Length == 0) && ClientDocumentNumbers.Validate(doc.DocumentInputType, number) is { } problem)
                 throw new RecruitmentDocumentCollectionValidationException($"{doc.Label}: {problem}");
             if (doc.CollectsBankIfsc)
             {
@@ -105,7 +110,7 @@ public sealed partial class RecruitmentDocumentCollectionRepository
                     throw new RecruitmentDocumentCollectionValidationException("Enter a valid IFSC code for the bank document.");
                 if (ifsc.Length > 0) bank[doc.Id] = ifsc;
             }
-            if (number.Length == 0 || !string.IsNullOrEmpty(doc.DocumentNumber)) continue;
+            if (number == previousNumber) continue;
             var updated = await db.ExecuteAsync("""
                 UPDATE entity_attachments a JOIN recruitment_document_collection_files f ON f.AttachmentId=a.id
                     AND f.FieldConfigurationId=a.field_configuration_id
@@ -115,18 +120,22 @@ public sealed partial class RecruitmentDocumentCollectionRepository
                     a.verification_status=IF(a.verification_status='Verified','Pending',a.verification_status)
                 WHERE f.RequestId=@Id AND f.FieldConfigurationId=@FieldId AND a.client_id=@ClientId
                     AND a.entity_type='CANDIDATE' AND a.entity_id=@CandidateId AND a.is_current=1 AND a.is_deleted=0
-                    AND COALESCE(TRIM(a.document_number),'')=''
-                """, new { row.Id, row.ClientId, row.CandidateId, FieldId = long.Parse(doc.Id, CultureInfo.InvariantCulture), Number = number }, tx);
+                    AND (BINARY COALESCE(TRIM(a.document_number),'')=BINARY @PreviousNumber
+                        OR (@ReplacingDate AND COALESCE(TRIM(a.document_number),'')=''))
+                """, new { row.Id, row.ClientId, row.CandidateId, FieldId = long.Parse(doc.Id, CultureInfo.InvariantCulture),
+                    Number = number, PreviousNumber = previousNumber, ReplacingDate = replacingDate }, tx);
             if (updated != doc.SubmittedFiles.Count)
                 throw new RecruitmentDocumentCollectionValidationException("Your documents have changed. Reopen the link to review them.");
             changed.Add(doc.Id);
+            doc.DocumentNumber = number;
         }
         if (changed.Count == 0 && bank.Count == 0) return;
         var previous = await SubmissionDetailsAsync(db, row.Id, tx) ?? "{}";
         await db.ExecuteAsync("""
             INSERT INTO recruitment_audit(EntityType,EntityId,Action,NewValueJson,ChangedByUserId)
-            VALUES ('RecruitmentDocumentCollection',@Id,'Candidate completed document numbers',
-                JSON_MERGE_PATCH(@Previous,@Patch),0)
-            """, new { row.Id, Previous = previous, Patch = JsonSerializer.Serialize(new { updatedFieldIds = changed, bankIfsc = bank }, Json) }, tx);
+            VALUES ('RecruitmentDocumentCollection',@Id,@Action,JSON_MERGE_PATCH(@Previous,@Patch),@Actor)
+            """, new { row.Id, Previous = previous, Actor = adminId ?? 0,
+                Action = adminId.HasValue ? "Superadmin completed document details" : "Candidate completed document numbers",
+                Patch = JsonSerializer.Serialize(new { updatedFieldIds = changed, bankIfsc = bank }, Json) }, tx);
     }
 }

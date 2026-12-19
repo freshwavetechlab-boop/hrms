@@ -52,7 +52,7 @@ WHERE files.RequestId IN @RequestIds"
 FROM recruitment_document_collection_requests request
 JOIN recruitment_audit audit ON audit.Id=(SELECT MAX(entry.Id) FROM recruitment_audit entry
  WHERE entry.EntityType='RecruitmentDocumentCollection' AND entry.EntityId=request.Id
- AND entry.Action IN ('Candidate submitted documents','Superadmin submitted documents','Candidate completed document numbers'))
+ AND entry.Action IN ('Candidate submitted documents','Superadmin submitted documents','Candidate completed document numbers','Superadmin completed document details'))
 WHERE request.Id IN @RequestIds", new { RequestIds = requestIds }, tx)).ToDictionary(row => row.Id, row => row.Json);
 
         foreach (var request in completed)

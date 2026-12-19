@@ -11,6 +11,9 @@
 .candidate-documents-page .ant-card-body { padding: 28px; }
 .candidate-documents-page .ant-form { display: block; min-width: 0; }
 .candidate-documents-heading { margin-bottom: 26px; }
+.candidate-documents-feedback { scroll-margin-top: 24px; }
+.candidate-documents-feedback .ant-alert { margin-bottom: 18px; border: 1px solid #d0253b; background: #fff1f0; }
+.candidate-documents-feedback .ant-alert-message { color: #9a1825; font-size: 16px; font-weight: 650; }
 .candidate-documents-heading h1 { margin: 0 0 9px; font-size: clamp(25px, 4vw, 32px); line-height: 1.25; color: #1b2d3e; }
 .candidate-documents-heading p, .candidate-documents-submit p, .candidate-documents-private { color: #637487; line-height: 1.65; }
 .candidate-documents-heading p { margin: 0; }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useParams, useSearchParams } from 'react-router-dom'
 import { Alert, Button, Card, Form, Input, Space } from 'antd'
 import { FileTextOutlined, LogoutOutlined } from '@ant-design/icons'
@@ -65,9 +65,12 @@ function JoiningAccess({ token, legacyLinkHash }: { token?: string; legacyLinkHa
 function AdminDocuments({ admin, token, link }: { admin: JoiningAdmin; token?: string; link: string | null }) {
   const [target, setTarget] = useState<{ link?: string; recipient?: string; offerId?: number }>()
   const [request, setRequest] = useState<CandidateDocumentRequest>()
+  const [saved, setSaved] = useState(false)
   const [choices, setChoices] = useState<JoiningOfferChoice[]>([])
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const saving = useRef(false)
+  const revision = useRef(0)
 
   useEffect(() => {
     if (token) void joiningDigest(token).then(digest => setTarget({ link: digest }))
@@ -76,31 +79,62 @@ function AdminDocuments({ admin, token, link }: { admin: JoiningAdmin; token?: s
   useEffect(() => {
     if (!target) return
     let active = true
+    let checking = false
+    let hasForm = false
     setBusy(true)
     setError('')
-    void admin.open(target).then(result => {
-      if (!active) return
-      setBusy(false)
-      if (!result.data) { setError(result.error || 'This offer is unavailable.'); return }
-      setChoices(result.data.offers)
-      setRequest(result.data.request)
-    })
-    return () => { active = false }
+    const loadRequest = async () => {
+      if (!active || checking || saving.current) return
+      checking = true
+      const current = revision.current
+      try {
+        const result = await admin.open(target)
+        if (!active || current !== revision.current) return
+        if (!result.data) {
+          if (!hasForm) setError(result.error || 'This offer is unavailable.')
+          return
+        }
+        setChoices(result.data.offers)
+        setRequest(result.data.request)
+        hasForm = Boolean(result.data.request)
+      } finally {
+        checking = false
+        if (active) setBusy(false)
+      }
+    }
+    const refresh = () => { if (hasForm && !document.hidden) void loadRequest() }
+    void loadRequest()
+    const timer = window.setInterval(refresh, 10000)
+    window.addEventListener('focus', refresh)
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      active = false
+      window.clearInterval(timer)
+      window.removeEventListener('focus', refresh)
+      document.removeEventListener('visibilitychange', refresh)
+    }
   }, [admin, target])
 
   const offerId = request?.offerReview?.offer?.id
   if (request && offerId && target) {
     const selected = { ...target, offerId }
-    return <PublicCandidateDocumentsPage key={offerId} admin={{ request,
+    return <PublicCandidateDocumentsPage key={offerId} admin={{ request, saved,
       readFile: (id, signal) => admin.readFile(selected, id, signal),
       readPdf: (signal, download) => admin.readPdf(selected, signal, download),
       submit: async form => {
-        const result = await admin.submit(selected, form)
-        if (result.ok && result.data?.status === 'Completed') {
-          setRequest(undefined)
-          setTarget(selected)
+        saving.current = true
+        revision.current++
+        try {
+          const result = await admin.submit(selected, form)
+          if (result.ok && result.data?.status === 'Completed') {
+            setSaved(true)
+            setRequest(undefined)
+            setTarget(selected)
+          }
+          return result
+        } finally {
+          saving.current = false
         }
-        return result
       } }} />
   }
   if (token || link !== null) return <main className="candidate-documents-page">

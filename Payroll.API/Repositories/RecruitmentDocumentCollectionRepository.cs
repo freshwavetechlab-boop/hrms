@@ -289,16 +289,18 @@ WHERE ClientId=@ClientId AND CandidateId=@CandidateId", new { ClientId = clientI
                     || !string.Equals(delivery.Recipient, email.Trim(), StringComparison.OrdinalIgnoreCase)
                     || admin is not null && (admin.RequestId != row.Id || admin.ClientId != row.ClientId
                         || admin.CandidateId != candidate || admin.LinkHash != documentHash)) return null;
-                if (acceptRoster)
+                if (acceptRoster || admin is not null)
                 {
                     if (!await CurrentReleaseAsync(db, delivery, tx))
                         throw new RecruitmentDocumentCollectionValidationException("This letter was replaced. Please ask HR for the current offer.");
                     var previous = await RosterAcceptedAtAsync(db, delivery, tx);
+                    if (previous.HasValue && admin is not null)
+                        throw new RecruitmentDocumentCollectionValidationException("This offer has already been accepted. Reopen the link to view it.");
                     if (previous.HasValue) return Completed(true) with { OfferAccepted = true, AcceptedAtUtc = previous };
-                    acceptedAt = await AcceptRosterAsync(db, tx, delivery);
+                    if (acceptRoster) acceptedAt = await AcceptRosterAsync(db, tx, delivery);
                 }
             }
-            else if (admin is not null && (state != "Open" || row.Id != admin.RequestId || row.ClientId != admin.ClientId
+            else if (admin is not null && (state is not ("Open" or "Completed") || row.Id != admin.RequestId || row.ClientId != admin.ClientId
                 || candidate != admin.CandidateId || row.CandidateId != admin.CandidateId
                 || row.ApplicationId != admin.ApplicationId || row.OfferId != admin.OfferId
                 || row.TokenHash != admin.DocumentHash || row.RecipientHash != EmailHash(admin.Email)
@@ -310,7 +312,7 @@ WHERE ClientId=@ClientId AND CandidateId=@CandidateId", new { ClientId = clientI
                     throw new RecruitmentDocumentCollectionValidationException("The offer link has changed. Please reopen it and try again.");
             }
             var finishing = state == "Completed";
-            if (finishing && accepted is null && !acceptRoster) return Completed(true);
+            if (finishing && accepted is null && !acceptRoster && admin is null) return Completed(true);
             if (finishing && !row.IsRosterOnly && row.OfferId != offerId)
             {
                 if (files.Count > 0) throw new RecruitmentDocumentCollectionValidationException("Reopen the current offer to upload documents.");
@@ -335,22 +337,23 @@ WHERE ClientId=@ClientId AND CandidateId=@CandidateId", new { ClientId = clientI
             var fields = await AttachmentRepository.LoadJoiningDocumentConfigurationsAsync(db, tx, row.ClientId, includeAll: true);
             if (requirements.Count == 0 || requirements.Any(r => !fields.Any(f => f.Id == r.FieldConfigurationId)))
                 throw new RecruitmentDocumentCollectionValidationException("Document collection is unavailable. Please contact HR.");
-            HashSet<long> saved = [];
-            if (finishing)
+            var form = finishing ? await SubmittedFormAsync(db, row, quickIdentity, tx) : null;
+            if (form is not null && form.Status != "Completed")
+                throw new RecruitmentDocumentCollectionValidationException("Some saved documents are unavailable. Please contact HR.");
+            var saved = form?.Documents.Where(d => d.SubmittedFiles.Count > 0)
+                .ToDictionary(d => long.Parse(d.Id, CultureInfo.InvariantCulture)) ?? [];
+            var effective = EffectiveDocuments(row.ClientId, requirements, fields, saved.Keys.ToHashSet());
+            var documents = form?.Documents ?? effective.Select(r => PublicDocument(r,
+                fields.Single(f => f.Id == r.FieldConfigurationId), quickIdentity is not null)).ToArray();
+            ValidateSubmission(documents.Select(doc =>
             {
-                var form = await SubmittedFormAsync(db, row, quickIdentity, tx);
-                await CompleteNumbersAsync(db, tx, row, metadata, form);
-                saved = form.Documents.Where(d => d.SubmittedFiles.Count > 0).Select(d => long.Parse(d.Id, CultureInfo.InvariantCulture)).ToHashSet();
-                var pending = form.Documents.Where(d => d.SubmittedFiles.Count == 0).Select(d => d.Id).ToHashSet();
-                metadata = new() { Documents = metadata.Documents.Where(d => pending.Contains(d.Id)).ToList() };
-            }
-            var effective = EffectiveDocuments(row.ClientId, requirements, fields, saved);
-            requirements = effective.Where(r => !saved.Contains(r.FieldConfigurationId) &&
-                (!finishing || fields.Any(f => f.Id == r.FieldConfigurationId && f.ClientFileMode is "Required" or "Optional"))).ToList();
-            ValidateSubmission(requirements.Select(r => (Id: r.FieldConfigurationId.ToString(CultureInfo.InvariantCulture), r.Required,
-                Minimum: Math.Max(1, fields.Single(f => f.Id == r.FieldConfigurationId).MinimumFileCount),
-                Maximum: DocumentMaximum(fields.Single(f => f.Id == r.FieldConfigurationId)))).ToArray(), metadata, files,
+                var count = doc.SubmittedFiles.Count;
+                var missing = Math.Max(0, doc.MinimumFileCount - count);
+                var available = count > 0 && missing == 0 ? 0 : Math.Max(0, doc.MaximumFileCount - count);
+                return (doc.Id, doc.Required, missing, available);
+            }).ToArray(), metadata, files,
                 allowEmpty: finishing || accepted is not null || acceptRoster);
+            if (form is not null) await CompleteNumbersAsync(db, tx, row, metadata, form, admin?.Actor.Id);
             if (fields.Any(f => f.ClientFileMode is not null))
                 await db.ExecuteAsync("UPDATE recruitment_document_collection_requests SET RequirementsJson=@items WHERE Id=@Id",
                     new { row.Id, items = JsonSerializer.Serialize(effective, Json) }, tx);
@@ -358,7 +361,7 @@ WHERE ClientId=@ClientId AND CandidateId=@CandidateId", new { ClientId = clientI
             {
                 await tx.CommitAsync(cancellationToken);
                 committed = true;
-                return Completed(true) with { OfferAccepted = true, OfferResponse = accepted, AcceptedAtUtc = acceptedAt };
+                return Completed(true) with { OfferAccepted = accepted is not null || acceptRoster, OfferResponse = accepted, AcceptedAtUtc = acceptedAt };
             }
             var bankIfsc = new Dictionary<string, string>();
             var uploads = files.Select(file =>
@@ -366,10 +369,11 @@ WHERE ClientId=@ClientId AND CandidateId=@CandidateId", new { ClientId = clientI
                 var id = file.Name[6..];
                 var field = fields.Single(f => f.Id.ToString(CultureInfo.InvariantCulture) == id);
                 var item = metadata.Documents.SingleOrDefault(d => d.Id == id);
-                var requirement = requirements.Single(r => r.FieldConfigurationId == field.Id);
+                var requirement = effective.Single(r => r.FieldConfigurationId == field.Id);
                 var numberMode = StoredNumberMode(requirement, field);
-                var number = numberMode == "Hidden" ? "" : item?.DocumentNumber?.Trim() ?? "";
-                var ifsc = item?.BankIfsc?.Trim().ToUpperInvariant() ?? "";
+                var savedDoc = saved.GetValueOrDefault(field.Id);
+                var number = numberMode == "Hidden" ? "" : savedDoc?.DocumentNumber ?? item?.DocumentNumber?.Trim() ?? "";
+                var ifsc = savedDoc?.BankIfsc ?? item?.BankIfsc?.Trim().ToUpperInvariant() ?? "";
                 if (CollectsBankIfsc(field, quickIdentity is not null, numberMode) && (numberMode == "Required" || number.Length > 0 || ifsc.Length > 0))
                 {
                     if (!Regex.IsMatch(ifsc, @"^[A-Z]{4}0[A-Z0-9]{6}$", RegexOptions.CultureInvariant))

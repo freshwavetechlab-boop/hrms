@@ -80,6 +80,7 @@ public sealed class PublicRecruitmentDocumentMetadataItem
 {
     public string Id { get; set; } = "";
     public string DocumentNumber { get; set; } = "";
+    public string? PreviousDocumentNumber { get; set; }
     public string? BankIfsc { get; set; }
     public DateTime? IssueDate { get; set; }
     public DateTime? ExpiryDate { get; set; }

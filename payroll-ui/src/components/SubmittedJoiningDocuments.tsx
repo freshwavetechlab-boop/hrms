@@ -1,19 +1,21 @@
 import { Alert, Button, Modal } from 'antd'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { CandidateDocumentRequirement } from '../services/publicCandidateDocumentService'
-import { documentSizeLabel, type CandidateDocumentSelection } from '../utils/candidateDocumentUpload'
+import { documentSizeLabel, missingDocumentFiles, type CandidateDocumentSelection } from '../utils/candidateDocumentUpload'
 import { CandidateDocumentFields, CandidateDocumentTitle } from './CandidateDocumentFields'
 
 type Selection = CandidateDocumentSelection
 type SavedFile = NonNullable<CandidateDocumentRequirement['submittedFiles']>[number]
 
-export default function SubmittedJoiningDocuments({ documents, selections, onChange, read, disabled, readOnly }: {
+export default function SubmittedJoiningDocuments({ documents, selections, onChange, read, disabled, readOnly, upload, editSavedDates }: {
   documents: CandidateDocumentRequirement[]
   selections: Record<string, Selection>
   onChange: (id: string, patch: Partial<Selection>) => void
   read: (id: string, signal: AbortSignal) => Promise<Blob>
   disabled: boolean
   readOnly: boolean
+  upload: (doc: CandidateDocumentRequirement) => ReactNode
+  editSavedDates: boolean
 }) {
   const [view, setView] = useState<{ url: string; name: string; mime: string }>()
   const [opening, setOpening] = useState('')
@@ -47,7 +49,8 @@ export default function SubmittedJoiningDocuments({ documents, selections, onCha
                 onClick={() => void preview(file)}>View</Button>
             </li>)}
           </ul>
-          <CandidateDocumentFields doc={doc} selection={selections[doc.id]} onChange={onChange} readOnly={readOnly} />
+          {!readOnly && missingDocumentFiles(doc) > 0 && upload(doc)}
+          <CandidateDocumentFields doc={doc} selection={selections[doc.id]} onChange={onChange} readOnly={readOnly} editSavedDates={editSavedDates} />
         </section>
       ))}
     </fieldset>

@@ -36,7 +36,7 @@ export type CandidateDocumentRequest = {
   documents: CandidateDocumentRequirement[]
 }
 export type CandidateDocumentSubmission = { status: 'Completed'; alreadySubmitted: boolean; message: string; offerAccepted?: boolean; acceptedAtUtc?: string | null }
-export type CandidateDocumentMetadata = { id: string; documentNumber: string; issueDate?: string; expiryDate?: string; bankIfsc?: string }
+export type CandidateDocumentMetadata = { id: string; documentNumber: string; previousDocumentNumber?: string; issueDate?: string; expiryDate?: string; bankIfsc?: string }
 export type CandidateDocumentResult<T> = { ok: boolean; data: T | null; error: string; status: number }
 const root = '/api/public/recruitment/document-requests'
 

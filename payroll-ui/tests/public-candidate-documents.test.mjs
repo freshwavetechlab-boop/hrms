@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import ts from 'typescript'
 
@@ -14,14 +15,61 @@ const { validateCandidateDocuments: validate, validateDocumentFiles, candidateDo
 const document = { id: 'syn-proof', label: 'Identity proof', required: true, minimumFileCount: 1, maximumFileCount: 2, maximumFileSizeBytes: 10000, allowedExtensions: ['pdf', '.jpg'], requiresDocumentNumber: true, requiresIssueDate: false, requiresExpiryDate: false }
 const selected = () => ({ files: [{ name: 'synthetic.PDF', size: 9000 }], documentNumber: 'SYN-001', issueDate: '', expiryDate: '' })
 
-test('file and number requirements are independent on new and previously uploaded documents', () => {
-  const source = readFileSync(new URL('../src/components/CandidateDocumentFields.tsx', import.meta.url), 'utf8')
+function loadComponent(path, imports = {}) {
+  const source = readFileSync(new URL('../src/' + path + '.tsx', import.meta.url), 'utf8')
   const code = ts.transpileModule(source, { compilerOptions: {
     module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX,
   } }).outputText
   const components = {}, require = createRequire(import.meta.url)
-  new Function('exports', 'require', code)(components, name =>
-    name === '../utils/candidateDocumentUpload' ? load('utils/candidateDocumentUpload') : require(name))
+  new Function('exports', 'require', code)(components, name => imports[name] ??
+    (name === '../utils/candidateDocumentUpload' ? load('utils/candidateDocumentUpload') : name.startsWith('.') ? {} : require(name)))
+  return components
+}
+
+test('superadmin can correct a saved text value as a date while acceptance stays with the candidate', () => {
+  const fields = loadComponent('components/CandidateDocumentFields')
+  const saved = loadComponent('components/SubmittedJoiningDocuments', { './CandidateDocumentFields': fields })
+  const Page = loadComponent('pages/PublicCandidateDocumentsPage', {
+    '../components/CandidateDocumentFields': fields, '../components/SubmittedJoiningDocuments': saved,
+    '../utils/offerAcceptance': { offerDateTime: () => '' },
+  }).default
+  const proof = { ...document, documentInputType: 'Date', documentNumberLabel: 'Date of birth', collectsDocumentNumber: true,
+    documentNumber: 'PREVIOUS-REF', submittedFiles: [{ publicId: 'test', fileName: 'proof.pdf', size: 1000 }] }
+  const render = (status, offerStatus) => renderToStaticMarkup(createElement(Page, { admin: { request: {
+    status: 'Completed', candidateEmail: 'test@example.invalid', documents: [proof],
+    offerReview: { status, offer: { id: 1, status: offerStatus } },
+  } } }))
+  for (const status of ['Issued', 'Pending Candidate']) {
+    const html = render('Documents', status)
+    const date = html.match(/<input[^>]*type="date"[^>]*>/)?.[0]
+    assert.ok(date)
+    assert.doesNotMatch(date, /readonly|disabled/i)
+    assert.match(html, /previous value was saved as text/i)
+    assert.match(html, /Submit documents/)
+    assert.doesNotMatch(html, /Accept offer|type="file"/i)
+  }
+  assert.doesNotMatch(render('Completed', 'Accepted'), /Submit documents|type="date"/)
+  assert.equal(validate([proof], 'test@example.invalid', {}, true, true), 'Please enter the date of birth.')
+  const correction = { [proof.id]: { ...selected(), files: [], documentNumber: '2024-02-29', previousDocumentNumber: 'PREVIOUS-REF' } }
+  assert.equal(validate([proof], 'test@example.invalid', correction, true, true), '')
+  assert.deepEqual(JSON.parse(JSON.stringify(candidateDocumentMetadata([proof], correction, true))),
+    [{ id: proof.id, documentNumber: '2024-02-29', previousDocumentNumber: 'PREVIOUS-REF' }])
+})
+
+test('a saved file counts toward the minimum and only the missing files are submitted', () => {
+  const proof = { ...document, minimumFileCount: 2, maximumFileCount: 2, collectsDocumentNumber: true, documentNumber: 'PREVIOUS-REF',
+    submittedFiles: [{ publicId: 'test', fileName: 'proof.pdf', size: 1000 }] }
+  assert.equal(validate([proof], 'test@example.invalid', {}, true), 'Upload 1 more file for Identity proof.')
+  const supplement = { [proof.id]: { ...selected(), documentNumber: '' } }
+  assert.equal(validate([proof], 'test@example.invalid', supplement, true), '')
+  assert.equal(candidateDocumentMetadata([proof], supplement)[0].documentNumber, 'PREVIOUS-REF')
+  supplement[proof.id].files.push(...selected().files)
+  assert.match(validate([proof], 'test@example.invalid', supplement, true), /choose up to 1 file/)
+  assert.match(validate([{ ...proof, minimumFileCount: 1 }], 'test@example.invalid', supplement, true), /choose up to 0 files/)
+})
+
+test('file and number requirements are independent on new and previously uploaded documents', () => {
+  const components = loadComponent('components/CandidateDocumentFields')
   for (const submittedFiles of [undefined, [{ publicId: 'test', fileName: 'proof.pdf' }]]) {
     const doc = { ...document, submittedFiles, requiresDocumentNumber: false, collectsDocumentNumber: true }
     const heading = () => renderToStaticMarkup(components.CandidateDocumentTitle({ doc }))

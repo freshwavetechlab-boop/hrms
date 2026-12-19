@@ -391,6 +391,23 @@ INSERT INTO worklocations VALUES(9,55,'Posting one',TRUE),(10,70,'Posting two',T
         var reopened = await f.Repository.ResolveAdminJoiningAsync(actor, "", RecruitmentDocumentCollectionRepository.EmailHash(email), 31, true, default);
         Assert.Equal("Completed", reopened?.Request?.Status);
         Assert.Equal(scope.RequestId, reopened?.Scope?.RequestId);
+        await f.Repository.SaveNumberSettingsAsync(55, [new() { FieldConfigurationId = field, DocumentNumberMode = "Required", DocumentInputType = "Date" }], f.User);
+        Task<RecruitmentDocumentCollectionResult?> FillDate(string value, string? previous = null) =>
+            f.Repository.SubmitByHashAsync(scope.DocumentHash, scope.OfferId, scope.ActionHash, scope.Email,
+                new() { Documents = [new() { Id = field.ToString(), DocumentNumber = value, PreviousDocumentNumber = previous }] }, new FormFileCollection(), "", "", default, null, admin: scope);
+        await Assert.ThrowsAsync<RecruitmentDocumentCollectionValidationException>(() => FillDate(""));
+        await Assert.ThrowsAsync<RecruitmentDocumentCollectionValidationException>(() => FillDate("2025-02-29"));
+        Assert.False((await FillDate("2024-02-29"))!.OfferAccepted);
+        Assert.Equal(actor.Id, await f.Db.ExecuteScalarAsync<int>("SELECT ChangedByUserId FROM recruitment_audit WHERE EntityId=@RequestId AND Action='Superadmin completed document details'", new { scope.RequestId }));
+        Assert.Equal("1990-01-01", (await RecruitmentDocumentCollectionRepository.ReadQuickDocumentReviewsAsync(f.Db, 55, [1]))[1].DateOfBirth);
+        await Assert.ThrowsAsync<RecruitmentDocumentCollectionValidationException>(() => FillDate("2025-02-28"));
+        // Simulate a reference entered as Text on the same previously uploaded file.
+        await f.Db.ExecuteAsync("UPDATE entity_attachments SET document_number='LEGACY-REF' WHERE entity_id=1 AND field_configuration_id=@Field", new { Field = field });
+        await Assert.ThrowsAsync<RecruitmentDocumentCollectionValidationException>(() => FillDate("2025-02-29", "LEGACY-REF"));
+        await Assert.ThrowsAsync<RecruitmentDocumentCollectionValidationException>(() => FillDate("2024-03-01", "stale"));
+        Assert.False((await FillDate("2024-03-01", "LEGACY-REF"))!.OfferAccepted);
+        Assert.Equal("2024-03-01", await f.Db.ExecuteScalarAsync<string>("SELECT document_number FROM entity_attachments WHERE entity_id=1 AND field_configuration_id=@Field", new { Field = field }));
+        Assert.Equal(1, await f.Db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM recruitment_document_collection_files"));
         Assert.Equal("Pending Candidate", await f.Db.ExecuteScalarAsync<string>("SELECT Status FROM recruitment_offers WHERE Id=31"));
         Assert.Equal(1, await f.Db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM recruitment_candidate_action_sessions WHERE Status='Open' AND UseCount=0 AND LastUsedAtUtc IS NULL"));
         Assert.Equal(0, await f.Db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM recruitment_candidate_action_decisions"));
@@ -497,7 +514,11 @@ INSERT INTO worklocations VALUES(9,55,'Posting one',TRUE),(10,70,'Posting two',T
     [IsolatedFact]
     public Task Submitted_roster_adds_only_the_newly_required_upload_and_checks_the_date() => CheckRosterAcceptanceAsync(false, true);
 
-    private static async Task CheckRosterAcceptanceAsync(bool firstVisit, bool additional = false)
+    [IsolatedFact]
+    public Task Superadmin_can_add_missing_roster_files_and_dates_without_accepting_or_replacing_documents() =>
+        CheckRosterAcceptanceAsync(false, true, staffSupplement: true);
+
+    private static async Task CheckRosterAcceptanceAsync(bool firstVisit, bool additional = false, bool staffSupplement = false)
     {
         await using var f = await Fixture.CreateAsync();
         // The same candidate also has an unrelated pipeline offer. It must never be used for this link.
@@ -639,6 +660,45 @@ INSERT INTO worklocations VALUES(9,55,'Posting one',TRUE),(10,70,'Posting two',T
             var pending = updated.Single(d => d.Id == birth.FieldConfigurationId.ToString());
             Assert.Empty(pending.SubmittedFiles);
             Assert.Equal("Date", pending.DocumentInputType);
+            if (staffSupplement)
+            {
+                Task<RecruitmentDocumentCollectionResult?> AddMissing(string date, FormFileCollection files) =>
+                    f.Repository.SubmitByHashAsync(scope.DocumentHash, scope.OfferId, scope.ActionHash, scope.Email,
+                        new() { Documents = [new() { Id = pan.Id, DocumentNumber = "ABCDE1234F" }, new() { Id = pending.Id, DocumentNumber = date }] },
+                        files, "", "", default, null, admin: scope);
+                await Assert.ThrowsAsync<RecruitmentDocumentCollectionValidationException>(() => AddMissing("2000-02-29", []));
+                await Assert.ThrowsAsync<RecruitmentDocumentCollectionValidationException>(() => AddMissing("2000-02-29", f.Files(field.FieldConfigurationId)));
+                await Assert.ThrowsAsync<RecruitmentDocumentCollectionValidationException>(() => AddMissing("", f.Files(birth.FieldConfigurationId)));
+                await f.Db.ExecuteAsync("""
+                    UPDATE attachment_field_configurations SET allow_multiple=TRUE, minimum_file_count=2, maximum_file_count=2 WHERE id=@Id
+                    """, new { Id = field.FieldConfigurationId });
+                var oneOfTwo = (await f.Repository.ReadRosterFormAsync(reopened))!.Documents.Single(d => d.Id == pan.Id);
+                Assert.Equal(2, oneOfTwo.MinimumFileCount);
+                Assert.Single(oneOfTwo.SubmittedFiles);
+                await Assert.ThrowsAsync<RecruitmentDocumentCollectionValidationException>(() => AddMissing("2000-02-29", f.Files(birth.FieldConfigurationId)));
+                await Assert.ThrowsAsync<RecruitmentDocumentCollectionValidationException>(() =>
+                    f.Repository.SubmitByHashAsync(reopened.DocumentHash, reopened.OfferId, reopened.ActionHash, email,
+                        new() { AcceptOffer = true, Documents = [new() { Id = pan.Id, DocumentNumber = "ABCDE1234F" },
+                            new() { Id = pending.Id, DocumentNumber = "2000-02-29" }] }, f.Files(birth.FieldConfigurationId), "", "", default, f.CandidateActions, roster: reopened));
+                var supplement = f.Files(birth.FieldConfigurationId);
+                supplement.Add(f.File(field.FieldConfigurationId));
+                Assert.Empty(await f.Db.QuerySingleAsync<string>("SELECT document_number FROM entity_attachments WHERE entity_id=1"));
+                Assert.False((await AddMissing("2000-02-29", supplement))!.OfferAccepted);
+                var candidateView = await f.Repository.ReadRosterFormAsync(reopened);
+                Assert.Equal("Open", candidateView!.OfferReview!.Status);
+                Assert.Equal("2000-02-29", candidateView.Documents.Single(d => d.Id == pending.Id).DocumentNumber);
+                Assert.Equal("ABCDE1234F", candidateView.Documents.Single(d => d.Id == pan.Id).DocumentNumber);
+                var files = candidateView.Documents.Single(d => d.Id == pan.Id).SubmittedFiles;
+                Assert.Equal(2, files.Count);
+                Assert.Contains(files, file => file.PublicId == uploaded.PublicId);
+                await Assert.ThrowsAsync<RecruitmentDocumentCollectionValidationException>(() => AddMissing("2000-02-29", f.Files(field.FieldConfigurationId)));
+                Assert.Equal(0, await f.Db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM recruitment_document_roster_audit"));
+                var decision = await f.Repository.SubmitByHashAsync(reopened.DocumentHash, reopened.OfferId, reopened.ActionHash, email,
+                    new() { AcceptOffer = true }, new FormFileCollection(), "", "", default, f.CandidateActions, roster: reopened);
+                Assert.True(decision!.OfferAccepted);
+                await Assert.ThrowsAsync<RecruitmentDocumentCollectionValidationException>(() => AddMissing("2000-02-29", []));
+                return;
+            }
             Task<RecruitmentDocumentCollectionResult?> Finish(string value, FormFileCollection files) =>
                 f.Repository.SubmitByHashAsync(reopened.DocumentHash, reopened.OfferId, reopened.ActionHash, email,
                     new() { AcceptOffer = true, Documents = [new() { Id = pending.Id, DocumentNumber = value }] },
