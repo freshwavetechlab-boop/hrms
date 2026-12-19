@@ -145,7 +145,7 @@ public sealed class AutomaticLocationFormulaTests
     }
     [Fact] public void FullyOverriddenMainCtcDependencyDoesNotDemandUnusedAnnualTargetButPartialDoes()
     {
-        var f=Fixture();Replace(f,"1",Component("1","BASIC","Formula","GROSS*50%"));f.Request.AnnualCtc=null;f.Request.AmountOverrides.Remove("1");
+        var f=Fixture();Replace(f,"1",Component("1","BASIC","Formula","MONTHLY_CTC*50%"));f.Request.AnnualCtc=null;f.Request.AmountOverrides.Remove("1");
         f.Rules.Rules.AddRange([Rule("b-a","1",1,"1000"),Rule("b-b","1",2,"1000")]);var result=Run(f);Complete(result);Assert.Equal(1000,result.Lines.Single(l=>l.Code=="BASIC").Earned);
         f.Rules.Rules.RemoveAt(3);result=Run(f);Assert.Contains(result.Issues,i=>i.Component=="CTC");
     }

@@ -35,6 +35,34 @@ public class PayrollCalculationSafetyTests
     }
 
     [Fact]
+    public void RegularRunGrossIncludesPeriodEarningsAndIgnoresStaleFormulaAmounts()
+    {
+        object[] components = [Component("1", "BASIC", "GROSS * 50%"), Component("2", "ALLOWANCE", "6000", calculation: "Fixed Amount"),
+            Component("3", "RECOVERY", "GROSS * 10%", category: "Deduction"),
+            Component("4", "ER", "GROSS * 5%", category: "Benefit")];
+        var row = Calculate(components, overrides: new() { ["BASIC"] = 18000m, ["RECOVERY"] = 123m },
+            adjustments: [new() { ComponentId = 5, ComponentCode = "EXTRA_PAY", AdjustmentType = "Earning", Amount = 4000m }]);
+        Assert.Equal(20000m, row.GrossPay + row.OneTimeEarnings);
+        Assert.Equal(10000m, Amount(row, "BASIC"));
+        Assert.Equal(2000m, Amount(row, "RECOVERY"));
+        Assert.Equal(1000m, Amount(row, "ER"));
+        Assert.Equal(18000m, row.NetPay);
+    }
+
+    [Fact]
+    public void IndependentSalaryTargetBalancesBasicAndOtherAllowanceWithOldAmountsOnFile()
+    {
+        object[] components = [Component("1", "BASIC", "GROSS * 50%"),
+            Component("2", "HRA", "BASIC * 40%"),
+            Component("3", "OTHER", "MONTHLY_CTC - 2000 - EARNINGS_BEFORE_THIS")];
+        var row = Calculate(components, annualCtc: 624000m, overrides: new() { ["OTHER"] = 19000 });
+        Assert.Equal(50000, row.GrossPay);
+        Assert.Equal(25000, Amount(row, "BASIC"));
+        Assert.Equal(10000, Amount(row, "HRA"));
+        Assert.Equal(15000, Amount(row, "OTHER"));
+    }
+
+    [Fact]
     public void BirthdayFormulaAndDependentsIgnoreSavedAmountsFromOtherMonths()
     {
         object[] components = [Component("1", "GIFT", "BIRTHDAY_MONTH_ELIGIBLE * 500"), Component("2", "EXTRA", "GIFT * 10%")];

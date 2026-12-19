@@ -162,10 +162,10 @@ function TemplatePayrollSimulation({ template, components, clients, fixedClientI
     const component = components.find(item => String(item.id) === String(line.componentId))
     const method = line.calculationType?.trim() || component?.calculationType || ''
     const expression = [line.formula, line.value, component?.formula, component?.value].find(value => value?.trim())?.trim() || ''
-    const base = line.baseComponent?.trim() || component?.baseComponent?.trim() || (/^(?:Residual \/ Balancing|Balancing Amount)$/i.test(method) ? 'GROSS' : '')
+    const base = line.baseComponent?.trim() || component?.baseComponent?.trim() || (/^(?:Residual \/ Balancing|Balancing Amount)$/i.test(method) ? 'MONTHLY_CTC' : '')
     return `${expression} ${base} ${/^Percentage of CTC$/i.test(method) ? 'CTC' : ''}`
   }).join(' ')
-  const usesCtc = simulationUsesCtc(result) || /\b(?:CTC|GROSS|MONTHLY_CTC|ANNUAL_CTC)\b/i.test(previewLines)
+  const usesCtc = simulationUsesCtc(result) || /\b(?:CTC|MONTHLY_CTC|ANNUAL_CTC)\b/i.test(previewLines)
   const worksheetResult: SimulationResult = { ...(result ?? { mode: 'Template', clientId, payPeriod: month, templateId: String(draft.id || ''), employee: 'Template scenario',
     complete: false, coverage: '', issues: [], inputs: [
       { name: 'PAYROLL_DAYS', value: days, source: 'Temporary scenario input', unit: 'Days' },

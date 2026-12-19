@@ -2,6 +2,9 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import ts from 'typescript'
+import { createRequire } from 'node:module'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 
 const modules = new Map()
 function load(path) {
@@ -232,4 +235,37 @@ test('incomplete and completed employees share exactly one canonical editable pr
   assert.deepEqual(combined.rows.map(row => row[5].inputKey), ['PRESENT_DAYS', 'PRESENT_DAYS'])
   assert.deepEqual(combined.rows.map(row => row[5].address), ['F2', 'F3'])
   assert.equal(combined.rows[1][5].value, 28)
+})
+
+test('a literal zero can be edited in the employee worksheet while derived and policy zeroes stay calculated', () => {
+  const { salarySimulationSummary } = load('salarySimulationWorksheet')
+  const native = line({ formula: '0', calculationType: 'Formula', raw: 0, monthly: 0, earned: 0 })
+  const ctx = { ...context, template: { lines: [{ componentId: '1', formula: '0', calculationType: 'Formula' }] },
+    components: [{ id: 1, code: 'HARDSHIP', name: 'Hardship allowance', category: 'Earning', active: true }] }
+  const summary = (trace = native) => salarySimulationSummary({ ...result, lines: [trace] }, ctx).cells[0]
+  assert.equal(summary().category, 'Earning')
+  assert.equal(summary().zeroDefault, true)
+  assert.equal(summary().inputKey, 'COMPONENT:1')
+  assert.equal(summary({ ...native, source: 'Saved ESIC policy' }).inputKey, undefined)
+  ctx.template.lines[0].formula = 'BASIC * 0%'
+  assert.equal(summary({ ...native, formula: 'BASIC * 0%' }).zeroDefault, false)
+})
+
+test('employee worksheet renders category badges and the zero-default allowance input in normal view', () => {
+  const require = createRequire(import.meta.url)
+  const source = readFileSync(new URL('../src/components/SalarySimulationWorksheet.tsx', import.meta.url), 'utf8')
+  const compiled = ts.transpileModule(source, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } })
+  const exports = {}
+  new Function('exports', 'require', compiled.outputText)(exports, name => name.endsWith('.css') ? {} : name.startsWith('../utils/') ? load(name.slice(9)) : require(name))
+  const components = ['Earning', 'Deduction', 'Benefit', 'Correction'].map((category, index) => ({
+    id: String(index + 1), code: ['HARDSHIP', 'FEE', 'ER', 'ADJUST'][index],
+    name: index === 0 ? 'Hardship allowance' : category, category, calculationType: 'Formula', active: true,
+    statutoryType: category === 'Deduction' ? 'Professional Tax' : 'None',
+  }))
+  const template = { lines: components.map(({ id }) => ({ componentId: id, formula: '0', calculationType: 'Formula' })) }
+  const lines = components.map((item, i) => line({ ...item, componentId: item.id, formula: template.lines[i].formula, raw: 0, earned: 0, monthly: 0 }))
+  const html = renderToStaticMarkup(createElement(exports.default, { result: { ...result, lines }, template, components, presentOnly: true, ...context, edits: {}, onEdit() {} }))
+  for (const { category } of components) assert.match(html, new RegExp('ant-tag[^>]*>(?:<span[^>]*>)?' + category + '<'))
+  assert.match(html, /<input[^>]*aria-label="[^"]*Hardship allowance Monthly amount"/)
+  for (const category of ['Deduction', 'Benefit', 'Correction']) assert.match(html, new RegExp('<input[^>]*aria-label="[^"]*' + category + ' Monthly amount"'))
 })

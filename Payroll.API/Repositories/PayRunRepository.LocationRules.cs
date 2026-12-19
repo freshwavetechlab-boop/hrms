@@ -383,9 +383,9 @@ public partial class PayRunRepository
                 if (excludePf && IsPfContribution(component) || managedEsic && IsEsicContribution(component) || excludedStatutoryIds.Contains(component.Id) || component.Id == statutoryBonusId) return false;
                 var automatic = location > 0 ? LocationSalaryRules.ResolveAutomatic(rules, line.ComponentId, location, structure.Id) : null;
                 var expression = automatic?.Rule.Formula ?? ComponentFormula(line, component);
-                return FormulaReferences(expression).Any(token => token is "CTC" or "GROSS" or "MONTHLY_CTC" or "ANNUAL_CTC")
+                return FormulaReferences(expression).Any(token => token is "CTC" or "MONTHLY_CTC" or "ANNUAL_CTC")
                     || automatic is null && NormalizeCalculationType(FirstText(line.CalculationType, component.CalculationType)) == "Residual / Balancing"
-                    && FirstText(line.BaseComponent, component.BaseComponent, "GROSS").ToUpperInvariant() is "CTC" or "GROSS" or "MONTHLY_CTC" or "ANNUAL_CTC";
+                    && FirstText(line.BaseComponent, component.BaseComponent, "MONTHLY_CTC").ToUpperInvariant() is "CTC" or "MONTHLY_CTC" or "ANNUAL_CTC";
             })))
         { result.Issues.Add(new("Error", "CTC", "Annual CTC is missing, not zero.", "Enter an annual/monthly target for this what-if.")); return result; }
         var employee = new PayRunSourceEmployee { ClientId = request.ClientId, SalaryStructureId = request.TemplateId,

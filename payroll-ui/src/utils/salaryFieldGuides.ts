@@ -36,7 +36,7 @@ export const payrollValueHelp: Record<string, [string, string]> = {
   CTC: ['Monthly target derived from annual CTC, not automatically actual gross.', 'Annual CTC 300,000 gives CTC 25,000.'],
   MONTHLY_CTC: ['Same monthly target as CTC.', '300,000 / 12 = 25,000.'],
   ANNUAL_CTC: ['Annual CTC supplied to the calculation.', 'Use 300,000 for a 300,000 annual package, not as monthly pay.'],
-  GROSS: ['Legacy alias of the monthly CTC target in this formula engine, not actual earned gross.', 'For actual earned earnings use GROSS_EARNED instead.'],
+  GROSS: ['Total gross earnings for the selected payroll period.', 'Includes payable earnings and reimbursements before deductions.'],
   GROSS_EARNED: ['Earnings calculated so far after attendance. Calculation order matters.', 'Earlier earned wages 15,000 plus earned allowance 1,000 gives 16,000.'],
   PAYROLL_DAYS: ['Denominator days of the pay period.', 'A configured 30-day period gives 30.'],
   TOTAL_DAYS: ['Alias of PAYROLL_DAYS.', 'TOTAL_DAYS and PAYROLL_DAYS both return 30 in a 30-day period.'],

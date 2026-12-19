@@ -90,7 +90,7 @@ public sealed class PayrollFormulaWorkbookTests
             Snapshot=new("Template",9,"",0,dailyComponents,dailyComponents.Select(c=>new PayrollReviewLine(c.Id,c.Value,c.Formula,c.CalculationType,c.BaseComponent,"false")).ToList())});
         Assert.True(daily.Complete); Assert.Equal(700m,daily.Lines[0].DailyRate); Assert.Equal(11700m,daily.Net);
         scenarios.Add(new(scenarios.Count+1,"SYN-DAILY","Synthetic daily employee",daily));
-        var residualComponents=components.Take(2).Append(new PayrollReviewComponent("12","BALANCE","Earning","Regular Earning","None","Residual / Balancing","0","","GROSS",true,true,true,300,"Fixed Pay")).ToList();
+        var residualComponents=components.Take(2).Append(new PayrollReviewComponent("12","BALANCE","Earning","Regular Earning","None","Residual / Balancing","0","","MONTHLY_CTC",true,true,true,300,"Fixed Pay")).ToList();
         var residual=PayRunRepository.SimulateTemplate(new(){ClientId=9,Mode="Template",TemplateId="synthetic-balance",AnnualCtc=180000m,PayrollDays=26,PresentDays=17,PayableDays=17,
             AmountOverrides=new(){["1"]=10000m,["2"]=500m},Snapshot=new("Template",9,"",180000m,residualComponents,residualComponents.Select(c=>new PayrollReviewLine(c.Id,c.Value,c.Formula,c.CalculationType,c.BaseComponent,"true")).ToList())});
         Assert.True(residual.Complete); Assert.Equal(4500m,residual.Lines.Single(line=>line.Code=="BALANCE").Monthly);

@@ -4,7 +4,7 @@ import type { XlsxCell } from './xlsx'
 import type { Component, Structure } from '../types/payroll'
 import { firstSalaryRuleText, salaryCalculationKind, salaryInputMethodIsEditable } from './salaryTemplateInput'
 
-export type SalaryWorksheetCell = { address: string; label: string; value: string | number | null; formula: string; configuredFormula?: string; source?: string; inputKey?: string; inputValue?: string | number | null; inputUnit?: 'Daily rate' | 'Monthly amount'; editInFormulaBarOnly?: boolean; ruleComponentId?: string; category?: string; pending?: boolean }
+export type SalaryWorksheetCell = { address: string; label: string; value: string | number | null; formula: string; configuredFormula?: string; source?: string; inputKey?: string; inputValue?: string | number | null; inputUnit?: 'Daily rate' | 'Monthly amount'; zeroDefault?: boolean; editInFormulaBarOnly?: boolean; ruleComponentId?: string; category?: string; pending?: boolean }
 export const salaryColumnLetter = (index: number) => { let result = ''; for (let n = index + 1; n > 0; n = Math.floor((n - 1) / 26)) result = String.fromCharCode(65 + (n - 1) % 26) + result; return result }
 const columnIndex = (letter: string) => [...letter].reduce((value, char) => value * 26 + char.charCodeAt(0) - 64, 0) - 1
 const value = (cell: XlsxCell): string | number => typeof cell === 'object' ? cell.value : cell
@@ -46,7 +46,7 @@ export function alignSalaryWorksheetRows(models: { cells: SalaryWorksheetCell[];
     })
   }) }
 }
-export const simulationUsesCtc = (result: SimulationResult | null) => !!result?.lines.some(line => /\b(?:CTC|GROSS|MONTHLY_CTC|ANNUAL_CTC)\b/i.test(`${line.formula} ${line.baseComponent || ''}`) || line.calculationType === 'Residual / Balancing' && !line.baseComponent)
+export const simulationUsesCtc = (result: SimulationResult | null) => !!result?.lines.some(line => /\b(?:CTC|MONTHLY_CTC|ANNUAL_CTC)\b/i.test(`${line.formula} ${line.baseComponent || ''}`) || line.calculationType === 'Residual / Balancing' && !line.baseComponent)
 
 /** One payable amount per template component; native outputs remain the money authority. */
 export function salarySimulationSummary(result: SimulationResult, context: Parameters<typeof salarySimulationWorksheet>[1]): { cells: SalaryWorksheetCell[]; attendance: SalaryWorksheetCell[]; identity: SalaryWorksheetCell[]; notice: string } {
@@ -70,7 +70,7 @@ export function salarySimulationSummary(result: SimulationResult, context: Param
     const label = component?.name || native?.name || `Component #${id}`
     const raw = detail.cells.find(cell => cell.inputKey === `COMPONENT:${id}`)
     const rule = detail.cells.find(cell => cell.ruleComponentId === id)
-    const policy = !!native && (native.source.includes('Effective-dated PF') || native.source.startsWith('Projected TDS')
+    const policy = !!native && (native.source.includes('Effective-dated PF') || native.source === 'Saved ESIC policy' || native.source === 'Statutory Bonus is applied from Regular Run' || native.source.endsWith('off in Employee Master') || native.source.startsWith('Projected TDS')
       || native.source.startsWith('Reviewed source-period TDS') || native.source.startsWith('Reviewed source-bound '))
     const configuredType = firstSalaryRuleText(configuredRule?.calculationType, component?.calculationType)
     const method = salaryCalculationKind(firstSalaryRuleText(native?.calculationType, configuredType))
@@ -81,14 +81,16 @@ export function salarySimulationSummary(result: SimulationResult, context: Param
     const expression = native ? native.formula.trim() : mainExpression
     const locationControlled = result.locationComponentIds?.includes(id) ?? false
     const mainFallback = !!context.template && result.locationAllocations?.origin === 'MainLocationRules' && !!native?.locationParts?.length && !locationControlled && !policy
-    const inputExpression = mainFallback ? mainExpression : expression
-    const inputMethod = mainFallback ? salaryCalculationKind(configuredType) : method
+    const mainZero = /^[+-]?(?:0+(?:\.0*)?|\.0+)$/.test(mainExpression.replace(/^=/, '').trim())
+    const useMainInput = mainFallback || mainZero && !native?.locationParts?.length
+    const inputExpression = useMainInput ? mainExpression : expression
+    const inputMethod = useMainInput ? salaryCalculationKind(configuredType) : method
     const literal = inputExpression.replace(/^=/, '').trim()
     const numericConstant = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(literal)
       && Number.isFinite(Number(literal))
     const employeeTemplate = result.mode === 'EmployeeTemplate'
     const manual = salaryInputMethodIsEditable(inputMethod, configuredType, numericConstant)
-      && !!component?.active && !policy && !locationControlled && (employeeTemplate || !component.statutoryType?.trim() || component.statutoryType.trim().toLowerCase() === 'none')
+      && !!component?.active && !policy && !locationControlled && (mainZero || employeeTemplate || !component.statutoryType?.trim() || component.statutoryType.trim().toLowerCase() === 'none')
     const inputKey = !policy && !locationControlled && component?.active ? mainFallback ? manual ? `COMPONENT:${id}` : undefined : raw?.inputKey || (manual ? `COMPONENT:${id}` : undefined) : undefined
     const initialValue = ['Fixed Amount', 'Daily Rate'].includes(inputMethod) ? literal.replaceAll(',', '') : literal
     const inputValue = employeeTemplate || mainFallback && result.mode !== 'Template'
@@ -107,6 +109,7 @@ export function salarySimulationSummary(result: SimulationResult, context: Param
       component && !component.active ? 'Component is inactive.' : ''].filter(Boolean).join(' · ')
     cells.push({ label, value: native && !pending ? native.earned : null, formula: '', category: component?.category || native?.category,
       pending, configuredFormula: policy ? undefined : configuredFormula,
+      zeroDefault: mainZero && manual && !!inputKey,
       source: description, inputKey, inputValue, inputUnit: inputKey ? daily ? 'Daily rate' : 'Monthly amount' : undefined,
       ruleComponentId: policy || locationControlled || mainFallback ? undefined : rule?.ruleComponentId })
   }

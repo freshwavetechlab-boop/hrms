@@ -76,7 +76,7 @@ export function validateSalaryComponent(row: Component, components: Component[],
         previousTo = to
       }
     }
-    if (kind === 'Residual / Balancing' && !['GROSS', 'CTC'].includes(row.baseComponent || 'GROSS') && !components.some(item => item.active && item.id !== row.id && item.code === row.baseComponent)) errors.push('Select a valid balance target.')
+    if (kind === 'Residual / Balancing' && !['GROSS', 'CTC'].includes(row.baseComponent || 'CTC') && !components.some(item => item.active && item.id !== row.id && item.code === row.baseComponent)) errors.push('Select a valid balance target.')
   }
   if (!unchanged(['componentRole', 'statutoryType'])) {
     const allowed = row.category === 'Benefit' ? employerStatutoryTypes : employeeStatutoryTypes

@@ -99,8 +99,8 @@ public partial class PayRunRepository
         var usesCtc = structure.Lines.Any(l => {
             var c = components.First(x => x.Id == l.ComponentId);
             if (excludePf && IsPfContribution(c) || managedEsic && IsEsicContribution(c) || excludedStatutoryIds.Contains(c.Id) || c.Id == statutoryBonusId) return false;
-            return FormulaReferences(ComponentFormula(l, c)).Any(t => t is "CTC" or "GROSS" or "MONTHLY_CTC" or "ANNUAL_CTC")
-                || NormalizeCalculationType(FirstText(l.CalculationType, c.CalculationType)) == "Residual / Balancing" && FirstText(l.BaseComponent, c.BaseComponent, "GROSS").ToUpperInvariant() is "CTC" or "GROSS" or "MONTHLY_CTC" or "ANNUAL_CTC";
+            return FormulaReferences(ComponentFormula(l, c)).Any(t => t is "CTC" or "MONTHLY_CTC" or "ANNUAL_CTC")
+                || NormalizeCalculationType(FirstText(l.CalculationType, c.CalculationType)) == "Residual / Balancing" && FirstText(l.BaseComponent, c.BaseComponent, "MONTHLY_CTC").ToUpperInvariant() is "CTC" or "MONTHLY_CTC" or "ANNUAL_CTC";
         });
         if (usesCtc && request.AnnualCtc is null) result.Issues.Add(new("Error", "CTC", "Annual CTC is missing, not zero.", "Supply an explicit annual CTC, including zero if that is intentional."));
         ValidateOverrides(structure, request.AmountOverrides);
@@ -655,7 +655,7 @@ ORDER BY COALESCE(work_location_id,0) DESC,id DESC LIMIT 1", new { request.Clien
             if (tds.Calculated) row = BuildEmployee(0, employee, json, request.PayPeriod, period.Value, present, payable.Value, adjustments, 0, 0, tds.Amount, false, tds.ComponentCode);
             row = WithSourceTdsEvidence(row, tds);
             result.Inputs.Add(BirthdayInput(BirthdayEligibility(employee.PayrollDateOfBirth, request.PayPeriod)));
-            CalculateConfiguredSalary(employee, setup, request.PayPeriod, period.Value, present, payable.Value, result.Lines);
+            CalculateConfiguredSalary(employee, setup, request.PayPeriod, period.Value, present, payable.Value, result.Lines, new GrossBasis(row.GrossPay + row.OneTimeEarnings));
             if (result.Lines.Count == 0 && (structure?.Lines.Count > 0 || employee.LocationParts is not null)) throw new InvalidOperationException("Employee salary target is missing. The legacy salary fallback cannot simulate the assigned template. Supply an annual target or correct the salary assignment.");
             using var details = JsonDocument.Parse(row.DetailsJson);
             var final = new List<PayrollSimulationLine>();

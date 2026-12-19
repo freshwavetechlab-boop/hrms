@@ -332,7 +332,7 @@ ORDER BY EffectiveFrom DESC,Id DESC LIMIT 1", new { EmployeeId = employee.Id, Pe
             || calculationType.Equals("Percentage of Component", StringComparison.OrdinalIgnoreCase)) return false;
         var method = NormalizeCalculationType(calculationType);
         return method is "Fixed Amount" or "Daily Rate" or "Manual / Variable"
-            || method == "Formula" && decimal.TryParse(formula, NumberStyles.Number, CultureInfo.InvariantCulture, out _);
+            || method == "Formula" && decimal.TryParse(formula.StartsWith('=') ? formula[1..].Trim() : formula, NumberStyles.Number, CultureInfo.InvariantCulture, out _);
     }
 
     private static bool TryReadEmployeeTemplateAmount(IReadOnlyDictionary<string, decimal> salary, string id, string code, out decimal? amount)

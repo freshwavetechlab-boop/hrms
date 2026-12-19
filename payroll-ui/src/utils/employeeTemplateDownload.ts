@@ -104,7 +104,7 @@ function formulaPreview(template: Structure, components: Component[], fields: Bu
     }
     const annual = ref('AnnualCtc'), monthly = ref('MonthlyCtc')
     const monthlyValue = monthly ? `IF(${monthly}="",${annual ? `IF(${annual}="",NA(),${annual}/12)` : 'NA()'},${monthly})` : annual ? `IF(${annual}="",NA(),${annual}/12)` : 'NA()'
-    tokens.CTC = monthlyValue; tokens.GROSS = monthlyValue; tokens.MONTHLY_CTC = monthlyValue
+    tokens.CTC = monthlyValue; tokens.MONTHLY_CTC = monthlyValue
     tokens.ANNUAL_CTC = annual ? `IF(${annual}="",${monthly ? `IF(${monthly}="",NA(),${monthly}*12)` : 'NA()'},${annual})` : monthly ? `IF(${monthly}="",NA(),${monthly}*12)` : 'NA()'
     const position = metadata.findIndex(item => String(item.component.id) === model.id)
     const prior = metadata.slice(0, Math.max(0, position)).filter(item => ['Earning', 'Reimbursement'].includes(item.component.category) && item.component.componentRole !== 'Information')
@@ -117,14 +117,14 @@ function formulaPreview(template: Structure, components: Component[], fields: Bu
       if (!model.component?.active || !model.calculation) throw Error('The configured component master is missing or inactive. Review the saved template.')
       if (model.line.roundingMode?.trim()) throw Error('This component has a rounding override that needs native payroll calculation. Check it in the payroll simulator.')
       if (model.calculation.calculationType === 'Slab Based') throw Error('This slab needs native payroll context. Check it in the payroll simulator.')
-      if (/\b(?:PAYROLL_DAYS|TOTAL_DAYS|WORKING_DAYS|PRESENT_DAYS|PAYABLE_DAYS|LOP_DAYS|GROSS_EARNED|EARNED_EARNINGS_BEFORE_THIS|[A-Z_][A-Z0-9_]*_EARNED|LOCATION_[A-Z0-9_]+)\b/i.test(source))
+      if (/\b(?:PAYROLL_DAYS|TOTAL_DAYS|WORKING_DAYS|PRESENT_DAYS|PAYABLE_DAYS|LOP_DAYS|GROSS|GROSS_EARNED|EARNED_EARNINGS_BEFORE_THIS|[A-Z_][A-Z0-9_]*_EARNED|LOCATION_[A-Z0-9_]+)\b/i.test(source))
         throw Error('Attendance, earned wages or location context is unavailable in Employee Master. Check this rule in the payroll simulator.')
       const missing = [...unavailable].find(([code]) => new RegExp(`\\b${code.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:_MONTHLY)?\\b`, 'i').test(source))
       if (missing) throw Error(missing[1])
       result = model.calculation.calculationType === 'Residual / Balancing' && !/SUM\s*\(/i.test(source)
-        ? `MAX(0,${translatePayrollExcelFormula(model.line.baseComponent || model.component.baseComponent || 'GROSS', tokens)}-${tokens.EARNINGS_BEFORE_THIS})`
+        ? `MAX(0,${translatePayrollExcelFormula(model.line.baseComponent || model.component.baseComponent || 'MONTHLY_CTC', tokens)}-${tokens.EARNINGS_BEFORE_THIS})`
         : translatePayrollExcelFormula(source, tokens)
-      if (annual && monthly && (/\b(?:CTC|GROSS|MONTHLY_CTC|ANNUAL_CTC)\b/i.test(source) || model.calculation.calculationType === 'Residual / Balancing')) {
+      if (annual && monthly && (/\b(?:CTC|MONTHLY_CTC|ANNUAL_CTC)\b/i.test(source) || model.calculation.calculationType === 'Residual / Balancing')) {
         const inconsistent = `IF(AND(${annual}<>"",${monthly}<>""),ABS(ROUND(${annual}/12,2)-${monthly})>0.000001,FALSE)`
         result = `IF(${inconsistent},NA(),${result})`
       }

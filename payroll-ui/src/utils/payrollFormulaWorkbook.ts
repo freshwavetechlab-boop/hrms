@@ -68,6 +68,26 @@ export function slabFormula(source: string, base: string) {
   return result
 }
 
+// Excel cannot reproduce a payroll fixed point without enabling iterative calculation.
+export function checkExcelGrossReferences(row: XlsxCell[], grossColumn: number, rowNumber: number) {
+  const completed = new Set<number>(), checking = new Set<number>()
+  function visit(column: number) {
+    if (completed.has(column)) return
+    if (checking.has(column)) throw Error('This gross-based earnings formula needs the payroll simulator to reconcile final gross. Excel would create a circular reference.')
+    const cell = row[column]
+    if (typeof cell !== 'object' || !cell?.formula) return
+    checking.add(column)
+    for (const match of cell.formula.matchAll(/\b\$?([A-Z]{1,3})\$?(\d+)\b/g)) {
+      if (Number(match[2]) !== rowNumber) continue
+      const index = [...match[1]].reduce((value, character) => value * 26 + character.charCodeAt(0) - 64, 0) - 1
+      visit(index)
+    }
+    checking.delete(column)
+    completed.add(column)
+  }
+  visit(grossColumn)
+}
+
 export function buildPayrollFormulaWorkbook(clientName: string, period: string, employees: FormulaWorkbookEmployee[]): XlsxSheet[] {
   if (!employees.length || new Set(employees.map(row => `${row.employeeId}:${row.location?.key || ''}`)).size !== employees.length) throw Error('Select a distinct employee/location roster.')
   const keys = new Map<string, { code: string; name: string }>()
@@ -138,7 +158,7 @@ export function buildPayrollFormulaWorkbook(clientName: string, period: string, 
     const guarded = (expression: string) => `IF(I${rowNumber}="Ready",${expression},NA())`
     const monthlyEarnings: string[] = [], earnedEarnings: string[] = [], fixedEarnings: string[] = [], deductions: string[] = [], benefits: string[] = []
     const tokens: Record<string, string> = {
-      CTC: `E${rowNumber}`, GROSS: `E${rowNumber}`, MONTHLY_CTC: `E${rowNumber}`, ANNUAL_CTC: `E${rowNumber}*12`,
+      CTC: `E${rowNumber}`, GROSS: `J${rowNumber}`, MONTHLY_CTC: `E${rowNumber}`, ANNUAL_CTC: `E${rowNumber}*12`,
       PAYROLL_DAYS: days, TOTAL_DAYS: days, WORKING_DAYS: days, PRESENT_DAYS: present, PAYABLE_DAYS: payable, LOP_DAYS: `MAX(0,${days}-${payable})`,
       OT_HOURS: String(get('OT_HOURS') ?? 0), SHIFT_HOURS: String(get('SHIFT_HOURS') ?? 0),
       ...namedTokens,
@@ -154,7 +174,7 @@ export function buildPayrollFormulaWorkbook(clientName: string, period: string, 
       else if (line.dailyRate != null) row[position] = input(line.dailyRate)
       else if (line.amountOverride || ['Fixed Amount', 'Manual / Variable', ''].includes(line.calculationType || '')) row[position] = input(line.raw)
       else if (line.calculationType === 'Slab Based') expression = slabFormula(line.formula, tokens.GROSS_EARNED)
-      else if (line.calculationType === 'Residual / Balancing' && !/SUM/i.test(line.formula)) expression = `MAX(0,${translatePayrollExcelFormula(line.baseComponent || 'GROSS', tokens)}-${tokens.EARNINGS_BEFORE_THIS})`
+      else if (line.calculationType === 'Residual / Balancing' && !/SUM/i.test(line.formula)) expression = `MAX(0,${translatePayrollExcelFormula(line.baseComponent || 'MONTHLY_CTC', tokens)}-${tokens.EARNINGS_BEFORE_THIS})`
       else expression = translatePayrollExcelFormula(line.formula, tokens)
       if (expression != null) row[position] = formula(guarded(expression), line.raw)
       row[position + 1] = formula(guarded(`MAX(0,${excelCurrencyRound(line.dailyRate != null ? `${rawCell}*${days}` : rawCell)})`), line.monthly)
@@ -171,6 +191,7 @@ export function buildPayrollFormulaWorkbook(clientName: string, period: string, 
     row[9] = formula(guarded(sum(earnedEarnings)), calculation.gross!); row[10] = formula(guarded(sum(deductions)), calculation.deductions!)
     row[11] = formula(guarded(sum(benefits)), calculation.benefits!); row[12] = formula(guarded(`MAX(0,J${rowNumber}-K${rowNumber})`), calculation.net)
     row[13] = { value: calculation.net, style: 'currency' }; row[14] = formula(guarded(excelCurrencyRound(`M${rowNumber}-N${rowNumber}`)), 0)
+    if (calculation.lines.some(line => /\bGROSS\b/i.test(line.formula + " " + line.baseComponent))) checkExcelGrossReferences(row, 9, rowNumber)
     rows.push(row)
   }
   const sheets: XlsxSheet[] = [

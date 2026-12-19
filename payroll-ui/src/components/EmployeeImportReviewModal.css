@@ -323,6 +323,12 @@
   margin: 0 16px 12px;
 }
 
+.employee-import-conflict-reasons {
+  margin: 0;
+  padding-inline-start: 18px;
+  overflow-wrap: anywhere;
+}
+
 .employee-import-candidate-picker,
 .employee-import-evidence {
   margin: 0 16px 14px;

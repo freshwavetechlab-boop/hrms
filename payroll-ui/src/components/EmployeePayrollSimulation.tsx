@@ -218,8 +218,8 @@ export default function EmployeePayrollSimulation({ template, components, client
     const component = components.find(candidate => String(candidate.id) === String(line.componentId))
     const formula = [line.formula, line.value, component?.formula, component?.value].find(value => value?.trim()) || ''
     const method = line.calculationType?.trim() || component?.calculationType || ''
-    const base = line.baseComponent?.trim() || component?.baseComponent?.trim() || (/^(?:Residual \/ Balancing|Balancing Amount)$/i.test(method) ? 'GROSS' : '')
-    return /\b(?:GROSS|ANNUAL_CTC|MONTHLY_CTC|CTC)\b/i.test(`${formula} ${base}`) || /^Percentage of CTC$/i.test(method)
+    const base = line.baseComponent?.trim() || component?.baseComponent?.trim() || (/^(?:Residual \/ Balancing|Balancing Amount)$/i.test(method) ? 'MONTHLY_CTC' : '')
+    return /\b(?:ANNUAL_CTC|MONTHLY_CTC|CTC)\b/i.test(`${formula} ${base}`) || /^Percentage of CTC$/i.test(method)
   }) || simulationUsesCtc(result ?? null)
   const changeMode = (value: EmployeeMode) => { setMode(value); setStates({}); setEditsByEmployee({}); setAdvanced(false) }
   return <Modal open title={`Payroll worksheet · ${template.name}`} width={1400} zIndex={1600} className="payroll-simulation salary-form-controls salary-worksheet-modal" onCancel={onClose} footer={<><SalarySimulationPayslipPreview mode={mode} design={payslipDesign} result={result} template={template} components={components} clientId={clientId} clientName={clients.find(client => client.id === clientId)?.name || ''} month={payPeriod} employeeId={activeEmployee?.id} employeeCode={activeEmployee?.code} employeeName={activeEmployee?.name} current={previousClient.current === clientId && !!activeEmployee && employeeIsCurrent(activeEmployee.id) && !activeState?.error} loading={!!activeEmployee && (!activeState || activeState.loading)} /><Button onClick={onClose}>Close</Button></>}>

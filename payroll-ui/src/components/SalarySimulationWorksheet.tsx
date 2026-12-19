@@ -7,6 +7,7 @@ import { alignSalaryWorksheetRows, resolveSalaryWorksheetSelection, salaryColumn
 import './SalarySimulationWorksheet.css'
 
 export type SalaryWorksheetEmployeeRow = { key: string; result: SimulationResult; employeeCode?: string; employeeName?: string; defaultPayrollDays?: number | null; edits: Record<string, string>; onEdit: (key: string, value: string) => void; stale?: boolean; status?: string }
+const categoryColors: Record<string, string> = { Earning: 'green', Deduction: 'red', Benefit: 'blue', Correction: 'orange', Reimbursement: 'cyan' }
 const display = (value: number | string | null | undefined) => value == null ? '' : typeof value === 'number' ? value.toLocaleString('en-IN', { maximumFractionDigits: 8 }) : value
 const dateLabel = new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' })
 function PayrollDivisorInput({ saved, edit, onEdit }: { saved: number | null | undefined; edit?: string; onEdit: (value: string) => void }) {
@@ -39,7 +40,7 @@ export default function SalarySimulationWorksheet({ result, employeeCode, employ
   const { row: rowIndex, column: columnIndex } = resolveSalaryWorksheetSelection(selection, sources.map(row => row.key), aligned.keys)
   const source = sources[rowIndex], model = models[rowIndex], cell = aligned.rows[rowIndex]?.[columnIndex]
   const refs = useRef(new Map<string, HTMLButtonElement | HTMLInputElement>())
-  const canEdit = (inputKey?: string) => !!inputKey && (!presentOnly || ['PAYROLL_DAYS', 'PRESENT_DAYS', 'PAYABLE_DAYS'].includes(inputKey))
+  const canEdit = (inputKey?: string, zeroDefault = false) => !!inputKey && (!presentOnly || zeroDefault || ['PAYROLL_DAYS', 'PRESENT_DAYS', 'PAYABLE_DAYS'].includes(inputKey))
   useEffect(() => { setFormulaDraft(cell?.configuredFormula || cell?.formula || String(cell?.value ?? '')) }, [cell?.address, cell?.formula, cell?.configuredFormula, cell?.value])
   useEffect(() => { setRuleEditing(false) }, [cell?.address])
   const select = (row: number, column: number, focus = false) => {
@@ -93,12 +94,13 @@ export default function SalarySimulationWorksheet({ result, employeeCode, employ
             {rows && <th className="salary-worksheet-employee-column" scope="col">Employee</th>}
             {aligned.labels.map((label, index) => {
               const configured = aligned.rows.map(row => row[index]).find(item => item?.configuredFormula)
-              return <th scope="col" key={`${index}:${label}`} className={`salary-worksheet-column ${aligned.rows.some(row => canEdit(row[index]?.inputKey)) ? 'is-input' : ''}`} title={label}><strong>{label}</strong>{configured?.configuredFormula && <code>{configured.configuredFormula}</code>}</th>
+              const category = aligned.rows.find(row => row[index]?.category)?.[index].category
+              return <th scope="col" key={`${index}:${label}`} className={`salary-worksheet-column ${aligned.rows.some(row => canEdit(row[index]?.inputKey, row[index]?.zeroDefault)) ? 'is-input' : ''}`} title={label}><strong>{label}</strong>{category && <Tag color={categoryColors[category]}>{category}</Tag>}{configured?.configuredFormula && <code>{configured.configuredFormula}</code>}</th>
             })}
           </tr></thead><tbody>{aligned.rows.map((cells, row) => <tr key={sources[row].key} className={`${sources[row].stale ? 'salary-worksheet-stale-row' : ''} ${row === rowIndex ? 'is-active-row' : ''}`}>
             {rows && <th scope="row" className="salary-worksheet-employee-column"><button type="button" title={sources[row].status} aria-pressed={row === rowIndex} onClick={() => select(row, 0)}><b>{sources[row].employeeCode || `Employee ${row + 1}`}</b><small>{sources[row].employeeName}</small></button></th>}
             {cells.map((item, index) => {
-              const editable = canEdit(item.inputKey), selected = row === rowIndex && index === columnIndex
+              const editable = canEdit(item.inputKey, item.zeroDefault), selected = row === rowIndex && index === columnIndex
               const raw = editable ? inputValue(item, sources[row]) : ''
               const showPayable = item.value == null || !raw.trim() || !Number.isFinite(Number(raw)) || Number(raw) !== item.value
               return <td key={item.address} className={`${selected ? 'is-selected' : ''} ${editable ? 'is-input' : ''}`}>
@@ -112,7 +114,7 @@ export default function SalarySimulationWorksheet({ result, employeeCode, employ
         </div>
         {cell && <details className="salary-worksheet-details"><summary>{cell.label} · Formula and source</summary>
           <div className="salary-worksheet-formula-bar"><span className="salary-worksheet-address">{cell.address}</span><strong aria-hidden="true">fx</strong>
-            {canEdit(cell.inputKey) ? <Input aria-label={`Worksheet ${cell.label} input`} value={inputValue(cell, source)} placeholder={inputUnit(cell)} onChange={event => source.onEdit(cell.inputKey!, event.target.value)} /> : <Input aria-label={ruleEditing ? 'Temporary payroll rule' : 'Selected cell formula'} readOnly={!ruleEditing} value={ruleEditing ? formulaDraft : cell.formula || cell.configuredFormula || String(cell.value ?? '')} onChange={event => setFormulaDraft(event.target.value)} onPressEnter={() => { if (editableRule && ruleEditing && cell.ruleComponentId) { onRuleEdit?.(cell.ruleComponentId, formulaDraft); setRuleEditing(false) } }} />}
+            {canEdit(cell.inputKey, cell.zeroDefault) ? <Input aria-label={`Worksheet ${cell.label} input`} value={inputValue(cell, source)} placeholder={inputUnit(cell)} onChange={event => source.onEdit(cell.inputKey!, event.target.value)} /> : <Input aria-label={ruleEditing ? 'Temporary payroll rule' : 'Selected cell formula'} readOnly={!ruleEditing} value={ruleEditing ? formulaDraft : cell.formula || cell.configuredFormula || String(cell.value ?? '')} onChange={event => setFormulaDraft(event.target.value)} onPressEnter={() => { if (editableRule && ruleEditing && cell.ruleComponentId) { onRuleEdit?.(cell.ruleComponentId, formulaDraft); setRuleEditing(false) } }} />}
             {editableRule && <Button size="small" onClick={() => { if (ruleEditing) { onRuleEdit?.(cell.ruleComponentId!, formulaDraft); setRuleEditing(false) } else setRuleEditing(true) }}>{ruleEditing ? 'Apply temporary rule' : 'Edit payroll rule'}</Button>}
           </div>
           {cell.source && <p className="salary-worksheet-cell-detail">{cell.source}</p>}
@@ -123,7 +125,7 @@ export default function SalarySimulationWorksheet({ result, employeeCode, employ
         {([['Gross earnings', currentResult.gross], ['Employee deductions', currentResult.deductions], ['Employer contributions', currentResult.benefits], ['Monthly net pay', currentResult.net]] as const).map(([label, amount]) => <div key={label} className={label === 'Monthly net pay' ? 'is-net' : ''}><span>{label}</span><b>{display(amount) || 'Pending'}</b></div>)}
       </aside>
     </div>
-    <div className="salary-worksheet-footer"><span>{rows ? `${rows.length} employees` : 'Temporary scenario'}</span><span>{presentOnly ? 'Edit Present / Payable days above · salary inputs remain read-only' : 'Edit highlighted monthly amounts / daily rates · formulas recalculate automatically'}</span></div>
+    <div className="salary-worksheet-footer"><span>{rows ? `${rows.length} employees` : 'Temporary scenario'}</span><span>{presentOnly ? 'Edit attendance or highlighted zero-default amounts to preview pay' : 'Edit highlighted monthly amounts / daily rates · formulas recalculate automatically'}</span></div>
     {notice && <p className="salary-worksheet-notice">{notice}</p>}
   </section>
 }

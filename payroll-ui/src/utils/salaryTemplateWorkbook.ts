@@ -3,7 +3,7 @@ import { calculateSalaryDetails } from './salary'
 import { roundPayroll } from './payrollFormula'
 import { salaryTemplateClientIds } from './salaryTemplateContext'
 import { excelColumnLetter, payslipTemplateMarker, type PayslipColumn } from './excelPayslipImport'
-import { excelCurrencyRound, slabFormula, translatePayrollExcelFormula } from './payrollFormulaWorkbook'
+import { checkExcelGrossReferences, excelCurrencyRound, slabFormula, translatePayrollExcelFormula } from './payrollFormulaWorkbook'
 import type { XlsxCell, XlsxSheet } from './xlsx'
 
 type Context = { clientId: number; clientName: string; month: string; payrollDays: number; locationLabel?: string; rowCount?: number }
@@ -23,7 +23,7 @@ export function buildSalaryTemplateWorkbook(template: Structure, components: Com
   if (rows.some(row => row.error?.includes('Circular'))) throw Error('Circular salary formulas cannot be downloaded as an editable template.')
   const lines = rows.filter(row => !['GROSS_EARNED', 'NET_PAY', 'EMPLOYER_COST'].includes(row.component.code.toUpperCase()))
   if (!lines.length || lines.length > 100) throw Error('Choose a template containing between 1 and 100 salary components.')
-  const requiresCtc = lines.some(line => /\b(?:CTC|GROSS|MONTHLY_CTC|ANNUAL_CTC)\b/i.test(`${line.source} ${line.line.baseComponent || line.component.baseComponent}`) || line.calculationType === 'Residual / Balancing' && !(line.line.baseComponent || line.component.baseComponent))
+  const requiresCtc = lines.some(line => /\b(?:CTC|MONTHLY_CTC|ANNUAL_CTC)\b/i.test(`${line.source} ${line.line.baseComponent || line.component.baseComponent}`) || line.calculationType === 'Residual / Balancing' && !(line.line.baseComponent || line.component.baseComponent))
   const location = context.locationLabel?.trim() || ''
   const headers = ['Employee code', 'Employee name', 'Payroll days', 'Actual present days', 'Payable days', 'Annual CTC calculated', 'Monthly CTC', 'Input check']
   const mapping: PayslipColumn[] = headers.map((header, columnIndex) => ({ columnIndex, sourceHeader: header, label: header, kind: columnIndex === 0 ? 'employeeCode' : columnIndex === 1 ? 'employeeName' : columnIndex === 7 ? 'ignore' : 'info' }))
@@ -59,7 +59,7 @@ export function buildSalaryTemplateWorkbook(template: Structure, components: Com
     row[0] = { value: '', style: 'text' }; row[1] = input(); row[2] = input(context.payrollDays); row[3] = input(); row[4] = input(); row[5] = formula(`G${n}*12`)
     row[6] = input(annual === '' ? requiresCtc ? '' : 0 : roundPayroll(annual / 12))
     const monthlyEarnings: string[] = [], earnedEarnings: string[] = [], fixedEarnings: string[] = [], deductions: string[] = [], benefits: string[] = [], required = [days, payable]
-    const tokens: Record<string, string> = { CTC: monthlyCtc, GROSS: monthlyCtc, MONTHLY_CTC: monthlyCtc, ANNUAL_CTC: `${monthlyCtc}*12`, PAYROLL_DAYS: days, TOTAL_DAYS: days, WORKING_DAYS: days, PRESENT_DAYS: present, PAYABLE_DAYS: payable, LOP_DAYS: `MAX(0,${days}-${payable})` }
+    const tokens: Record<string, string> = { CTC: monthlyCtc, GROSS: `${excelColumnLetter(grossIndex)}${n}`, MONTHLY_CTC: monthlyCtc, ANNUAL_CTC: `${monthlyCtc}*12`, PAYROLL_DAYS: days, TOTAL_DAYS: days, WORKING_DAYS: days, PRESENT_DAYS: present, PAYABLE_DAYS: payable, LOP_DAYS: `MAX(0,${days}-${payable})` }
     // This blank configuration workbook has no selected employee.
     tokens.BIRTHDAY_MONTH_ELIGIBLE = '0'
     if (requiresCtc) required.push(`G${n}`)
@@ -71,7 +71,7 @@ export function buildSalaryTemplateWorkbook(template: Structure, components: Com
       try {
         if (['Fixed Amount', 'Daily Rate', 'Manual / Variable'].includes(calculationType)) { row[column] = input(numeric(source)); required.push(monthly) }
         else if (calculationType === 'Slab Based') row[column] = formula(slabFormula(source, tokens.GROSS_EARNED))
-        else if (calculationType === 'Residual / Balancing' && !/SUM/i.test(source)) row[column] = formula(`MAX(0,${translatePayrollExcelFormula(line.baseComponent || component.baseComponent || 'GROSS', tokens)}-${tokens.EARNINGS_BEFORE_THIS})`)
+        else if (calculationType === 'Residual / Balancing' && !/SUM/i.test(source)) row[column] = formula(`MAX(0,${translatePayrollExcelFormula(line.baseComponent || component.baseComponent || 'MONTHLY_CTC', tokens)}-${tokens.EARNINGS_BEFORE_THIS})`)
         else row[column] = formula(translatePayrollExcelFormula(source, tokens))
         row[column + 1] = formula(calculationType === 'Daily Rate' ? `${monthly}*${payable}` : proRata ? `${monthly}/${days}*${payable}` : monthly)
       } catch (error) { throw Error(`${component.code}: ${error instanceof Error ? error.message : 'This saved rule cannot be represented in Excel.'}`) }
@@ -85,6 +85,7 @@ export function buildSalaryTemplateWorkbook(template: Structure, components: Com
     row[7] = { ...formula(`IF(${valid},"Ready","Enter required inputs")`), type: 'text' }
     const total = (cells: string[]) => sum(cells.map(cell => excelCurrencyRound(cell)))
     for (const [offset, expression] of [[0, total(earnedEarnings)], [1, total(deductions)], [2, total(benefits)], [3, `MAX(0,${excelColumnLetter(grossIndex)}${n}-${excelColumnLetter(grossIndex + 1)}${n})`]] as const) row[grossIndex + offset] = formula(`IF(${valid},${expression},0/0)`)
+    if (lines.some(item => /\bGROSS\b/i.test([item.source, item.line.baseComponent, item.component.baseComponent].join(" ")))) checkExcelGrossReferences(row, grossIndex, n)
     sheetRows.push(row)
   }
   const meta = JSON.stringify({ version: 1, clientId: context.clientId, sourceBatchId: '', sheetName: 'Salary', notesSheetName: 'Rules', month: context.month, headerRow: 5, headers, columns: mapping, salaryTemplateId: String(template.id), warnings: [] })

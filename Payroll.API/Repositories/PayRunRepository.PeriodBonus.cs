@@ -114,7 +114,7 @@ public partial class PayRunRepository
 
     private static (decimal Amount, decimal Basic, string Basis) CalculatePeriodBonus(PayrollComponent bonus, PayRunSourceEmployee employee,
         IReadOnlyList<CalculatedPayrollComponent> salary, IReadOnlyList<PayrollAdjustment> adjustments,
-        int payrollDays, decimal? presentDays, decimal payableDays, decimal factor)
+        int payrollDays, decimal? presentDays, decimal payableDays, decimal factor, GrossBasis grossBasis)
     {
         bool SameCode(string code) => code.Equals(bonus.Code, StringComparison.OrdinalIgnoreCase);
         if (salary.Any(row => row.Component.Id == bonus.Id || SameCode(row.Component.Code))
@@ -149,6 +149,7 @@ public partial class PayRunRepository
         values["GROSS_EARNED"] = earned;
 
         var references = FormulaReferences(bonus.Formula).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (references.Contains("GROSS")) values["GROSS"] = grossBasis.Required;
         if (!presentDays.HasValue && references.Contains("PRESENT_DAYS"))
             throw new InvalidOperationException($"{employee.EmployeeCode}: the bonus formula needs actual presence. Review the recorded attendance.");
         var amount = EvaluateFormula(bonus.Formula, employee.AnnualCtc / 12m, payrollDays, presentDays.GetValueOrDefault(), payableDays, values);

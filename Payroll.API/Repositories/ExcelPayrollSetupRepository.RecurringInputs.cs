@@ -212,7 +212,7 @@ public sealed partial class ExcelPayrollSetupRepository
         var basisLines = lines.Where(line => earningDependencies.Contains(line.ComponentId)).ToList();
         // A CTC-dependent rule needs its independently reviewed target; do not
         // solve a circular CTC target from the result of the same formula.
-        if (components.Where(c => earningDependencies.Contains(c.Id)).Any(c => Regex.IsMatch(c.Definition.Formula + " " + c.Definition.BaseComponent, @"\b(?:CTC|GROSS|MONTHLY_CTC|ANNUAL_CTC)\b", RegexOptions.IgnoreCase)
+        if (components.Where(c => earningDependencies.Contains(c.Id)).Any(c => Regex.IsMatch(c.Definition.Formula + " " + c.Definition.BaseComponent, @"\b(?:CTC|MONTHLY_CTC|ANNUAL_CTC)\b", RegexOptions.IgnoreCase)
             || c.Definition.CalculationType == "Residual / Balancing" && string.IsNullOrWhiteSpace(c.Definition.BaseComponent)))
         {
             if (existingAnnual <= 0) throw new InvalidOperationException("Formula-derived salary uses a CTC target without a proven monthly input. Review an independent salary target; no earned output is annualized.");

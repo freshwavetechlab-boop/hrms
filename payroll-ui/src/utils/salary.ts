@@ -52,7 +52,37 @@ function slabValue(source: string, baseAmount: number) {
   return 0
 }
 
+const grossNeeded = 'Calculating final gross earnings.'
+
 export function calculateSalaryDetails(ctc: number, components: Component[], salaryStructure?: Structure, overrides: Record<string, string | number> = {}, context: SalaryCalculationContext = {}): SalaryCalculationRow[] {
+  const calculate = (gross?: number) => salaryAtGross(ctc, components, salaryStructure, overrides, context, gross)
+  const initial = calculate()
+  if (!initial.some(row => row.error === grossNeeded)) return initial
+
+  const independentGross = roundPayroll(calculateSalaryTotals(initial, 'earned').gross)
+  if (Number.isFinite(independentGross)) {
+    const final = calculate(independentGross)
+    if (roundPayroll(calculateSalaryTotals(final, 'earned').gross) === independentGross) return final
+  }
+  const reconcile = (start: number) => {
+    let guess = start
+    for (let attempt = 0; attempt < 128; attempt++) {
+      const rows = calculate(guess)
+      const gross = roundPayroll(calculateSalaryTotals(rows, 'earned').gross)
+      if (!Number.isFinite(gross)) return { rows, gross }
+      if (gross === guess) return { rows, gross }
+      guess = gross
+    }
+  }
+  const lower = reconcile(0.01)
+  if (lower && !Number.isFinite(lower.gross)) return lower.rows
+  const upper = lower && reconcile(Math.max(100000, lower.gross * 2 + 1))
+  if (upper && !Number.isFinite(upper.gross)) return upper.rows
+  if (lower && upper && lower.gross === upper.gross) return lower.rows
+  return initial.map(row => row.error === grossNeeded ? { ...row, error: 'GROSS depends on its own earnings. Define an independent earnings amount or salary target.' } : row)
+}
+
+function salaryAtGross(ctc: number, components: Component[], salaryStructure: Structure | undefined, overrides: Record<string, string | number>, context: SalaryCalculationContext, gross?: number): SalaryCalculationRow[] {
   const monthlyCtc = roundPayroll(ctc / 12)
   const values: Record<string, string> = {}
   const earnedValues: Record<string, string> = {}
@@ -83,9 +113,10 @@ export function calculateSalaryDetails(ctc: number, components: Component[], sal
   candidates.forEach(visit)
   const evaluate = (text: string, byCode: Record<string, number>) => {
     if (/\bOT_HOURS\b/i.test(text)) return 0
+    if (gross === undefined && /\bGROSS\b/i.test(text)) throw Error(grossNeeded)
     return evaluatePayrollFormula(text, { ...employeeSkillValues(text, context.skillCategory, byCode), ...byCode,
       BIRTHDAY_MONTH_ELIGIBLE: context.birthdayMonthEligible === 1 ? 1 : 0,
-      SHIFT_HOURS: 0, GROSS: monthlyCtc, CTC: monthlyCtc, MONTHLY_CTC: monthlyCtc, ANNUAL_CTC: monthlyCtc * 12, PAYROLL_DAYS: payrollDays, TOTAL_DAYS: payrollDays, WORKING_DAYS: payrollDays, PAYABLE_DAYS: payableDays, PRESENT_DAYS: presentDays, LOP_DAYS: Math.max(0, payrollDays - payableDays) })
+      SHIFT_HOURS: 0, CTC: monthlyCtc, MONTHLY_CTC: monthlyCtc, ANNUAL_CTC: monthlyCtc * 12, PAYROLL_DAYS: payrollDays, TOTAL_DAYS: payrollDays, WORKING_DAYS: payrollDays, PAYABLE_DAYS: payableDays, PRESENT_DAYS: presentDays, LOP_DAYS: Math.max(0, payrollDays - payableDays) })
   }
   const rows: SalaryCalculationRow[] = []
   const categoryCodes = new Set<string>()
@@ -101,6 +132,9 @@ export function calculateSalaryDetails(ctc: number, components: Component[], sal
       return acc
     }, {})
     const earnings = rows.filter(row => ['Earning', 'Reimbursement'].includes(row.component.category))
+    if (gross !== undefined) byCode.GROSS = gross
+    byCode.MONTHLY_CTC = monthlyCtc
+    byCode.CTC = monthlyCtc
     byCode.EARNINGS_BEFORE_THIS = earnings.reduce((sum, row) => sum + row.monthly, 0)
     byCode.FIXED_EARNINGS_BEFORE_THIS = earnings.filter(row => row.component.payType === 'Fixed Pay').reduce((sum, row) => sum + row.monthly, 0)
     byCode.FIXED_EARNINGS = byCode.FIXED_EARNINGS_BEFORE_THIS
@@ -131,7 +165,9 @@ export function calculateSalaryDetails(ctc: number, components: Component[], sal
       monthly = evaluate(source, byCode)
     }
     else if (calcType === 'Residual / Balancing') {
-      monthly = /SUM\s*\(/i.test(source) ? evaluate(source, byCode) : Math.max(0, (byCode[line.baseComponent || component.baseComponent || 'GROSS'] ?? monthlyCtc) - byCode.EARNINGS_BEFORE_THIS)
+      const target = line.baseComponent || component.baseComponent || 'MONTHLY_CTC'
+      if (target.toUpperCase() === 'GROSS' && gross === undefined) throw Error(grossNeeded)
+      monthly = /SUM\s*\(/i.test(source) ? evaluate(source, byCode) : Math.max(0, (byCode[target] ?? monthlyCtc) - byCode.EARNINGS_BEFORE_THIS)
     } else {
       const amount = numberFrom(source || component.value)
       monthly = amount || (hasFormulaSyntax(source) ? evaluate(source, byCode) : 0)

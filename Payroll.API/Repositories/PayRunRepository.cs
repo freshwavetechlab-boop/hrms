@@ -944,11 +944,78 @@ AND NOT EXISTS (
         => BuildEmployeeCore(payRunId, employee, setupJson, payPeriod, totalWorkingDays, presentDays, payableDays,
             adjustments, manualOneTimeEarnings, manualOneTimeDeductions, manualTds, isSkipped, tdsComponentCode, nativeTrace, periodBonus);
 
+    private sealed class GrossNeededException : Exception { }
+
+    private sealed class GrossBasis(decimal? amount)
+    {
+        public decimal? Amount { get; } = amount;
+        public bool Deferred { get; set; }
+        public decimal Required => Amount ?? throw new GrossNeededException();
+    }
+
+    // Most templates finish in the first pass. A formula reading final gross must
+    // reconcile to the very same currency-rounded earnings shown on the payslip.
+    private static T WithGrossEarnings<T>(Func<GrossBasis, T> calculate, Func<T, decimal> earnings,
+        List<PayrollSimulationLine>? trace)
+    {
+        var initialTraceCount = trace?.Count ?? 0;
+        T Run(GrossBasis basis)
+        {
+            if (trace is not null && trace.Count > initialTraceCount)
+                trace.RemoveRange(initialTraceCount, trace.Count - initialTraceCount);
+            return calculate(basis);
+        }
+        try
+        {
+            var first = new GrossBasis(null);
+            var initial = Run(first);
+            if (!first.Deferred) return initial;
+            // When only deductions or benefits read GROSS the earnings are already
+            // known. Evaluate those formulas only at the actual earned amount.
+            var amount = earnings(initial);
+            var final = Run(new GrossBasis(amount));
+            if (earnings(final) == amount) return final;
+        }
+        catch (GrossNeededException) { }
+
+        const string unresolved = "GROSS depends on its own earnings. Define an independent earnings amount or balance Other Allowance against an independently calculated salary target.";
+        decimal Reconcile(decimal guess)
+        {
+            for (var attempt = 0; attempt < 128; attempt++)
+            {
+                var next = earnings(Run(new GrossBasis(guess)));
+                if (next == guess) return guess;
+                guess = next;
+            }
+            throw new InvalidOperationException(unresolved);
+        }
+
+        // Approach from both sides to reject a self-balancing or branching rule
+        // with different salaries, including differences introduced by paisa rounding.
+        var low = Reconcile(0.01m);
+        var high = Reconcile(Math.Max(100000m, low * 2 + 1));
+        if (high != low) throw new InvalidOperationException(unresolved);
+        return Run(new GrossBasis(low));
+    }
+
+    private static decimal StructureGross(IEnumerable<CalculatedPayrollComponent> rows, int days, decimal payable)
+        => rows.Where(row => IsPayableEarningCategory(row.Component.Category)).Sum(row => row.EarnedOverride
+            ?? (row.DailyRate is decimal rate ? decimal.Round(rate * payable, 2)
+                : row.Component.ProRata && days > 0 ? decimal.Round(row.Monthly * payable / days, 2) : row.Monthly));
+
     private static PayRunEmployee BuildEmployeeCore(int payRunId, PayRunSourceEmployee employee, string setupJson, string payPeriod,
         int totalWorkingDays, decimal? presentDays, decimal payableDays, IEnumerable<PayrollAdjustment> adjustments,
         decimal manualOneTimeEarnings, decimal manualOneTimeDeductions, decimal manualTds, bool isSkipped,
-        string tdsComponentCode, List<PayrollSimulationLine>? nativeTrace, PayrollComponent? periodBonus)
+        string tdsComponentCode, List<PayrollSimulationLine>? nativeTrace, PayrollComponent? periodBonus,
+        GrossBasis? grossBasis = null)
     {
+        if (grossBasis is null)
+        {
+            var entries = adjustments as IReadOnlyList<PayrollAdjustment> ?? adjustments.ToList();
+            return WithGrossEarnings(basis => BuildEmployeeCore(payRunId, employee, setupJson, payPeriod, totalWorkingDays,
+                presentDays, payableDays, entries, manualOneTimeEarnings, manualOneTimeDeductions, manualTds, isSkipped,
+                tdsComponentCode, nativeTrace, periodBonus, basis), row => row.GrossPay + row.OneTimeEarnings, nativeTrace);
+        }
         if (employee.LocationParts is { } locationPeriod && locationPeriod.PayPeriod != payPeriod)
             throw new InvalidOperationException("Location attendance allocations belong to another payroll period.");
         if (employee.ReviewedProfessionalTax is { Version: 2 } reviewedPeriod)
@@ -958,7 +1025,7 @@ AND NOT EXISTS (
         var setup = ReadPayrollSetup(setupJson);
         employee.PfExcluded = EmployeePfCoverage.IsExcluded(employee.PersonalJson);
         if (employee.PfExcluded) employee.PfPolicyPeriod = null;
-        var salary = CalculateConfiguredSalary(employee, setup, payPeriod, totalWorkingDays, presentDays, payableDays, nativeTrace);
+        var salary = CalculateConfiguredSalary(employee, setup, payPeriod, totalWorkingDays, presentDays, payableDays, nativeTrace, grossBasis);
         var excludedStatutoryIds = ExcludedStatutoryIds(salary.Select(row => row.Component).ToArray(), employee.PersonalJson);
         var excludedTypes = setup.Components.Where(component => excludedStatutoryIds.Contains(component.Id))
             .Select(component => component.StatutoryType).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -1105,7 +1172,7 @@ AND NOT EXISTS (
         if (!isSkipped && periodBonus is not null)
         {
             var bonusBasis = salary.Where(row => row.Component.Id != setup.StatutoryBonusId).ToArray();
-            var (bonusAmount, basicAmount, basis) = CalculatePeriodBonus(periodBonus, employee, bonusBasis, adjustmentRows, totalWorkingDays, presentDays, payableDays, factor);
+            var (bonusAmount, basicAmount, basis) = CalculatePeriodBonus(periodBonus, employee, bonusBasis, adjustmentRows, totalWorkingDays, presentDays, payableDays, factor, grossBasis);
             if (bonusAmount > 0)
             {
                 oneTimeEarnings += bonusAmount;
@@ -1187,8 +1254,11 @@ AND NOT EXISTS (
         };
     }
 
-    private static List<CalculatedPayrollComponent> CalculateConfiguredSalary(PayRunSourceEmployee employee, PayrollSetupData setup, string payPeriod, int payrollDays, decimal? presentDays, decimal payableDays, List<PayrollSimulationLine>? trace = null)
+    private static List<CalculatedPayrollComponent> CalculateConfiguredSalary(PayRunSourceEmployee employee, PayrollSetupData setup, string payPeriod, int payrollDays, decimal? presentDays, decimal payableDays, List<PayrollSimulationLine>? trace = null, GrossBasis? grossBasis = null)
     {
+        if (grossBasis is null)
+            return WithGrossEarnings(basis => CalculateConfiguredSalary(employee, setup, payPeriod, payrollDays,
+                presentDays, payableDays, trace, basis), rows => StructureGross(rows, payrollDays, payableDays), trace);
         if (OvertimeIssue(employee, setup, employee.Overtime) is { } overtimeIssue)
             throw new InvalidOperationException(overtimeIssue);
         ValidateTemplatePolicyLocations(employee);
@@ -1199,7 +1269,7 @@ AND NOT EXISTS (
         if (!presentDays.HasValue) ValidatePayableOnlyCalculation(employee, setup, payrollDays, payableDays);
         ValidateSourcePayableTemplate(employee, setup);
         if (employee.LocationParts is not null)
-            return CalculateLocationPartSalary(employee, setup, payrollDays, presentDays!.Value, payableDays, trace);
+            return CalculateLocationPartSalary(employee, setup, payrollDays, presentDays!.Value, payableDays, trace, grossBasis);
         if (employee.LocationFormulas.Count > 0) setup = ManagedFormulaSetup(setup, employee.SalaryStructureId, employee.LocationFormulas, employee.PfExcluded);
         var salaryJson = employee.SalaryComponents.Count > 0 ? new Dictionary<string, decimal>(employee.SalaryComponents, StringComparer.OrdinalIgnoreCase) : JsonSerializer.Deserialize<Dictionary<string, decimal>>(employee.SalaryJson, new JsonSerializerOptions { NumberHandling = JsonNumberHandling.AllowReadingFromString }) ?? [];
         if (employee.ReviewedProfessionalTax is not null && (employee.LocationParts is not null || string.IsNullOrWhiteSpace(employee.SalaryStructureId)))
@@ -1255,7 +1325,7 @@ AND NOT EXISTS (
             else CalculateStructureLines(setup.Components, structure, monthlyTarget, 30, 30, 30, employee.PfPolicyPeriod,
                 storedAmounts: salaryJson, inferredOverrides: overrides, namedInputs: employee.NamedInputs,
                 employeeCategory: employee.PayrollSkillCategory, excludePf: employee.PfExcluded, statutoryBonusId: setup.StatutoryBonusId, excludedStatutoryIds: excludedStatutoryIds,
-                esicPolicy: setup.Esic, esicCoveredEarlier: employee.EsicCoveredEarlier, deferEsicToMonthly: employee.DeferEsicToMonthly, overtime: employee.Overtime, birthday: birthday);
+                esicPolicy: setup.Esic, esicCoveredEarlier: employee.EsicCoveredEarlier, deferEsicToMonthly: employee.DeferEsicToMonthly, overtime: employee.Overtime, birthday: birthday, grossBasis: grossBasis);
             // Unknown presence has been explicitly proved irrelevant to every
             // effective expression above. This unused arithmetic operand is not
             // stored, exposed, or permitted to resolve a PRESENT_DAYS formula.
@@ -1266,7 +1336,7 @@ AND NOT EXISTS (
                 reviewedSourceZeroCodes: employee.ReviewedProfessionalTax is { Version: 2, SourceZeroStatutoryColumns: { } zeros } ? zeros.Keys.ToHashSet(StringComparer.Ordinal) : null, locationOperands: employee.LocationOperands,
                 locationFormulaIds: employee.LocationFormulas.Keys.ToHashSet(StringComparer.Ordinal), hardship: hardship,
                 employeeCategory: employee.PayrollSkillCategory, excludePf: employee.PfExcluded, statutoryBonusId: setup.StatutoryBonusId, excludedStatutoryIds: excludedStatutoryIds,
-                esicPolicy: setup.Esic, esicCoveredEarlier: employee.EsicCoveredEarlier, deferEsicToMonthly: employee.DeferEsicToMonthly, overtime: employee.Overtime, birthday: birthday);
+                esicPolicy: setup.Esic, esicCoveredEarlier: employee.EsicCoveredEarlier, deferEsicToMonthly: employee.DeferEsicToMonthly, overtime: employee.Overtime, birthday: birthday, grossBasis: grossBasis);
         }
         if (employee.PfPolicyPeriod is not null)
             throw new InvalidOperationException("The published PF policy requires its salary template and a positive monthly salary base.");
@@ -1366,8 +1436,15 @@ AND NOT EXISTS (
         || category == "Benefit" && (code is "EPF_ER" or "PF_ER");
 
     private static List<CalculatedPayrollComponent> CalculateStructureLines(List<PayrollComponent> components, SalaryStructureSetup structure, decimal monthlyTarget, int payrollDays, decimal presentDays, decimal payableDays, PfPolicyPeriod? pfPeriod = null, Dictionary<string, decimal>? overrides = null, Dictionary<string, decimal>? storedAmounts = null, Dictionary<string, decimal>? inferredOverrides = null, List<PayrollSimulationLine>? trace = null, bool reviewedExtraDutyUnits = false, decimal? reviewedProfessionalTax = null, NamedFormulaInputContext? namedInputs = null, IReadOnlySet<string>? reviewedSourceZeroCodes = null, IReadOnlyDictionary<string, decimal>? locationOperands = null, IReadOnlySet<string>? locationFormulaIds = null, HardshipRateSplit? hardship = null, string? employeeCategory = null, bool excludePf = false, string? statutoryBonusId = null, IReadOnlySet<string>? excludedStatutoryIds = null,
-        EsicPolicy? esicPolicy = null, bool esicCoveredEarlier = false, bool deferEsicToMonthly = false, PayrollOvertime? overtime = null, decimal birthday = 0)
+        EsicPolicy? esicPolicy = null, bool esicCoveredEarlier = false, bool deferEsicToMonthly = false, PayrollOvertime? overtime = null, decimal birthday = 0,
+        GrossBasis? grossBasis = null)
     {
+        if (grossBasis is null)
+            return WithGrossEarnings(basis => CalculateStructureLines(components, structure, monthlyTarget, payrollDays,
+                presentDays, payableDays, pfPeriod, overrides, storedAmounts, inferredOverrides, trace, reviewedExtraDutyUnits,
+                reviewedProfessionalTax, namedInputs, reviewedSourceZeroCodes, locationOperands, locationFormulaIds, hardship,
+                employeeCategory, excludePf, statutoryBonusId, excludedStatutoryIds, esicPolicy, esicCoveredEarlier,
+                deferEsicToMonthly, overtime, birthday, basis), rows => StructureGross(rows, payrollDays, payableDays), trace);
         if (hardship is not null && !UsesHardshipFormula(components, structure)) hardship = null;
         if (excludePf) pfPeriod = null;
         var mappedPfIds = pfPeriod?.Versions.SelectMany(version => version.Contributions).Select(rule => rule.ComponentId).ToHashSet(StringComparer.Ordinal);
@@ -1419,6 +1496,8 @@ AND NOT EXISTS (
 
         // Recompute employee and period formulas, including their dependents, even in legacy salary maps.
         var dynamicLines = new HashSet<string>(StringComparer.Ordinal);
+        var grossDependents = new HashSet<string>(StringComparer.Ordinal);
+        var priorGrossEarning = false;
         var sorted = new List<SalaryStructureLine>();
         var visiting = new HashSet<string>();
         var visited = new HashSet<string>();
@@ -1441,7 +1520,7 @@ AND NOT EXISTS (
             {
                 var formula = EffectiveFormula(line, component);
                 var references = normalizedType == "Residual / Balancing" && !formula.Contains("SUM", StringComparison.OrdinalIgnoreCase)
-                    ? new[] { FirstText(line.BaseComponent, component.BaseComponent, "GROSS").ToUpperInvariant() } : FormulaReferences(formula);
+                    ? new[] { FirstText(line.BaseComponent, component.BaseComponent, "MONTHLY_CTC").ToUpperInvariant() } : FormulaReferences(formula);
                 foreach (var token in references)
                 {
                     if (EmployeeSkillFormula.IsToken(token) && !componentById.Values.Any(c => c.Code.Equals(token, StringComparison.OrdinalIgnoreCase)) && namedInputs?.Values.ContainsKey(token) != true)
@@ -1450,6 +1529,12 @@ AND NOT EXISTS (
                         dynamicLines.Add(component.Id);
                         continue;
                     }
+                    if (token == "GROSS")
+                    {
+                        if (grossBasis.Amount is decimal gross) values["GROSS"] = gross;
+                        grossDependents.Add(component.Id);
+                        dynamicLines.Add(component.Id);
+                    }
                     if (token == PayrollValueCatalogue.BirthdayMonth) dynamicLines.Add(component.Id);
                     if (KnownFormulaTokens.Contains(token) || token == "GROSS_EARNED" || namedInputs?.Values.ContainsKey(token)==true || locationOperands?.ContainsKey(token)==true) continue;
                     var dependency = orderedLines.FirstOrDefault(other => other.component!.Code.Equals(token, StringComparison.OrdinalIgnoreCase) || other.component.Id == token)
@@ -1457,13 +1542,28 @@ AND NOT EXISTS (
                     if (dependency is null) throw new InvalidOperationException($"{component.Code}: reference {token} is not in this salary template.");
                     Visit(dependency.line);
                     if (dynamicLines.Contains(dependency.component!.Id)) dynamicLines.Add(component.Id);
+                    if (grossDependents.Contains(dependency.component.Id)) grossDependents.Add(component.Id);
                 }
             }
+            // A balance or prior-earnings total also depends on every earlier earning.
+            if (priorGrossEarning && (normalizedType is "Residual / Balancing" or "Slab Based"
+                || normalizedType == "Formula" && Regex.IsMatch(EffectiveFormula(line, component),
+                    @"\b(?:GROSS_EARNED|EARNINGS_BEFORE_THIS|(?:FIXED|MONTHLY|EARNED)_EARNINGS(?:_BEFORE_THIS)?)\b|SUM\s*\(\s*(?:FIXED\s+)?EARNINGS\b", RegexOptions.IgnoreCase)))
+            {
+                dynamicLines.Add(component.Id);
+                grossDependents.Add(component.Id);
+            }
+            priorGrossEarning |= grossDependents.Contains(component.Id) && IsPayableEarningCategory(component.Category);
             visiting.Remove(line.ComponentId);
             visited.Add(line.ComponentId);
             sorted.Add(line);
         }
         foreach (var item in orderedLines) Visit(item.line);
+        if (grossBasis.Amount is null && grossDependents.Count > 0)
+        {
+            if (grossDependents.Any(id => IsPayableEarningCategory(componentById[id].Category))) throw new GrossNeededException();
+            grossBasis.Deferred = true;
+        }
 
         foreach (var line in sorted)
         {
@@ -1478,7 +1578,7 @@ AND NOT EXISTS (
             var excludedStatutoryLine = excludedStatutoryIds?.Contains(component.Id) == true;
             var policyEsic = esicPolicy is { Enabled: true } && IsEsicContribution(component);
             var overtimeLine = component.Category == "Earning" && UsesOvertimeHours(EffectiveFormula(line, component));
-            var forceZero = pfExcludedLine || runBonus || excludedStatutoryLine || overtimeLine && overtime is not { Hours: > 0 }
+            var forceZero = grossBasis.Amount is null && grossDependents.Contains(component.Id) || pfExcludedLine || runBonus || excludedStatutoryLine || overtimeLine && overtime is not { Hours: > 0 }
                 || policyEsic && (deferEsicToMonthly || reviewedSourceZeroCodes?.Contains(component.Code) == true);
             var calculationType = forceZero ? "Fixed Amount" : policyEsic ? "Formula" : FirstText(line.CalculationType, component.CalculationType);
             var formula = forceZero ? "0" : policyEsic ? esicRule!.Formula(component) : EffectiveFormula(line, component);
@@ -1634,7 +1734,7 @@ AND NOT EXISTS (
     {
         if (!string.IsNullOrWhiteSpace(source) && source.Contains("SUM", StringComparison.OrdinalIgnoreCase))
             return Math.Max(0, EvaluateFormula(source, monthlyTarget, payrollDays, presentDays, payableDays, values));
-        var targetKey = FirstText(component.BaseComponent, "GROSS");
+        var targetKey = FirstText(component.BaseComponent, "MONTHLY_CTC");
         var resolved = PayrollValueCatalogue.Resolve(monthlyTarget, payrollDays, presentDays, payableDays, values);
         if (!resolved.TryGetValue(targetKey, out var target)) throw new InvalidOperationException($"{component.Code}: balance target {targetKey} is missing. Include its component in the template.");
         var used = values.GetValueOrDefault("EARNINGS_BEFORE_THIS");

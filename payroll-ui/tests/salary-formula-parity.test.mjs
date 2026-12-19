@@ -196,3 +196,18 @@ test('a valid source conditional does not create false ESIC and dependent-value 
   assert.equal(rows[2].monthly, 68.5)
   assert.ok(rows.every(row => !row.error))
 })
+
+test('GROSS uses payable earnings, including a gross-percentage earning, without a CTC target', () => {
+  const components = [
+    { id: '1', code: 'FEE', category: 'Deduction', calculationType: 'Formula', value: 'GROSS*10%', active: true },
+    { id: '2', code: 'BASIC', category: 'Earning', calculationType: 'Formula', value: 'GROSS*50%', active: true },
+    { id: '3', code: 'ALLOWANCE', category: 'Earning', calculationType: 'Fixed Amount', value: '20000', active: true, proRata: true },
+  ]
+  const template = { lines: components.map(({ id }) => ({ componentId: id })) }
+  const rows = calculateSalaryDetails(0, components, template, {}, { payrollDays: 30, payableDays: 15 })
+  assert.equal(calculateSalaryTotals(rows, 'earned').gross, 20000)
+  assert.equal(rows.find(row => row.component.code === 'BASIC').earned, 10000)
+  assert.equal(rows.find(row => row.component.code === 'FEE').earned, 2000)
+  Object.assign(components[2], { calculationType: 'Formula', value: 'GROSS-BASIC', proRata: false })
+  assert.ok(calculateSalaryDetails(0, components, template).some(row => row.error?.includes('independent')))
+})

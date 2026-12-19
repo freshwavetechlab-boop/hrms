@@ -94,9 +94,8 @@ test('direct canonical employee uploads exclude only footer rows before both pre
     rows: [['SYN0001', 'Synthetic existing', '0'], ['', 'TOTAL', '1000'], ['', 'Total Kumar', '0']] }
   const before = structuredClone(sheet)
   const importNorm = declaration('importNorm', {})
-  const previewCell = declaration('previewCell', { importNorm })
   const parse = declaration('parseEmployeePreviewData', { parseImportPreviewSheets: async () => [sheet], stripEmployeeCalculatedColumns: value => value,
-    filterEmployeeSummaryRows: mapping.filterEmployeeSummaryRows, employeeClientIdFromSheets: () => 7, importNorm, previewCell,
+    filterEmployeeSummaryRows: mapping.filterEmployeeSummaryRows, employeeClientIdFromSheets: () => 7, importNorm, employeeCodeColumn: hints.employeeCodeColumn,
     normalizeEmployeeSalaryAmount: ctc.normalizeEmployeeSalaryAmount, validateEmployeePreviewSheet: () => [] })
   const result = await parse(new File(['synthetic'], 'canonical.xlsx'), 'upsert')
   assert.deepEqual(result.rows.map(row => row[1]), ['Synthetic existing', 'Total Kumar'])

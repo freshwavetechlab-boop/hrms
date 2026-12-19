@@ -96,7 +96,7 @@ public sealed partial class PayRunRepository
     }
 
     private static List<CalculatedPayrollComponent> CalculateLocationPartSalary(PayRunSourceEmployee employee, PayrollSetupData setup,
-        int payrollDays, decimal presentDays, decimal payableDays, List<PayrollSimulationLine>? trace)
+        int payrollDays, decimal presentDays, decimal payableDays, List<PayrollSimulationLine>? trace, GrossBasis grossBasis)
     {
         var period=employee.LocationParts!;
         if (employee.Overtime is { Hours: > 0 } && period.Parts.Count > 1)
@@ -144,8 +144,8 @@ public sealed partial class PayRunRepository
             if (period.ManagedRules && employee.PfPolicyPeriod?.Versions.Any(v => v.Contributions.Any(c => part.ComponentScopes.GetValueOrDefault(c.ComponentId) != "Monthly")) == true)
                 throw new InvalidOperationException("Published PF contributions must use Monthly scope and the combined employee base, never one contribution per location.");
             var partTrace=new List<PayrollSimulationLine>();
-            var salary=CalculateConfiguredSalary(LocationPartEmployee(employee,part,deferEsic:true),effectiveSetup,period.PayPeriod,part.PayrollDays,part.PresentDays,part.PayableDays,partTrace);
-            var projection=CalculateConfiguredSalary(LocationPartEmployee(employee,part,projection:true,deferEsic:true),effectiveSetup,period.PayPeriod,part.PayrollDays,part.PayrollDays,part.PayrollDays);
+            var salary=CalculateConfiguredSalary(LocationPartEmployee(employee,part,deferEsic:true),effectiveSetup,period.PayPeriod,part.PayrollDays,part.PresentDays,part.PayableDays,partTrace,grossBasis);
+            var projection=CalculateConfiguredSalary(LocationPartEmployee(employee,part,projection:true,deferEsic:true),effectiveSetup,period.PayPeriod,part.PayrollDays,part.PayrollDays,part.PayrollDays,grossBasis:grossBasis);
             foreach(var line in salary)
             {
                 var formula=line.Component.Formula;
@@ -328,11 +328,12 @@ public sealed partial class PayRunRepository
                     else if(bases.Any(value=>!value.HasValue)||bases.Distinct().Count()!=1)
                         throw new InvalidOperationException($"{component.Code}: raw monthly base {token} differs across location assignments. Use an explicitly reviewed aggregate earned-base formula; a projection reference does not choose a statutory base.");
                 }
-                if(new[]{"CTC","ANNUAL_CTC","MONTHLY_CTC","GROSS","MONTHLY_GROSS","EARNINGS_BEFORE_THIS","FIXED_EARNINGS_BEFORE_THIS","FIXED_EARNINGS"}.Contains(token,StringComparer.OrdinalIgnoreCase)
+                if(new[]{"CTC","ANNUAL_CTC","MONTHLY_CTC","MONTHLY_GROSS","EARNINGS_BEFORE_THIS","FIXED_EARNINGS_BEFORE_THIS","FIXED_EARNINGS"}.Contains(token,StringComparer.OrdinalIgnoreCase)
                     &&calculated.Select(item=>JsonSerializer.Serialize(new{item.Part.AnnualCtc,Monthly=item.Projection.Where(line=>IsPayableEarningCategory(line.Component.Category)).Sum(line=>line.Monthly)})).Distinct().Count()!=1)
                     throw new InvalidOperationException($"{component.Code}: monthly target/sum inputs differ across location assignments. Review an aggregate earned-base rule.");
             }
             var earnings=results.Values.Where(line=>IsPayableEarningCategory(line.Component.Category)).ToArray();
+            if (grossBasis.Amount is decimal gross) values["GROSS"] = gross;
             values["GROSS_EARNED"]=earnings.Sum(line=>line.EarnedOverride!.Value);
             values["EARNINGS_BEFORE_THIS"]=earnings.Sum(line=>line.Monthly);
             values["FIXED_EARNINGS_BEFORE_THIS"]=earnings.Where(line=>line.Component.PayType=="Fixed Pay").Sum(line=>line.Monthly);

@@ -322,7 +322,8 @@ function ReviewRow(p: ReviewRowProps) {
   const canConfirm = Boolean(duplicate) || !conflict || (resolvable && matched)
   const confirmAction: DecisionAction = p.operation === 'insert' && probable ? 'insert' : matched ? 'update' : 'insert'
   const confirmLabel = duplicate ? 'Keep this row · skip other duplicates' : confirmAction === 'update' ? 'Use selected employee - Update' : probable ? 'Keep as separate new employee' : 'Confirm new employee'
-  const reasons = Array.from(new Set([...cleanStrings(row.matchReasons), ...cleanStrings(row.blockingReasons)]))
+  const blockingReasons = Array.from(new Set(cleanStrings(row.blockingReasons)))
+  const matchReasons = Array.from(new Set(cleanStrings(row.matchReasons))).filter(reason => !blockingReasons.includes(reason))
   const changes = changesFor(row, targetId)
   return <article
     className={`employee-import-review-row${conflict ? ' conflict' : probable ? ' probable' : ' matched'}${p.selected ? ' selected' : ''}`}
@@ -336,17 +337,25 @@ function ReviewRow(p: ReviewRowProps) {
       <Checkbox data-testid="employee-import-row-select" checked={p.selected} onChange={event => p.onSelected(event.target.checked)} aria-label={`Select review row ${row.rowNumber}`} />
       <div>
         <span>ROW {row.rowNumber} / {row.sheet || 'Employees'}</span>
-        <h4>{row.proposedEmployeeCode || 'Employee code will be generated'}</h4>
+        <h4>{row.proposedEmployeeCode || (conflict ? 'No employee code' : 'Employee code will be generated')}</h4>
         {matched && <p>Target employee: <b>{target?.employeeName || row.matchedEmployeeName || target?.employeeCode || row.matchedEmployeeCode || `Employee #${targetId}`}</b></p>}
       </div>
       <Tag color={conflict ? 'red' : probable ? 'gold' : 'green'} icon={conflict ? <StopOutlined /> : probable ? <ExclamationCircleOutlined /> : <CheckCircleOutlined />}>{statusLabel(row)}</Tag>
     </header>
 
-    {!!reasons.length && <div className="employee-import-match-reasons">{reasons.map(reason => <Tag key={reason}>{reason}</Tag>)}</div>}
+    {conflict && !duplicate && <Alert
+      type="error"
+      showIcon
+      data-testid="employee-import-row-conflict"
+      message={resolvable ? `Choose the correct employee for row ${row.rowNumber}` : `Row ${row.rowNumber} needs correction`}
+      description={blockingReasons.length
+        ? <ul className="employee-import-conflict-reasons">{blockingReasons.map(reason => <li key={reason}>{reason}</li>)}</ul>
+        : 'Check the employee matches below.'}
+    />}
+    {!!matchReasons.length && <div className="employee-import-match-reasons">{matchReasons.map(reason => <Tag key={reason}>{reason}</Tag>)}</div>}
     {!!identityEvidence(row).length && <IdentityEvidence evidence={identityEvidence(row)} selectedTargetId={targetId} />}
 
     {duplicate && <Alert type={p.decision === 'update' ? 'success' : 'warning'} showIcon message={p.decision === 'update' ? `Row ${row.rowNumber} will be kept for ${duplicate.employeeName || duplicate.employeeCode}` : p.decision === 'skip' ? `Row ${row.rowNumber} will be skipped` : `Duplicate upload row for ${duplicate.employeeName || duplicate.employeeCode}`} description={`${duplicate.employeeCode} appears in rows ${duplicate.rows.map(member => member.rowNumber).join(', ')}. Use the row selector above to keep exactly one.`} />}
-    {conflict && !duplicate && !resolvable && <Alert type="error" showIcon message="Conflicting identity - this row cannot be resolved here" description="The identifiers cannot be safely assigned to one employee. This row can only be skipped." />}
     {resolvable && <CandidatePicker row={row} candidates={candidates} selectedTargetId={p.targetEmployeeId} onTarget={p.onTarget} />}
     {!conflict && (probable || isIdentifierMatch(row)) && !matched && <Alert type="warning" showIcon message="Select or correct the existing employee" description="This possible duplicate cannot update until one employee target is known." />}
 
@@ -363,7 +372,7 @@ function ReviewRow(p: ReviewRowProps) {
     </div>}
 
     <footer>
-      <div><b>Row decision</b><span>{duplicate ? 'Keep this source row or skip it. Other rows for this employee cannot be imported together.' : conflict && !resolvable ? 'Unresolvable conflicts must be skipped.' : conflict && !matched ? 'Choose exactly one target employee first.' : matched ? 'Confirm the target and all critical field choices, or skip.' : 'Confirm the new employee or skip.'}</span></div>
+      <div><b>Row decision</b><span>{duplicate ? 'Keep this source row or skip it. Other rows for this employee cannot be imported together.' : conflict && !resolvable ? 'Correct this row in Excel and upload it again, or skip it for this import.' : conflict && !matched ? 'Choose exactly one target employee first.' : matched ? 'Confirm the target and all critical field choices, or skip.' : 'Confirm the new employee or skip.'}</span></div>
       <Space wrap>
         {canConfirm && <Button data-testid="employee-import-decision-confirm" type={p.decision === confirmAction ? 'primary' : 'default'} disabled={conflict && !matched} onClick={() => p.onChoose(confirmAction)}>{confirmLabel}</Button>}
         <Button data-testid="employee-import-decision-skip" danger={p.decision !== 'skip'} type={p.decision === 'skip' ? 'primary' : 'default'} onClick={() => p.onChoose('skip')}>Skip this row</Button>
@@ -598,7 +607,7 @@ function isExisting(row: EmployeeImportReviewRow) {
 
 function statusLabel(row: EmployeeImportReviewRow) {
   if (duplicateGroup(row)) return 'Duplicate upload row'
-  if (isConflict(row)) return canResolve(row) ? 'Choose employee' : 'Blocked conflict'
+  if (isConflict(row)) return canResolve(row) ? 'Choose employee' : 'Blocked'
   if (isProbable(row)) return 'Probable duplicate'
   if (isExisting(row)) return 'Existing employee'
   return 'Sensitive change'

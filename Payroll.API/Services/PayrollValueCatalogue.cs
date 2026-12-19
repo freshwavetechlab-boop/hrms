@@ -11,7 +11,7 @@ public static class PayrollValueCatalogue
         new("CTC", "Monthly CTC target, not actual gross pay.", "Annual CTC / 12", "Amount", "300000 / 12 = 25000", "Annual salary or template target"),
         new("MONTHLY_CTC", "Same monthly target as CTC.", "Annual CTC / 12", "Amount", "300000 / 12 = 25000", "Annual salary or template target"),
         new("ANNUAL_CTC", "Annual salary target.", "Employee salary / template", "Amount", "300000 per year", "Annual salary or template target"),
-        new("GROSS", "Legacy alias of monthly CTC; NOT actual gross. Prefer MONTHLY_CTC.", "Annual CTC / 12", "Amount", "300000 / 12 = 25000", "Annual salary or template target", true),
+        new("GROSS", "Total gross earnings for the selected payroll period.", "Payable earnings and reimbursements including period earnings", "Amount", "20000 earnings + 1000 allowance = 21000", "Payroll calculation"),
         new("PAYROLL_DAYS", "Denominator days for the employee's payroll period.", "Attendance policy / pay period", "Days", "30", "Required payroll input"),
         new("TOTAL_DAYS", "Alias of PAYROLL_DAYS.", "Attendance policy / pay period", "Days", "30", "Required payroll input"),
         new("WORKING_DAYS", "Legacy alias of PAYROLL_DAYS; does not independently exclude weekends.", "Attendance policy / pay period", "Days", "30, even with fewer calendar working days", "Required payroll input", true),
@@ -32,7 +32,7 @@ public static class PayrollValueCatalogue
 
     public static Dictionary<string, decimal> Resolve(decimal monthly, int period, decimal present, decimal payable, Dictionary<string, decimal> calculated) => new(calculated, StringComparer.OrdinalIgnoreCase)
     {
-        ["CTC"] = monthly, ["GROSS"] = monthly, ["MONTHLY_CTC"] = monthly, ["ANNUAL_CTC"] = monthly * 12,
+        ["CTC"] = monthly, ["MONTHLY_CTC"] = monthly, ["ANNUAL_CTC"] = monthly * 12,
         ["PAYROLL_DAYS"] = period, ["TOTAL_DAYS"] = period, ["WORKING_DAYS"] = period,
         ["PRESENT_DAYS"] = present, ["PAYABLE_DAYS"] = payable, ["LOP_DAYS"] = Math.Max(0, period - payable),
         ["OT_HOURS"] = calculated.GetValueOrDefault("OT_HOURS"), ["SHIFT_HOURS"] = calculated.GetValueOrDefault("SHIFT_HOURS"),

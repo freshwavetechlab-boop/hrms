@@ -42,10 +42,15 @@ function drawer(rows, extras = {}) {
     if (Array.isArray(node)) return node.map(item => find(matches, item)).find(Boolean)
     if (!node?.props) return
     if (matches(node.props)) return node.props
+    if (node.props.row && typeof node.type === 'function') return find(matches, node.type(node.props))
     return find(matches, node.props.children ?? []) || find(matches, node.props.title ?? []) || find(matches, node.props.footer ?? [])
   }
   return { render, control: id => find(p => p['data-testid'] === `employee-import-${id}`, tree),
     row: number => find(p => p.row?.rowNumber === number, tree), result: () => submitted,
+    rowAlert: number => {
+      const card = find(p => p['data-row-number'] === number, tree)
+      return find(p => p['data-testid'] === 'employee-import-row-conflict', card?.children)
+    },
     text: () => {
       const read = node => {
         if (Array.isArray(node)) return node.map(read).join(' ')
@@ -63,6 +68,32 @@ function matched(id, field = 'salaryInput:12') {
     changes, matchStatus: 'MatchedByEmployeeCode', candidateEmployees: [{ employeeId: id, employeeCode: code, changes }],
     identityEvidence: [{ field: 'employeeCode', uploadedValue: code, candidates: [{ employeeId: id, employeeCode: code }] }] }
 }
+
+test('each import card shows its actual validation reasons in the red alert', () => {
+  const cases = [
+    ['Aadhaar belongs to employee SYN001, not SYN002.', 'PAN is also supplied on workbook row(s) 12.'],
+    ['Mobile belongs to employee SYN003, not SYN004.'],
+    ['Work email belongs to employee SYN005, not SYN006.'],
+    ['Bank Account is also supplied on workbook row(s) 13.'],
+    ['Annual CTC must be a positive number.']
+  ]
+  const rows = cases.map((blockingReasons, i) => ({
+    ...matched(i + 2),
+    matchStatus: i === 1 ? 'IdentityConflict' : 'Blocked',
+    canResolveConflict: i === 1,
+    blockingReasons
+  }))
+  const review = drawer(rows, { operation: 'upsert', mappedSalaryImport: false })
+  for (const [i, reasons] of cases.entries()) {
+    const rowNumber = i + 2
+    const alert = review.rowAlert(rowNumber)
+    assert.equal(alert.type, 'error')
+    assert.match(alert.message, new RegExp(`row ${rowNumber}`, 'i'))
+    assert.deepEqual(alert.description.props.children.map(item => item.props.children), reasons)
+  }
+  assert.equal(review.row(2).decision, 'skip')
+  assert.equal(review.row(3).decision, undefined)
+})
 
 test('Select all shows full, partial and empty selection and toggles the actual salary rows', () => {
   const rows = [matched(2), matched(3)], d = drawer(rows)
@@ -244,7 +275,8 @@ test('bulk and row-level actions cannot retain both duplicate rows or accept the
   assert.equal(blocked.control('duplicate-keep-7'), undefined)
   assert.equal(blocked.row(7).decision, 'skip')
   assert.equal(blocked.row(8).decision, 'skip')
-  assert.match(blocked.text(), /Conflicting identity/)
+  assert.match(blocked.text(), /Row 7 needs correction/)
+  assert.equal(blocked.rowAlert(8).description.props.children[0].props.children, 'Foreign PAN owner')
 })
 
 test('retained duplicate reviews later salary and custom changes from the authoritative row even when candidate changes differ', () => {

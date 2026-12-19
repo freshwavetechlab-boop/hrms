@@ -188,18 +188,63 @@ public class PayrollSimulationTests
     }
     [Fact] public void CatalogueOnlyAdvertisesImplementedSystemInputs()
     {
-        var values = PayrollValueCatalogue.Resolve(25000, 30, 20, 22.5m, new() { ["EARNINGS_BEFORE_THIS"] = 18000, ["FIXED_EARNINGS_BEFORE_THIS"] = 18000, ["FIXED_EARNINGS"] = 18000, ["GROSS_EARNED"] = 13500 });
+        var values = PayrollValueCatalogue.Resolve(25000, 30, 20, 22.5m, new() { ["EARNINGS_BEFORE_THIS"] = 18000, ["FIXED_EARNINGS_BEFORE_THIS"] = 18000, ["FIXED_EARNINGS"] = 18000, ["GROSS"] = 14000, ["GROSS_EARNED"] = 13500 });
         Assert.All(PayrollValueCatalogue.SystemValues, value => Assert.True(values.ContainsKey(value.Token), value.Token));
         Assert.DoesNotContain("OVERTIME_HOURS", values.Keys);
-        Assert.Equal(25000, values["GROSS"]); Assert.Equal(13500, values["EARNED_EARNINGS_BEFORE_THIS"]);
+        Assert.Equal(25000, values["MONTHLY_CTC"]); Assert.Equal(14000, values["GROSS"]); Assert.Equal(13500, values["EARNED_EARNINGS_BEFORE_THIS"]);
     }
     [Fact] public void CatalogueMarksMissingDependenciesAndExcludesSelfAndInactive()
     {
         var result = PayrollValueCatalogue.Build(new([new("1", "WAGES", "Wages", true), new("2", "PF", "PF", true), new("3", "OLD", "Old", false)], [], "2"));
         Assert.Contains(result, x => x.Token == "WAGES_EARNED" && x.Availability.StartsWith("Missing"));
         Assert.DoesNotContain(result, x => x.Token.StartsWith("PF") || x.Token.StartsWith("OLD"));
-        Assert.Contains(result, x => x.Token == "GROSS" && x.Legacy);
+        Assert.Contains(result, x => x.Token == "GROSS" && !x.Legacy);
     }
+    [Fact]
+    public void ZeroTemplateInputsRecalculateAllComponentCategoriesInThePreview()
+    {
+        var input = Wage("0") with { CalculationType = "Formula", Formula = "0", ProRata = false };
+        var request = Request(input, input with { Id = "2", Code = "RECOVERY", Category = "Deduction" },
+            input with { Id = "3", Code = "COST", Category = "Benefit" },
+            input with { Id = "4", Code = "RATE_INPUT", Category = "Correction" },
+            input with { Id = "5", Code = "ALLOWANCE", Formula = "RATE_INPUT * 2" });
+        request.AmountOverrides = new() { ["1"] = 1000m, ["2"] = 100m, ["3"] = 200m, ["4"] = 50m };
+        var result = PayRunRepository.SimulateTemplate(request);
+        Assert.True(result.Complete, string.Join(" | ", result.Issues.Select(i => i.Message)));
+        Assert.Equal(1100, result.Gross);
+        Assert.Equal(100, result.Deductions);
+        Assert.Equal(200, result.Benefits);
+        Assert.Equal(1000, result.Net);
+    }
+
+    [Fact]
+    public void GrossReadsFinalPayableEarningsRegardlessOfOrderOrCtc()
+    {
+        var request = Request(Wage("30000"), Deduction("GROSS * 10%"),
+            Wage("1500") with { Id = "3", Code = "PHONE", Category = "Reimbursement", ProRata = false });
+        request.AnnualCtc = null;
+        request.PayableDays = request.PresentDays = 15;
+        var result = PayRunRepository.SimulateTemplate(request);
+        Assert.True(result.Complete, string.Join(" | ", result.Issues.Select(i => i.Message)));
+        Assert.Equal(16500, result.Gross);
+        Assert.Equal(result.Gross, result.Lines.Single(l => l.Code == "EPF").Inputs["GROSS"]);
+        Assert.Equal(1650, result.Deductions);
+    }
+
+    [Fact]
+    public void GrossPercentageEarningReconcilesAndSelfBalancingGrossIsRejected()
+    {
+        var basic = Wage() with { Code = "BASIC", CalculationType = "Formula", Formula = "GROSS * 50%", ProRata = false };
+        var allowance = Wage("10000") with { Id = "3", Code = "ALLOWANCE", ProRata = false };
+        var request = Request(basic, allowance);
+        var result = PayRunRepository.SimulateTemplate(request);
+        Assert.True(result.Complete, string.Join(" | ", result.Issues.Select(i => i.Message)));
+        Assert.Equal(20000, result.Gross);
+        Assert.Equal(10000, result.Lines.Single(l => l.Code == "BASIC").Earned);
+        request = Request(basic, allowance with { CalculationType = "Formula", Formula = "GROSS - BASIC" });
+        Assert.Contains(PayRunRepository.SimulateTemplate(request).Issues, error => error.Message.Contains("independent"));
+    }
+
     [Fact] public void ServerSimulationShowsResolvedValuesAndActualRounding()
     {
         var result = PayRunRepository.SimulateTemplate(Request(Wage(), Deduction()));
