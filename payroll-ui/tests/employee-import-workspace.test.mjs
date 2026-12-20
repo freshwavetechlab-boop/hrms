@@ -31,6 +31,94 @@ function load(relative, imports = {}) {
 const ctc = load('../src/utils/employeeCtc.ts')
 const mapping = load('../src/utils/smartBulkImport.ts', { './employeeCtc': ctc, './xlsx': {} })
 const hints = load('../src/utils/employeePreviewCodes.ts', { './smartBulkImport': mapping })
+const masters = load('../src/utils/bulkMasterResolution.ts')
+
+test('master edits map duplicate location names by ID, clear only the wrong ID and preserve source cells for exceptions', () => {
+  const sheet = { headers: ['First Name', 'Work Location', 'Designation'], rows: [
+    ['A', 'Depot', 'Gardener'], ['B', 'Depot', 'Gardener'], ['C', 'East', 'Typo']] }
+  const target = { field: 'Work Location', id: 4, value: 'Depot', detail: 'West' }
+  const groups = [
+    { key: 'loc', field: 'Work Location', kind: 'ambiguous', column: 1, idColumn: -1, rows: [2, 3] },
+    { key: 'role', field: 'Designation', kind: 'inactive', column: 2, rows: [2, 3], canSave: true },
+    { key: 'typo', field: 'Designation', kind: 'new', column: 2, rows: [4] }
+  ]
+  const choices = { loc: { action: 'map', target }, role: { action: 'activate' }, typo: { action: 'clear' } }
+  const resolved = masters.applyMasterDecisions(sheet, { groups, options: [target] }, choices)
+  assert.deepEqual(resolved.rows, [['A', 'Depot', 'Gardener', '4'], ['B', 'Depot', 'Gardener', '4'], ['C', 'East', '', '']])
+  assert.equal(resolved.headers[3], 'Work Location Id')
+  assert.deepEqual(resolved.approvals, ['role'])
+  assert.deepEqual(sheet.rows[2], ['C', 'East', 'Typo'])
+  const wrongId = { ...groups[0], kind: 'invalidId', idColumn: 3, rows: [2] }
+  const cleaned = masters.applyMasterDecisions(resolved, { groups: [wrongId], options: [] }, { loc: { action: 'clear' } })
+  assert.deepEqual(cleaned.rows[0], ['A', 'Depot', 'Gardener', ''])
+  assert.throws(() => masters.applyMasterDecisions(sheet, { groups, options: [] }, choices), /active value/)
+  assert.throws(() => masters.applyMasterDecisions(sheet, { groups, options: [target] }, { ...choices, role: { action: 'create' } }), /available action/)
+})
+
+test('skip wins over another master choice, exports the unchanged row with every finding and does not queue all-skipped files', async () => {
+  const sheet = { name: 'Employees', headers: ['First Name', 'Designation', 'Department'], rows: [['A', 'Assistant Gardener', 'New unit']] }
+  const plan = { groups: [
+    { key: 'role', kind: 'inactive', field: 'Designation', column: 1, rows: [2], value: 'Assistant Gardener', reason: 'This entry is inactive.' },
+    { key: 'unit', kind: 'new', field: 'Department', column: 2, rows: [2], value: 'New unit', reason: 'This entry is new.', canSave: true }
+  ], options: [] }
+  let exportSheets, error
+  const issues = load('../src/utils/employeeImportIssues.ts', { './importPreview': {}, './xlsx': { downloadXlsx: (...args) => { exportSheets = args.find(Array.isArray) } } })
+  const context = { clientId: 7, plan, draft: { sheets: [sheet] }, review: { rows: [{ rowNumber: 2, blockingReasons: [], matchReasons: [] }] } }
+  const resolve = declaration('resolveMasters', {
+    ...masters, ...issues, masterStep: context, importReviewBusy: false, currentClientFilter: { current: 7 },
+    currentDataScope: { current: 'A' }, dataScope: 'A', setImportReviewBusy() {}, setImportReviewError: message => { error = message },
+    setMasterStep() {}, setEmployeePreviewSource() {}, notify() {}, runEmployeeImport: () => assert.fail('queued empty import')
+  })
+  const choices = { role: { action: 'skip' }, unit: { action: 'create' } }
+  assert.deepEqual(masters.applyMasterDecisions(sheet, plan, choices).approvals, [])
+  await resolve(choices)
+  assert.equal(error, '')
+  assert.deepEqual(exportSheets[0].rows, [sheet.headers, ...sheet.rows])
+  assert.deepEqual(exportSheets[1].rows.slice(1).map(r => r[1].value), ['Designation', 'Department'])
+  assert.match(exportSheets[1].rows[1][2].value, /Assistant Gardener/)
+})
+
+test('employee upload handles masters before identity and uses only the rechecked workbook at final confirmation', async () => {
+  const sheet = { name: 'Employees', headers: ['First Name', 'Designation', 'Department'], rows: [['A', 'Gardener', 'Sales'], ['B', 'Old', 'Sales']] }
+  const plan = { groups: [
+    { key: 'old', field: 'Designation', kind: 'inactive', value: 'Old', reason: 'Inactive', column: 1, rows: [3] },
+    { key: 'dept', field: 'Department', kind: 'new', value: 'Sales', column: 2, rows: [2, 3], canSave: true }
+  ], options: [] }
+  const draft = { ...sheet, sheets: [sheet], fileName: 'example.xlsx' }
+  const calls = [], jobs = []
+  let step, employeeReview, final, error
+  const env = {
+    ...masters, currentClientFilter: { current: 7 }, currentDataScope: { current: 'A' }, dataScope: 'A', importReviewBusy: false,
+    submittingImport: { current: false }, emptyBulkUploadPreview: {}, setPreview() {}, setEmployeePreviewSource() {},
+    employeePreviewSource: { sheets: [sheet] }, setMasterStep: value => { step = value }, setFinalStep: value => { final = value },
+    setImportReviewBusy() {}, setImportReviewError: message => { error = message }, setImportReview: value => { employeeReview = value },
+    validateEmployeePreviewSheet: () => [], includeEmployeePreviewIssues() {}, employeePreviewFile: draft => draft.rows,
+    preflightEmployeeImport: async (...args) => {
+      calls.push(args)
+      return { ok: true, data: { reviewToken: 'review' + calls.length, canImport: calls.length > 1, masterReview: calls.length === 1 ? plan : undefined,
+        requiresConfirmation: true, rows: args[1].map((_, i) => ({ rowNumber: i + 2, blockingReasons: [] })) } }
+    },
+    normalizeEmployeeImportPreflight: value => value, employeePreflightNeedsReview: () => true,
+    downloadEmployeeIssueRows() {}, runEmployeeImport: (...args) => jobs.push(args)
+  }
+  const check = declaration('reviewEmployeeImportIdentity', env)
+  await check(sheet.rows, 7, 'insert', draft)
+  assert.equal(step.plan, plan)
+  assert.equal(employeeReview, null)
+  await declaration('resolveMasters', { ...env, masterStep: step, reviewEmployeeImportIdentity: check })({ old: { action: 'skip' }, dept: { action: 'create' } })
+  assert.equal(error, '')
+  assert.deepEqual(calls[1][7], ['dept'])
+  assert.deepEqual(calls[1][1], [sheet.rows[0]])
+  assert.equal(employeeReview.review.reviewToken, 'review2')
+  const confirm = declaration('confirmEmployeeImportReview', { ...env, importReview: employeeReview })
+  await confirm([])
+  assert.equal(jobs.length, 0)
+  assert.equal(final.context.draft.masters.exported, 1)
+  await confirm(final.decisions, final.context)
+  assert.equal(jobs.length, 1)
+  assert.equal(jobs[0][3], 'review2')
+  assert.deepEqual(jobs[0][0], [sheet.rows[0]])
+})
 function declaration(name, env) {
   let found
   function find(node) { if ((ts.isFunctionDeclaration(node) || ts.isVariableDeclaration(node)) && node.name?.getText(ast) === name) found = node; ts.forEachChild(node, find) }
@@ -87,6 +175,32 @@ test('the EmployeePage mapped-upload handoff retains deferred code generation an
   assert.equal(calls.length, 1)
   assert.equal(calls[0][0], prepared.file)
   assert.equal(calls[0][4], prepared, 'preflight-first generation settings must not be lost between mapper and preview')
+})
+
+test('clearing the last duplicate in individual review refreshes the same drawer without starting import', async () => {
+  const sheet = { name: 'Employees', headers: ['Employee Code', 'First Name', 'Mobile'],
+    rows: [['SYN1', 'One', '9876543210'], ['SYN2', 'Two', '9876543210']] }
+  const draft = { ...sheet, sheets: [sheet], fileName: 'synthetic.xlsx' }
+  const review = { reviewToken: 'original', totalRows: 2, rows: [2, 3].map(rowNumber => ({ rowNumber, clearableColumns: [2] })) }
+  const importReview = { operation: 'upsert', clientId: 7, review, draft }
+  const tools = load('../src/utils/employeeImportIssues.ts', { './importPreview': {}, './xlsx': {} })
+  let refreshed, submitted = false, error
+  const env = { ...tools, currentClientFilter: { current: 7 }, currentDataScope: { current: 'scope7' }, dataScope: 'scope7',
+    importReview, importReviewBusy: false, setImportReviewBusy() {}, setImportReviewError: value => { error = value },
+    setImportReview: next => { refreshed = next }, validateEmployeePreviewSheet: () => [], notify() {},
+    employeePreviewFile: next => next.rows, normalizeEmployeeImportPreflight: value => value,
+    preflightEmployeeImport: async (clientId, rows) => {
+      assert.equal(clientId, 7)
+      assert.deepEqual(rows, [['SYN1', 'One', ''], ['SYN2', 'Two', '9876543210']])
+      return { ok: true, data: { reviewToken: 'renewed', canImport: true, totalRows: 2, rows: [{ rowNumber: 2 }, { rowNumber: 3 }] } }
+    }, runEmployeeImport: () => { submitted = true }, employeePreflightNeedsReview: () => false }
+  const handler = declaration('clearImportConflicts', { ...env, reviewEmployeeImportIdentity: declaration('reviewEmployeeImportIdentity', env) })
+  await handler([review.rows[0]], true)
+  assert.equal(error, '')
+  assert.equal(submitted, false)
+  assert.equal(refreshed.review.reviewToken, 'renewed')
+  assert.equal(attribute('EmployeeImportReviewModal', 'key', { importReview: refreshed }), attribute('EmployeeImportReviewModal', 'key', env))
+  assert.equal(sheet.rows[0][2], '9876543210')
 })
 
 test('direct canonical employee uploads exclude only footer rows before both preview and final source workbook generation', async () => {

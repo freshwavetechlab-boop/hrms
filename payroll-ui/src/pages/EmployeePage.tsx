@@ -57,7 +57,10 @@ import EntityAttachmentPanel from '../components/EntityAttachmentPanel'
 import SmartBulkUploadMapper from '../components/SmartBulkUploadMapper'
 import { canConfirmNewEmployeeFromHints, employeeCodeColumn, employeeCodeHintsForRow, employeeCodeSuggestionUsed, employeeDraftPrefix, type EmployeeCodeHintSnapshot } from '../utils/employeePreviewCodes'
 import EmployeePreviewCodes, { EmployeePreviewCodeCandidates } from '../components/EmployeePreviewCodes'
+import EmployeeImportChecks from '../components/EmployeeImportChecks'
 import EmployeeImportReviewModal from '../components/EmployeeImportReviewModal'
+import BulkMasterResolution from '../components/BulkMasterResolution'
+import { applyMasterDecisions, type MasterDecisions, type MasterReview } from '../utils/bulkMasterResolution'
 import EmployeeBulkSalaryAssignmentModal, { type SalaryAssignmentRequest, type SalaryAssignmentReview } from '../components/EmployeeBulkSalaryAssignmentModal'
 import EmployeeBulkSalaryComponents from '../components/EmployeeBulkSalaryComponents'
 import { reviewedEmployeeSalaryInputs, salaryInputPreviewComparisons } from '../utils/employeeSalaryImportReview'
@@ -79,6 +82,7 @@ import { createEmployeePageLoader } from '../utils/employeePageLoading'
 import { consumeEmployeeEmailEditLink, employeeEmailEditTarget } from '../utils/employeeEmailEditLink'
 import { assignedEmployeeSalaryTemplate, currentSalaryTemplateId, currentSalaryTemplateLabel, employeeSalaryAssignmentKey, employeeSalaryTemplates, usesEmployeeTemplateInputs } from '../utils/employeeSalaryTemplate'
 import { normalizeEmployeeImportPreflight } from '../utils/employeeImportReview'
+import { clearEmployeeConflictCells, downloadEmployeeIssues, downloadEmployeeIssueRows, includeEmployeePreviewIssues } from '../utils/employeeImportIssues'
 import { prepareEmployeeSalaryAssignment } from '../services/employeeSalaryAssignmentService'
 import { employeeSalaryImportIssues, employeeSalaryInputFields } from '../utils/employeeSalaryImport'
 import { employeeSalaryPeriodAmount, employeeSalaryUnitAmount, normalizeEmployeeSalaryAmount, resolveEmployeeCtc } from '../utils/employeeCtc'
@@ -108,6 +112,12 @@ const personal0 = employee0.personalDetails
 const payment0 = employee0.paymentDetails
 
 export type EmployeePageView = 'master' | 'org'
+
+type EmployeeReviewDraft = BulkUploadPreviewState & { masters?: { approvals: string[]; exported: number } }
+type EmployeeReviewContext = {
+  file: File; clientId: number; operation: BulkImportOperation; mappedSalaryImport: boolean
+  review: EmployeeImportPreflight; draft?: EmployeeReviewDraft; sessionKey?: string
+}
 
 export default function EmployeePage({ view = 'master' }: { view?: EmployeePageView }) {
   const assistant = usePayrollNativeTool()
@@ -245,7 +255,10 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
   const [employeePreviewSource, setEmployeePreviewSource] = useState<{ sheets: ImportPreviewSheet[]; clientId: number; fileName: string; operation: BulkImportOperation; reconcile?: boolean; salaryInputsOnly?: boolean; deferredEmployeeCodeGeneration?: PreparedBulkImport['deferredEmployeeCodeGeneration']; excludedEmployeeRows?: PreparedBulkImport['excludedEmployeeRows'] } | null>(null)
   const [employeeCodeHints, setEmployeeCodeHints] = useState<EmployeeCodeHintSnapshot | null>(null)
   useEffect(() => { setEmployeeCodeHints(null) }, [dataScope, clientFilter, preview.open, employeePreviewSource?.fileName])
-  const [importReview, setImportReview] = useState<{ file: File; clientId: number; operation: BulkImportOperation; mappedSalaryImport: boolean; review: EmployeeImportPreflight } | null>(null)
+  const [importReview, setImportReview] = useState<EmployeeReviewContext | null>(null)
+  const [masterStep, setMasterStep] = useState<{ draft: EmployeeReviewDraft; clientId: number; operation: BulkImportOperation; review: EmployeeImportPreflight; plan: MasterReview } | null>(null)
+  const [finalStep, setFinalStep] = useState<{ context: EmployeeReviewContext; decisions: EmployeeImportDecision[] } | null>(null)
+  useEffect(() => { setMasterStep(null); setFinalStep(null); setImportReview(null) }, [dataScope, clientFilter])
   const [importReviewBusy, setImportReviewBusy] = useState(false)
   const [importReviewError, setImportReviewError] = useState('')
   usePayrollNativeState({ busy: savingEmployee || previewImporting || importReviewBusy || bulkSalaryLoading, locked: modalOpen || bulkMapperOpen || preview.open || !!importReview || !!rosterFile || assignmentClient !== undefined || workbookClient !== undefined || salaryComponentsClient !== undefined || !!deleteTarget || !!resignTarget || !!templateDownloadChoice || !!fieldClient })
@@ -604,12 +617,16 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
         throw Error(start.data?.errors?.join(' ') || start.error || 'The API did not confirm an import job. Check Notifications before retrying.')
       onQueued()
       setUploadError(undefined)
-      setTrackedJob({ id: start.data.jobId, clientId: importClientId, scope: dataScope, initial: start.data, assignment, operation })
+      setTrackedJob({ id: start.data.jobId, clientId: importClientId, scope: dataScope, initial: start.data, assignment, operation,
+        downloadExceptions: assignment ? undefined : issues => downloadEmployeeIssues(file, issues) })
       setJobOpen(true)
     } finally { submittingImport.current = false }
   }
-  const reviewEmployeeImportIdentity = async (file: File, importClientId: number, operation: BulkImportOperation, headers: string[], salaryPreview?: BulkUploadPreviewState) => {
-    const result = await preflightEmployeeImport(importClientId, file, operation)
+  const reviewEmployeeImportIdentity = async (file: File, importClientId: number, operation: BulkImportOperation, draft: EmployeeReviewDraft, salaryInputsOnly?: boolean, sessionKey?: string) => {
+    const { headers } = draft
+    const salaryPreview = salaryInputsOnly ? draft : undefined
+    const flat = !salaryInputsOnly && draft.sheets?.length === 1 && !/^000[12689]\b/.test(draft.sheets[0].name)
+    const result = await preflightEmployeeImport(importClientId, file, operation, false, false, false, false, flat ? draft.masters?.approvals ?? [] : undefined)
     if (currentDataScope.current !== dataScope || currentClientFilter.current !== importClientId) return
     if (!result.ok) throw Error(result.error || 'Employee identity preflight failed. Import was not started.')
     if (!result.data || typeof result.data !== 'object' || !Array.isArray(result.data.rows))
@@ -623,6 +640,24 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
       throw Error('The API needs the dated salary import update. Deploy the updated API and review the selection again.')
     const review = normalizeEmployeeImportPreflight(result.data)
     if (!review.reviewToken) throw Error('Employee identity preflight did not return a review token. Import was not started.')
+    if (!salaryInputsOnly && draft.sheets?.length === 1)
+      includeEmployeePreviewIssues(review, draft.sheets[0].issues ?? [])
+    if (flat && result.data.masterReview?.groups.length) {
+      setPreview(emptyBulkUploadPreview)
+      setImportReview(null)
+      setImportReviewError('')
+      setMasterStep({ draft, operation, clientId: importClientId, review, plan: result.data.masterReview })
+      return
+    }
+    // An individual edit refreshes the review, even when it fixed the last conflict.
+    // Only the final Import reviewed rows action can submit this new token.
+    if (sessionKey) {
+      if (!review.rows.length || review.rows.some(row => row.rowNumber < 2))
+        throw Error('Could not recheck these rows. The previous review is still open.')
+      if (draft.masters) setMasterStep(null)
+      setImportReview({ file, clientId: importClientId, operation, mappedSalaryImport, review, draft, sessionKey })
+      return
+    }
     if (salaryPreview?.salaryComparisons) {
       const comparisons = salaryInputPreviewComparisons(review, salaryPreview.sheets || [{ name: 'Employees', headers: salaryPreview.headers, rows: salaryPreview.rows }])
       if (comparisons.some(row => row.effectiveFrom && salaryPreview.salaryComparisons?.some(previous => previous.sheet === row.sheet
@@ -634,7 +669,7 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
       }
     }
     const salaryDecisions = operation === 'update' && salaryPreview ? reviewedEmployeeSalaryInputs(review, salaryPreview) : undefined
-    const closePreview = () => { setPreview(emptyBulkUploadPreview); setEmployeePreviewSource(null) }
+    const closePreview = () => { setPreview(emptyBulkUploadPreview); setEmployeePreviewSource(null); setImportReview(null); setMasterStep(null) }
     if (salaryDecisions) {
       await runEmployeeImport(file, importClientId, operation, review.reviewToken, salaryDecisions, closePreview)
       return
@@ -642,19 +677,87 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
     if (employeePreflightNeedsReview(review)) {
       closePreview()
       setImportReviewError('')
-      setImportReview({ file, clientId: importClientId, operation, mappedSalaryImport, review })
+      setImportReview({ file, clientId: importClientId, operation, mappedSalaryImport, review, draft: flat ? draft : undefined })
       return
     }
     if (!review.canImport || review.errors?.length) throw Error(review.errors?.join(' ') || 'Employee identity preflight blocked this import.')
+    if (draft.masters) {
+      closePreview()
+      setImportReviewError('')
+      setFinalStep({ context: { file, clientId: importClientId, operation, mappedSalaryImport, review, draft }, decisions: [] })
+      return
+    }
     await runEmployeeImport(file, importClientId, operation, review.reviewToken, [], closePreview)
   }
-  const confirmEmployeeImportReview = async (decisions: EmployeeImportDecision[]) => {
-    if (!importReview || submittingImport.current) return
-    const context = importReview
+  const resolveMasters = async (decisions: MasterDecisions) => {
+    if (!masterStep || importReviewBusy || currentClientFilter.current !== masterStep.clientId) return
+    const { draft, plan, review, clientId, operation } = masterStep
+    const sheet = draft.sheets?.[0]
+    if (!sheet) return
+    setImportReviewBusy(true)
+    setImportReviewError('')
+    try {
+      const { rows, headers, approvals, skippedReasons } = applyMasterDecisions(sheet, plan, decisions)
+      if (skippedReasons.size) {
+        const skipped = review.rows.filter(r => skippedReasons.has(r.rowNumber)).map(r => ({
+          ...r, blockingReasons: [...skippedReasons.get(r.rowNumber)!, ...r.blockingReasons.filter(reason =>
+            !plan.groups.some(g => g.rows.includes(r.rowNumber) && reason.startsWith(g.field + ' — ')))]
+        }))
+        if (skipped.length !== skippedReasons.size) throw Error('The rows have changed. Check the upload again.')
+        downloadEmployeeIssueRows(sheet.headers, new Map(sheet.rows.map((row, i) => [i + 2, row])), skipped)
+      }
+      if (!rows.length) {
+        setMasterStep(null)
+        setEmployeePreviewSource(null)
+        notify('All rows were skipped. Check the Findings sheet in the downloaded Excel file.', 'info')
+        return
+      }
+      const nextSheet = { ...sheet, headers, rows, issues: validateEmployeePreviewSheet({ ...sheet, headers, rows }, operation) }
+      const nextDraft = { ...draft, headers, rows, sheets: [nextSheet], issues: nextSheet.issues,
+        masters: { approvals: [...new Set([...(draft.masters?.approvals ?? []), ...approvals])], exported: (draft.masters?.exported ?? 0) + skippedReasons.size } }
+      const file = employeePreviewFile(nextDraft, employeePreviewSource?.sheets ?? [], draft.fileName)
+      await reviewEmployeeImportIdentity(file, clientId, operation, nextDraft)
+    } catch (error) {
+      if (currentDataScope.current === dataScope && currentClientFilter.current === clientId)
+        setImportReviewError(error instanceof Error ? error.message : 'Unable to check these choices. Try again.')
+    } finally { setImportReviewBusy(false) }
+  }
+  const clearImportConflicts = async (issues: EmployeeImportPreflight['rows'], individual = false) => {
+    const draft = importReview?.draft
+    const sheet = draft?.sheets?.[0]
+    if (!importReview || !draft || !sheet || importReviewBusy || currentClientFilter.current !== importReview.clientId) return
+    const { clientId, operation } = importReview
+    setImportReviewBusy(true)
+    setImportReviewError('')
+    try {
+      const cleaned = clearEmployeeConflictCells(sheet.rows, issues)
+      if (!cleaned.count) throw Error('The preview has changed. Open the file again and check the highlighted rows.')
+      const nextSheet = { ...sheet, rows: cleaned.rows, issues: validateEmployeePreviewSheet({ ...sheet, rows: cleaned.rows }, operation) }
+      const nextDraft = { ...draft, rows: cleaned.rows, sheets: [nextSheet], issues: nextSheet.issues }
+      const file = employeePreviewFile(nextDraft, [], draft.fileName)
+      const sessionKey = individual ? importReview.sessionKey ?? importReview.review.reviewToken : undefined
+      await reviewEmployeeImportIdentity(file, clientId, operation, nextDraft, false, sessionKey)
+      if (individual && currentDataScope.current === dataScope && currentClientFilter.current === clientId)
+        notify('Cleared ' + cleaned.count + (cleaned.count === 1 ? ' value' : ' values') + ' in row ' + issues[0].rowNumber + '. Upload rechecked.', 'success')
+    } catch (error) {
+      if (currentDataScope.current === dataScope && currentClientFilter.current === clientId)
+        setImportReviewError(error instanceof Error ? error.message : 'Unable to recheck the edited rows.')
+    } finally { setImportReviewBusy(false) }
+  }
+  const confirmEmployeeImportReview = async (decisions: EmployeeImportDecision[], confirmed?: EmployeeReviewContext) => {
+    const context = confirmed ?? importReview
+    if (!context || submittingImport.current || currentClientFilter.current !== context.clientId) return
+    if (!confirmed && context.draft?.masters) {
+      setImportReview(null)
+      setImportReviewError('')
+      setFinalStep({ context, decisions })
+      return
+    }
     setImportReviewBusy(true)
     setImportReviewError('')
     try {
       await runEmployeeImport(context.file, context.clientId, context.operation, context.review.reviewToken, decisions, () => {
+        setFinalStep(null)
         setImportReview(null)
         setRosterFile(null)
       })
@@ -706,7 +809,7 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
       if (reconcile) {
         setPreview(emptyBulkUploadPreview); setEmployeePreviewSource(null)
         setRosterFile({ file, clientId, scope: dataScope, recurringSalaryImport: draft.headers.includes('Salary Apply Mode') })
-      } else await reviewEmployeeImportIdentity(file, clientId, operation, draft.headers, salaryInputsOnly ? draft : undefined)
+      } else await reviewEmployeeImportIdentity(file, clientId, operation, draft, salaryInputsOnly)
     } catch (error) {
       if (currentDataScope.current === dataScope && currentClientFilter.current === clientId) {
         setPreviewImportError(error instanceof Error ? error.message : 'Employee import could not be started.')
@@ -882,13 +985,19 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
     }} onFinished={(job, cleanup) => {
         if (!visibleJob || job.jobId !== visibleJob.id) return
         if (job.inserted || job.updated || job.state === 'Failed') {
+        if (!visibleJob.assignment) {
+          readers()?.invalidateEditor()
+          void readers()?.load(['locations'])
+        }
           notifyEmployeeMasterSaved(visibleJob.clientId, cleanup && job.updated > 0 && job.state === 'Completed')
           const templateId = job.state === 'Completed' && visibleJob.assignment?.rosterTemplateId
           setLastAssignedTemplate(templateId ? { scope: dataScope, client: visibleJob.clientId, id: templateId } : undefined)
         }
         window.dispatchEvent(new Event('hrms:actions-changed'))
       }} />
-    <BulkUploadPreviewModal preview={preview} importing={previewImporting} importError={previewImportError} syncEmployeeCtc reviewEmployeeDuplicates confirmText={employeePreviewSource?.reconcile ? 'Compare client list' : undefined} readyMessage={employeePreviewSource?.reconcile ? 'Continue to compare this file with the complete client roster. Blank employee codes are resolved there; no employees are saved by comparison.' : employeePreviewSource?.salaryInputsOnly ? 'Review the salary amounts, then click Import. Exact employee ID/code matches will update in the background; any identity conflict will open for review.' : undefined} validateSheet={data => validateEmployeePreviewSheet(data, employeePreviewSource?.operation ?? 'update', employeePreviewSource?.reconcile)} onCancel={() => { setPreview(emptyBulkUploadPreview); setPreviewImportError(''); setMappedPreviewColumns({}); setEmployeePreviewSource(null) }} onConfirm={draft => void confirmEmployeePreview(draft)} onResolveDuplicates={(mode, sheetName, draft) => void resolveEmployeeDuplicates(mode, sheetName, draft)}
+    <BulkUploadPreviewModal preview={preview} importing={previewImporting} importError={previewImportError} syncEmployeeCtc reviewEmployeeDuplicates
+      reviewEmployeeIssues={!!employeePreviewSource && !employeePreviewSource.reconcile && !employeePreviewSource.salaryInputsOnly}
+      confirmText={employeePreviewSource?.reconcile ? 'Compare client list' : undefined} readyMessage={employeePreviewSource?.reconcile ? 'Continue to compare this file with the complete client roster. Blank employee codes are resolved there; no employees are saved by comparison.' : employeePreviewSource?.salaryInputsOnly ? 'Review the salary amounts, then click Import. Exact employee ID/code matches will update in the background; any identity conflict will open for review.' : undefined} validateSheet={data => validateEmployeePreviewSheet(data, employeePreviewSource?.operation ?? 'update', employeePreviewSource?.reconcile)} onCancel={() => { setPreview(emptyBulkUploadPreview); setPreviewImportError(''); setMappedPreviewColumns({}); setEmployeePreviewSource(null) }} onConfirm={draft => void confirmEmployeePreview(draft)} onResolveDuplicates={(mode, sheetName, draft) => void resolveEmployeeDuplicates(mode, sheetName, draft)}
       renderCellExtra={(sheet, rowIndex, colIndex, change, sheets) => {
         if (employeePreviewSource?.clientId !== clientFilter || colIndex !== employeeCodeColumn(sheet.headers)) return null
         const candidates = employeeCodeHintsForRow(employeeCodeHints, clientFilter, sheet, rowIndex)
@@ -898,8 +1007,8 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
           return column < 0 ? [] : other.rows.map(row => row[column] ?? '')
         })
         const clientCodes = employees.filter(employee => employee.clientId === clientFilter).map(employee => employee.employeeCode)
-        const reserved = [...clientCodes, ...otherCodes, ...sheet.rows.map(row => row[colIndex] ?? '')]
-        const prefix = employeePreviewSource.deferredEmployeeCodeGeneration?.prefix || employeeDraftPrefix(clientCodes, clients.find(client => client.id === clientFilter)?.code || '')
+        const reserved = [...clientCodes, ...(employeeCodeHints?.reserved ?? []), ...otherCodes, ...sheet.rows.map(row => row[colIndex] ?? '')]
+        const prefix = employeeCodeHints?.prefix || employeePreviewSource.deferredEmployeeCodeGeneration?.prefix || employeeDraftPrefix(clientCodes, clients.find(client => client.id === clientFilter)?.code || '')
         const newCode = employeePreviewSource.operation !== 'update' && prefix && canConfirmNewEmployeeFromHints(employeeCodeHints, clientFilter, sheet, rowIndex)
           ? nextEmployeeCodePreview(prefix, employeePreviewSource.deferredEmployeeCodeGeneration?.digits ?? inferEmployeeCodeDigits(prefix, reserved), reserved) : undefined
         return <EmployeePreviewCodeCandidates candidates={candidates} rowNumber={rowIndex + 2} disabled={previewImporting}
@@ -919,8 +1028,35 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
         onApply={(rows, operation) => {
           applyRows(rows, data => validateEmployeePreviewSheet(data, operation))
           if (operation !== employeePreviewSource.operation) setEmployeePreviewSource({ ...employeePreviewSource, operation })
-        }} />}</>} />
-    <EmployeeImportReviewModal key={importReview?.review.reviewToken ?? 'closed'} open={Boolean(importReview)} fileName={importReview?.file.name ?? ''} mappedSalaryImport={importReview?.mappedSalaryImport} operation={importReview?.operation ?? 'upsert'} review={importReview?.review ?? null} busy={importReviewBusy} startError={importReviewError} onCancel={() => setImportReview(null)} onConfirm={decisions => void confirmEmployeeImportReview(decisions)} />
+        }} />}
+        {employeePreviewSource && !employeePreviewSource.reconcile && !employeePreviewSource.salaryInputsOnly &&
+          employeePreviewSource.clientId === clientFilter && sheets.length === 1 && !/^000[12689]\b/i.test(sheet.name.trim()) &&
+          <EmployeeImportChecks sheet={sheet} clientId={clientFilter} operation={employeePreviewSource.operation} />}
+      </>} />
+    {masterStep && masterStep.clientId === clientFilter && <BulkMasterResolution key={masterStep.review.reviewToken}
+      review={masterStep.plan} clientName={clients.find(c => c.id === clientFilter)?.name || 'Selected client'}
+      rowLabels={new Map(masterStep.review.rows.map(r => [r.rowNumber, [r.importedEmployeeName, r.proposedEmployeeCode].filter(Boolean).join(' · ')]))}
+      busy={importReviewBusy} error={importReviewError} onContinue={choices => void resolveMasters(choices)}
+      onCancel={() => {
+        if (!employeePreviewSource) setEmployeePreviewSource({ clientId: masterStep.clientId, operation: masterStep.operation,
+          sheets: [], fileName: masterStep.draft.fileName, reconcile: false, salaryInputsOnly: false })
+        setMasterStep(null)
+        setPreview({ ...masterStep.draft, open: true })
+      }} />}
+    {finalStep && finalStep.context.clientId === clientFilter && <Modal centered open title="Confirm employee import" okText="Import employees"
+      maskClosable={false} closable={!importReviewBusy} cancelButtonProps={{ disabled: importReviewBusy }} confirmLoading={importReviewBusy}
+      onCancel={() => { if (!importReviewBusy) setFinalStep(null) }}
+      onOk={() => void confirmEmployeeImportReview(finalStep.decisions, finalStep.context)}>
+      {importReviewError && <Alert type="error" showIcon message={importReviewError} />}
+      <p><strong>{clients.find(c => c.id === clientFilter)?.name}</strong> · {finalStep.context.draft?.fileName}</p>
+      <p><strong>{finalStep.context.review.totalRows - finalStep.decisions.filter(d => d.action === 'skip').length} rows ready</strong>
+        {' · '}{(finalStep.context.draft?.masters?.exported ?? 0) + finalStep.decisions.filter(d => d.action === 'skip').length} skipped</p>
+      <p>Import these employees and apply the master choices used by the included rows?</p>
+    </Modal>}
+    <EmployeeImportReviewModal key={importReview?.sessionKey ?? importReview?.review.reviewToken ?? 'closed'} open={Boolean(importReview)} fileName={importReview?.file.name ?? ''} mappedSalaryImport={importReview?.mappedSalaryImport} operation={importReview?.operation ?? 'upsert'} review={importReview?.review ?? null} busy={importReviewBusy} startError={importReviewError}
+      onDownloadIssues={importReview && importReview.clientId === clientFilter ? rows => downloadEmployeeIssues(importReview.file, rows) : undefined}
+      uploadSheet={importReview?.draft?.sheets?.[0]} onClearConflicts={clearImportConflicts}
+      onCancel={() => setImportReview(null)} onConfirm={decisions => void confirmEmployeeImportReview(decisions)} />
   </section>
 }
 
@@ -1156,7 +1292,9 @@ type EmployeePreviewData = ImportPreviewData & { issues: ImportPreviewIssue[]; s
 
 async function parseEmployeePreviewData(file: File, operation: BulkImportOperation, allowBlankCodes = false): Promise<EmployeePreviewData> {
   const excludedEmployeeRows: EmployeePreviewData['excludedEmployeeRows'] = []
-  const sheets = (await parseImportPreviewSheets(file)).map(sheet => {
+  const uploaded = await parseImportPreviewSheets(file)
+  const hasEmployees = uploaded.some(sheet => sheet.name.trim().toLowerCase() === 'employees')
+  const sheets = uploaded.filter(sheet => !hasEmployees || sheet.name.trim().toLowerCase() !== 'findings').map(sheet => {
     if (['references', 'reference', 'masters', 'instructions'].includes(sheet.name.trim().toLowerCase())) return sheet
     const filtered = filterEmployeeSummaryRows(stripEmployeeCalculatedColumns(sheet))
     excludedEmployeeRows.push(...filtered.excluded)
@@ -1168,7 +1306,7 @@ async function parseEmployeePreviewData(file: File, operation: BulkImportOperati
   const previewSheets = importSheets.map(sheet => {
     const flat = !/^000[12689]\b/i.test(sheet.name.trim())
     const headers = sheet.headers.map(header => displayHeaders[importNorm(header)] ?? header)
-    if (flat && operation !== 'update' && employeeCodeColumn(headers) < 0)
+    if (flat && operation !== 'update' && !headers.some(header => importNorm(header) === 'employeecode'))
       headers.push('Employee Code')
     const hasCtc = headers.includes('Annual CTC') || headers.includes('Monthly CTC')
     if (hasCtc) {

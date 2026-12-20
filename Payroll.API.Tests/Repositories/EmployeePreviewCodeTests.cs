@@ -6,6 +6,26 @@ namespace Payroll.API.Tests.Repositories;
 public sealed class EmployeePreviewCodeTests
 {
     [Theory]
+    [InlineData("syn", "", "", "", "SYN00001")]
+    [InlineData("other", "syn008", "SYN009", "SYN00011", "SYN00012")]
+    [InlineData("syn", "ABC001", "DEF002", "", "SYN00001")]
+    [InlineData("syn", "SYN9999999999999999", "", "", "SYN10000000000000000")]
+    public void DirectImportUsesPreviewNumberingAndPreservesSuppliedCodes(
+        string prefix, string first, string second, string third, string expected)
+    {
+        List<List<string>> data = [["Employee Code", "First Name"], ["", "New Person"]];
+        foreach (var code in new[] { first, second, third }.Where(value => value.Length > 0))
+            data.Add([code, $"Person{data.Count}"]);
+        var workbook = new EmployeeImportWorkbook(new() { ["Employees"] = data });
+        var original = data.Skip(2).Select(row => row[0]).ToArray();
+        var reviews = EmployeeRepository.BuildImportIdentityPreflightRows(workbook, "upsert", []);
+        EmployeeRepository.ApplyGeneratedEmployeeCodes(workbook, reviews, [], prefix);
+        Assert.Equal(expected, data[1][0]);
+        Assert.Equal(expected, reviews[0].ProposedEmployeeCode);
+        Assert.Equal(original, data.Skip(2).Select(row => row[0]));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void MixedWorkbookKeepsExistingCodesAndAllocatesTheMissingOnes(bool fullName)

@@ -49,6 +49,8 @@ export type EmployeeImportDuplicateGroup = {
   rows: { rowNumber: number; sheet: string; employeeCode: string; employeeName: string }[]
 }
 export type EmployeeImportReviewRow = {
+  importedEmployeeName?: string
+  clearableColumns?: number[] | null
   salaryEffectiveFrom?: string | null
   salaryEffectiveTo?: string | null
   salaryChangesCurrentPay?: boolean | null
@@ -73,6 +75,7 @@ export type EmployeeImportReviewRow = {
 }
 export type EmployeeTestPayslip = { runId: number; payPeriod: string; paid: boolean; legacy: boolean; runStatus?: string }
 export type EmployeeImportPreflight = {
+  masterReview?: import('../utils/bulkMasterResolution').MasterReview
   supportsDatedSalaryInputs?: boolean
   supportsRecurringSalaryInputs?: boolean
   supportsEmployeeSalaryTemplatePolicy?: boolean
@@ -328,12 +331,14 @@ export const downloadEmployeeImportTemplate = (clientId: number) => getBlob(`/ap
 const emptyEmployeeImportPreflight: EmployeeImportPreflight = { reviewToken: '', totalRows: 0, canImport: false, requiresConfirmation: false, rows: [], errors: [] }
 const employeeImportTimeoutMs = 120_000
 const employeePreflightTimeoutMessage = 'Checking the Excel file took too long. Your preview is still open. Please try again.'
-export const preflightEmployeeImport = async (clientId: number, file: File, mode: 'insert' | 'update' | 'upsert' = 'upsert', forceSalaryAssignment = false, removeTestPayroll = false, codeReviewOnly = false): Promise<ApiResult<EmployeeImportPreflight>> => {
+export const preflightEmployeeImport = async (clientId: number, file: File, mode: 'insert' | 'update' | 'upsert' = 'upsert', forceSalaryAssignment = false, removeTestPayroll = false, codeReviewOnly = false, previewOnly = false, masterApprovals?: string[]): Promise<ApiResult<EmployeeImportPreflight>> => {
   const body = new FormData()
   body.append('clientId', String(clientId))
   body.append('mode', mode)
   body.append('file', file)
   if (codeReviewOnly) body.append('codeReviewOnly', 'true')
+  if (previewOnly) body.append('previewOnly', 'true')
+  if (masterApprovals) body.append('masterApprovals', masterApprovals.join(',') || 'review')
   if (forceSalaryAssignment) body.append('forceSalaryAssignment', 'true')
   if (removeTestPayroll) body.append('removeTestPayroll', 'true')
   try {

@@ -1,6 +1,9 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
-import { Alert, Button, Checkbox, Drawer, Empty, Space, Tag } from 'antd'
-import { ArrowRightOutlined, CheckCircleOutlined, ExclamationCircleOutlined, SafetyCertificateOutlined, StopOutlined } from '@ant-design/icons'
+import { Alert, Button, Checkbox, Drawer, Empty, Modal, Space, Tag } from 'antd'
+import { EmployeeConflictList, EmployeeConflictValues } from './EmployeeImportChecks'
+import { employeeConflictCells, type EmployeeConflictCell } from '../utils/employeeImportIssues'
+import type { BulkUploadPreviewSheet } from './BulkUploadPreviewModal'
+import { ArrowRightOutlined, CheckCircleOutlined, DownloadOutlined, ExclamationCircleOutlined, SafetyCertificateOutlined, StopOutlined } from '@ant-design/icons'
 import type {
   EmployeeImportCandidateEmployee,
   EmployeeImportDecision,
@@ -25,25 +28,66 @@ type Props = {
   busy?: boolean
   startError?: string
   onCancel: () => void
+  onDownloadIssues?: (rows: EmployeeImportReviewRow[]) => Promise<void>
+  uploadSheet?: BulkUploadPreviewSheet
+  onClearConflicts?: (rows: EmployeeImportReviewRow[], individual?: boolean) => void
   onConfirm: (decisions: EmployeeImportDecision[]) => void
 }
 
 export default function EmployeeImportReviewModal(p: Props) {
   const rows = useMemo(() => normalizeRows(p.review?.rows), [p.review?.rows])
-  const reviewRows = useMemo(() => rows.filter(rowNeedsReview), [rows])
+  const uploadRows = useMemo(() => new Map(p.uploadSheet?.rows.map((row, i) => [i + 2, row])), [p.uploadSheet])
+  const [manualSkips, setManualSkips] = useState(new Set<string>())
+  const reviewRows = useMemo(() => rows.filter(row => rowNeedsReview(row) || manualSkips.has(rowKey(row))), [rows, manualSkips])
+  const previousRows = useRef(new Map<string, EmployeeImportReviewRow>())
+  const editingRow = useRef('')
   const [decisions, setDecisions] = useState<Record<string, DecisionAction>>({})
   const [targets, setTargets] = useState<Record<string, number>>({})
   const [fieldChoices, setFieldChoices] = useState<Record<string, Record<string, FieldChoice>>>({})
   const [selectedRows, setSelectedRows] = useState<string[]>([])
   const [acknowledged, setAcknowledged] = useState(false)
+  const [exporting, setExporting] = useState(false)
+  const [exportError, setExportError] = useState('')
+  const [exportCount, setExportCount] = useState(0)
+  const [step, setStep] = useState<'clear' | 'skip' | 'review'>('clear')
   const contentRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
     if (!p.open) return
-    setDecisions(Object.fromEntries(reviewRows.filter(row => isConflict(row) && !duplicateGroup(row) && !canResolve(row)).map(row => [rowKey(row), 'skip' as DecisionAction])))
-    setTargets(Object.fromEntries(reviewRows.flatMap(row => (!isConflict(row) || duplicateGroup(row)) && positiveNumber(row.matchedEmployeeId) ? [[rowKey(row), Number(row.matchedEmployeeId)]] : [])))
-    setFieldChoices({})
-    setSelectedRows(reviewRows.map(rowKey))
+    // A row edit can also resolve its duplicate partner. Carry forward only decisions
+    // whose matches, proposed changes and conflicts survived the new preflight.
+    const prior = previousRows.current
+    const nextDecisions: typeof decisions = {}
+    const nextTargets: typeof targets = {}
+    const nextChoices: typeof fieldChoices = {}
+    const nextSelected: string[] = []
+    for (const row of reviewRows) {
+      const key = rowKey(row)
+      const unchanged = editingRow.current && key !== editingRow.current && prior.has(key) && JSON.stringify(prior.get(key)) === JSON.stringify(row)
+      if (!prior.has(key) || selectedRows.includes(key)) nextSelected.push(key)
+      if (unchanged) {
+        if (decisions[key]) nextDecisions[key] = decisions[key]
+        if (targets[key]) nextTargets[key] = targets[key]
+        if (fieldChoices[key]) nextChoices[key] = fieldChoices[key]
+        continue
+      }
+      if ((key !== editingRow.current && manualSkips.has(key)) || (isConflict(row) && !duplicateGroup(row) && !canResolve(row)))
+        nextDecisions[key] = 'skip'
+      if ((!isConflict(row) || duplicateGroup(row)) && positiveNumber(row.matchedEmployeeId))
+        nextTargets[key] = Number(row.matchedEmployeeId)
+    }
+    previousRows.current = new Map(reviewRows.map(row => [rowKey(row), row]))
+    if (editingRow.current) {
+      const edited = editingRow.current
+      setManualSkips(current => { const next = new Set(current); next.delete(edited); return next })
+      editingRow.current = ''
+    }
+    setDecisions(nextDecisions)
+    setTargets(nextTargets)
+    setFieldChoices(nextChoices)
+    setSelectedRows(nextSelected)
+    setExportCount(0)
+    setExportError('')
     setAcknowledged(false)
   }, [p.open, p.review?.reviewToken])
 
@@ -57,15 +101,16 @@ export default function EmployeeImportReviewModal(p: Props) {
   const hasImportableRows = accepted > 0 || automaticRows > 0
   const duplicateChoiceValid = reviewRows.every(row => !duplicateGroup(row)
     || reviewRows.filter(member => duplicateGroup(member)?.key === duplicateGroup(row)!.key && decisions[rowKey(member)] === 'update').length <= 1)
-  const canContinue = Boolean(p.review?.reviewToken)
+  const canContinue = Boolean(p.review?.reviewToken) && !exporting && !p.busy
     && !globallyBlocked
     && !errors.length
     && !pendingRows.length
     && duplicateChoiceValid
     && acknowledged
     && hasImportableRows
-  const selectedReviewRows = reviewRows.filter(row => selectedRows.includes(rowKey(row)))
-  const bulkDisabled = Boolean(p.busy || globallyBlocked || errors.length || !p.review?.reviewToken)
+  const selectedKeys = new Set(selectedRows)
+  const selectedReviewRows = reviewRows.filter(row => selectedKeys.has(rowKey(row)))
+  const bulkDisabled = Boolean(p.busy || exporting || globallyBlocked || errors.length || !p.review?.reviewToken)
   const targetOccurrences = new Map<number, number>()
   for (const row of rows) {
     const targetId = resolvedTargetId(row, targets[rowKey(row)])
@@ -74,11 +119,16 @@ export default function EmployeeImportReviewModal(p: Props) {
   const pendingKeys = new Set(pendingRows.map(rowKey))
   const conflictRows = reviewRows.filter(row => isConflict(row) && (!duplicateGroup(row) || pendingKeys.has(rowKey(row))))
   const selectedPending = selectedReviewRows.filter(row => pendingKeys.has(rowKey(row)))
-  const bulkUpdates = p.operation === 'insert' ? [] : selectedPending.filter(row => {
+  const readyUpdates = p.operation === 'insert' ? [] : pendingRows.filter(row => {
     const key = rowKey(row), targetId = resolvedTargetId(row, targets[key])
     if (duplicateGroup(row) && decisions[key] !== 'update') return false
     return decisions[key] !== 'insert' && targetOccurrences.get(targetId) === 1 && safeForBulkImportedChoice(row, targetId)
   })
+  const bulkUpdates = readyUpdates.filter(row => selectedKeys.has(rowKey(row)))
+  const readyKeys = new Set(readyUpdates.map(rowKey))
+  const issueRows = reviewRows.filter(row => decisions[rowKey(row)] === 'skip'
+    || pendingKeys.has(rowKey(row)) && !readyKeys.has(rowKey(row)))
+  const canExportIssues = p.onDownloadIssues && issueRows.length > 0 && issueRows.every(row => row.rowNumber >= 2 && /^employees?$/i.test(row.sheet))
   const bulkKeepRows = selectedReviewRows.filter(row => decisions[rowKey(row)] !== 'skip'
     && resolvedTargetId(row, targets[rowKey(row)]) > 0 && criticalChanges(row, targets[rowKey(row)]).length > 0)
   const individualReviewCount = selectedPending.length - bulkUpdates.length
@@ -92,12 +142,21 @@ export default function EmployeeImportReviewModal(p: Props) {
       && (decisions[key] !== 'update' || fields.some(change => !fieldChoices[key]?.[change.field]))
   }) : []
 
+  const markSkipped = (items: EmployeeImportReviewRow[], skip: boolean) => setManualSkips(current => {
+    const next = new Set(current)
+    for (const row of items) {
+      if (skip) next.add(rowKey(row))
+      else next.delete(rowKey(row))
+    }
+    return next
+  })
   const choose = (row: EmployeeImportReviewRow, action: DecisionAction) => {
     const key = rowKey(row)
     const group = duplicateGroup(row)
     if (group && action === 'update') { chooseDuplicate(group, row); return }
     if (isConflict(row) && !canResolve(row) && action !== 'skip') return
     if (action === 'update' && resolvedTargetId(row, targets[key]) <= 0) return
+    markSkipped([row], action === 'skip')
     setDecisions(current => ({ ...current, [key]: action }))
   }
 
@@ -105,6 +164,8 @@ export default function EmployeeImportReviewModal(p: Props) {
     if (p.busy || p.operation === 'insert' || duplicateGroup(retained)?.key !== group.key) return
     const members = reviewRows.filter(row => duplicateGroup(row)?.key === group.key)
     if (members.length !== group.rows.length || !members.some(row => rowKey(row) === rowKey(retained))) return
+    markSkipped([retained], false)
+    markSkipped(members.filter(row => rowKey(row) !== rowKey(retained)), true)
     setDecisions(current => ({ ...current, ...Object.fromEntries(members.map(row => [rowKey(row), rowKey(row) === rowKey(retained) ? 'update' as const : 'skip' as const])) }))
     setTargets(current => ({ ...current, [rowKey(retained)]: group.employeeId }))
     setAcknowledged(false)
@@ -123,6 +184,7 @@ export default function EmployeeImportReviewModal(p: Props) {
     if (!candidateEmployees(row).some(candidate => candidate.employeeId === employeeId)) return
     const group = duplicateGroup(row)
     if (group) { if (employeeId === group.employeeId) chooseDuplicate(group, row); return }
+    markSkipped([row], false)
     setTargets(current => ({ ...current, [key]: employeeId }))
     setFieldChoices(current => {
       const next = { ...current }
@@ -144,9 +206,8 @@ export default function EmployeeImportReviewModal(p: Props) {
     setSelectedRows(current => checked ? Array.from(new Set([...current, key])) : current.filter(value => value !== key))
   }
 
-  const applyBulkFields = (choice: FieldChoice) => {
+  const applyBulkFields = (choice: FieldChoice, eligible = choice === 'useImported' ? bulkUpdates : bulkKeepRows) => {
     if (bulkDisabled) return
-    const eligible = choice === 'useImported' ? bulkUpdates : bulkKeepRows
     setFieldChoices(current => {
       const next = { ...current }
       for (const row of eligible) {
@@ -160,10 +221,38 @@ export default function EmployeeImportReviewModal(p: Props) {
     setAcknowledged(false)
   }
 
-  const skipSelected = () => setDecisions(current => ({
-    ...current,
-    ...Object.fromEntries(selectedReviewRows.map(row => [rowKey(row), 'skip']))
-  }))
+  const skipSelected = () => {
+    markSkipped(selectedReviewRows, true)
+    setDecisions(current => ({ ...current, ...Object.fromEntries(selectedReviewRows.map(row => [rowKey(row), 'skip' as const])) }))
+  }
+
+  const popupIssues = issueRows.filter(row => isConflict(row) || isProbable(row))
+  const directSkip = !!p.uploadSheet && automaticRows > 0 && popupIssues.length === reviewRows.length
+  const skipAndDownload = async () => {
+    if (bulkDisabled || !canExportIssues || !p.onDownloadIssues) return
+    setExportError('')
+    setExporting(true)
+    try {
+      const skippedRows = p.uploadSheet && step !== 'review' ? popupIssues : issueRows
+      await p.onDownloadIssues(skippedRows)
+      if (directSkip && step !== 'review') {
+        p.onConfirm(skippedRows.map(row => ({ rowNumber: row.rowNumber, sheet: row.sheet, action: 'skip' })))
+        return
+      }
+      applyBulkFields('useImported', readyUpdates)
+      markSkipped(skippedRows, true)
+      setDecisions(current => ({
+        ...current,
+        ...Object.fromEntries(skippedRows.map(row => [rowKey(row), 'skip' as const]))
+      }))
+      setExportCount(skippedRows.length)
+      setStep('review')
+    } catch (error) {
+      setExportError(error instanceof Error ? error.message : 'Could not download the Excel file. Try again.')
+    } finally {
+      setExporting(false)
+    }
+  }
 
   const acceptSalaryUpdates = () => {
     const acceptedDecisions: Record<string, DecisionAction> = {}
@@ -194,14 +283,44 @@ export default function EmployeeImportReviewModal(p: Props) {
     }))
   }
 
+  const clearable = popupIssues.filter(row => row.clearableColumns?.length)
+  const clearing = step === 'clear' && clearable.length > 0 && !!p.onClearConflicts
+  if (p.open && p.uploadSheet && canExportIssues && popupIssues.length > 0 && step !== 'review') {
+    const allBlocked = popupIssues.length === rows.length
+    const count = clearable.reduce((total, row) => total + (row.clearableColumns?.length ?? 0), 0)
+    return <Modal open centered width={830} className="employee-conflict-dialog" maskClosable={false}
+      closable={!p.busy && !exporting} keyboard={!p.busy && !exporting} onCancel={p.onCancel}
+      title={<div className="employee-conflict-title"><ExclamationCircleOutlined />
+        <div><small>EMPLOYEE IMPORT · {popupIssues.length} OF {rows.length} ROWS FLAGGED</small>
+          <div>{clearing ? 'Clear the highlighted values?' : 'Save the exceptions in Excel?'}</div></div></div>}
+      footer={<div className="employee-conflict-actions">
+        {clearing ? <>
+          <Button disabled={bulkDisabled} data-testid="employee-keep-values" onClick={() => setStep('skip')}>Keep values</Button>
+          <Button type="primary" data-testid="employee-clear-values" loading={p.busy} disabled={bulkDisabled}
+            onClick={() => p.onClearConflicts?.(clearable)}>Clear {count} {count === 1 ? 'value' : 'values'} &amp; continue</Button>
+        </> : <>
+          {!!clearable.length && <Button type="text" disabled={bulkDisabled} onClick={() => setStep('clear')}>Back</Button>}
+          <Button data-testid="employee-review-individually" disabled={bulkDisabled} onClick={() => setStep('review')}>Review individually</Button>
+          <Button type="primary" data-testid="employee-skip-exceptions" disabled={bulkDisabled} icon={<DownloadOutlined />} loading={exporting}
+            onClick={skipAndDownload}>{allBlocked ? 'Download exceptions' : directSkip ? 'Skip, download & import' : 'Skip & download Excel'}</Button>
+        </>}
+      </div>}>
+      <p>{clearing
+        ? 'Only the listed cells in this upload will be emptied, including all copies of a duplicate. Blank cells keep saved values. We’ll recheck the rows and continue the import.'
+        : (allBlocked ? 'Every row needs review. ' : 'Continue with the other rows after downloading the flagged ones. ') +
+          'Correct the Employees sheet using Findings, then upload the Excel file again.'}</p>
+      {(exportError || p.startError) && <Alert type="error" showIcon message={exportError || p.startError} />}
+      <EmployeeConflictList sheet={p.uploadSheet} issues={clearing ? clearable : popupIssues} showFields={clearing} />
+    </Modal>
+  }
   return <Drawer
     className="employee-import-review-drawer"
     width="min(1180px, 98vw)"
     placement="right"
     open={p.open}
-    closable={!p.busy}
-    maskClosable={!p.busy}
-    keyboard={!p.busy}
+    closable={!p.busy && !exporting}
+    maskClosable={!p.busy && !exporting}
+    keyboard={!p.busy && !exporting}
     onClose={p.onCancel}
     title={<>
       <div className="employee-import-review-title">
@@ -209,8 +328,12 @@ export default function EmployeeImportReviewModal(p: Props) {
         <b>Resolve matches before bulk import</b>
         <small>{p.fileName} / {operationLabel(p.operation)}</small>
       </div>
-      <section className="employee-import-review-actions">
-        <div><b>{selectedReviewRows.length} selected</b><span>{bulkUpdates.length} matched updates ready to confirm{individualReviewCount > 0 ? ` · ${individualReviewCount} need individual employee or conflict review` : ''}.</span></div>
+      <section className="employee-import-review-actions" inert={exporting || p.busy}>
+        <div>
+          <b>{selectedReviewRows.length} selected</b>
+          <span>{bulkUpdates.length} matched updates ready to confirm{individualReviewCount > 0 ? ` · ${individualReviewCount} need individual review` : ''}.</span>
+          {canExportIssues && readyUpdates.length > 0 && <span>Skip all issues prepares clear matches using Excel values and keeps your individual choices.</span>}
+        </div>
         <Space wrap>
           <Checkbox data-testid="employee-import-select-all"
             checked={reviewRows.length > 0 && selectedReviewRows.length === reviewRows.length}
@@ -223,11 +346,15 @@ export default function EmployeeImportReviewModal(p: Props) {
             onClick={acceptSalaryUpdates}>Accept matched salary updates ({matchedSalaryRows.length})</Button>}
           <Button data-testid="employee-import-bulk-keep" disabled={bulkDisabled || !bulkKeepRows.length} onClick={() => applyBulkFields('keepExisting')}>Keep HRMS values</Button>
           <Button data-testid="employee-import-bulk-import" type="primary" disabled={bulkDisabled || !bulkUpdates.length} onClick={() => applyBulkFields('useImported')}>Use imported values · Confirm {bulkUpdates.length} {bulkUpdates.length === 1 ? 'update' : 'updates'}</Button>
-          <Button data-testid="employee-import-bulk-skip" danger icon={<StopOutlined />} disabled={!selectedReviewRows.length} onClick={skipSelected}>Skip selected</Button>
+          {(!canExportIssues || selectedReviewRows.length < reviewRows.length) &&
+            <Button data-testid="employee-import-bulk-skip" danger icon={<StopOutlined />} disabled={!selectedReviewRows.length || p.busy} onClick={skipSelected}>Skip selected</Button>}
+          {canExportIssues && <Button data-testid="employee-import-export-issues" icon={<DownloadOutlined />} loading={exporting} disabled={bulkDisabled} onClick={skipAndDownload}>
+            Skip all issues &amp; download Excel ({issueRows.length})
+          </Button>}
         </Space>
       </section>
     </>}
-    footer={<div className="employee-import-review-footer">
+    footer={<div className="employee-import-review-footer" inert={exporting || p.busy}>
       <div>
         <b>{accepted} confirmed / {automaticRows} clear / {skipped} skipped</b>
         <span>{pendingRows.length ? `${pendingRows.length} row(s) still need a complete decision` : 'Every flagged row has an explicit decision.'}</span>
@@ -242,7 +369,7 @@ export default function EmployeeImportReviewModal(p: Props) {
       </Space>
     </div>}
   >
-    <div ref={contentRef} className="employee-import-review" data-testid="employee-import-review">
+    <div ref={contentRef} className="employee-import-review" data-testid="employee-import-review" inert={exporting || p.busy}>
       <section className="employee-import-review-hero">
         <div className="employee-import-review-icon"><SafetyCertificateOutlined /></div>
         <div><h3>No employee will be silently duplicated</h3><p>Compare uploaded identifiers with HRMS candidates, choose the correct employee, and decide every critical field before importing.</p></div>
@@ -253,8 +380,13 @@ export default function EmployeeImportReviewModal(p: Props) {
         </div>
       </section>
 
+      {exportCount > 0 && <Alert type="success" showIcon
+        message={`Downloaded ${exportCount} ${exportCount === 1 ? 'row' : 'rows'} for correction`}
+        description="Use Findings to correct the Employees sheet, then upload the same file again." />}
+      {exportError && <Alert type="error" showIcon message={exportError} />}
       {globallyBlocked && <Alert type="error" showIcon message="This import cannot continue" description="The API reported a fatal identity validation error. Correct the spreadsheet and run the review again." />}
-      {!globallyBlocked && p.review?.canImport === false && hasRowConflict && <Alert type="warning" showIcon message="Conflicting rows need a safe decision" description="Choose one target employee only where HRMS allows resolution. Unresolvable rows must remain skipped." />}
+      {!exportCount && !globallyBlocked && p.review?.canImport === false && hasRowConflict && <Alert type="warning" showIcon message="All rows need correction"
+        description={canExportIssues ? 'Download the rows, fix the issues listed in Findings and upload the file again.' : 'Correct the highlighted errors and review the file again.'} />}
       {!!errors.length && <Alert type="error" showIcon message="Preflight validation failed" description={errors.map(error => <div key={error}>{error}</div>)} />}
       {p.startError && <Alert type="error" showIcon message={p.startError} />}
       {!p.review?.reviewToken && <Alert type="error" showIcon message="Review token is missing" description="Run employee preflight again. Import is blocked without a server-issued review token." />}
@@ -278,8 +410,17 @@ export default function EmployeeImportReviewModal(p: Props) {
             </section>}
             <ReviewRow
             row={row}
+            cells={p.uploadSheet && isConflict(row) ? employeeConflictCells(row, p.uploadSheet.headers, uploadRows) : []}
+            allowClear={!!p.onClearConflicts}
+            clearing={!!p.busy && editingRow.current === key}
+            onClear={() => {
+              if (bulkDisabled || !row.clearableColumns?.length || !p.onClearConflicts) return
+              editingRow.current = key
+              setStep('review')
+              p.onClearConflicts([row], true)
+            }}
             operation={p.operation}
-            selected={selectedRows.includes(key)}
+            selected={selectedKeys.has(key)}
             targetEmployeeId={targets[key]}
             decision={decisions[key]}
             fieldChoices={fieldChoices[key] ?? {}}
@@ -289,7 +430,7 @@ export default function EmployeeImportReviewModal(p: Props) {
             onFieldChoice={(field, choice) => chooseField(row, field, choice)}
             conflictTarget={conflictRows.some(conflict => rowKey(conflict) === key) && !group}
           /></Fragment>
-        }) : <Empty description="No identity or sensitive-field review was returned." />}
+      }) : <Empty description="No conflicts remain. Confirm below to import the reviewed rows." />}
       </div>
     </div>
   </Drawer>
@@ -297,6 +438,10 @@ export default function EmployeeImportReviewModal(p: Props) {
 
 type ReviewRowProps = {
   row: EmployeeImportReviewRow
+  cells: EmployeeConflictCell[]
+  allowClear: boolean
+  clearing: boolean
+  onClear: () => void
   operation: BulkImportOperation
   selected: boolean
   targetEmployeeId?: number
@@ -325,6 +470,10 @@ function ReviewRow(p: ReviewRowProps) {
   const blockingReasons = Array.from(new Set(cleanStrings(row.blockingReasons)))
   const matchReasons = Array.from(new Set(cleanStrings(row.matchReasons))).filter(reason => !blockingReasons.includes(reason))
   const changes = changesFor(row, targetId)
+  const evidence = identityEvidence(row).map(item => ({
+    ...item, candidates: item.candidates.filter(candidate => candidate.existingValue.trim())
+  })).filter(item => item.candidates.length > 0)
+  const clearFields = p.allowClear && p.cells.filter(cell => cell.clearable).map(cell => cell.column).join(', ')
   return <article
     className={`employee-import-review-row${conflict ? ' conflict' : probable ? ' probable' : ' matched'}${p.selected ? ' selected' : ''}`}
     data-testid="employee-import-review-row"
@@ -337,7 +486,7 @@ function ReviewRow(p: ReviewRowProps) {
       <Checkbox data-testid="employee-import-row-select" checked={p.selected} onChange={event => p.onSelected(event.target.checked)} aria-label={`Select review row ${row.rowNumber}`} />
       <div>
         <span>ROW {row.rowNumber} / {row.sheet || 'Employees'}</span>
-        <h4>{row.proposedEmployeeCode || (conflict ? 'No employee code' : 'Employee code will be generated')}</h4>
+        <h4>{row.importedEmployeeName && row.importedEmployeeName + ' · '}{row.proposedEmployeeCode || (conflict ? 'No employee code' : 'Employee code will be generated')}</h4>
         {matched && <p>Target employee: <b>{target?.employeeName || row.matchedEmployeeName || target?.employeeCode || row.matchedEmployeeCode || `Employee #${targetId}`}</b></p>}
       </div>
       <Tag color={conflict ? 'red' : probable ? 'gold' : 'green'} icon={conflict ? <StopOutlined /> : probable ? <ExclamationCircleOutlined /> : <CheckCircleOutlined />}>{statusLabel(row)}</Tag>
@@ -352,8 +501,9 @@ function ReviewRow(p: ReviewRowProps) {
         ? <ul className="employee-import-conflict-reasons">{blockingReasons.map(reason => <li key={reason}>{reason}</li>)}</ul>
         : 'Check the employee matches below.'}
     />}
+    {!!p.cells.length && <EmployeeConflictValues cells={p.cells} showClear={p.allowClear} />}
     {!!matchReasons.length && <div className="employee-import-match-reasons">{matchReasons.map(reason => <Tag key={reason}>{reason}</Tag>)}</div>}
-    {!!identityEvidence(row).length && <IdentityEvidence evidence={identityEvidence(row)} selectedTargetId={targetId} />}
+    {!!evidence.length && <IdentityEvidence evidence={evidence} selectedTargetId={targetId} />}
 
     {duplicate && <Alert type={p.decision === 'update' ? 'success' : 'warning'} showIcon message={p.decision === 'update' ? `Row ${row.rowNumber} will be kept for ${duplicate.employeeName || duplicate.employeeCode}` : p.decision === 'skip' ? `Row ${row.rowNumber} will be skipped` : `Duplicate upload row for ${duplicate.employeeName || duplicate.employeeCode}`} description={`${duplicate.employeeCode} appears in rows ${duplicate.rows.map(member => member.rowNumber).join(', ')}. Use the row selector above to keep exactly one.`} />}
     {resolvable && <CandidatePicker row={row} candidates={candidates} selectedTargetId={p.targetEmployeeId} onTarget={p.onTarget} />}
@@ -372,9 +522,11 @@ function ReviewRow(p: ReviewRowProps) {
     </div>}
 
     <footer>
-      <div><b>Row decision</b><span>{duplicate ? 'Keep this source row or skip it. Other rows for this employee cannot be imported together.' : conflict && !resolvable ? 'Correct this row in Excel and upload it again, or skip it for this import.' : conflict && !matched ? 'Choose exactly one target employee first.' : matched ? 'Confirm the target and all critical field choices, or skip.' : 'Confirm the new employee or skip.'}</span></div>
-      <Space wrap>
+      <div><b>Row decision</b><span>{clearFields ? <>Clear <strong>{clearFields}</strong> from this upload row only.</> : duplicate ? 'Keep this source row or skip it. Other rows for this employee cannot be imported together.' : conflict && !resolvable ? 'Correct this row in Excel and upload it again, or skip it for this import.' : conflict && !matched ? 'Choose exactly one target employee first.' : matched ? 'Confirm the target and all critical field choices, or skip.' : 'Confirm the new employee or skip.'}</span></div>
+      <Space wrap className={clearFields ? 'employee-import-row-actions' : undefined}>
         {canConfirm && <Button data-testid="employee-import-decision-confirm" type={p.decision === confirmAction ? 'primary' : 'default'} disabled={conflict && !matched} onClick={() => p.onChoose(confirmAction)}>{confirmLabel}</Button>}
+        {clearFields && <Button data-testid="employee-import-decision-clear" className="employee-import-clear"
+          title={'Clear ' + clearFields + ' from row ' + row.rowNumber} loading={p.clearing} onClick={p.onClear}>Clear</Button>}
         <Button data-testid="employee-import-decision-skip" danger={p.decision !== 'skip'} type={p.decision === 'skip' ? 'primary' : 'default'} onClick={() => p.onChoose('skip')}>Skip this row</Button>
       </Space>
     </footer>
@@ -401,12 +553,12 @@ function CandidatePicker({ row, candidates, selectedTargetId, onTarget }: { row:
 
 function IdentityEvidence({ evidence, selectedTargetId }: { evidence: EmployeeImportIdentityEvidence[]; selectedTargetId: number }) {
   return <section className="employee-import-evidence" data-testid="employee-import-identity-evidence">
-    <header><b>Why HRMS found these employees</b><span>Uploaded identifiers are shown on the left and matching HRMS values on the right.</span></header>
+    <header><b>Matches in Employee Master</b></header>
     <div>{evidence.map((item, index) => <div className="employee-import-evidence-row" key={`${item.field}-${index}`}>
       <span className="employee-import-evidence-label">{item.label || humanize(item.field)}</span>
       <Tag className="employee-import-evidence-uploaded" data-testid="employee-import-uploaded-identifier" color="blue">{displayValue(item.uploadedValue)}</Tag>
       <ArrowRightOutlined />
-      <div>{identityCandidates(item).map(candidate => <Tag
+      <div>{item.candidates.map(candidate => <Tag
         key={`${item.field}-${candidate.employeeId}`}
         className={selectedTargetId === candidate.employeeId ? 'selected' : ''}
         data-testid="employee-import-candidate-identifier"

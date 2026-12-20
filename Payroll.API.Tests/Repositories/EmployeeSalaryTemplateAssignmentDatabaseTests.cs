@@ -60,7 +60,7 @@ public sealed class EmployeeSalaryTemplateAssignmentDatabaseTests
         await using (var tx = await f.Db.BeginTransactionAsync())
         {
             var operation = (Task<int>)method.Invoke(null, [f.Db, proposed, "Synthetic reviewer", "0008", "Synthetic correction", tx,
-                null, false, true, false, false])!;
+                null, false, true, false, false, false, null])!;
             var error = await Assert.ThrowsAsync<InvalidOperationException>(() => operation);
             Assert.Contains("not available for this employee's client", error.Message);
             await tx.RollbackAsync();

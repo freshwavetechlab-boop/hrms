@@ -7,6 +7,18 @@ import ts from 'typescript'
 const source = readFileSync(new URL('../src/components/EmployeeImportReviewModal.tsx', import.meta.url), 'utf8')
 const compiled = ts.transpileModule(source, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
 
+function reviewDependency(path, imports) {
+  const exports = {}
+  const input = readFileSync(new URL(path, import.meta.url), 'utf8')
+  const code = ts.transpileModule(input, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
+  new Function('exports', 'require', code)(exports, name => imports[name] ?? {})
+  return exports
+}
+const issues = reviewDependency('../src/utils/employeeImportIssues.ts', {})
+const checks = reviewDependency('../src/components/EmployeeImportChecks.tsx', {
+  'react/jsx-runtime': jsx, '../utils/employeeImportIssues': issues, '../utils/employeePreviewCodes': { employeeCodeRowName: () => 'Example' }
+})
+
 // Drive the drawer's JSX controls and submitted decisions without an API or browser service.
 function drawer(rows, extras = {}) {
   const state = [], effects = []
@@ -30,22 +42,34 @@ function drawer(rows, extras = {}) {
   new Function('exports', 'require', compiled)(exports, path => {
     if (path === 'react') return react
     if (path === 'react/jsx-runtime') return jsx
+    if (path === '../utils/employeeImportIssues') return issues
+    if (path === './EmployeeImportChecks') return checks
     return {}
   })
   const props = { open: true, operation: 'update', mappedSalaryImport: true,
     review: { reviewToken: 'token', totalRows: rows.length, rows, canImport: true }, onConfirm: decisions => { submitted = decisions }, ...extras }
   const render = () => { cursor = 0; tree = exports.default(props) }
   render()
-  effects.forEach(run => run())
+  effects.splice(0).forEach(run => run())
   render()
   function find(matches, node) {
     if (Array.isArray(node)) return node.map(item => find(matches, item)).find(Boolean)
     if (!node?.props) return
     if (matches(node.props)) return node.props
-    if (node.props.row && typeof node.type === 'function') return find(matches, node.type(node.props))
+    if ((node.props.row || node.props.evidence || node.props.cells) && typeof node.type === 'function') return find(matches, node.type(node.props))
     return find(matches, node.props.children ?? []) || find(matches, node.props.title ?? []) || find(matches, node.props.footer ?? [])
   }
-  return { render, control: id => find(p => p['data-testid'] === `employee-import-${id}`, tree),
+  return { render, popup: id => find(p => p['data-testid'] === 'employee-' + id, tree),
+    refresh: review => {
+      props.review = review
+      tree = undefined
+      render()
+      effects.splice(0).forEach(run => run())
+      render()
+    },
+    cardControl: (number, id) => find(p => p['data-testid'] === 'employee-import-' + id,
+      find(p => p['data-row-number'] === number, tree)?.children),
+    control: id => find(p => p['data-testid'] === `employee-import-${id}`, tree),
     row: number => find(p => p.row?.rowNumber === number, tree), result: () => submitted,
     rowAlert: number => {
       const card = find(p => p['data-row-number'] === number, tree)
@@ -61,6 +85,102 @@ function drawer(rows, extras = {}) {
       return read(tree)
     } }
 }
+
+test('import asks to clear optional values before offering to download exceptions and skip only those rows', async () => {
+  const bad = { rowNumber: 2, sheet: 'Employees', matchStatus: 'Blocked', blockingReasons: ['PAN — Enter 10 characters.'], clearableColumns: [2] }
+  const clean = { rowNumber: 3, sheet: 'Employees', matchStatus: 'New', blockingReasons: [] }
+  let cleared, downloaded
+  const d = drawer([bad, clean], { operation: 'upsert', mappedSalaryImport: false,
+    uploadSheet: { name: 'Employees', headers: ['Employee Code', 'First Name', 'PAN'], rows: [['A', 'One', 'BAD'], ['B', 'Two', '']] },
+    onClearConflicts: rows => { cleared = rows }, onDownloadIssues: async rows => { downloaded = rows } })
+  assert.equal(d.popup('skip-exceptions'), undefined)
+  d.popup('clear-values').onClick()
+  assert.deepEqual(cleared.map(row => row.rowNumber), [2])
+  assert.equal(downloaded, undefined)
+  assert.equal(d.result(), undefined, 'cleaning must trigger a new review, never submit the old token')
+  d.popup('keep-values').onClick()
+  d.render()
+  await d.popup('skip-exceptions').onClick()
+  assert.deepEqual(downloaded.map(row => row.rowNumber), [2])
+  assert.deepEqual(d.result(), [{ rowNumber: 2, sheet: 'Employees', action: 'skip' }])
+})
+
+test('Review individually clears one row, hides empty comparisons and preserves an explicit skip after recheck', () => {
+  const duplicate = (number, other) => ({ rowNumber: number, sheet: 'Employees', matchStatus: 'Blocked',
+    blockingReasons: ['Mobile is also supplied on workbook row(s) ' + other + '.'], clearableColumns: [2],
+    identityEvidence: [{ field: 'mobile', uploadedValue: '98••••3210', candidates: [] }] })
+  const rows = [duplicate(2, 3), duplicate(3, 2), matched(4)]
+  let clear
+  const d = drawer(rows, { operation: 'upsert', mappedSalaryImport: false,
+    uploadSheet: { name: 'Employees', headers: ['Employee Code', 'First Name', 'Mobile'], rows: [['S1', 'One', '9876543210'], ['S2', 'Two', '9876543210'], ['EMP4', 'Three', '']] },
+    onClearConflicts: (issues, individual) => { clear = { issues, individual } }, onDownloadIssues: async () => {} })
+  d.popup('keep-values').onClick()
+  d.render()
+  d.popup('review-individually').onClick()
+  d.render()
+  assert.equal(d.cardControl(2, 'identity-evidence'), undefined)
+  assert.ok(d.cardControl(2, 'conflict-values'))
+  assert.match(d.text(), /Mobile\s+9876543210\s+Will clear/)
+  assert.doesNotMatch(d.text(), /98••••3210/)
+  assert.equal(d.cardControl(4, 'decision-clear'), undefined)
+  d.cardControl(3, 'decision-skip').onClick()
+  d.row(4).onFieldChoice('salaryInput:12', 'keepExisting')
+  d.row(4).onChoose('update')
+  d.render()
+  assert.match(d.cardControl(2, 'decision-clear').title, /Mobile.*row 2/)
+  d.cardControl(2, 'decision-clear').onClick()
+  assert.equal(clear.individual, true)
+  assert.deepEqual(clear.issues.map(row => row.rowNumber), [2])
+  const refreshed = [2, 3].map(rowNumber => ({ rowNumber, sheet: 'Employees', matchStatus: 'New', blockingReasons: [] }))
+  d.refresh({ reviewToken: 'rechecked', totalRows: 3, canImport: true, rows: [...refreshed, rows[2]] })
+  assert.equal(d.result(), undefined)
+  assert.equal(d.row(2), undefined)
+  assert.doesNotMatch(d.text(), /9876543210/)
+  assert.equal(d.row(3).decision, 'skip')
+  assert.equal(d.row(4).decision, 'update')
+  assert.equal(d.row(4).fieldChoices['salaryInput:12'], 'keepExisting')
+  assert.equal(d.control('review-confirm').disabled, true)
+  d.control('review-acknowledge').onChange({ target: { checked: true } })
+  d.render()
+  d.control('review-confirm').onClick()
+  assert.deepEqual(d.result().map(row => [row.rowNumber, row.action]), [[3, 'skip'], [4, 'update']])
+})
+
+test('the popup and individual card show the same exact flagged upload values and mark only cells Clear will remove', () => {
+  const row = { rowNumber: 3, sheet: 'Employees', matchStatus: 'Blocked', clearableColumns: [2, 3],
+    blockingReasons: ['Bank Account — Enter all digits.', 'IFSC — Enter 11 characters.', 'Designation — This role is inactive.'] }
+  const uploadSheet = { name: 'Employees', headers: ['Employee Code', 'Mobile', 'Account No', 'IFSC Code', 'Designation', 'PAN'],
+    rows: [['S1', '9876543210', '001000', 'BANK0123456', 'Other', 'ABCDE1234Q'], ['S2', '9876543210', '00023x', 'AB C', 'Old role', 'FCDEH1234P']] }
+  const d = drawer([row], { uploadSheet, onClearConflicts() {}, onDownloadIssues: async () => {} })
+  const check = () => {
+    const text = d.text()
+    assert.match(text, /Account No\s+00023x\s+Will clear/)
+    assert.match(text, /IFSC Code\s+AB C\s+Will clear/)
+    assert.match(text, /Designation\s+Old role/)
+    assert.doesNotMatch(text, /Old role\s+Will clear|9876543210|001000|FCDEH1234P/)
+  }
+  check()
+  d.popup('keep-values').onClick()
+  d.render()
+  assert.doesNotMatch(d.text(), /Will clear/)
+  d.popup('review-individually').onClick()
+  d.render()
+  check()
+  assert.equal(d.cardControl(3, 'identity-evidence'), undefined)
+})
+
+test('Employee Master comparison lists only real matches and omits empty evidence rows', () => {
+  const row = { ...matched(2), identityEvidence: [
+    { field: 'employeeCode', label: 'Employee Code', uploadedValue: 'EMP2', candidates: [{ employeeId: 2, employeeCode: 'EMP2', existingValue: 'EMP2' }] },
+    { field: 'mobile', label: 'Mobile', uploadedValue: '98••••3210', candidates: [] },
+    { field: 'pan', label: 'PAN', uploadedValue: 'AB•••12', candidates: [{ employeeId: 2, employeeCode: 'EMP2', existingValue: '' }] }
+  ] }
+  const d = drawer([row])
+  assert.ok(d.cardControl(2, 'identity-evidence'))
+  assert.match(d.text(), /Matches in Employee Master/)
+  assert.match(d.text(), /EMP2/)
+  assert.doesNotMatch(d.text(), /98••••3210|AB•••12/)
+})
 
 function matched(id, field = 'salaryInput:12') {
   const code = 'EMP' + id, changes = [{ field, payrollImpact: true }]
@@ -223,6 +343,52 @@ function duplicates() {
     matchedEmployeeName: group.employeeName, matchStatus: 'DuplicateWorkbookRows', blockingReasons: [], duplicateGroup: group,
     identityEvidence: [{ field: 'employeeCode', uploadedValue: 'SYN042', candidates: [{ employeeId: 42, employeeCode: 'SYN042' }] }] }))
 }
+
+test('download issues covers the whole review, preserves manual choices and prepares only safe updates', async () => {
+  const exports = []
+  const blocked = { ...matched(3), matchStatus: 'Blocked', blockingReasons: ['Invalid mobile'] }
+  const uncertain = { ...matched(4), matchStatus: 'IdentityConflict', canResolveConflict: true, blockingReasons: ['Check PAN'] }
+  const approved = { ...matched(5), matchStatus: 'IdentityConflict', canResolveConflict: true, blockingReasons: ['Check email'] }
+  const rows = [matched(2), blocked, uncertain, approved, { ...matched(6), matchStatus: 'ProbableDuplicate' }, ...duplicates(),
+    { rowNumber: 9, sheet: 'Employees', matchStatus: 'New', changes: [] }]
+  const d = drawer(rows, { operation: 'upsert', onDownloadIssues: async rows => exports.push(rows.map(row => row.rowNumber)) })
+  d.row(2).onFieldChoice('salaryInput:12', 'keepExisting')
+  d.row(5).onTarget(5)
+  d.row(5).onFieldChoice('salaryInput:12', 'keepExisting')
+  d.row(4).onSelected(false)
+  d.render()
+  await d.control('export-issues').onClick()
+  d.render()
+  assert.deepEqual(exports, [[3, 4, 6, 7, 8]])
+  assert.equal(d.result(), undefined)
+  assert.equal(d.control('review-confirm').disabled, true)
+  d.control('review-acknowledge').onChange({ target: { checked: true } })
+  d.render()
+  assert.equal(d.control('review-confirm').disabled, false)
+  d.control('review-confirm').onClick()
+  assert.deepEqual(d.result().filter(row => row.action === 'skip').map(row => row.rowNumber), exports[0])
+  assert.deepEqual(d.result().filter(row => row.action === 'update').map(row => row.employeeId), [2, 5])
+  assert.equal(d.result()[0].fieldChoices['salaryInput:12'], 'keepExisting')
+})
+
+test('failure keeps review decisions intact and an all-blocked upload allows export only', async () => {
+  const row = { ...matched(2), matchStatus: 'Blocked', blockingReasons: ['Check Aadhaar'] }
+  const d = drawer([row, matched(3)], { onDownloadIssues: async () => { throw Error('Could not read the sheet') } })
+  await d.control('export-issues').onClick()
+  d.render()
+  assert.equal(d.row(3).decision, undefined)
+  assert.match(d.text(), /Could not read the sheet/)
+  let downloaded
+  const blocked = drawer([row], { review: { reviewToken: 'token', totalRows: 1, rows: [row], canImport: false },
+    onDownloadIssues: async rows => { downloaded = rows } })
+  assert.equal(blocked.control('export-issues').disabled, false)
+  await blocked.control('export-issues').onClick()
+  blocked.render()
+  assert.equal(downloaded.length, 1)
+  blocked.control('review-acknowledge').onChange({ target: { checked: true } })
+  blocked.render()
+  assert.equal(blocked.control('review-confirm').disabled, true)
+})
 
 test('duplicate row chooser shows employee identity and source rows, keeps one row and requires its own field review', () => {
   const source = duplicates(), original = structuredClone(source), d = drawer(source)

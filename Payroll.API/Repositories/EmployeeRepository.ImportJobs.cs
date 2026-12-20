@@ -64,6 +64,42 @@ public partial class EmployeeRepository
         return job;
     }
 
+    // Store only the latest committed counts. The lease is separate from the employee
+    // transaction, so a slow status write never holds a client lock or blocks the next row.
+    internal sealed class ImportProgressWriter : IAsyncDisposable
+    {
+        private sealed record Counts(int Completed, int Inserted, int Updated);
+        private Counts? pending;
+        private readonly PeriodicTimer timer;
+        private readonly Task writer;
+
+        internal ImportProgressWriter(Func<int, int, int, Task> persist, TimeProvider? clock = null)
+        {
+            timer = new PeriodicTimer(TimeSpan.FromSeconds(2), clock ?? TimeProvider.System);
+            writer = WriteAsync(persist);
+        }
+
+        internal Task ReportAsync(int completed, int inserted, int updated)
+        {
+            Interlocked.Exchange(ref pending, new Counts(completed, inserted, updated));
+            // Surface a lost lease to the existing worker failure path.
+            return writer.IsCompleted ? writer : Task.CompletedTask;
+        }
+
+        private async Task WriteAsync(Func<int, int, int, Task> persist)
+        {
+            while (await timer.WaitForNextTickAsync())
+                if (Interlocked.Exchange(ref pending, null) is { } counts)
+                    await persist(counts.Completed, counts.Inserted, counts.Updated);
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            timer.Dispose();
+            return new ValueTask(writer);
+        }
+    }
+
     private async Task ProcessEmployeeImportJobAsync(MySqlConnection lease, EmployeeImportJobStatus job, EmployeeImportWorkbook workbook, string mode)
     {
         await using var db = lease;
@@ -71,7 +107,7 @@ public partial class EmployeeRepository
         EmployeeImportResult? outcome = null;
         Task PersistOutcomeAsync(MySqlConnection target, EmployeeImportResult result)
         {
-            var state = result.Errors.Count == 0 ? "Completed" : "Failed";
+            var state = result.Errors.Count == 0 || result.CompletedWithExceptions ? "Completed" : "Failed";
             var processed = result.Errors.Count == 0 ? job.TotalRows : Math.Max(result.ProcessedRows, result.Inserted + result.Updated);
             return target.ExecuteAsync("""
                 UPDATE employee_import_jobs SET State=@state,CompletedRows=GREATEST(CompletedRows,@processed),
@@ -81,10 +117,14 @@ public partial class EmployeeRepository
         try
         {
             await db.ExecuteAsync("UPDATE employee_import_jobs SET State='Processing' WHERE JobId=@id", new { id });
-            outcome = await ImportWorkbookAsync(job.ClientId!.Value, workbook, mode, (completed, inserted, updated) =>
+            await using (var progress = new ImportProgressWriter((completed, inserted, updated) =>
                 db.ExecuteAsync("""
                     UPDATE employee_import_jobs SET CompletedRows=@completed,InsertedRows=@inserted,UpdatedRows=@updated WHERE JobId=@id
-                    """, new { id, completed, inserted, updated }));
+                    """, new { id, completed, inserted, updated })))
+            {
+                outcome = await ImportWorkbookAsync(job.ClientId!.Value, workbook, mode, progress.ReportAsync);
+            }
+            // No checkpoint can race this final write. A short job needs only the final counts.
             await PersistOutcomeAsync(db, outcome);
         }
         catch (Exception ex)

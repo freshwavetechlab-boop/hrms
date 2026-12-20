@@ -172,7 +172,10 @@ public partial class EmployeeRepository
         var rows = GetEmployeeDataSheet(workbook);
         map ??= HeaderMap(rows[0]);
         BlockAmbiguousNewEmployeeNames(rows, map, reviews);
-        var resolutions = ResolveRosterCodes(workbook, reviews, existing, prefix).Where(item => item.Kind == "Generated").ToDictionary(item => item.RowNumber);
+        // Match the editable preview when the user imports without clicking Resolve.
+        var suppliedPrefix = InferEmployeeCodePrefix(rows.Skip(1).Select(row => Cell(row, map, "Employee Code")));
+        var resolutions = ResolveRosterCodes(workbook, reviews, existing, suppliedPrefix.Length > 0 ? suppliedPrefix : prefix)
+            .Where(item => item.Kind == "Generated").ToDictionary(item => item.RowNumber);
         if (resolutions.Count == 0) return;
         EnsureImportHeader(rows, map, "Employee Code");
         for (var i = 0; i < reviews.Count; i++)

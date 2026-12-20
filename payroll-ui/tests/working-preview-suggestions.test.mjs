@@ -70,6 +70,17 @@ function mount(options = {}) {
   }
 }
 
+test('mapper checks the mapped file prefix and reserves both the file and client numbers', async () => {
+  const host = mount({ initialOperation: 'upsert', clientCode: 'CLIENT', existingEmployeeCodes: ['syn0000'] })
+  await host.file()
+  const series = () => host.find(node => node.type === 'EmployeeCodeGeneration')[0].props
+  assert.equal(series().clientCode, 'SYN')
+  assert.equal(series().nextCode, 'SYN0002')
+  series().onDigits(6)
+  host.render()
+  assert.equal(series().nextCode, 'SYN000002')
+})
+
 test('working preview shares the suggestion action, stages header matches then active-model suggestions without importing or sending row values', async () => {
   const host = mount(); await host.file()
   assert.equal(host.preview().suggestionControls.props['data-testid'], 'smart-bulk-suggest-mapping')

@@ -147,7 +147,7 @@ ORDER BY u.DisplayName,u.Email", new { ClientId = clientId });
         return saved;
     }
 
-    private static async Task<int> SaveWithOpenConnectionAsync(MySqlConnection db, Employee employee, string changedBy = "System", string? infotypeCode = null, string? changeReason = null, MySqlTransaction? tx = null, DateTime? effectiveDate = null, bool synchronizeAttendancePolicies = true, bool salaryOnly = false, bool personalOnly = false, bool bankOnly = false, bool datedSalaryForHire = false)
+    private static async Task<int> SaveWithOpenConnectionAsync(MySqlConnection db, Employee employee, string changedBy = "System", string? infotypeCode = null, string? changeReason = null, MySqlTransaction? tx = null, DateTime? effectiveDate = null, bool synchronizeAttendancePolicies = true, bool salaryOnly = false, bool personalOnly = false, bool bankOnly = false, bool datedSalaryForHire = false, BulkSaveContext? bulk = null)
     {
         if (salaryOnly) ValidateExcelSalaryOnlyScope(employee,infotypeCode,synchronizeAttendancePolicies);
         var wasNew = employee.Id == 0;
@@ -157,7 +157,7 @@ ORDER BY u.DisplayName,u.Email", new { ClientId = clientId });
         if (bankOnly && (wasNew || salaryOnly || personalOnly || synchronizeAttendancePolicies
             || NormalizeInfotypeCodes(infotypeCode)?.SetEquals(["0009"]) != true))
             throw new InvalidOperationException("A bank-data save requires one existing employee and only infotype0009.");
-        var before = employee.Id > 0 ? await LoadEmployeeAsync(db, employee.Id, tx) : null;
+        var before = employee.Id > 0 ? await LoadEmployeeAsync(db, employee.Id, tx, bulk != null) : null;
         if (!salaryOnly && !bankOnly)
         {
             // PF coverage is server-owned, including through ordinary profile saves and imports.
@@ -194,19 +194,19 @@ DateOfJoining=@DateOfJoining WHERE Id=@Id AND ClientId=@ClientId", employee, tx)
             if (employee.Id == 0) employee.Id = (int)await db.ExecuteScalarAsync<long>(@"INSERT INTO employees (ClientId,EmployeeCode,FirstName,LastName,Gender,DateOfJoining,WorkEmail,Department,Designation,Grade,WorkLocationId,ReportingManagerId,ReportingManagerUserId,PortalAccess,SalaryStructureId,AnnualCtc,SalaryJson,PersonalJson,PaymentJson,IsActive) VALUES (@ClientId,@EmployeeCode,@FirstName,@LastName,@Gender,@DateOfJoining,@WorkEmail,@Department,@Designation,@Grade,@WorkLocationId,@ReportingManagerId,@ReportingManagerUserId,@PortalAccess,@SalaryStructureId,@AnnualCtc,@SalaryJson,@PersonalJson,@PaymentJson,@IsActive); SELECT LAST_INSERT_ID();", employee, tx);
             else await db.ExecuteAsync(@"UPDATE employees SET ClientId=@ClientId,EmployeeCode=@EmployeeCode,FirstName=@FirstName,LastName=@LastName,Gender=@Gender,DateOfJoining=@DateOfJoining,WorkEmail=@WorkEmail,Department=@Department,Designation=@Designation,Grade=@Grade,WorkLocationId=@WorkLocationId,ReportingManagerId=@ReportingManagerId,ReportingManagerUserId=@ReportingManagerUserId,PortalAccess=@PortalAccess,SalaryStructureId=@SalaryStructureId,AnnualCtc=@AnnualCtc,IsActive=@IsActive WHERE Id=@Id", employee, tx);
             if (wasNew) await EnsureDefaultTaxProfileAsync(db, employee.Id, employee.ClientId, tx);
-            await PayrollDataTableStore.SyncEmployeeTablesAsync(db, employee, tx);
+            await PayrollDataTableStore.SyncEmployeeTablesAsync(db, employee, tx, bulkImport: bulk != null);
             await db.ExecuteAsync("UPDATE employees SET SalaryJson=@SalaryJson,PersonalJson=@PersonalJson,PaymentJson=@PaymentJson WHERE Id=@Id", employee, tx);
         }
         // A bank read overlays the still-active previous IT0009. Do not read that
         // old value back over the reviewed correction before writing its new version.
-        var after = personalOnly || bankOnly ? employee : await LoadEmployeeAsync(db, employee.Id, tx) ?? employee;
+        var after = personalOnly || bankOnly ? employee : await LoadEmployeeAsync(db, employee.Id, tx, bulk != null) ?? employee;
         var reason = string.IsNullOrWhiteSpace(changeReason) ? wasNew ? "Employee hired" : "Infotype updated" : changeReason.Trim();
         if (bankOnly)
             await WriteAuditRowsAsync(db, after, before, actionType, effectiveDate ?? EffectiveDate(after), changedBy ?? "", NormalizeInfotypeCodes(infotypeCode), tx);
         else
             await WriteCurrentInfotypesAsync(db, after, actionType, effectiveDate ?? EffectiveDate(after), reason, changedBy, before,
-                wasNew && datedSalaryForHire ? ["0000", "0001", "0002", "0006", "0009"] : wasNew ? null : NormalizeInfotypeCodes(infotypeCode), tx);
-        if (synchronizeAttendancePolicies) await SyncAttendancePolicyMappingsAsync(db, after, before, tx);
+                wasNew && datedSalaryForHire ? ["0000", "0001", "0002", "0006", "0009"] : wasNew ? null : NormalizeInfotypeCodes(infotypeCode), tx, bulkImport: bulk != null);
+        if (synchronizeAttendancePolicies) await SyncAttendancePolicyMappingsAsync(db, after, before, tx, bulk);
         await RecruitmentEmployeeMasterSync.EmployeeSavedAsync(db, tx, before, after, changedBy ?? "System");
         return employee.Id;
     }
@@ -356,11 +356,11 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
         return await ImportCsvAsync(clientId, file, mode, null, null);
     }
 
-    public async Task<EmployeeImportResult> ImportCsvAsync(int clientId, IFormFile? file, string? mode, Guid? reviewToken, string? decisionsJson, string? forceSalaryActor = null, int requestedByUserId = 0, string? cleanupActor = null)
+    public async Task<EmployeeImportResult> ImportCsvAsync(int clientId, IFormFile? file, string? mode, Guid? reviewToken, string? decisionsJson, string? forceSalaryActor = null, int requestedByUserId = 0, string? cleanupActor = null, ImportMasterAccess? masterAccess = null)
     {
         if (!TryNormalizeImportMode(mode, out var normalizedMode, out var error))
             return new EmployeeImportResult(0, 0, 0, [error]);
-        var prepared = await PrepareReviewedImportAsync(clientId, file, normalizedMode, reviewToken, decisionsJson, forceSalaryActor, cleanupActor);
+        var prepared = await PrepareReviewedImportAsync(clientId, file, normalizedMode, reviewToken, decisionsJson, forceSalaryActor, cleanupActor, masterAccess);
         if (prepared.Error is not null) return prepared.Error;
         if (requestedByUserId > 0) prepared.Workbook!.AssignmentActor = $"User #{requestedByUserId}";
         return await ImportWorkbookAsync(clientId, prepared.Workbook!, normalizedMode);
@@ -376,7 +376,7 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
         return await StartImportCsvJobAsync(clientId, file, mode, null, null);
     }
 
-    public async Task<EmployeeImportJobStatus> StartImportCsvJobAsync(int clientId, IFormFile? file, string? mode, Guid? reviewToken, string? decisionsJson, string? forceSalaryActor = null, int requestedByUserId = 0, string? cleanupActor = null)
+    public async Task<EmployeeImportJobStatus> StartImportCsvJobAsync(int clientId, IFormFile? file, string? mode, Guid? reviewToken, string? decisionsJson, string? forceSalaryActor = null, int requestedByUserId = 0, string? cleanupActor = null, ImportMasterAccess? masterAccess = null)
     {
         if (!TryNormalizeImportMode(mode, out var normalizedMode, out var modeError))
         {
@@ -384,7 +384,7 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
             RememberImportRejection(failed);
             return failed;
         }
-        var prepared = await PrepareReviewedImportAsync(clientId, file, normalizedMode, reviewToken, decisionsJson, forceSalaryActor, cleanupActor);
+        var prepared = await PrepareReviewedImportAsync(clientId, file, normalizedMode, reviewToken, decisionsJson, forceSalaryActor, cleanupActor, masterAccess);
         if (prepared.Error is not null)
         {
             var result = prepared.Error;
@@ -397,7 +397,8 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
         return await QueueEmployeeImportAsync(clientId, requestedByUserId, workbook, normalizedMode);
     }
 
-    public async Task<EmployeeImportPreflightResult> PreflightImportCsvAsync(int clientId, IFormFile file, string? mode, string? forceSalaryActor = null, string? cleanupActor = null)
+    public async Task<EmployeeImportPreflightResult> PreflightImportCsvAsync(int clientId, IFormFile file, string? mode, string? forceSalaryActor = null, string? cleanupActor = null, bool previewOnly = false,
+        ImportMasterAccess? masterAccess = null, string? masterApprovals = null)
     {
         PruneImportReviews();
         if (!TryNormalizeImportMode(mode, out var normalizedMode, out var modeError))
@@ -405,8 +406,13 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
                 [new EmployeeImportPreflightRow(1, "Employees", "", "Blocked", null, null, null, [], [modeError], [])],
                 DateTime.UtcNow);
         var workbook = (await ParseImportWorkbookAsync(file)) with { ForceSalaryActor = forceSalaryActor ?? "", CleanupActor = cleanupActor };
+        if (!previewOnly && masterAccess != null && masterApprovals != null)
+            workbook.MasterPlan = new(masterAccess, masterApprovals);
         var result = await BuildImportPreflightAsync(clientId, workbook, normalizedMode, generateMissingCodes: true);
-        if (result.ReviewToken != Guid.Empty)
+        // The editable preview never reserves a review token or authorizes a write.
+        if (previewOnly) return result with { ReviewToken = Guid.Empty };
+        // A master choice always triggers a fresh, scoped review. Only retain confirmable workbooks.
+        if (result.ReviewToken != Guid.Empty && result.MasterReview == null)
             ImportReviews[result.ReviewToken] = new EmployeeImportReviewState(clientId, normalizedMode, workbook, result, result.ExpiresAtUtc, await HashFileAsync(file));
         return result;
     }
@@ -437,7 +443,7 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
     }
 
     private async Task<(EmployeeImportWorkbook? Workbook, EmployeeImportResult? Error)> PrepareReviewedImportAsync(
-        int clientId, IFormFile? file, string normalizedMode, Guid? reviewToken, string? decisionsJson, string? forceSalaryActor, string? cleanupActor)
+        int clientId, IFormFile? file, string normalizedMode, Guid? reviewToken, string? decisionsJson, string? forceSalaryActor, string? cleanupActor, ImportMasterAccess? masterAccess)
     {
         PruneImportReviews();
         if (reviewToken.HasValue)
@@ -450,6 +456,11 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
             {
                 RestoreImportReview(reviewToken.Value, review);
                 return (null, new EmployeeImportResult(review.Result.TotalRows, 0, 0, ["Review token does not belong to this client/import mode."]));
+            }
+            if (review.Workbook.MasterPlan is { } plan && plan.Access != masterAccess)
+            {
+                RestoreImportReview(reviewToken.Value, review);
+                return (null, new EmployeeImportResult(review.Result.TotalRows, 0, 0, ["Finish the master review with the same account before importing."]));
             }
             if (!string.Equals(review.Workbook.ForceSalaryActor, forceSalaryActor ?? "", StringComparison.Ordinal))
             {
@@ -499,7 +510,7 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
         return (workbook, null);
     }
 
-    private async Task<EmployeeImportPreflightResult> BuildImportPreflightAsync(int clientId, EmployeeImportWorkbook workbook, string importMode, MySqlConnection? activeDb = null, MySqlTransaction? tx = null, bool validateConfigured = true, bool identityOnly = false, bool generateMissingCodes = false)
+    private async Task<EmployeeImportPreflightResult> BuildImportPreflightAsync(int clientId, EmployeeImportWorkbook workbook, string importMode, MySqlConnection? activeDb = null, MySqlTransaction? tx = null, bool validateConfigured = true, bool identityOnly = false, bool generateMissingCodes = false, List<Employee>? lockedCandidates = null)
     {
         var token = Guid.NewGuid();
         var expiresAt = DateTime.UtcNow.Add(ImportReviewLifetime);
@@ -555,16 +566,19 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
         var existing = assignmentOnly
             ? await ReadTemplateAssignmentTargetsAsync(db, clientId, rows.Skip(1).Select(row => AssignmentEmployeeId(row, map)).Where(id => id > 0).Distinct().ToArray(), tx,
                 HasHeader(map, AssignTemplatePolicy) || HasHeader(map, ApplyTemplateForward))
-            : (await db.QueryAsync<Employee>("SELECT * FROM employees WHERE ClientId=@clientId", new { clientId }, tx)).ToList();
-        if (!assignmentOnly) await PayrollDataTableStore.ApplyEmployeeTablesAsync(db, existing, tx);
+            : lockedCandidates ?? (await db.QueryAsync<Employee>("SELECT * FROM employees WHERE ClientId=@clientId", new { clientId }, tx)).ToList();
+        if (!assignmentOnly && lockedCandidates == null) await PayrollDataTableStore.ApplyEmployeeTablesAsync(db, existing, tx);
         var resultRows = assignmentOnly
             ? BuildTemplateAssignmentRows(rows, map, GetEmployeeDataSheetName(workbook), existing)
             : BuildImportIdentityPreflightRows(workbook, importMode, existing, includeFieldChanges: !identityOnly, allowDuplicateRowChoice: !identityOnly);
 
+        BulkMasterReview? masterReview = null;
         if (!identityOnly && !assignmentOnly)
         {
             await ReviewBasicEmployeeSheetAsync(db, tx, clientId, workbook, rows, map, existing, resultRows, importMode, generateMissingCodes);
             await ApplyUnavailableImportEmployeesAsync(db, clientId, resultRows, tx);
+            if (generateMissingCodes)
+                masterReview = await ReviewEmployeeUploadAsync(db, clientId, rows, map, existing, resultRows, importMode, workbook.MasterPlan);
         }
 
         if (validateConfigured && !assignmentOnly)
@@ -579,6 +593,8 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
             var savedValues = await EmployeeAttributeRepository.ReadExchangeValuesAsync(db, clientId, suppliedColumns, employeeIdsWithValues, tx);
             var inactiveColumns = customHeaders.Any(header => !columns.ContainsKey(header.Code));
             var duplicateColumns = customHeaders.GroupBy(header => header.Code).Any(group => group.Count() > 1);
+            await using var fieldCheck = generateMissingCodes && customHeaders.Count > 0 && tx is null
+                ? await db.BeginTransactionAsync() : null;
             for (var index = 0; index < resultRows.Count; index++)
             {
                 var item = resultRows[index]; var source = rows[item.RowNumber - 1];
@@ -587,16 +603,39 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
                 if (inactiveColumns) errors.Add("A configured field is no longer active. Download the latest template.");
                 if (duplicateColumns) errors.Add("A configured field header is duplicated.");
                 foreach (var value in input.Where(value => columns.ContainsKey(value.Code) && !string.IsNullOrWhiteSpace(value.Value)))
-                    try { EmployeeAttributeRepository.ParseCell(columns[value.Code].Field, value.Value); }
-                    catch (InvalidOperationException error) { errors.Add(error.Message); }
+                {
+                    var field = columns[value.Code].Field;
+                    try { EmployeeAttributeRepository.ParseCell(field, value.Value); }
+                    catch (InvalidOperationException error)
+                    {
+                        errors.Add(error.Message);
+                        if (generateMissingCodes && !field.IsRequired && !duplicateColumns)
+                            item = item with { ClearableColumns = [..item.ClearableColumns ?? [], customHeaders.First(h => h.Code == value.Code).Index] };
+                    }
+                }
                 if (!item.MatchedEmployeeId.HasValue)
                     foreach (var required in columns.Values.Where(column => column.Field.IsRequired))
                         if (!input.Any(value => value.Code == required.Code && !string.IsNullOrWhiteSpace(value.Value))) errors.Add(required.Field.Label + " is required.");
+                if (fieldCheck is not null && errors.Count == 0 && input.Any(value => !string.IsNullOrWhiteSpace(value.Value)))
+                {
+                    var error = await EmployeeAttributeRepository.SaveExchangeAsync(db, fieldCheck, item.MatchedEmployeeId ?? 0,
+                        clientId, forms, input, "BULK_UPLOAD", "", 0, allowIncomplete: item.MatchedEmployeeId.HasValue, validateOnly: true);
+                    if (error.Length > 0)
+                    {
+                        errors.Add(error);
+                        var fields = customHeaders.Where(h => !columns[h.Code].Field.IsRequired &&
+                            error.StartsWith(columns[h.Code].Field.Label + ":", StringComparison.OrdinalIgnoreCase) &&
+                            !string.IsNullOrWhiteSpace(source.ElementAtOrDefault(h.Index))).ToArray();
+                        if (fields.Length == 1)
+                            item = item with { ClearableColumns = [..item.ClearableColumns ?? [], fields[0].Index] };
+                    }
+                }
                 var current = savedValues.GetValueOrDefault(item.MatchedEmployeeId ?? 0);
                 List<EmployeeImportFieldChange> changes = errors.Count > 0 ? [] : input.Where(value => !string.IsNullOrWhiteSpace(value.Value))
                     .Select(value => new EmployeeImportFieldChange(value.Code, columns[value.Code].Field.Label, current?.GetValueOrDefault(value.Code) ?? "", value.Value, false, false)).ToList();
                 resultRows[index] = item with { Changes = [..item.Changes, ..changes.Where(change => change.OldValue != change.NewValue)], BlockingReasons = [..item.BlockingReasons, ..errors], MatchStatus = errors.Count > 0 ? "Blocked" : item.MatchStatus, CanResolveConflict = errors.Count == 0 && item.CanResolveConflict, CanGenerateEmployeeCode = errors.Count == 0 && item.CanGenerateEmployeeCode };
             }
+            if (fieldCheck is not null) await fieldCheck.RollbackAsync();
         }
 
         if (!identityOnly && rows.Count > 0)
@@ -610,7 +649,8 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
         // skipped while clean rows proceed. All-blocked/fatal files cannot import.
         var canImport = resultRows.Any(row => row.BlockingReasons.Count == 0 || row.CanResolveConflict);
         var requiresConfirmation = resultRows.Any(RowRequiresConfirmation);
-        return new EmployeeImportPreflightResult(token, totalRows, canImport, requiresConfirmation, resultRows, expiresAt);
+        return new EmployeeImportPreflightResult(token, totalRows, canImport && masterReview == null, requiresConfirmation || masterReview != null, resultRows, expiresAt)
+            { MasterReview = masterReview };
     }
 
     private static async Task ApplyUnavailableImportEmployeesAsync(MySqlConnection db, int clientId, List<EmployeeImportPreflightRow> rows, MySqlTransaction? tx)
@@ -787,6 +827,8 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
 
         if (errors.Count > 0)
             return (null, new EmployeeImportResult(review.TotalRows, 0, 0, errors, review.ReviewToken, true, review.Rows));
+        if (skipRows.Count > 0)
+            workbook.SourceRowNumbers = Enumerable.Range(1, rows.Count).Where(number => !skipRows.Contains(number)).ToArray();
         foreach (var rowNumber in skipRows.OrderByDescending(value => value))
             if (rowNumber > 1 && rowNumber <= rows.Count) rows.RemoveAt(rowNumber - 1);
         return (workbook, null);
@@ -1047,6 +1089,7 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
             sheet => sheet.Value.Select(row => row.ToList()).ToList(),
             StringComparer.OrdinalIgnoreCase))
         {
+            MasterPlan = workbook.MasterPlan,
             SalaryWitnesses = new(workbook.SalaryWitnesses),
             TaxRegimeWitnesses = new(workbook.TaxRegimeWitnesses),
             TaxFinancialYear = workbook.TaxFinancialYear,
@@ -1191,14 +1234,27 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
             if (employeeRows.FirstOrDefault() is { } headers && HasHeader(HeaderMap(headers), AssignSalaryOnly))
                 return await ImportTemplateAssignmentsAsync(db, clientId, workbook, employeeRows, importMode, progress);
             if (totalRows == 0) return new EmployeeImportResult(0, 0, 0, ["Import file has no data rows."]);
-            var validDrops = (await db.QueryAsync<(string Type, string Value)>("SELECT Type, Value FROM dropdownmasters WHERE IsActive=TRUE AND (ClientId=0 OR ClientId=@clientId) AND Type IN ('Department','Designation','Employee Grade','Employee Category','Employment Type')", new { clientId })).GroupBy(x => x.Type).ToDictionary(x => x.Key, x => x.Select(v => v.Value).ToHashSet(StringComparer.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase);
+            // Read the active master lists once in the same round trip. Creating or
+            // activating a value still requires the separate locked checks below.
+            using var masters = await db.QueryMultipleAsync("""
+                SELECT Type, TRIM(Value) FROM dropdownmasters WHERE IsActive=TRUE
+                    AND ClientId IN (0,@clientId) AND Type IN @types;
+                SELECT Id, TRIM(Name) Name, City, State FROM worklocations WHERE ClientId=@clientId AND IsActive=TRUE;
+                SELECT Id, DisplayName, Email FROM authusers WHERE IsActive=TRUE AND (ClientId IS NULL OR ClientId=@clientId)
+                """, new { clientId, types = ImportDropdowns.Select(item => item.Type).ToArray() });
+            var validDrops = (await masters.ReadAsync<(string Type, string Value)>()).GroupBy(x => x.Type, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(x => x.Key, x => x.Select(v => v.Value).ToHashSet(StringComparer.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase);
             if (!validDrops.TryGetValue("Employee Category", out var categoryValues)) validDrops["Employee Category"] = categoryValues = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             categoryValues.UnionWith(SkillCategories);
             var originalDrops = validDrops.ToDictionary(x => x.Key, x => x.Value.ToHashSet(StringComparer.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase);
-            var locations = (await db.QueryAsync<LocationRef>("SELECT Id, Name, City, State FROM worklocations WHERE ClientId=@clientId AND IsActive=TRUE", new { clientId })).ToList();
+            var locations = (await masters.ReadAsync<LocationRef>()).AsList();
+            var managerUsers = (await masters.ReadAsync<UserRef>()).AsList();
+            // Approved locations participate in validation, but remain inactive until a valid draft uses them.
+            var activateLocations = workbook.MasterPlan?.Approved.Where(m => m.Type == "Work Location" && m.Id > 0).ToList() ?? [];
+            foreach (var item in activateLocations)
+                if (!locations.Any(l => l.Id == item.Id)) locations.Add(new LocationRef { Id = item.Id, Name = item.Value });
             var locationsById = locations.ToDictionary(x => x.Id);
             var locationsByName = locations.GroupBy(x => x.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(x => x.Key, x => x.ToList(), StringComparer.OrdinalIgnoreCase);
-            var managerUsers = (await db.QueryAsync<UserRef>("SELECT Id,DisplayName,Email FROM authusers WHERE IsActive=TRUE AND (ClientId IS NULL OR ClientId=@clientId)", new { clientId })).ToList();
             var managerUsersById = managerUsers.ToDictionary(x => x.Id);
             var managerUsersByEmail = managerUsers.Where(x => !string.IsNullOrWhiteSpace(x.Email)).GroupBy(x => x.Email.Trim(), StringComparer.OrdinalIgnoreCase).ToDictionary(x => x.Key, x => x.First(), StringComparer.OrdinalIgnoreCase);
             var salaryTemplates = ReadSalaryTemplates(await PayrollDataTableStore.GetSetupJsonAsync(db)).Where(template => TemplateForClient(template, clientId)).ToList();
@@ -1614,6 +1670,30 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
             }
             else await ProcessFlatRows(GetEmployeeDataSheet(workbook));
 
+            // A master or an employee can change between preview and queue processing.
+            // Keep original worksheet numbers even after reviewed rows have been skipped.
+            var exceptions = new List<string>();
+            var rejected = new HashSet<int>();
+            void Reject(int number, string detail)
+            {
+                var original = workbook.SourceRowNumbers?[number - 1] ?? number;
+                rejected.Add(number);
+                exceptions.Add($"Employees row {original}: {detail}");
+            }
+            void CollectRowErrors()
+            {
+                if (hasInfotypeSheets || errors.Count == 0) return;
+                var global = new List<string>();
+                foreach (var error in errors)
+                {
+                    var match = Regex.Match(error, @"^Employees row (\d+): (.+)$", RegexOptions.Singleline);
+                    if (match.Success && int.TryParse(match.Groups[1].Value, out var number) && number >= 2 && number <= employeeRows.Count)
+                        Reject(number, match.Groups[2].Value);
+                    else global.Add(error);
+                }
+                errors = global;
+            }
+            CollectRowErrors();
             foreach (var draft in drafts.Values)
             {
                 if (string.IsNullOrWhiteSpace(draft.Employee.FirstName)) draft.Employee.FirstName = draft.Employee.EmployeeCode;
@@ -1626,6 +1706,7 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
                 var unavailable = await UnavailableBulkEmployeesAsync(db, clientId, targets, validation);
                 foreach (var draft in drafts.Values)
                 {
+                    if (rejected.Contains(draft.FirstRow)) continue;
                     if (unavailable.Contains(draft.Employee.Id))
                     {
                         errors.Add($"Employees row {draft.FirstRow}: {BulkExitReason}");
@@ -1641,24 +1722,68 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
                 }
                 await validation.RollbackAsync();
             }
+            CollectRowErrors();
             if (errors.Count > 0) return new EmployeeImportResult(totalRows, 0, 0, errors);
 
             // Plan first; no master records are created for an invalid workbook.
             var newDrops = validDrops.SelectMany(group => group.Value.Where(value => !originalDrops.TryGetValue(group.Key, out var values) || !values.Contains(value)).Select(value => (Type: group.Key, Value: value))).ToList();
             var newLocations = locationsByName.Values.SelectMany(x => x).Where(x => x.Id < 0).ToList();
-            if (newDrops.Count > 0 || newLocations.Count > 0)
+            var masterMap = HeaderMap(employeeRows.FirstOrDefault() ?? []);
+            if (newDrops.Count > 0 || newLocations.Count > 0 || activateLocations.Count > 0)
             {
                 await using var transaction = await db.BeginTransactionAsync();
                 var clientName = await db.QuerySingleAsync<string>("SELECT Name FROM clients WHERE Id=@clientId FOR UPDATE", new { clientId }, transaction);
                 foreach (var item in newDrops)
                 {
-                    var active = await db.QueryFirstOrDefaultAsync<bool?>("SELECT IsActive FROM dropdownmasters WHERE (ClientId=0 OR ClientId=@clientId) AND Type=@Type AND TRIM(Value)=@Value ORDER BY IsActive DESC LIMIT 1", new { clientId, item.Type, item.Value }, transaction);
+                    var field = ImportDropdowns.First(pair => pair.Type.Equals(item.Type, StringComparison.OrdinalIgnoreCase)).Header;
+                    var affected = hasInfotypeSheets ? [] : drafts.Values.Where(d => !rejected.Contains(d.FirstRow)
+                        && Cell(employeeRows[d.FirstRow - 1], masterMap, field).Equals(item.Value, StringComparison.OrdinalIgnoreCase)).ToList();
+                    if (!hasInfotypeSheets && affected.Count == 0) continue;
+                    var active = await db.QueryFirstOrDefaultAsync<bool?>("SELECT IsActive FROM dropdownmasters WHERE (ClientId=0 OR ClientId=@clientId) AND Type=@Type AND TRIM(Value)=@Value ORDER BY IsActive DESC LIMIT 1 FOR UPDATE", new { clientId, item.Type, item.Value }, transaction);
+                    var approved = workbook.MasterPlan?.Find(item.Type, item.Value);
+                    if (active == false && approved is { Id: > 0 } && await db.ExecuteAsync(
+                        "UPDATE dropdownmasters SET IsActive=TRUE WHERE Id=@Id AND ClientId=@ClientId AND Type=@Type AND TRIM(Value)=@Value AND IsActive=FALSE",
+                        approved, transaction) == 1) continue;
+                    if (active == null && workbook.MasterPlan != null && approved is not { Id: 0 })
+                    {
+                        foreach (var draft in affected) Reject(draft.FirstRow, $"{field} — '{item.Value}' changed after review. Check the master again.");
+                        continue;
+                    }
+                    if (active == false && !hasInfotypeSheets)
+                    {
+                        foreach (var draft in affected) Reject(draft.FirstRow, $"{field} — '{item.Value}' is inactive. Choose an active value.");
+                        continue;
+                    }
                     if (active == false) throw new InvalidOperationException($"{item.Type} '{item.Value}' is inactive. Activate it before importing.");
                     if (active is null) await db.ExecuteAsync("INSERT INTO dropdownmasters (ClientId,Type,Value,ConfigJson,IsActive) VALUES (@clientId,@Type,@Value,NULL,TRUE)", new { clientId, item.Type, item.Value }, transaction);
                 }
+                foreach (var item in activateLocations)
+                {
+                    var affected = drafts.Values.Where(d => !rejected.Contains(d.FirstRow) && d.Employee.WorkLocationId == item.Id
+                        && HasImportedLocation(employeeRows[d.FirstRow - 1], masterMap, item)).ToList();
+                    if (affected.Count == 0) continue;
+                    var active = await db.QuerySingleOrDefaultAsync<bool?>(
+                        "SELECT IsActive FROM worklocations WHERE Id=@Id AND ClientId=@ClientId AND TRIM(Name)=@Value FOR UPDATE", item, transaction);
+                    if (active == null)
+                        foreach (var draft in affected) Reject(draft.FirstRow, $"Work Location — '{item.Value}' changed after review. Check the location again.");
+                    else if (active == false)
+                        await db.ExecuteAsync("UPDATE worklocations SET IsActive=TRUE WHERE Id=@Id AND ClientId=@ClientId", item, transaction);
+                }
                 foreach (var location in newLocations)
                 {
+                    var affected = drafts.Values.Where(d => !rejected.Contains(d.FirstRow) && d.Employee.WorkLocationId == location.Id).ToList();
+                    if (affected.Count == 0) continue;
                     var matches = (await db.QueryAsync<(int Id, bool IsActive)>("SELECT Id,IsActive FROM worklocations WHERE ClientId=@clientId AND TRIM(Name)=@Name", new { clientId, location.Name }, transaction)).ToList();
+                    if (matches.Count == 0 && workbook.MasterPlan != null && workbook.MasterPlan.Find("Work Location", location.Name) is not { Id: 0 })
+                    {
+                        foreach (var draft in affected) Reject(draft.FirstRow, $"Work Location — '{location.Name}' changed after review. Check the location again.");
+                        continue;
+                    }
+                    if (!hasInfotypeSheets && (matches.Count > 1 || matches.Any(x => !x.IsActive)))
+                    {
+                        foreach (var draft in affected) Reject(draft.FirstRow, $"Work Location — '{location.Name}' is inactive or matches several locations.");
+                        continue;
+                    }
                     if (matches.Count > 1 || matches.Any(x => !x.IsActive)) throw new InvalidOperationException($"Work location '{location.Name}' is inactive or ambiguous. Review this client's work locations before importing.");
                     var id = matches.Count == 1 ? matches[0].Id : await db.ExecuteScalarAsync<int>("INSERT INTO worklocations (ClientId,ClientName,Name,Address,City,State,PostalCode,GSTIN,IsPrimary,IsActive) VALUES (@clientId,@clientName,@Name,'','','','','',FALSE,TRUE); SELECT LAST_INSERT_ID();", new { clientId, clientName, location.Name }, transaction);
                     foreach (var draft in drafts.Values.Where(x => x.Employee.WorkLocationId == location.Id)) draft.Employee.WorkLocationId = id;
@@ -1668,33 +1793,51 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
 
             await EnsureDefaultTaxProfileTableAsync(db);
             var savedEmployees = new List<Employee>();
+            var bulk = new BulkSaveContext(clientId);
+            Task ReportAsync() => progress?.Invoke(Math.Min(totalRows, completed + rejected.Count), inserted, updated) ?? Task.CompletedTask;
+            if (rejected.Count > 0) await ReportAsync();
             foreach (var draft in drafts.Values.OrderBy(x => x.FirstRow))
             {
+                if (rejected.Contains(draft.FirstRow)) continue;
                 var isNew = draft.Employee.Id == 0;
                 var taxOnly = !isNew && draft.MasterTaxRegime is not null && draft.Infotypes.Count == 0 && draft.SalaryPatch is null;
                 var taxChanged = false;
                 if (isNew && draft.Employee.IsActive && !string.IsNullOrWhiteSpace(draft.Employee.EmployeeCode))
                     draft.Employee.PortalAccess = true;
-                await using (var tx = await db.BeginTransactionAsync())
+                try
                 {
+                    await using var tx = await db.BeginTransactionAsync();
                     await db.ExecuteScalarAsync<int>("SELECT Id FROM clients WHERE Id=@clientId FOR UPDATE", new { clientId }, tx);
                     if (!isNew && (await UnavailableBulkEmployeesAsync(db, clientId, [draft.Employee.Id], tx)).Count != 0)
                         throw new InvalidOperationException($"Employees row {draft.FirstRow}: {BulkExitReason}");
                     if (draft.ImportManager is { } manager)
                         await ValidateImportedManagerAssignmentAsync(db, tx, clientId, draft.Employee.Id, manager);
-                    var identity = (await PreviewRecruitmentAsync(draft.Employee, db, tx)).Rows.Single();
+                    var identity = await CheckLockedImportIdentityAsync(db, tx, draft.Employee);
                     if (identity.BlockingReasons.Count > 0 || identity.MatchedEmployeeId.HasValue && identity.MatchedEmployeeId != draft.Employee.Id)
                         throw new InvalidOperationException($"Employees row {draft.FirstRow}: identity changed or conflicts with an existing employee. Review the upload again.");
                     var infotypes = isNew ? null : string.Join(',', draft.Infotypes.OrderBy(x => x));
                     if (draft.SalaryPatch != null)
-                        await SaveBulkSalaryDraftAsync(db, tx, draft, workbook, infotypes);
+                        await SaveBulkSalaryDraftAsync(db, tx, draft, workbook, infotypes, bulk);
                     else if (!taxOnly && (!draft.ScopedSalaryImport || isNew || draft.Infotypes.Count > 0))
-                        await SaveWithOpenConnectionAsync(db, draft.Employee, "Bulk Upload", infotypes, draft.ChangeReason, tx);
+                        await SaveWithOpenConnectionAsync(db, draft.Employee, "Bulk Upload", infotypes, draft.ChangeReason, tx, bulk: bulk);
                     var error = await EmployeeAttributeRepository.SaveExchangeAsync(db, tx, draft.Employee.Id, clientId, customForms, draft.CustomValues, "BULK_UPLOAD", draft.Employee.EmployeeCode, 0, allowIncomplete: !isNew);
                     if (error.Length > 0) throw new InvalidOperationException($"Employees row {draft.FirstRow}: {error}");
                     if (draft.MasterTaxRegime is { } selection)
                         taxChanged = await SaveMasterTaxRegimeAsync(db, tx, draft.Employee, selection, workbook, isNew);
                     await tx.CommitAsync();
+                }
+                catch (InvalidOperationException issue) when (!hasInfotypeSheets && db.State == System.Data.ConnectionState.Open)
+                {
+                    Reject(draft.FirstRow, Regex.Replace(issue.Message, @"^Employees row \d+: ", ""));
+                    await ReportAsync();
+                    continue;
+                }
+                catch (MySqlException issue) when (!hasInfotypeSheets && issue.Number is 1062 or 1406 or 1264)
+                {
+                    Reject(draft.FirstRow, issue.Number == 1062 ? "A value is already in use. Check the employee's identifiers."
+                        : "A value is too long or outside the allowed range. Check this employee's fields.");
+                    await ReportAsync();
+                    continue;
                 }
                 if (!taxOnly && draft.Employee.IsActive && draft.Employee.PortalAccess && (!draft.ScopedSalaryImport || isNew || draft.Infotypes.Count > 0))
                     savedEmployees.Add(draft.Employee);
@@ -1702,11 +1845,14 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
                 else if (taxChanged || !taxOnly && !draft.ScopedSalaryImport || draft.SalaryPatch != null || draft.Infotypes.Count > 0 || draft.CustomValues.Any(value => !string.IsNullOrWhiteSpace(value.Value)))
                     updated++;
                 completed++;
-                if (progress is not null && (completed == drafts.Count || completed % 25 == 0))
-                    await progress(Math.Min(totalRows, completed), inserted, updated);
+                await ReportAsync();
             }
             if (savedEmployees.Count > 0) _ = Task.Run(() => ProvisionAndQueueWelcomeBatchAsync(savedEmployees));
-            return new EmployeeImportResult(totalRows, inserted, updated, []);
+            return new EmployeeImportResult(totalRows, inserted, updated, exceptions)
+            {
+                ProcessedRows = completed + rejected.Count,
+                CompletedWithExceptions = completed > 0 && exceptions.Count > 0
+            };
         }
         catch (Exception ex) { return new EmployeeImportResult(totalRows, inserted, updated, [$"Import failed: {ex.Message}"]) { ProcessedRows = completed }; }
     }
@@ -1954,8 +2100,9 @@ CREATE TABLE IF NOT EXISTS employee_audit_trail (
         await EnsureTableColumnAsync(db, "employee_it0001_org_assignment", "ReportingManagerUserId", "INT NULL AFTER ReportingManagerId");
     }
 
-    static async Task<Employee?> LoadEmployeeAsync(MySqlConnection db, int id, MySqlTransaction? tx = null)
+    static async Task<Employee?> LoadEmployeeAsync(MySqlConnection db, int id, MySqlTransaction? tx = null, bool bulkImport = false)
     {
+        if (bulkImport && tx != null) return await PayrollDataTableStore.ReadBulkEmployeeAsync(db, tx, id);
         var employee = await db.QueryFirstOrDefaultAsync<Employee>("SELECT * FROM employees WHERE Id=@id", new { id }, tx);
         if (employee is null) return null;
         var rows = new List<Employee> { employee };
@@ -1977,50 +2124,61 @@ CREATE TABLE IF NOT EXISTS employee_audit_trail (
     static DateTime EffectiveDate(Employee employee) =>
         DateTime.TryParse(employee.DateOfJoining, out var date) ? date.Date : DateTime.Today;
 
-    static async Task WriteCurrentInfotypesAsync(MySqlConnection db, Employee employee, string actionType, DateTime effectiveDate, string reason, string changedBy, Employee? before, HashSet<string>? onlyInfotypeCodes = null, MySqlTransaction? tx = null)
+    static async Task WriteCurrentInfotypesAsync(MySqlConnection db, Employee employee, string actionType, DateTime effectiveDate, string reason, string changedBy, Employee? before, HashSet<string>? onlyInfotypeCodes = null, MySqlTransaction? tx = null, bool bulkImport = false)
     {
         effectiveDate = effectiveDate.Date;
+        if (bulkImport && tx is not null)
+        {
+            var batch = BuildImportHistory(employee, before, actionType, effectiveDate, reason, changedBy, onlyInfotypeCodes);
+            if (batch.Sql.Length > 0) await db.ExecuteAsync(batch.Sql, batch.Parameters, tx);
+            return;
+        }
+        foreach (var code in ChangedInfotypes(employee, before, onlyInfotypeCodes))
+            await WritePhysicalInfotypeAsync(db, employee, code, actionType, effectiveDate, reason, changedBy, tx);
+        await WriteAuditRowsAsync(db, employee, before, actionType, effectiveDate, changedBy ?? "", onlyInfotypeCodes, tx);
+    }
+
+    private static IEnumerable<string> ChangedInfotypes(Employee employee, Employee? before, HashSet<string>? onlyInfotypeCodes)
+    {
         var beforeSnapshots = before is null ? new Dictionary<string, string>() : InfotypeSnapshots(before).ToDictionary(item => item.InfotypeCode, item => item.DataJson);
         var infotypes = InfotypeSnapshots(employee).Where(item => onlyInfotypeCodes is null || onlyInfotypeCodes.Contains(item.InfotypeCode));
         foreach (var item in infotypes)
         {
             if (beforeSnapshots.TryGetValue(item.InfotypeCode, out var oldJson) && oldJson == item.DataJson) continue;
-            await WritePhysicalInfotypeAsync(db, employee, item.InfotypeCode, actionType, effectiveDate, reason, changedBy, tx);
+            yield return item.InfotypeCode;
         }
-        await WriteAuditRowsAsync(db, employee, before, actionType, effectiveDate, changedBy ?? "", onlyInfotypeCodes, tx);
     }
 
-    static async Task SyncAttendancePolicyMappingsAsync(MySqlConnection db, Employee employee, Employee? before, MySqlTransaction? tx = null)
+    static async Task SyncAttendancePolicyMappingsAsync(MySqlConnection db, Employee employee, Employee? before, MySqlTransaction? tx = null, BulkSaveContext? bulk = null)
     {
         // Dated exits retain their previous policy membership for historical attendance.
         if (!employee.IsActive && await db.ExecuteScalarAsync<bool>(@"SELECT EXISTS(SELECT 1 FROM employee_it0000_actions
 WHERE EmployeeId=@Id AND ClientId=@ClientId AND ActionType IN ('Resign','Retire','Terminate') AND Status IN ('Active','Historical'))", new { employee.Id, employee.ClientId }, tx)) return;
         var clientIds = new[] { employee.ClientId, before?.ClientId ?? employee.ClientId }.Where(id => id > 0).Distinct().ToArray();
-        var importedCohorts = await ReadExcelPayrollPolicyCohortsAsync(db, tx, clientIds);
+        var importedCohorts = bulk != null && tx != null ? await bulk.ReadMembershipsAsync(db, tx, clientIds)
+            : await ReadExcelPayrollPolicyCohortsAsync(db, tx, clientIds);
         var importedGroupIds = importedCohorts.Where(c => c.ClientId == employee.ClientId).Select(c => c.GroupId).Distinct().ToArray();
-        foreach (var clientId in clientIds)
-        {
-            await db.ExecuteAsync(@"DELETE age FROM attendance_group_employees age
+        var sql = @"DELETE age FROM attendance_group_employees age
 JOIN attendance_groups g ON g.id=age.attendance_group_id
-WHERE age.employee_id=@EmployeeId AND g.client_id=@ClientId", new { EmployeeId = employee.Id, ClientId = clientId }, tx);
-        }
+WHERE age.employee_id=@EmployeeId AND g.client_id IN @ClientIds;";
 
         if (!employee.IsActive || employee.Id <= 0 || employee.ClientId <= 0)
+        {
+            await db.ExecuteAsync(sql, new { EmployeeId = employee.Id, ClientIds = clientIds }, tx);
             return;
+        }
 
         // Reviewed Excel policies have an explicit source cohort. Their All/0 display scope
         // must never enroll a different employee through ordinary master auto-mapping.
         var selectedImportedGroups = SelectedExcelPayrollPolicyGroups(employee, importedCohorts);
         if (selectedImportedGroups.Length > 0)
-            await db.ExecuteAsync(@"INSERT IGNORE INTO attendance_group_employees(attendance_group_id,employee_id)
-SELECT id,@EmployeeId FROM attendance_groups WHERE client_id=@ClientId AND is_active=TRUE AND id IN @GroupIds",
-                new { EmployeeId = employee.Id, employee.ClientId, GroupIds = selectedImportedGroups }, tx);
+            sql += @"INSERT IGNORE INTO attendance_group_employees(attendance_group_id,employee_id)
+SELECT id,@EmployeeId FROM attendance_groups WHERE client_id=@ClientId AND is_active=TRUE AND id IN @GroupIds;";
 
         // A blank employee value can still match a policy's All/empty scope.
         // Let the existing per-policy predicates reject specific mismatches.
-        if (employee.WorkLocationId <= 0) return;
-
-        await db.ExecuteAsync(@"INSERT IGNORE INTO attendance_group_employees (attendance_group_id, employee_id)
+        if (employee.WorkLocationId > 0)
+            sql += @"INSERT IGNORE INTO attendance_group_employees (attendance_group_id, employee_id)
 SELECT g.id, @EmployeeId
 FROM attendance_groups g
 WHERE g.client_id=@ClientId
@@ -2028,9 +2186,12 @@ WHERE g.client_id=@ClientId
   AND (g.department='' OR g.department='All' OR g.department=@Department)
   AND (g.designation='' OR g.designation='All' OR g.designation=@Designation)
   AND g.id NOT IN @ImportedGroupIds
-  AND g.is_active=TRUE", new
+  AND g.is_active=TRUE";
+        await db.ExecuteAsync(sql, new
         {
             EmployeeId = employee.Id,
+            ClientIds = clientIds,
+            GroupIds = selectedImportedGroups,
             employee.ClientId,
             employee.WorkLocationId,
             ImportedGroupIds = importedGroupIds,
@@ -2041,46 +2202,64 @@ WHERE g.client_id=@ClientId
 
     internal static async Task WritePhysicalInfotypeAsync(MySqlConnection db, Employee employee, string infotypeCode, string actionType, DateTime effectiveDate, string reason, string changedBy, MySqlTransaction? tx = null)
     {
-        var meta = new { EmployeeId = employee.Id, employee.ClientId, ActionType = actionType, EffectiveFrom = effectiveDate, ChangeReason = reason ?? "", CreatedBy = changedBy ?? "" };
-        switch (infotypeCode)
-        {
-            case "0000":
-                await CloseActiveInfotypeAsync(db, "employee_it0000_actions", employee.Id, effectiveDate, tx);
-                await db.ExecuteAsync(@"INSERT INTO employee_it0000_actions (EmployeeId,ClientId,ActionType,EffectiveFrom,Status,IsActive,DateOfJoining,ChangeReason,CreatedBy)
-VALUES (@EmployeeId,@ClientId,@ActionType,@EffectiveFrom,'Active',@IsActive,@DateOfJoining,@ChangeReason,@CreatedBy)", new { meta.EmployeeId, meta.ClientId, meta.ActionType, meta.EffectiveFrom, employee.IsActive, employee.DateOfJoining, meta.ChangeReason, meta.CreatedBy }, tx);
-                break;
-            case "0001":
-                await CloseActiveInfotypeAsync(db, "employee_it0001_org_assignment", employee.Id, effectiveDate, tx);
-                await db.ExecuteAsync(@"INSERT INTO employee_it0001_org_assignment (EmployeeId,ClientId,ActionType,EffectiveFrom,Status,Department,Designation,Grade,WorkLocationId,ReportingManagerId,ReportingManagerUserId,WorkEmail,PortalAccess,ChangeReason,CreatedBy)
-VALUES (@EmployeeId,@ClientId,@ActionType,@EffectiveFrom,'Active',@Department,@Designation,@Grade,@WorkLocationId,@ReportingManagerId,@ReportingManagerUserId,@WorkEmail,@PortalAccess,@ChangeReason,@CreatedBy)", new { meta.EmployeeId, meta.ClientId, meta.ActionType, meta.EffectiveFrom, employee.Department, employee.Designation, employee.Grade, employee.WorkLocationId, employee.ReportingManagerId, employee.ReportingManagerUserId, employee.WorkEmail, employee.PortalAccess, meta.ChangeReason, meta.CreatedBy }, tx);
-                break;
-            case "0002":
-                await CloseActiveInfotypeAsync(db, "employee_it0002_personal_data", employee.Id, effectiveDate, tx);
-                await db.ExecuteAsync(@"INSERT INTO employee_it0002_personal_data (EmployeeId,ClientId,ActionType,EffectiveFrom,Status,FirstName,LastName,Gender,DateOfBirth,Mobile,PanNumber,AadhaarNumber,UanNumber,EsicNumber,ChangeReason,CreatedBy)
-VALUES (@EmployeeId,@ClientId,@ActionType,@EffectiveFrom,'Active',@FirstName,@LastName,@Gender,@DateOfBirth,@Mobile,@PanNumber,@AadhaarNumber,@UanNumber,@EsicNumber,@ChangeReason,@CreatedBy)", new { meta.EmployeeId, meta.ClientId, meta.ActionType, meta.EffectiveFrom, employee.FirstName, employee.LastName, employee.Gender, employee.PersonalDetails.DateOfBirth, employee.PersonalDetails.Mobile, employee.PersonalDetails.PanNumber, employee.PersonalDetails.AadhaarNumber, employee.PersonalDetails.UanNumber, employee.PersonalDetails.EsicNumber, meta.ChangeReason, meta.CreatedBy }, tx);
-                break;
-            case "0006":
-                await CloseActiveInfotypeAsync(db, "employee_it0006_addresses", employee.Id, effectiveDate, tx);
-                await db.ExecuteAsync(@"INSERT INTO employee_it0006_addresses (EmployeeId,ClientId,ActionType,EffectiveFrom,Status,Address,CorrespondenceAddress,PermanentAddress,ChangeReason,CreatedBy)
-VALUES (@EmployeeId,@ClientId,@ActionType,@EffectiveFrom,'Active',@Address,@CorrespondenceAddress,@PermanentAddress,@ChangeReason,@CreatedBy)", new { meta.EmployeeId, meta.ClientId, meta.ActionType, meta.EffectiveFrom, employee.PersonalDetails.Address, employee.PersonalDetails.CorrespondenceAddress, employee.PersonalDetails.PermanentAddress, meta.ChangeReason, meta.CreatedBy }, tx);
-                break;
-            case "0008":
-                await CloseActiveInfotypeAsync(db, "employee_it0008_basic_pay", employee.Id, effectiveDate, tx);
-                await db.ExecuteAsync(@"INSERT INTO employee_it0008_basic_pay (EmployeeId,ClientId,ActionType,EffectiveFrom,Status,SalaryStructureId,AnnualCtc,SalaryJson,ChangeReason,CreatedBy)
-VALUES (@EmployeeId,@ClientId,@ActionType,@EffectiveFrom,'Active',@SalaryStructureId,@AnnualCtc,@SalaryJson,@ChangeReason,@CreatedBy)", new { meta.EmployeeId, meta.ClientId, meta.ActionType, meta.EffectiveFrom, employee.SalaryStructureId, employee.AnnualCtc, SalaryJson = string.IsNullOrWhiteSpace(employee.SalaryJson) ? "{}" : employee.SalaryJson, meta.ChangeReason, meta.CreatedBy }, tx);
-                break;
-            case "0009":
-                await CloseActiveInfotypeAsync(db, "employee_it0009_bank_details", employee.Id, effectiveDate, tx);
-                await db.ExecuteAsync(@"INSERT INTO employee_it0009_bank_details (EmployeeId,ClientId,ActionType,EffectiveFrom,Status,BankName,BankAccountNo,IfscCode,PaymentMode,ChangeReason,CreatedBy)
-VALUES (@EmployeeId,@ClientId,@ActionType,@EffectiveFrom,'Active',@BankName,@BankAccountNo,@IfscCode,@PaymentMode,@ChangeReason,@CreatedBy)", new { meta.EmployeeId, meta.ClientId, meta.ActionType, meta.EffectiveFrom, employee.PaymentDetails.BankName, employee.PaymentDetails.BankAccountNo, employee.PaymentDetails.IfscCode, employee.PaymentDetails.PaymentMode, meta.ChangeReason, meta.CreatedBy }, tx);
-                break;
-        }
+        var args = HistoryParameters(employee, actionType, effectiveDate, reason, changedBy);
+        var write = PhysicalInfotype(employee, infotypeCode, args);
+        if (write is null) return;
+        await db.ExecuteAsync(write.Value.Close, new { EmployeeId = employee.Id, EffectiveFrom = effectiveDate }, tx);
+        await db.ExecuteAsync(write.Value.Insert, args, tx);
     }
 
-    static Task CloseActiveInfotypeAsync(MySqlConnection db, string tableName, int employeeId, DateTime effectiveDate, MySqlTransaction? tx = null) =>
-        db.ExecuteAsync($@"UPDATE {tableName}
+    private static DynamicParameters HistoryParameters(Employee employee, string actionType, DateTime effectiveDate, string reason, string changedBy)
+    {
+        var args = new DynamicParameters();
+        args.Add("EmployeeId", employee.Id);
+        args.Add("ClientId", employee.ClientId);
+        args.Add("ActionType", actionType);
+        args.Add("EffectiveFrom", effectiveDate);
+        args.Add("ChangeReason", reason ?? "");
+        args.Add("CreatedBy", changedBy ?? "");
+        return args;
+    }
+
+    // Only fixed schema names enter SQL. The single-record and bulk paths share every field mapping.
+    private static (string Close, string Insert)? PhysicalInfotype(Employee employee, string code, DynamicParameters args)
+    {
+        (string Close, string Insert) Write(string table, params (string Name, object? Value)[] fields)
+        {
+            foreach (var (name, value) in fields) args.Add(name, value);
+            var columns = string.Join(",", fields.Select(f => f.Name));
+            var values = string.Join(",", fields.Select(f => "@" + f.Name));
+            return ($@"UPDATE {table}
 SET Status='Historical', EffectiveTo=DATE_SUB(@EffectiveFrom, INTERVAL 1 DAY)
-WHERE EmployeeId=@EmployeeId AND Status='Active' AND EffectiveFrom<=@EffectiveFrom", new { EmployeeId = employeeId, EffectiveFrom = effectiveDate }, tx);
+WHERE EmployeeId=@EmployeeId AND Status='Active' AND EffectiveFrom<=@EffectiveFrom",
+                $@"INSERT INTO {table} (EmployeeId,ClientId,ActionType,EffectiveFrom,Status,{columns},ChangeReason,CreatedBy)
+VALUES (@EmployeeId,@ClientId,@ActionType,@EffectiveFrom,'Active',{values},@ChangeReason,@CreatedBy)");
+        }
+
+        return code switch
+        {
+            "0000" => Write("employee_it0000_actions", ("IsActive", employee.IsActive), ("DateOfJoining", employee.DateOfJoining)),
+            "0001" => Write("employee_it0001_org_assignment",
+                ("Department", employee.Department), ("Designation", employee.Designation), ("Grade", employee.Grade),
+                ("WorkLocationId", employee.WorkLocationId), ("ReportingManagerId", employee.ReportingManagerId),
+                ("ReportingManagerUserId", employee.ReportingManagerUserId), ("WorkEmail", employee.WorkEmail), ("PortalAccess", employee.PortalAccess)),
+            "0002" => Write("employee_it0002_personal_data",
+                ("FirstName", employee.FirstName), ("LastName", employee.LastName), ("Gender", employee.Gender),
+                ("DateOfBirth", employee.PersonalDetails.DateOfBirth), ("Mobile", employee.PersonalDetails.Mobile),
+                ("PanNumber", employee.PersonalDetails.PanNumber), ("AadhaarNumber", employee.PersonalDetails.AadhaarNumber),
+                ("UanNumber", employee.PersonalDetails.UanNumber), ("EsicNumber", employee.PersonalDetails.EsicNumber)),
+            "0006" => Write("employee_it0006_addresses",
+                ("Address", employee.PersonalDetails.Address), ("CorrespondenceAddress", employee.PersonalDetails.CorrespondenceAddress),
+                ("PermanentAddress", employee.PersonalDetails.PermanentAddress)),
+            "0008" => Write("employee_it0008_basic_pay",
+                ("SalaryStructureId", employee.SalaryStructureId), ("AnnualCtc", employee.AnnualCtc),
+                ("SalaryJson", string.IsNullOrWhiteSpace(employee.SalaryJson) ? "{}" : employee.SalaryJson)),
+            "0009" => Write("employee_it0009_bank_details",
+                ("BankName", employee.PaymentDetails.BankName), ("BankAccountNo", employee.PaymentDetails.BankAccountNo),
+                ("IfscCode", employee.PaymentDetails.IfscCode), ("PaymentMode", employee.PaymentDetails.PaymentMode)),
+            _ => null
+        };
+    }
 
     static IEnumerable<(string InfotypeCode, string InfotypeName, string DataJson)> InfotypeSnapshots(Employee employee)
     {
@@ -2092,17 +2271,70 @@ WHERE EmployeeId=@EmployeeId AND Status='Active' AND EffectiveFrom<=@EffectiveFr
         yield return ("0009", "Bank Details", JsonSerializer.Serialize(employee.PaymentDetails));
     }
 
-    static async Task WriteAuditRowsAsync(MySqlConnection db, Employee after, Employee? before, string actionType, DateTime effectiveDate, string changedBy, HashSet<string>? onlyInfotypeCodes = null, MySqlTransaction? tx = null)
+    private static IEnumerable<(string Code, string Field, string OldValue, string NewValue)> ChangedAuditFields(
+        Employee after, Employee? before, HashSet<string>? onlyInfotypeCodes)
     {
-        effectiveDate = effectiveDate.Date;
         var oldValues = before is null ? new Dictionary<string, string>() : AuditValues(before);
         var newValues = AuditValues(after);
-        var rows = newValues.Keys.Union(oldValues.Keys).Select(key => new { Key = key, Old = oldValues.GetValueOrDefault(key, ""), New = newValues.GetValueOrDefault(key, "") }).Where(row => row.Old != row.New && (onlyInfotypeCodes is null || onlyInfotypeCodes.Contains(row.Key.Split(':')[0])))
-            .Select(row => new { after.Id, after.EmployeeCode, ActionType = actionType, InfotypeCode = row.Key.Split(':')[0], FieldName = row.Key.Split(':')[1], OldValue = row.Old, NewValue = row.New, EffectiveFrom = effectiveDate, ChangedBy = changedBy ?? "" })
+        foreach (var key in newValues.Keys.Union(oldValues.Keys))
+        {
+            var oldValue = oldValues.GetValueOrDefault(key, "");
+            var newValue = newValues.GetValueOrDefault(key, "");
+            if (oldValue == newValue) continue;
+            var parts = key.Split(':', 2);
+            if (onlyInfotypeCodes is null || onlyInfotypeCodes.Contains(parts[0]))
+                yield return (parts[0], parts[1], oldValue, newValue);
+        }
+    }
+
+    private const string InsertEmployeeAudit = @"INSERT INTO employee_audit_trail
+(EmployeeId,EmployeeCode,ActionType,InfotypeCode,FieldName,OldValue,NewValue,EffectiveFrom,ChangedBy) VALUES ";
+
+    static async Task WriteAuditRowsAsync(MySqlConnection db, Employee after, Employee? before, string actionType, DateTime effectiveDate, string changedBy, HashSet<string>? onlyInfotypeCodes = null, MySqlTransaction? tx = null, bool bulkImport = false)
+    {
+        if (bulkImport && tx is not null)
+        {
+            var batch = BuildImportHistory(after, before, actionType, effectiveDate, "", changedBy, onlyInfotypeCodes, auditOnly: true);
+            if (batch.Sql.Length > 0) await db.ExecuteAsync(batch.Sql, batch.Parameters, tx);
+            return;
+        }
+        var rows = ChangedAuditFields(after, before, onlyInfotypeCodes)
+            .Select(row => new { after.Id, after.EmployeeCode, ActionType = actionType, InfotypeCode = row.Code, FieldName = row.Field, row.OldValue, row.NewValue, EffectiveFrom = effectiveDate.Date, ChangedBy = changedBy ?? "" })
             .ToList();
         if (rows.Count == 0) return;
-        await db.ExecuteAsync(@"INSERT INTO employee_audit_trail (EmployeeId,EmployeeCode,ActionType,InfotypeCode,FieldName,OldValue,NewValue,EffectiveFrom,ChangedBy)
-VALUES (@Id,@EmployeeCode,@ActionType,@InfotypeCode,@FieldName,@OldValue,@NewValue,@EffectiveFrom,@ChangedBy)", rows, tx);
+        await db.ExecuteAsync(InsertEmployeeAudit +
+            "(@Id,@EmployeeCode,@ActionType,@InfotypeCode,@FieldName,@OldValue,@NewValue,@EffectiveFrom,@ChangedBy)", rows, tx);
+    }
+
+    // All statements belong to one employee's existing transaction. A later failure still rolls back this row.
+    internal static (string Sql, DynamicParameters Parameters) BuildImportHistory(Employee after, Employee? before,
+        string actionType, DateTime effectiveDate, string reason, string changedBy, HashSet<string>? onlyInfotypeCodes = null, bool auditOnly = false)
+    {
+        var args = HistoryParameters(after, actionType, effectiveDate.Date, reason, changedBy);
+        var sql = new StringBuilder();
+        foreach (var code in auditOnly ? Enumerable.Empty<string>() : ChangedInfotypes(after, before, onlyInfotypeCodes))
+        {
+            var write = PhysicalInfotype(after, code, args);
+            if (write is null) continue;
+            sql.Append(write.Value.Close).Append(';').Append(write.Value.Insert).Append(';');
+        }
+        var i = 0;
+        foreach (var field in ChangedAuditFields(after, before, onlyInfotypeCodes))
+        {
+            if (i == 0)
+            {
+                args.Add("EmployeeCode", after.EmployeeCode);
+                sql.Append(InsertEmployeeAudit);
+            }
+            else sql.Append(',');
+            args.Add($"Code{i}", field.Code);
+            args.Add($"Field{i}", field.Field);
+            args.Add($"Old{i}", field.OldValue);
+            args.Add($"New{i}", field.NewValue);
+            sql.Append($"(@EmployeeId,@EmployeeCode,@ActionType,@Code{i},@Field{i},@Old{i},@New{i},@EffectiveFrom,@CreatedBy)");
+            i++;
+        }
+        return (sql.ToString(), args);
     }
 
     static Dictionary<string, string> AuditValues(Employee employee) => new()
@@ -2337,7 +2569,12 @@ WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=@table AND COLUMN_NAME=@column", ne
     {
         if (!string.IsNullOrWhiteSpace(idText))
         {
-            if (int.TryParse(idText, out var id) && byId.ContainsKey(id)) return id;
+            if (int.TryParse(idText, out var id) && byId.TryGetValue(id, out var location))
+            {
+                if (sheet != "Employees" || string.IsNullOrWhiteSpace(name) || location.Name.Trim().Equals(name.Trim(), StringComparison.OrdinalIgnoreCase)) return id;
+                errors.Add($"{sheet} row {row}: Work Location Id — The location name no longer matches this ID. Check Work Locations.");
+                return null;
+            }
             errors.Add($"{sheet} row {row}: Work Location Id \"{idText}\" is not in Work Locations for this client.");
             return null;
         }
@@ -2434,6 +2671,8 @@ WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=@table AND COLUMN_NAME=@column", ne
 
 public record EmployeeImportWorkbook(Dictionary<string, List<List<string>>> Sheets)
 {
+    internal ImportMasterPlan? MasterPlan { get; set; }
+    internal int[]? SourceRowNumbers { get; set; }
     internal HashSet<string> ReviewedNewEmployeeCodes { get; } = new(StringComparer.OrdinalIgnoreCase);
     internal string ForceSalaryActor { get; init; } = "";
     internal string? CleanupActor { get; init; }
@@ -2501,6 +2740,8 @@ public record EmployeeImportPreflightRow(
     public DateTime? SalaryEffectiveTo { get; init; }
     public bool? SalaryChangesCurrentPay { get; init; }
     public bool CanGenerateEmployeeCode { get; init; }
+    public string? ImportedEmployeeName { get; init; }
+    public int[]? ClearableColumns { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public EmployeeImportDuplicateGroup? DuplicateGroup { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
@@ -2516,6 +2757,8 @@ public record EmployeeImportPreflightResult(
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string[]? ReservedEmployeeCodes { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public BulkMasterReview? MasterReview { get; init; }
     [System.Text.Json.Serialization.JsonPropertyName("supportsDatedSalaryInputs")]
     public bool SupportsDatedSalaryInputs => true;
     public bool SupportsEmployeeSalaryTemplatePolicy => true;
@@ -2532,6 +2775,7 @@ public record EmployeeImportResult(
     List<EmployeeImportPreflightRow>? ReviewRows = null)
 {
     internal int ProcessedRows { get; init; }
+    internal bool CompletedWithExceptions { get; init; }
 }
 public record EmployeeImportJobStatus(
     Guid JobId,

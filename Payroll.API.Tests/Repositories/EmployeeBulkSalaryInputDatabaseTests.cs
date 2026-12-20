@@ -10,7 +10,7 @@ using Payroll.API.Services;
 
 namespace Payroll.API.Tests.Repositories;
 
-public sealed class EmployeeBulkSalaryInputDatabaseTests
+public sealed partial class EmployeeBulkSalaryInputDatabaseTests
 {
     private const string TestConnection = "FREVO_BULK_SALARY_INPUT_TEST_DB";
     private sealed class SyntheticMySqlFactAttribute : FactAttribute
@@ -35,11 +35,6 @@ public sealed class EmployeeBulkSalaryInputDatabaseTests
         var today = EmployeeEmploymentRules.Today;
         var month = new DateTime(today.Year, today.Month, 1);
         await db.ExecuteAsync("""
-            ALTER TABLE modulesettings ADD IsEnabled BOOLEAN NOT NULL DEFAULT TRUE, ADD Id INT NOT NULL DEFAULT 0,
-              ADD CreatedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP;
-            ALTER TABLE employee_it0002_personal_data ADD CreatedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP;
-            ALTER TABLE employee_it0006_addresses ADD CreatedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP;
-            ALTER TABLE employee_it0009_bank_details ADD CreatedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP;
             CREATE TABLE attendance_groups(id INT PRIMARY KEY, client_id INT NOT NULL, is_active BOOLEAN);
             CREATE TABLE attendance_group_employees(attendance_group_id INT NOT NULL, employee_id INT NOT NULL);
             UPDATE employees SET DateOfJoining=@oldStart WHERE Id=202;
@@ -400,7 +395,7 @@ public sealed class EmployeeBulkSalaryInputDatabaseTests
             INSERT INTO payrunemployees(Id,PayRunId,EmployeeId,ClientId,EmployeeCode,EmployeeName,PayableDays,PaymentStatus,GrossPay,NetPay,DetailsJson)
                 VALUES(6,805,201,42,'TEST-1','First One',31,'Pending',10,10,'[]'),
                       (7,805,202,42,'TEST-2','Second Two',31,'Pending',20,20,'[]');
-            INSERT INTO modulesettings VALUES(42,'pcst.active:805','{}'),(42,'prfi:run:805','{}'),(42,'payslip_design:42','{}');
+            INSERT INTO modulesettings(client_id,ModuleCode,SettingsJson) VALUES(42,'pcst.active:805','{}'),(42,'prfi:run:805','{}'),(42,'payslip_design:42','{}');
             """);
         var incomplete = await repository.PreflightImportCsvAsync(42, cleanup, "update", cleanupActor:actor);
         Assert.Contains(Assert.Single(incomplete.Rows).BlockingReasons, message => message.Contains("whole roster", StringComparison.Ordinal));
@@ -425,7 +420,6 @@ public sealed class EmployeeBulkSalaryInputDatabaseTests
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["ConnectionStrings:Default"] = connection }).Build();
         await InitializeRepositoryAsync(db, config);
         await db.ExecuteAsync("""
-            ALTER TABLE modulesettings ADD IsEnabled BOOLEAN NOT NULL DEFAULT TRUE;
             INSERT INTO employee_salary_template_policies(EmployeeId,ClientId,SalaryStructureId,AssignedBy,AssignedAtUtc)
                 VALUES(201,42,'101','Synthetic admin',UTC_TIMESTAMP());
             UPDATE employee_it0008_basic_pay SET AnnualCtc=0,SalaryJson='{"10":0,"11":0,"12":99999,"13":0}'
@@ -786,7 +780,19 @@ public sealed class EmployeeBulkSalaryInputDatabaseTests
         Assert.Equal("employee_bulk_salary_test", settings.Database);
         await using var root = new MySqlConnection(settings.ConnectionString);
         await root.OpenAsync();
-        Assert.Contains(await root.ExecuteScalarAsync<string>("SELECT @@hostname"), new[] { "salary-bulk-test", "frevo-workflow-scope-test-20261114" });
+        var hostname = await root.ExecuteScalarAsync<string>("SELECT @@hostname");
+        if (hostname is not ("salary-bulk-test" or "frevo-workflow-scope-test-20261114"))
+        {
+            // Allow a disposable portable MySQL only in this checkout's isolated test output.
+            Assert.Equal(43479u, settings.Port);
+            var build = new DirectoryInfo(AppContext.BaseDirectory);
+            while (build != null && build.Name != ".codex-build") build = build.Parent;
+            Assert.NotNull(build);
+            var expected = Path.Combine(build.FullName, "import-perf-local", "data");
+            Assert.True(Directory.Exists(expected));
+            Assert.Equal(expected, Path.TrimEndingDirectorySeparator(Path.GetFullPath(
+                (await root.ExecuteScalarAsync<string>("SELECT @@datadir"))!)));
+        }
         var database = "bulk_salary_" + Guid.NewGuid().ToString("N");
         await root.ExecuteAsync($"CREATE DATABASE `{database}`");
         try
@@ -812,9 +818,13 @@ public sealed class EmployeeBulkSalaryInputDatabaseTests
             ALTER TABLE worklocations ADD ClientId INT NOT NULL DEFAULT 0, ADD City VARCHAR(100), ADD State VARCHAR(100), ADD IsActive BOOL DEFAULT TRUE;
             ALTER TABLE authusers ADD Email VARCHAR(190), ADD ClientAccessMode VARCHAR(30) NOT NULL DEFAULT 'Legacy';
             CREATE TABLE authuser_clients (UserId INT NOT NULL, ClientId INT NOT NULL, PRIMARY KEY (UserId, ClientId));
-            CREATE TABLE dropdownmasters (Type VARCHAR(100), Value VARCHAR(100), ClientId INT, IsActive BOOL);
+            CREATE TABLE dropdownmasters (Id INT PRIMARY KEY AUTO_INCREMENT, Type VARCHAR(100), Value VARCHAR(100), ClientId INT, IsActive BOOL, ConfigJson JSON);
             CREATE TABLE payrollsetups (Id INT PRIMARY KEY, SetupJson JSON);
-            CREATE TABLE modulesettings (client_id INT, ModuleCode VARCHAR(100), SettingsJson JSON);
+            CREATE TABLE modulesettings (client_id INT, ModuleCode VARCHAR(100), SettingsJson JSON, IsEnabled BOOLEAN NOT NULL DEFAULT TRUE,
+              Id INT NOT NULL DEFAULT 0, CreatedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP);
+            ALTER TABLE employee_it0002_personal_data ADD CreatedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP;
+            ALTER TABLE employee_it0006_addresses ADD CreatedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP;
+            ALTER TABLE employee_it0009_bank_details ADD CreatedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP;
             CREATE TABLE employee_monthly_attendance (client_id INT, employee_id INT, attendance_month VARCHAR(7),
               working_days INT,present_days DECIMAL(10,2),payable_days DECIMAL(10,2),source_type VARCHAR(50),remarks TEXT);
             INSERT INTO employee_monthly_attendance VALUES(42,201,'2026-10',31,31,31,'Manual',''),(42,202,'2026-10',31,31,31,'Manual','');

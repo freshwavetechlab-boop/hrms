@@ -3,6 +3,97 @@
   padding: 16px 22px;
 }
 
+.employee-conflict-dialog .ant-modal-content {
+  display: flex;
+  flex-direction: column;
+  max-height: 92dvh;
+  padding: 22px;
+  border-radius: 18px;
+}
+
+.employee-conflict-dialog .ant-modal-body {
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.employee-conflict-dialog .employee-code-issues {
+  max-height: min(46vh, 440px);
+  margin-top: 12px;
+  background: #fff5f4;
+}
+
+.employee-conflict-title {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-right: 28px;
+  color: #91271e;
+  font-size: 1.2rem;
+  line-height: 1.35;
+}
+
+.employee-conflict-title .anticon { font-size: 1.6rem; }
+.employee-conflict-title small { font-size: .72rem; letter-spacing: .06em; }
+.employee-conflict-dialog p { margin: 6px 0; color: #475569; }
+.employee-conflict-values {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0 0;
+}
+
+.employee-import-review-row > .employee-conflict-values {
+  margin: 0 16px 14px;
+}
+
+.employee-conflict-values > div {
+  min-width: 0;
+  max-width: 100%;
+  padding: 8px 12px;
+  border: 1px solid #f1c9bd;
+  border-radius: 10px;
+  background: #fffaf7;
+  overflow-wrap: anywhere;
+}
+
+.employee-conflict-values dt {
+  color: #8f341e;
+  font-size: .75rem;
+  font-weight: 700;
+}
+
+.employee-conflict-values dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin: 2px 0 0;
+  color: #172136;
+  font-size: .96rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.employee-conflict-values bdi {
+  min-width: 0;
+  white-space: pre-wrap;
+  user-select: text;
+}
+
+.employee-conflict-values small {
+  border-radius: 6px;
+  padding: 2px 7px;
+  background: #ffe3da;
+  color: #993317;
+  font-size: .7rem;
+}
+.employee-conflict-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding-top: 8px; }
+.employee-conflict-actions .ant-btn { min-height: 40px; max-width: 100%; white-space: normal; height: auto; font-weight: 600; }
+@media (max-width: 520px) {
+  .employee-conflict-dialog .ant-modal-content { padding: 16px; }
+  .employee-conflict-actions .ant-btn { width: 100%; }
+}
+
 .employee-import-review-drawer .ant-drawer-body {
   background: #f5f7fb;
   padding: 18px 22px;
@@ -628,9 +719,10 @@
   padding: 12px 16px;
 }
 
-.employee-import-review-row > footer > div {
+.employee-import-review-row > footer > div:first-child {
   display: grid;
   gap: 2px;
+  overflow-wrap: anywhere;
 }
 
 .employee-import-review-row > footer b {
@@ -638,9 +730,35 @@
   font-size: .72rem;
 }
 
-.employee-import-review-row > footer span {
+.employee-import-review-row > footer > div:first-child > span {
   color: #718096;
-  font-size: .66rem;
+  font-size: .76rem;
+}
+
+.employee-import-review-row > footer .employee-import-row-actions.ant-space {
+  display: grid;
+  grid-template-columns: auto auto;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.employee-import-row-actions > .ant-space-item:first-child:nth-last-child(3) {
+  grid-column: 1 / -1;
+}
+
+.employee-import-row-actions .ant-btn {
+  min-height: 36px;
+  height: auto;
+  width: 100%;
+  white-space: normal;
+}
+
+.employee-import-row-actions .employee-import-clear {
+  color: #4f36b3;
+  background: #f5f3ff;
+  border-color: #c9bffa;
+  min-width: 80px;
+  font-weight: 600;
 }
 
 .employee-import-review-ack {

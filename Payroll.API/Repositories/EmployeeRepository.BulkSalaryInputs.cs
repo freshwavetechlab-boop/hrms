@@ -488,7 +488,7 @@ FROM employees e WHERE ClientId=@clientId AND Id IN @ids AND " + EmployeeEmploym
             var id = AssignmentEmployeeId(source, map);
             var code = Cell(source, map, "Employee Code");
             byId.TryGetValue(id, out var employee);
-            var error = employee is null ? "The selected employee is no longer in this client. Reopen Employee Master and select them again."
+            var error = employee is null ? "The selected employee is no longer active or no longer belongs to this client. Reopen Employee Master and select them again."
                 : code.Length == 0 || !code.Equals(employee.EmployeeCode, StringComparison.OrdinalIgnoreCase) ? "The registered employee code has changed. Reopen Employee Master to use the current code."
                 : duplicates.Contains(id) ? "The same employee is selected more than once. Include this employee only once."
                 : null;
@@ -538,7 +538,7 @@ FROM employees e WHERE ClientId=@clientId AND Id IN @ids AND " + EmployeeEmploym
             catch (InvalidOperationException error) { errors.Add($"{code}: {error.Message}"); }
             catch (Exception error) { errors.Add($"{code}: {error.Message}"); break; }
             completed++;
-            if (progress is not null && (completed == total || completed % 25 == 0)) await progress(completed, 0, updated);
+            if (progress is not null) await progress(completed, 0, updated);
         }
         return new(total, 0, updated, errors) { ProcessedRows = completed };
     }
@@ -715,7 +715,7 @@ FROM employees e WHERE ClientId=@clientId AND Id IN @ids AND " + EmployeeEmploym
         row with { MatchStatus = "Blocked", BlockingReasons = row.BlockingReasons.Append(error).Distinct().ToList(), CanResolveConflict = false, CanGenerateEmployeeCode = false };
 
     private static async Task SaveBulkSalaryDraftAsync(MySqlConnection db, MySqlTransaction tx, EmployeeImportDraft draft,
-        EmployeeImportWorkbook workbook, string? infotypes)
+        EmployeeImportWorkbook workbook, string? infotypes, BulkSaveContext? bulk = null)
     {
         var employee = draft.Employee;
         var patch = draft.SalaryPatch!;
@@ -730,14 +730,16 @@ FROM employees e WHERE ClientId=@clientId AND Id IN @ids AND " + EmployeeEmploym
         ValidateBulkSalaryDate(employee.DateOfJoining, patch);
         var isNew = employee.Id == 0;
         if (!isNew && !patch.NewHireDefaults && !(await EligibleAssignmentEmployeesAsync(db, tx, employee.ClientId, [employee.Id], patch.From)).Contains(employee.Id))
-            throw new InvalidOperationException("This employee must be active for this client now and on the selected effective date.");
+            throw new InvalidOperationException(patch.AssignmentOnly
+                ? "This employee is no longer eligible for the reviewed template assignment. They must be active now and on the effective date."
+                : "This employee must be active for this client now and on the selected effective date.");
         var current = patch.AssignmentOnly
             ? (await ReadTemplateAssignmentTargetsAsync(db, employee.ClientId, [employee.Id], tx, patch.IsPolicy)).SingleOrDefault()
                 ?? throw new InvalidOperationException("This employee is no longer in the selected client.")
             : isNew ? employee : await ReadExcelMasterTargetAsync(db, tx, employee.Id, employee.ClientId, lockRow: true);
         if (patch.IsRecurring)
         {
-            await SaveRecurringSalaryDraftAsync(db, tx, draft, workbook, infotypes, current, rules);
+            await SaveRecurringSalaryDraftAsync(db, tx, draft, workbook, infotypes, current, rules, bulk);
             return;
         }
         if (patch.AssignmentOnly)
@@ -780,7 +782,7 @@ FROM employees e WHERE ClientId=@clientId AND Id IN @ids AND " + EmployeeEmploym
         employee.SalaryJson = current.SalaryJson;
         employee.AnnualCtc = current.AnnualCtc;
         if (isNew || draft.Infotypes.Count > 0)
-            await SaveWithOpenConnectionAsync(db, employee, "Bulk Upload", infotypes, draft.ChangeReason, tx, datedSalaryForHire: isNew);
+            await SaveWithOpenConnectionAsync(db, employee, "Bulk Upload", infotypes, draft.ChangeReason, tx, datedSalaryForHire: isNew, bulk: bulk);
 
         var salary = CloneEmployee(employee);
         salary.SalaryStructureId = patch.TemplateId;
@@ -834,7 +836,7 @@ VALUES(@EmployeeId,@ClientId,@Action,@From,@End,@Status,@SalaryStructureId,@Annu
         }
         // The master fallback can already carry the same template despite having no assignment on this date.
         if (patch.AssignmentOnly && effective is null) basis.SalaryStructureId = "";
-        await WriteAuditRowsAsync(db, salary, basis, BulkSalaryAction, patch.From, actor, ["0008"], tx);
+        await WriteAuditRowsAsync(db, salary, basis, BulkSalaryAction, patch.From, actor, ["0008"], tx, bulkImport: bulk != null);
         // The usual field audit covers the template and annual CTC, not individual component amounts.
         var differences = BulkSalaryChanges([], basis, patch, rules.Values.ToLookup(rule => rule.TemplateId))
             .Where(change => change.Field.StartsWith("salaryInput:", StringComparison.Ordinal)).ToList();

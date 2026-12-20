@@ -5394,7 +5394,8 @@ app.MapPost("/api/employees/import-preflight", async (EmployeeRepository reposit
     if (!request.TryAuthorizeTestCleanup(CurrentUser(context), out var cleanupActor)) return Results.StatusCode(403);
     if (request.CodeReviewOnly)
         return Results.Ok(await repository.ReviewImportCodesAsync(request.ClientId, request.File, request.Mode));
-    var result = await repository.PreflightImportCsvAsync(request.ClientId, request.File, request.Mode, forceSalaryActor, cleanupActor);
+    var result = await repository.PreflightImportCsvAsync(request.ClientId, request.File, request.Mode, forceSalaryActor, cleanupActor, request.PreviewOnly,
+        ImportMasterAccess.For(CurrentUser(context)), request.MasterApprovals);
     return result.CanImport ? Results.Ok(result) : Results.UnprocessableEntity(result);
 })
 .DisableAntiforgery()
@@ -5409,7 +5410,7 @@ app.MapPost("/api/employees/import", async (EmployeeRepository repository, [From
     if (request.File is null || request.File.Length == 0)
         return Results.BadRequest(new { error = "Select an employee CSV or Excel file." });
     if (!request.TryAuthorizeTestCleanup(CurrentUser(context), out var cleanupActor)) return Results.StatusCode(403);
-    var result = await repository.ImportCsvAsync(request.ClientId, request.File, request.Mode, request.ReviewToken, request.DecisionsJson, forceSalaryActor, CurrentUser(context).Id, cleanupActor);
+    var result = await repository.ImportCsvAsync(request.ClientId, request.File, request.Mode, request.ReviewToken, request.DecisionsJson, forceSalaryActor, CurrentUser(context).Id, cleanupActor, ImportMasterAccess.For(CurrentUser(context)));
     return result.RequiresConfirmation
         ? Results.Conflict(result)
         : result.Errors.Count > 0 ? Results.BadRequest(result) : Results.Ok(result);
@@ -5427,7 +5428,7 @@ app.MapPost("/api/employees/import-jobs", async (EmployeeRepository repository, 
         return Results.BadRequest(new { error = "Select an employee CSV or Excel file." });
     if (!request.TryAuthorizeTestCleanup(CurrentUser(context), out var cleanupActor)) return Results.StatusCode(403);
     var job = await repository.StartImportCsvJobAsync(request.ClientId, request.File, request.Mode, request.ReviewToken, request.DecisionsJson,
-        forceSalaryActor, CurrentUser(context).Id, cleanupActor);
+        forceSalaryActor, CurrentUser(context).Id, cleanupActor, ImportMasterAccess.For(CurrentUser(context)));
     return Results.Accepted($"/api/employees/import-jobs/{job.JobId}", job);
 })
 .DisableAntiforgery()

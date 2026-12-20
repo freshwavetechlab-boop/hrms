@@ -8,6 +8,8 @@ export type EmployeeCodeHintSnapshot = {
   clientId: number
   sheetName: string
   headers: string[]
+  prefix?: string
+  reserved?: string[]
   entries: { source: string[]; review: EmployeeImportReviewRow }[]
 }
 
@@ -48,21 +50,25 @@ export function employeeCodeSuggestionUsed(code: string, rows: string[][], colum
     || otherCodes.some(value => value.trim().toUpperCase() === normalized))
 }
 
-export function employeeDraftPrefix(codes: string[], fallback: string) {
-  const counts = new Map<string, number>()
-  for (const code of codes) {
-    const prefix = code.trim().toUpperCase().match(/^(.*?\D)\d+$/)?.[1]
-    if (prefix) counts.set(prefix, (counts.get(prefix) ?? 0) + 1)
-  }
-  const options = [...counts.entries()].sort((left, right) => right[1] - left[1])
-  return options.length && options[0][1] !== options[1]?.[1] ? options[0][0] : fallback.toUpperCase()
+export { employeeDraftPrefix } from './smartBulkImport'
+
+export function employeeCodeRowName(headers: string[], row: string[]) {
+  const values = new Map(headers.map((header, i) => [header.replace(/[\s_-]/g, '').toLowerCase(), row[i]?.trim()]))
+  const fullName = values.get('employeename') || values.get('empname') || values.get('fullname') || values.get('name')
+  return fullName || [values.get('firstname'), values.get('lastname')].filter(Boolean).join(' ')
+    || (values.get('employeeid') ? 'Employee ID ' + values.get('employeeid') : 'Name missing')
 }
 
 export function resolveDraftEmployeeCodes(sheet: ImportPreviewData, review: EmployeeImportReviewRow[], mode: BulkImportOperation, prefix: string, reserved: string[], digits?: number) {
   const column = employeeCodeColumn(sheet.headers)
   const changes = new Map<number, string>()
   const newRows: number[] = []
-  const unresolved: number[] = []
+  const issues: EmployeeImportReviewRow[] = []
+  const addIssue = (rowNumber: number, row?: EmployeeImportReviewRow, reason?: string) => {
+    const source = row ?? { rowNumber, sheet: 'Employees', proposedEmployeeCode: '', matchStatus: 'Blocked',
+      matchReasons: [], blockingReasons: [], changes: [] }
+    issues.push(reason ? { ...source, blockingReasons: ['Employee Code — ' + reason] } : source)
+  }
   const byRow = new Map(review.map(row => [row.rowNumber, row]))
   const taken = new Set(sheet.rows.map(row => row[column]?.trim().toUpperCase()).filter(Boolean))
   const matchedCounts = new Map<string, number>()
@@ -71,17 +77,27 @@ export function resolveDraftEmployeeCodes(sheet: ImportPreviewData, review: Empl
     if (code) matchedCounts.set(code, (matchedCounts.get(code) ?? 0) + 1)
   }
   sheet.rows.forEach((source, index) => {
-    if (column < 0 || source[column]?.trim()) return
+    if (column < 0 || source[column]?.trim() || !source.some(cell => cell?.trim())) return
     const number = index + 2
     const row = byRow.get(number)
     const code = row?.matchedEmployeeCode?.trim()
-    if (row?.canGenerateEmployeeCode === true && !row.matchedEmployeeId && !row.candidateEmployees?.length && !row.codeSuggestions?.length) {
+    if (!row) {
+      addIssue(number, row, 'This row was missing from the check. Review its details and run Resolve again.')
+    } else if (row.canGenerateEmployeeCode === true && !row.matchedEmployeeId && !row.candidateEmployees?.length && !row.codeSuggestions?.length) {
       newRows.push(index)
-    } else if (mode !== 'insert' && code && row?.matchedEmployeeId && ['MatchedByEmployeeId', 'MatchedByIdentifiers'].includes(row.matchStatus)
-        && !row.blockingReasons.length && !taken.has(code.toUpperCase()) && matchedCounts.get(code.toUpperCase()) === 1) {
-      changes.set(index, code)
+      if (mode === 'update') addIssue(number, row, 'No employee matched. Update only cannot create codes. Switch to Add new + update existing for a new employee.')
+      else if (!prefix.trim()) addIssue(number, row, 'Enter a code prefix and run Resolve again.')
+    } else if (row.blockingReasons?.length || row.matchStatus === 'ProbableDuplicate') {
+      addIssue(number, row)
+    } else if (code && row.matchedEmployeeId && ['MatchedByEmployeeId', 'MatchedByIdentifiers'].includes(row.matchStatus)) {
+      if (mode === 'insert') addIssue(number, row, 'Employee ' + code + ' already exists. Use update mode to edit this employee.')
+      else if (taken.has(code.toUpperCase()) || matchedCounts.get(code.toUpperCase()) !== 1)
+        addIssue(number, row, 'Another row also matches ' + code + '. Keep one row for this employee.')
+      else changes.set(index, code)
+    } else if (row.codeSuggestions?.length || row.candidateEmployees?.length) {
+      addIssue(number, row, 'Check the suggested employees before choosing a code. The details do not identify one person.')
     } else {
-      unresolved.push(number)
+      addIssue(number, row, 'Check the employee name and identifying details. No code was available for this row.')
     }
   })
   const recovered = changes.size
@@ -97,5 +113,5 @@ export function resolveDraftEmployeeCodes(sheet: ImportPreviewData, review: Empl
     edited[column] = code
     return edited
   }) : sheet.rows
-  return { rows, recovered, generated: changes.size - recovered, newCount: newRows.length, unresolved }
+  return { rows, recovered, generated: changes.size - recovered, newCount: newRows.length, issues, unresolved: issues.map(row => row.rowNumber) }
 }

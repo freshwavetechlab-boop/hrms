@@ -4,7 +4,7 @@ export type BulkUploadState = 'uploading' | 'success' | 'error'
 export type BulkUploadSummary = { totalRows: number; completedRows?: number; inserted?: number; updated?: number; savedRows?: number; errors?: string[] }
 export type BulkUploadLabels = { total?: string; completed?: string; inserted?: string; updated?: string; saved?: string }
 
-export default function BulkUploadProgressModal(p: { open: boolean; title: string; state: BulkUploadState; percent: number; summary: BulkUploadSummary; onClose: () => void; background?: boolean; stage?: string; labels?: BulkUploadLabels; successMessage?: string; successDescription?: string; errorMessage?: string }) {
+export default function BulkUploadProgressModal(p: { open: boolean; title: string; state: BulkUploadState; percent: number; summary: BulkUploadSummary; onClose: () => void; background?: boolean; stage?: string; labels?: BulkUploadLabels; successMessage?: string; successDescription?: string; errorMessage?: string; exceptionSummary?: React.ReactNode }) {
   const done = p.state === 'success'
   const failed = p.state === 'error'
   const waiting = p.state === 'uploading' && p.percent === 0
@@ -25,7 +25,8 @@ export default function BulkUploadProgressModal(p: { open: boolean; title: strin
           : <><Tag color="green">{labels.inserted} {p.summary.inserted ?? 0}</Tag><Tag color="cyan">{labels.updated} {p.summary.updated ?? 0}</Tag></>}
       </Space>
       {failed && <Alert type="error" showIcon message={p.errorMessage || (savedRows ? 'Upload completed with errors.' : 'Upload failed. No rows were saved.')} description={(p.summary.errors?.length ? p.summary.errors : ['Upload failed.']).slice(0, 8).map(error => <div key={error}>{error}</div>)} />}
-      {done && <Alert type="success" showIcon message={p.successMessage || 'Upload completed successfully.'} description={p.successDescription || 'All rows were validated and saved.'} />}
+      {done && !p.exceptionSummary && <Alert type="success" showIcon message={p.successMessage || 'Upload completed successfully.'} description={p.successDescription || 'All rows were validated and saved.'} />}
+      {p.exceptionSummary}
     </Space>
   </Modal>
 }

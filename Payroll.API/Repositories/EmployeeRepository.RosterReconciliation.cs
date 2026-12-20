@@ -160,22 +160,17 @@ public partial class EmployeeRepository
         IReadOnlyList<EmployeeImportPreflightRow> rows, IReadOnlyList<Employee> employees, string? requestedPrefix)
     {
         var sheet = GetEmployeeDataSheet(workbook); var map = HeaderMap(sheet[0]);
-        var reserved = employees.Select(employee => employee.EmployeeCode.Trim()).Concat(rows.Select(row => row.ProposedEmployeeCode.Trim()))
+        var reserved = employees.Select(employee => employee.EmployeeCode.Trim())
+            .Concat(sheet.Skip(1).Select(row => Cell(row, map, "Employee Code")))
+            .Concat(rows.Select(row => row.ProposedEmployeeCode.Trim()))
             .Where(code => code.Length > 0).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var prefix = (requestedPrefix ?? "").Trim();
-        if (prefix.Length == 0)
-        {
-            var prefixes = employees.Select(employee => Regex.Match(employee.EmployeeCode.Trim(), @"^(.*?\D)\d+$"))
-                .Where(match => match.Success).GroupBy(match => match.Groups[1].Value, StringComparer.OrdinalIgnoreCase)
-                .OrderByDescending(group => group.Count()).ToArray();
-            if (prefixes.Length == 1 || prefixes.Length > 1 && prefixes[0].Count() > prefixes[1].Count()) prefix = prefixes[0].Key;
-        }
+        var prefix = (requestedPrefix ?? "").Trim().ToUpperInvariant();
+        if (prefix.Length == 0) prefix = InferEmployeeCodePrefix(employees.Select(employee => employee.EmployeeCode));
         if (prefix.Length > 40 || prefix.Any(char.IsControl) || prefix.Any(char.IsWhiteSpace))
             throw new InvalidOperationException("Enter an employee code prefix up to 40 characters, without spaces or control characters.");
         var suffixes = EmployeeCodeSuffixes(prefix, reserved);
         var next = NextEmployeeCodeSuffix(suffixes);
-        var widths = suffixes.GroupBy(suffix => suffix.Length).OrderByDescending(group => group.Count()).ThenByDescending(group => group.Key).ToArray();
-        var width = widths.FirstOrDefault()?.Key ?? 4;
+        var width = EmployeeCodeDigits(suffixes);
         var result = new List<EmployeeRosterCodeResolution>();
         var matchedCounts = rows.Where(row => row.MatchedEmployeeId.HasValue).GroupBy(row => row.MatchedEmployeeId!.Value).ToDictionary(group => group.Key, group => group.Count());
         foreach (var row in rows)
@@ -193,6 +188,19 @@ public partial class EmployeeRepository
         }
         return result;
     }
+
+    private static string InferEmployeeCodePrefix(IEnumerable<string> codes)
+    {
+        var prefixes = codes.Select(code => Regex.Match(code.Trim(), @"^(\S*?[^0-9\s])[0-9]+$"))
+            .Where(match => match.Success && match.Groups[1].Length <= 40)
+            .GroupBy(match => match.Groups[1].Value, StringComparer.OrdinalIgnoreCase)
+            .OrderByDescending(group => group.Count()).Take(2).ToArray();
+        return prefixes.Length == 1 || prefixes.Length == 2 && prefixes[0].Count() > prefixes[1].Count()
+            ? prefixes[0].Key.ToUpperInvariant() : "";
+    }
+
+    private static int EmployeeCodeDigits(string[] suffixes) =>
+        suffixes.Length == 0 ? 5 : Math.Clamp(suffixes.Max(suffix => suffix.Length), 1, 12);
 
     private static string[] EmployeeCodeSuffixes(string prefix, IEnumerable<string> codes) => prefix.Length == 0 ? [] : codes
         .Where(code => code.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))

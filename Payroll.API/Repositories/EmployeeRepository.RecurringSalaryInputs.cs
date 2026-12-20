@@ -129,7 +129,7 @@ WHERE r.EmployeeId IN @Ids AND (@ClientId IS NULL OR r.ClientId=@ClientId)
     }
 
     private static async Task RecordRecurringSalaryAsync(MySqlConnection db, MySqlTransaction tx,
-        Employee before, Employee salary, RecurringSalaryState state, string actor, string? changeReason)
+        Employee before, Employee salary, RecurringSalaryState state, string actor, string? changeReason, bool bulkImport = false)
     {
         var savedOn = EmployeeEmploymentRules.Today;
         var snapshot = new RecurringSalarySnapshot(salary.SalaryStructureId, salary.AnnualCtc, salary.SalaryComponents, state);
@@ -141,16 +141,16 @@ WHERE r.EmployeeId IN @Ids AND (@ClientId IS NULL OR r.ClientId=@ClientId)
         };
         // Keep every saved snapshot and point current pay to the new revision.
         await db.ExecuteAsync(@"UPDATE employee_infotype_records SET Status='Historical'
-WHERE ClientId=@ClientId AND EmployeeId=@EmployeeId AND InfotypeCode='0008' AND ActionType=@Action AND Status='Active'", args, tx);
-        await db.ExecuteAsync(@"INSERT INTO employee_infotype_records
+WHERE ClientId=@ClientId AND EmployeeId=@EmployeeId AND InfotypeCode='0008' AND ActionType=@Action AND Status='Active';
+INSERT INTO employee_infotype_records
 (EmployeeId,ClientId,InfotypeCode,InfotypeName,ActionType,EffectiveFrom,Status,DataJson,ChangeReason,CreatedBy)
 VALUES(@EmployeeId,@ClientId,'0008','Basic Pay',@Action,@SavedOn,'Active',@DataJson,@Reason,@Actor)", args, tx);
-        await WriteAuditRowsAsync(db, salary, before, RecurringSalaryAction, savedOn, actor, ["0008"], tx);
+        await WriteAuditRowsAsync(db, salary, before, RecurringSalaryAction, savedOn, actor, ["0008"], tx, bulkImport: bulkImport);
     }
 
     private static async Task SaveRecurringSalaryDraftAsync(MySqlConnection db, MySqlTransaction tx,
         EmployeeImportDraft draft, EmployeeImportWorkbook workbook, string? infotypes,
-        Employee current, IReadOnlyDictionary<string, BulkSalaryRule> rules)
+        Employee current, IReadOnlyDictionary<string, BulkSalaryRule> rules, BulkSaveContext? bulk)
     {
         var employee = draft.Employee;
         var patch = draft.SalaryPatch!;
@@ -184,12 +184,12 @@ VALUES(@EmployeeId,@ClientId,'0008','Basic Pay',@Action,@SavedOn,'Active',@DataJ
         employee.SalaryJson = current.SalaryJson;
         employee.AnnualCtc = isNew && patch.MasterAmounts ? annual ?? current.AnnualCtc : current.AnnualCtc;
         if (isNew || draft.Infotypes.Count > 0)
-            await SaveWithOpenConnectionAsync(db, employee, workbook.AssignmentActor, infotypes, draft.ChangeReason, tx, datedSalaryForHire: isNew);
+            await SaveWithOpenConnectionAsync(db, employee, workbook.AssignmentActor, infotypes, draft.ChangeReason, tx, datedSalaryForHire: isNew, bulk: bulk);
         if (!changed && !isNew) { draft.SalaryPatch = null; return; }
 
         basis.Id = employee.Id;
         var saved = CloneEmployee(basis);
         ApplyRecurringSalaryView(saved, state, policy);
-        await RecordRecurringSalaryAsync(db, tx, basis, saved, state, workbook.AssignmentActor, draft.ChangeReason);
+        await RecordRecurringSalaryAsync(db, tx, basis, saved, state, workbook.AssignmentActor, draft.ChangeReason, bulkImport: bulk != null);
     }
 }

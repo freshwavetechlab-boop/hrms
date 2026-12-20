@@ -13,6 +13,7 @@ import { suggestEmployeeBulkMapping } from '../services/employeeBulkMappingServi
 import {
   autoMapBulkImportColumns,
   employeeCodeSourceColumns,
+  employeeDraftPrefix,
   bulkImportMappingColor,
   mapBulkImportColumn,
   normalizeBulkImportHeader,
@@ -74,7 +75,7 @@ export default function SmartBulkUploadMapper(p: Props) {
   const [sourcePreviewOpen, setSourcePreviewOpen] = useState(false)
   const [connectors, setConnectors] = useState<Connector[]>([])
   const [generateEmployeeCodes, setGenerateEmployeeCodes] = useState(false)
-  const [employeeCodeDigits, setEmployeeCodeDigits] = useState(5)
+  const [digitOverride, setEmployeeCodeDigits] = useState<number>()
   const [sheetNameSplits, setSheetNameSplits] = useState<Record<number, SheetNameSplit>>({})
   const [templateFields, setTemplateFields] = useState<string[]>(employeeMasterUpdateDefaultFields)
   const [suggesting, setSuggesting] = useState(false)
@@ -92,6 +93,15 @@ export default function SmartBulkUploadMapper(p: Props) {
   const sourceRefs = useRef(new Map<number, HTMLDivElement>())
   const targetRefs = useRef(new Map<string, HTMLDivElement>())
   const activeSheet = sheets[activeSheetIndex]
+  const codeColumn = mappings.EmployeeCode
+  const codeSeries = useMemo(() => {
+    const existing = p.existingEmployeeCodes ?? []
+    const supplied = codeColumn === undefined ? [] : activeSheet?.rows.map(row => row[codeColumn] ?? '') ?? []
+    const prefix = employeeDraftPrefix(supplied, p.clientCode || employeeDraftPrefix(existing, ''))
+    const reserved = [...existing, ...supplied]
+    const digits = digitOverride ?? inferEmployeeCodeDigits(prefix, reserved)
+    return { prefix, digits, next: nextEmployeeCodePreview(prefix, digits, reserved) }
+  }, [activeSheet, codeColumn, p.clientCode, p.existingEmployeeCodes, digitOverride])
   const activeSource = sourceSheets[activeSheetIndex]
   const headerRowOptions = useMemo(() => activeSource?.rows.map(row => ({ value: row.rowNumber, label: `Row ${row.rowNumber}` })) ?? [], [activeSource])
   const activeNameSplit = sheetNameSplits[activeSheetIndex]
@@ -152,7 +162,7 @@ export default function SmartBulkUploadMapper(p: Props) {
     setSourcePreviewOpen(false)
     setConnectors([])
     setGenerateEmployeeCodes(false)
-    setEmployeeCodeDigits(inferEmployeeCodeDigits(p.clientCode ?? '', p.existingEmployeeCodes ?? []))
+    setEmployeeCodeDigits(undefined)
     setSheetNameSplits({})
     setTemplateFields(employeeMasterUpdateDefaultFields)
     templateFieldChoices.current.clear()
@@ -483,7 +493,7 @@ export default function SmartBulkUploadMapper(p: Props) {
     try { await p.onPrepared(prepareMappedBulkImport(sourceFile, activeSheet, definition, mappings, {
       operation,
       employeeSalaryContext: salaryTemplate ? { templateId: String(salaryTemplate.id) } : undefined,
-      employeeCodeGeneration: { enabled: !p.resolveEmployeeCodesOnReview && generateEmployeeCodes, prefix: p.clientCode ?? '', digits: employeeCodeDigits, existingCodes: p.existingEmployeeCodes ?? [] },
+      employeeCodeGeneration: { enabled: !p.resolveEmployeeCodesOnReview && generateEmployeeCodes, prefix: codeSeries.prefix, digits: digitOverride, existingCodes: p.existingEmployeeCodes ?? [] },
       preTransformedRows: activeNameSplit?.splitRows,
       sourceColumnTransforms: activeNameSplit ? {
         [activeNameSplit.firstNameColumnIndex]: `Split from: ${activeNameSplit.sourceHeader} / First Name`,
@@ -554,7 +564,7 @@ export default function SmartBulkUploadMapper(p: Props) {
           { value: 'upsert', label: 'Add new + update existing' }
         ]} />
       </section>
-      {operation === 'update' && <Alert type="info" showIcon message="Bulk update existing employees" description="Map the existing Employee Code from your spreadsheet or use the HRMS update workbook. Employee ID is optional. Blank cells keep current values. Grades must exist in the Employee Grade master. Use the Skill Category listed for this client." />}
+          {operation === 'update' && <Alert type="info" showIcon message="Bulk update existing employees" description="Map the existing Employee Code from your spreadsheet or use the HRMS update workbook. Employee ID is optional. Blank cells keep current values. You can review new and inactive master values before saving." />}
       <div className={`smart-bulk-mode-tabs${p.onPayrollTemplateFile ? ' has-payroll' : ''}`} role="tablist" aria-label="Bulk upload method">
         <button type="button" role="tab" disabled={busy} aria-selected={mode === 'mapped'} className={mode === 'mapped' ? 'active' : ''} onClick={() => { cancelSuggestions(); setMode('mapped') }}><LinkOutlined /><span><b>Map any spreadsheet</b><small>Upload different column names and connect them to HRMS fields.</small></span><em>Recommended</em></button>
         <button type="button" role="tab" disabled={busy} aria-selected={mode === 'template'} className={mode === 'template' ? 'active' : ''} onClick={() => { cancelSuggestions(); setMode('template') }}><CloudUploadOutlined /><span><b>Use HRMS template</b><small>Upload the standard employee template without manual mapping.</small></span></button>
@@ -588,7 +598,7 @@ export default function SmartBulkUploadMapper(p: Props) {
             <div><span>Required missing</span><b className={missingRequired.length ? 'danger' : 'success'}>{missingRequired.length}</b></div>
           </section>
 
-          {p.resolveEmployeeCodesOnReview ? <Alert type="info" showIcon message="Blank employee codes are checked during client list comparison. Existing identities keep their HRMS code; only proven new employees receive a new code." /> : <EmployeeCodeGeneration enabled={generateEmployeeCodes} digits={employeeCodeDigits} clientCode={p.clientCode ?? ''} nextCode={nextEmployeeCodePreview(p.clientCode ?? '', employeeCodeDigits, p.existingEmployeeCodes ?? [])} generationDisabled={operation === 'update'} onEnabled={setGenerateEmployeeCodes} onDigits={setEmployeeCodeDigits}>
+          {p.resolveEmployeeCodesOnReview ? <Alert type="info" showIcon message="Blank employee codes are checked during client list comparison. Existing identities keep their HRMS code; only proven new employees receive a new code." /> : <EmployeeCodeGeneration enabled={generateEmployeeCodes} digits={codeSeries.digits} clientCode={codeSeries.prefix} nextCode={codeSeries.next} generationDisabled={operation === 'update'} onEnabled={setGenerateEmployeeCodes} onDigits={setEmployeeCodeDigits}>
             {operation === 'update' && <small>Code generation is intentionally disabled in Update mode.</small>}
             {operation !== 'update' && generateEmployeeCodes && <small>Blank codes are checked against this client’s employees first. Possible existing matches stay open for review.</small>}
           </EmployeeCodeGeneration>}

@@ -83,10 +83,13 @@ public partial class EmployeeRepository
         public string EmployeeIdsJson { get; set; } = "[]";
     }
 
-    private static async Task<List<ExcelPayrollPolicyCohort>> ReadExcelPayrollPolicyCohortsAsync(MySqlConnection db, MySqlTransaction? tx, int[] clientIds)
+    private static Task<bool> HasExcelPolicyBridgeAsync(MySqlConnection db, MySqlTransaction? tx) =>
+        db.ExecuteScalarAsync<bool>("SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='excel_payroll_setup_imports')", transaction: tx);
+
+    private static async Task<List<ExcelPayrollPolicyCohort>> ReadExcelPayrollPolicyCohortsAsync(MySqlConnection db, MySqlTransaction? tx, int[] clientIds, bool bridgeAvailable = false)
     {
         // Backward compatible with databases where the explicit bridge migration has not run.
-        if (!await db.ExecuteScalarAsync<bool>("SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='excel_payroll_setup_imports')", transaction: tx)) return [];
+        if (!bridgeAvailable && !await HasExcelPolicyBridgeAsync(db, tx)) return [];
         return (await db.QueryAsync<ExcelPayrollPolicyCohort>(@"SELECT client_id ClientId,
 CAST(JSON_UNQUOTE(JSON_EXTRACT(result_json,'$.attendanceGroupId')) AS UNSIGNED) GroupId,
 COALESCE(CAST(JSON_EXTRACT(result_json,'$.employeeIds') AS CHAR),'[]') EmployeeIdsJson

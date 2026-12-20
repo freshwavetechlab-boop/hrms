@@ -344,7 +344,12 @@ ON DUPLICATE KEY UPDATE WorkWeek=@WorkWeek,SalaryDays=@SalaryDays,FixedDays=@Fix
     {
         if (employees.Count == 0) return;
         var ids = employees.Select(employee => employee.Id).ToArray();
-        var rows = (await connection.QueryAsync<EmployeeSalaryComponentRow>("SELECT EmployeeId,ComponentId,Amount FROM employeesalarycomponents WHERE EmployeeId IN @ids", new { ids }, tx)).ToLookup(row => row.EmployeeId);
+        ApplySalaryRows(employees, await connection.QueryAsync<EmployeeSalaryComponentRow>(EmployeeSalaryReadSql, new { ids }, tx));
+    }
+
+    private static void ApplySalaryRows(IReadOnlyCollection<Employee> employees, IEnumerable<EmployeeSalaryComponentRow> components)
+    {
+        var rows = components.ToLookup(row => row.EmployeeId);
         foreach (var employee in employees)
         {
             if (!rows.Contains(employee.Id)) continue;
@@ -361,8 +366,14 @@ ON DUPLICATE KEY UPDATE WorkWeek=@WorkWeek,SalaryDays=@SalaryDays,FixedDays=@Fix
         if (list.Count == 0) return;
         var ids = list.Select(x => x.Id).ToArray();
         if (includeSalary) await ApplyEmployeeSalaryTableAsync(connection, list, tx);
-        var personalRows = (await connection.QueryAsync<EmployeePersonalRow>("SELECT * FROM employeepersonaldetails WHERE EmployeeId IN @ids", new { ids }, tx)).ToDictionary(x => x.EmployeeId);
-        var paymentRows = (await connection.QueryAsync<EmployeePaymentRow>(@"
+        var personalRows = (await connection.QueryAsync<EmployeePersonalRow>(EmployeePersonalReadSql, new { ids }, tx)).ToDictionary(x => x.EmployeeId);
+        var paymentRows = (await connection.QueryAsync<EmployeePaymentRow>(EmployeePaymentReadSql, new { ids }, tx)).ToDictionary(x => x.EmployeeId);
+        ApplyPersonalAndPayment(list, personalRows, paymentRows);
+    }
+
+    private const string EmployeeSalaryReadSql = "SELECT EmployeeId,ComponentId,Amount FROM employeesalarycomponents WHERE EmployeeId IN @ids";
+    private const string EmployeePersonalReadSql = "SELECT * FROM employeepersonaldetails WHERE EmployeeId IN @ids";
+    private const string EmployeePaymentReadSql = @"
 SELECT
     base.EmployeeId,
     CASE WHEN base.HasCurrentPaymentRow=1 THEN base.BankName ELSE COALESCE(it9.BankName,'') END BankName,
@@ -386,8 +397,10 @@ LEFT JOIN (
         GROUP BY EmployeeId
     ) latest ON latest.Id=t.Id
 ) it9 ON it9.EmployeeId=base.EmployeeId
-WHERE base.HasCurrentPaymentRow=1 OR it9.EmployeeId IS NOT NULL", new { ids }, tx)).ToDictionary(x => x.EmployeeId);
+WHERE base.HasCurrentPaymentRow=1 OR it9.EmployeeId IS NOT NULL";
 
+    private static void ApplyPersonalAndPayment(List<Employee> list, Dictionary<int, EmployeePersonalRow> personalRows, Dictionary<int, EmployeePaymentRow> paymentRows)
+    {
         foreach (var employee in list)
         {
             if (personalRows.TryGetValue(employee.Id, out var personal))
@@ -414,15 +427,20 @@ WHERE base.HasCurrentPaymentRow=1 OR it9.EmployeeId IS NOT NULL", new { ids }, t
         }
     }
 
-    public static async Task SyncEmployeeTablesAsync(MySqlConnection connection, Employee employee, MySqlTransaction? tx = null)
+    public static async Task SyncEmployeeTablesAsync(MySqlConnection connection, Employee employee, MySqlTransaction? tx = null, bool bulkImport = false)
     {
         if (employee.Id <= 0) return;
         var salaryRows = employee.SalaryComponents.Count > 0 ? employee.SalaryComponents : ParseDecimalMap(employee.SalaryJson);
         var personal = HasPersonalDetails(employee.PersonalDetails) ? employee.PersonalDetails : ToPersonalDetails(ParseRoot(employee.PersonalJson));
         var payment = HasPaymentDetails(employee.PaymentDetails) ? employee.PaymentDetails : ToPaymentDetails(ParseRoot(employee.PaymentJson));
-        await SaveEmployeeSalaryAsync(connection, employee.Id, salaryRows, tx);
-        await SaveEmployeePersonalAsync(connection, employee.Id, personal, tx);
-        await SaveEmployeePaymentAsync(connection, employee.Id, payment, tx);
+        if (bulkImport && tx != null)
+            await SaveBulkEmployeeDetailsAsync(connection, tx, employee.Id, salaryRows, personal, payment);
+        else
+        {
+            await SaveEmployeeSalaryAsync(connection, employee.Id, salaryRows, tx);
+            await SaveEmployeePersonalAsync(connection, employee.Id, personal, tx);
+            await SaveEmployeePaymentAsync(connection, employee.Id, payment, tx);
+        }
         employee.SalaryComponents = new Dictionary<string, decimal>(salaryRows, StringComparer.OrdinalIgnoreCase);
         employee.SalaryJson = JsonSerializer.Serialize(employee.SalaryComponents, JsonOptions);
         employee.PersonalDetails = personal;
@@ -650,10 +668,12 @@ ON DUPLICATE KEY UPDATE ComponentCode=@ComponentCode,Amount=@Amount", new { empl
         }
     }
 
-    private static Task SaveEmployeePersonalAsync(MySqlConnection connection, int employeeId, EmployeePersonalDetails personal, MySqlTransaction? tx = null) =>
-        connection.ExecuteAsync(@"INSERT INTO employeepersonaldetails (EmployeeId,DateOfBirth,Mobile,PanNumber,AadhaarNumber,UanNumber,EsicNumber,Address,CorrespondenceAddress,PermanentAddress,Source,SourceLocation,City,District,State,RawDesignation,OriginalEmployeeCode,DuplicateResolution,ExcelRow,EsicEmployee,PtLwfWorkmenComp,Tds,Recovery)
+    private const string EmployeePersonalSql = @"INSERT INTO employeepersonaldetails (EmployeeId,DateOfBirth,Mobile,PanNumber,AadhaarNumber,UanNumber,EsicNumber,Address,CorrespondenceAddress,PermanentAddress,Source,SourceLocation,City,District,State,RawDesignation,OriginalEmployeeCode,DuplicateResolution,ExcelRow,EsicEmployee,PtLwfWorkmenComp,Tds,Recovery)
 VALUES (@EmployeeId,@DateOfBirth,@Mobile,@PanNumber,@AadhaarNumber,@UanNumber,@EsicNumber,@Address,@CorrespondenceAddress,@PermanentAddress,@Source,@SourceLocation,@City,@District,@State,@RawDesignation,@OriginalEmployeeCode,@DuplicateResolution,@ExcelRow,@EsicEmployee,@PtLwfWorkmenComp,@Tds,@Recovery)
-ON DUPLICATE KEY UPDATE DateOfBirth=@DateOfBirth,Mobile=@Mobile,PanNumber=@PanNumber,AadhaarNumber=@AadhaarNumber,UanNumber=@UanNumber,EsicNumber=@EsicNumber,Address=@Address,CorrespondenceAddress=@CorrespondenceAddress,PermanentAddress=@PermanentAddress,Source=@Source,SourceLocation=@SourceLocation,City=@City,District=@District,State=@State,RawDesignation=@RawDesignation,OriginalEmployeeCode=@OriginalEmployeeCode,DuplicateResolution=@DuplicateResolution,ExcelRow=@ExcelRow,EsicEmployee=@EsicEmployee,PtLwfWorkmenComp=@PtLwfWorkmenComp,Tds=@Tds,Recovery=@Recovery", new
+ON DUPLICATE KEY UPDATE DateOfBirth=@DateOfBirth,Mobile=@Mobile,PanNumber=@PanNumber,AadhaarNumber=@AadhaarNumber,UanNumber=@UanNumber,EsicNumber=@EsicNumber,Address=@Address,CorrespondenceAddress=@CorrespondenceAddress,PermanentAddress=@PermanentAddress,Source=@Source,SourceLocation=@SourceLocation,City=@City,District=@District,State=@State,RawDesignation=@RawDesignation,OriginalEmployeeCode=@OriginalEmployeeCode,DuplicateResolution=@DuplicateResolution,ExcelRow=@ExcelRow,EsicEmployee=@EsicEmployee,PtLwfWorkmenComp=@PtLwfWorkmenComp,Tds=@Tds,Recovery=@Recovery";
+
+    private static Task SaveEmployeePersonalAsync(MySqlConnection connection, int employeeId, EmployeePersonalDetails personal, MySqlTransaction? tx = null) =>
+        connection.ExecuteAsync(EmployeePersonalSql, new
         {
             EmployeeId = employeeId,
             personal.DateOfBirth,
@@ -680,10 +700,12 @@ ON DUPLICATE KEY UPDATE DateOfBirth=@DateOfBirth,Mobile=@Mobile,PanNumber=@PanNu
             personal.Recovery
         }, tx);
 
-    private static Task SaveEmployeePaymentAsync(MySqlConnection connection, int employeeId, EmployeePaymentDetails payment, MySqlTransaction? tx = null) =>
-        connection.ExecuteAsync(@"INSERT INTO employeepaymentdetails (EmployeeId,BankName,BankAccountNo,IfscCode,PaymentMode)
+    private const string EmployeePaymentSql = @"INSERT INTO employeepaymentdetails (EmployeeId,BankName,BankAccountNo,IfscCode,PaymentMode)
 VALUES (@EmployeeId,@BankName,@BankAccountNo,@IfscCode,@PaymentMode)
-ON DUPLICATE KEY UPDATE BankName=@BankName,BankAccountNo=@BankAccountNo,IfscCode=@IfscCode,PaymentMode=@PaymentMode", new { EmployeeId = employeeId, payment.BankName, payment.BankAccountNo, payment.IfscCode, payment.PaymentMode }, tx);
+ON DUPLICATE KEY UPDATE BankName=@BankName,BankAccountNo=@BankAccountNo,IfscCode=@IfscCode,PaymentMode=@PaymentMode";
+
+    private static Task SaveEmployeePaymentAsync(MySqlConnection connection, int employeeId, EmployeePaymentDetails payment, MySqlTransaction? tx = null) =>
+        connection.ExecuteAsync(EmployeePaymentSql, new { EmployeeId = employeeId, payment.BankName, payment.BankAccountNo, payment.IfscCode, payment.PaymentMode }, tx);
 
     private static object ToDto(ComponentRow row) => new { row.Id, row.Code, row.ComponentType, componentRole = Clean(row.ComponentRole, DefaultComponentRole(row.Category)), statutoryType = Clean(row.StatutoryType, "None"), row.Category, row.Name, row.PayType, row.CalculationType, value = row.ValueText, row.Formula, row.BaseComponent, row.Taxable, row.Ctc, row.ProRata, row.Fbp, row.RestrictFbp, row.Epf, row.Esi, row.Recurring, row.Scheduled, row.InvestmentType, row.CorrectionOf, row.Active, priority = row.Priority.ToString(CultureInfo.InvariantCulture) };
     private static object ToDto(StructureRow row, List<StructureLineRow> lines) => new { row.Id, clientId = string.IsNullOrWhiteSpace(row.ClientRef) ? row.ClientId.ToString(CultureInfo.InvariantCulture) : row.ClientRef, row.Name, annualCtc = row.AnnualCtc.ToString(CultureInfo.InvariantCulture), lines = lines.Select(x => new { x.ComponentId, value = x.ValueText, x.CalculationType, x.Formula, x.BaseComponent, x.ProRataOverride, x.RoundingMode }), row.Active };

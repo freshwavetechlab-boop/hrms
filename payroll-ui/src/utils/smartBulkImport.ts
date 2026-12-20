@@ -35,7 +35,7 @@ export type BulkImportTransformOptions = {
   employeeCodeGeneration?: {
     enabled: boolean
     prefix: string
-    digits: number
+    digits?: number
     existingCodes?: string[]
   }
   nameSplit?: {
@@ -71,7 +71,7 @@ export type PreparedBulkImport = {
   operation: BulkImportOperation
   generatedEmployeeCodes: number
   splitNames: number
-  deferredEmployeeCodeGeneration?: { prefix: string; digits: number }
+  deferredEmployeeCodeGeneration?: { prefix: string; digits?: number }
   excludedEmployeeRows?: { rowNumber: number; label: string; reason: string }[]
 }
 
@@ -310,11 +310,22 @@ export function prepareMappedBulkImport(file: File, sheet: ImportPreviewSheet, d
   }
 }
 
+export function employeeDraftPrefix(codes: string[], fallback: string) {
+  const counts = new Map<string, number>()
+  for (const code of codes) {
+    const prefix = code.trim().toUpperCase().match(/^(\S{0,39}?[^\d\s])\d+$/)?.[1]
+    if (prefix) counts.set(prefix, (counts.get(prefix) ?? 0) + 1)
+  }
+  const options = [...counts.entries()].sort((left, right) => right[1] - left[1])
+  return options.length && options[0][1] !== options[1]?.[1] ? options[0][0] : fallback.trim().toUpperCase()
+}
+
 export function inferEmployeeCodeDigits(prefix: string, existingCodes: string[], fallback = 5) {
   const escaped = escapeRegExp(prefix.trim())
   if (!escaped) return fallback
-  const widths = existingCodes.map(code => code.trim().match(new RegExp(`^${escaped}(\\d+)$`, 'i'))?.[1].length ?? 0).filter(Boolean)
-  return widths.length ? Math.max(...widths) : fallback
+  const pattern = new RegExp(`^${escaped}(\\d+)$`, 'i')
+  const width = existingCodes.reduce((max, code) => Math.max(max, code.trim().match(pattern)?.[1].length ?? 0), 0)
+  return clampDigits(width || fallback)
 }
 
 export function nextEmployeeCodePreview(prefix: string, digits: number, existingCodes: string[], minimumNextSequence?: string) {
@@ -365,9 +376,9 @@ export function materializeBulkImportNameSplit(sheet: ImportPreviewSheet, source
 export function buildEmployeeCodes(rows: string[][], sourceIndex: number | undefined, configuration?: NonNullable<BulkImportTransformOptions['employeeCodeGeneration']>) {
   if (!configuration) return rows.map(() => '')
   const prefix = configuration.prefix.trim().toUpperCase()
-  const digits = clampDigits(configuration.digits)
   const providedCodes = sourceIndex === undefined ? [] : rows.map(row => row[sourceIndex] ?? '').filter(value => value.trim())
   const used = new Set([...(configuration.existingCodes ?? []), ...providedCodes].map(value => value.trim().toUpperCase()).filter(Boolean))
+  const digits = clampDigits(configuration.digits ?? inferEmployeeCodeDigits(prefix, [...used]))
   let { next } = employeeCodeSequence(prefix, digits, [...used])
   return rows.map(row => {
     const provided = sourceIndex === undefined ? '' : (row[sourceIndex] ?? '').trim()

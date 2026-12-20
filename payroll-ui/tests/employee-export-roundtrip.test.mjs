@@ -24,6 +24,33 @@ const definitions = load('../src/config/bulkImportDefinitions.ts')
 const mapping = load('../src/utils/smartBulkImport.ts', { './xlsx': xlsx, './employeeCtc': ctc })
 const dates = load('../src/utils/employeeImportDate.ts')
 const preview = load('../src/utils/importPreview.ts')
+
+test('clear optional cells removes both duplicates and invalid formats, while keeping keys, names, pay and source rows', () => {
+  const issues = load('../src/utils/employeeImportIssues.ts', { './importPreview': preview, './xlsx': xlsx })
+  const original = [['SYN001', 'One', '9876543210', 'BAD', '4', 'Central', '5000'],
+    ['SYN002', 'Two', '9876543210', 'ABCDE1234Z', '3', 'South', '0'], ['SYN003', 'Three', '', '', '', '', '']]
+  const before = structuredClone(original)
+  const cleaned = issues.clearEmployeeConflictCells(original, [{ rowNumber: 2, clearableColumns: [2, 3, 4] },
+    { rowNumber: 3, clearableColumns: [2] }, { rowNumber: 4, clearableColumns: null }])
+  assert.equal(cleaned.count, 4)
+  assert.deepEqual(cleaned.rows[0], ['SYN001', 'One', '', '', '', 'Central', '5000'])
+  assert.deepEqual(cleaned.rows[1], ['SYN002', 'Two', '', 'ABCDE1234Z', '3', 'South', '0'])
+  assert.equal(cleaned.rows[2], original[2])
+  assert.deepEqual(original, before)
+})
+
+test('an exception after confirmation exports the original row once and puts every reason in Findings', () => {
+  let sheets
+  const issues = load('../src/utils/employeeImportIssues.ts', { './importPreview': preview, './xlsx': { downloadXlsx: (_, value) => { sheets = value } } })
+  const headers = ['Employee Code', 'First Name', 'Work Location Id', 'Work Location', 'Skill Category']
+  const source = ['SYN041', 'Forty One', '77', 'Central', 'Custom']
+  const exceptions = issues.employeeJobExceptions(['Employees row 42: Work Location Id — The ID changed.',
+    'Employees row 42: Employee Category — This value is inactive.', 'A service is unavailable.'])
+  issues.downloadEmployeeIssueRows(headers, new Map([[42, source]]), exceptions)
+  assert.deepEqual(sheets[0].rows, [headers, source])
+  assert.deepEqual(sheets[1].rows.slice(1).map(row => row.map(cell => cell.value ?? cell)),
+    [[2, 'Work Location Id', 'The ID changed.', 42], [2, 'Skill Category', 'This value is inactive.', 42]])
+})
 let downloaded
 const fields = load('../src/utils/employeeFields.ts', {
   '../config/bulkImportDefinitions': definitions, '../services/apiClient': {}, './employeeCtc': ctc,
@@ -62,6 +89,45 @@ const fileOf = sheets => new File([xlsx.buildXlsxBlob(sheets)], 'synthetic-emplo
 const column = (headers, code) => headers.findIndex(header => header.endsWith(`[${code}]`))
 const rowObject = sheet => Object.fromEntries(sheet.headers.map((header, index) => [header, sheet.rows[0][index]]))
 
+test('employee findings identify each conflicting field and remap duplicate references to the downloaded sheet', async () => {
+  const headers = ['Employee Code', 'Mobile', 'Work Email', 'Aadhaar', 'PAN', 'Bank Account No']
+  const source = [
+    { rowNumber: 1, values: headers },
+    { rowNumber: 2, values: ['CLEAR'] },
+    { rowNumber: 5, values: ['SYN005', '', 'wrong', '', '', '001234567890123456'] },
+    { rowNumber: 9, values: ['SYN009', '', '', '', '', '0'] }
+  ]
+  let sheets
+  const issues = load('../src/utils/employeeImportIssues.ts', {
+    './importPreview': { parseImportSourceSheets: async () => [{ name: 'Employees', rows: source }] },
+    './xlsx': { downloadXlsx: (_, result) => { sheets = result } }
+  })
+  const blocked = (rowNumber, ...blockingReasons) => ({ rowNumber, sheet: 'Employees', matchStatus: 'Blocked', blockingReasons })
+  const review = { rows: [
+    blocked(9, 'Aadhaar is also supplied on workbook row(s) 5. One person must not be inserted or updated twice.'),
+    blocked(5, 'Aadhaar is also supplied on workbook row(s) 9. One person must not be inserted or updated twice.',
+      'Identifiers point to different employees (SYN001: Mobile, Work email; SYN003: PAN).',
+      'Bank Account belongs to employee SYN002, not SYN005.')
+  ] }
+  issues.includeEmployeePreviewIssues(review, [{ rowNumber: 5, column: 'Work Email', message: 'Work Email must be a valid email address.' }])
+  await issues.downloadEmployeeIssues(new File([], 'source.xlsx'), review.rows)
+  assert.deepEqual(sheets.map(sheet => sheet.name), ['Employees', 'Findings'])
+  assert.deepEqual(sheets[0].rows, [headers, source[2].values, source[3].values])
+  const findings = sheets[1].rows.slice(1).map(row => row.map(cell => cell.value ?? cell))
+  assert.deepEqual(findings.map(row => row[1]), ['Aadhaar', 'Mobile', 'Work Email', 'PAN', 'Bank Account No', 'Work Email', 'Aadhaar'])
+  assert.match(findings[0][2], /Employees row 3\b/)
+  assert.match(findings.at(-1)[2], /Employees row 2\b/)
+  assert.match(findings[2][2], /SYN001/)
+  assert.match(findings[5][2], /name@example.com/)
+  assert.deepEqual(findings.at(-1).filter(value => typeof value === 'number'), [3, 9])
+  await assert.rejects(issues.downloadEmployeeIssues(new File([], 'missing.xlsx'), [blocked(8)]), /row 8/)
+  const group = { rows: [{ rowNumber: 5 }, { rowNumber: 9 }] }
+  source[2].values[1] = source[3].values[1] = '9000000001'
+  await issues.downloadEmployeeIssues(new File([], 'duplicate.xlsx'), [{ ...blocked(9), duplicateGroup: group }])
+  assert.equal(sheets[1].rows[1][1].value, 'Mobile')
+  assert.match(sheets[1].rows[1][2].value, /original import row 5/)
+})
+
 test('actual employee page parser excludes canonical TOTAL but retains identity and zero without a browser or server', async () => {
   const source = { name: 'Employees', headers: ['Employee Code', 'First Name', 'Annual CTC'], rows: [['SYN001', 'Synthetic', '0'], ['', 'TOTAL', '1000']] }
   const before = structuredClone(source)
@@ -84,13 +150,42 @@ test('complete export → real XLSX parser → mapping → actual employee revie
       await page.route('**/*', route => { requests.push(route.request().url()); return route.abort() })
       const parserCode = ts.transpileModule(read('../src/utils/importPreview.ts'), { compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 } }).outputText
       const moduleUrl = 'data:text/javascript;base64,' + Buffer.from(parserCode).toString('base64')
-      const parse = async file => page.evaluate(async ({ moduleUrl, bytes }) => (await import(moduleUrl)).parseImportPreviewSheets(new File([new Uint8Array(bytes)], 'employee.xlsx')),
-        { moduleUrl, bytes: [...new Uint8Array(await file.arrayBuffer())] })
+      const parse = async (file, method = 'parseImportPreviewSheets') => page.evaluate(async ({ moduleUrl, bytes, method }) => (await import(moduleUrl))[method](new File([new Uint8Array(bytes)], 'employee.xlsx')),
+        { moduleUrl, method, bytes: [...new Uint8Array(await file.arrayBuffer())] })
       const { prepareEmployeeTemplateUpload } = load('../src/utils/employeeTemplateDownload.ts', {
         './employeeFields': fields, './employeeSalaryImport': salaryImport, './employeeSalaryTemplate': templates, './salaryTemplateContext': context,
         './salaryTemplateInput': input, './employeeCtc': ctc, './salary': {}, './payrollFormulaWorkbook': {}, './importPreview': { parseImportPreviewSheets: parse }, './xlsx': xlsx,
       })
       const pipeline = pagePreview(parse), original = structuredClone(employee)
+      await t.test('download, correct and re-upload 2 issues from 400 rows without importing Findings or the 398 good rows', async () => {
+        const headers = ['Employee Code', 'First Name', 'Work Email', 'Bank Account No', 'Custom Notes']
+        const rows = Array.from({ length: 400 }, (_, index) => ['SYN' + index, 'Employee ' + index, 'user' + index + '@example.test', '000000' + index, '=1+1'])
+        rows[99][2] = 'missing-domain'
+        rows[399][2] = 'missing-domain'
+        const file = fileOf([{ name: 'Employees', rows: [headers, ...rows] }])
+        const preview = await pipeline.parseEmployeePreviewData(file, 'upsert')
+        const review = { rows: [101, 401].map(rowNumber => ({ rowNumber, sheet: 'Employees', matchStatus: 'New', blockingReasons: [] })) }
+        let exported
+        const issues = load('../src/utils/employeeImportIssues.ts', {
+          './importPreview': { parseImportSourceSheets: file => parse(file, 'parseImportSourceSheets') },
+          './xlsx': { downloadXlsx: (_, sheets) => { exported = fileOf(sheets) } }
+        })
+        issues.includeEmployeePreviewIssues(review, preview.sheets[0].issues)
+        assert.ok(review.rows.every(row => row.matchStatus === 'Blocked'))
+        await issues.downloadEmployeeIssues(file, review.rows)
+        const [employees, findings] = await parse(exported)
+        assert.deepEqual(employees.headers, headers)
+        assert.deepEqual(employees.rows, [rows[99], rows[399]])
+        assert.deepEqual(findings.rows.map(row => [row[0], row[1], row[3]]), [['2', 'Work Email', '101'], ['3', 'Work Email', '401']])
+        employees.rows[0][2] = 'fixed1@example.test'
+        employees.rows[1][2] = 'fixed2@example.test'
+        const corrected = fileOf([employees, findings].map(sheet => ({ name: sheet.name, rows: [sheet.headers, ...sheet.rows] })))
+        const retry = await pipeline.parseEmployeePreviewData(await prepareEmployeeTemplateUpload(corrected, undefined, 'upsert'), 'upsert')
+        assert.deepEqual(retry.issues, [])
+        assert.deepEqual(retry.rows, employees.rows)
+        const payload = await parse(pipeline.employeePreviewFile(retry, retry.sourceSheets, 'retry.xlsx'))
+        assert.deepEqual(payload, [employees])
+      })
       fields.exportCompleteEmployees([employee], fields.emptyEmployeeFields, [], [], [template], components)
       const baseline = structuredClone(downloaded), exported = (await parse(fileOf(downloaded)))[0]
       assert.equal(exported.rows[0][column(exported.headers, 'SALARY_INPUT:1')], '13000', 'stable ID takes priority over an alias; never sum them')

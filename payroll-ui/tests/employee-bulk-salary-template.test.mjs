@@ -50,7 +50,7 @@ function mount(extra = {}) {
     if (name === '../utils/employeeTemplateDownload') return { employeeMasterUpdateDefaultFields: ['EmployeeCode','FirstName','WorkEmail'], employeeMasterUpdateFields: fields => fields.filter(f => f.code !== 'SalaryJson') }
     if (name === '../utils/employeeSalaryImport') return salaryFields
     if (name === '../utils/importPreview') return { parseImportSourceSheets: async file => { parses.push(file); return [{ name: 'Employees', rows: [{ rowNumber: 1 }, { rowNumber: 2 }] }] }, selectImportHeader: () => parsedSheet }
-    if (name === '../utils/smartBulkImport') return { autoMapBulkImportColumns: mappings, employeeCodeSourceColumns: () => [], bulkImportMappingColor: () => '#754cff', normalizeBulkImportHeader: value => value.toLowerCase(), inferEmployeeCodeDigits: () => 5, nextEmployeeCodePreview: () => 'SYN001', prepareMappedBulkImport: (file, sheet, definition, mappings, options) => ({ file, sheet, definition, mappings, options }) }
+    if (name === '../utils/smartBulkImport') return { autoMapBulkImportColumns: mappings, employeeCodeSourceColumns: () => [], employeeDraftPrefix: (_, fallback) => fallback, bulkImportMappingColor: () => '#754cff', normalizeBulkImportHeader: value => value.toLowerCase(), inferEmployeeCodeDigits: () => 5, nextEmployeeCodePreview: () => 'SYN001', prepareMappedBulkImport: (file, sheet, definition, mappings, options) => ({ file, sheet, definition, mappings, options }) }
     if (name === '../utils/bulkImportSuggestions') return { bulkImportMappingEvidence: () => [], mergeBulkImportSuggestions: () => ({}), suggestBulkImportMappings: () => [] }
     return { default: name }
   })

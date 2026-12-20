@@ -66,6 +66,7 @@ function previewDrawer(preview, syncEmployeeCtc = true, extra = {}) {
   render()
   return {
     isOpen: () => tree.props.open,
+    hasTag: text => !!find(node => node.type === 'Tag' && node.props.children === text, tree),
     control: id => find(node => node.props['data-testid'] === id, tree),
     render,
     edit(header, value) {
@@ -150,6 +151,26 @@ test('employee duplicate codes proceed only to explicit identity review with eve
   assert.deepEqual(drawer.save().rows, rows)
   assert.deepEqual(source, before)
   assert.equal(previewDrawer(source, false).control('bulk-preview-import').disabled, true)
+})
+
+test('employee preview does not report ready while codes are unresolved, and direct import remains available', () => {
+  const source = { ...preview(), rows: [['', '120000', '10000', '001234']] }
+  const drawer = previewDrawer(source, true, { reviewEmployeeIssues: true })
+  assert.equal(drawer.hasTag('Check employee codes'), true)
+  assert.equal(drawer.hasTag('Ready to import'), false)
+  assert.equal(drawer.control('bulk-preview-import').disabled, false)
+  drawer.edit('Employee Code', 'TEST-1')
+  assert.equal(drawer.hasTag('Ready to import'), true)
+})
+
+test('employee row format errors can go to review, but client and workbook errors still block', () => {
+  const source = preview()
+  const check = issue => previewDrawer({ ...source, issues: [issue] }, true, { reviewEmployeeIssues: true }).control('bulk-preview-import')
+  const email = check({ rowNumber: 2, column: 'Work Email', message: 'Enter a valid email.' })
+  assert.equal(email.disabled, false)
+  assert.equal(email.children, 'Review issues')
+  assert.equal(check({ rowNumber: 1, column: 'Client', message: 'Choose a client.' }).disabled, true)
+  assert.equal(check({ rowNumber: 1, column: 'Employee Code', message: 'Missing header.' }).disabled, true)
 })
 
 test('duplicate review does not bypass missing codes, salary errors or unrelated module uniqueness checks', () => {

@@ -17,6 +17,7 @@ const load = (path, imports = {}) => {
 const amounts = load('../src/utils/employeeCtc.ts')
 const mapping = load('../src/utils/smartBulkImport.ts', { './employeeCtc': amounts, './xlsx': {} })
 const hints = load('../src/utils/employeePreviewCodes.ts', { './smartBulkImport': mapping })
+const issueTools = load('../src/utils/employeeImportIssues.ts', { './importPreview': {}, './xlsx': {} })
 const suggestion = (id, code = `CURRENT${id}`) => ({ employeeId: id, employeeCode: code, employeeName: `Synthetic Employee ${id}`,
   mobile: '******0042', bankAccountNo: '******0068', matchReasons: ['Same full name; review the identifiers.'] })
 const review = (rowNumber, codeSuggestions) => ({ rowNumber, sheet: 'Employees', matchStatus: 'ProbableDuplicate',
@@ -100,9 +101,13 @@ function resolver(source, preflight, extra = {}) {
       }
     },
   }
+  let download
+  const exporter = load('../src/utils/employeeImportIssues.ts', { './importPreview': {},
+    './xlsx': { downloadXlsx: (fileName, sheets) => { download = { fileName, sheets } } } })
   const component = load('../src/components/EmployeePreviewCodes.tsx', {
     react, 'react/jsx-runtime': jsx, antd: { Alert: 'alert', Button: 'button', Input: 'input', Space: 'space' },
-    '../services/settingsService': { preflightEmployeeImport: preflight },
+    '../services/settingsService': { reviewEmployeeCodes: preflight },
+    '../utils/employeeImportIssues': exporter,
     '../utils/employeePreviewCodes': hints, '../utils/smartBulkImport': mapping,
     './EmployeePreviewCodes.css': {},
     '../utils/xlsx': { buildXlsxBlob: () => new Blob(['synthetic']) },
@@ -115,15 +120,78 @@ function resolver(source, preflight, extra = {}) {
     tree = component.default(props)
     effects.splice(0).forEach(effect => effect())
   }
-  const find = node => {
-    if (Array.isArray(node)) return node.map(find).find(Boolean)
-    if (!node?.props) return undefined
-    if (['Resolve missing codes', 'Resolve and generate missing codes'].includes(node.props.children)) return node.props
-    return find(node.props.children) || find(node.props.description)
-  }
+  const walk = node => Array.isArray(node) ? node.flatMap(walk) : node?.props
+    ? [node, ...walk(node.props.children), ...walk(node.props.description)] : [node]
+  const downloadButton = () => walk(tree).find(node => node?.props?.['data-testid'] === 'employee-code-download-issues')
   render()
-  return { props, applied, returnedHints, render, resolve: () => find(tree).onClick() }
+  return { props, applied, returnedHints, render, downloadButton,
+    resolve: () => walk(tree).find(node => ['Resolve missing codes', 'Resolve and generate missing codes'].includes(node?.props?.children)).props.onClick(),
+    text: () => walk(tree).filter(value => ['number','string'].includes(typeof value)).join(''),
+    download: () => { downloadButton().props.onClick(); return download } }
 }
+
+test('Resolve explains every remaining blank and exports just the last 20 of 400 with the original values', async () => {
+  const source = sheet(Array.from({ length: 400 }, (_, i) =>
+    [i < 379 ? 'SYN' + String(i + 1).padStart(3, '0') : '', 'Example', String(i + 1), '0012345678', '0']))
+  const before = structuredClone(source)
+  const rows = [{ sheet: 'Employees', rowNumber: 381, canGenerateEmployeeCode: true },
+    ...Array.from({ length: 20 }, (_, i) => ({ ...review(382 + i, []), matchStatus: 'Blocked',
+      blockingReasons: [i === 0 ? 'Mobile is also supplied on workbook row(s) 401.'
+        : i === 1 ? 'Identifiers point to different employees (SYN010: PAN; SYN020: Bank Account).'
+        : i === 2 ? 'An employee with the same name but no verified identity exists.'
+        : 'Employee ID must be a positive whole number.'] }))]
+  const ui = resolver(source, async () => ({ ok: true, data: { rows, reservedEmployeeCodes: ['SYN00400'] } }), { operation: 'upsert' })
+  ui.resolve()
+  await Promise.resolve()
+  const result = ui.applied[0][0]
+  assert.deepEqual(result.slice(0, 379), source.rows.slice(0, 379))
+  assert.equal(result[379][0], 'SYN00401')
+  ui.props.sheet = { ...source, rows: result }
+  ui.render()
+  assert.match(ui.text(), /20 unresolved/)
+  assert.match(ui.text(), /Row 382 · Example 381.*Mobile.*Repeated in row 401/)
+  assert.match(ui.text(), /PAN.*SYN010.*Bank Account.*SYN020/)
+  assert.match(ui.text(), /Someone with this name already exists/)
+  assert.match(ui.text(), /Row 401 · Example 400.*Use the numeric ID/)
+  const [employees, findings] = ui.download().sheets
+  assert.equal(employees.name, 'Employees')
+  assert.deepEqual(employees.rows, [source.headers, ...source.rows.slice(-20)])
+  assert.equal(findings.name, 'Findings')
+  assert.equal(findings.rows.length, 22)
+  assert.match(findings.rows[1][2].value, /Employees row 21/)
+  assert.equal(findings.rows.at(-1)[3], 401)
+  assert.deepEqual(source, before)
+  ui.props.sheet = structuredClone(ui.props.sheet)
+  ui.render()
+  assert.equal(ui.downloadButton(), undefined)
+})
+
+test('Update only explains a new employee without allocating a code or dropping the row', async () => {
+  const source = sheet([['', 'New', 'Employee', '', '0']])
+  const ui = resolver(source, async () => ({ ok: true, data: { rows: [{ rowNumber: 2, sheet: 'Employees', canGenerateEmployeeCode: true }] } }))
+  ui.resolve()
+  await Promise.resolve()
+  ui.render()
+  assert.deepEqual(ui.applied, [])
+  assert.match(ui.text(), /Row 2 · New Employee.*Update only cannot create codes/)
+  assert.deepEqual(ui.download().sheets[0].rows, [source.headers, ...source.rows])
+})
+
+test('preview and direct import use the same default, widest padding, prefix fallback and long sequences', () => {
+  for (const [client, supplied, expected] of [
+    ['syn', [], 'SYN00001'],
+    ['other', ['syn008', 'SYN009', 'SYN00011'], 'SYN00012'],
+    ['syn', ['ABC001', 'DEF002'], 'SYN00001'],
+    ['syn', ['SYN9999999999999999'], 'SYN10000000000000000']
+  ]) {
+    const source = sheet([['', 'New'], ...supplied.map(code => [code, 'Person'])])
+    const prefix = mapping.employeeDraftPrefix(supplied, client)
+    const plan = hints.resolveDraftEmployeeCodes(source, [{ rowNumber: 2, canGenerateEmployeeCode: true }], 'upsert', prefix, [])
+    assert.equal(plan.rows[0][0], expected)
+    assert.equal(mapping.nextEmployeeCodePreview(prefix, mapping.inferEmployeeCodeDigits(prefix, supplied), supplied), expected)
+    assert.deepEqual(plan.rows.slice(1), source.rows.slice(1))
+  }
+})
 
 test('missing-code UI returns display hints for the current source without automatically choosing a name hint', async () => {
   const source = sheet([['', 'Synthetic', 'Person', '9000000000', '0']])
@@ -154,6 +222,7 @@ test('deferred mapper request runs preflight once before generating any new code
 test('new-person confirmation is explicit, rechecks code collisions and cannot change an existing candidate record', () => {
   const display = load('../src/components/EmployeePreviewCodes.tsx', {
     react: {}, 'react/jsx-runtime': jsx, antd: { Button: 'button', Popconfirm: 'confirm' },
+    '../utils/employeeImportIssues': issueTools,
     '../services/settingsService': {}, '../utils/employeePreviewCodes': hints,
     '../utils/smartBulkImport': mapping, '../utils/xlsx': {}, './EmployeePreviewCodes.css': {},
   }).EmployeePreviewCodeCandidates
@@ -195,6 +264,7 @@ test('pending missing-code lookups cannot expose hints or fill codes after clien
 test('candidate cards show the code, name, masked comparison details and reasons; choosing remains explicit and collision guarded', () => {
   const display = load('../src/components/EmployeePreviewCodes.tsx', {
     react: {}, 'react/jsx-runtime': jsx, antd: { Button: 'button' },
+    '../utils/employeeImportIssues': issueTools,
     '../services/settingsService': {}, '../utils/employeePreviewCodes': hints,
     '../utils/smartBulkImport': mapping, '../utils/xlsx': {}, './EmployeePreviewCodes.css': {},
   }).EmployeePreviewCodeCandidates

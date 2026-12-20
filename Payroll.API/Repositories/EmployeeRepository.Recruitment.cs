@@ -55,7 +55,7 @@ public partial class EmployeeRepository
         // Match Employee Master Bulk Upload: use the client prefix and widest existing suffix, defaulting to five digits.
         var reserved = existingCodes.Select(code => code.Trim()).Where(code => code.Length > 0).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var suffixes = EmployeeCodeSuffixes(prefix, reserved);
-        var width = suffixes.Length == 0 ? 5 : Math.Clamp(suffixes.Max(suffix => suffix.Length), 1, 12);
+        var width = EmployeeCodeDigits(suffixes);
         var next = NextEmployeeCodeSuffix(suffixes);
         return ReserveEmployeeCode(prefix, width, reserved, ref next);
     }
