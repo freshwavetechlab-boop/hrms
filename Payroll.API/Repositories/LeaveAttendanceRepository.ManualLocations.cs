@@ -16,6 +16,8 @@ public partial class LeaveAttendanceRepository
         await using var tx = await db.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted);
         var document = await ManualLocationAttendance.ReadAsync(db, tx, request.ClientId, request.Month);
         if (document.Revision != request.Revision) throw new InvalidOperationException("The saved location grid changed. Refresh before reviewing these values.");
+        if (request.Rows.Any(row => document.MonthlySplits.ContainsKey(row.EmployeeId)))
+            throw new InvalidOperationException("Clear Split Location in Monthly inputs before entering dated location attendance.");
         var ids = request.Rows.Select(row => row.EmployeeId).Distinct().ToArray();
         var employeeRows = (await db.QueryAsync<(int Id, string EmployeeCode)>("SELECT e.Id,e.EmployeeCode FROM employees e WHERE e.ClientId=@ClientId AND e.Id IN @Ids AND "
             + EmployeeEmploymentRules.EligibleInMonth("e", "@Month"), new { request.ClientId, request.Month, Ids = ids }, tx)).ToList();
@@ -108,6 +110,8 @@ AND RunType='Regular' AND Status IN ('AwaitingProcessing','Queued','Processing')
         if (await db.QueryFirstOrDefaultAsync<int?>("SELECT Id FROM clients WHERE Id=@ClientId FOR UPDATE", new { request.ClientId }, tx) is null)
             throw new InvalidOperationException("The client was not found.");
         var document = await ManualLocationAttendance.ReadAsync(db, tx, request.ClientId, request.Month);
+        if (request.Rows.Any(row => document.MonthlySplits.ContainsKey(row.EmployeeId)))
+            throw new InvalidOperationException("Clear Split Location in Monthly inputs before saving dated location attendance.");
         if (document.Revision != request.Revision) throw new InvalidOperationException("Attendance changed after this grid was loaded. Refresh before replacing it.");
         var ids = request.Rows.Select(row => row.EmployeeId).Distinct().ToArray();
         var employeeRows = (await db.QueryAsync<(int Id, string EmployeeCode)>("SELECT e.Id,e.EmployeeCode FROM employees e WHERE e.ClientId=@ClientId AND e.Id IN @Ids AND "

@@ -272,6 +272,8 @@ export const getWorkLocationsResult = async () => {
     : result
 }
 export const saveWorkLocation = (location: WorkLocation) => postJson('/api/work-locations', location, { id: location.id })
+export const fillWorkLocationState = (clientId: number, id: number, state: string) =>
+  postJson('/api/work-locations?fillMissingState=true', { clientId, id, state }, { id: 0, state: '' }, { toast: false, loader: false })
 export const downloadWorkLocationImportTemplate = (clientId?: number) => getBlob(`/api/work-locations/import-template${clientId ? `?clientId=${clientId}` : ''}`, { cache: 'no-store' })
 export const startWorkLocationImport = (file: File, clientId?: number) => {
   const body = new FormData()

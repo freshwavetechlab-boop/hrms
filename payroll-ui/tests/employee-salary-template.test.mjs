@@ -241,6 +241,20 @@ test('manual Basic Pay edits while unassigned change only the selected stored co
   assert.equal(h.calls.calc.length, 0)
 })
 
+test('Basic Pay adds and edits Initial CTC independently of current CTC and other inputs', async () => {
+  const setup = { salaryStructures: [owned], salaryComponents: [{ id: 91, code: 'INITIAL_CTC' }] }
+  const employee = { ...sample(), personalDetails: {}, salaryStructureId: '271', usesDatedSalaryInputs: true }
+  const h = harness({ employee, setup, salaryValidationInputs: template => ({ template, components: setup.salaryComponents }) })
+  for (const value of ['54000', '84000', '0']) {
+    h.context.empLine('91', value)
+    assert.equal(h.context.salaryOverrides['91'], value)
+    await h.context.saveEmployee()
+    const saved = h.calls.saved.at(-1)
+    assert.equal(saved.annualCtc, employee.annualCtc)
+    assert.deepEqual(saved.salaryComponents, { ...employee.salaryComponents, 91: Number(value) })
+  }
+})
+
 test('Basic Pay keeps mapped employee inputs and CTC when it opens or the user changes the policy', async () => {
   const other = { ...owned, id: 272, annualCtc: '960000' }
   const employee = { ...sample(), salaryStructureId: '271', salaryTemplatePolicyId: '271',

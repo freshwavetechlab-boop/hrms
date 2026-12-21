@@ -91,6 +91,8 @@ import { employeeSalaryPeriodAmount, employeeSalaryUnitAmount, normalizeEmployee
 import { buildEmployeePayrollDataWorkbook, prepareEmployeePayrollDataUpload } from '../utils/employeePayrollDataWorkbook'
 import { loadEmployeeSalaryInputsContext } from '../services/employeeSalaryInputsService'
 import { calendarDaysForSimulation } from '../utils/employeePresentSimulation'
+import { isMonthlySplitOutput } from '../utils/locationSimulation'
+import { MonthlySplitSummary } from '../components/MonthlySplitSummary'
 import { simulateBasicPay, type SimulationResult } from '../services/payrollCalculationService'
 
 const employeeInfotypes = [
@@ -1745,6 +1747,8 @@ function SalaryProfileEditor({ row, employee, templates, components, history, on
   })
   const template = templates.find(t => t.active && String(t.id) === templateId)
   const fields = template ? employeeSalaryInputFields(template, components) : []
+  const initialIndex = fields.findIndex(field => field.aliases?.[0]?.toUpperCase() === 'INITIAL_CTC')
+  if (initialIndex > 0) fields.unshift(...fields.splice(initialIndex, 1))
   const previous = !row && from && history.find(h => h.infotypeCode === '0008' && h.id > 0 && h.actionType !== 'Salary Template Revision'
     && !h.effectiveTo && h.effectiveFrom.slice(0, 10) < from)
   const save = async () => {
@@ -1818,6 +1822,8 @@ function EmployeePanel(p: { onProfileSaved: () => void; dirty: boolean; saving: 
   const editableInputs = usesEmployeeTemplateInputs(p.employee) && assignedTemplate
     ? new Set(employeeSalaryInputFields(assignedTemplate, p.salaryComponents).map(field => field.code)) : undefined
   const editableAmount = (component: Component) => editableInputs ? editableInputs.has(`SALARY_INPUT:${component.id}`) : canOverrideSalaryComponent(component)
+  const initialCtc = p.structureComponents.find(component => component.code.toUpperCase() === 'INITIAL_CTC')
+  const initialId = initialCtc && String(initialCtc.id)
   const unavailableAssignment = !!salaryAssignment && salaryAssignment !== '0' && !assignedTemplate
   const hasDailyRates = p.structureComponents.some(component => component.calculationType === 'Daily Rate')
   const personal = p.employee.personalDetails, payment = p.employee.paymentDetails
@@ -1836,12 +1842,14 @@ function EmployeePanel(p: { onProfileSaved: () => void; dirty: boolean; saving: 
   const fallbackPayrollDays = calendarDays ?? calendarDaysForSimulation(currentMonth) ?? 30
   const lastPreview = nativePreview?.request.clientId === p.employee.clientId && nativePreview.request.employeeId === (p.employee.id || undefined)
     && nativePreview.request.payPeriod === payPeriod && nativePreview.request.template.id === assignedTemplate?.id ? nativePreview.result : null
-  const effectiveDays = lastPreview?.attendanceCycleDays ? lastPreview.inputs.find(input => input.name === 'PAYROLL_DAYS')?.value : null
+  const splitAttendance = !!lastPreview?.monthlySplit?.length
+  const effectiveDays = lastPreview?.attendanceCycleDays || splitAttendance ? lastPreview?.inputs.find(input => input.name === 'PAYROLL_DAYS')?.value : null
   const payrollDays = effectiveDays ?? fallbackPayrollDays
   const currentRevision = p.infotypes.find(row => row.actionType === 'Salary Template Revision'
     && row.effectiveFrom.slice(0, 7) <= currentMonth && infotypeValue(row, ['SalaryStructureId'], String) === salaryAssignment)
   const revisedMonthlyCtc = currentRevision ? infotypeValue(currentRevision, ['CalculatedMonthlyCtc'], String) : ''
-  const payableDaysText = payableDaysInput ?? String(payrollDays)
+  const splitDays = splitAttendance ? lastPreview?.inputs.find(input => input.name === 'PAYABLE_DAYS')?.value : null
+  const payableDaysText = splitDays != null ? String(splitDays) : payableDaysInput ?? String(payrollDays)
   const payableDays = Number(payableDaysText)
   const validDays = calendarDays !== null && /^(?:\d+(?:\.\d{1,2})?|\.\d{1,2})$/.test(payableDaysText) && payableDays <= payrollDays
   const canPreviewPay = !!user?.isActive && !user.mustChangePassword && (user.permissions.some(permission => ['employees.manage', 'payroll.run', 'settings.manage'].includes(permission))
@@ -1901,7 +1909,7 @@ function EmployeePanel(p: { onProfileSaved: () => void; dirty: boolean; saving: 
   const calculatedById = new Map(policyResult ? policyResult.lines.map(line => [line.componentId, line.earned])
     : unavailablePreview ? [] : previewRows.map(row => [String(row.component.id), row.earned]))
   const policyMonthly = new Map(policyResult?.lines.filter(line => payableDays === payrollDays || line.source === pfExclusionSource
-    || line.source === 'Saved ESIC policy' || line.source.toLowerCase().includes('hardship rate')).map(line => [line.componentId, line.dailyRate ?? line.monthly]))
+    || isMonthlySplitOutput(policyResult, line) || line.source === 'Saved ESIC policy' || line.source.toLowerCase().includes('hardship rate')).map(line => [line.componentId, line.dailyRate ?? line.monthly]))
   const totals = calculateSalaryTotals(fullMonthRows.length ? fullMonthRows : p.structureComponents.map(component => {
     const componentId = String(component.id)
     const monthly = Number(p.savedAmounts[componentId] || 0) * (component.calculationType === 'Daily Rate' ? payrollDays : 1)
@@ -1942,16 +1950,20 @@ function EmployeePanel(p: { onProfileSaved: () => void; dirty: boolean; saving: 
       : <div className="employee-salary-panel" tabIndex={-1} ref={currentPayPanel}>
       {p.employee.id > 0 && <div><Button disabled={p.saving} onClick={() => setHistoricalPayId(0)}>+ Add salary profile</Button></div>}
       {!assignedTemplate && <Alert showIcon type="warning" message={unavailableAssignment ? `Assigned salary template #${salaryAssignment} is unavailable for this client` : 'Salary template not assigned'} description={unavailableAssignment ? 'Existing salary data is retained. Choose a template available for this client, or select No template assigned to clear the link.' : salaryTemplates.length ? 'Existing Basic Pay and Annual CTC are retained. Select a salary template when you are ready to bind it.' : 'Existing Basic Pay and Annual CTC are retained. Create a salary template for this client, then select it here.'} />}
-      <div className="employee-salary-controls"><F l="Salary template"><Select className="app-search-select" aria-label="Salary template" aria-invalid={unavailableAssignment} showSearch optionFilterProp="label" value={salaryAssignment && salaryAssignment !== '0' ? salaryAssignment : ''} onChange={p.applyStructure} options={[{ value: '', label: 'No template assigned' }, ...(unavailableAssignment ? [{ value: salaryAssignment, label: `Unavailable assigned template (#${salaryAssignment})`, disabled: true }] : []), ...salaryTemplates.map(item => ({ value: String(item.id), label: item.name }))]} /></F>
+      <div className={initialCtc ? "employee-salary-controls has-initial-ctc" : "employee-salary-controls"}><F l="Salary template"><Select className="app-search-select" aria-label="Salary template" aria-invalid={unavailableAssignment} showSearch optionFilterProp="label" value={salaryAssignment && salaryAssignment !== '0' ? salaryAssignment : ''} onChange={p.applyStructure} options={[{ value: '', label: 'No template assigned' }, ...(unavailableAssignment ? [{ value: salaryAssignment, label: `Unavailable assigned template (#${salaryAssignment})`, disabled: true }] : []), ...salaryTemplates.map(item => ({ value: String(item.id), label: item.name }))]} /></F>
         <F l="Annual CTC"><EmployeeCtcInput label="Annual CTC" annualCtc={p.employee.annualCtc} onChange={p.applyCtc} disabled={p.saving} /></F>
         <F l="Monthly CTC"><EmployeeCtcInput label="Monthly CTC" annualCtc={p.employee.annualCtc} onChange={p.applyCtc} disabled={p.saving} /></F>
+        {initialCtc && initialId && <F l="Initial CTC"><BasicPayAmountInput key={initialId} label="Initial CTC"
+          value={p.salaryOverrides[initialId] ?? p.savedAmounts[initialId] ?? p.savedAmounts[initialCtc.code] ?? ''}
+          onChange={!p.saving && editableAmount(initialCtc) ? value => p.empLine(initialId, value) : undefined} /></F>}
         <F l="Preview month"><input type="month" value={payPeriod} aria-invalid={calendarDays === null} onChange={event => { setPreviewMonth(event.target.value); setPayableDaysInput(undefined) }} /></F>
-        <F l="Payable days"><input type="number" inputMode="decimal" min={0} max={payrollDays} step={0.01} value={payableDaysText} aria-invalid={!validDays} onChange={event => setPayableDaysInput(event.target.value)} /></F>
+        <F l="Payable days"><input type="number" inputMode="decimal" min={0} max={payrollDays} step={0.01} readOnly={splitAttendance} title={splitAttendance ? 'Edit split days in Monthly Attendance' : undefined} value={payableDaysText} aria-invalid={!validDays} onChange={event => setPayableDaysInput(event.target.value)} /></F>
       </div>
       <div className="employee-salary-summary"><article><span>{policyResult ? 'Preview gross' : hasDailyRates ? `${payrollDays}-day gross equivalent` : 'Monthly gross'}</span><b>{unavailablePreview ? '—' : money(policyResult?.gross ?? totals.gross)}</b></article><article><span>{policyResult ? 'Preview deductions' : hasDailyRates ? `${payrollDays}-day deduction equivalent` : 'Monthly deductions'}</span><b>{unavailablePreview ? '—' : money(policyResult?.deductions ?? totals.deductions)}</b></article>
         <article className="employee-net-preview"><span><WalletOutlined /> Net salary preview</span><output aria-label="Net salary preview" aria-live="polite">{pendingPreview ? 'Calculating…' : previewNet !== null && Number.isFinite(previewNet) ? `Rs ${previewNet.toLocaleString('en-IN', { maximumFractionDigits: 2 })}` : '—'}</output><small>{calendarDays === null ? 'Select a preview month.' : !validDays ? `Enter 0 to ${payrollDays} days.` : `${payableDays} of ${payrollDays} days${excludedPfLines.length ? ' · PF off' : pfApplied ? ' · PF policy applied' : policyResult ? ' · Payroll engine' : pendingPreview || previewError ? '' : ' · Template estimate'}`}</small>{policyResult?.pfCappingStatus && <small>PF Capping {policyResult.pfCappingStatus}</small>}</article>
         <article><span>{revisedMonthlyCtc ? 'Annual CTC at revision' : 'Annual CTC'}</span><b>{money(revisedMonthlyCtc ? Number(revisedMonthlyCtc) * 12 : p.employee.annualCtc)}</b>
           {revisedMonthlyCtc && currentRevision && <small>Effective {dateText(currentRevision.effectiveFrom)}</small>}</article></div>
+      <MonthlySplitSummary lines={policyResult?.monthlySplit} />
       {policyResult?.issues.filter(issue => issue.component === 'Hardship allowance' && issue.severity === 'Warning').map(issue => <Alert key={issue.message} type="warning" showIcon message={issue.message} description={issue.action} />)}
       {previewError && <Alert type="warning" showIcon message={`Net salary preview unavailable. ${previewError}`} />}
       <div className="employee-salary-table">
@@ -1970,9 +1982,9 @@ function EmployeePanel(p: { onProfileSaved: () => void; dirty: boolean; saving: 
             || [...excludedPfLines, ...statutoryZeroLines].some(line => line.componentId === id)
           const calculated = excluded ? 0 : calculatedById.get(id)
           const postingRate = component.code.toUpperCase() === 'HARDSHIP_RATE' && !!policyResult?.lines.some(line => line.componentId === id && line.source.toLowerCase().includes('hardship rate'))
-          const esicPolicyAmount = !!policyResult?.lines.some(line => line.componentId === id && line.source === 'Saved ESIC policy')
-          const value = excluded ? '0' : (postingRate || esicPolicyAmount) && testedMonthly !== undefined ? String(testedMonthly) : p.salaryOverrides[id] ?? (testedMonthly !== undefined ? String(testedMonthly) : fullAmount ? fullAmount.error ? '' : String(fullAmount.dailyRate ?? fullAmount.monthly) : p.savedAmounts[id] ?? '')
-          const update = !excluded && !postingRate && !esicPolicyAmount && editableAmount(component) && !p.saving ? (amount: string) => p.empLine(id, amount) : undefined
+          const policyAmount = !!policyResult?.lines.some(line => line.componentId === id && (line.source === 'Saved ESIC policy' || isMonthlySplitOutput(policyResult, line)))
+          const value = excluded ? '0' : (postingRate || policyAmount) && testedMonthly !== undefined ? String(testedMonthly) : p.salaryOverrides[id] ?? (testedMonthly !== undefined ? String(testedMonthly) : fullAmount ? fullAmount.error ? '' : String(fullAmount.dailyRate ?? fullAmount.monthly) : p.savedAmounts[id] ?? '')
+          const update = !excluded && !postingRate && !policyAmount && editableAmount(component) && !p.saving ? (amount: string) => p.empLine(id, amount) : undefined
           return <div className="employee-salary-row" key={`${salaryAssignment}:${id}`}>
             <div className="employee-salary-code"><span className={`salary-badge ${badgeClass(component.category)}`}>{component.category}</span><b title={component.code}>{component.code}</b></div>
             <div><strong title={component.name}>{component.name}</strong>

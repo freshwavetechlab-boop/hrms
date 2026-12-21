@@ -6,6 +6,9 @@ public sealed record PayrollCatalogueRequest(List<PayrollCatalogueComponent> Com
     int? ClientId = null, string? TemplateId = null);
 public sealed class PayrollSimulationRequest
 {
+    internal bool MonthlySplitPreview { get; set; }
+    internal string? SplitGender { get; set; }
+    internal bool AllowBeforeJoiningDate { get; set; }
     internal Repositories.PayRunRepository.SalaryProfileCycle? SalaryProfiles { get; set; }
     internal Payroll.API.Services.PayrollOvertime? Overtime { get; set; }
     internal string? DateOfBirth { get; set; }
@@ -95,6 +98,8 @@ public sealed record PayrollFormulaWorkbookLocation(string Key, string Assignmen
     string RulesHash, string ContextVersion, string InputVersion);
 public sealed class PayrollSimulationResult
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public List<MonthlySplitLine>? MonthlySplit { get; set; }
     public int ClientId { get; set; }
     public int? EmployeeId { get; set; }
     public string PayPeriod { get; set; } = "";

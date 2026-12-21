@@ -153,7 +153,9 @@ public partial class PayRunRepository
         if (basicPayPreview)
         {
             UseEffectiveBasicPayTemplate(request, setupJson);
-            if (HasHardshipInput(request))
+            if (HasHardshipInput(request) || basicPayEmployeeId is int splitId
+                && MonthlyPayrollCalendar.TryGetDays(request.PayPeriod, out _)
+                && (await ManualLocationAttendance.ReadAsync(db, tx, request.ClientId, request.PayPeriod)).MonthlySplits.ContainsKey(splitId))
                 return await SimulateTemplateWithLocationsAsync(request, token, basicPayEmployeeId, basicPayPreview);
         }
         var policies = SettingsRepository.PoliciesFromSetup(setupJson);
@@ -187,11 +189,12 @@ public partial class PayRunRepository
         PayrollSimulationRequest request, int? employeeId)
     {
         var employee = employeeId is int id ? await db.QuerySingleOrDefaultAsync<PayRunSourceEmployee>("""
-            SELECT CAST(e.PersonalJson AS CHAR) PersonalJson, p.DateOfBirth
+            SELECT CAST(e.PersonalJson AS CHAR) PersonalJson, p.DateOfBirth, e.Gender
             FROM employees e LEFT JOIN employeepersonaldetails p ON p.EmployeeId=e.Id
             WHERE e.Id=@id AND e.ClientId=@ClientId
             """, new { id, request.ClientId }, tx) : null;
         request.DateOfBirth = employee?.DateOfBirth;
+        request.SplitGender = employee?.Gender;
         var saved = employee?.PersonalJson;
         if (request.PreviewPfApplicable is null && request.PreviewDeductionChanges is not { Count: > 0 }) return saved;
         var preview = new Employee { PersonalJson = saved ?? "{}" };
@@ -619,7 +622,7 @@ ORDER BY COALESCE(work_location_id,0) DESC,id DESC LIMIT 1", new { request.Clien
             attendance?.PayableOnlyEvidence?.ReviewedExtraDutyUnits == true, attendance?.ActualCycleDays)) return result;
         // Workbook context already validated this exact roster/attendance in the same read-only transaction.
         var employmentError = workbook is null ? await EmployeeAttendanceEligibility.ValidateMonthlyWithOptionalPresenceAsync(db, tx, request.ClientId, request.PayPeriod,
-            [(employee.Id, present, payable!.Value)], lockEmployees: false) : null;
+            [(employee.Id, present, payable!.Value)], lockEmployees: false, allowBeforeJoiningDate: request.AllowBeforeJoiningDate) : null;
         if (employmentError is not null) { result.Issues.Add(new("Error", "Employment dates", employmentError, "Use attendance within the last working / rehire dates.")); return result; }
         if (!string.IsNullOrWhiteSpace(attendance?.PolicyError)) { result.Issues.Add(new("Error", "Attendance policy", attendance.PolicyError, "Resolve attendance policy errors before relying on payroll.")); return result; }
         if (attendance is null) result.Issues.Add(new("Warning", "Attendance", "Using hypothetical days: no attendance record exists for this period.", "Record attendance before running actual payroll."));
@@ -637,8 +640,11 @@ ORDER BY COALESCE(work_location_id,0) DESC,id DESC LIMIT 1", new { request.Clien
                 employee.PfExcluded, setup.Esic is { Enabled: true });
         if(employee.ManagedLocationContext is {} managed)
         {
+            employee.ManagedLocationMonth = request.PayPeriod;
             employee.ManagedLocationContext=new() {Rules=managed.Rules,Locations=managed.Locations,SavedRows=managed.SavedRows,
-                TemporaryRows=request.LocationInputs,ReferenceLocationId=request.WorkLocationId??managed.ReferenceLocationId};
+                TemporaryRows=managed.SplitByDays && !request.MonthlySplitPreview ? managed.TemporaryRows : request.LocationInputs,
+                SplitByDays=managed.SplitByDays || request.MonthlySplitPreview,
+                ReferenceLocationId=managed.SplitByDays || request.MonthlySplitPreview ? null : request.WorkLocationId??managed.ReferenceLocationId};
             try { employee.LocationParts=BuildManagedLocationParts(employee,setup,period!.Value,present,payable!.Value); }
             catch(InvalidOperationException error){result.Issues.Add(new("Error","Location attendance / rules",error.Message,"Review location rules or enter explicit temporary location days."));return result;}
             result.LocationAllocations=employee.LocationParts;
@@ -661,7 +667,7 @@ ORDER BY COALESCE(work_location_id,0) DESC,id DESC LIMIT 1", new { request.Clien
         {
             employee.PayableOnlyAttendance = attendance?.PayableOnlyEvidence;
             var previewAttendance = interactive ? new PfSimulationAttendance(period!.Value, payable!.Value,
-                HasTemporaryPfAttendance(request), attendance?.SourceType is "Monthly" or SalaryDivisorRules.OverrideSource) : null;
+                HasTemporaryPfAttendance(request), attendance?.SourceType is "Monthly" or "MonthlySplit" or SalaryDivisorRules.OverrideSource) : null;
             if (shared is null || historicalData is not null && historicalContext!.DeferredPf.Contains(employee.Id))
                 await LoadStatutoryPolicyPeriodsAsync(db, tx, [employee], request.PayPeriod, json, usePolicyCycle: interactive, previewAttendance: previewAttendance);
             if (interactive)
@@ -679,6 +685,7 @@ ORDER BY COALESCE(work_location_id,0) DESC,id DESC LIMIT 1", new { request.Clien
             row = WithSourceTdsEvidence(row, tds);
             result.Inputs.Add(BirthdayInput(BirthdayEligibility(employee.PayrollDateOfBirth, request.PayPeriod)));
             CalculateConfiguredSalary(employee, setup, request.PayPeriod, period.Value, present, payable.Value, result.Lines, new GrossBasis(row.GrossPay + row.OneTimeEarnings));
+            result.MonthlySplit = employee.MonthlySplit;
             if (result.Lines.Count == 0 && (structure?.Lines.Count > 0 || employee.LocationParts is not null)) throw new InvalidOperationException("Employee salary target is missing. The legacy salary fallback cannot simulate the assigned template. Supply an annual target or correct the salary assignment.");
             using var details = JsonDocument.Parse(row.DetailsJson);
             var final = new List<PayrollSimulationLine>();

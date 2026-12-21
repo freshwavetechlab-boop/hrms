@@ -1,0 +1,13 @@
+.monthly-split-summary { margin: 8px 0; min-width: 0; max-width: 100%; font-size: 12px; }
+.salary-worksheet .monthly-split-summary { margin: 0 12px 12px; }
+.monthly-split-summary > strong { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+.monthly-split-summary .monthly-split-scroll { overflow: auto; max-height: 244px; border: 1px solid #e5e3ec; border-radius: 8px; }
+.monthly-split-scroll table { width: 100%; font-size: inherit; font-variant-numeric: tabular-nums; border-spacing: 0; }
+.monthly-split-scroll table :is(th, td) { padding: 6px 10px; white-space: nowrap; text-align: right; min-width: auto; max-width: none; border: 0; color: inherit; }
+.monthly-split-scroll th { font-weight: 600; background: #fff; }
+.monthly-split-scroll table th:first-child { min-width: 135px; white-space: normal; text-align: left; overflow-wrap: anywhere; }
+.monthly-split-scroll thead th { position: sticky; top: 0; background: #f5f2ff; }
+.monthly-split-scroll tbody tr + tr > * { border-top: 1px solid #e5e3ec; }
+.monthly-split-scroll small { display: block; font-weight: 400; color: #667085; }
+.monthly-split-popover { max-width: min(740px, calc(100vw - 56px)); }
+@media (max-width: 600px) { .monthly-split-scroll table th:first-child { position: sticky; left: 0; max-width: 142px; } }

@@ -5,7 +5,7 @@ namespace Payroll.API.Services;
 
 // A null rate is the existing template/employee input before a rule takes effect.
 internal sealed record HardshipRateBand(decimal? Rate, decimal Weight);
-internal sealed record HardshipRateSplit(IReadOnlyList<HardshipRateBand> Bands, bool Estimated)
+internal sealed record HardshipRateSplit(IReadOnlyList<HardshipRateBand> Bands, bool Estimated, bool SplitByDays = false)
 {
     public decimal Weighted(Func<decimal?, decimal> value) =>
         Bands.Sum(b => value(b.Rate) * b.Weight) / Bands.Sum(b => b.Weight);
@@ -49,6 +49,14 @@ internal sealed class HardshipPayrollContext
         if (string.IsNullOrEmpty(category)) return null;
         return rules.HardshipRates.Where(row => row.Category.Equals(category,StringComparison.OrdinalIgnoreCase) && row.EffectiveFrom <= DateOnly.FromDateTime(date))
             .MaxBy(row => row.EffectiveFrom)?.Rate;
+    }
+
+    internal decimal? MonthlyRate(int location)
+    {
+        var rates = days.Select(d => RateAt(location, d.Date)).Distinct().Take(2).ToArray();
+        if (rates.Length > 1)
+            throw new InvalidOperationException("The hardship rate changes within this cycle. Use Location calendar to record the actual dates.");
+        return rates.SingleOrDefault();
     }
 
     internal HardshipPayrollContext WithRecordedDays(IReadOnlyDictionary<DateTime,decimal> recorded) =>

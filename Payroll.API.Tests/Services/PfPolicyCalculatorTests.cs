@@ -431,7 +431,7 @@ public class PfPolicyCalculatorTests
         if (checkRevision)
         {
             var revision = ((decimal Ctc, decimal Net, decimal Gross))repo.GetMethod("CalculateRevisionCompensation", privateStatic)!
-                .Invoke(null, [source, parsed, new LocationSalaryRulesDocument { ClientId = 11 }, new Dictionary<int, WorkLocation>(), "2026-09", 30])!;
+                .Invoke(null, [source, parsed, new LocationSalaryRulesDocument { ClientId = 11 }, new Dictionary<int, WorkLocation>(), "2026-09", 30, null])!;
             Assert.Equal(run.GrossPay, revision.Gross);
             Assert.Equal(run.NetPay, revision.Net);
             using var details = JsonDocument.Parse(run.DetailsJson);

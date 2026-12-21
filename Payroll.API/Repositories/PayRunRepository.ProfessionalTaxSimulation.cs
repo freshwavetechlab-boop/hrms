@@ -11,7 +11,7 @@ public partial class PayRunRepository
     private static async Task AddSimulationProfessionalTaxAsync(MySqlConnection db, MySqlTransaction tx,
         PayrollSimulationResult result, PayrollSimulationRequest request, int? employeeId, string? setupJson = null, string? personalJson = null)
     {
-        if (!result.Complete || result.Gross is null || (employeeId is null && request.ProfessionalTax is null)) return;
+        if (result.MonthlySplit is not null || !result.Complete || result.Gross is null || (employeeId is null && request.ProfessionalTax is null)) return;
         if (employeeId is int id)
         {
             var employee = await db.QuerySingleOrDefaultAsync<PayRunSourceEmployee>("""

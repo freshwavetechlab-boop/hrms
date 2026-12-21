@@ -127,6 +127,8 @@
 .employee-salary-panel{display:grid;gap:12px}
 .employee-salary-controls{display:grid;grid-template-columns:minmax(0,1fr) repeat(2,minmax(105px,150px)) minmax(126px,145px) minmax(90px,110px);gap:12px;align-items:end}
 .employee-salary-controls>*{min-width:0}
+@media(min-width:901px){.employee-salary-controls.has-initial-ctc{grid-template-columns:minmax(140px,1fr) repeat(3,minmax(100px,135px)) minmax(126px,145px) minmax(90px,110px)}}
+@media(max-width:900px){.employee-salary-controls.has-initial-ctc>:nth-child(2){grid-column:1/-1}}
 .employee-salary-summary{display:grid;grid-template-columns:repeat(4,minmax(120px,1fr));gap:8px}
 .employee-salary-summary article{padding:10px;border:1px solid #e5e8f0;border-radius:10px;background:#fafbfc}
 .employee-salary-summary span{display:block;color:#7b8496;font-size:.66rem;font-weight:800;text-transform:uppercase}

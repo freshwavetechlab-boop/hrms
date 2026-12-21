@@ -56,7 +56,7 @@ export function configuredSimulationPayslip(context: SimulationPayslipContext, b
     switch (token) {
       case 'EMPLOYEE_CODE': return baseline.employeeCode || 'Not supplied'
       case 'EMPLOYEE_NAME': return baseline.employeeName || 'Not supplied'
-      case 'WORK_LOCATION': return result.workLocationName || (result.locations?.length ? baseline.location : 'Not supplied')
+      case 'WORK_LOCATION': return result.monthlySplit?.length ? baseline.location : result.workLocationName || (result.locations?.length ? baseline.location : 'Not supplied')
       case 'PAYROLL_DAYS': return input('PAYROLL_DAYS')
       case 'PRESENT_DAYS': return input('PRESENT_DAYS')
       case 'PAYABLE_DAYS': return input('PAYABLE_DAYS')

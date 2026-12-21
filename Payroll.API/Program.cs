@@ -4990,10 +4990,21 @@ app.MapGet("/api/work-locations", async (OrganizationRepository repository, Http
 .WithName("GetWorkLocations")
 .WithOpenApi();
 
-app.MapPost("/api/work-locations", async (OrganizationRepository repository, WorkLocation location, HttpContext context) =>
+app.MapPost("/api/work-locations", async (OrganizationRepository repository, WorkLocation location, HttpContext context, bool? fillMissingState) =>
 {
     if (!HasPermission(context, "settings.manage") && !HasPermission(context, "client.settings.manage")) return Results.StatusCode(StatusCodes.Status403Forbidden);
     if (!CanAccessClient(context, location.ClientId)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+    if (fillMissingState == true)
+    {
+        if (location.ClientId <= 0 || location.Id <= 0 || string.IsNullOrWhiteSpace(location.State))
+            return Results.BadRequest(new { error = "Select a work location and state." });
+        try
+        {
+            await repository.FillWorkLocationStateAsync(location.ClientId, location.Id, location.State.Trim());
+            return Results.Ok(new { location.Id, State = location.State.Trim() });
+        }
+        catch (InvalidOperationException error) { return Results.BadRequest(new { error = error.Message }); }
+    }
     if ((location.SalaryCityCategory is not null || location.HardshipCategory is not null) && !LocationSalaryRules.CanManage(CurrentUser(context), location.ClientId))
         return Results.StatusCode(StatusCodes.Status403Forbidden);
     if (string.IsNullOrWhiteSpace(location.Name))

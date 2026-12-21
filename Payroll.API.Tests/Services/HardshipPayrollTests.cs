@@ -110,5 +110,63 @@ public sealed class HardshipPayrollTests
         Assert.Equal(24975,Assert.Single(result.Lines,l=>l.Code=="BASIC").Earned);
         Assert.Equal(2997,Assert.Single(result.Lines,l=>l.Code=="EPF_ER").Earned);
         Assert.Equal(15,Assert.Single(result.Lines,l=>l.Code=="HARDSHIP_RATE").Monthly);
+        Assert.Null(result.MonthlySplit);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void MonthlyLocationSplitUsesSiteRatesAndReconcilesToEmployeeGross(bool prorate)
+    {
+        var rules = Rules();
+        var request = Request(rules);
+        request.Snapshot!.Components[2] = Line("3", "HARDSHIP_ALLOWANCE", "Earning", "ROUND(INITIAL_CTC * HARDSHIP_RATE%,0)", prorate);
+        request.AmountOverrides["1"] = 84000;
+        request.PresentDays = request.PayableDays = 26;
+        request.LocationInputs = [new(1, 13, 13), new(2, 13, 13)];
+        var locations = rules.Locations.ToDictionary(row => row.WorkLocationId,
+            row => new WorkLocation { Id = row.WorkLocationId, ClientId = 42, Name = "Site", State = "Delhi" });
+        var result = PayRunRepository.SimulateManagedTemplate(request, rules, locations, splitSetupJson: "{}");
+        Assert.True(result.Complete, string.Join(" | ", result.Issues.Select(i => i.Message)));
+        var parts = Assert.IsType<List<MonthlySplitLine>>(result.MonthlySplit);
+        Assert.Collection(parts,
+            p => { Assert.Equal(10, p.HardshipRate); Assert.Equal(3640, p.HardshipAmount); },
+            p => { Assert.Equal(20, p.HardshipRate); Assert.Equal(7280, p.HardshipAmount); });
+        Assert.Equal(10920, Assert.Single(result.Lines, l => l.Code == "HARDSHIP_ALLOWANCE").Earned);
+        Assert.Equal(result.Gross, parts.Sum(p => p.Gross));
+    }
+
+    [Fact]
+    public void MonthlyLocationSplitPaysApprovedOvertimeOnceAndKeepsFullMonthMixForCtcImpact()
+    {
+        var rules = Rules();
+        var request = Request(rules);
+        var split = new MonthlyLocationSplit(30, [new(1, 10), new(2, 15)], "Monthly");
+        Assert.Equal([12m, 18m], split.Inputs(30).Select(row => row.PayableDays));
+        request.LocationInputs = split.Inputs();
+        request.PresentDays = request.PayableDays = 25;
+        request.Overtime = new(8, 8);
+        request.Snapshot!.Components.Add(Line("6", "EXTRA_DUTY", "Earning", "ROUND(OT_HOURS * 125,0)"));
+        request.Snapshot.Lines.Add(new PayrollReviewLine("6"));
+        var locations = rules.Locations.ToDictionary(row => row.WorkLocationId,
+            row => new WorkLocation { Id = row.WorkLocationId, ClientId = 42, Name = "Site", State = "Delhi" });
+        var result = PayRunRepository.SimulateManagedTemplate(request, rules, locations, splitSetupJson: "{}");
+        Assert.True(result.Complete, string.Join(" | ", result.Issues.Select(i => i.Message)));
+        Assert.Equal(1000, Assert.Single(result.Lines, l => l.Code == "EXTRA_DUTY").Earned);
+        Assert.Equal(result.Gross, result.MonthlySplit!.Sum(p => p.Gross));
+    }
+
+    [Fact]
+    public void MonthlyLocationSplitRejectsAmbiguousRatesAndInvalidAllocations()
+    {
+        MonthlySplitRequest RequestFor(int second, decimal days) =>
+            new(42, 100, "2026-09", "v", 30, [new(1, 15), new(second, days)]);
+        Assert.Equal(29.5m, LeaveAttendanceRepository.ValidateMonthlySplit(RequestFor(2, 14.5m), [1, 2]));
+        foreach (var invalid in new[] { RequestFor(1, 15), RequestFor(3, 15), RequestFor(2, 16), RequestFor(2, 0), RequestFor(2, 1.111m) })
+            Assert.Throws<InvalidOperationException>(() => LeaveAttendanceRepository.ValidateMonthlySplit(invalid, [1, 2]));
+        var rules = Rules();
+        rules.HardshipRates.Add(new("Plains", new(2026, 9, 16), 20));
+        var context = HardshipPayrollContext.ForTemplate(rules, "2026-09", 1)!;
+        Assert.Throws<InvalidOperationException>(() => context.MonthlyRate(1));
     }
 }

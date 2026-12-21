@@ -22,7 +22,7 @@ public partial class PayRunRepository
         await db.OpenAsync(token);
         await using var tx = await db.BeginTransactionAsync(IsolationLevel.RepeatableRead, isReadOnly: true, token);
         var employees = (await db.QueryAsync<PayRunSourceEmployee>(new CommandDefinition("""
-            SELECT Id, ClientId, EmployeeCode, WorkLocationId, AnnualCtc, SalaryStructureId,
+            SELECT Id, ClientId, EmployeeCode, WorkLocationId, Gender, AnnualCtc, SalaryStructureId,
                    (SELECT DateOfBirth FROM employeepersonaldetails WHERE EmployeeId=employees.Id) DateOfBirth,
                    CAST(SalaryJson AS CHAR) SalaryJson, CAST(PersonalJson AS CHAR) PersonalJson
             FROM employees WHERE ClientId=@clientId
@@ -34,6 +34,7 @@ public partial class PayRunRepository
         await LoadEsicCoverageAsync(db, tx, setup.Esic, employees, month);
         var rules = await LocationSalaryRulesRepository.ReadAsync(db, tx, clientId);
         var locations = await ReadRevisionLocationsAsync(db, tx, clientId);
+        var splits = (await ManualLocationAttendance.ReadAsync(db, tx, clientId, month)).MonthlySplits;
         var pfVersions = await PfPolicyRepository.ReadVersionsAsync(db, tx, clientId);
         var globalCeilings = await PfPolicyRepository.ReadGlobalCeilingsAsync(db, tx);
         var templateIds = setup.Structures.Where(structure => structure.Active && structure.Lines.Count > 0)
@@ -57,7 +58,7 @@ public partial class PayRunRepository
                 try
                 {
                     employee.PfPolicyPeriod = EmployeePfCoverage.IsExcluded(employee.PersonalJson) ? null : pfPeriod.Value;
-                    gross[employee.Id] = CalculateRevisionCompensation(employee, setup, rules, locations, month, days).Gross;
+                    gross[employee.Id] = CalculateRevisionCompensation(employee, setup, rules, locations, month, days, splits.GetValueOrDefault(employee.Id)).Gross;
                 }
                 catch (Exception error) when (error is InvalidOperationException or ArithmeticException or JsonException or ArgumentException)
                 {
@@ -80,7 +81,7 @@ public partial class PayRunRepository
     {
         if (!await TableExistsAsync(db, tx, "employees")) return [];
         var employees = (await db.QueryAsync<PayRunSourceEmployee>("""
-            SELECT Id, ClientId, EmployeeCode, FirstName, LastName, WorkLocationId, AnnualCtc, SalaryStructureId,
+            SELECT Id, ClientId, EmployeeCode, FirstName, LastName, WorkLocationId, Gender, AnnualCtc, SalaryStructureId,
                    (SELECT DateOfBirth FROM employeepersonaldetails WHERE EmployeeId=employees.Id) DateOfBirth,
                    CAST(SalaryJson AS CHAR) SalaryJson, CAST(PersonalJson AS CHAR) PersonalJson
             FROM employees
@@ -121,6 +122,7 @@ public partial class PayRunRepository
             Bindings = [.. rules.Bindings.Where(binding => binding.TemplateId != templateKey), .. previousBindings]
         };
         var locations = await ReadRevisionLocationsAsync(db, tx, clientId);
+        var splits = (await ManualLocationAttendance.ReadAsync(db, tx, clientId, effectiveMonth)).MonthlySplits;
         var start = DateOnly.FromDateTime(PayPeriodStart(effectiveMonth));
         var end = start.AddMonths(1).AddDays(-1);
         var payrollDays = end.Day;
@@ -140,11 +142,12 @@ public partial class PayRunRepository
         foreach (var employee in employees)
         {
             var excludePf = EmployeePfCoverage.IsExcluded(employee.PersonalJson);
+            var split = splits.GetValueOrDefault(employee.Id);
             (decimal Ctc, decimal Net, decimal Gross) newAmount;
             try
             {
                 employee.PfPolicyPeriod = excludePf ? null : newPfPeriod;
-                newAmount = CalculateRevisionCompensation(employee.HistoricalContextClone(), newSetup, rules, locations, effectiveMonth, payrollDays);
+                newAmount = CalculateRevisionCompensation(employee.HistoricalContextClone(), newSetup, rules, locations, effectiveMonth, payrollDays, split);
             }
             catch (InvalidOperationException error)
             {
@@ -157,7 +160,7 @@ public partial class PayRunRepository
                 try
                 {
                     employee.PfPolicyPeriod = excludePf ? null : oldPfPeriod;
-                    oldAmount = CalculateRevisionCompensation(employee.HistoricalContextClone(), oldSetup, oldRules, locations, effectiveMonth, payrollDays);
+                    oldAmount = CalculateRevisionCompensation(employee.HistoricalContextClone(), oldSetup, oldRules, locations, effectiveMonth, payrollDays, split);
                 }
                 catch (Exception error) when (error is InvalidOperationException or ArithmeticException) { }
             }
@@ -197,7 +200,7 @@ public partial class PayRunRepository
 
     private static (decimal Ctc, decimal Net, decimal Gross) CalculateRevisionCompensation(PayRunSourceEmployee employee,
         PayrollSetupData setup, LocationSalaryRulesDocument rules, Dictionary<int, WorkLocation> locations,
-        string effectiveMonth, int payrollDays)
+        string effectiveMonth, int payrollDays, MonthlyLocationSplit? split)
     {
         var structure = setup.Structures.Single(item => item.Id == employee.SalaryStructureId);
         employee.PfExcluded = EmployeePfCoverage.IsExcluded(employee.PersonalJson);
@@ -209,16 +212,17 @@ public partial class PayRunRepository
         employee.Hardship = HardshipPayrollContext.ForTemplate(rules, effectiveMonth, employee.WorkLocationId);
         var locationRulesApply = structureIds.Any(id => LocationSalaryRules.LegacyComponentIds(rules, id, componentIds, employeeLocations).Count > 0
             || LocationSalaryRules.AutomaticComponentIds(rules, componentIds, employeeLocations, requireAllLocations: false, templateId: id).Count > 0);
-        if (locationRulesApply)
+        if (split is not null || locationRulesApply)
         {
-            employee.ManagedLocationContext = new() { Rules = rules, Locations = locations, ReferenceLocationId = employee.WorkLocationId };
+            employee.ManagedLocationContext = new() { Rules = rules, Locations = locations, SplitByDays = split is not null,
+                TemporaryRows = split?.Inputs(payrollDays), ReferenceLocationId = split is null ? employee.WorkLocationId : null };
             employee.ManagedLocationMonth = effectiveMonth;
         }
 
-        // Full-month salary structure at the employee's current Work Location.
-        // Attendance, period adjustments and tax projection belong to the pay run.
+        // Full-month salary structure, including the location mix when one was recorded.
         var salary = CalculateConfiguredSalary(employee, setup, effectiveMonth, payrollDays, payrollDays, payrollDays);
-        if (!salary.Select(line => line.Component.Id).ToHashSet(StringComparer.Ordinal).SetEquals(componentIds))
+        var calculated = salary.Select(line => line.Component.Id).ToHashSet(StringComparer.Ordinal);
+        if (split is null ? !calculated.SetEquals(componentIds) : !calculated.IsSupersetOf(componentIds))
             throw new InvalidOperationException("Review this employee's Basic Pay inputs before applying the template revision.");
         var gross = salary.Where(line => IsPayableEarningCategory(line.Component.Category)).Sum(line => PayrollEarnedAmount(line, 1, payrollDays));
         var employerCosts = salary.Where(line => line.Component.Category == "Benefit").Sum(line => PayrollEarnedAmount(line, 1, payrollDays));

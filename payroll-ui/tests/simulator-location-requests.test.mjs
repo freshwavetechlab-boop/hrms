@@ -213,6 +213,26 @@ test('salary-only changes retain saved dated location attendance as the calculat
   } finally { view.close() }
 })
 
+test('monthly splits use saved attendance on salary changes in both employee simulator modes', async () => {
+  for (const mode of ['Employee', 'EmployeeTemplate']) {
+    const view = mount('EmployeePayrollSimulation', 'EmployeeRowCalculation', { mode, clientId: 42, employeeId: 11, payPeriod: '2026-10', template, components, edits: {} },
+      async request => ({ ok: true, data: { ...result(request).data, monthlySplit: [{ workLocationId: 1, payableDays: 15 }, { workLocationId: 2, payableDays: 16 }] } }))
+    try {
+      await view.flush()
+      view.update({ edits: { ANNUAL_CTC: '360000', 'COMPONENT:1': '19000', PAYROLL_DAYS: '30', PRESENT_DAYS: '10', PAYABLE_DAYS: '10', LOCATION_INPUTS: JSON.stringify([part(1, 10)]) } })
+      await view.flush()
+      const request = view.calls.at(-1)
+      assert.equal(request.annualCtc, 360000)
+      assert.deepEqual(request.amountOverrides, { 1: 19000 })
+      assert.equal(request.payrollDays, null)
+      assert.equal(request.presentDays, null)
+      assert.equal(request.payableDays, null)
+      assert.equal(request.locationInputs, undefined)
+      assert.equal(view.reports.at(-1).result.monthlySplit.length, 2)
+    } finally { view.close() }
+  }
+})
+
 test('automatic location formulas retain a Main amount for locations that inherit employee input', async () => {
   const view = mount('EmployeePayrollSimulation', 'EmployeeRowCalculation', { mode: 'EmployeeTemplate', clientId: 42, employeeId: 11, payPeriod: '2026-10', template, components, edits: {}, locationComponentIds: [] }, async request => ({ ok: true, data: { ...base, locationComponentIds: [], mode: request.mode, clientId: request.clientId, employeeId: request.employeeId, payPeriod: request.payPeriod } }))
   try {

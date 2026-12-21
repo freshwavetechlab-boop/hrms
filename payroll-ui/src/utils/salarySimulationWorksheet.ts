@@ -1,4 +1,5 @@
 import type { SimulationResult } from '../services/payrollCalculationService'
+import { isMonthlySplitOutput } from './locationSimulation'
 import { buildPayrollFormulaWorkbook } from './payrollFormulaWorkbook'
 import type { XlsxCell } from './xlsx'
 import type { Component, Structure } from '../types/payroll'
@@ -70,7 +71,7 @@ export function salarySimulationSummary(result: SimulationResult, context: Param
     const label = component?.name || native?.name || `Component #${id}`
     const raw = detail.cells.find(cell => cell.inputKey === `COMPONENT:${id}`)
     const rule = detail.cells.find(cell => cell.ruleComponentId === id)
-    const policy = !!native && (native.source.includes('Effective-dated PF') || native.source === 'Saved ESIC policy' || native.source === 'Statutory Bonus is applied from Regular Run' || native.source.endsWith('off in Employee Master') || native.source.startsWith('Projected TDS')
+    const policy = !!native && (isMonthlySplitOutput(result, native) || native.source.includes('Effective-dated PF') || native.source === 'Saved ESIC policy' || native.source === 'Statutory Bonus is applied from Regular Run' || native.source.endsWith('off in Employee Master') || native.source.startsWith('Projected TDS')
       || native.source.startsWith('Reviewed source-period TDS') || native.source.startsWith('Reviewed source-bound '))
     const configuredType = firstSalaryRuleText(configuredRule?.calculationType, component?.calculationType)
     const method = salaryCalculationKind(firstSalaryRuleText(native?.calculationType, configuredType))
@@ -169,7 +170,8 @@ export function salarySimulationWorksheet(result: SimulationResult, context: { e
   }
   const code = result.mode === 'Template' ? context.employeeCode || result.employeeCode || 'EMPLOYEE-001' : result.employeeCode || context.employeeCode || ''
   const name = result.mode === 'Template' ? context.employeeName || result.employeeName || result.employee || 'Template scenario' : result.employeeName || context.employeeName || result.employee || 'Template scenario'
-  const location = result.locations?.length ? [...new Set(result.locations.map(item => item.workLocationName || (item.workLocationId ? `Location #${item.workLocationId}` : 'Not supplied')))].join(' / ') : result.workLocationName || (result.mode === 'Template' ? 'Template scenario · no employee location' : 'Location not provided by current API')
+  const location = result.monthlySplit?.length ? result.monthlySplit.map(line => line.name || `Location #${line.workLocationId}`).join(' / ')
+    : result.locations?.length ? [...new Set(result.locations.map(item => item.workLocationName || (item.workLocationId ? `Location #${item.workLocationId}` : 'Not supplied')))].join(' / ') : result.workLocationName || (result.mode === 'Template' ? 'Template scenario · no employee location' : 'Location not provided by current API')
   const input = (token: string) => result.inputs.find(item => item.name === token)?.value ?? null
   const first: Omit<SalaryWorksheetCell, 'address'>[] = [
     { label: 'Employee code', value: code, formula: '', ...(result.mode === 'Template' ? { inputKey: 'SCENARIO_EMPLOYEE_CODE' } : {}) },

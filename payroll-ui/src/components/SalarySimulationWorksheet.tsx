@@ -4,6 +4,7 @@ import type { SimulationResult } from '../services/payrollCalculationService'
 import type { Component, Structure } from '../types/payroll'
 import { pfBeforeChangeInput, simulationPfPayableSplit } from '../utils/employeePresentSimulation'
 import { alignSalaryWorksheetRows, resolveSalaryWorksheetSelection, salaryColumnLetter, salarySimulationSummary, type SalaryWorksheetCell, type SalaryWorksheetSelection } from '../utils/salarySimulationWorksheet'
+import { MonthlySplitSummary } from './MonthlySplitSummary'
 import './SalarySimulationWorksheet.css'
 
 export type SalaryWorksheetEmployeeRow = { key: string; result: SimulationResult; employeeCode?: string; employeeName?: string; defaultPayrollDays?: number | null; edits: Record<string, string>; onEdit: (key: string, value: string) => void; stale?: boolean; status?: string }
@@ -55,9 +56,10 @@ export default function SalarySimulationWorksheet({ result, employeeCode, employ
   const inputUnit = (item: SalaryWorksheetCell) => item.inputUnit || (/daily rate/i.test(item.source || '') ? 'Daily rate' : 'Monthly amount')
   if (!source || !model) return null
   const currentResult = source.result
+  const split = currentResult.monthlySplit?.length ? currentResult.monthlySplit : undefined
   const professionalTax = template && currentResult.lines.find(line => line.code === 'PT' && !line.componentId
     && line.category === 'Deduction' && line.source !== 'Approved period adjustment')
-  const payableText = source.edits.PAYABLE_DAYS
+  const payableText = split ? undefined : source.edits.PAYABLE_DAYS
   const payableDays = payableText === undefined ? currentResult.inputs.find(item => item.name === 'PAYABLE_DAYS')?.value ?? null
     : payableText.trim() ? Number(payableText) : null
   const pfSplit = simulationPfPayableSplit(currentResult.pfPreviewSplit, payableDays, source.edits[pfBeforeChangeInput])
@@ -72,7 +74,9 @@ export default function SalarySimulationWorksheet({ result, employeeCode, employ
         : <strong>{display(item.value) || 'Not supplied'}</strong>}</label>)}
     </div>
     <div className="salary-worksheet-attendance" aria-label="Simulation attendance">
-      {(model.attendance ?? []).map(item => <label key={item.inputKey || item.label}><span>{item.label}</span>{item.inputKey === 'PAYROLL_DAYS'
+      {(model.attendance ?? []).map(item => <label key={item.inputKey || item.label}><span>{item.label}</span>{split
+        ? <strong>{display(item.value) || '—'}<small> · From split</small></strong>
+        : item.inputKey === 'PAYROLL_DAYS'
         ? <PayrollDivisorInput key={`${source.key}:${month}`} saved={source.defaultPayrollDays} edit={source.edits.PAYROLL_DAYS} onEdit={value => source.onEdit('PAYROLL_DAYS', value)} />
         : locationAttendanceManaged
         ? <strong>{display(source.edits[item.inputKey!] ?? item.value) || 'Pending'}<small> · From locations</small></strong>
@@ -87,6 +91,7 @@ export default function SalarySimulationWorksheet({ result, employeeCode, employ
       </label>}
       {rows && <span className="salary-worksheet-attendance-context">Attendance and totals for <b>{source.employeeCode} · {source.employeeName}</b>. Select another employee row to review it.</span>}
     </div>
+    {!source.stale && currentResult.complete && <MonthlySplitSummary lines={split} />}
     <div className="salary-worksheet-body">
       <div className="salary-worksheet-main">
         <div className="salary-worksheet-scroll" tabIndex={0} aria-label="Scrollable template components">
@@ -129,7 +134,7 @@ export default function SalarySimulationWorksheet({ result, employeeCode, employ
         {([['Gross earnings', currentResult.gross], ['Employee deductions', currentResult.deductions], ['Employer contributions', currentResult.benefits], ['Monthly net pay', currentResult.net]] as const).map(([label, amount]) => <div key={label} className={label === 'Monthly net pay' ? 'is-net' : ''}><span>{label}</span><b>{display(amount) || 'Pending'}</b></div>)}
       </aside>
     </div>
-    <div className="salary-worksheet-footer"><span>{rows ? `${rows.length} employees` : 'Temporary scenario'}</span><span>{presentOnly ? 'Edit attendance or highlighted zero-default amounts to preview pay' : 'Edit highlighted monthly amounts / daily rates · formulas recalculate automatically'}</span></div>
+    <div className="salary-worksheet-footer"><span>{rows ? `${rows.length} employees` : 'Temporary scenario'}</span><span>{split ? 'Edit split days in Monthly Attendance' : presentOnly ? 'Edit attendance or highlighted zero-default amounts to preview pay' : 'Edit highlighted monthly amounts / daily rates · formulas recalculate automatically'}</span></div>
     {notice && <p className="salary-worksheet-notice">{notice}</p>}
   </section>
 }

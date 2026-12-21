@@ -10,6 +10,8 @@ public class ManualLocationAttendanceDocument
     public long Revision { get; set; }
     public string PolicyVersion { get; set; } = "";
     public Dictionary<int, string> EmployeePolicyVersions { get; set; } = [];
+    // Monthly totals have no dates. Never expand these into daily punches.
+    public Dictionary<int, MonthlyLocationSplit> MonthlySplits { get; set; } = [];
     public int UpdatedBy { get; set; }
     public DateTime? UpdatedAt { get; set; }
     public List<ManualLocationAttendanceRow> Rows { get; set; } = [];

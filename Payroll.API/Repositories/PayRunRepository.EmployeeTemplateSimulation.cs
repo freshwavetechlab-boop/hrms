@@ -41,7 +41,7 @@ ORDER BY EmployeeCode,Id", new { ClientId = clientId, Search = text, Pattern = "
         request.LocationOperandTokens=await LocationSalaryRulesRepository.ReadDeclaredOperandsAsync(db,tx,request.ClientId,
             request.Snapshot?.Components.Select(c=>new PayrollCatalogueComponent(c.Id,c.Code,c.Code,c.Active)).ToArray()??[]);
         var employee = await db.QuerySingleOrDefaultAsync<EmployeeTemplateMaster>(new CommandDefinition(@"
-SELECT e.Id,e.ClientId,e.EmployeeCode,e.FirstName,e.LastName,e.IsActive,e.WorkLocationId,p.DateOfBirth,
+SELECT e.Id,e.ClientId,e.EmployeeCode,e.FirstName,e.LastName,e.IsActive,e.WorkLocationId,p.DateOfBirth,e.Gender,
        e.AnnualCtc,e.SalaryStructureId,CAST(e.PersonalJson AS CHAR) PersonalJson,CAST(e.SalaryJson AS CHAR) SalaryJson,COALESCE(w.Name,'') WorkLocationName
 FROM employees e LEFT JOIN worklocations w ON w.Id=e.WorkLocationId AND w.ClientId=e.ClientId
 LEFT JOIN employeepersonaldetails p ON p.EmployeeId=e.Id
@@ -156,7 +156,15 @@ ORDER BY EffectiveFrom DESC,Id DESC LIMIT 1", new { EmployeeId = employee.Id, re
                 (divisor,divisorSource)=await ResolveInteractiveEmployeeDivisorAsync(db, tx, request, employee.Id, null);
             }
         }
-        var manualRows=manualLocationDocument?.Rows.Where(row=>row.EmployeeId==employee.Id).ToList()??[];
+        manualLocationDocument ??= await ManualLocationAttendance.ReadAsync(db,tx,request.ClientId,request.PayPeriod);
+        var split = manualLocationDocument.MonthlySplits.GetValueOrDefault(employee.Id);
+        if (split is not null)
+        {
+            request.LocationInputs = split.Inputs();
+            divisor = split.PayrollDays;
+            divisorSource = "Monthly split attendance";
+        }
+        var manualRows=manualLocationDocument.Rows.Where(row=>row.EmployeeId==employee.Id).ToList();
         var selectedLocations = request.LocationInputs?.Select(row => row.WorkLocationId).ToArray()
             ?? (manualRows.Count > 0 ? manualRows.Select(row => row.WorkLocationId).ToArray()
                 : request.WorkLocationId is > 0 ? [request.WorkLocationId.Value] : employee.WorkLocationId > 0 ? [employee.WorkLocationId] : []);
@@ -175,8 +183,9 @@ ORDER BY EffectiveFrom DESC,Id DESC LIMIT 1", new { EmployeeId = employee.Id, re
             Overtime = usableAttendance?.Overtime,
             DateOfBirth = employee.DateOfBirth,
             SkillCategory = JsonValue(employee.PersonalJson, "skillCategory"),
-            PayPeriod = request.PayPeriod, PayrollDays = divisor, PresentDays = request.PresentDays ?? usableAttendance?.PresentDays,
-            PayableDays = request.PayableDays ?? usableAttendance?.PayableDays, AnnualCtc = annual,
+            PayPeriod = request.PayPeriod, PayrollDays = divisor,
+            PresentDays = split?.Rows.Sum(r => r.PayableDays) ?? request.PresentDays ?? usableAttendance?.PresentDays,
+            PayableDays = split?.Rows.Sum(r => r.PayableDays) ?? request.PayableDays ?? usableAttendance?.PayableDays, AnnualCtc = annual,
             PfPayableDaysBeforeChange = request.PfPayableDaysBeforeChange,
             AmountOverrides = componentInputs.Values.Where(input => input.Value.HasValue && input.Source != TemplateInputDefault)
                 .ToDictionary(input => input.Name, input => input.Value!.Value),
@@ -218,7 +227,7 @@ ORDER BY EffectiveFrom DESC,Id DESC LIMIT 1", new { EmployeeId = employee.Id, re
                 var scenario = savedSetup with { Components = draftComponents, Structures = [draftStructure] };
                 var previewAttendance = divisor is int days && temporary.PayableDays is decimal payable
                     ? new PfSimulationAttendance(days, payable, HasTemporaryPfAttendance(request),
-                        usableAttendance?.SourceType is "Monthly" or SalaryDivisorRules.OverrideSource)
+                        usableAttendance?.SourceType is "Monthly" or "MonthlySplit" or SalaryDivisorRules.OverrideSource)
                     : null;
                 await LoadStatutoryPolicyPeriodsAsync(db, tx, [pfEmployee], request.PayPeriod, setupJson,
                     usePolicyCycle: true, scenarioSetup: scenario, previewAttendance: previewAttendance);
@@ -229,7 +238,8 @@ ORDER BY EffectiveFrom DESC,Id DESC LIMIT 1", new { EmployeeId = employee.Id, re
                         new { request.ClientId }, tx)).ToDictionary(row => row.Id);
                     result = SimulateManagedTemplate(temporary, locationRules, locations, pfPeriod, presentLimit: usableAttendance?.ActualCycleDays,
                         excludePf: pfEmployee.PfExcluded, personalJson: employee.PersonalJson, statutoryBonusId: savedSetup.StatutoryBonusId,
-                        esicPolicy: savedSetup.Esic, esicCoveredEarlier: pfEmployee.EsicCoveredEarlier);
+                        esicPolicy: savedSetup.Esic, esicCoveredEarlier: pfEmployee.EsicCoveredEarlier,
+                        splitSetupJson: split is null ? null : setupJson, splitGender: employee.Gender);
                 }
                 else result = SimulateTemplate(temporary, pfPeriod: pfPeriod, presentLimit: usableAttendance?.ActualCycleDays,
                     excludePf: pfEmployee.PfExcluded, personalJson: employee.PersonalJson, statutoryBonusId: savedSetup.StatutoryBonusId,

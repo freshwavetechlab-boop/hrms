@@ -70,6 +70,7 @@ public sealed partial class PayRunRepository
         PfExcluded=employee.PfExcluded,
         EsicCoveredEarlier=employee.EsicCoveredEarlier, DeferEsicToMonthly=deferEsic,
         Overtime=employee.Overtime,
+        SplitSiteRate=employee.ManagedLocationContext?.SplitByDays == true ? employee.Hardship?.MonthlyRate(part.WorkLocationId) ?? 0m : null,
         Hardship=employee.Hardship, HardshipSite=part.WorkLocationId, HardshipWhatIf=employee.HardshipWhatIf, HardshipProjection=projection
     };
 
@@ -99,7 +100,7 @@ public sealed partial class PayRunRepository
         int payrollDays, decimal presentDays, decimal payableDays, List<PayrollSimulationLine>? trace, GrossBasis grossBasis)
     {
         var period=employee.LocationParts!;
-        if (employee.Overtime is { Hours: > 0 } && period.Parts.Count > 1)
+        if (employee.Overtime is { Hours: > 0 } && period.Parts.Count > 1 && employee.ManagedLocationContext?.SplitByDays != true)
             throw new InvalidOperationException("Monthly overtime cannot be distributed across multiple location salary parts. Review the employee's overtime and location allocation.");
         if(payrollDays is <1 or >31||presentDays<0||payableDays<0||presentDays>payrollDays||payableDays>payrollDays)
             throw new InvalidOperationException("Review the native monthly payroll/present/payable totals for location allocations.");
@@ -129,7 +130,8 @@ public sealed partial class PayRunRepository
         {
             var effectiveSetup = period.ManagedRules ? ManagedFormulaSetup(setup, part.SalaryStructureId, part.LocationFormulas, employee.PfExcluded) : setup;
             var structure=effectiveSetup.Structures.SingleOrDefault(item=>item.Id==part.SalaryStructureId&&item.Active
-                &&item.ClientId.Split([';',',','|']).Any(value=>value.Split(':')[0].Trim()==employee.ClientId.ToString(CultureInfo.InvariantCulture)))
+                && (item.ClientId.Split([';',',','|']).Any(value=>value.Split(':')[0].Trim()==employee.ClientId.ToString(CultureInfo.InvariantCulture))
+                    || employee.ManagedLocationContext?.SplitByDays == true && employee.UsesExplicitTemplateInputs && IsSharedSalaryTemplate(item)))
                 ??throw new InvalidOperationException("A reviewed location salary template is missing, inactive or belongs to another client.");
             var components=structure.Lines.Select(line=>effectiveSetup.Components.SingleOrDefault(component=>component.Id==line.ComponentId&&component.Active)
                 ??throw new InvalidOperationException("A location salary component is unavailable.")).ToList();
@@ -161,7 +163,7 @@ public sealed partial class PayRunRepository
                         {
                             var basis = salary.Single(item => item.Component.Id == dependency.Id);
                             var projected = projection.Single(item => item.Component.Id == dependency.Id).Monthly;
-                            if (employee.Hardship is not null && ReferencesHardshipRate(formula)
+                            if ((employee.Hardship is not null || employee.ManagedLocationContext?.SplitByDays == true) && ReferencesHardshipRate(formula)
                                 && UsesHardshipFormula(components, structure) && !token.EndsWith("_EARNED",StringComparison.OrdinalIgnoreCase)
                                 && NormalizeCalculationType(basis.Component.CalculationType) == "Fixed Amount" && basis.Component.Category == "Correction")
                                 continue; // Non-payable inputs used by this part's allowance; never add rate points to earnings.
@@ -288,11 +290,12 @@ public sealed partial class PayRunRepository
                         var isMonthly = monthly.ContainsKey(wage.Id);
                         if (isMonthly) EvaluateMonthly(wage.Id);
                         var wageResult = results[wage.Id];
-                        if (!isMonthly && string.IsNullOrEmpty(period.ReferenceAssignmentId)
+                        if (!isMonthly && employee.ManagedLocationContext?.SplitByDays != true && string.IsNullOrEmpty(period.ReferenceAssignmentId)
                             && calculated.Select(item => item.Projection.FirstOrDefault(line => line.Component.Id == wage.Id)?.Monthly).Distinct().Count() > 1)
                             throw new InvalidOperationException($"{wage.Code}: choose the employee's reference work location for the monthly ESIC wage base.");
                         var referenceWage = reference.Projection.FirstOrDefault(line => line.Component.Id == wage.Id)?.Monthly;
-                        bases[wage.Code + "_MONTHLY"] = isMonthly ? wageResult.Monthly : referenceWage ?? wageResult.Monthly;
+                        bases[wage.Code + "_MONTHLY"] = isMonthly || employee.ManagedLocationContext?.SplitByDays == true
+                            ? wageResult.Monthly : referenceWage ?? wageResult.Monthly;
                         bases[wage.Code + "_EARNED"] = wageResult.EarnedOverride!.Value;
                     }
                     formula = esicRule.Formula(component);
@@ -382,6 +385,8 @@ public sealed partial class PayRunRepository
         if (constantMonthlyDependencies.Any(pair => !results.TryGetValue(pair.Key, out var basis) || basis.Monthly != pair.Value))
             throw new InvalidOperationException("A location formula's fixed monthly earnings base changed during the monthly calculation. Review one common Main amount before calculating.");
         var output=results.Values.OrderBy(line=>line.Component.Priority).ThenBy(line=>line.Component.Id,StringComparer.Ordinal).ToList();
+        if (employee.ManagedLocationContext?.SplitByDays == true)
+            employee.MonthlySplit = BuildMonthlySplitLines(employee, output, setup.StatutoryBonusId);
         if(trace is not null)foreach(var line in output)
             trace.Add(new(line.Component.Code,line.Component.Name,line.Component.Category,line.Component.Formula,
                 monthly.ContainsKey(line.Component.Id)?"Settings monthly rule evaluated once over reviewed location inputs":"Settings formulas evaluated per location part; earned amounts summed once",
@@ -394,6 +399,8 @@ public sealed partial class PayRunRepository
                 : line.PfPolicy is not null?"Effective-dated PF policy (combined location base)":period.ManagedRules?"Main template / current location rules":"Reviewed saved location attendance allocations",
                 "Actual engine component rounding retained; no second attendance proration.",[]) {ComponentId=period.ManagedRules?line.Component.Id:"",CalculationType=period.ManagedRules?line.Component.CalculationType:"",BaseComponent=period.ManagedRules?line.Component.BaseComponent:"",
                     LocationParts=line.LocationParts,NamedOperandParts=line.LocationParts?.Any(part=>part.NamedOperands is not null)==true?line.LocationParts.Where(part=>part.NamedOperands is not null).ToDictionary(part=>part.PartKey,part=>part.NamedOperands!):null,UnroundedEarned=line.LocationParts?.All(part=>part.UnroundedEarned.HasValue)==true ? line.LocationParts.Sum(part=>part.UnroundedEarned!.Value) : null});
+        if (employee.MonthlySplit is { } split && !employee.DeferSplitLevies)
+            ApplyMonthlySplitLevies(employee, setup, period.PayPeriod, output, split, trace);
         return output;
     }
 }

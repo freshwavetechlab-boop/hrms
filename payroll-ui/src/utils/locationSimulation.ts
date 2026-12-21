@@ -1,6 +1,10 @@
 import type { SimulationLocationInput, SimulationResult } from '../services/payrollCalculationService'
 import type { LocationSalaryBinding, LocationSalaryRulesDocument } from '../types/locationSalaryRules'
 
+export function isMonthlySplitOutput(result: SimulationResult, line: SimulationResult['lines'][number]) {
+  return !!result.monthlySplit?.length && (line.code.toUpperCase() === 'HARDSHIP_RATE' || line.source === 'Statutory Setup · split work states')
+}
+
 export function locationSimulationRuleContext(document: LocationSalaryRulesDocument | null | undefined, templateId?: string, componentIds?: string[], draftBindings?: LocationSalaryBinding[]) {
   const included = componentIds ? new Set(componentIds) : undefined
   const active = document?.rules.filter(rule => rule.active) ?? []

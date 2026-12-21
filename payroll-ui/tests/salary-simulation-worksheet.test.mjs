@@ -255,12 +255,52 @@ test('a literal zero can be edited in the employee worksheet while derived and p
   assert.equal(summary({ ...native, formula: 'BASIC * 0%' }).zeroDefault, false)
 })
 
-test('employee worksheet renders category badges and the zero-default allowance input in normal view', () => {
+function loadComponent(name) {
   const require = createRequire(import.meta.url)
-  const source = readFileSync(new URL('../src/components/SalarySimulationWorksheet.tsx', import.meta.url), 'utf8')
+  const source = readFileSync(new URL(`../src/components/${name}.tsx`, import.meta.url), 'utf8')
   const compiled = ts.transpileModule(source, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } })
   const exports = {}
-  new Function('exports', 'require', compiled.outputText)(exports, name => name.endsWith('.css') ? {} : name.startsWith('../utils/') ? load(name.slice(9)) : require(name))
+  new Function('exports', 'require', compiled.outputText)(exports, name => name.endsWith('.css') ? {} : name.startsWith('../utils/') ? load(name.slice(9)) : name.startsWith('./') ? loadComponent(name.slice(2)) : require(name))
+  return exports
+}
+
+test('employee worksheet displays the selected location amounts and protects saved split days', () => {
+  const Worksheet = loadComponent('SalarySimulationWorksheet').default
+  const monthlySplit = [
+    { workLocationId: 3, name: 'Depot', state: 'North', payableDays: 12.5, hardshipRate: 15, hardshipAmount: 1250.75, pt: 200, employeeLwf: 12, employerLwf: 24 },
+    { workLocationId: 7, name: 'HQ', state: 'West', payableDays: 14, hardshipRate: 0, hardshipAmount: 0, pt: 0, employeeLwf: 0, employerLwf: 0 },
+  ]
+  const splitResult = { ...result, month: result.payPeriod, monthlySplit }
+  const render = (data, stale = false) => renderToStaticMarkup(createElement(Worksheet, { ...context, month: result.payPeriod, result: data, stale, edits: {}, onEdit() {} }))
+  const html = render(splitResult)
+  for (const value of ['Depot', 'North', '12.5', '15%', '₹1,250.75', '₹200', '₹12', '₹24', 'HQ', 'West', '0%']) assert.ok(html.includes(value), value)
+  assert.doesNotMatch(html, /aria-label="Simulation (Payroll divisor|Payable days|Present days)"/)
+  assert.doesNotMatch(render(splitResult, true), /Depot/)
+  assert.doesNotMatch(render({ ...splitResult, complete: false }), /Depot/)
+  assert.doesNotMatch(render(result), /Split Location/)
+  assert.match(render(result), /aria-label="Simulation Payroll divisor"/)
+  const { simulationPayslipPreview } = load('salarySimulationPayslip')
+  const { model } = simulationPayslipPreview({ mode: 'Employee', result: splitResult, template: { clientId: '7', id: 't1', lines: [] }, components: [], clientId: 7, employeeId: 11, month: result.payPeriod, current: true })
+  assert.equal(model.location, 'Depot / HQ')
+  assert.equal(model.net, result.net)
+  const design = { template: { clientId: 7, theme: 'Excel Payslip' }, amountDecimalPlaces: 2, fields: [
+    { sourceColumn: 1, label: 'Location', kind: 'info', infoToken: 'WORK_LOCATION', visible: true },
+    ...result.lines.map((item, index) => ({ sourceColumn: index + 2, label: item.name, nativeCode: item.code, kind: 'earning', visible: true })),
+  ] }
+  const configured = load('simulationConfiguredPayslip').configuredSimulationPayslip({ clientId: 7, result: splitResult, components: [] }, model, design)
+  assert.equal(configured.model?.information[0].value, 'Depot / HQ', configured.reason)
+
+  const codes = ['HARDSHIP_RATE', 'PT', 'OTHER']
+  const components = codes.map((code, index) => ({ id: String(index + 1), code, active: true, name: code, category: index === 1 ? 'Deduction' : 'Earning', calculationType: 'Fixed Amount' }))
+  const template = { lines: components.map(({ id }) => ({ componentId: id, calculationType: 'Fixed Amount', value: '0' })) }
+  const lines = components.map(({ id, ...component }) => line({ ...component, componentId: id, formula: '0', raw: 0, monthly: 0, earned: 0 }))
+  lines[1].source = 'Statutory Setup · split work states'
+  const summary = load('salarySimulationWorksheet').salarySimulationSummary({ ...splitResult, lines }, { ...context, template, components })
+  assert.deepEqual(summary.cells.map(cell => cell.inputKey), [undefined, undefined, 'COMPONENT:3'])
+})
+
+test('employee worksheet renders category badges and the zero-default allowance input in normal view', () => {
+  const exports = loadComponent('SalarySimulationWorksheet')
   const components = ['Earning', 'Deduction', 'Benefit', 'Correction'].map((category, index) => ({
     id: String(index + 1), code: ['HARDSHIP', 'FEE', 'ER', 'ADJUST'][index],
     name: index === 0 ? 'Hardship allowance' : category, category, calculationType: 'Formula', active: true,

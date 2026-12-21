@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Alert, Button, Checkbox, Drawer, Dropdown, Input, Modal, Space, Tag, Tooltip } from 'antd'
-import { CalendarOutlined, CloseOutlined, DownOutlined, EditOutlined, FileExcelOutlined, SaveOutlined, ToolOutlined } from '@ant-design/icons'
+import { BranchesOutlined, CalendarOutlined, CloseOutlined, DownOutlined, EditOutlined, FileExcelOutlined, SaveOutlined, ToolOutlined } from '@ant-design/icons'
+import MonthlyLocationSplitModal from './MonthlyLocationSplitModal'
+import { MonthlySplitSummary, type MonthlySplitLine } from './MonthlySplitSummary'
 import DataTable from './DataTable'
 import { AttendanceBulkWorkbookModal } from './EmployeeBulkWorkbookModal'
 import { useAuthSession } from './AuthGate'
@@ -31,7 +33,7 @@ type ReviewDayField = FillDayField | 'lopDays'
 type Inputs = Record<DayField, string>
 type CellSaveState = { status: 'editing' | 'saving' | 'saved' | 'error'; field?: DayField; message?: string; presentNote?: string }
 type CellSaveJob = { scope: string; generation: number; clientId: number; month: string; row: MonthlyAttendanceReviewedRow; version: number; field: DayField; allowBeforeJoiningDate: boolean }
-type NetPayPreview = { status: 'loading' } | { status: 'ready'; amount: number; overtime: number; overtimeLabel: string; pfCappingStatus?: string | null } | { status: 'error'; message: string }
+type NetPayPreview = { status: 'loading' } | { status: 'ready'; amount: number; overtime: number; overtimeLabel: string; pfCappingStatus?: string | null; monthlySplit?: MonthlySplitLine[] | null } | { status: 'error'; message: string }
 type FillReview = { scope: string; generation: number; field: FillDayField; value: number; matches: number; unchanged: number; skipped: [string, number][]; selectedIds: Set<number> }
 
 const netPayFormat = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' })
@@ -43,6 +45,7 @@ const validDays = (text: string, limit: number) => {
 
 const presentLabels = { calculated: 'Auto-calculated', attendance: 'From dated attendance', saved: 'From saved Present' }
 const categoryLabel = (row: EmployeeMonthlyAttendance) => row.skillCategory?.trim() || 'Unassigned'
+const hasMonthlySplit = (row: EmployeeMonthlyAttendance) => row.sourceType.trim().toLowerCase() === 'monthlysplit'
 
 export default function MonthlyAttendanceInputs(p: Props) {
   const session = useAuthSession()
@@ -70,6 +73,9 @@ export default function MonthlyAttendanceInputs(p: Props) {
   const netPayAccess = useRef(canPreviewNetPay); netPayAccess.current = canPreviewNetPay
   const [allowBeforeJoiningDate, setAllowBeforeJoiningDate] = useState(false)
   const [overtimeEnabled, setOvertimeEnabled] = useState(false)
+  const [splitVisibilityOverride, setSplitVisibilityOverride] = useState<boolean | null>(null)
+  const showSplits = splitVisibilityOverride ?? rows.some(hasMonthlySplit)
+  const [splitEmployee, setSplitEmployee] = useState<{ row: EmployeeMonthlyAttendance; payrollDays: number; scope: string; generation: number } | null>(null)
   const overtimeEnabledRef = useRef(false)
   const overtimeHours = useRef<Record<number, number>>({})
   const overtimePending = useRef(new Set<number>())
@@ -93,7 +99,7 @@ export default function MonthlyAttendanceInputs(p: Props) {
     if (source === 'excelpayableonly' || source === 'excelpayableoverride') return 'Attendance is backed by a reviewed source. Review the source attendance to change days.'
     return ''
   }
-  const useRecordedDivisor = (row: EmployeeMonthlyAttendance) => !!(protectedAttendanceReason(row) || metadata(row.employeeId)?.lockedPayRunId)
+  const useRecordedDivisor = (row: EmployeeMonthlyAttendance) => !!(hasMonthlySplit(row) || protectedAttendanceReason(row) || metadata(row.employeeId)?.lockedPayRunId)
   const payrollDaysForRow = (row: EmployeeMonthlyAttendance) => {
     if (row.payrollDaysOverride != null) return row.payrollDaysOverride
     if (useRecordedDivisor(row) && row.workingDays > 0) return row.workingDays
@@ -111,6 +117,7 @@ export default function MonthlyAttendanceInputs(p: Props) {
     const meta = metadata(row.employeeId)
     return !meta ? 'Employee is outside the selected attendance scope.' : meta.issue || (meta.lockedPayRunId ? 'Attendance is locked by saved payroll.' : protectedAttendanceReason(row))
   }
+  const dayReadOnlyReason = (row: EmployeeMonthlyAttendance) => readOnlyReason(row) || (hasMonthlySplit(row) ? 'Use Split Location to edit these days.' : '')
   const dayLimitIssue = (row: EmployeeMonthlyAttendance) => {
     const payrollDays = payrollDaysForRow(row)
     if (payrollDays === undefined || readOnlyReason(row)) return ''
@@ -179,7 +186,7 @@ export default function MonthlyAttendanceInputs(p: Props) {
       const extraDuty = hourLines.find(line => line.code?.toUpperCase() === 'EXTRA_DUTY')
       const overtime = extraDuty?.earned ?? hourLines.reduce((sum, line) => sum + line.earned, 0)
       const overtimeLabel = extraDuty ? 'Extra Duty' : 'OT pay'
-      setNetPay(current => ({ ...current, [employeeId]: { status: 'ready', amount, overtime, overtimeLabel, pfCappingStatus: data.pfCappingStatus } }))
+      setNetPay(current => ({ ...current, [employeeId]: { status: 'ready', amount, overtime, overtimeLabel, pfCappingStatus: data.pfCappingStatus, monthlySplit: data.monthlySplit } }))
     } catch (failure) {
       if (!controller.signal.aborted) setNetPay(current => ({ ...current, [employeeId]: { status: 'error', message: failure instanceof Error ? failure.message : 'Net pay could not be calculated.' } }))
     } finally {
@@ -199,6 +206,7 @@ export default function MonthlyAttendanceInputs(p: Props) {
     const requested = scope, id = ++sequence.current
     activeScope.current = requested
     setTool(null)
+    setSplitVisibilityOverride(null); setSplitEmployee(null)
     earlierJoining.current = false; setAllowBeforeJoiningDate(false)
     overtimeEnabledRef.current = false; setOvertimeEnabled(false)
     overtimeHours.current = {}; overtimePending.current.clear(); setOvertimeEdits({}); setOvertimeErrors({})
@@ -219,7 +227,7 @@ export default function MonthlyAttendanceInputs(p: Props) {
   useEffect(() => () => { activeScope.current = 'unmounted'; cellQueue.current.clear() }, [])
 
   const validatedCellRow = (row: EmployeeMonthlyAttendance, values: Inputs, field: DayField): { row: MonthlyAttendanceReviewedRow } | { field: DayField; message: string } => {
-    const reason = readOnlyReason(row)
+    const reason = dayReadOnlyReason(row)
     if (reason) return { field, message: reason }
     const override = values.payrollDaysOverride.trim() === '' ? null : Number(values.payrollDaysOverride)
     const payrollDays = override ?? policyDaysForRow(row)
@@ -396,7 +404,7 @@ export default function MonthlyAttendanceInputs(p: Props) {
       const sheets = await parseImportPreviewSheets(file), sheet = sheets.find(item => item.name === 'Attendance') || sheets[0]
       if (!sheet) throw Error('No attendance worksheet found.')
       const reviewed = prepareMonthlyAttendanceImport([sheet.headers, ...sheet.rows], matchingRows.map(row => ({ ...row,
-        payrollDays: payrollDaysForRow(row), workLocationName: locationName(row), readOnlyReason: readOnlyReason(row) })), month, calendarDays)
+        payrollDays: payrollDaysForRow(row), workLocationName: locationName(row), readOnlyReason: dayReadOnlyReason(row) })), month, calendarDays)
       if (activeScope.current !== requested || editScope.current !== editVersion || importSequence.current !== id) return
       setTool(null)
       setDraft(reviewed)
@@ -426,9 +434,9 @@ export default function MonthlyAttendanceInputs(p: Props) {
     return <div className="monthly-attendance-day-cell"><Input type="number" className="attendance-day-input" min={divisor ? 1 : 0} max={limit} step={divisor ? 1 : 0.01}
       placeholder={divisor ? String(policyDaysForRow(row) ?? '') : undefined}
       aria-label={`${row.employeeName} ${divisor ? 'Payroll days' : field}`} aria-invalid={!!issue} aria-describedby={issue ? messageId : undefined} status={issue ? 'error' : undefined}
-      title={readOnlyReason(row) || issue || (divisor ? 'Clear the field to use the policy divisor.' : undefined)} disabled={loading || saving || uploading || !!draft || !!readOnlyReason(row)}
+      title={dayReadOnlyReason(row) || issue || (divisor ? 'Clear the field to use the policy divisor.' : undefined)} disabled={loading || saving || uploading || !!draft || !!dayReadOnlyReason(row)}
       value={edits[row.employeeId]?.[field] ?? savedValue} onChange={event => {
-        if (activeScope.current !== cellScope || sequence.current !== generation || loading || busy.current || uploading || draft || readOnlyReason(row)) return
+        if (activeScope.current !== cellScope || sequence.current !== generation || loading || busy.current || uploading || draft || dayReadOnlyReason(row)) return
         const value = event.target.value
         const previous = editValues.current[row.employeeId] || inputs(row)
         editVersions.current[row.employeeId] = (editVersions.current[row.employeeId] || 0) + 1
@@ -444,8 +452,30 @@ export default function MonthlyAttendanceInputs(p: Props) {
       }} onFocus={event => { if (issue) event.currentTarget.parentElement?.scrollIntoView({ block: 'nearest', inline: 'nearest' }) }}
       onBlur={() => saveCellOnBlur(row.employeeId, field, cellScope, generation)} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur() } }} />
       {issue && <small id={messageId} role="alert">{issue}</small>}
+      {field === 'payableDays' && hasMonthlySplit(row) && row.splitPayableDays && row.splitPayableDays.length > 1 &&
+        <Tag color="green" className="monthly-split-days" title="Payable days by work location">{row.splitPayableDays.join(' + ')} = {row.payableDays}</Tag>}
       {field === 'presentDays' && !issue && !edits[row.employeeId] && hasCalculatedMonthlyPresent(row.remarks) && <small title={state?.presentNote}>Auto-calculated</small>}
       {!issue && state?.field === field && (state.status === 'saving' || state.status === 'saved') && <small className={`monthly-attendance-cell-${state.status}`} role="status">{state.status === 'saving' ? 'Saving…' : 'Saved'}</small>}</div>
+  }
+  const splitSaved = async (employee: EmployeeMonthlyAttendance, total: number | null) => {
+    if (activeScope.current !== scope || splitEmployee?.generation !== sequence.current) return
+    const { employeeId } = employee, generation = sequence.current
+    const result = await getMonthlyAttendanceResult(p.clientId, month, p.navigationLocationId, allowBeforeJoiningDate, true)
+    if (activeScope.current !== scope || sequence.current !== generation) return
+    setSplitEmployee(null)
+    const saved = result.data.find(row => row.employeeId === employeeId && row.month === month)
+    if (!result.ok || !saved || hasMonthlySplit(saved) !== (total != null) || total != null && (saved.presentDays !== total || saved.payableDays !== total)) {
+      p.onMessage(result.error || 'The location change was saved. Reloading attendance to confirm the monthly totals.', 'warning')
+      setRevision(value => value + 1)
+      return
+    }
+    netPayRequests.current.get(employeeId)?.abort()
+    netPayRequests.current.delete(employeeId)
+    const next = rowValues.current.map(row => row.employeeId === employeeId ? saved : row)
+    rowValues.current = next; setRows(next)
+    setCellSaves(current => ({ ...current, [employeeId]: { status: 'saved' } }))
+    void previewNetPay(saved)
+    p.onMessage(total == null ? 'Location split cleared.' : 'Location split and monthly attendance saved.')
   }
   const toggleOvertime = async (enabled: boolean) => {
     if (loading || busy.current || pendingCellSave() || overtimeDirty) return
@@ -553,6 +583,7 @@ export default function MonthlyAttendanceInputs(p: Props) {
   const rowStatus = (row: EmployeeMonthlyAttendance) => {
     const reason = readOnlyReason(row)
     if (reason) return metadata(row.employeeId)?.lockedPayRunId ? `Saved payroll #${metadata(row.employeeId)?.lockedPayRunId}` : reason
+    if (hasMonthlySplit(row)) return showSplits ? 'Split location' : 'Enable Split Location to edit'
     const state = cellSaves[row.employeeId]?.status
     return state === 'saving' ? 'Saving…' : state === 'error' ? 'Not saved' : state === 'editing' ? 'Unsaved changes' : state === 'saved' ? 'Saved' : dayLimitIssue(row) ? 'Review days' : row.presentDays == null || row.workingDays <= 0 ? 'Pending days' : 'Recorded'
   }
@@ -560,7 +591,11 @@ export default function MonthlyAttendanceInputs(p: Props) {
     const preview = netPay[row.employeeId]
     if (edits[row.employeeId] || overtimeEdits[row.employeeId] != null || readOnlyReason(row) || dayLimitIssue(row) || row.presentDays == null || row.workingDays <= 0) return '—'
     if (preview?.status === 'loading') return <span role="status">Calculating…</span>
-    if (preview?.status === 'ready') return <><strong className="monthly-attendance-net-pay" title="Net pay preview">{netPayFormat.format(preview.amount)}</strong>{preview.pfCappingStatus && <small style={{ display: 'block' }}>PF Capping {preview.pfCappingStatus}</small>}</>
+    if (preview?.status === 'ready') {
+      const amount = <strong className="monthly-attendance-net-pay" title="Net pay preview">{netPayFormat.format(preview.amount)}</strong>
+      if (!preview.pfCappingStatus && !preview.monthlySplit?.length) return amount
+      return <>{amount}{preview.pfCappingStatus && <small>PF Capping {preview.pfCappingStatus}</small>}<MonthlySplitSummary lines={preview.monthlySplit} compact /></>
+    }
     return <Tooltip title={preview?.message}>
       <Button size="small" disabled={loading || saving || uploading} aria-label={`${preview ? 'Retry' : 'Preview'} net pay for ${row.employeeName}`}
         onClick={() => void previewNetPay(row)}>{preview ? 'Retry preview' : 'Preview'}</Button>
@@ -616,6 +651,8 @@ export default function MonthlyAttendanceInputs(p: Props) {
         {joiningDateControl}
         <Checkbox checked={overtimeEnabled} disabled={loading || saving || autoSaving || uploading || !!draft || overtimeDirty || !rows.length}
           onChange={event => void toggleOvertime(event.target.checked)}>Calculate overtime</Checkbox>
+        <Checkbox checked={showSplits} disabled={loading || saving || autoSaving || uploading || !!draft || !rows.length}
+          onChange={event => setSplitVisibilityOverride(event.target.checked)}>Split Location</Checkbox>
       </div>
       <Dropdown trigger={['click']} disabled={fillDisabled} menu={{
         items: [
@@ -631,6 +668,9 @@ export default function MonthlyAttendanceInputs(p: Props) {
   return <section className="card payroll-location-attendance monthly-attendance-inputs">
     <AttendanceApprovalNotice clientId={p.clientId} month={month} />
     {p.headerControlsSlot ? <PageHeaderPortal slot={p.headerControlsSlot}>{toolbar}</PageHeaderPortal> : toolbar}
+    {splitEmployee?.scope === scope && <MonthlyLocationSplitModal clientId={p.clientId} employee={splitEmployee.row} payrollDays={splitEmployee.payrollDays}
+      canSetState={session?.user.permissions.some(permission => ['settings.manage', 'client.settings.manage'].includes(permission.toLowerCase()))}
+      allowBeforeJoiningDate={allowBeforeJoiningDate} onCancel={() => setSplitEmployee(null)} onSaved={total => splitSaved(splitEmployee.row, total)} />}
     {tool === 'upload' && <AttendanceBulkWorkbookModal clientName={clientName} month={month}
       onClose={() => setTool(null)} onDownload={downloadTemplate} onUpload={importFile} />}
     <Modal title="Bulk filling" open={tool === 'fill'} width={410} onCancel={() => setTool(null)} footer={null}>
@@ -649,7 +689,17 @@ export default function MonthlyAttendanceInputs(p: Props) {
     {error && <Alert type="error" showIcon message={error} action={!rows.length && !loading
       ? <Button onClick={() => setRevision(value => value + 1)}>Retry attendance</Button> : undefined} />}
     <DataTable rows={rows} fillHeight hideExport loading={loading} getRowId={row => row.employeeId} onVisibleRowsChange={receiveVisibleRows} rowLabel="employees" emptyText={error ? 'Attendance could not be loaded. Review the message above.' : 'No employees belong to this attendance scope.'} columns={[
-      { key: 'employeeName', label: 'Employee', width: 164, wrap: true, value: row => `${row.employeeName} ${row.employeeCode}`, render: row => <>{row.employeeName}<small>{row.employeeCode}</small></> },
+      { key: 'employeeName', label: 'Employee', width: showSplits ? 202 : 164, wrap: true, value: row => `${row.employeeName} ${row.employeeCode}`, render: row => <>
+        {showSplits && <Tooltip title={readOnlyReason(row) || 'Split payable days by work location'}>
+          <Button size="small" style={{ float: 'right' }} icon={<BranchesOutlined />} type={hasMonthlySplit(row) ? 'primary' : 'default'}
+            disabled={loading || saving || uploading || downloading || autoSaving || !!changes.length || overtimeDirty || !!draft || !!readOnlyReason(row) || !payrollDaysForRow(row)}
+            aria-label={`Split location for ${row.employeeCode}`} onClick={() => {
+              const payrollDays = payrollDaysForRow(row)
+              if (payrollDays && !pendingCellSave()) setSplitEmployee({ row, payrollDays, scope, generation: sequence.current })
+            }} />
+        </Tooltip>}
+        {row.employeeName}<small>{row.employeeCode}</small>
+      </> },
       { key: 'skillCategory', label: 'Category', width: 118, value: categoryLabel, wrap: true },
       { key: 'workingDays', label: 'Payroll days', width: 141, wrap: true, value: row => payrollDaysForRow(row) ?? '', render: row => dayCell(row, 'payrollDaysOverride') },
       { key: 'presentDays', label: 'Present', width: 108, wrap: true, render: row => {

@@ -1,0 +1,34 @@
+.monthly-split-modal .ant-modal-body { display: grid; min-width: 0; gap: 12px; overflow: auto; max-height: 68vh; }
+.monthly-split-info, .monthly-split-actions { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.monthly-split-info { color: #475569; }
+.monthly-split-info strong { color: #253047; overflow-wrap: anywhere; }
+.monthly-split-info [role="status"] { color: #5439b8; font-weight: 650; }
+.monthly-split-actions > :last-child { margin-left: auto; }
+.monthly-split-rows { display: grid; min-width: 0; overflow: auto; gap: 8px; }
+.monthly-split-row {
+  display: grid; align-items: end; gap: 10px; padding: 12px; min-width: 0; border: 1px solid #e2e8f0; border-radius: 10px;
+  grid-template-columns: minmax(172px, 1fr) minmax(165px, .9fr) 96px minmax(430px, 2fr) auto;
+}
+.monthly-split-row > div { min-width: 0; }
+.monthly-split-row .app-search-select { width: 100%; min-width: 0; }
+.monthly-split-state, .monthly-split-set-state { display: flex; min-height: 34px; align-items: center; gap: 5px; overflow-wrap: anywhere; }
+.monthly-split-state { color: #334155; font-weight: 600; line-height: 17px; }
+.monthly-split-set-state .app-search-select { flex: 1; }
+.monthly-split-row > div > span:first-child, .monthly-split-metrics span {
+  color: #475569; font-size: 12px; font-weight: 500; margin-bottom: 5px; display: block;
+}
+.monthly-split-metrics { display: grid; align-self: center; gap: 8px; grid-template-columns: 1fr 1fr .6fr 1.1fr 1.1fr; font-variant-numeric: tabular-nums; font-weight: 600; overflow-wrap: anywhere; }
+.monthly-split-metrics > :nth-child(2) { color: #15803d; }
+@media (max-width: 1030px) {
+  .monthly-split-row { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) 96px auto; }
+  .monthly-split-metrics { grid-column: 1 / -1; grid-row: 2; }
+}
+@media (max-width: 580px) {
+  .monthly-split-metrics { grid-template-columns: repeat(3, 1fr); }
+  .monthly-split-row { grid-template-columns: minmax(0, 1fr) 88px; }
+  .monthly-split-row > div:first-child { grid-column: 1 / -1; grid-row: 1; }
+  .monthly-split-row:has(> button) > div:first-child { padding-right: 42px; }
+  .monthly-split-row > button { grid-column: 2; grid-row: 1; justify-self: end; }
+  .monthly-split-metrics { grid-row: 3; }
+  .monthly-split-modal .ant-modal-body { max-height: 60vh; }
+}

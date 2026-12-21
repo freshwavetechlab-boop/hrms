@@ -185,12 +185,14 @@ WHERE client_id=@clientId AND employee_id IN @ids AND attendance_date BETWEEN @f
     {
         var cycle = employee.SalaryProfiles!;
         var shares = SalaryShares(cycle, employee.AttendancePolicySnapshot ?? cycle.Attendance, payable);
+        var siteShares = new List<(decimal Weight, MonthlySplitLine Line)>();
         var parts = new List<(SalaryShare Share, PfPolicyPeriod? Period, List<CalculatedPayrollComponent> Lines, List<PayrollSimulationLine> Trace)>();
         foreach (var share in shares)
         {
             var profile = share.Profile;
             var part = employee.HistoricalContextClone();
             part.SalaryProfiles = null;
+            part.DeferSplitLevies = true;
             part.EffectiveSalaryHistoryId = profile.Id;
             part.SalaryStructureId = profile.SalaryStructureId;
             part.SalaryInputTemplateId = profile.SalaryStructureId;
@@ -206,11 +208,27 @@ WHERE client_id=@clientId AND employee_id IN @ids AND attendance_date BETWEEN @f
             // attendance rules. Only the fraction of that result earned here is retained.
             var lines = CalculateConfiguredSalary(part, setup, month, divisor, present, payable, detail, gross);
             parts.Add((share, part.PfPolicyPeriod, lines, detail ?? []));
+            if (part.MonthlySplit is not null)
+                siteShares.AddRange(part.MonthlySplit.Select(line => (share.Weight, line)));
             if (part.ManagedLocationContext is not null) employee.LocationParts = part.LocationParts;
+        }
+        void ApplySplit(List<CalculatedPayrollComponent> salary)
+        {
+            if (siteShares.Count == 0) return;
+            employee.MonthlySplit = siteShares.GroupBy(s => s.Line.WorkLocationId).Select(group =>
+            {
+                var site = group.First().Line;
+                return new MonthlySplitLine { WorkLocationId = site.WorkLocationId, State = site.State, Name = site.Name,
+                    PayableDays = site.PayableDays, HardshipRate = site.HardshipRate,
+                    Gross = decimal.Round(group.Sum(v => v.Line.Gross * v.Weight), 2),
+                    HardshipAmount = decimal.Round(group.Sum(v => v.Line.HardshipAmount * v.Weight), 2) };
+            }).ToList();
+            ApplyMonthlySplitLevies(employee, setup, month, salary, employee.MonthlySplit, trace);
         }
         if (parts.Count == 1 && shares[0].Weight == 1)
         {
             trace?.AddRange(parts[0].Trace);
+            ApplySplit(parts[0].Lines);
             return parts[0].Lines;
         }
         var factor = payable / divisor;
@@ -242,6 +260,7 @@ WHERE client_id=@clientId AND employee_id IN @ids AND attendance_date BETWEEN @f
                     UnroundedEarned = raw, LocationParts = null,
                     Substituted = string.Join(" + ", group.Select(x => $"{x.Share.Start:dd MMM}–{x.Share.End:dd MMM} ({x.Share.Weight:P2})")) });
         }
+        ApplySplit(results);
         return results;
     }
 }

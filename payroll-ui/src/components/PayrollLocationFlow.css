@@ -150,6 +150,10 @@
 .monthly-attendance-day-cell input[aria-invalid="true"] { border-color: #d92d20 !important; }
 .monthly-attendance-day-cell > .monthly-attendance-cell-saving { color: #0b6fad; }
 .monthly-attendance-day-cell > .monthly-attendance-cell-saved { color: #15803d; }
+.monthly-attendance-inputs .monthly-attendance-day-cell > .monthly-split-days.ant-tag {
+  display: block; width: fit-content; max-width: 100%; margin: 4px auto 0; padding: 1px 5px;
+  font-size: 11px; line-height: 16px; font-weight: 600; text-align: center; font-variant-numeric: tabular-nums;
+}
 .monthly-attendance-inputs .monthly-attendance-net-pay,
 .monthly-attendance-inputs .monthly-attendance-day-cell > .attendance-ot-amount { color: #15803d; font-variant-numeric: tabular-nums; font-weight: 650; }
 .monthly-attendance-inputs .monthly-attendance-day-cell > .attendance-ot-amount { font-size: 11px; line-height: 14px; }

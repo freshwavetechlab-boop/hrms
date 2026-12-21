@@ -1060,6 +1060,9 @@ AND NOT EXISTS (
         var combinedLevy = AuthoritativeCombinedLevy(employee,salary);
         var factor = totalWorkingDays == 0 || isSkipped ? 0 : (decimal)payableDays / totalWorkingDays;
         var lines = new List<object>();
+        if (employee.MonthlySplit is not null && !isSkipped)
+            lines.Add(new { Id = "MONTHLY_SPLIT", Name = "Monthly split by work location", Category = "Summary",
+                monthlyAmount = 0, amount = 0, monthlySplit = employee.MonthlySplit });
         if (reviewedPt is not null)
             lines.Add(new { Id = "REVIEWED_PT_INPUT", Name = "Reviewed period Professional Tax amount", Category = "Summary",
                 monthlyAmount = 0, amount = 0, reviewedProfessionalTax = reviewedPt });
@@ -1089,7 +1092,7 @@ AND NOT EXISTS (
                 continue;
             }
             var amount = isSkipped ? 0 : PayrollEarnedAmount(row, factor, payableDays);
-            if (row.LocationParts is null && employee.Overtime is { Hours: > 0 } overtime && row.Component.Category == "Earning" && UsesOvertimeHours(row.Component.Formula))
+            if ((row.LocationParts is null || employee.MonthlySplit is not null) && employee.Overtime is { Hours: > 0 } overtime && row.Component.Category == "Earning" && UsesOvertimeHours(row.Component.Formula))
                 lines.Add(new { Id = row.Component.Code, row.Component.Name, row.Component.Category, row.Component.ComponentRole, row.Component.StatutoryType,
                     monthlyAmount = row.Monthly, amount, ProRata = false, units = overtime.Hours, unit = "Hour", overtime });
             else if (row.LocationParts is not null)
@@ -1127,7 +1130,7 @@ AND NOT EXISTS (
             throw new InvalidOperationException("A positive seeded PT input conflicts with reviewed period PT. Review the existing evidence; no deduction is silently removed.");
         foreach (var seededDeduction in seededDeductions)
         {
-            if (excludedPt && seededDeduction.Code == "PT") continue;
+            if ((excludedPt || employee.MonthlySplit is not null) && seededDeduction.Code == "PT") continue;
             if (setup.Esic is { Enabled: true } && IsEmployeeEsic(seededDeduction.Code, "Deduction", seededDeduction.StatutoryType)) continue;
             if (setup.Components.Any(component => excludedStatutoryIds.Contains(component.Id) &&
                 (component.Code.Equals(seededDeduction.Code, StringComparison.OrdinalIgnoreCase)
@@ -1163,10 +1166,10 @@ AND NOT EXISTS (
         var hasProfessionalTaxLine = configuredPt || reviewedPt is not null || combinedLevy is not null || salaryDeductionCodes.Contains("PT") || salaryDeductionCodes.Contains("PT_LWF_WC") || seededDeductions.Any(row => row.Code.Equals("PT", StringComparison.OrdinalIgnoreCase) || row.Code.Equals("PT_LWF_WC", StringComparison.OrdinalIgnoreCase))
             || employee.LocationParts is not null && salary.Any(row=>IsDeductionCategory(row.Component.Category)
                 && (row.Component.StatutoryType.Equals("Professional Tax",StringComparison.OrdinalIgnoreCase)||row.Component.Code is "PT" or "PT_LWF_WC"));
-        if(employee.LocationParts is not null&&setup.ProfessionalTax.Enabled&&!hasProfessionalTaxLine
+        if(employee.MonthlySplit is null&&employee.LocationParts is not null&&setup.ProfessionalTax.Enabled&&!hasProfessionalTaxLine
             &&employee.LocationParts.Parts.Select(part=>part.WorkState.Trim().ToUpperInvariant()).Distinct().Count()>1)
             throw new InvalidOperationException("Location allocations span different work states. Review an explicit monthly or source-part Professional Tax component instead of choosing one state implicitly.");
-        if (!isSkipped && !hasProfessionalTaxLine && !excludedPt)
+        if (!isSkipped && !hasProfessionalTaxLine && !excludedPt && employee.MonthlySplit is null)
         {
             var professionalTax = CalculateProfessionalTax(employee, setup.ProfessionalTax, grossPay, payPeriod);
             if (professionalTax > 0)
@@ -1342,8 +1345,9 @@ AND NOT EXISTS (
             // Unknown presence has been explicitly proved irrelevant to every
             // effective expression above. This unused arithmetic operand is not
             // stored, exposed, or permitted to resolve a PRESENT_DAYS formula.
-            var hardship = employee.Hardship is not null && UsesHardshipFormula(setup.Components, structure)
-                ? employee.Hardship.ForLocation(employee.HardshipSite, payableDays, employee.HardshipWhatIf, employee.HardshipProjection) : null;
+            var hardship = !UsesHardshipFormula(setup.Components, structure) ? null
+                : employee.SplitSiteRate is decimal rate ? new HardshipRateSplit([new(rate, 1)], false, SplitByDays: true)
+                : employee.Hardship?.ForLocation(employee.HardshipSite, payableDays, employee.HardshipWhatIf, employee.HardshipProjection);
             return CalculateStructureLines(setup.Components, structure, monthlyTarget, payrollDays, presentDays.GetValueOrDefault(), payableDays, employee.PfPolicyPeriod, overrides, trace: trace,
                 reviewedExtraDutyUnits: employee.PayableOnlyAttendance?.ReviewedExtraDutyUnits == true, reviewedProfessionalTax: employee.ReviewedProfessionalTax?.Amount, namedInputs: employee.NamedInputs,
                 reviewedSourceZeroCodes: employee.ReviewedProfessionalTax is { Version: 2, SourceZeroStatutoryColumns: { } zeros } ? zeros.Keys.ToHashSet(StringComparer.Ordinal) : null, locationOperands: employee.LocationOperands,
@@ -1612,6 +1616,11 @@ AND NOT EXISTS (
             var calculationType = forceZero ? "Fixed Amount" : policyEsic ? "Formula" : FirstText(line.CalculationType, component.CalculationType);
             var formula = forceZero ? "0" : policyEsic ? esicRule!.Formula(component) : EffectiveFormula(line, component);
             var proRata = !forceZero && !policyEsic && !overtimeLine && (NullableBool(line.ProRataOverride) ?? component.ProRata);
+            // Never pay a full monthly hardship allowance at every site. A formula
+            // that already uses attended days or earned wages supplies its own share.
+            if (hardship?.SplitByDays == true && !overtimeLine && IsPayableEarningCategory(component.Category)
+                && ReferencesHardshipRate(formula) && NormalizeCalculationType(calculationType) == "Formula")
+                proRata = !Regex.IsMatch(formula, @"\b(PAYABLE_DAYS|PRESENT_DAYS|LOP_DAYS|GROSS_EARNED)\b|_EARNED\b", RegexOptions.IgnoreCase);
             var effectiveComponent = component with
             {
                 CalculationType = calculationType,
@@ -1845,7 +1854,7 @@ AND NOT EXISTS (
                 ? structureJson.EnumerateArray().Select(ReadStructure).Where(item => !string.IsNullOrWhiteSpace(item.Id)).ToList()
                 : [];
             var policies = root.TryGetProperty("statutoryPolicies", out var policyNode) ? SettingsRepository.ReadStatutoryPolicies(policyNode.GetRawText()) : null;
-            return new PayrollSetupData(components, structures, ReadProfessionalTaxSetup(root), policies?.BonusComponentId?.ToString(CultureInfo.InvariantCulture), policies?.Esic);
+            return new PayrollSetupData(components, structures, ReadProfessionalTaxSetup(root), policies?.BonusComponentId?.ToString(CultureInfo.InvariantCulture), policies?.Esic, policies?.Lwf);
         }
         catch
         {
@@ -1992,7 +2001,7 @@ AND NOT EXISTS (
         new(59, "Reconciliation")
     ];
 
-    private sealed record PayrollSetupData(List<PayrollComponent> Components, List<SalaryStructureSetup> Structures, ProfessionalTaxSetup ProfessionalTax, string? StatutoryBonusId = null, EsicPolicy? Esic = null);
+    private sealed record PayrollSetupData(List<PayrollComponent> Components, List<SalaryStructureSetup> Structures, ProfessionalTaxSetup ProfessionalTax, string? StatutoryBonusId = null, EsicPolicy? Esic = null, IReadOnlyList<LwfPolicy>? Lwf = null);
     private sealed record PayrollPipelineStep(int Number, string Name);
     private sealed record SalaryStructureSetup(string Id, string ClientId, string AnnualCtc, List<SalaryStructureLine> Lines, bool Active, bool? PfCappingEnabled = null);
     private sealed record SalaryStructureLine(string ComponentId, string Value, string CalculationType, string Formula, string BaseComponent, string ProRataOverride, string RoundingMode);
@@ -3089,8 +3098,11 @@ LIMIT 1;", new { request.ClientId, GroupIds = groupIds }, transaction) ?? string
         [JsonIgnore] public PayrollAttendanceSnapshot? AttendancePolicySnapshot { get; set; }
         [JsonIgnore] public PayrollLocationPartPeriod? LocationParts { get; set; }
         [JsonIgnore] public ManagedLocationSalaryContext? ManagedLocationContext { get; set; }
+        [JsonIgnore] public List<MonthlySplitLine>? MonthlySplit { get; set; }
+        [JsonIgnore] public bool DeferSplitLevies { get; set; }
         [JsonIgnore] public HardshipPayrollContext? Hardship { get; set; }
         [JsonIgnore] public int? HardshipSite { get; set; }
+        [JsonIgnore] public decimal? SplitSiteRate { get; set; }
         [JsonIgnore] public bool HardshipWhatIf { get; set; }
         [JsonIgnore] public bool HardshipProjection { get; set; }
         [JsonIgnore] public string ManagedLocationMonth { get; set; } = "";

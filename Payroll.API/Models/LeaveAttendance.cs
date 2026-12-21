@@ -256,6 +256,8 @@ public class EmployeeMonthlyAttendance
     public string SourceType { get; set; } = "Monthly";
     public string Remarks { get; set; } = string.Empty;
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public decimal[]? SplitPayableDays { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public MonthlyPresentCalculation? PresentCalculation { get; set; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<AttendancePolicyTiming>? PolicyTimings { get; set; }

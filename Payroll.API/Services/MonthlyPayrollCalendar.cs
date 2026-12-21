@@ -35,7 +35,7 @@ source_type=IF(COALESCE(source_type,'') IN ('','Monthly','Date-wise'),'Date-wise
     internal static bool UsesCalendarDivisor(string? sourceType) =>
         string.IsNullOrEmpty(sourceType) || sourceType is "Monthly" or "Date-wise";
 
-    internal static bool IsManualMonthly(string sourceType) => sourceType is "Monthly" or SalaryDivisorRules.OverrideSource;
+    internal static bool IsManualMonthly(string sourceType) => sourceType is "Monthly" or "MonthlySplit" or SalaryDivisorRules.OverrideSource;
 
     internal static (DateTime Start, DateTime End) CycleRange(string period, int startDay, int endDay) =>
         CycleRange(DateTime.ParseExact(period + "-01", "yyyy-MM-dd", CultureInfo.InvariantCulture), startDay, endDay);

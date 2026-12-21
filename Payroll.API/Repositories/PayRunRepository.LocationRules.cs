@@ -17,6 +17,7 @@ public partial class PayRunRepository
         public required Dictionary<int, WorkLocation> Locations { get; init; }
         public List<ManualLocationAttendanceRow> SavedRows { get; init; } = [];
         public List<PayrollSimulationLocationInput>? TemporaryRows { get; init; }
+        public bool SplitByDays { get; init; }
         public int? ReferenceLocationId { get; init; }
     }
 
@@ -36,7 +37,7 @@ public partial class PayRunRepository
             }
             var attendance = await ManualLocationAttendance.ReadForPayrollAsync(db, tx, client.Key, month, client.Select(e=>e.Id).ToArray());
             await LoadHardshipContextsAsync(db, tx, rules, client.ToList(), month, attendance.Rows);
-            if (rules.Bindings.All(b => b.Source != "LocationRule") && !LocationSalaryRules.HasAutomaticRules(rules) && attendance.Rows.Count == 0) continue;
+            if (rules.Bindings.All(b => b.Source != "LocationRule") && !LocationSalaryRules.HasAutomaticRules(rules) && attendance.Rows.Count == 0 && attendance.MonthlySplits.Count == 0) continue;
             var templateIds = client.Select(employee => employee.SalaryStructureId).Where(id => !string.IsNullOrWhiteSpace(id)).Distinct().ToArray();
             var templateComponents = templateIds.Length == 0 ? new Dictionary<string, string[]>() :
                 (await db.QueryAsync<(string TemplateId, string ComponentId)>("SELECT CAST(StructureId AS CHAR) TemplateId,ComponentId FROM salarystructurelines WHERE StructureId IN @Ids",
@@ -48,6 +49,15 @@ public partial class PayRunRepository
             foreach (var employee in client)
             {
                 var savedRows = attendance.Rows.Where(r => r.EmployeeId == employee.Id).ToList();
+                if (attendance.MonthlySplits.TryGetValue(employee.Id, out var split))
+                {
+                    if (savedRows.Count > 0 || employee.LocationParts is { ManagedRules: false })
+                        throw new InvalidOperationException($"{employee.EmployeeCode}: review conflicting monthly and dated location inputs.");
+                    employee.ManagedLocationContext = new() { Rules = rules, Locations = locations,
+                        TemporaryRows = split.Inputs(), SplitByDays = true };
+                    employee.ManagedLocationMonth = month;
+                    continue;
+                }
                 var componentIds = templateComponents.GetValueOrDefault(employee.SalaryStructureId ?? "", []);
                 var employeeLocations = savedRows.Count > 0 ? savedRows.Select(row => row.WorkLocationId).Distinct().ToArray() : [employee.WorkLocationId];
                 var bound = LocationSalaryRules.LegacyComponentIds(rules, employee.SalaryStructureId ?? "", componentIds, employeeLocations).Count > 0;
@@ -127,6 +137,13 @@ public partial class PayRunRepository
                 part.ComponentScopes[component.Id] = legacyScope && binding is not null
                     ? binding.Scope == "Monthly" ? "Monthly" : "SourceFormulaPerPart"
                     : defaultMonthly ? "Monthly" : "SourceFormulaPerPart";
+                if (context.SplitByDays && IsPayableEarningCategory(component.Category))
+                {
+                    var expression = resolved?.Rule.Formula ?? formula;
+                    // Hours belong to the employee/month, never repeat them at each site.
+                    if (UsesOvertimeHours(expression)) part.ComponentScopes[component.Id] = "Monthly";
+                    else if (ReferencesHardshipRate(expression)) part.ComponentScopes[component.Id] = "SourceFormulaPerPart";
+                }
                 if (automatic is null && IsEmployeeTemplateManualInput(line, component) && TryReadEmployeeTemplateAmount(salary, component.Id, component.Code, out var amount))
                     part.SalaryInputs[component.Id] = amount ?? throw new InvalidOperationException($"{component.Code}: conflicting employee input aliases.");
                 else if (type == "Daily Rate" && LocationSalaryRules.UsesFormulaRules(context.Rules)
@@ -308,6 +325,9 @@ public partial class PayRunRepository
         }
         request.LocationOperandTokens = await LocationSalaryRulesRepository.ReadDeclaredOperandsAsync(db, tx, request.ClientId,
             request.Snapshot?.Components.Select(c=>new PayrollCatalogueComponent(c.Id,c.Code,c.Code,c.Active)).ToArray() ?? []);
+        var split = basicPayEmployeeId is int splitId
+            ? (await ManualLocationAttendance.ReadAsync(db, tx, request.ClientId, request.PayPeriod)).MonthlySplits.GetValueOrDefault(splitId) : null;
+        if (split is not null) request.LocationInputs = split.Inputs();
         var selectedLocations = request.LocationInputs?.Select(row => row.WorkLocationId).ToArray() ?? (request.WorkLocationId is > 0 ? [request.WorkLocationId.Value] : []);
         var personalJson = await ReadBasicPayPersonalJsonAsync(db, tx, request, basicPayEmployeeId);
         var excludePf = EmployeePfCoverage.IsExcluded(personalJson);
@@ -322,7 +342,13 @@ public partial class PayRunRepository
         var basis = basicPayPreview
             ? await ApplyBasicPaySalaryDivisorAsync(db, tx, request, cycle, basicPayEmployeeId)
             : await ReadSimulationSalaryDivisorAsync(db, tx, request, cycle);
-        var policyDivisor = basis?.Days ?? SimulationCycleDivisor(cycle);
+        if (split is not null && request.LocationInputs is { } splitRows)
+        {
+            request.PayrollDays = split.PayrollDays;
+            request.PresentDays = splitRows.Sum(r => r.PresentDays);
+            request.PayableDays = splitRows.Sum(r => r.PayableDays);
+        }
+        var policyDivisor = split?.PayrollDays ?? basis?.Days ?? SimulationCycleDivisor(cycle);
         var pfPeriod = excludePf ? null : await ReadTemplateSimulationPfPeriodAsync(db, tx, request, cycle);
         var locations = (await db.QueryAsync<WorkLocation>("SELECT Id,ClientId,Name,State,City,IsActive FROM worklocations WHERE ClientId=@ClientId AND IsActive=TRUE",
             new { request.ClientId }, tx)).ToDictionary(l => l.Id);
@@ -349,7 +375,8 @@ public partial class PayRunRepository
             || LocationSalaryRules.AutomaticComponentIds(rules, templateIds, selectedLocations, requireAllLocations: false, templateId: request.TemplateId).Count > 0
             || request.LocationInputs is not null || LocationSalaryRules.ReferencedOperands(request.Snapshot!.Lines.Select(l => l.Formula + " " + l.Value)).Count > 0;
         var result = usesManagedLocations ? SimulateManagedTemplate(request, rules, locations, pfPeriod, policyDivisor, basis?.CycleDays, excludePf, personalJson, savedSetup.StatutoryBonusId,
-                esicPolicy: savedSetup.Esic, esicCoveredEarlier: esicCoverage)
+                esicPolicy: savedSetup.Esic, esicCoveredEarlier: esicCoverage,
+                splitSetupJson: split is null ? null : setupJson, splitGender: request.SplitGender)
             : SimulateTemplate(request, interactive: true, policyDivisor: policyDivisor, pfPeriod: pfPeriod, presentLimit: basis?.CycleDays, excludePf: excludePf,
                 personalJson: personalJson, statutoryBonusId: savedSetup.StatutoryBonusId, esicPolicy: savedSetup.Esic, esicCoveredEarlier: esicCoverage);
         if (basicPayPreview) await AddBasicPayPfWageAsync(db, tx, result, request, pfPeriod);
@@ -359,7 +386,8 @@ public partial class PayRunRepository
 
     internal static PayrollSimulationResult SimulateManagedTemplate(PayrollSimulationRequest request, LocationSalaryRulesDocument rules,
         Dictionary<int, WorkLocation> locations, PfPolicyPeriod? pfPeriod = null, int? policyDivisor = null, int? presentLimit = null, bool excludePf = false,
-        string? personalJson = null, string? statutoryBonusId = null, EsicPolicy? esicPolicy = null, bool esicCoveredEarlier = false)
+        string? personalJson = null, string? statutoryBonusId = null, EsicPolicy? esicPolicy = null, bool esicCoveredEarlier = false,
+        string? splitSetupJson = null, string? splitGender = null)
     {
         ValidateLocationSimulationInputs(request);
         if (rules.ClientId != request.ClientId) throw new InvalidOperationException("Location salary formulas belong to another client.");
@@ -398,20 +426,28 @@ public partial class PayRunRepository
             Overtime = request.Overtime,
             DateOfBirth = request.DateOfBirth,
             PersonalJson = personalJson ?? "{}",
-            PfPolicyPeriod=pfPeriod, Hardship=request.Hardship, HardshipWhatIf=true,
+            PfPolicyPeriod=pfPeriod, Hardship=request.Hardship ?? (splitSetupJson is null ? null : HardshipPayrollContext.ForTemplate(rules, request.PayPeriod, 0)), HardshipWhatIf=true,
+            Gender = splitGender ?? "",
             PersonalDetails = new() { SkillCategory = request.SkillCategory ?? "" },
             ManagedLocationMonth = request.PayPeriod, ManagedLocationContext = new() { Rules = rules, Locations = locations,
-                TemporaryRows = request.LocationInputs, ReferenceLocationId = request.WorkLocationId } };
+                TemporaryRows = request.LocationInputs, SplitByDays = splitSetupJson is not null,
+                ReferenceLocationId = splitSetupJson is null ? request.WorkLocationId : null } };
         try
         {
             employee.PfPolicyPeriod = ApplyPfPreviewAttendance(result, pfPeriod, divisor!.Value, request.PayableDays!.Value, request.PfPayableDaysBeforeChange);
             result.Inputs.Add(BirthdayInput(BirthdayEligibility(employee.PayrollDateOfBirth, request.PayPeriod)));
             var setup = ProfilePreviewSetup(new(components, [structure], new ProfessionalTaxSetup(false, "", "Monthly", []), statutoryBonusId, esicPolicy), request.SalaryProfiles);
+            if (splitSetupJson is not null)
+            {
+                var statutory = ReadPayrollSetup(splitSetupJson);
+                setup = setup with { ProfessionalTax = statutory.ProfessionalTax, Lwf = statutory.Lwf };
+            }
             result.PfCappingStatus = ProfileCappingStatus(setup, request.SalaryProfiles, structure);
             CalculateConfiguredSalary(employee, setup, request.PayPeriod, divisor!.Value,
                 request.PresentDays, request.PayableDays!.Value, result.Lines);
             AddHardshipPreviewIssue(result);
             result.LocationAllocations = employee.LocationParts;
+            result.MonthlySplit = employee.MonthlySplit;
             result.LocationInputs = employee.LocationParts!.Parts.Select(p=>new PayrollSimulationLocationState(p.WorkLocationId,p.PresentDays,p.PayableDays)).ToList();
             SetSimulationLocations(result, employee.LocationParts!.Parts.Select(p => new PayrollSimulationLocation(p.WorkLocationId,
                 locations[p.WorkLocationId].Name, request.TemplateId)).ToList());

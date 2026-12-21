@@ -69,6 +69,36 @@ public sealed class PayrollCurrentLocationPrecedenceTests
     ], new Dictionary<int, int> { [7] = 42 }, Month));
 
     [Fact]
+    public void MonthlySplitRoundTripsByEmployeeAndTheNativeRunKeepsOneMonthlyRecovery()
+    {
+        var saved = new ManualLocationAttendanceDocument { ClientId = 42, Month = Month };
+        saved.MonthlySplits[7] = new(31, [new(10, 16), new(20, 15)], "Monthly");
+        saved.MonthlySplits[8] = new(31, [new(10, 1), new(20, 2)], "Monthly");
+        var document = JsonSerializer.Deserialize<ManualLocationAttendanceDocument>(JsonSerializer.Serialize(saved))!;
+        ManualLocationAttendance.SelectPayrollEmployees(document, [7]);
+        var split = Assert.Single(document.MonthlySplits).Value;
+        Assert.Empty(document.Rows);
+        var employee = Employee();
+        Assert.Empty(Select(employee, true));
+        ManagedAttendance(employee, []);
+        var context = Get<object>(employee, "ManagedLocationContext");
+        Set(context, "SplitByDays", true);
+        Set(context, "TemporaryRows", split.Inputs());
+        Set(context, "Locations", new Dictionary<int, WorkLocation>
+        {
+            [10] = new() { Id = 10, ClientId = 42, Name = "A", State = "Delhi" },
+            [20] = new() { Id = 20, ClientId = 42, Name = "B", State = "Gujarat" }
+        });
+        var result = Calculate(employee, 31);
+        Assert.Equal(36700m, result.GrossPay);
+        Assert.Equal(36200m, result.NetPay);
+        var lines = Get<List<MonthlySplitLine>>(employee, "MonthlySplit");
+        Assert.Equal(result.GrossPay, lines.Sum(l => l.Gross));
+        Assert.Equal(0, Amount(result, "MONTHLY_SPLIT"));
+        Assert.Equal(500, Amount(result, "RECOVERY"));
+    }
+
+    [Fact]
     public void Normal_dated_main_inputs_skip_old_source_store_and_use_complete_saved_manual_parts_once()
     {
         var employee = Employee(); var old = Get<PayrollLocationPartPeriod>(employee, "LocationParts"); var before = JsonSerializer.Serialize(old);

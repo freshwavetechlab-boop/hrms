@@ -33,7 +33,7 @@ FROM employees e WHERE e.ClientId=@ClientId AND e.Id IN @Employees",
     private static string? OvertimeIssue(PayRunSourceEmployee employee, PayrollSetupData setup, PayrollOvertime? overtime)
     {
         if (overtime is not { Hours: > 0 }) return null;
-        if (employee.LocationParts is { Parts.Count: > 1 })
+        if (employee.LocationParts is { Parts.Count: > 1 } && employee.ManagedLocationContext?.SplitByDays != true)
             return "Monthly overtime cannot be distributed across multiple location salary parts. Review the employee's overtime and location allocation.";
         var template = setup.Structures.FirstOrDefault(row => row.Id == employee.SalaryStructureId && row.Active);
         return OvertimeTemplateIssue(template, setup.Components, overtime);

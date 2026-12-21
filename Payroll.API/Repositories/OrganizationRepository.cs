@@ -698,16 +698,23 @@ ORDER BY COALESCE(c.Name, w.ClientName, ''), w.IsPrimary DESC, w.Name", new { Cl
         return location.Id;
     }
 
+    internal async Task FillWorkLocationStateAsync(int clientId, int id, string state)
+    {
+        await using var connection = CreateConnection();
+        await connection.OpenAsync();
+        await FillWorkLocationAddressAsync(connection, clientId, id, "", state);
+    }
+
     internal static async Task FillWorkLocationAddressAsync(MySqlConnection connection, int clientId, int id, string street, string state)
     {
         await using var tx = await connection.BeginTransactionAsync();
         var location = await connection.QuerySingleOrDefaultAsync<WorkLocation>(@"SELECT Address, City, State FROM worklocations
 WHERE Id=@Id AND ClientId=@ClientId AND IsActive=TRUE FOR UPDATE", new { Id = id, ClientId = clientId }, tx)
-            ?? throw new InvalidOperationException("The work location is no longer active. Review the city in Excel.");
+            ?? throw new InvalidOperationException("The work location is no longer active. Select an active location.");
         static bool Conflicts(string existing, string proposed) => !string.IsNullOrWhiteSpace(existing) && proposed.Length > 0
             && !string.Equals(existing.Trim(), proposed, StringComparison.OrdinalIgnoreCase);
         if (Conflicts(location.Address, street) || Conflicts(location.State, state))
-            throw new InvalidOperationException("The work location address changed. Check the street and state in Excel.");
+            throw new InvalidOperationException("The work location address changed. Reload the location and check its street and state.");
         var fillStreet = string.IsNullOrWhiteSpace(location.Address) && street.Length > 0;
         var fillState = string.IsNullOrWhiteSpace(location.State) && state.Length > 0;
         if (fillStreet || fillState)

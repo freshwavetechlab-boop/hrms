@@ -424,6 +424,164 @@ function monthly(meta = [monthlyMeta(1)], extras = {}) {
     day: (id, field) => input(cell(id, field)), cellText: (id, field) => text(cell(id, field)), status: id => table().columns.find(c => c.key === 'status').value(table().rows.find(r => r.employeeId === id)) })
 }
 
+test('monthly split starts hidden, protects locked rows and refreshes only the saved employee and net pay', async () => {
+  const h = monthly([monthlyMeta(1), monthlyMeta(2, { lockedPayRunId: 81 })], { session: netPaySession })
+  await h.load([monthlyRow(1), monthlyRow(2)])
+  const toggle = () => h.one(p => p.children === 'Split Location')
+  const button = id => h.cell(id, 'employeeName').props.children[0]?.props?.children.props
+  assert.equal(toggle().checked, false)
+  assert.equal(button(1), undefined)
+  toggle().onChange({ target: { checked: true } }); h.render()
+  assert.equal(button(2).disabled, true)
+  button(1).onClick(); h.render()
+  const modal = h.one(p => p.employee?.employeeId === 1 && p.onSaved)
+  assert.equal(modal.payrollDays, 30)
+  const saving = modal.onSaved(26)
+  await h.load([monthlyRow(1, { sourceType: 'MonthlySplit', presentDays: 26, payableDays: 26, splitPayableDays: [11, 15], lopDays: 4 }), monthlyRow(2, { payableDays: 5 })])
+  await saving
+  assert.equal(h.day(1, 'payableDays').props.value, '26')
+  assert.match(h.cellText(1, 'payableDays'), /11 \+ 15\s*=\s*26/)
+  assert.equal(h.day(1, 'presentDays').props.disabled, true)
+  assert.equal(h.day(2, 'payableDays').props.value, '30')
+  assert.deepEqual(h.previews[0].args.slice(0, 3), [7, 1, '2026-09'])
+  toggle().onChange({ target: { checked: false } }); h.render()
+  assert.match(h.status(1), /Enable Split Location/)
+  assert.equal(h.day(1, 'payableDays').props.disabled, true)
+  assert.equal(h.saves.length, 0)
+  h.unmount()
+})
+
+test('Split Location opens checked only for a saved split in the current batch and month', async () => {
+  const h = monthly([monthlyMeta(1), monthlyMeta(2)])
+  const checked = () => h.one(p => p.children === 'Split Location').checked
+  const split = monthlyRow(2, { sourceType: 'MonthlySplit', splitPayableDays: [10, 20] })
+  await h.load([monthlyRow(1), split])
+  assert.equal(checked(), true)
+  assert.equal(h.cell(1, 'employeeName').props.children[0].props.children.props['aria-label'], 'Split location for EMP1')
+  h.render({ metadata: [monthlyMeta(1)] })
+  await h.load([monthlyRow(1), split])
+  assert.equal(checked(), false)
+  h.render({ metadata: [monthlyMeta(1), monthlyMeta(2)] })
+  await h.load([monthlyRow(1), split])
+  assert.equal(checked(), true)
+  h.render({ reviewMonth: '2026-10' })
+  await flush(h)
+  await h.load([monthlyRow(2, { month: '2026-10' }), split])
+  assert.equal(checked(), false)
+  assert.equal(h.saves.length, 0)
+  h.unmount()
+})
+
+test('saved split days remain visible under Payable without opening the popup or loading salary', async () => {
+  const h = monthly([monthlyMeta(1), monthlyMeta(2)])
+  await h.load([monthlyRow(1, { sourceType: 'MonthlySplit', splitPayableDays: [10, 11.5, 8.5] }), monthlyRow(2)])
+  assert.match(h.cellText(1, 'payableDays'), /10 \+ 11.5 \+ 8.5\s*=\s*30/)
+  assert.doesNotMatch(h.cellText(1, 'presentDays'), /10 \+/)
+  assert.doesNotMatch(h.cellText(2, 'payableDays'), /\+/)
+  assert.equal(h.previews.length, 0)
+  h.unmount()
+})
+
+test('split fills only a missing location state and keeps both day inputs through a failed save and retry', async () => {
+  const oldWindow = globalThis.window
+  globalThis.window = { setTimeout: fn => { fn() }, clearTimeout() {} }
+  const updates = [], previews = []
+  const locations = [{ id: 10, name: 'Site A', state: '  ' }, { id: 20, name: 'Site B', state: 'Delhi' }]
+  const rows = [{ workLocationId: 10, payableDays: 10 }, { workLocationId: 20, payableDays: 11 }]
+  const modal = mount(compile('../src/components/MonthlyLocationSplitModal.tsx'),
+    { clientId: 7, employee: monthlyRow(1), payrollDays: 30, canSetState: false },
+    { '../services/monthlyLocationSplitService': () => ({
+      getMonthlySplit: async () => ({ ok: true, data: { version: 'v1', locations, rows } }),
+      previewMonthlySplit: async request => { previews.push(request); return { ok: true, data: { monthlySplit: request.rows } } },
+    }), '../services/settingsService': () => ({
+      getDropdownsResult: async () => ({ ok: true, data: [{ type: 'State', value: 'Gujarat', isActive: true, clientId: 0 },
+        { type: 'State', value: 'Hidden', isActive: true, clientId: 9 }] }),
+      fillWorkLocationState: async (...args) => { updates.push(args); return updates.length === 1
+        ? { ok: false, error: 'Try again' } : { ok: true, data: { id: 10, state: 'Gujarat' } } },
+    }) })
+  try {
+    await flush(modal)
+    const picker = () => modal.one(p => p.ariaLabel === 'State for Site A')
+    const save = () => modal.one(p => p['aria-label'] === 'Save state for Site A')
+    assert.equal(picker(), undefined)
+    assert.match(modal.text(), /State missing.*Delhi/)
+    modal.render({ canSetState: true }); await flush(modal)
+    assert.deepEqual(picker().options.map(option => option.value), ['Delhi', 'Gujarat'])
+    assert.equal(modal.one(p => p.ariaLabel === 'State for Site B'), undefined)
+    picker().onChange('Gujarat'); modal.render()
+    assert.equal(updates.length, 0)
+    save().onClick(); await flush(modal)
+    assert.match(modal.text(), /Try again/)
+    assert.equal(previews.length, 0)
+    save().onClick(); await flush(modal)
+    assert.deepEqual(updates, [[7, 10, 'Gujarat'], [7, 10, 'Gujarat']])
+    assert.equal(picker(), undefined)
+    assert.match(modal.text(), /Gujarat.*Delhi/)
+    assert.deepEqual(previews.map(request => request.rows), [rows])
+    assert.equal(modal.one(p => p.children === 'Save split').disabled, false)
+  } finally { modal.unmount(); globalThis.window = oldWindow }
+})
+
+test('monthly split defaults only the first unsaved row to the employee’s active location', async () => {
+  const oldWindow = globalThis.window
+  globalThis.window = { setTimeout: () => 1, clearTimeout() {} }
+  const locations = [1, 2, 3].map(id => ({ id, name: 'Site ' + id, state: 'S' + id }))
+  const saved = [{ workLocationId: 1, payableDays: 12 }, { workLocationId: 3, payableDays: 18 }]
+  try {
+    for (const [workLocationId, rows, expected] of [[2, [], [2, 0]], [9, [], [0, 0]], [2, saved, [1, 3]]]) {
+      const modal = mount(compile('../src/components/MonthlyLocationSplitModal.tsx'),
+        { clientId: 7, employee: monthlyRow(1, { workLocationId }), payrollDays: 30 },
+        { '../services/monthlyLocationSplitService': () => ({
+          getMonthlySplit: async () => ({ ok: true, data: { version: 'v1', locations, rows } }),
+        }) })
+      try {
+        await flush(modal)
+        assert.deepEqual([1, 2].map(i => modal.one(p => p.ariaLabel === 'Work location ' + i).value), expected)
+        assert.deepEqual([1, 2].map(i => modal.one(p => p['aria-label'] === 'Payable days ' + i).value), rows.length ? ['12', '18'] : ['', ''])
+      } finally { modal.unmount() }
+    }
+  } finally { globalThis.window = oldWindow }
+})
+
+test('monthly split requires distinct locations and an up-to-date preview before posting only monthly days', async () => {
+  const oldWindow = globalThis.window
+  globalThis.window = { setTimeout: fn => { fn() }, clearTimeout() {} }
+  const previews = [], saves = [], saved = []
+  const locations = [1, 2, 3].map(id => ({ id, name: 'Site ' + id, state: 'S' + id }))
+  const modal = mount(compile('../src/components/MonthlyLocationSplitModal.tsx'),
+    { clientId: 7, employee: monthlyRow(1), payrollDays: 30, allowBeforeJoiningDate: false, onSaved: days => saved.push(days) },
+    { '../services/monthlyLocationSplitService': () => ({
+      getMonthlySplit: async () => ({ ok: true, data: { version: 'v1', locations, rows: [] } }),
+      previewMonthlySplit: (request, signal) => { const pending = deferred(); previews.push({ ...pending, request, signal }); return pending.promise },
+      saveMonthlySplit: async request => { saves.push(request); return { ok: true, data: { saved: true } } },
+    }) })
+  try {
+    await flush(modal)
+    const choose = (index, value) => { modal.one(p => p.ariaLabel === 'Work location ' + index).onChange(value); modal.render() }
+    const days = (index, value) => { modal.one(p => p['aria-label'] === 'Payable days ' + index).onChange({ target: { value } }); modal.render() }
+    const save = () => modal.one(p => p.children === 'Save split')
+    choose(1, '1'); choose(2, '1'); days(1, '15'); days(2, '16')
+    assert.match(modal.text(), /different location/)
+    choose(2, '2')
+    assert.match(modal.text(), /cannot exceed 30/)
+    days(2, '14.501')
+    assert.equal(previews.length, 0)
+    days(2, '14.5'); days(1, '12')
+    assert.equal(previews[0].signal.aborted, true)
+    assert.equal(save().disabled, true)
+    const latest = previews.at(-1)
+    latest.resolve({ ok: true, data: { monthlySplit: latest.request.rows.map(row => ({ ...row,
+      hardshipRate: 10, hardshipAmount: 2100, pt: 100, employeeLwf: 15, employerLwf: 30 })) } })
+    await flush(modal)
+    assert.match(modal.text(), /10%.*2,100.*100.*15.*30/)
+    assert.equal(save().disabled, false)
+    save().onClick(); await flush(modal)
+    assert.deepEqual(saved, [26.5])
+    assert.deepEqual(saves, [{ clientId: 7, month: '2026-09', employeeId: 1, version: 'v1', payrollDays: 30, allowBeforeJoiningDate: false,
+      rows: [{ workLocationId: 1, payableDays: 12 }, { workLocationId: 2, payableDays: 14.5 }] }])
+  } finally { modal.unmount(); globalThis.window = oldWindow }
+})
+
 test('monthly day edits save explicit zero and balanced LOP through the existing monthly endpoint only', async () => {
   const h = monthly(); await h.load()
   for (const field of ['presentDays', 'payableDays']) { h.day(1, field).props.onChange({ target: { value: '0' } }); h.render() }

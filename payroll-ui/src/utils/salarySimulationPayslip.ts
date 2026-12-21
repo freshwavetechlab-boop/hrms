@@ -61,7 +61,8 @@ export function simulationPayslipPreview(context: SimulationPayslipContext): { m
     employeeCode: result.mode === 'Template' ? context.employeeCode || result.employeeCode || 'EMPLOYEE-001' : result.employeeCode || context.employeeCode || '',
     employeeName: result.mode === 'Template' ? context.employeeName || result.employeeName || result.employee || 'Template scenario' : result.employeeName || context.employeeName || result.employee || 'Template scenario',
     month, templateName: template.name,
-    location: result.locations?.length ? [...new Set(result.locations.map(item => item.workLocationName || `Location #${item.workLocationId}`))].join(' / ') : result.workLocationName || (result.mode === 'Template' ? 'Template scenario' : 'Not supplied'),
+    location: result.monthlySplit?.length ? result.monthlySplit.map(line => line.name || `Location #${line.workLocationId}`).join(' / ')
+      : result.locations?.length ? [...new Set(result.locations.map(item => item.workLocationName || `Location #${item.workLocationId}`))].join(' / ') : result.workLocationName || (result.mode === 'Template' ? 'Template scenario' : 'Not supplied'),
     payrollDays: input('PAYROLL_DAYS'), presentDays: input('PRESENT_DAYS'), payableDays: input('PAYABLE_DAYS'),
     earnings: configured.filter(line => ['Earning', 'Reimbursement'].includes(line.category)),
     deductions: configured.filter(line => line.category === 'Deduction'), benefits: configured.filter(line => line.category === 'Benefit'),
