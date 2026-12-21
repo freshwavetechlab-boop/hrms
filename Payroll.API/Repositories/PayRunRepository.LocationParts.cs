@@ -255,7 +255,7 @@ public sealed partial class PayRunRepository
                 item.Item.Trace.SingleOrDefault(line=>line.Code==item.Line.Component.Code)?.UnroundedEarned) { NamedOperands=item.Item.Part.NamedInputs,
                     LocationOperands=period.ManagedRules?item.Item.Part.LocationOperands:null,LocationRulesRevision=period.ManagedRules?period.LocationRulesRevision:null }).ToArray();
             var earnedTotal=parts.Sum(part=>part.Earned);
-            var monthlyEquivalent=period.ManagedRules?(payableDays>0?decimal.Round(earnedTotal*payrollDays/payableDays,2):earnedTotal):referenceLine?.Monthly??0;
+            var monthlyEquivalent=period.ManagedRules?(payableDays>0?decimal.Round(earnedTotal*payrollDays/payableDays,grossBasis.Precision):earnedTotal):referenceLine?.Monthly??0;
             results[group.Key]=new(first with{ProRata=false},monthlyEquivalent,EarnedOverride:earnedTotal,LocationParts:parts);
         }
         var values=reference.Part.NamedInputs is null?new Dictionary<string,decimal>(StringComparer.OrdinalIgnoreCase):new Dictionary<string,decimal>(reference.Part.NamedInputs.Values,StringComparer.OrdinalIgnoreCase);
@@ -368,8 +368,8 @@ public sealed partial class PayRunRepository
                 "Manual / Variable"=>0,
                 _=>throw new InvalidOperationException($"{component.Code}: this calculation type needs an explicit reviewed monthly location-allocation rule.")
             });
-            var monthlyAmount=Math.Max(0,decimal.Round(raw,2));
-            var earned=managedPf is not null?monthlyAmount:component.ProRata?decimal.Round(monthlyAmount*payableDays/payrollDays,2):monthlyAmount;
+            var monthlyAmount=Math.Max(0,decimal.Round(raw,grossBasis.Precision));
+            var earned=managedPf is not null?monthlyAmount:component.ProRata?decimal.Round(monthlyAmount*payableDays/payrollDays,grossBasis.Precision):monthlyAmount;
             var parts=entry.Select(item=>new PayrollLocationComponentPart(item.Item.Part.PartKey,item.Item.Part.AssignmentId,item.Item.Part.WorkLocationId,
                 item.Item.Part.SalaryStructureId,item.Item.Part.PayrollDays,item.Item.Part.PresentDays,item.Item.Part.PayableDays,"Monthly",component.Formula,item.Line.Monthly,0) { NamedOperands=item.Item.Part.NamedInputs,
                     LocationOperands=period.ManagedRules?item.Item.Part.LocationOperands:null,LocationRulesRevision=period.ManagedRules?period.LocationRulesRevision:null }).ToArray();

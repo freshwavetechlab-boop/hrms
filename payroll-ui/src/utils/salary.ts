@@ -55,7 +55,7 @@ function slabValue(source: string, baseAmount: number) {
 const grossNeeded = 'Calculating final gross earnings.'
 
 export function calculateSalaryDetails(ctc: number, components: Component[], salaryStructure?: Structure, overrides: Record<string, string | number> = {}, context: SalaryCalculationContext = {}): SalaryCalculationRow[] {
-  const calculate = (gross?: number) => salaryAtGross(ctc, components, salaryStructure, overrides, context, gross)
+  const calculate = (gross?: number, precision = 2) => salaryAtGross(ctc, components, salaryStructure, overrides, context, gross, precision)
   const initial = calculate()
   if (!initial.some(row => row.error === grossNeeded)) return initial
 
@@ -64,11 +64,11 @@ export function calculateSalaryDetails(ctc: number, components: Component[], sal
     const final = calculate(independentGross)
     if (roundPayroll(calculateSalaryTotals(final, 'earned').gross) === independentGross) return final
   }
-  const reconcile = (start: number) => {
+  const reconcile = (start: number, precision = 2) => {
     let guess = start
     for (let attempt = 0; attempt < 128; attempt++) {
-      const rows = calculate(guess)
-      const gross = roundPayroll(calculateSalaryTotals(rows, 'earned').gross)
+      const rows = calculate(guess, precision)
+      const gross = roundPayroll(calculateSalaryTotals(rows, 'earned').gross, precision)
       if (!Number.isFinite(gross)) return { rows, gross }
       if (gross === guess) return { rows, gross }
       guess = gross
@@ -79,10 +79,19 @@ export function calculateSalaryDetails(ctc: number, components: Component[], sal
   const upper = lower && reconcile(Math.max(100000, lower.gross * 2 + 1))
   if (upper && !Number.isFinite(upper.gross)) return upper.rows
   if (lower && upper && lower.gross === upper.gross) return lower.rows
+  if (lower && upper) {
+    const low = reconcile(lower.gross, 6), high = reconcile(upper.gross, 6)
+    const min = Math.min(lower.gross, upper.gross), max = Math.max(lower.gross, upper.gross)
+    const target = low && roundPayroll(low.gross)
+    if (target !== undefined && high && target >= min && target <= max && target === roundPayroll(high.gross)) {
+      const final = reconcile(target)
+      if (final && final.gross >= min && final.gross <= max) return final.rows
+    }
+  }
   return initial.map(row => row.error === grossNeeded ? { ...row, error: 'GROSS depends on its own earnings. Define an independent earnings amount or salary target.' } : row)
 }
 
-function salaryAtGross(ctc: number, components: Component[], salaryStructure: Structure | undefined, overrides: Record<string, string | number>, context: SalaryCalculationContext, gross?: number): SalaryCalculationRow[] {
+function salaryAtGross(ctc: number, components: Component[], salaryStructure: Structure | undefined, overrides: Record<string, string | number>, context: SalaryCalculationContext, gross?: number, precision = 2): SalaryCalculationRow[] {
   const monthlyCtc = roundPayroll(ctc / 12)
   const values: Record<string, string> = {}
   const earnedValues: Record<string, string> = {}
@@ -173,11 +182,11 @@ function salaryAtGross(ctc: number, components: Component[], salaryStructure: St
       monthly = amount || (hasFormulaSyntax(source) ? evaluate(source, byCode) : 0)
     }
     if (calcType !== 'Daily Rate' && canOverrideSalaryComponent(component) && overrides[String(component.id)] !== undefined) monthly = numberFrom(overrides[String(component.id)])
-    monthly = Math.max(0, roundPayroll(monthly))
+    monthly = Math.max(0, roundPayroll(monthly, precision))
     } catch (exception) { error = exception instanceof Error ? exception.message : 'Invalid salary calculation.'; monthly = Number.NaN }
     const proRataText = (line.proRataOverride || '').toLowerCase()
     const proRata = calcType === 'Daily Rate' ? false : proRataText === 'true' || proRataText === 'yes' ? true : proRataText === 'false' || proRataText === 'no' ? false : component.proRata
-    const earned = error ? Number.NaN : dailyRate !== undefined ? roundPayroll(dailyRate * payableDays) : proRata ? roundPayroll(monthly * payableDays / payrollDays) : monthly
+    const earned = error ? Number.NaN : dailyRate !== undefined ? roundPayroll(dailyRate * payableDays, precision) : proRata ? roundPayroll(monthly * payableDays / payrollDays, precision) : monthly
     values[component.id] = String(monthly)
     earnedValues[component.id] = String(earned)
     const operands = calcType === 'Formula' ? (source.toUpperCase().match(/\b[A-Z_][A-Z0-9_]*\b/g) ?? [])

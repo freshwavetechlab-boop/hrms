@@ -211,3 +211,18 @@ test('GROSS uses payable earnings, including a gross-percentage earning, without
   Object.assign(components[2], { calculationType: 'Formula', value: 'GROSS-BASIC', proRata: false })
   assert.ok(calculateSalaryDetails(0, components, template).some(row => row.error?.includes('independent')))
 })
+
+test('gross-based Basic reconciles percentage allowances to payslip precision', () => {
+  const components = [['BASIC', 'GROSS*50%'], ['HRA', 'BASIC*0.4'], ['MED_ALLOW', '1250'],
+    ['OTHER_ALLOW', '0'], ['STAT_BONUS', 'BASIC*8.33%'], ['TEL_ALLOW', 'IF(BASIC>21000,2000,1000)']]
+    .map(([code, value]) => ({ id: code, code, value, category: 'Earning', calculationType: 'Formula', active: true }))
+  const template = { lines: components.map(component => ({ componentId: component.id })) }
+  for (const [other, gross, basic] of [[0, 8709.11, 4354.56], [12251, 60000, 30000]]) {
+    const rows = calculateSalaryDetails(62200 * 12, components, template, { OTHER_ALLOW: other })
+    assert.ok(rows.every(row => !row.error), rows.find(row => row.error)?.error)
+    assert.equal(rows[0].earned, basic)
+    assert.equal(Math.round(calculateSalaryTotals(rows, 'earned').gross * 100), gross * 100)
+  }
+  const branching = [{ ...components[0], value: 'IF(GROSS<100,99.99,100)' }]
+  assert.match(calculateSalaryDetails(0, branching, { lines: [template.lines[0]] })[0].error, /independent/)
+})

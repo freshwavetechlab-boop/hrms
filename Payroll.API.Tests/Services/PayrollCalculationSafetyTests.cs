@@ -50,6 +50,21 @@ public class PayrollCalculationSafetyTests
     }
 
     [Fact]
+    public void RegularRunResolvesGrossRoundingWithAnEmployeeAllowanceInput()
+    {
+        object[] components = [Component("1", "BASIC", "GROSS * 50%"), Component("2", "HRA", "BASIC * 0.40"),
+            Component("3", "STAT_BONUS", "BASIC * 8.33%"), Component("4", "MED_ALLOW", "1250"),
+            Component("5", "TEL_ALLOW", "IF(BASIC>21000,2000,1000)"), Component("6", "OTHER_ALLOW", "0"),
+            Component("7", "FEE", "GROSS * 1%", category: "Deduction")];
+        var row = Calculate(components, days: 31, payrollDays: 31, annualCtc: 62200m * 12,
+            salaryInputTemplateId: "1", overrides: new() { ["6"] = 12251m });
+        Assert.Equal(60000m, row.GrossPay);
+        Assert.Equal(30000m, Amount(row, "BASIC"));
+        Assert.Equal(2499m, Amount(row, "STAT_BONUS"));
+        Assert.Equal(59400m, row.NetPay);
+    }
+
+    [Fact]
     public void IndependentSalaryTargetBalancesBasicAndOtherAllowanceWithOldAmountsOnFile()
     {
         object[] components = [Component("1", "BASIC", "GROSS * 50%"),

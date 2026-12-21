@@ -946,9 +946,10 @@ AND NOT EXISTS (
 
     private sealed class GrossNeededException : Exception { }
 
-    private sealed class GrossBasis(decimal? amount)
+    private sealed class GrossBasis(decimal? amount, int precision = 2)
     {
         public decimal? Amount { get; } = amount;
+        public int Precision { get; } = precision;
         public bool Deferred { get; set; }
         public decimal Required => Amount ?? throw new GrossNeededException();
     }
@@ -979,22 +980,32 @@ AND NOT EXISTS (
         catch (GrossNeededException) { }
 
         const string unresolved = "GROSS depends on its own earnings. Define an independent earnings amount or balance Other Allowance against an independently calculated salary target.";
-        decimal Reconcile(decimal guess)
+        decimal Reconcile(decimal guess, int precision = 2)
         {
             for (var attempt = 0; attempt < 128; attempt++)
             {
-                var next = earnings(Run(new GrossBasis(guess)));
+                var next = earnings(Run(new GrossBasis(guess, precision)));
                 if (next == guess) return guess;
                 guess = next;
             }
             throw new InvalidOperationException(unresolved);
         }
 
-        // Approach from both sides to reject a self-balancing or branching rule
-        // with different salaries, including differences introduced by paisa rounding.
         var low = Reconcile(0.01m);
         var high = Reconcile(Math.Max(100000m, low * 2 + 1));
-        if (high != low) throw new InvalidOperationException(unresolved);
+        if (high != low)
+        {
+            // Line-by-line currency rounding can produce several fixed points
+            // around one salary. Provisional sub-paisa calculations distinguish
+            // that case from two different targets. All posted lines still use paisa.
+            var lowerTarget = decimal.Round(Reconcile(low, 6), 2);
+            var upperTarget = decimal.Round(Reconcile(high, 6), 2);
+            var min = Math.Min(low, high);
+            var max = Math.Max(low, high);
+            if (lowerTarget != upperTarget || lowerTarget < min || lowerTarget > max) throw new InvalidOperationException(unresolved);
+            low = Reconcile(lowerTarget);
+            if (low < min || low > max) throw new InvalidOperationException(unresolved);
+        }
         return Run(new GrossBasis(low));
     }
 
@@ -1572,7 +1583,7 @@ AND NOT EXISTS (
             values["EARNINGS_BEFORE_THIS"] = earnedRows.Sum(row => row.Monthly);
             values["FIXED_EARNINGS_BEFORE_THIS"] = earnedRows.Where(row => row.Component.PayType == "Fixed Pay").Sum(row => row.Monthly);
             values["FIXED_EARNINGS"] = values["FIXED_EARNINGS_BEFORE_THIS"];
-            values["GROSS_EARNED"] = earnedRows.Sum(row => row.DailyRate is decimal rate ? decimal.Round(rate * payableDays, 2) : row.Component.ProRata && payrollDays > 0 ? decimal.Round(row.Monthly * payableDays / payrollDays, 2) : row.Monthly);
+            values["GROSS_EARNED"] = StructureGross(earnedRows, payrollDays, payableDays);
             var pfExcludedLine = excludePf && IsPfContribution(component);
             var runBonus = component.Id == statutoryBonusId;
             var excludedStatutoryLine = excludedStatutoryIds?.Contains(component.Id) == true;
@@ -1686,15 +1697,16 @@ AND NOT EXISTS (
                 effectiveComponent = effectiveComponent with { ProRata = false, CalculationType = "Fixed Amount", Formula = "0", Value = "0" };
             }
             var raw = monthly;
-            monthly = Math.Max(0, decimal.Round(monthly, 2));
+            monthly = Math.Max(0, decimal.Round(monthly, grossBasis.Precision));
             values[component.Id] = monthly;
             values[component.Code] = monthly;
             values[$"{component.Id}_MONTHLY"] = monthly;
             values[$"{component.Code}_MONTHLY"] = monthly;
-            var earned = dailyRate is decimal rateValue ? decimal.Round(rateValue * payableDays, 2) : effectiveComponent.ProRata && payrollDays > 0 ? decimal.Round(monthly * payableDays / payrollDays, 2) : monthly;
+            var earned = dailyRate is decimal rateValue ? decimal.Round(rateValue * payableDays, grossBasis.Precision) : effectiveComponent.ProRata && payrollDays > 0 ? decimal.Round(monthly * payableDays / payrollDays, grossBasis.Precision) : monthly;
             values[$"{component.Id}_EARNED"] = earned;
             values[$"{component.Code}_EARNED"] = earned;
             rows.Add(new CalculatedPayrollComponent(effectiveComponent, monthly, pfSnapshot, dailyRate,
+                EarnedOverride: grossBasis.Precision > 2 ? earned : null,
                 EsicCovered: policyEsic && !forceZero ? esicRule!.IsCovered(values) : null));
             if (trace is not null) trace.Add(CreateSimulationTrace(effectiveComponent, reviewedPtLine || reviewedSourceZero ? effectiveComponent.Formula : formula, raw, monthly, earned, dailyRate, payableDays, pfSnapshot is not null, !policyEsic && overrides?.ContainsKey(component.Id) == true, traceInputs!) with
             {

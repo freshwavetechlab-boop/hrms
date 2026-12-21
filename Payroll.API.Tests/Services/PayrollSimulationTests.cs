@@ -231,6 +231,41 @@ public class PayrollSimulationTests
         Assert.Equal(1650, result.Deductions);
     }
 
+    [Theory]
+    [InlineData(12251, 60000, 30000)]
+    [InlineData(0, 8709.11, 4354.56)]
+    public void GrossBasedBasicReconcilesRoundedAllowances(int other, decimal gross, decimal basic)
+    {
+        PayrollReviewComponent Line(string id, string code, string formula) =>
+            Wage() with { Id = id, Code = code, CalculationType = "Formula", Formula = formula };
+        var request = Request(Line("1", "BASIC", "GROSS*50%"), Line("2", "HRA", "BASIC*0.40"),
+            Line("3", "MED_ALLOW", "1250"), Line("4", "OTHER_ALLOW", "0"), Line("5", "STAT_BONUS", "BASIC*8.33%"),
+            Line("6", "TEL_ALLOW", "IF(BASIC>21000,2000,1000)"));
+        request.AnnualCtc = 62200 * 12;
+        request.PayableDays = request.PresentDays = request.PayrollDays = 31;
+        request.AmountOverrides["4"] = other;
+        request.PayPeriod = "2026-10";
+        var plain = PayRunRepository.SimulateTemplate(request);
+        request.LocationInputs = [new(1, 31, 31)];
+        var sites = new Dictionary<int, WorkLocation> { [1] = new() { Id = 1, ClientId = 11, Name = "Test site" } };
+        var location = PayRunRepository.SimulateManagedTemplate(request, new() { ClientId = 11 }, sites);
+        foreach (var result in new[] { plain, location })
+        {
+            Assert.True(result.Complete, string.Join(" | ", result.Issues.Select(i => i.Message)));
+            Assert.Equal(gross, result.Gross);
+            Assert.Equal(gross, result.Lines.Sum(l => l.Earned));
+            Assert.Equal(basic, result.Lines.Single(l => l.Code == "BASIC").Earned);
+            Assert.All(result.Lines, l => Assert.Equal(decimal.Round(l.Earned, 2), l.Earned));
+        }
+    }
+
+    [Fact]
+    public void DifferentGrossBracketsOnePaisaApartStillRequireAnIndependentTarget()
+    {
+        var request = Request(Wage() with { CalculationType = "Formula", Formula = "IF(GROSS<100,99.99,100)", ProRata = false });
+        Assert.Contains(PayRunRepository.SimulateTemplate(request).Issues, issue => issue.Message.Contains("independent"));
+    }
+
     [Fact]
     public void GrossPercentageEarningReconcilesAndSelfBalancingGrossIsRejected()
     {
