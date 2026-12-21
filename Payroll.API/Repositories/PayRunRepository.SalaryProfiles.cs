@@ -1,0 +1,242 @@
+using System.Text.Json;
+using Dapper;
+using MySqlConnector;
+using Payroll.API.Models;
+using Payroll.API.Services;
+
+namespace Payroll.API.Repositories;
+
+public partial class PayRunRepository
+{
+    internal sealed record ProfilePfRules(List<PfPolicyVersion> Policies, List<PfWageCeilingVersion> Ceilings);
+
+    internal sealed record SalaryProfileCycle(DateTime Start, DateTime End, List<EmployeeBasicPayInfotypeRow> Profiles,
+        string? SetupJson = null, PayrollAttendanceSnapshot? Attendance = null, Dictionary<DateOnly, decimal>? Recorded = null,
+        ProfilePfRules? PfRules = null);
+
+    private static async Task LoadProfileAttendanceAsync(MySqlConnection db, MySqlTransaction tx, List<PayRunSourceEmployee> employees)
+    {
+        var split = employees.Where(e => e.SalaryProfiles is { Profiles.Count: > 0 } cycle
+            && (cycle.Profiles.Count > 1 || cycle.Profiles[0].EffectiveFrom > cycle.Start || cycle.Profiles[0].EffectiveTo < cycle.End)).ToList();
+        if (split.Count == 0) return;
+        var days = (await db.QueryAsync<(int EmployeeId, DateTime Day, decimal Units)>(@"
+SELECT employee_id, attendance_date, payable_value FROM employee_daily_attendance
+WHERE client_id=@clientId AND employee_id IN @ids AND attendance_date BETWEEN @first AND @last",
+            new { clientId = employees[0].ClientId, ids = split.Select(e => e.Id).ToArray(),
+                first = split.Min(e => e.SalaryProfiles!.Start), last = split.Max(e => e.SalaryProfiles!.End) }, tx))
+            .ToLookup(d => d.EmployeeId);
+        ProfilePfRules? pf = null;
+        foreach (var employee in split)
+        {
+            var cycle = employee.SalaryProfiles!;
+            var recorded = days[employee.Id].Where(d => d.Day >= cycle.Start && d.Day <= cycle.End)
+                .ToDictionary(d => DateOnly.FromDateTime(d.Day), d => d.Units);
+            if (cycle.Profiles.Any(r => r.SalaryStructureId != employee.SalaryStructureId))
+                pf ??= await ReadProfilePfRulesAsync(db, tx, employee.ClientId);
+            employee.SalaryProfiles = cycle with { Recorded = recorded, PfRules = pf };
+        }
+    }
+
+    internal sealed record SalaryShare(EmployeeBasicPayInfotypeRow Profile, DateTime Start, DateTime End, decimal Weight);
+
+    // Daily payroll evidence identifies the rate on each paid day. A monthly-only
+    // total has no day attribution, so divide that one total by calendar coverage.
+    internal static List<SalaryShare> SalaryShares(SalaryProfileCycle cycle, PayrollAttendanceSnapshot? attendance, decimal payable)
+    {
+        var days = (cycle.End - cycle.Start).Days + 1;
+        var actual = attendance?.Days.Where(d => d.Date >= DateOnly.FromDateTime(cycle.Start)
+            && d.Date <= DateOnly.FromDateTime(cycle.End)).ToDictionary(d => d.Date, d => d.PayableValue) ?? cycle.Recorded;
+        var daily = payable > 0 && actual is not null && actual.Values.Sum() == payable;
+        var result = new List<SalaryShare>();
+        foreach (var row in cycle.Profiles.OrderBy(r => r.EffectiveFrom))
+        {
+            var start = row.EffectiveFrom > cycle.Start ? row.EffectiveFrom : cycle.Start;
+            var end = row.EffectiveTo is { } last && last < cycle.End ? last : cycle.End;
+            if (end < start) continue;
+            if (result.Count > 0 && start <= result[^1].End)
+                throw new InvalidOperationException($"Basic Pay profiles overlap on {start:dd MMM yyyy}. Edit the profile dates in Employee Master.");
+            var fraction = daily ? actual!.Where(d => d.Key >= DateOnly.FromDateTime(start) && d.Key <= DateOnly.FromDateTime(end))
+                .Sum(d => d.Value) / payable : ((end - start).Days + 1m) / days;
+            result.Add(new(row, start, end, fraction));
+        }
+        if (result.Count == 0) throw new InvalidOperationException("No Basic Pay profile covers this payroll cycle.");
+        if (result.Zip(result.Skip(1)).Any(p => p.First.End.AddDays(1) != p.Second.Start))
+            throw new InvalidOperationException("There is a gap between Basic Pay profiles. Check the start and end dates in Employee Master.");
+        // Monthly payable units already exclude days before joining or after departure.
+        // Don't deduct those days a second time for a partial cycle.
+        var covered = (result[^1].End - result[0].Start).Days + 1;
+        if (!daily && covered < days && payable > 0)
+        {
+            var denominator = Math.Max(covered, payable);
+            return result.Select(r => r with { Weight = ((r.End - r.Start).Days + 1m) / denominator }).ToList();
+        }
+        return result;
+    }
+
+    private static async Task<SalaryProfileCycle?> PreviewProfilesAsync(MySqlConnection db, MySqlTransaction tx,
+        PayrollSimulationRequest request, int employeeId, string setupJson)
+    {
+        var source = new PayRunSourceEmployee { Id = employeeId, ClientId = request.ClientId };
+        await LoadEmployeeBasicPayAsync(db, tx, [source], request.PayPeriod, true);
+        if (source.SalaryProfiles is not { } cycle) return null;
+        if (cycle.PfRules is null && cycle.Profiles.Any(r => r.SalaryStructureId != request.TemplateId))
+            cycle = cycle with { PfRules = await ReadProfilePfRulesAsync(db, tx, request.ClientId) };
+        return cycle with { SetupJson = setupJson };
+    }
+
+    private static SalaryProfileCycle OverrideProfileInputs(SalaryProfileCycle cycle, PayrollSimulationRequest request, PayrollSetupData setup)
+    {
+        var updated = new List<EmployeeBasicPayInfotypeRow>();
+        foreach (var row in cycle.Profiles)
+        {
+            if (request.Mode == "EmployeeTemplate" && request.TemplateId != row.SalaryStructureId)
+            {
+                updated.Add(row);
+                continue;
+            }
+            var amounts = ParseSalaryComponentMap(row.SalaryJson);
+            foreach (var (key, value) in request.AmountOverrides)
+            {
+                if (setup.Components.FirstOrDefault(c => c.Id == key) is { } component) amounts.Remove(component.Code);
+                amounts[key] = value;
+            }
+            updated.Add(new() { Id = row.Id, EmployeeId = row.EmployeeId, SalaryStructureId = row.SalaryStructureId,
+                EffectiveFrom = row.EffectiveFrom, EffectiveTo = row.EffectiveTo, AnnualCtc = request.AnnualCtc ?? row.AnnualCtc,
+                SalaryJson = JsonSerializer.Serialize(amounts), IsBulkSalaryInput = true, ActionType = row.ActionType });
+        }
+        return cycle with { Profiles = updated };
+    }
+
+    private static PayrollSetupData ProfilePreviewSetup(PayrollSetupData draft, SalaryProfileCycle? cycle)
+    {
+        if (cycle?.SetupJson is not { } json) return draft;
+        var saved = ReadPayrollSetup(json);
+        return draft with
+        {
+            Components = draft.Components.Concat(saved.Components).DistinctBy(c => c.Id).ToList(),
+            Structures = draft.Structures.Concat(saved.Structures).DistinctBy(s => s.Id).ToList()
+        };
+    }
+
+    private static async Task<ProfilePfRules> ReadProfilePfRulesAsync(MySqlConnection db, MySqlTransaction tx, int clientId) =>
+        new(await PfPolicyRepository.ReadVersionsAsync(db, tx, clientId), await PfPolicyRepository.ReadGlobalCeilingsAsync(db, tx));
+
+    private static PfPolicyPeriod? ProfilePfPeriod(PayRunSourceEmployee employee, SalaryShare share, PayrollSetupData setup)
+    {
+        var cycle = employee.SalaryProfiles!;
+        var id = share.Profile.SalaryStructureId;
+        if (employee.PfExcluded) return null;
+        if (id == employee.SalaryStructureId) return employee.PfPolicyPeriod;
+        if (cycle.PfRules is not { } rules || setup.Structures.FirstOrDefault(s => s.Active && s.Id == id) is not { } template)
+            return null;
+        var start = DateOnly.FromDateTime(share.Start);
+        var end = DateOnly.FromDateTime(share.End);
+        var versions = PfPolicyCalculator.ApplicableVersions(rules.Policies, id, start, end);
+        if (versions.Count == 0) versions = ApplicableGlobalPfVersions(setup, template, rules.Ceilings, start, end);
+        if (versions.Count == 0) return null;
+        var days = employee.PfPolicyPeriod?.Days;
+        if (versions.Count > 1 && days is not { Count: > 0 } && cycle.Recorded is { } recorded)
+            days = recorded.Select(d => new PfPolicyAttendanceDay(d.Key, d.Value, "Recorded")).ToList();
+        return new(DateOnly.FromDateTime(cycle.Start), DateOnly.FromDateTime(cycle.End), versions, days ?? []);
+    }
+
+    // Intersect salary changes with statutory changes, then cap each continuous
+    // PF rule once. Different templates can use different bases or rates.
+    private static PfComponentSnapshot CombineProfilePf(string templateId, PayrollComponent component, int divisor, decimal payable,
+        IEnumerable<(SalaryShare Share, PfPolicyPeriod Period, PfComponentSnapshot Snapshot)> contributions)
+    {
+        var windows = new List<(PfPolicyPeriod Period, PfPolicyVersion Version, PfContributionRule Rule,
+            DateOnly From, DateOnly To, decimal Paid, decimal WageUnits)>();
+        foreach (var (share, period, snapshot) in contributions)
+        for (var i = 0; i < snapshot.Segments.Count; i++)
+        {
+            var segment = snapshot.Segments[i];
+            var from = DateOnly.FromDateTime(share.Start);
+            var to = DateOnly.FromDateTime(share.End);
+            if (from < segment.From) from = segment.From;
+            if (to > segment.To) to = segment.To;
+            if (from > to) continue;
+            var version = period.Versions[i];
+            var rule = version.Contributions.Single(r => r.ComponentId == component.Id);
+            var paid = period.Versions.Count == 1 ? payable * share.Weight
+                : segment.Attendance.Count > 0 ? segment.Attendance.Where(d => d.Date >= from && d.Date <= to).Sum(d => d.PayableValue)
+                : segment.PayableDays * (to.DayNumber - from.DayNumber + 1) / segment.CalendarDays;
+            var units = segment.MonthlyBase * paid;
+            if (windows.Count > 0 && windows[^1] is var prev && prev.To.DayNumber + 1 == from.DayNumber
+                && prev.Version.Id == version.Id && prev.Version.BaseComponentCode == version.BaseComponentCode
+                && prev.Rule.RatePercent == rule.RatePercent && prev.Rule.MonthlyWageCeiling == rule.MonthlyWageCeiling
+                && prev.Version.CeilingBasis == version.CeilingBasis && prev.Version.EdliMonthlyWageCeiling == version.EdliMonthlyWageCeiling)
+                windows[^1] = (prev.Period, prev.Version, prev.Rule, prev.From, to, prev.Paid + paid, prev.WageUnits + units);
+            else windows.Add((period, version, rule, from, to, paid, units));
+        }
+        if (windows.Count == 0) throw new InvalidOperationException("PF dates do not cover this Basic Pay profile.");
+        var segments = windows.Select(w => PfPolicyCalculator.CalculateSegment(w.Period, w.Version, w.Rule, w.From, w.To,
+            w.Period.Days.Where(d => d.Date >= w.From && d.Date <= w.To).ToArray(), w.Paid > 0 ? w.WageUnits / w.Paid : 0, divisor, w.Paid)).ToList();
+        return PfPolicyCalculator.Summarize(windows[0].Period, templateId, component.Id, component.Code, component.StatutoryType, divisor, payable, segments);
+    }
+
+    private static List<CalculatedPayrollComponent> CalculateProfileSalary(PayRunSourceEmployee employee, PayrollSetupData setup,
+        string month, int divisor, decimal? present, decimal payable, List<PayrollSimulationLine>? trace, GrossBasis gross)
+    {
+        var cycle = employee.SalaryProfiles!;
+        var shares = SalaryShares(cycle, employee.AttendancePolicySnapshot ?? cycle.Attendance, payable);
+        var parts = new List<(SalaryShare Share, PfPolicyPeriod? Period, List<CalculatedPayrollComponent> Lines, List<PayrollSimulationLine> Trace)>();
+        foreach (var share in shares)
+        {
+            var profile = share.Profile;
+            var part = employee.HistoricalContextClone();
+            part.SalaryProfiles = null;
+            part.EffectiveSalaryHistoryId = profile.Id;
+            part.SalaryStructureId = profile.SalaryStructureId;
+            part.SalaryInputTemplateId = profile.SalaryStructureId;
+            part.PfPolicyPeriod = ProfilePfPeriod(employee, share, setup);
+            part.AnnualCtc = profile.AnnualCtc;
+            part.SalaryJson = profile.SalaryJson;
+            part.SalaryComponents = ParseSalaryComponentMap(profile.SalaryJson);
+            if (string.IsNullOrWhiteSpace(part.SalaryStructureId))
+                throw new InvalidOperationException($"Assign a salary template to the Basic Pay profile starting {profile.EffectiveFrom:dd MMM yyyy}.");
+            if (part.ManagedLocationContext is not null) part.LocationParts = null;
+            var detail = trace is null ? null : new List<PayrollSimulationLine>();
+            // A full-cycle equivalent uses the existing divisor, daily-rate, overtime and
+            // attendance rules. Only the fraction of that result earned here is retained.
+            var lines = CalculateConfiguredSalary(part, setup, month, divisor, present, payable, detail, gross);
+            parts.Add((share, part.PfPolicyPeriod, lines, detail ?? []));
+            if (part.ManagedLocationContext is not null) employee.LocationParts = part.LocationParts;
+        }
+        if (parts.Count == 1 && shares[0].Weight == 1)
+        {
+            trace?.AddRange(parts[0].Trace);
+            return parts[0].Lines;
+        }
+        var factor = payable / divisor;
+        decimal Round(decimal value) => decimal.Round(value, gross.Precision);
+        var groups = parts.SelectMany(p => p.Lines.Select(l => (p.Share, p.Period, Line: l, Trace: p.Trace.FirstOrDefault(t => t.Code == l.Component.Code))))
+            .GroupBy(x => x.Line.Component.Id).ToList();
+        var monthly = groups.ToDictionary(g => g.First().Line.Component.Code, g => g.Sum(x => x.Line.Monthly * x.Share.Weight), StringComparer.OrdinalIgnoreCase);
+        var results = new List<CalculatedPayrollComponent>();
+        foreach (var group in groups)
+        {
+            var last = group.Last();
+            var component = last.Line.Component;
+            var equivalent = Round(monthly[component.Code]);
+            var raw = group.Sum(item => (item.Line.EarnedOverride ?? (item.Line.DailyRate is decimal dailyRate
+                ? dailyRate * payable : item.Line.Component.ProRata ? item.Line.Monthly * factor : item.Line.Monthly)) * item.Share.Weight);
+            var earned = Round(raw);
+            var governed = group.Where(x => x.Line.PfPolicy is not null).ToList();
+            var pf = governed.Count == 0 ? null : CombineProfilePf(employee.SalaryStructureId, component, divisor, payable,
+                governed.Select(x => (x.Share, x.Period!, x.Line.PfPolicy!)));
+            if (pf is not null)
+            {
+                var manual = group.Where(x => x.Line.PfPolicy is null).Sum(x => x.Line.Monthly * x.Share.Weight);
+                raw = earned = equivalent = Round(pf.Contribution + manual);
+            }
+            results.Add(new(component with { ProRata = false }, equivalent, pf, EarnedOverride: earned,
+                EsicCovered: group.Any(x => x.Line.EsicCovered == true && x.Share.Weight > 0)));
+            if (trace is not null && last.Trace is { } line)
+                trace.Add(line with { Monthly = equivalent, Earned = earned, Raw = raw, ProRata = false, DailyRate = null,
+                    UnroundedEarned = raw, LocationParts = null,
+                    Substituted = string.Join(" + ", group.Select(x => $"{x.Share.Start:dd MMM}–{x.Share.End:dd MMM} ({x.Share.Weight:P2})")) });
+        }
+        return results;
+    }
+}

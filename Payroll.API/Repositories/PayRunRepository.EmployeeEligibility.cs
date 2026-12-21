@@ -18,8 +18,8 @@ public partial class PayRunRepository
             FROM employees e WHERE e.ClientId=@ClientId AND e.Id IN @Ids AND e.IsActive=TRUE AND {employment}
             """, new { request.ClientId, request.PayPeriod, Ids = candidateIds.ToArray() }, tx)).AsList();
         var currentCtc = await EmployeeRepository.ReadCurrentPayrollCtcAsync(db, tx, request.ClientId, candidates);
-        candidates.RemoveAll(employee => currentCtc[employee.Id] <= 0);
         await LoadEmployeeBasicPayAsync(db, tx, candidates, request.PayPeriod, applyTemplatePolicy: true);
-        return candidates.Where(employee => employee.AnnualCtc > 0).Select(employee => employee.Id).ToHashSet();
+        return candidates.Where(employee => employee.AnnualCtc > 0 && (currentCtc[employee.Id] > 0 || employee.SalaryProfiles is { Profiles.Count: > 0 }))
+            .Select(employee => employee.Id).ToHashSet();
     }
 }

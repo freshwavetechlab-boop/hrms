@@ -1,4 +1,10 @@
-export const firstSalaryRuleText = (...values: (string | undefined)[]) => values.find(value => !!value?.trim())?.trim() || ''
+export const firstSalaryRuleText = (...values: (string | number | undefined)[]) =>
+  values.map(value => String(value ?? '').trim()).find(Boolean) || ''
+
+type SalaryRule = { formula?: string; value?: string | number }
+export function salaryRuleExpression(line?: SalaryRule, component?: SalaryRule) {
+  return firstSalaryRuleText(line?.formula, line?.value, component?.formula, component?.value)
+}
 
 /** Match the payroll engine's calculation aliases while no native result is available. */
 export function salaryCalculationKind(value: string) {

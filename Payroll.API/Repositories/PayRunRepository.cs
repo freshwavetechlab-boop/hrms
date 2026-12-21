@@ -1270,6 +1270,8 @@ AND NOT EXISTS (
         if (grossBasis is null)
             return WithGrossEarnings(basis => CalculateConfiguredSalary(employee, setup, payPeriod, payrollDays,
                 presentDays, payableDays, trace, basis), rows => StructureGross(rows, payrollDays, payableDays), trace);
+        if (employee.SalaryProfiles is not null)
+            return CalculateProfileSalary(employee, setup, payPeriod, payrollDays, presentDays, payableDays, trace, grossBasis);
         if (OvertimeIssue(employee, setup, employee.Overtime) is { } overtimeIssue)
             throw new InvalidOperationException(overtimeIssue);
         ValidateTemplatePolicyLocations(employee);
@@ -1313,7 +1315,7 @@ AND NOT EXISTS (
                             && component.Active && component.Code == code
                             && ReviewedPeriodProfessionalTax.CanReviewSourceZero(component.Category, component.StatutoryType)) != 1)
                         throw new InvalidOperationException("A reviewed source-zero PF/ESIC component is missing, duplicated or changed in the effective template.");
-            ValidateRuntimePfMappings(setup.Components, structure, employee.PfPolicyPeriod);
+            employee.PfPolicyPeriod = BindRuntimePfMappings(setup.Components, structure, employee.PfPolicyPeriod);
             var birthday = BirthdayEligibility(employee.PayrollDateOfBirth, payPeriod);
             var overrides = new Dictionary<string, decimal>();
             // Legacy employee salary maps contain calculated values as well as overrides. Compare sequential full-month values, not earned-period values.
@@ -1399,9 +1401,9 @@ AND NOT EXISTS (
         return rows;
     }
 
-    private static void ValidateRuntimePfMappings(List<PayrollComponent> components, SalaryStructureSetup structure, PfPolicyPeriod? period)
+    private static PfPolicyPeriod? BindRuntimePfMappings(List<PayrollComponent> components, SalaryStructureSetup structure, PfPolicyPeriod? period)
     {
-        if (period is null) return;
+        if (period is null) return null;
         foreach (var version in period.Versions)
         {
             var basePriority = int.MinValue;
@@ -1424,6 +1426,22 @@ AND NOT EXISTS (
                     throw new InvalidOperationException("A published PF component mapping was removed, reclassified or reordered. Review the policy before payroll.");
             }
         }
+
+        // Global versions already carry the template caps. For client policies
+        // use a calculation-local copy so a preview cannot change a saved rule.
+        if (period.Versions.All(version => version.ClientId == 0)) return period;
+        PfContributionRule BindCap(PfContributionRule rule)
+        {
+            var line = structure.Lines.First(l => l.ComponentId == rule.ComponentId);
+            var component = components.First(c => c.Id == rule.ComponentId);
+            return ParsePfFormula(ComponentFormula(line, component)) is { } parsed
+                ? rule with { MonthlyWageCeiling = parsed.Cap, RoundToDigits = parsed.Digits }
+                : rule;
+        }
+        return period with { Versions = period.Versions.Select(version => version with
+        {
+            Contributions = version.Contributions.Select(BindCap).ToList()
+        }).ToList() };
     }
 
     public static List<PayrollReviewAmount> PreviewAdvisorTemplate(PayrollReviewSnapshot snapshot, int payrollDays, decimal payableDays)
@@ -1712,7 +1730,7 @@ AND NOT EXISTS (
             {
                 Source = pfExcludedLine ? EmployeePfCoverage.ExclusionSource : runBonus ? "Statutory Bonus is applied from Regular Run"
                     : excludedStatutoryLine ? EmployeeStatutorySelections.ExclusionSource : reviewedSourceZero ? "Reviewed source-bound PF/ESIC zero for this payroll month"
-                    : policyEsic ? SavedEsicPolicySource : hardshipSource ? hardship!.Source : reviewedPtLine ? "Reviewed source-bound period Professional Tax amount" : pfSnapshot is not null ? "Effective-dated PF policy (overrides formula)" : overrides?.ContainsKey(component.Id) == true ? "Employee / what-if amount override" : "Component / template default",
+                    : policyEsic ? SavedEsicPolicySource : hardshipSource ? hardship!.Source : reviewedPtLine ? "Reviewed source-bound period Professional Tax amount" : pfSnapshot is not null ? "Effective-dated PF policy" : overrides?.ContainsKey(component.Id) == true ? "Employee / what-if amount override" : "Component / template default",
                 // Observational trace only: retain the actual input to the earned currency-rounding stage.
                 NamedOperands = namedInputs,
                 UnroundedEarned = dailyRate is decimal tracedRate ? tracedRate * payableDays
@@ -3014,8 +3032,11 @@ LIMIT 1;", new { request.ClientId, GroupIds = groupIds }, transaction) ?? string
     private sealed record TaxProjectionSetting(bool Enabled, bool ProjectMonthlyTds, string TaxDeductionComponentCode);
     private sealed record TdsProjectionResult(decimal Amount, string ComponentCode, bool Calculated = false, ReviewedSourceTdsEvidence? ReviewedSource = null);
     private sealed record EmployeeSalaryTableRow(int EmployeeId, string ComponentId, decimal Amount);
-    private sealed class EmployeeBasicPayInfotypeRow
+    internal sealed class EmployeeBasicPayInfotypeRow
     {
+        public bool HasDatedProfiles { get; set; }
+        public DateTime EffectiveFrom { get; set; }
+        public DateTime? EffectiveTo { get; set; }
         public long Id { get; set; }
         public int EmployeeId { get; set; }
         public string SalaryStructureId { get; set; } = "";
@@ -3040,6 +3061,7 @@ LIMIT 1;", new { request.ClientId, GroupIds = groupIds }, transaction) ?? string
     private sealed record EmployeePaymentPayrollRow(int EmployeeId, string BankAccountNo, string IfscCode);
     private sealed class PayRunSourceEmployee : Employee
     {
+        [JsonIgnore] public SalaryProfileCycle? SalaryProfiles { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public PayrollOvertime? Overtime { get; set; }
         [JsonIgnore] public string PayrollSkillCategory => FirstText(PersonalDetails.SkillCategory, JsonValue(PersonalJson, "skillCategory"));
         [JsonIgnore] public string? DateOfBirth { get; set; }

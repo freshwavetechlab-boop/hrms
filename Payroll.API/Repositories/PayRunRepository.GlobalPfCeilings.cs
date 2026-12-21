@@ -9,7 +9,10 @@ public partial class PayRunRepository
 {
     // Only read a rate from a recognizable wage-times-rate formula. Conditional
     // legacy ceilings are normalized by the existing proven IF-to-MIN rewrite.
-    internal static (string WageBase, decimal Rate, int? Digits)? ReadGlobalPfFormula(string formula)
+    internal static (string WageBase, decimal Rate, int? Digits)? ReadGlobalPfFormula(string formula) =>
+        ParsePfFormula(formula) is { } rule ? (rule.WageBase, rule.Rate, rule.Digits) : null;
+
+    private static (string WageBase, decimal Rate, int? Digits, decimal? Cap)? ParsePfFormula(string formula)
     {
         if (string.IsNullOrWhiteSpace(formula)) return null;
         var expression = ExcelPayrollSetupRepository.NormalizeTransferCapFormula(PfFormulaWithoutLegacyFixedGuard(formula).Trim());
@@ -21,6 +24,34 @@ public partial class PayRunRepository
             digits = round.Groups["digits"].Success ? int.Parse(round.Groups["digits"].Value, CultureInfo.InvariantCulture) : 0;
         }
 
+        const string number = @"(?:\d+(?:\.\d+)?|\.\d+)";
+        // Also accept IF(wage > limit, limit, wage) * rate and the equivalent
+        // IF(wage > limit, fixed contribution, wage * rate). Reject unrelated IFs.
+        var conditional = Regex.Match(expression, $@"\AIF\((?<basis>[^,<>=]+)(?<op>[<>]=?)(?<limit>{number}),(?<yes>[^,]+),(?<no>[^,]+)\)(?<factor>\*{number}%?)?\z");
+        if (conditional.Success)
+        {
+            var greater = conditional.Groups["op"].Value.StartsWith('>');
+            var basis = conditional.Groups["basis"].Value;
+            var limit = conditional.Groups["limit"].Value;
+            var above = conditional.Groups[greater ? "yes" : "no"].Value;
+            var below = conditional.Groups[greater ? "no" : "yes"].Value;
+            var factor = conditional.Groups["factor"].Value;
+            if (factor.Length > 0 && above == limit && below == basis)
+                expression = $"MIN({basis},{limit}){factor}";
+            else if (factor.Length == 0 && decimal.TryParse(above, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var amount)
+                && decimal.TryParse(limit, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var threshold)
+                && below.StartsWith(basis + "*", StringComparison.Ordinal)
+                && Regex.IsMatch(below[(basis.Length + 1)..], $@"\A{number}%?\z")
+                && ParsePfFormulaProduct(below) is { } product
+                && threshold * (product.Rate / 100m) == amount)
+                return (product.WageBase, product.Rate, digits, threshold);
+            else return null;
+        }
+        return ParsePfFormulaProduct(expression) is { } rule ? (rule.WageBase, rule.Rate, digits, rule.Cap) : null;
+    }
+
+    private static (string WageBase, decimal Rate, decimal? Cap)? ParsePfFormulaProduct(string expression)
+    {
         const string number = @"(?:\d+(?:\.\d+)?|\.\d+)";
         var rate = Regex.Match(expression, $@"\A(?<base>.+)\*(?<rate>{number})(?<percent>%?)\z");
         if (!rate.Success) rate = Regex.Match(expression, $@"\A(?<rate>{number})(?<percent>%?)\*(?<base>.+)\z");
@@ -34,8 +65,15 @@ public partial class PayRunRepository
         if (value > 100) return null;
 
         var wage = rate.Groups["base"].Value;
-        var capped = Regex.Match(wage, $@"\AMIN\((?<base>.+),{number}\)\z");
-        if (capped.Success) wage = capped.Groups["base"].Value;
+        decimal? cap = null;
+        var capped = Regex.Match(wage, $@"\AMIN\((?<base>[^,]+),(?<cap>{number})\)\z");
+        if (!capped.Success) capped = Regex.Match(wage, $@"\AMIN\((?<cap>{number}),(?<base>[^,]+)\)\z");
+        if (capped.Success)
+        {
+            if (!decimal.TryParse(capped.Groups["cap"].Value, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var limit)) return null;
+            cap = limit;
+            wage = capped.Groups["base"].Value;
+        }
         var attendance = Regex.Match(wage, @"\*PAYABLE_DAYS/(PAYROLL_DAYS|TOTAL_DAYS|WORKING_DAYS)\z");
         if (attendance.Success) wage = wage[..attendance.Index];
         var grouped = wage.StartsWith('(') && wage.EndsWith(')');
@@ -43,7 +81,7 @@ public partial class PayRunRepository
         if (grouped) wage = wage[1..^1];
         if (!Regex.IsMatch(wage, @"\A[A-Z][A-Z0-9_]*(?:\+[A-Z][A-Z0-9_]*)*\z")) return null;
         var bases = wage.Split('+').Select(BaseComponentToken).Order(StringComparer.Ordinal).ToArray();
-        return bases.Distinct(StringComparer.Ordinal).Count() == bases.Length ? (string.Join('+', bases), value, digits) : null;
+        return bases.Distinct(StringComparer.Ordinal).Count() == bases.Length ? (string.Join('+', bases), value, cap) : null;
     }
 
     // The old RPCAU formula used Fixed as an exclusion proxy. For a mapped PF
@@ -59,7 +97,7 @@ public partial class PayRunRepository
     private static List<PfPolicyVersion> GlobalPfVersions(PayrollSetupData setup, SalaryStructureSetup structure,
         IReadOnlyList<PfWageCeilingVersion> ceilings, IReadOnlyDictionary<string, int>? reviewedZeros = null)
     {
-        var mappings = new List<(PayrollComponent Component, decimal Rate, int? Digits)>();
+        var mappings = new List<(PayrollComponent Component, decimal Rate, int? Digits, decimal? Cap)>();
         string? wageBase = null;
         foreach (var line in structure.Lines)
         {
@@ -69,25 +107,26 @@ public partial class PayRunRepository
             var formula = ComponentFormula(line, component);
             var method = NormalizeCalculationType(FirstText(line.CalculationType, component.CalculationType));
             if (method == "Manual / Variable" || (decimal.TryParse(formula, CultureInfo.InvariantCulture, out var amount) && amount == 0)) continue;
-            var parsed = ReadGlobalPfFormula(formula);
+            var parsed = ParsePfFormula(formula);
             if (parsed is { Rate: 0 }) continue;
             if (parsed is not { } rule || (wageBase is not null && rule.WageBase != wageBase))
-                throw new InvalidOperationException($"{component.Code}: template {structure.Id} needs a supported wage-times-rate formula and a shared PF wage base before applying the global ceiling.");
+                throw new InvalidOperationException($"{component.Code}: template {structure.Id} needs a supported wage-times-rate formula and a shared PF wage base for PF calculation.");
             wageBase = rule.WageBase;
-            mappings.Add((component, rule.Rate, rule.Digits));
+            mappings.Add((component, rule.Rate, rule.Digits, rule.Cap));
         }
         if (wageBase is null) return [];
         if (mappings.Count(mapping => mapping.Component.StatutoryType == "PF Employee") > 1)
-            throw new InvalidOperationException($"Template {structure.Id} has multiple employee PF lines. Review its PF components before applying the global ceiling.");
+            throw new InvalidOperationException($"Template {structure.Id} has multiple employee PF lines. Review its PF components before calculating PF.");
 
         return ceilings.Select(ceiling => new PfPolicyVersion
         {
             Id = ceiling.Id, VersionNumber = ceiling.VersionNumber, EffectiveFrom = ceiling.EffectiveFrom,
             SalaryStructureId = structure.Id, Status = "Published", BaseComponentCode = wageBase, CeilingBasis = "CalendarDays",
+            // The global threshold controls Include eligibility. Each contribution owns its formula cap.
             Contributions = mappings.Select(mapping => new PfContributionRule
             {
                 ComponentId = mapping.Component.Id, ComponentCode = mapping.Component.Code, StatutoryType = mapping.Component.StatutoryType,
-                RatePercent = mapping.Rate, MonthlyWageCeiling = ceiling.MonthlyWageCeiling, RoundToDigits = mapping.Digits
+                RatePercent = mapping.Rate, MonthlyWageCeiling = mapping.Cap, RoundToDigits = mapping.Digits
             }).ToList()
         }).ToList();
     }

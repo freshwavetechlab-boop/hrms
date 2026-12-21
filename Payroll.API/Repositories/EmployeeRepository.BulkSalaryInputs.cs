@@ -54,7 +54,7 @@ public partial class EmployeeRepository
     private static string MissingSalaryBasis(DateTime from, DateTime until) =>
         $"This date falls before the next saved salary record ({until.AddDays(1):yyyy-MM-dd}). No salary basis is effective for {from:yyyy-MM-dd} through {until:yyyy-MM-dd}.";
     private const string ProtectedGapPayroll = "Approved or paid payroll already covers this employee in the affected period. Review the employee’s payroll before changing this assignment.";
-    internal const string IsBulkSalaryInputSql = $@"(h.ActionType='{BulkSalaryAction}' OR EXISTS(
+    internal const string IsBulkSalaryInputSql = $@"(h.ActionType IN ('{BulkSalaryAction}','{ProfileAction}') OR EXISTS(
  SELECT 1 FROM employee_audit_trail a WHERE a.EmployeeId=h.EmployeeId AND a.InfotypeCode='0008'
  AND a.ActionType='{BulkSalaryAction}' AND a.EffectiveFrom=h.EffectiveFrom
  AND a.FieldName='Salary input version' AND a.NewValue=CAST(h.Id AS CHAR)))";
@@ -254,7 +254,7 @@ WHERE h.ClientId=@ClientId AND h.EmployeeId IN @Ids ORDER BY h.EffectiveFrom,h.I
     // The directory reports the salary effective today. The raw master can still supply earlier payrolls.
     private static async Task<Dictionary<int, ClosedSalaryHistoryRow>> CurrentDirectorySalaryAsync(MySqlConnection db, int? clientId, int? employeeId = null, MySqlTransaction? tx = null, int[]? employeeIds = null)
     {
-        var rows = await db.QueryAsync<ClosedSalaryHistoryRow>($@"SELECT h.EmployeeId,h.AnnualCtc,h.SalaryStructureId,CAST(h.SalaryJson AS CHAR) SalaryJson,
+        var rows = await db.QueryAsync<ClosedSalaryHistoryRow>($@"SELECT h.Id,h.ActionType,h.EffectiveFrom,h.EffectiveTo,h.EmployeeId,h.AnnualCtc,h.SalaryStructureId,CAST(h.SalaryJson AS CHAR) SalaryJson,
 {IsBulkSalaryInputSql} IsBulkSalaryInput
 FROM employee_it0008_basic_pay h JOIN employees e ON e.Id=h.EmployeeId AND e.ClientId=h.ClientId
 WHERE (@ClientId IS NULL OR h.ClientId=@ClientId) AND (@EmployeeId IS NULL OR h.EmployeeId=@EmployeeId)
@@ -293,6 +293,20 @@ AND NOT EXISTS (SELECT 1 FROM employee_it0008_basic_pay n WHERE n.EmployeeId=h.E
         var raw = await LoadEmployeeAsync(db, employee.Id, tx) ?? throw new InvalidOperationException("Employee not found.");
         var shown = CloneEmployee(raw);
         if (dated is not null) ApplyDirectorySalaryView(shown, dated);
+        if (dated?.ActionType == ProfileAction)
+        {
+            if (basicPayOnly)
+            {
+                if (employee.SalaryStructureId != shown.SalaryStructureId || employee.AnnualCtc != shown.AnnualCtc ||
+                    employee.SalaryComponents.Count != shown.SalaryComponents.Count ||
+                    employee.SalaryComponents.Any(pair => !shown.SalaryComponents.TryGetValue(pair.Key, out var value) || value != pair.Value))
+                    await WriteSalaryProfileAsync(db, tx, employee.Id, new(employee.ClientId, dated.Id, dated.EffectiveFrom,
+                        dated.EffectiveTo, employee.SalaryStructureId, employee.AnnualCtc, employee.SalaryComponents, changeReason), actor);
+                return true;
+            }
+            policy = null;
+            recurring = null;
+        }
         if (policy is not null) shown.SalaryStructureId = policy;
         if (recurring is not null)
         {

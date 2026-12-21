@@ -250,9 +250,9 @@ UNIQUE KEY UX_employee_tax_regime (employee_id, financial_year));");
     public async Task<IEnumerable<EmployeeInfotypeRecord>> GetInfotypesAsync(int employeeId, bool activeOnly = false)
     {
         await using var db = Connection(); await db.OpenAsync(); await EnsureEmployeeInfotypeTablesAsync(db);
-        var filter = activeOnly ? "AND t.Status='Active'" : "";
+        var filter = activeOnly ? "AND (t.Status='Active' OR t.ActionType='Salary Profile' OR t.EffectiveTo>=@today)" : "";
         var rows = await db.QueryAsync<EmployeeInfotypeRecord>(InfotypeHistorySql($"t.EmployeeId=@employeeId {filter}"),
-            new { employeeId, Action = RecurringSalaryAction });
+            new { employeeId, today = EmployeeEmploymentRules.Today, Action = RecurringSalaryAction });
         if (!activeOnly)
             rows = rows.Concat(await SalaryTemplateRevisionStore.ReadEmployeeHistoryAsync(db, employeeId));
         return WithCurrentBasicPay(rows, activeOnly).OrderByDescending(row => row.EffectiveFrom)
@@ -262,8 +262,8 @@ UNIQUE KEY UX_employee_tax_regime (employee_id, financial_year));");
     public async Task<IEnumerable<EmployeeInfotypeRecord>> GetActiveInfotypesAsync(int clientId)
     {
         await using var db = Connection(); await db.OpenAsync(); await EnsureEmployeeInfotypeTablesAsync(db);
-        var rows = await db.QueryAsync<EmployeeInfotypeRecord>(InfotypeHistorySql("t.ClientId=@clientId AND t.Status='Active' AND e.IsActive=TRUE"),
-            new { clientId, Action = RecurringSalaryAction });
+        var rows = await db.QueryAsync<EmployeeInfotypeRecord>(InfotypeHistorySql("t.ClientId=@clientId AND (t.Status='Active' OR t.ActionType='Salary Profile' OR t.EffectiveTo>=@today) AND e.IsActive=TRUE"),
+            new { clientId, today = EmployeeEmploymentRules.Today, Action = RecurringSalaryAction });
         return WithCurrentBasicPay(rows, activeOnly: true).OrderBy(row => row.EmployeeCode).ThenBy(row => row.InfotypeCode);
     }
 
@@ -279,11 +279,13 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
     {
         var today = EmployeeEmploymentRules.Today;
         var records = rows.ToList();
+        foreach (var row in records.Where(r => r.InfotypeCode == "0008" && r.Id > 0 && (r.ActionType == ProfileAction || r.EffectiveTo >= today && r.EffectiveFrom <= today && r.ActionType != "Closed Excel Salary" && r.ActionType != "Salary Template Revision")))
+            row.Status = row.EffectiveFrom > today ? "Scheduled" : row.EffectiveTo < today ? "Historical" : "Active";
         foreach (var group in records.Where(row => row.InfotypeCode == "0008" && row.Status == "Active")
             .GroupBy(row => (row.ClientId, row.EmployeeId)))
         {
-            // The recurring entry owns today's Basic Pay view. Dated rows still supply historical payroll.
-            var ordered = group.OrderByDescending(row => row.ActionType == RecurringSalaryAction)
+            // Explicit profiles own their dates even when an older recurring input exists.
+            var ordered = group.OrderByDescending(row => row.ActionType == ProfileAction).ThenByDescending(row => row.ActionType == RecurringSalaryAction)
                 .ThenByDescending(row => row.EffectiveFrom <= today && (row.EffectiveTo is null || row.EffectiveTo >= today))
                 .ThenByDescending(row => row.EffectiveFrom).ThenByDescending(row => row.CreatedAt).ThenByDescending(row => Math.Abs(row.Id));
             foreach (var row in ordered.Skip(1)) row.Status = "Historical";

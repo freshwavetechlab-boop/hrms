@@ -113,20 +113,24 @@ public class PfPolicyCalculatorTests
     [Theory]
     [InlineData("BASIC+DA*12%")]
     [InlineData("IF(BASIC>15000,15000*13%,BASIC*12%)")]
+    [InlineData("IF(BASIC>25000,3000,BASIC*PAYABLE_DAYS/PAYROLL_DAYS*12%)")]
+    [InlineData("IF(BASIC>25000,3500,BASIC*12%)")]
+    [InlineData("IF(BASIC>25000,BASIC,25000)*12%")]
     [InlineData("IF(SKILL_IS_FIXED,5,BASIC*12%)")]
     public void GlobalCeilingDoesNotGuessAnAmbiguousRate(string formula) =>
         Assert.Null(PayRunRepository.ReadGlobalPfFormula(formula));
 
     [Fact]
-    public void GlobalCeilingsReplaceOldFormulaCapsAndKeepEachTemplateRate()
+    public void TemplateCapsAndRatesSurviveAGlobalThresholdChange()
     {
         var ceilings = new PfWageCeilingVersion[] { new("g1", 1, Start, 15000), new("g2", 2, new(2026, 9, 17), 25000) };
-        var row = Build(30, null, globalCeilings: ceilings);
+        var row = Build(30, null, globalCeilings: ceilings,
+            employeeFormula: "MIN(BASIC * PAYABLE_DAYS / PAYROLL_DAYS,15000) * 12%", employerFormula: "MIN(BASIC,15000) * 13%");
         using var json = JsonDocument.Parse(row.DetailsJson);
         var lines = json.RootElement.EnumerateArray().ToDictionary(line => line.GetProperty("Id").GetString()!);
-        Assert.Equal(1823.18m, lines["PF"].GetProperty("amount").GetDecimal());
-        Assert.Equal(1975.12m, lines["EPF_ER"].GetProperty("amount").GetDecimal());
-        Assert.Equal(15193.2m, lines["PF"].GetProperty("pfPolicy").GetProperty("EpfWages").GetDecimal());
+        Assert.Equal(1800m, lines["PF"].GetProperty("amount").GetDecimal());
+        Assert.Equal(1950m, lines["EPF_ER"].GetProperty("amount").GetDecimal());
+        Assert.Equal(15000m, lines["PF"].GetProperty("pfPolicy").GetProperty("EpfWages").GetDecimal());
         Assert.Equal(0m, Build(0, null, globalCeilings: ceilings).StatutoryDeductions);
     }
 
@@ -150,7 +154,7 @@ public class PfPolicyCalculatorTests
     }
 
     [Fact]
-    public void OneTemplateCapsMembersAndZerosBothPfLinesWhenUncheckedInPayrollAndRevision()
+    public void GlobalPfDefaultsToActualWagesAndZerosBothLinesWhenUncheckedInPayrollAndRevision()
     {
         PfWageCeilingVersion[] ceilings = [new("g1", 1, Start, 25000)];
         var member = new JsonObject { ["skillCategory"] = "Fixed" };
@@ -162,12 +166,75 @@ public class PfPolicyCalculatorTests
         using var second = JsonDocument.Parse(excludedRun.DetailsJson);
         var memberLines = first.RootElement.EnumerateArray().ToDictionary(line => line.GetProperty("Id").GetString()!);
         var excludedLines = second.RootElement.EnumerateArray().ToDictionary(line => line.GetProperty("Id").GetString()!);
-        Assert.Equal(3000m, memberLines["PF"].GetProperty("amount").GetDecimal());
-        Assert.Equal(3250m, memberLines["EPF_ER"].GetProperty("amount").GetDecimal());
+        Assert.Equal(3840m, memberLines["PF"].GetProperty("amount").GetDecimal());
+        Assert.Equal(4160m, memberLines["EPF_ER"].GetProperty("amount").GetDecimal());
         Assert.Equal(0m, excludedLines["PF"].GetProperty("amount").GetDecimal());
         Assert.Equal(0m, excludedLines["EPF_ER"].GetProperty("amount").GetDecimal());
         Assert.Equal(memberLines["ESIC"].GetRawText(), excludedLines["ESIC"].GetRawText());
-        Assert.Equal(memberRun.NetPay + 3000m, excludedRun.NetPay);
+        Assert.Equal(memberRun.NetPay + 3840m, excludedRun.NetPay);
+    }
+
+    [Theory]
+    [InlineData(30, 3000)]
+    [InlineData(15, 1920)]
+    [InlineData(0, 0)]
+    public void CappedEmployeeAndUncappedEmployerUsePayableWages(int paid, int expected)
+    {
+        var run = Build(paid, null, globalCeilings: [new("g", 1, Start, 25000)], basic: 32000,
+            checkRevision: paid == 30, employeeFormula: "MIN(BASIC_EARNED,25000)*12%");
+        using var json = JsonDocument.Parse(run.DetailsJson);
+        var lines = json.RootElement.EnumerateArray().ToDictionary(line => line.GetProperty("Id").GetString()!);
+        Assert.Equal(expected, lines["PF"].GetProperty("amount").GetDecimal());
+        Assert.Equal(4160m * paid / 30, lines["EPF_ER"].GetProperty("amount").GetDecimal());
+    }
+
+    [Theory]
+    [InlineData(22411, 30, 2689.32)]
+    [InlineData(25000, 30, 3000)]
+    [InlineData(32000, 15, 1920)]
+    [InlineData(60000, 15, 3600)]
+    public void GlobalPfUsesEarnedWagesAtTheTemplateRate(int basic, int paid, decimal expected)
+    {
+        var run = Build(paid, null, globalCeilings: [new("g2", 2, Start, 25000)], personalJson: """{"pfApplicable":true}""", basic: basic);
+        using var json = JsonDocument.Parse(run.DetailsJson);
+        var pf = json.RootElement.EnumerateArray().Single(line => line.GetProperty("Id").GetString() == "PF");
+        Assert.Equal(expected, pf.GetProperty("amount").GetDecimal());
+        Assert.Equal(basic * (decimal)paid / 30, pf.GetProperty("pfPolicy").GetProperty("EpfWages").GetDecimal());
+    }
+
+    [Fact]
+    public void UncappedFormulaUsesActualWagesAcrossThresholdChanges()
+    {
+        var run = Build(30, null, globalCeilings: [new("g1", 1, Start, 15000), new("g2", 2, Start.AddDays(16), 25000)], basic: 45000);
+        using var json = JsonDocument.Parse(run.DetailsJson);
+        var pf = json.RootElement.EnumerateArray().Single(line => line.GetProperty("Id").GetString() == "PF");
+        Assert.Equal(5400m, pf.GetProperty("amount").GetDecimal());
+        var client = Calculate(new(Start, End, [Version(2, Start, 25000)], []), monthlyBase: 45000m);
+        Assert.Equal(25000m, client.EpfWages);
+    }
+
+    [Theory]
+    [InlineData("ROUND(MIN(BASIC_MONTHLY,25000)*12%,0)", 3000)]
+    [InlineData("MIN(25000,BASIC)*12%", 3000)]
+    [InlineData("ROUND(IF(BASIC_MONTHLY>25000,25000,BASIC_MONTHLY)*12%,0)", 3000)]
+    [InlineData("IF(BASIC_MONTHLY>25000,3000,BASIC_MONTHLY*12%)", 3000)]
+    [InlineData("IF(BASIC<=25000,BASIC*12%,25000*12%)", 3000)]
+    [InlineData("ROUND(BASIC_MONTHLY*12%,0)", 5251)]
+    public void EachFormulaControlsItsOwnCapForGlobalAndPublishedPolicies(string employeeFormula, int expected)
+    {
+        var policy = Version(1, Start, 15000m, employer: true);
+        foreach (var published in new[] { false, true })
+        {
+            var row = Build(30, published ? new(Start, End, [policy], []) : null, basic: 43758,
+                globalCeilings: published ? null : [new("g", 1, Start, 25000)],
+                employeeFormula: employeeFormula, employerFormula: "ROUND(MIN(BASIC_MONTHLY,20000)*13%,0)");
+            using var json = JsonDocument.Parse(row.DetailsJson);
+            var lines = json.RootElement.EnumerateArray().ToDictionary(line => line.GetProperty("Id").GetString()!);
+            Assert.Equal(expected, lines["PF"].GetProperty("amount").GetDecimal());
+            Assert.Equal(2600m, lines["EPF_ER"].GetProperty("amount").GetDecimal());
+            Assert.Equal(expected == 3000 ? 25000m : 43758m, lines["PF"].GetProperty("pfPolicy").GetProperty("EpfWages").GetDecimal());
+        }
+        Assert.All(policy.Contributions, rule => Assert.Equal(15000m, rule.MonthlyWageCeiling));
     }
 
     [Theory]
@@ -250,7 +317,7 @@ public class PfPolicyCalculatorTests
     [Fact]
     public void PayrollKeepsCanonicalLinesSummariesAndUnmappedEsiEps()
     {
-        var legacy = Build(30, null);
+        var legacy = Build(30, null, employeeFormula: "MIN(BASIC * PAYABLE_DAYS / PAYROLL_DAYS,15000) * 12%", employerFormula: "MIN(BASIC,15000) * 13%");
         var policy = Build(30, new(Start, End, [Version(1, Start, 25000m, employer: true)], []));
         Assert.Equal(15414m, legacy.GrossPay); Assert.Equal(13498.40m, legacy.NetPay);
         Assert.Equal(15414m, policy.GrossPay); Assert.Equal(13448.72m, policy.NetPay);
@@ -287,7 +354,8 @@ public class PfPolicyCalculatorTests
     }
 
     private static PayRunEmployee Build(decimal paid, PfPolicyPeriod? period, bool removePf = false, bool reclassifyPf = false,
-        IReadOnlyList<PfWageCeilingVersion>? globalCeilings = null, string personalJson = "{}", int basic = 15414, bool checkRevision = false)
+        IReadOnlyList<PfWageCeilingVersion>? globalCeilings = null, string personalJson = "{}", int basic = 15414, bool checkRevision = false,
+        string employeeFormula = "BASIC * 12%", string employerFormula = "BASIC * 13%")
     {
         var repo = typeof(PayRunRepository); var sourceType = repo.GetNestedType("PayRunSourceEmployee", BindingFlags.NonPublic)!;
         var source = Activator.CreateInstance(sourceType)!;
@@ -298,8 +366,8 @@ public class PfPolicyCalculatorTests
         object Line(string id, string formula, string proRataOverride = "") => new { componentId = id, calculationType = "Formula", formula, proRataOverride };
         var components = new[] { Component("101", "BASIC", "Earning", "None", true, 10), Component("109", "PF", reclassifyPf ? "Benefit" : "Deduction", "PF Employee", true, 110), Component("110", "ESIC", "Deduction", "ESI Employee", false, 120), Component("201", "EPF_ER", "Benefit", "PF Employer", true, 210), Component("202", "EPS", "Benefit", "EPS", true, 220) };
         string PfFormula(string formula) => checkRevision ? $"IF(SKILL_IS_FIXED, 0, {formula})" : formula;
-        var lines = new List<object> { Line("101", basic.ToString(System.Globalization.CultureInfo.InvariantCulture)), Line("110", "BASIC * PAYABLE_DAYS / PAYROLL_DAYS * 0.75%"), Line("201", PfFormula("MIN(BASIC * PAYABLE_DAYS / PAYROLL_DAYS,15000) * 13%")), Line("202", "BASIC * PAYABLE_DAYS / PAYROLL_DAYS * 3.25%") };
-        if (!removePf) lines.Add(Line("109", PfFormula("MIN(BASIC * PAYABLE_DAYS / PAYROLL_DAYS,15000) * 12%"), "false"));
+        var lines = new List<object> { Line("101", basic.ToString(System.Globalization.CultureInfo.InvariantCulture)), Line("110", "BASIC * PAYABLE_DAYS / PAYROLL_DAYS * 0.75%"), Line("201", PfFormula(employerFormula)), Line("202", "BASIC * PAYABLE_DAYS / PAYROLL_DAYS * 3.25%") };
+        if (!removePf) lines.Add(Line("109", PfFormula(employeeFormula), "false"));
         var setup = JsonSerializer.Serialize(new { salaryComponents = components, salaryStructures = new[] { new { id = "1", clientId = "11", active = true, annualCtc = "214380", lines } } });
         const BindingFlags privateStatic = BindingFlags.NonPublic | BindingFlags.Static;
         var parsed = repo.GetMethod("ReadPayrollSetup", privateStatic)!.Invoke(null, [setup])!;
@@ -317,7 +385,7 @@ public class PfPolicyCalculatorTests
                 .Invoke(null, [source, parsed, new LocationSalaryRulesDocument { ClientId = 11 }, new Dictionary<int, WorkLocation>(), "2026-09", 30])!;
             Assert.Equal(run.GrossPay, revision.Gross);
             Assert.Equal(run.NetPay, revision.Net);
-            Assert.Equal(run.GrossPay + 1040m + (EmployeePfCoverage.IsExcluded(personalJson) ? 0 : 3250m), revision.Ctc);
+            Assert.Equal(run.GrossPay + 1040m + (EmployeePfCoverage.IsExcluded(personalJson) ? 0 : 4160m), revision.Ctc);
         }
         return run;
     }

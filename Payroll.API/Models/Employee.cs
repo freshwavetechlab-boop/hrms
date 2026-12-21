@@ -2,6 +2,8 @@ namespace Payroll.API.Models;
 
 public sealed record SetEmployeeActiveStatusRequest(int ClientId, bool? IsActive);
 public sealed record EmployeePfApplicabilityChange(bool? Applicable);
+public sealed record SalaryProfileRequest(int ClientId, long? Id, DateTime EffectiveFrom, DateTime? EffectiveTo,
+    string SalaryStructureId, decimal AnnualCtc, Dictionary<string, decimal> Inputs, string? ChangeReason);
 
 public class Employee
 {

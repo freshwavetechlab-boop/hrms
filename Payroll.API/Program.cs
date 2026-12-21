@@ -5218,6 +5218,15 @@ app.MapGet("/api/employees/{id:int}/delete-preview", async (EmployeeRepository r
 .WithName("GetEmployeeDeletePreview")
 .WithOpenApi();
 
+app.MapPost("/api/employees/{id:int}/salary-profiles", async (EmployeeRepository repository, int id, SalaryProfileRequest request, HttpContext context) =>
+{
+    if (!HasPermission(context, "employees.manage") || !CanAccessClient(context, request.ClientId)
+        || await repository.GetClientIdAsync(id) != request.ClientId) return Results.StatusCode(403);
+    try { return Results.Ok(new { id = await repository.SaveSalaryProfileAsync(id, request, CurrentUser(context).Email) }); }
+    catch (InvalidOperationException error) { return Results.BadRequest(new { error = error.Message }); }
+})
+.WithName("SaveSalaryProfile");
+
 app.MapGet("/api/employees/{id:int}/infotypes", async (EmployeeRepository repository, int id, bool activeOnly, HttpContext context) =>
 {
     var clientId = await repository.GetClientIdAsync(id);

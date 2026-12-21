@@ -1,0 +1,162 @@
+using System.Reflection;
+using System.Text.Json;
+using Payroll.API.Models;
+using Payroll.API.Repositories;
+using static Payroll.API.Repositories.PayRunRepository;
+
+namespace Payroll.API.Tests.Services;
+
+public sealed class SalaryProfileTests
+{
+    private static readonly DateTime Start = new(2026, 11, 1);
+    private static SalaryProfileCycle November() => new(Start, Start.AddDays(29), [
+        new() { Id = 1, EffectiveFrom = Start, EffectiveTo = Start.AddDays(9), AnnualCtc = 360000, SalaryStructureId = "Main" },
+        new() { Id = 2, EffectiveFrom = Start.AddDays(10), AnnualCtc = 540000, SalaryStructureId = "Main" }
+    ]);
+
+    private static PayrollSimulationRequest Scenario(SalaryProfileCycle profiles)
+    {
+        var basic = new PayrollReviewComponent("1", "BASIC", "Earning", "Regular Earning", "None",
+            "Formula", "MONTHLY_CTC", "MONTHLY_CTC", "", true, true, true, 1, "Fixed Pay");
+        var recovery = new PayrollReviewComponent("2", "RECOVERY", "Deduction", "Recovery", "None",
+            "Fixed Amount", "200", "200", "", false, true, true, 2, "Fixed Pay");
+        return new() { Mode = "Template", ClientId = 42, TemplateId = "Main", PayPeriod = "2026-11",
+            PayrollDays = 30, PresentDays = 30, PayableDays = 30, AnnualCtc = 540000, SalaryProfiles = profiles,
+            Snapshot = new("Template", 42, "", 0, [basic, recovery], [new("1"),new("2")]) };
+    }
+
+    [Theory]
+    [InlineData(30, 30, 40000)]
+    [InlineData(15, 30, 20000)]
+    [InlineData(26, 26, 40000)]
+    public void PreviewUsesBothRatesAndOnlyOneMonthlyRecovery(int paid, int divisor, int expected)
+    {
+        var request = Scenario(November());
+        request.PayrollDays = divisor;
+        request.PresentDays = request.PayableDays = paid;
+        var result = SimulateTemplate(request);
+        Assert.True(result.Complete, string.Join(" / ", result.Issues.Select(i => i.Message)));
+        Assert.Equal(expected, result.Gross);
+        Assert.Equal(200m, result.Deductions);
+        Assert.Equal(expected - 200, result.Net);
+    }
+
+    [Fact]
+    public void RecordedHalfDayReducesOnlyItsOwnSalaryProfile()
+    {
+        var days = Enumerable.Range(0,30).Select(i => new PayrollAttendanceDaySnapshot(DateOnly.FromDateTime(Start.AddDays(i)),
+            "P", i == 0 ? 0.5m : 1m, null, null, "", "", "", null, null)).ToList();
+        var cycle = November() with { Attendance = new(1, days[0].Date, days[^1].Date, "Daily", [], days) };
+        var request = Scenario(cycle);
+        request.PresentDays = request.PayableDays = 29.5m;
+        Assert.Equal(39500m, SimulateTemplate(request).Gross);
+    }
+
+    [Fact]
+    public void RegularRunUsesEachProfilesTemplateAndFixedInputs()
+    {
+        var cycle = November();
+        cycle.Profiles[0].SalaryStructureId = "Old";
+        cycle.Profiles[0].SalaryJson = """{"1":24000}""";
+        var type = typeof(PayRunRepository).GetNestedType("PayRunSourceEmployee", BindingFlags.NonPublic)!;
+        var source = (Employee)Activator.CreateInstance(type)!;
+        source.ClientId = 42; source.Id = 7; source.EmployeeCode = "TEST"; source.SalaryStructureId = "Main"; source.AnnualCtc = 540000;
+        type.GetProperty("SalaryProfiles")!.SetValue(source, cycle);
+        const string setup = """
+            {"salaryComponents":[{"id":"1","code":"BASIC","name":"Basic","category":"Earning","active":true,"proRata":true,
+                "calculationType":"Fixed Amount","statutoryType":"None","value":"0","priority":1,"payType":"Fixed Pay"}],
+             "salaryStructures":[{"id":"Old","clientId":"42","active":true,"lines":[{"componentId":"1","value":"0"}]},
+                {"id":"Main","clientId":"42","active":true,"lines":[{"componentId":"1","calculationType":"Formula","formula":"MONTHLY_CTC"}]}]}
+            """;
+        var row = (PayRunEmployee)typeof(PayRunRepository).GetMethod("BuildEmployee", BindingFlags.Static | BindingFlags.NonPublic)!
+            .Invoke(null, [0,source,setup,"2026-11",30,30m,30m,Array.Empty<PayrollAdjustment>(),0m,0m,-1m,false,"TDS"])!;
+        Assert.Equal(38000m, row.GrossPay);
+        Assert.Equal(row.GrossPay, row.NetPay);
+        using var details = JsonDocument.Parse(row.DetailsJson);
+        Assert.Single(details.RootElement.EnumerateArray(), line => line.GetProperty("Id").GetString() == "BASIC");
+    }
+
+    [Fact]
+    public void EntryDatesAreInclusiveAndInvalidLegacyRowsNeverContribute()
+    {
+        var cycle = November();
+        cycle.Profiles.Add(new() { EffectiveFrom = Start.AddDays(7), EffectiveTo = Start.AddDays(6) });
+        Assert.Equal(2, SalaryShares(cycle, null, 30).Count);
+        cycle.Profiles[0].EffectiveTo = Start.AddDays(10);
+        Assert.Throws<InvalidOperationException>(() => SalaryShares(cycle, null, 30));
+        cycle.Profiles[0].EffectiveTo = Start.AddDays(8);
+        Assert.Throws<InvalidOperationException>(() => SalaryShares(cycle, null, 30));
+    }
+
+    [Fact]
+    public void CutoffCycleIncludesPreviousMonthAndDoesNotDoubleProrateJoiners()
+    {
+        var cycle = November() with { Start = new(2026,10,26), End = new(2026,11,25) };
+        cycle.Profiles[0].EffectiveFrom = cycle.Start;
+        var shares = SalaryShares(cycle, null, 26);
+        Assert.Equal(16m / 31, shares[0].Weight);
+        Assert.Equal(15m / 31, shares[1].Weight);
+        cycle.Profiles.RemoveAt(0);
+        Assert.Equal(1m, Assert.Single(SalaryShares(cycle, null, 15)).Weight);
+    }
+
+    [Theory]
+    [InlineData("MIN(BASIC,25000)*12%", 3000)]
+    [InlineData("IF(BASIC>25000,3000,BASIC*12%)", 3000)]
+    [InlineData("BASIC*12%", 4000)]
+    public void TemplateCapIsAppliedOnceToCombinedWage(string formula, int expected)
+    {
+        var cycle = November();
+        cycle.Profiles[0].AnnualCtc = 120000;
+        var request = Scenario(cycle);
+        request.Snapshot!.Components.Add(new("3", "PF", "Deduction", "Statutory Deduction", "PF Employee",
+            "Formula", formula, formula, "", false, false, true, 3, "Fixed Pay"));
+        request.Snapshot.Lines.Add(new("3"));
+        var period = new PfPolicyPeriod(new(2026,11,1), new(2026,11,30), [new() {
+            ClientId = 42, SalaryStructureId = "Main", BaseComponentCode = "BASIC", CeilingBasis = "CalendarDays", EffectiveFrom = new(2026,1,1),
+            Contributions = [new() { ComponentId = "3", ComponentCode = "PF", StatutoryType = "PF Employee", RatePercent = 12, MonthlyWageCeiling = 15000 }]
+        }], []);
+        var result = SimulateTemplate(request, pfPeriod: period);
+        Assert.True(result.Complete, string.Join(" / ", result.Issues.Select(i => i.Message)));
+        Assert.Equal(expected, result.Lines.Single(line => line.Code == "PF").Earned);
+    }
+
+    [Fact]
+    public void TemplateChangeUsesEachTemplatesOwnPfRate()
+    {
+        var cycle = November();
+        cycle.Profiles[0].SalaryStructureId = "Old";
+        PfPolicyVersion Rule(string id, decimal rate) => new() {
+            Id = id, SalaryStructureId = id, Status = "Published", BaseComponentCode = "BASIC",
+            CeilingBasis = "CalendarDays", EffectiveFrom = new(2026,1,1),
+            Contributions = [new() { ComponentId = "3", ComponentCode = "PF", StatutoryType = "PF Employee", RatePercent = rate }]
+        };
+        var request = Scenario(cycle with {
+            PfRules = new([Rule("Old", 10)], []),
+            SetupJson = """
+                {"salaryStructures":[{"id":"Old","clientId":"42","active":true,"lines":[
+                 {"componentId":"1","calculationType":"Formula","formula":"MONTHLY_CTC"},
+                 {"componentId":"3","calculationType":"Formula","formula":"BASIC * 10%"}]}]}
+                """
+        });
+        request.Snapshot!.Components.Add(new("3", "PF", "Deduction", "Statutory Deduction", "PF Employee",
+            "Formula", "BASIC*12%", "BASIC*12%", "", false, false, true, 3, "Fixed Pay"));
+        request.Snapshot.Lines.Add(new("3"));
+        var result = SimulateTemplate(request, pfPeriod: new(new(2026,11,1), new(2026,11,30), [Rule("Main", 12)], []));
+        Assert.True(result.Complete, string.Join(" / ", result.Issues.Select(i => i.Message)));
+        Assert.Equal(40000m, result.Gross);
+        Assert.Equal(4600m, result.Lines.Single(line => line.Code == "PF").Earned);
+    }
+
+    [Fact]
+    public void AddingClosesOnlyTheOpenPredecessorAndEditingRejectsOverlaps()
+    {
+        var old = new EmployeeRepository.ClosedSalaryHistoryRow { Id = 1, EffectiveFrom = Start };
+        var request = new SalaryProfileRequest(42, null, Start.AddDays(10), null, "123", 540000, [], null);
+        Assert.Same(old, EmployeeRepository.ValidateSalaryProfile(request, [old]));
+        Assert.Throws<InvalidOperationException>(() => EmployeeRepository.ValidateSalaryProfile(request with { EffectiveTo = Start }, [old]));
+        Assert.Throws<InvalidOperationException>(() => EmployeeRepository.ValidateSalaryProfile(request with { EffectiveFrom = Start }, [old]));
+        Assert.Null(EmployeeRepository.ValidateSalaryProfile(request with { Id = 1 }, [old]));
+        Assert.Throws<InvalidOperationException>(() => EmployeeRepository.ValidateSalaryProfile(request with { Id = 2 }, [old]));
+    }
+}

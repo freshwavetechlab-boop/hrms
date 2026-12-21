@@ -111,7 +111,7 @@ public sealed partial class PayRunRepository
         if(employee.PfPolicyPeriod is not null && !period.ManagedRules)
             throw new InvalidOperationException("Published PF policy and location allocations need an explicit combined monthly policy review. Source-part formulas cannot bypass or multiply an existing published policy.");
         if (period.ManagedRules && employee.PfPolicyPeriod is not null)
-            ValidateRuntimePfMappings(setup.Components, setup.Structures.Single(s => s.Id == employee.SalaryStructureId && s.Active), employee.PfPolicyPeriod);
+            employee.PfPolicyPeriod = BindRuntimePfMappings(setup.Components, setup.Structures.Single(s => s.Id == employee.SalaryStructureId && s.Active), employee.PfPolicyPeriod);
         if(period.Parts.Any(part=>part is null||string.IsNullOrWhiteSpace(part.PartKey)||string.IsNullOrWhiteSpace(part.AssignmentId)
             ||part.WorkLocationId<=0||string.IsNullOrWhiteSpace(part.SalaryStructureId)||part.PayrollDays is <1 or >31
             ||part.PresentDays<0||part.PayableDays<0||part.PresentDays>part.PayrollDays||part.PayableDays>part.PayrollDays
@@ -344,7 +344,7 @@ public sealed partial class PayRunRepository
             if (policyMapped)
             {
                 var bases=new Dictionary<string,decimal>(values,StringComparer.OrdinalIgnoreCase);
-                foreach(var code in employee.PfPolicyPeriod!.Versions.Select(v=>v.BaseComponentCode).Distinct(StringComparer.OrdinalIgnoreCase))
+                foreach(var code in employee.PfPolicyPeriod!.Versions.SelectMany(v=>v.BaseComponentCode.Split('+')).Distinct(StringComparer.OrdinalIgnoreCase))
                 {
                     var baseComponent=setup.Components.Single(c=>c.Code.Equals(code,StringComparison.OrdinalIgnoreCase)&&c.Active);
                     if(monthly.ContainsKey(baseComponent.Id))EvaluateMonthly(baseComponent.Id);

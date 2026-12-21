@@ -7,10 +7,12 @@ import EmployeeRosterReconciliation from '../components/EmployeeRosterReconcilia
 import EmployeeLifecycleDialog from '../components/EmployeeLifecycleDialog'
 import EmptySalarySetupCleanup from '../components/EmptySalarySetupCleanup'
 import EmployeeBasicPayHistoryPreview from '../components/EmployeeBasicPayHistoryPreview'
+import { saveSalaryProfile } from '../services/settingsService'
 import EmployeePfApplicability, { readEmployeePfApplicability } from '../components/EmployeePfApplicability'
 import { safeJsonObject } from '../shared/json'
 import { isEsicComponent } from '../utils/salaryComponentConfig'
 import { salaryValidationInputs } from '../utils/salaryTemplateFormulaValidation'
+import { salaryRuleExpression } from '../utils/salaryTemplateInput'
 import EmployeeMailConversation from '../components/EmployeeMailConversation'
 import DirectoryPasswordDialog from '../components/DirectoryPasswordDialog'
 import EmployeeDetailsDrawer from '../components/EmployeeDetailsDrawer'
@@ -456,6 +458,8 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
   const rosterEmployee = modalOpen && savedEmployee ? employees.find(row => row.id === savedEmployee.id && row.clientId === savedEmployee.clientId) : undefined
   const savedPayChanged = rosterEmployee && savedEmployee && (
     (rosterEmployee.recurringSalaryRevision ?? null) !== (savedEmployee.recurringSalaryRevision ?? null)
+    || (rosterEmployee.usesDatedSalaryInputs && (!savedEmployee.usesDatedSalaryInputs
+      || rosterEmployee.annualCtc !== savedEmployee.annualCtc || rosterEmployee.salaryJson !== savedEmployee.salaryJson))
     || (employeeSalaryAssignmentKey(rosterEmployee) !== editorRosterTemplate.current
       && employeeSalaryAssignmentKey(rosterEmployee) !== employeeSalaryAssignmentKey(savedEmployee)))
   const updatedSalary = savedPayChanged ? rosterEmployee : undefined
@@ -933,7 +937,7 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
           action={employee.clientId === updatedSalary.clientId
             ? <Button size="small" onClick={() => refreshEditorSalary(updatedSalary)}>Reload saved Basic Pay</Button>
             : <Button size="small" onClick={() => void editEmployee(updatedSalary, employeeInfotype)}>Reload employee and discard edits</Button>} />}
-        <EmployeePanel dirty={editKind !== 'none'} saving={savingEmployee} saveError={saveError} clientScoped={clientScoped} employee={employee} setEmployeeCode={code => setEmployee(current => ({ ...current, employeeCode: code }))} setEmployee={row => setEmployee(normalizeEmployeeSalary(row, salaryOverrides))} employeeInfotype={employeeInfotype} setEmployeeInfotype={value => { setEmployeeInfotype(value as EmployeeInfotypeCode); setChangeReason('') }} changeReason={changeReason} setChangeReason={setChangeReason} clients={clients} locations={locations} managerUsers={managerUsers} templates={setup.salaryStructures} salaryComponents={setup.salaryComponents} deps={deps} desigs={desigs} grades={grades} skillCategories={skillCategories} employmentTypes={employmentTypes} applyClient={applyClient} applyStructure={applyStructure} applyCtc={applyCtc} structureComponents={structureComponents} savedAmounts={rawEmployeeSalary} salaryOverrides={salaryOverrides} empLine={empLine} saveEmployee={saveEmployee} closeModal={closeModal} infotypes={infotypes} runEmployeeAction={runEmployeeAction} />
+        <EmployeePanel dirty={editKind !== 'none'} saving={savingEmployee} saveError={saveError} clientScoped={clientScoped} employee={employee} setEmployeeCode={code => setEmployee(current => ({ ...current, employeeCode: code }))} setEmployee={row => setEmployee(normalizeEmployeeSalary(row, salaryOverrides))} employeeInfotype={employeeInfotype} setEmployeeInfotype={value => { setEmployeeInfotype(value as EmployeeInfotypeCode); setChangeReason('') }} changeReason={changeReason} setChangeReason={setChangeReason} clients={clients} locations={locations} managerUsers={managerUsers} templates={setup.salaryStructures} salaryComponents={setup.salaryComponents} deps={deps} desigs={desigs} grades={grades} skillCategories={skillCategories} employmentTypes={employmentTypes} applyClient={applyClient} applyStructure={applyStructure} applyCtc={applyCtc} structureComponents={structureComponents} savedAmounts={rawEmployeeSalary} salaryOverrides={salaryOverrides} empLine={empLine} saveEmployee={saveEmployee} closeModal={closeModal} infotypes={infotypes} onProfileSaved={() => { void loadEmployeeHistory(employee.id); notifyEmployeeMasterSaved(employee.clientId, { payrollEligibilityChanged: true }); notify('Salary profile saved.', 'success') }} runEmployeeAction={runEmployeeAction} />
       </section>
     </div>}
     {assignmentClient === clientFilter && clientFilter > 0 && <EmployeeBulkSalaryAssignmentModal initialTemplateId={assistant?.templateId ? String(assistant.templateId) : undefined} key={`salary-assignment:${clientFilter}`} clientId={clientFilter} clientName={clients.find(row => row.id === clientFilter)?.name ?? ''} employees={assignmentEmployees} locations={locations} filtered={filteredAssignment} templates={bulkSalaryTemplates} canRemoveTestPayroll={canRemoveTestPayroll} loading={bulkSalaryLoading || !directoryLoaded} onCancel={() => setAssignmentClient(undefined)} onAssign={reviewSalaryAssignment} />}
@@ -1719,7 +1723,76 @@ function BasicPayAmountInput({ label, value, units = 1, onChange }: { label: str
     }} />
 }
 
-function EmployeePanel(p: { dirty: boolean; saving: boolean; saveError: string; clientScoped: boolean; employee: Employee; setEmployeeCode: (code: string) => void; setEmployee: (employee: Employee) => void; employeeInfotype: EmployeeInfotypeCode; setEmployeeInfotype: (code: string) => void; changeReason: string; setChangeReason: (value: string) => void; clients: Client[]; locations: WorkLocation[]; managerUsers: WorkflowApprover[]; templates: Structure[]; salaryComponents: Component[]; deps: string[]; desigs: string[]; grades: string[]; skillCategories: string[]; employmentTypes: string[]; applyClient: (value: string) => void; applyStructure: (value: string) => void; applyCtc: (value: number) => void; structureComponents: Component[]; savedAmounts: Record<string, string>; salaryOverrides: Record<string, string>; empLine: (id: string, value: string) => void; saveEmployee: () => void; closeModal: () => void; infotypes: EmployeeInfotypeRecord[]; runEmployeeAction: (request: EmployeeActionRequest) => Promise<void> }) {
+function SalaryProfileEditor({ row, employee, templates, components, history, onBack, onSaved }: {
+  row?: EmployeeInfotypeRecord; employee: Employee; templates: Structure[]; components: Component[]
+  history: EmployeeInfotypeRecord[]; onBack: () => void; onSaved: () => void
+}) {
+  const data = safeJsonObject<Record<string, unknown>>(row?.dataJson ?? '{}', {})
+  const [from, setFrom] = useState(row?.effectiveFrom.slice(0, 10) ?? '')
+  const [to, setTo] = useState(row?.effectiveTo?.slice(0, 10) ?? '')
+  const [annual, setAnnual] = useState(Number(data.AnnualCtc ?? employee.annualCtc))
+  const [templateId, setTemplateId] = useState(() => {
+    const saved = refId(String(data.SalaryStructureId ?? '')).trim()
+    return saved && saved !== '0' ? saved : currentSalaryTemplateId(employee)
+  })
+  const [reason, setReason] = useState(row?.changeReason ?? '')
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const [amounts, setAmounts] = useState<Record<string, string>>(() => {
+    const saved = row ? data.SalaryComponents : employee.salaryComponents
+    const values = typeof saved === 'string' ? safeJsonObject<Record<string, number>>(saved, {}) : saved ?? {}
+    return Object.fromEntries(Object.entries(values).map(([key, value]) => [key, String(value)]))
+  })
+  const template = templates.find(t => t.active && String(t.id) === templateId)
+  const fields = template ? employeeSalaryInputFields(template, components) : []
+  const previous = !row && from && history.find(h => h.infotypeCode === '0008' && h.id > 0 && h.actionType !== 'Salary Template Revision'
+    && !h.effectiveTo && h.effectiveFrom.slice(0, 10) < from)
+  const save = async () => {
+    if (saving || !template || !from) return
+    const inputs: Record<string, number> = {}
+    for (const field of fields) {
+      const id = field.code.split(':')[1]
+      const amount = amounts[id] ?? amounts[field.aliases?.[0] ?? '']
+      if (amount?.trim()) inputs[id] = Number(amount)
+    }
+    setSaving(true)
+    setError('')
+    try {
+      const response = await saveSalaryProfile(employee.id, { clientId: employee.clientId, id: row?.id,
+        effectiveFrom: from, effectiveTo: to || null, salaryStructureId: templateId, annualCtc: annual, inputs, changeReason: reason })
+      if (!response.ok || !response.data?.id) { setError(response.error || 'Could not save this salary profile.'); return }
+      onSaved()
+    } catch (err) { setError(err instanceof Error ? err.message : 'Could not save this salary profile.') }
+    finally { setSaving(false) }
+  }
+  return <div className="employee-salary-panel">
+    <h4>{row ? 'Edit salary profile' : 'Add salary profile'}</h4>
+    <div className="grid">
+      <F l="Start date"><input type="date" autoFocus required value={from} onChange={e => setFrom(e.target.value)} /></F>
+      <F l="End date (blank for ongoing)"><input type="date" min={from} value={to} onChange={e => setTo(e.target.value)} /></F>
+      <F l="Salary template" w><Select aria-label="Salary profile template" value={template?.id ? templateId : undefined} placeholder="Choose a salary template"
+        options={templates.filter(t => t.active).map(t => ({ value: String(t.id), label: t.name }))}
+        onChange={id => { setTemplateId(id); setAmounts({}) }} /></F>
+      <F l="Annual CTC"><EmployeeCtcInput label="Annual CTC" annualCtc={annual} onChange={setAnnual} disabled={saving} /></F>
+      <F l="Monthly CTC"><EmployeeCtcInput label="Monthly CTC" annualCtc={annual} onChange={setAnnual} disabled={saving} /></F>
+      {fields.map(field => {
+        const id = field.code.split(':')[1]
+        return <F key={id} l={field.label}><BasicPayAmountInput label={field.label} value={amounts[id] ?? amounts[field.aliases?.[0] ?? ''] ?? ''}
+          onChange={value => setAmounts(current => ({ ...current, [id]: value }))} /></F>
+      })}
+      <F l="Change reason" w><input maxLength={500} value={reason} onChange={event => setReason(event.target.value)} /></F>
+    </div>
+    {previous && <p>The previous open profile will end the day before this one starts.</p>}
+    {to && to < from && <Alert type="warning" message="End date must be on or after the start date." />}
+    {error && <Alert type="error" showIcon message={error} />}
+    <div className="employee-salary-controls">
+      <Button disabled={saving} onClick={onBack}>Back to Basic Pay</Button>
+      <Button type="primary" loading={saving} disabled={!from || !!to && to < from || !template || annual <= 0} onClick={() => void save()}>Save profile</Button>
+    </div>
+  </div>
+}
+
+function EmployeePanel(p: { onProfileSaved: () => void; dirty: boolean; saving: boolean; saveError: string; clientScoped: boolean; employee: Employee; setEmployeeCode: (code: string) => void; setEmployee: (employee: Employee) => void; employeeInfotype: EmployeeInfotypeCode; setEmployeeInfotype: (code: string) => void; changeReason: string; setChangeReason: (value: string) => void; clients: Client[]; locations: WorkLocation[]; managerUsers: WorkflowApprover[]; templates: Structure[]; salaryComponents: Component[]; deps: string[]; desigs: string[]; grades: string[]; skillCategories: string[]; employmentTypes: string[]; applyClient: (value: string) => void; applyStructure: (value: string) => void; applyCtc: (value: number) => void; structureComponents: Component[]; savedAmounts: Record<string, string>; salaryOverrides: Record<string, string>; empLine: (id: string, value: string) => void; saveEmployee: () => void; closeModal: () => void; infotypes: EmployeeInfotypeRecord[]; runEmployeeAction: (request: EmployeeActionRequest) => Promise<void> }) {
   const user = useAuthSession()?.user
   const [searchParams] = useSearchParams()
   const [historicalPayId, setHistoricalPayId] = useState<number>()
@@ -1731,9 +1804,10 @@ function EmployeePanel(p: { dirty: boolean; saving: boolean; saveError: string; 
     if (change?.salaryTemplateRevisionChanged) { setNativePreview(undefined); setRevisionRefresh(value => value + 1) }
   }), [p.employee.clientId])
   const currentPayPanel = useRef<HTMLDivElement>(null)
-  const historicalPay = p.employeeInfotype === '0008' && historicalPayId !== undefined
+  const profileRecord = p.employeeInfotype === '0008' && historicalPayId !== undefined
     ? p.infotypes.find(row => row.id === historicalPayId && row.infotypeCode === '0008' && row.employeeId === p.employee.id && row.clientId === p.employee.clientId)
     : undefined
+  const historicalPay = p.employeeInfotype === '0008' && (historicalPayId === 0 || !!profileRecord)
   const returnToCurrentPay = () => {
     setHistoricalPayId(undefined)
     window.requestAnimationFrame(() => currentPayPanel.current?.focus({ preventScroll: true }))
@@ -1861,8 +1935,12 @@ function EmployeePanel(p: { dirty: boolean; saving: boolean; saveError: string; 
     </div>}
     {p.employeeInfotype === '0006' && <div className="grid"><F l="Address" w><input value={personal.address || ''} onChange={event => setPersonal('address', event.target.value)} /></F><F l="Correspondence Address" w><input value={personal.correspondenceAddress || ''} onChange={event => setPersonal('correspondenceAddress', event.target.value)} /></F><label className="employee-same-address"><input type="checkbox" checked={!!personal.correspondenceAddress && personal.permanentAddress === personal.correspondenceAddress} onChange={event => copyCorrespondence(event.target.checked)} />Same as correspondence address</label><F l="Permanent Address" w><input value={personal.permanentAddress || ''} onChange={event => setPersonal('permanentAddress', event.target.value)} /></F></div>}
     {p.employeeInfotype === '0008' && (historicalPay
-      ? <EmployeeBasicPayHistoryPreview key={historicalPay.id} record={historicalPay} templates={p.templates} components={p.salaryComponents} onBack={returnToCurrentPay} />
+      ? profileRecord && (profileRecord.id < 0 || profileRecord.actionType === 'Closed Excel Salary')
+        ? <EmployeeBasicPayHistoryPreview key={profileRecord.id} record={profileRecord} templates={p.templates} components={p.salaryComponents} onBack={returnToCurrentPay} />
+        : <SalaryProfileEditor key={historicalPayId} row={profileRecord} employee={p.employee} templates={salaryTemplates} components={p.salaryComponents}
+            history={p.infotypes} onBack={returnToCurrentPay} onSaved={() => { returnToCurrentPay(); setNativePreview(undefined); setRevisionRefresh(v => v + 1); p.onProfileSaved() }} />
       : <div className="employee-salary-panel" tabIndex={-1} ref={currentPayPanel}>
+      {p.employee.id > 0 && <div><Button disabled={p.saving} onClick={() => setHistoricalPayId(0)}>+ Add salary profile</Button></div>}
       {!assignedTemplate && <Alert showIcon type="warning" message={unavailableAssignment ? `Assigned salary template #${salaryAssignment} is unavailable for this client` : 'Salary template not assigned'} description={unavailableAssignment ? 'Existing salary data is retained. Choose a template available for this client, or select No template assigned to clear the link.' : salaryTemplates.length ? 'Existing Basic Pay and Annual CTC are retained. Select a salary template when you are ready to bind it.' : 'Existing Basic Pay and Annual CTC are retained. Create a salary template for this client, then select it here.'} />}
       <div className="employee-salary-controls"><F l="Salary template"><Select className="app-search-select" aria-label="Salary template" aria-invalid={unavailableAssignment} showSearch optionFilterProp="label" value={salaryAssignment && salaryAssignment !== '0' ? salaryAssignment : ''} onChange={p.applyStructure} options={[{ value: '', label: 'No template assigned' }, ...(unavailableAssignment ? [{ value: salaryAssignment, label: `Unavailable assigned template (#${salaryAssignment})`, disabled: true }] : []), ...salaryTemplates.map(item => ({ value: String(item.id), label: item.name }))]} /></F>
         <F l="Annual CTC"><EmployeeCtcInput label="Annual CTC" annualCtc={p.employee.annualCtc} onChange={p.applyCtc} disabled={p.saving} /></F>
@@ -1880,6 +1958,7 @@ function EmployeePanel(p: { dirty: boolean; saving: boolean; saveError: string; 
         <div className="employee-salary-row employee-salary-head"><span>Component</span><span>Name</span><span>{hasDailyRates ? 'Monthly / daily rate' : 'Monthly'}</span><span>Annual</span><span>Calculated data<SalaryFieldHelp label="Calculated data" text="Amount for the selected month and payable days, including any applicable PF policy. The template decides which components are pro-rated." example="Rs 31,000 with pro-rata and 21 of 31 payable days gives Rs 21,000." /></span></div>
         {p.structureComponents.length ? p.structureComponents.map(component => {
           const id = String(component.id), fullAmount = fullMonthById.get(id)
+          const formula = salaryRuleExpression(assignedTemplate?.lines.find(line => String(line.componentId) === id), component)
           const dailyRate = component.calculationType === 'Daily Rate'
           const testedMonthly = policyMonthly.get(id)
           const deduction = component.category === 'Deduction'
@@ -1897,6 +1976,7 @@ function EmployeePanel(p: { dirty: boolean; saving: boolean; saveError: string; 
           return <div className="employee-salary-row" key={`${salaryAssignment}:${id}`}>
             <div className="employee-salary-code"><span className={`salary-badge ${badgeClass(component.category)}`}>{component.category}</span><b title={component.code}>{component.code}</b></div>
             <div><strong title={component.name}>{component.name}</strong>
+              {formula && <code className="employee-salary-formula" title={formula}>{formula}</code>}
               {deduction && <div title={esicDeduction ? 'Controls both Employee and Employer ESIC' : undefined}>
                 {pfDeduction ? <EmployeePfApplicability personalJson={p.employee.personalJson} change={p.employee.pfApplicabilityChange}
                   disabled={p.saving || !knownOptionalPf} label={`Include ${component.name}`} onChange={pfApplicabilityChange => p.setEmployee({ ...p.employee, pfApplicabilityChange })} />
@@ -1914,9 +1994,11 @@ function EmployeePanel(p: { dirty: boolean; saving: boolean; saveError: string; 
         }) : <p className="employee-salary-empty">Select a salary template to preview the salary breakup for this CTC.</p>}
         {professionalTax && <div className="employee-salary-row">
           <div className="employee-salary-code"><span className="salary-badge deduction">Deduction</span><b>PT</b></div>
-          <div><strong>Professional Tax</strong><div><Checkbox aria-label="Include Professional Tax" disabled={p.saving}
+          <div><strong>Professional Tax</strong>
+            <code className="employee-salary-formula">{professionalTax.formula || professionalTax.source}</code>
+            <div><Checkbox aria-label="Include Professional Tax" disabled={p.saving}
             checked={deductionIncluded('PT')} onChange={event => setDeduction('PT', event.target.checked)}>Include</Checkbox></div></div>
-          <small>{professionalTax.source}</small><span>—</span>
+          <span>—</span><span>—</span>
           <output aria-label="Professional Tax calculated amount">{!deductionIncluded('PT') ? 'Rs 0' : pendingPreview ? 'Calculating…' : money(professionalTax.earned)}</output>
         </div>}
       </div>
@@ -1932,7 +2014,7 @@ function EmployeePanel(p: { dirty: boolean; saving: boolean; saveError: string; 
     {p.employeeInfotype === '0008' && p.employee.id > 0 && <div hidden={!!historicalPay}>
       <EmptySalarySetupCleanup employeeId={p.employee.id} clientId={p.employee.clientId} employeeCode={p.employee.employeeCode} onApplied={p.closeModal} />
     </div>}
-    <InfotypeHistory employee={p.employee} infotypeCode={p.employeeInfotype} infotypes={p.infotypes} clients={p.clients} locations={p.locations} managerUsers={p.managerUsers} templates={p.templates} appliedSalaryId={historicalPay?.id} onApplySalary={p.employeeInfotype === '0008' && !p.saving ? row => setHistoricalPayId(row.id) : undefined} />
+    <InfotypeHistory employee={p.employee} infotypeCode={p.employeeInfotype} infotypes={p.infotypes} clients={p.clients} locations={p.locations} managerUsers={p.managerUsers} templates={p.templates} onEditSalary={!historicalPay && p.employeeInfotype === '0008' && !p.saving ? row => setHistoricalPayId(row.id) : undefined} />
     {!historicalPay && p.saveError && <Alert type="error" showIcon role="alert" message={p.saveError} />}
     </div>
     <div className="actions">
@@ -1968,14 +2050,14 @@ function EmployeeActionEditor(p: { employee: Employee; locations: WorkLocation[]
   return <section className="employee-action-box"><div className="grid"><F l="Action"><Sel v={action.actionType} set={value => set('actionType', value)} a={['Promotion', 'Demotion', 'Transfer', 'Retire', 'Terminate', 'Resign', 'Rehire']} /></F><F l="Effective date"><input type="date" value={action.effectiveDate} onChange={event => set('effectiveDate', event.target.value)} /></F><F l="Reason"><input value={action.reason} onChange={event => set('reason', event.target.value)} /></F><F l="Department"><Sel v={action.department} set={value => set('department', value)} a={p.deps} /></F><F l="Designation"><Sel v={action.designation} set={value => set('designation', value)} a={p.desigs} /></F><F l="Grade"><Sel v={action.grade} set={value => set('grade', value)} a={p.grades} /></F><F l="Work location"><Sel v={String(action.workLocationId || '')} set={value => set('workLocationId', Number(value.split(':')[0] || 0))} a={p.locations.filter(item => item.isActive && item.clientId === p.employee.clientId).map(item => `${item.id}:${item.name}`)} /></F></div><button type="button" onClick={submit}>Save action</button></section>
 }
 
-function InfotypeHistory(p: { employee: Employee; infotypeCode: EmployeeInfotypeCode; infotypes: EmployeeInfotypeRecord[]; clients: Client[]; locations: WorkLocation[]; managerUsers: WorkflowApprover[]; templates: Structure[]; appliedSalaryId?: number; onApplySalary?: (row: EmployeeInfotypeRecord) => void }) {
+function InfotypeHistory(p: { employee: Employee; infotypeCode: EmployeeInfotypeCode; infotypes: EmployeeInfotypeRecord[]; clients: Client[]; locations: WorkLocation[]; managerUsers: WorkflowApprover[]; templates: Structure[]; onEditSalary?: (row: EmployeeInfotypeRecord) => void }) {
   if (!p.employee.id || p.infotypeCode === 'DOCS' || p.infotypeCode === '360') return null
   const rows = p.infotypes.filter(row => row.infotypeCode === p.infotypeCode).sort((a, b) => statusRank(a.status) - statusRank(b.status) || String(b.effectiveFrom).localeCompare(String(a.effectiveFrom)))
   const infotypeName = employeeInfotypes.find(item => item.code === p.infotypeCode)?.name ?? 'Infotype'
-  const actions = p.onApplySalary ? (row: EmployeeInfotypeRecord) => {
+  const actions = p.onEditSalary ? (row: EmployeeInfotypeRecord) => {
     if (row.actionType === 'Salary Template Revision' || row.employeeId !== p.employee.id || row.clientId !== p.employee.clientId) return null
-    const applied = p.appliedSalaryId === row.id
-    return <Button size="small" disabled={applied} aria-label={`Apply Basic Pay history from ${dateText(row.effectiveFrom)} for preview`} onClick={() => p.onApplySalary?.(row)}>{applied ? 'Applied' : 'Apply'}</Button>
+    const action = row.id < 0 || row.actionType === 'Closed Excel Salary' ? 'View' : 'Edit'
+    return <Button size="small" aria-label={`${action} salary profile from ${dateText(row.effectiveFrom)}`} onClick={() => p.onEditSalary?.(row)}>{action}</Button>
   } : undefined
   const columns = infotypeHistoryColumns(p.infotypeCode, p)
   if (rows.some(row => row.actionType === 'Salary Template Revision')) columns.push({

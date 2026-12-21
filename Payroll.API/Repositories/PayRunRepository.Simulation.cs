@@ -110,8 +110,21 @@ public partial class PayRunRepository
         try
         {
             pfPeriod = ApplyPfPreviewAttendance(result, pfPeriod, divisor!.Value, request.PayableDays!.Value, request.PfPayableDaysBeforeChange);
-            ValidateRuntimePfMappings(components, structure, pfPeriod);
-            CalculateStructureLines(components, structure, decimal.Round((request.AnnualCtc ?? 0) / 12m, 2), divisor!.Value, request.PresentDays!.Value, request.PayableDays!.Value,
+            pfPeriod = BindRuntimePfMappings(components, structure, pfPeriod);
+            if (request.SalaryProfiles is { } profiles)
+            {
+                var employee = new PayRunSourceEmployee
+                {
+                    ClientId = request.ClientId, SalaryStructureId = request.TemplateId, SalaryProfiles = profiles,
+                    PersonalJson = personalJson ?? "{}", DateOfBirth = request.DateOfBirth, Overtime = request.Overtime,
+                    PfPolicyPeriod = pfPeriod, PfExcluded = excludePf, EsicCoveredEarlier = esicCoveredEarlier,
+                    PersonalDetails = new() { SkillCategory = request.SkillCategory ?? "" },
+                    Hardship = request.Hardship, HardshipWhatIf = true
+                };
+                var setup = ProfilePreviewSetup(new(components, [structure], new(false, "", "Monthly", []), statutoryBonusId, esicPolicy), profiles);
+                CalculateConfiguredSalary(employee, setup, request.PayPeriod, divisor.Value, request.PresentDays, request.PayableDays.Value, result.Lines);
+            }
+            else CalculateStructureLines(components, structure, decimal.Round((request.AnnualCtc ?? 0) / 12m, 2), divisor!.Value, request.PresentDays!.Value, request.PayableDays!.Value,
                 pfPeriod, overrides: request.AmountOverrides, trace: result.Lines, reviewedExtraDutyUnits: request.ReviewedExtraDutyUnits,namedInputs:request.NamedInputs,
                 hardship: request.Hardship?.ForLocation(null, request.PayableDays.Value, estimate: true), employeeCategory: request.SkillCategory,
                 excludePf: excludePf, statutoryBonusId: statutoryBonusId, excludedStatutoryIds: excludedStatutoryIds,
@@ -145,6 +158,8 @@ public partial class PayRunRepository
         var statutoryBonusId = policies.BonusComponentId?.ToString(CultureInfo.InvariantCulture);
         var personalJson = await ReadBasicPayPersonalJsonAsync(db, tx, request, basicPayEmployeeId);
         var excludePf = EmployeePfCoverage.IsExcluded(personalJson);
+        if (basicPayPreview && basicPayEmployeeId is int profileId)
+            request.SalaryProfiles = await PreviewProfilesAsync(db, tx, request, profileId, setupJson);
         if (!MonthlyPayrollCalendar.TryGetDays(request.PayPeriod, out _)) return SimulateTemplate(request, interactive: true,
             excludePf: excludePf, personalJson: personalJson, statutoryBonusId: statutoryBonusId, esicPolicy: policies.Esic);
         var cycle = await ReadClientSimulationCycleAsync(db, tx, request);
@@ -407,12 +422,13 @@ ORDER BY COALESCE(work_location_id,0) DESC,id DESC LIMIT 1", new { request.Clien
 
     private static PayrollSimulationLine CreateSimulationTrace(PayrollComponent c, string formula, decimal raw, decimal monthly, decimal earned, decimal? rate, decimal payable, bool policy, bool overridden, Dictionary<string, decimal> values)
     {
-        var source = policy ? "Effective-dated PF policy (overrides formula)" : overridden ? "Employee / what-if amount override" : "Component / template default";
+        var source = policy ? "Effective-dated PF policy" : overridden ? "Employee / what-if amount override" : "Component / template default";
         var normalized = Regex.Replace(formula, @"SUM\s*\(\s*(FIXED\s+)?EARNINGS(_BEFORE_THIS)?\s*\)", m => m.Groups[1].Success ? "FIXED_EARNINGS_BEFORE_THIS" : "EARNINGS_BEFORE_THIS", RegexOptions.IgnoreCase);
         var refs = FormulaReferences(normalized).Distinct(StringComparer.OrdinalIgnoreCase).Where(values.ContainsKey).ToDictionary(t => t, t => values[t]);
         var substituted = Regex.Replace(normalized, @"\b[A-Z_][A-Z0-9_]*\b", m => values.TryGetValue(m.Value, out var v) ? v.ToString(CultureInfo.InvariantCulture) : m.Value, RegexOptions.IgnoreCase);
         if (rate.HasValue) substituted = $"{rate.Value.ToString(CultureInfo.InvariantCulture)} x {payable.ToString(CultureInfo.InvariantCulture)} payable days";
-        else if (policy || overridden) substituted = $"Resolved amount {raw.ToString(CultureInfo.InvariantCulture)}; configured formula not used for this amount";
+        else if (policy) substituted = $"PF on payable wages: {raw.ToString(CultureInfo.InvariantCulture)}";
+        else if (overridden) substituted = $"Resolved amount {raw.ToString(CultureInfo.InvariantCulture)}; configured formula not used for this amount";
         if (NormalizeCalculationType(c.CalculationType) == "Residual / Balancing") substituted = $"Target {c.BaseComponent} less earlier earnings {values.GetValueOrDefault("EARNINGS_BEFORE_THIS")}";
         if (NormalizeCalculationType(c.CalculationType) == "Slab Based") substituted = $"Select range for earlier earned earnings {values.GetValueOrDefault("GROSS_EARNED")}";
         return new(c.Code, c.Name, c.Category, formula, substituted, raw, monthly, earned, c.ProRata, source, "Engine: amounts to 2 decimals, midpoint-to-even, minimum zero. Formula ROUND functions and dated policies retain their own rounding.", refs)
@@ -603,6 +619,8 @@ ORDER BY COALESCE(work_location_id,0) DESC,id DESC LIMIT 1", new { request.Clien
         if (!string.IsNullOrWhiteSpace(attendance?.PolicyError)) { result.Issues.Add(new("Error", "Attendance policy", attendance.PolicyError, "Resolve attendance policy errors before relying on payroll.")); return result; }
         if (attendance is null) result.Issues.Add(new("Warning", "Attendance", "Using hypothetical days: no attendance record exists for this period.", "Record attendance before running actual payroll."));
         employee.SimulationAnnualCtc = request.AnnualCtc;
+        if (employee.SalaryProfiles is not null && (request.AnnualCtc.HasValue || request.AmountOverrides.Count > 0))
+            employee.SalaryProfiles = OverrideProfileInputs(employee.SalaryProfiles, request, setup);
         foreach (var item in request.AmountOverrides)
         {
             if (employee.UsesExplicitTemplateInputs && setup.Components.FirstOrDefault(c => c.Id == item.Key) is { } component)

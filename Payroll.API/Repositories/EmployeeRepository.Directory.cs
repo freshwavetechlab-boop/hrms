@@ -18,6 +18,11 @@ public partial class EmployeeRepository
         foreach (var employee in employees)
         {
             if (dated.TryGetValue(employee.Id, out var effective)) ApplyDirectorySalaryView(employee, effective);
+            if (effective?.ActionType == ProfileAction)
+            {
+                employee.SalaryTemplatePolicyId = policies.GetValueOrDefault(employee.Id);
+                continue;
+            }
             if (policies.TryGetValue(employee.Id, out var template))
             {
                 employee.SalaryStructureId = template;

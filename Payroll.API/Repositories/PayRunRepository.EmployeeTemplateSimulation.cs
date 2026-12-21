@@ -52,22 +52,24 @@ WHERE e.Id=@EmployeeId AND e.ClientId=@ClientId", new { request.EmployeeId, requ
         var savedSetup = ReadPayrollSetup(setupJson);
         var managedEsic = savedSetup.Esic is { Enabled: true };
         ValidateManagedSimulationRequest(request, locationRules, preliminary: true, excludePf: excludePf, managedEsic: managedEsic);
+        var profiles = await PreviewProfilesAsync(db, tx, request, employee.Id, setupJson);
         var start = PayPeriodStart(request.PayPeriod);
-        var history = await db.QuerySingleOrDefaultAsync<EmployeeBasicPayInfotypeRow>(new CommandDefinition($@"
+        var history = profiles is not null ? profiles.Profiles.FirstOrDefault(row => row.SalaryStructureId == request.TemplateId) ?? profiles.Profiles.FirstOrDefault() : await db.QuerySingleOrDefaultAsync<EmployeeBasicPayInfotypeRow>(new CommandDefinition($@"
 SELECT Id,EmployeeId,SalaryStructureId,AnnualCtc,ActionType,CAST(SalaryJson AS CHAR) SalaryJson, {EmployeeRepository.IsBulkSalaryInputSql} IsBulkSalaryInput
 FROM employee_it0008_basic_pay h
-WHERE EmployeeId=@EmployeeId AND EffectiveFrom<=@PeriodEnd AND (EffectiveTo IS NULL OR EffectiveTo>=@PeriodStart)
-ORDER BY EffectiveFrom DESC,Id DESC LIMIT 1", new { EmployeeId = employee.Id, PeriodStart = start, PeriodEnd = start.AddMonths(1).AddDays(-1) }, tx, cancellationToken: token));
+WHERE EmployeeId=@EmployeeId AND ClientId=@ClientId AND EffectiveFrom<=@PeriodEnd
+AND (EffectiveTo IS NULL OR (EffectiveTo>=EffectiveFrom AND EffectiveTo>=@PeriodStart))
+ORDER BY EffectiveFrom DESC,Id DESC LIMIT 1", new { EmployeeId = employee.Id, request.ClientId, PeriodStart = start, PeriodEnd = start.AddMonths(1).AddDays(-1) }, tx, cancellationToken: token));
         var policy = (await EmployeeRepository.ReadTemplatePoliciesAsync(db, request.ClientId, [employee.Id], tx)).GetValueOrDefault(employee.Id);
         var hasPolicy = policy is not null;
-        var recurringSalary = history?.ActionType == "Closed Excel Salary" ? null :
+        var recurringSalary = profiles is not null || history?.ActionType == "Closed Excel Salary" ? null :
             (await EmployeeRepository.ReadRecurringSalaryAsync(db, tx, request.ClientId, [employee.Id])).GetValueOrDefault(employee.Id);
         var otherSalaryPeriod = hasPolicy && history is null && await db.ExecuteScalarAsync<bool>(new CommandDefinition(
             "SELECT EXISTS(SELECT 1 FROM employee_it0008_basic_pay WHERE EmployeeId=@Id)", new { employee.Id }, tx, cancellationToken: token));
         var salary = history is null ? new Dictionary<string, decimal>() : ParseSalaryComponentMap(history.SalaryJson);
         var usedCurrentSalary = history is null;
         var salarySource = history is null ? "Current Employee Master amount (temporary scenario)" : "Effective Basic Pay amount (temporary scenario)";
-        if (salary.Count == 0 && history?.IsBulkSalaryInput != true && !otherSalaryPeriod && (!hasPolicy || history is null))
+        if (profiles is null && salary.Count == 0 && history?.IsBulkSalaryInput != true && !otherSalaryPeriod && (!hasPolicy || history is null))
         {
             usedCurrentSalary = true;
             var rows = await db.QueryAsync<EmployeeSalaryTableRow>(new CommandDefinition(
@@ -114,7 +116,7 @@ ORDER BY EffectiveFrom DESC,Id DESC LIMIT 1", new { EmployeeId = employee.Id, Pe
             sourceTemplateId = EmployeeRepository.RecurringSalaryTemplate(recurringSalary, policy ?? sourceTemplateId, policy);
         var sourceStructure = savedSetup.Structures.FirstOrDefault(s => s.Id == sourceTemplateId
             && (s.ClientId.Split([';', ',', '|']).Any(value => value.Split(':')[0].Trim() == request.ClientId.ToString(CultureInfo.InvariantCulture))
-                || recurringSalary is not null && IsSharedSalaryTemplate(s)));
+                || (recurringSalary is not null || profiles is not null) && IsSharedSalaryTemplate(s)));
         // A stored daily rate and a stored monthly amount have different units.
         // Confirm that unit against the persisted master before using an exact alias
         // in a draft whose calculation style may have been edited temporarily.
@@ -168,6 +170,8 @@ ORDER BY EffectiveFrom DESC,Id DESC LIMIT 1", new { EmployeeId = employee.Id, Pe
         var temporary = new PayrollSimulationRequest
         {
             Mode = "Template", ClientId = request.ClientId, TemplateId = request.TemplateId, Snapshot = request.Snapshot,
+            SalaryProfiles = profiles is not null && !request.ClearAnnualCtc && (profiles.Profiles.Count == 0 || profiles.Profiles.Any(r => r.SalaryStructureId == request.TemplateId))
+                ? OverrideProfileInputs(profiles with { Attendance = usableAttendance?.PolicySnapshot }, request, savedSetup) : null,
             Overtime = usableAttendance?.Overtime,
             DateOfBirth = employee.DateOfBirth,
             SkillCategory = JsonValue(employee.PersonalJson, "skillCategory"),

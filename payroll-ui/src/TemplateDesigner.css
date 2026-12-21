@@ -143,6 +143,7 @@
 .employee-salary-code b,.employee-salary-row strong{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .employee-salary-code b{font-size:.76rem}
 .employee-salary-row strong{font-size:.78rem}
+.employee-salary-row .employee-salary-formula{display:block;margin-top:3px;color:#66557e;font-size:.68rem;line-height:1.4;white-space:normal;overflow-wrap:anywhere}
 .employee-salary-row output{overflow:hidden;text-align:right;text-overflow:ellipsis;white-space:nowrap;color:#047857;font-size:.78rem;font-weight:800;font-variant-numeric:tabular-nums}
 .employee-salary-row input{width:100%;height:31px;min-width:0;text-align:right;font-size:.78rem;font-variant-numeric:tabular-nums}
 .employee-salary-row input[readonly]{background:#f8fafc;color:#59667e}

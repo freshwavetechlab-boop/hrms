@@ -93,9 +93,13 @@ export default function SalarySimulationWorksheet({ result, employeeCode, employ
           <table role="grid" aria-label="Template component amounts"><thead><tr>
             {rows && <th className="salary-worksheet-employee-column" scope="col">Employee</th>}
             {aligned.labels.map((label, index) => {
-              const configured = aligned.rows.map(row => row[index]).find(item => item?.configuredFormula)
+              const formula = aligned.rows[rowIndex]?.[index]?.displayFormula
               const category = aligned.rows.find(row => row[index]?.category)?.[index].category
-              return <th scope="col" key={`${index}:${label}`} className={`salary-worksheet-column ${aligned.rows.some(row => canEdit(row[index]?.inputKey, row[index]?.zeroDefault)) ? 'is-input' : ''}`} title={label}><strong>{label}</strong>{category && <Tag color={categoryColors[category]}>{category}</Tag>}{configured?.configuredFormula && <code>{configured.configuredFormula}</code>}</th>
+              return <th scope="col" key={`${index}:${label}`} className={`salary-worksheet-column ${aligned.rows.some(row => canEdit(row[index]?.inputKey, row[index]?.zeroDefault)) ? 'is-input' : ''}`} title={label}>
+                <strong>{label}</strong>
+                {category && <Tag color={categoryColors[category]}>{category}</Tag>}
+                {formula && <code title={formula}>{formula}</code>}
+              </th>
             })}
           </tr></thead><tbody>{aligned.rows.map((cells, row) => <tr key={sources[row].key} className={`${sources[row].stale ? 'salary-worksheet-stale-row' : ''} ${row === rowIndex ? 'is-active-row' : ''}`}>
             {rows && <th scope="row" className="salary-worksheet-employee-column"><button type="button" title={sources[row].status} aria-pressed={row === rowIndex} onClick={() => select(row, 0)}><b>{sources[row].employeeCode || `Employee ${row + 1}`}</b><small>{sources[row].employeeName}</small></button></th>}
@@ -114,7 +118,7 @@ export default function SalarySimulationWorksheet({ result, employeeCode, employ
         </div>
         {cell && <details className="salary-worksheet-details"><summary>{cell.label} · Formula and source</summary>
           <div className="salary-worksheet-formula-bar"><span className="salary-worksheet-address">{cell.address}</span><strong aria-hidden="true">fx</strong>
-            {canEdit(cell.inputKey, cell.zeroDefault) ? <Input aria-label={`Worksheet ${cell.label} input`} value={inputValue(cell, source)} placeholder={inputUnit(cell)} onChange={event => source.onEdit(cell.inputKey!, event.target.value)} /> : <Input aria-label={ruleEditing ? 'Temporary payroll rule' : 'Selected cell formula'} readOnly={!ruleEditing} value={ruleEditing ? formulaDraft : cell.formula || cell.configuredFormula || String(cell.value ?? '')} onChange={event => setFormulaDraft(event.target.value)} onPressEnter={() => { if (editableRule && ruleEditing && cell.ruleComponentId) { onRuleEdit?.(cell.ruleComponentId, formulaDraft); setRuleEditing(false) } }} />}
+            {canEdit(cell.inputKey, cell.zeroDefault) ? <Input aria-label={`Worksheet ${cell.label} input`} value={inputValue(cell, source)} placeholder={inputUnit(cell)} onChange={event => source.onEdit(cell.inputKey!, event.target.value)} /> : <Input aria-label={ruleEditing ? 'Temporary payroll rule' : 'Selected cell formula'} readOnly={!ruleEditing} value={ruleEditing ? formulaDraft : cell.formula || cell.configuredFormula || cell.displayFormula || String(cell.value ?? '')} onChange={event => setFormulaDraft(event.target.value)} onPressEnter={() => { if (editableRule && ruleEditing && cell.ruleComponentId) { onRuleEdit?.(cell.ruleComponentId, formulaDraft); setRuleEditing(false) } }} />}
             {editableRule && <Button size="small" onClick={() => { if (ruleEditing) { onRuleEdit?.(cell.ruleComponentId!, formulaDraft); setRuleEditing(false) } else setRuleEditing(true) }}>{ruleEditing ? 'Apply temporary rule' : 'Edit payroll rule'}</Button>}
           </div>
           {cell.source && <p className="salary-worksheet-cell-detail">{cell.source}</p>}

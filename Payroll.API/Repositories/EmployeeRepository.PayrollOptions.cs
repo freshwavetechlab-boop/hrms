@@ -33,6 +33,7 @@ public partial class EmployeeRepository
         var dated = await CurrentDirectorySalaryAsync(db, clientId, tx: tx, employeeIds: ids);
         var recurring = await ReadRecurringSalaryAsync(db, tx, clientId, ids);
         return employees.ToDictionary(employee => employee.Id, employee =>
+            dated.GetValueOrDefault(employee.Id) is { ActionType: ProfileAction } profile ? profile.AnnualCtc :
             recurring.GetValueOrDefault(employee.Id)?.AnnualCtc ??
             (dated.GetValueOrDefault(employee.Id) is { IsBulkSalaryInput: true } salary ? salary.AnnualCtc : employee.AnnualCtc));
     }

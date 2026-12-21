@@ -320,6 +320,10 @@ export const saveEmployee = (employee: Employee, infotypeCode?: string, changeRe
 }
 export const getEmployeeManagerUsers = (options?: ApiOptions) => getJson<WorkflowApprover[]>('/api/employees/manager-users', [], options)
 export const getEmployeeInfotypes = (id: number, activeOnly = false) => getJson<EmployeeInfotypeRecord[]>(`/api/employees/${id}/infotypes?activeOnly=${activeOnly}`, [])
+export const saveSalaryProfile = (employeeId: number, body: {
+  clientId: number; id?: number; effectiveFrom: string; effectiveTo: string | null
+  salaryStructureId: string; annualCtc: number; inputs: Record<string, number>; changeReason: string
+}) => postJson<typeof body, { id: number }>(`/api/employees/${employeeId}/salary-profiles`, body, { id: 0 }, { toast: false })
 export const getEmployeeAuditTrail = (id: number) => getJson<EmployeeAuditTrail[]>(`/api/employees/${id}/audit`, [])
 export const getActiveEmployeeInfotypes = (clientId: number) => getJson<EmployeeInfotypeRecord[]>(`/api/employees/infotypes/active?clientId=${clientId}`, [])
 export const processEmployeeAction = (request: EmployeeActionRequest) => postJson<EmployeeActionRequest, Employee | null>('/api/employees/actions', request, null)

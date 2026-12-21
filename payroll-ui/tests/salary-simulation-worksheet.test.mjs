@@ -116,6 +116,10 @@ test('dated policy amount is native read-only, never falsely presented as its ov
   assert.equal(raw.inputKey, undefined)
   assert.equal(raw.ruleComponentId, undefined)
   assert.equal(raw.configuredFormula, undefined)
+  const pf = load('salarySimulationWorksheet').salarySimulationSummary({ ...result, lines: [{ ...policy, formula: 'Policy calculation' }] }, configuredContext).cells[2]
+  assert.equal(pf.displayFormula, 'BASIC * 12 / 100')
+  assert.equal(pf.ruleComponentId, undefined)
+  assert.equal(pf.inputKey, undefined)
 })
 test('unrepresentable source rules preserve all native amounts without fake local Excel arithmetic', () => {
   const r = { ...result, lines: [line({ formula: 'UNAVAILABLE_BOUND_SOURCE_RATE', calculationType: 'Formula' })] }
@@ -266,6 +270,12 @@ test('employee worksheet renders category badges and the zero-default allowance 
   const lines = components.map((item, i) => line({ ...item, componentId: item.id, formula: template.lines[i].formula, raw: 0, earned: 0, monthly: 0 }))
   const html = renderToStaticMarkup(createElement(exports.default, { result: { ...result, lines }, template, components, presentOnly: true, ...context, edits: {}, onEdit() {} }))
   for (const { category } of components) assert.match(html, new RegExp('ant-tag[^>]*>(?:<span[^>]*>)?' + category + '<'))
+  assert.equal(html.match(/<code[^>]*>0<\/code>/g)?.length, components.length)
+  template.lines[2].formula = 'ROUND(BASIC * 12%, 0)'
+  lines[2].source = 'Effective-dated PF policy'
+  const policyHtml = renderToStaticMarkup(createElement(exports.default, { result: { ...result, lines }, template, components, ...context, edits: {}, onEdit() {} }))
+  assert.match(policyHtml, /<code[^>]*>ROUND\(BASIC \* 12%, 0\)<\/code>/)
+  assert.doesNotMatch(policyHtml, /aria-label="[^"]*Benefit Monthly amount"/)
   assert.match(html, /<input[^>]*aria-label="[^"]*Hardship allowance Monthly amount"/)
   for (const category of ['Deduction', 'Benefit', 'Correction']) assert.match(html, new RegExp('<input[^>]*aria-label="[^"]*' + category + ' Monthly amount"'))
 })

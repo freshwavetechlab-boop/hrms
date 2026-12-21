@@ -1,6 +1,6 @@
 namespace Payroll.API.Models;
 
-public sealed class PfContributionRule
+public sealed record PfContributionRule
 {
     public string ComponentId { get; set; } = "";
     [System.Text.Json.Serialization.JsonRequired]
@@ -31,7 +31,7 @@ public sealed record PfWageCeilingVersion(string Id, int VersionNumber, DateOnly
 
 public sealed record SavePfWageCeilingRequest(DateOnly? EffectiveFrom, decimal? MonthlyWageCeiling);
 
-public sealed class PfPolicyVersion
+public sealed record PfPolicyVersion
 {
     public string Id { get; set; } = "";
     public int VersionNumber { get; set; }

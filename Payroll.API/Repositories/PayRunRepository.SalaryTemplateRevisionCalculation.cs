@@ -89,6 +89,9 @@ public partial class PayRunRepository
             """, new { clientId }, tx)).AsList();
         await LoadEmployeeBasicPayAsync(db, tx, employees, effectiveMonth, applyTemplatePolicy: true);
         var templateKey = templateId.ToString(CultureInfo.InvariantCulture);
+        // A revised template may apply only to the first part of this cycle.
+        foreach (var employee in employees.Where(e => e.SalaryProfiles?.Profiles.Any(p => p.SalaryStructureId == templateKey) == true))
+            employee.SalaryStructureId = templateKey;
         return employees.Where(employee => employee.SalaryStructureId == templateKey).ToList();
     }
 
@@ -198,11 +201,13 @@ public partial class PayRunRepository
         var structure = setup.Structures.Single(item => item.Id == employee.SalaryStructureId);
         employee.PfExcluded = EmployeePfCoverage.IsExcluded(employee.PersonalJson);
         if (employee.PfExcluded) employee.PfPolicyPeriod = null;
-        var componentIds = structure.Lines.Select(line => line.ComponentId).ToArray();
+        var structureIds = employee.SalaryProfiles?.Profiles.Select(p => p.SalaryStructureId).ToHashSet() ?? [structure.Id];
+        var componentIds = setup.Structures.Where(s => structureIds.Contains(s.Id)).SelectMany(s => s.Lines)
+            .Select(line => line.ComponentId).Distinct().ToArray();
         var employeeLocations = new[] { employee.WorkLocationId };
         employee.Hardship = HardshipPayrollContext.ForTemplate(rules, effectiveMonth, employee.WorkLocationId);
-        var locationRulesApply = LocationSalaryRules.LegacyComponentIds(rules, structure.Id, componentIds, employeeLocations).Count > 0
-            || LocationSalaryRules.AutomaticComponentIds(rules, componentIds, employeeLocations, requireAllLocations: false, templateId: structure.Id).Count > 0;
+        var locationRulesApply = structureIds.Any(id => LocationSalaryRules.LegacyComponentIds(rules, id, componentIds, employeeLocations).Count > 0
+            || LocationSalaryRules.AutomaticComponentIds(rules, componentIds, employeeLocations, requireAllLocations: false, templateId: id).Count > 0);
         if (locationRulesApply)
         {
             employee.ManagedLocationContext = new() { Rules = rules, Locations = locations, ReferenceLocationId = employee.WorkLocationId };
@@ -234,22 +239,32 @@ public partial class PayRunRepository
         var recurringSalary = applyTemplatePolicy
             ? await EmployeeRepository.ReadRecurringSalaryAsync(connection, transaction, employees[0].ClientId, employeeIds)
             : [];
-        var basicPayRows = (await connection.QueryAsync<EmployeeBasicPayInfotypeRow>($@"
-SELECT Id, EmployeeId, SalaryStructureId, AnnualCtc, ActionType, CAST(SalaryJson AS CHAR) SalaryJson, {EmployeeRepository.IsBulkSalaryInputSql} IsBulkSalaryInput
+        var cycles = applyTemplatePolicy && effectiveOn is null
+            ? await ReadEmployeePayrollCyclesAsync(connection, transaction, employees[0].ClientId, employeeIds, payPeriod)
+            : new Dictionary<int, EmployeeCycleRow>();
+        var ranges = employees.ToDictionary(e => e.Id, e => cycles.TryGetValue(e.Id, out var cycle)
+            ? CycleRangeFor(payPeriod, (int)cycle.StartDay, (int)cycle.EndDay) : new AttendanceCycleRange(periodStart, periodEnd));
+        var history = (await connection.QueryAsync<EmployeeBasicPayInfotypeRow>($@"
+SELECT Id, EmployeeId, EffectiveFrom, EffectiveTo, SalaryStructureId, AnnualCtc, ActionType, CAST(SalaryJson AS CHAR) SalaryJson, {EmployeeRepository.IsBulkSalaryInputSql} IsBulkSalaryInput,
+EXISTS (SELECT 1 FROM employee_it0008_basic_pay p WHERE p.ClientId=h.ClientId AND p.EmployeeId=h.EmployeeId AND p.ActionType=@ProfileAction) HasDatedProfiles
 FROM employee_it0008_basic_pay h
-WHERE EmployeeId IN @EmployeeIds
-  AND (@UseCurrentSalary=FALSE OR h.ClientId=@ClientId)
-  AND EffectiveFrom <= @PeriodEnd
-  AND (EffectiveTo IS NULL OR EffectiveTo >= @PeriodStart)
+WHERE EmployeeId IN @EmployeeIds AND h.ClientId=@ClientId
+  AND (EffectiveTo IS NULL OR EffectiveTo >= EffectiveFrom)
+  AND EffectiveFrom <= @PeriodEnd AND (EffectiveTo IS NULL OR EffectiveTo >= @PeriodStart)
 ORDER BY EmployeeId, EffectiveFrom DESC, Id DESC", new { EmployeeIds = employeeIds, ClientId = employees[0].ClientId,
-            UseCurrentSalary = effectiveOn.HasValue, PeriodStart = periodStart, PeriodEnd = periodEnd }, transaction))
-            .GroupBy(row => row.EmployeeId)
-            .ToDictionary(group => group.Key, group => group.First());
-        var missingPeriods = effectiveOn.HasValue ? [] : templatePolicies.Keys.Where(id => !basicPayRows.ContainsKey(id)).ToArray();
-        var employeesWithOtherSalaryPeriods = missingPeriods.Length == 0 ? new HashSet<int>() :
-            (await connection.QueryAsync<int>("SELECT DISTINCT EmployeeId FROM employee_it0008_basic_pay WHERE EmployeeId IN @Ids", new { Ids = missingPeriods }, transaction)).ToHashSet();
+            ProfileAction = EmployeeRepository.ProfileAction, PeriodStart = ranges.Values.Min(r => r.Start), PeriodEnd = ranges.Values.Max(r => r.End) }, transaction))
+            .Where(row => row.EffectiveFrom <= ranges[row.EmployeeId].End && !(row.EffectiveTo < ranges[row.EmployeeId].Start))
+            .ToLookup(row => row.EmployeeId);
+        var basicPayRows = history.ToDictionary(group => group.Key, group => group.First());
+        var missingPeriods = effectiveOn.HasValue || !applyTemplatePolicy ? [] : employeeIds.Where(id => !basicPayRows.ContainsKey(id)).ToArray();
+        var otherPeriods = missingPeriods.Length == 0 ? new Dictionary<int, bool>() :
+            (await connection.QueryAsync<(int EmployeeId, bool Profile)>(@"SELECT EmployeeId, MAX(ActionType=@profile)
+FROM employee_it0008_basic_pay WHERE ClientId=@ClientId AND EmployeeId IN @Ids AND (EffectiveTo IS NULL OR EffectiveTo>=EffectiveFrom)
+GROUP BY EmployeeId", new { employees[0].ClientId, Ids = missingPeriods, profile = EmployeeRepository.ProfileAction }, transaction))
+            .ToDictionary(row => row.EmployeeId, row => row.Profile);
         foreach (var employee in employees)
         {
+            employee.SalaryProfiles = null;
             employee.EffectiveSalaryHistoryId=0;
             employee.IsBulkSalaryInput = false;
             employee.SalaryInputTemplateId = null;
@@ -268,9 +283,49 @@ ORDER BY EmployeeId, EffectiveFrom DESC, Id DESC", new { EmployeeIds = employeeI
                         employee.SalaryComponents = salaryRows.GetValueOrDefault(employee.Id) ?? [];
                 }
             }
-            if (templatePolicies.TryGetValue(employee.Id, out var policy) && !string.IsNullOrWhiteSpace(policy))
+            var policy = templatePolicies.GetValueOrDefault(employee.Id);
+            if (applyTemplatePolicy && effectiveOn is null && basicPay is not null && basicPay.ActionType != "Closed Excel Salary")
             {
-                if (employeesWithOtherSalaryPeriods.Contains(employee.Id))
+                var range = ranges[employee.Id];
+                var profiles = history[employee.Id].Where(row => row.ActionType != "Closed Excel Salary").ToList();
+                if (profiles.Count > 1 || basicPay.HasDatedProfiles)
+                {
+                    foreach (var profile in profiles.Where(r => r.ActionType != EmployeeRepository.ProfileAction))
+                    {
+                        profile.SalaryStructureId = FirstText(profile.SalaryStructureId, policy ?? "");
+                        if (recurringSalary.TryGetValue(employee.Id, out var prior))
+                        {
+                            profile.SalaryStructureId = EmployeeRepository.RecurringSalaryTemplate(prior, profile.SalaryStructureId, policy);
+                            profile.AnnualCtc = prior.AnnualCtc ?? profile.AnnualCtc;
+                            profile.SalaryJson = JsonSerializer.Serialize(EmployeeRepository.ApplyRecurringSalaryAmounts(ParseSalaryComponentMap(profile.SalaryJson), prior));
+                        }
+                    }
+                    employee.SalaryProfiles = new(range.Start, range.End, profiles);
+                }
+            }
+            if (employee.SalaryProfiles is { Profiles.Count: > 0 } && basicPay is not null)
+            {
+                employee.SalaryStructureId = basicPay.SalaryStructureId;
+                employee.SalaryInputTemplateId = basicPay.SalaryStructureId;
+                employee.AnnualCtc = basicPay.AnnualCtc;
+                employee.SalaryJson = basicPay.SalaryJson;
+                employee.SalaryComponents = ParseSalaryComponentMap(basicPay.SalaryJson);
+                employee.IsBulkSalaryInput = true;
+                continue;
+            }
+            if (basicPay?.ActionType == EmployeeRepository.ProfileAction) continue;
+            if (otherPeriods.GetValueOrDefault(employee.Id))
+            {
+                employee.AnnualCtc = 0;
+                employee.SalaryComponents = [];
+                employee.SalaryJson = "{}";
+                employee.SalaryStructureId = "";
+                employee.SalaryProfiles = new(periodStart, periodEnd, []);
+                continue;
+            }
+            if (!string.IsNullOrWhiteSpace(policy))
+            {
+                if (otherPeriods.ContainsKey(employee.Id))
                 {
                     // Apply the rule's defaults without borrowing another month's salary.
                     employee.AnnualCtc = 0;
@@ -296,5 +351,7 @@ ORDER BY EmployeeId, EffectiveFrom DESC, Id DESC", new { EmployeeIds = employeeI
                 employee.IsBulkSalaryInput = true;
             }
         }
+        if (applyTemplatePolicy && effectiveOn is null)
+            await LoadProfileAttendanceAsync(connection, transaction, employees);
     }
 }

@@ -316,6 +316,8 @@ public partial class PayRunRepository
         ValidateLocationSimulationInputs(request); ValidateManagedSimulationRequest(request, rules, selectedLocations, excludePf: excludePf,
             managedEsic: savedSetup.Esic is { Enabled: true });
         var templateIds = request.Snapshot!.Lines.Select(line => line.ComponentId).ToArray();
+        if (basicPayPreview && basicPayEmployeeId is int profileId)
+            request.SalaryProfiles = await PreviewProfilesAsync(db, tx, request, profileId, setupJson);
         var cycle = await ReadClientSimulationCycleAsync(db, tx, request);
         var basis = basicPayPreview
             ? await ApplyBasicPaySalaryDivisorAsync(db, tx, request, cycle, basicPayEmployeeId)
@@ -389,7 +391,7 @@ public partial class PayRunRepository
             })))
         { result.Issues.Add(new("Error", "CTC", "Annual CTC is missing, not zero.", "Enter an annual/monthly target for this what-if.")); return result; }
         var employee = new PayRunSourceEmployee { ClientId = request.ClientId, SalaryStructureId = request.TemplateId,
-            AnnualCtc = request.AnnualCtc ?? 0, SimulationAnnualCtc = request.AnnualCtc, IsBulkSalaryInput = true,
+            AnnualCtc = request.AnnualCtc ?? 0, SalaryProfiles = request.SalaryProfiles, SimulationAnnualCtc = request.SalaryProfiles is null ? request.AnnualCtc : null, IsBulkSalaryInput = true,
             SalaryComponents = new(request.AmountOverrides), WorkLocationId = request.WorkLocationId ?? 0,
             PfExcluded = excludePf,
             EsicCoveredEarlier = esicCoveredEarlier,
@@ -404,7 +406,7 @@ public partial class PayRunRepository
         {
             employee.PfPolicyPeriod = ApplyPfPreviewAttendance(result, pfPeriod, divisor!.Value, request.PayableDays!.Value, request.PfPayableDaysBeforeChange);
             result.Inputs.Add(BirthdayInput(BirthdayEligibility(employee.PayrollDateOfBirth, request.PayPeriod)));
-            CalculateConfiguredSalary(employee, new(components, [structure], new ProfessionalTaxSetup(false, "", "Monthly", []), statutoryBonusId, esicPolicy), request.PayPeriod, divisor!.Value,
+            CalculateConfiguredSalary(employee, ProfilePreviewSetup(new(components, [structure], new ProfessionalTaxSetup(false, "", "Monthly", []), statutoryBonusId, esicPolicy), request.SalaryProfiles), request.PayPeriod, divisor!.Value,
                 request.PresentDays, request.PayableDays!.Value, result.Lines);
             AddHardshipPreviewIssue(result);
             result.LocationAllocations = employee.LocationParts;

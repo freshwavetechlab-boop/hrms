@@ -2,9 +2,9 @@ import type { SimulationResult } from '../services/payrollCalculationService'
 import { buildPayrollFormulaWorkbook } from './payrollFormulaWorkbook'
 import type { XlsxCell } from './xlsx'
 import type { Component, Structure } from '../types/payroll'
-import { firstSalaryRuleText, salaryCalculationKind, salaryInputMethodIsEditable } from './salaryTemplateInput'
+import { firstSalaryRuleText, salaryCalculationKind, salaryInputMethodIsEditable, salaryRuleExpression } from './salaryTemplateInput'
 
-export type SalaryWorksheetCell = { address: string; label: string; value: string | number | null; formula: string; configuredFormula?: string; source?: string; inputKey?: string; inputValue?: string | number | null; inputUnit?: 'Daily rate' | 'Monthly amount'; zeroDefault?: boolean; editInFormulaBarOnly?: boolean; ruleComponentId?: string; category?: string; pending?: boolean }
+export type SalaryWorksheetCell = { address: string; label: string; value: string | number | null; formula: string; displayFormula?: string; configuredFormula?: string; source?: string; inputKey?: string; inputValue?: string | number | null; inputUnit?: 'Daily rate' | 'Monthly amount'; zeroDefault?: boolean; editInFormulaBarOnly?: boolean; ruleComponentId?: string; category?: string; pending?: boolean }
 export const salaryColumnLetter = (index: number) => { let result = ''; for (let n = index + 1; n > 0; n = Math.floor((n - 1) / 26)) result = String.fromCharCode(65 + (n - 1) % 26) + result; return result }
 const columnIndex = (letter: string) => [...letter].reduce((value, char) => value * 26 + char.charCodeAt(0) - 64, 0) - 1
 const value = (cell: XlsxCell): string | number => typeof cell === 'object' ? cell.value : cell
@@ -77,7 +77,7 @@ export function salarySimulationSummary(result: SimulationResult, context: Param
     // Template value precedes the component's default formula in the engine.
     // In particular a Formula with value "0" is a numeric monthly input, not
     // the component's inherited BASIC/GROSS formula.
-    const mainExpression = firstSalaryRuleText(configuredRule?.formula, configuredRule?.value, component?.formula, component?.value)
+    const mainExpression = salaryRuleExpression(configuredRule, component)
     const expression = native ? native.formula.trim() : mainExpression
     const locationControlled = result.locationComponentIds?.includes(id) ?? false
     const mainFallback = !!context.template && result.locationAllocations?.origin === 'MainLocationRules' && !!native?.locationParts?.length && !locationControlled && !policy
@@ -108,7 +108,7 @@ export function salarySimulationSummary(result: SimulationResult, context: Param
       mainFallback ? 'Main input/formula is used only where no location formula applies. Open the location breakdown for the formulas used.' : '',
       component && !component.active ? 'Component is inactive.' : ''].filter(Boolean).join(' · ')
     cells.push({ label, value: native && !pending ? native.earned : null, formula: '', category: component?.category || native?.category,
-      pending, configuredFormula: policy ? undefined : configuredFormula,
+      pending, displayFormula: mainExpression || expression || configuredFormula, configuredFormula: policy ? undefined : configuredFormula,
       zeroDefault: mainZero && manual && !!inputKey,
       source: description, inputKey, inputValue, inputUnit: inputKey ? daily ? 'Daily rate' : 'Monthly amount' : undefined,
       ruleComponentId: policy || locationControlled || mainFallback ? undefined : rule?.ruleComponentId })
@@ -159,7 +159,7 @@ export function salarySimulationWorksheet(result: SimulationResult, context: { e
         if (warning) for (const cell of cells) if (cell.label.startsWith(`${native.code} `) || cell.label.startsWith(`${native.name} ·`)) cell.source = [cell.source, description, warning].filter(Boolean).join(' · ')
         continue
       }
-      const configuredFormula = configured.formula || configured.value || component?.formula || component?.value || ''
+      const configuredFormula = salaryRuleExpression(configured, component)
       for (const suffix of ['input / raw', 'monthly', 'earned']) cells.push({
         label: `${code} ${suffix}`, value: null, formula: '', configuredFormula, category: component?.category,
         pending: true, source: `${description} · Needs review: ${warning || 'native calculation pending'}. No amount has been assumed.`,

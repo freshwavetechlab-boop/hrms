@@ -66,16 +66,28 @@ public static class PfPolicyCalculator
             }
             var (from, to) = SegmentDates(period, i);
             var dates = period.Days.Where(d => d.Date >= from && d.Date <= to).OrderBy(d => d.Date).ToArray();
-            var calendar = to.DayNumber - from.DayNumber + 1;
             var paid = period.PreviewPayableByVersion?[i] ?? (period.Versions.Count == 1 ? payableDays : dates.Sum(d => d.PayableValue));
-            var units = version.CeilingBasis == "CalendarDays" ? calendar : version.CeilingBasis == "PayableDays" ? paid : throw new InvalidOperationException("PF ceiling proration basis is missing.");
-            var ceilingDenominator = version.CeilingBasis == "CalendarDays" ? period.End.DayNumber - period.Start.DayNumber + 1 : payrollDays;
-            var earned = monthlyBase * paid / payrollDays;
-            var wages = rule.MonthlyWageCeiling is decimal cap ? Math.Min(earned, cap * units / ceilingDenominator) : earned;
-            decimal? edli = version.EdliMonthlyWageCeiling is decimal edliCap ? Math.Min(earned, edliCap * units / ceilingDenominator) : null;
-            segments.Add(new(version.Id, version.VersionNumber, from, to, version.BaseComponentCode, monthlyBase, calendar, paid,
-                version.CeilingBasis, rule.MonthlyWageCeiling, wages, rule.RatePercent, wages * rule.RatePercent / 100m, edli, dates));
+            segments.Add(CalculateSegment(period, version, rule, from, to, dates, monthlyBase, payrollDays, paid));
         }
+        return Summarize(period, structureId, componentId, componentCode, statutoryType, payrollDays, payableDays, segments);
+    }
+
+    internal static PfPolicySegmentSnapshot CalculateSegment(PfPolicyPeriod period, PfPolicyVersion version, PfContributionRule rule,
+        DateOnly from, DateOnly to, PfPolicyAttendanceDay[] dates, decimal monthlyBase, int payrollDays, decimal paid)
+    {
+        var calendar = to.DayNumber - from.DayNumber + 1;
+        var units = version.CeilingBasis == "CalendarDays" ? calendar : version.CeilingBasis == "PayableDays" ? paid : throw new InvalidOperationException("PF ceiling proration basis is missing.");
+        var ceilingDenominator = version.CeilingBasis == "CalendarDays" ? period.End.DayNumber - period.Start.DayNumber + 1 : payrollDays;
+        var earned = monthlyBase * paid / payrollDays;
+        var wages = rule.MonthlyWageCeiling is decimal cap ? Math.Min(earned, cap * units / ceilingDenominator) : earned;
+        decimal? edli = version.EdliMonthlyWageCeiling is decimal edliCap ? Math.Min(earned, edliCap * units / ceilingDenominator) : null;
+        return new(version.Id, version.VersionNumber, from, to, version.BaseComponentCode, monthlyBase, calendar, paid,
+            version.CeilingBasis, rule.MonthlyWageCeiling, wages, rule.RatePercent, wages * rule.RatePercent / 100m, edli, dates);
+    }
+
+    internal static PfComponentSnapshot Summarize(PfPolicyPeriod period, string structureId, string componentId,
+        string componentCode, string statutoryType, int payrollDays, decimal payableDays, List<PfPolicySegmentSnapshot> segments)
+    {
         var total = segments.Sum(s => s.UnroundedContribution);
         var digits = period.Versions[0].Contributions.Single(rule => rule.ComponentId == componentId).RoundToDigits;
         var contribution = digits.HasValue ? decimal.Round(total, digits.Value, MidpointRounding.AwayFromZero)
