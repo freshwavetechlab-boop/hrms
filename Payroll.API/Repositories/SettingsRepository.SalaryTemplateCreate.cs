@@ -45,7 +45,7 @@ public partial class SettingsRepository
         var template = JsonSerializer.SerializeToNode(new
         {
             id, clientId = clientId.ToString(CultureInfo.InvariantCulture), name,
-            annualCtc = decimal.Round(annualCtc, 2).ToString("0.00", CultureInfo.InvariantCulture), request.Active, request.Lines
+            annualCtc = decimal.Round(annualCtc, 2).ToString("0.00", CultureInfo.InvariantCulture), request.Active, pfCappingEnabled = request.PfCappingEnabled ?? true, request.Lines
         }, json)!.AsObject();
         var after = before.DeepClone().AsObject();
         after["salaryStructures"]!.AsArray().Add(template.DeepClone());

@@ -167,14 +167,14 @@ WHERE l.StructureId=s.Id AND TRIM(l.ComponentId)<>'')", args, tx);
         }
     }
 
-    private sealed record DeletionHeader(long Id, int ClientId, string ClientRef, string Name, decimal AnnualCtc, bool Active);
+    private sealed record DeletionHeader(long Id, int ClientId, string ClientRef, string Name, decimal AnnualCtc, bool Active, bool? PfCappingEnabled);
 
     private static async Task<(DeletionHeader Header, List<int> Owners)?> ReadDeletionScopeAsync(MySqlConnection db, MySqlTransaction tx, int clientId, long templateId, bool locked)
     {
         var suffix = locked ? " FOR UPDATE" : "";
         if (await db.ExecuteScalarAsync<int?>("SELECT Id FROM clients WHERE Id=@clientId AND IsActive=TRUE" + suffix, new { clientId }, tx) is null) return null;
         var row = await db.QuerySingleOrDefaultAsync<DeletionHeader>(
-            "SELECT Id,ClientId,ClientRef,Name,AnnualCtc,Active FROM salarystructures WHERE Id=@templateId" + suffix, new { templateId }, tx);
+            "SELECT Id,ClientId,ClientRef,Name,AnnualCtc,Active,PfCappingEnabled FROM salarystructures WHERE Id=@templateId" + suffix, new { templateId }, tx);
         if (row is null) return null;
         var raw = string.IsNullOrWhiteSpace(row.ClientRef) ? row.ClientId.ToString(CultureInfo.InvariantCulture) : row.ClientRef;
         var owners = ReadClientRefs(new JsonObject { ["clientId"] = raw });

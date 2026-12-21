@@ -94,6 +94,23 @@ public partial class PayRunRepository
             ? compact[guard.Length..^1] : formula;
     }
 
+    // A null switch preserves each pre-existing line, including different employee and employer limits.
+    private static decimal? TemplatePfCeiling(bool? enabled, decimal? formulaCap, decimal? policyCap) =>
+        enabled switch { false => null, true => formulaCap ?? policyCap, null => formulaCap };
+
+    private static string? PfCappingStatus(List<PayrollComponent> components, IEnumerable<SalaryStructureSetup> structures)
+    {
+        var states = new HashSet<bool>();
+        foreach (var structure in structures)
+        foreach (var line in structure.Lines)
+        {
+            var component = components.FirstOrDefault(c => c.Id == line.ComponentId && c.Active);
+            if (component?.StatutoryType is not ("PF Employee" or "PF Employer")) continue;
+            states.Add(structure.PfCappingEnabled ?? (ParsePfFormula(ComponentFormula(line, component))?.Cap is not null));
+        }
+        return states.Count switch { 0 => null, 1 => states.Single() ? "ON" : "OFF", _ => "Mixed" };
+    }
+
     private static List<PfPolicyVersion> GlobalPfVersions(PayrollSetupData setup, SalaryStructureSetup structure,
         IReadOnlyList<PfWageCeilingVersion> ceilings, IReadOnlyDictionary<string, int>? reviewedZeros = null)
     {
@@ -122,11 +139,11 @@ public partial class PayRunRepository
         {
             Id = ceiling.Id, VersionNumber = ceiling.VersionNumber, EffectiveFrom = ceiling.EffectiveFrom,
             SalaryStructureId = structure.Id, Status = "Published", BaseComponentCode = wageBase, CeilingBasis = "CalendarDays",
-            // The global threshold controls Include eligibility. Each contribution owns its formula cap.
+            // Use the ceiling effective in this segment only when the switch requests it.
             Contributions = mappings.Select(mapping => new PfContributionRule
             {
                 ComponentId = mapping.Component.Id, ComponentCode = mapping.Component.Code, StatutoryType = mapping.Component.StatutoryType,
-                RatePercent = mapping.Rate, MonthlyWageCeiling = mapping.Cap, RoundToDigits = mapping.Digits
+                RatePercent = mapping.Rate, MonthlyWageCeiling = TemplatePfCeiling(structure.PfCappingEnabled, mapping.Cap, ceiling.MonthlyWageCeiling), RoundToDigits = mapping.Digits
             }).ToList()
         }).ToList();
     }

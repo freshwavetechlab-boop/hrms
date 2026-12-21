@@ -34,7 +34,7 @@ public partial class SettingsRepository
             return null;
         var published = CreatePreviousTemplate(scope.Value.Header, await ReadTemplateLinesAsync(db, tx, templateId));
         var current = RevisionTemplateContent(published);
-        var wanted = TemplateContent(draft.Name.Trim(), annualCtc, draft.Active, draft.Lines);
+        var wanted = TemplateContent(draft.Name.Trim(), annualCtc, draft.Active, draft.PfCappingEnabled, draft.Lines);
         RequireExpectedTemplate(current, request.Expected);
         await RequireEditableTemplateAsync(db, tx, templateId);
         var cutover = await SalaryTemplateRevisionStore.ResolveCutoverAsync(db, tx, clientId, templateId, month);
@@ -120,10 +120,11 @@ public partial class SettingsRepository
 
     private static bool HasPayrollChanges(JsonObject current, JsonObject wanted) =>
         !JsonNode.DeepEquals(current["lines"], wanted["lines"])
+        || !JsonNode.DeepEquals(current["pfCappingEnabled"], wanted["pfCappingEnabled"])
         || !JsonNode.DeepEquals(current["annualCtc"], wanted["annualCtc"]);
 
     private static JsonObject RevisionTemplateContent(SalaryTemplateCreateRequest template) =>
-        TemplateContent(template.Name, ParseTemplateAnnualCtc(template.AnnualCtc), template.Active, template.Lines);
+        TemplateContent(template.Name, ParseTemplateAnnualCtc(template.AnnualCtc), template.Active, template.PfCappingEnabled, template.Lines);
 
     private static void RequireRevisionChange(SalaryTemplateCreateRequest previous, SalaryTemplateCreateRequest draft,
         JsonObject current, JsonObject wanted)
@@ -144,6 +145,7 @@ public partial class SettingsRepository
         Name = header.Name,
         AnnualCtc = header.AnnualCtc.ToString("0.00", CultureInfo.InvariantCulture),
         Active = header.Active,
+        PfCappingEnabled = header.PfCappingEnabled,
         Lines = lines.Select(row => row.Line).ToList()
     };
 
@@ -158,7 +160,7 @@ public partial class SettingsRepository
 
     private static void RequireExpectedTemplate(JsonObject current, SalaryTemplateCreateRequest expected)
     {
-        if (!JsonNode.DeepEquals(current, TemplateContent(expected.Name, ParseTemplateAnnualCtc(expected.AnnualCtc), expected.Active, expected.Lines)))
+        if (!JsonNode.DeepEquals(current, TemplateContent(expected.Name, ParseTemplateAnnualCtc(expected.AnnualCtc), expected.Active, expected.PfCappingEnabled, expected.Lines)))
             throw new DBConcurrencyException("This salary template changed after you opened it. Reopen the current template and review your edit.");
     }
 

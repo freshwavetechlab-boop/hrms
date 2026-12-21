@@ -31,7 +31,7 @@ type ReviewDayField = FillDayField | 'lopDays'
 type Inputs = Record<DayField, string>
 type CellSaveState = { status: 'editing' | 'saving' | 'saved' | 'error'; field?: DayField; message?: string; presentNote?: string }
 type CellSaveJob = { scope: string; generation: number; clientId: number; month: string; row: MonthlyAttendanceReviewedRow; version: number; field: DayField; allowBeforeJoiningDate: boolean }
-type NetPayPreview = { status: 'loading' } | { status: 'ready'; amount: number; overtime: number; overtimeLabel: string } | { status: 'error'; message: string }
+type NetPayPreview = { status: 'loading' } | { status: 'ready'; amount: number; overtime: number; overtimeLabel: string; pfCappingStatus?: string | null } | { status: 'error'; message: string }
 type FillReview = { scope: string; generation: number; field: FillDayField; value: number; matches: number; unchanged: number; skipped: [string, number][]; selectedIds: Set<number> }
 
 const netPayFormat = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' })
@@ -179,7 +179,7 @@ export default function MonthlyAttendanceInputs(p: Props) {
       const extraDuty = hourLines.find(line => line.code?.toUpperCase() === 'EXTRA_DUTY')
       const overtime = extraDuty?.earned ?? hourLines.reduce((sum, line) => sum + line.earned, 0)
       const overtimeLabel = extraDuty ? 'Extra Duty' : 'OT pay'
-      setNetPay(current => ({ ...current, [employeeId]: { status: 'ready', amount, overtime, overtimeLabel } }))
+      setNetPay(current => ({ ...current, [employeeId]: { status: 'ready', amount, overtime, overtimeLabel, pfCappingStatus: data.pfCappingStatus } }))
     } catch (failure) {
       if (!controller.signal.aborted) setNetPay(current => ({ ...current, [employeeId]: { status: 'error', message: failure instanceof Error ? failure.message : 'Net pay could not be calculated.' } }))
     } finally {
@@ -560,7 +560,7 @@ export default function MonthlyAttendanceInputs(p: Props) {
     const preview = netPay[row.employeeId]
     if (edits[row.employeeId] || overtimeEdits[row.employeeId] != null || readOnlyReason(row) || dayLimitIssue(row) || row.presentDays == null || row.workingDays <= 0) return '—'
     if (preview?.status === 'loading') return <span role="status">Calculating…</span>
-    if (preview?.status === 'ready') return <strong className="monthly-attendance-net-pay" title="Net pay preview">{netPayFormat.format(preview.amount)}</strong>
+    if (preview?.status === 'ready') return <><strong className="monthly-attendance-net-pay" title="Net pay preview">{netPayFormat.format(preview.amount)}</strong>{preview.pfCappingStatus && <small style={{ display: 'block' }}>PF Capping {preview.pfCappingStatus}</small>}</>
     return <Tooltip title={preview?.message}>
       <Button size="small" disabled={loading || saving || uploading} aria-label={`${preview ? 'Retry' : 'Preview'} net pay for ${row.employeeName}`}
         onClick={() => void previewNetPay(row)}>{preview ? 'Retry preview' : 'Preview'}</Button>

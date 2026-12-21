@@ -11,6 +11,7 @@ public sealed class SalaryTemplateCreateRequest
     public string Name { get; set; } = "";
     public string AnnualCtc { get; set; } = "";
     public bool Active { get; set; } = true;
+    public bool? PfCappingEnabled { get; set; }
     public List<SalaryTemplateCreateLine> Lines { get; set; } = [];
 }
 

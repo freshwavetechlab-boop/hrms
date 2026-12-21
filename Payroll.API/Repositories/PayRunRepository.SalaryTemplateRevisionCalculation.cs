@@ -188,6 +188,7 @@ public partial class PayRunRepository
         {
             AnnualCtc = version.AnnualCtc,
             Active = version.Active,
+            PfCappingEnabled = version.PfCappingEnabled,
             Lines = version.Lines.Select(line => new SalaryStructureLine(line.ComponentId, line.Value, line.CalculationType,
                 line.Formula, line.BaseComponent, line.ProRataOverride, line.RoundingMode)).ToList()
         };

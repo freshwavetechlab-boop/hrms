@@ -66,7 +66,7 @@ public partial class SettingsRepository
 
     private static async Task<JsonObject> ReadSavedTemplateContentAsync(MySqlConnection db, MySqlTransaction tx,
         long templateId, DeletionHeader header) =>
-        TemplateContent(header.Name, header.AnnualCtc, header.Active, (await ReadTemplateLinesAsync(db, tx, templateId)).Select(row => row.Line));
+        TemplateContent(header.Name, header.AnnualCtc, header.Active, header.PfCappingEnabled, (await ReadTemplateLinesAsync(db, tx, templateId)).Select(row => row.Line));
 
     private static SalaryTemplateSavedDraft DescribeDraft(SalaryTemplateDraftRecord? record, JsonObject current,
         long templateId, DeletionHeader header)

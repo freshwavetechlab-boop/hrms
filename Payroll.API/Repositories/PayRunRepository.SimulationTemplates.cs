@@ -31,7 +31,7 @@ public partial class PayRunRepository
                 new PayrollReviewComponent(c.Id, c.Code, c.Category, c.ComponentRole, c.StatutoryType, c.CalculationType,
                     c.Value, c.Formula, c.BaseComponent, c.ProRata, c.Taxable, c.Active, c.Priority, c.PayType)).ToList(),
             structure.Lines.Select(l => new PayrollReviewLine(l.ComponentId, l.Value, l.Formula, l.CalculationType,
-                l.BaseComponent, l.ProRataOverride, useRounding ? l.RoundingMode : null)).ToList());
+                l.BaseComponent, l.ProRataOverride, useRounding ? l.RoundingMode : null)).ToList(), structure.PfCappingEnabled);
 
     internal static void UseEffectiveBasicPayTemplate(PayrollSimulationRequest request, string setupJson)
     {

@@ -106,6 +106,8 @@ public sealed class PayrollSimulationResult
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public PayrollSimulationPfSplit? PfPreviewSplit { get; set; }
     public string TemplateId { get; set; } = "";
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? PfCappingStatus { get; set; }
     public string Employee { get; set; } = "";
     public string EmployeeCode { get; set; } = "";
     public string EmployeeName { get; set; } = "";

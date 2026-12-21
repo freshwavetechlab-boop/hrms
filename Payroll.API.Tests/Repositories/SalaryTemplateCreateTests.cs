@@ -105,7 +105,10 @@ public sealed partial class SalaryTemplateCreateTests
     {
         await using var f = await Fixture.CreateAsync();
         var before = await f.SnapshotAsync();
-        var saved = await f.Repository.CreateClientSalaryTemplateAsync(20, Request());
+        var request = Request();
+        request.PfCappingEnabled = null;
+        var saved = await f.Repository.CreateClientSalaryTemplateAsync(20, request);
+        Assert.True(saved["pfCappingEnabled"]!.GetValue<bool>());
         var id = saved["id"]!.GetValue<long>();
         Assert.Equal(before, await f.SnapshotAsync(id));
         Assert.Equal("20", saved["clientId"]!.GetValue<string>());
@@ -414,7 +417,7 @@ public sealed partial class SalaryTemplateCreateTests
 
     internal static SalaryTemplateCreateRequest Request() => new()
     {
-        Name = "New monthly template", Lines = [
+        Name = "New monthly template", PfCappingEnabled = true, Lines = [
             new() { ComponentId="1",CalculationType="Fixed Amount",Value="0",ProRataOverride="true" },
             new() { ComponentId="4",CalculationType="Formula",Formula="MIN(BASIC_EARNED,25000)*12%",ProRataOverride="false" },
             new() { ComponentId="5",CalculationType="Formula",Formula="BASIC_EARNED*0.75%",ProRataOverride="false" },

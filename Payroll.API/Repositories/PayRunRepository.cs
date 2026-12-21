@@ -1435,8 +1435,8 @@ AND NOT EXISTS (
             var line = structure.Lines.First(l => l.ComponentId == rule.ComponentId);
             var component = components.First(c => c.Id == rule.ComponentId);
             return ParsePfFormula(ComponentFormula(line, component)) is { } parsed
-                ? rule with { MonthlyWageCeiling = parsed.Cap, RoundToDigits = parsed.Digits }
-                : rule;
+                ? rule with { MonthlyWageCeiling = TemplatePfCeiling(structure.PfCappingEnabled, parsed.Cap, rule.MonthlyWageCeiling), RoundToDigits = parsed.Digits }
+                : structure.PfCappingEnabled == false ? rule with { MonthlyWageCeiling = null } : rule;
         }
         return period with { Versions = period.Versions.Select(version => version with
         {
@@ -1901,7 +1901,7 @@ AND NOT EXISTS (
                 Text(line, "proRataOverride"),
                 Text(line, "roundingMode"))).Where(line => !string.IsNullOrWhiteSpace(line.ComponentId)).ToList()
             : [];
-        return new SalaryStructureSetup(Text(element, "id"), Text(element, "clientId"), Text(element, "annualCtc"), lines, Bool(element, "active", true));
+        return new SalaryStructureSetup(Text(element, "id"), Text(element, "clientId"), Text(element, "annualCtc"), lines, Bool(element, "active", true), NullableBool(Text(element, "pfCappingEnabled")));
     }
 
     private static decimal FindGrossFromSalaryJson(Dictionary<string, decimal> salaryJson, Dictionary<string, PayrollComponent> componentById)
@@ -1994,7 +1994,7 @@ AND NOT EXISTS (
 
     private sealed record PayrollSetupData(List<PayrollComponent> Components, List<SalaryStructureSetup> Structures, ProfessionalTaxSetup ProfessionalTax, string? StatutoryBonusId = null, EsicPolicy? Esic = null);
     private sealed record PayrollPipelineStep(int Number, string Name);
-    private sealed record SalaryStructureSetup(string Id, string ClientId, string AnnualCtc, List<SalaryStructureLine> Lines, bool Active);
+    private sealed record SalaryStructureSetup(string Id, string ClientId, string AnnualCtc, List<SalaryStructureLine> Lines, bool Active, bool? PfCappingEnabled = null);
     private sealed record SalaryStructureLine(string ComponentId, string Value, string CalculationType, string Formula, string BaseComponent, string ProRataOverride, string RoundingMode);
     private sealed record PayrollComponent(string Id, string Code, string Name, string Category, string ComponentRole, string StatutoryType, string CalculationType, string Value, string Formula, string BaseComponent, bool ProRata, bool Active, int Priority, string PayType, bool Taxable = true, string ComponentType = "", bool IsCentrallyConfiguredBonus = false);
     private sealed record ProfessionalTaxSetup(bool Enabled, string DefaultState, string Cycle, List<ProfessionalTaxSlab> Slabs);

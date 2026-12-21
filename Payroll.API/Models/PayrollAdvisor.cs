@@ -9,7 +9,9 @@ public sealed record PayrollReviewLine(string ComponentId, string Value = "", st
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     string? RoundingMode = null);
 public sealed record PayrollReviewSnapshot(string Mode, int ClientId, string FocusCode,
-    decimal AnnualCtc, List<PayrollReviewComponent> Components, List<PayrollReviewLine> Lines);
+    decimal AnnualCtc, List<PayrollReviewComponent> Components, List<PayrollReviewLine> Lines,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    bool? PfCappingEnabled = null);
 public sealed record PayrollReviewRequest(PayrollReviewSnapshot Snapshot, bool Consent);
 public sealed record PayrollReviewDecision(PayrollReviewSnapshot Snapshot, string FindingId, string Decision);
 public sealed record PayrollReviewFinding(string Id, string Source, string Severity, string Code, string Field,

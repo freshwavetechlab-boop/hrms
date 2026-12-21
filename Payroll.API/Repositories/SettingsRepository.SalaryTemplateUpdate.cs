@@ -33,8 +33,8 @@ public partial class SettingsRepository
             return null;
         var header = scope.Value.Header;
         var currentLines = await ReadTemplateLinesAsync(db, tx, templateId);
-        var current = TemplateContent(header.Name, header.AnnualCtc, header.Active, currentLines.Select(row => row.Line));
-        var wanted = TemplateContent(draft.Name.Trim(), annualCtc, draft.Active, draft.Lines);
+        var current = TemplateContent(header.Name, header.AnnualCtc, header.Active, header.PfCappingEnabled, currentLines.Select(row => row.Line));
+        var wanted = TemplateContent(draft.Name.Trim(), annualCtc, draft.Active, draft.PfCappingEnabled, draft.Lines);
         var changed = !JsonNode.DeepEquals(current, wanted);
         var pending = request.Revision is not null || request.SaveWithoutRevision
             ? await SalaryTemplateRevisionStore.ReadPendingAsync(db, tx, clientId, templateId) : null;
@@ -81,13 +81,13 @@ public partial class SettingsRepository
 
             if (!JsonNode.DeepEquals(current["lines"], wanted["lines"]))
                 await UpdateTemplateLinesAsync(db, tx, clientId, templateId, currentLines, draft.Lines, wanted["lines"]!.AsArray(), actor);
-            if (header.Name != draft.Name.Trim() || header.AnnualCtc != annualCtc || header.Active != draft.Active)
-                await db.ExecuteAsync("UPDATE salarystructures SET Name=@name,AnnualCtc=@annualCtc,Active=@active WHERE Id=@templateId",
-                    new { name = draft.Name.Trim(), annualCtc, draft.Active, templateId }, tx);
+            if (header.Name != draft.Name.Trim() || header.AnnualCtc != annualCtc || header.Active != draft.Active || header.PfCappingEnabled != draft.PfCappingEnabled)
+                await db.ExecuteAsync("UPDATE salarystructures SET Name=@name,AnnualCtc=@annualCtc,Active=@active,PfCappingEnabled=@pfCappingEnabled WHERE Id=@templateId",
+                    new { name = draft.Name.Trim(), annualCtc, draft.Active, draft.PfCappingEnabled, templateId }, tx);
             var savedHeader = await db.QuerySingleAsync<DeletionHeader>(
-                "SELECT Id,ClientId,ClientRef,Name,AnnualCtc,Active FROM salarystructures WHERE Id=@templateId", new { templateId }, tx);
+                "SELECT Id,ClientId,ClientRef,Name,AnnualCtc,Active,PfCappingEnabled FROM salarystructures WHERE Id=@templateId", new { templateId }, tx);
             var savedLines = await ReadTemplateLinesAsync(db, tx, templateId);
-            var saved = TemplateContent(savedHeader.Name, savedHeader.AnnualCtc, savedHeader.Active, savedLines.Select(row => row.Line));
+            var saved = TemplateContent(savedHeader.Name, savedHeader.AnnualCtc, savedHeader.Active, savedHeader.PfCappingEnabled, savedLines.Select(row => row.Line));
             if (header.ClientId != savedHeader.ClientId || header.ClientRef != savedHeader.ClientRef || !JsonNode.DeepEquals(saved, wanted))
                 throw new InvalidOperationException("The saved template differs from your edit. The change was rolled back.");
         }
@@ -113,8 +113,8 @@ public partial class SettingsRepository
         return decimal.Round(amount, 2);
     }
 
-    private static JsonObject TemplateContent(string name, decimal annualCtc, bool active, IEnumerable<SalaryTemplateCreateLine> lines) =>
-        JsonSerializer.SerializeToNode(new { name, annualCtc = annualCtc.ToString("0.00", CultureInfo.InvariantCulture), active, lines }, TemplateUpdateJson)!.AsObject();
+    private static JsonObject TemplateContent(string name, decimal annualCtc, bool active, bool? pfCappingEnabled, IEnumerable<SalaryTemplateCreateLine> lines) =>
+        JsonSerializer.SerializeToNode(new { name, annualCtc = annualCtc.ToString("0.00", CultureInfo.InvariantCulture), active, pfCappingEnabled, lines }, TemplateUpdateJson)!.AsObject();
 
     private sealed record StoredTemplateLine(SalaryTemplateCreateLine Line, int SortOrder);
 

@@ -57,6 +57,7 @@ CREATE TABLE IF NOT EXISTS salarystructures (
     Name VARCHAR(200) NOT NULL DEFAULT '',
     AnnualCtc DECIMAL(18,2) NOT NULL DEFAULT 0,
     Active BOOLEAN NOT NULL DEFAULT TRUE,
+    PfCappingEnabled BOOLEAN NULL DEFAULT NULL,
     UpdatedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 );
 CREATE TABLE IF NOT EXISTS salarystructurelines (
@@ -178,6 +179,7 @@ CREATE TABLE IF NOT EXISTS payrunemployeelines (
         await EnsureColumnAsync(connection, "salarycomponents", "Esi", "BOOLEAN NOT NULL DEFAULT FALSE AFTER Epf");
         await EnsureColumnAsync(connection, "salarycomponents", "InvestmentType", "VARCHAR(120) NOT NULL DEFAULT '' AFTER Scheduled");
         await EnsureColumnAsync(connection, "salarycomponents", "CorrectionOf", "VARCHAR(120) NOT NULL DEFAULT '' AFTER InvestmentType");
+        await EnsureColumnAsync(connection, "salarystructures", "PfCappingEnabled", "BOOLEAN NULL DEFAULT NULL");
         await EnsureColumnAsync(connection, "salarystructurelines", "CalculationType", "VARCHAR(80) NOT NULL DEFAULT '' AFTER ValueText");
         await EnsureColumnAsync(connection, "salarystructurelines", "Formula", "VARCHAR(4096) NOT NULL DEFAULT '' AFTER CalculationType");
         await EnsureColumnAsync(connection, "salarystructurelines", "BaseComponent", "VARCHAR(80) NOT NULL DEFAULT '' AFTER Formula");
@@ -251,11 +253,11 @@ CREATE TABLE IF NOT EXISTS payrunemployeelines (
         {
             if(RetainNamedTemplate(namedReservations,SettingsRepository.ReadRowId(node),node["clientId"]?.ToString()??""))continue;
             var row = node.Deserialize<StructureDto>(JsonOptions) ?? throw new InvalidOperationException("Submit a valid salary structure.");
-            var insert=@"INSERT INTO salarystructures (Id,ClientId,ClientRef,Name,AnnualCtc,Active)
-VALUES (@Id,@ClientId,@ClientRef,@Name,@AnnualCtc,@Active)
+            var insert=@"INSERT INTO salarystructures (Id,ClientId,ClientRef,Name,AnnualCtc,Active,PfCappingEnabled)
+VALUES (@Id,@ClientId,@ClientRef,@Name,@AnnualCtc,@Active,COALESCE(@PfCappingEnabled,TRUE))
 ";
-            if(!singleStructureAppendOnly)insert+="ON DUPLICATE KEY UPDATE ClientId=@ClientId,ClientRef=@ClientRef,Name=@Name,AnnualCtc=@AnnualCtc,Active=@Active";
-            await connection.ExecuteAsync(insert, new { row.Id, ClientId = clientId, ClientRef = row.ClientId ?? "", row.Name, AnnualCtc = ToDecimal(row.AnnualCtc), row.Active }, transaction);
+            if(!singleStructureAppendOnly)insert+="ON DUPLICATE KEY UPDATE ClientId=@ClientId,ClientRef=@ClientRef,Name=@Name,AnnualCtc=@AnnualCtc,Active=@Active,PfCappingEnabled=COALESCE(@PfCappingEnabled,PfCappingEnabled)";
+            await connection.ExecuteAsync(insert, new { row.Id, ClientId = clientId, ClientRef = row.ClientId ?? "", row.Name, AnnualCtc = ToDecimal(row.AnnualCtc), row.Active, row.PfCappingEnabled }, transaction);
             await connection.ExecuteAsync("DELETE FROM salarystructurelines WHERE StructureId=@Id", new { row.Id }, transaction);
             var index = 0;
             foreach (var line in row.Lines)
@@ -612,9 +614,9 @@ ON DUPLICATE KEY UPDATE Code=@Code,ComponentType=@ComponentType,ComponentRole=@C
         foreach(var row in rows)RetainNamedTemplate(protectedIds,row.Id,row.ClientId??"");
         foreach (var row in rows.Where(x => x.Id > 0 && !protectedIds.ContainsKey(x.Id)))
         {
-            await connection.ExecuteAsync(@"INSERT INTO salarystructures (Id,ClientId,ClientRef,Name,AnnualCtc,Active)
-VALUES (@Id,@ClientId,@ClientRef,@Name,@AnnualCtc,@Active)
-ON DUPLICATE KEY UPDATE ClientId=@ClientId,ClientRef=@ClientRef,Name=@Name,AnnualCtc=@AnnualCtc,Active=@Active", new { row.Id, ClientId = RefId(row.ClientId), ClientRef = row.ClientId ?? "", row.Name, AnnualCtc = ToDecimal(row.AnnualCtc), row.Active },tx);
+            await connection.ExecuteAsync(@"INSERT INTO salarystructures (Id,ClientId,ClientRef,Name,AnnualCtc,Active,PfCappingEnabled)
+VALUES (@Id,@ClientId,@ClientRef,@Name,@AnnualCtc,@Active,COALESCE(@PfCappingEnabled,TRUE))
+ON DUPLICATE KEY UPDATE ClientId=@ClientId,ClientRef=@ClientRef,Name=@Name,AnnualCtc=@AnnualCtc,Active=@Active,PfCappingEnabled=COALESCE(@PfCappingEnabled,PfCappingEnabled)", new { row.Id, ClientId = RefId(row.ClientId), ClientRef = row.ClientId ?? "", row.Name, AnnualCtc = ToDecimal(row.AnnualCtc), row.Active, row.PfCappingEnabled },tx);
             await connection.ExecuteAsync("DELETE FROM salarystructurelines WHERE StructureId=@Id", new { row.Id },tx);
             var index = 0;
             foreach (var line in row.Lines)
@@ -708,7 +710,7 @@ ON DUPLICATE KEY UPDATE BankName=@BankName,BankAccountNo=@BankAccountNo,IfscCode
         connection.ExecuteAsync(EmployeePaymentSql, new { EmployeeId = employeeId, payment.BankName, payment.BankAccountNo, payment.IfscCode, payment.PaymentMode }, tx);
 
     private static object ToDto(ComponentRow row) => new { row.Id, row.Code, row.ComponentType, componentRole = Clean(row.ComponentRole, DefaultComponentRole(row.Category)), statutoryType = Clean(row.StatutoryType, "None"), row.Category, row.Name, row.PayType, row.CalculationType, value = row.ValueText, row.Formula, row.BaseComponent, row.Taxable, row.Ctc, row.ProRata, row.Fbp, row.RestrictFbp, row.Epf, row.Esi, row.Recurring, row.Scheduled, row.InvestmentType, row.CorrectionOf, row.Active, priority = row.Priority.ToString(CultureInfo.InvariantCulture) };
-    private static object ToDto(StructureRow row, List<StructureLineRow> lines) => new { row.Id, clientId = string.IsNullOrWhiteSpace(row.ClientRef) ? row.ClientId.ToString(CultureInfo.InvariantCulture) : row.ClientRef, row.Name, annualCtc = row.AnnualCtc.ToString(CultureInfo.InvariantCulture), lines = lines.Select(x => new { x.ComponentId, value = x.ValueText, x.CalculationType, x.Formula, x.BaseComponent, x.ProRataOverride, x.RoundingMode }), row.Active };
+    private static object ToDto(StructureRow row, List<StructureLineRow> lines) => new { row.Id, clientId = string.IsNullOrWhiteSpace(row.ClientRef) ? row.ClientId.ToString(CultureInfo.InvariantCulture) : row.ClientRef, row.Name, annualCtc = row.AnnualCtc.ToString(CultureInfo.InvariantCulture), lines = lines.Select(x => new { x.ComponentId, value = x.ValueText, x.CalculationType, x.Formula, x.BaseComponent, x.ProRataOverride, x.RoundingMode }), row.Active, row.PfCappingEnabled };
     private static object ToDto(PayslipTemplateRow row) => new { row.Id, clientId = string.IsNullOrWhiteSpace(row.ClientRef) ? row.ClientId.ToString(CultureInfo.InvariantCulture) : row.ClientRef, row.Name, row.Theme, row.ShowLogo, row.ShowClient, row.ShowYtd, row.ShowBank, row.Note, row.Active };
     private static object ToDto(ClientScheduleRow row) => new { row.WorkWeek, row.SalaryDays, row.FixedDays, row.PayDay, row.FirstPayPeriod };
 
@@ -865,7 +867,7 @@ ON DUPLICATE KEY UPDATE BankName=@BankName,BankAccountNo=@BankAccountNo,IfscCode
         await connection.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=@tableName", new { tableName }) > 0;
 
     private class ComponentDto { public long Id { get; set; } public string Code { get; set; } = ""; public string ComponentType { get; set; } = ""; public string ComponentRole { get; set; } = ""; public string StatutoryType { get; set; } = "None"; public string Category { get; set; } = "Earning"; public string Name { get; set; } = ""; public string PayType { get; set; } = "Fixed Pay"; public string CalculationType { get; set; } = "Fixed Amount"; public string Value { get; set; } = ""; public string Formula { get; set; } = ""; public string BaseComponent { get; set; } = ""; public bool Taxable { get; set; } = true; public bool Ctc { get; set; } = true; public bool ProRata { get; set; } = true; public bool Fbp { get; set; } public bool RestrictFbp { get; set; } public string Epf { get; set; } = "Never"; public bool Esi { get; set; } public bool Recurring { get; set; } = true; public bool Scheduled { get; set; } public string InvestmentType { get; set; } = ""; public string CorrectionOf { get; set; } = ""; public bool Active { get; set; } = true; public string Priority { get; set; } = "999"; }
-    private sealed class StructureDto { public long Id { get; set; } public string ClientId { get; set; } = ""; public string Name { get; set; } = ""; public string AnnualCtc { get; set; } = "0"; public List<StructureLineDto> Lines { get; set; } = []; public bool Active { get; set; } = true; }
+    private sealed class StructureDto { public bool? PfCappingEnabled { get; set; } public long Id { get; set; } public string ClientId { get; set; } = ""; public string Name { get; set; } = ""; public string AnnualCtc { get; set; } = "0"; public List<StructureLineDto> Lines { get; set; } = []; public bool Active { get; set; } = true; }
     private sealed class StructureLineDto { public string ComponentId { get; set; } = ""; public string Value { get; set; } = ""; public string CalculationType { get; set; } = ""; public string Formula { get; set; } = ""; public string BaseComponent { get; set; } = ""; public string ProRataOverride { get; set; } = ""; public string RoundingMode { get; set; } = ""; }
     private sealed class PayslipTemplateDto { public long Id { get; set; } public string ClientId { get; set; } = ""; public string Name { get; set; } = ""; public string Theme { get; set; } = "Classic"; public bool ShowLogo { get; set; } = true; public bool ShowClient { get; set; } = true; public bool ShowYtd { get; set; } = true; public bool ShowBank { get; set; } = true; public string Note { get; set; } = ""; public bool Active { get; set; } = true; }
     private class ScheduleDto { public string WorkWeek { get; set; } = "Monday - Friday"; public string SalaryDays { get; set; } = "Actual days"; public string FixedDays { get; set; } = "30"; public string PayDay { get; set; } = "Last working day"; public string FirstPayPeriod { get; set; } = ""; }
@@ -873,7 +875,7 @@ ON DUPLICATE KEY UPDATE BankName=@BankName,BankAccountNo=@BankAccountNo,IfscCode
     private class ClientScheduleDto : ScheduleDto { }
     private sealed class PayRunLineDto { public string Id { get; set; } = ""; public string Name { get; set; } = ""; public string Category { get; set; } = ""; public string ComponentRole { get; set; } = ""; public string StatutoryType { get; set; } = "None"; public decimal MonthlyAmount { get; set; } public decimal Amount { get; set; } public bool ProRata { get; set; } }
     private sealed class ComponentRow { public long Id { get; set; } public string Code { get; set; } = ""; public string ComponentType { get; set; } = ""; public string ComponentRole { get; set; } = ""; public string StatutoryType { get; set; } = "None"; public string Category { get; set; } = "Earning"; public string Name { get; set; } = ""; public string PayType { get; set; } = "Fixed Pay"; public string CalculationType { get; set; } = "Fixed Amount"; public string ValueText { get; set; } = ""; public string Formula { get; set; } = ""; public string BaseComponent { get; set; } = ""; public bool Taxable { get; set; } = true; public bool Ctc { get; set; } = true; public bool ProRata { get; set; } = true; public bool Fbp { get; set; } public bool RestrictFbp { get; set; } public string Epf { get; set; } = "Never"; public bool Esi { get; set; } public bool Recurring { get; set; } = true; public bool Scheduled { get; set; } public string InvestmentType { get; set; } = ""; public string CorrectionOf { get; set; } = ""; public bool Active { get; set; } = true; public int Priority { get; set; } = 999; }
-    private sealed class StructureRow { public long Id { get; set; } public int ClientId { get; set; } public string ClientRef { get; set; } = ""; public string Name { get; set; } = ""; public decimal AnnualCtc { get; set; } public bool Active { get; set; } }
+    private sealed class StructureRow { public bool? PfCappingEnabled { get; set; } public long Id { get; set; } public int ClientId { get; set; } public string ClientRef { get; set; } = ""; public string Name { get; set; } = ""; public decimal AnnualCtc { get; set; } public bool Active { get; set; } }
     private sealed class StructureLineRow { public long StructureId { get; set; } public string ComponentId { get; set; } = ""; public string ValueText { get; set; } = ""; public string CalculationType { get; set; } = ""; public string Formula { get; set; } = ""; public string BaseComponent { get; set; } = ""; public string ProRataOverride { get; set; } = ""; public string RoundingMode { get; set; } = ""; }
     private sealed class PayslipTemplateRow { public long Id { get; set; } public int ClientId { get; set; } public string ClientRef { get; set; } = ""; public string Name { get; set; } = ""; public string Theme { get; set; } = "Classic"; public bool ShowLogo { get; set; } = true; public bool ShowClient { get; set; } = true; public bool ShowYtd { get; set; } = true; public bool ShowBank { get; set; } = true; public string Note { get; set; } = ""; public bool Active { get; set; } = true; }
     private sealed class ClientScheduleRow : ClientScheduleDto { public int ClientId { get; set; } }

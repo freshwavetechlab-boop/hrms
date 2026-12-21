@@ -56,7 +56,7 @@ public partial class PayRunRepository
         var components = snapshot.Components.Select(c => new PayrollComponent(c.Id, c.Code, c.Code, c.Category, c.ComponentRole, c.StatutoryType,
             c.CalculationType, c.Value, c.Formula, c.BaseComponent, c.ProRata, c.Active, c.Priority, c.PayType, c.Taxable)).ToList();
         var structure = new SalaryStructureSetup(id, snapshot.ClientId.ToString(CultureInfo.InvariantCulture), snapshot.AnnualCtc.ToString(CultureInfo.InvariantCulture),
-            snapshot.Lines.Select(l => new SalaryStructureLine(l.ComponentId, l.Value, l.CalculationType, l.Formula, l.BaseComponent, l.ProRataOverride, l.RoundingMode ?? "")).ToList(), true);
+            snapshot.Lines.Select(l => new SalaryStructureLine(l.ComponentId, l.Value, l.CalculationType, l.Formula, l.BaseComponent, l.ProRataOverride, l.RoundingMode ?? "")).ToList(), true, snapshot.PfCappingEnabled);
         return (components, structure);
     }
 
@@ -83,6 +83,7 @@ public partial class PayRunRepository
         if (excludePf) pfPeriod = null;
         var result = new PayrollSimulationResult { Mode = "Template", ClientId = request.ClientId, PayPeriod = request.PayPeriod, TemplateId = request.TemplateId, AttendanceCycleDays = presentLimit, Coverage = "Template arithmetic with applicable PF and ESIC policies. Choose a PT state and gender to preview Professional Tax. Saved employee amounts, approved adjustments and projected TDS are available in employee payroll simulation." };
         var (components, structure) = SimulationSetup(request.Snapshot!, request.TemplateId);
+        result.PfCappingStatus = PfCappingStatus(components, [structure]);
         var assignedIds = structure.Lines.Select(line => line.ComponentId).ToHashSet(StringComparer.Ordinal);
         var excludedStatutoryIds = ExcludedStatutoryIds(components.Where(component => assignedIds.Contains(component.Id)).ToArray(), personalJson);
         var (divisor, divisorSource) = interactive ? InteractiveSimulationDivisor(request, policyDivisor: policyDivisor) : (request.PayrollDays, "What-if input");
@@ -122,6 +123,7 @@ public partial class PayRunRepository
                     Hardship = request.Hardship, HardshipWhatIf = true
                 };
                 var setup = ProfilePreviewSetup(new(components, [structure], new(false, "", "Monthly", []), statutoryBonusId, esicPolicy), profiles);
+                result.PfCappingStatus = ProfileCappingStatus(setup, profiles, structure);
                 CalculateConfiguredSalary(employee, setup, request.PayPeriod, divisor.Value, request.PresentDays, request.PayableDays.Value, result.Lines);
             }
             else CalculateStructureLines(components, structure, decimal.Round((request.AnnualCtc ?? 0) / 12m, 2), divisor!.Value, request.PresentDays!.Value, request.PayableDays!.Value,
@@ -586,6 +588,9 @@ ORDER BY COALESCE(work_location_id,0) DESC,id DESC LIMIT 1", new { request.Clien
         }
         var allocationTemplateIds=employee.LocationParts?.Parts.Select(part=>part.SalaryStructureId).Distinct().ToArray();
         result.TemplateId = allocationTemplateIds is null ? structure!.Id : string.Join(";",allocationTemplateIds);
+        result.PfCappingStatus = allocationTemplateIds is null
+            ? ProfileCappingStatus(setup, employee.SalaryProfiles, structure!)
+            : PfCappingStatus(setup.Components, setup.Structures.Where(s => allocationTemplateIds.Contains(s.Id)));
         if (!string.IsNullOrWhiteSpace(request.TemplateId) && (allocationTemplateIds is null ? request.TemplateId!=structure!.Id : !allocationTemplateIds.Contains(request.TemplateId))) { result.Issues.Add(new("Error", "Salary assignment", "This employee is assigned to a different salary template for this period.", "Select an employee assigned to this template, or simulate their assigned template.")); return result; }
         if(employee.LocationParts is null)ValidateOverrides(structure!, request.AmountOverrides);
         var attendance = shared is not null ? shared.Attendance.GetValueOrDefault(employee.Id) : (await GetPayRunAttendanceAsync(db, tx, request.ClientId, request.PayPeriod, employee.Id,

@@ -238,6 +238,55 @@ public class PfPolicyCalculatorTests
     }
 
     [Theory]
+    [InlineData(null, "BASIC*12%", "BASIC*13%", 4800, 5200, "OFF")]
+    [InlineData(null, "MIN(BASIC,25000)*12%", "IF(BASIC>25000,25000,BASIC)*13%", 3000, 3250, "ON")]
+    [InlineData(true, "BASIC*12%", "BASIC*13%", 3000, 3250, "ON")]
+    [InlineData(false, "MIN(BASIC,25000)*12%", "IF(BASIC>25000,25000,BASIC)*13%", 4800, 5200, "OFF")]
+    [InlineData(true, "MIN(BASIC,15000)*12%", "MIN(BASIC,25000)*13%", 1800, 3250, "ON")]
+    public void TemplateSwitchPreservesFormulaTextAcrossPayrollRevisionAndPreview(bool? enabled, string employee,
+        string employer, int deduction, int benefit, string status)
+    {
+        var policy = Version(1, Start, 25000m, employer: true);
+        var period = new PfPolicyPeriod(Start, End, [policy], []);
+        foreach (var published in new[] { false, true })
+        {
+            var row = Build(30, published ? period : null, basic: 40000,
+                globalCeilings: published ? null : [new("g", 1, Start, 25000)],
+                employeeFormula: employee, employerFormula: employer, pfCappingEnabled: enabled, checkRevision: true);
+            using var json = JsonDocument.Parse(row.DetailsJson);
+            var lines = json.RootElement.EnumerateArray().ToDictionary(line => line.GetProperty("Id").GetString()!);
+            Assert.Equal(deduction, lines["PF"].GetProperty("amount").GetDecimal());
+            Assert.Equal(benefit, lines["EPF_ER"].GetProperty("amount").GetDecimal());
+        }
+
+        var request = new PayrollSimulationRequest { ClientId = 11, TemplateId = "1", PayPeriod = "2026-09",
+            AnnualCtc = 480000, PayrollDays = 30, PayableDays = 30, PresentDays = 30 };
+        var setup = JsonSerializer.Serialize(new
+        {
+            salaryComponents = new[] {
+                new { id = "101", code = "BASIC", category = "Earning", statutoryType = "None", priority = 1 },
+                new { id = "109", code = "PF", category = "Deduction", statutoryType = "PF Employee", priority = 2 },
+                new { id = "201", code = "EPF_ER", category = "Benefit", statutoryType = "PF Employer", priority = 3 }
+            },
+            salaryStructures = new[] { new { id = "1", clientId = "11", pfCappingEnabled = enabled, lines = new[] {
+                new { componentId = "101", calculationType = "Formula", formula = "40000" },
+                new { componentId = "109", calculationType = "Formula", formula = employee },
+                new { componentId = "201", calculationType = "Formula", formula = employer }
+            } } }
+        });
+        PayRunRepository.UseEffectiveBasicPayTemplate(request, setup);
+        var result = PayRunRepository.SimulateTemplate(request, pfPeriod: period);
+        Assert.True(result.Complete, string.Join(", ", result.Issues));
+        Assert.Equal(status, result.PfCappingStatus);
+        Assert.Equal(deduction, result.Deductions);
+        Assert.Equal(benefit, result.Benefits);
+        Assert.Equal(40000m - deduction, result.Net);
+        Assert.Equal(employee, request.Snapshot!.Lines[1].Formula);
+        Assert.Equal(employer, request.Snapshot.Lines[2].Formula);
+        Assert.All(policy.Contributions, rule => Assert.Equal(25000m, rule.MonthlyWageCeiling));
+    }
+
+    [Theory]
     [InlineData("Draft", false)]
     [InlineData("Failed", false)]
     [InlineData("Queued", false)]
@@ -355,7 +404,7 @@ public class PfPolicyCalculatorTests
 
     private static PayRunEmployee Build(decimal paid, PfPolicyPeriod? period, bool removePf = false, bool reclassifyPf = false,
         IReadOnlyList<PfWageCeilingVersion>? globalCeilings = null, string personalJson = "{}", int basic = 15414, bool checkRevision = false,
-        string employeeFormula = "BASIC * 12%", string employerFormula = "BASIC * 13%")
+        string employeeFormula = "BASIC * 12%", string employerFormula = "BASIC * 13%", bool? pfCappingEnabled = null)
     {
         var repo = typeof(PayRunRepository); var sourceType = repo.GetNestedType("PayRunSourceEmployee", BindingFlags.NonPublic)!;
         var source = Activator.CreateInstance(sourceType)!;
@@ -368,7 +417,7 @@ public class PfPolicyCalculatorTests
         string PfFormula(string formula) => checkRevision ? $"IF(SKILL_IS_FIXED, 0, {formula})" : formula;
         var lines = new List<object> { Line("101", basic.ToString(System.Globalization.CultureInfo.InvariantCulture)), Line("110", "BASIC * PAYABLE_DAYS / PAYROLL_DAYS * 0.75%"), Line("201", PfFormula(employerFormula)), Line("202", "BASIC * PAYABLE_DAYS / PAYROLL_DAYS * 3.25%") };
         if (!removePf) lines.Add(Line("109", PfFormula(employeeFormula), "false"));
-        var setup = JsonSerializer.Serialize(new { salaryComponents = components, salaryStructures = new[] { new { id = "1", clientId = "11", active = true, annualCtc = "214380", lines } } });
+        var setup = JsonSerializer.Serialize(new { salaryComponents = components, salaryStructures = new[] { new { id = "1", clientId = "11", active = true, annualCtc = "214380", pfCappingEnabled, lines } } });
         const BindingFlags privateStatic = BindingFlags.NonPublic | BindingFlags.Static;
         var parsed = repo.GetMethod("ReadPayrollSetup", privateStatic)!.Invoke(null, [setup])!;
         if (globalCeilings is not null)
@@ -385,7 +434,10 @@ public class PfPolicyCalculatorTests
                 .Invoke(null, [source, parsed, new LocationSalaryRulesDocument { ClientId = 11 }, new Dictionary<int, WorkLocation>(), "2026-09", 30])!;
             Assert.Equal(run.GrossPay, revision.Gross);
             Assert.Equal(run.NetPay, revision.Net);
-            Assert.Equal(run.GrossPay + 1040m + (EmployeePfCoverage.IsExcluded(personalJson) ? 0 : 4160m), revision.Ctc);
+            using var details = JsonDocument.Parse(run.DetailsJson);
+            var employerBenefits = details.RootElement.EnumerateArray()
+                .Where(line => line.GetProperty("Id").GetString() is "EPS" or "EPF_ER").Sum(line => line.GetProperty("amount").GetDecimal());
+            Assert.Equal(run.GrossPay + employerBenefits, revision.Ctc);
         }
         return run;
     }

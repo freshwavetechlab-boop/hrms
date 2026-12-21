@@ -65,7 +65,7 @@ export default function SalarySimulationWorksheet({ result, employeeCode, employ
   const hasPreviousResult = source.stale && currentResult.lines.length > 0
   const status = hasPreviousResult ? 'Previous result · needs recalculation or review' : source.stale ? 'Calculation pending or needs review' : currentResult.complete ? 'Current native result' : 'Needs inputs or review'
   return <section className={`salary-worksheet${!rows && stale ? ' is-stale' : ''}`} aria-label="Salary template simulation">
-    <div className="salary-worksheet-caption"><span>{template?.lines.length ?? aligned.labels.length} template components</span><Tag>{status}</Tag><span>{clientName} · {month}</span></div>
+    <div className="salary-worksheet-caption"><span>{template?.lines.length ?? aligned.labels.length} template components</span><Tag>{status}</Tag>{!source.stale && currentResult.pfCappingStatus && <Tag color={currentResult.pfCappingStatus === 'ON' ? 'green' : 'default'}>PF Capping {currentResult.pfCappingStatus}</Tag>}<span>{clientName} · {month}</span></div>
     <div className="salary-worksheet-identity" aria-label="Selected employee or scenario">
       {(model.identity ?? []).map(item => <label key={item.label}><span>{item.label}</span>{canEdit(item.inputKey)
         ? <Input size="small" aria-label={`Simulation ${item.label}`} value={source.edits[item.inputKey!] ?? String(item.value ?? '')} placeholder={item.label} onChange={event => source.onEdit(item.inputKey!, event.target.value)} onBlur={() => { if (item.inputKey === 'SCENARIO_EMPLOYEE_CODE' && !(source.edits[item.inputKey] ?? String(item.value ?? '')).trim()) source.onEdit(item.inputKey, 'EMPLOYEE-001') }} />

@@ -406,7 +406,9 @@ public partial class PayRunRepository
         {
             employee.PfPolicyPeriod = ApplyPfPreviewAttendance(result, pfPeriod, divisor!.Value, request.PayableDays!.Value, request.PfPayableDaysBeforeChange);
             result.Inputs.Add(BirthdayInput(BirthdayEligibility(employee.PayrollDateOfBirth, request.PayPeriod)));
-            CalculateConfiguredSalary(employee, ProfilePreviewSetup(new(components, [structure], new ProfessionalTaxSetup(false, "", "Monthly", []), statutoryBonusId, esicPolicy), request.SalaryProfiles), request.PayPeriod, divisor!.Value,
+            var setup = ProfilePreviewSetup(new(components, [structure], new ProfessionalTaxSetup(false, "", "Monthly", []), statutoryBonusId, esicPolicy), request.SalaryProfiles);
+            result.PfCappingStatus = ProfileCappingStatus(setup, request.SalaryProfiles, structure);
+            CalculateConfiguredSalary(employee, setup, request.PayPeriod, divisor!.Value,
                 request.PresentDays, request.PayableDays!.Value, result.Lines);
             AddHardshipPreviewIssue(result);
             result.LocationAllocations = employee.LocationParts;

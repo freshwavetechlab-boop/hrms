@@ -119,7 +119,7 @@ export const saveSalaryComponent = (component: Component, expected?: Component, 
   return postJson('/api/salary-components', { component: draft, expected: expected ?? null }, draft, options)
 }
 const salaryTemplatePayload = (template: Structure) => ({
-  name: template.name, annualCtc: template.annualCtc, active: template.active,
+  name: template.name, annualCtc: template.annualCtc, active: template.active, pfCappingEnabled: template.pfCappingEnabled,
   lines: template.lines.map(line => ({ componentId: line.componentId, value: line.value,
     calculationType: line.calculationType || '', formula: line.formula || '', baseComponent: line.baseComponent || '',
     proRataOverride: line.proRataOverride || '', roundingMode: line.roundingMode || '' }))

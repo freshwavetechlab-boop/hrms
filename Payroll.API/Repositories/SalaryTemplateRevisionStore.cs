@@ -220,6 +220,7 @@ internal static class SalaryTemplateRevisionStore
             structure["name"] = version.Name;
             structure["annualCtc"] = version.AnnualCtc;
             structure["active"] = version.Active;
+            structure["pfCappingEnabled"] = version.PfCappingEnabled;
             structure["lines"] = JsonSerializer.SerializeToNode(version.Lines, Json);
         }
     }

@@ -15,7 +15,7 @@ export default function SalarySimulationPayslipPreview(props: SimulationPayslipC
   return <>
     {props.design && !ready && reason && !props.loading && <span className="salary-simulation-preview-reason" role="status">{reason}</span>}
     <Button icon={<EyeOutlined />} disabled={!ready} title={reason || 'Preview this current calculation without saving payroll'} onClick={() => setOpen(true)}>Preview payslip</Button>
-    <Modal open={open} title="Payslip preview · Simulation" zIndex={1800} width={900} onCancel={() => setOpen(false)} footer={<Button onClick={() => setOpen(false)}>Close preview</Button>} className="salary-simulation-payslip-modal">
+    <Modal open={open} title={<>Payslip preview · Simulation {ready && props.result?.pfCappingStatus && <Tag>PF Capping {props.result.pfCappingStatus}</Tag>}</>} zIndex={1800} width={900} onCancel={() => setOpen(false)} footer={<Button onClick={() => setOpen(false)}>Close preview</Button>} className="salary-simulation-payslip-modal">
       {!ready || !model ? <Alert type="warning" showIcon message="Calculation or design needs review" description={reason} /> : props.design && configured?.model ? <ConfiguredPayslip design={props.design} model={configured.model} baseline={model} clientName={props.clientName} /> : <article className="salary-simulation-payslip" aria-label="Simulation payslip">
         <header><div><h2>{props.clientName || 'Salary simulation'}</h2><p>Salary slip · {model.month}</p></div><Tag color="purple">SIMULATION</Tag></header>
         <p className="salary-simulation-payslip-note">Calculation preview only. This does not save payroll or issue a payslip.</p>

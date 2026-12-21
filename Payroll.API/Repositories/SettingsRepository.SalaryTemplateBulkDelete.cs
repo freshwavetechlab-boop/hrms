@@ -40,7 +40,7 @@ public partial class SettingsRepository
             throw new InvalidOperationException("The selected client is unavailable.");
         await db.ExecuteScalarAsync<int>("SELECT Id FROM clients WHERE Id=@clientId FOR UPDATE", new { clientId }, tx);
         var templates = (await db.QueryAsync<DeletionHeader>("""
-            SELECT Id,ClientId,ClientRef,Name,AnnualCtc,Active FROM salarystructures WHERE Id IN @ids ORDER BY Id FOR UPDATE
+            SELECT Id,ClientId,ClientRef,Name,AnnualCtc,Active,PfCappingEnabled FROM salarystructures WHERE Id IN @ids ORDER BY Id FOR UPDATE
             """, new { ids }, tx)).ToArray();
         var owners = templates.ToDictionary(row => row.Id, row => ReadClientRefs(new JsonObject
         {

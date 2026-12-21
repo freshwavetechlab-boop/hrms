@@ -107,6 +107,11 @@ WHERE client_id=@clientId AND employee_id IN @ids AND attendance_date BETWEEN @f
         return cycle with { Profiles = updated };
     }
 
+    private static string? ProfileCappingStatus(PayrollSetupData setup, SalaryProfileCycle? cycle, SalaryStructureSetup structure) =>
+        PfCappingStatus(setup.Components, cycle is { Profiles.Count: > 0 }
+            ? setup.Structures.Where(s => cycle.Profiles.Any(p => p.SalaryStructureId == s.Id))
+            : [structure]);
+
     private static PayrollSetupData ProfilePreviewSetup(PayrollSetupData draft, SalaryProfileCycle? cycle)
     {
         if (cycle?.SetupJson is not { } json) return draft;

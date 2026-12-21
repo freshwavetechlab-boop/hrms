@@ -71,6 +71,10 @@
 .salary-template-contextbar .ant-select { flex: 1; min-width: 0; width: 100%; }
 .salary-template-contextbar > .ant-btn { height: 34px; flex-shrink: 0; }
 .salary-workspace-editor-heading { display: flex; gap: 18px; align-items: center; padding: 0 4px; flex-shrink: 0; flex-wrap: wrap; }
+.salary-pf-toggle { display: inline-flex; align-items: center; gap: 12px; min-height: 48px; padding: 0 14px; background: #f4f0ff; border: 1px solid #d9cdfb; border-radius: 10px; color: #38274d; font-size: 14px; font-weight: 700; white-space: nowrap; }
+.salary-pf-toggle .ant-switch { min-width: 64px; height: 28px; line-height: 28px; }
+.salary-pf-toggle .ant-switch .ant-switch-handle { top: 5px; }
+.salary-pf-toggle .ant-switch.ant-switch-checked { background: #6546d9; }
 .salary-workspace-editor-heading > label.salary-template-name-field { display: grid; grid-template-columns: max-content minmax(0,1fr); align-items: center; flex: 1 1 480px; box-sizing: border-box; min-width: 0; gap: 8px 16px; padding: 12px 14px; border: 1px solid #cfc0fa; border-inline-start: 4px solid #7756f5; border-radius: 10px; background: #f4f0ff; color: #38274d; white-space: normal; }
 .salary-template-name-label { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .salary-template-name-label > strong { font-size: 14px; font-weight: 800; }

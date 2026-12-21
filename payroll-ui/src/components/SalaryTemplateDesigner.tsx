@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { DeleteOutlined, DownloadOutlined, UploadOutlined, MoreOutlined, PlusOutlined, AppstoreOutlined, ArrowRightOutlined, FileExcelOutlined, UserAddOutlined, TeamOutlined } from '@ant-design/icons'
-import { Alert, Button, Checkbox, Dropdown, Input, Segmented, Select } from 'antd'
+import { Alert, Button, Checkbox, Dropdown, Input, Segmented, Select, Switch } from 'antd'
 import type { TableRowSelection } from 'antd/es/table/interface'
 import RecruitmentRecordList from './RecruitmentRecordList'
 import type { Client, Component, Employee, Structure, StructureLine, WorkLocation } from '../types/payroll'
@@ -76,6 +76,7 @@ type SalaryTemplateDesignerProps = {
 function templateCalculationChanged(expected: Structure, draft: Structure) {
   const calculation = (template: Structure) => [
     Number((template.annualCtc || '').replaceAll(',', '')),
+    template.pfCappingEnabled ?? null,
     template.lines.map(line => [line.componentId, line.value, line.calculationType || '', line.formula || '',
       line.baseComponent || '', line.proRataOverride || '', line.roundingMode || '']),
   ]
@@ -165,6 +166,12 @@ export default function SalaryTemplateDesigner({ fixedClientId, initialClientId,
   const playerTemplate = simulationTemplate ?? structure
   const clientName = (id: string | number) => clients.find(client => String(client.id) === String(id).split(':')[0])?.name || (id ? `Client #${String(id).split(':')[0]}` : 'Default')
   const componentById = useMemo(() => new Map(components.map(component => [String(component.id), component])), [components])
+  const pfCapping = structure.pfCappingEnabled ?? (!structure.id || lines.some(line => {
+    const component = componentById.get(String(line.componentId))
+    if (!component?.active || !['PF Employee', 'PF Employer'].includes(component.statutoryType || '')) return false
+    const expression = line.formula || line.value || component.formula || component.value || ''
+    return /\bMIN\s*\(|\bIF\s*\([^,]*[<>]=?\s*\d/i.test(expression)
+  }))
   const selectedLine = lines.find(line => String(line.componentId) === selectedLineId) ?? lines[0]
   const selectedComponent = selectedLine ? componentById.get(String(selectedLine.componentId)) : undefined
   const editorReady = !!clientId && (editorIntent === 'new' || !!openedTemplateId) && idsFor(structure.clientId).includes(clientId)
@@ -307,7 +314,7 @@ export default function SalaryTemplateDesigner({ fixedClientId, initialClientId,
       count: employeesByClient.get(client.id)?.size ?? 0, hasTemplate: configured.has(client.id),
     }))
   }, [clients, employees, templates])
-  const newDraft = (id: number): Structure => ({ id: 0, clientId: String(id || ''), name: '', annualCtc: '', active: true, lines: [] })
+  const newDraft = (id: number): Structure => ({ id: 0, clientId: String(id || ''), name: '', annualCtc: '', active: true, pfCappingEnabled: true, lines: [] })
   const matchesBaseline = structure === editorBaseline.current || JSON.stringify(structure) === JSON.stringify(editorBaseline.current)
   const hasUnsavedChanges = (editorIntent === 'new' || !!openedTemplateId) && !matchesBaseline
   const canLeaveEditor = () => !busy && (!hasUnsavedChanges || window.confirm('Discard unsaved template changes?'))
@@ -462,7 +469,7 @@ export default function SalaryTemplateDesigner({ fixedClientId, initialClientId,
     resetDialogs(); setDraftComponents(draft.newComponents); setExtractedScenario(draft.sourceScenario)
     clearSavedRevision()
     editorBaseline.current = newDraft(clientId)
-    setStructure(draft.structure); setOpenedTemplateId(''); setEditorIntent('new'); setView('Designer')
+    setStructure({ ...draft.structure, pfCappingEnabled: true }); setOpenedTemplateId(''); setEditorIntent('new'); setView('Designer')
   }
   const reviewBaseline = assignmentPrompt?.expected
   return <section className="salary-template-workspace recruitment-viewport">
@@ -542,6 +549,11 @@ export default function SalaryTemplateDesigner({ fixedClientId, initialClientId,
             <Input id={templateNameId} aria-label="Salary template name" aria-required="true" aria-describedby={!structure.name.trim() ? `${templateNameId}-help` : undefined} placeholder="Enter a name, e.g. Regular monthly salary" value={structure.name} disabled={busy} onChange={event => setStructure({ ...structure, name: event.target.value })} />
             {!structure.name.trim() && <span id={`${templateNameId}-help`} className="salary-template-name-help">Enter a template name before saving.</span>}
           </label>
+          <div className="salary-pf-toggle">
+            <span>PF Capping</span>
+            <Switch aria-label="PF Capping" checkedChildren="ON" unCheckedChildren="OFF" checked={pfCapping} disabled={busy}
+              onChange={checked => setStructure({ ...structure, pfCappingEnabled: checked })} />
+          </div>
           <span className={`salary-template-edit-state${hasUnsavedChanges ? ' is-dirty' : ''}`}>{hasUnsavedChanges ? 'Unsaved changes' : structure.id ? 'Saved template' : 'New client template'}</span>
           <Checkbox disabled={busy} checked={structure.active} onChange={event => setStructure({ ...structure, active: event.target.checked })}>Active</Checkbox>
         </div>

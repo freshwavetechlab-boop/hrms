@@ -97,8 +97,8 @@ VALUES(@Id,@Code,'Excel reviewed',@ComponentRole,@StatutoryType,@Category,@Name,
             if (!update && await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM salarystructures WHERE ClientId=@ClientId AND LOWER(Name)=LOWER(@Name)", new { ClientId = clientId, Name = name }, tx) != 0)
                 throw new InvalidOperationException("A salary template variant name is already in use. Review a new template name.");
             if(update) await db.ExecuteAsync("DELETE FROM salarystructurelines WHERE StructureId=@Id",new {Id=variant.Key},tx);
-            else await db.ExecuteAsync(@"INSERT INTO salarystructures(Id,ClientId,ClientRef,Name,AnnualCtc,Active)
-VALUES(@Id,@ClientId,@ClientRef,@Name,0,TRUE)", new { Id = variant.Key, ClientId = clientId, ClientRef = clientId.ToString(CultureInfo.InvariantCulture), Name = name }, tx);
+            else await db.ExecuteAsync(@"INSERT INTO salarystructures(Id,ClientId,ClientRef,Name,AnnualCtc,Active,PfCappingEnabled)
+VALUES(@Id,@ClientId,@ClientRef,@Name,0,TRUE,TRUE)", new { Id = variant.Key, ClientId = clientId, ClientRef = clientId.ToString(CultureInfo.InvariantCulture), Name = name }, tx);
             var index = 0;
             foreach (var c in variant.First().Components)
             {

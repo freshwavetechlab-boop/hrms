@@ -148,6 +148,26 @@ public sealed partial class SalaryTemplateCreateTests
     }
 
     [LocalWorkflowScopeDatabaseFact]
+    public async Task Toggle_only_edit_preserves_lines_and_waits_for_the_template_revision()
+    {
+        await using var f = await Fixture.CreateAsync();
+        var original = await f.Repository.CreateClientSalaryTemplateAsync(20, Request());
+        var id = original["id"]!.GetValue<long>();
+        var edited = Request();
+        edited.PfCappingEnabled = false;
+        var saved = await f.Repository.UpdateClientSalaryTemplateAsync(20, id, new()
+        {
+            Expected = Request(), Template = edited, SaveWithoutRevision = true
+        });
+        Assert.False(saved!["pfCappingEnabled"]!.GetValue<bool>());
+        Assert.True(JsonNode.DeepEquals(original["lines"], saved["lines"]));
+        var reopened = await f.Repository.GetSalaryTemplateDraftAsync(20, id);
+        Assert.False(reopened!.Expected["pfCappingEnabled"]!.GetValue<bool>());
+        var effective = Assert.Single(await SalaryTemplateRevisionStore.ReadPriorTemplatesAsync(f.Db, null, 20, "2026-12"));
+        Assert.True(effective.Previous.PfCappingEnabled);
+    }
+
+    [LocalWorkflowScopeDatabaseFact]
     public async Task Skip_saves_the_template_and_keeps_current_payroll_on_the_approved_formula()
     {
         await using var fixture = await Fixture.CreateAsync();
