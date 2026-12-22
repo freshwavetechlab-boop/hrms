@@ -78,6 +78,7 @@ public partial class PayRunRepository
         PfPolicyPeriod? pfPeriod = null, int? presentLimit = null, bool excludePf = false, string? personalJson = null, string? statutoryBonusId = null,
         EsicPolicy? esicPolicy = null, bool esicCoveredEarlier = false)
     {
+        excludePf |= EmployeePfCoverage.IsExcluded(personalJson);
         var managedEsic = esicPolicy is { Enabled: true };
         ValidateSimulationRequest(request, excludePf, managedEsic);
         if (excludePf) pfPeriod = null;
@@ -547,6 +548,8 @@ ORDER BY COALESCE(work_location_id,0) DESC,id DESC LIMIT 1", new { request.Clien
         }
         result.EmployeeCode = employee.EmployeeCode;
         result.EmployeeName = $"{employee.FirstName} {employee.LastName}".Trim();
+        if (interactive)
+            result.EmployeeMaster = new(employee.Department, employee.Designation, employee.Grade, employee.DateOfJoining);
         // IDs come from the same effective employee / reviewed parts used below
         // by the native calculator. Never display a current-Master substitute.
         var simulationLocations = employee.LocationParts is { Parts.Count: > 0 }

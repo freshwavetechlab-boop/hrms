@@ -35,6 +35,7 @@ import type { EmployeeCodeScope } from '../utils/regularEmployeeCodeSelection'
 import { getPayrollFormulaWorkbook } from '../services/payrollCalculationService'
 import { buildPayrollFormulaWorkbook, preparePayrollFormulaWorkbookRequest } from '../utils/payrollFormulaWorkbook'
 import { downloadXlsx } from '../utils/xlsx'
+import { exportExcludedPayroll } from '../utils/excludedPayrollWorkbook'
 import { getPayrollLocationAttendance, type LocationAttendanceContext } from '../services/payrollLocationService'
 import { payrollLocationOptions } from '../utils/payrollLocationAttendance'
 import { useSessionPreference } from '../hooks/useRecruitmentPreferences'
@@ -1160,6 +1161,10 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
           savedActions={savedActions} action={primaryAction && <>{primaryAction}{bonusControl}</>}
           savedNotice={savedActions ? runNotice : undefined}
           employeeSelection={showEmployeePicker && <RegularPayrollEmployeePicker key={regularSelectionScope} clientId={clientId} employees={payrollProgress?.ready ?? []} includedIds={includedIds} onChange={changeRegularEmployeeSelection}
+            onExport={(excluded, signal) => exportExcludedPayroll({
+              clientId, clientName: clients.find(client => client.id === clientId)?.name || `Client ${clientId}`, period,
+              employees: excluded, attendanceByEmployee, policyName: selectedPolicyLabel, locationRows: currentLocationContext?.rows ?? [], workLocations,
+            }, signal)}
             disabled={busy || !canRun || !!run && (processingStatuses.has(run.status) || run.status === 'AwaitingProcessing')}
             loading={inputsUpdating} />}
           monthlyProgress={<RegularPayrollProgress key={regularSelectionScope} progress={payrollProgress} loading={inputsStatus === 'loading'}

@@ -1353,7 +1353,8 @@ AND NOT EXISTS (
                 reviewedSourceZeroCodes: employee.ReviewedProfessionalTax is { Version: 2, SourceZeroStatutoryColumns: { } zeros } ? zeros.Keys.ToHashSet(StringComparer.Ordinal) : null, locationOperands: employee.LocationOperands,
                 locationFormulaIds: employee.LocationFormulas.Keys.ToHashSet(StringComparer.Ordinal), hardship: hardship,
                 employeeCategory: employee.PayrollSkillCategory, excludePf: employee.PfExcluded, statutoryBonusId: setup.StatutoryBonusId, excludedStatutoryIds: excludedStatutoryIds,
-                esicPolicy: setup.Esic, esicCoveredEarlier: employee.EsicCoveredEarlier, deferEsicToMonthly: employee.DeferEsicToMonthly, overtime: employee.Overtime, birthday: birthday, grossBasis: grossBasis);
+                esicPolicy: setup.Esic, esicCoveredEarlier: employee.EsicCoveredEarlier, deferEsicToMonthly: employee.DeferEsicToMonthly, overtime: employee.Overtime, birthday: birthday, grossBasis: grossBasis,
+                monthlyPf: employee.MonthlyPfReferences);
         }
         if (employee.PfPolicyPeriod is not null)
             throw new InvalidOperationException("The published PF policy requires its salary template and a positive monthly salary base.");
@@ -1466,18 +1467,29 @@ AND NOT EXISTS (
 
     private static bool IsPfContribution(string code, string category, string statutoryType) => statutoryType is "PF Employee" or "PF Employer"
         || IsDeductionCategory(category) && (code is "PF" or "EPF")
-        || category == "Benefit" && (code is "EPF_ER" or "PF_ER");
+        || category == "Benefit" && (code is "EPF_ER" or "PF_ER" or "EPF_ADMIN" or "PF_ADMIN" or "EPF_EDLI" or "EDLI");
+
+    private static bool MonthlyPfReference(string token, PayrollComponent component) =>
+        token.EndsWith("_MONTHLY", StringComparison.OrdinalIgnoreCase) && IsPfContribution(component);
+
+    private static PfPolicyPeriod? FullMonthPfPeriod(PfPolicyPeriod? period, int divisor)
+    {
+        if (period is null || period.Versions.Count <= 1) return period;
+        if ((period.PreviewPayableByVersion?.Sum() ?? period.Days.Sum(day => day.PayableValue)) == divisor) return period;
+        // Reuse the same effective-date split as a full-pay preview. Never guess attendance at a policy cutoff.
+        return ApplyPfPreviewAttendance(new(), period with { Days = [] }, divisor, divisor, null);
+    }
 
     private static List<CalculatedPayrollComponent> CalculateStructureLines(List<PayrollComponent> components, SalaryStructureSetup structure, decimal monthlyTarget, int payrollDays, decimal presentDays, decimal payableDays, PfPolicyPeriod? pfPeriod = null, Dictionary<string, decimal>? overrides = null, Dictionary<string, decimal>? storedAmounts = null, Dictionary<string, decimal>? inferredOverrides = null, List<PayrollSimulationLine>? trace = null, bool reviewedExtraDutyUnits = false, decimal? reviewedProfessionalTax = null, NamedFormulaInputContext? namedInputs = null, IReadOnlySet<string>? reviewedSourceZeroCodes = null, IReadOnlyDictionary<string, decimal>? locationOperands = null, IReadOnlySet<string>? locationFormulaIds = null, HardshipRateSplit? hardship = null, string? employeeCategory = null, bool excludePf = false, string? statutoryBonusId = null, IReadOnlySet<string>? excludedStatutoryIds = null,
         EsicPolicy? esicPolicy = null, bool esicCoveredEarlier = false, bool deferEsicToMonthly = false, PayrollOvertime? overtime = null, decimal birthday = 0,
-        GrossBasis? grossBasis = null)
+        GrossBasis? grossBasis = null, IReadOnlyDictionary<string, decimal>? monthlyPf = null)
     {
         if (grossBasis is null)
             return WithGrossEarnings(basis => CalculateStructureLines(components, structure, monthlyTarget, payrollDays,
                 presentDays, payableDays, pfPeriod, overrides, storedAmounts, inferredOverrides, trace, reviewedExtraDutyUnits,
                 reviewedProfessionalTax, namedInputs, reviewedSourceZeroCodes, locationOperands, locationFormulaIds, hardship,
                 employeeCategory, excludePf, statutoryBonusId, excludedStatutoryIds, esicPolicy, esicCoveredEarlier,
-                deferEsicToMonthly, overtime, birthday, basis), rows => StructureGross(rows, payrollDays, payableDays), trace);
+                deferEsicToMonthly, overtime, birthday, basis, monthlyPf), rows => StructureGross(rows, payrollDays, payableDays), trace);
         if (hardship is not null && !UsesHardshipFormula(components, structure)) hardship = null;
         if (excludePf) pfPeriod = null;
         var mappedPfIds = pfPeriod?.Versions.SelectMany(version => version.Contributions).Select(rule => rule.ComponentId).ToHashSet(StringComparer.Ordinal);
@@ -1529,6 +1541,7 @@ AND NOT EXISTS (
 
         // Recompute employee and period formulas, including their dependents, even in legacy salary maps.
         var dynamicLines = new HashSet<string>(StringComparer.Ordinal);
+        var needsMonthlyPf = false;
         var grossDependents = new HashSet<string>(StringComparer.Ordinal);
         var priorGrossEarning = false;
         var sorted = new List<SalaryStructureLine>();
@@ -1540,6 +1553,10 @@ AND NOT EXISTS (
             var component = componentById[line.ComponentId];
             if (!visiting.Add(line.ComponentId)) throw new InvalidOperationException($"Circular salary formula dependency: {component.Code}.");
             var policyEsic = esicPolicy is { Enabled: true } && IsEsicContribution(component);
+            // A previous salary map can contain computed amounts. An exclusion must
+            // also invalidate amounts calculated from the old deduction.
+            if (excludePf && IsPfContribution(component) || excludedStatutoryIds?.Contains(component.Id) == true)
+                dynamicLines.Add(component.Id);
             if (policyEsic && esicRule is not null && excludedStatutoryIds?.Contains(component.Id) != true && reviewedSourceZeroCodes?.Contains(component.Code) != true)
             {
                 foreach (var wage in esicRule.WageComponents) Visit(orderedLines.Single(item => item.line.ComponentId == wage.Id).line);
@@ -1574,6 +1591,11 @@ AND NOT EXISTS (
                         ?? orderedLines.FirstOrDefault(other => other.component!.Code.Equals(BaseComponentToken(token), StringComparison.OrdinalIgnoreCase) || other.component.Id == BaseComponentToken(token));
                     if (dependency is null) throw new InvalidOperationException($"{component.Code}: reference {token} is not in this salary template.");
                     Visit(dependency.line);
+                    if (MonthlyPfReference(token, dependency.component!))
+                    {
+                        needsMonthlyPf = true;
+                        dynamicLines.Add(component.Id);
+                    }
                     if (dynamicLines.Contains(dependency.component!.Id)) dynamicLines.Add(component.Id);
                     if (grossDependents.Contains(dependency.component.Id)) grossDependents.Add(component.Id);
                 }
@@ -1596,6 +1618,20 @@ AND NOT EXISTS (
         {
             if (grossDependents.Any(id => IsPayableEarningCategory(componentById[id].Category))) throw new GrossNeededException();
             grossBasis.Deferred = true;
+        }
+
+        // The policy amount is attendance-adjusted. Only explicit _MONTHLY
+        // references need the full-cycle calculation, including dependent fees.
+        if (needsMonthlyPf && monthlyPf is null && !excludePf && payableDays != payrollDays)
+        {
+            var projection = CalculateStructureLines(components, structure, monthlyTarget, payrollDays,
+                payrollDays, payrollDays, FullMonthPfPeriod(pfPeriod, payrollDays), overrides,
+                namedInputs: namedInputs, reviewedSourceZeroCodes: reviewedSourceZeroCodes,
+                locationOperands: locationOperands, locationFormulaIds: locationFormulaIds, hardship: hardship,
+                employeeCategory: employeeCategory, statutoryBonusId: statutoryBonusId, excludedStatutoryIds: excludedStatutoryIds,
+                esicPolicy: esicPolicy, esicCoveredEarlier: esicCoveredEarlier, deferEsicToMonthly: deferEsicToMonthly,
+                overtime: overtime, birthday: birthday, grossBasis: grossBasis);
+            monthlyPf = projection.Where(row => IsPfContribution(row.Component)).ToDictionary(row => row.Component.Id, row => row.Monthly);
         }
 
         foreach (var line in sorted)
@@ -1727,8 +1763,10 @@ AND NOT EXISTS (
             monthly = Math.Max(0, decimal.Round(monthly, grossBasis.Precision));
             values[component.Id] = monthly;
             values[component.Code] = monthly;
-            values[$"{component.Id}_MONTHLY"] = monthly;
-            values[$"{component.Code}_MONTHLY"] = monthly;
+            var reference = !forceZero && !reviewedSourceZero && monthlyPf?.TryGetValue(component.Id, out var projected) == true
+                ? projected : monthly;
+            values[$"{component.Id}_MONTHLY"] = reference;
+            values[$"{component.Code}_MONTHLY"] = reference;
             var earned = dailyRate is decimal rateValue ? decimal.Round(rateValue * payableDays, grossBasis.Precision) : effectiveComponent.ProRata && payrollDays > 0 ? decimal.Round(monthly * payableDays / payrollDays, grossBasis.Precision) : monthly;
             values[$"{component.Id}_EARNED"] = earned;
             values[$"{component.Code}_EARNED"] = earned;
@@ -3092,6 +3130,7 @@ LIMIT 1;", new { request.ClientId, GroupIds = groupIds }, transaction) ?? string
         [JsonIgnore] public bool UsesExplicitTemplateInputs => IsBulkSalaryInput || SalaryInputTemplateId is not null;
         [JsonIgnore] public bool UsesMatchingSalaryHistory => SalaryInputTemplateId is null || SalaryInputTemplateId == SalaryStructureId;
         [JsonIgnore] public PfPolicyPeriod? PfPolicyPeriod { get; set; }
+        [JsonIgnore] public IReadOnlyDictionary<string, decimal>? MonthlyPfReferences { get; set; }
         [JsonIgnore] public bool PfExcluded { get; set; }
         [JsonIgnore] public bool EsicCoveredEarlier { get; set; }
         [JsonIgnore] public bool DeferEsicToMonthly { get; set; }

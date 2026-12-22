@@ -23,6 +23,25 @@
   justify-content: space-between;
 }
 
+.regular-employee-picker-footer .regular-employee-picker-export {
+  height: auto;
+  min-height: 36px;
+  max-width: 100%;
+  margin-inline-start: auto;
+  white-space: normal;
+}
+
+.regular-employee-picker-footer .regular-employee-picker-export:enabled {
+  color: var(--success, #167447);
+  border-color: currentColor;
+}
+
+.regular-employee-picker-error {
+  color: var(--danger, #b33b41);
+  overflow-wrap: anywhere;
+  margin: 10px 0 0;
+}
+
 .regular-employee-picker-toolbar > p {
   color: var(--text, #525a70);
   margin: 0 0 8px;
@@ -46,6 +65,27 @@
   align-items: center;
   display: inline-flex;
   gap: 8px;
+}
+
+.regular-employee-picker-matches {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin-bottom: 10px;
+}
+
+.regular-employee-picker-matches [role='status'] {
+  flex: 1 1 180px;
+  max-height: 88px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+
+.regular-employee-picker-matches [role='status'] > div {
+  color: var(--danger, #b33b41);
 }
 
 .regular-employee-picker-modal input[type='checkbox'] {
@@ -138,6 +178,13 @@
 .regular-employee-picker-pagination {
   justify-content: end;
   margin-top: 10px;
+}
+
+@media (max-width: 600px) {
+  .regular-employee-picker-footer .regular-employee-picker-export {
+    order: -1;
+    width: 100%;
+  }
 }
 
 @media (max-width: 480px) {

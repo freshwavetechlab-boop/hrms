@@ -42,6 +42,20 @@ public sealed class SalaryProfileTests
     }
 
     [Fact]
+    public void EmployeeExclusionWinsOverAmountsInBothSalaryProfiles()
+    {
+        var cycle = November();
+        cycle.Profiles[0].SalaryJson = """{"2":300}""";
+        cycle.Profiles[1].SalaryJson = """{"2":600}""";
+        var request = Scenario(cycle);
+        Assert.Equal(500m, SimulateTemplate(request).Deductions);
+        var result = SimulateTemplate(request, personalJson: """{"statutoryDeductions":{"2":false}}""");
+        Assert.True(result.Complete, string.Join(" / ", result.Issues.Select(i => i.Message)));
+        Assert.Equal(0m, result.Deductions);
+        Assert.Equal(40000m, result.Net);
+    }
+
+    [Fact]
     public void RecordedHalfDayReducesOnlyItsOwnSalaryProfile()
     {
         var days = Enumerable.Range(0,30).Select(i => new PayrollAttendanceDaySnapshot(DateOnly.FromDateTime(Start.AddDays(i)),
@@ -50,6 +64,28 @@ public sealed class SalaryProfileTests
         var request = Scenario(cycle);
         request.PresentDays = request.PayableDays = 29.5m;
         Assert.Equal(39500m, SimulateTemplate(request).Gross);
+    }
+
+    [Fact]
+    public void RegularRunRecalculatesStoredFormulaResultsWhenBasicPayExcludesDeductions()
+    {
+        var type = typeof(PayRunRepository).GetNestedType("PayRunSourceEmployee", BindingFlags.NonPublic)!;
+        var source = (Employee)Activator.CreateInstance(type)!;
+        source.ClientId = 42; source.Id = 7; source.EmployeeCode = "TEST"; source.SalaryStructureId = "Main"; source.AnnualCtc = 540000;
+        source.PersonalJson = """{"pfApplicable":false,"statutoryDeductions":{"3":false},"recovery":500}""";
+        source.SalaryJson = """{"1":30000,"2":3600,"3":500,"4":10900}""";
+        const string setup = """
+            {"salaryComponents":[
+              {"id":"1","code":"BASIC","category":"Earning","active":true,"proRata":true,"calculationType":"Fixed Amount","value":"0","priority":1},
+              {"id":"2","code":"EPF_ER","category":"Benefit","active":true,"statutoryType":"PF Employer","calculationType":"Formula","formula":"BASIC * 12%","priority":2},
+              {"id":"3","code":"RECOVERY","category":"Deduction","active":true,"calculationType":"Fixed Amount","value":"500","priority":3},
+              {"id":"4","code":"SPECIAL","category":"Earning","active":true,"proRata":true,"calculationType":"Formula","formula":"MONTHLY_CTC - BASIC - EPF_ER - RECOVERY","priority":4}],
+             "salaryStructures":[{"id":"Main","clientId":"42","active":true,"lines":[{"componentId":"1"},{"componentId":"2"},{"componentId":"3"},{"componentId":"4"}]}]}
+            """;
+        var row = (PayRunEmployee)typeof(PayRunRepository).GetMethod("BuildEmployee", BindingFlags.Static | BindingFlags.NonPublic)!
+            .Invoke(null, [0,source,setup,"2026-11",30,15m,15m,Array.Empty<PayrollAdjustment>(),0m,0m,-1m,false,"TDS"])!;
+        Assert.Equal(22500m, row.GrossPay);
+        Assert.Equal(row.GrossPay, row.NetPay);
     }
 
     [Fact]

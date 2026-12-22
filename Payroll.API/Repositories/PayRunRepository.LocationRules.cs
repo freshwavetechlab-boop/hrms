@@ -391,6 +391,7 @@ public partial class PayRunRepository
     {
         ValidateLocationSimulationInputs(request);
         if (rules.ClientId != request.ClientId) throw new InvalidOperationException("Location salary formulas belong to another client.");
+        excludePf |= EmployeePfCoverage.IsExcluded(personalJson);
         if (excludePf) pfPeriod = null;
         var selectedLocations = request.LocationInputs?.Select(row => row.WorkLocationId).ToArray() ?? (request.WorkLocationId is > 0 ? [request.WorkLocationId.Value] : []);
         var managedEsic = esicPolicy is { Enabled: true };

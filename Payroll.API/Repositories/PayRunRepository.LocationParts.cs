@@ -126,6 +126,7 @@ public sealed partial class PayRunRepository
 
         var calculated=new List<LocationPartCalculation>();
         var constantMonthlyDependencies = new Dictionary<string, decimal>(StringComparer.Ordinal);
+        var monthlyPfBases = new Dictionary<string, decimal>(StringComparer.Ordinal);
         foreach(var part in period.Parts)
         {
             var effectiveSetup = period.ManagedRules ? ManagedFormulaSetup(setup, part.SalaryStructureId, part.LocationFormulas, employee.PfExcluded) : setup;
@@ -146,8 +147,20 @@ public sealed partial class PayRunRepository
             if (period.ManagedRules && employee.PfPolicyPeriod?.Versions.Any(v => v.Contributions.Any(c => part.ComponentScopes.GetValueOrDefault(c.ComponentId) != "Monthly")) == true)
                 throw new InvalidOperationException("Published PF contributions must use Monthly scope and the combined employee base, never one contribution per location.");
             var partTrace=new List<PayrollSimulationLine>();
-            var salary=CalculateConfiguredSalary(LocationPartEmployee(employee,part,deferEsic:true),effectiveSetup,period.PayPeriod,part.PayrollDays,part.PresentDays,part.PayableDays,partTrace,grossBasis);
-            var projection=CalculateConfiguredSalary(LocationPartEmployee(employee,part,projection:true,deferEsic:true),effectiveSetup,period.PayPeriod,part.PayrollDays,part.PayrollDays,part.PayrollDays,grossBasis:grossBasis);
+            var excludedIds = ExcludedStatutoryIds(components, employee.PersonalJson);
+            bool Excluded(PayrollComponent c) => excludedIds.Contains(c.Id) || employee.PfExcluded && IsPfContribution(c);
+            var needsMonthlyPf = period.ManagedRules && structure.Lines.Zip(components, ComponentFormula)
+                .SelectMany(FormulaReferences).Any(token => token.EndsWith("_MONTHLY", StringComparison.OrdinalIgnoreCase) &&
+                    components.Any(c => IsPfContribution(c) && (c.Id == BaseComponentToken(token) ||
+                        c.Code.Equals(BaseComponentToken(token), StringComparison.OrdinalIgnoreCase))));
+            var full = LocationPartEmployee(employee,part,projection:true,deferEsic:true);
+            if (needsMonthlyPf && !employee.PfExcluded)
+                full.PfPolicyPeriod = FullMonthPfPeriod(employee.PfPolicyPeriod, part.PayrollDays);
+            var projection=CalculateConfiguredSalary(full,effectiveSetup,period.PayPeriod,part.PayrollDays,part.PayrollDays,part.PayrollDays,grossBasis:grossBasis);
+            var source=LocationPartEmployee(employee,part,deferEsic:true);
+            if (needsMonthlyPf)
+                source.MonthlyPfReferences = projection.Where(row => IsPfContribution(row.Component)).ToDictionary(row => row.Component.Id, row => row.Monthly);
+            var salary=CalculateConfiguredSalary(source,effectiveSetup,period.PayPeriod,part.PayrollDays,part.PresentDays,part.PayableDays,partTrace,grossBasis);
             foreach(var line in salary)
             {
                 var formula=line.Component.Formula;
@@ -157,12 +170,20 @@ public sealed partial class PayRunRepository
                     foreach(var token in FormulaReferences(formula))
                     {
                         var dependency=components.FirstOrDefault(component=>component.Id==BaseComponentToken(token)||component.Code.Equals(BaseComponentToken(token),StringComparison.OrdinalIgnoreCase));
+                        if (dependency is not null && Excluded(dependency)) continue;
                         if (dependency is not null && setup.Esic is { Enabled: true } && IsEsicContribution(dependency))
                             throw new InvalidOperationException($"{line.Component.Code}: a per-location formula cannot use a once-per-employee ESIC contribution.");
                         if(dependency is not null&&part.ComponentScopes[dependency.Id]=="Monthly")
                         {
                             var basis = salary.Single(item => item.Component.Id == dependency.Id);
                             var projected = projection.Single(item => item.Component.Id == dependency.Id).Monthly;
+                            if (period.ManagedRules && MonthlyPfReference(token, dependency))
+                            {
+                                if (monthlyPfBases.TryGetValue(dependency.Id, out var prior) && prior != projected)
+                                    throw new InvalidOperationException($"{line.Component.Code}: {token} differs between work locations. Review the monthly PF wage base.");
+                                monthlyPfBases[dependency.Id] = projected;
+                                continue;
+                            }
                             if ((employee.Hardship is not null || employee.ManagedLocationContext?.SplitByDays == true) && ReferencesHardshipRate(formula)
                                 && UsesHardshipFormula(components, structure) && !token.EndsWith("_EARNED",StringComparison.OrdinalIgnoreCase)
                                 && NormalizeCalculationType(basis.Component.CalculationType) == "Fixed Amount" && basis.Component.Category == "Correction")
@@ -378,7 +399,10 @@ public sealed partial class PayRunRepository
                     LocationOperands=period.ManagedRules?item.Item.Part.LocationOperands:null,LocationRulesRevision=period.ManagedRules?period.LocationRulesRevision:null }).ToArray();
             results[id]=new(component with{ProRata=false},period.ManagedRules||siteRate?monthlyAmount:reference.Projection.FirstOrDefault(line=>line.Component.Id==id)?.Monthly??monthlyAmount,
                 PfPolicy:managedPf,EarnedOverride:earned,LocationParts:parts);
-            values[id]=values[component.Code]=monthlyAmount;values[id+"_MONTHLY"]=values[component.Code+"_MONTHLY"]=monthlyAmount;SetEarned(results[id]);
+            values[id]=values[component.Code]=monthlyAmount;
+            if (!period.ManagedRules || !IsPfContribution(component))
+                values[id+"_MONTHLY"]=values[component.Code+"_MONTHLY"]=monthlyAmount;
+            SetEarned(results[id]);
             visiting.Remove(id);visited.Add(id);
         }
         foreach(var id in monthly.Keys)EvaluateMonthly(id);

@@ -1899,7 +1899,18 @@ function EmployeePanel(p: { onProfileSaved: () => void; dirty: boolean; saving: 
   const esicOff = p.structureComponents.some(component => component.category === 'Deduction' && isEsicComponent(component) && !deductionIncluded(String(component.id)))
   const pfOff = !(p.employee.pfApplicabilityChange?.applicable ?? readEmployeePfApplicability(p.employee.personalJson).saved)
   const policyResult = !nativeError ? currentNative?.result : undefined
-  const calculatePay = (days: number) => calculateSalaryDetails(p.employee.annualCtc, p.salaryComponents, assignedTemplate, p.salaryOverrides, {
+  const excludedIds = new Set([...excludedPfLines, ...statutoryZeroLines].map(line => line.componentId))
+  const previewAmounts = { ...p.salaryOverrides }
+  for (const component of p.structureComponents) {
+    const id = String(component.id), code = component.code.toUpperCase()
+    const pf = component.statutoryType === 'PF Employee' || component.statutoryType === 'PF Employer'
+      || component.category === 'Deduction' && ['PF', 'EPF'].includes(code)
+      || component.category === 'Benefit' && ['PF_ER', 'EPF_ER', 'EPF_ADMIN', 'PF_ADMIN', 'EPF_EDLI', 'EDLI'].includes(code)
+    if (component.category === 'Deduction' && !deductionIncluded(id) || esicOff && isEsicComponent(component) || pfOff && pf)
+      excludedIds.add(id)
+    if (excludedIds.has(id)) previewAmounts[id] = '0'
+  }
+  const calculatePay = (days: number) => calculateSalaryDetails(p.employee.annualCtc, p.salaryComponents, assignedTemplate, previewAmounts, {
     payrollDays, payableDays: days, skillCategory: p.employee.personalDetails.skillCategory,
     birthdayMonthEligible: policyResult?.inputs.find(input => input.name === 'BIRTHDAY_MONTH_ELIGIBLE')?.value,
   })
@@ -1976,10 +1987,7 @@ function EmployeePanel(p: { onProfileSaved: () => void; dirty: boolean; saving: 
           const deduction = component.category === 'Deduction'
           const pfDeduction = component.statutoryType === 'PF Employee' || ['PF', 'EPF'].includes(component.code.toUpperCase())
           const esicDeduction = component.category === 'Deduction' && isEsicComponent(component)
-          const pfBenefit = component.category === 'Benefit' && (component.statutoryType === 'PF Employer' || ['PF_ER', 'EPF_ER'].includes(component.code.toUpperCase()))
-          const excluded = deduction && !deductionIncluded(id) || esicOff && isEsicComponent(component)
-            || pfOff && (pfDeduction || pfBenefit)
-            || [...excludedPfLines, ...statutoryZeroLines].some(line => line.componentId === id)
+          const excluded = excludedIds.has(id)
           const calculated = excluded ? 0 : calculatedById.get(id)
           const postingRate = component.code.toUpperCase() === 'HARDSHIP_RATE' && !!policyResult?.lines.some(line => line.componentId === id && line.source.toLowerCase().includes('hardship rate'))
           const policyAmount = !!policyResult?.lines.some(line => line.componentId === id && (line.source === 'Saved ESIC policy' || isMonthlySplitOutput(policyResult, line)))

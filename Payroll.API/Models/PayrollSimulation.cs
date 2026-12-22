@@ -96,6 +96,8 @@ public sealed record PayrollFormulaWorkbookEmployee(int EmployeeId,string Employ
 }
 public sealed record PayrollFormulaWorkbookLocation(string Key, string AssignmentId, int WorkLocationId, string WorkLocationName,
     string RulesHash, string ContextVersion, string InputVersion);
+public sealed record PayrollSimulationEmployeeMaster(string Department, string Designation, string Grade, string DateOfJoining);
+
 public sealed class PayrollSimulationResult
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
@@ -116,6 +118,8 @@ public sealed class PayrollSimulationResult
     public string Employee { get; set; } = "";
     public string EmployeeCode { get; set; } = "";
     public string EmployeeName { get; set; } = "";
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public PayrollSimulationEmployeeMaster? EmployeeMaster { get; set; }
     public int WorkLocationId { get; set; }
     public string WorkLocationName { get; set; } = "";
     public List<PayrollSimulationLocation> Locations { get; set; } = [];

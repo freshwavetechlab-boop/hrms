@@ -53,6 +53,90 @@ public class PayrollSimulationTests
         Assert.Equal(2, excluded.Lines.Count(line => line.Source == EmployeeStatutorySelections.ExclusionSource && line.Earned == 0));
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void MonthlyPfReferencesUseTheFullCappedWageAndOnlyProrateTheAllowanceOnce(bool split, bool off)
+    {
+        var basic = Wage("40000") with { Code = "BASIC", Priority = 1 };
+        var pf = Deduction("BASIC_MONTHLY * 12%") with { Code = "PF", Priority = 2 };
+        var employer = pf with { Id = "3", Code = "EPF_ER", Category = "Benefit", StatutoryType = "PF Employer", Priority = 3 };
+        var fee = employer with { Id = "4", Code = "EPF_ADMIN", StatutoryType = "None", Formula = "ROUND(EPF_ER / 24, 0)", Priority = 4 };
+        var allowance = basic with { Id = "6", Code = "SPECIAL", CalculationType = "Formula", Value = "",
+            Formula = "MONTHLY_CTC - BASIC - EPF_ER_MONTHLY - EPF_ADMIN_MONTHLY - EPF_EDLI_MONTHLY" };
+        var request = Request(basic, allowance, pf, employer, fee, fee with { Id = "5", Code = "EPF_EDLI" });
+        request.PayPeriod = "2026-11";
+        request.PresentDays = request.PayableDays = 15;
+        request.AnnualCtc = 48000 * 12;
+        var version = new PfPolicyVersion { EffectiveFrom = new(2026, 11, 1), BaseComponentCode = "BASIC", CeilingBasis = "CalendarDays",
+            Contributions = [
+                new() { ComponentId = "2", ComponentCode = "PF", StatutoryType = "PF Employee", RatePercent = 12, MonthlyWageCeiling = 25000 },
+                new() { ComponentId = "3", ComponentCode = "EPF_ER", StatutoryType = "PF Employer", RatePercent = 12, MonthlyWageCeiling = 25000 }
+            ] };
+        var period = new PfPolicyPeriod(new(2026, 11, 1), new(2026, 11, 30), [version], []);
+        var saved = off ? """{"pfApplicable":false}""" : "{}";
+        var sites = new[] { 1, 2 }.ToDictionary(id => id, id => new WorkLocation { Id = id, ClientId = 11, Name = $"Site {id}", State = "Delhi" });
+        if (split) request.LocationInputs = [new(1, 5, 5), new(2, 10, 10)];
+        var result = split
+            ? PayRunRepository.SimulateManagedTemplate(request, new() { ClientId = 11 }, sites, period, personalJson: saved, splitSetupJson: "{}")
+            : PayRunRepository.SimulateTemplate(request, pfPeriod: period, personalJson: saved);
+        Assert.True(result.Complete, string.Join(" / ", result.Issues.Select(i => i.Message)));
+        decimal Earned(string code) => result.Lines.Single(line => line.Code == code).Earned;
+        Assert.Equal(off ? 0m : 2400m, Earned("PF"));
+        Assert.Equal(off ? 0m : 2400m, Earned("EPF_ER"));
+        Assert.Equal(off ? 0m : 100m, Earned("EPF_ADMIN"));
+        Assert.Equal(off ? 0m : 100m, Earned("EPF_EDLI"));
+        Assert.Equal(off ? 4000m : 2375m, Earned("SPECIAL"));
+        Assert.Equal(off ? 24000m : 19975m, result.Net);
+    }
+
+    [Fact]
+    public void MonthlyPfReferenceUsesBothEffectivePoliciesWithoutChangingPaidDays()
+    {
+        var allowance = Wage() with { Id = "3", Code = "SPECIAL", CalculationType = "Formula", Value = "",
+            Formula = "3000 - EPF_MONTHLY" };
+        var request = Request(Wage("30000") with { Priority = 1 }, Deduction("WAGES * 12%") with { Priority = 2 }, allowance);
+        request.PayPeriod = "2026-11";
+        request.PresentDays = request.PayableDays = 10;
+        request.PfPayableDaysBeforeChange = 5;
+        PfPolicyVersion Policy(int day, int cap) => new() { EffectiveFrom = new(2026, 11, day),
+            BaseComponentCode = "WAGES", CeilingBasis = "PayableDays",
+            Contributions = [new() { ComponentId = "2", ComponentCode = "EPF", StatutoryType = "PF Employee", RatePercent = 12, MonthlyWageCeiling = cap }] };
+        var period = new PfPolicyPeriod(new(2026, 11, 1), new(2026, 11, 30), [Policy(1, 15000), Policy(16, 25000)], []);
+        var result = PayRunRepository.SimulateTemplate(request, pfPeriod: period);
+        Assert.True(result.Complete, string.Join(" / ", result.Issues.Select(i => i.Message)));
+        Assert.Equal(800m, result.Deductions);
+        Assert.Equal(200m, result.Lines.Single(line => line.Code == "SPECIAL").Earned);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ExcludedDeductionsAndPairedBenefitsAreZeroInDependentFormulas(bool split)
+    {
+        var esic = Deduction("WAGES_EARNED * 0.75%") with { Code = "ESIC", StatutoryType = "ESI Employee" };
+        var employer = esic with { Id = "3", Code = "ESIC_ER", Category = "Benefit", StatutoryType = "ESI Employer", Formula = "WAGES_EARNED * 3.25%" };
+        var recovery = esic with { Id = "4", Code = "RECOVERY", StatutoryType = "None", CalculationType = "Fixed Amount", Value = "500", Formula = "" };
+        var allowance = Wage() with { Id = "5", Code = "OTHER", CalculationType = "Formula", Value = "",
+            Formula = "1000 - ESIC + ESIC_ER_MONTHLY - RECOVERY" };
+        var request = Request(Wage("15000"), esic, employer, recovery, allowance);
+        request.PayPeriod = "2026-11";
+        request.PresentDays = request.PayableDays = 15;
+        request.AmountOverrides["4"] = 600;
+        const string saved = """{"statutoryDeductions":{"2":false,"4":false}}""";
+        var sites = new[] { 1, 2 }.ToDictionary(id => id, id => new WorkLocation { Id = id, ClientId = 11, Name = $"Site {id}", State = "Delhi" });
+        if (split) request.LocationInputs = [new(1, 5, 5), new(2, 10, 10)];
+        var result = split
+            ? PayRunRepository.SimulateManagedTemplate(request, new() { ClientId = 11 }, sites, personalJson: saved, splitSetupJson: "{}")
+            : PayRunRepository.SimulateTemplate(request, personalJson: saved);
+        Assert.True(result.Complete, string.Join(" / ", result.Issues.Select(i => i.Message)));
+        Assert.Equal(0m, result.Deductions);
+        Assert.Equal(0m, result.Benefits);
+        Assert.Equal(8000m, result.Net);
+    }
+
     [Fact]
     public void CentrallySelectedBonusIsReservedForRegularRun()
     {
