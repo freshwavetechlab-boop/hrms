@@ -82,6 +82,38 @@ test('Basic Pay defaults PF to included and respects saved exclusions and previe
   assert.equal(renderInclude('{}', { applicable: false }), 'OFF')
 })
 
+test('Salary Profile and Basic Pay share the same deduction defaults, PF detection and ceiling lock', () => {
+  const { isPfDeduction, canChangeEmployeePf, readEmployeeDeductions } = evaluate('components/EmployeePfApplicability.tsx', {
+    '../shared/json': evaluate('shared/json.ts'),
+  })
+  assert.equal(isPfDeduction({ code: 'CUSTOM_SHARE', statutoryType: 'PF Employee' }), true)
+  assert.equal(isPfDeduction({ code: 'EPF', statutoryType: 'None' }), true)
+  assert.equal(isPfDeduction({ code: 'MED_DED', statutoryType: 'None' }), false)
+  const inputs = value => [{ name: 'PF_MONTHLY_CEILING', value: 25000 }, { name: 'PF_MONTHLY_WAGE', value }]
+  assert.equal(canChangeEmployeePf(), false)
+  assert.equal(canChangeEmployeePf(inputs(18810)), false)
+  assert.equal(canChangeEmployeePf(inputs(25000)), false)
+  assert.equal(canChangeEmployeePf(inputs(25001)), true)
+  assert.deepEqual(readEmployeeDeductions('{}'), {})
+  assert.deepEqual(readEmployeeDeductions('{"statutoryDeductions":{"3":false,"PT":true}}'), { 3: false, PT: true })
+})
+
+test('drawer updates only the selected deduction without reposting a salary profile', async () => {
+  const calls = []
+  const { saveEmployeeDeduction } = evaluate('services/settingsService.ts', {
+    './apiClient': { postJson: (url, body) => calls.push({ url, body }) },
+  })
+  await saveEmployeeDeduction(5, 11, 'PF', false)
+  await saveEmployeeDeduction(5, 11, '42', true)
+  await saveEmployeeDeduction(5, 11, 'PT', false)
+  assert.ok(calls.every(call => call.url === '/api/employees?infotypeCode=0008&deductionOnly=true'))
+  assert.deepEqual(calls.map(call => call.body), [
+    { id: 5, clientId: 11, pfApplicabilityChange: { applicable: false } },
+    { id: 5, clientId: 11, statutoryDeductionChanges: { 42: true } },
+    { id: 5, clientId: 11, statutoryDeductionChanges: { PT: false } },
+  ])
+})
+
 test('PF capping inherits the template switch and returning to it clears only the employee override', () => {
   const { EmployeePfCapping } = evaluate('components/EmployeePfApplicability.tsx', {
     'react/jsx-runtime': jsxRuntime, '../shared/json': evaluate('shared/json.ts'),

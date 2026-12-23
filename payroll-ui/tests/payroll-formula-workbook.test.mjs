@@ -13,6 +13,19 @@ const { buildPayrollFormulaWorkbook, translatePayrollExcelFormula, excelCurrency
 const { buildXlsxBlob } = load('xlsx')
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/payroll-formula-workbook.json', import.meta.url), 'utf8'))
 
+test('Excel uses each native category wage and employee type with editable payroll days', () => {
+  const rows = structuredClone(fixture.slice(0, 2))
+  for (const [part, { calculation }] of rows.entries()) {
+    calculation.lines.push({ code: 'WAGES', category: 'Earning', componentId: 'wages', source: 'Formula', calculationType: 'Formula',
+      inputs: { WAGE_RATE: part ? 1024 : 840, EMPLOYEE_TYPE_IS_PART_TIME: part },
+      formula: 'WAGE_RATE*PAYROLL_DAYS/IF(EMPLOYEE_TYPE_IS_PART_TIME,2,1)', monthly: 1000, earned: 1000, raw: 1000 })
+  }
+  const [sheet] = buildPayrollFormulaWorkbook('Synthetic', '2026-09', rows)
+  const col = sheet.rows[0].findIndex(cell => cell.value === 'WAGES input / raw')
+  assert.match(sheet.rows[1][col].formula, /\(840\).*IF\(\(0\)/)
+  assert.match(sheet.rows[2][col].formula, /\(1024\).*IF\(\(1\)/)
+})
+
 test('Excel keeps the payroll birthday flag per employee without guessing missing eligibility', () => {
   const rows = structuredClone(fixture.slice(0, 2))
   for (const [value, { calculation }] of rows.entries()) {

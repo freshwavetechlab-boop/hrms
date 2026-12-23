@@ -1303,7 +1303,8 @@ AND NOT EXISTS (
             ? assignedIds.Contains(component.Id) : salaryJson.ContainsKey(component.Id) || salaryJson.ContainsKey(component.Code)).ToArray(), employee.PersonalJson);
         if (employee.SalaryInputTemplateId is not null && structure?.Lines.Count is not > 0)
             throw new InvalidOperationException($"{employee.EmployeeCode}: the assigned salary template has no calculation lines.");
-        var hasDailyRates = structure?.Lines.Any(line => componentById.TryGetValue(line.ComponentId, out var c) && c.CalculationType == "Daily Rate") == true;
+        var hasDailyRates = structure?.Lines.Any(line => componentById.TryGetValue(line.ComponentId, out var c)
+            && (c.CalculationType == "Daily Rate" || ReferencesWageRate(ComponentFormula(line, c)))) == true;
         if (hasDailyRates && string.IsNullOrWhiteSpace(employee.SalaryStructureId))
             throw new InvalidOperationException($"{employee.EmployeeCode}: explicitly assign a daily-rate salary template before running daily wages. Client fallback must not change the employee's pay basis.");
         var monthlyTarget = employee.SimulationAnnualCtc is decimal whatIfCtc ? decimal.Round(whatIfCtc / 12m, 2) : employee.AnnualCtc > 0 || employee.UsesExplicitTemplateInputs ? decimal.Round(employee.AnnualCtc / 12m, 2) : hasDailyRates ? 0 : FindGrossFromSalaryJson(salaryJson, componentById);
@@ -1340,8 +1341,8 @@ AND NOT EXISTS (
             }
             else CalculateStructureLines(setup.Components, structure, monthlyTarget, 30, 30, 30, employee.PfPolicyPeriod,
                 storedAmounts: salaryJson, inferredOverrides: overrides, namedInputs: employee.NamedInputs,
-                employeeCategory: employee.PayrollSkillCategory, excludePf: employee.PfExcluded, statutoryBonusId: setup.StatutoryBonusId, excludedStatutoryIds: excludedStatutoryIds,
-                esicPolicy: setup.Esic, esicCoveredEarlier: employee.EsicCoveredEarlier, deferEsicToMonthly: employee.DeferEsicToMonthly, overtime: employee.Overtime, birthday: birthday, grossBasis: grossBasis);
+                employeeCategory: employee.PayrollSkillCategory, employeeDesignation: employee.Designation, employmentType: employee.PayrollEmploymentType, excludePf: employee.PfExcluded, statutoryBonusId: setup.StatutoryBonusId, excludedStatutoryIds: excludedStatutoryIds,
+                esicPolicy: setup.Esic, esicCoveredEarlier: employee.EsicCoveredEarlier, deferEsicToMonthly: employee.DeferEsicToMonthly, overtime: employee.Overtime, birthday: birthday, grossBasis: grossBasis, wages: employee.Wages);
             // Unknown presence has been explicitly proved irrelevant to every
             // effective expression above. This unused arithmetic operand is not
             // stored, exposed, or permitted to resolve a PRESENT_DAYS formula.
@@ -1352,9 +1353,9 @@ AND NOT EXISTS (
                 reviewedExtraDutyUnits: employee.PayableOnlyAttendance?.ReviewedExtraDutyUnits == true, reviewedProfessionalTax: employee.ReviewedProfessionalTax?.Amount, namedInputs: employee.NamedInputs,
                 reviewedSourceZeroCodes: employee.ReviewedProfessionalTax is { Version: 2, SourceZeroStatutoryColumns: { } zeros } ? zeros.Keys.ToHashSet(StringComparer.Ordinal) : null, locationOperands: employee.LocationOperands,
                 locationFormulaIds: employee.LocationFormulas.Keys.ToHashSet(StringComparer.Ordinal), hardship: hardship,
-                employeeCategory: employee.PayrollSkillCategory, excludePf: employee.PfExcluded, statutoryBonusId: setup.StatutoryBonusId, excludedStatutoryIds: excludedStatutoryIds,
+                employeeCategory: employee.PayrollSkillCategory, employeeDesignation: employee.Designation, employmentType: employee.PayrollEmploymentType, excludePf: employee.PfExcluded, statutoryBonusId: setup.StatutoryBonusId, excludedStatutoryIds: excludedStatutoryIds,
                 esicPolicy: setup.Esic, esicCoveredEarlier: employee.EsicCoveredEarlier, deferEsicToMonthly: employee.DeferEsicToMonthly, overtime: employee.Overtime, birthday: birthday, grossBasis: grossBasis,
-                monthlyPf: employee.MonthlyPfReferences);
+                monthlyPf: employee.MonthlyPfReferences, wages: employee.Wages);
         }
         if (employee.PfPolicyPeriod is not null)
             throw new InvalidOperationException("The published PF policy requires its salary template and a positive monthly salary base.");
@@ -1484,14 +1485,14 @@ AND NOT EXISTS (
 
     private static List<CalculatedPayrollComponent> CalculateStructureLines(List<PayrollComponent> components, SalaryStructureSetup structure, decimal monthlyTarget, int payrollDays, decimal presentDays, decimal payableDays, PfPolicyPeriod? pfPeriod = null, Dictionary<string, decimal>? overrides = null, Dictionary<string, decimal>? storedAmounts = null, Dictionary<string, decimal>? inferredOverrides = null, List<PayrollSimulationLine>? trace = null, bool reviewedExtraDutyUnits = false, decimal? reviewedProfessionalTax = null, NamedFormulaInputContext? namedInputs = null, IReadOnlySet<string>? reviewedSourceZeroCodes = null, IReadOnlyDictionary<string, decimal>? locationOperands = null, IReadOnlySet<string>? locationFormulaIds = null, HardshipRateSplit? hardship = null, string? employeeCategory = null, bool excludePf = false, string? statutoryBonusId = null, IReadOnlySet<string>? excludedStatutoryIds = null,
         EsicPolicy? esicPolicy = null, bool esicCoveredEarlier = false, bool deferEsicToMonthly = false, PayrollOvertime? overtime = null, decimal birthday = 0,
-        GrossBasis? grossBasis = null, IReadOnlyDictionary<string, decimal>? monthlyPf = null)
+        GrossBasis? grossBasis = null, IReadOnlyDictionary<string, decimal>? monthlyPf = null, string? employeeDesignation = null, string? employmentType = null, CategoryWages? wages = null)
     {
         if (grossBasis is null)
             return WithGrossEarnings(basis => CalculateStructureLines(components, structure, monthlyTarget, payrollDays,
                 presentDays, payableDays, pfPeriod, overrides, storedAmounts, inferredOverrides, trace, reviewedExtraDutyUnits,
                 reviewedProfessionalTax, namedInputs, reviewedSourceZeroCodes, locationOperands, locationFormulaIds, hardship,
                 employeeCategory, excludePf, statutoryBonusId, excludedStatutoryIds, esicPolicy, esicCoveredEarlier,
-                deferEsicToMonthly, overtime, birthday, basis, monthlyPf), rows => StructureGross(rows, payrollDays, payableDays), trace);
+                deferEsicToMonthly, overtime, birthday, basis, monthlyPf, employeeDesignation, employmentType, wages), rows => StructureGross(rows, payrollDays, payableDays), trace);
         if (hardship is not null && !UsesHardshipFormula(components, structure)) hardship = null;
         if (excludePf) pfPeriod = null;
         var mappedPfIds = pfPeriod?.Versions.SelectMany(version => version.Contributions).Select(rule => rule.ComponentId).ToHashSet(StringComparer.Ordinal);
@@ -1563,7 +1564,7 @@ AND NOT EXISTS (
             {
                 foreach (var wage in esicRule.WageComponents) Visit(orderedLines.Single(item => item.line.ComponentId == wage.Id).line);
                 foreach (var token in FormulaReferences(esicRule.Formula(component)).Where(EmployeeSkillFormula.IsToken))
-                    values.TryAdd(token, EmployeeSkillFormula.Value(token, employeeCategory));
+                    values.TryAdd(token, EmployeeSkillFormula.Value(token, employeeCategory, employeeDesignation, employmentType));
             }
             var type = FirstText(line.CalculationType, component.CalculationType);
             var normalizedType = NormalizeCalculationType(type);
@@ -1577,7 +1578,7 @@ AND NOT EXISTS (
                 {
                     if (EmployeeSkillFormula.IsToken(token) && !componentById.Values.Any(c => c.Code.Equals(token, StringComparison.OrdinalIgnoreCase)) && namedInputs?.Values.ContainsKey(token) != true)
                     {
-                        values.TryAdd(token, EmployeeSkillFormula.Value(token, employeeCategory));
+                        values.TryAdd(token, EmployeeSkillFormula.Value(token, employeeCategory, employeeDesignation, employmentType));
                         dynamicLines.Add(component.Id);
                         continue;
                     }
@@ -1588,6 +1589,12 @@ AND NOT EXISTS (
                         dynamicLines.Add(component.Id);
                     }
                     if (token == PayrollValueCatalogue.BirthdayMonth) dynamicLines.Add(component.Id);
+                    if (token == PayrollValueCatalogue.WageRate)
+                    {
+                        dynamicLines.Add(component.Id);
+                        if (!values.ContainsKey(token) && wages?.Resolve(payableDays, payrollDays) is decimal rate)
+                            values[token] = rate;
+                    }
                     if (KnownFormulaTokens.Contains(token) || token == "GROSS_EARNED" || namedInputs?.Values.ContainsKey(token)==true || locationOperands?.ContainsKey(token)==true) continue;
                     var dependency = orderedLines.FirstOrDefault(other => other.component!.Code.Equals(token, StringComparison.OrdinalIgnoreCase) || other.component.Id == token)
                         ?? orderedLines.FirstOrDefault(other => other.component!.Code.Equals(BaseComponentToken(token), StringComparison.OrdinalIgnoreCase) || other.component.Id == BaseComponentToken(token));
@@ -1630,9 +1637,9 @@ AND NOT EXISTS (
                 payrollDays, payrollDays, FullMonthPfPeriod(pfPeriod, payrollDays), overrides,
                 namedInputs: namedInputs, reviewedSourceZeroCodes: reviewedSourceZeroCodes,
                 locationOperands: locationOperands, locationFormulaIds: locationFormulaIds, hardship: hardship,
-                employeeCategory: employeeCategory, statutoryBonusId: statutoryBonusId, excludedStatutoryIds: excludedStatutoryIds,
+                employeeCategory: employeeCategory, employeeDesignation: employeeDesignation, employmentType: employmentType, statutoryBonusId: statutoryBonusId, excludedStatutoryIds: excludedStatutoryIds,
                 esicPolicy: esicPolicy, esicCoveredEarlier: esicCoveredEarlier, deferEsicToMonthly: deferEsicToMonthly,
-                overtime: overtime, birthday: birthday, grossBasis: grossBasis);
+                overtime: overtime, birthday: birthday, grossBasis: grossBasis, wages: wages);
             monthlyPf = projection.Where(row => IsPfContribution(row.Component)).ToDictionary(row => row.Component.Id, row => row.Monthly);
         }
 
@@ -1836,7 +1843,13 @@ AND NOT EXISTS (
         var formula = source.ToUpperInvariant().Replace("\u00D7", "*").Replace("\u00F7", "/");
         formula = Regex.Replace(formula, @"SUM\s*\(\s*(FIXED\s+)?EARNINGS(_BEFORE_THIS)?\s*\)", match => values.GetValueOrDefault(match.Groups[1].Success ? "FIXED_EARNINGS_BEFORE_THIS" : "EARNINGS_BEFORE_THIS").ToString(CultureInfo.InvariantCulture), RegexOptions.IgnoreCase);
         formula = Regex.Replace(formula, @"(\d+(?:\.\d+)?)\s*%\s*OF\s*([A-Z0-9_]+)", "$2*$1/100", RegexOptions.IgnoreCase);
-        try { return PayrollFormulaEvaluator.Evaluate(formula, name => refs.TryGetValue(name, out var amount) ? amount : throw new InvalidOperationException($"Unknown or unresolved value: {name}.")); }
+        try
+        {
+            return PayrollFormulaEvaluator.Evaluate(formula, name => refs.TryGetValue(name, out var amount) ? amount
+                : throw new InvalidOperationException(name == PayrollValueCatalogue.WageRate
+                    ? "WAGE_RATE is missing. Select an employee category and set its daily wage for this payroll cycle in Salary Rules > Category > Wage Rates."
+                    : $"Unknown or unresolved value: {name}."));
+        }
         catch (Exception exception) when (exception is FormatException or OverflowException or DivideByZeroException or InvalidOperationException)
         { throw new InvalidOperationException($"Invalid payroll formula '{source}': {exception.Message}", exception); }
     }
@@ -2014,6 +2027,10 @@ AND NOT EXISTS (
             return false;
         }
     }
+
+    private static bool ReferencesWageRate(string formula) =>
+        formula.Contains(PayrollValueCatalogue.WageRate, StringComparison.OrdinalIgnoreCase)
+        && FormulaReferences(formula).Contains(PayrollValueCatalogue.WageRate, StringComparer.OrdinalIgnoreCase);
 
     private static IEnumerable<string> FormulaReferences(string formula) =>
         Regex.Matches(formula.ToUpperInvariant(), @"\b[A-Z_][A-Z0-9_]*\b")
@@ -3113,6 +3130,7 @@ LIMIT 1;", new { request.ClientId, GroupIds = groupIds }, transaction) ?? string
         [JsonIgnore] public SalaryProfileCycle? SalaryProfiles { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public PayrollOvertime? Overtime { get; set; }
         [JsonIgnore] public string PayrollSkillCategory => FirstText(PersonalDetails.SkillCategory, JsonValue(PersonalJson, "skillCategory"));
+        [JsonIgnore] public string PayrollEmploymentType => FirstText(PersonalDetails.EmploymentType, JsonValue(PersonalJson, "employmentType"));
         [JsonIgnore] public string? DateOfBirth { get; set; }
         [JsonIgnore] public DateOnly? PayrollDateOfBirth => ReadBirthDate(DateOfBirth ??
             (string.IsNullOrWhiteSpace(PersonalDetails.DateOfBirth) ? null : PersonalDetails.DateOfBirth), PersonalJson);
@@ -3141,6 +3159,7 @@ LIMIT 1;", new { request.ClientId, GroupIds = groupIds }, transaction) ?? string
         [JsonIgnore] public ManagedLocationSalaryContext? ManagedLocationContext { get; set; }
         [JsonIgnore] public List<MonthlySplitLine>? MonthlySplit { get; set; }
         [JsonIgnore] public bool DeferSplitLevies { get; set; }
+        [JsonIgnore] public CategoryWages? Wages { get; set; }
         [JsonIgnore] public HardshipPayrollContext? Hardship { get; set; }
         [JsonIgnore] public int? HardshipSite { get; set; }
         [JsonIgnore] public decimal? SplitSiteRate { get; set; }

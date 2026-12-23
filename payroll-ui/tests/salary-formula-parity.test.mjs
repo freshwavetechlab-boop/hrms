@@ -14,6 +14,61 @@ const { evaluatePayrollFormula: evaluate, inspectPayrollFormula, payrollFormulaE
 const { validateSalaryTemplateFormula: validate, suggestSalaryTemplateFormula: suggest } = load('salaryTemplateFormulaValidation')
 const { calculateSalaryDetails, calculateSalaryTotals } = load('salary')
 
+test('Salary Rules edit only the chosen IF branch and preserve the previous formula and other dimension', () => {
+  const { employeeRuleBranch, employeeRuleTokens, withEmployeeRule } = load('employeeSalaryRules')
+  const old = 'IF(SKILL_IS_TEAM_LEADER, 8000, IF(REVISED_CTC = 0, MONTHLY_CTC, REVISED_CTC) * HARDSHIP_RATE%)'
+  const token = 'DESIGNATION_IS_ENGINEER'
+  const combined = withEmployeeRule(old, token, 'ROUND(MONTHLY_CTC * 12%, 0)')
+  assert.deepEqual(employeeRuleTokens(combined), [token, 'SKILL_IS_TEAM_LEADER'])
+  assert.equal(employeeRuleBranch(combined, token).remove(), old)
+  const modified = withEmployeeRule(combined, 'SKILL_IS_TEAM_LEADER', '9250')
+  assert.equal(modified, combined.replace('8000', '9250'))
+  assert.equal(employeeRuleBranch(modified, token).value, 'ROUND(MONTHLY_CTC * 12%, 0)')
+  assert.equal(employeeRuleBranch(modified, 'SKILL_IS_TEAM_LEADER').remove(),
+    'IF(DESIGNATION_IS_ENGINEER, ROUND(MONTHLY_CTC * 12%, 0), IF(REVISED_CTC = 0, MONTHLY_CTC, REVISED_CTC) * HARDSHIP_RATE%)')
+  assert.equal(employeeRuleBranch('IF(SKILL_IS_FIXED, 1, 0) + ROUND(BASIC, 0)', 'SKILL_IS_FIXED'), undefined)
+  assert.equal(withEmployeeRule('0', token, '750'), 'IF(DESIGNATION_IS_ENGINEER, 750, 0)')
+})
+
+test('employee type halves a daily wage once without changing the skill or the designation', () => {
+  const { employeeTypeToken } = load('employeeSkillFormula')
+  const { employeeRuleBranch, withEmployeeRule } = load('employeeSalaryRules')
+  const token = employeeTypeToken(' Part-Time ')
+  assert.equal(token, 'EMPLOYEE_TYPE_IS_PART_TIME')
+  assert.equal(employeeTypeToken('Part Time'), token)
+  const daily = 'IF(SKILL_IS_SEMI_SKILLED, 933, 1024) * PAYABLE_DAYS'
+  const formula = withEmployeeRule(daily, token, '(' + daily + ') / 2')
+  assert.equal(employeeRuleBranch(formula, token).remove(), daily)
+  const item = { id: '1', code: 'BASIC', category: 'Earning', active: true, proRata: false, calculationType: 'Formula', formula }
+  const pay = employmentType => calculateSalaryDetails(120000, [item], { lines: [{ componentId: '1' }] }, {}, {
+    payrollDays: 31, payableDays: 21, skillCategory: 'Semi-skilled', designation: 'Gardener', employmentType
+  })[0].earned
+  assert.equal(pay('Part-Time'), 9796.5)
+  assert.equal(pay('Full-Time'), 19593)
+  assert.equal(pay(undefined), 19593)
+})
+
+test('designation and employee category use distinct flags in Basic Pay and validate both branches', () => {
+  const { employeeDesignationToken } = load('employeeSkillFormula')
+  const { calculateSalaryTemplateForValidation } = load('salaryTemplateFormulaValidation')
+  const token = employeeDesignationToken(' Team Leader ')
+  assert.equal(token, 'DESIGNATION_IS_TEAM_LEADER')
+  assert.notEqual(token, employeeDesignationToken('Team-Leader'))
+  const item = { id: '1', code: 'PAY', category: 'Earning', active: true, proRata: true, calculationType: 'Formula',
+    formula: 'IF(SKILL_IS_FIXED, 0, IF(DESIGNATION_IS_TEAM_LEADER, 8000, 1000))' }
+  const template = { lines: [{ componentId: '1' }] }
+  const pay = (skillCategory, designation) => calculateSalaryDetails(120000, [item], template, {}, { payrollDays: 30, payableDays: 15, skillCategory, designation })[0].earned
+  assert.equal(pay('Fixed', 'Team Leader'), 0)
+  assert.equal(pay('Regular', 'team leader'), 4000)
+  assert.equal(pay('Team Leader', 'Engineer'), 500)
+  assert.equal(pay('Regular', undefined), 500)
+  const flags = [{ token: 'SKILL_IS_FIXED', meaning: 'Fixed', source: 'Employee category' },
+    { token: 'SKILL_IS_REGULAR', meaning: 'Regular', source: 'Employee category' }]
+  assert.deepEqual(calculateSalaryTemplateForValidation(template, [item], flags).unknownTokens, [token])
+  flags.push({ token, meaning: 'Team Leader', source: 'Designation' })
+  assert.deepEqual(calculateSalaryTemplateForValidation(template, [item], flags).rows.map(row => row.monthly), [0, 0, 8000, 1000])
+})
+
 test('birthday eligibility is reserved, calculated for the selected month and checked in both Designer branches', () => {
   const { validateSalaryComponent } = load('salaryComponentConfig')
   const { calculateSalaryTemplateForValidation } = load('salaryTemplateFormulaValidation')
@@ -33,6 +88,19 @@ test('birthday eligibility is reserved, calculated for the selected month and ch
   assert.deepEqual(calculateSalaryTemplateForValidation(template, components, []).rows.map(r => r.monthly), [0, 0, 1000, 100])
   allowance.formula = 'IF(BIRTHDAY_MONTH_ELIGIBLE, MISSING_TOKEN, 0)'
   assert.ok(calculateSalaryTemplateForValidation(template, components, []).rows.some(r => r.error?.includes('MISSING_TOKEN')))
+})
+
+test('Basic Pay uses the resolved daily wage once and allows fixed categories without a rate', () => {
+  const basic = { id: '1', code: 'BASIC', category: 'Earning', active: true, proRata: true, calculationType: 'Formula',
+    formula: 'IF(SKILL_IS_FIXED, 20000, WAGE_RATE * PAYROLL_DAYS / IF(EMPLOYEE_TYPE_IS_PART_TIME, 2, 1))' }
+  const row = (skillCategory, employmentType, wageRate) => calculateSalaryDetails(0, [basic], { lines: [{ componentId: '1' }] }, {},
+    { payrollDays: 30, payableDays: 15, skillCategory, employmentType, wageRate })[0]
+  assert.equal(row('Skilled', 'Full Time', 1024).earned, 15360)
+  assert.equal(row('Skilled', 'Part-Time', 1024).earned, 7680)
+  assert.equal(row('Fixed', 'Full Time').earned, 10000)
+  assert.match(row('Skilled', 'Full Time').error, /WAGE_RATE/)
+  const { calculateSalaryJson } = load('salary')
+  assert.equal(calculateSalaryJson(0, [basic], { lines: [{ componentId: '1' }] }, { 2: '500' }), '{"2":"500"}')
 })
 
 test('Employee Master Basic Pay uses the selected employee category with the same half-month calculation as payroll', () => {

@@ -47,6 +47,65 @@ public class EmployeeSkillFormulaTests
     }
 
     [Fact]
+    public void EmployeeTypeAliasesAreDistinctFromOtherFlags()
+    {
+        const string part = "EMPLOYEE_TYPE_IS_PART_TIME";
+        Assert.Equal(part, EmployeeSkillFormula.EmployeeTypeToken(" Part-Time "));
+        Assert.Equal(1m, EmployeeSkillFormula.Value(part, null, null, "part time"));
+        Assert.Equal(0m, EmployeeSkillFormula.Value(part, "Part Time", "Part Time", null));
+        Assert.Equal(0m, EmployeeSkillFormula.Value(part, null, null, "Full-Time"));
+        Assert.NotEqual(EmployeeSkillFormula.EmployeeTypeToken("Contract-A"), EmployeeSkillFormula.EmployeeTypeToken("Contract A"));
+    }
+
+    [Theory]
+    [InlineData("Part-Time", 7680)]
+    [InlineData("Full Time", 15360)]
+    [InlineData(null, 15360)]
+    public void EmployeeTypeAndSkillWorkInTemplateAndSplitPreviews(string? type, int expected)
+    {
+        var request = Scenario("Skilled");
+        request.EmploymentType = type;
+        request.Snapshot = request.Snapshot! with { Lines = [new("1", Formula: "IF(SKILL_IS_SKILLED, 1024, 840) * PAYROLL_DAYS / IF(EMPLOYEE_TYPE_IS_PART_TIME, 2, 1)")] };
+        var normal = PayRunRepository.SimulateTemplate(request);
+        Assert.True(normal.Complete, string.Join(" | ", normal.Issues.Select(i => i.Message)));
+        Assert.Equal(expected, normal.Gross);
+        request.LocationInputs = [new(1, 6, 6), new(2, 9, 9)];
+        var locations = new[] { 1, 2 }.ToDictionary(id => id, id => new WorkLocation { Id = id, ClientId = 1, Name = $"Site {id}" });
+        var split = PayRunRepository.SimulateManagedTemplate(request, new() { ClientId = 1 }, locations);
+        Assert.True(split.Complete, string.Join(" | ", split.Issues.Select(i => i.Message)));
+        Assert.Equal(expected, split.Gross);
+    }
+
+    [Fact]
+    public void DesignationsUseDistinctTokensEvenForPunctuationAndNonEnglishNames()
+    {
+        var names = new[] { "Team Leader", "Team-Leader", "Team_Leader", "टीम लीडर", "LABEL A" };
+        Assert.Equal(names.Length, names.Select(EmployeeSkillFormula.DesignationToken).Distinct().Count());
+        Assert.Equal("DESIGNATION_IS_TEAM_LEADER", EmployeeSkillFormula.DesignationToken(" team leader "));
+        Assert.All(names, name => Assert.Equal(1m, EmployeeSkillFormula.Value(EmployeeSkillFormula.DesignationToken(name), null, name)));
+    }
+
+    [Theory]
+    [InlineData("Team Leader", "Regular", 4000)]
+    [InlineData("Engineer", "Team Leader", 500)]
+    [InlineData(null, "Regular", 500)]
+    [InlineData("Team Leader", "Fixed", 0)]
+    public void DesignationAndCategoryAreIndependentAndProrateAcrossLocations(string? designation, string category, int expected)
+    {
+        var request = Scenario(category);
+        request.Designation = designation;
+        request.Snapshot = request.Snapshot! with { Lines = [new("1", Formula: "IF(SKILL_IS_FIXED, 0, IF(DESIGNATION_IS_TEAM_LEADER, 8000, MONTHLY_CTC*10%))")] };
+        var normal = PayRunRepository.SimulateTemplate(request);
+        Assert.True(normal.Complete, string.Join(" | ", normal.Issues.Select(i => i.Message)));
+        Assert.Equal(expected, normal.Gross);
+        request.LocationInputs = [new(1, 6, 6), new(2, 9, 9)];
+        var locations = new[] { 1, 2 }.ToDictionary(id => id, id => new WorkLocation { Id = id, ClientId = 1, Name = $"Site {id}" });
+        var split = PayRunRepository.SimulateManagedTemplate(request, new() { ClientId = 1 }, locations);
+        Assert.True(split.Complete, string.Join(" | ", split.Issues.Select(i => i.Message)));
+        Assert.Equal(expected, split.Gross);
+    }
+
+    [Fact]
     public void DifferentCustomLabelsKeepDifferentTokens()
     {
         var labels = new[] { "Semi-skilled", "Team A", "Team-A", "Team_A", "श्रेणी", "LABEL A" };

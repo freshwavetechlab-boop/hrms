@@ -1,5 +1,5 @@
 import { Checkbox, Switch } from 'antd'
-import type { EmployeePfApplicabilityChange, EmployeePfCappingChange } from '../types/payroll'
+import type { Component, EmployeePfApplicabilityChange, EmployeePfCappingChange } from '../types/payroll'
 import { safeJsonObject } from '../shared/json'
 
 type Props = {
@@ -8,6 +8,20 @@ type Props = {
   onChange: (change: EmployeePfApplicabilityChange | undefined) => void
   disabled?: boolean
   label?: string
+}
+
+export function isPfDeduction(component: Pick<Component, 'statutoryType' | 'code'>) {
+  return component.statutoryType === 'PF Employee' || ['PF', 'EPF'].includes(component.code.toUpperCase())
+}
+
+export function canChangeEmployeePf(inputs?: { name: string; value: number | null }[]) {
+  const ceiling = inputs?.find(input => input.name === 'PF_MONTHLY_CEILING')?.value
+  const wage = inputs?.find(input => input.name === 'PF_MONTHLY_WAGE')?.value
+  return ceiling != null && wage != null && wage > ceiling
+}
+
+export function readEmployeeDeductions(personalJson: string) {
+  return safeJsonObject<{ statutoryDeductions?: Record<string, boolean> }>(personalJson, {}).statutoryDeductions ?? {}
 }
 
 export function readEmployeePfApplicability(personalJson: string) {

@@ -26,8 +26,10 @@ export function useLocationSimulationContext(clientId?: number, templateId?: str
   }, [clientId, retry])
   const current = state.clientId === clientId
   const rules = locationSimulationRuleContext(current ? state.document : undefined, templateId, componentIds, draftBindings)
-  const usesSkillCategory = current && !!state.document?.rules.some(rule => rule.active && componentIds?.includes(rule.componentId) && /\bSKILL_IS_/i.test(rule.formula || ''))
-  return { usesSkillCategory, locations: current ? state.locations : [], hardshipRates: current ? state.document?.hardshipRates : undefined, ...rules, revision: current ? state.document?.revision : undefined, loading: !!clientId && (!current || state.loading), error: current ? state.error : '', reload: () => setRetry(value => value + 1) }
+  const usesSkillCategory = current && !!state.document?.rules.some(rule => rule.active && componentIds?.includes(rule.componentId) && /\b(?:SKILL_IS_|WAGE_RATE\b)/i.test(rule.formula || ''))
+  const usesDesignation = current && !!state.document?.rules.some(rule => rule.active && componentIds?.includes(rule.componentId) && /\bDESIGNATION_IS_/i.test(rule.formula || ''))
+  const usesEmployeeType = current && !!state.document?.rules.some(rule => rule.active && componentIds?.includes(rule.componentId) && /\bEMPLOYEE_TYPE_IS_/i.test(rule.formula || ''))
+  return { usesSkillCategory, usesDesignation, usesEmployeeType, locations: current ? state.locations : [], hardshipRates: current ? state.document?.hardshipRates : undefined, ...rules, revision: current ? state.document?.revision : undefined, loading: !!clientId && (!current || state.loading), error: current ? state.error : '', reload: () => setRetry(value => value + 1) }
 }
 
 export function HardshipPostingSelect({ locations, value, onChange }: { locations: WorkLocation[]; value?: number; onChange: (id: number) => void }) {

@@ -69,6 +69,49 @@ public class EsicPolicySimulationTests
     }
 
     [Fact]
+    public async Task DrawerCannotMixDeductionChangesOrFallThroughToASalaryUpdate()
+    {
+        var repository = new EmployeeRepository(null!, null!, null!);
+        var employee = new Employee { ClientId = 1, Id = 7 };
+        Task Save() => repository.SaveAsync(employee, infotypeCode: "0008", deductionOnly: true);
+        await Assert.ThrowsAsync<InvalidOperationException>(Save);
+        employee.StatutoryDeductionChanges = new() { ["3"] = false, ["5"] = false };
+        await Assert.ThrowsAsync<InvalidOperationException>(Save);
+        employee.StatutoryDeductionChanges.Remove("3");
+        employee.PfApplicabilityChange = new(true);
+        await Assert.ThrowsAsync<InvalidOperationException>(Save);
+        employee.PfApplicabilityChange = null;
+        employee.PfCappingChange = new(true);
+        await Assert.ThrowsAsync<InvalidOperationException>(Save);
+    }
+
+    [Fact]
+    public void IndividualDrawerChangesUseBasicPaySelectionsAndRestoreTheOriginalAmounts()
+    {
+        var request = Template("2026-11");
+        request.Snapshot!.Components.Add(new("5", "MED_DED", "Deduction", "Regular Deduction", "None", "Fixed Amount", "500", "", "", false, false, true, 50, "Fixed Pay"));
+        request.Snapshot.Lines.Add(new("5"));
+        var employee = new Employee { PersonalJson = """{"pfCappingEnabled":false,"pfApplicable":false,"statutoryDeductions":{"PT":false}}""" };
+        void Toggle(string key, bool include, decimal deductions, decimal benefits)
+        {
+            PayrollDataTableStore.SetEmployeeStatutoryCoverage(employee, employee.PersonalJson, null, new Dictionary<string, bool> { [key] = include });
+            var result = PayRunRepository.SimulateTemplate(request, personalJson: employee.PersonalJson, esicPolicy: Policy);
+            Assert.True(result.Complete);
+            Assert.Equal(deductions, result.Deductions);
+            Assert.Equal(benefits, result.Benefits);
+            Assert.Equal(10500 - deductions, result.Net);
+            using var data = JsonDocument.Parse(employee.PersonalJson);
+            Assert.False(data.RootElement.GetProperty("pfApplicable").GetBoolean());
+            Assert.False(data.RootElement.GetProperty("pfCappingEnabled").GetBoolean());
+            Assert.False(data.RootElement.GetProperty("statutoryDeductions").GetProperty("PT").GetBoolean());
+        }
+        Toggle("5", false, 79, 342);
+        Toggle("3", false, 0, 0);
+        Toggle("5", true, 500, 0);
+        Toggle("3", true, 579, 342);
+    }
+
+    [Fact]
     public void OrdinaryRecoveryCanBeExcludedWithoutRemovingEsic()
     {
         var request = Template("2026-11");

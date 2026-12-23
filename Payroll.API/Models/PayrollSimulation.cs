@@ -22,6 +22,10 @@ public sealed class PayrollSimulationRequest
     public int? EmployeeId { get; set; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? SkillCategory { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Designation { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? EmploymentType { get; set; }
     public string TemplateId { get; set; } = "";
     public string PayPeriod { get; set; } = "";
     public PayrollReviewSnapshot? Snapshot { get; set; }
@@ -45,6 +49,7 @@ public sealed class PayrollSimulationRequest
     public PayrollSimulationProfessionalTax? ProfessionalTax { get; set; }
     [System.Text.Json.Serialization.JsonIgnore]
     internal Payroll.API.Services.HardshipPayrollContext? Hardship { get; set; }
+    internal Payroll.API.Services.CategoryWages? Wages { get; set; }
     // Unsaved source/scope choices are what-if inputs only, never persisted here.
     public List<LocationSalaryBinding>? LocationBindings { get; set; }
     [System.Text.Json.Serialization.JsonIgnore]

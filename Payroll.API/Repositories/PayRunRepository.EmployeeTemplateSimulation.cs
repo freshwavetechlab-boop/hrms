@@ -41,7 +41,7 @@ ORDER BY EmployeeCode,Id", new { ClientId = clientId, Search = text, Pattern = "
         request.LocationOperandTokens=await LocationSalaryRulesRepository.ReadDeclaredOperandsAsync(db,tx,request.ClientId,
             request.Snapshot?.Components.Select(c=>new PayrollCatalogueComponent(c.Id,c.Code,c.Code,c.Active)).ToArray()??[]);
         var employee = await db.QuerySingleOrDefaultAsync<EmployeeTemplateMaster>(new CommandDefinition(@"
-SELECT e.Id,e.ClientId,e.EmployeeCode,e.FirstName,e.LastName,e.IsActive,e.WorkLocationId,p.DateOfBirth,e.Gender,
+SELECT e.Id,e.ClientId,e.EmployeeCode,e.FirstName,e.LastName,e.IsActive,e.WorkLocationId,p.DateOfBirth,e.Gender,e.Designation,
        e.AnnualCtc,e.SalaryStructureId,CAST(e.PersonalJson AS CHAR) PersonalJson,CAST(e.SalaryJson AS CHAR) SalaryJson,COALESCE(w.Name,'') WorkLocationName
 FROM employees e LEFT JOIN worklocations w ON w.Id=e.WorkLocationId AND w.ClientId=e.ClientId
 LEFT JOIN employeepersonaldetails p ON p.EmployeeId=e.Id
@@ -182,7 +182,9 @@ ORDER BY EffectiveFrom DESC,Id DESC LIMIT 1", new { EmployeeId = employee.Id, re
                 ? OverrideProfileInputs(profiles with { Attendance = usableAttendance?.PolicySnapshot }, request, savedSetup) : null,
             Overtime = usableAttendance?.Overtime,
             DateOfBirth = employee.DateOfBirth,
+            Designation = employee.Designation,
             SkillCategory = JsonValue(employee.PersonalJson, "skillCategory"),
+            EmploymentType = JsonValue(employee.PersonalJson, "employmentType"),
             PayPeriod = request.PayPeriod, PayrollDays = divisor,
             PresentDays = split?.Rows.Sum(r => r.PayableDays) ?? request.PresentDays ?? usableAttendance?.PresentDays,
             PayableDays = split?.Rows.Sum(r => r.PayableDays) ?? request.PayableDays ?? usableAttendance?.PayableDays, AnnualCtc = annual,
@@ -210,19 +212,19 @@ ORDER BY EffectiveFrom DESC,Id DESC LIMIT 1", new { EmployeeId = employee.Id, re
                     ManagedLocationMonth = request.PayPeriod,
                     ManagedLocationContext = new() { Rules = locationRules, Locations = [], SavedRows = manualRows }
                 };
-                if (HasHardshipInput(temporary) && locationRules.HardshipRates.Count > 0)
+                var previewHardship = HasHardshipInput(temporary) && locationRules.HardshipRates.Count > 0;
+                var temporaryLocation = request.LocationInputs is not null || request.WorkLocationId.HasValue;
+                if (locationRules.WageRates.Count > 0 || previewHardship && !temporaryLocation)
                 {
-                    if (request.LocationInputs is not null || request.WorkLocationId.HasValue)
-                    {
-                        var cycle = await ReadClientSimulationCycleAsync(db, tx, temporary);
-                        temporary.Hardship = HardshipPayrollContext.ForTemplate(locationRules, request.PayPeriod,
-                            temporary.WorkLocationId.GetValueOrDefault(), cycle?.Start, cycle?.End);
-                    }
-                    else
-                    {
-                        await LoadHardshipContextsAsync(db, tx, locationRules, [pfEmployee], request.PayPeriod, manualRows);
-                        temporary.Hardship = pfEmployee.Hardship;
-                    }
+                    await LoadSalaryRateContextsAsync(db, tx, locationRules, [pfEmployee], request.PayPeriod, manualRows);
+                    temporary.Wages = pfEmployee.Wages;
+                    if (previewHardship) temporary.Hardship = pfEmployee.Hardship;
+                }
+                if (previewHardship && temporaryLocation)
+                {
+                    var cycle = await ReadClientSimulationCycleAsync(db, tx, temporary);
+                    temporary.Hardship = HardshipPayrollContext.ForTemplate(locationRules, request.PayPeriod,
+                        temporary.WorkLocationId.GetValueOrDefault(), cycle?.Start, cycle?.End);
                 }
                 var scenario = savedSetup with { Components = draftComponents, Structures = [draftStructure] };
                 var previewAttendance = divisor is int days && temporary.PayableDays is decimal payable

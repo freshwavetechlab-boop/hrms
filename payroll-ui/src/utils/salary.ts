@@ -1,10 +1,10 @@
-import { employeeSkillValues } from './employeeSkillFormula'
+import { employeeSkillValues, usesWageRate } from './employeeSkillFormula'
 import type { Component, Structure } from '../types/payroll'
 import { evaluatePayrollFormula, roundPayroll } from './payrollFormula'
 
 export const money = (value: number | undefined) => `Rs ${Math.round(value || 0).toLocaleString('en-IN')}`
 export const percent = (value: number | undefined) => value === undefined || value === null ? '-' : `${value > 0 ? '+' : ''}${value}%`
-export type SalaryCalculationContext = { skillCategory?: string; payrollDays?: number; payableDays?: number; presentDays?: number; birthdayMonthEligible?: number | null }
+export type SalaryCalculationContext = { skillCategory?: string; wageRate?: number | null; designation?: string; employmentType?: string; payrollDays?: number; payableDays?: number; presentDays?: number; birthdayMonthEligible?: number | null }
 export type SalaryCalculationRow = { line: Structure['lines'][number]; component: Component; monthly: number; annual: number; earned?: number; source?: string; calculationType?: string; proRata?: boolean; error?: string; dailyRate?: number; units?: number; categoryBased?: boolean; birthdayBased?: boolean }
 export type SalaryTotals = { gross: number; deductions: number; net: number; employerCost: number }
 
@@ -123,7 +123,8 @@ function salaryAtGross(ctc: number, components: Component[], salaryStructure: St
   const evaluate = (text: string, byCode: Record<string, number>) => {
     if (/\bOT_HOURS\b/i.test(text)) return 0
     if (gross === undefined && /\bGROSS\b/i.test(text)) throw Error(grossNeeded)
-    return evaluatePayrollFormula(text, { ...employeeSkillValues(text, context.skillCategory, byCode), ...byCode,
+    return evaluatePayrollFormula(text, { ...employeeSkillValues(text, context.skillCategory, byCode, context.designation, context.employmentType), ...byCode,
+      ...(context.wageRate != null ? { WAGE_RATE: context.wageRate } : {}),
       BIRTHDAY_MONTH_ELIGIBLE: context.birthdayMonthEligible === 1 ? 1 : 0,
       SHIFT_HOURS: 0, CTC: monthlyCtc, MONTHLY_CTC: monthlyCtc, ANNUAL_CTC: monthlyCtc * 12, PAYROLL_DAYS: payrollDays, TOTAL_DAYS: payrollDays, WORKING_DAYS: payrollDays, PAYABLE_DAYS: payableDays, PRESENT_DAYS: presentDays, LOP_DAYS: Math.max(0, payrollDays - payableDays) })
   }
@@ -191,7 +192,7 @@ function salaryAtGross(ctc: number, components: Component[], salaryStructure: St
     earnedValues[component.id] = String(earned)
     const operands = calcType === 'Formula' ? (source.toUpperCase().match(/\b[A-Z_][A-Z0-9_]*\b/g) ?? [])
       .map(token => token.replace(/_(?:MONTHLY|EARNED)$/, '')) : []
-    const categoryBased = operands.some(token => token.startsWith('SKILL_IS_') || categoryCodes.has(token))
+    const categoryBased = operands.some(token => token === 'WAGE_RATE' || /^(SKILL|DESIGNATION|EMPLOYEE_TYPE)_IS_/.test(token) || categoryCodes.has(token))
     const birthdayBased = operands.some(token => birthdayCodes.has(token))
     if (categoryBased) { categoryCodes.add(String(component.id).toUpperCase()); categoryCodes.add(component.code.toUpperCase()) }
     if (birthdayBased) { birthdayCodes.add(String(component.id).toUpperCase()); birthdayCodes.add(component.code.toUpperCase()) }
@@ -201,6 +202,8 @@ function salaryAtGross(ctc: number, components: Component[], salaryStructure: St
 }
 
 export function calculateSalaryJson(ctc: number, components: Component[], salaryStructure?: Structure, overrides: Record<string, string | number> = {}, context: SalaryCalculationContext = {}) {
+  // Dated wage outputs belong to the payroll period. Persist only the employee's explicit inputs.
+  if (usesWageRate(salaryStructure, components)) return JSON.stringify(overrides)
   return JSON.stringify(Object.fromEntries(calculateSalaryDetails(ctc, components, salaryStructure, overrides, context).map(row => [row.component.id, String(row.dailyRate ?? row.monthly)])))
 }
 

@@ -10,6 +10,7 @@ public sealed class LocationSalaryRulesDocument
     public bool FormulaRulesEnabled { get; set; }
     public List<LocationSalaryLocation> Locations { get; set; } = [];
     public List<HardshipCategoryRate> HardshipRates { get; set; } = [];
+    public List<CategoryWageRate> WageRates { get; set; } = [];
     public List<LocationSalaryRule> Rules { get; set; } = [];
     public List<LocationSalaryBinding> Bindings { get; set; } = [];
     public DateTime? UpdatedAtUtc { get; set; }
@@ -24,6 +25,8 @@ public sealed class LocationSalaryLocation
 }
 
 public sealed record HardshipCategoryRate(string Category, DateOnly EffectiveFrom, decimal Rate);
+public sealed record CategoryWageRate(string Category, DateOnly EffectiveFrom, decimal Rate);
+public sealed record SaveCategoryWageRateRequest(long ExpectedRevision, CategoryWageRate WageRate);
 public sealed record SaveHardshipRatesRequest(long ExpectedRevision, DateOnly EffectiveFrom, Dictionary<string, decimal> Rates, string? RenameFrom = null);
 
 public sealed class LocationSalaryRule

@@ -529,6 +529,7 @@ WHERE table_schema = DATABASE() AND table_name = @TableName AND column_name = @C
             || string.IsNullOrWhiteSpace(row.Code) || row.Code.Length > 80
             || !System.Text.RegularExpressions.Regex.IsMatch(row.Code, "^[A-Za-z][A-Za-z0-9_]*$")
             || LocationSalaryRules.IsReservedOperandToken(row.Code)
+            || string.Equals(row.Code, PayrollValueCatalogue.WageRate, StringComparison.OrdinalIgnoreCase)
             || row.Category is not ("Earning" or "Deduction" or "Reimbursement" or "Benefit" or "Correction"))
             throw new InvalidOperationException("Enter a valid component name, code and category.");
 
@@ -558,6 +559,8 @@ WHERE table_schema = DATABASE() AND table_name = @TableName AND column_name = @C
 
     private static async Task SaveComponentsAsync(MySqlConnection connection, List<ComponentDto> rows)
     {
+        if (rows.Any(row => string.Equals(row.Code, PayrollValueCatalogue.WageRate, StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidOperationException("WAGE_RATE is reserved for the daily wage configured in Salary Rules.");
         if (rows.Any(row => LocationSalaryRules.IsReservedOperandToken(row.Code)))
             throw new InvalidOperationException("LOCATION_<component>_RATE and LOCATION_<component>_VALUE are reserved for server-configured formula operands, not salary component codes.");
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.Serializable);

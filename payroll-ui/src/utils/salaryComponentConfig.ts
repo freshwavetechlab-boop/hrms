@@ -25,7 +25,7 @@ export function isEsicComponent({ code, category, statutoryType }: Pick<Componen
   return category === 'Deduction' && (statutoryType === 'ESI Employee' || legacy && ['ESI', 'ESIC', 'ESI_EE', 'ESIC_EE'].includes(code.toUpperCase()))
     || category === 'Benefit' && (statutoryType === 'ESI Employer' || legacy && ['ESI_ER', 'ESIC_ER'].includes(code.toUpperCase()))
 }
-export const formulaValues = ['CTC', 'MONTHLY_CTC', 'ANNUAL_CTC', 'GROSS', 'GROSS_EARNED', 'PAYROLL_DAYS', 'TOTAL_DAYS', 'WORKING_DAYS', 'PAYABLE_DAYS', 'PRESENT_DAYS', 'LOP_DAYS', 'OT_HOURS', 'SHIFT_HOURS', 'BIRTHDAY_MONTH_ELIGIBLE', 'EARNINGS_BEFORE_THIS', 'EARNED_EARNINGS_BEFORE_THIS', 'MONTHLY_EARNINGS_BEFORE_THIS', 'FIXED_EARNINGS_BEFORE_THIS', 'FIXED_EARNINGS']
+export const formulaValues = ['CTC', 'MONTHLY_CTC', 'ANNUAL_CTC', 'GROSS', 'GROSS_EARNED', 'PAYROLL_DAYS', 'TOTAL_DAYS', 'WORKING_DAYS', 'PAYABLE_DAYS', 'PRESENT_DAYS', 'LOP_DAYS', 'OT_HOURS', 'SHIFT_HOURS', 'WAGE_RATE', 'BIRTHDAY_MONTH_ELIGIBLE', 'EARNINGS_BEFORE_THIS', 'EARNED_EARNINGS_BEFORE_THIS', 'MONTHLY_EARNINGS_BEFORE_THIS', 'FIXED_EARNINGS_BEFORE_THIS', 'FIXED_EARNINGS']
 export const calculationKind = (value: string) => value.startsWith('Percentage of ') ? 'Formula' : value === 'Balancing Amount' ? 'Residual / Balancing' : ['Manual Entry', 'Manual Override'].includes(value) ? 'Manual / Variable' : value
 export function displayFormula(row: Component) {
   if (row.formula?.trim()) return row.formula
@@ -58,7 +58,7 @@ export function validateSalaryComponent(row: Component, components: Component[],
       const values: Record<string, number> = Object.fromEntries(formulaValues.map(token => [token, 30]))
       for (const item of components.filter(item => item.active && item.id !== row.id))
         for (const token of [item.code, `${item.code}_MONTHLY`, `${item.code}_EARNED`]) values[token.toUpperCase()] = 1000
-      for (const token of tokens.filter(value => value.startsWith('SKILL_IS_'))) values[token] ??= 1
+      for (const token of tokens.filter(value => /^(SKILL|DESIGNATION|EMPLOYEE_TYPE)_IS_/.test(value))) values[token] ??= 1
       try {
         evaluatePayrollFormula(source, { ...values, BIRTHDAY_MONTH_ELIGIBLE: 0 })
         if (tokens.includes('BIRTHDAY_MONTH_ELIGIBLE')) evaluatePayrollFormula(source, { ...values, BIRTHDAY_MONTH_ELIGIBLE: 1 })

@@ -40,28 +40,38 @@ export function calculateSalaryTemplateForValidation(
 ) {
   const { template, components } = salaryValidationInputs(draft, masters, managedEsic)
   const ctc = Number(template.annualCtc || 0)
-  const scenariosFor = (skillCategory?: string) => {
-    const rows = calculateSalaryDetails(ctc, components, template, {}, { skillCategory })
+  const scenariosFor = (skillCategory?: string, designation?: string, employmentType?: string) => {
+    // This check has no employee or period. Only the payroll engine resolves the payable rate.
+    const context = { skillCategory, designation, employmentType, wageRate: 1 }
+    const rows = calculateSalaryDetails(ctc, components, template, {}, context)
     return rows.some(row => row.birthdayBased)
-      ? rows.concat(calculateSalaryDetails(ctc, components, template, {}, { skillCategory, birthdayMonthEligible: 1 }))
+      ? rows.concat(calculateSalaryDetails(ctc, components, template, {}, { ...context, birthdayMonthEligible: 1 }))
       : rows
   }
   const baseline = scenariosFor()
   const tokens = new Set(baseline
     .filter(row => row.categoryBased || row.error?.startsWith('Select an employee category to calculate '))
-    .flatMap(row => row.source?.toUpperCase().match(/\bSKILL_IS_[A-Z0-9_]*\b/g) ?? []))
+    .flatMap(row => row.source?.toUpperCase().match(/\b(?:SKILL|DESIGNATION|EMPLOYEE_TYPE)_IS_[A-Z0-9_]*\b/g) ?? []))
   if (!tokens.size) return { rows: baseline, needsCatalogue: false, unknownTokens: [] }
   if (!catalogue.length) return { rows: [], needsCatalogue: true, unknownTokens: [] }
 
-  const categories = catalogue.filter(value => value.source === 'Employee category')
-  const unknownTokens = [...tokens].filter(token => !categories.some(category => category.token === token))
+  const flags = catalogue.filter(value => value.source === 'Employee category' || value.source === 'Designation' || value.source === 'Employee Type')
+  const unknownTokens = [...tokens].filter(token => !flags.some(flag => flag.token === token))
   if (unknownTokens.length) return { rows: [], needsCatalogue: false, unknownTokens }
 
-  const scenarios = categories.filter(category => tokens.has(category.token))
-  // One other category covers every case where the referenced flags are all false.
-  const otherCategory = categories.find(category => !tokens.has(category.token))
-  if (otherCategory) scenarios.push(otherCategory)
-  const rows = scenarios.flatMap(category => scenariosFor(category.meaning))
+  // Only referenced values and one fallback per dimension affect the calculation.
+  const scenarios = (source: string) => {
+    const options = flags.filter(flag => flag.source === source)
+    const selected = options.filter(flag => tokens.has(flag.token)).map(flag => flag.meaning)
+    if (!selected.length) return [undefined]
+    const other = options.find(flag => !tokens.has(flag.token))
+    if (source !== 'Employee category') return [...selected, undefined]
+    return other ? [...selected, other.meaning] : selected
+  }
+  const designations = scenarios('Designation')
+  const types = scenarios('Employee Type')
+  const rows = scenarios('Employee category').flatMap(category =>
+    designations.flatMap(title => types.flatMap(type => scenariosFor(category, title, type))))
   return { rows, needsCatalogue: false, unknownTokens }
 }
 

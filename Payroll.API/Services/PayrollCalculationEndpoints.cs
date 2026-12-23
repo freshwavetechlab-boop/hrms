@@ -62,7 +62,7 @@ public static class PayrollCalculationEndpoints
             {
                 ClientId = request.ClientId, TemplateId = request.TemplateId, Snapshot = request.Snapshot, PayPeriod = request.PayPeriod,
                 PayrollDays = request.PayrollDays, PresentDays = request.PayableDays, PayableDays = request.PayableDays,
-                AnnualCtc = request.AnnualCtc, AmountOverrides = request.AmountOverrides, WorkLocationId = request.WorkLocationId, SkillCategory = request.SkillCategory,
+                AnnualCtc = request.AnnualCtc, AmountOverrides = request.AmountOverrides, WorkLocationId = request.WorkLocationId, SkillCategory = request.SkillCategory, Designation = request.Designation, EmploymentType = request.EmploymentType,
                 PreviewPfApplicable = request.PfApplicable, PreviewPfCappingChange = request.PfCappingChange,
                 PreviewDeductionChanges = request.DeductionChanges, PreviewSingleProfile = request.SingleProfile
             };
@@ -86,5 +86,5 @@ public static class PayrollCalculationEndpoints
         int PayrollDays, decimal? PayableDays, decimal AnnualCtc, Dictionary<string, decimal> AmountOverrides,
         int? WorkLocationId = null, int? EmployeeId = null, string? SkillCategory = null,
         bool? PfApplicable = null, Dictionary<string, bool>? DeductionChanges = null, EmployeePfCappingChange? PfCappingChange = null,
-        bool SingleProfile = false);
+        bool SingleProfile = false, string? Designation = null, string? EmploymentType = null);
 }

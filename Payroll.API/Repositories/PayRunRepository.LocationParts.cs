@@ -66,10 +66,11 @@ public sealed partial class PayRunRepository
         SalaryStructureId=part.SalaryStructureId,AnnualCtc=part.AnnualCtc,WorkLocationId=part.WorkLocationId,WorkState=part.WorkState,
         SalaryComponents=new(part.SalaryInputs,StringComparer.OrdinalIgnoreCase),SalaryJson=JsonSerializer.Serialize(part.SalaryInputs),NamedInputs=part.NamedInputs,
         IsBulkSalaryInput=part.UsesMainTemplateInputs,LocationOperands=new(part.LocationOperands,StringComparer.OrdinalIgnoreCase),LocationFormulas=new(part.LocationFormulas,StringComparer.Ordinal),
-        PersonalDetails=employee.PersonalDetails, PersonalJson=employee.PersonalJson, DateOfBirth=employee.DateOfBirth,
+        Designation=employee.Designation, PersonalDetails=employee.PersonalDetails, PersonalJson=employee.PersonalJson, DateOfBirth=employee.DateOfBirth,
         PfExcluded=employee.PfExcluded,
         EsicCoveredEarlier=employee.EsicCoveredEarlier, DeferEsicToMonthly=deferEsic,
         Overtime=employee.Overtime,
+        Wages=employee.Wages?.ForSite(part.WorkLocationId),
         SplitSiteRate=employee.ManagedLocationContext?.SplitByDays == true ? employee.Hardship?.MonthlyRate(part.WorkLocationId) ?? 0m : null,
         Hardship=employee.Hardship, HardshipSite=part.WorkLocationId, HardshipWhatIf=employee.HardshipWhatIf, HardshipProjection=projection
     };
@@ -285,6 +286,9 @@ public sealed partial class PayRunRepository
         values["OT_HOURS"]=employee.Overtime?.Hours ?? 0;
         values["SHIFT_HOURS"]=employee.Overtime?.ShiftHours ?? 0;
         values[PayrollValueCatalogue.BirthdayMonth]=BirthdayEligibility(employee.PayrollDateOfBirth, period.PayPeriod);
+        if (monthly.Values.Any(rows => ReferencesWageRate(rows[0].Line.Component.Formula))
+            && employee.Wages?.Resolve(payableDays, payrollDays) is decimal wage)
+            values[PayrollValueCatalogue.WageRate] = wage;
         foreach (var input in reference.Part.LocationOperands) values.Add(input.Key,input.Value);
         foreach(var line in reference.Projection)
         {values[line.Component.Id]=values[line.Component.Code]=line.Monthly;values[line.Component.Id+"_MONTHLY"]=values[line.Component.Code+"_MONTHLY"]=line.Monthly;}
@@ -321,7 +325,7 @@ public sealed partial class PayRunRepository
                     }
                     formula = esicRule.Formula(component);
                     foreach (var token in FormulaReferences(formula).Where(EmployeeSkillFormula.IsToken))
-                        bases.TryAdd(token, EmployeeSkillFormula.Value(token, employee.PayrollSkillCategory));
+                        bases.TryAdd(token, EmployeeSkillFormula.Value(token, employee.PayrollSkillCategory, employee.Designation, employee.PayrollEmploymentType));
                     amount = EvaluateComponentFormula(component, formula, reference.Part.AnnualCtc / 12m, payrollDays, presentDays, payableDays, bases);
                     covered = esicRule.IsCovered(bases);
                 }
@@ -335,7 +339,7 @@ public sealed partial class PayRunRepository
             var policyMapped=period.ManagedRules&&employee.PfPolicyPeriod?.Versions.Any(v=>v.Contributions.Any(c=>c.ComponentId==id))==true;
             foreach(var token in FormulaReferences(component.Formula))
             {
-                if (EmployeeSkillFormula.IsToken(token) && !values.ContainsKey(token)) values[token] = EmployeeSkillFormula.Value(token, employee.PayrollSkillCategory);
+                if (EmployeeSkillFormula.IsToken(token) && !values.ContainsKey(token)) values[token] = EmployeeSkillFormula.Value(token, employee.PayrollSkillCategory, employee.Designation, employee.PayrollEmploymentType);
                 if (reference.Part.LocationOperands.TryGetValue(token,out var locationOperand) && calculated.Any(item=>!item.Part.LocationOperands.TryGetValue(token,out var other)||other!=locationOperand))
                     throw new InvalidOperationException($"{component.Code}: a once-per-month location rate/value differs across locations. Choose one monthly input or use Per location scope.");
                 if(reference.Part.NamedInputs?.Values.TryGetValue(token,out var operand)==true && calculated.Any(item=>item.Part.NamedInputs is null||!item.Part.NamedInputs.Values.TryGetValue(token,out var other)||other!=operand))
@@ -421,7 +425,9 @@ public sealed partial class PayRunRepository
                 : hardshipActive && (line.Component.Code=="HARDSHIP_RATE" || ReferencesHardshipRate(line.Component.Formula))
                 ? calculated.SelectMany(item=>item.Trace).Where(t=>t.Code==line.Component.Code && t.Source.Contains("hardship rate",StringComparison.Ordinal)).OrderByDescending(t=>t.Source.StartsWith("Estimate:",StringComparison.Ordinal)).Select(t=>t.Source).FirstOrDefault()??"Posting site / effective hardship rate"
                 : line.PfPolicy is not null?"Effective-dated PF policy (combined location base)":period.ManagedRules?"Main template / current location rules":"Reviewed saved location attendance allocations",
-                "Actual engine component rounding retained; no second attendance proration.",[]) {ComponentId=period.ManagedRules?line.Component.Id:"",CalculationType=period.ManagedRules?line.Component.CalculationType:"",BaseComponent=period.ManagedRules?line.Component.BaseComponent:"",
+                "Actual engine component rounding retained; no second attendance proration.",
+                ReferencesWageRate(line.Component.Formula) && employee.Wages?.Resolve(payableDays, payrollDays) is decimal dailyWage
+                    ? new() { [PayrollValueCatalogue.WageRate] = dailyWage } : []) {ComponentId=period.ManagedRules?line.Component.Id:"",CalculationType=period.ManagedRules?line.Component.CalculationType:"",BaseComponent=period.ManagedRules?line.Component.BaseComponent:"",
                     LocationParts=line.LocationParts,NamedOperandParts=line.LocationParts?.Any(part=>part.NamedOperands is not null)==true?line.LocationParts.Where(part=>part.NamedOperands is not null).ToDictionary(part=>part.PartKey,part=>part.NamedOperands!):null,UnroundedEarned=line.LocationParts?.All(part=>part.UnroundedEarned.HasValue)==true ? line.LocationParts.Sum(part=>part.UnroundedEarned!.Value) : null});
         if (employee.MonthlySplit is { } split && !employee.DeferSplitLevies)
             ApplyMonthlySplitLevies(employee, setup, period.PayPeriod, output, split, trace);

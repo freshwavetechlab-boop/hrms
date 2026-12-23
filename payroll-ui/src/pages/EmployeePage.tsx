@@ -8,7 +8,7 @@ import EmployeeLifecycleDialog from '../components/EmployeeLifecycleDialog'
 import EmptySalarySetupCleanup from '../components/EmptySalarySetupCleanup'
 import EmployeeBasicPayHistoryPreview from '../components/EmployeeBasicPayHistoryPreview'
 import { saveSalaryProfile } from '../services/settingsService'
-import EmployeePfApplicability, { EmployeePfCapping, readEmployeePfApplicability } from '../components/EmployeePfApplicability'
+import EmployeePfApplicability, { canChangeEmployeePf, EmployeePfCapping, isPfDeduction, readEmployeeDeductions, readEmployeePfApplicability } from '../components/EmployeePfApplicability'
 import { safeJsonObject } from '../shared/json'
 import { isEsicComponent } from '../utils/salaryComponentConfig'
 import { salaryValidationInputs } from '../utils/salaryTemplateFormulaValidation'
@@ -351,7 +351,7 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
       setSearchParams(next)
     }
   }
-  const calcSalary = (ctc: number, salaryStructure = chosenStructure, overrides: Record<string, string | number> = {}, sourceSetup = setup, category = employee.personalDetails.skillCategory) => calculateSalaryJson(ctc, sourceSetup.salaryComponents, salaryStructure, overrides, { skillCategory: category })
+  const calcSalary = (ctc: number, salaryStructure = chosenStructure, overrides: Record<string, string | number> = {}, sourceSetup = setup, category = employee.personalDetails.skillCategory, designation = employee.designation, employmentType = employee.personalDetails.employmentType) => calculateSalaryJson(ctc, sourceSetup.salaryComponents, salaryStructure, overrides, { skillCategory: category, designation, employmentType })
   const withSalary = (row: Employee, salaryJson: string): Employee => ({ ...row, salaryJson, salaryComponents: numberRecord(salaryJson) })
   const inferSalaryOverrides = (row: Employee, salaryStructure?: Structure, sourceSetup = setup) => {
     if (!salaryStructure) return {}
@@ -367,7 +367,7 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
       return overrides
     }
     const dailyRates = Object.fromEntries(Object.entries(stored).filter(([id]) => sourceSetup.salaryComponents.some(component => String(component.id) === id && component.calculationType === 'Daily Rate')))
-    const baselineRows = calculateSalaryDetails(row.annualCtc, sourceSetup.salaryComponents, salaryStructure, dailyRates, { skillCategory: row.personalDetails.skillCategory })
+    const baselineRows = calculateSalaryDetails(row.annualCtc, sourceSetup.salaryComponents, salaryStructure, dailyRates, { skillCategory: row.personalDetails.skillCategory, designation: row.designation, employmentType: row.personalDetails.employmentType })
     const baseline = new Map(baselineRows.map(result => [String(result.component.id), result]))
     const componentById = new Map(sourceSetup.salaryComponents.map(component => [String(component.id), component]))
     return Object.fromEntries(Object.entries(stored).filter(([componentId, value]) => {
@@ -380,7 +380,7 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
   const normalizeEmployeeSalary = (row: Employee, overrides?: Record<string, string | number>, sourceSetup = setup) => {
     const salaryStructure = assignedEmployeeSalaryTemplate(sourceSetup.salaryStructures, row.clientId, row.salaryStructureId)
     if (!salaryStructure || usesEmployeeTemplateInputs(row) || (!row.annualCtc && !hasDailyRateComponents(sourceSetup.salaryComponents, salaryStructure))) return row
-    return withSalary(row, calcSalary(row.annualCtc, salaryStructure, overrides ?? inferSalaryOverrides(row, salaryStructure, sourceSetup), sourceSetup, row.personalDetails.skillCategory))
+    return withSalary(row, calcSalary(row.annualCtc, salaryStructure, overrides ?? inferSalaryOverrides(row, salaryStructure, sourceSetup), sourceSetup, row.personalDetails.skillCategory, row.designation, row.personalDetails.employmentType))
   }
   const empLine = (componentId: string, value: string) => {
     if (!chosenStructure) {
@@ -504,8 +504,9 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
     }
     if (editKind !== 'code' && (!hasStatutoryChanges || salaryEdited) && (!employee.id || employeeInfotype !== '0002') && chosenStructure && (employee.annualCtc || dailyRateSalary)) {
       const validation = salaryValidationInputs(chosenStructure, setup.salaryComponents, setup.statutoryPolicies?.esic?.enabled)
+      // As in template validation, this only checks the expression. The native preview resolves the dated wage.
       const invalid = calculateSalaryDetails(employee.annualCtc, validation.components, validation.template, salaryOverrides,
-        { skillCategory: employee.personalDetails.skillCategory }).find(row => row.error || !Number.isFinite(row.monthly))
+        { wageRate: 1, skillCategory: employee.personalDetails.skillCategory, designation: employee.designation, employmentType: employee.personalDetails.employmentType }).find(row => row.error || !Number.isFinite(row.monthly))
       if (invalid) { setSaveError(`Salary calculation needs correction: ${invalid.component.code}: ${invalid.error || 'Invalid amount'}`); return }
     }
     const isNew = !employee.id
@@ -1844,11 +1845,11 @@ function EmployeePanel(p: { onProfileSaved: () => void; dirty: boolean; saving: 
   const unavailableAssignment = !!salaryAssignment && salaryAssignment !== '0' && !assignedTemplate
   const hasDailyRates = p.structureComponents.some(component => component.calculationType === 'Daily Rate')
   const personal = p.employee.personalDetails, payment = p.employee.paymentDetails
-  const statutorySelections = safeJsonObject<{ statutoryDeductions?: Record<string, boolean> }>(p.employee.personalJson, {})
-  const deductionIncluded = (id: string) => p.employee.statutoryDeductionChanges?.[id] ?? statutorySelections.statutoryDeductions?.[id] ?? true
+  const statutorySelections = readEmployeeDeductions(p.employee.personalJson)
+  const deductionIncluded = (id: string) => p.employee.statutoryDeductionChanges?.[id] ?? statutorySelections[id] ?? true
   const setDeduction = (id: string, included: boolean) => {
     const changes = { ...p.employee.statutoryDeductionChanges }
-    if (included === (statutorySelections.statutoryDeductions?.[id] ?? true)) delete changes[id]
+    if (included === (statutorySelections[id] ?? true)) delete changes[id]
     else changes[id] = included
     p.setEmployee({ ...p.employee, statutoryDeductionChanges: changes })
   }
@@ -1871,9 +1872,7 @@ function EmployeePanel(p: { onProfileSaved: () => void; dirty: boolean; saving: 
   const validDays = calendarDays !== null && /^(?:\d+(?:\.\d{1,2})?|\.\d{1,2})$/.test(payableDaysText) && payableDays <= payrollDays
   const canPreviewPay = canPreviewBasicPay(user)
   const currentBasicPay = p.employeeInfotype === '0008' && !historicalPay
-  const activePfCeiling = lastPreview?.inputs.find(input => input.name === 'PF_MONTHLY_CEILING')?.value
-  const monthlyPfWage = lastPreview?.inputs.find(input => input.name === 'PF_MONTHLY_WAGE')?.value
-  const knownOptionalPf = activePfCeiling != null && monthlyPfWage != null && monthlyPfWage > activePfCeiling
+  const knownOptionalPf = canChangeEmployeePf(lastPreview?.inputs)
   const hasHardship = p.structureComponents.some(component => component.code.toUpperCase() === 'HARDSHIP_RATE')
   const usesCategory = usesEmployeeCategoryFormula(assignedTemplate, p.salaryComponents)
   const hasPf = p.structureComponents.some(component => component.statutoryType === 'PF Employee' || component.statutoryType === 'PF Employer')
@@ -1884,9 +1883,9 @@ function EmployeePanel(p: { onProfileSaved: () => void; dirty: boolean; saving: 
     const amountOverrides = Object.fromEntries(Object.entries(p.salaryOverrides).filter(([id]) => lineIds.has(id))
       .map(([id, value]) => [id, Number(value.replaceAll(',', '').trim())]))
     return { clientId: p.employee.clientId, employeeId: p.employee.id > 0 ? p.employee.id : undefined, workLocationId: hasHardship && p.employee.workLocationId > 0 ? p.employee.workLocationId : undefined, template: assignedTemplate, components: p.salaryComponents, payPeriod, payrollDays: fallbackPayrollDays, payableDays: payableDaysInput === undefined ? null : Number(payableDaysInput),
-      annualCtc: p.employee.annualCtc, skillCategory: p.employee.personalDetails.skillCategory, amountOverrides,
+      annualCtc: p.employee.annualCtc, skillCategory: p.employee.personalDetails.skillCategory, designation: p.employee.designation, employmentType: p.employee.personalDetails.employmentType, amountOverrides,
       pfApplicable: p.employee.pfApplicabilityChange?.applicable, pfCappingChange: p.employee.pfCappingChange, deductionChanges: p.employee.statutoryDeductionChanges }
-  }, [currentBasicPay, canPreviewPay, hasHardship, calendarDays, p.employee.id, p.employee.clientId, p.employee.workLocationId, p.employee.annualCtc, p.employee.personalDetails.skillCategory, p.employee.pfApplicabilityChange, p.employee.pfCappingChange, p.employee.statutoryDeductionChanges, assignedTemplate, p.salaryOverrides, p.salaryComponents, payPeriod, fallbackPayrollDays, payableDaysInput])
+  }, [currentBasicPay, canPreviewPay, hasHardship, calendarDays, p.employee.id, p.employee.clientId, p.employee.workLocationId, p.employee.annualCtc, p.employee.personalDetails.skillCategory, p.employee.designation, p.employee.personalDetails.employmentType, p.employee.pfApplicabilityChange, p.employee.pfCappingChange, p.employee.statutoryDeductionChanges, assignedTemplate, p.salaryOverrides, p.salaryComponents, payPeriod, fallbackPayrollDays, payableDaysInput])
   useEffect(() => {
     if (!nativeRequest) return
     const controller = new AbortController()
@@ -1927,8 +1926,9 @@ function EmployeePanel(p: { onProfileSaved: () => void; dirty: boolean; saving: 
     if (excludedIds.has(id)) previewAmounts[id] = '0'
   }
   const calculatePay = (days: number) => calculateSalaryDetails(p.employee.annualCtc, p.salaryComponents, assignedTemplate, previewAmounts, {
-    payrollDays, payableDays: days, skillCategory: p.employee.personalDetails.skillCategory,
+    payrollDays, payableDays: days, skillCategory: p.employee.personalDetails.skillCategory, designation: p.employee.designation, employmentType: p.employee.personalDetails.employmentType,
     birthdayMonthEligible: policyResult?.inputs.find(input => input.name === 'BIRTHDAY_MONTH_ELIGIBLE')?.value,
+    wageRate: policyResult?.lines.find(line => line.inputs?.WAGE_RATE != null)?.inputs.WAGE_RATE,
   })
   const fullMonthRows = currentBasicPay && assignedTemplate ? calculatePay(payrollDays) : []
   const previewRows = !fullMonthRows.length || !validDays ? [] : payableDays === payrollDays ? fullMonthRows : calculatePay(payableDays)
@@ -2006,7 +2006,7 @@ function EmployeePanel(p: { onProfileSaved: () => void; dirty: boolean; saving: 
           const dailyRate = component.calculationType === 'Daily Rate'
           const testedMonthly = policyMonthly.get(id)
           const deduction = component.category === 'Deduction'
-          const pfDeduction = component.statutoryType === 'PF Employee' || ['PF', 'EPF'].includes(component.code.toUpperCase())
+          const pfDeduction = isPfDeduction(component)
           const esicDeduction = component.category === 'Deduction' && isEsicComponent(component)
           const excluded = excludedIds.has(id)
           const calculated = excluded ? 0 : calculatedById.get(id)

@@ -307,8 +307,9 @@ public class PayrollSimulationTests
     }
     [Fact] public void CatalogueOnlyAdvertisesImplementedSystemInputs()
     {
-        var values = PayrollValueCatalogue.Resolve(25000, 30, 20, 22.5m, new() { ["EARNINGS_BEFORE_THIS"] = 18000, ["FIXED_EARNINGS_BEFORE_THIS"] = 18000, ["FIXED_EARNINGS"] = 18000, ["GROSS"] = 14000, ["GROSS_EARNED"] = 13500 });
+        var values = PayrollValueCatalogue.Resolve(25000, 30, 20, 22.5m, new() { ["EARNINGS_BEFORE_THIS"] = 18000, ["FIXED_EARNINGS_BEFORE_THIS"] = 18000, ["FIXED_EARNINGS"] = 18000, ["WAGE_RATE"] = 512, ["GROSS"] = 14000, ["GROSS_EARNED"] = 13500 });
         Assert.All(PayrollValueCatalogue.SystemValues, value => Assert.True(values.ContainsKey(value.Token), value.Token));
+        Assert.Equal(512, values["WAGE_RATE"]);
         Assert.DoesNotContain("OVERTIME_HOURS", values.Keys);
         Assert.Equal(25000, values["MONTHLY_CTC"]); Assert.Equal(14000, values["GROSS"]); Assert.Equal(13500, values["EARNED_EARNINGS_BEFORE_THIS"]);
     }

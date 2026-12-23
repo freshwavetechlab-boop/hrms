@@ -5196,7 +5196,7 @@ app.MapGet("/api/employees/manager-users", async (EmployeeRepository repository,
 .WithName("GetEmployeeManagerUsers")
 .WithOpenApi();
 
-app.MapPost("/api/employees", async (EmployeeRepository repository, Employee employee, HttpContext context, string? infotypeCode, string? changeReason, bool? employeeCodeOnly, string? expectedEmployeeCode, bool? pfCappingOnly) =>
+app.MapPost("/api/employees", async (EmployeeRepository repository, Employee employee, HttpContext context, string? infotypeCode, string? changeReason, bool? employeeCodeOnly, string? expectedEmployeeCode, bool? pfCappingOnly, bool? deductionOnly) =>
 {
     if (!HasPermission(context, "employees.manage")) return Results.StatusCode(StatusCodes.Status403Forbidden);
     if (!CanAccessClient(context, employee.ClientId)) return Results.StatusCode(StatusCodes.Status403Forbidden);
@@ -5212,14 +5212,14 @@ app.MapPost("/api/employees", async (EmployeeRepository repository, Employee emp
         catch (System.Data.DBConcurrencyException error) { return Results.Conflict(new { error = error.Message }); }
         catch (InvalidOperationException error) { return Results.BadRequest(new { error = error.Message }); }
     }
-    if (employee.ClientId == 0 || (pfCappingOnly != true && (string.IsNullOrWhiteSpace(employee.EmployeeCode) || string.IsNullOrWhiteSpace(employee.FirstName))))
+    if (employee.ClientId == 0 || (pfCappingOnly != true && deductionOnly != true && (string.IsNullOrWhiteSpace(employee.EmployeeCode) || string.IsNullOrWhiteSpace(employee.FirstName))))
         return Results.BadRequest(new { error = "Client, employee code and first name are required." });
     employee.SalaryJson = string.IsNullOrWhiteSpace(employee.SalaryJson) ? "{}" : employee.SalaryJson;
     employee.PersonalJson = string.IsNullOrWhiteSpace(employee.PersonalJson) ? "{}" : employee.PersonalJson;
     employee.PaymentJson = string.IsNullOrWhiteSpace(employee.PaymentJson) ? "{}" : employee.PaymentJson;
     try
     {
-        return Results.Ok(await repository.SaveAsync(employee, CurrentUser(context).Email, infotypeCode, changeReason, pfCappingOnly == true));
+        return Results.Ok(await repository.SaveAsync(employee, CurrentUser(context).Email, infotypeCode, changeReason, pfCappingOnly == true, deductionOnly == true));
     }
     catch (InvalidOperationException exception) { return Results.BadRequest(new { error = exception.Message }); }
 })

@@ -10,7 +10,7 @@ import EmployeePayrollSimulation from './EmployeePayrollSimulation'
 import SalarySimulationWorksheet from './SalarySimulationWorksheet'
 import { simulationUsesCtc } from '../utils/salarySimulationWorksheet'
 import { calendarDaysForSimulation, pfBeforeChangeInput, simulationPfPayableSplit } from '../utils/employeePresentSimulation'
-import { usesEmployeeCategoryFormula } from '../utils/employeeSkillFormula'
+import { usesEmployeeCategoryFormula, usesEmployeeDesignationFormula, usesEmployeeTypeFormula } from '../utils/employeeSkillFormula'
 import { roundPayroll } from '../utils/payrollFormula'
 import SalarySimulationPayslipPreview from './SalarySimulationPayslipPreview'
 import type { SimulationPayslipDesign } from '../utils/simulationConfiguredPayslip'
@@ -26,12 +26,13 @@ export default function PayrollSimulation(props: PayrollSimulationProps) {
     ? <EmployeePayrollSimulation {...props} onTemplateMode={() => setEmployeeMode(false)} />
     : <TemplatePayrollSimulation {...props} onEmployeeMode={props.sourceScenario ? undefined : () => setEmployeeMode(true)} />
 }
-function SimulationCategorySelect({ clientId, value, onChange, policyCategories }: { clientId?: number; value?: string; onChange: (value: string) => void; policyCategories: string[] }) {
-  const categories = usePayrollCatalogue([], !!clientId, undefined, undefined, { clientId })
-  const options = [...new Set([...policyCategories, ...categories.values.filter(row => row.source === 'Employee category').map(row => row.meaning)])]
-    .map(category => ({ value: category, label: category }))
-  return <label className="simulation-field">Employee category<Select aria-label="Simulation employee category" allowClear showSearch optionFilterProp="label" placeholder="Select employee category" value={value} onChange={next => onChange(next || '')} options={options} loading={categories.loading} />
-    {categories.error && <Button size="small" onClick={categories.reload}>Retry categories</Button>}</label>
+function SimulationEmployeeSelect({ clientId, value, onChange, policyCategories = [], label }: { clientId?: number; value?: string; onChange: (value: string) => void; policyCategories?: string[]; label: 'Employee category' | 'Designation' | 'Employee Type' }) {
+  const catalogue = usePayrollCatalogue([], !!clientId, undefined, undefined, { clientId })
+  const options = [...new Set([...policyCategories, ...catalogue.values.filter(row => row.source === label).map(row => row.meaning)])]
+    .map(name => ({ value: name, label: name }))
+
+  return <label className="simulation-field">{label}<Select aria-label={`Simulation ${label.toLowerCase()}`} allowClear showSearch optionFilterProp="label" placeholder={`Select ${label.toLowerCase()}`} value={value} onChange={next => onChange(next || '')} options={options} loading={catalogue.loading} />
+    {catalogue.error && <Button size="small" onClick={catalogue.reload}>Retry</Button>}</label>
 }
 
 const convertedCtc = (value: string, factor: number) => {
@@ -132,19 +133,23 @@ function TemplatePayrollSimulation({ template, components, clients, fixedClientI
   const snapshot = sourceScenario ? { ...sourceScenario.snapshot, lines: sourceScenario.snapshot.lines.map(line => Object.hasOwn(rules, line.componentId) ? { ...line, value: '', calculationType: 'Formula', formula: rules[line.componentId] } : line) } : undefined
   const usesCategory = categoryRules.length > 0 || usesEmployeeCategoryFormula(draft, components) || locationContext.usesSkillCategory
   const skillCategory = usesCategory ? edits.SKILL_CATEGORY || undefined : undefined
+  const usesDesignation = usesEmployeeDesignationFormula(draft, components) || locationContext.usesDesignation
+  const designation = usesDesignation ? edits.DESIGNATION || undefined : undefined
+  const usesType = usesEmployeeTypeFormula(draft, components) || locationContext.usesEmployeeType
+  const employmentType = usesType ? edits.EMPLOYEE_TYPE || undefined : undefined
   const ptStates = [...new Set(locationContext.locations.map(location => location.state?.trim()).filter(Boolean))].sort()
   const showPtInputs = !sourceScenario && !templateHasPt && ptStates.length > 0
   const ptState = showPtInputs ? edits.PT_STATE || (ptStates.length === 1 ? ptStates[0] : '') : ''
   const ptGender = showPtInputs ? edits.PT_GENDER : ''
   const professionalTax = ptState && ptGender ? { state: ptState, gender: ptGender } : undefined
-  const key = JSON.stringify({ clientId, month, skillCategory, payrollDays: requestedDays, presentDays: requestedPresent, payableDays: requestedPayable, edits, draft, components, snapshot, retry, locationRows, workLocationId, locationBindings, locationRulesRevision: locationContext.revision, managed, professionalTax })
+  const key = JSON.stringify({ clientId, month, skillCategory, designation, employmentType, payrollDays: requestedDays, presentDays: requestedPresent, payableDays: requestedPayable, edits, draft, components, snapshot, retry, locationRows, workLocationId, locationBindings, locationRulesRevision: locationContext.revision, managed, professionalTax })
   const responseCurrent = state.key === key, current = responseCurrent && !state.error, result = state.scope === scope ? state.result : null
   useEffect(() => {
     if (!valid || !clientId || invalidPfSplit) { setLoading(false); return }
     let active = true
     setLoading(true)
     const timer = window.setTimeout(() => {
-      void simulateSalary({ mode: 'Template', clientId, template: draft, components, skillCategory, professionalTax,
+      void simulateSalary({ mode: 'Template', clientId, template: draft, components, skillCategory, designation, employmentType, professionalTax,
         ...(snapshot ? { snapshot, reviewedExtraDutyUnits: sourceScenario?.reviewedExtraDutyUnits } : {}), payPeriod: month,
         payrollDays: requestedDays, presentDays: requestedPresent, payableDays: requestedPayable, pfPayableDaysBeforeChange: pfSplit?.before, annualCtc: annual, amountOverrides: overrides,
         workLocationId, ...(managed && locationPrepared.valid ? { locationInputs: locationPrepared.inputs } : {}), ...(!sourceScenario && locationBindings ? { locationBindings } : {}) }).then(response => {
@@ -178,7 +183,9 @@ function TemplatePayrollSimulation({ template, components, clients, fixedClientI
     <div className="payroll-simulation-controls">
       {!fixedClientId && <label className="simulation-field">Client<Select aria-label="Simulation client" value={clientId} {...clientSelectProps(clients.filter(client => !ids.length || ids.includes(client.id)).map(clientChoice))} onChange={value => { setClientId(value); setPostingSite(undefined); setLocationRows(undefined); setEdits(current => ({ ...current, SKILL_CATEGORY: '', PT_STATE: '', PT_GENDER: '', [pfBeforeChangeInput]: '' })) }} /></label>}
       <label className="simulation-field">Pay month<input aria-label="Template simulation month" type="month" value={month} onChange={event => changeMonth(event.target.value)} /><small>{calendarDays ?? '—'} calendar days · clear the divisor to use the attendance cycle or saved scenario</small></label>
-      {usesCategory && <SimulationCategorySelect clientId={clientId} value={skillCategory} policyCategories={categoryRules.map(rule => rule.category)} onChange={value => editInput('SKILL_CATEGORY', value)} />}
+      {usesCategory && <SimulationEmployeeSelect label="Employee category" clientId={clientId} value={skillCategory} policyCategories={categoryRules.map(rule => rule.category)} onChange={value => editInput('SKILL_CATEGORY', value)} />}
+      {usesDesignation && <SimulationEmployeeSelect label="Designation" clientId={clientId} value={designation} onChange={value => editInput('DESIGNATION', value)} />}
+      {usesType && <SimulationEmployeeSelect label="Employee Type" clientId={clientId} value={employmentType} onChange={value => editInput('EMPLOYEE_TYPE', value)} />}
       {choosePosting && <HardshipPostingSelect locations={locationContext.locations} value={workLocationId} onChange={setPostingSite} />}
       {showPtInputs && <>
         <label className="simulation-field">PT state<Select aria-label="Professional Tax state" value={ptState || undefined} placeholder="Choose work state" options={ptStates.map(state => ({ value: state, label: state }))} onChange={value => editInput('PT_STATE', value)} /></label>

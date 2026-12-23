@@ -23,7 +23,7 @@ public sealed class LocationSalaryRulesRepository(IConfiguration configuration)
         try { document = JsonSerializer.Deserialize<LocationSalaryRulesDocument>(row.Json, LocationSalaryRules.Json); }
         catch (JsonException) { throw new InvalidOperationException("The location salary-rule configuration is invalid; no default rules were substituted."); }
         if (document is null || document.SchemaVersion != 1 || document.ClientId != clientId || document.Revision < 1
-            || document.Locations is null || document.Rules is null || document.Bindings is null || document.HardshipRates is null)
+            || document.Locations is null || document.Rules is null || document.Bindings is null || document.HardshipRates is null || document.WageRates is null)
             throw new InvalidOperationException("The location salary-rule owner/version is invalid; reload the saved configuration.");
         return document;
     }
@@ -129,15 +129,38 @@ FROM modulesettings WHERE client_id IN @Ids AND (ModuleCode=@Code OR ModuleCode 
         }
         // Ordinary formulas use their real component names. Legacy numeric
         // operands remain internally validated but are not new setup choices.
-        var categories = await db.QueryAsync<string>("""
-            SELECT DISTINCT Value FROM dropdownmasters
-            WHERE Type='Employee Category' AND IsActive=TRUE AND (ClientId=0 OR ClientId=@ClientId)
-            ORDER BY Value
+        var categories = await EmployeeCategoriesAsync(db, null, request.ClientId.Value);
+        var designations = await db.QueryAsync<string>("""
+            SELECT TRIM(Value) AS Name FROM dropdownmasters
+            WHERE Type='Designation' AND IsActive=TRUE AND (ClientId=0 OR ClientId=@ClientId)
+            UNION
+            SELECT TRIM(Designation) FROM employees WHERE ClientId=@ClientId AND IsActive=TRUE
+            ORDER BY Name
+            """, new { request.ClientId });
+        var employeeTypes = await db.QueryAsync<string>("""
+            SELECT TRIM(Value) AS Name, IF(ClientId=@ClientId,0,2) AS SortRank FROM dropdownmasters
+            WHERE Type='Employment Type' AND IsActive=TRUE AND (ClientId=0 OR ClientId=@ClientId)
+            UNION ALL
+            SELECT DISTINCT TRIM(JSON_UNQUOTE(JSON_EXTRACT(PersonalJson, '$.employmentType'))), 1
+            FROM employees WHERE ClientId=@ClientId AND IsActive=TRUE
+              AND JSON_TYPE(JSON_EXTRACT(PersonalJson, '$.employmentType'))='STRING'
+            ORDER BY SortRank, Name
             """, new { request.ClientId });
         var standard = EmployeeSkillFormula.StandardCategories.ToHashSet(StringComparer.OrdinalIgnoreCase);
         return [..basic, ..categories.Where(name => !string.IsNullOrWhiteSpace(name) && !standard.Contains(EmployeeSkillFormula.CanonicalCategory(name)))
-            .DistinctBy(name => EmployeeSkillFormula.Token(name)).Select(EmployeeSkillFormula.Definition)];
+            .DistinctBy(name => EmployeeSkillFormula.Token(name)).Select(EmployeeSkillFormula.Definition),
+            ..designations.Where(name => !string.IsNullOrWhiteSpace(name))
+                .DistinctBy(EmployeeSkillFormula.DesignationToken).Select(EmployeeSkillFormula.DesignationDefinition),
+            ..employeeTypes.Where(name => !string.IsNullOrWhiteSpace(name))
+                .DistinctBy(EmployeeSkillFormula.EmployeeTypeToken).Select(EmployeeSkillFormula.EmployeeTypeDefinition)];
     }
+
+    private static Task<IEnumerable<string>> EmployeeCategoriesAsync(MySqlConnection db, IDbTransaction? tx, int clientId) =>
+        db.QueryAsync<string>("""
+            SELECT DISTINCT TRIM(Value) FROM dropdownmasters
+            WHERE Type='Employee Category' AND IsActive=TRUE AND (ClientId=0 OR ClientId=@clientId)
+            ORDER BY 1
+            """, new { clientId }, tx);
 
     public async Task<LocationSalaryRulesDocument> SaveAsync(int clientId, SaveLocationSalaryRulesRequest request, AuthUser actor)
     {
@@ -168,7 +191,8 @@ FROM modulesettings WHERE client_id IN @Ids AND (ModuleCode=@Code OR ModuleCode 
         var saved = new LocationSalaryRulesDocument
         {
             ClientId = clientId, Revision = checked(current.Revision + 1), FormulaRulesEnabled = current.FormulaRulesEnabled || request.FormulaRulesEnabled || request.Rules.Any(r => r.CalculationType == "Formula"), Locations = masterCategories,
-            Rules = request.Rules, Bindings = request.Bindings, HardshipRates = current.HardshipRates, UpdatedAtUtc = DateTime.UtcNow, UpdatedBy = actor.Id.ToString(System.Globalization.CultureInfo.InvariantCulture)
+            Rules = request.Rules, Bindings = request.Bindings, HardshipRates = current.HardshipRates, WageRates = current.WageRates,
+            UpdatedAtUtc = DateTime.UtcNow, UpdatedBy = actor.Id.ToString(System.Globalization.CultureInfo.InvariantCulture)
         };
         var json = JsonSerializer.Serialize(saved, LocationSalaryRules.Json);
         if (System.Text.Encoding.UTF8.GetByteCount(json) > 1_500_000) throw new InvalidOperationException("The location rule configuration is too large; review a smaller client configuration.");
@@ -177,15 +201,23 @@ FROM modulesettings WHERE client_id IN @Ids AND (ModuleCode=@Code OR ModuleCode 
         return saved;
     }
 
-    public async Task<LocationSalaryRulesDocument> SaveHardshipRatesAsync(int clientId, SaveHardshipRatesRequest request, AuthUser actor)
+    public Task<LocationSalaryRulesDocument> SaveHardshipRatesAsync(int clientId, SaveHardshipRatesRequest request, AuthUser actor) =>
+        SaveRatesAsync(clientId, actor, request.ExpectedRevision, request, null);
+
+    public Task<LocationSalaryRulesDocument> SaveWageRateAsync(int clientId, SaveCategoryWageRateRequest request, AuthUser actor) =>
+        SaveRatesAsync(clientId, actor, request.ExpectedRevision, null, request.WageRate);
+
+    private async Task<LocationSalaryRulesDocument> SaveRatesAsync(int clientId, AuthUser actor, long expectedRevision,
+        SaveHardshipRatesRequest? hardship, CategoryWageRate? wage)
     {
         if (!LocationSalaryRules.CanManage(actor, clientId)) throw new UnauthorizedAccessException();
         await using var db = Db(); await db.OpenAsync(); await using var tx = await db.BeginTransactionAsync();
         if (await db.ExecuteScalarAsync<int?>("SELECT Id FROM clients WHERE Id=@ClientId AND IsActive=TRUE FOR UPDATE", new { ClientId = clientId }, tx) is null)
             throw new InvalidOperationException("Select an active client.");
         var current = await ReadAsync(db, tx, clientId, true);
-        LocationSalaryRules.RequireRevision(current.Revision, request.ExpectedRevision);
-        WorkLocationSalaryCategory.ApplyHardshipRates(current, request);
+        LocationSalaryRules.RequireRevision(current.Revision, expectedRevision);
+        if (hardship is not null) WorkLocationSalaryCategory.ApplyHardshipRates(current, hardship);
+        else CategoryWages.Save(current, wage, await EmployeeCategoriesAsync(db, tx, clientId));
         current.Revision = checked(current.Revision + 1);
         current.UpdatedBy = actor.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
         current.UpdatedAtUtc = DateTime.UtcNow;

@@ -15,7 +15,7 @@ const namedDefinitionKey = (definition: NamedFormulaInputDefinition) => JSON.str
 function workbookNamedDefinitions(employee: FormulaWorkbookEmployee) {
   const context = employee.namedInputs
   if (context == null) return []
-  const system = ['CTC', 'GROSS', 'MONTHLY_CTC', 'ANNUAL_CTC', 'PAYROLL_DAYS', 'TOTAL_DAYS', 'WORKING_DAYS', 'PRESENT_DAYS', 'PAYABLE_DAYS', 'LOP_DAYS', 'OT_HOURS', 'SHIFT_HOURS', 'BIRTHDAY_MONTH_ELIGIBLE', 'EARNINGS_BEFORE_THIS', 'MONTHLY_EARNINGS_BEFORE_THIS', 'FIXED_EARNINGS', 'FIXED_EARNINGS_BEFORE_THIS', 'GROSS_EARNED', 'EARNED_EARNINGS_BEFORE_THIS']
+  const system = ['CTC', 'GROSS', 'MONTHLY_CTC', 'ANNUAL_CTC', 'PAYROLL_DAYS', 'TOTAL_DAYS', 'WORKING_DAYS', 'PRESENT_DAYS', 'PAYABLE_DAYS', 'LOP_DAYS', 'OT_HOURS', 'SHIFT_HOURS', 'WAGE_RATE', 'BIRTHDAY_MONTH_ELIGIBLE', 'EARNINGS_BEFORE_THIS', 'MONTHLY_EARNINGS_BEFORE_THIS', 'FIXED_EARNINGS', 'FIXED_EARNINGS_BEFORE_THIS', 'GROSS_EARNED', 'EARNED_EARNINGS_BEFORE_THIS']
   const forbidden = new Set([...system, ...functions, ...employee.calculation.lines.flatMap(line => [line.code, line.componentId || ''].flatMap(key => [key, `${key}_MONTHLY`, `${key}_EARNED`]))].map(key => key.toUpperCase()))
   if (!Array.isArray(context.definitions) || context.definitions.length < 1 || context.definitions.length > 16 || !context.values
     || !/^[a-f0-9]{64}$/.test(context.declarationHash) || !/^[a-f0-9]{64}$/.test(context.manifestHash)
@@ -167,6 +167,10 @@ export function buildPayrollFormulaWorkbook(clientName: string, period: string, 
     if (birthday === 0 || birthday === 1) tokens.BIRTHDAY_MONTH_ELIGIBLE = String(birthday)
     for (const { key, line } of employee.lines) {
       if (line.source.includes('Effective-dated PF') || line.source.startsWith('Projected TDS')) throw Error(`${line.code}: offline export cannot replace dated policy calculations.`)
+      // Use only this employee's resolved formula inputs. NA() stays in an unused IF branch.
+      for (const [name, value] of Object.entries(line.inputs ?? {}))
+        if (/^(?:SKILL|EMPLOYEE_TYPE|DESIGNATION)_IS_/.test(name) && (value === 0 || value === 1)) tokens[name] = String(value)
+      if (/\bWAGE_RATE\b/i.test(line.formula)) tokens.WAGE_RATE = line.inputs?.WAGE_RATE == null ? 'NA()' : String(line.inputs.WAGE_RATE)
       const position = positions.get(key)!, rawCell = `${letter(position)}${rowNumber}`, monthly = `${letter(position + 1)}${rowNumber}`, earned = `${letter(position + 2)}${rowNumber}`
       Object.assign(tokens, { EARNINGS_BEFORE_THIS: sum(monthlyEarnings), MONTHLY_EARNINGS_BEFORE_THIS: sum(monthlyEarnings), FIXED_EARNINGS: sum(fixedEarnings), FIXED_EARNINGS_BEFORE_THIS: sum(fixedEarnings), GROSS_EARNED: sum(earnedEarnings), EARNED_EARNINGS_BEFORE_THIS: sum(earnedEarnings) })
       let expression: string | null = null

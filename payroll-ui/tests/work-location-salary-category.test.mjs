@@ -47,7 +47,7 @@ test('location rules and work-location master drawer wrappers cannot exceed a na
   const source = read('pages/SettingsPage.tsx'), ast = ts.createSourceFile('SettingsPage.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX), drawers = []
   const visit = node => { if (ts.isJsxOpeningElement(node) && node.tagName.getText(ast) === 'Drawer') drawers.push(node); ts.forEachChild(node, visit) }; visit(ast)
   const attribute = (node, key) => node.attributes.properties.find(prop => ts.isJsxAttribute(prop) && prop.name.text === key)?.initializer
-  const rules = drawers.find(node => attribute(node, 'title')?.text === 'Location rules')
+  const rules = drawers.find(node => attribute(node, 'title')?.getText(ast).includes('Location rules'))
   const master = drawers.find(node => attribute(node, 'className')?.text?.includes('work-location-master-drawer'))
   assert.equal(attribute(rules, 'width').text, 'min(1180px, 100vw)')
   assert.equal(attribute(master, 'width').text, 'min(760px, 100vw)')

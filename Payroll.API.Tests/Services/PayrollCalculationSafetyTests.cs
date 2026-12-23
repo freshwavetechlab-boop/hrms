@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Text.Json;
 using Payroll.API.Models;
 using Payroll.API.Repositories;
+using Payroll.API.Services;
 
 namespace Payroll.API.Tests.Services;
 
@@ -10,7 +11,7 @@ public class PayrollCalculationSafetyTests
     private static object Component(string id, string code, string formula, string category = "Earning", int priority = 10, bool prorata = false, bool taxable = true, string statutory = "None", string calculation = "Formula") =>
         new { id, code, name = code, formula, value = formula, category, priority, proRata = prorata, taxable, statutoryType = statutory, calculationType = calculation, active = true, payType = "Fixed Pay" };
 
-    private static PayRunEmployee Calculate(object[] components, decimal days = 30, Dictionary<string, decimal>? overrides = null, decimal tds = -1, decimal seedTds = 0, PayrollAdjustment[]? adjustments = null, string client = "11", decimal annualCtc = 360000m, int payrollDays = 30, PfPolicyPeriod? pfPeriod = null, string salaryStructureId = "1", object? statutory = null, bool bulkSalaryInputs = false, string? salaryInputTemplateId = null, string? skillCategory = null, string? dob = null)
+    private static PayRunEmployee Calculate(object[] components, decimal days = 30, Dictionary<string, decimal>? overrides = null, decimal tds = -1, decimal seedTds = 0, PayrollAdjustment[]? adjustments = null, string client = "11", decimal annualCtc = 360000m, int payrollDays = 30, PfPolicyPeriod? pfPeriod = null, string salaryStructureId = "1", object? statutory = null, bool bulkSalaryInputs = false, string? salaryInputTemplateId = null, string? skillCategory = null, string? dob = null, string? designation = null, string? employmentType = null, CategoryWages? wages = null)
     {
         var repo = typeof(PayRunRepository);
         var type = repo.GetNestedType("PayRunSourceEmployee", BindingFlags.NonPublic)!;
@@ -18,7 +19,9 @@ public class PayrollCalculationSafetyTests
         void Set(string name, object value) => type.GetProperty(name)!.SetValue(employee, value);
         Set("Id", 1); Set("ClientId", 11); Set("EmployeeCode", "TEST"); Set("FirstName", "Test"); Set("AnnualCtc", annualCtc); Set("SalaryStructureId", salaryStructureId);
         Set("IsBulkSalaryInput", bulkSalaryInputs);
-        if (skillCategory is not null || dob is not null) Set("PersonalJson", JsonSerializer.Serialize(new { skillCategory, dob }));
+        if (wages is not null) Set("Wages", wages);
+        if (designation is not null) Set("Designation", designation);
+        if (skillCategory is not null || dob is not null || employmentType is not null) Set("PersonalJson", JsonSerializer.Serialize(new { skillCategory, dob, employmentType }));
         if (salaryInputTemplateId is not null) Set("SalaryInputTemplateId", salaryInputTemplateId);
         if (pfPeriod is not null) Set("PfPolicyPeriod", pfPeriod);
         Set("SalaryComponents", overrides ?? []); Set("HasPersonalDetails", true); Set("Tds", seedTds);
@@ -32,6 +35,45 @@ public class PayrollCalculationSafetyTests
     {
         using var doc = JsonDocument.Parse(row.DetailsJson);
         return doc.RootElement.EnumerateArray().Where(line => line.GetProperty("Id").GetString() == code).Sum(line => line.GetProperty("amount").GetDecimal());
+    }
+
+    [Fact]
+    public void RegularPayrollAppliesTheEmployeeCategoryRateOnceToPartTimeBasicAndDependentPay()
+    {
+        var rates = new LocationSalaryRulesDocument { ClientId = 11, WageRates = [new("Skilled", new(2026, 9, 1), 1024)] };
+        var wages = CategoryWages.ForPeriod(rates, 11, "Skilled", "2026-09");
+        object[] components = [Component("1", "BASIC", "WAGE_RATE * PAYROLL_DAYS / IF(EMPLOYEE_TYPE_IS_PART_TIME,2,1)", prorata: true),
+            Component("2", "HRA", "BASIC * 10%", prorata: true)];
+        var pay = Calculate(components, days: 15, annualCtc: 0, skillCategory: "Skilled", employmentType: "Part-Time", wages: wages);
+        Assert.Equal(7680, Amount(pay, "BASIC"));
+        Assert.Equal(8448, pay.NetPay);
+    }
+
+    [Fact]
+    public void SavedEmployeeTypeUsesHalfTheSkillRateExactlyOnce()
+    {
+        object[] components = [Component("1", "BASIC", "IF(SKILL_IS_SEMI_SKILLED, 933, 1024) * PAYABLE_DAYS / IF(EMPLOYEE_TYPE_IS_PART_TIME, 2, 1)")];
+        var part = Calculate(components, days: 21, payrollDays: 31, skillCategory: "Semi-skilled", employmentType: "Part-Time");
+        Assert.Equal(9796.50m, Amount(part, "BASIC"));
+        var full = Calculate(components, days: 21, payrollDays: 31, skillCategory: "Semi-skilled", employmentType: "Full Time");
+        Assert.Equal(19593m, Amount(full, "BASIC"));
+    }
+
+    [Fact]
+    public void SavedDesignationRecalculatesProratedPayAndDependentsInRegularPayroll()
+    {
+        object[] components =
+        [
+            Component("1", "ALLOWANCE", "IF(DESIGNATION_IS_TEAM_LEADER, 8000, 1200)", prorata: true),
+            Component("2", "LINKED", "ALLOWANCE * 10%", prorata: true)
+        ];
+        var stored = new Dictionary<string, decimal> { ["ALLOWANCE"] = 250, ["LINKED"] = 25 };
+        var leader = Calculate(components, days: 15, overrides: stored, skillCategory: "Regular", designation: "Team Leader");
+        Assert.Equal(4000, Amount(leader, "ALLOWANCE"));
+        Assert.Equal(400, Amount(leader, "LINKED"));
+        var other = Calculate(components, days: 15, overrides: stored, skillCategory: "Team Leader", designation: "Engineer");
+        Assert.Equal(600, Amount(other, "ALLOWANCE"));
+        Assert.Equal(60, Amount(other, "LINKED"));
     }
 
     [Fact]

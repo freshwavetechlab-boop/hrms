@@ -96,8 +96,13 @@ WHERE u.IsActive=TRUE
   AND (@ClientId IS NULL OR u.ClientId=@ClientId)
 ORDER BY u.DisplayName,u.Email", new { ClientId = clientId });
     }
-    public async Task<EmployeeSaveResult> SaveAsync(Employee employee, string changedBy = "System", string? infotypeCode = null, string? changeReason = null, bool pfCappingOnly = false)
+    public async Task<EmployeeSaveResult> SaveAsync(Employee employee, string changedBy = "System", string? infotypeCode = null, string? changeReason = null, bool pfCappingOnly = false, bool deductionOnly = false)
     {
+        if (deductionOnly && (employee.Id <= 0 || infotypeCode != "0008" || pfCappingOnly || employee.PfCappingChange is not null
+            || (employee.PfApplicabilityChange is null
+                ? employee.StatutoryDeductionChanges is not { Count: 1 }
+                : employee.PfApplicabilityChange.Applicable is null || employee.StatutoryDeductionChanges is { Count: > 0 })))
+            throw new InvalidOperationException("Select one employee deduction in Basic Pay.");
         if (pfCappingOnly && (employee.Id <= 0 || infotypeCode != "0008" || employee.PfCappingChange is null
             || employee.PfApplicabilityChange is not null || employee.StatutoryDeductionChanges is { Count: > 0 }))
             throw new InvalidOperationException("Select an employee and a PF capping setting in Basic Pay.");
@@ -126,7 +131,7 @@ ORDER BY u.DisplayName,u.Email", new { ClientId = clientId });
             PayrollDataTableStore.SetEmployeeStatutoryCoverage(coverage, savedJson, pfChange?.Applicable, statutoryChanges, capping);
             await db.ExecuteAsync("UPDATE employees SET PersonalJson=@PersonalJson WHERE Id=@Id AND ClientId=@ClientId", coverage, tx);
             // A drawer toggle must never repost the directory's CTC, salary inputs or other employee data.
-            if (pfCappingOnly)
+            if (pfCappingOnly || deductionOnly)
             {
                 var result = await ReadSavedEmployeeCodeAsync(db, tx, employee.Id, employee.ClientId);
                 await tx.CommitAsync();

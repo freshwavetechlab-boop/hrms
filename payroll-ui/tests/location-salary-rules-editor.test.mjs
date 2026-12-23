@@ -68,6 +68,60 @@ function mount(options = {}) {
   }
 }
 
+test('Salary Rules opens configured template locations, with category and designation on the same draft', async () => {
+  const view = mount({ props: { onTemplateRuleChange() {} } })
+  try {
+    await view.load({ ...document(), rules: [{ id: 'r', componentId: '10', workLocationId: 2, active: true, calculationType: 'Formula', formula: 'BASIC * 20%' }] })
+    const tab = () => view.one(p => p['aria-label'] === 'Salary rule type')
+    assert.deepEqual(tab().options, ['Location', 'Category', 'Designation', 'Employee Type'])
+    assert.equal(view.cell('City B', 'HRA').value, 'BASIC * 20%')
+    for (const dimension of ['Category', 'Designation', 'Employee Type']) {
+      tab().onChange(dimension)
+      view.render()
+      assert.deepEqual(view.one(p => p.dimension === dimension).lines, lines)
+    }
+    tab().onChange('Location')
+    view.render()
+    assert.equal(view.cell('City B', 'HRA').value, 'BASIC * 20%')
+    assert.equal(view.saves.length, 0)
+  } finally { view.close() }
+})
+
+test('Category loads dated daily wages for this client and saves separately from location and hardship settings', async () => {
+  const view = mount({ props: { onTemplateRuleChange() {} } })
+  try {
+    const old = { category: 'Skilled', effectiveFrom: '2026-04-01', rate: 965 }
+    view.catalogue.values.push({ token: 'SKILL_IS_SKILLED', meaning: 'Skilled', source: 'Employee category' })
+    const doc = { ...document(), wageRates: [old] }
+    await view.load(doc)
+    view.one(p => p['aria-label'] === 'Salary rule type').onChange('Category')
+    view.render()
+    view.one(p => p['aria-label'] === 'Category rules').onChange('Wage Rates')
+    view.render()
+    const rates = () => view.one(p => p.wageCategories)
+    assert.deepEqual(rates().wageCategories, ['Skilled'])
+    assert.deepEqual(rates().saved, [old])
+    const wageRate = { category: 'Skilled', effectiveFrom: '2026-10-26', rate: 1024.50 }
+    rates().onSave({ wageRate })
+    assert.equal(view.saves[0].args[0].clientId, 42)
+    assert.deepEqual(view.saves[0].args[2], { wageRate })
+    view.saves[0].resolve({ ok: true, data: { ...doc, revision: 5, wageRates: [old, wageRate] } })
+    await view.flush()
+    assert.deepEqual(rates().saved, [old, wageRate])
+  } finally { view.close() }
+})
+
+test('a template with only saved hardship rates opens straight to those rates', async () => {
+  const view = mount({ props: { onTemplateRuleChange() {} } })
+  try {
+    const hardshipRates = [{ category: 'Site A', rate: 30, effectiveFrom: '2026-10-21' }]
+    await view.load({ ...document(), hardshipRates })
+    assert.equal(view.one(p => p['aria-label'] === 'Salary component rules').value, 'Hardship rates')
+    assert.deepEqual(view.one(p => p.saved)?.saved, hardshipRates)
+    assert.equal(view.saves.length, 0)
+  } finally { view.close() }
+})
+
 test('work locations precede component selection and the grid contains only chosen authorized rows and Main components', async () => {
   const view = mount()
   try {
@@ -98,7 +152,7 @@ test('current template formulas, percentage expressions and explicit zero initia
     assert.deepEqual(formula.includedComponentIds, ['1', '10', '11'])
     assert.equal(formula.reviewTokens.has('BASIC'), true); assert.equal(formula.reviewTokens.has('HRA'), false)
     assert.equal(formula.values.some(value => value.token === 'LOCATION_HRA_RATE'), false)
-    assert.ok(view.catalogueCalls.every(args => args.length === 3), 'the editor uses the context-independent basic catalogue')
+    assert.ok(view.catalogueCalls.every(args => args[4]?.clientId === 42), 'the editor uses the selected client’s category and designation flags')
   } finally { view.close() }
 })
 

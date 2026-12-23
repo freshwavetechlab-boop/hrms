@@ -326,6 +326,10 @@ export const getEmployeeInfotypes = async (id: number, activeOnly = false) => (a
 export const saveEmployeePfCapping = (id: number, clientId: number, enabled: boolean | null) =>
   postJson('/api/employees?infotypeCode=0008&pfCappingOnly=true', { id, clientId, pfCappingChange: { enabled } },
     { id: 0 }, { toast: false, loader: false })
+export const saveEmployeeDeduction = (id: number, clientId: number, key: string, included: boolean) =>
+  postJson('/api/employees?infotypeCode=0008&deductionOnly=true', {
+    id, clientId, ...(key === 'PF' ? { pfApplicabilityChange: { applicable: included } } : { statutoryDeductionChanges: { [key]: included } }),
+  }, { id: 0 }, { toast: false, loader: false })
 export const saveSalaryProfile = (employeeId: number, body: {
   clientId: number; id?: number; effectiveFrom: string; effectiveTo: string | null
   salaryStructureId: string; annualCtc: number; inputs: Record<string, number>; changeReason: string

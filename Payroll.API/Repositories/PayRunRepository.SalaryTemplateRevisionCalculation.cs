@@ -22,7 +22,7 @@ public partial class PayRunRepository
         await db.OpenAsync(token);
         await using var tx = await db.BeginTransactionAsync(IsolationLevel.RepeatableRead, isReadOnly: true, token);
         var employees = (await db.QueryAsync<PayRunSourceEmployee>(new CommandDefinition("""
-            SELECT Id, ClientId, EmployeeCode, WorkLocationId, Gender, AnnualCtc, SalaryStructureId,
+            SELECT Id, ClientId, EmployeeCode, WorkLocationId, Gender, Designation, AnnualCtc, SalaryStructureId,
                    (SELECT DateOfBirth FROM employeepersonaldetails WHERE EmployeeId=employees.Id) DateOfBirth,
                    CAST(SalaryJson AS CHAR) SalaryJson, CAST(PersonalJson AS CHAR) PersonalJson
             FROM employees WHERE ClientId=@clientId
@@ -33,6 +33,7 @@ public partial class PayRunRepository
         var setup = ReadPayrollSetup(await PayrollDataTableStore.GetSetupJsonAsync(db, tx, clientId, month));
         await LoadEsicCoverageAsync(db, tx, setup.Esic, employees, month);
         var rules = await LocationSalaryRulesRepository.ReadAsync(db, tx, clientId);
+        if (rules.WageRates.Count > 0) await LoadSalaryRateContextsAsync(db, tx, rules, employees, month, [], wageProjection: true);
         var locations = await ReadRevisionLocationsAsync(db, tx, clientId);
         var splits = (await ManualLocationAttendance.ReadAsync(db, tx, clientId, month)).MonthlySplits;
         var pfVersions = await PfPolicyRepository.ReadVersionsAsync(db, tx, clientId);
@@ -81,7 +82,7 @@ public partial class PayRunRepository
     {
         if (!await TableExistsAsync(db, tx, "employees")) return [];
         var employees = (await db.QueryAsync<PayRunSourceEmployee>("""
-            SELECT Id, ClientId, EmployeeCode, FirstName, LastName, WorkLocationId, Gender, AnnualCtc, SalaryStructureId,
+            SELECT Id, ClientId, EmployeeCode, FirstName, LastName, WorkLocationId, Gender, Designation, AnnualCtc, SalaryStructureId,
                    (SELECT DateOfBirth FROM employeepersonaldetails WHERE EmployeeId=employees.Id) DateOfBirth,
                    CAST(SalaryJson AS CHAR) SalaryJson, CAST(PersonalJson AS CHAR) PersonalJson
             FROM employees
@@ -111,10 +112,11 @@ public partial class PayRunRepository
         var oldSetup = WithRevisionStructure(setup, structure, previous);
         var newSetup = WithRevisionStructure(setup, structure, proposed);
         var rules = await LocationSalaryRulesRepository.ReadAsync(db, tx, clientId);
+        if (rules.WageRates.Count > 0) await LoadSalaryRateContextsAsync(db, tx, rules, employees, effectiveMonth, [], wageProjection: true);
         var oldRules = previousBindings is null ? rules : new LocationSalaryRulesDocument
         {
             ClientId = rules.ClientId,
-            HardshipRates = rules.HardshipRates,
+            HardshipRates = rules.HardshipRates, WageRates = rules.WageRates,
             Revision = rules.Revision,
             FormulaRulesEnabled = rules.FormulaRulesEnabled,
             Locations = rules.Locations,

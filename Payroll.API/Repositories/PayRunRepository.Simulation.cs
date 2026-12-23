@@ -14,6 +14,10 @@ public partial class PayRunRepository
     public static void ValidateSimulationRequest(PayrollSimulationRequest request, bool excludePf = false, bool managedEsic = false)
     {
         ValidateLocationSimulationInputs(request);
+        if (request.EmploymentType is { Length: > 255 } || request.EmploymentType is not null && request.Mode != "Template")
+            throw new InvalidOperationException("Select an employee type in template mode. Employee calculations use the saved Employee Master type.");
+        if (request.Designation is { Length: > 255 } || request.Designation is not null && request.Mode != "Template")
+            throw new InvalidOperationException("Select a designation in template mode. Employee calculations use the saved Employee Master designation.");
         if (request.SkillCategory is { Length: > 255 } || request.SkillCategory is not null && request.Mode != "Template")
             throw new InvalidOperationException("Select a category in template mode. Employee calculations use the saved Employee Master category.");
         if (request.Mode is not ("Template" or "Employee" or "EmployeeTemplate") || request.ClientId <= 0 || request.TemplateId is null || request.TemplateId.Length > 40
@@ -120,8 +124,9 @@ public partial class PayRunRepository
                     ClientId = request.ClientId, SalaryStructureId = request.TemplateId, SalaryProfiles = profiles,
                     PersonalJson = personalJson ?? "{}", DateOfBirth = request.DateOfBirth, Overtime = request.Overtime,
                     PfPolicyPeriod = pfPeriod, PfExcluded = excludePf, EsicCoveredEarlier = esicCoveredEarlier,
-                    PersonalDetails = new() { SkillCategory = request.SkillCategory ?? "" },
-                    Hardship = request.Hardship, HardshipWhatIf = true
+                    Designation = request.Designation ?? "",
+                    PersonalDetails = new() { SkillCategory = request.SkillCategory ?? "", EmploymentType = request.EmploymentType ?? "" },
+                    Wages = request.Wages, Hardship = request.Hardship, HardshipWhatIf = true
                 };
                 var setup = ProfilePreviewSetup(new(components, [structure], new(false, "", "Monthly", []), statutoryBonusId, esicPolicy), profiles);
                 result.PfCappingStatus = ProfileCappingStatus(setup, profiles, structure, personalJson);
@@ -129,9 +134,9 @@ public partial class PayRunRepository
             }
             else CalculateStructureLines(components, structure, decimal.Round((request.AnnualCtc ?? 0) / 12m, 2), divisor!.Value, request.PresentDays!.Value, request.PayableDays!.Value,
                 pfPeriod, overrides: request.AmountOverrides, trace: result.Lines, reviewedExtraDutyUnits: request.ReviewedExtraDutyUnits,namedInputs:request.NamedInputs,
-                hardship: request.Hardship?.ForLocation(null, request.PayableDays.Value, estimate: true), employeeCategory: request.SkillCategory,
+                hardship: request.Hardship?.ForLocation(null, request.PayableDays.Value, estimate: true), employeeCategory: request.SkillCategory, employeeDesignation: request.Designation, employmentType: request.EmploymentType,
                 excludePf: excludePf, statutoryBonusId: statutoryBonusId, excludedStatutoryIds: excludedStatutoryIds,
-                esicPolicy: esicPolicy, esicCoveredEarlier: esicCoveredEarlier, overtime: request.Overtime, birthday: birthday);
+                esicPolicy: esicPolicy, esicCoveredEarlier: esicCoveredEarlier, overtime: request.Overtime, birthday: birthday, wages: request.Wages);
             AddHardshipPreviewIssue(result);
             result.Gross = result.Lines.Where(l => IsPayableEarningCategory(l.Category)).Sum(l => l.Earned);
             result.Deductions = result.Lines.Where(l => IsDeductionCategory(l.Category)).Sum(l => l.Earned);
@@ -145,7 +150,7 @@ public partial class PayRunRepository
     public async Task<PayrollSimulationResult> SimulateInteractiveTemplateAsync(PayrollSimulationRequest request, CancellationToken token,
         int? basicPayEmployeeId = null, bool basicPayPreview = false)
     {
-        if (HasHardshipInput(request))
+        if (HasHardshipInput(request) || UsesWageRate(request))
             return await SimulateTemplateWithLocationsAsync(request, token, basicPayEmployeeId, basicPayPreview);
         await using var db = CreateConnection();
         await db.OpenAsync(token);
@@ -154,7 +159,7 @@ public partial class PayRunRepository
         if (basicPayPreview)
         {
             UseEffectiveBasicPayTemplate(request, setupJson);
-            if (HasHardshipInput(request) || !request.PreviewSingleProfile && basicPayEmployeeId is int splitId
+            if (HasHardshipInput(request) || UsesWageRate(request) || !request.PreviewSingleProfile && basicPayEmployeeId is int splitId
                 && MonthlyPayrollCalendar.TryGetDays(request.PayPeriod, out _)
                 && (await ManualLocationAttendance.ReadAsync(db, tx, request.ClientId, request.PayPeriod)).MonthlySplits.ContainsKey(splitId))
                 return await SimulateTemplateWithLocationsAsync(request, token, basicPayEmployeeId, basicPayPreview);
@@ -183,6 +188,10 @@ public partial class PayRunRepository
         return result;
     }
 
+    private static bool UsesWageRate(PayrollSimulationRequest request) =>
+        request.Snapshot?.Lines?.Any(l => l is not null && ReferencesWageRate(l.Formula + " " + l.Value)) == true
+        || request.Snapshot?.Components?.Any(c => c is not null && ReferencesWageRate(c.Formula + " " + c.Value)) == true;
+
     private static PayrollSimulationInput BirthdayInput(decimal eligible) =>
         new(PayrollValueCatalogue.BirthdayMonth, eligible, "Employee Master / payroll month", "Flag");
 
@@ -190,12 +199,15 @@ public partial class PayRunRepository
         PayrollSimulationRequest request, int? employeeId)
     {
         var employee = employeeId is int id ? await db.QuerySingleOrDefaultAsync<PayRunSourceEmployee>("""
-            SELECT CAST(e.PersonalJson AS CHAR) PersonalJson, p.DateOfBirth, e.Gender
+            SELECT CAST(e.PersonalJson AS CHAR) PersonalJson, p.DateOfBirth, e.Gender, e.Designation
             FROM employees e LEFT JOIN employeepersonaldetails p ON p.EmployeeId=e.Id
             WHERE e.Id=@id AND e.ClientId=@ClientId
             """, new { id, request.ClientId }, tx) : null;
         request.DateOfBirth = employee?.DateOfBirth;
         request.SplitGender = employee?.Gender;
+        request.Designation ??= employee?.Designation;
+        request.EmploymentType ??= employee?.PayrollEmploymentType;
+        request.SkillCategory ??= employee?.PayrollSkillCategory;
         var saved = employee?.PersonalJson;
         if (request.PreviewPfApplicable is null && request.PreviewPfCappingChange is null && request.PreviewDeductionChanges is not { Count: > 0 }) return saved;
         var preview = new Employee { PersonalJson = saved ?? "{}" };
@@ -580,6 +592,12 @@ ORDER BY COALESCE(work_location_id,0) DESC,id DESC LIMIT 1", new { request.Clien
             (s.ClientId.Split([';', ',', '|']).Any(v => v.Split(':')[0].Trim() == request.ClientId.ToString(CultureInfo.InvariantCulture))
              || employee.UsesExplicitTemplateInputs && IsSharedSalaryTemplate(s)));
         if (structure is null && employee.LocationParts is null) { result.Issues.Add(new("Error", "Salary assignment", "Employee has no explicit active salary template for this client.", "Assign the intended salary template in Employee Master. Simulation will not guess a template.")); return result; }
+        if (historicalAssignment is not null && structure is not null && structure.Lines.Any(line =>
+            setup.Components.FirstOrDefault(c => c.Id == line.ComponentId) is { } component && ReferencesWageRate(ComponentFormula(line, component))))
+        {
+            var rules = await LocationSalaryRulesRepository.ReadAsync(db, tx, employee.ClientId);
+            await LoadSalaryRateContextsAsync(db, tx, rules, [employee], request.PayPeriod, []);
+        }
         if (employee.ManagedLocationContext is null && employee.LocationParts is null && structure is not null
             && (request.LocationInputs is not null || request.WorkLocationId is > 0))
         {

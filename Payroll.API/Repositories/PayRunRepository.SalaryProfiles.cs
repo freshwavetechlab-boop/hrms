@@ -194,6 +194,7 @@ WHERE client_id=@clientId AND employee_id IN @ids AND attendance_date BETWEEN @f
             var profile = share.Profile;
             var part = employee.HistoricalContextClone();
             part.SalaryProfiles = null;
+            part.Wages = employee.Wages?.ForProfile(share.Start, share.End, payable);
             part.DeferSplitLevies = true;
             part.EffectiveSalaryHistoryId = profile.Id;
             part.SalaryStructureId = profile.SalaryStructureId;

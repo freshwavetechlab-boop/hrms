@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, Button, Segmented, Select, Spin } from 'antd'
 import { AppstoreOutlined, EnvironmentOutlined, ReloadOutlined, SaveOutlined } from '@ant-design/icons'
 import type { Component, Structure, StructureLine, WorkLocation } from '../types/payroll'
-import type { HardshipRateUpdate, LocationSalaryRulesDocument } from '../types/locationSalaryRules'
+import type { HardshipRateUpdate, WageRateUpdate, LocationSalaryRulesDocument } from '../types/locationSalaryRules'
 import { getLocationSalaryRules, saveLocationSalaryRules } from '../services/locationSalaryRulesService'
 import { locationRuleFormulaText, locationRuleKnownTokens, locationRuleLegacyHint, locationTemplateFormula, replaceLocationFormula, resolveLocationSalaryRule, validateLocationRuleFormula } from '../utils/locationSalaryRules'
 import { usePayrollCatalogue } from '../services/payrollCalculationService'
@@ -10,7 +10,8 @@ import { useSessionPreference } from '../hooks/useRecruitmentPreferences'
 import { scopeSalaryTemplates } from '../utils/salaryTemplateContext'
 import { useAuthSession } from './AuthGate'
 import SalaryFormulaInput from './SalaryFormulaInput'
-import HardshipRatesEditor from './HardshipRatesEditor'
+import CategoryRatesEditor from './HardshipRatesEditor'
+import EmployeeSalaryRules from './EmployeeSalaryRules'
 import { nonNegativeSalaryAmount } from '../utils/salaryTemplateFormulaValidation'
 import './LocationSalaryRulesEditor.css'
 
@@ -22,6 +23,7 @@ type Props = {
   componentIds?: string[]
   initialComponentIds?: string[]
   templateLines?: StructureLine[]
+  onTemplateRuleChange?: (componentId: string, formula: string) => void
   templateId?: string
   workLocationId?: number
   onSaved?: (document: LocationSalaryRulesDocument) => void
@@ -30,12 +32,14 @@ type Props = {
 }
 type Selector = { workLocationId: number }
 
-export default function LocationSalaryRulesEditor({ clientId, locations, components, templates = [], componentIds, initialComponentIds, templateLines, templateId, workLocationId, onSaved, onDirtyChange, onBusyChange }: Props) {
+export default function LocationSalaryRulesEditor({ clientId, locations, components, templates = [], componentIds, initialComponentIds, templateLines, onTemplateRuleChange, templateId, workLocationId, onSaved, onDirtyChange, onBusyChange }: Props) {
   const session = useAuthSession()
   const [document, setDocument] = useState<LocationSalaryRulesDocument | null>(null)
   const [baseline, setBaseline] = useState(''), [loading, setLoading] = useState(false), [saving, setSaving] = useState(false)
   const [error, setError] = useState(''), [message, setMessage] = useState(''), [reload, setReload] = useState(0)
+  const [dimension, setDimension] = useState<'Location' | 'Category' | 'Designation' | 'Employee Type'>('Location')
   const [mode, setMode] = useState<'Location formulas' | 'Hardship rates'>('Location formulas')
+  const [categoryMode, setCategoryMode] = useState<'Category formulas' | 'Wage Rates'>('Category formulas')
   const [ratesDirty, setRatesDirty] = useState(false)
   const requestScope = useRef(0), saveRequest = useRef<AbortController | null>(null)
   const [selectedColumns, setSelectedColumns] = useSessionPreference<string[]>(`location-salary-rules.columns:${session?.user.id}:${clientId}`, [])
@@ -50,7 +54,7 @@ export default function LocationSalaryRulesEditor({ clientId, locations, compone
   const chooseTemplate = !templateLines && applicableTemplates.length > 1 && !selectedTemplate
   const active = useMemo(() => components.filter(component => component.active && component.componentRole !== 'Information'), [components])
   const included = [...new Set((componentIds ?? contextLines?.map(line => String(line.componentId)) ?? (chooseTemplate ? [] : active.map(component => String(component.id)))).filter(id => active.some(component => String(component.id) === id)))]
-  const catalogue = usePayrollCatalogue(active.filter(component => included.includes(String(component.id))), clientId > 0, included)
+  const catalogue = usePayrollCatalogue(active.filter(component => included.includes(String(component.id))), clientId > 0, included, undefined, { clientId })
   const formulaValues = catalogue.values.filter(value => !/^LOCATION_[A-Z0-9_]+_(RATE|VALUE)$/i.test(value.token))
   const tokens = formulaValues.map(value => value.token), catalogueReady = !catalogue.loading && !catalogue.error && tokens.length > 0
   const roster = locations.filter(location => location.clientId === clientId && location.isActive)
@@ -84,6 +88,17 @@ export default function LocationSalaryRulesEditor({ clientId, locations, compone
         if (controller.signal.aborted || requestScope.current !== sequence) return
         if (!result.ok || result.data.clientId !== clientId) { setError(result.error || 'Unable to load this client’s location salary rules.'); return }
         setDocument(result.data); setBaseline(JSON.stringify(result.data))
+        if (onTemplateRuleChange) {
+          const configured = result.data.rules.filter(rule => rule.active && included.includes(rule.componentId))
+          if (!reload && !configured.length && result.data.hardshipRates?.length) setMode('Hardship rates')
+          if (configured.length) {
+            setSelectedColumns([...new Set(configured.map(rule => rule.componentId))])
+            const sites = roster.filter(site => configured.some(rule => rule.workLocationId === site.id
+              || !rule.workLocationId && rule.cityCategory && result.data.locations.some(row =>
+                row.workLocationId === site.id && row.cityCategory === rule.cityCategory)))
+            setSelectedLocations(sites.map(site => site.id))
+          }
+        }
       } catch (error) {
         if (!controller.signal.aborted && requestScope.current === sequence) setError(error instanceof Error ? error.message : 'Unable to load this client’s location salary rules.')
       } finally { if (!controller.signal.aborted && requestScope.current === sequence) setLoading(false) }
@@ -92,18 +107,18 @@ export default function LocationSalaryRulesEditor({ clientId, locations, compone
   }, [clientId, reload]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const update = (next: LocationSalaryRulesDocument) => { setDocument(next); setMessage(''); setError('') }
-  const refresh = () => { if (saving || (dirty || ratesDirty) && !window.confirm('Discard unsaved location salary rules and reload?')) return; catalogue.reload(); setReload(value => value + 1) }
-  const save = async (hardship?: HardshipRateUpdate) => {
-    if (!editable || !document || (!hardship && (!dirty || problems.length || catalogueBlocked)) || saveRequest.current) return
+  const refresh = () => { if (saving || (dirty || ratesDirty) && !window.confirm('Discard unsaved salary rules and reload?')) return; catalogue.reload(); setReload(value => value + 1) }
+  const save = async (rate?: HardshipRateUpdate | WageRateUpdate) => {
+    if (!editable || !document || (!rate && (!dirty || problems.length || catalogueBlocked)) || saveRequest.current) return
     const requestClient = clientId, sequence = requestScope.current, controller = new AbortController()
     saveRequest.current = controller
     setSaving(true); setError(''); setMessage('')
     try {
-      const result = await saveLocationSalaryRules(document, { signal: controller.signal }, hardship)
+      const result = await saveLocationSalaryRules(document, { signal: controller.signal }, rate)
       if (controller.signal.aborted || requestScope.current !== sequence) return
       if (!result.ok) { setError(result.status === 409 ? `${result.error || 'These rules changed in another window.'} Reload and review your changes before saving.` : result.error || 'Unable to save location salary rules.'); return }
       if (result.data.clientId !== requestClient) { setError('The server returned a different client. Refresh before continuing.'); return }
-      setDocument(result.data); setBaseline(JSON.stringify(result.data)); setFormulaDrafts({}); setMessage(hardship ? 'Hardship rates saved.' : 'Location formulas saved.'); onSaved?.(result.data)
+      setDocument(result.data); setBaseline(JSON.stringify(result.data)); setFormulaDrafts({}); setMessage(!rate ? 'Location formulas saved.' : 'wageRate' in rate ? 'Wage rate saved.' : 'Hardship rates saved.'); onSaved?.(result.data)
     } catch (error) {
       if (!controller.signal.aborted && requestScope.current === sequence) setError(error instanceof Error ? error.message : 'Unable to save location salary rules.')
     } finally {
@@ -137,7 +152,35 @@ export default function LocationSalaryRulesEditor({ clientId, locations, compone
     <tbody>{visibleLocations.map(location => <tr key={location.id} className={location.id === workLocationId ? 'is-current' : ''}><th scope="row"><strong>{location.name}</strong><small>{[location.city, location.state].filter(Boolean).join(' · ') || 'State / City not set'}</small></th>{columns.map(id => <td key={id}>{ruleCell({ workLocationId: location.id }, active.find(item => String(item.id) === id)!, location.name)}</td>)}</tr>)}</tbody>
   </table></div>
 
+  const tabs = onTemplateRuleChange && <Segmented className="salary-rules-tabs" aria-label="Salary rule type" block
+    options={['Location', 'Category', 'Designation', 'Employee Type']} value={dimension} disabled={saving || dirty || ratesDirty}
+    onChange={value => { setDimension(value as typeof dimension); setMessage('') }} />
+  if (dimension !== 'Location' && onTemplateRuleChange && templateLines) return <section className="location-salary-rules-editor">
+    {tabs}
+    {dimension === 'Category' && <header>
+      <Segmented aria-label="Category rules" value={categoryMode} options={['Category formulas', 'Wage Rates']} disabled={saving}
+        onChange={value => {
+          if (ratesDirty && !window.confirm('Discard unsaved wage rate changes?')) return
+          setCategoryMode(value as typeof categoryMode); setMessage('')
+        }} />
+      {categoryMode === 'Wage Rates' && <Button size="small" icon={<ReloadOutlined />} disabled={loading || saving} onClick={refresh}>Reload</Button>}
+    </header>}
+    {catalogue.error && <Alert type="error" message={catalogue.error} action={<Button onClick={catalogue.reload}>Retry</Button>} />}
+    {dimension === 'Category' && categoryMode === 'Wage Rates' ? <>
+      {error && <Alert type="error" showIcon message={error} />}
+      {message && <Alert type="success" showIcon message={message} />}
+      {(loading || catalogue.loading) && <Spin />}
+      {document?.clientId === clientId && <CategoryRatesEditor key={document.clientId + ':' + document.revision}
+        wageCategories={formulaValues.filter(item => item.source === 'Employee category').map(item => item.meaning)}
+        saved={document.wageRates ?? []} editable={editable && catalogueReady} saving={saving}
+        onDirtyChange={setRatesDirty} onSave={update => void save(update)} />}
+    </> : <Spin spinning={catalogue.loading}>
+      <EmployeeSalaryRules key={dimension} dimension={dimension} lines={templateLines} components={active}
+        catalogue={formulaValues} editable={canManage && catalogueReady} onApply={onTemplateRuleChange} />
+    </Spin>}
+  </section>
   return <section className="location-salary-rules-editor" aria-label="Location formulas">
+    {tabs}
     <header><Segmented aria-label="Salary component rules" value={mode} options={['Location formulas', 'Hardship rates']} disabled={loading || saving} onChange={value => {
       if ((dirty || ratesDirty) && !window.confirm('Discard unsaved changes and switch rules?')) return
       if (dirty) { setDocument(JSON.parse(baseline) as LocationSalaryRulesDocument); setFormulaDrafts({}) }
@@ -147,7 +190,7 @@ export default function LocationSalaryRulesEditor({ clientId, locations, compone
     {message && <Alert type="success" showIcon message={message} />}
     {loading && <Spin />}
     {!clientId && <Alert type="info" message="Select a client to configure its location salary rules." />}
-    {mode === 'Hardship rates' ? document && <HardshipRatesEditor key={`${document.clientId}:${document.revision}`} saved={document.hardshipRates ?? []}
+    {mode === 'Hardship rates' ? document && <CategoryRatesEditor key={`${document.clientId}:${document.revision}`} saved={document.hardshipRates ?? []}
       editable={editable} saving={saving} onDirtyChange={setRatesDirty} onSave={update => void save(update)} /> : <>
     {!templateLines && applicableTemplates.length > 1 && <label className="location-salary-column-picker"><span>Template formulas</span><Select aria-label="Location formula salary template" showSearch optionFilterProp="label" disabled={loading || saving} placeholder="Choose a salary template" value={selectedTemplate?.id ? String(selectedTemplate.id) : undefined} options={applicableTemplates.map(template => ({ value: String(template.id), label: template.name }))} onChange={setSelectedTemplateId} /></label>}
     {!templateLines && applicableTemplates.length === 1 && <span>Template formulas: {selectedTemplate?.name}</span>}

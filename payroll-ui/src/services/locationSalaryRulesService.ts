@@ -1,5 +1,5 @@
 import { getJsonResult, putJson, type ApiOptions, type ApiResult } from './apiClient'
-import type { HardshipRateUpdate, LocationSalaryRulesDocument, SaveLocationSalaryRulesRequest } from '../types/locationSalaryRules'
+import type { HardshipRateUpdate, WageRateUpdate, LocationSalaryRulesDocument, SaveLocationSalaryRulesRequest } from '../types/locationSalaryRules'
 
 export const emptyLocationSalaryRules = (clientId: number): LocationSalaryRulesDocument => ({ schemaVersion: 1, clientId, revision: 0, locations: [], rules: [], bindings: [] })
 const validDocument = (value: LocationSalaryRulesDocument | null, clientId: number): value is LocationSalaryRulesDocument => !!value && value.schemaVersion === 1 && value.clientId === clientId && Number.isSafeInteger(value.revision) && value.revision >= 0 && Array.isArray(value.locations) && Array.isArray(value.rules) && Array.isArray(value.bindings)
@@ -19,11 +19,11 @@ export const getLocationSalaryRules = async (clientId: number, options: ApiOptio
   if (result.ok && validDocument(result.data, clientId)) return { ...result, data: result.data }
   return { ...result, ok: false, data: emptyLocationSalaryRules(clientId), error: result.error || 'The location salary rules response is missing or belongs to another client. Reload before editing.' }
 }
-export const saveLocationSalaryRules = async (document: LocationSalaryRulesDocument, options: ApiOptions = {}, hardship?: HardshipRateUpdate) => {
-  const body: SaveLocationSalaryRulesRequest | HardshipRateUpdate & { expectedRevision: number } = hardship
-    ? { ...hardship, expectedRevision: document.revision }
+export const saveLocationSalaryRules = async (document: LocationSalaryRulesDocument, options: ApiOptions = {}, rate?: HardshipRateUpdate | WageRateUpdate) => {
+  const body: SaveLocationSalaryRulesRequest | (HardshipRateUpdate | WageRateUpdate) & { expectedRevision: number } = rate
+    ? { ...rate, expectedRevision: document.revision }
     : { expectedRevision: document.revision, formulaRulesEnabled: true, locations: document.locations, rules: document.rules, bindings: document.bindings }
-  const url = `/api/clients/${document.clientId}/location-salary-rules${hardship ? '/hardship-rates' : ''}`
+  const url = `/api/clients/${document.clientId}/location-salary-rules${!rate ? '' : 'wageRate' in rate ? '/wage-rates' : '/hardship-rates'}`
   const result = await rulesRequest<LocationSalaryRulesDocument | null>({ toast: false, loader: false, ...options }, requestOptions => putJson<typeof body, LocationSalaryRulesDocument | null>(url, body, null, requestOptions))
   if (!result.ok || !validDocument(result.data, document.clientId) || result.data.revision <= document.revision) return { ...result, ok: false, data: document, error: result.error || 'The server did not confirm the saved location salary rule version. Reload and review before retrying.' }
   if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('payroll:location-salary-rules-updated', { detail: { clientId: document.clientId, revision: result.data.revision } }))

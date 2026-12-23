@@ -71,7 +71,7 @@ const panel = props => mount('SalaryTemplateComponents', props, { './SalaryFormu
 test('highlighted Location rules is immediately beside Add components and opens the supplied action without per-line source/scope selectors', () => {
   let opened = 0
   const host = panel(panelProps({ onOpenLocationRules: () => opened++ }))
-  const add = host.button('Add components'), location = host.button('Location rules')
+  const add = host.button('Add components'), location = host.button('Salary Rules')
   const children = node => [node.props.children].flat(Infinity)
   const container = host.one(node => children(node).includes(add) && children(node).includes(location))
   const siblings = children(container)
@@ -86,9 +86,9 @@ test('highlighted Location rules is immediately beside Add components and opens 
 })
 
 test('Location rules respects disabled/empty templates and is omitted when the action is unavailable', () => {
-  assert.equal(panel(panelProps({ disabled: true, onOpenLocationRules() {} })).button('Location rules').props.disabled, true)
-  assert.equal(panel(panelProps({ lines: [], onOpenLocationRules() {} })).button('Location rules').props.disabled, true)
-  assert.equal(panel(panelProps()).all(node => node.type === antd.Button && node.props.children === 'Location rules').length, 0)
+  assert.equal(panel(panelProps({ disabled: true, onOpenLocationRules() {} })).button('Salary Rules').props.disabled, true)
+  assert.equal(panel(panelProps({ lines: [], onOpenLocationRules() {} })).button('Salary Rules').props.disabled, true)
+  assert.equal(panel(panelProps()).all(node => node.type === antd.Button && node.props.children === 'Salary Rules').length, 0)
 })
 
 test('a new template includes the canonical Monthly CTC input without adding a component line', () => {

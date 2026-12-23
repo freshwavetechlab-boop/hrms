@@ -184,9 +184,9 @@ export default function SalaryTemplateDesigner({ fixedClientId, initialClientId,
     else calculationErrors.add(`${row.component.code}: ${row.error}`)
   }
   if (validation.needsCatalogue) calculationErrors.add(catalogue.error
-    ? 'Retry loading formula suggestions to check employee categories before saving.'
-    : 'Loading employee categories for formula validation.')
-  if (validation.unknownTokens.length) calculationErrors.add(`Unknown employee category values for this client: ${validation.unknownTokens.join(', ')}.`)
+    ? 'Retry loading formula suggestions to check employee categories, designations and types before saving.'
+    : 'Loading employee categories, designations and types for formula validation.')
+  if (validation.unknownTokens.length) calculationErrors.add(`Unknown category, designation or employee type for this client: ${validation.unknownTokens.join(', ')}.`)
   const amountReadiness = salaryTemplateReadiness(structure, components)
   if (amountReadiness.reason.includes('salary amount cannot be negative')) calculationErrors.add(amountReadiness.reason)
   if (lines.some(line => !components.some(component => String(component.id) === String(line.componentId) && component.active))) calculationErrors.add('Template contains missing or inactive components.')

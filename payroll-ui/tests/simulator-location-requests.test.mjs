@@ -60,20 +60,38 @@ function mount(file, name, initial, simulate, context = {}) {
 }
 const result = request => ({ ok: true, data: { ...base, mode: request.mode, clientId: request.clientId, employeeId: request.employeeId, payPeriod: request.payPeriod, locationInputs: request.locationInputs || base.locationInputs } })
 
-test('template scenario recalculates when the selected employee category changes', async () => {
-  const categoryTemplate = { ...template, lines: [{ componentId: '1', calculationType: 'Formula', formula: 'IF(SKILL_IS_SKILLED, 1300, 1400)' }] }
+for (const formula of ['IF(SKILL_IS_SKILLED, 1300, 1400)', 'WAGE_RATE * PAYROLL_DAYS'])
+test(`template scenario sends the selected employee category for ${formula}`, async () => {
+  const categoryTemplate = { ...template, lines: [{ componentId: '1', calculationType: 'Formula', formula }] }
   const view = mount('PayrollSimulation', 'TemplatePayrollSimulation', { template: categoryTemplate, components, clients: [], fixedClientId: 42, initialMonth: '2026-09', onClose() {} },
     async request => ({ ok: true, data: { ...base, mode: 'Template', payPeriod: request.payPeriod, locationInputs: [], locationComponentIds: [],
       inputs: [{ name: 'PAYROLL_DAYS', value: 30, source: 'Effective attendance cycle' }] } }), { enabled: false, locationComponentIds: [] })
   try {
     await view.flush()
-    const select = () => view.find(node => node.type?.name === 'SimulationCategorySelect')
+    const select = () => view.find(node => node.type?.name === 'SimulationEmployeeSelect')
     select().onChange('Skilled')
     await view.flush()
     assert.equal(view.calls.at(-1).skillCategory, 'Skilled')
     select().onChange('Semi-skilled')
     await view.flush()
     assert.equal(view.calls.at(-1).skillCategory, 'Semi-skilled')
+  } finally { view.close() }
+})
+
+test('template-only simulation passes designation and employee type independently of category', async () => {
+  const draft = { ...template, lines: [{ componentId: '1', calculationType: 'Formula', formula: 'IF(DESIGNATION_IS_TEAM_LEADER, 8000, IF(EMPLOYEE_TYPE_IS_PART_TIME, 512, 1024))' }] }
+  const view = mount('PayrollSimulation', 'TemplatePayrollSimulation', { template: draft, components, clients: [], fixedClientId: 42, initialMonth: '2026-09', onClose() {} },
+    async request => ({ ok: true, data: { ...base, mode: 'Template', payPeriod: request.payPeriod, locationInputs: [], locationComponentIds: [],
+      inputs: [{ name: 'PAYROLL_DAYS', value: 30, source: 'Effective attendance cycle' }] } }), { enabled: false, locationComponentIds: [] })
+  try {
+    await view.flush()
+    view.find(node => node.props?.label === 'Designation').onChange('Team Leader')
+    await view.flush()
+    view.find(node => node.props?.label === 'Employee Type').onChange('Part-Time')
+    await view.flush()
+    assert.equal(view.calls.at(-1).employmentType, 'Part-Time')
+    assert.equal(view.calls.at(-1).designation, 'Team Leader')
+    assert.equal(view.calls.at(-1).skillCategory, undefined)
   } finally { view.close() }
 })
 
