@@ -186,6 +186,9 @@ public class UpdateRecruitmentJobPostingAtsRequest
     public bool RequireEmailOtp { get; set; } = true;
 }
 
+public sealed record UpdateRecruitmentJobPostingSettings(
+    UpdateRecruitmentJobPostingAtsRequest? Automation, DateTimeOffset? ClosesAtUtc = null, DateTimeOffset? ExpectedClosesAtUtc = null);
+
 public class RecruitmentPublicJobPosting
 {
     public RecruitmentJobPosting Posting { get; set; } = new();

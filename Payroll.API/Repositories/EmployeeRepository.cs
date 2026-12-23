@@ -96,8 +96,11 @@ WHERE u.IsActive=TRUE
   AND (@ClientId IS NULL OR u.ClientId=@ClientId)
 ORDER BY u.DisplayName,u.Email", new { ClientId = clientId });
     }
-    public async Task<EmployeeSaveResult> SaveAsync(Employee employee, string changedBy = "System", string? infotypeCode = null, string? changeReason = null)
+    public async Task<EmployeeSaveResult> SaveAsync(Employee employee, string changedBy = "System", string? infotypeCode = null, string? changeReason = null, bool pfCappingOnly = false)
     {
+        if (pfCappingOnly && (employee.Id <= 0 || infotypeCode != "0008" || employee.PfCappingChange is null
+            || employee.PfApplicabilityChange is not null || employee.StatutoryDeductionChanges is { Count: > 0 }))
+            throw new InvalidOperationException("Select an employee and a PF capping setting in Basic Pay.");
         await using var db = Connection(); await db.OpenAsync(); await EnsureEmployeeInfotypeTablesAsync(db);
         await EnsureDefaultTaxProfileTableAsync(db);
         if (employee.Id > 0 && NormalizeInfotypeCodes(infotypeCode)?.SetEquals(["0008"]) == true)
@@ -110,17 +113,25 @@ ORDER BY u.DisplayName,u.Email", new { ClientId = clientId });
         var bankOnly = employee.Id > 0 && NormalizeInfotypeCodes(infotypeCode)?.SetEquals(["0009"]) == true;
         var basicPayOnly = employee.Id > 0 && NormalizeInfotypeCodes(infotypeCode)?.SetEquals(["0008"]) == true;
         var pfChange = employee.PfApplicabilityChange;
+        var capping = employee.PfCappingChange;
         var statutoryChanges = employee.StatutoryDeductionChanges;
-        if ((pfChange is not null && !personalOnly || statutoryChanges is { Count: > 0 }) && employee.Id > 0 && !basicPayOnly)
+        if ((pfChange is not null && !personalOnly || capping is not null || statutoryChanges is { Count: > 0 }) && employee.Id > 0 && !basicPayOnly)
             throw new InvalidOperationException("Save statutory deduction selections from the employee's Basic Pay tab.");
         if (statutoryChanges is not null && (statutoryChanges.Count > 100 || statutoryChanges.Keys.Any(id => id != "PT" && (!long.TryParse(id, out var number) || number <= 0))))
             throw new InvalidOperationException("Submit valid salary component IDs for statutory deduction selections.");
-        if (basicPayOnly && (pfChange?.Applicable is not null || statutoryChanges is { Count: > 0 }))
+        if (basicPayOnly && (pfChange?.Applicable is not null || capping is not null || statutoryChanges is { Count: > 0 }))
         {
             var savedJson = await db.QuerySingleAsync<string>("SELECT CAST(PersonalJson AS CHAR) FROM employees WHERE Id=@Id AND ClientId=@ClientId", employee, tx);
             var coverage = new Employee { Id = employee.Id, ClientId = employee.ClientId, PersonalJson = savedJson };
-            PayrollDataTableStore.SetEmployeeStatutoryCoverage(coverage, savedJson, pfChange?.Applicable, statutoryChanges);
+            PayrollDataTableStore.SetEmployeeStatutoryCoverage(coverage, savedJson, pfChange?.Applicable, statutoryChanges, capping);
             await db.ExecuteAsync("UPDATE employees SET PersonalJson=@PersonalJson WHERE Id=@Id AND ClientId=@ClientId", coverage, tx);
+            // A drawer toggle must never repost the directory's CTC, salary inputs or other employee data.
+            if (pfCappingOnly)
+            {
+                var result = await ReadSavedEmployeeCodeAsync(db, tx, employee.Id, employee.ClientId);
+                await tx.CommitAsync();
+                return result;
+            }
         }
         if (personalOnly)
             employee = PersonalInfotypeState(await LoadEmployeeAsync(db, employee.Id, tx)
@@ -163,7 +174,7 @@ ORDER BY u.DisplayName,u.Email", new { ClientId = clientId });
             // PF coverage is server-owned, including through ordinary profile saves and imports.
             var change = wasNew || personalOnly ? employee.PfApplicabilityChange?.Applicable : null;
             PayrollDataTableStore.SetEmployeeStatutoryCoverage(employee, before?.PersonalJson, change,
-                wasNew ? employee.StatutoryDeductionChanges : null);
+                wasNew ? employee.StatutoryDeductionChanges : null, wasNew ? employee.PfCappingChange : null);
         }
         await ValidateSalaryTemplateAssignmentAsync(db, employee, before, tx);
         if (!wasNew && employee.IsActive && await db.ExecuteScalarAsync<bool>("SELECT COALESCE(" + EmployeeEmploymentRules.LatestAction("e", "@Today") + ", 'Rehire') IN ('Resign','Retire','Terminate') FROM employees e WHERE e.Id=@Id AND e.ClientId=@ClientId", new { employee.Id, employee.ClientId, Today = EmployeeEmploymentRules.Today }, tx))

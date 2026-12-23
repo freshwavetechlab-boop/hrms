@@ -5,6 +5,7 @@ import { useRecruitmentPreference, useRecruitmentView } from '../hooks/useRecrui
 import RecruitmentHiringProgress from './RecruitmentHiringProgress'
 import { RecruitmentFilterPanel, RecruitmentQuickFilters } from './RecruitmentRecordList'
 import { formatPublicJobSalary, formatRecruitmentExperience } from '../utils/publicJobsBoard'
+import { apiUtcDate } from '../utils/apiDateTime'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import dayjs from 'dayjs'
@@ -24,6 +25,7 @@ import {
   closeRecruitmentJobPosting, deleteRecruitmentJobPosting, getRecruitmentJobDescriptions,
   getRecruitmentJobPosting, getRecruitmentJobPostings, getRecruitmentOrchestrationLookups, getPublicCareerJob,
   normalizePublicCareerUrl, publishRecruitmentJobPosting, saveRecruitmentJobPosting, updateRecruitmentJobPostingAutomation,
+  updateRecruitmentJobPublishing,
 } from '../services/recruitmentOrchestrationService'
 import type { Client } from '../types/payroll'
 import type {
@@ -626,6 +628,13 @@ const quickPostingFields = ['publicTitle', 'opensAtUtc', 'closesAtUtc', 'maximum
   ...resumeAutomationFields, 'requireEmailOtp'] as const
 type QuickPostingField = typeof quickPostingFields[number]
 
+function publishedClosingError(row: RecruitmentJobPosting) {
+  const closes = row.closesAtUtc && apiUtcDate(row.closesAtUtc)
+  if (!closes || !(closes.getTime() > Date.now())) return 'Closing date must be in the future.'
+  if (row.opensAtUtc && closes <= apiUtcDate(row.opensAtUtc)) return 'Closing date must be after the opening date.'
+  return ''
+}
+
 export function RecruitmentJobPostingEditor({ posting, displayStatus, statusBadge, onClose, onSaved, onPendingChange }: {
   posting: RecruitmentJobPosting; onClose: () => void; onSaved: (row: RecruitmentJobPosting) => void;
   displayStatus?: string;
@@ -644,9 +653,11 @@ export function RecruitmentJobPostingEditor({ posting, displayStatus, statusBadg
   const mutable = draft?.status === 'Draft' || draft?.status === 'Closed'
   const changes = draft && base ? quickPostingFields.filter(field => draft[field] !== base[field]) : []
   const dirty = changes.length > 0
-  const blocker = draft && mutable ? validatePosting(draft, false) : ''
+  const published = draft?.status === 'Published'
+  const changingClosing = published && changes.includes('closesAtUtc')
+  const blocker = draft && mutable ? validatePosting(draft, false) : changingClosing ? publishedClosingError(draft) : ''
   const blockerField = blocker === 'Enter the public job title.' ? 'publicTitle'
-    : blocker === 'Closing date must be after the opening date.' ? 'closesAtUtc' : undefined
+    : blocker.startsWith('Closing date') ? 'closesAtUtc' : undefined
 
   useEffect(() => {
     let active = true
@@ -683,10 +694,8 @@ export function RecruitmentJobPostingEditor({ posting, displayStatus, statusBadg
         throw new Error('This job or a field you edited changed. Reload the posting before saving changes.')
       }
       const pending = { ...latest, ...Object.fromEntries(fieldsToSave.map(field => [field, draft[field]])) }
-      if (mutable) {
-        const invalid = validatePosting(pending, false)
-        if (invalid) throw new Error(invalid)
-      }
+      const invalid = mutable ? validatePosting(pending, false) : changingClosing ? publishedClosingError(pending) : ''
+      if (invalid) throw new Error(invalid)
       const automation = {
         autoRunAts: pending.autoRunAts, enableResumeParsing: pending.enableResumeParsing,
         enableAiParsing: pending.enableAiParsing, requireEmailOtp: pending.requireEmailOtp,
@@ -696,6 +705,10 @@ export function RecruitmentJobPostingEditor({ posting, displayStatus, statusBadg
         applicationFormVersionId: pending.applicationFormVersionId, publicTitle: pending.publicTitle.trim(),
         opensAtUtc: pending.opensAtUtc, closesAtUtc: pending.closesAtUtc, maximumApplications: pending.maximumApplications,
         searchEngineVisible: pending.searchEngineVisible,
+      }) : changingClosing && pending.closesAtUtc ? await updateRecruitmentJobPublishing(pending.id, {
+        closesAtUtc: pending.closesAtUtc,
+        expectedClosesAtUtc: base.closesAtUtc ? apiUtcDate(base.closesAtUtc).toISOString() : null,
+        automation: changes.some(field => field !== 'closesAtUtc') ? automation : undefined,
       }) : await updateRecruitmentJobPostingAutomation(pending.id, automation)
       if (!result.ok || !result.data || result.data.id !== draft.id) throw new Error(result.error || 'Could not save the job posting.')
       setBase(result.data); setDraft(result.data)
@@ -730,15 +743,23 @@ export function RecruitmentJobPostingEditor({ posting, displayStatus, statusBadg
         disabled={disabled || saving || loading} onChange={onChange} />
     </div>
   )
-  const opens = draft?.opensAtUtc ? dayjs(draft.opensAtUtc).format('DD MMM YYYY, h:mm A') : 'Open immediately'
-  const closes = draft?.closesAtUtc ? dayjs(draft.closesAtUtc).format('DD MMM YYYY, h:mm A') : 'No closing date'
+  const opensAt = draft?.opensAtUtc ? dayjs(apiUtcDate(draft.opensAtUtc)) : null
+  const closesAt = draft?.closesAtUtc ? dayjs(apiUtcDate(draft.closesAtUtc)) : null
+  const opens = opensAt?.format('DD MMM YYYY, h:mm A') ?? 'Open immediately'
+  const closes = closesAt?.format('DD MMM YYYY, h:mm A') ?? 'No closing date'
+  const closingField = editField('closesAtUtc', 'Closes at', closes,
+    <DatePicker aria-label="Closes at" popupClassName="recruitment-q-posting-calendar" disabled={saving || loading} showTime allowClear={mutable}
+      status={blockerField === 'closesAtUtc' ? 'error' : undefined}
+      value={closesAt} onChange={value => edit({ closesAtUtc: value?.toISOString() ?? null })} />)
 
   return <RecruitmentQEditorDrawer open width="min(720px, 100vw)" eyebrow="Jobs" title="Posting settings"
     description={draft?.publicTitle || posting.publicTitle || posting.positionTitle}
     onClose={cancel} closable={!saving} maskClosable={false} keyboard={!saving}
     footer={<div className="recruitment-q-editor-footer">
       <Button onClick={cancel} disabled={saving}>Cancel</Button>
-      <Button type="primary" icon={<EditOutlined />} loading={saving} disabled={!dirty || !draft || loading || Boolean(blocker) || needsReload} onClick={() => void save()}>Save settings</Button>
+      <Button type="primary" icon={<EditOutlined />} loading={saving} disabled={!dirty || !draft || loading || Boolean(blocker) || needsReload} onClick={() => void save()}>
+        {(draft ?? posting).status === 'Published' ? 'Update publishing' : 'Save settings'}
+      </Button>
     </div>}>
     {error && <Alert type="error" showIcon message={error} action={(!draft || needsReload) && <Button size="small" onClick={reloadPosting}>{needsReload ? 'Reload posting' : 'Retry'}</Button>} />}
     {loading && <Spin size="small" aria-label="Loading job posting" />}
@@ -757,20 +778,18 @@ export function RecruitmentJobPostingEditor({ posting, displayStatus, statusBadg
           {editField('publicTitle', 'Public job title', draft.publicTitle, <Input aria-label="Public job title" aria-invalid={blockerField === 'publicTitle'} disabled={saving || loading}
             value={draft.publicTitle} onChange={event => edit({ publicTitle: event.target.value })} />, true)}
           {editField('opensAtUtc', 'Opens at', opens, <DatePicker aria-label="Opens at" disabled={saving || loading} showTime
-            value={draft.opensAtUtc ? dayjs(draft.opensAtUtc) : null} onChange={value => edit({ opensAtUtc: value?.toISOString() ?? null })} />)}
-          {editField('closesAtUtc', 'Closes at', closes, <DatePicker aria-label="Closes at" disabled={saving || loading} showTime
-            status={blockerField === 'closesAtUtc' ? 'error' : undefined}
-            value={draft.closesAtUtc ? dayjs(draft.closesAtUtc) : null} onChange={value => edit({ closesAtUtc: value?.toISOString() ?? null })} />)}
+            value={opensAt} onChange={value => edit({ opensAtUtc: value?.toISOString() ?? null })} />)}
+          {closingField}
           {editField('maximumApplications', 'Application limit', draft.maximumApplications ?? 'No limit',
             <InputNumber aria-label="Application limit" min={1} precision={0} disabled={saving || loading} value={draft.maximumApplications} onChange={value => edit({ maximumApplications: value })} />)}
           {editField('searchEngineVisible', 'Visible to search engines', draft.searchEngineVisible ? 'On' : 'Off',
             <Switch aria-label="Visible to search engines" checked={draft.searchEngineVisible} checkedChildren="On" unCheckedChildren="Off"
               disabled={saving || loading} onChange={value => edit({ searchEngineVisible: value })} />)}
         </div> : <>
-          <p>The title, schedule, approved job description and application form are locked after publishing.</p>
+          <p>The title, opening time, approved job description and application form are locked after publishing.</p>
           <dl className="recruitment-q-editor-grid recruitment-q-hiring-drawer-facts">
             <div><dt>Opens</dt><dd>{opens}</dd></div>
-            <div><dt>Closes</dt><dd>{closes}</dd></div>
+            {published ? closingField : <div><dt>Closes</dt><dd>{closes}</dd></div>}
             <div><dt>Application limit</dt><dd>{draft.maximumApplications ?? 'No limit'}</dd></div>
             <div><dt>Applications received</dt><dd>{draft.applicationCount}</dd></div>
           </dl>
@@ -862,7 +881,7 @@ function validatePosting(row: RecruitmentJobPosting, publishing: boolean) {
   if (!row.positionId) return 'Select an open position.'
   if (!row.jobDescriptionVersionId) return 'Select an approved job-description version.'
   if (!row.publicTitle.trim()) return 'Enter the public job title.'
-  if (row.opensAtUtc && row.closesAtUtc && !dayjs(row.closesAtUtc).isAfter(dayjs(row.opensAtUtc))) return 'Closing date must be after the opening date.'
+  if (row.opensAtUtc && row.closesAtUtc && !(apiUtcDate(row.closesAtUtc) > apiUtcDate(row.opensAtUtc))) return 'Closing date must be after the opening date.'
   if (publishing && !row.applicationFormVersionId) return 'Select a published candidate application form before publishing.'
   if (publishing && row.closesAtUtc && !dayjs(row.closesAtUtc).isAfter(dayjs())) return 'Closing date must be in the future.'
   return ''

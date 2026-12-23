@@ -38,6 +38,38 @@ const components = [
 ]
 const render = templates => renderToStaticMarkup(React.createElement(Preview, { record, templates, components, onBack: () => {} }))
 
+test('Salary Profile drawer lists the full template but previews only the chosen profile inputs', () => {
+  const { profileBreakdown } = evaluate('components/SalaryProfileDrawer.tsx', {
+    '../shared/json': evaluate('shared/json.ts'),
+    '../utils/employeeCtc': evaluate('utils/employeeCtc.ts'),
+    '../utils/employeeSalaryImport': evaluate('utils/employeeSalaryImport.ts', {
+      './salaryTemplateInput': evaluate('utils/salaryTemplateInput.ts'),
+    }),
+  })
+  const employee = { salaryStructureId: '99', salaryComponents: { 42: 50000 }, annualCtc: 750000 }
+  const templates = [{ id: 13, active: true, name: 'Prior template', lines: [
+    { componentId: '42', formula: '0' }, { componentId: '43', formula: '0' }, { componentId: '45', formula: 'TEL*12%' },
+  ] }]
+  const props = { employee, templates, components: [
+    ...components.map(c => ({ ...c, active: true })),
+    { id: 45, name: 'Staff share', code: 'CUSTOM_SHARE', active: true, category: 'Deduction', calculationType: 'Formula', statutoryType: 'PF Employee' },
+  ] }
+  const historical = profileBreakdown({ ...props, row: { ...record, status: 'Historical' } })
+  assert.equal(historical.payPeriod, '2025-03')
+  assert.equal(historical.annual, 120000.25)
+  assert.equal(historical.hasPf, true)
+  assert.deepEqual(historical.inputs, { 42: 991.1255, 43: 0 })
+  assert.deepEqual(historical.items.map(item => [item.key, item.amount]), [['42', 991.1255], ['43', 0], ['45', undefined], ['99', 450.8234]])
+  const scheduled = profileBreakdown({ ...props, row: { ...record, status: 'Scheduled',
+    dataJson: JSON.stringify({ salaryStructureId: '13', annualCtc: 600000, salaryComponents: '{"42":1234}' }) } })
+  assert.equal(scheduled.payPeriod, '2025-01')
+  assert.deepEqual(scheduled.inputs, { 42: 1234 })
+  assert.equal(scheduled.monthly, 50000)
+  const empty = profileBreakdown({ ...props, row: { ...record, status: 'Historical', dataJson: '{}' } })
+  assert.deepEqual(empty.items, [])
+  assert.equal(empty.template, undefined)
+})
+
 test('Basic Pay defaults PF to included and respects saved exclusions and preview changes', () => {
   const { default: Include } = evaluate('components/EmployeePfApplicability.tsx', {
     'react/jsx-runtime': jsxRuntime, '../shared/json': evaluate('shared/json.ts'),
@@ -48,6 +80,44 @@ test('Basic Pay defaults PF to included and respects saved exclusions and previe
   assert.equal(renderInclude('{"pfApplicable":false}'), 'OFF')
   assert.equal(renderInclude('{"pfApplicable":false}', { applicable: true }), 'ON')
   assert.equal(renderInclude('{}', { applicable: false }), 'OFF')
+})
+
+test('PF capping inherits the template switch and returning to it clears only the employee override', () => {
+  const { EmployeePfCapping } = evaluate('components/EmployeePfApplicability.tsx', {
+    'react/jsx-runtime': jsxRuntime, '../shared/json': evaluate('shared/json.ts'),
+    antd: { Switch: props => { toggle = props; return null } },
+  })
+  let toggle, change
+  const render = (templateCap, personalJson = '{}') => renderToStaticMarkup(React.createElement(EmployeePfCapping, {
+    templateCap, personalJson, change, onChange: next => { change = next },
+  }))
+  for (const cap of [true, false]) {
+    change = undefined
+    assert.match(render(cap), /Follow Template/)
+    assert.equal(toggle.checked, cap)
+    toggle.onChange(!cap)
+    assert.deepEqual(change, { enabled: !cap })
+    assert.match(render(cap), /Employee/)
+    assert.equal(toggle.checked, !cap)
+    toggle.onChange(cap)
+    assert.equal(change, undefined)
+    const saved = JSON.stringify({ pfCappingEnabled: !cap })
+    assert.match(render(cap, saved), /Employee/)
+    assert.equal(toggle.checked, !cap)
+    toggle.onChange(cap)
+    assert.deepEqual(change, { enabled: null })
+    assert.match(render(cap, saved), /Follow Template/)
+    assert.equal(toggle.checked, cap)
+  }
+})
+
+test('PF toggle follows statutory type even with custom component codes and legacy formula defaults', () => {
+  const { templatePfCapping } = evaluate('utils/salaryTemplateInput.ts')
+  const template = { id: 17, lines: [{ componentId: '77', formula: 'MIN(WAGES,18000)*12%' }] }
+  const custom = { active: true, id: 77, code: 'CUSTOM_SHARE', statutoryType: 'PF Employer' }
+  assert.equal(templatePfCapping(template, [custom]), true)
+  assert.equal(templatePfCapping({ ...template, pfCappingEnabled: false }, [custom]), false)
+  assert.equal(templatePfCapping(template, [{ ...custom, code: 'PF', statutoryType: 'None' }]), false)
 })
 
 test('Basic Pay and worksheet keep a zero template value ahead of the master formula', () => {

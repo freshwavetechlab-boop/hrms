@@ -321,7 +321,11 @@ export const saveEmployee = (employee: Employee, infotypeCode?: string, changeRe
   return postJson<Employee, EmployeeSaveReceipt>(`/api/employees${query.size ? `?${query}` : ''}`, employee, { id: 0 })
 }
 export const getEmployeeManagerUsers = (options?: ApiOptions) => getJson<WorkflowApprover[]>('/api/employees/manager-users', [], options)
-export const getEmployeeInfotypes = (id: number, activeOnly = false) => getJson<EmployeeInfotypeRecord[]>(`/api/employees/${id}/infotypes?activeOnly=${activeOnly}`, [])
+export const getEmployeeInfotypesResult = (id: number, activeOnly = false, options?: ApiOptions) => getJsonResult<EmployeeInfotypeRecord[]>(`/api/employees/${id}/infotypes?activeOnly=${activeOnly}`, [], options)
+export const getEmployeeInfotypes = async (id: number, activeOnly = false) => (await getEmployeeInfotypesResult(id, activeOnly)).data
+export const saveEmployeePfCapping = (id: number, clientId: number, enabled: boolean | null) =>
+  postJson('/api/employees?infotypeCode=0008&pfCappingOnly=true', { id, clientId, pfCappingChange: { enabled } },
+    { id: 0 }, { toast: false, loader: false })
 export const saveSalaryProfile = (employeeId: number, body: {
   clientId: number; id?: number; effectiveFrom: string; effectiveTo: string | null
   salaryStructureId: string; annualCtc: number; inputs: Record<string, number>; changeReason: string

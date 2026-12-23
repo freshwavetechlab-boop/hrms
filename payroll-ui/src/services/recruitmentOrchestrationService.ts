@@ -249,9 +249,16 @@ export const saveRecruitmentJobPosting = (posting: SaveRecruitmentJobPosting) =>
 export const publishRecruitmentJobPosting = (id: number) =>
   postJson(`${internalBase}/job-postings/${id}/publish`, {}, null as RecruitmentJobPosting | null, { toast: false })
 
+type PostingAutomation = Pick<RecruitmentJobPosting, 'autoRunAts' | 'enableResumeParsing' | 'enableAiParsing' | 'requireEmailOtp'>
+
+export const updateRecruitmentJobPublishing = (
+  id: number,
+  settings: { closesAtUtc: string; expectedClosesAtUtc: string | null; automation?: PostingAutomation },
+) => postJson(`${internalBase}/job-postings/${id}/publishing`, settings, null as RecruitmentJobPosting | null, { successMessage: 'Publishing updated.', timeoutMs: 180000 })
+
 export const updateRecruitmentJobPostingAutomation = (
   id: number,
-  settings: Pick<RecruitmentJobPosting, 'autoRunAts' | 'enableResumeParsing' | 'enableAiParsing' | 'requireEmailOtp'>,
+  settings: PostingAutomation,
 ) => postJson(`${internalBase}/job-postings/${id}/auto-run-ats`, settings, null as RecruitmentJobPosting | null, { successMessage: 'Application automation updated.', timeoutMs: 180000 })
 
 export const closeRecruitmentJobPosting = (id: number) =>

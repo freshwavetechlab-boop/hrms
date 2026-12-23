@@ -32,6 +32,45 @@ public class PublicRecruitmentJobDirectoryTests
         Assert.True(RecruitmentFormRepository.IsPublicDirectoryJob(row, Now));
     }
 
+    [Fact]
+    public void ExtendingAnExpiredPostingReopensTheSamePublicLinkWithoutResettingItsLimit()
+    {
+        var row = Job();
+        row.ClosesAtUtc = Now.AddHours(-1);
+        Assert.False(RecruitmentFormRepository.IsPublicDirectoryJob(row, Now));
+        var posting = new RecruitmentJobPosting
+        {
+            Status = row.PostingStatus, OpensAtUtc = row.OpensAtUtc, ClosesAtUtc = row.ClosesAtUtc
+        };
+        var update = new UpdateRecruitmentJobPostingSettings(null,
+            new DateTimeOffset(2026, 11, 13, 14, 30, 0, TimeSpan.FromMinutes(330)), row.ClosesAtUtc);
+        Assert.Empty(RecruitmentPipelineRepository.ValidatePublishedClosingTime(posting, update, Now));
+        row.ClosesAtUtc = update.ClosesAtUtc!.Value.UtcDateTime;
+        Assert.Equal(Now.AddDays(1), row.ClosesAtUtc);
+        Assert.True(RecruitmentFormRepository.IsPublicDirectoryJob(row, Now));
+        Assert.False(RecruitmentFormRepository.IsPublicDirectoryJob(row, Now.AddDays(2)));
+        row.ApplicationCount = row.MaximumApplications!.Value;
+        Assert.False(RecruitmentFormRepository.IsPublicDirectoryJob(row, Now));
+    }
+
+    [Theory]
+    [InlineData("Closed", 1, -1, -2)]
+    [InlineData("Draft", 1, -1, -2)]
+    [InlineData("Published", 0, -1, -2)]
+    [InlineData("Published", -1, -1, -2)]
+    [InlineData("Published", 1, -2, -2)]
+    [InlineData("Published", 1, -1, 2)]
+    public void ClosingDateEditRejectsWrongStatusStaleDateAndInvalidWindow(
+        string status, int newClose, int expectedClose, int opening)
+    {
+        var posting = new RecruitmentJobPosting
+        {
+            Status = status, OpensAtUtc = Now.AddDays(opening), ClosesAtUtc = Now.AddDays(-1)
+        };
+        var update = new UpdateRecruitmentJobPostingSettings(null, Now.AddDays(newClose), Now.AddDays(expectedClose));
+        Assert.NotEmpty(RecruitmentPipelineRepository.ValidatePublishedClosingTime(posting, update, Now));
+    }
+
     [Theory]
     [InlineData("draft")]
     [InlineData("archived")]

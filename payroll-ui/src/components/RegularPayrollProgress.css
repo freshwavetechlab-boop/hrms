@@ -56,6 +56,14 @@
 .regular-payroll-progress-legend button > span:nth-child(2) { overflow-wrap: anywhere; }
 .regular-payroll-progress-legend button:disabled { opacity: 1; cursor: default; }
 .regular-payroll-progress-legend button:hover:not(:disabled) { background: #f0ecfc; }
+.regular-payroll-status { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.regular-payroll-status [data-status] { flex: 1; min-width: 0; }
+.regular-payroll-status .pending-attendance-download {
+  display: grid; grid-template-columns: 1fr; place-items: center; width: 26px; height: 26px;
+  color: #08764e; background: #e0f7ec; border: 1px solid #b7e5cf; border-radius: 7px; font-size: 15px;
+}
+.regular-payroll-status .pending-attendance-download:hover:not(:disabled) { background: #c5f1dc; }
+.regular-payroll-status .pending-attendance-download:disabled { opacity: .45; }
 .regular-payroll-progress-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--payroll-review); }
 .regular-payroll-progress-legend [data-status='completed'] .regular-payroll-progress-dot { background: var(--payroll-calculated); }
 .regular-payroll-progress-legend [data-status='ready'] .regular-payroll-progress-dot { background: var(--payroll-ready); }

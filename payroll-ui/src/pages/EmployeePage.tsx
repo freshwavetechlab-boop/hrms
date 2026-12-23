@@ -8,14 +8,15 @@ import EmployeeLifecycleDialog from '../components/EmployeeLifecycleDialog'
 import EmptySalarySetupCleanup from '../components/EmptySalarySetupCleanup'
 import EmployeeBasicPayHistoryPreview from '../components/EmployeeBasicPayHistoryPreview'
 import { saveSalaryProfile } from '../services/settingsService'
-import EmployeePfApplicability, { readEmployeePfApplicability } from '../components/EmployeePfApplicability'
+import EmployeePfApplicability, { EmployeePfCapping, readEmployeePfApplicability } from '../components/EmployeePfApplicability'
 import { safeJsonObject } from '../shared/json'
 import { isEsicComponent } from '../utils/salaryComponentConfig'
 import { salaryValidationInputs } from '../utils/salaryTemplateFormulaValidation'
-import { salaryRuleExpression } from '../utils/salaryTemplateInput'
+import { salaryRuleExpression, templatePfCapping } from '../utils/salaryTemplateInput'
 import EmployeeMailConversation from '../components/EmployeeMailConversation'
 import DirectoryPasswordDialog from '../components/DirectoryPasswordDialog'
 import EmployeeDetailsDrawer from '../components/EmployeeDetailsDrawer'
+import SalaryProfileDrawer from '../components/SalaryProfileDrawer'
 import { EmployeeMasterPhoto, ReportingManagerPhoto } from '../components/EmployeeProfilePhoto'
 import TalentAcquisitionEmployeeImport from '../components/TalentAcquisitionEmployeeImport'
 import '../components/EmployeeResignation.css'
@@ -496,7 +497,7 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
       return
     }
     const pfChange = employee.pfApplicabilityChange
-    const hasStatutoryChanges = !!pfChange || !!Object.keys(employee.statutoryDeductionChanges ?? {}).length
+    const hasStatutoryChanges = !!pfChange || !!employee.pfCappingChange || !!Object.keys(employee.statutoryDeductionChanges ?? {}).length
     if (hasStatutoryChanges && employee.id && employeeInfotype !== '0008') {
       setSaveError('Open Basic Pay to save statutory deduction selections.')
       return
@@ -526,6 +527,10 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
       notifyEmployeeMasterSaved(employee.clientId, { pfApplicabilityChanged: hasStatutoryChanges })
       if (isNew) {
         const saved = { ...employee, id: response.data.id, employeeCode: response.data.employeeCode ?? code }
+        if (saved.pfCappingChange) {
+          saved.personalJson = JSON.stringify({ ...safeJsonObject(saved.personalJson, {}), pfCappingEnabled: saved.pfCappingChange.enabled })
+          delete saved.pfCappingChange
+        }
         setEmployee(saved); setSavedEmployee(saved); setChangeReason(''); setEmployeeInfotype('DOCS')
         notify('Employee created. Add the configured documents now.', 'success')
         void loadEmployeeHistory(saved.id)
@@ -929,7 +934,7 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
     {clientFilter > 0 && !directoryLoaded && <div role="status" className="card"><Spin size="small" /> Loading employee directory…</div>}
     {directoryError && <Alert type="error" showIcon message={directoryError} action={<Button onClick={() => { setDirectory(null); void load() }}>Retry</Button>} />}
     {view === 'master' && !clientFilter && <div className="card">Select a client to view employees.</div>}
-    {view === 'master' && directoryLoaded && !directoryError && <EmployeeDirectory key={`employee-directory:${clientFilter}`} onEmployeesChanged={load} loadDetailsReferences={editorReferences} managers={managerUsers} components={setup.salaryComponents} fieldExchange={fieldExchange} configureFields={setFieldClient} onExcelExport={exportEmployees} documentRevision={documentRevision} clients={clients} clientScopeOptions={clientScopeOptions} locations={locations} employees={visibleEmployees} clientFilter={clientFilter} dashboardKey={fromDashboard || fromEmployeeLinks ? route.key : ''} referenceContext={fromEmployeeLinks} dashboardFilters={fromEmployeeLinks ? linkedEmployeeLabel : fromDashboard ? workforceFields.filter(key => searchParams.has(key)).map(key => searchParams.get(key)!).join(' / ') || 'All active employees' : ''} clearDashboard={() => { setClientFilter(clientFilter); setSearchParams({}) }} onNew={newEmployee} onEdit={editEmployee} onDelete={deleteEmployee} onResign={setResignTarget} onDownloadTemplate={downloadTemplate} onBulkTool={openSalaryTools} />}
+    {view === 'master' && directoryLoaded && !directoryError && <EmployeeDirectory key={`employee-directory:${clientFilter}`} onEmployeesChanged={load} loadDetailsReferences={editorReferences} managers={managerUsers} components={setup.salaryComponents} templates={setup.salaryStructures} fieldExchange={fieldExchange} configureFields={setFieldClient} onExcelExport={exportEmployees} documentRevision={documentRevision} clients={clients} clientScopeOptions={clientScopeOptions} locations={locations} employees={visibleEmployees} clientFilter={clientFilter} dashboardKey={fromDashboard || fromEmployeeLinks ? route.key : ''} referenceContext={fromEmployeeLinks} dashboardFilters={fromEmployeeLinks ? linkedEmployeeLabel : fromDashboard ? workforceFields.filter(key => searchParams.has(key)).map(key => searchParams.get(key)!).join(' / ') || 'All active employees' : ''} clearDashboard={() => { setClientFilter(clientFilter); setSearchParams({}) }} onNew={newEmployee} onEdit={editEmployee} onDelete={deleteEmployee} onResign={setResignTarget} onDownloadTemplate={downloadTemplate} onBulkTool={openSalaryTools} />}
     {view === 'org' && (!clientFilter || directoryLoaded && !directoryError) && <EmployeeOrgStructure clients={clients} locations={locations} employees={linkedOrgEmployees} lookupEmployees={employees} reference={fromEmployeeLinks && clientFilter ? linkedEmployeeLabel : undefined} clientFilter={clientFilter} setClientFilter={changeClientFilter} />}
     {deleteTarget && <EmployeeLifecycleDialog key={`employee-delete:${deleteTarget.id}`} employee={deleteTarget} onClose={() => setDeleteTarget(null)} onChanged={load} onResign={row => { setDeleteTarget(null); setResignTarget(row) }} />}
     {resignTarget && <EmployeeResignationAction key={`employee-resign:${resignTarget.id}`} clientId={resignTarget.clientId} employees={[{ id: resignTarget.id, employeeCode: resignTarget.employeeCode, name: `${resignTarget.firstName} ${resignTarget.lastName}`.trim() }]} open hideTrigger onOpenChange={open => { if (!open) setResignTarget(null) }} onSaved={async () => { await load(); notify('Resignation saved. Employment and linked ESS access follow the last working date.', 'success') }} />}
@@ -1464,7 +1469,7 @@ const employeeJoiningDate = new Intl.DateTimeFormat('en-GB', { day: 'numeric', m
 const employeeCtcAmount = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 0, maximumFractionDigits: 2 })
 const monthlyEmployeeCtc = (annualCtc: number) => Number(resolveEmployeeCtc(String(annualCtc), '').monthly || annualCtc / 12)
 
-type EmployeeContactTarget = 'mail' | 'manager-mail' | 'details' | 'password'
+type EmployeeContactTarget = 'mail' | 'manager-mail' | 'details' | 'password' | 'salary'
 
 function EmployeeMailIcon({ name, manager, onClick }: { name: string; manager?: boolean; onClick: () => void }) {
   const label = manager ? `Open reporting manager mailbox for ${name}` : `Open mailbox for ${name}`
@@ -1472,7 +1477,7 @@ function EmployeeMailIcon({ name, manager, onClick }: { name: string; manager?: 
     icon={<MailOutlined aria-hidden />} aria-label={label} title={label} onClick={onClick} />
 }
 
-function EmployeeDirectory(p: { onEmployeesChanged: () => Promise<void>; loadDetailsReferences: () => Promise<EmployeeEditorReferences | undefined>; managers: WorkflowApprover[]; components: Component[]; fieldExchange: EmployeeFieldExchange; configureFields: (clientId: number) => void; onExcelExport: (rows: Employee[]) => void; documentRevision: number; clients: Client[]; clientScopeOptions: PayrollScopeOption[]; locations: WorkLocation[]; employees: Employee[]; clientFilter: number; dashboardKey: string; referenceContext?: boolean; dashboardFilters: string; clearDashboard: () => void; onNew: () => void; onEdit: (employee: Employee, infotype?: EmployeeInfotypeCode) => void; onDelete: (employee: Employee) => void; onResign: (employee: Employee) => void; onDownloadTemplate: () => void; onBulkTool: (action: 'excel' | 'assign' | 'reconcile' | 'salary-components', matching?: Employee[]) => void }) {
+function EmployeeDirectory(p: { onEmployeesChanged: () => Promise<void>; loadDetailsReferences: () => Promise<EmployeeEditorReferences | undefined>; managers: WorkflowApprover[]; components: Component[]; templates: Structure[]; fieldExchange: EmployeeFieldExchange; configureFields: (clientId: number) => void; onExcelExport: (rows: Employee[]) => void; documentRevision: number; clients: Client[]; clientScopeOptions: PayrollScopeOption[]; locations: WorkLocation[]; employees: Employee[]; clientFilter: number; dashboardKey: string; referenceContext?: boolean; dashboardFilters: string; clearDashboard: () => void; onNew: () => void; onEdit: (employee: Employee, infotype?: EmployeeInfotypeCode) => void; onDelete: (employee: Employee) => void; onResign: (employee: Employee) => void; onDownloadTemplate: () => void; onBulkTool: (action: 'excel' | 'assign' | 'reconcile' | 'salary-components', matching?: Employee[]) => void }) {
   const session = useAuthSession()
   const completion = useEmployeeProfileCompletion(p.employees, p.clients, p.clientFilter, p.documentRevision, p.configureFields, p.clientScopeOptions)
   const scope = session?.user.id + ':' + p.clientFilter
@@ -1511,7 +1516,7 @@ function EmployeeDirectory(p: { onEmployeesChanged: () => Promise<void>; loadDet
   useEffect(() => { setProfileTarget(undefined) }, [scope])
   const openProfile = (employee: Employee, kind: EmployeeContactTarget) => {
     setProfileTarget({ id: employee.id, clientId: employee.clientId, scope, kind })
-    if (kind === 'details') void p.loadDetailsReferences()
+    if (kind === 'details' || kind === 'salary') void p.loadDetailsReferences()
   }
   const [unassignedOnly, setUnassignedOnly] = useSessionPreference('employees.ui:' + scope + ':withoutSalaryTemplate', false)
   const directoryRows = useMemo(() => unassignedOnly ? p.employees.filter(row => !currentSalaryTemplateId(row)) : p.employees, [p.employees, unassignedOnly])
@@ -1662,6 +1667,7 @@ function EmployeeDirectory(p: { onEmployeesChanged: () => Promise<void>; loadDet
           filters={['location', 'department', 'designation', 'employmentType', 'skillCategory'].map(key => ({ key, label: ({ location: 'Work location', department: 'Department', designation: 'Designation', employmentType: 'Employee type', skillCategory: 'Employee category' } as Record<string, string>)[key], value: (row: Employee) => workforceValue(row, key as typeof workforceFields[number], p.locations) }))}
           actionsWidth={canManagePasswords ? (wideScreen ? 400 : 190) : canManage ? 300 : 190} actions={row => <span className="row-actions">
             <Button size="small" icon={<IdcardOutlined aria-hidden />} aria-label={`All Details for ${row.employeeCode}`} onClick={() => openProfile(row, 'details')}>All Details</Button>
+            <Button size="small" icon={<WalletOutlined aria-hidden />} aria-label={`Salary Profile for ${row.employeeCode}`} onClick={() => openProfile(row, 'salary')}>Salary Profile</Button>
             <Button size="small" onClick={() => p.onEdit(row)}>{canManage ? 'Edit' : 'View'}</Button>
             {canChangePassword(row) && <Button size="small" aria-label={`Change password for ${row.employeeCode}`} onClick={() => openProfile(row, 'password')}>Change password</Button>}
             {canManage && <>{!row.lastWorkingDate && <Button size="small" onClick={() => changeActiveStatus(row)}>{row.isActive ? 'Set inactive' : 'Set active'}</Button>}{row.isActive && !row.lastWorkingDate && <Button size="small" onClick={() => p.onResign(row)}>Resign</Button>}<Button size="small" danger onClick={() => p.onDelete(row)}>Delete</Button></>}</span>} />
@@ -1678,6 +1684,12 @@ function EmployeeDirectory(p: { onEmployeesChanged: () => Promise<void>; loadDet
         void p.onEmployeesChanged()
       }} />}
     {completion.dialogs}
+    {profileEmployee && profileTarget?.kind === 'salary' && <SalaryProfileDrawer key={`${scope}:${profileEmployee.clientId}:${profileEmployee.id}`}
+      employee={profileEmployee} templates={p.templates} components={p.components}
+      canPreview={canPreviewBasicPay(session?.user)} onClose={() => setProfileTarget(undefined)}
+      renderNew={canManage ? (history, onBack, onSaved) => <SalaryProfileEditor employee={profileEmployee}
+        templates={templatesForClient(p.templates, profileEmployee.clientId)} components={p.components}
+        history={history} onBack={onBack} backLabel="Cancel" onSaved={onSaved} /> : undefined} />}
     {profileEmployee && profileTarget?.kind === 'password' && canChangePassword(profileEmployee) && <DirectoryPasswordDialog
       key={`${scope}:${profileEmployee.clientId}:${profileEmployee.id}`} kind="employee" clientId={profileEmployee.clientId} targetId={profileEmployee.id}
       displayName={`${employeeName(profileEmployee)} · ${profileEmployee.employeeCode}`} onClose={() => setProfileTarget(undefined)} />}
@@ -1725,9 +1737,14 @@ function BasicPayAmountInput({ label, value, units = 1, onChange }: { label: str
     }} />
 }
 
-function SalaryProfileEditor({ row, employee, templates, components, history, onBack, onSaved }: {
+function canPreviewBasicPay(user: NonNullable<ReturnType<typeof useAuthSession>>['user'] | undefined) {
+  return !!user?.isActive && !user.mustChangePassword && (user.permissions.some(permission => ['employees.manage', 'payroll.run', 'settings.manage'].includes(permission))
+    || (user.clientId ?? 0) > 0 && user.permissions.includes('client.settings.manage'))
+}
+
+function SalaryProfileEditor({ row, employee, templates, components, history, onBack, onSaved, backLabel = 'Back to Basic Pay' }: {
   row?: EmployeeInfotypeRecord; employee: Employee; templates: Structure[]; components: Component[]
-  history: EmployeeInfotypeRecord[]; onBack: () => void; onSaved: () => void
+  history: EmployeeInfotypeRecord[]; onBack: () => void; onSaved: () => void; backLabel?: string
 }) {
   const data = safeJsonObject<Record<string, unknown>>(row?.dataJson ?? '{}', {})
   const [from, setFrom] = useState(row?.effectiveFrom.slice(0, 10) ?? '')
@@ -1790,7 +1807,7 @@ function SalaryProfileEditor({ row, employee, templates, components, history, on
     {to && to < from && <Alert type="warning" message="End date must be on or after the start date." />}
     {error && <Alert type="error" showIcon message={error} />}
     <div className="employee-salary-controls">
-      <Button disabled={saving} onClick={onBack}>Back to Basic Pay</Button>
+      <Button disabled={saving} onClick={onBack}>{backLabel}</Button>
       <Button type="primary" loading={saving} disabled={!from || !!to && to < from || !template || annual <= 0} onClick={() => void save()}>Save profile</Button>
     </div>
   </div>
@@ -1852,8 +1869,7 @@ function EmployeePanel(p: { onProfileSaved: () => void; dirty: boolean; saving: 
   const payableDaysText = splitDays != null ? String(splitDays) : payableDaysInput ?? String(payrollDays)
   const payableDays = Number(payableDaysText)
   const validDays = calendarDays !== null && /^(?:\d+(?:\.\d{1,2})?|\.\d{1,2})$/.test(payableDaysText) && payableDays <= payrollDays
-  const canPreviewPay = !!user?.isActive && !user.mustChangePassword && (user.permissions.some(permission => ['employees.manage', 'payroll.run', 'settings.manage'].includes(permission))
-    || (user.clientId ?? 0) > 0 && user.permissions.includes('client.settings.manage'))
+  const canPreviewPay = canPreviewBasicPay(user)
   const currentBasicPay = p.employeeInfotype === '0008' && !historicalPay
   const activePfCeiling = lastPreview?.inputs.find(input => input.name === 'PF_MONTHLY_CEILING')?.value
   const monthlyPfWage = lastPreview?.inputs.find(input => input.name === 'PF_MONTHLY_WAGE')?.value
@@ -1869,8 +1885,8 @@ function EmployeePanel(p: { onProfileSaved: () => void; dirty: boolean; saving: 
       .map(([id, value]) => [id, Number(value.replaceAll(',', '').trim())]))
     return { clientId: p.employee.clientId, employeeId: p.employee.id > 0 ? p.employee.id : undefined, workLocationId: hasHardship && p.employee.workLocationId > 0 ? p.employee.workLocationId : undefined, template: assignedTemplate, components: p.salaryComponents, payPeriod, payrollDays: fallbackPayrollDays, payableDays: payableDaysInput === undefined ? null : Number(payableDaysInput),
       annualCtc: p.employee.annualCtc, skillCategory: p.employee.personalDetails.skillCategory, amountOverrides,
-      pfApplicable: p.employee.pfApplicabilityChange?.applicable, deductionChanges: p.employee.statutoryDeductionChanges }
-  }, [currentBasicPay, canPreviewPay, hasHardship, calendarDays, p.employee.id, p.employee.clientId, p.employee.workLocationId, p.employee.annualCtc, p.employee.personalDetails.skillCategory, p.employee.pfApplicabilityChange, p.employee.statutoryDeductionChanges, assignedTemplate, p.salaryOverrides, p.salaryComponents, payPeriod, fallbackPayrollDays, payableDaysInput])
+      pfApplicable: p.employee.pfApplicabilityChange?.applicable, pfCappingChange: p.employee.pfCappingChange, deductionChanges: p.employee.statutoryDeductionChanges }
+  }, [currentBasicPay, canPreviewPay, hasHardship, calendarDays, p.employee.id, p.employee.clientId, p.employee.workLocationId, p.employee.annualCtc, p.employee.personalDetails.skillCategory, p.employee.pfApplicabilityChange, p.employee.pfCappingChange, p.employee.statutoryDeductionChanges, assignedTemplate, p.salaryOverrides, p.salaryComponents, payPeriod, fallbackPayrollDays, payableDaysInput])
   useEffect(() => {
     if (!nativeRequest) return
     const controller = new AbortController()
@@ -1959,7 +1975,12 @@ function EmployeePanel(p: { onProfileSaved: () => void; dirty: boolean; saving: 
         : <SalaryProfileEditor key={historicalPayId} row={profileRecord} employee={p.employee} templates={salaryTemplates} components={p.salaryComponents}
             history={p.infotypes} onBack={returnToCurrentPay} onSaved={() => { returnToCurrentPay(); setNativePreview(undefined); setRevisionRefresh(v => v + 1); p.onProfileSaved() }} />
       : <div className="employee-salary-panel" tabIndex={-1} ref={currentPayPanel}>
-      {p.employee.id > 0 && <div><Button disabled={p.saving} onClick={() => setHistoricalPayId(0)}>+ Add salary profile</Button></div>}
+      {(p.employee.id > 0 || hasPf) && <div className="employee-pay-actions">
+        {p.employee.id > 0 && <Button disabled={p.saving} onClick={() => setHistoricalPayId(0)}>+ Add salary profile</Button>}
+        {hasPf && assignedTemplate && <EmployeePfCapping personalJson={p.employee.personalJson}
+          templateCap={templatePfCapping(assignedTemplate, p.salaryComponents)} change={p.employee.pfCappingChange}
+          disabled={p.saving || pfOff} onChange={pfCappingChange => p.setEmployee({ ...p.employee, pfCappingChange })} />}
+      </div>}
       {!assignedTemplate && <Alert showIcon type="warning" message={unavailableAssignment ? `Assigned salary template #${salaryAssignment} is unavailable for this client` : 'Salary template not assigned'} description={unavailableAssignment ? 'Existing salary data is retained. Choose a template available for this client, or select No template assigned to clear the link.' : salaryTemplates.length ? 'Existing Basic Pay and Annual CTC are retained. Select a salary template when you are ready to bind it.' : 'Existing Basic Pay and Annual CTC are retained. Create a salary template for this client, then select it here.'} />}
       <div className={initialCtc ? "employee-salary-controls has-initial-ctc" : "employee-salary-controls"}><F l="Salary template"><Select className="app-search-select" aria-label="Salary template" aria-invalid={unavailableAssignment} showSearch optionFilterProp="label" value={salaryAssignment && salaryAssignment !== '0' ? salaryAssignment : ''} onChange={p.applyStructure} options={[{ value: '', label: 'No template assigned' }, ...(unavailableAssignment ? [{ value: salaryAssignment, label: `Unavailable assigned template (#${salaryAssignment})`, disabled: true }] : []), ...salaryTemplates.map(item => ({ value: String(item.id), label: item.name }))]} /></F>
         <F l="Annual CTC"><EmployeeCtcInput label="Annual CTC" annualCtc={p.employee.annualCtc} onChange={p.applyCtc} disabled={p.saving} /></F>

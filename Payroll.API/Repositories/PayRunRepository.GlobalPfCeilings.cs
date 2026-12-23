@@ -98,15 +98,16 @@ public partial class PayRunRepository
     private static decimal? TemplatePfCeiling(bool? enabled, decimal? formulaCap, decimal? policyCap) =>
         enabled switch { false => null, true => formulaCap ?? policyCap, null => formulaCap };
 
-    private static string? PfCappingStatus(List<PayrollComponent> components, IEnumerable<SalaryStructureSetup> structures)
+    private static string? PfCappingStatus(List<PayrollComponent> components, IEnumerable<SalaryStructureSetup> structures, string? personalJson)
     {
+        var employeeCap = EmployeePfCoverage.Capping(personalJson);
         var states = new HashSet<bool>();
         foreach (var structure in structures)
         foreach (var line in structure.Lines)
         {
             var component = components.FirstOrDefault(c => c.Id == line.ComponentId && c.Active);
             if (component?.StatutoryType is not ("PF Employee" or "PF Employer")) continue;
-            states.Add(structure.PfCappingEnabled ?? (ParsePfFormula(ComponentFormula(line, component))?.Cap is not null));
+            states.Add(employeeCap ?? structure.PfCappingEnabled ?? (ParsePfFormula(ComponentFormula(line, component))?.Cap is not null));
         }
         return states.Count switch { 0 => null, 1 => states.Single() ? "ON" : "OFF", _ => "Mixed" };
     }
@@ -143,6 +144,7 @@ public partial class PayRunRepository
             Contributions = mappings.Select(mapping => new PfContributionRule
             {
                 ComponentId = mapping.Component.Id, ComponentCode = mapping.Component.Code, StatutoryType = mapping.Component.StatutoryType,
+                GlobalWageCeiling = ceiling.MonthlyWageCeiling,
                 RatePercent = mapping.Rate, MonthlyWageCeiling = TemplatePfCeiling(structure.PfCappingEnabled, mapping.Cap, ceiling.MonthlyWageCeiling), RoundToDigits = mapping.Digits
             }).ToList()
         }).ToList();

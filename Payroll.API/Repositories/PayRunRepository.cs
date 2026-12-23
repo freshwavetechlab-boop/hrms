@@ -1318,7 +1318,7 @@ AND NOT EXISTS (
                             && component.Active && component.Code == code
                             && ReviewedPeriodProfessionalTax.CanReviewSourceZero(component.Category, component.StatutoryType)) != 1)
                         throw new InvalidOperationException("A reviewed source-zero PF/ESIC component is missing, duplicated or changed in the effective template.");
-            employee.PfPolicyPeriod = BindRuntimePfMappings(setup.Components, structure, employee.PfPolicyPeriod);
+            employee.PfPolicyPeriod = BindRuntimePfMappings(setup.Components, structure, employee.PfPolicyPeriod, employee.PersonalJson);
             var birthday = BirthdayEligibility(employee.PayrollDateOfBirth, payPeriod);
             var overrides = new Dictionary<string, decimal>();
             // Legacy employee salary maps contain calculated values as well as overrides. Compare sequential full-month values, not earned-period values.
@@ -1406,7 +1406,7 @@ AND NOT EXISTS (
         return rows;
     }
 
-    private static PfPolicyPeriod? BindRuntimePfMappings(List<PayrollComponent> components, SalaryStructureSetup structure, PfPolicyPeriod? period)
+    private static PfPolicyPeriod? BindRuntimePfMappings(List<PayrollComponent> components, SalaryStructureSetup structure, PfPolicyPeriod? period, string? personalJson)
     {
         if (period is null) return null;
         foreach (var version in period.Versions)
@@ -1432,16 +1432,18 @@ AND NOT EXISTS (
             }
         }
 
-        // Global versions already carry the template caps. For client policies
-        // use a calculation-local copy so a preview cannot change a saved rule.
-        if (period.Versions.All(version => version.ClientId == 0)) return period;
+        // Never mutate a policy shared by other employees or revision previews.
+        var employeeCap = EmployeePfCoverage.Capping(personalJson);
+        if (employeeCap is null && period.Versions.All(version => version.ClientId == 0)) return period;
+        var enabled = employeeCap ?? structure.PfCappingEnabled;
         PfContributionRule BindCap(PfContributionRule rule)
         {
+            if (rule.StatutoryType is not ("PF Employee" or "PF Employer")) return rule;
             var line = structure.Lines.First(l => l.ComponentId == rule.ComponentId);
             var component = components.First(c => c.Id == rule.ComponentId);
             return ParsePfFormula(ComponentFormula(line, component)) is { } parsed
-                ? rule with { MonthlyWageCeiling = TemplatePfCeiling(structure.PfCappingEnabled, parsed.Cap, rule.MonthlyWageCeiling), RoundToDigits = parsed.Digits }
-                : structure.PfCappingEnabled == false ? rule with { MonthlyWageCeiling = null } : rule;
+                ? rule with { MonthlyWageCeiling = TemplatePfCeiling(enabled, parsed.Cap, rule.GlobalWageCeiling ?? rule.MonthlyWageCeiling), RoundToDigits = parsed.Digits }
+                : enabled == false ? rule with { MonthlyWageCeiling = null } : rule;
         }
         return period with { Versions = period.Versions.Select(version => version with
         {

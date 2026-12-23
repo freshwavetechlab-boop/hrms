@@ -237,22 +237,45 @@ public class PfPolicyCalculatorTests
         Assert.All(policy.Contributions, rule => Assert.Equal(15000m, rule.MonthlyWageCeiling));
     }
 
+    [Fact]
+    public void BasicPayCappingCanBeOverriddenAndClearedIndependentlyOfPfInclusion()
+    {
+        var employee = new Employee { PersonalJson = """{"pfCappingEnabled":true}""" };
+        PayrollDataTableStore.SetEmployeeStatutoryCoverage(employee, "{}", null);
+        Assert.Null(EmployeePfCoverage.Capping(employee.PersonalJson));
+        PayrollDataTableStore.SetEmployeeStatutoryCoverage(employee, employee.PersonalJson, false, capping: new(false));
+        Assert.False(EmployeePfCoverage.Capping(employee.PersonalJson));
+        Assert.True(EmployeePfCoverage.IsExcluded(employee.PersonalJson));
+        var otherSave = new Employee();
+        PayrollDataTableStore.SetEmployeeStatutoryCoverage(otherSave, employee.PersonalJson, true);
+        Assert.False(EmployeePfCoverage.Capping(otherSave.PersonalJson));
+        PayrollDataTableStore.SetEmployeeStatutoryCoverage(otherSave, otherSave.PersonalJson, null, capping: new(true));
+        Assert.True(EmployeePfCoverage.Capping(otherSave.PersonalJson));
+        PayrollDataTableStore.SetEmployeeStatutoryCoverage(otherSave, otherSave.PersonalJson, null, capping: new(null));
+        Assert.Null(EmployeePfCoverage.Capping(otherSave.PersonalJson));
+        Assert.False(EmployeePfCoverage.IsExcluded(otherSave.PersonalJson));
+    }
+
     [Theory]
+    [InlineData(false, "BASIC*12%", "BASIC*13%", 3000, 3250, "ON", true)]
+    [InlineData(true, "BASIC*12%", "BASIC*13%", 4800, 5200, "OFF", false)]
+    [InlineData(true, "MIN(BASIC,25000)*12%", "IF(BASIC>25000,25000,BASIC)*13%", 4800, 5200, "OFF", false)]
     [InlineData(null, "BASIC*12%", "BASIC*13%", 4800, 5200, "OFF")]
     [InlineData(null, "MIN(BASIC,25000)*12%", "IF(BASIC>25000,25000,BASIC)*13%", 3000, 3250, "ON")]
     [InlineData(true, "BASIC*12%", "BASIC*13%", 3000, 3250, "ON")]
     [InlineData(false, "MIN(BASIC,25000)*12%", "IF(BASIC>25000,25000,BASIC)*13%", 4800, 5200, "OFF")]
     [InlineData(true, "MIN(BASIC,15000)*12%", "MIN(BASIC,25000)*13%", 1800, 3250, "ON")]
     public void TemplateSwitchPreservesFormulaTextAcrossPayrollRevisionAndPreview(bool? enabled, string employee,
-        string employer, int deduction, int benefit, string status)
+        string employer, int deduction, int benefit, string status, bool? employeeCap = null)
     {
+        var personalJson = JsonSerializer.Serialize(new { pfCappingEnabled = employeeCap });
         var policy = Version(1, Start, 25000m, employer: true);
         var period = new PfPolicyPeriod(Start, End, [policy], []);
         foreach (var published in new[] { false, true })
         {
             var row = Build(30, published ? period : null, basic: 40000,
                 globalCeilings: published ? null : [new("g", 1, Start, 25000)],
-                employeeFormula: employee, employerFormula: employer, pfCappingEnabled: enabled, checkRevision: true);
+                employeeFormula: employee, employerFormula: employer, pfCappingEnabled: enabled, checkRevision: true, personalJson: personalJson);
             using var json = JsonDocument.Parse(row.DetailsJson);
             var lines = json.RootElement.EnumerateArray().ToDictionary(line => line.GetProperty("Id").GetString()!);
             Assert.Equal(deduction, lines["PF"].GetProperty("amount").GetDecimal());
@@ -275,7 +298,7 @@ public class PfPolicyCalculatorTests
             } } }
         });
         PayRunRepository.UseEffectiveBasicPayTemplate(request, setup);
-        var result = PayRunRepository.SimulateTemplate(request, pfPeriod: period);
+        var result = PayRunRepository.SimulateTemplate(request, pfPeriod: period, personalJson: personalJson);
         Assert.True(result.Complete, string.Join(", ", result.Issues));
         Assert.Equal(status, result.PfCappingStatus);
         Assert.Equal(deduction, result.Deductions);

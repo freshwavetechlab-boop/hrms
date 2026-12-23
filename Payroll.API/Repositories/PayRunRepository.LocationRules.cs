@@ -325,7 +325,7 @@ public partial class PayRunRepository
         }
         request.LocationOperandTokens = await LocationSalaryRulesRepository.ReadDeclaredOperandsAsync(db, tx, request.ClientId,
             request.Snapshot?.Components.Select(c=>new PayrollCatalogueComponent(c.Id,c.Code,c.Code,c.Active)).ToArray() ?? []);
-        var split = basicPayEmployeeId is int splitId
+        var split = !request.PreviewSingleProfile && basicPayEmployeeId is int splitId
             ? (await ManualLocationAttendance.ReadAsync(db, tx, request.ClientId, request.PayPeriod)).MonthlySplits.GetValueOrDefault(splitId) : null;
         if (split is not null) request.LocationInputs = split.Inputs();
         var selectedLocations = request.LocationInputs?.Select(row => row.WorkLocationId).ToArray() ?? (request.WorkLocationId is > 0 ? [request.WorkLocationId.Value] : []);
@@ -443,7 +443,7 @@ public partial class PayRunRepository
                 var statutory = ReadPayrollSetup(splitSetupJson);
                 setup = setup with { ProfessionalTax = statutory.ProfessionalTax, Lwf = statutory.Lwf };
             }
-            result.PfCappingStatus = ProfileCappingStatus(setup, request.SalaryProfiles, structure);
+            result.PfCappingStatus = ProfileCappingStatus(setup, request.SalaryProfiles, structure, personalJson);
             CalculateConfiguredSalary(employee, setup, request.PayPeriod, divisor!.Value,
                 request.PresentDays, request.PayableDays!.Value, result.Lines);
             AddHardshipPreviewIssue(result);

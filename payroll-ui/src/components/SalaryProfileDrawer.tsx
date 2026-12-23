@@ -1,0 +1,202 @@
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Alert, Button, Drawer, Empty, Skeleton } from 'antd'
+import { CalendarOutlined, CheckCircleFilled, ClockCircleOutlined, HistoryOutlined, PlusOutlined, WalletOutlined } from '@ant-design/icons'
+import { getEmployeeInfotypesResult, saveEmployeePfCapping } from '../services/settingsService'
+import { simulateBasicPay, type SimulationResult } from '../services/payrollCalculationService'
+import { notifyEmployeeMasterSaved } from '../services/employeeMasterChanges'
+import { EmployeePfCapping, readEmployeePfApplicability } from './EmployeePfApplicability'
+import { safeJsonObject } from '../shared/json'
+import type { Component, Employee, EmployeeInfotypeRecord, Structure } from '../types/payroll'
+import { resolveEmployeeCtc } from '../utils/employeeCtc'
+import { calendarDaysForSimulation } from '../utils/employeePresentSimulation'
+import { employeeSalaryInputFields } from '../utils/employeeSalaryImport'
+import { currentSalaryTemplateId } from '../utils/employeeSalaryTemplate'
+import { templatePfCapping } from '../utils/salaryTemplateInput'
+import { scopeSalaryTemplates } from '../utils/salaryTemplateContext'
+import './SalaryProfileDrawer.css'
+
+const currency = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 0, maximumFractionDigits: 2 })
+const date = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
+const day = (value: string) => date.format(new Date(value.slice(0, 10) + 'T00:00:00Z'))
+
+type CardProps = {
+  row: EmployeeInfotypeRecord; employee: Employee; templates: Structure[]; components: Component[]
+  canPreview: boolean; canManage: boolean
+}
+
+export function profileBreakdown({ row, employee, templates, components }: Omit<CardProps, 'canPreview' | 'canManage'>) {
+  const data = safeJsonObject<Record<string, unknown>>(row.dataJson, {})
+  const savedId = String(data.SalaryStructureId ?? data.salaryStructureId ?? '').split(':')[0].trim()
+  const active = row.status === 'Active'
+  const id = active && (!savedId || savedId === '0') ? currentSalaryTemplateId(employee) : savedId
+  const template = templates.find(item => String(item.id) === id)
+  const name = String(data.SalaryTemplateName ?? data.salaryTemplateName ?? '').trim() || template?.name
+    || (id && id !== '0' ? `Template #${id}` : 'No saved template')
+  const saved = data.AnnualCtc ?? data.annualCtc
+  const annual = saved != null && saved !== '' ? Number(saved) : NaN
+  const monthly = Number(resolveEmployeeCtc(String(annual), '').monthly || annual / 12)
+  const raw = data.SalaryComponents ?? data.salaryComponents ?? (active ? employee.salaryComponents : null)
+  const amounts = typeof raw === 'string' ? safeJsonObject(raw, {}) : raw
+  const byId = new Map(components.map(c => [String(c.id), c]))
+  const byCode = new Map(components.map(c => [c.code.toUpperCase(), c]))
+  const values = new Map<string, number>()
+  const ids = new Set(template?.lines.map(line => String(line.componentId)))
+  for (const [key, value] of Object.entries(amounts && typeof amounts === 'object' ? amounts : {})) {
+    if (value == null || String(value).trim() === '' || !Number.isFinite(Number(value))) continue
+    const componentId = String((byId.get(key) ?? byCode.get(key.toUpperCase()))?.id ?? key)
+    if (componentId === key || !values.has(componentId)) values.set(componentId, Number(value))
+    ids.add(componentId)
+  }
+  const inputs: Record<string, number> = {}
+  for (const field of template ? employeeSalaryInputFields(template, components) : []) {
+    const key = field.code.split(':')[1]
+    if (values.has(key)) inputs[key] = values.get(key)!
+  }
+  const items = [...ids].map(key => ({ key, component: byId.get(key), amount: values.get(key) }))
+  const hasPf = template?.lines.some(line => {
+    const component = byId.get(String(line.componentId))
+    return component?.active && (component.statutoryType === 'PF Employee' || component.statutoryType === 'PF Employer')
+  })
+  const month = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Kolkata' }).slice(0, 7)
+  const payPeriod = active ? month : (row.status === 'Scheduled' ? row.effectiveFrom : row.effectiveTo || row.effectiveFrom).slice(0, 7)
+  return { template, active, name, annual, monthly, items, inputs, hasPf, payPeriod }
+}
+
+function ProfileCard(props: CardProps) {
+  const { row, employee, templates, components, canPreview, canManage } = props
+  const profile = useMemo(() => profileBreakdown({ row, employee, templates, components }), [row, employee, templates, components])
+  const { template, active, name, annual, monthly, items, inputs, hasPf, payPeriod } = profile
+  const [expanded, setExpanded] = useState(active)
+  const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState('')
+  const [preview, setPreview] = useState<{ profile: typeof profile; result?: SimulationResult; error?: string }>()
+  const showPreview = canPreview && template?.active && Number.isFinite(annual) && row.actionType !== 'Closed Excel Salary'
+  useEffect(() => {
+    if (!expanded || !showPreview || !template) return
+    const controller = new AbortController()
+    void simulateBasicPay({
+      clientId: employee.clientId, employeeId: employee.id, template, components, annualCtc: annual,
+      payPeriod, payrollDays: calendarDaysForSimulation(payPeriod)!, payableDays: null, singleProfile: true,
+      skillCategory: employee.personalDetails?.skillCategory, amountOverrides: inputs,
+      workLocationId: employee.workLocationId || undefined,
+    }, controller.signal).then(response => {
+      if (controller.signal.aborted) return
+      const result = response.data
+      if (response.ok && result?.complete) setPreview({ profile, result })
+      else setPreview({ profile, error: response.error || result?.issues.find(issue => issue.severity === 'Error')?.message || 'Preview unavailable.' })
+    }).catch(() => { if (!controller.signal.aborted) setPreview({ profile, error: 'Preview unavailable.' }) })
+    return () => controller.abort()
+  }, [expanded, showPreview, profile, template, employee, components, annual, payPeriod, inputs])
+  const current = preview?.profile === profile ? preview : undefined
+  const lines = new Map(current?.result?.lines.map(line => [line.componentId || line.code, line]))
+  const displayed = items.map(item => ({ ...item, line: lines.get(item.key) }))
+  // Dated templates and statutory outputs may include rows outside the current designer.
+  for (const [key, line] of lines) {
+    if (!displayed.some(item => item.key === key || !line.componentId && item.component?.code === line.code))
+      displayed.push({ key, line, component: undefined, amount: undefined })
+  }
+  const updateCap = async (enabled: boolean | null) => {
+    if (!canManage || saving || !active) return
+    setSaving(true)
+    setSaveError('')
+    try {
+      const response = await saveEmployeePfCapping(employee.id, employee.clientId, enabled)
+      if (!response.ok || response.data?.id !== employee.id) { setSaveError(response.error || 'PF capping could not be saved.'); return }
+      notifyEmployeeMasterSaved(employee.clientId, { pfApplicabilityChanged: true })
+    } catch { setSaveError('PF capping could not be saved.') }
+    finally { setSaving(false) }
+  }
+  return <article className="salary-period" data-status={row.status}>
+    <div className="salary-period-tags">
+      <span>{active ? <CheckCircleFilled /> : row.status === 'Scheduled' ? <ClockCircleOutlined /> : <HistoryOutlined />}{row.status}</span>
+      <span>{name}</span>
+    </div>
+    <div className="salary-period-dates"><CalendarOutlined />
+      {row.effectiveTo ? `${day(row.effectiveFrom)} – ${day(row.effectiveTo)}` : `From ${day(row.effectiveFrom)}`}
+    </div>
+    <dl>
+      <div><dt>Monthly CTC</dt><dd>{Number.isFinite(monthly) ? currency.format(monthly) : '—'}</dd></div>
+      <div><dt>Annual CTC</dt><dd>{Number.isFinite(annual) ? currency.format(annual) : '—'}</dd></div>
+    </dl>
+    {row.changeReason && <p>{row.changeReason}</p>}
+    {active && hasPf && template && <EmployeePfCapping personalJson={employee.personalJson}
+      templateCap={templatePfCapping(template, components)}
+      disabled={!canManage || saving || !readEmployeePfApplicability(employee.personalJson).saved}
+      onChange={change => { if (change) void updateCap(change.enabled) }} />}
+    {saveError && <Alert type="error" message={saveError} />}
+    {displayed.length ? <details className="salary-profile-breakdown" open={expanded} onToggle={event => setExpanded(event.currentTarget.open)}>
+      <summary>Salary components <span>{displayed.length}</span></summary>
+      <div className="salary-profile-lines">
+        <div className="salary-profile-caption">{current?.result ? `Monthly preview · ${payPeriod}` : showPreview && !current ? 'Calculating…' : 'Saved amounts'}</div>
+        {current?.error && <div className="salary-profile-notice">{current.error}</div>}
+        {displayed.map(({ key, component, amount, line }) => {
+          const category = line?.category || component?.category
+          const value = line?.dailyRate ?? line?.monthly ?? amount
+          return <div className="salary-profile-line" key={key}>
+            <div><strong>{component?.name || line?.name || key}</strong>
+              <small>{component?.code || line?.code}{category && <span data-category={category}>{category}</span>}</small></div>
+            <b>{value != null ? currency.format(value) : '—'}{(line?.dailyRate != null || component?.calculationType === 'Daily Rate') && ' / day'}</b>
+          </div>
+        })}
+      </div>
+    </details> : <p>No saved salary components.</p>}
+  </article>
+}
+
+export default function SalaryProfileDrawer({ employee, templates, components, canPreview, renderNew, onClose }: {
+  employee: Employee; templates: Structure[]; components: Component[]; canPreview: boolean; onClose: () => void
+  renderNew?: (history: EmployeeInfotypeRecord[], onBack: () => void, onSaved: () => void) => ReactNode
+}) {
+  const { id, clientId } = employee
+  const [rows, setRows] = useState<EmployeeInfotypeRecord[]>()
+  const [error, setError] = useState('')
+  const [retry, setRetry] = useState(0)
+  const [creating, setCreating] = useState(false)
+  useEffect(() => {
+    const abort = new AbortController()
+    void getEmployeeInfotypesResult(id, false, { signal: abort.signal, loader: false, toast: false }).then(result => {
+      if (abort.signal.aborted) return
+      if (!result.ok) { setError(result.error || 'Salary profiles could not be loaded.'); return }
+      // The Basic Pay API resolves which dated record owns the current salary.
+      setRows(result.data.filter(row => row.employeeId === id && row.clientId === clientId && row.infotypeCode === '0008'
+        && row.actionType !== 'Salary Template Revision' && row.effectiveFrom
+        && (!row.effectiveTo || row.effectiveTo.slice(0, 10) >= row.effectiveFrom.slice(0, 10)))
+        .sort((a, b) => b.effectiveFrom.localeCompare(a.effectiveFrom) || b.id - a.id))
+    })
+    return () => abort.abort()
+  }, [id, clientId, retry])
+
+  const scoped = useMemo(() => scopeSalaryTemplates(templates, clientId), [templates, clientId])
+  const current = rows?.filter(row => row.status === 'Active')
+  const upcoming = rows?.filter(row => row.status === 'Scheduled').reverse()
+  const history = rows?.filter(row => row.status !== 'Active' && row.status !== 'Scheduled')
+  const card = (row: EmployeeInfotypeRecord) => <ProfileCard key={row.id} row={row} employee={employee}
+    templates={scoped} components={components} canManage={!!renderNew} canPreview={canPreview} />
+  const saved = () => {
+    setCreating(false)
+    setRows(undefined)
+    setRetry(n => n + 1)
+    notifyEmployeeMasterSaved(clientId, { payrollEligibilityChanged: true, salaryTemplateRevisionChanged: true })
+  }
+
+  return <Drawer open placement="right" width="min(540px, 100vw)" className="salary-profile-drawer" onClose={onClose}
+    extra={renderNew && !creating && <Button type="primary" icon={<PlusOutlined />} disabled={!rows || !scoped.some(t => t.active)}
+      onClick={() => setCreating(true)}>Add salary profile</Button>}
+    title={<span className="salary-profile-title"><WalletOutlined />Salary Profile</span>}>
+    <header className="salary-profile-person">
+      <h2>{[employee.firstName, employee.lastName].filter(Boolean).join(' ') || employee.employeeCode}</h2>
+      <span>{[employee.employeeCode, employee.designation].filter(Boolean).join(' · ')}</span>
+    </header>
+    {error ? <Alert type="error" showIcon message={error} action={<Button size="small" onClick={() => { setError(''); setRetry(n => n + 1) }}>Retry</Button>} />
+      : !rows ? <Skeleton active paragraph={{ rows: 5 }} />
+      : creating && renderNew ? renderNew(rows, () => setCreating(false), saved)
+      : !rows.length ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No salary profiles saved." />
+      : <>
+        {current?.length ? current.map(card) : <p>No active salary profile.</p>}
+        {!!upcoming?.length && <section><h3>Scheduled <span>{upcoming.length}</span></h3>{upcoming.map(card)}</section>}
+        {!!history?.length && <section><h3>Salary history <span>{history.length}</span></h3>
+          <div className="salary-profile-timeline">{history.map(card)}</div>
+        </section>}
+      </>}
+  </Drawer>
+}

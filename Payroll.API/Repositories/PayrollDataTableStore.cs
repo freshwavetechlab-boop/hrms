@@ -465,11 +465,12 @@ WHERE base.HasCurrentPaymentRow=1 OR it9.EmployeeId IS NOT NULL";
         employee.PersonalJson = root.ToJsonString(JsonOptions);
     }
 
-    internal static void SetEmployeeStatutoryCoverage(Employee employee, string? savedPersonalJson, bool? pfChange, IReadOnlyDictionary<string, bool>? otherChanges = null)
+    internal static void SetEmployeeStatutoryCoverage(Employee employee, string? savedPersonalJson, bool? pfChange,
+        IReadOnlyDictionary<string, bool>? otherChanges = null, EmployeePfCappingChange? capping = null)
     {
         var root = ParseRoot(employee.PersonalJson);
         var saved = ParseRoot(savedPersonalJson);
-        EmployeePfCoverage.Copy(root, saved, pfChange);
+        EmployeePfCoverage.Copy(root, saved, pfChange, capping);
         EmployeeStatutorySelections.Copy(root, saved, otherChanges);
         employee.PersonalJson = root.ToJsonString(JsonOptions);
     }

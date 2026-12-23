@@ -828,9 +828,23 @@ WHERE PositionId=@PositionId AND Id<>@Id AND Status='Published'", posting, publi
         return await db.ExecuteAsync("UPDATE recruitment_job_postings SET Status='Closed',UpdatedAtUtc=UTC_TIMESTAMP() WHERE Id=@Id AND (@ClientId IS NULL OR ClientId=@ClientId)", new { Id = id, user.ClientId }) > 0;
     }
 
-    public async Task<(RecruitmentJobPosting? Row, string Error)> UpdateJobPostingAtsAsync(long id, UpdateRecruitmentJobPostingAtsRequest request, AuthUser user)
+    internal static string ValidatePublishedClosingTime(RecruitmentJobPosting posting, UpdateRecruitmentJobPostingSettings settings, DateTime utcNow)
     {
-        if (!request.EnableResumeParsing)
+        if (posting.Status != "Published") return "Only a published job can have its closing date updated here.";
+        if (posting.ClosesAtUtc != settings.ExpectedClosesAtUtc?.UtcDateTime)
+            return "The closing date changed. Reload the posting before saving changes.";
+        if (settings.ClosesAtUtc is not { } closing || closing.UtcDateTime <= utcNow)
+            return "Closing date must be in the future.";
+        if (posting.OpensAtUtc is { } opening && closing.UtcDateTime <= opening)
+            return "Closing date must be after the opening date.";
+        return "";
+    }
+
+    public async Task<(RecruitmentJobPosting? Row, string Error)> UpdateJobPostingSettingsAsync(long id, UpdateRecruitmentJobPostingSettings settings, AuthUser user)
+    {
+        var request = settings.Automation;
+        if (request is null && settings.ClosesAtUtc is null) return (null, "Choose a closing date.");
+        if (request is { EnableResumeParsing: false })
         {
             request.AutoRunAts = false;
             request.EnableAiParsing = false;
@@ -846,21 +860,37 @@ WHERE PositionId=@PositionId AND Id<>@Id AND Status='Published'", posting, publi
         await db.ExecuteScalarAsync<long>("SELECT Id FROM recruitment_open_positions WHERE Id=@Id FOR UPDATE", new { Id = target.PositionId }, tx);
         var before = (await db.QueryAsync<RecruitmentJobPosting>(@"SELECT * FROM recruitment_job_postings
 WHERE Id=@Id OR (@Published=TRUE AND ClientId=@ClientId AND PositionId=@PositionId AND Status='Published')
-ORDER BY Id FOR UPDATE", new { Id = id, Published = target.Status == "Published", target.ClientId, target.PositionId }, tx)).ToList();
+ORDER BY Id FOR UPDATE", new { Id = id, Published = request is not null && target.Status == "Published", target.ClientId, target.PositionId }, tx)).ToList();
         var lockedTarget = before.FirstOrDefault(row => row.Id == id);
         if (lockedTarget is null || lockedTarget.ClientId != target.ClientId || lockedTarget.PositionId != target.PositionId || lockedTarget.Status != target.Status)
             return (null, "Job posting changed while saving. Refresh and retry.");
-        await db.ExecuteAsync(@"UPDATE recruitment_job_postings
+        if (settings.ClosesAtUtc is { } closing)
+        {
+            var error = ValidatePublishedClosingTime(lockedTarget, settings, DateTime.UtcNow);
+            if (error.Length > 0) return (null, error);
+            // The closing time belongs to this URL, even when intake settings are shared.
+            await db.ExecuteAsync(@"UPDATE recruitment_job_postings SET ClosesAtUtc=@ClosesAtUtc,UpdatedAtUtc=UTC_TIMESTAMP()
+WHERE Id=@Id AND ClientId=@ClientId AND Status='Published'",
+                new { Id = id, target.ClientId, ClosesAtUtc = closing.UtcDateTime }, tx);
+            await db.ExecuteAsync(@"INSERT INTO recruitment_audit(EntityType,EntityId,Action,OldValueJson,NewValueJson,ChangedByUserId)
+VALUES('RecruitmentJobPosting',@Id,'Update closing date',@Before,@After,@UserId)",
+                new { Id = id, Before = JsonSerializer.Serialize(new { lockedTarget.ClosesAtUtc }),
+                    After = JsonSerializer.Serialize(new { ClosesAtUtc = closing.UtcDateTime }), UserId = user.Id }, tx);
+        }
+        if (request is not null)
+        {
+            await db.ExecuteAsync(@"UPDATE recruitment_job_postings
 SET AutoRunAts=@AutoRunAts,EnableResumeParsing=@EnableResumeParsing,EnableAiParsing=@EnableAiParsing,
 RequireEmailOtp=@RequireEmailOtp,UpdatedAtUtc=UTC_TIMESTAMP()
 WHERE Id IN @Ids AND ClientId=@ClientId", new { Ids = before.Select(row => row.Id).ToArray(), request.AutoRunAts, request.EnableResumeParsing, request.EnableAiParsing, request.RequireEmailOtp, target.ClientId }, tx);
-        await db.ExecuteAsync(@"INSERT INTO recruitment_audit(EntityType,EntityId,Action,OldValueJson,NewValueJson,ChangedByUserId)
+            await db.ExecuteAsync(@"INSERT INTO recruitment_audit(EntityType,EntityId,Action,OldValueJson,NewValueJson,ChangedByUserId)
 VALUES('RecruitmentJobPosting',@Id,'Update shared intake policy',@Before,@After,@UserId)",
-            new { Id = id, Before = JsonSerializer.Serialize(before.Select(row => new { row.Id, row.AutoRunAts, row.EnableResumeParsing, row.EnableAiParsing, row.RequireEmailOtp })),
-                After = JsonSerializer.Serialize(new { PostingIds = before.Select(row => row.Id), request.AutoRunAts, request.EnableResumeParsing, request.EnableAiParsing, request.RequireEmailOtp }), UserId = user.Id }, tx);
+                new { Id = id, Before = JsonSerializer.Serialize(before.Select(row => new { row.Id, row.AutoRunAts, row.EnableResumeParsing, row.EnableAiParsing, row.RequireEmailOtp })),
+                    After = JsonSerializer.Serialize(new { PostingIds = before.Select(row => row.Id), request.AutoRunAts, request.EnableResumeParsing, request.EnableAiParsing, request.RequireEmailOtp }), UserId = user.Id }, tx);
+        }
         await tx.CommitAsync();
         var result = await GetJobPostingAsync(db, id, user.ClientId);
-        if (result is not null) result.AtsCatchUpRequired = request.AutoRunAts && before.Any(row => !row.AutoRunAts);
+        if (result is not null) result.AtsCatchUpRequired = request?.AutoRunAts == true && before.Any(row => !row.AutoRunAts);
         return result is null ? (null, "Job posting was not found after saving. Refresh the jobs list.") : (result, "");
     }
 

@@ -18,8 +18,8 @@ import type { EmployeeMonthlyAttendance } from '../types/payroll'
 import type { ToastType } from './ToastProvider'
 import { parseImportPreviewSheets } from '../utils/importPreview'
 import { hasCalculatedMonthlyPresent, monthlyAttendanceRemarks, prepareMonthlyAttendanceImport, resolveMonthlyAttendancePresent, type MonthlyAttendanceReviewedRow } from '../utils/monthlyAttendanceImport'
-import { buildMonthlyAttendanceWorkbook, monthlyAttendanceCalendarDays } from '../utils/monthlyAttendanceWorkbook'
-import { attendanceCycleRange } from '../utils/attendanceCycle'
+import { monthlyAttendanceCalendarDays } from '../utils/monthlyAttendanceWorkbook'
+import { hasMonthlySplit, monthlyInputRules } from '../utils/monthlyAttendanceTemplate'
 import { assignedClients, isSelectedClientUser } from '../utils/clientAccess'
 import { downloadXlsx } from '../utils/xlsx'
 import { getWorkLocationsResult } from '../services/settingsService'
@@ -45,7 +45,6 @@ const validDays = (text: string, limit: number) => {
 
 const presentLabels = { calculated: 'Auto-calculated', attendance: 'From dated attendance', saved: 'From saved Present' }
 const categoryLabel = (row: EmployeeMonthlyAttendance) => row.skillCategory?.trim() || 'Unassigned'
-const hasMonthlySplit = (row: EmployeeMonthlyAttendance) => row.sourceType.trim().toLowerCase() === 'monthlysplit'
 
 export default function MonthlyAttendanceInputs(p: Props) {
   const session = useAuthSession()
@@ -91,33 +90,10 @@ export default function MonthlyAttendanceInputs(p: Props) {
   const scope = JSON.stringify([p.clientId, month, p.navigationLocationId, p.metadata.map(row => [row.employeeId, row.employeeTemplateId, row.rulesHash, row.lockedPayRunId, row.issue, row.nativePart])])
   const activeScope = useRef(scope); activeScope.current = scope
   const editScope = useRef(''); editScope.current = JSON.stringify(edits)
-  const metadata = (id: number) => p.metadata.find(row => row.employeeId === id)
-  const locationName = (row: EmployeeMonthlyAttendance) => p.metadata.find(item => item.employeeId === row.employeeId && item.workLocationId === row.workLocationId)?.workLocationName || ''
-  const protectedAttendanceReason = (row: EmployeeMonthlyAttendance) => {
-    const source = row.sourceType.trim().toLowerCase()
-    if (source === 'manuallocation' || metadata(row.employeeId)?.nativePart) return 'Edit dates in Location calendar'
-    if (source === 'excelpayableonly' || source === 'excelpayableoverride') return 'Attendance is backed by a reviewed source. Review the source attendance to change days.'
-    return ''
-  }
-  const useRecordedDivisor = (row: EmployeeMonthlyAttendance) => !!(hasMonthlySplit(row) || protectedAttendanceReason(row) || metadata(row.employeeId)?.lockedPayRunId)
-  const payrollDaysForRow = (row: EmployeeMonthlyAttendance) => {
-    if (row.payrollDaysOverride != null) return row.payrollDaysOverride
-    if (useRecordedDivisor(row) && row.workingDays > 0) return row.workingDays
-    const { payrollDays, attendanceCycleStartDay, attendanceCycleEndDay } = row
-    if (payrollDays != null && Number.isInteger(payrollDays) && payrollDays >= 1 && payrollDays <= 31) return payrollDays
-    if (attendanceCycleStartDay != null && attendanceCycleEndDay != null) {
-      const days = attendanceCycleRange(month, attendanceCycleStartDay, attendanceCycleEndDay)?.days
-      if (days != null && days >= 1 && days <= 31) return days
-    }
-    return calendarDays
-  }
+  const { metadata, locationName, payrollDaysForRow, readOnlyReason, dayReadOnlyReason, workbook } =
+    useMemo(() => monthlyInputRules(month, p.metadata), [month, p.metadata])
   const policyDaysForRow = (row: EmployeeMonthlyAttendance) => row.policyPayrollDays ?? payrollDaysForRow(row)
   const presentLimit = (row: EmployeeMonthlyAttendance) => row.attendanceCycleDays ?? payrollDaysForRow(row)
-  const readOnlyReason = (row: EmployeeMonthlyAttendance) => {
-    const meta = metadata(row.employeeId)
-    return !meta ? 'Employee is outside the selected attendance scope.' : meta.issue || (meta.lockedPayRunId ? 'Attendance is locked by saved payroll.' : protectedAttendanceReason(row))
-  }
-  const dayReadOnlyReason = (row: EmployeeMonthlyAttendance) => readOnlyReason(row) || (hasMonthlySplit(row) ? 'Use Split Location to edit these days.' : '')
   const dayLimitIssue = (row: EmployeeMonthlyAttendance) => {
     const payrollDays = payrollDaysForRow(row)
     if (payrollDays === undefined || readOnlyReason(row)) return ''
@@ -419,9 +395,7 @@ export default function MonthlyAttendanceInputs(p: Props) {
       if (activeScope.current !== requested) return
       if (!result.ok) throw Error(result.error || 'Work locations could not be read for the attendance template.')
       const locations = new Map(result.data.filter(location => location.clientId === p.clientId).map(location => [location.id, location]))
-      downloadXlsx(`monthly-attendance-${month}.xlsx`, buildMonthlyAttendanceWorkbook(matchingRows.map(row => ({ ...row,
-        payrollDays: payrollDaysForRow(row), useRecordedDivisor: useRecordedDivisor(row), workLocationName: locationName(row), workLocationState: locations.get(row.workLocationId)?.state || '',
-      })), month, includeExisting))
+      downloadXlsx(`monthly-attendance-${month}.xlsx`, workbook(matchingRows, locations, includeExisting))
     } finally { if (activeScope.current === requested) setDownloading(false) }
   }
   const dayCell = (row: EmployeeMonthlyAttendance, field: DayField) => {

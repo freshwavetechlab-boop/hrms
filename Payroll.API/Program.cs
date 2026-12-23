@@ -2834,11 +2834,16 @@ recruitmentOrchestration.MapPost("/job-postings/{id:long}/publish", async (Recru
     if (row is not null) row.PublicPortalBaseUrl = publicPortalUrls.ResolveBaseUrl(row.PublicPortalBaseUrl);
     return row is null ? Results.BadRequest(new { error }) : Results.Ok(row);
 });
-recruitmentOrchestration.MapPost("/job-postings/{id:long}/auto-run-ats", async (RecruitmentPipelineRepository repository, RecruitmentTalentRepository talent, PublicPortalUrlResolver publicPortalUrls, long id, UpdateRecruitmentJobPostingAtsRequest request, HttpContext context) =>
+recruitmentOrchestration.MapPost("/job-postings/{id:long}/auto-run-ats", (RecruitmentPipelineRepository repository, RecruitmentTalentRepository talent, PublicPortalUrlResolver publicPortalUrls, long id, UpdateRecruitmentJobPostingAtsRequest request, HttpContext context) =>
+    UpdateJobPostingSettingsAsync(repository, talent, publicPortalUrls, id, new(request), context));
+recruitmentOrchestration.MapPost("/job-postings/{id:long}/publishing", UpdateJobPostingSettingsAsync);
+
+static async Task<IResult> UpdateJobPostingSettingsAsync(RecruitmentPipelineRepository repository, RecruitmentTalentRepository talent,
+    PublicPortalUrlResolver publicPortalUrls, long id, UpdateRecruitmentJobPostingSettings request, HttpContext context)
 {
-    if (!RecruitmentPermissions.CanPublishJobs(CurrentUser(context))) return Results.StatusCode(403);
     var user = CurrentUser(context);
-    var (row, error) = await repository.UpdateJobPostingAtsAsync(id, request, user);
+    if (!RecruitmentPermissions.CanPublishJobs(user)) return Results.StatusCode(403);
+    var (row, error) = await repository.UpdateJobPostingSettingsAsync(id, request, user);
     if (row is null) return Results.BadRequest(new { error });
     if (row.AtsCatchUpRequired)
     {
@@ -2847,7 +2852,8 @@ recruitmentOrchestration.MapPost("/job-postings/{id:long}/auto-run-ats", async (
     }
     row.PublicPortalBaseUrl = publicPortalUrls.ResolveBaseUrl(row.PublicPortalBaseUrl);
     return Results.Ok(row);
-});
+}
+
 recruitmentOrchestration.MapPost("/job-postings/{id:long}/close", async (RecruitmentPipelineRepository repository, long id, HttpContext context) =>
     !RecruitmentPermissions.CanPublishJobs(CurrentUser(context)) ? Results.StatusCode(403) : await repository.CloseJobPostingAsync(id, CurrentUser(context)) ? Results.NoContent() : Results.NotFound());
 recruitmentOrchestration.MapDelete("/job-postings/{id:long}", async (RecruitmentPipelineRepository repository, long id, HttpContext context) =>
@@ -5190,7 +5196,7 @@ app.MapGet("/api/employees/manager-users", async (EmployeeRepository repository,
 .WithName("GetEmployeeManagerUsers")
 .WithOpenApi();
 
-app.MapPost("/api/employees", async (EmployeeRepository repository, Employee employee, HttpContext context, string? infotypeCode, string? changeReason, bool? employeeCodeOnly, string? expectedEmployeeCode) =>
+app.MapPost("/api/employees", async (EmployeeRepository repository, Employee employee, HttpContext context, string? infotypeCode, string? changeReason, bool? employeeCodeOnly, string? expectedEmployeeCode, bool? pfCappingOnly) =>
 {
     if (!HasPermission(context, "employees.manage")) return Results.StatusCode(StatusCodes.Status403Forbidden);
     if (!CanAccessClient(context, employee.ClientId)) return Results.StatusCode(StatusCodes.Status403Forbidden);
@@ -5206,14 +5212,14 @@ app.MapPost("/api/employees", async (EmployeeRepository repository, Employee emp
         catch (System.Data.DBConcurrencyException error) { return Results.Conflict(new { error = error.Message }); }
         catch (InvalidOperationException error) { return Results.BadRequest(new { error = error.Message }); }
     }
-    if (employee.ClientId == 0 || string.IsNullOrWhiteSpace(employee.EmployeeCode) || string.IsNullOrWhiteSpace(employee.FirstName))
+    if (employee.ClientId == 0 || (pfCappingOnly != true && (string.IsNullOrWhiteSpace(employee.EmployeeCode) || string.IsNullOrWhiteSpace(employee.FirstName))))
         return Results.BadRequest(new { error = "Client, employee code and first name are required." });
     employee.SalaryJson = string.IsNullOrWhiteSpace(employee.SalaryJson) ? "{}" : employee.SalaryJson;
     employee.PersonalJson = string.IsNullOrWhiteSpace(employee.PersonalJson) ? "{}" : employee.PersonalJson;
     employee.PaymentJson = string.IsNullOrWhiteSpace(employee.PaymentJson) ? "{}" : employee.PaymentJson;
     try
     {
-        return Results.Ok(await repository.SaveAsync(employee, CurrentUser(context).Email, infotypeCode, changeReason));
+        return Results.Ok(await repository.SaveAsync(employee, CurrentUser(context).Email, infotypeCode, changeReason, pfCappingOnly == true));
     }
     catch (InvalidOperationException exception) { return Results.BadRequest(new { error = exception.Message }); }
 })

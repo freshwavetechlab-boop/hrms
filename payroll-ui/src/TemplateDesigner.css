@@ -125,6 +125,9 @@
 @media(max-width:1180px){.salary-template-workbench{grid-template-columns:1fr}.salary-palette-list{grid-template-columns:repeat(auto-fit,minmax(220px,1fr));max-height:none}.salary-template-head{grid-template-columns:1fr 1fr}.salary-template-head button{width:100%}}
 @media(max-width:720px){.salary-template-head,.salary-template-preview,.formula-builder-grid,.formula-help-head,.formula-help-grid,.salary-player-summary{grid-template-columns:1fr}.salary-player-head{display:grid}.salary-player-days{grid-template-columns:1fr 1fr}.formula-builder-grid>:first-child{grid-column:auto}.formula-modal-backdrop{padding:10px;place-items:end stretch}.formula-modal{max-height:calc(100vh - 20px);padding:14px}.formula-help-grid button{grid-template-columns:1fr}.salary-tabs{grid-template-columns:1fr}.salary-canvas-head{display:grid}.salary-canvas-head>span{justify-self:start}.salary-line-grid{grid-template-columns:22px 150px 150px 240px 88px 96px 82px;min-width:854px}}
 .employee-salary-panel{display:grid;gap:12px}
+.employee-pay-actions,.employee-pf-capping{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.employee-pf-capping{margin-left:auto;border:1px solid #dedff5;border-radius:10px;padding:7px 12px;background:#f7f7ff;color:#30375a;font-weight:600;font-size:13px}
+.employee-pf-capping small{color:#62698a;font-weight:500}
 .employee-salary-controls{display:grid;grid-template-columns:minmax(0,1fr) repeat(2,minmax(105px,150px)) minmax(126px,145px) minmax(90px,110px);gap:12px;align-items:end}
 .employee-salary-controls>*{min-width:0}
 @media(min-width:901px){.employee-salary-controls.has-initial-ctc{grid-template-columns:minmax(140px,1fr) repeat(3,minmax(100px,135px)) minmax(126px,145px) minmax(90px,110px)}}

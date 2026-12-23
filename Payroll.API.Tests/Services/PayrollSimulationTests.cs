@@ -92,6 +92,41 @@ public class PayrollSimulationTests
         Assert.Equal(off ? 24000m : 19975m, result.Net);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EmployeeCappingUsesStatutoryTypesAcrossSitesWithoutChangingTheNextPreview(bool split)
+    {
+        var wages = Wage("40000") with { Priority = 1 };
+        var employee = Deduction("WAGES*12%") with { Id = "87", Code = "STAFF_SHARE", Priority = 2 };
+        var company = employee with { Id = "99", Code = "CO_SHARE", Category = "Benefit", StatutoryType = "PF Employer", Priority = 3 };
+        var version = new PfPolicyVersion { ClientId = 11, EffectiveFrom = new(2026, 11, 1), BaseComponentCode = "WAGES", CeilingBasis = "CalendarDays",
+            Contributions = [new() { ComponentId = "87", ComponentCode = "STAFF_SHARE", StatutoryType = "PF Employee", RatePercent = 12, MonthlyWageCeiling = 25000 },
+                new() { ComponentId = "99", ComponentCode = "CO_SHARE", StatutoryType = "PF Employer", RatePercent = 12, MonthlyWageCeiling = 25000 }] };
+        var period = new PfPolicyPeriod(new(2026, 11, 1), new(2026, 11, 30), [version], []);
+        var sites = new[] { 1, 2 }.ToDictionary(id => id, id => new WorkLocation { Id = id, ClientId = 11, Name = $"Site {id}", State = "Delhi" });
+        foreach (var (saved, expected, status) in new[] {
+            ("""{"pfCappingEnabled":false}""", 4800, "OFF"),
+            ("{}", 3000, "ON"),
+            ("""{"pfApplicable":false,"pfCappingEnabled":false}""", 0, "OFF") })
+        {
+            var request = Request(wages, employee, company);
+            request.Snapshot = request.Snapshot! with { PfCappingEnabled = true };
+            request.PayPeriod = "2026-11";
+            request.PresentDays = request.PayableDays = 30;
+            if (split) request.LocationInputs = [new(1, 10, 10), new(2, 20, 20)];
+            var result = split
+                ? PayRunRepository.SimulateManagedTemplate(request, new() { ClientId = 11 }, sites, period, personalJson: saved, splitSetupJson: "{}")
+                : PayRunRepository.SimulateTemplate(request, pfPeriod: period, personalJson: saved);
+            Assert.True(result.Complete, string.Join(" / ", result.Issues.Select(i => i.Message)));
+            Assert.Equal(status, result.PfCappingStatus);
+            Assert.Equal(expected, result.Deductions);
+            Assert.Equal(expected, result.Benefits);
+            Assert.Equal(40000m - expected, result.Net);
+            Assert.All(version.Contributions, rule => Assert.Equal(25000m, rule.MonthlyWageCeiling));
+        }
+    }
+
     [Fact]
     public void MonthlyPfReferenceUsesBothEffectivePoliciesWithoutChangingPaidDays()
     {

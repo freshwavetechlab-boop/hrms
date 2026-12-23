@@ -4,6 +4,7 @@ import { Alert, Button, Checkbox, Dropdown, Input, Segmented, Select, Switch } f
 import type { TableRowSelection } from 'antd/es/table/interface'
 import RecruitmentRecordList from './RecruitmentRecordList'
 import type { Client, Component, Employee, Structure, StructureLine, WorkLocation } from '../types/payroll'
+import { templatePfCapping } from '../utils/salaryTemplateInput'
 import type { LocationSalaryRulesDocument } from '../types/locationSalaryRules'
 import { getLocationSalaryRules } from '../services/locationSalaryRulesService'
 import { locationSalaryToken } from '../utils/locationSalaryRules'
@@ -166,12 +167,7 @@ export default function SalaryTemplateDesigner({ fixedClientId, initialClientId,
   const playerTemplate = simulationTemplate ?? structure
   const clientName = (id: string | number) => clients.find(client => String(client.id) === String(id).split(':')[0])?.name || (id ? `Client #${String(id).split(':')[0]}` : 'Default')
   const componentById = useMemo(() => new Map(components.map(component => [String(component.id), component])), [components])
-  const pfCapping = structure.pfCappingEnabled ?? (!structure.id || lines.some(line => {
-    const component = componentById.get(String(line.componentId))
-    if (!component?.active || !['PF Employee', 'PF Employer'].includes(component.statutoryType || '')) return false
-    const expression = line.formula || line.value || component.formula || component.value || ''
-    return /\bMIN\s*\(|\bIF\s*\([^,]*[<>]=?\s*\d/i.test(expression)
-  }))
+  const pfCapping = templatePfCapping(structure, components)
   const selectedLine = lines.find(line => String(line.componentId) === selectedLineId) ?? lines[0]
   const selectedComponent = selectedLine ? componentById.get(String(selectedLine.componentId)) : undefined
   const editorReady = !!clientId && (editorIntent === 'new' || !!openedTemplateId) && idsFor(structure.clientId).includes(clientId)

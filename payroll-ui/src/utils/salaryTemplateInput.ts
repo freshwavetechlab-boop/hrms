@@ -1,9 +1,23 @@
+import type { Component, Structure } from '../types/payroll'
+
 export const firstSalaryRuleText = (...values: (string | number | undefined)[]) =>
   values.map(value => String(value ?? '').trim()).find(Boolean) || ''
 
 type SalaryRule = { formula?: string; value?: string | number }
 export function salaryRuleExpression(line?: SalaryRule, component?: SalaryRule) {
   return firstSalaryRuleText(line?.formula, line?.value, component?.formula, component?.value)
+}
+
+export function templatePfCapping(template: Structure, components: Component[]) {
+  if (template.pfCappingEnabled != null) return template.pfCappingEnabled
+  if (!template.id) return true
+  // Templates saved before the switch infer their initial state from the PF formulas.
+  const byId = new Map(components.map(component => [String(component.id), component]))
+  return template.lines.some(line => {
+    const component = byId.get(String(line.componentId))
+    return component?.active && ['PF Employee', 'PF Employer'].includes(component.statutoryType || '')
+      && /\bMIN\s*\(|\bIF\s*\([^,]*[<>]=?\s*\d/i.test(salaryRuleExpression(line, component))
+  })
 }
 
 /** Match the payroll engine's calculation aliases while no native result is available. */

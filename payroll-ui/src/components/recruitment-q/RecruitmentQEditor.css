@@ -172,6 +172,19 @@
 .recruitment-q-edit-input { min-width: 0; padding: 0 10px 10px; animation: recruitment-q-editor-pop .22s ease both; }
 .recruitment-q-edit-input[hidden] { display: none; }
 .recruitment-q-edit-input > :is(.ant-select, .ant-picker, .ant-input-number) { width: 100%; }
+@media (max-width: 540px) {
+  .ant-picker-dropdown.recruitment-q-posting-calendar {
+    position: fixed;
+    inset: 0 !important;
+    margin: auto;
+    width: max-content;
+    height: max-content;
+  }
+  .recruitment-q-posting-calendar .ant-picker-datetime-panel { flex-direction: column; }
+  .recruitment-q-posting-calendar .ant-picker-time-panel .ant-picker-content { height: 112px; }
+  .recruitment-q-posting-calendar .ant-picker-time-panel .ant-picker-time-panel-column { overflow-y: auto; }
+  .recruitment-q-posting-calendar .ant-picker-panel-container { max-height: calc(100dvh - 24px); overflow-y: auto; }
+}
 .recruitment-q-edit-error { display: block; padding: 0 10px 8px; color: #993810; font-size: .76rem; }
 .recruitment-q-edit-issues { align-self: start; font-size: .8rem; color: var(--q-ink, #241c3d); }
 .recruitment-q-edit-issue-count {

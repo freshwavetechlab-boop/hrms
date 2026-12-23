@@ -1,11 +1,13 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Payroll.API.Models;
 
 namespace Payroll.API.Services;
 
 internal static class EmployeePfCoverage
 {
     private const string Key = "pfApplicable";
+    private const string CappingKey = "pfCappingEnabled";
     private const string LegacyHistoryKey = "pfApplicabilityHistory";
     internal const string ExclusionSource = "PF Applicable is off in Employee Master";
 
@@ -26,8 +28,19 @@ internal static class EmployeePfCoverage
         catch (JsonException) { return false; }
     }
 
-    internal static void Copy(JsonObject destination, JsonObject saved, bool? change = null)
+    internal static bool? Capping(string? personalJson)
     {
+        if (personalJson?.Contains(CappingKey, StringComparison.Ordinal) != true) return null;
+        try { return JsonNode.Parse(personalJson) is JsonObject root ? ReadBoolean(root[CappingKey]) : null; }
+        catch (JsonException) { return null; }
+    }
+
+    internal static void Copy(JsonObject destination, JsonObject saved, bool? change = null, EmployeePfCappingChange? capping = null)
+    {
+        var cap = capping is null ? ReadBoolean(saved[CappingKey]) : capping.Enabled;
+        if (cap.HasValue) destination[CappingKey] = cap.Value;
+        else destination.Remove(CappingKey);
+
         var applicable = change ?? ReadBoolean(saved[Key]);
         if (applicable.HasValue) destination[Key] = applicable.Value;
         else destination.Remove(Key);

@@ -14,6 +14,8 @@ public sealed class PayrollSimulationRequest
     internal string? DateOfBirth { get; set; }
     internal DateTime? TaxPaymentDate { get; set; }
     internal bool? PreviewPfApplicable { get; set; }
+    internal EmployeePfCappingChange? PreviewPfCappingChange { get; set; }
+    internal bool PreviewSingleProfile { get; set; }
     internal Dictionary<string, bool>? PreviewDeductionChanges { get; set; }
     public string Mode { get; set; } = "Template";
     public int ClientId { get; set; }

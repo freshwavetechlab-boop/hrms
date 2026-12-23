@@ -14,6 +14,10 @@ const monthlyImportUtilities = {}
 new Function('exports', compile('../src/utils/monthlyAttendanceImport.ts'))(monthlyImportUtilities)
 const monthlyWorkbookUtilities = {}
 new Function('exports', compile('../src/utils/monthlyAttendanceWorkbook.ts'))(monthlyWorkbookUtilities)
+const monthlyTemplate = {}, cycle = {}
+new Function('exports', compile('../src/utils/attendanceCycle.ts'))(cycle)
+new Function('exports', 'require', compile('../src/utils/monthlyAttendanceTemplate.ts'))(monthlyTemplate,
+  name => ({ './attendanceCycle': cycle, './monthlyAttendanceWorkbook': monthlyWorkbookUtilities })[name])
 const attendanceShift = {}
 new Function('exports', compile('../src/shared/attendanceShift.ts'))(attendanceShift)
 const skillFormula = {}
@@ -408,6 +412,7 @@ function monthly(meta = [monthlyMeta(1)], extras = {}) {
     '../utils/importPreview': () => ({ parseImportPreviewSheets: extras.parse || (async file => file.sheets) }),
     '../utils/monthlyAttendanceImport': () => monthlyImportUtilities,
     '../utils/monthlyAttendanceWorkbook': () => monthlyWorkbookUtilities,
+    '../utils/monthlyAttendanceTemplate': () => monthlyTemplate,
     '../shared/attendanceShift': () => attendanceShift,
     '../utils/xlsx': () => ({ downloadXlsx: (...args) => downloads.push(args) }),
     '../services/settingsService': () => ({ getWorkLocationsResult: extras.locationRead || (async () => ({ ok: true, data: extras.locations || [{ id: 10, clientId: 7, name: 'Synthetic HQ', state: 'Delhi' }] })) }),

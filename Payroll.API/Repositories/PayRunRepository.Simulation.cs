@@ -84,7 +84,7 @@ public partial class PayRunRepository
         if (excludePf) pfPeriod = null;
         var result = new PayrollSimulationResult { Mode = "Template", ClientId = request.ClientId, PayPeriod = request.PayPeriod, TemplateId = request.TemplateId, AttendanceCycleDays = presentLimit, Coverage = "Template arithmetic with applicable PF and ESIC policies. Choose a PT state and gender to preview Professional Tax. Saved employee amounts, approved adjustments and projected TDS are available in employee payroll simulation." };
         var (components, structure) = SimulationSetup(request.Snapshot!, request.TemplateId);
-        result.PfCappingStatus = PfCappingStatus(components, [structure]);
+        result.PfCappingStatus = PfCappingStatus(components, [structure], personalJson);
         var assignedIds = structure.Lines.Select(line => line.ComponentId).ToHashSet(StringComparer.Ordinal);
         var excludedStatutoryIds = ExcludedStatutoryIds(components.Where(component => assignedIds.Contains(component.Id)).ToArray(), personalJson);
         var (divisor, divisorSource) = interactive ? InteractiveSimulationDivisor(request, policyDivisor: policyDivisor) : (request.PayrollDays, "What-if input");
@@ -112,7 +112,7 @@ public partial class PayRunRepository
         try
         {
             pfPeriod = ApplyPfPreviewAttendance(result, pfPeriod, divisor!.Value, request.PayableDays!.Value, request.PfPayableDaysBeforeChange);
-            pfPeriod = BindRuntimePfMappings(components, structure, pfPeriod);
+            pfPeriod = BindRuntimePfMappings(components, structure, pfPeriod, personalJson);
             if (request.SalaryProfiles is { } profiles)
             {
                 var employee = new PayRunSourceEmployee
@@ -124,7 +124,7 @@ public partial class PayRunRepository
                     Hardship = request.Hardship, HardshipWhatIf = true
                 };
                 var setup = ProfilePreviewSetup(new(components, [structure], new(false, "", "Monthly", []), statutoryBonusId, esicPolicy), profiles);
-                result.PfCappingStatus = ProfileCappingStatus(setup, profiles, structure);
+                result.PfCappingStatus = ProfileCappingStatus(setup, profiles, structure, personalJson);
                 CalculateConfiguredSalary(employee, setup, request.PayPeriod, divisor.Value, request.PresentDays, request.PayableDays.Value, result.Lines);
             }
             else CalculateStructureLines(components, structure, decimal.Round((request.AnnualCtc ?? 0) / 12m, 2), divisor!.Value, request.PresentDays!.Value, request.PayableDays!.Value,
@@ -154,7 +154,7 @@ public partial class PayRunRepository
         if (basicPayPreview)
         {
             UseEffectiveBasicPayTemplate(request, setupJson);
-            if (HasHardshipInput(request) || basicPayEmployeeId is int splitId
+            if (HasHardshipInput(request) || !request.PreviewSingleProfile && basicPayEmployeeId is int splitId
                 && MonthlyPayrollCalendar.TryGetDays(request.PayPeriod, out _)
                 && (await ManualLocationAttendance.ReadAsync(db, tx, request.ClientId, request.PayPeriod)).MonthlySplits.ContainsKey(splitId))
                 return await SimulateTemplateWithLocationsAsync(request, token, basicPayEmployeeId, basicPayPreview);
@@ -197,9 +197,9 @@ public partial class PayRunRepository
         request.DateOfBirth = employee?.DateOfBirth;
         request.SplitGender = employee?.Gender;
         var saved = employee?.PersonalJson;
-        if (request.PreviewPfApplicable is null && request.PreviewDeductionChanges is not { Count: > 0 }) return saved;
+        if (request.PreviewPfApplicable is null && request.PreviewPfCappingChange is null && request.PreviewDeductionChanges is not { Count: > 0 }) return saved;
         var preview = new Employee { PersonalJson = saved ?? "{}" };
-        PayrollDataTableStore.SetEmployeeStatutoryCoverage(preview, saved, request.PreviewPfApplicable, request.PreviewDeductionChanges);
+        PayrollDataTableStore.SetEmployeeStatutoryCoverage(preview, saved, request.PreviewPfApplicable, request.PreviewDeductionChanges, request.PreviewPfCappingChange);
         return preview.PersonalJson;
     }
 
@@ -595,8 +595,8 @@ ORDER BY COALESCE(work_location_id,0) DESC,id DESC LIMIT 1", new { request.Clien
         var allocationTemplateIds=employee.LocationParts?.Parts.Select(part=>part.SalaryStructureId).Distinct().ToArray();
         result.TemplateId = allocationTemplateIds is null ? structure!.Id : string.Join(";",allocationTemplateIds);
         result.PfCappingStatus = allocationTemplateIds is null
-            ? ProfileCappingStatus(setup, employee.SalaryProfiles, structure!)
-            : PfCappingStatus(setup.Components, setup.Structures.Where(s => allocationTemplateIds.Contains(s.Id)));
+            ? ProfileCappingStatus(setup, employee.SalaryProfiles, structure!, employee.PersonalJson)
+            : PfCappingStatus(setup.Components, setup.Structures.Where(s => allocationTemplateIds.Contains(s.Id)), employee.PersonalJson);
         if (!string.IsNullOrWhiteSpace(request.TemplateId) && (allocationTemplateIds is null ? request.TemplateId!=structure!.Id : !allocationTemplateIds.Contains(request.TemplateId))) { result.Issues.Add(new("Error", "Salary assignment", "This employee is assigned to a different salary template for this period.", "Select an employee assigned to this template, or simulate their assigned template.")); return result; }
         if(employee.LocationParts is null)ValidateOverrides(structure!, request.AmountOverrides);
         var attendance = shared is not null ? shared.Attendance.GetValueOrDefault(employee.Id) : (await GetPayRunAttendanceAsync(db, tx, request.ClientId, request.PayPeriod, employee.Id,

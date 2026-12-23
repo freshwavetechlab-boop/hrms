@@ -45,6 +45,7 @@ import RegularRunJourney from './RegularRunJourney'
 import RegularPayrollEmployeePicker from './RegularPayrollEmployeePicker'
 import RegularPayrollPaymentPlan from './RegularPayrollPaymentPlan'
 import RegularPayrollProgress from './RegularPayrollProgress'
+import { pendingAttendanceWorkbook } from '../utils/monthlyAttendanceTemplate'
 import { regularPayrollProgress, unavailableRegularPayrollEmployeeIds } from '../utils/regularPayrollProgress'
 import PayrollScopeSelect from './PayrollScopeSelect'
 import { buildPayrollReviewIssues, buildRegularRunJourney, formatReconciliationAmount, payRunActionDisabledReason, type PayRunAction, type PayRunBlocker } from '../utils/regularRunJourney'
@@ -1168,6 +1169,11 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
             disabled={busy || !canRun || !!run && (processingStatuses.has(run.status) || run.status === 'AwaitingProcessing')}
             loading={inputsUpdating} />}
           monthlyProgress={<RegularPayrollProgress key={regularSelectionScope} progress={payrollProgress} loading={inputsStatus === 'loading'}
+            onDownloadPending={currentLocationContext && !inputsUpdating && inputsStatus === 'loaded' ? pending => {
+              const sheets = pendingAttendanceWorkbook(pending, attendanceRows, currentLocationContext, workLocations)
+              downloadXlsx(`pending-attendance-${clientId}-${period}.xlsx`, sheets)
+              return sheets.length > 1
+            } : undefined}
             unavailable={inputsStatus === 'unavailable'} selectedCount={includedCount} />}
           notice={journey.blockers.length > 0 || (!savedActions && runNotice) ? <>{journey.blockers.length > 0 && <div className="regular-blockers" role="alert"><strong>{journey.blockers.length} {journey.blockers.length === 1 ? 'item needs' : 'items need'} attention</strong>{journey.blockers.slice(0, 3).map((item, index) => <p key={index}>{item.employeeCode && <b>{item.employeeCode} · </b>}{item.message}</p>)}{run && journey.blockers.length > 3 && <Button type="link" onClick={nextReview}>View all blockers</Button>}</div>}{!savedActions && runNotice}</> : undefined}
           metrics={[

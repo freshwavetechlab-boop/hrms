@@ -1,6 +1,7 @@
 import { useMemo, useState, type CSSProperties } from 'react'
 import { Input, Modal } from 'antd'
-import { RightOutlined, SearchOutlined } from '@ant-design/icons'
+import { DownloadOutlined, RightOutlined, SearchOutlined } from '@ant-design/icons'
+import { useToast } from './ToastProvider'
 import type { Employee } from '../types/payroll'
 import type { regularPayrollProgress } from '../utils/regularPayrollProgress'
 import './RegularPayrollProgress.css'
@@ -17,7 +18,20 @@ type Progress = ReturnType<typeof regularPayrollProgress>
 const displayName = (employee: Employee) => `${employee.firstName || ''} ${employee.lastName || ''}`.trim() || employee.employeeCode
 const percent = (count: number, total: number) => `${total > 0 ? count / total * 100 : 0}%`
 
-export default function RegularPayrollProgress({ progress, loading, unavailable, selectedCount }: { progress: Progress | null; loading: boolean; unavailable: boolean; selectedCount: number }) {
+export default function RegularPayrollProgress({ progress, loading, unavailable, selectedCount, onDownloadPending }: {
+  progress: Progress | null; loading: boolean; unavailable: boolean; selectedCount: number
+  onDownloadPending?: (employees: Employee[]) => boolean
+}) {
+  const notify = useToast()
+  const downloadPending = () => {
+    if (!progress?.attendancePending.length || !onDownloadPending) return
+    try {
+      if (onDownloadPending(progress.attendancePending))
+        notify('Some employees require separate attendance entry. See the Review separately sheet for details.', 'info')
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Could not download pending attendance.', 'error')
+    }
+  }
   const [openStatus, setOpenStatus] = useState<Status | null>(null)
   const [search, setSearch] = useState('')
   const status = statuses.find(item => item.key === openStatus)
@@ -51,11 +65,18 @@ export default function RegularPayrollProgress({ progress, loading, unavailable,
           </div>
         </div>
         <div className="regular-payroll-progress-legend">
-          {statuses.map(item => <button type="button" data-status={item.key} key={item.key} disabled={!progress[item.key].length}
-            onClick={() => showEmployees(item.key)} aria-label={`${progress[item.key].length} ${item.label.toLowerCase()} employees`}>
-            <span className="regular-payroll-progress-dot" aria-hidden="true" />
-            <span>{item.label}</span><strong>{progress[item.key].length}</strong>
-          </button>)}
+          {statuses.map(item => <div key={item.key} className="regular-payroll-status">
+            <button type="button" data-status={item.key} disabled={!progress[item.key].length}
+              onClick={() => showEmployees(item.key)} aria-label={`${progress[item.key].length} ${item.label.toLowerCase()} employees`}>
+              <span className="regular-payroll-progress-dot" aria-hidden="true" />
+              <span>{item.label}</span><strong>{progress[item.key].length}</strong>
+            </button>
+            {item.key === 'attendancePending' && <button type="button" className="pending-attendance-download"
+              disabled={!onDownloadPending || !progress.attendancePending.length} onClick={downloadPending}
+              aria-label="Download pending attendance Excel" title="Download pending attendance Excel">
+              <DownloadOutlined aria-hidden />
+            </button>}
+          </div>)}
         </div>
       </div>
       {readyPreview.length > 0 && <div className="regular-payroll-progress-ready">

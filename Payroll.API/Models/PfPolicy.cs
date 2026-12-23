@@ -6,6 +6,8 @@ public sealed record PfContributionRule
     [System.Text.Json.Serialization.JsonRequired]
     public decimal RatePercent { get; set; }
     public decimal? MonthlyWageCeiling { get; set; }
+    // A shared global rule can be uncapped by its template but capped for one employee.
+    internal decimal? GlobalWageCeiling { get; init; }
     // Captured from the selected template when publishing, never inferred from its formula.
     public string ComponentCode { get; set; } = "";
     public string StatutoryType { get; set; } = "";

@@ -1,5 +1,5 @@
-import { Checkbox } from 'antd'
-import type { EmployeePfApplicabilityChange } from '../types/payroll'
+import { Checkbox, Switch } from 'antd'
+import type { EmployeePfApplicabilityChange, EmployeePfCappingChange } from '../types/payroll'
 import { safeJsonObject } from '../shared/json'
 
 type Props = {
@@ -16,6 +16,27 @@ export function readEmployeePfApplicability(personalJson: string) {
   }>(personalJson, {})
   const latest = Array.isArray(pfApplicabilityHistory) ? pfApplicabilityHistory.at(-1) : undefined
   return { saved: typeof pfApplicable === 'boolean' ? pfApplicable : latest?.applicable !== false }
+}
+
+export function EmployeePfCapping({ personalJson, templateCap, change, onChange, disabled }: {
+  personalJson: string
+  templateCap: boolean
+  change?: EmployeePfCappingChange
+  onChange: (change?: EmployeePfCappingChange) => void
+  disabled: boolean
+}) {
+  const { pfCappingEnabled } = safeJsonObject<{ pfCappingEnabled?: boolean }>(personalJson, {})
+  const saved = typeof pfCappingEnabled === 'boolean' ? pfCappingEnabled : null
+  const override = change ? change.enabled : saved
+  return <div className="employee-pf-capping">
+    <span>PF Capping</span>
+    <Switch aria-label="PF Capping" checkedChildren="ON" unCheckedChildren="OFF" disabled={disabled}
+      checked={override ?? templateCap} onChange={checked => {
+        const enabled = checked === templateCap ? null : checked
+        onChange(enabled === saved ? undefined : { enabled })
+      }} />
+    <small>{override === null ? 'Follow Template' : 'Employee'}</small>
+  </div>
 }
 
 export default function EmployeePfApplicability({ personalJson, change, onChange, disabled, label = 'Include PF' }: Props) {

@@ -5,17 +5,58 @@ import { pathToFileURL } from 'node:url'
 import ts from 'typescript'
 
 const read = name => readFileSync(new URL(`../src/utils/${name}.ts`, import.meta.url), 'utf8')
-const load = name => {
+const load = (name, dependencies = {}) => {
   const exports = {}
-  new Function('exports', ts.transpileModule(read(name), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText)(exports)
+  new Function('exports', 'require', ts.transpileModule(read(name), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText)(exports, key => dependencies[key])
   return exports
 }
-const { buildMonthlyAttendanceWorkbook: workbook } = load('monthlyAttendanceWorkbook')
+const monthly = load('monthlyAttendanceWorkbook')
+const { buildMonthlyAttendanceWorkbook: workbook } = monthly
+const { pendingAttendanceWorkbook, monthlyInputRules } = load('monthlyAttendanceTemplate', {
+  './monthlyAttendanceWorkbook': monthly, './attendanceCycle': load('attendanceCycle'),
+})
 const { buildXlsxBlob } = load('xlsx')
 const { prepareMonthlyAttendanceImport: prepare } = load('monthlyAttendanceImport')
 const employee = (id, code, present, payable) => ({ employeeId:id,employeeCode:code,employeeName:`Synthetic ${id}`,workLocationId:42,workLocationName:'North location',
   department:'',month:'2026-10',workingDays:31,presentDays:present,payableDays:payable,lopDays:31-payable,sourceType:'Monthly',remarks:'' })
 const value = cell => typeof cell === 'object' ? cell.value : cell
+
+test('pending payroll export round-trips through Monthly Inputs with the same cycle, override and fixed days', () => {
+  const month = '2026-11'
+  const pending = [11, 12, 13].map(id => ({ id, clientId: 7, employeeCode: '00' + id }))
+  const context = { month, clientId: 7, rows: pending.map(e => ({ employeeId: e.id, workLocationId: 42, workLocationName: 'North location' })) }
+  const locations = [{ id: 42, clientId: 7, state: 'Delhi' }, { id: 42, clientId: 8, state: 'Elsewhere' }]
+  const rows = [
+    { ...employee(12, '0012', null, 0), month, workingDays: 0, payrollDays: 26 },
+    { ...employee(11, '0011', null, 0), month, workingDays: 0, attendanceCycleStartDay: 21, attendanceCycleEndDay: 20 },
+    { ...employee(13, '0013', 0, 0), month, payrollDays: 30, payrollDaysOverride: 25 },
+    { ...employee(14, '0014', 30, 30), month },
+    employee(11, '0011', 5, 5),
+  ]
+  const before = JSON.stringify({ rows, pending })
+  const [sheet] = pendingAttendanceWorkbook(pending, rows, context, locations)
+  const cells = sheet.rows.map(row => row.map(cell => String(value(cell))))
+  assert.deepEqual(cells.slice(1).map(r => [r[1], ...r.slice(5, 9)]), [
+    ['0011', 'Delhi', '31', '', ''], ['0012', 'Delhi', '26', '', ''], ['0013', 'Delhi', '25', '', ''],
+  ])
+  const rules = monthlyInputRules(month, context.rows)
+  const roster = rows.slice(0, 3).map(r => ({ ...r, payrollDays: rules.payrollDaysForRow(r), workLocationName: rules.locationName(r) }))
+  cells[1][7] = '29.5'
+  cells[2][7] = '24'; cells[2][8] = '25'
+  const result = prepare(cells, roster, month, 30)
+  assert.deepEqual(result.map(r => [r.employeeId, r.presentDays, r.payableDays, r.lopDays]), [[11, 29.5, 29.5, 1.5], [12, 24, 25, 1]])
+  assert.equal(JSON.stringify({ rows, pending }), before)
+  assert.throws(() => pendingAttendanceWorkbook(pending, rows, { ...context, clientId: 8 }, locations), /scope changed/)
+  context.rows[0].monthlyPayrollDays = 31
+  context.rows[0].employeeName = 'Synthetic 11'
+  const [missing] = pendingAttendanceWorkbook(pending.slice(0, 1), [], context, locations)
+  assert.deepEqual(missing.rows[1].map(value), ['11', '0011', 'Synthetic 11', '42', 'North location', 'Delhi', 31, '', '', ''])
+  context.rows[1].nativePart = true
+  const [editable, review] = pendingAttendanceWorkbook(pending, rows, context, locations)
+  assert.equal(editable.rows.length, 3)
+  assert.equal(review.rows[1][0], '0012')
+  assert.match(review.rows[1][3], /Location calendar/)
+})
 
 test('monthly export includes stable readable locations, links ordinary Payable to Present and preserves explicit paid differences', () => {
   const rows=[{...employee(11,'00017',20.5,20.5),workLocationState:'Delhi'},employee(12,'SYN-002',18,22),employee(13,'SYN-003',10,0),{...employee(14,'SYN-004',null,0),hasRecordedAttendance:false}]

@@ -112,7 +112,7 @@ public sealed partial class PayRunRepository
         if(employee.PfPolicyPeriod is not null && !period.ManagedRules)
             throw new InvalidOperationException("Published PF policy and location allocations need an explicit combined monthly policy review. Source-part formulas cannot bypass or multiply an existing published policy.");
         if (period.ManagedRules && employee.PfPolicyPeriod is not null)
-            employee.PfPolicyPeriod = BindRuntimePfMappings(setup.Components, setup.Structures.Single(s => s.Id == employee.SalaryStructureId && s.Active), employee.PfPolicyPeriod);
+            employee.PfPolicyPeriod = BindRuntimePfMappings(setup.Components, setup.Structures.Single(s => s.Id == employee.SalaryStructureId && s.Active), employee.PfPolicyPeriod, employee.PersonalJson);
         if(period.Parts.Any(part=>part is null||string.IsNullOrWhiteSpace(part.PartKey)||string.IsNullOrWhiteSpace(part.AssignmentId)
             ||part.WorkLocationId<=0||string.IsNullOrWhiteSpace(part.SalaryStructureId)||part.PayrollDays is <1 or >31
             ||part.PresentDays<0||part.PayableDays<0||part.PresentDays>part.PayrollDays||part.PayableDays>part.PayrollDays

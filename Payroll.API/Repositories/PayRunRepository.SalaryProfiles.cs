@@ -76,6 +76,8 @@ WHERE client_id=@clientId AND employee_id IN @ids AND attendance_date BETWEEN @f
     private static async Task<SalaryProfileCycle?> PreviewProfilesAsync(MySqlConnection db, MySqlTransaction tx,
         PayrollSimulationRequest request, int employeeId, string setupJson)
     {
+        // The profile drawer shows one full monthly rate, even during a mid-cycle increment.
+        if (request.PreviewSingleProfile) return null;
         var source = new PayRunSourceEmployee { Id = employeeId, ClientId = request.ClientId };
         await LoadEmployeeBasicPayAsync(db, tx, [source], request.PayPeriod, true);
         if (source.SalaryProfiles is not { } cycle) return null;
@@ -107,10 +109,10 @@ WHERE client_id=@clientId AND employee_id IN @ids AND attendance_date BETWEEN @f
         return cycle with { Profiles = updated };
     }
 
-    private static string? ProfileCappingStatus(PayrollSetupData setup, SalaryProfileCycle? cycle, SalaryStructureSetup structure) =>
+    private static string? ProfileCappingStatus(PayrollSetupData setup, SalaryProfileCycle? cycle, SalaryStructureSetup structure, string? personalJson) =>
         PfCappingStatus(setup.Components, cycle is { Profiles.Count: > 0 }
             ? setup.Structures.Where(s => cycle.Profiles.Any(p => p.SalaryStructureId == s.Id))
-            : [structure]);
+            : [structure], personalJson);
 
     private static PayrollSetupData ProfilePreviewSetup(PayrollSetupData draft, SalaryProfileCycle? cycle)
     {
