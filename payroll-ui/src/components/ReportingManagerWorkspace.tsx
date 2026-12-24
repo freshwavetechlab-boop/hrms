@@ -10,13 +10,9 @@ import DataTable from './DataTable'
 import DirectoryPasswordDialog from './DirectoryPasswordDialog'
 import ReportingManagerAssignment from './ReportingManagerAssignment'
 import { toast } from './ToastProvider'
+import { managerUrl, type Contact, type WorkflowReportingManager } from '../services/reportingManagers'
 
-type Contact = { displayName: string; email: string; mobile: string }
-export type WorkflowReportingManager = Contact & {
-  id: number; employeeId: number | null; assignedCount: number; canEdit: boolean; canRemove: boolean; canResetPassword: boolean
-}
-const managersUrl = '/api/workflows/reporting-managers'
-const managerUrl = (clientId: number, id?: number, permanent = false) => `${managersUrl}${id ? `/${id}` : ''}${permanent ? '/permanent' : ''}?clientId=${clientId}`
+export type { WorkflowReportingManager } from '../services/reportingManagers'
 
 function ManagerContactEditor({ clientId, manager, onClose, onSaved }: {
   clientId: number; manager?: WorkflowReportingManager; onClose: () => void; onSaved: (row: WorkflowReportingManager) => void

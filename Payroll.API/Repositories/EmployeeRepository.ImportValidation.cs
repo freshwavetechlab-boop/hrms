@@ -87,7 +87,8 @@ public partial class EmployeeRepository
                 : byEmail[email].Take(2).ToArray();
             if (matches.Length != 1 || email.Length > 0 && !email.Equals(matches[0].Email.Trim(), StringComparison.OrdinalIgnoreCase))
             {
-                reviews[i] = BlockSalaryRow(review, "Reporting Manager — Check the ID and email. They must match one active manager for this client.");
+                reviews[i] = BlockSalaryRow(review, "Reporting Manager — Check the ID and email. They must match one active manager for this client.")
+                    with { NeedsReportingManager = true };
                 continue;
             }
             if (matches[0].EmployeeId is > 0 && review.MatchedEmployeeId is int employeeId)

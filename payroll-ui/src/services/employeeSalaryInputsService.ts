@@ -1,9 +1,22 @@
-import { getJsonResult } from './apiClient'
+import { getJsonResult, postJson } from './apiClient'
+import type { SalaryPreviews } from '../utils/employeeSalarySheet'
 import { getLocationSalaryRules } from './locationSalaryRulesService'
 import type { Employee, Setup } from '../types/payroll'
 import type { EmployeeSalaryComponentsContext } from '../utils/employeeSalaryComponentsWorkbook'
 
 const salaryInputReadOptions = { loader: false, toast: false, timeoutMs: 30000 } as const
+
+export async function loadSalaryPreviews(clientId: number, employees: Employee[], signal?: AbortSignal) {
+  const previews: SalaryPreviews = {}
+  for (let start = 0; start < employees.length; start += 1000) {
+    const ids = employees.slice(start, start + 1000).map(employee => employee.id)
+    const result = await postJson('/api/employees/salary-components/preview?clientId=' + clientId,
+      ids, {} as SalaryPreviews, { ...salaryInputReadOptions, timeoutMs: 180000, signal })
+    if (!result.ok || !result.data) throw Error(result.error || 'Could not load full-month salary. Please try again.')
+    Object.assign(previews, result.data)
+  }
+  return previews
+}
 
 export async function loadEmployeeSalaryInputsSetup(clientId: number, signal?: AbortSignal) {
   const options = { ...salaryInputReadOptions, signal }

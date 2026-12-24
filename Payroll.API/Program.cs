@@ -5411,6 +5411,17 @@ app.MapPost("/api/employees/suggest-mapping", async (EmployeeRepository reposito
     catch (InvalidOperationException error) { return Results.BadRequest(new { error = error.Message }); }
 }).WithName("SuggestEmployeeBulkMapping").WithOpenApi();
 
+app.MapPost("/api/employees/salary-components/preview", async (int clientId, [FromBody] int[] employeeIds, PayRunRepository repository, HttpContext context) =>
+{
+    var actor = CurrentUser(context);
+    if (!actor.IsActive || actor.MustChangePassword || !HasPermission(context, "employees.manage") || !CanAccessClient(context, clientId))
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+    if (clientId <= 0 || employeeIds.Length is 0 or > 1000 || employeeIds.Any(id => id <= 0))
+        return Results.BadRequest(new { error = "Select employees for this client before downloading." });
+    context.Response.Headers.CacheControl = "no-store";
+    return Results.Ok(await repository.PreviewSalaryComponentsAsync(clientId, employeeIds.Distinct().ToArray(), context.RequestAborted));
+});
+
 app.MapPost("/api/employees/import-preflight", async (EmployeeRepository repository, [FromForm] EmployeeFileUploadRequest request, HttpContext context) =>
 {
     if (!HasPermission(context, "employees.manage") || !CanAccessClient(context, request.ClientId)) return Results.StatusCode(StatusCodes.Status403Forbidden);

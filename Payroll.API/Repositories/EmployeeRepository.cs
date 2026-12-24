@@ -2760,6 +2760,8 @@ public record EmployeeImportPreflightRow(
     public bool CanGenerateEmployeeCode { get; init; }
     public string? ImportedEmployeeName { get; init; }
     public int[]? ClearableColumns { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool NeedsReportingManager { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public EmployeeImportDuplicateGroup? DuplicateGroup { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]

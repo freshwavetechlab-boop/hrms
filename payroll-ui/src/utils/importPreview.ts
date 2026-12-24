@@ -26,13 +26,13 @@ export async function parseImportPreviewFile(file: File): Promise<ImportPreviewD
   return defaultPreview(sheet)
 }
 
-export async function parseImportPreviewSheets(file: File): Promise<ImportPreviewSheet[]> {
-  const sheets = (await parseImportSourceSheets(file)).map(sheet => ({ name: sheet.name, ...defaultPreview(sheet) }))
+export async function parseImportPreviewSheets(file: File, readFormulas = false): Promise<ImportPreviewSheet[]> {
+  const sheets = (await parseImportSourceSheets(file, readFormulas)).map(sheet => ({ name: sheet.name, ...defaultPreview(sheet) }))
   return file.name.toLowerCase().endsWith('.xlsx') ? sheets.filter(sheet => sheet.headers.length) : sheets
 }
 
-export async function parseImportSourceSheets(file: File): Promise<ImportSourceSheet[]> {
-  if (file.name.toLowerCase().endsWith('.xlsx')) return parseXlsxSheets(file)
+export async function parseImportSourceSheets(file: File, readFormulas = false): Promise<ImportSourceSheet[]> {
+  if (file.name.toLowerCase().endsWith('.xlsx')) return parseXlsxSheets(file, readFormulas)
   const rows = parseCsv(await file.text()).map((values, index) => ({ rowNumber: index + 1, values }))
   return [{ name: 'CSV', rows: rows.filter(hasSourceValues) }]
 }
@@ -125,7 +125,7 @@ function parseCsv(text: string) {
   return rows
 }
 
-async function parseXlsxSheets(file: File) {
+async function parseXlsxSheets(file: File, readFormulas = false) {
   const bytes = new Uint8Array(await file.arrayBuffer())
   const entries = await unzip(bytes)
   const shared = parseSharedStrings(entries.get('xl/sharedStrings.xml'))
@@ -133,7 +133,7 @@ async function parseXlsxSheets(file: File) {
   const targets = workbookSheets.length ? workbookSheets : Array.from(entries.keys()).filter(key => /^xl\/worksheets\/sheet\d+\.xml$/i.test(key)).sort().map((path, index) => ({ name: `Sheet ${index + 1}`, path }))
   const sheets = targets.map(sheet => {
     const xml = entries.get(sheet.path)
-    return xml ? { name: sheet.name, rows: parseSheet(xml, shared) } : null
+    return xml ? { name: sheet.name, rows: parseSheet(xml, shared, readFormulas) } : null
   }).filter((sheet): sheet is ImportSourceSheet => Boolean(sheet))
   if (!sheets.length) throw new Error('No worksheets found.')
   return sheets
@@ -200,7 +200,7 @@ function parseWorkbookSheets(workbookXml = '', relsXml = '') {
   })
 }
 
-function parseSheet(xml: string, shared: string[]) {
+function parseSheet(xml: string, shared: string[], readFormulas = false) {
   const doc = new DOMParser().parseFromString(xml, 'application/xml')
   let previousRow = 0
   return xmlElements(doc, 'row').map(row => {
@@ -214,7 +214,8 @@ function parseSheet(xml: string, shared: string[]) {
       while (values.length < index) values.push('')
       const type = cell.getAttribute('t') ?? ''
       const raw = type === 'inlineStr' ? xmlElements(cell, 't')[0]?.textContent ?? '' : xmlElements(cell, 'v')[0]?.textContent ?? ''
-      values.push(type === 's' ? shared[Number(raw)] ?? '' : raw)
+      const formula = readFormulas && xmlElements(cell, 'f')[0]
+      values.push(formula ? '=' + (formula.textContent || '') : type === 's' ? shared[Number(raw)] ?? '' : raw)
     })
     return { rowNumber, values }
   }).filter(hasSourceValues)

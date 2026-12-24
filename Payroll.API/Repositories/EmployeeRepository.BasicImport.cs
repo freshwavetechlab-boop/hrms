@@ -138,7 +138,15 @@ public partial class EmployeeRepository
                     throw new InvalidOperationException("Employee Name and the separate first/last name columns disagree.");
                 if (current is not null && full.Length > 0 && full == $"{current.FirstName} {current.LastName}".Trim())
                     reviews[i] = review = review with { Changes = review.Changes.Where(change => change.Field is not ("firstName" or "lastName")).ToList() };
-                if (!usesManagers || ResolveImportManager(source, map, directory) is not { } manager) continue;
+                if (!usesManagers) continue;
+                ReportingManagerEntry? manager;
+                try { manager = ResolveImportManager(source, map, directory); }
+                catch (InvalidOperationException error)
+                {
+                    reviews[i] = BlockSalaryRow(review, error.Message) with { NeedsReportingManager = true };
+                    continue;
+                }
+                if (manager is null) continue;
                 if (manager.EmployeeId > 0 && current?.Id == manager.EmployeeId) throw new InvalidOperationException("An employee cannot report to themself.");
                 if (current is not null && current.ReportingManagerUserId != manager.Id)
                     reviews[i] = review with { Changes = [..review.Changes.Where(change => change.Field != "reportingManagerUserId"),

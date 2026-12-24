@@ -31,6 +31,7 @@ type Props = {
   onDownloadIssues?: (rows: EmployeeImportReviewRow[]) => Promise<void>
   uploadSheet?: BulkUploadPreviewSheet
   onClearConflicts?: (rows: EmployeeImportReviewRow[], individual?: boolean) => void
+  onResolveManagers?: () => void
   onConfirm: (decisions: EmployeeImportDecision[]) => void
 }
 
@@ -294,6 +295,7 @@ export default function EmployeeImportReviewModal(p: Props) {
         <div><small>EMPLOYEE IMPORT · {popupIssues.length} OF {rows.length} ROWS FLAGGED</small>
           <div>{clearing ? 'Clear the highlighted values?' : 'Save the exceptions in Excel?'}</div></div></div>}
       footer={<div className="employee-conflict-actions">
+        {p.onResolveManagers && <Button disabled={bulkDisabled} onClick={p.onResolveManagers}>Fix reporting managers</Button>}
         {clearing ? <>
           <Button disabled={bulkDisabled} data-testid="employee-keep-values" onClick={() => setStep('skip')}>Keep values</Button>
           <Button type="primary" data-testid="employee-clear-values" loading={p.busy} disabled={bulkDisabled}
@@ -335,6 +337,7 @@ export default function EmployeeImportReviewModal(p: Props) {
           {canExportIssues && readyUpdates.length > 0 && <span>Skip all issues prepares clear matches using Excel values and keeps your individual choices.</span>}
         </div>
         <Space wrap>
+          {p.onResolveManagers && <Button disabled={bulkDisabled} onClick={p.onResolveManagers}>Fix reporting managers</Button>}
           <Checkbox data-testid="employee-import-select-all"
             checked={reviewRows.length > 0 && selectedReviewRows.length === reviewRows.length}
             indeterminate={selectedReviewRows.length > 0 && selectedReviewRows.length < reviewRows.length}

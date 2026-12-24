@@ -10,7 +10,21 @@ namespace Payroll.API.Repositories;
 
 public partial class PayRunRepository
 {
-    public async Task<Dictionary<int, decimal>> GetCurrentMonthlyGrossAsync(int clientId, CancellationToken token)
+    public sealed record SalaryComponentPreview(string TemplateId, decimal AnnualCtc,
+        Dictionary<string, decimal> Amounts, Dictionary<string, decimal?> Inputs, string? Error = null);
+
+    public Task<Dictionary<int, decimal>> GetCurrentMonthlyGrossAsync(int clientId, CancellationToken token) =>
+        ReadCurrentCompensationAsync(clientId, null, null, token);
+
+    public async Task<Dictionary<int, SalaryComponentPreview>> PreviewSalaryComponentsAsync(int clientId, int[] employeeIds, CancellationToken token)
+    {
+        var rows = new Dictionary<int, SalaryComponentPreview>();
+        await ReadCurrentCompensationAsync(clientId, employeeIds, rows, token);
+        return rows;
+    }
+
+    private async Task<Dictionary<int, decimal>> ReadCurrentCompensationAsync(int clientId, int[]? employeeIds,
+        Dictionary<int, SalaryComponentPreview>? previews, CancellationToken token)
     {
         var today = EmployeeEmploymentRules.Today;
         var month = today.ToString("yyyy-MM", CultureInfo.InvariantCulture);
@@ -26,7 +40,8 @@ public partial class PayRunRepository
                    (SELECT DateOfBirth FROM employeepersonaldetails WHERE EmployeeId=employees.Id) DateOfBirth,
                    CAST(SalaryJson AS CHAR) SalaryJson, CAST(PersonalJson AS CHAR) PersonalJson
             FROM employees WHERE ClientId=@clientId
-            """, new { clientId }, tx, cancellationToken: token))).AsList();
+            """ + (employeeIds is null ? "" : " AND IsActive=TRUE AND Id IN @employeeIds"),
+            new { clientId, employeeIds }, tx, cancellationToken: token))).AsList();
         if (employees.Count == 0) return [];
 
         await LoadEmployeeBasicPayAsync(db, tx, employees, month, applyTemplatePolicy: true, effectiveOn: today);
@@ -35,7 +50,8 @@ public partial class PayRunRepository
         var rules = await LocationSalaryRulesRepository.ReadAsync(db, tx, clientId);
         if (rules.WageRates.Count > 0) await LoadSalaryRateContextsAsync(db, tx, rules, employees, month, [], wageProjection: true);
         var locations = await ReadRevisionLocationsAsync(db, tx, clientId);
-        var splits = (await ManualLocationAttendance.ReadAsync(db, tx, clientId, month)).MonthlySplits;
+        // A workbook projects the current assignment for a whole month, independent of attendance.
+        var splits = previews is null ? (await ManualLocationAttendance.ReadAsync(db, tx, clientId, month)).MonthlySplits : null;
         var pfVersions = await PfPolicyRepository.ReadVersionsAsync(db, tx, clientId);
         var globalCeilings = await PfPolicyRepository.ReadGlobalCeilingsAsync(db, tx);
         var templateIds = setup.Structures.Where(structure => structure.Active && structure.Lines.Count > 0)
@@ -59,11 +75,15 @@ public partial class PayRunRepository
                 try
                 {
                     employee.PfPolicyPeriod = EmployeePfCoverage.IsExcluded(employee.PersonalJson) ? null : pfPeriod.Value;
-                    gross[employee.Id] = CalculateRevisionCompensation(employee, setup, rules, locations, month, days, splits.GetValueOrDefault(employee.Id)).Gross;
+                    gross[employee.Id] = CalculateRevisionCompensation(employee, setup, rules, locations, month, days,
+                        splits?.GetValueOrDefault(employee.Id), previews).Gross;
                 }
                 catch (Exception error) when (error is InvalidOperationException or ArithmeticException or JsonException or ArgumentException)
                 {
                     // An incompatible assignment or formula leaves just this employee's gross unavailable.
+                    if (previews is not null)
+                        previews[employee.Id] = new(group.Key, employee.AnnualCtc, [], [], error is InvalidOperationException
+                            ? error.Message : "Check the salary formula and saved amounts for this employee.");
                 }
             }
         }
@@ -202,7 +222,7 @@ public partial class PayRunRepository
 
     private static (decimal Ctc, decimal Net, decimal Gross) CalculateRevisionCompensation(PayRunSourceEmployee employee,
         PayrollSetupData setup, LocationSalaryRulesDocument rules, Dictionary<int, WorkLocation> locations,
-        string effectiveMonth, int payrollDays, MonthlyLocationSplit? split)
+        string effectiveMonth, int payrollDays, MonthlyLocationSplit? split, Dictionary<int, SalaryComponentPreview>? previews = null)
     {
         var structure = setup.Structures.Single(item => item.Id == employee.SalaryStructureId);
         employee.PfExcluded = EmployeePfCoverage.IsExcluded(employee.PersonalJson);
@@ -221,11 +241,40 @@ public partial class PayRunRepository
             employee.ManagedLocationMonth = effectiveMonth;
         }
 
+        // An older salary map can contain previously calculated outputs. Only use its
+        // editable inputs for this projection, just as after a recurring input update.
+        if (previews is not null) employee.IsBulkSalaryInput = true;
         // Full-month salary structure, including the location mix when one was recorded.
         var salary = CalculateConfiguredSalary(employee, setup, effectiveMonth, payrollDays, payrollDays, payrollDays);
         var calculated = salary.Select(line => line.Component.Id).ToHashSet(StringComparer.Ordinal);
         if (split is null ? !calculated.SetEquals(componentIds) : !calculated.IsSupersetOf(componentIds))
-            throw new InvalidOperationException("Review this employee's Basic Pay inputs before applying the template revision.");
+            throw new InvalidOperationException(previews is null ? "Review this employee's Basic Pay inputs before applying the template revision."
+                : "Check this employee’s Basic Pay. Some template components could not be calculated.");
+        if (previews is not null)
+        {
+            var managed = LocationSalaryRules.LegacyComponentIds(rules, structure.Id, componentIds, employeeLocations);
+            managed.UnionWith(LocationSalaryRules.AutomaticComponentIds(rules, componentIds, employeeLocations, templateId: structure.Id));
+            var lines = structure.Lines.ToDictionary(line => line.ComponentId);
+            var excluded = ExcludedStatutoryIds(salary.Select(row => row.Component).ToArray(), employee.PersonalJson);
+            var amounts = new Dictionary<string, decimal>();
+            var inputs = new Dictionary<string, decimal?>();
+            var saved = employee.SalaryComponents.Count > 0 ? employee.SalaryComponents : ParseSalaryComponentMap(employee.SalaryJson);
+            foreach (var row in salary)
+            {
+                var component = row.Component;
+                var id = component.Id;
+                amounts[id] = PayrollEarnedAmount(row, 1, payrollDays);
+                if (id == setup.StatutoryBonusId || excluded.Contains(id)
+                    || (employee.PfExcluded || employee.PfPolicyPeriod is not null) && IsPfContribution(component)
+                    || setup.Esic is { Enabled: true } && IsEsicContribution(component)) continue;
+                if (!lines.TryGetValue(id, out var line) || managed.Contains(id) || !IsEmployeeTemplateManualInput(line, component)) continue;
+                // An explicit zero is a saved override, whereas a missing value inherits the template.
+                var expression = ComponentFormula(line, component).Trim().TrimStart('=').Trim();
+                inputs[id] = TryReadEmployeeTemplateAmount(saved, id, component.Code, out var amount)
+                    ? amount : decimal.TryParse(expression, NumberStyles.Number, CultureInfo.InvariantCulture, out var literal) ? literal : null;
+            }
+            previews[employee.Id] = new(structure.Id, employee.AnnualCtc, amounts, inputs);
+        }
         var gross = salary.Where(line => IsPayableEarningCategory(line.Component.Category)).Sum(line => PayrollEarnedAmount(line, 1, payrollDays));
         var employerCosts = salary.Where(line => line.Component.Category == "Benefit").Sum(line => PayrollEarnedAmount(line, 1, payrollDays));
         var deductions = salary.Where(line => IsDeductionCategory(line.Component.Category)).Sum(line => PayrollEarnedAmount(line, 1, payrollDays));

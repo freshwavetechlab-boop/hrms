@@ -10,7 +10,7 @@ const source = readFileSync(new URL('../src/pages/EmployeePage.tsx', import.meta
 const ast = ts.createSourceFile('EmployeePage.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
 const nodes = new Map()
 function visit(node) {
-  if (ts.isJsxSelfClosingElement(node) && ['EmployeeRosterReconciliation', 'EmployeeImportReviewModal', 'BulkUploadPreviewModal', 'SmartBulkUploadMapper'].includes(node.tagName.getText(ast))) nodes.set(node.tagName.getText(ast), node)
+  if (ts.isJsxSelfClosingElement(node) && ['EmployeeRosterReconciliation', 'EmployeeImportReviewModal', 'ImportReportingManagers', 'BulkUploadPreviewModal', 'SmartBulkUploadMapper'].includes(node.tagName.getText(ast))) nodes.set(node.tagName.getText(ast), node)
   ts.forEachChild(node, visit)
 }
 visit(ast)
@@ -32,6 +32,56 @@ const ctc = load('../src/utils/employeeCtc.ts')
 const mapping = load('../src/utils/smartBulkImport.ts', { './employeeCtc': ctc, './xlsx': {} })
 const hints = load('../src/utils/employeePreviewCodes.ts', { './smartBulkImport': mapping })
 const masters = load('../src/utils/bulkMasterResolution.ts')
+const managers = load('../src/utils/importReportingManagers.ts')
+test('50 reporting manager exceptions become one client directory contact and one recheck with all rows linked', async () => {
+  const sheet = {name:'Employees',headers:['Emp Name','Reporting Manager Name','Reporting Manager Work Email','Reporting Manager Mobile'],
+    rows:Array.from({length:50},(_,i)=>['Person '+i,i%2?'Demo Lead':'DEMO LEAD',i%2?'lead@example.test':'Lead@Example.test',i%2?'+91 9812345678':'9812345678'])}
+  const flags = sheet.rows.map((_,i)=>({rowNumber:i+2,needsReportingManager:true}))
+  const groups = managers.groupImportManagers(sheet, flags)
+  assert.equal(groups.length,1)
+  const [ready] = managers.planImportManagers(groups,[groups[0].contact],[],true)
+  assert.equal(ready.issue,'')
+  assert.equal(ready.rows.length,50)
+  assert.equal(ready.contact.email,'lead@example.test')
+  const corrected = managers.applyImportManagers(sheet,[{rows:ready.rows,manager:{...ready.contact,id:20}}])
+  assert.equal(sheet.headers.length,4)
+  assert.equal(corrected.headers[4],'Reporting Manager User Id')
+  assert.ok(corrected.rows.every((row,i)=>row[0]==='Person '+i && row[4]==='20' && row[2]==='lead@example.test'))
+  const draft = {...sheet, sheets:[sheet], fileName:'test.xlsx',masters:{approvals:['department'],exported:3}}
+  let rechecked
+  const onContinue = attribute('ImportReportingManagers','onContinue',{
+    importReview:{clientId:42,operation:'insert',draft},currentClientFilter:{current:42},currentDataScope:{current:'client'},dataScope:'client',
+    managerSheet:sheet,validateEmployeePreviewSheet:()=>[],employeePreviewFile:next=>next.rows,
+    reviewEmployeeImportIdentity:async (rows,clientId,operation,next)=>{rechecked={rows,clientId,operation,next}}
+  })
+  await onContinue(corrected)
+  assert.equal(rechecked.clientId,42)
+  assert.equal(rechecked.operation,'insert')
+  assert.deepEqual(rechecked.rows,corrected.rows)
+  assert.deepEqual(rechecked.next.masters,draft.masters)
+})
+
+test('manager resolution blocks duplicate or incomplete accounts and supports explicit mapping without changing other rows', () => {
+  const sheet={headers:['Reporting Manager Name','Reporting Manager Email','Reporting Manager Phone','Reporting Manager User Id'],
+    rows:[['Lead','','',''],['Other','lead@example.test','',''],['Valid','ok@example.test','','14'],['Wrong','','','999']]}
+  const groups=managers.groupImportManagers(sheet,[2,3,5].map(rowNumber=>({rowNumber,needsReportingManager:true})))
+  const directory=[{displayName:'Saved',email:'lead@example.test',mobile:'9871236540',id:15}]
+  const choices=groups.map(g=>g.contact)
+  const plan=managers.planImportManagers(groups,choices,directory,true)
+  assert.ok(plan.every(item=>item.issue))
+  const complete={...choices[0],email:'new@example.test'}
+  assert.ok(managers.planImportManagers(groups,[complete,...choices.slice(1)],directory,false)[0].issue)
+  assert.ok(managers.planImportManagers(groups,[{...complete,mobile:'+91 9871236540'},...choices.slice(1)],directory,true)[0].issue)
+  assert.ok(managers.planImportManagers(groups,[{...complete,email:choices[1].email},...choices.slice(1)],[],true)[0].issue)
+  const [first,second]=managers.planImportManagers(groups,[complete,{...choices[1],selectedId:15},choices[2]],directory,true)
+  assert.equal(first.issue,'')
+  assert.equal(second.selected.id,15)
+  const fixed=managers.applyImportManagers(sheet,[{rows:second.rows,manager:second.selected}])
+  assert.deepEqual(fixed.rows[1],['Saved','lead@example.test','9871236540','15'])
+  assert.deepEqual(fixed.rows[2],sheet.rows[2])
+  assert.deepEqual(fixed.rows[3],sheet.rows[3])
+  assert.equal(fixed.headers.length,sheet.headers.length)
+})
 
 test('master edits map duplicate location names by ID, clear only the wrong ID and preserve source cells for exceptions', () => {
   const sheet = { headers: ['First Name', 'Work Location', 'Designation'], rows: [

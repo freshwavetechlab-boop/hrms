@@ -425,9 +425,28 @@ public class PfPolicyCalculatorTests
         Assert.True(PayRunRepository.HasAttendancePolicySnapshot("[{\"Id\":\"GROSS_EARNED\",\"attendancePolicy\":{\"SchemaVersion\":1}}]"));
     }
 
+    [Fact]
+    public void BulkSalaryPreviewUsesFullMonthAndSeparatesTemplateInputsFromCalculatedContributions()
+    {
+        var previews = new Dictionary<int, PayRunRepository.SalaryComponentPreview>();
+        var partial = Build(10, null, previews: previews);
+        var preview = previews[1];
+        Assert.Null(preview.Error);
+        Assert.Equal("1", preview.TemplateId);
+        Assert.Equal(214380m, preview.AnnualCtc);
+        Assert.Equal(15414m, preview.Amounts["101"]);
+        Assert.True(partial.GrossPay < preview.Amounts["101"]);
+        Assert.Equal(15414m, preview.Inputs["101"]);
+        Assert.Single(preview.Inputs);
+        Assert.Equal(5, preview.Amounts.Count);
+        Assert.Equal(1849.68m, preview.Amounts["109"]);
+        Assert.Equal(2003.82m, preview.Amounts["201"]);
+    }
+
     private static PayRunEmployee Build(decimal paid, PfPolicyPeriod? period, bool removePf = false, bool reclassifyPf = false,
         IReadOnlyList<PfWageCeilingVersion>? globalCeilings = null, string personalJson = "{}", int basic = 15414, bool checkRevision = false,
-        string employeeFormula = "BASIC * 12%", string employerFormula = "BASIC * 13%", bool? pfCappingEnabled = null)
+        string employeeFormula = "BASIC * 12%", string employerFormula = "BASIC * 13%", bool? pfCappingEnabled = null,
+        Dictionary<int, PayRunRepository.SalaryComponentPreview>? previews = null)
     {
         var repo = typeof(PayRunRepository); var sourceType = repo.GetNestedType("PayRunSourceEmployee", BindingFlags.NonPublic)!;
         var source = Activator.CreateInstance(sourceType)!;
@@ -451,10 +470,11 @@ public class PfPolicyCalculatorTests
             Set("PfPolicyPeriod", new PfPolicyPeriod(Start, End, versions, Days(defaultPaid: paid == 0 ? 0 : 1)));
         }
         var run = (PayRunEmployee)repo.GetMethod("BuildEmployee", privateStatic)!.Invoke(null, [0, source, setup, "2026-09", 30, paid, paid, Array.Empty<PayrollAdjustment>(), 0m, 0m, 0m, false, "TDS"])!;
-        if (checkRevision)
+        if (checkRevision || previews is not null)
         {
             var revision = ((decimal Ctc, decimal Net, decimal Gross))repo.GetMethod("CalculateRevisionCompensation", privateStatic)!
-                .Invoke(null, [source, parsed, new LocationSalaryRulesDocument { ClientId = 11 }, new Dictionary<int, WorkLocation>(), "2026-09", 30, null])!;
+                .Invoke(null, [source, parsed, new LocationSalaryRulesDocument { ClientId = 11 }, new Dictionary<int, WorkLocation>(), "2026-09", 30, null, previews])!;
+            if (!checkRevision) return run;
             Assert.Equal(run.GrossPay, revision.Gross);
             Assert.Equal(run.NetPay, revision.Net);
             using var details = JsonDocument.Parse(run.DetailsJson);

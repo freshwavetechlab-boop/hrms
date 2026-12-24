@@ -169,7 +169,7 @@ export default function BulkUploadPreviewModal(p: { preview: BulkUploadPreviewSt
                 return <td key={header} className={`${issue ? 'cell-error' : ''}${meta ? ' mapped-preview-column' : ''}`} style={meta ? { '--preview-map-color': meta.color } as CSSProperties : undefined}>
                   {current.dateHeaders?.includes(header)
                     ? <EmployeeDateInput label={label} value={row[colIndex] || ''} onChange={value => updateCell(rowIndex, colIndex, value)} />
-                    : <input aria-label={label} value={row[colIndex] || ''} onChange={event => updateCell(rowIndex, colIndex, event.target.value)} onBlur={event => {
+                    : <input aria-label={label} readOnly={!!draft.salaryComparisons} value={row[colIndex] || ''} onChange={event => updateCell(rowIndex, colIndex, event.target.value)} onBlur={event => {
                       if (p.syncEmployeeCtc && /\[SALARY_INPUT:\d+\]$/i.test(header)) {
                         const value = normalizeEmployeeSalaryAmount(event.target.value)
                         if (value !== event.target.value) updateCell(rowIndex, colIndex, value)

@@ -63,6 +63,8 @@ import EmployeePreviewCodes, { EmployeePreviewCodeCandidates } from '../componen
 import EmployeeImportChecks from '../components/EmployeeImportChecks'
 import EmployeeImportReviewModal from '../components/EmployeeImportReviewModal'
 import BulkMasterResolution from '../components/BulkMasterResolution'
+import ImportReportingManagers from '../components/ImportReportingManagers'
+import { groupImportManagers } from '../utils/importReportingManagers'
 import { applyMasterDecisions, type MasterDecisions, type MasterReview } from '../utils/bulkMasterResolution'
 import EmployeeBulkSalaryAssignmentModal, { type SalaryAssignmentRequest, type SalaryAssignmentReview } from '../components/EmployeeBulkSalaryAssignmentModal'
 import EmployeeBulkSalaryComponents from '../components/EmployeeBulkSalaryComponents'
@@ -121,7 +123,7 @@ export type EmployeePageView = 'master' | 'org'
 type EmployeeReviewDraft = BulkUploadPreviewState & { masters?: { approvals: string[]; exported: number } }
 type EmployeeReviewContext = {
   file: File; clientId: number; operation: BulkImportOperation; mappedSalaryImport: boolean
-  review: EmployeeImportPreflight; draft?: EmployeeReviewDraft; sessionKey?: string
+  review: EmployeeImportPreflight; draft?: EmployeeReviewDraft; sessionKey?: string; showExceptions?: boolean
 }
 
 export default function EmployeePage({ view = 'master' }: { view?: EmployeePageView }) {
@@ -672,6 +674,13 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
     }
     if (salaryPreview?.salaryComparisons) {
       const comparisons = salaryInputPreviewComparisons(review, salaryPreview.sheets || [{ name: 'Employees', headers: salaryPreview.headers, rows: salaryPreview.rows }])
+      const previousRows = new Map(salaryPreview.salaryComparisons.map(row => [row.employeeId, row]))
+      for (const row of comparisons) {
+        const previous = previousRows.get(row.employeeId)
+        const changed = previous && Object.keys(row.oldValues).find(field => previous.oldValues[field] !== row.oldValues[field])
+        if (!previous || changed) throw Error(row.employeeCode + ' · ' + (changed || 'Basic Pay') +
+          ' changed while you were reviewing. Download the latest salary sheet before updating this employee.')
+      }
       if (comparisons.some(row => row.effectiveFrom && salaryPreview.salaryComparisons?.some(previous => previous.sheet === row.sheet
         && previous.employeeId === row.employeeId && previous.employeeCode === row.employeeCode
         && (previous.effectiveFrom !== row.effectiveFrom || previous.effectiveTo !== row.effectiveTo || previous.changesCurrentPay !== row.changesCurrentPay)))) {
@@ -782,11 +791,12 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
   const previewEmployeeUpload = async (file: File, columnMeta: Record<string, BulkUploadPreviewColumnMeta> = {}, operation: BulkImportOperation = 'upsert', reconcile = false, prepared?: Pick<PreparedBulkImport, 'deferredEmployeeCodeGeneration' | 'excludedEmployeeRows'>, unchangedSalaryRows?: number) => {
     try {
       const salaryInputsOnly = unchangedSalaryRows !== undefined
-      const data = await parseEmployeePreviewData(file, operation, reconcile, fieldExchange.fields)
+      const data = await parseEmployeePreviewData(file, operation, reconcile, fieldExchange.fields, salaryInputsOnly)
       if (currentDataScope.current !== dataScope || currentClientFilter.current !== clientFilter) return
       const importClientId = clientFilter || data.clientId || 0
       let salaryComparisons: BulkUploadPreviewState['salaryComparisons']
       if (salaryInputsOnly) {
+        if (data.issues.length) throw Error(data.issues.map(issue => 'Row ' + issue.rowNumber + ' · ' + issue.message).join('\n'))
         const result = await preflightEmployeeImport(importClientId, file, operation)
         if (currentDataScope.current !== dataScope || currentClientFilter.current !== clientFilter) return
         if (!result.ok || !result.data || !Array.isArray(result.data.rows)) throw Error(result.error || 'Salary changes could not be compared. Retry before importing.')
@@ -801,11 +811,12 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
       const clientIssues: ImportPreviewIssue[] = importClientId ? [] : [{ rowNumber: 1, column: 'Client', message: 'Select a client before import or upload a template with Client in References sheet.' }]
       setPreviewImportError('')
       setMappedPreviewColumns(columnMeta)
-      setPreview({ open: true, title: reconcile ? 'Employee Sanitization · Working preview' : 'Employee bulk upload preview', fileName: file.name, headers: data.headers, rows: data.rows, issues: [...clientIssues, ...data.issues], sheets: data.sheets, columnMeta, salaryComparisons, unchangedSalaryRows })
+      setPreview({ open: true, title: reconcile ? 'Employee Sanitization · Working preview' : salaryInputsOnly ? 'Review salary updates' : 'Employee bulk upload preview', fileName: file.name, headers: data.headers, rows: data.rows, issues: [...clientIssues, ...data.issues], sheets: data.sheets, columnMeta, salaryComparisons, unchangedSalaryRows })
       setEmployeePreviewSource({ sheets: data.sourceSheets, clientId: importClientId, fileName: file.name, operation, reconcile, salaryInputsOnly,
         deferredEmployeeCodeGeneration: prepared?.deferredEmployeeCodeGeneration,
         excludedEmployeeRows: [...(prepared?.excludedEmployeeRows ?? []), ...data.excludedEmployeeRows] })
     } catch (error) {
+      if (unchangedSalaryRows !== undefined) throw error
       setUploadError({ totalRows: 0, errors: [error instanceof Error ? error.message : 'Unable to preview employee import file.'] })
     }
   }
@@ -917,6 +928,10 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
   const linkedEmployeeLabel = linkedEmployee ? `${linkedEmployee.firstName} ${linkedEmployee.lastName} / ${linkedEmployee.employeeCode}` : `Employee #${linkedEmployeeId}`
   const linkedOrgEmployees = fromEmployeeLinks ? employees.filter(row => row.isActive
     && (linkedRelation === 'manager-users' ? linkedManagerUserIds.has(Number(row.reportingManagerUserId)) : Number(row.reportingManagerId) === linkedEmployeeId)) : employees.filter(row => row.isActive)
+  const managerSheet = importReview?.clientId === clientFilter && session?.user.permissions.includes('workflow.manage')
+    ? importReview.draft?.sheets?.[0] : undefined
+  const managerGroups = useMemo(() => managerSheet && importReview ? groupImportManagers(managerSheet, importReview.review.rows) : [],
+    [managerSheet, importReview])
   const loadedClientId = directoryLoaded && !directoryError ? clientFilter : undefined
   const clientScopeOptions = useMemo(() => employeeClientOptions(clients, employees, { loadedClientId, includeAll: view === 'org' }), [clients, employees, loadedClientId, view])
   usePayrollAgenticPage({ clientId: clientFilter, task: 'employees', onClientChange: changeClientFilter, refresh: () => { void load() } })
@@ -1007,9 +1022,15 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
         }
         window.dispatchEvent(new Event('hrms:actions-changed'))
       }} />
-    <BulkUploadPreviewModal preview={preview} importing={previewImporting} importError={previewImportError} syncEmployeeCtc reviewEmployeeDuplicates
+    {employeePreviewSource?.salaryInputsOnly && previewImportError && <Modal open centered width={780}
+      title="Check salary updates" onCancel={() => setPreviewImportError('')} footer={<Button onClick={() => setPreviewImportError('')}>Close</Button>}>
+      <Alert type="error" showIcon style={{ fontSize: 17, padding: 22 }} message={previewImportError} />
+    </Modal>}
+    <BulkUploadPreviewModal preview={preview} importing={previewImporting} importError={employeePreviewSource?.salaryInputsOnly ? '' : previewImportError} syncEmployeeCtc reviewEmployeeDuplicates
       reviewEmployeeIssues={!!employeePreviewSource && !employeePreviewSource.reconcile && !employeePreviewSource.salaryInputsOnly}
-      confirmText={employeePreviewSource?.reconcile ? 'Compare client list' : undefined} readyMessage={employeePreviewSource?.reconcile ? 'Continue to compare this file with the complete client roster. Blank employee codes are resolved there; no employees are saved by comparison.' : employeePreviewSource?.salaryInputsOnly ? 'Review the salary amounts, then click Import. Exact employee ID/code matches will update in the background; any identity conflict will open for review.' : undefined} validateSheet={data => validateEmployeePreviewSheet(data, employeePreviewSource?.operation ?? 'update', employeePreviewSource?.reconcile)} onCancel={() => { setPreview(emptyBulkUploadPreview); setPreviewImportError(''); setMappedPreviewColumns({}); setEmployeePreviewSource(null) }} onConfirm={draft => void confirmEmployeePreview(draft)} onResolveDuplicates={(mode, sheetName, draft) => void resolveEmployeeDuplicates(mode, sheetName, draft)}
+      confirmText={employeePreviewSource?.reconcile ? 'Compare client list' : undefined}
+      readyMessage={employeePreviewSource?.reconcile ? 'Continue to compare this file with the complete client roster. Blank employee codes are resolved there; no employees are saved by comparison.' : employeePreviewSource?.salaryInputsOnly ? 'Review the changed amounts and click Update Basic Pay. Blank cells keep their current values. To edit an amount, change it in Excel and upload again.' : undefined}
+      validateSheet={data => validateEmployeePreviewSheet(data, employeePreviewSource?.operation ?? 'update', employeePreviewSource?.reconcile)} onCancel={() => { setPreview(emptyBulkUploadPreview); setPreviewImportError(''); setMappedPreviewColumns({}); setEmployeePreviewSource(null) }} onConfirm={draft => void confirmEmployeePreview(draft)} onResolveDuplicates={(mode, sheetName, draft) => void resolveEmployeeDuplicates(mode, sheetName, draft)}
       renderCellExtra={(sheet, rowIndex, colIndex, change, sheets) => {
         if (employeePreviewSource?.clientId !== clientFilter || colIndex !== employeeCodeColumn(sheet.headers)) return null
         const candidates = employeeCodeHintsForRow(employeeCodeHints, clientFilter, sheet, rowIndex)
@@ -1065,10 +1086,23 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
         {' · '}{(finalStep.context.draft?.masters?.exported ?? 0) + finalStep.decisions.filter(d => d.action === 'skip').length} skipped</p>
       <p>Import these employees and apply the master choices used by the included rows?</p>
     </Modal>}
-    <EmployeeImportReviewModal key={importReview?.sessionKey ?? importReview?.review.reviewToken ?? 'closed'} open={Boolean(importReview)} fileName={importReview?.file.name ?? ''} mappedSalaryImport={importReview?.mappedSalaryImport} operation={importReview?.operation ?? 'upsert'} review={importReview?.review ?? null} busy={importReviewBusy} startError={importReviewError}
+    {managerSheet && importReview?.draft && managerGroups.length > 0 && !importReview.showExceptions ?
+      <ImportReportingManagers key={importReview.review.reviewToken} groups={managerGroups} sheet={managerSheet}
+        clientId={clientFilter} clientName={clients.find(c => c.id === clientFilter)?.name || 'Selected client'}
+        canAdd={!!session?.user.permissions.includes('security.manage') || !!session?.user.clientId && session.user.permissions.includes('client.users.manage')}
+        onOtherChoices={() => setImportReview({ ...importReview, showExceptions: true })}
+        onContinue={async corrected => {
+          const { clientId, operation, draft } = importReview
+          if (!draft || currentClientFilter.current !== clientId || currentDataScope.current !== dataScope) return
+          const sheet = { ...managerSheet, ...corrected, issues: validateEmployeePreviewSheet({ ...managerSheet, ...corrected }, operation) }
+          const next = { ...draft, ...corrected, sheets: [sheet], issues: sheet.issues, masters: draft.masters ?? { approvals: [], exported: 0 } }
+          await reviewEmployeeImportIdentity(employeePreviewFile(next, [], draft.fileName), clientId, operation, next)
+        }} />
+    : <EmployeeImportReviewModal key={importReview?.sessionKey ?? importReview?.review.reviewToken ?? 'closed'} open={Boolean(importReview)} fileName={importReview?.file.name ?? ''} mappedSalaryImport={importReview?.mappedSalaryImport} operation={importReview?.operation ?? 'upsert'} review={importReview?.review ?? null} busy={importReviewBusy} startError={importReviewError}
+      onResolveManagers={managerGroups.length && importReview ? () => setImportReview({ ...importReview, showExceptions: false }) : undefined}
       onDownloadIssues={importReview && importReview.clientId === clientFilter ? rows => downloadEmployeeIssues(importReview.file, rows) : undefined}
       uploadSheet={importReview?.draft?.sheets?.[0]} onClearConflicts={clearImportConflicts}
-      onCancel={() => setImportReview(null)} onConfirm={decisions => void confirmEmployeeImportReview(decisions)} />
+      onCancel={() => setImportReview(null)} onConfirm={decisions => void confirmEmployeeImportReview(decisions)} />}
   </section>
 }
 
@@ -1302,7 +1336,7 @@ function EmployeeOrgDetails(p: { employee: Employee; clients: Client[]; location
 
 type EmployeePreviewData = ImportPreviewData & { issues: ImportPreviewIssue[]; sheets: BulkUploadPreviewSheet[]; sourceSheets: ImportPreviewSheet[]; clientId?: number; excludedEmployeeRows: NonNullable<PreparedBulkImport['excludedEmployeeRows']> }
 
-async function parseEmployeePreviewData(file: File, operation: BulkImportOperation, allowBlankCodes = false, customFields: EmployeeFieldExchange['fields'] = []): Promise<EmployeePreviewData> {
+async function parseEmployeePreviewData(file: File, operation: BulkImportOperation, allowBlankCodes = false, customFields: EmployeeFieldExchange['fields'] = [], salaryInputsOnly = false): Promise<EmployeePreviewData> {
   const excludedEmployeeRows: EmployeePreviewData['excludedEmployeeRows'] = []
   const uploaded = await parseImportPreviewSheets(file)
   const hasEmployees = uploaded.some(sheet => sheet.name.trim().toLowerCase() === 'employees')
@@ -1321,7 +1355,8 @@ async function parseEmployeePreviewData(file: File, operation: BulkImportOperati
     const headers = sheet.headers.map(header => displayHeaders[importNorm(header)] ?? header)
     if (flat && operation !== 'update' && !headers.some(header => importNorm(header) === 'employeecode'))
       headers.push('Employee Code')
-    const hasCtc = headers.includes('Annual CTC') || headers.includes('Monthly CTC')
+    // Keep the reviewed recurring-only payload identical to the file used for preflight.
+    const hasCtc = !salaryInputsOnly && (headers.includes('Annual CTC') || headers.includes('Monthly CTC'))
     if (hasCtc) {
       for (const header of ['Annual CTC', 'Monthly CTC']) if (!headers.includes(header)) headers.push(header)
     }

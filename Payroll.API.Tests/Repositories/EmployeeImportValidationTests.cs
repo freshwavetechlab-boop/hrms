@@ -125,6 +125,7 @@ public sealed class EmployeeImportValidationTests
         var results = Review(rows, people);
         CheckImportManagers(rows, results, [new(11, 1, "", true), new(12, 2, "", true), new(13, 3, "", false)], []);
         Assert.All(results.Take(3), row => Assert.Contains(row.BlockingReasons, reason => reason.Contains("Reporting Manager")));
+        Assert.Equal(new[] { false, false, true, false }, results.Select(row => row.NeedsReportingManager));
         Assert.Empty(results.Last().BlockingReasons);
     }
 }

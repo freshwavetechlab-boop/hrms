@@ -1,5 +1,6 @@
 const reportStyleIds = { yellowBanner: 6, verticalHeader: 7, bordered: 8, borderedCurrency: 9, borderedHeader: 10, borderedWrap: 11, borderedBold: 12, centeredTitle: 13, boldAmount: 14 }
-const cellStyleIds = { header: 1, input: 2, currency: 3, text: 4, operand: 5, ...reportStyleIds }
+const salaryStyles = { salaryInput: 15, salaryResult: 16, salaryIdentity: 17, salaryNA: 18, salaryIssue: 19 }
+const cellStyleIds = { header: 1, input: 2, currency: 3, text: 4, operand: 5, ...reportStyleIds, ...salaryStyles }
 export type XlsxCell = string | number | { value: string | number; formula?: string; type?: 'text' | 'number' | 'error'; missingCachedValue?: boolean; style?: keyof typeof cellStyleIds }
 export type XlsxTable = { name: string; columns: { name: string; formula?: string }[] }
 export type OfficeImage = { bytes: Uint8Array; extension: 'png' | 'jpeg'; widthPx: number; heightPx: number }
@@ -7,6 +8,7 @@ type XlsxDefinedName = { name: string; formula: string }
 export type XlsxSheet = { name: string; rows: XlsxCell[][]; rowNumbers?: number[]; hidden?: boolean; hiddenColumns?: number[]; textColumns?: number[]; columnOptions?: { column: number; options: string[] }[]; dateSystem?: '1900' | '1904'; columnWidths?: number[]; freezeRows?: number; freezeColumns?: number; headerRowHeight?: number; styleHeaderRow?: boolean; table?: XlsxTable; mergedCells?: { row: number; firstColumn: number; lastColumn: number }[]
   rowHeights?: Record<number, number>; printFitWidth?: boolean; printHeaderRow?: number; image?: OfficeImage & { row: number; column: number; name: string }
   definedNames?: XlsxDefinedName[]; listValidations?: { column: number; formula: string }[]
+  protected?: boolean
 }
 
 const encoder = new TextEncoder()
@@ -33,7 +35,8 @@ export function buildXlsxBlob(sheets: XlsxSheet[]) {
   }
   // Named formula operands retain their declared precision, without changing
   // the existing two-decimal amount-input style or any legacy workbook bytes.
-  const reportStyles = sheets.some(sheet => sheet.rows.some(row => row.some(cell => typeof cell === 'object' && cell.style && cell.style in reportStyleIds)))
+  const salary = sheets.some(sheet => sheet.rows.some(row => row.some(cell => typeof cell === 'object' && cell.style && cell.style in salaryStyles)))
+  const reportStyles = salary || sheets.some(sheet => sheet.rows.some(row => row.some(cell => typeof cell === 'object' && cell.style && cell.style in reportStyleIds)))
   if (reportStyles || sheets.some(sheet => sheet.rows.some(row => row.some(cell => typeof cell === 'object' && cell.style === 'operand'))))
     files['xl/styles.xml'] = files['xl/styles.xml']
       .replace('<cellXfs count="5">', '<cellXfs count="6">')
@@ -56,6 +59,14 @@ export function buildXlsxBlob(sheets: XlsxSheet[]) {
       '<xf fontId="2" borderId="1" applyFont="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf>' +
       '<xf fontId="2" borderId="1" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>' +
       '<xf fontId="2" numFmtId="4" borderId="1" applyFont="1" applyNumberFormat="1" applyBorder="1"/></cellXfs>')
+  }
+  if (salary) {
+    const fills = ['D9F5E3', 'DCEEFF', 'F1F5F9', 'E2E8F0', 'FFE0E0']
+    files['xl/styles.xml'] = files['xl/styles.xml']
+      .replace('<fills count="5">', '<fills count="10">')
+      .replace('</fills>', fills.map(color => `<fill><patternFill patternType="solid"><fgColor rgb="FF${color}"/></patternFill></fill>`).join('') + '</fills>')
+      .replace('<cellXfs count="15">', '<cellXfs count="20">')
+      .replace('</cellXfs>', fills.map((_, i) => `<xf fillId="${5 + i}" applyFill="1" applyProtection="1"><protection locked="${i === 0 ? 0 : 1}"/></xf>`).join('') + '</cellXfs>')
   }
   const images: Record<string, Uint8Array> = {}
   const extensions = new Set<string>()
@@ -146,7 +157,7 @@ function sheetXml(sheet: XlsxSheet, tableId?: number) { return `<?xml version="1
     (cell.style === 'header' || cell.style === 'borderedHeader' || cell.style === 'verticalHeader'))
   const height = sheet.rowHeights?.[number] ?? (headerHeight ? sheet.headerRowHeight || 34 : undefined)
   return `<row r="${number}"${height ? ` ht="${height}" customHeight="1"` : ''}>${row.map((cell, c) => cellXml(tableHeader ? typeof cell === 'object' ? { ...cell, style: cell.style || 'header' } : { value: cell, style: 'header' } : cell, `${col(c + 1)}${number}`)).join('')}</row>`
-}).join('')}</sheetData>${mergedCellsXml(sheet.mergedCells)}${columnOptionsXml(sheet.columnOptions, sheet.listValidations)}${sheet.printFitWidth ? '<pageMargins left="0.35" right="0.35" top="0.5" bottom="0.5" header="0.2" footer="0.2"/><pageSetup paperSize="9" orientation="portrait" fitToWidth="1" fitToHeight="0"/>' : ''}${sheet.image ? '<drawing r:id="rIdDrawing"/>' : ''}${tableId ? '<tableParts count="1"><tablePart r:id="rId1"/></tableParts>' : ''}</worksheet>` }
+}).join('')}</sheetData>${sheet.protected ? '<sheetProtection sheet="1" objects="1" scenarios="1"/>' : ''}${mergedCellsXml(sheet.mergedCells)}${columnOptionsXml(sheet.columnOptions, sheet.listValidations)}${sheet.printFitWidth ? '<pageMargins left="0.35" right="0.35" top="0.5" bottom="0.5" header="0.2" footer="0.2"/><pageSetup paperSize="9" orientation="portrait" fitToWidth="1" fitToHeight="0"/>' : ''}${sheet.image ? '<drawing r:id="rIdDrawing"/>' : ''}${tableId ? '<tableParts count="1"><tablePart r:id="rId1"/></tableParts>' : ''}</worksheet>` }
 
 function columnOptionsXml(columns: XlsxSheet['columnOptions'], ranges: XlsxSheet['listValidations']) {
   // Excel limits literal lists to 255 characters and treats commas as separators. Longer client lists stay editable.

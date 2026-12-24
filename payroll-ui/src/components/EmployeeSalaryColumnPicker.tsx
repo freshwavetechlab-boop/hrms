@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { Alert, Button, Select, Space } from 'antd'
 import { DownloadOutlined } from '@ant-design/icons'
 import { useSessionPreference } from '../hooks/useRecruitmentPreferences'
@@ -13,13 +13,16 @@ type ColumnPickerProps = {
   columns: readonly EmployeeSalaryInputColumn[]
   busy: boolean
   downloadLabel: string
+  label?: string
+  downloadExtra?: ReactNode
   onDownload: (columnIds: string[]) => void
   allowNoSelection?: boolean
   disabled?: boolean
   testId?: string
 }
 
-export default function EmployeeSalaryColumnPicker({ scope, columns, busy, downloadLabel, onDownload, allowNoSelection, disabled, testId }: ColumnPickerProps) {
+export default function EmployeeSalaryColumnPicker({ scope, columns, busy, downloadLabel, onDownload, allowNoSelection, disabled, testId,
+  label = 'Salary columns in Excel', downloadExtra }: ColumnPickerProps) {
   const session = useAuthSession()
   const [preference, setPreference] = useSessionPreference<{ ids?: string[] }>(`employee-salary-columns:${session?.user.id}:${scope}`, {})
   const saved = Array.isArray(preference.ids) ? preference.ids : undefined
@@ -33,10 +36,10 @@ export default function EmployeeSalaryColumnPicker({ scope, columns, busy, downl
   return <div className="employee-salary-column-picker">
     {!!columns.length && <>
       <div className="employee-salary-column-picker-heading">
-        <strong>Salary columns in Excel</strong>
+        <strong>{label}</strong>
         <span>{selected.length} of {columns.length} selected</span>
       </div>
-      <Select<string[]> aria-label="Salary columns in Excel" mode="multiple" showSearch optionFilterProp="label"
+      <Select<string[]> aria-label={label} mode="multiple" showSearch optionFilterProp="label"
         placeholder="Choose salary columns" value={selected} maxTagCount="responsive" disabled={busy}
         onChange={ids => setPreference({ ids })}
         options={columns.map(column => ({ value: column.id, label: column.name, disabled: column.required }))} />
@@ -46,8 +49,9 @@ export default function EmployeeSalaryColumnPicker({ scope, columns, busy, downl
       </Space>
     </>}
     {!selected.length && allowNoSelection && <small>The download will include employee fields and Monthly CTC.</small>}
-    <Button data-testid={testId} aria-label={downloadLabel} icon={<DownloadOutlined aria-hidden />} loading={busy}
+    <Space wrap><Button data-testid={testId} aria-label={downloadLabel} icon={<DownloadOutlined aria-hidden />} loading={busy}
       disabled={disabled || (!allowNoSelection && !selected.length)} onClick={() => onDownload(selected)}>{downloadLabel}</Button>
+      {downloadExtra}</Space>
   </div>
 }
 

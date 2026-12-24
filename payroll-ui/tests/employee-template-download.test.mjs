@@ -42,6 +42,93 @@ function salaryComponentsWorkbook(parse, write = xlsx.buildXlsxBlob) {
     './importPreview': { parseImportPreviewSheets: parse }, './xlsx': { buildXlsxBlob: write } })
 }
 
+const salaryContextForSheet = {
+  clientId: 42, employees: [employee(11), employee(12), employee(13,42,'82'), employee(14,42,'')],
+  setup: { salaryComponents: components, salaryStructures: [template,
+    { ...template, id: 82, lines: [{componentId:'3', calculationType:'Formula', formula:'CTC * 10%'}] }] },
+  locationRules: {clientId:42, bindings:[], rules:[]},
+}
+const salaryPreviews = {
+  11: { templateId:'81', annualCtc:120000, amounts:{1:8000,2:800,3:100,4:3000,5:960}, inputs:{3:100,4:100} },
+  12: { templateId:'81', annualCtc:120000, amounts:{1:8000,2:800,3:0,4:0,5:960}, inputs:{3:0,4:0} },
+  13: { templateId:'82', annualCtc:120000, amounts:{3:1000}, inputs:{} },
+}
+const allSalaryIds = ['1','2','3','4','5']
+function salarySheetApi(parse, write = xlsx.buildXlsxBlob) {
+  return load('utils/employeeSalarySheet', { './employeeSalaryComponentsWorkbook':salaryComponentsWorkbook(),
+    './employeeCtc':ctc, './xlsx':{buildXlsxBlob:write}, './importPreview':{ ...load('utils/importPreview'), parseImportSourceSheets:parse } })
+}
+const newSalarySheet = (filled = true) => salarySheetApi().buildSalarySheet(salaryContextForSheet,allSalaryIds,filled,salaryPreviews).sheets
+async function reviewSalaryRows(sheets, previews = salaryPreviews) {
+  let sent
+  const parse = async () => sheets.map(sheet => ({ name:sheet.name, rows:sheet.rows.map((row,i)=>({
+    rowNumber:i+1, values:row.map(cell=>String(cell?.value ?? cell)) })) }))
+  const review = await salarySheetApi(parse, data => { sent = data[0].rows; return new Blob() })
+    .reviewSalarySheet(new File([],'employee.xlsx'),salaryContextForSheet,previews)
+  return { ...review, sent }
+}
+
+test('full-month sheet uses employee-specific locks, saved zero, template defaults and separate daily rates',async()=>{
+  const sheets = newSalarySheet(), [headers,first,second,other,unassigned] = sheets[0].rows
+  assert.deepEqual(headers.slice(3),['Monthly CTC','BASIC','HRA','PHONE','RATE (daily rate)','RATE (monthly)','PF'])
+  assert.deepEqual(first.slice(3).map(cell=>cell.value),[10000,8000,800,100,100,3000,960])
+  assert.equal(first[6].style,'salaryInput')
+  assert.equal(second[6].value,0)
+  assert.equal(first[4].style,'salaryResult')
+  assert.equal(first[8].style,'salaryResult')
+  assert.equal(other[6].style,'salaryResult')
+  assert.equal(other[4].style,'salaryNA')
+  assert.equal(unassigned[3].style,'salaryInput')
+  assert.equal(unassigned[4].style,'salaryNA')
+  const blank = newSalarySheet(false)
+  assert.ok(blank[0].rows[1].slice(3).every(cell=>cell.value===''))
+  assert.ok(!JSON.stringify(blank[1].rows).includes('8000'))
+  assert.equal((await reviewSalaryRows(sheets)).unchangedRows,4)
+  assert.equal((await reviewSalaryRows(blank)).file,null)
+  const xml = await xlsx.buildXlsxBlob(sheets).text()
+  assert.match(xml,/<sheetProtection sheet="1"/)
+  assert.match(xml,/<cellXfs count="20">/)
+  assert.match(xml,/<xf fillId="5" [^>]*><protection locked="0"/)
+  assert.match(xml,/<xf fillId="6" [^>]*><protection locked="1"/)
+  assert.match(xml,/<c r="E2" s="16"><v>8000/)
+  assert.match(xml,/<c r="G2" s="15"><v>100/)
+})
+
+test('only editable changes reach recurring import, with no pinning of template amounts or ignored formulas', async()=>{
+  const sheets = newSalarySheet(), [,first,second,other] = sheets[0].rows
+  first[3] = '10000.00'; first[4] = '50000'; first[5] = ''; first[6] = 0
+  second[6] = ''; second[7] = '99.125'; other[6] = '=2+2'
+  const result = await reviewSalaryRows(sheets)
+  assert.equal(result.ignored,3)
+  assert.equal(result.unchangedRows,2)
+  assert.equal(result.issues.length,0)
+  assert.deepEqual(result.sent, [
+    ['Employee ID','Employee Code','Salary Template Id','Salary Apply Mode','PHONE · Monthly amount [SALARY_INPUT:3]','RATE · Daily rate [SALARY_INPUT:4]'],
+    ['11','SYN-11','81','Recurring','0',''], ['12','SYN-12','81','Recurring','','99.125']])
+  const repeated = await reviewSalaryRows(sheets,{...salaryPreviews,11:{...salaryPreviews[11],inputs:{3:0,4:100}},12:{...salaryPreviews[12],inputs:{3:0,4:99.125}}})
+  assert.equal(repeated.file,null)
+})
+
+test('salary exceptions isolate invalid or stale rows, keep valid CTC changes and support correction and re-upload', async()=>{
+  const sheets = newSalarySheet(), [,first,second,other,unassigned] = sheets[0].rows
+  first[6] = -1; second[7] = '200'; other[4] = '50'; unassigned[3] = '12000'
+  const result = await reviewSalaryRows(sheets,{...salaryPreviews,12:{...salaryPreviews[12],inputs:{3:0,4:110}}})
+  assert.deepEqual(result.issues.map(issue=>issue.field),['PHONE','RATE (daily rate)','BASIC'])
+  assert.deepEqual(result.sent[1],['14','SYN-14','','Recurring','12000'])
+  assert.equal(result.exceptions[1].name,'Findings')
+  assert.equal(result.exceptions[0].rows.length,4)
+  result.exceptions[0].rows[1][6] = '55'
+  result.exceptions[0].rows[2][7] = ''
+  result.exceptions[0].rows[3][4] = ''
+  const retry = await reviewSalaryRows(result.exceptions)
+  assert.equal(retry.changedRows,1)
+  assert.equal(retry.issues.length,0)
+  sheets[0].rows.push([...unassigned])
+  assert.equal((await reviewSalaryRows(sheets)).issues.filter(i=>i.message.includes('more than once')).length,2)
+  sheets[1].rows[1][1] = '43'
+  await assert.rejects(()=>reviewSalaryRows(sheets),/another client/)
+})
+
 test('Bulk employee workbook keeps master and custom columns with blank and data download options', async () => {
   const person = { ...employee(), department: 'Operations', personalDetails: { address: 'Old address' },
     paymentDetails: { bankName: 'Test bank', bankAccountNo: '00123' } }
@@ -490,6 +577,16 @@ test('actual blank template XLSX → real parser → context-stamped upload pres
       const page=await browser.newPage(),requests=[];await page.route('**/*',route=>{requests.push(route.request().url());return route.abort()})
       const parser=ts.transpileModule(read('utils/importPreview'),{compilerOptions:{module:ts.ModuleKind.ES2022,target:ts.ScriptTarget.ES2022}}).outputText,moduleUrl='data:text/javascript;base64,'+Buffer.from(parser).toString('base64')
       const parse=async file=>page.evaluate(async({moduleUrl,bytes,name})=>(await import(moduleUrl)).parseImportPreviewSheets(new File([new Uint8Array(bytes)],name)),{moduleUrl,bytes:[...new Uint8Array(await file.arrayBuffer())],name:file.name})
+      const parseSources=async file=>page.evaluate(async({moduleUrl,bytes,name})=>(await import(moduleUrl)).parseImportSourceSheets(new File([new Uint8Array(bytes)],name),true),{moduleUrl,bytes:[...new Uint8Array(await file.arrayBuffer())],name:file.name})
+      const salarySheets = newSalarySheet()
+      salarySheets[0].rows[1][4] = {value:9000, formula:'9000'}
+      salarySheets[0].rows[1][6] = 55
+      salarySheets[0].rows[2][6] = {value:500,formula:'250+250'}
+      const salaries = await salarySheetApi(parseSources).reviewSalarySheet(new File([xlsx.buildXlsxBlob(salarySheets)],'salaries.xlsx'),salaryContextForSheet,salaryPreviews)
+      assert.equal(salaries.ignored,1)
+      assert.equal(salaries.issues.length,1)
+      assert.equal(salaries.issues[0].row,3)
+      assert.deepEqual((await parse(salaries.file))[0].rows,[['11','SYN-11','81','Recurring','55']])
       const simple = build(options({ operation:'insert', template:undefined })).sheets
       const simpleHeader = simple[0].rows[0]
       const source = { 'Emp Name':'Synthetic Worker', 'DOJ':'2026-07-01', 'Work Location':'Site', 'State':'Punjab', 'Skill Category':'Skilled',

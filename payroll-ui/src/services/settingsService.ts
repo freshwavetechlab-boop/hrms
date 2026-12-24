@@ -51,6 +51,7 @@ export type EmployeeImportDuplicateGroup = {
 export type EmployeeImportReviewRow = {
   importedEmployeeName?: string
   clearableColumns?: number[] | null
+  needsReportingManager?: boolean
   salaryEffectiveFrom?: string | null
   salaryEffectiveTo?: string | null
   salaryChangesCurrentPay?: boolean | null

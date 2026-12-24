@@ -9,7 +9,7 @@ import { filterEmployeeSummaryRows } from './smartBulkImport'
 import { buildXlsxBlob, type XlsxSheet } from './xlsx'
 
 export type EmployeeSalaryComponentsContext = { clientId: number; employees: Employee[]; setup: Setup; locationRules: LocationSalaryRulesDocument }
-export type EmployeeSalaryInputColumn = { id: string; name: string; header: string; required?: boolean }
+export type EmployeeSalaryInputColumn = { id: string; name: string; header: string; required?: boolean; dailyRate?: boolean }
 type InputColumn = EmployeeSalaryInputColumn
 const identityHeaders = ['Employee ID', 'Employee Code', 'Employee Name']
 const monthlyCtcColumn: InputColumn = { id: 'MONTHLY_CTC', name: 'Monthly CTC', header: 'Monthly CTC', required: true }
@@ -31,8 +31,8 @@ export function employeeZeroSalaryInputColumns(template: Structure, components: 
   })
 }
 
-/** The workbook includes Monthly CTC and the employee-entered, zero-default inputs. */
-export function employeeSalaryComponentsModel(context: EmployeeSalaryComponentsContext) {
+/** Older sheets only carried zero-default inputs. Full sheets also display calculated amounts. */
+export function employeeSalaryComponentsModel(context: EmployeeSalaryComponentsContext, fullSheet = false) {
   const { clientId, setup, locationRules } = context
   if (clientId <= 0 || locationRules.clientId !== clientId) throw Error('Select the client and reload its salary rules.')
   const employees = context.employees.filter(employee => employee.clientId === clientId && employee.isActive !== false)
@@ -47,6 +47,23 @@ export function employeeSalaryComponentsModel(context: EmployeeSalaryComponentsC
     assignments.set(employee.id, templateId)
     if (byTemplate.has(templateId)) continue
     const inputs = new Map<string, InputColumn>()
+    if (fullSheet) {
+      const editable = new Map(employeeSalaryInputFields(template, setup.salaryComponents).map(field => [field.code, field]))
+      for (const line of template.lines) {
+        const id = String(line.componentId), component = components.get(id)
+        if (!component?.active) continue
+        const field = editable.get('SALARY_INPUT:' + id)
+        const name = component.name.trim() || component.code
+        const column = { id, name, header: field?.header || '', dailyRate: field?.description === 'Daily rate' }
+        if (field) inputs.set(id, column)
+        const existing = columns.get(id)
+        if (existing?.header && field && existing.header !== field.header)
+          columns.set(id, { ...column, header: name + ' [SALARY_INPUT:' + id + ']' })
+        else if (!existing || field) columns.set(id, column)
+      }
+      byTemplate.set(templateId, inputs)
+      continue
+    }
     for (const input of employeeZeroSalaryInputColumns(template, setup.salaryComponents, locationRules)) {
       const { id } = input
       const column = key(input.name) === key(monthlyCtcColumn.name)
@@ -59,6 +76,7 @@ export function employeeSalaryComponentsModel(context: EmployeeSalaryComponentsC
   }
   const names = new Set(identityHeaders.map(key))
   for (const column of columns.values()) {
+    if (fullSheet && names.has(key(column.name))) column.name += ' (' + column.id + ')'
     if (names.has(key(column.name))) throw Error(`Component name "${column.name}" is repeated. Give these components distinct names before downloading.`)
     names.add(key(column.name))
   }
