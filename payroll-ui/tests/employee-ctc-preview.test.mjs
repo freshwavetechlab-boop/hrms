@@ -14,6 +14,7 @@ function compile(file, require) {
 }
 
 const ctc = compile('../src/utils/employeeCtc.ts', () => { throw new Error('Unexpected CTC dependency') })
+const dates = compile('../src/utils/employeeImportDate.ts')
 const salaryImportReview = compile('../src/utils/employeeSalaryImportReview.ts', name => {
   if (name === './employeeCtc') return ctc
   throw new Error(`Unexpected salary review dependency ${name}`)
@@ -48,6 +49,7 @@ function previewDrawer(preview, syncEmployeeCtc = true, extra = {}) {
     if (name === 'react') return react
     if (name === 'react/jsx-runtime') return jsx
     if (name === '../utils/employeeCtc') return ctc
+    if (name === '../utils/employeeImportDate') return dates
     if (name === '../utils/employeeSalaryImportReview') return salaryImportReview
     if (name === '../utils/importPreview') return { hasCellIssue: () => false }
     if (name === 'antd') return Object.fromEntries(['Alert', 'Button', 'Drawer', 'Pagination', 'Space', 'Tag'].map(key => [key, key]))
@@ -61,6 +63,7 @@ function previewDrawer(preview, syncEmployeeCtc = true, extra = {}) {
     if (Array.isArray(node)) return node.map(child => find(matches, child)).find(Boolean)
     if (!node?.props) return
     if (matches(node)) return node.props
+    if (typeof node.type === 'function') return find(matches, node.type(node.props))
     return find(matches, node.props.children ?? []) || find(matches, node.props.footer ?? [])
   }
   render()
@@ -68,6 +71,7 @@ function previewDrawer(preview, syncEmployeeCtc = true, extra = {}) {
     isOpen: () => tree.props.open,
     hasTag: text => !!find(node => node.type === 'Tag' && node.props.children === text, tree),
     control: id => find(node => node.props['data-testid'] === id, tree),
+    input: header => find(node => node.props['aria-label'] === `${header} row 2`, tree),
     render,
     edit(header, value) {
       find(node => node.props['aria-label'] === `${header} row 2`, tree).onChange({ target: { value } })
@@ -95,6 +99,19 @@ test('bulk preview closes as soon as its parent hands off to progress, before th
   assert.equal(drawer.isOpen(), true)
   drawer.render({ ...source, open: false })
   assert.equal(drawer.isOpen(), false)
+})
+
+test('only employee date cells display day first and keep normalized edits for import', () => {
+  const sheet = { name: 'Employees', headers: ['Date Of Birth', 'Bank Account No'], dateHeaders: ['Date Of Birth'], rows: [['1997-01-01', '0035431']] }
+  const drawer = previewDrawer({ ...preview(), ...sheet, sheets: [sheet] })
+  assert.equal(drawer.input('Date Of Birth').value, '01-01-1997')
+  assert.equal(drawer.input('Bank Account No').value, '0035431')
+  drawer.edit('Date Of Birth', '29/02/2000')
+  drawer.blur('Date Of Birth', '29/02/2000')
+  assert.equal(drawer.input('Date Of Birth').value, '29-02-2000')
+  assert.deepEqual(drawer.save().sheets[0].rows[0], ['2000-02-29', '0035431'])
+  drawer.edit('Date Of Birth', '')
+  assert.equal(drawer.save().sheets[0].rows[0][0], '')
 })
 
 test('employee preview edits monthly and annual CTC in both directions and preserves source identity', () => {

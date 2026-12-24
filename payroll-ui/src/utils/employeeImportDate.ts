@@ -1,3 +1,9 @@
+/** Display calendar days without a timezone conversion. Leave invalid input available for correction. */
+export function formatEmployeePreviewDate(value: string) {
+  const iso = normalizeEmployeeImportDate(value)
+  return iso ? iso.split('-').reverse().join('-') : value
+}
+
 /** Employee workbooks use Indian day/month/year, independent of browser locale. */
 export function normalizeEmployeeImportDate(value: string): string | null {
   let text = value.trim().replace(/^'/, '').replace(/\u00a0/g, ' ').trim()

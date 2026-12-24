@@ -2,12 +2,14 @@ import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from
 import { Alert, Button, Drawer, Pagination, Space, Tag } from 'antd'
 import { hasCellIssue, type ImportPreviewData, type ImportPreviewIssue } from '../utils/importPreview'
 import { normalizeEmployeeSalaryAmount, resolveEmployeeCtc } from '../utils/employeeCtc'
+import { formatEmployeePreviewDate, normalizeEmployeeImportDate } from '../utils/employeeImportDate'
 import { salaryInputPreviewChanged, type SalaryInputPreviewComparison } from '../utils/employeeSalaryImportReview'
 
 export type BulkUploadPreviewSheet = {
   name: string
   headers: string[]
   rows: string[][]
+  dateHeaders?: string[]
   issues?: ImportPreviewIssue[]
 }
 
@@ -29,6 +31,17 @@ export type BulkUploadPreviewColumnMeta = { sourceHeader: string; color: string;
 export const emptyBulkUploadPreview: BulkUploadPreviewState = { open: false, title: '', fileName: '', headers: [], rows: [], issues: [] }
 
 type SheetValidator = (data: ImportPreviewData) => ImportPreviewIssue[]
+
+function EmployeeDateInput({ label, value, onChange }: { label: string; value: string; onChange: (value: string) => void }) {
+  // Keep the text being typed intact even when a partial value looks like an Excel serial.
+  const [editing, setEditing] = useState<string>()
+  return <input aria-label={label} placeholder="DD-MM-YYYY" value={editing ?? formatEmployeePreviewDate(value)}
+    onChange={event => {
+      const text = event.target.value
+      setEditing(text)
+      onChange(normalizeEmployeeImportDate(text) ?? text)
+    }} onBlur={() => setEditing(undefined)} />
+}
 
 export default function BulkUploadPreviewModal(p: { preview: BulkUploadPreviewState; importing?: boolean; importError?: string; syncEmployeeCtc?: boolean; reviewEmployeeDuplicates?: boolean; reviewEmployeeIssues?: boolean; confirmText?: string; readyMessage?: string; onCancel: () => void; onConfirm: (preview: BulkUploadPreviewState) => void; onResolveDuplicates?: (mode: 'skip' | 'replace' | 'replaceAll', sheetName: string, draft: BulkUploadPreviewState) => void; renderSheetTools?: (sheet: BulkUploadPreviewSheet, applyRows: (rows: string[][], validate?: SheetValidator) => void, sheets: BulkUploadPreviewSheet[]) => ReactNode; renderCellExtra?: (sheet: BulkUploadPreviewSheet, rowIndex: number, colIndex: number, change: (value: string) => void, sheets: BulkUploadPreviewSheet[]) => ReactNode; uniqueFields?: string[][]; validateSheet?: SheetValidator }) {
   const [activeSheet, setActiveSheet] = useState(0)
@@ -152,12 +165,21 @@ export default function BulkUploadPreviewModal(p: { preview: BulkUploadPreviewSt
                 if (header === 'Salary Apply Mode') return null
                 const meta = draft.columnMeta?.[header]
                 const issue = hasCellIssue(currentIssues, rowNumber, header)
-                return <td key={header} className={`${issue ? 'cell-error' : ''}${meta ? ' mapped-preview-column' : ''}`} style={meta ? { '--preview-map-color': meta.color } as CSSProperties : undefined}><input value={row[colIndex] || ''} onChange={event => updateCell(rowIndex, colIndex, event.target.value)} onBlur={event => {
-                  if (p.syncEmployeeCtc && /\[SALARY_INPUT:\d+\]$/i.test(header)) {
-                    const value = normalizeEmployeeSalaryAmount(event.target.value)
-                    if (value !== event.target.value) updateCell(rowIndex, colIndex, value)
-                  }
-                }} aria-label={`${header} row ${rowNumber}`} />{header === 'Salary Effective From' && comparison?.effectiveFrom && <small className="bulk-preview-salary-period">{row[colIndex]?.trim() === comparison.effectiveFrom ? <>{comparison.effectiveFrom} → {comparison.effectiveTo || 'onward'}{comparison.changesCurrentPay === false ? ' · Does not change current Basic Pay' : ''}</> : 'Date changed · period will be checked before import'}</small>}{p.renderCellExtra?.(current, rowIndex, colIndex, value => updateCell(rowIndex, colIndex, value), sheets)}</td>
+                const label = `${header} row ${rowNumber}`
+                return <td key={header} className={`${issue ? 'cell-error' : ''}${meta ? ' mapped-preview-column' : ''}`} style={meta ? { '--preview-map-color': meta.color } as CSSProperties : undefined}>
+                  {current.dateHeaders?.includes(header)
+                    ? <EmployeeDateInput label={label} value={row[colIndex] || ''} onChange={value => updateCell(rowIndex, colIndex, value)} />
+                    : <input aria-label={label} value={row[colIndex] || ''} onChange={event => updateCell(rowIndex, colIndex, event.target.value)} onBlur={event => {
+                      if (p.syncEmployeeCtc && /\[SALARY_INPUT:\d+\]$/i.test(header)) {
+                        const value = normalizeEmployeeSalaryAmount(event.target.value)
+                        if (value !== event.target.value) updateCell(rowIndex, colIndex, value)
+                      }
+                    }} />}
+                  {header === 'Salary Effective From' && comparison?.effectiveFrom && <small className="bulk-preview-salary-period">{row[colIndex]?.trim() === comparison.effectiveFrom
+                    ? <>{formatEmployeePreviewDate(comparison.effectiveFrom)} → {comparison.effectiveTo ? formatEmployeePreviewDate(comparison.effectiveTo) : 'onward'}{comparison.changesCurrentPay === false ? ' · Does not change current Basic Pay' : ''}</>
+                    : 'Date changed · period will be checked before import'}</small>}
+                  {p.renderCellExtra?.(current, rowIndex, colIndex, value => updateCell(rowIndex, colIndex, value), sheets)}
+                </td>
               })}</tr>
             })}</tbody>
           </table>

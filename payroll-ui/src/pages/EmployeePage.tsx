@@ -782,7 +782,7 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
   const previewEmployeeUpload = async (file: File, columnMeta: Record<string, BulkUploadPreviewColumnMeta> = {}, operation: BulkImportOperation = 'upsert', reconcile = false, prepared?: Pick<PreparedBulkImport, 'deferredEmployeeCodeGeneration' | 'excludedEmployeeRows'>, unchangedSalaryRows?: number) => {
     try {
       const salaryInputsOnly = unchangedSalaryRows !== undefined
-      const data = await parseEmployeePreviewData(file, operation, reconcile)
+      const data = await parseEmployeePreviewData(file, operation, reconcile, fieldExchange.fields)
       if (currentDataScope.current !== dataScope || currentClientFilter.current !== clientFilter) return
       const importClientId = clientFilter || data.clientId || 0
       let salaryComparisons: BulkUploadPreviewState['salaryComparisons']
@@ -907,7 +907,7 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
     const resolvedSheets = resolveDuplicateEmployeeSheets(editedSheets, mode, sheetName)
     const fileName = employeePreviewSource.fileName.replace(/\.xlsx$/i, '-resolved.xlsx')
     const resolvedFile = new File([buildXlsxBlob(resolvedSheets.map(sheet => ({ name: sheet.name, rows: [sheet.headers, ...sheet.rows] })))], fileName, { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })
-    const data = await parseEmployeePreviewData(resolvedFile, employeePreviewSource.operation, employeePreviewSource.reconcile)
+    const data = await parseEmployeePreviewData(resolvedFile, employeePreviewSource.operation, employeePreviewSource.reconcile, fieldExchange.fields)
     const clientIssues: ImportPreviewIssue[] = employeePreviewSource.clientId ? [] : [{ rowNumber: 1, column: 'Client', message: 'Select a client before import or upload a template with Client in References sheet.' }]
     setPreview({ open: true, title: employeePreviewSource.reconcile ? 'Employee Sanitization · Working preview' : 'Employee bulk upload preview', fileName: resolvedFile.name, headers: data.headers, rows: data.rows, issues: [...clientIssues, ...data.issues], sheets: data.sheets, columnMeta: mappedPreviewColumns })
     setEmployeePreviewSource({ ...employeePreviewSource, sheets: data.sourceSheets, fileName: resolvedFile.name })
@@ -1302,7 +1302,7 @@ function EmployeeOrgDetails(p: { employee: Employee; clients: Client[]; location
 
 type EmployeePreviewData = ImportPreviewData & { issues: ImportPreviewIssue[]; sheets: BulkUploadPreviewSheet[]; sourceSheets: ImportPreviewSheet[]; clientId?: number; excludedEmployeeRows: NonNullable<PreparedBulkImport['excludedEmployeeRows']> }
 
-async function parseEmployeePreviewData(file: File, operation: BulkImportOperation, allowBlankCodes = false): Promise<EmployeePreviewData> {
+async function parseEmployeePreviewData(file: File, operation: BulkImportOperation, allowBlankCodes = false, customFields: EmployeeFieldExchange['fields'] = []): Promise<EmployeePreviewData> {
   const excludedEmployeeRows: EmployeePreviewData['excludedEmployeeRows'] = []
   const uploaded = await parseImportPreviewSheets(file)
   const hasEmployees = uploaded.some(sheet => sheet.name.trim().toLowerCase() === 'employees')
@@ -1314,7 +1314,8 @@ async function parseEmployeePreviewData(file: File, operation: BulkImportOperati
   })
   const clientId = employeeClientIdFromSheets(sheets)
   const importSheets = sheets.filter(sheet => !['references', 'reference', 'masters', 'instructions'].includes(sheet.name.trim().toLowerCase()) && sheet.rows.length)
-  const displayHeaders: Record<string, string> = { annualctc: 'Annual CTC', monthlyctc: 'Monthly CTC', empcode: 'Employee Code' }
+  const displayHeaders: Record<string, string> = { annualctc: 'Annual CTC', monthlyctc: 'Monthly CTC', empcode: 'Employee Code', dob: 'Date Of Birth', doj: 'Date Of Joining' }
+  const customDates = new Set(customFields.filter(column => column.field.fieldTypeCode === 'DATE').map(column => column.code.toUpperCase()))
   const previewSheets = importSheets.map(sheet => {
     const flat = !/^000[12689]\b/i.test(sheet.name.trim())
     const headers = sheet.headers.map(header => displayHeaders[importNorm(header)] ?? header)
@@ -1324,9 +1325,15 @@ async function parseEmployeePreviewData(file: File, operation: BulkImportOperati
     if (hasCtc) {
       for (const header of ['Annual CTC', 'Monthly CTC']) if (!headers.includes(header)) headers.push(header)
     }
+    // Keep dates in ISO form for validation, preflight and import. Only the preview input formats them for display.
+    const dateHeaders = headers.filter(header => {
+      const marker = header.match(/\[(CUSTOM:[^\]]+)\]\s*$/i)
+      return marker ? customDates.has(marker[1].toUpperCase()) : ['dateofbirth', 'dateofjoining', 'salaryeffectivefrom'].includes(importNorm(header))
+    })
     const rows = sheet.rows.map(row => {
       const values = headers.map((header, index) => {
         const value = index < sheet.headers.length ? row[index] ?? '' : ''
+        if (dateHeaders.includes(header)) return previewDate(value)
         return /\[SALARY_INPUT:\d+\]$/i.test(header) ? normalizeEmployeeSalaryAmount(value) : value
       })
       if (hasCtc) {
@@ -1338,8 +1345,8 @@ async function parseEmployeePreviewData(file: File, operation: BulkImportOperati
       }
       return values
     })
-    const issues = validateEmployeePreviewSheet({ name: sheet.name, headers, rows }, operation, allowBlankCodes)
-    return { name: sheet.name, headers, rows, issues }
+    const preview = { name: sheet.name, headers, rows, dateHeaders }
+    return { ...preview, issues: validateEmployeePreviewSheet(preview, operation, allowBlankCodes) }
   })
   const rows = previewSheets.flatMap(sheet => sheet.rows)
   const issues = previewSheets.flatMap(sheet => (sheet.issues ?? []).map(issue => ({ ...issue, message: `${sheet.name}: ${issue.message}` })))
@@ -1370,19 +1377,19 @@ function employeeClientIdFromSheets(sheets: ImportPreviewSheet[]) {
   return 0
 }
 
-function validateEmployeePreviewSheet(data: ImportPreviewData & { name?: string }, operation: BulkImportOperation, allowBlankCodes = false) {
+function validateEmployeePreviewSheet(data: ImportPreviewData & { name?: string; dateHeaders?: string[] }, operation: BulkImportOperation, allowBlankCodes = false) {
   const flat = !/^000[12689]\b/i.test(data.name?.trim() ?? '')
-  return validateImportPreview(data, employeeSheetPreviewRules(data.headers, operation, allowBlankCodes || flat && operation !== 'update'))
+  return validateImportPreview(data, employeeSheetPreviewRules(data.headers, operation, allowBlankCodes || flat && operation !== 'update', data.dateHeaders))
 }
 
-function employeeSheetPreviewRules(headers: string[], operation: BulkImportOperation, allowBlankCodes = false): ImportPreviewRules {
+function employeeSheetPreviewRules(headers: string[], operation: BulkImportOperation, allowBlankCodes = false, dateHeaders?: string[]): ImportPreviewRules {
   const has = (name: string) => headers.some(header => importNorm(header) === importNorm(name))
   return {
     required: allowBlankCodes ? [] : ['Employee Code'],
     unique: [['Employee Code']],
     booleans: ['Portal Access', 'Active'].filter(has),
     numbers: ['Work Location Id'].filter(has),
-    dates: ['Date Of Joining', 'Date Of Birth'].filter(has),
+    dates: dateHeaders?.filter(header => header !== 'Salary Effective From') ?? ['Date Of Joining', 'Date Of Birth'].filter(has),
     normalizeDate: normalizeEmployeeImportDate,
     enums: {
       ...(has('Gender') ? { Gender: ['Male', 'Female', 'Other'] } : {}),

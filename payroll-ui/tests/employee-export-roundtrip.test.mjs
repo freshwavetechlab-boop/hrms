@@ -141,6 +141,25 @@ test('actual employee page parser excludes canonical TOTAL but retains identity 
   assert.deepEqual(source, before)
 })
 
+test('employee preview normalizes only date columns and leaves invalid dates for correction', async () => {
+  const custom = 'Expiry [CUSTOM:0002:PROFILE:EXPIRES]'
+  const notes = 'Date reference [CUSTOM:0002:PROFILE:REF]'
+  const source = { name: 'Employees', headers: ['Employee Code', 'DOB', 'DOJ', custom, notes, 'Bank Account No'],
+    rows: [['35431', '35431', '46127', '29/02/2024', '46127', '0035431'],
+      ['SYN02', '35248', '46139.75', '', '01-01-2021', '0046127'], ['SYN03', '31-02-1997', '', '60', '', '']] }
+  const original = structuredClone(source)
+  const review = await pagePreview(async () => [source]).parseEmployeePreviewData(fileOf([]), 'insert', false, [
+    { code: 'CUSTOM:0002:PROFILE:EXPIRES', field: { fieldTypeCode: 'DATE' } },
+    { code: 'CUSTOM:0002:PROFILE:REF', field: { fieldTypeCode: 'TEXT' } },
+  ])
+  assert.deepEqual(review.sheets[0].dateHeaders, ['Date Of Birth', 'Date Of Joining', custom])
+  assert.deepEqual(review.rows[0], ['35431', '1997-01-01', '2026-04-15', '2024-02-29', '46127', '0035431'])
+  assert.deepEqual(review.rows[1], ['SYN02', '1996-07-02', '2026-04-27', '', '01-01-2021', '0046127'])
+  assert.deepEqual(review.rows[2], source.rows[2])
+  assert.deepEqual(review.issues.map(i => [i.rowNumber, i.column]), [[4, 'Date Of Birth'], [4, custom]])
+  assert.deepEqual(original, source)
+})
+
 test('complete export → real XLSX parser → mapping → actual employee review payload preserves corrected inputs and explicit zero',
   { skip: !process.env.FREVO_PLAYWRIGHT_MODULE }, async t => {
     const { chromium } = await import(pathToFileURL(process.env.FREVO_PLAYWRIGHT_MODULE).href)
@@ -157,6 +176,16 @@ test('complete export → real XLSX parser → mapping → actual employee revie
         './salaryTemplateInput': input, './employeeCtc': ctc, './salary': {}, './payrollFormulaWorkbook': {}, './importPreview': { parseImportPreviewSheets: parse }, './xlsx': xlsx,
       })
       const pipeline = pagePreview(parse), original = structuredClone(employee)
+      await t.test('employee dates reach the preflight workbook as ISO calendar days', async () => {
+        const file = fileOf([{ name: 'Employees', rows: [
+          ['Employee Code', 'Date Of Birth', 'Date Of Joining', 'Salary Effective From', 'Salary Template Id', 'Basic [SALARY_INPUT:1]'],
+          ['SYN001', 35431, 46127, '15.04.2026', '81', '46127'],
+        ] }])
+        const review = await pipeline.parseEmployeePreviewData(file, 'update')
+        assert.deepEqual(review.issues, [])
+        const [payload] = await parse(pipeline.employeePreviewFile(review, review.sourceSheets, file.name))
+        assert.deepEqual(payload.rows[0], ['SYN001', '1997-01-01', '2026-04-15', '2026-04-15', '81', '46127'])
+      })
       await t.test('download, correct and re-upload 2 issues from 400 rows without importing Findings or the 398 good rows', async () => {
         const headers = ['Employee Code', 'First Name', 'Work Email', 'Bank Account No', 'Custom Notes']
         const rows = Array.from({ length: 400 }, (_, index) => ['SYN' + index, 'Employee ' + index, 'user' + index + '@example.test', '000000' + index, '=1+1'])
