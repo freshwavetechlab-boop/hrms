@@ -7,13 +7,25 @@ export type LocationPayslip = {
   workLocationId: number; workLocationName: string; grossPay: number; totalDeductions: number; netPay: number
   presentDays: number | null; payableDays: number
 }
+export type LocationPayslipIssue = Pick<LocationPayslip, 'employeeId' | 'employeeCode' | 'employeeName'> & {
+  locations: (Pick<LocationPayslip, 'workLocationId' | 'workLocationName'> & { selectable?: boolean })[]
+  masterLocationId: number; masterLocationName: string; version?: string | null
+}
+export type LocationPayslipReview = { slips: LocationPayslip[]; issues: LocationPayslipIssue[] }
 export type PayslipDeliveryItem = { employeeId: number; employeeCode: string; email?: string; queueId?: number; reason?: string; status: 'Queued' | 'Already queued' | 'Excluded'; message: string }
 export type PayslipDeliveryResult = { items: PayslipDeliveryItem[]; queuedCount: number; alreadyQueuedCount: number; excludedCount: number }
 export const getRegisterPayRun = (payRunId: number, options: ApiOptions = {}) => getJsonResult<PayRun | null>('/api/pay-runs/' + payRunId, null, { loader: false, toast: false, ...options })
 
 export const getRegisterPayslip = (payRunId: number, employeeId: number, options: ApiOptions = {}) => getJsonResult<PayslipDocument | null>(`/api/pay-runs/${payRunId}/payslips/${employeeId}`, null, { loader: false, ...options })
 export const getLocationPayslips = (payRunId: number, options: ApiOptions = {}) =>
-  getJsonResult<LocationPayslip[]>(`/api/pay-runs/${payRunId}/location-payslips?summaryOnly=true`, [], { loader: false, toast: false, timeoutMs: 120000, ...options })
+  getJsonResult<LocationPayslipReview | LocationPayslip[]>(`/api/pay-runs/${payRunId}/location-payslips?summaryOnly=true&includeIssues=true`, [], { loader: false, toast: false, timeoutMs: 120000, ...options })
+export type PayslipLocationChoice = { employeeId: number; workLocationId: number; version: string }
+type SavedPayslipLocations = { payRunId: number; clientId: number; payPeriod: string; savedCount: number; masterChanges: number }
+export function savePayslipLocations(run: Pick<PayRun, 'id' | 'clientId' | 'payPeriod'>, rows: PayslipLocationChoice[]) {
+  return postJson(`/api/pay-runs/${run.id}/location-payslips/references`,
+    { clientId: run.clientId, payPeriod: run.payPeriod, confirmed: true, rows },
+    null as SavedPayslipLocations | null, { loader: false, toast: false, timeoutMs: 120000 })
+}
 export const sendRegisterPayslips = (payRunId: number, employeeIds: number[]) => postJson(`/api/pay-runs/${payRunId}/payslips/send`, { employeeIds }, { items: [], queuedCount: 0, alreadyQueuedCount: 0, excludedCount: 0 } as PayslipDeliveryResult, { loader: false, toast: false, timeoutMs: 120000 })
 
 export type PayslipEmailStatus = { employeeId: number; employeeCode: string; email: string; lastRecipient: string; status: string; sentCopyStatus: string; sentAtUtc?: string; canSend: boolean; canResend: boolean; message: string }

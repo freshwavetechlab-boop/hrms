@@ -95,7 +95,32 @@ public sealed class PayrollCurrentLocationPrecedenceTests
         var lines = Get<List<MonthlySplitLine>>(employee, "MonthlySplit");
         Assert.Equal(result.GrossPay, lines.Sum(l => l.Gross));
         Assert.Equal(0, Amount(result, "MONTHLY_SPLIT"));
+        var slips = PayrollLocationPayslipProjection.Build(result, null);
+        Assert.Equal(500m, slips.Single(s => s.WorkLocationId == 10).Deductions);
+        Assert.Equal(0m, slips.Single(s => s.WorkLocationId == 20).Deductions);
+        Assert.Equal(result.NetPay, slips.Sum(s => s.Net));
+        Set(employee, "WorkLocationId", 30);
+        var unmatched = Calculate(employee, 31);
+        Assert.Equal(result.NetPay, unmatched.NetPay);
+        Assert.Throws<PayrollLocationPayslipProjection.MonthlyReferenceRequired>(() => PayrollLocationPayslipProjection.Build(unmatched, null));
         Assert.Equal(500, Amount(result, "RECOVERY"));
+    }
+
+    [Fact]
+    public void Managed_run_saves_the_exact_reference_for_location_payslips()
+    {
+        var employee = Employee();
+        Assert.Empty(Select(employee, true));
+        ManagedAttendance(employee, [Days(10, 1, 16), Days(20, 17, 31)]);
+        Set(Get<object>(employee, "ManagedLocationContext"), "ReferenceLocationId", 20);
+        var result = Calculate(employee, 31);
+        var slips = PayrollLocationPayslipProjection.Build(result, null);
+        Assert.Equal(2, slips.Count);
+        Assert.Equal(500m, slips.Single(part => part.WorkLocationId == 20).Deductions);
+        Assert.Equal(0m, slips.Single(part => part.WorkLocationId == 10).Deductions);
+        Assert.Equal(36200m, slips.Sum(part => part.Net));
+        Assert.Throws<PayrollLocationPayslipProjection.MonthlyReferenceRequired>(
+            () => PayrollLocationPayslipProjection.Build(result, "main:Main:10"));
     }
 
     [Fact]

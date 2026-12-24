@@ -1060,6 +1060,16 @@ AND NOT EXISTS (
         var combinedLevy = AuthoritativeCombinedLevy(employee,salary);
         var factor = totalWorkingDays == 0 || isSkipped ? 0 : (decimal)payableDays / totalWorkingDays;
         var lines = new List<object>();
+        // Keep the managed assignment chosen for this run. The employee's current location can change later.
+        if (!isSkipped && employee.LocationParts is { ManagedRules: true, Parts.Count: > 1 } managed)
+        {
+            // A days split has no calculation reference. Use the matching Master site only for slip presentation.
+            var referenceId = managed.ReferenceAssignmentId;
+            if (referenceId is null && employee.MonthlySplit is not null)
+                referenceId = managed.Parts.SingleOrDefault(p => p.WorkLocationId == employee.WorkLocationId)?.AssignmentId;
+            if (!string.IsNullOrWhiteSpace(referenceId))
+                lines.Add(PayrollLocationPayslipProjection.ReferenceLine(referenceId));
+        }
         if (employee.MonthlySplit is not null && !isSkipped)
             lines.Add(new { Id = "MONTHLY_SPLIT", Name = "Monthly split by work location", Category = "Summary",
                 monthlyAmount = 0, amount = 0, monthlySplit = employee.MonthlySplit });

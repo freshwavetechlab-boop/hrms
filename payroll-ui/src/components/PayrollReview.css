@@ -45,6 +45,28 @@
 .payroll-review-tools section { border-top: 1px solid #e7e6ee; padding-top: 8px; }
 .payroll-review-tools small { color: #565e72; line-height: 1.5; }
 
+.location-payslip-drawer .ant-drawer-body > .ant-alert { margin-bottom: 12px; }
+.location-payslip-drawer .ant-drawer-footer .app-search-select { width: min(270px, 75vw); }
+.payslip-reference-editor { display: grid; gap: 12px; min-width: 0; color: #1c2540; }
+.payslip-reference-heading, .payslip-reference-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.payslip-reference-heading strong { display: inline-flex; align-items: center; gap: 8px; font-size: 17px; }
+.payslip-reference-heading .anticon { color: #6546db; }
+.payslip-reference-heading > span { border-radius: 12px; padding: 4px 10px; background: #f1eefb; color: #4b32a7; font-weight: 600; }
+.payslip-reference-editor p { margin: 0; line-height: 1.55; color: #535e75; }
+.payslip-reference-editor .ant-table-wrapper { min-width: 0; border: 1px solid #e7e6ee; border-radius: 10px; overflow: hidden; }
+.payslip-reference-editor .ant-table-cell { overflow-wrap: anywhere; }
+.payslip-reference-editor .app-search-select { width: 100% !important; min-width: 0; }
+.payslip-reference-person { display: grid; gap: 2px; }
+.payslip-reference-person small, .payslip-reference-actions > span { color: #565e72; font-size: 12px; }
+.payslip-reference-actions { padding-top: 4px; }
+@media (max-width: 640px) {
+  .location-payslip-drawer .ant-alert-with-description { flex-wrap: wrap; row-gap: 8px; }
+  .location-payslip-drawer .ant-alert-action { margin-inline-start: 0; }
+}
+.location-payslip-issues { max-height: 120px; overflow-y: auto; overflow-wrap: anywhere; margin: 6px 0; padding-inline-start: 18px; }
+.location-payslip-drawer .ant-smart-table .zoho-ant-table .ant-table-body { min-height: 0 !important; }
+.location-payslip-drawer .ant-table-cell small { display: block; color: #565e72; }
+
 .payroll-review-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); overflow: hidden; border: 1px solid var(--review-border); border-radius: 12px; background: #fff; }
 .payroll-review-metric { min-width: 0; padding: 14px 16px; }
 .payroll-review-metric + .payroll-review-metric { border-inline-start: 1px solid var(--review-border); }
@@ -66,8 +88,33 @@
 .payroll-review-check-link { margin-inline-start: auto; padding: 5px 9px; border: 1px solid #e6dfed; border-radius: 7px; background: #fff; color: #4f3e83; font: inherit; font-weight: 650; cursor: pointer; }
 .payroll-review-check-link.is-clear { border-color: #cce4d5; background: #f0f8f3; color: #296247; }
 .payroll-review-panel { min-width: 0; padding: 0 14px 12px; border: 1px solid var(--review-border); border-radius: 13px; background: #fff; }
-.payroll-review-panel .payroll-review-tabs { margin: 0; }
-.payroll-review-panel .payroll-review-tabs .ant-tabs-nav { margin: 0 0 6px; }
+.payroll-review-panel .payroll-review-tabs {
+  position: sticky;
+  top: var(--review-command-height, 0px);
+  z-index: 3;
+  margin: 0 !important;
+  padding-block: 12px;
+  min-width: 0;
+  background: #fff;
+}
+@media (max-width: 760px), (max-height: 600px) {
+  .payroll-review-workspace .payroll-review-command { position: static; }
+  .payroll-review-panel .payroll-review-tabs { top: 0; }
+}
+.payroll-review-panel .payroll-review-tabs .ant-tabs-nav { width: fit-content; max-width: 100%; padding: 3px; border: 1px solid #ebe5f6; border-radius: 12px; background: #f7f4fd; }
+.payroll-review-panel .payroll-review-tabs .ant-tabs-nav::before, .payroll-review-panel .payroll-review-tabs .ant-tabs-ink-bar { display: none; }
+.payroll-review-panel .payroll-review-tabs .ant-tabs-nav-list { gap: 4px; }
+.payroll-review-panel .payroll-review-tabs .ant-tabs-tab {
+  margin: 0; padding: 8px 14px !important; min-height: 38px; border-radius: 8px; color: #4b4160 !important;
+  font-size: 14px !important; font-weight: 650 !important; transition: background .15s, color .15s;
+}
+.payroll-review-panel .payroll-review-tabs .ant-tabs-tab:hover { color: #4b32a7 !important; background: #eee8fb; }
+.payroll-review-panel .payroll-review-tabs .ant-tabs-tab.ant-tabs-tab-active { background: #6546db; }
+.payroll-review-panel .payroll-review-tabs .ant-tabs-tab-active .ant-tabs-tab-btn { color: #fff !important; text-shadow: none; }
+.payroll-review-panel .payroll-review-tabs .ant-tabs-tab:has(:focus-visible) { outline: 2px solid #6546db; outline-offset: 1px; }
+@media (max-width: 600px) {
+  .payroll-review-panel .payroll-review-tabs .ant-tabs-tab { font-size: 13px !important; padding: 7px 9px !important; }
+}
 .payroll-review-panel .ant-smart-table .zoho-ant-table :is(.ant-table-body, .ant-table-content),
 .payroll-correction-drawer .ant-smart-table .zoho-ant-table :is(.ant-table-body, .ant-table-content) { min-height: 0 !important; }
 .regular-workspace-content .payroll-review-panel > .pay-run-table { margin-top: 0; }

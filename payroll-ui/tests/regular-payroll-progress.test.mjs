@@ -39,3 +39,27 @@ test('an in-flight month lock prevents duplicate selection without counting unca
   assert.deepEqual(ids(result.otherPending), [2])
   assert.equal(regularPayrollProgress(employees, rows, locations, [1, 2, 3], '2026-11').total, 0)
 })
+
+test('saved progress uses non-skipped snapshots across locations and never guesses at missing results', () => {
+  const saved = { employeeCount: 2, employees: [{ employeeId: 1 }, { employeeId: 2 }, { employeeId: 3, isSkipped: true }] }
+  const progress = exports.calculatedPayrollProgress(saved)
+  assert.equal(progress.total, 2)
+  assert.deepEqual(progress.completed.map(row => row.employeeId), [1, 2])
+  assert.equal(exports.calculatedPayrollProgress({ ...saved, employeeCount: 5 }), null)
+  assert.equal(exports.calculatedPayrollProgress({ ...saved, employees: [saved.employees[0], saved.employees[0]] }), null)
+})
+
+test('progress downloads only contain their status rows and saved amounts come from the run', () => {
+  const roster = context([part(1, { workLocationId: 7, workLocationName: 'HQ' }), part(2, { workLocationId: 8 })])
+  const rows = new Map([[1, { ...attendance(1), payableDays: 23 }]])
+  const sheet = (key, employees, id) => exports.progressWorkbook(key, 'Export', employees, period, id, roster, rows, [1], 7)
+  const ready = sheet('ready', [employee(1)])
+  assert.equal(ready.rows.length, 2)
+  assert.deepEqual(ready.rows[1].slice(6, 10), [23, 'HQ', '', 'Included'])
+  assert.equal(sheet('otherPending', [employee(1, { annualCtc: 0 })]).rows[1].at(-1), 'Check annual CTC')
+  assert.throws(() => sheet('ready', [employee(2)]), /Refresh/)
+  const saved = { employeeId: 2, employeeCode: 'EMP2', employeeName: 'Employee 2', presentDays: 27, payableDays: 28,
+    grossPay: 100, oneTimeEarnings: 5, statutoryDeductions: 3, oneTimeDeductions: 1, netPay: 101 }
+  assert.deepEqual(sheet('completed', [saved], 137).rows[1].slice(5), [27, 28, 137, 105, 4, 101])
+  assert.throws(() => sheet('completed', [{ ...saved, isSkipped: true }], 137), /Refresh/)
+})

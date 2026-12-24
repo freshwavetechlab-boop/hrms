@@ -57,6 +57,15 @@
 .regular-location-summary > button:not(.ant-btn) { display: flex; width: 100%; justify-content: space-between; text-align: left; gap: 8px; background: transparent; color: #315e4b; border: 0; border-bottom: 1px solid #f0edf6; border-radius: 0; padding: 10px 0; box-shadow: none; font-size: 12px; white-space: normal; }
 .regular-location-summary small { display: block; font-size: 11px; font-weight: 400; color: #847a92; margin-top: 5px; }
 .regular-location-summary > .ant-btn { padding-left: 0; }
+.regular-workspace-modal .ant-modal-body, .regular-employee-picker-modal .ant-modal-body { max-height: 68dvh; overflow: auto; min-width: 0; }
+.regular-workspace-modal .ant-smart-table .zoho-ant-table :is(.ant-table-body, .ant-table-content),
+.regular-employee-picker-modal .ant-smart-table .zoho-ant-table :is(.ant-table-body, .ant-table-content) { min-height: 0 !important; }
+.regular-workspace-modal .ant-modal-title, .regular-employee-picker-modal .ant-modal-title { padding-right: 26px; }
+.regular-workspace-modal .ant-smart-table, .regular-employee-picker-modal .ant-smart-table { min-width: 0; max-width: 100%; }
+.regular-employee-picker-modal .payroll-roster { padding: 0; border: 0; box-shadow: none; min-width: 0; }
+.regular-employee-picker-modal .roster-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-block: 10px; }
+.regular-employee-picker-modal .payroll-roster > header { display: none; }
+.regular-employee-picker-modal .regular-employee-picker-footer > .ant-btn { margin-inline-start: 0; }
 .regular-location-available { color: #208457; }
 .regular-workspace-content > .card { margin-bottom: 14px; }
 .regular-workspace-content .payroll-roster { min-width: 0; max-height: none; overflow: visible; }

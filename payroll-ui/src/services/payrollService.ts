@@ -1,5 +1,5 @@
 import type { Client, Employee, PayRun, PayRunDiagnostics, PayrollAdjustment, RunEmployee } from '../types/payroll'
-import { deleteJson, getJson, getJsonResult, postEmpty, postJson, putJson, type ApiOptions, type ApiResult } from './apiClient'
+import { deleteJson, getBlob, getJson, getJsonResult, postEmpty, postJson, putJson, type ApiOptions, type ApiResult } from './apiClient'
 import { payrollAdjustmentPayload } from '../utils/payrollAdjustmentIdentity'
 import { clientDirectoryScopeVersion, filterActiveClientOptions } from './clientRequestScope'
 
@@ -94,7 +94,8 @@ export const savePlannedPayRunDate = (id: number, plannedPaymentDate: string | n
   putJson<PlannedPaymentDate, PlannedPaymentDate | null>(`/api/pay-runs/${id}/planned-payment-date`, { plannedPaymentDate }, null, { loader: false, toast: false })
 export const recordPayRunPayments = (id: number, body: { employeeIds: number[]; paymentDate: string }) => postJson<typeof body, PayRun | null>(`/api/pay-runs/${id}/payments`, body, null)
 export const deletePayRun = (id: number) => deleteJson(`/api/pay-runs/${id}`, null)
-export const exportPayRunUrl = (id: number) => `${import.meta.env.VITE_API_URL ?? 'http://localhost:5062'}/api/pay-runs/${id}/export`
+export const getPayRunRegister = (id: number, signal: AbortSignal) =>
+  getBlob(`/api/pay-runs/${id}/export`, { signal, cache: 'no-store' })
 export const getPayrollAdjustments = (query: { clientId?: number; payPeriod?: string; status?: string } = {}) => {
   const params = new URLSearchParams()
   if (query.clientId) params.set('clientId', String(query.clientId))

@@ -5553,7 +5553,7 @@ app.MapGet("/api/pay-runs/{id:int}/payslips/{employeeId:int}", async (PayRunRepo
 }).WithName("GetRegisterPayslip").WithOpenApi();
 
 app.MapGet("/api/pay-runs/{id:int}/location-payslips", async (ISelectedClientOwnershipLookup ownership, EssMssRepository payslips,
-    int id, int? workLocationId, bool? summaryOnly, HttpContext context) =>
+    int id, int? workLocationId, bool? summaryOnly, bool? includeIssues, HttpContext context) =>
 {
     if (!CanViewPayslipRegister(context)) return Results.StatusCode(403);
     var owner = await ownership.ClientIdAsync(new("payrun", id.ToString()), context.RequestAborted);
@@ -5561,11 +5561,27 @@ app.MapGet("/api/pay-runs/{id:int}/location-payslips", async (ISelectedClientOwn
     if (!CanAccessClient(context, clientId)) return Results.StatusCode(403);
     try
     {
+        if (summaryOnly == true && includeIssues == true)
+            return Results.Ok(await payslips.GetLocationPayslipReviewAsync(clientId, id, workLocationId ?? 0));
         if (summaryOnly == true) return Results.Ok(await payslips.GetLocationPayslipSummariesAsync(clientId, id, workLocationId ?? 0));
         return Results.Ok(await payslips.GetLocationPayslipDocumentsAsync(clientId, id, workLocationId ?? 0));
     }
     catch (InvalidOperationException error) { return Results.BadRequest(new { error = error.Message }); }
 }).WithName("GetLocationPayslips").WithOpenApi();
+
+app.MapPost("/api/pay-runs/{id:int}/location-payslips/references", async (ISelectedClientOwnershipLookup ownership,
+    PayRunRepository runs, int id, SavePayslipLocationsRequest request, HttpContext context) =>
+{
+    var actor = CurrentUser(context);
+    if (!actor.IsActive || actor.MustChangePassword || !CanViewPayslipRegister(context)
+        || !HasPermission(context, "payroll.run") || !HasPermission(context, "employees.manage")
+        || !CanAccessClient(context, request.ClientId)) return Results.StatusCode(403);
+    var owner = await ownership.ClientIdAsync(new("payrun", id.ToString()), context.RequestAborted);
+    if (owner is null) return Results.NotFound();
+    if (owner != request.ClientId) return Results.StatusCode(403);
+    try { return Results.Ok(await runs.SavePayslipLocationsAsync(id, request, actor.Email)); }
+    catch (InvalidOperationException error) { return Results.BadRequest(new { error = error.Message }); }
+}).WithName("SavePayslipLocations").WithOpenApi();
 
 app.MapGet("/api/pay-runs/{id:int}/location-payslips/pdf", (ISelectedClientOwnershipLookup ownership, PayslipDesignRepository designs,
     int id, int? workLocationId, HttpContext context) =>

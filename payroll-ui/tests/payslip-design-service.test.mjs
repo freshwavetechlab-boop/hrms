@@ -113,9 +113,17 @@ test('location preview requests one saved payroll part using its employee and lo
   assert.equal(result.data.fileName, 'payslip-82-19.pdf')
 })
 
+test('reviewed locations are posted only for the selected employees, month and draft', async () => {
+  const run = { id: 82, clientId: 9, payPeriod: '2030-01', employees: [{ employeeId: 14 }, { employeeId: 15 }] }
+  const rows = [{ employeeId: 14, workLocationId: 56, version: 'A'.repeat(64) }]
+  const result = await service.savePayslipLocations(run, rows)
+  assert.equal(result.path, '/api/pay-runs/82/location-payslips/references')
+  assert.deepEqual(result.body, { clientId: 9, payPeriod: '2030-01', confirmed: true, rows })
+})
+
 test('location list and bulk PDF retain their separate scopes and surface master rendering errors', async () => {
   const list = await service.getLocationPayslips(82)
-  assert.equal(list.path, '/api/pay-runs/82/location-payslips?summaryOnly=true')
+  assert.equal(list.path, '/api/pay-runs/82/location-payslips?summaryOnly=true&includeIssues=true')
   globalThis.__payslipResponse = new Response('Save a payslip template for this client.', { status: 409 })
   const result = await service.getLocationPayslipsPdf(82, 42)
   assert.equal(globalThis.__payslipCall.path, '/api/pay-runs/82/location-payslips/pdf?workLocationId=42')

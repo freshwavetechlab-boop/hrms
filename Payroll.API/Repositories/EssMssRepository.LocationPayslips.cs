@@ -14,6 +14,14 @@ public partial class EssMssRepository
         return parts.Select(part => part.Summary).ToArray();
     }
 
+    public async Task<PayrollLocationPayslipReview> GetLocationPayslipReviewAsync(int clientId, int payRunId, int workLocationId)
+    {
+        await using var db = Connection(); await db.OpenAsync();
+        var issues = new List<PayrollLocationPayslipIssue>();
+        var parts = await ReadLocationPayslipPartsAsync(db, null, clientId, payRunId, workLocationId, reviewIssues: issues);
+        return new(parts.Select(part => part.Summary).ToArray(), issues);
+    }
+
     public async Task<IReadOnlyList<PayrollLocationPayslipDocument>> GetLocationPayslipDocumentsAsync(int clientId, int payRunId, int workLocationId = 0)
     {
         await using var db = Connection(); await db.OpenAsync();
@@ -61,7 +69,8 @@ ORDER BY CASE WHEN ClientId=@ClientId THEN 0 ELSE 1 END,Id DESC LIMIT 1", new { 
     }
 
     internal static async Task<IReadOnlyList<LocationPayslipPart>> ReadLocationPayslipPartsAsync(MySqlConnection db, MySqlTransaction? transaction,
-        int clientId, int payRunId, int workLocationId, int? employeeId = null, string? partKey = null)
+        int clientId, int payRunId, int workLocationId, int? employeeId = null, string? partKey = null,
+        List<PayrollLocationPayslipIssue>? reviewIssues = null)
     {
         if (clientId <= 0 || payRunId <= 0 || workLocationId < 0 || employeeId is <= 0)
             throw new InvalidOperationException("Select a saved payroll and location.");
@@ -82,24 +91,56 @@ WHERE p.ClientId=@ClientId AND r.ClientId=@ClientId AND p.PayRunId=@PayRunId AND
 AND (@EmployeeId IS NULL OR p.EmployeeId=@EmployeeId)
 AND r.Status IN ('Draft','Pending Approval','Approved','Partially Paid','Paid') ORDER BY p.EmployeeCode,p.EmployeeId", scope, transaction)).ToList();
         if (rows.Count == 0) return [];
-        var locations = (await db.QueryAsync<(int Id, string Name)>("SELECT Id,Name FROM worklocations WHERE ClientId=@ClientId", scope, transaction))
-            .ToDictionary(location => location.Id, location => location.Name);
+        var sites = (await db.QueryAsync<WorkLocation>("SELECT Id,Name,IsActive FROM worklocations WHERE ClientId=@ClientId", scope, transaction)).AsList();
+        var locations = sites.ToDictionary(location => location.Id, location => location.Name);
+        var assignments = await LocationReferencesAsync(db, transaction, clientId, payRunId, employeeId);
+        return ProjectLocationPayslips(rows, locations, assignments, workLocationId, partKey, reviewIssues,
+            sites.Where(site => site.IsActive).Select(site => site.Id).ToHashSet());
+    }
+
+    internal static async Task<ILookup<int, string?>> LocationReferencesAsync(MySqlConnection db, MySqlTransaction? transaction,
+        int clientId, int payRunId, int? employeeId = null, bool forUpdate = false)
+    {
+        var scope = new { ClientId = clientId, PayRunId = payRunId, EmployeeId = employeeId };
         var nativeTableExists = await db.ExecuteScalarAsync<bool>(@"SELECT EXISTS(SELECT 1 FROM information_schema.tables
 WHERE table_schema=DATABASE() AND table_name='employee_payroll_location_allocations')", transaction: transaction);
         var references = !nativeTableExists ? [] : (await db.QueryAsync<LocationSlipReference>(@"SELECT a.employee_id EmployeeId,a.reference_assignment_id AssignmentId
 FROM employee_payroll_location_allocations a JOIN payruns r ON r.ClientId=a.client_id AND r.PayPeriod=a.pay_period
-WHERE r.Id=@PayRunId AND a.client_id=@ClientId AND (@EmployeeId IS NULL OR a.employee_id=@EmployeeId)", scope, transaction)).ToArray();
-        var assignments = references.ToLookup(reference => reference.EmployeeId, reference => reference.AssignmentId);
+WHERE r.Id=@PayRunId AND a.client_id=@ClientId AND (@EmployeeId IS NULL OR a.employee_id=@EmployeeId)" + (forUpdate ? " FOR UPDATE" : ""), scope, transaction)).ToArray();
+        return references.ToLookup(reference => reference.EmployeeId, reference => reference.AssignmentId);
+    }
+
+    internal static IReadOnlyList<LocationPayslipPart> ProjectLocationPayslips(IEnumerable<EssPayslipRow> rows,
+        IReadOnlyDictionary<int, string> locations, ILookup<int, string?> assignments, int workLocationId,
+        string? partKey = null, List<PayrollLocationPayslipIssue>? reviewIssues = null, IReadOnlySet<int>? activeLocations = null)
+    {
         var result = new List<LocationPayslipPart>();
         bool Matches(int locationId, string key) => (workLocationId == 0 || locationId == workLocationId)
             && (partKey is null || string.Equals(key, partKey, StringComparison.Ordinal));
         foreach (var row in rows)
         {
             var choices = assignments[row.EmployeeId].Distinct().ToList();
-            if (choices.Count > 1) throw new InvalidOperationException("Saved monthly reference assignments disagree.");
-            var native = PayrollLocationPayslipProjection.Build(new PayRunEmployee { EmployeeId = row.EmployeeId, DetailsJson = row.DetailsJson,
-                GrossPay = row.GrossPay, StatutoryDeductions = row.StatutoryDeductions, OneTimeEarnings = row.OneTimeEarnings,
-                OneTimeDeductions = row.OneTimeDeductions, NetPay = row.NetPay }, choices.FirstOrDefault());
+            IReadOnlyList<PayrollLocationPayslipProjection.Part> native;
+            try
+            {
+                if (choices.Count > 1) throw new InvalidOperationException("Saved monthly reference assignments disagree.");
+                native = PayrollLocationPayslipProjection.Build(new PayRunEmployee { EmployeeId = row.EmployeeId, DetailsJson = row.DetailsJson,
+                    GrossPay = row.GrossPay, StatutoryDeductions = row.StatutoryDeductions, OneTimeEarnings = row.OneTimeEarnings,
+                    OneTimeDeductions = row.OneTimeDeductions, NetPay = row.NetPay }, choices.FirstOrDefault());
+            }
+            catch (PayrollLocationPayslipProjection.MonthlyReferenceRequired error)
+            {
+                // A location-specific export may proceed only if this employee is outside it.
+                if (workLocationId > 0 && !error.LocationIds.Contains(workLocationId)) continue;
+                if (reviewIssues is null) throw;
+                var options = error.LocationIds.Select(id => new PayrollLocationPayslipSite(id,
+                    locations.GetValueOrDefault(id) ?? $"Location #{id}",
+                    error.Options.ContainsKey(id) && activeLocations?.Contains(id) == true)).ToArray();
+                var editable = row.RunStatus == "Draft" && row.RunType == "Regular" && options.Any(site => site.Selectable);
+                reviewIssues.Add(new(row.EmployeeId, row.EmployeeCode, row.EmployeeName, options, row.WorkLocationId, row.WorkLocation,
+                    editable ? PayrollLocationPayslipProjection.ReviewVersion(row.PayRunEmployeeId, row.WorkLocationId, row.DetailsJson) : null));
+                continue;
+            }
             if (native.Count == 0)
             {
                 var key = "employee:" + row.EmployeeId;

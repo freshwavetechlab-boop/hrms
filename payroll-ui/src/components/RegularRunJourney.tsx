@@ -88,7 +88,7 @@ export default function RegularRunJourney({ title, subtitle, status, statusLabel
             </div>
             {savedActions && <div className="regular-journey-saved-actions" role="group" aria-label="Saved payroll actions">{savedActions}</div>}
             {!preparation && steps.length > 0 && <>
-              <div className="regular-journey-progress-copy" aria-hidden="true"><span>Run checklist</span><span>{completed} of {steps.length} complete <b>· {percentage}%</b></span></div>
+              <div className="regular-journey-progress-copy" aria-hidden="true"><span>Payroll workflow</span><span>{completed} of {steps.length} complete <b>· {percentage}%</b></span></div>
               <div className="regular-journey-progress" role="img" aria-label={`${completed} of ${steps.length} payroll checks complete, ${percentage}%`}>
                 {steps.map(step => <span key={step.id} className={`regular-journey-segment is-${step.state}`} title={`${step.title}: ${stepLabel(step)}`} />)}
               </div>

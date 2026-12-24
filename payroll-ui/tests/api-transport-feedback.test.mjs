@@ -34,7 +34,7 @@ function browser() {
 
 test('an existing salary template edit sends the opened and edited formulas to its own endpoint and preserves a conflict', async () => {
   const restore = browser()
-  const { updateClientSalaryTemplate } = load('services/settingsService', { './apiClient': api })
+  const { updateClientSalaryTemplate } = load('services/settingsService', { './apiClient': api, '../utils/apiTransportFeedback': feedback })
   const line = { componentId: '3', value: '', calculationType: 'Formula', formula: 'BASIC * 5%' }
   const opened = { id: 17, clientId: '4', name: 'Monthly', annualCtc: '0', active: true, lines: [line] }
   const edited = { ...opened, lines: [{ ...line, formula: '(BASIC + DA) * 5%' }] }
@@ -54,6 +54,30 @@ test('an existing salary template edit sends the opened and edited formulas to i
     assert.deepEqual(Object.keys(body).sort(), ['expected', 'template'])
     assert.equal(body.expected.lines[0].formula, 'BASIC * 5%')
     assert.equal(body.template.lines[0].formula, '(BASIC + DA) * 5%')
+  } finally { restore() }
+})
+
+test('the payroll CSV uses the signed-in tab and active client without putting the session in the URL', async () => {
+  const restore = browser()
+  try {
+    const { getPayRunRegister } = load('services/payrollService', {
+      './apiClient': api, './clientRequestScope': {}, '../utils/payrollAdjustmentIdentity': {},
+    })
+    globalThis.sessionStorage.getItem = key => key === 'payroll.auth.token' ? 'synthetic-token' : null
+    const csv = 'Employee Code,Net Pay\r\nEMP001,9000'
+    let request
+    globalThis.fetch = async (url, options) => {
+      request = { url, headers: options.headers, cache: options.cache }
+      return new Response(csv, { headers: { 'Content-Type': 'text/csv' } })
+    }
+    const result = await getPayRunRegister(137, new AbortController().signal)
+    assert.equal(request.url, 'https://synthetic.invalid/api/pay-runs/137/export')
+    assert.equal(request.headers.get('Authorization'), 'Bearer synthetic-token')
+    assert.equal(request.headers.get('X-Session-Owner'), 'synthetic-session')
+    assert.equal(request.headers.get('X-Client-Id'), '55')
+    assert.equal(request.cache, 'no-store')
+    assert.equal(result.ok, true)
+    assert.equal(await result.data.text(), csv)
   } finally { restore() }
 })
 

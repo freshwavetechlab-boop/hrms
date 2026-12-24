@@ -19,7 +19,7 @@ const text = node => Array.isArray(node) ? node.map(text).join(' ') : typeof nod
 
 // Actual PayRunsPanel hooks and command construction; API services are synthetic
 // transports and no application, payroll worker or database is started.
-function mount({ runs = [], adjustments = [], bonusOptions = [], reconciliationResults = [], searchParams = '', auth = { user: { id: 9, clientId: null, isActive: true, roles: ['super_admin'], permissions: ['payroll.run', 'security.manage'] } }, extraPolicy = false, missingAttendance = [], missingAttendanceByPeriod = {}, attendanceOverrides = {}, employeeOverrides = {}, locationIssues = {}, savedPayrollByEmployee = {}, workspaceResult, attendanceResult, defaultOnly = false, defaultReadError = '', actionResult } = {}) {
+function mount({ runs = [], adjustments = [], bonusOptions = [], reconciliationResults = [], searchParams = '', auth = { user: { id: 9, clientId: null, isActive: true, roles: ['super_admin'], permissions: ['payroll.run', 'security.manage'] } }, extraPolicy = false, missingAttendance = [], missingAttendanceByPeriod = {}, attendanceOverrides = {}, employeeOverrides = {}, locationIssues = {}, savedPayrollByEmployee = {}, workspaceResult, attendanceResult, defaultOnly = false, defaultReadError = '', actionResult, registerResult } = {}) {
   const slots = [], effects = [], detailRequests = [], creates = [], retries = [], forbiddenWrites = [], locationReads = [], confirmations = []
   const employees = [employee(1), employee(2), employee(3, 8, 30), ...(extraPolicy ? [employee(4, 7, 20)] : [])]
     .map(row => ({ ...row, ...employeeOverrides[row.id] }))
@@ -39,6 +39,7 @@ function mount({ runs = [], adjustments = [], bonusOptions = [], reconciliationR
     useEffect: (effect, deps) => { const index = cursor++; if (!slots[index] || changed(slots[index].deps, deps)) { const previous = slots[index]; slots[index] = { deps, cleanup: previous?.cleanup }; effects.push(() => { slots[index].cleanup?.(); slots[index].cleanup = effect() }) } },
   }
   const noWrite = name => (...args) => { forbiddenWrites.push([name, ...args]); throw Error(`Unexpected ${name} operation`) }
+  const registerFiles = [], registerErrors = []
   const services = {
     getClients: async () => clients,
     getPayrollEmployeeOptions: async () => employees,
@@ -51,7 +52,7 @@ function mount({ runs = [], adjustments = [], bonusOptions = [], reconciliationR
     createPayRun: body => { const pending = deferred(); creates.push({ body: structuredClone(body), ...pending }); return pending.promise },
     retryPayRun: (...args) => { const pending = deferred(); retries.push({ args, ...pending }); return pending.promise },
     createSelectedPayRunDraft: noWrite('held draft'), cancelPayrollAdjustment: noWrite('cancel adjustment'), deletePayRun: noWrite('delete payroll'),
-    runPayRunAction: actionResult ?? noWrite('payroll action'), savePayrollAdjustment: noWrite('save adjustment'), exportPayRunUrl: id => `mock-export-${id}`,
+    runPayRunAction: actionResult ?? noWrite('payroll action'), savePayrollAdjustment: noWrite('save adjustment'), getPayRunRegister: registerResult ?? noWrite('unexpected register request'),
   }
   const defaults = {
     tax: {}, schedule: { salaryDays: 'Actual days', fixedDays: '' }, statutory: {}, salaryComponents: [], salaryStructures: [], payslipTemplates: [],
@@ -100,7 +101,8 @@ function mount({ runs = [], adjustments = [], bonusOptions = [], reconciliationR
     }, buildPayrollFormulaWorkbook: noWrite('formula download') }
     if (request === '../services/payrollCalculationService') return { getPayrollFormulaWorkbook: noWrite('formula request') }
     if (request === '../features/payroll/adjustmentImport') return { componentToAdjustmentType: () => 'Earning', prepareAdjustmentImports: noWrite('adjustment import') }
-    if (request === '../utils/xlsx') return { downloadXlsx: noWrite('download') }
+    if (request === '../utils/xlsx') return { downloadXlsx: noWrite('download'), downloadOfficeBlob: (...args) => registerFiles.push(args) }
+    if (request === './ToastProvider') return { toast: { error: message => registerErrors.push(message) } }
     if (request.startsWith('../utils/')) return load(resolve(dirname(owner), request + '.ts'))
     return { default: request.replace(/^.*\//, ''), PageHeaderPortal: 'PageHeaderPortal' }
   }
@@ -123,7 +125,7 @@ function mount({ runs = [], adjustments = [], bonusOptions = [], reconciliationR
   }
   render()
   const one = predicate => all(predicate, tree)[0]
-  return { render, creates, retries, detailRequests, forbiddenWrites, locationReads, confirmations, one, text: () => text(tree),
+  return { render, creates, retries, detailRequests, forbiddenWrites, locationReads, confirmations, registerFiles, registerErrors, one, text: () => text(tree),
     review: props => {
       const view = load(panelFile).PayRunReview({ busy: false, materialVarianceCount: 0, action: noWrite('payroll action'), diagnostics: null, ...props })
       return { one: predicate => all(predicate, view)[0], text: () => text(view) }
@@ -215,7 +217,7 @@ test('Run payroll shows reconciliation contributors in the checklist and Next op
   assert.equal(summary.blockers[0].reconciliation.affectedEmployees[0].employeeCode, 'EMP2')
   assert.equal(typeof summary.onChanged, 'function')
   assert.match(text(validation.content), /View employee calculations & diagnostics/)
-  for (const label of ['Run payroll', 'Employees', 'Locations', 'Review & correct', 'Run history']) assert.ok(h.nav(label))
+  for (const label of ['Run payroll', 'Review & correct', 'Run history']) assert.ok(h.nav(label))
   const quickLock = h.checklist(h.journey().action, props => props.className === 'lock-action')
   assert.equal(quickLock.disabled, true)
   assert.ok(text(h.journey().action).includes(quickLock.title))
@@ -369,12 +371,131 @@ test('a failed Default Policy read is distinct from an empty payroll policy list
 test('the employee roster shows gross for the active client alongside its current CTC inputs', async () => {
   const h = mount(); await flush(h)
   const roster = () => h.one(props => props.selectionScope && Array.isArray(props.employees))
-  h.nav('Employees').onClick(); h.render(); await flush(h)
+  assert.equal(h.nav('Employees'), undefined)
+  assert.equal(h.nav('Locations'), undefined)
+  const openSelection = () => h.checklist(h.journey().steps.find(step => step.id === 'scope').content, props => !!props.onClick).onClick()
+  openSelection(); await flush(h)
+  assert.equal(h.picker().open, true)
   assert.deepEqual(roster().monthlyGross, { 1: 9001, 2: 9002 })
   assert.equal(roster().employees[0].annualCtc, 120000)
   h.client().onChange(8); h.render(); await flush(h)
+  assert.equal(roster(), undefined)
+  openSelection(); await flush(h)
   assert.deepEqual(roster().monthlyGross, { 3: 9003 })
   assert.equal(h.creates.length, 0)
+})
+
+test('reviewing a location opens the entire saved run without putting saved employees back in the picker', async () => {
+  const draft = savedRun(137, [1, 2], { status: 'Draft' })
+  const h = mount({ runs: [draft], savedPayrollByEmployee: { 1: 137, 2: 137 } })
+  await flush(h)
+  h.detailRequests.at(-1).resolve(draft); await flush(h)
+  h.location().onChange(20); await flush(h)
+  h.detailRequests.at(-1).resolve(draft); await flush(h)
+  const progress = h.one(props => props.onOpenRegister)
+  assert.equal(progress.progress.total, 1)
+  assert.deepEqual(progress.savedRun.employees.map(e => e.employeeId), [1, 2])
+  assert.equal(h.picker(), undefined)
+  progress.onOpenRegister(); await flush(h)
+  const modal = h.one(props => props.title?.startsWith?.('Full payroll register'))
+  assert.equal(modal.children.props.run.id, 137)
+  modal.onCancel(); await flush(h)
+  const scope = h.journey().steps.find(step => step.id === 'scope')
+  assert.match(text(scope.content), /View calculated employees \(2\)/)
+  h.checklist(scope.content, props => !!props.onClick).onClick(); await flush(h)
+  const reviewed = h.one(props => props.selected?.id === 137)
+  assert.equal(reviewed.selected.employees.length, 2)
+  assert.equal(reviewed.showBilling, true)
+  assert.deepEqual(h.creates, [])
+  assert.deepEqual(h.forbiddenWrites, [])
+})
+
+test('location table stays available from tools and All locations returns to payroll', async () => {
+  const h = mount()
+  await flush(h)
+  const tools = h.one(props => props.menu?.items?.some(item => item.key === 'locations'))
+  tools.menu.items.find(item => item.key === 'locations').onClick()
+  await flush(h)
+  const table = h.one(props => props.exportFileName?.startsWith('payroll-locations-'))
+  assert.equal(table.rows.length, 2)
+  table.actions(table.rows[0]).props.onClick(); await flush(h)
+  assert.equal(h.progress().total, 1)
+  h.location().onChange(0); await flush(h)
+  assert.equal(h.progress().total, 2)
+  assert.equal(h.nav('Run payroll')['aria-current'], 'page')
+  assert.equal(h.creates.length, 0)
+})
+
+test('Location payslips and employer review both dismiss the More actions popover', async () => {
+  const draft = savedRun(137, [1, 2], { status: 'Draft' })
+  const h = mount({ runs: [draft], savedPayrollByEmployee: { 1: 137, 2: 137 } })
+  await flush(h); h.detailRequests.at(-1).resolve(draft); await flush(h)
+  h.nav('Review & correct').onClick(); await flush(h)
+  const menu = () => h.review(h.one(p => p.selected?.id === 137)).one(p => p.content?.props?.className === 'payroll-review-tools')
+  for (const event of ['onOpen', 'onReview']) {
+    const closed = menu()
+    assert.equal(closed.open, false)
+    closed.onOpenChange(true)
+    await flush(h)
+    const open = menu()
+    assert.equal(open.open, true)
+    h.checklist(open.content, p => p.run?.id === 137 && typeof p[event] === 'function')[event]()
+    await flush(h)
+  }
+  assert.equal(menu().open, false)
+})
+
+test('More actions and Tools use the same scoped CSV request without navigating to the API', async () => {
+  const draft = savedRun(137, [1, 2], { status: 'Draft' })
+  const blob = new Blob(['Employee,Net Pay'], { type: 'text/csv; charset=utf-8' })
+  const ids = []
+  const h = mount({ runs: [draft], savedPayrollByEmployee: { 1: 137, 2: 137 }, registerResult: async (id, signal) => {
+    assert.equal(signal.aborted, false)
+    ids.push(id)
+    return { ok: true, data: blob }
+  } })
+  await flush(h); h.detailRequests.at(-1).resolve(draft); await flush(h)
+  h.nav('Review & correct').onClick(); await flush(h)
+  const props = h.one(p => p.selected?.id === 137)
+  const popover = h.review(props).one(p => p.content?.props?.className === 'payroll-review-tools')
+  const button = h.checklist(popover.content, p => p.children === 'Download payroll file')
+  assert.equal(button.href, undefined)
+  await button.onClick(); await flush(h)
+  const tools = h.one(p => p.menu?.items?.some(item => item.key === 'export'))
+  tools.menu.items.find(item => item.key === 'export').onClick()
+  await flush(h)
+  assert.deepEqual(ids, [137, 137])
+  assert.deepEqual(h.registerFiles, [['pay-register-2026-10.csv', blob], ['pay-register-2026-10.csv', blob]])
+  assert.deepEqual(h.registerErrors, [])
+})
+
+test('register rejects failed and non-CSV responses and discards a download after a client switch', async () => {
+  const draft = savedRun(137, [1, 2], { status: 'Draft' })
+  const pending = deferred()
+  const replies = [{ ok: false, data: null, error: 'Authentication is required.' },
+    { ok: true, data: new Blob(['{}'], { type: 'application/json' }) }, pending.promise]
+  const h = mount({ runs: [draft], registerResult: async () => replies.shift() })
+  await flush(h); h.detailRequests.at(-1).resolve(draft); await flush(h)
+  const click = () => h.one(p => p.menu?.items?.some(item => item.key === 'export')).menu.items.find(item => item.key === 'export').onClick()
+  click(); await flush(h)
+  click(); await flush(h)
+  assert.equal(h.registerErrors[0], 'Authentication is required.')
+  assert.match(h.registerErrors[1], /CSV/)
+  click(); h.client().onChange(8); await flush(h)
+  pending.resolve({ ok: true, data: new Blob(['Employee'], { type: 'text/csv' }) })
+  await flush(h)
+  assert.deepEqual(h.registerFiles, [])
+})
+
+test('billing review tab follows the existing report permissions', () => {
+  for (const [permission, visible] of [['reports.view', true], ['reports.billing.view', true], ['reports.payroll.view', false], ['payroll.run', false]]) {
+    const h = mount({ auth: { user: { id: 9, isActive: true, permissions: ['payroll.run', permission], roles: [] } } })
+    const view = h.review({ selected: savedRun(), showBilling: true })
+    const tabs = view.one(props => props.label === 'Payroll review sections')
+    assert.equal(tabs.items.includes('Client billing'), visible)
+    const other = h.review({ selected: savedRun() })
+    assert.equal(other.one(props => props.label === 'Payroll review sections').items.includes('Client billing'), false)
+  }
 })
 
 test('excluding an employee queues the remaining selection with the automatic calculation date', async () => {

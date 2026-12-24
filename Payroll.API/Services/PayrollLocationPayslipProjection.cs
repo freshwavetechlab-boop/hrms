@@ -8,13 +8,28 @@ internal static class PayrollLocationPayslipProjection
 {
     internal sealed record Part(string Key, string AssignmentId, int WorkLocationId, int PayrollDays,
         decimal PresentDays, decimal PayableDays, decimal Gross, decimal Deductions, decimal Net, string DetailsJson);
+    internal sealed class MonthlyReferenceRequired(List<PayrollLocationComponentPart> parts, bool missing)
+        : InvalidOperationException("Review the monthly reference location before allocating monthly-only amounts to separate slips.")
+    {
+        internal int[] LocationIds { get; } = parts.Select(p => p.WorkLocationId).Distinct().ToArray();
+        // A site must identify exactly one saved part, and its assignment must point back to that part alone.
+        internal IReadOnlyDictionary<int, string> Options { get; } = parts
+            .Where(p => missing && p.WorkLocationId > 0 && !string.IsNullOrWhiteSpace(p.AssignmentId)
+                && parts.Count(other => other.WorkLocationId == p.WorkLocationId) == 1
+                && parts.Count(other => other.AssignmentId == p.AssignmentId) == 1)
+            .ToDictionary(p => p.WorkLocationId, p => p.AssignmentId);
+    }
+
     private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web) { PropertyNameCaseInsensitive = true };
 
     // Presentation from a saved result. Never rerun salary using current Master,
     // distribute a net difference, or prorate an already-earned location amount.
-    internal static IReadOnlyList<Part> Build(PayRunEmployee employee, string? referenceAssignmentId)
+    internal static IReadOnlyList<Part> Build(PayRunEmployee employee, string? referenceAssignmentId) =>
+        Project(employee, referenceAssignmentId, employee.DetailsJson);
+
+    private static IReadOnlyList<Part> Project(PayRunEmployee employee, string? referenceAssignmentId, string details)
     {
-        var lines = JsonNode.Parse(employee.DetailsJson) as JsonArray ?? throw new InvalidOperationException("Saved payroll component details are unavailable.");
+        var lines = JsonNode.Parse(details) as JsonArray ?? throw new InvalidOperationException("Saved payroll component details are unavailable.");
         var native = lines.OfType<JsonObject>().SelectMany(line => ReadParts(line)).ToList();
         if (native.Count == 0) return [];
         var groups = native.GroupBy(part => part.PartKey, StringComparer.Ordinal).ToList();
@@ -22,9 +37,12 @@ internal static class PayrollLocationPayslipProjection
             throw new InvalidOperationException("Saved location details disagree about attendance or assignment. Review the saved payroll.");
         var parts = groups.Select(group => group.First()).ToList();
         var projected = parts.ToDictionary(part => part.PartKey, _ => new JsonArray(), StringComparer.Ordinal);
-        PayrollLocationComponentPart MonthlyTarget() => parts.Count == 1 ? parts[0]
-            : parts.FirstOrDefault(p => p.AssignmentId == referenceAssignmentId)
-                ?? throw new InvalidOperationException("Review the monthly reference location before allocating monthly-only amounts to separate slips.");
+        // Managed runs can have a reference on the saved calculation without an imported allocation row.
+        var references = lines.OfType<JsonObject>()
+            .Where(line => Category(line) == "Summary" && line["Id"]?.ToString() == "LOCATION_REFERENCE")
+            .Select(line => line["referenceAssignmentId"]?.ToString()).Append(referenceAssignmentId)
+            .Where(id => !string.IsNullOrWhiteSpace(id)).Distinct(StringComparer.Ordinal).ToArray();
+        var targets = parts.Count == 1 ? parts : parts.Where(p => references.Length == 1 && p.AssignmentId == references[0]).ToList();
         foreach (var line in lines.OfType<JsonObject>())
         {
             if (line["Category"]?.ToString() == "Summary") continue;
@@ -35,10 +53,18 @@ internal static class PayrollLocationPayslipProjection
                 var copy = (JsonObject)line.DeepClone(); copy.Remove("locationParts"); copy["amount"] = earned; copy["monthlyAmount"] = monthly;
                 projected[part.PartKey].Add(copy);
             }
-            if (values.Count == 0) { var target = MonthlyTarget(); Add(target, amount, Number(line, "monthlyAmount")); continue; }
-            if (values.Select(v => v.Scope).Distinct().Count() != 1)
+            if (values.Count > 0 && values.Select(v => v.Scope).Distinct().Count() != 1)
                 throw new InvalidOperationException("Saved component scope differs across locations.");
-            if (values[0].Scope == "Monthly") { var target = MonthlyTarget(); Add(target, amount, Number(line, "monthlyAmount")); }
+            if (values.Count == 0 || values[0].Scope == "Monthly")
+            {
+                var monthly = Number(line, "monthlyAmount");
+                if (targets.Count != 1)
+                {
+                    if (amount == 0 && monthly == 0) continue;
+                    throw new MonthlyReferenceRequired(parts, references.Length == 0);
+                }
+                Add(targets[0], amount, monthly);
+            }
             else if (values[0].Scope == "SourceFormulaPerPart")
             {
                 if (values.GroupBy(v => v.PartKey).Any(group => group.Count() != 1) || values.Sum(v => v.Earned) != amount)
@@ -61,6 +87,37 @@ internal static class PayrollLocationPayslipProjection
             throw new InvalidOperationException("Location slips do not reconcile to the saved employee payroll. No balance was invented.");
         return output;
     }
+    internal static string ReviewVersion(int rowId, int masterLocationId, string details) =>
+        Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes($"{rowId}|{masterLocationId}|{details}")));
+
+    internal static object ReferenceLine(string assignmentId) => new
+    {
+        Id = "LOCATION_REFERENCE", Name = "Monthly reference location", Category = "Summary",
+        monthlyAmount = 0, amount = 0, referenceAssignmentId = assignmentId
+    };
+
+    internal static string ApplyReference(PayRunEmployee row, int masterLocationId, PayslipLocationChoice choice,
+        string? allocationReference)
+    {
+        if (row.EmployeeId != choice.EmployeeId || row.IsSkipped ||
+            choice.Version != ReviewVersion(row.Id, masterLocationId, row.DetailsJson))
+            throw new InvalidOperationException("The payroll or Employee Master changed. Reload the list and review your selection.");
+        try { Build(row, allocationReference); }
+        catch (MonthlyReferenceRequired issue)
+        {
+            if (!issue.Options.TryGetValue(choice.WorkLocationId, out var assignment))
+                throw new InvalidOperationException("Select one unambiguous saved location. An existing reference cannot be replaced here.");
+            var details = JsonNode.Parse(row.DetailsJson)!.AsArray();
+            details.Add(JsonSerializer.SerializeToNode(ReferenceLine(assignment)));
+            var updated = details.ToJsonString();
+            // Verify the exact split and employee totals using the PDF projection before any write.
+            Project(row, allocationReference, updated);
+            return updated;
+        }
+        throw new InvalidOperationException("This employee no longer needs a monthly reference location. Reload the list.");
+    }
+
     private static string Category(JsonObject row) => row["Category"]?.ToString() ?? "";
     private static decimal Number(JsonObject row, string name) => row[name]?.GetValue<decimal>() ?? 0;
     private static List<PayrollLocationComponentPart> ReadParts(JsonObject row) => row["locationParts"] is JsonArray values
