@@ -61,6 +61,8 @@ public class ClientBillingCostRuleHeader
 
 public class ClientBillingCostRuleLine
 {
+    public const string DeductionByReason = "Deduction by Reason";
+
     public long Id { get; set; }
     public long HeaderId { get; set; }
     public string RuleName { get; set; } = "";

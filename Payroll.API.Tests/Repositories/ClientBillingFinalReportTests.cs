@@ -124,6 +124,43 @@ public class ClientBillingFinalReportTests
     }
 
     [Fact]
+    public void Reason_deduction_reduces_billable_salary_and_tax_once_across_runs()
+    {
+        var regular = Employee with
+        {
+            ReasonDeductions = new Dictionary<string, decimal> { ["TRANSPORTATION_DEDUCTION"] = 350m, ["DIWALI_ADVANCE_RECOVERY"] = 900m }
+        };
+        var offCycle = Employee with
+        {
+            PayRunId = 2, PayRunEmployeeId = 12, RunType = "Off Cycle",
+            ReasonDeductions = new Dictionary<string, decimal> { ["TRANSPORTATION_DEDUCTION"] = 150m }
+        };
+        var lines = new List<BillingComponentLine> { Line(11, "BASIC", "Basic", 10000m) };
+        var rules = new List<AdvancedBillingRuleRow>
+        {
+            Rule(1, "Payroll Component", "BASIC", commissionBase: true),
+            Rule(2, "Deduction by Reason", "Transportation Deduction", commissionBase: true),
+            Rule(3, "Commission", "", "Billable Salary", "Percent", 3.85m)
+        };
+        var row = Run([regular, offCycle], lines, rules: rules).Row;
+        Assert.Equal(365.75m, row["Service Charge"]);
+        Assert.Equal(1775.84m, row["GST"]);
+        Assert.Equal(11641.59m, row["Invoice"]);
+        const string invoiceItems = """["component:BASIC","service-charge","gst"]""";
+        var custom = Run([regular, offCycle], lines, rules: rules.Select(rule => rule with { InvoiceItemsJson = invoiceItems }).ToList()).Row;
+        Assert.Equal(row["Invoice"], custom["Invoice"]);
+    }
+
+    [Theory]
+    [InlineData("2026-11-30")]
+    [InlineData("2026-12-03")]
+    public void Invoice_date_can_follow_the_selected_payroll_month(string invoiceDate)
+    {
+        ValidateInvoiceIssueDate("2026-11", invoiceDate);
+        Assert.Throws<ArgumentException>(() => ValidateInvoiceIssueDate("2026-11", "2026-10-31"));
+    }
+
+    [Fact]
     public void Site_invoice_uses_its_own_formula_even_with_no_active_cost_lines()
     {
         var global = Rule(1, "Component Category", "Earning");

@@ -489,6 +489,21 @@ ORDER BY SortOrder, ComponentCode;", new { EmployeeRowIds = employeeRowIds }, tr
             .ToList();
 
         var (configs, module, advancedRules) = await ReadBillingRulesAsync(db, transaction, filter.ClientId, periodDate, final);
+        if (module?.IsEnabled == true && advancedRules.Any(rule => rule.LineType == ClientBillingCostRuleLine.DeductionByReason))
+        {
+            var deductions = (await db.QueryAsync<BillingReasonDeduction>("""
+                SELECT PayRunId, EmployeeId, ReasonCode, Amount FROM payrolladjustments
+                WHERE ClientId=@ClientId AND PayRunId IN @RunIds AND Status='Applied'
+                    AND AdjustmentType IN ('Deduction','Recovery') AND Amount>0
+                """, new { filter.ClientId, RunIds = employees.Select(row => row.PayRunId).Distinct().ToArray() }, transaction))
+                .ToLookup(row => (row.PayRunId, row.EmployeeId));
+            employees = employees.Select(row => row with
+            {
+                ReasonDeductions = deductions[(row.PayRunId, row.EmployeeId)]
+                    .GroupBy(deduction => BillingReasonKey(deduction.ReasonCode))
+                    .ToDictionary(group => group.Key, group => group.Sum(deduction => deduction.Amount))
+            }).ToList();
+        }
         if (final)
             return BuildFinalBillingReport(employees, linesByEmployeeRow, componentColumns, module?.IsEnabled == true, configs, advancedRules, configuredComponents, master, ledger);
 
@@ -619,13 +634,20 @@ ORDER BY SortOrder, ComponentCode;", new { EmployeeRowIds = employeeRowIds }, tr
         var header = rules.FirstOrDefault(rule => rule.WorkLocationId == employee.WorkLocationId) ?? rules[0];
         var activeRules = rules.Where(rule => rule.HeaderId == header.HeaderId && rule.LineId > 0).OrderBy(rule => rule.SortOrder).ThenBy(rule => rule.LineId).ToList();
         decimal billableSalaryBase = 0;
+        decimal reasonDeductionsTotal = 0;
 
         foreach (var rule in activeRules.Where(rule => !rule.LineType.Equals("Commission", StringComparison.OrdinalIgnoreCase)))
         {
             EnsureBillingActualPresenceKnown(employee.PresentDays,rule.BaseType+" "+rule.LineType+" "+rule.MatchValue);
             var baseAmount = AdvancedBaseAmount(rule, employee, lines, beforeGst);
             var amount = AdvancedRuleAmount(rule, baseAmount);
-            parts?.AddRule(rule, lines, amount);
+            if (rule.LineType == ClientBillingCostRuleLine.DeductionByReason)
+            {
+                amount = -amount;
+                reasonDeductionsTotal += amount;
+                if (amount != 0) parts?.AddReasonDeduction(rule.MatchValue, amount);
+            }
+            else parts?.AddRule(rule, lines, amount);
             if (amount == 0 && rule.RateType.Equals("Actual", StringComparison.OrdinalIgnoreCase)) continue;
             baseTotal += amount;
             beforeGst += amount;
@@ -663,12 +685,16 @@ ORDER BY SortOrder, ComponentCode;", new { EmployeeRowIds = employeeRowIds }, tr
         if (parts is not null && invoiceItemsByHeader?.GetValueOrDefault(header.HeaderId) is { Length: > 0 } selectedItems)
             parts.UseCustomFormula(selectedItems, lines, activeRules, serviceCharge);
         var invoice = invoiceItemsByHeader?.GetValueOrDefault(header.HeaderId) is { Length: > 0 } items
-            ? CustomInvoiceAmount(items, lines, serviceCharge, gst) : decimal.Round(beforeGst + gst, 2);
+            ? CustomInvoiceAmount(items, lines, serviceCharge, gst) + reasonDeductionsTotal : decimal.Round(beforeGst + gst, 2);
         return new BillingAmount(decimal.Round(baseTotal, 2), string.Join(", ", summaries.Distinct()), string.Join(", ", rates), string.Join(", ", taxBasis.Distinct()), string.Join(", ", activeRules.Select(rule => $"{rule.GstRatePercent:0.####}%").Distinct()), decimal.Round(beforeGst, 2), decimal.Round(gst, 2), invoice, serviceCharge);
     }
 
+    private static string BillingReasonKey(string reason) => ClientBillingRepository.BillingReasonKey(reason);
+
     private static decimal AdvancedBaseAmount(AdvancedBillingRuleRow rule, BillingEmployeeRow employee, List<BillingComponentLine> lines, decimal currentBillable)
     {
+        if (rule.LineType == ClientBillingCostRuleLine.DeductionByReason)
+            return employee.ReasonDeductions.GetValueOrDefault(BillingReasonKey(rule.MatchValue));
         if (rule.BaseType.Equals(ClientBillingServiceCharge.SalaryComponentBase, StringComparison.OrdinalIgnoreCase))
             return ComponentAmount(lines, rule.MatchValue);
         if (rule.BaseType.Equals(ClientBillingServiceCharge.MonthlyCtcBase, StringComparison.OrdinalIgnoreCase))
@@ -768,7 +794,9 @@ ORDER BY SortOrder, ComponentCode;", new { EmployeeRowIds = employeeRowIds }, tr
     {
         public int[] SplitSiteIds { get; init; } = [];
         public BillingIdentifiers? Identifiers { get; init; }
+        internal IReadOnlyDictionary<string, decimal> ReasonDeductions { get; init; } = new Dictionary<string, decimal>();
     }
+    private sealed record BillingReasonDeduction(int PayRunId, int EmployeeId, string ReasonCode, decimal Amount);
     internal sealed record BillingComponentLine(int PayRunEmployeeId, string ComponentCode, string Name, string Category, string ComponentRole, string StatutoryType, decimal Amount, int SortOrder);
     internal sealed record BillingConfigRow(long Id, int ClientId, int? WorkLocationId, string RateCardType, string RateType, decimal Value, bool TaxInclusive, decimal GstRatePercent, DateTime EffectiveFrom, DateTime? EffectiveTo);
     internal sealed record AdvancedBillingRuleRow(long HeaderId, int ClientId, int? WorkLocationId, string RuleName, decimal GstRatePercent, long LineId, string LineType, string MatchValue, string BillingTreatment, string BaseType, string RateType, decimal RateValue, bool TaxApplicable, bool CommissionApplicable, string DisplayGroup, int SortOrder, string? InvoiceItemsJson = null);

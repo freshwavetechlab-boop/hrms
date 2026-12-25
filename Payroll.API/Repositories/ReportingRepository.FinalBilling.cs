@@ -155,7 +155,9 @@ public partial class ReportingRepository
                 OneTimeDeductions = group.Sum(e => e.OneTimeDeductions),
                 NetPay = group.Sum(e => e.NetPay),
                 PresentDays = group.All(e => e.PresentDays.HasValue) ? group.Sum(e => e.PresentDays) : null,
-                MonthlyCtc = group.Select(e => e.MonthlyCtc).FirstOrDefault(amount => amount.HasValue)
+                MonthlyCtc = group.Select(e => e.MonthlyCtc).FirstOrDefault(amount => amount.HasValue),
+                ReasonDeductions = group.SelectMany(e => e.ReasonDeductions).GroupBy(amount => amount.Key)
+                    .ToDictionary(amounts => amounts.Key, amounts => amounts.Sum(amount => amount.Value))
             };
             var lines = group.SelectMany(e => linesByEmployee.GetValueOrDefault(e.PayRunEmployeeId) ?? []).ToList();
             var amounts = lines.GroupBy(l => (l.Category, l.ComponentCode, l.Name))

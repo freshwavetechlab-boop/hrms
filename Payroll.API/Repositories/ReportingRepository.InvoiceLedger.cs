@@ -17,6 +17,7 @@ public partial class ReportingRepository
         internal void AddTax(decimal rate, decimal amount) => Taxes[rate] = Taxes.GetValueOrDefault(rate) + amount;
         internal void AddCharge(string label, decimal amount, bool serviceCharge = false) =>
             Add($"{(serviceCharge ? "service" : "rule")}:{label}", label, amount);
+        internal void AddReasonDeduction(string reason, decimal amount) => Add($"deduction:{BillingReasonKey(reason)}", reason, amount);
         void Add(string key, string label, decimal amount) =>
             Charges[key] = new(key, label, (Charges.GetValueOrDefault(key)?.Amount ?? 0) + amount);
         internal static string ServiceLabel(AdvancedBillingRuleRow rule) => rule.RateType == "Percent"
@@ -65,7 +66,8 @@ public partial class ReportingRepository
         internal void UseCustomFormula(string[] items, List<BillingComponentLine> lines, List<AdvancedBillingRuleRow> rules, decimal serviceCharge)
         {
             Wages = 0;
-            Charges.Clear();
+            foreach (var key in Charges.Keys.Where(key => !key.StartsWith("deduction:", StringComparison.Ordinal)).ToArray())
+                Charges.Remove(key);
             if (!items.Contains("gst")) Taxes.Clear();
             if (items.Contains("service-charge"))
             {

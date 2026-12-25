@@ -36,10 +36,9 @@ export default function ClientInvoiceDrawer({ clientId, month, clientName, noPay
   const url = '/api/client-billing/invoice'
   const query = '?clientId=' + clientId
   const monthLabel = billingMonthLabel(month, 'long')
-  const lastDay = new Date(month + '-01T00:00:00Z')
-  lastDay.setUTCMonth(lastDay.getUTCMonth() + 1, 0)
-  const wrongMonth = !!input.invoiceDate && !input.invoiceDate.startsWith(month + '-')
-  const canPrepare = !!input.invoiceDate && !wrongMonth && !noPayrollMessage
+  const periodStart = month + '-01'
+  const dateBeforePeriod = !!input.invoiceDate && input.invoiceDate < periodStart
+  const canPrepare = !!input.invoiceDate && !dateBeforePeriod && !noPayrollMessage
 
   useEffect(() => {
     const controller = new AbortController()
@@ -118,19 +117,19 @@ export default function ClientInvoiceDrawer({ clientId, month, clientName, noPay
         action={<Button size="small" disabled={!!busy} onClick={() => setRevision(n => n + 1)}>Reload saved invoice</Button>} />}
       {data && !data.issued && noPayrollMessage && <Alert type="warning" showIcon message={noPayrollMessage} />}
       {data && !data.issued && !noPayrollMessage && <>
-        <p>Choose an invoice date in the selected payroll month, <strong>{monthLabel}</strong>.</p>
+        <p>Payroll period <strong>{monthLabel}</strong>. The invoice date can be in a later month.</p>
         <div className="client-invoice-inputs">
           <label>Invoice number<Input value={input.invoiceNumber} maxLength={80} disabled={!!busy}
             onChange={event => edit({ invoiceNumber: event.target.value })} /></label>
           <label>Invoice date<Input type="date" value={input.invoiceDate} disabled={!!busy} required
-            min={month + '-01'} max={month + '-' + lastDay.getUTCDate()} status={wrongMonth ? 'error' : undefined}
-            aria-invalid={wrongMonth} aria-describedby={wrongMonth ? 'invoice-month-error' : undefined}
+            min={periodStart} status={dateBeforePeriod ? 'error' : undefined}
+            aria-invalid={dateBeforePeriod} aria-describedby={dateBeforePeriod ? 'invoice-date-error' : undefined}
             onChange={event => edit({ invoiceDate: event.target.value })} /></label>
           <Checkbox checked={input.applySeal} disabled={!!busy || !canManage}
             onChange={event => edit({ applySeal: event.target.checked })}>Apply seal</Checkbox>
         </div>
-        {wrongMonth && <div id="invoice-month-error"><Alert showIcon type="warning"
-          message={`The invoice date is outside ${monthLabel}. Choose a date in ${monthLabel}, or change Payroll month in the report to invoice another month.`} /></div>}
+        {dateBeforePeriod && <div id="invoice-date-error"><Alert showIcon type="warning"
+          message="Enter an invoice date on or after the start of the selected payroll month." /></div>}
         {reviewed && data.missing.length > 0 && <Alert type="warning" showIcon message="Complete these details before issuing"
           description={<><ul>{data.missing.map(item => <li key={item}>{item}</li>)}</ul>
             {canManage && <Space wrap>

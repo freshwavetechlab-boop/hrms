@@ -15,7 +15,7 @@ public class ClientBillingRepository(IConfiguration configuration)
     private static readonly ConcurrentDictionary<Guid, ClientImportJobStatus> ImportJobs = new();
     private static readonly string[] RateCardTypes = ["All", "Service Charge", "Reimbursement", "Bonus", "Statutory Compliance Charges"];
     private static readonly string[] RateTypes = ["Percentage", "Fixed"];
-    private static readonly string[] AdvancedLineTypes = ["Base Amount", "Payroll Component", "Component Category", "Statutory Type", "Fixed Charge", "Commission"];
+    private static readonly string[] AdvancedLineTypes = ["Base Amount", "Payroll Component", "Component Category", "Statutory Type", "Fixed Charge", "Commission", ClientBillingCostRuleLine.DeductionByReason];
     private static readonly string[] AdvancedRateTypes = ["Actual", "Percent", "Fixed"];
     private static readonly string[] AdvancedBaseTypes = ["Processed Amount", "Net Pay", "Gross Pay", "Employer Cost", "Billable Salary"];
     private static readonly string[] ImportHeaders = ["Client Id", "Work Location Id", "Rate Card Type", "Rate Type", "Value", "Tax Basis", "GST Rate %", "Effective From", "Effective To", "Active"];
@@ -196,6 +196,19 @@ VALUES (@HeaderId,@LineType,@MatchValue,@BillingTreatment,@BaseType,@RateType,@R
         await using var tx = await db.BeginTransactionAsync();
         var owner = await db.ExecuteScalarAsync<int?>("SELECT ClientId FROM client_billing_cost_rule_headers WHERE Id=@HeaderId FOR UPDATE", row, tx);
         if (owner is null || (clientId.HasValue && owner != clientId)) return (0, "Select a valid advanced rule header.");
+        if (row.LineType == ClientBillingCostRuleLine.DeductionByReason)
+        {
+            row.MatchValue = BillingReasonKey(row.MatchValue);
+            if (row.IsActive)
+            {
+                var existingReasons = await db.QueryAsync<string>("""
+                    SELECT MatchValue FROM client_billing_cost_rule_lines
+                    WHERE HeaderId=@HeaderId AND Id<>@Id AND LineType=@LineType AND IsActive=TRUE
+                    """, row, tx);
+                if (existingReasons.Any(reason => BillingReasonKey(reason) == row.MatchValue))
+                    return (0, "This adjustment reason is already deducted by the billing rule.");
+            }
+        }
         if (row.BaseType == SalaryComponentBase && (row.IsActive || row.Id <= 0))
         {
             var code = await ActiveComponentCodeAsync(db, tx, row.MatchValue);
@@ -491,6 +504,8 @@ VALUES (@ClientId,@WorkLocationId,@RateCardType,@RateType,@Value,@TaxInclusive,@
     private static bool IsSimpleServiceChargeBase(string baseType) =>
         baseType is "Basic Pay" or "Billable Salary" or SalaryComponentBase or MonthlyCtcBase;
 
+    internal static string BillingReasonKey(string reason) => System.Text.RegularExpressions.Regex.Replace(reason.Trim().ToUpperInvariant(), @"[\s_]+", "_");
+
     static string ValidateAdvancedLine(ClientBillingCostRuleLine row)
     {
         if (row.HeaderId <= 0) return "Select a rule header.";
@@ -500,6 +515,9 @@ VALUES (@ClientId,@WorkLocationId,@RateCardType,@RateType,@Value,@TaxInclusive,@
         if (row.BaseType == SalaryComponentBase && (string.IsNullOrWhiteSpace(row.MatchValue) || row.RateValue > 100 || decimal.Round(row.RateValue, 4) != row.RateValue)) return "Select a salary component and enter a percentage between 0 and 100 with up to four decimal places.";
         if (row.BaseType == MonthlyCtcBase && (row.RateValue > 100 || decimal.Round(row.RateValue, 4) != row.RateValue)) return "Enter a service charge between 0 and 100 with up to four decimal places.";
         if (row.LineType is not ("Base Amount" or "Fixed Charge" or "Commission") && string.IsNullOrWhiteSpace(row.MatchValue)) return "Match value is required.";
+        if (row.LineType == ClientBillingCostRuleLine.DeductionByReason &&
+            (row.BaseType != "Processed Amount" || row.RateType != "Actual" || row.MatchValue.Trim().Length > 80))
+            return "Use a valid adjustment reason with Processed Amount and Actual for a billing deduction.";
         if (row.RateValue < 0) return "Rate value cannot be negative.";
         return "";
     }

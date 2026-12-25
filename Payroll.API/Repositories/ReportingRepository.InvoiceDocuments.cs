@@ -104,6 +104,12 @@ public partial class ReportingRepository
         DateOnly.TryParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date)
             ? date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : throw new ArgumentException($"{label} must be a valid date.");
 
+    internal static void ValidateInvoiceIssueDate(string payrollMonth, string? invoiceDate)
+    {
+        if (invoiceDate is null || string.CompareOrdinal(invoiceDate, payrollMonth + "-01") < 0)
+            throw new ArgumentException("Enter an invoice date on or after the start of the selected payroll month.");
+    }
+
     static async Task<ClientInvoiceResult> ReadIssuedInvoice(MySqlConnection db, MySqlTransaction? tx, int clientId, string month, bool includeEmbeddedSeal = false)
     {
         var row = await db.QuerySingleOrDefaultAsync<StoredInvoice>("""
@@ -197,10 +203,9 @@ public partial class ReportingRepository
             await db.ExecuteScalarAsync<int?>("SELECT Id FROM clients WHERE Id=@clientId FOR UPDATE", new { clientId }, tx);
         }
         var saved = await ReadIssuedInvoice(db, tx, clientId, month, issue && request.ApplySeal);
-        var monthLabel = DateOnly.ParseExact(month + "-01", "yyyy-MM-dd", CultureInfo.InvariantCulture)
-            .ToString("MMMM yyyy", CultureInfo.InvariantCulture);
-        if ((!issue || !saved.Issued) && (date == null || !date.StartsWith(month + "-", StringComparison.Ordinal)))
-            throw new ArgumentException($"The selected payroll month is {monthLabel}. Choose an invoice date in {monthLabel}, or change the payroll month in the report.");
+        var periodStart = DateOnly.ParseExact(month + "-01", "yyyy-MM-dd", CultureInfo.InvariantCulture);
+        var monthLabel = periodStart.ToString("MMMM yyyy", CultureInfo.InvariantCulture);
+        if (!issue || !saved.Issued) ValidateInvoiceIssueDate(month, date);
         if (saved.Issued)
         {
             if (issue && (!string.Equals(request.PreviewKey, saved.PreviewKey, StringComparison.Ordinal)
