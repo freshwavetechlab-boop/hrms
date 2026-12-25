@@ -42,6 +42,17 @@ public sealed class SalaryProfileTests
     }
 
     [Fact]
+    public void EmployeeOffStillWeightsTheTwoSalaryProfilesOnce()
+    {
+        var request = Scenario(November());
+        request.PresentDays = request.PayableDays = 15;
+        var result = SimulateTemplate(request, personalJson: """{"earningProRata":{"1":{"2026-11":false}}}""");
+        Assert.True(result.Complete, string.Join(" / ", result.Issues.Select(i => i.Message)));
+        Assert.Equal(40000m, result.Gross);
+        Assert.Equal(200m, result.Deductions);
+    }
+
+    [Fact]
     public void EmployeeExclusionWinsOverAmountsInBothSalaryProfiles()
     {
         var cycle = November();

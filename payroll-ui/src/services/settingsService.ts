@@ -324,6 +324,9 @@ export const saveEmployee = (employee: Employee, infotypeCode?: string, changeRe
 export const getEmployeeManagerUsers = (options?: ApiOptions) => getJson<WorkflowApprover[]>('/api/employees/manager-users', [], options)
 export const getEmployeeInfotypesResult = (id: number, activeOnly = false, options?: ApiOptions) => getJsonResult<EmployeeInfotypeRecord[]>(`/api/employees/${id}/infotypes?activeOnly=${activeOnly}`, [], options)
 export const getEmployeeInfotypes = async (id: number, activeOnly = false) => (await getEmployeeInfotypesResult(id, activeOnly)).data
+export const saveEmployeeProRata = (id: number, clientId: number, change: import('../types/payroll').EmployeeProRataChange) =>
+  postJson('/api/employees?infotypeCode=0008&proRataOnly=true', { id, clientId, proRataChanges: [change] },
+    { id: 0 }, { toast: false, loader: false })
 export const saveEmployeePfCapping = (id: number, clientId: number, enabled: boolean | null) =>
   postJson('/api/employees?infotypeCode=0008&pfCappingOnly=true', { id, clientId, pfCappingChange: { enabled } },
     { id: 0 }, { toast: false, loader: false })

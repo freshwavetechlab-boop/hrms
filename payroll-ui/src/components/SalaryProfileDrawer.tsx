@@ -1,17 +1,19 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Alert, Button, Drawer, Empty, Skeleton, Switch } from 'antd'
 import { CalendarOutlined, CheckCircleFilled, ClockCircleOutlined, HistoryOutlined, PlusOutlined, WalletOutlined } from '@ant-design/icons'
-import { getEmployeeInfotypesResult, saveEmployeeDeduction, saveEmployeePfCapping } from '../services/settingsService'
+import { getEmployeeInfotypesResult, saveEmployeeDeduction, saveEmployeePfCapping, saveEmployeeProRata } from '../services/settingsService'
 import { simulateBasicPay, type SimulationResult } from '../services/payrollCalculationService'
 import { notifyEmployeeMasterSaved } from '../services/employeeMasterChanges'
 import { canChangeEmployeePf, EmployeePfCapping, isPfDeduction, readEmployeeDeductions, readEmployeePfApplicability } from './EmployeePfApplicability'
 import { safeJsonObject } from '../shared/json'
-import type { Component, Employee, EmployeeInfotypeRecord, Structure } from '../types/payroll'
+import { EmployeeProRata } from './EmployeeProRata'
+import { employeeProration, withProRataChange } from '../utils/employeeProRata'
+import type { Component, Employee, EmployeeInfotypeRecord, EmployeeProRataChange, Structure } from '../types/payroll'
 import { resolveEmployeeCtc } from '../utils/employeeCtc'
 import { calendarDaysForSimulation } from '../utils/employeePresentSimulation'
 import { employeeSalaryInputFields } from '../utils/employeeSalaryImport'
 import { currentSalaryTemplateId } from '../utils/employeeSalaryTemplate'
-import { templatePfCapping } from '../utils/salaryTemplateInput'
+import { templatePfCapping, supportsProRata } from '../utils/salaryTemplateInput'
 import { scopeSalaryTemplates } from '../utils/salaryTemplateContext'
 import './SalaryProfileDrawer.css'
 
@@ -65,7 +67,14 @@ export function profileBreakdown({ row, employee, templates, components }: Omit<
 function ProfileCard(props: CardProps) {
   const { row, employee, templates, components, canPreview, canManage } = props
   const profile = useMemo(() => profileBreakdown({ row, employee, templates, components }), [row, employee, templates, components])
-  const { template, active, name, annual, monthly, items, inputs, hasPf, payPeriod } = profile
+  const { template, active, name, annual, monthly, items, inputs, hasPf } = profile
+  const [fromMonth, setFromMonth] = useState(profile.payPeriod)
+  const payPeriod = active && calendarDaysForSimulation(fromMonth) ? fromMonth : profile.payPeriod
+  const [savedRates, setSavedRates] = useState<{ employee: Employee; changes: EmployeeProRataChange[] }>()
+  const changes = savedRates?.employee === employee ? savedRates.changes : undefined
+  const rates = employeeProration(employee.personalJson, payPeriod, changes)
+  const byComponent = new Map(template?.lines.map(line => [String(line.componentId), line]))
+  const hasProRata = items.some(({ key, component }) => component && supportsProRata(component, byComponent.get(key)))
   const [expanded, setExpanded] = useState(active)
   const [saving, setSaving] = useState<{ key: string; enabled: boolean | null }>()
   const [confirmed, setConfirmed] = useState<{ employee: Employee; choices: Record<string, boolean> }>()
@@ -75,7 +84,7 @@ function ProfileCard(props: CardProps) {
   const included = (key: string) => (saving?.key === key ? saving.enabled : choices?.[key])
     ?? (key === 'PF' ? readEmployeePfApplicability(employee.personalJson).saved : selections[key] ?? true)
   const [saveError, setSaveError] = useState('')
-  const [preview, setPreview] = useState<{ profile: typeof profile; result?: SimulationResult; error?: string }>()
+  const [preview, setPreview] = useState<{ profile: typeof profile; payPeriod: string; result?: SimulationResult; error?: string }>()
   const showPreview = canPreview && template?.active && Number.isFinite(annual) && row.actionType !== 'Closed Excel Salary'
   useEffect(() => {
     if (!expanded || !showPreview || !template) return
@@ -88,12 +97,12 @@ function ProfileCard(props: CardProps) {
     }, controller.signal).then(response => {
       if (controller.signal.aborted) return
       const result = response.data
-      if (response.ok && result?.complete) setPreview({ profile, result })
-      else setPreview({ profile, error: response.error || result?.issues.find(issue => issue.severity === 'Error')?.message || 'Preview unavailable.' })
-    }).catch(() => { if (!controller.signal.aborted) setPreview({ profile, error: 'Preview unavailable.' }) })
+      if (response.ok && result?.complete) setPreview({ profile, payPeriod, result })
+      else setPreview({ profile, payPeriod, error: response.error || result?.issues.find(issue => issue.severity === 'Error')?.message || 'Preview unavailable.' })
+    }).catch(() => { if (!controller.signal.aborted) setPreview({ profile, payPeriod, error: 'Preview unavailable.' }) })
     return () => controller.abort()
-  }, [expanded, showPreview, profile, template, employee, components, annual, payPeriod, inputs])
-  const current = preview?.profile === profile ? preview : undefined
+  }, [expanded, showPreview, profile, template, employee, components, annual, payPeriod, inputs, changes])
+  const current = preview?.profile === profile && preview.payPeriod === payPeriod ? preview : undefined
   const lines = new Map(current?.result?.lines.map(line => [line.componentId || line.code, line]))
   const displayed = items.map(item => ({ ...item, line: lines.get(item.key) }))
   // Dated templates and statutory outputs may include rows outside the current designer.
@@ -102,21 +111,22 @@ function ProfileCard(props: CardProps) {
       displayed.push({ key, line, component: undefined, amount: undefined })
   }
   const optionalPf = canChangeEmployeePf(current?.result?.inputs)
-  const saveSelection = async (key: string, enabled: boolean | null) => {
+  const saveSelection = async (key: string, enabled: boolean | null, change?: EmployeeProRataChange) => {
     if (!canManage || saving || !active || (key === 'PF' && !optionalPf)) return
     setSaving({ key, enabled })
     setSaveError('')
-    const failure = key === 'cap' ? 'PF capping could not be saved.' : 'Deduction could not be saved.'
+    const failure = change ? 'Employee pro rata could not be saved.' : key === 'cap' ? 'PF capping could not be saved.' : 'Deduction could not be saved.'
     try {
-      const response = key === 'cap'
+      const response = change ? await saveEmployeeProRata(employee.id, employee.clientId, change) : key === 'cap'
         ? await saveEmployeePfCapping(employee.id, employee.clientId, enabled)
         : await saveEmployeeDeduction(employee.id, employee.clientId, key, enabled === true)
       if (!response.ok || response.data?.id !== employee.id) { setSaveError(response.error || failure); return }
-      if (key !== 'cap' && enabled !== null) {
+      if (change) setSavedRates({ employee, changes: withProRataChange(changes, change) })
+      else if (key !== 'cap' && enabled !== null) {
         setConfirmed({ employee, choices: { ...choices, [key]: enabled } })
       }
-      // The refreshed employee triggers a single preview with the saved selection.
-      notifyEmployeeMasterSaved(employee.clientId, { pfApplicabilityChanged: true })
+      // Invalidate the roster, attendance preview and open employee simulations.
+      notifyEmployeeMasterSaved(employee.clientId, { pfApplicabilityChanged: !change, earningProrationChanged: !!change, payrollEligibilityChanged: !!change })
     } catch { setSaveError(failure) }
     finally { setSaving(undefined) }
   }
@@ -141,6 +151,10 @@ function ProfileCard(props: CardProps) {
     {displayed.length ? <details className="salary-profile-breakdown" open={expanded} onToggle={event => setExpanded(event.currentTarget.open)}>
       <summary>Salary components <span>{displayed.length}</span></summary>
       <div className="salary-profile-lines">
+        {active && hasProRata && <label className="proration-month">Pro rata from
+          <input type="month" value={fromMonth} disabled={!!saving || !canManage} onChange={event => setFromMonth(event.target.value)} />
+          {canManage && <span>Changes save immediately</span>}
+        </label>}
         <div className="salary-profile-caption">{current?.result ? `Monthly preview · ${payPeriod}` : showPreview && !current ? 'Calculating…' : 'Saved amounts'}</div>
         {current?.error && <div className="salary-profile-notice">{current.error}</div>}
         {displayed.map(({ key, component, amount, line }) => {
@@ -154,7 +168,11 @@ function ProfileCard(props: CardProps) {
           const value = !checked ? 0 : restoring ? undefined : line?.dailyRate ?? line?.monthly ?? amount
           return <div className="salary-profile-line" key={key}>
             <div><strong>{component?.name || line?.name || key}</strong>
-              <small>{component?.code || line?.code}{category && <span data-category={category}>{category}</span>}</small></div>
+              <small>{component?.code || line?.code}{category && <span data-category={category}>{category}</span>}</small>
+              {active && component && <EmployeeProRata component={component} line={byComponent.get(key)} month={fromMonth}
+                override={rates[key]} disabled={!canManage || !!saving} loading={saving?.key === 'rate:' + key}
+                onChange={change => void saveSelection('rate:' + key, change.enabled, change)} />}
+            </div>
             {deduction && <Switch className="salary-profile-include" aria-label={`Include ${component?.name || line?.name || key}`}
               title={pfLocked ? 'PF can be changed only when the monthly PF wage exceeds the ceiling.' : checked ? 'Exclude deduction' : 'Include deduction'}
               checkedChildren="ON" unCheckedChildren="OFF" checked={checked} loading={saving?.key === deduction}

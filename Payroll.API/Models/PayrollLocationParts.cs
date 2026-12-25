@@ -26,6 +26,12 @@ public sealed class PayrollLocationPart
     public decimal AnnualCtc { get; set; }
     public Dictionary<string, decimal> SalaryInputs { get; set; } = [];
     public Dictionary<string, string> ComponentScopes { get; set; } = [];
+    internal PayrollLocationPart WithLocalScopes()
+    {
+        var copy = (PayrollLocationPart)MemberwiseClone();
+        copy.ComponentScopes = new(ComponentScopes);
+        return copy;
+    }
     public int PayrollDays { get; set; }
     public decimal PresentDays { get; set; }
     public decimal PayableDays { get; set; }

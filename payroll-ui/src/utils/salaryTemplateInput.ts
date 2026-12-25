@@ -1,4 +1,4 @@
-import type { Component, Structure } from '../types/payroll'
+import type { Component, Structure, StructureLine } from '../types/payroll'
 
 export const firstSalaryRuleText = (...values: (string | number | undefined)[]) =>
   values.map(value => String(value ?? '').trim()).find(Boolean) || ''
@@ -6,6 +6,12 @@ export const firstSalaryRuleText = (...values: (string | number | undefined)[]) 
 type SalaryRule = { formula?: string; value?: string | number }
 export function salaryRuleExpression(line?: SalaryRule, component?: SalaryRule) {
   return firstSalaryRuleText(line?.formula, line?.value, component?.formula, component?.value)
+}
+
+export function supportsProRata(component: Component, line?: StructureLine) {
+  return !!line && component.active && component.category === 'Earning'
+    && !/^(Daily Rate|Manual Entry|Manual Override|Manual \/ Variable|Balancing Amount|Residual \/ Balancing|Slab Based)$/i.test(line.calculationType || component.calculationType)
+    && !/\b(OT_HOURS|HARDSHIP_RATE|WAGE_RATE|PAYABLE_DAYS|PRESENT_DAYS|LOP_DAYS|GROSS_EARNED|EARNED_EARNINGS_BEFORE_THIS)\b|_EARNED\b/i.test(salaryRuleExpression(line, component))
 }
 
 export function templatePfCapping(template: Structure, components: Component[]) {

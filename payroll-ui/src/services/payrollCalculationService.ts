@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { Component, EmployeePfCappingChange, Structure } from '../types/payroll'
+import type { Component, EmployeePfCappingChange, EmployeeProRataChange, Structure } from '../types/payroll'
 import { getJsonResult, postJson } from './apiClient'
 import { reviewSnapshot, type ReviewSnapshot } from './payrollAdvisorService'
 import type { LocationSalaryBinding } from '../types/locationSalaryRules'
@@ -7,7 +7,7 @@ import type { LocationSalaryBinding } from '../types/locationSalaryRules'
 export type PayrollValue = { token: string; meaning: string; source: string; unit: string; example: string; availability: string; legacy: boolean; componentId?: string | null }
 export type SimulationLocationInput = { workLocationId: number; presentDays: number; payableDays: number }
 export type SimulationLocationComponentPart = { partKey?: string; workLocationId: number; payrollDays?: number; presentDays?: number; payableDays?: number; scope?: string; formula?: string; monthly?: number; earned?: number }
-export type SimulationLine = { code: string; name: string; category: string; formula: string; substituted: string; raw: number; monthly: number; earned: number; unroundedEarned?: number | null; proRata: boolean; source: string; rounding: string; inputs: Record<string, number>; componentId?: string; calculationType?: string; baseComponent?: string; payType?: string; dailyRate?: number | null; amountOverride?: boolean; monthlyTarget?: number | null; namedOperands?: NamedFormulaInputContext | null; namedOperandParts?: Record<string, NamedFormulaInputContext> | null; locationParts?: SimulationLocationComponentPart[] | null }
+export type SimulationLine = { code: string; name: string; category: string; formula: string; substituted: string; raw: number; monthly: number; earned: number; unroundedEarned?: number | null; proRata: boolean; employeeProRata?: boolean | null; source: string; rounding: string; inputs: Record<string, number>; componentId?: string; calculationType?: string; baseComponent?: string; payType?: string; dailyRate?: number | null; amountOverride?: boolean; monthlyTarget?: number | null; namedOperands?: NamedFormulaInputContext | null; namedOperandParts?: Record<string, NamedFormulaInputContext> | null; locationParts?: SimulationLocationComponentPart[] | null }
 export type NamedFormulaInputDefinition = { key: string; label: string; unit: 'Amount' | 'PercentPoints' | 'Hours' | 'Days'; precision: number; minimum: number; maximum: number; required: boolean; purpose: 'FormulaOperandOnly' }
 export type NamedFormulaInputContext = { definitions: NamedFormulaInputDefinition[]; values: Record<string, number>; declarationHash: string; manifestHash: string }
 export type FormulaWorkbookEmployee = { employeeId: number; employeeCode: string; employeeName: string; calculation: SimulationResult; reviewedExtraDutyUnits?: boolean; namedInputs?: NamedFormulaInputContext | null; location?: { key: string; assignmentId: string; workLocationId: number; workLocationName: string; rulesHash: string; contextVersion: string; inputVersion: string } | null }
@@ -75,7 +75,7 @@ const postSalarySimulation = (body: object, signal?: AbortSignal) =>
 export const simulateSavedEmployeeSalary = (clientId: number, employeeId: number, payPeriod: string, signal?: AbortSignal) =>
   postSalarySimulation({ mode: 'Employee', clientId, employeeId, payPeriod }, signal)
 
-export function simulateBasicPay(args: { clientId: number; skillCategory?: string; designation?: string; employmentType?: string; employeeId?: number; workLocationId?: number; template: Structure; components: Component[]; payPeriod: string; payrollDays: number; payableDays: number | null; annualCtc: number; amountOverrides: Record<string, number>; pfApplicable?: boolean; pfCappingChange?: EmployeePfCappingChange; deductionChanges?: Record<string, boolean>; singleProfile?: boolean }, signal: AbortSignal) {
+export function simulateBasicPay(args: { clientId: number; skillCategory?: string; designation?: string; employmentType?: string; employeeId?: number; workLocationId?: number; template: Structure; components: Component[]; payPeriod: string; payrollDays: number; payableDays: number | null; annualCtc: number; amountOverrides: Record<string, number>; pfApplicable?: boolean; pfCappingChange?: EmployeePfCappingChange; proRataChanges?: EmployeeProRataChange[]; deductionChanges?: Record<string, boolean>; singleProfile?: boolean }, signal: AbortSignal) {
   const { template, components, ...scenario } = args
   const body = { ...scenario, templateId: String(template.id), snapshot: reviewSnapshot(components, undefined, template, scenario.clientId) }
   return postJson('/api/payroll-calculation/basic-pay-preview', body, null as SimulationResult | null, { toast: false, loader: false, timeoutMs: 90000, signal })

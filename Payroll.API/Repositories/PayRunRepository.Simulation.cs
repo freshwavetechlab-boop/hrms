@@ -91,6 +91,7 @@ public partial class PayRunRepository
         if (excludePf) pfPeriod = null;
         var result = new PayrollSimulationResult { Mode = "Template", ClientId = request.ClientId, PayPeriod = request.PayPeriod, TemplateId = request.TemplateId, AttendanceCycleDays = presentLimit, Coverage = "Template arithmetic with applicable PF and ESIC policies. Choose a PT state and gender to preview Professional Tax. Saved employee amounts, approved adjustments and projected TDS are available in employee payroll simulation." };
         var (components, structure) = SimulationSetup(request.Snapshot!, request.TemplateId);
+        structure = EmployeeEarnings(structure, components, personalJson, request.PayPeriod, statutoryBonusId);
         result.PfCappingStatus = PfCappingStatus(components, [structure], personalJson);
         var assignedIds = structure.Lines.Select(line => line.ComponentId).ToHashSet(StringComparer.Ordinal);
         var excludedStatutoryIds = ExcludedStatutoryIds(components.Where(component => assignedIds.Contains(component.Id)).ToArray(), personalJson);
@@ -221,9 +222,9 @@ public partial class PayRunRepository
         request.EmploymentType ??= employee?.PayrollEmploymentType;
         request.SkillCategory ??= employee?.PayrollSkillCategory;
         var saved = employee?.PersonalJson;
-        if (request.PreviewPfApplicable is null && request.PreviewPfCappingChange is null && request.PreviewDeductionChanges is not { Count: > 0 }) return saved;
+        if (request.PreviewProRataChanges is not { Count: > 0 } && request.PreviewPfApplicable is null && request.PreviewPfCappingChange is null && request.PreviewDeductionChanges is not { Count: > 0 }) return saved;
         var preview = new Employee { PersonalJson = saved ?? "{}" };
-        PayrollDataTableStore.SetEmployeeStatutoryCoverage(preview, saved, request.PreviewPfApplicable, request.PreviewDeductionChanges, request.PreviewPfCappingChange);
+        PayrollDataTableStore.SetEmployeeStatutoryCoverage(preview, saved, request.PreviewPfApplicable, request.PreviewDeductionChanges, request.PreviewPfCappingChange, request.PreviewProRataChanges);
         return preview.PersonalJson;
     }
 

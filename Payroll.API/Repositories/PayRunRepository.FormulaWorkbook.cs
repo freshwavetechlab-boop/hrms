@@ -141,7 +141,8 @@ WHERE e.ClientId=@ClientId AND e.Id IN @Ids AND "+EmployeeEmploymentRules.Eligib
         foreach(var part in employee.LocationParts!.Parts)
         {
             RequireExcelNamedOperands(part.NamedInputs);
-            if(part.ComponentScopes.Values.Any(scope=>scope!="SourceFormulaPerPart"))
+            if(part.ComponentScopes.Values.Any(scope=>scope!="SourceFormulaPerPart")
+                || aggregate.Lines.Any(line => line.EmployeeProRata == false))
                 throw new InvalidOperationException($"{employee.EmployeeCode}: monthly-only location components require the online employee calculation; they cannot be repeated on offline part rows.");
             var calculation=new PayrollSimulationResult{ClientId=request.ClientId,EmployeeId=employee.Id,PayPeriod=request.PayPeriod,
                 Mode="Location attendance template",TemplateId=part.SalaryStructureId,Employee=aggregate.Employee,

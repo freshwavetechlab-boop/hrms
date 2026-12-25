@@ -449,6 +449,7 @@ WHERE base.HasCurrentPaymentRow=1 OR it9.EmployeeId IS NOT NULL";
         var personalJson = ToPersonalJson(personal);
         EmployeePfCoverage.Copy(personalJson, ParseRoot(employee.PersonalJson));
         EmployeeStatutorySelections.Copy(personalJson, ParseRoot(employee.PersonalJson));
+        EmployeeProRata.Copy(personalJson, ParseRoot(employee.PersonalJson));
         employee.PersonalJson = personalJson.ToJsonString(JsonOptions);
         employee.PaymentDetails = payment;
         employee.PaymentJson = ToPaymentJson(payment).ToJsonString(JsonOptions);
@@ -466,12 +467,14 @@ WHERE base.HasCurrentPaymentRow=1 OR it9.EmployeeId IS NOT NULL";
     }
 
     internal static void SetEmployeeStatutoryCoverage(Employee employee, string? savedPersonalJson, bool? pfChange,
-        IReadOnlyDictionary<string, bool>? otherChanges = null, EmployeePfCappingChange? capping = null)
+        IReadOnlyDictionary<string, bool>? otherChanges = null, EmployeePfCappingChange? capping = null,
+        IReadOnlyList<EmployeeProRataChange>? proRata = null)
     {
         var root = ParseRoot(employee.PersonalJson);
         var saved = ParseRoot(savedPersonalJson);
         EmployeePfCoverage.Copy(root, saved, pfChange, capping);
         EmployeeStatutorySelections.Copy(root, saved, otherChanges);
+        EmployeeProRata.Copy(root, saved, proRata);
         employee.PersonalJson = root.ToJsonString(JsonOptions);
     }
 

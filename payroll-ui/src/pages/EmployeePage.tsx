@@ -17,6 +17,8 @@ import { salaryRuleExpression, templatePfCapping } from '../utils/salaryTemplate
 import EmployeeMailConversation from '../components/EmployeeMailConversation'
 import DirectoryPasswordDialog from '../components/DirectoryPasswordDialog'
 import EmployeeDetailsDrawer from '../components/EmployeeDetailsDrawer'
+import { EmployeeProRata } from '../components/EmployeeProRata'
+import { employeeProration, withProRataChange } from '../utils/employeeProRata'
 import SalaryProfileDrawer from '../components/SalaryProfileDrawer'
 import AttendancePolicyProfile from '../components/AttendancePolicyProfile'
 import { EmployeeMasterPhoto, ReportingManagerPhoto } from '../components/EmployeeProfilePhoto'
@@ -504,7 +506,7 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
       return
     }
     const pfChange = employee.pfApplicabilityChange
-    const hasStatutoryChanges = !!pfChange || !!employee.pfCappingChange || !!Object.keys(employee.statutoryDeductionChanges ?? {}).length
+    const hasStatutoryChanges = !!employee.proRataChanges?.length || !!pfChange || !!employee.pfCappingChange || !!Object.keys(employee.statutoryDeductionChanges ?? {}).length
     if (hasStatutoryChanges && employee.id && employeeInfotype !== '0008') {
       setSaveError('Open Basic Pay to save statutory deduction selections.')
       return
@@ -1955,8 +1957,8 @@ function EmployeePanel(p: { onProfileSaved: () => void; dirty: boolean; saving: 
       .map(([id, value]) => [id, Number(value.replaceAll(',', '').trim())]))
     return { clientId: p.employee.clientId, employeeId: p.employee.id > 0 ? p.employee.id : undefined, workLocationId: hasHardship && p.employee.workLocationId > 0 ? p.employee.workLocationId : undefined, template: assignedTemplate, components: p.salaryComponents, payPeriod, payrollDays: fallbackPayrollDays, payableDays: payableDaysInput === undefined ? null : Number(payableDaysInput),
       annualCtc: p.employee.annualCtc, skillCategory: p.employee.personalDetails.skillCategory, designation: p.employee.designation, employmentType: p.employee.personalDetails.employmentType, amountOverrides,
-      pfApplicable: p.employee.pfApplicabilityChange?.applicable, pfCappingChange: p.employee.pfCappingChange, deductionChanges: p.employee.statutoryDeductionChanges }
-  }, [currentBasicPay, canPreviewPay, hasHardship, calendarDays, p.employee.id, p.employee.clientId, p.employee.workLocationId, p.employee.annualCtc, p.employee.personalDetails.skillCategory, p.employee.designation, p.employee.personalDetails.employmentType, p.employee.pfApplicabilityChange, p.employee.pfCappingChange, p.employee.statutoryDeductionChanges, assignedTemplate, p.salaryOverrides, p.salaryComponents, payPeriod, fallbackPayrollDays, payableDaysInput])
+      pfApplicable: p.employee.pfApplicabilityChange?.applicable, pfCappingChange: p.employee.pfCappingChange, proRataChanges: p.employee.proRataChanges, deductionChanges: p.employee.statutoryDeductionChanges }
+  }, [currentBasicPay, canPreviewPay, hasHardship, calendarDays, p.employee.id, p.employee.clientId, p.employee.workLocationId, p.employee.annualCtc, p.employee.personalDetails.skillCategory, p.employee.designation, p.employee.personalDetails.employmentType, p.employee.pfApplicabilityChange, p.employee.pfCappingChange, p.employee.proRataChanges, p.employee.statutoryDeductionChanges, assignedTemplate, p.salaryOverrides, p.salaryComponents, payPeriod, fallbackPayrollDays, payableDaysInput])
   useEffect(() => {
     if (!nativeRequest) return
     const controller = new AbortController()
@@ -1996,8 +1998,9 @@ function EmployeePanel(p: { onProfileSaved: () => void; dirty: boolean; saving: 
       excludedIds.add(id)
     if (excludedIds.has(id)) previewAmounts[id] = '0'
   }
+  const employeeProRata = employeeProration(p.employee.personalJson, payPeriod, p.employee.proRataChanges)
   const calculatePay = (days: number) => calculateSalaryDetails(p.employee.annualCtc, p.salaryComponents, assignedTemplate, previewAmounts, {
-    allowPayableAbovePayrollDays: lastPreview?.allowPayableAbovePayrollDays,
+    employeeProRata, allowPayableAbovePayrollDays: lastPreview?.allowPayableAbovePayrollDays,
     payrollDays, payableDays: days, skillCategory: p.employee.personalDetails.skillCategory, designation: p.employee.designation, employmentType: p.employee.personalDetails.employmentType,
     birthdayMonthEligible: policyResult?.inputs.find(input => input.name === 'BIRTHDAY_MONTH_ELIGIBLE')?.value,
     wageRate: policyResult?.lines.find(line => line.inputs?.WAGE_RATE != null)?.inputs.WAGE_RATE,
@@ -2070,8 +2073,9 @@ function EmployeePanel(p: { onProfileSaved: () => void; dirty: boolean; saving: 
       <MonthlySplitSummary lines={policyResult?.monthlySplit} />
       {policyResult?.issues.filter(issue => issue.component === 'Hardship allowance' && issue.severity === 'Warning').map(issue => <Alert key={issue.message} type="warning" showIcon message={issue.message} description={issue.action} />)}
       {previewError && <Alert type="warning" showIcon message={`Net salary preview unavailable. ${previewError}`} />}
+      {assignedTemplate && <small>Pro rata changes apply from {payPeriod} until changed. OFF pays the full monthly earning once when payable days are positive.</small>}
       <div className="employee-salary-table">
-        <div className="employee-salary-row employee-salary-head"><span>Component</span><span>Name</span><span>{hasDailyRates ? 'Monthly / daily rate' : 'Monthly'}</span><span>Annual</span><span>Calculated data<SalaryFieldHelp label="Calculated data" text="Amount for the selected month and payable days, including any applicable PF policy. The template decides which components are pro-rated." example="Rs 31,000 with pro-rata and 21 of 31 payable days gives Rs 21,000." /></span></div>
+        <div className="employee-salary-row employee-salary-head"><span>Component</span><span>Name</span><span>{hasDailyRates ? 'Monthly / daily rate' : 'Monthly'}</span><span>Annual</span><span>Calculated data<SalaryFieldHelp label="Calculated data" text="Amount for the selected month and payable days, including any applicable PF policy. Employee pro rata choices apply from the preview month until changed. Use template restores the default." example="Rs 31,000 with pro-rata and 21 of 31 payable days gives Rs 21,000." /></span></div>
         {p.structureComponents.length ? p.structureComponents.map(component => {
           const id = String(component.id), fullAmount = fullMonthById.get(id)
           const formula = salaryRuleExpression(assignedTemplate?.lines.find(line => String(line.componentId) === id), component)
@@ -2090,6 +2094,9 @@ function EmployeePanel(p: { onProfileSaved: () => void; dirty: boolean; saving: 
             <div className="employee-salary-code"><span className={`salary-badge ${badgeClass(component.category)}`}>{component.category}</span><b title={component.code}>{component.code}</b></div>
             <div><strong title={component.name}>{component.name}</strong>
               {formula && <code className="employee-salary-formula" title={formula}>{formula}</code>}
+              <EmployeeProRata component={component} line={assignedTemplate?.lines.find(line => String(line.componentId) === id)}
+                month={payPeriod} override={employeeProRata[id]} disabled={p.saving}
+                onChange={change => p.setEmployee({ ...p.employee, proRataChanges: withProRataChange(p.employee.proRataChanges, change) })} />
               {deduction && <div title={esicDeduction ? 'Controls both Employee and Employer ESIC' : undefined}>
                 {pfDeduction ? <EmployeePfApplicability personalJson={p.employee.personalJson} change={p.employee.pfApplicabilityChange}
                   disabled={p.saving || !knownOptionalPf} label={`Include ${component.name}`} onChange={pfApplicabilityChange => p.setEmployee({ ...p.employee, pfApplicabilityChange })} />

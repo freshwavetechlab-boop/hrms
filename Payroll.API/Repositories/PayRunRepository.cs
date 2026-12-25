@@ -1370,6 +1370,7 @@ WHERE Id=@Id AND ClientId=@ClientId AND TravelAdvanceId IS NULL AND Status != 'A
         if (!string.IsNullOrWhiteSpace(employee.SalaryStructureId) && structure is null)
             throw new InvalidOperationException($"{employee.EmployeeCode}: assigned salary template is inactive, missing, or belongs to another client.");
         structure ??= activeStructures.FirstOrDefault(MatchesClient);
+        if (structure is not null) structure = EmployeeEarnings(structure, setup.Components, employee.PersonalJson, payPeriod, setup.StatutoryBonusId);
         var assignedIds = structure?.Lines.Select(line => line.ComponentId).ToHashSet(StringComparer.Ordinal);
         var excludedStatutoryIds = ExcludedStatutoryIds(setup.Components.Where(component => assignedIds is not null
             ? assignedIds.Contains(component.Id) : salaryJson.ContainsKey(component.Id) || salaryJson.ContainsKey(component.Code)).ToArray(), employee.PersonalJson);
@@ -1492,7 +1493,7 @@ WHERE Id=@Id AND ClientId=@ClientId AND TravelAdvanceId IS NULL AND Status != 'A
                 if (baseComponent is null || baseLine is null) throw new InvalidOperationException("A published PF policy monthly base was removed or deactivated. Review the policy before payroll.");
                 var baseProRata = NullableBool(baseLine.ProRataOverride) ?? baseComponent.ProRata;
                 var baseFormula = FirstText(baseLine.Formula, baseLine.Value, baseComponent.Formula, baseComponent.Value);
-                if ((!baseProRata && baseComponent.CalculationType != "Daily Rate") || baseFormula.Contains("PAYABLE_DAYS", StringComparison.OrdinalIgnoreCase) || baseFormula.Contains("PRESENT_DAYS", StringComparison.OrdinalIgnoreCase) || baseFormula.Contains("_EARNED", StringComparison.OrdinalIgnoreCase))
+                if ((!baseProRata && baseLine.EmployeeProration is null && baseComponent.CalculationType != "Daily Rate") || baseFormula.Contains("PAYABLE_DAYS", StringComparison.OrdinalIgnoreCase) || baseFormula.Contains("PRESENT_DAYS", StringComparison.OrdinalIgnoreCase) || baseFormula.Contains("_EARNED", StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("A published PF monthly base now uses incompatible proration. Review the policy before payroll.");
                 basePriority = Math.Max(basePriority, baseComponent.Priority);
             }
@@ -1732,7 +1733,7 @@ WHERE Id=@Id AND ClientId=@ClientId AND TravelAdvanceId IS NULL AND Status != 'A
                 || policyEsic && (deferEsicToMonthly || reviewedSourceZeroCodes?.Contains(component.Code) == true);
             var calculationType = forceZero ? "Fixed Amount" : policyEsic ? "Formula" : FirstText(line.CalculationType, component.CalculationType);
             var formula = forceZero ? "0" : policyEsic ? esicRule!.Formula(component) : EffectiveFormula(line, component);
-            var proRata = !forceZero && !policyEsic && !overtimeLine && (NullableBool(line.ProRataOverride) ?? component.ProRata);
+            var proRata = !forceZero && !policyEsic && !overtimeLine && (line.EmployeeProration ?? NullableBool(line.ProRataOverride) ?? component.ProRata);
             // Never pay a full monthly hardship allowance at every site. A formula
             // that already uses attended days or earned wages supplies its own share.
             if (hardship?.SplitByDays == true && !overtimeLine && IsPayableEarningCategory(component.Category)
@@ -1812,8 +1813,21 @@ WHERE Id=@Id AND ClientId=@ClientId AND TravelAdvanceId IS NULL AND Status != 'A
                     presentDays, payableDays, new(values, StringComparer.OrdinalIgnoreCase) { ["HARDSHIP_RATE"] = rate ?? defaultHardshipRate }));
                 hardshipSource = true;
             }
+            // The PF calculator prorates monthly bases internally. Express a full-pay
+            // employee override on the same basis as the combined split-location path.
+            var pfBases = values;
+            if (pfPeriod is not null && IsPfContribution(component) && payableDays > 0 && payableDays != payrollDays)
+            {
+                foreach (var basis in structure.Lines.Where(l => l.EmployeeProration == false))
+                {
+                    var code = components.First(c => c.Id == basis.ComponentId).Code;
+                    if (!values.TryGetValue(code + "_EARNED", out var paid)) continue;
+                    if (ReferenceEquals(pfBases, values)) pfBases = new(values, StringComparer.OrdinalIgnoreCase);
+                    pfBases[code] = paid * payrollDays / payableDays;
+                }
+            }
             var pfSnapshot = !forceZero && storedAmounts is null ? PfPolicyCalculator.Calculate(pfPeriod, structure.Id, component.Id, component.Code,
-                component.StatutoryType, values, payrollDays, payableDays) : null;
+                component.StatutoryType, pfBases, payrollDays, payableDays) : null;
             if (pfSnapshot is not null)
             {
                 monthly = pfSnapshot.Contribution;
@@ -1848,11 +1862,12 @@ WHERE Id=@Id AND ClientId=@ClientId AND TravelAdvanceId IS NULL AND Status != 'A
                 ? projected : monthly;
             values[$"{component.Id}_MONTHLY"] = reference;
             values[$"{component.Code}_MONTHLY"] = reference;
-            var earned = dailyRate is decimal rateValue ? decimal.Round(rateValue * payableDays, grossBasis.Precision) : effectiveComponent.ProRata && payrollDays > 0 ? decimal.Round(monthly * payableDays / payrollDays, grossBasis.Precision) : monthly;
+            var unpaid = line.EmployeeProration == false && payableDays == 0;
+            var earned = unpaid ? 0 : dailyRate is decimal rateValue ? decimal.Round(rateValue * payableDays, grossBasis.Precision) : effectiveComponent.ProRata && payrollDays > 0 ? decimal.Round(monthly * payableDays / payrollDays, grossBasis.Precision) : monthly;
             values[$"{component.Id}_EARNED"] = earned;
             values[$"{component.Code}_EARNED"] = earned;
             rows.Add(new CalculatedPayrollComponent(effectiveComponent, monthly, pfSnapshot, dailyRate,
-                EarnedOverride: grossBasis.Precision > 2 ? earned : null,
+                EarnedOverride: unpaid || grossBasis.Precision > 2 ? earned : null,
                 EsicCovered: policyEsic && !forceZero ? esicRule!.IsCovered(values, payrollDays) : null));
             if (trace is not null) trace.Add(CreateSimulationTrace(effectiveComponent, reviewedPtLine || reviewedSourceZero ? effectiveComponent.Formula : formula, raw, monthly, earned, dailyRate, payableDays, pfSnapshot is not null, !policyEsic && overrides?.ContainsKey(component.Id) == true, traceInputs!) with
             {
@@ -1861,7 +1876,8 @@ WHERE Id=@Id AND ClientId=@ClientId AND TravelAdvanceId IS NULL AND Status != 'A
                     : policyEsic ? SavedEsicPolicySource : hardshipSource ? hardship!.Source : reviewedPtLine ? "Reviewed source-bound period Professional Tax amount" : pfSnapshot is not null ? "Effective-dated PF policy" : overrides?.ContainsKey(component.Id) == true ? "Employee / what-if amount override" : "Component / template default",
                 // Observational trace only: retain the actual input to the earned currency-rounding stage.
                 NamedOperands = namedInputs,
-                UnroundedEarned = dailyRate is decimal tracedRate ? tracedRate * payableDays
+                EmployeeProRata = line.EmployeeProration,
+                UnroundedEarned = unpaid ? 0 : dailyRate is decimal tracedRate ? tracedRate * payableDays
                     : effectiveComponent.ProRata && payrollDays > 0 ? monthly * payableDays / payrollDays : raw
             });
         }
@@ -2133,7 +2149,10 @@ WHERE Id=@Id AND ClientId=@ClientId AND TravelAdvanceId IS NULL AND Status != 'A
     private sealed record PayrollSetupData(List<PayrollComponent> Components, List<SalaryStructureSetup> Structures, ProfessionalTaxSetup ProfessionalTax, string? StatutoryBonusId = null, EsicPolicy? Esic = null, IReadOnlyList<LwfPolicy>? Lwf = null);
     private sealed record PayrollPipelineStep(int Number, string Name);
     private sealed record SalaryStructureSetup(string Id, string ClientId, string AnnualCtc, List<SalaryStructureLine> Lines, bool Active, bool? PfCappingEnabled = null);
-    private sealed record SalaryStructureLine(string ComponentId, string Value, string CalculationType, string Formula, string BaseComponent, string ProRataOverride, string RoundingMode);
+    private sealed record SalaryStructureLine(string ComponentId, string Value, string CalculationType, string Formula, string BaseComponent, string ProRataOverride, string RoundingMode)
+    {
+        public bool? EmployeeProration { get; init; }
+    }
     private sealed record PayrollComponent(string Id, string Code, string Name, string Category, string ComponentRole, string StatutoryType, string CalculationType, string Value, string Formula, string BaseComponent, bool ProRata, bool Active, int Priority, string PayType, bool Taxable = true, string ComponentType = "", bool IsCentrallyConfiguredBonus = false);
     private sealed record ProfessionalTaxSetup(bool Enabled, string DefaultState, string Cycle, List<ProfessionalTaxSlab> Slabs);
     private sealed record ProfessionalTaxSlab(string State, decimal SalaryFrom, decimal? SalaryTo, decimal DeductionAmount, DateTime? EffectiveFrom, DateTime? EffectiveTo, string Gender, bool Active);

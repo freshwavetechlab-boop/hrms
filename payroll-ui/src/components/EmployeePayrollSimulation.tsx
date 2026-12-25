@@ -131,7 +131,7 @@ export default function EmployeePayrollSimulation({ template, components, client
   useEffect(() => {
     if (!clientId) return
     return onEmployeeMasterSaved(clientId, change => {
-      if (change?.pfApplicabilityChanged || change?.salaryTemplateRevisionChanged || change?.attendancePolicyChanged) { setStates({}); setRetry(value => value + 1) }
+      if (change?.pfApplicabilityChanged || change?.earningProrationChanged || change?.salaryTemplateRevisionChanged || change?.attendancePolicyChanged) { setStates({}); setRetry(value => value + 1) }
     })
   }, [clientId])
   useEffect(() => {

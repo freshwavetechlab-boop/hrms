@@ -51,6 +51,25 @@ public sealed class ManagedLocationSalaryCalculationTests
         PayRunRepository.SimulateManagedTemplate(f.Request,f.Rules,f.Locations,policy);
     private static void Complete(PayrollSimulationResult result)=>Assert.True(result.Complete,string.Join(" | ",result.Issues.Select(i=>i.Message)));
 
+    [Fact] public void EmployeePhoneOverridePaysOneMonthlyAmountAcrossTwoSites()
+    {
+        var f = Fixture();
+        f.Request.PayrollDays = 30;
+        f.Request.PresentDays = f.Request.PayableDays = 26;
+        f.Request.LocationInputs = [new(1,13,13),new(2,13,13)];
+        var original = Run(f);
+        Complete(original);
+        Assert.Equal(866.66m, original.Lines.Single(l => l.Code == "PHONE").Earned);
+        var result = PayRunRepository.SimulateManagedTemplate(f.Request, f.Rules, f.Locations,
+            personalJson: """{"earningProRata":{"3":{"2026-10":false}}}""");
+        Complete(result);
+        var phone = result.Lines.Single(l => l.Code == "PHONE");
+        Assert.Equal(1000m, phone.Earned);
+        Assert.All(phone.LocationParts!, part => Assert.Equal("Monthly", part.Scope));
+        Assert.Equal(original.Net + 133.34m, result.Net);
+        Assert.Equal(original.Net, Run(f).Net);
+    }
+
     [Fact] public void OneMainUsesLocationRatesAndMonthlyRecoveryOnceWithNoMutation()
     {
         var f=Fixture();var before=JsonSerializer.Serialize(new{f.Request.Snapshot,f.Rules});var result=Run(f);Complete(result);

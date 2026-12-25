@@ -182,7 +182,7 @@ export function buildPayrollFormulaWorkbook(clientName: string, period: string, 
       else expression = translatePayrollExcelFormula(line.formula, tokens)
       if (expression != null) row[position] = formula(guarded(expression), line.raw)
       row[position + 1] = formula(guarded(`MAX(0,${excelCurrencyRound(line.dailyRate != null ? `${rawCell}*${days}` : rawCell)})`), line.monthly)
-      row[position + 2] = formula(guarded(excelCurrencyRound(line.dailyRate != null ? `${rawCell}*${payable}` : line.proRata ? `${monthly}*${payable}/${days}` : monthly)), line.earned)
+      row[position + 2] = formula(guarded(excelCurrencyRound(line.dailyRate != null ? `${rawCell}*${payable}` : line.proRata ? `${monthly}*${payable}/${days}` : line.employeeProRata === false ? `IF(${payable}>0,${monthly},0)` : monthly)), line.earned)
       if (earning(line)) { monthlyEarnings.push(monthly); earnedEarnings.push(earned); if (line.payType === 'Fixed Pay') fixedEarnings.push(monthly) }
       else if (line.category === 'Deduction') deductions.push(earned)
       else if (line.category === 'Benefit') benefits.push(earned)

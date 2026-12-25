@@ -1,0 +1,13 @@
+.employee-pro-rata, .salary-profile-lines .proration-month {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 5px; color: #495878;
+  margin-top: 5px; font-size: 11px; line-height: 1.5; font-weight: 500;
+}
+.employee-pro-rata > span { color: #63718a; }
+.employee-pro-rata > button:not(.ant-switch) {
+  border: 0; background: transparent; padding: 0; color: #5143b8; cursor: pointer;
+  font: inherit; text-decoration: underline; text-underline-offset: 2px;
+}
+.employee-pro-rata .ant-switch { background: #66768c; }
+.employee-pro-rata .ant-switch.ant-switch-checked { background: #08795f; }
+.salary-profile-lines .proration-month { margin: 0 0 6px; }
+.salary-profile-lines .proration-month input { min-width: 0; max-width: 100%; font: inherit; padding: 4px; border: 1px solid #dce2f2; border-radius: 6px; }

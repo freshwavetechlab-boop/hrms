@@ -128,15 +128,27 @@ public sealed partial class PayRunRepository
             throw new InvalidOperationException("The same location assignment ID has conflicting configuration. Review immutable assignment versions.");
 
         var calculated=new List<LocationPartCalculation>();
+        var employeeRates = new Dictionary<string, bool>();
         var constantMonthlyDependencies = new Dictionary<string, decimal>(StringComparer.Ordinal);
         var monthlyPfBases = new Dictionary<string, decimal>(StringComparer.Ordinal);
-        foreach(var part in period.Parts)
+        foreach(var savedPart in period.Parts)
         {
+            var part = savedPart;
             var effectiveSetup = period.ManagedRules ? ManagedFormulaSetup(setup, part.SalaryStructureId, part.LocationFormulas, employee.PfExcluded) : setup;
             var structure=effectiveSetup.Structures.SingleOrDefault(item=>item.Id==part.SalaryStructureId&&item.Active
                 && (item.ClientId.Split([';',',','|']).Any(value=>value.Split(':')[0].Trim()==employee.ClientId.ToString(CultureInfo.InvariantCulture))
                     || employee.ManagedLocationContext?.SplitByDays == true && employee.UsesExplicitTemplateInputs && IsSharedSalaryTemplate(item)))
                 ??throw new InvalidOperationException("A reviewed location salary template is missing, inactive or belongs to another client.");
+            structure = EmployeeEarnings(structure, effectiveSetup.Components, employee.PersonalJson, period.PayPeriod, setup.StatutoryBonusId);
+            foreach (var line in structure.Lines.Where(l => l.EmployeeProration.HasValue))
+            {
+                employeeRates[line.ComponentId] = line.EmployeeProration!.Value;
+                var scope = line.EmployeeProration == true ? "SourceFormulaPerPart" : "Monthly";
+                if (!part.ComponentScopes.TryGetValue(line.ComponentId, out var original) || original == scope) continue;
+                // Managed parts were built for this calculation. Keep reviewed source allocations immutable.
+                if (employee.ManagedLocationContext is null && ReferenceEquals(part, savedPart)) part = part.WithLocalScopes();
+                part.ComponentScopes[line.ComponentId] = scope;
+            }
             var components=structure.Lines.Select(line=>effectiveSetup.Components.SingleOrDefault(component=>component.Id==line.ComponentId&&component.Active)
                 ??throw new InvalidOperationException("A location salary component is unavailable.")).ToList();
             if(part.SalaryInputs.Keys.Any(id=>!components.Any(component=>component.Id==id&&(NormalizeCalculationType(FirstText(structure.Lines.Single(line=>line.ComponentId==id).CalculationType,component.CalculationType)) is "Fixed Amount" or "Daily Rate"
@@ -399,7 +411,8 @@ public sealed partial class PayRunRepository
                 _=>throw new InvalidOperationException($"{component.Code}: this calculation type needs an explicit reviewed monthly location-allocation rule.")
             });
             var monthlyAmount=Math.Max(0,decimal.Round(raw,grossBasis.Precision));
-            var earned=managedPf is not null?monthlyAmount:component.ProRata?decimal.Round(monthlyAmount*payableDays/payrollDays,grossBasis.Precision):monthlyAmount;
+            var unpaid = payableDays == 0 && employeeRates.TryGetValue(id, out var prorate) && !prorate;
+            var earned=unpaid?0:managedPf is not null?monthlyAmount:component.ProRata?decimal.Round(monthlyAmount*payableDays/payrollDays,grossBasis.Precision):monthlyAmount;
             var parts=entry.Select(item=>new PayrollLocationComponentPart(item.Item.Part.PartKey,item.Item.Part.AssignmentId,item.Item.Part.WorkLocationId,
                 item.Item.Part.SalaryStructureId,item.Item.Part.PayrollDays,item.Item.Part.PresentDays,item.Item.Part.PayableDays,"Monthly",component.Formula,item.Line.Monthly,0) { NamedOperands=item.Item.Part.NamedInputs,
                     LocationOperands=period.ManagedRules?item.Item.Part.LocationOperands:null,LocationRulesRevision=period.ManagedRules?period.LocationRulesRevision:null }).ToArray();
@@ -430,6 +443,7 @@ public sealed partial class PayRunRepository
                 "Actual engine component rounding retained; no second attendance proration.",
                 ReferencesWageRate(line.Component.Formula) && employee.Wages?.Resolve(payableDays, payrollDays) is decimal dailyWage
                     ? new() { [PayrollValueCatalogue.WageRate] = dailyWage } : []) {ComponentId=period.ManagedRules?line.Component.Id:"",CalculationType=period.ManagedRules?line.Component.CalculationType:"",BaseComponent=period.ManagedRules?line.Component.BaseComponent:"",
+                    EmployeeProRata=employeeRates.TryGetValue(line.Component.Id, out var enabled) ? enabled : null,
                     LocationParts=line.LocationParts,NamedOperandParts=line.LocationParts?.Any(part=>part.NamedOperands is not null)==true?line.LocationParts.Where(part=>part.NamedOperands is not null).ToDictionary(part=>part.PartKey,part=>part.NamedOperands!):null,UnroundedEarned=line.LocationParts?.All(part=>part.UnroundedEarned.HasValue)==true ? line.LocationParts.Sum(part=>part.UnroundedEarned!.Value) : null});
         if (employee.MonthlySplit is { } split && !employee.DeferSplitLevies)
             ApplyMonthlySplitLevies(employee, setup, period.PayPeriod, output, split, trace);

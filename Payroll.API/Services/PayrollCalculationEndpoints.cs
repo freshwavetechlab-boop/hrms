@@ -63,7 +63,7 @@ public static class PayrollCalculationEndpoints
                 ClientId = request.ClientId, TemplateId = request.TemplateId, Snapshot = request.Snapshot, PayPeriod = request.PayPeriod,
                 PayrollDays = request.PayrollDays, PresentDays = request.PayableDays, PayableDays = request.PayableDays,
                 AnnualCtc = request.AnnualCtc, AmountOverrides = request.AmountOverrides, WorkLocationId = request.WorkLocationId, SkillCategory = request.SkillCategory, Designation = request.Designation, EmploymentType = request.EmploymentType,
-                PreviewPfApplicable = request.PfApplicable, PreviewPfCappingChange = request.PfCappingChange,
+                PreviewProRataChanges = request.ProRataChanges, PreviewPfApplicable = request.PfApplicable, PreviewPfCappingChange = request.PfCappingChange,
                 PreviewDeductionChanges = request.DeductionChanges, PreviewSingleProfile = request.SingleProfile
             };
             return Results.Ok(request.WorkLocationId.HasValue
@@ -85,6 +85,6 @@ public static class PayrollCalculationEndpoints
     private sealed record BasicPayPreviewRequest(int ClientId, string TemplateId, PayrollReviewSnapshot Snapshot, string PayPeriod,
         int PayrollDays, decimal? PayableDays, decimal AnnualCtc, Dictionary<string, decimal> AmountOverrides,
         int? WorkLocationId = null, int? EmployeeId = null, string? SkillCategory = null,
-        bool? PfApplicable = null, Dictionary<string, bool>? DeductionChanges = null, EmployeePfCappingChange? PfCappingChange = null,
+        List<EmployeeProRataChange>? ProRataChanges = null, bool? PfApplicable = null, Dictionary<string, bool>? DeductionChanges = null, EmployeePfCappingChange? PfCappingChange = null,
         bool SingleProfile = false, string? Designation = null, string? EmploymentType = null);
 }

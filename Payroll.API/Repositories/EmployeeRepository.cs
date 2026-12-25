@@ -96,8 +96,13 @@ WHERE u.IsActive=TRUE
   AND (@ClientId IS NULL OR u.ClientId=@ClientId)
 ORDER BY u.DisplayName,u.Email", new { ClientId = clientId });
     }
-    public async Task<EmployeeSaveResult> SaveAsync(Employee employee, string changedBy = "System", string? infotypeCode = null, string? changeReason = null, bool pfCappingOnly = false, bool deductionOnly = false)
+    public async Task<EmployeeSaveResult> SaveAsync(Employee employee, string changedBy = "System", string? infotypeCode = null, string? changeReason = null, bool pfCappingOnly = false, bool deductionOnly = false, bool proRataOnly = false)
     {
+        var proRata = employee.ProRataChanges;
+        if (proRataOnly && (employee.Id <= 0 || infotypeCode != "0008" || proRata is not { Count: 1 }
+            || employee.PfCappingChange is not null || employee.PfApplicabilityChange is not null || employee.StatutoryDeductionChanges is { Count: > 0 })
+            || proRata is { Count: > 0 } && (pfCappingOnly || deductionOnly))
+            throw new InvalidOperationException("Select one earning in Basic Pay to change employee pro rata.");
         if (deductionOnly && (employee.Id <= 0 || infotypeCode != "0008" || pfCappingOnly || employee.PfCappingChange is not null
             || (employee.PfApplicabilityChange is null
                 ? employee.StatutoryDeductionChanges is not { Count: 1 }
@@ -120,18 +125,26 @@ ORDER BY u.DisplayName,u.Email", new { ClientId = clientId });
         var pfChange = employee.PfApplicabilityChange;
         var capping = employee.PfCappingChange;
         var statutoryChanges = employee.StatutoryDeductionChanges;
-        if ((pfChange is not null && !personalOnly || capping is not null || statutoryChanges is { Count: > 0 }) && employee.Id > 0 && !basicPayOnly)
+        if ((pfChange is not null && !personalOnly || capping is not null || proRata is { Count: > 0 } || statutoryChanges is { Count: > 0 }) && employee.Id > 0 && !basicPayOnly)
             throw new InvalidOperationException("Save statutory deduction selections from the employee's Basic Pay tab.");
         if (statutoryChanges is not null && (statutoryChanges.Count > 100 || statutoryChanges.Keys.Any(id => id != "PT" && (!long.TryParse(id, out var number) || number <= 0))))
             throw new InvalidOperationException("Submit valid salary component IDs for statutory deduction selections.");
-        if (basicPayOnly && (pfChange?.Applicable is not null || capping is not null || statutoryChanges is { Count: > 0 }))
+        if (proRata is { Count: > 0 })
+        {
+            EmployeeProRata.Validate(proRata);
+            var ids = proRata.Select(item => long.Parse(item.ComponentId)).Distinct().ToArray();
+            var count = await db.ExecuteScalarAsync<int>(
+                "SELECT COUNT(*) FROM salarycomponents WHERE Id IN @ids AND Active=1 AND Category='Earning'", new { ids }, tx);
+            if (count != ids.Length) throw new InvalidOperationException("Select active earnings for employee pro rata.");
+        }
+        if (basicPayOnly && (proRata is { Count: > 0 } || pfChange?.Applicable is not null || capping is not null || statutoryChanges is { Count: > 0 }))
         {
             var savedJson = await db.QuerySingleAsync<string>("SELECT CAST(PersonalJson AS CHAR) FROM employees WHERE Id=@Id AND ClientId=@ClientId", employee, tx);
             var coverage = new Employee { Id = employee.Id, ClientId = employee.ClientId, PersonalJson = savedJson };
-            PayrollDataTableStore.SetEmployeeStatutoryCoverage(coverage, savedJson, pfChange?.Applicable, statutoryChanges, capping);
+            PayrollDataTableStore.SetEmployeeStatutoryCoverage(coverage, savedJson, pfChange?.Applicable, statutoryChanges, capping, proRata);
             await db.ExecuteAsync("UPDATE employees SET PersonalJson=@PersonalJson WHERE Id=@Id AND ClientId=@ClientId", coverage, tx);
             // A drawer toggle must never repost the directory's CTC, salary inputs or other employee data.
-            if (pfCappingOnly || deductionOnly)
+            if (pfCappingOnly || deductionOnly || proRataOnly)
             {
                 var result = await ReadSavedEmployeeCodeAsync(db, tx, employee.Id, employee.ClientId);
                 await tx.CommitAsync();
@@ -179,7 +192,7 @@ ORDER BY u.DisplayName,u.Email", new { ClientId = clientId });
             // PF coverage is server-owned, including through ordinary profile saves and imports.
             var change = wasNew || personalOnly ? employee.PfApplicabilityChange?.Applicable : null;
             PayrollDataTableStore.SetEmployeeStatutoryCoverage(employee, before?.PersonalJson, change,
-                wasNew ? employee.StatutoryDeductionChanges : null, wasNew ? employee.PfCappingChange : null);
+                wasNew ? employee.StatutoryDeductionChanges : null, wasNew ? employee.PfCappingChange : null, wasNew ? employee.ProRataChanges : null);
         }
         await ValidateSalaryTemplateAssignmentAsync(db, employee, before, tx);
         if (!wasNew && employee.IsActive && await db.ExecuteScalarAsync<bool>("SELECT COALESCE(" + EmployeeEmploymentRules.LatestAction("e", "@Today") + ", 'Rehire') IN ('Resign','Retire','Terminate') FROM employees e WHERE e.Id=@Id AND e.ClientId=@ClientId", new { employee.Id, employee.ClientId, Today = EmployeeEmploymentRules.Today }, tx))

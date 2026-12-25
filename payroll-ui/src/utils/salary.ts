@@ -1,10 +1,11 @@
+import { supportsProRata } from './salaryTemplateInput'
 import { employeeSkillValues, usesWageRate } from './employeeSkillFormula'
 import type { Component, Structure } from '../types/payroll'
 import { evaluatePayrollFormula, roundPayroll } from './payrollFormula'
 
 export const money = (value: number | undefined) => `Rs ${Math.round(value || 0).toLocaleString('en-IN')}`
 export const percent = (value: number | undefined) => value === undefined || value === null ? '-' : `${value > 0 ? '+' : ''}${value}%`
-export type SalaryCalculationContext = { skillCategory?: string; wageRate?: number | null; designation?: string; employmentType?: string; payrollDays?: number; payableDays?: number; presentDays?: number; allowPayableAbovePayrollDays?: boolean; birthdayMonthEligible?: number | null }
+export type SalaryCalculationContext = { employeeProRata?: Record<string, boolean>; skillCategory?: string; wageRate?: number | null; designation?: string; employmentType?: string; payrollDays?: number; payableDays?: number; presentDays?: number; allowPayableAbovePayrollDays?: boolean; birthdayMonthEligible?: number | null }
 export type SalaryCalculationRow = { line: Structure['lines'][number]; component: Component; monthly: number; annual: number; earned?: number; source?: string; calculationType?: string; proRata?: boolean; error?: string; dailyRate?: number; units?: number; categoryBased?: boolean; birthdayBased?: boolean }
 export type SalaryTotals = { gross: number; deductions: number; net: number; employerCost: number }
 
@@ -186,8 +187,9 @@ function salaryAtGross(ctc: number, components: Component[], salaryStructure: St
     monthly = Math.max(0, roundPayroll(monthly, precision))
     } catch (exception) { error = exception instanceof Error ? exception.message : 'Invalid salary calculation.'; monthly = Number.NaN }
     const proRataText = (line.proRataOverride || '').toLowerCase()
-    const proRata = calcType === 'Daily Rate' ? false : proRataText === 'true' || proRataText === 'yes' ? true : proRataText === 'false' || proRataText === 'no' ? false : component.proRata
-    const earned = error ? Number.NaN : dailyRate !== undefined ? roundPayroll(dailyRate * payableDays, precision) : proRata ? roundPayroll(monthly * payableDays / payrollDays, precision) : monthly
+    const employeeChoice = context.employeeProRata && supportsProRata(component, line) ? context.employeeProRata[component.id] : undefined
+    const proRata = employeeChoice ?? (calcType === 'Daily Rate' ? false : proRataText === 'true' || proRataText === 'yes' ? true : proRataText === 'false' || proRataText === 'no' ? false : component.proRata)
+    const earned = error ? Number.NaN : employeeChoice === false && payableDays === 0 ? 0 : dailyRate !== undefined ? roundPayroll(dailyRate * payableDays, precision) : proRata ? roundPayroll(monthly * payableDays / payrollDays, precision) : monthly
     values[component.id] = String(monthly)
     earnedValues[component.id] = String(earned)
     const operands = calcType === 'Formula' ? (source.toUpperCase().match(/\b[A-Z_][A-Z0-9_]*\b/g) ?? [])

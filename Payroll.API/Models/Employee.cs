@@ -3,6 +3,7 @@ namespace Payroll.API.Models;
 public sealed record SetEmployeeActiveStatusRequest(int ClientId, bool? IsActive);
 public sealed record EmployeePfApplicabilityChange(bool? Applicable);
 // Missing change preserves the saved choice. A null value restores template inheritance.
+public sealed record EmployeeProRataChange(string ComponentId, string FromMonth, bool? Enabled);
 public sealed record EmployeePfCappingChange(bool? Enabled);
 public sealed record SalaryProfileRequest(int ClientId, long? Id, DateTime EffectiveFrom, DateTime? EffectiveTo,
     string SalaryStructureId, decimal AnnualCtc, Dictionary<string, decimal> Inputs, string? ChangeReason);
@@ -52,6 +53,7 @@ public class Employee
     public string PersonalJson { get; set; } = "{}";
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public EmployeePfApplicabilityChange? PfApplicabilityChange { get; set; }
+    public List<EmployeeProRataChange>? ProRataChanges { get; set; }
     public EmployeePfCappingChange? PfCappingChange { get; set; }
     public Dictionary<string, bool>? StatutoryDeductionChanges { get; set; }
     public string PaymentJson { get; set; } = "{}";

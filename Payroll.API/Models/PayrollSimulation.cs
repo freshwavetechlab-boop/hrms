@@ -14,6 +14,7 @@ public sealed class PayrollSimulationRequest
     internal string? DateOfBirth { get; set; }
     internal DateTime? TaxPaymentDate { get; set; }
     internal bool? PreviewPfApplicable { get; set; }
+    internal List<EmployeeProRataChange>? PreviewProRataChanges { get; set; }
     internal EmployeePfCappingChange? PreviewPfCappingChange { get; set; }
     internal bool PreviewSingleProfile { get; set; }
     internal Dictionary<string, bool>? PreviewDeductionChanges { get; set; }
@@ -75,6 +76,8 @@ public sealed record PayrollSimulationLine(string Code, string Name, string Cate
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<PayrollLocationComponentPart>? LocationParts { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? EmployeeProRata { get; init; }
     public decimal? UnroundedEarned { get; init; }
     public string ComponentId { get; init; } = "";
     public string CalculationType { get; init; } = "";
