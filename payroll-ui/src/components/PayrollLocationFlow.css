@@ -215,3 +215,29 @@
   }
   .payroll-location-flow .roster-actions { flex-wrap: wrap; }
 }
+
+.payroll-adjustment-toolbar, .payroll-adjustment-summary, .payroll-adjustment-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 20px;
+}
+.payroll-adjustment-toolbar { padding: 10px 14px; }
+.payroll-adjustment-toolbar > label, .payroll-adjustment-toolbar > div { display: grid; gap: 4px; }
+.payroll-adjustment-toolbar > div { min-width: 90px; }
+.payroll-adjustment-attendance { color: var(--text-muted, #54627a); }
+.payroll-adjustment-message { margin-inline-start: auto; }
+.payroll-adjustment-drawer .payroll-adjustment-editor {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.payroll-adjustment-editor .wide { grid-column: 1 / -1; }
+.payroll-adjustment-editor label, .payroll-adjustment-reason { display: grid; gap: 5px; min-width: 0; }
+.payroll-adjustment-editor .ant-select { width: 100%; }
+.payroll-adjustment-summary { padding: 12px 0; }
+.payroll-adjustment-footer { justify-content: flex-end; }
+@media (max-width: 520px) {
+  .payroll-adjustment-drawer .payroll-adjustment-editor { grid-template-columns: minmax(0, 1fr); }
+}
+.payroll-adjustment-workspace { display: grid; gap: 12px; min-width: 0; }

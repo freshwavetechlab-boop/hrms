@@ -769,7 +769,7 @@ AND (@Status='' OR a.Status=@Status)") + " ORDER BY a.UpdatedAt DESC,a.Id DESC",
         await using var tx = await db.BeginTransactionAsync();
         var advance = await db.QueryFirstOrDefaultAsync<EssTravelAdvance>("SELECT * FROM ess_travel_advances WHERE Id=@Id FOR UPDATE", new { Id = id }, tx);
         if (advance is null) return (null, "Travel advance was not found.");
-        var openPaid = Math.Max(advance.PaidAmount - advance.SettledAmount, 0);
+        var openPaid = Math.Max(advance.PaidAmount - advance.SettledAmount - advance.RecoverableAmount, 0);
         var settled = Math.Min(request.SettledAmount, openPaid);
         if (settled <= 0) return (null, "No paid advance amount is available for settlement.");
         await SettleTravelAdvanceLockedAsync(db, tx, advance, settled, "Manual settlement", request.Remarks, userId);
@@ -777,18 +777,58 @@ AND (@Status='' OR a.Status=@Status)") + " ORDER BY a.UpdatedAt DESC,a.Id DESC",
         return (await GetTravelAdvanceAsync(id), null);
     }
 
-    public async Task<(EssTravelAdvance? Advance, string? Error)> MarkTravelAdvanceRecoverableAsync(long id, RecoverTravelAdvanceRequest request, int userId)
+    public async Task<(EssTravelAdvance? Advance, string? Error)> QueueTravelAdvanceRecoveryAsync(
+        long id, RecoverTravelAdvanceRequest request, int userId, int? clientId)
     {
-        await using var db = Connection(); await db.OpenAsync(); await EnsureTravelTablesAsync(db);
+        if (request.RecoverableAmount <= 0 || decimal.Round(request.RecoverableAmount, 2) != request.RecoverableAmount)
+            return (null, "Enter a positive recovery amount with up to two decimal places.");
+        await using var db = Connection();
+        await db.OpenAsync();
+        await EnsureTravelTablesAsync(db);
         await using var tx = await db.BeginTransactionAsync();
-        var advance = await db.QueryFirstOrDefaultAsync<EssTravelAdvance>("SELECT * FROM ess_travel_advances WHERE Id=@Id FOR UPDATE", new { Id = id }, tx);
-        if (advance is null) return (null, "Travel advance was not found.");
-        var openPaid = Math.Max(advance.PaidAmount - advance.SettledAmount - advance.RecoverableAmount, 0);
-        var recoverable = request.RecoverableAmount > 0 ? Math.Min(request.RecoverableAmount, openPaid) : openPaid;
-        if (recoverable <= 0) return (null, "No unsettled paid advance amount is available for recovery.");
-        var nextRecoverable = advance.RecoverableAmount + recoverable;
-        await db.ExecuteAsync("UPDATE ess_travel_advances SET RecoverableAmount=@RecoverableAmount,Status='Recoverable',Remarks=@Remarks,UpdatedAt=CURRENT_TIMESTAMP WHERE Id=@Id", new { Id = id, RecoverableAmount = nextRecoverable, Remarks = CleanText(request.Remarks, "") }, tx);
-        await AuditTravelAdvanceAsync(db, tx, id, "Marked Recoverable", recoverable, request.Remarks, userId);
+        var advance = await db.QuerySingleOrDefaultAsync<EssTravelAdvance>(
+            "SELECT * FROM ess_travel_advances WHERE Id=@Id AND (@ClientId IS NULL OR ClientId=@ClientId) FOR UPDATE",
+            new { Id = id, ClientId = clientId }, tx);
+        if (advance is null || advance.Status is "Cancelled" or "Settled" or "Recovered")
+            return (null, "No paid travel advance is available for recovery.");
+
+        var component = await db.QuerySingleOrDefaultAsync<PayrollAdjustment>(@"SELECT Code AS ComponentCode, Name AS ComponentName
+FROM salarycomponents WHERE Id=@Id AND Active=TRUE AND Category='Deduction' AND (StatutoryType IS NULL OR StatutoryType IN ('','None'))",
+            new { Id = request.ComponentId }, tx);
+        if (component is null) return (null, "Select an active non-statutory deduction salary component.");
+
+        var componentId = request.ComponentId <= int.MaxValue ? (int)request.ComponentId : 0;
+        var existing = await db.QueryFirstOrDefaultAsync<PayrollAdjustment>(@"SELECT * FROM payrolladjustments
+WHERE ClientId=@ClientId AND PayPeriod=@PayPeriod AND TravelAdvanceId=@Id AND Status<>'Cancelled'
+ORDER BY Id LIMIT 1 FOR UPDATE", new { advance.ClientId, request.PayPeriod, Id = id }, tx);
+        if (existing is not null)
+        {
+            if (existing.Amount != request.RecoverableAmount || !existing.ComponentCode.Equals(component.ComponentCode, StringComparison.OrdinalIgnoreCase))
+                return (null, "A recovery already exists for this advance and payroll month. Review it in Payroll Adjustments.");
+            await tx.CommitAsync();
+            return (await GetTravelAdvanceAsync(id), null);
+        }
+
+        var openPaid = advance.PaidAmount - advance.SettledAmount - advance.RecoverableAmount;
+        if (request.RecoverableAmount > openPaid) return (null, "Recovery exceeds the open advance balance.");
+        var savedRun = await db.ExecuteScalarAsync<int>(@"SELECT EXISTS (
+SELECT 1 FROM payruns r JOIN payrunemployees e ON e.PayRunId=r.Id
+WHERE r.ClientId=@ClientId AND r.PayPeriod=@PayPeriod AND r.RunType='Regular' AND r.Status<>'Failed'
+  AND e.EmployeeId=@EmployeeId AND e.IsSkipped=FALSE)", new { advance.ClientId, request.PayPeriod, advance.EmployeeId }, tx);
+        if (savedRun != 0) return (null, "This employee already has a regular payroll run for that month. Select an open month.");
+
+        var saved = await PayRunRepository.SaveAdjustmentAsync(db, tx, new PayrollAdjustment
+        {
+            ClientId = advance.ClientId, EmployeeId = advance.EmployeeId, PayPeriod = request.PayPeriod,
+            ComponentId = componentId, ComponentCode = component.ComponentCode, ComponentName = component.ComponentName,
+            AdjustmentType = "Deduction", Amount = request.RecoverableAmount, ReasonCode = "Travel Advance Recovery",
+            TravelAdvanceId = id, Notes = CleanText(request.Remarks, ""), Taxable = false
+        });
+        if (saved is null) return (null, "The employee is outside this payroll period.");
+        await db.ExecuteAsync("UPDATE ess_travel_advances SET RecoverableAmount=RecoverableAmount+@Amount,Status='Recoverable',Remarks=@Remarks WHERE Id=@Id",
+            new { Id = id, saved.Amount, Remarks = saved.Notes }, tx);
+        await AuditTravelAdvanceAsync(db, tx, id, "Payroll Recovery Queued", saved.Amount,
+            $"Payroll adjustment #{saved.Id} for {saved.PayPeriod}", userId);
         await tx.CommitAsync();
         return (await GetTravelAdvanceAsync(id), null);
     }
@@ -1330,7 +1370,7 @@ WHERE r.Status='Approved' AND r.AdvanceRequired=TRUE AND r.AdvanceAmount>0
 ON DUPLICATE KEY UPDATE TravelRequestId=VALUES(TravelRequestId)");
     }
 
-    private static Task AuditTravelAdvanceAsync(MySqlConnection db, System.Data.IDbTransaction tx, long id, string action, decimal amount, string comment, int? userId) =>
+    internal static Task AuditTravelAdvanceAsync(MySqlConnection db, System.Data.IDbTransaction tx, long id, string action, decimal amount, string comment, int? userId) =>
         db.ExecuteAsync("INSERT INTO ess_travel_advance_audit (AdvanceId,Action,Amount,Comment,CreatedBy) VALUES (@Id,@Action,@Amount,@Comment,@UserId)", new { Id = id, Action = action, Amount = amount, Comment = CleanText(comment, ""), UserId = userId }, tx);
 
     private static async Task EnsureColumnAsync(MySqlConnection connection, string table, string column, string definition)

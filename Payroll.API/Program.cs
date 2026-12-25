@@ -3327,7 +3327,10 @@ app.MapPost("/api/travel-advances/{id:long}/settle", async (EssMssRepository rep
 app.MapPost("/api/travel-advances/{id:long}/recover", async (EssMssRepository repository, long id, RecoverTravelAdvanceRequest request, HttpContext context) =>
 {
     if (!HasPermission(context, "payroll.payments")) return Results.StatusCode(403);
-    var(result,error)=await repository.MarkTravelAdvanceRecoverableAsync(id,request,CurrentUser(context).Id);
+    if (!IsAdjustmentPeriod(request.PayPeriod))
+        return Results.BadRequest(new { error = "Select a payroll month." });
+    var user = CurrentUser(context);
+    var(result,error)=await repository.QueueTravelAdvanceRecoveryAsync(id,request,user.Id,user.ClientId);
     return result is null ? Results.BadRequest(new{error}) : Results.Ok(result);
 });
 
@@ -5098,8 +5101,15 @@ app.MapPost("/api/dropdowns", async (OrganizationRepository repository, Dropdown
         return Results.BadRequest(new { error = "Dropdown type and value are required." });
     item.Type = item.Type.Trim();
     item.Value = item.Value.Trim();
+    if (item.Type.Equals("Adjustment Reason", StringComparison.OrdinalIgnoreCase))
+    {
+        item.Type = "Adjustment Reason";
+        if (item.ClientId <= 0 || item.Value.Length > 80)
+            return Results.BadRequest(new { error = "Select a client and enter an adjustment reason of up to 80 characters." });
+        if (!CanAccessClient(context, item.ClientId)) return Results.StatusCode(403);
+    }
     var id = await repository.SaveDropdownMasterAsync(item);
-    return Results.Ok(new { id });
+    return id == 0 ? Results.BadRequest(new { error = "Adjustment reasons must stay in their original client and master type." }) : Results.Ok(new { id });
 })
 .WithName("SaveDropdownMaster")
 .WithOpenApi();
@@ -5113,7 +5123,7 @@ app.MapPost("/api/dropdowns/import-jobs", async (OrganizationRepository reposito
 {
     if (!HasPermission(context, "settings.manage")) return Results.StatusCode(StatusCodes.Status403Forbidden);
     if (file is null || file.Length == 0) return Results.BadRequest(new { error = "Select a dropdown import file." });
-    return Results.Accepted("/api/dropdowns/import-jobs", await repository.StartDropdownImportJobAsync(file));
+    return Results.Accepted("/api/dropdowns/import-jobs", await repository.StartDropdownImportJobAsync(file, CurrentUser(context).ClientId));
 })
 .DisableAntiforgery()
 .WithName("StartDropdownImportJob")
@@ -5858,11 +5868,25 @@ app.MapPost("/api/payroll-adjustments", async (PayRunRepository repository, Payr
     if (!CanAccessClient(context, adjustment.ClientId)) return Results.StatusCode(StatusCodes.Status403Forbidden);
     if (adjustment.ClientId == 0 || adjustment.EmployeeId == 0 || adjustment.Amount <= 0 || !System.Text.RegularExpressions.Regex.IsMatch(adjustment.PayPeriod ?? "", @"^\d{4}-(0[1-9]|1[0-2])$"))
         return Results.BadRequest(new { error = "Client, employee, pay period and positive amount are required." });
+    adjustment.TravelAdvanceId = null;
     var saved = await repository.SaveAdjustmentAsync(adjustment);
     return saved is null ? Results.BadRequest(new { error = "Adjustment could not be saved or has already been applied." }) : Results.Ok(saved);
 })
 .WithName("SavePayrollAdjustment")
 .WithOpenApi();
+
+app.MapPost("/api/payroll-adjustments/bulk", async (PayRunRepository repository, BulkPayrollAdjustmentRequest request, HttpContext context) =>
+{
+    if (!HasPermission(context, "payroll.run") || !CanAccessClient(context, request.ClientId))
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+    if (request.ClientId <= 0 || request.EmployeeIds is not { Length: > 0 and <= 500 }
+        || request.EmployeeIds.Any(id => id <= 0) || request.Adjustment is not { Id: 0, Amount: > 0 } adjustment
+        || decimal.Round(adjustment.Amount, 2) != adjustment.Amount || !IsAdjustmentPeriod(adjustment.PayPeriod)
+        || string.IsNullOrWhiteSpace(adjustment.ComponentName) || adjustment.ReasonCode is not { Length: > 0 and <= 80 })
+        return Results.BadRequest(new { error = "Select employees, a salary component, a reason, and a positive amount for a valid payroll month." });
+    var saved = await repository.SaveBulkAdjustmentsAsync(request);
+    return saved is null ? Results.BadRequest(new { error = "At least one employee is outside the selected client or payroll month. No adjustments were saved." }) : Results.Ok(saved);
+}).WithName("SaveBulkPayrollAdjustments");
 
 app.MapDelete("/api/payroll-adjustments/{id:int}", async (PayRunRepository repository, int id, HttpContext context) =>
 {
@@ -5870,7 +5894,7 @@ app.MapDelete("/api/payroll-adjustments/{id:int}", async (PayRunRepository repos
         return Results.StatusCode(StatusCodes.Status403Forbidden);
     var clientId = await repository.GetAdjustmentClientIdAsync(id);
     if (!clientId.HasValue || !CanAccessClient(context, clientId.Value)) return Results.StatusCode(StatusCodes.Status403Forbidden);
-    return await repository.CancelAdjustmentAsync(id) ? Results.NoContent() : Results.BadRequest(new { error = "Applied adjustments cannot be cancelled." });
+    return await repository.CancelAdjustmentAsync(id, CurrentUser(context).Id) ? Results.NoContent() : Results.BadRequest(new { error = "Applied adjustments cannot be cancelled." });
 })
 .WithName("CancelPayrollAdjustment")
 .WithOpenApi();
@@ -6185,6 +6209,9 @@ static bool IsSuperAdmin(HttpContext context)
     var user = CurrentUser(context);
     return user.ClientId is null && user.Roles.Contains("super_admin", StringComparer.OrdinalIgnoreCase);
 }
+
+static bool IsAdjustmentPeriod(string? value) =>
+    System.Text.RegularExpressions.Regex.IsMatch(value ?? "", @"^[0-9]{4}-(0[1-9]|1[0-2])$");
 
 static bool CanAccessClient(HttpContext context, int clientId)
 {

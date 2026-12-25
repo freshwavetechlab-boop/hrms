@@ -210,6 +210,8 @@ public sealed record UpdatePlannedPaymentDateRequest(
 
 public sealed record UpdatePlannedPaymentDateResult(DateOnly? PlannedPaymentDate);
 
+public sealed record BulkPayrollAdjustmentRequest(int ClientId, int[] EmployeeIds, PayrollAdjustment Adjustment);
+
 public class PayrollAdjustment
 {
     public int Id { get; set; }
@@ -225,6 +227,7 @@ public class PayrollAdjustment
     public string PayPeriod { get; set; } = string.Empty;
     public string PayRunType { get; set; } = "Regular";
     public string ReasonCode { get; set; } = string.Empty;
+    public long? TravelAdvanceId { get; set; }
     public string Notes { get; set; } = string.Empty;
     public bool Taxable { get; set; }
     public string Status { get; set; } = "Approved";

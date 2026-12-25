@@ -90,6 +90,7 @@ CREATE TABLE IF NOT EXISTS payrolladjustments (
     PayPeriod VARCHAR(7) NOT NULL,
     PayRunType VARCHAR(30) NOT NULL DEFAULT 'Regular',
     ReasonCode VARCHAR(80) NOT NULL DEFAULT '',
+    TravelAdvanceId BIGINT NULL,
     Notes VARCHAR(500) NOT NULL DEFAULT '',
     Taxable BOOLEAN NOT NULL DEFAULT TRUE,
     Status VARCHAR(30) NOT NULL DEFAULT 'Approved',
@@ -172,6 +173,7 @@ CREATE TABLE IF NOT EXISTS payroll_reconciliation_results (
     INDEX IX_PayrollRecon_Run_Status (PayRunId, Status)
 );" );
         await EnsureForeignKeyAsync(connection, "payrunemployees", "FK_PayRunEmployees_PayRuns", "FOREIGN KEY (PayRunId) REFERENCES payruns(Id) ON DELETE CASCADE");
+        await EnsureColumnAsync(connection, "payrolladjustments", "TravelAdvanceId", "BIGINT NULL");
         await EnsureForeignKeyAsync(connection, "payrolladjustments", "FK_PayrollAdjustments_Employees", "FOREIGN KEY (EmployeeId) REFERENCES employees(Id)");
         await EnsureForeignKeyAsync(connection, "payrolladjustments", "FK_PayrollAdjustments_PayRuns", "FOREIGN KEY (PayRunId) REFERENCES payruns(Id) ON DELETE SET NULL");
         await EnsureColumnAsync(connection, "payrunemployees", "PaymentDate", "DATE NULL");
@@ -800,7 +802,39 @@ ORDER BY a.PayPeriod DESC, a.CreatedAt DESC;", new { ClientId = clientId, PayPer
     {
         await using var connection = CreateConnection();
         await connection.OpenAsync();
-        var employee = await connection.QueryFirstOrDefaultAsync<Employee>("SELECT e.* FROM employees e WHERE e.Id=@Id AND e.ClientId=@ClientId AND " + EmployeeEmploymentRules.EligibleInMonth("e", "@PayPeriod"), new { Id = adjustment.EmployeeId, adjustment.ClientId, adjustment.PayPeriod });
+        await using var transaction = await connection.BeginTransactionAsync();
+        var saved = await SaveAdjustmentAsync(connection, transaction, adjustment);
+        if (saved is not null) await transaction.CommitAsync();
+        return saved;
+    }
+
+    public async Task<IReadOnlyList<PayrollAdjustment>?> SaveBulkAdjustmentsAsync(BulkPayrollAdjustmentRequest request)
+    {
+        await using var connection = CreateConnection();
+        await connection.OpenAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
+        var saved = new List<PayrollAdjustment>();
+        foreach (var employeeId in request.EmployeeIds.Distinct().Order())
+        {
+            var template = request.Adjustment;
+            var adjustment = new PayrollAdjustment
+            {
+                ClientId = request.ClientId, EmployeeId = employeeId, PayPeriod = template.PayPeriod,
+                ComponentId = template.ComponentId, ComponentCode = template.ComponentCode, ComponentName = template.ComponentName,
+                AdjustmentType = template.AdjustmentType, PayRunType = template.PayRunType, Amount = template.Amount,
+                ReasonCode = template.ReasonCode, Notes = template.Notes, Taxable = template.Taxable
+            };
+            if (await SaveAdjustmentAsync(connection, transaction, adjustment) is null) return null;
+            saved.Add(adjustment);
+        }
+        await transaction.CommitAsync();
+        return saved;
+    }
+
+    internal static async Task<PayrollAdjustment?> SaveAdjustmentAsync(
+        MySqlConnection connection, MySqlTransaction transaction, PayrollAdjustment adjustment)
+    {
+        var employee = await connection.QueryFirstOrDefaultAsync<Employee>("SELECT e.* FROM employees e WHERE e.Id=@Id AND e.ClientId=@ClientId AND " + EmployeeEmploymentRules.EligibleInMonth("e", "@PayPeriod"), new { Id = adjustment.EmployeeId, adjustment.ClientId, adjustment.PayPeriod }, transaction);
         if (employee is null || adjustment.Amount <= 0 || string.IsNullOrWhiteSpace(adjustment.PayPeriod)) return null;
         adjustment.EmployeeName = $"{employee.FirstName} {employee.LastName}".Trim();
         adjustment.EmployeeCode = employee.EmployeeCode;
@@ -810,26 +844,52 @@ ORDER BY a.PayPeriod DESC, a.CreatedAt DESC;", new { ClientId = clientId, PayPer
         if (adjustment.Id == 0)
         {
             var id = (int)await connection.ExecuteScalarAsync<long>(@"
-INSERT INTO payrolladjustments (ClientId, EmployeeId, EmployeeName, EmployeeCode, ComponentId, ComponentCode, ComponentName, AdjustmentType, Amount, PayPeriod, PayRunType, ReasonCode, Notes, Taxable, Status)
-VALUES (@ClientId, @EmployeeId, @EmployeeName, @EmployeeCode, @ComponentId, @ComponentCode, @ComponentName, @AdjustmentType, @Amount, @PayPeriod, @PayRunType, @ReasonCode, @Notes, @Taxable, @Status);
-SELECT LAST_INSERT_ID();", adjustment);
+INSERT INTO payrolladjustments (ClientId, EmployeeId, EmployeeName, EmployeeCode, ComponentId, ComponentCode, ComponentName, AdjustmentType, Amount, PayPeriod, PayRunType, ReasonCode, TravelAdvanceId, Notes, Taxable, Status)
+VALUES (@ClientId, @EmployeeId, @EmployeeName, @EmployeeCode, @ComponentId, @ComponentCode, @ComponentName, @AdjustmentType, @Amount, @PayPeriod, @PayRunType, @ReasonCode, @TravelAdvanceId, @Notes, @Taxable, @Status);
+SELECT LAST_INSERT_ID();", adjustment, transaction);
             adjustment.Id = id;
         }
         else
         {
             var rows = await connection.ExecuteAsync(@"
 UPDATE payrolladjustments SET ClientId=@ClientId, EmployeeId=@EmployeeId, EmployeeName=@EmployeeName, EmployeeCode=@EmployeeCode, ComponentId=@ComponentId, ComponentCode=@ComponentCode, ComponentName=@ComponentName, AdjustmentType=@AdjustmentType, Amount=@Amount, PayPeriod=@PayPeriod, PayRunType=@PayRunType, ReasonCode=@ReasonCode, Notes=@Notes, Taxable=@Taxable, Status=@Status
-WHERE Id=@Id AND Status != 'Applied';", adjustment);
+WHERE Id=@Id AND ClientId=@ClientId AND TravelAdvanceId IS NULL AND Status != 'Applied';", adjustment, transaction);
             if (rows == 0) return null;
         }
         return adjustment;
     }
 
-    public async Task<bool> CancelAdjustmentAsync(int id)
+    public async Task<bool> CancelAdjustmentAsync(int id, int? userId = null)
     {
         await using var connection = CreateConnection();
         await connection.OpenAsync();
-        return await connection.ExecuteAsync("UPDATE payrolladjustments SET Status = 'Cancelled' WHERE Id = @Id AND Status != 'Applied'", new { Id = id }) == 1;
+        await using var transaction = await connection.BeginTransactionAsync();
+        var source = await connection.ExecuteScalarAsync<long?>(
+            "SELECT TravelAdvanceId FROM payrolladjustments WHERE Id=@Id", new { Id = id }, transaction);
+        var advance = source.HasValue
+            ? await connection.QuerySingleOrDefaultAsync<EssTravelAdvance>(
+                "SELECT * FROM ess_travel_advances WHERE Id=@Id FOR UPDATE", new { Id = source.Value }, transaction)
+            : null;
+        if (source.HasValue && advance is null) return false;
+        var row = await connection.QuerySingleOrDefaultAsync<PayrollAdjustment>(
+            "SELECT * FROM payrolladjustments WHERE Id=@Id FOR UPDATE", new { Id = id }, transaction);
+        if (row is null || row.Status == "Applied" || row.PayRunId.HasValue) return false;
+        if (row.Status == "Cancelled") return true;
+        await connection.ExecuteAsync("UPDATE payrolladjustments SET Status='Cancelled' WHERE Id=@Id", new { Id = id }, transaction);
+        if (advance is not null)
+        {
+            var remaining = advance.RecoverableAmount - row.Amount;
+            if (remaining < 0) return false;
+            var status = remaining > 0 ? "Recoverable" : advance.SettledAmount > 0 ? "Partially Settled"
+                : advance.PaidAmount < advance.ApprovedAmount ? "Partially Paid" : "Paid";
+            await connection.ExecuteAsync(
+                "UPDATE ess_travel_advances SET RecoverableAmount=@Remaining,Status=@Status WHERE Id=@Id",
+                new { advance.Id, Remaining = remaining, Status = status }, transaction);
+            await EssMssRepository.AuditTravelAdvanceAsync(connection, transaction, advance.Id, "Payroll Recovery Cancelled",
+                row.Amount, $"Payroll adjustment #{id}", userId);
+        }
+        await transaction.CommitAsync();
+        return true;
     }
 
     public async Task<PayRun?> SubmitForApprovalAsync(int id)

@@ -979,6 +979,13 @@ ORDER BY Type, ClientId DESC, Value;", new { ClientId = clientId });
         await using var connection = CreateConnection();
         await connection.OpenAsync();
         await PrepareDatabaseAsync(connection);
+        if (item.Id > 0)
+        {
+            var existing = await connection.QuerySingleOrDefaultAsync<DropdownMaster>(
+                "SELECT ClientId,Type FROM dropdownmasters WHERE Id=@Id", item);
+            if ((existing?.Type == "Adjustment Reason" || item.Type == "Adjustment Reason")
+                && (existing is null || existing.ClientId != item.ClientId || existing.Type != item.Type)) return 0;
+        }
         if (item.Id == 0)
             return (int)await connection.ExecuteScalarAsync<long>("INSERT INTO dropdownmasters (ClientId, Type, Value, ConfigJson, IsActive) VALUES (@ClientId, @Type, @Value, NULLIF(@ConfigJson, ''), @IsActive); SELECT LAST_INSERT_ID();", item);
         await connection.ExecuteAsync("UPDATE dropdownmasters SET ClientId=@ClientId, Type=@Type, Value=@Value, ConfigJson=NULLIF(@ConfigJson, ''), IsActive=@IsActive WHERE Id=@Id", item);
@@ -1000,7 +1007,7 @@ ORDER BY Type, ClientId DESC, Value;", new { ClientId = clientId });
         reference.AddRange(clients.Select(client => new[] { client.Id.ToString(), client.Name, client.Code, "" }));
         reference.Add([]);
         reference.Add(new[] { "Sheet", "Required Columns", "Example Row", "Notes" });
-        reference.AddRange(DropdownImportTypes.Select(type => new[] { type, string.Join(", ", DropdownSheetHeaders(type)), string.Join(" | ", DropdownSheetExample(type, firstClientId)), type == "Employee Grade" ? "Client Id must match Clients sheet." : type == "City" ? "State must be filled." : "Value is the dropdown text." }));
+        reference.AddRange(DropdownImportTypes.Select(type => new[] { type, string.Join(", ", DropdownSheetHeaders(type)), string.Join(" | ", DropdownSheetExample(type, firstClientId)), type is "Employee Grade" or "Adjustment Reason" ? "Client Id must match Clients sheet." : type == "City" ? "State must be filled." : "Value is the dropdown text." }));
         reference.Add([]);
         reference.Add(new[] { "Work Week Examples", "", "", "" });
         reference.Add(new[] { "Pattern", "Working Days", "Off Saturdays", "Result" });
@@ -1015,7 +1022,7 @@ ORDER BY Type, ClientId DESC, Value;", new { ClientId = clientId });
         return BuildXlsx(sheets.ToArray());
     }
 
-    public async Task<ClientImportJobStatus> StartDropdownImportJobAsync(IFormFile file)
+    public async Task<ClientImportJobStatus> StartDropdownImportJobAsync(IFormFile file, int? scopedClientId)
     {
         var rows = await ParseDropdownImportFileAsync(file);
         var totalRows = Math.Max(0, rows.Skip(1).Count(row => row.Any(value => !string.IsNullOrWhiteSpace(value))));
@@ -1026,7 +1033,7 @@ ORDER BY Type, ClientId DESC, Value;", new { ClientId = clientId });
             SetImportJob(DropdownImportJobs, job.JobId, current => current with { State = "Processing" });
             try
             {
-                var result = await ImportDropdownRowsAsync(rows, (completed, inserted, updated) => SetImportJob(DropdownImportJobs, job.JobId, current => current with { CompletedRows = completed, Inserted = inserted, Updated = updated }));
+                var result = await ImportDropdownRowsAsync(rows, scopedClientId, (completed, inserted, updated) => SetImportJob(DropdownImportJobs, job.JobId, current => current with { CompletedRows = completed, Inserted = inserted, Updated = updated }));
                 SetImportJob(DropdownImportJobs, job.JobId, current => current with { State = result.Errors.Count > 0 ? "Failed" : "Completed", TotalRows = result.TotalRows, CompletedRows = result.TotalRows, Inserted = result.Inserted, Updated = result.Updated, Errors = result.Errors });
             }
             catch (Exception ex)
@@ -1039,7 +1046,7 @@ ORDER BY Type, ClientId DESC, Value;", new { ClientId = clientId });
 
     public ClientImportJobStatus? GetDropdownImportJob(Guid jobId) => DropdownImportJobs.TryGetValue(jobId, out var job) ? job : null;
 
-    private async Task<ClientImportResult> ImportDropdownRowsAsync(List<List<string>> rows, Action<int, int, int>? progress = null)
+    private async Task<ClientImportResult> ImportDropdownRowsAsync(List<List<string>> rows, int? scopedClientId, Action<int, int, int> progress)
     {
         await using var connection = CreateConnection();
         await connection.OpenAsync();
@@ -1080,22 +1087,24 @@ ORDER BY Type, ClientId DESC, Value;", new { ClientId = clientId });
                 var clientId = int.TryParse(V("Client Id"), out var parsedClientId) ? parsedClientId : 0;
                 var normalizedType = NormalizeDropdownImportType(type);
                 var actualType = normalizedType == "City" ? state.Trim() == "" ? "" : $"City:{state.Trim()}" : normalizedType;
-                var actualClientId = normalizedType == "Employee Grade" ? clientId : 0;
+                var actualClientId = normalizedType is "Employee Grade" or "Adjustment Reason" ? clientId : 0;
                 var isActive = ParseImportFlag(activeText, true);
 
                 if (string.IsNullOrWhiteSpace(normalizedType)) rowErrors.Add($"Row {rowNumber}: Master Type is required.");
                 else if (!DropdownImportTypes.Contains(normalizedType)) rowErrors.Add($"Row {rowNumber}: Master Type \"{type}\" is invalid.");
                 if (string.IsNullOrWhiteSpace(value)) rowErrors.Add($"Row {rowNumber}: Value is required.");
                 if (normalizedType == "City" && string.IsNullOrWhiteSpace(state)) rowErrors.Add($"Row {rowNumber}: State is required for City.");
-                if (normalizedType == "Employee Grade")
+                if (normalizedType is "Employee Grade" or "Adjustment Reason")
                 {
-                    if (clientId <= 0) rowErrors.Add($"Row {rowNumber}: Client Id is required for Employee Grade.");
+                    if (clientId <= 0) rowErrors.Add($"Row {rowNumber}: Client Id is required for {normalizedType}.");
                     else if (!clients.Contains(clientId)) rowErrors.Add($"Row {rowNumber}: Client Id {clientId} was not found.");
                 }
+                if (normalizedType == "Adjustment Reason" && scopedClientId.HasValue && scopedClientId.Value != clientId)
+                    rowErrors.Add($"Row {rowNumber}: The adjustment reason must belong to your client.");
                 if (!IsImportFlag(activeText)) rowErrors.Add($"Row {rowNumber}: Active must be TRUE/FALSE.");
                 ValidateDropdownConfigJson(configJson, normalizedType, rowNumber, rowErrors);
                 ValidateLength(normalizedType == "City" ? actualType : normalizedType, "Master Type", 100, rowNumber, rowErrors);
-                ValidateLength(value, "Value", 200, rowNumber, rowErrors);
+                ValidateLength(value, "Value", normalizedType == "Adjustment Reason" ? 80 : 200, rowNumber, rowErrors);
                 if (!seen.Add($"{actualClientId}:{actualType}:{value}")) rowErrors.Add($"Row {rowNumber}: {type} \"{value}\" is repeated in the file.");
 
                 if (rowErrors.Count > 0)
@@ -1633,14 +1642,15 @@ ORDER BY Type, ClientId DESC, Value;", new { ClientId = clientId });
     private static bool ParseClientActive(string value) =>
         string.IsNullOrWhiteSpace(value) || !new[] { "false", "no", "inactive", "0" }.Contains(value.Trim(), StringComparer.OrdinalIgnoreCase);
 
-    private static readonly string[] DropdownImportTypes = ["Department", "Designation", "Work Week", "Employment Type", "Employee Grade", "Cost Center", "Location Tag", "State", "City", "Travel Type", "Travel Location", "Travel Class"];
+    private static readonly string[] DropdownImportTypes = ["Department", "Designation", "Work Week", "Employment Type", "Employee Grade", "Cost Center", "Location Tag", "State", "City", "Travel Type", "Travel Location", "Travel Class", "Adjustment Reason"];
     private static string[] DropdownSheetHeaders(string type) =>
-        type == "Employee Grade" ? ["Client Id", "Value", "Active"] :
+        type is "Employee Grade" or "Adjustment Reason" ? ["Client Id", "Value", "Active"] :
         type == "City" ? ["State", "Value", "Active"] :
         type == "Work Week" ? ["Value", "Active", "Working Days", "Off Saturdays"] :
         ["Value", "Active"];
     private static string[] DropdownSheetExample(string type, string clientId) =>
         type == "Employee Grade" ? [clientId, "G1", "TRUE"] :
+        type == "Adjustment Reason" ? [clientId, "Diwali Advance Recovery", "TRUE"] :
         type == "City" ? ["Delhi", "New Delhi", "TRUE"] :
         type == "Work Week" ? ["Second & Fourth Saturday + Sunday off", "TRUE", "Mon, Tue, Wed, Thu, Fri, Sat", "2nd, 4th"] :
         [type == "State" ? "Delhi" : type == "Department" ? "Finance" : type == "Designation" ? "Manager" : type == "Employment Type" ? "Full Time" : type == "Cost Center" ? "CC-001" : type == "Travel Type" ? "Client Visit" : type == "Travel Location" ? "New Delhi" : type == "Travel Class" ? "Economy" : "Head Office", "TRUE"];
@@ -1895,7 +1905,7 @@ ORDER BY Type, ClientId DESC, Value;", new { ClientId = clientId });
                 combined.Add(new List<string> {
                     type,
                     V(row, "Value"),
-                    type == "Employee Grade" ? V(row, "Client Id") : "",
+                    type is "Employee Grade" or "Adjustment Reason" ? V(row, "Client Id") : "",
                     type == "City" ? V(row, "State") : "",
                     V(row, "Active"),
                     configJson

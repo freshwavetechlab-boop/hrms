@@ -104,5 +104,7 @@ export const getPayrollAdjustments = (query: { clientId?: number; payPeriod?: st
   if (query.status) params.set('status', query.status)
   return getJson<PayrollAdjustment[]>(`/api/payroll-adjustments${params.size ? `?${params}` : ''}`, [])
 }
+export const saveBulkPayrollAdjustments = (employeeIds: number[], adjustment: PayrollAdjustment) =>
+  postJson<unknown, PayrollAdjustment[]>("/api/payroll-adjustments/bulk", { clientId: adjustment.clientId, employeeIds, adjustment: payrollAdjustmentPayload(adjustment) }, [])
 export const savePayrollAdjustment = (body: PayrollAdjustment) => postJson<PayrollAdjustment, PayrollAdjustment | null>('/api/payroll-adjustments', payrollAdjustmentPayload(body), null)
 export const cancelPayrollAdjustment = (id: number) => deleteJson(`/api/payroll-adjustments/${id}`, null)
