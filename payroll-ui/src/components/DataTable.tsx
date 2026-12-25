@@ -42,6 +42,7 @@ type DataTableProps<T> = {
   actions?: (row: T) => ReactNode
   getRowId?: (row: T, index: number) => string | number
   rowClassName?: (row: T) => string
+  onRowClick?: (row: T) => void
   emptyText?: string
   title?: string
   rowLabel?: string
@@ -300,6 +301,10 @@ export default function DataTable<T extends object>(props: DataTableProps<T>) {
         return String(props.getRowId ? props.getRowId(row, rowIndex) : (row as Record<string, unknown>).id ?? rowIndex)
       }}
       rowClassName={row => rowClassName?.(row) ?? ''}
+      onRow={props.onRowClick ? row => ({ onClick: event => {
+        if ((event.target as Element).closest('a, button, input, select, textarea, [role="button"]') || window.getSelection()?.toString()) return
+        props.onRowClick?.(row)
+      } }) : undefined}
       locale={{ emptyText }}
       pagination={props.fillHeight ? { ...pagination, position: [] } : pagination}
       rowSelection={props.rowSelection ? { preserveSelectedRowKeys: true, ...props.rowSelection, selectedRowKeys: props.rowSelection.selectedRowKeys?.map(String) } : undefined}

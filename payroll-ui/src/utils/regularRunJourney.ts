@@ -233,7 +233,7 @@ export function buildRegularRunJourney(input: RegularRunJourneyInput): RegularRu
 
   if (blockers.length) return { status: 'blocked', steps, title: 'Payroll needs attention', subtitle: `${blockers.length} blocker${blockers.length === 1 ? '' : 's'} to review`, blockers }
   if (isApproved) return { status: 'approved', steps, title: run!.status === 'Approved' ? 'Payroll approved' : `Payroll ${run!.status.toLowerCase()}`, subtitle: `${run!.employeeCount} employees · ${run!.payPeriod} · Run #${run!.id}`, blockers }
-  if (isRunning) return { status: 'running', steps, title: run!.status === 'Queued' ? 'Payroll queued' : 'Calculating payroll', subtitle: 'The saved run refreshes automatically. Calculation progress is indeterminate.', blockers }
+  if (isRunning) return { status: 'running', steps, title: run!.status === 'Queued' ? 'Payroll queued' : 'Calculating payroll', subtitle: `Run #${run!.id} · ${run!.employeeCount} employees · Updates automatically`, blockers }
   if (run?.status === 'Pending Approval') return { status: 'approval', steps, title: 'Waiting for approval', subtitle: 'Payroll is locked. An authorized approver can review and approve.', blockers }
   if (run?.status === 'Draft') return { status: 'review', steps, title: 'Payroll ready for review', subtitle: 'Review employee amounts, then lock this payroll for approval.', blockers }
   if (run?.status === 'AwaitingProcessing') return { status: 'ready', steps, title: 'Draft ready to process', subtitle: 'Review the saved employee selection before calculating this run.', blockers }

@@ -25,6 +25,7 @@ type Props = {
   subtitle: string
   status: 'loading' | 'ready' | 'running' | 'blocked' | 'review' | 'approval' | 'approved'
   statusLabel?: string
+  runPhase?: keyof typeof runPhases
   preparation?: boolean
   steps: JourneyStep[]
   resumeAt?: { runId: number; stepId: string }
@@ -62,7 +63,9 @@ function StepIcon({ state, index }: { state: JourneyStep['state']; index: number
   return <span>{index + 1}</span>
 }
 
-export default function RegularRunJourney({ title, subtitle, status, statusLabel, preparation = false, steps, resumeAt, action, notice, savedActions, savedNotice, employeeSelection, monthlyProgress, metrics, children }: Props) {
+const runPhases = { submit: 'Submit request', queue: 'Queue payroll', calculate: 'Calculate pay', review: 'Load review' }
+
+export default function RegularRunJourney({ title, subtitle, status, statusLabel, runPhase, preparation = false, steps, resumeAt, action, notice, savedActions, savedNotice, employeeSelection, monthlyProgress, metrics, children }: Props) {
   const resumeStep = useRef<HTMLDetailsElement>(null)
   const { runId, stepId } = resumeAt ?? {}
   useEffect(() => {
@@ -71,6 +74,8 @@ export default function RegularRunJourney({ title, subtitle, status, statusLabel
   const completed = steps.filter(step => step.state === 'done' || hasCompletedWarning(step)).length
   const percentage = steps.length ? Math.round(completed / steps.length * 100) : 0
   const running = status === 'running'
+  const phases = Object.entries(runPhases)
+  const phaseIndex = Object.keys(runPhases).indexOf(runPhase ?? 'submit')
   const blockedAt = steps.find(step => step.state === 'blocked')
   const Icon = status === 'loading' ? LoadingOutlined : status === 'running' ? PauseCircleOutlined
     : status === 'approved' ? SafetyCertificateOutlined : status === 'blocked' ? ExclamationOutlined : status === 'approval' ? ClockCircleOutlined : PlayCircleOutlined
@@ -100,13 +105,18 @@ export default function RegularRunJourney({ title, subtitle, status, statusLabel
           {(running || (!preparation && steps.length > 0)) && <section className="regular-workflow-strip" aria-label="Payroll workflow">
             <div className="regular-journey-progress-copy" role="status">
               <strong>{running ? statusLabel || statusLabels.running : 'Payroll workflow'}</strong>
-              {running ? <span>{preparation ? 'Sending request…' : 'Refreshing automatically'}</span> : <>
+              {running ? <span>Step <b>{phaseIndex + 1} of {phases.length}</b> · {phaseIndex} complete</span> : <>
                 {blockedAt && <span className="regular-workflow-blocked">Blocked · {blockedAt.title}</span>}
                 <span>{completed} of {steps.length} checks complete <b>· {percentage}%</b></span>
               </>}
             </div>
             {running
-              ? <div className="regular-workflow-running" role="progressbar" aria-label={statusLabel || statusLabels.running} />
+              ? <ol className="regular-workflow-running" aria-label="Payroll calculation steps">
+                  {phases.map(([key, label], index) => <li key={key} className={index < phaseIndex ? 'is-done' : undefined}
+                    aria-current={index === phaseIndex ? 'step' : undefined}>
+                    <span>{index < phaseIndex ? <CheckOutlined aria-label="Complete" /> : index + 1}</span>{label}
+                  </li>)}
+                </ol>
               : <div className="regular-journey-progress" role="progressbar" aria-label="Payroll checks"
                 aria-valuemin={0} aria-valuemax={steps.length} aria-valuenow={completed} aria-valuetext={`${completed} of ${steps.length} checks complete`}>
                 {steps.map(step => <span key={step.id} className={`regular-journey-segment is-${hasCompletedWarning(step) ? 'done' : step.state}`} title={`${step.title}: ${stepLabel(step)}`} />)}

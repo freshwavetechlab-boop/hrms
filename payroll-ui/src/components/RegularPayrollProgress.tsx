@@ -2,7 +2,7 @@ import { useMemo, useState, type ReactNode } from 'react'
 import { DownloadOutlined, EyeOutlined, FileExcelOutlined, RightOutlined } from '@ant-design/icons'
 import { useToast } from './ToastProvider'
 import type { Employee, PayRun } from '../types/payroll'
-import { calculatedPayrollProgress, progressEmployeeName as displayName, type ProgressEmployee, type ProgressStatus, type RegularPayrollProgress as Progress } from '../utils/regularPayrollProgress'
+import { calculatedPayrollProgress, monthlyProgressWithRun, progressEmployeeName as displayName, type ProgressEmployee, type ProgressStatus, type RegularPayrollProgress as Progress } from '../utils/regularPayrollProgress'
 import { downloadXlsx } from '../utils/xlsx'
 import PayrollProgressPreview, { type ProgressAttendanceEditor, type ProgressWorkbook } from './PayrollProgressPreview'
 import './RegularPayrollProgress.css'
@@ -22,7 +22,7 @@ const registerLabel = 'Full payroll register and month-to-month comparison'
 const formatCount = (n: number) => n.toLocaleString('en-IN')
 const shareLabel = (share: number) => share > 0 && share < 0.1 ? '<0.1%' : share < 100 && share > 99.9 ? '>99.9%' : `${Number(share.toFixed(1))}%`
 
-export default function RegularPayrollProgress({ progress: roster, savedRun, periodLabel, scopeLabel, locationFiltered, loading, unavailable, includedIds, refreshing, getWorkbook, onOpenRegister, children, previewKey, onPreview, onOpenAttendance, renderAttendanceEditor, onAttendanceEditorClose, employeeCtcLink }: {
+export default function RegularPayrollProgress({ progress: roster, savedRun, periodLabel, scopeLabel, locationFiltered, loading, unavailable, includedIds, refreshing, getWorkbook, onOpenRegister, children, previewKey, onPreview, onOpenAttendance, onOpenEmployees, renderAttendanceEditor, onAttendanceEditorClose, employeeCtcLink }: {
   progress: Progress | null; savedRun?: PayRun; periodLabel: string; scopeLabel: string; loading: boolean; unavailable: boolean
   locationFiltered: boolean
   includedIds: readonly number[]; refreshing: boolean
@@ -32,27 +32,29 @@ export default function RegularPayrollProgress({ progress: roster, savedRun, per
   previewKey?: ProgressStatus
   onPreview: (key?: ProgressStatus) => void
   onOpenAttendance: (employeeIds: number[]) => void
+  onOpenEmployees?: (employeeIds: number[], upload?: boolean) => void
   renderAttendanceEditor?: (employeeIds: number[], ...args: Parameters<ProgressAttendanceEditor>) => ReactNode
   onAttendanceEditorClose: () => void
   employeeCtcLink?: (employee: Employee) => string
 }) {
   const notify = useToast()
-  // The parent keys this component by scope and run. A saved run can span several locations.
-  const [showRoster, setShowRoster] = useState(locationFiltered)
+  // Keep the monthly card mounted across status changes. Only an explicit switch narrows it to one run.
+  const [fullRunId, setFullRunId] = useState<number>()
   const openStatus = statuses.find(item => item.key === previewKey)
   const saved = useMemo(() => savedRun && calculatedPayrollProgress(savedRun), [savedRun])
-  const run = showRoster ? undefined : savedRun
-  const progress = run ? saved : roster
+  const run = fullRunId === savedRun?.id ? savedRun : undefined
+  const monthly = useMemo(() => roster && saved ? monthlyProgressWithRun(roster, saved) : roster, [roster, saved])
+  const progress = run ? saved : monthly
   const scope = run ? `Run #${run.id}` : scopeLabel
   const busy = !run && refreshing
   const pendingIds = progress?.attendancePending.map(employee => employee.id) ?? []
-  const ctcByCode = new Map(!run ? roster?.otherPending.filter(employee => !(employee.annualCtc > 0))
-    .map(employee => [employee.employeeCode, employee] as const) : undefined)
+  const reviewRows = !run && !busy && previewKey === 'otherPending' ? roster?.otherPending ?? [] : []
+  const reviewIds = reviewRows.map(row => row.id)
   const header = <div className="regular-progress-heading">
     <h3>Monthly progress</h3>
     {children}
     {run && <span className="regular-progress-scope">{scope}</span>}
-    {savedRun && <button type="button" className="regular-progress-switch" onClick={() => { onPreview(); setShowRoster(!showRoster) }}>
+    {savedRun && <button type="button" className="regular-progress-switch" onClick={() => { onPreview(); setFullRunId(run ? undefined : savedRun.id) }}>
       {run ? 'View monthly roster' : `View full run #${savedRun.id}`} <RightOutlined aria-hidden />
     </button>}
   </div>
@@ -69,6 +71,12 @@ export default function RegularPayrollProgress({ progress: roster, savedRun, per
     if (busy) return 'Payroll is refreshing. Please wait.'
     if (!progress[item.key].length) return 'There are no employees in this status.'
     try {
+      // Preserve the detailed salary export when every calculated row belongs to this one run.
+      if (item.key === 'completed' && !run && savedRun && saved && !locationFiltered && saved.total === monthly?.completed.length) {
+        const calculated = new Set(monthly.completed.map(row => row.id))
+        if (saved.completed.every(row => calculated.has(row.employeeId)))
+          return getWorkbook({ ...item, rows: saved.completed, runId: savedRun.id })
+      }
       return item.key === 'attendancePending'
         ? getWorkbook({ key: item.key, rows: progress.attendancePending })
         : getWorkbook({ ...item, rows: progress[item.key], runId: run?.id })
@@ -159,11 +167,21 @@ export default function RegularPayrollProgress({ progress: roster, savedRun, per
 
     {openStatus && <PayrollProgressPreview status={openStatus.label} period={periodLabel} scope={scope} locationPicker={run ? undefined : children}
       onOpenAttendance={openStatus.key === 'attendancePending' && !busy && pendingIds.length ? () => onOpenAttendance(pendingIds) : undefined}
+      onOpenEmployees={reviewIds.length && onOpenEmployees ? () => onOpenEmployees(reviewIds) : undefined}
+      onUploadEmployees={reviewIds.length && employeeCtcLink && onOpenEmployees ? () => onOpenEmployees(reviewIds, true) : undefined}
       attendanceEditor={openStatus.key === 'attendancePending' && renderAttendanceEditor && pendingIds.length
-        ? (...args) => renderAttendanceEditor(pendingIds, ...args) : undefined}
-      ctcLink={openStatus.key === 'otherPending' && employeeCtcLink ? code => {
-        const employee = ctcByCode.get(code)
-        return employee && employeeCtcLink(employee)
+        ? (mode, onState, employeeId) => renderAttendanceEditor(employeeId ? [employeeId] : pendingIds, mode, onState) : undefined}
+      rowAction={reviewRows.length ? rowIndex => {
+        const employee = reviewRows[rowIndex]
+        if (!employee) return
+        if (!(employee.annualCtc > 0)) return employeeCtcLink ? { label: 'Edit CTC', href: employeeCtcLink(employee) } : undefined
+        return { label: 'Attendance', open: () => onOpenAttendance([employee.id]) }
+      } : openStatus.key === 'attendancePending' && !busy ? (_, code, employeeId) => {
+        const matches = roster?.attendancePending.filter(row => employeeId ? row.id === employeeId : row.employeeCode === code)
+        if (matches?.length !== 1) return
+        const id = matches[0].id
+        return renderAttendanceEditor && employeeId ? { label: 'Edit', employeeId: id }
+          : { label: 'Attendance', open: () => onOpenAttendance([id]) }
       } : undefined}
       workbook={workbookFor(openStatus)} onDownload={download} onClose={refresh => {
         onPreview()

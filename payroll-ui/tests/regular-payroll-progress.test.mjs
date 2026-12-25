@@ -14,6 +14,25 @@ const attendance = (employeeId, month = period) => ({ employeeId, month })
 const context = rows => ({ clientId: 7, month: period, rows })
 const ids = employees => employees.map(employee => employee.id)
 
+test('saving a partial run keeps Needs review and previously calculated employees in the monthly total', () => {
+  const employees = Array.from({ length: 413 }, (_, i) => employee(i + 1, i >= 407 ? { annualCtc: 0 } : {}))
+  const roster = regularPayrollProgress(employees, employees.map(e => attendance(e.id)),
+    context(employees.map(e => part(e.id, e.id === 1 ? { savedPayRunId: 12 } : {}))), ids(employees), period)
+  const saved = exports.calculatedPayrollProgress({ employeeCount: 407,
+    employees: employees.slice(0, 407).map(e => ({ employeeId: e.id })) })
+  const result = exports.monthlyProgressWithRun(roster, saved)
+  assert.equal(result.total, 413)
+  assert.equal(result.completed.length, 407)
+  assert.deepEqual(ids(result.otherPending), [408, 409, 410, 411, 412, 413])
+  assert.equal(result.ready.length, 0)
+  assert.equal(exports.monthlyProgressWithRun(result, saved), result)
+  const location = regularPayrollProgress(employees.slice(-7), [], context([part(407), part(408)]), [], period)
+  const scoped = exports.monthlyProgressWithRun(location, saved)
+  assert.equal(scoped.total, 2)
+  assert.deepEqual(ids(scoped.completed), [407])
+  assert.deepEqual(ids(scoped.otherPending), [408])
+})
+
 test('monthly payroll counts each active employee once across location parts and classifies pending work', () => {
   const employees = [employee(1), employee(2), employee(3), employee(4, { annualCtc: 0 }), employee(5), employee(6),
     employee(6), employee(7, { isActive: false }), employee(8, { clientId: 9 }), employee(9)]

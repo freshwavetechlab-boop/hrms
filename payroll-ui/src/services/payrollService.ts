@@ -67,12 +67,13 @@ export const getPayrollEmployeeMonthlyGross = (clientId: number, signal: AbortSi
   getJsonResult<Record<number, number>>(`/api/payroll/employee-options/monthly-gross?clientId=${clientId}`, {}, { signal, loader: false, toast: false })
 export const getPayRuns = () => getJson<PayRun[]>('/api/pay-runs', [])
 export const getPayRun = (id: number, options?: ApiOptions) => getJson<PayRun | null>(`/api/pay-runs/${id}`, null, options)
-export const getPayRunDiagnostics = (id: number) => getJson<PayRunDiagnostics | null>(`/api/pay-runs/${id}/diagnostics`, null)
+export const getPayRunDiagnostics = (id: number, options?: ApiOptions) => getJson<PayRunDiagnostics | null>(`/api/pay-runs/${id}/diagnostics`, null, options)
 export type PayrollBonusOption = { id: number; name: string }
 export const getPayrollBonusOptions = (clientId: number) => getJson<PayrollBonusOption[]>(`/api/payroll/bonus-options?clientId=${clientId}`, [], { loader: false, toast: false })
 export const createPayRun = async (body: { clientId: number; payPeriod: string; payDate: string; totalWorkingDays: number; runType?: string; runName?: string; reason?: string; attendanceGroupId?: number; attendanceGroupIds?: number[]; attendancePolicyBatchId?: string; attendanceGroupName?: string; excludedEmployeeIds?: number[]; includedEmployeeIds?: number[]; adjustmentIds?: number[]; bonusComponentId?: number }) => {
   let existingPayRunId: number | undefined
   const result = await postJson<typeof body, PayRun | null>('/api/pay-runs', body, null, {
+    ...(body.runType === 'Regular' && { loader: false }),
     timeoutMs: 180000,
     handleConflict: body.runType !== 'Regular' ? undefined : payload => {
       const conflict = payload as { existingPayRunId?: number; status?: string } | null

@@ -18,7 +18,8 @@ export function AttendanceBulkWorkbookModal({ clientName, month, ...actions }: W
     hint="Enter Present or Payable days. Leave both blank to skip a row. Extra payable days count directly when the employee’s policy allows them. Otherwise they convert to OT hours." />
 }
 
-export function BulkWorkbookModal({ title, defaultIncludeExisting, hint, accept = '.xlsx,.csv', onClose, onDownload, onUpload, onMap }: WorkbookActions & {
+export function BulkWorkbookModal({ title, defaultIncludeExisting, hint, accept = '.xlsx,.csv', onClose, onDownload, onUpload, onMap, updatesOnly }: WorkbookActions & {
+  updatesOnly?: boolean
   title: string
   defaultIncludeExisting: boolean
   hint: string
@@ -46,7 +47,7 @@ export function BulkWorkbookModal({ title, defaultIncludeExisting, hint, accept 
   return <Modal open title={title} footer={null} width={560}
     onCancel={onClose} closable={!busy} maskClosable={!busy} keyboard={!busy}>
     <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-      {onMap ? <Space wrap>{download}{include}</Space> : include}
+      {onMap ? <Space wrap>{download}{include}</Space> : !updatesOnly && include}
       <Space wrap>{!onMap && download}{upload}
         {onMap && <Button type="link" disabled={!!busy} onClick={onMap}>Map a different spreadsheet</Button>}
       </Space>

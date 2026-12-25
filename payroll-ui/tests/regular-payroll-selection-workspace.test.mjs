@@ -19,7 +19,7 @@ const text = node => Array.isArray(node) ? node.map(text).join(' ') : typeof nod
 
 // Actual PayRunsPanel hooks and command construction; API services are synthetic
 // transports and no application, payroll worker or database is started.
-function mount({ runs = [], adjustments = [], bonusOptions = [], reconciliationResults = [], searchParams = '', auth = { user: { id: 9, clientId: null, isActive: true, roles: ['super_admin'], permissions: ['payroll.run', 'security.manage'] } }, extraPolicy = false, missingAttendance = [], missingAttendanceByPeriod = {}, attendanceOverrides = {}, employeeOverrides = {}, locationIssues = {}, savedPayrollByEmployee = {}, workspaceResult, attendanceResult, defaultOnly = false, defaultReadError = '', actionResult, registerResult } = {}) {
+function mount({ runs = [], adjustments = [], bonusOptions = [], reconciliationResults = [], searchParams = '', auth = { user: { id: 9, clientId: null, isActive: true, roles: ['super_admin'], permissions: ['payroll.run', 'security.manage'] } }, extraPolicy = false, missingAttendance = [], missingAttendanceByPeriod = {}, attendanceOverrides = {}, employeeOverrides = {}, locationIssues = {}, savedPayrollByEmployee = {}, workspaceResult, attendanceResult, defaultOnly = false, defaultReadError = '', actionResult, registerResult, deleteResult } = {}) {
   const slots = [], effects = [], detailRequests = [], creates = [], retries = [], forbiddenWrites = [], locationReads = [], confirmations = []
   const navigations = []
   const employees = [employee(1), employee(2), employee(3, 8, 30), ...(extraPolicy ? [employee(4, 7, 20)] : [])]
@@ -52,7 +52,7 @@ function mount({ runs = [], adjustments = [], bonusOptions = [], reconciliationR
     getPayRunDiagnostics: async id => ({ payRunId: id, stepLogs: [], validationIssues: [], exceptions: [], calculationTraces: [], reconciliationResults }),
     createPayRun: body => { const pending = deferred(); creates.push({ body: structuredClone(body), ...pending }); return pending.promise },
     retryPayRun: (...args) => { const pending = deferred(); retries.push({ args, ...pending }); return pending.promise },
-    createSelectedPayRunDraft: noWrite('held draft'), cancelPayrollAdjustment: noWrite('cancel adjustment'), deletePayRun: noWrite('delete payroll'),
+    createSelectedPayRunDraft: noWrite('held draft'), cancelPayrollAdjustment: noWrite('cancel adjustment'), deletePayRun: deleteResult ?? noWrite('delete payroll'),
     runPayRunAction: actionResult ?? noWrite('payroll action'), savePayrollAdjustment: noWrite('save adjustment'), getPayRunRegister: registerResult ?? noWrite('unexpected register request'),
   }
   const defaults = {
@@ -164,6 +164,10 @@ test('monthly progress opens scoped attendance and Basic Pay with the selected p
   assert.equal(attendance.searchParams.get('period'), '2026-11')
   assert.equal(attendance.searchParams.get('clientId'), '7')
   assert.equal(attendance.searchParams.get('employeeIds'), '1')
+  progress.onOpenEmployees([2], true)
+  const review = new URL(h.navigations[1], 'http://localhost')
+  assert.equal(review.pathname, '/employees/master')
+  assert.deepEqual(Object.fromEntries(review.searchParams), { source: 'payroll-review', clientId: '7', payPeriod: '2026-11', employeeIds: '2', upload: 'update' })
 })
 
 test('Continue from Attendance reopens the one matching Draft at its blocker while a different selection stays in preparation', async () => {
@@ -1028,6 +1032,66 @@ test('retry guards inactive/unauthorized users, changed clients and stale non-Fa
     staleClick(); await flush(h)
     assert.deepEqual(h.retries, []); assert.deepEqual(h.creates, [])
   } finally { h.unmount() }
+})
+
+test('regular run stays mounted through submission, queued, processing and a slow result refresh', async () => {
+  const previous = globalThis.window, timers = new Map(), refresh = deferred()
+  globalThis.window = Object.assign(new EventTarget(), { setInterval: fn => { timers.set(1, fn); return 1 }, clearInterval: () => timers.clear() })
+  let initial
+  const h = mount({ workspaceResult: (_, data) => {
+    if (initial) return refresh.promise
+    initial = data
+    return { ok: true, data }
+  } })
+  try {
+    await flush(h)
+    h.action().onClick(); await flush(h)
+    assert.equal(h.journey().runPhase, 'submit')
+    const draft = savedRun(997, [1, 2], { status: 'Draft' })
+    const queued = { ...draft, status: 'Queued', employeeCount: 0, employees: [] }
+    h.creates[0].resolve({ ok: true, data: queued }); await flush(h)
+    assert.equal(h.journey().runPhase, 'queue')
+    assert.equal(h.journey().metrics[0].value, '2')
+    const tick = timers.get(1)()
+    await timers.get(1)()
+    assert.equal(h.detailRequests.length, 1)
+    h.detailRequests[0].resolve({ ...queued, status: 'Processing' }); await tick; await flush(h)
+    assert.equal(h.journey().runPhase, 'calculate')
+    const finishing = timers.get(1)()
+    h.detailRequests[1].resolve(draft); await flush(h)
+    assert.equal(h.journey().status, 'review')
+    assert.doesNotMatch(h.text(), /Loading payroll data/)
+    refresh.resolve({ ok: true, data: { ...initial, runs: [draft] } }); await finishing; await flush(h)
+    assert.equal(h.journey().status, 'review')
+    assert.equal(timers.size, 0)
+    assert.equal(h.creates.length, 1)
+  } finally { h.unmount(); globalThis.window = previous }
+})
+
+test('deleting the current history row keeps navigation mounted and never reopens the deleted row', async () => {
+  const previous = globalThis.window, refresh = deferred()
+  globalThis.window = Object.assign(new EventTarget(), { confirm: () => true })
+  const row = savedRun(998, [1, 2], { status: 'Draft' })
+  let initial
+  const h = mount({ runs: [row], deleteResult: async id => { assert.equal(id, row.id); return { ok: true } },
+    workspaceResult: (_, data) => {
+      if (initial) return refresh.promise
+      initial = data
+      return { ok: true, data }
+    } })
+  try {
+    await flush(h)
+    h.detailRequests[0].resolve(row); await flush(h)
+    h.nav('Run history').onClick(); await flush(h)
+    const history = () => h.one(p => typeof p.deleteRun === 'function')
+    const deleting = history().deleteRun(row); await flush(h)
+    assert.equal(h.nav('Run history')['aria-current'], 'page')
+    assert.deepEqual(history().runs, [])
+    assert.equal(h.detailRequests.length, 1)
+    refresh.resolve({ ok: true, data: { ...initial, runs: [] } }); await deleting; await flush(h)
+    h.nav('Run payroll').onClick(); await flush(h)
+    assert.equal(h.journey().status, 'ready')
+  } finally { h.unmount(); globalThis.window = previous }
 })
 
 test('an accepted retry refreshes the same queued run and existing polling advances its saved review', async () => {

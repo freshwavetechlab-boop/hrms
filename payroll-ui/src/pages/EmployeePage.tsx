@@ -75,7 +75,8 @@ import RecruitmentFormBuilder from '../components/RecruitmentFormBuilder'
 import { emptyEmployeeFields, getEmployeeFields, employeeImportDefinition, exportCompleteEmployees, type EmployeeFieldExchange } from '../utils/employeeFields'
 import { buildEmployeeTemplateDownload, completeEmployeeWorkbookFields, defaultSkillCategories, prepareEmployeeTemplateUpload, stripEmployeeCalculatedColumns } from '../utils/employeeTemplateDownload'
 import { employeeWorkbookReferences } from '../utils/employeeWorkbookDocuments'
-import EmployeeBulkWorkbookModal from '../components/EmployeeBulkWorkbookModal'
+import EmployeeBulkWorkbookModal, { BulkWorkbookModal } from '../components/EmployeeBulkWorkbookModal'
+import { checkPayrollReviewUpload, payrollReviewEmployees } from '../utils/payrollReviewEmployees'
 import { clientExportLabel } from '../utils/clientExportName'
 import { preferredSalaryTemplate as preferredClientSalaryTemplate } from '../utils/salaryTemplateContext'
 import { filterEmployeeSummaryRows, inferEmployeeCodeDigits, nextEmployeeCodePreview, type BulkImportOperation, type PreparedBulkImport } from '../utils/smartBulkImport'
@@ -174,6 +175,7 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
   const [searchParams, setSearchParams] = useSearchParams()
   const route = useLocation()
   const fromDashboard = !assistant && searchParams.get('source') === 'workforce'
+  const fromPayroll = !assistant && searchParams.get('source') === 'payroll-review'
   const linkedEmployeeId = !assistant && Number(searchParams.get('employeeId')) > 0 ? Number(searchParams.get('employeeId')) : 0
   const fromEmployeeLinks = linkedEmployeeId > 0 && !fromDashboard
   const linkedRelation = searchParams.get('employeeLink') || ''
@@ -348,7 +350,7 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
   const changeClientFilter = (id: number) => {
     if (assistant) return
     setClientFilter(id)
-    if (fromEmployeeLinks) setSearchParams(id ? { clientId: String(id) } : {})
+    if (fromEmployeeLinks || fromPayroll) setSearchParams(id ? { clientId: String(id) } : {})
     else if (fromDashboard || searchParams.has('clientId')) {
       const next = new URLSearchParams(searchParams)
       next.set('clientId', String(id))
@@ -585,14 +587,15 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
       const exchange = await getEmployeeFields(clientFilter, operation === 'update', operation === 'update')
       if (currentClientFilter.current !== clientFilter || currentDataScope.current !== dataScope) return
       const fields = completeWorkbook ? completeEmployeeWorkbookFields(exchange, operation === 'update') : selectedFieldCodes
+      const templateEmployees = payrollUpload ? visibleEmployees : employees
       const workbook = buildEmployeeTemplateDownload({ exchange, clientId: clientFilter, operation, selectedFieldCodes: fields, template,
-        employees, locations: refs.locations, managers: refs.managers, templates: refs.setup.salaryStructures, components: refs.setup.salaryComponents, dropdowns: refs.dropdowns })
+        employees: templateEmployees, locations: refs.locations, managers: refs.managers, templates: refs.setup.salaryStructures, components: refs.setup.salaryComponents, dropdowns: refs.dropdowns })
       if (completeWorkbook) {
         const [employeeSheet] = workbook.sheets
         const annual = employeeSheet.rows[0].indexOf('Annual CTC')
         if (operation === 'update' && annual >= 0)
           employeeSheet.rows.slice(1).forEach(row => { row[annual] = '' })
-        const documents = operation === 'update' ? employees.filter(row => row.clientId === clientFilter && row.isActive) : []
+        const documents = operation === 'update' ? templateEmployees.filter(row => row.clientId === clientFilter && row.isActive) : []
         workbook.sheets.push(await employeeWorkbookReferences(clientFilter, documents, available), { name: 'Instructions', rows: [
           ['Edit the Employees sheet, then upload it for review. For new employees, leave Employee ID blank and use a new Employee Code.'],
           ['For updates, keep Employee ID and Employee Code. Blank cells retain saved values. Change either Annual CTC or Monthly CTC and clear the other.'],
@@ -926,7 +929,16 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
     setPreview({ open: true, title: employeePreviewSource.reconcile ? 'Employee Sanitization · Working preview' : 'Employee bulk upload preview', fileName: resolvedFile.name, headers: data.headers, rows: data.rows, issues: [...clientIssues, ...data.issues], sheets: data.sheets, columnMeta: mappedPreviewColumns })
     setEmployeePreviewSource({ ...employeePreviewSource, sheets: data.sourceSheets, fileName: resolvedFile.name })
   }
-  const visibleEmployees = useMemo(() => employees.filter(row => (fromEmployeeLinks ? Number(row.id) === linkedEmployeeId : !fromDashboard || row.isActive) && (!fromDashboard || matchesWorkforce(row, searchParams, locations))), [employees, fromDashboard, fromEmployeeLinks, linkedEmployeeId, searchParams, locations])
+  const visibleEmployees = useMemo(() => fromPayroll ? payrollReviewEmployees(employees, searchParams, clientFilter)
+    : employees.filter(row => (fromEmployeeLinks ? Number(row.id) === linkedEmployeeId : !fromDashboard || row.isActive) && (!fromDashboard || matchesWorkforce(row, searchParams, locations))),
+    [employees, fromPayroll, clientFilter, fromDashboard, fromEmployeeLinks, linkedEmployeeId, searchParams, locations])
+  const payrollUpload = fromPayroll && view === 'master' && searchParams.get('upload') === 'update' && directoryLoaded && !directoryError
+    && visibleEmployees.length > 0 && session?.user.isActive && session.user.permissions.includes('employees.manage')
+  const closePayrollUpload = () => {
+    const next = new URLSearchParams(searchParams)
+    next.delete('upload')
+    setSearchParams(next, { replace: true })
+  }
   const linkedEmployee = employees.find(row => Number(row.id) === linkedEmployeeId)
   const linkedEmployeeLabel = linkedEmployee ? `${linkedEmployee.firstName} ${linkedEmployee.lastName} / ${linkedEmployee.employeeCode}` : `Employee #${linkedEmployeeId}`
   const linkedOrgEmployees = fromEmployeeLinks ? employees.filter(row => row.isActive
@@ -953,7 +965,7 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
     {clientFilter > 0 && !directoryLoaded && <div role="status" className="card"><Spin size="small" /> Loading employee directory…</div>}
     {directoryError && <Alert type="error" showIcon message={directoryError} action={<Button onClick={() => { setDirectory(null); void load() }}>Retry</Button>} />}
     {view === 'master' && !clientFilter && <div className="card employee-client-empty"><WorkspaceIcon icon="employees" />Select a client to view employees.</div>}
-    {view === 'master' && directoryLoaded && !directoryError && <EmployeeDirectory key={`employee-directory:${clientFilter}`} onEmployeesChanged={load} loadDetailsReferences={editorReferences} managers={managerUsers} components={setup.salaryComponents} templates={setup.salaryStructures} fieldExchange={fieldExchange} configureFields={setFieldClient} onExcelExport={exportEmployees} documentRevision={documentRevision} clients={clients} clientScopeOptions={clientScopeOptions} locations={locations} employees={visibleEmployees} clientFilter={clientFilter} dashboardKey={fromDashboard || fromEmployeeLinks ? route.key : ''} referenceContext={fromEmployeeLinks} dashboardFilters={fromEmployeeLinks ? linkedEmployeeLabel : fromDashboard ? workforceFields.filter(key => searchParams.has(key)).map(key => searchParams.get(key)!).join(' / ') || 'All active employees' : ''} clearDashboard={() => { setClientFilter(clientFilter); setSearchParams({}) }} onNew={newEmployee} onEdit={editEmployee} onDelete={deleteEmployee} onResign={setResignTarget} onDownloadTemplate={downloadTemplate} onBulkTool={openSalaryTools} />}
+    {view === 'master' && directoryLoaded && !directoryError && <EmployeeDirectory key={`employee-directory:${clientFilter}`} onEmployeesChanged={load} loadDetailsReferences={editorReferences} managers={managerUsers} components={setup.salaryComponents} templates={setup.salaryStructures} fieldExchange={fieldExchange} configureFields={setFieldClient} onExcelExport={exportEmployees} documentRevision={documentRevision} clients={clients} clientScopeOptions={clientScopeOptions} locations={locations} employees={visibleEmployees} clientFilter={clientFilter} dashboardKey={fromDashboard || fromEmployeeLinks || fromPayroll ? route.key : ''} referenceContext={fromEmployeeLinks || fromPayroll} dashboardFilters={fromPayroll ? `Payroll · Needs review · ${searchParams.get('payPeriod')} · ${visibleEmployees.length} employees` : fromEmployeeLinks ? linkedEmployeeLabel : fromDashboard ? workforceFields.filter(key => searchParams.has(key)).map(key => searchParams.get(key)!).join(' / ') || 'All active employees' : ''} clearDashboard={() => { setClientFilter(clientFilter); setSearchParams({}) }} onNew={newEmployee} onEdit={editEmployee} onDelete={deleteEmployee} onResign={setResignTarget} onDownloadTemplate={downloadTemplate} onBulkTool={openSalaryTools} />}
     {view === 'org' && (!clientFilter || directoryLoaded && !directoryError) && <EmployeeOrgStructure clients={clients} locations={locations} employees={linkedOrgEmployees} lookupEmployees={employees} reference={fromEmployeeLinks && clientFilter ? linkedEmployeeLabel : undefined} clientFilter={clientFilter} setClientFilter={changeClientFilter} />}
     {deleteTarget && <EmployeeLifecycleDialog key={`employee-delete:${deleteTarget.id}`} employee={deleteTarget} onClose={() => setDeleteTarget(null)} onChanged={load} onResign={row => { setDeleteTarget(null); setResignTarget(row) }} />}
     {resignTarget && <EmployeeResignationAction key={`employee-resign:${resignTarget.id}`} clientId={resignTarget.clientId} employees={[{ id: resignTarget.id, employeeCode: resignTarget.employeeCode, name: `${resignTarget.firstName} ${resignTarget.lastName}`.trim() }]} open hideTrigger onOpenChange={open => { if (!open) setResignTarget(null) }} onSaved={async () => { await load(); notify('Resignation saved. Employment and linked ESS access follow the last working date.', 'success') }} />}
@@ -967,6 +979,16 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
       </section>
     </div>}
     {assignmentClient === clientFilter && clientFilter > 0 && <EmployeeBulkSalaryAssignmentModal initialTemplateId={assistant?.templateId ? String(assistant.templateId) : undefined} key={`salary-assignment:${clientFilter}`} clientId={clientFilter} clientName={clients.find(row => row.id === clientFilter)?.name ?? ''} employees={assignmentEmployees} locations={locations} filtered={filteredAssignment} templates={bulkSalaryTemplates} canRemoveTestPayroll={canRemoveTestPayroll} loading={bulkSalaryLoading || !directoryLoaded} onCancel={() => setAssignmentClient(undefined)} onAssign={reviewSalaryAssignment} />}
+    {payrollUpload && <BulkWorkbookModal title={`Needs review · ${searchParams.get('payPeriod')} · ${visibleEmployees.length} employees`}
+      defaultIncludeExisting updatesOnly accept=".xlsx" onClose={closePayrollUpload}
+      hint="Download this employee update template, keep the IDs and codes, then upload it here. Review changes before importing."
+      onDownload={() => downloadTemplate('update', undefined, undefined, true)}
+      onUpload={async file => {
+        checkPayrollReviewUpload(await parseImportPreviewSheets(file), visibleEmployees)
+        if (currentClientFilter.current !== clientFilter || currentDataScope.current !== dataScope) return
+        await reviewTemplateEmployeeUpload(file, 'update', undefined, false)
+        if (currentClientFilter.current === clientFilter && currentDataScope.current === dataScope) closePayrollUpload()
+      }} />}
     {workbookClient === clientFilter && <EmployeeBulkWorkbookModal key={`${dataScope}:${clientFilter}`}
       clientName={clients.find(row => row.id === clientFilter)?.name ?? ''}
       onClose={() => setWorkbookClient(undefined)}

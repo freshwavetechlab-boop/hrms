@@ -78,6 +78,17 @@ export function processingPayrollProgress(roster: RegularPayrollProgress, employ
     otherPending: remaining(roster.otherPending), processing }
 }
 
+/** Keep the whole filtered month visible while the location read catches up with the saved draft. */
+export function monthlyProgressWithRun(roster: RegularPayrollProgress, saved: ReturnType<typeof calculatedPayrollProgress>) {
+  if (!saved?.total) return roster
+  const ids = new Set(saved.completed.map(row => row.employeeId))
+  const updated = [...roster.ready, ...roster.processing, ...roster.attendancePending, ...roster.otherPending].filter(row => ids.has(row.id))
+  if (!updated.length) return roster
+  const remaining = (rows: Employee[]) => rows.filter(row => !ids.has(row.id))
+  return { ...roster, completed: [...roster.completed, ...updated], ready: remaining(roster.ready),
+    processing: remaining(roster.processing), attendancePending: remaining(roster.attendancePending), otherPending: remaining(roster.otherPending) }
+}
+
 export function progressEmployeeName(employee: ProgressEmployee) {
   return ('employeeName' in employee ? employee.employeeName : `${employee.firstName || ''} ${employee.lastName || ''}`.trim()) || employee.employeeCode
 }

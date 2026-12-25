@@ -216,6 +216,7 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
   const loadSequence = useRef(0)
   const [workspaceReady, setWorkspaceReady] = useState(false)
   const [workspaceError, setWorkspaceError] = useState('')
+  const [loadingReviewId, setLoadingReviewId] = useState<number | null>(null)
   const [defaultPolicyRead, setDefaultPolicyRead] = useState<{ clientId: number; policy: DefaultPayrollAttendancePolicy | null; error: string } | null>(null)
   const [adjustments, setAdjustments] = useState<PayrollAdjustment[]>([]), [adjustment, setAdjustment] = useState<AdjustmentDraft>(emptyAdjustment)
   const adjustmentSavePending = useRef(false)
@@ -498,13 +499,19 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
 
   const load = async (forceRefresh = false) => {
     const sequence = ++loadSequence.current
-    setWorkspaceReady(false); setWorkspaceError('')
+    // Only the first regular-run read needs a loading screen. Keep tabs, filters and scroll on refresh.
+    if (tab !== 'Regular Run' || mode === 'adjustments') setWorkspaceReady(false)
+    setWorkspaceError('')
     const result = await getPayrollWorkspaceResult(tab === 'Regular Run' && mode !== 'adjustments', forceRefresh, 20000, {
       salarySetup: !!session?.user.permissions.some(permission => ['settings.manage', 'client.settings.manage'].includes(permission)),
       adjustments: !!session?.user.permissions.includes('payroll.run'),
     }).catch(error => ({ ok: false as const, data: null, error: error instanceof Error ? error.message : 'Payroll data could not be loaded.' }))
     if (sequence !== loadSequence.current) return
-    if (!result.ok || !result.data) { setWorkspaceError(result.error || 'Payroll data could not be loaded. Retry the current workspace.'); return }
+    if (!result.ok || !result.data) {
+      if ('status' in result && (result.status === 401 || result.status === 403)) setWorkspaceReady(false)
+      setWorkspaceError(result.error || 'Payroll data could not be loaded. Retry the current workspace.')
+      return
+    }
     const { clients: clientRows, employees: employeeRows, runs: runRows, setup: setupRow, adjustments: adjustmentRows, groups: groupRows, locations: locationRows } = result.data
     setClients(clientRows)
     const choice = scopeChoice.current
@@ -609,13 +616,15 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
     return () => { ++attendanceReadSequence.current }
   }, [clientId, period, attendanceReload])
   useEffect(() => {
-    if (typeof window === 'undefined' || tab !== 'Regular Run' || !clientId || !period || busy || !workspaceReady) return
+    // Returning from the Excel file picker must not replace the embedded editor or its unsaved rows.
+    if (typeof window === 'undefined' || tab !== 'Regular Run' || !clientId || !period || busy || !workspaceReady
+      || (typeof regularDialog === 'object' && regularDialog?.preview === 'attendancePending')) return
     // Attendance may have been saved in another tab while this workspace stayed open.
     const refresh = () => { setAttendanceReload(value => value + 1); setLocationReload(value => value + 1) }
     window.addEventListener('focus', refresh)
     window.addEventListener('hrms:actions-changed', refresh)
     return () => { window.removeEventListener('focus', refresh); window.removeEventListener('hrms:actions-changed', refresh) }
-  }, [tab, clientId, period, busy, workspaceReady])
+  }, [tab, clientId, period, busy, workspaceReady, regularDialog])
   const restorableRun = useMemo(() => {
     const preparing = tab === 'Regular Run' && (preparingRegularScope === regularSelectionScope
       || preparingRegularScope === JSON.stringify([clientId, period, attendancePolicyBatchId, payrollLocationId]))
@@ -635,21 +644,31 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
   }, [mode, stage, clientId, period, selected?.id, selected?.clientId, selected?.payPeriod, scopedReviewRuns, tab, restorableRun, attendanceReturnPending, attendanceDraftRead])
   useEffect(() => {
     if (!selected || !processingStatuses.has(selected.status)) return
-    let active = true
+    const controller = new AbortController()
+    const options = { loader: false, signal: controller.signal }
+    let inFlight = false
     const timer = window.setInterval(async () => {
-      const payRun = await getPayRun(selected.id)
-      if (!payRun || !active) return
-      const nextDiagnostics = await getPayRunDiagnostics(payRun.id)
-      if (!active) return
-      setSelected(payRun)
-      setDiagnostics(nextDiagnostics)
-      if (!processingStatuses.has(payRun.status)) {
+      if (inFlight || controller.signal.aborted) return
+      inFlight = true
+      try {
+        const payRun = await getPayRun(selected.id, options)
+        if (!payRun || controller.signal.aborted || payRun.id !== selected.id || payRun.clientId !== selected.clientId || payRun.payPeriod !== selected.payPeriod) return
+        if (processingStatuses.has(payRun.status)) {
+          if (payRun.status !== selected.status) setSelected(payRun)
+          return
+        }
+        if (payRun.status === 'Draft') setLoadingReviewId(payRun.id)
+        const nextDiagnostics = await getPayRunDiagnostics(payRun.id, options)
+        if (controller.signal.aborted) return
+        setLoadingReviewId(null)
+        setSelected(payRun)
+        setDiagnostics(nextDiagnostics?.payRunId === payRun.id ? nextDiagnostics : null)
         setMessage(payRun.status !== 'Failed' ? 'Payroll draft is ready for review.'
           : tab === 'Regular Run' ? failedPayrollHint : 'Payroll failed. Review diagnostics below, fix the issue, then run the draft again.')
         await load()
-      }
-    }, 5000)
-    return () => { active = false; window.clearInterval(timer) }
+      } finally { inFlight = false }
+    }, tab === 'Regular Run' ? 1500 : 5000)
+    return () => { controller.abort(); window.clearInterval(timer) }
   }, [selected?.id, selected?.status])
 
   const changeClient = (id: number) => {
@@ -799,11 +818,13 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
       explicitlyStartedRuns.current.add(run.id)
       if (tab === 'Regular Run') setRuns(current => [run, ...current.filter(row => row.id !== run.id)])
       setSelected(run)
-      setDiagnostics(await getPayRunDiagnostics(run.id))
+      const queued = tab === 'Regular Run' && processingStatuses.has(run.status)
+      // The create response already identifies this run. Refresh the workspace once, on completion.
+      setDiagnostics(queued ? null : await getPayRunDiagnostics(run.id, { loader: false }))
       setStage('Review')
       setMessage(processingStatuses.has(run.status) ? 'Payroll request is under process. Review will refresh automatically and show pass/fail here.'
         : run.status !== 'Failed' ? success : tab === 'Regular Run' ? failedPayrollHint : 'Payroll validation failed. Open diagnostics below to trace and fix blocking issues.')
-      await load()
+      if (!queued) await load()
       setPreparingRegularScope('')
     } else {
       if (tab === 'Regular Run') {
@@ -951,12 +972,21 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
   }
 
   const hardDeleteRun = async (run: PayRun) => {
+    if (busy) return
     if (!window.confirm(`Hard delete payroll run "${run.runName || run.runCode}" for ${run.payPeriod}?`)) return
-    const response = await deletePayRun(run.id)
-    if (!response.ok) return setMessage(response.error || 'Unable to hard delete payroll run.')
-    if (selected?.id === run.id) { setSelected(null); setDiagnostics(null) }
-    setMessage('Payroll run hard deleted.')
-    await load()
+    setBusy(true)
+    try {
+      const response = await deletePayRun(run.id)
+      if (!response.ok) return setMessage(response.error || 'Unable to hard delete payroll run.')
+      setRuns(rows => rows.filter(row => row.id !== run.id))
+      explicitlyStartedRuns.current.delete(run.id)
+      if (mutationContext.current.selectedId === run.id) {
+        ++runOpenSequence.current
+        setSelected(null); setDiagnostics(null)
+      }
+      setMessage('Payroll run hard deleted.')
+      await load()
+    } finally { setBusy(false) }
   }
 
   const restartPayroll = (run: PayRun) => {
@@ -1108,7 +1138,7 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
     const showingNextBatch = savedRun && regularView === 'Run payroll' && readyEmployeeIds.length > 0 && !!payrollProgress?.completed.length
       && ['Draft', 'Pending Approval', 'Approved', 'Partially Paid', 'Paid'].includes(savedRun.status)
       && !attendanceReturnKey && explicitlyOpenedRunId.current !== savedRun.id && !explicitlyStartedRuns.current.has(savedRun.id)
-    const run = showingNextBatch ? null : savedRun?.status === 'Failed' && !savedRun.employeeCount
+    const run = showingNextBatch ? null : savedRun && (savedRun.status === 'Failed' || processingStatuses.has(savedRun.status)) && !savedRun.employeeCount
       ? { ...savedRun, employeeCount: payRunEmployeeIds(savedRun).length } : savedRun
     const calculatedRun = run && ['Draft', 'Pending Approval', 'Approved', 'Partially Paid', 'Paid'].includes(run.status) ? run : undefined
     const monthlyProgress = payrollProgress && run && processingStatuses.has(run.status)
@@ -1193,11 +1223,13 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
       : allCalculated && !run ? reviewButton : undefined
     let primaryAction: ReactNode
     const startingPayroll = busy && !run && journey.status === 'ready' && preparingRegularScope === regularSelectionScope
+    const runPhase = startingPayroll ? 'submit' : run && processingStatuses.has(run.status)
+      ? loadingReviewId === run.id ? 'review' : run.status === 'Queued' ? 'queue' : 'calculate' : undefined
     if (!savedActions) {
       if (!run && inputsStatus !== 'loaded') primaryAction = <Button type="primary" loading={inputsStatus === 'loading'} disabled>Run payroll</Button>
       else if (run?.status === 'AwaitingProcessing') primaryAction = <SelectedPayRunProcessing run={run} permitted={processingPermitted} label="Review & calculate payroll" onChanged={async () => { await load(); await open(run.id) }} />
       else if (run && processingStatuses.has(run.status)) primaryAction = <Button className="regular-launch-button" data-tone="ready" aria-busy disabled>
-        {payrollButtonContent(null, run.status === 'Queued' ? 'Payroll queued' : 'Calculating payroll', `Run #${run.id}`)}
+        {payrollButtonContent(null, runPhase === 'review' ? 'Loading review' : run.status === 'Queued' ? 'Payroll queued' : 'Calculating payroll', `Run #${run.id}`)}
       </Button>
       else if (run && ['Draft', 'Pending Approval'].includes(run.status)) {
         const lockState = blocked ? undefined : run.status === 'Pending Approval' ? 'locked' : lockingRunId === run.id ? 'locking' : 'open'
@@ -1309,6 +1341,8 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
           onClick={() => { if (restartTarget && !restartDisabledReason) restartPayroll(restartTarget) }}>Restart payroll</Button>
       </div></PageHeaderPortal>
       {restartError && <Alert type="error" showIcon closable onClose={() => setRestartError('')} message={restartError} />}
+      {workspaceError && <Alert type="warning" showIcon message="Payroll data could not be refreshed" description={workspaceError}
+        action={<Button onClick={() => void load(true)}>Retry refresh</Button>} />}
       {defaultPolicyError && !selectedPolicyBatch && <Alert type="error" showIcon message={defaultPolicyError} action={<Button onClick={() => void load(true)}>Retry policies</Button>} />}
       {locationReadError && <Alert type="error" showIcon message={locationReadError} action={<Button onClick={() => setLocationReload(value => value + 1)}>Retry employees</Button>} />}
       {currentAttendanceRead?.error && <Alert type="error" showIcon message={currentAttendanceRead.error} action={<Button onClick={() => setAttendanceReload(value => value + 1)}>Retry attendance</Button>} />}
@@ -1317,8 +1351,8 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
           ? <>Could not open payroll #{openingAttendanceDraft.id}. <Button onClick={() => setAttendanceDraftRead(null)}>Try again</Button></>
           : `Opening saved ${openingAttendanceDraft.failedRun ? 'payroll' : 'draft'} #${openingAttendanceDraft.id}…`}</p> :
         <RegularRunJourney title={`${periodLabel} payroll`} preparation={!run} subtitle={previouslySaved ? `Previously saved · ${run!.employeeCount} employee${run!.employeeCount === 1 ? '' : 's'} · Run #${run!.id}` : blockerSummary || journey.subtitle}
-          status={startingPayroll ? 'running' : journey.status}
-          statusLabel={startingPayroll ? 'Starting payroll' : previouslySaved && journey.status !== 'running' ? `Saved payroll · ${run!.status}` : journey.title} steps={checklistSteps}
+          status={startingPayroll ? 'running' : journey.status} runPhase={runPhase}
+          statusLabel={startingPayroll ? 'Starting payroll' : runPhase === 'review' ? 'Loading review' : previouslySaved && journey.status !== 'running' ? `Saved payroll · ${run!.status}` : journey.title} steps={checklistSteps}
           resumeAt={run && blockedStep ? { runId: run.id, stepId: blockedStep.id } : undefined}
           savedActions={savedActions} action={primaryAction && <>{primaryAction}{bonusControl}</>}
           savedNotice={savedActions ? runNotice : undefined}
@@ -1330,10 +1364,16 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
             }, signal)}
             disabled={busy || !canRun || !!run && (processingStatuses.has(run.status) || run.status === 'AwaitingProcessing')}
             loading={inputsUpdating}>{employeeDialogOpen ? employeeDetails : null}</RegularPayrollEmployeePicker>}
-          monthlyProgress={<RegularPayrollProgress key={`${regularSelectionScope}:${calculatedRun?.id ?? 'roster'}`}
+          monthlyProgress={<RegularPayrollProgress key={regularSelectionScope}
             progress={monthlyProgress} savedRun={calculatedRun} loading={inputsStatus === 'loading'} locationFiltered={!!selectedPayrollLocationId}
             scopeLabel={selectedPayrollLocationId ? locationOverview.find(row => row.id === selectedPayrollLocationId)?.name || 'Selected location' : 'All locations'}
             onOpenRegister={() => setRegularDialog('register')}
+            onOpenEmployees={canEditEmployee || session?.user.permissions.includes('employees.view') ? (ids, upload) => {
+              if (!ids.length || (upload && !canEditEmployee)) return
+              closeRegularDialog()
+              navigate('/employees/master?' + new URLSearchParams({ source: 'payroll-review', clientId: String(clientId),
+                payPeriod: period, employeeIds: ids.join(','), ...(upload && { upload: 'update' }) }))
+            } : undefined}
             previewKey={regularDialog && typeof regularDialog === 'object' ? regularDialog.preview : undefined}
             onPreview={preview => setRegularDialog(preview ? { preview } : null)}
             onOpenAttendance={employeeIds => {

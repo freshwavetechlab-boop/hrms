@@ -98,6 +98,15 @@
 .regular-payroll-progress-ready button:hover:not(:disabled) { background: #e3d9fb; }
 .regular-preview-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: 5px 14px; padding-right: 30px; }
 .regular-preview-title strong { font-size: 19px; }
+.regular-preview-title .regular-preview-open { margin-inline-start: auto; font-weight: 600; }
+.regular-progress-preview .regular-preview-actionable { cursor: pointer; }
+.regular-preview-mobile-reason { display: none; }
+@media (max-width: 640px) {
+  .regular-preview-mobile-reason { display: block; margin-top: 4px; color: #8f4809; white-space: normal; }
+}
+.regular-progress-preview .regular-preview-actionable:hover > td { background: #eefbf5 !important; }
+.regular-progress-preview .ant-btn.regular-preview-edit { background: #087653; border-color: #087653; color: white; font-weight: 600; }
+.regular-progress-preview .ant-btn.regular-preview-edit:hover { background: #055e43; border-color: #055e43; color: white; }
 .regular-preview-title > span, .regular-preview-footer > span { color: #59647b; font-size: 13px; font-weight: 500; overflow-wrap: anywhere; }
 .regular-preview-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
 .regular-preview-footer > span { margin-right: auto; }
