@@ -35,7 +35,9 @@ public static class NativePayslipDesignService
         foreach(var value in document.RootElement.EnumerateArray())
         {
             var category=Text(value,"Category");var code=Text(value,"Id");
-            if(category.Equals("Summary",StringComparison.OrdinalIgnoreCase))continue;
+            // Corrections are formula inputs. The saved earning or deduction carries their financial effect.
+            if (category.Equals("Summary", StringComparison.OrdinalIgnoreCase) ||
+                category.Equals("Correction", StringComparison.OrdinalIgnoreCase)) continue;
             if(LineKind(category)=="")throw new InvalidOperationException($"Saved payroll component {code} has an unsupported financial category; no amount was silently omitted.");
             if(string.IsNullOrWhiteSpace(code))throw new InvalidOperationException("A saved payroll component has no stable code.");
             lines.Add(new(code,category,Number(value,"monthlyAmount"),Number(value,"amount")) { Name = Text(value, "Name") });

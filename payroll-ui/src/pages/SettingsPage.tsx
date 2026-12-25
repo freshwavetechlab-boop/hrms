@@ -844,8 +844,13 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
   const visiblePayslipTemplates = setup.payslipTemplates.filter(item => !payslipOwnerId(item) || activeClientIds.has(String(payslipOwnerId(item))))
   const savedPayslipRows = visiblePayslipTemplates.filter(item => (!payslipClientId || payslipOwnerId(item) === payslipClientId) && (!payslipFixedClientId || payslipOwnerId(item) === payslipFixedClientId))
   const activePayslip = activeClientPayslip(savedPayslipRows, payslipClientId)
+  const activePayslipOwners = new Set(visiblePayslipTemplates.filter(item => item.active).map(payslipOwnerId))
+  const displayedPayslipRows = [...savedPayslipRows, ...(payslipReady ? clients
+    .filter(item => item.isActive && (!payslipClientId || item.id === payslipClientId)
+      && (!payslipFixedClientId || item.id === payslipFixedClientId) && !activePayslipOwners.has(item.id))
+    .map(item => ({ ...newExcelPayslipDraft(String(item.id)), name: 'Default Payslip' })) : [])]
   const duplicatePayslipName = payslipNameConflict(savedPayslipRows, payslipClientId, payslip.name, payslip.id)
-  const previewPayslip = savedPayslipRows.find(item => item.id === previewPayslipId)
+  const previewPayslip = displayedPayslipRows.find(item => (item.id || -payslipOwnerId(item)) === previewPayslipId)
   const payslipToDelete = savedPayslipRows.find(item => item.id === deletePayslipId)
   const currentPayslipIds = new Map<number, number>()
   for (const row of savedPayslipRows) {
@@ -1483,11 +1488,12 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
       notify([deleted > 0 ? `${deleted} salary templates deleted.` : '', unlinked > 0 ? `${unlinked} shared template links removed.` : ''].filter(Boolean).join(' '))
     }} saveTemplate={saveStructure} saving={templateSaving} templateDownloaded={salaryTemplateDownloaded} onDownloadTemplate={downloadSalaryTemplateTemplate} onUploadTemplate={uploadSalaryTemplates} />}
     {tab === 'Payslip Templates' && <AntCard size="small" className="settings-panel payslip-settings-workspace">
-      <PageHeaderPortal slot="payslip-settings-client-controls"><label className="payslip-settings-client-control"><span>Client</span><AntSelect aria-label="Payslip setup client" value={payslipClientId || undefined} allowClear={!payslipFixedClientId} disabled={payslipSaving || !payslipReady || !!payslipFixedClientId} placeholder="Select client" {...clientSelectProps(clients.map(item => ({ ...clientChoice(item), available: payslipReadyClientIds.has(item.id), hint: payslipReadyClientIds.has(item.id) ? 'Salary template configured' : 'Create salary template first' })))} onChange={value => selectPayslipClient(String(value ?? ''))} /></label></PageHeaderPortal>
+      <PageHeaderPortal slot="payslip-settings-client-controls"><label className="payslip-settings-client-control"><span>Client</span><AntSelect aria-label="Payslip setup client" value={payslipClientId || undefined} allowClear={!payslipFixedClientId} disabled={payslipSaving || !payslipReady || !!payslipFixedClientId} placeholder="Select client" {...clientSelectProps(clients.map(item => ({ ...clientChoice(item), hint: activePayslipOwners.has(item.id) ? 'Saved design' : 'Default design' })))} onChange={value => selectPayslipClient(String(value ?? ''))} /></label></PageHeaderPortal>
       <PageHeaderPortal slot="payslip-settings-page-controls"><Space wrap>{payslipFixedClientId > 0 && <Tag color={canCreatePayslip ? "green" : undefined}>{canCreatePayslip ? "Salary template configured" : "Salary template needed"}</Tag>}<Button icon={<CopyOutlined />} disabled={payslipSaving || !canCreatePayslip || !visiblePayslipTemplates.length} onClick={() => setPayslipCopyDialog({})}>Create similar</Button><Button type="primary" icon={<PlusOutlined />} disabled={payslipSaving || !canCreatePayslip} onClick={() => { setPayslipCopySeed(null); setPayslip({ ...newExcelPayslipDraft(String(payslipClientId)), name: '', active: !activePayslip }); setPayslipDesignRevision(current => current + 1) }}>New template</Button></Space></PageHeaderPortal>
       {payslipReady && (!payslipClientId
         ? <Alert type="info" showIcon message="Select a client above to configure its payslip." />
-        : !canCreatePayslip && !payslip.id && <Alert type="info" showIcon message="Create this client’s salary template first"
+        : !canCreatePayslip && !payslip.id && <Alert type="info" showIcon message="Default payslip design"
+            description="Create a salary template to configure this client’s own payslip design."
             action={<Button href={`/settings/salary-templates?clientId=${payslipClientId}`}>Open salary templates</Button>} />)}
       {payslipClientId > 0 && (canCreatePayslip || payslip.id > 0) && <section className="payslip-template-settings-form">
         {payslip.theme === excelPayslipTheme
@@ -1500,20 +1506,23 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
             {legacyPayslipSimulationOpen && legacyPayslipSalary && <PayrollSimulation template={legacyPayslipSalary} components={setup.salaryComponents} clients={clients} fixedClientId={payslipClientId} preferEmployeeSalary onClose={() => setLegacyPayslipSimulationOpen(false)} />}
           </PayslipDesignerWorkspace>}
       </section>}
-      <Divider orientation="left">Saved payslip designs</Divider>
-      <DataTable rows={savedPayslipRows} actionsWidth={345} actions={row => <Space wrap size={6}>
+      <Divider orientation="left">Payslip designs</Divider>
+      <DataTable rows={displayedPayslipRows} getRowId={row => row.id || -payslipOwnerId(row)} actionsWidth={345} actions={row => !row.id
+        ? <Button size="small" icon={<EyeOutlined />} onClick={() => setPreviewPayslipId(-payslipOwnerId(row))}>Preview</Button>
+        : <Space wrap size={6}>
         <Button size="small" disabled={payslipSaving || !payslipOwnerId(row)} onClick={() => { setPayslipCopySeed(null); setPayslip(row); setPayslipDesignRevision(current => current + 1) }}>Edit</Button>
         <Button size="small" icon={<EyeOutlined />} onClick={() => setPreviewPayslipId(row.id)}>Preview</Button>
         <Button size="small" icon={<CopyOutlined />} disabled={payslipSaving || !canCreatePayslip} onClick={() => setPayslipCopyDialog({ sourceId: row.id })}>Create similar</Button>
         {canDeletePayslip(row) && <Button size="small" danger disabled={payslipSaving || !payslipReady} onClick={() => setDeletePayslipId(row.id)}>Hard delete</Button>}
       </Space>} columns={[{ key: 'name', label: 'Template' }, { key: 'clientId', label: 'Client', value: row => payslipOwnerId(row) ? clientName(row.clientId) : 'All clients' }, { key: 'theme', label: 'Theme' }, { key: 'active', label: 'Status', value: row => {
+        if (!row.id) return 'Default design'
         if (!row.active) return 'Inactive'
         const current = currentPayslipIds.get(payslipOwnerId(row))
         if (row.id !== current) return `Superseded by #${current}`
         return payslipOwnerId(row) ? `Active for client · #${row.id}` : `Active default · #${row.id}`
       } }]} />
-      {previewPayslip && !payslipToDelete && <Modal open title={`Preview · ${previewPayslip.name} · #${previewPayslip.id}`} width={850} onCancel={() => setPreviewPayslipId(null)} footer={<>
-        {canDeletePayslip(previewPayslip) && <Button danger disabled={payslipSaving || !payslipReady} onClick={() => setDeletePayslipId(previewPayslip.id)}>Hard delete</Button>}
+      {previewPayslip && !payslipToDelete && <Modal open title={`Preview · ${previewPayslip.name}${previewPayslip.id ? ' · #' + previewPayslip.id : ''}`} width={850} onCancel={() => setPreviewPayslipId(null)} footer={<>
+        {previewPayslip.id > 0 && canDeletePayslip(previewPayslip) && <Button danger disabled={payslipSaving || !payslipReady} onClick={() => setDeletePayslipId(previewPayslip.id)}>Hard delete</Button>}
         <Button onClick={() => setPreviewPayslipId(null)}>Close</Button></>}>
         <p>{clientName(previewPayslip.clientId)} · Sample payslip with illustrative values</p>
         {previewPayslip.theme === excelPayslipTheme

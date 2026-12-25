@@ -171,13 +171,38 @@ ON DUPLICATE KEY UPDATE IsEnabled=TRUE,SettingsJson=VALUES(SettingsJson)",new{te
         => db.QueryFirstOrDefaultAsync<PayslipDesignTemplate>(@"SELECT * FROM paysliptemplates WHERE Active=TRUE AND (ClientId=@ClientId OR ClientId=0)
 ORDER BY CASE WHEN ClientId=@ClientId THEN 0 ELSE 1 END,Id DESC LIMIT 1", new { ClientId = clientId }, tx);
 
+    internal static PayslipDesignTemplate SelectRenderingTemplate(PayslipDesignTemplate? selected, int clientId)
+    {
+        if (selected is { ClientId: > 0 }) return selected;
+        return new PayslipDesignTemplate
+        {
+            ClientId = clientId, Name = "Default Payslip", Theme = NativePayslipDesignService.StandardTheme,
+            ShowLogo = selected?.ShowLogo ?? true, ShowClient = selected?.ShowClient ?? true,
+            ShowBank = selected?.ShowBank ?? true, ShowYtd = selected?.ShowYtd ?? false,
+            Note = selected?.Note ?? new PayslipDesignTemplate().Note
+        };
+    }
+
+    public async Task<PayslipDesignPdf?> CreateOwnPayslipPdfAsync(int employeeId, int? clientId, int payRunId)
+    {
+        await using var db = Db();
+        await db.OpenAsync();
+        var owner = await db.ExecuteScalarAsync<int?>("""
+            SELECT p.ClientId FROM payrunemployees p JOIN payruns r ON r.Id=p.PayRunId AND r.ClientId=p.ClientId
+            WHERE p.EmployeeId=@employeeId AND p.PayRunId=@payRunId AND p.IsSkipped=FALSE
+              AND (@clientId IS NULL OR p.ClientId=@clientId) AND r.Status IN ('Approved','Partially Paid','Paid')
+            LIMIT 1
+            """, new { employeeId, clientId, payRunId });
+        return owner is int verifiedClient ? await CreatePdfAsync(verifiedClient, payRunId, employeeId) : null;
+    }
+
     public async Task<PayslipDesignPdf?> CreatePdfAsync(int clientId,int payRunId,int employeeId)
     {
         await using var db=Db();await db.OpenAsync();await using var tx=await db.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead);
         var template=await ReadActiveTemplateAsync(db,tx,clientId);
         await RequireReferenceProfileBeforeFallbackAsync(db,tx,clientId,payRunId,template);
-        if (template is null || template.ClientId != clientId ||
-            template.Theme is not (NativePayslipDesignService.Theme or NativePayslipDesignService.StandardTheme)) return null;
+        template = SelectRenderingTemplate(template, clientId);
+        if (template.Theme is not (NativePayslipDesignService.Theme or NativePayslipDesignService.StandardTheme)) return null;
         var profile = template.Theme == NativePayslipDesignService.StandardTheme ? null :
             await ReadProfileAsync(db,clientId,template.Id,tx) ?? throw new InvalidOperationException("Review and save this client's Excel Payslip design in Settings first.");
         var precision = profile?.AmountDecimalPlaces ?? 2;

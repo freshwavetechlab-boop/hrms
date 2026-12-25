@@ -53,6 +53,20 @@ public static class PayslipDesignEndpoints
         });
         routes.MapPost("/save",async(PayslipDesignSaveRequest request,PayslipDesignRepository repository,HttpContext context)=>
             request.Template is not null && Manage(context,request.Template.ClientId)?Results.Ok(await repository.SaveAsync(request,(AuthUser)context.Items["User"]!)):Results.StatusCode(403));
+        app.MapGet("/api/ess/pay/payslips/{payRunId:int}/pdf", async (int payRunId, PayslipDesignRepository repository, HttpContext context) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            if (context.Items["User"] is not AuthUser actor || !actor.IsActive || actor.MustChangePassword
+                || actor.EmployeeId is not int employeeId || !actor.Permissions.Contains("ess.self", StringComparer.OrdinalIgnoreCase))
+                return Results.StatusCode(403);
+            try
+            {
+                var result = await repository.CreateOwnPayslipPdfAsync(employeeId, actor.ClientId, payRunId);
+                return result is null ? Results.NotFound() : Results.File(result.Bytes, "application/pdf", result.FileName);
+            }
+            catch (InvalidOperationException error) { return Results.BadRequest(new { error = error.Message }); }
+            catch (System.Text.Json.JsonException) { return Results.BadRequest(new { error = "Saved approved payroll or presentation metadata is invalid." }); }
+        });
         app.MapGet("/api/pay-runs/{id:int}/payslips/{employeeId:int}/pdf",async(int id,int employeeId,PayRunRepository runs,PayslipDesignRepository repository,HttpContext context)=>
         {
             context.Response.Headers.CacheControl="no-store";

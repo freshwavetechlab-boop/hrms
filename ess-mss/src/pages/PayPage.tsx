@@ -24,6 +24,9 @@ export function PayPage({ user }: { user: User }) {
   const preferenceKey = `ess.payslips.view:${user.id}:${user.clientId ?? 'none'}`
   const [rows, setRows] = useState<Payslip[]>([])
   const [document, setDocument] = useState<PayslipDocument | null>(null)
+  const [documentPdf, setDocumentPdf] = useState<Blob | null>(null)
+  const [previewUrl, setPreviewUrl] = useState('')
+  const [documentError, setDocumentError] = useState('')
   const [state, setState] = useState<LoadState>('loading')
   const [busy, setBusy] = useState<string | null>(null)
   const [selectedPeriod, setSelectedPeriod] = useState('')
@@ -44,24 +47,49 @@ export function PayPage({ user }: { user: User }) {
   useEffect(() => {
     window.dispatchEvent(new CustomEvent('ess:page-title', { detail: { section: 'Pay & tax', title: 'Payslips' } }))
   }, [])
+  useEffect(() => {
+    if (!documentPdf) { setPreviewUrl(''); return }
+    const url = URL.createObjectURL(documentPdf)
+    setPreviewUrl(url)
+    return () => URL.revokeObjectURL(url)
+  }, [documentPdf])
+  const closeDocument = () => { setDocument(null); setDocumentPdf(null); setDocumentError('') }
   const periods = useMemo(() => Array.from(new Set(rows.map(row => row.payPeriod))).sort((a, b) => b.localeCompare(a)), [rows])
   const visibleRows = useMemo(() => selectedPeriod ? rows.filter(row => row.payPeriod === selectedPeriod) : rows, [rows, selectedPeriod])
 
   const fetchDocument = async (row: Payslip) => {
     setBusy(`view-${row.payRunId}`)
+    setDocumentError('')
     try {
       const next = await essApi.payslipDocument(row.payRunId)
+      setDocumentPdf(next.pdfPreferred ? await essApi.payslipPdf(next.payRunId) : null)
       setDocument(next)
+    } catch (error) {
+      setDocumentError(error instanceof Error ? error.message : 'Could not open the payslip.')
     } finally {
       setBusy(null)
     }
   }
 
+  const downloadPayslip = async (value: PayslipDocument, pdf?: Blob | null) => {
+    const name = value.fileName || `payslip-${value.payPeriod}`
+    if (!value.pdfPreferred) return downloadHtmlPdf(value.html, name)
+    const url = URL.createObjectURL(pdf ?? await essApi.payslipPdf(value.payRunId))
+    const link = window.document.createElement('a')
+    link.href = url
+    link.download = name.replace(/\.(html|pdf)$/i, '') + '.pdf'
+    link.click()
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+
   const downloadDocument = async (row: Payslip) => {
     setBusy(`download-${row.payRunId}`)
+    setDocumentError('')
     try {
       const next = await essApi.payslipDocument(row.payRunId)
-      await downloadHtmlPdf(next.html, next.fileName || `payslip-${next.payPeriod}`)
+      await downloadPayslip(next)
+    } catch (error) {
+      setDocumentError(error instanceof Error ? error.message : 'Could not download the payslip.')
     } finally {
       setBusy(null)
     }
@@ -70,8 +98,11 @@ export function PayPage({ user }: { user: User }) {
   const downloadOpenDocument = async () => {
     if (!document) return
     setBusy(`modal-${document.payRunId}`)
+    setDocumentError('')
     try {
-      await downloadHtmlPdf(document.html, document.fileName || `payslip-${document.payPeriod}`)
+      await downloadPayslip(document, documentPdf)
+    } catch (error) {
+      setDocumentError(error instanceof Error ? error.message : 'Could not download the payslip.')
     } finally {
       setBusy(null)
     }
@@ -94,6 +125,7 @@ export function PayPage({ user }: { user: User }) {
 
   return (
     <section className="pay-workspace">
+      {documentError && !document && <p role="alert">{documentError}</p>}
       {state === 'loading' && <div className="empty-work"><span>Loading payslips...</span></div>}
       {state === 'error' && <div className="empty-work"><b>Pay information is unavailable.</b><span>Contact payroll if you expect a payslip for a completed pay run.</span></div>}
 
@@ -165,7 +197,7 @@ export function PayPage({ user }: { user: User }) {
       )}
 
       {document && (
-        <div className="ess-modal-backdrop" onClick={() => setDocument(null)}>
+        <div className="ess-modal-backdrop" onClick={closeDocument}>
           <section className="ess-payslip-modal" role="dialog" aria-modal="true" aria-label={`Payslip ${periodText(document.payPeriod)}`} onClick={event => event.stopPropagation()}>
             <header>
               <div>
@@ -173,9 +205,12 @@ export function PayPage({ user }: { user: User }) {
                 <h3>{periodText(document.payPeriod)}</h3>
                 <p>{document.employeeCode}</p>
               </div>
-              <button type="button" aria-label="Close payslip" onClick={() => setDocument(null)}>×</button>
+              <button type="button" aria-label="Close payslip" onClick={closeDocument}>×</button>
             </header>
-            <iframe title={`Payslip ${document.payPeriod}`} srcDoc={document.html} />
+            {document.pdfPreferred
+              ? previewUrl && <iframe title={`Payslip ${document.payPeriod}`} src={previewUrl} />
+              : <iframe title={`Payslip ${document.payPeriod}`} srcDoc={document.html} />}
+            {documentError && <p role="alert">{documentError}</p>}
             <button type="button" className="download-payslip" disabled={busy !== null} onClick={() => void downloadOpenDocument()}>
               {busy === `modal-${document.payRunId}` ? 'Preparing PDF...' : 'Download PDF'}
             </button>

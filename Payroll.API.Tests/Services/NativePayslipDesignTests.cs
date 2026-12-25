@@ -28,6 +28,22 @@ public sealed class NativePayslipDesignTests
     {using var pdf=PdfReader.Open(new MemoryStream(bytes),PdfDocumentOpenMode.Import);Assert.Single(pdf.Pages.Cast<object>());return Encoding.Latin1.GetString(pdf.Pages[0].Contents.CreateSingleContent().Stream.UnfilteredValue);}
 
     [Fact]
+    public void Client_without_a_design_uses_the_standard_pdf_and_saved_client_designs_keep_priority()
+    {
+        var fallback = PayslipDesignRepository.SelectRenderingTemplate(null, 71);
+        Assert.Equal(NativePayslipDesignService.StandardTheme, fallback.Theme);
+        Assert.Equal(0, fallback.Id);
+        Assert.Equal(71, fallback.ClientId);
+
+        var shared = PayslipDesignRepository.SelectRenderingTemplate(new() { Theme = "Classic", ShowBank = false }, 71);
+        Assert.Equal(NativePayslipDesignService.StandardTheme, shared.Theme);
+        Assert.False(shared.ShowBank);
+        var client = Template();
+        Assert.Same(client, PayslipDesignRepository.SelectRenderingTemplate(client, 71));
+        Assert.Equal(NativePayslipDesignService.Theme, client.Theme);
+    }
+
+    [Fact]
     public void Standard_layout_renders_approved_lines_and_paise_without_a_saved_design()
     {
         var template = Template();
@@ -148,7 +164,7 @@ public sealed class NativePayslipDesignTests
     [Fact]
     public void Benefit_lines_are_retained_and_unknown_financial_categories_fail_closed()
     {
-        var lines=NativePayslipDesignService.ReadLines("[{\"id\":\"EPF_ER\",\"category\":\"Benefit\",\"monthlyAmount\":1950,\"amount\":1950},{\"id\":\"NET_PAY\",\"category\":\"Summary\",\"amount\":50}]");
+        var lines=NativePayslipDesignService.ReadLines("[{\"id\":\"EPF_ER\",\"category\":\"Benefit\",\"monthlyAmount\":1950,\"amount\":1950},{\"id\":\"FIXED_BASIC\",\"category\":\"Correction\",\"monthlyAmount\":10000,\"amount\":10000},{\"id\":\"NET_PAY\",\"category\":\"Summary\",\"amount\":50}]");
         Assert.Single(lines);Assert.Equal(1950,lines[0].Amount);
         Assert.Throws<InvalidOperationException>(()=>NativePayslipDesignService.ReadLines("[{\"id\":\"X\",\"category\":\"UnrecognizedCost\",\"amount\":100}]"));
     }

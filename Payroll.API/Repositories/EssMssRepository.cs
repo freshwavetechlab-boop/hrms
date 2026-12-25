@@ -885,8 +885,7 @@ WHERE p.EmployeeId=@EmployeeId AND p.ClientId=@ClientId AND p.IsSkipped=FALSE AN
         await PayRunRepository.ApplyLeaveBreakdownAsync(db, attendance);
         var html = BuildPayslipHtml(organization, template, row, ytd, PayslipPresentation.LeaveDays(attendance.Employees[0].LeaveBreakdown));
         return new EssPayslipDocument { PayRunId = row.PayRunId, PayPeriod = row.PayPeriod, EmployeeCode = row.EmployeeCode, FileName = $"payslip-{SafeFile(row.EmployeeCode)}-{SafeFile(row.PayPeriod)}.html", Html = html,
-            PdfPreferred = template.ClientId == row.ClientId &&
-                template.Theme is NativePayslipDesignService.Theme or NativePayslipDesignService.StandardTheme };
+            PdfPreferred = template.ClientId == 0 || template.Theme is NativePayslipDesignService.Theme or NativePayslipDesignService.StandardTheme };
     }
     public async Task<EssTaxPortal> GetTaxPortalAsync(int employeeId, int? clientId)
     {

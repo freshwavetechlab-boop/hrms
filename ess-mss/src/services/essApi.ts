@@ -237,6 +237,14 @@ export const essApi = {
   holidays: (month: string) => essFetch(`/api/ess/dashboard/holidays?month=${month}`).then(r => jsonOrDefault<Holiday[]>(r, [])),
   payslips: () => essFetch('/api/ess/pay/payslips').then(r => r.ok ? r.json() as Promise<Payslip[]> : Promise.reject()),
   payslipDocument: (payRunId: number) => essFetch(`/api/ess/pay/payslips/${payRunId}`).then(r => r.ok ? r.json() as Promise<PayslipDocument> : Promise.reject()),
+  payslipPdf: async (payRunId: number) => {
+    const response = await essFetch(`/api/ess/pay/payslips/${payRunId}/pdf`)
+    if (!response.ok || !response.headers.get('Content-Type')?.includes('application/pdf')) {
+      const failure = await response.json().catch(() => null)
+      throw new Error(failure?.error || 'The payslip PDF could not be prepared. Please retry.')
+    }
+    return response.blob()
+  },
   taxPortal: () => essFetch('/api/ess/tax').then(r => r.ok ? r.json() as Promise<TaxPortal> : Promise.reject()),
   saveTaxRegime: (regime: 'Old' | 'New') => essFetch('/api/ess/tax/regime', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ regime }) }).then(jsonOrThrow<unknown>),
   saveTaxDeclarations: (phase: 'Planned' | 'Actual', lines: { sectionId: number; amount: number; remarks: string }[], prepareProofs = false) => essFetch('/api/ess/tax/declarations', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ phase, lines, prepareProofs }) }).then(jsonOrThrow<unknown>),

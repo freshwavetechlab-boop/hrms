@@ -24,7 +24,8 @@ public sealed partial class PayslipDesignRepository
         var saved = parts[0].Saved;
         var template = await ReadActiveTemplateAsync(db, tx, clientId);
         await RequireReferenceProfileBeforeFallbackAsync(db, tx, clientId, payRunId, template);
-        if (template is null || template.ClientId != clientId || template.Theme is not (NativePayslipDesignService.Theme or NativePayslipDesignService.StandardTheme))
+        template = SelectRenderingTemplate(template, clientId);
+        if (template.Theme is not (NativePayslipDesignService.Theme or NativePayslipDesignService.StandardTheme))
             throw new InvalidOperationException("Select an active Excel Layout for this client in Payroll Setup → Payslip Templates to preview or download location payslips.");
 
         PayslipDesignProfile? profile = null;

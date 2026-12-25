@@ -82,7 +82,7 @@ function TemplateEditor({ clientId }: { clientId: number }) {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
-  const [savedTemplate, setSavedTemplate] = useState<BillingInvoiceTemplate | null>()
+  const [savedTemplate, setSavedTemplate] = useState<BillingInvoiceTemplate>()
   const [view, setView] = useState<'designer' | 'saved'>('designer')
   const [showSavedPreview, setShowSavedPreview] = useState(false)
   const [automaticTax, setAutomaticTax] = useState(true)
@@ -102,7 +102,6 @@ function TemplateEditor({ clientId }: { clientId: number }) {
     ]).then(([template, catalog]) => {
       if (controller.signal.aborted) return
       setLoading(false)
-      if (template.ok && template.data) setSavedTemplate(template.data.revision ? template.data : null)
       if (!template.ok || !template.data || !catalog.ok || !catalog.data) {
         setError(template.error || catalog.error || 'Could not load the invoice template.')
         return
@@ -117,9 +116,11 @@ function TemplateEditor({ clientId }: { clientId: number }) {
       })
       setDesigner(data)
       setAutomaticTax(!saved.taxMode)
-      form.setFieldsValue({ ...saved, wageComponentCode: wageCode, wageRateLabel: saved.wageRateLabel || 'Rate',
+      const initial = { ...saved, wageComponentCode: wageCode, wageRateLabel: saved.wageRateLabel || 'Rate',
         chargeLabels: !saved.restrictChargeLines && !saved.chargeLabels?.length ? defaults : structuredClone(saved.chargeLabels ?? []),
-        taxMode: saved.taxMode || defaultTaxMode(saved.placeOfSupply, data.issuer.state) })
+        taxMode: saved.taxMode || defaultTaxMode(saved.placeOfSupply, data.issuer.state) }
+      setSavedTemplate(isNew ? initial : saved)
+      form.setFieldsValue(initial)
     })
     return () => controller.abort()
   }, [query, revision, form])
@@ -151,7 +152,7 @@ function TemplateEditor({ clientId }: { clientId: number }) {
   return <>
     <PageHeaderPortal slot="billing-template-view-controls">
       <Segmented aria-label="Invoice template views" value={view} disabled={saving}
-        options={[{ label: 'Designer', value: 'designer' }, { label: 'Saved templates', value: 'saved' }]}
+        options={[{ label: 'Designer', value: 'designer' }, { label: 'Templates', value: 'saved' }]}
         onChange={next => setView(next === 'saved' ? 'saved' : 'designer')} />
     </PageHeaderPortal>
     {view === 'designer' && <PageHeaderPortal slot="billing-template-page-controls">
@@ -207,22 +208,22 @@ function TemplateEditor({ clientId }: { clientId: number }) {
           form.setFieldValue('chargeLabels', rows.map(row => row.componentCode === code ? { ...row, label } : row))
         }} />}
     </div>
-    {view === 'saved' && <Card size="small" title="Saved invoice templates">
+    {view === 'saved' && <Card size="small" title="Invoice templates">
       <DataTable<BillingInvoiceTemplate> rows={savedTemplate ? [savedTemplate] : []} loading={loading} hideSearch
         getRowId={row => row.clientId} rowLabel="templates" exportFileName={`${savedTemplate?.billToName || 'Client'} - invoice template`}
-        emptyText={savedTemplate === undefined && !loading ? 'Saved template unavailable.' : 'No saved invoice template for this client.'}
+        emptyText="Invoice template unavailable."
         columns={[
           { key: 'billToName', label: 'Template', wrap: true, value: row => `${row.billToName} · Invoice` },
           { key: 'placeOfSupply', label: 'Place of supply' },
           { key: 'loaNumber', label: 'LOA / work order', wrap: true },
           { key: 'taxMode', label: 'GST on invoice', value: row => row.taxMode === 'CGST_SGST' ? 'CGST + SGST' : row.taxMode },
-          { key: 'revision', label: 'Revision' },
+          { key: 'revision', label: 'Status', value: row => row.revision ? `Saved · revision ${row.revision}` : 'Default design' },
         ]} actions={() => <Space size={6}>
           <Button size="small" disabled={!designer} onClick={() => setView('designer')}>Edit</Button>
           <Button size="small" onClick={() => setShowSavedPreview(true)}>Preview</Button>
         </Space>} />
     </Card>}
-    {showSavedPreview && savedTemplate && <Modal open width={850} title="Saved invoice template" onCancel={() => setShowSavedPreview(false)}
+    {showSavedPreview && savedTemplate && <Modal open width={850} title={savedTemplate.revision ? 'Saved invoice template' : 'Default invoice design'} onCancel={() => setShowSavedPreview(false)}
       footer={<Button onClick={() => setShowSavedPreview(false)}>Close</Button>}>
       <InvoiceDesignerPreview template={savedTemplate} issuer={designer?.issuer}
         serviceChargeLabels={designer?.serviceChargeLabels} gstRates={rates} />
