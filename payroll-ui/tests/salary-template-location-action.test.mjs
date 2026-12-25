@@ -302,12 +302,14 @@ test('salary revisions reuse Bulk Assign and persist only after confirming the p
   try {
     const { host, saves, structure } = fixture
     const prompt = () => host.one(node => node.type?.displayName === 'SalaryTemplateApplyEmployees')
+    host.one(node => node.type === RevisionBadge).props.onMonth('2026-11')
     host.one(node => node.type === ComponentsPanel).props.onUpdate('2', { formula: 'BASIC * 20%' })
     host.render()
     host.button('Save template').props.onClick(); await host.settle()
     assert.equal(saves.length, 0)
     assert.equal(prompt().props.template.lines[1].formula, 'BASIC * 20%')
     assert.deepEqual(prompt().props.revision.expected, structure)
+    assert.equal(prompt().props.revision.effectiveMonth, '2026-11')
 
     prompt().props.onClose(); host.render()
     assert.equal(saves.length, 0)
@@ -419,13 +421,14 @@ test('Bulk assign shows the sole template revision and shares edits and clearing
   } finally { fixture.close() }
 })
 
-test('CTC impact accepts a previous month and invalidates the reviewed token when the month changes', async () => {
+test('CTC impact starts on the saved revision month and requires review again when it changes', async () => {
   const reviewed = [], applied = []
   const host = mount('EmployeeBulkSalaryAssignmentModal', {
     clientId: 42, clientName: 'Synthetic client', templates: [{ id: 70, clientId: '42', name: 'Main', active: true, lines }],
     initialTemplateId: '70', employees: [], locations: [], loading: false, filtered: false, canRemoveTestPayroll: false,
     onCancel() {}, onAssign() { assert.fail('Salary revision must not submit an assignment workbook.') },
     ctcImpact: {
+      effectiveMonth: '2026-11',
       async onReview(month) {
         reviewed.push(month)
         return { reviewToken: month + '-token', rows: [
@@ -437,6 +440,7 @@ test('CTC impact accepts a previous month and invalidates the reviewed token whe
   }, { './EmployeeLocationScopePicker': { default: symbol('EmployeeLocationScopePicker') }, './SalaryTemplateRevisionBadge': { default: RevisionBadge } })
   const monthInput = () => host.one(node => node.type === antd.Input && node.props.type === 'month')
   const month = monthInput().props.value
+  assert.equal(month, '2026-11')
   const previousDate = new Date(`${month}-01T00:00:00Z`)
   previousDate.setUTCMonth(previousDate.getUTCMonth() - 1)
   const previousMonth = previousDate.toISOString().slice(0, 7)

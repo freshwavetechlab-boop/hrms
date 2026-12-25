@@ -21,6 +21,7 @@ const text = node => Array.isArray(node) ? node.map(text).join(' ') : typeof nod
 // transports and no application, payroll worker or database is started.
 function mount({ runs = [], adjustments = [], bonusOptions = [], reconciliationResults = [], searchParams = '', auth = { user: { id: 9, clientId: null, isActive: true, roles: ['super_admin'], permissions: ['payroll.run', 'security.manage'] } }, extraPolicy = false, missingAttendance = [], missingAttendanceByPeriod = {}, attendanceOverrides = {}, employeeOverrides = {}, locationIssues = {}, savedPayrollByEmployee = {}, workspaceResult, attendanceResult, defaultOnly = false, defaultReadError = '', actionResult, registerResult } = {}) {
   const slots = [], effects = [], detailRequests = [], creates = [], retries = [], forbiddenWrites = [], locationReads = [], confirmations = []
+  const navigations = []
   const employees = [employee(1), employee(2), employee(3, 8, 30), ...(extraPolicy ? [employee(4, 7, 20)] : [])]
     .map(row => ({ ...row, ...employeeOverrides[row.id] }))
   const groups = [...(defaultOnly ? [] : [group(11, 7, 'P1', [1, 2])]), group(21, 8, 'P3', [3]), ...(extraPolicy ? [group(12, 7, 'P2', [4])] : [])]
@@ -61,7 +62,7 @@ function mount({ runs = [], adjustments = [], bonusOptions = [], reconciliationR
     if (request === 'react') return react
     if (request === 'react/jsx-runtime') return jsx
     if (request === 'antd' || request === '@ant-design/icons') return new Proxy({}, { get: (_, name) => name === 'Modal' ? { confirm: options => confirmations.push(options) } : String(name) })
-    if (request === 'react-router-dom') return { Link: 'Link', useSearchParams: () => [search, () => { throw Error('Unexpected route write') }] }
+    if (request === 'react-router-dom') return { Link: 'Link', useNavigate: () => path => navigations.push(path), useSearchParams: () => [search, () => { throw Error('Unexpected route write') }] }
     if (request.endsWith('.css')) return {}
     if (request === '../services/payrollService') return services
     if (request === '../services/employeeMasterChanges') return { onEmployeeMasterSaved: () => () => {} }
@@ -102,7 +103,7 @@ function mount({ runs = [], adjustments = [], bonusOptions = [], reconciliationR
     if (request === '../services/payrollCalculationService') return { getPayrollFormulaWorkbook: noWrite('formula request') }
     if (request === '../features/payroll/adjustmentImport') return { componentToAdjustmentType: () => 'Earning', prepareAdjustmentImports: noWrite('adjustment import') }
     if (request === '../utils/xlsx') return { downloadXlsx: noWrite('download'), downloadOfficeBlob: (...args) => registerFiles.push(args) }
-    if (request === './ToastProvider') return { toast: { error: message => registerErrors.push(message) } }
+    if (request === './ToastProvider') return { useToast: () => () => {}, toast: { error: message => registerErrors.push(message) } }
     if (request.startsWith('../utils/')) return load(resolve(dirname(owner), request + '.ts'))
     return { default: request.replace(/^.*\//, ''), PageHeaderPortal: 'PageHeaderPortal' }
   }
@@ -125,7 +126,7 @@ function mount({ runs = [], adjustments = [], bonusOptions = [], reconciliationR
   }
   render()
   const one = predicate => all(predicate, tree)[0]
-  return { render, creates, retries, detailRequests, forbiddenWrites, locationReads, confirmations, registerFiles, registerErrors, one, text: () => text(tree),
+  return { render, creates, retries, detailRequests, forbiddenWrites, locationReads, confirmations, registerFiles, registerErrors, navigations, one, text: () => text(tree),
     review: props => {
       const view = load(panelFile).PayRunReview({ busy: false, materialVarianceCount: 0, action: noWrite('payroll action'), diagnostics: null, ...props })
       return { one: predicate => all(predicate, view)[0], text: () => text(view) }
@@ -142,6 +143,28 @@ function mount({ runs = [], adjustments = [], bonusOptions = [], reconciliationR
     unmount: () => slots.forEach(slot => slot?.cleanup?.()) }
 }
 const flush = async h => { for (let i = 0; i < 12; i++) { await Promise.resolve(); h.render() } }
+
+test('monthly progress opens scoped attendance and Basic Pay with the selected payroll month', async () => {
+  const h = mount({ searchParams: 'source=attendance-review&clientId=7&period=2026-11&policyBatchId=P1&groupIds=11&employeeIds=&step=run',
+    missingAttendance: [1], employeeOverrides: { 2: { annualCtc: 0 } },
+    auth: { user: { id: 9, clientId: null, isActive: true, roles: ['super_admin'], permissions: ['payroll.run', 'attendance.manage', 'employees.manage'] } } })
+  await flush(h)
+  const progress = h.one(props => typeof props.onOpenAttendance === 'function')
+  assert.ok(progress)
+  const editor = progress.renderAttendanceEditor([1], 'upload', () => {})
+  assert.equal(editor.props.reviewMonth, '2026-11')
+  assert.equal(editor.props.embeddedAction, 'upload')
+  assert.deepEqual(editor.props.metadata.map(row => row.employeeId), [1])
+  const ctc = new URL(progress.employeeCtcLink(employee(2)), 'http://localhost')
+  assert.equal(ctc.pathname, '/employees/master')
+  assert.deepEqual(Object.fromEntries(ctc.searchParams), { clientId: '7', employeeId: '2', edit: '0008', payPeriod: '2026-11' })
+  progress.onOpenAttendance([1])
+  const attendance = new URL(h.navigations[0], 'http://localhost')
+  assert.equal(attendance.pathname, '/attendance')
+  assert.equal(attendance.searchParams.get('period'), '2026-11')
+  assert.equal(attendance.searchParams.get('clientId'), '7')
+  assert.equal(attendance.searchParams.get('employeeIds'), '1')
+})
 
 test('Continue from Attendance reopens the one matching Draft at its blocker while a different selection stays in preparation', async () => {
   const draft = savedRun(17, [1, 2], { status: 'Draft', attendancePolicyBatchId: 'default:7', requestJson: '{"IncludedEmployeeIds":[1,2]}' })

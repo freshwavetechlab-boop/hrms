@@ -23,6 +23,7 @@ type Props = {
   canRemoveTestPayroll: boolean
   onCancel: () => void; onAssign: (request: SalaryAssignmentRequest) => Promise<SalaryAssignmentReview | undefined>
   ctcImpact?: {
+    effectiveMonth?: string | null
     onReview: (effectiveMonth: string) => Promise<SalaryTemplateCtcImpact>
     onApply: (revision: SalaryTemplateRevisionApproval) => Promise<void>
     onSaveWithoutRevision?: () => Promise<void>
@@ -49,7 +50,8 @@ export default function EmployeeBulkSalaryAssignmentModal({ clientId, clientName
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [reviewState, setReview] = useState<{ key: string; result: SalaryAssignmentReview }>()
-  const [effectiveMonth, setEffectiveMonth] = useState(() => new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Kolkata' }).slice(0, 7))
+  const [effectiveMonth, setEffectiveMonth] = useState(() => ctcImpact?.effectiveMonth
+    || new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Kolkata' }).slice(0, 7))
   const [impactReview, setImpactReview] = useState<SalaryTemplateCtcImpact>()
   const impactTotals = useMemo(() => impactReview?.rows.reduce((totals, row) => ({
     old: totals.old == null || row.oldCtc == null ? null : totals.old + row.oldCtc,

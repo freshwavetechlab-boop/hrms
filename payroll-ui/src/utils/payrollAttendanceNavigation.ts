@@ -9,6 +9,17 @@ const ids = (value: string) => [...new Set(value.split(',').filter(Boolean).map(
 const validIds = (value: number[]) => value.every(id => Number.isSafeInteger(id) && id > 0)
 const sameIds = (a: number[], b: number[]) => a.length === b.length && a.every(id => b.includes(id))
 
+export function payrollAttendanceReviewUrl(scope: AttendancePayrollScope) {
+  const params = new URLSearchParams()
+  if (scope.clientId) params.set('clientId', String(scope.clientId))
+  if (scope.period) params.set('period', scope.period)
+  if (scope.groupIds.length) params.set('groupIds', scope.groupIds.join(','))
+  if (scope.policyBatchId) params.set('policyBatchId', scope.policyBatchId)
+  if (scope.employeeIds.length) params.set('employeeIds', scope.employeeIds.join(','))
+  if (scope.workLocationId) params.set('workLocationId', String(scope.workLocationId))
+  return params.size ? `/attendance?${params}` : '/attendance'
+}
+
 export function attendancePayrollUrl(scope: AttendancePayrollScope, step: AttendancePayrollStep) {
   const params = new URLSearchParams({ source: 'attendance-review', clientId: String(scope.clientId), period: scope.period,
     groupIds: scope.groupIds.join(','), policyBatchId: scope.policyBatchId, employeeIds: scope.employeeIds.join(','),

@@ -3,7 +3,7 @@ import { usePayrollAgenticPage, usePayrollNativeTool, usePayrollNativeState } fr
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { AuditOutlined, CalendarOutlined, CheckCircleOutlined, DownOutlined, EnvironmentOutlined, ExclamationCircleOutlined, FileTextOutlined, MoreOutlined, RocketOutlined, TeamOutlined, WalletOutlined, WarningOutlined, ReloadOutlined } from '@ant-design/icons'
 import { Alert, Button, Checkbox, Dropdown, Modal, Popover, Select } from 'antd'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { getDefaultPayrollAttendancePolicyResult, getMonthlyAttendanceResult, type DefaultPayrollAttendancePolicy } from '../services/leaveAttendanceService'
 import { cancelPayrollAdjustment, createPayRun, createSelectedPayRunDraft, deletePayRun, getPayRun, getPayRunDiagnostics, getPayRunRegister, getPayrollBonusOptions, getPayrollEmployeeMonthlyGross, retryPayRun, runPayRunAction, savePayrollAdjustment, type PayrollBonusOption } from '../services/payrollService'
 import { getPayrollWorkspaceResult } from '../services/payrollWorkspaceService'
@@ -17,7 +17,7 @@ import { matchesAttendanceReturnDraft, matchesPayRunEmployees, matchesPayRunRevi
 import { resolveAdjustmentComponentId } from '../utils/payrollAdjustmentIdentity'
 import { money } from '../utils/salary'
 import { monthlyAttendanceHasIssue } from '../utils/reviewedExtraPaidUnits'
-import { defaultPayrollPolicyKey, readAttendancePayrollReturn, resolveAttendancePayrollBatch } from '../utils/payrollAttendanceNavigation'
+import { defaultPayrollPolicyKey, payrollAttendanceReviewUrl, readAttendancePayrollReturn, resolveAttendancePayrollBatch } from '../utils/payrollAttendanceNavigation'
 import { attendanceCycleRange } from '../utils/attendanceCycle'
 import PageTabs from './PageTabs'
 import PayRunBillingTable from './PayRunBillingTable'
@@ -48,6 +48,8 @@ import RegularRunJourney from './RegularRunJourney'
 import RegularPayrollEmployeePicker from './RegularPayrollEmployeePicker'
 import RegularPayrollPaymentPlan from './RegularPayrollPaymentPlan'
 import RegularPayrollProgress from './RegularPayrollProgress'
+import MonthlyAttendanceInputs from './MonthlyAttendanceInputs'
+import { useToast } from './ToastProvider'
 import PayrollFlight, { FlightIcon } from './PayrollFlight'
 import TapIcon from './TapIcon'
 import { pendingAttendanceWorkbook } from '../utils/monthlyAttendanceTemplate'
@@ -183,6 +185,8 @@ const emptyAdjustment: AdjustmentDraft = { ...adjustment0, amount: '', reasonCod
 
 export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regular Run' }: { mode?: 'payrun' | 'adjustments'; initialRunType?: Exclude<PayrollTab, 'Adjustments'> }) {
   const assistant = usePayrollNativeTool()
+  const navigate = useNavigate()
+  const notify = useToast()
   const [searchParams, setSearchParams] = useSearchParams()
   const attendanceReturnKey = !assistant && mode === 'payrun' && initialRunType === 'Regular Run' && searchParams.get('source') === 'attendance-review' ? searchParams.toString() : ''
   const attendanceReturn = useMemo(() => attendanceReturnKey ? readAttendancePayrollReturn(new URLSearchParams(attendanceReturnKey)) : null, [attendanceReturnKey])
@@ -486,17 +490,11 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
     const ids = new Set(regularPayrollLocations(clientId, period, workLocations, employees, currentLocationContext, reviewRuns).find(row => row.id === selectedPayrollLocationId)?.runIds ?? [])
     return reviewRuns.filter(run => ids.has(run.id))
   }, [tab, selectedPayrollLocationId, reviewRuns, currentLocationContext, clientId, period, workLocations, employees])
-  const attendanceReviewLink = useMemo(() => {
-    const params = new URLSearchParams()
-    if (clientId) params.set('clientId', String(clientId))
-    if (period) params.set('period', period)
-    if (selectedAttendanceGroupIds.length) params.set('groupIds', selectedAttendanceGroupIds.join(','))
-    if (selectedPolicyBatch?.id) params.set('policyBatchId', selectedPolicyBatch.id)
-    if (includedIds.length) params.set('employeeIds', includedIds.join(','))
-    if (selectedPayrollLocationId) params.set('workLocationId', String(selectedPayrollLocationId))
-    const query = params.toString()
-    return query ? `/attendance?${query}` : '/attendance'
-  }, [clientId, period, selectedAttendanceGroupIds, selectedPolicyBatch?.id, includedIds, selectedPayrollLocationId])
+  const attendanceReviewLinkFor = (employeeIds: number[]) => payrollAttendanceReviewUrl({
+    clientId, period, groupIds: selectedAttendanceGroupIds, policyBatchId: selectedPolicyBatch?.id ?? '',
+    employeeIds, workLocationId: selectedPayrollLocationId,
+  })
+  const attendanceReviewLink = attendanceReviewLinkFor(includedIds)
 
   const load = async (forceRefresh = false) => {
     const sequence = ++loadSequence.current
@@ -1137,6 +1135,9 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
     const periodLabel = /^\d{4}-\d{2}$/.test(period) ? new Date(`${period}-01T12:00:00`).toLocaleDateString('en-IN', { month: 'long', year: 'numeric' }) : period
     const processingPermitted = !!session?.user.isActive && session.user.clientId == null && !!session.user.roles.includes('super_admin') && !!session.user.permissions.includes('payroll.run')
     const canRun = !!session?.user.isActive && !!session.user.permissions.includes('payroll.run')
+    const canEditAttendance = session?.user.isActive && session.user.permissions.some(permission =>
+      ['attendance.manage', 'mss.attendance.manage', 'settings.manage'].includes(permission))
+    const canEditEmployee = session?.user.isActive && session.user.permissions.includes('employees.manage')
     const reviewSelection = () => {
       setRegularView('Run payroll')
       setRegularDialog('employees')
@@ -1335,6 +1336,24 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
             onOpenRegister={() => setRegularDialog('register')}
             previewKey={regularDialog && typeof regularDialog === 'object' ? regularDialog.preview : undefined}
             onPreview={preview => setRegularDialog(preview ? { preview } : null)}
+            onOpenAttendance={employeeIds => {
+              setRegularDialog(null)
+              if (assistant) void assistant.open({ kind: 'attendance', clientId, period, employeeIds })
+              else navigate(attendanceReviewLinkFor(employeeIds))
+            }}
+            renderAttendanceEditor={canEditAttendance && currentLocationContext ? (employeeIds, action, onState) => {
+              const ids = new Set(employeeIds)
+              return <MonthlyAttendanceInputs clientId={clientId} reviewMonth={period} navigationLocationId={selectedPayrollLocationId}
+                metadata={currentLocationContext.rows.filter(row => ids.has(row.employeeId))} embeddedAction={action} onViewStateChange={onState}
+                onMessage={notify} />
+            } : undefined}
+            onAttendanceEditorClose={() => {
+              setAttendanceReload(value => value + 1)
+              setLocationReload(value => value + 1)
+            }}
+            employeeCtcLink={canEditEmployee ? employee => `/employees/master?${new URLSearchParams({
+              clientId: String(clientId), employeeId: String(employee.id), edit: '0008', payPeriod: period,
+            })}` : undefined}
             periodLabel={periodLabel} includedIds={includedIds} refreshing={inputsUpdating || inputsStatus !== 'loaded'}
             getWorkbook={request => {
               if (request.key === 'attendancePending') {

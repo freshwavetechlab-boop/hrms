@@ -20,11 +20,15 @@
 .employee-card-ctc dt { color: #5b6174; font-size: 11px; }
 .employee-card-ctc dd { margin: 2px 0 0; color: #24204b; font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .employee-record-workspace .employee-table-name { display: flex; align-items: center; gap: 8px; }
-.employee-record-workspace .employee-table-name > :first-child { flex-shrink: 0; }
+.employee-record-workspace .employee-table-name > :not(strong) { flex-shrink: 0; }
 .employee-record-workspace .candidate-card-title { flex-wrap: nowrap; }
 .employee-record-workspace .employee-table-name > strong,
-.employee-record-workspace .employee-table-manager-name,
 .employee-record-workspace .candidate-card-title h3 {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.employee-record-workspace .employee-table-manager-name {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;

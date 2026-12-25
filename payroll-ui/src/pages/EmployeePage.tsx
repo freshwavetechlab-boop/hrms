@@ -164,7 +164,7 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
   const [infotypes, setInfotypes] = useState<EmployeeInfotypeRecord[]>([])
   const [changeReason, setChangeReason] = useState('')
   const [modalOpen, setModalOpen] = useState(false)
-  const openedEmailReminder = useRef('')
+  const openedEditorLink = useRef('')
   const [deleteTarget, setDeleteTarget] = useState<Employee | null>(null)
   const [resignTarget, setResignTarget] = useState<Employee | null>(null)
   const [documentRevision, setDocumentRevision] = useState(0)
@@ -454,13 +454,14 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
   }
   useEffect(() => {
     if (view !== 'master' || !directoryLoaded || modalOpen) return
-    const target = employeeEmailEditTarget(searchParams, !!session?.user.permissions.includes('employees.manage'), clientFilter, employees)
+    const infotype = searchParams.get('edit') === '0008' ? '0008' : '0001'
+    const target = employeeEmailEditTarget(searchParams, !!session?.user.permissions.includes('employees.manage'), clientFilter, employees, infotype)
     if (!target) return
     const requestKey = `${dataScope}:${route.key}:${target.clientId}:${target.id}`
-    if (openedEmailReminder.current === requestKey) return
-    openedEmailReminder.current = requestKey
+    if (openedEditorLink.current === requestKey) return
+    openedEditorLink.current = requestKey
     setSearchParams(consumeEmployeeEmailEditLink(searchParams), { replace: true })
-    void editEmployee(target, '0001')
+    void editEmployee(target, infotype)
   }, [view, directoryLoaded, modalOpen, searchParams, clientFilter, employees, session?.user.permissions.join('|'), dataScope, route.key])
   const rosterEmployee = modalOpen && savedEmployee ? employees.find(row => row.id === savedEmployee.id && row.clientId === savedEmployee.clientId) : undefined
   const savedPayChanged = rosterEmployee && savedEmployee && (
@@ -529,7 +530,7 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
         void load()
         return
       }
-      notifyEmployeeMasterSaved(employee.clientId, { pfApplicabilityChanged: hasStatutoryChanges })
+      notifyEmployeeMasterSaved(employee.clientId, { pfApplicabilityChanged: hasStatutoryChanges, payrollEligibilityChanged: employeeInfotype === '0008' })
       if (isNew) {
         const saved = { ...employee, id: response.data.id, employeeCode: response.data.employeeCode ?? code }
         if (saved.pfCappingChange) {

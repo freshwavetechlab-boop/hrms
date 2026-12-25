@@ -910,6 +910,26 @@ test('monthly template upload reuses the scoped monthly importer and requires re
   assert.equal(h.saves[0][2][0].presentDays, 0); assert.equal(h.saves[0][2][0].lopDays, 30)
 })
 
+test('the payroll popup opens the existing upload for its pending employees and reviews before applying', async () => {
+  const h = monthly([monthlyMeta(1)], { props: { embeddedAction: 'upload' } })
+  assert.equal(h.one((_, node) => node.type === 'AttendanceBulkWorkbookModal'), undefined)
+  h.loads.at(-1).resolve({ ok: true, data: [monthlyRow(1), monthlyRow(2)] })
+  await flush(h)
+  const uploader = h.one((_, node) => node.type === 'AttendanceBulkWorkbookModal')
+  assert.equal(uploader.month, '2026-09')
+  await uploader.onDownload(true)
+  const data = cells(h.downloads[0][1][0])
+  assert.equal(data.rows.length, 1)
+  assert.equal(data.rows[0][data.headers.indexOf('EmployeeCode')], 'EMP1')
+  const reviewRow = [...data.rows[0]]
+  reviewRow[data.headers.indexOf('PresentDays')] = '27'
+  reviewRow[data.headers.indexOf('PayableDays')] = '27'
+  await uploader.onUpload({ sheets: [{ ...data, rows: [reviewRow] }] }); await flush(h)
+  assert.equal(h.saves.length, 0)
+  h.one(p => p['data-testid'] === 'monthly-attendance-apply').onClick(); await flush(h)
+  assert.deepEqual(h.saves[0][2].map(row => [row.employeeId, row.payableDays]), [[1, 27]])
+})
+
 test('payroll divisor uses the policy by default and stored day precision is validated on blur; fetch failures can refresh', async () => {
   const h = monthly(); await h.load()
   assert.equal(h.day(1, 'workingDays').props.placeholder, '30')

@@ -10,7 +10,7 @@ import { useToast } from './ToastProvider'
 
 export default function SalaryTemplateApplyEmployees({ clientId, clientName, template, locations, onClose, revision }: {
   clientId: number; clientName: string; template: Structure; locations: WorkLocation[]; onClose: () => void
-  revision?: { expected: Structure; draftVersion?: string; onApply: (approval: SalaryTemplateRevisionApproval) => Promise<void>; onSaveWithoutRevision?: () => Promise<void> }
+  revision?: { expected: Structure; effectiveMonth?: string | null; draftVersion?: string; onApply: (approval: SalaryTemplateRevisionApproval) => Promise<void>; onSaveWithoutRevision?: () => Promise<void> }
 }) {
   const notify = useToast()
   const [employees, setEmployees] = useState<Employee[]>([])
@@ -79,6 +79,7 @@ export default function SalaryTemplateApplyEmployees({ clientId, clientName, tem
     templates={[template]} initialTemplateId={String(template.id)} afterTemplateSave={!revision} loading={false} filtered={false}
     canRemoveTestPayroll={false} onCancel={onClose} onAssign={onAssign}
     ctcImpact={revision ? {
+      effectiveMonth: revision.effectiveMonth,
       onSaveWithoutRevision: revision.onSaveWithoutRevision,
       onReview: async effectiveMonth => {
         const result = await reviewSalaryTemplateCtcImpact(clientId, template, revision.expected, effectiveMonth, requestScope.current?.signal, revision.draftVersion)

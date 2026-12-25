@@ -8,6 +8,15 @@ new Function('exports', ts.transpileModule(readFileSync(new URL('../src/utils/em
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText)(exported)
 const { employeeEmailEditTarget, consumeEmployeeEmailEditLink } = exported
+test('a scoped payroll CTC shortcut opens Basic Pay for the specified employee', () => {
+  const employee = { id: 12, clientId: 5 }
+  const query = new URLSearchParams('clientId=5&employeeId=12&edit=0008&payPeriod=2026-11')
+  assert.equal(employeeEmailEditTarget(query, true, 5, [employee], '0008'), employee)
+  assert.equal(employeeEmailEditTarget(query, false, 5, [employee], '0008'), undefined)
+  assert.equal(employeeEmailEditTarget(query, true, 7, [employee], '0008'), undefined)
+  assert.equal(employeeEmailEditTarget(query, true, 5, [employee]), undefined)
+  assert.equal(consumeEmployeeEmailEditLink(query).get('payPeriod'), '2026-11')
+})
 const rows = [{ id: 12, clientId: 5, name: 'Synthetic employee' }, { id: 21, clientId: 7, name: 'Another employee' }]
 
 test('email reminder opens only a loaded employee in the authorized current client and editable infotype', () => {

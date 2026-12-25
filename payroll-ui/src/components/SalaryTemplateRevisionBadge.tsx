@@ -35,7 +35,7 @@ export default function SalaryTemplateRevisionBadge({ clientId, templateId, disa
     const unsubscribe = onEmployeeMasterSaved(clientId, refresh)
     return () => { request?.abort(); unsubscribe() }
   }, [clientId, templateId, reload])
-  useEffect(() => { onMonth?.(currentMonth) }, [currentMonth, onMonth])
+  useEffect(() => { if (revision) onMonth?.(revision.effectiveMonth) }, [revision, onMonth])
 
   const save = async () => {
     if (!editing || saving) return

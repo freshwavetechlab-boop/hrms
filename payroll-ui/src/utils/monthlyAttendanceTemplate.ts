@@ -70,7 +70,7 @@ export function pendingAttendanceWorkbook(pending: Employee[], attendance: Emplo
     } else editable.push(row)
   }
   const scopedLocations = new Map(locations.filter(item => item.clientId === clientId).map(item => [item.id, item]))
-  const sheets = rules.workbook(editable, scopedLocations, false)
+  const sheets = rules.workbook(editable, scopedLocations, true)
   if (review.rows.length > 1) sheets.push(review)
   return sheets
 }

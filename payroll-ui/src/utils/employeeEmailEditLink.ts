@@ -1,5 +1,5 @@
-export function employeeEmailEditTarget<T extends { id: number; clientId: number }>(params: URLSearchParams, canManage: boolean, clientId: number, employees: T[]): T | undefined {
-  if (!canManage || params.get('edit') !== '0001') return undefined
+export function employeeEmailEditTarget<T extends { id: number; clientId: number }>(params: URLSearchParams, canManage: boolean, clientId: number, employees: T[], infotype: '0001' | '0008' = '0001'): T | undefined {
+  if (!canManage || params.get('edit') !== infotype) return undefined
   const rawEmployee = params.get('employeeId') ?? '', rawClient = params.get('clientId') ?? ''
   if (!/^[1-9]\d*$/.test(rawEmployee) || !/^[1-9]\d*$/.test(rawClient)) return undefined
   const employeeId = Number(rawEmployee), requestedClient = Number(rawClient)

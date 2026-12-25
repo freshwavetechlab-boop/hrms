@@ -37,14 +37,14 @@ test('pending payroll export round-trips through Monthly Inputs with the same cy
   const [sheet] = pendingAttendanceWorkbook(pending, rows, context, locations)
   const cells = sheet.rows.map(row => row.map(cell => String(value(cell))))
   assert.deepEqual(cells.slice(1).map(r => [r[1], ...r.slice(5, 9)]), [
-    ['0011', 'Delhi', '31', '', ''], ['0012', 'Delhi', '26', '', ''], ['0013', 'Delhi', '25', '', ''],
+    ['0011', 'Delhi', '31', '', ''], ['0012', 'Delhi', '26', '', ''], ['0013', 'Delhi', '25', '0', '0'],
   ])
   const rules = monthlyInputRules(month, context.rows)
   const roster = rows.slice(0, 3).map(r => ({ ...r, payrollDays: rules.payrollDaysForRow(r), workLocationName: rules.locationName(r) }))
   cells[1][7] = '29.5'
   cells[2][7] = '24'; cells[2][8] = '25'
   const result = prepare(cells, roster, month, 30)
-  assert.deepEqual(result.map(r => [r.employeeId, r.presentDays, r.payableDays, r.lopDays]), [[11, 29.5, 29.5, 1.5], [12, 24, 25, 1]])
+  assert.deepEqual(result.map(r => [r.employeeId, r.presentDays, r.payableDays, r.lopDays]), [[11, 29.5, 29.5, 1.5], [12, 24, 25, 1], [13, 0, 0, 25]])
   assert.equal(JSON.stringify({ rows, pending }), before)
   assert.throws(() => pendingAttendanceWorkbook(pending, rows, { ...context, clientId: 8 }, locations), /scope changed/)
   context.rows[0].monthlyPayrollDays = 31

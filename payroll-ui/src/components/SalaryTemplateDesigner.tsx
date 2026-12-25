@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { DeleteOutlined, DownloadOutlined, UploadOutlined, MoreOutlined, PlusOutlined, AppstoreOutlined, ArrowRightOutlined, FileExcelOutlined, UserAddOutlined, TeamOutlined } from '@ant-design/icons'
 import { Alert, Button, Checkbox, Dropdown, Input, Segmented, Select, Switch } from 'antd'
 import type { TableRowSelection } from 'antd/es/table/interface'
@@ -120,7 +120,7 @@ export default function SalaryTemplateDesigner({ fixedClientId, initialClientId,
   const canOpenEmployees = employeesLoaded && !!clientId && !!session?.user.permissions.some(permission => permission === 'employees.manage' || hasClientEmployees && permission === 'employees.view')
   const canApplyTemplate = clientId > 0 && !!session?.user.isActive && !session.user.mustChangePassword
     && (session.user.clientId == null || session.user.clientId === clientId) && session.user.permissions.includes('employees.manage')
-  const [assignmentPrompt, setAssignmentPrompt] = useState<{ clientId: number; template: Structure; expected?: Structure } | null>(null)
+  const [assignmentPrompt, setAssignmentPrompt] = useState<{ clientId: number; template: Structure; expected?: Structure; effectiveMonth?: string | null } | null>(null)
   const canDeleteTemplate = session && (!session.user.clientId || session.user.clientId === clientId)
     && (session.user.permissions.includes('settings.manage') || session.user.clientId === clientId && session.user.permissions.includes('client.settings.manage'))
   const [deletion, setDeletion] = useState<{ clientId: number; template: Structure } | null>(null)
@@ -148,7 +148,12 @@ export default function SalaryTemplateDesigner({ fixedClientId, initialClientId,
   const [simulationOpen, setSimulationOpen] = useState(false)
   const [simulationTemplate, setSimulationTemplate] = useState<Structure | null>(null)
   const [simulationFromMaster, setSimulationFromMaster] = useState(false)
-  const [effectiveMonth, setEffectiveMonth] = useState<string | null>(null)
+  const [revisionMonth, setRevisionMonth] = useState<{ clientId: number; templateId: number; month: string | null }>()
+  const readRevisionMonth = useCallback((month: string | null) => {
+    setRevisionMonth({ clientId, templateId: structure.id, month })
+  }, [clientId, structure.id])
+  const effectiveMonth = revisionMonth?.clientId === clientId && revisionMonth.templateId === structure.id
+    ? revisionMonth.month : savedRevision?.approvedEffectiveMonth ?? null
   const [formulaMode, setFormulaMode] = useState<FormulaMode>('default')
   const [baseToken, setBaseToken] = useState('')
   const [percent, setPercent] = useState('')
@@ -449,7 +454,7 @@ export default function SalaryTemplateDesigner({ fixedClientId, initialClientId,
     if (baseline?.id === structure.id && baseline.active !== false && structure.active !== false && owners.length === 1 && owners[0] === clientId && !draftComponents.length) {
       const calculationChanged = templateCalculationChanged(baseline, structure)
       if (calculationChanged && canApplyTemplate && !savedRevision?.saved) {
-        setAssignmentPrompt({ clientId, template: { ...structure, name: structure.name.trim() }, expected: baseline })
+        setAssignmentPrompt({ clientId, template: { ...structure, name: structure.name.trim() }, expected: baseline, effectiveMonth })
         return
       }
       if (calculationChanged || (savedRevision?.version && !savedRevision.approvedEffectiveMonth)) {
@@ -476,7 +481,7 @@ export default function SalaryTemplateDesigner({ fixedClientId, initialClientId,
         <Button disabled={busy || !!revisionLoadError || !structure.lines.length} onClick={event => { event.currentTarget.blur(); openSimulation(structure, !!structure.id && matchesBaseline) }}>Excel simulation</Button>
         {!!structure.id && structure.active !== false && idsFor(structure.clientId).length === 1 &&
           <SalaryTemplateRevisionBadge key={`${clientId}:${structure.id}`} clientId={clientId} templateId={structure.id}
-            disabled={saving} onMonth={setEffectiveMonth} onSaved={() => void loadSavedRevision(editorBaseline.current, true)} />}
+            disabled={saving} onMonth={readRevisionMonth} onSaved={() => void loadSavedRevision(editorBaseline.current, true)} />}
         <PayrollAdvisor components={components} template={structure} clients={clients} fixedClientId={clientId || fixedClientId} onDisableProration={code => { const c = components.find(item => item.code === code); if (c) updateLine(String(c.id), { proRataOverride: 'false' }) }} />
         <Button type="primary" loading={busy} disabled={!!revisionLoadError || !clientId || !structure.name.trim() || !lines.length || calculationErrors.size > 0 || (!!structure.id && !hasUnsavedChanges)} onClick={() => void saveAndClose()}>Save template</Button>
       </>}
@@ -574,6 +579,7 @@ export default function SalaryTemplateDesigner({ fixedClientId, initialClientId,
         template={assignmentPrompt.template} locations={locations} onClose={() => setAssignmentPrompt(null)}
         revision={reviewBaseline ? {
           expected: reviewBaseline,
+          effectiveMonth: assignmentPrompt.effectiveMonth,
           draftVersion: savedRevision?.saved ? savedRevision.version ?? undefined : undefined,
           onSaveWithoutRevision: savedRevision?.saved ? undefined : async () => {
             if (busy || contextClient.current !== clientId || !await commitTemplate(reviewBaseline, undefined, true))

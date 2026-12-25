@@ -25,7 +25,7 @@ import { downloadXlsx } from '../utils/xlsx'
 import { getWorkLocationsResult } from '../services/settingsService'
 import { useClientMetadata } from '../hooks/useClientMetadata'
 
-type Props = { clientId: number; reviewMonth?: string; onReviewMonthChange?: (month: string) => void; clientControl?: ReactNode; headerControlsSlot?: string;
+type Props = { clientId: number; reviewMonth?: string; onReviewMonthChange?: (month: string) => void; clientControl?: ReactNode; headerControlsSlot?: string; embeddedAction?: 'edit' | 'upload';
   metadata: LocationAttendanceRow[]; navigationLocationId: number; onPayrollNavigate?: AttendancePayrollNavigate; onMessage: (message: string, type?: ToastType) => void; onOpenLocationGrid?: () => void; viewControls?: ReactNode; onViewStateChange?: (state: { dirty: boolean; busy: boolean }) => void }
 type FillDayField = 'presentDays' | 'payableDays'
 type DayField = FillDayField | 'payrollDaysOverride'
@@ -57,6 +57,7 @@ export default function MonthlyAttendanceInputs(p: Props) {
   const calendarDays = monthlyAttendanceCalendarDays(month)
   const [rows, setRows] = useState<EmployeeMonthlyAttendance[]>([]), [edits, setEdits] = useState<Record<number, Inputs>>({})
   const [tool, setTool] = useState<'upload' | 'fill' | null>(null)
+  const openedUpload = useRef(false)
   const [draft, setDraft] = useState<MonthlyAttendanceReviewedRow[] | null>(null)
   const [fillDays, setFillDays] = useState(''), [fillReview, setFillReview] = useState<FillReview | null>(null)
   const selectedDraft = fillReview ? draft?.filter(row => fillReview.selectedIds.has(row.employeeId)) : draft
@@ -175,6 +176,12 @@ export default function MonthlyAttendanceInputs(p: Props) {
   }
 
   const overtimeDirty = Object.keys(overtimeEdits).length > 0
+  useEffect(() => {
+    if (p.embeddedAction === 'upload' && !loading && rows.length && !openedUpload.current) {
+      openedUpload.current = true
+      setTool('upload')
+    }
+  }, [p.embeddedAction, loading, rows.length])
   useEffect(() => { p.onViewStateChange?.({ dirty: changes.length > 0 || !!draft || overtimeDirty, busy: saving || autoSaving || uploading || downloading }) }, [changes.length, draft, overtimeDirty, saving, autoSaving, uploading, downloading, p.onViewStateChange])
   useEffect(() => { if (p.reviewMonth) setMonth(p.reviewMonth) }, [p.reviewMonth])
   useEffect(() => { p.onReviewMonthChange?.(month) }, [month, p.onReviewMonthChange])
@@ -644,10 +651,10 @@ export default function MonthlyAttendanceInputs(p: Props) {
     {p.viewControls}
     <div className="attendance-review-controls">
       {p.clientControl}
-      <label className="attendance-review-field attendance-review-month">
+      {!p.embeddedAction && <label className="attendance-review-field attendance-review-month">
         <span><CalendarOutlined /> Payroll month</span>
         <Input type="month" disabled={saving || autoSaving || uploading || !!draft || overtimeDirty || !!changes.length} value={month} onChange={event => setMonth(event.target.value)} />
-      </label>
+      </label>}
       <div className="monthly-attendance-options">
         {joiningDateControl}
         <Checkbox checked={overtimeEnabled} disabled={loading || saving || autoSaving || uploading || !!draft || overtimeDirty || !rows.length}
@@ -689,7 +696,7 @@ export default function MonthlyAttendanceInputs(p: Props) {
     </Modal>
     {error && <Alert type="error" showIcon message={error} action={!rows.length && !loading
       ? <Button onClick={() => setRevision(value => value + 1)}>Retry attendance</Button> : undefined} />}
-    <DataTable rows={rows} fillHeight hideExport loading={loading} getRowId={row => row.employeeId} onVisibleRowsChange={receiveVisibleRows} rowLabel="employees" emptyText={error ? 'Attendance could not be loaded. Review the message above.' : 'No employees belong to this attendance scope.'} columns={[
+    <DataTable rows={rows} fillHeight={!p.embeddedAction} scrollY={p.embeddedAction ? 'clamp(130px, 45dvh, 480px)' : undefined} hideExport loading={loading} getRowId={row => row.employeeId} onVisibleRowsChange={receiveVisibleRows} rowLabel="employees" emptyText={error ? 'Attendance could not be loaded. Review the message above.' : 'No employees belong to this attendance scope.'} columns={[
       { key: 'employeeName', label: 'Employee', width: showSplits ? 202 : 164, wrap: true, value: row => `${row.employeeName} ${row.employeeCode}`, render: row => <>
         {showSplits && <Tooltip title={readOnlyReason(row) || 'Split payable days by work location'}>
           <Button size="small" style={{ float: 'right' }} icon={<BranchesOutlined />} type={hasMonthlySplit(row) ? 'primary' : 'default'}

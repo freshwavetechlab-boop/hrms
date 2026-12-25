@@ -4,7 +4,7 @@ import { useToast } from './ToastProvider'
 import type { Employee, PayRun } from '../types/payroll'
 import { calculatedPayrollProgress, progressEmployeeName as displayName, type ProgressEmployee, type ProgressStatus, type RegularPayrollProgress as Progress } from '../utils/regularPayrollProgress'
 import { downloadXlsx } from '../utils/xlsx'
-import PayrollProgressPreview, { type ProgressWorkbook } from './PayrollProgressPreview'
+import PayrollProgressPreview, { type ProgressAttendanceEditor, type ProgressWorkbook } from './PayrollProgressPreview'
 import './RegularPayrollProgress.css'
 
 const statuses = [
@@ -22,7 +22,7 @@ const registerLabel = 'Full payroll register and month-to-month comparison'
 const formatCount = (n: number) => n.toLocaleString('en-IN')
 const shareLabel = (share: number) => share > 0 && share < 0.1 ? '<0.1%' : share < 100 && share > 99.9 ? '>99.9%' : `${Number(share.toFixed(1))}%`
 
-export default function RegularPayrollProgress({ progress: roster, savedRun, periodLabel, scopeLabel, locationFiltered, loading, unavailable, includedIds, refreshing, getWorkbook, onOpenRegister, children, previewKey, onPreview }: {
+export default function RegularPayrollProgress({ progress: roster, savedRun, periodLabel, scopeLabel, locationFiltered, loading, unavailable, includedIds, refreshing, getWorkbook, onOpenRegister, children, previewKey, onPreview, onOpenAttendance, renderAttendanceEditor, onAttendanceEditorClose, employeeCtcLink }: {
   progress: Progress | null; savedRun?: PayRun; periodLabel: string; scopeLabel: string; loading: boolean; unavailable: boolean
   locationFiltered: boolean
   includedIds: readonly number[]; refreshing: boolean
@@ -31,6 +31,10 @@ export default function RegularPayrollProgress({ progress: roster, savedRun, per
   children: ReactNode
   previewKey?: ProgressStatus
   onPreview: (key?: ProgressStatus) => void
+  onOpenAttendance: (employeeIds: number[]) => void
+  renderAttendanceEditor?: (employeeIds: number[], ...args: Parameters<ProgressAttendanceEditor>) => ReactNode
+  onAttendanceEditorClose: () => void
+  employeeCtcLink?: (employee: Employee) => string
 }) {
   const notify = useToast()
   // The parent keys this component by scope and run. A saved run can span several locations.
@@ -41,6 +45,9 @@ export default function RegularPayrollProgress({ progress: roster, savedRun, per
   const progress = run ? saved : roster
   const scope = run ? `Run #${run.id}` : scopeLabel
   const busy = !run && refreshing
+  const pendingIds = progress?.attendancePending.map(employee => employee.id) ?? []
+  const ctcByCode = new Map(!run ? roster?.otherPending.filter(employee => !(employee.annualCtc > 0))
+    .map(employee => [employee.employeeCode, employee] as const) : undefined)
   const header = <div className="regular-progress-heading">
     <h3>Monthly progress</h3>
     {children}
@@ -151,6 +158,16 @@ export default function RegularPayrollProgress({ progress: roster, savedRun, per
     </> : <p>{run ? 'No included employees in this run.' : 'No active employees in this policy and location.'}</p>}
 
     {openStatus && <PayrollProgressPreview status={openStatus.label} period={periodLabel} scope={scope} locationPicker={run ? undefined : children}
-      workbook={workbookFor(openStatus)} onDownload={download} onClose={() => onPreview()} />}
+      onOpenAttendance={openStatus.key === 'attendancePending' && !busy && pendingIds.length ? () => onOpenAttendance(pendingIds) : undefined}
+      attendanceEditor={openStatus.key === 'attendancePending' && renderAttendanceEditor && pendingIds.length
+        ? (...args) => renderAttendanceEditor(pendingIds, ...args) : undefined}
+      ctcLink={openStatus.key === 'otherPending' && employeeCtcLink ? code => {
+        const employee = ctcByCode.get(code)
+        return employee && employeeCtcLink(employee)
+      } : undefined}
+      workbook={workbookFor(openStatus)} onDownload={download} onClose={refresh => {
+        onPreview()
+        if (refresh) onAttendanceEditorClose()
+      }} />}
   </section>
 }
