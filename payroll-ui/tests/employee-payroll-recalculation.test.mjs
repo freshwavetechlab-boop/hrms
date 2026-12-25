@@ -28,6 +28,12 @@ test('blocked or incomplete preview cannot authorize a save', () => {
   assert.match(recalculationPreviewError({ ...preview, canApply: false, blockers: ['Effective salary missing'] }, run, employee), /Effective salary missing/)
   for (const patch of [{ expectedFingerprint: '' }, { before: null }, { after: null }]) assert.match(recalculationPreviewError({ ...preview, ...patch }, run, employee), /complete reviewed calculation/)
 })
+test('pay adjustment preview must confirm the selected reason before save', () => {
+  const reasonCode = 'DIWALI_ADVANCE_RECOVERY'
+  assert.match(recalculationPreviewError(preview, run, employee, reasonCode), /selected adjustment reason/)
+  assert.match(recalculationPreviewError({ ...preview, adjustmentReasonCode: 'TRANSPORTATION_DEDUCTION' }, run, employee, reasonCode), /selected adjustment reason/)
+  assert.equal(recalculationPreviewError({ ...preview, adjustmentReasonCode: reasonCode }, run, employee, reasonCode), '')
+})
 test('non-finite amounts or known attendance are rejected', () => {
   for (const field of ['gross', 'deductions', 'net', 'payableDays', 'presentDays']) assert.match(recalculationPreviewError({ ...preview, after: { ...totals, [field]: Number.NaN } }, run, employee), /invalid amounts or attendance/)
 })

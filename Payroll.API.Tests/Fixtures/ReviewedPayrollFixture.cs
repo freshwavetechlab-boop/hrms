@@ -57,6 +57,7 @@ public sealed class ReviewedPayrollFixture
             await db.ExecuteAsync(@"
 CREATE TABLE IF NOT EXISTS modulesettings(client_id INT NOT NULL,ModuleCode VARCHAR(120) NOT NULL,IsEnabled BOOLEAN NOT NULL DEFAULT TRUE,SettingsJson JSON,PRIMARY KEY(client_id,ModuleCode));
 CREATE TABLE IF NOT EXISTS payrollsetups(Id INT PRIMARY KEY AUTO_INCREMENT,SetupJson JSON);
+CREATE TABLE IF NOT EXISTS dropdownmasters(Id INT PRIMARY KEY AUTO_INCREMENT,ClientId INT NOT NULL,Type VARCHAR(100) NOT NULL,Value VARCHAR(200) NOT NULL,IsActive BOOLEAN NOT NULL DEFAULT TRUE,UNIQUE KEY UX_DropdownMasters_Client_Type_Value (ClientId,Type,Value));
 CREATE TABLE IF NOT EXISTS tax_client_settings(id INT PRIMARY KEY AUTO_INCREMENT,client_id INT NOT NULL,financial_year VARCHAR(10),enabled BOOLEAN DEFAULT FALSE,project_monthly_tds BOOLEAN DEFAULT FALSE,tax_deduction_component_code VARCHAR(80) DEFAULT 'TDS',active BOOLEAN DEFAULT TRUE);
 CREATE TABLE IF NOT EXISTS tax_rule_versions(id INT PRIMARY KEY AUTO_INCREMENT,financial_year VARCHAR(10),active BOOLEAN DEFAULT FALSE);
 CREATE TABLE IF NOT EXISTS employee_monthly_attendance(id BIGINT PRIMARY KEY AUTO_INCREMENT,client_id INT NOT NULL,employee_id INT NOT NULL,attendance_month CHAR(7) NOT NULL,working_days DECIMAL(8,2),present_days DECIMAL(8,2) NULL,payable_days DECIMAL(8,2),source_type VARCHAR(80) DEFAULT '',remarks TEXT,UNIQUE KEY UX_ReviewedMonthly(client_id,employee_id,attendance_month));

@@ -3,7 +3,7 @@ namespace Payroll.API.Models;
 public sealed record PayRunEmployeeRecalculationTotals(decimal Gross, decimal Deductions, decimal Net,
     decimal? PresentDays, decimal PayableDays);
 public sealed record PayRunEmployeeRecalculationChange(string Code, string Name, string Category, decimal Before, decimal After);
-public sealed record PayRunEmployeeAdjustmentInput(string ComponentId, decimal Amount);
+public sealed record PayRunEmployeeAdjustmentInput(string ComponentId, decimal Amount, string? ReasonCode = null);
 public sealed record PayRunEmployeeAdjustmentComponent(string Id, string Code, string Name, string Category);
 public sealed record RecalculatePayRunEmployeeRequest(string ExpectedFingerprint, bool Confirmed, string Reason,
     PayRunEmployeeAdjustmentInput? Adjustment = null);
@@ -23,4 +23,5 @@ public sealed class PayRunEmployeeRecalculationPreview
     public PayRunEmployeeRecalculationTotals? After { get; set; }
     public List<PayRunEmployeeRecalculationChange> Changes { get; set; } = [];
     public List<PayRunEmployeeAdjustmentComponent> AdjustmentComponents { get; set; } = [];
+    public string? AdjustmentReasonCode { get; set; }
 }

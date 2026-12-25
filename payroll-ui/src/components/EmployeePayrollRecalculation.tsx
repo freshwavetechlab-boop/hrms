@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 import { Alert, Button, Checkbox, Drawer, Input, InputNumber, Select } from 'antd'
 import { Link } from 'react-router-dom'
 import { getJsonResult, postJson } from '../services/apiClient'
-import type { PayRun, RunEmployee } from '../types/payroll'
+import { getDropdownsResult } from '../services/settingsService'
+import type { Drop, PayRun, RunEmployee } from '../types/payroll'
+import { adjustmentReasonOptions, clientAdjustmentReasonLabels, resolveAdjustmentReasonCode } from '../utils/payrollAdjustmentIdentity'
 import { recalculationPreviewError, type EmployeeAdjustmentComponent, type EmployeeRecalculationPreview } from '../utils/employeePayrollRecalculation'
 import { money } from '../utils/salary'
 import { presentDayText } from '../utils/payrollAttendanceDisplay'
@@ -21,6 +23,8 @@ export default function EmployeePayrollRecalculation({ run, employee, disabled, 
   const [adjustmentMode, setAdjustmentMode] = useState(false)
   const [components, setComponents] = useState<EmployeeAdjustmentComponent[]>([])
   const [componentId, setComponentId] = useState<string>()
+  const [reasonMasters, setReasonMasters] = useState<Drop[]>([])
+  const [adjustmentReason, setAdjustmentReason] = useState('')
   const [amount, setAmount] = useState<number | null>(null)
   const [checkingAdjustment, setCheckingAdjustment] = useState(false)
   const [attempt, setAttempt] = useState(0)
@@ -29,17 +33,26 @@ export default function EmployeePayrollRecalculation({ run, employee, disabled, 
   const { employeeId } = employee
   const path = `/api/pay-runs/${id}/employees/${employeeId}`
   const validAmount = isValidAmount(amount)
+  const reasonLabels = clientAdjustmentReasonLabels(reasonMasters, clientId)
+  const reasonOptions = adjustmentReasonOptions(reasonLabels, '')
+  const defaultReason = components.find(component => component.id === componentId)?.category === 'Deduction' ? 'Recovery/Correction' : 'Arrears'
+  const reasonCode = resolveAdjustmentReasonCode(adjustmentReason || defaultReason, reasonLabels)
   const refresh = async (forAdjustment = false) => {
     if (pending.current) return
     const request = ++sequence.current
     pending.current = true; setBusy(true); setError(''); setPreview(null); setConfirmed(false)
     try {
-      const response = await getJsonResult<EmployeeRecalculationPreview | null>(`${path}/recalculation-preview${forAdjustment ? '?forAdjustment=true' : ''}`, null, { toast: false, loader: false, timeoutMs: 120000 })
+      const [response, masterResult] = await Promise.all([
+        getJsonResult<EmployeeRecalculationPreview | null>(`${path}/recalculation-preview${forAdjustment ? '?forAdjustment=true' : ''}`, null, { toast: false, loader: false, timeoutMs: 120000 }),
+        forAdjustment ? getDropdownsResult() : Promise.resolve(null),
+      ])
       if (request !== sequence.current) return
       if (!response.ok || !response.data) throw Error(response.error || 'Calculation preview is unavailable. Check that the updated API is running.')
       const failure = recalculationPreviewError(response.data, run, employee)
       if (forAdjustment && response.data.payRunId === id && response.data.employeeId === employeeId
         && response.data.clientId === clientId && response.data.payPeriod === payPeriod && response.data.status === 'Draft') {
+        if (!masterResult?.ok) throw Error(masterResult?.error || 'Client adjustment reasons could not be loaded. Refresh the preview.')
+        setReasonMasters(masterResult.data)
         setComponents(response.data.adjustmentComponents ?? [])
         if (!response.data.adjustmentComponents?.length && failure) throw Error(failure)
         return
@@ -53,27 +66,27 @@ export default function EmployeePayrollRecalculation({ run, employee, disabled, 
     if (!open || !adjustmentMode || !componentId || !validAmount) return
     const controller = new AbortController()
     const timer = window.setTimeout(async () => {
-      const response = await postJson(`${path}/recalculation-preview`, { componentId, amount }, null as EmployeeRecalculationPreview | null,
+      const response = await postJson(`${path}/recalculation-preview`, { componentId, amount, reasonCode }, null as EmployeeRecalculationPreview | null,
         { signal: controller.signal, toast: false, loader: false, timeoutMs: 120000 })
       if (controller.signal.aborted) return
       const failure = response.ok && response.data
-        ? recalculationPreviewError(response.data, { id, clientId, payPeriod, status }, { employeeId })
+        ? recalculationPreviewError(response.data, { id, clientId, payPeriod, status }, { employeeId }, reasonCode)
         : response.error || 'Unable to preview this adjustment.'
       setError(failure)
       setPreview(failure ? null : response.data)
       setCheckingAdjustment(false)
     }, 250)
     return () => { window.clearTimeout(timer); controller.abort() }
-  }, [open, adjustmentMode, componentId, amount, validAmount, attempt, path, id, clientId, payPeriod, status, employeeId])
+  }, [open, adjustmentMode, componentId, amount, reasonCode, validAmount, attempt, path, id, clientId, payPeriod, status, employeeId])
 
-  const updateAdjustment = (nextComponent: string | undefined, nextAmount: number | null) => {
-    setComponentId(nextComponent); setAmount(nextAmount); setPreview(null); setError('')
+  const updateAdjustment = (nextComponent: string | undefined, nextAmount: number | null, nextReason = adjustmentReason) => {
+    setComponentId(nextComponent); setAmount(nextAmount); setAdjustmentReason(nextReason); setPreview(null); setError('')
     setCheckingAdjustment(!!nextComponent && isValidAmount(nextAmount))
   }
   const save = async () => {
-    const adjustment = adjustmentMode && componentId && validAmount ? { componentId, amount } : undefined
+    const adjustment = adjustmentMode && componentId && validAmount ? { componentId, amount, reasonCode } : undefined
     if (pending.current || !preview || (adjustmentMode ? !adjustment : !confirmed || !reason.trim())
-      || recalculationPreviewError(preview, run, employee)) return
+      || recalculationPreviewError(preview, run, employee, adjustment?.reasonCode)) return
     const fingerprint = preview.expectedFingerprint
     pending.current = true; setBusy(true); setPreview(null); setConfirmed(false); setError('')
     try {
@@ -88,7 +101,7 @@ export default function EmployeePayrollRecalculation({ run, employee, disabled, 
   const unavailable = disabled || run.status !== 'Draft' || employee.isSkipped
   const openEditor = (forAdjustment: boolean) => {
     setOpen(true); setReason(''); setAdjustmentMode(forAdjustment)
-    setComponents([]); updateAdjustment(undefined, null)
+    setComponents([]); setReasonMasters([]); updateAdjustment(undefined, null, '')
     void refresh(forAdjustment)
   }
   const retryPreview = () => {
@@ -115,6 +128,10 @@ export default function EmployeePayrollRecalculation({ run, employee, disabled, 
         <label className="payroll-correction-field"><span>Amount</span><InputNumber aria-label="Adjustment amount"
           min={0} max={maxAdjustment} precision={2} prefix="₹" value={amount} disabled={busy}
           onChange={value => updateAdjustment(componentId, value)} /></label>
+        <label className="payroll-correction-field"><span>Adjustment Reason</span><Select<string> aria-label="Adjustment Reason"
+          showSearch optionFilterProp="label" value={reasonCode} options={reasonOptions} disabled={busy || !components.length}
+          getPopupContainer={trigger => trigger.parentElement ?? trigger}
+          onChange={value => updateAdjustment(componentId, amount, value)} /></label>
       </div> : <>
         <p className="payroll-correction-copy">Use this after updating this employee’s attendance or salary details. Compare the saved pay with the new calculation before applying it to this draft.</p>
         <div className="payroll-correction-links"><Link to={`/attendance?clientId=${run.clientId}&period=${run.payPeriod}&employeeIds=${employee.employeeId}`} target="_blank" rel="noopener noreferrer">Review attendance ↗</Link><Link to="/employees/master" target="_blank" rel="noopener noreferrer">Employee Master ↗</Link></div>

@@ -60,7 +60,7 @@ DELETE l FROM payroll_reconciliation_results l JOIN payruns r ON r.Id=l.PayRunId
 DELETE l FROM payroll_validation_issues l JOIN payruns r ON r.Id=l.PayRunId WHERE r.ClientId=97972;
 DELETE l FROM payrun_step_logs l JOIN payruns r ON r.Id=l.PayRunId WHERE r.ClientId=97972;
 DELETE FROM tax_computation_snapshots WHERE client_id=97972; DELETE FROM payrunemployees WHERE ClientId=97972; DELETE FROM payruns WHERE ClientId=97972;
-DELETE FROM payrolladjustments WHERE ClientId=97972; DELETE FROM tax_client_settings WHERE client_id=97972;
+DELETE FROM payrolladjustments WHERE ClientId=97972; DELETE FROM dropdownmasters WHERE ClientId=97972; DELETE FROM tax_client_settings WHERE client_id=97972;
 DELETE FROM modulesettings WHERE client_id=97972;
 DELETE FROM attendance_group_employees WHERE employee_id IN(9797201,9797202);DELETE FROM attendance_groups WHERE client_id=97972;
 DELETE FROM attendance_shifts WHERE client_id=97972 AND shift_code='SYN-OT-8';
@@ -256,17 +256,24 @@ UPDATE salarystructurelines SET CalculationType='Formula', Formula='UNKNOWN_SHIF
         Assert.Equal(run.PayrollCost + 1000m, withExtra.PayrollCost);
         Assert.Equal(original.Id, Assert.Single(withExtra.Employees, row => row.EmployeeId == One).Id);
         Assert.Equal(other, await SavedAsync(run.Id, Two));
-        var recovery = new PayRunEmployeeAdjustmentInput("979720004000", 200m);
+        await db.ExecuteAsync(@"INSERT INTO dropdownmasters (ClientId,Type,Value,IsActive) VALUES
+(97972,'Adjustment Reason','Diwali Advance Recovery',TRUE),(97972,'Adjustment Reason','Transportation Deduction',TRUE);");
+        var recovery = new PayRunEmployeeAdjustmentInput("979720004000", 200m, "TRANSPORTATION_DEDUCTION");
         preview = (await F.Runs.PreviewEmployeeRecalculationAsync(run.Id, One, recovery))!;
         Assert.True(preview.CanApply, string.Join(" ", preview.Blockers));
         Assert.Equal(preview.Before!.Gross, preview.After!.Gross);
         Assert.Equal(200m, preview.After.Deductions - preview.Before.Deductions);
-        var final = (await F.Runs.RecalculateEmployeeAsync(run.Id, One, request with
-        { ExpectedFingerprint = preview.ExpectedFingerprint, Adjustment = recovery }, "Synthetic correction"))!;
+        Assert.Equal("TRANSPORTATION_DEDUCTION", preview.AdjustmentReasonCode);
+        var recoveryRequest = request with { ExpectedFingerprint = preview.ExpectedFingerprint, Adjustment = recovery };
+        await Assert.ThrowsAsync<InvalidOperationException>(() => F.Runs.RecalculateEmployeeAsync(run.Id, One,
+            recoveryRequest with { Adjustment = recovery with { ReasonCode = "DIWALI_ADVANCE_RECOVERY" } }, "Synthetic correction"));
+        var final = (await F.Runs.RecalculateEmployeeAsync(run.Id, One, recoveryRequest, "Synthetic correction"))!;
         Assert.Equal(withExtra.NetPay - 200m, final.NetPay);
         Assert.Equal(other, await SavedAsync(run.Id, Two));
         Assert.Equal(new[] { "RECALC_EXTRA", "RECALC_RECOVERY" }, await db.QueryAsync<string>(
             "SELECT ComponentCode FROM payrolladjustments WHERE PayRunId=@Id AND EmployeeId=9797201 AND Status='Applied' ORDER BY Id", new { run.Id }));
+        Assert.Equal(new[] { "Arrears", "TRANSPORTATION_DEDUCTION" }, await db.QueryAsync<string>(
+            "SELECT ReasonCode FROM payrolladjustments WHERE PayRunId=@Id AND EmployeeId=9797201 AND Status='Applied' ORDER BY Id", new { run.Id }));
     }
 
     private async Task<string> SavedAsync(int runId, int? employeeId = null)

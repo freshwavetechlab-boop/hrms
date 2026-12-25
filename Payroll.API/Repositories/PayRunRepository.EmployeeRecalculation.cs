@@ -2,6 +2,7 @@ using System.Data;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using Dapper;
 using MySqlConnector;
 using Payroll.API.Models;
@@ -34,6 +35,24 @@ public partial class PayRunRepository
         public string PolicyScopeJson { get; set; } = "";
         public decimal ManualEarnings { get; set; }
         public decimal ManualDeductions { get; set; }
+    }
+
+    private static readonly string[] DraftAdjustmentDefaultReasons =
+        ["Arrears", "Recovery/Correction", "Bonus/Incentive", "Overtime", "Missed Salary", "Reimbursement"];
+
+    internal static string ResolveDraftAdjustmentReason(string? requested, string category, IEnumerable<string> clientReasons)
+    {
+        if (string.IsNullOrWhiteSpace(requested)) return category == "Deduction" ? "Recovery/Correction" : "Arrears";
+
+        static string Key(string reason) => Regex.Replace(reason.Trim().ToUpperInvariant(), @"[\s_]+", "_");
+        var code = Key(requested);
+        if (code.Length <= 80 && code is not (EmployerCostReason or "EXCEL_SETUP" or "EXPENSE_CLAIM"))
+        {
+            if (clientReasons.Any(label => Key(label) == code)) return code;
+            var builtIn = DraftAdjustmentDefaultReasons.FirstOrDefault(reason => Key(reason) == code);
+            if (builtIn is not null) return builtIn;
+        }
+        throw new InvalidOperationException("Select an active adjustment reason for this payroll client.");
     }
 
     internal static void ValidateEmployeeRecalculationRequest(RecalculatePayRunEmployeeRequest request)
@@ -125,7 +144,8 @@ public partial class PayRunRepository
         var preview = new PayRunEmployeeRecalculationPreview { PayRunId = state.Run.Id, ClientId = state.Run.ClientId, PayPeriod = state.Run.PayPeriod,
             Status = state.Run.Status, EmployeeId = employeeId, EmployeeCode = state.Before?.EmployeeCode ?? "", EmployeeName = state.Before?.EmployeeName ?? "",
             Before = state.Before is null ? null : RecalculationTotals(state.Before), After = state.After is null ? null : RecalculationTotals(state.After),
-            Blockers = state.Blockers.ToList(), AdjustmentComponents = state.AdjustmentComponents };
+            Blockers = state.Blockers.ToList(), AdjustmentComponents = state.AdjustmentComponents,
+            AdjustmentReasonCode = state.NewAdjustment?.ReasonCode };
         if (state.Before is not null && state.After is not null) preview.Changes = EmployeeRecalculationChanges(state.Before.DetailsJson, state.After.DetailsJson);
         preview.ExpectedFingerprint = RecalculationHash(new { Version = 1, state.Run, state.Cohort, state.Employee, state.Attendance, state.SetupJson,
             state.Adjustments, state.NewAdjustment, state.TaxInputs, state.OldTaxJson, state.OldLinesJson, state.OldTracesJson, state.PolicyScopeJson,
@@ -294,12 +314,16 @@ VALUES(@RunId,@EmployeeId,61,'Reviewed single employee recalculation',UTC_TIMEST
                     ?? throw new InvalidOperationException("Select an active earning or recovery component for this payroll.");
                 if (adjustment.Amount <= 0 || adjustment.Amount > 1_000_000_000m || decimal.Round(adjustment.Amount, 2) != adjustment.Amount)
                     throw new InvalidOperationException("Enter a positive adjustment amount with up to two decimal places.");
+                IEnumerable<string> reasonLabels = string.IsNullOrWhiteSpace(adjustment.ReasonCode) ? [] :
+                    await db.QueryAsync<string>("SELECT Value FROM dropdownmasters WHERE ClientId=@ClientId AND Type='Adjustment Reason' AND IsActive=TRUE",
+                        new { run.ClientId }, tx);
+                var reasonCode = ResolveDraftAdjustmentReason(adjustment.ReasonCode, component.Category, reasonLabels);
                 state.NewAdjustment = new PayrollAdjustment
                 {
                     ClientId = run.ClientId, EmployeeId = employeeId, EmployeeCode = state.Before.EmployeeCode, EmployeeName = state.Before.EmployeeName,
                     ComponentId = int.TryParse(component.Id, out var id) ? id : 0, ComponentCode = component.Code, ComponentName = component.Name,
                     AdjustmentType = component.Category, Amount = adjustment.Amount, PayPeriod = run.PayPeriod, PayRunType = run.RunType,
-                    ReasonCode = component.Category == "Deduction" ? "Recovery/Correction" : "Arrears",
+                    ReasonCode = reasonCode,
                     Taxable = component.Category == "Earning" && component.Taxable, Status = "Applied", PayRunId = run.Id
                 };
                 state.Adjustments.Add(state.NewAdjustment);

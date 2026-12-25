@@ -38,6 +38,18 @@ public sealed class PayRunEmployeeRecalculationTests
     }
 
     [Fact]
+    public void Draft_adjustment_resolves_client_reason_codes_and_keeps_legacy_defaults()
+    {
+        string[] masters = ["Diwali Advance Recovery", "Transportation Deduction"];
+        Assert.Equal("DIWALI_ADVANCE_RECOVERY", PayRunRepository.ResolveDraftAdjustmentReason("DIWALI_ADVANCE_RECOVERY", "Deduction", masters));
+        Assert.Equal("TRANSPORTATION_DEDUCTION", PayRunRepository.ResolveDraftAdjustmentReason("Transportation Deduction", "Deduction", masters));
+        Assert.Equal("Recovery/Correction", PayRunRepository.ResolveDraftAdjustmentReason(null, "Deduction", []));
+        Assert.Equal("Arrears", PayRunRepository.ResolveDraftAdjustmentReason(null, "Earning", []));
+        Assert.Throws<InvalidOperationException>(() => PayRunRepository.ResolveDraftAdjustmentReason("DIWALI_ADVANCE_RECOVERY", "Deduction", []));
+        Assert.Throws<InvalidOperationException>(() => PayRunRepository.ResolveDraftAdjustmentReason("DRAFT_EMPLOYER_COST", "Earning", ["Draft Employer Cost"]));
+    }
+
+    [Fact]
     public void Component_change_review_retains_category_identity_and_ignores_summary_duplicates()
     {
         const string before = "[{\"Id\":\"BASIC\",\"Name\":\"Basic\",\"Category\":\"Earning\",\"amount\":1000},{\"Id\":\"PF\",\"Name\":\"PF\",\"Category\":\"Deduction\",\"amount\":120},{\"Id\":\"NET\",\"Category\":\"Summary\",\"amount\":880}]";
