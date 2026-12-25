@@ -10,10 +10,12 @@ import { PageHeaderPortal } from './layout/AppPageHeader'
 import { readPreference, useSessionPreference } from '../hooks/useRecruitmentPreferences'
 import { useReportClient } from '../hooks/useReportClient'
 import { getClientsResult } from '../services/payrollService'
+import { getJsonResult } from '../services/apiClient'
 import { runReportResult, type ReportResult } from '../services/reportingService'
 import { getPublicOrganizationBrand } from '../services/settingsService'
 import type { Client } from '../types/payroll'
-import { billingHeaderLabels, billingMonthLabel, clientBillingFinalSheet, clientBillingFinalTotals, isBillingDayColumn, type BillingReportRow } from '../utils/clientBillingFinalWorkbook'
+import { billingHeaderLabels, billingMonthLabel, clientBillingFinalSheet, clientBillingFinalTotals, isBillingDayColumn, regionalBillingSheet, regionalBillingTotals, type BillingReportRow } from '../utils/clientBillingFinalWorkbook'
+import type { BillingReportScopes } from '../utils/billingInvoiceLayout'
 import { downloadXlsx } from '../utils/xlsx'
 import { billingInvoiceSheet } from '../utils/billingInvoiceExport'
 import { clientExportLabel } from '../utils/clientExportName'
@@ -51,11 +53,33 @@ function BillingWorkspace({ userId, scopedClientId, canEmail }: { userId?: numbe
     ? directory?.clients.find(item => item.id === scopedClientId)
     : directory?.clients.find(item => item.id === requestedClient) ?? directory?.clients.find(item => item.id === preferredClient) ?? directory?.clients[0]
   const clientId = client?.id
+  const [scopesResponse, setScopesResponse] = useState<{ clientId: number; data?: BillingReportScopes; error?: string }>()
+  const scopes = scopesResponse?.clientId === clientId ? scopesResponse?.data : undefined
+  const selectedScope = params.get('billingScope') || ''
+  const [kind, chosenId] = selectedScope.split(':')
+  const chosenRegion = kind === 'region' ? scopes?.regions.find(region => region.id === Number(chosenId)) : undefined
+  const chosenLocation = kind === 'location' ? scopes?.locations.find(location => location.id === Number(chosenId)) : undefined
+  const regional = !!scopes?.regionMode
+  const billingRegionId = chosenRegion?.id
+  const workLocationId = chosenLocation?.id
+  const invoiceRegion = chosenRegion ?? (chosenLocation ? scopes?.regions.find(region =>
+    region.locationIds.length === 1 && region.locationIds[0] === chosenLocation.id) : undefined)
+  const invoiceAllowed = !!scopes && (!chosenLocation || !!invoiceRegion)
+  useEffect(() => {
+    if (!clientId) return
+    const request = new AbortController()
+    void getJsonResult<BillingReportScopes | null>('/api/client-billing/invoice/scopes?clientId=' + clientId, null,
+      { signal: request.signal, loader: false }).then(result => {
+      if (request.signal.aborted) return
+      setScopesResponse({ clientId, data: result.data ?? undefined, error: result.ok ? undefined : result.error || 'Unable to load billing locations.' })
+    })
+    return () => request.abort()
+  }, [clientId, reload])
   useEffect(() => {
     if (!scopedClientId && requestedClient && requestedClient === clientId) setPreferredClient(requestedClient)
   }, [scopedClientId, requestedClient, clientId, setPreferredClient])
-  const exportName = client ? `${clientExportLabel(client)}-${client.id}-${month}-client-billing-final` : ''
-  const scope = `${clientId}:${month}:${reload}`
+  const exportName = client ? `${clientExportLabel(client)}-${client.id}-${month}-client-billing-final${billingRegionId ? '-region-' + billingRegionId : workLocationId ? '-location-' + workLocationId : ''}` : ''
+  const scope = `${clientId}:${month}:${billingRegionId ?? ''}:${workLocationId ?? ''}:${reload}`
   const current = response?.scope === scope ? response : undefined
   const [labels, setLabels] = useSessionPreference<string[]>(`billing.final.labels:${userId}:${clientId ?? 0}`, [...billingHeaderLabels])
   const [choice, setChoice] = useSessionPreference(`billing.final.columns:${userId}:${clientId ?? 0}`, defaultColumnChoice)
@@ -130,7 +154,7 @@ function BillingWorkspace({ userId, scopedClientId, canEmail }: { userId?: numbe
     const request = new AbortController()
     const fields: string[] = JSON.parse(fieldKey)
     const load = async () => {
-      const reply = await runReportResult(reportCode, clientId, { month, employeeFields: fields }, { signal: request.signal, loader: !current })
+      const reply = await runReportResult(reportCode, clientId, { month, employeeFields: fields, billingRegionId, workLocationId }, { signal: request.signal, loader: !current })
       if (request.signal.aborted) return
       const error = !reply.ok ? reply.error || 'Unable to load the final report.'
         : reply.data.columns.includes('Invoice') ? '' : 'This API version does not provide Client Billing Final Report. Update the Payroll API and refresh.'
@@ -140,11 +164,12 @@ function BillingWorkspace({ userId, scopedClientId, canEmail }: { userId?: numbe
     // Combine quick picker changes while keeping the open dropdown usable.
     const timer = window.setTimeout(() => void load(), current ? 180 : 0)
     return () => { window.clearTimeout(timer); request.abort() }
-  }, [clientId, month, monthLabel, scope, current, needsFields, fieldKey, fieldError])
+  }, [clientId, month, monthLabel, billingRegionId, workLocationId, scope, current, needsFields, fieldKey, fieldError])
 
   function setFilter(name: string, value: string) {
     const next = new URLSearchParams(params)
     next.set(name, value)
+    if (name === 'clientId') next.delete('billingScope')
     setParams(next, { replace: true })
   }
   const missingBilling = result?.rows.filter(row => row.Invoice == null).length ?? 0
@@ -153,7 +178,9 @@ function BillingWorkspace({ userId, scopedClientId, canEmail }: { userId?: numbe
     : ''
   const reportSheet = (rows: BillingReportRow[]) => clientBillingFinalSheet(headings, selected, rows, includeTotal, custom)
   const workbookRows = visibleReport && visibleReport.source === result ? visibleReport.rows : undefined
-  const workbookReady = !!current && !current.error && brand !== undefined && !needsFields && selected.length > 0 && !!workbookRows?.length
+  const workbookReady = invoiceAllowed && !!current && !current.error && brand !== undefined && !needsFields && selected.length > 0 && !!workbookRows?.length
+  const summaries = result?.columns.includes('Billing Region') ? regionalBillingTotals(workbookRows ?? result.rows) : []
+  const summaryMoney = (value: number | null) => value === null ? '—' : amount.format(value)
   return <section className="client-billing-final">
     {!scopedClientId && <PageHeaderPortal slot="client-billing-final-client-controls">
       <Select className="app-search-select billing-final-client" aria-label="Report client" placeholder="Select client" value={clientId}
@@ -161,13 +188,22 @@ function BillingWorkspace({ userId, scopedClientId, canEmail }: { userId?: numbe
     </PageHeaderPortal>}
     <PageHeaderPortal slot="client-billing-final-page-controls"><div className="billing-final-toolbar">
       <label>Payroll month <input type="month" value={month} onChange={event => setFilter('month', event.target.value)} /></label>
-      <Button type="primary" disabled={!clientId || !monthLabel} onClick={() => setInvoiceAction({ scope, action: 'preview' })}>Generate invoice</Button>
-      {canEmail && <Button icon={<MailOutlined />} disabled={!clientId || !monthLabel}
+      {(regional || !!scopes?.locations.length) && <Select aria-label="Billing region or work location" showSearch optionFilterProp="label"
+        value={chosenRegion ? `region:${chosenRegion.id}` : chosenLocation ? `location:${chosenLocation.id}` : ''}
+        popupMatchSelectWidth={false} style={{ minWidth: 180, maxWidth: '100%' }} onChange={value => setFilter('billingScope', value)}
+        options={[{ value: '', label: regional ? 'All billing regions' : 'All work locations' },
+          { label: 'Billing regions', options: (scopes?.regions ?? []).map(region => ({ value: `region:${region.id}`, label: region.name })) },
+          { label: 'Work locations', options: (scopes?.locations ?? []).map(location => ({ value: `location:${location.id}`, label: location.name })) }]} />}
+      <Button type="primary" title={invoiceAllowed ? undefined : 'Select the billing region that includes this work location'}
+        disabled={!clientId || !monthLabel || !invoiceAllowed} onClick={() => setInvoiceAction({ scope, action: 'preview' })}>
+        {regional && !invoiceRegion ? 'View saved invoice' : 'Generate invoice'}
+      </Button>
+      {canEmail && <Button icon={<MailOutlined />} disabled={!clientId || !monthLabel || !invoiceAllowed}
         onClick={() => setInvoiceAction({ scope, action: 'email' })}>Email invoice</Button>}
       <Button icon={<ReloadOutlined />} aria-label="Refresh final report" title="Refresh final report" onClick={() => setReload(value => value + 1)} />
     </div></PageHeaderPortal>
     {invoiceAction?.scope === scope && client && <ClientInvoiceDrawer key={scope} clientId={client.id} month={month} clientName={client.name}
-      noPayrollMessage={noPayrollMessage} requestedAction={invoiceAction.action}
+      regionId={invoiceRegion?.id} regionName={invoiceRegion?.name} noPayrollMessage={noPayrollMessage} requestedAction={invoiceAction.action}
       onWorkbookExport={workbookReady && workbookRows ? async (invoice, issued) => {
         const report = reportSheet(workbookRows)
         const invoiceTab = await billingInvoiceSheet(invoice)
@@ -175,6 +211,21 @@ function BillingWorkspace({ userId, scopedClientId, canEmail }: { userId?: numbe
         downloadXlsx(`${exportName}-with-${issued ? '' : 'draft-'}invoice.xlsx`, [report, invoiceTab])
       } : undefined} onClose={() => setInvoiceAction(undefined)} />}
     <div className="card billing-final-sheet">
+      {scopesResponse?.clientId === clientId && scopesResponse?.error && <Alert type="warning" showIcon message={scopesResponse.error} />}
+      {regional && !scopes?.regions.length && <Alert type="info" showIcon message="Set up billing regions and their work locations in Invoice Templates." />}
+      {!!result?.billingIssues?.length && <Alert showIcon type="warning" message={`${result.billingIssues.length} payroll allocations need review`}
+        description={<details><summary>Show allocation issues</summary><ul>{result.billingIssues.map(issue => <li key={issue}>{issue}</li>)}</ul></details>} />}
+      {!!summaries.length && <Collapse size="small" defaultActiveKey={['region-totals']}><Collapse.Panel key="region-totals" header="Region subtotals and grand total"><Table
+        size="small" pagination={false} scroll={{ x: 810, y: 360 }} rowKey={row => row.grandTotal ? '__total' : row.region} dataSource={summaries}
+        columns={[
+          { title: 'Billing region', dataIndex: 'region' }, { title: 'Employees', dataIndex: 'count', align: 'right' },
+          { title: 'Gross', dataIndex: 'gross', render: summaryMoney, align: 'right' },
+          { title: 'Service charge', dataIndex: 'service', render: summaryMoney, align: 'right' },
+          { title: 'Taxable value', dataIndex: 'taxable', render: summaryMoney, align: 'right' },
+          { title: 'GST', dataIndex: 'gst', render: summaryMoney, align: 'right' },
+          { title: 'Invoice', dataIndex: 'invoice', render: summaryMoney, align: 'right' },
+          { title: 'Pending billing rows', dataIndex: 'pending', align: 'right' },
+        ]} /></Collapse.Panel></Collapse>}
       <Collapse size="small" className="billing-final-header">
         <Collapse.Panel key="excel-header" header="Excel header preview">
           <div className="billing-final-preview-grid">
@@ -225,7 +276,8 @@ function BillingWorkspace({ userId, scopedClientId, canEmail }: { userId?: numbe
                         )}</Table.Summary.Row></Table.Summary>
                       } : undefined}
                       onVisibleRowsChange={rememberVisibleRows}
-                      onExcelExport={visible => downloadXlsx(`${exportName}.xlsx`, [reportSheet(visible)])}
+                      onExcelExport={visible => downloadXlsx(`${exportName}.xlsx`, [reportSheet(visible),
+                        ...(result.columns.includes('Billing Region') ? [regionalBillingSheet(visible)] : [])])}
                       primaryAction={<Button icon={<FileExcelOutlined />} disabled={!workbookReady}
                         onClick={() => setInvoiceAction({ scope, action: 'workbook' })}>Excel with invoice</Button>} />
                   </>}

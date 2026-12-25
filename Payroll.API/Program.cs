@@ -3866,7 +3866,7 @@ app.MapPost("/api/scheduled-jobs/{id:int}/run-now", async (ScheduledJobRepositor
     catch (Exception exception) { return Results.BadRequest(new { error = exception.Message }); }
 });
 
-app.MapGet("/api/reports/{code}", async (ReportingRepository repository, string code, int clientId, string? employmentType, string? employeeCategory, bool? activeOnly, string? department, int? workLocationId, string? fromDate, string? toDate, string? month, int? payRunId, int? employeeId, string? componentCode, string[]? employeeFields, HttpContext context) =>
+app.MapGet("/api/reports/{code}", async (ReportingRepository repository, string code, int clientId, string? employmentType, string? employeeCategory, bool? activeOnly, string? department, int? workLocationId, int? billingRegionId, string? fromDate, string? toDate, string? month, int? payRunId, int? employeeId, string? componentCode, string[]? employeeFields, HttpContext context) =>
 {
     if (!WorkspacePermissions.CanReadReport(CurrentUser(context), code)) return Results.StatusCode(StatusCodes.Status403Forbidden);
     if (clientId <= 0) return Results.BadRequest(new { error = "Select a client." });
@@ -3877,7 +3877,7 @@ app.MapGet("/api/reports/{code}", async (ReportingRepository repository, string 
         {
             ClientId = clientId, EmploymentType = string.IsNullOrWhiteSpace(employmentType) ? null : employmentType.Trim(),
             EmployeeCategory = string.IsNullOrWhiteSpace(employeeCategory) ? null : employeeCategory.Trim(), ActiveOnly = activeOnly == true,
-            Department = department, WorkLocationId = workLocationId, FromDate = fromDate, ToDate = toDate, Month = month,
+            Department = department, WorkLocationId = workLocationId, BillingRegionId = billingRegionId, FromDate = fromDate, ToDate = toDate, Month = month,
             PayRunId = payRunId, EmployeeId = employeeId, ComponentCode = componentCode,
             IncludeEmployeeMasterColumns = CanReadEmployeeDirectory(context),
             IncludeEmployeeFormColumns = EmployeeAttributeRepository.CanExchange(CurrentUser(context), clientId),

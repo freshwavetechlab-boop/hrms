@@ -10,6 +10,7 @@ public class ReportFilter
     public bool ActiveOnly { get; set; }
     public string? Department { get; set; }
     public int? WorkLocationId { get; set; }
+    public int? BillingRegionId { get; set; }
     public string? FromDate { get; set; }
     public string? ToDate { get; set; }
     public string? Month { get; set; }
@@ -32,4 +33,6 @@ public class ReportResult
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<string>? SalaryComponentColumns { get; init; }
     public List<Dictionary<string, object?>> Rows { get; set; } = [];
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? BillingIssues { get; set; }
 }

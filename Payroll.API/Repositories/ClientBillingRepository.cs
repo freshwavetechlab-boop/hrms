@@ -31,6 +31,10 @@ public class ClientBillingRepository(IConfiguration configuration)
             ?? throw new InvalidOperationException("The invoice document schema is missing.");
         using var reader = new StreamReader(sql);
         await db.ExecuteAsync(await reader.ReadToEndAsync());
+        using var regionalSchema = typeof(ClientBillingRepository).Assembly.GetManifestResourceStream("Payroll.API.Database.ClientBillingInvoiceRegionScope.sql")
+            ?? throw new InvalidOperationException("The regional invoice schema is missing.");
+        using var regionalReader = new StreamReader(regionalSchema);
+        await db.ExecuteAsync(await regionalReader.ReadToEndAsync());
     }
 
     public async Task<ClientBillingModule> GetModuleAsync()

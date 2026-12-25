@@ -4,8 +4,11 @@ export type BillingInvoiceTemplate = {
   taxMode: 'IGST' | 'CGST_SGST' | ''; wageComponentCode: string
   revision?: number; wageRateLabel?: string; restrictChargeLines?: boolean
   chargeLabels?: { componentCode: string; label: string; showWhenZero: boolean }[]
+  regionName?: string | null; regionLocationIds?: number[] | null; regionEmail?: string | null
   layout?: InvoiceCustomLayout | null
 }
+export type BillingReportScopes = { regionMode: boolean; locations: { id: number; name: string; active: boolean }[]
+  regions: { id: number; name: string; locationIds: number[] }[] }
 
 export type InvoiceCustomLayout = {
   name: string; showEmployeeBreakdown: boolean; wageLabel: string; wageSources: string[]
@@ -27,6 +30,7 @@ type InvoicePaper<Amount extends number | string> = {
   charges: InvoiceAmount<Amount>[]; subtotal: Amount
   taxes: { label: string; amount: Amount }[]; grandTotal: Amount
   sealDataUrl: string | null
+  regionId?: number | null
   layoutAmounts?: { wages: Amount; charges: InvoiceAmount<Amount>[]; baseTotal: Amount
     serviceCharges: InvoiceAmount<Amount>[]; amountInWords?: string | null }
 }

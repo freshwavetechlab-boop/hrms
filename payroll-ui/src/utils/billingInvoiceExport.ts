@@ -133,7 +133,7 @@ export async function exportBillingInvoice(format: InvoiceExportFormat, invoice:
       row.cells.some(cell => typeof cell.value === 'string' && /[^\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}]/u.test(cell.value)))
     if (!needsLocalFonts) {
       const response = await apiRequest('/api/client-billing/invoice/pdf-copy?clientId=' + invoice.clientId, {
-        method: 'POST', body: JSON.stringify({ month: invoice.month, applySeal: !!invoice.sealDataUrl }), loader: false, timeoutMs: 120000,
+        method: 'POST', body: JSON.stringify({ month: invoice.month, applySeal: !!invoice.sealDataUrl, regionId: invoice.regionId }), loader: false, timeoutMs: 120000,
       })
       if (!response.ok) throw new Error(await readError(response))
       if (!response.headers.get('content-type')?.includes('application/pdf')) throw new Error('The server did not return an invoice PDF.')

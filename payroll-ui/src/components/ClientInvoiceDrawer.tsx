@@ -20,8 +20,9 @@ function initialInvoiceDate(month: string) {
   return today.startsWith(month + '-') ? today : ''
 }
 
-export default function ClientInvoiceDrawer({ clientId, month, clientName, noPayrollMessage, requestedAction, onWorkbookExport, onClose }: {
+export default function ClientInvoiceDrawer({ clientId, month, clientName, regionId, regionName, noPayrollMessage, requestedAction, onWorkbookExport, onClose }: {
   clientId: number; month: string; clientName: string; noPayrollMessage: string; requestedAction: 'preview' | 'workbook' | 'email'
+  regionId?: number; regionName?: string
   onWorkbookExport?: (invoice: BillingInvoiceDocument, issued: boolean) => Promise<void>; onClose: () => void
 }) {
   const user = useAuthSession()?.user
@@ -46,7 +47,7 @@ export default function ClientInvoiceDrawer({ clientId, month, clientName, noPay
     setBusy('loading')
     setError('')
     setReviewed(false)
-    void getJsonResult<InvoiceResult | null>(url + query + '&month=' + encodeURIComponent(month), null,
+    void getJsonResult<InvoiceResult | null>(url + query + '&month=' + encodeURIComponent(month) + (regionId ? '&regionId=' + regionId : ''), null,
       { signal: controller.signal, loader: false }).then(result => {
       if (controller.signal.aborted) return
       setBusy('')
@@ -57,7 +58,7 @@ export default function ClientInvoiceDrawer({ clientId, month, clientName, noPay
       else { setData(undefined); setError(result.error || 'Could not load the saved invoice.') }
     })
     return () => controller.abort()
-  }, [query, month, revision, requestedAction, canManage])
+  }, [query, month, revision, requestedAction, canManage, regionId])
 
   function edit(values: Partial<InvoiceInput>) {
     setInput(current => ({ ...current, ...values }))
@@ -76,7 +77,7 @@ export default function ClientInvoiceDrawer({ clientId, month, clientName, noPay
     setBusy(action)
     setError('')
     const result = await postJson(url + '/' + action + query,
-      { ...input, month, previewKey: action === 'issue' ? data.previewKey : '' }, null as InvoiceResult | null,
+      { ...input, month, regionId, previewKey: action === 'issue' ? data.previewKey : '' }, null as InvoiceResult | null,
       { toast: false, loader: false, timeoutMs: 120000 })
     setBusy('')
     if (result.ok && result.data) {
@@ -93,7 +94,7 @@ export default function ClientInvoiceDrawer({ clientId, month, clientName, noPay
     setBusy('export')
     setError('')
     try {
-      const copy = await postJson(url + '/export-copy' + query, { month, applySeal: input.applySeal },
+      const copy = await postJson(url + '/export-copy' + query, { month, applySeal: input.applySeal, regionId },
         null as InvoiceResult | null, { toast: false, loader: false, timeoutMs: 120000 })
       if (!copy.ok || !copy.data?.issued || !copy.data.invoice)
         throw new Error(copy.error || 'Could not load the issued invoice for export.')
@@ -110,7 +111,7 @@ export default function ClientInvoiceDrawer({ clientId, month, clientName, noPay
     try {
       let invoice = data.invoice
       if (data.issued && input.applySeal && !invoice.sealDataUrl) {
-        const copy = await postJson(url + '/export-copy' + query, { month, applySeal: true }, null as InvoiceResult | null,
+        const copy = await postJson(url + '/export-copy' + query, { month, applySeal: true, regionId }, null as InvoiceResult | null,
           { toast: false, loader: false, timeoutMs: 120000 })
         if (!copy.ok || !copy.data?.issued || !copy.data.invoice) throw new Error(copy.error || 'Could not load the sealed invoice.')
         invoice = copy.data.invoice
@@ -122,7 +123,7 @@ export default function ClientInvoiceDrawer({ clientId, month, clientName, noPay
     } finally { setBusy('') }
   }
 
-  return <Drawer open title={`Client invoice · ${clientName} · ${monthLabel}`}
+  return <Drawer open title={['Client invoice', clientName, regionName, monthLabel].filter(Boolean).join(' · ')}
     width="min(960px, 100vw)" onClose={onClose} closable={busy !== 'issue' && !emailOpen} maskClosable={busy !== 'issue' && !emailOpen}
     keyboard={busy !== 'issue' && !emailOpen} footer={<Space wrap>
       {data?.issued && data.invoice

@@ -432,7 +432,10 @@ ORDER BY r.CreatedAt DESC",
         ReportFilter filter, bool final, InvoiceLedger? ledger = null)
     {
         var periodDate = DateTime.TryParse($"{filter.Month}-01", out var parsed) ? parsed.Date : DateTime.Today;
-        var employees = final ? await ReadFinalBillingEmployeesAsync(db, transaction, filter) : (await db.QueryAsync<BillingEmployeeRow>($@"
+        var invoiceClient = final ? await ReadInvoiceClient(db, transaction, filter.ClientId) : null;
+        var regions = invoiceClient is null ? [] : ReadRegionTemplates(invoiceClient);
+        var regional = final && (filter.BillingRegionId.HasValue || filter.WorkLocationId.HasValue || invoiceClient is not null && UsesRegionBilling(invoiceClient, regions.Count));
+        var employees = final ? await ReadFinalBillingEmployeesAsync(db, transaction, filter, regional) : (await db.QueryAsync<BillingEmployeeRow>($@"
 SELECT r.Id AS PayRunId,
        r.PayPeriod,
        r.RunName,
@@ -471,7 +474,7 @@ ORDER BY r.PayPeriod DESC, r.Id DESC, w.Name, p.EmployeeCode;", filter, transact
         var configuredComponents = final && ledger is null ? await ReadFinalBillingTemplateComponentsAsync(db, transaction, filter.ClientId) : [];
         var master = final && ledger is null ? await ReadFinalBillingMasterDataAsync(db, transaction, filter, employees) : null;
         if (employees.Count == 0)
-            return final ? BuildFinalBillingReport([], [], [], false, [], [], configuredComponents, master)
+            return final ? BuildFinalBillingReport([], [], [], false, [], [], configuredComponents, master, regional: regional)
                 : new ReportResult { Title = "Client Billing Report", Columns = BaseBillingColumns(), Rows = [] };
 
         var employeeRowIds = employees.Select(row => row.PayRunEmployeeId).Distinct().ToArray();
@@ -504,8 +507,31 @@ ORDER BY SortOrder, ComponentCode;", new { EmployeeRowIds = employeeRowIds }, tr
                     .ToDictionary(group => group.Key, group => group.Sum(deduction => deduction.Amount))
             }).ToList();
         }
+        if (regional)
+        {
+            var sites = (await ReadBillingLocations(db, transaction, filter.ClientId)).ToDictionary(site => site.Id, site => site.Name);
+            if (filter.WorkLocationId is int location && !sites.ContainsKey(location)) throw new InvalidOperationException("Select a work location that belongs to this client.");
+            if (filter.BillingRegionId is int id && !regions.ContainsKey(id)) throw new InvalidOperationException("Select a configured billing region.");
+            var regionBySite = regions.SelectMany(pair => RegionLocations(pair.Key, pair.Value)
+                .Select(locationId => (LocationId: locationId, RegionId: pair.Key, Name: pair.Value.RegionName ?? sites.GetValueOrDefault(pair.Key))))
+                .ToDictionary(region => region.LocationId);
+            var selectedSites = filter.BillingRegionId is int region ? RegionLocations(region, regions[region]).ToHashSet() : null;
+            var details = (await db.QueryAsync<(int Id, string DetailsJson)>("SELECT Id,DetailsJson FROM payrunemployees WHERE ClientId=@ClientId AND Id IN @IdList",
+                new { filter.ClientId, IdList = employeeRowIds }, transaction)).ToDictionary(row => row.Id, row => row.DetailsJson);
+            var requiresRegion = invoiceClient is not null && UsesRegionBilling(invoiceClient, regions.Count);
+            employees = employees.SelectMany(employee => AllocateRegionalPayroll(employee, details.GetValueOrDefault(employee.PayRunEmployeeId), sites))
+                .Where(row => (!filter.WorkLocationId.HasValue || row.WorkLocationId == filter.WorkLocationId || row.SplitSiteIds.Contains(filter.WorkLocationId.Value))
+                    && (selectedSites == null || selectedSites.Contains((int)row.WorkLocationId) || row.SplitSiteIds.Any(selectedSites.Contains)))
+                .Select(row => regionBySite.TryGetValue((int)row.WorkLocationId, out var group)
+                    ? row with { RegionId = group.RegionId, RegionName = group.Name }
+                    : row.BillingIssue != null && (filter.WorkLocationId.HasValue || selectedSites != null)
+                        ? row with { SuppressUnallocatedAmounts = true }
+                        : requiresRegion && row.BillingIssue == null
+                            ? row with { RegionName = "Unassigned", BillingIssue = $"{row.EmployeeCode}: assign the saved work location to a billing region." }
+                            : row).ToList();
+        }
         if (final)
-            return BuildFinalBillingReport(employees, linesByEmployeeRow, componentColumns, module?.IsEnabled == true, configs, advancedRules, configuredComponents, master, ledger);
+            return BuildFinalBillingReport(employees, linesByEmployeeRow, componentColumns, module?.IsEnabled == true, configs, advancedRules, configuredComponents, master, ledger, regional);
 
         var columns = BaseBillingColumns().Concat(componentColumns.Select(column => column.Label)).Concat([
             "Gross Pay",
@@ -794,10 +820,18 @@ ORDER BY SortOrder, ComponentCode;", new { EmployeeRowIds = employeeRowIds }, tr
     {
         public int[] SplitSiteIds { get; init; } = [];
         public BillingIdentifiers? Identifiers { get; init; }
+        internal string? BillingIssue { get; init; }
+        internal bool SuppressUnallocatedAmounts { get; init; }
+        internal List<BillingComponentLine>? SiteLines { get; init; }
+        internal int? RegionId { get; init; }
+        internal string? RegionName { get; init; }
         internal IReadOnlyDictionary<string, decimal> ReasonDeductions { get; init; } = new Dictionary<string, decimal>();
     }
     private sealed record BillingReasonDeduction(int PayRunId, int EmployeeId, string ReasonCode, decimal Amount);
-    internal sealed record BillingComponentLine(int PayRunEmployeeId, string ComponentCode, string Name, string Category, string ComponentRole, string StatutoryType, decimal Amount, int SortOrder);
+    internal sealed record BillingComponentLine(int PayRunEmployeeId, string ComponentCode, string Name, string Category, string ComponentRole, string StatutoryType, decimal Amount, int SortOrder)
+    {
+        internal decimal? MonthlyAmount { get; init; }
+    }
     internal sealed record BillingConfigRow(long Id, int ClientId, int? WorkLocationId, string RateCardType, string RateType, decimal Value, bool TaxInclusive, decimal GstRatePercent, DateTime EffectiveFrom, DateTime? EffectiveTo);
     internal sealed record AdvancedBillingRuleRow(long HeaderId, int ClientId, int? WorkLocationId, string RuleName, decimal GstRatePercent, long LineId, string LineType, string MatchValue, string BillingTreatment, string BaseType, string RateType, decimal RateValue, bool TaxApplicable, bool CommissionApplicable, string DisplayGroup, int SortOrder, string? InvoiceItemsJson = null);
     internal sealed record BillingComponentColumn(string Category, string ComponentCode, string Name, int SortOrder, string Label);

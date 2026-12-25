@@ -35,14 +35,14 @@ public partial class ReportingRepository
             BillToAddress = string.IsNullOrWhiteSpace(template.BillToAddress) ? client.Address : template.BillToAddress };
     }
 
-    public async Task<ClientInvoiceTemplate> GetInvoiceTemplateAsync(int clientId)
+    public async Task<ClientInvoiceTemplate> GetInvoiceTemplateAsync(int clientId, int? regionId = null)
     {
         await using var db = Connection();
         var client = await ReadInvoiceClient(db, null, clientId) ?? throw new KeyNotFoundException("Select an active client.");
-        return ResolveInvoiceTemplate(client, clientId);
+        return regionId is int id ? await ResolveRegionalTemplate(db, null, client, clientId, id) : ResolveInvoiceTemplate(client, clientId);
     }
 
-    public async Task<ClientInvoiceTemplate> SaveInvoiceTemplateAsync(int clientId, ClientInvoiceTemplate template)
+    public async Task<ClientInvoiceTemplate> SaveInvoiceTemplateAsync(int clientId, ClientInvoiceTemplate template, int? regionId = null)
     {
         if (template.ClientId != 0 && template.ClientId != clientId) throw new ArgumentException("Select the same client for this template.");
         static string Field(string? value, int max)
@@ -60,6 +60,9 @@ public partial class ReportingRepository
             TaxMode = Field(template.TaxMode, 16), WageComponentCode = Field(template.WageComponentCode, 100).ToUpperInvariant(),
             WageRateLabel = Field(template.WageRateLabel, 100),
             Layout = CleanLayout(template.Layout),
+            RegionName = regionId.HasValue ? Field(template.RegionName, 120) : null,
+            RegionLocationIds = regionId is int selectedRegion ? RegionLocations(selectedRegion, template) : null,
+            RegionEmail = regionId.HasValue ? Field(template.RegionEmail, 220) : null,
             ChargeLabels = (template.ChargeLabels ?? []).Select(c => c == null ? throw new ArgumentException("Choose a salary component and label for each charge.") :
                 new ClientInvoiceChargeLabel(Field(c.ComponentCode, 100).ToUpperInvariant(), Field(c.Label, 140), c.ShowWhenZero)).ToList()
         };
@@ -73,12 +76,19 @@ public partial class ReportingRepository
         if (cleaned.TaxMode is not ("" or "IGST" or "CGST_SGST")) throw new ArgumentException("Choose IGST or CGST and SGST.");
         if (cleaned.Gstin.Length > 0 && (cleaned.Gstin.Length != 15 || !cleaned.Gstin.All(char.IsAsciiLetterOrDigit)))
             throw new ArgumentException("Client GSTIN must contain 15 letters and digits.");
+        if (!string.IsNullOrEmpty(cleaned.RegionEmail) && ClientEmailAddress(cleaned.RegionEmail).Length == 0)
+            throw new ArgumentException("Enter a valid regional billing email.");
         await using var db = Connection();
         await db.OpenAsync();
         await using var tx = await db.BeginTransactionAsync();
         await db.ExecuteScalarAsync<int?>("SELECT Id FROM clients WHERE Id=@clientId FOR UPDATE", new { clientId }, tx);
         var client = await ReadInvoiceClient(db, tx, clientId) ?? throw new KeyNotFoundException("Select an active client.");
-        var previous = ResolveInvoiceTemplate(client, clientId);
+        var previous = regionId is int id ? await ResolveRegionalTemplate(db, tx, client, clientId, id) : ResolveInvoiceTemplate(client, clientId);
+        if (regionId is int anchor)
+        {
+            if (string.IsNullOrWhiteSpace(cleaned.RegionName)) throw new ArgumentException("Enter a billing region name.");
+            await CheckRegionalMembership(db, tx, client, clientId, anchor, cleaned);
+        }
         if (previous.Revision != template.Revision)
             throw new InvalidOperationException("This invoice template changed. Reload the template before saving.");
         // A saved template may still refer to a component that subsequently became inactive.
@@ -86,7 +96,7 @@ public partial class ReportingRepository
             .Except(previous.ChargeLabels.Select(c => c.ComponentCode), StringComparer.OrdinalIgnoreCase).ToList();
         var addedSources = LayoutSources(cleaned.Layout).Except(LayoutSources(previous.Layout), StringComparer.OrdinalIgnoreCase).ToList();
         addedCodes.AddRange(addedSources.Where(s => s.StartsWith("component:", StringComparison.Ordinal)).Select(s => s["component:".Length..]));
-        if (cleaned.WageComponentCode.Length > 0 && (client.TemplateJson == null
+        if (cleaned.WageComponentCode.Length > 0 && (previous.Revision == 0
             || !string.Equals(cleaned.WageComponentCode, previous.WageComponentCode, StringComparison.OrdinalIgnoreCase)))
             addedCodes.Add(cleaned.WageComponentCode);
         if (addedCodes.Count > 0)
@@ -100,12 +110,20 @@ public partial class ReportingRepository
         if (addedReasons.Count > 0 && !addedReasons.All((await ReadInvoiceDeductionReasonsAsync(db, tx, clientId)).Contains))
             throw new ArgumentException("Choose deduction reasons configured in this client's billing rules.");
         cleaned = cleaned with { Revision = template.Revision + 1,
-            BillToName = cleaned.BillToName == client.Name.Trim() ? "" : cleaned.BillToName,
-            BillToAddress = cleaned.BillToAddress == client.Address.Trim() ? "" : cleaned.BillToAddress };
+            BillToName = !regionId.HasValue && cleaned.BillToName == client.Name.Trim() ? "" : cleaned.BillToName,
+            BillToAddress = !regionId.HasValue && cleaned.BillToAddress == client.Address.Trim() ? "" : cleaned.BillToAddress };
         var json = JsonSerializer.Serialize(cleaned, InvoiceJson);
-        await db.ExecuteAsync("UPDATE clients SET InvoiceTemplateJson=@json WHERE Id=@clientId", new { clientId, json }, tx);
+        if (regionId.HasValue)
+        {
+            var regions = ReadRegionTemplates(client);
+            regions[regionId.Value] = cleaned;
+            await db.ExecuteAsync("UPDATE clients SET InvoiceTemplateJson=JSON_SET(COALESCE(InvoiceTemplateJson,JSON_OBJECT()),'$.regionTemplates',CAST(@regionsJson AS JSON)) WHERE Id=@clientId",
+                new { clientId, regionsJson = JsonSerializer.Serialize(regions, InvoiceJson) }, tx);
+        }
+        else await db.ExecuteAsync("UPDATE clients SET InvoiceTemplateJson=JSON_SET(CAST(@json AS JSON),'$.regionTemplates',COALESCE(JSON_EXTRACT(InvoiceTemplateJson,'$.regionTemplates'),JSON_OBJECT())) WHERE Id=@clientId",
+            new { clientId, json }, tx);
         await tx.CommitAsync();
-        return ResolveInvoiceTemplate(client with { TemplateJson = json }, clientId);
+        return regionId.HasValue ? cleaned : ResolveInvoiceTemplate(client with { TemplateJson = json }, clientId);
 
         static ClientInvoiceLayout? CleanLayout(ClientInvoiceLayout? layout)
         {
@@ -155,21 +173,21 @@ public partial class ReportingRepository
             throw new ArgumentException("Enter an invoice date on or after the start of the selected payroll month.");
     }
 
-    static async Task<ClientInvoiceResult> ReadIssuedInvoice(MySqlConnection db, MySqlTransaction? tx, int clientId, string month, bool includeEmbeddedSeal = false)
+    static async Task<ClientInvoiceResult> ReadIssuedInvoice(MySqlConnection db, MySqlTransaction? tx, int clientId, string month, bool includeEmbeddedSeal = false, int? regionId = null)
     {
         var row = await db.QuerySingleOrDefaultAsync<StoredInvoice>("""
             SELECT SnapshotJson,SnapshotHash FROM client_billing_invoices
-            WHERE ClientId=@clientId AND PayrollMonth=@month AND SnapshotJson IS NOT NULL
-            """, new { clientId, month }, tx);
+            WHERE ClientId=@clientId AND PayrollMonth=@month AND WorkLocationId <=> @regionId AND SnapshotJson IS NOT NULL
+            """, new { clientId, month, regionId }, tx);
         if (row == null)
         {
             var previousNumber = await db.QueryFirstOrDefaultAsync<string>("""
                 SELECT InvoiceNo FROM client_billing_invoices
-                WHERE ClientId=@clientId AND PayrollMonth IS NULL AND WorkLocationId IS NULL AND PayRunId IS NULL
+                WHERE ClientId=@clientId AND PayrollMonth IS NULL AND WorkLocationId <=> @regionId AND PayRunId IS NULL
                   AND PeriodFrom=CAST(CONCAT(@month,'-01') AS DATE) AND PeriodTo=LAST_DAY(CONCAT(@month,'-01'))
                   AND Status IN ('Issued','Sent','Approved','Posted','Partially paid','Paid')
                 ORDER BY Id LIMIT 1
-                """, new { clientId, month }, tx);
+                """, new { clientId, month, regionId }, tx);
             if (previousNumber != null)
                 throw new InvalidOperationException($"Invoice {previousNumber} already covers this client and month in the earlier billing system.");
             return new(false, null, [], "");
@@ -180,20 +198,20 @@ public partial class ReportingRepository
         return new(true, includeEmbeddedSeal ? snapshot : snapshot with { SealDataUrl = null }, [], row.SnapshotHash);
     }
 
-    public async Task<ClientInvoiceResult> GetIssuedInvoiceAsync(int clientId, string month)
+    public async Task<ClientInvoiceResult> GetIssuedInvoiceAsync(int clientId, string month, int? regionId = null)
     {
         await using var db = Connection();
-        return await ReadIssuedInvoice(db, null, clientId, InvoiceMonth(month));
+        return await ReadIssuedInvoice(db, null, clientId, InvoiceMonth(month), regionId: regionId);
     }
 
-    static async Task SaveInvoiceSeal(MySqlConnection db, MySqlTransaction tx, int clientId, string month, int userId, string contentType, byte[] bytes)
+    static async Task SaveInvoiceSeal(MySqlConnection db, MySqlTransaction tx, int clientId, string month, int userId, string contentType, byte[] bytes, int? regionId)
     {
         var updated = await db.ExecuteAsync("""
             UPDATE client_billing_invoices
             SET InvoiceSealContentType=@contentType, InvoiceSealBytes=@bytes,
                 InvoiceSealAppliedByUserId=@userId, InvoiceSealAppliedAtUtc=UTC_TIMESTAMP(6)
-            WHERE ClientId=@clientId AND PayrollMonth=@month AND SnapshotJson IS NOT NULL AND InvoiceSealBytes IS NULL
-            """, new { clientId, month, contentType, bytes, userId }, tx);
+            WHERE ClientId=@clientId AND PayrollMonth=@month AND WorkLocationId <=> @regionId AND SnapshotJson IS NOT NULL AND InvoiceSealBytes IS NULL
+            """, new { clientId, month, contentType, bytes, userId, regionId }, tx);
         if (updated != 1) throw new InvalidOperationException("The invoice seal has changed. Reopen the saved invoice.");
     }
 
@@ -205,8 +223,8 @@ public partial class ReportingRepository
             || embedded.StartsWith("data:image/jpeg;base64,", StringComparison.Ordinal))) return saved;
         var image = await db.QuerySingleOrDefaultAsync<InvoiceSeal>("""
             SELECT InvoiceSealContentType ContentType, InvoiceSealBytes ImageBytes FROM client_billing_invoices
-            WHERE ClientId=@ClientId AND PayrollMonth=@Month AND InvoiceSealBytes IS NOT NULL
-            """, new { document.ClientId, document.Month }, tx);
+            WHERE ClientId=@ClientId AND PayrollMonth=@Month AND WorkLocationId <=> @RegionId AND InvoiceSealBytes IS NOT NULL
+            """, new { document.ClientId, document.Month, document.RegionId }, tx);
         if (image == null)
         {
             if (!canApplySeal) throw new UnauthorizedAccessException("A billing manager can apply the organization seal to this invoice for the first time.");
@@ -214,7 +232,7 @@ public partial class ReportingRepository
             if (org?.SealBytes is not { Length: > 0 } bytes || org.SealContentType is not ("image/png" or "image/jpeg"))
                 throw new InvalidOperationException("Upload the authorized signature and seal in Organization, or export with Apply seal off.");
             image = new(org.SealContentType, bytes);
-            await SaveInvoiceSeal(db, tx, document.ClientId, document.Month, userId, image.ContentType, image.ImageBytes);
+            await SaveInvoiceSeal(db, tx, document.ClientId, document.Month, userId, image.ContentType, image.ImageBytes, document.RegionId);
         }
         return saved with { Invoice = document with { SealDataUrl = $"data:{image.ContentType};base64,{Convert.ToBase64String(image.ImageBytes)}" } };
     }
@@ -226,7 +244,7 @@ public partial class ReportingRepository
         await db.OpenAsync();
         await using var tx = await db.BeginTransactionAsync();
         if (request.ApplySeal) await db.ExecuteScalarAsync<int?>("SELECT Id FROM clients WHERE Id=@clientId FOR UPDATE", new { clientId }, tx);
-        var saved = await ReadIssuedInvoice(db, tx, clientId, month, request.ApplySeal);
+        var saved = await ReadIssuedInvoice(db, tx, clientId, month, request.ApplySeal, request.RegionId);
         if (!saved.Issued) throw new KeyNotFoundException("Issue the invoice before exporting it.");
         if (request.ApplySeal) saved = await SealedCopy(db, tx, saved, userId, canApplySeal);
         await tx.CommitAsync();
@@ -247,7 +265,7 @@ public partial class ReportingRepository
             // Serialize issuance for a client, including two first requests for the same month.
             await db.ExecuteScalarAsync<int?>("SELECT Id FROM clients WHERE Id=@clientId FOR UPDATE", new { clientId }, tx);
         }
-        var saved = await ReadIssuedInvoice(db, tx, clientId, month, issue && request.ApplySeal);
+        var saved = await ReadIssuedInvoice(db, tx, clientId, month, issue && request.ApplySeal, request.RegionId);
         var periodStart = DateOnly.ParseExact(month + "-01", "yyyy-MM-dd", CultureInfo.InvariantCulture);
         var monthLabel = periodStart.ToString("MMMM yyyy", CultureInfo.InvariantCulture);
         if (!issue || !saved.Issued) ValidateInvoiceIssueDate(month, date);
@@ -264,7 +282,13 @@ public partial class ReportingRepository
             return saved;
         }
         var client = await ReadInvoiceClient(db, tx, clientId) ?? throw new KeyNotFoundException("Select an active client.");
-        var template = ResolveInvoiceTemplate(client, clientId);
+        var regions = ReadRegionTemplates(client);
+        if (request.RegionId.HasValue && !regions.ContainsKey(request.RegionId.Value))
+            throw new InvalidOperationException("Save the regional invoice template before preparing an invoice for this region.");
+        if (!request.RegionId.HasValue && UsesRegionBilling(client, regions.Count))
+            throw new InvalidOperationException("Select a billing region. All regions are available in the consolidated report.");
+        var template = request.RegionId is int region ? regions[region] : ResolveInvoiceTemplate(client, clientId);
+        await CheckInvoiceCoverage(db, tx, clientId, month, request.RegionId, template);
         var org = await OrganizationRepository.GetInvoiceIssuerAsync(db, tx, request.ApplySeal);
         var gstin = org?.Gstin?.Trim() ?? "";
         var issuer = new ClientInvoiceIssuer(string.IsNullOrWhiteSpace(org?.LegalName) ? org?.Name ?? "" : org.LegalName,
@@ -273,7 +297,7 @@ public partial class ReportingRepository
             org?.BankName ?? "", org?.AccountNumber ?? "", org?.IfscCode ?? "", org?.BankBranchAddress ?? "",
             org?.BillingEmail ?? "", org?.SecondaryBillingEmail ?? "");
         var ledger = new InvoiceLedger(template.WageComponentCode, template.ChargeLabels, template.Layout?.ShowEmployeeBreakdown != false);
-        await ReadClientBillingAsync(db, tx, new ReportFilter { ClientId = clientId, Month = month }, true, ledger);
+        await ReadClientBillingAsync(db, tx, new ReportFilter { ClientId = clientId, Month = month, BillingRegionId = request.RegionId }, true, ledger);
         if (ledger.PayRunIds.Count == 0)
             throw new InvalidOperationException($"There are no approved payroll rows for {client.Name} in {monthLabel}. Approve payroll with included employees for this month, or select a month with approved payroll.");
         var missing = ledger.Missing;
@@ -296,6 +320,7 @@ public partial class ReportingRepository
         Need(template.ServiceDescription, "Invoice Templates: enter the service description.");
         Need(template.Sac, "Invoice Templates: enter the SAC code.");
         Need(template.TaxMode, "Invoice Templates: select the GST presentation.");
+        if (request.RegionId.HasValue) Need(template.Gstin, "Invoice Templates: enter the regional client GSTIN.");
         Need(template.WageComponentCode, "Invoice Templates: select the wage component.");
         string? seal = null;
         if (request.ApplySeal)
@@ -309,7 +334,7 @@ public partial class ReportingRepository
         var taxes = taxLines.Select(t => new ClientInvoiceAmount(t.Label, t.Amount)).ToList();
         var document = new ClientInvoiceDocument(clientId, client.Code, month, number, date, issuer, template, groups, ledger.Manpower,
             groups.Sum(g => g.Attendance), groups.Sum(g => g.Amount), ledger.Charges(template.RestrictChargeLines), ledger.GrandTotal - taxes.Sum(t => t.Amount),
-            taxes, ledger.GrandTotal, seal);
+            taxes, ledger.GrandTotal, seal) { RegionId = request.RegionId };
         if (template.Layout is { } layout)
         {
             var words = layout.ShowAmountInWords ? InvoiceAmountInWords(document.GrandTotal) : null;
@@ -327,12 +352,12 @@ public partial class ReportingRepository
         {
             var invoiceId = await db.ExecuteScalarAsync<long>("""
                 INSERT INTO client_billing_invoices
-                    (ClientId, InvoiceNo, PayRunId, BillingSource, InvoiceDate, PeriodFrom, PeriodTo, SubTotal, TaxTotal, GrandTotal, Status, Notes,
+                    (ClientId, InvoiceNo, WorkLocationId, PayRunId, BillingSource, InvoiceDate, PeriodFrom, PeriodTo, SubTotal, TaxTotal, GrandTotal, Status, Notes,
                      PayrollMonth, SnapshotJson, SnapshotHash, PayRunIdsJson, IssuedByUserId, CreatedAt)
-                VALUES (@clientId, @number, @payRunId, 'PayrollFinalReport', @date, CAST(CONCAT(@month,'-01') AS DATE), LAST_DAY(CONCAT(@month,'-01')),
+                VALUES (@clientId, @number, @regionId, @payRunId, 'PayrollFinalReport', @date, CAST(CONCAT(@month,'-01') AS DATE), LAST_DAY(CONCAT(@month,'-01')),
                         @subtotal, @taxTotal, @grandTotal, 'Issued', '', @month, @snapshot, @hash, @runIds, @userId, UTC_TIMESTAMP(6));
                 SELECT LAST_INSERT_ID();
-                """, new { clientId, number, date, month, subtotal = document.Subtotal, taxTotal = taxes.Sum(t => t.Amount),
+                """, new { clientId, number, date, month, request.RegionId, subtotal = document.Subtotal, taxTotal = taxes.Sum(t => t.Amount),
                     grandTotal = document.GrandTotal, snapshot, hash, runIds, userId,
                     payRunId = ledger.PayRunIds.Count == 1 ? (int?)ledger.PayRunIds.Single() : null }, tx);
             var lines = new List<IssuedInvoiceLine>();
@@ -350,7 +375,7 @@ public partial class ReportingRepository
                         @TaxAmount, @Amount+@TaxAmount)
                 """, lines, tx);
             if (seal != null)
-                await SaveInvoiceSeal(db, tx, clientId, month, userId, org!.SealContentType!, org.SealBytes!);
+                await SaveInvoiceSeal(db, tx, clientId, month, userId, org!.SealContentType!, org.SealBytes!, request.RegionId);
         }
         catch (MySqlException ex) when (ex.Number == 1062)
         {

@@ -129,12 +129,19 @@ public partial class ReportingRepository
             if (invoice is null)
                 Missing.Add("An approved payroll row has no applicable billing calculation. Review the effective rule and work location in Final Report.");
             var employeeBasis = basis[primary.PayRunEmployeeId];
+            var wageRate = employeeBasis.Rate;
+            if (primary.SiteLines is { } locationLines)
+            {
+                var locationRates = locationLines.Where(line => line.ComponentCode.Equals(wageCode, StringComparison.OrdinalIgnoreCase))
+                    .Select(line => line.MonthlyAmount).Distinct().ToList();
+                wageRate = locationRates.Count == 1 ? locationRates[0] : null;
+            }
             if (showEmployeeBreakdown)
             {
                 if (string.IsNullOrWhiteSpace(employeeBasis.Designation)) Missing.Add("Fill missing employee designations in Employee Master.");
-                if (parts.Wages != 0 && employeeBasis.Rate is null) Missing.Add($"The approved payroll has no unambiguous monthly rate for {wageCode}.");
+                if (parts.Wages != 0 && wageRate is null) Missing.Add($"The approved payroll has no unambiguous monthly rate for {wageCode}.");
             }
-            var key = (employeeBasis.Designation, employeeBasis.Rate);
+            var key = (employeeBasis.Designation, wageRate);
             if (!groups.TryGetValue(key, out var total)) groups[key] = total = new GroupTotal();
             total.Employees.Add(primary.EmployeeId);
             // Match the regular monthly attendance from Final Report. An off-cycle payment alone adds no attendance.

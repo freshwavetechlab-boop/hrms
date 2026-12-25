@@ -32,7 +32,7 @@ export default function ClientInvoiceEmail({ invoice, clientName, applySeal, onS
     setLoading(true)
     setError('')
     setSetup(null)
-    void getJsonResult<EmailSetup | null>(endpoint + '&month=' + encodeURIComponent(invoice.month), null,
+    void getJsonResult<EmailSetup | null>(endpoint + '&month=' + encodeURIComponent(invoice.month) + (invoice.regionId ? '&regionId=' + invoice.regionId : ''), null,
       { signal: request.signal, loader: false, cache: 'no-store' }).then(result => {
       if (request.signal.aborted) return
       if (result.ok && result.data) setSetup(result.data)
@@ -40,7 +40,7 @@ export default function ClientInvoiceEmail({ invoice, clientName, applySeal, onS
       setLoading(false)
     })
     return () => request.abort()
-  }, [endpoint, invoice.month, revision])
+  }, [endpoint, invoice.month, invoice.regionId, revision])
 
   async function send() {
     if (activeSend.current || loading || !setup?.ready || !setup.recipientEmail || setup.delivery || ccError) return
@@ -48,7 +48,7 @@ export default function ClientInvoiceEmail({ invoice, clientName, applySeal, onS
     setSending(true)
     setError('')
     try {
-      const result = await postJson(endpoint, { month: invoice.month, applySeal, recipientEmail: setup.recipientEmail, fromEmail: setup.fromEmail, cc },
+      const result = await postJson(endpoint, { month: invoice.month, regionId: invoice.regionId, applySeal, recipientEmail: setup.recipientEmail, fromEmail: setup.fromEmail, cc },
         null as Delivery | null, { toast: false, loader: false, timeoutMs: 120000 })
       if (result.ok && result.data) setSetup({ ...setup, ready: false, delivery: result.data })
       else {

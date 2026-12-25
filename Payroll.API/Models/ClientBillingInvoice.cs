@@ -21,7 +21,17 @@ public sealed record ClientInvoiceTemplate
     public List<ClientInvoiceChargeLabel> ChargeLabels { get; init; } = [];
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ClientInvoiceLayout? Layout { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RegionName { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<int>? RegionLocationIds { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RegionEmail { get; init; }
 }
+
+public sealed record BillingReportLocation(int Id, string Name, bool Active);
+public sealed record BillingInvoiceRegion(int Id, string Name, IReadOnlyList<int> LocationIds);
+public sealed record BillingReportScopes(bool RegionMode, IReadOnlyList<BillingReportLocation> Locations, IReadOnlyList<BillingInvoiceRegion> Regions);
 
 public sealed record ClientInvoiceChargeLabel(string ComponentCode, string Label, bool ShowWhenZero);
 public sealed record ClientInvoiceLayout(string Name, bool ShowEmployeeBreakdown, string WageLabel, List<string> WageSources,
@@ -30,10 +40,10 @@ public sealed record ClientInvoiceLayout(string Name, bool ShowEmployeeBreakdown
 public sealed record ClientInvoiceLayoutLine(string Label, List<string> Sources, bool ShowWhenZero);
 public sealed record ClientInvoiceLayoutAmounts(decimal Wages, List<ClientInvoiceAmount> Charges, decimal BaseTotal,
     List<ClientInvoiceAmount> ServiceCharges, string? AmountInWords);
-public sealed record ClientInvoiceRequest(string Month, string? InvoiceNumber, string? InvoiceDate, bool ApplySeal = false, string? PreviewKey = null);
-public sealed record ClientInvoiceCopyRequest(string Month, bool ApplySeal = false);
+public sealed record ClientInvoiceRequest(string Month, string? InvoiceNumber, string? InvoiceDate, bool ApplySeal = false, string? PreviewKey = null, int? RegionId = null);
+public sealed record ClientInvoiceCopyRequest(string Month, bool ApplySeal = false, int? RegionId = null);
 public sealed record ClientInvoiceEmailRequest(string Month, string RecipientEmail, bool ApplySeal = false,
-    List<string>? Cc = null, string? FromEmail = null);
+    List<string>? Cc = null, string? FromEmail = null, int? RegionId = null);
 public sealed record ClientInvoiceEmailReceipt(long QueueId, string Status, string RecipientEmail, bool ApplySeal,
     IReadOnlyList<string>? Cc = null);
 public sealed record ClientInvoiceEmailOptions(string RecipientEmail, string FromEmail, string FromName, bool Ready,
@@ -49,5 +59,7 @@ public sealed record ClientInvoiceDocument(int ClientId, string ClientCode, stri
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ClientInvoiceLayoutAmounts? LayoutAmounts { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? RegionId { get; init; }
 }
 public sealed record ClientInvoiceResult(bool Issued, ClientInvoiceDocument? Invoice, IEnumerable<string> Missing, string PreviewKey);

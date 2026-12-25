@@ -25,6 +25,7 @@
     <EmbeddedResource Include="Database\Migrations\20261224_ess_support_screenshot.sql" LogicalName="Payroll.API.Database.EssSupportScreenshot.sql" />
     <EmbeddedResource Include="Database\Migrations\20261225_frevdesk_chat.sql" LogicalName="Payroll.API.Database.FrevDeskChat.sql" />
     <EmbeddedResource Include="Database\Migrations\20261207_client_billing_invoice_documents.sql" LogicalName="Payroll.API.Database.ClientBillingInvoiceDocuments.sql" />
+    <EmbeddedResource Include="Database\Migrations\20261226_client_billing_invoice_region_scope.sql" LogicalName="Payroll.API.Database.ClientBillingInvoiceRegionScope.sql" />
     <EmbeddedResource Include="Database\Migrations\20261207_organization_invoice_details.sql" LogicalName="Payroll.API.Database.OrganizationInvoiceDetails.sql" />
     <EmbeddedResource Include="Database\Migrations\20261208_salary_tax_compliance.sql" LogicalName="Payroll.API.Database.SalaryTaxCompliance.sql" />
     <EmbeddedResource Include="Database\Migrations\20261218_extra_duty_earning.sql" LogicalName="Payroll.API.Database.ExtraDutyEarning.sql" />

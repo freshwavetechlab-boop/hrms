@@ -3,7 +3,7 @@ import { ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, PlusOutlined } from
 import { Alert, Button, Card, Checkbox, Col, Form, Input, Modal, Row, Segmented, Select, Space, Spin } from 'antd'
 import { getJsonResult, putJson } from '../services/apiClient'
 import type { BillingSalaryComponent } from '../types/payroll'
-import type { BillingInvoiceDocument, BillingInvoiceTemplate, InvoiceCustomLayout } from '../utils/billingInvoiceLayout'
+import type { BillingInvoiceDocument, BillingInvoiceTemplate, BillingReportScopes, InvoiceCustomLayout } from '../utils/billingInvoiceLayout'
 import { PageHeaderPortal } from './layout/AppPageHeader'
 import InvoiceDesignerPreview from './InvoiceDesignerPreview'
 import DataTable from './DataTable'
@@ -163,8 +163,18 @@ function TemplateEditor({ clientId }: { clientId: number }) {
   const [view, setView] = useState<'designer' | 'saved'>('designer')
   const [showSavedPreview, setShowSavedPreview] = useState(false)
   const [automaticTax, setAutomaticTax] = useState(true)
+  const [regionId, setRegionId] = useState(0)
+  const [scopes, setScopes] = useState<BillingReportScopes>()
   const url = '/api/client-billing/invoice-template'
-  const query = '?clientId=' + clientId
+  const clientQuery = '?clientId=' + clientId
+  const query = clientQuery + (regionId ? '&regionId=' + regionId : '')
+
+  useEffect(() => {
+    const request = new AbortController()
+    void getJsonResult<BillingReportScopes | null>(url + '/scopes' + clientQuery, null, { signal: request.signal, loader: false })
+      .then(result => { if (result.ok && result.data && !request.signal.aborted) setScopes(result.data) })
+    return () => request.abort()
+  }, [clientQuery, revision])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -175,7 +185,7 @@ function TemplateEditor({ clientId }: { clientId: number }) {
     setSavedTemplate(undefined)
     void Promise.all([
       getJsonResult<BillingInvoiceTemplate | null>(url + query, null, options),
-      getJsonResult<DesignerData | null>(url + '/designer' + query, null, options),
+      getJsonResult<DesignerData | null>(url + '/designer' + clientQuery, null, options),
     ]).then(([template, catalog]) => {
       if (controller.signal.aborted) return
       setLoading(false)
@@ -200,7 +210,7 @@ function TemplateEditor({ clientId }: { clientId: number }) {
       form.setFieldsValue(initial)
     })
     return () => controller.abort()
-  }, [query, revision, form])
+  }, [query, clientQuery, revision, form])
 
   async function save(values: BillingInvoiceTemplate) {
     if (!designer || loading || saving) return
@@ -212,6 +222,8 @@ function TemplateEditor({ clientId }: { clientId: number }) {
     if (result.ok && result.data) {
       setSavedTemplate(result.data)
       form.setFieldsValue({ ...structuredClone(result.data), layout: result.data.layout ?? null })
+      void getJsonResult<BillingReportScopes | null>(url + '/scopes' + clientQuery, null, { loader: false })
+        .then(reply => { if (reply.ok && reply.data) setScopes(reply.data) })
       toast.success('Invoice template saved.')
     } else setError(result.error || 'Could not save the template.')
   }
@@ -228,6 +240,11 @@ function TemplateEditor({ clientId }: { clientId: number }) {
   const disabled = !designer || loading || saving
   return <>
     <PageHeaderPortal slot="billing-template-view-controls">
+      {!!scopes?.locations.length && <Select aria-label="Invoice template scope" value={regionId} disabled={saving}
+        showSearch optionFilterProp="label" popupMatchSelectWidth={false} style={{ minWidth: 160, maxWidth: '100%' }}
+        options={[{ value: 0, label: 'Client default' }, ...scopes.locations.filter(location => location.active || scopes.regions.some(region => region.id === location.id))
+          .map(location => ({ value: location.id, label: scopes.regions.find(region => region.id === location.id)?.name ?? location.name }))]}
+        onChange={value => { setView('designer'); setRegionId(value) }} />}
       <Segmented aria-label="Invoice template views" value={view} disabled={saving}
         options={[{ label: 'Designer', value: 'designer' }, { label: 'Templates', value: 'saved' }]}
         onChange={next => setView(next === 'saved' ? 'saved' : 'designer')} />
@@ -239,6 +256,15 @@ function TemplateEditor({ clientId }: { clientId: number }) {
     <div className="billing-invoice-designer" hidden={view !== 'designer'}>
       <div>{loading && <Spin aria-label="Loading invoice settings" />}
         <Form form={form} layout="vertical" hidden={!designer} onFinish={save} disabled={disabled} className="billing-template-form">
+          {!!regionId && <Card size="small" title="Billing region">
+            <Form.Item name="regionName" label="Billing region name" rules={[{ required: true, whitespace: true }]}><Input maxLength={120} /></Form.Item>
+            <Form.Item name="regionLocationIds" label="Work locations in this region">
+              <Select mode="multiple" showSearch optionFilterProp="label" options={(scopes?.locations ?? [])
+                .filter(site => site.active || values?.regionLocationIds?.includes(site.id))
+                .map(site => ({ value: site.id, label: site.name, disabled: site.id === regionId || !!scopes?.regions.some(region => region.id !== regionId && region.locationIds.includes(site.id)) }))} />
+            </Form.Item>
+            <Form.Item name="regionEmail" label="Regional billing email" rules={[{ type: 'email' }]}><Input type="email" maxLength={220} /></Form.Item>
+          </Card>}
           <Card size="small" title="Invoice design">
             <Form.Item name="layout" rules={[{ validator: (_, layout?: InvoiceCustomLayout | null) => {
               if (!layout) return Promise.resolve()

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Payroll.API.Repositories;
 using Payroll.API.Models;
 using static Payroll.API.Repositories.ReportingRepository;
@@ -53,6 +54,57 @@ public class ClientBillingFinalReportTests
         var result = ReportingRepository.BuildFinalBillingReport(employees,
             lines.ToLookup(l => l.PayRunEmployeeId).ToDictionary(g => g.Key, g => g.ToList()), columns, enabled, configs ?? [], rules ?? []);
         return (result.Columns, Assert.Single(result.Rows));
+    }
+
+    [Fact]
+    public void Regional_report_uses_saved_split_components_and_the_effective_rule_at_each_work_location()
+    {
+        var details = JsonSerializer.Serialize(new object[]
+        {
+            new { Id = "BASIC", Name = "Basic", Category = "Earning", amount = 11000m, monthlyAmount = 16000m,
+                locationParts = new[] {
+                    new PayrollLocationComponentPart("A", "A", 10, "T", 31, 10, 10, "SourceFormulaPerPart", "", 15500, 5000),
+                    new PayrollLocationComponentPart("B", "B", 20, "T", 31, 21, 21, "SourceFormulaPerPart", "", 9000, 6000) } },
+            new { Id = "PF", Name = "PF", Category = "Deduction", amount = 1000m, monthlyAmount = 1000m },
+            new { Id = "LOCATION_REFERENCE", Category = "Summary", referenceAssignmentId = "B" }
+        });
+        var employees = AllocateRegionalPayroll(Employee with { SplitSiteIds = [10, 20] }, details,
+            new Dictionary<int, string> { [10] = "HQ", [20] = "Field" }).Select(item => item with
+            {
+                RegionId = item.WorkLocationId == 10 ? 10 : 99,
+                RegionName = item.WorkLocationId == 10 ? "HQ region" : "Field region"
+            }).ToList();
+        Assert.Equal(1000m, employees.Single(item => item.WorkLocationId == 20).StatutoryDeductions);
+        Assert.Equal(9000m, Assert.Single(employees[1].SiteLines!, line => line.ComponentCode == "BASIC").MonthlyAmount);
+        Assert.Equal(Employee.NetPay, employees.Sum(item => item.NetPay));
+        var wage = Rule(1, "Payroll Component", "BASIC", commissionBase: true);
+        var fee = Rule(2, "Commission", "", "Billable Salary", "Percent", 5);
+        var rules = new List<AdvancedBillingRuleRow> { wage, fee,
+            wage with { HeaderId = 2, WorkLocationId = 99 }, fee with { HeaderId = 2, WorkLocationId = 99, RateValue = 10 } };
+        var report = BuildFinalBillingReport(employees, new() { [11] = [Line(11, "BASIC", "Basic", 11000)] },
+            [new("Earning", "BASIC", "Basic", 1, "Basic")], true, [], rules, regional: true);
+        Assert.Equal(2, report.Rows.Count);
+        var hq = report.Rows.Single(row => Equals(row["Billing Region"], "HQ region"));
+        var field = report.Rows.Single(row => Equals(row["Billing Region"], "Field region"));
+        Assert.Equal(5000m, hq["Basic"]);
+        Assert.Equal(250m, hq["Service Charge"]);
+        Assert.Equal(6000m, field["Basic"]);
+        Assert.Equal(600m, field["Service Charge"]);
+        Assert.Equal(13983m, report.Rows.Sum(row => (decimal)row["Invoice"]!));
+    }
+
+    [Fact]
+    public void Regional_report_flags_days_only_split_without_creating_an_invoice_amount()
+    {
+        var employees = AllocateRegionalPayroll(Employee, """
+            [{"Id":"MONTHLY_SPLIT","Category":"Summary","monthlySplit":{"payrollDays":31,
+              "rows":[{"workLocationId":10,"payableDays":10},{"workLocationId":20,"payableDays":21}]}}]
+            """, new Dictionary<int, string> { [10] = "HQ", [20] = "Field" }).ToList();
+        Assert.Equal(new[] { 10, 20 }, Assert.Single(employees).SplitSiteIds);
+        var report = BuildFinalBillingReport(employees, new() { [11] = [Line(11, "BASIC", "Basic", 11000)] }, [], true, [],
+            [Rule(1, "Payroll Component", "BASIC")], regional: true);
+        Assert.Contains("component amounts are missing", Assert.Single(report.BillingIssues!));
+        Assert.Null(Assert.Single(report.Rows)["Invoice"]);
     }
 
     [Fact]

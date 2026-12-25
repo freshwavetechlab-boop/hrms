@@ -41,7 +41,7 @@ public partial class ReportingRepository
         """;
 
     private static async Task<List<BillingEmployeeRow>> ReadFinalBillingEmployeesAsync(MySqlConnection db,
-        MySqlTransaction transaction, ReportFilter filter)
+        MySqlTransaction transaction, ReportFilter filter, bool allocateLocations = false)
     {
         var sql = $"""
             SELECT r.Id PayRunId, r.PayPeriod, r.RunName, r.RunType, r.Status, p.Id PayRunEmployeeId, p.EmployeeId,
@@ -93,9 +93,9 @@ public partial class ReportingRepository
                 WorkLocationName = string.Join(", ", sites.Select(site => site.Name)),
                 SplitSiteIds = sites.Length > 1 ? sites.Select(site => site.SiteId).ToArray() : []
             };
-            if (filter.WorkLocationId is int selectedSite && row.SplitSiteIds.Contains(selectedSite))
+            if (!allocateLocations && filter.WorkLocationId is int selectedSite && row.SplitSiteIds.Contains(selectedSite))
                 throw new InvalidOperationException("This payroll includes earnings across multiple work locations. Select all work locations to see the employee's complete amount.");
-            if (!filter.WorkLocationId.HasValue || row.WorkLocationId == filter.WorkLocationId) filtered.Add(row);
+            if (allocateLocations || !filter.WorkLocationId.HasValue || row.WorkLocationId == filter.WorkLocationId) filtered.Add(row);
         }
         return filtered;
     }
@@ -123,11 +123,14 @@ public partial class ReportingRepository
     internal static ReportResult BuildFinalBillingReport(List<BillingEmployeeRow> employees,
         Dictionary<int, List<BillingComponentLine>> linesByEmployee, List<BillingComponentColumn> sourceColumns,
         bool billingEnabled, List<BillingConfigRow> configs, List<AdvancedBillingRuleRow> rules,
-        IReadOnlyList<BillingComponentColumn>? configuredComponents = null, FinalBillingMasterData? master = null, InvoiceLedger? ledger = null)
+        IReadOnlyList<BillingComponentColumn>? configuredComponents = null, FinalBillingMasterData? master = null, InvoiceLedger? ledger = null,
+        bool regional = false)
     {
         var employeeColumns = master?.Columns ?? [];
+        var issueMessages = new SortedSet<string>(StringComparer.Ordinal);
         var used = FinalEmployeeColumns.Concat(FinalAmountColumns).Concat(FinalIdentifierColumns)
             .Concat(FinalOptionalColumns).Concat(FinalMasterFieldNames).Concat(employeeColumns).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (regional) used.Add("Billing Region");
         var components = FinalComponentColumns(sourceColumns, used);
         var savedCodes = components.Select(c => c.ComponentCode).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var additional = FinalComponentColumns((configuredComponents ?? []).Where(c => !savedCodes.Contains(c.ComponentCode))
@@ -135,7 +138,7 @@ public partial class ReportingRepository
         var report = new ReportResult
         {
             Title = "Client Billing Final Report",
-            Columns = [..FinalEmployeeColumns, ..components.Select(c => c.Label), ..FinalAmountColumns, ..FinalIdentifierColumns],
+            Columns = [..FinalEmployeeColumns, ..(regional ? new[] { "Billing Region" } : Array.Empty<string>()), ..components.Select(c => c.Label), ..FinalAmountColumns, ..FinalIdentifierColumns],
             OptionalColumns = [..FinalOptionalColumns, ..employeeColumns, ..additional.Select(c => c.Label)],
             EmployeeColumns = employeeColumns,
             SalaryComponentColumns = [..components.Select(c => c.Label), ..additional.Select(c => c.Label)]
@@ -159,34 +162,52 @@ public partial class ReportingRepository
                 ReasonDeductions = group.SelectMany(e => e.ReasonDeductions).GroupBy(amount => amount.Key)
                     .ToDictionary(amounts => amounts.Key, amounts => amounts.Sum(amount => amount.Value))
             };
-            var lines = group.SelectMany(e => linesByEmployee.GetValueOrDefault(e.PayRunEmployeeId) ?? []).ToList();
+            var lines = group.SelectMany(e => e.SiteLines ?? linesByEmployee.GetValueOrDefault(e.PayRunEmployeeId) ?? []).ToList();
             var amounts = lines.GroupBy(l => (l.Category, l.ComponentCode, l.Name))
                 .ToDictionary(g => g.Key, g => g.Sum(l => l.Amount));
             var row = new Dictionary<string, object?>
             {
                 ["Employee Code"] = employee.EmployeeCode, ["Employee Name"] = employee.EmployeeName,
                 ["Work Location"] = employee.WorkLocationName, ["Total Days"] = employee.TotalDays,
-                ["Payable Days"] = employee.PayableDays
+                ["Payable Days"] = employee.SuppressUnallocatedAmounts ? null : employee.PayableDays
             };
             foreach (var component in components)
-                row[component.Label] = amounts.TryGetValue((component.Category, component.ComponentCode, component.Name), out var value) ? value : null;
-            row["Gross"] = employee.GrossPay + employee.OneTimeEarnings;
-            row["Net Salary"] = employee.NetPay;
-            row["Monthly CTC"] = employee.MonthlyCtc;
+                row[component.Label] = !employee.SuppressUnallocatedAmounts && amounts.TryGetValue((component.Category, component.ComponentCode, component.Name), out var value) ? value : null;
+            if (regional) row["Billing Region"] = primary.RegionName ?? (primary.BillingIssue == null ? "Unassigned" : "Allocation pending");
+            row["Gross"] = employee.SuppressUnallocatedAmounts ? null : employee.GrossPay + employee.OneTimeEarnings;
+            row["Net Salary"] = employee.SuppressUnallocatedAmounts ? null : employee.NetPay;
+            row["Monthly CTC"] = employee.SuppressUnallocatedAmounts ? null : employee.MonthlyCtc;
             BillingAmount? billing = null;
             var parts = ledger?.NewParts();
             bool siteNeedsAllocation(int? id) => id.HasValue && employee.WorkLocationId == 0 &&
                 (employee.SplitSiteIds.Length == 0 || employee.SplitSiteIds.Contains(id.Value));
-            if (billingEnabled && !rules.Any(r => siteNeedsAllocation(r.WorkLocationId)))
+            var issue = group.Select(item => item.BillingIssue).FirstOrDefault(message => message != null);
+            if (billingEnabled && issue == null && !rules.Any(r => siteNeedsAllocation(r.WorkLocationId)))
             {
                 var matchingRules = rules.Where(r => !r.WorkLocationId.HasValue || r.WorkLocationId == employee.WorkLocationId).ToList();
                 var matchingConfigs = configs.Where(c => !c.WorkLocationId.HasValue || c.WorkLocationId == employee.WorkLocationId).ToList();
-                if (matchingRules.Count > 0) billing = CalculateAdvancedBilling(employee, lines, matchingRules, invoiceItemsByHeader, parts);
-                else if (matchingConfigs.Count > 0 && !configs.Any(c => siteNeedsAllocation(c.WorkLocationId)))
-                    billing = CalculateBilling(employee, lines, matchingConfigs, parts);
+                if (regional)
+                {
+                    int Priority(int? site) => site == employee.WorkLocationId ? 0 : site.HasValue && site == employee.RegionId ? 1 : !site.HasValue ? 2 : 3;
+                    matchingRules = rules.Where(r => Priority(r.WorkLocationId) < 3).OrderBy(r => Priority(r.WorkLocationId)).ToList();
+                    matchingConfigs = configs.Where(c => Priority(c.WorkLocationId) < 3).OrderBy(c => Priority(c.WorkLocationId))
+                        .GroupBy(c => c.RateCardType).Select(g => g.First()).ToList();
+                }
+                if (group.Any(item => item.SiteLines != null) && (matchingRules.Where(r => r.HeaderId == matchingRules[0].HeaderId)
+                    .Any(r => r.BaseType == ClientBillingServiceCharge.MonthlyCtcBase || r.RateType == "Fixed" || r.LineType == "Fixed Charge")
+                    || matchingRules.Count == 0 && matchingConfigs.Any(c => c.RateType == "Fixed")))
+                    issue = $"{employee.EmployeeCode}: a split-location rule requires a monthly CTC or fixed-charge allocation.";
+                if (issue == null)
+                {
+                    if (matchingRules.Count > 0) billing = CalculateAdvancedBilling(employee, lines, matchingRules, invoiceItemsByHeader, parts);
+                    else if (matchingConfigs.Count > 0 && !configs.Any(c => siteNeedsAllocation(c.WorkLocationId)))
+                        billing = CalculateBilling(employee, lines, matchingConfigs, parts);
+                }
             }
+            if (issue != null) issueMessages.Add(issue);
             if (ledger is not null)
             {
+                if (issue != null) ledger.Missing.Add(issue);
                 ledger.Add(group.ToList(), parts!, billing?.FinalAmount);
                 continue;
             }
@@ -198,14 +219,15 @@ public partial class ReportingRepository
             row["UAN"] = employee.Identifiers?.UanNumber;
             row["ESIC"] = employee.Identifiers?.EsicNumber;
             row["Department"] = primary.Department;
-            row["Present Days"] = hasRegularAttendance ? primary.PresentDays : null;
-            row["LOP Days"] = hasRegularAttendance ? Math.Max(0m, primary.TotalDays - primary.PayableDays) : null;
-            row["Total Deductions"] = employee.StatutoryDeductions + employee.OneTimeDeductions;
+            row["Present Days"] = hasRegularAttendance && !primary.SuppressUnallocatedAmounts ? primary.PresentDays : null;
+            row["LOP Days"] = hasRegularAttendance && !primary.SuppressUnallocatedAmounts ? Math.Max(0m, primary.TotalDays - primary.PayableDays) : null;
+            row["Total Deductions"] = employee.SuppressUnallocatedAmounts ? null : employee.StatutoryDeductions + employee.OneTimeDeductions;
             row["Bank Name"] = employee.Identifiers?.BankName;
             if (master?.Values.TryGetValue(employee.EmployeeId, out var details) == true)
                 foreach (var (label, value) in details) row.Add(label, value);
             report.Rows.Add(row);
         }
+        if (issueMessages.Count > 0) report.BillingIssues = issueMessages.ToList();
         return report;
     }
 

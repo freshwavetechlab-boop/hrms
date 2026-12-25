@@ -6,7 +6,42 @@ export type BillingReportRow = ReportResult['rows'][number]
 
 const dayColumns = new Set(['Total Days', 'Payable Days', 'Present Days', 'LOP Days'])
 export const isBillingDayColumn = (name: string) => dayColumns.has(name)
-const textColumns = new Set(['Employee Code', 'Employee Name', 'Work Location', 'Department', 'Bank Name', 'Account No.', 'IFSC', 'UAN', 'ESIC'])
+const textColumns = new Set(['Employee Code', 'Employee Name', 'Work Location', 'Billing Region', 'Department', 'Bank Name', 'Account No.', 'IFSC', 'UAN', 'ESIC'])
+
+export function regionalBillingTotals(rows: BillingReportRow[]) {
+  const groups = new Map<string, BillingReportRow[]>()
+  for (const row of rows) {
+    const region = String(row['Billing Region'] || 'Unassigned')
+    const group = groups.get(region) ?? []
+    group.push(row)
+    groups.set(region, group)
+  }
+  const summarize = (region: string, group: BillingReportRow[], grandTotal = false) => {
+    const totals = clientBillingFinalTotals(['Gross', 'Service Charge', 'GST', 'Invoice'], group)
+    const pending = group.filter(row => typeof row.Invoice !== 'number').length
+    const count = new Set(group.map(row => row['Employee Code'])).size
+    const money = (column: string) => typeof totals[column] === 'number' ? totals[column] as number : null
+    const invoice = pending === 0 ? money('Invoice') : null
+    const gst = pending === 0 ? money('GST') : null
+    return { region, count, gross: money('Gross'), service: pending === 0 ? money('Service Charge') : null,
+      taxable: invoice === null || gst === null ? null : Math.round((invoice - gst) * 100) / 100, gst, invoice, pending, grandTotal }
+  }
+  const totals = [...groups].sort(([a], [b]) => a.localeCompare(b)).map(([name, group]) => summarize(name, group))
+  if (rows.length) totals.push(summarize('Grand total', rows, true))
+  return totals
+}
+
+export function regionalBillingSheet(rows: BillingReportRow[]): XlsxSheet {
+  return { name: 'Regional subtotals', freezeRows: 1, columnWidths: [28, 14, 18, 18, 18, 18, 20, 18], rows: [
+    ['Billing Region', 'Employees', 'Gross', 'Service Charge', 'Taxable Value', 'GST', 'Invoice', 'Pending billing rows']
+      .map(value => ({ value, style: 'borderedHeader' })),
+    ...regionalBillingTotals(rows).map(item => [
+      { value: item.region, style: item.grandTotal ? 'borderedBold' : 'bordered' } as XlsxCell,
+      item.count, ...[item.gross, item.service, item.taxable, item.gst, item.invoice].map((value): XlsxCell =>
+        value === null ? '—' : { value, style: item.grandTotal ? 'boldAmount' : 'borderedCurrency' }), item.pending,
+    ]),
+  ] }
+}
 
 export function clientBillingFinalTotals(columns: string[], rows: BillingReportRow[], customColumns: readonly string[] = []): BillingReportRow {
   const totals: BillingReportRow = {}
