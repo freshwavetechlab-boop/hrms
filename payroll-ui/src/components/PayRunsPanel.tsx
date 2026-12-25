@@ -15,7 +15,7 @@ import { setup0 } from '../data/payrollDefaults'
 import { canCreateSelectedPayRunDraft, matchesSelectedPayRunDraftResponse, selectedPayRunDraftRequest, selectedDraftApplicableAdjustments, selectedDraftAdjustmentReviewKey, selectedDraftSourceReviewKey, withSelectedDraftSourceReview, type SelectedDraftSourceReviewChoice } from '../utils/selectedPayRunDraft'
 import { presentDayText, presentDayTotal } from '../utils/payrollAttendanceDisplay'
 import { matchesAttendanceReturnDraft, matchesPayRunEmployees, matchesPayRunReviewScope, payRunEmployeeIds } from '../utils/payRunReviewScope'
-import { resolveAdjustmentComponentId } from '../utils/payrollAdjustmentIdentity'
+import { adjustmentReasonKey, adjustmentReasonOptions, clientAdjustmentReasonLabels, resolveAdjustmentComponentId, resolveAdjustmentReasonCode } from '../utils/payrollAdjustmentIdentity'
 import { money } from '../utils/salary'
 import { monthlyAttendanceHasIssue } from '../utils/reviewedExtraPaidUnits'
 import { defaultPayrollPolicyKey, payrollAttendanceReviewUrl, readAttendancePayrollReturn, resolveAttendancePayrollBatch } from '../utils/payrollAttendanceNavigation'
@@ -284,6 +284,7 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
   const [adjustmentEmployeeIds, setAdjustmentEmployeeIds] = useState<number[]>([])
   const [adjustmentError, setAdjustmentError] = useState('')
   const [adjustmentReasons, setAdjustmentReasons] = useState<Drop[]>([])
+  const adjustmentReasonLabels = useMemo(() => clientAdjustmentReasonLabels(adjustmentReasons, clientId), [adjustmentReasons, clientId])
   useEffect(() => {
     if (tab !== 'Adjustments') return
     let active = true
@@ -928,7 +929,7 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
     if (!prepared.rows.length && !prepared.skipped) return setMessage('CSV has no import rows.')
     let imported = 0, skipped = prepared.skipped
     for (const row of prepared.rows) {
-      const response = await savePayrollAdjustment(row)
+      const response = await savePayrollAdjustment({ ...row, reasonCode: resolveAdjustmentReasonCode(row.reasonCode, adjustmentReasonLabels) })
       response.ok ? imported += 1 : skipped += 1
     }
     setMessage(`${mode === 'arrears' ? 'Arrears' : 'Scheduled earning'} import completed. Imported ${imported}, skipped ${skipped}.${prepared.errors[0] ? ` ${prepared.errors[0]}` : ''}`)
@@ -1495,7 +1496,7 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
       {tab === 'Adjustments' && adjustmentStage === 'Entry' && <AdjustmentCard
         adjustment={adjustment} setAdjustment={setAdjustment} employeeIds={adjustmentEmployeeIds} setEmployeeIds={setAdjustmentEmployeeIds}
         employees={linkedAdjustment ? employees.filter(row => row.clientId === clientId && (row.isActive || row.id === linkedEmployeeId)) : clientEmployees}
-        components={variableComponents} reasons={adjustmentReasons.filter(row => row.clientId === clientId)}
+        components={variableComponents} reasonLabels={adjustmentReasonLabels}
         adjustments={adjustments.filter(item => item.clientId === clientId && item.payPeriod === period && (!linkedAdjustment || item.employeeId === linkedEmployeeId))}
         open={adjustmentDrawerOpen} close={() => setAdjustmentDrawerOpen(false)} error={adjustmentError}
         canCreate={!!clientId && !!session?.user.permissions.includes('payroll.run')}
@@ -1550,7 +1551,7 @@ function readAdjustmentAmount(text: string) {
 function AdjustmentCard(p: {
   adjustment: AdjustmentDraft; setAdjustment: (row: AdjustmentDraft) => void;
   employeeIds: number[]; setEmployeeIds: (ids: number[]) => void; employees: Employee[];
-  components: Component[]; reasons: Drop[]; adjustments: PayrollAdjustment[];
+  components: Component[]; reasonLabels: ReadonlyMap<string, string>; adjustments: PayrollAdjustment[];
   open: boolean; close: () => void; error: string; canCreate: boolean; canManageReasons: boolean; add: () => void;
   chooseComponent: (id: number) => void; saveAdjustment: () => void; saving: boolean;
   edit: (row: PayrollAdjustment) => void; cancel: (id: number) => Promise<void>;
@@ -1558,7 +1559,8 @@ function AdjustmentCard(p: {
   const { adjustment, setAdjustment } = p
   const recovery = adjustment.adjustmentType === 'Deduction'
   const types = recovery ? ['Deduction'] : [...new Set(['Earning', 'Reimbursement', adjustment.adjustmentType])]
-  const reasons = [...new Set(['Arrears', 'Recovery/Correction', 'Bonus/Incentive', 'Overtime', 'Missed Salary', 'Reimbursement', ...p.reasons.map(row => row.value), adjustment.reasonCode].filter(Boolean))]
+  const reasons = adjustmentReasonOptions(p.reasonLabels, adjustment.reasonCode)
+  const selectedReason = reasons.find(option => adjustmentReasonKey(option.value) === adjustmentReasonKey(adjustment.reasonCode))?.value
   const componentOptions = p.components.map(component => ({ value: component.id, label: `${component.name} / ${component.category}` }))
   if (adjustment.componentName && !componentOptions.some(option => option.value === adjustment.componentId)) {
     componentOptions.unshift({ value: adjustment.componentId, label: adjustment.componentName })
@@ -1580,7 +1582,7 @@ function AdjustmentCard(p: {
   const amount = readAdjustmentAmount(adjustment.amount)
   return <div className="card payroll-adjustments payroll-adjustment-register">
     <div className="payroll-adjustment-footer"><Button type="primary" icon={<PlusOutlined />} disabled={!p.canCreate || p.saving} onClick={p.add}>Add adjustment</Button></div>
-    <AdjustmentMini rows={p.adjustments} title="Adjustment register" edit={p.canCreate ? p.edit : undefined} cancel={p.canCreate ? p.cancel : undefined} />
+    <AdjustmentMini rows={p.adjustments} title="Adjustment register" reasonLabels={p.reasonLabels} edit={p.canCreate ? p.edit : undefined} cancel={p.canCreate ? p.cancel : undefined} />
     <Drawer className="settings-master-drawer payroll-adjustment-drawer" title={adjustment.id ? "Edit payroll adjustment" : "Add payroll adjustment"}
       open={p.open} width="min(620px, 100vw)" onClose={p.close} closable={!p.saving} maskClosable={!p.saving} keyboard={!p.saving}
       footer={<div className="payroll-adjustment-footer"><Button disabled={p.saving} onClick={p.close}>Cancel</Button>
@@ -1596,7 +1598,7 @@ function AdjustmentCard(p: {
       <label>Pay Run Type<SearchSelect value={adjustment.payRunType} onChange={value => setAdjustment({ ...adjustment, payRunType: value })} options={['Regular', 'Off Cycle'].map(value => ({ value, label: value }))} /></label>
       <label>Amount per employee<input type="text" value={adjustment.amount} placeholder="+2500 or -2500" onChange={event => changeAmount(event.target.value)} /></label>
       <label>Adjustment Type<SearchSelect value={adjustment.adjustmentType} disabled={recovery} onChange={value => setAdjustment({ ...adjustment, adjustmentType: value })} options={types.map(value => ({ value, label: value }))} /></label>
-      <div className="wide payroll-adjustment-reason"><label>Adjustment Reason<SearchSelect value={adjustment.reasonCode} onChange={value => setAdjustment({ ...adjustment, reasonCode: value })} options={reasons.map(value => ({ value, label: value }))} /></label>
+      <div className="wide payroll-adjustment-reason"><label>Adjustment Reason<SearchSelect value={selectedReason} onChange={value => setAdjustment({ ...adjustment, reasonCode: value })} options={reasons} /></label>
         {p.canManageReasons && <Link to={"/settings/dropdown-masters?master=adjustment-reason&clientId=" + adjustment.clientId}>Manage reasons</Link>}</div>
       <label className="wide">Notes<input value={adjustment.notes} maxLength={500} onChange={event => setAdjustment({ ...adjustment, notes: event.target.value })} /></label>
     </div>
@@ -1629,13 +1631,14 @@ function employeeSelectionColumns(selectedIds: number[], setSelectedIds: (fn: nu
   ]
 }
 
-function AdjustmentMini(p: { rows: PayrollAdjustment[]; title: string; edit?: (row: PayrollAdjustment) => void; cancel?: (id: number) => Promise<void> }) {
+function AdjustmentMini(p: { rows: PayrollAdjustment[]; title: string; reasonLabels?: ReadonlyMap<string, string>; edit?: (row: PayrollAdjustment) => void; cancel?: (id: number) => Promise<void> }) {
+  const reasonLabel = (row: PayrollAdjustment) => p.reasonLabels?.get(adjustmentReasonKey(row.reasonCode)) ?? row.reasonCode
   const columns: Column<PayrollAdjustment>[] = [
     { key: 'employeeName', label: 'Employee', render: row => <>{row.employeeName}<small>{row.employeeCode}</small></>, exportValue: row => `${row.employeeName} ${row.employeeCode}`.trim() },
     { key: 'adjustmentType', label: 'Type', render: row => <>{row.adjustmentType}<small>{row.payRunType}</small></>, exportValue: row => `${row.adjustmentType} / ${row.payRunType}` },
     { key: 'componentName', label: 'Salary Component' },
-    { key: 'reasonCode', label: 'Adjustment Reason', value: row => row.reasonCode,
-      render: row => <>{row.reasonCode}{row.travelAdvanceId && <small>Travel advance #{row.travelAdvanceId}</small>}</> },
+    { key: 'reasonCode', label: 'Adjustment Reason', value: reasonLabel, exportValue: row => row.reasonCode,
+      render: row => <><span title={row.reasonCode}>{reasonLabel(row)}</span>{row.travelAdvanceId && <small>Travel advance #{row.travelAdvanceId}</small>}</> },
     { key: 'amount', label: 'Amount', value: row => Number(row.amount || 0), render: row => money(row.amount) },
     { key: 'status', label: 'Status' }
   ]
