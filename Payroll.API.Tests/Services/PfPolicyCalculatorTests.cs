@@ -309,22 +309,6 @@ public class PfPolicyCalculatorTests
         Assert.All(policy.Contributions, rule => Assert.Equal(25000m, rule.MonthlyWageCeiling));
     }
 
-    [Theory]
-    [InlineData("Draft", false)]
-    [InlineData("Failed", false)]
-    [InlineData("Queued", false)]
-    [InlineData("Processing", false)]
-    [InlineData("Pending Approval", true)]
-    [InlineData("Approved", true)]
-    [InlineData("Partially Paid", true)]
-    [InlineData("Paid", true)]
-    public void FrozenPolicyRunsAllowExplicitDraftCorrectionButProtectApprovals(string status, bool protectedRun)
-    {
-        Assert.Equal(protectedRun, PayRunRepository.IsProtectedPolicyRun(status, ["[{\"pfPolicy\":{\"SchemaVersion\":1}}]"]));
-        Assert.Equal(protectedRun, PayRunRepository.IsProtectedPolicyRun(status, ["[{\"attendancePolicy\":{\"SchemaVersion\":1}}]" ]));
-        Assert.False(PayRunRepository.IsProtectedPolicyRun(status, ["[{\"Id\":\"PF\",\"amount\":1800}]" ]));
-    }
-
     [Fact]
     public void HalfDayUsesItsActualDateAndPayableDayCapBasis()
     {

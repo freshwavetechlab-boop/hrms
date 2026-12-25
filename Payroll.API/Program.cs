@@ -5973,7 +5973,8 @@ app.MapDelete("/api/pay-runs/{id:int}", async (PayRunRepository repository, int 
     if (!CanAccessClient(context, existing.ClientId)) return Results.StatusCode(StatusCodes.Status403Forbidden);
     try
     {
-        return await repository.DeleteAsync(id) ? Results.NoContent() : Results.BadRequest(new { error = "Paid or partially paid pay runs cannot be hard deleted." });
+        return await repository.DeleteAsync(id, CurrentUser(context).Id)
+            ? Results.NoContent() : Results.BadRequest(new { error = "Hard Delete is only available for unapproved runs without payments. Wait for active processing to finish or recall an unpaid approval before deleting." });
     }
     catch (InvalidOperationException exception)
     {

@@ -920,24 +920,20 @@ WHERE Id=@Id AND ClientId=@ClientId AND TravelAdvanceId IS NULL AND Status != 'A
         return rows == 1 ? await GetAsync(id) : null;
     }
 
-    public async Task<bool> DeleteAsync(int id)
+    public async Task<bool> DeleteAsync(int id, int actorId)
     {
         await using var connection = CreateConnection();
         await connection.OpenAsync();
         await using var transaction = await connection.BeginTransactionAsync();
-        var status = await connection.ExecuteScalarAsync<string?>("SELECT Status FROM payruns WHERE Id=@Id FOR UPDATE", new { Id = id }, transaction);
-        if (status is null || status is "Queued" or "Processing" or "Paid" or "Partially Paid") return false;
-        var canDelete = await connection.ExecuteScalarAsync<int>(@"
-SELECT COUNT(*)
-FROM payruns
-WHERE Id=@Id
-AND Status NOT IN ('Queued', 'Processing', 'Paid', 'Partially Paid')
-AND NOT EXISTS (
-    SELECT 1 FROM payrunemployees
-    WHERE PayRunId=@Id AND PaymentStatus='Paid'
-);", new { Id = id }, transaction);
-        if (canDelete == 0) return false;
-        await DeletePayRunAttemptAsync(connection, transaction, id);
+        var run = await connection.QuerySingleOrDefaultAsync<PayRun>("SELECT * FROM payruns WHERE Id=@Id FOR UPDATE", new { Id = id }, transaction);
+        if (run is null || !CanHardDeletePayrollStatus(run.Status)) return false;
+        var payment = await connection.QueryFirstOrDefaultAsync<int?>("""
+            SELECT Id FROM payrunemployees WHERE PayRunId=@Id
+                AND (COALESCE(PaymentStatus,'') NOT IN ('','Pending') OR PaymentDate IS NOT NULL)
+            LIMIT 1
+            """, new { Id = id }, transaction);
+        if (payment.HasValue) return false;
+        await RemovePayRunAsync(connection, transaction, run, actorId, "deleted");
         await transaction.CommitAsync();
         return true;
     }
@@ -3285,8 +3281,8 @@ LIMIT 1;", new { request.ClientId, GroupIds = groupIds }, transaction) ?? string
         return document.RootElement.ValueKind == JsonValueKind.Array && document.RootElement.EnumerateArray().Any(line => line.TryGetProperty("attendancePolicy", out var snapshot) && snapshot.ValueKind == JsonValueKind.Object);
     }
 
-    internal static bool IsProtectedPolicyRun(string status, IEnumerable<string> details) =>
-        !LatestAttemptStatuses.Contains(status) && details.Any(d => HasPfPolicySnapshot(d) || HasAttendancePolicySnapshot(d));
+    internal static bool CanHardDeletePayrollStatus(string status) =>
+        status is "Draft" or "Failed" or "AwaitingProcessing" or "Pending Approval";
 
     private static async Task<Dictionary<int,EmployeeCycleRow>> ReadEmployeePayrollCyclesAsync(MySqlConnection connection, MySqlTransaction transaction,
         int clientId, int[] employeeIds, string payPeriod) =>
@@ -3462,15 +3458,6 @@ LEFT JOIN (
         {
             return [];
         }
-    }
-
-    private static async Task DeletePayRunAttemptAsync(MySqlConnection connection, MySqlTransaction transaction, int payRunId)
-    {
-        var status = await connection.ExecuteScalarAsync<string?>("SELECT Status FROM payruns WHERE Id=@PayRunId FOR UPDATE", new { PayRunId = payRunId }, transaction);
-        var storedDetails = await connection.QueryAsync<string>("SELECT CAST(DetailsJson AS CHAR) FROM payrunemployees WHERE PayRunId=@PayRunId", new { PayRunId = payRunId }, transaction);
-        if (IsProtectedPolicyRun(status ?? "", storedDetails)) throw new InvalidOperationException("An approved or completed pay run with frozen policy calculations cannot be deleted or replaced. Recall an unpaid approval to Draft before correcting it.");
-        await SyncExpenseClaimPayrollStatusAsync(connection, transaction, payRunId, "Pending Payroll");
-        await connection.ExecuteAsync("UPDATE payrolladjustments SET Status='Approved', PayRunId=NULL WHERE PayRunId=@PayRunId;DELETE FROM tax_computation_snapshots WHERE pay_run_id=@PayRunId;DELETE FROM payrunemployeelines WHERE PayRunId=@PayRunId;DELETE FROM payrunemployees WHERE PayRunId=@PayRunId;DELETE FROM payrun_step_logs WHERE PayRunId=@PayRunId;DELETE FROM payroll_validation_issues WHERE PayRunId=@PayRunId;DELETE FROM payroll_calculation_traces WHERE PayRunId=@PayRunId;DELETE FROM payroll_reconciliation_results WHERE PayRunId=@PayRunId;DELETE FROM payruns WHERE Id=@PayRunId;", new { PayRunId = payRunId }, transaction);
     }
 
     private static async Task ClearPayRunDetailsAsync(MySqlConnection connection, MySqlTransaction transaction, int payRunId)

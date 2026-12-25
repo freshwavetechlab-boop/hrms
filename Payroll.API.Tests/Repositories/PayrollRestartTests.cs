@@ -16,4 +16,20 @@ public class PayrollRestartTests
     {
         Assert.Equal(restartable, PayRunRepository.CanRestartPayrollStatus(status));
     }
+
+    [Theory]
+    [InlineData("Draft", true)]
+    [InlineData("Failed", true)]
+    [InlineData("AwaitingProcessing", true)]
+    [InlineData("Pending Approval", true)]
+    [InlineData("Queued", false)]
+    [InlineData("Processing", false)]
+    [InlineData("Approved", false)]
+    [InlineData("Completed", false)]
+    [InlineData("Partially Paid", false)]
+    [InlineData("Paid", false)]
+    public void Hard_delete_allows_unapproved_saved_runs_and_protects_active_or_final_runs(string status, bool deletable)
+    {
+        Assert.Equal(deletable, PayRunRepository.CanHardDeletePayrollStatus(status));
+    }
 }

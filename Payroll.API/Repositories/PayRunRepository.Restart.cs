@@ -37,17 +37,7 @@ public partial class PayRunRepository
             if (employees.Any(employee => employee.PaymentStatus is not ("" or "Pending") || employee.PaymentDate is not null))
                 throw new InvalidOperationException("A payment is recorded or in progress for this payroll. Restart is unavailable.");
 
-            await CancelRestartNotificationsAsync(db, tx, run);
-            await ResetRestartWorkflowAsync(db, tx, run, actorId);
-            // Restore applied adjustments and expense claims before removing derived calculation rows.
-            await ClearPayRunDetailsAsync(db, tx, id);
-            if (await TableExistsAsync(db, tx, "tax_computation_snapshots"))
-                await db.ExecuteAsync("DELETE FROM tax_computation_snapshots WHERE pay_run_id=@Id", new { Id = id }, tx);
-            if (await TableExistsAsync(db, tx, "modulesettings"))
-                await db.ExecuteAsync("DELETE FROM modulesettings WHERE client_id=@ClientId AND ModuleCode IN @Codes",
-                    new { run.ClientId, Codes = new[] { CurrencyPointerCode(id), "prfi:run:" + id.ToString(CultureInfo.InvariantCulture) } }, tx);
-
-            await db.ExecuteAsync("DELETE FROM payruns WHERE Id=@Id AND ClientId=@ClientId", new { Id = id, run.ClientId }, tx);
+            await RemovePayRunAsync(db, tx, run, actorId, "restarted");
             await tx.CommitAsync();
             // Receipt for the calling screen. The original run no longer exists.
             return new PayRun { Id = id, ClientId = run.ClientId, PayPeriod = run.PayPeriod, Status = "Restarted" };
@@ -58,7 +48,23 @@ public partial class PayRunRepository
     internal static bool CanRestartPayrollStatus(string status) =>
         status is "Draft" or "Pending Approval" or "Failed" or "Queued" or "Processing" or "AwaitingProcessing";
 
-    private static async Task CancelRestartNotificationsAsync(MySqlConnection db, MySqlTransaction tx, PayRun run)
+    private static async Task RemovePayRunAsync(MySqlConnection db, MySqlTransaction tx, PayRun run, int actorId, string operation)
+    {
+        var notice = $"Payroll {operation}.";
+        await CancelRemovedRunNotificationsAsync(db, tx, run, notice);
+        var action = operation == "deleted" ? "Payroll Deleted" : "Payroll Restarted";
+        await ResetRemovedRunWorkflowAsync(db, tx, run, actorId, action, notice);
+        // Restore applied adjustments and expense claims before removing derived calculation rows.
+        await ClearPayRunDetailsAsync(db, tx, run.Id);
+        if (await TableExistsAsync(db, tx, "tax_computation_snapshots"))
+            await db.ExecuteAsync("DELETE FROM tax_computation_snapshots WHERE pay_run_id=@Id", new { run.Id }, tx);
+        if (await TableExistsAsync(db, tx, "modulesettings"))
+            await db.ExecuteAsync("DELETE FROM modulesettings WHERE client_id=@ClientId AND ModuleCode IN @Codes",
+                new { run.ClientId, Codes = new[] { CurrencyPointerCode(run.Id), "prfi:run:" + run.Id.ToString(CultureInfo.InvariantCulture) } }, tx);
+        await db.ExecuteAsync("DELETE FROM payruns WHERE Id=@Id AND ClientId=@ClientId", new { run.Id, run.ClientId }, tx);
+    }
+
+    private static async Task CancelRemovedRunNotificationsAsync(MySqlConnection db, MySqlTransaction tx, PayRun run, string notice)
     {
         if (!await TableExistsAsync(db, tx, "notification_queue")) return;
         // Lock candidates before the worker claims them; already-sent mail and its logs remain history.
@@ -72,15 +78,15 @@ WHERE (q.ClientId=@ClientId OR q.ClientId IS NULL) AND (
 ORDER BY q.Id FOR UPDATE", new { run.ClientId, run.Id, ResourceId = run.Id.ToString(CultureInfo.InvariantCulture), PdfPrefix = run.Id + ":%",
             PdfEvent = NotificationRepository.RegisterPdfEvent, PdfResource = NotificationRepository.RegisterPdfResource }, tx)).ToList();
         if (rows.Any(row => row.Status is "Processing" or "Sending"))
-            throw new InvalidOperationException("An email for this payroll is currently sending. Wait for delivery to finish, then restart.");
+            throw new InvalidOperationException("An email for this payroll is currently sending. Wait for delivery to finish before removing the run.");
         var ids = rows.Where(row => row.SentAt is null && row.Status is ("Pending" or "Retry" or "PayslipPdfPending" or "PayslipPdfRetry" or "Failed"))
             .Select(row => row.Id).ToArray();
         if (ids.Length > 0)
-            await db.ExecuteAsync("UPDATE notification_queue SET Status='Cancelled',ErrorMessage='Payroll restarted; superseded delivery cancelled.' WHERE Id IN @Ids AND SentAt IS NULL",
-                new { Ids = ids }, tx);
+            await db.ExecuteAsync("UPDATE notification_queue SET Status='Cancelled',ErrorMessage=@Reason WHERE Id IN @Ids AND SentAt IS NULL",
+                new { Ids = ids, Reason = notice + " Superseded delivery cancelled." }, tx);
     }
 
-    private static async Task ResetRestartWorkflowAsync(MySqlConnection db, MySqlTransaction tx, PayRun run, int actorId)
+    private static async Task ResetRemovedRunWorkflowAsync(MySqlConnection db, MySqlTransaction tx, PayRun run, int actorId, string action, string notice)
     {
         var args = new { ResourceId = run.Id.ToString(CultureInfo.InvariantCulture), Actor = actorId };
         if (await TableExistsAsync(db, tx, "workflowinstances"))
@@ -88,13 +94,13 @@ ORDER BY q.Id FOR UPDATE", new { run.ClientId, run.Id, ResourceId = run.Id.ToStr
             var instances = (await db.QueryAsync<long>("SELECT Id FROM workflowinstances WHERE ResourceType IN ('PayRun','PayrollRun') AND ResourceId=@ResourceId ORDER BY Id FOR UPDATE", args, tx)).ToArray();
             if (instances.Length > 0)
             {
-                var update = new { Ids = instances, Actor = actorId };
+                var update = new { Ids = instances, Actor = actorId, Action = action, Notice = notice };
                 if (await TableExistsAsync(db, tx, "workflowhistory"))
                     await db.ExecuteAsync(@"INSERT INTO workflowhistory(InstanceId,TaskId,Action,ActorUserId,Comment)
-SELECT Id,NULL,'Payroll Restarted',@Actor,'Saved payroll reset; old approval cannot authorize a new calculation.'
+SELECT Id,NULL,@Action,@Actor,@Notice
 FROM workflowinstances WHERE Id IN @Ids", update, tx);
                 if (await TableExistsAsync(db, tx, "workflowtasks"))
-                    await db.ExecuteAsync(@"UPDATE workflowtasks SET Status='Cancelled',ActionedAt=UTC_TIMESTAMP(),Comment='Payroll restarted.'
+                    await db.ExecuteAsync(@"UPDATE workflowtasks SET Status='Cancelled',ActionedAt=UTC_TIMESTAMP(),Comment=@Notice
 WHERE InstanceId IN @Ids AND Status='Pending'", update, tx);
                 await db.ExecuteAsync("UPDATE workflowinstances SET Status='Cancelled',CompletedAt=UTC_TIMESTAMP() WHERE Id IN @Ids AND Status='Pending'", update, tx);
             }
