@@ -17,18 +17,55 @@ public sealed partial class EssMessagingRepository
         return chatReady;
     }
 
-    // A call belongs in the transcript. Only an actual reply changes the inbox's awaiting-reply flag.
+    // Keep calls from Employee Master separate from employee-created issues (which use GUID keys).
+    internal async Task<SupportCallTicket?> EmployeeCallTicketAsync(AuthUser agent, int client, int employee, CancellationToken ct)
+    {
+        AdminClients(agent, client);
+        if (agent.EmployeeId == employee) return null;
+        await using var db = await ConnectAsync(ct);
+        if (!await ChatFeaturesAsync(db, ct)) throw new ArgumentException("FrevDesk call history must be enabled first.");
+        await using var tx = await db.BeginTransactionAsync(ct);
+        var owner = await db.ExecuteScalarAsync<int?>(Command($"""
+            SELECT MIN(u.Id) FROM employees e JOIN clients c ON c.Id=e.ClientId AND c.IsActive=TRUE
+            JOIN authusers u ON u.EmployeeId=e.Id AND u.Id<>@Agent
+            WHERE e.Id=@Employee AND e.ClientId=@Client AND {usableLogin}
+              AND {eligibleEmployee} AND (NULLIF(e.DateOfJoining,'') IS NULL OR e.DateOfJoining<=@Today)
+            """, ct, new { Agent = agent.Id, Employee = employee, Client = client, Today = EmployeeEmploymentRules.Today }, tx));
+        if (owner is not > 0) return null;
+        var id = await db.ExecuteScalarAsync<long>(Command("""
+            INSERT INTO ess_message_threads (ClientId,Kind,OwnerUserId,OwnerEmployeeId,Title,CreateKey,CreatedAtUtc)
+            VALUES (@Client,'Support',@Owner,@Employee,'FrevDesk Support Call',@Key,UTC_TIMESTAMP(6))
+            ON DUPLICATE KEY UPDATE Id=LAST_INSERT_ID(Id);
+            SELECT LAST_INSERT_ID();
+            """, ct, new { Client = client, Owner = owner, Employee = employee, Key = $"call-{client}-{employee}" }, tx));
+        var number = SupportTicketNumber(id);
+        await db.ExecuteAsync(Command("UPDATE ess_message_threads SET TicketNumber=@Number WHERE Id=@Id AND TicketNumber IS NULL",
+            ct, new { Number = number, Id = id }, tx));
+        await tx.CommitAsync(ct);
+        return new(id, number, owner.Value);
+    }
+
+    // Publish call-only threads without clearing an employee's unanswered message.
     internal async Task<long> StartCallLogAsync(SupportCallTicket ticket, AuthUser agent, DateTimeOffset started, CancellationToken ct)
     {
         await using var db = await ConnectAsync(ct);
         // Preserve the existing voice service while an older database awaits the additive migration.
         if (!await ChatFeaturesAsync(db, ct)) return 0;
-        return await db.ExecuteScalarAsync<long>(Command("""
+        await using var tx = await db.BeginTransactionAsync(ct);
+        var id = await db.ExecuteScalarAsync<long>(Command("""
             INSERT INTO ess_thread_messages
                 (ThreadId,SenderUserId,SenderName,IsSupportReply,Body,CreatedAtUtc,CallState,CallUpdatedUtc)
             VALUES (@ThreadId,@Agent,@Name,TRUE,'Support call',@Started,'ringing',UTC_TIMESTAMP(6));
             SELECT LAST_INSERT_ID();
-            """, ct, new { ThreadId = ticket.Id, Agent = agent.Id, Name = agent.DisplayName, Started = started.UtcDateTime }));
+            """, ct, new { ThreadId = ticket.Id, Agent = agent.Id, Name = agent.DisplayName, Started = started.UtcDateTime }, tx));
+        await db.ExecuteAsync(Command("""
+            UPDATE ess_message_threads t LEFT JOIN ess_thread_messages m ON m.Id=t.LastMessageId
+            SET t.LastMessageId=@Id,t.LastMessageAtUtc=@Started
+            WHERE t.Id=@ThreadId AND t.CreateKey LIKE 'call-%'
+              AND (t.LastMessageId IS NULL OR (m.IsSupportReply=TRUE AND m.Id<@Id))
+            """, ct, new { Id = id, ThreadId = ticket.Id, Started = started.UtcDateTime }, tx));
+        await tx.CommitAsync(ct);
+        return id;
     }
 
     internal async Task UpdateCallLogAsync(long id, string state, int? seconds)

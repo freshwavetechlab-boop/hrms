@@ -43,6 +43,8 @@ public static class EssMessagingEndpoints
             repository.SupportAlertsAsync(currentUser(http), ReadClient(http, clientId), http.RequestAborted));
         support.MapPost("/{id:long}/calls", (SupportCalls calls, HttpContext http, long id, int? clientId) =>
             calls.StartAsync(currentUser(http), ReadClient(http, clientId), id, http.RequestAborted, http.Request.Headers.Origin.ToString()));
+        support.MapPost("/employees/{employeeId:int}/calls", (SupportCalls calls, HttpContext http, int employeeId, int clientId) =>
+            calls.StartEmployeeAsync(currentUser(http), ReadClient(http, clientId), employeeId, http.RequestAborted, http.Request.Headers.Origin.ToString()));
         MapCallActions(support, "", currentUser, true);
         support.MapGet("", (EssMessagingRepository repository, HttpContext http, string? q, int? limit, int? offset, int? clientId) =>
             repository.InboxAsync(currentUser(http), ReadClient(http, clientId), q, ListLimit(limit), Offset(offset), http.RequestAborted));

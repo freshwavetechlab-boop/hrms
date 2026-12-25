@@ -7,6 +7,8 @@ import { getJsonResult } from '../services/apiClient'
 import { getEmployeeEssLinkDelivery, type EssLinkDelivery } from '../services/employeeProfileCompletionService'
 import MailWorkspace from './MailWorkspace'
 import { useAuthSession } from './AuthGate'
+import { SupportCallButton } from '../shared/SupportCall'
+import { canUseGlobalMailbox } from '../utils/mailboxAccess'
 import { EmployeeMasterPhoto, ReportingManagerPhoto } from './EmployeeProfilePhoto'
 import EmployeeMailboxTemplates from './EmployeeMailboxTemplates'
 import './EmployeeMailConversation.css'
@@ -50,6 +52,7 @@ export default function EmployeeMailConversation({ employee, workLocation, repor
 }) {
   const session = useAuthSession()
   const { id, clientId } = employee
+  const [channel, setChannel] = useState('email')
   const [manager, setManager] = useState<ReportingManagerContact | null>(null)
   const [managerError, setManagerError] = useState('')
   const [managerRevision, retryManager] = useState(0)
@@ -136,9 +139,9 @@ export default function EmployeeMailConversation({ employee, workLocation, repor
           title={delivery?.sentAtUtc ? new Date(delivery.sentAtUtc).toLocaleString() : undefined}>{statusLabel[status]}</Tag>}
       </Space><Button disabled={busy} onClick={onClose}>Close</Button></div>
     </div>}>
-    {!reportingManager && <EmployeeMailboxTemplates clientId={clientId} employeeId={id} canSend={canSend}
+    {!reportingManager && channel === 'email' && <EmployeeMailboxTemplates clientId={clientId} employeeId={id} canSend={canSend}
       reminderUnavailable={reminderUnavailable} busy={busy} onBusyChange={setTemplateBusy} onQueued={onEmailQueued} />}
-    <Tabs className="employee-mail-channels" activeKey="email" animated={false} aria-label="Communication channels" items={[
+    <Tabs className="employee-mail-channels" activeKey={channel} onChange={setChannel} animated={false} aria-label="Communication channels" items={[
       {
         key: 'email', label: <span className="employee-mail-channel-label"><MailFilled aria-hidden /> Email</span>,
         children: adapter ? <MailWorkspace adapter={adapter} scopeKey={`employee-mail:${session?.user.id}:${clientId}:${managerKey ?? id}`} title="Mailbox"
@@ -147,6 +150,15 @@ export default function EmployeeMailConversation({ employee, workLocation, repor
             : <Spin aria-label="Loading reporting manager" />}
         </div>,
       },
+      ...(!reportingManager && canUseGlobalMailbox(session?.user) ? [{
+        key: 'call', disabled: busy, label: <span className="employee-mail-channel-label"><PhoneOutlined aria-hidden /> FrevDesk Support Call</span>,
+        children: <div className="employee-support-call">
+          <PhoneOutlined aria-hidden />
+          <strong>{name}</strong>
+          <span>Ring this employee in the ESS portal. You can share your screen after they answer.</span>
+          <SupportCallButton employeeId={id} clientId={clientId} employee={name} onMinimize={onClose} />
+        </div>,
+      }] : []),
       { key: 'whatsapp', disabled: true, label: <span className="employee-mail-channel-label"><WhatsAppOutlined aria-hidden /> WhatsApp</span> },
       { key: 'sms', disabled: true, label: <span className="employee-mail-channel-label"><MessageOutlined aria-hidden /> SMS</span> },
     ]} />

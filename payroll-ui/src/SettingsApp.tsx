@@ -48,7 +48,8 @@ import type { ReportDefinition, ReportingMenu } from './pages/ReportingPage'
 import RecruitmentPage, { recruitmentViews, type RecruitmentPageView, type RecruitmentRequestNavigation } from './pages/RecruitmentPage'
 import { permittedRecruitmentQSections } from './utils/recruitmentQMode'
 import RecruitmentOfferClientSelect from './components/RecruitmentOfferClientSelect'
-import { getJsonResult } from './services/apiClient'
+import { apiRequest, getJsonResult } from './services/apiClient'
+import { SupportCall } from './shared/SupportCall'
 import MyProfilePage from './pages/MyProfilePage'
 import TravelAdvancesPage from './pages/TravelAdvancesPage'
 import WorkflowPage from './pages/WorkflowPage'
@@ -1098,7 +1099,7 @@ export default function SettingsApp() {
     return <ClientMetadataProvider><RecruitmentPage view={recruitmentView} quickSections={quickRecruitmentSections} canViewQuickTasks={canUseDestination('/tasks')} /></ClientMetadataProvider>
   }
 
-  return <WorkspaceTheme windows={windows}><AgenticModeProvider><PayrollAgenticProvider enabled={!showMyTasks && !isProfile && ['Settings', 'Employees', 'LeaveAttendance', 'Payroll'].includes(mainModule)}><ClientMetadataProvider><div className={shellClassName}>
+  return <WorkspaceTheme windows={windows}><AgenticModeProvider><PayrollAgenticProvider enabled={!showMyTasks && !isProfile && ['Settings', 'Employees', 'LeaveAttendance', 'Payroll'].includes(mainModule)}><ClientMetadataProvider><SupportCall request={callRequest}><div className={shellClassName}>
     <MailAutomationProvider enabled={!selectedClientAccess && Boolean(currentUser?.permissions.includes('settings.manage'))} />
     {mobileShell && navOpen && <button className="hrms-sidebar-scrim" type="button" aria-label="Close sidebar" onClick={() => setNavOpen(false)} />}
     <aside className="hrms-sidebar" ref={sidebarRef} inert={appDrawerOpen}>
@@ -1166,5 +1167,9 @@ export default function SettingsApp() {
     </aside>
     <ModuleGridDialog open={modulePicker === 'grid'} onClose={() => setModulePicker(null)}
       renderChoices={query => moduleChoices('grid', query)} />
-  </div></ClientMetadataProvider></PayrollAgenticProvider></AgenticModeProvider></WorkspaceTheme>
+  </div></SupportCall></ClientMetadataProvider></PayrollAgenticProvider></AgenticModeProvider></WorkspaceTheme>
+}
+
+function callRequest(path: string, init: RequestInit) {
+  return apiRequest(path, { ...init, loader: false })
 }

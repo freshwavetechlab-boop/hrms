@@ -9,7 +9,7 @@ namespace Payroll.API.Tests.Services;
 
 public sealed class SupportCallTests
 {
-    private sealed class TestMedia : HttpMessageHandler, IHttpClientFactory
+    internal sealed class TestMedia : HttpMessageHandler, IHttpClientFactory
     {
         internal readonly List<string> Requests = [];
         public HttpClient CreateClient(string name) => new(this, false);
@@ -43,6 +43,8 @@ public sealed class SupportCallTests
         var other = new AuthUser { Id = 3 };
         var ct = CancellationToken.None;
         Assert.Equal(403, ((IStatusCodeHttpResult)await calls.StartAsync(employee, null, 26, ct)).StatusCode);
+        Assert.Equal(403, ((IStatusCodeHttpResult)await calls.StartEmployeeAsync(employee, 1, 26, ct, "")).StatusCode);
+        Assert.Equal(403, ((IStatusCodeHttpResult)await calls.StartEmployeeAsync(agent, 1, 26, ct, "")).StatusCode);
         Assert.Equal(403, ((IStatusCodeHttpResult)await calls.ActAsync(employee, null, false, Guid.NewGuid(), "start", ct)).StatusCode);
         var call = Data(await calls.StartAsync(agent, null, 26, ct));
         var id = call.GetProperty("id").GetGuid();

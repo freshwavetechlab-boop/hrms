@@ -213,6 +213,7 @@ public sealed partial class EssMessagingRepository(IConfiguration configuration)
         if (scopedClients is { Length: 0 }) return new([], false);
         var rows = (await db.QueryAsync<ConversationSqlRow>(Command(await SummarySelectAsync(db, ct) + """
             WHERE t.Kind='Support' AND t.TicketNumber IS NOT NULL
+              AND t.LastMessageId IS NOT NULL
               AND (@AllClients OR t.ClientId IN @ClientIds)
               AND (@Search='' OR LOCATE(@Search, CONCAT_WS(' ',t.TicketNumber,t.Title,owner.DisplayName,e.EmployeeCode))>0)
             ORDER BY t.LastMessageAtUtc DESC,t.Id DESC LIMIT @Limit OFFSET @Offset

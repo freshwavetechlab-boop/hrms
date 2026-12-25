@@ -49,6 +49,23 @@ internal sealed class SupportCalls(ResolveCallTicket resolveTicket, InternalInte
         if (ticket.Owner == user.Id) throw new ArgumentException("You cannot call your own ticket.");
         var connection = await media.SupportOptionsAsync(ct);
         if (connection.SupportRelay is not null) DevSetuRelay.BrowserOrigin(origin);
+        return await RingAsync(user, ticket, connection, ct);
+    }
+
+    internal async Task<IResult> StartEmployeeAsync(AuthUser user, int? client, int employeeId, CancellationToken ct, string origin)
+    {
+        if (!EssMessagingRepository.CanSupport(user) || !user.Permissions.Contains("employee.communication.view", StringComparer.OrdinalIgnoreCase))
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        if (client is not > 0 || employeeId <= 0 || history is null) return Results.NotFound();
+        var connection = await media.SupportOptionsAsync(ct);
+        if (connection.SupportRelay is not null) DevSetuRelay.BrowserOrigin(origin);
+        var ticket = await history.EmployeeCallTicketAsync(user, client.Value, employeeId, ct);
+        if (ticket is null) return Results.NotFound(new { error = "No eligible ESS account for this employee and client." });
+        return await RingAsync(user, ticket, connection, ct);
+    }
+
+    private async Task<IResult> RingAsync(AuthUser user, SupportCallTicket ticket, InternalInterviewOptions connection, CancellationToken ct)
+    {
         var now = time.GetUtcNow();
         var call = new Call(ticket, user.Id, now, connection);
         lock (gate)

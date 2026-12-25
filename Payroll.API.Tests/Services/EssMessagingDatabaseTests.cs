@@ -173,6 +173,40 @@ public sealed class EssMessagingDatabaseTests
         Assert.Equal(87, transcript.Last().CallSeconds);
         Assert.Equal(2, (await repository.SupportAlertsAsync(agent, null, ct)).AwaitingReply);
 
+        var employeeId = colleague.EmployeeId!.Value;
+        Assert.Null(await repository.EmployeeCallTicketAsync(agent, foreign, employeeId, ct));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => repository.EmployeeCallTicketAsync(otherAgent, client, employeeId, ct));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => repository.EmployeeCallTicketAsync(requester, client, employeeId, ct));
+        var direct = (await repository.EmployeeCallTicketAsync(selectedAgent, client, employeeId, ct))!;
+        Assert.Equal(colleague.Id, direct.Owner);
+        Assert.Equal(direct, await repository.EmployeeCallTicketAsync(agent, client, employeeId, ct));
+        Assert.Equal(direct, await repository.CallTicketAsync(colleague, client, false, direct.Id, ct));
+        Assert.Null(await repository.CallTicketAsync(requester, client, false, direct.Id, ct));
+        var log = await repository.StartCallLogAsync(direct, agent, DateTimeOffset.UtcNow, ct);
+        await repository.UpdateCallLogAsync(log, "missed", null);
+        Assert.NotNull(await repository.MissedCallAsync(colleague, client, ct));
+        Assert.Equal(direct.Id, Assert.Single(await repository.ConversationsAsync(colleague, client, ct, 1, 0, "Support")).Id);
+        Assert.Equal(2, (await repository.SupportAlertsAsync(agent, null, ct)).AwaitingReply);
+
+        var mediaSettings = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> {
+            ["InternalInterviews:LiveKitUrl"] = "ws://localhost:7999",
+            ["InternalInterviews:LiveKitApiUrl"] = "http://localhost:7999",
+            ["InternalInterviews:LiveKitApiKey"] = "test-only",
+            ["InternalInterviews:LiveKitApiSecret"] = new string('s', 40)
+        }).Build();
+        using var handler = new SupportCallTests.TestMedia();
+        var transport = new InternalInterviewTransport(mediaSettings, handler, TimeProvider.System);
+        using var calls = new SupportCalls(repository.CallTicketAsync, transport, TimeProvider.System, NullLogger<SupportCalls>.Instance, repository);
+        var caller = Identity(104, null, null, "settings.manage");
+        caller.Permissions = ["settings.manage", "employee.communication.view"];
+        var started = await calls.StartEmployeeAsync(caller, client, requester.EmployeeId!.Value, ct, "");
+        var callId = System.Text.Json.JsonSerializer.SerializeToElement(((IValueHttpResult)started).Value).GetProperty("id").GetGuid();
+        var incoming = await calls.IncomingAsync(requester, client, ct);
+        Assert.Equal(callId, System.Text.Json.JsonSerializer.SerializeToElement(((IValueHttpResult)incoming).Value).GetProperty("id").GetGuid());
+        Assert.Equal(404, ((IStatusCodeHttpResult)await calls.ActAsync(colleague, client, false, callId, "accept", ct)).StatusCode);
+        Assert.Equal(200, ((IStatusCodeHttpResult)await calls.ActAsync(requester, client, false, callId, "accept", ct)).StatusCode);
+        await calls.ActAsync(caller, client, true, callId, "end", ct);
+
         var environment = new RecruitmentRosterMailDatabaseTests.SyntheticEnvironment
             { ContentRootPath = Path.Combine(Path.GetTempPath(), "ess-files-" + suffix) };
         var storage = new AttachmentStorageService(null!, environment, configuration, null!);

@@ -48,17 +48,20 @@ function waitForVideo(player: HTMLVideoElement, signal: AbortSignal) {
   })
 }
 
-export async function supportsRelayVideo() {
-  if (typeof VideoEncoder === 'undefined' || typeof VideoDecoder === 'undefined' || typeof VideoFrame === 'undefined') return false
+// A receive-only ESS browser can still show an agent's screen without a local VP8 encoder.
+export async function relayVideoCapability() {
+  if (typeof VideoDecoder === 'undefined') return 'none'
   try {
-    const [encoder, decoder] = await Promise.all([
-      VideoEncoder.isConfigSupported({ codec: 'vp8', width: 640, height: 360 }),
-      VideoDecoder.isConfigSupported({ codec: 'vp8' }),
-    ])
-    return encoder.supported && decoder.supported
+    if (!(await VideoDecoder.isConfigSupported({ codec: 'vp8' })).supported) return 'none'
   } catch {
-    return false
+    return 'none'
   }
+  if (typeof VideoEncoder === 'undefined' || typeof VideoFrame === 'undefined') return 'receive'
+  try {
+    const encoder = await VideoEncoder.isConfigSupported({ codec: 'vp8', width: 640, height: 360 })
+    if (encoder.supported) return 'send'
+  } catch { /* Receiving remains available. */ }
+  return 'receive'
 }
 
 export function packVideo(source: VideoSource, chunk: EncodedVideoChunk) {
@@ -125,8 +128,8 @@ export class RelayVideo {
       if (!stillWanted()) return
 
       const scale = Math.min(1, profile.width / player.videoWidth, profile.height / player.videoHeight)
-      const width = Math.floor(player.videoWidth * scale / 2) * 2
-      const height = Math.floor(player.videoHeight * scale / 2) * 2
+      let width = Math.floor(player.videoWidth * scale / 2) * 2
+      let height = Math.floor(player.videoHeight * scale / 2) * 2
       if (!(width > 2 && height > 2)) throw new Error('Invalid capture dimensions')
       const canvas = document.createElement('canvas')
       canvas.width = width
@@ -136,9 +139,25 @@ export class RelayVideo {
 
       const capturePlayer = player
       let lastKey = -Infinity
+      const config = () => ({ codec: 'vp8', width, height, framerate: profile.fps, bitrate: profile.bitrate, latencyMode: 'realtime' as const })
       const videoEncoder = new VideoEncoder({
         output: (encoded) => {
           if (this.captures.get(source)?.encoder !== videoEncoder) return
+          // A dense desktop can exceed the relay limit on every VP8 key frame.
+          // Discard queued deltas and start a smaller stream within the same capture.
+          if (encoded.type === 'key' && encoded.byteLength > maxVideoBytes) {
+            if (width * height <= 320 * 180) {
+              this.stop(source)
+              this.options.onFailure(source)
+              return
+            }
+            canvas.width = width = Math.max(4, Math.floor(width * 0.375) * 2)
+            canvas.height = height = Math.max(4, Math.floor(height * 0.375) * 2)
+            videoEncoder.reset()
+            videoEncoder.configure(config())
+            lastKey = -Infinity
+            return
+          }
           const packet = packVideo(source, encoded)
           if (!packet || !this.options.send(packet)) lastKey = -Infinity
         },
@@ -149,7 +168,7 @@ export class RelayVideo {
         },
       })
       encoder = videoEncoder
-      encoder.configure({ codec: 'vp8', width, height, framerate: profile.fps, bitrate: profile.bitrate, latencyMode: 'realtime' })
+      encoder.configure(config())
       if (!this.options.send(JSON.stringify({ type: 'video-state', source, active: true }))) return
       const timer = window.setInterval(() => {
         if (!this.options.canSend() || videoEncoder.state !== 'configured' || videoEncoder.encodeQueueSize > 1) return

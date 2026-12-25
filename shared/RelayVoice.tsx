@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
-import { AudioMutedOutlined, AudioOutlined, DesktopOutlined, VideoCameraOutlined } from '@ant-design/icons'
+import { AudioMutedOutlined, AudioOutlined, DesktopOutlined, ReloadOutlined, VideoCameraOutlined } from '@ant-design/icons'
 import { Button, Tag, message } from 'antd'
 // AudioWorkletGlobalScope needs a plain module, without Vite's Web Worker bootstrap.
 import processorUrl from './RelayVoice.worklet.js?url&no-inline'
-import { RelayVideo, supportsRelayVideo, type CaptureState, type VideoSource } from './RelayVideo'
+import { RelayVideo, relayVideoCapability, type CaptureState, type VideoSource } from './RelayVideo'
 
 export const relayName = 'devsetu-websocket'
 export type RelayGrant = { transport: typeof relayName; url: string; ticket?: string }
 
-export function RelayVoice({ grant, requestTicket, onEnd, onJoined }: {
+export function RelayVoice({ grant, requestTicket, onEnd, onJoined, onActivity }: {
+  onActivity: (activity: string) => void
   grant: RelayGrant; requestTicket: (signal: AbortSignal) => Promise<string>; onEnd: () => void; onJoined: () => void
 }) {
   const [phase, setPhase] = useState<'starting' | 'waiting' | 'connected' | 'reconnecting'>('starting')
@@ -22,6 +23,11 @@ export function RelayVoice({ grant, requestTicket, onEnd, onJoined }: {
   const pictures = useRef<RelayVideo | null>(null)
   const cameraCanvas = useRef<HTMLCanvasElement>(null)
   const screenCanvas = useRef<HTMLCanvasElement>(null)
+  const retryNow = useRef<() => void>(() => {})
+  useEffect(() => {
+    onActivity(phase === 'reconnecting' ? 'Reconnecting' : phase !== 'connected' ? 'Connecting'
+      : localVideo.screen === 'active' ? 'Sharing screen' : localVideo.camera === 'active' ? 'Camera on' : muted ? 'Muted' : 'In call')
+  }, [phase, muted, localVideo, onActivity])
 
   useEffect(() => {
     let ended = false
@@ -29,13 +35,15 @@ export function RelayVoice({ grant, requestTicket, onEnd, onJoined }: {
     let paired = false
     let videoPaired = false
     let retries = 0
+    let recovering = false
     let retryTimer = 0
     let handshakeTimer = 0
     const controller = new AbortController()
     let socket: WebSocket | undefined
     let node: AudioWorkletNode | undefined
     let stream: MediaStream | undefined
-    const compatibility = supportsRelayVideo()
+    const compatibility = relayVideoCapability()
+    let canEncode = false
     const relayVideo = new RelayVideo({
       canSend: () => !ended && videoPaired && socket?.readyState === WebSocket.OPEN,
       send: (packet) => {
@@ -56,7 +64,10 @@ export function RelayVoice({ grant, requestTicket, onEnd, onJoined }: {
     })
     pictures.current = relayVideo
     const cleanup = () => {
+      if (ended) return
       ended = true
+      window.removeEventListener('online', resume)
+      window.removeEventListener('offline', drop)
       relayVideo.reset()
       pictures.current = null
       controller.abort()
@@ -81,25 +92,51 @@ export function RelayVoice({ grant, requestTicket, onEnd, onJoined }: {
     const peer = (connected: boolean, videoAvailable = false) => {
       paired = connected
       videoPaired = connected && videoAvailable
-      setCanVideo(videoPaired)
+      setCanVideo(videoPaired && canEncode)
       if (!videoPaired) relayVideo.reset()
-      if (!connected && !joined) { setPhase('waiting'); return }
-      window.clearTimeout(timeout)
       if (!connected) {
+        if (!joined && !recovering) { setPhase('waiting'); return }
         setPhase('reconnecting')
-        timeout = window.setTimeout(() => finish('The other participant disconnected.'), 30000)
+        if (!recovering) {
+          recovering = true
+          window.clearTimeout(timeout)
+          timeout = window.setTimeout(() => finish('Could not restore the support call.'), 55000)
+        }
         return
       }
+      window.clearTimeout(timeout)
+      recovering = false
+      retries = 0
       setPhase('connected')
       if (!joined) { joined = true; onJoined() }
     }
     function retry() {
       if (ended) return
       peer(false)
-      if (retries >= 3) { finish('Could not reconnect to the voice relay.'); return }
       setPhase('reconnecting')
-      retryTimer = window.setTimeout(() => void dial(), 750 * 2 ** retries++)
+      retryTimer = window.setTimeout(resume, Math.min(4000, 750 * 2 ** retries++))
     }
+    // Only redial the disconnected socket. A healthy peer can wait in the same room.
+    function resume() {
+      if (ended || !retryTimer) return
+      window.clearTimeout(retryTimer)
+      retryTimer = 0
+      void dial()
+    }
+    function drop() {
+      if (ended || !socket) return
+      const previous = socket
+      socket = undefined
+      window.clearTimeout(handshakeTimer)
+      previous.close()
+      retry()
+    }
+    retryNow.current = () => {
+      if (socket?.readyState === WebSocket.OPEN && !paired) drop()
+      resume()
+    }
+    window.addEventListener('online', resume)
+    window.addEventListener('offline', drop)
     async function dial() {
       if (ended) return
       let ticket: string
@@ -117,9 +154,9 @@ export function RelayVoice({ grant, requestTicket, onEnd, onJoined }: {
       catch { finish('Check the DevSetu WebSocket URL.'); return }
       socket = ws
       ws.binaryType = 'arraybuffer'
-      handshakeTimer = window.setTimeout(() => ws.close(), 10000)
+      handshakeTimer = window.setTimeout(() => { if (socket === ws) drop() }, 10000)
       ws.onopen = () => {
-        if (!ended) ws.send(JSON.stringify({ type: 'auth', ticket }))
+        if (!ended && socket === ws) ws.send(JSON.stringify({ type: 'auth', ticket }))
       }
       let ready = false
       ws.onmessage = ({ data }) => {
@@ -136,11 +173,12 @@ export function RelayVoice({ grant, requestTicket, onEnd, onJoined }: {
             }
             window.clearTimeout(handshakeTimer)
             ready = true
-            if (!joined) setPhase('waiting')
+            if (!joined && !recovering) setPhase('waiting')
             if (event.video?.codec === 'vp8' && event.video?.maxFrameBytes === 60000) {
-              void compatibility.then((supported) => {
-                if (supported && !ended && socket === ws && ws.readyState === WebSocket.OPEN)
-                  ws.send(JSON.stringify({ type: 'video-capable' }))
+              void compatibility.then((capability) => {
+                if (ended || socket !== ws || ws.readyState !== WebSocket.OPEN || capability === 'none') return
+                canEncode = capability === 'send'
+                ws.send(JSON.stringify({ type: 'video-capable' }))
               })
             }
           } else if (event?.type === 'peer' && ready && typeof event.connected === 'boolean') peer(event.connected, event.canVideo === true)
@@ -200,8 +238,11 @@ export function RelayVoice({ grant, requestTicket, onEnd, onJoined }: {
     if (!relay || !canVideo) return
     if (localVideo[source] !== 'off') { relay.stop(source); return }
     try { await relay.start(source) }
-    catch {
-      if (pictures.current === relay) void message.error(source === 'camera' ? 'Check camera permissions.' : 'Screen sharing was cancelled or unavailable.')
+    catch (error) {
+      if (pictures.current !== relay) return
+      void message.error(source === 'camera' ? 'Check camera permissions.'
+        : error instanceof Error && error.name === 'NotAllowedError' ? 'Select a screen or window and allow sharing in your browser.'
+        : 'Cannot capture this screen. Check screen recording permissions or try a different window.')
     }
   }
 
@@ -209,20 +250,22 @@ export function RelayVoice({ grant, requestTicket, onEnd, onJoined }: {
     <Tag color={phase === 'connected' ? 'green' : 'blue'}>
       {phase === 'starting' ? 'Connecting…' : phase === 'reconnecting' ? 'Reconnecting…' : phase === 'waiting' ? 'Waiting for the other participant…' : 'Voice call connected'}
     </Tag>
+    {phase === 'reconnecting' && <Button icon={<ReloadOutlined />} onClick={() => retryNow.current()}>Retry now</Button>}
     {blocked && <Button onClick={() => void audio.current?.resume()}>Enable speaker</Button>}
     <Button disabled={phase === 'starting'} icon={muted ? <AudioMutedOutlined /> : <AudioOutlined />} onClick={() => {
       if (!mic.current) return
       mic.current.enabled = muted
       setMuted(!muted)
     }}>{muted ? 'Unmute' : 'Mute mic'}</Button>
+    {phase === 'connected' && !canVideo && <span>Camera and screen sharing need compatible browsers on both sides.</span>}
     {canVideo && <div className="frev-relay-video-controls">
       <Button icon={<VideoCameraOutlined />} onClick={() => void toggleVideo('camera')}>
         {localVideo.camera === 'starting' ? 'Cancel camera' : localVideo.camera === 'active' ? 'Turn camera off' : 'Turn camera on'}
       </Button>
-      {typeof navigator.mediaDevices?.getDisplayMedia === 'function' &&
+      {typeof navigator.mediaDevices?.getDisplayMedia === 'function' ?
         <Button icon={<DesktopOutlined />} onClick={() => void toggleVideo('screen')}>
           {localVideo.screen === 'starting' ? 'Cancel sharing' : localVideo.screen === 'active' ? 'Stop sharing' : 'Share screen'}
-        </Button>}
+        </Button> : <span>Use a desktop browser to share your screen.</span>}
     </div>}
     <div className="frev-relay-pictures" hidden={!remoteVideo.camera && !remoteVideo.screen}>
       <canvas ref={cameraCanvas} role="img" aria-label="Other participant’s camera" hidden={!remoteVideo.camera} />

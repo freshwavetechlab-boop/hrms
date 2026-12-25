@@ -21,6 +21,7 @@ function harness({ stall = false, display } = {}) {
     play: () => stall ? new Promise(() => {}) : Promise.resolve(),
   })
   const formats = []
+  let output
   const states = {}
   const exports = {}
   runInNewContext(outputText, {
@@ -29,6 +30,8 @@ function harness({ stall = false, display } = {}) {
     document: { createElement: tag => tag === 'video' ? player : { getContext: () => ({}) } },
     window: { clearTimeout, setTimeout, setInterval: () => 1, clearInterval: () => {} },
     VideoEncoder: class {
+      constructor(options) { output = options.output }
+      reset() {}
       configure({ width, height }) { formats.push([width, height]) }
       close() {}
     },
@@ -37,8 +40,23 @@ function harness({ stall = false, display } = {}) {
     canSend: () => true, send: () => true,
     onLocal: (name, state) => { states[name] = state },
   })
-  return { video, stream, player, formats, states, ...exports }
+  return { video, stream, player, formats, states, encode: chunk => output(chunk), ...exports }
 }
+
+test('oversize desktop keys downscale within the same capture without restarting the picker', async () => {
+  const screen = camera()
+  const { video, player, formats, states, encode } = harness({ display: async () => screen })
+  player.videoWidth = 1920
+  player.videoHeight = 1080
+  await video.start('screen')
+  encode({ type: 'key', byteLength: 60001 })
+  encode({ type: 'key', byteLength: 50000, copyTo() {} })
+  assert.deepEqual(formats, [[1280, 720], [960, 540]])
+  assert.equal(states.screen, 'active')
+  assert.equal(screen.track.readyState, 'live')
+  video.reset()
+  assert.equal(screen.track.readyState, 'ended')
+})
 
 test('a 2x2 camera placeholder must never determine VP8 dimensions', async () => {
   const { video, player, formats } = harness()

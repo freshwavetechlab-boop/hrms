@@ -46,6 +46,13 @@
 .employee-mail-channels > .ant-tabs-nav .ant-tabs-tab + .ant-tabs-tab { margin-inline-start: 8px; }
 .employee-mail-channel-label { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; }
 .employee-mail-channel-label .anticon { font-size: 17px; }
+.employee-support-call {
+  display: flex; flex-direction: column; align-items: center; gap: 12px; text-align: center;
+  margin: 24px auto; max-width: 430px; padding: 24px; border: 1px solid #c9e3ee;
+  background: linear-gradient(145deg,#f2fbff,#effbf6); border-radius: 16px; color: #40546b;
+}
+.employee-support-call > .anticon { border-radius: 50%; padding: 14px; background: #06795d; color: white; font-size: 26px; }
+.employee-support-call strong { color: #12345a; font-size: 18px; overflow-wrap: anywhere; }
 
 @media (max-width: 600px) {
   .employee-mail-workspace-drawer .ant-drawer-header { padding: 12px 10px; }

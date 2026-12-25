@@ -9,19 +9,17 @@ import { ChatAttachment, ChatContent } from '../shared/ChatTools'
 import type { SupportMessage, SupportTicket } from '../services/frevoOneSupportService'
 import './FrevoOneSupportInbox.css'
 import SupportSoundToggle from './SupportSoundToggle'
-import { SupportCall } from '../shared/SupportCall'
-import { apiRequest } from '../services/apiClient'
+import { SupportCallButton } from '../shared/SupportCall'
 
 const replyLimit = 4000
 const refreshInterval = 12000
-const callRequest = (path: string, init: RequestInit) => apiRequest(path, { ...init, loader: false })
 type ReplyDraft = { body: string; file?: File; nonce?: { body: string; id: string } }
 
 function mergeById<T extends { id: number }>(earlier: T[], later: T[]) {
   return [...new Map([...earlier, ...later].map(item => [item.id, item])).values()]
 }
 
-export default function FrevoOneSupportInbox({ clients, active }: { clients: Pick<Client, 'id' | 'name'>[]; active: boolean }) {
+export default function FrevoOneSupportInbox({ clients, active, onMinimize }: { clients: Pick<Client, 'id' | 'name'>[]; active: boolean; onMinimize?: () => void }) {
   const [search, setSearch] = useState('')
   const [clientId, setClientId] = useState(0)
   const [refresh, setRefresh] = useState(0)
@@ -142,7 +140,7 @@ export default function FrevoOneSupportInbox({ clients, active }: { clients: Pic
         {hasMore && <Button className="frevo-support-more" loading={busy} disabled={replying} onClick={more}>Load more tickets</Button>}
       </div>
     </div>
-    {selected ? <SupportThread key={selected.id} ticket={selected} clientName={clientNames.get(selected.clientId)} active={active} draftMessages={draftMessages} onSending={setReplying} onBack={() => {
+    {selected ? <SupportThread key={selected.id} ticket={selected} onMinimize={onMinimize} clientName={clientNames.get(selected.clientId)} active={active} draftMessages={draftMessages} onSending={setReplying} onBack={() => {
       setSelected(null)
       requestAnimationFrame(() => {
         if (lastTicket.current?.isConnected) lastTicket.current.focus()
@@ -195,7 +193,8 @@ function TicketScreenshot({ ticket, onClose }: { ticket: SupportTicket; onClose:
   </Modal>
 }
 
-function SupportThread({ ticket, clientName, active, draftMessages, onBack, onSending, onReply }: {
+function SupportThread({ ticket, clientName, active, draftMessages, onBack, onSending, onReply, onMinimize }: {
+  onMinimize?: () => void
   ticket: SupportTicket
   clientName?: string
   active: boolean
@@ -343,7 +342,7 @@ function SupportThread({ ticket, clientName, active, draftMessages, onBack, onSe
       <Button className="frevo-support-back" type="text" aria-label="Back to tickets" icon={<ArrowLeftOutlined />} disabled={sending} onClick={onBack} />
       <div><span className="frevo-support-reference">{ticket.ticketNumber}</span><h3>{ticket.title}</h3><p>{[ticket.employeeName, ticket.employeeCode, clientName].filter(Boolean).join(' · ')}</p>
         {ticket.hasScreenshot && loaded && <Button type="link" size="small" icon={<PictureOutlined />} onClick={() => setViewImage(true)}>View screenshot</Button>}
-        {active && loaded && <SupportCall ticketId={ticket.id} employee={ticket.employeeName} request={callRequest} />}
+        {active && loaded && <SupportCallButton ticketId={ticket.id} employee={ticket.employeeName} onMinimize={onMinimize} />}
       </div>
       {active && loaded && viewImage && <TicketScreenshot ticket={ticket} onClose={() => setViewImage(false)} />}
       <Button aria-label="Refresh conversation" title="Refresh conversation" icon={<ReloadOutlined />} loading={busy} disabled={sending} onClick={() => void load(null)} />

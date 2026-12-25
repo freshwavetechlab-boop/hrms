@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { Alert, Button, Modal, Space, Tag, message } from 'antd'
-import { AudioMutedOutlined, AudioOutlined, DesktopOutlined, PhoneFilled, PhoneOutlined } from '@ant-design/icons'
+import { AudioMutedOutlined, AudioOutlined, DesktopOutlined, MinusOutlined, PhoneFilled, PhoneOutlined, SyncOutlined, VideoCameraOutlined } from '@ant-design/icons'
 import type { RemoteTrack, Room } from 'livekit-client'
 import ringtone from '../assets/support-ticket.wav'
 import { RelayVoice, relayName, type RelayGrant } from './RelayVoice'
@@ -9,11 +10,31 @@ import './SupportCall.css'
 type Grant = { transport?: 'LiveKit'; url: string; token: string }
 type Call = { id: string; ticketNumber: string; transport?: 'LiveKit' | typeof relayName; state: 'ringing' | 'connecting' | 'connected' | 'missed'; grant?: Grant | RelayGrant; startedAt?: string }
 type Request = (path: string, init: RequestInit) => Promise<Response>
-type Props = { request: Request; ticketId?: number; employee?: string }
+type Props = { request: Request; children?: ReactNode }
+type CallTarget = { employee?: string; onMinimize?: () => void } & (
+  { ticketId: number; employeeId?: never } | { employeeId: number; clientId: number; ticketId?: never }
+)
+const AdminCall = createContext<{
+  start: (target: CallTarget) => void; busy: boolean; active: boolean; target?: CallTarget; error: string
+} | null>(null)
+
+export function SupportCallButton(target: CallTarget) {
+  const session = useContext(AdminCall)
+  if (!session) return null
+  const own = session.target?.ticketId === target.ticketId && session.target?.employeeId === target.employeeId
+  return <>
+    <Button size={target.employeeId ? 'large' : 'small'} className="frev-call-start" icon={<PhoneOutlined />} loading={own && session.busy}
+      disabled={session.active || session.busy} onClick={() => session.start(target)}>{target.employeeId ? 'Call on ESS' : 'Call'}</Button>
+    {own && session.error && <Alert type="error" showIcon message={session.error} />}
+  </>
+}
 
 // Both clients use their authenticated API transport. Only the ticket owner can answer.
-export function SupportCall({ request, ticketId, employee }: Props) {
-  const admin = ticketId !== undefined
+export function SupportCall({ request, children }: Props) {
+  const admin = children !== undefined
+  const [target, setTarget] = useState<CallTarget>()
+  const [minimized, setMinimized] = useState(false)
+  const [activity, setActivity] = useState('Connecting')
   const path = admin ? '/api/communications/frevoone-support' : '/api/ess/chat/support'
   const [call, setCall] = useState<Call | null>(null)
   const [busy, setBusy] = useState(false)
@@ -25,10 +46,14 @@ export function SupportCall({ request, ticketId, employee }: Props) {
   const setCurrent = useCallback((value: Call | null) => {
     current.current = value
     setCall(value)
+    if (!value) {
+      setMinimized(false)
+      setActivity('Connecting')
+    }
   }, [])
   const send = useCallback(async (action: string, id?: string, signal?: AbortSignal) => {
     const incoming = action === 'incoming'
-    const target = incoming ? '/calls' : action === 'start' ? `/${ticketId}/calls` : `/calls/${id}/${action}`
+    const target = incoming ? '/calls' : action === 'start' ? id : `/calls/${id}/${action}`
     const response = await request(path + target, {
       method: incoming ? 'GET' : 'POST', signal, cache: 'no-store', keepalive: action === 'end' || action === 'decline',
     })
@@ -39,10 +64,13 @@ export function SupportCall({ request, ticketId, employee }: Props) {
         : response.status === 401 ? 'Sign in again to call this employee.'
         : response.status === 404 ? 'The ticket or support calling endpoint could not be found.'
         : 'Support call unavailable.'
-      throw new Error(data?.error || data?.message || fallback)
+      const reason = data?.error || data?.message || fallback
+      if (action === 'ticket' && (response.status === 408 || response.status === 429 || response.status >= 500))
+        throw new TypeError(reason)
+      throw new Error(reason)
     }
     return data?.id ? data as Call : null
-  }, [path, request, ticketId])
+  }, [path, request])
 
   const hangUp = useCallback(() => {
     const active = current.current
@@ -69,12 +97,14 @@ export function SupportCall({ request, ticketId, employee }: Props) {
     if (busy || responding || (admin && !id)) return
     const controller = new AbortController()
     let timeout = 0
+    let lastSuccess = Date.now()
     let failures = 0
     const poll = async () => {
       try {
         const next = await send(connected ? 'heartbeat' : admin ? 'status' : 'incoming', id,
           AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]))
         if (controller.signal.aborted || current.current?.id !== id) return
+        lastSuccess = Date.now()
         failures = 0
         if (!admin && !connected) setMissed(next?.state === 'missed' ? next : null)
         if (next?.state === 'missed') {
@@ -85,13 +115,15 @@ export function SupportCall({ request, ticketId, employee }: Props) {
         } else if (next && !connected) setCurrent(next)
       } catch {
         if (controller.signal.aborted) return
-        if (id && ++failures >= 3) {
+        failures++
+        // The API keeps an accepted invitation alive for 65 seconds between heartbeats.
+        if (id && (connected ? Date.now() - lastSuccess >= 55000 : failures >= 3)) {
           hangUp()
           void message.error('Lost the support call connection.')
           return
         }
       }
-      if (!controller.signal.aborted) timeout = window.setTimeout(poll, connected ? 6000 : id ? 2000 : 6000)
+      if (!controller.signal.aborted) timeout = window.setTimeout(poll, failures && id ? 2000 : connected ? 6000 : id ? 2000 : 6000)
     }
     void poll()
     return () => { controller.abort(); window.clearTimeout(timeout) }
@@ -133,8 +165,9 @@ export function SupportCall({ request, ticketId, employee }: Props) {
     return () => { window.clearInterval(timer); sound.pause() }
   }, [admin, id, connected, busy])
 
-  const begin = async () => {
-    if (busy) return
+  const begin = async (destination?: CallTarget) => {
+    if (busy || (admin && (!destination || current.current))) return
+    setTarget(destination)
     setStartError('')
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
       void message.error('Open the portal over HTTPS in a browser with microphone access.')
@@ -143,7 +176,10 @@ export function SupportCall({ request, ticketId, employee }: Props) {
     setBusy(true)
     const attempt = ++generation.current
     try {
-      const next = await send(admin ? 'start' : 'accept', id, AbortSignal.timeout(15000))
+      const startPath = destination?.employeeId !== undefined
+        ? `/employees/${destination.employeeId}/calls?clientId=${destination.clientId}`
+        : `/${destination?.ticketId}/calls`
+      const next = await send(admin ? 'start' : 'accept', admin ? startPath : id, AbortSignal.timeout(15000))
       if (generation.current !== attempt) {
         if (next) void send('end', next.id).catch(() => {})
         return
@@ -177,20 +213,27 @@ export function SupportCall({ request, ticketId, employee }: Props) {
         </Space>
       </div>
     </Modal>}
-    {admin && <Button size="small" className="frev-call-start" icon={<PhoneOutlined />} loading={busy} disabled={!!call} onClick={begin}>Call</Button>}
-    {admin && startError && <Alert type="error" showIcon message={startError} />}
-    {call && <Modal open centered title={`FrevDesk Support · ${call.ticketNumber}`} width={connected ? 860 : 410}
+    {admin && <AdminCall.Provider value={{ start: begin, busy, active: !!call, target, error: startError }}>
+      {children}
+    </AdminCall.Provider>}
+    {minimized && call && createPortal(<CallBubble activity={activity} ticket={call.ticketNumber}
+      restore={() => setMinimized(false)} />, document.body)}
+    {call && <Modal open={!minimized} forceRender centered title={<div className="frev-call-title">
+      <span>FrevDesk Support · {call.ticketNumber}</span>
+      {connected && <Button type="text" title="Minimize call" aria-label="Minimize call" icon={<MinusOutlined />}
+        onClick={() => { setMinimized(true); target?.onMinimize?.() }} />}
+    </div>} width={connected ? 860 : 410}
       footer={null} maskClosable={false} keyboard={false} closable={false} zIndex={1500}>
       <div className="frev-call">
-        {call.grant?.transport === relayName ? <RelayVoice grant={call.grant} requestTicket={voiceTicket} onEnd={hangUp} onJoined={joined} />
-          : call.grant ? <CallMedia grant={call.grant} onEnd={hangUp} onJoined={joined} /> : <>
+        {call.grant?.transport === relayName ? <RelayVoice grant={call.grant} requestTicket={voiceTicket} onEnd={hangUp} onJoined={joined} onActivity={setActivity} />
+          : call.grant ? <CallMedia grant={call.grant} onEnd={hangUp} onJoined={joined} onActivity={setActivity} /> : <>
           <div className="frev-call-ring"><PhoneFilled /></div>
-          <strong>{admin ? call.state === 'connecting' ? 'Connecting…' : `Calling ${employee || 'employee'}…` : 'Incoming support call'}</strong>
+          <strong>{admin ? call.state === 'connecting' ? 'Connecting…' : `Calling ${target?.employee || 'employee'}…` : 'Incoming support call'}</strong>
           <span>{admin ? 'Waiting for an answer in the employee portal.' : call.transport === relayName
             ? 'Accept to talk using your microphone. Camera and screen sharing are optional.' : 'Accept to talk using your microphone. Screen sharing is optional.'}</span>
         </>}
         <Space wrap>
-          {!admin && !connected && <Button type="primary" icon={<PhoneFilled />} loading={busy} onClick={begin}>Accept</Button>}
+          {!admin && !connected && <Button type="primary" icon={<PhoneFilled />} loading={busy} onClick={() => void begin()}>Accept</Button>}
           <Button danger type="primary" icon={<PhoneFilled />} onClick={hangUp}>{connected ? 'End call' : admin ? 'Cancel call' : 'Decline'}</Button>
         </Space>
       </div>
@@ -198,7 +241,30 @@ export function SupportCall({ request, ticketId, employee }: Props) {
   </>
 }
 
-function CallMedia({ grant, onEnd, onJoined }: { grant: Grant; onEnd: () => void; onJoined: () => void }) {
+function CallBubble({ activity, ticket, restore }: { activity: string; ticket: string; restore: () => void }) {
+  const drag = useRef<{ start: number; offset: number; moved: boolean } | null>(null)
+  const waiting = activity === 'Reconnecting' || activity === 'Connecting'
+  return <button type="button" className="frev-call-bubble" data-waiting={waiting}
+    aria-label={`Restore call · ${activity} · ${ticket}`} title={`${activity} · Restore call · ${ticket}`}
+    onPointerDown={event => {
+      if (!event.isPrimary || event.button !== 0) return
+      event.currentTarget.setPointerCapture(event.pointerId)
+      drag.current = { start: event.clientY, offset: event.clientY - event.currentTarget.getBoundingClientRect().top, moved: false }
+    }}
+    onPointerMove={event => {
+      const point = drag.current
+      if (!point || !event.currentTarget.hasPointerCapture(event.pointerId) || Math.abs(event.clientY - point.start) < 5) return
+      point.moved = true
+      event.currentTarget.style.top = `clamp(14px, ${event.clientY - point.offset}px, 100dvh - 80px)`
+    }}
+    onClick={event => { if (!event.detail || !drag.current?.moved) restore() }}>
+    <PhoneFilled />
+    <span>{waiting ? <SyncOutlined spin /> : activity === 'Sharing screen' ? <DesktopOutlined />
+      : activity === 'Camera on' ? <VideoCameraOutlined /> : activity === 'Muted' ? <AudioMutedOutlined /> : '✓'}</span>
+  </button>
+}
+
+function CallMedia({ grant, onEnd, onJoined, onActivity }: { grant: Grant; onEnd: () => void; onJoined: () => void; onActivity: (value: string) => void }) {
   const room = useRef<Room | null>(null)
   const media = useRef<HTMLDivElement>(null)
   const [ready, setReady] = useState(false)
@@ -206,6 +272,9 @@ function CallMedia({ grant, onEnd, onJoined }: { grant: Grant; onEnd: () => void
   useEffect(() => { if (joined) onJoined() }, [joined, onJoined])
   const [mic, setMic] = useState(false)
   const [sharing, setSharing] = useState(false)
+  useEffect(() => {
+    onActivity(sharing ? 'Sharing screen' : !joined ? 'Connecting' : mic ? 'In call' : 'Muted')
+  }, [sharing, joined, mic, onActivity])
   const [blocked, setBlocked] = useState(false)
   const [error, setError] = useState('')
   const [pending, setPending] = useState(false)

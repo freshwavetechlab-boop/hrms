@@ -50,7 +50,7 @@ export default function SupportTicketsButton({ userId }: { userId: number }) {
     </span>
     <Modal className="hrms-support-dialog" title="FrevDesk Support" width={1080} centered open={open}
       footer={null} onCancel={() => setOpen(false)}>
-      <FrevoOneSupportInbox active={open} clients={Array.from(directory.values(), client => ({
+      <FrevoOneSupportInbox active={open} onMinimize={() => setOpen(false)} clients={Array.from(directory.values(), client => ({
         id: client.id, name: client.name || `Client #${client.id}`,
       }))} />
     </Modal>
