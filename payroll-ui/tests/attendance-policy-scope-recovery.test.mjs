@@ -248,6 +248,8 @@ function nativePolicy({ roster = employees, groups = [policy()], save = async dr
       fetchAttendancePayrollSchedule: async clientId => { scheduleReads.push(clientId); return ok(schedule) },
     },
     './RecruitmentRecordList': { default: 'RecordList' }, './AttendancePolicySettings': { default: 'PolicySettings' },
+    '../hooks/useAttendanceReviewDefault': { useAttendanceReviewDefault: () => ({ policyKey: '', loading: false, saving: false }) },
+    '../utils/employeeTemplateDownload': { defaultSkillCategories: [] },
     './SearchSelect': { default: 'SearchSelect', selectOptions: rows => rows.map(row => ({ value: row, label: String(row) })) }, './AttendancePolicyShiftFields': { default: 'ShiftFields' },
   })
   const { default: SalaryPeriod } = load(salaryPeriodModule)
@@ -300,7 +302,7 @@ test('default policy appears in the main list with client code, saved times, and
     assert.ok(!settings().workWeeks.includes('Other client pattern'))
     assert.equal(value('shiftSchedule', locationRow), '20:00–04:00 (+1 day)')
     assert.equal(text(table().actions(defaultRow)).trim(), 'Edit')
-    table().actions(defaultRow).props.onClick(); h.render()
+    walk(table().actions(defaultRow), p => typeof p.onClick === 'function' && text(p.children).trim() === 'Edit')[0].onClick(); h.render()
     assert.equal(settings().defaultOpen, true)
   } finally { h.close() }
 })
@@ -480,7 +482,7 @@ async function checkDefaultPolicyEdit({ configured = false, changedWorkWeek, cha
       useId: () => 'salary-period-fixture',
       useEffect: effect => { if (!effects.length) effects.push(effect) },
     },
-    antd: { Alert: 'Alert', Button: 'Button', Col: 'Col', Drawer: 'Drawer', Form: { Item: 'FormItem' }, Input: 'Input', Row: 'Row', Segmented: 'Segmented', Select: 'Select', Space: 'Space', Tabs: 'Tabs', Tag: 'Tag' },
+    antd: { Alert: 'Alert', Button: 'Button', Col: 'Col', Drawer: 'Drawer', Form: { Item: 'FormItem' }, Input: 'Input', Radio: Object.assign(() => {}, { Group: 'RadioGroup' }), Row: 'Row', Segmented: 'Segmented', Select: 'Select', Space: 'Space', Tabs: 'Tabs', Tag: 'Tag' },
     '@ant-design/icons': { ClockCircleOutlined: 'Clock', SettingOutlined: 'Settings' },
     '../services/apiClient': {
       getJsonResult: async (url, _fallback, options) => {
@@ -505,6 +507,7 @@ async function checkDefaultPolicyEdit({ configured = false, changedWorkWeek, cha
     cursor = 0
     return component({ clientId: 51, clientName: 'Test', policyName: 'SYN Attendance Policy', canManageSettings: true, canManageGroups: true,
       policy: clientDefault, onPolicyChange: value => { clientDefault = value }, defaultOpen, onDefaultOpenChange: open => { defaultOpen = open },
+      showDefaultAction: true, categoryOptions: [], locations,
       workWeeks: ['Sunday off', 'Saturday off', 'Saturday-Sunday off'], onAddPolicy() {}, onSaved: message => messages.push(message) })
   }
   assert.equal(walk(render(), row => row.disabled && text(row.children).trim() === 'Default policy').length, 1)

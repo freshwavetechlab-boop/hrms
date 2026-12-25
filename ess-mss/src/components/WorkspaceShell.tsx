@@ -99,7 +99,7 @@ export function WorkspaceShell({ user, view, manager, employeeSelf, onNavigate, 
       ...(!clientAttendanceOnly ? [{ key: 'communications', icon: 'chat' as IconName, label: 'Communications', items: [
         { icon: 'team' as IconName, label: 'People', view: 'People' as View },
         { icon: 'chat' as IconName, label: 'Messages', view: 'Messages' as View },
-        { icon: 'tasks' as IconName, label: 'FrevoOne Support', view: 'Support' as View },
+        { icon: 'tasks' as IconName, label: 'FrevDesk Support', view: 'Support' as View },
       ] }] : []),
       ...(hasTeamWorkspace ? [{ key: 'manager', icon: 'manager' as IconName, label: 'Manager workspace', items: [{ icon: 'team' as IconName, label: 'Team overview', view: 'Team' as View }, ...(canManageAttendance ? [{ icon: 'attendance' as IconName, label: 'Attendance review', view: 'Attendance Review' as View }] : []), { icon: 'approval' as IconName, label: 'Team approvals', view: 'Approvals' as View }] }] : []),
       ...(clientAttendanceOnly ? [{ key: 'client-attendance', icon: 'attendance' as IconName, label: 'Client attendance', items: [{ icon: 'attendance' as IconName, label: 'Attendance review', view: 'Attendance Review' as View }] }] : []),

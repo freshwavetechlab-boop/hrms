@@ -7,6 +7,59 @@ new Function('exports', ts.transpileModule(readFileSync(new URL('../src/utils/mo
 const { prepareMonthlyAttendanceImport: prepare, resolveMonthlyAttendancePresent: resolve, hasCalculatedMonthlyPresent } = exports
 const header = ['EmployeeCode','WorkingDays','PresentDays','PayableDays','LopDays','Remarks']
 const roster = [{employeeId:11,employeeCode:'001',sourceType:'',presentDays:null}]
+test('Payroll Days and the previous WorkingDays heading identify the same monthly column', () => {
+  const fields = ['EmployeeCode', 'Payroll Days', 'PresentDays', 'PayableDays']
+  const row = ['001', '26', '22.5', '23']
+  assert.deepEqual(prepare([fields, row], roster, '2026-11'), prepare([header, row], roster, '2026-11'))
+  assert.throws(() => prepare([[...fields, 'WorkingDays'], [...row, '30']], roster, '2026-11', 30), /unique/)
+  assert.throws(() => prepare([fields, ['001', '30', '25', '27']], [{ ...roster[0], payrollDays: 26, overtimeShiftHours: 8 }], '2026-11', 30), /Payroll Days changed/)
+})
+
+test('only explicit extra PayableDays convert to reviewed shift hours, preserving Present and saved hours for comparison', () => {
+  const employee = { ...roster[0], payrollDays: 31, overtimeShiftHours: 8, approvedOvertimeHours: 4 }
+  const review = (payable, row = employee, present = '27') =>
+    prepare([header, ['001', String(row.payrollDays), present, payable]], [row], '2026-11', 30)[0]
+  for (const [days, hours] of [[32,8], [33,16], [31.5,4]]) {
+    const row = review(String(days))
+    assert.deepEqual([row.workingDays, row.presentDays, row.payableDays, row.lopDays], [31,27,31,0])
+    assert.deepEqual(row.overtimeImport, { payableDays: days, convertedHours: hours, hours: 4 + hours, expectedHours: 4 })
+  }
+  assert.equal(review('31').overtimeImport, undefined)
+  assert.equal(review('30').lopDays, 1)
+  assert.equal(review('31.25', { ...employee, overtimeShiftHours: 8.5 }).overtimeImport.hours, 6.13)
+  const saved = { ...employee, approvedOvertimeHours: 12, importedOvertimeHours: 8 }
+  assert.equal(review('32', saved).overtimeImport.hours, 12)
+  assert.equal(review('33', saved).overtimeImport.hours, 20)
+  assert.equal(review('31', saved).overtimeImport, undefined)
+  const short = { ...employee, payrollDays: 26, attendanceCycleDays: 31, overtimeShiftHours: 9 }
+  assert.equal(review('27', short, '26').overtimeImport.hours, 13)
+  assert.throws(() => review('', short), /PayableDays/)
+  assert.throws(() => review('32', employee, '32'), /PresentDays/)
+  assert.throws(() => review('32', { ...employee, overtimeShiftHours: null }), /shift duration/)
+  assert.throws(() => review('32.001'), /two decimals/)
+  assert.throws(() => review('122'), /overtime hours/)
+  assert.throws(() => review('32', { ...employee, readOnlyReason: 'Payroll locked' }), /Payroll locked/)
+  assert.throws(() => prepare([header, ['001', '31', '27', '32']], [employee], '2026-11'), /valid PayableDays/)
+})
+
+test('the same workbook respects each employee policy without a worksheet flag or a shift for direct pay', () => {
+  const direct = { ...roster[0], payrollDays: 31, allowPayableAbovePayrollDays: true,
+    presentCalculation: { paidNonWorkDays: 4, weeklyOffDays: 4, holidayDays: 0, paidLeaveDays: 0 } }
+  const standard = { ...roster[0], employeeCode: '002', employeeId: 12, payrollDays: 31, overtimeShiftHours: 8, approvedOvertimeHours: 4 }
+  const [one, two] = prepare([header, ['001','31','','33'], ['002','31','27','32']], [direct, standard], '2026-11', 30)
+  assert.deepEqual([one.presentDays, one.payableDays, one.lopDays, one.overtimeImport], [27,33,0,undefined])
+  assert.deepEqual([two.presentDays, two.payableDays, two.lopDays, two.overtimeImport.hours], [27,31,0,12])
+  assert.throws(() => prepare([header, ['001','31','32','33']], [direct], '2026-11', 30), /PresentDays/)
+  assert.throws(() => prepare([header, ['001','31','31','1000']], [direct], '2026-11', 30))
+})
+
+test('blank Present is calculated from the capped attendance only', () => {
+  const employee = { ...roster[0], payrollDays: 31, overtimeShiftHours: 8,
+    presentCalculation: { paidNonWorkDays: 4, weeklyOffDays: 4, holidayDays: 0, paidLeaveDays: 0 } }
+  const [row] = prepare([header, ['001', '31', '', '32']], [employee], '2026-11', 30)
+  assert.deepEqual([row.presentDays, row.payableDays, row.overtimeImport.hours], [27,31,8])
+})
+
 test('monthly totals preserve reviewed fractional days and roster identity without creating dates', () => {
   const before=JSON.stringify(roster)
   const [row]=prepare([header,['001','26','20.5','20.5','5.5','Owner-reviewed totals']],roster,'2026-09')

@@ -1,3 +1,8 @@
+.hrms-support-dialog .frevo-support-inbox { height: min(76dvh, 780px); }
+.hrms-support-dialog .ant-modal-content { padding: 16px; }
+.hrms-support-dialog .ant-modal-header { margin-bottom: 14px; }
+.frevo-support-image { display: block; max-width: 100%; max-height: 76dvh; margin: auto; object-fit: contain; }
+.frevo-support-thread-header .ant-btn-link { padding-inline: 0; }
 .frevo-support-inbox {
   --support-line: var(--communication-border, #e6eaf1);
   --support-ink: var(--communication-ink, #172136);

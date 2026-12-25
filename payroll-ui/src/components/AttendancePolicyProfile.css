@@ -1,0 +1,20 @@
+.employee-divisors { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); }
+.employee-divisors .salary-period { margin-bottom: 0; }
+.employee-divisors .salary-profile-timeline { display: grid; gap: 12px; }
+.employee-divisors .divisor-month { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; font-weight: 600; }
+.employee-divisors .divisor-month input { width: 175px; max-width: 100%; font-weight: 400; }
+.employee-divisors .divisor-editor {
+  display: flex; flex-direction: column; gap: 12px; padding: 16px; align-items: flex-start;
+  background: white; border: 1px solid #dce4ef; border-radius: 16px; box-shadow: 0 3px 10px #29426608;
+}
+.employee-divisors .divisor-editor > .ant-checkbox-wrapper { font-weight: 600; }
+.employee-divisors .divisor-editor > button { align-self: flex-end; }
+.employee-divisors small { display: block; font-size: 12px; color: #586782; }
+.employee-divisors h3 { margin-top: 4px; }
+.employee-cycle { width: 100%; display: grid; gap: 10px; padding-bottom: 14px; border-bottom: 1px solid #e5eaf3; }
+.employee-cycle .ant-checkbox-wrapper { font-weight: 600; }
+.employee-cycle-days { display: grid; grid-template-columns: minmax(80px, 1fr) minmax(130px, 1.6fr); gap: 10px; }
+.employee-cycle-days label { display: grid; gap: 5px; color: #475978; font-size: 12px; }
+.employee-cycle-days .ant-select { width: 100%; }
+.employee-cycle .cycle-preview { color: #076b62; font-weight: 500; }
+.employee-cycle .cycle-error { color: #b32739; }

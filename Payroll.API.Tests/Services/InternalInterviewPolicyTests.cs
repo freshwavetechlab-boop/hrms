@@ -177,16 +177,20 @@ public sealed class InternalInterviewPolicyTests
         Assert.Throws<InternalInterviewException>(() => links.Read(Uri.UnescapeDataString(expired.Fragment["#access=".Length..])));
     }
 
-    [Fact]
-    public void Livekit_grant_is_room_scoped_short_lived_and_has_no_admin_or_record_permission()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Livekit_grant_is_room_scoped_short_lived_and_has_no_admin_or_record_permission(bool support)
     {
         var room = Guid.NewGuid().ToString("N");
-        var token = InternalInterviewTransport.CreateToken("test-key", "synthetic-test-secret-not-for-deployment", room, "candidate", new(Now), TimeSpan.FromMinutes(2), false);
+        var token = InternalInterviewTransport.CreateToken("test-key", "synthetic-test-secret-not-for-deployment", room, support ? "employee" : "candidate", new(Now), TimeSpan.FromMinutes(2), false, supportCall: support);
         var payload = token.Split('.')[1].Replace('-', '+').Replace('_', '/');
         using var json = JsonDocument.Parse(Convert.FromBase64String(payload.PadRight((payload.Length + 3) / 4 * 4, '=')));
         var root = json.RootElement; var grants = root.GetProperty("video");
         Assert.Equal(room, grants.GetProperty("room").GetString());
         Assert.True(grants.GetProperty("roomJoin").GetBoolean());
+        Assert.Equal(support ? new[] { "microphone", "screen_share" } : new[] { "camera", "microphone" },
+            grants.GetProperty("canPublishSources").EnumerateArray().Select(value => value.GetString()).ToArray());
         Assert.False(grants.TryGetProperty("roomAdmin", out _)); Assert.False(grants.TryGetProperty("roomCreate", out _));
         Assert.False(grants.TryGetProperty("roomRecord", out _)); Assert.False(grants.GetProperty("canPublishData").GetBoolean());
         Assert.Equal(new DateTimeOffset(Now).AddMinutes(2).ToUnixTimeSeconds(), root.GetProperty("exp").GetInt64());

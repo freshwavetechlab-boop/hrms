@@ -1,4 +1,5 @@
 import { clientChoice } from '../components/ClientOption'
+import { WorkspaceIcon } from '../theme/WorkspaceTheme'
 import { usePayrollAgenticPage, usePayrollNativeTool, usePayrollNativeState } from '../components/agentic/PayrollAgenticBridge'
 import { isGlobalSuperAdmin, isSelectedClientUser, isUnrestrictedClientAdmin } from '../utils/clientAccess'
 import EmployeeResignationAction from '../components/EmployeeResignationAction'
@@ -17,6 +18,7 @@ import EmployeeMailConversation from '../components/EmployeeMailConversation'
 import DirectoryPasswordDialog from '../components/DirectoryPasswordDialog'
 import EmployeeDetailsDrawer from '../components/EmployeeDetailsDrawer'
 import SalaryProfileDrawer from '../components/SalaryProfileDrawer'
+import AttendancePolicyProfile from '../components/AttendancePolicyProfile'
 import { EmployeeMasterPhoto, ReportingManagerPhoto } from '../components/EmployeeProfilePhoto'
 import TalentAcquisitionEmployeeImport from '../components/TalentAcquisitionEmployeeImport'
 import '../components/EmployeeResignation.css'
@@ -32,7 +34,7 @@ import { PageHeaderPortal } from '../components/layout/AppPageHeader'
 import { RecruitmentViewContext, useSessionPreference, type RecruitmentView } from '../hooks/useRecruitmentPreferences'
 import { matchesWorkforce, workforceFields, workforceValue } from '../utils/employeeWorkforce'
 import './EmployeeWorkspace.css'
-import { AimOutlined, ApartmentOutlined, DownOutlined, IdcardOutlined, MailOutlined, NodeIndexOutlined, WalletOutlined, ZoomInOutlined, ZoomOutOutlined } from '@ant-design/icons'
+import { AimOutlined, ApartmentOutlined, CalendarOutlined, DownOutlined, IdcardOutlined, MailOutlined, NodeIndexOutlined, WalletOutlined, ZoomInOutlined, ZoomOutOutlined } from '@ant-design/icons'
 import { Chk, F, Sel } from '../components/FormPrimitives'
 import BulkUploadPreviewModal, { emptyBulkUploadPreview, type BulkUploadPreviewColumnMeta, type BulkUploadPreviewSheet, type BulkUploadPreviewState } from '../components/BulkUploadPreviewModal'
 import EmployeeImportJobProgress, { type TrackedEmployeeJob } from '../components/EmployeeImportJobProgress'
@@ -949,7 +951,7 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
     {fromEmployeeLinks && view === 'org' && <div className="employee-dashboard-scope"><Tag color="blue">Linked reporting records: {linkedEmployeeLabel}</Tag><Button size="small" onClick={() => changeClientFilter(clientFilter)}>Show full organization</Button></div>}
     {clientFilter > 0 && !directoryLoaded && <div role="status" className="card"><Spin size="small" /> Loading employee directory…</div>}
     {directoryError && <Alert type="error" showIcon message={directoryError} action={<Button onClick={() => { setDirectory(null); void load() }}>Retry</Button>} />}
-    {view === 'master' && !clientFilter && <div className="card">Select a client to view employees.</div>}
+    {view === 'master' && !clientFilter && <div className="card employee-client-empty"><WorkspaceIcon icon="employees" />Select a client to view employees.</div>}
     {view === 'master' && directoryLoaded && !directoryError && <EmployeeDirectory key={`employee-directory:${clientFilter}`} onEmployeesChanged={load} loadDetailsReferences={editorReferences} managers={managerUsers} components={setup.salaryComponents} templates={setup.salaryStructures} fieldExchange={fieldExchange} configureFields={setFieldClient} onExcelExport={exportEmployees} documentRevision={documentRevision} clients={clients} clientScopeOptions={clientScopeOptions} locations={locations} employees={visibleEmployees} clientFilter={clientFilter} dashboardKey={fromDashboard || fromEmployeeLinks ? route.key : ''} referenceContext={fromEmployeeLinks} dashboardFilters={fromEmployeeLinks ? linkedEmployeeLabel : fromDashboard ? workforceFields.filter(key => searchParams.has(key)).map(key => searchParams.get(key)!).join(' / ') || 'All active employees' : ''} clearDashboard={() => { setClientFilter(clientFilter); setSearchParams({}) }} onNew={newEmployee} onEdit={editEmployee} onDelete={deleteEmployee} onResign={setResignTarget} onDownloadTemplate={downloadTemplate} onBulkTool={openSalaryTools} />}
     {view === 'org' && (!clientFilter || directoryLoaded && !directoryError) && <EmployeeOrgStructure clients={clients} locations={locations} employees={linkedOrgEmployees} lookupEmployees={employees} reference={fromEmployeeLinks && clientFilter ? linkedEmployeeLabel : undefined} clientFilter={clientFilter} setClientFilter={changeClientFilter} />}
     {deleteTarget && <EmployeeLifecycleDialog key={`employee-delete:${deleteTarget.id}`} employee={deleteTarget} onClose={() => setDeleteTarget(null)} onChanged={load} onResign={row => { setDeleteTarget(null); setResignTarget(row) }} />}
@@ -1512,7 +1514,7 @@ const employeeJoiningDate = new Intl.DateTimeFormat('en-GB', { day: 'numeric', m
 const employeeCtcAmount = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 0, maximumFractionDigits: 2 })
 const monthlyEmployeeCtc = (annualCtc: number) => Number(resolveEmployeeCtc(String(annualCtc), '').monthly || annualCtc / 12)
 
-type EmployeeContactTarget = 'mail' | 'manager-mail' | 'details' | 'password' | 'salary'
+type EmployeeContactTarget = 'mail' | 'manager-mail' | 'details' | 'password' | 'salary' | 'attendance'
 
 function EmployeeMailIcon({ name, manager, onClick }: { name: string; manager?: boolean; onClick: () => void }) {
   const label = manager ? `Open reporting manager mailbox for ${name}` : `Open mailbox for ${name}`
@@ -1711,6 +1713,7 @@ function EmployeeDirectory(p: { onEmployeesChanged: () => Promise<void>; loadDet
           actionsWidth={canManagePasswords ? (wideScreen ? 400 : 190) : canManage ? 300 : 190} actions={row => <span className="row-actions">
             <Button size="small" icon={<IdcardOutlined aria-hidden />} aria-label={`All Details for ${row.employeeCode}`} onClick={() => openProfile(row, 'details')}>All Details</Button>
             <Button size="small" icon={<WalletOutlined aria-hidden />} aria-label={`Salary Profile for ${row.employeeCode}`} onClick={() => openProfile(row, 'salary')}>Salary Profile</Button>
+            <Button size="small" icon={<CalendarOutlined aria-hidden />} aria-label={`Attendance Policy Profile for ${row.employeeCode}`} onClick={() => openProfile(row, 'attendance')}>Attendance Policy Profile</Button>
             <Button size="small" onClick={() => p.onEdit(row)}>{canManage ? 'Edit' : 'View'}</Button>
             {canChangePassword(row) && <Button size="small" aria-label={`Change password for ${row.employeeCode}`} onClick={() => openProfile(row, 'password')}>Change password</Button>}
             {canManage && <>{!row.lastWorkingDate && <Button size="small" onClick={() => changeActiveStatus(row)}>{row.isActive ? 'Set inactive' : 'Set active'}</Button>}{row.isActive && !row.lastWorkingDate && <Button size="small" onClick={() => p.onResign(row)}>Resign</Button>}<Button size="small" danger onClick={() => p.onDelete(row)}>Delete</Button></>}</span>} />
@@ -1727,6 +1730,8 @@ function EmployeeDirectory(p: { onEmployeesChanged: () => Promise<void>; loadDet
         void p.onEmployeesChanged()
       }} />}
     {completion.dialogs}
+    {profileEmployee && profileTarget?.kind === 'attendance' && <AttendancePolicyProfile key={`${scope}:${profileEmployee.clientId}:${profileEmployee.id}`}
+      employee={profileEmployee} canEdit={!!canManage} onClose={() => setProfileTarget(undefined)} />}
     {profileEmployee && profileTarget?.kind === 'salary' && <SalaryProfileDrawer key={`${scope}:${profileEmployee.clientId}:${profileEmployee.id}`}
       employee={profileEmployee} templates={p.templates} components={p.components}
       canPreview={canPreviewBasicPay(session?.user)} onClose={() => setProfileTarget(undefined)}
@@ -1911,7 +1916,8 @@ function EmployeePanel(p: { onProfileSaved: () => void; dirty: boolean; saving: 
   const splitDays = splitAttendance ? lastPreview?.inputs.find(input => input.name === 'PAYABLE_DAYS')?.value : null
   const payableDaysText = splitDays != null ? String(splitDays) : payableDaysInput ?? String(payrollDays)
   const payableDays = Number(payableDaysText)
-  const validDays = calendarDays !== null && /^(?:\d+(?:\.\d{1,2})?|\.\d{1,2})$/.test(payableDaysText) && payableDays <= payrollDays
+  const maxPayableDays = lastPreview?.allowPayableAbovePayrollDays ? 999.99 : payrollDays
+  const validDays = calendarDays !== null && /^(?:\d+(?:\.\d{1,2})?|\.\d{1,2})$/.test(payableDaysText) && payableDays <= maxPayableDays
   const canPreviewPay = canPreviewBasicPay(user)
   const currentBasicPay = p.employeeInfotype === '0008' && !historicalPay
   const knownOptionalPf = canChangeEmployeePf(lastPreview?.inputs)
@@ -1920,7 +1926,7 @@ function EmployeePanel(p: { onProfileSaved: () => void; dirty: boolean; saving: 
   const hasPf = p.structureComponents.some(component => component.statutoryType === 'PF Employee' || component.statutoryType === 'PF Employer')
   const nativeRequest = useMemo(() => {
     if (!currentBasicPay || !canPreviewPay || calendarDays === null || p.employee.clientId <= 0 || !assignedTemplate
-      || payableDaysInput !== undefined && (!/^(?:\d+(?:\.\d{1,2})?|\.\d{1,2})$/.test(payableDaysInput) || Number(payableDaysInput) > 31)) return undefined
+      || payableDaysInput !== undefined && (!/^(?:\d+(?:\.\d{1,2})?|\.\d{1,2})$/.test(payableDaysInput) || Number(payableDaysInput) > 999.99)) return undefined
     const lineIds = new Set(assignedTemplate.lines.map(line => String(line.componentId)))
     const amountOverrides = Object.fromEntries(Object.entries(p.salaryOverrides).filter(([id]) => lineIds.has(id))
       .map(([id, value]) => [id, Number(value.replaceAll(',', '').trim())]))
@@ -1968,6 +1974,7 @@ function EmployeePanel(p: { onProfileSaved: () => void; dirty: boolean; saving: 
     if (excludedIds.has(id)) previewAmounts[id] = '0'
   }
   const calculatePay = (days: number) => calculateSalaryDetails(p.employee.annualCtc, p.salaryComponents, assignedTemplate, previewAmounts, {
+    allowPayableAbovePayrollDays: lastPreview?.allowPayableAbovePayrollDays,
     payrollDays, payableDays: days, skillCategory: p.employee.personalDetails.skillCategory, designation: p.employee.designation, employmentType: p.employee.personalDetails.employmentType,
     birthdayMonthEligible: policyResult?.inputs.find(input => input.name === 'BIRTHDAY_MONTH_ELIGIBLE')?.value,
     wageRate: policyResult?.lines.find(line => line.inputs?.WAGE_RATE != null)?.inputs.WAGE_RATE,
@@ -2031,10 +2038,10 @@ function EmployeePanel(p: { onProfileSaved: () => void; dirty: boolean; saving: 
           value={p.salaryOverrides[initialId] ?? p.savedAmounts[initialId] ?? p.savedAmounts[initialCtc.code] ?? ''}
           onChange={!p.saving && editableAmount(initialCtc) ? value => p.empLine(initialId, value) : undefined} /></F>}
         <F l="Preview month"><input type="month" value={payPeriod} aria-invalid={calendarDays === null} onChange={event => { setPreviewMonth(event.target.value); setPayableDaysInput(undefined) }} /></F>
-        <F l="Payable days"><input type="number" inputMode="decimal" min={0} max={payrollDays} step={0.01} readOnly={splitAttendance} title={splitAttendance ? 'Edit split days in Monthly Attendance' : undefined} value={payableDaysText} aria-invalid={!validDays} onChange={event => setPayableDaysInput(event.target.value)} /></F>
+        <F l="Payable days"><input type="number" inputMode="decimal" min={0} max={maxPayableDays} step={0.01} readOnly={splitAttendance} title={splitAttendance ? 'Edit split days in Monthly Attendance' : undefined} value={payableDaysText} aria-invalid={!validDays} onChange={event => setPayableDaysInput(event.target.value)} /></F>
       </div>
       <div className="employee-salary-summary"><article><span>{policyResult ? 'Preview gross' : hasDailyRates ? `${payrollDays}-day gross equivalent` : 'Monthly gross'}</span><b>{unavailablePreview ? '—' : money(policyResult?.gross ?? totals.gross)}</b></article><article><span>{policyResult ? 'Preview deductions' : hasDailyRates ? `${payrollDays}-day deduction equivalent` : 'Monthly deductions'}</span><b>{unavailablePreview ? '—' : money(policyResult?.deductions ?? totals.deductions)}</b></article>
-        <article className="employee-net-preview"><span><WalletOutlined /> Net salary preview</span><output aria-label="Net salary preview" aria-live="polite">{pendingPreview ? 'Calculating…' : previewNet !== null && Number.isFinite(previewNet) ? `Rs ${previewNet.toLocaleString('en-IN', { maximumFractionDigits: 2 })}` : '—'}</output><small>{calendarDays === null ? 'Select a preview month.' : !validDays ? `Enter 0 to ${payrollDays} days.` : `${payableDays} of ${payrollDays} days${excludedPfLines.length ? ' · PF off' : pfApplied ? ' · PF policy applied' : policyResult ? ' · Payroll engine' : pendingPreview || previewError ? '' : ' · Template estimate'}`}</small>{policyResult?.pfCappingStatus && <small>PF Capping {policyResult.pfCappingStatus}</small>}</article>
+        <article className="employee-net-preview"><span><WalletOutlined /> Net salary preview</span><output aria-label="Net salary preview" aria-live="polite">{pendingPreview ? 'Calculating…' : previewNet !== null && Number.isFinite(previewNet) ? `Rs ${previewNet.toLocaleString('en-IN', { maximumFractionDigits: 2 })}` : '—'}</output><small>{calendarDays === null ? 'Select a preview month.' : !validDays ? `Enter 0 to ${maxPayableDays} days.` : `${payableDays} of ${payrollDays} days${excludedPfLines.length ? ' · PF off' : pfApplied ? ' · PF policy applied' : policyResult ? ' · Payroll engine' : pendingPreview || previewError ? '' : ' · Template estimate'}`}</small>{policyResult?.pfCappingStatus && <small>PF Capping {policyResult.pfCappingStatus}</small>}</article>
         <article><span>{revisedMonthlyCtc ? 'Annual CTC at revision' : 'Annual CTC'}</span><b>{money(revisedMonthlyCtc ? Number(revisedMonthlyCtc) * 12 : p.employee.annualCtc)}</b>
           {revisedMonthlyCtc && currentRevision && <small>Effective {dateText(currentRevision.effectiveFrom)}</small>}</article></div>
       <MonthlySplitSummary lines={policyResult?.monthlySplit} />

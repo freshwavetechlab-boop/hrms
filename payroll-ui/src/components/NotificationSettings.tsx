@@ -432,7 +432,7 @@ export default function NotificationSettings() {
     },
     ...(canOpenSupport ? [{
       key: 'frevoone-support',
-      label: <span><CustomerServiceOutlined /> FrevoOne Support</span>,
+      label: <span><CustomerServiceOutlined /> FrevDesk Support</span>,
       children: <FrevoOneSupportInbox key={session?.user.id} clients={clients} active={visibleTab === 'frevoone-support'} />,
     }] : []),
     {
@@ -468,7 +468,7 @@ export default function NotificationSettings() {
         <p>Configure reliable employee outreach across email, SMS and WhatsApp—with secure credentials, reusable templates and delivery visibility.</p>
         <Space wrap><Tag icon={<SafetyCertificateOutlined />} color="green">Encrypted provider secrets</Tag><Tag icon={<CheckCircleFilled />} color="blue">Employee-level delivery audit</Tag></Space>
       </div>
-      <div aria-hidden="true"><SendOutlined /><strong>Email · SMS · WhatsApp{canOpenSupport ? ' · FrevoOne Support' : ''}</strong></div>
+      <div aria-hidden="true"><SendOutlined /><strong>Email · SMS · WhatsApp{canOpenSupport ? ' · FrevDesk Support' : ''}</strong></div>
     </div>
 
     <Row gutter={[14, 14]} className="communication-health-grid">
@@ -477,7 +477,7 @@ export default function NotificationSettings() {
       <Col xs={24} md={canOpenSupport ? 12 : 24} lg={canOpenSupport ? 6 : 8}><ChannelHealthCard channel="WhatsApp" title="WhatsApp Business" status={providerStatus(whatsAppProvider)} description="Template-led employee messages with inbound delivery events." meta={whatsAppProvider ? `Last tested ${statusTime(whatsAppProvider.lastTestedAtUtc)}` : 'Provider account required'} onConfigure={() => openProvider('WhatsApp', whatsAppProvider)} onTest={whatsAppProvider ? () => void testProvider(whatsAppProvider) : undefined} testDisabled={!whatsAppProvider?.id || testingProviderId === whatsAppProvider.id} /></Col>
       {canOpenSupport && <Col xs={24} md={12} lg={6}><Card className="communication-health-card channel-frevo-support" data-testid="communication-channel-frevoone-support">
         <div className="communication-health-card-head"><span className="communication-channel-icon"><CustomerServiceOutlined /></span><Tag color="blue">In-app</Tag></div>
-        <h3>FrevoOne Support</h3>
+        <h3>FrevDesk Support</h3>
         <p>Review and reply to individual ESS and MSS support tickets.</p>
         <div className="communication-health-actions"><Button icon={<CustomerServiceOutlined />} onClick={() => openTab('frevoone-support')}>Open inbox</Button></div>
       </Card></Col>}

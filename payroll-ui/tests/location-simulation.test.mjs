@@ -8,6 +8,12 @@ const compile = file => ts.transpileModule(readFileSync(new URL(file, import.met
 const helpers = {}
 new Function('exports', compile('../src/utils/locationSimulation.ts'))(helpers)
 const row = (id, present, payable = present) => ({ workLocationId: id, presentDays: String(present), payableDays: String(payable) })
+test('location what-ifs retain the ordinary present limit when extra payable days are allowed', () => {
+  const rows = [row(1, 11, 12), row(2, 20, 21)]
+  assert.equal(helpers.prepareLocationSimulation(rows, 31).valid, false)
+  assert.equal(helpers.prepareLocationSimulation(rows, 31, true).payableDays, 33)
+  assert.equal(helpers.prepareLocationSimulation([row(1, 32, 33)], 31, true).valid, false)
+})
 
 test('location formulas activate automatically only for components included in Main and retain fallback inputs', () => {
   const document = { formulaRulesEnabled: true, bindings: [], rules: [{ componentId: 'HRA', active: true, calculationType: 'Formula', formula: 'BASIC*20%', workLocationId: 1 }] }

@@ -13,6 +13,8 @@ internal sealed record CategoryWages(DateTime Start, DateTime End, CategoryWageR
         if (input is null || string.IsNullOrWhiteSpace(input.Category) || input.EffectiveFrom == default
             || input.Rate is <= 0 or > 1_000_000_000m || decimal.Round(input.Rate, 2) != input.Rate)
             throw new InvalidOperationException("Choose a category, an effective date and a positive daily wage with up to two decimal places.");
+        if (input.EsicEligibilityDays is < 1 or > 31)
+            throw new InvalidOperationException("Enter 1 to 31 ESIC eligibility days or leave blank for monthly wages.");
         var token = EmployeeSkillFormula.Token(input.Category);
         var category = EmployeeSkillFormula.StandardCategories.Concat(categories)
             .FirstOrDefault(c => EmployeeSkillFormula.Token(c) == token)
@@ -34,7 +36,11 @@ internal sealed record CategoryWages(DateTime Start, DateTime End, CategoryWageR
         return rates.Length == 0 ? null : new(start ?? first, last, rates);
     }
 
-    internal bool Changes => Rates[0].EffectiveFrom > DateOnly.FromDateTime(Start);
+    // Changing just the eligibility setting does not require dated attendance.
+    internal bool Changes => Rates[0].EffectiveFrom > DateOnly.FromDateTime(Start)
+        && (Rates.FirstOrDefault(r => r.EffectiveFrom <= DateOnly.FromDateTime(Start))?.Rate != Rates[0].Rate
+            || Rates.Any(r => r.EffectiveFrom > DateOnly.FromDateTime(Start) && r.Rate != Rates[0].Rate));
+    internal int? EsicEligibilityDays => Rates[0].EsicEligibilityDays;
 
     internal CategoryWages ForSite(int id) =>
         Sites?.TryGetValue(id, out var site) == true ? this with { Paid = site } : this;
@@ -50,7 +56,7 @@ internal sealed record CategoryWages(DateTime Start, DateTime End, CategoryWageR
             || Paid.Where(d => d.Key >= Start && d.Key <= End).Sum(d => d.Value) != cyclePayable) return part;
         var units = Paid.Where(d => d.Key >= start && d.Key <= end).Sum(d => d.Value);
         return units > 0 && part.Resolve(units, (end - start).Days + 1) is decimal rate
-            ? part with { Rates = [new(rates[0].Category, DateOnly.FromDateTime(start), rate)] } : part;
+            ? part with { Rates = [rates[0] with { EffectiveFrom = DateOnly.FromDateTime(start), Rate = rate }] } : part;
     }
 
     internal decimal? Resolve(decimal payable, int divisor)

@@ -214,9 +214,13 @@ FROM modulesettings WHERE client_id IN @Ids AND (ModuleCode=@Code OR ModuleCode 
         await using var db = Db(); await db.OpenAsync(); await using var tx = await db.BeginTransactionAsync();
         if (await db.ExecuteScalarAsync<int?>("SELECT Id FROM clients WHERE Id=@ClientId AND IsActive=TRUE FOR UPDATE", new { ClientId = clientId }, tx) is null)
             throw new InvalidOperationException("Select an active client.");
+        // Match the Work Location master lock order before editing the shared categories.
+        var activeSites = hardship?.LocationChanges is null ? null : (await db.QueryAsync<int>(
+            "SELECT Id FROM worklocations WHERE ClientId=@ClientId AND IsActive=TRUE LOCK IN SHARE MODE",
+            new { ClientId = clientId }, tx)).ToHashSet();
         var current = await ReadAsync(db, tx, clientId, true);
         LocationSalaryRules.RequireRevision(current.Revision, expectedRevision);
-        if (hardship is not null) WorkLocationSalaryCategory.ApplyHardshipRates(current, hardship);
+        if (hardship is not null) WorkLocationSalaryCategory.ApplyHardshipRates(current, hardship, activeSites);
         else CategoryWages.Save(current, wage, await EmployeeCategoriesAsync(db, tx, clientId));
         current.Revision = checked(current.Revision + 1);
         current.UpdatedBy = actor.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);

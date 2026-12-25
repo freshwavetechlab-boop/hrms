@@ -36,6 +36,8 @@ import { PeopleHubLanguageProvider } from './peoplehub/PeopleHubLanguageProvider
 import { PeopleHubRewardsProvider } from './peoplehub/PeopleHubRewardsProvider'
 import { PeopleHubPeople } from './peoplehub/PeopleHubPeople'
 import { EssMessagesPage } from './pages/EssMessagesPage'
+import { SupportCall } from './shared/SupportCall'
+import { essFetch } from './services/essApi'
 import type { EssMessageIntent } from './pages/EssMessagesPage'
 import type { EssChatRecipient } from './services/essMessagingService'
 
@@ -211,6 +213,8 @@ function SignedInWorkspace({ user, view, manager, employeeSelf, setView, onLogou
 
   return <PeopleHubLanguageProvider enabled={peopleHub} storageKey={`${preferenceKey}:language`}>
   <PeopleHubRewardsProvider storageKey={`${preferenceKey}:xp`}>
+  {user.permissions.some(p => ['ess.self', 'mss.attendance.manage'].includes(p.toLowerCase())) &&
+    <SupportCall request={essFetch} />}
   <WorkspaceShell user={user} view={view} manager={manager} employeeSelf={employeeSelf} onNavigate={setView} onLogout={onLogout} onChangePassword={onChangePassword}
     peopleHub={peopleHub} progress={progress} soundEnabled={soundEnabled} onTogglePeopleHub={togglePeopleHub} onToggleSound={toggleSound}
     taskRefresh={taskRefresh} onOpenTask={id => { setTaskId(id); setView('My Tasks') }}>

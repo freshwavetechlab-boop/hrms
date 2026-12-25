@@ -110,7 +110,14 @@ public sealed record DefaultAttendancePolicy(int ClientId, string From, string T
     public IReadOnlyList<SalaryDivisorPolicy> SalaryDivisorPolicies { get; init; } = [];
 }
 
-public sealed record SalaryDivisorPolicy(string EffectiveMonth, string Mode, int? FixedDays, List<SalaryDivisorCategoryRule> CategoryRules);
+public sealed record SalaryDivisorPolicy(string EffectiveMonth, string Mode, int? FixedDays, List<SalaryDivisorCategoryRule> CategoryRules,
+    bool AllowPayableAbovePayrollDays = false);
+public sealed record EmployeePayableProfile(string EffectiveMonth, bool? AllowPayableAbovePayrollDays);
+public sealed record EmployeeDivisorProfile(int EmployeeId, string EffectiveMonth, string Mode, int? FixedDays);
+public sealed record EmployeeCycleProfile(string EffectiveMonth, int? StartDay, int? EndDay);
+public sealed record SaveEmployeeDivisorRequest(int ClientId, int[] EmployeeIds, string EffectiveMonth, string Mode, int? FixedDays,
+    bool UpdateCycle = false, int? CycleStartDay = null, int? CycleEndDay = null, bool UpdateDivisor = true,
+    bool UpdatePayableRule = false, bool? AllowPayableAbovePayrollDays = null);
 public sealed record SalaryDivisorCategoryRule(string Category, int? WorkLocationId, int FixedDays);
 
 public class GeoFenceRule
@@ -223,10 +230,17 @@ public class SaveAttendanceGroupBatchRequest : AttendancePolicyShiftConfig
     public List<AttendancePolicyReassignment> Reassignments { get; set; } = [];
 }
 
+public sealed record MonthlyOvertimeImport(decimal PayableDays, decimal ConvertedHours, decimal Hours, decimal ExpectedHours);
+
 public class EmployeeMonthlyAttendance
 {
+    public bool AllowPayableAbovePayrollDays { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public MonthlyOvertimeImport? OvertimeImport { get; set; }
     public bool? OvertimeEnabled { get; set; }
     public decimal? ApprovedOvertimeHours { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public decimal? ImportedOvertimeHours { get; set; }
     public decimal? OvertimeShiftHours { get; set; }
     public string SkillCategory { get; set; } = string.Empty;
     public int? PolicyPayrollDays { get; set; }

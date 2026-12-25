@@ -15,10 +15,10 @@ public partial class PayRunRepository
         if (!state.Enabled) return;
         var selected = rows.Where(row => state.Hours.ContainsKey(row.EmployeeId)).ToArray();
         if (selected.Length == 0) return;
-        var days = EmployeeEmploymentRules.PolicyCycleDaysSql("e");
+        var days = EmployeeEmploymentRules.PolicyCycleDaysSql("e", "@Month");
         var cycles = (await db.QueryAsync<AttendanceCycleDivisorRow>($@"SELECT e.Id EmployeeId,{days.StartDay} StartDay,{days.EndDay} EndDay
 FROM employees e WHERE e.ClientId=@ClientId AND e.Id IN @Employees",
-            new { ClientId = clientId, Employees = selected.Select(row => row.EmployeeId).ToArray() }, tx))
+            new { ClientId = clientId, Month = month, Employees = selected.Select(row => row.EmployeeId).ToArray() }, tx))
             .ToDictionary(row => row.EmployeeId);
         var resolver = await AttendanceShiftResolver.LoadAsync(db, tx, clientId);
         foreach (var row in selected)

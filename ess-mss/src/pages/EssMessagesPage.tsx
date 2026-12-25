@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { Modal } from 'antd'
-import { ArrowLeftOutlined, CommentOutlined, CustomerServiceOutlined, PlusOutlined, ReloadOutlined, SendOutlined, TeamOutlined } from '@ant-design/icons'
+import { ArrowLeftOutlined, CommentOutlined, CustomerServiceOutlined, PhoneOutlined, PlusOutlined, ReloadOutlined, SendOutlined, TeamOutlined } from '@ant-design/icons'
 import { PeopleHubBubble } from '../peoplehub/PeopleHubBubble'
 import { ClassicPageActions } from '../components/ClassicPageActions'
 import { usePeopleHub } from '../peoplehub/PeopleHubLanguage'
@@ -9,6 +9,7 @@ import { essMessaging, EssMessagingError, getEssPeople } from '../services/essMe
 import type { EssChatKind, EssChatMessage, EssChatRecipient, EssConversation, EssSupportClient } from '../services/essMessagingService'
 import type { User } from '../types'
 import './EssMessagesPage.css'
+import { ChatAttachment, ChatContent } from '../shared/ChatTools'
 
 export type EssMessageIntent = EssChatRecipient | { support: true }
 
@@ -108,10 +109,14 @@ function EssMessagesWorkspace({ user, intent, onIntentHandled, onOpenPeople, sup
   const [actionError, setActionError] = useState('')
   const [openingPerson, setOpeningPerson] = useState<EssChatRecipient | null>(null)
   const [drafts, setDrafts] = useState<Record<number, string>>({})
+  const [files, setFiles] = useState<Record<number, File | undefined>>({})
   const [revision, setRevision] = useState(0)
   const [ticketOpen, setTicketOpen] = useState(false)
   const [ticketSubject, setTicketSubject] = useState('')
   const [ticketBody, setTicketBody] = useState('')
+  const [screenshot, setScreenshot] = useState('')
+  const [readingImage, setReadingImage] = useState(false)
+  const imageRequest = useRef(0)
   const [ticketError, setTicketError] = useState('')
   const [ticketClients, setTicketClients] = useState<EssSupportClient[] | null>(null)
   const [ticketClient, setTicketClient] = useState<number>()
@@ -131,7 +136,7 @@ function EssMessagesWorkspace({ user, intent, onIntentHandled, onOpenPeople, sup
   const selectedSummary = conversations?.find(item => item.id === selectedId) ?? selected
   const needsClient = !user.clientId && !user.employeeId
   const supportClient = ticketClient ?? (ticketClients?.length === 1 ? ticketClients[0].id : undefined)
-  const canCreateTicket = !needsClient || !!supportClient
+  const canCreateTicket = !readingImage && (!needsClient || !!supportClient)
 
   const readConversations = useCallback(async (signal: AbortSignal) => {
     try {
@@ -265,7 +270,39 @@ function EssMessagesWorkspace({ user, intent, onIntentHandled, onOpenPeople, sup
     if (selected && next !== 'All' && selected.kind !== next) setSelected(null)
   }
 
-  const closeTicket = () => { if (busy !== 'new-ticket') { setTicketOpen(false); setTicketError('') } }
+  function changeScreenshot(file?: File) {
+    const request = ++imageRequest.current
+    setTicketError('')
+    setScreenshot('')
+    setReadingImage(false)
+    if (!file) return
+    if (!['image/png', 'image/jpeg'].includes(file.type) || !file.size || file.size > 2 * 1024 * 1024) {
+      setTicketError(t('Choose a PNG or JPG up to 2 MB.', '2 MB तक की PNG या JPG चुनें।'))
+      return
+    }
+    setReadingImage(true)
+    const reader = new FileReader()
+    const failed = () => {
+      if (request !== imageRequest.current) return
+      setReadingImage(false)
+      setTicketError(t('Cannot open this image.', 'यह इमेज खुल नहीं रही है।'))
+    }
+    reader.onerror = failed
+    reader.onload = () => {
+      if (request !== imageRequest.current) return
+      const image = new Image()
+      image.onerror = failed
+      image.onload = () => {
+        if (request !== imageRequest.current) return
+        setScreenshot(image.src)
+        setReadingImage(false)
+      }
+      image.src = String(reader.result)
+    }
+    reader.readAsDataURL(file)
+  }
+
+  const closeTicket = () => { if (busy !== 'new-ticket') { setTicketOpen(false); changeScreenshot() } }
   function createTicket(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!canCreateTicket || !ticketSubject.trim() || !ticketBody.trim()) return
@@ -273,13 +310,14 @@ function EssMessagesWorkspace({ user, intent, onIntentHandled, onOpenPeople, sup
     void runAction('new-ticket', async signal => {
       const subject = ticketSubject.trim()
       const body = ticketBody.trim()
-      ticketKey.current = requestKey(ticketKey.current, JSON.stringify([supportClient, subject, body]))
-      const ticket = await essMessaging.createTicket(subject, body, ticketKey.current.id, supportClient, signal)
+      ticketKey.current = requestKey(ticketKey.current, JSON.stringify([supportClient, subject, body, screenshot]))
+      const ticket = await essMessaging.createTicket(subject, body, ticketKey.current.id, supportClient, signal, screenshot.split(',')[1])
       if (signal.aborted) return
       ticketKey.current = undefined
       setTicketOpen(false)
       setTicketSubject('')
       setTicketBody('')
+      setScreenshot('')
       setFilter('Support')
       setInboxPage(current => promoteConversation(current, ticket))
       selectConversation(ticket)
@@ -290,16 +328,18 @@ function EssMessagesWorkspace({ user, intent, onIntentHandled, onOpenPeople, sup
   function sendMessage(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!selected || !presentPage || threadError?.id === selected.id) return
-    const body = drafts[selected.id]?.trim()
-    if (!body) return
+    const body = drafts[selected.id]?.trim() || ''
+    const file = selected.kind === 'Support' ? files[selected.id] : undefined
+    if (!body && !file) return
     const thread = selectedSummary ?? selected
     setActionError('')
     void runAction('send', async signal => {
       const key = requestKey(messageKeys.current.get(thread.id), body)
       messageKeys.current.set(thread.id, key)
-      const message = await essMessaging.send(thread.id, body, key.id, signal)
+      const message = await essMessaging.send(thread.id, body, key.id, signal, file)
       if (signal.aborted) return
       messageKeys.current.delete(thread.id)
+      setFiles(current => ({ ...current, [thread.id]: undefined }))
       stickToBottom.current = true
       setDrafts(current => ({ ...current, [thread.id]: '' }))
       setMessagePage(current => current?.id === thread.id ? { ...current, messages: mergeMessages(current.messages, [message]) } : current)
@@ -343,7 +383,7 @@ function EssMessagesWorkspace({ user, intent, onIntentHandled, onOpenPeople, sup
     }, error => setInboxActionError(errorMessage(error, t('Unable to load earlier conversations.', 'पुरानी बातचीत लोड नहीं हो सकी।'))))
   }
 
-  const heading = supportOnly ? t('FrevoOne Support', 'FrevoOne सहायता') : t('Messages', 'संदेश')
+  const heading = supportOnly ? t('FrevDesk Support', 'FrevDesk सहायता') : t('Messages', 'संदेश')
   const newTicket = t('New support ticket', 'नया सहायता टिकट')
   const ticketLabel = t('Ticket', 'टिकट')
   const supportLabel = t('Support tickets', 'सहायता टिकट')
@@ -353,7 +393,12 @@ function EssMessagesWorkspace({ user, intent, onIntentHandled, onOpenPeople, sup
     {actionError && <p className="ess-chat-error" role="alert">{actionError}</p>}
     {openingPerson !== null && !busy && actionError && <button className="ess-chat-secondary" type="button" onClick={() => void openDirect(openingPerson)}>{t('Try again', 'दोबारा कोशिश करें')}</button>}
   </>
-  const ticketForm = <form className="ess-chat-ticket-form" onSubmit={createTicket}>
+  const ticketForm = <form className="ess-chat-ticket-form" onSubmit={createTicket} onPaste={event => {
+    const file = event.clipboardData.files[0]
+    if (!file || busy === 'new-ticket') return
+    event.preventDefault()
+    changeScreenshot(file)
+  }}>
     {needsClient && <label className={peopleHub ? 'ph-bubble-field' : undefined} data-tone="mint">
       <span className={peopleHub ? 'ph-bubble-field-name' : undefined}>{peopleHub && <span className="ph-bubble-field-icon" aria-hidden="true">🏢</span>}{t('Client', 'क्लाइंट')}</span>
       <select value={supportClient ?? ''} onChange={event => setTicketClient(Number(event.target.value) || undefined)} disabled={!ticketClients?.length || busy === 'new-ticket'} required>
@@ -369,6 +414,20 @@ function EssMessagesWorkspace({ user, intent, onIntentHandled, onOpenPeople, sup
       <span className={peopleHub ? 'ph-bubble-field-name' : undefined}>{peopleHub && <span className="ph-bubble-field-icon" aria-hidden="true">💬</span>}{t('How can we help?', 'हम कैसे मदद कर सकते हैं?')}</span>
       <textarea rows={4} value={ticketBody} onChange={event => setTicketBody(event.target.value)} required maxLength={messageLimit} disabled={busy === 'new-ticket'} />
     </label>
+    <div className="ess-ticket-screenshot">
+      <label>
+        {t('Screenshot (optional)', 'स्क्रीनशॉट (वैकल्पिक)')}
+        <small>{t('Choose or paste a PNG or JPG up to 2 MB.', '2 MB तक की PNG या JPG चुनें या पेस्ट करें।')}</small>
+        {!screenshot && <input type="file" accept="image/png,image/jpeg" disabled={busy === 'new-ticket'} onChange={event => {
+          const file = event.target.files?.[0]
+          if (file) changeScreenshot(file)
+          event.target.value = ''
+        }} />}
+      </label>
+      {readingImage && <span role="status">{t('Loading…', 'लोड हो रहा है…')}</span>}
+      {screenshot && <><img src={screenshot} alt={t('Screenshot preview', 'स्क्रीनशॉट का प्रीव्यू')} />
+        <button type="button" className="ess-chat-secondary" disabled={busy === 'new-ticket'} onClick={() => changeScreenshot()}>{t('Remove', 'हटाएँ')}</button></>}
+    </div>
     {ticketError && <p className="ess-chat-error" role="alert">{ticketError}</p>}
     <div className="ess-chat-ticket-actions">
       <button className="ess-chat-secondary" type="button" onClick={closeTicket} disabled={busy === 'new-ticket'}>{t('Cancel', 'रद्द करें')}</button>
@@ -418,7 +477,11 @@ function EssMessagesWorkspace({ user, intent, onIntentHandled, onOpenPeople, sup
       {selectedSummary ? <article className="ess-chat-room" aria-label={selectedSummary.title}>
         <header className="ess-chat-room-title">
           <button className="ess-chat-secondary ess-chat-back" type="button" disabled={busy !== null} aria-label={t('Back to conversations', 'बातचीत की सूची पर लौटें')} onClick={() => setSelected(null)}><ArrowLeftOutlined /></button>
-          <div><h2>{selectedSummary.title}</h2>{selectedSummary.kind === 'Support' && selectedSummary.ticketNumber && <span className="ess-chat-ticket-no">{ticketLabel} #{selectedSummary.ticketNumber}</span>}</div>
+          <div><h2>{selectedSummary.title}</h2>{selectedSummary.kind === 'Support' && selectedSummary.ticketNumber && <span className="ess-chat-ticket-no">{ticketLabel} #{selectedSummary.ticketNumber}{selectedSummary.hasScreenshot && t(' · Screenshot attached', ' · स्क्रीनशॉट संलग्न है')}</span>}</div>
+          {selectedSummary.kind === 'Support' && <button type="button" disabled className="ess-chat-secondary ess-outgoing-call"
+            title={t('Only FrevDesk Support can start a call.', 'अभी केवल FrevDesk Support कॉल शुरू कर सकता है।')}>
+            <PhoneOutlined aria-hidden /> {t('Call', 'कॉल')}
+          </button>}
         </header>
         <div className="ess-chat-history" ref={historyRef} onScroll={event => {
           const history = event.currentTarget
@@ -432,13 +495,19 @@ function EssMessagesWorkspace({ user, intent, onIntentHandled, onOpenPeople, sup
             {presentPage?.messages.map(message => <li key={message.id} className={message.fromSelf ? 'ess-chat-self' : undefined}>
               <div className="ess-chat-message">
                 <div className="ess-chat-message-meta"><strong>{message.fromSelf ? t('You', 'आप') : message.senderName}</strong><time dateTime={message.createdAt}>{formatMessageTime(message.createdAt, language)}</time></div>
-                <p>{message.body}</p>
+                {selectedSummary.kind === 'Support'
+                  ? <ChatContent item={message} download={() => essMessaging.download(selectedSummary.id, message.id)} />
+                  : <p>{message.body}</p>}
               </div>
             </li>)}
           </ol>
         </div>
         {actionError && <p className="ess-chat-error ess-chat-room-error" role="alert">{actionError}</p>}
         <form className="ess-chat-compose" onSubmit={sendMessage}>
+          {selectedSummary.kind === 'Support' && <ChatAttachment file={files[selectedSummary.id]} disabled={!presentPage || busy !== null} onChange={file => {
+            messageKeys.current.delete(selectedSummary.id)
+            setFiles(current => ({ ...current, [selectedSummary.id]: file }))
+          }} />}
           <label>
             <span className="ess-chat-sr-only">{typeLabel}</span>
             <textarea rows={2} placeholder={typeLabel} maxLength={messageLimit} disabled={!presentPage || busy === 'send' || threadError?.id === selectedId}
@@ -447,7 +516,7 @@ function EssMessagesWorkspace({ user, intent, onIntentHandled, onOpenPeople, sup
                 if (selectedId !== undefined) setDrafts(current => ({ ...current, [selectedId]: body }))
               }} />
           </label>
-          <button className="ess-chat-primary" type="submit" disabled={busy !== null || !presentPage || selectedId === undefined || !drafts[selectedId]?.trim() || threadError?.id === selectedId}><SendOutlined /> {busy === 'send' ? t('Sending…', 'भेज रहे हैं…') : t('Send', 'भेजें')}</button>
+          <button className="ess-chat-primary" type="submit" disabled={busy !== null || !presentPage || selectedId === undefined || (!drafts[selectedId]?.trim() && !files[selectedId]) || threadError?.id === selectedId}><SendOutlined /> {busy === 'send' ? t('Sending…', 'भेज रहे हैं…') : t('Send', 'भेजें')}</button>
         </form>
       </article> : <div className="ess-chat-empty">
         <span aria-hidden="true">{supportOnly ? <CustomerServiceOutlined /> : <CommentOutlined />}</span>

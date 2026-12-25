@@ -495,6 +495,7 @@ SELECT LAST_INSERT_ID();", new { request.ClientId, ClientName = client.Name, req
             var payableDays = runType == "Off Cycle" ? 0 : attendanceRow is null ? employeeWorkingDays : NativePayableUnits(attendanceRow, employeeWorkingDays);
             employee.AttendancePolicySnapshot = attendanceRow?.PolicySnapshot;
             employee.Overtime = attendanceRow?.Overtime;
+            employee.AllowPayableAbovePayrollDays = attendanceRow?.AllowPayableAbovePayrollDays == true;
             employee.PayableOnlyAttendance = attendanceRow?.PayableOnlyEvidence;
             var employeeAdjustments = adjustmentByEmployee.GetValueOrDefault(employee.Id) ?? [];
             List<PayrollSimulationLine>? currencyTrace = currencyContext is null ? null : [];
@@ -667,6 +668,7 @@ SELECT LAST_INSERT_ID();", new { request.ClientId, ClientName = client.Name, req
             var payableDays = runType == "Off Cycle" ? 0 : attendanceRow is null ? employeeWorkingDays : NativePayableUnits(attendanceRow, employeeWorkingDays);
             employee.AttendancePolicySnapshot = attendanceRow?.PolicySnapshot;
             employee.Overtime = attendanceRow?.Overtime;
+            employee.AllowPayableAbovePayrollDays = attendanceRow?.AllowPayableAbovePayrollDays == true;
             employee.PayableOnlyAttendance = attendanceRow?.PayableOnlyEvidence;
             var employeeAdjustments = adjustmentByEmployee.GetValueOrDefault(employee.Id) ?? [];
             List<PayrollSimulationLine>? currencyTrace = currencyContext is null ? null : [];
@@ -1084,6 +1086,10 @@ AND NOT EXISTS (
             lines.Add(new { Id="ATTENDANCE_INPUT",Name="Reviewed payable-only source; actual presence not supplied",Category="Summary",
                 monthlyAmount=0,amount=0,ProRata=false,actualPresentDays=(decimal?)null,payableDays,payrollDays=totalWorkingDays,
                 sourceType=SourcePayableAttendance.SourceType,sourceEvidence=employee.PayableOnlyAttendance });
+        else if (employee.AllowPayableAbovePayrollDays && payableDays > totalWorkingDays)
+            lines.Add(new { Id="ATTENDANCE_INPUT",Name="Extra payable days allowed by attendance policy",Category="Summary",
+                monthlyAmount=0,amount=0,ProRata=false,actualPresentDays=presentDays,payableDays,payrollDays=totalWorkingDays,
+                sourceType="MonthlyPolicy",clientId=employee.ClientId,employeeId=employee.Id,payPeriod });
         decimal monthlyGross = 0, grossPay = 0, deductions = 0, totalTds = 0, taxableMonthly = 0, taxableEarned = 0;
         var taxableComponents = new List<object>();
         var esicCoveredInPeriod = false;
@@ -1360,7 +1366,7 @@ AND NOT EXISTS (
                 : employee.SplitSiteRate is decimal rate ? new HardshipRateSplit([new(rate, 1)], false, SplitByDays: true)
                 : employee.Hardship?.ForLocation(employee.HardshipSite, payableDays, employee.HardshipWhatIf, employee.HardshipProjection);
             return CalculateStructureLines(setup.Components, structure, monthlyTarget, payrollDays, presentDays.GetValueOrDefault(), payableDays, employee.PfPolicyPeriod, overrides, trace: trace,
-                reviewedExtraDutyUnits: employee.PayableOnlyAttendance?.ReviewedExtraDutyUnits == true, reviewedProfessionalTax: employee.ReviewedProfessionalTax?.Amount, namedInputs: employee.NamedInputs,
+                reviewedExtraDutyUnits: employee.AllowPayableAbovePayrollDays || employee.PayableOnlyAttendance?.ReviewedExtraDutyUnits == true, reviewedProfessionalTax: employee.ReviewedProfessionalTax?.Amount, namedInputs: employee.NamedInputs,
                 reviewedSourceZeroCodes: employee.ReviewedProfessionalTax is { Version: 2, SourceZeroStatutoryColumns: { } zeros } ? zeros.Keys.ToHashSet(StringComparer.Ordinal) : null, locationOperands: employee.LocationOperands,
                 locationFormulaIds: employee.LocationFormulas.Keys.ToHashSet(StringComparer.Ordinal), hardship: hardship,
                 employeeCategory: employee.PayrollSkillCategory, employeeDesignation: employee.Designation, employmentType: employee.PayrollEmploymentType, excludePf: employee.PfExcluded, statutoryBonusId: setup.StatutoryBonusId, excludedStatutoryIds: excludedStatutoryIds,
@@ -1550,7 +1556,7 @@ AND NOT EXISTS (
         var esicRule = deferEsicToMonthly ? null : ResolveEsicRule(esicPolicy,
             orderedLines.Select(item => item.component!).Where(component => reviewedSourceZeroCodes?.Contains(component.Code) != true),
             excludedStatutoryIds, esicCoveredEarlier,
-            component => ComponentFormula(structure.Lines.Single(line => line.ComponentId == component.Id), component));
+            component => ComponentFormula(structure.Lines.Single(line => line.ComponentId == component.Id), component), wages?.EsicEligibilityDays);
 
         // Recompute employee and period formulas, including their dependents, even in legacy salary maps.
         var dynamicLines = new HashSet<string>(StringComparer.Ordinal);
@@ -1791,7 +1797,7 @@ AND NOT EXISTS (
             values[$"{component.Code}_EARNED"] = earned;
             rows.Add(new CalculatedPayrollComponent(effectiveComponent, monthly, pfSnapshot, dailyRate,
                 EarnedOverride: grossBasis.Precision > 2 ? earned : null,
-                EsicCovered: policyEsic && !forceZero ? esicRule!.IsCovered(values) : null));
+                EsicCovered: policyEsic && !forceZero ? esicRule!.IsCovered(values, payrollDays) : null));
             if (trace is not null) trace.Add(CreateSimulationTrace(effectiveComponent, reviewedPtLine || reviewedSourceZero ? effectiveComponent.Formula : formula, raw, monthly, earned, dailyRate, payableDays, pfSnapshot is not null, !policyEsic && overrides?.ContainsKey(component.Id) == true, traceInputs!) with
             {
                 Source = pfExcludedLine ? EmployeePfCoverage.ExclusionSource : runBonus ? "Statutory Bonus is applied from Regular Run"
@@ -2577,8 +2583,8 @@ WHERE r.ClientId = @ClientId AND r.RunType = 'Regular' AND p.IsSkipped = FALSE
         var employeeIds = payRun.Employees.Select(employee => employee.EmployeeId).Distinct().ToArray();
         var cycleRows = await connection.QueryAsync<EmployeeCycleRow>(@"
 SELECT e.Id AS EmployeeId,
-       COALESCE(g.attendance_cycle_start_day," + EmployeeEmploymentRules.AttendanceCyclePreferenceSql("e") + @",1) AS StartDay,
-       COALESCE(g.attendance_cycle_end_day," + EmployeeEmploymentRules.AttendanceCyclePreferenceSql("e", endDay: true) + @",31) AS EndDay
+       " + EmployeeEmploymentRules.AssignedCycleDaySql("e", "@PayPeriod") + @" AS StartDay,
+       " + EmployeeEmploymentRules.AssignedCycleDaySql("e", "@PayPeriod", true) + @" AS EndDay
 FROM employees e
 LEFT JOIN (
     SELECT age.employee_id, MIN(g.id) AS group_id
@@ -2734,8 +2740,8 @@ FROM employee_monthly_attendance WHERE client_id=@ClientId AND attendance_month=
         if (!applicable) return legacyDaily;
 
         var cycles = (await connection.QueryAsync<EmployeeCycleRow>(@"
- SELECT e.Id AS EmployeeId, COALESCE(g.attendance_cycle_start_day," + EmployeeEmploymentRules.AttendanceCyclePreferenceSql("e") + @",1) AS StartDay,
- COALESCE(g.attendance_cycle_end_day," + EmployeeEmploymentRules.AttendanceCyclePreferenceSql("e", endDay: true) + @",31) AS EndDay
+ SELECT e.Id AS EmployeeId, " + EmployeeEmploymentRules.AssignedCycleDaySql("e", "@PayPeriod") + @" AS StartDay,
+ " + EmployeeEmploymentRules.AssignedCycleDaySql("e", "@PayPeriod", true) + @" AS EndDay
 FROM employees e
 LEFT JOIN (SELECT membership.employee_id,MIN(g.id) AS group_id FROM attendance_group_employees membership
 JOIN attendance_groups g ON g.id=membership.attendance_group_id AND g.client_id=@ClientId AND g.is_active=TRUE GROUP BY membership.employee_id) current_group ON current_group.employee_id=e.Id
@@ -2814,9 +2820,9 @@ WHERE e.ClientId=@ClientId AND " + EmployeeEmploymentRules.EligibleInPolicyCycle
         int clientId, string payPeriod, int[] ids)
     {
         if (ids.Length == 0 || !MonthlyPayrollCalendar.TryGetDays(payPeriod, out _)) return [];
-        var cycle = EmployeeEmploymentRules.PolicyCycleDaysSql("e");
+        var cycle = EmployeeEmploymentRules.PolicyCycleDaysSql("e", "@Month");
         var rows = await db.QueryAsync<AttendanceCycleDivisorRow>($@"SELECT e.Id EmployeeId,{cycle.StartDay} StartDay,{cycle.EndDay} EndDay
-FROM employees e WHERE e.ClientId=@ClientId AND e.Id IN @Ids", new { ClientId = clientId, Ids = ids }, tx);
+FROM employees e WHERE e.ClientId=@ClientId AND e.Id IN @Ids", new { ClientId = clientId, Month = payPeriod, Ids = ids }, tx);
         return rows.Where(row => row.StartDay is >= 1 and <= 31 && row.EndDay is >= 1 and <= 31)
             .Select(row => (row.EmployeeId, Days: MonthlyPayrollCalendar.CycleDays(payPeriod, row.StartDay.GetValueOrDefault(), row.EndDay.GetValueOrDefault())))
             .Where(row => row.Days is >= 1 and <= 31).ToDictionary(row => row.EmployeeId, row => row.Days);
@@ -2825,7 +2831,7 @@ FROM employees e WHERE e.ClientId=@ClientId AND e.Id IN @Ids", new { ClientId = 
     private static async Task ApplyAttendanceCycleDivisorsAsync(MySqlConnection db, MySqlTransaction tx, int clientId,
         IReadOnlyList<PayRunAttendance> rows, string payPeriod, bool validateDayBounds = true)
     {
-        var ids = rows.Where(row => row.WorkingDays > 0 && MonthlyPayrollCalendar.UsesCalendarDivisor(row.SourceType))
+        var ids = rows.Where(row => row.WorkingDays > 0 && (MonthlyPayrollCalendar.UsesCalendarDivisor(row.SourceType) || row.SourceType == SalaryDivisorRules.OverrideSource))
             .Select(row => row.EmployeeId).Distinct().ToArray();
         var bases = await WeeklyOffAttendanceService.ReadSalaryDivisorsAsync(db, tx, clientId, payPeriod, ids);
         var overrides = rows.Where(row => row.SourceType == SalaryDivisorRules.OverrideSource).ToArray();
@@ -2836,7 +2842,8 @@ FROM employees e WHERE e.ClientId=@ClientId AND e.Id IN @Ids", new { ClientId = 
         {
             var cycleDays = cycles.GetValueOrDefault(row.EmployeeId, (int)row.WorkingDays);
             row.ActualCycleDays = cycleDays;
-            if (validateDayBounds && (row.PresentDays.GetValueOrDefault() > cycleDays || row.PayableDays > row.WorkingDays))
+            row.AllowPayableAbovePayrollDays = bases.GetValueOrDefault(row.EmployeeId)?.AllowPayableAbovePayrollDays == true;
+            if (validateDayBounds && (row.PresentDays.GetValueOrDefault() > cycleDays || row.PayableDays > row.PayableLimit))
                 AppendAttendanceError(row, "Review Present and Payable days against the saved payroll divisor and attendance cycle.");
             ValidateDatedPayable(row);
         }
@@ -2859,11 +2866,12 @@ FROM employees e WHERE e.ClientId=@ClientId AND e.Id IN @Ids", new { ClientId = 
             else if (basis.Mode != SalaryDivisorRules.Actual && row.WorkingDays != basis.Days)
                 AppendAttendanceError(row, $"The salary basis now uses {basis.Days} payroll days. Review and save the monthly attendance before calculating payroll.");
             row.ActualCycleDays = basis.CycleDays;
+            row.AllowPayableAbovePayrollDays = basis.AllowPayableAbovePayrollDays && row.SourceType == "Monthly";
             row.WorkingDays = basis.Days;
             row.EffectivePolicyDivisor = basis.Days;
             ValidateDatedPayable(row, basis);
-            if (validateDayBounds && (row.PresentDays.GetValueOrDefault() > basis.CycleDays || row.PayableDays > basis.Days))
-                AppendAttendanceError(row, $"Present cannot exceed {basis.CycleDays} cycle days and Payable cannot exceed {basis.Days} payroll days.");
+            if (validateDayBounds && (row.PresentDays.GetValueOrDefault() > basis.CycleDays || row.PayableDays > row.PayableLimit))
+                AppendAttendanceError(row, $"Present cannot exceed {basis.CycleDays} cycle days and Payable cannot exceed {row.PayableLimit} days.");
         }
     }
 
@@ -2872,7 +2880,7 @@ FROM employees e WHERE e.ClientId=@ClientId AND e.Id IN @Ids", new { ClientId = 
         if (!row.FromMonthlySnapshot || row.PolicySnapshot is not { } snapshot || row.PolicyError.Length > 0
             || basis is not null && row.SourceType == "Date-wise") return;
         var paid = basis is null ? snapshot.Days.Sum(day => day.PayableValue) : basis.FromResolvedDays(snapshot.Days);
-        if (paid != row.PayableDays)
+        if (paid != row.PayableDays && !(row.AllowPayableAbovePayrollDays && row.PayableDays > row.WorkingDays && paid == row.WorkingDays))
             AppendAttendanceError(row, "Stored monthly attendance does not match the effective weekly-off rules. Review and save the dated attendance before payroll; publishing a version does not rewrite attendance.");
     }
 
@@ -3077,6 +3085,9 @@ LIMIT 1;", new { request.ClientId, GroupIds = groupIds }, transaction) ?? string
 
     internal sealed class PayRunAttendance
     {
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool AllowPayableAbovePayrollDays { get; set; }
+        [JsonIgnore] public decimal PayableLimit => AllowPayableAbovePayrollDays ? SalaryDivisorRules.MaximumPayableUnits : WorkingDays;
         // Origin for interactive simulation, excluded from serialized historical payroll evidence.
         [System.Text.Json.Serialization.JsonIgnore]
         public bool FromMonthlySnapshot { get; set; }
@@ -3137,6 +3148,8 @@ LIMIT 1;", new { request.ClientId, GroupIds = groupIds }, transaction) ?? string
     private sealed record EmployeePaymentPayrollRow(int EmployeeId, string BankAccountNo, string IfscCode);
     private sealed class PayRunSourceEmployee : Employee
     {
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool AllowPayableAbovePayrollDays { get; set; }
         [JsonIgnore] public SalaryProfileCycle? SalaryProfiles { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public PayrollOvertime? Overtime { get; set; }
         [JsonIgnore] public string PayrollSkillCategory => FirstText(PersonalDetails.SkillCategory, JsonValue(PersonalJson, "skillCategory"));
@@ -3218,8 +3231,8 @@ LIMIT 1;", new { request.ClientId, GroupIds = groupIds }, transaction) ?? string
     private static async Task<Dictionary<int,EmployeeCycleRow>> ReadEmployeePayrollCyclesAsync(MySqlConnection connection, MySqlTransaction transaction,
         int clientId, int[] employeeIds, string payPeriod) =>
         (await connection.QueryAsync<EmployeeCycleRow>(@"
-SELECT e.Id AS EmployeeId, COALESCE(g.attendance_cycle_start_day," + EmployeeEmploymentRules.AttendanceCyclePreferenceSql("e") + @",1) AS StartDay,
-COALESCE(g.attendance_cycle_end_day," + EmployeeEmploymentRules.AttendanceCyclePreferenceSql("e", endDay: true) + @",31) AS EndDay
+SELECT e.Id AS EmployeeId, " + EmployeeEmploymentRules.AssignedCycleDaySql("e", "@PayPeriod") + @" AS StartDay,
+" + EmployeeEmploymentRules.AssignedCycleDaySql("e", "@PayPeriod", true) + @" AS EndDay
 FROM employees e
 LEFT JOIN (SELECT membership.employee_id,MIN(g.id) AS group_id FROM attendance_group_employees membership
 JOIN attendance_groups g ON g.id=membership.attendance_group_id AND g.client_id=@ClientId AND g.is_active=TRUE GROUP BY membership.employee_id) current_group ON current_group.employee_id=e.Id

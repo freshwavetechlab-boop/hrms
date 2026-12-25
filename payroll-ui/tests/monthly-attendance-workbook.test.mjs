@@ -53,6 +53,8 @@ test('pending payroll export round-trips through Monthly Inputs with the same cy
   assert.deepEqual(missing.rows[1].map(value), ['11', '0011', 'Synthetic 11', '42', 'North location', 'Delhi', 31, '', '', ''])
   context.rows[1].nativePart = true
   const [editable, review] = pendingAttendanceWorkbook(pending, rows, context, locations)
+  assert.equal(value(editable.rows[0][6]), 'Payroll Days')
+  assert.equal(review.rows[0][2], 'Payroll Days')
   assert.equal(editable.rows.length, 3)
   assert.equal(review.rows[1][0], '0012')
   assert.match(review.rows[1][3], /Location calendar/)
@@ -61,7 +63,7 @@ test('pending payroll export round-trips through Monthly Inputs with the same cy
 test('monthly export includes stable readable locations, links ordinary Payable to Present and preserves explicit paid differences', () => {
   const rows=[{...employee(11,'00017',20.5,20.5),workLocationState:'Delhi'},employee(12,'SYN-002',18,22),employee(13,'SYN-003',10,0),{...employee(14,'SYN-004',null,0),hasRecordedAttendance:false}]
   const before=JSON.stringify(rows),[sheet]=workbook(rows,'2026-10'), headers=sheet.rows[0].map(value)
-  assert.deepEqual(headers,['EmployeeId','EmployeeCode','EmployeeName','WorkLocationId','WorkLocation','State','WorkingDays','PresentDays','PayableDays','Remarks'])
+  assert.deepEqual(headers,['EmployeeId','EmployeeCode','EmployeeName','WorkLocationId','WorkLocation','State','Payroll Days','PresentDays','PayableDays','Remarks'])
   assert.equal(headers.includes('LopDays'),false); assert.equal(sheet.freezeRows,1); assert.equal(sheet.freezeColumns,3)
   assert.equal(value(sheet.rows[1][1]),'00017'); assert.equal(value(sheet.rows[1][3]),'42'); assert.equal(value(sheet.rows[1][4]),'North location')
   assert.equal(value(sheet.rows[1][5]),'Delhi'); assert.equal(value(sheet.rows[2][5]),'')
@@ -135,6 +137,21 @@ test('generated monthly XLSX → real browser parser → reviewed payload retain
       assert.equal(reviewed[0].employeeCode,'00017'); assert.equal(reviewed[0].workLocationId,42); assert.equal(reviewed[0].presentDays,20.5); assert.equal(reviewed[0].payableDays,20.5); assert.equal(reviewed[0].lopDays,10.5)
       assert.equal(reviewed[1].presentDays,18); assert.equal(reviewed[1].payableDays,22); assert.equal(reviewed[1].lopDays,9)
       assert.equal(reviewed[2].payableDays,0); assert.equal(reviewed[2].lopDays,31)
+      await t.test('Payroll pending XLSX accepts excess payable days in Monthly Inputs without a new column', async () => {
+        const month = '2026-11'
+        const pending = [{ id: 11, clientId: 7, employeeCode: '00017' }]
+        const context = { month, clientId: 7, rows: [{ employeeId: 11, workLocationId: 42, workLocationName: 'North location' }] }
+        const employees = [{ ...roster[0], month, presentDays: null, payableDays: 0, workingDays: 0,
+          attendanceCycleStartDay: 26, attendanceCycleEndDay: 25, payrollDays: 31, overtimeShiftHours: 8 }]
+        const exported = pendingAttendanceWorkbook(pending, employees, context, [{ id: 42, clientId: 7, state: 'Delhi' }])
+        assert.equal(value(exported[0].rows[1][6]), 31)
+        exported[0].rows[1][7] = 27
+        exported[0].rows[1][8] = 32
+        const [sheet] = await parse(exported)
+        const [row] = prepare([sheet.headers, ...sheet.rows], employees, month, 30)
+        assert.deepEqual([row.presentDays, row.payableDays, row.lopDays], [27,31,0])
+        assert.deepEqual(row.overtimeImport, { payableDays: 32, convertedHours: 8, hours: 8, expectedHours: 0 })
+      })
       await t.test('State is informational and does not become an employee or location master update',async()=>{
         const edited=structuredClone(sheets); edited[0].rows[1][5]='Another state'
         const [row]=await importSheets(edited)

@@ -12,7 +12,7 @@ function load(file) {
   const exports = {}
   new Function('exports', 'require', compile(file))(exports, name => {
     if (name === 'react/jsx-runtime') return jsx
-    if (name === 'react') return { createContext: value => ({ Provider: 'Provider', value }), useContext: context => context.value, useEffect() {}, useState: value => [value, () => {}] }
+    if (name === 'react') return { createContext: value => ({ Provider: 'Provider', value }), useContext: context => context.value, useEffect() {}, useState: value => [value, () => {}], useRef: current => ({ current }) }
     if (name === './layout/AppPageHeader') return { PageHeaderPortal: 'PageHeaderPortal' }
     return new Proxy({}, { get: (_, key) => String(key) })
   })
@@ -31,6 +31,87 @@ test('only Attendance Review adds a title-row navigation slot and retains one he
       assert.equal(all(tree, node => node.props.id === 'attendance-review-view-controls').length, 1)
     }
   }
+})
+
+test('the shared toolbar owns the only client target and keeps page actions separate', () => {
+  const Header = load('components/layout/AppPageHeader.tsx').default
+  const { TopbarClientScope } = load('components/layout/WorkspaceControls.tsx')
+  const targets = node => node.props.id?.endsWith('-client-controls')
+  for (const workspace of ['attendance-review', 'regular-payroll', 'dashboard', 'employees', 'recruitment', 'salary-templates', 'security', 'workflows', undefined]) {
+    const header = Header({ workspace, externalClientScope: true, title: 'Title', description: '', breadcrumbs: [], icon: null })
+    const scope = TopbarClientScope({ workspace, external: false })
+    assert.deepEqual(all([header, scope], targets).map(n => n.props.id), [(workspace || 'workspace') + '-client-controls'])
+    assert.equal(all(header, targets).length, 0)
+    assert.equal(all(scope, n => n.type === 'BankOutlined').length, 1)
+    assert.equal(all(scope, n => n.type === 'WorkspaceIcon' && n.props.icon === 'building').length, 1)
+    assert.equal(all(header, n => n.props.id === 'regular-payroll-context-controls').length, workspace === 'regular-payroll' ? 1 : 0)
+    const fixed = TopbarClientScope({ workspace, external: true, children: 'Assigned client' })
+    assert.equal(all(fixed, targets).length, 0)
+    assert.match(text(fixed), /Assigned client/)
+  }
+})
+
+test('module name and grid icon trigger separate, mutually exclusive views', () => {
+  const { ModuleLauncherButton } = load('components/layout/WorkspaceControls.tsx')
+  let mode = null
+  const buttons = () => all(ModuleLauncherButton({ mode, onOpen: value => { mode = value } }), n => n.type === 'button')
+  const [grid, list] = buttons()
+  assert.equal(text(list).trim(), 'Select module')
+  assert.equal(list.props['aria-controls'], 'hrms-module-drawer')
+  assert.equal(grid.props['aria-haspopup'], 'dialog')
+  const expanded = () => buttons().map(b => b.props['aria-expanded'])
+  assert.deepEqual(expanded(), [false, false])
+  list.props.onClick()
+  assert.deepEqual(expanded(), [false, true])
+  grid.props.onClick()
+  assert.deepEqual(expanded(), [true, false])
+})
+
+test('dashboard codes and commonly confused menu destinations have independent artwork', () => {
+  const { classicDashboardIcon, dashboardIcon, menuArtwork } = load('theme/workspaceIcons.ts')
+  const dashboards = ['overview', 'workforce', 'payroll', 'attendance', 'approvals', 'recruitment', 'excel-payslips']
+  assert.equal(new Set(dashboards.map(dashboardIcon)).size, dashboards.length)
+  assert.deepEqual(dashboards.map(classicDashboardIcon), ['dashboard', 'employees', 'payruns', 'calendar', 'role', 'job', 'payslip'])
+  for (const labels of [
+    ['Organization', 'Clients', 'Work Locations', 'Dropdown Masters', 'Attachments', 'Client Config Check',
+      'Client Billing Configuration', 'Travel & Expense Policies', 'Payroll Setup', 'Scheduled Jobs', 'Leave & Attendance'],
+    ['Adjustments', 'Pay Run', 'Regular Run', 'Off-cycle Run', 'Employee Tax Profile', 'Travel Advances', 'Pay History'],
+  ]) {
+    assert.equal(new Set(labels.map(name => menuArtwork(name, 'document'))).size, labels.length)
+  }
+})
+
+test('workspace choice survives refresh for this user and falls back to memory without storage', () => {
+  const entries = new Map()
+  const storage = {
+    getItem: key => entries.get(key),
+    setItem: (key, value) => entries.set(key, value),
+    removeItem: key => entries.delete(key),
+  }
+  function mount(user, sessionStorage = storage) {
+    const api = {}
+    let windows
+    const react = {
+      createContext: () => ({}),
+      useState: init => {
+        windows = init()
+        return [windows, value => { windows = value }]
+      },
+    }
+    new Function('exports', 'require', 'sessionStorage', compile('theme/workspaceMode.ts'))(api, () => react, sessionStorage)
+    const { selectMode } = api.useWorkspaceMode(user)
+    return { selectMode, get windows() { return windows } }
+  }
+  const initial = mount(7)
+  assert.equal(initial.windows, false)
+  initial.selectMode(true)
+  assert.equal(mount(7).windows, true)
+  assert.equal(mount(8).windows, false)
+  mount(7).selectMode(false)
+  assert.equal(mount(7).windows, false)
+  const blocked = mount(7, null)
+  blocked.selectMode(true)
+  assert.equal(blocked.windows, true)
 })
 
 test('navigation portals only Continue to payroll and keeps the unsaved confirmation outside the header slot', () => {

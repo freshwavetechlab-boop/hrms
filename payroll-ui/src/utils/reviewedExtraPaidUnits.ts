@@ -24,7 +24,10 @@ export function monthlyAttendanceHasIssue(row: EmployeeMonthlyAttendance, client
   if (row.payrollDaysIssue || !Number.isFinite(working) || !Number.isFinite(payable) || !Number.isFinite(lop)
     || working <= 0 || working > 31 || payable < 0 || lop < 0
     || present !== null && (!Number.isFinite(present) || present < 0 || present > (row.attendanceCycleDays ?? working))) return true
-  return hasReviewedExtraPaidUnits(row, clientId)
+  const directPay = row.allowPayableAbovePayrollDays && present != null
+    && (row.sourceType === 'Monthly' || row.sourceType === 'MonthlyDivisorOverride')
+    && payable <= 999.99 && Math.round(payable * 100) / 100 === payable
+  return directPay || hasReviewedExtraPaidUnits(row, clientId)
     ? Math.abs(lop - Math.max(0, working - payable)) > 0.01
     : payable > working || Math.abs(payable + lop - working) > 0.01
 }

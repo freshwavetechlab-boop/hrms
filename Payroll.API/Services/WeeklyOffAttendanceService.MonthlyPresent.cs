@@ -24,7 +24,7 @@ public static partial class WeeklyOffAttendanceService
         var cycles = rows.Where(row => context.Policies.ContainsKey(row.EmployeeId)).ToDictionary(row => row.EmployeeId, row =>
         {
             var policy = context.Policies[row.EmployeeId];
-            return MonthlyPayrollCalendar.CycleRange(monthStart, policy.StartDay, policy.EndDay);
+            return policy.Range(month);
         });
         if (cycles.Count == 0) return;
         var from = cycles.Values.Min(cycle => cycle.Start);

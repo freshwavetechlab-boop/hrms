@@ -39,10 +39,11 @@ export function parseLocationSimulationRows(value: string | undefined): Location
     return rows
   } catch { throw Error('Review the temporary location attendance rows.') }
 }
-export function prepareLocationSimulation(rows: LocationSimulationRow[] | undefined, divisor: number | null) {
+export function prepareLocationSimulation(rows: LocationSimulationRow[] | undefined, divisor: number | null, allowPayableAbovePayrollDays = false) {
   const fail = (error: string) => ({ valid: false, error, inputs: [] as SimulationLocationInput[], presentDays: null as number | null, payableDays: null as number | null })
   if (!rows?.length) return fail('Choose a work location to test this template’s location rules.')
   if (divisor == null || !Number.isInteger(divisor) || divisor < 1 || divisor > 31) return fail('Enter a whole monthly payroll divisor from 1 to 31.')
+  const payableLimit = allowPayableAbovePayrollDays ? 999.99 : divisor
   const seen = new Set<number>(), inputs: SimulationLocationInput[] = []
   for (const row of rows) {
     if (!Number.isSafeInteger(row.workLocationId) || row.workLocationId <= 0) return fail('Choose a work location for each attendance row.')
@@ -50,11 +51,11 @@ export function prepareLocationSimulation(rows: LocationSimulationRow[] | undefi
     seen.add(row.workLocationId)
     if (!row.presentDays.trim() || !row.payableDays.trim()) return fail('Enter Present and Payable days for every location. Enter 0 when intended; blank remains pending.')
     const presentDays = Number(row.presentDays), payableDays = Number(row.payableDays)
-    if ([presentDays, payableDays].some(value => !Number.isFinite(value) || value < 0 || value > divisor || Math.abs(value * 10000 - Math.round(value * 10000)) > 0.000001)) return fail('Location attendance must fit the monthly divisor, with up to four decimal places.')
+    if (presentDays > divisor || payableDays > payableLimit || [presentDays, payableDays].some(value => !Number.isFinite(value) || value < 0 || Math.abs(value * 10000 - Math.round(value * 10000)) > 0.000001)) return fail('Location attendance must fit the policy limits, with up to four decimal places.')
     inputs.push({ workLocationId: row.workLocationId, presentDays, payableDays })
   }
   const total = (field: 'presentDays' | 'payableDays') => Math.round(inputs.reduce((sum, row) => sum + row[field], 0) * 10000) / 10000
   const presentDays = total('presentDays'), payableDays = total('payableDays')
-  if (presentDays > divisor || payableDays > divisor) return fail(`Combined location days exceed the monthly divisor ${divisor}. The divisor is used once.`)
+  if (presentDays > divisor || payableDays > payableLimit) return fail(`Combined location days exceed the monthly divisor ${divisor}. The divisor is used once.`)
   return { valid: true, error: '', inputs, presentDays, payableDays }
 }

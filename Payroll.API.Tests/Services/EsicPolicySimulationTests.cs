@@ -1,5 +1,6 @@
 using Payroll.API.Models;
 using Payroll.API.Repositories;
+using Payroll.API.Services;
 using System.Reflection;
 using System.Text.Json;
 
@@ -142,11 +143,16 @@ public class EsicPolicySimulationTests
     }
 
     [Theory]
-    [InlineData(false, 79, 342)]
-    [InlineData(true, 0, 0)]
-    public void RegularRunWritesTheSameEmployeeAndEmployerEsicAsSimulation(bool excluded, int deduction, int benefit)
+    [InlineData(false, 79, 342, 20000, null)]
+    [InlineData(true, 0, 0, 20000, null)]
+    [InlineData(false, 90, 390, 23000, 26)]
+    [InlineData(false, 0, 0, 23000, null)]
+    [InlineData(true, 0, 0, 23000, 26)]
+    public void RegularRunWritesTheSameEmployeeAndEmployerEsicAsSimulation(bool excluded, int deduction, int benefit, int wages, int? days)
     {
-        var scenario = Template("2026-11");
+        var scenario = Template("2026-11", wages.ToString());
+        scenario.Wages = CategoryWages.ForPeriod(new() { ClientId = 11,
+            WageRates = [new("Daily", new(2026,11,1), 800, days)] }, 11, "Daily", scenario.PayPeriod);
         var components = scenario.Snapshot!.Components;
         var setup = JsonSerializer.Serialize(new
         {
@@ -162,6 +168,7 @@ public class EsicPolicySimulationTests
         employee.ClientId = 11;
         employee.AnnualCtc = 252000;
         employee.SalaryStructureId = "10";
+        employeeType.GetProperty("Wages")!.SetValue(employee, scenario.Wages);
         employee.PersonalJson = excluded ? """{"statutoryDeductions":{"3":false}}""" : "{}";
         var actual = (PayRunEmployee)repository.GetMethod("BuildEmployeeForPeriod", BindingFlags.Static | BindingFlags.NonPublic)!
             .Invoke(null, [1, employee, setup, "2026-11", 30, 15m, 15m, new PayrollAdjustment[0], 0m, 0m, -1m, false, "TDS", null])!;
@@ -170,8 +177,11 @@ public class EsicPolicySimulationTests
         var lines = details.RootElement.EnumerateArray().ToArray();
         Assert.Equal(deduction, lines.Single(line => line.GetProperty("Id").GetString() == "CUSTOM_ESIC").GetProperty("amount").GetDecimal());
         Assert.Equal(benefit, lines.Single(line => line.GetProperty("Id").GetString() == "CUSTOM_ESIC_ER").GetProperty("amount").GetDecimal());
-        Assert.Equal(10500 - deduction, actual.NetPay);
-        Assert.Equal(!excluded, lines.Any(line => line.GetProperty("Id").GetString() == "ESIC_COVERAGE"));
+        Assert.Equal((wages + 1000) / 2 - deduction, actual.NetPay);
+        Assert.Equal(deduction > 0, lines.Any(line => line.GetProperty("Id").GetString() == "ESIC_COVERAGE"));
+        var preview = PayRunRepository.SimulateTemplate(scenario, esicPolicy: Policy, personalJson: employee.PersonalJson);
+        Assert.Equal(actual.NetPay, preview.Net);
+        Assert.Equal(benefit, preview.Benefits);
     }
 
     [Fact]

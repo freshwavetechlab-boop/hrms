@@ -100,18 +100,21 @@ WHERE attendance_month = @Month
   AND (@ClientId = 0 OR client_id = @ClientId);", parameters)
             : 0;
 
+        var allowedExtra = sections.Attendance
+            ? await WeeklyOffAttendanceService.ValidExtraPayableIdsAsync(connection, clientId, month) : [];
         var attendanceIssues = sections.Attendance
             ? await connection.ExecuteScalarAsync<int>(@"
 SELECT COUNT(*)
 FROM employee_monthly_attendance
 WHERE attendance_month = @Month
   AND (@ClientId = 0 OR client_id = @ClientId)
+  AND employee_id NOT IN @AllowedExtra
   AND (
       working_days <= 0
       OR present_days > working_days
       OR payable_days > working_days
       OR ABS((payable_days + lop_days) - working_days) > 0.01
-  );", parameters)
+  );", new { ClientId = clientId, Month = month, AllowedExtra = allowedExtra })
             : 0;
 
         var pendingTasks = sections.Approvals
@@ -210,16 +213,8 @@ FROM employee_monthly_attendance
 WHERE attendance_month = @Month
   AND (@ClientId = 0 OR client_id = @ClientId)
 UNION ALL
-SELECT 'Issues' AS Label, COUNT(*) AS Value
-FROM employee_monthly_attendance
-WHERE attendance_month = @Month
-  AND (@ClientId = 0 OR client_id = @ClientId)
-  AND (
-      working_days <= 0
-      OR present_days > working_days
-      OR payable_days > working_days
-      OR ABS((payable_days + lop_days) - working_days) > 0.01
-  );", new { ClientId = clientId, Month = month, ActiveEmployees = activeEmployees })).ToList()
+SELECT 'Issues' AS Label, @AttendanceIssues AS Value;",
+                new { ClientId = clientId, Month = month, ActiveEmployees = activeEmployees, AttendanceIssues = attendanceIssues })).ToList()
             : [];
 
         var attendancePayability = sections.Attendance

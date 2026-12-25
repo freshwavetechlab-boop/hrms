@@ -543,7 +543,7 @@ ORDER BY a.is_current DESC,a.uploaded_at_utc DESC,a.id DESC", new { StorageServe
         string userAgent)
     {
         var row = await GetAccessRowAsync(publicId);
-        if (row is null || row.IsDeleted || row.StorageServerId != storageServerId)
+        if (row is null || row.IsDeleted || row.StorageServerId != storageServerId || row.EntityType == ChatEntity)
             return (null, null, "Attachment was not found on this storage server.");
         var server = await GetStorageServerAsync(storageServerId, true);
         if (server is null || !server.IsActive || !server.IsReadEnabled)
@@ -1830,7 +1830,7 @@ JOIN recruitment_open_positions p ON p.Id=r.PositionId WHERE r.Id=@Id", new { Id
     private async Task<bool> CanReadEntityAsync(AuthUser user, string entityType, long entityId, int clientId, long? attachmentId = null)
     {
         // Raw payroll sources require the scoped Excel payslip route, not generic recruitment attachment permissions.
-        if (entityType == ExcelOriginalEntity) return false;
+        if (entityType is ExcelOriginalEntity or ChatEntity) return false;
         if (entityType == TaxProofEntity) return CanReviewTaxProof(user, clientId) || await IsEntityOwnerAsync(user, entityType, entityId);
         if (entityType == IncomingMailEntity) return await CanReadIncomingMailAttachmentAsync(user, entityId, clientId, attachmentId);
         if (entityType == "EMPLOYEE_COMMUNICATION_DRAFT" && await MailboxDraftAccessAsync(user, entityId, false) is { } mailboxAccess)
@@ -1914,7 +1914,7 @@ WHERE Id=@EntityId AND CreatedByUserId=@UserId AND Status='Draft'", new { Entity
     private async Task<bool> CanManageEntityAsync(AuthUser user, string entityType, long entityId, int clientId)
     {
         if (entityType == TaxProofEntity) return false;
-        if (entityType == ExcelOriginalEntity) return false;
+        if (entityType is ExcelOriginalEntity or ChatEntity) return false;
         if (entityType == IncomingMailEntity) return false;
         if (!await HasEntityClientAccessAsync(user, entityType, entityId, clientId)) return false;
         if (entityType == "EMPLOYEE_COMMUNICATION_DRAFT")

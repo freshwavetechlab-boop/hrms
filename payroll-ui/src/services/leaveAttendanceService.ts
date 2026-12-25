@@ -70,7 +70,7 @@ export async function saveMonthlyAttendance(clientId: number, month: string, row
 }
 export const saveMonthlyOvertime = (clientId: number, month: string, change: { enabled: boolean } | { employeeId: number; hours: number | null; expectedHours: number | null }) =>
   putJson('/api/leave-attendance/attendance/monthly/overtime', { clientId, month, ...change },
-    null as { clientId: number; month: string; enabled: boolean; hours: Record<number, number> } | null, { loader: false, toast: false })
+    null as { clientId: number; month: string; enabled: boolean; hours: Record<number, number>; importedHours?: Record<number, number> } | null, { loader: false, toast: false })
 export const getDailyAttendance = (clientId: number, employeeId: number, month: string) => getJson<EmployeeDailyAttendance[]>(`/api/leave-attendance/attendance/daily?clientId=${clientId}&employeeId=${employeeId}&month=${month}`, [])
 export const getDailyAttendanceGrid = (clientId: number, month: string, workLocationId = 0) => getJson<EmployeeDailyAttendance[]>(`/api/leave-attendance/attendance/daily-grid?${new URLSearchParams({ clientId: String(clientId), month, ...(workLocationId ? { workLocationId: String(workLocationId) } : {}) })}`, [])
 export const getDailyAttendanceGridResult = (clientId: number, month: string, workLocationId = 0) => getJsonResult<EmployeeDailyAttendance[]>(`/api/leave-attendance/attendance/daily-grid?${new URLSearchParams({ clientId: String(clientId), month, ...(workLocationId ? { workLocationId: String(workLocationId) } : {}) })}`, [])

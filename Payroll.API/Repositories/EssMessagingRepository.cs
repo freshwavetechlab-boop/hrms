@@ -5,7 +5,7 @@ using Payroll.API.Services;
 
 namespace Payroll.API.Repositories;
 
-public sealed class EssMessagingRepository(IConfiguration configuration)
+public sealed partial class EssMessagingRepository(IConfiguration configuration)
 {
     private static readonly string eligibleEmployee = EmployeeEmploymentRules.EligibleOn("e", "@Today");
     private static readonly string reportingManager = ManagerAttendanceApproval.ManagerUserIdSql;
@@ -27,10 +27,13 @@ public sealed class EssMessagingRepository(IConfiguration configuration)
     public async Task InitializeAsync(CancellationToken ct = default)
     {
         await using var db = await ConnectAsync(ct);
-        await using var resource = typeof(EssMessagingRepository).Assembly.GetManifestResourceStream("Payroll.API.Database.EssMessaging.sql")
-            ?? throw new InvalidOperationException("ESS messaging migration resource is missing.");
-        using var reader = new StreamReader(resource);
-        await db.ExecuteAsync(Command(await reader.ReadToEndAsync(ct), ct));
+        foreach (var name in new[] { "EssMessaging", "EssSupportScreenshot", "FrevDeskChat" })
+        {
+            await using var resource = typeof(EssMessagingRepository).Assembly.GetManifestResourceStream($"Payroll.API.Database.{name}.sql")
+                ?? throw new InvalidOperationException($"Missing {name} migration.");
+            using var reader = new StreamReader(resource);
+            await db.ExecuteAsync(Command(await reader.ReadToEndAsync(ct), ct));
+        }
     }
 
     public async Task<EssDirectoryPage> DirectoryAsync(AuthUser user, int? clientId, string? search, int limit, int offset, CancellationToken ct)
@@ -77,7 +80,7 @@ public sealed class EssMessagingRepository(IConfiguration configuration)
         args.Add("Limit", limit);
         args.Add("Offset", offset);
         args.Add("Kind", kind);
-        var rows = await db.QueryAsync<ConversationSqlRow>(Command(SummarySelect + """
+        var rows = await db.QueryAsync<ConversationSqlRow>(Command(await SummarySelectAsync(db, ct) + """
             WHERE t.ClientId IN @ClientIds AND (t.OwnerUserId=@ActorId OR (t.Kind='Direct' AND t.PeerUserId=@ActorId))
                 AND t.LastMessageId IS NOT NULL AND (@Kind IS NULL OR t.Kind=@Kind)
             ORDER BY t.LastMessageAtUtc DESC,t.Id DESC LIMIT @Limit OFFSET @Offset
@@ -131,6 +134,7 @@ public sealed class EssMessagingRepository(IConfiguration configuration)
         var title = ValidateText(request.Subject, 150, "Subject");
         var body = ValidateText(request.Body, 4000, "Message");
         var createKey = MessageKey(request.ClientMessageId);
+        if (request.Screenshot is not null) ScreenshotContentType(request.Screenshot);
         if (clientId.HasValue && request.ClientId.HasValue && clientId != request.ClientId)
             throw new UnauthorizedAccessException();
         await using var db = await ConnectAsync(ct);
@@ -138,6 +142,9 @@ public sealed class EssMessagingRepository(IConfiguration configuration)
         if (access.Clients.Count == 0) return null;
         if (access.Clients.Count > 1) throw new ArgumentException("Choose a client for this support ticket.");
         var ticketClient = access.Clients[0].Id;
+        var screenshotsEnabled = await ScreenshotsEnabledAsync(db, ct);
+        if (request.Screenshot is not null && !screenshotsEnabled)
+            throw new ArgumentException("Screenshots require the support database update. Remove the image to send a text ticket.");
         await using var tx = await db.BeginTransactionAsync(ct);
         var id = await db.ExecuteScalarAsync<long>(Command("""
             INSERT INTO ess_message_threads (ClientId,Kind,OwnerUserId,OwnerEmployeeId,Title,CreateKey,CreatedAtUtc)
@@ -149,14 +156,53 @@ public sealed class EssMessagingRepository(IConfiguration configuration)
             SELECT Id,ClientId,Kind,OwnerUserId,PeerUserId,Title,TicketNumber
             FROM ess_message_threads WHERE Id=@Id FOR UPDATE
             """, ct, new { Id = id }, tx));
-        if (!string.Equals(thread.Title, title, StringComparison.Ordinal))
+        if (!string.Equals(thread.Title, title, StringComparison.Ordinal) ||
+            (screenshotsEnabled && thread.TicketNumber is not null && !await db.ExecuteScalarAsync<bool>(Command(
+                "SELECT Screenshot <=> @Screenshot FROM ess_message_threads WHERE Id=@Id", ct, new { Id = id, request.Screenshot }, tx))))
             throw new ArgumentException("This message reference was already used for a different ticket.");
         if (thread.TicketNumber is null)
-            await db.ExecuteAsync(Command("UPDATE ess_message_threads SET TicketNumber=@TicketNumber WHERE Id=@Id",
-                ct, new { Id = id, TicketNumber = SupportTicketNumber(id) }, tx));
+            await db.ExecuteAsync(Command(request.Screenshot is null
+                ? "UPDATE ess_message_threads SET TicketNumber=@TicketNumber WHERE Id=@Id"
+                : "UPDATE ess_message_threads SET TicketNumber=@TicketNumber,Screenshot=@Screenshot WHERE Id=@Id",
+                ct, new { Id = id, TicketNumber = SupportTicketNumber(id), request.Screenshot }, tx));
         await WriteMessageAsync(db, tx, thread, user, false, body, createKey, ct);
         await tx.CommitAsync(ct);
         return await ReadSummaryAsync(db, id, user.Id, false, ct);
+    }
+
+    internal static string ScreenshotContentType(ReadOnlySpan<byte> image)
+    {
+        if (image.Length > 2 * 1024 * 1024) throw new ArgumentException("Screenshot exceeds 2 MB.");
+        if (image.Length >= 45 && image.StartsWith(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 })
+            && image.Slice(12, 4).SequenceEqual("IHDR"u8) && image[^8..^4].SequenceEqual("IEND"u8)) return "image/png";
+        if (image.Length >= 20 && image is [0xff, 0xd8, 0xff, .., 0xff, 0xd9]) return "image/jpeg";
+        throw new ArgumentException("Attach a PNG or JPEG screenshot.");
+    }
+
+    public async Task<byte[]?> ScreenshotAsync(AuthUser user, int? clientId, long id, CancellationToken ct)
+    {
+        var clients = AdminClients(user, clientId);
+        await using var db = await ConnectAsync(ct);
+        if (await ReadThreadAsync(db, null, user.Id, true, clients, id, ct) is null) return null;
+        if (!await ScreenshotsEnabledAsync(db, ct)) return null;
+        return await db.ExecuteScalarAsync<byte[]?>(Command(
+            "SELECT Screenshot FROM ess_message_threads WHERE Id=@Id AND Kind='Support'", ct, new { Id = id }));
+    }
+
+    public async Task<EssSupportAlerts> SupportAlertsAsync(AuthUser user, int? clientId, CancellationToken ct)
+    {
+        var clients = AdminClients(user, clientId);
+        if (clients is { Length: 0 }) return new(0, 0);
+        await using var db = await ConnectAsync(ct);
+        // Count each unanswered ticket once, independently of inbox paging and search.
+        var row = await db.QuerySingleAsync<(long Count, long Latest)>(Command("""
+            SELECT COUNT(*), COALESCE(MAX(m.Id), 0)
+            FROM ess_message_threads t
+            JOIN ess_thread_messages m ON m.Id=t.LastMessageId AND m.ThreadId=t.Id
+            WHERE t.Kind='Support' AND t.TicketNumber IS NOT NULL AND m.IsSupportReply=FALSE
+              AND (@AllClients OR t.ClientId IN @ClientIds)
+            """, ct, new { AllClients = clients is null, ClientIds = clients ?? [0] }));
+        return new(checked((int)row.Count), row.Latest);
     }
 
     public async Task<EssSupportInbox> InboxAsync(AuthUser user, int? clientId, string? search, int limit, int offset, CancellationToken ct)
@@ -165,7 +211,7 @@ public sealed class EssMessagingRepository(IConfiguration configuration)
         await using var db = await ConnectAsync(ct);
         var scopedClients = AdminClients(user, clientId);
         if (scopedClients is { Length: 0 }) return new([], false);
-        var rows = (await db.QueryAsync<ConversationSqlRow>(Command(SummarySelect + """
+        var rows = (await db.QueryAsync<ConversationSqlRow>(Command(await SummarySelectAsync(db, ct) + """
             WHERE t.Kind='Support' AND t.TicketNumber IS NOT NULL
               AND (@AllClients OR t.ClientId IN @ClientIds)
               AND (@Search='' OR LOCATE(@Search, CONCAT_WS(' ',t.TicketNumber,t.Title,owner.DisplayName,e.EmployeeCode))>0)
@@ -175,15 +221,40 @@ public sealed class EssMessagingRepository(IConfiguration configuration)
         return new(rows.Take(limit).Select(row => row.ToSummary()).ToList(), rows.Count > limit);
     }
 
+    internal async Task<SupportCallTicket?> CallTicketAsync(AuthUser user, int? clientId, bool adminSide, long id, CancellationToken ct)
+    {
+        await using var db = await ConnectAsync(ct);
+        var clients = await ThreadClientsAsync(db, user, clientId, adminSide, ct);
+        var thread = await ReadThreadAsync(db, null, user.Id, adminSide, clients, id, ct);
+        return thread is { Kind: "Support", TicketNumber: not null }
+            ? new SupportCallTicket(thread.Id, thread.TicketNumber, thread.OwnerUserId) : null;
+    }
+
     public async Task<EssChatPage?> MessagesAsync(AuthUser user, int? clientId, bool adminSide, long id, long? before, int limit, CancellationToken ct)
     {
         await using var db = await ConnectAsync(ct);
         var clients = await ThreadClientsAsync(db, user, clientId, adminSide, ct);
-        if (await ReadThreadAsync(db, null, user.Id, adminSide, clients, id, ct) is null) return null;
-        var rows = (await db.QueryAsync<MessageSqlRow>(Command(MessageSelect + """
+        var thread = await ReadThreadAsync(db, null, user.Id, adminSide, clients, id, ct);
+        if (thread is null) return null;
+        var query = thread.Kind == "Support" && await ChatFeaturesAsync(db, ct) ? MessageWithDetails : MessageSelect;
+        var rows = (await db.QueryAsync<MessageSqlRow>(Command(query + """
             WHERE m.ThreadId=@Id AND (@Before IS NULL OR m.Id<@Before) ORDER BY m.Id DESC LIMIT @Limit
             """, ct, new { Id = id, Before = before, Limit = limit + 1 }))).ToList();
-        return new(rows.Take(limit).Reverse().Select(row => row.ToMessage(user.Id, adminSide)).ToList(), rows.Count > limit);
+        var page = rows.Take(limit).Reverse().ToArray();
+        var files = page.Where(m => m.ChatAttachmentId.HasValue).ToArray();
+        if (files.Length > 0)
+        {
+            var metadata = await db.QueryAsync<(long Id, long MessageId, string Name, long Bytes)>(Command("""
+                SELECT id,entity_id,original_file_name,file_size_bytes FROM entity_attachments
+                WHERE id IN @Ids AND entity_type=@Entity AND is_deleted=FALSE
+                """, ct, new { Ids = files.Select(m => m.ChatAttachmentId!.Value).ToArray(), Entity = AttachmentRepository.ChatEntity }));
+            foreach (var item in metadata)
+            {
+                var message = files.FirstOrDefault(m => m.Id == item.MessageId && m.ChatAttachmentId == item.Id);
+                if (message is not null) (message.FileName, message.FileBytes) = (item.Name, item.Bytes);
+            }
+        }
+        return new(page.Select(row => row.ToMessage(user.Id, adminSide)).ToList(), rows.Count > limit);
     }
 
     public async Task<EssChatMessage?> ReplyAsync(AuthUser user, int? clientId, bool adminSide, long id, SendEssChatMessage request, CancellationToken ct)
@@ -330,12 +401,24 @@ public sealed class EssMessagingRepository(IConfiguration configuration)
             """ + (tx is null ? "" : " FOR UPDATE"), ct,
             new { Id = id, ActorId = actorId, AdminSide = adminSide, AllClients = clients is null, ClientIds = clients is { Length: > 0 } ? clients : [0] }, tx));
 
-    private static async Task<EssChatConversation> ReadSummaryAsync(MySqlConnection db, long id, int actorId, bool adminSide, CancellationToken ct) =>
-        (await db.QuerySingleAsync<ConversationSqlRow>(Command(SummarySelect + "WHERE t.Id=@Id",
+    private async Task<EssChatConversation> ReadSummaryAsync(MySqlConnection db, long id, int actorId, bool adminSide, CancellationToken ct) =>
+        (await db.QuerySingleAsync<ConversationSqlRow>(Command(await SummarySelectAsync(db, ct) + "WHERE t.Id=@Id",
             ct, new { Id = id, ActorId = actorId, AdminSide = adminSide }))).ToSummary();
 
-    private const string SummarySelect = """
-        SELECT t.Id,t.Kind,t.TicketNumber,t.ClientId,
+    // Keep text conversations available during rollout. Only cache a successful migration check.
+    private volatile bool screenshotsReady;
+    private async Task<bool> ScreenshotsEnabledAsync(MySqlConnection db, CancellationToken ct)
+    {
+        if (!screenshotsReady && await db.ExecuteScalarAsync<bool>(Command("""
+            SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE()
+                AND table_name='ess_message_threads' AND column_name='Screenshot')
+            """, ct))) screenshotsReady = true;
+        return screenshotsReady;
+    }
+
+    private async Task<string> SummarySelectAsync(MySqlConnection db, CancellationToken ct) =>
+        (await ScreenshotsEnabledAsync(db, ct) ? "SELECT (t.Screenshot IS NOT NULL) AS HasScreenshot, " : "SELECT FALSE AS HasScreenshot, ") + """
+            t.Id,t.Kind,t.TicketNumber,t.ClientId,
             CASE WHEN t.Kind='Support' THEN t.Title ELSE COALESCE(NULLIF(other.DisplayName,''),'Colleague') END AS Title,
             COALESCE(LEFT(m.Body,350),'') AS LastMessage,t.LastMessageAtUtc AS LastMessageAt,
             COALESCE(IF(@AdminSide,m.IsSupportReply,m.SenderUserId=@ActorId AND NOT m.IsSupportReply),FALSE) AS LastMessageFromSelf,
@@ -350,6 +433,12 @@ public sealed class EssMessagingRepository(IConfiguration configuration)
         """;
     private const string MessageSelect = """
         SELECT m.Id,m.Body,m.SenderUserId,m.SenderName,m.IsSupportReply,m.CreatedAtUtc AS CreatedAt
+        FROM ess_thread_messages m
+
+        """;
+    private const string MessageWithDetails = """
+        SELECT m.Id,m.Body,m.SenderUserId,m.SenderName,m.IsSupportReply,m.CreatedAtUtc AS CreatedAt,
+               m.CallState,m.CallSeconds,m.ChatAttachmentId
         FROM ess_thread_messages m
 
         """;
@@ -419,12 +508,18 @@ public sealed class EssMessagingRepository(IConfiguration configuration)
         public string? EmployeeName { get; set; }
         public string? EmployeeCode { get; set; }
         public int ClientId { get; set; }
+        public bool HasScreenshot { get; set; }
         internal EssChatConversation ToSummary() => new(Id, Kind, TicketNumber, Title, LastMessage,
             LastMessageAt is { } date ? DateTime.SpecifyKind(date, DateTimeKind.Utc) : null,
-            LastMessageFromSelf, EmployeeName, EmployeeCode, ClientId);
+            LastMessageFromSelf, EmployeeName, EmployeeCode, ClientId, HasScreenshot);
     }
     private sealed class MessageSqlRow
     {
+        public string? CallState { get; set; }
+        public int? CallSeconds { get; set; }
+        public string? FileName { get; set; }
+        public long? FileBytes { get; set; }
+        public long? ChatAttachmentId { get; set; }
         public long Id { get; set; }
         public int SenderUserId { get; set; }
         public string SenderName { get; set; } = "";
@@ -433,6 +528,6 @@ public sealed class EssMessagingRepository(IConfiguration configuration)
         public DateTime CreatedAt { get; set; }
         internal EssChatMessage ToMessage(int actorId, bool adminSide) => new(Id, Body, SenderName,
             adminSide ? IsSupportReply : SenderUserId == actorId && !IsSupportReply,
-            DateTime.SpecifyKind(CreatedAt, DateTimeKind.Utc));
+            DateTime.SpecifyKind(CreatedAt, DateTimeKind.Utc), CallState, CallSeconds, FileName, FileBytes);
     }
 }

@@ -1,15 +1,22 @@
 import { clientChoice, clientSelectProps, ClientOptionLabel } from './components/ClientOption'
 import ClientMetadataProvider from './components/ClientMetadataProvider'
-import { Fragment, useEffect, useRef, useState, type MouseEvent } from 'react'
+import { Fragment, useEffect, useRef, useState, type CSSProperties, type MouseEvent } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
-import { AppstoreOutlined, BankOutlined, BellOutlined, DownOutlined, LogoutOutlined, MenuFoldOutlined, MenuUnfoldOutlined, UserOutlined } from '@ant-design/icons'
+import { DownOutlined, LogoutOutlined, MenuFoldOutlined, MenuUnfoldOutlined, UserOutlined } from '@ant-design/icons'
 import { AgenticModeButton, AgenticModeProvider } from './components/agentic/AgenticModeProvider'
 import { PayrollAgenticProvider } from './components/agentic/PayrollAgenticProvider'
-import { Badge, Button, Dropdown, Menu, Select, Tooltip, message } from 'antd'
+import { Button, Dropdown, Menu, Select, message } from 'antd'
 import type { MenuProps } from 'antd'
 import AppIcon from './components/AppIcon'
 import type { IconName } from './components/AppIcon'
 import AppPageHeader from './components/layout/AppPageHeader'
+import ModuleArtwork from './components/layout/ModuleArtwork'
+import SupportTicketsButton from './components/SupportTicketsButton'
+import { canUseGlobalMailbox } from './utils/mailboxAccess'
+import { WorkspaceIcon, WorkspaceTheme } from './theme/WorkspaceTheme'
+import { useWorkspaceMode } from './theme/workspaceMode'
+import { classicDashboardIcon, dashboardIcon, menuArtwork } from './theme/workspaceIcons'
+import { ModuleCardContent, ModuleGridDialog, ModuleLauncherButton, TopbarClientScope, type ModulePicker } from './components/layout/WorkspaceControls'
 import { AccountProfilePhoto } from './components/EmployeeProfilePhoto'
 import AttachmentSettings from './components/AttachmentSettings'
 import ClientConfigCheck from './components/ClientConfigCheck'
@@ -20,10 +27,11 @@ import SecurityPanel from './components/SecurityPanel'
 import DeleteOperations from './components/DeleteOperations'
 import NotificationSettings from './components/NotificationSettings'
 import AiIntegrationSettings from './components/AiIntegrationSettings'
+import LiveKitSettings from './components/LiveKitSettings'
 import AttendanceApiIntegrator from './components/AttendanceApiIntegrator'
 import { recruitmentDashboardAccess } from './utils/recruitmentDashboardAccess'
 import { billingSettingsPages, billingSettingsPath, navigationIsVisible, navigationVisibleRoutes } from './utils/navigationVisibility'
-import { appSettingsMenus, leaveAttendanceMenus, org0, reportingMenus, securityMenus, settingsMenus, workflowMenus } from './data/payrollDefaults'
+import { appSettingsMenus, integrationMenus as integrationTabs, leaveAttendanceMenus, org0, reportingMenus, securityMenus, settingsMenus, workflowMenus } from './data/payrollDefaults'
 import DashboardPage, { type DashboardView } from './pages/DashboardPage'
 import ExcelPayslipDashboard from './pages/ExcelPayslipDashboard'
 import EmployeePage, { type EmployeePageView } from './pages/EmployeePage'
@@ -71,7 +79,7 @@ type PayrollTab = 'Regular Run' | 'Off-cycle Run' | 'Adjustments' | 'Employee Ta
 type EmployeeTab = 'Employee Master' | 'Employee Communication' | 'Org Structure'
 type SettingsSection = 'General' | 'LeaveAttendance'
 const allPayrollSetupMenus: SettingsTab[] = ['Tax Engine', 'Statutory Setup', 'Salary Components', 'Salary Templates', 'Payslip Templates']
-const integrationMenus: SettingsTab[] = ['Notifications', 'AI Integration', 'Attendance API Integrator']
+const integrationMenus: SettingsTab[] = [...integrationTabs]
 const compactSidebarQuery = '(max-width: 640px)'
 const productLogo = '/assets/FrevoOneLogo.png'
 const productMark = '/favicon.svg'
@@ -250,7 +258,7 @@ const menuIcon = (label: string): IconName => {
   if (value.includes('setting')) return 'settings'
   return 'document'
 }
-const menuLabel = (label: string, icon: IconName | null = menuIcon(label)) => <span className="menu-label" data-initial={menuInitial(label)}>{icon && <AppIcon name={icon} />}<span>{label}</span></span>
+const menuLabel = (label: string, icon: IconName | null = menuIcon(label)) => <span className="menu-label" data-initial={menuInitial(label)}><WorkspaceIcon icon={menuArtwork(label, icon ?? menuIcon(label))}>{icon && <AppIcon name={icon} />}</WorkspaceIcon><span>{label}</span></span>
 const menuContent = (label: string, detail?: string, icon: IconName | null = menuIcon(label)) => <>{menuLabel(label, icon)}{detail && <small>{detail}</small>}</>
 const payrollSetupIcons: Partial<Record<SettingsTab, IconName>> = {
   'Tax Engine': 'tax',
@@ -282,6 +290,7 @@ const generalSettingsIcons: Partial<Record<SettingsTab, IconName>> = {
   Notifications: 'notification',
   'AI Integration': 'api',
   'Attendance API Integrator': 'api',
+  LiveKit: 'server',
   'Scheduled Jobs': 'history',
 }
 const employeeMenuIcons: Record<EmployeeTab, IconName> = {
@@ -324,6 +333,7 @@ function saveMenuPreference(key: string, value: string) {
 export default function SettingsApp() {
   const session = useAuthSession()
   const currentUser = session?.user
+  const { windows, selectMode } = useWorkspaceMode(currentUser?.id)
   const grantedPermissions = new Set(currentUser?.permissions ?? [])
   const permissions = currentUser?.permissions ?? []
   const permissionsKey = permissions.join(',')
@@ -467,7 +477,18 @@ export default function SettingsApp() {
   const [tab, setActiveTab] = useState<SettingsTab>(savedTab && settingsMenus.includes(savedTab) && (savedTab !== 'Statutory Setup' || canManageStatutory) ? savedTab : 'Organization')
   const [navOpen, setNavOpen] = useState(() => typeof window === 'undefined' || !window.matchMedia(compactSidebarQuery).matches)
   const [mobileShell, setMobileShell] = useState(() => typeof window !== 'undefined' && window.matchMedia(compactSidebarQuery).matches)
-  const [appDrawerOpen, setAppDrawerOpen] = useState(false), [showMyTasks, setShowMyTasks] = useState(false)
+  const [modulePicker, setModulePicker] = useState<ModulePicker | null>(null)
+  const appDrawerOpen = modulePicker === 'drawer'
+  // Escape can arrive while the page is turning, before focus reaches the dialog.
+  useEffect(() => {
+    if (!modulePicker) return
+    const close = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.defaultPrevented) setModulePicker(null)
+    }
+    document.addEventListener('keydown', close)
+    return () => document.removeEventListener('keydown', close)
+  }, [modulePicker])
+  const [showMyTasks, setShowMyTasks] = useState(false)
   const [collapsedFlyout, setCollapsedFlyout] = useState<string | null>(null)
   const [payrollSetupOpen, setPayrollSetupOpen] = useState(() => allPayrollSetupMenus.includes(savedTab ?? 'Organization'))
   const [integrationsOpen, setIntegrationsOpen] = useState(() => securityAppsTab !== null)
@@ -513,7 +534,10 @@ export default function SettingsApp() {
   dashboardAccess.sort((left, right) => left.sortOrder - right.sortOrder)
   const activeDashboard = dashboardAccess.find(item => item.code === (mainModule === 'TalentAcquisition' ? talentDashboardAccess.code : isExcelDashboard ? excelDashboardAccess.code : dashboardView)) ?? dashboardAccess[0] ?? { code: 'profile', name: 'My Profile', route: '/profile', description: '', sortOrder: 0 }
   const dashboardMenu: MenuProps = {
-    items: dashboardAccess.map(item => ({ key: item.code, label: <div className="dashboard-switch-item"><strong>{item.name}</strong><small>{item.description}</small></div> })),
+    items: dashboardAccess.map(item => ({ key: item.code, label: <div className="dashboard-switch-item">
+      <WorkspaceIcon icon={dashboardIcon(item.code)}><AppIcon name={classicDashboardIcon(item.code)} /></WorkspaceIcon>
+      <strong>{item.name}</strong><small>{item.description}</small>
+    </div> })),
     selectedKeys: [activeDashboard.code],
     onClick: ({ key }) => {
       const item = dashboardAccess.find(option => option.code === key)
@@ -868,9 +892,10 @@ export default function SettingsApp() {
     action()
   }
 
-  const openTasks = () => { setShowMyTasks(true); navigate('/tasks') }
   const setTab = (nextTab: SettingsTab) => { setShowMyTasks(false); setSettingsSection('General'); saveMenuPreference('payroll.tab', nextTab); setActiveTab(nextTab); navigate(`/settings/${slug(nextTab)}`) }
-  const setModule = (nextModule: ModuleCode) => { setShowMyTasks(false); setMainModule(nextModule); navigate(hiddenNavigationKey ? firstVisibleDestination(nextModule) || '/profile' : nextModule === 'Security' && !canManageSecurity ? '/security/apps/notifications' : modulePaths[nextModule]) }
+  const moduleDestination = (code: ModuleCode) => hiddenNavigationKey ? firstVisibleDestination(code) || '/profile'
+    : code === 'Security' && !canManageSecurity ? '/security/apps/notifications' : modulePaths[code]
+  const setModule = (nextModule: ModuleCode) => { setShowMyTasks(false); setMainModule(nextModule); navigate(moduleDestination(nextModule)) }
   const setPayrollModuleTab = (nextTab: PayrollTab) => { saveMenuPreference('payroll.payrollTab', nextTab); setPayrollTab(nextTab); setShowMyTasks(false); setMainModule('Payroll'); navigate(nextTab === 'Adjustments' ? '/payroll/adjustments' : nextTab === 'Off-cycle Run' ? '/payroll/off-cycle' : nextTab === 'Employee Tax Profile' ? '/payroll/tax-profile' : nextTab === 'Travel Advances' ? '/payroll/travel-advances' : '/payroll/regular') }
   const setEmployeeModuleTab = (nextTab: EmployeeTab) => { setEmployeeTab(nextTab); setShowMyTasks(false); setMainModule('Employees'); navigate(nextTab === 'Org Structure' ? '/employees/org-structure' : nextTab === 'Employee Communication' ? '/employees/communications' : '/employees/master') }
   const setRecruitmentModuleView = (nextView: RecruitmentPageView, query = '') => {
@@ -887,10 +912,8 @@ export default function SettingsApp() {
   const setLeaveAttendanceSettingsTab = (nextTab: LeaveAttendanceMenu) => { setShowMyTasks(false); setSettingsSection('LeaveAttendance'); saveMenuPreference('payroll.leaveAttendanceTab', nextTab); setLeaveAttendanceTab(nextTab); setMainModule('Settings'); navigate(`/settings/leave-attendance/${slug(nextTab)}`) }
   const setWorkflowModuleTab = (nextTab: WorkflowMenu) => { saveMenuPreference('payroll.workflowTab', nextTab); setWorkflowTab(nextTab); setShowMyTasks(false); setMainModule('Workflows'); navigate(`/workflows/${slug(nextTab)}`) }
   const renderContextMenu = () => {
-    const tasks = menuLink('/tasks', 'My Tasks', showMyTasks, openTasks, 'Approvals')
     if (mainModule === 'Dashboard') return <>
       {menuLink('/dashboard', 'Dashboard', !showMyTasks, () => setModule('Dashboard'), 'Overview')}
-      {tasks}
     </>
     if (mainModule === 'Settings') {
       const settingsGroup = (label: string, key: string, icon: IconName, open: boolean, active: boolean, toggle: () => void, children: React.ReactNode) => {
@@ -915,7 +938,6 @@ export default function SettingsApp() {
         () => { setPayrollSetupOpen(false); setIntegrationsOpen(false); setLeaveAttendanceOpen(open => !navOpen || !open) },
         leaveAttendanceMenus.map(item => <Fragment key={item}>{menuLink(`/settings/leave-attendance/${slug(item)}`, item, settingsSection === 'LeaveAttendance' && leaveAttendanceTab === item, () => setLeaveAttendanceSettingsTab(item), undefined, leaveAttendanceIcons[item])}</Fragment>))
       if (clientScopedAdmin) return <>
-        {tasks}
         {billingGroup}
         {menuLink('/settings/client-config-check', 'Client Config Check', settingsSection === 'General' && tab === 'Client Config Check', () => setTab('Client Config Check'), 'Readiness', 'shield')}
         {menuLink('/settings/salary-templates', 'Salary Templates', settingsSection === 'General' && tab === 'Salary Templates', () => setTab('Salary Templates'), 'Client-wise', 'template')}
@@ -926,7 +948,6 @@ export default function SettingsApp() {
       const generalSettings = settingsMenus.filter(item => !allPayrollSetupMenus.includes(item) && !integrationMenus.includes(item))
       const payrollSetupActive = payrollSetupMenus.includes(tab)
       return <>
-        {tasks}
         {generalSettings.map(item => <Fragment key={item}>{item === 'Client Billing Configuration' ? billingGroup : menuLink(`/settings/${slug(item)}`, item, settingsSection === 'General' && tab === item, () => setTab(item), undefined, generalSettingsIcons[item])}</Fragment>)}
         {settingsGroup('Payroll Setup', 'settings-payroll', 'payruns', payrollSetupOpen, settingsSection === 'General' && payrollSetupActive,
           () => { setLeaveAttendanceOpen(false); setIntegrationsOpen(false); setPayrollSetupOpen(open => !navOpen || !open) },
@@ -935,17 +956,15 @@ export default function SettingsApp() {
       </>
     }
     if (mainModule === 'Payroll') return <>
-      {tasks}
       {menuLink('/payroll/adjustments', 'Adjustments', !isPayHistory && payrollTab === 'Adjustments', () => setPayrollModuleTab('Adjustments'), 'Variable pay')}
       {navigationVisible('group:payroll:pay-run') && ['/payroll/regular', '/payroll/off-cycle'].some(navigationVisible) && <div className={`settings-nav-group expanded ${collapsedFlyout === 'payroll-run' ? 'flyout-open' : ''}`}><button {...navAttrs('Pay Run')} className={!isPayHistory && ['Regular Run', 'Off-cycle Run'].includes(payrollTab) ? 'active' : ''} type="button" onClick={() => toggleNavGroup('payroll-run', () => undefined)}>{menuLabel('Pay Run', null)}</button><div className="settings-nav-submenu">{menuLink('/payroll/regular', 'Regular Run', !isPayHistory && payrollTab === 'Regular Run', () => setPayrollModuleTab('Regular Run'), undefined, 'run')}{menuLink('/payroll/off-cycle', 'Off-cycle Run', !isPayHistory && payrollTab === 'Off-cycle Run', () => setPayrollModuleTab('Off-cycle Run'), undefined, 'offcycle')}</div></div>}
       {hasAnyPermission('employees.view', 'employees.manage') && menuLink('/payroll/tax-profile', 'Employee Tax Profile', !isPayHistory && payrollTab === 'Employee Tax Profile', () => setPayrollModuleTab('Employee Tax Profile'), 'TDS profile')}
       {menuLink('/payroll/travel-advances', 'Travel Advances', !isPayHistory && payrollTab === 'Travel Advances', () => setPayrollModuleTab('Travel Advances'), 'Pay & settle')}
       {menuLink('/pay-runs/history', 'Pay History', isPayHistory, setPayHistory)}
     </>
-    if (mainModule === 'LeaveAttendance') return <>{tasks}{menuLink('/attendance', 'Attendance Review', true, () => setModule('LeaveAttendance'), 'Pre-payroll')}</>
-    if (mainModule === 'Employees') return <>{tasks}{menuLink('/employees/master', 'Employee Master', employeeTab === 'Employee Master', () => setEmployeeModuleTab('Employee Master'), 'Core HR', employeeMenuIcons['Employee Master'])}{canViewEmployeeCommunication && menuLink('/employees/communications', 'Employee Communication', employeeTab === 'Employee Communication', () => setEmployeeModuleTab('Employee Communication'), 'Engage', employeeMenuIcons['Employee Communication'])}{menuLink('/employees/org-structure', 'Org Structure', employeeTab === 'Org Structure', () => setEmployeeModuleTab('Org Structure'), 'Hierarchy', employeeMenuIcons['Org Structure'])}</>
+    if (mainModule === 'LeaveAttendance') return <>{menuLink('/attendance', 'Attendance Review', true, () => setModule('LeaveAttendance'), 'Pre-payroll')}</>
+    if (mainModule === 'Employees') return <>{menuLink('/employees/master', 'Employee Master', employeeTab === 'Employee Master', () => setEmployeeModuleTab('Employee Master'), 'Core HR', employeeMenuIcons['Employee Master'])}{canViewEmployeeCommunication && menuLink('/employees/communications', 'Employee Communication', employeeTab === 'Employee Communication', () => setEmployeeModuleTab('Employee Communication'), 'Engage', employeeMenuIcons['Employee Communication'])}{menuLink('/employees/org-structure', 'Org Structure', employeeTab === 'Org Structure', () => setEmployeeModuleTab('Org Structure'), 'Hierarchy', employeeMenuIcons['Org Structure'])}</>
     if (mainModule === 'TalentAcquisition') return <>
-      {tasks}
       <Menu
         className="recruitment-nav-menu"
         mode="inline"
@@ -963,7 +982,6 @@ export default function SettingsApp() {
       const integrationsExpanded = navOpen ? integrationsOpen : collapsedFlyout === 'security-apps'
       const appSettingsExpanded = navOpen ? securityAppSettingsOpen : collapsedFlyout === 'security-app-settings'
       return <>
-        {tasks}
         {canManageSecurity && securityMenus.filter(item => (item !== 'Audit' || grantedPermissions.has('audit.view')) && (item !== 'Delete Operations' || isSuperAdmin)).map(item => <Fragment key={item}>{menuLink(`/security/${slug(item)}`, item, !securityAppsTab && !securityAppSettingsTab && securityTab === item, () => setSecurityModuleTab(item), undefined, securityMenuIcons[item])}</Fragment>)}
         {canManageApps && navigationVisible('group:security:integrations') && integrationMenus.some(item => navigationVisible(`/security/apps/${slug(item)}`)) && <div className={`settings-nav-group flyout-align-end ${integrationsExpanded ? 'expanded' : ''} ${collapsedFlyout === 'security-apps' ? 'flyout-open' : ''}`}>
           <button {...navAttrs('Integrations')} className={securityAppsTab ? 'active' : ''} type="button" aria-expanded={integrationsExpanded} onClick={() => toggleNavGroup('security-apps', () => setIntegrationsOpen(open => navOpen ? !open : true))}>{menuLabel('Integrations', 'api')}<DownOutlined aria-hidden="true" className="nav-group-chevron" /></button>
@@ -975,7 +993,7 @@ export default function SettingsApp() {
         </div>}
       </>
     }
-    if (mainModule === 'Reports') return <>{tasks}{reportingMenus.map(item => {
+    if (mainModule === 'Reports') return <>{reportingMenus.map(item => {
       const reports = permittedReportItems(item)
       if (!reports.length) return null
       const key = `reports-${slug(item)}`
@@ -988,7 +1006,7 @@ export default function SettingsApp() {
         {expanded && <div className="report-nav-submenu">{reports.map(report => <Fragment key={report.name}>{menuLink(`/reports/${slug(item)}?report=${slug(report.name)}`, report.name, active && reportingReport.name === report.name, () => { setReportDisclosure(undefined); setShowMyTasks(false) }, undefined, null)}</Fragment>)}</div>}
       </div>
     })}</>
-    if (mainModule === 'Workflows') return workflowMenus.filter(item => hasAnyPermission('workflow.manage') || item === 'API Catalog').map(item => <Fragment key={item}>{menuLink(`/workflows/${slug(item)}`, item, workflowTab === item, () => setWorkflowModuleTab(item), undefined, workflowMenuIcons[item])}</Fragment>)
+    if (mainModule === 'Workflows') return workflowMenus.filter(item => item !== 'My Tasks' && (hasAnyPermission('workflow.manage') || item === 'API Catalog')).map(item => <Fragment key={item}>{menuLink(`/workflows/${slug(item)}`, item, workflowTab === item, () => setWorkflowModuleTab(item), undefined, workflowMenuIcons[item])}</Fragment>)
     return menuLink('/employees/master', 'Employee Master', true, () => setModule('Employees'), 'Core HR')
   }
   const renderPage = () => {
@@ -997,7 +1015,13 @@ export default function SettingsApp() {
     if (showMyTasks) return <WorkflowTasks />
     if (!canUseModule(mainModule)) return <DashboardPage view={dashboardView} />
     if (mainModule === 'Dashboard') return isExcelDashboard ? <ExcelPayslipDashboard /> : <DashboardPage view={dashboardView} />
-    if (mainModule === 'Security' && securityAppsTab) return canManageApps ? securityAppsTab === 'AI Integration' ? <AiIntegrationSettings /> : securityAppsTab === 'Attendance API Integrator' ? <AttendanceApiIntegrator /> : <NotificationSettings /> : <DashboardPage view={dashboardView} />
+    if (mainModule === 'Security' && securityAppsTab) {
+      if (!canManageApps) return <DashboardPage view={dashboardView} />
+      if (securityAppsTab === 'LiveKit') return <LiveKitSettings />
+      if (securityAppsTab === 'AI Integration') return <AiIntegrationSettings />
+      if (securityAppsTab === 'Attendance API Integrator') return <AttendanceApiIntegrator />
+      return <NotificationSettings />
+    }
     if (mainModule === 'Security' && !canManageSecurity) return <DashboardPage view={dashboardView} />
     if (mainModule === 'Security' && !securityAppSettingsTab && securityTab === 'Delete Operations')
       return isSuperAdmin ? <DeleteOperations /> : <SecurityPanel initialTab="Users" />
@@ -1016,33 +1040,76 @@ export default function SettingsApp() {
     return settingsSection === 'LeaveAttendance'
       ? <LeaveAttendancePage activeMenu={leaveAttendanceTab} onSelectMenu={setLeaveAttendanceSettingsTab} />
       : tab === 'Client Config Check'
-        ? <ClientConfigCheck />
+        ? <ClientConfigCheck fixedClientId={clientScopedAdmin ? currentUser?.clientId ?? undefined : undefined} />
         : <SettingsPage tab={clientScopedAdmin && !['Client Config Check', 'Salary Templates', 'Payslip Templates', 'Work Locations'].includes(tab) ? 'Salary Templates' : tab} onMessage={() => undefined} />
   }
 
+  const pageWorkspace = showMyTasks || isProfile ? undefined
+    : mainModule === 'Security' && securityAppsTab === 'Attendance API Integrator' ? 'attendance-adapters'
+    : mainModule === 'Security' && securityAppsTab === 'LiveKit' ? 'livekit'
+    : mainModule === 'Security' && !securityAppsTab && !securityAppSettingsTab ? 'security'
+    : mainModule === 'Workflows' && (workflowTab === 'Workflow Setup' || workflowTab === 'API Catalog' || workflowTab === 'Department Head Assignments') ? 'workflows'
+    : billingSettingsRoute && billingChild === billingSettingsPages[1] ? 'billing-template'
+    : mainModule === 'Settings' && settingsSection === 'LeaveAttendance' ? 'attendance-settings'
+    : mainModule === 'Settings' && settingsSection === 'General' && tab === 'Statutory Setup' ? 'statutory-settings'
+    : mainModule === 'Settings' && settingsSection === 'General' && tab === 'Work Locations' ? 'work-locations'
+    : mainModule === 'Settings' && settingsSection === 'General' && tab === 'Clients' ? 'clients'
+    : mainModule === 'Settings' && settingsSection === 'General' && tab === 'Salary Templates' ? 'salary-templates'
+    : mainModule === 'Settings' && settingsSection === 'General' && tab === 'Payslip Templates' ? 'payslip-settings'
+    : mainModule === 'Dashboard' ? 'dashboard'
+    : mainModule === 'LeaveAttendance' ? 'attendance-review'
+    : mainModule === 'Payroll' && isPayHistory ? 'pay-history'
+    : mainModule === 'Payroll' && !isPayHistory && payrollTab === 'Regular Run' ? 'regular-payroll'
+    : mainModule === 'Employees' && (employeeTab === 'Employee Master' || employeeTab === 'Org Structure') ? 'employees'
+    : mainModule === 'Reports' && reportingReport.code === 'payslip-register' ? 'payslips'
+    : mainModule === 'Reports' && reportingReport.code === 'excel-payslips' ? 'excel-payslips'
+    : mainModule === 'Reports' && reportingReport.code === 'client-billing-final-report' ? 'client-billing-final'
+    : mainModule === 'TalentAcquisition' ? 'recruitment' : undefined
   const clientScopeControl = selectedClientAccess
     ? mainModule === 'TalentAcquisition' && recruitmentView === 'Offers & Pre-Onboarding'
       ? <RecruitmentOfferClientSelect aria-label="Assigned client" allowClear={false} style={{ width: 280, maxWidth: '100%' }} value={session?.activeClientId || undefined} placeholder="Select assigned client" loading={assignedClientLoading} disabled={!assignedClientOptions.length} options={assignedClientOptions.map(clientChoice)} onChange={value => { if (value && !session?.selectClient(value)) void message.info('Wait for the current save or upload to finish before switching clients.') }} />
       : <Select aria-label="Assigned client" style={{ width: 280, maxWidth: '100%' }} value={session?.activeClientId || undefined} placeholder="Select assigned client" loading={assignedClientLoading} disabled={!assignedClientOptions.length} {...clientSelectProps(assignedClientOptions.map(clientChoice))} onChange={value => { if (!session?.selectClient(value)) void message.info('Wait for the current save or upload to finish before switching clients.') }} />
     : clientScopedAdmin && scopedClient ? <span className="scoped-client-chip" data-testid="scoped-client-chip"><ClientOptionLabel choice={clientChoice(scopedClient)} selected /></span> : undefined
-  const shellClassName = ['hrms-shell', navOpen ? '' : 'rail-collapsed', appDrawerOpen ? 'drawer-open' : '', mobileShell && navOpen ? 'mobile-nav-open' : ''].filter(Boolean).join(' ')
+  const moduleChoices = (mode: ModulePicker, query = '') => visibleModules.filter(module => module.label.toLowerCase().includes(query)).map((module, index) => {
+    const active = mainModule === module.code
+    const icon = <ModuleArtwork icon={module.icon} />
+    const contents = mode === 'grid'
+      ? <ModuleCardContent active={active} label={module.label} icon={icon} />
+      : <>{icon}<strong>{module.label}</strong><small>{module.description}</small></>
+    const props = {
+      className: active ? 'active' : undefined,
+      'data-module': module.code,
+      title: mode === 'grid' ? module.description : undefined,
+      style: mode === 'grid' ? { '--tile-index': index } as CSSProperties : undefined,
+    }
+    if (module.disabled) return <button {...props} type="button" disabled key={module.code}>{contents}</button>
+    return <Link {...props} key={module.code} to={moduleDestination(module.code)} aria-current={active ? 'page' : undefined}
+      onClick={event => {
+        if (menuClickIsNewTabIntent(event)) return
+        selectMode(mode === 'grid')
+        setShowMyTasks(false)
+        setMainModule(module.code)
+        setModulePicker(null)
+      }}>{contents}</Link>
+  })
+  const shellClassName = ['hrms-shell', windows ? 'windows-workspace' : '', navOpen ? '' : 'rail-collapsed', appDrawerOpen ? 'drawer-open' : '', mobileShell && navOpen ? 'mobile-nav-open' : ''].filter(Boolean).join(' ')
 
   if (routeModule === 'TalentAcquisition' && recruitmentQuery.get('q') === '1' && quickRecruitmentSections.some(section => section.path === routeLocation.pathname)) {
     return <ClientMetadataProvider><RecruitmentPage view={recruitmentView} quickSections={quickRecruitmentSections} canViewQuickTasks={canUseDestination('/tasks')} /></ClientMetadataProvider>
   }
 
-  return <AgenticModeProvider><PayrollAgenticProvider enabled={!showMyTasks && !isProfile && ['Settings', 'Employees', 'LeaveAttendance', 'Payroll'].includes(mainModule)}><ClientMetadataProvider><div className={shellClassName}>
+  return <WorkspaceTheme windows={windows}><AgenticModeProvider><PayrollAgenticProvider enabled={!showMyTasks && !isProfile && ['Settings', 'Employees', 'LeaveAttendance', 'Payroll'].includes(mainModule)}><ClientMetadataProvider><div className={shellClassName}>
     <MailAutomationProvider enabled={!selectedClientAccess && Boolean(currentUser?.permissions.includes('settings.manage'))} />
     {mobileShell && navOpen && <button className="hrms-sidebar-scrim" type="button" aria-label="Close sidebar" onClick={() => setNavOpen(false)} />}
-    <aside className="hrms-sidebar" ref={sidebarRef}>
+    <aside className="hrms-sidebar" ref={sidebarRef} inert={appDrawerOpen}>
       <div className="hrms-sidebar-head">
         <a className="hrms-brand" aria-label="Frevo One HR"><img className="product-brand-logo" src={productLogo} alt="Frevo One HR" /><img className="product-brand-mark" src={productMark} alt="Frevo One HR" /></a>
         <Button className="hrms-sidebar-toggle" type="text" title={navOpen ? 'Collapse sidebar' : 'Expand sidebar'} aria-label={navOpen ? 'Collapse sidebar' : 'Expand sidebar'} aria-expanded={navOpen} icon={navOpen ? <MenuFoldOutlined /> : <MenuUnfoldOutlined />} onClick={() => setNavOpen(open => !open)} />
       </div>
-      <div className="hrms-sidebar-context"><i><AppIcon name={activeModule.icon} /></i><div><span>Module</span><strong>{activeModule.label}</strong></div></div>
+      <div className="hrms-sidebar-context"><i><WorkspaceIcon icon={activeModule.icon}><AppIcon name={activeModule.icon} /></WorkspaceIcon></i><div><span>Module</span><strong>{activeModule.label}</strong></div></div>
       <nav aria-label={`${activeModule.label} navigation`}><div className="submenu context-menu">{renderContextMenu()}</div></nav>
     </aside>
-    <main className="hrms-main">
+    <main className="hrms-main" inert={appDrawerOpen}>
       <div className="hrms-topbar">
         <div className="hrms-topbar-left">
           <Button className="hrms-mobile-nav-trigger" type="text" aria-label="Open navigation" icon={<MenuUnfoldOutlined />} onClick={() => setNavOpen(true)} />
@@ -1053,38 +1120,51 @@ export default function SettingsApp() {
           <AgenticModeButton />
           {dashboardAccess.length > 1 && <Dropdown menu={dashboardMenu} trigger={['click']} placement="bottomRight">
             <button className="dashboard-switcher" type="button" aria-label="Switch dashboard" title={activeDashboard.name}>
-              <AppIcon name="dashboard" />
+              <WorkspaceIcon icon={dashboardIcon(activeDashboard.code)}><AppIcon name={classicDashboardIcon(activeDashboard.code)} /></WorkspaceIcon>
               <span>{activeDashboard.name}</span>
               <DownOutlined />
             </button>
           </Dropdown>}
+          <div className="hrms-work-links">
+          {canUseDestination('/tasks') && <Link className="hrms-tasks-link" to="/tasks"
+            aria-current={showMyTasks || (mainModule === 'Workflows' && workflowTab === 'My Tasks') ? 'page' : undefined}
+            onClick={event => {
+              if (menuClickIsNewTabIntent(event)) return
+              navigateFromMenu(() => setShowMyTasks(true))
+            }}>
+            <WorkspaceIcon icon="tasks"><AppIcon name="tasks" /></WorkspaceIcon><span>My Tasks</span>
+          </Link>}
+          {currentUser && canUseDestination('/security/apps/notifications') && canUseGlobalMailbox(currentUser) && <SupportTicketsButton key={currentUser.id} userId={currentUser.id} />}
           </div>
+          </div>
+          <TopbarClientScope workspace={pageWorkspace} external={clientScopedAdmin}>{clientScopeControl}</TopbarClientScope>
           <div className="hrms-topbar-utilities" role="group" aria-label="Notifications and account">
           {isSuperAdmin && <FrevoPilot />}
           <ActionNotifications />
           <PayrollInactivityNotifications />
-          <Tooltip title="Open app modules"><Button className="topbar-icon-btn" type="default" icon={<AppstoreOutlined />} aria-label="Open app modules" onClick={() => setAppDrawerOpen(true)} /></Tooltip>
-          {currentUser && <AccountProfilePhoto user={currentUser} size={42} renderAvatar={avatar =>
+          <ModuleLauncherButton mode={modulePicker} onOpen={setModulePicker} />
+          {currentUser && <AccountProfilePhoto user={currentUser} size={42} renderAvatar={(avatar, hasImage) =>
             <Dropdown menu={accountMenu} trigger={['click']} placement="bottomRight">
-              <button className="account-trigger" type="button" aria-label="Open account menu" aria-haspopup="menu">{avatar}</button>
+              <button className="account-trigger" type="button" aria-label="Open account menu" aria-haspopup="menu">
+                {windows && !hasImage ? <ModuleArtwork icon="avatar" /> : avatar}
+              </button>
             </Dropdown>} />}
           </div>
         </div>
-<AppPageHeader workspace={!showMyTasks && !isProfile ? mainModule === 'Security' && securityAppsTab === 'Attendance API Integrator' ? 'attendance-adapters' : mainModule === 'Security' && !securityAppsTab && !securityAppSettingsTab ? 'security' : mainModule === 'Workflows' && (workflowTab === 'Workflow Setup' || workflowTab === 'API Catalog' || workflowTab === 'Department Head Assignments') ? 'workflows' : billingSettingsRoute && billingChild === billingSettingsPages[1] ? 'billing-template' : mainModule === 'Settings' && settingsSection === 'LeaveAttendance' ? 'attendance-settings' : mainModule === 'Settings' && settingsSection === 'General' && tab === 'Statutory Setup' ? 'statutory-settings' : mainModule === 'Settings' && settingsSection === 'General' && tab === 'Work Locations' ? 'work-locations' : mainModule === 'Settings' && settingsSection === 'General' && tab === 'Clients' ? 'clients' : mainModule === 'Settings' && settingsSection === 'General' && tab === 'Salary Templates' ? 'salary-templates' : mainModule === 'Settings' && settingsSection === 'General' && tab === 'Payslip Templates' ? 'payslip-settings' : mainModule === 'Dashboard' ? 'dashboard' : mainModule === 'LeaveAttendance' ? 'attendance-review' : mainModule === 'Payroll' && isPayHistory ? 'pay-history' : mainModule === 'Payroll' && !isPayHistory && payrollTab === 'Regular Run' ? 'regular-payroll' : mainModule === 'Employees' && (employeeTab === 'Employee Master' || employeeTab === 'Org Structure') ? 'employees' : mainModule === 'Reports' && reportingReport.code === 'payslip-register' ? 'payslips' : mainModule === 'Reports' && reportingReport.code === 'excel-payslips' ? 'excel-payslips' : mainModule === 'Reports' && reportingReport.code === 'client-billing-final-report' ? 'client-billing-final' : undefined : undefined} recruitment={mainModule === 'TalentAcquisition' && !showMyTasks && !isProfile} title={pageTitle} description={pageDescription} icon={<AppIcon name={pageIconName} />} breadcrumbs={breadcrumbItems} actions={clientScopeControl} externalClientScope={selectedClientAccess} />
+        <AppPageHeader workspace={pageWorkspace} externalClientScope title={pageTitle} description={pageDescription}
+          icon={<WorkspaceIcon icon={mainModule === 'Dashboard' && !showMyTasks && !isProfile ? dashboardIcon(activeDashboard.code) : menuArtwork(pageTitle, pageIconName)}><AppIcon name={pageIconName} /></WorkspaceIcon>} breadcrumbs={breadcrumbItems} />
       </div>
       <div className="hrms-content">
         <div className="hrms-page-body">{renderPage()}</div>
       </div>
       <div id="workspace-page-footer" className="hrms-page-footer" />
     </main>
-    {appDrawerOpen && <div className="drawer-scrim" onClick={() => setAppDrawerOpen(false)} />}
-    <aside className="module-drawer" aria-hidden={!appDrawerOpen}>
-      <header><div><span className="eyebrow purple">App Launcher</span><h3>Choose module</h3></div><button type="button" aria-label="Close app modules" onClick={() => setAppDrawerOpen(false)}><AppIcon name="close" /></button></header>
-      {visibleModules.map(module => module.disabled ? <button className={mainModule === module.code ? 'active' : ''} type="button" disabled key={module.code}><AppIcon name={module.icon} /><strong>{module.label}</strong><small>{module.description}</small></button> : <Link className={mainModule === module.code ? 'active' : ''} to={hiddenNavigationKey ? firstVisibleDestination(module.code as ModuleCode) || '/profile' : modulePaths[module.code as ModuleCode]} onClick={event => {
-        if (menuClickIsNewTabIntent(event)) return
-        setModule(module.code as ModuleCode)
-        setAppDrawerOpen(false)
-      }} key={module.code}><AppIcon name={module.icon} /><strong>{module.label}</strong><small>{module.description}</small></Link>)}
+    <div className="drawer-scrim" aria-hidden onClick={() => setModulePicker(null)} />
+    <aside id="hrms-module-drawer" className="module-drawer" aria-label="Choose module" aria-hidden={!appDrawerOpen} inert={!appDrawerOpen}>
+      <header><div><span className="eyebrow purple">App Launcher</span><h3>Choose module</h3></div><button type="button" aria-label="Close app modules" onClick={() => setModulePicker(null)}><AppIcon name="close" /></button></header>
+      {moduleChoices('drawer')}
     </aside>
-  </div></ClientMetadataProvider></PayrollAgenticProvider></AgenticModeProvider>
+    <ModuleGridDialog open={modulePicker === 'grid'} onClose={() => setModulePicker(null)}
+      renderChoices={query => moduleChoices('grid', query)} />
+  </div></ClientMetadataProvider></PayrollAgenticProvider></AgenticModeProvider></WorkspaceTheme>
 }

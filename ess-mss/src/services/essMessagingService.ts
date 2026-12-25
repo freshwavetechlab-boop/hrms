@@ -1,4 +1,5 @@
 import { essFetch } from './essApi'
+import { chatForm, type MessageDetails } from '../shared/ChatTools'
 
 export type EssPerson = {
   id: number
@@ -19,13 +20,14 @@ export type EssConversation = {
   id: number
   kind: EssChatKind
   ticketNumber: string | null
+  hasScreenshot?: boolean
   title: string
   lastMessage: string | null
   lastMessageAt: string | null
   lastMessageFromSelf: boolean
 }
 
-export type EssChatMessage = {
+export type EssChatMessage = MessageDetails & {
   id: number
   body: string
   senderName: string
@@ -45,7 +47,8 @@ async function request<T>(path: string, signal?: AbortSignal, body?: object): Pr
   const response = await essFetch(path, {
     cache: 'no-store',
     signal,
-    ...(body && { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+    ...(body instanceof FormData ? { method: 'POST', body }
+      : body && { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
   })
   const data = await response.json().catch(() => null)
   if (!response.ok || data === null) {
@@ -72,13 +75,16 @@ export const essMessaging = {
   },
   openDirect: (recipient: EssChatRecipient, signal?: AbortSignal) =>
     request<EssConversation>(`${chatPath}/direct`, signal, recipient),
-  createTicket: (subject: string, body: string, clientMessageId: string, clientId?: number, signal?: AbortSignal) =>
-    request<EssConversation>(`${chatPath}/support`, signal, { subject, body, clientMessageId, clientId }),
+  createTicket: (subject: string, body: string, clientMessageId: string, clientId?: number, signal?: AbortSignal, screenshot?: string) =>
+    request<EssConversation>(`${chatPath}/support`, signal, { subject, body, clientMessageId, clientId, screenshot }),
   messages: (id: number, signal?: AbortSignal, before?: number) => {
     const parameters = new URLSearchParams({ limit: '50' })
     if (before !== undefined) parameters.set('before', String(before))
     return request<{ messages: EssChatMessage[]; hasMore: boolean }>(`${messagesPath(id)}?${parameters}`, signal)
   },
-  send: (id: number, body: string, clientMessageId: string, signal?: AbortSignal) =>
-    request<EssChatMessage>(messagesPath(id), signal, { body, clientMessageId }),
+  download: (id: number, message: number) =>
+    essFetch(`${chatPath}/support/${id}/attachments/${message}`, { cache: 'no-store' }),
+  send: (id: number, body: string, clientMessageId: string, signal?: AbortSignal, file?: File) =>
+    file ? request<EssChatMessage>(`${chatPath}/support/${id}/attachments`, signal, chatForm(file, body, clientMessageId))
+      : request<EssChatMessage>(messagesPath(id), signal, { body, clientMessageId }),
 }

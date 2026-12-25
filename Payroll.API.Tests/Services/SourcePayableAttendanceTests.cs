@@ -27,6 +27,20 @@ public sealed class SourcePayableAttendanceTests
         Assert.Equal(44,SourcePayableAttendance.Read(SourcePayableAttendance.Encode(e with {PayableDays=44}),11,7,"2026-09",divisor,44).PayableDays);
         var known=new PayRunRepository.PayRunAttendance {EmployeeId=7,WorkingDays=divisor,PresentDays=divisor,PayableDays=units,SourceType="Monthly"};
         Assert.Equal(divisor,PayRunRepository.NativePayableUnits(known,divisor));
+        known.AllowPayableAbovePayrollDays = true;
+        Assert.Equal(units, PayRunRepository.NativePayableUnits(known, divisor));
+        Assert.Equal(divisor - 1, PayRunRepository.NativePayableUnits(known, divisor - 1));
+    }
+
+    [Fact]
+    public void DirectPayableSnapshotIsBoundToTheExactEmployeeMonthAndUnits()
+    {
+        var details = JsonSerializer.Serialize(new[] { new { Id = "ATTENDANCE_INPUT", sourceType = "MonthlyPolicy",
+            employeeId = 7, clientId = 11, payPeriod = "2026-11", payrollDays = 31, payableDays = 33, actualPresentDays = 27 } });
+        Assert.True(PayRunRepository.HasReviewedExtraDutySnapshot(details, 11, 7, "2026-11", 31, 33));
+        Assert.False(PayRunRepository.HasReviewedExtraDutySnapshot(details, 11, 8, "2026-11", 31, 33));
+        Assert.False(PayRunRepository.HasReviewedExtraDutySnapshot(details, 11, 7, "2026-12", 31, 33));
+        Assert.False(PayRunRepository.HasReviewedExtraDutySnapshot(details, 11, 7, "2026-11", 31, 32));
     }
 
     [Theory]

@@ -144,6 +144,7 @@ VALUES(@ClientId,@EmployeeId,@ShiftId,@EffectiveFrom,@EffectiveTo,@WeekDays,@Rea
         var cycles = (await db.QueryAsync<(int EmployeeId, int StartDay, int EndDay)>(@"SELECT a.employee_id,g.attendance_cycle_start_day,g.attendance_cycle_end_day
 FROM attendance_group_employees a JOIN attendance_groups g ON g.id=a.attendance_group_id
 WHERE g.client_id=@ClientId AND g.is_active=TRUE AND a.employee_id IN @Ids", new { request.ClientId, Ids = ids }, tx)).ToList();
+        var profiles = (await AttendanceIntegrationRepository.ReadAsync(db, tx, request.ClientId)).EmployeeCycles;
         var affected = new HashSet<(int EmployeeId, string Month)>();
         foreach (var id in ids)
         {
@@ -152,7 +153,7 @@ WHERE g.client_id=@ClientId AND g.is_active=TRUE AND a.employee_id IN @Ids", new
             for (var day = request.EffectiveFrom.Date; day <= request.EffectiveTo.Date; day = day.AddDays(1))
                 if (request.Applies(day))
                     foreach (var cycle in employeeCycles)
-                        affected.Add((id, WeeklyOffAttendanceService.CycleFor(day, cycle.StartDay, cycle.EndDay).Month));
+                        affected.Add((id, MonthlyPayrollCalendar.CycleForDate(day, cycle.StartDay, cycle.EndDay, profiles.GetValueOrDefault(id)).Month));
         }
         var months = affected.Select(a => a.Month).Distinct().ToArray();
         var processed = await db.QueryAsync<(int EmployeeId, string Month)>(@"SELECT e.EmployeeId,r.PayPeriod FROM payruns r JOIN payrunemployees e ON e.PayRunId=r.Id

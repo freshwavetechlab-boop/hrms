@@ -1,4 +1,5 @@
 import { Alert, Button, Empty, Spin } from 'antd'
+import { WorkspaceIcon } from '../theme/WorkspaceTheme'
 import { useEffect, useState, type ReactNode } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { readPreference, useSessionPreference } from '../hooks/useRecruitmentPreferences'
@@ -47,6 +48,6 @@ export default function WorkflowClientScope({ children, emptyText, emptyContent,
     </PageHeaderPortal>}
     {!fixedClient && loading ? <Spin aria-label="Loading clients" />
       : error ? <Alert type="error" showIcon message={error} action={<Button onClick={() => setRetry(n => n + 1)}>Retry</Button>} />
-      : !clientId ? (emptyContent ?? <Empty description={emptyText} />) : children(clientId)}
+      : !clientId ? (emptyContent ?? <Empty className="workflow-client-empty" image={<WorkspaceIcon icon="workflow">{Empty.PRESENTED_IMAGE_DEFAULT}</WorkspaceIcon>} description={emptyText} />) : children(clientId)}
   </>
 }

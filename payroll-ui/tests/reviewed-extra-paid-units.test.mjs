@@ -6,6 +6,14 @@ import ts from 'typescript'
 const exports = {}
 new Function('exports', ts.transpileModule(readFileSync(new URL('../src/utils/reviewedExtraPaidUnits.ts', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText)(exports)
 const { hasReviewedExtraPaidUnits: reviewed, monthlyAttendanceHasIssue: hasIssue } = exports
+test('payroll readiness accepts direct monthly pay above the divisor only with policy permission and zero LOP', () => {
+  const item = { sourceType: 'Monthly', workingDays: 31, presentDays: 27, payableDays: 33, lopDays: 0, allowPayableAbovePayrollDays: true }
+  assert.equal(hasIssue(item), false)
+  assert.equal(hasIssue({ ...item, sourceType: 'MonthlyDivisorOverride' }), false)
+  for (const invalid of [{ allowPayableAbovePayrollDays: false }, { presentDays: null }, { presentDays: 33 }, { lopDays: 1 }, { sourceType: 'ExcelPayableOnly' }]) {
+    assert.equal(hasIssue({ ...item, ...invalid }), true)
+  }
+})
 function row() {
   const record = { employeeId: 71, month: '2026-10', workingDays: 26, presentDays: null, payableDays: 40, lopDays: 0, sourceType: 'ExcelPayableOnly', remarks: '' }
   record.remarks = JSON.stringify({ version: 2, clientId: 9, employeeId: 71, payPeriod: record.month, payrollDays: 26, payableDays: 40, actualPresentDays: null, presentMeaning: 'NotMapped', payableMeaning: 'AlreadyPayable', mode: 'SourceSeed', reviewedExtraDutyUnits: true, batchId: 'a'.repeat(32), importId: 'b'.repeat(32), sourceHash: 'c'.repeat(64), rowId: 'source-row-7' })

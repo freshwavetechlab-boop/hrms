@@ -38,6 +38,7 @@ function mount(service, initialUser = {}) {
   const dependencies = {
     react: hooks, 'react/jsx-runtime': jsx, antd,
     '@ant-design/icons': { BellOutlined: control('bell'), ReloadOutlined: control('reload') },
+    '../theme/WorkspaceTheme': { WorkspaceIcon: control('WorkspaceIcon') },
     'react-router-dom': { useNavigate: () => route => routes.push(route) },
     './AuthGate': { useAuthSession: () => session },
     '../services/apiClient': { getJsonResult: async () => ok([]) },

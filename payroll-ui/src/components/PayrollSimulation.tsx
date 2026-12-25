@@ -113,7 +113,7 @@ function TemplatePayrollSimulation({ template, components, clients, fixedClientI
   const numeric = (key: string) => attendanceEdits[key]?.trim() ? Number(attendanceEdits[key]) : null
   const payable = numeric('PAYABLE_DAYS'), present = numeric('PRESENT_DAYS') ?? payable, annual = numeric('ANNUAL_CTC'), monthlyCtc = numeric('MONTHLY_CTC')
   const overrides = Object.fromEntries(Object.entries(edits).filter(([key, value]) => key.startsWith('COMPONENT:') && value.trim() !== '' && !locationContext.locationComponentIds.includes(key.slice(10))).map(([key, value]) => [key.slice(10), Number(value)]))
-  const locationPrepared = prepareLocationSimulation(locationRows, days)
+  const locationPrepared = prepareLocationSimulation(locationRows, days, divisorPolicy?.allowPayableAbovePayrollDays)
   const effectivePresent = managed ? locationPrepared.presentDays : present, effectivePayable = managed ? locationPrepared.payableDays : payable
   const pfSplit = simulationPfPayableSplit(previousResult?.pfPreviewSplit, effectivePayable, edits[pfBeforeChangeInput])
   const invalidPfSplit = pfSplit?.valid === false
@@ -125,7 +125,7 @@ function TemplatePayrollSimulation({ template, components, clients, fixedClientI
   const valid = !!clientId && calendarDays !== null && days !== null && effectivePayable !== null && Number.isInteger(days) && days >= 1 && days <= 31
     && [effectivePresent, effectivePayable, annual, monthlyCtc, ...Object.values(overrides)].every(value => value === null || Number.isFinite(value) && value >= 0)
     && (annual === null || annual <= 1000000000)
-    && validationDays !== null && effectivePresent !== null && effectivePresent <= (divisorPolicy && !enteredDivisor && !managed ? 31 : validationDays) && effectivePayable <= (sourceScenario?.reviewedExtraDutyUnits ? 999.99 : validationDays)
+    && validationDays !== null && effectivePresent !== null && effectivePresent <= (divisorPolicy && !enteredDivisor && !managed ? 31 : validationDays) && effectivePayable <= (sourceScenario?.reviewedExtraDutyUnits || divisorPolicy?.allowPayableAbovePayrollDays ? 999.99 : validationDays)
     && (!!sourceScenario && !usesHardship || !locationContext.loading && !locationContext.error)
     && (!hardshipPostingRequired || !!workLocationId)
     && (!managed || locationPrepared.valid && !locationContext.loading && !locationContext.error)
@@ -193,7 +193,7 @@ function TemplatePayrollSimulation({ template, components, clients, fixedClientI
       </>}
       <div className="simulation-field"><span>Template</span><b>{template.name}</b></div>
     </div>
-    {managed && <LocationSimulationControls locations={locationContext.locations} rows={locationRows || []} onChange={setLocationRows} payrollDays={days} loading={locationContext.loading} error={locationContext.error} onRetry={locationContext.reload} defaultPresentDays={present} defaultPayableDays={payable} />}
+    {managed && <LocationSimulationControls allowPayableAbovePayrollDays={divisorPolicy?.allowPayableAbovePayrollDays} locations={locationContext.locations} rows={locationRows || []} onChange={setLocationRows} payrollDays={days} loading={locationContext.loading} error={locationContext.error} onRetry={locationContext.reload} defaultPresentDays={present} defaultPayableDays={payable} />}
     {(!sourceScenario || usesHardship) && !managed && locationContext.error && <Alert type="warning" showIcon message={locationContext.error} action={<Button onClick={locationContext.reload}>Retry location rules</Button>} />}
     <p className="salary-worksheet-context-note">Edit monthly amounts, daily rates or attendance in the highlighted cells. The preview uses the template formulas and the PF policy effective for the selected month.</p>
     {!sourceScenario && <p className="salary-worksheet-context-note">Payable days follow Present days until you edit Payable days separately.</p>}

@@ -36,13 +36,14 @@ export function HardshipPostingSelect({ locations, value, onChange }: { location
   return <label className="simulation-field">Posting site<Select aria-label="Hardship posting site" showSearch optionFilterProp="label" placeholder="Choose posting site" value={value} onChange={onChange} options={locations.map(site => ({ value: site.id, label: site.name }))} /></label>
 }
 
-export default function LocationSimulationControls({ locations, rows, onChange, payrollDays, loading, error, onRetry, employeeLabel, defaultPresentDays, defaultPayableDays }: {
+export default function LocationSimulationControls({ locations, rows, onChange, payrollDays, loading, error, onRetry, employeeLabel, defaultPresentDays, defaultPayableDays, allowPayableAbovePayrollDays }: {
+  allowPayableAbovePayrollDays?: boolean
   locations: WorkLocation[]; rows: LocationSimulationRow[]; onChange: (rows: LocationSimulationRow[]) => void; payrollDays: number | null;
   monthlyReferenceId?: number; onReferenceChange?: (id?: number) => void; loading?: boolean; error?: string; onRetry?: () => void; employeeLabel?: string;
   defaultPresentDays?: number | null; defaultPayableDays?: number | null;
 }) {
   const shown = rows.length ? rows : [{ workLocationId: 0, presentDays: defaultPresentDays == null ? '' : String(defaultPresentDays), payableDays: defaultPayableDays == null ? '' : String(defaultPayableDays) }]
-  const prepared = prepareLocationSimulation(shown, payrollDays)
+  const prepared = prepareLocationSimulation(shown, payrollDays, allowPayableAbovePayrollDays)
   const change = (index: number, patch: Partial<LocationSimulationRow>) => onChange(shown.map((row, rowIndex) => rowIndex === index ? { ...row, ...patch } : row))
   const selected = new Set(shown.map(row => row.workLocationId))
   return <section className="location-simulation-controls" aria-label="Temporary simulation location attendance">

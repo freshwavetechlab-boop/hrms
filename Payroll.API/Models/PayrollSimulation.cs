@@ -36,6 +36,7 @@ public sealed class PayrollSimulationRequest
     public decimal? AnnualCtc { get; set; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool ReviewedExtraDutyUnits { get; set; }
+    internal bool AllowPayableAbovePayrollDays { get; set; }
     public Dictionary<string, decimal> AmountOverrides { get; set; } = [];
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public NamedFormulaInputContext? NamedInputs { get; set; }
@@ -117,6 +118,7 @@ public sealed class PayrollSimulationResult
     public PayrollAttendanceInputEvidence? AttendanceEvidence { get; set; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public int? AttendanceCycleDays { get; set; }
+    public bool AllowPayableAbovePayrollDays { get; set; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public PayrollSimulationPfSplit? PfPreviewSplit { get; set; }
     public string TemplateId { get; set; } = "";

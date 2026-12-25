@@ -24,7 +24,7 @@ type Props = {
   onError: (message: string) => void
   onUploaded?: (file: File) => void
   size?: number
-  renderAvatar?: (avatar: ReactNode) => ReactNode
+  renderAvatar?: (avatar: ReactNode, hasImage: boolean) => ReactNode
 }
 
 export function EmployeeProfilePhoto({ personName, hasPhoto, canUpload, loadPhoto, savePhoto, replacePhoto, updatedPhoto, onError, onUploaded, size = 28, renderAvatar }: Props) {
@@ -93,7 +93,7 @@ export function EmployeeProfilePhoto({ personName, hasPhoto, canUpload, loadPhot
   const compact = size < 48
   const editSize = compact ? 22 : 28
   return <span ref={anchor} style={{ display: 'inline-flex', position: 'relative', width: size, height: size, flexShrink: 0 }}>
-    {renderAvatar ? renderAvatar(avatar) : avatar}
+    {renderAvatar ? renderAvatar(avatar, Boolean(imageUrl)) : avatar}
     {writePhoto && <>
       <Button type="default" shape="circle" size="small" htmlType="button" aria-label={uploadLabel}
         title={`${uploadLabel} (JPG or PNG, up to 2 MB)`}

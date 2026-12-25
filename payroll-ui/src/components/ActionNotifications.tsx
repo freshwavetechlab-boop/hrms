@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Alert, Badge, Button, Empty, List, Popover, Progress, Space, Spin, Tag, Typography } from 'antd'
 import { BellOutlined, ReloadOutlined } from '@ant-design/icons'
+import { WorkspaceIcon } from '../theme/WorkspaceTheme'
 import { getJsonResult } from '../services/apiClient'
 import { useAuthSession } from './AuthGate'
 import type { RecruitmentInterview } from '../types/payroll'
@@ -286,7 +287,7 @@ export default function ActionNotifications() {
         {visibleEmailReminders.items.length < visibleEmailReminders.total && <Button data-testid="load-more-email-reminders" type="link" loading={loadingMoreEmails} disabled={loading || loadingMoreEmails} onClick={() => void loadMoreEmailReminders()}>Load more email reminders</Button>}
       </div>}
     </div>
-  }><Badge count={notificationCount} overflowCount={99}><Button className="topbar-icon-btn" icon={<BellOutlined />} aria-label="Notifications" /></Badge></Popover>
+  }><Badge count={notificationCount} overflowCount={99}><Button className="topbar-icon-btn" icon={<WorkspaceIcon icon="bell"><BellOutlined /></WorkspaceIcon>} aria-label="Notifications" /></Badge></Popover>
     {canSeeIncoming && incomingSelection?.scope === incomingScope && <IncomingMailNotificationViewer key={`${incomingScope}:${incomingSelection.notice.id}`} scopeKey={`mail-notification:${session?.user.id}:${incomingSelection.notice.clientId || 0}:${incomingSelection.notice.contextType || 'Company'}:${incomingSelection.notice.contextId || 0}`} notice={incomingSelection.notice} onClose={() => setIncomingSelection(null)} />}
   </>
 }

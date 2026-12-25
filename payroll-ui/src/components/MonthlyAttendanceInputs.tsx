@@ -61,6 +61,9 @@ export default function MonthlyAttendanceInputs(p: Props) {
   const [fillDays, setFillDays] = useState(''), [fillReview, setFillReview] = useState<FillReview | null>(null)
   const selectedDraft = fillReview ? draft?.filter(row => fillReview.selectedIds.has(row.employeeId)) : draft
   const selectedCount = selectedDraft?.length ?? 0
+  const overtimeRows = selectedDraft?.filter(row => row.overtimeImport) ?? []
+  const extraPayableRows = selectedDraft?.filter(row => row.payableDays > row.workingDays) ?? []
+  const reducesOvertime = overtimeRows.some(({ overtimeImport: ot }) => ot && ot.expectedHours > ot.hours)
   const allReviewedSelected = !!draft?.length && selectedCount === draft.length
   const [matches, setMatches] = useState<{ source: EmployeeMonthlyAttendance[]; ids: number[] } | null>(null)
   const [loading, setLoading] = useState(false), [saving, setSaving] = useState(false), [error, setError] = useState('')
@@ -77,6 +80,7 @@ export default function MonthlyAttendanceInputs(p: Props) {
   const [splitEmployee, setSplitEmployee] = useState<{ row: EmployeeMonthlyAttendance; payrollDays: number; scope: string; generation: number } | null>(null)
   const overtimeEnabledRef = useRef(false)
   const overtimeHours = useRef<Record<number, number>>({})
+  const importedHours = useRef<Record<number, number>>({})
   const overtimePending = useRef(new Set<number>())
   const [overtimeEdits, setOvertimeEdits] = useState<Record<number, string>>({})
   const [overtimeErrors, setOvertimeErrors] = useState<Record<number, string>>({})
@@ -97,7 +101,7 @@ export default function MonthlyAttendanceInputs(p: Props) {
   const dayLimitIssue = (row: EmployeeMonthlyAttendance) => {
     const payrollDays = payrollDaysForRow(row)
     if (payrollDays === undefined || readOnlyReason(row)) return ''
-    return row.payrollDaysIssue || ((row.presentDays ?? 0) > (presentLimit(row) ?? payrollDays) || row.payableDays > payrollDays
+    return row.payrollDaysIssue || ((row.presentDays ?? 0) > (presentLimit(row) ?? payrollDays) || row.payableDays > (row.allowPayableAbovePayrollDays ? 999.99 : payrollDays)
       ? `Review saved Present and Payable days. This attendance cycle has ${payrollDays} payroll days.`
       : '')
   }
@@ -185,7 +189,7 @@ export default function MonthlyAttendanceInputs(p: Props) {
     setSplitVisibilityOverride(null); setSplitEmployee(null)
     earlierJoining.current = false; setAllowBeforeJoiningDate(false)
     overtimeEnabledRef.current = false; setOvertimeEnabled(false)
-    overtimeHours.current = {}; overtimePending.current.clear(); setOvertimeEdits({}); setOvertimeErrors({})
+    overtimeHours.current = {}; importedHours.current = {}; overtimePending.current.clear(); setOvertimeEdits({}); setOvertimeErrors({})
     cellQueue.current.clear(); editVersions.current = {}; rowValues.current = []; clearNetPay()
     setLoading(true); setRows([]); updateEdits({}); setCellSaves({}); setDraft(null); setFillReview(null); setFillDays(''); setError(''); setUploading(false); setDownloading(false); updateAutoSaving()
     void getMonthlyAttendanceResult(p.clientId, month, p.navigationLocationId, false, true).then(result => {
@@ -194,6 +198,7 @@ export default function MonthlyAttendanceInputs(p: Props) {
       const ids = new Set(p.metadata.map(row => row.employeeId))
       const matching = result.data.filter(row => ids.has(row.employeeId) && row.month === month)
       overtimeHours.current = Object.fromEntries(matching.filter(row => row.approvedOvertimeHours != null).map(row => [row.employeeId, row.approvedOvertimeHours!]))
+      importedHours.current = Object.fromEntries(matching.filter(row => row.importedOvertimeHours != null).map(row => [row.employeeId, row.importedOvertimeHours!]))
       overtimeEnabledRef.current = result.data.some(row => row.month === month && row.overtimeEnabled === true)
       setOvertimeEnabled(overtimeEnabledRef.current)
       setRows(matching); setLoading(false)
@@ -216,8 +221,9 @@ export default function MonthlyAttendanceInputs(p: Props) {
     const enteredPresent = validDays(values.presentDays, attendanceDays)
     const presentMessage = `Enter Present days from 0 to ${attendanceDays}, with up to two decimals.`
     if (explicitPresent && enteredPresent == null) return { field: 'presentDays', message: presentMessage }
-    const payableDays = validDays(values.payableDays, payrollDays)
-    if (payableDays == null) return { field: 'payableDays', message: `Enter Payable days from 0 to ${payrollDays}, with up to two decimals.` }
+    const payableLimit = row.allowPayableAbovePayrollDays ? 999.99 : payrollDays
+    const payableDays = validDays(values.payableDays, payableLimit)
+    if (payableDays == null) return { field: 'payableDays', message: `Enter Payable days from 0 to ${payableLimit}, with up to two decimals.` }
     const keepCalculatedPresent = field === 'payrollDaysOverride' && values.presentDays === inputs(row).presentDays && hasCalculatedMonthlyPresent(row.remarks)
     const presentCalculation = payrollDays !== attendanceDays && row.presentCalculation
       ? { ...row.presentCalculation, actualPayableDays: null, unavailableReason: 'Enter verified Present days when payroll days differ from the attendance cycle.' }
@@ -228,7 +234,7 @@ export default function MonthlyAttendanceInputs(p: Props) {
     if (resolved.presentDays == null) return { field: 'presentDays', message: resolved.presentError || presentMessage }
     return { row: { ...row, month, workingDays: payrollDays, payrollDaysOverride: override,
       usePolicyPayrollDays: override == null && (field === 'payrollDaysOverride' || row.payrollDaysOverride != null),
-      ...resolved, payableDays, lopDays: Math.round((payrollDays - payableDays) * 100) / 100,
+      ...resolved, payableDays, lopDays: Math.max(0, Math.round((payrollDays - payableDays) * 100) / 100),
       sourceType: 'Monthly', actualPresenceKnown: true, remarks: monthlyAttendanceRemarks(row.remarks || 'Monthly attendance.', resolved.autoPresentSource) } }
   }
   const attendanceUnchanged = (row: EmployeeMonthlyAttendance, next: EmployeeMonthlyAttendance) =>
@@ -236,7 +242,8 @@ export default function MonthlyAttendanceInputs(p: Props) {
     && (row.payrollDaysOverride ?? null) === (next.payrollDaysOverride ?? null)
     && hasCalculatedMonthlyPresent(row.remarks) === hasCalculatedMonthlyPresent(next.remarks)
 
-  const fillValue = validDays(fillDays, 31)
+  const fillLimit = matchingRows.some(row => row.allowPayableAbovePayrollDays) ? 999.99 : 31
+  const fillValue = validDays(fillDays, fillLimit)
   const matchingCount = matches?.source === rows ? matches.ids.length : 0
   const skippedCount = fillReview?.skipped.reduce((total, [, count]) => total + count, 0) ?? 0
   const fillDisabled = !matchingCount || loading || saving || autoSaving || uploading || downloading || !!changes.length || !!draft || overtimeDirty
@@ -259,7 +266,7 @@ export default function MonthlyAttendanceInputs(p: Props) {
         unchanged++
       } else {
         const { eligibleDays, actualPresentDays, actualPayableDays } = row.presentCalculation ?? {}
-        if (eligibleDays != null && Math.max(checked.row.presentDays ?? 0, checked.row.payableDays) > eligibleDays) {
+        if (eligibleDays != null && Math.max(checked.row.presentDays ?? 0, Math.min(checked.row.workingDays, checked.row.payableDays)) > eligibleDays) {
           reason = 'Days exceed eligible employment days.'
         } else if (actualPayableDays != null && (checked.row.payableDays !== actualPayableDays || actualPresentDays != null && checked.row.presentDays !== actualPresentDays)) {
           reason = 'Use Date calendar for the published weekly-off rule.'
@@ -295,6 +302,7 @@ export default function MonthlyAttendanceInputs(p: Props) {
           if (!saved || saved.workingDays !== job.row.workingDays || saved.presentDays !== job.row.presentDays || saved.payableDays !== job.row.payableDays
             || (saved.payrollDaysOverride ?? null) !== (job.row.payrollDaysOverride ?? null))
             throw Error('Save response did not confirm these days. Leave this cell again to retry, or refresh attendance.')
+          if (saved.payableDays > saved.workingDays) refreshDirectPayableHours(saved)
           const updated = { ...saved, presentCalculation: job.row.presentCalculation, overtimeShiftHours: job.row.overtimeShiftHours }
           const nextRows = rowValues.current.map(row => row.employeeId === employeeId ? updated : row)
           rowValues.current = nextRows; setRows(nextRows)
@@ -338,6 +346,10 @@ export default function MonthlyAttendanceInputs(p: Props) {
     setCellSaves(current => ({ ...current, [employeeId]: { status: 'saving', field } })); updateAutoSaving()
     void drainCellSaves()
   }
+  const refreshDirectPayableHours = (saved: EmployeeMonthlyAttendance) => {
+    overtimeHours.current[saved.employeeId] = saved.approvedOvertimeHours ?? 0
+    importedHours.current[saved.employeeId] = saved.importedOvertimeHours ?? 0
+  }
   const closeReview = () => { setDraft(null); setFillReview(null) }
   const selectFillRows = (ids: number[]) => {
     if (busy.current) return
@@ -360,13 +372,24 @@ export default function MonthlyAttendanceInputs(p: Props) {
       if (selectedDraft.some(row => {
         const saved = savedByEmployee.get(row.employeeId)
         return !saved || saved.workingDays !== row.workingDays || saved.presentDays !== row.presentDays || saved.payableDays !== row.payableDays
+          || (row.overtimeImport && (!saved.overtimeEnabled || saved.approvedOvertimeHours !== row.overtimeImport.hours
+            || saved.importedOvertimeHours !== row.overtimeImport.convertedHours))
       })) throw Error('Save response did not confirm every reviewed row. Refresh attendance before retrying.')
+      for (const row of extraPayableRows) refreshDirectPayableHours(savedByEmployee.get(row.employeeId)!)
+      if (overtimeRows.length) {
+        overtimeEnabledRef.current = true
+        setOvertimeEnabled(true)
+        for (const { employeeId, overtimeImport } of overtimeRows) {
+          overtimeHours.current[employeeId] = overtimeImport!.hours
+          importedHours.current[employeeId] = overtimeImport!.convertedHours
+        }
+      }
       const applied = new Set(selectedDraft.map(row => row.employeeId))
       const nextRows = rowValues.current.map(row => applied.has(row.employeeId) ? savedByEmployee.get(row.employeeId) ?? row : row)
       rowValues.current = nextRows; setRows(nextRows); updateEdits({}); setCellSaves({}); closeReview()
       for (const id of applied) { netPayRequests.current.get(id)?.abort(); netPayRequests.current.delete(id) }
       setNetPay(current => Object.fromEntries(Object.entries(current).filter(([id]) => !applied.has(Number(id)))))
-      p.onMessage(`${selectedDraft.length} employee monthly attendance rows saved.`)
+      p.onMessage(`${selectedDraft.length} employee monthly attendance rows saved.${overtimeRows.length ? ` OT saved for ${overtimeRows.length}.` : ''}`)
     } catch (e) { if (activeScope.current === requested && sequence.current === generation) setError(e instanceof Error ? e.message : 'Monthly attendance save could not be confirmed.') }
     finally { busy.current = false; if (activeScope.current !== 'unmounted') setSaving(false) }
   }
@@ -380,6 +403,8 @@ export default function MonthlyAttendanceInputs(p: Props) {
       const sheets = await parseImportPreviewSheets(file), sheet = sheets.find(item => item.name === 'Attendance') || sheets[0]
       if (!sheet) throw Error('No attendance worksheet found.')
       const reviewed = prepareMonthlyAttendanceImport([sheet.headers, ...sheet.rows], matchingRows.map(row => ({ ...row,
+        overtimeEnabled: overtimeEnabledRef.current, approvedOvertimeHours: overtimeHours.current[row.employeeId] ?? null,
+        importedOvertimeHours: importedHours.current[row.employeeId] ?? null,
         payrollDays: payrollDaysForRow(row), workLocationName: locationName(row), readOnlyReason: dayReadOnlyReason(row) })), month, calendarDays)
       if (activeScope.current !== requested || editScope.current !== editVersion || importSequence.current !== id) return
       setTool(null)
@@ -403,7 +428,7 @@ export default function MonthlyAttendanceInputs(p: Props) {
     const issue = state?.status === 'error' && state.field === field ? state.message : undefined
     const messageId = `monthly-days-${p.clientId}-${month}-${row.employeeId}-${field}`
     const divisor = field === 'payrollDaysOverride'
-    const limit = divisor ? 31 : field === 'presentDays' ? presentLimit(row) : payrollDaysForRow(row)
+    const limit = divisor ? 31 : field === 'presentDays' ? presentLimit(row) : row.allowPayableAbovePayrollDays ? 999.99 : payrollDaysForRow(row)
     const savedValue = inputs(row)[field] || (divisor ? String(policyDaysForRow(row) ?? '') : '')
     return <div className="monthly-attendance-day-cell"><Input type="number" className="attendance-day-input" min={divisor ? 1 : 0} max={limit} step={divisor ? 1 : 0.01}
       placeholder={divisor ? String(policyDaysForRow(row) ?? '') : undefined}
@@ -462,6 +487,7 @@ export default function MonthlyAttendanceInputs(p: Props) {
         throw Error(result.error || 'Overtime setting could not be confirmed.')
       overtimeEnabledRef.current = enabled
       overtimeHours.current = result.data.hours
+      importedHours.current = result.data.importedHours ?? {}
       setOvertimeEnabled(enabled); clearNetPay()
     } catch (failure) {
       if (activeScope.current === requested && sequence.current === generation) setError(failure instanceof Error ? failure.message : 'Overtime setting could not be saved.')
@@ -484,6 +510,7 @@ export default function MonthlyAttendanceInputs(p: Props) {
       if (!result.ok || result.data?.clientId !== p.clientId || result.data.month !== month || (result.data.hours[employeeId] ?? 0) !== hours)
         throw Error(result.error || 'OT hours could not be confirmed. Leave the cell again to retry.')
       overtimeHours.current[employeeId] = hours
+      importedHours.current[employeeId] = result.data.importedHours?.[employeeId] ?? 0
       clearEdit()
       netPayRequests.current.get(employeeId)?.abort()
       netPayRequests.current.delete(employeeId)
@@ -651,11 +678,11 @@ export default function MonthlyAttendanceInputs(p: Props) {
       <Space direction="vertical" size="middle" style={{ width: '100%' }}>
         <div>{month} · {matchingCount} matching {matchingCount === 1 ? 'employee' : 'employees'}</div>
         <label className="attendance-review-field"><span>Days to fill</span>
-          <Input type="number" min={0} max={31} step={0.01} value={fillDays} disabled={fillDisabled}
+          <Input type="number" min={0} max={fillLimit} step={0.01} value={fillDays} disabled={fillDisabled}
             autoFocus aria-label="Days to fill" placeholder="Enter days" onChange={event => setFillDays(event.target.value)} />
         </label>
         <Space wrap>
-          <Button data-testid="monthly-fill-present" type="primary" disabled={!canFill} onClick={() => reviewFill('presentDays')}>Fill Present</Button>
+          <Button data-testid="monthly-fill-present" type="primary" disabled={!canFill || Number(fillDays) > 31} onClick={() => reviewFill('presentDays')}>Fill Present</Button>
           <Button data-testid="monthly-fill-payable" disabled={!canFill} onClick={() => reviewFill('payableDays')}>Fill Payable</Button>
         </Space>
       </Space>
@@ -688,7 +715,7 @@ export default function MonthlyAttendanceInputs(p: Props) {
       ...(canPreviewNetPay ? [{ key: 'netPay', label: 'Net Pay', width: 106, wrap: true, sortable: false, filterable: false, render: netPayCell }] : []),
     ]} />
     <Drawer title={fillReview ? `Review ${fillReview.field === 'presentDays' ? 'Present' : 'Payable'} fill` : 'Review monthly attendance'}
-      open={!!draft} width="min(820px,96vw)" onClose={() => { if (!saving) closeReview() }} closable={!saving} maskClosable={!saving}
+      open={!!draft} width={overtimeRows.length ? 'min(990px,96vw)' : 'min(820px,96vw)'} onClose={() => { if (!saving) closeReview() }} closable={!saving} maskClosable={!saving}
       footer={<Space><Button icon={<CloseOutlined />} disabled={saving} onClick={closeReview}>Close</Button><Button icon={<SaveOutlined />} data-testid="monthly-attendance-apply" type="primary" disabled={!selectedDraft?.length || saving || loading || selectedDraft.some(row => row.presentDays == null || row.presentError)} loading={saving} onClick={() => void apply()}>Apply attendance ({selectedCount})</Button></Space>}>
       {fillReview ? <>
         <p>{clientName} · {month} · Fill {fillReview.field === 'presentDays' ? 'Present' : 'Payable'} with {fillReview.value} days</p>
@@ -698,6 +725,16 @@ export default function MonthlyAttendanceInputs(p: Props) {
         {skippedCount > 0 && <Alert type="warning" showIcon message={`${skippedCount} matching employee${skippedCount === 1 ? '' : 's'} skipped`}
           description={<ul>{fillReview.skipped.map(([reason, count]) => <li key={reason}>{count} · {reason}</li>)}</ul>} />}
       </> : <><p>{month} · {draft?.length || 0} reviewed employee monthly totals.</p>{joiningDateControl}</>}
+      {!!extraPayableRows.length && <Alert type="info" showIcon
+        message={`Extra days kept as payable for ${extraPayableRows.length} employee${extraPayableRows.length === 1 ? '' : 's'}`}
+        description="These days count towards wages. Any OT previously converted from Excel for these employees will be removed. Manual OT stays unchanged." />}
+      {!!overtimeRows.length && <Alert type={reducesOvertime ? 'warning' : 'info'} showIcon
+        message={`Extra payable days converted to OT for ${overtimeRows.length} employee${overtimeRows.length === 1 ? '' : 's'}`}
+        description={<>
+          {!overtimeEnabled && `Apply will enable overtime for ${clientName} for ${month}. `}
+          Manual OT is kept. Re-uploading extra days replaces only the previous Excel hours.{' '}
+          OT pay requires an active earning formula using OT_HOURS in the salary template.
+        </>} />}
       {error && <Alert type="error" showIcon message={error} />}
       {(!fillReview || !!draft?.length) && <DataTable rows={draft || []} getRowId={row => row.employeeId} hideExport
         rowSelection={fillReview && draft ? {
@@ -711,7 +748,19 @@ export default function MonthlyAttendanceInputs(p: Props) {
           onChange: keys => selectFillRows(keys.map(Number)),
         } : undefined}
         columns={[{ key: 'employeeName', label: 'Employee' }, { key: 'employeeCode', label: 'Code' }, { key: 'workingDays', label: 'Payroll days' },
-          { ...reviewDayColumn('presentDays', 'Present'), width: 210, wrap: true }, reviewDayColumn('payableDays', 'Payable'), reviewDayColumn('lopDays', 'LOP')]} />}
+          { ...reviewDayColumn('presentDays', 'Present'), width: 210, wrap: true }, reviewDayColumn('payableDays', 'Payable'),
+          ...(overtimeRows.length ? [{ key: 'overtimeImport', label: 'Approved OT (hrs)', width: 180, wrap: true,
+            value: (row: MonthlyAttendanceReviewedRow) => row.overtimeImport?.hours ?? '',
+            render: (row: MonthlyAttendanceReviewedRow) => {
+              const ot = row.overtimeImport
+              if (!ot) return '—'
+              const manual = Number((ot.hours - ot.convertedHours).toFixed(2))
+              return <div><Tag color={ot.expectedHours > ot.hours ? 'orange' : 'green'}>
+                {ot.expectedHours > 0 && `${ot.expectedHours} → `}{ot.hours} hrs</Tag>
+                <div><small>({ot.payableDays} − {row.workingDays}) × {Number(row.overtimeShiftHours?.toFixed(2))} = {ot.convertedHours} hrs</small></div>
+                {manual > 0 && <small>+ {manual} manual hrs</small>}
+              </div>
+            } }] : []), reviewDayColumn('lopDays', 'LOP')]} />}
     </Drawer>
   </section>
 }

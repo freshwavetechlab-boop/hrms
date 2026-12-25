@@ -102,7 +102,7 @@ ORDER BY EffectiveFrom DESC,Id DESC LIMIT 1", new { EmployeeId = employee.Id, re
             attendanceError = e.Message;
         }
         var usableAttendance = string.IsNullOrWhiteSpace(attendanceError) ? attendance : null;
-        var (divisor, divisorSource) = await ResolveInteractiveEmployeeDivisorAsync(db, tx, request, employee.Id, attendance);
+        var (divisor, divisorSource, cycleDays) = await ResolveInteractiveEmployeeDivisorAsync(db, tx, request, employee.Id, attendance);
 
         var annual = request.ClearAnnualCtc ? null : request.AnnualCtc ?? recurringSalary?.AnnualCtc
             ?? (history is not null ? history.AnnualCtc > 0 || history.IsBulkSalaryInput || hasPolicy ? history.AnnualCtc : (decimal?)null
@@ -153,7 +153,7 @@ ORDER BY EffectiveFrom DESC,Id DESC LIMIT 1", new { EmployeeId = employee.Id, re
                 manualLocationDocument=await ManualLocationAttendance.ReadAsync(db,tx,request.ClientId,request.PayPeriod);
                 ManualLocationAttendance.SelectPayrollEmployees(manualLocationDocument,[employee.Id]);
                 usableAttendance=null;
-                (divisor,divisorSource)=await ResolveInteractiveEmployeeDivisorAsync(db, tx, request, employee.Id, null);
+                (divisor, divisorSource, cycleDays) = await ResolveInteractiveEmployeeDivisorAsync(db, tx, request, employee.Id, null);
             }
         }
         manualLocationDocument ??= await ManualLocationAttendance.ReadAsync(db,tx,request.ClientId,request.PayPeriod);
@@ -181,6 +181,7 @@ ORDER BY EffectiveFrom DESC,Id DESC LIMIT 1", new { EmployeeId = employee.Id, re
             SalaryProfiles = profiles is not null && !request.ClearAnnualCtc && (profiles.Profiles.Count == 0 || profiles.Profiles.Any(r => r.SalaryStructureId == request.TemplateId))
                 ? OverrideProfileInputs(profiles with { Attendance = usableAttendance?.PolicySnapshot }, request, savedSetup) : null,
             Overtime = usableAttendance?.Overtime,
+            AllowPayableAbovePayrollDays = request.AllowPayableAbovePayrollDays,
             DateOfBirth = employee.DateOfBirth,
             Designation = employee.Designation,
             SkillCategory = JsonValue(employee.PersonalJson, "skillCategory"),
@@ -222,7 +223,7 @@ ORDER BY EffectiveFrom DESC,Id DESC LIMIT 1", new { EmployeeId = employee.Id, re
                 }
                 if (previewHardship && temporaryLocation)
                 {
-                    var cycle = await ReadClientSimulationCycleAsync(db, tx, temporary);
+                    var cycle = await ReadClientSimulationCycleAsync(db, tx, temporary, employee.Id);
                     temporary.Hardship = HardshipPayrollContext.ForTemplate(locationRules, request.PayPeriod,
                         temporary.WorkLocationId.GetValueOrDefault(), cycle?.Start, cycle?.End);
                 }
@@ -238,12 +239,12 @@ ORDER BY EffectiveFrom DESC,Id DESC LIMIT 1", new { EmployeeId = employee.Id, re
                 {
                     var locations = (await db.QueryAsync<WorkLocation>("SELECT Id,ClientId,Name,State,City,IsActive FROM worklocations WHERE ClientId=@ClientId AND IsActive=TRUE",
                         new { request.ClientId }, tx)).ToDictionary(row => row.Id);
-                    result = SimulateManagedTemplate(temporary, locationRules, locations, pfPeriod, presentLimit: usableAttendance?.ActualCycleDays,
+                    result = SimulateManagedTemplate(temporary, locationRules, locations, pfPeriod, presentLimit: cycleDays,
                         excludePf: pfEmployee.PfExcluded, personalJson: employee.PersonalJson, statutoryBonusId: savedSetup.StatutoryBonusId,
                         esicPolicy: savedSetup.Esic, esicCoveredEarlier: pfEmployee.EsicCoveredEarlier,
                         splitSetupJson: split is null ? null : setupJson, splitGender: employee.Gender);
                 }
-                else result = SimulateTemplate(temporary, pfPeriod: pfPeriod, presentLimit: usableAttendance?.ActualCycleDays,
+                else result = SimulateTemplate(temporary, pfPeriod: pfPeriod, presentLimit: cycleDays,
                     excludePf: pfEmployee.PfExcluded, personalJson: employee.PersonalJson, statutoryBonusId: savedSetup.StatutoryBonusId,
                     esicPolicy: savedSetup.Esic, esicCoveredEarlier: pfEmployee.EsicCoveredEarlier);
             }
@@ -260,11 +261,12 @@ ORDER BY EffectiveFrom DESC,Id DESC LIMIT 1", new { EmployeeId = employee.Id, re
             var component = request.Snapshot!.Components.Single(c => c.Id == input.Name);
             result.Issues.Add(new("Error", component.Code, input.Source, "Enter a temporary employee amount, including zero when intended."));
         }
-        if (missing.Count > 0) CheckDays(result, temporary.PayrollDays, temporary.PresentDays, temporary.PayableDays, presentLimit: usableAttendance?.ActualCycleDays);
+        result.AllowPayableAbovePayrollDays = temporary.AllowPayableAbovePayrollDays;
+        if (missing.Count > 0) CheckDays(result, temporary.PayrollDays, temporary.PresentDays, temporary.PayableDays, extraDutyUnits: temporary.AllowPayableAbovePayrollDays, presentLimit: cycleDays);
         if (!string.IsNullOrWhiteSpace(attendanceError))
             result.Issues.Add(new("Warning", "Attendance", "Saved present and payable days could not be used: " + attendanceError, "Enter reviewed temporary present and payable days for this what-if. Actual saved payroll remains unchanged."));
         result.Mode = "EmployeeTemplate";
-        result.AttendanceCycleDays = usableAttendance?.ActualCycleDays;
+        result.AttendanceCycleDays = cycleDays;
         result.ClientId = request.ClientId;
         result.EmployeeId = employee.Id;
         result.TemplateId = request.TemplateId;

@@ -7,17 +7,50 @@ using static Payroll.API.Services.InternalInterviewPolicy;
 
 namespace Payroll.API.Services;
 
-// Uses only the operator's self-hosted LiveKit. No cloud fallback or credentials in UI responses.
-public sealed class InternalInterviewTransport(IConfiguration configuration, IHttpClientFactory clients, TimeProvider time)
+// Interviews use LiveKit. Support can instead request per-call voice tickets.
+public sealed class InternalInterviewTransport(IConfiguration configuration, IHttpClientFactory clients, TimeProvider time,
+    LiveKitSettingsStore? settings = null)
 {
     private InternalInterviewOptions Options => configuration.GetSection("InternalInterviews").Get<InternalInterviewOptions>() ?? new();
-    public object Join(InterviewAccess access)
+    private Task<InternalInterviewOptions> OptionsAsync(CancellationToken ct) =>
+        settings?.RuntimeAsync(ct) ?? Task.FromResult(Options);
+
+    internal async Task<InternalInterviewOptions> SupportOptionsAsync(CancellationToken ct)
+    {
+        var options = await OptionsAsync(ct);
+        Require(!options.DrainMode, "Support calls are paused for maintenance.", 503);
+        if (options.SupportRelay is { } relay)
+        {
+            relay.ValidateEndpoints(configuration);
+            Require(options.LiveKitApiSecret?.Length >= 32, "Configure the FrevOne LiveKit secret for DevSetu voice tickets.", 503);
+            return options;
+        }
+        Require(!string.IsNullOrWhiteSpace(options.LiveKitApiUrl), "Support calls require the configured LiveKit media service.", 503);
+        ValidateConfiguration(options);
+        return options;
+    }
+
+    internal Task<RelayGrant> RelayGrantAsync(InternalInterviewOptions options, string room, string participant,
+        string origin, CancellationToken ct) =>
+        options.SupportRelay!.IssueAsync(clients, options.LiveKitApiSecret, room, participant, origin, ct);
+
+    internal Task<JsonElement> CreateSupportRoomAsync(string room, CancellationToken ct, InternalInterviewOptions? connection = null) =>
+        RpcAsync("RoomService/CreateRoom", room, new { name = room, maxParticipants = 2, emptyTimeout = 90, departureTimeout = 10 }, false, ct, connection: connection);
+
+    internal object SupportGrant(string room, bool admin, InternalInterviewOptions options)
+    {
+        ValidateConfiguration(options);
+        var token = CreateToken(options.LiveKitApiKey, options.LiveKitApiSecret, room, admin ? "support" : "employee",
+            time.GetUtcNow(), TimeSpan.FromMinutes(1), false, supportCall: true);
+        return new { url = options.LiveKitUrl, token };
+    }
+    public async Task<object> JoinAsync(InterviewAccess access, CancellationToken ct)
     {
         RequireOpen(access.Context, access.Session, time.GetUtcNow().UtcDateTime);
         Require(access.Session.Status == "Live" && access.Session.ConsentAtUtc.HasValue, "Wait for the panel to start the consented session.", 409);
         Require(access.Session.MediaState == "Ready", "The media room is not ready. Check the visible media status and retry.", 409);
         Require(time.GetUtcNow().UtcDateTime < ScheduleUtc(access.Context.ScheduledEnd, access.Context.TimeZoneId), "The scheduled interview duration has ended.", 409);
-        var options = Options;
+        var options = await OptionsAsync(ct);
         ValidateConfiguration(options);
         var identity = access.IsCandidate ? "candidate" : $"panel-{access.User!.Id}";
         var token = CreateToken(options.LiveKitApiKey, options.LiveKitApiSecret, access.Session.RoomId, identity,
@@ -46,8 +79,8 @@ public sealed class InternalInterviewTransport(IConfiguration configuration, IHt
         return RpcAsync("RoomService/CreateRoom", session.RoomId, body, false, ct);
     }
 
-    public Task<JsonElement> CloseRoomAsync(string room, CancellationToken ct) =>
-        RpcAsync("RoomService/DeleteRoom", room, new { room }, false, ct, allowMissing: true);
+    public Task<JsonElement> CloseRoomAsync(string room, CancellationToken ct, InternalInterviewOptions? connection = null) =>
+        RpcAsync("RoomService/DeleteRoom", room, new { room }, false, ct, allowMissing: true, connection: connection);
 
     public Task<JsonElement> RecordingsAsync(string room, CancellationToken ct) =>
         RpcAsync("Egress/ListEgress", room, new { room_name = room }, true, ct);
@@ -58,12 +91,16 @@ public sealed class InternalInterviewTransport(IConfiguration configuration, IHt
     public Task<JsonElement> RemoveParticipantAsync(string room, string identity, CancellationToken ct) =>
         RpcAsync("RoomService/RemoveParticipant", room, new { room, identity }, false, ct, allowMissing: true);
 
-    private async Task<JsonElement> RpcAsync(string method, string room, object body, bool recording, CancellationToken ct, bool allowMissing = false)
+    private async Task<JsonElement> RpcAsync(string method, string room, object body, bool recording, CancellationToken ct,
+        bool allowMissing = false, InternalInterviewOptions? connection = null)
     {
-        var options = Options; ValidateConfiguration(options);
+        var options = connection ?? await OptionsAsync(ct);
+        ValidateConfiguration(options);
         Require(Uri.TryCreate(options.LiveKitApiUrl, UriKind.Absolute, out var endpoint) && endpoint.UserInfo == ""
             && endpoint.Scheme is "https" or "http", "Configure the self-hosted LiveKit API endpoint.", 503);
-        using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(endpoint!, "/twirp/livekit." + method));
+        // A leading slash in a relative URI would discard the reverse proxy's path prefix.
+        var apiBase = endpoint!.GetLeftPart(UriPartial.Path).TrimEnd('/');
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"{apiBase}/twirp/livekit.{method}");
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", CreateToken(options.LiveKitApiKey, options.LiveKitApiSecret,
             room, "hrms-service", time.GetUtcNow(), TimeSpan.FromMinutes(1), true, recording,
             method is "RoomService/ListParticipants" or "RoomService/RemoveParticipant"));
@@ -96,7 +133,7 @@ public sealed class InternalInterviewTransport(IConfiguration configuration, IHt
         Require(!string.IsNullOrWhiteSpace(options.LiveKitApiKey) && options.LiveKitApiSecret.Length >= 32, "LiveKit signing credentials are not configured.", 503);
     }
 
-    internal static string CreateToken(string key, string secret, string room, string identity, DateTimeOffset now, TimeSpan lifetime, bool service, bool recording = false, bool manageParticipants = false)
+    internal static string CreateToken(string key, string secret, string room, string identity, DateTimeOffset now, TimeSpan lifetime, bool service, bool recording = false, bool manageParticipants = false, bool supportCall = false)
     {
         Require(Guid.TryParseExact(room, "N", out _), "Invalid interview room.");
         Require(lifetime > TimeSpan.Zero && lifetime <= TimeSpan.FromMinutes(2), "Invalid room token lifetime.");
@@ -104,7 +141,7 @@ public sealed class InternalInterviewTransport(IConfiguration configuration, IHt
             ? new Dictionary<string, object> { ["room"] = room, [recording ? "roomRecord" : manageParticipants ? "roomAdmin" : "roomCreate"] = true }
             : new Dictionary<string, object> { ["room"] = room, ["roomJoin"] = true, ["canPublish"] = true,
                 ["canSubscribe"] = true, ["canPublishData"] = false, ["canUpdateOwnMetadata"] = false,
-                ["canPublishSources"] = new[] { "camera", "microphone" } };
+                ["canPublishSources"] = supportCall ? new[] { "microphone", "screen_share" } : new[] { "camera", "microphone" } };
         var payload = new { iss = key, sub = identity, nbf = now.AddSeconds(-5).ToUnixTimeSeconds(), exp = now.Add(lifetime).ToUnixTimeSeconds(), video };
         static string Encode(byte[] bytes) => Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
         var unsigned = Encode(Encoding.UTF8.GetBytes("{\"alg\":\"HS256\",\"typ\":\"JWT\"}")) + "." + Encode(JsonSerializer.SerializeToUtf8Bytes(payload));

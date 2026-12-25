@@ -65,7 +65,7 @@ WHERE e.ClientId=@ClientId AND e.Id IN @Ids AND "+EmployeeEmploymentRules.Eligib
             new {request.ClientId,request.PayPeriod,Ids=request.EmployeeIds.ToArray()},tx,cancellationToken:token))).ToList();
         if(rows.Count!=request.EmployeeIds.Count)throw new InvalidOperationException("The selected roster includes an unavailable employee or another client's employee. Refresh the roster.");
         await LoadEmployeeTablesAsync(db,tx,rows,request.PayPeriod);
-        var attendance=(await GetPayRunAttendanceAsync(db,tx,request.ClientId,request.PayPeriod,includeApprovalState:false,includeOvertime:true)).ToDictionary(row=>row.EmployeeId);
+        var attendance=(await GetPayRunAttendanceAsync(db,tx,request.ClientId,request.PayPeriod,includeApprovalState:false,usePolicyDivisor:true,includeOvertime:true)).ToDictionary(row=>row.EmployeeId);
         var missing=rows.Where(row=>!attendance.ContainsKey(row.Id)).ToArray();
         if(missing.Length>0)throw new InvalidOperationException($"Attendance is missing for {missing.Length} selected employees in {request.PayPeriod}. Save/review attendance before downloading the formula workbook; no days are invented.");
         var json=await PayrollDataTableStore.GetSetupJsonAsync(db,tx,request.ClientId,request.PayPeriod);
@@ -108,7 +108,8 @@ WHERE e.ClientId=@ClientId AND e.Id IN @Ids AND "+EmployeeEmploymentRules.Eligib
             if(ApplicableProfessionalTaxSlabs(employee,setup.ProfessionalTax,request.PayPeriod).Any() && !calculation.Lines.Any(line=>(line.Code is "PT" or "PT_LWF_WC") && line.CalculationType.Length>0)
                 && !ReadSeededPayrollDeductions(employee).Any(line=>line.Code is "PT" or "PT_LWF_WC"))
                 throw new InvalidOperationException($"{employee.EmployeeCode}: professional tax uses live policy slabs. Configure an explicit template rule before relying on offline attendance changes.");
-            var regular=new PayrollFormulaWorkbookEmployee(employee.Id,employee.EmployeeCode,($"{employee.FirstName} {employee.LastName}").Trim(),calculation,attendance[employee.Id].PayableOnlyEvidence?.ReviewedExtraDutyUnits==true);
+            var regular=new PayrollFormulaWorkbookEmployee(employee.Id,employee.EmployeeCode,($"{employee.FirstName} {employee.LastName}").Trim(),calculation,
+                attendance[employee.Id].AllowPayableAbovePayrollDays || attendance[employee.Id].PayableOnlyEvidence?.ReviewedExtraDutyUnits==true);
             if(employee.NamedInputs is not null)
             {
                 RequireExcelNamedOperands(employee.NamedInputs);

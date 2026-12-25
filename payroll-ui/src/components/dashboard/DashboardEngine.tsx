@@ -27,10 +27,22 @@ import {
 } from 'chart.js'
 import { Bar, Doughnut, Line } from 'react-chartjs-2'
 import './DashboardEngine.css'
+import type { IconName } from '../AppIcon'
+import { WorkspaceIcon } from '../../theme/WorkspaceTheme'
+import { useWindowsMode } from '../../theme/workspaceMode'
 
 ChartJS.register(ArcElement, BarElement, CategoryScale, Filler, Legend, LinearScale, LineElement, PointElement, ChartTooltip)
 
-const dashboardPalette = ['#6546e8', '#2f80ed', '#20a46b', '#f59e0b', '#e25563', '#17a2b8', '#8b5cf6', '#64748b']
+const classicPalette = ['#6546e8', '#2f80ed', '#20a46b', '#f59e0b', '#e25563', '#17a2b8', '#8b5cf6', '#64748b']
+const windowsPalette = ['#0078d4', '#12a49c', '#7056c8', '#e99b28', '#d74d6e', '#39a3dd', '#4561ae', '#586f85']
+const dashboardArt: Record<string, IconName> = {
+  employees: 'employees', total: 'employees', Male: 'user', Female: 'user', appointed: 'onboarding',
+  payroll: 'payruns', attendance: 'calendar', approvals: 'tasks', requests: 'request', vacancies: 'job',
+  applications: 'application', shortlisted: 'candidate', offers: 'document', joining: 'onboarding',
+  filled: 'employees', time: 'history', sla: 'notification', payslips: 'payslip', earnings: 'money',
+  deductions: 'tax', 'net-pay': 'payruns', department: 'org', location: 'location', gender: 'employees',
+  designation: 'job', grade: 'workflow', ess: 'apps',
+}
 
 export type DashboardOption = { value: string | number; label: string; code?: string | null }
 export type DashboardFilter = {
@@ -156,7 +168,7 @@ export function DashboardFilterBar({
 export function DashboardKpiGrid({ items, label = 'Primary hiring metrics' }: { items: DashboardKpi[]; label?: string }) {
   return <section className="dashboard-kpi-grid" aria-label={label}>
     {items.map(item => <button data-testid="dashboard-kpi" type="button" key={item.key} className={`dashboard-kpi tone-${item.tone || 'primary'}`} onClick={item.onClick} disabled={!item.onClick}>
-      <span className="dashboard-kpi-icon">{item.icon}</span>
+      <span className="dashboard-kpi-icon"><WorkspaceIcon icon={dashboardArt[item.key] ?? 'reports'}>{item.icon}</WorkspaceIcon></span>
       <span className="dashboard-kpi-copy"><small>{item.label}</small><strong>{item.value}</strong><em>{item.helper}</em></span>
       {item.delta != null && <span className={`dashboard-kpi-delta ${item.delta > 0 ? 'up' : item.delta < 0 ? 'down' : 'flat'}`}>{item.delta > 0 ? <ArrowUpOutlined /> : item.delta < 0 ? <ArrowDownOutlined /> : null}{Math.abs(item.delta).toFixed(0)}%</span>}
       {item.sparkline && item.sparkline.length > 1 && <MiniSparkline values={item.sparkline} />}
@@ -172,7 +184,7 @@ function MiniSparkline({ values }: { values: number[] }) {
 
 export function DashboardFunnel({ title, subtitle, stages }: { title: string; subtitle: string; stages: DashboardFunnelStage[] }) {
   return <section className="dashboard-section-card dashboard-funnel-card" aria-label="Hiring lifecycle">
-    <header className="dashboard-section-heading"><div><h3>{title}</h3><p>{subtitle}</p></div><span>Stage conversion</span></header>
+    <header className="dashboard-section-heading"><WorkspaceIcon icon="pipeline" /><div><h3>{title}</h3><p>{subtitle}</p></div><span>Stage conversion</span></header>
     <div className="dashboard-funnel">
       {stages.map((stage, index) => <button type="button" key={stage.key} onClick={stage.onClick} disabled={!stage.onClick}>
         <span className="dashboard-funnel-index">{index + 1}</span>
@@ -193,7 +205,7 @@ const chartKindOptions: Record<DashboardChartKind, { label: string; icon: ReactN
 
 export function DashboardSectionCard({ title, subtitle, children }: { title: string; subtitle: string; children: ReactNode }) {
   return <section className="dashboard-section-card" aria-label={title}>
-    <header className="dashboard-section-heading"><div><h3>{title}</h3><p>{subtitle}</p></div></header>
+    <header className="dashboard-section-heading"><WorkspaceIcon icon={/workforce/i.test(title) ? 'employees' : /pay/i.test(title) ? 'payruns' : 'reports'} /><div><h3>{title}</h3><p>{subtitle}</p></div></header>
     {children}
   </section>
 }
@@ -203,6 +215,7 @@ export function DashboardChartGrid({ children, label = 'Hiring analytics charts'
 }
 
 export function DashboardChartCard({ spec }: { spec: DashboardChartSpec }) {
+  const dashboardPalette = useWindowsMode() ? windowsPalette : classicPalette
   const storageKey = `dashboard.chart.${spec.id}`
   const [kind, setKind] = useState<DashboardChartKind>(() => {
     const saved = localStorage.getItem(storageKey) as DashboardChartKind | null
@@ -269,7 +282,7 @@ export function DashboardChartCard({ spec }: { spec: DashboardChartSpec }) {
   }
   return <article className="dashboard-chart-card" data-testid="dashboard-chart-card">
     <header>
-      <div><h3>{spec.title}</h3><p>{spec.subtitle}</p></div>
+      <div><h3><WorkspaceIcon icon={dashboardArt[spec.id.replace(/^hrms-/, '')] ?? 'reports'} />{spec.title}</h3><p>{spec.subtitle}</p></div>
       <Select
         data-testid={`dashboard-chart-type-${spec.id}`}
         aria-label={`${spec.title} chart type`}
@@ -297,9 +310,9 @@ export function DashboardChartCard({ spec }: { spec: DashboardChartSpec }) {
 
 export function DashboardActionQueue({ title, subtitle, items, emptyText, countLabel }: { title: string; subtitle: string; items: DashboardQueueItem[]; emptyText: string; countLabel?: string }) {
   return <section className="dashboard-section-card dashboard-action-card" aria-label={title}>
-    <header className="dashboard-section-heading"><div><h3>{title}</h3><p>{subtitle}</p></div><span>{countLabel ?? `${items.length} open`}</span></header>
+    <header className="dashboard-section-heading"><WorkspaceIcon icon="tasks" /><div><h3>{title}</h3><p>{subtitle}</p></div><span>{countLabel ?? `${items.length} open`}</span></header>
     {items.length ? <div className="dashboard-engine-action-list">{items.map(item => <article key={item.id}>
-      <span className={`dashboard-action-icon priority-${item.priority.toLowerCase()}`}>{item.icon}</span>
+      <span className={`dashboard-action-icon priority-${item.priority.toLowerCase()}`}><WorkspaceIcon icon={dashboardArt[item.id] ?? 'tasks'}>{item.icon}</WorkspaceIcon></span>
       <div><strong>{item.title}</strong><p>{item.meta}</p><small>{[item.owner, item.age].filter(Boolean).join(' · ')}</small></div>
       <span className={`dashboard-priority priority-${item.priority.toLowerCase()}`}>{item.priority}</span>
       <Button size="small" onClick={item.onAction}>{item.actionLabel}<ArrowRightOutlined /></Button>

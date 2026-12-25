@@ -8,6 +8,10 @@ const antd = Object.fromEntries(['Alert', 'Button', 'Card', 'Checkbox', 'Input',
 antd.Input.Password = node('Password')
 const DataTable = node('DataTable'), SearchSelect = node('SearchSelect')
 const PayrollScopeSelect = node('PayrollScopeSelect')
+const clientAccess = {}
+new Function('exports', ts.transpileModule(readFileSync(new URL('../src/utils/clientAccess.ts', import.meta.url), 'utf8'), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText)(clientAccess)
 const same = (a, b) => a && b && a.length === b.length && a.every((value, i) => Object.is(value, b[i]))
 const source = ts.transpileModule(readFileSync(new URL('../src/components/SecurityPanel.tsx', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true } }).outputText
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done }); return { promise, resolve } }
@@ -39,6 +43,7 @@ function mount(overrides = {}, initialQuery = 'clientId=42') {
     if (name === './NavigationVisibilityGrid') return { __esModule: true, default: node('NavigationVisibilityGrid') }
     if (name === './AuthGate') return { useAuthSession: () => ({ user: { id: 17, clientId: null, clientAccessMode: 'Legacy', permissions: ['security.manage'] } }) }
     if (name === '../services/securityService') return services
+    if (name === '../utils/clientAccess') return clientAccess
     if (name === '../utils/employeeOnboardingSelection') return { readOnboardingSelection: () => null, clearOnboardingSelection() {}, createdEmployeeCredentials: response => response.results.filter(row => row.status === 'Created') }
     if (name === './BulkUploadPreviewModal') return { __esModule: true, default: node(name), emptyBulkUploadPreview: { open: false } }
     if (name === './BulkUploadProgressModal') return { __esModule: true, default: node(name) }

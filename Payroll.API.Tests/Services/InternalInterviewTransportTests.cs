@@ -9,6 +9,35 @@ namespace Payroll.API.Tests.Services;
 public sealed class InternalInterviewTransportTests
 {
     [Theory]
+    [InlineData("https://tserver2.eeslindia.org/LiveKit", "https://tserver2.eeslindia.org/LiveKit/twirp/")]
+    [InlineData("https://tserver2.eeslindia.org/LiveKit/", "https://tserver2.eeslindia.org/LiveKit/twirp/")]
+    [InlineData("http://127.0.0.1:7880", "http://127.0.0.1:7880/twirp/")]
+    [InlineData("http://127.0.0.1:7880/", "http://127.0.0.1:7880/twirp/")]
+    public async Task Rpc_preserves_the_configured_base_path_with_or_without_a_trailing_slash(string apiUrl, string twirpUrl)
+    {
+        const string socketUrl = "wss://tserver2.eeslindia.org/LiveKit";
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["InternalInterviews:LiveKitUrl"] = socketUrl,
+            ["InternalInterviews:LiveKitApiUrl"] = apiUrl,
+            ["InternalInterviews:LiveKitApiKey"] = "test-key",
+            ["InternalInterviews:LiveKitApiSecret"] = "synthetic-secret-never-for-deployment"
+        }).Build();
+        var http = new Factory("{}", HttpStatusCode.OK);
+        var transport = new InternalInterviewTransport(config, http, TimeProvider.System);
+        var room = Guid.NewGuid().ToString("N");
+
+        await transport.CreateSupportRoomAsync(room, default);
+        Assert.Equal(twirpUrl + "livekit.RoomService/CreateRoom", http.RequestUrl);
+        await transport.RecordingsAsync(room, default);
+        Assert.Equal(twirpUrl + "livekit.Egress/ListEgress", http.RequestUrl);
+        await transport.CloseRoomAsync(room, default);
+        Assert.Equal(twirpUrl + "livekit.RoomService/DeleteRoom", http.RequestUrl);
+        var grant = JsonSerializer.SerializeToElement(transport.SupportGrant(room, true, await transport.SupportOptionsAsync(default)));
+        Assert.Equal(socketUrl, grant.GetProperty("url").GetString());
+    }
+
+    [Theory]
     [InlineData("<html>Not found</html>", false)]
     [InlineData("{}", false)]
     [InlineData("{\"code\":\"unauthorized\"}", false)]
@@ -50,11 +79,13 @@ public sealed class InternalInterviewTransportTests
     }
     private sealed class Factory(string text, HttpStatusCode status = HttpStatusCode.NotFound) : HttpMessageHandler, IHttpClientFactory
     {
+        public string? RequestUrl { get; private set; }
         public string Payload { get; private set; } = "";
         public int Calls { get; private set; }
         public HttpClient CreateClient(string name) => new(this, false);
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
+            RequestUrl = request.RequestUri?.AbsoluteUri;
             Calls++; Payload = request.Content is null ? "" : await request.Content.ReadAsStringAsync(ct);
             return new HttpResponseMessage(status) { Content = new StringContent(text) };
         }

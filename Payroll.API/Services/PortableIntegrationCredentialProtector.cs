@@ -16,6 +16,8 @@ public sealed partial class PortableIntegrationCredentialProtector
     private const string StoragePrefix = "storage-credential:v2:";
     private const string PlanPrefix = "frevopilot-plan:v1:";
     private const string RecoveryPrefix = "llm-control-credential:v1:";
+    private const string LiveKitPrefix = "livekit-credentials:v1:";
+    private static readonly byte[] LiveKitPurpose = Encoding.UTF8.GetBytes("Payroll.API.LiveKit.v1");
     private const string ResumeLearningPrefix = "resume-learning:v1:";
     private const int NonceSize = 12;
     private const int TagSize = 16;
@@ -74,6 +76,10 @@ public sealed partial class PortableIntegrationCredentialProtector
             ? plaintext : null;
 
     internal string ProtectRecovery(string value) => Protect(value, RecoveryPrefix, RecoveryPurpose);
+    internal string ProtectLiveKit(string value) => Protect(value, LiveKitPrefix, LiveKitPurpose);
+    internal string? UnprotectLiveKit(string value) =>
+        IsPortable(value, LiveKitPrefix) && TryUnprotect(value, LiveKitPrefix, LiveKitPurpose, legacyAiProtector, out var plaintext)
+            ? plaintext : null;
     internal string ProtectResumeLearning(string value) => Protect(value, ResumeLearningPrefix, ResumeLearningPurpose);
     internal string ProtectResumeTraining(string value) => Protect(value, "resume-training:v1:", Encoding.UTF8.GetBytes("Payroll.API.ResumeTrainingOutbox.v1"));
     internal string? UnprotectResumeTraining(string value) =>

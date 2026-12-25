@@ -30,6 +30,19 @@ public sealed class HardshipPayrollTests
     }
 
     [Fact]
+    public void ChangingTheMasterCategoryFromRatesUsesTheNewSiteRateWithoutRewritingAnEarlierResult()
+    {
+        var rules = Rules();
+        var before = PayRunRepository.SimulateTemplate(Request(rules), interactive: true);
+        WorkLocationSalaryCategory.ApplyHardshipRates(rules, new(0, new(2026, 1, 1),
+            new() { ["Remote hills"] = 20 }, LocationChanges: new([1], [])), new HashSet<int> { 1, 2 });
+        var after = PayRunRepository.SimulateTemplate(Request(rules), interactive: true);
+        Assert.True(before.Complete && after.Complete);
+        Assert.Equal(3000, Assert.Single(before.Lines, line => line.Code == "HARDSHIP_ALLOWANCE").Earned);
+        Assert.Equal(6000, Assert.Single(after.Lines, line => line.Code == "HARDSHIP_ALLOWANCE").Earned);
+    }
+
+    [Fact]
     public void DatedSiteRuleUsesEntryCtcAndProratesHalfDaysOnce()
     {
         var request=Request(Rules());

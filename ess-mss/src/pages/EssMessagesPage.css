@@ -169,6 +169,8 @@
   background: var(--chat-active);
 }
 .ess-chat-back { display: none; }
+.ess-chat-room-title > div { min-width: 0; }
+.ess-chat-room-title .ess-outgoing-call { margin-inline-start: auto; flex: none; opacity: .55; }
 .ess-chat-mobile-action { display: none; }
 .ess-chat-history {
   min-height: 0;
@@ -215,7 +217,12 @@
 .ess-chat-error { border: 1px solid #f3bbc6; border-radius: 10px; background: #fff1f3; color: #93283e; }
 .ess-chat-note { color: var(--chat-muted); }
 .ess-chat-room-error { margin-block: 0 4px; }
-.ess-chat-ticket-form { display: grid; gap: 11px; }
+.ess-chat-ticket-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 11px; }
+.ess-ticket-screenshot { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.ess-ticket-screenshot label { display: grid; gap: 4px; width: 100%; min-width: 0; font-weight: 700; font-size: .84rem; }
+.ess-ticket-screenshot small { font-weight: 500; color: #51627c; }
+.ess-chat-ticket-form .ess-ticket-screenshot input { padding: 6px; min-width: 0; max-width: 100%; }
+.ess-ticket-screenshot img { max-width: 135px; max-height: 72px; border-radius: 6px; border: 1px solid #b1c9e2; }
 .ess-chat-ticket-form > label { display: grid; gap: 6px; color: var(--chat-ink, #172136); font-size: .84rem; font-weight: 750; }
 .ess-chat-ticket-form :is(input, select) { height: 39px; }
 .ess-chat-ticket-form textarea { min-height: 95px; resize: vertical; }

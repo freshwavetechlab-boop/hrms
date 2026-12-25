@@ -13,7 +13,7 @@ type Props = {
   canReplace?: boolean
   onUploaded?: () => void
   size?: number
-  renderAvatar?: (avatar: ReactNode) => ReactNode
+  renderAvatar?: (avatar: ReactNode, hasImage: boolean) => ReactNode
 }
 
 type PhotoChange = { key: string; file: File }

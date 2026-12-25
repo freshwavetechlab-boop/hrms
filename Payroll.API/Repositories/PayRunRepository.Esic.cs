@@ -24,22 +24,27 @@ public partial class PayRunRepository
     private static bool IsEsicContribution(PayrollComponent component) => IsEsicContribution(component.Code, component.Category, component.StatutoryType);
 
     private sealed record EsicContributionRule(EsicPolicy Policy, IReadOnlyList<PayrollComponent> WageComponents,
-        Dictionary<string, string> Formulas, bool CoveredEarlier)
+        Dictionary<string, string> Formulas, bool CoveredEarlier, int? EligibilityDays)
     {
         public string Formula(PayrollComponent contribution)
         {
             var amount = Formulas[contribution.Id];
             if (CoveredEarlier) return amount;
             var monthly = string.Join("+", WageComponents.Select(component => component.Code + "_MONTHLY"));
+            // The monthly wage already includes any part-time factor. Scale only the
+            // ceiling test, without rounding a daily rate or changing earned wages.
+            if (EligibilityDays is int days)
+                return FormattableString.Invariant($"IF(({monthly})*{days}<={Policy.WageCeiling}*PAYROLL_DAYS,{amount},0)");
             return FormattableString.Invariant($"IF({monthly}<={Policy.WageCeiling},{amount},0)");
         }
 
-        public bool IsCovered(IReadOnlyDictionary<string, decimal> values) => CoveredEarlier
-            || WageComponents.Sum(component => values[component.Code + "_MONTHLY"]) <= Policy.WageCeiling;
+        public bool IsCovered(IReadOnlyDictionary<string, decimal> values, int payrollDays) => CoveredEarlier
+            || WageComponents.Sum(component => values[component.Code + "_MONTHLY"]) * (EligibilityDays ?? 1)
+                <= Policy.WageCeiling * (EligibilityDays.HasValue ? payrollDays : 1);
     }
 
     private static EsicContributionRule? ResolveEsicRule(EsicPolicy? policy, IEnumerable<PayrollComponent> templateComponents,
-        IReadOnlySet<string>? excludedIds, bool coveredEarlier, Func<PayrollComponent, string> readFormula)
+        IReadOnlySet<string>? excludedIds, bool coveredEarlier, Func<PayrollComponent, string> readFormula, int? eligibilityDays)
     {
         if (policy is not { Enabled: true }) return null;
         var components = templateComponents.ToArray();
@@ -71,7 +76,7 @@ public partial class PayRunRepository
             && wageCodes.Contains(component.Code, StringComparer.OrdinalIgnoreCase)).ToArray();
         if (wages.Length != wageCodes.Length)
             throw new InvalidOperationException($"ESIC wages {wageBase} must reference earnings in this salary template.");
-        return new(policy, wages, formulas, coveredEarlier);
+        return new(policy, wages, formulas, coveredEarlier, eligibilityDays);
     }
     internal static string? EsicContributionPeriodStart(string payPeriod)
     {

@@ -180,3 +180,19 @@ test('save sends the original revision and full untouched mappings, and rejects 
   assert.equal(request.body.rules[0].value, 0)
   assert.equal(request.body.bindings, doc.bindings)
 })
+
+test('rate and location changes share a revision and a rate-only response cannot confirm the move', async () => {
+  const doc = { ...empty(), locations: [{ workLocationId: 1, cityCategory: 'Metro', hardshipCategory: 'B' }] }
+  const rate = { effectiveFrom: '2026-01-01', rates: { B: 15 }, locationChanges: { assign: [2], unassign: [1] } }
+  let response = { ...doc, revision: 8 }
+  const api = service({ putJson: async (url, body) => {
+    assert.equal(url, '/api/clients/42/location-salary-rules/hardship-rates')
+    assert.deepEqual(body, { ...rate, expectedRevision: 7 })
+    return { ok: true, data: response, status: 200 }
+  } })
+  assert.equal((await api.saveLocationSalaryRules(doc, {}, rate)).ok, false)
+  response.locations = [...doc.locations, { workLocationId: 2, hardshipCategory: 'B' }]
+  assert.equal((await api.saveLocationSalaryRules(doc, {}, rate)).ok, false)
+  response.locations[0] = { workLocationId: 1, cityCategory: 'Metro', hardshipCategory: '' }
+  assert.equal((await api.saveLocationSalaryRules(doc, {}, rate)).ok, true)
+})

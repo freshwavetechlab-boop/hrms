@@ -25,9 +25,13 @@ public sealed class LocationSalaryLocation
 }
 
 public sealed record HardshipCategoryRate(string Category, DateOnly EffectiveFrom, decimal Rate);
-public sealed record CategoryWageRate(string Category, DateOnly EffectiveFrom, decimal Rate);
+public sealed record CategoryWageRate(string Category, DateOnly EffectiveFrom, decimal Rate,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    int? EsicEligibilityDays = null);
 public sealed record SaveCategoryWageRateRequest(long ExpectedRevision, CategoryWageRate WageRate);
-public sealed record SaveHardshipRatesRequest(long ExpectedRevision, DateOnly EffectiveFrom, Dictionary<string, decimal> Rates, string? RenameFrom = null);
+public sealed record HardshipLocationChanges(int[] Assign, int[] Unassign);
+public sealed record SaveHardshipRatesRequest(long ExpectedRevision, DateOnly EffectiveFrom, Dictionary<string, decimal> Rates,
+    string? RenameFrom = null, HardshipLocationChanges? LocationChanges = null);
 
 public sealed class LocationSalaryRule
 {

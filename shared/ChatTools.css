@@ -1,0 +1,29 @@
+.frev-chat-picker, .frev-chat-log, .frev-chat-download, .frev-chat-picker button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+}
+.frev-chat-picker { grid-column: 1 / -1; }
+.frev-chat-picker button, .frev-chat-download {
+  font: inherit;
+  font-size: .82rem;
+  color: #075f9e;
+  background: #edf7ff;
+  border: 1px solid #bfdcf5;
+  border-radius: 8px;
+  padding: 6px 9px;
+  cursor: pointer;
+}
+.frev-chat-picker button:disabled, .frev-chat-download:disabled { opacity: .6; cursor: wait; }
+.frev-chat-picker button:hover, .frev-chat-download:hover { background: #dbefff; }
+.frev-chat-picker button span:last-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.frev-chat-download { margin-top: 6px; overflow-wrap: anywhere; text-align: left; }
+.frev-chat-download small { white-space: nowrap; }
+.frev-chat-log { font-weight: 600; flex-wrap: wrap; margin-top: 5px; color: #12604f; }
+.frev-chat-log.missed, .frev-chat-log.failed, .frev-chat-log.declined { color: #ad283a; }
+.frev-chat-log span:last-child { font-variant-numeric: tabular-nums; }
+.ess-chat-compose .frev-chat-picker button { min-height: 30px; }
+.ess-chat-compose:has(.frev-chat-picker) { flex-wrap: wrap; }
+.ess-chat-compose .frev-chat-picker { flex-basis: 100%; }

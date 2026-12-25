@@ -53,17 +53,39 @@ ORDER BY COALESCE(pref.work_location_id,0) DESC,pref.id DESC LIMIT 1)";
     // their location or client preference before falling back to the calendar month.
     internal static (string Start, string End) PolicyCycleSql(string alias, string monthExpression)
     {
-        var days = PolicyCycleDaysSql(alias);
+        var days = PolicyCycleDaysSql(alias, monthExpression);
         return AttendanceCycleDatesSql(monthExpression, days.StartDay, days.EndDay);
     }
 
-    internal static (string StartDay, string EndDay) PolicyCycleDaysSql(string alias)
+    // Resolve the latest employee version before falling back to group, location or client.
+    // A null pair is a dated return to the inherited cycle.
+    internal static string EmployeeCycleSql(string alias, string monthExpression, bool endDay = false)
+    {
+        var field = endDay ? "EndDay" : "StartDay";
+        return $"""
+            (SELECT ec.cycleDay FROM modulesettings ms
+             JOIN JSON_TABLE(COALESCE(JSON_EXTRACT(ms.SettingsJson,CONCAT('$.attendanceIntegration.EmployeeCycles."',{alias}.Id,'"')),JSON_ARRAY()),
+                '$[*]' COLUMNS (effectiveMonth CHAR(7) PATH '$.EffectiveMonth',cycleDay INT PATH '$.{field}')) ec ON TRUE
+             WHERE ms.client_id={alias}.ClientId AND ms.ModuleCode='leave_attendance' AND ec.effectiveMonth<={monthExpression}
+             ORDER BY ec.effectiveMonth DESC LIMIT 1)
+            """;
+    }
+
+    internal static string AssignedCycleDaySql(string alias, string monthExpression, bool endDay = false)
+    {
+        var group = endDay ? "g.attendance_cycle_end_day" : "g.attendance_cycle_start_day";
+        return $"COALESCE({EmployeeCycleSql(alias, monthExpression, endDay)},{group},{AttendanceCyclePreferenceSql(alias, endDay)},{(endDay ? 31 : 1)})";
+    }
+
+    internal static (string StartDay, string EndDay) PolicyCycleDaysSql(string alias, string? monthExpression = null)
     {
         var from = $"FROM attendance_group_employees cycle_membership JOIN attendance_groups cycle_policy ON cycle_policy.id=cycle_membership.attendance_group_id AND cycle_policy.client_id={alias}.ClientId AND cycle_policy.is_active=TRUE WHERE cycle_membership.employee_id={alias}.Id";
         var unique = "COUNT(DISTINCT CONCAT(cycle_policy.attendance_cycle_start_day,':',cycle_policy.attendance_cycle_end_day))=1 AND MIN(cycle_policy.attendance_cycle_start_day) BETWEEN 1 AND 31 AND MIN(cycle_policy.attendance_cycle_end_day) BETWEEN 1 AND 31";
         var startDay = $"(SELECT CASE WHEN COUNT(*)=0 THEN COALESCE({AttendanceCyclePreferenceSql(alias)},1) WHEN {unique} THEN MIN(cycle_policy.attendance_cycle_start_day) END {from})";
         var endDay = $"(SELECT CASE WHEN COUNT(*)=0 THEN COALESCE({AttendanceCyclePreferenceSql(alias, endDay: true)},31) WHEN {unique} THEN MIN(cycle_policy.attendance_cycle_end_day) END {from})";
-        return (startDay, endDay);
+        if (monthExpression is null) return (startDay, endDay);
+        return ($"COALESCE({EmployeeCycleSql(alias, monthExpression)},{startDay})",
+            $"COALESCE({EmployeeCycleSql(alias, monthExpression, true)},{endDay})");
     }
 
     internal static (string Start, string End) AttendanceCycleDatesSql(string monthExpression, string startDay, string endDay)

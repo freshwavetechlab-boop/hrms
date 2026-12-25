@@ -140,6 +140,60 @@ public class WorkLocationSalaryCategoryTests
     }
 
     [Fact]
+    public void RateEditorMovesAssignsAndClearsOnlySelectedSitesInTheMaster()
+    {
+        var doc = Document();
+        WorkLocationSalaryCategory.ApplyHardshipRates(doc, new(5, new(2026, 1, 1), new() { ["A"] = 10, ["B"] = 15 }));
+        doc.Locations[0].HardshipCategory = "A";
+        doc.Locations[1].HardshipCategory = "B";
+        doc.Locations.Add(new() { WorkLocationId = 30, HardshipCategory = "A" });
+        doc.Locations.Add(new() { WorkLocationId = 40, HardshipCategory = "B" });
+        WorkLocationSalaryCategory.ApplyHardshipRates(doc, new(5, new(2026, 7, 1), new() { ["A"] = 12 },
+            LocationChanges: new([20, 50], [10, 30])), new HashSet<int> { 10, 20, 30, 50 });
+
+        var master = new[] { 10, 20, 30, 40, 50 }.Select(id => new WorkLocation { Id = id, ClientId = 7 }).ToArray();
+        WorkLocationSalaryCategory.Project(master, new Dictionary<int, LocationSalaryRulesDocument> { [7] = doc });
+        Assert.Equal(new[] { "", "A", "", "B", "A" }, master.Select(row => row.HardshipCategory));
+        Assert.Equal("Metro", master[0].SalaryCityCategory);
+        Assert.Equal("NonMetro", master[1].SalaryCityCategory);
+        Assert.DoesNotContain(doc.Locations, row => row.WorkLocationId == 30);
+        Assert.Equal(new decimal[] { 10, 12 }, doc.HardshipRates.Where(rate => rate.Category == "A").Select(rate => rate.Rate));
+        Assert.Equal(2, doc.Rules.Count);
+        Assert.Single(doc.Bindings);
+        Assert.Equal(5, doc.Revision); // The repository increments once per save.
+    }
+
+    [Fact]
+    public void RateEditorRejectsUnownedInactiveDuplicateAndWrongCategoryLocationsBeforeChangingRates()
+    {
+        var doc = Document();
+        WorkLocationSalaryCategory.ApplyHardshipRates(doc, new(5, new(2026, 1, 1), new() { ["A"] = 10, ["B"] = 15 }));
+        doc.Locations[0].HardshipCategory = "B";
+        var before = JsonSerializer.Serialize(doc);
+        foreach (var changes in new HardshipLocationChanges[] {
+            new([99], []), new([20, 20], []), new([10], [10]), new([], [10]), new([], []), new(null!, []) })
+        {
+            Assert.Throws<InvalidOperationException>(() => WorkLocationSalaryCategory.ApplyHardshipRates(doc,
+                new(5, new(2026, 1, 1), new() { ["A"] = 20 }, LocationChanges: changes), new HashSet<int> { 10, 20 }));
+            Assert.Equal(before, JsonSerializer.Serialize(doc));
+        }
+    }
+
+    [Fact]
+    public void RenameAndSiteChangesUseTheOriginalCategoryAndKeepItsHistory()
+    {
+        var doc = Document();
+        WorkLocationSalaryCategory.ApplyHardshipRates(doc, new(5, new(2026, 1, 1), new() { ["A"] = 10 }));
+        doc.Locations[0].HardshipCategory = "A";
+        WorkLocationSalaryCategory.ApplyHardshipRates(doc,
+            new(5, new(2026, 6, 1), new() { ["Hills"] = 15 }, "A", new([20], [10])), new HashSet<int> { 10, 20 });
+        Assert.Empty(doc.Locations.Single(site => site.WorkLocationId == 10).HardshipCategory);
+        Assert.Equal("Hills", doc.Locations.Single(site => site.WorkLocationId == 20).HardshipCategory);
+        Assert.All(doc.HardshipRates, rate => Assert.Equal("Hills", rate.Category));
+        Assert.Equal(2, doc.HardshipRates.Count);
+    }
+
+    [Fact]
     public void RenameRetainsHistoryAndSiteMappingsAndWillNotMergeExistingCategories()
     {
         var doc = Document();

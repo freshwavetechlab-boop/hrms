@@ -30,7 +30,6 @@ public partial class PayRunRepository
         var month = today.ToString("yyyy-MM", CultureInfo.InvariantCulture);
         var start = new DateOnly(today.Year, today.Month, 1);
         var end = start.AddMonths(1).AddDays(-1);
-        var days = end.Day;
 
         await using var db = CreateConnection();
         await db.OpenAsync(token);
@@ -45,6 +44,7 @@ public partial class PayRunRepository
         if (employees.Count == 0) return [];
 
         await LoadEmployeeBasicPayAsync(db, tx, employees, month, applyTemplatePolicy: true, effectiveOn: today);
+        var divisors = await WeeklyOffAttendanceService.ReadSalaryDivisorsAsync(db, tx, clientId, month, employees.Select(e => e.Id).ToArray(), includeDefaults: true);
         var setup = ReadPayrollSetup(await PayrollDataTableStore.GetSetupJsonAsync(db, tx, clientId, month));
         await LoadEsicCoverageAsync(db, tx, setup.Esic, employees, month);
         var rules = await LocationSalaryRulesRepository.ReadAsync(db, tx, clientId);
@@ -75,6 +75,7 @@ public partial class PayRunRepository
                 try
                 {
                     employee.PfPolicyPeriod = EmployeePfCoverage.IsExcluded(employee.PersonalJson) ? null : pfPeriod.Value;
+                    var days = ProjectionDays(divisors.GetValueOrDefault(employee.Id), end.Day);
                     gross[employee.Id] = CalculateRevisionCompensation(employee, setup, rules, locations, month, days,
                         splits?.GetValueOrDefault(employee.Id), previews).Gross;
                 }
@@ -147,7 +148,7 @@ public partial class PayRunRepository
         var splits = (await ManualLocationAttendance.ReadAsync(db, tx, clientId, effectiveMonth)).MonthlySplits;
         var start = DateOnly.FromDateTime(PayPeriodStart(effectiveMonth));
         var end = start.AddMonths(1).AddDays(-1);
-        var payrollDays = end.Day;
+        var divisors = await WeeklyOffAttendanceService.ReadSalaryDivisorsAsync(db, tx, clientId, effectiveMonth, employees.Select(e => e.Id).ToArray(), includeDefaults: true);
         await LoadEsicCoverageAsync(db, tx, newSetup.Esic, employees, effectiveMonth);
         var needsPf = employees.Any(employee => !EmployeePfCoverage.IsExcluded(employee.PersonalJson));
         var versions = needsPf ? PfPolicyCalculator.ApplicableVersions(await PfPolicyRepository.ReadVersionsAsync(db, tx, clientId), templateKey, start, end) : [];
@@ -165,9 +166,11 @@ public partial class PayRunRepository
         {
             var excludePf = EmployeePfCoverage.IsExcluded(employee.PersonalJson);
             var split = splits.GetValueOrDefault(employee.Id);
+            int payrollDays;
             (decimal Ctc, decimal Net, decimal Gross) newAmount;
             try
             {
+                payrollDays = ProjectionDays(divisors.GetValueOrDefault(employee.Id), end.Day);
                 employee.PfPolicyPeriod = excludePf ? null : newPfPeriod;
                 newAmount = CalculateRevisionCompensation(employee.HistoricalContextClone(), newSetup, rules, locations, effectiveMonth, payrollDays, split);
             }
@@ -191,6 +194,9 @@ public partial class PayRunRepository
         }
         return output;
     }
+
+    private static int ProjectionDays(AttendanceSalaryDivisor? basis, int fallback) =>
+        basis is { Issue.Length: > 0 } ? throw new InvalidOperationException(basis.Issue) : basis?.Days ?? fallback;
 
     private static async Task<Dictionary<int, WorkLocation>> ReadRevisionLocationsAsync(MySqlConnection db, MySqlTransaction tx, int clientId) =>
         (await db.QueryAsync<WorkLocation>("""

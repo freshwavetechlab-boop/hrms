@@ -59,6 +59,7 @@ export default function LocationSalaryRulesEditor({ clientId, locations, compone
   const tokens = formulaValues.map(value => value.token), catalogueReady = !catalogue.loading && !catalogue.error && tokens.length > 0
   const roster = locations.filter(location => location.clientId === clientId && location.isActive)
     .sort((a, b) => a.id === workLocationId ? -1 : b.id === workLocationId ? 1 : a.name.localeCompare(b.name))
+  const hardshipCategories = new Map(document?.locations.map(site => [site.workLocationId, site.hardshipCategory]))
   const dirty = !!document && JSON.stringify(document) !== baseline
   const canManage = !!session && (!session.user.clientId || session.user.clientId === clientId) && (session.user.permissions.includes('settings.manage') || session.user.permissions.includes('client.settings.manage'))
   const columns = [...new Set(selectedColumns.filter(id => included.includes(id)))]
@@ -118,7 +119,10 @@ export default function LocationSalaryRulesEditor({ clientId, locations, compone
       if (controller.signal.aborted || requestScope.current !== sequence) return
       if (!result.ok) { setError(result.status === 409 ? `${result.error || 'These rules changed in another window.'} Reload and review your changes before saving.` : result.error || 'Unable to save location salary rules.'); return }
       if (result.data.clientId !== requestClient) { setError('The server returned a different client. Refresh before continuing.'); return }
-      setDocument(result.data); setBaseline(JSON.stringify(result.data)); setFormulaDrafts({}); setMessage(!rate ? 'Location formulas saved.' : 'wageRate' in rate ? 'Wage rate saved.' : 'Hardship rates saved.'); onSaved?.(result.data)
+      setDocument(result.data); setBaseline(JSON.stringify(result.data)); setFormulaDrafts({})
+      setMessage(!rate ? 'Location formulas saved.' : 'wageRate' in rate ? 'Wage rate saved.' : rate.locationChanges
+        ? 'Hardship rate and Work Location master updated.' : 'Hardship rates saved.')
+      onSaved?.(result.data)
     } catch (error) {
       if (!controller.signal.aborted && requestScope.current === sequence) setError(error instanceof Error ? error.message : 'Unable to save location salary rules.')
     } finally {
@@ -187,10 +191,11 @@ export default function LocationSalaryRulesEditor({ clientId, locations, compone
       setMode(value as typeof mode); setError(''); setMessage('')
     }} /><Button size="small" icon={<ReloadOutlined />} disabled={loading || saving} onClick={refresh}>Reload</Button></header>
     {error && <Alert type="error" showIcon message={error} />}
-    {message && <Alert type="success" showIcon message={message} />}
+    {message && !ratesDirty && <Alert type="success" showIcon message={message} />}
     {loading && <Spin />}
     {!clientId && <Alert type="info" message="Select a client to configure its location salary rules." />}
-    {mode === 'Hardship rates' ? document && <CategoryRatesEditor key={`${document.clientId}:${document.revision}`} saved={document.hardshipRates ?? []}
+    {mode === 'Hardship rates' ? document?.clientId === clientId && <CategoryRatesEditor key={`${document.clientId}:${document.revision}`} saved={document.hardshipRates ?? []}
+      sites={roster.map(site => ({ id: site.id, name: site.name, city: site.city, state: site.state, category: hardshipCategories.get(site.id) || '' }))}
       editable={editable} saving={saving} onDirtyChange={setRatesDirty} onSave={update => void save(update)} /> : <>
     {!templateLines && applicableTemplates.length > 1 && <label className="location-salary-column-picker"><span>Template formulas</span><Select aria-label="Location formula salary template" showSearch optionFilterProp="label" disabled={loading || saving} placeholder="Choose a salary template" value={selectedTemplate?.id ? String(selectedTemplate.id) : undefined} options={applicableTemplates.map(template => ({ value: String(template.id), label: template.name }))} onChange={setSelectedTemplateId} /></label>}
     {!templateLines && applicableTemplates.length === 1 && <span>Template formulas: {selectedTemplate?.name}</span>}

@@ -1,0 +1,17 @@
+.frev-call-start.ant-btn { margin: 4px 0 0 6px; color: #007657; border-color: #93d6bd; background: #effdf7; }
+.frev-call { display: flex; flex-direction: column; align-items: center; gap: 15px; padding: 14px 0 6px; text-align: center; color: #40546b; }
+.frev-call strong { font-size: 18px; color: #12345a; overflow-wrap: anywhere; max-width: 100%; }
+.frev-call-ring { display: grid; place-items: center; width: 62px; height: 62px; margin: 10px; border-radius: 50%; background: linear-gradient(145deg,#12b495,#057657); color: white; font-size: 28px; }
+.frev-call-media { width: 100%; }
+.frev-call .frev-call-missed { animation: none; background: #ffe7e5; color: #b72e3e; transform: rotate(135deg); }
+.frev-call-media:not(:has(video)) { display: contents; }
+.frev-call-media video { width: 100%; max-height: 54dvh; object-fit: contain; background: #102339; border-radius: 12px; }
+@media (prefers-reduced-motion: no-preference) {
+  .frev-call-ring { animation: frev-ringing 1.6s ease-out infinite; }
+}
+@keyframes frev-ringing {
+  0% { box-shadow: 0 0 0 0 #1dad8055; }
+  18% { transform: rotate(-14deg); }
+  30% { transform: rotate(12deg); }
+  65%,100% { transform: none; box-shadow: 0 0 0 16px #1dad8000; }
+}

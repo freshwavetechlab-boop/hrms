@@ -1,5 +1,9 @@
 # Frevo HRMS project guidance
 
+## Keep both portal designs available
+
+Use the shared Windows workspace design for modules opened from the four-pane module picker. Keep the standard design available from the Select module drawer. For new pages and dashboard metrics, reuse `WorkspaceTheme`, `WorkspaceIcon`, and the animated illustrations in `payroll-ui/src/components/layout/ModuleArtwork.tsx`. Choose a meaningful illustration for each navigation item, metric and section. Use soft blue translucent surfaces, legible text and restrained motion with a reduced-motion fallback. Preserve the original icon as the standard-mode fallback, existing status colors, permissions and data behavior. Check both modes on narrow and wide screens.
+
 ## Verify offer letters end to end
 
 For offer-letter investigations and changes, use `frevo-offer-letter-wiring` when available at `C:/Users/APPC0024/.codex/skills/frevo-offer-letter-wiring/SKILL.md`. Trace the selected template and generated PDF through the actual mail attachment, HRMS sent copy, candidate joining link and logged-in employee ESS documents. Check pipeline and employee-list sources separately. Report any unverified step and preserve existing deliveries during diagnosis.

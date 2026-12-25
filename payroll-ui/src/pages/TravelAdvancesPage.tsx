@@ -1,4 +1,5 @@
 import { clientChoice } from '../components/ClientOption'
+import { PageHeaderPortal } from '../components/layout/AppPageHeader'
 import { useEffect, useMemo, useState } from 'react'
 import { Button, Modal } from 'antd'
 import DataTable from '../components/DataTable'
@@ -63,7 +64,7 @@ export default function TravelAdvancesPage() {
   return <section className="travel-advances-page">
     <div className="card report-workspace travel-advance-workspace">
       <div className="travel-advance-filters">
-        {!clientScoped && <label><span>Client</span><SearchSelect value={clientId} onChange={value => setClientId(Number(value))} options={selectOptions(clients.map(clientChoice), 'All clients', 0)} /></label>}
+        {!clientScoped && <PageHeaderPortal slot="workspace-client-controls"><SearchSelect ariaLabel="Travel advances client" value={clientId} onChange={value => setClientId(Number(value))} options={selectOptions(clients.map(clientChoice), 'All clients', 0)} /></PageHeaderPortal>}
         <label><span>Status</span><SearchSelect value={status} onChange={setStatus} options={selectOptions(statuses, 'All statuses')} /></label>
         <Button onClick={() => void load()}>Refresh</Button>
       </div>

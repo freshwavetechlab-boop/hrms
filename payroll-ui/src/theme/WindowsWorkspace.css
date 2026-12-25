@@ -1,0 +1,156 @@
+/* Opt in at the authenticated shell. Keep sticky surfaces and table cells opaque. */
+.hrms-shell.windows-workspace {
+  --hrms-brand: #0877c9;
+  --hrms-brand-strong: #075693;
+  --hrms-line: #cbdff2;
+  --hrms-ink: #102d4a;
+  --hrms-muted: #526b83;
+  --hrms-panel: #ffffffbf;
+  --hrms-canvas: #e8f2ff;
+  --hrms-soft-blue: #d9ecff;
+  --hrms-radius: 16px;
+  --glass-surface: linear-gradient(125deg, #ffffffdf, #f6fbffb8);
+  --glass-shadow: inset 0 1px #fff, 0 1px 2px #24588910, 0 7px 24px #28557b0d;
+  background:
+    radial-gradient(ellipse at 85% 0%, #aed7ff91, transparent 55%),
+    radial-gradient(ellipse at 32% 108%, #c5caff87, transparent 45%),
+    linear-gradient(130deg, #f5fbff, #dfedff 66%, #e2f7fa);
+  font-family: 'Segoe UI Variable', 'Segoe UI', 'DM Sans', sans-serif;
+}
+.windows-workspace .hrms-main, .windows-workspace .hrms-content { background: transparent; }
+.windows-workspace .hrms-topbar {
+  background: linear-gradient(115deg, #ffffffe3, #ecf6ffbc); backdrop-filter: blur(20px) saturate(135%);
+  box-shadow: 0 3px 12px #1445700a; border-color: #ffffffcc;
+}
+.windows-workspace .hrms-topbar > .hrms-page-header { background: transparent; border-color: #cce1f7; }
+.windows-workspace .hrms-topbar :is(.topbar-icon-btn.ant-btn,.agentic-mode-button.ant-btn,.dashboard-switcher) {
+  color: #105b99; border-color: #c4dff6; background: #ffffffac; box-shadow: 0 2px 4px #214e740a;
+}
+.windows-workspace .hrms-module-launcher { box-shadow: inset 3px 0 #0078d4, 0 0 0 1px #82bfec, 0 2px 5px #28659415; }
+.windows-workspace .hrms-client-scope { border-color: #b5d6f3; background: #e3f2ff; }
+.windows-workspace .hrms-sidebar {
+  border-right-color: #fff; background: linear-gradient(165deg, #ffffffcf, #e7f3ffe8 67%, #d6e9ffe3);
+  box-shadow: 5px 0 20px #2653780b;
+}
+.windows-workspace .hrms-sidebar-head { background: #ffffff45; border-color: #d6e6f7; }
+.windows-workspace .hrms-sidebar-context {
+  background: linear-gradient(120deg, #fff, #e4f2ff); border: 1px solid #fff;
+  box-shadow: var(--glass-shadow); border-radius: 14px;
+}
+.windows-workspace .hrms-sidebar-context > i, .windows-workspace .hrms-page-heading .hrms-page-icon {
+  background: none; box-shadow: none; border: none; padding: 0;
+}
+.windows-workspace .hrms-sidebar-context > i .module-artwork { flex: none; width: 40px; height: 36px; }
+.windows-workspace .hrms-topbar .hrms-page-icon .module-artwork { width: 36px; height: 33px; }
+.windows-workspace .hrms-topbar .dashboard-switcher .module-artwork { width: 25px; height: 24px; flex: none; }
+.windows-workspace .hrms-sidebar .context-menu { background: transparent; }
+.windows-workspace .hrms-sidebar .menu-label .module-artwork,
+.ant-menu-submenu-popup .menu-label .module-artwork {
+  width: 30px; height: 28px; flex: 0 0 30px; filter: drop-shadow(0 2px 2px #23477827);
+}
+.windows-workspace .hrms-sidebar .menu-label { min-width: 0; gap: 8px; }
+.windows-workspace:not(.rail-collapsed) .hrms-sidebar .context-menu a .menu-label > span {
+  white-space: normal; line-height: 1.3; overflow-wrap: anywhere;
+}
+.windows-workspace .hrms-sidebar .context-menu :is(a,button),
+.windows-workspace .hrms-sidebar .ant-menu :is(.ant-menu-item,.ant-menu-submenu-title) {
+  color: #254361; border-radius: 10px; min-height: 42px;
+}
+.windows-workspace .hrms-sidebar .context-menu :is(a,button) small { color: #617b97; }
+.windows-workspace .hrms-sidebar .context-menu :is(a,button):hover { background: #ffffffaa; }
+.windows-workspace .hrms-sidebar .context-menu :is(a,button).active,
+.windows-workspace .hrms-sidebar .ant-menu .ant-menu-item-selected {
+  color: #064f8c; background: linear-gradient(100deg,#c9e6ff,#e1f1ff);
+  box-shadow: inset 3px 0 #0078d4,inset 0 0 0 1px #acd4f5;
+}
+.windows-workspace .hrms-sidebar .menu-label:hover .module-artwork { transform: scale(1.09); }
+.dashboard-switch-item:has(.module-artwork) { display: grid; align-items: center; grid-template-columns: 36px 1fr; column-gap: 9px; }
+.dashboard-switch-item .module-artwork { grid-row: span 2; width: 34px; height: 32px; }
+
+/* Shared modules, record lists and payroll retain their own heights and status colors. */
+.windows-workspace .hrms-page-body :is(.ant-card, .card, .regular-journey-hero, .regular-journey-checklist,
+  .regular-journey-metrics, .regular-journey-sidebar-content, .candidate-filter-panel, .dashboard-position-matrix, .excel-dashboard-details > article,
+  .dashboard-filter-shell, .dashboard-section-card, .dashboard-chart-card) {
+  background: var(--glass-surface); border-color: #ffffffdc; box-shadow: var(--glass-shadow); border-radius: var(--hrms-radius);
+}
+.windows-workspace .hrms-page-body .ant-card-head { background: #f5faff85; border-bottom-color: #d8e8f6; }
+.windows-workspace .hrms-page-body :is(.regular-payroll-progress,.candidate-application-card,.recruitment-record-card) {
+  background: linear-gradient(120deg,#ffffffed,#edf7ffdf); border-color: #c7dff7;
+}
+.windows-workspace .hrms-page-body .ant-table-wrapper .ant-table-thead > tr > th { color: #244c74; background: #e9f4ff; }
+.windows-workspace .hrms-page-body .ant-table-wrapper .ant-table-tbody > tr:hover > td { background: #eff8ff; }
+.windows-workspace .hrms-page-body .ant-btn-primary:not(:disabled):not(.ant-btn-dangerous) {
+  box-shadow: inset 0 1px #ffffff50, 0 3px 8px #0f568c21;
+}
+.windows-workspace :is(.regular-view-tabs,.attendance-view-tabs,.ant-segmented) {
+  border-color: #c6dff4; background: #e4f1ff;
+}
+.windows-workspace .ant-segmented .ant-segmented-item-selected { color: #06518e; box-shadow: inset 0 -2px #0078d4,0 1px 4px #22426313; }
+.windows-workspace .hrms-page-footer:not(:empty) { background: #edf7ffed; border-color: #fff; }
+.windows-workspace .hrms-page-body :is(.workflow-client-empty,.employee-client-empty,.attendance-client-empty.card) {
+  background: var(--glass-surface); border: 1px solid #fffe; border-radius: 18px;
+  width: 100%; min-height: 200px; margin: 0; padding: 32px 16px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  text-align: center; box-shadow: var(--glass-shadow);
+}
+.windows-workspace .hrms-page-body :is(.workflow-client-empty,.employee-client-empty,.attendance-client-empty) .module-artwork {
+  width: 106px; height: 94px; margin: 0 auto 12px;
+}
+.windows-workspace .attendance-client-empty .attendance-empty-copy h3 { font-family: inherit; }
+
+/* Windows dashboard tiles use the same artwork as the module chooser. */
+.windows-workspace .dashboard-engine {
+  --dashboard-ink: #122f50; --dashboard-muted: #506880; --dashboard-border: #cfdfef;
+}
+.windows-workspace .hrms-page-body .dashboard-engine .dashboard-kpi-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 225px), 1fr)); gap: 14px;
+}
+.windows-workspace .dashboard-engine button.dashboard-kpi {
+  --tile-wash: #c3e2ff;
+  display: flex; flex-direction: column; justify-content: center; align-items: stretch;
+  min-height: 132px; padding: 16px; border: 1px solid #fffe; border-radius: 18px;
+  background: radial-gradient(circle at 93% 8%,var(--tile-wash),transparent 60%), var(--glass-surface);
+  box-shadow: var(--glass-shadow);
+}
+.windows-workspace .dashboard-engine .dashboard-kpi.tone-success { --tile-wash:#bceddd; }
+.windows-workspace .dashboard-engine .dashboard-kpi.tone-warning { --tile-wash:#ffe2ab; }
+.windows-workspace .dashboard-engine .dashboard-kpi.tone-danger { --tile-wash:#ffd6d6; }
+.windows-workspace .dashboard-engine .dashboard-kpi.tone-neutral { --tile-wash:#e0ddff; }
+.windows-workspace .dashboard-kpi .dashboard-kpi-icon {
+  position: absolute; top: 10px; right: 10px; width: 28%; max-width: 85px; height: auto; background: none;
+}
+.windows-workspace .dashboard-kpi-icon .module-artwork { width: 100%; height: auto; }
+.windows-workspace .dashboard-kpi .dashboard-kpi-copy { gap: 9px; }
+.windows-workspace .dashboard-kpi .dashboard-kpi-copy :is(small,em) { white-space: normal; overflow: visible; letter-spacing: normal; text-transform: none; color: #405e7c; }
+.windows-workspace .dashboard-kpi .dashboard-kpi-copy small { font-size: 14px; line-height: 1.25; padding-right: 29%; font-weight: 650; }
+.windows-workspace .dashboard-kpi .dashboard-kpi-copy strong { font-size: clamp(23px,2vw,31px); line-height: 1.12; letter-spacing: -.03em; overflow-wrap: anywhere; padding-right: 24%; }
+.windows-workspace .dashboard-kpi .dashboard-kpi-copy em { font-size: 11px; line-height: 1.35; }
+.windows-workspace .dashboard-kpi:has(.dashboard-kpi-delta) .dashboard-kpi-copy em { padding-right: 50px; }
+.windows-workspace .dashboard-kpi .dashboard-kpi-delta { position: absolute; right: 10px; bottom: 12px; }
+.windows-workspace .dashboard-kpi:not(:disabled):hover { border-color: #6cb8f1; box-shadow: 0 6px 16px #15487919; }
+.windows-workspace .dashboard-engine .dashboard-section-heading { justify-content: flex-start; gap: 12px; border-color: #d6e6f5; }
+.windows-workspace .dashboard-engine .dashboard-section-heading > span:last-child { margin-inline-start: auto; }
+.windows-workspace .dashboard-section-heading > .module-artwork { width: 46px; height: 41px; flex: none; }
+.windows-workspace .dashboard-chart-card h3 { display: flex; gap: 7px; align-items: center; }
+.windows-workspace .dashboard-chart-card h3 .module-artwork { width: 30px; height: 28px; flex: none; }
+.windows-workspace .dashboard-classification-group { background: #f4f9ffbd; border-color: #d5e5f6; }
+.windows-workspace .hrms-dashboard .dashboard-classification-track i { background: linear-gradient(90deg, #46bfea, #087bd3); }
+.windows-workspace .dashboard-action-icon .module-artwork { height: 27px; width: 29px; }
+.windows-workspace .regular-journey-metric .regular-journey-metric-icon { background: none; width: 31px; height: 28px; }
+.windows-workspace .regular-journey-metric.is-employees .regular-journey-metric-icon { width: 47px; height: 39px; }
+.windows-workspace .regular-journey-metric-icon .module-artwork { width: 100%; height: 100%; }
+.windows-workspace .hrms-topbar .regular-view-tabs button[aria-current="page"],
+.windows-workspace .hrms-topbar .attendance-view-tabs button[aria-selected="true"] {
+  background: linear-gradient(#1684d3,#056cb6); color: #fff;
+}
+.windows-workspace .hrms-topbar .dashboard-month-control { display: inline-flex; flex-wrap: nowrap; width: auto; align-items: center; }
+.windows-workspace .hrms-topbar .dashboard-month-control input { width: 170px; height: 36px; min-width: 0; }
+.windows-workspace .hrms-page-body .ant-tabs .ant-tabs-tab-active .ant-tabs-tab-btn { color: #076fc3; }
+.windows-workspace .hrms-page-body .ant-tabs .ant-tabs-ink-bar { background: #076fc3; }
+@media (max-width: 1080px) {
+  .windows-workspace .hrms-topbar .dashboard-month-control > span:not(.anticon) { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .windows-workspace .module-artwork { transition: none; }
+  .windows-workspace .hrms-sidebar .menu-label:hover .module-artwork { transform: none; }
+}

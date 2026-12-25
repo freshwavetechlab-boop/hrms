@@ -13,6 +13,7 @@ public sealed class InternalInterviewOptions
     public string LiveKitApiUrl { get; set; } = "";
     public string LiveKitApiKey { get; set; } = "";
     public string LiveKitApiSecret { get; set; } = "";
+    internal Payroll.API.Services.DevSetuRelay? SupportRelay { get; set; }
     public bool LiveKitWebhooksEnabled { get; set; }
     public bool SpeechEnabled { get; set; }
     public string RecordingDirectory { get; set; } = "";

@@ -16,7 +16,7 @@ export function monthlyAttendanceCalendarDays(month: string) {
 export function buildMonthlyAttendanceWorkbook(rows: MonthlyAttendanceWorkbookRow[], month: string, includeExisting = true): XlsxSheet[] {
   const calendarDays = monthlyAttendanceCalendarDays(month)
   if (calendarDays === undefined) throw Error('Select a valid payroll month before downloading attendance.')
-  const headers = ['EmployeeId', 'EmployeeCode', 'EmployeeName', 'WorkLocationId', 'WorkLocation', 'State', 'WorkingDays', 'PresentDays', 'PayableDays', 'Remarks']
+  const headers = ['EmployeeId', 'EmployeeCode', 'EmployeeName', 'WorkLocationId', 'WorkLocation', 'State', 'Payroll Days', 'PresentDays', 'PayableDays', 'Remarks']
   return [{ name: 'Attendance', freezeRows: 1, freezeColumns: 3, columnWidths: [14, 22, 30, 18, 30, 24, 18, 18, 18, 44],
     rows: [headers.map(value => ({ value, style: 'header' as const })), ...rows.map((row, index) => {
       const present = includeExisting ? row.presentDays ?? '' : ''

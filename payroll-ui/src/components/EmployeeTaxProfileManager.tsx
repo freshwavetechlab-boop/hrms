@@ -1,4 +1,5 @@
 import { clientChoice } from './ClientOption'
+import { PageHeaderPortal } from './layout/AppPageHeader'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Alert, Button } from 'antd'
@@ -199,7 +200,7 @@ export default function EmployeeTaxProfileManager() {
     {linkedEmployeeId > 0 && <Alert type="info" showIcon message={`Employee Master reference: ${employees.find(row => row.id === linkedEmployeeId)?.employeeCode || `Employee #${linkedEmployeeId}`}`} description={searchReady && !employees.some(row => row.id === linkedEmployeeId && row.clientId === linkedClientId) ? 'This employee is unavailable within your permitted client scope.' : 'The linked employee and financial year open automatically.'} action={<Button size="small" onClick={clearFilters}>Clear reference</Button>} />}
     <div className="component-guide tax-guide"><b>Employee tax profile</b><span>Search employees first, then open one employee to maintain regime, planned declaration, and approved POI values.</span></div>
     <section className="tax-rule-card"><h3>Search criteria</h3><div className="grid">
-      {!clientScoped && <F l="Client"><Sel v={clientId} set={value => resetScope({ clientId: value })} a={clients.map(clientChoice)} /></F>}
+      {!clientScoped && <PageHeaderPortal slot="workspace-client-controls"><F l="Client"><Sel v={clientId} set={value => resetScope({ clientId: value })} a={clients.map(clientChoice)} /></F></PageHeaderPortal>}
       <F l="Work location"><Sel v={workLocationId} set={value => resetScope({ workLocationId: value })} a={clientLocations.map(location => `${location.id}:${location.name} - ${location.city || location.state || 'Location'}`)} /></F>
       <F l="Department"><Sel v={department} set={value => resetScope({ department: value })} a={departments} /></F>
       <F l="Designation"><Sel v={designation} set={value => resetScope({ designation: value })} a={designations} /></F>

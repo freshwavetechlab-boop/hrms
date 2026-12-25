@@ -139,6 +139,9 @@ AND RunType='Regular' AND Status IN ('AwaitingProcessing','Queued','Processing')
             ?await NamedFormulaInputStore.ReadProfilesAsync(db,tx,configuration,clientId,usedTemplateIds)
             :new Dictionary<string,NamedFormulaInputProfile>(StringComparer.Ordinal);
         var reviewPriorPeriod = PayRunRepository.PriorPeriodLocationPayReviewer(clientId, setupJson, month);
+        var salaryBases = await WeeklyOffAttendanceService.ReadSalaryDivisorsAsync(db, tx, clientId, month,
+            employees.Where(e => MonthlyPayrollCalendar.UsesCalendarDivisor(e.SourceType) && !savedRuns.ContainsKey(e.EmployeeId))
+                .Select(e => e.EmployeeId).ToArray());
         var result = new PayrollLocationAttendanceContext { ClientId = clientId, Month = month, PolicyBatchId = policyBatchId,
             GroupIds = groupIds.Order().ToList(), StorageAvailable = storage };
         foreach (var e in employees)
@@ -150,9 +153,10 @@ AND RunType='Regular' AND Status IN ('AwaitingProcessing','Queued','Processing')
                 : assignments.Where(a => a.EmployeeId == e.EmployeeId && a.Status == "Active").ToList();
             var monthDays = DateTime.DaysInMonth(start.Year, start.Month);
             var useDefaultCycle = defaultScope && assigned.Count == 0 && MonthlyPayrollCalendar.UsesCalendarDivisor(e.SourceType);
-            var effectiveDays = useDefaultCycle ? MonthlyPayrollCalendar.CycleDays(month, e.CycleStartDay, e.CycleEndDay) : monthDays;
+            var basis = assigned.Count == 0 ? salaryBases.GetValueOrDefault(e.EmployeeId) : null;
+            var effectiveDays = basis?.Days ?? (useDefaultCycle ? MonthlyPayrollCalendar.CycleDays(month, e.CycleStartDay, e.CycleEndDay) : monthDays);
             var monthlyDays = PayrollLocationAttendanceTemplates.ResolveMonthlyDays(e.HasMonthlyAttendance, effectiveDays,
-                useDefaultCycle && e.WorkingDays > 0 ? effectiveDays : e.WorkingDays, e.PresentDays, e.PayableDays);
+                (basis is not null || useDefaultCycle) && e.WorkingDays > 0 ? effectiveDays : e.WorkingDays, e.PresentDays, e.PayableDays);
             var monthly = monthlyDays.PayrollDays;
             int? savedPayRunId = savedRuns.TryGetValue(e.EmployeeId, out var runId) ? runId : null;
             if (usesEmployeePolicy || assigned.Count == 0) Add(null, null);

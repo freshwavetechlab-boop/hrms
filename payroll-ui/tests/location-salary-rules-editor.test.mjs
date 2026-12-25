@@ -112,14 +112,84 @@ test('Category loads dated daily wages for this client and saves separately from
 })
 
 test('a template with only saved hardship rates opens straight to those rates', async () => {
-  const view = mount({ props: { onTemplateRuleChange() {} } })
+  const view = mount({ props: { onTemplateRuleChange() {}, locations: [
+    ...locations, { id: 4, clientId: 42, name: 'Inactive', isActive: false },
+  ] } })
   try {
     const hardshipRates = [{ category: 'Site A', rate: 30, effectiveFrom: '2026-10-21' }]
-    await view.load({ ...document(), hardshipRates })
+    await view.load({ ...document(), hardshipRates, locations: [{ workLocationId: 1, hardshipCategory: 'Site A' }] })
     assert.equal(view.one(p => p['aria-label'] === 'Salary component rules').value, 'Hardship rates')
     assert.deepEqual(view.one(p => p.saved)?.saved, hardshipRates)
+    assert.deepEqual(view.one(p => p.saved).sites.map(site => [site.id, site.category]), [[1, 'Site A'], [2, '']])
     assert.equal(view.saves.length, 0)
   } finally { view.close() }
+})
+
+function mountRates(options = {}) {
+  let cursor, dirty, saved
+  const slots = [], output = {}
+  const react = {
+    useState(initial) {
+      const i = cursor++
+      if (!(i in slots)) slots[i] = initial
+      return [slots[i], value => { slots[i] = value }]
+    },
+    useEffect: effect => effect(),
+  }
+  new Function('exports', 'require', compile('components/HardshipRatesEditor.tsx'))(output, name =>
+    name === 'react' ? react : name === 'react/jsx-runtime' ? jsx :
+      { Form: { Item: 'FormItem' }, Select: 'Select', Button: 'Button', Space: 'Space', Input: 'Input', InputNumber: 'InputNumber' })
+  const props = {
+    saved: [{ category: 'A', effectiveFrom: '2026-01-01', rate: 10 }], editable: true, saving: false,
+    sites: ['A', 'a', 'B', ''].map((category, i) => ({ id: i + 1, name: 'Site ' + i, category })),
+    onDirtyChange(value) { dirty = value }, onSave(value) { saved = value },
+    ...options,
+  }
+  const walk = node => Array.isArray(node) ? node.flatMap(walk) : node?.props ? [node, ...walk(node.props.children)] : []
+  const render = () => { cursor = 0; return walk(output.default(props)) }
+  const save = () => render().find(node => node.props.type === 'primary').props
+  return { render, save, get dirty() { return dirty }, get saved() { return saved } }
+}
+
+test('category wage edits save and clear ESIC eligibility days independently of rate and date', () => {
+  const row = { category: 'Daily', effectiveFrom: '2026-10-26', rate: 794 }
+  for (const current of [null, 26]) {
+    const view = mountRates({ saved: [{ ...row, esicEligibilityDays: current }], wageCategories: ['Daily'] })
+    const field = () => view.render().find(node => node.props['aria-label'] === 'ESIC eligibility days').props
+    view.render().find(node => node.props.children === 'Edit').props.onClick()
+    assert.equal(field().value, current)
+    assert.equal(view.save().disabled, true)
+    for (const invalid of [0, 32, 26.5]) {
+      field().onChange(invalid)
+      assert.equal(view.save().disabled, true)
+    }
+    const next = current === null ? 26 : null
+    field().onChange(next)
+    assert.equal(view.save().disabled, false)
+    view.save().onClick()
+    assert.deepEqual(view.saved, { wageRate: { ...row, esicEligibilityDays: next } })
+  }
+})
+
+test('editing a hardship row preselects the category and saves only the location changes', () => {
+  const view = mountRates()
+  const { render, save } = view
+  const field = () => render().find(node => node.props['aria-label'] === 'Work locations for A')?.props
+  assert.equal(render().some(node => node.props['aria-label'] === 'ESIC eligibility days'), false)
+  assert.equal(field(), undefined)
+  render().find(node => node.props.children === 'Edit').props.onClick()
+  assert.deepEqual(field().value, [1, 2])
+  assert.equal(save().disabled, true)
+  field().onChange([2, 3, 4])
+  assert.equal(save().disabled, false)
+  assert.equal(view.dirty, true)
+  assert.equal(view.saved, undefined)
+  field().onChange([1, 2])
+  assert.equal(save().disabled, true)
+  assert.equal(view.dirty, false)
+  field().onChange([2, 3, 4])
+  save().onClick()
+  assert.deepEqual(view.saved, { effectiveFrom: '2026-01-01', rates: { A: 10 }, locationChanges: { assign: [3, 4], unassign: [1] } })
 })
 
 test('work locations precede component selection and the grid contains only chosen authorized rows and Main components', async () => {

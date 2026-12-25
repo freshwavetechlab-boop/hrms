@@ -25,6 +25,7 @@ export default function AppPageHeader({ title, description, icon, breadcrumbs, a
           <Breadcrumb className="hrms-page-breadcrumb" items={breadcrumbs} />
           <div className={`hrms-page-actions${recruitmentClientActions ? ' recruitment-header-client-actions' : ''}`}>
             {recruitmentClientActions && <span id="recruitment-mode-controls" />}
+            {slots === 'regular-payroll' && <span id="regular-payroll-context-controls" />}
             {actions}{slots && !externalClientScope && <span id={`${slots}-client-controls`} />}
           </div>
         </div>

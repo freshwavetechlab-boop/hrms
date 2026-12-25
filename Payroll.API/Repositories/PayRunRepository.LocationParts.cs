@@ -70,6 +70,7 @@ public sealed partial class PayRunRepository
         PfExcluded=employee.PfExcluded,
         EsicCoveredEarlier=employee.EsicCoveredEarlier, DeferEsicToMonthly=deferEsic,
         Overtime=employee.Overtime,
+        AllowPayableAbovePayrollDays=employee.AllowPayableAbovePayrollDays,
         Wages=employee.Wages?.ForSite(part.WorkLocationId),
         SplitSiteRate=employee.ManagedLocationContext?.SplitByDays == true ? employee.Hardship?.MonthlyRate(part.WorkLocationId) ?? 0m : null,
         Hardship=employee.Hardship, HardshipSite=part.WorkLocationId, HardshipWhatIf=employee.HardshipWhatIf, HardshipProjection=projection
@@ -103,7 +104,8 @@ public sealed partial class PayRunRepository
         var period=employee.LocationParts!;
         if (employee.Overtime is { Hours: > 0 } && period.Parts.Count > 1 && employee.ManagedLocationContext?.SplitByDays != true)
             throw new InvalidOperationException("Monthly overtime cannot be distributed across multiple location salary parts. Review the employee's overtime and location allocation.");
-        if(payrollDays is <1 or >31||presentDays<0||payableDays<0||presentDays>payrollDays||payableDays>payrollDays)
+        var allowExtra = period.ManagedRules && employee.AllowPayableAbovePayrollDays;
+        if(payrollDays is <1 or >31||presentDays<0||payableDays<0||presentDays>payrollDays||payableDays>(allowExtra ? SalaryDivisorRules.MaximumPayableUnits : payrollDays))
             throw new InvalidOperationException("Review the native monthly payroll/present/payable totals for location allocations.");
         if(period.Version!=1||period.ClientId!=employee.ClientId||period.EmployeeId!=employee.Id
             ||period.PayPeriod is null||!Regex.IsMatch(period.PayPeriod,@"^\d{4}-(0[1-9]|1[0-2])$")||period.Parts is null||period.Parts.Count is <1 or >1000)
@@ -116,7 +118,7 @@ public sealed partial class PayRunRepository
             employee.PfPolicyPeriod = BindRuntimePfMappings(setup.Components, setup.Structures.Single(s => s.Id == employee.SalaryStructureId && s.Active), employee.PfPolicyPeriod, employee.PersonalJson);
         if(period.Parts.Any(part=>part is null||string.IsNullOrWhiteSpace(part.PartKey)||string.IsNullOrWhiteSpace(part.AssignmentId)
             ||part.WorkLocationId<=0||string.IsNullOrWhiteSpace(part.SalaryStructureId)||part.PayrollDays is <1 or >31
-            ||part.PresentDays<0||part.PayableDays<0||part.PresentDays>part.PayrollDays||part.PayableDays>part.PayrollDays
+            ||part.PresentDays<0||part.PayableDays<0||part.PresentDays>part.PayrollDays||!allowExtra && part.PayableDays>part.PayrollDays
             ||part.SalaryInputs is null||part.ComponentScopes is null||part.AnnualCtc<0)
             ||period.Parts.Select(part=>part.PartKey).Distinct(StringComparer.Ordinal).Count()!=period.Parts.Count)
             throw new InvalidOperationException("Each location allocation needs a distinct part key, reviewed assignment, salary inputs and valid payroll/present/payable days.");
@@ -233,7 +235,7 @@ public sealed partial class PayRunRepository
                 .SelectMany(template => template.Lines.Where(line => line.ComponentId == component.Id))
                 .Select(line => ComponentFormula(line, master)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             return formulas.Length == 1 ? formulas[0] : throw new InvalidOperationException($"{component.Code}: use the same ESIC formula across the employee's location templates.");
-        });
+        }, employee.Wages?.EsicEligibilityDays);
         var hardshipActive=calculated.Any(item=>item.Trace.Any(line=>line.Code=="HARDSHIP_RATE" && line.Source.Contains("hardship rate",StringComparison.Ordinal)));
         var hardshipBases=new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "HARDSHIP_RATE" };
         if(hardshipActive)
@@ -327,7 +329,7 @@ public sealed partial class PayRunRepository
                     foreach (var token in FormulaReferences(formula).Where(EmployeeSkillFormula.IsToken))
                         bases.TryAdd(token, EmployeeSkillFormula.Value(token, employee.PayrollSkillCategory, employee.Designation, employee.PayrollEmploymentType));
                     amount = EvaluateComponentFormula(component, formula, reference.Part.AnnualCtc / 12m, payrollDays, presentDays, payableDays, bases);
-                    covered = esicRule.IsCovered(bases);
+                    covered = esicRule.IsCovered(bases, payrollDays);
                 }
                 results[id] = new(component with { ProRata = false, Formula = formula, CalculationType = excluded ? "Fixed Amount" : "Formula" },
                     amount, EarnedOverride: amount, EsicCovered: covered);

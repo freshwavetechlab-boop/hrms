@@ -1,4 +1,7 @@
 using Dapper;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Configuration;
 using MySqlConnector;
 using Payroll.API.Models;
@@ -31,6 +34,17 @@ public sealed class EssMessagingDatabaseTests
         administrator.MustChangePassword = true;
         Assert.False(EssMessagingEndpoints.CanUseEssMessaging(employee));
         Assert.False(EssMessagingRepository.CanSupport(administrator));
+    }
+
+    private static byte[] Screenshot => Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");
+
+    [Fact]
+    public void Support_screenshots_must_be_bounded_raster_images()
+    {
+        Assert.Equal("image/png", EssMessagingRepository.ScreenshotContentType(Screenshot));
+        Assert.Throws<ArgumentException>(() => EssMessagingRepository.ScreenshotContentType("<svg/>"u8));
+        Assert.Throws<ArgumentException>(() => EssMessagingRepository.ScreenshotContentType(Screenshot[..32]));
+        Assert.Throws<ArgumentException>(() => EssMessagingRepository.ScreenshotContentType(new byte[2097153]));
     }
 
     [MessagingDbFact]
@@ -87,13 +101,29 @@ public sealed class EssMessagingDatabaseTests
         Assert.Null(await repository.MessagesAsync(agent, null, true, peer.Id, null, 30, ct));
         Assert.Null(await repository.ReplyAsync(outsider, null, false, peer.Id, new("Wrong sender", null), ct));
 
-        var create = new StartEssSupportTicket("Attendance", "First support ticket", Guid.NewGuid().ToString(), null);
+        var create = new StartEssSupportTicket("Attendance", "First support ticket", Guid.NewGuid().ToString(), null, Screenshot);
         var first = Assert.IsType<EssChatConversation>(await repository.OpenSupportAsync(requester, null, create, ct));
         Assert.Equal(first.Id, (await repository.OpenSupportAsync(requester, null, create, ct))!.Id);
         Assert.StartsWith("FVO-", first.TicketNumber);
+        Assert.True(first.HasScreenshot);
+        Assert.Equal(requester.Id, (await repository.CallTicketAsync(agent, null, true, first.Id, ct))!.Owner);
+        Assert.Null(await repository.CallTicketAsync(otherAgent, null, true, first.Id, ct));
+        Assert.Null(await repository.CallTicketAsync(colleague, null, false, first.Id, ct));
+        Assert.Null(await repository.CallTicketAsync(agent, null, true, peer.Id, ct));
+        Assert.Equal(Screenshot, await repository.ScreenshotAsync(selectedAgent, null, first.Id, ct));
+        Assert.Null(await repository.ScreenshotAsync(otherAgent, null, first.Id, ct));
+        Assert.Null(await repository.ScreenshotAsync(agent, null, peer.Id, ct));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => repository.ScreenshotAsync(colleague, null, first.Id, ct));
+        await Assert.ThrowsAsync<ArgumentException>(() => repository.OpenSupportAsync(requester, null, create with { Screenshot = null }, ct));
         var second = Assert.IsType<EssChatConversation>(await repository.OpenSupportAsync(requester, null,
             new("Payslip", "Second support ticket", Guid.NewGuid().ToString(), null), ct));
         Assert.NotEqual(first.TicketNumber, second.TicketNumber);
+        Assert.False(second.HasScreenshot);
+        var pending = await repository.SupportAlertsAsync(selectedAgent, null, ct);
+        Assert.Equal(2, pending.AwaitingReply);
+        Assert.Equal(new EssSupportAlerts(0, 0), await repository.SupportAlertsAsync(otherAgent, null, ct));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => repository.SupportAlertsAsync(requester, null, ct));
+        Assert.Null(await repository.ScreenshotAsync(agent, null, second.Id, ct));
         Assert.Null(await repository.MessagesAsync(colleague, null, false, first.Id, null, 30, ct));
         Assert.Empty((await repository.InboxAsync(otherAgent, null, first.TicketNumber, 25, 0, ct)).Tickets);
         Assert.Null(await repository.ReplyAsync(otherAgent, null, true, first.Id, new("Wrong client", null), ct));
@@ -109,6 +139,7 @@ public sealed class EssMessagingDatabaseTests
         Assert.Equal(first.TicketNumber, exact.TicketNumber);
         Assert.Equal("First ticket reply", exact.LastMessage);
         Assert.True(exact.LastMessageFromSelf);
+        Assert.Equal(1, (await repository.SupportAlertsAsync(selectedAgent, null, ct)).AwaitingReply);
         var latest = (await repository.MessagesAsync(requester, null, false, first.Id, null, 1, ct))!;
         Assert.True(latest.HasMore);
         Assert.False(Assert.Single(latest.Messages).FromSelf);
@@ -119,6 +150,49 @@ public sealed class EssMessagingDatabaseTests
         Assert.Equal(3, (await repository.ConversationsAsync(requester, null, ct)).Count);
         Assert.Equal(first.Id, Assert.Single(await repository.ConversationsAsync(requester, null, ct, 1, 0, "Support")).Id);
         Assert.Equal(second.Id, Assert.Single(await repository.ConversationsAsync(requester, null, ct, 1, 1, "Support")).Id);
+        var followUp = await repository.ReplyAsync(requester, null, false, second.Id, new("Another detail", null), ct);
+        Assert.Equal(new EssSupportAlerts(1, followUp!.Id), await repository.SupportAlertsAsync(selectedAgent, null, ct));
+
+        var ticket = (await repository.CallTicketAsync(agent, null, true, first.Id, ct))!;
+        var missed = await repository.StartCallLogAsync(ticket, agent, DateTimeOffset.UtcNow, ct);
+        await repository.UpdateCallLogAsync(missed, "missed", null);
+        Assert.Null(await repository.MissedCallAsync(colleague, null, ct));
+        Assert.NotNull(await repository.MissedCallAsync(requester, null, ct));
+        Assert.False(await repository.ResolveMissedAsync(colleague, null, missed, "notify", ct));
+        Assert.True(await repository.ResolveMissedAsync(requester, null, missed, "notify", ct));
+        Assert.True(await repository.ResolveMissedAsync(requester, null, missed, "notify", ct));
+        Assert.Null(await repository.MissedCallAsync(requester, null, ct));
+        var another = await repository.StartCallLogAsync(ticket, agent, DateTimeOffset.UtcNow, ct);
+        await repository.UpdateCallLogAsync(another, "missed", null);
+        Assert.True(await repository.ResolveMissedAsync(requester, null, another, "dismiss", ct));
+        Assert.Null(await repository.MissedCallAsync(requester, null, ct));
+        var connected = await repository.StartCallLogAsync(ticket, agent, DateTimeOffset.UtcNow, ct);
+        await repository.UpdateCallLogAsync(connected, "completed", 87);
+        var transcript = (await repository.MessagesAsync(agent, null, true, first.Id, null, 40, ct))!.Messages;
+        Assert.Single(transcript, m => m.Body.Contains("call me back"));
+        Assert.Equal(87, transcript.Last().CallSeconds);
+        Assert.Equal(2, (await repository.SupportAlertsAsync(agent, null, ct)).AwaitingReply);
+
+        var environment = new RecruitmentRosterMailDatabaseTests.SyntheticEnvironment
+            { ContentRootPath = Path.Combine(Path.GetTempPath(), "ess-files-" + suffix) };
+        var storage = new AttachmentStorageService(null!, environment, configuration, null!);
+        var attachments = new AttachmentRepository(configuration, environment,
+            new PortableIntegrationCredentialProtector(configuration, new EphemeralDataProtectionProvider(), NullLogger<PortableIntegrationCredentialProtector>.Instance),
+            storage, null!, NullLogger<AttachmentRepository>.Instance);
+        await attachments.InitializeAsync();
+        using var source = new MemoryStream(Screenshot);
+        var form = new FormCollection(new() { ["clientMessageId"] = Guid.NewGuid().ToString() },
+            new FormFileCollection { new FormFile(source, 0, source.Length, "file", "image.png") });
+        Assert.Null(await repository.AttachAsync(attachments, requester, null, false, peer.Id, form, ct));
+        Assert.Null(await repository.AttachAsync(attachments, colleague, null, false, first.Id, form, ct));
+        var upload = (await repository.AttachAsync(attachments, requester, null, false, first.Id, form, ct))!;
+        Assert.Equal(upload.Id, (await repository.AttachAsync(attachments, requester, null, false, first.Id, form, ct))!.Id);
+        Assert.Equal("image.png", (await repository.MessagesAsync(agent, null, true, first.Id, null, 1, ct))!.Messages.Single().FileName);
+        Assert.IsType<AttachmentContentResult>(await repository.ChatDownloadAsync(attachments, agent, null, true, first.Id, upload.Id, ct));
+        Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.NotFound>(await repository.ChatDownloadAsync(attachments, requester, null, false, peer.Id, upload.Id, ct));
+        Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.NotFound>(await repository.ChatDownloadAsync(attachments, colleague, null, false, first.Id, upload.Id, ct));
+        var response = (await repository.AttachAsync(attachments, agent, null, true, first.Id, form, ct))!;
+        Assert.IsType<AttachmentContentResult>(await repository.ChatDownloadAsync(attachments, requester, null, false, first.Id, response.Id, ct));
 
         await db.ExecuteAsync("UPDATE employees SET ReportingManagerUserId=NULL WHERE Id=@Requester", new { Requester = requester.EmployeeId });
         Assert.Null(await repository.MessagesAsync(manager, null, false, report.Id, null, 30, ct));
@@ -157,7 +231,7 @@ public sealed class EssMessagingDatabaseTests
             Id BIGINT PRIMARY KEY AUTO_INCREMENT, EmployeeId INT NOT NULL, ClientId INT NOT NULL, ActionType VARCHAR(30) NOT NULL,
             Status VARCHAR(30) NOT NULL, EffectiveFrom DATE NOT NULL);
         CREATE TABLE IF NOT EXISTS authusers (
-            Id INT PRIMARY KEY AUTO_INCREMENT, ClientId INT NULL, EmployeeId INT NULL, IsActive BOOL NOT NULL DEFAULT TRUE,
+            Id INT PRIMARY KEY AUTO_INCREMENT, ClientId INT NULL, EmployeeId INT NULL, Email VARCHAR(120) NULL, IsActive BOOL NOT NULL DEFAULT TRUE,
             MustChangePassword BOOL NOT NULL DEFAULT FALSE, DisplayName VARCHAR(190) NOT NULL, ClientAccessMode VARCHAR(20) NOT NULL DEFAULT 'Legacy');
         CREATE TABLE IF NOT EXISTS authuser_clients (UserId INT NOT NULL, ClientId INT NOT NULL, PRIMARY KEY(UserId, ClientId));
         CREATE TABLE IF NOT EXISTS authpermissions (Id INT PRIMARY KEY, Code VARCHAR(100) NOT NULL);

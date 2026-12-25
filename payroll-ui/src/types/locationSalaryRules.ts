@@ -3,8 +3,13 @@ export type LocationSalaryCalculation = 'Formula' | 'MonthlyAmount' | 'DailyRate
 export type LocationSalarySource = 'Template' | 'LocationRule'
 export type LocationSalaryScope = 'PerLocation' | 'Monthly'
 export type HardshipCategoryRate = { category: string; effectiveFrom: string; rate: number }
-export type WageRateUpdate = { wageRate: { category: string; effectiveFrom: string; rate: number } }
-export type HardshipRateUpdate = { effectiveFrom: string; rates: Record<string, number>; renameFrom?: string }
+export type WageRateUpdate = { wageRate: HardshipCategoryRate & { esicEligibilityDays?: number | null } }
+export type HardshipRateUpdate = {
+  effectiveFrom: string
+  rates: Record<string, number>
+  renameFrom?: string
+  locationChanges?: { assign: number[]; unassign: number[] }
+}
 
 export type LocationSalaryRule = {
   id: string

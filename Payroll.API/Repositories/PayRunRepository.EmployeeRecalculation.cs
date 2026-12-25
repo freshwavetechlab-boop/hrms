@@ -319,6 +319,7 @@ VALUES(@RunId,@EmployeeId,61,'Reviewed single employee recalculation',UTC_TIMEST
     private async Task<PayRunEmployee> CalculateEmployeeRecalculationAsync(MySqlConnection db, MySqlTransaction tx, EmployeeRecalculationState state, bool persistTax)
     {
         var employee = state.Employee!; var attendance = state.Attendance!; var run = state.Run;
+        employee.AllowPayableAbovePayrollDays = attendance.AllowPayableAbovePayrollDays;
         var days = AttendanceWorkingDays(attendance, run.TotalWorkingDays);
         var present = ClampKnownPresence(attendance.PresentDays, attendance.ActualCycleDays ?? days); var payable = NativePayableUnits(attendance, days);
         var adjustments = state.Adjustments.Where(adjustment => adjustment.ReasonCode != EmployerCostReason).ToList();

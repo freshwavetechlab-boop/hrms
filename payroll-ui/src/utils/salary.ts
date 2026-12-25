@@ -4,7 +4,7 @@ import { evaluatePayrollFormula, roundPayroll } from './payrollFormula'
 
 export const money = (value: number | undefined) => `Rs ${Math.round(value || 0).toLocaleString('en-IN')}`
 export const percent = (value: number | undefined) => value === undefined || value === null ? '-' : `${value > 0 ? '+' : ''}${value}%`
-export type SalaryCalculationContext = { skillCategory?: string; wageRate?: number | null; designation?: string; employmentType?: string; payrollDays?: number; payableDays?: number; presentDays?: number; birthdayMonthEligible?: number | null }
+export type SalaryCalculationContext = { skillCategory?: string; wageRate?: number | null; designation?: string; employmentType?: string; payrollDays?: number; payableDays?: number; presentDays?: number; allowPayableAbovePayrollDays?: boolean; birthdayMonthEligible?: number | null }
 export type SalaryCalculationRow = { line: Structure['lines'][number]; component: Component; monthly: number; annual: number; earned?: number; source?: string; calculationType?: string; proRata?: boolean; error?: string; dailyRate?: number; units?: number; categoryBased?: boolean; birthdayBased?: boolean }
 export type SalaryTotals = { gross: number; deductions: number; net: number; employerCost: number }
 
@@ -97,7 +97,7 @@ function salaryAtGross(ctc: number, components: Component[], salaryStructure: St
   const earnedValues: Record<string, string> = {}
   const payrollDays = Number(context.payrollDays ?? 30)
   const payableDays = Math.max(0, Number(context.payableDays ?? payrollDays))
-  const presentDays = Math.max(0, Number(context.presentDays ?? payableDays))
+  const presentDays = Math.max(0, Number(context.presentDays ?? Math.min(payableDays, payrollDays)))
   const componentById = new Map(components.map(component => [String(component.id), component]))
   const structureLines = salaryStructure?.lines ?? []
   const candidates = structureLines.map((line, index) => ({ line, index, component: componentById.get(String(line.componentId)) })).filter((item): item is { line: Structure['lines'][number]; index: number; component: Component } => !!item.component?.active).sort((a, b) => (Number(a.component.priority) || 999) - (Number(b.component.priority) || 999) || a.index - b.index)
@@ -159,7 +159,7 @@ function salaryAtGross(ctc: number, components: Component[], salaryStructure: St
     try {
     if (orderErrors.has(String(component.id))) throw Error(orderErrors.get(String(component.id)))
     if (!Number.isInteger(payrollDays) || payrollDays < 1 || payrollDays > 31) throw Error('Payroll days must be a whole number between 1 and 31.')
-    if (payableDays > payrollDays || presentDays > payrollDays) throw Error('Payable/present days cannot exceed payroll days.')
+    if (payableDays > (context.allowPayableAbovePayrollDays ? 999.99 : payrollDays) || presentDays > payrollDays) throw Error('Payable/present days exceed attendance policy limits.')
     if ((component.calculationType === 'Daily Rate') !== (calcType === 'Daily Rate')) throw Error('Use a separate component to change between daily and monthly calculation.')
     if (calcType === 'Daily Rate') {
       const employeeRate = overrides[String(component.id)]

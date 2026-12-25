@@ -26,7 +26,8 @@ internal static class PayrollLocationAttendanceTemplates
             var values = new[] { row.PresentDays.Value, row.PayableDays, row.LopDays };
             if (values.Any(value => decimal.Round(value, 2) != value))
                 return $"{employee}: monthly present, payable and LOP days support up to two decimal places. Review the entered values; they were not rounded or saved.";
-            if (values.Any(value => value < 0 || value > row.WorkingDays))
+            if (values.Any(value => value < 0) || row.PresentDays > (row.AttendanceCycleDays ?? row.WorkingDays) || row.LopDays > row.WorkingDays
+                || row.PayableDays > (row.AllowPayableAbovePayrollDays ? SalaryDivisorRules.MaximumPayableUnits : row.WorkingDays))
                 return $"{employee}: monthly present, payable and LOP days must be between 0 and payroll days.";
         }
         return null;

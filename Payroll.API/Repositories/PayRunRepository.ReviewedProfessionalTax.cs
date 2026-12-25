@@ -187,7 +187,7 @@ WHERE e.ClientId=@ClientId AND e.Id IN @Ids AND " + EmployeeEmploymentRules.Elig
         if (locked) await LockPtNativeInputsAsync(db, tx, request.ClientId, request.PayPeriod, ids);
         await LoadEmployeeTablesAsync(db, tx, employees, request.PayPeriod, loadReviewedProfessionalTax: false);
         if (locked) await LockPtConfigurationAsync(db, tx, employees);
-        var attendance = (await GetPayRunAttendanceAsync(db, tx, request.ClientId, request.PayPeriod)).ToDictionary(row => row.EmployeeId);
+        var attendance = (await GetPayRunAttendanceAsync(db, tx, request.ClientId, request.PayPeriod, usePolicyDivisor: true)).ToDictionary(row => row.EmployeeId);
         BindReviewedMonthAttendance(employees, attendance);
         var setupJson = await PayrollDataTableStore.GetSetupJsonAsync(db, tx); var setup = ReadPayrollSetup(setupJson);
         await LoadStatutoryPolicyPeriodsAsync(db, tx, employees.Where(employee => request.Rows.Any(row => row.EmployeeId == employee.Id && row.Mode == ReviewedPeriodProfessionalTax.Reviewed)).ToList(), request.PayPeriod, setupJson);
@@ -265,6 +265,7 @@ AND p.IsSkipped=FALSE AND p.EmployeeId IN @Ids)", new { request.ClientId, reques
             if (attendance.TryGetValue(employee.Id, out var input))
             {
                 employee.PayableOnlyAttendance = input.PayableOnlyEvidence;
+                employee.AllowPayableAbovePayrollDays = input.AllowPayableAbovePayrollDays;
                 employee.AttendancePolicySnapshot = input.PolicySnapshot;
             }
     }

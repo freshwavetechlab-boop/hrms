@@ -22,7 +22,7 @@ public partial class PayRunRepository
             throw new InvalidOperationException("Select a category in template mode. Employee calculations use the saved Employee Master category.");
         if (request.Mode is not ("Template" or "Employee" or "EmployeeTemplate") || request.ClientId <= 0 || request.TemplateId is null || request.TemplateId.Length > 40
             || request.AnnualCtc is < 0 or > 1000000000m || request.PayrollDays is < 1 or > 31
-            || request.PayableDays < 0 || request.PayableDays > (request.Mode == "Template" && request.ReviewedExtraDutyUnits ? 999.99m : 31m) || request.PresentDays is < 0 or > 31
+            || request.PayableDays is < 0 or > SalaryDivisorRules.MaximumPayableUnits || request.PresentDays is < 0 or > 31
             || request.AmountOverrides is null || request.AmountOverrides.Count > 100 || request.AmountOverrides.Any(p => p.Key.Length > 40 || p.Value < 0 || p.Value > 1000000000m))
             throw new InvalidOperationException("Select a client and valid non-negative simulation inputs. Payroll days must be 1-31.");
         if ((request.Mode is "Employee" or "EmployeeTemplate") && (request.EmployeeId is not > 0 || !DateTime.TryParseExact(request.PayPeriod + "-01", "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _)))
@@ -85,6 +85,9 @@ public partial class PayRunRepository
         excludePf |= EmployeePfCoverage.IsExcluded(personalJson);
         var managedEsic = esicPolicy is { Enabled: true };
         ValidateSimulationRequest(request, excludePf, managedEsic);
+        // The initial request is validated before loading policy. Enforce the normal limit once it is resolved.
+        if (request.PayableDays > 31 && !request.ReviewedExtraDutyUnits && !request.AllowPayableAbovePayrollDays)
+            throw new InvalidOperationException("Payable days cannot exceed payroll days for this attendance policy.");
         if (excludePf) pfPeriod = null;
         var result = new PayrollSimulationResult { Mode = "Template", ClientId = request.ClientId, PayPeriod = request.PayPeriod, TemplateId = request.TemplateId, AttendanceCycleDays = presentLimit, Coverage = "Template arithmetic with applicable PF and ESIC policies. Choose a PT state and gender to preview Professional Tax. Saved employee amounts, approved adjustments and projected TDS are available in employee payroll simulation." };
         var (components, structure) = SimulationSetup(request.Snapshot!, request.TemplateId);
@@ -101,7 +104,8 @@ public partial class PayRunRepository
             result.Issues.Add(new("Error", "Overtime", overtimeIssue, "Review monthly attendance and the salary template."));
             return result;
         }
-        if (!CheckDays(result, divisor, request.PresentDays, request.PayableDays, extraDutyUnits: request.ReviewedExtraDutyUnits, presentLimit: presentLimit)) return result;
+        result.AllowPayableAbovePayrollDays = request.AllowPayableAbovePayrollDays;
+        if (!CheckDays(result, divisor, request.PresentDays, request.PayableDays, extraDutyUnits: request.ReviewedExtraDutyUnits || request.AllowPayableAbovePayrollDays, presentLimit: presentLimit)) return result;
         var usesCtc = structure.Lines.Any(l => {
             var c = components.First(x => x.Id == l.ComponentId);
             if (excludePf && IsPfContribution(c) || managedEsic && IsEsicContribution(c) || excludedStatutoryIds.Contains(c.Id) || c.Id == statutoryBonusId) return false;
@@ -122,6 +126,7 @@ public partial class PayRunRepository
                 var employee = new PayRunSourceEmployee
                 {
                     ClientId = request.ClientId, SalaryStructureId = request.TemplateId, SalaryProfiles = profiles,
+                    AllowPayableAbovePayrollDays = request.AllowPayableAbovePayrollDays,
                     PersonalJson = personalJson ?? "{}", DateOfBirth = request.DateOfBirth, Overtime = request.Overtime,
                     PfPolicyPeriod = pfPeriod, PfExcluded = excludePf, EsicCoveredEarlier = esicCoveredEarlier,
                     Designation = request.Designation ?? "",
@@ -133,7 +138,7 @@ public partial class PayRunRepository
                 CalculateConfiguredSalary(employee, setup, request.PayPeriod, divisor.Value, request.PresentDays, request.PayableDays.Value, result.Lines);
             }
             else CalculateStructureLines(components, structure, decimal.Round((request.AnnualCtc ?? 0) / 12m, 2), divisor!.Value, request.PresentDays!.Value, request.PayableDays!.Value,
-                pfPeriod, overrides: request.AmountOverrides, trace: result.Lines, reviewedExtraDutyUnits: request.ReviewedExtraDutyUnits,namedInputs:request.NamedInputs,
+                pfPeriod, overrides: request.AmountOverrides, trace: result.Lines, reviewedExtraDutyUnits: request.ReviewedExtraDutyUnits || request.AllowPayableAbovePayrollDays,namedInputs:request.NamedInputs,
                 hardship: request.Hardship?.ForLocation(null, request.PayableDays.Value, estimate: true), employeeCategory: request.SkillCategory, employeeDesignation: request.Designation, employmentType: request.EmploymentType,
                 excludePf: excludePf, statutoryBonusId: statutoryBonusId, excludedStatutoryIds: excludedStatutoryIds,
                 esicPolicy: esicPolicy, esicCoveredEarlier: esicCoveredEarlier, overtime: request.Overtime, birthday: birthday, wages: request.Wages);
@@ -172,8 +177,15 @@ public partial class PayRunRepository
             request.SalaryProfiles = await PreviewProfilesAsync(db, tx, request, profileId, setupJson);
         if (!MonthlyPayrollCalendar.TryGetDays(request.PayPeriod, out _)) return SimulateTemplate(request, interactive: true,
             excludePf: excludePf, personalJson: personalJson, statutoryBonusId: statutoryBonusId, esicPolicy: policies.Esic);
-        var cycle = await ReadClientSimulationCycleAsync(db, tx, request);
+        var cycle = await ReadClientSimulationCycleAsync(db, tx, request, basicPayEmployeeId);
         ValidateSimulationRequest(request, excludePf, policies.Esic is { Enabled: true });
+        // A template can use a saved daily amount instead of a WAGE_RATE token.
+        if (policies.Esic is { Enabled: true } && !string.IsNullOrWhiteSpace(request.SkillCategory)
+            && request.Snapshot?.Components.Any(c => IsEsicContribution(c.Code, c.Category, c.StatutoryType)) == true)
+        {
+            var rules = await LocationSalaryRulesRepository.ReadAsync(db, tx, request.ClientId);
+            request.Wages = CategoryWages.ForPeriod(rules, request.ClientId, request.SkillCategory, request.PayPeriod, cycle?.Start, cycle?.End);
+        }
         var pfPeriod = excludePf ? null : await ReadTemplateSimulationPfPeriodAsync(db, tx, request, cycle);
         var basis = basicPayPreview
             ? await ApplyBasicPaySalaryDivisorAsync(db, tx, request, cycle, basicPayEmployeeId)
@@ -251,9 +263,16 @@ public partial class PayRunRepository
                 "Record payable days by date for the exact amount when a posting or rate changes during the cycle."));
     }
 
-    private static async Task<AttendanceCycleRange?> ReadClientSimulationCycleAsync(MySqlConnection db, MySqlTransaction tx, PayrollSimulationRequest request)
+    private static async Task<AttendanceCycleRange?> ReadClientSimulationCycleAsync(MySqlConnection db, MySqlTransaction tx, PayrollSimulationRequest request, int? employeeId = null)
     {
         if (!MonthlyPayrollCalendar.TryGetDays(request.PayPeriod, out _)) return null;
+        if (employeeId is > 0)
+        {
+            var settingsForClient = await AttendanceIntegrationRepository.ReadAsync(db, tx, request.ClientId);
+            if (SalaryDivisorRules.Cycle(settingsForClient.EmployeeCycles.GetValueOrDefault(employeeId.Value), request.PayPeriod)
+                is { StartDay: int start, EndDay: int end })
+                return CycleRangeFor(request.PayPeriod, start, end);
+        }
         var settings = await db.QueryFirstOrDefaultAsync<AttendanceCycleDivisorRow>(@"SELECT attendance_cycle_start_day StartDay,attendance_cycle_end_day EndDay
 FROM leave_attendance_preferences WHERE client_id=@ClientId AND COALESCE(work_location_id,0) IN (0,@WorkLocationId)
 ORDER BY COALESCE(work_location_id,0) DESC,id DESC LIMIT 1", new { request.ClientId, WorkLocationId = request.WorkLocationId.GetValueOrDefault() }, tx);
@@ -270,9 +289,11 @@ ORDER BY COALESCE(work_location_id,0) DESC,id DESC LIMIT 1", new { request.Clien
     private static async Task<AttendanceSalaryDivisor?> ReadSimulationSalaryDivisorAsync(MySqlConnection db, MySqlTransaction tx,
         PayrollSimulationRequest request, AttendanceCycleRange? cycle)
     {
-        if (cycle is null || request.PayrollDays.HasValue) return null;
-        return await WeeklyOffAttendanceService.ReadTemplateSalaryDivisorAsync(db, tx, request.ClientId, request.PayPeriod,
+        if (cycle is null) return null;
+        var basis = await WeeklyOffAttendanceService.ReadTemplateSalaryDivisorAsync(db, tx, request.ClientId, request.PayPeriod,
             request.SkillCategory, request.WorkLocationId.GetValueOrDefault(), cycle.Start, cycle.End);
+        request.AllowPayableAbovePayrollDays = basis?.AllowPayableAbovePayrollDays == true;
+        return request.PayrollDays.HasValue ? null : basis;
     }
 
     private static async Task<AttendanceSalaryDivisor?> ApplyBasicPaySalaryDivisorAsync(MySqlConnection db, MySqlTransaction tx,
@@ -284,7 +305,7 @@ ORDER BY COALESCE(work_location_id,0) DESC,id DESC LIMIT 1", new { request.Clien
             var overtimeInput = new PayRunAttendance { EmployeeId = id };
             await LoadPayrollOvertimeAsync(db, tx, request.ClientId, request.PayPeriod, [overtimeInput]);
             request.Overtime = overtimeInput.Overtime;
-            var bases = await WeeklyOffAttendanceService.ReadSalaryDivisorsAsync(db, tx, request.ClientId, request.PayPeriod, [id]);
+            var bases = await WeeklyOffAttendanceService.ReadSalaryDivisorsAsync(db, tx, request.ClientId, request.PayPeriod, [id], includeDefaults: true);
             basis = bases.GetValueOrDefault(id);
             var manual = await db.ExecuteScalarAsync<int?>("""
                 SELECT CAST(working_days AS SIGNED) FROM employee_monthly_attendance
@@ -293,7 +314,8 @@ ORDER BY COALESCE(work_location_id,0) DESC,id DESC LIMIT 1", new { request.Clien
             if (manual is int days)
             {
                 var cycles = await ReadAttendanceCycleDivisorsAsync(db, tx, request.ClientId, request.PayPeriod, [id]);
-                basis = new(cycles.GetValueOrDefault(id, days), days, SalaryDivisorRules.Fixed);
+                basis = new(cycles.GetValueOrDefault(id, days), days, SalaryDivisorRules.Fixed)
+                    { AllowPayableAbovePayrollDays = basis?.AllowPayableAbovePayrollDays == true };
             }
         }
         else if (cycle is not null)
@@ -301,6 +323,7 @@ ORDER BY COALESCE(work_location_id,0) DESC,id DESC LIMIT 1", new { request.Clien
                 request.SkillCategory, request.WorkLocationId.GetValueOrDefault(), cycle.Start, cycle.End);
         if (basis is { Issue.Length: > 0 }) throw new InvalidOperationException(basis.Issue);
         request.PayrollDays = basis?.Days ?? request.PayrollDays;
+        request.AllowPayableAbovePayrollDays = basis?.AllowPayableAbovePayrollDays == true;
         request.PayableDays ??= request.PayrollDays;
         request.PresentDays = Math.Min(request.PayableDays.GetValueOrDefault(), basis?.CycleDays ?? 31);
         return basis;
@@ -376,20 +399,32 @@ ORDER BY COALESCE(work_location_id,0) DESC,id DESC LIMIT 1", new { request.Clien
         return period with { Days = [], PreviewPayableByVersion = splitPayable };
     }
 
-    private static async Task<(int? Days, string Source)> ResolveInteractiveEmployeeDivisorAsync(MySqlConnection db, MySqlTransaction tx,
+    private static async Task<(int? Days, string Source, int? CycleDays)> ResolveInteractiveEmployeeDivisorAsync(MySqlConnection db, MySqlTransaction tx,
         PayrollSimulationRequest request, int employeeId, PayRunAttendance? attendance)
     {
         int? policyDivisor = null;
+        request.AllowPayableAbovePayrollDays = attendance?.AllowPayableAbovePayrollDays == true;
+        if (request.PayrollDays.HasValue && (MonthlyPayrollCalendar.UsesCalendarDivisor(attendance?.SourceType)
+            || attendance?.SourceType == SalaryDivisorRules.OverrideSource))
+        {
+            var manualBases = await WeeklyOffAttendanceService.ReadSalaryDivisorsAsync(db, tx, request.ClientId, request.PayPeriod, [employeeId]);
+            request.AllowPayableAbovePayrollDays = manualBases.GetValueOrDefault(employeeId)?.AllowPayableAbovePayrollDays == true;
+        }
         if (!request.PayrollDays.HasValue && attendance?.EffectivePolicyDivisor is null
             && MonthlyPayrollCalendar.UsesCalendarDivisor(attendance?.SourceType))
         {
             var bases = await WeeklyOffAttendanceService.ReadSalaryDivisorsAsync(db, tx, request.ClientId, request.PayPeriod, [employeeId]);
             if (bases.TryGetValue(employeeId, out var basis))
-                return (basis.Days, "Effective salary divisor policy");
+            {
+                if (basis.Issue.Length > 0) throw new InvalidOperationException(basis.Issue);
+                request.AllowPayableAbovePayrollDays = basis.AllowPayableAbovePayrollDays;
+                return (basis.Days, "Effective salary divisor policy", basis.CycleDays);
+            }
             var divisors = await ReadAttendanceCycleDivisorsAsync(db, tx, request.ClientId, request.PayPeriod, [employeeId]);
             if (divisors.TryGetValue(employeeId, out var days)) policyDivisor = days;
         }
-        return InteractiveSimulationDivisor(request, attendance, policyDivisor);
+        var (value, source) = InteractiveSimulationDivisor(request, attendance, policyDivisor);
+        return (value, source, attendance?.ActualCycleDays);
     }
 
     private static bool CheckDays(PayrollSimulationResult result, int? days, decimal? present, decimal? payable,
@@ -592,11 +627,16 @@ ORDER BY COALESCE(work_location_id,0) DESC,id DESC LIMIT 1", new { request.Clien
             (s.ClientId.Split([';', ',', '|']).Any(v => v.Split(':')[0].Trim() == request.ClientId.ToString(CultureInfo.InvariantCulture))
              || employee.UsesExplicitTemplateInputs && IsSharedSalaryTemplate(s)));
         if (structure is null && employee.LocationParts is null) { result.Issues.Add(new("Error", "Salary assignment", "Employee has no explicit active salary template for this client.", "Assign the intended salary template in Employee Master. Simulation will not guess a template.")); return result; }
-        if (historicalAssignment is not null && structure is not null && structure.Lines.Any(line =>
-            setup.Components.FirstOrDefault(c => c.Id == line.ComponentId) is { } component && ReferencesWageRate(ComponentFormula(line, component))))
+        if (historicalAssignment is not null && structure is not null)
         {
-            var rules = await LocationSalaryRulesRepository.ReadAsync(db, tx, employee.ClientId);
-            await LoadSalaryRateContextsAsync(db, tx, rules, [employee], request.PayPeriod, []);
+            var usesRate = structure.Lines.Any(line => setup.Components.FirstOrDefault(c => c.Id == line.ComponentId)
+                is { } component && ReferencesWageRate(ComponentFormula(line, component)));
+            if (usesRate || setup.Esic is { Enabled: true } && !string.IsNullOrWhiteSpace(employee.PayrollSkillCategory)
+                && structure.Lines.Any(line => setup.Components.Any(c => c.Id == line.ComponentId && IsEsicContribution(c))))
+            {
+                var rules = await LocationSalaryRulesRepository.ReadAsync(db, tx, employee.ClientId);
+                await LoadSalaryRateContextsAsync(db, tx, rules, [employee], request.PayPeriod, [], wageProjection: !usesRate);
+            }
         }
         if (employee.ManagedLocationContext is null && employee.LocationParts is null && structure is not null
             && (request.LocationInputs is not null || request.WorkLocationId is > 0))
@@ -631,16 +671,18 @@ ORDER BY COALESCE(work_location_id,0) DESC,id DESC LIMIT 1", new { request.Clien
             result.Coverage+=" Proposed reviewed payable-only monthly seed; this preview does not claim a saved monthly attendance row or receipt.";
         }
         result.AttendanceEvidence = DescribeAttendanceInput(attendance, request);
-        result.AttendanceCycleDays = attendance?.ActualCycleDays;
         if(employee.NamedInputs?.ReportedPeriodProof?.NativeAttendance is { } reportedNative && result.AttendanceEvidence is { } reportedDescription)
             result.AttendanceEvidence=reportedDescription with { CycleStart=reportedNative.CycleStart,CycleEnd=reportedNative.CycleEnd };
         // Workbook and historical proof callers retain their exact native payroll inputs.
-        var (period, divisorSource) = interactive ? await ResolveInteractiveEmployeeDivisorAsync(db, tx, request, employee.Id, attendance)
-            : (request.PayrollDays ?? (attendance?.WorkingDays > 0 ? (int?)Math.Ceiling(attendance.WorkingDays) : null), request.PayrollDays.HasValue ? "What-if" : "Attendance / policy");
+        var (period, divisorSource, cycleDays) = interactive ? await ResolveInteractiveEmployeeDivisorAsync(db, tx, request, employee.Id, attendance)
+            : (request.PayrollDays ?? (attendance?.WorkingDays > 0 ? (int?)Math.Ceiling(attendance.WorkingDays) : null), request.PayrollDays.HasValue ? "What-if" : "Attendance / policy", attendance?.ActualCycleDays);
+        result.AttendanceCycleDays = cycleDays;
+        result.AllowPayableAbovePayrollDays = request.AllowPayableAbovePayrollDays || attendance?.AllowPayableAbovePayrollDays == true;
+        employee.AllowPayableAbovePayrollDays = result.AllowPayableAbovePayrollDays;
         var present = request.PresentDays ?? attendance?.PresentDays; var payable = request.PayableDays ?? attendance?.PayableDays;
         result.Inputs = [new("PAYROLL_DAYS", period, divisorSource, "Days"), new("PRESENT_DAYS", present, request.PresentDays.HasValue ? "What-if" : present.HasValue ? "Attendance result" : "Actual presence not supplied", "Days"), new("PAYABLE_DAYS", payable, request.PayableDays.HasValue ? "What-if" : "Attendance result", "Days"), new("ANNUAL_CTC", request.AnnualCtc ?? employee.AnnualCtc, request.AnnualCtc.HasValue ? "What-if" : "Effective employee salary (engine may fall back to salary/template target)", "Amount")];
         if (!CheckDays(result, period, present, payable,attendance?.PayableOnlyEvidence is not null||historicalAssignment?.ReportedAttendanceSeed is not null,
-            attendance?.PayableOnlyEvidence?.ReviewedExtraDutyUnits == true, attendance?.ActualCycleDays)) return result;
+            result.AllowPayableAbovePayrollDays || attendance?.PayableOnlyEvidence?.ReviewedExtraDutyUnits == true, cycleDays)) return result;
         // Workbook context already validated this exact roster/attendance in the same read-only transaction.
         var employmentError = workbook is null ? await EmployeeAttendanceEligibility.ValidateMonthlyWithOptionalPresenceAsync(db, tx, request.ClientId, request.PayPeriod,
             [(employee.Id, present, payable!.Value)], lockEmployees: false, allowBeforeJoiningDate: request.AllowBeforeJoiningDate) : null;

@@ -11,6 +11,12 @@ test('saved employee salary and attendance remain native inputs rather than zero
   assert.equal(parse({ ...saved, payableDays: '0' }).payableDays, 0)
   assert.equal(parse({ ...saved, annualCtc: '0' }).annualCtc, 0)
 })
+test('only payable days can exceed an opted-in employee divisor', () => {
+  const extra = { ...saved, payrollDays: '31', presentDays: '31', payableDays: '33' }
+  assert.equal(parse(extra, 31), null)
+  assert.equal(parse(extra, 31, true).payableDays, 33)
+  assert.equal(parse({ ...extra, presentDays: '33' }, 31, true), null)
+})
 test('lower fractional payable days remain what-if inputs without freezing formula components', () => {
   const input = parse({ ...saved, payrollDays: '26', payableDays: '10.5' })
   assert.equal(input.payableDays, 10.5); assert.equal(input.presentDays, null); assert.deepEqual(input.amountOverrides, {})

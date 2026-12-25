@@ -1,11 +1,11 @@
-import { appSettingsMenus, leaveAttendanceMenus, securityMenus, settingsMenus, workflowMenus } from '../data/payrollDefaults'
+import { appSettingsMenus, integrationMenus, leaveAttendanceMenus, securityMenus, settingsMenus, workflowMenus } from '../data/payrollDefaults'
 
 export type NavigationVisibilityNode = { id: string; label: string; children?: NavigationVisibilityNode[] }
 const slug = (value: string) => value.toLowerCase().replace(/&/g, 'and').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
 const leaf = (id: string, label: string): NavigationVisibilityNode => ({ id, label })
 const group = (id: string, label: string, children: NavigationVisibilityNode[]): NavigationVisibilityNode => ({ id, label, children })
 const payrollSetup = ['Tax Engine', 'Statutory Setup', 'Salary Components', 'Salary Templates', 'Payslip Templates']
-const integrations = ['Notifications', 'AI Integration', 'Attendance API Integrator']
+const integrations: readonly string[] = integrationMenus
 export const billingSettingsPath = '/settings/client-billing-configuration'
 export const billingSettingsPages = [
   { label: 'Billing Calculation', path: billingSettingsPath + '/billing-calculation' },

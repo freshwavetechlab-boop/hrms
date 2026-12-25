@@ -1,4 +1,5 @@
 import { ApartmentOutlined, ReloadOutlined } from '@ant-design/icons'
+import { WorkspaceIcon } from '../theme/WorkspaceTheme'
 import { Alert, Button } from 'antd'
 import { clientChoice } from '../components/ClientOption'
 import { usePayrollAgenticPage, usePayrollNativeTool } from '../components/agentic/PayrollAgenticBridge'
@@ -254,7 +255,7 @@ export default function PayrollAttendancePage() {
     {headerClient}
     <PageHeaderPortal slot="attendance-review-page-controls"><div className="attendance-review-toolbar">{clientControl}</div></PageHeaderPortal>
     <div className="card attendance-policy-empty attendance-client-empty">
-      <div className="attendance-empty-copy"><h3>Select a client to continue</h3><p>{groupsError || 'Choose a client above to load its attendance policies and employees.'}</p></div>
+      <div className="attendance-empty-copy"><WorkspaceIcon icon="calendar" /><h3>Select a client to continue</h3><p>{groupsError || 'Choose a client above to load its attendance policies and employees.'}</p></div>
     </div>
   </section>
 

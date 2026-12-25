@@ -251,7 +251,7 @@ public static class SelectedClientOwnershipCatalog
         path = Path(path); var get = HttpMethods.IsGet(method);
         // These workspaces expose shared infrastructure, global candidate pools,
         // credentials, arbitrary SQL/actions, unscoped imports or global audit.
-        string[] denied = ["/api/admin", "/api/security", "/api/audit-logs", "/api/system", "/api/integrations/ai", "/api/scheduled-jobs",
+        string[] denied = ["/api/admin", "/api/security", "/api/audit-logs", "/api/system", "/api/integrations/ai", "/api/integrations/livekit", "/api/scheduled-jobs",
             "/api/attachment-storage-servers", "/api/communication-settings", "/api/notifications/setup", "/api/notifications/incoming",
             "/api/notifications/imap", "/api/notifications/smtp", "/api/notifications/test", "/api/notifications/templates", "/api/notifications/rules",
             "/api/frevopilot/analytics", "/api/recruitment/talent-pool", "/api/recruitment/seed-pack", "/api/excel-payslips", "/api/excel-payroll-setup"];

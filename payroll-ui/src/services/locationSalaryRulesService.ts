@@ -26,6 +26,14 @@ export const saveLocationSalaryRules = async (document: LocationSalaryRulesDocum
   const url = `/api/clients/${document.clientId}/location-salary-rules${!rate ? '' : 'wageRate' in rate ? '/wage-rates' : '/hardship-rates'}`
   const result = await rulesRequest<LocationSalaryRulesDocument | null>({ toast: false, loader: false, ...options }, requestOptions => putJson<typeof body, LocationSalaryRulesDocument | null>(url, body, null, requestOptions))
   if (!result.ok || !validDocument(result.data, document.clientId) || result.data.revision <= document.revision) return { ...result, ok: false, data: document, error: result.error || 'The server did not confirm the saved location salary rule version. Reload and review before retrying.' }
+  if (rate && 'rates' in rate && rate.locationChanges) {
+    const categories = new Map(result.data.locations.map(site => [site.workLocationId, site.hardshipCategory]))
+    const target = Object.keys(rate.rates)[0].trim().toUpperCase()
+    if (rate.locationChanges.assign.some(id => categories.get(id)?.toUpperCase() !== target) ||
+        rate.locationChanges.unassign.some(id => categories.get(id))) {
+      return { ...result, ok: false, data: document, error: 'The server did not confirm the Work Location changes. Reload to check the saved rate and locations.' }
+    }
+  }
   if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('payroll:location-salary-rules-updated', { detail: { clientId: document.clientId, revision: result.data.revision } }))
   return { ...result, data: result.data }
 }

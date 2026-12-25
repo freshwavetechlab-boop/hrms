@@ -62,6 +62,62 @@ public class CategoryWageTests
     }
 
     [Fact]
+    public void EligibilityDaysAreOptionalAndVersionedWithTheCategoryRate()
+    {
+        var rules = Rates();
+        var rate = new CategoryWageRate("Skilled", new(2026, 11, 1), 794, 26);
+        CategoryWages.Save(rules, rate, ["Skilled"]);
+        Assert.Equal(26, CategoryWages.ForPeriod(rules, 1, "Skilled", "2026-11")!.EsicEligibilityDays);
+        Assert.Null(CategoryWages.ForPeriod(rules, 1, "Skilled", "2026-10")!.EsicEligibilityDays);
+        Assert.Null(CategoryWages.ForPeriod(rules, 1, "Unskilled", "2026-11")!.EsicEligibilityDays);
+        foreach (var invalid in new[] { 0, 32 })
+            Assert.Throws<InvalidOperationException>(() => CategoryWages.Save(rules, rate with { EsicEligibilityDays = invalid }, ["Skilled"]));
+        CategoryWages.Save(rules, rate with { EsicEligibilityDays = null }, ["Skilled"]);
+        Assert.Null(CategoryWages.ForPeriod(rules, 1, "Skilled", "2026-11")!.EsicEligibilityDays);
+        CategoryWages.Save(rules, rate with { EffectiveFrom = new(2026, 11, 15) }, ["Skilled"]);
+        var current = CategoryWages.ForPeriod(rules, 1, "Skilled", "2026-11")!;
+        Assert.Equal(26, current.EsicEligibilityDays);
+        Assert.Equal(794m, current.Resolve(27, 31));
+    }
+
+    [Theory]
+    [InlineData("Skilled", "Full Time", 794, 26, 21438, 161, 697)]
+    [InlineData("Skilled", "Full Time", 794, null, 21438, 0, 0)]
+    [InlineData("Skilled", "Full Time", 1024, 26, 27648, 0, 0)]
+    [InlineData("Skilled", "Part Time", 1024, 26, 13824, 104, 449)]
+    [InlineData("Fixed", "Full Time", 794, 26, 18900, 0, 0)]
+    public void CategoryDaysScaleOnlyEsicEligibilityAcrossTemplateAndSplit(string category, string type, int rate,
+        int? days, int gross, int employee, int employer)
+    {
+        var request = Scenario(category, type);
+        request.PayrollDays = 31;
+        request.PresentDays = request.PayableDays = 27;
+        // Fixed pay above the ceiling stays ineligible even when earned pay is below it.
+        var basic = request.Snapshot!.Components[0];
+        request.Snapshot.Components[0] = basic with { Formula = basic.Formula.Replace("20000", "21700") };
+        request.Snapshot!.Components.AddRange([
+            new("2", "EE", "Deduction", "Statutory Deduction", "ESI Employee", "Formula", "", "ROUND(BASIC_EARNED*0.75%,0)", "", false, false, true, 2, "Fixed Pay"),
+            new("3", "ER", "Benefit", "Employer Contribution", "ESI Employer", "Formula", "", "ROUND(BASIC_EARNED*3.25%,0)", "", false, false, true, 3, "Fixed Pay")
+        ]);
+        request.Snapshot.Lines.AddRange([new("2"), new("3")]);
+        var rules = Rates();
+        rules.WageRates.Add(new("Skilled", new(2026,11,1), rate, days));
+        request.Wages = CategoryWages.ForPeriod(rules, 1, category, request.PayPeriod);
+        var policy = new EsicPolicy(true, 21000);
+        var ordinary = PayRunRepository.SimulateTemplate(request, esicPolicy: policy);
+        request.LocationInputs = [new(1, 12, 12), new(2, 15, 15)];
+        var locations = new[] { 1, 2 }.ToDictionary(id => id, id => new WorkLocation { Id = id, ClientId = 1, IsActive = true });
+        var split = PayRunRepository.SimulateManagedTemplate(request, rules, locations, esicPolicy: policy);
+        foreach (var result in new[] { ordinary, split })
+        {
+            Assert.True(result.Complete, string.Join(" | ", result.Issues.Select(i => i.Message)));
+            Assert.Equal(gross, result.Gross);
+            Assert.Equal(employee, result.Deductions);
+            Assert.Equal(employer, result.Benefits);
+        }
+    }
+
+    [Fact]
     public void MidCycleChangeRespectsEachBasicPayProfileAndPaidDates()
     {
         var request = Scenario("Skilled");

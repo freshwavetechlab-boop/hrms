@@ -17,7 +17,16 @@ public sealed record WeeklyOffAttendanceResult(IReadOnlyList<WeeklyOffResolvedDa
 public static partial class WeeklyOffAttendanceService
 {
     private sealed record EmployeeScope(int EmployeeId, int WorkLocationId);
-    private sealed record Policy(int EmployeeId, string WorkWeek, int StartDay, int EndDay);
+    private sealed record Policy(int EmployeeId, string WorkWeek, int StartDay, int EndDay)
+    {
+        internal List<EmployeeCycleProfile>? Cycles { get; init; }
+        internal string MonthFor(DateTime date) => MonthlyPayrollCalendar.CycleForDate(date, StartDay, EndDay, Cycles).Month;
+        internal (DateTime Start, DateTime End) Range(string month)
+        {
+            var cycle = SalaryDivisorRules.Cycle(Cycles, month);
+            return MonthlyPayrollCalendar.CycleRange(month, cycle?.StartDay ?? StartDay, cycle?.EndDay ?? EndDay);
+        }
+    }
     // MySQL can expose COALESCE(integer,0) as Int64 even for an INT column.
     // Property materialization keeps checked numeric conversion instead of
     // requiring one exact positional-constructor metadata signature.
@@ -37,7 +46,8 @@ public static partial class WeeklyOffAttendanceService
 
     private static async Task<Context> LoadAsync(MySqlConnection db, IDbTransaction? tx, int clientId, int[] ids)
     {
-        var versions = (await AttendanceIntegrationRepository.ReadAsync(db, tx, clientId)).WeeklyOffRuleVersions;
+        var integration = await AttendanceIntegrationRepository.ReadAsync(db, tx, clientId);
+        var versions = integration.WeeklyOffRuleVersions;
         var employees = (await db.QueryAsync<EmployeeScope>("SELECT Id EmployeeId,WorkLocationId FROM employees WHERE ClientId=@ClientId AND Id IN @Ids", new { ClientId = clientId, Ids = ids }, tx)).ToList();
         var policies = (await db.QueryAsync<Policy>(@"SELECT a.employee_id EmployeeId,g.work_week WorkWeek,g.attendance_cycle_start_day StartDay,g.attendance_cycle_end_day EndDay
 FROM attendance_group_employees a JOIN attendance_groups g ON g.id=a.attendance_group_id AND g.client_id=@ClientId AND g.is_active=TRUE
@@ -55,9 +65,8 @@ FROM leave_attendance_preferences WHERE client_id=@ClientId ORDER BY id DESC", n
             if (string.IsNullOrEmpty(workWeek)) workWeek = locationPreference?.WorkWeek?.Trim();
             if (string.IsNullOrEmpty(workWeek)) workWeek = clientWorkWeek;
             var defaultCycle = locationPreference ?? preferences.GetValueOrDefault(0);
-            policies[employee.EmployeeId] = policy is null
-                ? new(employee.EmployeeId, workWeek, defaultCycle?.StartDay ?? 1, defaultCycle?.EndDay ?? 31)
-                : policy with { WorkWeek = workWeek };
+            policy ??= new(employee.EmployeeId, workWeek, defaultCycle?.StartDay ?? 1, defaultCycle?.EndDay ?? 31);
+            policies[employee.EmployeeId] = policy with { WorkWeek = workWeek, Cycles = integration.EmployeeCycles.GetValueOrDefault(employee.EmployeeId) };
         }
         var weeks = (await db.QueryAsync<WeekConfig>("SELECT ClientId,Value,COALESCE(CAST(ConfigJson AS CHAR),'') ConfigJson FROM dropdownmasters WHERE Type='Work Week' AND IsActive=TRUE AND ClientId IN (0,@ClientId) ORDER BY ClientId DESC,Id", new { ClientId = clientId }, tx))
             .GroupBy(w => w.Value, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First().ConfigJson, StringComparer.OrdinalIgnoreCase);
@@ -171,7 +180,7 @@ WHERE r.ClientId=@ClientId AND e.EmployeeId IN @Ids AND r.Status NOT IN ('Draft'
         var ids = rows.Select(r => r.EmployeeId).Distinct().ToArray();
         var context = await LoadAsync(db, tx, clientId, ids);
         var locked = await LockedAsync(db, tx, clientId, ids);
-        return rows.Any(r => context.Policies.TryGetValue(r.EmployeeId, out var policy) && locked.Contains((r.EmployeeId, CycleFor(r.Date, policy.StartDay, policy.EndDay).Month)))
+        return rows.Any(r => context.Policies.TryGetValue(r.EmployeeId, out var policy) && locked.Contains((r.EmployeeId, policy.MonthFor(r.Date))))
             ? "Attendance belongs to a submitted or completed payroll period. Reopen the period explicitly before changing its inputs." : null;
     }
 
@@ -219,7 +228,7 @@ WHERE r.ClientId=@ClientId AND e.EmployeeId IN @Ids AND r.Status NOT IN ('Draft'
         {
             if (!IsAffected(day)) continue;
             var policy = context.Policies[day.EmployeeId];
-            var month = CycleFor(day.Date, policy.StartDay, policy.EndDay).Month;
+            var month = policy.MonthFor(day.Date);
             if (locked.Contains((day.EmployeeId, month))) continue;
             var old = original[(day.EmployeeId, day.Date)];
             var marker = $"[WO rule v{day.RuleVersionNumber} {day.RuleVersionId}: {day.PayableValue:0.##}; pending={day.Pending.ToString().ToLowerInvariant()}; {day.Reason}]";
@@ -238,9 +247,9 @@ WHERE r.ClientId=@ClientId AND e.EmployeeId IN @Ids AND r.Status NOT IN ('Draft'
             var p = context.Policies[id];
             if (changedByEmployee is not null)
             {
-                foreach (var date in changedByEmployee.GetValueOrDefault(id, [])) changedMonths.Add((id, CycleFor(date, p.StartDay, p.EndDay).Month));
+                foreach (var date in changedByEmployee.GetValueOrDefault(id, [])) changedMonths.Add((id, p.MonthFor(date)));
             }
-            else for (var date = changedFrom.Date; date <= changedTo.Date; date = date.AddDays(1)) changedMonths.Add((id, CycleFor(date, p.StartDay, p.EndDay).Month));
+            else for (var date = changedFrom.Date; date <= changedTo.Date; date = date.AddDays(1)) changedMonths.Add((id, p.MonthFor(date)));
         }
         foreach (var chunk in updates.Chunk(400))
         {
@@ -267,7 +276,7 @@ WHERE r.ClientId=@ClientId AND e.EmployeeId IN @Ids AND r.Status NOT IN ('Draft'
                 && previous?.SourceType != "Date-wise") continue;
             if (preserveManualMonthly && previous is not null && previous.SourceType != "Date-wise") continue;
             var policy = context.Policies[key.EmployeeId];
-            var cycle = MonthlyPayrollCalendar.CycleRange(key.Month, policy.StartDay, policy.EndDay);
+            var cycle = policy.Range(key.Month);
             var days = resolvedByEmployee.GetValueOrDefault(key.EmployeeId, []).Where(d => d.Date >= cycle.Start && d.Date <= cycle.End).ToArray();
             if (days.Length == 0) continue;
             // Only affected WOs are rewritten. Other days retain their saved entitlement,

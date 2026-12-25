@@ -57,6 +57,7 @@ builder.Services.AddHttpClient("InternalInterview").ConfigurePrimaryHttpMessageH
 builder.Services.AddSingleton<InternalInterviewRepository>();
 builder.Services.AddSingleton<InternalInterviewLinks>();
 builder.Services.AddSingleton<InternalInterviewTransport>();
+builder.Services.AddSingleton<LiveKitSettingsStore>();
 builder.Services.AddSingleton<IInternalInterviewLanguageModel, InternalInterviewLanguageModel>();
 builder.Services.AddSingleton<InternalInterviewAiService>();
 builder.Services.AddSingleton<InternalInterviewMediaStore>();
@@ -141,6 +142,9 @@ builder.Services.AddSingleton<LeaveBalanceImportRepository>();
 builder.Services.AddSingleton<ReportingRepository>();
 builder.Services.AddSingleton<EssMssRepository>();
 builder.Services.AddSingleton<EssMessagingRepository>();
+builder.Services.AddSingleton<ResolveCallTicket>(provider => provider.GetRequiredService<EssMessagingRepository>().CallTicketAsync);
+builder.Services.AddSingleton<SupportCalls>();
+builder.Services.AddHostedService(provider => provider.GetRequiredService<SupportCalls>());
 builder.Services.AddSingleton<EmployeeProfileCompletionService>();
 builder.Services.AddSingleton<WorkflowRepository>();
 builder.Services.AddSingleton<TaxEngineRepository>();
@@ -4305,6 +4309,7 @@ app.MapDelete("/api/recruitment-admin/ai-scoring/{clientId:int}", async (Recruit
 });
 
 app.MapLocalLlmRecovery();
+app.MapLiveKitSettings();
 app.MapAttendanceApiAdapters();
 app.MapPayrollAdvisor();
 app.MapPayrollCalculation();
@@ -4457,6 +4462,25 @@ app.MapPost("/api/leave-attendance/attendance-policy/default", async (LeaveAtten
     var (policy, error) = await repository.SaveDefaultAttendancePolicyAsync(request);
     return policy is null ? Results.BadRequest(new { error }) : Results.Ok(policy);
 }).WithName("SaveDefaultAttendancePolicy").WithOpenApi();
+
+app.MapGet("/api/leave-attendance/attendance-policy/employees", async (LeaveAttendanceRepository repository, int clientId, string month, int? employeeId, HttpContext context) =>
+{
+    if (!CanAccessClient(context, clientId) || !(HasClientSettingsManagement(context, clientId)
+        || employeeId.HasValue && (HasPermission(context, "employees.view") || HasPermission(context, "employees.manage"))))
+        return Results.StatusCode(403);
+    if (clientId <= 0 || employeeId <= 0 || !MonthlyPayrollCalendar.TryGetDays(month, out _))
+        return Results.BadRequest(new { error = "Choose a client and a valid payroll month." });
+    return Results.Ok(await repository.GetEmployeeDivisorsAsync(clientId, month, employeeId));
+}).WithName("GetEmployeeAttendancePolicies");
+
+app.MapPost("/api/leave-attendance/attendance-policy/employees", async (LeaveAttendanceRepository repository, SaveEmployeeDivisorRequest request, HttpContext context) =>
+{
+    if (!CanAccessClient(context, request.ClientId) || !(HasClientSettingsManagement(context, request.ClientId)
+        || request.EmployeeIds is { Length: 1 } && HasPermission(context, "employees.manage")))
+        return Results.StatusCode(403);
+    var error = await repository.SaveEmployeeDivisorsAsync(request);
+    return error is null ? Results.Ok(new { saved = request.EmployeeIds.Length }) : Results.BadRequest(new { error });
+}).WithName("SaveEmployeeAttendancePolicies");
 
 app.MapGet("/api/leave-attendance/attendance/review-default", async (LeaveAttendanceRepository repository, int clientId, HttpContext context) =>
 {

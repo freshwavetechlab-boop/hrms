@@ -63,6 +63,14 @@ internal static class WorkLocationSalaryCategory
     internal static bool Update(LocationSalaryRulesDocument document, int clientId, int workLocationId, string? value, int actorId, DateTime nowUtc, string? hardshipCategory = null)
     {
         RequireOwner(document, clientId);
+        if (!SetClassification(document, workLocationId, value, hardshipCategory)) return false;
+        document.Revision = checked(document.Revision + 1);
+        document.UpdatedAtUtc = nowUtc; document.UpdatedBy = actorId.ToString(CultureInfo.InvariantCulture);
+        return true;
+    }
+
+    private static bool SetClassification(LocationSalaryRulesDocument document, int workLocationId, string? value, string? hardshipCategory)
+    {
         if (workLocationId <= 0) throw new InvalidOperationException("Select the saved Work Location before classifying its salary city category.");
         var current = document.Locations.SingleOrDefault(location => location.WorkLocationId == workLocationId);
         value ??= current?.CityCategory ?? "";
@@ -79,8 +87,6 @@ internal static class WorkLocationSalaryCategory
         if (current is not null) document.Locations.Remove(current);
         if (value.Length > 0 || hardshipCategory.Length > 0)
             document.Locations.Add(new() { WorkLocationId = workLocationId, CityCategory = value, HardshipCategory = hardshipCategory });
-        document.Revision = checked(document.Revision + 1);
-        document.UpdatedAtUtc = nowUtc; document.UpdatedBy = actorId.ToString(CultureInfo.InvariantCulture);
         return true;
     }
 
@@ -88,8 +94,7 @@ internal static class WorkLocationSalaryCategory
     {
         RequireOwner(current, current.ClientId);
         var saved = current.Locations.Select(location => new LocationSalaryLocation { WorkLocationId = location.WorkLocationId, CityCategory = location.CityCategory, HardshipCategory = location.HardshipCategory }).ToList();
-        // Classification is edited only in Work Locations. Retain inactive master
-        // categories for reactivation, while validating formulas against active rows.
+        // Formula edits must retain master categories, including inactive locations.
         request.Locations = saved.Where(location => activeLocationIds.Contains(location.WorkLocationId) && location.CityCategory.Length > 0)
             .Select(location => new LocationSalaryLocation { WorkLocationId = location.WorkLocationId, CityCategory = location.CityCategory }).ToList();
         return saved;
@@ -102,12 +107,29 @@ internal static class WorkLocationSalaryCategory
         document.HardshipRates.FirstOrDefault(rate => string.Equals(rate.Category, name.Trim(), StringComparison.OrdinalIgnoreCase))?.Category
         ?? throw new InvalidOperationException($"Hardship category '{name}' is not configured in this client's Salary component rules.");
 
-    internal static void ApplyHardshipRates(LocationSalaryRulesDocument document, SaveHardshipRatesRequest request)
+    internal static void ApplyHardshipRates(LocationSalaryRulesDocument document, SaveHardshipRatesRequest request,
+        IReadOnlySet<int>? activeSites = null)
     {
         if (request.EffectiveFrom == default || request.Rates is not { Count: > 0 } ||
             request.Rates.Any(pair => !ValidHardshipCategory(pair.Key) || pair.Value is < 0 or > 100) ||
             request.Rates.Keys.Select(name => name.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).Count() != request.Rates.Count)
             throw new InvalidOperationException("Select an effective date, enter a unique category name and a rate from 0 to 100.");
+
+        if (request.LocationChanges is { } changes)
+        {
+            RequireOwner(document, document.ClientId);
+            if (request.Rates.Count != 1 || activeSites is null || changes.Assign is null || changes.Unassign is null ||
+                changes.Assign.Length + changes.Unassign.Length is < 1 or > 4000)
+                throw new InvalidOperationException("Edit work locations for one hardship category at a time.");
+            var ids = new HashSet<int>();
+            if (changes.Assign.Concat(changes.Unassign).Any(id => id <= 0 || !activeSites.Contains(id) || !ids.Add(id)))
+                throw new InvalidOperationException("Choose each active Work Location for this client only once. Reload and review your selection.");
+            var original = request.RenameFrom ?? request.Rates.Keys.Single().Trim();
+            var assigned = document.Locations.Where(site => string.Equals(site.HardshipCategory, original, StringComparison.OrdinalIgnoreCase))
+                .Select(site => site.WorkLocationId).ToHashSet();
+            if (changes.Unassign.Any(id => !assigned.Contains(id)))
+                throw new InvalidOperationException("Only remove locations assigned to this category. Reload and review your selection.");
+        }
 
         var names = document.HardshipRates.Select(rate => rate.Category)
             .Concat(document.Locations.Select(site => site.HardshipCategory).Where(name => !string.IsNullOrEmpty(name)))
@@ -130,6 +152,14 @@ internal static class WorkLocationSalaryCategory
             var category = names.FirstOrDefault(name => string.Equals(name, label.Trim(), StringComparison.OrdinalIgnoreCase)) ?? label.Trim();
             document.HardshipRates.RemoveAll(row => row.EffectiveFrom == request.EffectiveFrom && string.Equals(row.Category, category, StringComparison.OrdinalIgnoreCase));
             document.HardshipRates.Add(new(category, request.EffectiveFrom, rate));
+        }
+
+        // Only explicit changes are applied. The repository versions the entire edit once.
+        if (request.LocationChanges is { } edits)
+        {
+            foreach (var id in edits.Unassign) SetClassification(document, id, null, "");
+            var target = request.Rates.Keys.Single().Trim();
+            foreach (var id in edits.Assign) SetClassification(document, id, null, target);
         }
     }
 

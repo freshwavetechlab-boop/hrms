@@ -1,0 +1,30 @@
+.module-artwork {
+  display: block; width: 100%; height: auto; overflow: visible;
+  filter: drop-shadow(0 5px 4px #0e426629) drop-shadow(0 1px 1px #0e426619);
+}
+.module-drawer .module-artwork { grid-row: 1 / 3; width: 38px; }
+@media (prefers-reduced-motion: no-preference) {
+  .module-artwork .art-blink { transform-box: fill-box; transform-origin: center; animation: art-blink 4s ease infinite; }
+  .module-artwork .art-fly { animation: art-fly 3.6s ease-in-out infinite; }
+  .module-artwork :is(.art-float,.art-turn,.art-scan,.art-bar) { transform-box: fill-box; transform-origin: center; }
+  .module-artwork .art-float { animation: art-bob 3.4s ease-in-out infinite; }
+  .module-artwork .art-turn { animation: art-rotate 15s linear infinite; }
+  .module-artwork .art-slide { animation: art-slider 2.7s ease-in-out infinite alternate; }
+  .module-artwork .art-reverse { animation-direction: alternate-reverse; }
+  .module-artwork .art-bar { transform-origin: center bottom; animation: art-rise 3.5s ease-in-out infinite; }
+  .module-artwork .art-bar:nth-child(even) { animation-delay: -.6s; }
+  .module-artwork .art-check { stroke-dasharray: 36; animation: art-draw 4s ease infinite; }
+  .module-artwork .art-scan { animation: art-search 3.6s ease-in-out infinite; }
+  .module-artwork .art-flow { animation: art-route 1.1s linear infinite; }
+  .hrms-module-cards > a:is(:hover,:focus-visible) .module-artwork { transform: translateY(-4%) scale(1.07); }
+  .module-artwork { transition: transform .25s ease; }
+}
+@keyframes art-bob { 50% { transform: translateY(-4px); } }
+@keyframes art-blink { 0%, 43%, 49%, 100% { transform: scaleY(1); } 46% { transform: scaleY(.12); } }
+@keyframes art-fly { 50% { transform: translate(4px,-5px); } }
+@keyframes art-rotate { to { transform: rotate(360deg); } }
+@keyframes art-rise { 0%,100% { transform: scaleY(1); } 45% { transform: scaleY(.56); } }
+@keyframes art-slider { from { transform: translateX(-4px); } to { transform: translateX(11px); } }
+@keyframes art-search { 33% { transform: translate(-13px,-11px); } 66% { transform: translate(-4px,3px); } }
+@keyframes art-route { to { stroke-dashoffset: -26; } }
+@keyframes art-draw { 0%,12% { stroke-dashoffset: 36; } 36%,92% { stroke-dashoffset: 0; } 100% { stroke-dashoffset: -36; } }

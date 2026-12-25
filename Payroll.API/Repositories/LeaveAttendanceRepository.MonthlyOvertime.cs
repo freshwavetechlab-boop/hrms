@@ -32,11 +32,7 @@ public partial class LeaveAttendanceRepository
 
         var locked = await CanonicalMonthlyPayrollLockAsync(db, tx, request.ClientId, request.Month, ids);
         if (locked.HasValue) throw new InvalidOperationException($"Payroll #{locked} already covers this attendance. Reopen the run before changing overtime.");
-        if (request.EmployeeId is { } employeeId)
-        {
-            if (request.Hours is > 0) state.Hours[employeeId] = request.Hours.Value;
-            else state.Hours.Remove(employeeId);
-        }
+        if (request.EmployeeId is { } employeeId) state.SetApprovedTotal(employeeId, request.Hours ?? 0);
         else state = state with { Enabled = request.Enabled!.Value };
         await MonthlyOvertime.WriteAsync(db, tx, state);
         await tx.CommitAsync();

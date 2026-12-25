@@ -24,7 +24,7 @@ const links: { view: View; icon: string; label: string; hindi: string }[] = [
   { view: 'Pay', icon: '💰', label: 'Payslips', hindi: 'वेतन पर्चियाँ' },
   { view: 'Tax', icon: '🧾', label: 'Tax', hindi: 'कर' },
   { view: 'Recruitment', icon: '💼', label: 'Recruitment', hindi: 'भर्ती' },
-  { view: 'Support', icon: '🎧', label: 'FrevoOne Support', hindi: 'FrevoOne सहायता' },
+  { view: 'Support', icon: '🎧', label: 'FrevDesk Support', hindi: 'FrevDesk सहायता' },
 ]
 
 export function PeopleHubPower({ active, onClick }: { active: boolean; onClick: () => void }) {

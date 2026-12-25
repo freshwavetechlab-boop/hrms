@@ -54,3 +54,29 @@
 .hardship-rate-inputs { display: grid; grid-template-columns: repeat(auto-fit,minmax(140px,1fr)); gap: 12px; }
 .hardship-rate-inputs .ant-input-number { width: 100%; }
 .hardship-rate-inputs .ant-form-item { margin-bottom: 0; }
+.hardship-rate-table { min-width: 625px; table-layout: fixed; }
+.hardship-rate-table :is(th,td) { min-width: 0; vertical-align: middle; overflow-wrap: anywhere; }
+.hardship-rate-table th:nth-child(1) { width: 15%; }
+.hardship-rate-table th:nth-child(2) { width: 19%; }
+.hardship-rate-table th:nth-child(3) { width: 10%; }
+.hardship-rate-table th:nth-child(5) { width: 88px; }
+.hardship-site-summary, .hardship-sites-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; }
+.hardship-sites-heading { justify-content: space-between; }
+.hardship-site-count.ant-btn { padding-inline: 0; font-weight: 600; }
+.hardship-site-summary > span { color: #52637d; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.hardship-site-list, .hardship-site-changes { list-style: none; margin: 0; padding: 0; overflow: auto; overflow-wrap: anywhere; }
+.hardship-site-list { width: min(340px, 75vw); max-height: min(300px, 40vh); font-size: 13px; }
+.hardship-site-list li { padding: 6px 4px; border-bottom: 1px solid #e8eaf2; }
+.hardship-site-editor { display: grid; grid-template-columns: minmax(0,1fr); gap: 6px; }
+.hardship-site-editor small { color: #52637d; font-size: 12px; }
+.hardship-site-changes { max-height: 96px; padding: 6px 8px; border-radius: 6px; background: #f5f2ff; color: #5136a0; }
+@media (max-width: 690px) {
+  .hardship-rate-table { display: block; min-width: 0; }
+  .hardship-rate-table :is(thead,tbody,caption) { display: block; }
+  .hardship-rate-table thead { position: sticky; top: 0; z-index: 2; }
+  .hardship-rate-table tr { display: grid; grid-template-columns: minmax(0,1fr) minmax(90px,1.3fr) 48px 76px; }
+  .hardship-rate-table tr > :is(th,td):nth-child(n) { position: static; width: auto; padding: 6px; }
+  .hardship-rate-table tr > :nth-child(4) { grid-column: 1 / -1; grid-row: 2; }
+  .hardship-rate-table tbody tr > :nth-child(4) { border-bottom: 2px solid #e8eaf2; }
+  .hardship-rate-table caption { padding-inline: 6px; }
+}

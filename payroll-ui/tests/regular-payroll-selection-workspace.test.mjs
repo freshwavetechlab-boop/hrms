@@ -248,8 +248,14 @@ test('Run payroll checks a timed-out lock without resending it and can then appr
   h.detailRequests[0].resolve(selected); await flush(h)
   const action = event => h.checklist(h.journey().action, props => props['data-mail-event'] === event)
   assert.equal(action('PAYRUN.SUBMIT').disabled, false)
+  assert.equal(action('PAYRUN.SUBMIT')['data-lock-state'], 'open')
+  assert.equal(action('PAYRUN.SUBMIT').className, 'regular-launch-button')
+  assert.equal(action('PAYRUN.SUBMIT')['data-mail-resource-id'], 17)
+  assert.match(text(h.one(props => props.className === 'regular-review-payroll').children), /Review payroll/)
   assert.equal(action('PAYRUN.APPROVED').disabled, true)
   action('PAYRUN.SUBMIT').onClick(); await flush(h)
+  assert.equal(action('PAYRUN.SUBMIT')['data-lock-state'], 'locking')
+  assert.equal(action('PAYRUN.SUBMIT').disabled, true)
   assert.deepEqual(writes, [{ id: 17, action: 'submit' }])
   assert.deepEqual(h.detailRequests.map(request => request.id), [17, 17])
   assert.equal(action('PAYRUN.APPROVED').disabled, true)
@@ -257,11 +263,32 @@ test('Run payroll checks a timed-out lock without resending it and can then appr
   assert.equal(h.nav('Run payroll')['aria-current'], 'page')
   assert.match(h.text(), /Saved run #17 is now Pending Approval/)
   assert.equal(action('PAYRUN.SUBMIT').disabled, true)
+  assert.equal(action('PAYRUN.SUBMIT')['data-lock-state'], 'locked')
+  assert.match(text(action('PAYRUN.SUBMIT').children), /Payroll locked/)
   assert.equal(action('PAYRUN.APPROVED').disabled, false)
   action('PAYRUN.APPROVED').onClick(); await flush(h)
   assert.deepEqual(writes, [{ id: 17, action: 'submit' }, { id: 17, action: 'approve' }])
   assert.equal(h.journey().status, 'approved')
   assert.equal(h.forbiddenWrites.length, 0)
+})
+
+test('a rejected lock stays open and Review payroll remains read-only', async () => {
+  const draft = savedRun(17, [1, 2], { status: 'Draft' })
+  const writes = []
+  const h = mount({ runs: [draft], actionResult: async (id, path) => {
+    writes.push([id, path])
+    return { ok: false, status: 400, error: 'Sample lock rejection' }
+  } })
+  await flush(h)
+  h.detailRequests[0].resolve(draft); await flush(h)
+  const lock = () => h.one(props => props['data-mail-event'] === 'PAYRUN.SUBMIT')
+  lock().onClick(); await flush(h)
+  assert.equal(lock()['data-lock-state'], 'open')
+  assert.equal(lock().disabled, false)
+  assert.match(h.text(), /Sample lock rejection/)
+  h.one(props => props.className === 'regular-review-payroll').onClick(); await flush(h)
+  assert.equal(h.nav('Review & correct')['aria-current'], 'page')
+  assert.deepEqual(writes, [[17, 'submit']])
 })
 
 test('profile warnings identify affected employees once and keep the draft ready to lock', () => {
@@ -573,6 +600,25 @@ test('Regular Run defaults to payroll-ready employees in each period and locatio
   assert.deepEqual(h.forbiddenWrites, [])
 })
 
+test('blockers open the matching monthly list, keeping attendance first when both lists have employees', async () => {
+  for (const [scenario, tone, preview] of [
+    [{ missingAttendance: [1], employeeOverrides: { 2: { annualCtc: 0 } } }, 'pending', 'attendancePending'],
+    [{ employeeOverrides: { 1: { annualCtc: 0 }, 2: { annualCtc: 0 } } }, 'review', 'otherPending'],
+  ]) {
+    const h = mount(scenario); await flush(h)
+    const button = h.one(props => props['data-tone'] === tone)
+    assert.match(text(button.children), /Review blockers/)
+    assert.equal(h.action(), undefined)
+    button.onClick(); await flush(h)
+    assert.equal(h.journey().monthlyProgress.props.previewKey, preview)
+    assert.equal(h.picker(), undefined)
+    h.journey().monthlyProgress.props.onPreview(); await flush(h)
+    assert.equal(h.journey().monthlyProgress.props.previewKey, undefined)
+    assert.deepEqual(h.creates, [])
+    assert.deepEqual(h.forbiddenWrites, [])
+  }
+})
+
 test('reload waits for saved attendance before showing readiness or employee counts', async () => {
   const attendance = deferred()
   let result
@@ -586,6 +632,7 @@ test('reload waits for saved attendance before showing readiness or employee cou
   assert.doesNotMatch(h.text(), /Payroll needs attention|Select at least one employee/)
   attendance.resolve(result); await flush(h)
   assert.equal(h.journey().status, 'ready')
+  assert.equal(h.action()['data-tone'], 'ready')
   assert.deepEqual(h.picker().includedIds, [1, 2])
   assert.equal(h.journey().metrics.find(metric => metric.kind === 'employees').value, '2')
   assert.equal(h.action().disabled, false)
@@ -602,6 +649,7 @@ test('the completed payroll shows saved actions and totals without an empty empl
   assert.equal(h.picker(), undefined)
   assert.equal(journey.action, undefined)
   assert.match(text(journey.savedActions), /Review.*Open payslip register/)
+  assert.ok(h.checklist(journey.savedActions, props => props['data-tone'] === 'completed'))
   assert.equal(journey.metrics.find(metric => metric.kind === 'employees').value, '2')
   assert.equal(journey.metrics.find(metric => metric.kind === 'net').value, 'INR 90')
 })
@@ -784,11 +832,15 @@ test('a failed B creation keeps the B preparation instead of opening an unrelate
 
 test('client, policy and location changes constrain the same first-screen picker', async () => {
   const h = mount({ extraPolicy: true }); await flush(h)
+  assert.deepEqual(h.policy().options.map(option => option.value).sort(), ['P1', 'P2'])
+  assert.equal(h.progress().total, 2)
   h.location().onChange(10); h.render(); await flush(h)
   assert.deepEqual(h.picker().employees.map(row => row.id), [1])
   h.location().onChange(0); h.render(); await flush(h)
   h.policy().onChange('P2'); h.render(); await flush(h)
   h.nav('Run payroll').onClick(); h.render(); await flush(h)
+  assert.equal(h.progress().total, 1)
+  assert.deepEqual(h.locationReads.at(-1).groupIds, [12])
   assert.deepEqual(h.picker().employees.map(row => row.id), [4])
   h.client().onChange(8); h.render(); await flush(h)
   assert.equal(h.picker().clientId, 8)

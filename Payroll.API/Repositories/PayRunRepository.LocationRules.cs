@@ -100,8 +100,9 @@ public partial class PayRunRepository
                 row.Days.Keys.Sum(day => ManualLocationAttendance.Units(row, day).Payable))).ToList();
         }
         else inputs = [new(context.ReferenceLocationId ?? employee.WorkLocationId, presentDays.Value, payableDays)];
-        if (inputs.Count is < 1 or > 50 || inputs.Any(r => r.WorkLocationId <= 0 || !context.Locations.ContainsKey(r.WorkLocationId)
-                || r.PresentDays < 0 || r.PayableDays < 0 || r.PresentDays > payrollDays || r.PayableDays > payrollDays
+        var payableLimit = employee.AllowPayableAbovePayrollDays ? SalaryDivisorRules.MaximumPayableUnits : payrollDays;
+        if (inputs.Count is < 1 or > 50 || payableDays > payableLimit || inputs.Any(r => r.WorkLocationId <= 0 || !context.Locations.ContainsKey(r.WorkLocationId)
+                || r.PresentDays < 0 || r.PayableDays < 0 || r.PresentDays > payrollDays || r.PayableDays > payableLimit
                 || decimal.Round(r.PresentDays, 4) != r.PresentDays || decimal.Round(r.PayableDays, 4) != r.PayableDays)
             || inputs.Select(r => r.WorkLocationId).Distinct().Count() != inputs.Count
             || inputs.Sum(r => r.PresentDays) != presentDays || inputs.Sum(r => r.PayableDays) != payableDays)
@@ -248,7 +249,7 @@ public partial class PayRunRepository
     {
         if (request.WorkLocationId is <= 0 || request.LocationInputs is { Count: < 1 or > 50 }
             || request.LocationInputs?.Any(r => r is null || r.WorkLocationId <= 0 || r.PresentDays < 0 || r.PayableDays < 0
-                || r.PresentDays > 31 || r.PayableDays > 31) == true
+                || r.PresentDays > 31 || r.PayableDays > SalaryDivisorRules.MaximumPayableUnits) == true
             || request.LocationInputs is { } rows && rows.Select(r => r.WorkLocationId).Distinct().Count() != rows.Count
             || request.LocationBindings is { Count: > 100 }
             || request.LocationBindings?.Any(b => b is null || b.Source is not ("Template" or "LocationRule") || b.Scope is not ("PerLocation" or "Monthly")) == true
@@ -338,7 +339,7 @@ public partial class PayRunRepository
         var templateIds = request.Snapshot!.Lines.Select(line => line.ComponentId).ToArray();
         if (basicPayPreview && basicPayEmployeeId is int profileId)
             request.SalaryProfiles = await PreviewProfilesAsync(db, tx, request, profileId, setupJson);
-        var cycle = await ReadClientSimulationCycleAsync(db, tx, request);
+        var cycle = await ReadClientSimulationCycleAsync(db, tx, request, basicPayEmployeeId);
         request.Wages = CategoryWages.ForPeriod(rules, request.ClientId, request.SkillCategory, request.PayPeriod, cycle?.Start, cycle?.End);
         var basis = basicPayPreview
             ? await ApplyBasicPaySalaryDivisorAsync(db, tx, request, cycle, basicPayEmployeeId)
@@ -406,7 +407,8 @@ public partial class PayRunRepository
         if (request.Overtime is not null) result.Inputs.AddRange(OvertimeSimulationInputs(request.Overtime));
         result.ComponentInputs = ManagedMainInputs(components, structure, request.AmountOverrides, excludePf, managedEsic);
         result.LocationComponentIds = LocationSalaryRules.LegacyComponentIds(rules, request.TemplateId, structure.Lines.Select(line => line.ComponentId).ToArray(), selectedLocations).ToList();
-        if (!CheckDays(result, divisor, request.PresentDays, request.PayableDays, presentLimit: presentLimit)) return result;
+        result.AllowPayableAbovePayrollDays = request.AllowPayableAbovePayrollDays;
+        if (!CheckDays(result, divisor, request.PresentDays, request.PayableDays, extraDutyUnits: request.AllowPayableAbovePayrollDays, presentLimit: presentLimit)) return result;
         if (request.AnnualCtc is null && structure.Lines.Any(line =>
             (selectedLocations.Length == 0 ? [0] : selectedLocations).Any(location =>
             {
@@ -422,6 +424,7 @@ public partial class PayRunRepository
         var employee = new PayRunSourceEmployee { ClientId = request.ClientId, SalaryStructureId = request.TemplateId,
             AnnualCtc = request.AnnualCtc ?? 0, SalaryProfiles = request.SalaryProfiles, SimulationAnnualCtc = request.SalaryProfiles is null ? request.AnnualCtc : null, IsBulkSalaryInput = true,
             SalaryComponents = new(request.AmountOverrides), WorkLocationId = request.WorkLocationId ?? 0,
+            AllowPayableAbovePayrollDays = request.AllowPayableAbovePayrollDays,
             PfExcluded = excludePf,
             EsicCoveredEarlier = esicCoveredEarlier,
             Overtime = request.Overtime,

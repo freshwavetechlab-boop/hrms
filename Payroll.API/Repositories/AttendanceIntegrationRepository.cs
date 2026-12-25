@@ -21,6 +21,9 @@ public partial class AttendanceIntegrationRepository(IConfiguration configuratio
         public List<WeeklyOffRuleVersion> WeeklyOffRuleVersions { get; set; } = [];
         public List<int> DefaultShiftIds { get; set; } = [];
         public List<SalaryDivisorPolicy> SalaryDivisorPolicies { get; set; } = [];
+        public List<EmployeeDivisorProfile> EmployeeDivisors { get; set; } = [];
+        public Dictionary<int, List<EmployeeCycleProfile>> EmployeeCycles { get; set; } = [];
+        public Dictionary<int, List<EmployeePayableProfile>> EmployeePayableRules { get; set; } = [];
         public int? AttendanceCutoffDay { get; set; }
         [JsonObjectCreationHandling(JsonObjectCreationHandling.Populate)]
         public Dictionary<string, int> AttendancePolicyCutoffDays { get; } = new(StringComparer.OrdinalIgnoreCase);

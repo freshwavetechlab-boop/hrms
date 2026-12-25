@@ -1,9 +1,10 @@
-import { useMemo, useState, type CSSProperties } from 'react'
-import { Input, Modal } from 'antd'
-import { DownloadOutlined, FileExcelOutlined, RightOutlined, SearchOutlined } from '@ant-design/icons'
+import { useMemo, useState, type ReactNode } from 'react'
+import { DownloadOutlined, EyeOutlined, FileExcelOutlined, RightOutlined } from '@ant-design/icons'
 import { useToast } from './ToastProvider'
 import type { Employee, PayRun } from '../types/payroll'
 import { calculatedPayrollProgress, progressEmployeeName as displayName, type ProgressEmployee, type ProgressStatus, type RegularPayrollProgress as Progress } from '../utils/regularPayrollProgress'
+import { downloadXlsx } from '../utils/xlsx'
+import PayrollProgressPreview, { type ProgressWorkbook } from './PayrollProgressPreview'
 import './RegularPayrollProgress.css'
 
 const statuses = [
@@ -11,48 +12,42 @@ const statuses = [
   { key: 'ready', label: 'Attendance ready' },
   { key: 'attendancePending', label: 'Attendance pending' },
   { key: 'otherPending', label: 'Needs review' },
+  { key: 'processing', label: 'Payroll in progress' },
 ] as const
-type Status = ProgressStatus
-const percent = (count: number, total: number) => `${total > 0 ? count / total * 100 : 0}%`
+type Status = typeof statuses[number]
+type WorkbookRequest =
+  | { key: 'attendancePending'; rows: Employee[] }
+  | { key: Exclude<ProgressStatus, 'attendancePending'>; label: string; rows: ProgressEmployee[]; runId?: number }
 const registerLabel = 'Full payroll register and month-to-month comparison'
+const formatCount = (n: number) => n.toLocaleString('en-IN')
+const shareLabel = (share: number) => share > 0 && share < 0.1 ? '<0.1%' : share < 100 && share > 99.9 ? '>99.9%' : `${Number(share.toFixed(1))}%`
 
-export default function RegularPayrollProgress({ progress: roster, savedRun, scopeLabel, loading, unavailable, selectedCount, onDownloadPending, onDownload, onOpenRegister }: {
-  progress: Progress | null; savedRun?: PayRun; scopeLabel: string; loading: boolean; unavailable: boolean; selectedCount: number
-  onDownloadPending?: (employees: Employee[]) => boolean
-  onDownload?: (status: Exclude<Status, 'attendancePending'>, label: string, employees: ProgressEmployee[], runId?: number) => void
+export default function RegularPayrollProgress({ progress: roster, savedRun, periodLabel, scopeLabel, locationFiltered, loading, unavailable, includedIds, refreshing, getWorkbook, onOpenRegister, children, previewKey, onPreview }: {
+  progress: Progress | null; savedRun?: PayRun; periodLabel: string; scopeLabel: string; loading: boolean; unavailable: boolean
+  locationFiltered: boolean
+  includedIds: readonly number[]; refreshing: boolean
+  getWorkbook: (request: WorkbookRequest) => ProgressWorkbook
   onOpenRegister: () => void
+  children: ReactNode
+  previewKey?: ProgressStatus
+  onPreview: (key?: ProgressStatus) => void
 }) {
   const notify = useToast()
-  const [showRoster, setShowRoster] = useState(false)
+  // The parent keys this component by scope and run. A saved run can span several locations.
+  const [showRoster, setShowRoster] = useState(locationFiltered)
+  const openStatus = statuses.find(item => item.key === previewKey)
   const saved = useMemo(() => savedRun && calculatedPayrollProgress(savedRun), [savedRun])
   const run = showRoster ? undefined : savedRun
   const progress = run ? saved : roster
-  const download = ({ key, label }: typeof statuses[number]) => {
-    if (!progress?.[key].length) return
-    try {
-      if (key !== 'attendancePending') onDownload?.(key, label, progress[key], run?.id)
-      else if (!run && roster && onDownloadPending?.(roster.attendancePending))
-        notify('Some employees require separate attendance entry. See the Review separately sheet for details.', 'info')
-    } catch (error) {
-      notify(error instanceof Error ? error.message : 'Could not download payroll data.', 'error')
-    }
-  }
-  const [openStatus, setOpenStatus] = useState<Status | null>(null)
-  const [search, setSearch] = useState('')
-  const status = statuses.find(item => item.key === openStatus)
-  const filtered = useMemo(() => {
-    if (!progress || !openStatus) return []
-    const query = search.trim().toLocaleLowerCase()
-    return progress[openStatus].filter(employee => `${displayName(employee)} ${employee.employeeCode}`.toLocaleLowerCase().includes(query))
-  }, [openStatus, progress, search])
-  const showEmployees = (key: Status) => { setSearch(''); setOpenStatus(key) }
-
+  const scope = run ? `Run #${run.id}` : scopeLabel
+  const busy = !run && refreshing
   const header = <div className="regular-progress-heading">
     <h3>Monthly progress</h3>
-    {savedRun && <button type="button" className="regular-progress-switch" onClick={() => { setOpenStatus(null); setShowRoster(!showRoster) }}>
-      {run ? 'View monthly roster' : `View run #${savedRun.id}`}
+    {children}
+    {run && <span className="regular-progress-scope">{scope}</span>}
+    {savedRun && <button type="button" className="regular-progress-switch" onClick={() => { onPreview(); setShowRoster(!showRoster) }}>
+      {run ? 'View monthly roster' : `View full run #${savedRun.id}`} <RightOutlined aria-hidden />
     </button>}
-    <span>{run ? `Run #${run.id} · ${progress ? `${progress.completed.length}/${progress.total} calculated` : 'Saved employees'}` : scopeLabel}</span>
   </div>
   if (!progress) return <div className="regular-payroll-progress">
     {header}
@@ -63,57 +58,99 @@ export default function RegularPayrollProgress({ progress: roster, savedRun, sco
     <p role="status">{run ? 'Saved employee details unavailable. Refresh payroll to retry.' : loading ? 'Checking payroll and attendance…' : unavailable ? 'Progress could not be loaded.' : 'Select a payroll policy to see progress.'}</p>
   </div>
 
-  const remaining = progress.total - progress.completed.length
-  const readyPreview = progress.ready.slice(0, 2)
+  const workbookFor = (item: Status): ProgressWorkbook | string => {
+    if (busy) return 'Payroll is refreshing. Please wait.'
+    if (!progress[item.key].length) return 'There are no employees in this status.'
+    try {
+      return item.key === 'attendancePending'
+        ? getWorkbook({ key: item.key, rows: progress.attendancePending })
+        : getWorkbook({ ...item, rows: progress[item.key], runId: run?.id })
+    } catch (error) {
+      return error instanceof Error ? error.message : 'Could not prepare the payroll workbook.'
+    }
+  }
+  const download = (book: ProgressWorkbook | string) => {
+    if (typeof book === 'string') { notify(book, 'error'); return }
+    try {
+      downloadXlsx(book.fileName, book.sheets)
+      if (book.sheets.length > 1) notify('Some employees require separate attendance entry. See the Review separately sheet for details.', 'info')
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Could not download payroll data.', 'error')
+    }
+  }
 
+  const { total } = progress
+  const included = new Set(includedIds)
+  const selected = progress.ready.filter(employee => included.has(employee.id))
+  const readyPreview = selected.slice(0, 2)
+  const segments = statuses.filter(item => {
+    if (item.key === 'processing') return progress.processing.length > 0
+    if (item.key === 'otherPending' && progress.processing.length) return progress.otherPending.length > 0
+    return true
+  }).map(item => {
+    const count = progress[item.key].length
+    return { item, count, share: total ? count / total * 100 : 0 }
+  })
+  // The ring and each track use the same total, including employees awaiting review.
+  const stops: string[] = []
+  let end = 0
+  for (const { item, share } of segments) {
+    const start = end
+    end += share
+    stops.push(`var(--${item.key}) ${start}% ${end}%`)
+  }
   return <section className="regular-payroll-progress" aria-label="Monthly payroll progress">
     {header}
-    {progress.total > 0 ? <>
+    {total > 0 ? <>
       <div className="regular-payroll-progress-summary">
-        <div className="regular-payroll-progress-ring" role="img" aria-label={`${progress.completed.length} of ${progress.total} ${run ? 'saved' : 'active'} employees calculated. ${progress.ready.length} of ${remaining} remaining employees have attendance ready.`}
-          style={{ '--payroll-completed-share': percent(progress.completed.length, progress.total) } as CSSProperties}>
-          <div className="regular-payroll-progress-inner" style={{ '--payroll-ready-share': percent(progress.ready.length, remaining) } as CSSProperties}>
-            <div className="regular-payroll-progress-total"><strong>{progress.total}</strong><span>{run ? 'In this run' : 'Active employees'}</span></div>
+        <div className="regular-payroll-progress-ring" style={{ background: `conic-gradient(${stops.join(', ')})` }}>
+          <div className="regular-payroll-progress-total">
+            <strong>{formatCount(total)}</strong><span>{run ? 'In this run' : locationFiltered ? 'At this location' : 'Active employees'}</span>
           </div>
         </div>
         <div className="regular-payroll-progress-legend">
-          {statuses.map(item => <div key={item.key} className="regular-payroll-status">
-            <button type="button" data-status={item.key} disabled={!progress[item.key].length}
-              onClick={() => showEmployees(item.key)} aria-label={`${progress[item.key].length} ${item.label.toLowerCase()} employees`}>
-              <span className="regular-payroll-progress-dot" aria-hidden="true" />
-              <span>{item.label}</span><strong>{progress[item.key].length}</strong>
-            </button>
-            <button type="button" className="progress-download"
-              disabled={!progress[item.key].length || !(item.key === 'attendancePending' ? onDownloadPending : onDownload)}
-              onClick={() => download(item)}
-              aria-label={`Download ${item.label.toLowerCase()} Excel`} title={`Download ${item.label} Excel`}>
-              <DownloadOutlined aria-hidden />
-            </button>
-          </div>)}
+          {segments.map(({ item, count, share }) => {
+            const disabled = !count || busy
+            const view = () => onPreview(item.key)
+            return <div key={item.key} className="regular-payroll-status" data-status={item.key}>
+              <div className="regular-progress-measure">
+                <div><span>{item.label}</span><small>{shareLabel(share)}</small></div>
+                <div className="regular-progress-track" role="progressbar" aria-label={item.label}
+                  aria-valuemin={0} aria-valuemax={total} aria-valuenow={count} aria-valuetext={`${count} of ${total} employees`}>
+                  <span style={{ width: `${share}%` }} />
+                </div>
+              </div>
+              <button type="button" className="regular-progress-count" disabled={disabled} onClick={view}
+                style={{ minWidth: `${Math.max(2, formatCount(total).length)}ch` }}
+                aria-label={`${count} ${item.label.toLowerCase()} employees`}>{formatCount(count)}</button>
+              <button type="button" className="progress-view" disabled={disabled} onClick={view}
+                aria-label={`View ${item.label.toLowerCase()} employees`} title={`View ${item.label}`}>
+                <EyeOutlined aria-hidden />
+              </button>
+              <button type="button" className="progress-download" disabled={disabled} onClick={() => download(workbookFor(item))}
+                aria-label={`Download ${item.label.toLowerCase()} Excel`} title={`Download ${item.label} Excel`}>
+                <DownloadOutlined aria-hidden />
+              </button>
+            </div>
+          })}
         </div>
       </div>
       {savedRun && saved?.total ? <button type="button" className="regular-register-badge" onClick={onOpenRegister}
         title={registerLabel} aria-label={`${registerLabel} · Run #${savedRun.id}`}>
         <FileExcelOutlined aria-hidden /> <span>Register &amp; monthly comparison · #{savedRun.id}</span><RightOutlined aria-hidden />
       </button> : null}
-      {readyPreview.length > 0 && <div className="regular-payroll-progress-ready">
-        <span>{selectedCount} selected for this run</span>
-        <div>{readyPreview.map(employee => <button type="button" key={employee.id} onClick={() => showEmployees('ready')} title={`${employee.employeeCode} · ${displayName(employee)}`}>
-          {displayName(employee)}
-        </button>)}{progress.ready.length > readyPreview.length && <button type="button" onClick={() => showEmployees('ready')} aria-label="View all attendance-ready employees">
-          +{progress.ready.length - readyPreview.length} <RightOutlined aria-hidden="true" />
-        </button>}</div>
+      {progress.ready.length > 0 && <div className="regular-payroll-progress-ready">
+        <button type="button" disabled={busy} onClick={() => onPreview('ready')}>
+          {formatCount(selected.length)} selected for this run <RightOutlined aria-hidden />
+        </button>
+        {readyPreview.map(employee => <button type="button" key={employee.id} disabled={busy} onClick={() => onPreview('ready')}
+          title={`${employee.employeeCode} · ${displayName(employee)}`}>{displayName(employee)}</button>)}
+        {selected.length > readyPreview.length && <button type="button" disabled={busy} onClick={() => onPreview('ready')}
+          aria-label="View all attendance-ready employees">+{formatCount(selected.length - readyPreview.length)}</button>}
       </div>}
     </> : <p>{run ? 'No included employees in this run.' : 'No active employees in this policy and location.'}</p>}
 
-    <Modal title={status?.label} open={!!status} onCancel={() => setOpenStatus(null)} footer={null} destroyOnClose width={460}>
-      {status && <div className="regular-payroll-progress-roster">
-        <Input aria-label="Search employees" prefix={<SearchOutlined />} placeholder="Search employee name or code" value={search} onChange={event => setSearch(event.target.value)} allowClear />
-        <p role="status">{filtered.length} of {progress[status.key].length} employees</p>
-        {filtered.length ? <ul aria-label={`${status.label} employees`}>{filtered.map(employee => <li key={'employeeId' in employee ? employee.employeeId : employee.id}>
-          <strong>{displayName(employee)}</strong><span>{employee.employeeCode}</span>
-        </li>)}</ul> : <p>No matching employees.</p>}
-      </div>}
-    </Modal>
+    {openStatus && <PayrollProgressPreview status={openStatus.label} period={periodLabel} scope={scope} locationPicker={run ? undefined : children}
+      workbook={workbookFor(openStatus)} onDownload={download} onClose={() => onPreview()} />}
   </section>
 }

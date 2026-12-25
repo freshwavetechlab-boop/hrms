@@ -175,9 +175,7 @@ const reviewStatus = (row: EmployeeMonthlyAttendance): ReviewStatus => {
   if (row.presentDays === null || row.presentDays === undefined) return 'Missing attendance'
   const workingDays = toNumber(row.workingDays), presentDays = toNumber(row.presentDays), payableDays = toNumber(row.payableDays), lopDays = toNumber(row.lopDays)
   if (workingDays <= 0 && presentDays <= 0 && payableDays <= 0) return 'Missing attendance'
-  if (payableDays < 0 || presentDays < 0 || lopDays < 0 || payableDays > workingDays || presentDays > workingDays) return 'Check values'
-  if (Math.abs((payableDays + lopDays) - workingDays) > 0.01) return 'Check values'
-  return 'Ready'
+  return monthlyAttendanceHasIssue(row) ? 'Check values' : 'Ready'
 }
 
 export default function ManualAttendanceManager(props: Props) {

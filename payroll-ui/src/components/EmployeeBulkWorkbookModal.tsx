@@ -15,7 +15,7 @@ export default function EmployeeBulkWorkbookModal({ clientName, ...actions }: Wo
 
 export function AttendanceBulkWorkbookModal({ clientName, month, ...actions }: WorkbookActions & { clientName: string; month: string }) {
   return <BulkWorkbookModal {...actions} title={`Bulk attendance upload · ${clientName} · ${month}`} defaultIncludeExisting
-    hint="Enter Present or Payable days for the employees you want to update. Leave both blank to skip a row." />
+    hint="Enter Present or Payable days. Leave both blank to skip a row. Extra payable days count directly when the employee’s policy allows them. Otherwise they convert to OT hours." />
 }
 
 export function BulkWorkbookModal({ title, defaultIncludeExisting, hint, accept = '.xlsx,.csv', onClose, onDownload, onUpload, onMap }: WorkbookActions & {

@@ -52,7 +52,7 @@ export function pendingAttendanceWorkbook(pending: Employee[], attendance: Emplo
   const rules = monthlyInputRules(month, context.rows)
   const monthly = new Map(attendance.filter(row => row.month === month).map(row => [row.employeeId, row]))
   const editable: EmployeeMonthlyAttendance[] = []
-  const review: XlsxSheet = { name: 'Review separately', columnWidths: [20, 32, 18, 65], rows: [['EmployeeCode', 'EmployeeName', 'WorkingDays', 'Next step']] }
+  const review: XlsxSheet = { name: 'Review separately', columnWidths: [20, 32, 18, 65], rows: [['EmployeeCode', 'EmployeeName', 'Payroll Days', 'Next step']] }
   for (const employee of pending) {
     const part = rules.metadata(employee.id)
     if (employee.clientId !== clientId || !part) throw Error('Payroll scope changed. Refresh attendance before downloading.')

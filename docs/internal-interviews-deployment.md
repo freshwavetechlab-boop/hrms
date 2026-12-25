@@ -78,9 +78,9 @@ No new services are installed on the existing Windows LLM server. Exact producti
 | `InternalInterviews__DrainMode=true` | Pause new configuration, links, consent and session starts; existing live interviews, review and maintenance continue. Default false |
 | `InternalInterviews__MaintenanceEnabled=true` | Explicitly keep room closure/retention running with the feature disabled. Default false; requires the additive tables and existing global workers enabled |
 | `InternalInterviews__PublicPortalBaseUrl` | Portal HTTPS origin; localhost HTTP only for local testing |
-| `InternalInterviews__LiveKitUrl` | Browser-facing `wss://…` media endpoint |
-| `InternalInterviews__LiveKitApiUrl` | Private LiveKit HTTP(S) API |
-| `InternalInterviews__LiveKitApiKey`, `InternalInterviews__LiveKitApiSecret` | Private signing credentials; never returned to UI |
+| `InternalInterviews__LiveKitUrl` | Browser WebSocket endpoint. Use `wss://tserver2.eeslindia.org/LiveKit` for Server20. |
+| `InternalInterviews__LiveKitApiUrl` | API base URL. Use `https://tserver2.eeslindia.org/LiveKit` for Server20. The API appends `/twirp/livekit.*` to this path. |
+| `InternalInterviews__LiveKitApiKey`, `InternalInterviews__LiveKitApiSecret` | Set the matching LiveKit signing credentials as runtime secrets on the Payroll.API service in Coolify. |
 | `InternalInterviews__LiveKitWebhooksEnabled=true` | Opt-in signed media-history receiver; default false. Enable only with the configured private callback route |
 | `InternalInterviews__RecordingDirectory` | API-side absolute path to the private shared recording mount |
 | `InternalInterviews__EgressRecordingDirectory=/recordings` | Matching Egress-side mount |
@@ -95,6 +95,65 @@ No new services are installed on the existing Windows LLM server. Exact producti
 | `BackgroundWorkers__Enabled=true` | Existing workers plus separate internal media/AI workers |
 
 Preserve the existing `AttachmentStorage__DataProtectionKeyPath` across API restarts/replicas. Candidate link protection reuses that application's persisted protector with a separate purpose. Losing the key volume invalidates issued candidate links; it is not an AI-key migration. Verify API allowed-origin configuration also permits the `X-Interview-Token` header from the actual portal.
+
+### Select the FrevDesk voice transport
+
+In **Security → Integrations → LiveKit**, use **Add connection** or **Edit connection**.
+**Transport** defaults to **LiveKit** for existing installations. Selecting **DevSetu
+WebSocket Relay** uses the following defaults when no relay addresses have been saved.
+
+| Field | Server20 value |
+| --- | --- |
+| Transport identifier | `devsetu-websocket` |
+| WebSocket URL | `wss://tserver2.eeslindia.org/devsetu/v1/voice-relay/ws` |
+| Ticket Endpoint | `https://tserver2.eeslindia.org/devsetu/v1/voice-relay/ticket` |
+
+Both browsers must open FrevOne over HTTPS, including for local testing. Both relay
+endpoints must use the same trusted authority. Admins can edit the paths directly.
+For a change of authority set `InternalInterviews__DevSetuTicketOrigin` on Payroll.API
+to the new trusted HTTPS origin. Neither URL should contain credentials, queries or fragments.
+The choice and both sets of endpoints share the existing `livekit:0` setting.
+Switching transports preserves the other provider's values. Removing the override
+clears both and restores the server LiveKit defaults.
+
+The relay supports FrevDesk voice only. An admin starts the call, the ticket owner
+accepts in ESS, and both use the transport selected when the invitation was created.
+Interviews and their callbacks continue to use LiveKit. A relay failure ends that
+attempt without silently moving the call to another provider.
+
+#### Server20 ticket and voice flow
+
+1. After acceptance and microphone permission each participant requests a ticket
+   using their own authenticated call route. Payroll.API checks the active call and
+   ticket ownership and posts `roomId`, `participantId` (admin or employee) and the
+   browser's HTTPS `Origin` to DevSetu. The call GUID without separators is the room ID.
+2. Payroll.API derives the server-only bearer using HMAC-SHA256 with the effective
+   LiveKit API secret as the UTF-8 key and `devsetu-frevone-voice-ticket-v1` as the
+   UTF-8 message, encoded as unpadded Base64url. If that secret rotates, update the
+   relay's issuer digest too. Keep the bearer out of the portal, URLs and logs.
+3. The browser sends `{"type":"auth","ticket":"..."}` first on the WebSocket.
+   Each ticket is single use and expires in 30 seconds. A reconnect requests a
+   fresh ticket. The client verifies the `ready.media` format and starts forwarding
+   only after `peer.connected` is true.
+4. Each binary frame contains 20 ms of 16 kHz mono signed little-endian PCM16,
+   320 samples or 640 bytes. TLS terminates at the relay. This path is voice only.
+
+### Change the LiveKit server from FrevOne
+
+In **Security → Integrations → LiveKit**, a global administrator with `settings.manage`
+can add or edit one connection shared by FrevDesk and interviews across all clients.
+Schedule a server change between sessions. Existing FrevDesk calls keep their original
+connection, while new interview operations and signed callbacks read the current settings.
+
+Enter the WebSocket and Room API base URLs, including any reverse proxy prefix such as
+`/LiveKit`. Leave the key and secret blank to keep the current credentials. Enter both
+to replace them. The portal encrypts this pair in the existing `modulesettings` row
+`livekit:0`. The credential status indicates configuration only. Verify connectivity
+with a test call after changing servers.
+
+**Remove override** deletes the portal connection and restores the four server settings
+listed above. Changes take effect without restarting Payroll.API. The interview enable,
+drain and webhook flags remain server settings.
 
 ### Private media callbacks
 

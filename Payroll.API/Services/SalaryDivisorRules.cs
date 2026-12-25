@@ -8,6 +8,42 @@ internal static class SalaryDivisorRules
     internal const string Fixed = "FixedDays";
     internal const string Scheduled = "ScheduledWorkingDays";
     internal const string OverrideSource = "MonthlyDivisorOverride";
+    internal const string FollowDefault = "Default";
+    internal const decimal MaximumPayableUnits = 999.99m;
+
+    internal static bool? PayableOverride(IEnumerable<EmployeePayableProfile>? versions, string month) =>
+        versions?.Where(p => string.CompareOrdinal(p.EffectiveMonth, month) <= 0)
+            .MaxBy(p => p.EffectiveMonth, StringComparer.Ordinal)?.AllowPayableAbovePayrollDays;
+
+    // A return to the default is itself dated. Later client changes still apply to that employee.
+    internal static Dictionary<int, SalaryDivisorPolicy> EmployeePolicies(IEnumerable<EmployeeDivisorProfile> profiles, string month) =>
+        profiles.Where(p => string.CompareOrdinal(p.EffectiveMonth, month) <= 0)
+            .GroupBy(p => p.EmployeeId)
+            .Select(group => group.MaxBy(p => p.EffectiveMonth, StringComparer.Ordinal)!)
+            .Where(p => p.Mode != FollowDefault)
+            .ToDictionary(p => p.EmployeeId, p => new SalaryDivisorPolicy(p.EffectiveMonth, p.Mode, p.FixedDays, []));
+
+    internal static EmployeeCycleProfile? Cycle(IEnumerable<EmployeeCycleProfile>? versions, string month) =>
+        versions?.Where(p => string.CompareOrdinal(p.EffectiveMonth, month) <= 0)
+            .MaxBy(p => p.EffectiveMonth, StringComparer.Ordinal) is { StartDay: not null, EndDay: not null } cycle ? cycle : null;
+
+    internal static string? Validate(SaveEmployeeDivisorRequest request)
+    {
+        if (request.EmployeeIds is not { Length: > 0 } || request.EmployeeIds.Any(id => id <= 0)
+            || request.EmployeeIds.Distinct().Count() != request.EmployeeIds.Length)
+            return "Choose distinct employees of this client.";
+        if (!request.UpdateDivisor && !request.UpdateCycle && !request.UpdatePayableRule)
+            return "Choose a cycle, payroll divisor or payable days rule to update.";
+        if (request.CycleStartDay.HasValue || request.CycleEndDay.HasValue)
+        {
+            if (!request.UpdateCycle || request.CycleStartDay is not (>= 1 and <= 31)
+                || request.CycleEndDay is not (>= 1 and <= 31)
+                || request.CycleStartDay > 1 && request.CycleEndDay >= request.CycleStartDay)
+                return "Choose both cycle days from 1 to 31. A cycle cannot exceed 31 days.";
+        }
+        return Validate(new SalaryDivisorPolicy(request.EffectiveMonth,
+            request.Mode == FollowDefault ? Actual : request.Mode, request.FixedDays, []));
+    }
 
     internal static string? Validate(SalaryDivisorPolicy policy)
     {
@@ -46,6 +82,9 @@ internal static class SalaryDivisorRules
 
 internal sealed record AttendanceSalaryDivisor(int CycleDays, int Days, string Mode, IReadOnlySet<DateTime>? ScheduledDates = null, string Issue = "")
 {
+    internal int StartDay { get; init; }
+    internal int EndDay { get; init; }
+    internal bool AllowPayableAbovePayrollDays { get; init; }
     internal decimal FromCalendarPayable(decimal payable) => Mode == SalaryDivisorRules.Fixed
         ? Math.Clamp(Days - (CycleDays - payable), 0, Days) : payable;
 

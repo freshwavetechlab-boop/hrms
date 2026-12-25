@@ -1,94 +1,138 @@
-@property --payroll-completed-share {
-  syntax: '<percentage>';
-  inherits: false;
-  initial-value: 0%;
-}
-@property --payroll-ready-share {
-  syntax: '<percentage>';
-  inherits: false;
-  initial-value: 0%;
-}
-
 .regular-payroll-progress {
-  --payroll-calculated: #218762;
-  --payroll-ready: #7756f5;
-  --payroll-attendance-pending: #9b6b12;
-  --payroll-review: #807990;
+  --completed: #179268;
+  --processing: #4185d8;
+  --ready: #7352ed;
+  --attendancePending: #d68b16;
+  --otherPending: #cf526b;
+  container: monthly-progress / inline-size;
   min-width: 0;
+  padding: 16px 20px 13px;
   border: 1px solid var(--journey-line);
-  border-radius: 13px;
-  background: #fbfaff;
-  padding: 10px 12px;
+  border-radius: 15px;
+  background: linear-gradient(110deg, #faf9ff, #fdfdff 75%);
+  color: var(--journey-ink);
 }
-.regular-payroll-progress h3 { margin: 0 0 8px; color: var(--journey-ink); font-size: 14px; font-weight: 650; }
-.regular-progress-heading { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; justify-content: space-between; margin-bottom: 9px; }
-.regular-progress-heading h3 { margin: 0; }
-.regular-progress-heading > span { flex-basis: 100%; color: var(--journey-muted); font-size: 11px; overflow-wrap: anywhere; }
-.regular-payroll-progress .regular-progress-switch { color: #563db5; background: transparent; font-size: 11px; border: 0; padding: 3px 0; box-shadow: none; }
-.regular-payroll-progress .regular-progress-switch:hover { text-decoration: underline; }
+.regular-progress-heading, .regular-progress-scope, .regular-payroll-progress-ready { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
+.regular-progress-heading { margin-bottom: 14px; }
+.regular-progress-heading h3 { margin: 0; font-size: 17px; font-weight: 700; letter-spacing: -.02em; }
+.regular-progress-scope {
+  gap: 4px; padding: 3px 8px; border-radius: 7px; background: #f0edff; color: #5842ad;
+  font-size: 12px; font-weight: 550; overflow-wrap: anywhere;
+}
+.regular-payroll-progress button {
+  border: 0; padding: 0; box-shadow: none; color: inherit; background: transparent; font: inherit;
+  border-radius: 7px; cursor: pointer;
+}
+.regular-payroll-progress button:focus-visible { outline: 2px solid #684be0; outline-offset: 2px; }
+.regular-payroll-progress button:disabled { cursor: default; opacity: 1; }
+.regular-payroll-progress .regular-progress-switch { margin-left: auto; color: #563db5; font-size: 12px; font-weight: 600; }
+.regular-progress-switch:hover { text-decoration: underline; }
 .regular-payroll-progress .regular-register-badge {
   display: flex; align-items: center; justify-content: center; gap: 7px; width: 100%;
-  color: #5136af; border: 1px solid #ded6ff; background: #f0ecff; box-shadow: none; border-radius: 9px;
-  margin-top: 10px; padding: 7px 9px; line-height: 1.4; white-space: normal; font-size: 12px; font-weight: 600;
+  color: #5136af; border: 1px solid #ded6ff; background: #f0ecff; border-radius: 9px;
+  margin-top: 12px; padding: 7px 9px; line-height: 1.4; white-space: normal; font-size: 12px; font-weight: 600;
 }
 .regular-payroll-progress .regular-register-badge:hover { background: #e8e0ff; }
 .regular-payroll-progress p { margin: 0; color: var(--journey-muted); font-size: 12px; }
-.regular-payroll-progress-summary { display: grid; grid-template-columns: clamp(74px, 29%, 102px) minmax(0, 1fr); align-items: center; gap: 10px; }
+.regular-payroll-progress-summary {
+  display: grid; grid-template-columns: clamp(120px, 21%, 168px) minmax(0, 1fr);
+  align-items: center; gap: clamp(18px, 3.6cqi, 36px);
+}
 .regular-payroll-progress-placeholder-ring { width: 100%; aspect-ratio: 1; border-radius: 50%; border: 10px solid #eae5f3; }
-.regular-payroll-progress-placeholder-legend { display: grid; gap: 12px; padding-right: 10px; }
-.regular-payroll-progress-placeholder-legend span { height: 9px; border-radius: 6px; background: #eae5f3; }
-.regular-payroll-progress-placeholder-legend span:nth-child(even) { width: 80%; }
+.regular-payroll-progress-placeholder-legend { display: grid; gap: 22px; padding-right: 10px; }
+.regular-payroll-progress-placeholder-legend span { height: 10px; border-radius: 6px; background: #eae5f3; }
 .regular-payroll-progress-summary + p { margin-top: 8px; }
-.regular-payroll-progress-ring, .regular-payroll-progress-inner { border-radius: 50%; display: grid; place-items: center; aspect-ratio: 1; }
-.regular-payroll-progress-ring {
-  width: 100%;
-  background: conic-gradient(var(--payroll-calculated) var(--payroll-completed-share), #e4efeb 0);
-  transition: --payroll-completed-share .65s cubic-bezier(.22, .8, .36, 1);
+.regular-payroll-progress-ring, .regular-payroll-progress-total {
+  border-radius: 50%; display: grid; place-items: center; aspect-ratio: 1; align-content: center;
 }
-.regular-payroll-progress-inner {
-  width: 84%;
-  border: 2px solid #fbfaff;
-  background: conic-gradient(var(--payroll-ready) var(--payroll-ready-share), #eae4f9 0);
-  transition: --payroll-ready-share .65s cubic-bezier(.22, .8, .36, 1);
+.regular-payroll-progress-ring { width: 100%; box-shadow: 0 5px 18px #4c2ab010; }
+.regular-payroll-progress-total { width: 84%; gap: 5px; background: #fff; text-align: center; }
+.regular-payroll-progress-total strong {
+  font-size: clamp(26px, 4.8cqi, 40px); letter-spacing: -.045em; line-height: 1.05;
+  font-weight: 750; color: var(--journey-ink); font-variant-numeric: tabular-nums;
 }
-@starting-style {
-  .regular-payroll-progress-ring { --payroll-completed-share: 0% !important; }
-  .regular-payroll-progress-inner { --payroll-ready-share: 0% !important; }
+.regular-payroll-progress-total span { font-size: clamp(10px, 1.45cqi, 12px); color: var(--journey-muted); }
+.regular-payroll-progress-legend { min-width: 0; display: grid; gap: 12px; }
+.regular-payroll-status {
+  --accent: var(--otherPending); --number: #b23956;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; align-items: center; gap: 7px;
 }
-.regular-payroll-progress-total { display: grid; align-content: center; justify-items: center; gap: 2px; width: 82%; aspect-ratio: 1; border-radius: 50%; background: #fbfaff; text-align: center; }
-.regular-payroll-progress-total strong { font-size: 22px; line-height: 1; color: var(--journey-ink); }
-.regular-payroll-progress-total span { font-size: 9px; color: var(--journey-muted); }
-.regular-payroll-progress-legend { min-width: 0; display: grid; gap: 2px; }
-.regular-payroll-progress-legend button {
-  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 7px;
-  min-height: 24px; padding: 3px 4px; border: 0; border-radius: 5px; background: transparent; color: var(--journey-ink);
-  box-shadow: none; font-size: 12px; line-height: 1.35; text-align: left;
+.regular-payroll-status[data-status='completed'] { --accent: var(--completed); --number: #107557; }
+.regular-payroll-status[data-status='processing'] { --accent: var(--processing); --number: #285fa7; }
+.regular-payroll-status[data-status='ready'] { --accent: var(--ready); --number: #5d3bd5; }
+.regular-payroll-status[data-status='attendancePending'] { --accent: var(--attendancePending); --number: #9b5e04; }
+.regular-progress-measure { min-width: 0; display: grid; gap: 6px; }
+.regular-progress-measure > div:first-child { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.regular-progress-measure > div:first-child > span {
+  display: flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 600; line-height: 1.3;
 }
-.regular-payroll-progress-legend button > span:nth-child(2) { overflow-wrap: anywhere; }
-.regular-payroll-progress-legend button:disabled { opacity: 1; cursor: default; }
-.regular-payroll-progress-legend button:hover:not(:disabled) { background: #f0ecfc; }
-.regular-payroll-status { display: flex; align-items: center; gap: 4px; min-width: 0; }
-.regular-payroll-status [data-status] { flex: 1; min-width: 0; }
-.regular-payroll-status .progress-download {
-  display: grid; grid-template-columns: 1fr; place-items: center; width: 26px; height: 26px;
-  color: #08764e; background: #e0f7ec; border: 1px solid #b7e5cf; border-radius: 7px; font-size: 15px;
+.regular-progress-measure > div:first-child > span::before { content: ''; flex: 0 0 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+.regular-progress-measure small { color: var(--journey-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.regular-progress-track { height: 8px; background: #eaeaf3; border-radius: 99px; overflow: hidden; }
+.regular-progress-track span {
+  display: block; height: 100%; border-radius: inherit; background: var(--accent); transform-origin: left;
+  background-image: linear-gradient(90deg, #ffffff30, transparent);
+  animation: payroll-track-in .72s cubic-bezier(.22,.78,.32,1) both;
+  transition: width .6s cubic-bezier(.22,.78,.32,1);
 }
-.regular-payroll-status .progress-download:hover:not(:disabled) { background: #c5f1dc; }
-.regular-payroll-status .progress-download:disabled { opacity: .45; }
-.regular-payroll-progress-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--payroll-review); }
-.regular-payroll-progress-legend [data-status='completed'] .regular-payroll-progress-dot { background: var(--payroll-calculated); }
-.regular-payroll-progress-legend [data-status='ready'] .regular-payroll-progress-dot { background: var(--payroll-ready); }
-.regular-payroll-progress-legend [data-status='attendancePending'] .regular-payroll-progress-dot { background: var(--payroll-attendance-pending); }
-.regular-payroll-progress-legend strong { font-variant-numeric: tabular-nums; }
-.regular-payroll-progress-ready { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding-top: 7px; margin-top: 7px; border-top: 1px solid var(--journey-line); }
-.regular-payroll-progress-ready > span { color: var(--journey-muted); font-size: 11px; }
-.regular-payroll-progress-ready > div { display: flex; flex-wrap: wrap; gap: 5px; min-width: 0; }
-.regular-payroll-progress-ready button { color: #563db5; background: #f0eaff; border: 0; border-radius: 5px; box-shadow: none; font-size: 11px; line-height: 1.4; max-width: 100%; padding: 3px 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.regular-payroll-progress-ready button:hover { background: #e3d9fb; }
-.regular-payroll-progress-roster p { color: var(--text, #6b657d); margin: 10px 0; }
-.regular-payroll-progress-roster ul { list-style: none; padding: 0 6px 0 0; margin: 0; max-height: min(46vh, 340px); overflow-y: auto; }
-.regular-payroll-progress-roster li { padding: 8px 4px; border-bottom: 1px solid var(--border, #e9e5f4); display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; overflow-wrap: anywhere; }
-.regular-payroll-progress-roster li span { color: var(--text, #6b657d); }
+@keyframes payroll-track-in { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+.regular-payroll-status .regular-progress-count {
+  font-size: clamp(23px, 3.5cqi, 30px); font-variant-numeric: tabular-nums; font-weight: 750;
+  color: var(--number); letter-spacing: -.035em; line-height: 1.15; text-align: right; margin: 0 7px;
+}
+.regular-progress-count:hover:not(:disabled) { text-decoration: underline; text-underline-offset: 4px; }
+.regular-payroll-status :is(.progress-view, .progress-download) {
+  display: grid; place-items: center; width: 34px; height: 34px; border: 1px solid #dcd5ff;
+  font-size: 17px; border-radius: 9px; background: #f2efff; color: #6043c9;
+}
+.regular-payroll-status .progress-download { background: #e9f9f1; color: #08764e; border-color: #bdebd6; }
+.regular-payroll-status .progress-view:hover:not(:disabled) { background: #e5dfff; }
+.regular-payroll-status .progress-download:hover:not(:disabled) { background: #cef3e2; }
+.regular-payroll-status :is(.progress-view, .progress-download):disabled { opacity: .42; }
+.regular-payroll-progress-ready { padding-top: 10px; margin-top: 14px; border-top: 1px solid var(--journey-line); gap: 5px 7px; }
+.regular-payroll-progress-ready button {
+  font-size: 11px; color: #563db5; background: #f0eaff; font-weight: 550; padding: 4px 7px; line-height: 1.45;
+  max-width: 31%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.regular-payroll-progress-ready button:first-child { max-width: 100%; padding-inline: 0 4px; background: transparent; font-size: 12px; font-weight: 600; }
+.regular-payroll-progress-ready button:hover:not(:disabled) { background: #e3d9fb; }
+.regular-preview-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: 5px 14px; padding-right: 30px; }
+.regular-preview-title strong { font-size: 19px; }
+.regular-preview-title > span, .regular-preview-footer > span { color: #59647b; font-size: 13px; font-weight: 500; overflow-wrap: anywhere; }
+.regular-preview-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+.regular-preview-footer > span { margin-right: auto; }
+.regular-progress-preview .ant-modal-content { display: flex; flex-direction: column; max-height: 94dvh; }
+.regular-progress-preview .ant-modal-body { min-width: 0; min-height: 0; overflow: auto; }
+.regular-progress-preview .ant-modal-body > .ant-segmented { margin: 4px 0 14px; max-width: 100%; }
+.regular-progress-preview .ant-segmented-group { flex-wrap: wrap; }
+.regular-progress-preview .ant-table-wrapper .ant-pagination { margin-bottom: 4px; }
+.regular-progress-preview .ant-table-toolbar { flex-wrap: wrap; }
+.regular-progress-preview .ant-table-actions { flex-wrap: wrap; min-width: 0; max-width: 100%; }
+.regular-progress-preview .ant-table-actions .table-filter { max-width: 100%; }
+@container monthly-progress (max-width: 525px) {
+  .regular-payroll-progress-summary { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .regular-payroll-progress-ring { width: auto; aspect-ratio: auto; border-radius: 0; background: none !important; box-shadow: none; justify-content: start; }
+  .regular-payroll-progress-total { width: auto; aspect-ratio: auto; display: flex; gap: 7px; background: none; }
+  .regular-payroll-progress-total span { font-size: 12px; }
+  .regular-progress-heading { margin-bottom: 7px; }
+  .regular-payroll-progress-placeholder-ring { display: none; }
+  .regular-payroll-progress-legend { gap: 11px; }
+  .regular-payroll-progress-ready button:not(:first-child) { max-width: 38%; }
+}
+@container monthly-progress (max-width: 365px) {
+  .regular-payroll-status { gap: 4px; }
+  .regular-progress-measure > div:first-child > span { font-size: 12px; gap: 0; }
+  .regular-progress-measure > div:first-child > span::before { display: none; }
+  .regular-progress-measure small { font-size: 11px; }
+  .regular-payroll-status .regular-progress-count { font-size: 21px; margin-inline: 3px; }
+  .regular-payroll-status :is(.progress-view, .progress-download) { width: 30px; height: 32px; }
+  .regular-payroll-progress-ready button:first-child { flex-basis: 100%; text-align: left; }
+}
+@media (max-width: 600px) {
+  .regular-payroll-progress { padding: 13px 12px; }
+  .regular-progress-preview .ant-modal-content { padding: 14px; }
+  .regular-preview-footer > span { width: 100%; text-align: left; }
+}
 @media (prefers-reduced-motion: reduce) {
-  .regular-payroll-progress-ring, .regular-payroll-progress-inner { transition: none; }
+  .regular-progress-track span { animation: none; transition: none; }
 }

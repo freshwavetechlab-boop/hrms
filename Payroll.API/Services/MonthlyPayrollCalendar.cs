@@ -1,4 +1,5 @@
 using System.Globalization;
+using Payroll.API.Models;
 
 namespace Payroll.API.Services;
 
@@ -56,9 +57,23 @@ source_type=IF(COALESCE(source_type,'') IN ('','Monthly','Date-wise'),'Date-wise
         return (range.End - range.Start).Days + 1;
     }
 
-    internal static (DateTime Start, DateTime End, string Month) CycleForDate(DateTime date, int startDay, int endDay)
+    internal static (DateTime Start, DateTime End, string Month) CycleForDate(DateTime date, int startDay, int endDay,
+        IReadOnlyList<EmployeeCycleProfile>? versions = null)
     {
         var period = new DateTime(date.Year, date.Month, 1);
+        if (versions is { Count: > 0 })
+        {
+            // A late October punch may belong to the November profile, even on its first month.
+            var next = period.AddMonths(1);
+            var nextMonth = next.ToString("yyyy-MM", CultureInfo.InvariantCulture);
+            var upcoming = SalaryDivisorRules.Cycle(versions, nextMonth);
+            var nextRange = CycleRange(next, upcoming?.StartDay ?? startDay, upcoming?.EndDay ?? endDay);
+            if (date.Date >= nextRange.Start) return (nextRange.Start, nextRange.End, nextMonth);
+            var month = period.ToString("yyyy-MM", CultureInfo.InvariantCulture);
+            var current = SalaryDivisorRules.Cycle(versions, month);
+            var currentRange = CycleRange(period, current?.StartDay ?? startDay, current?.EndDay ?? endDay);
+            return (currentRange.Start, currentRange.End, month);
+        }
         var range = CycleRange(period, startDay, endDay);
         if (startDay > 1 && date.Date > range.End)
         {

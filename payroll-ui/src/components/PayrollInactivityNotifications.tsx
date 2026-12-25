@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { WorkspaceIcon } from '../theme/WorkspaceTheme'
 import { useNavigate } from 'react-router-dom'
 import { Alert, Badge, Button, Drawer, Pagination, Tag, Tooltip } from 'antd'
 import { BellOutlined, ClockCircleOutlined, DollarOutlined, ExclamationCircleOutlined, EyeOutlined, LogoutOutlined, ReloadOutlined } from '@ant-design/icons'
@@ -149,7 +150,7 @@ export default function PayrollInactivityNotifications() {
       <Badge count={badgeError ? '!' : total} overflowCount={999} color={badgeError ? '#d59120' : '#e34d66'} offset={[-2, 2]}>
         <Button className="topbar-icon-btn payroll-inactivity-trigger" aria-label={`Payroll inactivity notifications${badgeError ? ' unavailable; open to retry' : summary ? ` (${total})` : ''}`}
           aria-haspopup="dialog" aria-expanded={open} onClick={() => { if (!open) { setQuery({ kind: 'All', offset: 0 }); setOpen(true) } }}>
-          <BellOutlined /><DollarOutlined className="payroll-inactivity-currency" />
+          <WorkspaceIcon icon="reminders"><BellOutlined /><DollarOutlined className="payroll-inactivity-currency" /></WorkspaceIcon>
         </Button>
       </Badge>
     </Tooltip>

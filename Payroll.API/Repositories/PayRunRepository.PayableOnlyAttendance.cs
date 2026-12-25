@@ -17,7 +17,8 @@ public partial class PayRunRepository
         actualPresent.HasValue ? Math.Clamp(actualPresent.Value,0,payrollDays) : null;
 
     internal static decimal NativePayableUnits(PayRunAttendance row, int payrollDays) =>
-        row.PayableOnlyEvidence is { ReviewedExtraDutyUnits: true } evidence
+        row.AllowPayableAbovePayrollDays && row.WorkingDays == payrollDays && row.PayableDays is >= 0 and <= SalaryDivisorRules.MaximumPayableUnits
+            || row.PayableOnlyEvidence is { ReviewedExtraDutyUnits: true } evidence
             && evidence.PayrollDays == payrollDays && evidence.PayableDays == row.PayableDays
             ? row.PayableDays : Math.Clamp(row.PayableDays, 0, payrollDays);
 
@@ -28,10 +29,19 @@ public partial class PayRunRepository
             using var document = JsonDocument.Parse(details);
             var inputs = document.RootElement.EnumerateArray().Where(line => line.TryGetProperty("Id", out var id)
                 && id.GetString() == "ATTENDANCE_INPUT").ToArray();
-            if (inputs.Length != 1 || !inputs[0].TryGetProperty("sourceEvidence", out var source)) return false;
+            if (inputs.Length != 1) return false;
+            var input = inputs[0];
+            if (input.TryGetProperty("sourceType", out var type) && type.GetString() == "MonthlyPolicy")
+                return input.TryGetProperty("employeeId", out var emp) && emp.GetInt32() == employeeId
+                    && input.TryGetProperty("clientId", out var client) && client.GetInt32() == clientId
+                    && input.TryGetProperty("payPeriod", out var month) && month.GetString() == period
+                    && input.TryGetProperty("payrollDays", out var divisor) && divisor.GetDecimal() == days
+                    && input.TryGetProperty("payableDays", out var units) && units.GetDecimal() == payable
+                    && payable > days && payable <= SalaryDivisorRules.MaximumPayableUnits;
+            if (!input.TryGetProperty("sourceEvidence", out var source)) return false;
             return SourcePayableAttendance.Read(source.GetRawText(), clientId, employeeId, period, days, payable).ReviewedExtraDutyUnits;
         }
-        catch (Exception error) when (error is JsonException or InvalidOperationException) { return false; }
+        catch (Exception error) when (error is JsonException or InvalidOperationException or FormatException) { return false; }
     }
 
     internal static void ReadPayableOnlyAttendance(PayRunAttendance row,int clientId,string payPeriod)

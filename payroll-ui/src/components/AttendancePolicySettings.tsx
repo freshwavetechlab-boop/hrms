@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react'
 import { ClockCircleOutlined, SettingOutlined } from '@ant-design/icons'
-import { Alert, Button, Col, Drawer, Form, Input, InputNumber, Radio, Row, Select, Space, Tabs } from 'antd'
+import { Alert, Button, Checkbox, Col, Drawer, Form, Input, InputNumber, Radio, Row, Select, Space, Tabs } from 'antd'
 import { getJsonResult, postJson } from '../services/apiClient'
 import type { AttendanceSettings, SalaryDivisorPolicy, WorkLocation } from '../types/payroll'
 import { attendanceCycleIssue, currentAttendanceMonth } from '../utils/attendanceCycle'
 import { validateAttendanceRules } from '../utils/attendanceRules'
 import AttendanceSettingsForm, { AttendanceRuleExtensions, AttendanceRuleFields } from './AttendanceSettingsForm'
 import AttendanceShiftsManager from './AttendanceShiftsManager'
+import { EmployeeDivisors } from './AttendancePolicyProfile'
 import ClLwpPolicySimulator from './ClLwpPolicySimulator'
 import SearchSelect, { selectOptions } from './SearchSelect'
 import AttendanceSalaryPeriodFields from './AttendanceSalaryPeriodFields'
@@ -72,6 +73,7 @@ export default function AttendancePolicySettings({ clientId, clientName, policyN
       width="min(1200px, 100vw)" open={advancedOpen && canManageSettings} onClose={() => setAdvancedOpen(false)}>
       {advancedOpen && canManageSettings && <Tabs defaultActiveKey={initialAdvancedTab ?? 'rules'} items={[
         { key: 'rules', label: 'Attendance rules', children: attendanceRules },
+        { key: 'employees', label: 'Employee divisors', children: <EmployeeDivisors key={clientId} clientId={clientId} /> },
         { key: 'shifts', label: 'Shifts & rosters', children: <AttendanceShiftsManager clientId={clientId} clientName={clientName} embedded /> },
         ...(canManageGroups ? [{ key: 'scope', label: 'Scoped policies', children: <Space direction="vertical" align="start"><p>Set an exception for selected employees, locations, departments or designations.</p><Button type="primary" onClick={() => { setAdvancedOpen(false); onAddPolicy() }}>Add scoped policy</Button></Space> }] : []),
       ]} />}
@@ -165,7 +167,7 @@ function DefaultPolicyEditor({ policy, policyName, workWeeks, onRulesSaved, onCl
           onPreviewMonthChange={setPreviewMonth} onCutoffChange={day => { setCutoffDay(day); setError('') }} />
         <p>Applies to employees who use the client’s default policy.</p>
         <section aria-label="Salary divisor">
-          <Form.Item label="Salary divisor" extra="Applies across this client's attendance policies. Category rules can override the client basis.">
+          <Form.Item label="Salary divisor" extra="Category rules apply by default. Use Advanced settings → Employee divisors for individual exceptions.">
             <Radio.Group value={divisor.mode} onChange={event => changeDivisor({
               mode: event.target.value, fixedDays: event.target.value === 'FixedDays' ? divisor.fixedDays ?? 30 : null,
             })}>
@@ -185,6 +187,10 @@ function DefaultPolicyEditor({ policy, policyName, workWeeks, onRulesSaved, onCl
               <InputNumber aria-label="Fixed payroll days" min={1} max={31} precision={0} value={divisor.fixedDays} onChange={fixedDays => changeDivisor({ fixedDays })} />
             </Form.Item></Col>}
           </Row>
+          <Form.Item extra="Extra payable days count towards wages. Excel uploads keep these days out of overtime.">
+            <Checkbox checked={divisor.allowPayableAbovePayrollDays ?? false}
+              onChange={e => changeDivisor({ allowPayableAbovePayrollDays: e.target.checked })}>Allow Payable Days Above Payroll Days</Checkbox>
+          </Form.Item>
           {divisor.categoryRules.map((rule, index) => <Row gutter={8} key={index}>
             <Col xs={24} sm={8}><Form.Item label="Employee category">
               <SearchSelect value={rule.category || undefined} options={selectOptions([...new Set([...categoryOptions, rule.category].filter(Boolean))])}

@@ -1,6 +1,7 @@
 import { clientChoice, clientSelectProps } from './ClientOption'
+import { PageHeaderPortal } from './layout/AppPageHeader'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Alert, Button, Col, Collapse, Empty, Row, Select, Space, Spin, Tabs, Tag } from 'antd'
+import { Alert, Button, Col, Collapse, Empty, Row, Select, Spin, Tabs, Tag } from 'antd'
 import { Link } from 'react-router-dom'
 import { CheckCircleOutlined, ExclamationCircleOutlined, ReloadOutlined } from '@ant-design/icons'
 import { setup0 } from '../data/payrollDefaults'
@@ -77,8 +78,8 @@ const item = (key: string, title: string, route: string, details: string[], cand
   }
 }
 
-export default function ClientConfigCheck() {
-  const [clientId, setClientId] = useState(0)
+export default function ClientConfigCheck({ fixedClientId = 0 }: { fixedClientId?: number }) {
+  const [clientId, setClientId] = useState(fixedClientId)
   const [loading, setLoading] = useState(false)
   const [clients, setClients] = useState<Client[]>([])
   const [clientError, setClientError] = useState('')
@@ -367,10 +368,10 @@ export default function ClientConfigCheck() {
         <strong>{selectedClient ? selectedClient.name : 'Client configuration'}</strong>
         {state && <small>Checked {state.checkedAt}</small>}
       </div>
-      <Space wrap>
+      <PageHeaderPortal slot="workspace-client-controls">
         <Select aria-label="Client" disabled={loading} className="config-check-client" value={clientId || undefined} placeholder="Select client" onChange={value => { setClientId(Number(value)); setState(null) }} {...clientSelectProps(clients.map(clientChoice))} />
-        <Button type="primary" disabled={!clientId} icon={<ReloadOutlined />} onClick={() => void load()} loading={loading}>Run check</Button>
-      </Space>
+      </PageHeaderPortal>
+      <Button type="primary" disabled={!clientId} icon={<ReloadOutlined />} onClick={() => void load()} loading={loading}>Run check</Button>
     </div>
     {clientError && <Alert showIcon type="error" message="Clients unavailable" description={clientError} />}
 

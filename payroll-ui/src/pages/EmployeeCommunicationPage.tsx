@@ -1,4 +1,5 @@
 import { clientChoice, clientSelectProps } from '../components/ClientOption'
+import { PageHeaderPortal } from '../components/layout/AppPageHeader'
 import { useCallback, useEffect, useMemo, useRef, useState, type Key } from 'react'
 import DOMPurify from 'dompurify'
 import {
@@ -484,8 +485,9 @@ export default function EmployeeCommunicationPage() {
 
   return <section className="employee-communication-page" data-testid="employee-communication-page">
     <header className="communication-toolbar" aria-label="Communication controls">
-      <Space wrap>
+      <PageHeaderPortal slot="workspace-client-controls">
         <Select
+          aria-label="Communication client"
           data-testid="communication-client-selector"
           className="communication-client-select"
           value={clientId || undefined}
@@ -494,6 +496,8 @@ export default function EmployeeCommunicationPage() {
           {...clientSelectProps(clients.filter(item => item.isActive).map(clientChoice))}
           placeholder="Select client"
         />
+      </PageHeaderPortal>
+      <Space wrap>
         <Button data-testid="communication-history-tab" icon={<HistoryOutlined />} onClick={() => { setHistoryOpen(true); void loadCampaigns() }}>Campaigns</Button>
         {canOpenMailbox && <Button icon={<InboxOutlined />} onClick={() => setMailboxOpen(true)}>Mailbox</Button>}
         <Button data-testid="communication-compose-button" type="primary" icon={<PlusOutlined />} disabled={!canSend || !clientId} onClick={() => void openNewMessage(composeChannelForFolder(folder))}>New message</Button>

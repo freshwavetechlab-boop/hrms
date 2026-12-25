@@ -13,6 +13,7 @@ export type RegularRunJourneyInput = {
   attendanceReady: boolean
   attendanceIssues: number
   attendanceBlockers?: PayRunBlocker[]
+  unavailableSelectionReason?: string
   inputsStatus: RegularPayrollInputsStatus
   allCalculated?: boolean
   adjustmentCount: number
@@ -162,7 +163,7 @@ export function buildRegularRunJourney(input: RegularRunJourneyInput): RegularRu
   if (!run && inputsLoaded && !input.allCalculated) {
     if (!input.clientId) addBlocker('Select a client to prepare payroll.', 'Run scope')
     else if (!input.policySelected) addBlocker('Select an attendance policy for this client.', 'Run scope')
-    else if (!input.includedCount) addBlocker('Select at least one employee.', 'Run scope')
+    else if (!input.includedCount) addBlocker(input.unavailableSelectionReason || 'Select at least one employee.', 'Run scope')
     else if (!input.attendanceReady) {
       if (input.attendanceBlockers?.length) blockers.push(...input.attendanceBlockers)
       else addBlocker(input.attendanceIssues > 0

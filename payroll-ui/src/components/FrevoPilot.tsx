@@ -2,6 +2,7 @@ import { clientChoice, clientSelectProps } from './ClientOption'
 import { useEffect, useState } from 'react'
 import { Alert, Button, Collapse, Drawer, Empty, Input, Progress, Select, Space, Switch, Table, Tag } from 'antd'
 import { RobotOutlined, SendOutlined } from '@ant-design/icons'
+import { WorkspaceIcon } from '../theme/WorkspaceTheme'
 import { Bar, Doughnut, Line } from 'react-chartjs-2'
 import { ArcElement, BarElement, CategoryScale, Chart as ChartJS, Legend, LinearScale, LineElement, PointElement, Tooltip } from 'chart.js'
 import type { ChartData } from 'chart.js'
@@ -106,7 +107,7 @@ export default function FrevoPilot() {
   const compiledVerifiedMetric = result?.planSource === 'verified-contract'
   const fields = result?.rows.length ? Object.keys(result.rows[0]) : []
   return <>
-    <Button className="topbar-icon-btn" icon={<RobotOutlined />} aria-label="Open FrevoPilot" title="FrevoPilot · super admin analytics" onClick={() => setOpen(true)} />
+    <Button className="topbar-icon-btn" icon={<WorkspaceIcon icon="pilot"><RobotOutlined /></WorkspaceIcon>} aria-label="Open FrevoPilot" title="FrevoPilot · super admin analytics" onClick={() => setOpen(true)} />
     <Drawer title={<Space><RobotOutlined /><span>FrevoPilot</span><Tag color="purple">Super admin</Tag><Tag color="green">Read-only</Tag></Space>} open={open} onClose={() => setOpen(false)} width="min(1400px, 100vw)" className="pilot-drawer">
       <div className="pilot-workspace" data-testid="frevopilot-workspace">
         <div className="pilot-intro"><h2>Ask your HRMS.</h2><p>Live database totals, traceable answers and dashboards. Business records are never changed.</p></div>

@@ -97,8 +97,8 @@ WHERE w.Id=@Id AND w.ClientId=@ClientId AND w.ResourceType=@ResourceType AND w.I
         var people = (await db.QueryAsync<Snapshot>(@"SELECT e.Id EmployeeId,e.ClientId,e.EmployeeCode,CONCAT(e.FirstName,' ',e.LastName) EmployeeName,
 e.WorkLocationId,COALESCE(w.Name,'') WorkLocation,e.Department,e.Designation,COALESCE(CAST(e.DateOfJoining AS CHAR),'') DateOfJoining,e.IsActive,
 e.ReportingManagerUserId PiUserId,COALESCE(u.DisplayName,'') PiName,
-COALESCE(g.attendance_cycle_start_day," + EmployeeEmploymentRules.AttendanceCyclePreferenceSql("e") + @",1) StartDay,
-COALESCE(g.attendance_cycle_end_day," + EmployeeEmploymentRules.AttendanceCyclePreferenceSql("e", endDay: true) + @",31) EndDay,
+" + EmployeeEmploymentRules.AssignedCycleDaySql("e", "@Month") + @" StartDay,
+" + EmployeeEmploymentRules.AssignedCycleDaySql("e", "@Month", true) + @" EndDay,
 COALESCE(g.work_week,lp.work_week,p.work_week,'') WorkWeek
 FROM employees e LEFT JOIN worklocations w ON w.Id=e.WorkLocationId LEFT JOIN authusers u ON u.Id=e.ReportingManagerUserId
 LEFT JOIN (SELECT membership.employee_id,MIN(ag.id) GroupId FROM attendance_group_employees membership JOIN attendance_groups ag ON ag.id=membership.attendance_group_id AND ag.client_id=@ClientId AND ag.is_active=TRUE GROUP BY membership.employee_id) gm ON gm.employee_id=e.Id

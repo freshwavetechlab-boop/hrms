@@ -359,6 +359,7 @@ CASE
     WHEN a.employee_id IS NULL THEN 'Missing monthly attendance'
     WHEN a.present_days IS NULL THEN 'Actual presence not supplied; reviewed payable-only payroll input'
     WHEN a.working_days <= 0 AND a.present_days <= 0 AND a.payable_days <= 0 THEN 'Missing attendance values'
+    WHEN a.employee_id IN @AllowedExtra THEN 'Ready'
     WHEN a.payable_days > a.working_days OR a.present_days > a.working_days THEN 'Values exceed working days'
     WHEN ABS((a.present_days + a.lop_days) - a.working_days) > 0.01 THEN 'Present + LOP does not match working days'
     ELSE 'Ready'
@@ -406,7 +407,14 @@ ORDER BY r.CreatedAt DESC",
         };
         if (sql is null)
             return new ReportResult { Title = code, Columns = [], Rows = [] };
-        var rows = (await db.QueryAsync(sql, filter)).Select(row => ((IDictionary<string, object>)row).ToDictionary(x => x.Key, x => (object?)x.Value)).ToList();
+        object reportParameters = filter;
+        if (code == "attendance-exception")
+        {
+            var attendance = new DynamicParameters(filter);
+            attendance.Add("AllowedExtra", await Services.WeeklyOffAttendanceService.ValidExtraPayableIdsAsync(db, filter.ClientId, filter.Month));
+            reportParameters = attendance;
+        }
+        var rows = (await db.QueryAsync(sql, reportParameters)).Select(row => ((IDictionary<string, object>)row).ToDictionary(x => x.Key, x => (object?)x.Value)).ToList();
         if (code == "pf-ecr-report" && rows.Any(row => row.GetValueOrDefault("EPF Wages") is null or DBNull || row.GetValueOrDefault("EDLI Wages") is null or DBNull))
             throw new InvalidOperationException("PF wage basis is unavailable in this payroll snapshot. Configure the dated PF policy and recalculate an unpaid draft, or reconcile the historical ECR manually. A custom wage code cannot safely be treated as BASIC.");
         return new ReportResult { Title = code, Columns = rows.FirstOrDefault()?.Keys.ToList() ?? [], Rows = rows };
