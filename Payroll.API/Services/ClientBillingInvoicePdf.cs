@@ -108,9 +108,12 @@ public static class ClientBillingInvoicePdf
 
         var issuer = invoice.Issuer;
         var template = invoice.Template;
+        var custom = template.Layout;
+        var amounts = custom == null ? null : invoice.LayoutAmounts;
         try
         {
             BeginPage();
+            if (custom != null) Row([new("Tax invoice", 5, true)], shaded: true, centered: true);
             Row([new(issuer.Name, 5)], centered: true, heading: true);
             Row([new($"Registered office: {issuer.Address}", 5)], centered: true);
             Pair("GSTIN", issuer.Gstin, "PAN", issuer.Pan);
@@ -122,22 +125,37 @@ public static class ClientBillingInvoicePdf
             Pair("Service description", template.ServiceDescription, "Work order date", DateLabel(template.WorkOrderDate, "yyyy-MM-dd", "dd.MM.yyyy"));
             Row([new("SAC code", Bold: true), new(template.Sac, 4)]);
 
-            Cell[] header = [new("Designation", Bold: true), new(string.IsNullOrWhiteSpace(template.WageRateLabel) ? "Rate" : template.WageRateLabel, Bold: true),
-                new("Manpower", Bold: true), new("Attendance", Bold: true), new("Amount", Bold: true)];
-            Row(header, shaded: true);
-            foreach (var group in invoice.Groups)
-                Row([new(group.Designation), group.Rate is decimal rate ? Money(rate) : new(""), Units(group.Manpower),
-                    Units(group.Attendance), Money(group.Amount)], repeatHeader: header);
-            Row([new("Total", 2, true), Units(invoice.Manpower), Units(invoice.Attendance), Money(invoice.WageTotal)], shaded: true);
-            foreach (var charge in invoice.Charges) Amount(charge.Label, charge.Amount);
-            Amount("Subtotal", invoice.Subtotal, true);
+            if (custom?.ShowEmployeeBreakdown != false)
+            {
+                Cell[] header = [new("Designation", Bold: true), new(Label(template.WageRateLabel, "Rate"), Bold: true),
+                    new("Manpower", Bold: true), new("Attendance", Bold: true), new("Amount", Bold: true)];
+                Row(header, shaded: true);
+                foreach (var group in invoice.Groups)
+                    Row([new(group.Designation), group.Rate is decimal rate ? Money(rate) : new(""), Units(group.Manpower),
+                        Units(group.Attendance), Money(group.Amount)], repeatHeader: header);
+                Row([new(Label(custom?.WageLabel, "Total"), 2, true), Units(invoice.Manpower), Units(invoice.Attendance), Money(invoice.WageTotal)], shaded: true);
+            }
+            else Amount(Label(custom.WageLabel, "Total wages"), amounts?.Wages ?? invoice.WageTotal, true);
+            foreach (var charge in amounts?.Charges ?? invoice.Charges) Amount(charge.Label, charge.Amount);
+            if (amounts is { ServiceCharges.Count: > 0 })
+            {
+                Amount(Label(custom?.BaseTotalLabel, "Total before service charge"), amounts.BaseTotal, true);
+                foreach (var charge in amounts.ServiceCharges) Amount(charge.Label, charge.Amount);
+            }
+            Amount(Label(custom?.TaxableTotalLabel, custom == null ? "Subtotal" : "Taxable value"), invoice.Subtotal, true);
             foreach (var tax in invoice.Taxes) Amount(tax.Label, tax.Amount);
-            Amount("Gross total", invoice.GrandTotal, true);
-            Row([new("Payment instructions", 5, true)], shaded: true);
-            Pair("NEFT / Transfer", issuer.BankName, "IFSC code", issuer.Ifsc);
-            Pair("Bank address", issuer.BankAddress, "Account no.", issuer.AccountNumber);
-            var emails = string.Join("\n", new[] { issuer.Email1, issuer.Email2 }.Where(email => !string.IsNullOrWhiteSpace(email)));
-            if (emails.Length > 0) Row([new("Billing email", Bold: true), new(emails, 4)]);
+            Amount(Label(custom?.InvoiceTotalLabel, custom == null ? "Gross total" : "Invoice amount"), invoice.GrandTotal, true);
+            if (custom?.ShowAmountInWords == true && amounts?.AmountInWords is { Length: > 0 } words)
+                Row([new("Amount in words", Bold: true), new(words, 4)]);
+            if (custom?.ShowPaymentDetails != false)
+            {
+                Row([new("Payment instructions", 5, true)], shaded: true);
+                Pair("NEFT / Transfer", issuer.BankName, "IFSC code", issuer.Ifsc);
+                Pair("Bank address", issuer.BankAddress, "Account no.", issuer.AccountNumber);
+                var emails = string.Join("\n", new[] { issuer.Email1, issuer.Email2 }.Where(email => !string.IsNullOrWhiteSpace(email)));
+                if (emails.Length > 0) Row([new("Billing email", Bold: true), new(emails, 4)]);
+            }
+            if (custom?.FooterNote is { Length: > 0 } note) Row([new(note, 5)]);
             Row([new("For and on behalf of", 2), new(issuer.Name, 3, true)]);
             Row([new("Authorized signatory", 2, true), new("", 3)], signature: true);
         }
@@ -146,4 +164,6 @@ public static class ClientBillingInvoicePdf
         pdf.Save(output, false);
         return output.ToArray();
     }
+
+    private static string Label(string? value, string fallback) => string.IsNullOrWhiteSpace(value) ? fallback : value;
 }

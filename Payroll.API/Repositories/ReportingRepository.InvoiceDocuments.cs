@@ -5,6 +5,7 @@ using System.Text.Json;
 using Dapper;
 using MySqlConnector;
 using Payroll.API.Models;
+using Payroll.API.Services;
 
 namespace Payroll.API.Repositories;
 
@@ -58,6 +59,7 @@ public partial class ReportingRepository
             ServiceDescription = Field(template.ServiceDescription, 500), Sac = Field(template.Sac, 20),
             TaxMode = Field(template.TaxMode, 16), WageComponentCode = Field(template.WageComponentCode, 100).ToUpperInvariant(),
             WageRateLabel = Field(template.WageRateLabel, 100),
+            Layout = CleanLayout(template.Layout),
             ChargeLabels = (template.ChargeLabels ?? []).Select(c => c == null ? throw new ArgumentException("Choose a salary component and label for each charge.") :
                 new ClientInvoiceChargeLabel(Field(c.ComponentCode, 100).ToUpperInvariant(), Field(c.Label, 140), c.ShowWhenZero)).ToList()
         };
@@ -65,7 +67,9 @@ public partial class ReportingRepository
             || cleaned.ChargeLabels.Select(c => c.ComponentCode).Distinct(StringComparer.OrdinalIgnoreCase).Count() != cleaned.ChargeLabels.Count
             || cleaned.ChargeLabels.Select(c => c.Label).Distinct(StringComparer.OrdinalIgnoreCase).Count() != cleaned.ChargeLabels.Count
             || cleaned.ChargeLabels.Any(c => c.ComponentCode == cleaned.WageComponentCode))
-            throw new ArgumentException("Use distinct charge components and labels. The wage component already appears in the designation table.");
+            throw new ArgumentException("Use distinct charge components and labels. The wage component already appears in total wages.");
+        if (LayoutSources(cleaned.Layout).Contains($"component:{cleaned.WageComponentCode}", StringComparer.OrdinalIgnoreCase))
+            throw new ArgumentException("The main wage component is already included in total wages.");
         if (cleaned.TaxMode is not ("" or "IGST" or "CGST_SGST")) throw new ArgumentException("Choose IGST or CGST and SGST.");
         if (cleaned.Gstin.Length > 0 && (cleaned.Gstin.Length != 15 || !cleaned.Gstin.All(char.IsAsciiLetterOrDigit)))
             throw new ArgumentException("Client GSTIN must contain 15 letters and digits.");
@@ -80,6 +84,8 @@ public partial class ReportingRepository
         // A saved template may still refer to a component that subsequently became inactive.
         var addedCodes = cleaned.ChargeLabels.Select(c => c.ComponentCode)
             .Except(previous.ChargeLabels.Select(c => c.ComponentCode), StringComparer.OrdinalIgnoreCase).ToList();
+        var addedSources = LayoutSources(cleaned.Layout).Except(LayoutSources(previous.Layout), StringComparer.OrdinalIgnoreCase).ToList();
+        addedCodes.AddRange(addedSources.Where(s => s.StartsWith("component:", StringComparison.Ordinal)).Select(s => s["component:".Length..]));
         if (cleaned.WageComponentCode.Length > 0 && (client.TemplateJson == null
             || !string.Equals(cleaned.WageComponentCode, previous.WageComponentCode, StringComparison.OrdinalIgnoreCase)))
             addedCodes.Add(cleaned.WageComponentCode);
@@ -89,6 +95,10 @@ public partial class ReportingRepository
             if (addedCodes.Except(configured.Select(c => c.Code), StringComparer.OrdinalIgnoreCase).Any())
                 throw new ArgumentException("Choose components configured in this client's salary templates.");
         }
+        var addedReasons = addedSources.Where(s => s.StartsWith("deduction:", StringComparison.Ordinal))
+            .Select(s => s["deduction:".Length..]).ToList();
+        if (addedReasons.Count > 0 && !addedReasons.All((await ReadInvoiceDeductionReasonsAsync(db, tx, clientId)).Contains))
+            throw new ArgumentException("Choose deduction reasons configured in this client's billing rules.");
         cleaned = cleaned with { Revision = template.Revision + 1,
             BillToName = cleaned.BillToName == client.Name.Trim() ? "" : cleaned.BillToName,
             BillToAddress = cleaned.BillToAddress == client.Address.Trim() ? "" : cleaned.BillToAddress };
@@ -96,7 +106,42 @@ public partial class ReportingRepository
         await db.ExecuteAsync("UPDATE clients SET InvoiceTemplateJson=@json WHERE Id=@clientId", new { clientId, json }, tx);
         await tx.CommitAsync();
         return ResolveInvoiceTemplate(client with { TemplateJson = json }, clientId);
+
+        static ClientInvoiceLayout? CleanLayout(ClientInvoiceLayout? layout)
+        {
+            if (layout == null) return null;
+            static List<string> Sources(List<string>? values) => (values ?? []).Select(value =>
+            {
+                var key = Field(value, 200).Split(':', 2);
+                if (key.Length != 2 || key[1].Trim().Length == 0) throw new ArgumentException("Choose a billed source for each line.");
+                return key[0].ToLowerInvariant() switch
+                {
+                    "component" => $"component:{key[1].Trim().ToUpperInvariant()}",
+                    "deduction" => $"deduction:{BillingReasonKey(key[1])}",
+                    _ => throw new ArgumentException("Choose a salary component or deduction reason.")
+                };
+            }).ToList();
+            var output = layout with
+            {
+                Name = Field(layout.Name, 100), WageLabel = Field(layout.WageLabel, 100), WageSources = Sources(layout.WageSources),
+                Lines = (layout.Lines ?? []).Select(line => line == null ? throw new ArgumentException("Complete each invoice line.") :
+                    new ClientInvoiceLayoutLine(Field(line.Label, 140), Sources(line.Sources), line.ShowWhenZero)).ToList(),
+                BaseTotalLabel = Field(layout.BaseTotalLabel, 100), TaxableTotalLabel = Field(layout.TaxableTotalLabel, 100),
+                InvoiceTotalLabel = Field(layout.InvoiceTotalLabel, 100), FooterNote = Field(layout.FooterNote, 1000)
+            };
+            if (output.Name.Length == 0) throw new ArgumentException("Enter a name for the custom invoice template.");
+            if (output.Lines.Count > 100 || output.Lines.Any(l => l.Label.Length == 0 || l.Sources.Count == 0)
+                || output.Lines.Select(l => l.Label).Distinct(StringComparer.OrdinalIgnoreCase).Count() != output.Lines.Count)
+                throw new ArgumentException("Enter a distinct label and billed sources for each custom line.");
+            var sources = LayoutSources(output).ToList();
+            if (sources.Count > 200 || sources.Distinct(StringComparer.OrdinalIgnoreCase).Count() != sources.Count)
+                throw new ArgumentException("Each billed source can appear in only one custom line or in total wages.");
+            return output;
+        }
     }
+
+    private static IEnumerable<string> LayoutSources(ClientInvoiceLayout? layout) => layout == null ? [] :
+        layout.WageSources.Concat(layout.Lines.SelectMany(l => l.Sources));
 
     static string InvoiceMonth(string? value) => DateOnly.TryParseExact(value + "-01", "yyyy-MM-dd", CultureInfo.InvariantCulture,
         DateTimeStyles.None, out var date) ? date.ToString("yyyy-MM", CultureInfo.InvariantCulture) : throw new ArgumentException("Select a payroll month.");
@@ -227,7 +272,7 @@ public partial class ReportingRepository
             gstin.Length >= 2 && gstin[..2].All(char.IsAsciiDigit) ? gstin[..2] : "",
             org?.BankName ?? "", org?.AccountNumber ?? "", org?.IfscCode ?? "", org?.BankBranchAddress ?? "",
             org?.BillingEmail ?? "", org?.SecondaryBillingEmail ?? "");
-        var ledger = new InvoiceLedger(template.WageComponentCode, template.ChargeLabels);
+        var ledger = new InvoiceLedger(template.WageComponentCode, template.ChargeLabels, template.Layout?.ShowEmployeeBreakdown != false);
         await ReadClientBillingAsync(db, tx, new ReportFilter { ClientId = clientId, Month = month }, true, ledger);
         if (ledger.PayRunIds.Count == 0)
             throw new InvalidOperationException($"There are no approved payroll rows for {client.Name} in {monthLabel}. Approve payroll with included employees for this month, or select a month with approved payroll.");
@@ -239,9 +284,12 @@ public partial class ReportingRepository
         Need(issuer.State, "Organization: enter the state.");
         Need(issuer.Pan, "Organization: enter the PAN.");
         Need(issuer.Gstin, "Organization: enter the GSTIN.");
-        Need(issuer.BankName, "Organization: enter the invoice bank name.");
-        Need(issuer.AccountNumber, "Organization: enter the invoice bank account number.");
-        Need(issuer.Ifsc, "Organization: enter the invoice bank IFSC.");
+        if (template.Layout?.ShowPaymentDetails != false)
+        {
+            Need(issuer.BankName, "Organization: enter the invoice bank name.");
+            Need(issuer.AccountNumber, "Organization: enter the invoice bank account number.");
+            Need(issuer.Ifsc, "Organization: enter the invoice bank IFSC.");
+        }
         Need(template.BillToName, "Invoice Templates: enter the bill-to name.");
         Need(template.BillToAddress, "Invoice Templates: enter the bill-to address.");
         Need(template.PlaceOfSupply, "Invoice Templates: enter the place of supply.");
@@ -262,6 +310,12 @@ public partial class ReportingRepository
         var document = new ClientInvoiceDocument(clientId, client.Code, month, number, date, issuer, template, groups, ledger.Manpower,
             groups.Sum(g => g.Attendance), groups.Sum(g => g.Amount), ledger.Charges(template.RestrictChargeLines), ledger.GrandTotal - taxes.Sum(t => t.Amount),
             taxes, ledger.GrandTotal, seal);
+        if (template.Layout is { } layout)
+        {
+            var words = layout.ShowAmountInWords ? InvoiceAmountInWords(document.GrandTotal) : null;
+            document = document with { LayoutAmounts = ledger.LayoutAmounts(layout, document.WageTotal, document.Subtotal,
+                template.RestrictChargeLines, words) };
+        }
         // Persist the financial document once. A sealed copy is an independent, explicit export choice.
         var snapshot = JsonSerializer.Serialize(document with { SealDataUrl = null }, InvoiceJson);
         var runIds = JsonSerializer.Serialize(ledger.PayRunIds);
@@ -304,5 +358,12 @@ public partial class ReportingRepository
         }
         await tx.CommitAsync();
         return new(true, document, [], hash);
+    }
+
+    private static string InvoiceAmountInWords(decimal amount)
+    {
+        var absolute = Math.Abs(amount);
+        var words = absolute <= 999999999999m ? BrandedOfferPdfService.AmountInWords(absolute) : absolute.ToString("N2", CultureInfo.GetCultureInfo("en-IN")) + " only";
+        return (amount < 0 ? "Minus rupees " : "Rupees ") + words;
     }
 }

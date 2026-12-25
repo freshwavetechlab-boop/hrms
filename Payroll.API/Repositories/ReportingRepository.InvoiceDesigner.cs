@@ -49,9 +49,20 @@ public partial class ReportingRepository
             }
         }
         var org = await OrganizationRepository.GetInvoiceIssuerAsync(db, tx, false);
+        var deductionReasons = (await ReadInvoiceDeductionReasonsAsync(db, tx, clientId)).Order(StringComparer.Ordinal).ToList();
         await tx.CommitAsync();
         return new(period.ToString("yyyy-MM", CultureInfo.InvariantCulture), states, components, [..rates], [..service],
-            DesignerInvoiceIssuer(org, showPayment));
+            DesignerInvoiceIssuer(org, showPayment), deductionReasons);
+    }
+
+    private static async Task<HashSet<string>> ReadInvoiceDeductionReasonsAsync(MySqlConnection db, MySqlTransaction tx, int clientId)
+    {
+        var reasons = await db.QueryAsync<string>("""
+            SELECT DISTINCT l.MatchValue FROM client_billing_cost_rule_lines l
+            JOIN client_billing_cost_rule_headers h ON h.Id=l.HeaderId
+            WHERE h.ClientId=@clientId AND l.LineType='Deduction by Reason' AND TRIM(l.MatchValue)<>''
+            """, new { clientId }, tx);
+        return reasons.Select(BillingReasonKey).ToHashSet(StringComparer.OrdinalIgnoreCase);
     }
 
     private static ClientInvoiceIssuer DesignerInvoiceIssuer(OrganizationInvoiceIssuer? org, bool showPayment)

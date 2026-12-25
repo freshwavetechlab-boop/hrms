@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Payroll.API.Models;
 
 public sealed record ClientInvoiceTemplate
@@ -17,9 +19,17 @@ public sealed record ClientInvoiceTemplate
     public string WageRateLabel { get; init; } = "";
     public bool RestrictChargeLines { get; init; }
     public List<ClientInvoiceChargeLabel> ChargeLabels { get; init; } = [];
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ClientInvoiceLayout? Layout { get; init; }
 }
 
 public sealed record ClientInvoiceChargeLabel(string ComponentCode, string Label, bool ShowWhenZero);
+public sealed record ClientInvoiceLayout(string Name, bool ShowEmployeeBreakdown, string WageLabel, List<string> WageSources,
+    List<ClientInvoiceLayoutLine> Lines, string BaseTotalLabel, string TaxableTotalLabel, string InvoiceTotalLabel,
+    bool ShowAmountInWords, bool ShowPaymentDetails, string FooterNote);
+public sealed record ClientInvoiceLayoutLine(string Label, List<string> Sources, bool ShowWhenZero);
+public sealed record ClientInvoiceLayoutAmounts(decimal Wages, List<ClientInvoiceAmount> Charges, decimal BaseTotal,
+    List<ClientInvoiceAmount> ServiceCharges, string? AmountInWords);
 public sealed record ClientInvoiceRequest(string Month, string? InvoiceNumber, string? InvoiceDate, bool ApplySeal = false, string? PreviewKey = null);
 public sealed record ClientInvoiceCopyRequest(string Month, bool ApplySeal = false);
 public sealed record ClientInvoiceEmailRequest(string Month, string RecipientEmail, bool ApplySeal = false);
@@ -33,5 +43,9 @@ public sealed record ClientInvoiceAmount(string Label, decimal Amount);
 public sealed record ClientInvoiceDocument(int ClientId, string ClientCode, string Month, string InvoiceNumber, string? InvoiceDate,
     ClientInvoiceIssuer Issuer, ClientInvoiceTemplate Template, List<ClientInvoiceGroup> Groups, int Manpower,
     decimal Attendance, decimal WageTotal, List<ClientInvoiceAmount> Charges, decimal Subtotal,
-    List<ClientInvoiceAmount> Taxes, decimal GrandTotal, string? SealDataUrl);
+    List<ClientInvoiceAmount> Taxes, decimal GrandTotal, string? SealDataUrl)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ClientInvoiceLayoutAmounts? LayoutAmounts { get; init; }
+}
 public sealed record ClientInvoiceResult(bool Issued, ClientInvoiceDocument? Invoice, IEnumerable<string> Missing, string PreviewKey);

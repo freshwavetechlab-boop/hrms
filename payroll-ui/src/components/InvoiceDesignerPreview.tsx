@@ -46,6 +46,11 @@ export default function InvoiceDesignerPreview({ template, issuer, serviceCharge
   }, [showSeal])
   const labels = template.chargeLabels || []
   const amount = placeholder('Amount')
+  const charges = labels.map(({ componentCode, label }) => ({ componentCode, label, amount }))
+  const services = (serviceChargeLabels.length ? serviceChargeLabels : ['Service charge']).map(label => ({ label, amount }))
+  const layout = template.layout
+  const groupedSources = new Set(layout?.lines.flatMap(line => line.sources))
+  if (layout && !layout.showEmployeeBreakdown) layout.wageSources.forEach(source => groupedSources.add(source))
   const rates = [...new Set(gstRates)]
   const taxLabels = (rates.length ? rates : [null]).flatMap(rate => {
     const suffix = (value: number | null) => value == null ? '' : ` @ ${value}%`
@@ -75,10 +80,10 @@ export default function InvoiceDesignerPreview({ template, issuer, serviceCharge
     },
     groups: [{ designation: placeholder('Designation'), rate: placeholder('Rate'), manpower: placeholder('Count'), attendance: placeholder('Days'), amount }],
     manpower: placeholder('Count'), attendance: placeholder('Days'), wageTotal: amount,
-    charges: [
-      ...labels.map(({ componentCode, label }) => ({ componentCode, label, amount })),
-      ...(serviceChargeLabels.length ? serviceChargeLabels : ['Service charge']).map(label => ({ label, amount })),
-    ],
+    charges: [...charges, ...services],
+    layoutAmounts: layout ? { wages: amount, baseTotal: amount, serviceCharges: services, amountInWords: placeholder('Amount in words'),
+      charges: [...layout.lines.map(line => ({ label: line.label, amount })),
+        ...charges.filter(charge => !groupedSources.has(`component:${charge.componentCode.toUpperCase()}`))] } : undefined,
     subtotal: amount, taxes: taxLabels.map(label => ({ label, amount })), grandTotal: amount, sealDataUrl: showSeal ? sealUrl : null,
   }
   return <aside className="billing-invoice-designer-preview" aria-label="Invoice template preview">

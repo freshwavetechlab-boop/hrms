@@ -83,7 +83,7 @@ public partial class ReportingRepository
         }
     }
 
-    internal sealed class InvoiceLedger(string wageCode, List<ClientInvoiceChargeLabel> chargeLabels)
+    internal sealed class InvoiceLedger(string wageCode, List<ClientInvoiceChargeLabel> chargeLabels, bool showEmployeeBreakdown = true)
     {
         sealed record EmployeeBasis(int RowId, string Designation, decimal? Rate);
         sealed class GroupTotal
@@ -129,8 +129,11 @@ public partial class ReportingRepository
             if (invoice is null)
                 Missing.Add("An approved payroll row has no applicable billing calculation. Review the effective rule and work location in Final Report.");
             var employeeBasis = basis[primary.PayRunEmployeeId];
-            if (string.IsNullOrWhiteSpace(employeeBasis.Designation)) Missing.Add("Fill missing employee designations in Employee Master.");
-            if (parts.Wages != 0 && employeeBasis.Rate is null) Missing.Add($"The approved payroll has no unambiguous monthly rate for {wageCode}.");
+            if (showEmployeeBreakdown)
+            {
+                if (string.IsNullOrWhiteSpace(employeeBasis.Designation)) Missing.Add("Fill missing employee designations in Employee Master.");
+                if (parts.Wages != 0 && employeeBasis.Rate is null) Missing.Add($"The approved payroll has no unambiguous monthly rate for {wageCode}.");
+            }
             var key = (employeeBasis.Designation, employeeBasis.Rate);
             if (!groups.TryGetValue(key, out var total)) groups[key] = total = new GroupTotal();
             total.Employees.Add(primary.EmployeeId);
@@ -155,13 +158,51 @@ public partial class ReportingRepository
 
         internal List<ClientInvoiceGroup> Groups() => groups.OrderBy(g => g.Key.Designation, StringComparer.Ordinal).ThenBy(g => g.Key.Rate)
             .Select(g => new ClientInvoiceGroup(g.Key.Designation, g.Key.Rate, g.Value.Employees.Count, g.Value.Days, g.Value.Wages)).ToList();
-        internal List<ClientInvoiceAmount> Charges(bool restrictChargeLines = false)
+        internal List<ClientInvoiceAmount> Charges(bool restrictChargeLines = false) =>
+            FormatCharges(new(charges, StringComparer.OrdinalIgnoreCase), chargeLabels, restrictChargeLines);
+
+        internal ClientInvoiceLayoutAmounts LayoutAmounts(ClientInvoiceLayout layout, decimal wages, decimal subtotal,
+            bool restrictChargeLines, string? words) =>
+            FormatLayoutAmounts(layout, wages, subtotal, restrictChargeLines, words, charges, chargeLabels);
+
+        internal static ClientInvoiceLayoutAmounts FormatLayoutAmounts(ClientInvoiceLayout layout, decimal wages, decimal subtotal,
+            bool restrictChargeLines, string? words, Dictionary<string, InvoiceCharge> charges, List<ClientInvoiceChargeLabel> chargeLabels)
+        {
+            var rest = new Dictionary<string, InvoiceCharge>(charges, StringComparer.OrdinalIgnoreCase);
+            var service = rest.Values.Where(c => c.Key.StartsWith("service:", StringComparison.Ordinal))
+                .OrderBy(c => c.Label, StringComparer.Ordinal).ToList();
+            foreach (var charge in service) rest.Remove(charge.Key);
+            var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            decimal Take(IEnumerable<string> sources)
+            {
+                decimal amount = 0;
+                foreach (var source in sources)
+                {
+                    taken.Add(source);
+                    if (rest.Remove(source, out var charge)) amount += charge.Amount;
+                }
+                return amount;
+            }
+            if (!layout.ShowEmployeeBreakdown) wages += Take(layout.WageSources);
+            var lines = new List<ClientInvoiceAmount>();
+            foreach (var line in layout.Lines)
+            {
+                var amount = Take(line.Sources);
+                if (amount != 0 || line.ShowWhenZero) lines.Add(new(line.Label, amount));
+            }
+            lines.AddRange(FormatCharges(rest, chargeLabels, restrictChargeLines, taken));
+            return new(wages, lines, subtotal - service.Sum(c => c.Amount),
+                service.Select(c => new ClientInvoiceAmount(c.Label, c.Amount)).ToList(), words);
+        }
+
+        private static List<ClientInvoiceAmount> FormatCharges(Dictionary<string, InvoiceCharge> rest,
+            List<ClientInvoiceChargeLabel> chargeLabels, bool restrictChargeLines, HashSet<string>? taken = null)
         {
             var entries = new List<InvoiceCharge>();
-            var rest = new Dictionary<string, InvoiceCharge>(charges, StringComparer.OrdinalIgnoreCase);
             foreach (var mapping in chargeLabels)
             {
                 var key = $"component:{mapping.ComponentCode}";
+                if (taken?.Contains(key) == true) continue;
                 rest.Remove(key, out var actual);
                 var amount = actual?.Amount ?? 0;
                 if (amount != 0 || mapping.ShowWhenZero) entries.Add(new(key, mapping.Label, amount));

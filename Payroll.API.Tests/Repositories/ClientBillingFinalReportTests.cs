@@ -1,10 +1,40 @@
 using Payroll.API.Repositories;
+using Payroll.API.Models;
 using static Payroll.API.Repositories.ReportingRepository;
 
 namespace Payroll.API.Tests.Repositories;
 
 public class ClientBillingFinalReportTests
 {
+    [Theory]
+    [InlineData(false, 995)]
+    [InlineData(true, 1000)]
+    public void Invoice_layout_groups_billed_amounts_without_changing_subtotal(bool showBreakdown, int wagesExpected)
+    {
+        var layout = new ClientInvoiceLayout("Client invoice", showBreakdown, "Wages", ["component:OT", "deduction:TRANSPORT"],
+            [new("Combined PF", ["component:EPF_ER", "component:EPF_ADMIN"], true)],
+            "Total", "Taxable value", "Invoice amount", true, true, "");
+        var charges = new[]
+        {
+            new InvoiceCharge("component:OT", "Extra Duty", 10),
+            new InvoiceCharge("deduction:TRANSPORT", "Transport", -15),
+            new InvoiceCharge("component:EPF_ER", "Employer PF", 120),
+            new InvoiceCharge("component:EPF_ADMIN", "PF Admin", 10),
+            new InvoiceCharge("component:BONUS", "Bonus", 50),
+            new InvoiceCharge("service:Service charge", "Service charge", 25)
+        }.ToDictionary(c => c.Key);
+        var result = InvoiceLedger.FormatLayoutAmounts(layout, 1000, 1200, true, "Rupees one thousand two hundred only",
+            charges, [new("EPF_ER", "Employer PF", true), new("BONUS", "Bonus", false)]);
+
+        Assert.Equal(wagesExpected, result.Wages);
+        Assert.Equal(new ClientInvoiceAmount("Combined PF", 130), result.Charges[0]);
+        Assert.DoesNotContain(result.Charges, row => row.Label == "Employer PF");
+        Assert.Equal(new ClientInvoiceAmount("Service charge", 25), Assert.Single(result.ServiceCharges));
+        Assert.Equal(1175, result.BaseTotal);
+        Assert.Equal(1200, result.Wages + result.Charges.Sum(r => r.Amount) + result.ServiceCharges.Sum(r => r.Amount));
+        Assert.Equal(6, charges.Count);
+    }
+
     private static readonly BillingEmployeeRow Employee = new(1, "2026-07", "Regular", "Regular", "Approved", 11, 1,
         "TEST001", "Test Employee", "", 31, 31, 11000, 1000, 0, 0, 10000, "Client", 10, "Site", 14000, 31);
 

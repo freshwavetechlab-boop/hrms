@@ -1,8 +1,9 @@
 import { useEffect, useId, useState } from 'react'
+import { ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, PlusOutlined } from '@ant-design/icons'
 import { Alert, Button, Card, Checkbox, Col, Form, Input, Modal, Row, Segmented, Select, Space, Spin } from 'antd'
 import { getJsonResult, putJson } from '../services/apiClient'
 import type { BillingSalaryComponent } from '../types/payroll'
-import type { BillingInvoiceDocument, BillingInvoiceTemplate } from '../utils/billingInvoiceLayout'
+import type { BillingInvoiceDocument, BillingInvoiceTemplate, InvoiceCustomLayout } from '../utils/billingInvoiceLayout'
 import { PageHeaderPortal } from './layout/AppPageHeader'
 import InvoiceDesignerPreview from './InvoiceDesignerPreview'
 import DataTable from './DataTable'
@@ -15,6 +16,7 @@ type Charge = NonNullable<BillingInvoiceTemplate['chargeLabels']>[number]
 type DesignerData = {
   states: string[]; components: DesignerComponent[]; gstRates: number[]; serviceChargeLabels: string[]
   effectiveMonth: string; issuer: Partial<BillingInvoiceDocument['issuer']>
+  deductionReasons?: string[]
 }
 const sampleCharges = [
   { componentCode: 'STAT_BONUS', label: 'Bonus', showWhenZero: true },
@@ -63,6 +65,81 @@ function ChargeSelector({ value = [], onChange, components, wageCode, disabled }
         onChange={e => update(row.componentCode, { showWhenZero: e.target.checked })}>Show zero amount</Checkbox>
     </div>)}
   </>
+}
+
+function InvoiceLayoutEditor({ value, onChange, components, deductionReasons, wageCode }: {
+  value?: InvoiceCustomLayout | null; onChange?: (layout: InvoiceCustomLayout | null) => void
+  components: DesignerComponent[]; deductionReasons: string[]; wageCode?: string
+}) {
+  const id = useId()
+  const update = (patch: Partial<InvoiceCustomLayout>) => { if (value) onChange?.({ ...value, ...patch }) }
+  const wageKey = `component:${wageCode?.toUpperCase() ?? ''}`
+  const options = [
+    ...components.map(c => ({ value: `component:${c.code.toUpperCase()}`, label: `${c.name} (${c.code})` })),
+    ...deductionReasons.map(code => ({ value: `deduction:${code}`, label: `Deduction · ${code.replaceAll('_', ' ')}` })),
+  ]
+  const used = new Set([...(value?.wageSources ?? []), ...(value?.lines.flatMap(line => line.sources) ?? [])])
+  const sources = (selected: string[], label: string, change: (sources: string[]) => void) => <Select mode="multiple"
+    showSearch optionFilterProp="label" aria-label={label} placeholder="Select billed sources" value={selected} onChange={change}
+    options={[
+      ...options.filter(item => (item.value !== wageKey && !used.has(item.value)) || selected.includes(item.value)),
+      ...selected.filter(key => !options.some(item => item.value === key)).map(key => ({ value: key, label: key })),
+    ]} />
+  const editLine = (index: number, patch: Partial<InvoiceCustomLayout['lines'][number]>) =>
+    update({ lines: value?.lines.map((line, i) => i === index ? { ...line, ...patch } : line) })
+  const moveLine = (index: number, offset: number) => {
+    if (!value) return
+    const lines = [...value.lines]
+    const [line] = lines.splice(index, 1)
+    lines.splice(index + offset, 0, line)
+    update({ lines })
+  }
+  return <div className="invoice-layout-editor">
+    <label htmlFor={id}>Invoice layout</label>
+    <Select id={id} value={value ? 'custom' : 'standard'} options={[
+      { value: 'standard', label: 'Standard (default)' }, { value: 'custom', label: 'Custom template' },
+    ]} onChange={mode => onChange?.(mode === 'standard' ? null : {
+      name: '', showEmployeeBreakdown: true, wageLabel: '', wageSources: [], lines: [], baseTotalLabel: '',
+      taxableTotalLabel: '', invoiceTotalLabel: '', showAmountInWords: true, showPaymentDetails: true, footerNote: '',
+    })} />
+    {value && <>
+      <label>Template name <Input value={value.name} maxLength={100} onChange={e => update({ name: e.target.value })} /></label>
+      <Checkbox checked={value.showEmployeeBreakdown} onChange={e => update({ showEmployeeBreakdown: e.target.checked })}>
+        Show designation, rate, manpower and attendance
+      </Checkbox>
+      <label>Wages heading <Input value={value.wageLabel} maxLength={100} placeholder="Total wages"
+        onChange={e => update({ wageLabel: e.target.value })} /></label>
+      {!value.showEmployeeBreakdown && <div>
+        <div className="invoice-field-label">Include in total wages</div>
+        {sources(value.wageSources, 'Include in total wages', wageSources => update({ wageSources }))}
+      </div>}
+      <fieldset className="invoice-layout-lines">
+        <legend>Grouped billing rows</legend>
+        {value.lines.map((line, index) => <div className="invoice-layout-line" key={index}>
+          <Input aria-label={`Printed row label ${index + 1}`} placeholder="Printed label" maxLength={140} value={line.label}
+            onChange={e => editLine(index, { label: e.target.value })} />
+          {sources(line.sources, `Billed sources for row ${index + 1}`, selected => editLine(index, { sources: selected }))}
+          <div className="invoice-layout-line-actions">
+            <Checkbox checked={line.showWhenZero} onChange={e => editLine(index, { showWhenZero: e.target.checked })}>Show zero amount</Checkbox>
+            <Space size={4}>
+              <Button size="small" aria-label={`Move row ${index + 1} up`} icon={<ArrowUpOutlined />} disabled={index === 0} onClick={() => moveLine(index, -1)} />
+              <Button size="small" aria-label={`Move row ${index + 1} down`} icon={<ArrowDownOutlined />} disabled={index === value.lines.length - 1} onClick={() => moveLine(index, 1)} />
+              <Button size="small" danger aria-label={`Remove row ${index + 1}`} icon={<DeleteOutlined />}
+                onClick={() => update({ lines: value.lines.filter((_, i) => i !== index) })} />
+            </Space>
+          </div>
+        </div>)}
+        <Button icon={<PlusOutlined />} disabled={value.lines.length >= 100}
+          onClick={() => update({ lines: [...value.lines, { label: '', sources: [], showWhenZero: false }] })}>Add billing row</Button>
+      </fieldset>
+      <label>Total before service charge <Input value={value.baseTotalLabel} maxLength={100} onChange={e => update({ baseTotalLabel: e.target.value })} /></label>
+      <label>Taxable value heading <Input value={value.taxableTotalLabel} maxLength={100} onChange={e => update({ taxableTotalLabel: e.target.value })} /></label>
+      <label>Invoice amount heading <Input value={value.invoiceTotalLabel} maxLength={100} onChange={e => update({ invoiceTotalLabel: e.target.value })} /></label>
+      <Checkbox checked={value.showAmountInWords} onChange={e => update({ showAmountInWords: e.target.checked })}>Show amount in words</Checkbox>
+      <Checkbox checked={value.showPaymentDetails} onChange={e => update({ showPaymentDetails: e.target.checked })}>Show bank details and billing emails</Checkbox>
+      <label>Footer note <Input.TextArea rows={2} maxLength={1000} value={value.footerNote} onChange={e => update({ footerNote: e.target.value })} /></label>
+    </>}
+  </div>
 }
 
 export default function BillingInvoiceTemplates() {
@@ -116,7 +193,7 @@ function TemplateEditor({ clientId }: { clientId: number }) {
       })
       setDesigner(data)
       setAutomaticTax(!saved.taxMode)
-      const initial = { ...saved, wageComponentCode: wageCode, wageRateLabel: saved.wageRateLabel || 'Rate',
+      const initial = { ...saved, layout: saved.layout ?? null, wageComponentCode: wageCode, wageRateLabel: saved.wageRateLabel || 'Rate',
         chargeLabels: !saved.restrictChargeLines && !saved.chargeLabels?.length ? defaults : structuredClone(saved.chargeLabels ?? []),
         taxMode: saved.taxMode || defaultTaxMode(saved.placeOfSupply, data.issuer.state) }
       setSavedTemplate(isNew ? initial : saved)
@@ -134,7 +211,7 @@ function TemplateEditor({ clientId }: { clientId: number }) {
     setSaving(false)
     if (result.ok && result.data) {
       setSavedTemplate(result.data)
-      form.setFieldsValue(structuredClone(result.data))
+      form.setFieldsValue({ ...structuredClone(result.data), layout: result.data.layout ?? null })
       toast.success('Invoice template saved.')
     } else setError(result.error || 'Could not save the template.')
   }
@@ -162,6 +239,16 @@ function TemplateEditor({ clientId }: { clientId: number }) {
     <div className="billing-invoice-designer" hidden={view !== 'designer'}>
       <div>{loading && <Spin aria-label="Loading invoice settings" />}
         <Form form={form} layout="vertical" hidden={!designer} onFinish={save} disabled={disabled} className="billing-template-form">
+          <Card size="small" title="Invoice design">
+            <Form.Item name="layout" rules={[{ validator: (_, layout?: InvoiceCustomLayout | null) => {
+              if (!layout) return Promise.resolve()
+              if (!layout.name.trim()) return Promise.reject(new Error('Enter a template name.'))
+              return layout.lines.every(line => line.label.trim() && line.sources.length > 0)
+                ? Promise.resolve() : Promise.reject(new Error('Enter a label and billed sources for each grouped row.'))
+            } }]}>
+              <InvoiceLayoutEditor components={components} deductionReasons={designer?.deductionReasons ?? []} wageCode={values?.wageComponentCode} />
+            </Form.Item>
+          </Card>
           <Card size="small" title="Bill to">
             <Row gutter={12}>
               <Col xs={24} md={12}><Form.Item name="billToName" label="Client billing name"><Input maxLength={200} /></Form.Item></Col>
@@ -188,7 +275,7 @@ function TemplateEditor({ clientId }: { clientId: number }) {
                 <Select showSearch optionFilterProp="label" placeholder="Select salary component" options={wageOptions}
                   onChange={code => form.setFieldValue('chargeLabels', (form.getFieldValue('chargeLabels') ?? []).filter((row: Charge) => row.componentCode !== code))} />
               </Form.Item></Col>
-              <Col xs={24} md={12}><Form.Item name="wageRateLabel" label="Printed heading for rate and wages">
+              <Col xs={24} md={12}><Form.Item hidden={values?.layout?.showEmployeeBreakdown === false} name="wageRateLabel" label="Printed rate heading">
                 <Input maxLength={100} placeholder="Rate" /></Form.Item></Col>
             </Row>
           </Card>
@@ -213,7 +300,8 @@ function TemplateEditor({ clientId }: { clientId: number }) {
         getRowId={row => row.clientId} rowLabel="templates" exportFileName={`${savedTemplate?.billToName || 'Client'} - invoice template`}
         emptyText="Invoice template unavailable."
         columns={[
-          { key: 'billToName', label: 'Template', wrap: true, value: row => `${row.billToName} · Invoice` },
+          { key: 'billToName', label: 'Template', wrap: true, value: row => row.layout?.name || `${row.billToName} · Invoice` },
+          { key: 'layout', label: 'Layout', value: row => row.layout ? (row.layout.showEmployeeBreakdown ? 'Custom · Detailed' : 'Custom · Summary') : 'Standard (default)' },
           { key: 'placeOfSupply', label: 'Place of supply' },
           { key: 'loaNumber', label: 'LOA / work order', wrap: true },
           { key: 'taxMode', label: 'GST on invoice', value: row => row.taxMode === 'CGST_SGST' ? 'CGST + SGST' : row.taxMode },

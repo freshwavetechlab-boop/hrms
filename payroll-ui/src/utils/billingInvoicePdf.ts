@@ -90,7 +90,7 @@ export async function downloadInvoicePdf(sections: Sections, seal: OfficeImage |
     autoTable(pdf, options)
   }
   table(sections.identity)
-  table(sections.items, sections.columnHeader)
+  if (sections.columnHeader) table(sections.items, sections.columnHeader)
   table(sections.totals)
   table(sections.payment)
   if (pdf.getNumberOfPages() > 1) {

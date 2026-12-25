@@ -7,3 +7,12 @@
 .billing-charge-editor-row > label:first-child { flex: 1 1 180px; min-width: 0; font-size: 12px; }
 .billing-charge-editor-row .ant-input { display: block; margin-top: 3px; }
 .billing-charge-editor-row .ant-checkbox-wrapper { padding-bottom: 5px; }
+.invoice-layout-editor, .invoice-layout-lines, .invoice-layout-line { display: grid; gap: 8px; min-width: 0; }
+.invoice-layout-editor > label > .ant-input, .invoice-layout-editor > label > .ant-input-textarea { margin-top: 4px; }
+.invoice-field-label { margin-bottom: 4px; }
+.invoice-layout-editor .ant-select { min-width: 0; width: 100%; }
+.invoice-layout-lines { border: 1px solid var(--ant-color-border, #d9d9d9); border-radius: 8px; margin: 0; padding: 10px; }
+.invoice-layout-lines > legend { width: auto; margin-bottom: 0; padding: 0 5px; font-size: inherit; }
+.invoice-layout-lines > button { justify-self: start; }
+.invoice-layout-line { border-bottom: 1px solid var(--ant-color-border, #d9d9d9); padding-bottom: 8px; }
+.invoice-layout-line-actions { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }

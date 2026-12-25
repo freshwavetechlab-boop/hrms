@@ -25,7 +25,7 @@ async function invoiceImage(dataUrl: string | null): Promise<OfficeImage | undef
   }
 }
 
-function invoiceSheet(rows: InvoiceRow[], printHeaderRow: number, seal?: OfficeImage): XlsxSheet {
+function invoiceSheet(rows: InvoiceRow[], printHeaderRow?: number, seal?: OfficeImage): XlsxSheet {
   const mergedCells: NonNullable<XlsxSheet['mergedCells']> = []
   const rowHeights: Record<number, number> = {}
   let image: XlsxSheet['image']
@@ -86,10 +86,13 @@ function wordTable(rows: InvoiceRow[], seal?: OfficeImage, repeatFirst = false) 
 
 function invoiceWord(sections: ReturnType<typeof billingInvoiceSections>, seal?: OfficeImage) {
   const { identity, columnHeader, items, totals, payment } = sections
+  const tables = [wordTable(identity)]
+  if (columnHeader) tables.push(wordTable([columnHeader, ...items], undefined, true))
+  tables.push(wordTable([...totals, ...payment], seal))
   const separator = '<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="1" w:lineRule="exact"/></w:pPr></w:p>'
   const document = `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="${relNs}"
     xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">
-    <w:body>${[wordTable(identity), wordTable([columnHeader, ...items], undefined, true), wordTable([...totals, ...payment], seal)].join(separator)}
+    <w:body>${tables.join(separator)}
     <w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="660" w:right="803" w:bottom="660" w:left="803" w:header="280" w:footer="280" w:gutter="0"/></w:sectPr></w:body></w:document>`
   const files: Record<string, string | Uint8Array> = {
     '[Content_Types].xml': `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>
@@ -113,12 +116,14 @@ export async function exportBillingInvoice(format: InvoiceExportFormat, invoice:
   const sections = billingInvoiceSections(invoice)
   if (format === 'excel') {
     const { identity, columnHeader, items, totals, payment } = sections
-    downloadXlsx(filename + '.xlsx', [invoiceSheet([...identity, columnHeader, ...items, ...totals, ...payment], identity.length + 1, seal)])
+    const details = columnHeader ? [columnHeader, ...items] : []
+    downloadXlsx(filename + '.xlsx', [invoiceSheet([...identity, ...details, ...totals, ...payment],
+      columnHeader ? identity.length + 1 : undefined, seal)])
   } else if (format === 'word') {
     downloadOfficeBlob(filename + '.docx', invoiceWord(sections, seal))
   } else {
     // The browser renderer shapes local scripts using installed system fonts.
-    const needsLocalFonts = Object.values(sections).flat().some(row =>
+    const needsLocalFonts = Object.values(sections).flat().some(row => row &&
       row.cells.some(cell => typeof cell.value === 'string' && /[^\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}]/u.test(cell.value)))
     if (!needsLocalFonts) {
       const response = await apiRequest('/api/client-billing/invoice/pdf-copy?clientId=' + invoice.clientId, {

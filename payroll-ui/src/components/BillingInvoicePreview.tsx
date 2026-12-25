@@ -34,7 +34,7 @@ export default function BillingInvoicePreview({ invoice, sealPending = false, on
   return <div className="billing-invoice-paper"><table aria-label="Client invoice preview">
     <colgroup>{invoiceColumnWidths.map((width, index) => <col key={index} style={{ width: `${width}%` }} />)}</colgroup>
     <tbody>{identity.map(renderRow)}</tbody>
-    <tbody>{[columnHeader, ...items].map(renderRow)}</tbody>
+    {columnHeader && <tbody>{[columnHeader, ...items].map(renderRow)}</tbody>}
     <tbody>{totals.map(renderRow)}</tbody>
     <tbody>{payment.map(renderRow)}</tbody>
   </table></div>
