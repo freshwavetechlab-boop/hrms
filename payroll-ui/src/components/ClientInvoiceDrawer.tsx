@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Alert, Button, Checkbox, Drawer, Input, Space, Spin, Tag } from 'antd'
-import { MailOutlined } from '@ant-design/icons'
+import { FileExcelOutlined, MailOutlined } from '@ant-design/icons'
 import { Link } from 'react-router-dom'
 import { getJsonResult, postJson } from '../services/apiClient'
 import { billingSettingsPages } from '../utils/navigationVisibility'
@@ -20,8 +20,9 @@ function initialInvoiceDate(month: string) {
   return today.startsWith(month + '-') ? today : ''
 }
 
-export default function ClientInvoiceDrawer({ clientId, month, clientName, noPayrollMessage, onClose }: {
-  clientId: number; month: string; clientName: string; noPayrollMessage: string; onClose: () => void
+export default function ClientInvoiceDrawer({ clientId, month, clientName, noPayrollMessage, requestedAction, onWorkbookExport, onClose }: {
+  clientId: number; month: string; clientName: string; noPayrollMessage: string; requestedAction: 'preview' | 'workbook' | 'email'
+  onWorkbookExport?: (invoice: BillingInvoiceDocument, issued: boolean) => Promise<void>; onClose: () => void
 }) {
   const user = useAuthSession()?.user
   const canManage = user?.permissions.includes('settings.manage') || (user?.permissions.includes('billing.manage')
@@ -49,11 +50,14 @@ export default function ClientInvoiceDrawer({ clientId, month, clientName, noPay
       { signal: controller.signal, loader: false }).then(result => {
       if (controller.signal.aborted) return
       setBusy('')
-      if (result.ok && result.data) setData(result.data)
+      if (result.ok && result.data) {
+        setData(result.data)
+        if (requestedAction === 'email' && canManage && result.data.issued) setEmailOpen(true)
+      }
       else { setData(undefined); setError(result.error || 'Could not load the saved invoice.') }
     })
     return () => controller.abort()
-  }, [query, month, revision])
+  }, [query, month, revision, requestedAction, canManage])
 
   function edit(values: Partial<InvoiceInput>) {
     setInput(current => ({ ...current, ...values }))
@@ -100,6 +104,24 @@ export default function ClientInvoiceDrawer({ clientId, month, clientName, noPay
     } finally { setBusy('') }
   }
 
+  async function downloadWorkbook() {
+    if (!data?.invoice || !onWorkbookExport || busy || (!data.issued && (!reviewed || !data.invoice.invoiceNumber))) return
+    setBusy('export'); setError('')
+    try {
+      let invoice = data.invoice
+      if (data.issued && input.applySeal && !invoice.sealDataUrl) {
+        const copy = await postJson(url + '/export-copy' + query, { month, applySeal: true }, null as InvoiceResult | null,
+          { toast: false, loader: false, timeoutMs: 120000 })
+        if (!copy.ok || !copy.data?.issued || !copy.data.invoice) throw new Error(copy.error || 'Could not load the sealed invoice.')
+        invoice = copy.data.invoice
+        setData(copy.data)
+      }
+      await onWorkbookExport(invoice, data.issued)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not export the report and invoice workbook.')
+    } finally { setBusy('') }
+  }
+
   return <Drawer open title={`Client invoice · ${clientName} · ${monthLabel}`}
     width="min(960px, 100vw)" onClose={onClose} closable={busy !== 'issue' && !emailOpen} maskClosable={busy !== 'issue' && !emailOpen}
     keyboard={busy !== 'issue' && !emailOpen} footer={<Space wrap>
@@ -110,6 +132,9 @@ export default function ClientInvoiceDrawer({ clientId, month, clientName, noPay
         : <><Button onClick={() => void submit('preview')} disabled={!!busy || !data || !canPrepare} loading={busy === 'preview'}>Preview invoice</Button>
           {canManage && <Button type="primary" disabled={!!busy || !canPrepare || !reviewed || !data?.invoice || !data.previewKey || !!data.missing.length}
             loading={busy === 'issue'} onClick={() => void submit('issue')}>Issue invoice</Button>}</>}
+      {onWorkbookExport && <Button icon={<FileExcelOutlined />} type={requestedAction === 'workbook' ? 'primary' : 'default'}
+        disabled={!!busy || !data?.invoice || (!data.issued && (!reviewed || !data.invoice.invoiceNumber))}
+        onClick={() => void downloadWorkbook()}>Download {data?.issued ? '' : 'draft '}workbook</Button>}
       </Space>}>
     <div className="client-invoice-review">
       {busy === 'loading' && <Spin aria-label="Loading invoice" />}
@@ -117,6 +142,8 @@ export default function ClientInvoiceDrawer({ clientId, month, clientName, noPay
         action={<Button size="small" disabled={!!busy} onClick={() => setRevision(n => n + 1)}>Reload saved invoice</Button>} />}
       {data && !data.issued && noPayrollMessage && <Alert type="warning" showIcon message={noPayrollMessage} />}
       {data && !data.issued && !noPayrollMessage && <>
+        {requestedAction === 'workbook' && <p>Preview the invoice to download the report and draft invoice in one Excel workbook.</p>}
+        {requestedAction === 'email' && <Alert type="info" showIcon message="Issue this invoice to enable email delivery." />}
         <p>Payroll period <strong>{monthLabel}</strong>. The invoice date can be in a later month.</p>
         <div className="client-invoice-inputs">
           <label>Invoice number<Input value={input.invoiceNumber} maxLength={80} disabled={!!busy}

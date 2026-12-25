@@ -1,6 +1,11 @@
 import type { ApiResult } from '../services/apiClient'
 import type { PayRun } from '../types/payroll'
 
+export function selectPayslipRun(runs: PayRun[], selectedRunId: number, calendarMonth: string) {
+  return runs.find(item => item.id === selectedRunId) ??
+    (calendarMonth ? runs.find(item => item.runType === 'Regular') : undefined) ?? runs[0]
+}
+
 export function payslipRegisterRunError(result: ApiResult<PayRun | null>, clientId: number, runId: number): string {
   if (!result.ok) return 'Unable to load this pay run' + (result.status ? ' (HTTP ' + result.status + ')' : '') + ': ' + (result.error || 'Request failed.')
   const value = result.data

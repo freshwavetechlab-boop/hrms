@@ -1,19 +1,21 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Alert, Button, Checkbox, Collapse, Empty, Input, Select, Spin, Table } from 'antd'
-import { EditOutlined, ReloadOutlined } from '@ant-design/icons'
+import { EditOutlined, FileExcelOutlined, MailOutlined, ReloadOutlined } from '@ant-design/icons'
 import { useAuthSession } from './AuthGate'
 import { clientChoice, clientSelectProps } from './ClientOption'
 import DataTable, { type Column } from './DataTable'
 import ClientInvoiceDrawer from './ClientInvoiceDrawer'
 import { PageHeaderPortal } from './layout/AppPageHeader'
 import { readPreference, useSessionPreference } from '../hooks/useRecruitmentPreferences'
+import { useReportClient } from '../hooks/useReportClient'
 import { getClientsResult } from '../services/payrollService'
 import { runReportResult, type ReportResult } from '../services/reportingService'
 import { getPublicOrganizationBrand } from '../services/settingsService'
 import type { Client } from '../types/payroll'
 import { billingHeaderLabels, billingMonthLabel, clientBillingFinalSheet, clientBillingFinalTotals, isBillingDayColumn, type BillingReportRow } from '../utils/clientBillingFinalWorkbook'
 import { downloadXlsx } from '../utils/xlsx'
+import { billingInvoiceSheet } from '../utils/billingInvoiceExport'
 import { clientExportLabel } from '../utils/clientExportName'
 import './ClientBillingFinalReport.css'
 
@@ -26,25 +28,32 @@ const displayValue = (name: string, value: BillingReportRow[string]) =>
 export default function ClientBillingFinalReport() {
   const session = useAuthSession()
   const scopedClientId = session?.user.permissions.includes('security.manage') ? 0 : Number(session?.user.clientId || 0)
-  return <BillingWorkspace key={`${session?.user.id}:${scopedClientId}`} userId={session?.user.id} scopedClientId={scopedClientId} />
+  const canEmail = session?.user.permissions.includes('settings.manage') || (session?.user.permissions.includes('billing.manage') &&
+    (!session.user.clientId || session.user.clientAccessMode === 'Selected'))
+  return <BillingWorkspace key={`${session?.user.id}:${scopedClientId}`} userId={session?.user.id} scopedClientId={scopedClientId} canEmail={!!canEmail} />
 }
 
-function BillingWorkspace({ userId, scopedClientId }: { userId?: number; scopedClientId: number }) {
+function BillingWorkspace({ userId, scopedClientId, canEmail }: { userId?: number; scopedClientId: number; canEmail: boolean }) {
   const [params, setParams] = useSearchParams()
   const [reload, setReload] = useState(0)
-  const [invoiceScope, setInvoiceScope] = useState('')
+  const [invoiceAction, setInvoiceAction] = useState<{ scope: string; action: 'preview' | 'workbook' | 'email' }>()
+  const [visibleReport, setVisibleReport] = useState<{ source: ReportResult; rows: BillingReportRow[] }>()
   const [includeTotal, setIncludeTotal] = useState(true)
   const [directory, setDirectory] = useState<{ clients: Client[]; error: string }>()
   const [brand, setBrand] = useState<string>()
   const [response, setResponse] = useState<{ scope: string; result: ReportResult; error: string; fields: string[] }>()
   const [fieldFailure, setFieldFailure] = useState<{ scope: string; key: string; error: string }>()
   const regularRunKey = `${userId}:payrun:Regular Run`
-  const preferredClient = Number(params.get('clientId')) || readPreference(`payroll.context.client:${regularRunKey}`, 0)
+  const requestedClient = Number(params.get('clientId')) || 0
+  const [preferredClient, setPreferredClient] = useReportClient(userId, readPreference(`payroll.context.client:${regularRunKey}`, 0))
   const month = params.get('month') ?? params.get('period') ?? readPreference(`payroll.context.period:${regularRunKey}`, new Date().toISOString().slice(0, 7))
   const client = scopedClientId
     ? directory?.clients.find(item => item.id === scopedClientId)
-    : directory?.clients.find(item => item.id === preferredClient) ?? directory?.clients[0]
+    : directory?.clients.find(item => item.id === requestedClient) ?? directory?.clients.find(item => item.id === preferredClient) ?? directory?.clients[0]
   const clientId = client?.id
+  useEffect(() => {
+    if (!scopedClientId && requestedClient && requestedClient === clientId) setPreferredClient(requestedClient)
+  }, [scopedClientId, requestedClient, clientId, setPreferredClient])
   const exportName = client ? `${clientExportLabel(client)}-${client.id}-${month}-client-billing-final` : ''
   const scope = `${clientId}:${month}:${reload}`
   const current = response?.scope === scope ? response : undefined
@@ -54,6 +63,9 @@ function BillingWorkspace({ userId, scopedClientId }: { userId?: number; scopedC
   const values = [client?.name || '', brand || '', monthLabel]
   const headings = billingHeaderLabels.map((label, index) => ({ label: labels[index]?.trim() || label, value: values[index] }))
   const result = current?.result
+  const rememberVisibleRows = useCallback((rows: BillingReportRow[]) => {
+    if (result) setVisibleReport({ source: result, rows })
+  }, [result])
   const available = useMemo(() => [...(result?.columns ?? []), ...(result?.optionalColumns ?? [])], [result])
   const added = useMemo(() => {
     const known = new Map(available.map(name => [name.toLowerCase(), name]))
@@ -139,6 +151,9 @@ function BillingWorkspace({ userId, scopedClientId }: { userId?: number; scopedC
   const noPayrollMessage = result?.rows.length === 0 && !current?.error && client
     ? `No approved payroll rows for ${client.name} in ${billingMonthLabel(month, 'long')}. To generate an invoice, approve payroll for this month or select a month with approved payroll.`
     : ''
+  const reportSheet = (rows: BillingReportRow[]) => clientBillingFinalSheet(headings, selected, rows, includeTotal, custom)
+  const workbookRows = visibleReport && visibleReport.source === result ? visibleReport.rows : undefined
+  const workbookReady = !!current && !current.error && brand !== undefined && !needsFields && selected.length > 0 && !!workbookRows?.length
   return <section className="client-billing-final">
     {!scopedClientId && <PageHeaderPortal slot="client-billing-final-client-controls">
       <Select className="app-search-select billing-final-client" aria-label="Report client" placeholder="Select client" value={clientId}
@@ -146,11 +161,19 @@ function BillingWorkspace({ userId, scopedClientId }: { userId?: number; scopedC
     </PageHeaderPortal>}
     <PageHeaderPortal slot="client-billing-final-page-controls"><div className="billing-final-toolbar">
       <label>Payroll month <input type="month" value={month} onChange={event => setFilter('month', event.target.value)} /></label>
-      <Button type="primary" disabled={!clientId || !monthLabel} onClick={() => setInvoiceScope(scope)}>Generate invoice</Button>
+      <Button type="primary" disabled={!clientId || !monthLabel} onClick={() => setInvoiceAction({ scope, action: 'preview' })}>Generate invoice</Button>
+      {canEmail && <Button icon={<MailOutlined />} disabled={!clientId || !monthLabel}
+        onClick={() => setInvoiceAction({ scope, action: 'email' })}>Email invoice</Button>}
       <Button icon={<ReloadOutlined />} aria-label="Refresh final report" title="Refresh final report" onClick={() => setReload(value => value + 1)} />
     </div></PageHeaderPortal>
-    {invoiceScope === scope && client && <ClientInvoiceDrawer key={scope} clientId={client.id} month={month} clientName={client.name}
-      noPayrollMessage={noPayrollMessage} onClose={() => setInvoiceScope('')} />}
+    {invoiceAction?.scope === scope && client && <ClientInvoiceDrawer key={scope} clientId={client.id} month={month} clientName={client.name}
+      noPayrollMessage={noPayrollMessage} requestedAction={invoiceAction.action}
+      onWorkbookExport={workbookReady && workbookRows ? async (invoice, issued) => {
+        const report = reportSheet(workbookRows)
+        const invoiceTab = await billingInvoiceSheet(invoice)
+        if (!issued) invoiceTab.name = 'Invoice (Draft)'
+        downloadXlsx(`${exportName}-with-${issued ? '' : 'draft-'}invoice.xlsx`, [report, invoiceTab])
+      } : undefined} onClose={() => setInvoiceAction(undefined)} />}
     <div className="card billing-final-sheet">
       <Collapse size="small" className="billing-final-header">
         <Collapse.Panel key="excel-header" header="Excel header preview">
@@ -201,7 +224,10 @@ function BillingWorkspace({ userId, scopedClientId }: { userId?: number; scopedC
                           <Table.Summary.Cell key={name} index={index}>{displayValue(name, totals[name])}</Table.Summary.Cell>
                         )}</Table.Summary.Row></Table.Summary>
                       } : undefined}
-                      onExcelExport={visible => downloadXlsx(`${exportName}.xlsx`, [clientBillingFinalSheet(headings, selected, visible, includeTotal, custom)])} />
+                      onVisibleRowsChange={rememberVisibleRows}
+                      onExcelExport={visible => downloadXlsx(`${exportName}.xlsx`, [reportSheet(visible)])}
+                      primaryAction={<Button icon={<FileExcelOutlined />} disabled={!workbookReady}
+                        onClick={() => setInvoiceAction({ scope, action: 'workbook' })}>Excel with invoice</Button>} />
                   </>}
     </div>
   </section>

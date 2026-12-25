@@ -7,6 +7,12 @@ import ts from 'typescript'
 const exports = {}
 new Function('exports', ts.transpileModule(readFileSync(new URL('../src/utils/xlsx.ts', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText)(exports)
 const { buildXlsxBlob: build } = exports
+const loadFinanceUtil = (name, dependencies = {}) => {
+  const moduleExports = {}
+  new Function('exports', 'require', ts.transpileModule(readFileSync(new URL(`../src/utils/${name}.ts`, import.meta.url), 'utf8'),
+    { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText)(moduleExports, key => dependencies[key])
+  return moduleExports
+}
 const billing = {}
 new Function('exports', 'require', ts.transpileModule(readFileSync(new URL('../src/utils/clientBillingFinalWorkbook.ts', import.meta.url), 'utf8'),
   { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText)(billing, path => {
@@ -26,6 +32,29 @@ async function unzip(blob) {
   return files
 }
 const fixture = () => ({ name: 'Employees', rows: [['Employee code', 'Monthly amount', 'Calculated HRA'], ['SYN001', 10000, { value: 1000, formula: 'B2*10%', type: 'number' }], ['SYN002', 0, { value: 0, formula: 'B3*10%', type: 'number' }]], table: { name: 'EmployeeInputs_1', columns: [{ name: 'Employee code' }, { name: 'Monthly amount' }, { name: 'Calculated HRA', formula: 'B2*10%' }] }, freezeRows: 1 })
+
+test('adding the configured invoice as sheet two leaves the billing report sheet XML intact', async () => {
+  const { billingInvoiceSheet } = loadFinanceUtil('billingInvoiceExport', {
+    './xlsx': exports, './billingInvoiceLayout': loadFinanceUtil('billingInvoiceLayout'),
+  })
+  const report = billing.clientBillingFinalSheet([{ label: 'Client', value: 'Demo' }], ['Employee Code', 'Invoice'], [{ 'Employee Code': '001', Invoice: 1416 }])
+  const invoice = await billingInvoiceSheet({
+    month: '2026-11', invoiceNumber: 'DEMO/2026/1', invoiceDate: '2026-12-03', issuer: { name: 'Demo issuer', address: 'Delhi' },
+    template: { billToName: 'Demo', layout: { showEmployeeBreakdown: false, wageLabel: 'Total Wages', showAmountInWords: true } },
+    groups: [{ designation: 'Sample role' }], wageTotal: 1000, charges: [], subtotal: 1200,
+    layoutAmounts: { wages: 1000, charges: [{ label: 'EPF @ 13%', amount: 130 }], baseTotal: 1130,
+      serviceCharges: [{ label: 'Service charge', amount: 70 }], amountInWords: 'Rupees One thousand four hundred sixteen only' },
+    taxes: [{ label: 'IGST @ 18%', amount: 216 }], grandTotal: 1416, sealDataUrl: null,
+  })
+  const original = await unzip(build([report])), workbook = await unzip(build([report, invoice]))
+  assert.equal(workbook.get('xl/worksheets/sheet1.xml'), original.get('xl/worksheets/sheet1.xml'))
+  assert.match(workbook.get('xl/workbook.xml'), /name="Client Billing Final Report" sheetId="1".*name="Invoice" sheetId="2"/)
+  const sheet = workbook.get('xl/worksheets/sheet2.xml')
+  assert.match(sheet, /Total Wages/)
+  assert.match(sheet, /EPF @ 13%/)
+  assert.match(sheet, /Invoice amount[\s\S]*<v>1416<\/v>/)
+  assert.doesNotMatch(sheet, /Designation|Sample role/)
+})
 
 test('billing report preserves its dynamic header, typed employee results and missing billing amounts', async () => {
   const columns = ['Employee Code', 'Employee Name', 'Work Location', 'Total Days', 'Payable Days', 'Employee EPF', 'Service Charge', 'GST', 'Invoice']

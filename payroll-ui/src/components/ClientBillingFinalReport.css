@@ -33,3 +33,4 @@
   .billing-final-banner { padding-inline: 6px; }
   .billing-final-banner strong { font-size: 12px; }
 }
+.invoice-cc-field { width: 100%; }

@@ -32,10 +32,12 @@ public sealed record ClientInvoiceLayoutAmounts(decimal Wages, List<ClientInvoic
     List<ClientInvoiceAmount> ServiceCharges, string? AmountInWords);
 public sealed record ClientInvoiceRequest(string Month, string? InvoiceNumber, string? InvoiceDate, bool ApplySeal = false, string? PreviewKey = null);
 public sealed record ClientInvoiceCopyRequest(string Month, bool ApplySeal = false);
-public sealed record ClientInvoiceEmailRequest(string Month, string RecipientEmail, bool ApplySeal = false);
-public sealed record ClientInvoiceEmailReceipt(long QueueId, string Status, string RecipientEmail, bool ApplySeal);
+public sealed record ClientInvoiceEmailRequest(string Month, string RecipientEmail, bool ApplySeal = false,
+    List<string>? Cc = null, string? FromEmail = null);
+public sealed record ClientInvoiceEmailReceipt(long QueueId, string Status, string RecipientEmail, bool ApplySeal,
+    IReadOnlyList<string>? Cc = null);
 public sealed record ClientInvoiceEmailOptions(string RecipientEmail, string FromEmail, string FromName, bool Ready,
-    string Reason, ClientInvoiceEmailReceipt? Delivery);
+    string Reason, ClientInvoiceEmailReceipt? Delivery, IReadOnlyList<string> SuggestedCc);
 public sealed record ClientInvoiceIssuer(string Name, string Address, string Pan, string Gstin, string State, string StateCode,
     string BankName, string AccountNumber, string Ifsc, string BankAddress, string Email1, string Email2);
 public sealed record ClientInvoiceGroup(string Designation, decimal? Rate, int Manpower, decimal Attendance, decimal Amount);

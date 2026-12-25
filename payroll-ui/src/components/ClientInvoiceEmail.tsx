@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
-import { Alert, Button, Checkbox, Descriptions, Modal, Spin } from 'antd'
+import { Alert, Button, Checkbox, Descriptions, Input, Modal, Space, Spin } from 'antd'
 import { FilePdfOutlined, SendOutlined } from '@ant-design/icons'
 import { getJsonResult, postJson } from '../services/apiClient'
 import { billingMonthLabel } from '../utils/clientBillingFinalWorkbook'
 import type { BillingInvoiceDocument } from '../utils/billingInvoiceExport'
 
-type Delivery = { queueId: number; status: string; recipientEmail: string; applySeal: boolean }
+type Delivery = { queueId: number; status: string; recipientEmail: string; applySeal: boolean; cc?: string[] }
 type EmailSetup = {
   fromEmail: string; fromName: string; recipientEmail: string; ready: boolean; reason: string; delivery: Delivery | null
+  suggestedCc?: string[]
 }
 
 export default function ClientInvoiceEmail({ invoice, clientName, applySeal, onSealChange, onClose }: {
@@ -20,7 +21,11 @@ export default function ClientInvoiceEmail({ invoice, clientName, applySeal, onS
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
   const [sending, setSending] = useState(false)
+  const [copies, setCopies] = useState('')
   const activeSend = useRef(false)
+  const cc = copies.trim().split(/[\s,;]+/).filter(Boolean)
+  const ccError = cc.length > 100 ? 'Enter at most 100 CC addresses.'
+    : cc.some(email => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) ? 'Enter valid CC email addresses.' : ''
 
   useEffect(() => {
     const request = new AbortController()
@@ -38,12 +43,12 @@ export default function ClientInvoiceEmail({ invoice, clientName, applySeal, onS
   }, [endpoint, invoice.month, revision])
 
   async function send() {
-    if (activeSend.current || loading || !setup?.ready || !setup.recipientEmail || setup.delivery) return
+    if (activeSend.current || loading || !setup?.ready || !setup.recipientEmail || setup.delivery || ccError) return
     activeSend.current = true
     setSending(true)
     setError('')
     try {
-      const result = await postJson(endpoint, { month: invoice.month, applySeal, recipientEmail: setup.recipientEmail },
+      const result = await postJson(endpoint, { month: invoice.month, applySeal, recipientEmail: setup.recipientEmail, fromEmail: setup.fromEmail, cc },
         null as Delivery | null, { toast: false, loader: false, timeoutMs: 120000 })
       if (result.ok && result.data) setSetup({ ...setup, ready: false, delivery: result.data })
       else {
@@ -60,7 +65,7 @@ export default function ClientInvoiceEmail({ invoice, clientName, applySeal, onS
       <Button key="refresh" disabled={loading || sending} onClick={() => setRevision(value => value + 1)}>Refresh status</Button>,
       <Button key="close" disabled={sending} onClick={onClose}>Close</Button>,
       !delivery && <Button key="send" type="primary" icon={<SendOutlined />} loading={sending}
-        disabled={loading || !setup?.ready || !setup.recipientEmail} onClick={() => void send()}>Send invoice PDF</Button>,
+        disabled={loading || !setup?.ready || !setup.recipientEmail || !!ccError} onClick={() => void send()}>Send invoice PDF</Button>,
     ]}>
     <div className="client-invoice-review">
       {loading && <Spin aria-label="Loading invoice email" />}
@@ -69,6 +74,15 @@ export default function ClientInvoiceEmail({ invoice, clientName, applySeal, onS
         <Descriptions size="small" column={1} bordered>
           <Descriptions.Item label="From">{[setup.fromName, setup.fromEmail].filter(Boolean).join(' · ') || 'Sender not configured'}</Descriptions.Item>
           <Descriptions.Item label="To">{delivery?.recipientEmail || setup.recipientEmail || 'Add an email in Settings → Clients → Edit.'}</Descriptions.Item>
+          <Descriptions.Item label="CC">{delivery ? delivery.cc?.join(', ') || '—' : <Space direction="vertical" className="invoice-cc-field">
+            <Input.TextArea aria-label="CC email addresses" placeholder="Enter addresses separated by commas or new lines"
+              autoSize={{ minRows: 2, maxRows: 5 }} maxLength={25000} disabled={sending} status={ccError ? 'error' : undefined}
+              value={copies} onChange={event => setCopies(event.target.value)} />
+            {ccError && <span role="alert">{ccError}</span>}
+            {!!setup.suggestedCc?.length && <Space wrap>{setup.suggestedCc.map(email => <Button size="small" key={email}
+              disabled={sending || cc.some(address => address.toLowerCase() === email.toLowerCase())}
+              onClick={() => setCopies(current => [current.trim(), email].filter(Boolean).join('\n'))}>Add {email}</Button>)}</Space>}
+          </Space>}</Descriptions.Item>
           <Descriptions.Item label="Attachment"><FilePdfOutlined /> {invoice.invoiceNumber} (PDF)</Descriptions.Item>
           <Descriptions.Item label="Signature and seal"><Checkbox checked={delivery?.applySeal ?? applySeal} disabled={sending || !!delivery}
             onChange={event => onSealChange(event.target.checked)}>Apply seal</Checkbox></Descriptions.Item>

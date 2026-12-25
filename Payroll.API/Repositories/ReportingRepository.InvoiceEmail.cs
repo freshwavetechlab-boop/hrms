@@ -33,7 +33,7 @@ public partial class ReportingRepository
         if (invoiceId is null) throw new InvalidOperationException("Issue the invoice for this client and month before emailing it.");
 
         var delivery = await db.QueryFirstOrDefaultAsync<NotificationQueueItem>("""
-            SELECT Id,Status,ResourceType,ToJson FROM notification_queue WHERE ClientId=@clientId AND EventCode=@evt
+            SELECT Id,Status,ResourceType,ToJson,CcJson FROM notification_queue WHERE ClientId=@clientId AND EventCode=@evt
               AND ResourceType IN (@plain,@sealedResource) AND ResourceId=@resourceId AND RuleId IS NULL ORDER BY Id LIMIT 1
             """, new { clientId, resourceId = invoiceId.Value.ToString(CultureInfo.InvariantCulture), evt = InvoiceEmailEvent,
                 plain = InvoiceMailResource, sealedResource = SealedInvoiceMailResource }, tx);
@@ -41,6 +41,16 @@ public partial class ReportingRepository
             SELECT FromEmail,FromName,IsEnabled,DeliveryPaused,Host FROM notification_smtp_settings WHERE Id=1
             """, transaction: tx);
         var recipient = ClientEmailAddress(email);
+        var organization = delivery == null ? await OrganizationRepository.GetInvoiceIssuerAsync(db, tx, false) : null;
+        var previousCc = delivery == null ? await db.QueryFirstOrDefaultAsync<string>("""
+            SELECT CcJson FROM notification_queue WHERE ClientId=@clientId AND EventCode=@evt AND RuleId IS NULL
+                AND ResourceType IN (@plain,@sealedResource) AND Status IN ('Sent','Delivered')
+            ORDER BY Id DESC LIMIT 1
+            """, new { clientId, evt = InvoiceEmailEvent, plain = InvoiceMailResource, sealedResource = SealedInvoiceMailResource }, tx) : null;
+        var suggestedCc = new[] { organization?.BillingEmail, organization?.SecondaryBillingEmail }
+            .Concat(JsonSerializer.Deserialize<string[]>(previousCc ?? "[]") ?? []).Select(ClientEmailAddress)
+            .Where(address => address.Length > 0 && !address.Equals(recipient, StringComparison.OrdinalIgnoreCase))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         var reason = delivery is not null ? "An email has already been queued for this invoice."
             : recipient.Length == 0 ? "Enter a valid email for this client in Settings → Clients."
             : configuration.GetValue<bool>("OutboundDelivery:Suppressed") ? "Outbound delivery is suppressed for this application instance."
@@ -51,8 +61,9 @@ public partial class ReportingRepository
             InvoiceEmailPending => "Pending",
             InvoiceEmailRetry => "Retry",
             _ => delivery.Status
-        }, JsonSerializer.Deserialize<string[]>(delivery.ToJson)?.SingleOrDefault() ?? "", delivery.ResourceType == SealedInvoiceMailResource);
-        return (new(recipient, smtp?.FromEmail ?? "", smtp?.FromName ?? "", reason.Length == 0, reason, receipt), invoiceId.Value);
+        }, JsonSerializer.Deserialize<string[]>(delivery.ToJson)?.SingleOrDefault() ?? "", delivery.ResourceType == SealedInvoiceMailResource,
+            JsonSerializer.Deserialize<string[]>(delivery.CcJson) ?? []);
+        return (new(recipient, smtp?.FromEmail ?? "", smtp?.FromName ?? "", reason.Length == 0, reason, receipt, suggestedCc), invoiceId.Value);
     }
 
     public async Task<ClientInvoiceEmailOptions> GetInvoiceEmailOptionsAsync(int clientId, string month)
@@ -73,19 +84,22 @@ public partial class ReportingRepository
         if (!options.Ready) throw new InvalidOperationException(options.Reason);
         if (!string.Equals(options.RecipientEmail, request.RecipientEmail?.Trim(), StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("The client's email has changed. Reopen the email preview before sending.");
+        if (request.FromEmail != null && !string.Equals(options.FromEmail.Trim(), request.FromEmail.Trim(), StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("The invoice sender has changed. Reopen the email preview before sending.");
+        var recipients = NotificationRepository.NormalizeDirectRecipients(options.RecipientEmail, request.Cc, null);
 
         var saved = await ReadIssuedInvoice(db, tx, clientId, month, request.ApplySeal);
         if (request.ApplySeal) saved = await SealedCopy(db, tx, saved, actorId, true);
         var doc = saved.Invoice ?? throw new InvalidOperationException("Reopen the issued invoice before sending.");
         var body = $"<p>Please find attached invoice <strong>{WebUtility.HtmlEncode(doc.InvoiceNumber)}</strong> for {month}.</p><p>{WebUtility.HtmlEncode(doc.Issuer.Name)}</p>";
-        var id = await NotificationRepository.InsertDirectEmailAsync(db, tx, (options.RecipientEmail, [], []),
+        var id = await NotificationRepository.InsertDirectEmailAsync(db, tx, recipients,
             $"Invoice {doc.InvoiceNumber} · {doc.ClientCode} · {month}", body, new NotificationEvent
             {
                 ClientId = clientId, EventCode = InvoiceEmailEvent, ActorUserId = actorId,
                 ResourceType = request.ApplySeal ? SealedInvoiceMailResource : InvoiceMailResource, ResourceId = invoiceId.ToString(CultureInfo.InvariantCulture)
             }, InvoiceEmailPending);
         await tx.CommitAsync();
-        return new(id, "Pending", options.RecipientEmail, request.ApplySeal);
+        return new(id, "Pending", options.RecipientEmail, request.ApplySeal, recipients.Cc);
     }
 
     internal static string InvoicePdfName(ClientInvoiceDocument doc)
@@ -109,8 +123,12 @@ public partial class ReportingRepository
         var recipient = ClientEmailAddress(invoice.Email);
         var to = JsonSerializer.Deserialize<string[]>(queue.ToJson) ?? [];
         if (to.Length != 1 || recipient.Length == 0 || !to[0].Equals(recipient, StringComparison.OrdinalIgnoreCase)
-            || JsonSerializer.Deserialize<string[]>(queue.CcJson)?.Length != 0 || JsonSerializer.Deserialize<string[]>(queue.BccJson)?.Length != 0)
+            || JsonSerializer.Deserialize<string[]>(queue.BccJson)?.Length != 0)
             throw new InvalidOperationException("The issued invoice or client email has changed. Review this delivery.");
+        var cc = JsonSerializer.Deserialize<string[]>(queue.CcJson) ?? [];
+        var normalized = NotificationRepository.NormalizeDirectRecipients(recipient, cc, null);
+        if (!cc.SequenceEqual(normalized.Cc, StringComparer.OrdinalIgnoreCase))
+            throw new InvalidOperationException("The queued invoice CC list is invalid.");
         var sealedCopy = queue.ResourceType == SealedInvoiceMailResource;
         var saved = await ReadIssuedInvoice(db, tx, clientId, invoice.Month, sealedCopy);
         if (sealedCopy) saved = await SealedCopy(db, tx, saved, 0, false);

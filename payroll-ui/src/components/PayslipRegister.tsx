@@ -1,16 +1,17 @@
 import { clientChoice, clientSelectProps } from './ClientOption'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { Alert, Button, Checkbox, Drawer, Select, Space, Spin, Tag } from 'antd'
+import { Alert, Button, Checkbox, Drawer, Input, Select, Space, Spin, Tag } from 'antd'
 import { getClients, getPayRuns } from '../services/payrollService'
 import { onEmployeeMasterSaved } from '../services/employeeMasterChanges'
 import { getRegisterPayRun, getRegisterPayslip, getRegisterPayslipPdf, queueRegisterPayslipMail, type PayslipDeliveryItem, type PayslipDocument, type PayslipMailJobRequest } from '../services/payslipService'
 import { PayslipPreviewLease } from '../utils/payslipDesign'
-import { payslipRegisterRunError } from '../utils/payslipRegister'
+import { payslipRegisterRunError, selectPayslipRun } from '../utils/payslipRegister'
 import type { Client, PayRun, RunEmployee } from '../types/payroll'
 import { money } from '../utils/salary'
 import { downloadHtmlPdf } from '../utils/htmlPdf'
-import { useSessionPreference } from '../hooks/useRecruitmentPreferences'
+import { readPreference, useSessionPreference } from '../hooks/useRecruitmentPreferences'
+import { useReportClient } from '../hooks/useReportClient'
 import DataTable from './DataTable'
 import SearchSelect, { selectOptions } from './SearchSelect'
 import { PageHeaderPortal } from './layout/AppPageHeader'
@@ -37,7 +38,10 @@ export default function PayslipRegister() {
   const [clients, setClients] = useState<Client[]>([])
   const [runs, setRuns] = useState<PayRun[]>([])
   const [runsReady, setRunsReady] = useState(false)
-  const [clientId, setClientId] = useSessionPreference(`payslips.client:${session?.user.id}`, 0)
+  const [preferredClient, setPreferredClient] = useReportClient(session?.user.id, readPreference(`payslips.client:${session?.user.id}`, 0))
+  const linkedClient = clients.find(client => client.id === requestedClientId)?.id
+  const clientId = clientScoped ? scopedClientId : linkedClient ?? clients.find(client => client.id === preferredClient)?.id ?? clients[0]?.id ?? 0
+  const [calendarMonth, setCalendarMonth] = useSessionPreference(`payslips.month:${session?.user.id}:${clientId}`, '')
   const [runId, setRunId] = useSessionPreference(`payslips.run:${session?.user.id}:${clientId}`, 0)
   const [selectedIds, setSelectedIds] = useSessionPreference<number[]>(`payslips.selection:${session?.user.id}:${clientId}:${runId}`, [])
   const [run, setRun] = useState<PayRun | null>(null)
@@ -71,12 +75,14 @@ export default function PayslipRegister() {
       if (!active) return
       const available = clientRows.filter(row => row.isActive)
       setClients(available)
-      setClientId(current => clientScoped ? scopedClientId : available.some(client => client.id === requestedClientId) ? requestedClientId : available.some(client => client.id === current) ? current : available[0]?.id ?? 0)
     })
     return () => { active = false }
     // Preference setters are recreated by the shared hook; fetch only when user scope changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [clientScoped, scopedClientId, requestedClientId])
+  useEffect(() => {
+    if (!clientScoped && linkedClient) setPreferredClient(linkedClient)
+  }, [clientScoped, linkedClient, setPreferredClient])
 
   useEffect(() => {
     let active = true
@@ -99,10 +105,12 @@ export default function PayslipRegister() {
   const approvedRuns = useMemo(() => runs.filter(item => ['Approved', 'Partially Paid', 'Paid'].includes(item.status)), [runs])
   const clientsWithPayslips = useMemo(() => new Set(approvedRuns.map(item => item.clientId)), [approvedRuns])
   const clientRuns = useMemo(() => approvedRuns.filter(item => item.clientId === clientId), [approvedRuns, clientId])
+  const monthRuns = useMemo(() => calendarMonth ? clientRuns.filter(item => item.payPeriod === calendarMonth) : clientRuns, [clientRuns, calendarMonth])
   const linkedReference = linkedEmployeeId > 0 && requestedClientId === clientId
-  const rows = useMemo(() => run?.clientId === clientId && run.id === runId ? run.employees.filter(employee => !employee.isSkipped && (!linkedReference || employee.employeeId === linkedEmployeeId)) : [], [run, clientId, runId, linkedReference, linkedEmployeeId])
+  const runInMonth = run?.clientId === clientId && run.id === runId && (!calendarMonth || run.payPeriod === calendarMonth)
+  const rows = useMemo(() => run && runInMonth ? run.employees.filter(employee => !employee.isSkipped && (!linkedReference || employee.employeeId === linkedEmployeeId)) : [], [run, runInMonth, linkedReference, linkedEmployeeId])
   const validSelection = selectedIds.filter(id => rows.some(row => row.employeeId === id))
-  const mail = usePayslipRegisterMail(clientId, run?.clientId === clientId && run.id === runId ? runId : 0)
+  const mail = usePayslipRegisterMail(clientId, runInMonth ? runId : 0)
   const mailStatuses = new Map(mail.data?.items.map(item => [item.employeeId, item]) ?? [])
   const visibleRows = rows.filter(row => linkedReference || registerMailFilter(mailStatuses.get(row.employeeId)?.status || 'Checking', mailFilter))
   const sendIds = validSelection.filter(id => mailStatuses.get(id)?.canSend)
@@ -118,7 +126,9 @@ export default function PayslipRegister() {
     const referenceKey = `${clientId}:${requestedRunId}:${linkedEmployeeId}`
     const useRequestedRun = linkedReference && appliedReferenceRun.current !== referenceKey
     appliedReferenceRun.current = linkedReference ? referenceKey : ''
-    const available = useRequestedRun && clientRuns.some(item => item.id === requestedRunId) ? requestedRunId : clientRuns.some(item => item.id === runId) ? runId : clientRuns[0]?.id ?? 0
+    const referenceRun = useRequestedRun ? clientRuns.find(item => item.id === requestedRunId) : undefined
+    const available = referenceRun?.id ?? selectPayslipRun(monthRuns, runId, calendarMonth)?.id ?? 0
+    if (referenceRun && calendarMonth && referenceRun.payPeriod !== calendarMonth) setCalendarMonth(referenceRun.payPeriod)
     previewAbort.current?.abort(); previewLease.clear()
     // Clear a scoped document immediately; a late request must never keep it visible.
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -136,7 +146,7 @@ export default function PayslipRegister() {
     })
     return () => { active = false; controller.abort() }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- The request scope is keyed by clientRuns/runId.
-  }, [clientRuns, clientId, runId, runsReady, runLoadRevision, previewLease, linkedReference, requestedRunId])
+  }, [clientRuns, monthRuns, calendarMonth, clientId, runId, runsReady, runLoadRevision, previewLease, linkedReference, requestedRunId])
 
   useEffect(() => () => { previewAbort.current?.abort(); previewLease.clear() }, [previewLease])
 
@@ -168,6 +178,13 @@ export default function PayslipRegister() {
     setPreviewLoading(false)
   }
   const closePreview = () => { previewAbort.current?.abort(); previewLease.clear(); setSelected(null); setDocument(null); setNativePdf(null); setPreviewError(''); setPreviewLoading(false) }
+  const chooseClient = (id: number) => {
+    closePreview(); setPreferredClient(id)
+    const next = new URLSearchParams(searchParams)
+    for (const key of ['source', 'employeeLink', 'employeeId', 'payRunId']) next.delete(key)
+    next.set('clientId', String(id))
+    setSearchParams(next, { replace: true })
+  }
   const download = () => {
     if (!document) return
     const link = window.document.createElement('a')
@@ -226,16 +243,18 @@ export default function PayslipRegister() {
 
   return <section className="payslip-register recruitment-viewport">
     {linkedReference && <Alert type="info" showIcon message={`Employee Master reference: ${rows[0]?.employeeCode || `Employee #${linkedEmployeeId}`}`} description="Showing the linked employee in this approved pay run, regardless of the saved email-status filter." action={<Button size="small" onClick={() => { const next = new URLSearchParams(searchParams); ['source', 'employeeLink', 'employeeId', 'payRunId'].forEach(key => next.delete(key)); setSearchParams(next, { replace: true }) }}>Clear reference</Button>} />}
-    {!clientScoped && <PageHeaderPortal slot="payslips-client-controls"><Select aria-label="Payslip register client" className="app-search-select" {...clientSelectProps(clients.map(client => ({ ...clientChoice(client), available: clientsWithPayslips.has(client.id), hint: clientsWithPayslips.has(client.id) ? 'Approved payroll' : undefined })))} value={clientId || undefined} loading={!runsReady} disabled={sending || pdfBusy} placeholder="Select client" onChange={value => { closePreview(); setClientId(Number(value)) }} style={{ width: 260, maxWidth: '100%' }} /></PageHeaderPortal>}
+    {!clientScoped && <PageHeaderPortal slot="payslips-client-controls"><Select aria-label="Payslip register client" className="app-search-select" {...clientSelectProps(clients.map(client => ({ ...clientChoice(client), available: clientsWithPayslips.has(client.id), hint: clientsWithPayslips.has(client.id) ? 'Approved payroll' : undefined })))} value={clientId || undefined} loading={!runsReady} disabled={sending || pdfBusy} placeholder="Select client" onChange={value => chooseClient(Number(value))} style={{ width: 260, maxWidth: '100%' }} /></PageHeaderPortal>}
     <PageHeaderPortal slot="payslips-page-controls"><Space wrap className="payslip-toolbar">
-      <label className="payslip-period-control"><span>Pay period</span><SearchSelect value={runId} disabled={sending || pdfBusy} onChange={value => { closePreview(); setRunId(Number(value)) }} options={selectOptions(clientRuns.map(item => ({ value: item.id, label: `${item.payPeriod} - ${item.status}` })), 'Select approved pay run', 0)} /></label>
+      <label className="payslip-period-control"><span>Month</span><Input aria-label="Payslip month" type="month" value={calendarMonth || clientRuns.find(item => item.id === runId)?.payPeriod || ''}
+        disabled={!clientId || !runsReady || sending || pdfBusy} onChange={event => { closePreview(); setCalendarMonth(event.target.value) }} /></label>
+      <label className="payslip-period-control"><span>Pay period</span><SearchSelect ariaLabel="Approved pay run" value={monthRuns.some(item => item.id === runId) ? runId : 0} disabled={sending || pdfBusy} onChange={value => { closePreview(); setRunId(Number(value)) }} options={selectOptions(monthRuns.map(item => ({ value: item.id, label: `${item.payPeriod} · ${item.runName || item.runType} · ${item.status}` })), 'Select approved pay run', 0)} /></label>
       <Select aria-label="Payslip email status" className="payslip-email-filter" value={mailFilter} disabled={sending} onChange={setMailFilter} options={['All', 'Not sent', 'Sent', 'Queued', 'Email missing', 'Needs attention'].map(value => ({ value, label: `${value} (${rows.filter(row => registerMailFilter(mailStatuses.get(row.employeeId)?.status || 'Checking', value)).length})` }))} />
       {canSend && <><Button disabled={!mail.ready || sending || !!pendingRequest || !withEmail.length} onClick={() => setSelectedIds(withEmail.map(row => row.employeeId))}>Select with email ({withEmail.length})</Button><Button disabled={!validSelection.length || sending} onClick={() => setSelectedIds([])}>Clear selection ({validSelection.length})</Button><Button type="primary" loading={sending} disabled={sending || !pendingRequest && (!mail.ready || !sendIds.length)} onClick={() => void send(sendIds)}>{pendingRequest ? 'Retry same email request' : `Send selected (${sendIds.length})`}</Button><Button disabled={!mail.ready || sending || !!pendingRequest || !selectedResendIds.length} onClick={() => { setResendConfirmed(false); setResendIds(selectedResendIds) }}>Resend selected ({selectedResendIds.length})</Button></>}
       <Button onClick={() => setDeliveryOpen(true)}>Email progress</Button>
       <Button href="/security/apps/notifications">Notification settings</Button>
-      {run && <PayrollLocationPayslips key={run.id} run={run} />}
+      {run && runInMonth && <PayrollLocationPayslips key={run.id} run={run} />}
     </Space></PageHeaderPortal>
-    {!runsReady || runLoading ? <section className="card report-empty" role="status"><Space><Spin /><span>Loading approved pay run…</span></Space></section> : runError ? <section className="card report-empty"><Alert type="error" showIcon message={runError} /><Button onClick={() => setRunLoadRevision(current => current + 1)}>Retry loading pay run</Button></section> : run ? <section className="card payslip-list">
+    {!runsReady || runLoading ? <section className="card report-empty" role="status"><Space><Spin /><span>Loading approved pay run…</span></Space></section> : runError ? <section className="card report-empty"><Alert type="error" showIcon message={runError} /><Button onClick={() => setRunLoadRevision(current => current + 1)}>Retry loading pay run</Button></section> : run && runInMonth ? <section className="card payslip-list">
       {mail.error && <Alert type="warning" showIcon message={mail.error} action={<Button onClick={mail.refresh}>Refresh email status</Button>} />}
       <BulkMailProgress jobs={mail.data?.jobs ?? []} selectedId={jobId} onSelect={setJobId} loading={mail.loading} error="" onRefresh={mail.refresh} expanded={false} onToggle={() => setDeliveryOpen(true)} />
       <DataTable rows={visibleRows} fillHeight getRowId={row => row.employeeId} exportFileName={`payslip-register-${run.payPeriod}`} rowSelection={canSend ? { selectedRowKeys: validSelection, onChange: keys => setSelectedIds(keys.map(Number)), getCheckboxProps: row => ({ disabled: sending || !!pendingRequest || !mail.ready || !(mailStatuses.get(row.employeeId)?.canSend || mailStatuses.get(row.employeeId)?.canResend) }) } : undefined} columns={[
@@ -248,8 +267,8 @@ export default function PayslipRegister() {
       { key: 'deductions', label: 'Deductions', value: row => money(row.statutoryDeductions + row.oneTimeDeductions) },
       { key: 'netPay', label: 'Net pay', value: row => money(row.netPay) }, { key: 'paymentStatus', label: 'Payment' },
       { key: 'email', label: 'Work email', width: 230, value: row => mailStatuses.get(row.employeeId)?.email || 'Missing / invalid' }
-    ]} actionsWidth={canSend ? 180 : 100} actions={row => <Space size={6}><Button size="small" disabled={pdfBusy} onClick={() => void preview(row)}>Preview</Button>{canSend && (mailStatuses.get(row.employeeId)?.canResend ? <Button size="small" disabled={sending || !!pendingRequest || !mail.ready} onClick={() => { setResendConfirmed(false); setResendIds([row.employeeId]) }}>Resend</Button> : <Button size="small" disabled={sending || !!pendingRequest || !mail.ready || !mailStatuses.get(row.employeeId)?.canSend} onClick={() => void send([row.employeeId])}>Send PDF</Button>)}</Space>} /></section> : <section className="card report-empty"><p>No approved pay run is available for this client.</p></section>}
-    {selected && run?.clientId === clientId && run.id === runId && <div className="payslip-modal-backdrop" onClick={closePreview}>
+    ]} actionsWidth={canSend ? 180 : 100} actions={row => <Space size={6}><Button size="small" disabled={pdfBusy} onClick={() => void preview(row)}>Preview</Button>{canSend && (mailStatuses.get(row.employeeId)?.canResend ? <Button size="small" disabled={sending || !!pendingRequest || !mail.ready} onClick={() => { setResendConfirmed(false); setResendIds([row.employeeId]) }}>Resend</Button> : <Button size="small" disabled={sending || !!pendingRequest || !mail.ready || !mailStatuses.get(row.employeeId)?.canSend} onClick={() => void send([row.employeeId])}>Send PDF</Button>)}</Space>} /></section> : <section className="card report-empty"><p>{calendarMonth ? `No approved pay run is available for ${calendarMonth}.` : 'No approved pay run is available for this client.'}</p></section>}
+    {selected && run && runInMonth && <div className="payslip-modal-backdrop" onClick={closePreview}>
       <section className="payslip-preview-panel payslip-document-panel" role="dialog" aria-modal="true" aria-label="Payslip preview" onClick={event => event.stopPropagation()}>
         <header><div><span className="eyebrow purple">{run.payPeriod}</span><h3>{selected.employeeName}</h3><p>{selected.employeeCode} - {selected.department}</p></div><button type="button" className="payslip-close" aria-label="Close payslip preview" onClick={closePreview}>x</button></header>
         {previewLoading

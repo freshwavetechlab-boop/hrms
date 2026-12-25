@@ -22,6 +22,7 @@ import { workforceValue } from '../utils/employeeWorkforce'
 import { useAuthSession } from '../components/AuthGate'
 import { canOpenReport } from '../utils/workspaceAccess'
 import { isUnrestrictedClientAdmin } from '../utils/clientAccess'
+import { useReportClient } from '../hooks/useReportClient'
 
 export type ReportingMenu = (typeof reportingMenus)[number]
 export type ReportDefinition = { name: string; code?: string }
@@ -87,7 +88,10 @@ function ReportingWorkspace({ activeReport }: { activeReport: ReportDefinition }
   const requestedTo = linkedEmployeeId && /^\d{4}-\d{2}-\d{2}$/.test(searchParams.get('toDate') || '') ? searchParams.get('toDate')! : ''
   const scopedClientId = Number(session?.user.clientId || 0)
   const clientScoped = scopedClientId > 0 && !session?.user.permissions.includes('security.manage')
-  const [clients, setClients] = useState<Client[]>([]), [clientId, setClientId] = useState(0), [result, setResult] = useState<ReportResult>({ title: '', columns: [], rows: [] })
+  const [clients, setClients] = useState<Client[]>([]), [preferredClient, setPreferredClient] = useReportClient(session?.user.id)
+  const [result, setResult] = useState<ReportResult>({ title: '', columns: [], rows: [] })
+  const linkedClient = clients.find(client => client.id === requestedClientId)?.id
+  const clientId = clientScoped ? scopedClientId : linkedClient ?? clients.find(client => client.id === preferredClient)?.id ?? clients[0]?.id ?? 0
   const [payRuns, setPayRuns] = useState<PayRun[]>([]), [employees, setEmployees] = useState<Employee[]>([]), [components, setComponents] = useState<Component[]>([])
   const [locations, setLocations] = useState<WorkLocation[]>([]), [managerUsers, setManagerUsers] = useState<WorkflowApprover[]>([]), [salaryStructures, setSalaryStructures] = useState<Structure[]>([])
   const [classifications, setClassifications] = useState({ clientId: 0, employmentType: '', skillCategory: '' })
@@ -143,12 +147,20 @@ function ReportingWorkspace({ activeReport }: { activeReport: ReportDefinition }
     let active = true
     void getClients(true).then(clientRows => {
       if (!active) return
-      const available = clientRows.filter(x => x.isActive)
-      setClients(available)
-      setClientId(current => clientScoped ? scopedClientId : available.some(client => client.id === requestedClientId) ? requestedClientId : available.some(client => client.id === current) ? current : available[0]?.id || 0)
+      setClients(clientRows.filter(x => x.isActive))
     })
     return () => { active = false }
-  }, [clientScoped, scopedClientId, requestedClientId])
+  }, [clientScoped, scopedClientId])
+  useEffect(() => {
+    if (!clientScoped && linkedClient) setPreferredClient(linkedClient)
+  }, [clientScoped, linkedClient, setPreferredClient])
+  const chooseClient = (value: number) => {
+    setPreferredClient(value)
+    const next = new URLSearchParams(searchParams)
+    for (const key of ['source', 'employeeLink', 'employeeId', 'payRunId']) next.delete(key)
+    next.set('clientId', String(value))
+    setSearchParams(next, { replace: true })
+  }
   useEffect(() => {
     let active = true
     setPayRunsReady(false)
@@ -390,7 +402,7 @@ function ReportingWorkspace({ activeReport }: { activeReport: ReportDefinition }
     {fieldsError && isEmployeeMaster && <Alert type="error" showIcon message={fieldsError} action={<Button onClick={() => setReportReloadKey(value => value + 1)}>Retry</Button>} />}
     <div className="report-filter-surface">
       {activeReport.code && <div className="report-filters">
-        {!clientScoped && <PageHeaderPortal slot="workspace-client-controls"><SearchSelect ariaLabel="Report client" value={clientId} onChange={value => setClientId(Number(value))} options={clients.map(clientChoice)} /></PageHeaderPortal>}
+        {!clientScoped && <PageHeaderPortal slot="workspace-client-controls"><SearchSelect ariaLabel="Report client" value={clientId} onChange={value => chooseClient(Number(value))} options={clients.map(clientChoice)} /></PageHeaderPortal>}
         {showClassifications && (['employmentType', 'skillCategory'] as const).map(key => <label className="report-client" key={key}><span>{key === 'employmentType' ? 'Employee type' : 'Employee category'}</span><Select allowClear showSearch optionFilterProp="label" placeholder="All" value={classificationFilters[key] || undefined} onChange={value => setClassifications({ clientId, ...classificationFilters, [key]: value || '' })} options={[...new Set(employees.filter(row => row.clientId === clientId).map(row => workforceValue(row, key)))].sort().map(value => ({ value, label: value }))} /></label>)}
         {showMonth && <label className="report-client"><span>{['salary-register', 'component-ledger', 'monthly-advice-report', 'bank-transfer-report'].includes(activeReport.code) ? 'Pay Period' : 'Month'}</span><input type="month" value={month} onChange={e => setMonth(e.target.value)} /></label>}
         {showPayRun && <label className="report-client"><span>Payrun</span><SearchSelect value={payRunId} onChange={value => setPayRunId(Number(value))} options={[{ value: 0, label: 'Use selected month' }, ...clientPayRuns.map(run => ({ value: run.id, label: `${run.payPeriod} - ${run.runName || run.runType} - ${run.status}` }))]} /></label>}

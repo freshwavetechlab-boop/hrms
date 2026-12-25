@@ -107,19 +107,25 @@ function invoiceWord(sections: ReturnType<typeof billingInvoiceSections>, seal?:
   return buildOfficePackage(files, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document')
 }
 
+export async function billingInvoiceSheet(invoice: BillingInvoiceDocument): Promise<XlsxSheet> {
+  const { identity, columnHeader, items, totals, payment } = billingInvoiceSections(invoice)
+  const details = columnHeader ? [columnHeader, ...items] : []
+  return invoiceSheet([...identity, ...details, ...totals, ...payment],
+    columnHeader ? identity.length + 1 : undefined, await invoiceImage(invoice.sealDataUrl))
+}
+
 export async function exportBillingInvoice(format: InvoiceExportFormat, invoice: BillingInvoiceDocument) {
   if (!invoice.invoiceNumber?.trim()) throw new Error('Issue the invoice before exporting it.')
   const client = clientExportLabel({ code: invoice.clientCode, name: invoice.template.billToName })
   const reference = invoice.invoiceNumber.replace(/[^\p{L}\p{N}._-]+/gu, '-').slice(0, 100)
   const filename = `${client}-${invoice.month}-${reference}`
+  if (format === 'excel') {
+    downloadXlsx(filename + '.xlsx', [await billingInvoiceSheet(invoice)])
+    return
+  }
   const seal = await invoiceImage(invoice.sealDataUrl)
   const sections = billingInvoiceSections(invoice)
-  if (format === 'excel') {
-    const { identity, columnHeader, items, totals, payment } = sections
-    const details = columnHeader ? [columnHeader, ...items] : []
-    downloadXlsx(filename + '.xlsx', [invoiceSheet([...identity, ...details, ...totals, ...payment],
-      columnHeader ? identity.length + 1 : undefined, seal)])
-  } else if (format === 'word') {
+  if (format === 'word') {
     downloadOfficeBlob(filename + '.docx', invoiceWord(sections, seal))
   } else {
     // The browser renderer shapes local scripts using installed system fonts.

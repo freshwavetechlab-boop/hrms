@@ -42,11 +42,11 @@ export default function PdfCanvasPreview({ blob, title, onReady }: { blob: Blob 
   useEffect(() => {
     const element = container.current
     if (!element) return
-    const measure = () => setWidth(Math.max(0, Math.floor(element.clientWidth - 24)))
-    const timer = setTimeout(measure, 0)
+    const measure = () => setWidth(Math.max(0, element.clientWidth - 24))
+    measure()
     const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null
     observer?.observe(element); window.addEventListener('resize', measure)
-    return () => { clearTimeout(timer); observer?.disconnect(); window.removeEventListener('resize', measure) }
+    return () => { observer?.disconnect(); window.removeEventListener('resize', measure) }
   }, [])
 
   return <section className="local-pdf-preview" aria-label={title}>
@@ -57,7 +57,7 @@ export default function PdfCanvasPreview({ blob, title, onReady }: { blob: Blob 
     {error && <div className="local-pdf-error"><Alert type="error" showIcon message={error} /><Button onClick={() => setRevision(value => value + 1)}>Retry PDF preview</Button></div>}
     {current?.limited && <Alert type="info" showIcon message={'Inline preview shows the first ' + current.shown + ' of ' + current.total + ' pages. Download the PDF to view every page.'} />}
     <div className="local-pdf-pages" ref={container} tabIndex={0} aria-label="Scrollable PDF pages">
-      {current && width > 0 ? <PdfCanvasPage key={page + ':' + width} pdf={current.pdf} pageNumber={page} pageCount={current.total} width={width} onRetry={() => setRevision(value => value + 1)} onRendered={ready => readyCallback.current?.(ready)} /> : !error && <div className="local-pdf-loading" role="status"><Spin /><span>{current ? 'Preview will appear when this panel is visible.' : 'Rendering PDF…'}</span></div>}
+      {current && width > 0 ? <PdfCanvasPage key={page} pdf={current.pdf} pageNumber={page} pageCount={current.total} width={width} onRetry={() => setRevision(value => value + 1)} onRendered={ready => readyCallback.current?.(ready)} /> : !error && <div className="local-pdf-loading" role="status"><Spin /><span>{current ? 'Preview will appear when this panel is visible.' : 'Rendering PDF…'}</span></div>}
     </div>
   </section>
 }
@@ -65,25 +65,35 @@ export default function PdfCanvasPreview({ blob, title, onReady }: { blob: Blob 
 function PdfCanvasPage({ pdf, pageNumber, pageCount, width, onRetry, onRendered }: { pdf: PDFDocumentProxy; pageNumber: number; pageCount: number; width: number; onRetry: () => void; onRendered?: (ready: boolean) => void }) {
   const canvas = useRef<HTMLCanvasElement | null>(null)
   const [state, setState] = useState<{ ready: boolean; error: string }>({ ready: false, error: '' })
+  const painted = useRef(false)
   const renderedCallback = useRef(onRendered); renderedCallback.current = onRendered
   useEffect(() => {
     let active = true, task: RenderTask | undefined
     const target = canvas.current
     void (async () => {
-      renderedCallback.current?.(false)
+      if (!painted.current) renderedCallback.current?.(false)
       try {
         const page = await withPdfPreviewTimeout(pdf.getPage(pageNumber), () => undefined)
         if (!active || !target) return
         const base = page.getViewport({ scale: 1 })
         const geometry = pdfCanvasGeometry(base.width, base.height, width, window.devicePixelRatio)
+        // Keep the previous paint while a drawer or scrollbar changes the available width.
+        const buffer = document.createElement('canvas')
+        buffer.width = geometry.pixelWidth; buffer.height = geometry.pixelHeight
+        const context = target.getContext('2d')
+        if (!context) throw Error('Canvas rendering is unavailable in this browser. Download the PDF instead.')
+        task = page.render({ canvas: buffer, intent: pdfPreviewRenderIntent, viewport: page.getViewport({ scale: geometry.scale }), transform: [geometry.outputScale, 0, 0, geometry.outputScale, 0, 0] })
+        await withPdfPreviewTimeout(task.promise, () => task?.cancel())
+        if (!active) return
         target.width = geometry.pixelWidth; target.height = geometry.pixelHeight
         target.style.width = geometry.width + 'px'; target.style.height = geometry.height + 'px'
-        if (!target.getContext('2d')) throw Error('Canvas rendering is unavailable in this browser. Download the PDF instead.')
-        task = page.render({ canvas: target, intent: pdfPreviewRenderIntent, viewport: page.getViewport({ scale: geometry.scale }), transform: [geometry.outputScale, 0, 0, geometry.outputScale, 0, 0] })
-        await withPdfPreviewTimeout(task.promise, () => task?.cancel())
-        if (active) { setState({ ready: true, error: '' }); renderedCallback.current?.(true) }
+        context.drawImage(buffer, 0, 0)
+        const firstPaint = !painted.current
+        painted.current = true
+        setState({ ready: true, error: '' })
+        if (firstPaint) renderedCallback.current?.(true)
       } catch (reason) {
-        if (active) setState({ ready: false, error: reason instanceof Error ? reason.message : 'Unable to render this PDF page.' })
+        if (active) setState({ ready: painted.current, error: reason instanceof Error ? reason.message : 'Unable to render this PDF page.' })
       }
     })()
     return () => { active = false; task?.cancel() }
