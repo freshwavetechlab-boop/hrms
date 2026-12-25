@@ -179,7 +179,7 @@ export function SupportCall({ request, ticketId, employee }: Props) {
     </Modal>}
     {admin && <Button size="small" className="frev-call-start" icon={<PhoneOutlined />} loading={busy} disabled={!!call} onClick={begin}>Call</Button>}
     {admin && startError && <Alert type="error" showIcon message={startError} />}
-    {call && <Modal open centered title={`FrevDesk Support · ${call.ticketNumber}`} width={connected && call.transport !== relayName ? 860 : 410}
+    {call && <Modal open centered title={`FrevDesk Support · ${call.ticketNumber}`} width={connected ? 860 : 410}
       footer={null} maskClosable={false} keyboard={false} closable={false} zIndex={1500}>
       <div className="frev-call">
         {call.grant?.transport === relayName ? <RelayVoice grant={call.grant} requestTicket={voiceTicket} onEnd={hangUp} onJoined={joined} />
@@ -187,7 +187,7 @@ export function SupportCall({ request, ticketId, employee }: Props) {
           <div className="frev-call-ring"><PhoneFilled /></div>
           <strong>{admin ? call.state === 'connecting' ? 'Connecting…' : `Calling ${employee || 'employee'}…` : 'Incoming support call'}</strong>
           <span>{admin ? 'Waiting for an answer in the employee portal.' : call.transport === relayName
-            ? 'Accept to join a voice-only call using your microphone.' : 'Accept to talk using your microphone. Screen sharing is optional.'}</span>
+            ? 'Accept to talk using your microphone. Camera and screen sharing are optional.' : 'Accept to talk using your microphone. Screen sharing is optional.'}</span>
         </>}
         <Space wrap>
           {!admin && !connected && <Button type="primary" icon={<PhoneFilled />} loading={busy} onClick={begin}>Accept</Button>}

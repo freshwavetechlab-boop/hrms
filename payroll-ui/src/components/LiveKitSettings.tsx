@@ -88,7 +88,7 @@ export default function LiveKitSettings() {
           <span className="livekit-symbol"><WorkspaceIcon icon="support"><VideoCameraOutlined /></WorkspaceIcon></span>
           <div>
             <h2>FrevDesk calling</h2>
-            <p>{usingRelay ? 'Voice only for all clients. Interviews continue to use LiveKit.' : 'FrevDesk calls and interviews use LiveKit across all clients.'}</p>
+            <p>{usingRelay ? 'FrevDesk voice, camera and screen sharing use the DevSetu relay. Interviews use LiveKit.' : 'FrevDesk calls and interviews use LiveKit across all clients.'}</p>
           </div>
           <Tag color={saved ? 'blue' : 'default'}>{saved ? 'Portal override' : 'Server configuration'}</Tag>
         </div>
@@ -124,7 +124,7 @@ export default function LiveKitSettings() {
           <Form<Fields> key={transport} id="livekit-connection" layout="vertical" autoComplete="off"
           initialValues={relay ? { webSocketUrl: connection.relayWebSocketUrl, ticketEndpoint: connection.ticketEndpoint }
             : { webSocketUrl: connection.webSocketUrl, apiUrl: connection.apiUrl }} onFinish={change}>
-          <p>{relay ? 'Voice only for FrevDesk. Both portals require HTTPS. The server uses your existing LiveKit secret to request voice tickets.' : 'Applies to all clients. Change servers between calls and interviews.'}</p>
+          <p>{relay ? 'Both FrevDesk portals require HTTPS. The server uses your existing LiveKit secret to request room tickets.' : 'Applies to all clients. Change servers between calls and interviews.'}</p>
           <Form.Item name="webSocketUrl" label="WebSocket URL" rules={[{ required: true, whitespace: true, message: 'Enter the WebSocket URL.' }]}>
             <Input placeholder={relay ? 'wss://…' : 'wss://tserver2.eeslindia.org/LiveKit'} maxLength={2048} />
           </Form.Item>

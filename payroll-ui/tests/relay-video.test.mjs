@@ -1,0 +1,98 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import test from 'node:test'
+import { runInNewContext } from 'node:vm'
+import ts from 'typescript'
+
+const source = readFileSync(new URL('../../shared/RelayVideo.ts', import.meta.url), 'utf8')
+const { outputText } = ts.transpileModule(source, {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+})
+
+function camera() {
+  const track = { readyState: 'live', stop() { this.readyState = 'ended' } }
+  return { track, getTracks: () => [track], getVideoTracks: () => [track] }
+}
+
+function harness({ stall = false, display } = {}) {
+  const stream = camera()
+  const player = Object.assign(new EventTarget(), {
+    readyState: 2, videoWidth: 2, videoHeight: 2,
+    play: () => stall ? new Promise(() => {}) : Promise.resolve(),
+  })
+  const formats = []
+  const states = {}
+  const exports = {}
+  runInNewContext(outputText, {
+    exports, AbortController,
+    navigator: { mediaDevices: { getUserMedia: async () => stream, getDisplayMedia: display } },
+    document: { createElement: tag => tag === 'video' ? player : { getContext: () => ({}) } },
+    window: { clearTimeout, setTimeout, setInterval: () => 1, clearInterval: () => {} },
+    VideoEncoder: class {
+      configure({ width, height }) { formats.push([width, height]) }
+      close() {}
+    },
+  })
+  const video = new exports.RelayVideo({
+    canSend: () => true, send: () => true,
+    onLocal: (name, state) => { states[name] = state },
+  })
+  return { video, stream, player, formats, states, ...exports }
+}
+
+test('a 2x2 camera placeholder must never determine VP8 dimensions', async () => {
+  const { video, player, formats } = harness()
+  const start = video.start('camera')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(formats.length, 0)
+  player.videoWidth = 640
+  player.videoHeight = 480
+  player.dispatchEvent(new Event('resize'))
+  await start
+  assert.deepEqual(formats, [[480, 360]])
+  video.reset()
+})
+
+test('end or disconnect releases a camera even when play never settles', async () => {
+  const { video, player, stream, formats } = harness({ stall: true })
+  const start = video.start('camera')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(player.srcObject, stream)
+  video.reset()
+  await start
+  assert.equal(stream.track.readyState, 'ended')
+  assert.equal(player.srcObject, null)
+  assert.equal(formats.length, 0)
+})
+
+test('camera can stop during the screen picker and a late screen grant is released', async () => {
+  let grant
+  const { video, player, states, stream } = harness({
+    display: () => new Promise(resolve => { grant = resolve }),
+  })
+  player.videoWidth = 640
+  player.videoHeight = 480
+  await video.start('camera')
+  const pending = video.start('screen')
+  video.stop('camera')
+  assert.equal(stream.track.readyState, 'ended')
+  assert.equal(states.screen, 'starting')
+  video.reset()
+  const screen = camera()
+  grant(screen)
+  await pending
+  assert.equal(screen.track.readyState, 'ended')
+  assert.equal(states.screen, 'off')
+})
+
+test('video packets avoid the 640-byte voice frame size', () => {
+  const { packVideo, unpackVideo } = harness()
+  const packet = packVideo('screen', { byteLength: 632, type: 'key', copyTo: bytes => bytes.fill(42) })
+  assert.equal(packet.byteLength, 641)
+  const decoded = unpackVideo(packet)
+  assert.equal(decoded.source, 'screen')
+  assert.equal(decoded.key, true)
+  assert.equal(decoded.data.length, 632)
+  assert.equal(decoded.data[631], 42)
+  assert.equal(unpackVideo(new ArrayBuffer(640)), undefined)
+})

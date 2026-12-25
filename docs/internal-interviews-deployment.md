@@ -116,7 +116,7 @@ The choice and both sets of endpoints share the existing `livekit:0` setting.
 Switching transports preserves the other provider's values. Removing the override
 clears both and restores the server LiveKit defaults.
 
-The relay supports FrevDesk voice only. An admin starts the call, the ticket owner
+The relay supports FrevDesk voice, camera and screen sharing. An admin starts the call, the ticket owner
 accepts in ESS, and both use the transport selected when the invitation was created.
 Interviews and their callbacks continue to use LiveKit. A relay failure ends that
 attempt without silently moving the call to another provider.
@@ -136,7 +136,11 @@ attempt without silently moving the call to another provider.
    fresh ticket. The client verifies the `ready.media` format and starts forwarding
    only after `peer.connected` is true.
 4. Each binary frame contains 20 ms of 16 kHz mono signed little-endian PCM16,
-   320 samples or 640 bytes. TLS terminates at the relay. This path is voice only.
+   320 samples or 640 bytes. TLS terminates at the relay.
+5. When both browsers support VP8 and the relay confirms `peer.canVideo`,
+   participants can start or stop camera and screen sharing independently.
+   Older clients continue with audio. Reconnecting stops both video sources.
+   Participants must explicitly restart them after reconnecting.
 
 ### Change the LiveKit server from FrevOne
 

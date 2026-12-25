@@ -1,9 +1,10 @@
 /* Generated from shared/RelayVoice.tsx by sync-support-call.mjs */
 import { useEffect, useRef, useState } from 'react'
-import { AudioMutedOutlined, AudioOutlined } from '@ant-design/icons'
+import { AudioMutedOutlined, AudioOutlined, DesktopOutlined, VideoCameraOutlined } from '@ant-design/icons'
 import { Button, Tag, message } from 'antd'
 // AudioWorkletGlobalScope needs a plain module, without Vite's Web Worker bootstrap.
 import processorUrl from './RelayVoice.worklet.js?url&no-inline'
+import { RelayVideo, supportsRelayVideo, type CaptureState, type VideoSource } from './RelayVideo'
 
 export const relayName = 'devsetu-websocket'
 export type RelayGrant = { transport: typeof relayName; url: string; ticket?: string }
@@ -14,13 +15,20 @@ export function RelayVoice({ grant, requestTicket, onEnd, onJoined }: {
   const [phase, setPhase] = useState<'starting' | 'waiting' | 'connected' | 'reconnecting'>('starting')
   const [blocked, setBlocked] = useState(false)
   const [muted, setMuted] = useState(false)
+  const [canVideo, setCanVideo] = useState(false)
+  const [localVideo, setLocalVideo] = useState<Record<VideoSource, CaptureState>>({ camera: 'off', screen: 'off' })
+  const [remoteVideo, setRemoteVideo] = useState({ camera: false, screen: false })
   const audio = useRef<AudioContext | null>(null)
   const mic = useRef<MediaStreamTrack | null>(null)
+  const pictures = useRef<RelayVideo | null>(null)
+  const cameraCanvas = useRef<HTMLCanvasElement>(null)
+  const screenCanvas = useRef<HTMLCanvasElement>(null)
 
   useEffect(() => {
     let ended = false
     let joined = false
     let paired = false
+    let videoPaired = false
     let retries = 0
     let retryTimer = 0
     let handshakeTimer = 0
@@ -28,8 +36,30 @@ export function RelayVoice({ grant, requestTicket, onEnd, onJoined }: {
     let socket: WebSocket | undefined
     let node: AudioWorkletNode | undefined
     let stream: MediaStream | undefined
+    const compatibility = supportsRelayVideo()
+    const relayVideo = new RelayVideo({
+      canSend: () => !ended && videoPaired && socket?.readyState === WebSocket.OPEN,
+      send: (packet) => {
+        if (ended || socket?.readyState !== WebSocket.OPEN || (typeof packet !== 'string' && socket.bufferedAmount >= 1280)) return false
+        socket.send(packet)
+        return true
+      },
+      onLocal: (source, state) => { if (!ended) setLocalVideo(previous => ({ ...previous, [source]: state })) },
+      onRemote: (source, active) => { if (!ended) setRemoteVideo(previous => ({ ...previous, [source]: active })) },
+      draw: (source, frame) => {
+        const canvas = (source === 'camera' ? cameraCanvas : screenCanvas).current
+        if (!canvas) return
+        if (canvas.width !== frame.displayWidth) canvas.width = frame.displayWidth
+        if (canvas.height !== frame.displayHeight) canvas.height = frame.displayHeight
+        canvas.getContext('2d', { alpha: false })?.drawImage(frame, 0, 0)
+      },
+      onFailure: (source) => { if (!ended) void message.error(source === 'camera' ? 'Camera video stopped.' : 'Screen sharing stopped.') },
+    })
+    pictures.current = relayVideo
     const cleanup = () => {
       ended = true
+      relayVideo.reset()
+      pictures.current = null
       controller.abort()
       window.clearTimeout(timeout)
       window.clearTimeout(retryTimer)
@@ -49,8 +79,11 @@ export function RelayVoice({ grant, requestTicket, onEnd, onJoined }: {
       onEnd()
     }
     let timeout = window.setTimeout(() => finish('Voice relay timed out. Please try again.'), 60000)
-    const peer = (connected: boolean) => {
+    const peer = (connected: boolean, videoAvailable = false) => {
       paired = connected
+      videoPaired = connected && videoAvailable
+      setCanVideo(videoPaired)
+      if (!videoPaired) relayVideo.reset()
       if (!connected && !joined) { setPhase('waiting'); return }
       window.clearTimeout(timeout)
       if (!connected) {
@@ -105,10 +138,20 @@ export function RelayVoice({ grant, requestTicket, onEnd, onJoined }: {
             window.clearTimeout(handshakeTimer)
             ready = true
             if (!joined) setPhase('waiting')
-          } else if (event?.type === 'peer' && ready && typeof event.connected === 'boolean') peer(event.connected)
+            if (event.video?.codec === 'vp8' && event.video?.maxFrameBytes === 60000) {
+              void compatibility.then((supported) => {
+                if (supported && !ended && socket === ws && ws.readyState === WebSocket.OPEN)
+                  ws.send(JSON.stringify({ type: 'video-capable' }))
+              })
+            }
+          } else if (event?.type === 'peer' && ready && typeof event.connected === 'boolean') peer(event.connected, event.canVideo === true)
+          else if (event?.type === 'video-state' && !event.active && (event.source === 'camera' || event.source === 'screen'))
+            relayVideo.clearRemote(event.source)
           else if (event?.type === 'error') finish('Voice relay rejected the connection.')
         } else if (ready && paired && data instanceof ArrayBuffer && data.byteLength === 640) {
           node?.port.postMessage(data, [data])
+        } else if (ready && videoPaired && data instanceof ArrayBuffer) {
+          relayVideo.receive(data)
         }
       }
       ws.onclose = event => {
@@ -142,7 +185,8 @@ export function RelayVoice({ grant, requestTicket, onEnd, onJoined }: {
       context.createMediaStreamSource(stream).connect(processor)
       processor.connect(context.destination)
       processor.port.onmessage = ({ data }) => {
-        if (paired && !ended && track.enabled && socket?.readyState === WebSocket.OPEN && socket.bufferedAmount < 6400)
+        if (paired && !ended && track.enabled && socket?.readyState === WebSocket.OPEN &&
+          socket.bufferedAmount < (videoPaired ? 66400 : 6400))
           socket.send(data)
       }
       await dial()
@@ -151,6 +195,16 @@ export function RelayVoice({ grant, requestTicket, onEnd, onJoined }: {
       ? 'Allow microphone access to join the voice call.' : 'Could not start voice. Check your microphone and relay settings.'))
     return cleanup
   }, [grant, requestTicket, onEnd, onJoined])
+
+  const toggleVideo = async (source: VideoSource) => {
+    const relay = pictures.current
+    if (!relay || !canVideo) return
+    if (localVideo[source] !== 'off') { relay.stop(source); return }
+    try { await relay.start(source) }
+    catch {
+      if (pictures.current === relay) void message.error(source === 'camera' ? 'Check camera permissions.' : 'Screen sharing was cancelled or unavailable.')
+    }
+  }
 
   return <>
     <Tag color={phase === 'connected' ? 'green' : 'blue'}>
@@ -162,5 +216,18 @@ export function RelayVoice({ grant, requestTicket, onEnd, onJoined }: {
       mic.current.enabled = muted
       setMuted(!muted)
     }}>{muted ? 'Unmute' : 'Mute mic'}</Button>
+    {canVideo && <div className="frev-relay-video-controls">
+      <Button icon={<VideoCameraOutlined />} onClick={() => void toggleVideo('camera')}>
+        {localVideo.camera === 'starting' ? 'Cancel camera' : localVideo.camera === 'active' ? 'Turn camera off' : 'Turn camera on'}
+      </Button>
+      {typeof navigator.mediaDevices?.getDisplayMedia === 'function' &&
+        <Button icon={<DesktopOutlined />} onClick={() => void toggleVideo('screen')}>
+          {localVideo.screen === 'starting' ? 'Cancel sharing' : localVideo.screen === 'active' ? 'Stop sharing' : 'Share screen'}
+        </Button>}
+    </div>}
+    <div className="frev-relay-pictures" hidden={!remoteVideo.camera && !remoteVideo.screen}>
+      <canvas ref={cameraCanvas} role="img" aria-label="Other participant’s camera" hidden={!remoteVideo.camera} />
+      <canvas ref={screenCanvas} role="img" aria-label="Other participant’s shared screen" hidden={!remoteVideo.screen} />
+    </div>
   </>
 }

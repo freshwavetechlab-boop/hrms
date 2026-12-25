@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 
 // The HRMS and ESS deployments each build from their own directory.
 for (const app of ['payroll-ui', 'ess-mss']) {
-  for (const file of ['SupportCall.tsx', 'SupportCall.css', 'RelayVoice.tsx', 'RelayVoice.worklet.js', 'ChatTools.tsx', 'ChatTools.css']) {
+  for (const file of ['SupportCall.tsx', 'SupportCall.css', 'RelayVoice.tsx', 'RelayVideo.ts', 'RelayVoice.worklet.js', 'ChatTools.tsx', 'ChatTools.css']) {
     const source = readFileSync(new URL(file, import.meta.url), 'utf8').replaceAll('\r\n', '\n')
     const output = new URL(`../${app}/src/shared/${file}`, import.meta.url)
     const generated = '/* Generated from shared/' + file + ' by sync-support-call.mjs */\n' + source

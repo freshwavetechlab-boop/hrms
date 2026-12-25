@@ -1,0 +1,255 @@
+/* Generated from shared/RelayVideo.ts by sync-support-call.mjs */
+export type VideoSource = 'camera' | 'screen'
+export type CaptureState = 'off' | 'starting' | 'active'
+
+const headerBytes = 8
+const voiceFrameBytes = 640
+const maxVideoBytes = 60000
+const magic = 0x46565231
+const ids = { camera: 1, screen: 2 }
+const profiles = {
+  camera: { width: 640, height: 360, fps: 10, bitrate: 230000 },
+  screen: { width: 1280, height: 720, fps: 8, bitrate: 500000 },
+}
+const sources: readonly VideoSource[] = ['camera', 'screen']
+
+type Capture = { stream: MediaStream; player: HTMLVideoElement; encoder: VideoEncoder; timer: number }
+type RemoteTrack = { decoder: VideoDecoder; needsKey: boolean; visible: boolean }
+type RelayVideoOptions = {
+  canSend: () => boolean
+  send: (packet: ArrayBuffer | string) => boolean
+  onLocal: (source: VideoSource, state: CaptureState) => void
+  onRemote: (source: VideoSource, active: boolean) => void
+  draw: (source: VideoSource, frame: VideoFrame) => void
+  onFailure: (source: VideoSource) => void
+}
+
+// play() can resolve with a 2x2 placeholder before the first real camera frame.
+// Wait for usable pixels and let stop/reset interrupt even a stalled play().
+function waitForVideo(player: HTMLVideoElement, signal: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    const finish = (error?: unknown) => {
+      window.clearTimeout(timeout)
+      signal.removeEventListener('abort', cancel)
+      player.removeEventListener('resize', check)
+      player.removeEventListener('loadeddata', check)
+      if (error) reject(error)
+      else resolve()
+    }
+    const cancel = () => finish(signal.reason)
+    let playing = false
+    const check = () => {
+      if (playing && player.readyState >= 2 && player.videoWidth > 2 && player.videoHeight > 2) finish()
+    }
+    const timeout = window.setTimeout(() => finish(new Error('No usable video frame')), 8000)
+    signal.addEventListener('abort', cancel, { once: true })
+    player.addEventListener('resize', check)
+    player.addEventListener('loadeddata', check)
+    player.play().then(() => { playing = true; check() }, finish)
+  })
+}
+
+export async function supportsRelayVideo() {
+  if (typeof VideoEncoder === 'undefined' || typeof VideoDecoder === 'undefined' || typeof VideoFrame === 'undefined') return false
+  try {
+    const [encoder, decoder] = await Promise.all([
+      VideoEncoder.isConfigSupported({ codec: 'vp8', width: 640, height: 360 }),
+      VideoDecoder.isConfigSupported({ codec: 'vp8' }),
+    ])
+    return encoder.supported && decoder.supported
+  } catch {
+    return false
+  }
+}
+
+export function packVideo(source: VideoSource, chunk: EncodedVideoChunk) {
+  if (chunk.byteLength < 1 || chunk.byteLength > maxVideoBytes) return
+  const length = headerBytes + chunk.byteLength
+  const packet = new ArrayBuffer(length + Number(length === voiceFrameBytes))
+  const header = new DataView(packet)
+  header.setUint32(0, magic)
+  header.setUint8(4, ids[source])
+  header.setUint8(5, Number(chunk.type === 'key'))
+  header.setUint16(6, chunk.byteLength)
+  chunk.copyTo(new Uint8Array(packet, headerBytes, chunk.byteLength))
+  return packet
+}
+
+export function unpackVideo(packet: ArrayBuffer) {
+  if (packet.byteLength <= headerBytes || packet.byteLength === voiceFrameBytes) return
+  const header = new DataView(packet)
+  const source = sources.find(value => ids[value] === header.getUint8(4))
+  const length = header.getUint16(6)
+  const combined = headerBytes + length
+  const flag = header.getUint8(5)
+  if (header.getUint32(0) !== magic || !source || flag > 1 || length < 1 || length > maxVideoBytes ||
+    packet.byteLength !== combined + Number(combined === voiceFrameBytes)) return
+  return { source, key: flag === 1, data: new Uint8Array(packet, headerBytes, length) }
+}
+
+export class RelayVideo {
+  private captures = new Map<VideoSource, Capture>()
+  private remote = new Map<VideoSource, RemoteTrack>()
+  private requests = new Map<VideoSource, AbortController>()
+  private readonly options: RelayVideoOptions
+
+  constructor(options: RelayVideoOptions) {
+    this.options = options
+  }
+
+  async start(source: VideoSource) {
+    if (!this.options.canSend() || this.captures.has(source) || this.requests.has(source)) return
+    const request = new AbortController()
+    this.requests.set(source, request)
+    this.options.onLocal(source, 'starting')
+    const stillWanted = () => this.requests.get(source) === request && this.options.canSend()
+    const profile = profiles[source]
+    let stream: MediaStream | undefined
+    let player: HTMLVideoElement | undefined
+    let encoder: VideoEncoder | undefined
+    try {
+      stream = source === 'camera'
+        ? await navigator.mediaDevices.getUserMedia({ audio: false, video: { width: { ideal: profile.width }, frameRate: { ideal: profile.fps } } })
+        : await navigator.mediaDevices.getDisplayMedia({ audio: false, video: { frameRate: { ideal: profile.fps } } })
+      if (!stillWanted()) return
+      const track = stream.getVideoTracks()[0]
+      if (!track || track.readyState === 'ended') throw new Error('No live video track')
+      track.onended = () => {
+        if (this.requests.get(source) === request || this.captures.get(source)?.stream === stream) this.stop(source)
+      }
+      track.contentHint = source === 'screen' ? 'detail' : 'motion'
+      player = document.createElement('video')
+      player.muted = true
+      player.playsInline = true
+      player.srcObject = stream
+      await waitForVideo(player, request.signal)
+      if (!stillWanted()) return
+
+      const scale = Math.min(1, profile.width / player.videoWidth, profile.height / player.videoHeight)
+      const width = Math.floor(player.videoWidth * scale / 2) * 2
+      const height = Math.floor(player.videoHeight * scale / 2) * 2
+      if (!(width > 2 && height > 2)) throw new Error('Invalid capture dimensions')
+      const canvas = document.createElement('canvas')
+      canvas.width = width
+      canvas.height = height
+      const context = canvas.getContext('2d', { alpha: false })
+      if (!context) throw new Error('Video canvas is unavailable')
+
+      const capturePlayer = player
+      let lastKey = -Infinity
+      const videoEncoder = new VideoEncoder({
+        output: (encoded) => {
+          if (this.captures.get(source)?.encoder !== videoEncoder) return
+          const packet = packVideo(source, encoded)
+          if (!packet || !this.options.send(packet)) lastKey = -Infinity
+        },
+        error: () => {
+          if (this.captures.get(source)?.encoder !== videoEncoder) return
+          this.stop(source)
+          this.options.onFailure(source)
+        },
+      })
+      encoder = videoEncoder
+      encoder.configure({ codec: 'vp8', width, height, framerate: profile.fps, bitrate: profile.bitrate, latencyMode: 'realtime' })
+      if (!this.options.send(JSON.stringify({ type: 'video-state', source, active: true }))) return
+      const timer = window.setInterval(() => {
+        if (!this.options.canSend() || videoEncoder.state !== 'configured' || videoEncoder.encodeQueueSize > 1) return
+        const now = performance.now()
+        const keyFrame = now - lastKey >= 1000
+        try {
+          context.drawImage(capturePlayer, 0, 0, width, height)
+          const frame = new VideoFrame(canvas, { timestamp: Math.round(now * 1000) })
+          try { videoEncoder.encode(frame, { keyFrame }) } finally { frame.close() }
+          if (keyFrame) lastKey = now
+        } catch {
+          this.stop(source)
+          this.options.onFailure(source)
+        }
+      }, 1000 / profile.fps)
+      this.captures.set(source, { stream, player, encoder, timer })
+      this.options.onLocal(source, 'active')
+    } catch (error) {
+      if (!request.signal.aborted) throw error
+    } finally {
+      if (this.requests.get(source) === request) {
+        this.requests.delete(source)
+        if (!this.captures.has(source)) this.options.onLocal(source, 'off')
+      }
+      if (stream && this.captures.get(source)?.stream !== stream) {
+        stream.getTracks().forEach(track => { track.onended = null; track.stop() })
+        if (player) player.srcObject = null
+        if (encoder && encoder.state !== 'closed') encoder.close()
+      }
+    }
+  }
+
+  stop(source: VideoSource) {
+    const request = this.requests.get(source)
+    if (request) {
+      this.requests.delete(source)
+      request.abort()
+      this.options.onLocal(source, 'off')
+    }
+    const capture = this.captures.get(source)
+    if (!capture) return
+    this.captures.delete(source)
+    window.clearInterval(capture.timer)
+    if (capture.encoder.state !== 'closed') capture.encoder.close()
+    capture.stream.getTracks().forEach(track => { track.onended = null; track.stop() })
+    capture.player.srcObject = null
+    this.options.send(JSON.stringify({ type: 'video-state', source, active: false }))
+    this.options.onLocal(source, 'off')
+  }
+
+  receive(packet: ArrayBuffer) {
+    const video = unpackVideo(packet)
+    if (!video) return
+    let remote = this.remote.get(video.source)
+    if (!remote || remote.decoder.state === 'closed' || remote.decoder.decodeQueueSize > 4) {
+      this.clearRemote(video.source)
+      if (!video.key) return
+      const source = video.source
+      const decoder = new VideoDecoder({
+        output: (frame) => {
+          try {
+            const track = this.remote.get(source)
+            if (track?.decoder === decoder) {
+              if (!track.visible) {
+                track.visible = true
+                this.options.onRemote(source, true)
+              }
+              this.options.draw(source, frame)
+            }
+          } finally { frame.close() }
+        },
+        error: () => { if (this.remote.get(source)?.decoder === decoder) this.clearRemote(source) },
+      })
+      try { decoder.configure({ codec: 'vp8', optimizeForLatency: true }) }
+      catch { if (decoder.state !== 'closed') decoder.close(); return }
+      remote = { decoder, needsKey: true, visible: false }
+      this.remote.set(video.source, remote)
+    }
+    if (remote.needsKey && !video.key) return
+    try {
+      remote.decoder.decode(new EncodedVideoChunk({
+        type: video.key ? 'key' : 'delta', timestamp: Math.round(performance.now() * 1000), data: video.data,
+      }))
+      remote.needsKey = false
+    } catch { this.clearRemote(video.source) }
+  }
+
+  clearRemote(source: VideoSource) {
+    const remote = this.remote.get(source)
+    if (!remote) return
+    this.remote.delete(source)
+    if (remote.decoder.state !== 'closed') remote.decoder.close()
+    this.options.onRemote(source, false)
+  }
+
+  reset() {
+    for (const source of sources) {
+      this.stop(source)
+      this.clearRemote(source)
+    }
+  }
+}
