@@ -5,7 +5,7 @@ import { evaluatePayrollFormula, roundPayroll } from './payrollFormula'
 
 export const money = (value: number | undefined) => `Rs ${Math.round(value || 0).toLocaleString('en-IN')}`
 export const percent = (value: number | undefined) => value === undefined || value === null ? '-' : `${value > 0 ? '+' : ''}${value}%`
-export type SalaryCalculationContext = { employeeProRata?: Record<string, boolean>; skillCategory?: string; wageRate?: number | null; designation?: string; employmentType?: string; payrollDays?: number; payableDays?: number; presentDays?: number; allowPayableAbovePayrollDays?: boolean; birthdayMonthEligible?: number | null }
+export type SalaryCalculationContext = { employeeProRata?: Record<string, boolean>; skillCategory?: string; wageRate?: number | null; designation?: string; employmentType?: string; payrollDays?: number; payableDays?: number; presentDays?: number; allowPayableAbovePayrollDays?: boolean; birthdayMonthEligible?: number | null; dobMonth?: number | null; payrollMonth?: number | null; birthdayAllowanceIncluded?: boolean }
 export type SalaryCalculationRow = { line: Structure['lines'][number]; component: Component; monthly: number; annual: number; earned?: number; source?: string; calculationType?: string; proRata?: boolean; error?: string; dailyRate?: number; units?: number; categoryBased?: boolean; birthdayBased?: boolean }
 export type SalaryTotals = { gross: number; deductions: number; net: number; employerCost: number }
 
@@ -131,12 +131,13 @@ function salaryAtGross(ctc: number, components: Component[], salaryStructure: St
     if (gross === undefined && /\bGROSS\b/i.test(text)) throw Error(grossNeeded)
     return evaluatePayrollFormula(text, { ...employeeSkillValues(text, context.skillCategory, byCode, context.designation, context.employmentType), ...byCode,
       ...(context.wageRate != null ? { WAGE_RATE: context.wageRate } : {}),
-      BIRTHDAY_MONTH_ELIGIBLE: context.birthdayMonthEligible === 1 ? 1 : 0,
+      DOB_MONTH: context.dobMonth ?? 0, PAYROLL_MONTH: context.payrollMonth ?? 0,
+      BIRTHDAY_MONTH_ELIGIBLE: context.birthdayAllowanceIncluded !== false && context.birthdayMonthEligible === 1 ? 1 : 0,
       SHIFT_HOURS: 0, CTC: monthlyCtc, MONTHLY_CTC: monthlyCtc, ANNUAL_CTC: monthlyCtc * 12, PAYROLL_DAYS: payrollDays, TOTAL_DAYS: payrollDays, WORKING_DAYS: payrollDays, PAYABLE_DAYS: payableDays, PRESENT_DAYS: presentDays, LOP_DAYS: Math.max(0, payrollDays - payableDays) })
   }
   const rows: SalaryCalculationRow[] = []
   const categoryCodes = new Set<string>()
-  const birthdayCodes = new Set(['BIRTHDAY_MONTH_ELIGIBLE'])
+  const birthdayCodes = new Set(['BIRTHDAY_MONTH_ELIGIBLE', 'DOB_MONTH', 'PAYROLL_MONTH'])
   for (const { line, component } of ordered) {
     const byCode = Object.entries(values).reduce<Record<string, number>>((acc, [id, value]) => {
       const code = componentById.get(id)?.code.toUpperCase() ?? id.toUpperCase()
@@ -189,6 +190,8 @@ function salaryAtGross(ctc: number, components: Component[], salaryStructure: St
       monthly = amount || (hasFormulaSyntax(source) ? evaluate(source, byCode) : 0)
     }
     if (calcType !== 'Daily Rate' && canOverrideSalaryComponent(component) && overrides[String(component.id)] !== undefined) monthly = numberFrom(overrides[String(component.id)])
+    if (isBirthdayAllowance(component, line) && (context.birthdayAllowanceIncluded === false
+      || /\bDOB_MONTH\b/i.test(source) && (!context.dobMonth || !context.payrollMonth))) monthly = 0
     monthly = Math.max(0, roundPayroll(monthly, precision))
     } catch (exception) { error = exception instanceof Error ? exception.message : 'Invalid salary calculation.'; monthly = Number.NaN }
     const proRataText = (line.proRataOverride || '').toLowerCase()

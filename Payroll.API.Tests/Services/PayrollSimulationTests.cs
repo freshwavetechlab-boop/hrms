@@ -65,6 +65,40 @@ public class PayrollSimulationTests
         }
     }
 
+    private const string AdvanceGift = "IF(DOB_MONTH = IF(PAYROLL_MONTH = 12, 1, PAYROLL_MONTH + 1), 750, 0)";
+    private const string CurrentGift = "IF(DOB_MONTH = PAYROLL_MONTH, 750, 0)";
+
+    [Theory]
+    [InlineData(AdvanceGift, "2000-12-21", "2026-11", true, 750)]
+    [InlineData(AdvanceGift, "2000-11-21", "2026-11", true, 0)]
+    [InlineData(AdvanceGift, "2000-01-01", "2026-12", true, 750)]
+    [InlineData(AdvanceGift, "2000-12-21", "2026-11", false, 0)]
+    [InlineData(AdvanceGift, null, "2026-11", true, 0)]
+    [InlineData(CurrentGift, "2000-11-21", "2026-11", true, 750)]
+    [InlineData(CurrentGift, "2000-11-21", "2026-11", false, 0)]
+    [InlineData(CurrentGift, "2000-12-21", "2026-11", true, 0)]
+    [InlineData(CurrentGift, "bad", "2026-11", true, 0)]
+    public void MonthTokensWorkForEmployeeAndSplitPreview(string formula, string? dob, string period, bool included, int expected)
+    {
+        var request = Request(Wage("0") with { Category = "Benefit", Code = "GIFT",
+            CalculationType = "Formula", Formula = formula, ProRata = false });
+        request.DateOfBirth = dob;
+        request.PayPeriod = period;
+        var personal = included ? "{}" : """{"birthdayAllowanceIncluded":false}""";
+        var template = PayRunRepository.SimulateTemplate(request, personalJson: personal);
+        request.LocationInputs = [new(1, 7, 7), new(2, 7, 7)];
+        var sites = new[] { 1, 2 }.ToDictionary(id => id, id => new WorkLocation { Id = id, ClientId = 11, Name = $"Site {id}" });
+        var split = PayRunRepository.SimulateManagedTemplate(request, new() { ClientId = 11 }, sites, personalJson: personal);
+        foreach (var result in new[] { template, split })
+        {
+            Assert.True(result.Complete, string.Join(" | ", result.Issues.Select(issue => issue.Message)));
+            Assert.Equal(DateOnly.TryParse(dob, out var date) ? date.Month : 0, Assert.Single(result.Inputs, i => i.Name == "DOB_MONTH").Value);
+            Assert.Equal(int.Parse(period[5..]), Assert.Single(result.Inputs, i => i.Name == "PAYROLL_MONTH").Value);
+            Assert.Equal("Earning", Assert.Single(result.Lines).Category);
+            Assert.Equal(expected, result.Net);
+        }
+    }
+
     [Fact]
     public void StoredEsicExclusionOverridesBothConfiguredAmounts()
     {

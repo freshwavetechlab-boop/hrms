@@ -145,6 +145,17 @@ public class PayrollCalculationSafetyTests
     }
 
     [Fact]
+    public void PayrollUsesRealMonthNumbersAndRecomputesPreviousSalaryAmounts()
+    {
+        object[] components = [Component("1", "GIFT", "IF(DOB_MONTH = IF(PAYROLL_MONTH = 12, 1, PAYROLL_MONTH + 1), 750, 0)"),
+            Component("2", "EXTRA", "GIFT * 10%"), Component("3", "PERIOD", "PAYROLL_MONTH")];
+        var stored = new Dictionary<string, decimal> { ["GIFT"] = 100, ["EXTRA"] = 10, ["PERIOD"] = 1 };
+        Assert.Equal(834, Calculate(components, overrides: stored, dob: "1990-10-01").NetPay);
+        Assert.Equal(9, Calculate(components, overrides: stored, dob: "1990-09-30").NetPay);
+        Assert.Equal(9, Calculate(components, overrides: stored).NetPay);
+    }
+
+    [Fact]
     public void StoredEmployeeCategoryDrivesRegularPayrollAndItsDependentComponents()
     {
         var oldAmounts = new Dictionary<string, decimal> { ["BASIC"] = 2000, ["HRA"] = 999, ["FIXED"] = 50 };

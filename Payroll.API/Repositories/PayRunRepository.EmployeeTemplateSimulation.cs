@@ -286,7 +286,7 @@ ORDER BY EffectiveFrom DESC,Id DESC LIMIT 1", new { EmployeeId = employee.Id, re
             new("ANNUAL_CTC", annual, annualSource, "Amount")
         ];
         result.Inputs.AddRange(componentInputs.Values);
-        result.Inputs.Add(BirthdayInput(BirthdayEligibility(ReadBirthDate(employee.DateOfBirth, employee.PersonalJson), request.PayPeriod, employee.PersonalJson)));
+        ResolvePayrollMonths(ReadBirthDate(employee.DateOfBirth, employee.PersonalJson), request.PayPeriod, employee.PersonalJson).AddInputs(result.Inputs);
         if (temporary.Overtime is not null) result.Inputs.AddRange(OvertimeSimulationInputs(temporary.Overtime));
         result.AttendanceEvidence = DescribeAttendanceInput(usableAttendance, request) with
         {

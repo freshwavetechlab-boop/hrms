@@ -26,6 +26,19 @@ test('Excel uses each native category wage and employee type with editable payro
   assert.match(sheet.rows[2][col].formula, /\(1024\).*IF\(\(1\)/)
 })
 
+test('formula workbooks use employee DOB month and the selected payroll month independently', () => {
+  const rows = structuredClone(fixture.slice(0, 2))
+  for (const [index, { calculation }] of rows.entries()) {
+    calculation.inputs.push({ name: 'DOB_MONTH', value: index ? 10 : 0 }, { name: 'PAYROLL_MONTH', value: 9 })
+    calculation.lines.push({ code: 'GIFT', category: 'Earning', componentId: 'gift', source: 'Formula', calculationType: 'Formula',
+      formula: 'IF(DOB_MONTH = IF(PAYROLL_MONTH = 12, 1, PAYROLL_MONTH + 1), 750, 0)', monthly: index * 750, earned: index * 750, raw: index * 750 })
+  }
+  const [sheet] = buildPayrollFormulaWorkbook('Synthetic', '2026-09', rows)
+  const col = sheet.rows[0].findIndex(cell => cell.value === 'GIFT input / raw')
+  assert.match(sheet.rows[1][col].formula, /IF\(\(0\)\s*=\s*IF\(\(9\)/)
+  assert.match(sheet.rows[2][col].formula, /IF\(\(10\)\s*=\s*IF\(\(9\)/)
+})
+
 test('Excel keeps the payroll birthday flag per employee without guessing missing eligibility', () => {
   const rows = structuredClone(fixture.slice(0, 2))
   for (const [value, { calculation }] of rows.entries()) {

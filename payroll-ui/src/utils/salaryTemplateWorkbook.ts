@@ -19,7 +19,8 @@ export function buildSalaryTemplateWorkbook(template: Structure, components: Com
   if (!template.id || !template.lines.length || !/^\d{4}-(0[1-9]|1[0-2])$/.test(context.month) || !Number.isInteger(context.payrollDays) || context.payrollDays < 1 || context.payrollDays > 31) throw Error('Choose a saved salary template, valid month and payroll divisor.')
   if (template.excelSource?.workLocationLabel && context.locationLabel?.trim() !== template.excelSource.workLocationLabel) throw Error('This template belongs to another location. Choose its saved location or a client-default template.')
   if (new Set(template.lines.map(line => String(line.componentId))).size !== template.lines.length || template.lines.some(line => !components.some(component => component.active && String(component.id) === String(line.componentId)))) throw Error('The saved template contains duplicate, inactive or missing components. Review it before downloading.')
-  const rows = calculateSalaryDetails(Number(template.annualCtc || 0), components, template)
+  const payrollMonth = Number(context.month.slice(5))
+  const rows = calculateSalaryDetails(Number(template.annualCtc || 0), components, template, {}, { payrollMonth })
   if (rows.some(row => row.error?.includes('Circular'))) throw Error('Circular salary formulas cannot be downloaded as an editable template.')
   const lines = rows.filter(row => !['GROSS_EARNED', 'NET_PAY', 'EMPLOYER_COST'].includes(row.component.code.toUpperCase()))
   if (!lines.length || lines.length > 100) throw Error('Choose a template containing between 1 and 100 salary components.')
@@ -61,6 +62,8 @@ export function buildSalaryTemplateWorkbook(template: Structure, components: Com
     const monthlyEarnings: string[] = [], earnedEarnings: string[] = [], fixedEarnings: string[] = [], deductions: string[] = [], benefits: string[] = [], required = [days, payable]
     const tokens: Record<string, string> = { CTC: monthlyCtc, GROSS: `${excelColumnLetter(grossIndex)}${n}`, MONTHLY_CTC: monthlyCtc, ANNUAL_CTC: `${monthlyCtc}*12`, PAYROLL_DAYS: days, TOTAL_DAYS: days, WORKING_DAYS: days, PRESENT_DAYS: present, PAYABLE_DAYS: payable, LOP_DAYS: `MAX(0,${days}-${payable})` }
     // This blank configuration workbook has no selected employee.
+    tokens.DOB_MONTH = '0'
+    tokens.PAYROLL_MONTH = String(payrollMonth)
     tokens.BIRTHDAY_MONTH_ELIGIBLE = '0'
     if (requiresCtc) required.push(`G${n}`)
     if (lines.some(line => /\bPRESENT_DAYS\b/i.test(line.source || ''))) required.push(present)

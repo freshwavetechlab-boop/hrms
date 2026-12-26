@@ -1393,7 +1393,7 @@ WHERE Id=@Id AND ClientId=@ClientId AND TravelAdvanceId IS NULL AND Status != 'A
                             && ReviewedPeriodProfessionalTax.CanReviewSourceZero(component.Category, component.StatutoryType)) != 1)
                         throw new InvalidOperationException("A reviewed source-zero PF/ESIC component is missing, duplicated or changed in the effective template.");
             employee.PfPolicyPeriod = BindRuntimePfMappings(setup.Components, structure, employee.PfPolicyPeriod, employee.PersonalJson);
-            var birthday = BirthdayEligibility(employee.PayrollDateOfBirth, payPeriod, employee.PersonalJson);
+            var birthday = ResolvePayrollMonths(employee.PayrollDateOfBirth, payPeriod, employee.PersonalJson);
             var overrides = new Dictionary<string, decimal>();
             // Legacy employee salary maps contain calculated values as well as overrides. Compare sequential full-month values, not earned-period values.
             if (ReportedPeriodCalculationContext.IsReported(employee.NamedInputs))
@@ -1557,7 +1557,7 @@ WHERE Id=@Id AND ClientId=@ClientId AND TravelAdvanceId IS NULL AND Status != 'A
     }
 
     private static List<CalculatedPayrollComponent> CalculateStructureLines(List<PayrollComponent> components, SalaryStructureSetup structure, decimal monthlyTarget, int payrollDays, decimal presentDays, decimal payableDays, PfPolicyPeriod? pfPeriod = null, Dictionary<string, decimal>? overrides = null, Dictionary<string, decimal>? storedAmounts = null, Dictionary<string, decimal>? inferredOverrides = null, List<PayrollSimulationLine>? trace = null, bool reviewedExtraDutyUnits = false, decimal? reviewedProfessionalTax = null, NamedFormulaInputContext? namedInputs = null, IReadOnlySet<string>? reviewedSourceZeroCodes = null, IReadOnlyDictionary<string, decimal>? locationOperands = null, IReadOnlySet<string>? locationFormulaIds = null, HardshipRateSplit? hardship = null, string? employeeCategory = null, bool excludePf = false, string? statutoryBonusId = null, IReadOnlySet<string>? excludedStatutoryIds = null,
-        EsicPolicy? esicPolicy = null, bool esicCoveredEarlier = false, bool deferEsicToMonthly = false, PayrollOvertime? overtime = null, decimal birthday = 0,
+        EsicPolicy? esicPolicy = null, bool esicCoveredEarlier = false, bool deferEsicToMonthly = false, PayrollOvertime? overtime = null, PayrollMonths birthday = default,
         GrossBasis? grossBasis = null, IReadOnlyDictionary<string, decimal>? monthlyPf = null, string? employeeDesignation = null, string? employmentType = null, CategoryWages? wages = null)
     {
         if (grossBasis is null)
@@ -1579,7 +1579,7 @@ WHERE Id=@Id AND ClientId=@ClientId AND TravelAdvanceId IS NULL AND Status != 'A
         var values = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
         values["OT_HOURS"] = overtime?.Hours ?? 0;
         values["SHIFT_HOURS"] = overtime?.ShiftHours ?? 0;
-        values[PayrollValueCatalogue.BirthdayMonth] = birthday;
+        birthday.SetValues(values);
         if (locationOperands is not null)
             foreach (var input in locationOperands)
             {
@@ -1607,13 +1607,16 @@ WHERE Id=@Id AND ClientId=@ClientId AND TravelAdvanceId IS NULL AND Status != 'A
             throw new InvalidOperationException("Duplicate or mixed PT configuration needs an explicit statutory review.");
         // Older templates classified the cash birthday allowance as an employer benefit.
         // Resolve the effective formula locally without mutating the shared component master.
+        var suppressedBirthdays = new HashSet<string>(StringComparer.Ordinal);
         foreach (var line in structure.Lines)
         {
             var item = componentById[line.ComponentId];
-            if (item.Category == "Benefit" && item.StatutoryType is ("" or "None")
-                && NormalizeCalculationType(FirstText(line.CalculationType, item.CalculationType)) == "Formula"
-                && Regex.IsMatch(ComponentFormula(line, item), @"\bBIRTHDAY_MONTH_ELIGIBLE\b", RegexOptions.IgnoreCase))
-                componentById[item.Id] = item with { Category = "Earning" };
+            if (item.Category is not ("Earning" or "Benefit") || item.StatutoryType is not ("" or "None")
+                || NormalizeCalculationType(FirstText(line.CalculationType, item.CalculationType)) != "Formula") continue;
+            var expression = ComponentFormula(line, item);
+            if (!IsBirthdayAllowance(expression)) continue;
+            if (item.Category == "Benefit") componentById[item.Id] = item with { Category = "Earning" };
+            if (birthday.Disabled || birthday.Birth == 0 || birthday.Period == 0) suppressedBirthdays.Add(item.Id);
         }
         var orderedLines = structure.Lines
             .Select((line, index) => new { line, index, component = componentById.GetValueOrDefault(line.ComponentId) })
@@ -1671,7 +1674,7 @@ WHERE Id=@Id AND ClientId=@ClientId AND TravelAdvanceId IS NULL AND Status != 'A
                         grossDependents.Add(component.Id);
                         dynamicLines.Add(component.Id);
                     }
-                    if (token == PayrollValueCatalogue.BirthdayMonth) dynamicLines.Add(component.Id);
+                    if (token is PayrollValueCatalogue.BirthdayMonth or PayrollValueCatalogue.DobMonth or PayrollValueCatalogue.PayrollMonth) dynamicLines.Add(component.Id);
                     if (token == PayrollValueCatalogue.WageRate)
                     {
                         dynamicLines.Add(component.Id);
@@ -1739,7 +1742,8 @@ WHERE Id=@Id AND ClientId=@ClientId AND TravelAdvanceId IS NULL AND Status != 'A
             var excludedStatutoryLine = excludedStatutoryIds?.Contains(component.Id) == true;
             var policyEsic = esicPolicy is { Enabled: true } && IsEsicContribution(component);
             var overtimeLine = component.Category == "Earning" && UsesOvertimeHours(EffectiveFormula(line, component));
-            var forceZero = grossBasis.Amount is null && grossDependents.Contains(component.Id) || pfExcludedLine || runBonus || excludedStatutoryLine || overtimeLine && overtime is not { Hours: > 0 }
+            var birthdaySuppressed = suppressedBirthdays.Contains(component.Id);
+            var forceZero = birthdaySuppressed || grossBasis.Amount is null && grossDependents.Contains(component.Id) || pfExcludedLine || runBonus || excludedStatutoryLine || overtimeLine && overtime is not { Hours: > 0 }
                 || policyEsic && (deferEsicToMonthly || reviewedSourceZeroCodes?.Contains(component.Code) == true);
             var calculationType = forceZero ? "Fixed Amount" : policyEsic ? "Formula" : FirstText(line.CalculationType, component.CalculationType);
             var formula = forceZero ? "0" : policyEsic ? esicRule!.Formula(component) : EffectiveFormula(line, component);
@@ -1881,7 +1885,8 @@ WHERE Id=@Id AND ClientId=@ClientId AND TravelAdvanceId IS NULL AND Status != 'A
                 EsicCovered: policyEsic && !forceZero ? esicRule!.IsCovered(values, payrollDays) : null));
             if (trace is not null) trace.Add(CreateSimulationTrace(effectiveComponent, reviewedPtLine || reviewedSourceZero ? effectiveComponent.Formula : formula, raw, monthly, earned, dailyRate, payableDays, pfSnapshot is not null, !policyEsic && overrides?.ContainsKey(component.Id) == true, traceInputs!) with
             {
-                Source = pfExcludedLine ? EmployeePfCoverage.ExclusionSource : runBonus ? "Statutory Bonus is applied from Regular Run"
+                Source = birthdaySuppressed ? (birthday.Disabled ? "Birthday allowance is off in Salary Profile" : "Birthday allowance needs a valid DOB and payroll month")
+                    : pfExcludedLine ? EmployeePfCoverage.ExclusionSource : runBonus ? "Statutory Bonus is applied from Regular Run"
                     : excludedStatutoryLine ? EmployeeStatutorySelections.ExclusionSource : reviewedSourceZero ? "Reviewed source-bound PF/ESIC zero for this payroll month"
                     : policyEsic ? SavedEsicPolicySource : hardshipSource ? hardship!.Source : reviewedPtLine ? "Reviewed source-bound period Professional Tax amount" : pfSnapshot is not null ? "Effective-dated PF policy" : overrides?.ContainsKey(component.Id) == true ? "Employee / what-if amount override" : "Component / template default",
                 // Observational trace only: retain the actual input to the earned currency-rounding stage.
@@ -3226,10 +3231,34 @@ LIMIT 1;", new { request.ClientId, GroupIds = groupIds }, transaction) ?? string
             CultureInfo.InvariantCulture, DateTimeStyles.None, out var birth) ? birth : null;
     }
 
-    private static decimal BirthdayEligibility(DateOnly? birth, string payPeriod, string? personalJson) =>
-        birth.HasValue && DateOnly.TryParseExact(payPeriod + "-01", "yyyy-MM-dd", CultureInfo.InvariantCulture,
-            DateTimeStyles.None, out var month) && birth.Value.Month == month.Month
-            && !JsonValue(personalJson ?? "", PayrollDataTableStore.BirthdayAllowanceKey).Equals("false", StringComparison.OrdinalIgnoreCase) ? 1m : 0m;
+    private static bool IsBirthdayAllowance(string expression) =>
+        Regex.IsMatch(expression, @"\bBIRTHDAY_MONTH_ELIGIBLE\b", RegexOptions.IgnoreCase)
+        || Regex.IsMatch(expression, @"\bDOB_MONTH\b", RegexOptions.IgnoreCase)
+            && Regex.IsMatch(expression, @"\bPAYROLL_MONTH\b", RegexOptions.IgnoreCase);
+
+    private readonly record struct PayrollMonths(int Birth, int Period, bool Disabled)
+    {
+        private int Eligible => !Disabled && Birth > 0 && Birth == Period ? 1 : 0;
+
+        public void SetValues(Dictionary<string, decimal> values)
+        {
+            values[PayrollValueCatalogue.DobMonth] = Birth;
+            values[PayrollValueCatalogue.PayrollMonth] = Period;
+            values[PayrollValueCatalogue.BirthdayMonth] = Eligible;
+        }
+
+        public void AddInputs(List<PayrollSimulationInput> inputs)
+        {
+            inputs.Add(new(PayrollValueCatalogue.BirthdayMonth, Eligible, "Employee Master / payroll month", "Flag"));
+            inputs.Add(new(PayrollValueCatalogue.DobMonth, Birth, "Employee Master / date of birth", "Month"));
+            inputs.Add(new(PayrollValueCatalogue.PayrollMonth, Period, "Payroll month", "Month"));
+        }
+    }
+
+    private static PayrollMonths ResolvePayrollMonths(DateOnly? birth, string payPeriod, string? personalJson) =>
+        new(birth?.Month ?? 0, DateOnly.TryParseExact(payPeriod + "-01", "yyyy-MM-dd", CultureInfo.InvariantCulture,
+            DateTimeStyles.None, out var month) ? month.Month : 0,
+            JsonValue(personalJson ?? "", PayrollDataTableStore.BirthdayAllowanceKey).Equals("false", StringComparison.OrdinalIgnoreCase));
 
     private sealed record EmployeePaymentPayrollRow(int EmployeeId, string BankAccountNo, string IfscCode);
     private sealed class PayRunSourceEmployee : Employee

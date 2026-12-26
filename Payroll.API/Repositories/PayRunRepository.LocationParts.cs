@@ -299,7 +299,7 @@ public sealed partial class PayRunRepository
         var values=reference.Part.NamedInputs is null?new Dictionary<string,decimal>(StringComparer.OrdinalIgnoreCase):new Dictionary<string,decimal>(reference.Part.NamedInputs.Values,StringComparer.OrdinalIgnoreCase);
         values["OT_HOURS"]=employee.Overtime?.Hours ?? 0;
         values["SHIFT_HOURS"]=employee.Overtime?.ShiftHours ?? 0;
-        values[PayrollValueCatalogue.BirthdayMonth]=BirthdayEligibility(employee.PayrollDateOfBirth, period.PayPeriod, employee.PersonalJson);
+        ResolvePayrollMonths(employee.PayrollDateOfBirth, period.PayPeriod, employee.PersonalJson).SetValues(values);
         if (monthly.Values.Any(rows => ReferencesWageRate(rows[0].Line.Component.Formula))
             && employee.Wages?.Resolve(payableDays, payrollDays) is decimal wage)
             values[PayrollValueCatalogue.WageRate] = wage;

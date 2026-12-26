@@ -1839,7 +1839,7 @@ ORDER BY Type, ClientId DESC, Value;", new { ClientId = clientId });
         var tokens = System.Text.RegularExpressions.Regex.Matches(text.ToUpperInvariant(), @"\b[A-Z_][A-Z0-9_]*\b").Select(match => match.Value).Distinct(StringComparer.OrdinalIgnoreCase);
         foreach (var token in tokens)
         {
-            if (SalaryFormulaReservedWords.Contains(token) || token == PayrollValueCatalogue.BirthdayMonth || EmployeeSkillFormula.IsToken(token)) continue;
+            if (SalaryFormulaReservedWords.Contains(token) || token is PayrollValueCatalogue.BirthdayMonth or PayrollValueCatalogue.DobMonth or PayrollValueCatalogue.PayrollMonth || EmployeeSkillFormula.IsToken(token)) continue;
             if (token.Equals(currentCode, StringComparison.OrdinalIgnoreCase)) errors.Add($"Row {rowNumber}: Formula cannot reference itself ({token}).");
             else if (!validCodes.Contains(token)) errors.Add($"Row {rowNumber}: Formula references unknown component code {token}.");
         }

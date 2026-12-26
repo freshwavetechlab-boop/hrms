@@ -441,7 +441,7 @@ public partial class PayRunRepository
         try
         {
             employee.PfPolicyPeriod = ApplyPfPreviewAttendance(result, pfPeriod, divisor!.Value, request.PayableDays!.Value, request.PfPayableDaysBeforeChange);
-            result.Inputs.Add(BirthdayInput(BirthdayEligibility(employee.PayrollDateOfBirth, request.PayPeriod, employee.PersonalJson)));
+            ResolvePayrollMonths(employee.PayrollDateOfBirth, request.PayPeriod, employee.PersonalJson).AddInputs(result.Inputs);
             var setup = ProfilePreviewSetup(new(components, [structure], new ProfessionalTaxSetup(false, "", "Monthly", []), statutoryBonusId, esicPolicy), request.SalaryProfiles);
             if (splitSetupJson is not null)
             {

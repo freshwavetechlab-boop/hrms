@@ -87,24 +87,26 @@ public sealed class SalaryProfileTests
     }
 
     [Theory]
-    [InlineData(true, 40750)]
-    [InlineData(false, 40000)]
-    public void RegularPayrollPaysBirthdayOnceAcrossBothSalaryProfiles(bool included, int expected)
+    [InlineData(true, 40750, "1990-11-15", "BIRTHDAY_MONTH_ELIGIBLE * 750")]
+    [InlineData(false, 40000, "1990-11-15", "BIRTHDAY_MONTH_ELIGIBLE * 750")]
+    [InlineData(true, 40750, "1990-12-15", "IF(DOB_MONTH = IF(PAYROLL_MONTH = 12, 1, PAYROLL_MONTH + 1), 750, 0)")]
+    [InlineData(false, 40000, "1990-12-15", "IF(DOB_MONTH = IF(PAYROLL_MONTH = 12, 1, PAYROLL_MONTH + 1), 750, 0)")]
+    public void RegularPayrollPaysBirthdayOnceAcrossBothSalaryProfiles(bool included, int expected, string dob, string formula)
     {
         var type = typeof(PayRunRepository).GetNestedType("PayRunSourceEmployee", BindingFlags.NonPublic)!;
         var source = (Employee)Activator.CreateInstance(type)!;
         source.ClientId = 42; source.Id = 7; source.EmployeeCode = "TEST"; source.SalaryStructureId = "Main"; source.AnnualCtc = 540000;
         type.GetProperty("SalaryProfiles")!.SetValue(source, November());
-        type.GetProperty("DateOfBirth")!.SetValue(source, "1990-11-15");
+        type.GetProperty("DateOfBirth")!.SetValue(source, dob);
         source.PersonalJson = included ? "{}" : """{"birthdayAllowanceIncluded":false}""";
         const string setup = """
             {"salaryComponents":[
                 {"id":"1","code":"BASIC","category":"Earning","active":true,"calculationType":"Formula","formula":"MONTHLY_CTC","priority":1},
-                {"id":"2","code":"GIFT","category":"Benefit","active":true,"statutoryType":"None","proRata":false,"calculationType":"Formula","formula":"BIRTHDAY_MONTH_ELIGIBLE * 750","priority":2}],
+                {"id":"2","code":"GIFT","category":"Benefit","active":true,"statutoryType":"None","proRata":false,"calculationType":"Formula","formula":"GIFT_EXPRESSION","priority":2}],
              "salaryStructures":[{"id":"Main","clientId":"42","active":true,"lines":[{"componentId":"1"},{"componentId":"2"}]}]}
             """;
         var row = (PayRunEmployee)typeof(PayRunRepository).GetMethod("BuildEmployee", BindingFlags.Static | BindingFlags.NonPublic)!
-            .Invoke(null, [0,source,setup,"2026-11",30,30m,30m,Array.Empty<PayrollAdjustment>(),0m,0m,-1m,false,"TDS"])!;
+            .Invoke(null, [0,source,setup.Replace("GIFT_EXPRESSION", formula),"2026-11",30,30m,30m,Array.Empty<PayrollAdjustment>(),0m,0m,-1m,false,"TDS"])!;
         Assert.Equal(expected, row.GrossPay);
         Assert.Equal(expected, row.NetPay);
     }

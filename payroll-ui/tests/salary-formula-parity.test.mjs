@@ -94,6 +94,32 @@ test('birthday eligibility is reserved, calculated for the selected month and ch
   assert.ok(calculateSalaryTemplateForValidation(template, components, []).rows.some(r => r.error?.includes('MISSING_TOKEN')))
 })
 
+test('month tokens allow same month, next month and December rollover with a profile opt-out', () => {
+  const { isBirthdayAllowance } = load('salaryTemplateInput')
+  const { validateSalaryComponent } = load('salaryComponentConfig')
+  const { calculateSalaryTemplateForValidation } = load('salaryTemplateFormulaValidation')
+  const gift = { id: '1', code: 'GIFT', name: 'Birthday allowance', active: true, category: 'Benefit',
+    proRata: false, calculationType: 'Formula', formula: 'IF(DOB_MONTH = IF(PAYROLL_MONTH = 12, 1, PAYROLL_MONTH + 1), 750, 0)' }
+  const template = { lines: [{ componentId: '1' }] }
+  assert.deepEqual(validateSalaryComponent(gift, []), [])
+  for (const code of ['DOB_MONTH', 'PAYROLL_MONTH'])
+    assert.match(validateSalaryComponent({ ...gift, code }, []).join(' '), /reserved/)
+  assert.equal(isBirthdayAllowance(gift), true)
+  assert.equal(isBirthdayAllowance({ ...gift, formula: 'IF(PAYROLL_MONTH=12, 500, 0)' }), false)
+  const net = (dobMonth, payrollMonth, birthdayAllowanceIncluded = true) => calculateSalaryTotals(
+    calculateSalaryDetails(0, [gift], template, {}, { dobMonth, payrollMonth, birthdayAllowanceIncluded })).net
+  assert.equal(net(12, 11), 750)
+  assert.equal(net(12, 11, false), 0)
+  assert.equal(net(11, 11), 0)
+  assert.equal(net(1, 12), 750)
+  assert.equal(net(0, 12), 0)
+  assert.deepEqual(calculateSalaryTemplateForValidation(template, [gift], []).rows.map(row => row.monthly), [0, 0, 750, 750])
+  gift.formula = 'IF(DOB_MONTH = PAYROLL_MONTH, 750, 0)'
+  assert.equal(net(11, 11), 750)
+  assert.equal(net(11, 11, false), 0)
+  assert.equal(net(0, 0), 0)
+})
+
 test('Basic Pay uses the resolved daily wage once and allows fixed categories without a rate', () => {
   const basic = { id: '1', code: 'BASIC', category: 'Earning', active: true, proRata: true, calculationType: 'Formula',
     formula: 'IF(SKILL_IS_FIXED, 20000, WAGE_RATE * PAYROLL_DAYS / IF(EMPLOYEE_TYPE_IS_PART_TIME, 2, 1))' }

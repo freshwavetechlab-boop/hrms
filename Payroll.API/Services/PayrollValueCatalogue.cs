@@ -5,6 +5,8 @@ namespace Payroll.API.Services;
 
 public static class PayrollValueCatalogue
 {
+    internal const string DobMonth = "DOB_MONTH";
+    internal const string PayrollMonth = "PAYROLL_MONTH";
     internal const string BirthdayMonth = "BIRTHDAY_MONTH_ELIGIBLE";
     internal const string WageRate = "WAGE_RATE";
     public static readonly IReadOnlyList<PayrollValueDefinition> SystemValues = new List<PayrollValueDefinition>
@@ -22,6 +24,8 @@ public static class PayrollValueCatalogue
         new("OT_HOURS", "Approved hours entered for the employee's payroll month.", "Monthly Attendance", "Hours", "12.5", "Zero when overtime is off or hours are blank"),
         new("SHIFT_HOURS", "Normal hours per shift for this employee in the attendance cycle.", "Attendance policy", "Hours", "8", "Resolved for approved overtime"),
         new(WageRate, "Daily wage for the employee category in this payroll period.", "Salary Rules / Category / Wage Rates", "Amount", "WAGE_RATE * PAYROLL_DAYS", "Requires a client rate for the selected category when used"),
+        new(DobMonth, "Birth month number (1 to 12), independent of the birthday allowance switch.", "Employee Master / date of birth", "Month", "IF(DOB_MONTH = PAYROLL_MONTH, 750, 0)", "Zero without a valid date of birth"),
+        new(PayrollMonth, "Month number (1 to 12) of the selected pay period.", "Payroll month", "Month", "IF(PAYROLL_MONTH = 12, 1, PAYROLL_MONTH + 1)", "Zero without a selected payroll month"),
         new(BirthdayMonth, "1 when the birthday allowance is included and the birth month matches the payroll month, otherwise 0.", "Employee Master / payroll month", "Flag", "BIRTHDAY_MONTH_ELIGIBLE * 500", "Zero without a valid employee date of birth or payroll month"),
         new("EARNINGS_BEFORE_THIS", "Full-period earnings/reimbursements calculated before this line.", "Earlier components", "Amount", "10000 + 2000 = 12000", "Order-dependent; not final gross"),
         new("FIXED_EARNINGS_BEFORE_THIS", "Earlier full-period earnings marked Fixed Pay.", "Earlier components", "Amount", "Excludes Variable Pay incentive", "Order-dependent; not final gross"),
@@ -38,6 +42,8 @@ public static class PayrollValueCatalogue
         ["PAYROLL_DAYS"] = period, ["TOTAL_DAYS"] = period, ["WORKING_DAYS"] = period,
         ["PRESENT_DAYS"] = present, ["PAYABLE_DAYS"] = payable, ["LOP_DAYS"] = Math.Max(0, period - payable),
         ["OT_HOURS"] = calculated.GetValueOrDefault("OT_HOURS"), ["SHIFT_HOURS"] = calculated.GetValueOrDefault("SHIFT_HOURS"),
+        [DobMonth] = calculated.GetValueOrDefault(DobMonth),
+        [PayrollMonth] = calculated.GetValueOrDefault(PayrollMonth),
         [BirthdayMonth] = calculated.GetValueOrDefault(BirthdayMonth),
         ["EARNED_EARNINGS_BEFORE_THIS"] = calculated.GetValueOrDefault("GROSS_EARNED"),
         ["MONTHLY_EARNINGS_BEFORE_THIS"] = calculated.GetValueOrDefault("EARNINGS_BEFORE_THIS")

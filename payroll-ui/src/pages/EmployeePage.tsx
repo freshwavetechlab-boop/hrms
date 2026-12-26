@@ -2040,6 +2040,9 @@ function EmployeePanel(p: { onProfileSaved: () => void; dirty: boolean; saving: 
   const calculatePay = (days: number) => calculateSalaryDetails(p.employee.annualCtc, p.salaryComponents, assignedTemplate, previewAmounts, {
     employeeProRata, allowPayableAbovePayrollDays: lastPreview?.allowPayableAbovePayrollDays,
     payrollDays, payableDays: days, skillCategory: p.employee.personalDetails.skillCategory, designation: p.employee.designation, employmentType: p.employee.personalDetails.employmentType,
+    dobMonth: policyResult?.inputs.find(input => input.name === 'DOB_MONTH')?.value,
+    payrollMonth: policyResult?.inputs.find(input => input.name === 'PAYROLL_MONTH')?.value,
+    birthdayAllowanceIncluded: safeJsonObject<{ birthdayAllowanceIncluded?: boolean }>(p.employee.personalJson, {}).birthdayAllowanceIncluded !== false,
     birthdayMonthEligible: policyResult?.inputs.find(input => input.name === 'BIRTHDAY_MONTH_ELIGIBLE')?.value,
     wageRate: policyResult?.lines.find(line => line.inputs?.WAGE_RATE != null)?.inputs.WAGE_RATE,
   })

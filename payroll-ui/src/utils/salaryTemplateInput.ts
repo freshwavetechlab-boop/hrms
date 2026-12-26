@@ -9,10 +9,12 @@ export function salaryRuleExpression(line?: SalaryRule, component?: SalaryRule) 
 }
 
 export function isBirthdayAllowance(component?: Pick<Component, 'category' | 'statutoryType' | 'calculationType' | 'formula' | 'value'>, line?: StructureLine) {
+  const expression = salaryRuleExpression(line, component)
   return !!component && (component.category === 'Earning' || component.category === 'Benefit')
     && (!component.statutoryType || component.statutoryType === 'None')
     && (line?.calculationType || component.calculationType) === 'Formula'
-    && /\bBIRTHDAY_MONTH_ELIGIBLE\b/i.test(salaryRuleExpression(line, component))
+    && (/\bBIRTHDAY_MONTH_ELIGIBLE\b/i.test(expression)
+      || /\bDOB_MONTH\b/i.test(expression) && /\bPAYROLL_MONTH\b/i.test(expression))
 }
 
 export function supportsProRata(component: Component, line?: StructureLine) {

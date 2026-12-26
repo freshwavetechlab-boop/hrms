@@ -25,7 +25,7 @@ export function isEsicComponent({ code, category, statutoryType }: Pick<Componen
   return category === 'Deduction' && (statutoryType === 'ESI Employee' || legacy && ['ESI', 'ESIC', 'ESI_EE', 'ESIC_EE'].includes(code.toUpperCase()))
     || category === 'Benefit' && (statutoryType === 'ESI Employer' || legacy && ['ESI_ER', 'ESIC_ER'].includes(code.toUpperCase()))
 }
-export const formulaValues = ['CTC', 'MONTHLY_CTC', 'ANNUAL_CTC', 'GROSS', 'GROSS_EARNED', 'PAYROLL_DAYS', 'TOTAL_DAYS', 'WORKING_DAYS', 'PAYABLE_DAYS', 'PRESENT_DAYS', 'LOP_DAYS', 'OT_HOURS', 'SHIFT_HOURS', 'WAGE_RATE', 'BIRTHDAY_MONTH_ELIGIBLE', 'EARNINGS_BEFORE_THIS', 'EARNED_EARNINGS_BEFORE_THIS', 'MONTHLY_EARNINGS_BEFORE_THIS', 'FIXED_EARNINGS_BEFORE_THIS', 'FIXED_EARNINGS']
+export const formulaValues = ['CTC', 'MONTHLY_CTC', 'ANNUAL_CTC', 'GROSS', 'GROSS_EARNED', 'PAYROLL_DAYS', 'TOTAL_DAYS', 'WORKING_DAYS', 'PAYABLE_DAYS', 'PRESENT_DAYS', 'LOP_DAYS', 'OT_HOURS', 'SHIFT_HOURS', 'WAGE_RATE', 'DOB_MONTH', 'PAYROLL_MONTH', 'BIRTHDAY_MONTH_ELIGIBLE', 'EARNINGS_BEFORE_THIS', 'EARNED_EARNINGS_BEFORE_THIS', 'MONTHLY_EARNINGS_BEFORE_THIS', 'FIXED_EARNINGS_BEFORE_THIS', 'FIXED_EARNINGS']
 export const calculationKind = (value: string) => value.startsWith('Percentage of ') ? 'Formula' : value === 'Balancing Amount' ? 'Residual / Balancing' : ['Manual Entry', 'Manual Override'].includes(value) ? 'Manual / Variable' : value
 export function displayFormula(row: Component) {
   if (row.formula?.trim()) return row.formula
@@ -60,7 +60,12 @@ export function validateSalaryComponent(row: Component, components: Component[],
         for (const token of [item.code, `${item.code}_MONTHLY`, `${item.code}_EARNED`]) values[token.toUpperCase()] = 1000
       for (const token of tokens.filter(value => /^(SKILL|DESIGNATION|EMPLOYEE_TYPE)_IS_/.test(value))) values[token] ??= 1
       try {
+        Object.assign(values, { DOB_MONTH: 0, PAYROLL_MONTH: 11 })
         evaluatePayrollFormula(source, { ...values, BIRTHDAY_MONTH_ELIGIBLE: 0 })
+        if (tokens.includes('DOB_MONTH') || tokens.includes('PAYROLL_MONTH')) {
+          evaluatePayrollFormula(source, { ...values, DOB_MONTH: 11, BIRTHDAY_MONTH_ELIGIBLE: 1 })
+          evaluatePayrollFormula(source, { ...values, DOB_MONTH: 1, PAYROLL_MONTH: 12, BIRTHDAY_MONTH_ELIGIBLE: 0 })
+        }
         if (tokens.includes('BIRTHDAY_MONTH_ELIGIBLE')) evaluatePayrollFormula(source, { ...values, BIRTHDAY_MONTH_ELIGIBLE: 1 })
       } catch (error) { errors.push(error instanceof Error ? error.message : 'Invalid formula.') }
     }
