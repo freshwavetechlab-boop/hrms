@@ -1654,7 +1654,7 @@ FROM recruitment_interviews i
 LEFT JOIN recruitment_candidate_applications a ON a.Id=i.ApplicationId
 LEFT JOIN recruitment_candidates c ON c.Id=a.CandidateId
 LEFT JOIN recruitment_open_positions p ON p.Id=a.PositionId
-WHERE i.Id=@InterviewId AND (@ClientId IS NULL OR COALESCE(a.ClientId,i.DirectClientId)=@ClientId)", new { InterviewId = interviewId, user.ClientId });
+WHERE i.Id=@InterviewId AND i.Mode<>'TestMeeting' AND (@ClientId IS NULL OR COALESCE(a.ClientId,i.DirectClientId)=@ClientId)", new { InterviewId = interviewId, user.ClientId });
         if (row is null) return (null, "Interview was not found in your permitted client scope.");
         if (row.Status is not ("Scheduled" or "Rescheduled"))
             return (null, $"An invite cannot be sent for an interview marked {row.Status}.");
@@ -1672,7 +1672,7 @@ ORDER BY u.Email", new { InterviewId = interviewId })).ToList();
         await db.OpenAsync();
         var row = await db.QueryFirstOrDefaultAsync<(long Id, long ApplicationId, int ClientId, long CandidateId, string CurrentStage)>(@"SELECT i.Id,i.ApplicationId,COALESCE(a.ClientId,i.DirectClientId),COALESCE(a.CandidateId,0),COALESCE(a.CurrentStage,'')
 FROM recruitment_interviews i LEFT JOIN recruitment_candidate_applications a ON a.Id=i.ApplicationId
-WHERE i.Id=@Id AND (@ClientId IS NULL OR COALESCE(a.ClientId,i.DirectClientId)=@ClientId)", new { Id = id, user.ClientId });
+WHERE i.Id=@Id AND i.Mode<>'TestMeeting' AND (@ClientId IS NULL OR COALESCE(a.ClientId,i.DirectClientId)=@ClientId)", new { Id = id, user.ClientId });
         if (row.Id <= 0) return (false, "Interview was not found in your permitted client scope.");
         if (await db.ExecuteScalarAsync<bool>("SELECT EXISTS(SELECT 1 FROM recruitment_process_documents WHERE InterviewId=@id AND (Status='Signed' OR WorkflowInstanceId IS NOT NULL))", new { id }))
             return (false, "Retain this interview because it has a signed MoM or an approval record.");
@@ -1771,6 +1771,7 @@ WHERE ApplicationId=@ApplicationId AND PipelineStageInstanceId=@StageInstanceId 
         request.Result = (request.Result ?? "").Trim();
         request.OverallFeedback = (request.OverallFeedback ?? "").Trim();
         request.TimeZoneId = (request.TimeZoneId ?? "").Trim();
+        if (string.Equals(request.Mode, "TestMeeting", StringComparison.OrdinalIgnoreCase)) return (null, "Use the test meeting scheduler.");
         if (request.ApplicationId <= 0 && !request.IsStandalone) return (null, "Application is required.");
         if (request.ScheduledEnd <= request.ScheduledStart) return (null, "Interview end time must be after start time.");
         if (!InterviewStatuses.Contains(request.Status, StringComparer.OrdinalIgnoreCase)) return (null, "Select a valid interview status.");
@@ -4057,7 +4058,7 @@ LEFT JOIN recruitment_candidates c ON c.Id=a.CandidateId LEFT JOIN recruitment_o
 LEFT JOIN recruitment_application_stage_instances si ON si.Id=i.PipelineStageInstanceId
 LEFT JOIN recruitment_pipeline_stages ps ON ps.Id=si.PipelineStageId
 LEFT JOIN recruitment_interview_stage_configurations rc ON rc.Id=i.RoundConfigurationId
-WHERE (@ClientId IS NULL OR COALESCE(a.ClientId,i.DirectClientId)=@ClientId) AND (@ApplicationId IS NULL OR i.ApplicationId=@ApplicationId)
+WHERE i.Mode<>'TestMeeting' AND (@ClientId IS NULL OR COALESCE(a.ClientId,i.DirectClientId)=@ClientId) AND (@ApplicationId IS NULL OR i.ApplicationId=@ApplicationId)
 AND (@SelectedClients=FALSE OR COALESCE(a.ClientId,i.DirectClientId) IN @AssignedClientIds)
 AND (@UseIds=FALSE OR i.ApplicationId IN @Ids)
 AND (@PanelUserId IS NULL OR i.DecisionApproverUserId=@PanelUserId OR EXISTS (SELECT 1 FROM recruitment_interview_panel_members scopedPanel WHERE scopedPanel.InterviewId=i.Id AND scopedPanel.PanelUserId=@PanelUserId))

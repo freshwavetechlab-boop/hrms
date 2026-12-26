@@ -39,6 +39,7 @@ public static class InternalInterviewEndpoints
             app.Configuration.GetValue("InternalInterviews:SpeechEnabled", false));
         var admin = app.MapGroup("/api/recruitment/internal-interviews").AddEndpointFilter<InternalInterviewFilter>();
         var candidate = app.MapGroup("/api/public/internal-interviews").AddEndpointFilter<InternalInterviewFilter>();
+        TestMeetingEndpoints.Map(admin, candidate, app.Configuration);
         candidate.MapPost("/{id:long}/speech/transcribe/{questionId:long}", async (long id, long questionId, InternalInterviewRepository repository,
             InternalInterviewLinks links, InternalInterviewSpeechService speech, HttpContext context, CancellationToken ct) =>
         {

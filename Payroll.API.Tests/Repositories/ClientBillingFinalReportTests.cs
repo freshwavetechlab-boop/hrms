@@ -7,6 +7,73 @@ namespace Payroll.API.Tests.Repositories;
 
 public class ClientBillingFinalReportTests
 {
+    [Fact]
+    public void Monthly_adjustment_is_applied_once_without_changing_payroll_or_manpower()
+    {
+        var report = new ReportResult { Columns = ["Service Charge", "GST", "Invoice"],
+            Rows = [new() { ["Employee Code"] = "A", ["Invoice"] = 500m }, new() { ["Employee Code"] = "B", ["Invoice"] = 300m }] };
+        var sheet = new AdjustmentSheet(2, "2026-11", 8, 1, new(18, 3.85m),
+            [new("Prior period", "Addition", 1000, true, true), new("Credit", "Deduction", 100, false, false)]);
+        ApplyBillingAdjustments(report, null, sheet, "North");
+        Assert.Equal(4, report.Rows.Count);
+        Assert.Equal(500m, report.Rows[0]["Invoice"]);
+        Assert.Equal("North", report.Rows[2]["Billing Region"]);
+        Assert.False(report.Rows[2].ContainsKey("Gross"));
+        Assert.Equal(38.50m, report.Rows[2]["Service Charge"]);
+        Assert.Equal(186.93m, report.Rows[2]["GST"]);
+        Assert.Equal(-100m, report.Rows[3]["Invoice"]);
+        var ledger = new InvoiceLedger("BASIC", []);
+        ApplyBillingAdjustments(new(), ledger, sheet, "North");
+        Assert.Equal(0, ledger.Manpower);
+        Assert.Equal(1125.43m, ledger.GrandTotal);
+        Assert.Equal(ledger.GrandTotal, report.Rows.Skip(2).Sum(r => (decimal)r["Invoice"]!));
+        Assert.Equal(ledger.GrandTotal, ledger.Charges(true).Sum(c => c.Amount) + ledger.Taxes("CGST_SGST").Sum(t => t.Amount));
+        Assert.Contains(ledger.Charges(true), c => c.Label.Contains("Prior period") && c.Amount == 1000m);
+    }
+
+    [Fact]
+    public void Monthly_adjustments_are_isolated_by_client_region_and_month()
+    {
+        var key = AdjustmentKey(42, "2026-11", 8);
+        Assert.NotEqual(key, AdjustmentKey(42, "2026-12", 8));
+        Assert.NotEqual(key, AdjustmentKey(42, "2026-11", 9));
+        Assert.NotEqual(key, AdjustmentKey(42, "2026-11", null));
+        Assert.NotEqual(key, AdjustmentKey(43, "2026-11", 8));
+    }
+
+    [Fact]
+    public void Single_site_filter_does_not_repeat_shared_region_adjustments()
+    {
+        Dictionary<int, ClientInvoiceTemplate> regions = new()
+        {
+            [5] = new() { RegionLocationIds = [5, 7] }, [9] = new()
+        };
+        Assert.Equal(new int?[] { 5, 9 }, AdjustmentScopes(regions, true, null, null));
+        Assert.Equal(5, Assert.Single(AdjustmentScopes(regions, true, 5, null)));
+        Assert.Empty(AdjustmentScopes(regions, true, null, 5));
+        Assert.Empty(AdjustmentScopes(regions, true, null, 7));
+        Assert.Equal(9, Assert.Single(AdjustmentScopes(regions, true, null, 9)));
+        Assert.Null(Assert.Single(AdjustmentScopes([], false, null, null)));
+        Assert.Empty(AdjustmentScopes([], false, null, 7));
+    }
+
+    [Fact]
+    public void Mixed_site_fees_and_duplicate_adjustment_reasons_are_rejected()
+    {
+        var standard = Rule(1, "Commission", "Service Charge", "Billable Salary", "Percent", 3.85m);
+        var site = standard with { HeaderId = 2, WorkLocationId = 9, RateValue = 3.26m };
+        var rates = AdjustmentRuleRates(5, [5, 9], [standard, site]);
+        Assert.Equal(new AdjustmentRates(18, null), rates);
+        var line = new AdjustmentLine("July credit", "Deduction", 50, true, false);
+        Assert.Throws<ArgumentException>(() => ValidateAdjustmentLines([line with { ServiceCharge = true }], rates));
+        Assert.Throws<ArgumentException>(() => ValidateAdjustmentLines([line, line with { Reason = " july  CREDIT " }], rates));
+        Assert.Throws<ArgumentException>(() => ValidateAdjustmentLines([line with { Amount = -1m }], rates));
+        Assert.Single(ValidateAdjustmentLines([line], rates));
+        var ledger = new InvoiceLedger("BASIC", []);
+        ApplyBillingAdjustments(new(), ledger, new(2, "2026-11", 5, 1, rates, [line]), "North");
+        Assert.Equal(-59m, ledger.GrandTotal);
+    }
+
     [Theory]
     [InlineData(false, 995)]
     [InlineData(true, 1000)]

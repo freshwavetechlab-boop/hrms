@@ -531,7 +531,29 @@ ORDER BY SortOrder, ComponentCode;", new { EmployeeRowIds = employeeRowIds }, tr
                             : row).ToList();
         }
         if (final)
-            return BuildFinalBillingReport(employees, linesByEmployeeRow, componentColumns, module?.IsEnabled == true, configs, advancedRules, configuredComponents, master, ledger, regional);
+        {
+            var report = BuildFinalBillingReport(employees, linesByEmployeeRow, componentColumns, module?.IsEnabled == true, configs, advancedRules, configuredComponents, master, ledger, regional);
+            if (module?.IsEnabled == true && invoiceClient != null && employees.Count > 0 &&
+                filter.EmployeeId == null && filter.PayRunId == null && filter.Department == null)
+            {
+                var ids = AdjustmentScopes(regions, UsesRegionBilling(invoiceClient, regions.Count),
+                    filter.BillingRegionId, filter.WorkLocationId);
+                var sheets = await ReadAdjustments(db, transaction, filter.ClientId, InvoiceMonth(filter.Month), ids);
+                foreach (var sheet in sheets.Where(s => s.Lines.Count > 0))
+                {
+                    var scope = employees.FirstOrDefault(e => e.RegionId == sheet.RegionId);
+                    if (scope != null)
+                        ApplyBillingAdjustments(report, ledger, sheet, scope.RegionName);
+                    else
+                    {
+                        var message = $"No approved payroll rows for adjustments in {regions.GetValueOrDefault(sheet.RegionId ?? 0)?.RegionName ?? "this billing scope"}.";
+                        report.BillingIssues = [.. report.BillingIssues ?? [], message];
+                        ledger?.Missing.Add(message);
+                    }
+                }
+            }
+            return report;
+        }
 
         var columns = BaseBillingColumns().Concat(componentColumns.Select(column => column.Label)).Concat([
             "Gross Pay",

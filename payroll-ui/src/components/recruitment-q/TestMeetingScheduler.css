@@ -1,0 +1,7 @@
+.test-meeting-form { display: grid; gap: 14px; max-height: 64dvh; overflow: auto; padding: 6px 6px 6px 2px; }
+.test-meeting-form label, .test-meeting-recipient { display: grid; min-width: 0; gap: 5px; font-weight: 600; }
+.test-meeting-recipient { padding: 12px; border: 1px solid #b7dbff; background: #eff8ff; border-radius: 12px; color: #125584; overflow-wrap: anywhere; }
+.test-meeting-form small { display: block; color: #526784; font-size: 13px; }
+.test-meeting-time { display: grid; gap: 12px; grid-template-columns: minmax(0, 2fr) minmax(110px, 1fr); }
+.test-meeting-entry { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; padding: 12px 0; gap: 10px; border-bottom: 1px solid #d7e9f8; overflow-wrap: anywhere; }
+@media (max-width: 520px) { .test-meeting-time { grid-template-columns: 1fr; } }

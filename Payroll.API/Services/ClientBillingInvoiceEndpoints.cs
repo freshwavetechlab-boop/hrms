@@ -11,6 +11,14 @@ public static class ClientBillingInvoiceEndpoints
     {
         const string templates = "/api/client-billing/invoice-template";
         const string invoice = "/api/client-billing/invoice";
+        const string adjustments = "/api/client-billing/adjustments";
+        app.MapGet(adjustments, (int clientId, string month, int? regionId, ReportingRepository repo, HttpContext context) =>
+            Handle(context, clientId, readReport: false, manage: true, () =>
+                repo.BillingAdjustmentsAsync(clientId, month, regionId, currentUser(context).Id)));
+        app.MapPut(adjustments, (int clientId, string month, int? regionId, ReportingRepository.AdjustmentSheet sheet,
+            ReportingRepository repo, HttpContext context) =>
+            Handle(context, clientId, readReport: false, manage: true, () =>
+                repo.BillingAdjustmentsAsync(clientId, month, regionId, currentUser(context).Id, sheet)));
         app.MapGet(templates + "/designer", (int clientId, ReportingRepository repo, HttpContext context) =>
             Handle(context, clientId, readReport: false, manage: true, () =>
             {

@@ -1,0 +1,126 @@
+using System.Net;
+using System.Text.Json;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.WebUtilities;
+using Microsoft.Extensions.Configuration;
+using Payroll.API.Models;
+using Payroll.API.Repositories;
+using Payroll.API.Services;
+
+namespace Payroll.API.Tests.Services;
+
+public sealed class TestMeetingTests
+{
+    private static IConfiguration Config() => new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?>
+    {
+        ["InternalInterviews:PublicPortalBaseUrl"] = "https://portal.example.org",
+        ["InternalInterviews:LiveKitUrl"] = "wss://media.example.org/LiveKit",
+        ["InternalInterviews:LiveKitApiUrl"] = "https://media.example.org/LiveKit/",
+        ["InternalInterviews:LiveKitApiKey"] = "test",
+        ["InternalInterviews:LiveKitApiSecret"] = "synthetic-example-secret-not-for-deployment"
+    }).Build();
+
+    [Fact]
+    public void Parallel_meetings_have_unique_links_with_no_candidate_or_cross_room_access()
+    {
+        var provider = new EphemeralDataProtectionProvider();
+        var interviews = new InternalInterviewLinks(provider, Config(), TimeProvider.System);
+        var links = new MeetingLinks(provider, interviews, TimeProvider.System);
+        var origin = links.BaseUrl("https://portal.example.org");
+        Assert.Throws<InternalInterviewException>(() => links.BaseUrl("https://other.example.org"));
+        var end = DateTime.UtcNow.AddMinutes(60);
+        var a = new MeetingRow { Id = 1, Title = "A <test>", EndUtc = end, LinkVersion = Guid.NewGuid().ToString("N") };
+        var b = new MeetingRow { Id = 2, Title = "B", EndUtc = end, LinkVersion = Guid.NewGuid().ToString("N") };
+        var first = links.Create(origin, a);
+        var second = links.Create(origin, b);
+        Assert.NotEqual(first, second);
+        Assert.StartsWith("https://portal.example.org/meeting/1#access=", first);
+        var token = first.Split('=')[1];
+        Assert.Equal(a.LinkVersion, links.Read(1, token).Version);
+        Assert.Equal(b.LinkVersion, links.Read(2, second.Split('=')[1]).Version);
+        Assert.Throws<InternalInterviewException>(() => links.Read(2, token));
+        Assert.Throws<InternalInterviewException>(() => links.Read(1, "broken"));
+        Assert.Throws<InternalInterviewException>(() => interviews.Read(token));
+        Assert.Throws<InternalInterviewException>(() => links.Read(1, interviews.Create(new InternalInterviewSession
+            { InterviewId = 1, LinkVersion = a.LinkVersion, LinkExpiresAtUtc = end }).Url.Split('=')[1]));
+        Assert.Contains("A &lt;test&gt;", TestMeetingEndpoints.EmailBody(a, first));
+        a.EndUtc = DateTime.UtcNow.AddSeconds(-3);
+        Assert.Throws<InternalInterviewException>(() => links.Read(1, links.Create(origin, a).Split('=')[1]));
+    }
+
+    [Fact]
+    public void Meeting_requires_both_permissions_and_the_assigned_client()
+    {
+        var user = new AuthUser { Id = 3, IsActive = true, ClientAccessMode = "Selected", AssignedClientIds = [11],
+            Permissions = ["recruitment.interview.schedule"] };
+        Assert.False(InternalInterviewRepository.CanScheduleMeeting(user,11));
+        user.Permissions.Add("employees.view");
+        Assert.True(InternalInterviewRepository.CanScheduleMeeting(user,11));
+        Assert.False(InternalInterviewRepository.CanScheduleMeeting(user,12));
+        user.ClientId = 12;
+        Assert.False(InternalInterviewRepository.CanScheduleMeeting(user,11));
+        user.ClientId = null;
+        user.IsActive = false;
+        Assert.False(InternalInterviewRepository.CanScheduleMeeting(user,11));
+    }
+
+    [Fact]
+    public void Meeting_windows_are_bounded_and_titles_cannot_inject_email_headers()
+    {
+        var now = new DateTime(2026,12,26,10,0,0,DateTimeKind.Utc);
+        var first = TestMeetingEndpoints.Schedule(now, 60, now);
+        Assert.Equal(first, TestMeetingEndpoints.Schedule(null, 60, now));
+        Assert.Equal(now.AddHours(1), first.EndUtc);
+        Assert.Throws<InternalInterviewException>(() => TestMeetingEndpoints.Schedule(now.AddHours(3), 60, now));
+        Assert.Throws<InternalInterviewException>(() => TestMeetingEndpoints.Schedule(now.AddMinutes(-30), 60, now));
+        Assert.Throws<InternalInterviewException>(() => TestMeetingEndpoints.Schedule(now, 0, now));
+        Assert.Throws<InternalInterviewException>(() => TestMeetingEndpoints.Label("Hi\r\nCc: other", 70));
+    }
+
+    [Fact]
+    public async Task Parallel_guests_and_rejoins_use_independent_room_only_grants()
+    {
+        var transport = new InternalInterviewTransport(Config(), new Media(), TimeProvider.System);
+        var end = DateTime.UtcNow.AddSeconds(55);
+        var rooms = new[] { Guid.NewGuid().ToString("N"), Guid.NewGuid().ToString("N") };
+        var ids = await Task.WhenAll(rooms.Select(async room =>
+        {
+            var settings = await transport.EnsureMeetingRoomAsync(room, end, default);
+            return Enumerable.Range(0, 3).Select(attempt =>
+            {
+                var grant = JsonSerializer.SerializeToElement(transport.MeetingGrant(settings, room, end, "Sam"));
+                var jwt = grant.GetProperty("token").GetString()!;
+                using var doc = JsonDocument.Parse(WebEncoders.Base64UrlDecode(jwt.Split('.')[1]));
+                var body = doc.RootElement;
+                Assert.Equal("Sam", body.GetProperty("name").GetString());
+                var video = body.GetProperty("video");
+                Assert.Equal(room, video.GetProperty("room").GetString());
+                Assert.True(video.GetProperty("roomJoin").GetBoolean());
+                Assert.False(video.TryGetProperty("roomAdmin", out _));
+                Assert.False(video.TryGetProperty("roomRecord", out _));
+                Assert.InRange(grant.GetProperty("expiresInSeconds").GetInt32(), 1, 55);
+                return body.GetProperty("sub").GetString();
+            }).ToArray();
+        }));
+        Assert.Equal(6, ids.SelectMany(x => x).Distinct().Count());
+        await Assert.ThrowsAsync<InternalInterviewException>(() => transport.EnsureMeetingRoomAsync(rooms[0], DateTime.UtcNow.AddSeconds(-1), default));
+        var wrong = new InternalInterviewTransport(Config(), new Media(true), TimeProvider.System);
+        await Assert.ThrowsAsync<InternalInterviewException>(() => wrong.EnsureMeetingRoomAsync(rooms[0], end, default));
+    }
+
+    private sealed class Media(bool wrong = false) : HttpMessageHandler, IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => new(this, false);
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Assert.Equal("https://media.example.org/LiveKit/twirp/livekit.RoomService/CreateRoom", request.RequestUri?.AbsoluteUri);
+            using var doc = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+            var body = doc.RootElement;
+            Assert.Equal(12, body.GetProperty("max_participants").GetInt32());
+            Assert.False(body.TryGetProperty("egress", out _));
+            Assert.Equal(body.GetProperty("empty_timeout").GetInt32(), body.GetProperty("departure_timeout").GetInt32());
+            var name = wrong ? "wrong" : body.GetProperty("name").GetString();
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new { name })) };
+        }
+    }
+}

@@ -131,6 +131,7 @@ public partial class ReportingRepository
         var used = FinalEmployeeColumns.Concat(FinalAmountColumns).Concat(FinalIdentifierColumns)
             .Concat(FinalOptionalColumns).Concat(FinalMasterFieldNames).Concat(employeeColumns).ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (regional) used.Add("Billing Region");
+        used.Add("Billing Adjustment");
         var components = FinalComponentColumns(sourceColumns, used);
         var savedCodes = components.Select(c => c.ComponentCode).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var additional = FinalComponentColumns((configuredComponents ?? []).Where(c => !savedCodes.Contains(c.ComponentCode))

@@ -220,6 +220,7 @@ function BillingWorkspace({ userId, scopedClientId, canEmail }: { userId?: numbe
         columns={[
           { title: 'Billing region', dataIndex: 'region' }, { title: 'Employees', dataIndex: 'count', align: 'right' },
           { title: 'Gross', dataIndex: 'gross', render: summaryMoney, align: 'right' },
+          ...(result?.columns.includes('Billing Adjustment') ? [{ title: 'Billing adjustment', dataIndex: 'adjustment', render: summaryMoney, align: 'right' as const }] : []),
           { title: 'Service charge', dataIndex: 'service', render: summaryMoney, align: 'right' },
           { title: 'Taxable value', dataIndex: 'taxable', render: summaryMoney, align: 'right' },
           { title: 'GST', dataIndex: 'gst', render: summaryMoney, align: 'right' },
@@ -267,7 +268,7 @@ function BillingWorkspace({ userId, scopedClientId, canEmail }: { userId?: numbe
                   </Empty>
                   : <>
                     {missingBilling > 0 && <Alert showIcon type="warning" message={`Billing amounts are unavailable for ${missingBilling} of ${result.rows.length} payroll rows. Check billing setup, the rule effective on the first of the month, and the saved location breakdown for employees who worked at multiple sites.`} />}
-                    <DataTable key={scope} rows={result.rows} columns={columns} getRowId={(_, index) => index} fillHeight excelOnly rowLabel="payroll rows"
+                    <DataTable key={scope} rows={result.rows} columns={columns} getRowId={(_, index) => index} fillHeight excelOnly rowLabel={result.columns.includes('Billing Adjustment') ? 'billing rows' : 'payroll rows'}
                       exportFileName={exportName} exportDisabled={brand === undefined || needsFields} loading={needsFields && !fieldError}
                       renderSummary={includeTotal ? visible => {
                         const totals = clientBillingFinalTotals(selected, visible, custom)

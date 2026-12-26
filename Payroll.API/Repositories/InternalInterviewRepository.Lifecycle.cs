@@ -32,6 +32,25 @@ public sealed partial class InternalInterviewRepository
         {
             var session = await db.QuerySingleOrDefaultAsync<InternalInterviewSession>("SELECT * FROM recruitment_internal_interview_sessions WHERE InterviewId=@Id", new { Id = id });
             if (session is null || session.MediaState == "Purged") return;
+            if (session.Control == "Meeting" && !Terminal(session.Status))
+            {
+                // Guest meetings have no job context. Keep the ordinary close/retry and retention path below.
+                var active = InternalInterviewRuntimeState.Read(configuration).Enabled &&
+                    await db.ExecuteScalarAsync<bool>("SELECT EXISTS(" + MeetingSql + " AND i.Id=@id)", new { id, Now });
+                if (active)
+                {
+                    await db.ExecuteAsync("UPDATE recruitment_internal_interview_sessions SET UpdatedAtUtc=@Now WHERE InterviewId=@id", new { id, Now });
+                    return;
+                }
+                await using var transaction = await db.BeginTransactionAsync(ct);
+                session = await LockedAsync(db, transaction, id);
+                session.Status = session.StartedAtUtc.HasValue ? "Completed" : "Cancelled";
+                session.EndedAtUtc = Now;
+                session.MediaState = "Closing";
+                await SaveSessionAsync(db, transaction, session);
+                await db.ExecuteAsync("UPDATE recruitment_interviews SET Status=@Status WHERE Id=@id AND Mode='TestMeeting'", new { id, session.Status }, transaction);
+                await transaction.CommitAsync(ct);
+            }
             InternalInterviewContext? context = null;
             try { context = await ContextAsync(db, id); } catch (InternalInterviewException error) when (error.StatusCode == 404) { }
             var runtime = InternalInterviewRuntimeState.Read(configuration);

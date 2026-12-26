@@ -17,13 +17,13 @@ export function regionalBillingTotals(rows: BillingReportRow[]) {
     groups.set(region, group)
   }
   const summarize = (region: string, group: BillingReportRow[], grandTotal = false) => {
-    const totals = clientBillingFinalTotals(['Gross', 'Service Charge', 'GST', 'Invoice'], group)
+    const totals = clientBillingFinalTotals(['Gross', 'Billing Adjustment', 'Service Charge', 'GST', 'Invoice'], group)
     const pending = group.filter(row => typeof row.Invoice !== 'number').length
-    const count = new Set(group.map(row => row['Employee Code'])).size
+    const count = new Set(group.filter(row => row['Billing Adjustment'] == null).map(row => row['Employee Code'])).size
     const money = (column: string) => typeof totals[column] === 'number' ? totals[column] as number : null
     const invoice = pending === 0 ? money('Invoice') : null
     const gst = pending === 0 ? money('GST') : null
-    return { region, count, gross: money('Gross'), service: pending === 0 ? money('Service Charge') : null,
+    return { region, count, gross: money('Gross'), adjustment: money('Billing Adjustment'), service: pending === 0 ? money('Service Charge') : null,
       taxable: invoice === null || gst === null ? null : Math.round((invoice - gst) * 100) / 100, gst, invoice, pending, grandTotal }
   }
   const totals = [...groups].sort(([a], [b]) => a.localeCompare(b)).map(([name, group]) => summarize(name, group))
@@ -32,12 +32,13 @@ export function regionalBillingTotals(rows: BillingReportRow[]) {
 }
 
 export function regionalBillingSheet(rows: BillingReportRow[]): XlsxSheet {
-  return { name: 'Regional subtotals', freezeRows: 1, columnWidths: [28, 14, 18, 18, 18, 18, 20, 18], rows: [
-    ['Billing Region', 'Employees', 'Gross', 'Service Charge', 'Taxable Value', 'GST', 'Invoice', 'Pending billing rows']
+  const adjusted = rows.some(row => row['Billing Adjustment'] != null)
+  return { name: 'Regional subtotals', freezeRows: 1, columnWidths: [28, 14, 18, ...(adjusted ? [20] : []), 18, 18, 18, 20, 18], rows: [
+    ['Billing Region', 'Employees', 'Gross', ...(adjusted ? ['Billing Adjustment'] : []), 'Service Charge', 'Taxable Value', 'GST', 'Invoice', 'Pending billing rows']
       .map(value => ({ value, style: 'borderedHeader' })),
     ...regionalBillingTotals(rows).map(item => [
       { value: item.region, style: item.grandTotal ? 'borderedBold' : 'bordered' } as XlsxCell,
-      item.count, ...[item.gross, item.service, item.taxable, item.gst, item.invoice].map((value): XlsxCell =>
+      item.count, ...[item.gross, ...(adjusted ? [item.adjustment] : []), item.service, item.taxable, item.gst, item.invoice].map((value): XlsxCell =>
         value === null ? '—' : { value, style: item.grandTotal ? 'boldAmount' : 'borderedCurrency' }), item.pending,
     ]),
   ] }

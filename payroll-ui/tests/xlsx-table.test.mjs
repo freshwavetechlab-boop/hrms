@@ -33,6 +33,20 @@ async function unzip(blob) {
 }
 const fixture = () => ({ name: 'Employees', rows: [['Employee code', 'Monthly amount', 'Calculated HRA'], ['SYN001', 10000, { value: 1000, formula: 'B2*10%', type: 'number' }], ['SYN002', 0, { value: 0, formula: 'B3*10%', type: 'number' }]], table: { name: 'EmployeeInputs_1', columns: [{ name: 'Employee code' }, { name: 'Monthly amount' }, { name: 'Calculated HRA', formula: 'B2*10%' }] }, freezeRows: 1 })
 
+test('monthly billing adjustments change invoice totals without counting another employee or inflating gross', async () => {
+  const rows = [
+    { 'Employee Code': '001', 'Billing Region': 'North', Gross: 100, 'Service Charge': 10, GST: 19.8, Invoice: 129.8 },
+    { 'Billing Region': 'North', 'Billing Adjustment': -10, 'Service Charge': -1, GST: -1.98, Invoice: -12.98 },
+  ]
+  const total = billing.regionalBillingTotals(rows).at(-1)
+  assert.equal(total.count, 1)
+  assert.equal(total.gross, 100)
+  assert.equal(total.adjustment, -10)
+  assert.equal(total.invoice, 116.82)
+  const files = await unzip(build([billing.regionalBillingSheet(rows)]))
+  assert.match(files.get('xl/worksheets/sheet1.xml'), /Billing Adjustment/)
+})
+
 test('regional workbook counts a split employee once in the grand total and leaves unreconciled invoices blank', async () => {
   const rows = [
     { 'Employee Code': '001', 'Billing Region': 'North', Gross: 100, 'Service Charge': 10, GST: 19.8, Invoice: 129.8 },

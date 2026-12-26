@@ -170,7 +170,7 @@ export default function RecruitmentQWorkspace({ embedded, returnToWindows, clien
       onOpenPipeline={canOpenPipeline ? () => onShellNavigate('pipeline') : undefined}
       onOpenTasks={canViewTasks ? () => onOpenPanel('tasks') : undefined} />
   } else {
-    content = <RecruitmentQPeople clientId={clientId} clientName={client?.name} view={section} positionId={positionId} initialApplicationId={initialApplicationId}
+    content = <RecruitmentQPeople clientId={clientId} clientName={client?.name} testMeetings={client?.code?.trim().toLowerCase() === 'test'} view={section} positionId={positionId} initialApplicationId={initialApplicationId}
       onSelectPosition={id => onNavigate(section, id)} refreshKey={revision} onChanged={onChanged} onPendingChange={onPending}
       permissions={{ canManageCandidates: hasRecruitmentPermission(user, 'recruitment.candidate.manage'),
         canScheduleInterview: hasRecruitmentPermission(user, 'recruitment.interview.schedule'),

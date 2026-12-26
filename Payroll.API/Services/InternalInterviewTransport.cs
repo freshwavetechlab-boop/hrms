@@ -133,7 +133,32 @@ public sealed class InternalInterviewTransport(IConfiguration configuration, IHt
         Require(!string.IsNullOrWhiteSpace(options.LiveKitApiKey) && options.LiveKitApiSecret.Length >= 32, "LiveKit signing credentials are not configured.", 503);
     }
 
-    internal static string CreateToken(string key, string secret, string room, string identity, DateTimeOffset now, TimeSpan lifetime, bool service, bool recording = false, bool manageParticipants = false, bool supportCall = false, bool direct = false)
+    internal async Task<InternalInterviewOptions> EnsureMeetingRoomAsync(string room, DateTime end, CancellationToken ct)
+    {
+        var options = await OptionsAsync(ct);
+        var seconds = (int)Math.Ceiling((end - time.GetUtcNow().UtcDateTime).TotalSeconds);
+        Require(seconds > 0 && seconds <= 15_000, "This meeting is outside its scheduled window.", 409);
+        // CreateRoom is idempotent. Re-establish the same bounded room after a media server restart.
+        var response = await RpcAsync("RoomService/CreateRoom", room, new { name = room, max_participants = 12,
+            empty_timeout = seconds + 30, departure_timeout = seconds + 30 }, false, ct, connection: options);
+        Require(response.ValueKind == JsonValueKind.Object && response.TryGetProperty("name", out var name)
+            && name.GetString() == room, "LiveKit did not confirm the requested meeting room.", 502);
+        return options;
+    }
+
+    internal object MeetingGrant(InternalInterviewOptions options, string room, DateTime end, string displayName)
+    {
+        var now = time.GetUtcNow();
+        var ttl = Math.Min(120, (int)Math.Floor((end - now.UtcDateTime).TotalSeconds));
+        Require(ttl > 0, "This meeting has ended.", 410);
+        // A forwarded meeting link is shared. The LiveKit identity belongs to this connection alone.
+        var identity = "guest-" + Guid.NewGuid().ToString("N");
+        var token = CreateToken(options.LiveKitApiKey, options.LiveKitApiSecret, room, identity,
+            now, TimeSpan.FromSeconds(ttl), false, participantName: displayName);
+        return new { url = options.LiveKitUrl, token, identity, expiresInSeconds = ttl };
+    }
+
+    internal static string CreateToken(string key, string secret, string room, string identity, DateTimeOffset now, TimeSpan lifetime, bool service, bool recording = false, bool manageParticipants = false, bool supportCall = false, bool direct = false, string? participantName = null)
     {
         Require(Guid.TryParseExact(room, "N", out _), "Invalid interview room.");
         Require(lifetime > TimeSpan.Zero && lifetime <= TimeSpan.FromMinutes(2), "Invalid room token lifetime.");
@@ -144,7 +169,8 @@ public sealed class InternalInterviewTransport(IConfiguration configuration, IHt
                 ["canPublishSources"] = supportCall
                     ? direct ? new[] { "microphone", "screen_share", "camera" } : new[] { "microphone", "screen_share" }
                     : new[] { "camera", "microphone" } };
-        var payload = new { iss = key, sub = identity, nbf = now.AddSeconds(-5).ToUnixTimeSeconds(), exp = now.Add(lifetime).ToUnixTimeSeconds(), video };
+        var payload = new Dictionary<string, object> { ["iss"] = key, ["sub"] = identity, ["nbf"] = now.AddSeconds(-5).ToUnixTimeSeconds(), ["exp"] = now.Add(lifetime).ToUnixTimeSeconds(), ["video"] = video };
+        if (participantName is not null) payload["name"] = participantName;
         static string Encode(byte[] bytes) => Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
         var unsigned = Encode(Encoding.UTF8.GetBytes("{\"alg\":\"HS256\",\"typ\":\"JWT\"}")) + "." + Encode(JsonSerializer.SerializeToUtf8Bytes(payload));
         return unsigned + "." + Encode(HMACSHA256.HashData(Encoding.UTF8.GetBytes(secret), Encoding.UTF8.GetBytes(unsigned)));

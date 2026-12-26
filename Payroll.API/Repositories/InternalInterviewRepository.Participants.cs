@@ -13,7 +13,8 @@ public sealed partial class InternalInterviewRepository
     {
         await using var db = Db(); await db.OpenAsync(ct);
         var session = await db.QuerySingleOrDefaultAsync<InternalInterviewSession>("SELECT * FROM recruitment_internal_interview_sessions WHERE InterviewId=@Id AND Status='Live' AND MediaState='Ready'", new { Id = id });
-        if (session is null) return;
+        // Guest meeting tickets have no candidate or panel role and are revoked at room closure.
+        if (session is null || session.Control == "Meeting") return;
         var lease = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes($"hrms-interview-membership:{db.Database}:{id}")));
         if (!await db.ExecuteScalarAsync<bool>("SELECT GET_LOCK(@Lease,0)", new { Lease = lease })) return;
         try

@@ -49,6 +49,7 @@ import { useToast, type ToastType } from '../components/ToastProvider'
 import { useAuthSession } from '../components/AuthGate'
 import { billingComponentOptions, billingInvoiceFormulaLabel, billingInvoiceOptions, billingServiceChargeSummary } from '../utils/billingComponentOptions'
 import ClientBillingRuleEditor from '../components/ClientBillingRuleEditor'
+import BillingAdjustments from '../components/BillingAdjustments'
 import { billingOnlySettings } from '../utils/workspaceAccess'
 import { client0, component0, drop0, dropTypes, location0, org0, payslip0, settingsMenus, setup0, structure0, workWeekOptions, workWeekPatternConfigs } from '../data/payrollDefaults'
 import { clearClientDirectoryCache, getClients, getClientsResult, getSettingsEmployeeReferencesResult, type SettingsEmployeeReference } from '../services/payrollService'
@@ -1262,6 +1263,7 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
           <AntCheckbox checked={billingAdvancedEnabled} disabled={!billingEnabled || !!billingClientId} onChange={event => void toggleAdvancedBilling(event.target.checked)}>Enable advanced costing</AntCheckbox>
           <Button size="small" onClick={() => setBillingGuideOpen(true)}>Configuration guide</Button>
         </Space>}><Button>Billing settings</Button></Popover>
+        <BillingAdjustments key={selectedClientId} clients={activeClients} initialClientId={selectedClientId} disabled={!billingEnabled || !activeClients.length} />
         <Button type="primary" icon={<PlusOutlined />} disabled={!billingEnabled || !billingAdvancedEnabled || !activeClients.length} onClick={addRule}>Add rule</Button>
       </Space></div>
       {!billingEnabled && <p className="component-guide"><b>Module disabled</b><span>Enable the module to maintain advanced billing and payroll cost rules.</span></p>}

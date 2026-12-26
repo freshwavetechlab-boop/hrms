@@ -301,6 +301,7 @@ public partial class ReportingRepository
         if (ledger.PayRunIds.Count == 0)
             throw new InvalidOperationException($"There are no approved payroll rows for {client.Name} in {monthLabel}. Approve payroll with included employees for this month, or select a month with approved payroll.");
         var missing = ledger.Missing;
+        if (ledger.GrandTotal < 0) missing.Add("Review billing deductions. The invoice total cannot be negative.");
         void Need(string? value, string instruction) { if (string.IsNullOrWhiteSpace(value)) missing.Add(instruction); }
         Need(number, "Enter the invoice number.");
         Need(issuer.Name, "Organization: enter the company name.");

@@ -103,6 +103,24 @@ public partial class ReportingRepository
         internal int Manpower => employeeIds.Count;
         internal InvoiceParts NewParts() => new(wageCode);
 
+        internal void AddAdjustment(string reason, decimal amount, decimal fee, decimal tax, AdjustmentRates rates)
+        {
+            var key = $"adjustment:{reason}";
+            charges.Add(key, new(key, $"Adjustment · {reason}", amount));
+            if (fee != 0)
+            {
+                var label = $"Service charge @ {rates.ServiceRate!.Value.ToString("0.####", CultureInfo.InvariantCulture)}%";
+                var feeKey = $"service:{label}";
+                charges[feeKey] = new(feeKey, label, (charges.GetValueOrDefault(feeKey)?.Amount ?? 0) + fee);
+            }
+            if (tax != 0)
+            {
+                var rate = rates.GstRate!.Value;
+                taxes[rate] = taxes.GetValueOrDefault(rate) + tax;
+            }
+            GrandTotal += amount + fee + tax;
+        }
+
         internal async Task LoadAsync(MySqlConnection db, MySqlTransaction tx, int[] ids, int clientId)
         {
             const string sql = """
@@ -216,6 +234,11 @@ public partial class ReportingRepository
             }
             if (restrictChargeLines)
             {
+                foreach (var adjustment in rest.Values.Where(c => c.Key.StartsWith("adjustment:", StringComparison.Ordinal)).ToList())
+                {
+                    entries.Add(adjustment);
+                    rest.Remove(adjustment.Key);
+                }
                 var other = rest.Values.Where(c => !c.Key.StartsWith("service:", StringComparison.Ordinal)).Sum(c => c.Amount);
                 if (other != 0) entries.Add(new("other", "Other billable amounts", other));
                 entries.AddRange(rest.Values.Where(c => c.Key.StartsWith("service:", StringComparison.Ordinal))

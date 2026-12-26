@@ -27,6 +27,7 @@ import RecruitmentInterviewEditor from '../RecruitmentInterviewEditor'
 import { NativeOfferPreview } from '../OfferLetterPreview'
 import { RecruitmentCtcBadge } from '../RecruitmentOfferCtc'
 import RecruitmentQInterview from './RecruitmentQInterview'
+import TestMeetingScheduler from './TestMeetingScheduler'
 import RecruitmentQBulkCandidates from './RecruitmentQBulkCandidates'
 import RecruitmentQCandidateHiring, { prepareCandidateIntakeJob, saveCandidateReplacement, type CandidateHiring } from './RecruitmentQCandidateHiring'
 import RecruitmentQEditorDrawer from './RecruitmentQEditorDrawer'
@@ -53,6 +54,7 @@ export type RecruitmentQPeoplePermissions = {
 type Props = {
   clientId: number
   clientName?: string
+  testMeetings?: boolean
   view: RecruitmentQPeopleView
   positionId: number
   initialApplicationId?: number
@@ -320,7 +322,7 @@ function scoreLabel(row: Candidate) {
   return { text: 'Review', tone: 'gold' }
 }
 
-export default function RecruitmentQPeople({ clientId, clientName, view, positionId, initialApplicationId, onSelectPosition, permissions, refreshKey, onChanged, onPendingChange }: Props) {
+export default function RecruitmentQPeople({ clientId, clientName, testMeetings, view, positionId, initialApplicationId, onSelectPosition, permissions, refreshKey, onChanged, onPendingChange }: Props) {
   const user = useAuthSession()?.user
   const canManagePipeline = hasRecruitmentPermission(user, 'recruitment.manage')
   const canReadPositions = hasRecruitmentPermission(user, 'recruitment.interview.schedule', 'recruitment.offer.manage',
@@ -1044,7 +1046,10 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
         {canManagePipeline && <Button icon={<FileExcelOutlined />} onClick={() => setBulkCandidatesOpen(true)}>Bulk candidates</Button>}
         <Button type="primary" className="recruitment-q-pop" icon={<PlusOutlined />} onClick={() => setAddOpen(true)}>New application</Button>
       </div>}
-      {view === 'interviews' && permissions.canScheduleInterview && <Button type="primary" className="recruitment-q-pop" icon={<PlusOutlined />} onClick={() => setPlanning(true)}>Plan interview</Button>}
+      {view === 'interviews' && permissions.canScheduleInterview && <div className="recruitment-q-people-actions">
+        {testMeetings && <TestMeetingScheduler key={clientId} clientId={clientId} />}
+        <Button type="primary" className="recruitment-q-pop" icon={<PlusOutlined />} onClick={() => setPlanning(true)}>Plan interview</Button>
+      </div>}
       {view === 'pipeline' && <div className="recruitment-q-pipeline-filter">
         <label htmlFor="recruitment-q-pipeline-job"><RecruitmentQFilterLabel kind="job">Job</RecruitmentQFilterLabel></label>
         <RecruitmentQJobSelect<number | string> id="recruitment-q-pipeline-job" value={positionId || jobTitle} options={jobOptions} showSearch onChange={pickJob} />

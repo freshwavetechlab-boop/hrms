@@ -94,7 +94,7 @@ public sealed partial class RecruitmentTalentRepository
         DynamicParameters parameters, CancellationToken cancellationToken)
     {
         const string panel = "EXISTS (SELECT 1 FROM recruitment_interview_panel_members pm WHERE pm.InterviewId=i.Id AND pm.PanelUserId=@UserId)";
-        var scope = " WHERE (a.ClientId=@ClientId OR (i.ApplicationId=0 AND i.DirectClientId=@ClientId))";
+        var scope = " WHERE i.Mode<>'TestMeeting' AND (a.ClientId=@ClientId OR (i.ApplicationId=0 AND i.DirectClientId=@ClientId))";
         if (!RecruitmentPermissions.IsAdmin(user))
             scope += $" AND (i.ApplicationId>0 OR i.CreatedByUserId=@UserId OR i.DecisionApproverUserId=@UserId OR {panel})";
         if (IsPanelScoped(user))

@@ -56,6 +56,7 @@ builder.Services.AddSingleton<ILocalLlmRecoverySettingsStore, LocalLlmRecoverySe
 builder.Services.AddHttpClient("InternalInterview").ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddSingleton<InternalInterviewRepository>();
 builder.Services.AddSingleton<InternalInterviewLinks>();
+builder.Services.AddSingleton<MeetingLinks>();
 builder.Services.AddSingleton<InternalInterviewTransport>();
 builder.Services.AddSingleton<LiveKitSettingsStore>();
 builder.Services.AddSingleton<IInternalInterviewLanguageModel, InternalInterviewLanguageModel>();
