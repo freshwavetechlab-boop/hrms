@@ -8,6 +8,13 @@ export function salaryRuleExpression(line?: SalaryRule, component?: SalaryRule) 
   return firstSalaryRuleText(line?.formula, line?.value, component?.formula, component?.value)
 }
 
+export function isBirthdayAllowance(component?: Pick<Component, 'category' | 'statutoryType' | 'calculationType' | 'formula' | 'value'>, line?: StructureLine) {
+  return !!component && (component.category === 'Earning' || component.category === 'Benefit')
+    && (!component.statutoryType || component.statutoryType === 'None')
+    && (line?.calculationType || component.calculationType) === 'Formula'
+    && /\bBIRTHDAY_MONTH_ELIGIBLE\b/i.test(salaryRuleExpression(line, component))
+}
+
 export function supportsProRata(component: Component, line?: StructureLine) {
   return !!line && component.active && component.category === 'Earning'
     && !/^(Daily Rate|Manual Entry|Manual Override|Manual \/ Variable|Balancing Amount|Residual \/ Balancing|Slab Based)$/i.test(line.calculationType || component.calculationType)

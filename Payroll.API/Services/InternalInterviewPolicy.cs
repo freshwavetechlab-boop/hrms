@@ -101,6 +101,14 @@ public static class InternalInterviewPolicy
         Require(input.Text is not null && input.Text.Length <= 8000, "Event text exceeds the 8000-character limit.");
         Require(input.OffsetMs is null or >= 0 and <= 86_400_000, "Invalid event timestamp.");
         RequireOpen(access.Context, access.Session, now);
+        if (input.Kind == "media-connected")
+        {
+            Require(access.Session.Status == "Live" && access.Session.MediaState == "Ready"
+                && access.Session.ConsentAtUtc.HasValue, "The media room is not live.", 409);
+            Require(input.Text!.Length == 0 && input.QuestionEventId is null && input.OffsetMs is null,
+                "Connection reports cannot contain participant or timing data.");
+            return;
+        }
         if (BrowserEvents.Contains(input.Kind, StringComparer.Ordinal))
         {
             Require(access.IsCandidate && access.Session.ConsentAtUtc.HasValue, "Only a consented candidate may submit browser events.", 403);

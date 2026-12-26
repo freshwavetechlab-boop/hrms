@@ -17,10 +17,6 @@
 @media(max-width:600px) { .internal-interview-page { padding:12px; } .internal-interview-page h1 { font-size:21px; } }
 .interview-voice-controls { display: grid; gap: 8px; padding: 16px; border: 1px solid #dce5f0; border-radius: 12px; background: #fff; }
 .interview-evidence-active { background: #e9f7f5; border-left: 3px solid #14846c; padding-left: 12px; }
-.interview-presence-table { overflow-x:auto; }
-.interview-presence-table table { width:100%; border-collapse:collapse; }
-.interview-presence-table th,.interview-presence-table td { text-align:left; padding:10px; border-bottom:1px solid #e1e7f0; overflow-wrap:anywhere; }
-.interview-presence-table small { display:block; }
 .interview-device-selectors { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr)); gap:12px; margin:12px 0; }
 .interview-device-selectors label { display:grid; gap:6px; min-width:0; }
 .interview-device-selectors .ant-select { width:100%; }

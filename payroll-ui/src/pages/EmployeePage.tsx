@@ -1933,7 +1933,7 @@ function EmployeePanel(p: { onProfileSaved: () => void; dirty: boolean; saving: 
   const [revisionRefresh, setRevisionRefresh] = useState(0)
   const [nativePreview, setNativePreview] = useState<{ request: Parameters<typeof simulateBasicPay>[0]; result: SimulationResult | null; error: string }>()
   useEffect(() => onEmployeeMasterSaved(p.employee.clientId, change => {
-    if (change?.salaryTemplateRevisionChanged) { setNativePreview(undefined); setRevisionRefresh(value => value + 1) }
+    if (change?.salaryTemplateRevisionChanged || change?.birthdayAllowanceChanged) { setNativePreview(undefined); setRevisionRefresh(value => value + 1) }
   }), [p.employee.clientId])
   const currentPayPanel = useRef<HTMLDivElement>(null)
   const profileRecord = p.employeeInfotype === '0008' && historicalPayId !== undefined

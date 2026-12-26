@@ -74,6 +74,7 @@ public sealed class InternalInterviewContext
     public DateTime ScheduledStart { get; set; }
     public DateTime ScheduledEnd { get; set; }
     public List<int> PanelUserIds { get; set; } = [];
+    public Dictionary<int, string> PanelNames { get; set; } = [];
 }
 
 public sealed class InternalInterviewSession

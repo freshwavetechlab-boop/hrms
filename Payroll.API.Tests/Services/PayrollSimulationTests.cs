@@ -36,6 +36,35 @@ public class PayrollSimulationTests
         }
     }
 
+    [Theory]
+    [InlineData("2026-11", null, 750)]
+    [InlineData("2026-11", false, 0)]
+    [InlineData("2026-11", true, 750)]
+    [InlineData("2026-10", true, 0)]
+    [InlineData("2026-12", null, 0)]
+    public void BirthdayAllowanceUsesProfileAndIsOneCashEarningAcrossSites(string period, bool? include, int expected)
+    {
+        var request = Request(Wage("0") with { Category = "Benefit", Code = "CUSTOM_GIFT",
+            CalculationType = "Formula", Formula = "BIRTHDAY_MONTH_ELIGIBLE * 750", ProRata = false });
+        request.DateOfBirth = "1990-11-18";
+        request.PayPeriod = period;
+        var employee = new Employee { PersonalJson = "{}" };
+        PayrollDataTableStore.SetEmployeeStatutoryCoverage(employee, include.HasValue ? """{"birthdayAllowanceIncluded":false}""" : "{}", null,
+            birthdayAllowanceIncluded: include);
+        var template = PayRunRepository.SimulateTemplate(request, personalJson: employee.PersonalJson);
+        request.LocationInputs = [new(1, 7, 7), new(2, 7, 7)];
+        var sites = new[] { 1, 2 }.ToDictionary(id => id, id => new WorkLocation { Id = id, ClientId = 11, Name = $"Site {id}" });
+        var split = PayRunRepository.SimulateManagedTemplate(request, new() { ClientId = 11 }, sites, personalJson: employee.PersonalJson);
+        foreach (var result in new[] { template, split })
+        {
+            Assert.True(result.Complete, string.Join(" | ", result.Issues.Select(issue => issue.Message)));
+            Assert.Equal("Earning", Assert.Single(result.Lines).Category);
+            Assert.Equal(expected, result.Gross);
+            Assert.Equal(expected, result.Net);
+            Assert.Equal(0, result.Benefits);
+        }
+    }
+
     [Fact]
     public void StoredEsicExclusionOverridesBothConfiguredAmounts()
     {

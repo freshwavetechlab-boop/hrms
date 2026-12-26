@@ -330,6 +330,9 @@ export const saveEmployeeProRata = (id: number, clientId: number, change: import
 export const saveEmployeePfCapping = (id: number, clientId: number, enabled: boolean | null) =>
   postJson('/api/employees?infotypeCode=0008&pfCappingOnly=true', { id, clientId, pfCappingChange: { enabled } },
     { id: 0 }, { toast: false, loader: false })
+export const saveBirthdayAllowance = (id: number, clientId: number, included: boolean) =>
+  postJson('/api/employees?infotypeCode=0008&birthdayAllowanceIncluded=' + included, { id, clientId },
+    { id: 0 }, { toast: false, loader: false })
 export const saveEmployeeDeduction = (id: number, clientId: number, key: string, included: boolean) =>
   postJson('/api/employees?infotypeCode=0008&deductionOnly=true', {
     id, clientId, ...(key === 'PF' ? { pfApplicabilityChange: { applicable: included } } : { statutoryDeductionChanges: { [key]: included } }),

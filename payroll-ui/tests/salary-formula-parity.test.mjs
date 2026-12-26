@@ -85,6 +85,10 @@ test('birthday eligibility is reserved, calculated for the selected month and ch
   assert.equal(calculateSalaryTotals(preview(0)).net, 0)
   assert.equal(calculateSalaryTotals(preview()).net, 0)
   assert.ok(preview(1).every(row => row.birthdayBased))
+  const legacy = { ...allowance, category: 'Benefit' }
+  const cash = calculateSalaryDetails(0, [legacy, deduction], template, {}, { birthdayMonthEligible: 1 })
+  assert.equal(calculateSalaryTotals(cash).net, 900)
+  assert.equal(legacy.category, 'Benefit')
   assert.deepEqual(calculateSalaryTemplateForValidation(template, components, []).rows.map(r => r.monthly), [0, 0, 1000, 100])
   allowance.formula = 'IF(BIRTHDAY_MONTH_ELIGIBLE, MISSING_TOKEN, 0)'
   assert.ok(calculateSalaryTemplateForValidation(template, components, []).rows.some(r => r.error?.includes('MISSING_TOKEN')))

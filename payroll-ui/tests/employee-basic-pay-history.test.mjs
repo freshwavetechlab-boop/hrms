@@ -98,6 +98,24 @@ test('Salary Profile and Basic Pay share the same deduction defaults, PF detecti
   assert.deepEqual(readEmployeeDeductions('{"statutoryDeductions":{"3":false,"PT":true}}'), { 3: false, PT: true })
 })
 
+test('birthday inclusion follows the formula and saves only the employee choice', async () => {
+  const { isBirthdayAllowance } = evaluate('utils/salaryTemplateInput.ts')
+  const gift = { category: 'Benefit', code: 'CUSTOM', calculationType: 'Formula', formula: 'BIRTHDAY_MONTH_ELIGIBLE * 750' }
+  assert.equal(isBirthdayAllowance(gift), true)
+  assert.equal(isBirthdayAllowance({ ...gift, category: 'Earning' }), true)
+  assert.equal(isBirthdayAllowance(gift, { formula: '0' }), false)
+  assert.equal(isBirthdayAllowance({ ...gift, category: 'Deduction' }), false)
+  const calls = []
+  const { saveBirthdayAllowance } = evaluate('services/settingsService.ts', {
+    './apiClient': { postJson: (url, body) => calls.push({ url, body }) },
+  })
+  await saveBirthdayAllowance(5, 11, false)
+  await saveBirthdayAllowance(5, 11, true)
+  assert.deepEqual(calls, [false, true].map(included => ({
+    url: '/api/employees?infotypeCode=0008&birthdayAllowanceIncluded=' + included, body: { id: 5, clientId: 11 },
+  })))
+})
+
 test('drawer updates only the selected deduction without reposting a salary profile', async () => {
   const calls = []
   const { saveEmployeeDeduction } = evaluate('services/settingsService.ts', {

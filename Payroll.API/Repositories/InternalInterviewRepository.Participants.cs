@@ -23,6 +23,8 @@ public sealed partial class InternalInterviewRepository
             var response = await transport.ParticipantsAsync(session.RoomId, ct);
             Require(response.ValueKind == JsonValueKind.Object && response.TryGetProperty("participants", out var rows)
                 && rows.ValueKind == JsonValueKind.Array && rows.GetArrayLength() <= 30, "Participant access verification returned an invalid room response.", 502);
+            var observations = new List<(string Key, string Actor, string Text)>();
+            var observedAt = Now;
             foreach (var participant in response.GetProperty("participants").EnumerateArray())
             {
                 ct.ThrowIfCancellationRequested();
@@ -31,15 +33,19 @@ public sealed partial class InternalInterviewRepository
                 // Server-reported Egress participants are not human panel identities. No client receives this grant.
                 var recorder = participant.TryGetProperty("kind", out var kind) && kind.ToString() is "EGRESS" or "2";
                 if (recorder && session.RecordingConsent && session.Configuration.RecordingEnabled) continue;
-                if (identity == "candidate" && session.ConsentAtUtc.HasValue) continue;
-                var allowed = false;
+                var allowed = identity == "candidate" && session.ConsentAtUtc.HasValue;
                 if (identity.StartsWith("panel-", StringComparison.Ordinal) && int.TryParse(identity.AsSpan(6), out var userId) && identity == "panel-" + userId)
                 {
                     var user = await loadUser(userId);
                     if (user is not null && CanAccess(user, context))
                         allowed = await RecruitmentAccessScope.CanAccessLocationAsync(db, user, context.ClientId, context.JobLocation);
                 }
-                if (allowed) continue;
+                if (allowed)
+                {
+                    var seen = ActiveParticipant(participant, observedAt);
+                    if (seen.HasValue) observations.Add(seen.Value);
+                    continue;
+                }
                 await transport.RemoveParticipantAsync(session.RoomId, identity, ct);
                 await using var tx = await db.BeginTransactionAsync(ct);
                 var fresh = await LockedAsync(db, tx, id);
@@ -48,11 +54,45 @@ public sealed partial class InternalInterviewRepository
                 await tx.CommitAsync(ct);
             }
             await db.ExecuteAsync("UPDATE recruitment_internal_interview_sessions SET MediaError='' WHERE InterviewId=@Id AND MediaError LIKE 'Participant access verification%'", new { Id = id });
+            // Keep observations independent of permission enforcement and signed callbacks.
+            // Only one record per LiveKit participant session, even across worker restarts.
+            if (observations.Count == 0) return;
+            var saved = (await db.QueryAsync<string>("""
+                SELECT EventKey FROM recruitment_internal_interview_events WHERE InterviewId=@Id AND EventKey IN @Keys
+                """, new { Id = id, Keys = observations.Select(o => o.Key).ToArray() })).ToHashSet(StringComparer.Ordinal);
+            var missing = observations.Where(o => saved.Add(o.Key)).ToList();
+            if (missing.Count == 0) return;
+            await using var write = await db.BeginTransactionAsync(ct);
+            var current = await LockedAsync(db, write, id);
+            if (current.RoomId != session.RoomId || current.Status != "Live" || current.MediaState != "Ready"
+                || !current.ConsentAtUtc.HasValue || !current.StartedAtUtc.HasValue || !(current.RetainUntilUtc > Now)
+                || current.ScheduledEndUtc <= Now) return;
+            foreach (var row in missing)
+                await AppendAsync(db, write, id, row.Key, "media-presence", row.Actor, "livekit-roster", row.Text);
+            await write.CommitAsync(ct);
         }
         catch (Exception error) when (error is InternalInterviewException or JsonException or KeyNotFoundException or InvalidOperationException)
         {
             await db.ExecuteAsync("UPDATE recruitment_internal_interview_sessions SET MediaError='Participant access verification is pending. Check media connectivity; the server will retry.' WHERE InterviewId=@Id AND Status='Live'", new { Id = id });
         }
         finally { await db.ExecuteAsync("SELECT RELEASE_LOCK(@Lease)", new { Lease = lease }); }
+    }
+
+    // A roster snapshot is proof only of presence at this instant. Never synthesize
+    // join/leave times from the schedule or gaps between successful server checks.
+    internal static (string Key, string Actor, string Text)? ActiveParticipant(JsonElement row, DateTime observedAtUtc)
+    {
+        if (row.ValueKind != JsonValueKind.Object || !row.TryGetProperty("state", out var state)
+            || state.ToString() is not ("ACTIVE" or "2") || !row.TryGetProperty("identity", out var name)
+            || !row.TryGetProperty("sid", out var token) || token.ValueKind != JsonValueKind.String) return null;
+        var sid = token.GetString()!;
+        if (sid.Length is < 1 or > 58 || !sid.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_')) return null;
+        var identity = name.ToString();
+        var candidate = identity == "candidate";
+        if (!candidate && (!identity.StartsWith("panel-", StringComparison.Ordinal)
+            || !int.TryParse(identity.AsSpan(6), out var id) || id <= 0 || identity != "panel-" + id)) return null;
+        var text = Json(new { eventType = "participant_observed", identity, participantSessionId = sid,
+            role = candidate ? "Candidate" : "Panel user", occurredAtUtc = observedAtUtc });
+        return ("seen:" + sid, candidate ? "candidate" : "panel:" + identity[6..], text);
     }
 }

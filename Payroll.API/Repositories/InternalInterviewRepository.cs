@@ -63,6 +63,21 @@ public sealed partial class InternalInterviewRepository(IConfiguration configura
         await using var db = Db(); await db.OpenAsync();
         var context = await ContextAsync(db, id);
         await AuthorizeAsync(db, context, user, manage);
+        // The authorized panel view can also show the scheduler who opened a room.
+        // Never expose this directory through the public candidate session view.
+        var names = await db.QueryAsync<(int UserId, string DisplayName)>("""
+            SELECT u.Id, u.DisplayName FROM authusers u
+            JOIN (
+                SELECT PanelUserId UserId FROM recruitment_interview_panel_members WHERE InterviewId=@Id
+                UNION
+                SELECT CAST(SUBSTRING(e.Actor,7) AS UNSIGNED) FROM recruitment_internal_interview_events e
+                JOIN recruitment_internal_interview_sessions s ON s.InterviewId=e.InterviewId
+                WHERE e.InterviewId=@Id AND e.Actor REGEXP '^panel:[0-9]+$'
+                  AND s.MediaState<>'Purged' AND s.RetainUntilUtc>@Now
+            ) people ON people.UserId=u.Id
+            WHERE TRIM(COALESCE(u.DisplayName,''))<>''
+            """, new { Id = id, Now });
+        context.PanelNames = names.ToDictionary(x => x.UserId, x => x.DisplayName);
         return context;
     }
 

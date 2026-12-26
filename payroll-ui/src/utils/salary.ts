@@ -1,4 +1,4 @@
-import { supportsProRata } from './salaryTemplateInput'
+import { isBirthdayAllowance, supportsProRata } from './salaryTemplateInput'
 import { employeeSkillValues, usesWageRate } from './employeeSkillFormula'
 import type { Component, Structure } from '../types/payroll'
 import { evaluatePayrollFormula, roundPayroll } from './payrollFormula'
@@ -101,6 +101,11 @@ function salaryAtGross(ctc: number, components: Component[], salaryStructure: St
   const presentDays = Math.max(0, Number(context.presentDays ?? Math.min(payableDays, payrollDays)))
   const componentById = new Map(components.map(component => [String(component.id), component]))
   const structureLines = salaryStructure?.lines ?? []
+  for (const line of structureLines) {
+    const component = componentById.get(String(line.componentId))
+    if (component?.category === 'Benefit' && isBirthdayAllowance(component, line))
+      componentById.set(String(line.componentId), { ...component, category: 'Earning' })
+  }
   const candidates = structureLines.map((line, index) => ({ line, index, component: componentById.get(String(line.componentId)) })).filter((item): item is { line: Structure['lines'][number]; index: number; component: Component } => !!item.component?.active).sort((a, b) => (Number(a.component.priority) || 999) - (Number(b.component.priority) || 999) || a.index - b.index)
   const ordered: typeof candidates = []
   const visited = new Set<string>(), visiting = new Set<string>(), orderErrors = new Map<string, string>()

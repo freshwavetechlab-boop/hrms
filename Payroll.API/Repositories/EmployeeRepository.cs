@@ -96,9 +96,13 @@ WHERE u.IsActive=TRUE
   AND (@ClientId IS NULL OR u.ClientId=@ClientId)
 ORDER BY u.DisplayName,u.Email", new { ClientId = clientId });
     }
-    public async Task<EmployeeSaveResult> SaveAsync(Employee employee, string changedBy = "System", string? infotypeCode = null, string? changeReason = null, bool pfCappingOnly = false, bool deductionOnly = false, bool proRataOnly = false)
+    public async Task<EmployeeSaveResult> SaveAsync(Employee employee, string changedBy = "System", string? infotypeCode = null, string? changeReason = null, bool pfCappingOnly = false, bool deductionOnly = false, bool proRataOnly = false, bool? birthdayAllowanceIncluded = null)
     {
         var proRata = employee.ProRataChanges;
+        if (birthdayAllowanceIncluded.HasValue && (employee.Id <= 0 || infotypeCode != "0008"
+            || pfCappingOnly || deductionOnly || proRataOnly || employee.PfApplicabilityChange is not null
+            || employee.PfCappingChange is not null || proRata is { Count: > 0 } || employee.StatutoryDeductionChanges is { Count: > 0 }))
+            throw new InvalidOperationException("Change birthday allowance separately on the employee's salary profile.");
         if (proRataOnly && (employee.Id <= 0 || infotypeCode != "0008" || proRata is not { Count: 1 }
             || employee.PfCappingChange is not null || employee.PfApplicabilityChange is not null || employee.StatutoryDeductionChanges is { Count: > 0 })
             || proRata is { Count: > 0 } && (pfCappingOnly || deductionOnly))
@@ -137,14 +141,14 @@ ORDER BY u.DisplayName,u.Email", new { ClientId = clientId });
                 "SELECT COUNT(*) FROM salarycomponents WHERE Id IN @ids AND Active=1 AND Category='Earning'", new { ids }, tx);
             if (count != ids.Length) throw new InvalidOperationException("Select active earnings for employee pro rata.");
         }
-        if (basicPayOnly && (proRata is { Count: > 0 } || pfChange?.Applicable is not null || capping is not null || statutoryChanges is { Count: > 0 }))
+        if (basicPayOnly && (birthdayAllowanceIncluded.HasValue || proRata is { Count: > 0 } || pfChange?.Applicable is not null || capping is not null || statutoryChanges is { Count: > 0 }))
         {
             var savedJson = await db.QuerySingleAsync<string>("SELECT CAST(PersonalJson AS CHAR) FROM employees WHERE Id=@Id AND ClientId=@ClientId", employee, tx);
             var coverage = new Employee { Id = employee.Id, ClientId = employee.ClientId, PersonalJson = savedJson };
-            PayrollDataTableStore.SetEmployeeStatutoryCoverage(coverage, savedJson, pfChange?.Applicable, statutoryChanges, capping, proRata);
+            PayrollDataTableStore.SetEmployeeStatutoryCoverage(coverage, savedJson, pfChange?.Applicable, statutoryChanges, capping, proRata, birthdayAllowanceIncluded);
             await db.ExecuteAsync("UPDATE employees SET PersonalJson=@PersonalJson WHERE Id=@Id AND ClientId=@ClientId", coverage, tx);
             // A drawer toggle must never repost the directory's CTC, salary inputs or other employee data.
-            if (pfCappingOnly || deductionOnly || proRataOnly)
+            if (pfCappingOnly || deductionOnly || proRataOnly || birthdayAllowanceIncluded.HasValue)
             {
                 var result = await ReadSavedEmployeeCodeAsync(db, tx, employee.Id, employee.ClientId);
                 await tx.CommitAsync();

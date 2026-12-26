@@ -62,6 +62,46 @@ public sealed class InternalInterviewPolicyTests
     public void Global_scheduler_can_access_without_becoming_a_candidate_or_skipping_scope_for_client_users() =>
         Assert.True(InternalInterviewPolicy.CanAccess(User(9, null, "recruitment.interview.schedule"), Context()));
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Connection_report_requires_a_consented_live_room_and_cannot_claim_identity_or_time(bool candidate)
+    {
+        var session = Session("Live");
+        var access = new InterviewAccess(Context(), session, candidate ? null : User(4, 20, "recruitment.interview.panel"));
+        var report = new InterviewEventInput(Guid.NewGuid().ToString(), "media-connected", "");
+        void Validate(InterviewEventInput input) => InternalInterviewPolicy.ValidateClientEvent(access, input, Now);
+        Assert.Throws<InternalInterviewException>(() => Validate(report));
+        session.MediaState = "Ready";
+        Validate(report);
+        Assert.Throws<InternalInterviewException>(() => Validate(report with { Text = "panel-1" }));
+        Assert.Throws<InternalInterviewException>(() => Validate(report with { OffsetMs = 5 }));
+        Assert.Throws<InternalInterviewException>(() => Validate(report with { Kind = "media-presence" }));
+        session.ConsentAtUtc = null;
+        Assert.Throws<InternalInterviewException>(() => Validate(report));
+    }
+
+    [Theory]
+    [InlineData("candidate", "ACTIVE", "candidate")]
+    [InlineData("panel-4", "2", "panel:4")]
+    [InlineData("panel-4", "JOINING", null)]
+    [InlineData("panel-4", "JOINED", null)]
+    [InlineData("panel-4", "DISCONNECTED", null)]
+    [InlineData("recorder", "ACTIVE", null)]
+    [InlineData("panel-04", "ACTIVE", null)]
+    public void Roster_saves_only_active_seats_once_per_connection(string identity, string state, string? actor)
+    {
+        var row = JsonSerializer.SerializeToElement(new { identity, state, sid = "PA_first", metadata = "private" });
+        var seen = Payroll.API.Repositories.InternalInterviewRepository.ActiveParticipant(row, Now);
+        Assert.Equal(actor, seen?.Actor);
+        if (actor is null) return;
+        Assert.Equal(seen!.Value.Key, Payroll.API.Repositories.InternalInterviewRepository.ActiveParticipant(row, Now.AddSeconds(15))!.Value.Key);
+        var rejoin = JsonSerializer.SerializeToElement(new { identity, state, sid = "PA_second" });
+        Assert.NotEqual(seen.Value.Key, Payroll.API.Repositories.InternalInterviewRepository.ActiveParticipant(rejoin, Now)!.Value.Key);
+        Assert.Contains("participant_observed", seen.Value.Text);
+        Assert.DoesNotContain("private", seen.Value.Text);
+    }
+
     [Fact]
     public void Start_requires_consent_and_a_waiting_candidate()
     {

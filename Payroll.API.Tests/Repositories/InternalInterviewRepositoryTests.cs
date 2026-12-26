@@ -50,6 +50,8 @@ public sealed class InternalInterviewRepositoryTests
                 CREATE TABLE recruitment_candidate_applications (Id BIGINT PRIMARY KEY,CandidateId BIGINT,ClientId INT,PositionId BIGINT);
                 CREATE TABLE recruitment_interviews (Id BIGINT PRIMARY KEY,ApplicationId BIGINT,RoundCode VARCHAR(50),Status VARCHAR(25),Result VARCHAR(25),TimeZoneId VARCHAR(50),ScheduledStart DATETIME,ScheduledEnd DATETIME,Mode VARCHAR(30) DEFAULT 'Virtual',LocationOrLink VARCHAR(500) DEFAULT 'Internal HRMS interview');
                 CREATE TABLE recruitment_interview_panel_members (InterviewId BIGINT,PanelUserId INT);
+                CREATE TABLE authusers (Id INT PRIMARY KEY,DisplayName VARCHAR(190));
+                INSERT INTO authusers VALUES (3,'Test scheduler'),(4,'Test panel'),(5,'Not assigned');
                 CREATE TABLE worklocations (Id INT PRIMARY KEY,ClientId INT,Name VARCHAR(150),City VARCHAR(100),State VARCHAR(100),IsActive BOOLEAN);
                 INSERT INTO recruitment_candidates VALUES (1,'Synthetic','Candidate');
                 INSERT INTO recruitment_open_positions VALUES (10,20,'Test Engineer','Test Campus'),(11,21,'Other Client Engineer','Other Campus');
@@ -264,6 +266,14 @@ public sealed class InternalInterviewRepositoryTests
             await repository.ReconcileParticipantsAsync(12, participantTransport, id => Task.FromResult(users.GetValueOrDefault(id)), default);
             Assert.Contains("panel-4", participantFactory.Removed); Assert.DoesNotContain("candidate", participantFactory.Removed); Assert.DoesNotContain("recorder", participantFactory.Removed);
             panel.IsActive = true;
+            var names = (await repository.GetContextAsync(12, scheduler)).PanelNames;
+            Assert.Equal("Test scheduler", names[3]);
+            Assert.Equal("Test panel", names[4]);
+            Assert.DoesNotContain(5, names.Keys);
+            var observed = (await repository.EventsAsync(await repository.AccessAsync(12, panel)))
+                .Where(e => e.Kind == "media-presence" && e.Source == "livekit-roster").Select(e => e.Actor).Order().ToArray();
+            Assert.Equal(new[] { "candidate", "panel:3", "panel:4" }, observed);
+            Assert.DoesNotContain(await repository.EventsAsync(await repository.AccessAsync(12, null, membershipLink)), e => e.Kind == "media-presence");
 
             // Waiting/failed live turns must not occupy the first queue page and starve completed reviews.
             await db.ExecuteAsync("INSERT INTO recruitment_interviews (Id,ApplicationId,RoundCode,Status,Result,TimeZoneId,ScheduledStart,ScheduledEnd) SELECT 14,ApplicationId,RoundCode,'Scheduled','Pending',TimeZoneId,ScheduledStart,ScheduledEnd FROM recruitment_interviews WHERE Id=7; INSERT INTO recruitment_interview_panel_members VALUES (14,4)");
@@ -558,7 +568,7 @@ public sealed class InternalInterviewRepositoryTests
             object response;
             if (request.RequestUri!.AbsolutePath.EndsWith("/ListParticipants"))
                 response = new { participants = new[] { "candidate", "panel-3", "panel-4", "panel-5", "panel-6", "panel-7", "panel-8", "recorder", "unknown" }
-                    .Where(i => !Removed.Contains(i)).Select(identity => new { identity, kind = identity == "recorder" ? "EGRESS" : "STANDARD" }) };
+                    .Where(i => !Removed.Contains(i)).Select(identity => new { identity, sid = "PA_" + identity, state = "ACTIVE", kind = identity == "recorder" ? "EGRESS" : "STANDARD" }) };
             else
             {
                 Assert.EndsWith("/RemoveParticipant", request.RequestUri.AbsolutePath);

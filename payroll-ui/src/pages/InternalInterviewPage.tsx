@@ -12,6 +12,7 @@ import { defaultInterviewDevices } from '../services/interviewDeviceCheck'
 import InterviewVoiceControls from '../components/InterviewVoiceControls'
 import InterviewEvidenceReview from '../components/InterviewEvidenceReview'
 import InterviewParticipantHistory from '../components/InterviewParticipantHistory'
+import InterviewActivity from '../components/InterviewActivity'
 import { getInternalInterviewCapabilities, getInternalInterviewContext, InterviewSessionClient, InterviewSessionError, issueInterviewLink } from '../services/internalInterviewService'
 import type { InternalInterviewContext, InternalInterviewEvent, InternalInterviewView, InterviewMediaGrant } from '../types/internalInterviews'
 import './InternalInterviewPage.css'
@@ -106,9 +107,17 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
     }
     finally { setLoaded(true); polling.current = false }
   }, [client, candidate])
+  // Refresh names after the call as a scheduler outside the assigned panel may have opened it.
+  useEffect(() => {
+    if (candidate) return
+    let active = true
+    void getInternalInterviewContext(id).then(result => {
+      if (active && result.ok) setContext(result.data)
+    })
+    return () => { active = false }
+  }, [id, candidate, finished])
   useEffect(() => {
     if (!candidate) {
-      void getInternalInterviewContext(id).then(result => { if (result.ok) setContext(result.data) })
       void getInternalInterviewCapabilities().then(result => { setCanConfigure(result.canManage); if (result.enabled) setDraining(result.acceptingNewSessions === false) })
     }
     const first = window.setTimeout(() => void refresh(), 0)
@@ -151,10 +160,17 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
     finally { actionPending.current = false; setBusy(false) }
   }
   const browserEvent = useCallback((kind: string) => {
+    if (kind === 'media-connected' && roomReady(activeView.current)) {
+      // Immediate reports can cover very short calls. They are never verified presence.
+      void client.event(kind).catch(() => {
+        if (roomReady(activeView.current)) setEvidenceWarning('Browser connection report could not be saved. Video and audio are unaffected.')
+      })
+      return
+    }
     if (!candidate || !activeView.current?.consentAtUtc || ['Completed', 'Cancelled', 'No Show'].includes(activeView.current.status)) return
     const started = activeView.current.startedAtUtc
     eventBuffer.current?.enqueue(kind, started ? Math.max(0, Math.min(86400000, Date.now() - utc(started).getTime())) : undefined)
-  }, [candidate])
+  }, [candidate, client])
   useEffect(() => {
     if (!candidate) return
     const bindings: Array<[EventTarget, string, EventListener]> = [
@@ -228,15 +244,12 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
   const timeline = view && <>
       {candidate && view.speechEnabled === true && view.status === 'Live' && view.transcriptionConsent && !answered && <InterviewVoiceControls client={client} question={lastQuestion || events.find(event => event.kind === 'introduction')} answerSeconds={view.configuration.answerSeconds} publishVoice={voicePublisher} microphoneId={devices.microphoneId} speakerId={devices.speakerId} onDraft={setText} onError={setError} />}
       {!candidate && view.status === 'Live' && events.some(event => event.kind === 'ai-error') && <Button disabled={busy} onClick={() => void act(() => client.retryAi())}>Retry AI assistance</Button>}
-      <div className="internal-interview-columns">
-        <Card title="Question / answer timeline">{events.filter(event => ['introduction', 'question', 'answer', 'transcript', 'answer-timeout', 'questions-finished'].includes(event.kind)).map(event => <section key={event.id} id={`interview-event-${event.id}`} className="interview-timeline-item"><small>{utc(event.createdAtUtc).toLocaleTimeString()} · {event.actor} · {event.source}</small><p>{event.text}</p></section>)}
-          {!finished && view.status === 'Live' && <>
-            {candidate && !view.transcriptionConsent && <Alert type="info" message="Answer directly in the video call. Written/voice-transcribed answers are disabled because transcription consent was not requested." />}
-            {candidate && answered && <Tag color="green">Answer saved. Waiting for the next question.</Tag>}
-            <Input.TextArea disabled={candidate && (!view.transcriptionConsent || answered)} rows={3} maxLength={8000} value={text} onChange={e => setText(e.target.value)} placeholder={candidate ? 'Type your answer or use the configured voice interview.' : 'Ask an instant question or save a private panel note.'} /><Space wrap><Button aria-label={candidate ? 'Submit answer' : 'Ask question'} aria-busy={busy} disabled={busy || !text.trim() || (candidate && (!lastQuestion || answered || !view.transcriptionConsent)) || (!candidate && view.control !== 'Human')} loading={busy} onClick={() => void act(async () => { await client.event(candidate ? 'answer' : 'question', text, candidate ? lastQuestion?.id : undefined); setText('') })}>{candidate ? 'Submit answer' : 'Ask question'}</Button>{!candidate && <Button disabled={busy || !text.trim()} onClick={() => void act(async () => { await client.event('note', text); setText('') })}>Save panel note</Button>}</Space></>}
-        </Card>
-        {!candidate && <Card title="Panel notes & review-only session events"><Alert type="info" message="Browser events are self-reported observations, not cheating scores or hiring recommendations." />{events.filter(event => !['question', 'answer', 'transcript', 'ai-review', 'ai-summary'].includes(event.kind) && (event.kind !== 'ai-error' || !finished)).map(event => <section key={event.id} className="interview-timeline-item"><small>{utc(event.createdAtUtc).toLocaleTimeString()} · {event.kind} · {event.source}</small>{event.text && <p>{event.text}</p>}</section>)}</Card>}
-      </div>
+      <InterviewActivity events={events} context={context} candidate={candidate} finished={finished}>
+        {!finished && view.status === 'Live' && <>
+          {candidate && !view.transcriptionConsent && <Alert type="info" message="Answer directly in the video call. Written/voice-transcribed answers are disabled because transcription consent was not requested." />}
+          {candidate && answered && <Tag color="green">Answer saved. Waiting for the next question.</Tag>}
+          <Input.TextArea disabled={candidate && (!view.transcriptionConsent || answered)} rows={3} maxLength={8000} value={text} onChange={e => setText(e.target.value)} placeholder={candidate ? 'Type your answer or use the configured voice interview.' : 'Ask an instant question or save a private panel note.'} /><Space wrap><Button aria-label={candidate ? 'Submit answer' : 'Ask question'} aria-busy={busy} disabled={busy || !text.trim() || (candidate && (!lastQuestion || answered || !view.transcriptionConsent)) || (!candidate && view.control !== 'Human')} loading={busy} onClick={() => void act(async () => { await client.event(candidate ? 'answer' : 'question', text, candidate ? lastQuestion?.id : undefined); setText('') })}>{candidate ? 'Submit answer' : 'Ask question'}</Button>{!candidate && <Button disabled={busy || !text.trim()} onClick={() => void act(async () => { await client.event('note', text); setText('') })}>Save panel note</Button>}</Space></>}
+      </InterviewActivity>
   </>
   const tools = view && <>
       <Space wrap className="interview-session-actions">
@@ -252,7 +265,7 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
       {!candidate && context && view.canManage && setupMode && <InternalInterviewSetup key={setupMode} context={context} bankOnly={setupMode === 'bank' || view.status !== 'Scheduled' || !!view.consentAtUtc} initial={{ ...view.configuration, questionIds: (view.questions || []).map(q => q.id) }} onSaved={() => { setSetupMode(null); setLink(''); void refresh() }} />}
       {link && !finished && <Card title="Candidate-only interview link"><Input.TextArea readOnly value={link} autoSize /><Button onClick={() => void navigator.clipboard.writeText(link).catch(() => setError('Clipboard unavailable; copy the link from the field.'))}>Copy candidate link</Button><small>Send this only to the candidate. Panel members use their normal HRMS login.</small></Card>}
       {live && timeline}
-      {!candidate && live && <InterviewParticipantHistory events={events} />}
+      {!candidate && live && <InterviewParticipantHistory events={events} context={context} candidateName={view.candidateName} />}
   </>
   const openTools = () => { setShowTools(true); setSeenQuestion(lastQuestion?.id || 0) }
   const inRoom = !!grant && live
@@ -327,7 +340,7 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
         label={'Room ' + id + ' · ' + label} details={detail} tools={tools} recording={view.configuration.recordingEnabled}
         onTools={() => setSeenQuestion(lastQuestion?.id || 0)} questionPending={candidate && (lastQuestion?.id || 0) > seenQuestion} />}
       {finished && <InterviewSummary view={view} candidate={candidate} roomId={id} date={schedule} timeline={timeline}
-        history={!candidate && <InterviewParticipantHistory events={events} />}
+        history={!candidate && <InterviewParticipantHistory events={events} context={context} candidateName={view.candidateName} />}
         review={!candidate && <InterviewEvidenceReview client={client} events={events} canAnalyze={view.status === 'Completed' && view.transcriptionConsent} onError={setError} />} />}
     </>}
   </main>

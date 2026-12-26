@@ -1,18 +1,36 @@
-import { Card, Tag } from 'antd'
-import type { InternalInterviewEvent } from '../types/internalInterviews'
-import { interviewParticipantHistory } from '../services/interviewParticipantHistory'
+import { useMemo } from 'react'
+import { CheckCircleFilled, InfoCircleOutlined } from '@ant-design/icons'
+import type { InternalInterviewContext, InternalInterviewEvent } from '../types/internalInterviews'
+import { interviewParticipantHistory, interviewPeople, personName, presenceLabels } from '../services/interviewParticipantHistory'
 
-const utc = (value: string) => new Date(/Z$|[+-]\d\d:\d\d$/.test(value) ? value : value + 'Z').toLocaleString()
-const actions: Record<string, string> = { participant_joined: 'Joined', participant_left: 'Left', participant_connection_aborted: 'Connection aborted', room_started: 'Room started', room_finished: 'Room ended' }
+const date = (value: string) => new Date(/Z$|[+-]\d\d:\d\d$/.test(value) ? value : value + 'Z')
 
-export default function InterviewParticipantHistory({ events }: { events: InternalInterviewEvent[] }) {
-  const rows = interviewParticipantHistory(events)
-  return <Card title="Participant connection history" style={{ marginTop: 16 }}>
-    <p>Verified media-server events, ordered by event time. Delayed delivery and missing callbacks are possible; panel assignment alone is not proof of attendance. This history never scores or rejects a candidate.</p>
-    {!rows.length ? <p>No verified connection history received. Configure the private media-server callback before relying on this history.</p>
-      : <div className="interview-presence-table"><table><thead><tr><th>Participant</th><th>Connection event</th><th>Media event time</th><th>Received by HRMS</th></tr></thead>
-        <tbody>{rows.map(row => <tr key={row.id}><td>{row.role}{row.identity && <small>{row.identity} · {row.participantSessionId}</small>}</td>
-          <td><Tag color={row.eventType === 'participant_joined' ? 'green' : undefined}>{actions[row.eventType]}</Tag></td>
-          <td>{utc(row.occurredAtUtc)}</td><td>{utc(row.receivedAtUtc)}</td></tr>)}</tbody></table></div>}
-  </Card>
+type Props = { events: InternalInterviewEvent[]; candidateName: string; context: InternalInterviewContext | null }
+
+export default function InterviewParticipantHistory({ events, candidateName, context }: Props) {
+  const rows = useMemo(() => interviewParticipantHistory(events), [events])
+  const people = useMemo(() => interviewPeople(events, rows, candidateName, context), [events, rows, candidateName, context])
+  const count = people.filter(person => person.verified).length
+  return <section className="iv-log iv-attendees">
+    <header><h3>Participants</h3><span>{count ? count + ' confirmed by LiveKit' : 'No confirmed connections'}</span></header>
+    <div className="iv-scroll" role="region" aria-label="Interview participants" tabIndex={0}>
+      {people.map(person => <div key={person.identity} className="iv-person">
+        <span className="iv-initial" aria-hidden="true">{person.name.slice(0, 1).toUpperCase()}</span>
+        <div><b>{person.name}</b><small>{person.role}</small></div>
+        <div className={person.verified ? 'iv-confirmed' : ''}>
+          <strong>{person.verified && <CheckCircleFilled aria-label="Confirmed by LiveKit" />} {person.signal}</strong>
+          {person.time && <small title={date(person.time).toLocaleString()}>{date(person.time).toLocaleTimeString()}</small>}
+        </div>
+      </div>)}
+      {!!rows.length && <details className="iv-connection-log">
+        <summary>LiveKit connection history ({rows.length})</summary>
+        {rows.map(row => <div key={row.id} className="iv-log-entry">
+          <b>{['Panel user', 'Candidate'].includes(row.role) ? personName(row.identity, candidateName, context) : row.role} · {presenceLabels[row.eventType]}</b>
+          <small>{date(row.occurredAtUtc).toLocaleString()} · Received {date(row.receivedAtUtc).toLocaleString()}</small>
+        </div>)}
+      </details>}
+    </div>
+    {count !== people.length && <p className="iv-hint"><InfoCircleOutlined /> Only LiveKit can confirm a call connection. Lobby, panel and browser activity are shown separately.</p>}
+    {rows.some(row => row.eventType === 'participant_observed') && <p className="iv-hint">“Seen in call” shows when LiveKit first confirmed the connection. The exact join time is unavailable.</p>}
+  </section>
 }

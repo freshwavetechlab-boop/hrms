@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Alert, Button, Drawer, Empty, Input, Skeleton, Switch } from 'antd'
 import { CalendarOutlined, CheckCircleFilled, CheckOutlined, ClockCircleOutlined, CloseOutlined, EditOutlined, HistoryOutlined, PlusOutlined, WalletOutlined } from '@ant-design/icons'
-import { getEmployeeInfotypesResult, saveEmployeeDeduction, saveEmployeePfCapping, saveEmployeeProRata, saveSalaryProfileTds } from '../services/settingsService'
+import { getEmployeeInfotypesResult, saveBirthdayAllowance, saveEmployeeDeduction, saveEmployeePfCapping, saveEmployeeProRata, saveSalaryProfileTds } from '../services/settingsService'
 import { simulateBasicPay, type SimulationResult } from '../services/payrollCalculationService'
 import { notifyEmployeeMasterSaved } from '../services/employeeMasterChanges'
 import { canChangeEmployeePf, EmployeePfCapping, isPfDeduction, readEmployeeDeductions, readEmployeePfApplicability } from './EmployeePfApplicability'
@@ -13,7 +13,7 @@ import { employeeSalaryUnitAmount, resolveEmployeeCtc } from '../utils/employeeC
 import { calendarDaysForSimulation } from '../utils/employeePresentSimulation'
 import { employeeSalaryInputFields } from '../utils/employeeSalaryImport'
 import { currentSalaryTemplateId } from '../utils/employeeSalaryTemplate'
-import { templatePfCapping, supportsProRata } from '../utils/salaryTemplateInput'
+import { isBirthdayAllowance, templatePfCapping, supportsProRata } from '../utils/salaryTemplateInput'
 import { scopeSalaryTemplates } from '../utils/salaryTemplateContext'
 import './SalaryProfileDrawer.css'
 import { WorkspaceIcon } from '../theme/WorkspaceTheme'
@@ -90,8 +90,9 @@ function ProfileCard(props: CardProps & { onTdsSaved: () => void }) {
   // Keep a confirmed change visible until the employee roster refresh arrives.
   const choices = confirmed?.employee === employee ? confirmed.choices : undefined
   const selections = readEmployeeDeductions(employee.personalJson)
+  const birthdayIncluded = safeJsonObject<{ birthdayAllowanceIncluded?: boolean }>(employee.personalJson, {}).birthdayAllowanceIncluded !== false
   const included = (key: string) => (saving?.key === key ? saving.enabled : choices?.[key])
-    ?? (key === 'PF' ? readEmployeePfApplicability(employee.personalJson).saved : selections[key] ?? true)
+    ?? (key === 'birthday' ? birthdayIncluded : key === 'PF' ? readEmployeePfApplicability(employee.personalJson).saved : selections[key] ?? true)
   const [saveError, setSaveError] = useState('')
   const [edit, setEdit] = useState<{ key: string; text: string; expected: number | null; error?: string }>()
   const saveTds = async () => {
@@ -120,7 +121,7 @@ function ProfileCard(props: CardProps & { onTdsSaved: () => void }) {
     } catch { setEdit({ ...edit, error: failure }) }
     finally { setSaving(undefined) }
   }
-  const [preview, setPreview] = useState<{ profile: typeof profile; payPeriod: string; result?: SimulationResult; error?: string }>()
+  const [preview, setPreview] = useState<{ profile: typeof profile; payPeriod: string; choices?: Record<string, boolean>; result?: SimulationResult; error?: string }>()
   const showPreview = canPreview && template?.active && Number.isFinite(annual) && row.actionType !== 'Closed Excel Salary'
   useEffect(() => {
     if (!expanded || !showPreview || !template) return
@@ -133,12 +134,12 @@ function ProfileCard(props: CardProps & { onTdsSaved: () => void }) {
     }, controller.signal).then(response => {
       if (controller.signal.aborted) return
       const result = response.data
-      if (response.ok && result?.complete) setPreview({ profile, payPeriod, result })
-      else setPreview({ profile, payPeriod, error: response.error || result?.issues.find(issue => issue.severity === 'Error')?.message || 'Preview unavailable.' })
-    }).catch(() => { if (!controller.signal.aborted) setPreview({ profile, payPeriod, error: 'Preview unavailable.' }) })
+      if (response.ok && result?.complete) setPreview({ profile, payPeriod, choices, result })
+      else setPreview({ profile, payPeriod, choices, error: response.error || result?.issues.find(issue => issue.severity === 'Error')?.message || 'Preview unavailable.' })
+    }).catch(() => { if (!controller.signal.aborted) setPreview({ profile, payPeriod, choices, error: 'Preview unavailable.' }) })
     return () => controller.abort()
-  }, [expanded, showPreview, profile, template, employee, components, annual, payPeriod, inputs, changes])
-  const current = preview?.profile === profile && preview.payPeriod === payPeriod ? preview : undefined
+  }, [expanded, showPreview, profile, template, employee, components, annual, payPeriod, inputs, changes, choices])
+  const current = preview?.profile === profile && preview.payPeriod === payPeriod && preview.choices === choices ? preview : undefined
   const lines = new Map(current?.result?.lines.map(line => [line.componentId || line.code, line]))
   const displayed = items.map(item => ({ ...item, line: lines.get(item.key) }))
   // Dated templates and statutory outputs may include rows outside the current designer.
@@ -151,10 +152,11 @@ function ProfileCard(props: CardProps & { onTdsSaved: () => void }) {
     if (!canManage || saving || !active || (key === 'PF' && !optionalPf)) return
     setSaving({ key, enabled })
     setSaveError('')
-    const failure = change ? 'Employee pro rata could not be saved.' : key === 'cap' ? 'PF capping could not be saved.' : 'Deduction could not be saved.'
+    const failure = change ? 'Employee pro rata could not be saved.' : key === 'cap' ? 'PF capping could not be saved.' : key === 'birthday' ? 'Birthday allowance could not be saved.' : 'Deduction could not be saved.'
     try {
       const response = change ? await saveEmployeeProRata(employee.id, employee.clientId, change) : key === 'cap'
         ? await saveEmployeePfCapping(employee.id, employee.clientId, enabled)
+        : key === 'birthday' ? await saveBirthdayAllowance(employee.id, employee.clientId, enabled === true)
         : await saveEmployeeDeduction(employee.id, employee.clientId, key, enabled === true)
       if (!response.ok || response.data?.id !== employee.id) { setSaveError(response.error || failure); return }
       if (change) setSavedRates({ employee, changes: withProRataChange(changes, change) })
@@ -162,7 +164,7 @@ function ProfileCard(props: CardProps & { onTdsSaved: () => void }) {
         setConfirmed({ employee, choices: { ...choices, [key]: enabled } })
       }
       // Invalidate the roster, attendance preview and open employee simulations.
-      notifyEmployeeMasterSaved(employee.clientId, { pfApplicabilityChanged: !change, earningProrationChanged: !!change, payrollEligibilityChanged: !!change })
+      notifyEmployeeMasterSaved(employee.clientId, { pfApplicabilityChanged: !change && key !== 'birthday', earningProrationChanged: !!change, birthdayAllowanceChanged: key === 'birthday', payrollEligibilityChanged: !!change || key === 'birthday' })
     } catch { setSaveError(failure) }
     finally { setSaving(undefined) }
   }
@@ -194,13 +196,15 @@ function ProfileCard(props: CardProps & { onTdsSaved: () => void }) {
         <div className="salary-profile-caption">{current?.result ? `Monthly preview · ${payPeriod}` : showPreview && !current ? 'Calculating…' : 'Saved amounts'}</div>
         {current?.error && <div className="salary-profile-notice">{current.error}</div>}
         {displayed.map(({ key, component, amount, line }) => {
-          const category = line?.category || component?.category
-          const deduction = active && category === 'Deduction'
+          const birthday = isBirthdayAllowance(component, byComponent.get(key))
+          const category = birthday ? 'Earning' : line?.category || component?.category
+          const selection = active && birthday && byComponent.has(key) && row.actionType !== 'Closed Excel Salary'
+            ? 'birthday' : active && category === 'Deduction'
             ? component && isPfDeduction(component) ? 'PF' : line?.componentId || (component ? key : line?.code === 'PT' ? 'PT' : undefined)
             : undefined
-          const checked = !deduction || included(deduction)
-          const pfLocked = deduction === 'PF' && !optionalPf
-          const restoring = deduction && showPreview && (saving?.key === deduction ? saving.enabled : choices?.[deduction])
+          const checked = !selection || included(selection)
+          const pfLocked = selection === 'PF' && !optionalPf
+          const restoring = selection && showPreview && (saving?.key === selection ? saving.enabled : choices?.[selection] && !current)
           const value = !checked ? 0 : restoring ? undefined : line?.dailyRate ?? line?.monthly ?? amount
           const tds = canManage && profile.editableTds.has(key)
           const editing = tds && edit?.key === key
@@ -211,11 +215,11 @@ function ProfileCard(props: CardProps & { onTdsSaved: () => void }) {
                 override={rates[key]} disabled={!canManage || !!saving} loading={saving?.key === 'rate:' + key}
                 onChange={change => void saveSelection('rate:' + key, change.enabled, change)} />}
             </div>
-            {deduction && <span className="salary-profile-inclusion">Include
+            {selection && <span className="salary-profile-inclusion">Include
               <Switch size="small" className="salary-profile-include" aria-label={`Include ${component?.name || line?.name || key}`}
-              title={pfLocked ? 'PF can be changed only when the monthly PF wage exceeds the ceiling.' : checked ? 'Exclude deduction' : 'Include deduction'}
-              checkedChildren="ON" unCheckedChildren="OFF" checked={checked} loading={saving?.key === deduction}
-              disabled={!canManage || !!saving || pfLocked || editing} onChange={next => void saveSelection(deduction, next)} />
+              title={pfLocked ? 'PF can be changed only when the monthly PF wage exceeds the ceiling.' : birthday ? 'Include birthday allowance in the birthday month' : checked ? 'Exclude deduction' : 'Include deduction'}
+              checkedChildren="ON" unCheckedChildren="OFF" checked={checked} loading={saving?.key === selection}
+              disabled={!canManage || !!saving || pfLocked || editing} onChange={next => void saveSelection(selection, next)} />
             </span>}
             <b>{value != null ? currency.format(value) : '—'}{(line?.dailyRate != null || component?.calculationType === 'Daily Rate') && ' / day'}
               {tds && !editing && <Button type="text" size="small" icon={<EditOutlined />} aria-label="Edit monthly TDS"

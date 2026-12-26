@@ -62,7 +62,10 @@ export default function InterviewMediaRoom({ grant, devices, onDevicesChange, on
         return async () => { if (publication.track) await room.localParticipant.unpublishTrack(publication.track) }
       } : undefined)
       if (state === 'reconnecting' || state === 'disconnected') callbacks.current.onEvent('connection-lost')
-      if (state === 'connected') { if (joined) callbacks.current.onEvent('reconnected'); joined = true }
+      if (state === 'connected') {
+        callbacks.current.onEvent(joined ? 'reconnected' : 'media-connected')
+        joined = true
+      }
     }
     room.on(RoomEvent.ConnectionStateChanged, changed)
     room.on(RoomEvent.Disconnected, reason => {

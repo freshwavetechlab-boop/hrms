@@ -1393,7 +1393,7 @@ WHERE Id=@Id AND ClientId=@ClientId AND TravelAdvanceId IS NULL AND Status != 'A
                             && ReviewedPeriodProfessionalTax.CanReviewSourceZero(component.Category, component.StatutoryType)) != 1)
                         throw new InvalidOperationException("A reviewed source-zero PF/ESIC component is missing, duplicated or changed in the effective template.");
             employee.PfPolicyPeriod = BindRuntimePfMappings(setup.Components, structure, employee.PfPolicyPeriod, employee.PersonalJson);
-            var birthday = BirthdayEligibility(employee.PayrollDateOfBirth, payPeriod);
+            var birthday = BirthdayEligibility(employee.PayrollDateOfBirth, payPeriod, employee.PersonalJson);
             var overrides = new Dictionary<string, decimal>();
             // Legacy employee salary maps contain calculated values as well as overrides. Compare sequential full-month values, not earned-period values.
             if (ReportedPeriodCalculationContext.IsReported(employee.NamedInputs))
@@ -1605,6 +1605,16 @@ WHERE Id=@Id AND ClientId=@ClientId AND TravelAdvanceId IS NULL AND Status != 'A
                 && ReviewedPeriodProfessionalTax.IsPt(componentById[line.ComponentId].Code, componentById[line.ComponentId].StatutoryType)) > 1
             || structure.Lines.Any(line => componentById[line.ComponentId].Code.Equals("PT_LWF_WC", StringComparison.OrdinalIgnoreCase))))
             throw new InvalidOperationException("Duplicate or mixed PT configuration needs an explicit statutory review.");
+        // Older templates classified the cash birthday allowance as an employer benefit.
+        // Resolve the effective formula locally without mutating the shared component master.
+        foreach (var line in structure.Lines)
+        {
+            var item = componentById[line.ComponentId];
+            if (item.Category == "Benefit" && item.StatutoryType is ("" or "None")
+                && NormalizeCalculationType(FirstText(line.CalculationType, item.CalculationType)) == "Formula"
+                && Regex.IsMatch(ComponentFormula(line, item), @"\bBIRTHDAY_MONTH_ELIGIBLE\b", RegexOptions.IgnoreCase))
+                componentById[item.Id] = item with { Category = "Earning" };
+        }
         var orderedLines = structure.Lines
             .Select((line, index) => new { line, index, component = componentById.GetValueOrDefault(line.ComponentId) })
             .Where(item => item.component is not null && item.component.Active)
@@ -3216,9 +3226,10 @@ LIMIT 1;", new { request.ClientId, GroupIds = groupIds }, transaction) ?? string
             CultureInfo.InvariantCulture, DateTimeStyles.None, out var birth) ? birth : null;
     }
 
-    private static decimal BirthdayEligibility(DateOnly? birth, string payPeriod) =>
+    private static decimal BirthdayEligibility(DateOnly? birth, string payPeriod, string? personalJson) =>
         birth.HasValue && DateOnly.TryParseExact(payPeriod + "-01", "yyyy-MM-dd", CultureInfo.InvariantCulture,
-            DateTimeStyles.None, out var month) && birth.Value.Month == month.Month ? 1m : 0m;
+            DateTimeStyles.None, out var month) && birth.Value.Month == month.Month
+            && !JsonValue(personalJson ?? "", PayrollDataTableStore.BirthdayAllowanceKey).Equals("false", StringComparison.OrdinalIgnoreCase) ? 1m : 0m;
 
     private sealed record EmployeePaymentPayrollRow(int EmployeeId, string BankAccountNo, string IfscCode);
     private sealed class PayRunSourceEmployee : Employee

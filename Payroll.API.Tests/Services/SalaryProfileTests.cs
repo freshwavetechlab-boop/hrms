@@ -86,6 +86,29 @@ public sealed class SalaryProfileTests
         Assert.Equal(expected - 200, result.Net);
     }
 
+    [Theory]
+    [InlineData(true, 40750)]
+    [InlineData(false, 40000)]
+    public void RegularPayrollPaysBirthdayOnceAcrossBothSalaryProfiles(bool included, int expected)
+    {
+        var type = typeof(PayRunRepository).GetNestedType("PayRunSourceEmployee", BindingFlags.NonPublic)!;
+        var source = (Employee)Activator.CreateInstance(type)!;
+        source.ClientId = 42; source.Id = 7; source.EmployeeCode = "TEST"; source.SalaryStructureId = "Main"; source.AnnualCtc = 540000;
+        type.GetProperty("SalaryProfiles")!.SetValue(source, November());
+        type.GetProperty("DateOfBirth")!.SetValue(source, "1990-11-15");
+        source.PersonalJson = included ? "{}" : """{"birthdayAllowanceIncluded":false}""";
+        const string setup = """
+            {"salaryComponents":[
+                {"id":"1","code":"BASIC","category":"Earning","active":true,"calculationType":"Formula","formula":"MONTHLY_CTC","priority":1},
+                {"id":"2","code":"GIFT","category":"Benefit","active":true,"statutoryType":"None","proRata":false,"calculationType":"Formula","formula":"BIRTHDAY_MONTH_ELIGIBLE * 750","priority":2}],
+             "salaryStructures":[{"id":"Main","clientId":"42","active":true,"lines":[{"componentId":"1"},{"componentId":"2"}]}]}
+            """;
+        var row = (PayRunEmployee)typeof(PayRunRepository).GetMethod("BuildEmployee", BindingFlags.Static | BindingFlags.NonPublic)!
+            .Invoke(null, [0,source,setup,"2026-11",30,30m,30m,Array.Empty<PayrollAdjustment>(),0m,0m,-1m,false,"TDS"])!;
+        Assert.Equal(expected, row.GrossPay);
+        Assert.Equal(expected, row.NetPay);
+    }
+
     [Fact]
     public void EmployeeOffStillWeightsTheTwoSalaryProfilesOnce()
     {

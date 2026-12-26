@@ -150,7 +150,7 @@ WHERE e.ClientId=@ClientId AND e.Id IN @Ids AND "+EmployeeEmploymentRules.Eligib
             calculation.Inputs=[new("PAYROLL_DAYS",part.PayrollDays,"Saved location attendance","Days"),
                 new("PRESENT_DAYS",part.PresentDays,"Saved location attendance","Days"),new("PAYABLE_DAYS",part.PayableDays,"Saved location attendance","Days"),
                 new("ANNUAL_CTC",part.AnnualCtc,"Reviewed location salary assignment","Amount")];
-            calculation.Inputs.Add(BirthdayInput(BirthdayEligibility(employee.PayrollDateOfBirth, request.PayPeriod)));
+            calculation.Inputs.Add(BirthdayInput(BirthdayEligibility(employee.PayrollDateOfBirth, request.PayPeriod, employee.PersonalJson)));
             CalculateConfiguredSalary(LocationPartEmployee(employee,part),setup,request.PayPeriod,part.PayrollDays,part.PresentDays,part.PayableDays,calculation.Lines);
             calculation.Gross=calculation.Lines.Where(line=>IsPayableEarningCategory(line.Category)).Sum(line=>line.Earned);
             calculation.Deductions=calculation.Lines.Where(line=>IsDeductionCategory(line.Category)).Sum(line=>line.Earned);
