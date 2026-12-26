@@ -9,6 +9,9 @@ export async function employeeWorkbookReferences(clientId: number, sourceEmploye
   const configurations = [...new Map(results.filter(result => result.ok).flatMap(result =>
     result.data.map(field => [field.id, field] as const))).values()]
   const rows: XlsxSheet['rows'] = [
+    ['Reference Type', 'Id'],
+    ['Client', String(clientId)],
+    [],
     ['Salary templates'],
     ['Salary Template Id', 'Salary Template'],
     ...templates.map(template => [String(template.id), template.name]),

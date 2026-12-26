@@ -26,6 +26,37 @@ public sealed partial class EmployeeBulkSalaryInputDatabaseTests
     public Task Reviewed_workbook_updates_only_selected_inputs_and_effective_pay_period() => WithDatabaseAsync(CheckReviewedWorkbookAsync);
 
     [SyntheticMySqlFact]
+    public Task EmployeeImport_keeps_existing_labels_and_deactivates_only_the_confirmed_employee() => WithDatabaseAsync(async connection =>
+    {
+        await using var db = new MySqlConnection(connection);
+        await db.OpenAsync();
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["ConnectionStrings:Default"] = connection }).Build();
+        var repository = await InitializeRepositoryAsync(db, config);
+        await db.ExecuteAsync("""
+            CREATE TABLE attendance_groups(id INT PRIMARY KEY, client_id INT NOT NULL, is_active BOOLEAN);
+            CREATE TABLE attendance_group_employees(attendance_group_id INT NOT NULL, employee_id INT NOT NULL);
+            UPDATE employees SET Department='Legacy team',Designation='Former title',PortalAccess=TRUE WHERE Id=202;
+            INSERT INTO dropdownmasters(Type,Value,ClientId,IsActive) VALUES ('Designation','Former title',42,FALSE);
+            """);
+        var access = new ImportMasterAccess(11, true, true, true);
+        var file = Workbook(["Employee Code","Employee ID","Department","Designation","Active"],
+            ["TEST-2","202","Legacy team","Former title"," false "]);
+        var preview = await repository.PreflightImportCsvAsync(42, file, "upsert", masterAccess: access, masterApprovals: "");
+        Assert.Null(preview.MasterReview);
+        var row = Assert.Single(preview.Rows);
+        Assert.Empty(row.BlockingReasons);
+        Assert.Equal("active", Assert.Single(row.Changes).Field);
+        var decisions = JsonSerializer.Serialize(new[] { new { row.RowNumber, row.Sheet, action = "update", employeeId = 202,
+            fieldChoices = new { active = "useImported" } } });
+        var result = await repository.ImportCsvAsync(42, file, "upsert", preview.ReviewToken, decisions, masterAccess: access);
+        Assert.Empty(result.Errors);
+        Assert.Equal(1, result.Updated);
+        Assert.True(await db.ExecuteScalarAsync<bool>("SELECT IsActive FROM employees WHERE Id=201"));
+        Assert.True(await db.ExecuteScalarAsync<bool>("SELECT NOT IsActive AND PortalAccess AND AnnualCtc=240000 AND Department='Legacy team' AND Designation='Former title' FROM employees WHERE Id=202"));
+        Assert.Equal(0, await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM dropdownmasters WHERE Value='Legacy team' OR (Value='Former title' AND IsActive)"));
+    });
+
+    [SyntheticMySqlFact]
     public Task Recurring_bulk_upload_and_update_are_visible_in_basic_pay_and_payroll() => WithDatabaseAsync(async connection =>
     {
         await using var db = new MySqlConnection(connection);

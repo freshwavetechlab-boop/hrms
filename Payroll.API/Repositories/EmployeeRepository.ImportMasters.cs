@@ -49,12 +49,41 @@ internal sealed class ImportMasterPlan(ImportMasterAccess access, string approva
 
 public partial class EmployeeRepository
 {
+    // A saved label belongs to this employee. It is not a valid dropdown choice for any other row.
+    internal static Dictionary<int, Employee> MatchedMasterOwners(int clientId, string mode, IEnumerable<Employee> existing,
+        IEnumerable<EmployeeImportPreflightRow> reviews)
+    {
+        if (mode is not (UpdateImportMode or UpsertImportMode)) return [];
+        var owners = existing.Where(e => e.ClientId == clientId && e.Id > 0).ToDictionary(e => e.Id);
+        var result = new Dictionary<int, Employee>();
+        foreach (var review in reviews)
+            if (review.MatchStatus is "MatchedByEmployeeId" or "MatchedByEmployeeCode"
+                && review.MatchedEmployeeId is int id && owners.TryGetValue(id, out var employee))
+                result[review.RowNumber] = employee;
+        return result;
+    }
+
+    internal static bool RetainsMasterLabel(Employee? saved, string header, string value)
+    {
+        if (saved is null || value.Length == 0) return false;
+        var previous = header switch
+        {
+            "Department" => saved.Department,
+            "Designation" => saved.Designation,
+            "Grade" => saved.Grade,
+            "Employee Type" => saved.PersonalDetails?.EmploymentType,
+            "Employee Category" => saved.PersonalDetails?.SkillCategory,
+            _ => null
+        };
+        return string.Equals(previous?.Trim(), value.Trim(), StringComparison.Ordinal);
+    }
+
     private static bool HasImportedLocation(List<string> row, Dictionary<string, int> map, ImportMasterEntry item) =>
         int.TryParse(Cell(row, map, "Work Location Id"), out var id) ? id == item.Id :
             Cell(row, map, "Work Location").Equals(item.Value, StringComparison.OrdinalIgnoreCase);
 
     internal static BulkMasterReview? ResolveImportMasters(int clientId, List<List<string>> rows, IEnumerable<int> numbers,
-        List<ImportMasterEntry> catalog, ImportMasterPlan plan)
+        List<ImportMasterEntry> catalog, ImportMasterPlan plan, IReadOnlyDictionary<int, Employee>? owners = null)
     {
         const string location = "Work Location";
         var map = HeaderMap(rows[0]);
@@ -77,6 +106,7 @@ public partial class EmployeeRepository
             foreach (var n in data)
             {
                 var value = Cell(rows[n - 1], map, header);
+                if (RetainsMasterLabel(owners?.GetValueOrDefault(n), header, value)) continue;
                 var id = type == location ? Cell(rows[n - 1], map, "Work Location Id") : "";
                 if (value.Length == 0 && id.Length == 0) continue;
                 void Issue(string kind, string message, ImportMasterEntry? target = null)

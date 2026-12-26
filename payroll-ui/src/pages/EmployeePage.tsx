@@ -78,7 +78,7 @@ import EmployeeBulkSalaryComponents from '../components/EmployeeBulkSalaryCompon
 import { reviewedEmployeeSalaryInputs, salaryInputPreviewComparisons } from '../utils/employeeSalaryImportReview'
 import RecruitmentFormBuilder from '../components/RecruitmentFormBuilder'
 import { emptyEmployeeFields, getEmployeeFields, employeeImportDefinition, exportCompleteEmployees, type EmployeeFieldExchange } from '../utils/employeeFields'
-import { buildEmployeeTemplateDownload, completeEmployeeWorkbookFields, defaultSkillCategories, prepareEmployeeTemplateUpload, stripEmployeeCalculatedColumns } from '../utils/employeeTemplateDownload'
+import { buildEmployeeTemplateDownload, completeEmployeeWorkbookFields, defaultSkillCategories, prepareEmployeeDeactivations, prepareEmployeeTemplateUpload, stripEmployeeCalculatedColumns } from '../utils/employeeTemplateDownload'
 import { employeeWorkbookReferences } from '../utils/employeeWorkbookDocuments'
 import EmployeeBulkWorkbookModal, { BulkWorkbookModal } from '../components/EmployeeBulkWorkbookModal'
 import { checkPayrollReviewUpload, payrollReviewEmployees } from '../utils/payrollReviewEmployees'
@@ -604,6 +604,7 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
         workbook.sheets.push(await employeeWorkbookReferences(clientFilter, documents, available), { name: 'Instructions', rows: [
           ['Edit the Employees sheet, then upload it for review. For new employees, leave Employee ID blank and use a new Employee Code.'],
           ['For updates, keep Employee ID and Employee Code. Blank cells retain saved values. Change either Annual CTC or Monthly CTC and clear the other.'],
+          ['Choose FALSE in Active to deactivate an existing employee. For status changes alone, select Only deactivate employees marked Active = FALSE before uploading.'],
           ['The References sheet lists salary templates and documents. Use Bulk assign salary template for existing assignments and the Documents tab for files.'],
         ] })
       }
@@ -805,6 +806,8 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
       const data = await parseEmployeePreviewData(file, operation, reconcile, fieldExchange.fields, salaryInputsOnly)
       if (currentDataScope.current !== dataScope || currentClientFilter.current !== clientFilter) return
       const importClientId = clientFilter || data.clientId || 0
+      if (clientFilter && data.clientId && data.clientId !== clientFilter)
+        throw Error('This workbook belongs to another client. Select its client or download a fresh template.')
       let salaryComparisons: BulkUploadPreviewState['salaryComparisons']
       if (salaryInputsOnly) {
         if (data.issues.length) throw Error(data.issues.map(issue => 'Row ' + issue.rowNumber + ' · ' + issue.message).join('\n'))
@@ -999,6 +1002,12 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
       onClose={() => setWorkbookClient(undefined)}
       onDownload={includeExisting => downloadTemplate(includeExisting ? 'update' : 'insert', undefined, undefined, true)}
       onUpload={async file => { await reviewTemplateEmployeeUpload(file, 'upsert', undefined, false); setWorkbookClient(undefined) }}
+      onDeactivate={async file => {
+        const changes = await prepareEmployeeDeactivations(file, clientFilter, employees)
+        if (currentClientFilter.current !== clientFilter || currentDataScope.current !== dataScope) return
+        await reviewTemplateEmployeeUpload(changes, 'update', undefined, false)
+        if (currentClientFilter.current === clientFilter && currentDataScope.current === dataScope) setWorkbookClient(undefined)
+      }}
       onMap={() => { setWorkbookClient(undefined); openSalaryTools('insert') }} />}
     {salaryComponentsClient === clientFilter && clientFilter > 0 && session?.user.isActive && session.user.permissions.includes('employees.manage') && <EmployeeBulkSalaryComponents key={`salary-inputs:${dataScope}:${clientFilter}`}
       clientId={clientFilter} clientName={clients.find(row => row.id === clientFilter)?.name || ''} onClose={() => setSalaryComponentsClient(undefined)} onPrepared={async (file, unchangedRows) => {

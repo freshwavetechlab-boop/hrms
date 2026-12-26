@@ -31,11 +31,12 @@ public partial class EmployeeRepository
             catalog.AddRange((await db.QueryAsync<(int Id, string Name, bool IsActive, string Detail)>(
                 "SELECT Id,TRIM(Name),IsActive,CONCAT_WS(', ',NULLIF(City,''),NULLIF(State,'')) FROM worklocations WHERE ClientId=@clientId", new { clientId }))
                 .Select(m => new ImportMasterEntry(m.Id, clientId, "Work Location", m.Name, m.IsActive, m.Detail)));
-        var masterReview = plan == null ? null : ResolveImportMasters(clientId, rows, reviews.Select(r => r.RowNumber), catalog, plan);
+        var owners = MatchedMasterOwners(clientId, mode, existing, reviews);
+        var masterReview = plan == null ? null : ResolveImportMasters(clientId, rows, reviews.Select(r => r.RowNumber), catalog, plan, owners);
         var approved = plan?.Approved.Where(m => m.Id > 0).Select(m => (m.Type == "Work Location", m.Id)).ToHashSet();
         var drops = catalog.Where(m => m.Type != "Work Location").Select(m => new ImportMasterValue(m.Type, m.Value, m.IsActive || approved?.Contains((false, m.Id)) == true));
         var locations = catalog.Where(m => m.Type == "Work Location").Select(m => new ImportLocation(m.Id, m.Value, m.IsActive || approved?.Contains((true, m.Id)) == true));
-        CheckEmployeeUploadRows(rows, existing, reviews, drops, locations, mode);
+        CheckEmployeeUploadRows(rows, existing, reviews, drops, locations, mode, owners);
 
         if (HasAnyHeader(map, "Reporting Manager User Id", "Reporting Manager Email") && rows.Skip(1).Any(row => HasImportedManager(row, map)))
         {
@@ -107,7 +108,8 @@ public partial class EmployeeRepository
     // Never clear keys, amounts or saved Master values. Indexes refer to the submitted sheet,
     // whose aliases are normalized in place and whose generated headers are appended.
     internal static void CheckEmployeeUploadRows(List<List<string>> rows, IReadOnlyList<Employee> existing,
-        List<EmployeeImportPreflightRow> reviews, IEnumerable<ImportMasterValue> drops, IEnumerable<ImportLocation> locations, string mode)
+        List<EmployeeImportPreflightRow> reviews, IEnumerable<ImportMasterValue> drops, IEnumerable<ImportLocation> locations, string mode,
+        IReadOnlyDictionary<int, Employee>? masterOwners = null)
     {
         var map = HeaderMap(rows[0]);
         var inactive = drops.Where(d => !d.Type.Equals("Employee Category", StringComparison.OrdinalIgnoreCase)
@@ -150,6 +152,7 @@ public partial class EmployeeRepository
             foreach (var (header, type) in ImportDropdowns)
             {
                 var value = Value(header);
+                if (RetainsMasterLabel(masterOwners?.GetValueOrDefault(review.RowNumber), header, value)) continue;
                 if (value.Length > 100) Issue(header, "Use at most 100 characters.");
                 else if (value.Length > 0 && inactive.Contains((Norm(type), value.ToUpperInvariant())))
                     Issue(header, $"'{value}' is inactive. Activate it in Dropdown Masters or use an active value.");

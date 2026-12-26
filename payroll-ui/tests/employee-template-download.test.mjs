@@ -14,7 +14,7 @@ function load(name, imports = {}) {
 const xlsx = load('utils/xlsx'), ctc = load('utils/employeeCtc'), salaryContext = load('utils/salaryTemplateContext'), input = load('utils/salaryTemplateInput')
 const salaryTemplates = load('utils/employeeSalaryTemplate', { './salaryTemplateContext': salaryContext })
 const salaryImport = load('utils/employeeSalaryImport', { './salaryTemplateInput': input, './employeeCtc': ctc })
-const payrollFormula = load('utils/payrollFormula'), salary = load('utils/salary', { './payrollFormula': payrollFormula, './employeeSkillFormula': load('utils/employeeSkillFormula') }), formulaWorkbook = load('utils/payrollFormulaWorkbook')
+const payrollFormula = load('utils/payrollFormula'), salary = load('utils/salary', { './salaryTemplateInput': input, './payrollFormula': payrollFormula, './employeeSkillFormula': load('utils/employeeSkillFormula') }), formulaWorkbook = load('utils/payrollFormulaWorkbook')
 const definitions = load('config/bulkImportDefinitions')
 const fields = load('utils/employeeFields', { '../config/bulkImportDefinitions': definitions, './xlsx': xlsx, './employeeCtc': ctc, '../services/apiClient': {}, './employeeSalaryTemplate': salaryTemplates, './employeeSalaryImport': salaryImport })
 function helper(parse = async () => [], blob = xlsx.buildXlsxBlob) {
@@ -35,6 +35,30 @@ const archived = { ...employee(90), isActive: false, lastWorkingDate: '2026-05-3
 const scheduledExit = { ...employee(91), lastWorkingDate: '2026-12-31' }
 const options = overrides => ({ exchange,clientId:42,operation:'insert',template,employees:[],locations:[],managers:[],templates:[template],components,...overrides })
 const { buildEmployeeTemplateDownload: build, completeEmployeeWorkbookFields } = helper()
+test('existing export protects identifiers and offers distinct Active and portal flags', () => {
+  const [sheet] = build(options({ operation: 'update', template: undefined, employees: [employee()], selectedFieldCodes: completeEmployeeWorkbookFields(exchange, true) })).sheets
+  const [headers, row] = sheet.rows
+  for (const header of ['Employee ID', 'Account No', 'UAN', 'ESIC Number', 'Active', 'Portal Access']) assert.ok(sheet.textColumns.includes(headers.indexOf(header)), header)
+  for (const header of ['Active', 'Portal Access']) assert.deepEqual(sheet.columnOptions.find(c => c.column === headers.indexOf(header)).options, ['TRUE', 'FALSE'])
+  assert.equal(row[headers.indexOf('Active')], 'TRUE')
+  assert.equal(row[headers.indexOf('Portal Access')], 'FALSE')
+})
+
+test('deactivation review keeps only explicit changes with matching client, ID and code', async () => {
+  const headers = ['Employee Code', 'Employee ID', 'ESIC Number', 'Active', 'Portal Access']
+  const rows = [['SYN-11', '11', 'legacy', ' false ', 'TRUE'], ['SYN-12', '12', '', 'TRUE', 'FALSE'], ['SYN-13', '13', '', '0', 'FALSE']]
+  const people = [employee(11), employee(12), employee(13), employee(14, 43)]
+  let output
+  const run = data => helper(async () => [{ name: 'Employees', headers, rows: data }], sheets => { output = sheets[0].rows; return new Blob() })
+    .prepareEmployeeDeactivations(new File([], 'fixture.xlsx'), 42, people)
+  await run(rows)
+  assert.deepEqual(output, [['Employee ID', 'Employee Code', 'Active'], ['11', 'SYN-11', 'FALSE'], ['13', 'SYN-13', 'FALSE']])
+  await assert.rejects(run([rows[1]]), /No active employees/)
+  await assert.rejects(run([rows[0], rows[0]]), /Duplicate/)
+  await assert.rejects(run([['SYN-14', '14', '', 'FALSE']]), /selected client/)
+  await assert.rejects(run([['SYN-12', '11', '', 'FALSE']]), /ID and code/)
+  await assert.rejects(run([['SYN-11', '11', '', 'FASLE']]), /TRUE or FALSE/)
+})
 const smartImport = load('utils/smartBulkImport', { './xlsx': xlsx, './employeeCtc': ctc })
 function salaryComponentsWorkbook(parse, write = xlsx.buildXlsxBlob) {
   return load('utils/employeeSalaryComponentsWorkbook', { './employeeSalaryImport': salaryImport, './employeeSalaryTemplate': salaryTemplates,
@@ -172,6 +196,7 @@ test('Bulk workbook document references keep current files for the selected clie
   } })
   const sheet = await employeeWorkbookReferences(42, [person, employee(12, 99)], [template])
   assert.equal(sheet.name, 'References')
+  assert.deepEqual(sheet.rows.slice(0, 2), [['Reference Type', 'Id'], ['Client', '42']])
   assert.deepEqual(requests, [['EMPLOYEE', person.id]])
   assert.equal(sheet.rows.filter(row => row.includes('proof.pdf')).length, 1)
   assert.ok(!sheet.rows.some(row => row.includes('foreign.pdf')))
@@ -481,6 +506,24 @@ test('calculated/previews are stripped with source row numbers, including cached
   const before=structuredClone(sheet),clean=strip(sheet)
   assert.deepEqual(clean.headers,sheet.headers.slice(0,4));assert.deepEqual(clean.rows,[['SYN-0','0','81',''],['SYN-1','123.4567','','']]);assert.deepEqual(clean.sourceRowNumbers,[4,7]);assert.equal(clean.headerRow,1);assert.deepEqual(sheet,before)
   const ordinary={name:'Employees',headers:['Employee Code'],rows:[['']]};assert.equal(strip(ordinary),ordinary)
+})
+
+test('a single edited name format is retained, and duplicate aliases cannot silently replace employee inputs', async () => {
+  const headers = ['Employee Code', 'Employee ID', 'Emp Name', 'First Name', 'Last Name', 'Active', 'Portal Access']
+  const rows = [
+    ['SYN-11', '11', 'Synthetic Employee', 'New', 'Employee', ' 0 ', '1'],
+    ['SYN-12', '12', 'Updated Person', 'Synthetic', 'Employee', 'TRUE', 'false '],
+    ['SYN-13', '13', 'Other Example', 'Changed', 'Person', 'TRUE', 'FALSE'],
+  ]
+  let output
+  const api = helper(async () => [{ name: 'Employees', headers, rows }], sheets => { output = sheets[0].rows; return new Blob() })
+  const prepare = () => api.prepareEmployeeTemplateUpload(new File([], 'example.xlsx'), undefined, 'upsert', [], [employee(), employee(12), employee(13)])
+  await prepare()
+  assert.deepEqual(output[1].slice(2), ['', 'New', 'Employee', 'FALSE', 'TRUE'])
+  assert.deepEqual(output[2].slice(2), ['Updated Person', '', '', 'TRUE', 'FALSE'])
+  assert.deepEqual(output[3], rows[2]) // Both edited differently. Keep both for the server's conflict review.
+  headers.push('Employee Name')
+  await assert.rejects(prepare(), /duplicate Employee Name/)
 })
 
 test('template upload strips cached calculated amounts and uses an explicit row template without a picker choice',async()=>{

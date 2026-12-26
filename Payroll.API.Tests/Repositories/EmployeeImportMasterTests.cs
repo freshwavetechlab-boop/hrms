@@ -1,4 +1,5 @@
 using Payroll.API.Repositories;
+using Payroll.API.Models;
 using static Payroll.API.Repositories.EmployeeRepository;
 
 namespace Payroll.API.Tests.Repositories;
@@ -6,6 +7,42 @@ namespace Payroll.API.Tests.Repositories;
 public sealed class EmployeeImportMasterTests
 {
     private static readonly ImportMasterAccess Admin = new(1, true, true, true);
+
+    [Fact]
+    public void ExistingLabelsAreNotNewMasterRequestsOrApprovalsForOtherRows()
+    {
+        List<List<string>> rows = [
+            ["Employee Code", "Employee ID", "Department", "Designation", "Employee Grade", "Employee Type", "Skill Category", "Active"],
+            ["SYN-01", "11", "Old department", "Old role", "Old grade", "Legacy", "Skilled", " false "],
+            ["SYN-02", "12", "Old department", "New role", "", "", "", "TRUE"],
+            ["SYN-03", "", "Old department", "Old role", "", "", "", "TRUE"]
+        ];
+        List<Employee> existing = [
+            new() { Id = 11, ClientId = 7, EmployeeCode = "SYN-01", Department = "Old department", Designation = "Old role",
+                Grade = "Old grade", IsActive = true, PersonalDetails = new() { EmploymentType = "Legacy", SkillCategory = "Skilled" } },
+            new() { Id = 12, ClientId = 7, EmployeeCode = "SYN-02", Department = "Other", Designation = "Other", IsActive = true }
+        ];
+        var workbook = new EmployeeImportWorkbook(new() { ["Employees"] = rows });
+        PrepareBasicEmployeeHeaders(workbook);
+        var reviews = BuildImportIdentityPreflightRows(workbook, "upsert", existing);
+        var owners = MatchedMasterOwners(7, "upsert", existing, reviews);
+        Assert.Equal(2, owners.Count);
+        Assert.Empty(MatchedMasterOwners(8, "update", existing, reviews));
+        Assert.Empty(MatchedMasterOwners(7, "insert", existing, reviews));
+        Assert.Empty(MatchedMasterOwners(7, "update", existing, [reviews[0] with { MatchStatus = "IdentityConflict" }]));
+        var plan = new ImportMasterPlan(Admin, "");
+        var catalog = new List<ImportMasterEntry> { new(31, 7, "Designation", "Old role", false, "") };
+        var groups = ResolveImportMasters(7, rows, [2, 3, 4], catalog, plan, owners)!.Groups;
+        Assert.Equal(3, groups.Count);
+        Assert.Equal(new[] { 3, 4 }, groups.Single(g => g.Field == "Department").Rows);
+        Assert.Equal(new[] { 4 }, groups.Single(g => g.Value == "Old role").Rows);
+        Assert.All(groups, group => Assert.DoesNotContain(2, group.Rows));
+        Assert.Empty(plan.Approved);
+        CheckEmployeeUploadRows(rows, existing, reviews, [new("Designation", "Old role", false)], [], "upsert", owners);
+        Assert.Empty(reviews[0].BlockingReasons);
+        Assert.True(Assert.Single(reviews[0].Changes).PayrollImpact);
+        Assert.NotEmpty(reviews[2].BlockingReasons);
+    }
 
     [Fact]
     public void RepeatedInactiveAndNewValuesNeedOneDecisionEachAndOnlyForThisClient()

@@ -9,6 +9,24 @@ namespace Payroll.API.Tests.Repositories;
 
 public class EmployeeHardDeleteDatabaseTests
 {
+    [Fact]
+    public async Task EmployeeBulkCleanupRequiresClientCleanupAndRosterAccessAndOnlyAllowsKnownGroups()
+    {
+        var actor = new AuthUser { Id = 100, IsActive = true, Permissions = ["employees.manage"] };
+        Assert.Empty(EmployeeRepository.AllowedCleanupKeys(actor, 10));
+        actor.Permissions.Add("settings.manage");
+        Assert.DoesNotContain("adjustments", EmployeeRepository.AllowedCleanupKeys(actor, 10));
+        actor.Permissions.Add("payroll.run");
+        Assert.Equal(new[] { "monthly-attendance", "daily-attendance", "adjustments" }, EmployeeRepository.AllowedCleanupKeys(actor, 10));
+        var repository = new EmployeeRepository(new ConfigurationBuilder().Build(), null!, null!);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => repository.PreviewEmployeeCleanupAsync(new(10, [1], "payroll"), actor, default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => repository.PreviewEmployeeCleanupAsync(new(10, [1, 1], "adjustments"), actor, default));
+        actor.ClientAccessMode = "Selected";
+        actor.AssignedClientIds = [10];
+        Assert.Empty(EmployeeRepository.AllowedCleanupKeys(actor, 10));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => repository.ApplyEmployeeCleanupAsync(new(10, [1], "adjustments"), "", actor, "", "", default));
+    }
+
     private sealed class IsolatedMySqlAttribute : FactAttribute
     {
         public IsolatedMySqlAttribute()
@@ -124,5 +142,37 @@ public class EmployeeHardDeleteDatabaseTests
         Assert.Equal(8, Assert.Single(refreshed.Eligible).EmployeeId);
         Assert.False(refreshed.Rows.Single(row => row.EmployeeId == 3).CanDelete);
         await Assert.ThrowsAsync<DBConcurrencyException>(() => repository.ApplyBulkUnlinkAsync(unlink, review.Unlink, actor, "", "", default));
+
+        await db.ExecuteAsync("""
+            CREATE TABLE employee_daily_attendance(id INT PRIMARY KEY, client_id INT, employee_id INT, attendance_date DATE, status VARCHAR(20));
+            CREATE TABLE employee_monthly_attendance(id INT PRIMARY KEY, client_id INT, employee_id INT, attendance_month CHAR(7));
+            CREATE TABLE payrolladjustments(Id INT PRIMARY KEY, ClientId INT, EmployeeId INT, PayPeriod CHAR(7),
+                PayRunId INT, TravelAdvanceId INT, Status VARCHAR(30));
+            INSERT INTO employee_daily_attendance VALUES (1,10,8,'2026-01-02','Present'),(2,20,4,'2026-01-03','Present'),
+                (3,10,3,'2026-01-02','Present'),(4,10,7,'2026-01-02','Present');
+            INSERT INTO employee_monthly_attendance VALUES (1,10,8,'2026-01');
+            INSERT INTO payrolladjustments VALUES (1,10,8,'2026-01',NULL,NULL,'Approved'),(2,10,7,'2026-01',32,NULL,'Applied'),
+                (3,10,7,'2026-01',NULL,18,'Approved'),(4,10,7,'2026-01',NULL,NULL,'Cancelled');
+            """);
+        var admin = new AuthUser { Id = 100, IsActive = true, Permissions = ["employees.manage","settings.manage","payroll.run"] };
+        var daily = new EmployeeCleanupRequest(10, [3,8], "daily-attendance");
+        await Assert.ThrowsAsync<DBConcurrencyException>(() => repository.PreviewEmployeeCleanupAsync(daily with { EmployeeIds = [4] }, admin, default));
+        var snapshot = await repository.PreviewEmployeeCleanupAsync(daily, admin, default);
+        Assert.Equal(1, snapshot.Removable);
+        Assert.Equal(0, snapshot.Rows.Single(row => row.EmployeeId == 3).Removable);
+        await db.ExecuteAsync("UPDATE employee_daily_attendance SET status='Absent' WHERE id=1");
+        await Assert.ThrowsAsync<DBConcurrencyException>(() => repository.ApplyEmployeeCleanupAsync(daily, snapshot.Version, admin, "", "", default));
+        async Task<int> Cleanup(EmployeeCleanupRequest request)
+        {
+            var plan = await repository.PreviewEmployeeCleanupAsync(request, admin, default);
+            return await repository.ApplyEmployeeCleanupAsync(request, plan.Version, admin, "", "", default);
+        }
+        Assert.Equal(1, await Cleanup(daily));
+        Assert.Equal(new[] {2,3,4}, await db.QueryAsync<int>("SELECT id FROM employee_daily_attendance ORDER BY id"));
+        Assert.Equal(1, await Cleanup(new(10, [8], "monthly-attendance")));
+        Assert.Equal(2, await Cleanup(new(10, [7,8], "adjustments")));
+        Assert.Equal(new[] {2,3}, await db.QueryAsync<int>("SELECT Id FROM payrolladjustments ORDER BY Id"));
+        Assert.Equal(3, await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM auditlogs WHERE Action='employees.bulk-cleanup'"));
+        Assert.Equal(8, Assert.Single((await repository.PreviewBulkDeleteAsync(new(10, [8]), default, admin)).Eligible).EmployeeId);
     }
 }

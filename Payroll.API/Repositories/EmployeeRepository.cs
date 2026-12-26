@@ -1353,6 +1353,26 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
                 return draft;
             }
 
+            void ApplyDropdowns(Employee employee, List<string> row, Dictionary<string, int> map, int rowNumber, string sheet)
+            {
+                var saved = existingById.GetValueOrDefault(employee.Id);
+                foreach (var (header, type) in ImportDropdowns)
+                {
+                    var value = Cell(row, map, header);
+                    if (value.Length == 0 || RetainsMasterLabel(saved, header, value)) continue;
+                    if (header == "Employee Category") value = EmployeeSkillFormula.CanonicalCategory(value);
+                    ValidateMaster(type, value, validDrops, errors, rowNumber, header, sheet);
+                    switch (header)
+                    {
+                        case "Department": employee.Department = value; break;
+                        case "Designation": employee.Designation = value; break;
+                        case "Grade": employee.Grade = value; break;
+                        case "Employee Type": employee.PersonalDetails.EmploymentType = value; break;
+                        case "Employee Category": employee.PersonalDetails.SkillCategory = value; break;
+                    }
+                }
+            }
+
             void Mark(EmployeeImportDraft draft, string infotypeCode, string reason)
             {
                 draft.Infotypes.Add(infotypeCode);
@@ -1424,11 +1444,7 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
                                 }
                             }
                         }
-                        if (HasHeader(map, "Department")) { var value = Cell(row, map, "Department"); ValidateMaster("Department", value, validDrops, errors, rowNumber, "Department", sheet); SetIfAny(next => employee.Department = next, value); }
-                        if (HasHeader(map, "Designation")) { var value = Cell(row, map, "Designation"); ValidateMaster("Designation", value, validDrops, errors, rowNumber, "Designation", sheet); SetIfAny(next => employee.Designation = next, value); }
-                        if (HasHeader(map, "Grade")) { var value = Cell(row, map, "Grade"); ValidateMaster("Employee Grade", value, validDrops, errors, rowNumber, "Grade", sheet); SetIfAny(next => employee.Grade = next, value); }
-                        if (HasHeader(map, "Employee Type")) { var value = Cell(row, map, "Employee Type"); ValidateMaster("Employment Type", value, validDrops, errors, rowNumber, "Employee Type", sheet); SetIfAny(next => employee.PersonalDetails.EmploymentType = next, value); }
-                        if (HasHeader(map, "Employee Category")) { var value = EmployeeSkillFormula.CanonicalCategory(Cell(row, map, "Employee Category")); ValidateMaster("Employee Category", value, validDrops, errors, rowNumber, "Employee Category", sheet); SetIfAny(next => employee.PersonalDetails.SkillCategory = next, value); }
+                        ApplyDropdowns(employee, row, map, rowNumber, sheet);
                         if (HasAnyHeader(map, "Work Location Id", "Work Location"))
                         {
                             var locationId = ResolveWorkLocationId(Cell(row, map, "Work Location Id"), Cell(row, map, "Work Location"), locationsById, locationsByName, errors, sheet, rowNumber);
@@ -1610,11 +1626,7 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
                     if (writesOrg)
                     {
                         if (HasHeader(map, "Work Email")) { var email = Cell(row, map, "Work Email"); if (!string.IsNullOrWhiteSpace(email)) { if (!EmailOk(email)) errors.Add($"Employees row {rowNumber}: Work Email is not a valid email address."); else { employee.WorkEmail = email; if (existingByEmail.TryGetValue(email, out var emailOwner) && emailOwner.Id != employee.Id) errors.Add($"Employees row {rowNumber}: Work Email already belongs to employee {emailOwner.EmployeeCode}."); } } }
-                        if (HasHeader(map, "Department")) { var value = Cell(row, map, "Department"); ValidateMaster("Department", value, validDrops, errors, rowNumber, "Department", "Employees"); SetIfAny(next => employee.Department = next, value); }
-                        if (HasHeader(map, "Designation")) { var value = Cell(row, map, "Designation"); ValidateMaster("Designation", value, validDrops, errors, rowNumber, "Designation", "Employees"); SetIfAny(next => employee.Designation = next, value); }
-                        if (HasHeader(map, "Grade")) { var value = Cell(row, map, "Grade"); ValidateMaster("Employee Grade", value, validDrops, errors, rowNumber, "Grade", "Employees"); SetIfAny(next => employee.Grade = next, value); }
-                        if (HasHeader(map, "Employee Type")) { var value = Cell(row, map, "Employee Type"); ValidateMaster("Employment Type", value, validDrops, errors, rowNumber, "Employee Type", "Employees"); SetIfAny(next => personal.EmploymentType = next, value); }
-                        if (HasHeader(map, "Employee Category")) { var value = EmployeeSkillFormula.CanonicalCategory(Cell(row, map, "Employee Category")); ValidateMaster("Employee Category", value, validDrops, errors, rowNumber, "Employee Category", "Employees"); SetIfAny(next => personal.SkillCategory = next, value); }
+                        ApplyDropdowns(employee, row, map, rowNumber, "Employees");
                         if (HasAnyHeader(map, "Work Location Id", "Work Location")) { var locationId = ResolveWorkLocationId(Cell(row, map, "Work Location Id"), Cell(row, map, "Work Location"), locationsById, locationsByName, errors, "Employees", rowNumber); if (locationId.HasValue) employee.WorkLocationId = locationId.Value; }
                         if (usesManagerDirectory)
                         {
@@ -1768,6 +1780,7 @@ WHERE t.InfotypeCode='0008' AND t.ActionType=@Action AND {where}";
                 {
                     var field = ImportDropdowns.First(pair => pair.Type.Equals(item.Type, StringComparison.OrdinalIgnoreCase)).Header;
                     var affected = hasInfotypeSheets ? [] : drafts.Values.Where(d => !rejected.Contains(d.FirstRow)
+                        && !RetainsMasterLabel(existingById.GetValueOrDefault(d.Employee.Id), field, item.Value)
                         && Cell(employeeRows[d.FirstRow - 1], masterMap, field).Equals(item.Value, StringComparison.OrdinalIgnoreCase)).ToList();
                     if (!hasInfotypeSheets && affected.Count == 0) continue;
                     var active = await db.QueryFirstOrDefaultAsync<bool?>("SELECT IsActive FROM dropdownmasters WHERE (ClientId=0 OR ClientId=@clientId) AND Type=@Type AND TRIM(Value)=@Value ORDER BY IsActive DESC LIMIT 1 FOR UPDATE", new { clientId, item.Type, item.Value }, transaction);

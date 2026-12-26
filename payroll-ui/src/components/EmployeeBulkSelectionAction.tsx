@@ -3,6 +3,7 @@ import { Alert, Button, Checkbox, Form, Input, Modal, Space, Spin, Tag } from 'a
 import { setEmployeeAnnualCtc } from '../services/employeeBulkAnnualCtc'
 import { applyBulkEmployeeDelete, previewBulkEmployeeDelete, unlinkBulkEmployeeDependencies } from '../services/employeeBulkDelete'
 import DataTable from './DataTable'
+import EmployeeBlockingLinks from './EmployeeBlockingLinks'
 
 export type EmployeeBulkSelectionKind = 'annual-ctc' | 'delete'
 
@@ -30,6 +31,7 @@ export default function EmployeeBulkSelectionAction({ kind, clientId, clientName
   const [attendanceMappings, setAttendanceMappings] = useState(false)
   const [unlinking, setUnlinking] = useState(false)
   const [unlinkNotice, setUnlinkNotice] = useState('')
+  const [cleanupRows, setCleanupRows] = useState<DeletePreview['employees']>()
   const pending = useRef(false)
   const [deleteResult, setDeleteResult] = useState<DeleteResult | null>(null)
   const [ctcResult, setCtcResult] = useState<{ updated: number; unchanged: number } | null>(null)
@@ -57,7 +59,7 @@ export default function EmployeeBulkSelectionAction({ kind, clientId, clientName
 
   const eligibleCount = preview?.eligibleEmployeeIds.length ?? 0
   const completed = !!deleteResult || !!ctcResult
-  const canApply = !busy && !unlinking && !loading && !completed && (deleting ? eligibleCount > 0 : amountValid)
+  const canApply = !busy && !unlinking && !loading && !completed && !cleanupRows && (deleting ? eligibleCount > 0 : amountValid)
   const unlink = async () => {
     if (!preview?.unlinkReviewToken || (!loginLinks && !attendanceMappings) || pending.current || loading) return
     pending.current = true
@@ -107,9 +109,10 @@ export default function EmployeeBulkSelectionAction({ kind, clientId, clientName
     : preview?.employees ?? []
   const blocked = deleteResult ? reviewRows.length : employeeIds.length - eligibleCount
 
-  return <Modal open title={deleting ? 'Review permanent employee deletion' : 'Set Annual CTC'} width={deleting ? 'min(820px, 96vw)' : 'min(460px, 96vw)'}
+  const linked = reviewRows.filter(row => row.groups?.length)
+  return <Modal open title={deleting ? 'Review permanent employee deletion' : 'Set Annual CTC'} width={deleting ? 'min(960px, 96vw)' : 'min(460px, 96vw)'}
     bodyStyle={{ maxHeight: '65dvh', overflowY: 'auto' }} closable={!busy && !unlinking} maskClosable={!busy && !unlinking} keyboard={!busy && !unlinking}
-    onCancel={() => { if (!pending.current) onClose() }} confirmLoading={busy} onOk={() => void apply()}
+    onCancel={() => { if (!pending.current && !cleanupRows) onClose() }} confirmLoading={busy} onOk={() => void apply()}
     okText={deleting ? `Permanently delete${eligibleCount ? ` (${eligibleCount})` : ''}` : `Apply to ${employeeIds.length}`}
     okButtonProps={{ danger: deleting, disabled: !canApply }} cancelButtonProps={{ disabled: busy || unlinking }}
     footer={completed ? <Button onClick={onClose}>Close</Button> : undefined}>
@@ -120,7 +123,15 @@ export default function EmployeeBulkSelectionAction({ kind, clientId, clientName
       {ctcResult && <Alert type="success" showIcon message={`${ctcResult.updated} updated · ${ctcResult.unchanged} already had this CTC`} />}
       {deleteResult && <Alert type={blocked ? 'warning' : 'success'} showIcon message={`${deleteResult.deletedEmployeeIds.length} permanently deleted · ${blocked} blocked`} />}
       {preview && !deleteResult && eligibleCount > 0 && <Alert type="warning" showIcon message="This permanently removes the eligible employee records." />}
-      {preview && !deleteResult && <Space wrap><Tag color="green">{eligibleCount} eligible</Tag>{blocked > 0 && <Tag color="orange">{blocked} blocked</Tag>}</Space>}
+      {preview && !deleteResult && <Space wrap><Tag color="green">{eligibleCount} eligible</Tag>{blocked > 0 && <Tag color="orange">{blocked} blocked</Tag>}
+        {!!linked.length && <Button disabled={busy || unlinking} onClick={() => setCleanupRows(linked)}>Review blocking links ({linked.length} employees)</Button>}
+      </Space>}
+      {cleanupRows && preview && <EmployeeBlockingLinks clientId={clientId} clientName={clientName}
+        employees={cleanupRows} cleanupKeys={preview.cleanupKeys ?? []} onClose={() => setCleanupRows(undefined)}
+        onRefresh={notice => {
+          setCleanupRows(undefined); setLoginLinks(false); setAttendanceMappings(false); setUnlinkNotice(notice)
+          setPreview(null); setLoading(true); setRetry(value => value + 1)
+        }} />}
       {unlinkNotice && <Alert type="success" showIcon message={unlinkNotice} />}
       {preview?.unlinkReviewToken && !deleteResult && <Alert type="warning" showIcon message="Remove links from selected employees"
         description={<Space direction="vertical" size="small">
@@ -137,7 +148,9 @@ export default function EmployeeBulkSelectionAction({ kind, clientId, clientName
           <Button danger size="small" loading={unlinking} disabled={busy || unlinking || (!loginLinks && !attendanceMappings)}
             onClick={() => void unlink()}>Remove selected links</Button>
         </Space>} />}
-      {reviewRows.length > 0 && <DataTable rows={reviewRows} getRowId={row => row.employeeId} hideExport pageSizeOptions={[10, 25, 50]} columns={[
+      {reviewRows.length > 0 && <DataTable rows={reviewRows} getRowId={row => row.employeeId} hideExport pageSizeOptions={[10, 25, 50]}
+        actions={!deleteResult && linked.length ? row => row.groups?.length ? <Button size="small" disabled={busy || unlinking}
+          onClick={() => setCleanupRows([row])}>Review links</Button> : null : undefined} actionsWidth={136} columns={[
         { key: 'employeeCode', label: 'Code', width: 120 },
         { key: 'employeeName', label: 'Employee', width: 220, wrap: true },
         { key: 'status', label: 'Status', width: 110, value: row => row.canDelete ? 'Eligible' : 'Blocked' },

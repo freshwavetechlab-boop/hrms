@@ -31,7 +31,15 @@ const masterColumnLabels: Record<string, string> = {
   TaxRegime: 'Tax Regime', TaxFinancialYear: 'Tax Financial Year',
 }
 export const employeeMasterUpdateDefaultFields = Object.keys(masterColumnLabels)
-const identifierColumns = new Set(['EmployeeCode', 'UanNumber', 'EsicNumber', 'Mobile', 'BankAccountNo', 'Ifsc', 'Pan', 'Aadhaar', 'ReportingManagerPhone', 'TaxFinancialYear'])
+const identifierColumns = new Set(['EmployeeCode', 'EmployeeId', 'UanNumber', 'EsicNumber', 'Mobile', 'BankAccountNo', 'Ifsc', 'Pan', 'Aadhaar', 'ReportingManagerPhone', 'TaxFinancialYear'])
+const flagField = (code: string) => code === 'Active' || code === 'PortalAccess'
+const flagOptions = (column: number) => ({ column, options: ['TRUE', 'FALSE'] })
+function employeeFlag(cell: string | undefined) {
+  const text = cell?.trim().toUpperCase() ?? ''
+  if (text === '1') return 'TRUE'
+  if (text === '0') return 'FALSE'
+  return text
+}
 const masterSalaryControlFields = new Set(['AnnualCtc', 'SalaryTemplate', 'SalaryTemplateId', 'SalaryJson'])
 
 export const employeeMasterUpdateFields = (fields: BulkImportFieldDefinition[]) =>
@@ -208,8 +216,9 @@ export function buildEmployeeTemplateDownload(options: DownloadOptions): { sheet
       && item.isActive && (!item.clientId || item.clientId === options.clientId)).map(item => item.value)])]
     return { fieldCount: headers.length, sheets: [{
       name: 'Employees', rows: [headers, ...rows], freezeRows: 1, styleHeaderRow: true,
-      columnOptions: fields.flatMap((field, column) => field.code === 'EmployeeCategory' ? [{ column, options: skills }] : field.code === 'TaxRegime' ? [{ column, options: ['Old', 'New'] }] : []),
-      textColumns: fields.flatMap((field, index) => identifierColumns.has(field.code) ? [index] : []),
+      columnOptions: fields.flatMap((field, column) => flagField(field.code) ? [flagOptions(column)]
+        : field.code === 'EmployeeCategory' ? [{ column, options: skills }] : field.code === 'TaxRegime' ? [{ column, options: ['Old', 'New'] }] : []),
+      textColumns: fields.flatMap((field, index) => identifierColumns.has(field.code) || flagField(field.code) ? [index] : []),
       columnWidths: headers.map(header => Math.min(40, Math.max(17, header.length + 3))),
       ...(includesInputs ? { hiddenColumns: [headers.length - 1] } : {}),
     }] }
@@ -247,6 +256,8 @@ export function buildEmployeeTemplateDownload(options: DownloadOptions): { sheet
     ] : [])
   ]
   const sheets: XlsxSheet[] = [{ name: 'Employees', freezeRows: 1, freezeColumns: 2, headerRowHeight: 72, styleHeaderRow: true,
+    columnOptions: fields.flatMap((field, column) => flagField(field.code) ? [flagOptions(column)] : []),
+    textColumns: fields.flatMap((field, index) => identifierColumns.has(field.code) || flagField(field.code) ? [index] : []),
     columnWidths: headers.map(header => /\[SALARY_(?:INPUT|CALC|PREVIEW):/i.test(header) ? 36 : Math.min(40, Math.max(20, header.length + 3))), rows: [headers, ...preparedRows],
     ...(preview?.models.length ? { table: { name: 'EmployeeSalaryInputs', columns: headers.map((name, index) => ({ name, ...(index >= fields.length ? { formula: previewFormulas[index - fields.length] } : {}) })) } } : {})
   }, { name: 'Instructions', rows: instructions }]
@@ -264,6 +275,42 @@ export function buildEmployeeTemplateDownload(options: DownloadOptions): { sheet
     ] })
   }
   return { sheets, fieldCount: headers.length }
+}
+
+// An existing-data workbook contains active employees only. Never interpret its TRUE rows as rehire requests.
+export async function prepareEmployeeDeactivations(file: File, clientId: number, employees: readonly Employee[]) {
+  const sheets = await parseImportPreviewSheets(file)
+  for (const source of sheets) {
+    if (headerKey(source.name) !== 'references' || headerKey(source.headers[0] ?? '') !== 'referencetype') continue
+    const client = source.rows.find(row => headerKey(row[0] ?? '') === 'client')
+    if (client && Number(client[1]) !== clientId) throw Error('This workbook belongs to another client.')
+  }
+  const matches = sheets.filter(sheet => headerKey(sheet.name) === 'employees')
+  if (matches.length !== 1) throw Error('Use the Employees sheet downloaded with Include existing data.')
+  const sheet = matches[0]
+  const column = (label: string) => {
+    const indexes = sheet.headers.flatMap((header, i) => headerKey(header) === headerKey(label) ? [i] : [])
+    if (indexes.length !== 1) throw Error(`Expected one ${label} column. Download with Include existing data.`)
+    return indexes[0]
+  }
+  const id = column('Employee ID'), code = column('Employee Code'), active = column('Active')
+  const byId = new Map(employees.filter(e => e.clientId === clientId).map(e => [String(e.id), e]))
+  const seen = new Set<string>()
+  const rows = [['Employee ID', 'Employee Code', 'Active']]
+  for (const [i, row] of sheet.rows.entries()) {
+    const flag = employeeFlag(row[active])
+    if (!flag) continue
+    const line = sheet.sourceRowNumbers?.[i] ?? i + 2
+    if (!['TRUE', 'FALSE'].includes(flag)) throw Error(`Row ${line} · Active must be TRUE or FALSE.`)
+    const key = row[id]?.trim(), employee = byId.get(key)
+    if (!employee || !row[code]?.trim() || employee.employeeCode.trim().toUpperCase() !== row[code].trim().toUpperCase())
+      throw Error(`Row ${line} · Check the employee ID and code against the selected client.`)
+    if (seen.has(key)) throw Error(`Row ${line} · Duplicate employee. Keep only one row per employee.`)
+    seen.add(key)
+    if (employee.isActive && flag === 'FALSE') rows.push([key, employee.employeeCode, 'FALSE'])
+  }
+  if (rows.length === 1) throw Error('No active employees were marked FALSE. No changes to review.')
+  return new File([buildXlsxBlob([{ name: 'Employees', rows }])], 'employee-deactivations.xlsx', { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })
 }
 
 /** Normalize employee bulk uploads to recurring Basic Pay, including old dated spreadsheet exports. */
@@ -287,6 +334,14 @@ export async function prepareEmployeeTemplateUpload(file: File, context?: { temp
   if (headers.filter(header => headerKey(header) === 'salarytemplateid').length > 1)
     throw Error('The Employees worksheet has duplicate Salary Template Id columns. Review its headers before importing.')
   const idColumn = index('Salary Template Id'), codeColumn = index('Employee Code'), employeeIdColumn = index('Employee ID')
+  const flags = [index('Active'), index('Portal Access')].filter(column => column >= 0)
+  const full = index('Employee Name'), first = index('First Name'), last = index('Last Name')
+  const seenHeaders = new Set<string>()
+  for (const header of headers) {
+    const key = headerKey(header)
+    if (key && seenHeaders.has(key)) throw Error(`The Employees worksheet has duplicate ${header} columns. Keep one column per field.`)
+    seenHeaders.add(key)
+  }
   const existing = new Set(existingEmployeeCodes.map(code => code.trim().toUpperCase()))
   const componentColumns = headers.flatMap((header, column) => /\[SALARY_INPUT:\d+\]$/i.test(header.trim()) ? [column] : [])
   const salaryColumns = headers.flatMap((header, column) => salaryHeader(header) ? [column] : [])
@@ -303,9 +358,25 @@ export async function prepareEmployeeTemplateUpload(file: File, context?: { temp
     const rowNumber = cleaned.sourceRowNumbers?.[offset] ?? offset + 2
     const material = row.some((value, column) => value.trim() && column !== idColumn)
     if (!material) continue
-    if (operation !== 'insert' && monthlyColumn >= 0 && row[monthlyColumn]?.trim() && !row[annualColumn]?.trim()) {
-      const employee = currentEmployees.get(row[codeColumn]?.trim().toUpperCase())
-      if (employee && (!row[employeeIdColumn]?.trim() || row[employeeIdColumn].trim() === String(employee.id))) {
+    for (const column of flags) {
+      const flag = employeeFlag(row[column])
+      if (flag !== row[column]) { row[column] = flag; changed = true }
+    }
+    const employee = operation === 'insert' ? undefined : currentEmployees.get(row[codeColumn]?.trim().toUpperCase())
+    if (employee && (!row[employeeIdColumn]?.trim() || row[employeeIdColumn].trim() === String(employee.id))) {
+      // The full workbook exports both name formats. Keep the edited one when the other still mirrors the saved employee.
+      if (full >= 0 && first >= 0 && last >= 0 && row[full]?.trim()) {
+        const savedFirst = employee.firstName?.trim() ?? '', savedLast = employee.lastName?.trim() ?? ''
+        const saved = `${savedFirst} ${savedLast}`.trim()
+        const split = `${row[first].trim()} ${row[last].trim()}`.trim()
+        if (saved && row[full].trim() !== split) {
+          if (row[full].trim() === saved) { row[full] = ''; changed = true }
+          else if (row[first].trim() === savedFirst && row[last].trim() === savedLast) {
+            row[first] = ''; row[last] = ''; changed = true
+          }
+        }
+      }
+      if (monthlyColumn >= 0 && row[monthlyColumn]?.trim() && !row[annualColumn]?.trim()) {
         const incoming = resolveEmployeeCtc('', row[monthlyColumn], false)
         const currentMonthly = resolveEmployeeCtc(String(employee.annualCtc), '').monthly
         if (!incoming.issues.length && currentMonthly && resolveEmployeeCtc(incoming.annual, '').monthly === currentMonthly) {

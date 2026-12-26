@@ -7,7 +7,11 @@ namespace Payroll.API.Repositories;
 
 public sealed record BulkEmployeeDeletePreviewRequest(int ClientId, int[] EmployeeIds);
 public sealed record BulkEmployeeDeleteConfirmRequest(int ClientId, string ReviewToken, bool Permanent = false);
-public sealed record BulkEmployeeDeleteRow(int EmployeeId, string EmployeeCode, string EmployeeName, IReadOnlyList<string> Links, bool CanDelete);
+public sealed record EmployeeBlockingGroup(string Key, string Label, int Count);
+public sealed record BulkEmployeeDeleteRow(int EmployeeId, string EmployeeCode, string EmployeeName, IReadOnlyList<string> Links, bool CanDelete)
+{
+    public EmployeeBlockingGroup[] Groups { get; init; } = [];
+}
 public sealed record BulkEmployeeDeleteResult(IReadOnlyList<int> DeletedEmployeeIds, IReadOnlyList<BulkEmployeeDeleteRow> BlockedEmployees);
 
 public partial class EmployeeRepository
@@ -75,7 +79,7 @@ public partial class EmployeeRepository
     }
 
     private sealed record EmployeeDeletionSelection(Dictionary<int, EmployeeDeleteSelection> Employees,
-        Dictionary<int, string[]> Links, EmployeeOwnedTable[] Owned, HashSet<string> Available);
+        Dictionary<int, EmployeeBlockingGroup[]> Links, EmployeeOwnedTable[] Owned, HashSet<string> Available);
 
     private static async Task<EmployeeDeletionSelection>
         ReadDeletionSelectionAsync(MySqlConnection db, MySqlTransaction tx, int? clientId, int[] employeeIds, bool lockRows, CancellationToken token)
@@ -92,7 +96,7 @@ public partial class EmployeeRepository
         {
             var byType = counts[id].ToDictionary(row => row.Key, row => row.Count);
             return available.Where(source => byType.ContainsKey(source.Key))
-                .Select(source => EmployeeDependencyLabel(source.Label, byType[source.Key])).ToArray();
+                .Select(source => new EmployeeBlockingGroup(source.Key, source.Label, byType[source.Key])).ToArray();
         });
         return new(employees, links, owned, available.Select(source => source.Key).ToHashSet());
     }
@@ -102,10 +106,11 @@ public partial class EmployeeRepository
     {
         if (!selection.Employees.TryGetValue(id, out var employee))
             return new BulkEmployeeDeleteRow(id, "", "", ["Employee no longer belongs to this client or was removed."], false);
-        List<string> links = [.. selection.Links[id]];
+        var links = selection.Links[id].Select(group => EmployeeDependencyLabel(group.Label, group.Count)).ToList();
         if (review is not null && review.TryGetValue(id, out var prior) &&
             (prior.EmployeeCode != employee.EmployeeCode || prior.UpdatedAt != employee.UpdatedAt))
             links.Add("Employee changed after review. Refresh the selection to review again.");
-        return new BulkEmployeeDeleteRow(id, employee.EmployeeCode, EmployeeDeletionName(employee), links, links.Count == 0);
+        return new BulkEmployeeDeleteRow(id, employee.EmployeeCode, EmployeeDeletionName(employee), links, links.Count == 0)
+            { Groups = selection.Links[id] };
     }).ToArray();
 }

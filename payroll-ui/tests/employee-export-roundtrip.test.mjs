@@ -171,11 +171,32 @@ test('complete export → real XLSX parser → mapping → actual employee revie
       const moduleUrl = 'data:text/javascript;base64,' + Buffer.from(parserCode).toString('base64')
       const parse = async (file, method = 'parseImportPreviewSheets') => page.evaluate(async ({ moduleUrl, bytes, method }) => (await import(moduleUrl))[method](new File([new Uint8Array(bytes)], 'employee.xlsx')),
         { moduleUrl, method, bytes: [...new Uint8Array(await file.arrayBuffer())] })
-      const { prepareEmployeeTemplateUpload } = load('../src/utils/employeeTemplateDownload.ts', {
+      const { prepareEmployeeTemplateUpload, prepareEmployeeDeactivations } = load('../src/utils/employeeTemplateDownload.ts', {
         './employeeFields': fields, './employeeSalaryImport': salaryImport, './employeeSalaryTemplate': templates, './salaryTemplateContext': context,
         './salaryTemplateInput': input, './employeeCtc': ctc, './salary': {}, './payrollFormulaWorkbook': {}, './importPreview': { parseImportPreviewSheets: parse }, './xlsx': xlsx,
       })
       const pipeline = pagePreview(parse), original = structuredClone(employee)
+      await t.test('Active-only preview is update-only and keeps HR, bank and pay fields out of the preflight file', async () => {
+        const headers = ['Employee ID', 'Employee Code', 'Active', 'Portal Access', 'ESIC Number', 'Monthly CTC', 'Account No']
+        const source = [{ name: 'Employees', rows: [headers, [String(employee.id), employee.employeeCode, ' false ', 'TRUE', 'legacy', 12000, '000012345678901234']] },
+          { name: 'References', rows: [['Reference Type', 'Id'], ['Client', '42']] }]
+        const file = fileOf(source)
+        const status = await prepareEmployeeDeactivations(file, 42, [employee])
+        const reviewed = await pipeline.parseEmployeePreviewData(status, 'update')
+        assert.deepEqual(reviewed.issues, [])
+        const [payload] = await parse(pipeline.employeePreviewFile(reviewed, reviewed.sourceSheets, status.name))
+        assert.deepEqual(payload.headers, ['Employee ID', 'Employee Code', 'Active'])
+        assert.deepEqual(payload.rows, [[String(employee.id), employee.employeeCode, 'FALSE']])
+        const complete = await prepareEmployeeTemplateUpload(file, undefined, 'upsert', [employee.employeeCode], [employee])
+        const full = await pipeline.parseEmployeePreviewData(complete, 'upsert')
+        assert.equal(full.clientId, 42)
+        const row = rowObject(full)
+        assert.equal(row.Active, 'FALSE')
+        assert.equal(row['Portal Access'], 'TRUE')
+        assert.equal(row['Bank Account No'], '000012345678901234')
+        source[1].rows[1][1] = '99'
+        await assert.rejects(prepareEmployeeDeactivations(fileOf(source), 42, [employee]), /another client/)
+      })
       await t.test('employee dates reach the preflight workbook as ISO calendar days', async () => {
         const file = fileOf([{ name: 'Employees', rows: [
           ['Employee Code', 'Date Of Birth', 'Date Of Joining', 'Salary Effective From', 'Salary Template Id', 'Basic [SALARY_INPUT:1]'],

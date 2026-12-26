@@ -1,0 +1,32 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import ts from 'typescript'
+
+const source = readFileSync(new URL('../src/services/employeeBulkDelete.ts', import.meta.url), 'utf8')
+const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } })
+
+test('blocking groups use the exact row selection and never turn a cleanup confirmation into employee deletion', async () => {
+  const requests = [], service = {}
+  new Function('exports', 'require', outputText)(service, name => {
+    assert.equal(name, './apiClient')
+    return { postJson: (url, body) => requests.push([url, body]) }
+  })
+  const daily = { key: 'daily-attendance', label: 'daily attendance row', count: 146 }
+  const adjustment = { key: 'adjustments', label: 'payroll adjustment', count: 2 }
+  const rows = [
+    { employeeId: 1, groups: [daily, adjustment] },
+    { employeeId: 2, groups: [{ ...daily, count: 18 }] },
+    { employeeId: 3, groups: [], links: ['Employee no longer belongs to this client.'] }
+  ]
+  const groups = service.blockingRecordGroups(rows)
+  assert.deepEqual(groups, [{ ...daily, count: 164, employeeIds: [1, 2] }, { ...adjustment, employeeIds: [1] }])
+  const [single] = service.blockingRecordGroups([rows[1]])
+  assert.deepEqual(single.employeeIds, [2])
+  await service.previewEmployeeCleanup(42, single.employeeIds, single.key, new AbortController().signal)
+  await service.applyEmployeeCleanup(42, 'reviewed-group')
+  assert.deepEqual(requests, [
+    ['/api/employees/bulk-delete/cleanup/preview', { clientId: 42, employeeIds: [2], group: 'daily-attendance' }],
+    ['/api/employees/bulk-delete/cleanup', { clientId: 42, reviewToken: 'reviewed-group', permanent: true }]
+  ])
+})

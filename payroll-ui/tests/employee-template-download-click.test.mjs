@@ -25,6 +25,7 @@ function mount(clientId = 42, options = {}) {
   const clients = options.clients ?? [{ id: 99, code: 'OTHER', name: 'Other client' }, { id: 42, code: 'PLRS', name: 'Punjab Land Records Society' }]
   const templates = options.templates ?? [{ id: 81, clientId: '42', active: true, name: 'Synthetic Main', lines: [{ componentId: '1', value: '0' }] }]
   const dependencies = {
+    payrollUpload: false,
     clientFilter: clientId, currentClientFilter: { current: clientId }, dataScope: 'scope', currentDataScope: { current: 'scope' }, employees, clients, clientExportLabel,
     setUpload: value => uploads.push(value), setUploadError: value => downloadErrors.push(value), editorReferences: async () => ({ locations: [], managers: [], setup: { salaryStructures: templates, salaryComponents: [] } }),
     getEmployeeFields: async id => { calls.push(id); return { values: { 1: { EmployeeCode: 'SYNTHETIC1', Basic: '13000' } } } },
@@ -45,6 +46,7 @@ function mount(clientId = 42, options = {}) {
   const state = [], refs = []
   let stateIndex = 0, refIndex = 0, tree
   const componentDependencies = {
+    useWindowsMode: () => false, WorkspaceIcon: 'WorkspaceIcon', useId: () => 'test-id',
     Grid: { useBreakpoint: () => ({ md: true }) }, RecruitmentViewContext: { Provider: "RecruitmentViewContext" },
     useAuthSession: () => ({ user: { id: 7, permissions: options.permissions ?? ['employees.manage'] } }),
     useToast: () => () => {},

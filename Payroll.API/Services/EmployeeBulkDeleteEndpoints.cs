@@ -11,6 +11,7 @@ public static class EmployeeBulkDeleteEndpoints
 {
     private sealed record Review(int ClientId, int UserId, EmployeeRepository.EmployeeDeleteReviewRow[] Eligible);
     private sealed record UnlinkReview(int ClientId, int UserId, EmployeeRepository.EmployeeUnlinkPlan Plan);
+    private sealed record CleanupReview(int UserId, EmployeeCleanupRequest Request, string Version);
 
     public static void MapEmployeeBulkDelete(this WebApplication app)
     {
@@ -42,8 +43,33 @@ public static class EmployeeBulkDeleteEndpoints
                 JsonSerializer.Serialize(new UnlinkReview(request.ClientId, actor.Id, unlink)), TimeSpan.FromMinutes(15));
             return Results.Ok(new { Employees = rows, EligibleEmployeeIds = eligible.Select(row => row.EmployeeId).ToArray(),
                 ReviewToken = reviewToken, UnlinkReviewToken = unlinkReviewToken,
+                CleanupKeys = EmployeeRepository.AllowedCleanupKeys(actor, request.ClientId),
                 UnlinkableLoginLinks = unlink.Logins.Length, UnlinkableAttendanceMappings = unlink.Attendance.Length });
         }).WithName("PreviewBulkEmployeeDelete").WithOpenApi();
+
+        routes.MapPost("/cleanup/preview", async (EmployeeCleanupRequest request, EmployeeRepository repository,
+            IDataProtectionProvider protection, HttpContext context) =>
+        {
+            if (context.Items["User"] is not AuthUser actor) return Results.StatusCode(403);
+            var plan = await repository.PreviewEmployeeCleanupAsync(request, actor, context.RequestAborted);
+            var reviewToken = plan.Removable == 0 ? "" : CleanupProtector(protection).Protect(
+                JsonSerializer.Serialize(new CleanupReview(actor.Id, request, plan.Version)), TimeSpan.FromMinutes(10));
+            return Results.Ok(new { plan.Rows, plan.Removable, ReviewToken = reviewToken });
+        }).WithName("PreviewEmployeeRecordCleanup");
+
+        routes.MapPost("/cleanup", async (BulkEmployeeDeleteConfirmRequest request, EmployeeRepository repository,
+            IDataProtectionProvider protection, HttpContext context) =>
+        {
+            if (context.Items["User"] is not AuthUser actor) return Results.StatusCode(403);
+            var review = ReadReview<CleanupReview>(request.ReviewToken, CleanupProtector(protection));
+            if (!request.Permanent || review?.UserId != actor.Id || review.Request.ClientId != request.ClientId)
+                return Results.BadRequest(new { error = "Review the records again before confirming deletion." });
+            var ip = context.Connection.RemoteIpAddress?.ToString() ?? "";
+            var agent = context.Request.Headers.UserAgent.ToString();
+            var deleted = await repository.ApplyEmployeeCleanupAsync(review.Request, review.Version, actor,
+                ip[..Math.Min(ip.Length, 80)], agent[..Math.Min(agent.Length, 500)], context.RequestAborted);
+            return Results.Ok(new { Deleted = deleted });
+        }).WithName("ConfirmEmployeeRecordCleanup");
 
         routes.MapPost("/unlink", async (BulkEmployeeUnlinkRequest request, EmployeeRepository repository,
             IDataProtectionProvider protection, HttpContext context) =>
@@ -76,6 +102,9 @@ public static class EmployeeBulkDeleteEndpoints
 
     private static ITimeLimitedDataProtector Protector(IDataProtectionProvider provider) =>
         provider.CreateProtector("EmployeeBulkDelete.Review.v2").ToTimeLimitedDataProtector();
+
+    private static ITimeLimitedDataProtector CleanupProtector(IDataProtectionProvider provider) =>
+        provider.CreateProtector("EmployeeBulkCleanup.Review.v1").ToTimeLimitedDataProtector();
 
     private static ITimeLimitedDataProtector UnlinkProtector(IDataProtectionProvider provider) =>
         provider.CreateProtector("EmployeeBulkUnlink.Review.v1").ToTimeLimitedDataProtector();

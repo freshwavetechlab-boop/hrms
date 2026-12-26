@@ -6,6 +6,7 @@ export type BulkEmployeeDeleteRow = {
   employeeName: string
   links: string[]
   canDelete: boolean
+  groups?: { key: string; label: string; count: number }[]
 }
 
 export type BulkEmployeeDeletePreview = {
@@ -15,6 +16,26 @@ export type BulkEmployeeDeletePreview = {
   unlinkReviewToken?: string
   unlinkableLoginLinks?: number
   unlinkableAttendanceMappings?: number
+  cleanupKeys?: string[]
+}
+
+export type EmployeeCleanupPreview = {
+  reviewToken: string
+  removable: number
+  rows: { employeeId: number; employeeCode: string; count: number; removable: number; firstPeriod: string; lastPeriod: string; protection: string }[]
+}
+
+export function blockingRecordGroups(rows: BulkEmployeeDeleteRow[]) {
+  const groups = new Map<string, { key: string; label: string; count: number; employeeIds: number[] }>()
+  for (const row of rows) {
+    for (const { key, label, count } of row.groups ?? []) {
+      const group = groups.get(key) ?? { key, label, count: 0, employeeIds: [] }
+      group.count += count
+      group.employeeIds.push(row.employeeId)
+      groups.set(key, group)
+    }
+  }
+  return [...groups.values()]
 }
 
 export type BulkEmployeeDeleteResult = {
@@ -23,6 +44,18 @@ export type BulkEmployeeDeleteResult = {
 }
 
 const path = '/api/employees/bulk-delete'
+
+export function previewEmployeeCleanup(clientId: number, employeeIds: number[], group: string, signal: AbortSignal) {
+  const body = { clientId, employeeIds, group }
+  return postJson<typeof body, EmployeeCleanupPreview | null>(`${path}/cleanup/preview`, body, null,
+    { signal, loader: false, toast: false, timeoutMs: 120000 })
+}
+
+export function applyEmployeeCleanup(clientId: number, reviewToken: string) {
+  const body = { clientId, reviewToken, permanent: true }
+  return postJson<typeof body, { deleted: number } | null>(`${path}/cleanup`, body, null,
+    { loader: false, toast: false, timeoutMs: 120000 })
+}
 
 export function previewBulkEmployeeDelete(clientId: number, employeeIds: number[], signal?: AbortSignal) {
   const body = { clientId, employeeIds }
