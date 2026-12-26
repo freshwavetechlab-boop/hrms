@@ -24,4 +24,4 @@ export type InternalInterviewEvent = {
   id: number; interviewId: number; eventKey: string; kind: string; actor: string; source: string;
   text: string; questionEventId?: number | null; offsetMs?: number | null; createdAtUtc: string;
 }
-export type InterviewMediaGrant = { url: string; token: string; identity: string; expiresInSeconds: number }
+export type InterviewMediaGrant = { url: string; token: string; identity: string; expiresInSeconds: number; interviewTools?: boolean }

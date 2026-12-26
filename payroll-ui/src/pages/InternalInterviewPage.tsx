@@ -1,6 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Alert, Button, Card, Checkbox, Input, Modal, Select, Space, Spin, Tag } from 'antd'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
+import { ArrowLeftOutlined, ExpandOutlined, LockOutlined, MoreOutlined, VideoCameraOutlined } from '@ant-design/icons'
+import { WorkspaceIcon, WorkspaceTheme } from '../theme/WorkspaceTheme'
+import InterviewSummary from '../components/InterviewSummary'
+import { roomReady } from '../services/interviewCall'
 import InternalInterviewSetup from '../components/InternalInterviewSetup'
 import InterviewMediaRoom from '../components/InterviewMediaRoom'
 import InterviewDevicePreflight from '../components/InterviewDeviceCheck'
@@ -11,25 +15,26 @@ import InterviewParticipantHistory from '../components/InterviewParticipantHisto
 import { getInternalInterviewCapabilities, getInternalInterviewContext, InterviewSessionClient, InterviewSessionError, issueInterviewLink } from '../services/internalInterviewService'
 import type { InternalInterviewContext, InternalInterviewEvent, InternalInterviewView, InterviewMediaGrant } from '../types/internalInterviews'
 import './InternalInterviewPage.css'
+import './InterviewWindows.css'
 import { sendInterviewInvite } from '../services/recruitmentTalentService'
 import { InterviewEventBuffer } from '../services/interviewEventBuffer'
 import type { InterviewVoicePublisher } from '../services/interviewVoicePlayback'
 
 const utc = (value: string) => new Date(/Z$|[+-]\d\d:\d\d$/.test(value) ? value : value + 'Z')
 function SessionTimer({ started, ended }: { started?: string | null; ended?: string | null }) {
-  const [now, setNow] = useState(Date.now())
+  const [now, setNow] = useState(Date.now)
   useEffect(() => {
     if (!started || ended) return
     const timer = window.setInterval(() => setNow(Date.now()), 1000)
     return () => window.clearInterval(timer)
   }, [started, ended])
   const elapsed = started ? Math.max(0, Math.floor(((ended ? utc(ended).getTime() : now) - utc(started).getTime()) / 1000)) : 0
-  return <b style={{ fontVariantNumeric: 'tabular-nums' }}>Session timer {Math.floor(elapsed / 60)}:{String(elapsed % 60).padStart(2, '0')}</b>
+  return <b style={{ fontVariantNumeric: 'tabular-nums' }}>{Math.floor(elapsed / 60)}:{String(elapsed % 60).padStart(2, '0')}</b>
 }
 export default function InternalInterviewPage({ candidate = false }: { candidate?: boolean }) {
   const { id } = useParams()
   const { hash } = useLocation()
-  return <InterviewSessionScreen key={`${id}:${candidate ? hash : 'panel'}`} candidate={candidate} />
+  return <WorkspaceTheme windows><InterviewSessionScreen key={`${id}:${candidate ? hash : 'panel'}`} candidate={candidate} /></WorkspaceTheme>
 }
 
 function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
@@ -41,6 +46,12 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
   const [context, setContext] = useState<InternalInterviewContext | null>(null)
   const [events, setEvents] = useState<InternalInterviewEvent[]>([])
   const [error, setError] = useState('')
+  const [pollError, setPollError] = useState('')
+  const [showTools, setShowTools] = useState(false)
+  const [seenQuestion, setSeenQuestion] = useState(0)
+  const [awaitJoin, setAwaitJoin] = useState(false)
+  const [left, setLeft] = useState<'left' | 'lost' | null>(null)
+  const [leaving, setLeaving] = useState(false)
   const [busy, setBusy] = useState(false)
   const actionPending = useRef(false)
   const [loaded, setLoaded] = useState(false)
@@ -50,7 +61,7 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
   const [transcriptConsent, setTranscriptConsent] = useState(false)
   const [browserNotice, setBrowserNotice] = useState(false)
   const [grant, setGrant] = useState<InterviewMediaGrant | null>(null)
-  const [devices, setDevices] = useState(() => ({ ...defaultInterviewDevices }))
+  const [devices, setDevices] = useState(() => ({ ...defaultInterviewDevices, cameraEnabled: false, microphoneEnabled: false }))
   const [voicePublisher, setVoicePublisher] = useState<InterviewVoicePublisher | undefined>()
   const [link, setLink] = useState('')
   const [text, setText] = useState('')
@@ -63,22 +74,35 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
   const cursor = useRef(0)
   const polling = useRef(false)
   const container = useRef<HTMLDivElement>(null)
-  const activeView = useRef(view); activeView.current = view
+  const activeView = useRef(view)
+  useLayoutEffect(() => { activeView.current = view }, [view])
   const finished = ['Completed', 'Cancelled', 'No Show'].includes(view?.status || '')
   const refresh = useCallback(async () => {
     if (polling.current) return
     polling.current = true
     try {
-      const next = await client.status(); setView(next); setDraining(!!next.draining)
-      const additions = await client.events(cursor.current)
-      if (additions.length) { cursor.current = additions[additions.length - 1].id; setEvents(current => [...current, ...additions].slice(-10000)) }
-      setError('')
-    } catch (problem) {
-      if (candidate && problem instanceof InterviewSessionError && [401, 403, 404, 410].includes(problem.status)) {
+      const next = await client.status()
+      if (activeView.current && activeView.current.revision > next.revision) return
+      setView(old => old && old.revision > next.revision ? old : next)
+      setDraining(!!next.draining)
+      if (['Completed', 'Cancelled', 'No Show'].includes(next.status)) {
+        if (activeView.current?.status === 'Live') setError('')
+        setAwaitJoin(false); setGrant(null); setLeaving(false); setConfirmation(null); setShowTools(false)
         eventBuffer.current?.close()
-        setView(null); setGrant(null); setEvents([]); cursor.current = 0
       }
-      setError(problem instanceof Error ? problem.message : 'Interview status unavailable.')
+      const additions = await client.events(cursor.current)
+      if (additions.length) {
+        cursor.current = additions[additions.length - 1].id
+        if (candidate && additions.some(event => event.kind === 'question')) setText('')
+        setEvents(current => [...current, ...additions].slice(-10000))
+      }
+      setPollError('')
+    } catch (problem) {
+      if (problem instanceof InterviewSessionError && [401, 403, 404, 410].includes(problem.status)) {
+        eventBuffer.current?.close()
+        setView(null); setGrant(null); setAwaitJoin(false); setEvents([]); cursor.current = 0
+      }
+      setPollError(problem instanceof Error ? problem.message : 'Interview status unavailable.')
     }
     finally { setLoaded(true); polling.current = false }
   }, [client, candidate])
@@ -87,10 +111,10 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
       void getInternalInterviewContext(id).then(result => { if (result.ok) setContext(result.data) })
       void getInternalInterviewCapabilities().then(result => { setCanConfigure(result.canManage); if (result.enabled) setDraining(result.acceptingNewSessions === false) })
     }
-    void refresh(); const timer = window.setInterval(() => void refresh(), 3000)
-    return () => window.clearInterval(timer)
+    const first = window.setTimeout(() => void refresh(), 0)
+    const timer = window.setInterval(() => void refresh(), 3000)
+    return () => { window.clearTimeout(first); window.clearInterval(timer) }
   }, [id, candidate, refresh])
-  useEffect(() => { if (finished) { setGrant(null); eventBuffer.current?.close() } }, [finished])
   useEffect(() => {
     if (!candidate || !token) return
     let disposed = false
@@ -145,67 +169,65 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
   }, [candidate, browserEvent])
   const lastQuestion = [...events].reverse().find(event => event.kind === 'question')
   const answered = !!lastQuestion && events.some(event => event.kind === 'answer' && event.questionEventId === lastQuestion.id)
-  useEffect(() => { if (candidate) setText('') }, [candidate, lastQuestion?.id])
   const confirmAction = () => act(async () => {
     if (!view || !confirmation) return
-    if (confirmation === 'complete') await client.command('complete', view.revision)
+    if (confirmation === 'complete') {
+      const result = await client.command('complete', view.revision)
+      setView(result); setGrant(null); setAwaitJoin(false)
+    }
     else if (confirmation === 'schedule') { await client.resetSchedule(view.revision); setLink(''); setSetupMode(null) }
     else { const result = await issueInterviewLink(id); if (!result.ok || !result.data) throw new Error(result.error); setLink(result.data.url) }
     setConfirmation(null)
   })
-  return <main className="internal-interview-page" ref={container}>
-    <header><div><span>TALENT ACQUISITION · INTERNAL INTERVIEW</span><h1>{view?.candidateName || context?.candidateName || 'Interview session'}</h1><p>{view?.positionTitle || context?.positionTitle} · {view?.roundCode || context?.roundCode}</p></div><Space wrap>{view && <Tag color={view.status === 'Live' ? 'green' : 'blue'}>{view.status}</Tag>}{!candidate && <Button onClick={() => navigate('/recruitment/interviews')}>Back to Interview Tracker</Button>}<Button onClick={() => void container.current?.requestFullscreen().catch(() => setError('Fullscreen is unavailable in this browser.'))}>Fullscreen</Button></Space></header>
-    {error && <Alert type="warning" showIcon message={error} action={<Button onClick={() => void refresh()}>Refresh</Button>} />}
-    {evidenceWarning && <Alert type="info" showIcon message={evidenceWarning} />}
-    {draining && <Alert type="info" showIcon message="Interview maintenance: new sessions are paused" description="Live interviews can continue and finish. Waiting candidates should contact HR to reschedule; saved evidence remains available to authorized reviewers." />}
-    {!loaded && <Spin tip="Loading secured interview…" />}
-    {!view && context && !candidate && canConfigure && !draining && <InternalInterviewSetup context={context} onSaved={() => void refresh()} />}
-    {view && <>
-      <div className="interview-session-summary"><Tag>{view.configuration.mode} Interview</Tag><span>{utc(view.scheduledStart).toLocaleString(undefined, { timeZone: 'UTC', dateStyle: 'medium', timeStyle: 'short' })} · {view.timeZoneId}</span><SessionTimer started={view.startedAtUtc} ended={view.endedAtUtc} /><Tag>Control: {view.control}</Tag></div>
-      {candidate && !view.consentAtUtc && !finished && <Card title="Before you join">
-        <p>You may check your camera and microphone locally after consent; they are shared with the room only when you choose Join audio/video with those devices on. Focus, visibility, fullscreen, device and connection events may be captured for human review. These signals do not establish cheating and never automatically reject you. Clipboard contents are not collected.</p>
-        <Space direction="vertical">
-          <Checkbox checked={browserNotice} onChange={e => setBrowserNotice(e.target.checked)}>I have read the interview privacy and browser-event notice.</Checkbox>
-          {view.configuration.recordingEnabled && <Checkbox checked={recordConsent} onChange={e => setRecordConsent(e.target.checked)}>I consent to interview audio/video recording and authorized HR replay.</Checkbox>}
-          {view.configuration.transcriptionEnabled && <Checkbox checked={transcriptConsent} onChange={e => setTranscriptConsent(e.target.checked)}>I consent to saving my written answers{view.speechEnabled ? ' and local speech transcription' : ''} for an AI-assisted draft and human review.</Checkbox>}
-          <p>If you do not consent, contact HR to arrange an alternative. No hiring decision is made by this page.</p>
-          <Button type="primary" loading={busy} disabled={draining || !browserNotice || (view.configuration.recordingEnabled && !recordConsent) || (view.configuration.transcriptionEnabled && !transcriptConsent)} onClick={() => void act(() => client.consent(recordConsent, transcriptConsent, view.noticeVersion))}>Agree and enter waiting room</Button>
-        </Space>
-      </Card>}
-      {view.status === 'Waiting' && <Alert showIcon type="info" message={candidate ? 'You are in the waiting room. The panel will start your interview.' : 'Candidate consent received. Ready to start.'} />}
-      {view.mediaError && <Alert type="warning" showIcon message="Media needs attention" description={view.mediaError} />}
-      {view.mediaState === 'Starting' && <Alert type="info" showIcon message="Preparing the private audio/video room…" />}
-      {view.mediaState === 'Closing' && <Alert type="warning" showIcon message="Session ended; the server is still confirming media-room closure. Pending closure will retry." />}
-      {!finished && !grant && (!candidate || !!view.consentAtUtc) && <InterviewDevicePreflight preferences={devices} onChange={setDevices} />}
-      <Space wrap className="interview-session-actions">
-        {!candidate && view.canManage && <Button onClick={() => setSetupMode(setupMode === 'bank' ? null : 'bank')}>{setupMode === 'bank' ? 'Close question bank' : 'Manage job question bank'}</Button>}
-        {!candidate && view.canManage && view.status === 'Scheduled' && !view.consentAtUtc && <Button disabled={draining} onClick={() => setSetupMode(setupMode === 'settings' ? null : 'settings')}>Edit internal settings</Button>}
-        {!candidate && view.canResetSchedule && <Button type="primary" disabled={busy || draining} onClick={() => setConfirmation('schedule')}>Use updated schedule</Button>}
-        {!candidate && !finished && view.canManage && <Button loading={busy} disabled={view.status === 'Live' || draining} onClick={() => void act(async () => { const result = await sendInterviewInvite(id); if (!result.ok) throw new Error(result.error) })}>Send candidate & panel invites</Button>}
-        {!candidate && !finished && view.canManage && <Button disabled={view.status === 'Live' || busy || draining} onClick={() => setConfirmation('link')}>Generate candidate link</Button>}
-        {!candidate && view.status === 'Waiting' && <Button type="primary" loading={busy} disabled={draining} onClick={() => void act(() => client.command('start', view.revision))}>Start interview</Button>}
-        {view.status === 'Live' && !grant && <Button type="primary" loading={busy} onClick={() => void act(async () => setGrant(await client.join()))}>Join audio/video</Button>}
-        {!candidate && view.status === 'Live' && <>
-          {view.control === 'Human' && view.configuration.mode !== 'Human' && <Select aria-label="AI interview section" placeholder="All remaining approved sections" allowClear style={{ minWidth: 250, maxWidth: '100%' }} value={sectionSkill} onChange={setSectionSkill} options={[...new Set((view.questions || []).map(q => q.skill))].filter(Boolean).map(skill => ({ value: skill, label: skill }))} />}
-          <Button onClick={() => void act(() => client.command(view.control === 'AI' ? 'human' : 'ai', view.revision, view.control === 'Human' ? sectionSkill : undefined))} disabled={busy || view.configuration.mode === 'Human'}>{view.control === 'AI' ? 'Resume human control' : 'Hand control to AI'}</Button><Button danger disabled={busy} onClick={() => setConfirmation('complete')}>Complete interview session</Button></>}
-      </Space>
-      {!candidate && <Modal open={confirmation !== null} getContainer={() => container.current || document.body} title={confirmation === 'complete' ? 'End this session?' : confirmation === 'schedule' ? 'Use the updated schedule?' : 'Generate a new candidate link?'}
-        onOk={() => void confirmAction()} onCancel={() => { if (!busy) setConfirmation(null) }} confirmLoading={busy} cancelButtonProps={{ disabled: busy }} closable={!busy} keyboard={!busy} maskClosable={false} destroyOnClose>
-        <p>{confirmation === 'complete' ? 'Panel feedback and the final hiring decision remain separate HR actions.' : confirmation === 'schedule' ? 'Previous links and consent will be revoked. The interview has not started; question snapshots and audit history remain available.' : 'The previous link will stop working and candidate consent must be given again.'}</p>
-        {error && <Alert type="warning" showIcon message={error} />}
-      </Modal>}
-      {!candidate && context && view.canManage && setupMode && <InternalInterviewSetup key={setupMode + view.revision} context={context} bankOnly={setupMode === 'bank' || view.status !== 'Scheduled' || !!view.consentAtUtc} initial={{ ...view.configuration, questionIds: (view.questions || []).map(q => q.id) }} onSaved={() => { setSetupMode(null); setLink(''); void refresh() }} />}
-      {link && !finished && <Card title="Candidate-only interview link"><Input.TextArea readOnly value={link} autoSize /><Button onClick={() => void navigator.clipboard.writeText(link).catch(() => setError('Clipboard unavailable; copy the link from the field.'))}>Copy candidate link</Button><small>Send this only to the candidate. Panel members use their normal HRMS login.</small></Card>}
-      {grant && <InterviewMediaRoom grant={grant} devices={devices} onDevicesChange={setDevices} onLeave={() => setGrant(null)} onEvent={browserEvent} onError={setError} onVoicePublisher={publisher => setVoicePublisher(() => publisher)} />}
-      {finished && <Alert type="success" message="Interview session ended" description="Session evidence is retained for authorized review. Your application outcome is a separate human HR decision." />}
+  // Only a request on this tab can carry someone from the lobby into media.
+  const ready = roomReady(view)
+  useEffect(() => {
+    if (!awaitJoin || !ready || grant) return
+    let current = true
+    void client.join().then(next => {
+      if (current) { setGrant(next); setLeft(null); setShowTools(false) }
+    }).catch(problem => {
+      if (current) {
+        setLeft('lost')
+        setError(problem instanceof Error ? problem.message : 'Could not join the room. Try again.')
+      }
+    }).finally(() => { if (current) setAwaitJoin(false) })
+    return () => { current = false }
+  }, [awaitJoin, ready, client, grant])
+  const requestJoin = () => act(async () => {
+    if (!view) return
+    const next = candidate && !view.consentAtUtc
+      ? await client.consent(recordConsent, transcriptConsent, view.noticeVersion)
+      : !candidate && view.status === 'Waiting' ? await client.command('start', view.revision) : view
+    setView(old => old && old.revision > next.revision ? old : next)
+    setAwaitJoin(true)
+  })
+  const release = (reason: 'lost' | 'left') => {
+    setLeaving(false); setGrant(null); setLeft(reason); setAwaitJoin(false); setConfirmation(null)
+    setDevices(previous => ({ ...previous, microphoneEnabled: false, cameraEnabled: false }))
+    if (reason === 'left') setError('')
+  }
+  const needNotice = !!(view && candidate && !view.consentAtUtc)
+  const privacyReady = !needNotice || (browserNotice && (!view?.configuration.recordingEnabled || recordConsent) && (!view?.configuration.transcriptionEnabled || transcriptConsent))
+  const resetPreview = () => setDevices(previous => ({ ...previous, cameraEnabled: false, microphoneEnabled: false }))
+  const live = view?.status === 'Live'
+  const waiting = view?.status === 'Waiting'
+  const scheduled = view?.status === 'Scheduled'
+  const label = view?.candidateName || context?.candidateName || 'Interview'
+  const when = (value: string, day = false) => utc(value).toLocaleString(undefined, { timeZone: 'UTC', dateStyle: day ? 'medium' : undefined, timeStyle: 'short' })
+  const schedule = view && <span>{when(view.scheduledStart, true)} – {when(view.scheduledEnd)} · {view.timeZoneId}</span>
+  const heading = left === 'lost' ? 'Connection lost' : left ? 'You left the call' : live ? ready ? 'Ready to join?' : 'Preparing your room'
+    : waiting ? candidate ? 'Waiting for the panel' : 'Someone wants to join' : candidate ? 'Ready to join?' : 'Waiting for the candidate'
+  const detail = view && <div className="iv-detail">
+    <strong>{view.candidateName}</strong><span>{view.positionTitle} · {view.roundCode}</span>{schedule}
+    <span>{view.configuration.mode} interview · Room {id}</span>
+    <span>{view.configuration.recordingEnabled ? 'Recording enabled' : 'Recording off'}</span>
+    {live && <span>In progress · <SessionTimer started={view.startedAtUtc} /> · Ends at {when(view.scheduledEnd)}</span>}
+    {live && !candidate && <Button danger onClick={() => setConfirmation('complete')}>End for everyone</Button>}
+  </div>
+  const timeline = view && <>
       {candidate && view.speechEnabled === true && view.status === 'Live' && view.transcriptionConsent && !answered && <InterviewVoiceControls client={client} question={lastQuestion || events.find(event => event.kind === 'introduction')} answerSeconds={view.configuration.answerSeconds} publishVoice={voicePublisher} microphoneId={devices.microphoneId} speakerId={devices.speakerId} onDraft={setText} onError={setError} />}
       {!candidate && view.status === 'Live' && events.some(event => event.kind === 'ai-error') && <Button disabled={busy} onClick={() => void act(() => client.retryAi())}>Retry AI assistance</Button>}
-      {!candidate && finished && <InterviewEvidenceReview client={client} events={events} canAnalyze={view.status === 'Completed' && view.transcriptionConsent} onError={setError} />}
-      {!candidate && (view.startedAtUtc || finished) && <InterviewParticipantHistory events={events} />}
-      {!candidate && finished && <Card title="Human panel outcome"><Space wrap>
-        <Button type="primary" onClick={() => navigate(`/recruitment/interviews?feedbackInterviewId=${id}`)}>Panel feedback / rubric</Button>
-        {view.canManage && <Button onClick={() => navigate(`/recruitment/interviews?decisionInterviewId=${id}`)}>Final human decision / another round</Button>}
-      </Space><p>Uses the existing authorized feedback and interview-result workflow. AI notes do not populate or approve a score, selection or rejection.</p></Card>}
       <div className="internal-interview-columns">
         <Card title="Question / answer timeline">{events.filter(event => ['introduction', 'question', 'answer', 'transcript', 'answer-timeout', 'questions-finished'].includes(event.kind)).map(event => <section key={event.id} id={`interview-event-${event.id}`} className="interview-timeline-item"><small>{utc(event.createdAtUtc).toLocaleTimeString()} · {event.actor} · {event.source}</small><p>{event.text}</p></section>)}
           {!finished && view.status === 'Live' && <>
@@ -215,6 +237,98 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
         </Card>
         {!candidate && <Card title="Panel notes & review-only session events"><Alert type="info" message="Browser events are self-reported observations, not cheating scores or hiring recommendations." />{events.filter(event => !['question', 'answer', 'transcript', 'ai-review', 'ai-summary'].includes(event.kind) && (event.kind !== 'ai-error' || !finished)).map(event => <section key={event.id} className="interview-timeline-item"><small>{utc(event.createdAtUtc).toLocaleTimeString()} · {event.kind} · {event.source}</small>{event.text && <p>{event.text}</p>}</section>)}</Card>}
       </div>
+  </>
+  const tools = view && <>
+      <Space wrap className="interview-session-actions">
+        {!candidate && view.canManage && <Button onClick={() => setSetupMode(setupMode === 'bank' ? null : 'bank')}>{setupMode === 'bank' ? 'Close question bank' : 'Manage job question bank'}</Button>}
+        {!candidate && view.canManage && view.status === 'Scheduled' && !view.consentAtUtc && <Button disabled={draining} onClick={() => setSetupMode(setupMode === 'settings' ? null : 'settings')}>Edit internal settings</Button>}
+        {!candidate && view.canResetSchedule && <Button type="primary" disabled={busy || draining} onClick={() => setConfirmation('schedule')}>Use updated schedule</Button>}
+        {!candidate && !finished && !live && view.canManage && <Button loading={busy} disabled={view.status === 'Live' || draining} onClick={() => void act(async () => { const result = await sendInterviewInvite(id); if (!result.ok) throw new Error(result.error) })}>Send candidate & panel invites</Button>}
+        {!candidate && !finished && !live && view.canManage && <Button disabled={view.status === 'Live' || busy || draining} onClick={() => setConfirmation('link')}>Generate candidate link</Button>}
+        {!candidate && live && view.configuration.mode !== 'Human' && <>
+          {view.control === 'Human' && <Select aria-label="AI interview section" placeholder="All remaining approved sections" allowClear style={{ minWidth: 250, maxWidth: '100%' }} value={sectionSkill} onChange={setSectionSkill} options={[...new Set((view.questions || []).map(q => q.skill))].filter(Boolean).map(skill => ({ value: skill, label: skill }))} />}
+          <Button onClick={() => void act(() => client.command(view.control === 'AI' ? 'human' : 'ai', view.revision, view.control === 'Human' ? sectionSkill : undefined))} disabled={busy}>{view.control === 'AI' ? 'Resume human control' : 'Hand control to AI'}</Button></>}
+      </Space>
+      {!candidate && context && view.canManage && setupMode && <InternalInterviewSetup key={setupMode} context={context} bankOnly={setupMode === 'bank' || view.status !== 'Scheduled' || !!view.consentAtUtc} initial={{ ...view.configuration, questionIds: (view.questions || []).map(q => q.id) }} onSaved={() => { setSetupMode(null); setLink(''); void refresh() }} />}
+      {link && !finished && <Card title="Candidate-only interview link"><Input.TextArea readOnly value={link} autoSize /><Button onClick={() => void navigator.clipboard.writeText(link).catch(() => setError('Clipboard unavailable; copy the link from the field.'))}>Copy candidate link</Button><small>Send this only to the candidate. Panel members use their normal HRMS login.</small></Card>}
+      {live && timeline}
+      {!candidate && live && <InterviewParticipantHistory events={events} />}
+  </>
+  const openTools = () => { setShowTools(true); setSeenQuestion(lastQuestion?.id || 0) }
+  const inRoom = !!grant && live
+  return <main className={'internal-interview-page iv-meet' + (inRoom ? ' iv-in-call' : '')} ref={container}>
+    {!inRoom && <header className="iv-header">
+      <div className="iv-brand"><img src="/assets/FrevoOneLogo.png" alt="FrevOne"/><span>Interview</span></div>
+      <div className="iv-header-actions">
+        {!candidate && <Button type="text" icon={<ArrowLeftOutlined />} onClick={() => navigate('/recruitment/interviews')}>Interviews</Button>}
+        {document.fullscreenEnabled && <Button type="text" shape="circle" aria-label="Toggle fullscreen" icon={<ExpandOutlined />} onClick={() => void (document.fullscreenElement ? document.exitFullscreen() : container.current?.requestFullscreen())?.catch(() => setError('Fullscreen unavailable.'))}/>}
+        {view && !finished && (!candidate || live) && <Button type="text" aria-label="Interview tools" title="Interview tools" icon={<MoreOutlined />} onClick={openTools}/>}
+      </div>
+    </header>}
+    <div className="iv-notices">
+      {error && <Alert type="warning" showIcon message={error} closable onClose={() => setError('')} />}
+      {pollError && <Alert type="warning" showIcon message={pollError} action={<Button onClick={() => void refresh()}>Refresh</Button>} />}
+      {evidenceWarning && <Alert className="iv-sync" type="info" showIcon message={evidenceWarning} />}
+      {draining && !live && !finished && <Alert type="info" showIcon message="New interviews are paused. Contact HR to reschedule." />}
+      {view?.mediaError && <Alert type="warning" showIcon message="Media needs attention" description={view.mediaError} />}
+    </div>
+    {!loaded && <Spin />}
+    {!view && context && !candidate && canConfigure && !draining && <div className="iv-review"><h1>{label}</h1><p>{context.positionTitle} · {context.roundCode}</p><InternalInterviewSetup context={context} onSaved={() => void refresh()} /></div>}
+    {view && <>
+      {!finished && !grant && <section className="iv-lobby">
+        <InterviewDevicePreflight key={privacyReady ? 'ready' : 'locked'} preferences={devices} onChange={setDevices} locked={!privacyReady} name={candidate ? label : 'You'} />
+        <div className="iv-welcome">
+          <div className="iv-meeting-title"><VideoCameraOutlined /> {view.positionTitle} · {view.roundCode}</div>
+          <h1>{heading}</h1>
+          <p className="iv-lobby-name">{label}</p>{schedule}
+          <div className="iv-meta"><LockOutlined /> Room {id} · {view.configuration.recordingEnabled ? 'Recording enabled' : 'Recording off'}</div>
+          {needNotice && <div className={'iv-consent' + (privacyReady ? ' accepted' : '')}>
+            <div className="iv-notice-title"><WorkspaceIcon icon="shield"/><strong>Before you join</strong></div>
+            <p>Your preview is private. Enabled devices go live on entry. Focus, visibility, fullscreen, copy/paste, device and connection events may be logged for human review. Clipboard contents stay private. Events never decide your application.</p>
+            <Checkbox checked={browserNotice} onChange={e => { setBrowserNotice(e.target.checked); if (!e.target.checked) resetPreview() }}>I’ve read the privacy and browser activity notice.</Checkbox>
+            {view.configuration.recordingEnabled && <Checkbox checked={recordConsent} onChange={e => { setRecordConsent(e.target.checked); if (!e.target.checked) resetPreview() }}>I consent to interview audio/video recording and authorized HR replay.</Checkbox>}
+            {view.configuration.transcriptionEnabled && <Checkbox checked={transcriptConsent} onChange={e => { setTranscriptConsent(e.target.checked); if (!e.target.checked) resetPreview() }}>I consent to saving my written answers{view.speechEnabled ? ' and local speech transcription' : ''} for an AI-assisted draft and human review.</Checkbox>}
+            <small>Contact HR for an alternative if you do not consent.</small>
+          </div>}
+          {!candidate && waiting && <p className="iv-knock" role="status">{label} is waiting. You can admit them now.</p>}
+          {!candidate && scheduled && <p role="status">You can admit the candidate here once they ask to join.</p>}
+          {candidate && waiting && <p role="status">{awaitJoin ? 'You’ll join automatically when admitted, with the devices you turn on.' : 'The panel has your request. Stay on this page.'}</p>}
+          {live && <p role="status">Interview in progress · Ends at {when(view.scheduledEnd)}{!ready && ' · Connecting to the media server…'}</p>}
+          <div className="iv-entry-actions">
+            {awaitJoin && <Button shape="round" size="large" onClick={() => setAwaitJoin(false)}>{ready ? 'Cancel connection' : 'Cancel auto-join'}</Button>}
+            {!awaitJoin && (live || waiting || (candidate && scheduled)) && <Button type="primary" size="large" shape="round" className="iv-join" loading={busy}
+              disabled={!privacyReady || (!live && draining) || (live && !ready)}
+              onClick={() => void requestJoin()}>{left ? 'Rejoin' : live ? 'Join now' : candidate ? waiting ? 'Join when admitted' : 'Agree & ask to join' : 'Admit & join'}</Button>}
+            {live && !candidate && <Button danger size="large" shape="round" disabled={busy} onClick={() => setConfirmation('complete')}>End for everyone</Button>}
+            {!candidate && scheduled && view.canManage && <Button shape="round" type="primary" onClick={openTools}>Invites & settings</Button>}
+          </div>
+          {!candidate && view.canResetSchedule && <Button onClick={() => setConfirmation('schedule')}>Use updated schedule</Button>}
+        </div>
+      </section>}
+      <Modal rootClassName="iv-dialog" open={showTools && !inRoom && !finished} destroyOnClose title={<span className="iv-dialog-title"><WorkspaceIcon icon="jobBag"/>Interview tools</span>} width={820} footer={null} onCancel={() => setShowTools(false)} getContainer={() => container.current || document.body}>
+        {tools}
+      </Modal>
+      {!candidate && <Modal rootClassName="iv-dialog" open={leaving} title={<span className="iv-dialog-title"><WorkspaceIcon icon="handset"/>Leave this call?</span>} getContainer={() => container.current || document.body}
+        onCancel={() => setLeaving(false)} footer={<Space wrap>
+          <Button onClick={() => setLeaving(false)}>Cancel</Button>
+          <Button onClick={() => release('left')}>Just leave</Button>
+          <Button danger type="primary" onClick={() => { setLeaving(false); setConfirmation('complete') }}>End for everyone</Button>
+        </Space>}>
+        <p>If you just leave, others can continue. You can rejoin until the room ends at {when(view.scheduledEnd)} ({view.timeZoneId}).</p>
+      </Modal>}
+      {!candidate && <Modal rootClassName="iv-dialog" open={confirmation !== null} getContainer={() => container.current || document.body} title={confirmation === 'complete' ? <span className="iv-dialog-title"><WorkspaceIcon icon="deactivate"/>End the interview for everyone?</span> : confirmation === 'schedule' ? 'Use the updated schedule?' : 'Generate a new candidate link?'}
+        okText={confirmation === 'complete' ? 'End for everyone' : 'Confirm'} okButtonProps={{ danger: confirmation === 'complete' }} onOk={() => void confirmAction()} onCancel={() => { if (!busy) setConfirmation(null) }} confirmLoading={busy} cancelButtonProps={{ disabled: busy }} closable={!busy} keyboard={!busy} maskClosable={false} destroyOnClose>
+        <p>{confirmation === 'complete' ? 'Everyone will be disconnected and cannot rejoin this session. Feedback and the hiring decision stay separate.' : confirmation === 'schedule' ? 'Previous links and consent will be revoked. The interview has not started; question snapshots and audit history remain available.' : 'The previous link will stop working and candidate consent must be given again.'}</p>
+        {error && <Alert type="warning" showIcon message={error} />}
+      </Modal>}
+      {live && grant && <InterviewMediaRoom grant={grant} devices={devices} onDevicesChange={setDevices}
+        onLeave={() => candidate ? release('left') : setLeaving(true)} onDisconnected={() => release('lost')} onEvent={browserEvent} onError={setError}
+        onVoicePublisher={publisher => setVoicePublisher(() => publisher)} onEnd={candidate ? undefined : () => setConfirmation('complete')}
+        label={'Room ' + id + ' · ' + label} details={detail} tools={tools} recording={view.configuration.recordingEnabled}
+        onTools={() => setSeenQuestion(lastQuestion?.id || 0)} questionPending={candidate && (lastQuestion?.id || 0) > seenQuestion} />}
+      {finished && <InterviewSummary view={view} candidate={candidate} roomId={id} date={schedule} timeline={timeline}
+        history={!candidate && <InterviewParticipantHistory events={events} />}
+        review={!candidate && <InterviewEvidenceReview client={client} events={events} canAnalyze={view.status === 'Completed' && view.transcriptionConsent} onError={setError} />} />}
     </>}
   </main>
 }

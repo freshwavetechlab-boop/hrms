@@ -117,7 +117,7 @@ public partial class ReportingRepository
         if (change != null) await db.ExecuteScalarAsync<int?>("SELECT Id FROM clients WHERE Id=@clientId FOR UPDATE", new { clientId }, tx);
         var client = await ReadInvoiceClient(db, tx, clientId) ?? throw new KeyNotFoundException("Select an active client.");
         var regions = ReadRegionTemplates(client);
-        if (UsesRegionBilling(client, regions.Count) != regionId.HasValue || regionId is int id && !regions.ContainsKey(id))
+        if ((regions.Count > 0) != regionId.HasValue || regionId is int id && !regions.ContainsKey(id))
             throw new ArgumentException("Select a configured billing region for this client.");
         var template = regionId is int key ? regions[key] : ResolveInvoiceTemplate(client, clientId);
         var (_, module, rules) = await ReadBillingRulesAsync(db, tx, clientId,

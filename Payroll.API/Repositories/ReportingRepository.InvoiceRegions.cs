@@ -28,10 +28,8 @@ public partial class ReportingRepository
         var regions = ReadRegionTemplates(client).Select(pair => new BillingInvoiceRegion(pair.Key,
             pair.Value.RegionName ?? locations.FirstOrDefault(location => location.Id == pair.Key)?.Name ?? $"Region {pair.Key}",
             RegionLocations(pair.Key, pair.Value))).OrderBy(region => region.Name, StringComparer.OrdinalIgnoreCase).ToList();
-        return new(UsesRegionBilling(client, regions.Count), locations, regions);
+        return new(regions.Count > 0, locations, regions);
     }
-
-    private static bool UsesRegionBilling(InvoiceClient client, int regions) => regions > 0 || client.Code.Equals("NHIDCL", StringComparison.OrdinalIgnoreCase);
 
     private static List<int> RegionLocations(int regionId, ClientInvoiceTemplate template) =>
         [.. (template.RegionLocationIds ?? []).Append(regionId).Distinct().Order()];

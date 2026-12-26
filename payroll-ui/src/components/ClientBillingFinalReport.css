@@ -8,7 +8,9 @@
 .billing-final-toolbar, .billing-final-toolbar label { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .billing-final-toolbar label { font-size: 12px; font-weight: 650; }
 .billing-final-toolbar input { width: 145px; color: inherit; font: inherit; padding: 5px 8px; border: 1px solid var(--hrms-line); border-radius: 6px; }
-.client-billing-final .billing-final-sheet { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; gap: 12px; padding: 14px; }
+.client-billing-final .billing-final-sheet { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; gap: 12px; padding: 14px; overflow-y: auto; }
+.billing-final-sheet > .ant-smart-table.table-fill-height { min-height: 300px; }
+.billing-final-sheet .ant-table-container > .ant-table-summary { display: block !important; flex: none; min-width: 0 !important; }
 .billing-final-sheet > .ant-empty, .billing-final-sheet > .ant-spin { margin: 32px auto; }
 .billing-final-header { flex: none; }
 .billing-final-preview-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
@@ -28,6 +30,9 @@
 .client-billing-final .billing-final-banner .ant-input-affix-wrapper:is(:hover, :focus-within) { background: #ffffb5; border-color: #a39f3b; }
 .billing-final-banner .ant-input-suffix { color: #524d1a; }
 @media (max-width: 640px) {
+  .billing-final-sheet .ant-table-actions { width: 100%; flex-wrap: wrap; }
+  .billing-final-sheet .ant-table-actions .table-filter { width: 100% !important; }
+  .billing-final-sheet > .ant-smart-table.table-fill-height { min-height: 370px; }
   .billing-final-preview-grid { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .client-billing-final .billing-final-sheet { padding: 8px; }
   .billing-final-banner { padding-inline: 6px; }

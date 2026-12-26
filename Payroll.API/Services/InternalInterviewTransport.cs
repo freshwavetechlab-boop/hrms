@@ -53,9 +53,10 @@ public sealed class InternalInterviewTransport(IConfiguration configuration, IHt
         var options = await OptionsAsync(ct);
         ValidateConfiguration(options);
         var identity = access.IsCandidate ? "candidate" : $"panel-{access.User!.Id}";
+        var name = access.IsCandidate ? access.Context.CandidateName : access.User!.DisplayName;
         var token = CreateToken(options.LiveKitApiKey, options.LiveKitApiSecret, access.Session.RoomId, identity,
-            time.GetUtcNow(), TimeSpan.FromMinutes(2), false);
-        return new { url = options.LiveKitUrl, token, identity, expiresInSeconds = 120 };
+            time.GetUtcNow(), TimeSpan.FromMinutes(2), false, participantName: name, interviewTools: true);
+        return new { url = options.LiveKitUrl, token, identity, expiresInSeconds = 120, interviewTools = true };
     }
 
     public Task<JsonElement> CreateRoomAsync(InternalInterviewSession session, int panelCount, CancellationToken ct)
@@ -158,16 +159,19 @@ public sealed class InternalInterviewTransport(IConfiguration configuration, IHt
         return new { url = options.LiveKitUrl, token, identity, expiresInSeconds = ttl };
     }
 
-    internal static string CreateToken(string key, string secret, string room, string identity, DateTimeOffset now, TimeSpan lifetime, bool service, bool recording = false, bool manageParticipants = false, bool supportCall = false, bool direct = false, string? participantName = null)
+    internal static string CreateToken(string key, string secret, string room, string identity, DateTimeOffset now, TimeSpan lifetime, bool service, bool recording = false, bool manageParticipants = false, bool supportCall = false, bool direct = false, string? participantName = null, bool interviewTools = false)
     {
         Require(Guid.TryParseExact(room, "N", out _), "Invalid interview room.");
         Require(lifetime > TimeSpan.Zero && lifetime <= TimeSpan.FromMinutes(2), "Invalid room token lifetime.");
+        // Only the authorized interview join path opts into presentation and in-room messages.
+        var interactive = interviewTools && !supportCall && !service;
         var video = service
             ? new Dictionary<string, object> { ["room"] = room, [recording ? "roomRecord" : manageParticipants ? "roomAdmin" : "roomCreate"] = true }
             : new Dictionary<string, object> { ["room"] = room, ["roomJoin"] = true, ["canPublish"] = true,
-                ["canSubscribe"] = true, ["canPublishData"] = false, ["canUpdateOwnMetadata"] = false,
+                ["canSubscribe"] = true, ["canPublishData"] = interactive, ["canUpdateOwnMetadata"] = false,
                 ["canPublishSources"] = supportCall
                     ? direct ? new[] { "microphone", "screen_share", "camera" } : new[] { "microphone", "screen_share" }
+                    : interactive ? new[] { "camera", "microphone", "screen_share", "screen_share_audio" }
                     : new[] { "camera", "microphone" } };
         var payload = new Dictionary<string, object> { ["iss"] = key, ["sub"] = identity, ["nbf"] = now.AddSeconds(-5).ToUnixTimeSeconds(), ["exp"] = now.Add(lifetime).ToUnixTimeSeconds(), ["video"] = video };
         if (participantName is not null) payload["name"] = participantName;

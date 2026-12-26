@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { Alert, Button, Card, Checkbox, Select, Space } from 'antd'
+import { Alert, Button, Select, Space } from 'antd'
+import { SettingOutlined } from '@ant-design/icons'
+import { CallButton } from './InterviewControls'
+import { initials } from '../services/interviewCall'
 import { InterviewDeviceCheck, InterviewSpeakerCheck, supportsInterviewSpeakerSelection, watchInterviewMicrophone,
   type InterviewDevicePreferences, type InterviewInputKind } from '../services/interviewDeviceCheck'
 
@@ -20,20 +23,23 @@ export function InterviewDeviceSelectors({ preferences, devices, disabled, onSel
   })}</div>
 }
 
-export default function InterviewDevicePreflight({ preferences, onChange }: {
+export default function InterviewDevicePreflight({ preferences, onChange, name, locked = false }: {
+  name: string; locked?: boolean;
   preferences: InterviewDevicePreferences; onChange: (value: InterviewDevicePreferences) => void;
 }) {
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([])
   const [streams, setStreams] = useState<Partial<Record<InterviewInputKind, MediaStream>>>({})
   const [errors, setErrors] = useState<Partial<Record<InterviewInputKind, string>>>({})
-  const [checking, setChecking] = useState(false)
+  const [settings, setSettings] = useState(false)
+  const [pending, setPending] = useState({ camera: false, microphone: false })
   const [level, setLevel] = useState(0), [heardInput, setHeardInput] = useState(false)
   const [meterError, setMeterError] = useState(false), [cameraReady, setCameraReady] = useState(false)
   const [speakerState, setSpeakerState] = useState<'idle' | 'playing' | 'confirm' | 'heard' | 'error'>('idle')
   const [listError, setListError] = useState(false)
   const checker = useRef<InterviewDeviceCheck | null>(null), speaker = useRef<InterviewSpeakerCheck | null>(null)
-  const video = useRef<HTMLVideoElement>(null), active = useRef(true), attempt = useRef(0)
-  const current = useRef(preferences); current.current = preferences
+  const video = useRef<HTMLVideoElement>(null), active = useRef(true)
+  const current = useRef(preferences)
+  useEffect(() => { current.current = preferences }, [preferences])
   const enumerate = async () => {
     try { const items = await navigator.mediaDevices?.enumerateDevices(); if (active.current) { setDevices(items || []); setListError(!items) } }
     catch { if (active.current) setListError(true) }
@@ -44,42 +50,58 @@ export default function InterviewDevicePreflight({ preferences, onChange }: {
       setStreams(values => ({ ...values, [kind]: stream || undefined }))
       setErrors(values => ({ ...values, [kind]: error }))
       if (kind === 'camera') setCameraReady(false)
+      else { setLevel(0); setHeardInput(false); setMeterError(false) }
+      if (stream || error) {
+        setPending(values => ({ ...values, [kind]: false }))
+        void enumerate()
+      }
+      // A stopped or replaced preview must never enable an unseen device on admission.
+      if (current.current[kind === 'camera' ? 'cameraEnabled' : 'microphoneEnabled'] !== !!stream) {
+        current.current = { ...current.current, [kind + 'Enabled']: !!stream }
+        onChange(current.current)
+      }
     })
-    void enumerate()
+    if (locked) return () => { active.current = false; checker.current?.dispose(); speaker.current?.stop() }
+    const first = window.setTimeout(enumerate, 0)
     const changed = () => { void enumerate(); speaker.current?.stop(); speaker.current = null; setSpeakerState('idle') }
     navigator.mediaDevices?.addEventListener('devicechange', changed)
-    return () => { active.current = false; attempt.current++; checker.current?.dispose(); speaker.current?.stop(); navigator.mediaDevices?.removeEventListener('devicechange', changed) }
-  }, [])
+    return () => { active.current = false; window.clearTimeout(first); checker.current?.dispose(); speaker.current?.stop(); navigator.mediaDevices?.removeEventListener('devicechange', changed) }
+  }, [locked, onChange])
   useEffect(() => {
     const element = video.current
     if (!element) return
     element.srcObject = streams.camera || null
-    if (streams.camera) void element.play().catch(() => { if (active.current) setErrors(values => ({ ...values, camera: 'Preview could not play. Retry the camera check.' })) })
+    if (streams.camera) void element.play().catch(() => {
+      if (!active.current || element.srcObject !== streams.camera) return
+      checker.current?.stop('camera')
+      setErrors(values => ({ ...values, camera: 'Preview could not play. Retry the camera check.' }))
+    })
     return () => { element.srcObject = null }
   }, [streams.camera])
   useEffect(() => {
-    setLevel(0); setHeardInput(false); setMeterError(false)
     if (!streams.microphone) return
-    try { return watchInterviewMicrophone(streams.microphone, value => { setLevel(value); if (value > 2) setHeardInput(true) }, () => setMeterError(true)) }
-    catch { setMeterError(true) }
+    const failed = () => setMeterError(true)
+    try { return watchInterviewMicrophone(streams.microphone, value => { setLevel(value); if (value > 2) setHeardInput(true) }, failed) }
+    catch { const id = window.setTimeout(failed, 0); return () => window.clearTimeout(id) }
   }, [streams.microphone])
-  const check = async () => {
-    const generation = ++attempt.current; setChecking(true)
-    const selected = current.current
-    await Promise.all([
-      selected.cameraEnabled ? checker.current?.start('camera', selected.cameraId) : checker.current?.stop('camera'),
-      selected.microphoneEnabled ? checker.current?.start('microphone', selected.microphoneId) : checker.current?.stop('microphone'),
-    ])
-    if (active.current && generation === attempt.current) { setChecking(false); void enumerate() }
+  const stop = (kind: InterviewInputKind) => {
+    checker.current?.stop(kind)
+    setPending(values => ({ ...values, [kind]: false }))
   }
-  const stop = () => { attempt.current++; checker.current?.stopAll(); speaker.current?.stop(); speaker.current = null; setSpeakerState('idle'); setChecking(false) }
+  const start = (kind: InterviewInputKind) => {
+    if (locked) return
+    setPending(values => ({ ...values, [kind]: true }))
+    void checker.current?.start(kind, kind === 'camera' ? current.current.cameraId : current.current.microphoneId)
+  }
   const select = (kind: MediaDeviceKind, id: string) => {
     const field = kind === 'videoinput' ? 'cameraId' : kind === 'audioinput' ? 'microphoneId' : 'speakerId'
-    onChange({ ...current.current, [field]: id }); stop()
+    current.current = { ...current.current, [field]: id }
+    onChange(current.current)
+    if (kind === 'audiooutput') { speaker.current?.stop(); setSpeakerState('idle'); return }
+    const device = kind === 'videoinput' ? 'camera' : 'microphone'
+    if (streams[device] || pending[device]) start(device)
   }
-  const toggle = (kind: InterviewInputKind, enabled: boolean) => {
-    onChange({ ...current.current, [`${kind}Enabled`]: enabled }); stop()
-  }
+  const toggle = (kind: InterviewInputKind) => streams[kind] || pending[kind] ? stop(kind) : start(kind)
   const testSpeaker = async () => {
     speaker.current?.stop(); setSpeakerState('playing')
     let test: InterviewSpeakerCheck | undefined
@@ -88,22 +110,33 @@ export default function InterviewDevicePreflight({ preferences, onChange }: {
       await test.play(current.current.speakerId, () => { if (active.current && speaker.current === test) setSpeakerState('confirm') })
     } catch { if (active.current && (!test || speaker.current === test)) setSpeakerState('error') }
   }
-  return <Card title="Camera & audio check" className="interview-device-check">
-    <p>This preview stays on your device. It is not recorded or sent to the panel. Checks are optional; tell the panel if you need another way to participate.</p>
-    <InterviewDeviceSelectors preferences={preferences} devices={devices} onSelect={select} />
-    {!supportsInterviewSpeakerSelection() && <small>Speaker selection is controlled by your browser/system settings on this device.</small>}
-    {listError && <Alert type="warning" message="Device list unavailable. Allow permissions on HTTPS (or localhost), then check again." />}
-    <div className="interview-device-preview-grid">
-      <section><div className="interview-camera-preview"><video ref={video} muted autoPlay playsInline aria-label="Your local camera preview" onLoadedData={() => setCameraReady(!!video.current?.srcObject)} />{!cameraReady && <span>Camera preview is not running</span>}</div>
-        <p role="status">{errors.camera || (cameraReady ? 'Camera preview ready — check your framing.' : 'Camera not checked.')}</p></section>
-      <section><h3>Microphone check</h3><p>Speak normally and watch the level move. Use headphones to reduce echo.</p>
-        <div role="meter" aria-label="Microphone input level" aria-valuemin={0} aria-valuemax={100} aria-valuenow={level} className="interview-microphone-meter"><span style={{ width: `${level}%` }} /></div>
-        <p role="status">{errors.microphone || (meterError ? 'Microphone connected, but level meter unavailable. Check again or ask the panel to confirm audio.' : streams.microphone ? heardInput ? 'Microphone signal detected.' : 'Microphone connected. Speak to check the input level.' : 'Microphone not checked.')}</p>
-        <Space wrap><Button onClick={() => void testSpeaker()} disabled={speakerState === 'playing'}>Test speaker</Button>{speakerState === 'confirm' && <Button onClick={() => setSpeakerState('heard')}>I heard the test sound</Button>}</Space>
-        <p role="status">{speakerState === 'playing' ? 'Playing a short test tone…' : speakerState === 'heard' ? 'Speaker confirmed by you.' : speakerState === 'confirm' ? 'Did you hear it? Confirm or check output volume/device and retry.' : speakerState === 'error' ? 'Test audio could not play. Check browser permission and system output, then retry.' : 'Speaker not checked.'}</p>
-      </section>
+  return <section className="iv-preflight">
+    <div className="iv-preview">
+      <video ref={video} muted autoPlay playsInline aria-label="Your local camera preview" onLoadedData={() => setCameraReady(!!video.current?.srcObject)} />
+      {!cameraReady && <div className="iv-preview-empty">
+        <span className="iv-avatar">{initials(name)}</span>
+        <span>{locked ? 'Review the notice to preview your devices' : pending.camera ? 'Allow camera access in your browser' : streams.camera ? 'Starting camera…' : 'Camera is off'}</span>
+      </div>}
+      <strong>{name}</strong>
+      <div className="iv-preview-controls">
+        <CallButton icon={streams.microphone ? 'mic' : 'micOff'} disabled={locked} tone={streams.microphone ? '' : 'off'} label={pending.microphone ? 'Cancel microphone check' : streams.microphone ? 'Mute microphone' : 'Turn on microphone'} onClick={() => toggle('microphone')} />
+        <CallButton icon={streams.camera ? 'camera' : 'cameraOff'} disabled={locked} tone={streams.camera ? '' : 'off'} label={pending.camera ? 'Cancel camera check' : streams.camera ? 'Turn camera off' : 'Turn camera on'} onClick={() => toggle('camera')} />
+      </div>
+      {streams.microphone && <div className="iv-level" role="meter" aria-label="Microphone input level" aria-valuemin={0} aria-valuemax={100} aria-valuenow={level}><span style={{ height: level + '%' }} /></div>}
     </div>
-    <Space wrap><Checkbox checked={preferences.cameraEnabled} onChange={event => toggle('camera', event.target.checked)}>Join with camera on</Checkbox><Checkbox checked={preferences.microphoneEnabled} onChange={event => toggle('microphone', event.target.checked)}>Join with microphone on</Checkbox></Space>
-    <Space wrap className="interview-device-check-actions"><Button type="primary" onClick={() => void check()} disabled={checking || (!preferences.cameraEnabled && !preferences.microphoneEnabled)}>Check camera & microphone</Button><Button onClick={stop} disabled={!checking && !streams.camera && !streams.microphone && speakerState !== 'playing'}>Stop device check</Button>{checking && <span role="status">Waiting for browser permissions… You can cancel with Stop device check.</span>}</Space>
-  </Card>
+    <div className="iv-device-bar">
+      {!locked && !streams.camera && !streams.microphone && !pending.camera && !pending.microphone
+        ? <Button type="text" onClick={() => { start('camera'); start('microphone') }}>Preview camera & mic</Button>
+        : <span role="status">{pending.microphone ? 'Allow microphone access in your browser' : meterError ? 'Mic level unavailable' : streams.microphone ? heardInput ? 'Microphone working' : 'Speak to test your mic' : 'Microphone off'}</span>}
+      <Button type="text" disabled={locked} icon={<SettingOutlined />} aria-expanded={settings} onClick={() => setSettings(!settings)}>Audio & video</Button>
+    </div>
+    {Object.entries(errors).map(([key, message]) => message && <Alert key={key} type="warning" showIcon message={(key === 'camera' ? 'Camera' : 'Microphone') + ' · ' + message} />)}
+    {settings && <div className="iv-device-panel">
+      <InterviewDeviceSelectors preferences={preferences} devices={devices} onSelect={select} />
+      {!supportsInterviewSpeakerSelection() && <small>Use system settings to change your speaker.</small>}
+      {listError && <Alert type="warning" message="Device list unavailable. Check your browser permissions." />}
+      <Space wrap><Button onClick={() => void testSpeaker()} disabled={speakerState === 'playing'}>Test speaker</Button>{speakerState === 'confirm' && <Button onClick={() => setSpeakerState('heard')}>I heard the test sound</Button>}</Space>
+      <p role="status">{speakerState === 'playing' ? 'Playing a short test tone…' : speakerState === 'heard' ? 'Speaker confirmed' : speakerState === 'error' ? 'Test audio could not play. Check your system output.' : ''}</p>
+    </div>}
+  </section>
 }

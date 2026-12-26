@@ -2,6 +2,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Mvc;
 using Payroll.API.Models;
 using Payroll.API.Repositories;
 using static Payroll.API.Services.InternalInterviewPolicy;
@@ -12,17 +13,21 @@ namespace Payroll.API.Services;
 internal sealed record MeetingRequest(int ClientId, string EmployeeCode, string ExpectedEmail,
     string Title, DateTimeOffset? Start, int Minutes);
 internal sealed record MeetingGuest(string Name);
-internal sealed record MeetingRecipient(int Id, string EmployeeCode, string FullName, string WorkEmail, int? WorkLocationId);
+internal sealed class MeetingRecipient
+{
+    public int Id { get; set; }
+    public string EmployeeCode { get; set; } = "";
+    public string FullName { get; set; } = "";
+    public string WorkEmail { get; set; } = "";
+    public int? WorkLocationId { get; set; }
+}
 internal sealed record MeetingWindow(DateTime StartUtc, DateTime EndUtc);
 internal sealed record MeetingTicket(long Id, string Version, DateTime Expiry);
-internal sealed class MeetingRow : MeetingDetails
+internal sealed class MeetingRow
 {
     public string LinkVersion { get; set; } = "";
     public string RoomId { get; set; } = "";
     public string Delivery { get; set; } = "";
-}
-internal class MeetingDetails
-{
     public long Id { get; set; }
     public string Title { get; set; } = "";
     public DateTime StartUtc { get; set; }
@@ -81,7 +86,7 @@ internal static class TestMeetingEndpoints
         return value;
     }
 
-    internal static object Summary(MeetingDetails m) => new { m.Id, m.Title,
+    internal static object Summary(MeetingRow m) => new { m.Id, m.Title,
         start = DateTime.SpecifyKind(m.StartUtc, DateTimeKind.Utc), end = DateTime.SpecifyKind(m.EndUtc, DateTimeKind.Utc) };
 
     internal static string EmailBody(MeetingRow m, string link)
@@ -100,7 +105,7 @@ internal static class TestMeetingEndpoints
     internal static void Map(RouteGroupBuilder admin, RouteGroupBuilder guest, IConfiguration config)
     {
         admin.MapGet("/meetings", async (int clientId, string employeeCode, InternalInterviewRepository repository,
-            MeetingLinks links, HttpContext context) =>
+            [FromServices] MeetingLinks links, HttpContext context) =>
         {
             var user = User(context);
             var person = await repository.MeetingRecipientAsync(user, clientId, employeeCode);
@@ -112,8 +117,8 @@ internal static class TestMeetingEndpoints
         });
 
         admin.MapPost("/meetings", async (MeetingRequest request, InternalInterviewRepository repository,
-            InternalInterviewTransport transport, MeetingLinks links, NotificationRepository notifications,
-            TimeProvider time, HttpContext context, CancellationToken ct) =>
+            InternalInterviewTransport transport, [FromServices] MeetingLinks links, [FromServices] NotificationRepository notifications,
+            [FromServices] TimeProvider time, HttpContext context, CancellationToken ct) =>
         {
             var user = User(context);
             InternalInterviewRuntimeState.Read(config).RequireAdmission();
@@ -134,9 +139,9 @@ internal static class TestMeetingEndpoints
             return Results.Ok(new { meeting = Summary(meeting), link, delivery = sent ? "Sent" : "Failed", error });
         });
 
-        guest.MapGet("/meetings/{id:long}", async (long id, MeetingLinks links, InternalInterviewRepository repository, HttpContext context) =>
+        guest.MapGet("/meetings/{id:long}", async (long id, [FromServices] MeetingLinks links, InternalInterviewRepository repository, HttpContext context) =>
             Results.Ok(Summary(await repository.MeetingAsync(links.Read(id, context.Request.Headers["X-Interview-Token"]), false))));
-        guest.MapPost("/meetings/{id:long}/join", async (long id, MeetingGuest guest, MeetingLinks links,
+        guest.MapPost("/meetings/{id:long}/join", async (long id, MeetingGuest guest, [FromServices] MeetingLinks links,
             InternalInterviewRepository repository, InternalInterviewTransport transport, HttpContext context, CancellationToken ct) =>
         {
             var name = Label(guest.Name, 50);

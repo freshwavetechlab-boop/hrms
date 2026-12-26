@@ -9,10 +9,8 @@ namespace Payroll.API.Repositories;
 public sealed partial class InternalInterviewRepository
 {
     // A standalone schedule owns its own room. Never attach a candidate, hiring decision or interviewer calendar.
-    private const string MeetingSql = """
-        SELECT i.Id,i.RoundCode Title,s.RoomId,s.LinkVersion,s.ScheduledStartUtc StartUtc,s.ScheduledEndUtc EndUtc,
-            COALESCE((SELECT q.Status FROM notification_queue q WHERE q.ResourceType='TestMeeting'
-                AND q.ResourceId=CAST(i.Id AS CHAR) AND q.ClientId=i.DirectClientId ORDER BY q.Id DESC LIMIT 1),'Not sent') Delivery
+    private const string MeetingFields = "SELECT i.Id,i.RoundCode Title,s.RoomId,s.LinkVersion,s.ScheduledStartUtc StartUtc,s.ScheduledEndUtc EndUtc ";
+    private const string MeetingScope = """
         FROM recruitment_interviews i JOIN recruitment_internal_interview_sessions s ON s.InterviewId=i.Id
         JOIN clients c ON c.Id=i.DirectClientId AND c.IsActive=1 AND LOWER(TRIM(c.Code))='test'
         WHERE i.ApplicationId=0 AND i.IsStandalone=1 AND i.Mode='TestMeeting' AND i.Status='Scheduled'
@@ -48,7 +46,11 @@ public sealed partial class InternalInterviewRepository
     internal async Task<IEnumerable<MeetingRow>> MeetingsAsync(int clientId, int owner, string email)
     {
         await using var db = Db();
-        return await db.QueryAsync<MeetingRow>(MeetingSql +
+        const string delivery = """
+            , COALESCE((SELECT q.Status FROM notification_queue q WHERE q.ResourceType='TestMeeting'
+                AND q.ResourceId=CAST(i.Id AS CHAR) AND q.ClientId=i.DirectClientId ORDER BY q.Id DESC LIMIT 1),'Not sent') Delivery
+            """;
+        return await db.QueryAsync<MeetingRow>(MeetingFields + delivery + " " + MeetingScope +
             " AND i.DirectClientId=@clientId AND i.CreatedByUserId=@owner AND i.DirectEmail=@email ORDER BY i.Id DESC LIMIT 20",
             new { Now, clientId, owner, email });
     }
@@ -100,7 +102,7 @@ public sealed partial class InternalInterviewRepository
     {
         await using var db = Db();
         await db.OpenAsync();
-        var meeting = await db.QuerySingleOrDefaultAsync<MeetingRow>(MeetingSql + " AND i.Id=@Id AND s.LinkVersion=@Version",
+        var meeting = await db.QuerySingleOrDefaultAsync<MeetingRow>(MeetingFields + MeetingScope + " AND i.Id=@Id AND s.LinkVersion=@Version",
             new { ticket.Id, ticket.Version, Now }) ?? throw new InternalInterviewException(410, "This meeting has ended or is no longer available.");
         if (join)
         {

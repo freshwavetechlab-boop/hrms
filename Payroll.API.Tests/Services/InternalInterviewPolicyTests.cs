@@ -196,6 +196,29 @@ public sealed class InternalInterviewPolicyTests
         Assert.Equal(new DateTimeOffset(Now).AddMinutes(2).ToUnixTimeSeconds(), root.GetProperty("exp").GetInt64());
     }
 
+    [Theory]
+    [InlineData("candidate")]
+    [InlineData("panel-42")]
+    public void Consented_interview_tools_allow_presenting_and_in_room_data_only(string identity)
+    {
+        var room = Guid.NewGuid().ToString("N");
+        var token = InternalInterviewTransport.CreateToken("test-key", "synthetic-test-secret-not-for-deployment",
+            room, identity, new(Now), TimeSpan.FromMinutes(2), false, participantName: "Test", interviewTools: true);
+        var payload = token.Split('.')[1].Replace('-', '+').Replace('_', '/');
+        using var json = JsonDocument.Parse(Convert.FromBase64String(payload.PadRight((payload.Length + 3) / 4 * 4, '=')));
+        var root = json.RootElement;
+        var grants = root.GetProperty("video");
+        Assert.Equal("Test", root.GetProperty("name").GetString());
+        Assert.Equal(identity, root.GetProperty("sub").GetString());
+        Assert.Equal(room, grants.GetProperty("room").GetString());
+        Assert.Equal(new[] { "camera", "microphone", "screen_share", "screen_share_audio" },
+            grants.GetProperty("canPublishSources").EnumerateArray().Select(value => value.GetString()).ToArray());
+        Assert.True(grants.GetProperty("canPublishData").GetBoolean());
+        Assert.False(grants.GetProperty("canUpdateOwnMetadata").GetBoolean());
+        Assert.False(grants.TryGetProperty("roomRecord", out _));
+        Assert.False(grants.TryGetProperty("roomAdmin", out _));
+    }
+
     private sealed class TestTime(DateTime now) : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => new(now);

@@ -285,7 +285,7 @@ public partial class ReportingRepository
         var regions = ReadRegionTemplates(client);
         if (request.RegionId.HasValue && !regions.ContainsKey(request.RegionId.Value))
             throw new InvalidOperationException("Save the regional invoice template before preparing an invoice for this region.");
-        if (!request.RegionId.HasValue && UsesRegionBilling(client, regions.Count))
+        if (!request.RegionId.HasValue && regions.Count > 0)
             throw new InvalidOperationException("Select a billing region. All regions are available in the consolidated report.");
         var template = request.RegionId is int region ? regions[region] : ResolveInvoiceTemplate(client, clientId);
         await CheckInvoiceCoverage(db, tx, clientId, month, request.RegionId, template);

@@ -36,7 +36,7 @@ public sealed partial class InternalInterviewRepository
             {
                 // Guest meetings have no job context. Keep the ordinary close/retry and retention path below.
                 var active = InternalInterviewRuntimeState.Read(configuration).Enabled &&
-                    await db.ExecuteScalarAsync<bool>("SELECT EXISTS(" + MeetingSql + " AND i.Id=@id)", new { id, Now });
+                    await db.ExecuteScalarAsync<bool>("SELECT EXISTS(SELECT 1 " + MeetingScope + " AND i.Id=@id)", new { id, Now });
                 if (active)
                 {
                     await db.ExecuteAsync("UPDATE recruitment_internal_interview_sessions SET UpdatedAtUtc=@Now WHERE InterviewId=@id", new { id, Now });

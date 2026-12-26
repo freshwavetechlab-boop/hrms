@@ -33,6 +33,75 @@ async function unzip(blob) {
 }
 const fixture = () => ({ name: 'Employees', rows: [['Employee code', 'Monthly amount', 'Calculated HRA'], ['SYN001', 10000, { value: 1000, formula: 'B2*10%', type: 'number' }], ['SYN002', 0, { value: 0, formula: 'B3*10%', type: 'number' }]], table: { name: 'EmployeeInputs_1', columns: [{ name: 'Employee code' }, { name: 'Monthly amount' }, { name: 'Calculated HRA', formula: 'B2*10%' }] }, freezeRows: 1 })
 
+function regionalExport(regions, rows, override = {}) {
+  const calls = []
+  const report = billing.clientBillingFinalSheet([{ label: 'Client', value: 'Demo' }], ['Employee Code', 'Billing Region', 'Invoice'], rows)
+  const { regionalInvoiceWorkbook } = loadFinanceUtil('regionalInvoiceWorkbook', {
+    './billingInvoiceExport': loadFinanceUtil('billingInvoiceExport', {
+      './xlsx': exports, './billingInvoiceLayout': loadFinanceUtil('billingInvoiceLayout'),
+    }),
+    './clientBillingFinalWorkbook': billing,
+    '../services/apiClient': { postJson: async (url, body) => {
+      assert.equal(url, '/api/client-billing/invoice/preview?clientId=71')
+      assert.equal(body.applySeal, false)
+      const { regionId, month } = body
+      calls.push(regionId)
+      const issued = regionId === 82
+      return { ok: true, data: { issued, invoice: {
+        clientId: 71, regionId, month, invoiceNumber: issued ? 'INV-82' : '', invoiceDate: issued ? '2026-12-03' : body.invoiceDate,
+        issuer: { name: 'Demo issuer' }, template: { billToName: 'Office ' + regionId, layout: {
+          showEmployeeBreakdown: false, wageLabel: 'Wages ' + regionId, showPaymentDetails: false,
+        } }, groups: [], charges: [], taxes: [], wageTotal: regionId, subtotal: regionId, grandTotal: regionId, ...override,
+      } } }
+    } },
+  })
+  return { calls, report, workbook: regionalInvoiceWorkbook(71, '2026-11', regions, rows, report, new AbortController().signal, () => {}) }
+}
+
+test('regional export follows configured templates, including a single selected region, without issuing invoices', async () => {
+  for (const count of [1, 3, 15, 17]) {
+    const regions = Array.from({ length: count }, (_, i) => ({ id: 81 + i, name: 'Zone ' + i }))
+    const rows = regions.flatMap(({ name, id }) => [
+      { 'Employee Code': 'Split', 'Billing Region': name, Invoice: id + 5 },
+      { 'Billing Region': name, 'Billing Adjustment': -5, Invoice: -5 },
+    ])
+    const { calls, report, workbook } = regionalExport(regions, rows)
+    const { sheets, draft } = await workbook
+    assert.equal(draft, true)
+    assert.deepEqual(calls, regions.map(item => item.id))
+    assert.equal(sheets.length, count + 1)
+    const files = await unzip(build(sheets))
+    assert.equal(files.get('xl/worksheets/sheet1.xml'), (await unzip(build([report]))).get('xl/worksheets/sheet1.xml'))
+    for (const [i, region] of regions.entries()) {
+      const sheet = files.get(`xl/worksheets/sheet${i + 2}.xml`)
+      assert.ok(sheet.includes('Wages ' + region.id))
+      assert.ok(sheet.includes(region.id === 82 ? 'INV-82' : 'DRAFT'))
+      assert.ok(!sheet.includes('01.11.2026'))
+      assert.equal(sheets[i + 1].name, region.name + (region.id === 82 ? '' : ' (Draft)'))
+    }
+  }
+})
+
+test('regional sheets have valid unique names and empty regions never get fabricated invoices', async () => {
+  const regions = ['A/B', 'A:B', 'A'.repeat(50), 'A'.repeat(49) + 'B', 'No employees'].map((name, i) => ({ name, id: i + 1 }))
+  const { calls, workbook } = regionalExport(regions, regions.slice(0, 4).map(({ name, id }) => ({ 'Billing Region': name, Invoice: id })))
+  const { sheets } = await workbook
+  assert.deepEqual(calls, [1, 2, 3, 4])
+  assert.equal(new Set(sheets.map(s => s.name.toLowerCase())).size, 6)
+  assert.ok(sheets.every(s => s.name.length <= 31 && !/[/:]/.test(s.name)))
+  assert.match(sheets.at(-1).name, /No data/)
+})
+
+test('regional workbook stops on missing allocations, pending charges, incorrect scope or changed totals', async () => {
+  const regions = [{ name: 'West', id: 7 }]
+  const rows = [{ 'Billing Region': 'West', Invoice: 7 }]
+  await assert.rejects(regionalExport(regions, [{ 'Billing Region': 'West', Invoice: null }]).workbook, /pending/)
+  await assert.rejects(regionalExport(regions, [{ 'Billing Region': 'Other', Invoice: 7 }]).workbook, /assignments/)
+  for (const override of [{ regionId: 1 }, { month: '2026-12' }, { clientId: 99 }, { grandTotal: 7.01 }]) {
+    await assert.rejects(regionalExport(regions, rows, override).workbook, /West .*do not match/)
+  }
+})
+
 test('monthly billing adjustments change invoice totals without counting another employee or inflating gross', async () => {
   const rows = [
     { 'Employee Code': '001', 'Billing Region': 'North', Gross: 100, 'Service Charge': 10, GST: 19.8, Invoice: 129.8 },

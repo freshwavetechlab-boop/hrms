@@ -1,36 +1,19 @@
-import { useEffect, useRef, useState } from 'react'
-import { Alert, Button, Space, Tag } from 'antd'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { DisconnectReason } from 'livekit-client'
+import { connectionIssue } from '../services/interviewCall'
+import { interviewDeviceError } from '../services/interviewDeviceCheck'
+import InterviewCallStage from './InterviewCallStage'
+import type { ReactNode } from 'react'
 import { Room, RoomEvent, Track, createLocalAudioTrack, type Participant } from 'livekit-client'
 import type { InterviewMediaGrant } from '../types/internalInterviews'
 import { interviewerVoiceTrackName, isInterviewMicrophone, type InterviewVoicePublisher } from '../services/interviewVoicePlayback'
-import { InterviewDeviceSelectors } from './InterviewDeviceCheck'
 import type { InterviewDevicePreferences } from '../services/interviewDeviceCheck'
 import { startInterviewRoomDevices, switchInterviewRoomDevice } from '../services/interviewRoomDevices'
 
 const microphoneEnabled = (participant: Participant) => [...participant.trackPublications.values()].some(publication => isInterviewMicrophone(publication) && !publication.isMuted)
 
-function MediaTrack({ track, local }: { track: Track; local: boolean }) {
-  const target = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    const element = track.attach()
-    element.autoplay = true
-    if (element instanceof HTMLVideoElement) { element.playsInline = true; element.muted = local }
-    target.current?.appendChild(element)
-    return () => { track.detach(element); element.remove() }
-  }, [track, local])
-  return <div ref={target} style={{ display: 'contents' }} />
-}
-
-function ParticipantMedia({ participant }: { participant: Participant }) {
-  const name = participant.identity.startsWith('guest-') ? participant.name || 'Guest'
-    : participant.identity === 'candidate' ? 'Candidate' : 'Panel member'
-  return <section className="interview-participant"><div>
-    {[...participant.trackPublications.values()].map(pub => pub.track && !(participant.isLocal && pub.kind === 'audio')
-      ? <MediaTrack key={pub.trackSid} track={pub.track} local={participant.isLocal} /> : null)}
-  </div><p>{participant.isLocal ? 'You' : name} · {participant.isCameraEnabled ? 'Camera on' : 'Camera off'} · {microphoneEnabled(participant) ? 'Mic on' : 'Mic off'}</p></section>
-}
-
-export default function InterviewMediaRoom({ grant, devices, onDevicesChange, onLeave, onEvent, onError, onVoicePublisher, onDisconnected }: {
+export default function InterviewMediaRoom({ grant, devices, onDevicesChange, onLeave, onEvent, onError, onVoicePublisher, onDisconnected, onEnd, details, tools, label, onTools, recording, questionPending }: {
+  onEnd?: () => void; details?: ReactNode; tools?: ReactNode; label?: string; onTools?: () => void; recording?: boolean; questionPending?: boolean
   onDisconnected?: () => void
   grant: InterviewMediaGrant; onLeave: () => void; onEvent: (kind: string) => void; onError: (error: string) => void;
   devices: InterviewDevicePreferences; onDevicesChange: (devices: InterviewDevicePreferences) => void;
@@ -47,9 +30,21 @@ export default function InterviewMediaRoom({ grant, devices, onDevicesChange, on
   const [connection, setConnection] = useState('connecting')
   const [deviceBusy, setDeviceBusy] = useState(false)
   const deviceChanging = useRef(false)
-  const callbacks = useRef({ onLeave, onEvent, onError, onVoicePublisher, onDevicesChange, devices, onDisconnected }); callbacks.current = { onLeave, onEvent, onError, onVoicePublisher, onDevicesChange, devices, onDisconnected }
+  const callbacks = useRef({ onEvent, onError, onVoicePublisher, onDevicesChange, devices, onDisconnected })
+  useLayoutEffect(() => {
+    callbacks.current = { onEvent, onError, onVoicePublisher, onDevicesChange, devices, onDisconnected }
+  }, [onEvent, onError, onVoicePublisher, onDevicesChange, devices, onDisconnected])
   useEffect(() => {
     let active = true
+    let attempted = false
+    let joined = false
+    let failed = false
+    const fail = (message: string) => {
+      if (!active || failed) return
+      failed = true
+      callbacks.current.onError(message)
+      callbacks.current.onDisconnected?.()
+    }
     const refresh = () => { if (active) setRevision(value => value + 1) }
     const enumerate = () => { void navigator.mediaDevices?.enumerateDevices().then(items => { if (active) setAvailableDevices(items) }).catch(() => {}) }
     const playback = () => { if (active) setAudioBlocked(!room.canPlaybackAudio) }
@@ -67,31 +62,47 @@ export default function InterviewMediaRoom({ grant, devices, onDevicesChange, on
         return async () => { if (publication.track) await room.localParticipant.unpublishTrack(publication.track) }
       } : undefined)
       if (state === 'reconnecting' || state === 'disconnected') callbacks.current.onEvent('connection-lost')
-      if (state === 'connected') callbacks.current.onEvent('reconnected')
+      if (state === 'connected') { if (joined) callbacks.current.onEvent('reconnected'); joined = true }
     }
     room.on(RoomEvent.ConnectionStateChanged, changed)
-    room.on(RoomEvent.Disconnected, () => { if (active) callbacks.current.onDisconnected?.() })
+    room.on(RoomEvent.Disconnected, reason => {
+      if (!joined) return // The initial connect promise carries a more specific failure.
+      fail(reason === DisconnectReason.DUPLICATE_IDENTITY ? 'This seat joined in another tab. Close the other call before rejoining here.'
+        : reason === DisconnectReason.ROOM_DELETED ? 'The organizer closed the video room.'
+        : reason === DisconnectReason.PARTICIPANT_REMOVED ? 'Your access to this room has changed. Contact the organizer.'
+        : 'You lost the media connection. Check your network and rejoin.')
+    })
+    room.on(RoomEvent.ActiveSpeakersChanged, refresh)
     room.on(RoomEvent.ParticipantConnected, refresh).on(RoomEvent.ParticipantDisconnected, refresh)
     room.on(RoomEvent.TrackSubscribed, refresh).on(RoomEvent.TrackUnsubscribed, refresh)
     room.on(RoomEvent.TrackMuted, refresh).on(RoomEvent.TrackUnmuted, refresh)
     room.on(RoomEvent.LocalTrackPublished, refresh).on(RoomEvent.LocalTrackUnpublished, refresh)
-    room.on(RoomEvent.MediaDevicesError, () => { callbacks.current.onEvent('device-disconnected'); callbacks.current.onError('Camera/microphone unavailable. Check device permissions and connections.') })
-    void room.connect(grant.url, grant.token).then(async () => {
+    room.on(RoomEvent.MediaDevicesError, error => { if (active) { callbacks.current.onEvent('device-disconnected'); callbacks.current.onError(interviewDeviceError(error)) } })
+    // Skip the discarded StrictMode effect. A stale connect must never close a newer session.
+    const connect = async () => {
+      if (!active) return
+      attempted = true
+      await room.connect(grant.url, grant.token, { websocketTimeout: 14000, peerConnectionTimeout: 18000 })
       if (!active) { await room.disconnect(); return }
       // Respect pre-join mute/device choices; a camera failure must not prevent audio.
       const selected = initialDevices.current
       const results = await startInterviewRoomDevices(room, selected)
       if (!active) { await room.disconnect(); return }
-      if (results.some(result => result.status === 'rejected')) callbacks.current.onError('Connected, but a selected device could not start. Check permissions/device settings; other available devices remain connected.')
+      const issues = results.flatMap((result, i) => result.status === 'rejected' ? [[ 'Camera', 'Microphone', 'Speaker' ][i] + ' · ' + interviewDeviceError(result.reason)] : [])
+      if (issues.length) callbacks.current.onError(issues.join(' '))
+      callbacks.current.onDevicesChange({ ...callbacks.current.devices, cameraEnabled: room.localParticipant.isCameraEnabled, microphoneEnabled: microphoneEnabled(room.localParticipant) })
       callbacks.current.onEvent(room.localParticipant.isCameraEnabled ? 'camera-on' : 'camera-off')
       callbacks.current.onEvent(microphoneEnabled(room.localParticipant) ? 'microphone-on' : 'microphone-off')
       playback(); enumerate(); refresh()
-    }).catch(() => {
-      if (!active) return
-      callbacks.current.onError('Unable to join media. Check your connection and the self-hosted video server, then retry.')
-      callbacks.current.onDisconnected?.()
-    })
-    return () => { active = false; callbacks.current.onVoicePublisher(undefined); navigator.mediaDevices?.removeEventListener('devicechange', enumerate); room.removeAllListeners(); void room.disconnect() }
+    }
+    void Promise.resolve().then(connect).catch(problem => fail(connectionIssue(problem)))
+    return () => {
+      active = false
+      callbacks.current.onVoicePublisher(undefined)
+      navigator.mediaDevices?.removeEventListener('devicechange', enumerate)
+      room.removeAllListeners()
+      if (attempted) void room.disconnect()
+    }
   }, [room, grant.url, grant.token])
   const toggle = async (kind: 'camera' | 'microphone') => {
     if (deviceChanging.current || room.state !== 'connected') return
@@ -107,7 +118,7 @@ export default function InterviewMediaRoom({ grant, devices, onDevicesChange, on
       }
       setRevision(value => value + 1)
       onDevicesChange({ ...devices, cameraEnabled: room.localParticipant.isCameraEnabled, microphoneEnabled: microphoneEnabled(room.localParticipant) })
-    } catch { onError('Device change failed. Check browser permissions.') }
+    } catch (error) { onError(interviewDeviceError(error)) }
     finally { deviceChanging.current = false; setDeviceBusy(false) }
   }
   const selectDevice = async (kind: MediaDeviceKind, id: string) => {
@@ -120,10 +131,9 @@ export default function InterviewMediaRoom({ grant, devices, onDevicesChange, on
     } catch { onError('Device change failed. Check permissions and choose an available device. No device check guarantees network audio quality.') }
     finally { deviceChanging.current = false; setDeviceBusy(false) }
   }
-  return <section className="interview-media-room">
-    {audioBlocked && <Alert type="warning" message="Browser blocked call audio" action={<Button onClick={() => void room.startAudio().catch(() => onError('Call audio is still blocked. Check browser sound permissions.'))}>Enable call audio</Button>} />}
-    <Space wrap><Tag color={connection === 'connected' ? 'green' : 'orange'}>{connection}</Tag><Button disabled={connection !== 'connected' || deviceBusy} onClick={() => void toggle('microphone')}>{microphoneEnabled(room.localParticipant) ? 'Mute microphone' : 'Enable microphone'}</Button><Button disabled={connection !== 'connected' || deviceBusy} onClick={() => void toggle('camera')}>{room.localParticipant.isCameraEnabled ? 'Turn camera off' : 'Enable camera'}</Button><Button danger onClick={() => { void room.disconnect(); onLeave() }}>Leave call</Button></Space>
-    <InterviewDeviceSelectors preferences={devices} devices={availableDevices} disabled={connection !== 'connected' || deviceBusy} onSelect={(kind, id) => void selectDevice(kind, id)} />
-    <div className="interview-video-grid">{[room.localParticipant, ...room.remoteParticipants.values()].map(participant => <ParticipantMedia key={participant.identity || 'local'} participant={participant} />)}</div>
-  </section>
+  return <InterviewCallStage room={room} connection={connection} interactive={!!grant.interviewTools}
+    devices={devices} availableDevices={availableDevices} busy={deviceBusy} onSelect={selectDevice}
+    onToggle={toggle} micOn={microphoneEnabled(room.localParticipant)} audioBlocked={audioBlocked}
+    onError={onError} onLeave={onLeave} onEnd={onEnd} details={details} tools={tools} label={label}
+    onTools={onTools} recording={recording} questionPending={questionPending} />
 }

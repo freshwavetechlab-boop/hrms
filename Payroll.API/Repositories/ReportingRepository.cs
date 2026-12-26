@@ -434,7 +434,8 @@ ORDER BY r.CreatedAt DESC",
         var periodDate = DateTime.TryParse($"{filter.Month}-01", out var parsed) ? parsed.Date : DateTime.Today;
         var invoiceClient = final ? await ReadInvoiceClient(db, transaction, filter.ClientId) : null;
         var regions = invoiceClient is null ? [] : ReadRegionTemplates(invoiceClient);
-        var regional = final && (filter.BillingRegionId.HasValue || filter.WorkLocationId.HasValue || invoiceClient is not null && UsesRegionBilling(invoiceClient, regions.Count));
+        var requiresRegion = regions.Count > 0;
+        var regional = final && (filter.BillingRegionId.HasValue || filter.WorkLocationId.HasValue || requiresRegion);
         var employees = final ? await ReadFinalBillingEmployeesAsync(db, transaction, filter, regional) : (await db.QueryAsync<BillingEmployeeRow>($@"
 SELECT r.Id AS PayRunId,
        r.PayPeriod,
@@ -518,7 +519,6 @@ ORDER BY SortOrder, ComponentCode;", new { EmployeeRowIds = employeeRowIds }, tr
             var selectedSites = filter.BillingRegionId is int region ? RegionLocations(region, regions[region]).ToHashSet() : null;
             var details = (await db.QueryAsync<(int Id, string DetailsJson)>("SELECT Id,DetailsJson FROM payrunemployees WHERE ClientId=@ClientId AND Id IN @IdList",
                 new { filter.ClientId, IdList = employeeRowIds }, transaction)).ToDictionary(row => row.Id, row => row.DetailsJson);
-            var requiresRegion = invoiceClient is not null && UsesRegionBilling(invoiceClient, regions.Count);
             employees = employees.SelectMany(employee => AllocateRegionalPayroll(employee, details.GetValueOrDefault(employee.PayRunEmployeeId), sites))
                 .Where(row => (!filter.WorkLocationId.HasValue || row.WorkLocationId == filter.WorkLocationId || row.SplitSiteIds.Contains(filter.WorkLocationId.Value))
                     && (selectedSites == null || selectedSites.Contains((int)row.WorkLocationId) || row.SplitSiteIds.Any(selectedSites.Contains)))
@@ -536,7 +536,7 @@ ORDER BY SortOrder, ComponentCode;", new { EmployeeRowIds = employeeRowIds }, tr
             if (module?.IsEnabled == true && invoiceClient != null && employees.Count > 0 &&
                 filter.EmployeeId == null && filter.PayRunId == null && filter.Department == null)
             {
-                var ids = AdjustmentScopes(regions, UsesRegionBilling(invoiceClient, regions.Count),
+                var ids = AdjustmentScopes(regions, requiresRegion,
                     filter.BillingRegionId, filter.WorkLocationId);
                 var sheets = await ReadAdjustments(db, transaction, filter.ClientId, InvoiceMonth(filter.Month), ids);
                 foreach (var sheet in sheets.Where(s => s.Lines.Count > 0))

@@ -1,6 +1,10 @@
 using System.Net;
 using System.Text.Json;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.Configuration;
 using Payroll.API.Models;
@@ -11,6 +15,36 @@ namespace Payroll.API.Tests.Services;
 
 public sealed class TestMeetingTests
 {
+    [Fact]
+    public async Task Public_meeting_routes_reject_missing_tickets_and_admin_lookup_needs_sign_in_before_database_access()
+    {
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Configuration.AddInMemoryCollection(Config().AsEnumerable());
+        builder.Configuration["InternalInterviews:Enabled"] = "true";
+        builder.Services.AddSingleton<IDataProtectionProvider>(new EphemeralDataProtectionProvider());
+        builder.Services.AddSingleton(TimeProvider.System);
+        builder.Services.AddSingleton<InternalInterviewLinks>();
+        builder.Services.AddSingleton<MeetingLinks>();
+        builder.Services.AddSingleton<InternalInterviewRepository>();
+        builder.Services.AddSingleton(new InternalInterviewTransport(builder.Configuration, new Media(), TimeProvider.System));
+        await using var app = builder.Build();
+        var admin = app.MapGroup("/admin").AddEndpointFilter<InternalInterviewFilter>();
+        var guest = app.MapGroup("/guest").AddEndpointFilter<InternalInterviewFilter>();
+        TestMeetingEndpoints.Map(admin, guest, builder.Configuration);
+        var endpoints = ((IEndpointRouteBuilder)app).DataSources.SelectMany(s => s.Endpoints).OfType<RouteEndpoint>().ToList();
+        Assert.Equal(4, endpoints.Count);
+        foreach (var endpoint in endpoints.Where(e => e.Metadata.GetMetadata<IHttpMethodMetadata>()!.HttpMethods.Contains("GET")))
+        {
+            var context = new DefaultHttpContext { RequestServices = app.Services };
+            context.Request.Method = "GET";
+            context.Request.QueryString = new QueryString("?clientId=11&employeeCode=TEST");
+            context.Request.RouteValues["id"] = "12";
+            await endpoint.RequestDelegate!(context);
+            Assert.Equal(401, context.Response.StatusCode);
+            Assert.Equal("no-store", context.Response.Headers.CacheControl.ToString());
+        }
+    }
+
     private static IConfiguration Config() => new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?>
     {
         ["InternalInterviews:PublicPortalBaseUrl"] = "https://portal.example.org",

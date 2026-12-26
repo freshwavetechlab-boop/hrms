@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Alert, Button, Checkbox, Collapse, Empty, Input, Select, Spin, Table } from 'antd'
 import { EditOutlined, FileExcelOutlined, MailOutlined, ReloadOutlined } from '@ant-design/icons'
@@ -14,7 +14,8 @@ import { getJsonResult } from '../services/apiClient'
 import { runReportResult, type ReportResult } from '../services/reportingService'
 import { getPublicOrganizationBrand } from '../services/settingsService'
 import type { Client } from '../types/payroll'
-import { billingHeaderLabels, billingMonthLabel, clientBillingFinalSheet, clientBillingFinalTotals, isBillingDayColumn, regionalBillingSheet, regionalBillingTotals, type BillingReportRow } from '../utils/clientBillingFinalWorkbook'
+import { billingHeaderLabels, billingMonthLabel, clientBillingFinalSheet, clientBillingFinalTotals, isBillingDayColumn, regionalBillingSheet, type BillingReportRow } from '../utils/clientBillingFinalWorkbook'
+import { regionalInvoiceWorkbook } from '../utils/regionalInvoiceWorkbook'
 import type { BillingReportScopes } from '../utils/billingInvoiceLayout'
 import { downloadXlsx } from '../utils/xlsx'
 import { billingInvoiceSheet } from '../utils/billingInvoiceExport'
@@ -53,8 +54,8 @@ function BillingWorkspace({ userId, scopedClientId, canEmail }: { userId?: numbe
     ? directory?.clients.find(item => item.id === scopedClientId)
     : directory?.clients.find(item => item.id === requestedClient) ?? directory?.clients.find(item => item.id === preferredClient) ?? directory?.clients[0]
   const clientId = client?.id
-  const [scopesResponse, setScopesResponse] = useState<{ clientId: number; data?: BillingReportScopes; error?: string }>()
-  const scopes = scopesResponse?.clientId === clientId ? scopesResponse?.data : undefined
+  const [scopesResponse, setScopesResponse] = useState<{ clientId: number; reload: number; data?: BillingReportScopes; error?: string }>()
+  const scopes = scopesResponse?.clientId === clientId && scopesResponse?.reload === reload ? scopesResponse.data : undefined
   const selectedScope = params.get('billingScope') || ''
   const [kind, chosenId] = selectedScope.split(':')
   const chosenRegion = kind === 'region' ? scopes?.regions.find(region => region.id === Number(chosenId)) : undefined
@@ -71,7 +72,7 @@ function BillingWorkspace({ userId, scopedClientId, canEmail }: { userId?: numbe
     void getJsonResult<BillingReportScopes | null>('/api/client-billing/invoice/scopes?clientId=' + clientId, null,
       { signal: request.signal, loader: false }).then(result => {
       if (request.signal.aborted) return
-      setScopesResponse({ clientId, data: result.data ?? undefined, error: result.ok ? undefined : result.error || 'Unable to load billing locations.' })
+      setScopesResponse({ clientId, reload, data: result.data ?? undefined, error: result.ok ? undefined : result.error || 'Unable to load billing locations.' })
     })
     return () => request.abort()
   }, [clientId, reload])
@@ -179,8 +180,49 @@ function BillingWorkspace({ userId, scopedClientId, canEmail }: { userId?: numbe
   const reportSheet = (rows: BillingReportRow[]) => clientBillingFinalSheet(headings, selected, rows, includeTotal, custom)
   const workbookRows = visibleReport && visibleReport.source === result ? visibleReport.rows : undefined
   const workbookReady = invoiceAllowed && !!current && !current.error && brand !== undefined && !needsFields && selected.length > 0 && !!workbookRows?.length
-  const summaries = result?.columns.includes('Billing Region') ? regionalBillingTotals(workbookRows ?? result.rows) : []
-  const summaryMoney = (value: number | null) => value === null ? '—' : amount.format(value)
+  const allRegions = regional && !chosenRegion && !chosenLocation
+  const exportRegions = invoiceRegion ? [invoiceRegion] : allRegions ? scopes?.regions ?? [] : []
+  const controller = useRef<AbortController | null>(null)
+  const [batch, setBatch] = useState<{ source: ReportResult; completed: number; error?: string }>()
+  const activeBatch = batch?.source === result ? batch : undefined
+  const exporting = !!activeBatch && !activeBatch.error
+  useEffect(() => () => {
+    controller.current?.abort()
+    controller.current = null
+  }, [result])
+
+  async function exportWorkbook() {
+    if (!clientId || !workbookReady || !workbookRows || !result || controller.current) return
+    if (!regional) {
+      setInvoiceAction({ scope, action: 'workbook' })
+      return
+    }
+    if (result.billingIssues?.length) {
+      setBatch({ source: result, completed: 0, error: 'Resolve the payroll allocation issues before exporting invoices.' })
+      return
+    }
+    if (workbookRows.length !== result.rows.length) {
+      setBatch({ source: result, completed: 0, error: 'Reset the table search and filters to include every row in the selected invoice scope.' })
+      return
+    }
+    const request = new AbortController()
+    controller.current = request
+    setBatch({ source: result, completed: 0 })
+    try {
+      const { sheets, draft } = await regionalInvoiceWorkbook(clientId, month, exportRegions, workbookRows,
+        reportSheet(workbookRows), request.signal, completed => {
+          if (!request.signal.aborted) setBatch({ source: result, completed })
+        })
+      if (request.signal.aborted) return
+      downloadXlsx(`${exportName}-with-${draft ? 'draft-' : ''}invoice${allRegions ? 's' : ''}.xlsx`, sheets)
+      setBatch(undefined)
+    } catch (cause) {
+      if (!request.signal.aborted) setBatch({ source: result, completed: 0,
+        error: cause instanceof Error ? cause.message : 'Unable to prepare regional invoices.' })
+    } finally {
+      if (controller.current === request) controller.current = null
+    }
+  }
   return <section className="client-billing-final">
     {!scopedClientId && <PageHeaderPortal slot="client-billing-final-client-controls">
       <Select className="app-search-select billing-final-client" aria-label="Report client" placeholder="Select client" value={clientId}
@@ -215,18 +257,7 @@ function BillingWorkspace({ userId, scopedClientId, canEmail }: { userId?: numbe
       {regional && !scopes?.regions.length && <Alert type="info" showIcon message="Set up billing regions and their work locations in Invoice Templates." />}
       {!!result?.billingIssues?.length && <Alert showIcon type="warning" message={`${result.billingIssues.length} payroll allocations need review`}
         description={<details><summary>Show allocation issues</summary><ul>{result.billingIssues.map(issue => <li key={issue}>{issue}</li>)}</ul></details>} />}
-      {!!summaries.length && <Collapse size="small" defaultActiveKey={['region-totals']}><Collapse.Panel key="region-totals" header="Region subtotals and grand total"><Table
-        size="small" pagination={false} scroll={{ x: 810, y: 360 }} rowKey={row => row.grandTotal ? '__total' : row.region} dataSource={summaries}
-        columns={[
-          { title: 'Billing region', dataIndex: 'region' }, { title: 'Employees', dataIndex: 'count', align: 'right' },
-          { title: 'Gross', dataIndex: 'gross', render: summaryMoney, align: 'right' },
-          ...(result?.columns.includes('Billing Adjustment') ? [{ title: 'Billing adjustment', dataIndex: 'adjustment', render: summaryMoney, align: 'right' as const }] : []),
-          { title: 'Service charge', dataIndex: 'service', render: summaryMoney, align: 'right' },
-          { title: 'Taxable value', dataIndex: 'taxable', render: summaryMoney, align: 'right' },
-          { title: 'GST', dataIndex: 'gst', render: summaryMoney, align: 'right' },
-          { title: 'Invoice', dataIndex: 'invoice', render: summaryMoney, align: 'right' },
-          { title: 'Pending billing rows', dataIndex: 'pending', align: 'right' },
-        ]} /></Collapse.Panel></Collapse>}
+      {activeBatch?.error && <Alert type="error" showIcon closable message={activeBatch.error} onClose={() => setBatch(undefined)} />}
       <Collapse size="small" className="billing-final-header">
         <Collapse.Panel key="excel-header" header="Excel header preview">
           <div className="billing-final-preview-grid">
@@ -272,15 +303,17 @@ function BillingWorkspace({ userId, scopedClientId, canEmail }: { userId?: numbe
                       exportFileName={exportName} exportDisabled={brand === undefined || needsFields} loading={needsFields && !fieldError}
                       renderSummary={includeTotal ? visible => {
                         const totals = clientBillingFinalTotals(selected, visible, custom)
-                        return <Table.Summary><Table.Summary.Row aria-label="Total">{selected.map((name, index) =>
+                        return <Table.Summary fixed="bottom"><Table.Summary.Row aria-label="Total">{selected.map((name, index) =>
                           <Table.Summary.Cell key={name} index={index}>{displayValue(name, totals[name])}</Table.Summary.Cell>
                         )}</Table.Summary.Row></Table.Summary>
                       } : undefined}
                       onVisibleRowsChange={rememberVisibleRows}
                       onExcelExport={visible => downloadXlsx(`${exportName}.xlsx`, [reportSheet(visible),
-                        ...(result.columns.includes('Billing Region') ? [regionalBillingSheet(visible)] : [])])}
-                      primaryAction={<Button icon={<FileExcelOutlined />} disabled={!workbookReady}
-                        onClick={() => setInvoiceAction({ scope, action: 'workbook' })}>Excel with invoice</Button>} />
+                        ...(allRegions ? [regionalBillingSheet(visible)] : [])])}
+                      primaryAction={<Button icon={<FileExcelOutlined />} disabled={!workbookReady || (regional && !exportRegions.length)}
+                        loading={exporting} onClick={() => void exportWorkbook()}>
+                        {exporting ? `Preparing ${activeBatch.completed}/${exportRegions.length}` : 'Excel with invoice'}
+                      </Button>} />
                   </>}
     </div>
   </section>
