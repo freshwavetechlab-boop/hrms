@@ -88,6 +88,8 @@ public static class ManualLocationAttendance
         var selected = employeeIds.ToHashSet();
         foreach (var id in document.MonthlySplits.Keys.Where(id => !selected.Contains(id)).ToArray())
             document.MonthlySplits.Remove(id);
+        foreach (var id in document.SalarySplits.Keys.Where(id => !selected.Contains(id)).ToArray())
+            document.SalarySplits.Remove(id);
         document.Rows.RemoveAll(row => row is null || !selected.Contains(row.EmployeeId));
     }
 

@@ -13,6 +13,13 @@ public static class ManualLocationAttendanceEndpoints
             try { return await next(context); }
             catch (InvalidOperationException error) { return Results.BadRequest(new { error = error.Message }); }
         });
+        group.MapPost("/salary-split", async (SaveSalarySplitRequest request, HttpContext context,
+            LeaveAttendanceRepository repository, CancellationToken token) =>
+        {
+            if (!canManage(context, request.ClientId) || context.Items["User"] is not AuthUser user) return Results.StatusCode(403);
+            await repository.SaveSalarySplitAsync(request, user.Id, token);
+            return Results.Ok(new { saved = true });
+        }).WithMetadata(new Microsoft.AspNetCore.Mvc.RequestSizeLimitAttribute(16 * 1024));
         group.MapGet("/monthly-split", async (int clientId, int employeeId, string month, HttpContext context, LeaveAttendanceRepository repository) =>
         {
             context.Response.Headers.CacheControl = "no-store";

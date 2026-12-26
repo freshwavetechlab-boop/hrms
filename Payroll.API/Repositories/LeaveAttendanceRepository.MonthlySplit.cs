@@ -10,7 +10,7 @@ namespace Payroll.API.Repositories;
 public partial class LeaveAttendanceRepository
 {
     private sealed record SplitContext(ManualLocationAttendanceDocument Document, List<WorkLocation> Locations,
-        string Source, string Version, string Remarks);
+        string Source, string Version, string Remarks, EmployeeMonthlyAttendance Attendance);
 
     private static async Task<SplitContext> ReadSplitContextAsync(MySqlConnection db, MySqlTransaction tx,
         int clientId, int employeeId, string month, bool writing)
@@ -37,7 +37,7 @@ public partial class LeaveAttendanceRepository
         var locations = (await db.QueryAsync<WorkLocation>(
             "SELECT Id,Name,State FROM worklocations WHERE ClientId=@clientId AND IsActive=1 ORDER BY Name,Id", scope, tx)).AsList();
         var version = FormattableString.Invariant($"{clientId}/{employeeId}/{month}/{doc.Revision}/{row.SourceType}/{row.WorkingDays}/{row.PresentDays}/{row.PayableDays}");
-        return new(doc, locations, row.SourceType, version, row.Remarks ?? "");
+        return new(doc, locations, row.SourceType, version, row.Remarks ?? "", row);
     }
 
     public async Task<object> GetMonthlySplitAsync(int clientId, int employeeId, string month)

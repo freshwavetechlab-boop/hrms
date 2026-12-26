@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { Alert, Button, Checkbox, Drawer, Dropdown, Input, Modal, Space, Tag, Tooltip } from 'antd'
 import { BranchesOutlined, CalendarOutlined, CloseOutlined, DownOutlined, EditOutlined, FileExcelOutlined, SaveOutlined, ToolOutlined } from '@ant-design/icons'
 import MonthlyLocationSplitModal from './MonthlyLocationSplitModal'
+import MonthlySalarySplitModal from './MonthlySalarySplitModal'
 import { MonthlySplitSummary, type MonthlySplitLine } from './MonthlySplitSummary'
 import DataTable from './DataTable'
 import { AttendanceBulkWorkbookModal } from './EmployeeBulkWorkbookModal'
@@ -78,7 +79,7 @@ export default function MonthlyAttendanceInputs(p: Props) {
   const [overtimeEnabled, setOvertimeEnabled] = useState(false)
   const [splitVisibilityOverride, setSplitVisibilityOverride] = useState<boolean | null>(null)
   const showSplits = splitVisibilityOverride ?? rows.some(hasMonthlySplit)
-  const [splitEmployee, setSplitEmployee] = useState<{ row: EmployeeMonthlyAttendance; payrollDays: number; scope: string; generation: number } | null>(null)
+  const [splitEmployee, setSplitEmployee] = useState<{ row: EmployeeMonthlyAttendance; payrollDays: number; scope: string; generation: number; salary?: boolean } | null>(null)
   const overtimeEnabledRef = useRef(false)
   const overtimeHours = useRef<Record<number, number>>({})
   const importedHours = useRef<Record<number, number>>({})
@@ -460,6 +461,11 @@ export default function MonthlyAttendanceInputs(p: Props) {
       {issue && <small id={messageId} role="alert">{issue}</small>}
       {field === 'payableDays' && hasMonthlySplit(row) && row.splitPayableDays && row.splitPayableDays.length > 1 &&
         <Tag color="green" className="monthly-split-days" title="Payable days by work location">{row.splitPayableDays.join(' + ')} = {row.payableDays}</Tag>}
+      {field === 'payableDays' && row.salarySplit && !edits[row.employeeId] &&
+        (row.salarySplit.saved || row.salarySplit.automatic) &&
+        <Tag color={row.salarySplit.needsReview ? 'gold' : 'blue'} className="monthly-split-days" title="Payable days by salary profile">
+          {row.salarySplit.needsReview ? 'Review days' : 'Pay · ' + row.salarySplit.rows.map(part => part.payableDays).join(' + ')}
+        </Tag>}
       {field === 'presentDays' && !issue && !edits[row.employeeId] && hasCalculatedMonthlyPresent(row.remarks) && <small title={state?.presentNote}>Auto-calculated</small>}
       {!issue && state?.field === field && (state.status === 'saving' || state.status === 'saved') && <small className={`monthly-attendance-cell-${state.status}`} role="status">{state.status === 'saving' ? 'Saving…' : 'Saved'}</small>}</div>
   }
@@ -470,18 +476,24 @@ export default function MonthlyAttendanceInputs(p: Props) {
     if (activeScope.current !== scope || sequence.current !== generation) return
     setSplitEmployee(null)
     const saved = result.data.find(row => row.employeeId === employeeId && row.month === month)
-    if (!result.ok || !saved || hasMonthlySplit(saved) !== (total != null) || total != null && (saved.presentDays !== total || saved.payableDays !== total)) {
-      p.onMessage(result.error || 'The location change was saved. Reloading attendance to confirm the monthly totals.', 'warning')
+    const salary = splitEmployee.salary
+    const confirmed = saved && (salary
+      ? saved.salarySplit?.saved === (total != null) && (total == null || saved.payableDays === total && !saved.salarySplit.needsReview)
+      : hasMonthlySplit(saved) === (total != null) && (total == null || saved.presentDays === total && saved.payableDays === total))
+    if (!result.ok || !saved || !confirmed) {
+      p.onMessage(result.error || 'The split change was saved. Reloading attendance to confirm the monthly totals.', 'warning')
       setRevision(value => value + 1)
       return
     }
     netPayRequests.current.get(employeeId)?.abort()
     netPayRequests.current.delete(employeeId)
-    const next = rowValues.current.map(row => row.employeeId === employeeId ? saved : row)
+    const refreshed = new Map(result.data.map(row => [row.employeeId, row.salarySplit]))
+    const next = rowValues.current.map(row => row.employeeId === employeeId ? saved : { ...row, salarySplit: refreshed.get(row.employeeId) })
     rowValues.current = next; setRows(next)
     setCellSaves(current => ({ ...current, [employeeId]: { status: 'saved' } }))
     void previewNetPay(saved)
-    p.onMessage(total == null ? 'Location split cleared.' : 'Location split and monthly attendance saved.')
+    p.onMessage(salary ? (total == null ? 'Salary split cleared.' : 'Salary split saved.')
+      : total == null ? 'Location split cleared.' : 'Location split and monthly attendance saved.')
   }
   const toggleOvertime = async (enabled: boolean) => {
     if (loading || busy.current || pendingCellSave() || overtimeDirty) return
@@ -676,7 +688,11 @@ export default function MonthlyAttendanceInputs(p: Props) {
   return <section className="card payroll-location-attendance monthly-attendance-inputs">
     <AttendanceApprovalNotice clientId={p.clientId} month={month} />
     {p.headerControlsSlot ? <PageHeaderPortal slot={p.headerControlsSlot}>{toolbar}</PageHeaderPortal> : toolbar}
-    {splitEmployee?.scope === scope && <MonthlyLocationSplitModal clientId={p.clientId} employee={splitEmployee.row} payrollDays={splitEmployee.payrollDays}
+    {splitEmployee?.scope === scope && splitEmployee.salary && splitEmployee.row.salarySplit &&
+      <MonthlySalarySplitModal clientId={p.clientId} employee={splitEmployee.row} split={splitEmployee.row.salarySplit}
+        payrollDays={splitEmployee.payrollDays} allowBeforeJoiningDate={allowBeforeJoiningDate}
+        onCancel={() => setSplitEmployee(null)} onSaved={total => splitSaved(splitEmployee.row, total)} />}
+    {splitEmployee?.scope === scope && !splitEmployee.salary && <MonthlyLocationSplitModal clientId={p.clientId} employee={splitEmployee.row} payrollDays={splitEmployee.payrollDays}
       canSetState={session?.user.permissions.some(permission => ['settings.manage', 'client.settings.manage'].includes(permission.toLowerCase()))}
       allowBeforeJoiningDate={allowBeforeJoiningDate} onCancel={() => setSplitEmployee(null)} onSaved={total => splitSaved(splitEmployee.row, total)} />}
     {tool === 'upload' && <AttendanceBulkWorkbookModal clientName={clientName} month={month}
@@ -707,6 +723,17 @@ export default function MonthlyAttendanceInputs(p: Props) {
             }} />
         </Tooltip>}
         {row.employeeName}<small>{row.employeeCode}</small>
+        {row.salarySplit && row.salarySplit.rows.length > 1 && <Tooltip title={row.salarySplit.automatic
+          ? 'View automatic allocation from dated attendance' : readOnlyReason(row) || 'Allocate payable days by salary profile'}>
+          <Button size="small" icon={<CalendarOutlined />} type={row.salarySplit.saved ? 'primary' : 'default'}
+            aria-label={`Salary split for ${row.employeeCode}`}
+            disabled={loading || saving || uploading || downloading || autoSaving || !!changes.length || overtimeDirty || !!draft ||
+              !row.salarySplit.automatic && (!!readOnlyReason(row) || !payrollDaysForRow(row))}
+            onClick={() => {
+              if (!pendingCellSave()) setSplitEmployee({ row, payrollDays: payrollDaysForRow(row) ?? row.workingDays,
+                scope, generation: sequence.current, salary: true })
+            }}>Salary Split{row.salarySplit.automatic ? ' · Auto' : ''}</Button>
+        </Tooltip>}
       </> },
       { key: 'skillCategory', label: 'Category', width: 118, value: categoryLabel, wrap: true },
       { key: 'workingDays', label: 'Payroll days', width: 141, wrap: true, value: row => payrollDaysForRow(row) ?? '', render: row => dayCell(row, 'payrollDaysOverride') },

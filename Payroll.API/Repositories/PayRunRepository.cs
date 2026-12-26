@@ -3201,7 +3201,7 @@ LIMIT 1;", new { request.ClientId, GroupIds = groupIds }, transaction) ?? string
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public PayrollOvertime? Overtime { get; set; }
     }
     private sealed class AttendanceCycleDivisorRow { public int EmployeeId { get; set; } public int? StartDay { get; set; } public int? EndDay { get; set; } }
-    private sealed record EmployeeCycleRow(int EmployeeId, long StartDay, long EndDay);
+    internal sealed record EmployeeCycleRow(int EmployeeId, long StartDay, long EndDay);
     private sealed record AttendanceCycleRange(DateTime Start, DateTime End);
     private sealed record LeaveDailyBreakdownRow(int EmployeeId, DateTime AttendanceDate, string Code, string Name, string Type, decimal PayableValue);
     private sealed record StatutoryLineTotal(string ComponentCode, string StatutoryType, decimal Amount);
@@ -3343,7 +3343,7 @@ LIMIT 1;", new { request.ClientId, GroupIds = groupIds }, transaction) ?? string
     internal static bool CanHardDeletePayrollStatus(string status) =>
         status is "Draft" or "Failed" or "AwaitingProcessing" or "Pending Approval";
 
-    private static async Task<Dictionary<int,EmployeeCycleRow>> ReadEmployeePayrollCyclesAsync(MySqlConnection connection, MySqlTransaction transaction,
+    internal static async Task<Dictionary<int,EmployeeCycleRow>> ReadEmployeePayrollCyclesAsync(MySqlConnection connection, MySqlTransaction transaction,
         int clientId, int[] employeeIds, string payPeriod) =>
         (await connection.QueryAsync<EmployeeCycleRow>(@"
 SELECT e.Id AS EmployeeId, " + EmployeeEmploymentRules.AssignedCycleDaySql("e", "@PayPeriod") + @" AS StartDay,

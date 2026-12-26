@@ -414,6 +414,6 @@ GROUP BY EmployeeId", new { employees[0].ClientId, Ids = missingPeriods, profile
             }
         }
         if (applyTemplatePolicy && effectiveOn is null)
-            await LoadProfileAttendanceAsync(connection, transaction, employees);
+            await LoadProfileAttendanceAsync(connection, transaction, employees, payPeriod);
     }
 }

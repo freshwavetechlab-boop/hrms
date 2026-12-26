@@ -1018,6 +1018,8 @@ ORDER BY e.FirstName, e.LastName, e.EmployeeCode;", new { ClientId = clientId, M
             row.WorkingDays = payrollDays;
             row.LopDays = Math.Max(0, payrollDays - row.PayableDays);
         }
+        if (includePolicyTiming && !reportingManagerUserId.HasValue && monthlyRows.Count > 0)
+            await AttachSalarySplitsAsync(connection, null, clientId, month, monthlyRows, datedDivisors: datedDivisors);
         return monthlyRows;
     }
 

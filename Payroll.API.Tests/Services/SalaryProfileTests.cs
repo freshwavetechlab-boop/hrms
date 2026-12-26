@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Text.Json;
 using Payroll.API.Models;
 using Payroll.API.Repositories;
+using Payroll.API.Services;
 using static Payroll.API.Repositories.PayRunRepository;
 
 namespace Payroll.API.Tests.Services;
@@ -136,12 +137,77 @@ public sealed class SalaryProfileTests
         Assert.Equal(40000m, result.Net);
     }
 
+    private static MonthlySalarySplit Split(decimal first, decimal second) => new([
+        new("1", new(2026, 11, 1), new(2026, 11, 10), first),
+        new("2", new(2026, 11, 11), new(2026, 11, 30), second)
+    ]);
+
+    [Fact]
+    public void MonthlySplitUsesExactDaysAcrossCalendarMonthsAndDoesNotRepeatDeductions()
+    {
+        var cycle = new SalaryProfileCycle(new(2026, 10, 21), new(2026, 11, 20), [
+            new() { Id = 11, EffectiveFrom = new(2025, 1, 1), EffectiveTo = new(2026, 10, 31), AnnualCtc = 210000, SalaryStructureId = "Main" },
+            new() { Id = 22, EffectiveFrom = new(2026, 11, 1), AnnualCtc = 231000, SalaryStructureId = "Main" }
+        ], SalarySplit: new([
+            new("11", new(2026, 10, 21), new(2026, 10, 31), 11),
+            new("22", new(2026, 11, 1), new(2026, 11, 20), 18.5m)
+        ]));
+        var request = Scenario(cycle);
+        request.PayrollDays = 31;
+        request.PresentDays = request.PayableDays = 29.5m;
+        var result = SimulateTemplate(request);
+        Assert.True(result.Complete, string.Join(" / ", result.Issues.Select(i => i.Message)));
+        Assert.Equal(17697.58m, result.Gross);
+        Assert.Equal(17497.58m, result.Net);
+        request.PresentDays = request.PayableDays = 31;
+        Assert.Equal(18629.03m, SimulateTemplate(request).Gross);
+    }
+
+    [Fact]
+    public void SavedManualSplitIsScopedAndCheckedAgainstCurrentDates()
+    {
+        var doc = new ManualLocationAttendanceDocument { SalarySplits = { [4] = Split(10, 19.5m), [7] = Split(9.5m, 20) } };
+        var copy = JsonSerializer.Deserialize<ManualLocationAttendanceDocument>(JsonSerializer.Serialize(doc))!;
+        ManualLocationAttendance.SelectPayrollEmployees(copy, [4]);
+        var saved = Assert.Single(copy.SalarySplits).Value;
+        var periods = Split(0, 0).Rows;
+        var view = SalarySplitRules.View(periods, 29.5m, new Dictionary<DateOnly, decimal>(), saved, 2, false);
+        Assert.True(view.Saved && !view.NeedsReview && !view.Automatic);
+        Assert.Equal(19.5m, view.Rows[1].PayableDays);
+        Assert.Throws<InvalidOperationException>(() => SalarySplitRules.Validate(periods, saved.Rows, 29));
+        Assert.Throws<InvalidOperationException>(() => SalarySplitRules.Validate(periods, Split(-1, 2).Rows, 1));
+        Assert.Throws<InvalidOperationException>(() => SalarySplitRules.Validate(periods, Split(10.5m, 19).Rows, 29.5m, false));
+        Assert.Throws<InvalidOperationException>(() => SalarySplitRules.Validate(periods, Split(9.999m, 19.501m).Rows, 29.5m));
+        Assert.Throws<InvalidOperationException>(() => SalarySplitRules.Validate(periods, [saved.Rows[0], saved.Rows[0]], 20));
+        var edited = November() with { SalarySplit = saved, SplitPayable = 29 };
+        Assert.Throws<InvalidOperationException>(() => SalaryShares(edited, null, 29));
+        Assert.Equal(10m / 30m, SalaryShares(edited, null, 29.5m)[0].Weight);
+        saved.Rows[1] = saved.Rows[1] with { ProfileId = "3" };
+        Assert.Throws<InvalidOperationException>(() => SalaryShares(November() with { SalarySplit = saved }, null, 29.5m));
+    }
+
+    [Fact]
+    public void ScheduledDailyAttendanceExcludesNonWorkingDaysBeforeWeightingProfiles()
+    {
+        var dates = Enumerable.Range(0, 30).Select(i => Start.AddDays(i)).ToArray();
+        var cycle = November() with {
+            Recorded = dates.ToDictionary(d => DateOnly.FromDateTime(d), _ => 1m),
+            ScheduledDates = dates.Skip(4).ToHashSet()
+        };
+        var shares = SalaryShares(cycle, null, 26);
+        Assert.Equal(6m / 26m, shares[0].Weight);
+        Assert.Equal(20m / 26m, shares[1].Weight);
+    }
+
     [Fact]
     public void RecordedHalfDayReducesOnlyItsOwnSalaryProfile()
     {
         var days = Enumerable.Range(0,30).Select(i => new PayrollAttendanceDaySnapshot(DateOnly.FromDateTime(Start.AddDays(i)),
             "P", i == 0 ? 0.5m : 1m, null, null, "", "", "", null, null)).ToList();
-        var cycle = November() with { Attendance = new(1, days[0].Date, days[^1].Date, "Daily", [], days) };
+        var cycle = November() with { Attendance = new(1, days[0].Date, days[^1].Date, "Daily", [], days), SalarySplit = Split(10, 19.5m) };
+        var auto = SalarySplitRules.View(Split(0, 0).Rows, 29.5m, days.ToDictionary(d => d.Date, d => d.PayableValue), cycle.SalarySplit, 1, true);
+        Assert.True(auto.Automatic);
+        Assert.Equal(9.5m, auto.Rows[0].PayableDays);
         var request = Scenario(cycle);
         request.PresentDays = request.PayableDays = 29.5m;
         Assert.Equal(39500m, SimulateTemplate(request).Gross);
@@ -169,10 +235,13 @@ public sealed class SalaryProfileTests
         Assert.Equal(row.GrossPay, row.NetPay);
     }
 
-    [Fact]
-    public void RegularRunUsesEachProfilesTemplateAndFixedInputs()
+    [Theory]
+    [InlineData(30, 38000)]
+    [InlineData(29.5, 37250)]
+    [InlineData(10, 8000)]
+    public void RegularRunUsesEachProfilesTemplateAndFixedInputs(decimal paid, decimal expected)
     {
-        var cycle = November();
+        var cycle = November() with { SalarySplit = paid == 30 ? null : Split(10, paid - 10) };
         cycle.Profiles[0].SalaryStructureId = "Old";
         cycle.Profiles[0].SalaryJson = """{"1":24000}""";
         var type = typeof(PayRunRepository).GetNestedType("PayRunSourceEmployee", BindingFlags.NonPublic)!;
@@ -186,8 +255,8 @@ public sealed class SalaryProfileTests
                 {"id":"Main","clientId":"42","active":true,"lines":[{"componentId":"1","calculationType":"Formula","formula":"MONTHLY_CTC"}]}]}
             """;
         var row = (PayRunEmployee)typeof(PayRunRepository).GetMethod("BuildEmployee", BindingFlags.Static | BindingFlags.NonPublic)!
-            .Invoke(null, [0,source,setup,"2026-11",30,30m,30m,Array.Empty<PayrollAdjustment>(),0m,0m,-1m,false,"TDS"])!;
-        Assert.Equal(38000m, row.GrossPay);
+            .Invoke(null, [0,source,setup,"2026-11",30,paid,paid,Array.Empty<PayrollAdjustment>(),0m,0m,-1m,false,"TDS"])!;
+        Assert.Equal(expected, row.GrossPay);
         Assert.Equal(row.GrossPay, row.NetPay);
         using var details = JsonDocument.Parse(row.DetailsJson);
         Assert.Single(details.RootElement.EnumerateArray(), line => line.GetProperty("Id").GetString() == "BASIC");

@@ -12,9 +12,10 @@ public partial class PayRunRepository
 
     internal sealed record SalaryProfileCycle(DateTime Start, DateTime End, List<EmployeeBasicPayInfotypeRow> Profiles,
         string? SetupJson = null, PayrollAttendanceSnapshot? Attendance = null, Dictionary<DateOnly, decimal>? Recorded = null,
-        ProfilePfRules? PfRules = null);
+        ProfilePfRules? PfRules = null, MonthlySalarySplit? SalarySplit = null, decimal? SplitPayable = null,
+        IReadOnlySet<DateTime>? ScheduledDates = null);
 
-    private static async Task LoadProfileAttendanceAsync(MySqlConnection db, MySqlTransaction tx, List<PayRunSourceEmployee> employees)
+    private static async Task LoadProfileAttendanceAsync(MySqlConnection db, MySqlTransaction tx, List<PayRunSourceEmployee> employees, string month)
     {
         var split = employees.Where(e => e.SalaryProfiles is { Profiles.Count: > 0 } cycle
             && (cycle.Profiles.Count > 1 || cycle.Profiles[0].EffectiveFrom > cycle.Start || cycle.Profiles[0].EffectiveTo < cycle.End)).ToList();
@@ -25,6 +26,23 @@ WHERE client_id=@clientId AND employee_id IN @ids AND attendance_date BETWEEN @f
             new { clientId = employees[0].ClientId, ids = split.Select(e => e.Id).ToArray(),
                 first = split.Min(e => e.SalaryProfiles!.Start), last = split.Max(e => e.SalaryProfiles!.End) }, tx))
             .ToLookup(d => d.EmployeeId);
+        var allocations = split.Any(e => e.SalaryProfiles!.Profiles.Count > 1)
+            ? (await ManualLocationAttendance.ReadAsync(db, tx, split[0].ClientId, month)).SalarySplits : null;
+        var ids = split.Where(e => e.SalaryProfiles!.Profiles.Count > 1 &&
+            (allocations?.ContainsKey(e.Id) == true || days.Contains(e.Id))).Select(e => e.Id).ToArray();
+        var manual = new Dictionary<int, decimal>();
+        var dated = new Dictionary<int, AttendanceSalaryDivisor>();
+        if (ids.Length > 0)
+        {
+            var rows = (await db.QueryAsync<(int Id, string Source, decimal Payable)>("""
+                SELECT employee_id, source_type, payable_days FROM employee_monthly_attendance
+                WHERE client_id=@clientId AND attendance_month=@month AND employee_id IN @ids
+                """, new { clientId = split[0].ClientId, month, ids }, tx)).AsList();
+            manual = rows.Where(r => MonthlyPayrollCalendar.IsManualMonthly(r.Source)).ToDictionary(r => r.Id, r => r.Payable);
+            var datedIds = rows.Where(r => r.Source == "Date-wise").Select(r => r.Id).ToArray();
+            if (datedIds.Length > 0)
+                dated = await WeeklyOffAttendanceService.ReadSalaryDivisorsAsync(db, tx, split[0].ClientId, month, datedIds);
+        }
         ProfilePfRules? pf = null;
         foreach (var employee in split)
         {
@@ -33,19 +51,25 @@ WHERE client_id=@clientId AND employee_id IN @ids AND attendance_date BETWEEN @f
                 .ToDictionary(d => DateOnly.FromDateTime(d.Day), d => d.Units);
             if (cycle.Profiles.Any(r => r.SalaryStructureId != employee.SalaryStructureId))
                 pf ??= await ReadProfilePfRulesAsync(db, tx, employee.ClientId);
-            employee.SalaryProfiles = cycle with { Recorded = recorded, PfRules = pf };
+            employee.SalaryProfiles = cycle with { Recorded = recorded, PfRules = pf,
+                ScheduledDates = dated.GetValueOrDefault(employee.Id)?.ScheduledDates,
+                SalarySplit = manual.ContainsKey(employee.Id) ? allocations?.GetValueOrDefault(employee.Id) : null,
+                SplitPayable = manual.TryGetValue(employee.Id, out var total) ? total : null };
         }
     }
 
     internal sealed record SalaryShare(EmployeeBasicPayInfotypeRow Profile, DateTime Start, DateTime End, decimal Weight);
 
-    // Daily payroll evidence identifies the rate on each paid day. A monthly-only
-    // total has no day attribution, so divide that one total by calendar coverage.
+    // Prefer dated evidence, then the recorded monthly allocation. Keep the
+    // calendar fallback for unallocated months and hypothetical preview totals.
     internal static List<SalaryShare> SalaryShares(SalaryProfileCycle cycle, PayrollAttendanceSnapshot? attendance, decimal payable)
     {
         var days = (cycle.End - cycle.Start).Days + 1;
         var actual = attendance?.Days.Where(d => d.Date >= DateOnly.FromDateTime(cycle.Start)
-            && d.Date <= DateOnly.FromDateTime(cycle.End)).ToDictionary(d => d.Date, d => d.PayableValue) ?? cycle.Recorded;
+            && d.Date <= DateOnly.FromDateTime(cycle.End)).ToDictionary(d => d.Date, d => d.PayableValue);
+        if (actual is not { Count: > 0 }) actual = cycle.Recorded;
+        if (actual is not null && cycle.ScheduledDates is { } scheduled)
+            actual = actual.Where(d => scheduled.Contains(d.Key.ToDateTime(TimeOnly.MinValue))).ToDictionary();
         var daily = payable > 0 && actual is not null && actual.Values.Sum() == payable;
         var result = new List<SalaryShare>();
         foreach (var row in cycle.Profiles.OrderBy(r => r.EffectiveFrom))
@@ -62,6 +86,15 @@ WHERE client_id=@clientId AND employee_id IN @ids AND attendance_date BETWEEN @f
         if (result.Count == 0) throw new InvalidOperationException("No Basic Pay profile covers this payroll cycle.");
         if (result.Zip(result.Skip(1)).Any(p => p.First.End.AddDays(1) != p.Second.Start))
             throw new InvalidOperationException("There is a gap between Basic Pay profiles. Check the start and end dates in Employee Master.");
+        // An exact daily ledger wins. A different what-if total (including full-month
+        // revision previews) must never be calculated using another total's split.
+        if (!daily && payable > 0 && result.Count > 1 && cycle.SalarySplit is { } split
+            && (cycle.SplitPayable ?? split.Rows.Sum(r => r.PayableDays)) == payable)
+        {
+            var periods = result.Select(s => SalarySplitRules.Period(s.Profile.Id, s.Start, s.End)).ToList();
+            SalarySplitRules.Validate(periods, split.Rows, payable);
+            return result.Select((s, i) => s with { Weight = split.Rows[i].PayableDays / payable }).ToList();
+        }
         // Monthly payable units already exclude days before joining or after departure.
         // Don't deduct those days a second time for a partial cycle.
         var covered = (result[^1].End - result[0].Start).Days + 1;
