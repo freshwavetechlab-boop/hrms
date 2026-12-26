@@ -6,16 +6,17 @@ namespace Payroll.API.Repositories;
 
 public partial class ReportingRepository
 {
-    private static int[] SavedMonthlySplitSites(string? details)
+    private static List<MonthlySplitInput> SavedMonthlySplit(string? details)
     {
         if (string.IsNullOrWhiteSpace(details)) return [];
         using var document = JsonDocument.Parse(details);
         if (document.RootElement.ValueKind != JsonValueKind.Array) return [];
         foreach (var line in document.RootElement.EnumerateArray())
         {
-            if (line.ValueKind != JsonValueKind.Object || !line.TryGetProperty("monthlySplit", out var split) || split.ValueKind != JsonValueKind.Object) continue;
-            var saved = split.Deserialize<MonthlyLocationSplit>(InvoiceJson);
-            return (saved?.Rows ?? []).Where(row => row.PayableDays > 0).Select(row => row.WorkLocationId).Distinct().ToArray();
+            if (line.ValueKind != JsonValueKind.Object || !line.TryGetProperty("monthlySplit", out var split)) continue;
+            // Processed payroll stores a list of site results. Earlier snapshots wrap the inputs in Rows.
+            if (split.ValueKind == JsonValueKind.Array) return split.Deserialize<List<MonthlySplitInput>>(InvoiceJson) ?? [];
+            if (split.ValueKind == JsonValueKind.Object) return split.Deserialize<MonthlyLocationSplit>(InvoiceJson)?.Rows ?? [];
         }
         return [];
     }
@@ -23,7 +24,8 @@ public partial class ReportingRepository
     internal static IReadOnlyList<BillingEmployeeRow> AllocateRegionalPayroll(BillingEmployeeRow employee, string? details,
         IReadOnlyDictionary<int, string> siteNames)
     {
-        var attendanceSites = SavedMonthlySplitSites(details);
+        var split = SavedMonthlySplit(details);
+        var attendanceSites = split.Where(row => row.PayableDays > 0).Select(row => row.WorkLocationId);
         var relevantSites = employee.SplitSiteIds.Concat(attendanceSites).Where(id => id > 0).Distinct().ToArray();
         if (relevantSites.Length < 2)
         {
@@ -42,11 +44,11 @@ public partial class ReportingRepository
         IReadOnlyList<PayrollLocationPayslipProjection.Part> parts;
         try
         {
-            parts = PayrollLocationPayslipProjection.Build(new PayRunEmployee
+            parts = PayrollLocationPayslipProjection.BuildForRegionalBilling(new PayRunEmployee
             {
                 DetailsJson = details, GrossPay = employee.GrossPay, OneTimeEarnings = employee.OneTimeEarnings,
                 StatutoryDeductions = employee.StatutoryDeductions, OneTimeDeductions = employee.OneTimeDeductions, NetPay = employee.NetPay
-            }, null);
+            }, split);
         }
         catch (Exception error) when (error is InvalidOperationException or JsonException)
         {

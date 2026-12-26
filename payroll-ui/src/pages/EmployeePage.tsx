@@ -1,5 +1,8 @@
 import { clientChoice } from '../components/ClientOption'
 import { WorkspaceIcon } from '../theme/WorkspaceTheme'
+import { ArtworkSymbols } from '../components/layout/ModuleArtwork'
+import { useWindowsMode } from '../theme/workspaceMode'
+import { canUseGlobalMailbox } from '../utils/mailboxAccess'
 import { usePayrollAgenticPage, usePayrollNativeTool, usePayrollNativeState } from '../components/agentic/PayrollAgenticBridge'
 import { isGlobalSuperAdmin, isSelectedClientUser, isUnrestrictedClientAdmin } from '../utils/clientAccess'
 import EmployeeResignationAction from '../components/EmployeeResignationAction'
@@ -24,7 +27,7 @@ import AttendancePolicyProfile from '../components/AttendancePolicyProfile'
 import { EmployeeMasterPhoto, ReportingManagerPhoto } from '../components/EmployeeProfilePhoto'
 import TalentAcquisitionEmployeeImport from '../components/TalentAcquisitionEmployeeImport'
 import '../components/EmployeeResignation.css'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { buildEmployeeOrgHierarchy, employeeOrgManagerName, orgTeamsAtLocation, orgWorkLocationOptions, type OrgBranch } from '../utils/employeeOrgHierarchy'
 import { useEmployeeProfileCompletion } from '../components/EmployeeProfileCompletionControls'
 import EmployeeMissingInformation, { createEmployeeDocumentCheck } from '../components/EmployeeMissingInformation'
@@ -1541,10 +1544,13 @@ const monthlyEmployeeCtc = (annualCtc: number) => Number(resolveEmployeeCtc(Stri
 
 type EmployeeContactTarget = 'mail' | 'manager-mail' | 'details' | 'password' | 'salary' | 'attendance'
 
-function EmployeeMailIcon({ name, manager, onClick }: { name: string; manager?: boolean; onClick: () => void }) {
-  const label = manager ? `Open reporting manager mailbox for ${name}` : `Open mailbox for ${name}`
+function EmployeeMailIcon({ name, manager, canCall, onClick }: { name: string; manager?: boolean; canCall?: boolean; onClick: () => void }) {
+  const windows = useWindowsMode()
+  const label = manager ? `Open reporting manager mailbox for ${name}`
+    : windows && canCall ? `Email or call employee ${name}` : `Open mailbox for ${name}`
   return <Button size="small" shape="circle" className={`employee-mail-icon${manager ? ' employee-mail-icon--manager' : ''}`}
-    icon={<MailOutlined aria-hidden />} aria-label={label} title={label} onClick={onClick} />
+    icon={<WorkspaceIcon icon={manager ? 'managerMessage' : canCall ? 'contactCall' : 'contactMessage'}><MailOutlined aria-hidden /></WorkspaceIcon>}
+    aria-label={label} title={label} onClick={onClick} />
 }
 
 function EmployeeDirectory(p: { onEmployeesChanged: () => Promise<void>; loadDetailsReferences: () => Promise<EmployeeEditorReferences | undefined>; managers: WorkflowApprover[]; components: Component[]; templates: Structure[]; fieldExchange: EmployeeFieldExchange; configureFields: (clientId: number) => void; onExcelExport: (rows: Employee[]) => void; documentRevision: number; clients: Client[]; clientScopeOptions: PayrollScopeOption[]; locations: WorkLocation[]; employees: Employee[]; clientFilter: number; dashboardKey: string; referenceContext?: boolean; dashboardFilters: string; clearDashboard: () => void; onNew: () => void; onEdit: (employee: Employee, infotype?: EmployeeInfotypeCode) => void; onDelete: (employee: Employee) => void; onResign: (employee: Employee) => void; onDownloadTemplate: () => void; onBulkTool: (action: 'excel' | 'assign' | 'reconcile' | 'salary-components', matching?: Employee[]) => void }) {
@@ -1574,7 +1580,14 @@ function EmployeeDirectory(p: { onEmployeesChanged: () => Promise<void>; loadDet
       },
     })
   }
-  const wideScreen = Grid.useBreakpoint().md
+  const breakpoints = Grid.useBreakpoint()
+  const wideScreen = breakpoints.md
+  const windows = useWindowsMode()
+  const symbolId = useId()
+  const actionIcons = ['employeeId', 'salaryWallet', 'calendarCheck', 'Drafts', 'mailPreview', 'employeeKey', 'activate', 'deactivate', 'resign', 'trash'] as const
+  const actionIcon = (icon: typeof actionIcons[number]) => windows ? <svg width="18" height="18" className="module-artwork ui-icon employee-action-art" aria-hidden="true" viewBox="0 0 128 112">
+    <use href={`#${symbolId}-${icon}`} />
+  </svg> : undefined
   const canManagePasswords = !!canManage && !!session?.user.isActive && !session.user.mustChangePassword && isGlobalSuperAdmin(session.user)
   const canChangePassword = (row: Employee) => canManagePasswords && row.isActive && row.id !== session?.user.employeeId
     && (!session?.user.clientId || row.clientId === session.user.clientId)
@@ -1626,6 +1639,7 @@ function EmployeeDirectory(p: { onEmployeesChanged: () => Promise<void>; loadDet
   }
   useEffect(() => { setEmployeeSelection({ scope, ids: [] }); setSelectionAction(undefined) }, [scope])
   const [view, setView] = useSessionPreference<RecruitmentView>('employees.ui:' + scope + ':view:v2', 'Table')
+  const compactActions = windows && !breakpoints.xl && view === 'Table'
   const [savedSearch, setSearch] = useSessionPreference('employees.ui:' + scope + ':search', '')
   const [dashboardSearch, setDashboardSearch] = useState('')
   useEffect(() => { if (p.dashboardKey) { setView('Table'); setDashboardSearch('') } }, [p.dashboardKey])
@@ -1636,7 +1650,7 @@ function EmployeeDirectory(p: { onEmployeesChanged: () => Promise<void>; loadDet
     employeeId={row.id} personName={employeeName(row)} hasPhoto={row.hasPhoto} size={size}
     canUpload={Boolean(canManage)} canReplace={Boolean(canManage)} onUploaded={() => { void p.onEmployeesChanged() }} />
   const employeeMailbox = (row: Employee) => canViewEmployeeMail
-    ? <EmployeeMailIcon name={row.employeeCode} onClick={() => openProfile(row, 'mail')} /> : null
+    ? <EmployeeMailIcon name={row.employeeCode} canCall={canUseGlobalMailbox(session?.user)} onClick={() => openProfile(row, 'mail')} /> : null
   const workLocationColumn: Column<Employee> = { key: 'workLocationName', label: 'Work Location', value: row => workforceValue(row, 'location', p.locations) }
   const managerColumn: Column<Employee> = {
     key: 'reportingManagerName', label: 'Reporting Manager', width: 211, wrap: true,
@@ -1660,7 +1674,7 @@ function EmployeeDirectory(p: { onEmployeesChanged: () => Promise<void>; loadDet
   const tableColumns: Column<Employee>[] = [
     { key: 'employeeCode', label: 'Emp Code', width: 132 },
     { key: 'employeeName', label: 'Employee Name', value: employeeName, width: 220, wrap: true, render: row => <span className="employee-table-name">
-      {employeePhoto(row, 28)}
+      {employeePhoto(row, windows ? 34 : 28)}
       {employeeMailbox(row)}
       <strong>{employeeName(row)}</strong>
     </span> },
@@ -1697,6 +1711,19 @@ function EmployeeDirectory(p: { onEmployeesChanged: () => Promise<void>; loadDet
     ]
   const columns = view === 'Table' ? tableColumns : cardColumns
   const extraSearchColumns = view === 'Table' ? cardColumns.filter(column => !tableColumns.some(visible => visible.key === column.key)) : undefined
+  const managementActions = (row: Employee) => {
+    const items = [
+      { key: 'edit', label: canManage ? 'Edit' : 'View', icon: actionIcon(canManage ? 'Drafts' : 'mailPreview'), onClick: () => p.onEdit(row) },
+      ...(canChangePassword(row) ? [{ key: 'password', label: 'Change password', icon: actionIcon('employeeKey'), onClick: () => openProfile(row, 'password') }] : []),
+      ...(canManage && !row.lastWorkingDate ? [{ key: 'status', label: row.isActive ? 'Set inactive' : 'Set active', icon: actionIcon(row.isActive ? 'deactivate' : 'activate'), onClick: () => changeActiveStatus(row) }] : []),
+      ...(canManage && row.isActive && !row.lastWorkingDate ? [{ key: 'resign', label: 'Resign', icon: actionIcon('resign'), onClick: () => p.onResign(row) }] : []),
+      ...(canManage ? [{ key: 'delete', label: 'Delete', danger: true, icon: actionIcon('trash'), onClick: () => p.onDelete(row) }] : []),
+    ]
+    return compactActions ? <Dropdown trigger={['click']} menu={{ items }}>
+      <Button size="small" aria-label={`More actions for ${row.employeeCode}`}>More <DownOutlined /></Button>
+    </Dropdown> : items.map(item => <Button size="small" key={item.key} icon={item.icon} danger={item.key === 'delete'}
+      aria-label={item.key === 'password' ? `Change password for ${row.employeeCode}` : undefined} onClick={item.onClick}>{item.label}</Button>)
+  }
   const employeeCardExtra = (row: Employee) => <>
     <dl className="employee-card-ctc">
       <div><dt>Monthly CTC</dt><dd>{employeeCtcAmount.format(monthlyEmployeeCtc(row.annualCtc))}</dd></div>
@@ -1706,7 +1733,11 @@ function EmployeeDirectory(p: { onEmployeesChanged: () => Promise<void>; loadDet
       : !row.isActive ? <Tag>Inactive</Tag> : <EmployeeMissingInformation additionalIssues={[...completion.additionalMissing(row), ...p.fieldExchange.fields.filter(field => field.field.isRequired && !p.fieldExchange.values[row.id]?.[field.code]).map(field => ({ infotype: field.infotypeCode, label: field.field.label }))]} employee={row} checkDocuments={checkDocuments} onOpen={infotype => p.onEdit(row, infotype)} />}
   </>
   return <RecruitmentViewContext.Provider value={{ view, scope, namespace: 'employees.ui' }}>
-    <PageHeaderPortal slot="employees-view-controls"><Space wrap><Segmented options={[{ label: 'Card view', value: 'Cards' }, { label: 'Table view', value: 'Table' }]} value={view} onChange={value => setView(value as RecruitmentView)} /><Checkbox checked={unassignedOnly} onChange={event => setUnassignedOnly(event.target.checked)}>Without salary template</Checkbox>{directoryRows.length > activeCount && <Tag>{activeCount} active · {directoryRows.length - activeCount} inactive</Tag>}</Space></PageHeaderPortal>
+    {windows && <ArtworkSymbols id={symbolId} icons={actionIcons} />}
+    <PageHeaderPortal slot="employees-view-controls"><Space wrap><Segmented className="employee-layout-switch" options={[
+      { label: 'Card view', value: 'Cards', icon: windows ? <WorkspaceIcon icon="employeeCards" /> : undefined },
+      { label: 'Table view', value: 'Table', icon: windows ? <WorkspaceIcon icon="employeeTable" /> : undefined },
+    ]} value={view} onChange={value => setView(value as RecruitmentView)} /><Checkbox checked={unassignedOnly} onChange={event => setUnassignedOnly(event.target.checked)}>Without salary template</Checkbox>{directoryRows.length > activeCount && <Tag>{activeCount} active · {directoryRows.length - activeCount} inactive</Tag>}</Space></PageHeaderPortal>
     <PageHeaderPortal slot="employees-page-controls">{bulkSelectionEnabled ? completion.bulkActionFor(activeBulkEmployees) : completion.bulkAction}{bulkSelectionEnabled && bulkEmployees.length > 0 && <Space wrap>
       <Tag>{bulkEmployees.length} selected</Tag>
       <Button disabled={!activeBulkEmployees.length} onClick={() => openSelectionAction('annual-ctc')}>Set Annual CTC</Button>
@@ -1726,8 +1757,8 @@ function EmployeeDirectory(p: { onEmployeesChanged: () => Promise<void>; loadDet
         if (key === 'profile-settings') completion.openProfileSettings()
         else if (key === 'assign') p.onBulkTool('assign', matchingRows.current)
         else if (key === 'reconcile' || key === 'salary-components') p.onBulkTool(key)
-      } }}><Button data-testid="employee-bulk-tools" aria-label="Bulk tools" aria-haspopup="menu" disabled={!p.clientFilter && !canManage}>Bulk tools <DownOutlined aria-hidden /></Button></Dropdown>
-      {canManage && <Button type="primary" onClick={p.onNew}>New employee</Button>}
+      } }}><Button icon={windows ? <WorkspaceIcon icon="adjustments" /> : undefined} data-testid="employee-bulk-tools" aria-label="Bulk tools" aria-haspopup="menu" disabled={!p.clientFilter && !canManage}>Bulk tools <DownOutlined aria-hidden /></Button></Dropdown>
+      {canManage && <Button type="primary" icon={windows ? <WorkspaceIcon icon="employeeAdd" /> : undefined} onClick={p.onNew}>New employee</Button>}
     </PageHeaderPortal>
     <section className={`recruitment-monitor-page recruitment-experience recruitment-viewport employee-record-workspace${view === 'Cards' ? ' employee-card-view' : ''}`}>
       {completion.statusNotice}
@@ -1735,13 +1766,11 @@ function EmployeeDirectory(p: { onEmployeesChanged: () => Promise<void>; loadDet
       <div className="recruitment-workspace-surface"><div className="recruitment-workspace-content">
         <RecruitmentRecordList rowSelection={bulkSelectionEnabled ? bulkSelection : completion.rowSelection} selection={bulkSelectionEnabled ? row => <Checkbox checked={selectedIds.has(Number(row.id))} disabled={!canSelectEmployee(row)} onChange={event => toggleEmployee(row, event.target.checked)}>Select</Checkbox> : completion.selection} rowClassName={row => row.lastWorkingDate ? 'employee-exit-record' : ''} selectOnlyMatching={bulkSelectionEnabled} selectAllDescription={bulkSelectionEnabled ? 'Select all matching employees' : 'Select all matching employees with missing information, email and ESS access'} cardExtra={employeeCardExtra} key={scope + ':' + p.dashboardKey} rows={directoryRows} onVisibleRowsChange={rows => { matchingRows.current = rows }} columns={columns} extraSearchColumns={extraSearchColumns} title={row => (row.firstName + ' ' + row.lastName).trim() || row.employeeCode} subtitle={row => row.employeeCode + ' / ' + (row.designation || 'Designation not mapped')} exportFileName="employees" onExcelExport={p.onExcelExport} searchPlaceholder="Search by employee name, code, department or email" searchValue={p.dashboardKey ? dashboardSearch : savedSearch} onSearchChange={p.dashboardKey ? setDashboardSearch : setSearch} hiddenCardColumns={['employeeName', 'employeeCode', 'designation']} cardTitlePrefix={employeeMailbox} cardAvatar={row => employeePhoto(row, 38)} cardSummaryColumns={['reportingManagerName', 'salaryTemplate', 'workLocationName', 'department', 'employmentType', 'skillCategory']}
           filters={['location', 'department', 'designation', 'employmentType', 'skillCategory'].map(key => ({ key, label: ({ location: 'Work location', department: 'Department', designation: 'Designation', employmentType: 'Employee type', skillCategory: 'Employee category' } as Record<string, string>)[key], value: (row: Employee) => workforceValue(row, key as typeof workforceFields[number], p.locations) }))}
-          actionsWidth={canManagePasswords ? (wideScreen ? 400 : 190) : canManage ? 300 : 190} actions={row => <span className="row-actions">
-            <Button size="small" icon={<IdcardOutlined aria-hidden />} aria-label={`All Details for ${row.employeeCode}`} onClick={() => openProfile(row, 'details')}>All Details</Button>
-            <Button size="small" icon={<WalletOutlined aria-hidden />} aria-label={`Salary Profile for ${row.employeeCode}`} onClick={() => openProfile(row, 'salary')}>Salary Profile</Button>
-            <Button size="small" icon={<CalendarOutlined aria-hidden />} aria-label={`Attendance Policy Profile for ${row.employeeCode}`} onClick={() => openProfile(row, 'attendance')}>Attendance Policy Profile</Button>
-            <Button size="small" onClick={() => p.onEdit(row)}>{canManage ? 'Edit' : 'View'}</Button>
-            {canChangePassword(row) && <Button size="small" aria-label={`Change password for ${row.employeeCode}`} onClick={() => openProfile(row, 'password')}>Change password</Button>}
-            {canManage && <>{!row.lastWorkingDate && <Button size="small" onClick={() => changeActiveStatus(row)}>{row.isActive ? 'Set inactive' : 'Set active'}</Button>}{row.isActive && !row.lastWorkingDate && <Button size="small" onClick={() => p.onResign(row)}>Resign</Button>}<Button size="small" danger onClick={() => p.onDelete(row)}>Delete</Button></>}</span>} />
+          actionsWidth={windows ? compactActions ? 182 : 448 : canManagePasswords ? (wideScreen ? 400 : 190) : canManage ? 300 : 190} actions={row => <span className={compactActions ? 'row-actions is-compact' : 'row-actions'}>
+            <Button size="small" title={compactActions ? 'All Details' : undefined} icon={actionIcon('employeeId') ?? <IdcardOutlined aria-hidden />} aria-label={`All Details for ${row.employeeCode}`} onClick={() => openProfile(row, 'details')}>All Details</Button>
+            <Button size="small" title={compactActions ? 'Salary Profile' : undefined} icon={actionIcon('salaryWallet') ?? <WalletOutlined aria-hidden />} aria-label={`Salary Profile for ${row.employeeCode}`} onClick={() => openProfile(row, 'salary')}>Salary Profile</Button>
+            <Button size="small" title={compactActions ? 'Attendance Policy Profile' : undefined} icon={actionIcon('calendarCheck') ?? <CalendarOutlined aria-hidden />} aria-label={`Attendance Policy Profile for ${row.employeeCode}`} onClick={() => openProfile(row, 'attendance')}>Attendance Policy Profile</Button>
+            {managementActions(row)}</span>} />
       </div></div>
     </section>
     {bulkSelectionEnabled && selectionAction?.scope === scope && <EmployeeBulkSelectionAction key={`${scope}:${selectionAction.kind}`} kind={selectionAction.kind}

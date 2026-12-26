@@ -1,3 +1,4 @@
+import { WorkspaceIcon } from '../theme/WorkspaceTheme'
 import { useEffect, useRef, useState } from 'react'
 import { Alert, Button, Modal, Select, Space } from 'antd'
 import { MailOutlined } from '@ant-design/icons'
@@ -69,11 +70,11 @@ export default function EmployeeMailboxTemplates({ clientId, employeeId, canSend
     } finally { inFlight.current = false; setPhase(undefined); onBusyChange(false) }
   }
   return <div className="employee-mail-templates">
-    <label htmlFor="employee-mail-template">Email template</label>
+    <label htmlFor="employee-mail-template"><WorkspaceIcon icon="template" />Email template</label>
     <Select id="employee-mail-template" aria-label="Email template" showSearch optionFilterProp="label"
       placeholder="Select a template" value={choice} options={choices} loading={!templates && !loadError}
       disabled={!templates || busy} onChange={(value: TemplateChoice) => { setChoice(value); setError('') }} />
-    <Button icon={<MailOutlined />} loading={phase === 'preview'} disabled={!choice || !!reason || busy} onClick={() => void preview()}>Preview email</Button>
+    <Button icon={<WorkspaceIcon icon="mailPreview"><MailOutlined /></WorkspaceIcon>} loading={phase === 'preview'} disabled={!choice || !!reason || busy} onClick={() => void preview()}>Preview email</Button>
     {reason && <small>{reason}</small>}
     {loadError && <Alert type="error" showIcon message={loadError} action={<Button size="small" onClick={() => retry(value => value + 1)}>Retry</Button>} />}
     {!review && error && <Alert type="error" showIcon message={error} />}

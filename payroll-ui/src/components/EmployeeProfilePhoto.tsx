@@ -5,6 +5,8 @@ import { EmployeeProfilePhoto } from '../shared/EmployeeProfilePhoto'
 import type { AuthUser } from '../types/payroll'
 import { readHttpErrorText } from '../utils/httpErrorMessage'
 import { toast } from './ToastProvider'
+import { useWindowsMode } from '../theme/workspaceMode'
+import ModuleArtwork from './layout/ModuleArtwork'
 
 type Props = {
   personName: string
@@ -71,6 +73,9 @@ function ContactPhoto({ path, photoKey, personName, hasPhoto, canUpload, canRepl
   path: string; photoKey: string; replaceOnConflict?: boolean
 }) {
   const [updatedPhoto, setUpdatedPhoto] = useState<File>()
+  const windows = useWindowsMode()
+  const windowsAvatar = (avatar: ReactNode, hasImage: boolean) => hasImage ? avatar :
+    <span className="employee-windows-avatar" style={{ width: '100%', height: '100%' }}><ModuleArtwork icon="avatar" /></span>
   useEffect(() => {
     const receivePhoto = ({ key, file }: PhotoChange) => { if (key === photoKey) setUpdatedPhoto(file) }
     photoListeners.add(receivePhoto)
@@ -91,7 +96,8 @@ function ContactPhoto({ path, photoKey, personName, hasPhoto, canUpload, canRepl
     if (!result.ok) throw new Error(result.error || 'Unable to upload the profile photo.')
   }
 
-  return <EmployeeProfilePhoto personName={personName} hasPhoto={Boolean(hasPhoto)} canUpload={canUpload} size={size} renderAvatar={renderAvatar}
+  return <EmployeeProfilePhoto personName={personName} hasPhoto={Boolean(hasPhoto)} canUpload={canUpload} size={size}
+    renderAvatar={renderAvatar ?? (windows ? windowsAvatar : undefined)}
     loadPhoto={loadPhoto} savePhoto={savePhoto} replacePhoto={canReplace ? replacePhoto : undefined} updatedPhoto={updatedPhoto} onError={toast.error}
     onUploaded={file => {
       photoListeners.forEach(listener => listener({ key: photoKey, file }))

@@ -2,8 +2,10 @@ import { Alert, Button, DatePicker, Input, Modal, Select, Spin } from 'antd'
 import { TeamOutlined, VideoCameraOutlined } from '@ant-design/icons'
 import dayjs, { type Dayjs } from 'dayjs'
 import { useEffect, useState, type ComponentProps, type ReactNode } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { getJsonResult } from '../../services/apiClient'
-import { isFrevoInterview } from '../../services/interviewDelivery'
+import { canScheduleRoom, externalInterviewDestination, frevoInterviewDestination, isFrevoInterview } from '../../services/interviewDelivery'
+import { getInternalInterviewCapabilities } from '../../services/internalInterviewService'
 import { saveInterview } from '../../services/recruitmentTalentService'
 import { getEmployeeManagerUsers } from '../../services/settingsService'
 import type { RecruitmentApplicationListRow, RecruitmentInterview, RecruitmentInterviewSchedulingContext, WorkflowApprover } from '../../types/payroll'
@@ -23,7 +25,7 @@ type Props = {
   onChanged: () => void
   onPendingChange: (state: { dirty: boolean; busy: boolean }) => void
 }
-const modes = [{ label: 'Video', value: 'Virtual' }, { label: 'In person', value: 'Face-to-Face' }, { label: 'Phone', value: 'Telephonic' }]
+const modes = [{ label: 'External video link', value: 'Virtual' }, { label: 'In person', value: 'Face-to-Face' }, { label: 'Phone', value: 'Telephonic' }]
 const outcomes = [{ value: 'Selected', label: 'Passed' }, { value: 'Rejected', label: 'Did not pass' }, { value: 'On Hold', label: 'On hold' }]
 const format = 'YYYY-MM-DDTHH:mm:ss'
 type InterviewField = 'round' | 'start' | 'mode' | 'panel' | 'location' | 'result' | 'feedback'
@@ -35,6 +37,9 @@ const dropdownLabels: Partial<Record<InterviewField, Pick<ComponentProps<typeof 
 
 export default function RecruitmentQInterview({ row, interview, initialMode, canSchedule, onClose, onChanged, onPendingChange }: Props) {
   const session = useAuthSession()
+  const navigate = useNavigate()
+  const [roomAvailable, setRoomAvailable] = useState(false)
+  const [roomSelected, setRoomSelected] = useState(() => Boolean(interview && isFrevoInterview(interview.mode, interview.locationOrLink)))
   const [people, setPeople] = useState<WorkflowApprover[]>([])
   const [context, setContext] = useState<ScheduleContext | null>(null)
   const [loading, setLoading] = useState(true)
@@ -44,13 +49,20 @@ export default function RecruitmentQInterview({ row, interview, initialMode, can
   const [error, setError] = useState('')
   const [start, setStart] = useState<Dayjs | null>(interview ? dayjs(interview.scheduledStart) : null)
   const [mode, setMode] = useState(interview?.mode || 'Virtual')
-  const [location, setLocation] = useState(interview?.locationOrLink || '')
+  const [location, setLocation] = useState(externalInterviewDestination(interview?.locationOrLink || ''))
   const [panel, setPanel] = useState<number[]>(interview?.panelUserIds ?? [])
   const [round, setRound] = useState(interview?.roundCode || 'Round 1')
   const [native, setNative] = useState<'edit' | 'feedback' | null>(initialMode === 'schedule' ? 'edit' : null)
   const [result, setResult] = useState('')
   const [feedback, setFeedback] = useState('')
   const [activeField, setActiveField] = useState<InterviewField | undefined>(initialMode === 'decision' ? 'result' : undefined)
+
+  useEffect(() => {
+    if (!canSchedule || native) return
+    let active = true
+    void getInternalInterviewCapabilities().then(value => { if (active) setRoomAvailable(canScheduleRoom(value)) })
+    return () => { active = false }
+  }, [canSchedule, native, row.clientId])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -88,6 +100,7 @@ export default function RecruitmentQInterview({ row, interview, initialMode, can
   const roundIssue = !round.trim() ? 'Enter the interview round.' : undefined
   const panelIssue = panel.length < minPanel ? `Choose at least ${minPanel} ${minPanel === 1 ? 'interviewer' : 'interviewers'}.` : undefined
   const disableSave = loading || locked || Boolean(timeIssue || roundIssue || panelIssue)
+    || (roomSelected && !existingSession && (!roomAvailable || deciding))
     || (!interview && !context) || (deciding ? !interview?.canRecordDecision : !canSchedule || existingSession)
 
   async function save() {
@@ -101,7 +114,7 @@ export default function RecruitmentQInterview({ row, interview, initialMode, can
         applicationId: row.id, roundCode: round.trim(), interviewType: roundType || interview?.interviewType || context?.interviewType || 'Technical',
         scheduledStart: scheduleChanged || !savedStart ? schedule : savedStart,
         scheduledEnd: scheduleChanged || !interview ? start.add(duration, 'minute').format(format) : interview.scheduledEnd,
-        mode, locationOrLink: location.trim(), panelUserIds: panel,
+        mode, locationOrLink: roomSelected ? frevoInterviewDestination : externalInterviewDestination(location.trim()), panelUserIds: panel,
         decisionApproverUserId: interview?.decisionApproverUserId ?? panel[0],
         timeZoneId: interview?.timeZoneId || context?.timeZoneId || 'Asia/Kolkata',
         status: deciding ? 'Completed' : scheduleChanged ? 'Rescheduled' : interview?.status || 'Scheduled',
@@ -109,6 +122,7 @@ export default function RecruitmentQInterview({ row, interview, initialMode, can
       })
       if (!response.ok || !response.data) { setError(response.error || 'Interview could not be saved.'); return }
       onChanged(); onClose()
+      if (roomSelected && !deciding && response.data.id) navigate(`/recruitment/interview-session/${response.data.id}`)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Interview could not be saved.')
     } finally { setBusy(false) }
@@ -159,16 +173,24 @@ export default function RecruitmentQInterview({ row, interview, initialMode, can
             onChange={value => { setStart(value); setDirty(true) }} />, dateLocked, (interview || dirty) ? timeIssue : undefined)}
       </div></section>
       <section className="recruitment-q-editor-section"><h3>Meeting and panel</h3><div className="recruitment-q-editor-grid">
-        {editField('mode', 'Meeting format', modes.find(item => item.value === mode)?.label || mode,
-          <Select aria-label="Meeting format" value={mode} options={modes} disabled={schedulingLocked || busy || loading}
-            onChange={value => { setMode(value); setLocation(''); setDirty(true) }} />, schedulingLocked)}
+        {editField('mode', 'Meeting format', roomSelected ? 'Frevo One · LiveKit room' : modes.find(item => item.value === mode)?.label || mode,
+          <Select aria-label="Meeting format" value={roomSelected ? 'room' : mode}
+            options={[{ value: 'room', label: 'Frevo One · LiveKit room', disabled: !roomAvailable }, ...modes]}
+            disabled={schedulingLocked || busy || loading} onChange={value => {
+              const nextMode = value === 'room' ? 'Virtual' : value
+              if (nextMode !== mode) setLocation('')
+              setMode(nextMode); setRoomSelected(value === 'room'); setDirty(true)
+            }} />, schedulingLocked)}
         {editField('panel', 'Interview panel', panelLabel, <Select aria-label="Interviewers" mode="multiple" showSearch optionFilterProp="label" value={panel}
           disabled={schedulingLocked || busy || loading} options={people.map(user => ({ value: user.id, label: user.displayName || user.email }))}
           onChange={value => { setPanel(value); setDirty(true) }} />, schedulingLocked, (interview || dirty) ? panelIssue : undefined)}
-        {editField('location', mode === 'Virtual' ? 'Meeting link' : 'Venue / phone', location || undefined,
+        {roomSelected ? <Alert type="info" showIcon message={existingSession ? 'Frevo One interview room' : 'Save to set up one room for the candidate and the selected panel. Send invitations from the room.'} />
+          : editField('location', mode === 'Virtual' ? 'Meeting link' : 'Venue / phone', location || undefined,
           <Input aria-label={mode === 'Virtual' ? 'Meeting link' : 'Venue / phone'} value={location} disabled={schedulingLocked || busy || loading}
             onChange={event => { setLocation(event.target.value); setDirty(true) }} />, schedulingLocked, undefined, true)}
       </div></section>
+      {mode === 'Virtual' && canSchedule && !roomAvailable && !roomSelected && !loading &&
+        <small>LiveKit rooms are unavailable. You can still use an external meeting link.</small>}
       {interview?.canRecordDecision && !locked && <section className="recruitment-q-editor-section"><h3>Interview outcome</h3><div className="recruitment-q-editor-grid">
         {editField('result', 'Result', outcomes.find(item => item.value === (result || interview.result))?.label || interview.result,
           <Select aria-label="Result" value={result || undefined} allowClear disabled={busy || loading}

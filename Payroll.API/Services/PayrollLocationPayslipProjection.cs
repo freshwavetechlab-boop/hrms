@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Payroll.API.Models;
+using Payroll.API.Repositories;
 
 namespace Payroll.API.Services;
 
@@ -27,7 +28,11 @@ internal static class PayrollLocationPayslipProjection
     internal static IReadOnlyList<Part> Build(PayRunEmployee employee, string? referenceAssignmentId) =>
         Project(employee, referenceAssignmentId, employee.DetailsJson);
 
-    private static IReadOnlyList<Part> Project(PayRunEmployee employee, string? referenceAssignmentId, string details)
+    internal static IReadOnlyList<Part> BuildForRegionalBilling(PayRunEmployee employee, List<MonthlySplitInput> split) =>
+        Project(employee, null, employee.DetailsJson, split);
+
+    private static IReadOnlyList<Part> Project(PayRunEmployee employee, string? referenceAssignmentId, string details,
+        List<MonthlySplitInput>? billingSplit = null)
     {
         var lines = JsonNode.Parse(details) as JsonArray ?? throw new InvalidOperationException("Saved payroll component details are unavailable.");
         var native = lines.OfType<JsonObject>().SelectMany(line => ReadParts(line)).ToList();
@@ -43,6 +48,9 @@ internal static class PayrollLocationPayslipProjection
             .Select(line => line["referenceAssignmentId"]?.ToString()).Append(referenceAssignmentId)
             .Where(id => !string.IsNullOrWhiteSpace(id)).Distinct(StringComparer.Ordinal).ToArray();
         var targets = parts.Count == 1 ? parts : parts.Where(p => references.Length == 1 && p.AssignmentId == references[0]).ToList();
+        // A saved monthly reference wins. Only native day splits without one need billing allocation.
+        var weights = references.Length == 0 && billingSplit is { Count: > 1 }
+            ? BillingBasicParts(lines, parts, billingSplit) : [];
         foreach (var line in lines.OfType<JsonObject>())
         {
             if (line["Category"]?.ToString() == "Summary") continue;
@@ -58,6 +66,26 @@ internal static class PayrollLocationPayslipProjection
             if (values.Count == 0 || values[0].Scope == "Monthly")
             {
                 var monthly = Number(line, "monthlyAmount");
+                if (weights.Count > 0 && values.Count == weights.Count &&
+                    values.Select(v => v.PartKey).ToHashSet().SetEquals(weights.Select(p => p.PartKey)))
+                {
+                    var code = line["Id"]?.ToString() ?? "";
+                    if (PayRunRepository.IsPfContribution(code, Category(line), line["StatutoryType"]?.ToString() ?? ""))
+                    {
+                        var amounts = AllocateByBasic(weights, amount);
+                        var bases = AllocateByBasic(weights, monthly);
+                        for (var i = 0; i < weights.Count; i++) Add(weights[i], amounts[i], bases[i]);
+                        continue;
+                    }
+                    // Keep input-only corrections once. A flat telephone allowance belongs to the first
+                    // saved assignment, not every posting or the order of the region filter.
+                    if (Category(line) == "Correction" || (Category(line) == "Earning" && code == "TEL_ALLOW"
+                        && line["ProRata"]?.GetValue<bool>() == false && amount == monthly))
+                    {
+                        Add(values[0], amount, monthly);
+                        continue;
+                    }
+                }
                 if (targets.Count != 1)
                 {
                     if (amount == 0 && monthly == 0) continue;
@@ -87,6 +115,41 @@ internal static class PayrollLocationPayslipProjection
             throw new InvalidOperationException("Location slips do not reconcile to the saved employee payroll. No balance was invented.");
         return output;
     }
+
+    private static List<PayrollLocationComponentPart> BillingBasicParts(JsonArray lines,
+        List<PayrollLocationComponentPart> parts, List<MonthlySplitInput> split)
+    {
+        if (parts.Count != split.Count || split.Select(s => s.WorkLocationId).Distinct().Count() != split.Count
+            || parts.Select(p => p.WorkLocationId).Distinct().Count() != parts.Count
+            || parts.Any(p => p.PayableDays <= 0 || !split.Contains(new(p.WorkLocationId, p.PayableDays))))
+            throw new InvalidOperationException("Saved billing days differ from the payroll location parts.");
+        var basic = lines.OfType<JsonObject>().Where(l => Category(l) == "Earning" && l["Id"]?.ToString() == "BASIC").ToList();
+        if (basic.Count != 1) return [];
+        var weights = ReadParts(basic[0]);
+        if (weights.Count != parts.Count || !weights.Select(p => p.PartKey).ToHashSet().SetEquals(parts.Select(p => p.PartKey))
+            || weights.Any(p => p.Scope != "SourceFormulaPerPart" || p.Earned < 0) || weights.Sum(p => p.Earned) <= 0)
+            return [];
+        return weights;
+    }
+
+    // Allocate the frozen contribution, including any cap or employee override. Cumulative rounding
+    // conserves each individual line even when independently rounded site charges would differ by ₹1.
+    private static decimal[] AllocateByBasic(List<PayrollLocationComponentPart> weights, decimal amount)
+    {
+        decimal total = weights.Sum(p => p.Earned), elapsed = 0, allocated = 0;
+        var digits = decimal.Truncate(amount) == amount ? 0 : 2;
+        var result = new decimal[weights.Count];
+        for (var i = 0; i < weights.Count; i++)
+        {
+            elapsed += weights[i].Earned;
+            var through = i == weights.Count - 1 ? amount
+                : decimal.Round(amount * elapsed / total, digits, MidpointRounding.AwayFromZero);
+            result[i] = through - allocated;
+            allocated = through;
+        }
+        return result;
+    }
+
     internal static string ReviewVersion(int rowId, int masterLocationId, string details) =>
         Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
             System.Text.Encoding.UTF8.GetBytes($"{rowId}|{masterLocationId}|{details}")));

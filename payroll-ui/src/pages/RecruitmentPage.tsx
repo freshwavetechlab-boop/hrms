@@ -3,7 +3,7 @@ import { useRecruitmentRefresh } from '../hooks/useRecruitmentRefresh'
 import { RecruitmentViewContext, useSessionPreference, type RecruitmentView } from '../hooks/useRecruitmentPreferences'
 import { PageHeaderPortal } from '../components/layout/AppPageHeader'
 import '../RecruitmentViewport.css'
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from 'react'
 import { AppstoreOutlined, BranchesOutlined, DeleteOutlined, FormOutlined, PlusOutlined, ReloadOutlined, RocketOutlined, TableOutlined } from '@ant-design/icons'
 import { Button, Card, Drawer, Input, InputNumber, Modal, Popconfirm, Segmented, Select, Space, Spin, Tabs, Tag, message } from 'antd'
 import { useLocation, useNavigate } from 'react-router-dom'
@@ -65,7 +65,9 @@ const workspaceCopy: Record<RecruitmentWorkspace, { group: string; title: string
 
 export type RecruitmentRequestNavigation = { workflowEnabled: boolean; openPositions: number; pendingApproval: number }
 
-export default function RecruitmentPage({ view = 'Dashboard', onRequestNavigationChange, quickSections = [], canViewQuickTasks = false }: {
+export default function RecruitmentPage({ view = 'Dashboard', onRequestNavigationChange, quickSections = [], canViewQuickTasks = false, windowsNavigation, returnToWindows }: {
+  returnToWindows?: boolean
+  windowsNavigation?: Ref<RecruitmentQNavigation>
   view?: RecruitmentPageView; onRequestNavigationChange?: (value: RecruitmentRequestNavigation) => void; quickSections?: ReadonlyArray<(typeof recruitmentQSections)[number]>; canViewQuickTasks?: boolean
 }) {
   const session = useAuthSession()
@@ -75,7 +77,8 @@ export default function RecruitmentPage({ view = 'Dashboard', onRequestNavigatio
   const routeQuery = useMemo(() => new URLSearchParams(location.search), [location.search])
   const workspace = recruitmentWorkspace(view)
   const quickSection = quickSections.find(section => section.path === location.pathname) ?? quickSections[0]
-  const quickMode = routeQuery.get('q') === '1' && Boolean(quickSection)
+  const embedded = Boolean(windowsNavigation)
+  const quickMode = (embedded || routeQuery.get('q') === '1') && Boolean(quickSection)
   const requestedPanel = routeQuery.get('panel')
   const quickPanel = requestedPanel === 'profile' || requestedPanel === 'tasks' && canViewQuickTasks ? requestedPanel : undefined
   const isRequestWorkspace = workspace === 'requests' && !quickMode
@@ -202,18 +205,19 @@ export default function RecruitmentPage({ view = 'Dashboard', onRequestNavigatio
 
   const navigateQuick: RecruitmentQNavigation = (section, positionId, jobPostingId, destination) => {
     if (!quickSections.some(item => item.key === section)) return
-    navigate(recruitmentQUrl(section, selectedClientId, positionId, jobPostingId, destination))
+    navigate(recruitmentQUrl(section, { clientId: selectedClientId, positionId, jobPostingId, destination, embedded }))
   }
+  useImperativeHandle(windowsNavigation, () => section => confirmWorkspaceNavigation(() => navigateQuick(section)))
 
   const openQuickPanel = (panel: RecruitmentQPanel) => confirmWorkspaceNavigation(() => {
     if (!quickSection || panel === 'tasks' && !canViewQuickTasks) return
     const path = quickSections.find(section => section.key === 'home')?.path ?? quickSection.path
-    navigate(recruitmentQPanelUrl(path, panel, selectedClientId))
+    navigate(recruitmentQPanelUrl(path, panel, selectedClientId, embedded))
   })
 
   const switchRecruitmentMode = () => confirmWorkspaceNavigation(() => {
     setDetail(null)
-    if (quickMode) {
+    if (quickMode && !embedded) {
       const next = new URLSearchParams(location.search)
       for (const key of ['q', 'panel', 'applicationId', 'new']) next.delete(key)
       const pathname = quickPanel === 'profile' ? '/profile' : quickPanel === 'tasks' ? '/tasks' : location.pathname
@@ -221,8 +225,9 @@ export default function RecruitmentPage({ view = 'Dashboard', onRequestNavigatio
     } else if (quickSection) {
       const client = selectedClientId || (isSelectedClientUser(scopeUser) ? session?.activeClientId : savedClientId) || (permittedClients.length === 1 ? Number(permittedClients[0].id) : 0)
       const sameJobView = quickSection.path === location.pathname && client === selectedClientId
-      navigate(recruitmentQUrl(quickSection.key, client, sameJobView ? Number(routeQuery.get('positionId')) : undefined,
-        sameJobView ? Number(routeQuery.get('jobPostingId')) : undefined))
+      navigate(recruitmentQUrl(quickSection.key, { clientId: client,
+        positionId: sameJobView ? Number(routeQuery.get('positionId')) : undefined,
+        jobPostingId: sameJobView ? Number(routeQuery.get('jobPostingId')) : undefined }))
     }
   })
 
@@ -354,8 +359,10 @@ export default function RecruitmentPage({ view = 'Dashboard', onRequestNavigatio
     </>}</PageHeaderPortal>
   const modeToggle = quickSection && <PageHeaderPortal slot="recruitment-mode-controls"><RecruitmentQModeSwitch onClick={switchRecruitmentMode} /></PageHeaderPortal>
 
-  if (quickMode && quickSection) return <Suspense fallback={<div role="status" className="recruitment-q-starting"><Spin /> Loading TalentFlow…</div>}>
-    <RecruitmentQWorkspace key={`${clientScopeKey}:${selectedClientId}`} clientId={selectedClientId} clients={permittedClients}
+  if (quickMode && quickSection) return <>
+    {embedded && <>{clientControls}{modeToggle}</>}
+    <Suspense fallback={<div role="status" className={embedded ? 'recruitment-q-loading' : 'recruitment-q-starting'}><Spin /> Loading TalentFlow…</div>}>
+    <RecruitmentQWorkspace embedded={embedded} returnToWindows={returnToWindows} key={`${clientScopeKey}:${selectedClientId}`} clientId={selectedClientId} clients={permittedClients}
       clientLoad={clientLoad} canChooseClient={canChooseClient} onClientChange={changeClientScope} onClientRetry={() => setClientLoadAttempt(value => value + 1)}
       availableSections={quickSections.map(section => section.key)} section={quickSection.key} panel={quickPanel} canViewTasks={canViewQuickTasks}
       positionId={Number(routeQuery.get('positionId')) || 0} initialApplicationId={Number(routeQuery.get('applicationId')) || 0}
@@ -367,7 +374,8 @@ export default function RecruitmentPage({ view = 'Dashboard', onRequestNavigatio
       onNavigate={navigateQuick} onShellNavigate={section => confirmWorkspaceNavigation(() => navigateQuick(section))}
       onClassic={switchRecruitmentMode} onOpenPanel={openQuickPanel}
       onSignOut={() => confirmWorkspaceNavigation(() => { void session?.logout() })} onPendingChange={setWorkspacePending} />
-  </Suspense>
+    </Suspense>
+  </>
 
   return <RecruitmentAgenticProvider clientId={selectedClientId} clients={permittedClients} permissions={session?.user.permissions || []} user={session?.user} allowGlobalTalent={session?.user.clientId == null} scope={JSON.stringify([session?.user.id, session?.originalUser?.id, session?.user.permissions])} historyScope={JSON.stringify([session?.user.id, session?.originalUser?.id])} onClientChange={changeClientScope}>
     <RecruitmentViewContext.Provider value={{ view: workspace === 'pipeline' ? pipelineDisplay === 'table' ? 'Table' : 'Cards' : recordView, pipelineDisplay: workspace === 'pipeline' ? pipelineDisplay : undefined, scope: String(session?.user.id) + ':' + selectedClientId }}><section className={`recruitment-monitor-page recruitment-experience${workspace !== 'overview' ? ' recruitment-viewport' : ''}${workspace === 'pipeline' && pipelineDisplay === 'both' ? ' recruitment-pipeline-both' : ''}`} aria-label={copy.title}>

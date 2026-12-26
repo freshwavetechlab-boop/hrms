@@ -1,6 +1,11 @@
 import type { IconName } from '../components/AppIcon'
 
 export type ArtworkName = IconName | 'travel' | 'suitcase' | 'payrollSetup' | 'payBatch' | 'spreadsheet' | 'mail' | 'approvals' | 'contract' | 'bank' | 'ledger' | 'avatar' | 'reminders' | 'pilot' | 'support'
+  | 'contactCall' | 'contactMessage' | 'managerMessage'
+  | 'handset' | 'mobile' | 'address' | 'emailAt' | 'smsChat' | 'chatPhone' | 'mailFilter' | 'mailRefresh'
+  | 'Inbox' | 'Sent' | 'Outbox' | 'Drafts' | 'Archived' | 'mailSearch' | 'mailRead' | 'mailPreview'
+  | 'employeeId' | 'employeeKey' | 'activate' | 'deactivate' | 'resign' | 'salaryWallet'
+  | 'employeeCards' | 'employeeTable' | 'employeeAdd' | 'jobBag' | 'calendarCheck' | 'profilePlus'
 
 const dashboardIcons: Record<string, { classic: IconName; windows?: ArtworkName }> = {
   overview: { classic: 'dashboard' },

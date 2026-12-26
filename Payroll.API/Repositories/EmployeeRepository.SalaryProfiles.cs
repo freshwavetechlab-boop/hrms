@@ -10,6 +10,70 @@ public partial class EmployeeRepository
 {
     internal const string ProfileAction = "Salary Profile";
 
+    internal static void SetProfileTds(Employee employee, SalaryProfileTdsChange request, long currentId,
+        BulkSalaryRule? rule, bool isTds)
+    {
+        if (request.ProfileId != currentId || currentId == 0 || employee.ClientId != request.ClientId
+            || employee.SalaryStructureId != request.TemplateId)
+            throw new InvalidOperationException("The active salary profile changed. Reopen Salary Profile.");
+        if (!isTds || rule is not { Editable: true } || rule.ComponentId != request.ComponentId
+            || rule.TemplateId != request.TemplateId || rule.CalculationType.Equals("Daily Rate", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Select an editable monthly TDS deduction in the active template.");
+        if (EmployeeStatutorySelections.Excluded(employee.PersonalJson).Contains(rule.ComponentId))
+            throw new InvalidOperationException("Include TDS before changing its amount.");
+        if (request.Amount is not decimal amount || amount is < 0 or > 1_000_000_000m || decimal.Round(amount, 4) != amount)
+            throw new InvalidOperationException("Enter a non-negative monthly TDS amount with up to four decimal places.");
+        var inputs = employee.SalaryComponents;
+        var keys = inputs.Keys.Where(k => k == rule.ComponentId || k.Equals(rule.Code, StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (keys.Length > 1 || (keys.Length == 0 ? (decimal?)null : inputs[keys[0]]) != request.ExpectedAmount)
+            throw new InvalidOperationException("The saved TDS amount changed. Reopen Salary Profile.");
+        if (keys.Length == 1) inputs.Remove(keys[0]);
+        inputs[rule.ComponentId] = amount;
+    }
+
+    public async Task SaveSalaryProfileTdsAsync(int employeeId, SalaryProfileTdsChange request, string actor)
+    {
+        await using var db = Connection();
+        await db.OpenAsync();
+        await EnsureTemplatePolicyAvailableForWriteAsync(db);
+        await using var tx = await db.BeginTransactionAsync();
+        var clientId = request.ClientId;
+        if (await db.ExecuteScalarAsync<int?>("SELECT Id FROM employees WHERE Id=@employeeId AND ClientId=@clientId FOR UPDATE",
+            new { employeeId, clientId }, tx) is null) throw new InvalidOperationException("Employee not found.");
+        var history = await ReadBulkSalaryHistoryAsync(db, tx, clientId, [employeeId], true);
+        var dated = EffectiveBulkSalary(history, EmployeeEmploymentRules.Today);
+        if (dated?.ActionType == "Closed Excel Salary")
+            throw new InvalidOperationException("A closed salary cannot be changed.");
+        var master = await LoadEmployeeAsync(db, employeeId, tx) ?? throw new InvalidOperationException("Employee not found.");
+        var policy = (await ReadTemplatePoliciesAsync(db, clientId, [employeeId], tx, true)).GetValueOrDefault(employeeId);
+        var prior = (await ReadRecurringSalaryAsync(db, tx, clientId, [employeeId], true)).GetValueOrDefault(employeeId);
+        // As in Basic Pay, a dated profile takes precedence over the recurring employee inputs.
+        var explicitProfile = dated?.ActionType == ProfileAction;
+        var shown = RecurringSalaryBasis(master, history, explicitProfile ? null : policy, explicitProfile ? null : prior);
+        var currentId = explicitProfile ? dated!.Id : prior is null ? dated?.Id ?? 0 : -prior.Revision;
+        var template = shown.SalaryStructureId;
+        var rules = await ReadBulkSalaryRulesAsync(db, tx, clientId, [template], true);
+        var rule = rules[template].SingleOrDefault(r => r.ComponentId == request.ComponentId);
+        var isTds = rule is not null && await db.ExecuteScalarAsync<bool>(@"SELECT EXISTS(
+            SELECT 1 FROM salarycomponents WHERE Id=@ComponentId AND Active=1 AND Category='Deduction'
+                AND (StatutoryType='TDS' OR Code='TDS'))", new { rule.ComponentId }, tx);
+        var updated = CloneEmployee(shown);
+        SetProfileTds(updated, request, currentId, rule, isTds);
+        const string reason = "Monthly TDS updated from Salary Profile";
+        if (explicitProfile)
+        {
+            await WriteSalaryProfileAsync(db, tx, employeeId, new(clientId, dated!.Id, dated.EffectiveFrom,
+                dated.EffectiveTo, template, shown.AnnualCtc, updated.SalaryComponents, reason), actor);
+        }
+        else
+        {
+            prior ??= new RecurringSalaryState(null, null, null, []);
+            updated.RecurringSalaryRevision = prior.Revision;
+            await SaveRecurringBasicPayAsync(db, tx, updated, shown, prior, policy, actor, reason);
+        }
+        await tx.CommitAsync();
+    }
+
     internal static ClosedSalaryHistoryRow? ValidateSalaryProfile(SalaryProfileRequest request, List<ClosedSalaryHistoryRow> history)
     {
         if (request.EffectiveFrom.Year < 1000 || request.EffectiveTo < request.EffectiveFrom

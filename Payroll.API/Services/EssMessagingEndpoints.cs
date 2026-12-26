@@ -7,6 +7,7 @@ namespace Payroll.API.Services;
 public static class EssMessagingEndpoints
 {
     internal static bool IsMessagingPath(PathString path) => path.Equals("/api/ess/people", StringComparison.OrdinalIgnoreCase)
+        || path.StartsWithSegments("/api/communications/admin-calls", StringComparison.OrdinalIgnoreCase)
         || path.StartsWithSegments("/api/ess/chat", StringComparison.OrdinalIgnoreCase)
         || path.StartsWithSegments("/api/communications/frevoone-support", StringComparison.OrdinalIgnoreCase);
 
@@ -36,6 +37,18 @@ public static class EssMessagingEndpoints
             HttpContext http, long id, string action, int? clientId) =>
             await repository.ResolveMissedAsync(currentUser(http), ReadClient(http, clientId), id, action, http.RequestAborted)
                 ? Results.Ok(new { state = "resolved" }) : Results.NotFound());
+
+        var direct = app.MapGroup("/api/communications/admin-calls").WithTags("Admin calls");
+        direct.AddEndpointFilter((context, next) => Guard(context, next, currentUser, adminSide: true, direct: true));
+        direct.MapGet("/users", (EssMessagingRepository repository, HttpContext http, string? q) =>
+            repository.AdminContactsAsync(currentUser(http), null, q, http.RequestAborted));
+        direct.MapPost("/users/{userId:int}/calls", (SupportCalls calls, HttpContext http, int userId) =>
+            calls.StartAdminAsync(currentUser(http), userId, http.RequestAborted, http.Request.Headers.Origin.ToString()));
+        direct.MapGet("/calls", (SupportCalls calls, HttpContext http) =>
+            calls.IncomingAdminAsync(currentUser(http), http.RequestAborted));
+        direct.MapPost("/calls/{id:guid}/{action}", (SupportCalls calls, HttpContext http, Guid id, string action) =>
+            calls.ActAsync(currentUser(http), null, true, id, action, http.RequestAborted,
+                http.Request.Headers.Origin.ToString(), direct: true));
 
         var support = app.MapGroup("/api/communications/frevoone-support").WithTags("FrevoOne Support");
         support.AddEndpointFilter((context, next) => Guard(context, next, currentUser, adminSide: true));
@@ -87,12 +100,12 @@ public static class EssMessagingEndpoints
     }
 
     private static async ValueTask<object?> Guard(EndpointFilterInvocationContext context, EndpointFilterDelegate next,
-        Func<HttpContext, AuthUser> currentUser, bool adminSide)
+        Func<HttpContext, AuthUser> currentUser, bool adminSide, bool direct = false)
     {
         var http = context.HttpContext;
         var user = currentUser(http);
         http.Response.Headers.CacheControl = "no-store";
-        if (!(adminSide ? EssMessagingRepository.CanSupport(user) : CanUseEssMessaging(user)))
+        if (!(direct ? EssMessagingRepository.CanCallAdmin(user) : adminSide ? EssMessagingRepository.CanSupport(user) : CanUseEssMessaging(user)))
             return Results.StatusCode(StatusCodes.Status403Forbidden);
         try { return await next(context); }
         catch (InternalInterviewException error) { return Results.Json(new { error = error.Message }, statusCode: error.StatusCode); }

@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { DownOutlined, LogoutOutlined, PlusOutlined, UserOutlined } from '@ant-design/icons'
 import { Alert, Button, ConfigProvider, Dropdown, Select, Spin, type ThemeConfig } from 'antd'
 import { useAuthSession } from '../AuthGate'
+import { WorkspaceIcon } from '../../theme/WorkspaceTheme'
 import { clientChoice, ClientOptionLabel, clientSelectProps } from '../ClientOption'
 import { notifyRecruitmentChanged, useRecruitmentRefresh } from '../../hooks/useRecruitmentRefresh'
 import { getJsonResult } from '../../services/apiClient'
@@ -27,6 +28,8 @@ const WorkflowTasks = lazy(() => import('../WorkflowTasks'))
 const RecruitmentQDocumentTasks = lazy(() => import('./RecruitmentQDocumentTasks'))
 
 type Props = {
+  embedded: boolean
+  returnToWindows?: boolean
   clientId: number
   clients: readonly Client[]
   clientLoad: 'loading' | 'ready' | 'error'
@@ -68,7 +71,7 @@ const metricIconPaths = {
   offers: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h5m3-20 6 6v2m-6-8v6h6m-3 13 5-5a1.4 1.4 0 0 0-2-2l-5 5-1 3zM8 13h5m-5 4h2',
 }
 
-export default function RecruitmentQWorkspace({ clientId, clients, clientLoad, canChooseClient, onClientChange, onClientRetry, section,
+export default function RecruitmentQWorkspace({ embedded, returnToWindows, clientId, clients, clientLoad, canChooseClient, onClientChange, onClientRetry, section,
   availableSections, panel, canViewTasks, positionId, initialApplicationId, createRequested, onCreateOpened, onNavigate, onShellNavigate, onClassic,
   onOpenPanel, onSignOut, onPendingChange }: Props) {
   const session = useAuthSession()
@@ -175,10 +178,17 @@ export default function RecruitmentQWorkspace({ clientId, clients, clientLoad, c
         canIssueOffers: hasRecruitmentPermission(user, 'recruitment.offer.issue') }} />
   }
 
+  const ContentRegion = embedded ? 'section' : 'main'
+  const workspace = <ContentRegion className="recruitment-q-main" aria-label="TalentFlow recruiting workspace" key={panel ?? section}>
+    <Suspense fallback={<div className="recruitment-q-glass recruitment-q-home-panel" role="status"><Spin size="small" /> Loading workspace…</div>}>
+      {content}
+    </Suspense>
+  </ContentRegion>
+
   // Ant's outer modal ignores pointer events. Mount dropdowns inside its interactive content.
-  return <ConfigProvider theme={theme} getPopupContainer={trigger => trigger?.closest<HTMLElement>('.ant-modal-content, .ant-drawer-content') ?? popups.current ?? document.body}>
-    <div className="recruitment-q" ref={scrollRegion}>
-      <div className="recruitment-q-layout">
+  return <ConfigProvider theme={embedded ? undefined : theme} getPopupContainer={trigger => trigger?.closest<HTMLElement>('.ant-modal-content, .ant-drawer-content') ?? popups.current ?? document.body}>
+    <div className={embedded ? 'recruitment-q recruitment-q-windows' : 'recruitment-q recruitment-q-standalone'} ref={scrollRegion}>
+      {embedded ? workspace : <div className="recruitment-q-layout">
         <aside className="recruitment-q-sidebar recruitment-q-glass" aria-label="TalentFlow sidebar">
           <button className="recruitment-q-brand recruitment-q-press" type="button" onClick={() => onShellNavigate(fallbackSection)} aria-label="Frevo One HR home">
             <img src="/assets/FrevoOneLogo.png" alt="" />
@@ -201,7 +211,7 @@ export default function RecruitmentQWorkspace({ clientId, clients, clientLoad, c
           <div className="recruitment-q-topbar">
             <div className="recruitment-q-client-control">
               <div className="recruitment-q-client-row">
-                <RecruitmentQModeSwitch active onClick={onClassic} />
+                <RecruitmentQModeSwitch active returnToWindows={returnToWindows} onClick={onClassic} />
                 {canChooseClient ? <Select {...clientSelect} className="recruitment-q-client-select" value={clientId || undefined} aria-label="Hiring client" placement="bottomRight"
                   loading={clientLoad === 'loading'} disabled={busy} title={client?.name}
                   placeholder={clientLoad === 'ready' ? <RecruitmentQFilterLabel kind="client">{clientPrompt}</RecruitmentQFilterLabel> : clientPrompt} onChange={onClientChange} />
@@ -227,13 +237,9 @@ export default function RecruitmentQWorkspace({ clientId, clients, clientLoad, c
               </div>
             </div>
           </div>
-          <main className="recruitment-q-main" aria-label="TalentFlow recruiting workspace" key={panel ?? section}>
-            <Suspense fallback={<div className="recruitment-q-glass recruitment-q-home-panel" role="status"><Spin size="small" /> Loading workspace…</div>}>
-              {content}
-            </Suspense>
-          </main>
+          {workspace}
         </div>
-      </div>
+      </div>}
       <div ref={popups} className="recruitment-q-popups" />
     </div>
   </ConfigProvider>
@@ -315,8 +321,10 @@ function RecruitmentQHome({ clientId, availableSections, revision, canCreate, on
     <div className="recruitment-q-metrics">
       {tiles.filter(tile => availableSections.includes(tile.key)).map((tile, index) => <button type="button" key={tile.key}
         className="recruitment-q-glass recruitment-q-pop recruitment-q-rise recruitment-q-metric" style={{ animationDelay: `${index * 80}ms` }} onClick={() => onNavigate(tile.key)}>
-        <span className="recruitment-q-metric-icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
-          strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={metricIconPaths[tile.key]} /></svg></span>
+        <span className="recruitment-q-metric-icon"><WorkspaceIcon icon={recruitmentQSections.find(item => item.key === tile.key)!.icon}>
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+            strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={metricIconPaths[tile.key]} /></svg>
+        </WorkspaceIcon></span>
         <strong>{tile.count === undefined ? <Spin size="small" /> : tile.count ?? '—'}</strong><span>{tile.label}</span>
       </button>)}
     </div>

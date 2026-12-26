@@ -1541,7 +1541,7 @@ WHERE Id=@Id AND ClientId=@ClientId AND TravelAdvanceId IS NULL AND Status != 'A
     private static bool IsPfContribution(PayrollComponent component) =>
         IsPfContribution(component.Code, component.Category, component.StatutoryType);
 
-    private static bool IsPfContribution(string code, string category, string statutoryType) => statutoryType is "PF Employee" or "PF Employer"
+    internal static bool IsPfContribution(string code, string category, string statutoryType) => statutoryType is "PF Employee" or "PF Employer"
         || IsDeductionCategory(category) && (code is "PF" or "EPF")
         || category == "Benefit" && (code is "EPF_ER" or "PF_ER" or "EPF_ADMIN" or "PF_ADMIN" or "EPF_EDLI" or "EDLI");
 

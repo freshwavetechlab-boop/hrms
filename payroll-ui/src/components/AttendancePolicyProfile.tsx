@@ -7,6 +7,9 @@ import { notifyEmployeeMasterSaved } from '../services/employeeMasterChanges'
 import { attendanceCycleDayOptions, attendanceCycleEndOptions, attendanceCyclePreview, currentAttendanceMonth, suggestedAttendanceCycleEnd } from '../utils/attendanceCycle'
 import './SalaryProfileDrawer.css'
 import './AttendancePolicyProfile.css'
+import { WorkspaceIcon } from '../theme/WorkspaceTheme'
+import { useWindowsMode } from '../theme/workspaceMode'
+import { EmployeeProfileHeader } from './EmployeeProfileHeader'
 
 const endpoint = '/api/leave-attendance/attendance-policy/employees'
 type Mode = SalaryDivisorPolicy['mode'] | 'Default'
@@ -29,12 +32,10 @@ const monthLabel = (value: string) => new Date(value + '-01T00:00:00').toLocaleD
 export default function AttendancePolicyProfile({ employee, canEdit, onClose }: {
   employee: Employee; canEdit: boolean; onClose: () => void
 }) {
-  return <Drawer open placement="right" width="min(540px, 100vw)" className="salary-profile-drawer" onClose={onClose}
-    title={<span className="salary-profile-title"><CalendarOutlined />Attendance Policy Profile</span>}>
-    <header className="salary-profile-person">
-      <h2>{[employee.firstName, employee.lastName].filter(Boolean).join(' ') || employee.employeeCode}</h2>
-      <span>{[employee.employeeCode, employee.designation].filter(Boolean).join(' · ')}</span>
-    </header>
+  const windows = useWindowsMode()
+  return <Drawer open placement="right" width="min(540px, 100vw)" className={`salary-profile-drawer${windows ? ' employee-profile-windows' : ''}`} onClose={onClose}
+    title={<span className="salary-profile-title"><WorkspaceIcon icon="calendarCheck"><CalendarOutlined /></WorkspaceIcon>Attendance Policy Profile</span>}>
+    <EmployeeProfileHeader employee={employee} />
     <EmployeeDivisors clientId={employee.clientId} employeeId={employee.id} canEdit={canEdit && employee.isActive} />
   </Drawer>
 }
@@ -124,7 +125,7 @@ export function EmployeeDivisors({ clientId, employeeId, canEdit = true }: {
     {row && <article className="salary-period" data-status="Active">
       <div className="salary-period-tags"><span><CheckCircleFilled />{row.mode === 'Default' && !row.cycleStartDay ? labels.Default : 'Employee policy'}</span>
         {row.category && <span>{row.category}</span>}{row.location && <span>{row.location}</span>}</div>
-      <div className="salary-period-dates"><CalendarOutlined />{monthLabel(month)} · {labels[row.mode === 'Default' ? row.inheritedMode : row.mode]}</div>
+      <div className="salary-period-dates"><WorkspaceIcon icon="calendar"><CalendarOutlined /></WorkspaceIcon>{monthLabel(month)} · {labels[row.mode === 'Default' ? row.inheritedMode : row.mode]}</div>
       {row.cycleDays != null && <p>{attendanceCyclePreview(month, row.cycleStartDay ?? row.defaultStartDay ?? 0, row.cycleEndDay ?? row.defaultEndDay ?? 0).label}</p>}
       <dl><div><dt>Payroll days</dt><dd>{row.manual ?? (row.days || '—')}</dd></div>
         <div><dt>Cycle days</dt><dd>{row.cycleDays ?? '—'}</dd></div>
@@ -191,10 +192,10 @@ export function EmployeeDivisors({ clientId, employeeId, canEdit = true }: {
           { title: 'Payroll days', render: (_, r) => r.manual != null ? r.manual + ' (manual)' : r.days || '—' }
         ]} />
     </>}
-    {!!history.length && <section><h3>Policy history <span>{history.length}</span></h3>
+    {!!history.length && <section><h3><WorkspaceIcon icon="history" />Policy history <span>{history.length}</span></h3>
       <div className="salary-profile-timeline">{history.map(p => <article className="salary-period" key={p.key + p.month}
         data-status={p.month > month ? 'Scheduled' : undefined}>
-        <div className="salary-period-tags"><span><CalendarOutlined />From {monthLabel(p.month)}</span>
+        <div className="salary-period-tags"><span><WorkspaceIcon icon="calendar"><CalendarOutlined /></WorkspaceIcon>From {monthLabel(p.month)}</span>
           <span>{p.label}</span></div>
       </article>)}</div>
     </section>}

@@ -161,7 +161,7 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
         return (await LoginWithSessionPolicyAsync(request, ipAddress, userAgent)).Response;
     }
 
-    private static readonly string[] BackofficePermissionCodes =
+    internal static readonly string[] BackofficePermissionCodes =
     [
         "security.manage",
         "settings.manage",

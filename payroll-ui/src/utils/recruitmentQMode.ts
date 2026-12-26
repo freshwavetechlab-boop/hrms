@@ -33,20 +33,33 @@ export function permittedRecruitmentQSections(user?: AuthUser | null) {
   return recruitmentQSections.filter(section => accessible[section.key])
 }
 
-export function recruitmentQUrl(section: RecruitmentQSection, clientId?: number, positionId?: number, jobPostingId?: number, destination?: RecruitmentQDestination) {
+// Classic administration and workflow links can point to the same paths with
+// extra parameters. Keep those links in their original editors.
+export function windowsRecruitmentSection(sections: readonly (typeof recruitmentQSections)[number][], path: string, query: URLSearchParams) {
+  const supported = ['clientId', 'positionId', 'jobPostingId', 'applicationId', 'new', 'flow', 'panel']
+  if ([...query.keys()].some(key => !supported.includes(key)) || (query.has('flow') && query.get('flow') !== 'candidates')) return
+  return sections.find(section => section.path === path)
+}
+
+export function recruitmentQUrl(section: RecruitmentQSection, { clientId, positionId, jobPostingId, destination, embedded = false }: {
+  clientId?: number; positionId?: number; jobPostingId?: number; destination?: RecruitmentQDestination; embedded?: boolean
+} = {}) {
   const path = recruitmentQSections.find(item => item.key === section)?.path ?? '/recruitment/dashboard'
-  const query = new URLSearchParams({ q: '1' })
+  const query = new URLSearchParams()
+  if (!embedded) query.set('q', '1')
   if (clientId && clientId > 0) query.set('clientId', String(clientId))
   if (positionId && positionId > 0) query.set('positionId', String(positionId))
   if (jobPostingId && jobPostingId > 0) query.set('jobPostingId', String(jobPostingId))
   if (section === 'pipeline') query.set('flow', 'candidates')
   if (section === 'candidates' && destination?.applicationId) query.set('applicationId', String(destination.applicationId))
   if (section === 'jobs' && destination?.newRole) query.set('new', '1')
-  return `${path}?${query}`
+  return query.size ? `${path}?${query}` : path
 }
 
-export function recruitmentQPanelUrl(path: string, panel: RecruitmentQPanel, clientId: number) {
-  const query = new URLSearchParams({ q: '1', panel })
+export function recruitmentQPanelUrl(path: string, panel: RecruitmentQPanel, clientId: number, embedded = false) {
+  const query = new URLSearchParams()
+  if (!embedded) query.set('q', '1')
+  query.set('panel', panel)
   if (clientId > 0) query.set('clientId', String(clientId))
   return `${path}?${query}`
 }

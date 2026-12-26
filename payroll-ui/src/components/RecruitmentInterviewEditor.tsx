@@ -4,7 +4,7 @@ import { Alert, Button, Card, Checkbox, DatePicker, Descriptions, Form, Input, I
 import dayjs, { type Dayjs } from 'dayjs'
 import { useNavigate } from 'react-router-dom'
 import { getInternalInterviewCapabilities } from '../services/internalInterviewService'
-import { externalInterviewDestination, frevoInterviewDestination, isFrevoInterview } from '../services/interviewDelivery'
+import { canScheduleRoom, externalInterviewDestination, frevoInterviewDestination, isFrevoInterview } from '../services/interviewDelivery'
 import { hasInterviewEligibility, panelRecommendationLabel } from '../services/recruitmentInterviewEligibility'
 import { getInterviewFeedback, getInterviewSchedulingContext, saveInterview, saveInterviewFeedback, sendInterviewInvite } from '../services/recruitmentTalentService'
 import type { RecruitmentCandidateApplication, RecruitmentInterview, RecruitmentInterviewFeedback, RecruitmentInterviewSchedulingContext, RecruitmentOpenPosition, SaveRecruitmentInterviewFeedbackCompetencyScore, WorkflowApprover } from '../types/payroll'
@@ -183,7 +183,7 @@ function ScheduleEditor({ open, presentation, interview, initialApplicationId = 
     setCandidateMode(interview?.id && !interview.applicationId ? 'new' : 'existing')
     setNewCandidate({ fullName: interview?.directName || '', email: interview?.directEmail || '', phone: '', positionId: 0 })
     let active = true
-    void getInternalInterviewCapabilities().then(value => { if (active) setInternalAvailable(value.enabled && value.canManage && value.acceptingNewSessions !== false) })
+    void getInternalInterviewCapabilities().then(value => { if (active) setInternalAvailable(canScheduleRoom(value)) })
     return () => { active = false }
   }, [open, interview, initialApplicationId, initialStartNow, initialDecision, canSchedule, quick])
 
@@ -331,7 +331,7 @@ function ScheduleEditor({ open, presentation, interview, initialApplicationId = 
       </InterviewEditorSection>
       <InterviewEditorSection quick={quick} title="Panel and meeting">
         <Form.Item label="Mode"><Select value={draft.mode} onChange={mode => { setDraft({ ...draft, mode }); if (mode !== 'Virtual') setInternalDelivery(false) }} options={['Virtual', 'Face-to-Face', 'Telephonic'].map(value => ({ value, label: value }))} /></Form.Item>
-        {draft.mode === 'Virtual' && <Form.Item label="Interview with Frevo One" extra={internalAvailable ? 'ON: interview inside this portal. OFF: use your existing Meet / Teams / Zoom link.' : 'Frevo One video is not enabled or is paused on this server. External meeting links remain available.'}><Switch aria-label="Interview with Frevo One" checked={internalDelivery} disabled={!canSchedule || (candidateMode === 'new' && !newCandidate.positionId) || (!internalAvailable && !internalDelivery)} onChange={setInternalDelivery} checkedChildren="ON" unCheckedChildren="OFF" /></Form.Item>}
+        {draft.mode === 'Virtual' && <Form.Item label="Frevo One · LiveKit room" extra={internalAvailable ? 'Turn on to set up one room for the candidate and the selected panel. Leave off to use an external link.' : 'Frevo One video is not enabled or is paused on this server. External meeting links remain available.'}><Switch aria-label="Interview with Frevo One" checked={internalDelivery} disabled={!canSchedule || (candidateMode === 'new' && !newCandidate.positionId) || (!internalAvailable && !internalDelivery)} onChange={setInternalDelivery} checkedChildren="ON" unCheckedChildren="OFF" /></Form.Item>}
         {!internalDelivery && <Form.Item label={draft.mode === 'Virtual' ? 'Meeting link' : 'Location / contact'}><Input value={draft.locationOrLink} onChange={event => setDraft({ ...draft, locationOrLink: event.target.value })} /></Form.Item>}
         <Form.Item className="interview-editor-span" label="Panel members" required extra={`At least ${minimumPanelCount} panel member(s) are required.`}>
           <Select mode="multiple" value={draft.panelUserIds} onChange={values => setDraft({ ...draft, panelUserIds: values.map(Number) })} options={eligiblePanelUsers.map(user => ({ value: user.id, label: `${user.displayName} - ${user.email}` }))} showSearch optionFilterProp="label" placeholder="Select interview panel" />

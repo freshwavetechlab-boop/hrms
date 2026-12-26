@@ -9,11 +9,13 @@ import { RelayVoice, relayName, type RelayGrant } from './RelayVoice'
 import './SupportCall.css'
 
 type Grant = { transport?: 'LiveKit'; url: string; token: string }
-type Call = { id: string; ticketNumber: string; transport?: 'LiveKit' | typeof relayName; state: 'ringing' | 'connecting' | 'connected' | 'missed'; grant?: Grant | RelayGrant; startedAt?: string }
+type Call = { id: string; ticketNumber: string; direct?: boolean; incoming?: boolean; transport?: 'LiveKit' | typeof relayName; state: 'ringing' | 'connecting' | 'connected' | 'missed'; grant?: Grant | RelayGrant; startedAt?: string }
 type Request = (path: string, init: RequestInit) => Promise<Response>
 type Props = { request: Request; children?: ReactNode }
 type CallTarget = { employee?: string; onMinimize?: () => void } & (
-  { ticketId: number; employeeId?: never } | { employeeId: number; clientId: number; ticketId?: never }
+  { ticketId: number; employeeId?: never; adminId?: never }
+  | { employeeId: number; clientId: number; ticketId?: never; adminId?: never }
+  | { adminId: number; employeeId?: never; ticketId?: never }
 )
 const AdminCall = createContext<{
   start: (target: CallTarget) => void; busy: boolean; active: boolean; target?: CallTarget; error: string
@@ -22,7 +24,7 @@ const AdminCall = createContext<{
 export function SupportCallButton(target: CallTarget) {
   const session = useContext(AdminCall)
   if (!session) return null
-  const own = session.target?.ticketId === target.ticketId && session.target?.employeeId === target.employeeId
+  const own = session.target?.ticketId === target.ticketId && session.target?.employeeId === target.employeeId && session.target?.adminId === target.adminId
   return <>
     <Button size={target.employeeId ? 'large' : 'small'} className="frev-call-start" icon={<PhoneOutlined />} loading={own && session.busy}
       disabled={session.active || session.busy} onClick={() => session.start(target)}>{target.employeeId ? 'Call on ESS' : 'Call'}</Button>
@@ -30,7 +32,7 @@ export function SupportCallButton(target: CallTarget) {
   </>
 }
 
-// Both clients use their authenticated API transport. Only the ticket owner can answer.
+// The portal selects the API. The invitation determines which admin answers.
 export function SupportCall({ request, children }: Props) {
   const admin = children !== undefined
   const [target, setTarget] = useState<CallTarget>()
@@ -38,6 +40,7 @@ export function SupportCall({ request, children }: Props) {
   const [activity, setActivity] = useState('Connecting')
   const path = admin ? '/api/communications/frevoone-support' : '/api/ess/chat/support'
   const [call, setCall] = useState<Call | null>(null)
+  const answering = !admin || !!call?.incoming
   const [busy, setBusy] = useState(false)
   const [startError, setStartError] = useState('')
   const [missed, setMissed] = useState<Call | null>(null)
@@ -52,10 +55,11 @@ export function SupportCall({ request, children }: Props) {
       setActivity('Connecting')
     }
   }, [])
-  const send = useCallback(async (action: string, id?: string, signal?: AbortSignal) => {
+  const send = useCallback(async (action: string, id?: string, signal?: AbortSignal, direct = current.current?.direct) => {
     const incoming = action === 'incoming'
     const target = incoming ? '/calls' : action === 'start' ? id : `/calls/${id}/${action}`
-    const response = await request(path + target, {
+    const base = admin && (incoming || direct) ? '/api/communications/admin-calls' : path
+    const response = await request(base + target, {
       method: incoming ? 'GET' : 'POST', signal, cache: 'no-store', keepalive: action === 'end' || action === 'decline',
     })
     if (action !== 'start' && [401, 403, 404].includes(response.status)) return null
@@ -78,14 +82,14 @@ export function SupportCall({ request, children }: Props) {
     generation.current++
     setCurrent(null)
     setBusy(false)
-    if (active) void send(!admin && !active.grant ? 'decline' : 'end', active.id).catch(() => {})
+    if (active) void send((!admin || active.incoming) && !active.grant ? 'decline' : 'end', active.id, undefined, active.direct).catch(() => {})
   }, [admin, send, setCurrent])
 
   useEffect(() => {
     const leave = () => {
       generation.current++
       const active = current.current
-      if (active && (admin || active.grant)) void send('end', active.id).catch(() => {})
+      if (active && ((admin && !active.incoming) || active.grant)) void send('end', active.id).catch(() => {})
       current.current = null
     }
     window.addEventListener('pagehide', leave)
@@ -95,14 +99,14 @@ export function SupportCall({ request, children }: Props) {
   const connected = !!call?.grant
   const id = call?.id
   useEffect(() => {
-    if (busy || responding || (admin && !id)) return
+    if (busy || responding) return
     const controller = new AbortController()
     let timeout = 0
     let lastSuccess = Date.now()
     let failures = 0
     const poll = async () => {
       try {
-        const next = await send(connected ? 'heartbeat' : admin ? 'status' : 'incoming', id,
+        const next = await send(connected ? 'heartbeat' : id && !answering ? 'status' : 'incoming', id,
           AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]))
         if (controller.signal.aborted || current.current?.id !== id) return
         lastSuccess = Date.now()
@@ -113,7 +117,10 @@ export function SupportCall({ request, children }: Props) {
         } else if (!next && id) {
           setCurrent(null)
           void message.info(connected ? 'Call ended.' : 'Call declined, cancelled or unanswered.')
-        } else if (next && !connected) setCurrent(next)
+        } else if (next && !connected) {
+          if (next.incoming && !id) { setTarget(undefined); setStartError('') }
+          setCurrent(next)
+        }
       } catch {
         if (controller.signal.aborted) return
         failures++
@@ -128,7 +135,7 @@ export function SupportCall({ request, children }: Props) {
     }
     void poll()
     return () => { controller.abort(); window.clearTimeout(timeout) }
-  }, [admin, busy, responding, connected, hangUp, id, send, setCurrent])
+  }, [admin, answering, busy, responding, connected, hangUp, id, send, setCurrent])
 
   const joined = useCallback(() => {
     if (id) void send('joined', id).catch(() => {})
@@ -158,16 +165,16 @@ export function SupportCall({ request, children }: Props) {
   }
 
   useEffect(() => {
-    if (admin || !id || connected || busy) return
+    if (!answering || !id || connected || busy) return
     const sound = new Audio(ringtone)
     const ring = () => { void sound.play().catch(() => {}) }
     ring()
     const timer = window.setInterval(ring, 4000)
     return () => { window.clearInterval(timer); sound.pause() }
-  }, [admin, id, connected, busy])
+  }, [answering, id, connected, busy])
 
   const begin = async (destination?: CallTarget) => {
-    if (busy || (admin && (!destination || current.current))) return
+    if (busy || (destination ? !admin || current.current : !answering || !id)) return
     setTarget(destination)
     setStartError('')
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
@@ -177,12 +184,13 @@ export function SupportCall({ request, children }: Props) {
     setBusy(true)
     const attempt = ++generation.current
     try {
-      const startPath = destination?.employeeId !== undefined
+      const startPath = destination?.adminId ? `/users/${destination.adminId}/calls` : destination?.employeeId !== undefined
         ? `/employees/${destination.employeeId}/calls?clientId=${destination.clientId}`
         : `/${destination?.ticketId}/calls`
-      const next = await send(admin ? 'start' : 'accept', admin ? startPath : id, AbortSignal.timeout(15000))
+      const next = await send(destination ? 'start' : 'accept', destination ? startPath : id, AbortSignal.timeout(15000),
+        !!destination?.adminId || !!call?.direct)
       if (generation.current !== attempt) {
-        if (next) void send('end', next.id).catch(() => {})
+        if (next) void send('end', next.id, undefined, next.direct).catch(() => {})
         return
       }
       if (!next) throw new Error('This call is no longer available.')
@@ -193,7 +201,7 @@ export function SupportCall({ request, children }: Props) {
       const reason = error instanceof Error && error.name === 'TimeoutError'
         ? 'The support call request timed out. Refresh the ticket before trying again.'
         : error instanceof Error ? error.message : 'Unable to start this call.'
-      if (admin) setStartError(reason)
+      if (destination) setStartError(reason)
       else void message.error(reason)
     } finally { if (generation.current === attempt) setBusy(false) }
   }
@@ -220,22 +228,22 @@ export function SupportCall({ request, children }: Props) {
     {minimized && call && createPortal(<CallBubble activity={activity} ticket={call.ticketNumber}
       restore={() => setMinimized(false)} />, document.body)}
     {call && <Modal open={!minimized} forceRender centered title={<div className="frev-call-title">
-      <span>FrevDesk Support · {call.ticketNumber}</span>
+      <span>{call.direct ? 'Admin call' : 'FrevDesk Support'} · {call.ticketNumber}</span>
       {connected && <Button type="text" title="Minimize call" aria-label="Minimize call" icon={<MinusOutlined />}
         onClick={() => { setMinimized(true); target?.onMinimize?.() }} />}
     </div>} width={connected ? 860 : 410}
       footer={null} maskClosable={false} keyboard={false} closable={false} zIndex={1500}>
       <div className="frev-call">
         {call.grant?.transport === relayName ? <RelayVoice grant={call.grant} requestTicket={voiceTicket} onEnd={hangUp} onJoined={joined} onActivity={setActivity} />
-          : call.grant ? <CallMedia grant={call.grant} onEnd={hangUp} onJoined={joined} onActivity={setActivity} /> : <>
+          : call.grant ? <CallMedia grant={call.grant} cameraAllowed={!!call.direct} onEnd={hangUp} onJoined={joined} onActivity={setActivity} /> : <>
           <div className="frev-call-ring"><PhoneFilled /></div>
-          <strong>{admin ? call.state === 'connecting' ? 'Connecting…' : `Calling ${target?.employee || 'employee'}…` : 'Incoming support call'}</strong>
-          <span>{admin ? 'Waiting for an answer in the employee portal.' : call.transport === relayName
+          <strong>{!answering ? call.state === 'connecting' ? 'Connecting…' : `Calling ${target?.employee || 'employee'}…` : call.direct ? `${call.ticketNumber} is calling` : 'Incoming support call'}</strong>
+          <span>{!answering ? call.direct ? 'Waiting for an answer in the admin portal.' : 'Waiting for an answer in the employee portal.' : call.direct || call.transport === relayName
             ? 'Accept to talk using your microphone. Camera and screen sharing are optional.' : 'Accept to talk using your microphone. Screen sharing is optional.'}</span>
         </>}
         <Space wrap>
-          {!admin && !connected && <Button type="primary" icon={<PhoneFilled />} loading={busy} onClick={() => void begin()}>Accept</Button>}
-          <Button danger type="primary" icon={<PhoneFilled />} onClick={hangUp}>{connected ? 'End call' : admin ? 'Cancel call' : 'Decline'}</Button>
+          {answering && !connected && <Button type="primary" icon={<PhoneFilled />} loading={busy} onClick={() => void begin()}>Accept</Button>}
+          <Button danger type="primary" icon={<PhoneFilled />} onClick={hangUp}>{connected ? 'End call' : answering ? 'Decline' : 'Cancel call'}</Button>
         </Space>
       </div>
     </Modal>}
@@ -265,7 +273,7 @@ function CallBubble({ activity, ticket, restore }: { activity: string; ticket: s
   </button>
 }
 
-function CallMedia({ grant, onEnd, onJoined, onActivity }: { grant: Grant; onEnd: () => void; onJoined: () => void; onActivity: (value: string) => void }) {
+function CallMedia({ grant, cameraAllowed, onEnd, onJoined, onActivity }: { grant: Grant; cameraAllowed: boolean; onEnd: () => void; onJoined: () => void; onActivity: (value: string) => void }) {
   const room = useRef<Room | null>(null)
   const media = useRef<HTMLDivElement>(null)
   const [ready, setReady] = useState(false)
@@ -273,9 +281,10 @@ function CallMedia({ grant, onEnd, onJoined, onActivity }: { grant: Grant; onEnd
   useEffect(() => { if (joined) onJoined() }, [joined, onJoined])
   const [mic, setMic] = useState(false)
   const [sharing, setSharing] = useState(false)
+  const [camera, setCamera] = useState(false)
   useEffect(() => {
-    onActivity(sharing ? 'Sharing screen' : !joined ? 'Connecting' : mic ? 'In call' : 'Muted')
-  }, [sharing, joined, mic, onActivity])
+    onActivity(sharing ? 'Sharing screen' : !joined ? 'Connecting' : camera ? 'Camera on' : mic ? 'In call' : 'Muted')
+  }, [sharing, camera, joined, mic, onActivity])
   const [blocked, setBlocked] = useState(false)
   const [error, setError] = useState('')
   const [pending, setPending] = useState(false)
@@ -300,10 +309,11 @@ function CallMedia({ grant, onEnd, onJoined, onActivity }: { grant: Grant; onEnd
         setJoined(session.remoteParticipants.size > 0)
         setMic(session.localParticipant.isMicrophoneEnabled)
         setSharing(session.localParticipant.isScreenShareEnabled)
+        setCamera(session.localParticipant.isCameraEnabled)
         setBlocked(!session.canPlaybackAudio)
       }
       session.on(RoomEvent.TrackSubscribed, (track, publication) => {
-        if (track.source !== Track.Source.Microphone && track.source !== Track.Source.ScreenShare) return
+        if (track.source !== Track.Source.Microphone && track.source !== Track.Source.ScreenShare && !(cameraAllowed && track.source === Track.Source.Camera)) return
         detach(publication.trackSid)
         const element = track.attach()
         attached.set(publication.trackSid, { track, element })
@@ -335,21 +345,22 @@ function CallMedia({ grant, onEnd, onJoined, onActivity }: { grant: Grant; onEnd
       room.current = null
       target.replaceChildren()
     }
-  }, [grant, onEnd])
-  const toggle = async (screen: boolean) => {
+  }, [grant, cameraAllowed, onEnd])
+  const toggle = async (source: 'camera' | 'screen' | 'mic') => {
     const session = room.current
     if (!session || pending) return
     setError('')
     setPending(true)
     try {
-      const publication = screen
+      const publication = source === 'camera' ? await session.localParticipant.setCameraEnabled(!camera) : source === 'screen'
         ? await session.localParticipant.setScreenShareEnabled(!sharing, { audio: false })
         : await session.localParticipant.setMicrophoneEnabled(!mic)
       if (room.current !== session) publication?.track?.stop()
     } catch {
-      setError(screen ? 'Screen sharing cancelled or unavailable.' : 'Check your microphone permissions.')
+      setError(source === 'screen' ? 'Screen sharing cancelled or unavailable.' : source === 'camera' ? 'Check your camera permissions.' : 'Check your microphone permissions.')
     } finally {
       setMic(session.localParticipant.isMicrophoneEnabled)
+      setCamera(session.localParticipant.isCameraEnabled)
       setSharing(session.localParticipant.isScreenShareEnabled)
       setPending(false)
     }
@@ -360,9 +371,10 @@ function CallMedia({ grant, onEnd, onJoined, onActivity }: { grant: Grant; onEnd
     {error && <Alert type="warning" showIcon message={error} />}
     {blocked && <Button onClick={() => void room.current?.startAudio()}>Enable speaker</Button>}
     <Space wrap>
-      <Button disabled={!ready || pending} icon={mic ? <AudioOutlined /> : <AudioMutedOutlined />} onClick={() => void toggle(false)}>{mic ? 'Mute mic' : 'Unmute'}</Button>
+      <Button disabled={!ready || pending} icon={mic ? <AudioOutlined /> : <AudioMutedOutlined />} onClick={() => void toggle('mic')}>{mic ? 'Mute mic' : 'Unmute'}</Button>
+      {cameraAllowed && <Button disabled={!ready || pending} icon={<VideoCameraOutlined />} onClick={() => void toggle('camera')}>{camera ? 'Turn camera off' : 'Turn camera on'}</Button>}
       <Button disabled={!ready || pending || !navigator.mediaDevices?.getDisplayMedia} danger={sharing}
-        icon={<DesktopOutlined />} onClick={() => void toggle(true)}>{sharing ? 'Stop sharing' : 'Share screen'}</Button>
+        icon={<DesktopOutlined />} onClick={() => void toggle('screen')}>{sharing ? 'Stop sharing' : 'Share screen'}</Button>
     </Space>
   </>
 }

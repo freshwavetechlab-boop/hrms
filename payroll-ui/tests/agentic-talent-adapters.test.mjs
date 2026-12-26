@@ -24,6 +24,8 @@ function mount({ mode = 'applications', recordView = 'Cards', negotiationMode = 
   let positionRows = [{ id: 9, clientId: 55, positionCode: 'POS9', positionTitle: 'Research officer', status: 'Open' }]
   const different = (a, b) => !a || !b || a.length !== b.length || a.some((value, i) => !Object.is(value, b[i]))
   const hooks = {
+    lazy: () => 'LazyWorkspace',
+    useImperativeHandle(ref, build) { if (ref) ref.current = build() },
     useState(initial) { const i = cursor++; if (!(i in slots)) slots[i] = typeof initial === 'function' ? initial() : initial; return [slots[i], value => { const next = typeof value === 'function' ? value(slots[i]) : value; if (!Object.is(next, slots[i])) { slots[i] = next; dirty = true } }] },
     useRef(initial) { const i = cursor++; return slots[i] ??= { current: initial } },
     useEffect(fn, deps) { const i = cursor++; if (!slots[i] || different(slots[i].deps, deps)) { const old = slots[i]; slots[i] = { deps, cleanup: old?.cleanup }; effects.push(() => { slots[i].cleanup?.(); slots[i].cleanup = fn() }) } },
@@ -71,6 +73,8 @@ function mount({ mode = 'applications', recordView = 'Cards', negotiationMode = 
       return { active: active === config.id, context, choose: async question => { questions.push(question); return choices.shift() ?? null }, complete: (message, patch, options) => { if (active === config.id) completed.push({ id: config.id, message, patch, options }) }, cancel: () => { if (active === config.id) canceled.push(config.id) } }
     } }
     if (name === '../utils/agenticTalentContext') return contextHelpers
+    if (name === '../utils/clientAccess') return load('utils/clientAccess.ts')
+    if (name === '../utils/recruitmentClientScope') return load('utils/recruitmentClientScope.ts', () => load('utils/clientAccess.ts'))
     if (name === '../utils/requisitionAccess') return { hasRecruitmentPermission: (_, ...required) => permissions.includes('settings.manage') || permissions.includes('recruitment.manage') || required.some(permission => permissions.includes(permission)) }
     if (name === '../utils/recruitmentEligibility') return { recruitmentEligibility: row => ({ status: 'eligible', isEligible: true, showScore: row.atsScore != null }), isRecruitmentPipelineCandidate: () => true }
     if (name === '../services/recruitmentInterviewEligibility') return { interviewReady: row => row.isInterviewReady }

@@ -36,6 +36,153 @@ function illustration(icon: ArtworkName, paint: Paint) {
   const blue = paint('blue'), navy = paint('navy'), gold = paint('gold'), paper = paint('paper')
   const purple = paint('purple'), green = paint('green'), teal = paint('teal'), coral = paint('coral')
   switch (icon) {
+    case 'employeeId': return <>
+      <rect x="7" y="18" width="114" height="82" rx="15" fill={blue} />
+      <rect x="12" y="35" width="104" height="59" rx="9" fill={paper}/>
+      <path d="M47 25H81" stroke="white" strokeWidth="7" strokeLinecap="round"/>
+      <g className="art-float"><g transform="translate(40 59) scale(.81)">{person(paint,'teal',navy)}</g></g>
+      <path d="M72 53H102M72 68H97M72 82H86" stroke="#4774ac" strokeWidth="7" strokeLinecap="round"/>
+    </>
+    case 'employeeKey': return <g className="art-float">
+      <path d="M53 67L110 15M93 31L112 48M77 46L90 60" stroke={gold} strokeWidth="17" strokeLinecap="round"/>
+      <circle cx="39" cy="77" r="23" fill="none" stroke={gold} strokeWidth="16"/>
+    </g>
+    case 'activate':
+    case 'deactivate': return <>
+      <circle cx="64" cy="56" r="48" fill={icon === 'activate' ? green : coral}/>
+      <path className="art-float" d={icon === 'activate' ? 'M40 57L56 74L88 37' : 'M51 35V77M77 35V77'} stroke="white" strokeWidth="12" fill="none" strokeLinecap="round" strokeLinejoin="round"/>
+    </>
+    case 'resign': return <>
+      <path d="M14 96V10H82V96" fill={navy}/><path d="M14 10L59 23V105L14 96Z" fill={coral}/>
+      <circle cx="46" cy="64" r="5" fill="white"/>
+      <path className="art-slide" d="M63 55H107M89 37L107 55L89 73" stroke={gold} strokeWidth="11" fill="none" strokeLinecap="round"/>
+    </>
+    case 'salaryWallet': return <>
+      <rect x="9" y="26" width="104" height="74" rx="15" fill={navy}/>
+      <g className="art-float">{rupee(paint,73,38,31)}</g>
+      <path fill={green} d="M9 43Q9 58 30 58H113V91Q113 103 100 103H24Q9 103 9 86Z"/>
+      <rect x="75" y="64" width="45" height="25" rx="11" fill={teal}/><circle cx="89" cy="76" r="6" fill="white"/>
+    </>
+    case 'employeeCards': return <>
+      <rect x="30" y="13" width="85" height="77" rx="12" fill={purple} transform="rotate(9 73 52)"/>
+      <g className="art-float"><rect x="12" y="26" width="83" height="76" rx="13" fill={blue}/>
+        <circle cx="52" cy="49" r="12" fill="white"/><path d="M31 78Q52 47 73 78Z" fill={paper}/><path d="M30 89H74" stroke="white" strokeWidth="6"/></g>
+    </>
+    case 'employeeTable': return <>
+      <rect x="9" y="12" width="110" height="88" rx="10" fill={teal}/>
+      <path d="M13 38H115M13 60H115M13 81H115M40 38V97" stroke="white" strokeWidth="6"/>
+      <rect x="49" y="47" width="56" height="7" rx="3" fill="#fff" className="art-slide"/>
+    </>
+    case 'employeeAdd':
+    case 'profilePlus': return <>
+      {icon === 'employeeAdd' ? <g transform="translate(51 46) scale(1.4)">{person(paint,'blue', navy)}</g>
+        : <><rect x="18" y="7" width="79" height="94" rx="10" fill={blue}/><path d="M31 31H83M31 50H69M31 69H55" stroke="white" strokeWidth="8"/></>}
+      <g className="art-float"><circle cx="93" cy="76" r="29" fill={green} stroke="white" strokeWidth="4"/>
+        <path d="M93 61V91M78 76H108" stroke="white" strokeWidth="8" strokeLinecap="round"/></g>
+    </>
+    case 'jobBag': return <>
+      <path d="M45 32V17Q45 12 52 12H76Q83 12 83 17V32" fill="none" stroke={navy} strokeWidth="10"/>
+      <rect x="9" y="28" width="110" height="73" rx="12" fill={navy}/>
+      <path d="M9 49Q65 80 119 49V39Q119 28 108 28H20Q9 28 9 39Z" fill={blue}/>
+      <rect className="art-float" x="52" y="55" width="24" height="23" rx="5" fill={gold}/>
+    </>
+    case 'calendarCheck': return <>
+      <rect x="12" y="16" width="104" height="86" rx="14" fill={purple}/>
+      <rect x="17" y="41" width="94" height="56" rx="8" fill={paper}/>
+      <path d="M38 10V28M90 10V28" stroke={navy} strokeLinecap="round" strokeWidth="11"/>
+      <path d="M37 66L56 82L90 53" className="art-float" fill="none" stroke={teal} strokeWidth="12" strokeLinecap="round" strokeLinejoin="round"/>
+    </>
+    case 'handset': return <>
+      <path d="M13 28Q16 12 36 13L50 39Q54 46 40 54Q48 70 67 77Q74 62 82 66L109 80Q110 100 91 103C54 107 10 64 13 28Z" fill={green}/>
+      <path className="art-float" d="M67 12Q108 14 113 54M67 31Q90 33 93 54" stroke={blue} strokeWidth="10" strokeLinecap="round" fill="none"/>
+    </>
+    case 'emailAt': return <>
+      <circle cx="64" cy="56" r="49" fill={blue}/>
+      <path className="art-float" d="M80 38L76 62C72 78 98 70 97 49C96 13 33 13 31 57Q31 95 78 89M78 49C78 33 50 33 48 56C46 78 73 76 77 55" fill="none" stroke="white" strokeWidth="8" strokeLinecap="round"/>
+    </>
+    case 'mobile': return <>
+      <rect x="31" y="5" width="66" height="103" rx="15" fill={navy}/>
+      <rect x="37" y="11" width="54" height="89" rx="10" fill={teal}/>
+      <path d="M54 15H74M57 93H71" stroke="white" strokeWidth="5" strokeLinecap="round"/>
+      <path className="art-float" d="M45 53H54L60 38L68 68L74 53H84" stroke="white" strokeWidth="6" fill="none"/>
+    </>
+    case 'address': return <>
+      <rect x="25" y="43" width="79" height="59" rx="8" fill={gold}/>
+      <path d="M12 53L64 12L116 53" fill="#ffdd91" stroke={coral} strokeWidth="14" strokeLinejoin="round" strokeLinecap="round"/>
+      <path d="M46 102V70Q64 56 82 70V102" fill={navy}/><circle className="art-float" cx="64" cy="44" r="10" fill={paper}/>
+    </>
+    case 'smsChat': return <>
+      <path fill={purple} d="M11 37Q11 13 38 13H90Q117 13 117 37V62Q117 86 92 86H56L29 105V85Q11 82 11 62Z"/>
+      {[41,64,87].map(x => <circle className="art-bar" key={x} cx={x} cy="50" r="8" fill="white"/>)}
+    </>
+    case 'chatPhone': return <>
+      <path d="M16 104L23 78A48 48 0 1 1 42 96Z" fill={green}/>
+      <path className="art-float" d="M40 36L50 27L61 44L54 53Q60 64 70 66L78 58L95 69L87 79C71 88 33 54 40 36Z" fill="white"/>
+    </>
+    case 'mailFilter': return <>
+      <path d="M10 20H118L76 62V90L53 103V62Z" fill={purple}/>
+      <rect className="art-float" x="8" y="13" width="112" height="14" rx="7" fill={blue}/>
+    </>
+    case 'mailRefresh': return <g className="art-turn">
+      <path d="M20 55A44 44 0 0 1 100 31M108 57A44 44 0 0 1 28 81" fill="none" stroke={teal} strokeWidth="15"/>
+      <path fill={blue} d="M110 6L111 48L70 39ZM18 106L17 64L58 73Z"/>
+    </g>
+    case 'Inbox': return <>
+      <rect x="10" y="45" width="108" height="56" rx="12" fill={navy}/>
+      <g className="art-float"><rect x="25" y="11" width="78" height="61" rx="9" fill={paper} stroke="#479afb" strokeWidth="5"/>
+        <path d="M64 23V57M46 42L64 59L82 42" fill="none" stroke={blue} strokeWidth="9" strokeLinecap="round"/></g>
+      <path d="M9 59H40Q64 92 88 59H119V90Q119 103 107 103H21Q9 103 9 90Z" fill={blue}/>
+    </>
+    case 'Sent': return <g className="art-fly">
+      <path d="M6 50L115 12L89 103L52 75L32 95L35 65Z" fill={teal}/>
+      <path d="M35 65L115 12L52 75L32 95Z" fill={navy}/><path d="M6 50L115 12L35 65Z" fill={blue}/>
+    </g>
+    case 'Outbox': return <>
+      <rect x="8" y="17" width="95" height="73" rx="13" fill={gold}/>
+      <path d="M13 27L55 57L98 27" fill="none" stroke="#fff5d3" strokeWidth="8"/>
+      <circle cx="88" cy="74" r="30" fill={paper} stroke="#da7620" strokeWidth="6"/>
+      <path className="art-turn" d="M88 56V74L101 82" stroke="#994117" strokeWidth="7" strokeLinecap="round" fill="none"/>
+    </>
+    case 'Drafts': return <>
+      <rect x="19" y="9" width="75" height="94" rx="11" fill={paper} stroke="#85adcd" strokeWidth="5"/>
+      <path d="M32 30H77M32 48H61M32 66H48" stroke="#6990c4" strokeWidth="7"/>
+      <g className="art-float"><path fill={purple} d="M55 95L60 71L102 21Q112 13 121 37L79 86Z"/><path fill={navy} d="M55 95L60 71L79 86Z"/></g>
+    </>
+    case 'Archived': return <>
+      <rect x="18" y="29" width="92" height="72" rx="10" fill={teal}/>
+      <rect className="art-float" x="9" y="13" width="110" height="27" rx="8" fill={navy}/>
+      <rect x="37" y="52" width="54" height="24" rx="5" fill={paper}/><path d="M48 64H80" stroke="#376882" strokeWidth="6"/>
+    </>
+    case 'mailSearch': return <>
+      <rect x="12" y="16" width="92" height="76" rx="12" fill={paper} stroke="#98c6f0" strokeWidth="3"/>
+      {[32,49,66].map(y => <path key={y} d={`M28 ${y}H77`} stroke="#9dc2ea" strokeWidth="6" strokeLinecap="round"/>)}
+      <g className="art-scan"><path d="M92 78L112 99" stroke={navy} strokeWidth="13" strokeLinecap="round"/>
+        <circle cx="77" cy="62" r="24" fill="#c9faffaa" stroke={blue} strokeWidth="8"/></g>
+    </>
+    case 'mailRead': return <>
+      <path d="M10 46L64 9L118 46V98H10Z" fill={navy}/>
+      <g className="art-float"><rect x="24" y="19" width="80" height="70" rx="9" fill={paper}/>
+        <path d="M40 36H86M40 49H72" stroke="#90b6dc" strokeWidth="6" strokeLinecap="round"/></g>
+      <path d="M10 46L64 75L118 46V94Q118 103 108 103H20Q10 103 10 94Z" fill={blue}/>
+      <path d="M15 101L64 70L113 101Z" fill="#61c3ff"/>
+    </>
+    case 'mailPreview': return <>
+      <path d="M5 56Q64 -25 123 56Q64 137 5 56" fill={blue}/>
+      <circle cx="64" cy="56" r="30" fill="white"/><circle className="art-slide" cx="60" cy="56" r="17" fill={navy}/>
+    </>
+    case 'contactCall':
+    case 'contactMessage':
+    case 'managerMessage': return <>
+      <path d="M27 11H80Q102 11 102 33V59Q102 80 80 80H48L20 99L23 79Q6 76 6 58V33Q6 11 27 11" fill={icon === 'managerMessage' ? coral : green} />
+      <path d="M14 38Q14 18 32 18H76Q93 18 94 31Q61 21 14 38" fill="#fff" opacity=".43" />
+      {[29, 52, 75].map(x => <circle className="art-bar" key={x} cx={x} cy="44" r="7" fill="white" />)}
+      <g className="art-float">
+        <circle cx="94" cy="80" r="30" fill={blue} stroke="white" strokeWidth="4" />
+        {icon === 'contactCall'
+          ? <path fill="white" d="M78 66Q80 62 86 62L92 73L87 78Q90 86 99 89L104 84L114 90Q114 99 106 99Q89 97 80 81Q75 72 78 66" />
+          : <><circle cx="94" cy="73" r="9" fill={paper} /><path d="M77 97Q77 84 94 84Q111 84 111 97Z" fill={paper}/></>}
+      </g>
+    </>
     case 'support': return <>
       <path d="M20 69V52a44 44 0 0 1 88 0v18" stroke={navy} strokeWidth="13" fill="none" />
       <path d="M108 71Q110 103 77 102" stroke={navy} strokeWidth="8" fill="none" />
@@ -368,17 +515,30 @@ function illustration(icon: ArtworkName, paint: Paint) {
   }
 }
 
+// Repeated table actions share a single set of shapes and paint definitions per table.
+export function ArtworkSymbols({ id, icons }: { id: string; icons: readonly ArtworkName[] }) {
+  const paint: Paint = name => `url(#${id}-${name})`
+  return <svg width="0" height="0" style={{ position: 'absolute' }} aria-hidden="true">
+    <defs>
+      <PaintDefinitions id={id} />
+      {icons.map(icon => <symbol key={icon} id={`${id}-${icon}`} viewBox="0 0 128 112">{illustration(icon, paint)}</symbol>)}
+    </defs>
+  </svg>
+}
+
+function PaintDefinitions({ id }: { id: string }) {
+  return <>{Object.entries(colors).map(([name, [light, mid, deep]]) =>
+    <linearGradient id={`${id}-${name}`} key={name} x1="15%" y1="0%" x2="80%" y2="100%">
+      <stop stopColor={light} /><stop offset=".58" stopColor={mid} /><stop offset="1" stopColor={deep} />
+    </linearGradient>)}</>
+}
+
 // Per-instance paint IDs keep gradients local when the drawer and grid coexist.
 export default function ModuleArtwork({ icon, compact = false }: { icon: ArtworkName; compact?: boolean }) {
   const id = useId()
   const paint: Paint = name => `url(#${id}-${name})`
   return <svg className={compact ? "module-artwork ui-icon" : "module-artwork"} viewBox="0 0 128 112" aria-hidden="true" focusable="false">
-    <defs>
-      {Object.entries(colors).map(([name, [light, mid, deep]]) =>
-        <linearGradient id={`${id}-${name}`} key={name} x1="15%" y1="0%" x2="80%" y2="100%">
-          <stop stopColor={light} /><stop offset=".58" stopColor={mid} /><stop offset="1" stopColor={deep} />
-        </linearGradient>)}
-    </defs>
+    <defs><PaintDefinitions id={id} /></defs>
     {illustration(icon, paint)}
   </svg>
 }

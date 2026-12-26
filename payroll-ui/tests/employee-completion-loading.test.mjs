@@ -36,6 +36,7 @@ function mount(overrides = {}, initial = {}, mailbox = false) {
     if (name === 'dompurify') return { __esModule: true, default: { sanitize: value => value } }
     if (name === '@ant-design/icons') return new Proxy({}, { get: (_, key) => node(String(key)) })
     if (name === './AuthGate') return { useAuthSession: () => ({ user }) }
+    if (name === '../theme/WorkspaceTheme') return { WorkspaceIcon: node('Artwork') }
     if (name === './ToastProvider') return { useToast: () => () => {} }
     if (name === '../hooks/useRecruitmentPreferences') return { useSessionPreference: (_key, value) => hooks.useState(value) }
     if (name === '../services/employeeProfileCompletionService' || name === '../services/employeeCommunicationService') return services

@@ -9,6 +9,9 @@ import type { EmployeeFieldExchange } from '../utils/employeeFields'
 import { useToast } from './ToastProvider'
 import { EmployeeMasterPhoto } from './EmployeeProfilePhoto'
 import './EmployeeDetailsDrawer.css'
+import { WorkspaceIcon } from '../theme/WorkspaceTheme'
+import { useWindowsMode } from '../theme/workspaceMode'
+import './EmployeeProfileWindows.css'
 
 type Props = {
   employee: Employee
@@ -78,11 +81,17 @@ function Facts({ items }: { items: Fact[] }) {
   </dl>
 }
 
+const profileArtwork = {
+  Employment: 'jobBag', 'Organizational Assignment': 'org', 'Personal Data': 'user', Addresses: 'address',
+  'Basic Pay': 'payruns', 'Bank Details': 'bank', 'Additional Profile Fields': 'dropdown',
+  'Hiring Source': 'resume', Documents: 'paperclip', 'Employee History': 'history',
+} as const
+
 function ProfileCard({ title, icon, children, wide = false }: {
-  title: string; icon: ReactNode; children: ReactNode; wide?: boolean
+  title: keyof typeof profileArtwork; icon: ReactNode; children: ReactNode; wide?: boolean
 }) {
   return <Card size="small" className={wide ? 'employee-details-card employee-details-wide' : 'employee-details-card'}
-    title={<h3>{icon}{title}</h3>}>{children}</Card>
+    title={<h3><WorkspaceIcon icon={profileArtwork[title]}>{icon}</WorkspaceIcon>{title}</h3>}>{children}</Card>
 }
 
 export default function EmployeeDetailsDrawer({ employee, clients, locations, managers, employees, components, fieldExchange, onClose, onOpenMail, canEditPhoto, onPhotoUploaded }: Props) {
@@ -96,6 +105,7 @@ export default function EmployeeDetailsDrawer({ employee, clients, locations, ma
   const templateName = currentSalaryTemplateLabel(employee)
   const annual = formatAmount.format(employee.annualCtc)
   const notify = useToast()
+  const windows = useWindowsMode()
   const employeeDocs = useDetails<EntityAttachment[]>(`/api/attachments?entityType=EMPLOYEE&entityId=${id}`)
   const hiring = useDetails<HiringDetails>(`/api/employees/${id}/hiring-details?clientId=${clientId}`)
   const savedAmounts = Object.entries(employee.salaryComponents ?? {}).map(([key, value]) => {
@@ -110,8 +120,9 @@ export default function EmployeeDetailsDrawer({ employee, clients, locations, ma
     if (!response.ok || !response.data) notify(response.error || 'The file could not be opened.', 'error')
   }
 
-  return <Drawer open className="employee-details-drawer" title="All Details" width="min(1160px, 100vw)"
-    onClose={onClose} extra={onOpenMail && <Button size="small" icon={<MailOutlined aria-hidden />} onClick={onOpenMail}>Mailbox</Button>}
+  return <Drawer open className={`employee-details-drawer${windows ? ' employee-profile-windows' : ''}`}
+    title={windows ? <span className="salary-profile-title"><WorkspaceIcon icon="employeeId" />All Details</span> : 'All Details'} width="min(1160px, 100vw)"
+    onClose={onClose} extra={onOpenMail && <Button size="small" icon={<WorkspaceIcon icon="mail"><MailOutlined aria-hidden /></WorkspaceIcon>} onClick={onOpenMail}>Mailbox</Button>}
     footer={<Button onClick={onClose}>Close</Button>}>
     <section className="employee-details-summary" aria-label="Employee overview">
       <div className="employee-details-identity">

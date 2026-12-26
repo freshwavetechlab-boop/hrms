@@ -56,11 +56,11 @@
 }
 
 /* These workspaces scroll their records inside the shell. */
-.hrms-shell .hrms-main > .hrms-content:has(.salary-template-workspace, .client-billing-final, .employee-card-view) {
+.hrms-shell .hrms-main > .hrms-content:has(.salary-template-workspace, .client-billing-final, .employee-record-workspace) {
   display: flex;
   overflow: hidden;
 }
-.hrms-content > .hrms-page-body:has(.salary-template-workspace, .client-billing-final, .employee-card-view),
+.hrms-content > .hrms-page-body:has(.salary-template-workspace, .client-billing-final, .employee-record-workspace),
 .hrms-content > .hrms-page-body > form:has(.salary-template-workspace) {
   display: flex;
   flex: 1;
@@ -99,7 +99,7 @@
 
 /* Release the old bounded record-workspace height chain without changing its
    columns, filters, toolbars, selections or horizontal table scrolling. */
-.hrms-content .hrms-page-body:not(:has(.salary-template-workspace, .employee-card-view)) :is(
+.hrms-content .hrms-page-body:not(:has(.salary-template-workspace, .employee-record-workspace)) :is(
   .recruitment-viewport, .recruitment-workspace-surface,
   .recruitment-workspace-content, .talent-workspace,
   .interview-operations-workspace, .candidate-applications-workspace,
@@ -138,7 +138,7 @@
   overflow: visible;
 }
 
-.hrms-content .hrms-page-body:not(:has(.salary-template-workspace)) .recruitment-viewport :is(
+.hrms-content .hrms-page-body:not(:has(.salary-template-workspace, .employee-record-workspace)) .recruitment-viewport :is(
   .ant-tabs, .ant-tabs-content-holder, .ant-tabs-content,
   .ant-tabs-tabpane-active, .ant-spin-nested-loading, .ant-spin-container
 ) {
@@ -147,14 +147,14 @@
   max-height: none;
 }
 
-.hrms-content .hrms-page-body:not(:has(.salary-template-workspace, .clients-workspace, .client-billing-final, .monthly-attendance-inputs)) .ant-smart-table.table-fill-height {
+.hrms-content .hrms-page-body:not(:has(.salary-template-workspace, .clients-workspace, .client-billing-final, .monthly-attendance-inputs, .employee-record-workspace)) .ant-smart-table.table-fill-height {
   flex: 0 0 auto !important;
   height: auto;
   max-height: none;
   overflow: visible;
 }
 
-.hrms-content .hrms-page-body:not(:has(.salary-template-workspace, .clients-workspace, .client-billing-final, .monthly-attendance-inputs)) .ant-smart-table :is(
+.hrms-content .hrms-page-body:not(:has(.salary-template-workspace, .clients-workspace, .client-billing-final, .monthly-attendance-inputs, .employee-record-workspace)) .ant-smart-table :is(
   .ant-table-wrapper, .ant-spin-nested-loading, .ant-spin-container,
   .ant-table, .ant-table-container, .shared-record-cards
 ) {
@@ -163,7 +163,7 @@
   max-height: none;
 }
 
-.hrms-content .hrms-page-body:not(:has(.salary-template-workspace, .clients-workspace, .client-billing-final, .monthly-attendance-inputs)) .ant-smart-table .zoho-ant-table :is(.ant-table-body, .ant-table-content) {
+.hrms-content .hrms-page-body:not(:has(.salary-template-workspace, .clients-workspace, .client-billing-final, .monthly-attendance-inputs, .employee-record-workspace)) .ant-smart-table .zoho-ant-table :is(.ant-table-body, .ant-table-content) {
   flex: 0 0 auto;
   height: auto !important;
   min-height: 0 !important;

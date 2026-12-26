@@ -517,10 +517,34 @@ body.portal-shell-mounted {
   margin-inline-start: auto;
 }
 
-.hrms-topbar .agentic-mode-button.ant-btn {
-  height: 38px !important;
+.hrms-topbar :is(.agentic-mode-button, .dashboard-pilot-button).ant-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 7px;
+  padding: 0 11px;
+  line-height: 1.2;
+  font-weight: 650;
   white-space: nowrap;
 }
+.hrms-topbar :is(.agentic-mode-button, .dashboard-pilot-button) .ant-btn-icon {
+  display: inline-flex;
+  align-items: center;
+  margin: 0;
+  font-size: 17px;
+}
+.hrms-topbar .agentic-mode-button.ant-btn { height: 38px !important; }
+.hrms-topbar .dashboard-pilot-button.ant-btn {
+  height: 34px;
+  border: 1px solid #4596d9;
+  border-radius: 9px;
+  background: #f0f8ff;
+  color: #075d9d;
+  font-size: 13px;
+}
+.hrms-topbar .dashboard-pilot-button.ant-btn:hover { background: #deefff; border-color: #0876c9; }
+.hrms-topbar :is(.dashboard-pilot-button, .agentic-mode-button) .module-artwork { width: 24px; height: 24px; }
 
 .hrms-topbar-utilities .ant-badge {
   display: inline-flex;

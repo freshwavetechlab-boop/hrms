@@ -44,6 +44,7 @@ import AiIntegrationSettings from '../components/AiIntegrationSettings'
 import ScheduledJobsManager from '../components/ScheduledJobsManager'
 import TravelExpensePolicySettings from '../components/TravelExpensePolicySettings'
 import AttachmentSettings from '../components/AttachmentSettings'
+import SettingsClientScope, { inSettingsScope } from '../components/SettingsClientScope'
 import { useToast, type ToastType } from '../components/ToastProvider'
 import { useAuthSession } from '../components/AuthGate'
 import { billingComponentOptions, billingInvoiceFormulaLabel, billingInvoiceOptions, billingServiceChargeSummary } from '../utils/billingComponentOptions'
@@ -223,6 +224,7 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
   const [billingEnabled, setBillingEnabled] = useState(false), [billingRows, setBillingRows] = useState<ClientBillingConfiguration[]>([]), [billingRow, setBillingRow] = useState<ClientBillingConfiguration>(billing0), [billingDrawerOpen, setBillingDrawerOpen] = useState(false)
   const [showInactiveBillingLines, setShowInactiveBillingLines] = useState(false)
   const [billingDetailsId, setBillingDetailsId] = useState<number | null>(null)
+  const [billingFilterId, setBillingFilterId] = useState(0)
   const [billingComponents, setBillingComponents] = useState<BillingSalaryComponent[]>([])
   const [billingDelete, setBillingDelete] = useState<{ rule: ClientBillingCostRuleHeader; line?: ClientBillingCostRuleLine; saving?: boolean; error?: string } | null>(null)
   const deletingBillingTarget = useRef<ClientBillingCostRuleHeader | ClientBillingCostRuleLine | null>(null)
@@ -275,10 +277,10 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
   const [saving, setSaving] = useState(false)
   const [dropState, setDropState] = useState('')
   const masterClientFromLink = searchParams.get('master') === 'adjustment-reason' ? Number(searchParams.get('clientId')) || 0 : 0
-  const [reasonMasterClientId, setReasonMasterClientId] = useState(masterClientFromLink)
+  const [masterClientId, setMasterClientId] = useState(masterClientFromLink)
   useEffect(() => {
     if (tab !== 'Dropdown Masters' || !masterClientFromLink) return
-    setReasonMasterClientId(masterClientFromLink)
+    setMasterClientId(masterClientFromLink)
     setDrop({ ...drop0, type: 'Adjustment Reason', clientId: masterClientFromLink })
   }, [tab, masterClientFromLink])
   const [bulkPreview, setBulkPreview] = useState<BulkUploadPreviewState>(emptyBulkUploadPreview)
@@ -895,8 +897,13 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
     return true
   }
   const selectedDropType = drop.type === 'City' ? 'City' : drop.type
-  const visibleDrops = drops.filter(item => item.isActive && (selectedDropType === 'City' ? isCityType(item.type) && (!dropState || item.type === cityType(dropState)) : item.type === selectedDropType) && (selectedDropType !== 'Adjustment Reason' || !reasonMasterClientId || item.clientId === reasonMasterClientId))
-  const changeDropType = (type: string) => { const workWeek = workWeekPayload(defaultWorkWeekConfig); setDrop(type === 'Work Week' ? { ...drop0, type, ...workWeek } : { ...drop0, type, clientId: isClientScopedDropdown(type) ? clients[0]?.id || 0 : 0 }); setDropState('') }
+  const visibleDrops = drops.filter(item => item.isActive && inSettingsScope(masterClientId, item.clientId)
+    && (selectedDropType === 'City' ? isCityType(item.type) && (!dropState || item.type === cityType(dropState)) : item.type === selectedDropType))
+  const newDrop = (type: string) => ({ ...drop0, type, clientId: isClientScopedDropdown(type) ? masterClientId : 0 })
+  const changeDropType = (type: string) => {
+    setDrop(type === 'Work Week' ? { ...drop0, type, ...workWeekPayload(defaultWorkWeekConfig) } : newDrop(type))
+    setDropState('')
+  }
   const editDrop = (row: Drop) => { setDropDrawerOpen(true); if (isCityType(row.type)) { setDropState(cityState(row.type)); setDrop({ ...row, type: 'City' }); return } setDropState(''); setDrop(row.type === 'Work Week' ? { ...row, ...workWeekPayload(parseWorkWeekConfig(row)) } : row) }
   const seedWorkWeekPatterns = async () => {
     let inserted = 0, updated = 0
@@ -1218,6 +1225,8 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
   const renderClientBilling = () => {
     const billingClientId = Number(session?.user.clientId) || 0
     const activeClients = clients.filter(client => client.isActive && (!billingClientId || client.id === billingClientId))
+    const selectedClientId = billingClientId || billingFilterId
+    const visibleRules = billingAdvancedHeaders.filter(rule => !selectedClientId || rule.clientId === selectedClientId)
     const detailRule = billingAdvancedHeaders.find(rule => rule.id === billingDetailsId)
     const ruleLines = detailRule ? billingAdvancedLines.filter(line => line.headerId === detailRule.id) : []
     const hasInactiveLines = ruleLines.some(line => !line.isActive)
@@ -1239,13 +1248,14 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
     const addRule = () => {
       const today = new Date()
       setBillingRuleEditor({
-        id: 0, clientId: billingClientId || (activeClients.length === 1 ? activeClients[0].id : 0), clientName: '',
+        id: 0, clientId: selectedClientId || (activeClients.length === 1 ? activeClients[0].id : 0), clientName: '',
         workLocationId: null, workLocationName: '', ruleName: '',
         effectiveFrom: `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-01`, effectiveTo: null,
         gstRatePercent: 18, isActive: true,
       })
     }
     return <AntCard size="small" className="settings-panel settings-table-panel" aria-label="Billing rules">
+      {!billingClientId && <SettingsClientScope clients={activeClients} value={billingFilterId} onChange={setBillingFilterId} label="Billing calculation client" />}
       <div className="component-table-head"><div><b>Billing rules</b></div><Space className="settings-master-actions" size={8} wrap>
         <Popover trigger="click" placement="bottomRight" content={<Space direction="vertical">
           <AntCheckbox checked={billingEnabled} disabled={!!billingClientId} onChange={event => void toggleBillingModule(event.target.checked)}>Enable module</AntCheckbox>
@@ -1256,14 +1266,12 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
       </Space></div>
       {!billingEnabled && <p className="component-guide"><b>Module disabled</b><span>Enable the module to maintain advanced billing and payroll cost rules.</span></p>}
       {billingEnabled && !billingAdvancedEnabled && <p className="component-guide"><b>Advanced costing disabled</b><span>Enable advanced costing when billing should be calculated from processed payroll output such as net pay, employer PF, ESIC, insurance, service charge, and GST.</span></p>}
-      {billingEnabled && billingAdvancedEnabled && <DataTable rows={billingAdvancedHeaders} emptyText="No billing rules. Add a rule to configure a client." exportFileName="client-billing-advanced-headers" actions={row => <Space size={4} wrap>
+      {billingEnabled && billingAdvancedEnabled && <DataTable rows={visibleRules} emptyText="No billing rules. Add a rule to configure a client." exportFileName="client-billing-advanced-headers" actionsWidth={185} actions={row => <Space size={4} wrap>
+        <Button type="primary" size="small" onClick={() => { setShowInactiveBillingLines(false); setBillingDetailsId(row.id) }}>Calculation details</Button>
         <Button size="small" onClick={() => setBillingRuleEditor(row)}>Edit rule</Button>
         <Button size="small" danger onClick={() => setBillingDelete({ rule: row })}>Hard delete</Button>
       </Space>} columns={[
-        { key: 'ruleName', label: 'Rule', wrap: true, value: row => row.ruleName, render: row => <Space direction="vertical" size={0}>
-          <strong>{row.ruleName}</strong>
-          <Button type="link" size="small" onClick={() => { setShowInactiveBillingLines(false); setBillingDetailsId(row.id) }}>Calculation details</Button>
-        </Space> },
+        { key: 'ruleName', label: 'Rule', wrap: true, value: row => row.ruleName, render: row => <strong>{row.ruleName}</strong> },
         { key: 'clientName', label: 'Client' },
         { key: 'serviceCharge', label: 'Service charge', wrap: true, value: row => summaries.get(row.id) },
         { key: 'gstRatePercent', label: 'GST %', width: 86, value: row => `${row.gstRatePercent}%` },
@@ -1449,6 +1457,7 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
       }} onDirtyChange={setLocationRulesDirty} onBusyChange={setLocationRulesSaving} /></>}
     </Drawer>
     {tab === 'Dropdown Masters' && <>
+      <SettingsClientScope clients={clients} value={masterClientId} onChange={setMasterClientId} label="Dropdown master client" />
       <AntCard size="small" className="settings-panel settings-table-panel" aria-label="Dropdown value register">
         <div className="component-table-head">
           <div><b>Dropdown master</b><span>Maintain reusable departments, designations, states, cities, grades, and work-week patterns.</span></div>
@@ -1459,19 +1468,23 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
               <UploadOutlined />Bulk upload
             </label>
             {selectedDropType === 'Work Week' && <Button className="settings-toolbar-secondary" onClick={() => void seedWorkWeekPatterns()}>Load common patterns</Button>}
-            <Button type="primary" icon={<PlusOutlined />} onClick={() => { setDrop({ ...drop0, type: selectedDropType, clientId: selectedDropType === 'Adjustment Reason' ? reasonMasterClientId || clients[0]?.id || 0 : isClientScopedDropdown(selectedDropType) ? clients[0]?.id || 0 : 0 }); setDropState(''); setDropDrawerOpen(true) }}>Add value</Button>
+            <Button type="primary" icon={<PlusOutlined />} onClick={() => { setDrop(newDrop(selectedDropType)); setDropState(''); setDropDrawerOpen(true) }}>Add value</Button>
           </Space>
         </div>
         <Form component="div" layout="vertical" className="dropdown-master-filter">
           <Form.Item label="Master type"><Sel v={selectedDropType} set={changeDropType} a={dropTypes} /></Form.Item>
-          {selectedDropType === "Adjustment Reason" && <Form.Item label="Client"><Sel v={reasonMasterClientId || ""}
-            set={value => setReasonMasterClientId(Number(refId(value) || 0))} a={clients.map(clientChoice)} /></Form.Item>}
           {selectedDropType === 'City' && <Form.Item label="State"><Sel v={dropState} set={value => { setDropState(value); setDrop({ ...drop, type: 'City' }) }} a={stateOptions} /></Form.Item>}
           <span>{visibleDrops.length} active value{visibleDrops.length === 1 ? '' : 's'}</span>
         </Form>
         <DataTable rows={visibleDrops} actions={row => <Space size={6}><Button size="small" type="primary" onClick={() => editDrop(row)}>Edit</Button><Button size="small" danger onClick={() => void deleteDrop(row)}>Delete</Button></Space>} columns={[{ key: 'master', label: 'Master', value: row => isCityType(row.type) ? 'City' : row.type }, { key: 'clientId', label: 'Scope', clientIdentity: true, value: row => Number(row.clientId || 0) ? clientName(row.clientId) : 'Global' }, { key: 'state', label: 'State', value: row => cityState(row.type) || '-' }, { key: 'value', label: 'Value' }, ...(selectedDropType === 'Adjustment Reason' ? [{ key: 'reasonCode', label: 'Reason code', value: (item: Drop) => adjustmentReasonKey(item.value) }] : []), { key: 'isActive', label: 'Status', render: item => item.isActive ? 'Active' : 'Inactive' }]} />
       </AntCard>
-      <Drawer className="settings-master-drawer dropdown-master-drawer" title={<div className="settings-drawer-title"><span>{selectedDropType === 'Work Week' ? 'Work week pattern' : 'Dropdown master'}</span><h3>{drop.id ? 'Edit dropdown value' : 'Add dropdown value'}</h3><p>{selectedDropType === 'Work Week' ? 'Maintain weekly off rules used by attendance policy, review, payroll attendance, and reports.' : 'Maintain reusable values for departments, designations, states, cities, grades, travel types, and work weeks.'}</p></div>} open={dropDrawerOpen} width={760} onClose={() => { setDropDrawerOpen(false); setDrop({ ...drop0, type: drop.type, clientId: isClientScopedDropdown(drop.type) ? drop.clientId : 0 }); setDropState('') }} destroyOnClose><Form component="div" layout="vertical" className="settings-quick-form"><Form.Item label="Master type" required><Sel v={selectedDropType} set={changeDropType} a={dropTypes} /></Form.Item>{isClientScopedDropdown(selectedDropType) && <Form.Item label="Client" required>{selectedDropType === 'Adjustment Reason' && drop.id ? clientName(drop.clientId) : <Sel v={drop.clientId || ''} set={value => setDrop({ ...drop, clientId: Number(refId(value) || 0) })} a={clients.map(clientChoice)} />}</Form.Item>}{selectedDropType === 'City' && <Form.Item label="State" required><Sel v={dropState} set={value => { setDropState(value); setDrop({ ...drop, type: 'City' }) }} a={stateOptions} /></Form.Item>}{selectedDropType === 'Work Week' ? <WorkWeekMasterFields drop={drop} setDrop={setDrop} /> : <Form.Item label={selectedDropType === "Adjustment Reason" ? "Adjustment Reason" : selectedDropType === "City" ? "City" : "Value"} required><Input maxLength={selectedDropType === "Adjustment Reason" ? 80 : undefined} value={drop.value} onChange={event => setDrop({ ...drop, value: event.target.value })} placeholder={selectedDropType === 'City' ? 'e.g. Bengaluru / Pune' : selectedDropType === 'Employee Grade' ? 'e.g. G1 / Supervisor' : selectedDropType === 'Travel Type' ? 'e.g. Domestic official travel' : 'e.g. Finance / Manager'} /></Form.Item>}<Form.Item><AntCheckbox checked={drop.isActive} onChange={event => setDrop({ ...drop, isActive: event.target.checked })}>Active</AntCheckbox></Form.Item><Divider /><Row justify="end"><Space><Button onClick={() => { setDrop({ ...drop0, type: drop.type, clientId: isClientScopedDropdown(drop.type) ? drop.clientId : 0 }); setDropState('') }}>Reset</Button><Button type="primary" style={drop.id ? { background: '#f59e0b', borderColor: '#f59e0b' } : undefined} onClick={saveDrop}>{drop.id ? 'Update value' : 'Add value'}</Button></Space></Row></Form></Drawer>
+      <Drawer className="settings-master-drawer dropdown-master-drawer" title={<div className="settings-drawer-title"><span>{selectedDropType === 'Work Week' ? 'Work week pattern' : 'Dropdown master'}</span><h3>{drop.id ? 'Edit dropdown value' : 'Add dropdown value'}</h3><p>{selectedDropType === 'Work Week' ? 'Maintain weekly off rules used by attendance policy, review, payroll attendance, and reports.' : 'Maintain reusable values for departments, designations, states, cities, grades, travel types, and work weeks.'}</p></div>} open={dropDrawerOpen} width={760} onClose={() => { setDropDrawerOpen(false); setDrop({ ...drop0, type: drop.type, clientId: isClientScopedDropdown(drop.type) ? drop.clientId : 0 }); setDropState('') }} destroyOnClose><Form component="div" layout="vertical" className="settings-quick-form"><Form.Item label="Master type" required><Sel v={selectedDropType} set={changeDropType} a={dropTypes} /></Form.Item>
+        {isClientScopedDropdown(selectedDropType) && <Form.Item label="Client" required>
+          {(!drop.id && masterClientId) || (drop.id && selectedDropType === 'Adjustment Reason')
+            ? clientName(drop.clientId)
+            : <Sel v={drop.clientId || ''} set={value => setDrop({ ...drop, clientId: Number(refId(value) || 0) })} a={clients.map(clientChoice)} />}
+        </Form.Item>}
+        {selectedDropType === 'City' && <Form.Item label="State" required><Sel v={dropState} set={value => { setDropState(value); setDrop({ ...drop, type: 'City' }) }} a={stateOptions} /></Form.Item>}{selectedDropType === 'Work Week' ? <WorkWeekMasterFields drop={drop} setDrop={setDrop} /> : <Form.Item label={selectedDropType === "Adjustment Reason" ? "Adjustment Reason" : selectedDropType === "City" ? "City" : "Value"} required><Input maxLength={selectedDropType === "Adjustment Reason" ? 80 : undefined} value={drop.value} onChange={event => setDrop({ ...drop, value: event.target.value })} placeholder={selectedDropType === 'City' ? 'e.g. Bengaluru / Pune' : selectedDropType === 'Employee Grade' ? 'e.g. G1 / Supervisor' : selectedDropType === 'Travel Type' ? 'e.g. Domestic official travel' : 'e.g. Finance / Manager'} /></Form.Item>}<Form.Item><AntCheckbox checked={drop.isActive} onChange={event => setDrop({ ...drop, isActive: event.target.checked })}>Active</AntCheckbox></Form.Item><Divider /><Row justify="end"><Space><Button onClick={() => { setDrop({ ...drop0, type: drop.type, clientId: isClientScopedDropdown(drop.type) ? drop.clientId : 0 }); setDropState('') }}>Reset</Button><Button type="primary" style={drop.id ? { background: '#f59e0b', borderColor: '#f59e0b' } : undefined} onClick={saveDrop}>{drop.id ? 'Update value' : 'Add value'}</Button></Space></Row></Form></Drawer>
     </>}
     {tab === 'Tax Engine' && <TaxEngineManager clients={clients} onMessage={notifyFromChild} mode="company" />}
     {tab === 'Statutory Setup' && <><PageTabs items={statutoryTabs} value={statutoryTab} onChange={setStatutoryTab} label="Statutory setup sections" />

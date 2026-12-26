@@ -37,11 +37,11 @@ public sealed class InternalInterviewTransport(IConfiguration configuration, IHt
     internal Task<JsonElement> CreateSupportRoomAsync(string room, CancellationToken ct, InternalInterviewOptions? connection = null) =>
         RpcAsync("RoomService/CreateRoom", room, new { name = room, maxParticipants = 2, emptyTimeout = 90, departureTimeout = 10 }, false, ct, connection: connection);
 
-    internal object SupportGrant(string room, bool admin, InternalInterviewOptions options)
+    internal object SupportGrant(string room, bool admin, InternalInterviewOptions options, bool direct = false)
     {
         ValidateConfiguration(options);
         var token = CreateToken(options.LiveKitApiKey, options.LiveKitApiSecret, room, admin ? "support" : "employee",
-            time.GetUtcNow(), TimeSpan.FromMinutes(1), false, supportCall: true);
+            time.GetUtcNow(), TimeSpan.FromMinutes(1), false, supportCall: true, direct: direct);
         return new { url = options.LiveKitUrl, token };
     }
     public async Task<object> JoinAsync(InterviewAccess access, CancellationToken ct)
@@ -133,7 +133,7 @@ public sealed class InternalInterviewTransport(IConfiguration configuration, IHt
         Require(!string.IsNullOrWhiteSpace(options.LiveKitApiKey) && options.LiveKitApiSecret.Length >= 32, "LiveKit signing credentials are not configured.", 503);
     }
 
-    internal static string CreateToken(string key, string secret, string room, string identity, DateTimeOffset now, TimeSpan lifetime, bool service, bool recording = false, bool manageParticipants = false, bool supportCall = false)
+    internal static string CreateToken(string key, string secret, string room, string identity, DateTimeOffset now, TimeSpan lifetime, bool service, bool recording = false, bool manageParticipants = false, bool supportCall = false, bool direct = false)
     {
         Require(Guid.TryParseExact(room, "N", out _), "Invalid interview room.");
         Require(lifetime > TimeSpan.Zero && lifetime <= TimeSpan.FromMinutes(2), "Invalid room token lifetime.");
@@ -141,7 +141,9 @@ public sealed class InternalInterviewTransport(IConfiguration configuration, IHt
             ? new Dictionary<string, object> { ["room"] = room, [recording ? "roomRecord" : manageParticipants ? "roomAdmin" : "roomCreate"] = true }
             : new Dictionary<string, object> { ["room"] = room, ["roomJoin"] = true, ["canPublish"] = true,
                 ["canSubscribe"] = true, ["canPublishData"] = false, ["canUpdateOwnMetadata"] = false,
-                ["canPublishSources"] = supportCall ? new[] { "microphone", "screen_share" } : new[] { "camera", "microphone" } };
+                ["canPublishSources"] = supportCall
+                    ? direct ? new[] { "microphone", "screen_share", "camera" } : new[] { "microphone", "screen_share" }
+                    : new[] { "camera", "microphone" } };
         var payload = new { iss = key, sub = identity, nbf = now.AddSeconds(-5).ToUnixTimeSeconds(), exp = now.Add(lifetime).ToUnixTimeSeconds(), video };
         static string Encode(byte[] bytes) => Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
         var unsigned = Encode(Encoding.UTF8.GetBytes("{\"alg\":\"HS256\",\"typ\":\"JWT\"}")) + "." + Encode(JsonSerializer.SerializeToUtf8Bytes(payload));

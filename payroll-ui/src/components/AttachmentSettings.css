@@ -1,4 +1,38 @@
-.attachment-settings{display:grid;gap:12px}
+.attachment-settings{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
+.attachment-scope-tabs > .ant-tabs-nav {
+  width: fit-content;
+  max-width: 100%;
+  padding: 4px;
+  border: 1px solid #e1dbf8;
+  border-radius: 13px;
+  background: #f5f3ff;
+}
+.attachment-scope-tabs > .ant-tabs-nav::before,
+.attachment-scope-tabs > .ant-tabs-nav .ant-tabs-ink-bar { display: none; }
+.attachment-scope-tabs > .ant-tabs-nav .ant-tabs-tab {
+  margin: 0;
+  padding: 8px 14px;
+  border-radius: 9px;
+  color: #514967;
+  font-weight: 650;
+  transition: background .18s ease;
+}
+.attachment-scope-tabs > .ant-tabs-nav .ant-tabs-tab:hover { background: #e8e4fa; }
+.attachment-scope-tabs > .ant-tabs-nav .ant-tabs-tab.ant-tabs-tab-active { background: var(--attachment-active, #6245d9); }
+.attachment-scope-tabs > .ant-tabs-nav .ant-tabs-tab-active .ant-tabs-tab-btn { color: white !important; text-shadow: none; }
+.windows-workspace .attachment-scope-tabs > .ant-tabs-nav {
+  --attachment-active: #076fc3;
+  background: #e8f3ff;
+  border-color: #bedcff;
+}
+.windows-workspace .attachment-scope-tabs > .ant-tabs-nav .ant-tabs-tab:not(.ant-tabs-tab-active):hover { background: #d7ebff; }
+.attachment-tab-label { display: flex; align-items: center; gap: 7px; min-height: 22px; }
+.attachment-tab-label .anticon { margin: 0; }
+.attachment-tab-label .module-artwork { width: 22px; height: 22px; }
+@media (max-width: 540px) {
+  .attachment-scope-tabs > .ant-tabs-nav .ant-tabs-tab { padding: 7px; font-size: 12px; }
+  .attachment-tab-label { gap: 4px; white-space: normal; line-height: 1.25; }
+}
 .attachment-settings-head{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:14px;padding:4px 2px}
 .attachment-settings-head h3{margin:0;color:#172136;font-size:15px}
 .attachment-settings-head p{max-width:850px;margin:4px 0 0;color:#667085;font-size:12px;line-height:1.5}

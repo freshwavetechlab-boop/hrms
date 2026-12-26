@@ -8,8 +8,11 @@ internal delegate Task<SupportCallTicket?> ResolveCallTicket(AuthUser user, int?
 
 // Invitations and short-lived media grants stay in this API process, never in chat history.
 internal sealed class SupportCalls(ResolveCallTicket resolveTicket, InternalInterviewTransport media,
-    TimeProvider time, ILogger<SupportCalls> logger, EssMessagingRepository? history = null) : BackgroundService
+    TimeProvider time, ILogger<SupportCalls> logger, EssMessagingRepository? history = null,
+    Func<AuthUser, int, CancellationToken, Task<AdminContact?>>? resolveAdmin = null) : BackgroundService
 {
+    private Task<AdminContact?> PeerAsync(AuthUser user, int id, CancellationToken ct) =>
+        resolveAdmin?.Invoke(user, id, ct) ?? history?.AdminPeerAsync(user, id, ct) ?? Task.FromResult<AdminContact?>(null);
     private readonly Dictionary<Guid, Call> calls = new();
     private readonly object gate = new();
 
@@ -20,7 +23,10 @@ internal sealed class SupportCalls(ResolveCallTicket resolveTicket, InternalInte
         internal object MediaGrant(bool admin, InternalInterviewTransport transport) =>
             Connection.SupportRelay is { } relay
                 ? new { transport = DevSetuRelay.Name, url = relay.WebSocketUrl }
-                : transport.SupportGrant(Room, admin, Connection);
+                : transport.SupportGrant(Room, admin, Connection, Direct);
+        internal string? CallerName { get; init; }
+        internal bool Direct => CallerName is not null;
+        internal bool Includes(int userId) => Agent == userId || ticket.Owner == userId;
         internal Guid Id { get; } = Guid.NewGuid();
         private DateTimeOffset Started { get; } = now;
         internal string Room => Id.ToString("N");
@@ -37,7 +43,8 @@ internal sealed class SupportCalls(ResolveCallTicket resolveTicket, InternalInte
         internal bool Expired(DateTimeOffset at) => State == "ringing"
             ? at - Started > TimeSpan.FromSeconds(45)
             : at - AgentSeen > TimeSpan.FromSeconds(65) || at - OwnerSeen > TimeSpan.FromSeconds(65);
-        internal object View(object? grant = null) => new { id = Id, ticketNumber = ticket.Number, state = State,
+        internal object View(object? grant = null, bool answering = false) => new { id = Id,
+            ticketNumber = Direct && answering ? CallerName : ticket.Number, direct = Direct, incoming = answering, state = State,
             transport = Connection.SupportRelay is null ? "LiveKit" : DevSetuRelay.Name, grant };
     }
 
@@ -64,19 +71,44 @@ internal sealed class SupportCalls(ResolveCallTicket resolveTicket, InternalInte
         return await RingAsync(user, ticket, connection, ct);
     }
 
-    private async Task<IResult> RingAsync(AuthUser user, SupportCallTicket ticket, InternalInterviewOptions connection, CancellationToken ct)
+    internal async Task<IResult> StartAdminAsync(AuthUser user, int id, CancellationToken ct, string origin)
+    {
+        if (!EssMessagingRepository.CanCallAdmin(user)) return Results.StatusCode(403);
+        if (id <= 0 || id == user.Id || await PeerAsync(user, id, ct) is not { } peer)
+            return Results.NotFound(new { error = "This admin is not available to call." });
+        var connection = await media.SupportOptionsAsync(ct);
+        if (connection.SupportRelay is not null) DevSetuRelay.BrowserOrigin(origin);
+        return await RingAsync(user, new SupportCallTicket(0, peer.Name, peer.Id), connection, ct, direct: true);
+    }
+
+    internal async Task<IResult> IncomingAdminAsync(AuthUser user, CancellationToken ct)
+    {
+        if (!EssMessagingRepository.CanCallAdmin(user)) return Results.StatusCode(403);
+        Call? call;
+        lock (gate) call = calls.Values.FirstOrDefault(c => c.Direct && c.Ticket.Owner == user.Id
+            && c.State == "ringing" && !c.Expired(time.GetUtcNow()));
+        if (call is not null && await PeerAsync(user, call.Agent, ct) is not null)
+        {
+            lock (gate) if (calls.ContainsKey(call.Id) && call.State == "ringing") return Results.Ok(call.View(answering: true));
+        }
+        return Results.Ok(new { state = "idle" });
+    }
+
+    private async Task<IResult> RingAsync(AuthUser user, SupportCallTicket ticket, InternalInterviewOptions connection, CancellationToken ct, bool direct = false)
     {
         var now = time.GetUtcNow();
-        var call = new Call(ticket, user.Id, now, connection);
+        var call = new Call(ticket, user.Id, now, connection) {
+            CallerName = direct ? (string.IsNullOrWhiteSpace(user.DisplayName) ? $"User #{user.Id}" : user.DisplayName) : null
+        };
         lock (gate)
         {
-            if (calls.Values.Any(c => !c.Expired(now) && (c.Ticket.Owner == ticket.Owner || c.Agent == user.Id)))
+            if (calls.Values.Any(c => !c.Expired(now) && (c.Includes(ticket.Owner) || c.Includes(user.Id))))
                 return Results.Conflict(new { error = "A support call is already in progress." });
             calls.Add(call.Id, call);
         }
         try
         {
-            if (history is not null)
+            if (!direct && history is not null)
             {
                 call.LogId = await history.StartCallLogAsync(ticket, user, now, ct);
                 if (call.LogId == 0) logger.LogWarning("FrevDesk call history requires --migrate-ess-messaging");
@@ -97,7 +129,7 @@ internal sealed class SupportCalls(ResolveCallTicket resolveTicket, InternalInte
     internal async Task<IResult> IncomingAsync(AuthUser user, int? client, CancellationToken ct)
     {
         Call? call;
-        lock (gate) call = calls.Values.FirstOrDefault(c => c.Ticket.Owner == user.Id && c.State == "ringing" && !c.Expired(time.GetUtcNow()));
+        lock (gate) call = calls.Values.FirstOrDefault(c => !c.Direct && c.Ticket.Owner == user.Id && c.State == "ringing" && !c.Expired(time.GetUtcNow()));
         if (call is not null && await resolveTicket(user, client, false, call.Ticket.Id, ct) == call.Ticket)
         {
             lock (gate) if (calls.ContainsKey(call.Id) && call.State == "ringing") return Results.Ok(call.View());
@@ -108,7 +140,7 @@ internal sealed class SupportCalls(ResolveCallTicket resolveTicket, InternalInte
     }
 
     internal async Task<IResult> ActAsync(AuthUser user, int? client, bool admin, Guid id, string action, CancellationToken ct,
-        string origin = "")
+        string origin = "", bool direct = false)
     {
         if (!admin && action is not ("accept" or "decline" or "heartbeat" or "joined" or "end" or "ticket"))
             return Results.StatusCode(StatusCodes.Status403Forbidden);
@@ -117,10 +149,22 @@ internal sealed class SupportCalls(ResolveCallTicket resolveTicket, InternalInte
         Call? call;
         lock (gate)
         {
-            if (!calls.TryGetValue(id, out call) || user.Id != (admin ? call.Agent : call.Ticket.Owner))
+            if (!calls.TryGetValue(id, out call) || call.Direct != direct) return Missing();
+            if (direct)
+            {
+                if (!EssMessagingRepository.CanCallAdmin(user)) return Results.StatusCode(403);
+                // Media roles follow the invitation, never a role requested by the browser.
+                admin = user.Id == call.Agent;
+            }
+            if (user.Id != (admin ? call.Agent : call.Ticket.Owner) || (!admin && action == "status"))
                 return Missing();
         }
-        if (await resolveTicket(user, client, admin, call.Ticket.Id, ct) != call.Ticket) return Results.NotFound();
+        if (direct)
+        {
+            if (action is not ("end" or "decline") && await PeerAsync(user, admin ? call.Ticket.Owner : call.Agent, ct) is null)
+                return Results.NotFound();
+        }
+        else if (await resolveTicket(user, client, admin, call.Ticket.Id, ct) != call.Ticket) return Results.NotFound();
         // Each browser requests its own single-use ticket after opening the mic, including on reconnect.
         if (action == "ticket")
         {
@@ -186,7 +230,7 @@ internal sealed class SupportCalls(ResolveCallTicket resolveTicket, InternalInte
                     if (calls.ContainsKey(id))
                     {
                         call.State = "connected";
-                        return Results.Ok(call.View(call.MediaGrant(false, media)));
+                        return Results.Ok(call.View(call.MediaGrant(false, media), answering: true));
                     }
                 }
             }

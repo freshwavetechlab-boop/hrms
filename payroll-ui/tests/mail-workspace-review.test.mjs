@@ -38,6 +38,7 @@ function mount(overrides = {}, propOverrides = {}) {
   const antd = Object.fromEntries(['Alert', 'Button', 'Checkbox', 'Dropdown', 'Empty', 'Pagination', 'Popover', 'Select', 'Space', 'Spin', 'Tag', 'Tooltip'].map(key => [key, key]))
   antd.Input = { Search: 'Search' }
   const { default: Workspace } = compile('../src/components/MailWorkspace.tsx', { react: hooks, antd,
+    '../theme/workspaceMode': { useWindowsMode: () => false }, '../theme/WorkspaceTheme': { WorkspaceIcon: 'Artwork' },
     '@ant-design/icons': new Proxy({}, { get: (_target, key) => String(key) }),
     './AuthGate': { useAuthSession: () => ({ user }) }, '../hooks/useRecruitmentPreferences': { useSessionPreference: (key, fallback) => { preferences.push(key); return hooks.useState(fallback) } },
     '../utils/mailWorkspace': compile('../src/utils/mailWorkspace.ts'), './CommunicationEmailConversation': { __esModule: true, default: 'SharedThread' }, './CommunicationComposeSurface': { CommunicationAttachmentArea: 'SharedAttachments' }, './MailDraftComposer': { __esModule: true, default: 'SharedComposer' },

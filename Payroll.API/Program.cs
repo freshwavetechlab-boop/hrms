@@ -5278,6 +5278,19 @@ app.MapPost("/api/employees/{id:int}/salary-profiles", async (EmployeeRepository
 })
 .WithName("SaveSalaryProfile");
 
+app.MapPost("/api/employees/{id:int}/salary-profiles/tds", async (EmployeeRepository repository, int id, SalaryProfileTdsChange request, HttpContext context) =>
+{
+    if (!HasPermission(context, "employees.manage") || !CanAccessClient(context, request.ClientId)
+        || await repository.GetClientIdAsync(id) != request.ClientId) return Results.StatusCode(403);
+    try
+    {
+        await repository.SaveSalaryProfileTdsAsync(id, request, CurrentUser(context).Email);
+        return Results.Ok(new { id });
+    }
+    catch (InvalidOperationException error) { return Results.BadRequest(new { error = error.Message }); }
+})
+.WithName("SaveSalaryProfileTds");
+
 app.MapGet("/api/employees/{id:int}/infotypes", async (EmployeeRepository repository, int id, bool activeOnly, HttpContext context) =>
 {
     var clientId = await repository.GetClientIdAsync(id);

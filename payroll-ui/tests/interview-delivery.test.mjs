@@ -11,6 +11,13 @@ vm.runInContext(ts.transpileModule(read('../src/services/interviewDelivery.ts'),
 }).outputText, context)
 const { frevoInterviewDestination, isFrevoInterview, externalInterviewDestination } = context.exports
 
+test('LiveKit room scheduling respects management permission and server availability', () => {
+  const enabled = { enabled: true, canManage: true }
+  assert.equal(context.exports.canScheduleRoom(enabled), true)
+  for (const key of ['enabled', 'canManage', 'acceptingNewSessions'])
+    assert.equal(context.exports.canScheduleRoom({ ...enabled, [key]: false }), false)
+})
+
 test('existing internal schedules keep their persisted marker without a schema migration', () => {
   assert.equal(frevoInterviewDestination, 'Internal HRMS interview')
   assert.equal(isFrevoInterview('Virtual', frevoInterviewDestination), true)
@@ -28,7 +35,7 @@ test('external links/contact details are preserved exactly when Frevo delivery i
 test('schedule exposes an explicit switch; external mode retains the original invite path', () => {
   const editor = read('../src/components/RecruitmentInterviewEditor.tsx')
   assert.match(editor, /<Switch aria-label="Interview with Frevo One"/)
-  assert.match(editor, /disabled=\{!canSchedule \|\| \(!internalAvailable && !internalDelivery\)\}/)
+  assert.match(editor, /disabled=\{!canSchedule \|\| \(candidateMode === 'new' && !newCandidate.positionId\) \|\| \(!internalAvailable && !internalDelivery\)\}/)
   assert.match(editor, /internalDelivery \? internalAvailable : !sendInvite/)
   assert.match(editor, /locationOrLink: internalDelivery \? frevoInterviewDestination : draft\.locationOrLink/)
   assert.match(editor, /if \(!internalDelivery && sendInvite/)

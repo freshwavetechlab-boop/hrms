@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Alert, Button, Drawer, Space, Spin, Tabs, Tag } from 'antd'
 import { EnvironmentOutlined, HomeOutlined, MailFilled, MailOutlined, MessageOutlined, PhoneOutlined, WhatsAppOutlined } from '@ant-design/icons'
 import type { Employee } from '../types/payroll'
+import { WorkspaceIcon } from '../theme/WorkspaceTheme'
+import { useWindowsMode } from '../theme/workspaceMode'
 import { createMailWorkspaceAdapter, createReportingManagerMailboxAdapter } from '../services/mailWorkspaceService'
 import { getJsonResult } from '../services/apiClient'
 import { getEmployeeEssLinkDelivery, type EssLinkDelivery } from '../services/employeeProfileCompletionService'
@@ -27,10 +29,10 @@ function MailContactHeader({ contact, context, photo, reportingManager }: {
   contact: MailContact; context: string; photo?: ReactNode; reportingManager: boolean
 }) {
   const details = [
-    { label: 'Email', value: contact.email, icon: <MailOutlined /> },
-    { label: 'Mobile', value: contact.mobile, icon: <PhoneOutlined /> },
-    { label: 'Work location', value: contact.workLocation, icon: <EnvironmentOutlined /> },
-    { label: 'Address', value: contact.address, icon: <HomeOutlined /> },
+    { label: 'Email', value: contact.email, icon: <WorkspaceIcon icon="emailAt"><MailOutlined /></WorkspaceIcon> },
+    { label: 'Mobile', value: contact.mobile, icon: <WorkspaceIcon icon="mobile"><PhoneOutlined /></WorkspaceIcon> },
+    { label: 'Work location', value: contact.workLocation, icon: <WorkspaceIcon icon="location"><EnvironmentOutlined /></WorkspaceIcon> },
+    { label: 'Address', value: contact.address, icon: <WorkspaceIcon icon="address"><HomeOutlined /></WorkspaceIcon> },
   ]
   return <div className={`employee-mail-contact${reportingManager ? ' employee-mail-contact--manager' : ''}`}>
     <div className="employee-mail-contact-copy">
@@ -51,6 +53,7 @@ export default function EmployeeMailConversation({ employee, workLocation, repor
   onPhotoUploaded: () => void; canSend: boolean; eligible: boolean; reason: string; onClose: () => void
 }) {
   const session = useAuthSession()
+  const windows = useWindowsMode()
   const { id, clientId } = employee
   const [channel, setChannel] = useState('email')
   const [manager, setManager] = useState<ReportingManagerContact | null>(null)
@@ -130,7 +133,7 @@ export default function EmployeeMailConversation({ employee, workLocation, repor
   const reminderUnavailable = !eligible ? reason || 'The employee is not eligible for a reminder.'
     : statusError || (!status ? 'Checking ESS link status…' : status === 'Queued' ? 'The ESS link is already queued.' : '')
   return <Drawer open title={<MailContactHeader contact={contact} context={reportingManager ? 'Reporting manager mailbox' : `${employee.employeeCode} · Employee mailbox`}
-    reportingManager={reportingManager} photo={photo} />} className="mail-workspace-drawer employee-mail-workspace-drawer" width="min(1480px, 98vw)"
+    reportingManager={reportingManager} photo={photo} />} className={`mail-workspace-drawer employee-mail-workspace-drawer${windows ? ' employee-mail-windows' : ''}`} width="min(1480px, 98vw)"
     onClose={() => { if (!busy) onClose() }} closable={!busy} maskClosable={!busy} keyboard={!busy}
     footer={<div className="employee-mail-footer">{statusError && <Alert type="error" showIcon message={statusError}
       action={<Button size="small" onClick={() => retryStatus(value => value + 1)}>Retry status</Button>} />}
@@ -143,7 +146,7 @@ export default function EmployeeMailConversation({ employee, workLocation, repor
       reminderUnavailable={reminderUnavailable} busy={busy} onBusyChange={setTemplateBusy} onQueued={onEmailQueued} />}
     <Tabs className="employee-mail-channels" activeKey={channel} onChange={setChannel} animated={false} aria-label="Communication channels" items={[
       {
-        key: 'email', label: <span className="employee-mail-channel-label"><MailFilled aria-hidden /> Email</span>,
+        key: 'email', label: <span className="employee-mail-channel-label"><WorkspaceIcon icon="mail"><MailFilled aria-hidden /></WorkspaceIcon> Email</span>,
         children: adapter ? <MailWorkspace adapter={adapter} scopeKey={`employee-mail:${session?.user.id}:${clientId}:${managerKey ?? id}`} title="Mailbox"
           contactMailbox refreshKey={mailRevision} onBusyChange={setMailBusy} /> : <div className="employee-mail-contact-state">
           {managerError ? <Alert type="error" showIcon message={managerError} action={<Button size="small" onClick={() => retryManager(value => value + 1)}>Retry</Button>} />
@@ -151,16 +154,16 @@ export default function EmployeeMailConversation({ employee, workLocation, repor
         </div>,
       },
       ...(!reportingManager && canUseGlobalMailbox(session?.user) ? [{
-        key: 'call', disabled: busy, label: <span className="employee-mail-channel-label"><PhoneOutlined aria-hidden /> FrevDesk Support Call</span>,
+        key: 'call', disabled: busy, label: <span className="employee-mail-channel-label"><WorkspaceIcon icon="support"><PhoneOutlined aria-hidden /></WorkspaceIcon> FrevDesk Support Call</span>,
         children: <div className="employee-support-call">
-          <PhoneOutlined aria-hidden />
+          <WorkspaceIcon icon="handset"><PhoneOutlined aria-hidden /></WorkspaceIcon>
           <strong>{name}</strong>
           <span>Ring this employee in the ESS portal. You can share your screen after they answer.</span>
           <SupportCallButton employeeId={id} clientId={clientId} employee={name} onMinimize={onClose} />
         </div>,
       }] : []),
-      { key: 'whatsapp', disabled: true, label: <span className="employee-mail-channel-label"><WhatsAppOutlined aria-hidden /> WhatsApp</span> },
-      { key: 'sms', disabled: true, label: <span className="employee-mail-channel-label"><MessageOutlined aria-hidden /> SMS</span> },
+      { key: 'whatsapp', disabled: true, label: <span className="employee-mail-channel-label"><WorkspaceIcon icon="chatPhone"><WhatsAppOutlined aria-hidden /></WorkspaceIcon> WhatsApp</span> },
+      { key: 'sms', disabled: true, label: <span className="employee-mail-channel-label"><WorkspaceIcon icon="smsChat"><MessageOutlined aria-hidden /></WorkspaceIcon> SMS</span> },
     ]} />
   </Drawer>
 }

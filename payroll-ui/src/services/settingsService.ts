@@ -334,6 +334,9 @@ export const saveEmployeeDeduction = (id: number, clientId: number, key: string,
   postJson('/api/employees?infotypeCode=0008&deductionOnly=true', {
     id, clientId, ...(key === 'PF' ? { pfApplicabilityChange: { applicable: included } } : { statutoryDeductionChanges: { [key]: included } }),
   }, { id: 0 }, { toast: false, loader: false })
+export const saveSalaryProfileTds = (employeeId: number, change: {
+  clientId: number; profileId: number; templateId: string; componentId: string; expectedAmount: number | null; amount: number
+}) => postJson(`/api/employees/${employeeId}/salary-profiles/tds`, change, { id: 0 }, { toast: false, loader: false })
 export const saveSalaryProfile = (employeeId: number, body: {
   clientId: number; id?: number; effectiveFrom: string; effectiveTo: string | null
   salaryStructureId: string; annualCtc: number; inputs: Record<string, number>; changeReason: string

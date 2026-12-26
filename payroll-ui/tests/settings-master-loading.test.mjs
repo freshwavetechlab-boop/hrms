@@ -39,6 +39,7 @@ function fixture() {
   const access = evaluate('utils/clientAccess.ts')
   const scope = evaluate('services/clientRequestScope.ts', { '../utils/clientAccess': access })
   const api = evaluate('services/apiClient.ts', {
+    './browserSession': { ensureBrowserSession: async () => 'synthetic-tab' },
     '../components/ToastProvider': { toast: { error() {}, success() {} } },
     './apiBaseUrl': { resolveRuntimeApiBase: () => '' },
     './recruitmentDeleteFeedback': { recruitmentDeleteActions: () => [] },
@@ -46,7 +47,7 @@ function fixture() {
     '../utils/httpErrorMessage': evaluate('utils/httpErrorMessage.ts'),
     '../utils/apiTransportFeedback': evaluate('utils/apiTransportFeedback.ts'),
   })
-  const settings = evaluate('services/settingsService.ts', { './apiClient': api })
+  const settings = evaluate('services/settingsService.ts', { './apiClient': api, '../utils/apiTransportFeedback': evaluate('utils/apiTransportFeedback.ts') })
   const payroll = evaluate('services/payrollService.ts', { './apiClient': api, './clientRequestScope': scope, '../utils/payrollAdjustmentIdentity': {} })
   const h = { requests: [], state: { scope: '', error: '', locations: [], clients: [] }, version: { current: 0 }, scope, settings, payroll }
   globalThis.fetch = async (path, options) => {
@@ -69,7 +70,7 @@ function fixture() {
       setLoadError: value => { h.state.error = value }, setLoadedScope: value => { h.state.scope = value },
       setLocations: value => { h.state.locations = value }, setClients: value => { h.state.clients = value },
       getAttendanceGroups: async () => [], setOrg() {}, setSetup() {}, setDrops() {}, setEmployees() {}, setEmployeeReferencesLoaded() {},
-      setAttendanceGroups() {}, setBillingEnabled() {}, setBillingAdvancedEnabled() {}, setBillingRows() {}, setBillingAdvancedHeaders() {}, setBillingAdvancedLines() {}, setStructure() {}, setPayslip() {},
+      setAttendanceGroups() {}, setBillingEnabled() {}, setBillingAdvancedEnabled() {}, setBillingRows() {}, setBillingAdvancedHeaders() {}, setBillingAdvancedLines() {}, setBillingComponents() {}, setStructure() {}, setPayslip() {},
       ...overrides,
     }
     return new Function(...Object.keys(context), `${loadCode}\nreturn load;`)(...Object.values(context))()
@@ -89,6 +90,7 @@ test('initial pending settings show loading and genuinely empty successful maste
     pending.resolve(Response.json([])); await reading
     assert.equal(h.state.scope, 'General:51'); assert.equal(h.state.error, '')
     assert.deepEqual(h.state.locations, []); assert.equal(h.gate(), null)
+    h.payroll.clearClientDirectoryCache()
     h.respond = path => path.startsWith('/api/clients') || path === '/api/work-locations' ? Response.json([]) : undefined
     await h.load()
     assert.equal(h.state.scope, 'General:51'); assert.equal(h.state.error, '')
@@ -103,6 +105,7 @@ for (const master of ['clients', 'work-locations']) {
       try {
         await h.load()
         const previousLocations = h.state.locations, previousClients = h.state.clients
+        if (master === 'clients') h.payroll.clearClientDirectoryCache()
         h.respond = path => {
           if (!(master === 'clients' ? path.startsWith('/api/clients') : path === '/api/work-locations')) return undefined
           if (failure === 'network') throw new TypeError('Failed to fetch')
@@ -153,6 +156,9 @@ for (const lateFailure of [false, true]) test(`a late old-client ${lateFailure ?
     : path === '/api/work-locations' ? ++calls === 1 ? old.promise : Response.json([{ ...locations[0], id: 138, clientId: Number(options.headers.get('X-Client-Id')), name: 'Current location' }]) : undefined
   try {
     const first = h.load({ clientScopedAdmin: true, session: { user: { ...user, clientId: 51 } } })
+    // Session ownership resolves asynchronously. Switch only once the old read is in flight.
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(calls, 1)
     assert.equal(h.scope.setActiveClientRequestScope(52), true)
     await h.load({ dataScope: 'General:52', clientScopedAdmin: true, session: { user: { ...user, clientId: 52 } } })
     const current = h.state.locations

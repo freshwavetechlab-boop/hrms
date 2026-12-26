@@ -40,6 +40,19 @@ test('Basic Pay and profile switch inherit component then line, and can resume f
   assert.equal(change.enabled, null)
 })
 
+test('Employee Edit opens with null or omitted API changes and accepts the first Basic Pay change', () => {
+  const json = JSON.stringify({ earningProRata: { 12: { '2026-11': false }, 18: { '2026-10': true } } })
+  const change = { componentId: '12', fromMonth: '2026-12', enabled: null }
+  for (const changes of [null, undefined, []]) {
+    assert.deepEqual(employeeProration('{}', '2026-11', changes), {})
+    assert.deepEqual(employeeProration(json, '2026-11', changes), { 12: false, 18: true })
+    const pending = withProRataChange(changes, change)
+    assert.deepEqual(pending, [change])
+    assert.deepEqual(employeeProration(json, '2026-11', pending), { 12: false, 18: true })
+    assert.deepEqual(employeeProration(json, '2026-12', pending), { 18: true })
+  }
+})
+
 test('Pending changes have the same effective month boundaries as stored choices', () => {
   const json = JSON.stringify({ earningProRata: { 12: { '2026-11': false, '2027-02': true } } })
   const change = { componentId: '12', fromMonth: '2026-12', enabled: null }

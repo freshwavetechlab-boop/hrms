@@ -114,6 +114,42 @@ test('drawer updates only the selected deduction without reposting a salary prof
   ])
 })
 
+test('only editable monthly tax deductions on the active salary card allow direct TDS edits', () => {
+  const { profileBreakdown } = evaluate('components/SalaryProfileDrawer.tsx', {
+    '../shared/json': evaluate('shared/json.ts'),
+    '../utils/employeeCtc': evaluate('utils/employeeCtc.ts'),
+    '../utils/employeeSalaryImport': evaluate('utils/employeeSalaryImport.ts', {
+      './salaryTemplateInput': evaluate('utils/salaryTemplateInput.ts'),
+    }),
+  })
+  const tax = { code: 'WITHHOLDING', name: 'Income Tax', category: 'Deduction', statutoryType: 'TDS', active: true, calculationType: 'Fixed Amount' }
+  const components = [
+    { ...tax, id: 42 }, { ...tax, id: 43, code: 'PT', statutoryType: 'Professional Tax' },
+    { ...tax, id: 44, calculationType: 'Formula', formula: 'BASIC * 0.1' },
+    { ...tax, id: 45, category: 'Earning' }, { ...tax, id: 46, calculationType: 'Daily Rate' },
+  ]
+  const templates = [{ id: 13, active: true, lines: components.map(c => ({ componentId: String(c.id) })) }]
+  const breakdown = (status, actionType) => profileBreakdown({ employee: {}, row: { ...record, status, actionType }, templates, components })
+  for (const action of ['Salary Profile', 'Recurring Salary Input']) {
+    const profile = breakdown('Active', action)
+    assert.deepEqual([...profile.editableTds], ['42'])
+    assert.equal(profile.inputs['42'], 991.1255)
+    assert.equal(breakdown('Historical', action).editableTds.size, 0)
+    assert.equal(breakdown('Scheduled', action).editableTds.size, 0)
+  }
+  assert.equal(breakdown('Active', 'Closed Excel Salary').editableTds.size, 0)
+})
+
+test('TDS quick edit only posts the selected component and profile with the expected input', async () => {
+  const calls = []
+  const { saveSalaryProfileTds } = evaluate('services/settingsService.ts', {
+    './apiClient': { postJson: (url, body) => calls.push({ url, body }) },
+  })
+  const change = { clientId: 11, profileId: -9, templateId: '13', componentId: '42', expectedAmount: 991.1255, amount: 0 }
+  await saveSalaryProfileTds(5, change)
+  assert.deepEqual(calls, [{ url: '/api/employees/5/salary-profiles/tds', body: change }])
+})
+
 test('PF capping inherits the template switch and returning to it clears only the employee override', () => {
   const { EmployeePfCapping } = evaluate('components/EmployeePfApplicability.tsx', {
     'react/jsx-runtime': jsxRuntime, '../shared/json': evaluate('shared/json.ts'),

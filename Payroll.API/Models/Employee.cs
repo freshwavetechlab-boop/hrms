@@ -5,6 +5,8 @@ public sealed record EmployeePfApplicabilityChange(bool? Applicable);
 // Missing change preserves the saved choice. A null value restores template inheritance.
 public sealed record EmployeeProRataChange(string ComponentId, string FromMonth, bool? Enabled);
 public sealed record EmployeePfCappingChange(bool? Enabled);
+public sealed record SalaryProfileTdsChange(int ClientId, long ProfileId, string TemplateId, string ComponentId,
+    decimal? ExpectedAmount, decimal? Amount);
 public sealed record SalaryProfileRequest(int ClientId, long? Id, DateTime EffectiveFrom, DateTime? EffectiveTo,
     string SalaryStructureId, decimal AnnualCtc, Dictionary<string, decimal> Inputs, string? ChangeReason);
 

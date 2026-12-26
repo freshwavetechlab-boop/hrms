@@ -107,7 +107,8 @@ export default function FrevoPilot() {
   const compiledVerifiedMetric = result?.planSource === 'verified-contract'
   const fields = result?.rows.length ? Object.keys(result.rows[0]) : []
   return <>
-    <Button className="topbar-icon-btn" icon={<WorkspaceIcon icon="pilot"><RobotOutlined /></WorkspaceIcon>} aria-label="Open FrevoPilot" title="FrevoPilot · super admin analytics" onClick={() => setOpen(true)} />
+    <Button className="dashboard-pilot-button" icon={<WorkspaceIcon icon="pilot"><RobotOutlined /></WorkspaceIcon>}
+      aria-label="Open FrevoPilot" title="FrevoPilot · super admin analytics" onClick={() => setOpen(true)}>FrevoPilot</Button>
     <Drawer title={<Space><RobotOutlined /><span>FrevoPilot</span><Tag color="purple">Super admin</Tag><Tag color="green">Read-only</Tag></Space>} open={open} onClose={() => setOpen(false)} width="min(1400px, 100vw)" className="pilot-drawer">
       <div className="pilot-workspace" data-testid="frevopilot-workspace">
         <div className="pilot-intro"><h2>Ask your HRMS.</h2><p>Live database totals, traceable answers and dashboards. Business records are never changed.</p></div>

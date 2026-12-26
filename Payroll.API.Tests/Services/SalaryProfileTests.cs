@@ -8,6 +8,51 @@ namespace Payroll.API.Tests.Services;
 
 public sealed class SalaryProfileTests
 {
+    private static readonly EmployeeRepository.BulkSalaryRule TdsRule =
+        new("123", 42, "", "112", "CUSTOM_TAX", "Withholding", "Fixed Amount", "0");
+
+    [Theory]
+    [InlineData(-70)]
+    [InlineData(70)]
+    public void TdsEditPreservesOtherBasicPayInputsAndAcceptsExplicitZero(long id)
+    {
+        var employee = new Employee { ClientId = 42, SalaryStructureId = "123", AnnualCtc = 1200000,
+            SalaryComponents = new() { ["111"] = 208, ["INITIAL_CTC"] = 84000, ["CUSTOM_TAX"] = 9816.125m } };
+        var edit = new SalaryProfileTdsChange(42, id, "123", "112", 9816.125m, 0m);
+        EmployeeRepository.SetProfileTds(employee, edit, id, TdsRule, true);
+        Assert.Equal(0m, employee.SalaryComponents["112"]);
+        Assert.False(employee.SalaryComponents.ContainsKey("CUSTOM_TAX"));
+        Assert.Equal(208m, employee.SalaryComponents["111"]);
+        Assert.Equal(84000m, employee.SalaryComponents["INITIAL_CTC"]);
+        Assert.Equal(1200000m, employee.AnnualCtc);
+    }
+
+    [Fact]
+    public void TdsEditRejectsStaleProfileExcludedCalculatedAndInvalidAmounts()
+    {
+        var employee = new Employee { ClientId = 42, SalaryStructureId = "123" };
+        var change = new SalaryProfileTdsChange(42, -3, "123", "112", null, 9816.125m);
+        void Reject(SalaryProfileTdsChange edit, EmployeeRepository.BulkSalaryRule? rule, bool tds = true) =>
+            Assert.Throws<InvalidOperationException>(() => EmployeeRepository.SetProfileTds(employee, edit, -3, rule, tds));
+        Reject(change with { ProfileId = -4 }, TdsRule);
+        Reject(change with { ClientId = 77 }, TdsRule);
+        Reject(change with { TemplateId = "999" }, TdsRule);
+        Reject(change with { ComponentId = "111" }, TdsRule);
+        Reject(change with { ExpectedAmount = 0 }, TdsRule);
+        Reject(change, null);
+        Reject(change, TdsRule, false);
+        Reject(change, TdsRule with { CalculationType = "Formula", Formula = "BASIC*10%" });
+        foreach (var value in new decimal?[] { null, -1, 0.00001m, 1_000_000_001 })
+            Reject(change with { Amount = value }, TdsRule);
+        employee.PersonalJson = """{"statutoryDeductions":{"112":false}}""";
+        Reject(change, TdsRule);
+        Assert.Empty(employee.SalaryComponents);
+        employee.PersonalJson = "{}";
+        EmployeeRepository.SetProfileTds(employee, change, -3, TdsRule, true);
+        Assert.Equal(9816.125m, employee.SalaryComponents["112"]);
+        Reject(change, TdsRule);
+    }
+
     private static readonly DateTime Start = new(2026, 11, 1);
     private static SalaryProfileCycle November() => new(Start, Start.AddDays(29), [
         new() { Id = 1, EffectiveFrom = Start, EffectiveTo = Start.AddDays(9), AnnualCtc = 360000, SalaryStructureId = "Main" },

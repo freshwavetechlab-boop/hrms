@@ -1,7 +1,8 @@
 import { safeJsonObject } from '../shared/json'
-import type { EmployeeProRataChange } from '../types/payroll'
+import type { Employee, EmployeeProRataChange } from '../types/payroll'
 
-export function employeeProration(json: string, month: string, changes: EmployeeProRataChange[] = []) {
+export function employeeProration(json: string, month: string, pending?: Employee['proRataChanges']) {
+  const changes = pending ?? []
   const history = safeJsonObject<{ earningProRata?: Record<string, Record<string, boolean | null>> }>(json, {}).earningProRata ?? {}
   const settings: Record<string, boolean> = {}
   for (const id of new Set([...Object.keys(history), ...changes.map(change => change.componentId)])) {
@@ -13,6 +14,6 @@ export function employeeProration(json: string, month: string, changes: Employee
   return settings
 }
 
-export function withProRataChange(changes: EmployeeProRataChange[] = [], change: EmployeeProRataChange) {
-  return [...changes.filter(item => item.componentId !== change.componentId || item.fromMonth !== change.fromMonth), change]
+export function withProRataChange(changes: Employee['proRataChanges'], change: EmployeeProRataChange) {
+  return [...(changes ?? []).filter(item => item.componentId !== change.componentId || item.fromMonth !== change.fromMonth), change]
 }

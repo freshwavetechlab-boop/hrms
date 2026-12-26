@@ -65,3 +65,50 @@
 .employee-mail-workspace-drawer .employee-mail-footer { display: flex; flex-direction: column; gap: 8px; }
 .employee-mail-workspace-drawer .employee-mail-footer-actions { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
 .employee-mail-workspace-drawer .employee-mail-footer-actions > .ant-btn:last-child { margin-inline-start: auto; }
+
+.employee-mail-windows .ant-drawer-header,
+.employee-mail-windows .ant-drawer-footer,
+.employee-mail-windows .mail-workspace-toolbar {
+  background: linear-gradient(110deg,#fff,#e4f3ff);
+  border-color: #c2dff6;
+}
+.employee-mail-windows .ant-drawer-body {
+  padding: 14px clamp(10px,1.4vw,22px);
+  background: linear-gradient(130deg,#f7fbff,#e2f0ff 55%,#eafafd);
+  overflow-y: auto;
+}
+.employee-mail-windows .employee-mail-contact-title strong { font-size: 19px; color: #113256; }
+.employee-mail-windows .employee-mail-contact-details { gap: 5px 9px; }
+.employee-mail-windows .employee-mail-contact-details > div {
+  background: #ffffffba; border: 1px solid #c9e2f6; border-radius: 9px; padding: 3px 9px; align-items: center;
+}
+.employee-mail-windows .employee-mail-contact-photo { background: #fff; box-shadow: 0 5px 18px #2260a226; }
+.employee-mail-windows .employee-mail-templates > label { display: inline-flex; align-items: center; gap: 6px; color: #204367; }
+.employee-mail-windows .module-artwork.ui-icon { width: 22px; height: 21px; flex: none; }
+.employee-mail-windows .employee-mail-channels { min-height: 385px; }
+.employee-mail-windows .employee-mail-channels > .ant-tabs-nav::before,
+.employee-mail-windows .employee-mail-channels .ant-tabs-ink-bar { display: none; }
+.employee-mail-windows .employee-mail-channels > .ant-tabs-nav .ant-tabs-tab {
+  padding: 5px 12px; border-radius: 10px; background: #ffffffb3; border: 1px solid #c3dbf5;
+}
+.employee-mail-windows .employee-mail-channels > .ant-tabs-nav .ant-tabs-tab-active {
+  background: linear-gradient(#f2faff,#cbe8ff); border-color: #72b7f4; box-shadow: inset 0 -3px #067acb;
+}
+.employee-mail-windows .ant-tabs-tab-disabled .employee-mail-channel-label { color: #697c92; }
+.employee-mail-windows .ant-tabs-tab-disabled .module-artwork { opacity: .55; filter: grayscale(.6); }
+.employee-mail-windows .employee-mail-channel-label .module-artwork { width: 30px; height: 27px; }
+.employee-mail-windows .mail-workspace { border: 1px solid #bed8ee; box-shadow: 0 5px 18px #03508e0d; border-radius: 15px; }
+.employee-mail-windows .mail-workspace-folders { background: linear-gradient(#f8fcff,#e7f3ff); }
+.employee-mail-windows .mail-workspace-folders > button { grid-template-columns: 25px auto auto; gap: 6px; color: #25496d; }
+.employee-mail-windows .mail-workspace-folders b { justify-self: end; }
+.employee-mail-windows .mail-workspace-folders > button.is-active {
+  background: #d8edff; color: #005b9c; box-shadow: inset 3px 0 #0776c9,inset 0 0 0 1px #97cdfd;
+}
+.employee-mail-windows .mail-workspace-placeholder { background: radial-gradient(ellipse at top,#fff,#eff7ff); }
+.employee-mail-windows .ant-empty-image .module-artwork { width: 96px; height: 85px; margin: auto; }
+.employee-mail-windows .employee-support-call > .module-artwork { width: 68px; height: 62px; }
+@media (max-width: 600px) {
+  .employee-mail-windows .employee-mail-contact-details > div { padding: 0 3px; background: none; border: 0; }
+  .employee-mail-windows .employee-mail-contact-photo .ant-avatar { width: 44px !important; height: 44px !important; }
+  .employee-mail-windows .employee-mail-channels { min-height: 480px; }
+}

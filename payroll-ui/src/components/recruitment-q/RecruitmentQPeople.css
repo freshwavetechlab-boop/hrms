@@ -563,6 +563,11 @@
 .recruitment-q-interview-badge.is-complete { background: #d9f0e4; color: #1f523b; }
 .recruitment-q-interview-badge.is-stopped { background: #f5d5dc; color: #721e33; }
 .recruitment-q-interview-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: .25rem; }
+.recruitment-q-room-link {
+  display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px;
+  background: var(--q-soft); color: var(--q-accent-ink); border: 1px solid var(--q-input);
+  border-radius: 8px; font-size: 12px; font-weight: 700;
+}
 .recruitment-q-interview-section { display: grid; gap: .625rem; min-width: 0; }
 .recruitment-q-interview-section > :is(h2, p) { margin: 0; }
 .recruitment-q-interview-section > h2 { font-size: 1rem; font-weight: 800; }

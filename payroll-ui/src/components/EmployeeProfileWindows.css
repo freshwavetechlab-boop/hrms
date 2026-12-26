@@ -1,0 +1,45 @@
+.employee-windows-avatar {
+  display: grid; place-items: center; border-radius: 50%;
+  background: linear-gradient(140deg,#fff,#d2ecff);
+  box-shadow: 0 0 0 1px #8dcbfa, 0 3px 7px #1462ab25;
+}
+.employee-windows-avatar > svg.module-artwork { width: 100%; height: 100%; }
+.employee-profile-windows .ant-drawer-header,
+.employee-profile-windows .ant-drawer-footer {
+  background: linear-gradient(110deg,#fff,#e5f4ff);
+  border-color: #bfdbf6;
+}
+.employee-profile-windows .ant-drawer-body {
+  background: linear-gradient(140deg,#f6fbff,#e3f0ff 54%,#e6fafa);
+  color: #183554;
+}
+.employee-profile-windows .module-artwork.ui-icon { flex: none; width: 23px; height: 21px; }
+.employee-profile-windows .salary-profile-title { display: inline-flex; align-items: center; gap: 8px; color: #123963; }
+.employee-profile-windows .salary-profile-title .module-artwork { width: 36px; height: 33px; }
+.employee-profile-windows :is(.salary-profile-person,.employee-details-summary) {
+  padding: 15px; background: linear-gradient(120deg,#fff,#eff9ffeb);
+  border-radius: 16px; border: 1px solid #b7d9f5; box-shadow: 0 5px 15px #2365af10;
+}
+.employee-profile-windows .salary-profile-person { display: flex; align-items: center; gap: 14px; }
+.employee-profile-windows :is(.salary-profile-person,.employee-details-identity) h2 { color: #153b60; }
+.employee-profile-windows :is(.employee-details-card,.salary-period:not([data-status="Active"]),.divisor-editor) {
+  border: 1px solid #bfdaf2; border-radius: 15px; background: #ffffffea;
+  box-shadow: inset 0 1px #fff,0 4px 14px #2459980f;
+}
+.employee-profile-windows .employee-details-card .ant-card-head {
+  background: linear-gradient(110deg,#e4f3ff,#ffffffa6);
+  min-height: 46px; border-bottom-color: #cee4f6;
+}
+.employee-profile-windows .employee-details-card h3 { color: #174675; }
+.employee-profile-windows .employee-details-card h3 .module-artwork { width: 30px; height: 29px; }
+.employee-profile-windows .salary-period[data-status="Active"] {
+  background: linear-gradient(125deg,#16477f,#0759a6 56%,#046c80);
+  border-color: #2c83b3; box-shadow: inset 0 1px #ffffff4d,0 5px 14px #14527f28;
+}
+.employee-profile-windows .salary-period-dates .module-artwork { background: #fff; border-radius: 6px; padding: 2px; }
+.employee-profile-windows .divisor-editor { padding: 14px; }
+@media (max-width: 500px) {
+  .employee-profile-windows .ant-drawer-header { padding: 10px; flex-wrap: wrap; gap: 8px; }
+  .employee-profile-windows .ant-drawer-header-title { flex-basis: auto; }
+  .employee-profile-windows .ant-drawer-body { padding: 10px; }
+}

@@ -6,6 +6,8 @@ import { useRecruitmentApplicationsPage } from '../../hooks/useRecruitmentApplic
 import { useRecruitmentPipelineTimings } from '../../hooks/useRecruitmentPipelineTimings'
 import { useSessionPreference } from '../../hooks/useRecruitmentPreferences'
 import { getJsonResult } from '../../services/apiClient'
+import { Link } from 'react-router-dom'
+import { isFrevoInterview } from '../../services/interviewDelivery'
 import { isWordResumeFile, openAttachmentWithTicket } from '../../services/attachmentService'
 import { getApplicationDecisionOptions, recordApplicationDecision, type ApplicationDecisionOption } from '../../services/recruitmentApplicationDecisionService'
 import { getRecruitmentOpenPositions } from '../../services/recruitmentService'
@@ -955,6 +957,7 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
   const canReviewInterviewFeedback = (row: RecruitmentInterview) => permissions.canScheduleInterview || row.isCurrentUserAssignedPanel || row.canRecordDecision
 
   function interviewRow(row: RecruitmentInterview) {
+    const internalRoom = isFrevoInterview(row.mode, row.locationOrLink)
     const result = row.result || 'Pending'
     const progress = interviewProgress(row.status, result)
     const badge = interviewStatusBadge(row.status)
@@ -976,7 +979,7 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
         onClick={() => setInterviewDetails(row)}><strong>{row.candidateName}</strong><span>{[row.positionTitle, row.roundCode].filter(Boolean).join(' · ')}</span></button>
       <dl className="recruitment-q-interview-facts"><div><dt><CalendarOutlined /> Schedule</dt><dd>{interviewSchedule(row)}</dd></div>
         <div><dt><TeamOutlined /> Panel</dt><dd>{interviewPanel(row)}</dd></div>
-        {row.mode && <div><dt><VideoCameraOutlined /> Mode</dt><dd>{interviewModeLabels[row.mode] || row.mode}</dd></div>}</dl>
+        {row.mode && <div><dt><VideoCameraOutlined /> Mode</dt><dd>{internalRoom ? 'Frevo One · LiveKit' : interviewModeLabels[row.mode] || row.mode}</dd></div>}</dl>
       <div className="recruitment-q-interview-status">
         <button type="button" className={`recruitment-q-lane-chip recruitment-q-action-badge recruitment-q-interview-badge ${badge.tone}`} disabled={busy}
           aria-label={`${canEdit ? 'Change' : 'View'} interview status for ${row.candidateName}`}
@@ -991,6 +994,9 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
           onClick={() => setFeedbackInterview(row)}>Give feedback</button>}
       </div>
       <div className="recruitment-q-interview-actions">
+        {internalRoom && (permissions.canScheduleInterview || row.isCurrentUserAssignedPanel) &&
+          <Link className="recruitment-q-room-link" to={`/recruitment/interview-session/${row.id}`}
+            aria-label={`Open interview room for ${row.candidateName}`}><VideoCameraOutlined /> Room</Link>}
         {canPreviewResume && row.applicationId > 0 && <Button size="small" type="text" icon={<FileSearchOutlined />} className="recruitment-q-press"
           aria-label={`View resume for ${row.candidateName}`} title="View resume" disabled={busy} onClick={() => void openInterviewResume(row)} />}
         {(canEdit || canDecide) && <Button size="small" icon={<EditOutlined />} className="recruitment-q-record-edit" aria-label={`Edit interview for ${row.candidateName}`}
@@ -1168,7 +1174,8 @@ export default function RecruitmentQPeople({ clientId, clientName, view, positio
         <div><dt>Schedule</dt><dd>{interviewSchedule(interviewDetails)}</dd></div>
         <div><dt>Panel</dt><dd>{interviewPanel(interviewDetails)}</dd></div>
         {interviewDetails.mode && <div><dt>Mode</dt><dd>{interviewModeLabels[interviewDetails.mode] || interviewDetails.mode}</dd></div>}
-        {interviewDetails.locationOrLink && <div><dt>Venue or meeting link</dt><dd>{interviewDetails.locationOrLink}</dd></div>}
+        {interviewDetails.locationOrLink && <div><dt>Venue or meeting link</dt><dd>{isFrevoInterview(interviewDetails.mode, interviewDetails.locationOrLink)
+          ? 'Frevo One · LiveKit room' : interviewDetails.locationOrLink}</dd></div>}
         {interviewDetails.decisionApproverName && <div><dt>Decision approver</dt><dd>{interviewDetails.decisionApproverName}</dd></div>}
         {interviewDetails.panelFeedbackStatus?.length ? <div><dt>Feedback</dt><dd>
           {interviewDetails.panelFeedbackStatus.filter(person => person.submitted).length} of {interviewDetails.panelFeedbackStatus.length} submitted</dd></div> : null}

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { Alert, Button, Drawer, Empty, Skeleton, Switch } from 'antd'
-import { CalendarOutlined, CheckCircleFilled, ClockCircleOutlined, HistoryOutlined, PlusOutlined, WalletOutlined } from '@ant-design/icons'
-import { getEmployeeInfotypesResult, saveEmployeeDeduction, saveEmployeePfCapping, saveEmployeeProRata } from '../services/settingsService'
+import { Alert, Button, Drawer, Empty, Input, Skeleton, Switch } from 'antd'
+import { CalendarOutlined, CheckCircleFilled, CheckOutlined, ClockCircleOutlined, CloseOutlined, EditOutlined, HistoryOutlined, PlusOutlined, WalletOutlined } from '@ant-design/icons'
+import { getEmployeeInfotypesResult, saveEmployeeDeduction, saveEmployeePfCapping, saveEmployeeProRata, saveSalaryProfileTds } from '../services/settingsService'
 import { simulateBasicPay, type SimulationResult } from '../services/payrollCalculationService'
 import { notifyEmployeeMasterSaved } from '../services/employeeMasterChanges'
 import { canChangeEmployeePf, EmployeePfCapping, isPfDeduction, readEmployeeDeductions, readEmployeePfApplicability } from './EmployeePfApplicability'
@@ -9,13 +9,16 @@ import { safeJsonObject } from '../shared/json'
 import { EmployeeProRata } from './EmployeeProRata'
 import { employeeProration, withProRataChange } from '../utils/employeeProRata'
 import type { Component, Employee, EmployeeInfotypeRecord, EmployeeProRataChange, Structure } from '../types/payroll'
-import { resolveEmployeeCtc } from '../utils/employeeCtc'
+import { employeeSalaryUnitAmount, resolveEmployeeCtc } from '../utils/employeeCtc'
 import { calendarDaysForSimulation } from '../utils/employeePresentSimulation'
 import { employeeSalaryInputFields } from '../utils/employeeSalaryImport'
 import { currentSalaryTemplateId } from '../utils/employeeSalaryTemplate'
 import { templatePfCapping, supportsProRata } from '../utils/salaryTemplateInput'
 import { scopeSalaryTemplates } from '../utils/salaryTemplateContext'
 import './SalaryProfileDrawer.css'
+import { WorkspaceIcon } from '../theme/WorkspaceTheme'
+import { useWindowsMode } from '../theme/workspaceMode'
+import { EmployeeProfileHeader } from './EmployeeProfileHeader'
 
 const currency = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 0, maximumFractionDigits: 2 })
 const date = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
@@ -50,8 +53,14 @@ export function profileBreakdown({ row, employee, templates, components }: Omit<
     ids.add(componentId)
   }
   const inputs: Record<string, number> = {}
+  const editableTds = new Set<string>()
   for (const field of template ? employeeSalaryInputFields(template, components) : []) {
     const key = field.code.split(':')[1]
+    const component = byId.get(key)
+    if (active && row.actionType !== 'Closed Excel Salary' && component?.category === 'Deduction'
+      && (component.statutoryType?.toUpperCase() === 'TDS' || component.code.toUpperCase() === 'TDS')
+      && (template?.lines.find(line => String(line.componentId) === key)?.calculationType || component.calculationType) !== 'Daily Rate')
+      editableTds.add(key)
     if (values.has(key)) inputs[key] = values.get(key)!
   }
   const items = [...ids].map(key => ({ key, component: byId.get(key), amount: values.get(key) }))
@@ -61,10 +70,10 @@ export function profileBreakdown({ row, employee, templates, components }: Omit<
   })
   const month = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Kolkata' }).slice(0, 7)
   const payPeriod = active ? month : (row.status === 'Scheduled' ? row.effectiveFrom : row.effectiveTo || row.effectiveFrom).slice(0, 7)
-  return { template, active, name, annual, monthly, items, inputs, hasPf, payPeriod }
+  return { template, active, name, annual, monthly, items, inputs, hasPf, payPeriod, editableTds }
 }
 
-function ProfileCard(props: CardProps) {
+function ProfileCard(props: CardProps & { onTdsSaved: () => void }) {
   const { row, employee, templates, components, canPreview, canManage } = props
   const profile = useMemo(() => profileBreakdown({ row, employee, templates, components }), [row, employee, templates, components])
   const { template, active, name, annual, monthly, items, inputs, hasPf } = profile
@@ -84,6 +93,33 @@ function ProfileCard(props: CardProps) {
   const included = (key: string) => (saving?.key === key ? saving.enabled : choices?.[key])
     ?? (key === 'PF' ? readEmployeePfApplicability(employee.personalJson).saved : selections[key] ?? true)
   const [saveError, setSaveError] = useState('')
+  const [edit, setEdit] = useState<{ key: string; text: string; expected: number | null; error?: string }>()
+  const saveTds = async () => {
+    if (!edit || saving || !canManage || !template || !profile.editableTds.has(edit.key) || !included(edit.key)) return
+    const normalized = employeeSalaryUnitAmount(edit.text, 1)
+    if (!normalized) {
+      setEdit({ ...edit, error: 'Enter an amount from 0 to 1,00,00,00,000 with up to four decimal places.' })
+      return
+    }
+    const amount = Number(normalized)
+    if (amount === edit.expected) { setEdit(undefined); return }
+    setSaving({ key: 'tds:' + edit.key, enabled: null })
+    setSaveError('')
+    const failure = 'Could not save TDS. Reopen the profile to check the current amount.'
+    try {
+      const result = await saveSalaryProfileTds(employee.id, {
+        clientId: employee.clientId, profileId: row.id, templateId: String(template.id),
+        componentId: edit.key, expectedAmount: edit.expected, amount,
+      })
+      if (!result.ok || result.data?.id !== employee.id) {
+        setEdit({ ...edit, error: result.error || failure })
+        return
+      }
+      setEdit(undefined)
+      props.onTdsSaved()
+    } catch { setEdit({ ...edit, error: failure }) }
+    finally { setSaving(undefined) }
+  }
   const [preview, setPreview] = useState<{ profile: typeof profile; payPeriod: string; result?: SimulationResult; error?: string }>()
   const showPreview = canPreview && template?.active && Number.isFinite(annual) && row.actionType !== 'Closed Excel Salary'
   useEffect(() => {
@@ -135,7 +171,7 @@ function ProfileCard(props: CardProps) {
       <span>{active ? <CheckCircleFilled /> : row.status === 'Scheduled' ? <ClockCircleOutlined /> : <HistoryOutlined />}{row.status}</span>
       <span>{name}</span>
     </div>
-    <div className="salary-period-dates"><CalendarOutlined />
+    <div className="salary-period-dates"><WorkspaceIcon icon="calendar"><CalendarOutlined /></WorkspaceIcon>
       {row.effectiveTo ? `${day(row.effectiveFrom)} – ${day(row.effectiveTo)}` : `From ${day(row.effectiveFrom)}`}
     </div>
     <dl>
@@ -166,6 +202,8 @@ function ProfileCard(props: CardProps) {
           const pfLocked = deduction === 'PF' && !optionalPf
           const restoring = deduction && showPreview && (saving?.key === deduction ? saving.enabled : choices?.[deduction])
           const value = !checked ? 0 : restoring ? undefined : line?.dailyRate ?? line?.monthly ?? amount
+          const tds = canManage && profile.editableTds.has(key)
+          const editing = tds && edit?.key === key
           return <div className="salary-profile-line" key={key}>
             <div><strong>{component?.name || line?.name || key}</strong>
               <small>{component?.code || line?.code}{category && <span data-category={category}>{category}</span>}</small>
@@ -173,11 +211,31 @@ function ProfileCard(props: CardProps) {
                 override={rates[key]} disabled={!canManage || !!saving} loading={saving?.key === 'rate:' + key}
                 onChange={change => void saveSelection('rate:' + key, change.enabled, change)} />}
             </div>
-            {deduction && <Switch className="salary-profile-include" aria-label={`Include ${component?.name || line?.name || key}`}
+            {deduction && <span className="salary-profile-inclusion">Include
+              <Switch size="small" className="salary-profile-include" aria-label={`Include ${component?.name || line?.name || key}`}
               title={pfLocked ? 'PF can be changed only when the monthly PF wage exceeds the ceiling.' : checked ? 'Exclude deduction' : 'Include deduction'}
               checkedChildren="ON" unCheckedChildren="OFF" checked={checked} loading={saving?.key === deduction}
-              disabled={!canManage || !!saving || pfLocked} onChange={next => void saveSelection(deduction, next)} />}
-            <b>{value != null ? currency.format(value) : '—'}{(line?.dailyRate != null || component?.calculationType === 'Daily Rate') && ' / day'}</b>
+              disabled={!canManage || !!saving || pfLocked || editing} onChange={next => void saveSelection(deduction, next)} />
+            </span>}
+            <b>{value != null ? currency.format(value) : '—'}{(line?.dailyRate != null || component?.calculationType === 'Daily Rate') && ' / day'}
+              {tds && !editing && <Button type="text" size="small" icon={<EditOutlined />} aria-label="Edit monthly TDS"
+                title={checked ? 'Edit monthly TDS' : 'Include TDS to edit the amount'} disabled={!checked || !!saving || !!edit}
+                onClick={() => setEdit({ key, text: String(amount ?? value ?? ''), expected: amount ?? null })} />}
+            </b>
+            {editing && edit && <section className="salary-profile-tds">
+              <label>Monthly TDS
+                <Input autoFocus prefix="₹" inputMode="decimal" aria-label="Monthly TDS amount" value={edit.text}
+                  status={edit.error ? 'error' : undefined} disabled={!!saving}
+                  onChange={event => setEdit({ ...edit, text: event.target.value, error: undefined })}
+                  onPressEnter={() => void saveTds()}
+                  onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); setEdit(undefined) } }} />
+              </label>
+              <Button type="primary" aria-label="Save monthly TDS" title="Save monthly TDS" icon={<CheckOutlined />}
+                loading={saving?.key === 'tds:' + key} disabled={!!saving} onClick={() => void saveTds()} />
+              <Button aria-label="Cancel TDS edit" title="Cancel" icon={<CloseOutlined />} disabled={!!saving} onClick={() => setEdit(undefined)} />
+              <span>{row.actionType === 'Salary Profile' ? 'Applies to this salary period in Basic Pay.' : 'Repeats monthly in Basic Pay until changed.'}</span>
+              {edit.error && <span role="alert">{edit.error}</span>}
+            </section>}
           </div>
         })}
       </div>
@@ -190,6 +248,7 @@ export default function SalaryProfileDrawer({ employee, templates, components, c
   renderNew?: (history: EmployeeInfotypeRecord[], onBack: () => void, onSaved: () => void) => ReactNode
 }) {
   const { id, clientId } = employee
+  const windows = useWindowsMode()
   const [rows, setRows] = useState<EmployeeInfotypeRecord[]>()
   const [error, setError] = useState('')
   const [retry, setRetry] = useState(0)
@@ -213,6 +272,10 @@ export default function SalaryProfileDrawer({ employee, templates, components, c
   const upcoming = rows?.filter(row => row.status === 'Scheduled').reverse()
   const history = rows?.filter(row => row.status !== 'Active' && row.status !== 'Scheduled')
   const card = (row: EmployeeInfotypeRecord) => <ProfileCard key={row.id} row={row} employee={employee}
+    onTdsSaved={() => {
+      setRetry(n => n + 1)
+      notifyEmployeeMasterSaved(clientId, { payrollEligibilityChanged: true })
+    }}
     templates={scoped} components={components} canManage={!!renderNew} canPreview={canPreview} />
   const saved = () => {
     setCreating(false)
@@ -221,22 +284,19 @@ export default function SalaryProfileDrawer({ employee, templates, components, c
     notifyEmployeeMasterSaved(clientId, { payrollEligibilityChanged: true, salaryTemplateRevisionChanged: true })
   }
 
-  return <Drawer open placement="right" width="min(540px, 100vw)" className="salary-profile-drawer" onClose={onClose}
-    extra={renderNew && !creating && <Button type="primary" icon={<PlusOutlined />} disabled={!rows || !scoped.some(t => t.active)}
+  return <Drawer open placement="right" width="min(540px, 100vw)" className={`salary-profile-drawer${windows ? ' employee-profile-windows' : ''}`} onClose={onClose}
+    extra={renderNew && !creating && <Button type="primary" icon={<WorkspaceIcon icon="profilePlus"><PlusOutlined /></WorkspaceIcon>} disabled={!rows || !scoped.some(t => t.active)}
       onClick={() => setCreating(true)}>Add salary profile</Button>}
-    title={<span className="salary-profile-title"><WalletOutlined />Salary Profile</span>}>
-    <header className="salary-profile-person">
-      <h2>{[employee.firstName, employee.lastName].filter(Boolean).join(' ') || employee.employeeCode}</h2>
-      <span>{[employee.employeeCode, employee.designation].filter(Boolean).join(' · ')}</span>
-    </header>
+    title={<span className="salary-profile-title"><WorkspaceIcon icon="salaryWallet"><WalletOutlined /></WorkspaceIcon>Salary Profile</span>}>
+    <EmployeeProfileHeader employee={employee} />
     {error ? <Alert type="error" showIcon message={error} action={<Button size="small" onClick={() => { setError(''); setRetry(n => n + 1) }}>Retry</Button>} />
       : !rows ? <Skeleton active paragraph={{ rows: 5 }} />
       : creating && renderNew ? renderNew(rows, () => setCreating(false), saved)
       : !rows.length ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No salary profiles saved." />
       : <>
         {current?.length ? current.map(card) : <p>No active salary profile.</p>}
-        {!!upcoming?.length && <section><h3>Scheduled <span>{upcoming.length}</span></h3>{upcoming.map(card)}</section>}
-        {!!history?.length && <section><h3>Salary history <span>{history.length}</span></h3>
+        {!!upcoming?.length && <section><h3><WorkspaceIcon icon="calendarCheck" />Scheduled <span>{upcoming.length}</span></h3>{upcoming.map(card)}</section>}
+        {!!history?.length && <section><h3><WorkspaceIcon icon="history" />Salary history <span>{history.length}</span></h3>
           <div className="salary-profile-timeline">{history.map(card)}</div>
         </section>}
       </>}

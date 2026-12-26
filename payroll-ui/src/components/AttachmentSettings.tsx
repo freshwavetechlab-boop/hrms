@@ -1,4 +1,7 @@
 import { clientChoice } from './ClientOption'
+import { FileTextOutlined, PaperClipOutlined } from '@ant-design/icons'
+import { WorkspaceIcon } from '../theme/WorkspaceTheme'
+import SettingsClientScope, { inSettingsScope } from './SettingsClientScope'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Button, Card, Checkbox, Col, Drawer, Form, Input, InputNumber, Modal, Popconfirm, Radio, Row, Select, Space, Switch, Tabs, Tag } from 'antd'
 import DataTable from './DataTable'
@@ -75,6 +78,7 @@ const storageTargetLabel = (row: AttachmentStorageServer) => {
 export default function AttachmentSettings({ mode = 'attachments' }: { mode?: 'attachments' | 'storage' }) {
   const notify = useToast()
   const [clients, setClients] = useState<Client[]>([])
+  const [clientId, setClientId] = useState(0)
   const [attributes, setAttributes] = useState<AttachmentAttribute[]>([])
   const [configurations, setConfigurations] = useState<AttachmentFieldConfiguration[]>([])
   const [servers, setServers] = useState<AttachmentStorageServer[]>([])
@@ -166,8 +170,8 @@ export default function AttachmentSettings({ mode = 'attachments' }: { mode?: 'a
     { value: 'GoogleDrive', label: 'Google Drive (one-click connect)' }
   ]
 
-  const openAttribute = (row?: AttachmentAttribute) => { setAttribute(row ? { ...row } : { ...attribute0 }); setDrawer('attribute') }
-  const openConfiguration = (row?: AttachmentFieldConfiguration) => { setConfiguration(row ? { ...row } : { ...configuration0 }); setDrawer('configuration') }
+  const openAttribute = (row?: AttachmentAttribute) => { setAttribute(row ? { ...row } : { ...attribute0, clientId }); setDrawer('attribute') }
+  const openConfiguration = (row?: AttachmentFieldConfiguration) => { setConfiguration(row ? { ...row } : { ...configuration0, clientId }); setDrawer('configuration') }
   const openStorage = (row?: AttachmentStorageServer) => { setServer(row ? { ...row, credential: '' } : { ...storage0 }); setDrawer('storage') }
   const closeDrawer = () => setDrawer(null)
   const openStorageFiles = async (row: AttachmentStorageServer) => {
@@ -393,12 +397,14 @@ export default function AttachmentSettings({ mode = 'attachments' }: { mode?: 'a
   const googleDriveServer = useMemo(() => servers.find(item => item.storageType === 'GoogleDrive'), [servers])
 
   return <section className="attachment-settings">
+    {mode === 'attachments' && <SettingsClientScope clients={clients} value={clientId} onChange={setClientId}
+      label="Attachments client" allLabel="Global / all clients" />}
     <Card size="small" className="settings-panel settings-table-panel" title={mode === 'storage' ? undefined : 'Global Attachment Configuration'} aria-label={mode === 'storage' ? 'Storage server configuration' : 'Global Attachment Configuration'}>
-      <Tabs items={[
+      <Tabs className={mode === 'attachments' ? 'attachment-scope-tabs' : undefined} items={[
         {
-          key: 'attributes', label: 'Attachment Attributes', children: <>
+          key: 'attributes', label: <span className="attachment-tab-label"><WorkspaceIcon icon="paperclip"><PaperClipOutlined /></WorkspaceIcon>Attachment Attributes</span>, children: <>
             <Header title="Attachment attribute master" text="Define shared document types used across forms and clients." action="Add attribute" onClick={() => openAttribute()} />
-            <DataTable rows={attributes} exportFileName="attachment-attributes" actions={row => <Button size="small" type="primary" onClick={() => openAttribute(row)}>Edit</Button>} columns={[
+            <DataTable rows={attributes.filter(row => inSettingsScope(clientId, row.clientId))} exportFileName="attachment-attributes" actions={row => <Button size="small" type="primary" onClick={() => openAttribute(row)}>Edit</Button>} columns={[
               { key: 'clientName', label: 'Scope' },
               { key: 'attributeCode', label: 'Code' },
               { key: 'attributeName', label: 'Attribute' },
@@ -409,9 +415,9 @@ export default function AttachmentSettings({ mode = 'attachments' }: { mode?: 'a
           </>
         },
         {
-          key: 'forms', label: 'Form Fields', children: <>
+          key: 'forms', label: <span className="attachment-tab-label"><WorkspaceIcon icon="template"><FileTextOutlined /></WorkspaceIcon>Form Fields</span>, children: <>
             <Header title="Module and form attachment fields" text="Control where a document appears, allowed formats, size, multiplicity and employee permissions." action="Add form field" onClick={() => openConfiguration()} />
-            <DataTable rows={configurations} exportFileName="attachment-form-configurations" actions={row => <Button size="small" type="primary" onClick={() => openConfiguration(row)}>Edit</Button>} columns={[
+            <DataTable rows={configurations.filter(row => inSettingsScope(clientId, row.clientId))} exportFileName="attachment-form-configurations" actions={row => <Button size="small" type="primary" onClick={() => openConfiguration(row)}>Edit</Button>} columns={[
               { key: 'clientName', label: 'Scope' },
               { key: 'target', label: 'Module / form', value: row => attachmentTargetLabel(row.moduleCode, row.formCode) },
               { key: 'fieldLabel', label: 'Field' },

@@ -75,7 +75,7 @@ const postSalarySimulation = (body: object, signal?: AbortSignal) =>
 export const simulateSavedEmployeeSalary = (clientId: number, employeeId: number, payPeriod: string, signal?: AbortSignal) =>
   postSalarySimulation({ mode: 'Employee', clientId, employeeId, payPeriod }, signal)
 
-export function simulateBasicPay(args: { clientId: number; skillCategory?: string; designation?: string; employmentType?: string; employeeId?: number; workLocationId?: number; template: Structure; components: Component[]; payPeriod: string; payrollDays: number; payableDays: number | null; annualCtc: number; amountOverrides: Record<string, number>; pfApplicable?: boolean; pfCappingChange?: EmployeePfCappingChange; proRataChanges?: EmployeeProRataChange[]; deductionChanges?: Record<string, boolean>; singleProfile?: boolean }, signal: AbortSignal) {
+export function simulateBasicPay(args: { clientId: number; skillCategory?: string; designation?: string; employmentType?: string; employeeId?: number; workLocationId?: number; template: Structure; components: Component[]; payPeriod: string; payrollDays: number; payableDays: number | null; annualCtc: number; amountOverrides: Record<string, number>; pfApplicable?: boolean; pfCappingChange?: EmployeePfCappingChange; proRataChanges?: EmployeeProRataChange[] | null; deductionChanges?: Record<string, boolean>; singleProfile?: boolean }, signal: AbortSignal) {
   const { template, components, ...scenario } = args
   const body = { ...scenario, templateId: String(template.id), snapshot: reviewSnapshot(components, undefined, template, scenario.clientId) }
   return postJson('/api/payroll-calculation/basic-pay-preview', body, null as SimulationResult | null, { toast: false, loader: false, timeoutMs: 90000, signal })

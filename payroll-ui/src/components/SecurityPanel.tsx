@@ -1,3 +1,4 @@
+import { SupportCallButton } from '../shared/SupportCall'
 import { clientChoice, clientSelectProps } from './ClientOption'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
@@ -864,7 +865,7 @@ export default function SecurityPanel({ initialTab = 'Users' }: { initialTab?: S
     <AntCard size="small" className="settings-panel settings-table-panel security-table-panel security-user-directory-panel">
       <div className="component-table-head security-table-head security-directory-head"><div><b>User directory</b><span>{visibleUsers.length} users · {unlinkedEmployees.length} awaiting login</span></div></div>
       {createdCredentials && <Alert className="security-message-alert" type="success" showIcon message="Login created" description={`Temporary password for ${createdCredentials.email}: ${createdCredentials.password}`} closable onClose={() => setCreatedCredentials(null)} />}
-      <DataTable key={linkedEmployeeId || 'all'} view={directoryView} fillHeight rows={visibleUsers} getRowId={row => row.id} emptyText={linkedEmployeeId ? 'No linked login remains for this employee.' : 'No records'} exportFileName="security-users" actionsWidth={350} actions={row => <Space size={6} wrap><Button size="small" icon={<CopyOutlined />} onClick={() => openRoleCopy(row)}>Copy / transfer roles</Button><Button size="small" type="primary" onClick={() => editUser(row)}>Edit</Button><Button size="small" danger onClick={() => void removeUser(row)}>Delete</Button></Space>} columns={[
+      <DataTable key={linkedEmployeeId || 'all'} view={directoryView} fillHeight rows={visibleUsers} getRowId={row => row.id} emptyText={linkedEmployeeId ? 'No linked login remains for this employee.' : 'No records'} exportFileName="security-users" actionsWidth={405} actions={row => <Space size={6} wrap>{row.id !== session?.user.id && row.isActive && !row.mustChangePassword && row.permissions?.some(code => backofficePermissionCodes.has(code.toLowerCase())) && <SupportCallButton adminId={row.id} employee={row.displayName} />}<Button size="small" icon={<CopyOutlined />} onClick={() => openRoleCopy(row)}>Copy / transfer roles</Button><Button size="small" type="primary" onClick={() => editUser(row)}>Edit</Button><Button size="small" danger onClick={() => void removeUser(row)}>Delete</Button></Space>} columns={[
       { key: 'displayName', label: 'User', width: '190px' },
       { key: 'email', label: 'Email / Login ID', width: '220px' },
       { key: 'mobile', label: 'Mobile', value: row => row.mobile || '-' },

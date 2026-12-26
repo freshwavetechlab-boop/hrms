@@ -10,6 +10,9 @@ import { mailConversationNewestFirst, mailMessageForConversation } from '../util
 import type { MailComposeMode, MailComposeSession, MailFolder, MailList, MailListQuery, MailMessage, MailMessageDetail, MailSetup, MailWorkspaceAdapter } from '../types/mailWorkspace'
 import './MailWorkspace.css'
 
+import { useWindowsMode } from '../theme/workspaceMode'
+import { WorkspaceIcon } from '../theme/WorkspaceTheme'
+
 const folders: MailFolder[] = ['Inbox', 'Sent', 'Outbox', 'Drafts', 'Archived']
 const allModes: MailComposeMode[] = ['New', 'Reply', 'ReplyAll', 'Forward']
 const rowKey = (message: Pick<MailMessage, 'source' | 'id'>) => `${message.source}:${message.id}`
@@ -22,6 +25,7 @@ export type MailWorkspaceProps = {
 }
 export default function MailWorkspace({ adapter, scopeKey, title = 'Mail', initialFolder = 'Inbox', initialMessage, composeModes = allModes, readOnlyTo = false, defaultTo, contactMailbox = false, headerActions, onBusyChange, refreshKey }: MailWorkspaceProps) {
   const session = useAuthSession()
+  const windows = useWindowsMode() && contactMailbox
   const user = session?.user
   const accessFingerprint = JSON.stringify(user ? [user.id, user.clientId, user.isActive, user.mustChangePassword, user.clientAccessMode,
     [...(user.assignedClientIds || [])].sort((a, b) => a - b), user.recruitmentScopeMode, [...(user.recruitmentLocationIds || [])].sort((a, b) => a - b), user.employeeId,
@@ -185,8 +189,8 @@ export default function MailWorkspace({ adapter, scopeKey, title = 'Mail', initi
       {effectiveSetup && <div className="mail-workspace-connection-status"><Tooltip title={effectiveSetup.lastSyncAtUtc ? `Last incoming sync: ${dateLabel(effectiveSetup.lastSyncAtUtc)}` : 'Incoming mail has not synchronized yet.'}><Tag>{effectiveSetup.imapEnabled ? 'Incoming enabled' : 'Incoming disabled'}</Tag></Tooltip><Tag color={effectiveSetup.deliveryPaused || !effectiveSetup.deliveryEnabled ? 'orange' : 'green'}>{effectiveSetup.deliveryPaused ? 'Delivery paused' : effectiveSetup.deliveryEnabled ? 'Delivery enabled' : 'Delivery disabled'}</Tag></div>}
     </div>
       <div className="mail-workspace-search"><Input.Search aria-label="Search mail" placeholder="Search messages" allowClear value={query.search} onChange={event => changeQuery({ search: event.target.value })} onSearch={search => changeQuery({ search })} /></div>
-      <Space wrap className="mail-workspace-header-actions"><Popover content={filters} title="Filter mail" trigger="click" placement="bottomRight"><Button icon={<FilterOutlined />} aria-label={`Filter mail${filterCount ? ` (${filterCount} active)` : ''}`} title="Filter mail"><span className="mail-workspace-action-text">Filters</span>{filterCount ? ` (${filterCount})` : ''}</Button></Popover>
-        <Button icon={<ReloadOutlined />} aria-label="Refresh mail" title="Refresh mail" loading={loading} onClick={refresh}><span className="mail-workspace-action-text">Refresh</span></Button>
+      <Space wrap className="mail-workspace-header-actions"><Popover content={filters} title="Filter mail" trigger="click" placement="bottomRight"><Button icon={windows ? <WorkspaceIcon icon="mailFilter" /> : <FilterOutlined />} aria-label={`Filter mail${filterCount ? ` (${filterCount} active)` : ''}`} title="Filter mail"><span className="mail-workspace-action-text">Filters</span>{filterCount ? ` (${filterCount})` : ''}</Button></Popover>
+        <Button icon={windows ? <WorkspaceIcon icon="mailRefresh" /> : <ReloadOutlined />} aria-label="Refresh mail" title="Refresh mail" loading={loading} onClick={refresh}><span className="mail-workspace-action-text">Refresh</span></Button>
         {adapter.sync && effectiveSetup?.canSync && <Button icon={<SyncOutlined />} aria-label="Sync mailbox" title={effectiveSetup.imapEnabled ? 'Sync mailbox' : 'Enable incoming mail in the existing Email settings'} disabled={!effectiveSetup.imapEnabled} loading={syncing} onClick={() => void sync()}><span className="mail-workspace-action-text">Sync mailbox</span></Button>}
         {effectiveSetup && effectiveSetup.canCompose !== false && allowedModes.includes('New') && <Button type="primary" aria-label="New message" icon={<EditOutlined />} onClick={() => startCompose('New')}><span className="mail-workspace-desktop-label">New message</span><span className="mail-workspace-mobile-label">New</span></Button>}{headerActions}
       </Space>
@@ -198,7 +202,8 @@ export default function MailWorkspace({ adapter, scopeKey, title = 'Mail', initi
       <nav className="mail-workspace-folders" aria-label="Mail folders">{folders.map(folder => {
         const count = effectiveSetup?.folders.find(item => item.name === folder)
         return <button type="button" className={query.folder === folder ? 'is-active' : ''} key={folder} aria-current={query.folder === folder ? 'page' : undefined} onClick={() => changeQuery({ folder })}>
-          {folder === 'Inbox' ? <InboxOutlined /> : folder === 'Sent' || folder === 'Outbox' ? <SendOutlined /> : <MailOutlined />}<span>{folder}</span><b aria-label={`${folder} ${folder === 'Inbox' ? 'unread' : 'total'} count`}>{count ? folder === 'Inbox' ? count.unread : count.total : '—'}</b>
+          {windows ? <WorkspaceIcon icon={folder} /> : folder === 'Inbox' ? <InboxOutlined /> : folder === 'Sent' || folder === 'Outbox' ? <SendOutlined /> : <MailOutlined />}
+          <span>{folder}</span><b aria-label={`${folder} ${folder === 'Inbox' ? 'unread' : 'total'} count`}>{count ? folder === 'Inbox' ? count.unread : count.total : '—'}</b>
         </button>
       })}</nav>
       <div className="mail-workspace-list-pane"><div className="mail-workspace-list-heading"><strong>{query.folder}</strong><span>{list.key === listKey ? list.value.total : 0} messages</span></div>
@@ -210,7 +215,7 @@ export default function MailWorkspace({ adapter, scopeKey, title = 'Mail', initi
               <span className="mail-workspace-row-meta"><Tag color={row.status === 'Failed' ? 'error' : row.status === 'Sent' ? 'green' : row.status === 'Queued' ? 'blue' : undefined}>{row.status}</Tag>{row.hasAttachments && <span><PaperClipOutlined /> {row.attachmentCount}</span>}{!row.isRead && <span>Unread</span>}</span>
             </button>
             {adapter.state && row.source !== 'Draft' && <Button className="mail-workspace-star" type="text" icon={row.isStarred ? <StarFilled /> : <StarOutlined />} aria-label={`${row.isStarred ? 'Unstar' : 'Star'} ${row.subject || 'message'}`} disabled={stateBusy} onClick={() => void changeState(row, { isStarred: !row.isStarred })} />}
-          </article>) : <Empty description="No messages match these filters." />}
+          </article>) : <Empty image={windows ? <WorkspaceIcon icon="mailSearch" /> : undefined} description="No messages match these filters." />}
         </div>
         <div className="mail-workspace-pagination"><Pagination size="small" current={query.page} pageSize={query.pageSize} total={list.key === listKey ? list.value.total : 0} showSizeChanger pageSizeOptions={[10, 25, 50]} onChange={(page, pageSize) => changeQuery({ page, pageSize })} /></div>
       </div>
@@ -239,7 +244,7 @@ export default function MailWorkspace({ adapter, scopeKey, title = 'Mail', initi
               return <CommunicationAttachmentArea files={source.attachments.map((file, index) => ({ id: file.contentKey || file.publicId || String(index), name: file.fileName, sizeBytes: file.fileSizeBytes, locked: true, status: file.status, error: file.error, previewUnavailable: !file.contentKey && !file.publicId || ['Rejected', 'Retry', 'Pending'].includes(file.status || '') }))}
                 onPreview={adapter.previewAttachment ? async file => { const target = source.attachments.find((item, index) => (item.contentKey || item.publicId || String(index)) === file.id); if (target) { try { await adapter.previewAttachment!(target) } catch (failure) { setDetailError(failure instanceof Error ? failure.message : 'The attachment could not be opened.') } } } : undefined} />
             }} />
-        </> : <div className="mail-workspace-placeholder"><Empty description="Choose a message to read its conversation." /></div>}</div>
+        </> : <div className="mail-workspace-placeholder"><Empty image={windows ? <WorkspaceIcon icon="mailRead" /> : undefined} description="Choose a message to read its conversation." /></div>}</div>
       </div>
     </div>
     {compose?.scope === accessScope && (!contactMailbox || allowedModes.length > 0) && <MailDraftComposer key={`${accessScope}:${compose.version}`} adapter={adapter} scopeKey={accessScope} session={compose.session}

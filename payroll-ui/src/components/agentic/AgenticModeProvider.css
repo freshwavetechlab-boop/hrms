@@ -1,9 +1,17 @@
+.agentic-mode-button .agentic-mode-beta {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 5px;
+  border-radius: 5px;
+  color: #075d9d;
+  background: #dceeff;
+  font-size: 10px;
+  line-height: 1.25;
+  font-weight: 750;
+  letter-spacing: .04em;
+}
+
 .agentic-mode-button.ant-btn {
   color: var(--accent, #714bff);
   border-color: var(--accent-border, #d8cfff);
-}
-
-@media (max-width: 767px) {
-  .agentic-mode-button-label { display: none; }
-  .agentic-mode-button.ant-btn { padding-inline: 9px; }
 }

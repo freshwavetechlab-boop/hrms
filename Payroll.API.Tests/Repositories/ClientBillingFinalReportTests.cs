@@ -94,6 +94,67 @@ public class ClientBillingFinalReportTests
     }
 
     [Fact]
+    public void Unreferenced_monthly_split_bills_saved_pf_by_earned_basic_and_flat_phone_only_once()
+    {
+        var row = Employee with { WorkLocationId = 0, GrossPay = 11000, StatutoryDeductions = 1000, NetPay = 10000 };
+        var sites = new Dictionary<int, string> { [10] = "HQ", [20] = "Field" };
+        var details = MonthlyPfSplit();
+        var parts = AllocateRegionalPayroll(row, details, sites);
+        Assert.Equal(2, parts.Count);
+        Assert.All(parts, p => Assert.Null(p.BillingIssue));
+        Assert.Equal(row.NetPay, parts.Sum(p => p.NetPay));
+        Assert.Equal(row.StatutoryDeductions, parts.Sum(p => p.StatutoryDeductions));
+        decimal[] Amounts(string code) => parts.OrderBy(p => p.WorkLocationId)
+            .Select(p => p.SiteLines!.Where(l => l.ComponentCode == code).Sum(l => l.Amount)).ToArray();
+        Assert.Equal(new decimal[] { 250, 750 }, Amounts("CUSTOM_PF"));
+        Assert.Equal(new decimal[] { 250, 750 }, Amounts("CUSTOM_ER"));
+        Assert.Equal(new decimal[] { 10, 31 }, Amounts("EPF_ADMIN"));
+        Assert.Equal(new decimal[] { 10, 31 }, Amounts("EPF_EDLI"));
+        Assert.Equal(new decimal[] { 0, 1000 }, Amounts("TEL_ALLOW"));
+        Assert.Equal(50000m, Amounts("INITIAL_CTC").Sum());
+        var report = BuildFinalBillingReport(parts.ToList(), [], [], true, [],
+            [Rule(1, "Component Category", "Earning"), Rule(2, "Statutory Type", "PF Employer"),
+             Rule(3, "Payroll Component", "EPF_ADMIN"), Rule(4, "Payroll Component", "EPF_EDLI")], regional: true);
+        Assert.Equal(12082m * 1.18m, report.Rows.Sum(r => (decimal)r["Invoice"]!));
+        // An invoice projection must not silently resolve the employee's payslip reference.
+        Assert.Throws<Payroll.API.Services.PayrollLocationPayslipProjection.MonthlyReferenceRequired>(() =>
+            Payroll.API.Services.PayrollLocationPayslipProjection.Build(new PayRunEmployee { DetailsJson = details }, null));
+    }
+
+    [Fact]
+    public void Regional_pf_split_respects_saved_reference_and_blocks_unrelated_monthly_pay_or_wrong_days()
+    {
+        var sites = new Dictionary<int, string> { [10] = "HQ", [20] = "Field" };
+        var parts = AllocateRegionalPayroll(Employee, MonthlyPfSplit(reference: true), sites);
+        Assert.Equal(1000m, parts.Single(p => p.WorkLocationId == 10).SiteLines!.Single(l => l.ComponentCode == "CUSTOM_ER").Amount);
+        foreach (var details in new[] { MonthlyPfSplit(earning: "ARREARS"), MonthlyPfSplit(firstDays: 14) })
+            Assert.NotNull(Assert.Single(AllocateRegionalPayroll(Employee, details, sites)).BillingIssue);
+    }
+
+    private static string MonthlyPfSplit(bool reference = false, string earning = "TEL_ALLOW", int firstDays = 15)
+    {
+        object Part(int id, int days, int earned) => new { PartKey = $"site-{id}", AssignmentId = $"a-{id}",
+            WorkLocationId = id, PayrollDays = 31, PresentDays = days, PayableDays = days,
+            Scope = earned == 0 ? "Monthly" : "SourceFormulaPerPart", Earned = earned, Monthly = earned };
+        object Monthly(string code, string category, int amount, string statutoryType = "None") =>
+            new { Id = code, Category = category, StatutoryType = statutoryType, amount, monthlyAmount = amount,
+                ProRata = false, locationParts = new[] { Part(20, 15, 0), Part(10, 16, 0) } };
+        var lines = new List<object>
+        {
+            new { Id = "MONTHLY_SPLIT", Category = "Summary", monthlySplit = new[] {
+                new MonthlySplitInput(10, 16), new MonthlySplitInput(20, firstDays) } },
+            new { Id = "BASIC", Category = "Earning", amount = 10000,
+                locationParts = new[] { Part(20, 15, 7500), Part(10, 16, 2500) } },
+            Monthly(earning, "Earning", 1000), Monthly("INITIAL_CTC", "Correction", 50000),
+            Monthly("CUSTOM_PF", "Deduction", 1000, "PF Employee"),
+            Monthly("CUSTOM_ER", "Benefit", 1000, "PF Employer"),
+            Monthly("EPF_ADMIN", "Benefit", 41), Monthly("EPF_EDLI", "Benefit", 41)
+        };
+        if (reference) lines.Add(new { Id = "LOCATION_REFERENCE", Category = "Summary", referenceAssignmentId = "a-10" });
+        return JsonSerializer.Serialize(lines);
+    }
+
+    [Fact]
     public void Regional_report_flags_days_only_split_without_creating_an_invoice_amount()
     {
         var employees = AllocateRegionalPayroll(Employee, """

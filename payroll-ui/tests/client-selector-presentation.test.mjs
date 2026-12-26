@@ -98,10 +98,30 @@ test('PayrollScopeSelect shares the renderer while preserving selection type, di
   assert.equal(walk(p => p['aria-label'] === 'No saved payroll for selected month', resolve(location.props.options[0].label)).length, 1)
 })
 
+test('settings filters start with all clients and keep global rows when switching clients', () => {
+  const { default: SettingsClientScope, inSettingsScope } = load('components/SettingsClientScope.tsx')
+  const rows = [0, 51, 52]
+  assert.deepEqual(rows.filter(id => inSettingsScope(0, id)), rows)
+  assert.deepEqual(rows.filter(id => inSettingsScope(52, id)), [0, 52])
+  assert.equal(inSettingsScope(51, null), true)
+  const changes = []
+  const header = SettingsClientScope({ clients: [{ id: 51, name: 'First' }, { id: 52, name: 'Second' }],
+    value: 0, onChange: value => changes.push(value), label: 'Attachments client', allLabel: 'Global / all clients' })
+  assert.equal(header.props.slot, 'workspace-client-controls')
+  const selector = header.props.children.props
+  assert.equal(selector.value, 0)
+  assert.equal(selector.options[0].label, 'Global / all clients')
+  assert.deepEqual(selector.options.map(option => option.value), [0, 51, 52])
+  selector.onChange(52)
+  selector.onChange(0)
+  assert.deepEqual(changes, [52, 0])
+})
+
 test('requested module entry points route client selections through the shared renderer', () => {
   const modules = {
     Dashboard: ['pages/DashboardPage.tsx', /\.map\(clientChoice\)/],
     Settings: ['pages/SettingsPage.tsx', /clientSelectProps\(clients\.map/],
+    'Settings header': ['components/SettingsClientScope.tsx', /clientSelectProps\(clients\.map\(clientChoice\)\)/],
     Employees: ['pages/EmployeePage.tsx', /employeeClientOptions\(clients/],
     Attendance: ['pages/PayrollAttendancePage.tsx', /clients\.map\(clientChoice\)/],
     Payroll: ['components/PayRunsPanel.tsx', /\.\.\.clientChoice\(client\)/],
@@ -116,4 +136,5 @@ test('requested module entry points route client selections through the shared r
   const shell = readFileSync(new URL('../src/SettingsApp.tsx', import.meta.url), 'utf8')
   assert.match(shell, /ClientOptionLabel choice=\{clientChoice\(scopedClient\)\}/, 'Fixed client scope shares uploaded logo and count rendering')
   assert.match(shell, /<ClientMetadataProvider><div className=\{shellClassName\}>/, 'One provider enriches selectors across every shell module inside the agentic providers')
+  assert.match(shell, /<SupportCall request=\{callRequest\} key=\{currentUser\?\.id\}>\s*\{standalone \?/, 'The same call stays mounted across standalone and portal views')
 })

@@ -46,10 +46,12 @@ import { billingOnlySettings, canOpenReport, hasReportWorkspace } from './utils/
 import { assignedClients, isSelectedClientUser, isUnrestrictedClientAdmin } from './utils/clientAccess'
 import type { ReportDefinition, ReportingMenu } from './pages/ReportingPage'
 import RecruitmentPage, { recruitmentViews, type RecruitmentPageView, type RecruitmentRequestNavigation } from './pages/RecruitmentPage'
-import { permittedRecruitmentQSections } from './utils/recruitmentQMode'
+import { permittedRecruitmentQSections, recruitmentQUrl, windowsRecruitmentSection, type RecruitmentQSection } from './utils/recruitmentQMode'
 import RecruitmentOfferClientSelect from './components/RecruitmentOfferClientSelect'
 import { apiRequest, getJsonResult } from './services/apiClient'
 import { SupportCall } from './shared/SupportCall'
+import AdminCallDirectory from './components/AdminCallDirectory'
+import { PhoneOutlined } from '@ant-design/icons'
 import MyProfilePage from './pages/MyProfilePage'
 import TravelAdvancesPage from './pages/TravelAdvancesPage'
 import WorkflowPage from './pages/WorkflowPage'
@@ -469,6 +471,9 @@ export default function SettingsApp() {
     return true
   }
   const quickRecruitmentSections = permittedRecruitmentQSections(currentUser).filter(section => navigationVisible(section.path) && canUseDestination(section.path))
+  const windowsSection = windows && routeModule === 'TalentAcquisition'
+    ? windowsRecruitmentSection(quickRecruitmentSections, routeLocation.pathname, recruitmentQuery) : undefined
+  const talentNavigation = useRef<((section: RecruitmentQSection) => void) | null>(null)
   const firstVisibleDestination = (moduleCode?: ModuleCode) => (moduleCode ? [moduleCode] : modules.map(module => module.code))
     .filter(code => canAccessModule(code)).flatMap(code => navigationVisibleRoutes(hiddenNavigationIds, `module:${code}`)).find(canUseDestination)
   const visibleModules = modules.filter(module => canAccessModule(module.code) && navigationVisibleRoutes(hiddenNavigationIds, `module:${module.code}`).some(canUseDestination))
@@ -490,6 +495,7 @@ export default function SettingsApp() {
     return () => document.removeEventListener('keydown', close)
   }, [modulePicker])
   const [showMyTasks, setShowMyTasks] = useState(false)
+  const [adminCallsOpen, setAdminCallsOpen] = useState(false)
   const [collapsedFlyout, setCollapsedFlyout] = useState<string | null>(null)
   const [payrollSetupOpen, setPayrollSetupOpen] = useState(() => allPayrollSetupMenus.includes(savedTab ?? 'Organization'))
   const [integrationsOpen, setIntegrationsOpen] = useState(() => securityAppsTab !== null)
@@ -548,7 +554,7 @@ export default function SettingsApp() {
       navigate(item.route || '/dashboard')
     }
   }
-  const pageTitle = isProfile ? 'My Profile' : showMyTasks ? 'My Tasks' : mainModule === 'Dashboard' ? activeDashboard.name : mainModule === 'Settings' ? billingSettingsRoute ? billingChild.label : settingsSection === 'LeaveAttendance' ? leaveAttendanceTab : tab : mainModule === 'LeaveAttendance' ? 'Attendance Review' : mainModule === 'Employees' ? employeeTab : mainModule === 'TalentAcquisition' ? recruitmentNavigationLabel(recruitmentView, recruitmentNavQuery) : mainModule === 'Security' ? securityAppsTab ?? securityAppSettingsTab ?? securityTab : mainModule === 'Reports' ? reportingReport.name : mainModule === 'Workflows' ? workflowTab : isPayHistory ? 'Pay History' : mainModule === 'Payroll' ? payrollTab : 'Pay Run'
+  const pageTitle = isProfile ? 'My Profile' : showMyTasks ? 'My Tasks' : mainModule === 'Dashboard' ? activeDashboard.name : mainModule === 'Settings' ? billingSettingsRoute ? billingChild.label : settingsSection === 'LeaveAttendance' ? leaveAttendanceTab : tab : mainModule === 'LeaveAttendance' ? 'Attendance Review' : mainModule === 'Employees' ? employeeTab : mainModule === 'TalentAcquisition' ? windowsSection?.label ?? recruitmentNavigationLabel(recruitmentView, recruitmentNavQuery) : mainModule === 'Security' ? securityAppsTab ?? securityAppSettingsTab ?? securityTab : mainModule === 'Reports' ? reportingReport.name : mainModule === 'Workflows' ? workflowTab : isPayHistory ? 'Pay History' : mainModule === 'Payroll' ? payrollTab : 'Pay Run'
   const breadcrumbItems = isProfile
     ? [{ title: 'Account' }, { title: pageTitle }]
     : billingSettingsRoute
@@ -573,16 +579,18 @@ export default function SettingsApp() {
           : mainModule === 'TalentAcquisition'
             ? recruitmentDescriptions[pageTitle] ?? activeModule.description
             : surfaceDescriptions[pageTitle] ?? activeModule.description
-  const pageIconName: IconName = isProfile ? 'user' : showMyTasks ? 'tasks' : activeModule.icon
+  const pageIconName: IconName = isProfile ? 'user' : showMyTasks ? 'tasks' : windowsSection?.icon ?? activeModule.icon
   const accountMenu: MenuProps = {
     items: [
       { key: 'account-info', disabled: true, label: <div className="account-menu-card"><strong>{currentUser?.displayName}</strong><small>{currentUser?.email}</small><span>{currentUser?.roles.join(', ')}</span></div> },
       { key: 'profile', icon: <UserOutlined />, label: 'My Profile & Documents' },
+      { key: 'admin-call', icon: <span style={{ width: 22 }}><WorkspaceIcon icon="handset"><PhoneOutlined /></WorkspaceIcon></span>, label: 'Call an admin' },
       { type: 'divider' },
       { key: 'logout', danger: true, icon: <LogoutOutlined />, label: 'Logout' }
     ],
     onClick: ({ key }) => {
       if (key === 'profile') navigate('/profile')
+      if (key === 'admin-call') setAdminCallsOpen(true)
       if (key === 'logout') void session?.logout()
     }
   }
@@ -894,7 +902,9 @@ export default function SettingsApp() {
   }
 
   const setTab = (nextTab: SettingsTab) => { setShowMyTasks(false); setSettingsSection('General'); saveMenuPreference('payroll.tab', nextTab); setActiveTab(nextTab); navigate(`/settings/${slug(nextTab)}`) }
-  const moduleDestination = (code: ModuleCode) => hiddenNavigationKey ? firstVisibleDestination(code) || '/profile'
+  const moduleDestination = (code: ModuleCode, grid = windows) => grid && code === 'TalentAcquisition' && quickRecruitmentSections.length
+    ? recruitmentQUrl(quickRecruitmentSections[0].key, { embedded: true })
+    : hiddenNavigationKey ? firstVisibleDestination(code) || '/profile'
     : code === 'Security' && !canManageSecurity ? '/security/apps/notifications' : modulePaths[code]
   const setModule = (nextModule: ModuleCode) => { setShowMyTasks(false); setMainModule(nextModule); navigate(moduleDestination(nextModule)) }
   const setPayrollModuleTab = (nextTab: PayrollTab) => { saveMenuPreference('payroll.payrollTab', nextTab); setPayrollTab(nextTab); setShowMyTasks(false); setMainModule('Payroll'); navigate(nextTab === 'Adjustments' ? '/payroll/adjustments' : nextTab === 'Off-cycle Run' ? '/payroll/off-cycle' : nextTab === 'Employee Tax Profile' ? '/payroll/tax-profile' : nextTab === 'Travel Advances' ? '/payroll/travel-advances' : '/payroll/regular') }
@@ -965,6 +975,18 @@ export default function SettingsApp() {
     </>
     if (mainModule === 'LeaveAttendance') return <>{menuLink('/attendance', 'Attendance Review', true, () => setModule('LeaveAttendance'), 'Pre-payroll')}</>
     if (mainModule === 'Employees') return <>{menuLink('/employees/master', 'Employee Master', employeeTab === 'Employee Master', () => setEmployeeModuleTab('Employee Master'), 'Core HR', employeeMenuIcons['Employee Master'])}{canViewEmployeeCommunication && menuLink('/employees/communications', 'Employee Communication', employeeTab === 'Employee Communication', () => setEmployeeModuleTab('Employee Communication'), 'Engage', employeeMenuIcons['Employee Communication'])}{menuLink('/employees/org-structure', 'Org Structure', employeeTab === 'Org Structure', () => setEmployeeModuleTab('Org Structure'), 'Hierarchy', employeeMenuIcons['Org Structure'])}</>
+    if (mainModule === 'TalentAcquisition' && windows && quickRecruitmentSections.length) {
+      return quickRecruitmentSections.map(section => <Link key={section.key} {...navAttrs(section.label)}
+        to={recruitmentQUrl(section.key, { embedded: true, clientId: Number(recruitmentQuery.get('clientId')) })}
+        className={windowsSection?.key === section.key ? 'active' : ''}
+        aria-current={windowsSection?.key === section.key ? 'page' : undefined}
+        onClick={event => {
+          if (menuClickIsNewTabIntent(event)) return
+          const go = talentNavigation.current
+          if (go) event.preventDefault()
+          navigateFromMenu(() => go?.(section.key))
+        }}>{menuContent(section.label, undefined, section.icon)}</Link>)
+    }
     if (mainModule === 'TalentAcquisition') return <>
       <Menu
         className="recruitment-nav-menu"
@@ -1033,7 +1055,9 @@ export default function SettingsApp() {
     if (mainModule === 'LeaveAttendance') return <PayrollAttendancePage />
     if (mainModule === 'Payroll') return isPayHistory ? <PayHistoryPage /> : payrollTab === 'Employee Tax Profile' ? hasAnyPermission('employees.view', 'employees.manage') ? <EmployeeTaxProfileManager /> : <div className="card">Employee tax profile access is not assigned to this login.</div> : payrollTab === 'Travel Advances' ? <TravelAdvancesPage /> : <PayrollPage key={payrollTab} mode={payrollTab === 'Adjustments' ? 'adjustments' : 'payrun'} runType={payrollTab === 'Off-cycle Run' ? 'Off-cycle Run' : 'Regular Run'} />
     if (mainModule === 'Employees') return employeeTab === 'Employee Communication' ? <EmployeeCommunicationPage /> : <EmployeePage view={(employeeTab === 'Org Structure' ? 'org' : 'master') as EmployeePageView} />
-    if (mainModule === 'TalentAcquisition') return <RecruitmentPage view={interviewOnly ? 'Interviews' : recruitmentView} onRequestNavigationChange={setRequestNavigation} quickSections={quickRecruitmentSections} />
+    if (mainModule === 'TalentAcquisition') return <RecruitmentPage view={interviewOnly ? 'Interviews' : recruitmentView}
+      onRequestNavigationChange={setRequestNavigation} quickSections={quickRecruitmentSections}
+      windowsNavigation={windowsSection ? talentNavigation : undefined} canViewQuickTasks={canUseDestination('/tasks')} />
     if (mainModule === 'Reports') return <ReportingPage activeMenu={reportingTab} activeReport={reportingReport} />
     if (mainModule === 'Workflows') return <WorkflowPage activeMenu={hasAnyPermission('workflow.manage') ? workflowTab : 'API Catalog'} />
     if (billingOnly || (billingSettingsRoute && canManageBilling)) return billingChild === billingSettingsPages[1]
@@ -1084,7 +1108,7 @@ export default function SettingsApp() {
       style: mode === 'grid' ? { '--tile-index': index } as CSSProperties : undefined,
     }
     if (module.disabled) return <button {...props} type="button" disabled key={module.code}>{contents}</button>
-    return <Link {...props} key={module.code} to={moduleDestination(module.code)} aria-current={active ? 'page' : undefined}
+    return <Link {...props} key={module.code} to={moduleDestination(module.code, mode === 'grid')} aria-current={active ? 'page' : undefined}
       onClick={event => {
         if (menuClickIsNewTabIntent(event)) return
         selectMode(mode === 'grid')
@@ -1095,11 +1119,13 @@ export default function SettingsApp() {
   })
   const shellClassName = ['hrms-shell', windows ? 'windows-workspace' : '', navOpen ? '' : 'rail-collapsed', appDrawerOpen ? 'drawer-open' : '', mobileShell && navOpen ? 'mobile-nav-open' : ''].filter(Boolean).join(' ')
 
-  if (routeModule === 'TalentAcquisition' && recruitmentQuery.get('q') === '1' && quickRecruitmentSections.some(section => section.path === routeLocation.pathname)) {
-    return <ClientMetadataProvider><RecruitmentPage view={recruitmentView} quickSections={quickRecruitmentSections} canViewQuickTasks={canUseDestination('/tasks')} /></ClientMetadataProvider>
-  }
-
-  return <WorkspaceTheme windows={windows}><AgenticModeProvider><PayrollAgenticProvider enabled={!showMyTasks && !isProfile && ['Settings', 'Employees', 'LeaveAttendance', 'Payroll'].includes(mainModule)}><ClientMetadataProvider><SupportCall request={callRequest}><div className={shellClassName}>
+  const standalone = routeModule === 'TalentAcquisition' && recruitmentQuery.get('q') === '1'
+    && quickRecruitmentSections.some(section => section.path === routeLocation.pathname)
+  // A portal call belongs to the signed-in user, even while switching recruitment views.
+  return <WorkspaceTheme windows={windows && !standalone}><SupportCall request={callRequest} key={currentUser?.id}>
+    {standalone ? <ClientMetadataProvider><RecruitmentPage view={recruitmentView} returnToWindows={windows}
+      quickSections={quickRecruitmentSections} canViewQuickTasks={canUseDestination('/tasks')} /></ClientMetadataProvider>
+    : <AgenticModeProvider><PayrollAgenticProvider enabled={!showMyTasks && !isProfile && ['Settings', 'Employees', 'LeaveAttendance', 'Payroll'].includes(mainModule)}><ClientMetadataProvider><div className={shellClassName}>
     <MailAutomationProvider enabled={!selectedClientAccess && Boolean(currentUser?.permissions.includes('settings.manage'))} />
     {mobileShell && navOpen && <button className="hrms-sidebar-scrim" type="button" aria-label="Close sidebar" onClick={() => setNavOpen(false)} />}
     <aside className="hrms-sidebar" ref={sidebarRef} inert={appDrawerOpen}>
@@ -1138,9 +1164,8 @@ export default function SettingsApp() {
           {currentUser && canUseDestination('/security/apps/notifications') && canUseGlobalMailbox(currentUser) && <SupportTicketsButton key={currentUser.id} userId={currentUser.id} />}
           </div>
           </div>
-          <TopbarClientScope workspace={pageWorkspace} external={clientScopedAdmin}>{clientScopeControl}</TopbarClientScope>
+          <TopbarClientScope workspace={pageWorkspace} external={clientScopedAdmin && !(windowsSection && selectedClientAccess)}>{clientScopeControl}</TopbarClientScope>
           <div className="hrms-topbar-utilities" role="group" aria-label="Notifications and account">
-          {isSuperAdmin && <FrevoPilot />}
           <ActionNotifications />
           <PayrollInactivityNotifications />
           <ModuleLauncherButton mode={modulePicker} onOpen={setModulePicker} />
@@ -1153,6 +1178,7 @@ export default function SettingsApp() {
           </div>
         </div>
         <AppPageHeader workspace={pageWorkspace} externalClientScope title={pageTitle} description={pageDescription}
+          actions={isSuperAdmin && mainModule === 'Dashboard' && !showMyTasks && !isProfile ? <FrevoPilot /> : undefined}
           icon={<WorkspaceIcon icon={mainModule === 'Dashboard' && !showMyTasks && !isProfile ? dashboardIcon(activeDashboard.code) : menuArtwork(pageTitle, pageIconName)}><AppIcon name={pageIconName} /></WorkspaceIcon>} breadcrumbs={breadcrumbItems} />
       </div>
       <div className="hrms-content">
@@ -1160,6 +1186,7 @@ export default function SettingsApp() {
       </div>
       <div id="workspace-page-footer" className="hrms-page-footer" />
     </main>
+    {adminCallsOpen && currentUser && <AdminCallDirectory onClose={() => setAdminCallsOpen(false)} />}
     <div className="drawer-scrim" aria-hidden onClick={() => setModulePicker(null)} />
     <aside id="hrms-module-drawer" className="module-drawer" aria-label="Choose module" aria-hidden={!appDrawerOpen} inert={!appDrawerOpen}>
       <header><div><span className="eyebrow purple">App Launcher</span><h3>Choose module</h3></div><button type="button" aria-label="Close app modules" onClick={() => setModulePicker(null)}><AppIcon name="close" /></button></header>
@@ -1167,7 +1194,8 @@ export default function SettingsApp() {
     </aside>
     <ModuleGridDialog open={modulePicker === 'grid'} onClose={() => setModulePicker(null)}
       renderChoices={query => moduleChoices('grid', query)} />
-  </div></SupportCall></ClientMetadataProvider></PayrollAgenticProvider></AgenticModeProvider></WorkspaceTheme>
+  </div></ClientMetadataProvider></PayrollAgenticProvider></AgenticModeProvider>}
+  </SupportCall></WorkspaceTheme>
 }
 
 function callRequest(path: string, init: RequestInit) {

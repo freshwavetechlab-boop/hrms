@@ -227,34 +227,41 @@
 @keyframes hrms-card-enter { from { opacity: 0; transform: translateY(10px) rotateY(-55deg) scale(.95); } }
 @keyframes hrms-module-tap { 50% { transform: translate(-2px, -2px) rotate(-14deg) scale(.84); } }
 
+/* Reserve space for the account and module controls before sizing the dashboard name. */
+@container workspace-tools (min-width: 720px) {
+  .hrms-topbar .hrms-topbar-primary-actions { flex: 1 1 0; }
+  .hrms-topbar .hrms-client-scope { flex: 0 1 clamp(234px, 25cqi, 438px); }
+}
 @container workspace-tools (max-width: 1240px) {
-  .hrms-client-scope { flex-basis: 234px; gap: 7px; padding-inline-start: 7px; }
+  .hrms-client-scope { gap: 7px; padding-inline-start: 7px; }
   .hrms-module-launcher { font-size: 13px; }
   .hrms-module-launcher .hrms-module-list { gap: 6px; padding: 0 8px; }
   .hrms-topbar .hrms-tasks-link { gap: 5px; padding-inline: 8px 11px; font-size: 14px; }
 }
 @container workspace-tools (max-width: 1125px) {
   .hrms-topbar .dashboard-switcher > span { display: none; }
+  .hrms-topbar .hrms-topbar-primary-actions { gap: 6px; }
+  .hrms-topbar .hrms-topbar-primary-actions .agentic-mode-button.ant-btn { gap: 5px; padding-inline: 8px; font-size: 13px; }
+  .hrms-topbar .hrms-topbar-utilities { gap: 10px; }
 }
 @container workspace-tools (min-width: 900px) and (max-width: 1125px) {
   .hrms-topbar-tools:not(:has(.hrms-client-field :is(.ant-select,.scoped-client-chip,.excel-payslip-history-client))) .dashboard-switcher > span { display: inline-block; }
 }
-@container workspace-tools (max-width: 1075px) {
-  .hrms-topbar-primary-actions:has(.hrms-support-link) .agentic-mode-button-label { display: none; }
-  .hrms-topbar-primary-actions:has(.hrms-support-link) .agentic-mode-button.ant-btn { padding-inline: 10px; }
+@container workspace-tools (min-width: 900px) and (max-width: 959px) {
+  .hrms-topbar .hrms-client-scope { flex-basis: 208px; }
+  .hrms-client-label .module-artwork { width: 25px; }
 }
-@container workspace-tools (max-width: 745px) {
-  .hrms-topbar .hrms-topbar-primary-actions .agentic-mode-button-label { display: none; }
-}
-@container workspace-tools (max-width: 985px) {
+@container workspace-tools (max-width: 899px) {
   .hrms-topbar .hrms-client-scope { order: 1; flex: 1 1 100%; max-width: 100%; }
+}
+@container workspace-tools (max-width: 719px) {
+  .hrms-topbar .hrms-topbar-primary-actions { flex-wrap: wrap; }
 }
 @media (max-width: 640px) {
   .hrms-work-links { gap: 5px; margin-inline: 0; }
   .hrms-topbar .hrms-work-links .hrms-support-link { padding-inline: 4px; }
   .hrms-topbar .hrms-tasks-link { margin: 0; gap: 4px; min-height: 36px; padding: 2px 8px; font-size: 13px; }
   .hrms-topbar .hrms-tasks-link .module-artwork { width: 26px; height: 26px; }
-  .hrms-topbar .hrms-topbar-primary-actions .agentic-mode-button-label { display: none; }
   .hrms-topbar:has(.hrms-module-launcher) .hrms-topbar-tools { display: contents; }
   .hrms-topbar:has(.hrms-module-launcher) .hrms-topbar-primary-actions { justify-self: end; margin: 0; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
   .hrms-topbar:has(.hrms-module-launcher) .hrms-topbar-utilities { grid-column: 1 / -1; gap: 10px; justify-content: flex-end; flex-wrap: wrap; }

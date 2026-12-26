@@ -73,7 +73,19 @@
   padding: 10px 0; border-top: 1px solid #edf0f6; font-size: 13px;
 }
 .salary-profile-line > div { flex: 1; min-width: 0; }
-.salary-profile-line .salary-profile-include { flex: none; }
+.salary-profile-inclusion {
+  display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: #495878; font-weight: 500;
+}
+.salary-profile-line:has(.salary-profile-tds) { flex-wrap: wrap; }
+.salary-profile-line b .ant-btn { color: #5143b8; margin-left: 2px; vertical-align: middle; }
+.salary-profile-tds {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 7px; flex-basis: 100%;
+  padding: 10px; background: #f5f6ff; border-radius: 10px; color: #435477; font-size: 12px;
+}
+.salary-profile-tds label { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; white-space: nowrap; }
+.salary-profile-tds .ant-input-affix-wrapper { flex: 1; min-width: 0; }
+.salary-profile-tds > span { flex-basis: 100%; font-size: 11px; }
+.salary-profile-tds [role="alert"] { color: #aa2545; }
 .salary-profile-line strong { font-weight: 550; }
 .salary-profile-line b { width: clamp(68px, 19vw, 94px); font-weight: 650; text-align: right; font-variant-numeric: tabular-nums; }
 .salary-profile-line small { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 3px; color: #64728c; font-size: 11px; }
@@ -99,4 +111,7 @@
   .salary-profile-drawer .ant-drawer-extra button { padding: 0 9px; font-size: 12px; }
   .salary-period[data-status="Active"] { padding: 14px; }
   .salary-profile-line { gap: 6px; font-size: 12px; }
+  .salary-profile-inclusion { flex-direction: column; gap: 2px; }
+  .salary-profile-tds label { flex-direction: column; align-items: stretch; gap: 3px; }
+  .salary-profile-tds { align-items: flex-end; }
 }

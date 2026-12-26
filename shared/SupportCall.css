@@ -6,6 +6,8 @@
 .frev-call .frev-call-missed { animation: none; background: #ffe7e5; color: #b72e3e; transform: rotate(135deg); }
 .frev-call-media:not(:has(video)) { display: contents; }
 .frev-call-media video { width: 100%; max-height: 54dvh; object-fit: contain; background: #102339; border-radius: 12px; }
+.frev-call-media:has(video ~ video) { display: flex; gap: 6px; }
+.frev-call-media:has(video ~ video) video { min-width: 0; flex: 1; }
 .frev-relay-video-controls { display: flex; justify-content: center; flex-wrap: wrap; gap: 6px; }
 .frev-relay-pictures:not([hidden]) { display: grid; gap: 8px; width: 100%; }
 .frev-relay-pictures canvas:not([hidden]) { width: 100%; max-height: 46dvh; object-fit: contain; background: #102339; border-radius: 12px; }

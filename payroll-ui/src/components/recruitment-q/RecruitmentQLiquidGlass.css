@@ -172,13 +172,13 @@
 }
 
 @media (any-pointer: fine) and (not (forced-colors: active)) {
-  :is(.recruitment-q, .recruitment-q-modal, .recruitment-q-editor-root, .recruitment-q-editor-drawer,
+  :where(body:has(.recruitment-q-standalone)) :is(.recruitment-q, .recruitment-q-modal, .recruitment-q-editor-root, .recruitment-q-editor-drawer,
     .recruitment-q-popups, .recruitment-q-resume-drawer) {
     --q-cursor-image: url('/assets/recruitment-q-cursor.png') 5 5;
     cursor: var(--q-cursor-image), auto;
   }
 
-  :is(.recruitment-q, .recruitment-q-modal, .recruitment-q-editor-root, .recruitment-q-editor-drawer,
+  :where(body:has(.recruitment-q-standalone)) :is(.recruitment-q, .recruitment-q-modal, .recruitment-q-editor-root, .recruitment-q-editor-drawer,
     .recruitment-q-popups, .recruitment-q-resume-drawer)
     :is(a[href], button, summary, select, input:is([type='button'], [type='checkbox'], [type='file'], [type='radio'], [type='submit']),
     [role='button'], [role='option'], [role='menuitem'], [role='tab'], .ant-select-selector, .ant-checkbox-wrapper, .ant-radio-wrapper):not(:where(
@@ -187,7 +187,7 @@
     cursor: var(--q-cursor-image), pointer;
   }
 
-  :is(.recruitment-q, .recruitment-q-modal, .recruitment-q-editor-root, .recruitment-q-editor-drawer,
+  :where(body:has(.recruitment-q-standalone)) :is(.recruitment-q, .recruitment-q-modal, .recruitment-q-editor-root, .recruitment-q-editor-drawer,
     .recruitment-q-popups, .recruitment-q-resume-drawer)
     :is(input:not([type]), input:is([type='email'], [type='number'], [type='password'], [type='search'], [type='tel'], [type='text'], [type='url']),
     textarea, [contenteditable='true']):not(:disabled) {
