@@ -20,6 +20,6 @@ export async function getApplicationDecisionOptions(application: Pick<Recruitmen
   return { ...masters, data: masters.ok ? masters.data.filter(value => /^(Rejected|Withdrawn|On Hold|Hold|Returned)$/i.test(value)).map(stage => ({ value: `status:${stage}`, label: stage, stage, requiresReason: true })) : [] }
 }
 
-export const recordApplicationDecision = (applicationId: number, option: ApplicationDecisionOption, reason: string) => option.transitionId
-  ? transitionRecruitmentApplicationSilently(applicationId, option.transitionId, reason)
+export const recordApplicationDecision = (applicationId: number, option: ApplicationDecisionOption, reason: string, quickReview = false) => option.transitionId
+  ? transitionRecruitmentApplicationSilently(applicationId, option.transitionId, reason, quickReview)
   : option.stage ? changeApplicationStage(applicationId, option.stage, reason) : Promise.reject(new Error('Choose a configured application decision.'))

@@ -95,7 +95,19 @@
 .recruitment-q-step-more:hover { text-decoration: underline; }
 .recruitment-q-candidate-row > * { min-width: 0; }
 .recruitment-q-candidate-applied { white-space: nowrap; }
-.recruitment-q-candidate-actions { display: flex; flex: 0 0 auto; justify-content: flex-end; gap: .125rem; }
+.recruitment-q-candidate-actions { display: flex; flex: 0 0 auto; flex-wrap: wrap; justify-content: flex-end; gap: .125rem; }
+.q-no-resume { flex-basis: 100%; text-align: right; color: #915211; font-weight: 600; font-size: .72rem; }
+.ant-btn.q-resume-missing { color: #935409; background: #fff7df; border: 1px solid #f4cc86; }
+.recruitment-q-action-badge.q-profile-action { color: #0c5396; background: #e5f3ff; }
+.q-profile-check .recruitment-q-editor-section, .q-profile-check label:not(.ant-checkbox-wrapper), .q-check-list { display: grid; gap: .75rem; justify-items: start; }
+.q-profile-check label:not(.ant-checkbox-wrapper) { width: 100%; justify-items: stretch; gap: .375rem; font-weight: 600; }
+.q-profile-check .ant-input-number, .q-profile-check input[type=file] { width: 100%; min-width: 0; }
+.q-profile-check .ant-checkbox-wrapper { margin: 0; overflow-wrap: anywhere; }
+.q-check-list .ant-tag { margin-inline-start: .5rem; }
+.q-check-options { display: flex; gap: .5rem; flex-wrap: wrap; min-width: 0; }
+.q-check-options .ant-btn { white-space: normal; height: auto; overflow-wrap: anywhere; }
+.q-profile-check .q-profile-suggestion, .q-profile-hint { background: #eff6ff; border-radius: .75rem; padding: .75rem; color: #26496d; line-height: 1.55; }
+.q-profile-hint { font-size: .83rem; }
 .recruitment-q-candidate-actions .ant-btn:not(.recruitment-q-record-edit) { width: 2rem; height: 2rem; padding: 0; }
 .recruitment-q-candidate-details { grid-column: 1 / -1; color: var(--q-muted); font-size: .75rem; }
 .recruitment-q-candidate-details > summary { width: fit-content; cursor: pointer; font-weight: 700; }

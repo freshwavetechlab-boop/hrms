@@ -6,6 +6,9 @@ namespace Payroll.API.Services;
 
 internal static class RecruitmentQuickPipelinePolicy
 {
+    internal static bool ManualReview(bool requested, string targetStageType) =>
+        requested && targetStageType is "ATS" or "Screening" or "Shortlist" or "Shortlisted" or "Interview";
+
     internal static Task<bool> IsSeededRequestAsync(IDbConnection db, long requisitionId) =>
         db.ExecuteScalarAsync<bool>("""
 SELECT EXISTS (SELECT 1 FROM recruitment_requisitions r

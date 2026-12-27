@@ -120,6 +120,9 @@ export type RecruitmentCandidateResume = { id: number; candidateId: number; atta
 export type RecruitmentCandidateApplication = { pipelineInstanceId?: number | null; eligibilityStatus?: string; eligibilityReasons?: string[]; candidateExperienceMonths?: number | null; requiredExperienceRange?: string; interviewSettingsMissing?: boolean; isInterviewReady?: boolean; canMoveToGlobalTalentPool?: boolean; atsJobStatus?: string | null; atsJobError?: string | null; id: number; applicationCode: string; candidateId: number; candidateCode: string; candidateName: string; candidateEmail: string; candidatePhone: string; positionId: number; jobPostingId?: number | null; positionCode: string; positionTitle: string; clientId: number; clientName: string; applicationType: 'Application' | 'TalentPoolMatch'; sourceType: string; sourceReferenceId?: number | null; resumeId?: number | null; resumeAvailable: boolean; currentStatus: string; currentStage: string; recruiterUserId?: number | null; recruiterName: string; appliedAt: string; lastStageChangedAt: string; dispositionReason: string; joinedEmployeeId?: number | null; atsScore?: number | null; atsShortlistThreshold: number; scoreStatus: string; atsOverridden: boolean; autoRunAts: boolean; isInGlobalTalentPool: boolean; pipelineWarning?: string }
 export type RecruitmentApplicationStageMove = { id: number; stageName: string; actionLabel: string; requiresReason: boolean; pendingApproval: boolean }
 export type RecruitmentApplicationListRow = RecruitmentCandidateApplication & {
+  activeInterviewId?: number | null
+  activeInternalRoom?: boolean
+  hasPriorInterview?: boolean
   importedAtsScore?: number | null
   interviewSkipped?: boolean
   currentCtc?: number | null; expectedCtc?: number | null; noticePeriodDays?: number | null
@@ -141,6 +144,7 @@ export type RecruitmentApplicationScorePositionSnapshot = { id: number; applicat
 export type RecruitmentApplicationScore = { eligibilityStatus?: string; eligibilityReasons?: string[]; id: number; applicationId: number; resumeId: number; scoringProfileId?: number | null; totalScore: number; localScore: number; aiScore?: number | null; aiBlendWeight: number; aiAnalysisStatus: string; aiProvider: string; aiModel: string; aiConfidence: number; componentScoresJson: string; matchedSkillsJson: string; missingSkillsJson: string; explanationJson: string; scoringMethod: string; modelName: string; modelVersion: string; scoreStatus: string; isCurrent: boolean; overrideScore?: number | null; overrideReason: string; overriddenByUserId?: number | null; overriddenAt?: string | null; scoredAt: string; shortlistThreshold: number; recommendation: string; explanationText: string; profileVersionNumber: number; humanReviewRequired: boolean; components: RecruitmentApplicationScoreComponent[]; skillMatches: RecruitmentApplicationScoreSkillMatch[]; evidence: RecruitmentApplicationScoreEvidence[]; positionSnapshot?: RecruitmentApplicationScorePositionSnapshot | null }
 export type RecruitmentInterviewStageCompetency = { id: number; interviewStageConfigurationId: number; competencyId: number; competencyName: string; weightPercent: number; minimumScore: number; displayOrder: number }
 export type RecruitmentInterview = {
+  roomClosed?: boolean
   candidateId?: number
   candidateEmail?: string
   directEmail?: string

@@ -72,6 +72,13 @@ public sealed partial class RecruitmentTalentRepository
             case "scored": filters.Add($"{PageScore} IS NOT NULL"); break;
             case "rejected": filters.Add(PageRejected); break;
             case "interview-ready": filters.Add("(" + InterviewReadySql + ")"); break;
+            case "quick-interview-plan":
+                filters.Add("NOT (" + PageRejected + @") AND (EXISTS(SELECT 1 FROM recruitment_application_pipeline_instances pi
+ JOIN recruitment_application_stage_instances visit ON visit.Id=pi.CurrentStageInstanceId AND visit.Status='Active'
+ JOIN recruitment_pipeline_stages stage ON stage.Id=visit.PipelineStageId AND stage.StageType='Interview'
+ WHERE pi.ApplicationId=a.Id AND pi.Status='Active') OR (a.CurrentStage IN ('Shortlisted','Interview','Interview Scheduled','Interview Completed')
+ AND NOT EXISTS(SELECT 1 FROM recruitment_application_pipeline_instances pi WHERE pi.ApplicationId=a.Id)))");
+                break;
             case "interview-skipped": filters.Add(BulkInterviewSkippedSql); filters.Add("NOT (" + PageRejected + ")"); break;
             case "offer-ready":
                 filters.Add("EXISTS(SELECT 1 FROM recruitment_application_stage_instances visit JOIN recruitment_pipeline_stages stage ON stage.Id=visit.PipelineStageId WHERE visit.Id=a.CurrentPipelineStageInstanceId AND stage.StageType='Offer')");
@@ -149,6 +156,20 @@ public sealed partial class RecruitmentTalentRepository
             var rows = (await ApplicationsAsync(db, user, clientId: clientId, pageIds: ids, cancellationToken: cancellationToken, includePipelineStage: includePipelineLayout))
                 .ToDictionary(row => row.Id);
             result.Rows = ids.Where(rows.ContainsKey).Select(id => rows[id]).ToArray();
+            if ((query.IncludeStageMoves == true || query.QuickFilter == "quick-interview-plan") && !IsPanelScoped(user) &&
+                RecruitmentPermissions.Has(user, "recruitment.interview.schedule", "recruitment.manage", "settings.manage"))
+            {
+                // Read one batch for the visible page. Saving rechecks the room under the job lock.
+                foreach (var group in (await QuickHistoryAsync(db, ids)).GroupBy(item => item.ApplicationId))
+                {
+                    if (!rows.TryGetValue(group.Key, out var row)) continue;
+                    var context = new RecruitmentInterviewSchedulingContext();
+                    FillQuickSchedule(context, group);
+                    row.HasPriorInterview = true;
+                    row.ActiveInterviewId = context.ActiveInterviewId;
+                    row.ActiveInternalRoom = context.ActiveInternalRoom;
+                }
+            }
         }
         if (includePipelineLayout)
             result.PipelineLayout = await ReadApplicationsPipelineLayoutAsync(db, user, clientId!.Value, query.PositionId, result.Rows, cancellationToken);

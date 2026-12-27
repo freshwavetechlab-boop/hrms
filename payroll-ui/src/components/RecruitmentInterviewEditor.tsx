@@ -1,6 +1,7 @@
 import { postJson } from '../services/apiClient'
 import { useEffect, useMemo, useState, type ComponentProps, type ReactNode } from 'react'
 import { Alert, Button, Card, Checkbox, DatePicker, Descriptions, Form, Input, InputNumber, Modal, Progress, Radio, Select, Space, Spin, Statistic, Switch, Table, Tag, Typography } from 'antd'
+import { interviewWindow } from '../services/quickInterviewTime'
 import dayjs, { type Dayjs } from 'dayjs'
 import { useNavigate } from 'react-router-dom'
 import { getInternalInterviewCapabilities } from '../services/internalInterviewService'
@@ -264,6 +265,7 @@ function ScheduleEditor({ open, presentation, interview, initialApplicationId = 
       directClientId: interview?.directClientId || session?.user.clientId || 0,
       roundCode: draft.roundCode,
       interviewType: draft.interviewType,
+      quickSchedule: quick,
       scheduledStart: draft.range[0].format('YYYY-MM-DDTHH:mm:ss'),
       scheduledEnd: draft.range[1].format('YYYY-MM-DDTHH:mm:ss'),
       mode: draft.mode,
@@ -325,8 +327,11 @@ function ScheduleEditor({ open, presentation, interview, initialApplicationId = 
         <Form.Item label="Time zone"><Select value={draft.timeZoneId} onChange={timeZoneId => setDraft({ ...draft, timeZoneId })} options={[{ value: 'Asia/Kolkata', label: 'Asia/Kolkata (IST)' }, { value: 'UTC', label: 'UTC' }]} /></Form.Item>
         <Form.Item label="Round" required><Input disabled={!canSchedule || Boolean(context?.isPipelineManaged && !context.settingsMissing)} value={draft.roundCode} onChange={event => setDraft({ ...draft, roundCode: event.target.value })} /></Form.Item>
         <Form.Item label="Interview type" required><Select disabled={!canSchedule || Boolean(context?.isPipelineManaged && !context.settingsMissing)} value={draft.interviewType} onChange={interviewType => setDraft({ ...draft, interviewType })} options={['Technical', 'HR', 'Managerial', 'Client', 'Panel'].map(value => ({ value, label: value }))} /></Form.Item>
-        <Form.Item className="interview-editor-span" label="Date and time" required extra={cannotReschedule ? 'Rescheduling is disabled in this pipeline round.' : `${context?.defaultDurationMinutes || 60} minute minimum duration.`}>
-          <DatePicker.RangePicker disabled={!canSchedule || cannotReschedule} showTime={{ format: 'HH:mm' }} format="DD MMM YYYY, HH:mm" value={draft.range} onChange={values => values?.[0] && values?.[1] && setDraft({ ...draft, range: [values[0], values[1]] })} style={{ width: '100%' }} />
+        <Form.Item className="interview-editor-span" label="Date and time" required extra={cannotReschedule ? 'Rescheduling is disabled in this pipeline round.' : quick ? draft.timeZoneId : `${context?.defaultDurationMinutes || 60} minute minimum duration.`}>
+          {quick ? <Space wrap>
+            <DatePicker aria-label="Start time" allowClear={false} disabled={!canSchedule || cannotReschedule} showTime={{ format: 'HH:mm' }} format="DD MMM YYYY, HH:mm" value={draft.range[0]} onChange={value => value && setDraft({ ...draft, range: interviewWindow(value, true) })} />
+            <DatePicker aria-label="End time" allowClear={false} disabled={!canSchedule || cannotReschedule} showTime={{ format: 'HH:mm' }} format="DD MMM YYYY, HH:mm" value={draft.range[1]} onChange={value => value && setDraft({ ...draft, range: [draft.range[0], value] })} />
+          </Space> : <DatePicker.RangePicker disabled={!canSchedule || cannotReschedule} showTime={{ format: 'HH:mm' }} format="DD MMM YYYY, HH:mm" value={draft.range} onChange={values => values?.[0] && values?.[1] && setDraft({ ...draft, range: [values[0], values[1]] })} style={{ width: '100%' }} />}
         </Form.Item>
       </InterviewEditorSection>
       <InterviewEditorSection quick={quick} title="Panel and meeting">

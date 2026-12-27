@@ -12,7 +12,7 @@ const load = (name, dependencies = {}) => {
 }
 const monthly = load('monthlyAttendanceWorkbook')
 const { buildMonthlyAttendanceWorkbook: workbook } = monthly
-const { pendingAttendanceWorkbook, monthlyInputRules } = load('monthlyAttendanceTemplate', {
+const { pendingAttendanceWorkbook, monthlyInputRules, pendingSalaryDivisors } = load('monthlyAttendanceTemplate', {
   './monthlyAttendanceWorkbook': monthly, './attendanceCycle': load('attendanceCycle'),
 })
 const { buildXlsxBlob } = load('xlsx')
@@ -20,6 +20,25 @@ const { prepareMonthlyAttendanceImport: prepare } = load('monthlyAttendanceImpor
 const employee = (id, code, present, payable) => ({ employeeId:id,employeeCode:code,employeeName:`Synthetic ${id}`,workLocationId:42,workLocationName:'North location',
   department:'',month:'2026-10',workingDays:31,presentDays:present,payableDays:payable,lopDays:31-payable,sourceType:'Monthly',remarks:'' })
 const value = cell => typeof cell === 'object' ? cell.value : cell
+
+test('pending cycle details use the scoped monthly divisor before any employees are ready', () => {
+  const roster = [1, 2, 3].map(id => ({ id, clientId: 7, employeeCode: 'E' + id }))
+  const rows = roster.map(({ id }) => ({ employeeId: id, payrollDays: 31, monthlyPayrollDays: id === 3 ? 26 : 30 }))
+  const context = { month: '2026-07', clientId: 7, rows }
+  assert.deepEqual(pendingSalaryDivisors(roster.slice(0, 2), [], context), [30])
+  assert.deepEqual(pendingSalaryDivisors(roster, [], context), [26, 30])
+  assert.deepEqual(pendingSalaryDivisors([], [], context), [])
+  assert.deepEqual(pendingSalaryDivisors(roster, [], { ...context, clientId: 8 }), [])
+})
+
+test('an actual 26th to 25th cycle can use 31 days in November while a fixed divisor remains 30', () => {
+  const month = '2026-11'
+  const context = { month, clientId: 7, rows: [{ employeeId: 1, payrollDays: 31 }] }
+  const roster = [{ id: 1, clientId: 7 }]
+  const cycle = { ...employee(1, 'E1', null, 0), month, workingDays: 0, attendanceCycleStartDay: 26, attendanceCycleEndDay: 25 }
+  assert.deepEqual(pendingSalaryDivisors(roster, [cycle], context), [31])
+  assert.deepEqual(pendingSalaryDivisors(roster, [{ ...cycle, payrollDays: 30 }], context), [30])
+})
 
 test('pending payroll export round-trips through Monthly Inputs with the same cycle, override and fixed days', () => {
   const month = '2026-11'
@@ -34,6 +53,7 @@ test('pending payroll export round-trips through Monthly Inputs with the same cy
     employee(11, '0011', 5, 5),
   ]
   const before = JSON.stringify({ rows, pending })
+  assert.deepEqual(pendingSalaryDivisors(pending, rows, context), [25, 26, 31])
   const [sheet] = pendingAttendanceWorkbook(pending, rows, context, locations)
   const cells = sheet.rows.map(row => row.map(cell => String(value(cell))))
   assert.deepEqual(cells.slice(1).map(r => [r[1], ...r.slice(5, 9)]), [

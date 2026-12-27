@@ -16,7 +16,7 @@ export const getApplicationEligibilityReview = (id: number, signal?: AbortSignal
 export const saveApplicationEligibilityReview = (id: number, review: SaveEligibilityReview) => postJson(
   `/api/recruitment/applications/${id}/eligibility-review`, review, null as { review: EligibilityReviewContext; scoringError: string } | null,
   { loader: false, toast: false, timeoutMs: 180000 })
-export const saveCandidate = (row: SaveRecruitmentCandidate) => postJson('/api/recruitment/candidates', row, null as RecruitmentCandidate | null, { successMessage: 'Talent profile saved.' })
+export const saveCandidate = (row: SaveRecruitmentCandidate & { reuseMatchingProfile?: boolean }) => postJson('/api/recruitment/candidates', row, null as RecruitmentCandidate | null, { successMessage: 'Talent profile saved.' })
 export const updateCandidateIntakeDetails = (id: number, row: { noticePeriodDays?: number | null; currentCtc?: number | null; expectedCtc?: number | null }) =>
   putJson(`/api/recruitment/candidates/${id}/intake-details`, row, null as RecruitmentCandidate | null)
 export const deleteCandidate = (id: number) => deleteJson(`/api/recruitment/candidates/${id}`, null, { successMessage: 'Candidate and safe test-stage recruitment data deleted.' })
@@ -117,7 +117,7 @@ export const getInterviewsPage = async (query: { clientId: number; page?: number
   return { ...legacy, data: { rows: filtered.slice(start, start + pageSize), total: filtered.length, page, pageSize, statuses } }
 }
 export const getInterviewSchedulingContext = (applicationId: number, standalone = false) => getJson<RecruitmentInterviewSchedulingContext | null>(`/api/recruitment/interviews/scheduling-context/${applicationId}${standalone ? '?standalone=true' : ''}`, null)
-export const saveInterview = (row: Partial<RecruitmentInterview> & { applicationId: number; panelUserIds?: number[] }) => postJson('/api/recruitment/interviews', row, null as RecruitmentInterview | null, { successMessage: 'Interview saved.' })
+export const saveInterview = (row: Partial<RecruitmentInterview> & { applicationId: number; panelUserIds?: number[]; quickSchedule?: boolean }) => postJson('/api/recruitment/interviews', row, null as RecruitmentInterview | null, { successMessage: 'Interview saved.' })
 export const sendInterviewInvite = (id: number) => postJson(`/api/recruitment/interviews/${id}/invite`, {}, { recipientCount: 0 }, { successMessage: 'Interview invite emailed to the candidate and panel.' })
 export const saveInterviewBatchItem = (row: Partial<RecruitmentInterview> & { applicationId: number; panelUserIds?: number[] }) => postJson('/api/recruitment/interviews', row, null as RecruitmentInterview | null, { toast: 'error-only' })
 export const sendInterviewInviteBatchItem = (id: number) => postJson(`/api/recruitment/interviews/${id}/invite`, {}, { recipientCount: 0 }, { toast: 'error-only' })

@@ -2,6 +2,8 @@ import { Alert, Button, Dropdown, Form, Input, Modal, Pagination, Popover, Selec
 import { ArrowLeftOutlined, CalendarOutlined, CheckCircleOutlined, ClockCircleOutlined, CloseCircleOutlined, DownloadOutlined, DownOutlined, EditOutlined, EllipsisOutlined,
   FileExcelOutlined, FileSearchOutlined, FileTextOutlined, InfoCircleOutlined, MailOutlined, MinusOutlined, PhoneOutlined, PlusOutlined, ReloadOutlined, SearchOutlined, StarOutlined, TeamOutlined, ThunderboltOutlined, UploadOutlined, VideoCameraOutlined } from '@ant-design/icons'
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react'
+import RecruitmentQProfileCheck from './RecruitmentQProfileCheck'
+import RecruitmentQResumeUpload from './RecruitmentQResumeUpload'
 import { useRecruitmentApplicationsPage } from '../../hooks/useRecruitmentApplicationsPage'
 import { useRecruitmentPipelineTimings } from '../../hooks/useRecruitmentPipelineTimings'
 import { useSessionPreference } from '../../hooks/useRecruitmentPreferences'
@@ -354,6 +356,7 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
   const [intakeOpen, setIntakeOpen] = useState(false)
   const [intakeBusy, setIntakeBusy] = useState(false)
   const [intakePending, setIntakePending] = useState(false)
+  const [uploadFor, setUploadFor] = useState<Candidate | null>(null)
   const [resume, setResume] = useState<{ row: Candidate; publicId?: string } | null>(null)
   const [profile, setProfile] = useState<{ row: Candidate; detail: RecruitmentCandidateDetail } | null>(null)
   const [profileTab, setProfileTab] = useState('overview')
@@ -376,6 +379,9 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
   const includeFacets = page === 1 && !term && !stage && !jobTitle && sort === 'newest'
   // The initial read supplies filters. Paging and searching do not have to rebuild client-wide facets.
   const canReviewAts = Boolean(user?.permissions.some(permission => ['recruitment.manage', 'settings.manage'].includes(permission.toLowerCase())))
+  const canUpload = (row: Candidate) => row.clientId === clientId && !row.isInGlobalTalentPool &&
+    (canReviewAts || hasRecruitmentPermission(user, 'attachment.recruitment.upload'))
+  const needsProfileCheck = (row: Candidate) => canReviewAts && !row.isInGlobalTalentPool && row.clientId === clientId && !hasResume(row) && row.atsScore == null
   const includeStageMoves = (view === 'candidates' && canReviewAts) || (view === 'pipeline' && canManagePipeline)
   const query = useMemo(() => candidateView && clientId > 0 ? { clientId, page, pageSize, positionId: positionId || undefined, includeFacets, includeStageMoves: includeStageMoves || undefined,
     includePipelineLayout: view === 'pipeline' || undefined,
@@ -508,7 +514,7 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
       const { options, error: moveError } = await loadOptions(row)
       const allowedTargets = target ? options.filter(option => typeof target === 'string' ? option.target === target : option.targetStageId === target.id) : options
       if (target && allowedTargets.length === 1 && !allowedTargets[0].requiresReason && !moveError) {
-        const result = await recordApplicationDecision(row.id, allowedTargets[0], '')
+        const result = await recordApplicationDecision(row.id, allowedTargets[0], '', true)
         if (result.ok) {
           setMove(null); setLanded(row.id); changed()
           const reply = result.data && ('message' in result.data ? result.data.message : '')
@@ -531,7 +537,7 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
     moveInFlight.current = true
     setBusy(true)
     try {
-      const result = await recordApplicationDecision(row.id, option, note)
+      const result = await recordApplicationDecision(row.id, option, note, true)
       if (!result.ok) { showMoveError(result.error || 'Could not move this candidate.'); return }
       const reply = result.data && ('message' in result.data ? result.data.message : '')
       void message.success(reply || 'Candidate moved.')
@@ -592,11 +598,11 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
     if (profile?.row.id === item.applicationId) await refreshCandidate(profile.row)
   }
 
-  async function openInterview(item: RecruitmentInterview, mode?: 'schedule' | 'decision') {
+  async function openInterview(item: RecruitmentInterview, mode?: 'schedule' | 'decision' | 'next') {
     setBusy(true); setError('')
     try {
       const row = await applicationFor(item.applicationId)
-      if (row) { setInterviewDetails(null); setSchedule({ row, interview: item, mode }) }
+      if (row) { setInterviewDetails(null); setSchedule(mode === 'next' ? { row } : { row, interview: item, mode }) }
       else setError('The interview application is outside this view.')
     } finally { setBusy(false) }
   }
@@ -606,6 +612,7 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
     try {
       const row = await applicationFor(item.applicationId)
       if (row && hasResume(row)) showResume(row)
+      else if (row && canUpload(row)) setUploadFor(row)
       else setError('No resume is available for this interview application.')
     } finally { setBusy(false) }
   }
@@ -669,10 +676,14 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
 
   function candidateActions(row: Candidate) {
     const lane = recruitmentQLane(row.currentStage, row.currentStatus)
+    const interviewAction = row.activeInterviewId && row.activeInternalRoom
+      ? { key: 'room', label: <Link to={`/recruitment/interview-session/${row.activeInterviewId}`}>Open room</Link> }
+      : { key: 'interview', label: row.activeInterviewId ? 'Scheduled interview' : row.hasPriorInterview ? 'Next round' : 'Plan interview', onClick: () => setSchedule({ row }) }
     const actions = [
       { key: 'profile', label: 'View candidate', onClick: () => void viewCandidate(row) },
       ...(canPreviewResume && hasResume(row) ? [{ key: 'resume', label: 'View resume', onClick: () => showResume(row) }] : []),
-      ...(permissions.canScheduleInterview && (row.isInterviewReady || lane === 'Interview') ? [{ key: 'interview', label: 'Plan interview', onClick: () => setSchedule({ row }) }] : []),
+      ...(!hasResume(row) && canUpload(row) ? [{ key: 'upload', label: 'Upload resume', onClick: () => setUploadFor(row) }] : []),
+      ...(permissions.canScheduleInterview && (row.isInterviewReady || lane === 'Interview') ? [interviewAction] : []),
       ...(permissions.canManageOffers && lane === 'Offer' ? [{ key: 'offer', label: 'Make offer letter', onClick: () => void openOffer(row) }] : []),
       ...(canManagePipeline && canScore(row) && canMoveFrom(lane) ? [{ key: 'score', label: 'Score resume', disabled: scoringId != null, onClick: () => void runScore(row) }] : []),
     ]
@@ -681,6 +692,8 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
   }
 
   function resumeButton(row: Candidate, iconOnly = false) {
+    if (!hasResume(row)) return canUpload(row) ? <Button className="q-resume-missing" size="small" icon={<UploadOutlined />}
+      aria-label={`Upload resume for ${row.candidateName}`} title="No resume · Upload resume" onClick={() => setUploadFor(row)}>{!iconOnly && 'Upload resume'}</Button> : null
     return canPreviewResume && hasResume(row) ? <Button type={iconOnly ? 'text' : 'default'} size="small" icon={<FileSearchOutlined />}
       aria-label={`View resume for ${row.candidateName}`} title={iconOnly ? 'View resume' : undefined} onClick={() => showResume(row)}>{!iconOnly && 'View resume'}</Button> : null
   }
@@ -699,6 +712,8 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
   }
 
   function atsSuggestionBadge(row: Candidate, compact = false) {
+    if (needsProfileCheck(row)) return <button type="button" className="recruitment-q-score-suggestion recruitment-q-action-badge q-profile-action"
+      onClick={() => setAtsReview({ row, mode: 'review' })}>Check profile</button>
     const suggestion = scoreLabel(row)
     return suggestion ? <button type="button" className={`recruitment-q-score-suggestion recruitment-q-action-badge ${suggestion.tone}`}
       title={suggestion.text} aria-label={`${suggestion.text} ATS assessment for ${row.candidateName}`} onClick={() => setAtsReview({ row, mode: 'review' })}>
@@ -719,7 +734,8 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
       <span className="recruitment-q-candidate-suggestion" data-caption="Suggestion">{atsSuggestionBadge(row)}</span>
       <div className="recruitment-q-candidate-step" data-caption="Step">{stepButton(row)}</div>
       <time className="recruitment-q-candidate-applied recruitment-q-person-subtitle" dateTime={row.appliedAt || undefined} data-caption="Applied">{formatDate(row.appliedAt)}</time>
-      <span className="recruitment-q-candidate-actions">{candidateEditButton(row)}{resumeButton(row, true)}{candidateActions(row)}</span>
+      <span className="recruitment-q-candidate-actions">{candidateEditButton(row)}{resumeButton(row, true)}{candidateActions(row)}
+        {!hasResume(row) && <small className="q-no-resume">No resume</small>}</span>
       <CandidateMoreDetails row={row} />
     </li>
   }
@@ -890,6 +906,7 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
             {person.phone && <a href={`tel:${person.phone}`}><PhoneOutlined />{person.phone}</a>}</div>
           <div><strong>Step</strong>{stepButton(row)}
             {resumeVisible && <Button icon={wordResume ? <DownloadOutlined /> : <FileSearchOutlined />} disabled={busy} onClick={() => showResume(row)}>{resumeActionLabel}</Button>}
+            {!resumeVisible && !hasResume(row) && resumeButton(row)}
             {canManagePipeline && canScore(row) && <Button type="primary" icon={<ThunderboltOutlined />} loading={scoringId === row.id}
               disabled={scoringId != null && scoringId !== row.id} onClick={() => void runScore(row)}>{row.atsScore == null ? 'Score resume' : 'Rescore resume'}</Button>}</div>
         </div>
@@ -913,13 +930,13 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
               : <p>The skill breakdown appears after the resume is scored.</p>}
           </section>
           <section className="recruitment-q-glass recruitment-q-profile-panel"><h3>ATS suggestion</h3>
-            <p>{suggestion ? atsSuggestionBadge(row) : 'Waiting for an ATS score'}</p>
+            <p>{suggestion || needsProfileCheck(row) ? atsSuggestionBadge(row) : 'Waiting for an ATS score'}</p>
             {score?.explanationText && <p>{score.explanationText}</p>}
           </section>
         </div>
       </div>}
       {profileTab === 'interviews' && <>
-        {permissions.canScheduleInterview && (row.isInterviewReady || recruitmentQLane(row.currentStage, row.currentStatus) === 'Interview') &&
+        {permissions.canScheduleInterview && !row.hasPriorInterview && (row.isInterviewReady || recruitmentQLane(row.currentStage, row.currentStatus) === 'Interview') &&
           <Button type="primary" className="recruitment-q-profile-tab-action" icon={<PlusOutlined />} onClick={() => setSchedule({ row })}>Plan interview</Button>}
         {profileInterviews.length ? <ul className="recruitment-q-people-list">{profileInterviews.map(interviewRow)}</ul>
           : <PeopleEmpty title="No interviews yet" />}
@@ -954,7 +971,7 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
     </div>
   }
 
-  const canEditInterview = (row: RecruitmentInterview) => permissions.canScheduleInterview && row.applicationId > 0
+  const canEditInterview = (row: RecruitmentInterview) => permissions.canScheduleInterview && row.applicationId > 0 && !row.roomClosed
     && !['Completed', 'Cancelled', 'No Show'].includes(row.status)
   const canReviewInterviewFeedback = (row: RecruitmentInterview) => permissions.canScheduleInterview || row.isCurrentUserAssignedPanel || row.canRecordDecision
 
@@ -972,7 +989,7 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
     const actions = [
       ...(canReviewFeedback
         ? [{ key: 'feedback', label: 'Panel feedback', onClick: () => setFeedbackInterview(row) }] : []),
-      ...(permissions.canScheduleInterview && ['Scheduled', 'Rescheduled'].includes(row.status) && row.locationOrLink
+      ...(permissions.canScheduleInterview && ['Scheduled', 'Rescheduled'].includes(row.status) && !row.roomClosed && row.locationOrLink
         ? [{ key: 'invite', label: 'Send invite', onClick: async () => { setBusy(true); try { await sendInterviewInvite(row.id) } finally { setBusy(false) } } }] : []),
     ]
     return <li key={row.id} className="recruitment-q-interview-row recruitment-q-interview-record recruitment-q-glass recruitment-q-water-card" data-interview-tone={progress?.tone}>
@@ -985,7 +1002,7 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
       <div className="recruitment-q-interview-status">
         <button type="button" className={`recruitment-q-lane-chip recruitment-q-action-badge recruitment-q-interview-badge ${badge.tone}`} disabled={busy}
           aria-label={`${canEdit ? 'Change' : 'View'} interview status for ${row.candidateName}`}
-          onClick={() => canEdit ? void openInterview(row, 'schedule') : setInterviewDetails(row)}>{badge.icon} {interviewStatusLabels[row.status] || row.status}</button>
+          onClick={() => canEdit ? void openInterview(row, 'schedule') : setInterviewDetails(row)}>{badge.icon} {row.roomClosed && ['Scheduled', 'Rescheduled'].includes(row.status) ? 'Room closed' : interviewStatusLabels[row.status] || row.status}</button>
         {(result !== 'Pending' || row.status === 'Completed' || canDecide) && <button type="button" className={`recruitment-q-lane-chip recruitment-q-action-badge recruitment-q-interview-badge ${resultTone}`} disabled={busy}
           aria-label={`${canDecide ? 'Record' : 'View'} interview result for ${row.candidateName}`}
           onClick={() => canDecide ? void openInterview(row, 'decision') : setInterviewDetails(row)}>{canDecide && result === 'Pending' ? 'Record result' : interviewResultLabels[result] || result}</button>}
@@ -998,11 +1015,14 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
       <div className="recruitment-q-interview-actions">
         {internalRoom && (permissions.canScheduleInterview || row.isCurrentUserAssignedPanel) &&
           <Link className="recruitment-q-room-link" to={`/recruitment/interview-session/${row.id}`}
-            aria-label={`Open interview room for ${row.candidateName}`}><VideoCameraOutlined /> Room</Link>}
+            aria-label={`${row.roomClosed ? 'View room history' : 'Open interview room'} for ${row.candidateName}`}><VideoCameraOutlined /> {row.roomClosed ? 'Room history' : 'Room'}</Link>}
         {canPreviewResume && row.applicationId > 0 && <Button size="small" type="text" icon={<FileSearchOutlined />} className="recruitment-q-press"
           aria-label={`View resume for ${row.candidateName}`} title="View resume" disabled={busy} onClick={() => void openInterviewResume(row)} />}
+        {permissions.canScheduleInterview && row.applicationId > 0 && !['Cancelled', 'No Show'].includes(row.status)
+          && (row.roomClosed || row.status === 'Completed') && !profile?.row.activeInterviewId &&
+          <Button size="small" icon={<CalendarOutlined />} disabled={busy} onClick={() => void openInterview(row, 'next')}>Next round</Button>}
         {(canEdit || canDecide) && <Button size="small" icon={<EditOutlined />} className="recruitment-q-record-edit" aria-label={`Edit interview for ${row.candidateName}`}
-          disabled={busy} onClick={() => void openInterview(row)}>Edit</Button>}
+          disabled={busy} onClick={() => void openInterview(row, canEdit ? 'schedule' : 'decision')}>Edit</Button>}
         {actions.length > 0 && <Dropdown trigger={['click']} menu={{ items: actions }} placement="bottomRight">
           <Button type="text" icon={<EllipsisOutlined />} aria-label={`Interview actions for ${row.candidateName}`} disabled={busy} />
         </Dropdown>}
@@ -1139,14 +1159,21 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
       {permissions.canManageCandidates && move?.row.resumeId && <RecruitmentEligibilityReviewButton applicationId={move.row.id} onChanged={async () => { changed(); await openMove(move.row) }} />}
     </Modal>
 
-    {atsReview && <Suspense fallback={<Spin aria-label="Loading ATS review" />}><RecruitmentQAtsReview key={`${atsReview.row.id}:${atsReview.mode}`}
+    {uploadFor && <RecruitmentQResumeUpload row={uploadFor} onPendingChange={setEditorState}
+      onClose={() => { setUploadFor(null); setEditorState({ dirty: false, busy: false }) }}
+      onSaved={() => { setUploadFor(null); setEditorState({ dirty: false, busy: false }); changed(); void refreshCandidate(uploadFor) }} />}
+    {atsReview && (needsProfileCheck(atsReview.row)
+      ? <RecruitmentQProfileCheck key={atsReview.row.id} row={atsReview.row} onClose={closeAtsReview} onPendingChange={setEditorState}
+          onUpload={canUpload(atsReview.row) ? () => { closeAtsReview(); setUploadFor(atsReview.row) } : undefined}
+          onSaved={() => { closeAtsReview(); changed(); void refreshCandidate(atsReview.row) }} />
+      : <Suspense fallback={<Spin aria-label="Loading ATS review" />}><RecruitmentQAtsReview key={`${atsReview.row.id}:${atsReview.mode}`}
       row={atsReview.row} mode={atsReview.mode} canOverride={canReviewAts} canPreviewResume={canPreviewResume} onPendingChange={setEditorState} onClose={closeAtsReview}
       onChanged={async () => { changed(); await refreshCandidate(atsReview.row) }}>
       {atsReview.mode === 'review' && <CandidateStepBadges key={`${atsReview.row.id}:${atsReview.row.currentStage}:${atsReview.row.lastStageChangedAt}`} row={atsReview.row}
         canMove={canReviewAts && canMoveFrom(recruitmentQLane(atsReview.row.currentStage, atsReview.row.currentStatus))}
         disabled={busy || Boolean(move) || editorState.dirty || editorState.busy}
         loadOptions={() => loadOptions(atsReview.row)} onChoose={choice => chooseInlineMove(atsReview.row, choice)} />}
-    </RecruitmentQAtsReview></Suspense>}
+    </RecruitmentQAtsReview></Suspense>)}
     {candidateEdit && <Suspense fallback={<Spin aria-label="Loading candidate editor" />}><RecruitmentQCandidateEdit row={candidateEdit}
       onPendingChange={setEditorState} onClose={closeCandidateEdit}
       onSaved={async () => { closeCandidateEdit(); changed(); await refreshCandidate(candidateEdit) }} /></Suspense>}
@@ -1259,7 +1286,7 @@ function QuickCandidateForm({ clientId, positionId, jobs, onPending, onClose, on
       } else if (!savedPosition) {
         let savedId = candidateId
         if (!savedId) {
-          const response = await saveCandidate({ id: 0, clientId, firstName, lastName, email, phone, currentTitle, currentCompany, totalExperienceMonths,
+          const response = await saveCandidate({ id: 0, reuseMatchingProfile: true, clientId, firstName, lastName, email, phone, currentTitle, currentCompany, totalExperienceMonths,
             currentLocation: '', preferredLocationsJson: '[]', noticePeriodDays: null, currentCtc: null, expectedCtc: null,
             highestQualification: '', sourceType: 'Direct Sourcing', profileStatus: 'Active', consentStatus: 'Pending' })
           if (!response.ok || !response.data) throw new Error(response.error || 'The candidate profile could not be saved.')
@@ -1316,12 +1343,12 @@ function InterviewCandidatePicker({ clientId, jobs, onClose, onPick }: { clientI
     const timer = window.setTimeout(() => setTerm(search.trim()), 240)
     return () => window.clearTimeout(timer)
   }, [search])
-  const query = useMemo(() => ({ clientId, pageSize, search: term || undefined, quickFilter: 'interview-ready', includeFacets: false }), [clientId, term])
+  const query = useMemo(() => ({ clientId, pageSize, search: term || undefined, quickFilter: 'quick-interview-plan', includeFacets: false }), [clientId, term])
   const result = useRecruitmentApplicationsPage(query)
-  const candidates = (result.data?.rows ?? []).filter(row => row.isInterviewReady)
+  const candidates = (result.data?.rows ?? []).filter(row => row.clientId === clientId)
   const positionLocations = new Map(jobs.map(job => [job.value, job.location]))
   const options = candidates.map(row => ({ value: row.id, title: row.candidateName, code: positionCode(row.positionId, row.positionCode),
-    location: [row.positionTitle, positionLocations.get(row.positionId)].filter(Boolean).join(' · ') }))
+    location: [row.positionTitle, positionLocations.get(row.positionId), row.activeInterviewId ? 'Already scheduled' : row.hasPriorInterview ? 'Next round' : ''].filter(Boolean).join(' · ') }))
   return <Modal open centered title="Plan interview" width={672} className="recruitment-q-modal recruitment-q-person-modal" footer={null} onCancel={onClose}>
     {result.error && <Alert showIcon type="error" message={result.error} />}
     <Form layout="vertical" className="recruitment-q-interview-picker">

@@ -2181,6 +2181,18 @@ app.MapDelete("/api/recruitment/applications/{id:long}", async (RecruitmentTalen
         context.Connection.RemoteIpAddress?.ToString() ?? "", context.Request.Headers.UserAgent.ToString(), context.RequestAborted);
     return ok ? Results.NoContent() : Results.BadRequest(new { error });
 });
+app.MapGet("/api/recruitment/applications/{id:long}/quick-profile", async (RecruitmentTalentRepository repository, long id, HttpContext context) =>
+{
+    if (!HasRecruitmentManagement(context)) return Results.StatusCode(403);
+    var (profile, error) = await repository.QuickProfileAsync(id, CurrentUser(context));
+    return profile is null ? Results.BadRequest(new { error }) : Results.Ok(profile);
+});
+app.MapPost("/api/recruitment/applications/{id:long}/quick-profile", async (RecruitmentTalentRepository repository, long id, QuickReviewAnswers answers, HttpContext context) =>
+{
+    if (!HasRecruitmentManagement(context)) return Results.StatusCode(403);
+    var (profile, error) = await repository.QuickProfileAsync(id, CurrentUser(context), answers);
+    return profile is null ? Results.BadRequest(new { error }) : Results.Ok(new { saved = true });
+});
 app.MapGet("/api/recruitment/applications/{id:long}/eligibility-review", async (RecruitmentTalentRepository repository, long id, HttpContext context) =>
 {
     if (!RecruitmentPermissions.Has(CurrentUser(context), "recruitment.candidate.view", "recruitment.manage", "settings.manage")) return Results.StatusCode(403);
@@ -2306,10 +2318,10 @@ app.MapPost("/api/recruitment/applications/{id:long}/view-as-candidate", async (
     var tracker = await repository.PreviewCandidateTrackerAsync(id, user);
     return tracker is null ? Results.NotFound() : Results.Ok(tracker);
 });
-app.MapGet("/api/recruitment/interviews/scheduling-context/{applicationId:long}", async (RecruitmentTalentRepository repository, long applicationId, bool? standalone, HttpContext context) =>
+app.MapGet("/api/recruitment/interviews/scheduling-context/{applicationId:long}", async (RecruitmentTalentRepository repository, long applicationId, bool? standalone, bool? quickSchedule, HttpContext context) =>
 {
     if (!HasPermission(context, "recruitment.interview.schedule") && !HasPermission(context, "recruitment.manage") && !HasPermission(context, "settings.manage")) return Results.StatusCode(403);
-    var (row, error) = await repository.GetInterviewSchedulingContextAsync(applicationId, CurrentUser(context), standalone == true);
+    var (row, error) = await repository.GetInterviewSchedulingContextAsync(applicationId, CurrentUser(context), standalone == true, quickSchedule == true);
     return row is null ? Results.BadRequest(new { error }) : Results.Ok(row);
 });
 app.MapGet("/api/recruitment/interviews/rounds/{applicationId:long}", async (RecruitmentTalentRepository repository, long applicationId, HttpContext context) =>

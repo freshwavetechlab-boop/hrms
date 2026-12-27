@@ -47,29 +47,50 @@ export function monthlyInputRules(month: string, parts: LocationAttendanceRow[])
   return { metadata, locationName, payrollDaysForRow, readOnlyReason, dayReadOnlyReason, workbook }
 }
 
-export function pendingAttendanceWorkbook(pending: Employee[], attendance: EmployeeMonthlyAttendance[], context: LocationAttendanceContext, locations: WorkLocation[]) {
+// Cycle details and the pending workbook must agree even before the first attendance save.
+function pendingRows(attendance: EmployeeMonthlyAttendance[], context: LocationAttendanceContext) {
   const { month, clientId } = context
   const rules = monthlyInputRules(month, context.rows)
   const monthly = new Map(attendance.filter(row => row.month === month).map(row => [row.employeeId, row]))
-  const editable: EmployeeMonthlyAttendance[] = []
-  const review: XlsxSheet = { name: 'Review separately', columnWidths: [20, 32, 18, 65], rows: [['EmployeeCode', 'EmployeeName', 'Payroll Days', 'Next step']] }
-  for (const employee of pending) {
+  const resolve = (employee: Employee): EmployeeMonthlyAttendance | undefined => {
     const part = rules.metadata(employee.id)
-    if (employee.clientId !== clientId || !part) throw Error('Payroll scope changed. Refresh attendance before downloading.')
+    if (employee.clientId !== clientId || !part) return
     // A policy roster can include an employee before their first monthly entry exists.
-    const row: EmployeeMonthlyAttendance = monthly.get(employee.id) ?? {
+    return monthly.get(employee.id) ?? {
       employeeId: employee.id, employeeCode: employee.employeeCode, employeeName: part.employeeName,
       workLocationId: part.workLocationId, month, payrollDays: part.monthlyPayrollDays || part.payrollDays,
       department: employee.department, attendanceGroupName: '', workWeek: '', sourceType: 'Monthly',
       workingDays: 0, presentDays: null, payableDays: 0, lopDays: 0, remarks: '',
     }
+  }
+  return { rules, resolve }
+}
+
+export function pendingSalaryDivisors(employees: Employee[], attendance: EmployeeMonthlyAttendance[], context: LocationAttendanceContext) {
+  const { rules, resolve } = pendingRows(attendance, context)
+  const days = new Set<number>()
+  for (const employee of employees) {
+    const row = resolve(employee)
+    const value = row && rules.payrollDaysForRow(row)
+    if (value) days.add(value)
+  }
+  return [...days].sort((a, b) => a - b)
+}
+
+export function pendingAttendanceWorkbook(pending: Employee[], attendance: EmployeeMonthlyAttendance[], context: LocationAttendanceContext, locations: WorkLocation[]) {
+  const { rules, resolve } = pendingRows(attendance, context)
+  const editable: EmployeeMonthlyAttendance[] = []
+  const review: XlsxSheet = { name: 'Review separately', columnWidths: [20, 32, 18, 65], rows: [['EmployeeCode', 'EmployeeName', 'Payroll Days', 'Next step']] }
+  for (const employee of pending) {
+    const row = resolve(employee)
+    if (!row) throw Error('Payroll scope changed. Refresh attendance before downloading.')
     // Location parts and reviewed sources cannot be replaced with a monthly total.
     const reason = rules.dayReadOnlyReason(row) || row.payrollDaysIssue
     if (reason) {
-      review.rows.push([employee.employeeCode, part.employeeName, rules.payrollDaysForRow(row) ?? '', reason])
+      review.rows.push([employee.employeeCode, rules.metadata(employee.id)?.employeeName ?? row.employeeName, rules.payrollDaysForRow(row) ?? '', reason])
     } else editable.push(row)
   }
-  const scopedLocations = new Map(locations.filter(item => item.clientId === clientId).map(item => [item.id, item]))
+  const scopedLocations = new Map(locations.filter(item => item.clientId === context.clientId).map(item => [item.id, item]))
   const sheets = rules.workbook(editable, scopedLocations, true)
   if (review.rows.length > 1) sheets.push(review)
   return sheets

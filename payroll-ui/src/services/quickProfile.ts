@@ -1,0 +1,55 @@
+export type QuickProfile = {
+  version: string; profileName: string; criteria: string[]
+  experienceRange: string; minimumMonths: number | null
+  requiredSkills: { name: string; minimumYears: number; proficiency: string }[]
+  preferredSkills: string[]; education: string[]; requiredEducation: string[]; certifications: string[]
+  jobLocation: string; jobTitle: string; experienceMonths: number | null
+  qualification: string; title: string; location: string; noticeDays: number | null
+  knownSkills: string[]; knownCertifications: string[]
+}
+export type ProfileAnswers = {
+  experienceMonths?: number; qualification?: string; title?: string; location?: string; noticeDays?: number
+  skills?: string[]; certifications?: string[]
+}
+export type ProfileStep = {
+  title: string; fields: (keyof ProfileAnswers)[]; required: boolean
+}
+
+export function profileSteps(job: QuickProfile) {
+  const active = (key: string) => job.criteria.includes(key)
+  const steps: ProfileStep[] = []
+  const add = (title: string, fields: ProfileStep['fields'], required: boolean) => {
+    if (fields.length) steps.push({ title, fields, required })
+  }
+  if (job.minimumMonths != null || active('experience')) add('How much experience does the candidate have?', ['experienceMonths'], job.minimumMonths != null)
+  if (job.requiredEducation.length || active('qualification')) add('What is their highest qualification?', ['qualification'], !!job.requiredEducation.length)
+  if (job.requiredSkills.length || (active('preferredSkills') && job.preferredSkills.length)) add('Which skills can you confirm?', ['skills'], !!job.requiredSkills.length)
+  if (job.certifications.length) add('Which certifications do they hold?', ['certifications'], true)
+  const details: ProfileStep['fields'] = []
+  if (active('roleSimilarity')) details.push('title')
+  if (active('location')) details.push('location')
+  if (active('noticePeriod')) details.push('noticeDays')
+  if (!steps.length && !details.length) details.push('title')
+  add('Check the remaining profile details', details, false)
+  return steps
+}
+
+export function profileDraft(job: QuickProfile): ProfileAnswers {
+  const known = (items: string[], answers: string[]) =>
+    items.filter(item => answers.some(answer => item.toLowerCase() === answer.toLowerCase()))
+  return {
+    experienceMonths: job.experienceMonths ?? job.minimumMonths ?? undefined,
+    qualification: job.qualification || job.requiredEducation[0] || undefined,
+    location: job.location || undefined,
+    title: job.title || undefined,
+    noticeDays: job.noticeDays ?? undefined,
+    skills: [...job.requiredSkills.map(skill => skill.name), ...known(job.criteria.includes('preferredSkills') ? job.preferredSkills : [], job.knownSkills)],
+    certifications: [...job.certifications],
+  }
+}
+
+// Only submit visible, reviewed answers. Job requirements alone are never candidate facts.
+export function reviewedProfile(job: QuickProfile, draft: ProfileAnswers, skipped: Set<number>) {
+  const fields = profileSteps(job).flatMap((step, index) => skipped.has(index) ? [] : step.fields)
+  return { version: job.version, ...Object.fromEntries(fields.map(field => [field, draft[field]])) }
+}

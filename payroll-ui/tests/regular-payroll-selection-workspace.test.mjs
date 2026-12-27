@@ -104,7 +104,7 @@ function mount({ runs = [], adjustments = [], bonusOptions = [], reconciliationR
     if (request === '../features/payroll/adjustmentImport') return { componentToAdjustmentType: () => 'Earning', prepareAdjustmentImports: noWrite('adjustment import') }
     if (request === '../utils/xlsx') return { downloadXlsx: noWrite('download'), downloadOfficeBlob: (...args) => registerFiles.push(args) }
     if (request === './ToastProvider') return { useToast: () => () => {}, toast: { error: message => registerErrors.push(message) } }
-    if (request.startsWith('../utils/')) return load(resolve(dirname(owner), request + '.ts'))
+    if (request.startsWith('../utils/') || request === './attendanceCycle' || request === './monthlyAttendanceWorkbook') return load(resolve(dirname(owner), request + '.ts'))
     return { default: request.replace(/^.*\//, ''), PageHeaderPortal: 'PageHeaderPortal' }
   }
   function load(file) {
@@ -608,6 +608,19 @@ test('clearing the first-screen selection never queues the whole roster', async 
   h.action()?.onClick(); await flush(h)
   assert.equal(h.creates.length, 0)
   assert.deepEqual(h.forbiddenWrites, [])
+})
+
+test('Cycle details shows pending employee divisors without selecting them for payroll', async () => {
+  const pending = { workingDays: 0, presentDays: null, payableDays: 0 }
+  const h = mount({ defaultOnly: true, attendanceOverrides: {
+    1: { ...pending, payrollDays: 30 }, 2: { ...pending, payrollDays: 26 },
+  } })
+  await flush(h)
+  assert.match(h.text(), /Salary divisor\s+26, 30 days by employee/)
+  h.location().onChange(10); await flush(h)
+  assert.match(h.text(), /Salary divisor\s+30 days/)
+  assert.equal(h.picker(), undefined)
+  assert.equal(h.creates.length, 0)
 })
 
 test('Regular Run defaults to payroll-ready employees in each period and location without starting payroll', async () => {

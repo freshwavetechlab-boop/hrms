@@ -53,7 +53,7 @@ import MonthlyAttendanceInputs from './MonthlyAttendanceInputs'
 import { useToast } from './ToastProvider'
 import PayrollFlight, { FlightIcon } from './PayrollFlight'
 import TapIcon from './TapIcon'
-import { pendingAttendanceWorkbook } from '../utils/monthlyAttendanceTemplate'
+import { pendingAttendanceWorkbook, pendingSalaryDivisors } from '../utils/monthlyAttendanceTemplate'
 import { processingPayrollProgress, progressWorkbook, regularPayrollProgress, regularPayrollTemplates, unavailableRegularPayrollEmployeeIds, type ProgressStatus } from '../utils/regularPayrollProgress'
 import PayrollScopeSelect from './PayrollScopeSelect'
 import { buildPayrollReviewIssues, buildRegularRunJourney, formatReconciliationAmount, payRunActionDisabledReason, type PayRunAction, type PayRunBlocker } from '../utils/regularRunJourney'
@@ -1176,6 +1176,12 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
     const showEmployeePicker = inputsStatus === 'loaded' && readyEmployeeIds.length > 0 && !allCalculated
     const inputsUpdating = locationLoading || attendanceRefreshing
     const showUnknownMetrics = !run && inputsStatus !== 'loaded'
+    // Before attendance is entered no employees are selectable. Show the scoped
+    // roster's effective divisors, without adding anyone to the payroll request.
+    const cycleDivisors = !run && !showUnknownMetrics && !includedIds.length && currentLocationContext
+      ? pendingSalaryDivisors(activeRegularEmployees, attendanceRows, currentLocationContext)
+      : differentDivisors
+    const cycleDays = run ? run.totalWorkingDays : cycleDivisors[0] ?? derivedWorkingDays
     const runNotice = message && message !== 'Select client, verify employees, then run payroll.' ? <p className="regular-last-message" role="status">{message}</p> : undefined
     const openingAttendanceDraft = attendanceDraftRead?.sequence === runOpenSequence.current ? attendanceDraftRead : null
     const previouslySaved = !!run && !explicitlyStartedRuns.current.has(run.id)
@@ -1447,7 +1453,7 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
             { label: 'Gross pay', kind: 'gross', value: run?.employees.length ? money(run.employees.filter(row => !row.isSkipped).reduce((sum, row) => sum + row.grossPay + row.oneTimeEarnings, 0)) : showUnknownMetrics ? '—' : 'Not calculated', unavailable: !run?.employees.length },
             { label: 'Net payable', kind: 'net', value: run?.employees.length ? money(run.netPay) : showUnknownMetrics ? '—' : 'Not calculated', unavailable: !run?.employees.length },
           ]}>
-          <div className="regular-cycle-facts"><h3>Cycle details</h3><dl><div><dt>Salary divisor</dt><dd>{showUnknownMetrics ? '—' : !run && differentDivisors.length > 1 ? `${differentDivisors.join(', ')} days by employee` : `${run ? run.totalWorkingDays : derivedWorkingDays} days`} {!showUnknownMetrics && <small>Automatic</small>}</dd></div><div><dt>{run ? 'Saved run' : 'Attendance policy'}</dt><dd>{run ? run.runName || run.runCode : selectedPolicyLabel || (policyLoading ? 'Checking policy…' : 'Not selected')}</dd></div><div><dt>{run ? 'Employee scope' : 'Location'}</dt><dd>{run ? `${run.employeeCount} saved employees` : locationOptions.find(option => option.value === selectedPayrollLocationId)?.label || 'All locations'}</dd></div>{run && <div><dt>Run status</dt><dd>{run.status}</dd></div>}</dl><Button type="link" onClick={() => setRegularView('Run history')}>View saved runs →</Button></div>
+          <div className="regular-cycle-facts"><h3>Cycle details</h3><dl><div><dt>Salary divisor</dt><dd>{showUnknownMetrics ? '—' : !run && cycleDivisors.length > 1 ? `${cycleDivisors.join(', ')} days by employee` : `${cycleDays} days`} {!showUnknownMetrics && <small>Automatic</small>}</dd></div><div><dt>{run ? 'Saved run' : 'Attendance policy'}</dt><dd>{run ? run.runName || run.runCode : selectedPolicyLabel || (policyLoading ? 'Checking policy…' : 'Not selected')}</dd></div><div><dt>{run ? 'Employee scope' : 'Location'}</dt><dd>{run ? `${run.employeeCount} saved employees` : locationOptions.find(option => option.value === selectedPayrollLocationId)?.label || 'All locations'}</dd></div>{run && <div><dt>Run status</dt><dd>{run.status}</dd></div>}</dl><Button type="link" onClick={() => setRegularView('Run history')}>View saved runs →</Button></div>
           {!selectedPayrollLocationId && !!currentLocationContext && <div className="regular-location-summary"><h3>Locations this month</h3>{locationOverview.slice(0, 5).map(row => <button type="button" key={row.id} onClick={() => openLocation(row.id)}><span>{row.name}<small>{row.count} employees · {row.runIds.length ? `${row.runIds.length} saved runs` : 'Not run'}</small></span><span aria-hidden="true">→</span></button>)}<Button type="link" onClick={() => setRegularDialog('locations')}>View location table →</Button></div>}
         </RegularRunJourney>)}
         {regularView === 'Run history' && <ReviewRunPicker runs={scopedReviewRuns.filter(value => value.payPeriod === period)} selectedId={run?.id} openRun={openReviewRun} deleteRun={hardDeleteRun} />}

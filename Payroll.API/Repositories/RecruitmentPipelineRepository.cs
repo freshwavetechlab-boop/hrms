@@ -1958,17 +1958,19 @@ WHERE a.Id=@ApplicationId", new { ApplicationId = applicationId, request.Transit
             || context.TargetStageType.Equals("Withdrawn", StringComparison.OrdinalIgnoreCase)
             || context.OutcomeCode.Contains("REJECT", StringComparison.OrdinalIgnoreCase)
             || context.OutcomeCode.Contains("WITHDRAW", StringComparison.OrdinalIgnoreCase);
+        var manualReview = !dispositionTransition && RecruitmentQuickPipelinePolicy.ManualReview(request.QuickReview, context.TargetStageType)
+            && RecruitmentPermissions.Has(user, "recruitment.manage", "settings.manage");
         if (!dispositionTransition)
         {
-            if (!await RecruitmentQuickPipelinePolicy.IsSeededAsync(db, applicationId))
+            if (!manualReview && !await RecruitmentQuickPipelinePolicy.IsSeededAsync(db, applicationId))
             {
                 var eligibility = (await RecruitmentTalentRepository.ApplicationEligibilityByIdAsync(db, [applicationId])).GetValueOrDefault(applicationId);
                 if (eligibility is null || !RecruitmentEligibility.CanEnterPipeline(eligibility.EligibilityStatus, eligibility.AtsScore, eligibility.AtsShortlistThreshold))
                     return (null, "Review mandatory eligibility requirements or approve explicit exceptions, and meet the ATS cutoff before moving this candidate forward.");
             }
-            var stageRequirementError = await ValidateStageExitRequirementsAsync(db, applicationId, context.CurrentStageId, request.TransitionId);
+            var stageRequirementError = await ValidateStageExitRequirementsAsync(db, applicationId, context.CurrentStageId, request.TransitionId, manualReview);
             if (stageRequirementError.Length > 0) return (null, stageRequirementError);
-            var ruleError = await ValidateTransitionRulesAsync(db, applicationId, request.TransitionId);
+            var ruleError = await ValidateTransitionRulesAsync(db, applicationId, request.TransitionId, manualReview);
             if (ruleError.Length > 0) return (null, ruleError);
         }
         var duplicate = await db.ExecuteScalarAsync<long?>(@"SELECT Id FROM recruitment_pipeline_transition_requests
@@ -1979,10 +1981,16 @@ WHERE ApplicationId=@ApplicationId AND StageInstanceId=@StageId AND TransitionId
         if (pendingApproval && context.TargetStageType == "Offer"
             && await RecruitmentCandidateJourneyGate.TermsApprovalAsync(db, applicationId, configuredWorkflowId: context.ApprovalWorkflowId) == "")
             pendingApproval = false; // Reuse the approval of these exact signed terms by the configured HR workflow.
+        await using var requestTransaction = await db.BeginTransactionAsync();
         var requestId = await db.ExecuteScalarAsync<long>(@"INSERT INTO recruitment_pipeline_transition_requests
 (ApplicationId,StageInstanceId,TransitionId,Reason,Status,RequestedByUserId)
 VALUES (@ApplicationId,@StageInstanceId,@TransitionId,@Reason,@Status,@UserId);SELECT LAST_INSERT_ID();",
-            new { ApplicationId = applicationId, StageInstanceId = context.CurrentStageInstanceId, TransitionId = request.TransitionId, Reason = request.Reason.Trim(), Status = pendingApproval ? "Pending Approval" : "Approved", UserId = user.Id });
+            new { ApplicationId = applicationId, StageInstanceId = context.CurrentStageInstanceId, TransitionId = request.TransitionId, Reason = request.Reason.Trim(), Status = pendingApproval ? "Pending Approval" : "Approved", UserId = user.Id }, requestTransaction);
+        if (manualReview)
+            await db.ExecuteAsync(@"INSERT INTO recruitment_stage_events (StageInstanceId,EventType,EventTitle,EventDetails,ActorUserId)
+VALUES (@StageId,'RecruiterReview','Recruiter continued with advisory ATS checks',@Details,@Actor)",
+                new { StageId = context.CurrentStageInstanceId, Details = $"Transition request #{requestId}", Actor = user.Id }, requestTransaction);
+        await requestTransaction.CommitAsync();
         if (pendingApproval)
         {
             var workflowRequestorId = await ResolveWorkflowRequestorAsync(db, applicationId, user.Id);
@@ -2380,7 +2388,16 @@ DueAtUtc=CASE WHEN @ShiftDue=TRUE AND DueAtUtc IS NOT NULL THEN TIMESTAMPADD(SEC
 JOIN recruitment_candidate_applications a ON a.Id=r.ApplicationId WHERE r.Id=@Id",new { Id=requestId });
         if (roundJob is null) return (null,"Transition request was not found.");
         await using var roundLease = await RecruitmentInterviewRounds.LockAsync(db,roundJob.ClientId,roundJob.PositionId);
-        var advisoryAts = await RecruitmentQuickPipelinePolicy.IsSeededAsync(db, roundJob.Id);
+        // Bind advisory review to this specific transition, including asynchronous approval.
+        var manualReviewTarget = await db.QueryFirstOrDefaultAsync<string>(@"SELECT target.StageType
+FROM recruitment_pipeline_transition_requests r
+JOIN recruitment_pipeline_transitions t ON t.Id=r.TransitionId
+JOIN recruitment_pipeline_stages target ON target.Id=t.ToStageId AND target.CardScope='Application'
+JOIN recruitment_stage_events e ON e.StageInstanceId=r.StageInstanceId AND e.ActorUserId=r.RequestedByUserId
+WHERE r.Id=@Id AND e.EventType='RecruiterReview' AND e.EventDetails=@Details LIMIT 1",
+            new { Id = requestId, Details = $"Transition request #{requestId}" });
+        var advisoryAts = RecruitmentQuickPipelinePolicy.ManualReview(true, manualReviewTarget ?? "")
+            || await RecruitmentQuickPipelinePolicy.IsSeededAsync(db, roundJob.Id);
         var eligibility = advisoryAts ? null : (await RecruitmentTalentRepository.ApplicationEligibilityByIdAsync(db, [roundJob.Id])).GetValueOrDefault(roundJob.Id);
         await using var tx = await db.BeginTransactionAsync();
         var request = await db.QueryFirstOrDefaultAsync<ApplyTransitionRow>(@"SELECT r.*,t.FromStageId,t.ToStageId,t.OutcomeCode,
@@ -2456,7 +2473,7 @@ DecidedAtUtc=COALESCE(DecidedAtUtc,UTC_TIMESTAMP()),AppliedAtUtc=UTC_TIMESTAMP()
         return (new RecruitmentPipelineTransitionResult { RequestId = requestId, ApplicationId = request.ApplicationId, Status = "Applied", CurrentStageInstanceId = nextStageId, Message = $"Moved to {request.ToStageName}." }, "");
     }
 
-    private static async Task<string> ValidateTransitionRulesAsync(MySqlConnection db, long applicationId, long transitionId)
+    private static async Task<string> ValidateTransitionRulesAsync(MySqlConnection db, long applicationId, long transitionId, bool manualReview = false)
     {
         var roundsError=await InterviewRoundsTransitionErrorAsync(db,applicationId,transitionId);
         if (roundsError.Length>0) return roundsError;
@@ -2467,6 +2484,7 @@ WHERE flow.ApplicationId=@ApplicationId",new { ApplicationId=applicationId });
         var rules = await db.QueryAsync<RecruitmentPipelineTransitionRule>("SELECT * FROM recruitment_pipeline_transition_rules WHERE TransitionId=@Id ORDER BY DisplayOrder,Id", new { Id = transitionId });
         foreach (var rule in rules)
         {
+            if (manualReview && rule.RuleType.ToUpperInvariant() is "ATS_SCORE" or "RESUME_REQUIRED") continue;
             bool passed;
             switch (rule.RuleType.ToUpperInvariant())
             {
@@ -2476,7 +2494,9 @@ WHERE ApplicationId=@Id AND IsCurrent=TRUE ORDER BY ScoredAt DESC,Id DESC LIMIT 
                     passed = ats is not null && Compare(ats.Value, rule.DecimalValue ?? (decimal)(rule.IntegerValue ?? 0), rule.ComparisonOperator);
                     break;
                 case "MANDATORY_DOCUMENTS_COMPLETE":
-                    var incomplete = await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM recruitment_candidate_checklist_items WHERE ApplicationId=@Id AND Mandatory=TRUE AND Status<>'Completed'", new { Id = applicationId });
+                    var incomplete = await db.ExecuteScalarAsync<int>(@"SELECT COUNT(*) FROM recruitment_candidate_checklist_items item
+WHERE ApplicationId=@Id AND Mandatory=TRUE AND Status<>'Completed' AND (@Manual=FALSE OR NOT EXISTS (
+ SELECT 1 FROM attachment_attributes a WHERE a.id=item.AttachmentAttributeId AND a.attribute_code='RESUME'))", new { Id = applicationId, Manual = manualReview });
                     passed = Compare(incomplete == 0, rule.BooleanValue ?? true, rule.ComparisonOperator);
                     break;
                 case "RESUME_REQUIRED":
@@ -2530,7 +2550,7 @@ AND NOT " + RecruitmentInterviewRounds.CompleteFor("a","currentFlow.CurrentStage
         return incomplete ? "Complete every configured interview round before moving this candidate to the next stage." : "";
     }
 
-    private static async Task<string> ValidateStageExitRequirementsAsync(MySqlConnection db, long applicationId, long stageId, long transitionId)
+    private static async Task<string> ValidateStageExitRequirementsAsync(MySqlConnection db, long applicationId, long stageId, long transitionId, bool manualReview)
     {
         var journeyError = await RecruitmentCandidateJourneyGate.ValidateTransitionAsync(db, applicationId, transitionId);
         if (journeyError.Length > 0) return journeyError;
@@ -2543,14 +2563,19 @@ FROM recruitment_candidate_applications WHERE Id=@Id", new { Id = applicationId 
             var pendingBlockingActions = await db.ExecuteScalarAsync<int>(@"SELECT COUNT(*)
 FROM recruitment_pipeline_stage_actions action
 WHERE action.PipelineStageId=@StageId AND action.IsActive=TRUE AND action.IsBlocking=TRUE
+AND (@Manual=FALSE OR action.ActionCode<>'RUN_ATS_SCORE')
 AND action.TriggerEvent IN ('OnEntry','OnSubmission')
 AND NOT EXISTS (SELECT 1 FROM recruitment_stage_action_executions execution
     WHERE execution.StageInstanceId=@StageInstanceId AND execution.StageActionId=action.Id
       AND execution.TriggerEvent=action.TriggerEvent AND execution.Status='Completed')",
-                new { StageId = stageId, StageInstanceId = stageInstanceId.Value });
+                new { StageId = stageId, StageInstanceId = stageInstanceId.Value, Manual = manualReview });
             if (pendingBlockingActions > 0) return "Complete all blocking stage actions and approvals before moving this candidate.";
         }
-        var requirements = await db.QueryAsync<RecruitmentStageAttachmentRequirement>("SELECT * FROM recruitment_stage_attachment_requirements WHERE PipelineStageId=@Id AND IsRequired=TRUE ORDER BY DisplayOrder,Id", new { Id = stageId });
+        var requirements = await db.QueryAsync<RecruitmentStageAttachmentRequirement>(@"SELECT r.* FROM recruitment_stage_attachment_requirements r
+WHERE r.PipelineStageId=@Id AND r.IsRequired=TRUE AND (@Manual=FALSE OR NOT EXISTS (
+ SELECT 1 FROM attachment_field_configurations f JOIN attachment_attributes a ON a.id=f.attachment_attribute_id
+ WHERE f.id=r.AttachmentFieldConfigurationId AND f.module_code='RECRUITMENT' AND a.attribute_code='RESUME'))
+ORDER BY r.DisplayOrder,r.Id", new { Id = stageId, Manual = manualReview });
         foreach (var requirement in requirements)
         {
             var count = await db.ExecuteScalarAsync<int>(@"SELECT COUNT(*) FROM entity_attachments WHERE entity_type='CANDIDATE' AND entity_id=@CandidateId

@@ -42,6 +42,7 @@ public class RecruitmentCandidate
 
 public class SaveRecruitmentCandidate
 {
+    public bool ReuseMatchingProfile { get; set; }
     public long Id { get; set; }
     public int ClientId { get; set; }
     public string FirstName { get; set; } = "";
@@ -166,6 +167,9 @@ public class RecruitmentCandidateApplication
     public bool InterviewSettingsMissing { get; set; }
     public bool CanMoveToGlobalTalentPool { get; set; }
     public bool IsInterviewReady { get; set; }
+    public long? ActiveInterviewId { get; set; }
+    public bool ActiveInternalRoom { get; set; }
+    public bool HasPriorInterview { get; set; }
     public string? AtsJobStatus { get; set; }
     public string? AtsJobError { get; set; }
     public long Id { get; set; }
@@ -474,6 +478,7 @@ public class OverrideApplicationScoreRequest
 
 public class RecruitmentInterview
 {
+    public bool RoomClosed { get; set; }
     public long CandidateId { get; set; }
     public string CandidateEmail { get; set; } = "";
     public string DirectEmail { get; set; } = "";
@@ -558,6 +563,7 @@ public class RecruitmentInterviewPanelStatus
 
 public class SaveRecruitmentInterview
 {
+    public bool QuickSchedule { get; set; }
     public string DirectEmail { get; set; } = "";
     public string DirectName { get; set; } = "";
     public int DirectClientId { get; set; }
@@ -599,6 +605,9 @@ public class RecruitmentInterviewInvitation
 
 public class RecruitmentInterviewSchedulingContext
 {
+    public long? ActiveInterviewId { get; set; }
+    public bool ActiveInternalRoom { get; set; }
+    public string SchedulingMessage { get; set; } = "";
     public RecruitmentInterviewRoundPlan? RoundPlan { get; set; }
     public bool SettingsMissing { get; set; }
     public long ApplicationId { get; set; }

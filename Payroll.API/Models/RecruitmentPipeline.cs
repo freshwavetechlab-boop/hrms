@@ -668,6 +668,7 @@ public class RecruitmentPipelineBoardCard
 
 public class RecruitmentPipelineTransitionRequest
 {
+    public bool QuickReview { get; set; }
     public long TransitionId { get; set; }
     public string Reason { get; set; } = "";
 }

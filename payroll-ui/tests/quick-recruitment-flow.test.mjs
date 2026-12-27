@@ -1,0 +1,57 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
+import { readFileSync } from 'node:fs'
+import vm from 'node:vm'
+import ts from 'typescript'
+
+function service(name) {
+  const context = vm.createContext({ exports: {}, require: createRequire(import.meta.url) })
+  vm.runInContext(ts.transpileModule(readFileSync(new URL('../src/services/' + name + '.ts', import.meta.url), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
+  }).outputText, context)
+  return context.exports
+}
+const { interviewNow, interviewWindow } = service('quickInterviewTime')
+const { profileSteps, profileDraft, reviewedProfile } = service('quickProfile')
+const job = {
+  version: 'test', criteria: ['experience', 'qualification', 'preferredSkills', 'roleSimilarity'],
+  minimumMonths: 36, experienceMonths: null, title: 'Developer',
+  education: ['BE', 'BTech'], requiredEducation: ['BE'],
+  requiredSkills: [{ name: 'SQL' }, { name: 'C#' }], preferredSkills: ['Python', 'Go'],
+  certifications: [], knownSkills: ['python'], knownCertifications: [],
+}
+
+test('new schedule uses the job time zone, rolls across midnight and defaults to half an hour', () => {
+  const now = interviewNow('Asia/Kolkata', new Date('2026-12-31T18:17:59Z'))
+  const [start, end] = interviewWindow(now)
+  assert.equal(start.format('YYYY-MM-DD HH:mm'), '2026-12-31 23:47')
+  assert.equal(end.format('YYYY-MM-DD HH:mm'), '2027-01-01 00:17')
+  assert.equal(interviewWindow(start, true)[1].format('HH:mm'), '00:47')
+  assert.equal(interviewNow('UTC', new Date('2027-01-01T00:01:00Z')).format('HH:mm'), '00:01')
+})
+
+test('job requirements seed editable drafts, preserving existing candidate facts and zero values', () => {
+  const draft = profileDraft(job)
+  assert.equal(draft.experienceMonths, 36)
+  assert.equal(draft.qualification, 'BE')
+  assert.deepEqual([...draft.skills], ['SQL', 'C#', 'Python'])
+  for (const months of [0, 24]) {
+    const current = profileDraft({ ...job, experienceMonths: months, qualification: 'MSc' })
+    assert.equal(current.experienceMonths, months)
+    assert.equal(current.qualification, 'MSc')
+  }
+})
+
+test('mandatory education and skills still appear when not weighted, and optional fields follow the ATS profile', () => {
+  const other = { ...job, criteria: ['location', 'noticePeriod'], minimumMonths: null, certifications: ['PMP'] }
+  assert.equal(profileSteps(other).map(s => s.fields.join(',')).join('/'), 'qualification/skills/certifications/location,noticeDays')
+  assert.equal(profileSteps({ ...other, requiredSkills: [], requiredEducation: [], certifications: [] }).length, 1)
+  assert.equal(profileSteps({ ...job, certifications: ['PMP'] }).length, 5)
+})
+
+test('only reviewed fields reach the save request, including edited skills and no fabricated score', () => {
+  const draft = { ...profileDraft(job), skills: ['SQL'], location: 'Hidden' }
+  const result = reviewedProfile(job, draft, new Set([0, 1]))
+  assert.deepEqual(JSON.parse(JSON.stringify(result)), { version: 'test', skills: ['SQL'], title: 'Developer' })
+})

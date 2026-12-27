@@ -222,6 +222,24 @@ ORDER BY Id", new { request.ClientId, request.Id, Email = normalizedEmail, Phone
             }
             else
             {
+                if (request.Id == 0 && request.ReuseMatchingProfile)
+                {
+                    var matches = (await db.QueryAsync<RecruitmentCandidate>(@"SELECT * FROM recruitment_candidates
+WHERE ClientId=@ClientId AND ProfileStatus<>'Archived' AND ((@Email<>'' AND NormalizedEmail=@Email)
+ OR (@Phone<>'' AND (NormalizedPhone=@Phone OR (LENGTH(@Phone)>=10 AND RIGHT(NormalizedPhone,10)=RIGHT(@Phone,10))))) LIMIT 2",
+                        new { request.ClientId, Email = normalizedEmail, Phone = normalizedPhone })).ToList();
+                    if (matches.Count > 1) return (null, "Email and phone match multiple profiles. Check the contact details.");
+                    if (matches.Count == 1)
+                    {
+                        var match = matches[0];
+                        if (!MatchesQuickIdentity(match, normalizedEmail, normalizedPhone)
+                            || match.ConsentStatus == "Revoked" || match.RetentionUntil < DateTime.UtcNow
+                            || !await CanAccessCandidateAsync(db, user, match))
+                            return (null, "Check the existing profile and contact details before adding this application.");
+                        // Link by ID only. Do not return or overwrite a different application's profile.
+                        return (new RecruitmentCandidate { Id = match.Id, ClientId = match.ClientId }, "");
+                    }
+                }
                 duplicate = await db.QueryFirstOrDefaultAsync<RecruitmentCandidate>(@"SELECT * FROM recruitment_candidates WHERE Id<>@Id AND ProfileStatus<>'Archived'
 AND ((@Email<>'' AND NormalizedEmail=@Email)
  OR (@Phone<>'' AND (NormalizedPhone=@Phone OR (LENGTH(@Phone)>=10 AND RIGHT(NormalizedPhone,10)=RIGHT(@Phone,10)))))
@@ -1703,14 +1721,15 @@ JOIN recruitment_interview_feedback feedbackRow ON feedbackRow.Id=scoreRow.Inter
         return (true, "");
     }
 
-    public async Task<(RecruitmentInterviewSchedulingContext? Row, string Error)> GetInterviewSchedulingContextAsync(long applicationId, AuthUser user, bool standalone = false)
+    public async Task<(RecruitmentInterviewSchedulingContext? Row, string Error)> GetInterviewSchedulingContextAsync(long applicationId, AuthUser user, bool standalone = false, bool quickSchedule = false)
     {
         await using var db = Db();
         await db.OpenAsync();
         var application = await ApplicationByIdAsync(db, applicationId, user);
         if (application is null) return (null, "Application was not found.");
         var eligibilityError = RecruitmentEligibility.InterviewSchedulingBlockReason(application);
-        if (eligibilityError.Length > 0 && !await RecruitmentQuickPipelinePolicy.IsSeededAsync(db, applicationId)) return (null, eligibilityError);
+        if (eligibilityError.Length > 0 && !(quickSchedule && !standalone && !IsPanelScoped(user))
+            && !await RecruitmentQuickPipelinePolicy.IsSeededAsync(db, applicationId)) return (null, eligibilityError);
         if (standalone)
         {
             if (IsPanelScoped(user)) return (null, "Scheduling permission is required.");
@@ -1757,6 +1776,7 @@ WHERE ApplicationId=@ApplicationId AND PipelineStageInstanceId=@StageInstanceId 
                     new { ApplicationId=applicationId,StageInstanceId=pipeline.PipelineStageInstanceId,RoundCode=next.Name });
             }
         }
+        if (quickSchedule) FillQuickSchedule(context, await QuickHistoryAsync(db, applicationId));
         return (context, "");
     }
 
@@ -1785,10 +1805,11 @@ WHERE ApplicationId=@ApplicationId AND PipelineStageInstanceId=@StageInstanceId 
         var application = request.ApplicationId > 0 ? await ApplicationByIdAsync(db, request.ApplicationId, user) : new RecruitmentCandidateApplication { ClientId = user.ClientId ?? request.DirectClientId };
         if (application is null) return (null, "Application was not found.");
         var applicationStage = application.CurrentStage ?? "";
+        var quickSchedule = request.QuickSchedule && !request.IsStandalone && request.ApplicationId > 0 && !IsPanelScoped(user);
         if (request.Id <= 0 && request.ApplicationId > 0)
         {
             var eligibilityError = RecruitmentEligibility.InterviewSchedulingBlockReason(application);
-            if (eligibilityError.Length > 0 && !await RecruitmentQuickPipelinePolicy.IsSeededAsync(db, request.ApplicationId)) return (null, eligibilityError);
+            if (eligibilityError.Length > 0 && !quickSchedule && !await RecruitmentQuickPipelinePolicy.IsSeededAsync(db, request.ApplicationId)) return (null, eligibilityError);
         }
         await using var roundLease = await RecruitmentInterviewRounds.LockAsync(db, application.ClientId, application.PositionId);
         var existingDecision = request.Id > 0
@@ -1848,6 +1869,19 @@ WHERE ur.UserId=u.Id AND permission.Code IN ('recruitment.interview.panel','recr
         if (pipeline is { HasPipelineInstance: true, RoundConfigurationId: null } && (string.IsNullOrWhiteSpace(request.RoundCode) || string.IsNullOrWhiteSpace(request.InterviewType)))
             return (null, "Enter the round name and interview type for this candidate.");
         var isPipelineManaged = pipeline is { HasPipelineInstance: true };
+        if (quickSchedule && request.Id <= 0)
+        {
+            var check = new RecruitmentInterviewSchedulingContext();
+            FillQuickSchedule(check, await QuickHistoryAsync(db, request.ApplicationId));
+            if (check.ActiveInterviewId.HasValue) return (null, check.SchedulingMessage);
+            if (plannedRounds is null) request.RoundCode = check.RoundCode;
+            try
+            {
+                if (InternalInterviewPolicy.ScheduleUtc(request.ScheduledEnd, request.TimeZoneId) <= DateTime.UtcNow)
+                    return (null, "The interview end time has passed. Choose a new time.");
+            }
+            catch (InternalInterviewException error) { return (null, error.Message); }
+        }
         if (isPipelineManaged)
         {
             var scope = await RoundScopeAsync(db,request.ApplicationId,pipeline!.PipelineStageId);
@@ -1864,12 +1898,13 @@ WHERE ur.UserId=u.Id AND permission.Code IN ('recruitment.interview.panel','recr
             }
             else if (pipeline.RoundConfigurationId.HasValue)
             {
-                request.RoundCode = pipeline.PipelineStageName;
+                request.RoundCode = existingDecision?.RoundCode ?? (quickSchedule ? request.RoundCode : pipeline.PipelineStageName);
                 request.InterviewType = pipeline.InterviewType;
             }
             request.TimeZoneId = string.IsNullOrWhiteSpace(request.TimeZoneId) ? "Asia/Kolkata" : request.TimeZoneId.Trim();
             var durationMinutes = (request.ScheduledEnd - request.ScheduledStart).TotalMinutes;
-            if (durationMinutes < pipeline.DefaultDurationMinutes)
+            if (!quickSchedule && durationMinutes < pipeline.DefaultDurationMinutes &&
+                (existingDecision is null || existingDecision.ScheduledStart != request.ScheduledStart || existingDecision.ScheduledEnd != request.ScheduledEnd))
                 return (null, $"This round requires at least {pipeline.DefaultDurationMinutes} minutes.");
         }
         else if (string.IsNullOrWhiteSpace(request.RoundCode)) return (null, "Interview round is required.");
@@ -1884,10 +1919,12 @@ WHERE PipelineStageId=@PipelineStageId ORDER BY DisplayOrder,Id", new { pipeline
         {
             var validPanelUsers = await db.ExecuteScalarAsync<int>(@"SELECT COUNT(*) FROM authusers u WHERE u.Id IN @Ids AND (u.ClientId=@ClientId OR u.ClientId IS NULL) AND (u.IsActive=TRUE OR (@InterviewId>0 AND EXISTS (SELECT 1 FROM recruitment_interview_panel_members pm WHERE pm.InterviewId=@InterviewId AND pm.PanelUserId=u.Id)))", new { Ids = panelUserIds, application.ClientId, InterviewId = request.Id });
             if (validPanelUsers != panelUserIds.Length) return (null, "One or more panel members are inactive or outside the application's client.");
-            var conflict = await db.QueryFirstOrDefaultAsync<InterviewScheduleConflictRow>(@"SELECT i.Id,i.RoundCode,i.ScheduledStart,i.ScheduledEnd,COALESCE(u.DisplayName,u.Email,'Panel member') PanelUserName
+            var conflicts = (await db.QueryAsync<InterviewScheduleConflictRow>(@"SELECT i.Id,i.RoundCode,i.ScheduledStart,i.ScheduledEnd,i.Status,i.TimeZoneId,i.Mode,i.LocationOrLink,COALESCE(u.DisplayName,u.Email,'Panel member') PanelUserName
 FROM recruitment_interviews i JOIN recruitment_interview_panel_members pm ON pm.InterviewId=i.Id JOIN authusers u ON u.Id=pm.PanelUserId
 WHERE pm.PanelUserId IN @PanelUserIds AND i.Id<>@InterviewId AND i.Status IN ('Scheduled','Rescheduled')
-AND i.ScheduledStart<@ScheduledEnd AND i.ScheduledEnd>@ScheduledStart ORDER BY i.ScheduledStart LIMIT 1", new { PanelUserIds = panelUserIds, InterviewId = request.Id, request.ScheduledStart, request.ScheduledEnd });
+AND i.ScheduledStart<@ScheduledEnd AND i.ScheduledEnd>@ScheduledStart ORDER BY i.ScheduledStart", new { PanelUserIds = panelUserIds, InterviewId = request.Id, request.ScheduledStart, request.ScheduledEnd })).ToList();
+            if (quickSchedule) await MarkClosedRoomsAsync(db, conflicts.Cast<RecruitmentInterview>().ToList());
+            var conflict = conflicts.FirstOrDefault(row => !row.RoomClosed);
             if (conflict is not null) return (null, $"{conflict.PanelUserName} is already assigned to {conflict.RoundCode} from {conflict.ScheduledStart:g} to {conflict.ScheduledEnd:g}.");
         }
         long id;
@@ -3633,69 +3670,20 @@ LastError=@Error,UpdatedAt=UTC_TIMESTAMP() WHERE Id=@Id AND Status='Processing'"
 
     private async Task<(RecruitmentApplicationScore? Row, string Error)> ScoreApplicationWithResumeLockAsync(MySqlConnection db, long applicationId, AuthUser user, bool force, EngineRuntimeMonitor.Observation observation)
     {
-        var data = await db.QueryFirstOrDefaultAsync<ScoringRow>(@"SELECT a.Id ApplicationId,a.CandidateId,a.PositionId,a.ClientId,a.ApplicationType,
-a.ResumeId ApplicationResumeId,a.CurrentStage,c.CurrentTitle,
-COALESCE(resumeFacts.TotalExperienceMonths,NULLIF(c.TotalExperienceMonths,0),0) TotalExperienceMonths,
-(resumeFacts.TotalExperienceMonths IS NOT NULL OR c.TotalExperienceMonths>0) HasExperienceEvidence,c.CurrentLocation,c.NoticePeriodDays,
-c.HighestQualification,p.PositionCode,p.PositionTitle,p.PositionCategory,p.RequiredSkills,p.PreferredSkills,p.ExperienceRange,
-p.JobLocation,r.Qualification,r.Certifications,jd.Id JobDescriptionVersionId,COALESCE(jd.VersionNumber,0) JobDescriptionVersionNumber,
-COALESCE(NULLIF(jd.Title,''),p.PositionTitle) ScoringPositionTitle,cr.Id EffectiveResumeId,COALESCE(cr.ParsedText,'') ResumeText,
-COALESCE(cr.ParsingStatus,'Pending') ParsingStatus,COALESCE(cr.ParsingError,'') ParsingError
-FROM recruitment_candidate_applications a
-JOIN recruitment_candidates c ON c.Id=a.CandidateId
-JOIN recruitment_open_positions p ON p.Id=a.PositionId
-JOIN recruitment_requisitions r ON r.Id=p.RequisitionId
-LEFT JOIN recruitment_job_postings posting ON posting.Id=COALESCE(a.JobPostingId,CASE WHEN a.SourceType='Public Job' THEN a.SourceReferenceId END) AND posting.PositionId=a.PositionId
-LEFT JOIN recruitment_job_description_versions jd ON jd.Id=COALESCE(posting.JobDescriptionVersionId,p.ApprovedJobDescriptionVersionId)
-LEFT JOIN recruitment_candidate_resumes cr ON cr.CandidateId=a.CandidateId AND cr.Id=COALESCE(a.ResumeId,
- (SELECT x.Id FROM recruitment_candidate_resumes x WHERE x.CandidateId=a.CandidateId AND x.IsPrimary=TRUE ORDER BY x.CreatedAt DESC,x.Id DESC LIMIT 1))
-LEFT JOIN recruitment_resume_parse_facts resumeFacts ON resumeFacts.ResumeId=cr.Id
-WHERE a.Id=@Id", new { Id = applicationId });
+        var data = await ReadScoringInputsAsync(db, applicationId);
         if (data is null || !CanAccessClient(user, data.ClientId)) return (null, "Application was not found.");
         if ((data.CurrentStage is "Rejected" or "Withdrawn" or "Joined") || data.CurrentStage.StartsWith("Offer", StringComparison.OrdinalIgnoreCase)) return (null, $"ATS score cannot be recalculated after the application reaches {data.CurrentStage} stage.");
         var features = await FeatureSettingsAsync(db, data.ClientId);
         if (!features.EnableAtsScoring) return (null, "ATS scoring is disabled in Recruitment Administration.");
         var resumeError = AtsResumePreconditionError(data.EffectiveResumeId <= 0 ? null : data.ParsingStatus, data.ParsingError);
         if (resumeError.Length > 0) return (null, resumeError);
-        var pipelineSelection = await db.QueryFirstOrDefaultAsync<PipelineAtsScoringSelection>(@"SELECT configuration.ScoringProfileId,configuration.RequireHumanConfirmation
-FROM recruitment_application_pipeline_instances pipelineInstance
-JOIN recruitment_application_stage_instances stageInstance ON stageInstance.Id=pipelineInstance.CurrentStageInstanceId
- AND stageInstance.Status IN ('Active','Paused')
-JOIN recruitment_stage_ats_configurations configuration ON configuration.PipelineStageId=stageInstance.PipelineStageId
-WHERE pipelineInstance.ApplicationId=@ApplicationId LIMIT 1", new { ApplicationId = applicationId });
-        if (pipelineSelection is null && data.ApplicationType.Equals(TalentPoolMatchApplicationType, StringComparison.OrdinalIgnoreCase))
-            pipelineSelection = await db.QueryFirstOrDefaultAsync<PipelineAtsScoringSelection>(@"SELECT configuration.ScoringProfileId,configuration.RequireHumanConfirmation
-FROM recruitment_candidate_applications applicationRow
-JOIN recruitment_position_pipeline_assignments assignment ON assignment.PositionId=applicationRow.PositionId AND assignment.IsActive=TRUE
- AND (assignment.JobPostingId=applicationRow.JobPostingId OR assignment.JobPostingId IS NULL)
-JOIN recruitment_pipeline_stages stageRow ON stageRow.PipelineVersionId=assignment.PipelineVersionId
- AND stageRow.CardScope='Application' AND stageRow.IsActive=TRUE
-JOIN recruitment_stage_ats_configurations configuration ON configuration.PipelineStageId=stageRow.Id
-WHERE applicationRow.Id=@ApplicationId
-ORDER BY (assignment.JobPostingId=applicationRow.JobPostingId) DESC,stageRow.DisplayOrder,stageRow.Id LIMIT 1", new { ApplicationId = applicationId });
-        var pipelineProfileId = pipelineSelection?.ScoringProfileId;
-        var preferredProfileId = pipelineProfileId ?? features.DefaultAtsScoringProfileId;
-        RecruitmentAtsScoringProfile? profile = null;
-        if (preferredProfileId.HasValue)
-            profile = await db.QueryFirstOrDefaultAsync<RecruitmentAtsScoringProfile>(@"SELECT * FROM recruitment_ats_scoring_profiles
-WHERE Id=@ProfileId AND IsActive=TRUE AND ClientId IN (0,@ClientId)
- AND (PositionCategory='' OR PositionCategory=@PositionCategory) LIMIT 1", new { ProfileId = preferredProfileId.Value, data.ClientId, data.PositionCategory });
-        if (pipelineProfileId.HasValue && profile is null)
-            return (null, "The ATS profile configured for the current pipeline stage is inactive or outside this client/position category.");
-        profile ??= await db.QueryFirstOrDefaultAsync<RecruitmentAtsScoringProfile>(@"SELECT * FROM recruitment_ats_scoring_profiles
-WHERE IsActive=TRUE AND ClientId IN (0,@ClientId) AND (PositionCategory='' OR PositionCategory=@PositionCategory)
-ORDER BY ClientId=@ClientId DESC,PositionCategory=@PositionCategory DESC,IsDefault DESC,Id LIMIT 1", new { data.ClientId, data.PositionCategory });
+        var (profile, pipelineSelection) = await ResolveAtsProfileAsync(db, data, applicationId, features);
         if (profile is null)
-            profile = new RecruitmentAtsScoringProfile { ProfileName = "Built-in default", IsDefault = true, Criteria = DefaultScoringCriteria() };
-        else
-            await HydrateScoringProfilesAsync(db, [profile]);
+            return (null, "The ATS profile configured for the current pipeline stage is inactive or outside this client/position category.");
         if (!force && !profile.AutoScoreOnResumeUpload) return (null, "Automatic ATS scoring is disabled for the selected profile.");
         var criteria = profile.Criteria.Where(row => row.IsActive).OrderBy(row => row.DisplayOrder).ToList();
         if (criteria.Count == 0) criteria = DefaultScoringCriteria();
-        var jdSkills = data.JobDescriptionVersionId.HasValue
-            ? (await db.QueryAsync<JdSkillScoringRow>(@"SELECT SkillId,SkillName,IsRequired,MinimumYears,MinimumProficiency,WeightPercent
-FROM recruitment_jd_skill_requirements WHERE JobDescriptionVersionId=@Id ORDER BY IsRequired DESC,DisplayOrder,Id", new { Id = data.JobDescriptionVersionId.Value })).ToList()
-            : [];
+        var jdSkills = await ReadAtsSkillsAsync(db, data);
         var jdQualifications = data.JobDescriptionVersionId.HasValue
             ? (await db.QueryAsync<string>(@"SELECT TRIM(CONCAT_WS(' ',QualificationName,NULLIF(Specialization,'')))
 FROM recruitment_jd_qualification_requirements WHERE JobDescriptionVersionId=@Id ORDER BY IsMandatory DESC,DisplayOrder,Id", new { Id = data.JobDescriptionVersionId.Value })).Where(value => !string.IsNullOrWhiteSpace(value)).ToList()
@@ -4071,6 +4059,7 @@ AND (@PanelUserId IS NULL OR i.DecisionApproverUserId=@PanelUserId OR EXISTS (SE
         var permittedApps = await RecruitmentPipelineStageAccess.AllowedApplicationIdsAsync(db, rows.Select(r => r.ApplicationId), user);
         rows = rows.Where(r => r.ApplicationId == 0 || permittedApps.Contains(r.ApplicationId)).ToList();
         if (rows.Count == 0) return rows;
+        await MarkClosedRoomsAsync(db, rows);
         var ids = rows.Select(row => row.Id).ToArray();
         var panelStatus = (await db.QueryAsync<RecruitmentInterviewPanelStatus>(@"SELECT pm.InterviewId,pm.PanelUserId UserId,COALESCE(NULLIF(u.DisplayName,''),u.Email,'Panel member') DisplayName,
 EXISTS(SELECT 1 FROM recruitment_interview_feedback f WHERE f.InterviewId=pm.InterviewId AND f.PanelUserId=pm.PanelUserId) Submitted
@@ -5722,12 +5711,8 @@ CREATE TABLE IF NOT EXISTS person_activity_events (
         public int AttemptNumber { get; set; }
     }
 
-    private sealed class InterviewScheduleConflictRow
+    private sealed class InterviewScheduleConflictRow : RecruitmentInterview
     {
-        public long Id { get; set; }
-        public string RoundCode { get; set; } = "";
-        public DateTime ScheduledStart { get; set; }
-        public DateTime ScheduledEnd { get; set; }
         public string PanelUserName { get; set; } = "";
     }
 
