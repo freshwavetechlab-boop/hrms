@@ -21,12 +21,8 @@ public partial class PayRunRepository
 
         var pt = usePt ? FindLine("Professional Tax", c => IsDeductionCategory(c.Category)
             && ReviewedPeriodProfessionalTax.IsPt(c.Code, c.StatutoryType)) : null;
-        var lwf = useLwf ? FindLine("LWF Employee", c => IsDeductionCategory(c.Category)
-            && (c.StatutoryType.Equals("LWF Employee", StringComparison.OrdinalIgnoreCase)
-                || c.Code is "LWF" or "LWF_EE" or "LWF_EMPLOYEE" or "EMPLOYEE_LWF")) : null;
-        var employer = useLwf ? FindLine("LWF Employer", c => c.Category == "Benefit"
-            && (c.StatutoryType.Equals("LWF Employer", StringComparison.OrdinalIgnoreCase)
-                || c.Code is "LWF_ER" or "LWF_EMPLOYER" or "EMPLOYER_LWF")) : null;
+        var lwf = useLwf ? FindLine("LWF Employee", IsEmployeeLwfLine) : null;
+        var employer = useLwf ? FindLine("LWF Employer", IsEmployerLwfLine) : null;
         var excluded = EmployeeStatutorySelections.Excluded(employee.PersonalJson);
         var excludePt = excluded.Contains("PT") || pt is not null && excluded.Contains(pt.Id);
         var excludeLwf = excluded.Contains("LWF") || lwf is not null && excluded.Contains(lwf.Id);

@@ -1340,11 +1340,11 @@ WHERE Id=@Id AND ClientId=@ClientId AND TravelAdvanceId IS NULL AND Status != 'A
         };
     }
 
-    private static List<CalculatedPayrollComponent> CalculateConfiguredSalary(PayRunSourceEmployee employee, PayrollSetupData setup, string payPeriod, int payrollDays, decimal? presentDays, decimal payableDays, List<PayrollSimulationLine>? trace = null, GrossBasis? grossBasis = null)
+    private static List<CalculatedPayrollComponent> CalculateConfiguredSalary(PayRunSourceEmployee employee, PayrollSetupData setup, string payPeriod, int payrollDays, decimal? presentDays, decimal payableDays, List<PayrollSimulationLine>? trace = null, GrossBasis? grossBasis = null, bool deferProfileSlabs = false)
     {
         if (grossBasis is null)
             return WithGrossEarnings(basis => CalculateConfiguredSalary(employee, setup, payPeriod, payrollDays,
-                presentDays, payableDays, trace, basis), rows => StructureGross(rows, payrollDays, payableDays), trace);
+                presentDays, payableDays, trace, basis, deferProfileSlabs), rows => StructureGross(rows, payrollDays, payableDays), trace);
         if (employee.SalaryProfiles is not null)
             return CalculateProfileSalary(employee, setup, payPeriod, payrollDays, presentDays, payableDays, trace, grossBasis);
         if (OvertimeIssue(employee, setup, employee.Overtime) is { } overtimeIssue)
@@ -1428,7 +1428,7 @@ WHERE Id=@Id AND ClientId=@ClientId AND TravelAdvanceId IS NULL AND Status != 'A
                 locationFormulaIds: employee.LocationFormulas.Keys.ToHashSet(StringComparer.Ordinal), hardship: hardship,
                 employeeCategory: employee.PayrollSkillCategory, employeeDesignation: employee.Designation, employmentType: employee.PayrollEmploymentType, excludePf: employee.PfExcluded, statutoryBonusId: setup.StatutoryBonusId, excludedStatutoryIds: excludedStatutoryIds,
                 esicPolicy: setup.Esic, esicCoveredEarlier: employee.EsicCoveredEarlier, deferEsicToMonthly: employee.DeferEsicToMonthly, overtime: employee.Overtime, birthday: birthday, grossBasis: grossBasis,
-                monthlyPf: employee.MonthlyPfReferences, wages: employee.Wages);
+                monthlyPf: employee.MonthlyPfReferences, wages: employee.Wages, deferProfileSlabs: deferProfileSlabs);
         }
         if (employee.PfPolicyPeriod is not null)
             throw new InvalidOperationException("The published PF policy requires its salary template and a positive monthly salary base.");
@@ -1558,14 +1558,14 @@ WHERE Id=@Id AND ClientId=@ClientId AND TravelAdvanceId IS NULL AND Status != 'A
 
     private static List<CalculatedPayrollComponent> CalculateStructureLines(List<PayrollComponent> components, SalaryStructureSetup structure, decimal monthlyTarget, int payrollDays, decimal presentDays, decimal payableDays, PfPolicyPeriod? pfPeriod = null, Dictionary<string, decimal>? overrides = null, Dictionary<string, decimal>? storedAmounts = null, Dictionary<string, decimal>? inferredOverrides = null, List<PayrollSimulationLine>? trace = null, bool reviewedExtraDutyUnits = false, decimal? reviewedProfessionalTax = null, NamedFormulaInputContext? namedInputs = null, IReadOnlySet<string>? reviewedSourceZeroCodes = null, IReadOnlyDictionary<string, decimal>? locationOperands = null, IReadOnlySet<string>? locationFormulaIds = null, HardshipRateSplit? hardship = null, string? employeeCategory = null, bool excludePf = false, string? statutoryBonusId = null, IReadOnlySet<string>? excludedStatutoryIds = null,
         EsicPolicy? esicPolicy = null, bool esicCoveredEarlier = false, bool deferEsicToMonthly = false, PayrollOvertime? overtime = null, PayrollMonths birthday = default,
-        GrossBasis? grossBasis = null, IReadOnlyDictionary<string, decimal>? monthlyPf = null, string? employeeDesignation = null, string? employmentType = null, CategoryWages? wages = null)
+        GrossBasis? grossBasis = null, IReadOnlyDictionary<string, decimal>? monthlyPf = null, string? employeeDesignation = null, string? employmentType = null, CategoryWages? wages = null, bool deferProfileSlabs = false)
     {
         if (grossBasis is null)
             return WithGrossEarnings(basis => CalculateStructureLines(components, structure, monthlyTarget, payrollDays,
                 presentDays, payableDays, pfPeriod, overrides, storedAmounts, inferredOverrides, trace, reviewedExtraDutyUnits,
                 reviewedProfessionalTax, namedInputs, reviewedSourceZeroCodes, locationOperands, locationFormulaIds, hardship,
                 employeeCategory, excludePf, statutoryBonusId, excludedStatutoryIds, esicPolicy, esicCoveredEarlier,
-                deferEsicToMonthly, overtime, birthday, basis, monthlyPf, employeeDesignation, employmentType, wages), rows => StructureGross(rows, payrollDays, payableDays), trace);
+                deferEsicToMonthly, overtime, birthday, basis, monthlyPf, employeeDesignation, employmentType, wages, deferProfileSlabs), rows => StructureGross(rows, payrollDays, payableDays), trace);
         if (hardship is not null && !UsesHardshipFormula(components, structure)) hardship = null;
         if (excludePf) pfPeriod = null;
         var mappedPfIds = pfPeriod?.Versions.SelectMany(version => version.Contributions).Select(rule => rule.ComponentId).ToHashSet(StringComparer.Ordinal);
@@ -1792,7 +1792,16 @@ WHERE Id=@Id AND ClientId=@ClientId AND TravelAdvanceId IS NULL AND Status != 'A
             }
             var reviewedPtComponent = reviewedProfessionalTax.HasValue && IsDeductionCategory(component.Category)
                 && ReviewedPeriodProfessionalTax.IsPt(component.Code, component.StatutoryType);
-            var monthly = forceZero ? 0 : type switch
+            // The salary-split pass resolves monthly slabs against final earned amounts.
+            // Keep provisional values only when another line needs the segment input.
+            var deferredSlab = deferProfileSlabs && !forceZero && IsProfileMonthlyLevy(component)
+                && !IsEsicContribution(component) && type is "Slab Based" or "Formula"
+                && !IsEditableTemplateInput(calculationType, formula)
+                && !sorted.Any(other => other.ComponentId != component.Id &&
+                    FormulaReferences(EffectiveFormula(other, componentById[other.ComponentId]))
+                        .Any(t => BaseComponentToken(t).Equals(component.Code, StringComparison.OrdinalIgnoreCase)
+                            || BaseComponentToken(t) == component.Id));
+            var monthly = forceZero || deferredSlab ? 0 : type switch
             {
                 "Daily Rate" => dailyRate!.Value * payrollDays,
                 "Manual / Variable" => 0,

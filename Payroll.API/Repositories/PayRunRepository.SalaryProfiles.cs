@@ -220,6 +220,8 @@ WHERE client_id=@clientId AND employee_id IN @ids AND attendance_date BETWEEN @f
     {
         var cycle = employee.SalaryProfiles!;
         var shares = SalaryShares(cycle, employee.AttendancePolicySnapshot ?? cycle.Attendance, payable);
+        var sameTemplate = shares.Count > 1 && payable > 0 &&
+            shares.All(s => s.Profile.SalaryStructureId == shares[0].Profile.SalaryStructureId);
         var siteShares = new List<(decimal Weight, MonthlySplitLine Line)>();
         var parts = new List<(SalaryShare Share, PfPolicyPeriod? Period, List<CalculatedPayrollComponent> Lines, List<PayrollSimulationLine> Trace)>();
         foreach (var share in shares)
@@ -242,7 +244,8 @@ WHERE client_id=@clientId AND employee_id IN @ids AND attendance_date BETWEEN @f
             var detail = trace is null ? null : new List<PayrollSimulationLine>();
             // A full-cycle equivalent uses the existing divisor, daily-rate, overtime and
             // attendance rules. Only the fraction of that result earned here is retained.
-            var lines = CalculateConfiguredSalary(part, setup, month, divisor, present, payable, detail, gross);
+            var lines = CalculateConfiguredSalary(part, setup, month, divisor, present, payable, detail, gross,
+                deferProfileSlabs: sameTemplate && employee.ReviewedProfessionalTax is null);
             parts.Add((share, part.PfPolicyPeriod, lines, detail ?? []));
             if (part.MonthlySplit is not null)
                 siteShares.AddRange(part.MonthlySplit.Select(line => (share.Weight, line)));
@@ -273,10 +276,17 @@ WHERE client_id=@clientId AND employee_id IN @ids AND attendance_date BETWEEN @f
             .GroupBy(x => x.Line.Component.Id).ToList();
         var monthly = groups.ToDictionary(g => g.First().Line.Component.Code, g => g.Sum(x => x.Line.Monthly * x.Share.Weight), StringComparer.OrdinalIgnoreCase);
         var results = new List<CalculatedPayrollComponent>();
+        var monthlyRules = new List<PayrollComponent>();
         foreach (var group in groups)
         {
             var last = group.Last();
             var component = last.Line.Component;
+            if (shares.Count > 1 && payable > 0 && IsProfileMonthlyLevy(component))
+            {
+                var paid = group.Where(x => x.Share.Weight > 0).Select(x => x.Line).ToList();
+                if (paid.Count > 0 && IsMonthlyProfileRule(paid))
+                    monthlyRules.Add(paid[^1].Component);
+            }
             var equivalent = Round(monthly[component.Code]);
             var raw = group.Sum(item => (item.Line.EarnedOverride ?? (item.Line.DailyRate is decimal dailyRate
                 ? dailyRate * payable : item.Line.Component.ProRata ? item.Line.Monthly * factor : item.Line.Monthly)) * item.Share.Weight);
@@ -296,6 +306,9 @@ WHERE client_id=@clientId AND employee_id IN @ids AND attendance_date BETWEEN @f
                     UnroundedEarned = raw, LocationParts = null,
                     Substituted = string.Join(" + ", group.Select(x => $"{x.Share.Start:dd MMM}–{x.Share.End:dd MMM} ({x.Share.Weight:P2})")) });
         }
+        // Use posted earnings across profiles before state-specific location rules.
+        if (monthlyRules.Count > 0)
+            ApplyProfileMonthlyRules(employee, month, divisor, present, payable, gross, shares, results, monthlyRules, trace);
         ApplySplit(results);
         return results;
     }

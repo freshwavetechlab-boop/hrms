@@ -137,6 +137,144 @@ public sealed class SalaryProfileTests
         Assert.Equal(40000m, result.Net);
     }
 
+    private static PayrollSimulationRequest MonthlyTaxScenario(string expression, string method = "Formula")
+    {
+        var cycle = November();
+        cycle.Profiles[0].AnnualCtc = 120000;
+        cycle.Profiles[1].AnnualCtc = 192000;
+        cycle.Profiles[0].EffectiveTo = Start.AddDays(14);
+        cycle.Profiles[1].EffectiveFrom = Start.AddDays(15);
+        var request = Scenario(cycle);
+        request.Snapshot!.Components[1] = request.Snapshot.Components[1] with
+        {
+            Code = "LOCAL_TAX", StatutoryType = "Professional Tax", ComponentRole = "Statutory Deduction",
+            CalculationType = method, Formula = expression, Value = expression
+        };
+        return request;
+    }
+
+    [Theory]
+    [InlineData("IF(BASIC_EARNED>12000,200,0)", "Formula")]
+    [InlineData("IF(GROSS_EARNED>12000,200,0)", "Formula")]
+    [InlineData("IF(GROSS>12000,200,0)", "Formula")]
+    [InlineData("0-12000:0;12000.01+:200", "Slab Based")]
+    public void SplitSalaryAssessesOneTaxOnTotalEarnedWages(string expression, string method)
+    {
+        var request = MonthlyTaxScenario(expression, method);
+        var result = SimulateTemplate(request);
+        Assert.True(result.Complete, string.Join(" / ", result.Issues.Select(i => i.Message)));
+        Assert.Equal(13000m, result.Gross);
+        Assert.Equal(12800m, result.Net);
+        var tax = Assert.Single(result.Lines, l => l.Code == "LOCAL_TAX");
+        Assert.Equal(200m, tax.Earned);
+        Assert.Contains(13000m, tax.Inputs.Values);
+        request.PresentDays = request.PayableDays = 24;
+        var shortMonth = SimulateTemplate(request);
+        Assert.Equal(10400m, shortMonth.Gross);
+        Assert.Equal(0m, shortMonth.Deductions);
+    }
+
+    [Fact]
+    public void MonthlySlabIncludesLaterEarningsWhileBasicOnlyRuleStillUsesWages()
+    {
+        var request = MonthlyTaxScenario("0-12000:0;12000.01+:200", "Slab Based");
+        request.PresentDays = request.PayableDays = 24;
+        var snapshot = request.Snapshot!;
+        snapshot.Components.Add(new("3", "ALLOW", "Earning", "Regular Earning", "None",
+            "Fixed Amount", "2000", "2000", "", false, true, true, 3, "Fixed Pay"));
+        snapshot.Lines.Add(new("3"));
+        var result = SimulateTemplate(request);
+        Assert.Equal(12400m, result.Gross);
+        Assert.Equal(200m, result.Deductions);
+        snapshot.Components[1] = snapshot.Components[1] with
+            { CalculationType = "Formula", Formula = "IF(BASIC_EARNED>12000,200,0)" };
+        Assert.Equal(0m, SimulateTemplate(request).Deductions);
+    }
+
+    [Fact]
+    public void ProfileTaxUsesOneEarnedBaseForManualAndDatedDaysAndHonoursExclusions()
+    {
+        var request = MonthlyTaxScenario("IF(BASIC_EARNED>12000,200,0)");
+        var cycle = request.SalaryProfiles!;
+        request.PresentDays = request.PayableDays = 28;
+        request.SalaryProfiles = cycle with { SalarySplit = new([
+            new("1", new(2026,11,1), new(2026,11,15), 15),
+            new("2", new(2026,11,16), new(2026,11,30), 13)]) };
+        Assert.Equal(0m, SimulateTemplate(request).Deductions);
+        request.SalaryProfiles = request.SalaryProfiles with {
+            Recorded = Enumerable.Range(2, 28).ToDictionary(i => DateOnly.FromDateTime(Start.AddDays(i)), _ => 1m)
+        };
+        Assert.Equal(200m, SimulateTemplate(request).Deductions);
+        Assert.Equal(0m, SimulateTemplate(request, personalJson: """{"statutoryDeductions":{"2":false}}""").Deductions);
+    }
+
+    [Fact]
+    public void ProfileWelfareRulesUseCombinedEarningsAndRetainDeductionMonths()
+    {
+        var request = MonthlyTaxScenario("IF(PAYROLL_MONTH=11,IF(BASIC_EARNED>12000,6,0),0)");
+        var snapshot = request.Snapshot!;
+        snapshot.Components[1] = snapshot.Components[1] with { Code = "FUND", StatutoryType = "LWF Employee" };
+        snapshot.Components.Add(snapshot.Components[1] with { Id = "3", Code = "FUND_ER", Category = "Benefit",
+            StatutoryType = "LWF Employer", Formula = "FUND*2", Priority = 3 });
+        snapshot.Lines.Add(new("3"));
+        var result = SimulateTemplate(request);
+        Assert.True(result.Complete, string.Join(" / ", result.Issues.Select(i => i.Message)));
+        Assert.Equal(6m, result.Deductions);
+        Assert.Equal(12m, result.Lines.Single(l => l.Code == "FUND_ER").Earned);
+        request.PayPeriod = "2026-12";
+        Assert.Equal(0m, SimulateTemplate(request).Deductions);
+    }
+
+    [Fact]
+    public void SplitEsicRoundsCombinedWagesOnlyForConsistentCoverage()
+    {
+        var request = MonthlyTaxScenario("ROUND(BASIC*0.75%,0)");
+        var snapshot = request.Snapshot!;
+        snapshot.Components[1] = snapshot.Components[1] with { Code = "ESIC", StatutoryType = "ESI Employee" };
+        snapshot.Components.Add(snapshot.Components[1] with { Id = "3", Code = "ESIC_ER", Category = "Benefit",
+            StatutoryType = "ESI Employer", Formula = "ROUND(BASIC*3.25%,0)", Priority = 3 });
+        snapshot.Lines.Add(new("3"));
+        var result = SimulateTemplate(request, esicPolicy: new(true, 21000));
+        Assert.True(result.Complete, string.Join(" / ", result.Issues.Select(i => i.Message)));
+        Assert.Equal(98m, result.Deductions);
+        Assert.Equal(423m, result.Benefits);
+        Assert.Equal(37.5m, SimulateTemplate(request, esicPolicy: new(true, 12000)).Deductions);
+    }
+
+    [Fact]
+    public void SingleProfileAndManualTaxAmountsKeepTheirExistingBehaviour()
+    {
+        var request = MonthlyTaxScenario("0");
+        foreach (var profile in request.SalaryProfiles!.Profiles) profile.SalaryJson = """{"2":75}""";
+        Assert.Equal(75m, SimulateTemplate(request).Deductions);
+        request = MonthlyTaxScenario("IF(BASIC_EARNED>12000,200,0)");
+        request.SalaryProfiles = null;
+        request.AnnualCtc = 120000;
+        Assert.Equal(0m, SimulateTemplate(request).Deductions);
+        request.AnnualCtc = 192000;
+        Assert.Equal(200m, SimulateTemplate(request).Deductions);
+    }
+
+    [Fact]
+    public void RegularPayrollUsesTheSameMonthlyTaxAsPreview()
+    {
+        var request = MonthlyTaxScenario("IF(BASIC_EARNED>12000,200,0)");
+        var type = typeof(PayRunRepository).GetNestedType("PayRunSourceEmployee", BindingFlags.NonPublic)!;
+        var source = (Employee)Activator.CreateInstance(type)!;
+        source.ClientId = 42; source.Id = 7; source.EmployeeCode = "TEST"; source.SalaryStructureId = "Main"; source.AnnualCtc = 192000;
+        type.GetProperty("SalaryProfiles")!.SetValue(source, request.SalaryProfiles);
+        const string setup = """
+            {"salaryComponents":[
+              {"id":"1","code":"BASIC","category":"Earning","active":true,"proRata":true,"calculationType":"Formula","formula":"MONTHLY_CTC","priority":1},
+              {"id":"2","code":"LOCAL_TAX","category":"Deduction","statutoryType":"Professional Tax","active":true,"proRata":false,"calculationType":"Formula","formula":"IF(BASIC_EARNED>12000,200,0)","priority":2}],
+             "salaryStructures":[{"id":"Main","clientId":"42","active":true,"lines":[{"componentId":"1"},{"componentId":"2"}]}]}
+            """;
+        var row = (PayRunEmployee)typeof(PayRunRepository).GetMethod("BuildEmployee", BindingFlags.Static | BindingFlags.NonPublic)!
+            .Invoke(null, [0,source,setup,"2026-11",30,30m,30m,Array.Empty<PayrollAdjustment>(),0m,0m,-1m,false,"TDS"])!;
+        Assert.Equal(12800m, row.NetPay);
+        Assert.Equal(row.NetPay, SimulateTemplate(request).Net);
+    }
+
     private static MonthlySalarySplit Split(decimal first, decimal second) => new([
         new("1", new(2026, 11, 1), new(2026, 11, 10), first),
         new("2", new(2026, 11, 11), new(2026, 11, 30), second)
