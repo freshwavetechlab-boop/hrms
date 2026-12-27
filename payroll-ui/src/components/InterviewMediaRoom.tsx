@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { DisconnectReason } from 'livekit-client'
-import { connectionIssue } from '../services/interviewCall'
+import { connectionIssue, interviewRoomOptions } from '../services/interviewCall'
 import { interviewDeviceError } from '../services/interviewDeviceCheck'
 import InterviewCallStage from './InterviewCallStage'
 import type { ReactNode } from 'react'
@@ -19,7 +19,7 @@ export default function InterviewMediaRoom({ grant, devices, onDevicesChange, on
   devices: InterviewDevicePreferences; onDevicesChange: (devices: InterviewDevicePreferences) => void;
   onVoicePublisher: (publisher: InterviewVoicePublisher | undefined) => void;
 }) {
-  const [room] = useState(() => new Room({ adaptiveStream: true, dynacast: true,
+  const [room] = useState(() => new Room({ ...interviewRoomOptions(grant.url),
     videoCaptureDefaults: devices.cameraId ? { deviceId: { exact: devices.cameraId } } : undefined,
     audioCaptureDefaults: { echoCancellation: true, noiseSuppression: true, ...(devices.microphoneId ? { deviceId: { exact: devices.microphoneId } } : {}) },
   }))

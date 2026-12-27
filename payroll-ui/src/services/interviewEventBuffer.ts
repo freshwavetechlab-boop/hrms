@@ -15,6 +15,7 @@ export class InterviewEventBuffer {
   private stopped = false
   private sending = false
   private retryAt = 0
+  private retrying = false
   private lost = 0
   private persistent = true
   constructor(options: Options) {
@@ -41,8 +42,12 @@ export class InterviewEventBuffer {
     } catch { this.persistent = false }
   }
   private report() {
-    this.options.onStatus(this.lost ? `${this.lost} browser event(s) could not be confirmed. Review-only evidence; no automatic hiring decision.`
-      : this.queue.length ? `${this.queue.length} browser event(s) pending sync.${this.persistent ? ' Retrying when connected.' : ' Temporary memory only; browser storage is unavailable.'} No clipboard contents are stored.` : '')
+    // A short queue is normal when a tab switch produces several events in one tick.
+    let message = ''
+    if (this.lost) message = `${this.lost} browser event(s) could not be confirmed. Review-only evidence; no automatic hiring decision.`
+    else if (this.queue.length && !this.persistent) message = 'Temporary memory only. Browser storage is unavailable. Keep this tab open to sync browser activity.'
+    else if (this.queue.length && this.retrying) message = 'Browser activity is pending sync. Retrying automatically. No clipboard contents are stored.'
+    this.options.onStatus(message)
   }
   enqueue(kind: string, offsetMs?: number) {
     if (this.stopped || !interviewBrowserEvents.has(kind)) return
@@ -50,8 +55,10 @@ export class InterviewEventBuffer {
     this.queue.push({ eventKey: this.options.uuid?.() ?? crypto.randomUUID(), kind, offsetMs, capturedAt: this.now() })
     this.persist(); this.report()
   }
-  async flush() {
-    if (this.stopped || this.sending || this.now() < this.retryAt || !this.queue.length) return
+  async flush(online = true) {
+    if (this.stopped || !this.queue.length) return
+    if (!online) { this.retrying = true; this.report(); return }
+    if (this.sending || this.now() < this.retryAt) return
     this.sending = true
     try {
       // One event per tick: bounded below the server's per-actor admission limit.
@@ -59,12 +66,16 @@ export class InterviewEventBuffer {
       if (this.now() - event.capturedAt >= maxAge) { this.queue.shift(); this.lost++; return }
       await this.options.send(event)
       if (this.queue[0]?.eventKey === event.eventKey) this.queue.shift()
+      this.retrying = false
       this.retryAt = this.now() + 500
     } catch (error) {
       const status = typeof error === 'object' && error ? (error as { status?: number }).status : undefined
       if (status && [400, 401, 403, 404, 409, 410, 413].includes(status)) {
         this.lost += this.queue.length; this.queue = []; this.stopped = true
-      } else this.retryAt = this.now() + (status === 429 ? 60000 : 5000)
+      } else {
+        this.retrying = true
+        this.retryAt = this.now() + (status === 429 ? 60000 : 5000)
+      }
     } finally { this.sending = false; this.persist(); this.report() }
   }
   close() { this.lost += this.queue.length; this.queue = []; this.stopped = true; this.persist(); this.report() }

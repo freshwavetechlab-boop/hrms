@@ -15,6 +15,40 @@ function fixture(send = async () => {}) {
   const options = { key: 'fingerprint', storage, send, now: () => now, uuid: () => id, onStatus: m => { message = m } }
   return { queue: new InterviewEventBuffer(options), options, values, advance: ms => { now += ms }, message: () => message }
 }
+test('normal focus and device events drain silently without a countdown', async () => {
+  const sent = []
+  const f = fixture(async e => sent.push(e.kind))
+  const events = ['blur', 'visibility-hidden', 'focus']
+  for (const kind of events) {
+    f.queue.enqueue(kind)
+    assert.equal(f.message(), '')
+  }
+  for (let i = 1; i <= events.length; i++) {
+    await f.queue.flush()
+    assert.equal(f.message(), '')
+    assert.deepEqual(sent, events.slice(0, i))
+    f.advance(1000)
+  }
+  assert.equal(f.values.size, 0)
+})
+test('offline activity shows a stable notice and resumes delivery when online', async () => {
+  let calls = 0
+  const f = fixture(async () => { calls++ })
+  f.queue.enqueue('connection-lost')
+  await f.queue.flush(false)
+  const notice = f.message()
+  assert.match(notice, /pending sync/)
+  f.queue.enqueue('blur')
+  await f.queue.flush(false)
+  assert.equal(f.message(), notice)
+  assert.equal(calls, 0)
+  await f.queue.flush(true)
+  assert.equal(f.message(), '')
+  f.advance(1000)
+  await f.queue.flush(true)
+  assert.equal(calls, 2)
+  assert.equal(f.values.size, 0)
+})
 test('network failure and reload retry the same saved id without answer or token data', async () => {
   const sent = []; let fail = true
   const f = fixture(async e => { sent.push(e); if (fail) throw Error('offline') })

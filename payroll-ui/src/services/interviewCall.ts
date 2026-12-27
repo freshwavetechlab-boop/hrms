@@ -21,6 +21,16 @@ export function roomReady(view: InternalInterviewView | null) {
   return view?.status === 'Live' && !!view.consentAtUtc && view.mediaState === 'Ready'
 }
 
+export function interviewRoomOptions(serverUrl: string) {
+  const options = { adaptiveStream: true, dynacast: true }
+  // The IIS /LiveKit proxy rejects the long /rtc/v1 query containing the initial SDP.
+  // With the SDK's dual-peer mode the offer travels after the /rtc WebSocket opens.
+  try {
+    if (/\/livekit\/?$/i.test(new URL(serverUrl).pathname)) return { ...options, singlePeerConnection: false }
+  } catch { /* Let room.connect report a malformed endpoint through connectionIssue. */ }
+  return options
+}
+
 // SDK errors may include the private URL. Map structured reasons to safe, actionable text.
 export function connectionIssue(error: unknown) {
   const { reasonName, status } = (error ?? {}) as { reasonName?: string; status?: number }

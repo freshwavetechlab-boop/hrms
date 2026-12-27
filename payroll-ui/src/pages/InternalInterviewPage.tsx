@@ -147,7 +147,7 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
           pageReloadLogged.current = true
           if ((performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined)?.type === 'reload') queue.enqueue('page-reload')
         }
-        if (navigator.onLine) void queue.flush()
+        void queue.flush(navigator.onLine)
       }, 1000)
     }).catch(() => setEvidenceWarning('Browser evidence buffering is unavailable. Inform the panel; this does not decide your application outcome.'))
     return () => { disposed = true; window.clearInterval(timer); eventBuffer.current?.dispose(); eventBuffer.current = null }
