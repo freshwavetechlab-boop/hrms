@@ -15,7 +15,7 @@ public sealed partial class InternalInterviewRepository(IConfiguration configura
     private int RetentionDays => Math.Clamp(configuration.GetValue("InternalInterviews:RetentionDays", 30), 1, 365);
     private static string Json<T>(T value) => JsonSerializer.Serialize(value, InternalInterviewSession.Json);
     private const string ContextSql = """
-        SELECT i.Id InterviewId,i.ApplicationId,a.CandidateId,a.ClientId,a.PositionId,
+        SELECT i.Id InterviewId,i.CreatedByUserId ScheduledByUserId,i.ApplicationId,a.CandidateId,a.ClientId,a.PositionId,
         TRIM(CONCAT(COALESCE(c.FirstName,''),' ',COALESCE(c.LastName,''))) CandidateName,
         p.PositionTitle,COALESCE(p.JobLocation,'') JobLocation,i.RoundCode,i.Status InterviewStatus,i.Result,
         i.TimeZoneId,i.ScheduledStart,i.ScheduledEnd,i.Mode,COALESCE(i.LocationOrLink,'') LocationOrLink
@@ -78,6 +78,15 @@ public sealed partial class InternalInterviewRepository(IConfiguration configura
             WHERE TRIM(COALESCE(u.DisplayName,''))<>''
             """, new { Id = id, Now });
         context.PanelNames = names.ToDictionary(x => x.UserId, x => x.DisplayName);
+        var guests = await db.QueryAsync<(string Identity, string Name)>("""
+            SELECT r.Actor, r.Text FROM recruitment_internal_interview_events r
+            JOIN recruitment_internal_interview_sessions s ON s.InterviewId=r.InterviewId
+            WHERE r.InterviewId=@Id AND r.Source='guest-lobby' AND r.Kind='guest-request'
+              AND s.MediaState<>'Purged' AND s.RetainUntilUtc>@Now
+              AND EXISTS (SELECT 1 FROM recruitment_internal_interview_events a WHERE a.InterviewId=r.InterviewId
+                 AND a.Source='guest-lobby' AND a.Kind='guest-admit' AND a.Text=r.Actor)
+            """, new { Id = id, Now });
+        context.GuestNames = guests.ToDictionary(g => g.Identity, g => g.Name);
         return context;
     }
 
@@ -307,6 +316,7 @@ public sealed partial class InternalInterviewRepository(IConfiguration configura
         await using var db = Db(); await db.OpenAsync();
         return (await db.QueryAsync<InternalInterviewEvent>("""
             SELECT * FROM recruitment_internal_interview_events WHERE InterviewId=@Id AND Id>@After
+            AND Source<>'guest-lobby'
             AND (@Candidate=FALSE OR Kind IN ('question','answer','transcript','introduction','answer-timeout','questions-finished','session-start','session-complete','session-ai','session-human','session-closed-by-server'))
             ORDER BY Id LIMIT 500
             """, new { Id = access.Context.InterviewId, After = after, Candidate = access.IsCandidate })).ToList();

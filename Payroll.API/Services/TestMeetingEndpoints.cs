@@ -36,6 +36,7 @@ internal sealed class MeetingRow
 
 internal sealed class MeetingLinks(IDataProtectionProvider provider, InternalInterviewLinks links, TimeProvider time)
 {
+    internal InterviewGuestLinks Guests { get; } = new(provider, links, time);
     // Deliberately separate from candidate credentials, which can access interview evidence.
     private readonly IDataProtector protector = provider.CreateProtector("HRMS.TestMeeting.Guest.v1");
 

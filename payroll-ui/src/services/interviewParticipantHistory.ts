@@ -1,7 +1,8 @@
 import type { InternalInterviewContext, InternalInterviewEvent } from '../types/internalInterviews'
 
 export type InterviewPresence = { id: number; identity: string; participantSessionId: string; role: string; eventType: string; occurredAtUtc: string; receivedAtUtc: string }
-type Directory = Pick<InternalInterviewContext, 'panelUserIds' | 'panelNames'>
+type Directory = Pick<InternalInterviewContext, 'panelUserIds' | 'panelNames' | 'guestNames'>
+const guestIdentity = /^guest-[a-f0-9]{32}$/
 const panelIdentity = /^panel-([1-9]\d*)$/
 const panelActor = /^panel:([1-9]\d*)$/
 const webhookKinds = ['participant_joined', 'participant_left', 'participant_connection_aborted', 'room_started', 'room_finished']
@@ -23,6 +24,7 @@ export function interviewParticipantHistory(events: InternalInterviewEvent[]): I
         if (eventType !== 'participant_observed' || !participantSessionId) continue
         const panelId = panelIdentity.exec(identity)?.[1]
         if (panelId ? event.actor !== 'panel:' + panelId || role !== 'Panel user'
+          : guestIdentity.test(identity) ? event.actor !== identity || role !== 'Guest'
           : identity !== 'candidate' || event.actor !== 'candidate' || role !== 'Candidate') continue
       } else continue
       rows.push({ id: event.id, identity, participantSessionId, role, eventType, occurredAtUtc, receivedAtUtc: event.createdAtUtc })
@@ -35,6 +37,7 @@ export function interviewParticipantHistory(events: InternalInterviewEvent[]): I
 
 export function personName(identity: string, candidate: string, directory?: Directory | null) {
   if (identity === 'candidate') return candidate || 'Candidate'
+  if (guestIdentity.test(identity)) return directory?.guestNames?.[identity] || 'Guest'
   const panelId = panelIdentity.exec(identity)?.[1]
   if (panelId) return directory?.panelNames?.[Number(panelId)] || 'Panel member #' + panelId
   return 'Participant'
@@ -64,7 +67,7 @@ export function interviewPeople(events: InternalInterviewEvent[], rows: Intervie
     let current = people.get(identity)
     if (!current) {
       const isCandidate = identity === 'candidate'
-      current = { identity, name: personName(identity, candidate, directory), role: isCandidate ? 'Candidate' : 'Panel',
+      current = { identity, name: personName(identity, candidate, directory), role: isCandidate ? 'Candidate' : guestIdentity.test(identity) ? 'Guest' : 'Panel',
         signal: isCandidate ? 'No connection record' : 'Assigned', verified: false }
       people.set(identity, current)
     }
@@ -87,7 +90,8 @@ export function interviewPeople(events: InternalInterviewEvent[], rows: Intervie
     }
   }
   for (const row of rows) {
-    if (!(row.identity === 'candidate' && row.role === 'Candidate') && !(panelIdentity.test(row.identity) && row.role === 'Panel user')) continue
+    if (!(row.identity === 'candidate' && row.role === 'Candidate') && !(panelIdentity.test(row.identity) && row.role === 'Panel user')
+      && !(guestIdentity.test(row.identity) && row.role === 'Guest')) continue
     const entry = person(row.identity)
     if (entry.verified && row.eventType === 'participant_connection_aborted') continue
     entry.signal = presenceLabels[row.eventType]

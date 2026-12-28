@@ -3,6 +3,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.AspNetCore.WebUtilities;
@@ -15,6 +16,11 @@ namespace Payroll.API.Tests.Services;
 
 public sealed class TestMeetingTests
 {
+    private sealed class WithBody : IHttpRequestBodyDetectionFeature
+    {
+        public bool CanHaveBody => true;
+    }
+
     [Fact]
     public async Task Public_meeting_routes_reject_missing_tickets_and_admin_lookup_needs_sign_in_before_database_access()
     {
@@ -31,8 +37,22 @@ public sealed class TestMeetingTests
         var admin = app.MapGroup("/admin").AddEndpointFilter<InternalInterviewFilter>();
         var guest = app.MapGroup("/guest").AddEndpointFilter<InternalInterviewFilter>();
         TestMeetingEndpoints.Map(admin, guest, builder.Configuration);
+        InterviewGuestEndpoints.Map(admin, guest);
         var endpoints = ((IEndpointRouteBuilder)app).DataSources.SelectMany(s => s.Endpoints).OfType<RouteEndpoint>().ToList();
-        Assert.Equal(4, endpoints.Count);
+        Assert.Equal(6, endpoints.Count);
+        foreach (var suffix in new[] { "/guests", "/guest-lobby" })
+        {
+            var endpoint = endpoints.Single(e => e.RoutePattern.RawText!.EndsWith(suffix, StringComparison.Ordinal));
+            var context = new DefaultHttpContext { RequestServices = app.Services };
+            context.Request.Method = "POST";
+            context.Request.RouteValues["id"] = "12";
+            context.Features.Set<IHttpRequestBodyDetectionFeature>(new WithBody());
+            context.Request.ContentType = "application/json";
+            context.Request.Body = new MemoryStream(JsonSerializer.SerializeToUtf8Bytes(new { action = "status" }));
+            await endpoint.RequestDelegate!(context);
+            Assert.Equal(401, context.Response.StatusCode);
+            Assert.Equal("no-store", context.Response.Headers.CacheControl.ToString());
+        }
         foreach (var endpoint in endpoints.Where(e => e.Metadata.GetMetadata<IHttpMethodMetadata>()!.HttpMethods.Contains("GET")))
         {
             var context = new DefaultHttpContext { RequestServices = app.Services };
@@ -109,6 +129,27 @@ public sealed class TestMeetingTests
         Assert.Throws<InternalInterviewException>(() => TestMeetingEndpoints.Schedule(now.AddMinutes(-30), 60, now));
         Assert.Throws<InternalInterviewException>(() => TestMeetingEndpoints.Schedule(now, 0, now));
         Assert.Throws<InternalInterviewException>(() => TestMeetingEndpoints.Label("Hi\r\nCc: other", 70));
+    }
+
+    [Fact]
+    public async Task Interview_guest_keeps_only_the_admitted_seat_and_no_media_management_grants()
+    {
+        var transport = new InternalInterviewTransport(Config(), new Media(), TimeProvider.System);
+        var room = Guid.NewGuid().ToString("N");
+        var seat = "guest-" + Guid.NewGuid().ToString("N");
+        var end = DateTime.UtcNow.AddMinutes(10);
+        await Assert.ThrowsAsync<InternalInterviewException>(() => transport.InterviewGuestGrantAsync(room, end, "candidate", "Sam", default));
+        var grant = JsonSerializer.SerializeToElement(await transport.InterviewGuestGrantAsync(room, end, seat, "Sam", default));
+        Assert.InRange(grant.GetProperty("expiresInSeconds").GetInt32(), 1, 120);
+        using var claims = JsonDocument.Parse(WebEncoders.Base64UrlDecode(grant.GetProperty("token").GetString()!.Split('.')[1]));
+        Assert.Equal(seat, claims.RootElement.GetProperty("sub").GetString());
+        Assert.Equal("Sam (Guest)", claims.RootElement.GetProperty("name").GetString());
+        var video = claims.RootElement.GetProperty("video");
+        Assert.Equal(room, video.GetProperty("room").GetString());
+        Assert.True(video.GetProperty("roomJoin").GetBoolean());
+        Assert.False(video.GetProperty("canPublishData").GetBoolean());
+        Assert.False(video.TryGetProperty("roomAdmin", out _));
+        Assert.False(video.TryGetProperty("roomRecord", out _));
     }
 
     [Fact]

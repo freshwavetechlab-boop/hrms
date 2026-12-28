@@ -12,6 +12,7 @@ export type InternalInterviewContext = {
   positionTitle: string; roundCode: string; interviewStatus: string; result: string;
   timeZoneId: string; scheduledStart: string; scheduledEnd: string; panelUserIds: number[];
   panelNames?: Record<number, string>;
+  guestNames?: Record<string, string>;
 }
 export type InternalInterviewView = {
   interviewId: number; applicationId: number; candidateName: string; positionTitle: string; roundCode: string;

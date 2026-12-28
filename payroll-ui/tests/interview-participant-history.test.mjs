@@ -36,6 +36,21 @@ test('a signed join replaces only the matching roster observation and retains a 
   assert.equal(interviewParticipantHistory([{ ...roster, actor: 'candidate' }, { ...roster, source: 'panel' },
     { ...roster, source: 'livekit-webhook' }, { ...event(2, when), source: 'livekit-roster', actor: 'panel:4' }]).length, 0)
 })
+test('guest attendance uses the verified seat identity and ignores requests in the lobby', () => {
+  const identity = 'guest-' + 'a'.repeat(32)
+  const observed = event(1, when, 'participant_observed')
+  const guest = { ...observed, actor: identity, source: 'livekit-roster',
+    text: observed.text.replace('panel-4', identity).replace('Panel user', 'Guest') }
+  const knock = { kind: 'guest-request', source: 'guest-lobby', actor: identity, text: 'Sam' }
+  const rows = interviewParticipantHistory([knock, guest, { ...guest, actor: 'candidate', id: 2 }])
+  assert.equal(rows.length, 1)
+  const people = interviewPeople([knock], rows, 'Test Candidate', { ...directory, guestNames: { [identity]: 'Sam' } })
+  const attendee = people.find(person => person.identity === identity)
+  assert.equal(attendee.role, 'Guest')
+  assert.equal(attendee.name, 'Sam')
+  assert.equal(attendee.verified, true)
+  assert.equal(interviewPeople([knock], [], 'Test Candidate', directory).some(person => person.identity === identity), false)
+})
 test('prior lobby, assignment and room activity can be identified without implying a connection', () => {
   const events = [
     { kind: 'consent', actor: 'candidate', source: 'server', createdAtUtc: when },

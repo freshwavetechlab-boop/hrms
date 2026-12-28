@@ -14,7 +14,7 @@ export type PayrollInactivityPage = {
   asOfDate: string; thresholdDays: number; total: number; payrollGapCount: number; neverRunCount: number
   offset: number; limit: number; items: PayrollInactivityItem[]
 }
-export type PayrollInactivityQuery = { offset?: number; limit?: number; kind?: PayrollInactivityKind; clientId?: number }
+export type PayrollInactivityQuery = { offset?: number; limit?: number; kind?: PayrollInactivityKind; clientId?: number; allRows?: boolean }
 export const emptyPayrollInactivity = (offset = 0, limit = 1): PayrollInactivityPage => ({
   asOfDate: '', thresholdDays: 65, total: 0, payrollGapCount: 0, neverRunCount: 0, offset, limit, items: [],
 })
@@ -49,18 +49,25 @@ function validPage(page: PayrollInactivityPage, offset: number, limit: number, k
     && Number.isSafeInteger(item.daysWithoutPayroll) && item.daysWithoutPayroll >= page.thresholdDays && typeof item.employeeRoute === 'string')
 }
 export async function getPayrollInactivity(query: PayrollInactivityQuery = {}, options: Pick<ApiOptions, 'signal'> = {}): Promise<ApiResult<PayrollInactivityPage>> {
-  const { offset = 0, limit = 1, kind, clientId } = query
+  const { offset = 0, limit = 1, kind, clientId, allRows } = query
   const empty = emptyPayrollInactivity(offset, limit)
   if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100
+    || allRows && (query.offset !== undefined || query.limit !== undefined)
     || kind !== undefined && !['PayrollGap', 'NeverRun'].includes(kind)
     || clientId !== undefined && (!Number.isSafeInteger(clientId) || clientId < 1)) {
     return { ok: false, data: empty, status: 400, error: 'Choose a valid payroll notification page.' }
   }
-  const params = new URLSearchParams({ offset: String(offset), limit: String(limit) })
+  const params = allRows ? new URLSearchParams({ allRows: 'true' }) : new URLSearchParams({ offset: String(offset), limit: String(limit) })
   if (kind) params.set('kind', kind)
   if (clientId) params.set('clientId', String(clientId))
   const result = await getJsonResult<PayrollInactivityPage>(`/api/employees/payroll-inactivity?${params}`, empty,
     { ...options, loader: false, toast: false, cache: 'no-store' })
-  return result.ok && !validPage(result.data, offset, limit, kind)
-    ? { ...result, ok: false, data: empty, error: 'Payroll notifications could not be read. Refresh to retry.' } : result
+  if (!result.ok) return result
+  const page = result.data
+  if (!validPage(page, offset, allRows ? page?.total : limit, kind)
+    || allRows && (page.items.length !== page.total || !kind && page.items.filter(row => row.kind === 'PayrollGap').length !== page.payrollGapCount))
+    return { ...result, ok: false, data: empty, error: allRows
+      ? 'The full payroll reminder list was not returned. Check the API version and refresh before exporting.'
+      : 'Payroll notifications could not be read. Refresh to retry.' }
+  return result
 }

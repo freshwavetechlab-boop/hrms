@@ -25,7 +25,7 @@ export default function InterviewParticipantHistory({ events, candidateName, con
       {!!rows.length && <details className="iv-connection-log">
         <summary>LiveKit connection history ({rows.length})</summary>
         {rows.map(row => <div key={row.id} className="iv-log-entry">
-          <b>{['Panel user', 'Candidate'].includes(row.role) ? personName(row.identity, candidateName, context) : row.role} · {presenceLabels[row.eventType]}</b>
+          <b>{['Panel user', 'Candidate', 'Guest'].includes(row.role) ? personName(row.identity, candidateName, context) : row.role} · {presenceLabels[row.eventType]}</b>
           <small>{date(row.occurredAtUtc).toLocaleString()} · Received {date(row.receivedAtUtc).toLocaleString()}</small>
         </div>)}
       </details>}

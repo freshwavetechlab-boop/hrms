@@ -23,13 +23,13 @@ public partial class EmployeeRepository
         : !string.IsNullOrEmpty(kind) && kind is not ("PayrollGap" or "NeverRun") ? "Choose PayrollGap or NeverRun." : null;
 
     public async Task<EmployeePayrollInactivityPage> EmployeePayrollInactivityAsync(AuthUser user, int offset = 0,
-        int limit = 50, int? clientId = null, string? kind = null, CancellationToken token = default)
+        int limit = 50, int? clientId = null, string? kind = null, CancellationToken token = default, bool allRows = false)
     {
         if (EmployeePayrollInactivityRequestError(offset, limit, kind) is { } error)
             throw new ArgumentException(error);
         var today = EmployeeEmploymentRules.Today;
         EmployeePayrollInactivityPage Empty() => new(today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), PayrollInactivityThresholdDays,
-            0, 0, 0, offset, limit, []);
+            0, 0, 0, allRows ? 0 : offset, allRows ? 0 : limit, []);
         var selected = SelectedClientAccess.IsSelected(user);
         if (!CanSeeEmployeePayrollInactivity(user) || clientId.HasValue && (!SelectedClientAccess.Allows(user, clientId.Value)
             || !selected && user.ClientId.HasValue && user.ClientId != clientId)
@@ -122,10 +122,13 @@ AND JSON_CONTAINS(pe.DetailsJson,JSON_OBJECT('Id','NET_PAY'));", new { Clients =
         }
         var ordered = items.OrderByDescending(item => item.DaysWithoutPayroll).ThenBy(item => item.ClientName, StringComparer.OrdinalIgnoreCase)
             .ThenBy(item => item.EmployeeName, StringComparer.OrdinalIgnoreCase).ThenBy(item => item.EmployeeId).ToArray();
-        var filtered = ordered.Where(item => string.IsNullOrEmpty(kind) || item.Kind == kind).ToArray();
+        // The drawer sorts, filters and exports a single authorized snapshot. Fetching
+        // many pages would repeat the full payroll/Excel scan and mix different dates.
+        var filtered = string.IsNullOrEmpty(kind) ? ordered : ordered.Where(item => item.Kind == kind).ToArray();
+        var gapCount = ordered.Count(item => item.Kind == "PayrollGap");
         return new(today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), PayrollInactivityThresholdDays, filtered.Length,
-            ordered.Count(item => item.Kind == "PayrollGap"), ordered.Count(item => item.Kind == "NeverRun"), offset, limit,
-            filtered.Skip(offset).Take(limit).ToArray());
+            gapCount, ordered.Length - gapCount, allRows ? 0 : offset, allRows ? filtered.Length : limit,
+            allRows ? filtered : filtered.Skip(offset).Take(limit).ToArray());
     }
 
     private static DateTime? InactivityDate(string? value) => DateTime.TryParseExact(value?.Trim(),

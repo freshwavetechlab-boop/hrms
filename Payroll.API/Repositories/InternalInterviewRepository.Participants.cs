@@ -24,6 +24,7 @@ public sealed partial class InternalInterviewRepository
             Require(response.ValueKind == JsonValueKind.Object && response.TryGetProperty("participants", out var rows)
                 && rows.ValueKind == JsonValueKind.Array && rows.GetArrayLength() <= 30, "Participant access verification returned an invalid room response.", 502);
             var observations = new List<(string Key, string Actor, string Text)>();
+            InterviewGuestLobby? lobby = null;
             var observedAt = Now;
             foreach (var participant in response.GetProperty("participants").EnumerateArray())
             {
@@ -34,6 +35,11 @@ public sealed partial class InternalInterviewRepository
                 var recorder = participant.TryGetProperty("kind", out var kind) && kind.ToString() is "EGRESS" or "2";
                 if (recorder && session.RecordingConsent && session.Configuration.RecordingEnabled) continue;
                 var allowed = identity == "candidate" && session.ConsentAtUtc.HasValue;
+                if (InterviewGuestLobby.IsGuest(identity))
+                {
+                    lobby ??= await ReadLobbyAsync(db, session);
+                    allowed = session.ConsentAtUtc.HasValue && lobby.Admitted(identity);
+                }
                 if (identity.StartsWith("panel-", StringComparison.Ordinal) && int.TryParse(identity.AsSpan(6), out var userId) && identity == "panel-" + userId)
                 {
                     var user = await loadUser(userId);
@@ -89,10 +95,11 @@ public sealed partial class InternalInterviewRepository
         if (sid.Length is < 1 or > 58 || !sid.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_')) return null;
         var identity = name.ToString();
         var candidate = identity == "candidate";
-        if (!candidate && (!identity.StartsWith("panel-", StringComparison.Ordinal)
+        var guest = InterviewGuestLobby.IsGuest(identity);
+        if (!candidate && !guest && (!identity.StartsWith("panel-", StringComparison.Ordinal)
             || !int.TryParse(identity.AsSpan(6), out var id) || id <= 0 || identity != "panel-" + id)) return null;
         var text = Json(new { eventType = "participant_observed", identity, participantSessionId = sid,
-            role = candidate ? "Candidate" : "Panel user", occurredAtUtc = observedAtUtc });
-        return ("seen:" + sid, candidate ? "candidate" : "panel:" + identity[6..], text);
+            role = guest ? "Guest" : candidate ? "Candidate" : "Panel user", occurredAtUtc = observedAtUtc });
+        return ("seen:" + sid, guest ? identity : candidate ? "candidate" : "panel:" + identity[6..], text);
     }
 }

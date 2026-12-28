@@ -5533,7 +5533,7 @@ app.MapPost("/api/employees/import-jobs", async (EmployeeRepository repository, 
 .WithOpenApi();
 
 app.MapGet("/api/employees/payroll-inactivity", async (EmployeeRepository repository, HttpContext context,
-    int? offset, int? limit, int? clientId, string? kind) =>
+    int? offset, int? limit, int? clientId, string? kind, bool? allRows) =>
 {
     context.Response.Headers.CacheControl = "no-store";
     var user = CurrentUser(context);
@@ -5543,7 +5543,9 @@ app.MapGet("/api/employees/payroll-inactivity", async (EmployeeRepository reposi
     if (clientId is <= 0) return Results.BadRequest(new { error = "Select a valid client." });
     if (clientId.HasValue && (!SelectedClientAccess.Allows(user, clientId.Value)
         || !SelectedClientAccess.IsSelected(user) && user.ClientId.HasValue && user.ClientId != clientId)) return Results.StatusCode(StatusCodes.Status403Forbidden);
-    return Results.Ok(await repository.EmployeePayrollInactivityAsync(user, offset ?? 0, limit ?? 50, clientId, kind, context.RequestAborted));
+    if (allRows == true && (offset.HasValue || limit.HasValue))
+        return Results.BadRequest(new { error = "Choose either all rows or a page." });
+    return Results.Ok(await repository.EmployeePayrollInactivityAsync(user, offset ?? 0, limit ?? 50, clientId, kind, context.RequestAborted, allRows == true));
 }).WithName("GetEmployeePayrollInactivity").WithOpenApi();
 
 app.MapGet("/api/employees/email-reminders", async (EmployeeRepository repository, HttpContext context, int? offset, int? limit, int? clientId) =>

@@ -22,8 +22,8 @@
 .payroll-inactivity-table .ant-table-toolbar { flex-shrink: 0; padding: 0 0 8px; }
 .payroll-inactivity-table .ant-table-summary { color: #697386; font-size: 11px; }
 .payroll-inactivity-table .ant-table-summary > strong { color: #697386; font-size: 12px; }
-/* One server page contains at most 25 rows; DataTable is fixed to that same page size. */
-.payroll-inactivity-table .ant-table-pagination { display: none; }
+.payroll-inactivity-table .workspace-table-footer { flex-shrink: 0; padding-top: 8px; }
+.payroll-inactivity-table .workspace-table-footer .ant-pagination { display: flex; flex-wrap: wrap; justify-content: flex-end; margin: 0; }
 .payroll-inactivity-table .payroll-inactivity-row-gap > td { background: #fffafb; }
 .payroll-inactivity-table .payroll-inactivity-row-never > td { background: #fffdf4; }
 .payroll-inactivity-table .payroll-inactivity-row-gap > td:first-child { border-left: 3px solid #ef879a; }
@@ -39,9 +39,6 @@
 .payroll-inactivity-days.is-NeverRun { color: #8d6614; }
 .payroll-inactivity-table .ant-table-row-actions { flex-wrap: wrap; justify-content: flex-start; gap: 6px; }
 .payroll-inactivity-table .ant-table-row-actions .ant-btn { font-size: 11px; }
-.payroll-inactivity-footer { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
-.payroll-inactivity-footer > span { display: grid; gap: 2px; color: #4c566c; font-size: 12px; font-weight: 650; }
-.payroll-inactivity-footer small { color: #9197a6; font-size: 10px; font-weight: 400; }
 @media(max-width: 640px) {
   .payroll-inactivity-drawer .ant-drawer-body { padding: 12px; gap: 12px; }
   .payroll-inactivity-drawer .ant-drawer-header { padding: 15px 12px; }
@@ -52,10 +49,13 @@
   .payroll-inactivity-summary > button strong { font-size: 23px; }
   .payroll-inactivity-summary > button small { font-size: 10px; }
   .payroll-inactivity-context { font-size: 11px; }
-  .payroll-inactivity-footer { align-items: flex-start; }
+  .payroll-inactivity-table .ant-table-actions { display: flex; flex-wrap: wrap; width: 100%; gap: 6px; }
+  .payroll-inactivity-table .ant-table-actions .table-filter { flex: 1 1 120px; min-width: 105px; width: auto; }
+  .payroll-inactivity-table .workspace-table-footer .ant-pagination { justify-content: center; }
+  .payroll-inactivity-table .ant-table-cell-fix-right { position: static !important; }
 }
 @media(max-height: 650px) {
   .payroll-inactivity-drawer .ant-drawer-body { overflow-y: auto; }
-  .payroll-inactivity-table { flex: 0 0 260px; }
+  .payroll-inactivity-table { flex: 0 0 380px; }
 }
 @media(prefers-reduced-motion: reduce) { .payroll-inactivity-summary > button { transition: none; } }

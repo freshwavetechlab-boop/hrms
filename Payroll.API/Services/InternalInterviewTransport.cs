@@ -67,7 +67,7 @@ public sealed class InternalInterviewTransport(IConfiguration configuration, IHt
         // expire it and tempt a second recording overwrite. The lifecycle worker closes it at end.
         var roomLifetime = Math.Clamp((int)Math.Ceiling((session.ScheduledEndUtc - time.GetUtcNow().UtcDateTime).TotalSeconds) + 120, 120, 16_320);
         var body = new Dictionary<string, object> { ["name"] = session.RoomId, ["empty_timeout"] = roomLifetime,
-            ["departure_timeout"] = roomLifetime, ["max_participants"] = Math.Clamp(panelCount + 3, 3, 30) };
+            ["departure_timeout"] = roomLifetime, ["max_participants"] = Math.Clamp(panelCount + 3 + InterviewGuestLobby.MaxGuests, 3, 30) };
         if (session.Configuration.RecordingEnabled)
         {
             Require(session.RecordingConsent, "Candidate recording consent is missing.", 403);
@@ -148,12 +148,22 @@ public sealed class InternalInterviewTransport(IConfiguration configuration, IHt
     }
 
     internal object MeetingGrant(InternalInterviewOptions options, string room, DateTime end, string displayName)
+        => GuestGrant(options, room, end, displayName, "guest-" + Guid.NewGuid().ToString("N"));
+
+    internal async Task<object> InterviewGuestGrantAsync(string room, DateTime end, string identity, string displayName, CancellationToken ct)
+    {
+        Require(InterviewGuestLobby.IsGuest(identity), "Invalid guest identity.", 403);
+        var options = await OptionsAsync(ct);
+        ValidateConfiguration(options);
+        return GuestGrant(options, room, end, displayName + " (Guest)", identity);
+    }
+
+    private object GuestGrant(InternalInterviewOptions options, string room, DateTime end, string displayName, string identity)
     {
         var now = time.GetUtcNow();
         var ttl = Math.Min(120, (int)Math.Floor((end - now.UtcDateTime).TotalSeconds));
         Require(ttl > 0, "This meeting has ended.", 410);
         // A forwarded meeting link is shared. The LiveKit identity belongs to this connection alone.
-        var identity = "guest-" + Guid.NewGuid().ToString("N");
         var token = CreateToken(options.LiveKitApiKey, options.LiveKitApiSecret, room, identity,
             now, TimeSpan.FromSeconds(ttl), false, participantName: displayName);
         return new { url = options.LiveKitUrl, token, identity, expiresInSeconds = ttl };

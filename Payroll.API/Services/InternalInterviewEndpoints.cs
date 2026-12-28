@@ -40,6 +40,7 @@ public static class InternalInterviewEndpoints
         var admin = app.MapGroup("/api/recruitment/internal-interviews").AddEndpointFilter<InternalInterviewFilter>();
         var candidate = app.MapGroup("/api/public/internal-interviews").AddEndpointFilter<InternalInterviewFilter>();
         TestMeetingEndpoints.Map(admin, candidate, app.Configuration);
+        InterviewGuestEndpoints.Map(admin, candidate);
         candidate.MapPost("/{id:long}/speech/transcribe/{questionId:long}", async (long id, long questionId, InternalInterviewRepository repository,
             InternalInterviewLinks links, InternalInterviewSpeechService speech, HttpContext context, CancellationToken ct) =>
         {

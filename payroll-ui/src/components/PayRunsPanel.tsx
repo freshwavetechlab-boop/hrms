@@ -111,6 +111,9 @@ function PayrollTemplateBadge({ context, locationId, employees, run, structures,
 }
 
 const processingStatuses = new Set(['Queued', 'Processing'])
+function notifyRegularPayrollChanged(run: PayRun) {
+  if ((run.runType || 'Regular') === 'Regular') window.dispatchEvent(new Event('frevo:regular-payroll-changed'))
+}
 const failedPayrollHint = 'Fix the issue, then open Review & correct and choose Retry calculation for this saved run.'
 const restartableStatuses = new Set(['Draft', 'Pending Approval', 'Failed', 'Queued', 'Processing', 'AwaitingProcessing'])
 const regularRunCodeFor = (policyBatchId: string, ids: number[]) => {
@@ -679,6 +682,7 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
           return
         }
         if (payRun.status === 'Draft') setLoadingReviewId(payRun.id)
+        if (payRun.status !== 'Failed') notifyRegularPayrollChanged(payRun)
         const nextDiagnostics = await getPayRunDiagnostics(payRun.id, options)
         if (controller.signal.aborted) return
         setLoadingReviewId(null)
@@ -840,6 +844,7 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
       if (tab === 'Regular Run') setRuns(current => [run, ...current.filter(row => row.id !== run.id)])
       setSelected(run)
       const queued = tab === 'Regular Run' && processingStatuses.has(run.status)
+      if (!queued && run.status === 'Draft') notifyRegularPayrollChanged(run)
       // The create response already identifies this run. Refresh the workspace once, on completion.
       setDiagnostics(queued ? null : await getPayRunDiagnostics(run.id, { loader: false }))
       setStage('Review')
@@ -1006,6 +1011,7 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
     try {
       const response = await deletePayRun(run.id)
       if (!response.ok) return setMessage(response.error || 'Unable to hard delete payroll run.')
+      notifyRegularPayrollChanged(run)
       setRuns(rows => rows.filter(row => row.id !== run.id))
       explicitlyStartedRuns.current.delete(run.id)
       if (mutationContext.current.selectedId === run.id) {
@@ -1048,6 +1054,7 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
           if (!response.ok || !response.data) throw Error(response.error || 'Payroll restart could not be confirmed. Refresh this run before retrying.')
           if (response.data.id !== run.id || response.data.clientId !== run.clientId || response.data.payPeriod !== run.payPeriod || response.data.status !== 'Restarted')
             throw Error('The restart response did not match this payroll. Refresh this run to check its saved status.')
+          notifyRegularPayrollChanged(run)
           setRuns(rows => rows.filter(row => row.id !== run.id))
           explicitlyStartedRuns.current.delete(run.id)
           resetScreen()
@@ -1093,7 +1100,7 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
     <ReviewRunPicker runs={reviewRuns} selectedId={selectedReviewRun?.id} openRun={openReviewRun} deleteRun={hardDeleteRun} />
     {selectedReviewRun && <SelectedPayRunProcessing run={selectedReviewRun}
       permitted={!!session?.user.isActive && session.user.clientId == null && !!session.user.roles.includes('super_admin') && !!session?.user.permissions.includes('payroll.run')}
-      onChanged={async () => { await load(); await open(selectedReviewRun.id) }} />}
+      onChanged={async () => { notifyRegularPayrollChanged(selectedReviewRun); await load(); await open(selectedReviewRun.id) }} />}
     {selectedReviewRun ? <PayRunReview key={selectedReviewRun.id} selected={selectedReviewRun} registerDownload={registerDownload} diagnostics={diagnostics} busy={busy} action={action} onChanged={session?.user.permissions.includes('payroll.run') ? async () => { await open(selectedReviewRun.id); await load() } : undefined} materialVarianceCount={materialVarianceCount} /> : <section className="card report-empty"><p>Select a draft payroll run to review.</p></section>}
   </>
   const policyPlaceholder = defaultPolicyError ? 'Policy could not be loaded' : clientId && !defaultPolicyRead ? 'Loading policy…' : 'No policy configured'
@@ -1216,6 +1223,7 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
       setRuns(current => current.map(row => row.id === runId ? { ...row, plannedPaymentDate } : row))
     }
     const refreshRegularReview = async () => {
+      if (run) notifyRegularPayrollChanged(run)
       if (!run || mutationContext.current.selectedId !== run.id || mutationContext.current.clientId !== run.clientId
         || mutationContext.current.period !== run.payPeriod || mutationContext.current.userId !== session?.user.id) return
       await open(run.id)
@@ -1261,7 +1269,7 @@ export default function PayRunsPanel({ mode = 'payrun', initialRunType = 'Regula
       ? loadingReviewId === run.id ? 'review' : run.status === 'Queued' ? 'queue' : 'calculate' : undefined
     if (!savedActions) {
       if (!run && inputsStatus !== 'loaded') primaryAction = <Button type="primary" loading={inputsStatus === 'loading'} disabled>Run payroll</Button>
-      else if (run?.status === 'AwaitingProcessing') primaryAction = <SelectedPayRunProcessing run={run} permitted={processingPermitted} label="Review & calculate payroll" onChanged={async () => { await load(); await open(run.id) }} />
+      else if (run?.status === 'AwaitingProcessing') primaryAction = <SelectedPayRunProcessing run={run} permitted={processingPermitted} label="Review & calculate payroll" onChanged={async () => { notifyRegularPayrollChanged(run); await load(); await open(run.id) }} />
       else if (run && processingStatuses.has(run.status)) primaryAction = <Button className="regular-launch-button" data-tone="ready" aria-busy disabled>
         {payrollButtonContent(null, runPhase === 'review' ? 'Loading review' : run.status === 'Queued' ? 'Payroll queued' : 'Calculating payroll', `Run #${run.id}`)}
       </Button>

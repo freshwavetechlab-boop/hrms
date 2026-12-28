@@ -7,11 +7,13 @@ import InterviewSummary from '../components/InterviewSummary'
 import { roomReady } from '../services/interviewCall'
 import InternalInterviewSetup from '../components/InternalInterviewSetup'
 import InterviewMediaRoom from '../components/InterviewMediaRoom'
+import { InterviewHostControls } from '../components/InterviewGuests'
 import InterviewDevicePreflight from '../components/InterviewDeviceCheck'
 import { defaultInterviewDevices } from '../services/interviewDeviceCheck'
 import InterviewVoiceControls from '../components/InterviewVoiceControls'
 import InterviewEvidenceReview from '../components/InterviewEvidenceReview'
 import InterviewParticipantHistory from '../components/InterviewParticipantHistory'
+import { interviewParticipantHistory } from '../services/interviewParticipantHistory'
 import InterviewActivity from '../components/InterviewActivity'
 import { getInternalInterviewCapabilities, getInternalInterviewContext, InterviewSessionClient, InterviewSessionError, issueInterviewLink } from '../services/internalInterviewService'
 import type { InternalInterviewContext, InternalInterviewEvent, InternalInterviewView, InterviewMediaGrant } from '../types/internalInterviews'
@@ -107,7 +109,9 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
     }
     finally { setLoaded(true); polling.current = false }
   }, [client, candidate])
-  // Refresh names after the call as a scheduler outside the assigned panel may have opened it.
+  // Fetch names for new guest identities during the call, and the full directory at the end.
+  const guestCount = useMemo(() => new Set(interviewParticipantHistory(events)
+    .filter(row => row.role === 'Guest').map(row => row.identity)).size, [events])
   useEffect(() => {
     if (candidate) return
     let active = true
@@ -115,7 +119,7 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
       if (active && result.ok) setContext(result.data)
     })
     return () => { active = false }
-  }, [id, candidate, finished])
+  }, [id, candidate, finished, guestCount])
   useEffect(() => {
     if (!candidate) {
       void getInternalInterviewCapabilities().then(result => { setCanConfigure(result.canManage); if (result.enabled) setDraining(result.acceptingNewSessions === false) })
@@ -278,6 +282,7 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
         {view && !finished && (!candidate || live) && <Button type="text" aria-label="Interview tools" title="Interview tools" icon={<MoreOutlined />} onClick={openTools}/>}
       </div>
     </header>}
+    {!candidate && view && !finished && <InterviewHostControls id={id} parent={container} names={context?.panelNames} />}
     <div className="iv-notices">
       {error && <Alert type="warning" showIcon message={error} closable onClose={() => setError('')} />}
       {pollError && <Alert type="warning" showIcon message={pollError} action={<Button onClick={() => void refresh()}>Refresh</Button>} />}
@@ -331,7 +336,7 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
       </Modal>}
       {!candidate && <Modal rootClassName="iv-dialog" open={confirmation !== null} getContainer={() => container.current || document.body} title={confirmation === 'complete' ? <span className="iv-dialog-title"><WorkspaceIcon icon="deactivate"/>End the interview for everyone?</span> : confirmation === 'schedule' ? 'Use the updated schedule?' : 'Generate a new candidate link?'}
         okText={confirmation === 'complete' ? 'End for everyone' : 'Confirm'} okButtonProps={{ danger: confirmation === 'complete' }} onOk={() => void confirmAction()} onCancel={() => { if (!busy) setConfirmation(null) }} confirmLoading={busy} cancelButtonProps={{ disabled: busy }} closable={!busy} keyboard={!busy} maskClosable={false} destroyOnClose>
-        <p>{confirmation === 'complete' ? 'Everyone will be disconnected and cannot rejoin this session. Feedback and the hiring decision stay separate.' : confirmation === 'schedule' ? 'Previous links and consent will be revoked. The interview has not started; question snapshots and audit history remain available.' : 'The previous link will stop working and candidate consent must be given again.'}</p>
+        <p>{confirmation === 'complete' ? 'Everyone will be disconnected and cannot rejoin this session. Feedback and the hiring decision stay separate.' : confirmation === 'schedule' ? 'Previous links, co-host assignments and consent will be revoked. Question snapshots and audit history remain available.' : 'The previous candidate and guest links will stop working. You’ll need to share a new guest link and assign co-hosts again. The candidate must consent again.'}</p>
         {error && <Alert type="warning" showIcon message={error} />}
       </Modal>}
       {live && grant && <InterviewMediaRoom grant={grant} devices={devices} onDevicesChange={setDevices}

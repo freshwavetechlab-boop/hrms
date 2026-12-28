@@ -57,6 +57,7 @@ public sealed class InterviewQuestion
 
 public sealed class InternalInterviewContext
 {
+    public int ScheduledByUserId { get; set; }
     public string Mode { get; set; } = "";
     public string LocationOrLink { get; set; } = "";
     public long InterviewId { get; set; }
@@ -75,6 +76,7 @@ public sealed class InternalInterviewContext
     public DateTime ScheduledEnd { get; set; }
     public List<int> PanelUserIds { get; set; } = [];
     public Dictionary<int, string> PanelNames { get; set; } = [];
+    public Dictionary<string, string> GuestNames { get; set; } = [];
 }
 
 public sealed class InternalInterviewSession

@@ -64,7 +64,7 @@ internal static class InternalInterviewMediaWebhook
                 sid = participant.GetProperty("sid").GetString() ?? "";
                 Require(identity.Length is > 0 and <= 256 && !identity.Any(char.IsControl) && SafeId(sid, 128), "Media callback has an invalid participant.");
                 var recorder = participant.TryGetProperty("kind", out var kind) && kind.ToString() is "EGRESS" or "2";
-                role = recorder ? "Recording service" : identity == "candidate" ? "Candidate"
+                role = recorder ? "Recording service" : identity == "candidate" ? "Candidate" : InterviewGuestLobby.IsGuest(identity) ? "Guest"
                     : identity.StartsWith("panel-", StringComparison.Ordinal) && int.TryParse(identity.AsSpan(6), out var id) && id > 0 && identity == "panel-" + id ? "Panel user" : "Unrecognized participant";
             }
             return new(eventId, room, eventType, identity, sid, role, DateTimeOffset.FromUnixTimeSeconds(seconds).UtcDateTime);

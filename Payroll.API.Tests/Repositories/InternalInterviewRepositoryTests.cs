@@ -48,7 +48,7 @@ public sealed class InternalInterviewRepositoryTests
                 CREATE TABLE recruitment_candidates (Id BIGINT PRIMARY KEY,FirstName VARCHAR(100),LastName VARCHAR(100));
                 CREATE TABLE recruitment_open_positions (Id BIGINT PRIMARY KEY,ClientId INT,PositionTitle VARCHAR(150),JobLocation VARCHAR(150));
                 CREATE TABLE recruitment_candidate_applications (Id BIGINT PRIMARY KEY,CandidateId BIGINT,ClientId INT,PositionId BIGINT);
-                CREATE TABLE recruitment_interviews (Id BIGINT PRIMARY KEY,ApplicationId BIGINT,RoundCode VARCHAR(50),Status VARCHAR(25),Result VARCHAR(25),TimeZoneId VARCHAR(50),ScheduledStart DATETIME,ScheduledEnd DATETIME,Mode VARCHAR(30) DEFAULT 'Virtual',LocationOrLink VARCHAR(500) DEFAULT 'Internal HRMS interview');
+                CREATE TABLE recruitment_interviews (Id BIGINT PRIMARY KEY,ApplicationId BIGINT,RoundCode VARCHAR(50),Status VARCHAR(25),Result VARCHAR(25),TimeZoneId VARCHAR(50),ScheduledStart DATETIME,ScheduledEnd DATETIME,Mode VARCHAR(30) DEFAULT 'Virtual',LocationOrLink VARCHAR(500) DEFAULT 'Internal HRMS interview',CreatedByUserId INT DEFAULT 3);
                 CREATE TABLE recruitment_interview_panel_members (InterviewId BIGINT,PanelUserId INT);
                 CREATE TABLE authusers (Id INT PRIMARY KEY,DisplayName VARCHAR(190));
                 INSERT INTO authusers VALUES (3,'Test scheduler'),(4,'Test panel'),(5,'Not assigned');
@@ -254,6 +254,20 @@ public sealed class InternalInterviewRepositoryTests
             await db.ExecuteAsync("UPDATE recruitment_internal_interview_sessions SET MediaState='Ready' WHERE InterviewId=12");
             var participantFactory = new MockParticipantFactory();
             var participantTransport = new InternalInterviewTransport(mediaConfig, participantFactory, TimeProvider.System);
+            var guestProvider = new EphemeralDataProtectionProvider();
+            var guestLinks = new InterviewGuestLinks(guestProvider, new InternalInterviewLinks(guestProvider, mediaConfig, TimeProvider.System), TimeProvider.System);
+            var invite = new InterviewGuestTicket(12, membership.LinkVersion, membership.RoomId, membership.ScheduledEndUtc);
+            async Task<System.Text.Json.JsonElement> Lobby(GuestCommand command, AuthUser? actor = null, InterviewGuestTicket? ticket = null) =>
+                System.Text.Json.JsonSerializer.SerializeToElement(await repository.GuestLobbyAsync(12, command, actor, ticket, guestLinks, participantTransport, default));
+            var request = await Lobby(new("ask", "Test guest", Consent: true), ticket: invite);
+            var receipt = guestLinks.Read(12, request.GetProperty("receipt").GetString());
+            await Assert.ThrowsAsync<InternalInterviewException>(() => Lobby(new("join"), ticket: receipt));
+            await Assert.ThrowsAsync<InternalInterviewException>(() => Lobby(new("admit", Target: receipt.Seat), panel));
+            await Lobby(new("promote", Target: "panel-4"), scheduler);
+            await Lobby(new("admit", Target: receipt.Seat), panel);
+            Assert.Equal(receipt.Seat, (await Lobby(new("join"), ticket: receipt)).GetProperty("grant").GetProperty("identity").GetString());
+            Assert.DoesNotContain(await repository.EventsAsync(await repository.AccessAsync(12, null, membershipLink)), e => e.Source == "guest-lobby");
+            participantFactory.Guest = receipt.Seat!;
             var users = new Dictionary<int, AuthUser> { [3] = scheduler, [4] = panel, [5] = stranger,
                 [6] = new() { Id = 6, ClientId = 20, IsActive = false, Permissions = scheduler.Permissions },
                 [7] = new() { Id = 7, ClientId = 21, IsActive = true, Permissions = scheduler.Permissions },
@@ -267,12 +281,13 @@ public sealed class InternalInterviewRepositoryTests
             Assert.Contains("panel-4", participantFactory.Removed); Assert.DoesNotContain("candidate", participantFactory.Removed); Assert.DoesNotContain("recorder", participantFactory.Removed);
             panel.IsActive = true;
             var names = (await repository.GetContextAsync(12, scheduler)).PanelNames;
+            Assert.Equal("Test guest", (await repository.GetContextAsync(12, scheduler)).GuestNames[receipt.Seat!]);
             Assert.Equal("Test scheduler", names[3]);
             Assert.Equal("Test panel", names[4]);
             Assert.DoesNotContain(5, names.Keys);
             var observed = (await repository.EventsAsync(await repository.AccessAsync(12, panel)))
                 .Where(e => e.Kind == "media-presence" && e.Source == "livekit-roster").Select(e => e.Actor).Order().ToArray();
-            Assert.Equal(new[] { "candidate", "panel:3", "panel:4" }, observed);
+            Assert.Equal(new[] { "candidate", receipt.Seat!, "panel:3", "panel:4" }, observed);
             Assert.DoesNotContain(await repository.EventsAsync(await repository.AccessAsync(12, null, membershipLink)), e => e.Kind == "media-presence");
 
             // Waiting/failed live turns must not occupy the first queue page and starve completed reviews.
@@ -557,6 +572,7 @@ public sealed class InternalInterviewRepositoryTests
 
     private sealed class MockParticipantFactory : HttpMessageHandler, IHttpClientFactory
     {
+        public string Guest { get; set; } = "";
         public HashSet<string> Removed { get; } = [];
         public HttpClient CreateClient(string name) => new(this, false);
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
@@ -567,8 +583,8 @@ public sealed class InternalInterviewRepositoryTests
             Assert.False(token.RootElement.GetProperty("video").TryGetProperty("roomCreate", out _));
             object response;
             if (request.RequestUri!.AbsolutePath.EndsWith("/ListParticipants"))
-                response = new { participants = new[] { "candidate", "panel-3", "panel-4", "panel-5", "panel-6", "panel-7", "panel-8", "recorder", "unknown" }
-                    .Where(i => !Removed.Contains(i)).Select(identity => new { identity, sid = "PA_" + identity, state = "ACTIVE", kind = identity == "recorder" ? "EGRESS" : "STANDARD" }) };
+                response = new { participants = new[] { "candidate", "panel-3", "panel-4", "panel-5", "panel-6", "panel-7", "panel-8", "recorder", "unknown", Guest }
+                    .Where(i => i.Length > 0 && !Removed.Contains(i)).Select(identity => new { identity, sid = "PA_" + identity, state = "ACTIVE", kind = identity == "recorder" ? "EGRESS" : "STANDARD" }) };
             else
             {
                 Assert.EndsWith("/RemoveParticipant", request.RequestUri.AbsolutePath);

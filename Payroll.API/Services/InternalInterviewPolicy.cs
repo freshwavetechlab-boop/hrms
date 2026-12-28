@@ -12,7 +12,9 @@ public static class InternalInterviewPolicy
     public static bool CanManage(AuthUser user) => Has(user, "recruitment.interview.schedule", "recruitment.manage", "settings.manage");
     public static bool CanAccess(AuthUser user, InternalInterviewContext context) =>
         (!user.ClientId.HasValue || user.ClientId == context.ClientId)
-        && (CanManage(user) || (Has(user, "recruitment.interview.panel") && context.PanelUserIds.Contains(user.Id)));
+        && (IsSuperAdmin(user) || CanManage(user) || (Has(user, "recruitment.interview.panel") && context.PanelUserIds.Contains(user.Id)));
+    internal static bool IsSuperAdmin(AuthUser user) => user.IsActive && user.ClientId is null
+        && user.Roles.Contains("super_admin", StringComparer.OrdinalIgnoreCase);
     public static bool Terminal(string status) => status is "Completed" or "Cancelled" or "No Show";
 
     public static bool CanResetUnstartedSchedule(InternalInterviewContext context, InternalInterviewSession session, DateTime now) =>
