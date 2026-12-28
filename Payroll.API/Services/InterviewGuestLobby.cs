@@ -45,12 +45,25 @@ internal sealed class InterviewGuestLobby
     internal const string Source = "guest-lobby";
     internal readonly Dictionary<string, GuestSeat> Seats = new();
     internal readonly HashSet<string> CoHosts = new();
+    // Explicit full-host grants are separate from guest moderation, even for panel users.
+    internal readonly HashSet<string> AdminHosts = new();
     internal static bool IsGuest(string id) => id.StartsWith("guest-", StringComparison.Ordinal)
         && id.Length == 38 && Guid.TryParseExact(id[6..], "N", out _);
     internal static string Panel(int id) => $"panel-{id}";
     internal static string Prefix(InternalInterviewSession s) => $"guest:{s.LinkVersion}:";
     internal static bool IsOwner(InternalInterviewContext context, AuthUser? user) =>
-        user is { IsActive: true, Id: > 0 } && (InternalInterviewPolicy.IsSuperAdmin(user) || user.Id == context.ScheduledByUserId);
+        user is { IsActive: true, Id: > 0, MustChangePassword: false } && user.Id == context.ScheduledByUserId;
+
+    internal static bool CanAssignAdmin(AuthUser user, int clientId, int creator) =>
+        user is { IsActive: true, Id: > 0, MustChangePassword: false } && SelectedClientAccess.Allows(user, clientId)
+        && (user.Id == creator || InternalInterviewPolicy.IsSuperAdmin(user) || Has(user, "security.manage", "settings.manage"));
+
+    internal bool AssignedAdmin(AuthUser user, int clientId) =>
+        !user.MustChangePassword && InternalInterviewPolicy.IsSuperAdmin(user) && SelectedClientAccess.Allows(user, clientId)
+        && AdminHosts.Contains(Panel(user.Id));
+
+    internal bool IsRoomHost(InternalInterviewContext context, AuthUser? user) =>
+        IsOwner(context, user) || (user is not null && AssignedAdmin(user, context.ClientId));
 
     internal InterviewGuestLobby(IEnumerable<InternalInterviewEvent> events)
     {
@@ -66,6 +79,8 @@ internal sealed class InterviewGuestLobby
             case "guest-request": Seats[actor] = new(actor, target, "waiting", now); break;
             case "guest-promote": CoHosts.Add(target); break;
             case "guest-demote": CoHosts.Remove(target); break;
+            case "room-host-granted": AdminHosts.Add(target); break;
+            case "room-host-revoked": AdminHosts.Remove(target); break;
             case "guest-admit" or "guest-reject" or "guest-leave" when Seats.TryGetValue(target, out var seat):
                 Seats[target] = seat with { State = kind == "guest-admit" ? "admitted" : kind == "guest-reject" ? "rejected" : "left" };
                 if (kind == "guest-leave") CoHosts.Remove(target);
@@ -75,7 +90,7 @@ internal sealed class InterviewGuestLobby
 
     internal bool Admitted(string actor) => Seats.GetValueOrDefault(actor)?.State == "admitted";
     internal bool CanHost(InternalInterviewContext context, AuthUser? user, string actor) =>
-        IsOwner(context, user) || (CoHosts.Contains(actor) && (user is null
+        IsRoomHost(context, user) || (CoHosts.Contains(actor) && (user is null
             ? Admitted(actor) : actor == Panel(user.Id) && context.PanelUserIds.Contains(user.Id)));
 
     internal static InterviewGuestTicket Validate(InternalInterviewContext context, InternalInterviewSession session,
@@ -129,7 +144,7 @@ internal sealed class InterviewGuestLobby
                 }
                 return new("guest-" + command.Action, actor, target);
             case "promote" or "demote":
-                Require(IsOwner(context, user), "Only the scheduler or a super admin can change co-hosts.", 403);
+                Require(IsRoomHost(context, user), "Only a room host can change co-hosts.", 403);
                 Require(Admitted(target) || context.PanelUserIds.Any(id => id != context.ScheduledByUserId && Panel(id) == target),
                     "Choose an assigned panel member or an admitted guest.", 400);
                 Require(CoHosts.Contains(target) != (command.Action == "promote"), "That role has already changed.", 409);

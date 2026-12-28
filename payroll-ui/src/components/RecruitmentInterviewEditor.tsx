@@ -42,6 +42,7 @@ type FeedbackProps = CommonProps & {
   mode: 'feedback'
   interview: RecruitmentInterview
   readOnly?: boolean
+  ownFeedbackOnly?: boolean
 }
 
 export type RecruitmentInterviewEditorProps = ScheduleProps | FeedbackProps
@@ -375,11 +376,11 @@ function ScheduleEditor({ open, presentation, interview, initialApplicationId = 
   </InterviewEditorSurface>
 }
 
-function FeedbackEditor({ open, presentation, interview, panelUsers, onClose, onSaved, onPendingChange, readOnly: requestedReadOnly = false }: FeedbackProps) {
+function FeedbackEditor({ open, presentation, interview, panelUsers, onClose, onSaved, onPendingChange, readOnly: requestedReadOnly = false, ownFeedbackOnly }: FeedbackProps) {
   const quick = presentation === 'q'
   const [rows, setRows] = useState<RecruitmentInterviewFeedback[]>([])
   const session = useAuthSession()
-  const canChoosePanel = session?.user.clientId == null && Boolean(session?.user.roles.includes('super_admin'))
+  const canChoosePanel = !ownFeedbackOnly && session?.user.clientId == null && Boolean(session?.user.roles.includes('super_admin'))
   const readOnly = requestedReadOnly || (!canChoosePanel && !parsePanelIds(interview).includes(session?.user.id || 0))
   const [editing, setEditing] = useState(false)
   const [panelUserId, setPanelUserId] = useState(0)

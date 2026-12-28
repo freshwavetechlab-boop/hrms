@@ -53,7 +53,7 @@ public sealed partial class InternalInterviewRepository
         }
         var seat = lobby.Seats.GetValueOrDefault(actor);
         var host = lobby.CanHost(context, user, actor);
-        var owner = InterviewGuestLobby.IsOwner(context, user);
+        var owner = lobby.IsRoomHost(context, user);
         object? grant = null;
         if (command.Action == "join")
             grant = FrevMeet.Pinned(session.ConfigurationJson) is { } meet
@@ -65,6 +65,7 @@ public sealed partial class InternalInterviewRepository
             state = seat is { State: "waiting" } && seat.RequestedAtUtc.AddMinutes(15) <= now ? "expired" : seat?.State ?? "new",
             ready = InterviewGuestLobby.Ready(session), end = invite.EndUtc, recording = session.Configuration.RecordingEnabled,
             host, owner, grant,
+            manageHosts = user is not null && InterviewGuestLobby.CanAssignAdmin(user, context.ClientId, context.ScheduledByUserId),
             requestCode = seat?.Identity[6..12].ToUpperInvariant(),
             receipt = command.Action == "ask" ? links.Protect(invite with { Seat = actor }) : null,
             link = command.Action == "link" ? links.Url(invite) : null,

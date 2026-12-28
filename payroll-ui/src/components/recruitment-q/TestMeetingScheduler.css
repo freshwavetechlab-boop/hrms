@@ -14,4 +14,8 @@ dialog.fm-schedule[open] { width:min(590px,94vw); max-height:94dvh; box-sizing:b
 .test-meeting-form small { display: block; color: #526784; font-size: 13px; }
 .test-meeting-time { display: grid; gap: 12px; grid-template-columns: minmax(0, 2fr) minmax(110px, 1fr); }
 .test-meeting-entry { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; padding: 12px 0; gap: 10px; border-bottom: 1px solid #d7e9f8; overflow-wrap: anywhere; }
+.test-meeting-options { display:flex; flex-wrap:wrap; gap:8px; width:100%; }
+.test-meeting-options .fm-action { font-size:14px; padding:9px 14px; text-decoration:none; }
+.test-meeting-options .test-meeting-end { background:#fff1f2; color:#a71732; border:1px solid #fecdd3; margin-left:auto; }
+.test-meeting-options .test-meeting-end:hover { background:#ffe2e5; }
 @media (max-width: 520px) { .test-meeting-time { grid-template-columns: 1fr; } }

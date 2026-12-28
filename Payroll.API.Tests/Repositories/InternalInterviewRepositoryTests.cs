@@ -112,7 +112,9 @@ public sealed class InternalInterviewRepositoryTests
             var candidateTimeline = await repository.EventsAsync(candidate);
             Assert.DoesNotContain(candidateTimeline, e => e.Kind is "note" or "blur" or "configured" or "media-presence");
             Assert.Contains(await repository.EventsAsync(panelAccess), e => e.Kind == "blur" && e.Source == "candidate-reported");
-            await repository.CommandAsync(7, new("complete", live.Revision), panel);
+            Assert.Equal(403, (await Assert.ThrowsAsync<InternalInterviewException>(() =>
+                repository.CommandAsync(7, new("complete", live.Revision), panel))).StatusCode);
+            await repository.CommandAsync(7, new("complete", live.Revision), scheduler);
             Assert.Equal("Pending", await db.ExecuteScalarAsync<string>("SELECT Result FROM recruitment_interviews WHERE Id=7"));
 
             // Turning Frevo video off must route invitations externally and permanently revoke the old link.
@@ -163,7 +165,7 @@ public sealed class InternalInterviewRepositoryTests
             await repository.AddEventAsync(aiCandidate, new(Guid.NewGuid().ToString(), "answer", "I verify component boundaries.", followup.Id));
             await repository.ProcessAiAsync(9, ai, CancellationToken.None);
             Assert.Single(await repository.EventsAsync(aiCandidate), e => e.Kind == "questions-finished");
-            await repository.CommandAsync(9, new("complete", aiSession.Revision), panel);
+            await repository.CommandAsync(9, new("complete", aiSession.Revision), scheduler);
             await repository.ProcessAiAsync(9, ai, CancellationToken.None); await repository.ProcessAiAsync(9, ai, CancellationToken.None);
             Assert.Contains(9L, await repository.PendingAiAsync());
             await repository.ProcessAiAsync(9, ai, CancellationToken.None); // malformed combined reply is a durable failure
@@ -219,7 +221,7 @@ public sealed class InternalInterviewRepositoryTests
             await repository.ProcessAiAsync(10, ai, default);
             Assert.Contains(await repository.EventsAsync(await repository.AccessAsync(10, panel)), e => e.Kind == "question" && e.Text == question.Question);
             // The closure lane wins over ordinary maintenance and healthy sessions rotate out of the first batch.
-            await repository.CommandAsync(10, new("complete", hybrid.Revision), panel);
+            await repository.CommandAsync(10, new("complete", hybrid.Revision), scheduler);
             await db.ExecuteAsync("INSERT INTO recruitment_interviews (Id,ApplicationId,RoundCode,Status,Result,TimeZoneId,ScheduledStart,ScheduledEnd) SELECT 11,ApplicationId,RoundCode,'Scheduled','Pending',TimeZoneId,ScheduledStart,ScheduledEnd FROM recruitment_interviews WHERE Id=7");
             await repository.ConfigureAsync(11, new(), scheduler);
             await db.ExecuteAsync("UPDATE recruitment_internal_interview_sessions SET UpdatedAtUtc='2000-01-01' WHERE InterviewId=11");
@@ -319,7 +321,7 @@ public sealed class InternalInterviewRepositoryTests
             Assert.DoesNotContain(14L, await afterNormalAnswer.PendingAiAsync()); // same bounded voice deadline as answer admission
             var afterVoiceAnswer = new InternalInterviewRepository(config, new FixedInterviewClock(new DateTimeOffset(DateTime.SpecifyKind(waitingQuestion.CreatedAtUtc.AddSeconds(240), DateTimeKind.Utc))));
             Assert.Contains(14L, await afterVoiceAnswer.PendingAiAsync());
-            await repository.CommandAsync(14, new("complete", queued.Revision), panel);
+            await repository.CommandAsync(14, new("complete", queued.Revision), scheduler);
 
             // Human -> AI must not repeat wording already asked under another bank ID/source.
             // Nor should it spend a model call choosing a follow-up already asked by the panel.
@@ -343,7 +345,7 @@ public sealed class InternalInterviewRepositoryTests
             Assert.Equal(2, dedupEvents.Count(e => e.Kind == "question"));
             Assert.Single(dedupEvents, e => e.Kind == "questions-finished");
             Assert.DoesNotContain(dedupEvents, e => e.Kind == "ai-error");
-            await repository.CommandAsync(15, new("complete", dedup.Revision), panel);
+            await repository.CommandAsync(15, new("complete", dedup.Revision), scheduler);
 
             // Drain pauses admission only. Existing live evidence and human completion remain usable.
             config["InternalInterviews:DrainMode"] = "true";

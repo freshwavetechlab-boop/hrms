@@ -1,10 +1,14 @@
-import { useState, type ReactNode } from 'react'
+import { lazy, Suspense, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Button } from 'antd'
 import { ArrowRightOutlined, DownOutlined } from '@ant-design/icons'
 import { WorkspaceIcon } from '../theme/WorkspaceTheme'
 import type { InternalInterviewView } from '../types/internalInterviews'
 import type { ArtworkName } from '../theme/workspaceIcons'
+import type { RecruitmentInterview } from '../types/payroll'
+import { getJsonResult } from '../services/apiClient'
+
+const FeedbackEditor = lazy(() => import('./RecruitmentInterviewEditor'))
 
 type SummarySection = 'history' | 'timeline' | 'review'
 type SummaryProps = {
@@ -15,16 +19,38 @@ type SummaryProps = {
   history: ReactNode
   timeline: ReactNode
   review: ReactNode
+  departure?: 'lost' | 'left'
+  rejoin?: ReactNode
+  end?: ReactNode
 }
 
-export default function InterviewSummary({ view, candidate, roomId, date, history, timeline, review }: SummaryProps) {
+export default function InterviewSummary({ view, candidate, roomId, date, history, timeline, review, departure, rejoin, end }: SummaryProps) {
   const [open, setOpen] = useState<SummarySection | null>(null)
+  const [interview, setInterview] = useState<RecruitmentInterview>()
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const [saved, setSaved] = useState(false)
+  const feedback = async () => {
+    if (loading || candidate || !view.applicationId) return
+    setLoading(true)
+    setError('')
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen()
+      const result = await getJsonResult<RecruitmentInterview[]>('/api/recruitment/interviews?applicationId=' + view.applicationId, [], { toast: false, loader: false })
+      const row = result.data.find(item => item.id === roomId && item.applicationId === view.applicationId)
+      if (!row) return setError(result.error || 'This interview is no longer available to you. Check your panel assignment.')
+      setInterview(row)
+    } catch { setError('Unable to open feedback. Try again outside fullscreen.') }
+    finally { setLoading(false) }
+  }
   const navigate = useNavigate()
   const closing = view.mediaState === 'Closing'
   const completed = view.status === 'Completed'
-  const title = closing ? 'Closing the room…' : view.mediaState === 'Closed' ? 'Room closed for everyone'
+  const title = departure ? departure === 'left' ? 'You left the interview' : 'Connection lost'
+    : closing ? 'Closing the room…' : view.mediaState === 'Closed' ? 'Room closed for everyone'
     : view.status === 'Cancelled' ? 'Interview cancelled' : view.status === 'No Show' ? 'Interview did not start' : 'Interview ended'
-  const sub = closing ? 'Waiting for the video server to confirm. FrevOne will retry automatically.'
+  const sub = departure ? rejoin ? 'The room is still open. You can rejoin while the interview is in progress.' : 'Rejoin is unavailable while the room is closed or unreachable.'
+    : closing ? 'Waiting for the video server to confirm. FrevOne will retry automatically.'
     : candidate ? 'You can close this tab. Contact your recruiter if you have questions.'
       : completed ? 'The call has ended. Feedback and the hiring decision are separate steps.' : 'This session is no longer open to participants.'
   const sections: { key: SummarySection; name: string; icon: ArtworkName; content: ReactNode }[] = []
@@ -49,10 +75,21 @@ export default function InterviewSummary({ view, candidate, roomId, date, histor
       </div>
       {!candidate && <div className="iv-next">
         <span className="iv-record-label"><i className={view.configuration.recordingEnabled ? 'enabled' : ''}/>{view.configuration.recordingEnabled ? 'Recording enabled' : 'Recording off'}</span>
-        {view.canManage && <Button size="large" onClick={() => navigate('/recruitment/interviews?decisionInterviewId=' + roomId)}>Decision or next round</Button>}
-        <Button size="large" type="primary" onClick={() => navigate('/recruitment/interviews?feedbackInterviewId=' + roomId)}>Panel feedback <ArrowRightOutlined/></Button>
+        {rejoin}
+        {end}
+        {!departure && view.canManage && <Button size="large" onClick={() => navigate('/recruitment/interviews?decisionInterviewId=' + roomId)}>Decision or next round</Button>}
+        {(view.assignedPanel || view.canManage) && !!view.applicationId && <Button size="large" type="primary" loading={loading} onClick={() => void feedback()}>
+          {saved ? 'Feedback saved' : view.assignedPanel && (departure || completed) ? 'Give feedback' : 'Panel feedback'} <ArrowRightOutlined aria-hidden="true"/>
+        </Button>}
       </div>}
+      {error && <div role="alert" className="fm-alert">{error}</div>}
     </div>
+    {!candidate && interview && <Suspense fallback={<p role="status">Opening feedback…</p>}>
+      <FeedbackEditor mode="feedback" presentation="q" open applications={[]} interview={interview}
+        ownFeedbackOnly={view.assignedPanel} readOnly={interview.status === 'Completed'}
+        panelUsers={(interview.panelFeedbackStatus ?? []).map(member => ({ id: member.userId, displayName: member.displayName, email: '', clientName: '' }))}
+        onClose={() => setInterview(undefined)} onSaved={() => { setSaved(true); setInterview(undefined) }}/>
+    </Suspense>}
     {!!sections.length && <div className="iv-report-links">
       {sections.map(({key, icon, name}) => <button key={key} type="button" aria-expanded={open === key}
         onClick={() => setOpen(open === key ? null : key)}>

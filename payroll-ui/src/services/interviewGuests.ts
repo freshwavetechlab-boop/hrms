@@ -6,7 +6,7 @@ type GuestCommand = { action: 'ask' | 'join' | 'leave' | 'link' | 'admit' | 'rej
 type Guest = { identity: string; name: string; coHost?: boolean }
 export type GuestLobby = {
   state: 'new' | 'waiting' | 'admitted' | 'rejected' | 'left' | 'expired'
-  ready: boolean; end: string; recording: boolean; host: boolean; owner: boolean
+  ready: boolean; end: string; recording: boolean; host: boolean; owner: boolean; manageHosts?: boolean
   pending?: Guest[]; guests?: Guest[]; panel?: { id: number; identity: string; coHost: boolean }[]
   link?: string; receipt?: string; requestCode?: string; grant?: InterviewMediaGrant
 }
@@ -27,7 +27,7 @@ export async function guestRequest(id: number, token: string | undefined, comman
   return data as GuestLobby
 }
 
-export function useGuestLobby(id: number, invite?: string) {
+export function useGuestLobby(id: number, invite?: string, enabled = true) {
   const [lobby, setLobby] = useState<GuestLobby>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -62,12 +62,12 @@ export function useGuestLobby(id: number, invite?: string) {
       }
     }
   }, [id])
-  const stopPolling = closed || lobby?.state === 'rejected' || lobby?.state === 'left' || lobby?.state === 'expired'
+  const stopPolling = !enabled || closed || lobby?.state === 'rejected' || lobby?.state === 'left' || lobby?.state === 'expired'
   useEffect(() => {
     if (stopPolling) return
-    void run({ action: 'status' })
+    const first = window.setTimeout(() => void run({ action: 'status' }), 0)
     const timer = window.setInterval(() => void run({ action: 'status' }), 3000)
-    return () => { window.clearInterval(timer); pending.current?.abort(); pending.current = null }
+    return () => { window.clearTimeout(first); window.clearInterval(timer); pending.current?.abort(); pending.current = null }
   }, [run, stopPolling])
   return { lobby, busy, error, closed, run, clearError: () => setError('') }
 }

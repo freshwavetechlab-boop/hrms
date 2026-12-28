@@ -65,6 +65,18 @@ public static class InternalInterviewPolicy
             && session.ScheduledEndUtc == ScheduleUtc(context.ScheduledEnd, context.TimeZoneId)), "The schedule changed. HR must configure a new internal session/link.", 409);
     }
 
+    internal static DateTime? JoinDeadline(InternalInterviewContext context, InternalInterviewSession session, DateTime now)
+    {
+        if (!InterviewGuestLobby.Ready(session)) return null;
+        try
+        {
+            RequireOpen(context, session, now);
+            var end = ScheduleUtc(context.ScheduledEnd, context.TimeZoneId);
+            return DateTime.SpecifyKind(end < session.LinkExpiresAtUtc ? end : session.LinkExpiresAtUtc, DateTimeKind.Utc);
+        }
+        catch (InternalInterviewException) { return null; }
+    }
+
     public static void ValidateConsent(InternalInterviewSession session, InterviewConsent consent)
     {
         Require(consent.NoticeVersion == ConsentNoticeVersion, "Review the current consent notice before joining.");

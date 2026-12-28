@@ -1,5 +1,6 @@
 using System.Net.Mail;
 using Dapper;
+using MySqlConnector;
 using Payroll.API.Models;
 using Payroll.API.Services;
 using static Payroll.API.Services.InternalInterviewPolicy;
@@ -22,6 +23,74 @@ public sealed partial class InternalInterviewRepository
         CanManage(user) && Has(user, "employees.view", "employees.manage", "settings.manage")
         && SelectedClientAccess.Allows(user, clientId) && (!user.ClientId.HasValue || user.ClientId == clientId);
 
+    internal static bool CanHostMeeting(AuthUser user, int clientId, int owner, InterviewGuestLobby? lobby = null) =>
+        user.Id > 0 && !user.MustChangePassword && SelectedClientAccess.Allows(user, clientId)
+        && ((owner == user.Id && CanScheduleMeeting(user, clientId)) || lobby?.AssignedAdmin(user, clientId) == true);
+
+    private sealed class MeetingOwner
+    {
+        public int ClientId { get; set; }
+        public int OwnerId { get; set; }
+        public string LinkVersion { get; set; } = "";
+    }
+
+    private static Task<MeetingOwner?> MeetingOwnerAsync(MySqlConnection db, long id, MySqlTransaction? tx = null) =>
+        db.QuerySingleOrDefaultAsync<MeetingOwner>("""
+            SELECT i.DirectClientId ClientId,i.CreatedByUserId OwnerId,s.LinkVersion
+            FROM recruitment_interviews i JOIN recruitment_internal_interview_sessions s ON s.InterviewId=i.Id
+            JOIN clients c ON c.Id=i.DirectClientId AND c.IsActive=1 AND LOWER(TRIM(c.Code))='test'
+            WHERE i.Id=@id AND i.ApplicationId=0 AND i.IsStandalone=1 AND i.Mode='TestMeeting'
+              AND s.Control='Meeting' AND s.CreatedByUserId=i.CreatedByUserId
+            """ + (tx is null ? "" : " FOR UPDATE"), new { id }, tx);
+
+    private static async Task<(bool CanEnd, bool ManageHosts)> MeetingRoleAsync(MySqlConnection db, AuthUser user, long id, MySqlTransaction? tx = null)
+    {
+        var owner = await MeetingOwnerAsync(db, id, tx);
+        if (owner is null || !CanManageTestHosts(user, owner)) return (false, false);
+        var lobby = InternalInterviewPolicy.IsSuperAdmin(user) && user.Id != owner.OwnerId
+            ? await ReadLobbyAsync(db, new() { InterviewId = id, LinkVersion = owner.LinkVersion }, tx) : null;
+        return (CanHostMeeting(user, owner.ClientId, owner.OwnerId, lobby), true);
+    }
+
+    private static bool CanManageTestHosts(AuthUser user, MeetingOwner owner) =>
+        (CanScheduleMeeting(user, owner.ClientId) || InternalInterviewPolicy.IsSuperAdmin(user))
+        && InterviewGuestLobby.CanAssignAdmin(user, owner.ClientId, owner.OwnerId);
+
+    internal async Task<object> MeetingRoleAsync(AuthUser user, long id)
+    {
+        await using var db = Db();
+        var role = await MeetingRoleAsync(db, user, id);
+        return new { role.CanEnd, role.ManageHosts };
+    }
+
+    internal async Task<bool> EndMeetingAsync(AuthUser user, long id, InternalInterviewTransport transport,
+        InternalInterviewMediaStore media, CancellationToken ct)
+    {
+        await using var db = Db();
+        await db.OpenAsync(ct);
+        await using (var tx = await db.BeginTransactionAsync(ct))
+        {
+            Require((await MeetingRoleAsync(db, user, id, tx)).CanEnd, "Only a host can end this test meeting.", 403);
+            var session = await LockedAsync(db, tx, id);
+            if (!Terminal(session.Status)) await FinishMeetingAsync(db, tx, session, user.Id);
+            await tx.CommitAsync(ct);
+        }
+        // Deny new grants before contacting the relay. The worker retries a failed or interrupted close.
+        await ReconcileMediaAsync(id, transport, media, ct);
+        return await db.ExecuteScalarAsync<bool>("SELECT MediaState IN ('Closed','Purged') FROM recruitment_internal_interview_sessions WHERE InterviewId=@id", new { id });
+    }
+
+    private async Task FinishMeetingAsync(MySqlConnection db, MySqlTransaction tx, InternalInterviewSession session, int? hostId = null)
+    {
+        session.Status = session.StartedAtUtc.HasValue ? "Completed" : "Cancelled";
+        session.EndedAtUtc = Now;
+        session.MediaState = "Closing";
+        await SaveSessionAsync(db, tx, session);
+        await db.ExecuteAsync("UPDATE recruitment_interviews SET Status=@Status WHERE Id=@InterviewId AND Mode='TestMeeting'", session, tx);
+        if (hostId.HasValue)
+            await AppendAsync(db, tx, session.InterviewId, Guid.NewGuid().ToString(), "meeting-ended", $"user:{hostId}", "server", "Host ended the test meeting for everyone.");
+    }
+
     internal async Task<MeetingRecipient> MeetingRecipientAsync(AuthUser user, int clientId, string code)
     {
         Require(CanScheduleMeeting(user, clientId), "Meeting scheduling and employee access are required.", 403);
@@ -43,16 +112,27 @@ public sealed partial class InternalInterviewRepository
         return person;
     }
 
-    internal async Task<IEnumerable<MeetingRow>> MeetingsAsync(int clientId, int owner, string email)
+    internal async Task<IEnumerable<MeetingRow>> MeetingsAsync(int clientId, AuthUser user, string email)
     {
         await using var db = Db();
         const string delivery = """
             , COALESCE((SELECT q.Status FROM notification_queue q WHERE q.ResourceType='TestMeeting'
                 AND q.ResourceId=CAST(i.Id AS CHAR) AND q.ClientId=i.DirectClientId ORDER BY q.Id DESC LIMIT 1),'Not sent') Delivery
             """;
-        return await db.QueryAsync<MeetingRow>(MeetingFields + delivery + " " + MeetingScope +
-            " AND i.DirectClientId=@clientId AND i.CreatedByUserId=@owner AND i.DirectEmail=@email ORDER BY i.Id DESC LIMIT 20",
-            new { Now, clientId, owner, email });
+        // Only the most recent decision for this user and invitation version counts.
+        const string mine = """
+             AND i.DirectClientId=@clientId AND i.DirectEmail=@email
+             AND (i.CreatedByUserId=@owner OR (@eligible AND
+                 (SELECT e.Kind FROM recruitment_internal_interview_events e
+                  WHERE e.InterviewId=i.Id AND e.Source=@source AND e.Text=@target
+                  AND e.EventKey LIKE CONCAT('guest:',s.LinkVersion,':%')
+                  AND e.Kind IN ('room-host-granted','room-host-revoked')
+                  ORDER BY e.Id DESC LIMIT 1)='room-host-granted'))
+             ORDER BY i.Id DESC LIMIT 20
+            """;
+        return await db.QueryAsync<MeetingRow>(MeetingFields + delivery + " " + MeetingScope + " " + mine,
+            new { Now, clientId, owner = user.Id, email, source = InterviewGuestLobby.Source, target = InterviewGuestLobby.Panel(user.Id),
+                eligible = InternalInterviewPolicy.IsSuperAdmin(user) && !user.MustChangePassword && SelectedClientAccess.Allows(user, clientId) });
     }
 
     internal async Task<MeetingRow> ScheduleMeetingAsync(AuthUser user, int clientId, MeetingRecipient person,
@@ -108,10 +188,13 @@ public sealed partial class InternalInterviewRepository
         if (join)
         {
             Require(meeting.StartUtc <= Now, "This meeting has not started yet.", 409);
-            await db.ExecuteAsync("""
-                UPDATE recruitment_internal_interview_sessions SET Status='Live',StartedAtUtc=@Now,UpdatedAtUtc=@Now
-                WHERE InterviewId=@Id AND Status='Scheduled' AND Control='Meeting' AND LinkVersion=@Version AND ScheduledEndUtc>@Now
+            var admitted = await db.ExecuteAsync("""
+                UPDATE recruitment_internal_interview_sessions SET Status='Live',StartedAtUtc=COALESCE(StartedAtUtc,@Now),
+                    Revision=Revision+1,UpdatedAtUtc=@Now
+                WHERE InterviewId=@Id AND Status IN ('Scheduled','Live') AND Control='Meeting' AND MediaState='Ready'
+                    AND LinkVersion=@Version AND ScheduledEndUtc>@Now
                 """, new { ticket.Id, ticket.Version, Now });
+            Require(admitted == 1, "This meeting has ended.", 410);
         }
         return meeting;
     }

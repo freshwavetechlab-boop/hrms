@@ -77,11 +77,26 @@ public sealed class FrevMeetTests
         await Assert.ThrowsAsync<InternalInterviewException>(() => transport.MeetCommandAsync(Meet, Room, "close", default));
     }
 
+    [Fact]
+    public async Task Relay_expiry_is_terminal_on_test_join_but_other_failures_are_retryable()
+    {
+        var control = new Control { Status = HttpStatusCode.Gone };
+        var transport = new InternalInterviewTransport(Config, control, TimeProvider.System);
+        var end = DateTime.UtcNow.AddMinutes(15);
+        Task<object> Join() => transport.MeetGrantAsync(Meet, Room, end, "guest-" + Room, "Sam", Origin, default, 12);
+        var gone = await Assert.ThrowsAsync<InternalInterviewException>(Join);
+        Assert.Equal(410, gone.StatusCode);
+        control.Status = HttpStatusCode.BadGateway;
+        var unavailable = await Assert.ThrowsAsync<InternalInterviewException>(Join);
+        Assert.Equal(502, unavailable.StatusCode);
+    }
+
     sealed class Control : HttpMessageHandler, IHttpClientFactory
     {
         public readonly List<string> Actions = new();
         public JsonElement Request;
         public bool OtherRoom;
+        public HttpStatusCode Status = HttpStatusCode.OK;
         public HttpClient CreateClient(string name) => new(this, false);
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -92,7 +107,7 @@ public sealed class FrevMeetTests
             Request = JsonSerializer.Deserialize<JsonElement>(await request.Content!.ReadAsStringAsync(ct));
             Assert.Equal(Room, Request.GetProperty("roomId").GetString());
             Actions.Add(Request.GetProperty("action").GetString()!);
-            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new {
+            return new HttpResponseMessage(Status) { Content = new StringContent(JsonSerializer.Serialize(new {
                 ok = true, roomId = OtherRoom ? "wrong" : Room, ticket = new string('x',43), participants = Array.Empty<object>() })) };
         }
     }

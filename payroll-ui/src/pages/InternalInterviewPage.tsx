@@ -1,13 +1,15 @@
+import MeetingPrompt from '../components/MeetingPrompt'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Alert, Button, Card, Input, Modal, Select, Space, Spin, Tag } from 'antd'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import { ArrowLeftOutlined, ExpandOutlined, LockOutlined, MoreOutlined, VideoCameraOutlined } from '@ant-design/icons'
 import { WorkspaceIcon, WorkspaceTheme } from '../theme/WorkspaceTheme'
 import InterviewSummary from '../components/InterviewSummary'
-import { roomReady } from '../services/interviewCall'
+import { canRejoinInterview, roomReady } from '../services/interviewCall'
 import InternalInterviewSetup from '../components/InternalInterviewSetup'
 import InterviewMediaRoom from '../components/InterviewMediaRoom'
-import { InterviewHostControls } from '../components/InterviewGuests'
+import { GuestControls } from '../components/InterviewGuests'
+import { useGuestLobby } from '../services/interviewGuests'
 import InterviewDevicePreflight from '../components/InterviewDeviceCheck'
 import { defaultInterviewDevices } from '../services/interviewDeviceCheck'
 import InterviewVoiceControls from '../components/InterviewVoiceControls'
@@ -54,6 +56,7 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
   const [seenQuestion, setSeenQuestion] = useState(0)
   const [awaitJoin, setAwaitJoin] = useState(false)
   const [left, setLeft] = useState<'left' | 'lost' | null>(null)
+  const [elapsedDeadline, setElapsedDeadline] = useState<string>()
   const [leaving, setLeaving] = useState(false)
   const [busy, setBusy] = useState(false)
   const actionPending = useRef(false)
@@ -80,6 +83,20 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
   const activeView = useRef(view)
   useLayoutEffect(() => { activeView.current = view }, [view])
   const finished = ['Completed', 'Cancelled', 'No Show'].includes(view?.status || '')
+  const access = useGuestLobby(id, undefined, !candidate && !!view && !finished)
+  const host = !candidate && !finished && !!access.lobby?.owner
+  const canStart = host || (!candidate && !!view?.assignedPanel)
+  const panelLeft = !candidate && !!left && view?.status === 'Live' && !grant
+  const joinUntil = view?.joinUntilUtc
+  const canRejoin = !pollError && joinUntil !== elapsedDeadline && canRejoinInterview(view)
+  useEffect(() => {
+    if (!left || !joinUntil) return
+    const timeout = window.setTimeout(() => setElapsedDeadline(joinUntil), Math.max(0, Date.parse(joinUntil) - Date.now()))
+    return () => clearTimeout(timeout)
+  }, [left, joinUntil])
+  // A role can be revoked while its confirmation dialog is open.
+  if (!host && leaving) setLeaving(false)
+  if (!host && confirmation === 'complete') setConfirmation(null)
   const refresh = useCallback(async () => {
     if (polling.current) return
     polling.current = true
@@ -192,6 +209,7 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
   const confirmAction = () => act(async () => {
     if (!view || !confirmation) return
     if (confirmation === 'complete') {
+      if (!host) return
       const result = await client.command('complete', view.revision)
       setView(result); setGrant(null); setAwaitJoin(false)
     }
@@ -216,6 +234,7 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
   }, [awaitJoin, ready, client, grant])
   const requestJoin = () => act(async () => {
     if (!view) return
+    if (left && !canRejoinInterview(view)) { await refresh(); return }
     const next = candidate && !view.consentAtUtc
       ? await client.consent(recordConsent, transcriptConsent, view.noticeVersion)
       : !candidate && view.status === 'Waiting' ? await client.command('start', view.revision) : view
@@ -243,7 +262,7 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
     <span>{view.configuration.mode} interview · Room {id}</span>
     <span>{view.configuration.recordingEnabled ? 'Recording enabled' : 'Recording off'}</span>
     {live && <span>In progress · <SessionTimer started={view.startedAtUtc} /> · Ends at {when(view.scheduledEnd)}</span>}
-    {live && !candidate && <Button danger onClick={() => setConfirmation('complete')}>End for everyone</Button>}
+    {live && host && <Button danger onClick={() => setConfirmation('complete')}>End for everyone</Button>}
   </div>
   const timeline = view && <>
       {candidate && view.speechEnabled === true && view.status === 'Live' && view.transcriptionConsent && !answered && <InterviewVoiceControls client={client} question={lastQuestion || events.find(event => event.kind === 'introduction')} answerSeconds={view.configuration.answerSeconds} publishVoice={voicePublisher} microphoneId={devices.microphoneId} speakerId={devices.speakerId} onDraft={setText} onError={setError} />}
@@ -282,7 +301,7 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
         {view && !finished && (!candidate || live) && <button className="fm-action" aria-label="Interview tools" title="Interview tools" onClick={openTools}><MoreOutlined /></button>}
       </div>
     </header>}
-    {!candidate && view && !finished && <InterviewHostControls id={id} parent={container} names={context?.panelNames} />}
+    {!candidate && view && !finished && <GuestControls id={id} access={access} parent={container} names={context?.panelNames} />}
     <div className="iv-notices">
       {error && <div className="fm-alert" role="alert">{error} <button className="fm-action" onClick={() => setError('')}>Dismiss</button></div>}
       {pollError && <div className="fm-alert" role="alert">{pollError} <button className="fm-action" onClick={() => void refresh()}>Refresh</button></div>}
@@ -293,7 +312,7 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
     {!loaded && <Spin />}
     {!view && context && !candidate && canConfigure && !draining && <div className="iv-review"><h1>{label}</h1><p>{context.positionTitle} · {context.roundCode}</p><InternalInterviewSetup context={context} onSaved={() => void refresh()} /></div>}
     {view && <>
-      {!finished && !grant && <section className="iv-lobby">
+      {!finished && !grant && !panelLeft && <section className="iv-lobby">
         <InterviewDevicePreflight key={privacyReady ? 'ready' : 'locked'} preferences={devices} onChange={setDevices} locked={!privacyReady} name={candidate ? label : 'You'} />
         <div className="iv-welcome">
           <div className="iv-meeting-title"><VideoCameraOutlined /> {view.positionTitle} · {view.roundCode}</div>
@@ -308,16 +327,16 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
             {view.configuration.transcriptionEnabled && <label className="fm-consent"><input type="checkbox" checked={transcriptConsent} onChange={e => { setTranscriptConsent(e.target.checked); if (!e.target.checked) resetPreview() }}/><span>I consent to saving my written answers{view.speechEnabled ? ' and local speech transcription' : ''} for an AI-assisted draft and human review.</span></label>}
             <small>Contact HR for an alternative if you do not consent.</small>
           </div>}
-          {!candidate && waiting && <p className="iv-knock" role="status">{label} is waiting. You can admit them now.</p>}
-          {!candidate && scheduled && <p role="status">You can admit the candidate here once they ask to join.</p>}
+          {!candidate && waiting && <p className="iv-knock" role="status">{label} is waiting. {canStart ? 'You can admit them now.' : 'Waiting for the host or assigned panel.'}</p>}
+          {!candidate && scheduled && <p role="status">{canStart ? 'You can admit the candidate here once they ask to join.' : 'Waiting for the host or assigned panel to start the interview.'}</p>}
           {candidate && waiting && <p role="status">{awaitJoin ? 'You’ll join automatically when admitted, with the devices you turn on.' : 'The panel has your request. Stay on this page.'}</p>}
           {live && <p role="status">Interview in progress · Ends at {when(view.scheduledEnd)}{!ready && ' · Connecting to the media server…'}</p>}
           <div className="iv-entry-actions">
             {awaitJoin && <button className="fm-action" onClick={() => setAwaitJoin(false)}>{ready ? 'Cancel connection' : 'Cancel auto-join'}</button>}
-            {!awaitJoin && (live || waiting || (candidate && scheduled)) && <button className="fm-primary iv-join" aria-busy={busy}
+            {!awaitJoin && (!left || canRejoin) && (live || (waiting && (candidate || canStart)) || (candidate && scheduled)) && <button className="fm-primary iv-join" aria-busy={busy}
               disabled={busy || !privacyReady || (!live && draining) || (live && !ready)}
               onClick={() => void requestJoin()}>{left ? 'Rejoin' : live ? 'Join now' : candidate ? waiting ? 'Join when admitted' : 'Agree & ask to join' : 'Admit & join'}</button>}
-            {live && !candidate && <button className="fm-danger" disabled={busy} onClick={() => setConfirmation('complete')}>End for everyone</button>}
+            {live && host && <button className="fm-danger" disabled={busy} onClick={() => setConfirmation('complete')}>End for everyone</button>}
             {!candidate && scheduled && view.canManage && <button className="fm-primary" onClick={openTools}>Invites & settings</button>}
           </div>
           {!candidate && view.canResetSchedule && <button className="fm-action" onClick={() => setConfirmation('schedule')}>Use updated schedule</button>}
@@ -326,7 +345,7 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
       <Modal rootClassName="iv-dialog" open={showTools && !inRoom && !finished} destroyOnClose title={<span className="iv-dialog-title"><WorkspaceIcon icon="jobBag"/>Interview tools</span>} width={820} footer={null} onCancel={() => setShowTools(false)} getContainer={() => container.current || document.body}>
         {tools}
       </Modal>
-      {!candidate && leaving && <MeetingPrompt title="Leave this call?" close={() => setLeaving(false)}>
+      {host && leaving && <MeetingPrompt title="Leave this call?" close={() => setLeaving(false)}>
         <p>If you just leave, others can continue. You can rejoin until the room ends at {when(view.scheduledEnd)} ({view.timeZoneId}).</p>
         <footer>
           <button className="fm-action" onClick={() => setLeaving(false)}>Cancel</button>
@@ -346,28 +365,17 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
         </footer>
       </MeetingPrompt>}
       {live && grant && <InterviewMediaRoom grant={grant} renew={() => client.join()} devices={devices} onDevicesChange={setDevices}
-        onLeave={() => candidate ? release('left') : setLeaving(true)} onDisconnected={() => release('lost')} onEvent={browserEvent} onError={setError}
-        onVoicePublisher={publisher => setVoicePublisher(() => publisher)} onEnd={candidate ? undefined : () => setConfirmation('complete')}
+        onLeave={() => host ? setLeaving(true) : release('left')} onDisconnected={() => release('lost')} onEvent={browserEvent} onError={setError}
+        onVoicePublisher={publisher => setVoicePublisher(() => publisher)} onEnd={host ? () => setConfirmation('complete') : undefined}
         label={'Room ' + id + ' · ' + label} details={detail} tools={tools} recording={view.configuration.recordingEnabled}
         onTools={() => setSeenQuestion(lastQuestion?.id || 0)} questionPending={candidate && (lastQuestion?.id || 0) > seenQuestion} />}
-      {finished && <InterviewSummary view={view} candidate={candidate} roomId={id} date={schedule} timeline={timeline}
+      {(finished || panelLeft) && <InterviewSummary view={view} candidate={candidate} roomId={id} date={schedule} timeline={timeline}
+        departure={panelLeft && left ? left : undefined}
+        rejoin={panelLeft && canRejoin ? <button className="fm-primary" disabled={busy || awaitJoin} onClick={() => void requestJoin()}>
+          <VideoCameraOutlined aria-hidden="true"/> {awaitJoin ? 'Joining…' : 'Rejoin'}</button> : null}
+        end={panelLeft && host ? <button className="fm-danger" disabled={busy || awaitJoin} onClick={() => setConfirmation('complete')}>End for everyone</button> : null}
         history={!candidate && <InterviewParticipantHistory events={events} context={context} candidateName={view.candidateName} />}
         review={!candidate && <InterviewEvidenceReview client={client} events={events} canAnalyze={view.status === 'Completed' && view.transcriptionConsent} onError={setError} />} />}
     </>}
   </main>
-}
-
-function MeetingPrompt({ title, close, busy, children }: {
-  title: string; close: () => void; busy?: boolean; children: React.ReactNode
-}) {
-  const ref = useRef<HTMLDialogElement>(null)
-  useEffect(() => {
-    const dialog = ref.current!
-    dialog.showModal()
-    return () => dialog.close()
-  }, [])
-  return <dialog ref={ref} aria-label={title} className="fm-prompt" onCancel={e => { e.preventDefault(); if (!busy) close() }}>
-    <h2><WorkspaceIcon icon="handset"/> {title}</h2>
-    {children}
-  </dialog>
 }

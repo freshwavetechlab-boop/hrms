@@ -21,6 +21,10 @@ export function roomReady(view: InternalInterviewView | null) {
   return view?.status === 'Live' && !!view.consentAtUtc && view.mediaState === 'Ready'
 }
 
+export function canRejoinInterview(view: InternalInterviewView | null, now = Date.now()) {
+  return roomReady(view) && !!view?.joinUntilUtc && Date.parse(view.joinUntilUtc) > now
+}
+
 export function interviewRoomOptions(serverUrl: string) {
   const options = { adaptiveStream: true, dynacast: true }
   // The IIS /LiveKit proxy rejects the long /rtc/v1 query containing the initial SDP.

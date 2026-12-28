@@ -41,6 +41,10 @@ public static class InternalInterviewEndpoints
         var candidate = app.MapGroup("/api/public/internal-interviews").AddEndpointFilter<InternalInterviewFilter>();
         TestMeetingEndpoints.Map(admin, candidate, app.Configuration);
         InterviewGuestEndpoints.Map(admin, candidate);
+        admin.MapGet("/room-hosts/{id:long}", async (long id, InternalInterviewRepository repository, HttpContext ctx, CancellationToken ct) =>
+            Results.Ok(await repository.RoomHostsAsync(id, User(ctx), null, ct)));
+        admin.MapPost("/room-hosts/{id:long}", async (long id, RoomHostChange change, InternalInterviewRepository repository, HttpContext ctx, CancellationToken ct) =>
+            Results.Ok(await repository.RoomHostsAsync(id, User(ctx), change, ct)));
         candidate.MapPost("/{id:long}/speech/transcribe/{questionId:long}", async (long id, long questionId, InternalInterviewRepository repository,
             InternalInterviewLinks links, InternalInterviewSpeechService speech, HttpContext context, CancellationToken ct) =>
         {
@@ -207,6 +211,8 @@ public static class InternalInterviewEndpoints
             noticeVersion = InternalInterviewPolicy.ConsentNoticeVersion,
             questions = access.IsCandidate ? null : s.Questions,
             canManage = access.User is not null && InternalInterviewPolicy.CanManage(access.User),
+            assignedPanel = access.User is not null && c.PanelUserIds.Contains(access.User.Id),
+            joinUntilUtc = InternalInterviewPolicy.JoinDeadline(c, s, DateTime.UtcNow),
             canResetSchedule = access.User is not null && InternalInterviewPolicy.CanManage(access.User)
                 && InternalInterviewPolicy.CanResetUnstartedSchedule(c, s, DateTime.UtcNow),
             isCandidate = access.IsCandidate, draining, speechEnabled

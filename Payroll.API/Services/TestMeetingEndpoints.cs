@@ -128,6 +128,12 @@ internal static class TestMeetingEndpoints
 
     internal static void Map(RouteGroupBuilder admin, RouteGroupBuilder guest, IConfiguration config)
     {
+        admin.MapGet("/meetings/{id:long}/host", async (long id, InternalInterviewRepository repository, HttpContext context) =>
+            Results.Ok(await repository.MeetingRoleAsync(User(context), id)));
+        admin.MapPost("/meetings/{id:long}/end", async (long id, InternalInterviewRepository repository,
+            InternalInterviewTransport transport, InternalInterviewMediaStore media, HttpContext context, CancellationToken ct) =>
+            Results.Ok(new { closed = await repository.EndMeetingAsync(User(context), id, transport, media, ct) }));
+
         admin.MapGet("/meetings", async (int clientId, string employeeCode, InternalInterviewRepository repository,
             [FromServices] MeetingLinks links, HttpContext context) =>
         {
@@ -135,7 +141,7 @@ internal static class TestMeetingEndpoints
             var person = await repository.MeetingRecipientAsync(user, clientId, employeeCode);
             var origin = links.BaseUrl(context.Request.Headers.Origin.ToString() is { Length: > 0 } value
                 ? value : $"{context.Request.Scheme}://{context.Request.Host}");
-            var meetings = await repository.MeetingsAsync(clientId, user.Id, person.WorkEmail);
+            var meetings = await repository.MeetingsAsync(clientId, user, person.WorkEmail);
             return Results.Ok(new { person.EmployeeCode, person.FullName, person.WorkEmail,
                 meetings = meetings.Select(m => new { meeting = Summary(m), m.Delivery, link = links.Create(origin, m) }) });
         });
@@ -165,6 +171,16 @@ internal static class TestMeetingEndpoints
 
         guest.MapGet("/meetings/{id:long}", async (long id, [FromServices] MeetingLinks links, InternalInterviewRepository repository, HttpContext context) =>
             Results.Ok(Summary(await repository.MeetingAsync(links.Read(id, context.Request.Headers["X-Interview-Token"]), false))));
+        // A short call may end before the next maintenance tick. The browser can request
+        // an early check but cannot assert presence, report departures or end the room.
+        guest.MapPost("/meetings/{id:long}/connected", async (long id, [FromServices] MeetingLinks links,
+            InternalInterviewRepository repository, InternalInterviewTransport transport, InternalInterviewMediaStore media,
+            HttpContext context, CancellationToken ct) =>
+        {
+            await repository.MeetingAsync(links.Read(id, context.Request.Headers["X-Interview-Token"]), false);
+            await repository.ReconcileMediaAsync(id, transport, media, ct);
+            return Results.NoContent();
+        });
         guest.MapPost("/meetings/{id:long}/join", async (long id, MeetingGuest guest, [FromServices] MeetingLinks links,
             InternalInterviewRepository repository, InternalInterviewTransport transport, HttpContext context, CancellationToken ct) =>
         {

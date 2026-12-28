@@ -32,6 +32,7 @@ public sealed class TestMeetingTests
         builder.Services.AddSingleton<InternalInterviewLinks>();
         builder.Services.AddSingleton<MeetingLinks>();
         builder.Services.AddSingleton<InternalInterviewRepository>();
+        builder.Services.AddSingleton(new InternalInterviewMediaStore(builder.Configuration, null!));
         builder.Services.AddSingleton(new InternalInterviewTransport(builder.Configuration, new Media(), TimeProvider.System));
         await using var app = builder.Build();
         var admin = app.MapGroup("/admin").AddEndpointFilter<InternalInterviewFilter>();
@@ -39,7 +40,18 @@ public sealed class TestMeetingTests
         TestMeetingEndpoints.Map(admin, guest, builder.Configuration);
         InterviewGuestEndpoints.Map(admin, guest);
         var endpoints = ((IEndpointRouteBuilder)app).DataSources.SelectMany(s => s.Endpoints).OfType<RouteEndpoint>().ToList();
-        Assert.Equal(6, endpoints.Count);
+        Assert.Equal(9, endpoints.Count);
+        Assert.DoesNotContain(endpoints, e => e.RoutePattern.RawText!.StartsWith("/guest/") && e.RoutePattern.RawText.EndsWith("/end"));
+        foreach (var suffix in new[] { "/end", "/connected" })
+        {
+            var endpoint = endpoints.Single(e => e.RoutePattern.RawText!.EndsWith(suffix, StringComparison.Ordinal));
+            var context = new DefaultHttpContext { RequestServices = app.Services };
+            context.Request.Method = "POST";
+            context.Request.RouteValues["id"] = "12";
+            if (suffix == "/end") context.Request.Headers["X-Interview-Token"] = "guest-only";
+            await endpoint.RequestDelegate!(context);
+            Assert.Equal(401, context.Response.StatusCode);
+        }
         foreach (var suffix in new[] { "/guests", "/guest-lobby" })
         {
             var endpoint = endpoints.Single(e => e.RoutePattern.RawText!.EndsWith(suffix, StringComparison.Ordinal));
@@ -127,12 +139,53 @@ public sealed class TestMeetingTests
         Assert.False(InternalInterviewRepository.CanScheduleMeeting(user,11));
         user.Permissions.Add("employees.view");
         Assert.True(InternalInterviewRepository.CanScheduleMeeting(user,11));
+        Assert.True(InternalInterviewRepository.CanHostMeeting(user,11,3));
+        Assert.False(InternalInterviewRepository.CanHostMeeting(user,11,4));
+        Assert.False(InternalInterviewRepository.CanHostMeeting(user,12,3));
+        user.Roles.Add("super_admin");
+        Assert.False(InternalInterviewRepository.CanHostMeeting(user,11,4));
+        var lobby = new InterviewGuestLobby([]);
+        lobby.Apply(new("room-host-granted", "panel-4", "panel-3"), DateTime.UtcNow);
+        Assert.True(InternalInterviewRepository.CanHostMeeting(user,11,4,lobby));
+        Assert.False(InternalInterviewRepository.CanHostMeeting(user,12,4,lobby));
+        lobby.Apply(new("room-host-revoked", "panel-4", "panel-3"), DateTime.UtcNow);
+        Assert.False(InternalInterviewRepository.CanHostMeeting(user,11,4,lobby));
+        Assert.False(InternalInterviewRepository.CanHostMeeting(user,12,4));
         Assert.False(InternalInterviewRepository.CanScheduleMeeting(user,12));
         user.ClientId = 12;
         Assert.False(InternalInterviewRepository.CanScheduleMeeting(user,11));
         user.ClientId = null;
         user.IsActive = false;
         Assert.False(InternalInterviewRepository.CanScheduleMeeting(user,11));
+        Assert.False(InternalInterviewRepository.CanHostMeeting(user,11,3));
+    }
+
+    [Fact]
+    public void Only_two_continuously_empty_minutes_after_real_attendance_end_a_test_meeting()
+    {
+        const string original = """{"frevMeet":{"Scope":"test"}}""";
+        var empty = JsonSerializer.SerializeToElement(new { participants = Array.Empty<object>() });
+        var present = JsonSerializer.SerializeToElement(new { participants = new[] { new { identity = "guest" } } });
+        var start = DateTime.UtcNow;
+        TestMeetingPresence Check(string config, JsonElement roster, int elapsed, bool interrupted = false) =>
+            TestMeetingPresence.Observe(config, roster, start.AddSeconds(elapsed), interrupted);
+        Assert.Equal(new TestMeetingPresence(false, original), Check(original, empty, 600));
+        var occupied = Check(original, present, 0);
+        var waiting = Check(occupied.Configuration, empty, 15);
+        Assert.False(waiting.Close);
+        Assert.False(Check(waiting.Configuration, empty, 134).Close);
+        Assert.True(Check(waiting.Configuration, empty, 135).Close);
+        var returned = Check(waiting.Configuration, present, 134);
+        Assert.False(returned.Close);
+        Assert.False(Check(returned.Configuration, empty, 200).Close);
+        Assert.Equal(occupied, returned);
+        Assert.Contains("frevMeet", returned.Configuration);
+        Assert.False(Check(waiting.Configuration, empty, 150, true).Close);
+        Assert.Throws<InternalInterviewException>(() => Check(waiting.Configuration, JsonSerializer.SerializeToElement(new { }), 150));
+        var autonomous = JsonSerializer.SerializeToElement(new { participants = Array.Empty<object>(), idleTimeoutSeconds = 120 });
+        Assert.False(Check(waiting.Configuration, autonomous, 150).Close);
+        var closed = JsonSerializer.SerializeToElement(new { participants = Array.Empty<object>(), closed = true, idleTimeoutSeconds = 120 });
+        Assert.True(Check(original, closed, 2).Close);
     }
 
     [Fact]

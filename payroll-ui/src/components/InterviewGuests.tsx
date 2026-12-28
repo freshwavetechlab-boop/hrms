@@ -1,18 +1,14 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { LinkOutlined, TeamOutlined } from '@ant-design/icons'
-import { useGuestLobby } from '../services/interviewGuests'
+import type { useGuestLobby } from '../services/interviewGuests'
+import RoomHosts from './RoomHosts'
 import './InterviewGuests.css'
 
-type Props = { parent: RefObject<HTMLElement | null>; names?: Record<number, string> }
+type Props = { id?: number; parent: RefObject<HTMLElement | null>; names?: Record<number, string> }
 const requestCode = (identity: string) => identity.slice(6, 12).toUpperCase()
 
-export function InterviewHostControls({ id, ...props }: Props & { id: number }) {
-  const access = useGuestLobby(id)
-  return <GuestControls {...props} access={access} />
-}
-
-export function GuestControls({ access, names, parent }: Props & { access: ReturnType<typeof useGuestLobby> }) {
+export function GuestControls({ id, access, names, parent }: Props & { access: ReturnType<typeof useGuestLobby> }) {
   const [open, setOpen] = useState(false)
   const [manual, setManual] = useState('')
   const { lobby, busy, error, run, clearError } = access
@@ -30,7 +26,8 @@ export function GuestControls({ access, names, parent }: Props & { access: Retur
     const timer = window.setTimeout(() => setCopied(false), 3500)
     return () => window.clearTimeout(timer)
   }, [copied])
-  if (!lobby?.host) return null
+  const manage = id && lobby?.manageHosts ? <RoomHosts id={id} onChanged={() => void run({ action: 'status' })}/> : null
+  if (!lobby?.host) return manage && <div className="iv-guests"><div className="iv-guests-bar">{manage}</div></div>
   const pending = lobby.pending ?? []
   const first = pending[0]
   const roles = [
@@ -56,6 +53,7 @@ export function GuestControls({ access, names, parent }: Props & { access: Retur
   return <div className="iv-guests">
     <div className="iv-guests-bar">
       <span className="fm-role">{lobby.owner ? 'Host' : 'Co-host'}</span>
+      {manage}
       {invite}
       <button className="fm-action" onClick={() => setOpen(true)}><TeamOutlined /> Guests{pending.length ? ' · ' + pending.length + ' waiting' : ''}</button>
     </div>

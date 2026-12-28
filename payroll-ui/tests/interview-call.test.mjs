@@ -30,6 +30,17 @@ test('admission needs a live, consented session and a ready media room', () => {
   assert.equal(roomReady(null), false)
 })
 
+test('rejoin disappears when the deadline or room state changes after hang-up', () => {
+  const { canRejoinInterview } = sandbox.exports
+  const room = { status: 'Live', consentAtUtc: '2026-12-01T13:40:00Z', mediaState: 'Ready', joinUntilUtc: '2026-12-01T14:10:00Z' }
+  const end = Date.parse(room.joinUntilUtc)
+  assert.equal(canRejoinInterview(room, end - 1), true)
+  assert.equal(canRejoinInterview(room, end), false)
+  for (const change of [{status:'Completed'}, {status:'Cancelled'}, {mediaState:'Closing'}, {mediaState:'Closed'},
+    {joinUntilUtc:null}, {joinUntilUtc:undefined}, {joinUntilUtc:'invalid'}, {consentAtUtc:null}])
+    assert.equal(canRejoinInterview({...room, ...change}, end - 1), false)
+})
+
 test('chat ignores sender claims and rejects other topics, malformed and oversized packets', () => {
   const data = encode({kind:'chat', text:'  hi  ', sender:'host', name:'administrator'})
   assert.deepEqual({...readPacket(data, packetTopic)}, {kind:'chat',text:'hi'})

@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import '../FrevMeet.css'
+import EndTestMeetingPrompt from '../EndTestMeetingPrompt'
+import RoomHosts from '../RoomHosts'
 import { getJsonResult, postJson } from '../../services/apiClient'
 import { internalInterviewRoot } from '../../services/internalInterviewService'
 import { WorkspaceIcon } from '../../theme/WorkspaceTheme'
@@ -28,6 +30,7 @@ function MeetingDialog({ clientId, close }: { clientId: number; close: () => voi
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [ending, setEnding] = useState<Room['meeting']>()
   const lookup = async () => {
     if (!code.trim() || busy) return
     setNotice('')
@@ -86,13 +89,18 @@ function MeetingDialog({ clientId, close }: { clientId: number; close: () => voi
           <label>Duration<select aria-label="Meeting duration" disabled={busy} value={minutes} onChange={e => setMinutes(Number(e.target.value))}>
             {[15, 30, 45, 60, 90, 120].map(value => <option key={value} value={value}>{value} min</option>)}</select></label>
         </div>
-        <small>Start now or within two hours. Anyone with this link can join during the meeting, up to 12 people per room.</small>
+        <small>Start now or within two hours. Up to 12 people can join with the guest link. After the last person leaves, the room closes in two minutes.</small>
         {preview.meetings.length > 0 && <section><strong>Your open meetings</strong>
           {preview.meetings.map(({ meeting, link, delivery }) => <div className="test-meeting-entry" key={meeting.id}>
             <div><strong>{meeting.title}</strong> · Email {delivery}<small>{clock(meeting.start)} – {clock(meeting.end)}</small></div>
-            <button className="fm-action" onClick={() => void navigator.clipboard.writeText(link)
-              .then(() => setNotice('Guest link copied'), () => setError('Could not copy the guest link.'))}>Copy link</button>
-            <a className="fm-action" href={link} target="_blank" rel="noopener noreferrer">Join</a>
+            <div className="test-meeting-options">
+              <button className="fm-action" disabled={busy} onClick={() => void navigator.clipboard.writeText(link)
+                .then(() => setNotice('Guest link copied'), () => setError('Could not copy the guest link.'))}>Copy guest link</button>
+              {/* This tab owns the admin session. The URL itself grants guest access only. */}
+              <a className="fm-action" href={link}>Join as host</a>
+              <RoomHosts id={meeting.id}/>
+              <button className="fm-action test-meeting-end" disabled={busy} onClick={() => setEnding(meeting)}>End for everyone</button>
+            </div>
           </div>)}</section>}
       </>}
     </div>
@@ -100,5 +108,11 @@ function MeetingDialog({ clientId, close }: { clientId: number; close: () => voi
       <button className="fm-primary" disabled={busy || !preview || !title.trim()} onClick={() => void send()}>
         {busy && preview ? 'Sending…' : 'Schedule & send invite'}
       </button></footer>
+    {ending && <EndTestMeetingPrompt meeting={ending} close={() => setEnding(undefined)} ended={closed => {
+      setPreview(current => current && { ...current, meetings: current.meetings.filter(item => item.meeting.id !== ending.id) })
+      setError('')
+      setNotice(closed ? 'Meeting ended for everyone.' : 'Invite closed. The server is retrying disconnection.')
+      setEnding(undefined)
+    }}/>}
   </dialog>, document.body)
 }

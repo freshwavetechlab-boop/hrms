@@ -79,6 +79,8 @@ public sealed record FrevMeet(string Scope = "off",
         try
         {
             using var response = await clients.CreateClient("InternalInterview").SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+            if (response.StatusCode == System.Net.HttpStatusCode.Gone && action == "ticket" && limit == 12)
+                throw new InternalInterviewException(410, "This meeting has ended.");
             Require(response.IsSuccessStatusCode, $"FrevMeet returned HTTP {(int)response.StatusCode}. Check the meeting service.", 502);
             await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token);
             var bytes = await InternalInterviewSpeechService.ReadBoundedAsync(stream, 32768, timeout.Token);

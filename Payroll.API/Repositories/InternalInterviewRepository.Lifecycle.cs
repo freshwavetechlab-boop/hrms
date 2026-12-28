@@ -37,18 +37,37 @@ public sealed partial class InternalInterviewRepository
                 // Guest meetings have no job context. Keep the ordinary close/retry and retention path below.
                 var active = InternalInterviewRuntimeState.Read(configuration).Enabled &&
                     await db.ExecuteScalarAsync<bool>("SELECT EXISTS(SELECT 1 " + MeetingScope + " AND i.Id=@id)", new { id, Now });
-                if (active)
+                var idle = false;
+                if (active && session.Status == "Live")
+                {
+                    var roster = FrevMeet.Pinned(session.ConfigurationJson) is { } relay
+                        ? await transport.MeetCommandAsync(relay, session.RoomId, "list", ct)
+                        : await transport.ParticipantsAsync(session.RoomId, ct);
+                    var presence = TestMeetingPresence.Observe(session.ConfigurationJson, roster, Now,
+                        session.MediaError.Length > 0 || Now - session.UpdatedAtUtc > TimeSpan.FromSeconds(45));
+                    if (!presence.Close)
+                    {
+                        await db.ExecuteAsync("""
+                            UPDATE recruitment_internal_interview_sessions
+                            SET ConfigurationJson=@Configuration,UpdatedAtUtc=@Now,MediaError=''
+                            WHERE InterviewId=@id AND Revision=@Revision AND Status='Live' AND Control='Meeting'
+                            """, new { presence.Configuration, id, Now, session.Revision });
+                        return;
+                    }
+                    idle = true;
+                }
+                if (active && !idle)
                 {
                     await db.ExecuteAsync("UPDATE recruitment_internal_interview_sessions SET UpdatedAtUtc=@Now WHERE InterviewId=@id", new { id, Now });
                     return;
                 }
                 await using var transaction = await db.BeginTransactionAsync(ct);
+                var sampledRevision = session.Revision;
                 session = await LockedAsync(db, transaction, id);
-                session.Status = session.StartedAtUtc.HasValue ? "Completed" : "Cancelled";
-                session.EndedAtUtc = Now;
-                session.MediaState = "Closing";
-                await SaveSessionAsync(db, transaction, session);
-                await db.ExecuteAsync("UPDATE recruitment_interviews SET Status=@Status WHERE Id=@id AND Mode='TestMeeting'", new { id, session.Status }, transaction);
+                if (session.Control != "Meeting" || Terminal(session.Status) || (idle && session.Revision != sampledRevision)) return;
+                await FinishMeetingAsync(db, transaction, session);
+                if (idle) await AppendAsync(db, transaction, id, Guid.NewGuid().ToString(), "meeting-ended", "server", "server",
+                    "Empty test meeting closed automatically.");
                 await transaction.CommitAsync(ct);
             }
             InternalInterviewContext? context = null;

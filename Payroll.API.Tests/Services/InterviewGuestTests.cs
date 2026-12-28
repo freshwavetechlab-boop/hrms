@@ -18,7 +18,7 @@ public sealed class InterviewGuestTests
 
     public InterviewGuestTests()
     {
-        context = new() { InterviewId = 12, ScheduledByUserId = 4, PanelUserIds = [8, 9],
+        context = new() { InterviewId = 12, ClientId = 20, ScheduledByUserId = 4, PanelUserIds = [8, 9],
             Mode = "Virtual", LocationOrLink = InternalInterviewPolicy.InternalDestination, TimeZoneId = "UTC",
             ScheduledStart = now.AddMinutes(-5), ScheduledEnd = now.AddMinutes(25) };
         session = new() { InterviewId = 12, CreatedByUserId = 8, Status = "Live", ConsentAtUtc = now, MediaState = "Ready",
@@ -41,17 +41,43 @@ public sealed class InterviewGuestTests
     }
 
     [Fact]
-    public void Scheduler_and_global_super_admin_own_room_but_configurer_is_not_owner()
+    public void Only_scheduler_hosts_by_default_and_explicit_admin_grants_are_revocable()
     {
         Assert.True(InterviewGuestLobby.IsOwner(context, host));
         Assert.False(InterviewGuestLobby.IsOwner(context, panel));
         var admin = new AuthUser { Id = 99, IsActive = true, Roles = ["super_admin"] };
-        Assert.True(InterviewGuestLobby.IsOwner(context, admin));
+        Assert.False(InterviewGuestLobby.IsOwner(context, admin));
+        Assert.False(lobby.IsRoomHost(context, admin));
+        Assert.True(InterviewGuestLobby.CanAssignAdmin(host, 20, 4));
+        Assert.True(InterviewGuestLobby.CanAssignAdmin(admin, 20, 4));
+        Assert.False(InterviewGuestLobby.CanAssignAdmin(panel, 20, 4));
+        Assert.Throws<InternalInterviewException>(() => Act("link", "panel-99", admin));
+        lobby.Apply(new("room-host-granted", "panel-4", "panel-99"), now);
+        Assert.True(lobby.IsRoomHost(context, admin));
+        Act("link", "panel-99", admin);
+        Assert.False(new InterviewGuestLobby([]).IsRoomHost(context, admin));
+        lobby.Apply(new("room-host-revoked", "panel-4", "panel-99"), now);
+        Assert.False(lobby.IsRoomHost(context, admin));
         Assert.True(InternalInterviewPolicy.CanAccess(admin, context));
         admin.ClientId = 3;
         Assert.False(InterviewGuestLobby.IsOwner(context, admin));
         Assert.Throws<InternalInterviewException>(() => Act("link", "panel-8", panel));
         Assert.Throws<InternalInterviewException>(() => Act("promote", "panel-4", host, "panel-44"));
+    }
+
+    [Fact]
+    public void Rejoin_requires_a_live_ready_room_with_current_consent_and_time_remaining()
+    {
+        Assert.Equal(context.ScheduledEnd, InternalInterviewPolicy.JoinDeadline(context, session, now));
+        Assert.Null(InternalInterviewPolicy.JoinDeadline(context, session, context.ScheduledEnd));
+        session.MediaState = "Closing";
+        Assert.Null(InternalInterviewPolicy.JoinDeadline(context, session, now));
+        session.MediaState = "Ready";
+        session.Status = "Completed";
+        Assert.Null(InternalInterviewPolicy.JoinDeadline(context, session, now));
+        session.Status = "Live";
+        session.ConsentAtUtc = null;
+        Assert.Null(InternalInterviewPolicy.JoinDeadline(context, session, now));
     }
 
     [Fact]
@@ -63,6 +89,7 @@ public sealed class InterviewGuestTests
         Assert.Throws<InternalInterviewException>(() => Act("admit", b, null, a));
         Assert.Throws<InternalInterviewException>(() => Act("admit", "panel-8", panel, a));
         Act("promote", "panel-4", host, "panel-8");
+        Assert.False(lobby.IsRoomHost(context, panel));
         Act("admit", "panel-8", panel, a);
         Act("join", a, null);
         Assert.Throws<InternalInterviewException>(() => Act("reject", "panel-4", host, a));

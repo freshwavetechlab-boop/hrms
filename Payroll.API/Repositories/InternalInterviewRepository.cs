@@ -300,6 +300,13 @@ public sealed partial class InternalInterviewRepository(IConfiguration configura
         await using var tx = await db.BeginTransactionAsync();
         var session = await LockedAsync(db, tx, id);
         Require(session.Revision == command.Revision, "Session changed. Refresh before retrying this action.", 409);
+        if (command.Action is "complete" or "cancel" || (command.Action == "start" && !context.PanelUserIds.Contains(user.Id)))
+        {
+            var current = await ContextAsync(db, id, tx);
+            var lobby = await ReadLobbyAsync(db, session, tx);
+            Require(current.ClientId == context.ClientId && current.JobLocation == context.JobLocation
+                && lobby.IsRoomHost(current, user), "Only a room host can perform this action.", 403);
+        }
         Require(command.SectionSkill is null || (command.Action == "ai" && session.Questions.Any(q => q.Skill == command.SectionSkill)), "Choose an AI section from this interview's approved question snapshot.");
         session.Status = Transition(context, session, command.Action, Now);
         if (command.Action == "start")
