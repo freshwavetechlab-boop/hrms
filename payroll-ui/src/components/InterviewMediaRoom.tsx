@@ -7,6 +7,7 @@ import type { ReactNode } from 'react'
 import { Room, RoomEvent, Track, createLocalAudioTrack, type Participant } from 'livekit-client'
 import type { InterviewMediaGrant, ClassicMediaGrant } from '../types/internalInterviews'
 import FrevMeetRoom from './FrevMeetRoom'
+import { RoomSpeaker } from './InterviewControls'
 import type { MeetInterview } from './FrevMeetInterviewer'
 import { interviewerVoiceTrackName, isInterviewMicrophone, type InterviewVoicePublisher } from '../services/interviewVoicePlayback'
 import type { InterviewDevicePreferences } from '../services/interviewDeviceCheck'
@@ -25,9 +26,12 @@ export type InterviewRoomProps = {
 }
 
 export default function InterviewMediaRoom(props: InterviewRoomProps) {
-  return props.grant.transport === 'frevmeet'
+  const [muted, setMuted] = useState(false)
+  return <RoomSpeaker.Provider value={{ muted, toggle: () => setMuted(value => !value) }}>
+    {props.grant.transport === 'frevmeet'
     ? <FrevMeetRoom {...props} grant={props.grant} />
-    : <ClassicMediaRoom {...props} grant={props.grant} />
+    : <ClassicMediaRoom {...props} grant={props.grant} />}
+  </RoomSpeaker.Provider>
 }
 
 function ClassicMediaRoom({ grant, devices, onDevicesChange, onLeave, onEvent, onError, onVoicePublisher, onDisconnected, onEnd, details, tools, label, onTools, recording, questionPending }: InterviewRoomProps & { grant: ClassicMediaGrant }) {

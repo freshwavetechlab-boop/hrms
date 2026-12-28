@@ -23,6 +23,12 @@
 .fm-turn { overflow:auto; overflow-wrap:anywhere; padding:20px; scrollbar-width:thin; }
 .fm-turn h2 { font:600 clamp(17px,1.25vw,22px)/1.45 "Segoe UI Variable","Segoe UI",sans-serif; color:#112e4f; margin:12px 0 16px; white-space:pre-wrap; }
 .fm-turn p { margin:12px 0; }
+.fm-turn .fm-next-question { display:flex; align-items:center; gap:10px; padding:12px; background:#e0efff; color:#124678; border-radius:12px; }
+.fm-next-question::before { content:""; flex:none; width:12px; height:12px; border:2px solid #adcdeb; border-top-color:#076dc1; border-radius:50%; }
+@media (prefers-reduced-motion:no-preference) {
+  .fm-next-question::before { animation:fm-next-spin .85s linear infinite; }
+  @keyframes fm-next-spin { to { transform:rotate(1turn); } }
+}
 .fm-turn [role=alert] { color:#8d3915; padding:10px; border:1px solid #f1d9b9; border-radius:12px; background:#fff4e4; margin:10px 0; }
 .fm-turn [role=alert] button { margin:6px; }
 .fm-answer-box,.fm-panel-answer { background:#ffffffce; border:1px solid #d5e6f8; border-radius:16px; padding:13px; margin:14px 0; box-shadow:0 3px 10px #18466c09; }

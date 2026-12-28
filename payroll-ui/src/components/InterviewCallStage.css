@@ -178,7 +178,8 @@ button.iv-control.plain:hover { background:#80868b30; }
   .iv-device-bar .ant-btn { font-size:13px; padding:0 6px; }
   .iv-tiles:not(.focus):not(.duo) { grid-template-columns:repeat(auto-fit,minmax(min(100%,152px),1fr)); grid-template-rows:none; grid-auto-rows:minmax(0,1fr); }
 }
-@media(max-width:355px) { .iv-right { display:none; } }
+@media(max-width:400px) { .iv-right { display:none; } }
+@media(max-width:320px) { .iv-bar button.iv-control { width:36px; } }
 @media(prefers-reduced-motion:reduce) {
   .iv-call *, .iv-preview * { animation:none!important; transition:none!important; }
 }

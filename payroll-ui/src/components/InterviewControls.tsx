@@ -1,6 +1,8 @@
-import type { ReactNode } from 'react'
+import { createContext, useContext, type ReactNode } from 'react'
 
 const paths = {
+  speaker: <path d="M3 9h4l5-4v14l-5-4H3z M16 8a6 6 0 0 1 0 8 M19 5a10 10 0 0 1 0 14"/>,
+  speakerOff: <path d="M3 9h4l5-4v14l-5-4H3z M16 9l6 6m0-6-6 6"/>,
   mic: <><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3"/></>,
   micOff: <path d="M3 3l18 18M9 9v3a3 3 0 0 0 5 2M9 5a3 3 0 0 1 6 0v5M5 10v2a7 7 0 0 0 11.8 5M19 14V10M12 19v3"/>,
   camera: <><rect x="2" y="5" width="14" height="14" rx="2.5"/><path d="M16 10l6-4v12l-6-4"/></>,
@@ -20,6 +22,13 @@ const paths = {
   up: <path d="m7 14 5-5 5 5"/>,
 }
 export type CallIconName = keyof typeof paths
+// Local playback only. Each room instance owns this preference independently of mic publishing.
+export const RoomSpeaker = createContext({ muted: false, toggle: () => {} })
+export function SpeakerButton({ disabled }: { disabled: boolean }) {
+  const { muted, toggle } = useContext(RoomSpeaker)
+  return <CallButton icon={muted ? 'speakerOff' : 'speaker'} pressed={muted} tone={muted ? 'off' : ''}
+    label={muted ? 'Unmute speaker' : 'Mute speaker'} disabled={disabled} onClick={toggle}/>
+}
 export function CallIcon({ icon }: { icon: CallIconName }) {
   return <svg aria-hidden="true" width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round">{paths[icon]}</svg>
 }

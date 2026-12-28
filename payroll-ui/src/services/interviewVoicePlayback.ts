@@ -11,6 +11,7 @@ export class InterviewVoicePlayback {
   private unpublish?: () => Promise<void>
   private disposed = false
   private started = false
+  private speakerMuted = false
 
   constructor() {
     if (typeof AudioContext === 'undefined') throw new Error('Local voice playback is unavailable in this browser. Read the question on screen.')
@@ -18,6 +19,12 @@ export class InterviewVoicePlayback {
     this.output = this.context.createMediaStreamDestination()
   }
   resume() { return this.context.resume() } // call from the user gesture before awaiting synthesis
+  setSpeakerMuted(muted: boolean) {
+    if (this.disposed || muted === this.speakerMuted) return
+    this.speakerMuted = muted
+    if (muted) this.source?.disconnect(this.context.destination)
+    else this.source?.connect(this.context.destination)
+  }
   async play(blob: Blob, publish: InterviewVoicePublisher | undefined, onEnded: () => void, speakerId = ''): Promise<boolean> {
     if (this.started || this.disposed) return false
     this.started = true
@@ -37,7 +44,7 @@ export class InterviewVoicePlayback {
       }
       this.source = this.context.createBufferSource()
       this.source.buffer = buffer
-      this.source.connect(this.context.destination) // candidate speaker
+      if (!this.speakerMuted) this.source.connect(this.context.destination)
       this.source.connect(this.output) // panel + consented room recording, if joined
       this.source.onended = () => { this.stop(); onEnded() }
       this.source.start()

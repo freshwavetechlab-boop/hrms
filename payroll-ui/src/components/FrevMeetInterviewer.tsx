@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { RoomSpeaker } from './InterviewControls'
 import { WorkspaceIcon } from '../theme/WorkspaceTheme'
 import type { InternalInterviewEvent, InternalInterviewView } from '../types/internalInterviews'
 import type { InterviewSessionClient } from '../services/internalInterviewService'
@@ -55,7 +56,10 @@ export default function FrevMeetInterviewer(props: Props) {
         <small>Candidate answer</small>
         <p>{answer?.text || (timedOut ? 'Answer time expired.' : 'Waiting for a submitted answer…')}</p>
       </div>}
-      {candidate && !finished && (answer || timedOut) && <p role="status">{answer ? 'Answer saved.' : 'Answer time expired.'} Waiting for the next question…</p>}
+      {candidate && !finished && failed && <p role="status">AI paused. The panel can resume the interview.</p>}
+      {!finished && !failed && (answer || timedOut) && <p className="fm-next-question" role="status">
+        {answer ? 'Answer saved.' : 'Answer time expired.'} Preparing the next question…
+      </p>}
       {!candidate && failed && <div role="alert">AI paused. Retry or continue with the panel.
         <button className="fm-action" disabled={busy} onClick={props.retry}>Retry AI</button></div>}
       {!candidate && <button type="button" className="fm-action" disabled={busy} onClick={props.takeControl}>Resume human control</button>}
@@ -72,6 +76,7 @@ type TurnProps = Props & {
 // Mounted only for a single unanswered AI turn. Losing the socket or panel
 // control also disposes the turn, including work that completed out of order.
 function CandidateTurn(props: TurnProps) {
+  const { muted: speakerMuted, toggle: unmuteSpeaker } = useContext(RoomSpeaker)
   const { question, media, view, muted, text, client, blocked, busy, readAloud, onText } = props
   const speech = view.speechEnabled === true && view.transcriptionConsent
   const [phase, setPhase] = useState<Phase>('idle')
@@ -147,12 +152,18 @@ function CandidateTurn(props: TurnProps) {
     }
   }
   useEffect(() => {
-    if (speech && readAloud && !blocked && !tried.current && !text && question.actor === 'ai-assistant') {
+    if (speech && readAloud && !speakerMuted && !blocked && !tried.current && !text && question.actor === 'ai-assistant') {
       const timer = window.setTimeout(() => void play(), 0)
       return () => window.clearTimeout(timer)
     }
-  }, [speech, readAloud, blocked, text, question.id, media])
+  }, [speech, readAloud, speakerMuted, blocked, text, question.id, media])
   const playing = phase === 'speaking' || phase === 'loading'
+  useLayoutEffect(() => {
+    if (speakerMuted && playing) {
+      pending.current?.abort()
+      setPhase('idle')
+    }
+  }, [speakerMuted, playing])
   const listening = phase === 'listening'
   const parsing = phase === 'transcribing'
   const state = playing ? phase === 'loading' ? 'Preparing voice…' : 'Asking question'
@@ -162,7 +173,8 @@ function CandidateTurn(props: TurnProps) {
       <span role="status" className={'fm-voice-state ' + phase}>
         <span aria-hidden="true">{[1,2,3,4,5].map(i => <i key={i}/>)}</span>{state}
       </span>
-      {!listening && !parsing && <button type="button" onClick={() => {
+      {speakerMuted && !listening && !parsing && <button type="button" onClick={unmuteSpeaker}>Unmute speaker</button>}
+      {!speakerMuted && !listening && !parsing && <button type="button" onClick={() => {
         if (playing) stop()
         else { media.resume(); void play() }
       }}>{playing ? 'Stop' : 'Replay'}</button>}

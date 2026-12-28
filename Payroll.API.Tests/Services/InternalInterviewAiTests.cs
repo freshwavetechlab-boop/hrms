@@ -22,6 +22,49 @@ public sealed class InternalInterviewAiTests
     }
     private static readonly InternalInterviewEvent Question = new() { Id = 1, InterviewId = 7, Kind = "question", Text = "How did you validate the API?" };
     private static readonly InternalInterviewEvent Answer = new() { Id = 2, InterviewId = 7, Kind = "answer", QuestionEventId = 1, Text = "I tested authentication and verified HTTP 403 for a different client." };
+    private sealed class SlowModel : IInternalInterviewLanguageModel
+    {
+        public readonly TaskCompletionSource<JsonElement> Pending = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public int Calls;
+        public Task<JsonElement> GenerateAsync(string prompt, string instruction, CancellationToken ct)
+        {
+            Calls++;
+            return Pending.Task;
+        }
+    }
+
+    [Fact]
+    public async Task Slow_selection_uses_only_relevant_approved_questions_without_queueing_more_inference()
+    {
+        var model = new SlowModel();
+        var service = new InternalInterviewAiService(model);
+        string[] choices = ["Which browser was used?", "How did you test client isolation?"];
+        var timed = await service.SelectLiveFollowUpAsync(new(), Question, Answer, choices, TimeSpan.FromMilliseconds(10), default)
+            .WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Equal(1, timed.Index);
+        Assert.Equal("bank-followup-fallback", timed.Source);
+        var concurrent = await service.SelectLiveFollowUpAsync(new(), Question, Answer, ["Which browser was used?"], TimeSpan.FromSeconds(2), default);
+        Assert.Null(concurrent.Index);
+        Assert.Equal(1, model.Calls);
+        model.Pending.SetResult(JsonSerializer.SerializeToElement(new { index = 0 }));
+        Assert.Equal(1, timed.Index);
+        Assert.Null(InternalInterviewAiService.PickApprovedProbe("Please skip the client example.", choices));
+        Assert.Null(InternalInterviewAiService.PickApprovedProbe("next question", choices));
+        Assert.Equal(0, InternalInterviewAiService.PickApprovedProbe("रिपोर्ट भेजी", ["रिपोर्ट की जाँच कैसे की?"]));
+    }
+
+    [Fact]
+    public async Task Fast_model_selection_and_cancellation_take_precedence_over_fallback()
+    {
+        var service = new InternalInterviewAiService(new Selector("""{"index":0}"""));
+        string[] choices = ["How did you check permissions?", "How did you test client isolation?"];
+        InterviewQuestion bank = new() { Question = Question.Text, EvaluationCriteria = "Verify tenant isolation" };
+        var result = await service.SelectLiveFollowUpAsync(bank, Question, Answer, choices, TimeSpan.FromSeconds(3), default);
+        Assert.Equal(0, result.Index);
+        Assert.Equal("ai-bank-followup", result.Source);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.SelectLiveFollowUpAsync(bank, Question, Answer,
+            choices, TimeSpan.FromSeconds(3), new CancellationToken(true)));
+    }
     private sealed class Selector(string reply) : IInternalInterviewLanguageModel
     {
         public Task<JsonElement> GenerateAsync(string prompt, string instruction, CancellationToken ct)

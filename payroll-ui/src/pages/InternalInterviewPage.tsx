@@ -174,7 +174,7 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
           pageReloadLogged.current = true
           if ((performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined)?.type === 'reload') queue.enqueue('page-reload')
         }
-        void queue.flush(navigator.onLine)
+        void queue.flush(navigator.onLine, true)
       }, 1000)
     }).catch(() => setEvidenceWarning('Browser evidence buffering is unavailable. Inform the panel; this does not decide your application outcome.'))
     return () => { disposed = true; window.clearInterval(timer); eventBuffer.current?.dispose(); eventBuffer.current = null }
@@ -201,6 +201,7 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
     if (!candidate || !activeView.current?.consentAtUtc || ['Completed', 'Cancelled', 'No Show'].includes(activeView.current.status)) return
     const started = activeView.current.startedAtUtc
     eventBuffer.current?.enqueue(kind, started ? Math.max(0, Math.min(86400000, Date.now() - utc(started).getTime())) : undefined)
+    void eventBuffer.current?.flush(navigator.onLine, true)
   }, [candidate, client])
   useEffect(() => {
     if (!candidate) return

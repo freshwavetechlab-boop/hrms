@@ -31,14 +31,14 @@ export class InterviewSessionClient {
   private token?: string
   constructor(id: number, token?: string) { this.id = id; this.token = token }
   get root() { return this.token === undefined ? `${internalInterviewRoot}/${this.id}` : `/api/public/internal-interviews/${this.id}` }
-  private async request<T>(path: string, body?: unknown): Promise<T> {
+  private async request<T>(path: string, body?: unknown, keepalive = false): Promise<T> {
     const headers = new Headers({ 'Content-Type': 'application/json' })
     if (this.token !== undefined) headers.set('X-Interview-Token', this.token)
     const options = { method: body === undefined ? 'GET' : 'POST', headers, body: body === undefined ? undefined : JSON.stringify(body) }
     // Candidate authorization is independent of admin cookies/token; never log out a signed-in HR user.
     const response = this.token === undefined
       ? await apiRequest(this.root + path, { ...options, loader: false, timeoutMs: path === '/command' ? 45000 : 15000 })
-      : await fetch(apiUrl(this.root + path), { ...options, credentials: 'omit', signal: AbortSignal.timeout(15000) })
+      : await fetch(apiUrl(this.root + path), { ...options, keepalive, credentials: 'omit', signal: AbortSignal.timeout(15000) })
     const data = await response.json().catch(() => ({}))
     if (!response.ok) throw new InterviewSessionError(data.error || `Interview request failed (${response.status}).`, response.status)
     return data as T
@@ -76,7 +76,7 @@ export class InterviewSessionClient {
     return response.blob()
   }
   event(kind: string, text = '', questionEventId?: number, offsetMs?: number, eventKey: string = crypto.randomUUID()) {
-    return this.request<InternalInterviewEvent>('/events', { eventKey, kind, text, questionEventId, offsetMs })
+    return this.request<InternalInterviewEvent>('/events', { eventKey, kind, text, questionEventId, offsetMs }, kind === 'page-exit' || kind === 'visibility-hidden' || kind === 'blur')
   }
 }
 export type InterviewRecording = { id: string; interviewId: number; status: string; contentType: string; sizeBytes: number; startedAtUtc: string; endedAtUtc?: string }

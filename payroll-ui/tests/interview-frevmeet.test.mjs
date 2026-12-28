@@ -6,6 +6,7 @@ import ts from 'typescript'
 
 const source = readFileSync(new URL('../src/services/frevMeetMedia.ts', import.meta.url), 'utf8')
 const peer = slot => ({ slot, name: 'Guest ' + slot, muted: false, hand: false })
+const createSpeaker = () => ({ gain: { value: 1 }, connect(dest) { this.destination = dest }, disconnect() {} })
 function load(overrides = {}) {
   const audio = [], video = []
   class RelayVideo {
@@ -20,6 +21,7 @@ function load(overrides = {}) {
     reset() { this.closed = true }
   }
   class AudioContext {
+    createGain = createSpeaker
     state = 'running'
     audioWorklet = { addModule: async () => {} }
     async resume() {}
@@ -28,7 +30,7 @@ function load(overrides = {}) {
   class AudioWorkletNode {
     constructor() { this.packets = []; audio.push(this) }
     port = { postMessage: b => this.packets.push(b), close: () => { this.closed = true } }
-    connect() {}
+    connect(output) { this.output = output }
     disconnect() {}
   }
   const context = vm.createContext({ exports: {}, AudioContext, AudioWorkletNode, require: () => ({ RelayVideo }), ...overrides })
@@ -42,6 +44,8 @@ test('the AI only taps the active local mic and cancels on mute without opening 
   const track = { stop() { stopped++ } }
   const stream = { active: true, getAudioTracks: () => [track], getTracks: () => [track] }
   class AudioContext {
+    destination = {}
+    createGain = createSpeaker
     state = 'running'
     audioWorklet = { addModule: async () => {} }
     async resume() {}
@@ -50,6 +54,7 @@ test('the AI only taps the active local mic and cancels on mute without opening 
   }
   const { FrevMeetMedia, audio } = load({ AudioContext, navigator: { mediaDevices: { getUserMedia: async () => { opens++; return stream } } } })
   const media = new FrevMeetMedia(1, { send() {}, mute() {}, blocked() {}, error: assert.fail }, {})
+  media.setSpeakerMuted(true) // retained when a socket is replaced
   await media.init()
   assert.throws(() => media.answerInput(), /microphone/)
   await media.unmute()
@@ -60,6 +65,13 @@ test('the AI only taps the active local mic and cancels on mute without opening 
   const remote = new Uint8Array(641)
   remote[0] = 2
   media.receive(remote.buffer)
+  assert.equal(audio[1].output.gain.value, 0)
+  assert.equal(audio[1].output.destination, audio[0].output)
+  media.setSpeakerMuted(false)
+  assert.equal(audio[1].output.gain.value, 1)
+  media.setSpeakerMuted(true)
+  assert.equal(audio[1].output.gain.value, 0)
+  assert.equal(cancelled, 0)
   assert.equal(frames, 0)
   audio[0].port.onmessage({ data: new ArrayBuffer(640) })
   media.mute()
@@ -70,9 +82,11 @@ test('the AI only taps the active local mic and cancels on mute without opening 
 })
 
 test('AI playback uses the meeting speaker and stops immediately on panel takeover', async () => {
+  const speaker = createSpeaker()
   let started = 0, stopped = 0, released = 0, onStart
   const ready = new Promise(resolve => { onStart = resolve })
   class AudioContext {
+    createGain = () => speaker
     state = 'running'
     destination = {}
     audioWorklet = { addModule: async () => {} }
@@ -81,7 +95,7 @@ test('AI playback uses the meeting speaker and stops immediately on panel takeov
     async decodeAudioData() { return {} }
     createBufferSource() {
       return {
-        connect: dest => assert.equal(dest, this.destination),
+        connect: dest => assert.equal(dest, speaker),
         start() { started++; onStart() },
         stop() { stopped++ }, disconnect() { released++ },
       }
@@ -93,6 +107,10 @@ test('AI playback uses the meeting speaker and stops immediately on panel takeov
   const abort = new AbortController()
   const play = media.playQuestion(new Blob(['test']), abort.signal)
   await ready
+  media.setSpeakerMuted(true)
+  assert.equal(speaker.gain.value, 0)
+  media.setSpeakerMuted(false)
+  assert.equal(speaker.gain.value, 1)
   abort.abort()
   await play
   await media.playQuestion(new Blob(['late']), abort.signal)

@@ -30,6 +30,8 @@ type Callbacks = {
 export class FrevMeetMedia {
   private closed = false
   private sound?: AudioContext
+  private speaker?: GainNode
+  private speakerMuted = false
   private audioReady = false
   private mic?: MediaStream
   private answerTap?: { frame: (pcm: Int16Array) => void; cancel: () => void }
@@ -66,6 +68,9 @@ export class FrevMeetMedia {
   async init() {
     try {
       const context = this.sound = new AudioContext({ sampleRate: 16000, latencyHint: 'interactive' })
+      this.speaker = context.createGain()
+      this.speaker.gain.value = this.speakerMuted ? 0 : 1
+      this.speaker.connect(context.destination)
       await context.audioWorklet.addModule(processorUrl)
       if (this.closed) return
       this.audioReady = true
@@ -82,9 +87,14 @@ export class FrevMeetMedia {
 
   resume() { void this.sound?.resume().catch(() => this.options.error('Allow audio playback in this browser.')) }
 
-  private node() {
+  setSpeakerMuted(muted: boolean) {
+    this.speakerMuted = muted
+    if (this.speaker) this.speaker.gain.value = muted ? 0 : 1
+  }
+
+  private node(destination: AudioNode) {
     const node = new AudioWorkletNode(this.sound!, 'frevdesk-voice', { outputChannelCount: [1] })
-    node.connect(this.sound!.destination)
+    node.connect(destination)
     return node
   }
 
@@ -98,7 +108,7 @@ export class FrevMeetMedia {
     if (this.closed) { stream.getTracks().forEach(t => t.stop()); return }
     this.mic = stream
     try {
-      const node = this.input = this.node()
+      const node = this.input = this.node(this.sound.destination)
       node.port.onmessage = e => {
         if (this.closed || this.input !== node) return
         if (this.answerTap && e.data.byteLength === 640) this.answerTap.frame(new Int16Array(e.data))
@@ -146,7 +156,7 @@ export class FrevMeetMedia {
     if (context.state !== 'running') throw new Error('Enable meeting audio, then replay the question.')
     const source = context.createBufferSource()
     source.buffer = buffer
-    source.connect(context.destination)
+    source.connect(this.speaker!)
     return new Promise<void>((resolve, reject) => {
       const finish = () => {
         source.onended = null
@@ -206,7 +216,7 @@ export class FrevMeetMedia {
     if (data.byteLength !== 640) return this.decoder(slot).receive(data)
     if (!this.audioReady || this.sound?.state !== 'running') return
     let player = this.players.get(slot)
-    if (!player) { player = this.node(); this.players.set(slot, player) }
+    if (!player) { player = this.node(this.speaker!); this.players.set(slot, player) }
     player.port.postMessage(data, [data])
   }
 
@@ -217,6 +227,7 @@ export class FrevMeetMedia {
     this.roster([])
     this.tracks.forEach(video => video.reset())
     this.tracks.clear()
+    this.speaker?.disconnect()
     if (this.sound) { this.sound.onstatechange = null; void this.sound.close().catch(() => {}) }
   }
 }

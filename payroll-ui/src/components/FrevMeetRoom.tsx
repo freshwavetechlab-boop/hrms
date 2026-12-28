@@ -1,10 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { InterviewRoomProps } from './InterviewMediaRoom'
 import type { FrevMeetGrant } from '../types/internalInterviews'
 import { FrevMeetMedia, readPeers, type Peer } from '../services/frevMeetMedia'
 import { initials, reactions } from '../services/interviewCall'
 import type { CaptureState, VideoSource } from '../shared/RelayVideo'
-import { CallButton, CallIcon } from './InterviewControls'
+import { CallButton, CallIcon, RoomSpeaker, SpeakerButton } from './InterviewControls'
 import FrevMeetInterviewer from './FrevMeetInterviewer'
 import './InterviewCallStage.css'
 import './FrevMeet.css'
@@ -20,6 +20,12 @@ export default function FrevMeetRoom(props: Props) {
   const stage = useRef<HTMLElement>(null)
   const canvases = useRef(new Map<string, HTMLCanvasElement>())
   const media = useRef<FrevMeetMedia | undefined>(undefined)
+  const { muted: speakerMuted } = useContext(RoomSpeaker)
+  const speakerPreference = useRef(speakerMuted)
+  useLayoutEffect(() => {
+    speakerPreference.current = speakerMuted
+    media.current?.setSpeakerMuted(speakerMuted)
+  }, [speakerMuted])
   const [audioSession, setAudioSession] = useState<FrevMeetMedia>()
   const send = useRef<(value: object) => boolean>(() => false)
   const [peers, setPeers] = useState<Peer[]>([])
@@ -154,6 +160,7 @@ export default function FrevMeetRoom(props: Props) {
               latest.current.onEvent(muted ? 'microphone-off' : 'microphone-on')
             },
           }, devices)
+          call.setSpeakerMuted(speakerPreference.current)
           call.roster(roster)
           setBusy(true)
           void call.init().then(async () => {
@@ -223,7 +230,7 @@ export default function FrevMeetRoom(props: Props) {
       <small role="status">{status}</small><time>{time}</time>
       {document.fullscreenEnabled && <CallButton icon="full" label="Toggle fullscreen" onClick={() => void (document.fullscreenElement ? document.exitFullscreen() : stage.current?.parentElement?.requestFullscreen())} />}
     </div>
-    {blocked && <button className="fm-feedback" onClick={() => media.current?.resume()}>Enable meeting audio</button>}
+    {blocked && !speakerMuted && <button className="fm-feedback" onClick={() => media.current?.resume()}>Enable meeting audio</button>}
     {notice && <button className="fm-feedback" onClick={() => setNotice('')}>{notice} ×</button>}
     <div className="iv-call-body">
       {!connected ? <div className="fm-wait"><i/>{status}</div> : <div className={'fm-grid' + (featured ? ' focused' : '')} data-tiles={tiles.length} style={{
@@ -259,6 +266,7 @@ export default function FrevMeetRoom(props: Props) {
     </div>
     <div className="fm-controls">
       <CallButton icon={me?.muted ? 'micOff' : 'mic'} tone={me?.muted ? 'off' : ''} label={me?.muted ? 'Turn on microphone' : 'Mute microphone'} disabled={!connected || busy} onClick={() => void mic()}/>
+      <SpeakerButton disabled={!connected}/>
       <CallButton icon={capture.camera === 'off' ? 'cameraOff' : 'camera'} tone={capture.camera === 'off' ? 'off' : ''} label={capture.camera === 'off' ? 'Turn on camera' : 'Turn camera off'} disabled={!connected || busy} onClick={() => void video('camera')}/>
       <CallButton icon="present" label={capture.screen === 'off' ? 'Present now' : 'Stop presenting'} tone={capture.screen !== 'off' ? 'active' : ''} disabled={!connected || !navigator.mediaDevices?.getDisplayMedia} onClick={() => void video('screen')}/>
       <CallButton icon="hand" label={me?.hand ? 'Lower hand' : 'Raise hand'} tone={me?.hand ? 'active' : ''} disabled={!connected} onClick={() => {

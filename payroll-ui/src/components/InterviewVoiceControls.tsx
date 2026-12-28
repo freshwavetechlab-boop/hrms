@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { RoomSpeaker } from './InterviewControls'
 import { Alert, Button, Space, Switch, Tag } from 'antd'
 import type { InternalInterviewEvent } from '../types/internalInterviews'
 import type { InterviewSessionClient } from '../services/internalInterviewService'
@@ -22,6 +23,8 @@ export default function InterviewVoiceControls({ client, question, answerSeconds
   const recorder = useRef<MediaRecorder | null>(null)
   const mic = useRef<MediaStream | null>(null)
   const audio = useRef<InterviewVoicePlayback | null>(null)
+  const { muted: speakerMuted } = useContext(RoomSpeaker)
+  useLayoutEffect(() => { audio.current?.setSpeakerMuted(speakerMuted) }, [speakerMuted])
   const [voiceDelivery, setVoiceDelivery] = useState<'room' | 'local' | null>(null)
   const timer = useRef<number | undefined>(undefined)
   const mounted = useRef(true)
@@ -56,6 +59,7 @@ export default function InterviewVoiceControls({ client, question, answerSeconds
     let playback: InterviewVoicePlayback | undefined
     try {
       playback = new InterviewVoicePlayback(); audio.current = playback
+      playback.setSpeakerMuted(speakerMuted)
       await playback.resume()
       if (pending.signal.aborted || !mounted.current || latest.current !== question.id) { playback.stop(); return }
       const blob = await client.speak(question.id, pending.signal)

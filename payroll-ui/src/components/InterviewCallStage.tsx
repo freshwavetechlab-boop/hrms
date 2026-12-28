@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { Button, Input } from 'antd'
 import { SendOutlined, SettingOutlined, AppstoreOutlined } from '@ant-design/icons'
 import { WorkspaceIcon } from '../theme/WorkspaceTheme'
@@ -7,18 +7,23 @@ import { isInterviewMicrophone } from '../services/interviewVoicePlayback'
 import type { InterviewDevicePreferences } from '../services/interviewDeviceCheck'
 import { initials, packetTopic, readPacket, reactions, type RoomPacket } from '../services/interviewCall'
 import { InterviewDeviceSelectors } from './InterviewDeviceCheck'
-import { CallButton, CallIcon } from './InterviewControls'
+import { CallButton, CallIcon, RoomSpeaker, SpeakerButton } from './InterviewControls'
 import './InterviewCallStage.css'
 
 function MediaTrack({ track, local }: { track: Track; local: boolean }) {
   const target = useRef<HTMLDivElement>(null)
-  useEffect(() => {
+  const { muted } = useContext(RoomSpeaker)
+  useLayoutEffect(() => {
     const element = track.attach()
     element.autoplay = true
     if (element instanceof HTMLVideoElement) { element.playsInline = true; element.muted = local }
     target.current?.appendChild(element)
     return () => { track.detach(element); element.remove() }
   }, [track, local])
+  useLayoutEffect(() => {
+    const output = target.current?.querySelector('audio')
+    if (output) output.muted = muted
+  }, [track, muted])
   return <div ref={target} style={{ display: 'contents' }} />
 }
 
@@ -224,6 +229,7 @@ export default function InterviewCallStage({ room, connection, interactive, devi
         {emoji && reactionPicker}
         <div className="iv-pair"><CallButton icon="up" label="Audio settings" onClick={() => togglePanel('devices')} />
           <CallButton icon={micOn ? 'mic' : 'micOff'} tone={micOn ? '' : 'off'} label={micOn ? 'Mute microphone' : 'Turn on microphone'} disabled={!connected || busy} onClick={() => onToggle('microphone')} /></div>
+        <SpeakerButton disabled={!connected}/>
         <div className="iv-pair"><CallButton icon="up" label="Video settings" onClick={() => togglePanel('devices')} />
           <CallButton icon={me.isCameraEnabled ? 'camera' : 'cameraOff'} tone={me.isCameraEnabled ? '' : 'off'} label={me.isCameraEnabled ? 'Turn camera off' : 'Turn on camera'} disabled={!connected || busy} onClick={() => onToggle('camera')} /></div>
         {interactive && <>

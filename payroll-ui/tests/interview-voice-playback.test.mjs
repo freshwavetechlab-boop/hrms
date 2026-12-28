@@ -25,6 +25,17 @@ function fixture(decode, sink) {
 }
 const clip = { arrayBuffer: async () => new ArrayBuffer(16) }
 
+test('speaker mute keeps the published voice track and suppresses only local playback', async () => {
+  const f = fixture()
+  f.playback.setSpeakerMuted(true)
+  await f.playback.play(clip, async () => async () => {}, () => {})
+  assert.equal(f.audio().connections.length, 1)
+  assert.notEqual(f.audio().connections[0], f.audio().destination)
+  f.playback.setSpeakerMuted(false)
+  assert.equal(f.audio().connections.at(-1), f.audio().destination)
+  f.playback.stop()
+})
+
 test('local-only question playback is explicitly not room delivery and cleanup is idempotent', async () => {
   const f = fixture(); let ended = 0
   assert.equal(await f.playback.play(clip, undefined, () => ended++), false)

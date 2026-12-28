@@ -8,7 +8,7 @@ namespace Payroll.API.Repositories;
 
 public sealed partial class InternalInterviewRepository
 {
-    internal async Task<List<long>> PendingAiAsync()
+    internal async Task<List<long>> PendingAiAsync(bool? liveOnly = null)
     {
         await using var db = Db();
         return (await db.QueryAsync<long>("""
@@ -16,7 +16,8 @@ public sealed partial class InternalInterviewRepository
             LEFT JOIN recruitment_internal_interview_events q ON q.Id=(SELECT MAX(lq.Id) FROM recruitment_internal_interview_events lq WHERE lq.InterviewId=s.InterviewId AND lq.Kind='question')
             LEFT JOIN recruitment_internal_interview_events h ON h.Id=(SELECT MAX(lh.Id) FROM recruitment_internal_interview_events lh WHERE lh.InterviewId=s.InterviewId AND lh.Kind='session-ai')
             LEFT JOIN recruitment_internal_interview_events v ON v.InterviewId=s.InterviewId AND v.EventKey=CONCAT('voice:',q.Id)
-            WHERE s.TranscriptionConsent=1 AND s.RetainUntilUtc>@Now AND s.MediaState<>'Purged' AND
+            WHERE (@LiveOnly IS NULL OR (s.Status='Live')=@LiveOnly)
+            AND s.TranscriptionConsent=1 AND s.RetainUntilUtc>@Now AND s.MediaState<>'Purged' AND
             (s.Status='Live' AND s.Control='AI' AND s.ScheduledEndUtc>@Now
              AND (JSON_EXTRACT(s.ConfigurationJson,'$.frevMeet') IS NULL OR
                   (s.MediaState='Ready' AND EXISTS (SELECT 1 FROM recruitment_internal_interview_events c
@@ -42,7 +43,7 @@ public sealed partial class InternalInterviewRepository
                     AND NOT EXISTS(SELECT 1 FROM recruitment_internal_interview_events f WHERE f.InterviewId=s.InterviewId AND f.EventKey LIKE 'review:summary:failed:%'
                         AND f.Id>COALESCE((SELECT MAX(t.Id) FROM recruitment_internal_interview_events t WHERE t.InterviewId=s.InterviewId AND t.Kind='ai-retry'),0)))))
             ORDER BY (s.Status='Live') DESC,s.UpdatedAtUtc,s.InterviewId LIMIT 20
-            """, new { Now, Grace = AnswerGraceSeconds, VoiceGrace = VoiceReviewSeconds, Reading = ReadingAllowance })).ToList();
+            """, new { LiveOnly = liveOnly, Now, Grace = AnswerGraceSeconds, VoiceGrace = VoiceReviewSeconds, Reading = ReadingAllowance })).ToList();
     }
 
     public async Task RetryAiAsync(long id, AuthUser user)
@@ -57,7 +58,7 @@ public sealed partial class InternalInterviewRepository
         await tx.CommitAsync();
     }
 
-    internal async Task ProcessAiAsync(long id, InternalInterviewAiService ai, CancellationToken ct)
+    internal async Task ProcessAiAsync(long id, InternalInterviewAiService ai, CancellationToken ct, bool? liveOnly = null)
     {
         await using var db = Db(); await db.OpenAsync(ct);
         var lease = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes($"hrms-interview-ai:{db.Database}:{id}")));
@@ -66,6 +67,7 @@ public sealed partial class InternalInterviewRepository
         try
         {
             var session = await db.QuerySingleAsync<InternalInterviewSession>("SELECT * FROM recruitment_internal_interview_sessions WHERE InterviewId=@Id", new { Id = id });
+            if (liveOnly.HasValue && liveOnly.Value != (session.Status == "Live")) return;
             if (!session.TranscriptionConsent || session.RetainUntilUtc <= Now || session.MediaState == "Purged") return;
             // Browser/participant noise must not push review state out of the bounded worker view.
             var events = (await db.QueryAsync<InternalInterviewEvent>("""
@@ -110,8 +112,9 @@ public sealed partial class InternalInterviewRepository
                     var allowed = ApprovedFollowUps(bank).Where(q => !AlreadyAsked(events, q)).ToArray();
                     if (asked.Count < session.Configuration.FollowUpLimit && allowed.Length > 0)
                     {
-                        var selected = await ai.ChooseFollowUpAsync(bank, latest!, answer, allowed, ct);
-                        if (selected.HasValue) { await SaveAiEventAsync(db, session, workKey, "question", allowed[selected.Value], parent!.Id, ct, "ai-bank-followup"); return; }
+                        var budget = TimeSpan.FromSeconds(Math.Clamp(configuration.GetValue("InternalInterviews:FollowUpWaitSeconds", 3), 1, 10));
+                        var (selected, source) = await ai.SelectLiveFollowUpAsync(bank, latest!, answer, allowed, budget, ct);
+                        if (selected.HasValue) { await SaveAiEventAsync(db, session, workKey, "question", allowed[selected.Value], parent!.Id, ct, source); return; }
                     }
                 }
                 var next = session.Questions.FirstOrDefault(q => (section is null || q.Skill == section)

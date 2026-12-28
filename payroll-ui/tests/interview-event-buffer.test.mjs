@@ -31,6 +31,48 @@ test('normal focus and device events drain silently without a countdown', async 
   }
   assert.equal(f.values.size, 0)
 })
+test('an acknowledged in-flight event is not reported lost when the host ends the call', async () => {
+  let confirm
+  const f = fixture(() => new Promise(resolve => { confirm = resolve }))
+  f.queue.enqueue('blur')
+  const flight = f.queue.flush(true, true)
+  f.queue.close()
+  f.queue.close()
+  f.queue.enqueue('connection-lost')
+  assert.equal(f.message(), '')
+  confirm()
+  await flight
+  assert.equal(f.message(), '')
+  assert.equal(f.values.size, 0)
+})
+test('close counts only unacknowledged browser activity and never sends more events', async () => {
+  let confirm, sent = 0
+  const f = fixture(() => new Promise(resolve => { sent++; confirm = resolve }))
+  f.queue.enqueue('focus')
+  f.queue.enqueue('visibility-visible')
+  const flight = f.queue.flush(true, true)
+  f.queue.close()
+  confirm()
+  await flight
+  assert.equal(sent, 1)
+  assert.match(f.message(), /^1 browser activity event could not be confirmed/)
+  assert.match(f.message(), /answers are saved separately/)
+  assert.equal(f.values.size, 0)
+})
+test('bursts drain promptly in order, with sustained traffic capped below the API limit', async () => {
+  const sent = []
+  const f = fixture(async e => sent.push(e.kind))
+  f.advance(5000)
+  const events = ['visibility-hidden', 'blur', 'focus', 'visibility-visible', 'microphone-on']
+  events.forEach(e => f.queue.enqueue(e))
+  await f.queue.flush(true, true)
+  assert.deepEqual(sent, events.slice(0, 4))
+  f.advance(600)
+  await f.queue.flush(true, true)
+  assert.deepEqual(sent, events)
+  f.queue.close()
+  assert.equal(f.message(), '')
+})
 test('offline activity shows a stable notice and resumes delivery when online', async () => {
   let calls = 0
   const f = fixture(async () => { calls++ })
