@@ -100,7 +100,9 @@ public sealed partial class InternalInterviewRepository
             }
             if (session.MediaState == "Closing")
             {
-                await transport.CloseRoomAsync(session.RoomId, ct);
+                if (FrevMeet.Pinned(session.ConfigurationJson) is { } meet)
+                    await transport.MeetCommandAsync(meet, session.RoomId, "close", ct);
+                else await transport.CloseRoomAsync(session.RoomId, ct);
                 await db.ExecuteAsync("UPDATE recruitment_internal_interview_sessions SET MediaState='Closed',MediaError='',UpdatedAtUtc=UTC_TIMESTAMP(6) WHERE InterviewId=@Id AND MediaState='Closing'", new { Id = id });
                 session.MediaState = "Closed";
             }

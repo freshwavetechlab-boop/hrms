@@ -12,7 +12,7 @@ namespace Payroll.API.Services;
 
 internal sealed record MeetingRequest(int ClientId, string EmployeeCode, string ExpectedEmail,
     string Title, DateTimeOffset? Start, int Minutes);
-internal sealed record MeetingGuest(string Name);
+internal sealed record MeetingGuest(string Name, string? ResumeSeat = null);
 internal sealed class MeetingRecipient
 {
     public int Id { get; set; }
@@ -25,6 +25,7 @@ internal sealed record MeetingWindow(DateTime StartUtc, DateTime EndUtc);
 internal sealed record MeetingTicket(long Id, string Version, DateTime Expiry);
 internal sealed class MeetingRow
 {
+    public string ConfigurationJson { get; set; } = "{}";
     public string LinkVersion { get; set; } = "";
     public string RoomId { get; set; } = "";
     public string Delivery { get; set; } = "";
@@ -39,6 +40,28 @@ internal sealed class MeetingLinks(IDataProtectionProvider provider, InternalInt
     internal InterviewGuestLinks Guests { get; } = new(provider, links, time);
     // Deliberately separate from candidate credentials, which can access interview evidence.
     private readonly IDataProtector protector = provider.CreateProtector("HRMS.TestMeeting.Guest.v1");
+
+    // A shared invitation identifies a room, not a person. A browser can reclaim only its own
+    // random seat, and only after presenting the current invitation and passing the time checks.
+    internal (string Identity, string Receipt) Seat(MeetingRow meeting, string? receipt)
+    {
+        var seat = provider.CreateProtector("HRMS.FrevMeet.Seat.v1", meeting.RoomId, meeting.LinkVersion);
+        if (receipt is null)
+        {
+            var identity = "guest-" + Guid.NewGuid().ToString("N");
+            return (identity, seat.Protect(identity));
+        }
+        const string invalid = "This seat is no longer available. Rejoin the meeting.";
+        Require(receipt.Length is > 0 and <= 2048, invalid, 401);
+        try
+        {
+            var identity = seat.Unprotect(receipt);
+            Require(InterviewGuestLobby.IsGuest(identity), invalid, 401);
+            return (identity, receipt);
+        }
+        catch (Exception ex) when (ex is CryptographicException or FormatException)
+        { throw new InternalInterviewException(401, invalid); }
+    }
 
     internal string BaseUrl(string origin)
     {
@@ -96,7 +119,7 @@ internal static class TestMeetingEndpoints
         var end = m.EndUtc.AddMinutes(330);
         return $"""
             <h2>{WebUtility.HtmlEncode(m.Title)}</h2>
-            <p>FrevOne · Test client · LiveKit meeting</p>
+            <p>FrevMeet · Test client</p>
             <p>{start:dd MMM yyyy, hh:mm tt} to {end:dd MMM yyyy, hh:mm tt} IST</p>
             <p><a href="{WebUtility.HtmlEncode(link)}">Join meeting</a></p>
             <p>Enter a display name. Your microphone and camera start off. Anyone with this link can join during the scheduled time, so share it only with intended test guests. To reconnect, reopen this link.</p>
@@ -131,7 +154,7 @@ internal static class TestMeetingEndpoints
             var window = Schedule(request.Start, request.Minutes, time.GetUtcNow().UtcDateTime);
             var meeting = await repository.ScheduleMeetingAsync(user, request.ClientId, person, title, window, transport, ct);
             var link = links.Create(origin, meeting);
-            var (sent, error) = await notifications.SendDirectAsync(person.WorkEmail, $"FrevOne test meeting · {title}",
+            var (sent, error) = await notifications.SendDirectAsync(person.WorkEmail, $"FrevMeet · {title}",
                 EmailBody(meeting, link), new NotificationEvent
                 {
                     EventCode = "TEST_MEETING_INVITE", ResourceType = "TestMeeting", ResourceId = meeting.Id.ToString(),
@@ -148,6 +171,12 @@ internal static class TestMeetingEndpoints
             var name = Label(guest.Name, 50);
             var ticket = links.Read(id, context.Request.Headers["X-Interview-Token"]);
             var meeting = await repository.MeetingAsync(ticket, true);
+            if (FrevMeet.Pinned(meeting.ConfigurationJson) is { } meet)
+            {
+                var seat = links.Seat(meeting, guest.ResumeSeat);
+                return Results.Ok(await transport.MeetGrantAsync(meet, meeting.RoomId, meeting.EndUtc,
+                    seat.Identity, name, context.Request.Headers.Origin, ct, 12, seat.Receipt));
+            }
             var options = await transport.EnsureMeetingRoomAsync(meeting.RoomId, meeting.EndUtc, ct);
             return Results.Ok(transport.MeetingGrant(options, meeting.RoomId, meeting.EndUtc, name));
         });

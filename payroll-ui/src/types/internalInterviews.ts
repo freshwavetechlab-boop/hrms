@@ -26,4 +26,6 @@ export type InternalInterviewEvent = {
   id: number; interviewId: number; eventKey: string; kind: string; actor: string; source: string;
   text: string; questionEventId?: number | null; offsetMs?: number | null; createdAtUtc: string;
 }
-export type InterviewMediaGrant = { url: string; token: string; identity: string; expiresInSeconds: number; interviewTools?: boolean }
+export type FrevMeetGrant = { transport: 'frevmeet'; url: string; ticket: string; identity: string; expiresInSeconds: number; resumeSeat?: string | null }
+export type ClassicMediaGrant = { transport?: 'livekit'; url: string; token: string; identity: string; expiresInSeconds: number; interviewTools?: boolean }
+export type InterviewMediaGrant = ClassicMediaGrant | FrevMeetGrant

@@ -6,16 +6,17 @@ using Payroll.API.Models;
 namespace Payroll.API.Services;
 
 public sealed record LiveKitSettingsView(string WebSocketUrl, string ApiUrl, string Version,
-    bool SavedCredentials, bool CredentialsReady, string Transport, string RelayWebSocketUrl, string TicketEndpoint);
+    bool SavedCredentials, bool CredentialsReady, string Transport, string RelayWebSocketUrl, string TicketEndpoint,
+    FrevMeet? Meeting = null, bool HasConnectionOverride = false);
 public sealed record LiveKitSettingsInput(string WebSocketUrl, string? ApiUrl, string? ApiKey, string? ApiSecret,
-    string Version, string Transport = "LiveKit", string? TicketEndpoint = null);
+    string Version, string Transport = "LiveKit", string? TicketEndpoint = null, FrevMeet? Meeting = null);
 
 public sealed class LiveKitSettingsStore(IConfiguration configuration, PortableIntegrationCredentialProtector protector)
 {
     private const string Code = "livekit:0";
     private const string ReadSql = "SELECT SettingsJson FROM modulesettings WHERE client_id=0 AND ModuleCode=@Code";
     private sealed record Stored(string WebSocketUrl, string ApiUrl, string Credentials, string Version,
-        string Transport = "LiveKit", string RelayWebSocketUrl = "", string TicketEndpoint = "");
+        string Transport = "LiveKit", string RelayWebSocketUrl = "", string TicketEndpoint = "", FrevMeet? Meeting = null);
     private sealed record Credentials(string Key, string Secret);
 
     private MySqlConnection Connection() => new(configuration.GetConnectionString("Default"));
@@ -48,6 +49,7 @@ public sealed class LiveKitSettingsStore(IConfiguration configuration, PortableI
     {
         var options = configuration.GetSection("InternalInterviews").Get<InternalInterviewOptions>() ?? new();
         if (saved is null) return options;
+        options.MeetingRelay = saved.Meeting;
         if (saved.Transport is DevSetuRelay.Name or DevSetuRelay.LegacyName)
             options.SupportRelay = new(saved.RelayWebSocketUrl, saved.TicketEndpoint);
         if (saved.WebSocketUrl.Length > 0)
@@ -70,7 +72,7 @@ public sealed class LiveKitSettingsStore(IConfiguration configuration, PortableI
         try { return Resolve(await ReadAsync(ct)); }
         catch (Exception ex) when (ex is MySqlException or JsonException or InvalidOperationException)
         {
-            throw new InternalInterviewException(503, "LiveKit settings are unavailable. Check Security → Integrations → LiveKit.");
+            throw new InternalInterviewException(503, "FrevMeet settings are unavailable. Check Security → Integrations → FrevMeet.");
         }
     }
 
@@ -82,7 +84,8 @@ public sealed class LiveKitSettingsStore(IConfiguration configuration, PortableI
             ValidCredentials(options.LiveKitApiKey, options.LiveKitApiSecret),
             options.SupportRelay is null ? "LiveKit" : DevSetuRelay.Name,
             string.IsNullOrEmpty(saved?.RelayWebSocketUrl) ? DevSetuRelay.DefaultSocket : saved.RelayWebSocketUrl,
-            string.IsNullOrEmpty(saved?.TicketEndpoint) ? DevSetuRelay.DefaultTicket : saved.TicketEndpoint);
+            string.IsNullOrEmpty(saved?.TicketEndpoint) ? DevSetuRelay.DefaultTicket : saved.TicketEndpoint, saved?.Meeting ?? new(),
+            saved is { WebSocketUrl.Length: > 0 } or { RelayWebSocketUrl.Length: > 0 });
     }
 
     private static string VisibleUrl(string address) =>
@@ -104,18 +107,23 @@ public sealed class LiveKitSettingsStore(IConfiguration configuration, PortableI
         var json = await db.QuerySingleAsync<string>(new CommandDefinition(ReadSql + " FOR UPDATE", new { Code }, tx, cancellationToken: ct));
         var previous = inserted == 1 ? null : Parse(json);
         if ((previous is null) != (method == "POST") || version != (previous?.Version ?? ""))
-            throw new InternalInterviewException(409, "LiveKit settings changed. Refresh before saving again.");
+            throw new InternalInterviewException(409, "FrevMeet settings changed. Refresh before saving again.");
 
         Stored? next = null;
-        if (method == "DELETE")
+        if (method == "DELETE" && previous?.Meeting is null)
         {
             await db.ExecuteAsync(new CommandDefinition("DELETE FROM modulesettings WHERE client_id=0 AND ModuleCode=@Code",
                 new { Code }, tx, cancellationToken: ct));
         }
         else
         {
-            ArgumentNullException.ThrowIfNull(input);
-            next = BuildSettings(previous, input);
+            // Removing the calling override must not also erase meeting routing.
+            next = method == "DELETE"
+                ? new Stored("", "", "", Guid.NewGuid().ToString("N"), Meeting: previous!.Meeting)
+                : BuildSettings(previous, input ?? throw new ArgumentNullException(nameof(input)));
+            if (previous?.Meeting is { Scope: "test" or "all" } && input?.Transport != FrevMeet.Name
+                && Resolve(previous).LiveKitApiSecret != Resolve(next).LiveKitApiSecret)
+                throw new InternalInterviewException(409, "Turn off the FrevMeet relay and finish active rooms before changing the shared signing secret.");
             await db.ExecuteAsync(new CommandDefinition("""
                 UPDATE modulesettings SET SettingsJson=@Json,IsEnabled=TRUE,UpdatedAt=UTC_TIMESTAMP()
                 WHERE client_id=0 AND ModuleCode=@Code
@@ -134,6 +142,11 @@ public sealed class LiveKitSettingsStore(IConfiguration configuration, PortableI
 
     private Stored BuildSettings(Stored? previous, LiveKitSettingsInput input)
     {
+        if (input.Transport == FrevMeet.Name && input.Meeting is { } meeting)
+        {
+            meeting.Validate(configuration, Resolve(previous).LiveKitApiSecret);
+            return (previous ?? new Stored("", "", "", "")) with { Meeting = meeting, Version = Guid.NewGuid().ToString("N") };
+        }
         if (input.Transport is not ("LiveKit" or DevSetuRelay.Name or DevSetuRelay.LegacyName))
             throw new InternalInterviewException(400, "Select a supported calling transport.");
         var relay = input.Transport != "LiveKit";
@@ -147,7 +160,7 @@ public sealed class LiveKitSettingsStore(IConfiguration configuration, PortableI
         if (relay)
         {
             if (!string.IsNullOrEmpty(input.ApiKey) || !string.IsNullOrEmpty(input.ApiSecret))
-                throw new InternalInterviewException(400, "LiveKit credentials cannot be set in relay mode.");
+                throw new InternalInterviewException(400, "Media credentials cannot be set in relay mode.");
             new DevSetuRelay(socket, api).ValidateEndpoints(configuration);
             return stored with { Transport = DevSetuRelay.Name, RelayWebSocketUrl = socket, TicketEndpoint = api };
         }
@@ -161,7 +174,7 @@ public sealed class LiveKitSettingsStore(IConfiguration configuration, PortableI
         }
         stored = stored with { WebSocketUrl = socket, ApiUrl = api };
         if (!View(stored).CredentialsReady)
-            throw new InternalInterviewException(400, "Enter a valid LiveKit API key and secret to save this connection.");
+            throw new InternalInterviewException(400, "Enter a valid media API key and secret to save this connection.");
         return stored;
     }
 }

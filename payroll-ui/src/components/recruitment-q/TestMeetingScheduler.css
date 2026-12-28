@@ -1,4 +1,14 @@
 .test-meeting-form { display: grid; gap: 14px; max-height: 64dvh; overflow: auto; padding: 6px 6px 6px 2px; }
+dialog.fm-schedule[open] { width:min(590px,94vw); max-height:94dvh; box-sizing:border-box; padding:0; margin:auto; display:grid; grid-template-rows:auto minmax(0,1fr) auto; background:linear-gradient(145deg,#edf7fffa,#fffffffa 70%); color:#16375a; border:1px solid white; border-radius:24px; box-shadow:0 25px 90px #09245250; font:15px "Segoe UI",system-ui,sans-serif; }
+.fm-schedule::backdrop { background:#102f5b52; backdrop-filter:blur(10px); }
+.fm-schedule > :is(header,footer) { padding:16px 22px; display:flex; align-items:center; gap:10px; background:#ffffff8c; }
+.fm-schedule > header div { display:grid; gap:2px; margin-right:auto; }
+.fm-schedule > header strong { color:#095baf; font-size:20px; }
+.fm-schedule > footer { justify-content:flex-end; flex-wrap:wrap; border-top:1px solid #d8eaff; }
+.fm-schedule > footer small { margin-right:auto; overflow-wrap:anywhere; color:#00694d; }
+.fm-schedule .test-meeting-form { padding:18px 22px; }
+.fm-schedule .fm-search { display:flex; align-items:end; flex-wrap:wrap; gap:10px; }
+.fm-schedule .fm-search label { flex:1 1 180px; }
 .test-meeting-form label, .test-meeting-recipient { display: grid; min-width: 0; gap: 5px; font-weight: 600; }
 .test-meeting-recipient { padding: 12px; border: 1px solid #b7dbff; background: #eff8ff; border-radius: 12px; color: #125584; overflow-wrap: anywhere; }
 .test-meeting-form small { display: block; color: #526784; font-size: 13px; }

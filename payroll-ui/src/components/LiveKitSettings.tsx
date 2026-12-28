@@ -5,11 +5,15 @@ import { deleteJson, getJsonResult, postJson, putJson } from '../services/apiCli
 import { WorkspaceIcon } from '../theme/WorkspaceTheme'
 import { PageHeaderPortal } from './layout/AppPageHeader'
 import './LiveKitSettings.css'
+import './FrevMeet.css'
 
 const relayName = 'devsetu-websocket'
 const relayLabel = 'DevSetu WebSocket Relay'
 type Transport = 'LiveKit' | typeof relayName
+type Meeting = { scope: 'off' | 'test' | 'all'; webSocketUrl: string; controlUrl: string }
 type Connection = {
+  meeting?: Meeting
+  hasConnectionOverride?: boolean
   transport: Transport; webSocketUrl: string; apiUrl: string; relayWebSocketUrl: string; ticketEndpoint: string
   version: string; credentialsReady: boolean; savedCredentials: boolean
 }
@@ -26,7 +30,7 @@ export default function LiveKitSettings() {
   const [busy, setBusy] = useState(true)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
-  const saved = !!connection?.version
+  const saved = connection?.hasConnectionOverride ?? !!connection?.version
   const action = saved ? 'Edit connection' : 'Add connection'
 
   const [refreshId, setRefreshId] = useState(0)
@@ -37,7 +41,7 @@ export default function LiveKitSettings() {
     void getJsonResult<Connection | null>(path, null, { ...options, signal }).then(result => {
       if (signal.aborted) return
       setConnection(result.data)
-      setError(result.data ? '' : result.error || 'Could not load LiveKit settings.')
+      setError(result.data ? '' : result.error || 'Could not load FrevMeet settings.')
       setBusy(false)
     })
     return () => controller.abort()
@@ -48,18 +52,30 @@ export default function LiveKitSettings() {
     setBusy(true)
     setError('')
     const version = connection.version
-    const save = saved ? putJson : postJson
+    const save = version ? putJson : postJson
     const result = fields
       ? await save(path, { ...fields, version, transport }, null as Connection | null, options)
       : await deleteJson<Connection | null>(path + '?version=' + encodeURIComponent(version), null, options)
     setBusy(false)
     if (!result.ok || !result.data) {
-      setError(result.error || 'Could not update LiveKit settings. Refresh and try again.')
+      setError(result.error || 'Could not update FrevMeet settings. Refresh and try again.')
       return
     }
     setConnection(result.data)
     setDialog(null)
-    setNotice(fields ? (relay ? relayLabel : 'LiveKit') + ' connection saved.' : 'Server settings restored.')
+    setNotice(fields ? (relay ? relayLabel : 'Standard media') + ' connection saved.' : 'Server settings restored.')
+  }
+
+  async function changeMeet(meeting: Meeting) {
+    if (!connection || busy) return
+    setBusy(true); setError(''); setNotice('')
+    const save = connection.version ? putJson : postJson
+    const result = await save(path, { transport: 'frevmeet', webSocketUrl: '', version: connection.version, meeting },
+      null as Connection | null, options)
+    setBusy(false)
+    if (!result.ok || !result.data?.meeting) return setError(result.error || 'FrevMeet could not be saved. Check the API version.')
+    setConnection(result.data)
+    setNotice('FrevMeet settings saved. Active rooms keep their connection.')
   }
 
   function open(next: typeof dialog) {
@@ -82,18 +98,19 @@ export default function LiveKitSettings() {
     </PageHeaderPortal>
     {!dialog && error && <Alert type="error" showIcon message={error} />}
     {notice && <Alert type="success" showIcon message={notice} />}
+    {connection?.meeting && <MeetSettings key={connection.version} value={connection.meeting} busy={busy} save={changeMeet}/>}
     {(connection || busy) && <Card loading={!connection}>
       {connection && <>
         <div className="livekit-summary">
           <span className="livekit-symbol"><WorkspaceIcon icon="support"><VideoCameraOutlined /></WorkspaceIcon></span>
           <div>
             <h2>FrevDesk calling</h2>
-            <p>{usingRelay ? 'FrevDesk voice, camera and screen sharing use the DevSetu relay. Interviews use LiveKit.' : 'FrevDesk calls and interviews use LiveKit across all clients.'}</p>
+            <p>{usingRelay ? 'FrevDesk voice, camera and screen sharing use the DevSetu relay.' : 'FrevDesk calls use the standard media server.'}</p>
           </div>
           <Tag color={saved ? 'blue' : 'default'}>{saved ? 'Portal override' : 'Server configuration'}</Tag>
         </div>
         <dl className="livekit-details">
-          <div><dt>Transport</dt><dd>{usingRelay ? relayLabel : 'LiveKit'}</dd></div>
+          <div><dt>Transport</dt><dd>{usingRelay ? relayLabel : 'Standard media'}</dd></div>
           <div><dt>WebSocket URL</dt><dd>{(usingRelay ? connection.relayWebSocketUrl : connection.webSocketUrl) || 'Not configured'}</dd></div>
           <div><dt>{usingRelay ? 'Ticket Endpoint' : 'Room API URL'}</dt><dd>{(usingRelay ? connection.ticketEndpoint : connection.apiUrl) || 'Not configured'}</dd></div>
           {!usingRelay && <div><dt>API key and secret</dt><dd><Tag color={connection.credentialsReady ? 'green' : 'orange'}>
@@ -112,29 +129,29 @@ export default function LiveKitSettings() {
       okText={dialog === 'remove' ? 'Remove override' : 'Save connection'}
       okButtonProps={dialog === 'remove' ? { danger: true } : { htmlType: 'submit', form: 'livekit-connection' }}
       onOk={dialog === 'remove' ? () => void change() : undefined}>
-      {dialog === 'remove' ? <p>This deletes the relay URLs and any saved LiveKit settings. FrevDesk and interviews will use the server's LiveKit settings for all clients. Calls may fail if those settings are incomplete.</p>
+      {dialog === 'remove' ? <p>This removes all saved FrevDesk and FrevMeet overrides, including saved signing credentials. Calls may fail if server settings are incomplete. Only proceed between meetings.</p>
         : <>
           <Space direction="vertical" size={6}>
             <strong>Transport</strong>
             <Radio.Group aria-label="Transport" disabled={busy} value={transport} onChange={event => { setError(''); setTransport(event.target.value) }}>
-              <Radio value="LiveKit">LiveKit</Radio>
+              <Radio value="LiveKit">Standard media</Radio>
               <Radio value={relayName}>{relayLabel}</Radio>
             </Radio.Group>
           </Space>
           <Form<Fields> key={transport} id="livekit-connection" layout="vertical" autoComplete="off"
           initialValues={relay ? { webSocketUrl: connection.relayWebSocketUrl, ticketEndpoint: connection.ticketEndpoint }
             : { webSocketUrl: connection.webSocketUrl, apiUrl: connection.apiUrl }} onFinish={change}>
-          <p>{relay ? 'Both FrevDesk portals require HTTPS. The server uses your existing LiveKit secret to request room tickets.' : 'Applies to all clients. Change servers between calls and interviews.'}</p>
+          <p>{relay ? 'Both FrevDesk portals require HTTPS. The server uses your existing signing secret to request room tickets.' : 'Applies to all clients. Change servers between calls and interviews.'}</p>
           <Form.Item name="webSocketUrl" label="WebSocket URL" rules={[{ required: true, whitespace: true, message: 'Enter the WebSocket URL.' }]}>
-            <Input placeholder={relay ? 'wss://…' : 'wss://tserver2.eeslindia.org/LiveKit'} maxLength={2048} />
+            <Input placeholder="wss://…" maxLength={2048} />
           </Form.Item>
           {relay ? <Form.Item name="ticketEndpoint" label="Ticket Endpoint" extra="Each participant gets a new single-use ticket when connecting."
             rules={[{ required: true, whitespace: true, message: 'Enter the ticket endpoint.' }]}>
             <Input placeholder="https://…" maxLength={2048} />
           </Form.Item> : <>
-          <Form.Item name="apiUrl" label="Room API URL" extra="Include the deployment path, such as /LiveKit. The app adds /twirp automatically."
+          <Form.Item name="apiUrl" label="Room API URL" extra="Include the deployment path. The app adds /twirp automatically."
             rules={[{ required: true, whitespace: true, message: 'Enter the Room API URL.' }]}>
-            <Input placeholder="https://tserver2.eeslindia.org/LiveKit" maxLength={2048} />
+            <Input placeholder="https://…" maxLength={2048} />
           </Form.Item>
           <p>{connection.credentialsReady ? 'Leave both fields blank to keep the current key and secret.' : 'Enter the API key and secret for this server.'}</p>
           <Form.Item name="apiKey" label="API key" rules={[{ required: !connection.credentialsReady, message: 'Enter the API key.' }]}>
@@ -148,4 +165,22 @@ export default function LiveKitSettings() {
       {error && <Alert type="error" showIcon message={error} />}
     </Modal>}
   </section>
+}
+
+function MeetSettings({ value, busy, save }: { value: Meeting; busy: boolean; save: (next: Meeting) => Promise<void> }) {
+  const [next, setNext] = useState(value)
+  return <form className="fm-settings" onSubmit={e => { e.preventDefault(); void save(next) }}>
+    <div className="fm-setting-head"><div><h2><WorkspaceIcon icon="calendar"/> FrevMeet</h2>
+      <p>Choose which new rooms use the Server20 relay. FrevDesk calls keep their own connection.</p></div>
+      <button className="fm-primary" disabled={busy || JSON.stringify(next) === JSON.stringify(value)}>Save FrevMeet</button></div>
+    <div className="fm-fields">
+      <label>Use FrevMeet relay for<select value={next.scope} disabled={busy} onChange={e => setNext({ ...next, scope: e.target.value as Meeting['scope'] })}>
+        <option value="off">Off · standard media</option><option value="test">Test meetings only</option>
+        <option value="all">Test meetings and human interviews</option>
+      </select></label>
+      <label>WebSocket URL<input type="url" required maxLength={2048} value={next.webSocketUrl} disabled={busy} onChange={e => setNext({ ...next, webSocketUrl: e.target.value })}/></label>
+      <label>Control API URL<input type="url" required maxLength={2048} value={next.controlUrl} disabled={busy} onChange={e => setNext({ ...next, controlUrl: e.target.value })}/></label>
+    </div>
+    <small>Verify the relay with a test meeting first. AI, recording and transcription sessions stay on standard media.</small>
+  </form>
 }

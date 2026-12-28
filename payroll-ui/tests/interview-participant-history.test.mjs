@@ -36,6 +36,11 @@ test('a signed join replaces only the matching roster observation and retains a 
   assert.equal(interviewParticipantHistory([{ ...roster, actor: 'candidate' }, { ...roster, source: 'panel' },
     { ...roster, source: 'livekit-webhook' }, { ...event(2, when), source: 'livekit-roster', actor: 'panel:4' }]).length, 0)
 })
+test('FrevMeet roster records require a matching server-side actor', () => {
+  const row = { ...event(1, when, 'participant_observed'), actor: 'panel:4', source: 'frevmeet-roster' }
+  assert.equal(interviewParticipantHistory([row, { ...row, actor: 'panel:5' }]).length, 1)
+  assert.equal(interviewParticipantHistory([{ ...row, actor: 'candidate' }]).length, 0)
+})
 test('guest attendance uses the verified seat identity and ignores requests in the lobby', () => {
   const identity = 'guest-' + 'a'.repeat(32)
   const observed = event(1, when, 'participant_observed')

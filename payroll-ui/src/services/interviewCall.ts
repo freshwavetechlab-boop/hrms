@@ -35,10 +35,10 @@ export function interviewRoomOptions(serverUrl: string) {
 export function connectionIssue(error: unknown) {
   const { reasonName, status } = (error ?? {}) as { reasonName?: string; status?: number }
   if (status === 401 || status === 403 || reasonName === 'NotAllowed') return 'The video server rejected this join. Rejoin for a fresh room pass. If it repeats, contact the organizer.'
-  if (status === 404 || reasonName === 'ServiceNotFound') return 'Video endpoint not found. Ask your organizer to check the LiveKit WebSocket route.'
+  if (status === 404 || reasonName === 'ServiceNotFound') return 'Video endpoint not found. Ask your organizer to check the FrevMeet WebSocket route.'
   if (reasonName === 'Timeout') return 'The media connection timed out. Try another network or ask your organizer to check WebRTC connectivity.'
-  if (reasonName === 'WebSocket' || reasonName === 'ServerUnreachable') return 'Could not reach the LiveKit server. Check your network and the WebSocket connection, then rejoin.'
-  return 'Could not connect to the video room. Check your network and rejoin. If this continues, ask the organizer to check LiveKit connectivity.'
+  if (reasonName === 'WebSocket' || reasonName === 'ServerUnreachable') return 'Could not reach FrevMeet. Check your network and the WebSocket connection, then rejoin.'
+  return 'Could not connect to the video room. Check your network and rejoin. If this continues, ask the organizer to check FrevMeet connectivity.'
 }
 
 export function initials(name: string) {

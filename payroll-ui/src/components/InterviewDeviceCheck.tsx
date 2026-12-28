@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react'
-import { Alert, Button, Select, Space } from 'antd'
 import { SettingOutlined } from '@ant-design/icons'
 import { CallButton } from './InterviewControls'
 import { initials } from '../services/interviewCall'
@@ -17,9 +16,12 @@ export function InterviewDeviceSelectors({ preferences, devices, disabled, onSel
     const options = devices.filter(device => device.kind === kind && device.deviceId && device.deviceId !== 'default')
       .map((device, index) => ({ value: device.deviceId, label: device.label || `${label} ${index + 1}` }))
     if (selected && !options.some(option => option.value === selected)) options.push({ value: selected, label: 'Selected device unavailable — choose another' })
-    return <label key={kind}><span>{label}</span><Select aria-label={`Interview ${label.toLowerCase()} device`} value={selected}
+    return <label key={kind}><span>{label}</span><select aria-label={`Interview ${label.toLowerCase()} device`} value={selected}
       disabled={disabled || (kind === 'audiooutput' && !supportsInterviewSpeakerSelection())}
-      options={[{ value: '', label: 'System default' }, ...options]} onChange={id => onSelect(kind, id)} /></label>
+      onChange={e => onSelect(kind, e.target.value)}>
+      <option value="">System default</option>
+      {options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+    </select></label>
   })}</div>
 }
 
@@ -126,16 +128,16 @@ export default function InterviewDevicePreflight({ preferences, onChange, name, 
     </div>
     <div className="iv-device-bar">
       {!locked && !streams.camera && !streams.microphone && !pending.camera && !pending.microphone
-        ? <Button type="text" onClick={() => { start('camera'); start('microphone') }}>Preview camera & mic</Button>
+        ? <button className="fm-action" type="button" onClick={() => { start('camera'); start('microphone') }}>Preview camera & mic</button>
         : <span role="status">{pending.microphone ? 'Allow microphone access in your browser' : meterError ? 'Mic level unavailable' : streams.microphone ? heardInput ? 'Microphone working' : 'Speak to test your mic' : 'Microphone off'}</span>}
-      <Button type="text" disabled={locked} icon={<SettingOutlined />} aria-expanded={settings} onClick={() => setSettings(!settings)}>Audio & video</Button>
+      <button className="fm-action" type="button" disabled={locked} aria-expanded={settings} onClick={() => setSettings(!settings)}><SettingOutlined aria-hidden /> Audio & video</button>
     </div>
-    {Object.entries(errors).map(([key, message]) => message && <Alert key={key} type="warning" showIcon message={(key === 'camera' ? 'Camera' : 'Microphone') + ' · ' + message} />)}
+    {Object.entries(errors).map(([key, message]) => message && <div className="fm-alert" key={key} role="alert">{(key === 'camera' ? 'Camera' : 'Microphone') + ' · ' + message}</div>)}
     {settings && <div className="iv-device-panel">
       <InterviewDeviceSelectors preferences={preferences} devices={devices} onSelect={select} />
       {!supportsInterviewSpeakerSelection() && <small>Use system settings to change your speaker.</small>}
-      {listError && <Alert type="warning" message="Device list unavailable. Check your browser permissions." />}
-      <Space wrap><Button onClick={() => void testSpeaker()} disabled={speakerState === 'playing'}>Test speaker</Button>{speakerState === 'confirm' && <Button onClick={() => setSpeakerState('heard')}>I heard the test sound</Button>}</Space>
+      {listError && <div className="fm-alert" role="alert">Device list unavailable. Check your browser permissions.</div>}
+      <div className="iv-device-bar"><button className="fm-action" type="button" onClick={() => void testSpeaker()} disabled={speakerState === 'playing'}>Test speaker</button>{speakerState === 'confirm' && <button className="fm-action" type="button" onClick={() => setSpeakerState('heard')}>I heard the test sound</button>}</div>
       <p role="status">{speakerState === 'playing' ? 'Playing a short test tone…' : speakerState === 'heard' ? 'Speaker confirmed' : speakerState === 'error' ? 'Test audio could not play. Check your system output.' : ''}</p>
     </div>}
   </section>

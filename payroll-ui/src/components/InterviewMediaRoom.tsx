@@ -5,20 +5,30 @@ import { interviewDeviceError } from '../services/interviewDeviceCheck'
 import InterviewCallStage from './InterviewCallStage'
 import type { ReactNode } from 'react'
 import { Room, RoomEvent, Track, createLocalAudioTrack, type Participant } from 'livekit-client'
-import type { InterviewMediaGrant } from '../types/internalInterviews'
+import type { InterviewMediaGrant, ClassicMediaGrant } from '../types/internalInterviews'
+import FrevMeetRoom from './FrevMeetRoom'
 import { interviewerVoiceTrackName, isInterviewMicrophone, type InterviewVoicePublisher } from '../services/interviewVoicePlayback'
 import type { InterviewDevicePreferences } from '../services/interviewDeviceCheck'
 import { startInterviewRoomDevices, switchInterviewRoomDevice } from '../services/interviewRoomDevices'
 
 const microphoneEnabled = (participant: Participant) => [...participant.trackPublications.values()].some(publication => isInterviewMicrophone(publication) && !publication.isMuted)
 
-export default function InterviewMediaRoom({ grant, devices, onDevicesChange, onLeave, onEvent, onError, onVoicePublisher, onDisconnected, onEnd, details, tools, label, onTools, recording, questionPending }: {
+export type InterviewRoomProps = {
+  renew?: () => Promise<InterviewMediaGrant | undefined>
   onEnd?: () => void; details?: ReactNode; tools?: ReactNode; label?: string; onTools?: () => void; recording?: boolean; questionPending?: boolean
   onDisconnected?: () => void
   grant: InterviewMediaGrant; onLeave: () => void; onEvent: (kind: string) => void; onError: (error: string) => void;
   devices: InterviewDevicePreferences; onDevicesChange: (devices: InterviewDevicePreferences) => void;
   onVoicePublisher: (publisher: InterviewVoicePublisher | undefined) => void;
-}) {
+}
+
+export default function InterviewMediaRoom(props: InterviewRoomProps) {
+  return props.grant.transport === 'frevmeet'
+    ? <FrevMeetRoom {...props} grant={props.grant} />
+    : <ClassicMediaRoom {...props} grant={props.grant} />
+}
+
+function ClassicMediaRoom({ grant, devices, onDevicesChange, onLeave, onEvent, onError, onVoicePublisher, onDisconnected, onEnd, details, tools, label, onTools, recording, questionPending }: InterviewRoomProps & { grant: ClassicMediaGrant }) {
   const [room] = useState(() => new Room({ ...interviewRoomOptions(grant.url),
     videoCaptureDefaults: devices.cameraId ? { deviceId: { exact: devices.cameraId } } : undefined,
     audioCaptureDefaults: { echoCancellation: true, noiseSuppression: true, ...(devices.microphoneId ? { deviceId: { exact: devices.microphoneId } } : {}) },

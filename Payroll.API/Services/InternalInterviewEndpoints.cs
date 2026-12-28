@@ -124,7 +124,7 @@ public static class InternalInterviewEndpoints
         admin.MapPost("/{id:long}/events", async (long id, InterviewEventInput request, InternalInterviewRepository repository, HttpContext context) =>
             Results.Ok(await repository.AddEventAsync(await repository.AccessAsync(id, User(context)), request)));
         admin.MapPost("/{id:long}/join", async (long id, InternalInterviewRepository repository, InternalInterviewTransport transport, HttpContext context) =>
-            Results.Ok(await transport.JoinAsync(await repository.AccessAsync(id, User(context)), context.RequestAborted)));
+            Results.Ok(await transport.JoinAsync(await repository.AccessAsync(id, User(context)), context.RequestAborted, context.Request.Headers.Origin)));
         admin.MapPost("/{id:long}/ai-retry", async (long id, InternalInterviewRepository repository, HttpContext context) =>
         { await repository.RetryAiAsync(id, User(context)); return Results.Ok(new { message = "AI retry requested. Saved evidence and hiring result are unchanged." }); });
         admin.MapGet("/{id:long}/recordings", async (long id, InternalInterviewRepository repository, HttpContext context) =>
@@ -186,7 +186,7 @@ public static class InternalInterviewEndpoints
         candidate.MapPost("/{id:long}/events", async (long id, InterviewEventInput request, InternalInterviewRepository repository, InternalInterviewLinks links, HttpContext context) =>
             Results.Ok(await repository.AddEventAsync(await CandidateAccess(id, repository, links, context), request)));
         candidate.MapPost("/{id:long}/join", async (long id, InternalInterviewRepository repository, InternalInterviewLinks links, InternalInterviewTransport transport, HttpContext context) =>
-            Results.Ok(await transport.JoinAsync(await CandidateAccess(id, repository, links, context), context.RequestAborted)));
+            Results.Ok(await transport.JoinAsync(await CandidateAccess(id, repository, links, context), context.RequestAborted, context.Request.Headers.Origin)));
     }
 
     internal static AuthUser User(HttpContext context) => context.Items["User"] as AuthUser ?? throw new InternalInterviewException(401, "Sign in to access the interview.");

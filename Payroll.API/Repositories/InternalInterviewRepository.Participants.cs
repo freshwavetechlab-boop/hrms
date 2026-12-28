@@ -20,7 +20,9 @@ public sealed partial class InternalInterviewRepository
         try
         {
             var context = await ContextAsync(db, id); RequireOpen(context, session, Now);
-            var response = await transport.ParticipantsAsync(session.RoomId, ct);
+            var meet = FrevMeet.Pinned(session.ConfigurationJson);
+            var response = meet is null ? await transport.ParticipantsAsync(session.RoomId, ct)
+                : await transport.MeetCommandAsync(meet, session.RoomId, "list", ct);
             Require(response.ValueKind == JsonValueKind.Object && response.TryGetProperty("participants", out var rows)
                 && rows.ValueKind == JsonValueKind.Array && rows.GetArrayLength() <= 30, "Participant access verification returned an invalid room response.", 502);
             var observations = new List<(string Key, string Actor, string Text)>();
@@ -52,7 +54,8 @@ public sealed partial class InternalInterviewRepository
                     if (seen.HasValue) observations.Add(seen.Value);
                     continue;
                 }
-                await transport.RemoveParticipantAsync(session.RoomId, identity, ct);
+                if (meet != null) await transport.MeetCommandAsync(meet, session.RoomId, "remove", ct, participantId: identity);
+                else await transport.RemoveParticipantAsync(session.RoomId, identity, ct);
                 await using var tx = await db.BeginTransactionAsync(ct);
                 var fresh = await LockedAsync(db, tx, id);
                 if (fresh.MediaState != "Purged")
@@ -74,7 +77,7 @@ public sealed partial class InternalInterviewRepository
                 || !current.ConsentAtUtc.HasValue || !current.StartedAtUtc.HasValue || !(current.RetainUntilUtc > Now)
                 || current.ScheduledEndUtc <= Now) return;
             foreach (var row in missing)
-                await AppendAsync(db, write, id, row.Key, "media-presence", row.Actor, "livekit-roster", row.Text);
+                await AppendAsync(db, write, id, row.Key, "media-presence", row.Actor, meet is null ? "livekit-roster" : "frevmeet-roster", row.Text);
             await write.CommitAsync(ct);
         }
         catch (Exception error) when (error is InternalInterviewException or JsonException or KeyNotFoundException or InvalidOperationException)

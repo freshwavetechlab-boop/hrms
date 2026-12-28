@@ -9,7 +9,7 @@ namespace Payroll.API.Repositories;
 public sealed partial class InternalInterviewRepository
 {
     // A standalone schedule owns its own room. Never attach a candidate, hiring decision or interviewer calendar.
-    private const string MeetingFields = "SELECT i.Id,i.RoundCode Title,s.RoomId,s.LinkVersion,s.ScheduledStartUtc StartUtc,s.ScheduledEndUtc EndUtc ";
+    private const string MeetingFields = "SELECT i.Id,i.RoundCode Title,s.RoomId,s.LinkVersion,s.ConfigurationJson,s.ScheduledStartUtc StartUtc,s.ScheduledEndUtc EndUtc ";
     private const string MeetingScope = """
         FROM recruitment_interviews i JOIN recruitment_internal_interview_sessions s ON s.InterviewId=i.Id
         JOIN clients c ON c.Id=i.DirectClientId AND c.IsActive=1 AND LOWER(TRIM(c.Code))='test'
@@ -72,7 +72,8 @@ public sealed partial class InternalInterviewRepository
                     AND i.RoundCode=@title AND s.Status IN ('Scheduled','Live') AND s.ScheduledEndUtc>@Now)
                 """, new { user.Id, clientId, person.WorkEmail, title, Now });
             Require(!exists, "A room with that title is already open. Choose another title or reopen the existing room.", 409);
-            await transport.EnsureMeetingRoomAsync(room, window.EndUtc, ct);
+            var meet = await transport.OpenTestMeetingAsync(room, window.EndUtc, ct);
+            var mediaConfig = meet is null ? "{}" : FrevMeet.Pin("{}", meet);
             await using var tx = await db.BeginTransactionAsync(ct);
             var id = await db.ExecuteScalarAsync<long>("""
                 INSERT INTO recruitment_interviews (ApplicationId,IsStandalone,DirectClientId,DirectEmail,DirectName,RoundCode,
@@ -90,8 +91,8 @@ public sealed partial class InternalInterviewRepository
                 INSERT INTO recruitment_internal_interview_sessions
                 (InterviewId,RoomId,LinkVersion,LinkExpiresAtUtc,ConfigurationJson,QuestionsJson,CreatedByUserId,
                  RetainUntilUtc,Control,ScheduledStartUtc,ScheduledEndUtc,MediaState,CreatedAtUtc,UpdatedAtUtc)
-                VALUES (@id,@room,@version,@EndUtc,'{}','[]',@owner,@retain,'Meeting',@StartUtc,@EndUtc,'Ready',@Now,@Now)
-                """, new { id, room, version, window.EndUtc, window.StartUtc, owner = user.Id, retain = window.EndUtc.AddDays(RetentionDays), Now }, tx);
+                VALUES (@id,@room,@version,@EndUtc,@mediaConfig,'[]',@owner,@retain,'Meeting',@StartUtc,@EndUtc,'Ready',@Now,@Now)
+                """, new { id, room, version, mediaConfig, window.EndUtc, window.StartUtc, owner = user.Id, retain = window.EndUtc.AddDays(RetentionDays), Now }, tx);
             await tx.CommitAsync(ct);
             return new() { Id = id, Title = title, LinkVersion = version, RoomId = room, StartUtc = window.StartUtc, EndUtc = window.EndUtc };
         }

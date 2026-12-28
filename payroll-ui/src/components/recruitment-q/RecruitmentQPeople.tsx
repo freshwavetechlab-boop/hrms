@@ -1053,7 +1053,7 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
         onClick={() => setInterviewDetails(row)}><strong>{row.candidateName}</strong><span>{[row.positionTitle, row.roundCode].filter(Boolean).join(' · ')}</span></button>
       <dl className="recruitment-q-interview-facts"><div><dt><CalendarOutlined /> Schedule</dt><dd>{interviewSchedule(row)}</dd></div>
         <div><dt><TeamOutlined /> Panel</dt><dd>{interviewPanel(row)}</dd></div>
-        {row.mode && <div><dt><VideoCameraOutlined /> Mode</dt><dd>{internalRoom ? 'Frevo One · LiveKit' : interviewModeLabels[row.mode] || row.mode}</dd></div>}</dl>
+        {row.mode && <div><dt><VideoCameraOutlined /> Mode</dt><dd>{internalRoom ? 'FrevMeet' : interviewModeLabels[row.mode] || row.mode}</dd></div>}</dl>
       <div className="recruitment-q-interview-status">
         <button type="button" className={`recruitment-q-lane-chip recruitment-q-action-badge recruitment-q-interview-badge ${badge.tone}`} disabled={busy}
           aria-label={`${canEdit ? 'Change' : 'View'} interview status for ${row.candidateName}`}
@@ -1269,7 +1269,7 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
         <div><dt>Panel</dt><dd>{interviewPanel(interviewDetails)}</dd></div>
         {interviewDetails.mode && <div><dt>Mode</dt><dd>{interviewModeLabels[interviewDetails.mode] || interviewDetails.mode}</dd></div>}
         {interviewDetails.locationOrLink && <div><dt>Venue or meeting link</dt><dd>{isFrevoInterview(interviewDetails.mode, interviewDetails.locationOrLink)
-          ? 'Frevo One · LiveKit room' : interviewDetails.locationOrLink}</dd></div>}
+          ? 'FrevMeet room' : interviewDetails.locationOrLink}</dd></div>}
         {interviewDetails.decisionApproverName && <div><dt>Decision approver</dt><dd>{interviewDetails.decisionApproverName}</dd></div>}
         {interviewDetails.panelFeedbackStatus?.length ? <div><dt>Feedback</dt><dd>
           {interviewDetails.panelFeedbackStatus.filter(person => person.submitted).length} of {interviewDetails.panelFeedbackStatus.length} submitted</dd></div> : null}

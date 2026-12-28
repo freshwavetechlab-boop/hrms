@@ -186,9 +186,9 @@ export default function RecruitmentQInterview({ row, interview, initialMode, can
             onChange={value => { setEnd(value); setDirty(true) }} />, dateLocked, dirty ? timeIssue : undefined)}
       </div></section>
       <section className="recruitment-q-editor-section"><h3>Meeting and panel</h3><div className="recruitment-q-editor-grid">
-        {editField('mode', 'Meeting format', roomSelected ? 'Frevo One · LiveKit room' : modes.find(item => item.value === mode)?.label || mode,
+        {editField('mode', 'Meeting format', roomSelected ? 'FrevMeet room' : modes.find(item => item.value === mode)?.label || mode,
           <Select aria-label="Meeting format" value={roomSelected ? 'room' : mode}
-            options={[{ value: 'room', label: 'Frevo One · LiveKit room', disabled: !roomAvailable }, ...modes]}
+            options={[{ value: 'room', label: 'FrevMeet room', disabled: !roomAvailable }, ...modes]}
             disabled={schedulingLocked || busy || loading} onChange={value => {
               const nextMode = value === 'room' ? 'Virtual' : value
               if (nextMode !== mode) setLocation('')
@@ -203,7 +203,7 @@ export default function RecruitmentQInterview({ row, interview, initialMode, can
             onChange={event => { setLocation(event.target.value); setDirty(true) }} />, schedulingLocked, undefined, true)}
       </div></section>
       {mode === 'Virtual' && canSchedule && !roomAvailable && !roomSelected && !loading &&
-        <small>LiveKit rooms are unavailable. You can still use an external meeting link.</small>}
+        <small>FrevMeet rooms are unavailable. You can still use an external meeting link.</small>}
       {interview?.canRecordDecision && !locked && <section className="recruitment-q-editor-section"><h3>Interview outcome</h3><div className="recruitment-q-editor-grid">
         {editField('result', 'Result', outcomes.find(item => item.value === (result || interview.result))?.label || interview.result,
           <Select aria-label="Result" value={result || undefined} allowClear disabled={busy || loading}

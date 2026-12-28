@@ -8,7 +8,7 @@ using static Payroll.API.Services.InternalInterviewPolicy;
 namespace Payroll.API.Services;
 
 // Interviews use LiveKit. Support can instead request per-call voice tickets.
-public sealed class InternalInterviewTransport(IConfiguration configuration, IHttpClientFactory clients, TimeProvider time,
+public sealed partial class InternalInterviewTransport(IConfiguration configuration, IHttpClientFactory clients, TimeProvider time,
     LiveKitSettingsStore? settings = null)
 {
     private InternalInterviewOptions Options => configuration.GetSection("InternalInterviews").Get<InternalInterviewOptions>() ?? new();
@@ -44,16 +44,18 @@ public sealed class InternalInterviewTransport(IConfiguration configuration, IHt
             time.GetUtcNow(), TimeSpan.FromMinutes(1), false, supportCall: true, direct: direct);
         return new { url = options.LiveKitUrl, token };
     }
-    public async Task<object> JoinAsync(InterviewAccess access, CancellationToken ct)
+    public async Task<object> JoinAsync(InterviewAccess access, CancellationToken ct, string? origin = null)
     {
         RequireOpen(access.Context, access.Session, time.GetUtcNow().UtcDateTime);
         Require(access.Session.Status == "Live" && access.Session.ConsentAtUtc.HasValue, "Wait for the panel to start the consented session.", 409);
         Require(access.Session.MediaState == "Ready", "The media room is not ready. Check the visible media status and retry.", 409);
         Require(time.GetUtcNow().UtcDateTime < ScheduleUtc(access.Context.ScheduledEnd, access.Context.TimeZoneId), "The scheduled interview duration has ended.", 409);
-        var options = await OptionsAsync(ct);
-        ValidateConfiguration(options);
         var identity = access.IsCandidate ? "candidate" : $"panel-{access.User!.Id}";
         var name = access.IsCandidate ? access.Context.CandidateName : access.User!.DisplayName;
+        if (FrevMeet.Pinned(access.Session.ConfigurationJson) is { } meet)
+            return await MeetGrantAsync(meet, access.Session.RoomId, access.Session.ScheduledEndUtc, identity, name, origin, ct);
+        var options = await OptionsAsync(ct);
+        ValidateConfiguration(options);
         var token = CreateToken(options.LiveKitApiKey, options.LiveKitApiSecret, access.Session.RoomId, identity,
             time.GetUtcNow(), TimeSpan.FromMinutes(2), false, participantName: name, interviewTools: true);
         return new { url = options.LiveKitUrl, token, identity, expiresInSeconds = 120, interviewTools = true };
@@ -63,6 +65,11 @@ public sealed class InternalInterviewTransport(IConfiguration configuration, IHt
     {
         Require(session.Status == "Live" && session.ConsentAtUtc.HasValue, "Only a consented live interview may open a room.", 409);
         Require(session.ScheduledEndUtc > time.GetUtcNow().UtcDateTime, "The media room cannot start after its scheduled end.", 409);
+        if (FrevMeet.Pinned(session.ConfigurationJson) is { } meet)
+        {
+            Require(!session.Configuration.RecordingEnabled, "FrevMeet relay recording is unavailable.", 409);
+            return MeetCommandAsync(meet, session.RoomId, "open", ct, session.ScheduledEndUtc, 15);
+        }
         // Keep the room through its permitted schedule so a five-minute network outage does not
         // expire it and tempt a second recording overwrite. The lifecycle worker closes it at end.
         var roomLifetime = Math.Clamp((int)Math.Ceiling((session.ScheduledEndUtc - time.GetUtcNow().UtcDateTime).TotalSeconds) + 120, 120, 16_320);
@@ -98,7 +105,7 @@ public sealed class InternalInterviewTransport(IConfiguration configuration, IHt
         var options = connection ?? await OptionsAsync(ct);
         ValidateConfiguration(options);
         Require(Uri.TryCreate(options.LiveKitApiUrl, UriKind.Absolute, out var endpoint) && endpoint.UserInfo == ""
-            && endpoint.Scheme is "https" or "http", "Configure the self-hosted LiveKit API endpoint.", 503);
+            && endpoint.Scheme is "https" or "http", "Configure the standard media API endpoint in FrevMeet.", 503);
         // A leading slash in a relative URI would discard the reverse proxy's path prefix.
         var apiBase = endpoint!.GetLeftPart(UriPartial.Path).TrimEnd('/');
         using var request = new HttpRequestMessage(HttpMethod.Post, $"{apiBase}/twirp/livekit.{method}");
@@ -130,8 +137,8 @@ public sealed class InternalInterviewTransport(IConfiguration configuration, IHt
     private static void ValidateConfiguration(InternalInterviewOptions options)
     {
         Require(Uri.TryCreate(options.LiveKitUrl, UriKind.Absolute, out var url) && url.UserInfo == ""
-            && (url.Scheme == "wss" || (url.Scheme == "ws" && url.IsLoopback)), "Configure a self-hosted LiveKit secure WebSocket URL.", 503);
-        Require(!string.IsNullOrWhiteSpace(options.LiveKitApiKey) && options.LiveKitApiSecret.Length >= 32, "LiveKit signing credentials are not configured.", 503);
+            && (url.Scheme == "wss" || (url.Scheme == "ws" && url.IsLoopback)), "Configure a secure WebSocket URL for standard media in FrevMeet.", 503);
+        Require(!string.IsNullOrWhiteSpace(options.LiveKitApiKey) && options.LiveKitApiSecret.Length >= 32, "Media signing credentials are not configured.", 503);
     }
 
     internal async Task<InternalInterviewOptions> EnsureMeetingRoomAsync(string room, DateTime end, CancellationToken ct)
@@ -143,7 +150,7 @@ public sealed class InternalInterviewTransport(IConfiguration configuration, IHt
         var response = await RpcAsync("RoomService/CreateRoom", room, new { name = room, max_participants = 12,
             empty_timeout = seconds + 30, departure_timeout = seconds + 30 }, false, ct, connection: options);
         Require(response.ValueKind == JsonValueKind.Object && response.TryGetProperty("name", out var name)
-            && name.GetString() == room, "LiveKit did not confirm the requested meeting room.", 502);
+            && name.GetString() == room, "The media server did not confirm the requested FrevMeet room.", 502);
         return options;
     }
 

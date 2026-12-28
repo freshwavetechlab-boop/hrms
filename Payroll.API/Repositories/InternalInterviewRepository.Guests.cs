@@ -19,7 +19,7 @@ public sealed partial class InternalInterviewRepository
     }
 
     internal async Task<object> GuestLobbyAsync(long id, GuestCommand command, AuthUser? user, InterviewGuestTicket? ticket,
-        InterviewGuestLinks links, InternalInterviewTransport transport, CancellationToken ct)
+        InterviewGuestLinks links, InternalInterviewTransport transport, CancellationToken ct, string? origin = null)
     {
         Require((user is null) != (ticket is null), "Check the guest invitation.", 401);
         await using var db = Db();
@@ -54,9 +54,11 @@ public sealed partial class InternalInterviewRepository
         var seat = lobby.Seats.GetValueOrDefault(actor);
         var host = lobby.CanHost(context, user, actor);
         var owner = InterviewGuestLobby.IsOwner(context, user);
-        var grant = command.Action == "join"
-            ? await transport.InterviewGuestGrantAsync(session.RoomId, invite.EndUtc, actor, seat!.Name, ct)
-            : null;
+        object? grant = null;
+        if (command.Action == "join")
+            grant = FrevMeet.Pinned(session.ConfigurationJson) is { } meet
+                ? await transport.MeetGrantAsync(meet, session.RoomId, invite.EndUtc, actor, seat!.Name + " (Guest)", origin, ct)
+                : await transport.InterviewGuestGrantAsync(session.RoomId, invite.EndUtc, actor, seat!.Name, ct);
         await tx.CommitAsync(ct);
         return new
         {

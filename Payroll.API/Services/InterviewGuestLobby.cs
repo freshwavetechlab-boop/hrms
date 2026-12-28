@@ -123,7 +123,8 @@ internal sealed class InterviewGuestLobby
                 if (command.Action == "admit")
                 {
                     Require(Ready(session), "Admit the candidate and start the interview first.", 409);
-                    Require(Seats.Values.Count(s => s.State == "admitted") < Math.Min(MaxGuests, 27 - context.PanelUserIds.Count),
+                    var available = (FrevMeet.Pinned(session.ConfigurationJson) is null ? 27 : 13) - context.PanelUserIds.Count;
+                    Require(Seats.Values.Count(s => s.State == "admitted") < Math.Min(MaxGuests, available),
                         "All guest seats are in use.", 409);
                 }
                 return new("guest-" + command.Action, actor, target);
@@ -148,6 +149,6 @@ internal static class InterviewGuestEndpoints
         guests.MapPost("/{id:long}/guest-lobby", async (long id, GuestCommand command, InternalInterviewRepository repo,
             [FromServices] MeetingLinks links, InternalInterviewTransport transport, HttpContext ctx) =>
             Results.Ok(await repo.GuestLobbyAsync(id, command, null, links.Guests.Read(id, ctx.Request.Headers["X-Interview-Token"]),
-                links.Guests, transport, ctx.RequestAborted)));
+                links.Guests, transport, ctx.RequestAborted, ctx.Request.Headers.Origin)));
     }
 }

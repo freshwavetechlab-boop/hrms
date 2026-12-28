@@ -21,7 +21,7 @@ internal static class LiveKitSettingsEndpoints
             }
             catch (Exception error) when (error is MySqlException or JsonException or InvalidOperationException)
             {
-                return Results.Json(new { error = "Could not access LiveKit settings. Check the database and integration encryption configuration." }, statusCode: 503);
+                return Results.Json(new { error = "Could not access FrevMeet settings. Check the database and integration encryption configuration." }, statusCode: 503);
             }
         });
         routes.MapGet("", (LiveKitSettingsStore store, CancellationToken ct) => store.GetAsync(ct));

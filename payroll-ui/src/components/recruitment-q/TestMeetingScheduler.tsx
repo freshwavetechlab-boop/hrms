@@ -1,6 +1,6 @@
-import { useState } from 'react'
-import { Alert, Button, Input, Modal, Select, Space, Tag, message } from 'antd'
-import { CopyOutlined, SendOutlined, VideoCameraOutlined } from '@ant-design/icons'
+import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import '../FrevMeet.css'
 import { getJsonResult, postJson } from '../../services/apiClient'
 import { internalInterviewRoot } from '../../services/internalInterviewService'
 import { WorkspaceIcon } from '../../theme/WorkspaceTheme'
@@ -14,7 +14,7 @@ const clock = (iso: string) => new Date(iso).toLocaleString('en-IN', { day: 'num
 export default function TestMeetingScheduler({ clientId }: { clientId: number }) {
   const [open, setOpen] = useState(false)
   return <>
-    <Button icon={<WorkspaceIcon icon="calendar"><VideoCameraOutlined /></WorkspaceIcon>} onClick={() => setOpen(true)}>Test meetings</Button>
+    <button className="fm-action" onClick={() => setOpen(true)}><WorkspaceIcon icon="calendar"/> Test meetings</button>
     {open && <MeetingDialog clientId={clientId} close={() => setOpen(false)} />}
   </>
 }
@@ -24,11 +24,13 @@ function MeetingDialog({ clientId, close }: { clientId: number; close: () => voi
   const [preview, setPreview] = useState<Preview>()
   const [title, setTitle] = useState('')
   const [start, setStart] = useState('')
-  const [minutes, setMinutes] = useState(60)
+  const [minutes, setMinutes] = useState(30)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
   const lookup = async () => {
     if (!code.trim() || busy) return
+    setNotice('')
     setBusy(true)
     setError('')
     setPreview(undefined)
@@ -41,6 +43,7 @@ function MeetingDialog({ clientId, close }: { clientId: number; close: () => voi
   }
   const send = async () => {
     if (!preview || !title.trim() || busy) return
+    setNotice('')
     setBusy(true)
     setError('')
     try {
@@ -51,45 +54,51 @@ function MeetingDialog({ clientId, close }: { clientId: number; close: () => voi
       const room = result.data
       setPreview({ ...preview, meetings: [room, ...preview.meetings] })
       setTitle('')
-      if (room.delivery === 'Sent') void message.success('Invite sent to ' + preview.workEmail)
+      if (room.delivery === 'Sent') setNotice('Invite sent to ' + preview.workEmail)
       else setError(room.error || 'Room created. Email delivery was not confirmed.')
     } finally { setBusy(false) }
   }
-  return <Modal open centered title="Test meetings · LiveKit" width={660} className="recruitment-q-modal"
-    maskClosable={!busy} keyboard={!busy} closable={!busy} onCancel={close}
-    footer={<Space wrap><Button onClick={close} disabled={busy}>Close</Button>
-      <Button type="primary" icon={<SendOutlined />} loading={busy && !!preview} disabled={busy || !preview || !title.trim()} onClick={() => void send()}>
-        Schedule &amp; send invite
-      </Button></Space>}>
+  const ref = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    const dialog = ref.current!
+    dialog.showModal()
+    return () => dialog.close()
+  }, [])
+  return createPortal(<dialog className="fm-schedule" ref={ref} aria-label="FrevMeet · Test meetings"
+    onCancel={e => { e.preventDefault(); if (!busy) close() }}>
+    <header><WorkspaceIcon icon="calendar"/><div><strong>FrevMeet</strong><small>Test meetings</small></div>
+      <button className="fm-action" disabled={busy} onClick={close} aria-label="Close">×</button></header>
     <div className="test-meeting-form">
-      <label>Employee code
-        <Space.Compact block><Input aria-label="Employee code" autoFocus disabled={busy} value={code} maxLength={100}
-          onChange={e => { setCode(e.target.value); setPreview(undefined); setError('') }} onPressEnter={() => void lookup()} />
-          <Button loading={busy && !preview} disabled={busy || !code.trim()} onClick={() => void lookup()}>Check employee</Button>
-        </Space.Compact>
-      </label>
-      {error && <Alert showIcon type="error" message={error} />}
+      <form className="fm-search" onSubmit={e => { e.preventDefault(); void lookup() }}>
+        <label>Employee code<input autoFocus disabled={busy} value={code} maxLength={100}
+          onChange={e => { setCode(e.target.value); setPreview(undefined); setError(''); setNotice('') }} /></label>
+        <button className="fm-action" disabled={busy || !code.trim()}>Check employee</button>
+      </form>
+      {error && <div role="alert" className="fm-alert">{error}</div>}
       {preview && <>
         <div className="test-meeting-recipient"><strong>{preview.fullName} · {preview.employeeCode}</strong>
           <span>Only recipient · {preview.workEmail}</span></div>
-        <label>Meeting title<Input aria-label="Meeting title" placeholder="e.g. Audio test A" maxLength={70} value={title}
+        <label>Meeting title<input placeholder="e.g. Audio test A" maxLength={70} value={title}
           disabled={busy} onChange={e => setTitle(e.target.value)} /></label>
         <div className="test-meeting-time">
-          <label>Start · local time<Input aria-label="Meeting start" type="datetime-local" value={start} disabled={busy}
+          <label>Start · leave blank for now<input aria-label="Meeting start" type="datetime-local" value={start} disabled={busy}
             onChange={e => setStart(e.target.value)} /></label>
-          <label>Duration<Select aria-label="Meeting duration" disabled={busy} value={minutes} onChange={setMinutes}
-            options={[15, 30, 45, 60, 90, 120].map(value => ({ value, label: value + ' min' }))} /></label>
+          <label>Duration<select aria-label="Meeting duration" disabled={busy} value={minutes} onChange={e => setMinutes(Number(e.target.value))}>
+            {[15, 30, 45, 60, 90, 120].map(value => <option key={value} value={value}>{value} min</option>)}</select></label>
         </div>
-        <small>Leave the start blank to begin now or choose a time within two hours. Use different titles for parallel rooms. Anyone with the link can join during the meeting, up to 12 people per room.</small>
+        <small>Start now or within two hours. Anyone with this link can join during the meeting, up to 12 people per room.</small>
         {preview.meetings.length > 0 && <section><strong>Your open meetings</strong>
           {preview.meetings.map(({ meeting, link, delivery }) => <div className="test-meeting-entry" key={meeting.id}>
-            <div><strong>{meeting.title}</strong> <Tag color={delivery === 'Sent' ? 'green' : 'orange'}>Email · {delivery}</Tag>
-              <small>{clock(meeting.start)} – {clock(meeting.end)}</small></div>
-            <Space><Button icon={<CopyOutlined />} onClick={() => void navigator.clipboard.writeText(link)
-              .then(() => message.success('Guest link copied'), () => message.error('Could not copy the guest link.'))}>Copy link</Button>
-              <Button type="primary" href={link} target="_blank" rel="noopener noreferrer">Join</Button></Space>
+            <div><strong>{meeting.title}</strong> · Email {delivery}<small>{clock(meeting.start)} – {clock(meeting.end)}</small></div>
+            <button className="fm-action" onClick={() => void navigator.clipboard.writeText(link)
+              .then(() => setNotice('Guest link copied'), () => setError('Could not copy the guest link.'))}>Copy link</button>
+            <a className="fm-action" href={link} target="_blank" rel="noopener noreferrer">Join</a>
           </div>)}</section>}
       </>}
     </div>
-  </Modal>
+    <footer>{notice && <small role="status">{notice}</small>}<button className="fm-action" disabled={busy} onClick={close}>Cancel</button>
+      <button className="fm-primary" disabled={busy || !preview || !title.trim()} onClick={() => void send()}>
+        {busy && preview ? 'Sending…' : 'Schedule & send invite'}
+      </button></footer>
+  </dialog>, document.body)
 }

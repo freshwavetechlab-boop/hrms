@@ -14,6 +14,7 @@ public sealed class InternalInterviewOptions
     public string LiveKitApiKey { get; set; } = "";
     public string LiveKitApiSecret { get; set; } = "";
     internal Payroll.API.Services.DevSetuRelay? SupportRelay { get; set; }
+    internal Payroll.API.Services.FrevMeet? MeetingRelay { get; set; }
     public bool LiveKitWebhooksEnabled { get; set; }
     public bool SpeechEnabled { get; set; }
     public string RecordingDirectory { get; set; } = "";

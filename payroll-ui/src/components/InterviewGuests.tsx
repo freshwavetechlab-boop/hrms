@@ -1,5 +1,5 @@
-import { useState, type RefObject } from 'react'
-import { Alert, Button, Input, Modal, Tag, message } from 'antd'
+import { useEffect, useRef, useState, type RefObject } from 'react'
+import { createPortal } from 'react-dom'
 import { LinkOutlined, TeamOutlined } from '@ant-design/icons'
 import { useGuestLobby } from '../services/interviewGuests'
 import './InterviewGuests.css'
@@ -16,6 +16,20 @@ export function GuestControls({ access, names, parent }: Props & { access: Retur
   const [open, setOpen] = useState(false)
   const [manual, setManual] = useState('')
   const { lobby, busy, error, run, clearError } = access
+  const [copied, setCopied] = useState(false)
+  const dialog = useRef<HTMLDialogElement>(null)
+  const host = !!lobby?.host
+  useEffect(() => {
+    if (!host || !open) return
+    const sheet = dialog.current!
+    sheet.showModal()
+    return () => sheet.close()
+  }, [host, open])
+  useEffect(() => {
+    if (!copied) return
+    const timer = window.setTimeout(() => setCopied(false), 3500)
+    return () => window.clearTimeout(timer)
+  }, [copied])
   if (!lobby?.host) return null
   const pending = lobby.pending ?? []
   const first = pending[0]
@@ -28,32 +42,36 @@ export function GuestControls({ access, names, parent }: Props & { access: Retur
     if (!result?.link) return
     try {
       await navigator.clipboard.writeText(result.link)
-      void message.success('Guest link copied. Each guest needs admission.')
+      setManual('')
+      setCopied(true)
     } catch { setManual(result.link); setOpen(true) }
   }
   const controls = (target: string) => <>
-    <Button danger disabled={busy} onClick={() => void run({ action: 'reject', target })}>Reject</Button>
-    <Button type="primary" disabled={!lobby.ready || busy} title={lobby.ready ? 'Admit guest' : 'Start the interview first'}
-      onClick={() => void run({ action: 'admit', target })}>Admit</Button>
+    <button className="fm-danger" disabled={busy} onClick={() => void run({ action: 'reject', target })}>Reject</button>
+    <button className="fm-primary" disabled={!lobby.ready || busy} title={lobby.ready ? 'Admit guest' : 'Start the interview first'}
+      onClick={() => void run({ action: 'admit', target })}>Admit</button>
   </>
-  const invite = <Button shape="round" aria-label="Copy guest link" disabled={busy} icon={<LinkOutlined />} onClick={() => void copy()}>Copy guest link</Button>
-  const alert = error && <Alert type="warning" showIcon message={error} closable onClose={clearError} />
+  const invite = <button className="fm-action" aria-label="Copy guest link" disabled={busy} onClick={() => void copy()}><LinkOutlined /> {copied ? 'Link copied' : 'Copy guest link'}</button>
+  const alert = error && <div className="fm-alert" role="alert">{error} <button className="fm-action" onClick={clearError}>Dismiss</button></div>
   return <div className="iv-guests">
     <div className="iv-guests-bar">
-      <Tag color="blue">{lobby.owner ? 'Host' : 'Co-host'}</Tag>
+      <span className="fm-role">{lobby.owner ? 'Host' : 'Co-host'}</span>
       {invite}
-      <Button shape="round" icon={<TeamOutlined />} onClick={() => setOpen(true)}>Guests{pending.length ? ' · ' + pending.length + ' waiting' : ''}</Button>
+      <button className="fm-action" onClick={() => setOpen(true)}><TeamOutlined /> Guests{pending.length ? ' · ' + pending.length + ' waiting' : ''}</button>
     </div>
     {first && !open && <div className="iv-guest-knock" role="status">
       <span><b>{first.name}</b> · {requestCode(first.identity)} wants to join{!lobby.ready && ' · Start the interview to admit guests'}</span>
       {controls(first.identity)}
     </div>}
     {!open && alert}
-    <Modal title="Interview guests" rootClassName="iv-dialog" open={open} getContainer={() => parent.current || document.body}
-      footer={null} onCancel={() => { setOpen(false); setManual('') }} width={530}>
+    {open && createPortal(<dialog ref={dialog} aria-label="Interview guests" className="fm-prompt"
+      onClose={() => { if (!dialog.current?.open) { setOpen(false); setManual('') } }}>
+      <h2><TeamOutlined /> Interview guests
+        <button className="fm-action" aria-label="Close guests" onClick={() => dialog.current?.close()}>×</button>
+      </h2>
       <div className="iv-guest-sheet">
         <div>{invite}</div>
-        {manual && <Input readOnly aria-label="Guest link" value={manual} onFocus={e => e.target.select()} />}
+        {manual && <input readOnly aria-label="Guest link" value={manual} onFocus={e => e.target.select()} />}
         <p>Anyone with the link can ask to join. Guest names are self-reported. Check who is waiting before admitting them.</p>
         {alert}
         <section><h4>Waiting · {pending.length}</h4>
@@ -65,12 +83,12 @@ export function GuestControls({ access, names, parent }: Props & { access: Retur
           {!roles.length && <p>No other panel members or admitted guests yet.</p>}
           {roles.map(g => <div key={g.identity} className="iv-guest-row">
             <b>{g.name}<small>{g.role}{g.role === 'Guest' && ' · ' + requestCode(g.identity)}{g.coHost && ' · Co-host'}</small></b>
-            <Button disabled={busy} danger={g.coHost} onClick={() => void run({ action: g.coHost ? 'demote' : 'promote', target: g.identity })}>
+            <button disabled={busy} className={g.coHost ? 'fm-danger' : 'fm-action'} onClick={() => void run({ action: g.coHost ? 'demote' : 'promote', target: g.identity })}>
               {g.coHost ? 'Remove co-host' : 'Make co-host'}
-            </Button>
+            </button>
           </div>)}
         </section>}
       </div>
-    </Modal>
+    </dialog>, parent.current || document.body)}
   </div>
 }

@@ -14,7 +14,7 @@ function camera() {
   return { track, getTracks: () => [track], getVideoTracks: () => [track] }
 }
 
-function harness({ stall = false, display } = {}) {
+function harness({ stall = false, display, onCamera } = {}) {
   const stream = camera()
   const player = Object.assign(new EventTarget(), {
     readyState: 2, videoWidth: 2, videoHeight: 2,
@@ -26,7 +26,7 @@ function harness({ stall = false, display } = {}) {
   const exports = {}
   runInNewContext(outputText, {
     exports, AbortController,
-    navigator: { mediaDevices: { getUserMedia: async () => stream, getDisplayMedia: display } },
+    navigator: { mediaDevices: { getUserMedia: async options => { onCamera?.(options); return stream }, getDisplayMedia: display } },
     document: { createElement: tag => tag === 'video' ? player : { getContext: () => ({}) } },
     window: { clearTimeout, setTimeout, setInterval: () => 1, clearInterval: () => {} },
     VideoEncoder: class {
@@ -42,6 +42,19 @@ function harness({ stall = false, display } = {}) {
   })
   return { video, stream, player, formats, states, encode: chunk => output(chunk), ...exports }
 }
+
+test('FrevMeet honors a chosen camera and FrevDesk still uses the system default', async () => {
+  for (const id of [undefined, 'second-camera']) {
+    let request
+    const { video, player } = harness({ onCamera: options => { request = options } })
+    player.videoWidth = 640
+    player.videoHeight = 480
+    await video.start('camera', id)
+    assert.equal(request.video.deviceId?.exact, id)
+    assert.equal('deviceId' in request.video, !!id)
+    video.reset()
+  }
+})
 
 test('oversize desktop keys downscale within the same capture without restarting the picker', async () => {
   const screen = camera()

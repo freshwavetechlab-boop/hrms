@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react'
-import { Alert, Button, Checkbox, Input } from 'antd'
 import { useLocation, useParams } from 'react-router-dom'
 import { WorkspaceTheme, WorkspaceIcon } from '../theme/WorkspaceTheme'
 import { useGuestLobby } from '../services/interviewGuests'
@@ -16,7 +15,7 @@ export default function InterviewGuestPage() {
   const { hash } = useLocation()
   const id = Number(useParams().id)
   const invite = new URLSearchParams(hash.slice(1)).get('access')
-  if (!invite || !Number.isSafeInteger(id) || id <= 0) return <Alert type="warning" message="Open the full guest link from the host." />
+  if (!invite || !Number.isSafeInteger(id) || id <= 0) return <div className="fm-alert" role="alert">Open the full guest link from the host.</div>
   return <WorkspaceTheme windows><InterviewGuest key={id + hash} id={id} invite={invite} /></WorkspaceTheme>
 }
 
@@ -56,14 +55,14 @@ function InterviewGuest({ id, invite }: { id: number; invite: string }) {
     : waiting ? 'Waiting for the host' : lobby.state === 'rejected' ? 'Your request was declined'
     : lobby.state === 'expired' ? 'Your request timed out' : lobby.state === 'left' ? 'You left the interview'
     : admitted ? 'You’re admitted' : 'Join as a guest'
-  return <main ref={parent} className={'internal-interview-page iv-meet' + (joined ? ' iv-in-call' : '')}>
-    {!joined && <header className="iv-header"><div className="iv-brand"><img src="/assets/FrevoOneLogo.png" alt="FrevOne" /><span>Interview guest</span></div></header>}
+  return <main ref={parent} className={'internal-interview-page iv-meet fm-shell' + (joined ? ' iv-in-call' : '')}>
+    {!joined && <header className="iv-header"><div className="iv-brand"><WorkspaceIcon icon="calendar"/><span>FrevMeet</span></div></header>}
     {joined && <GuestControls access={access} parent={parent} />}
     <div className="iv-notices">
-      {error && !lobby?.host && <Alert type="warning" showIcon message={error} />}
-      {issue && <Alert type="warning" showIcon message={issue} closable onClose={() => setIssue('')} />}
+      {error && !lobby?.host && <div role="alert" className="fm-alert">{error}</div>}
+      {issue && <div role="alert" className="fm-alert">{issue} <button className="fm-action" onClick={() => setIssue('')}>Dismiss</button></div>}
     </div>
-    {joined ? <InterviewMediaRoom grant={grant} devices={devices} onDevicesChange={setDevices} onError={setIssue}
+    {joined ? <InterviewMediaRoom grant={grant} renew={async () => (await run({ action: 'join' }))?.grant} devices={devices} onDevicesChange={setDevices} onError={setIssue}
       onEvent={() => {}} onLeave={leave} onVoicePublisher={() => {}} label={'Guest · Room ' + id}
       recording={lobby.recording} onDisconnected={() => { setDevices(off); setGrant(undefined) }} />
       : finished || !lobby ? <section className="iv-guest-result"><WorkspaceIcon icon="shield" /><h1>{heading}</h1>
@@ -79,18 +78,18 @@ function InterviewGuest({ id, invite }: { id: number; invite: string }) {
             const result = await run({ action: 'ask', name: name.trim(), consent })
             if (result?.receipt) setAutoJoin(true)
           }}>
-            <label>Your display name<Input size="large" value={name} maxLength={50} placeholder="Enter your name" onChange={e => setName(e.target.value)} /></label>
-            <Checkbox checked={consent} onChange={e => { setConsent(e.target.checked); if (!e.target.checked) setDevices(off) }}>
+            <label>Your display name<input value={name} maxLength={50} placeholder="Enter your name" onChange={e => setName(e.target.value)} /></label>
+            <label><input type="checkbox" checked={consent} onChange={e => { setConsent(e.target.checked); if (!e.target.checked) setDevices(off) }} />
               I agree to share my name with the host and join when admitted.{lobby.recording ? ' I consent to this interview being recorded.' : ' Recording is off.'}
-            </Checkbox>
-            <Button htmlType="submit" shape="round" type="primary" className="iv-join" size="large" loading={busy} disabled={!consent || !name.trim()}>Ask to join</Button>
+            </label>
+            <button type="submit" className="fm-primary" disabled={busy || !consent || !name.trim()}>{busy ? 'Requesting…' : 'Ask to join'}</button>
           </form> : <>
             <p>{name} · {lobby.recording ? 'Recording enabled' : 'Recording off'}</p>
             {lobby.requestCode && <p>Request code · <strong>{lobby.requestCode}</strong></p>}
             {waiting && <p>Stay here. You’ll join automatically when a host admits you.</p>}
             <div className="iv-entry-actions">
-              {admitted && <Button type="primary" shape="round" disabled={busy} onClick={() => setAutoJoin(true)}>Rejoin meeting</Button>}
-              <Button shape="round" disabled={busy} onClick={leave}>{waiting ? 'Cancel request' : 'Leave'}</Button>
+              {admitted && <button className="fm-primary" disabled={busy} onClick={() => setAutoJoin(true)}>Rejoin meeting</button>}
+              <button className="fm-action" disabled={busy} onClick={leave}>{waiting ? 'Cancel request' : 'Leave'}</button>
             </div>
           </>}
         </div>

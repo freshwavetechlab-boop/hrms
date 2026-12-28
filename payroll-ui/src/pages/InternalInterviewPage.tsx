@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Alert, Button, Card, Checkbox, Input, Modal, Select, Space, Spin, Tag } from 'antd'
+import { Alert, Button, Card, Input, Modal, Select, Space, Spin, Tag } from 'antd'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import { ArrowLeftOutlined, ExpandOutlined, LockOutlined, MoreOutlined, VideoCameraOutlined } from '@ant-design/icons'
 import { WorkspaceIcon, WorkspaceTheme } from '../theme/WorkspaceTheme'
@@ -273,22 +273,22 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
   </>
   const openTools = () => { setShowTools(true); setSeenQuestion(lastQuestion?.id || 0) }
   const inRoom = !!grant && live
-  return <main className={'internal-interview-page iv-meet' + (inRoom ? ' iv-in-call' : '')} ref={container}>
+  return <main className={'internal-interview-page iv-meet fm-shell' + (inRoom ? ' iv-in-call' : '')} ref={container}>
     {!inRoom && <header className="iv-header">
-      <div className="iv-brand"><img src="/assets/FrevoOneLogo.png" alt="FrevOne"/><span>Interview</span></div>
+      <div className="iv-brand"><WorkspaceIcon icon="calendar"/><span>FrevMeet</span></div>
       <div className="iv-header-actions">
-        {!candidate && <Button type="text" icon={<ArrowLeftOutlined />} onClick={() => navigate('/recruitment/interviews')}>Interviews</Button>}
-        {document.fullscreenEnabled && <Button type="text" shape="circle" aria-label="Toggle fullscreen" icon={<ExpandOutlined />} onClick={() => void (document.fullscreenElement ? document.exitFullscreen() : container.current?.requestFullscreen())?.catch(() => setError('Fullscreen unavailable.'))}/>}
-        {view && !finished && (!candidate || live) && <Button type="text" aria-label="Interview tools" title="Interview tools" icon={<MoreOutlined />} onClick={openTools}/>}
+        {!candidate && <button className="fm-action" onClick={() => navigate('/recruitment/interviews')}><ArrowLeftOutlined /> Interviews</button>}
+        {document.fullscreenEnabled && <button className="fm-action" aria-label="Toggle fullscreen" onClick={() => void (document.fullscreenElement ? document.exitFullscreen() : container.current?.requestFullscreen())?.catch(() => setError('Fullscreen unavailable.'))}><ExpandOutlined /></button>}
+        {view && !finished && (!candidate || live) && <button className="fm-action" aria-label="Interview tools" title="Interview tools" onClick={openTools}><MoreOutlined /></button>}
       </div>
     </header>}
     {!candidate && view && !finished && <InterviewHostControls id={id} parent={container} names={context?.panelNames} />}
     <div className="iv-notices">
-      {error && <Alert type="warning" showIcon message={error} closable onClose={() => setError('')} />}
-      {pollError && <Alert type="warning" showIcon message={pollError} action={<Button onClick={() => void refresh()}>Refresh</Button>} />}
-      {evidenceWarning && <Alert className="iv-sync" type="info" showIcon message={evidenceWarning} />}
-      {draining && !live && !finished && <Alert type="info" showIcon message="New interviews are paused. Contact HR to reschedule." />}
-      {view?.mediaError && <Alert type="warning" showIcon message="Media needs attention" description={view.mediaError} />}
+      {error && <div className="fm-alert" role="alert">{error} <button className="fm-action" onClick={() => setError('')}>Dismiss</button></div>}
+      {pollError && <div className="fm-alert" role="alert">{pollError} <button className="fm-action" onClick={() => void refresh()}>Refresh</button></div>}
+      {evidenceWarning && <div role="status" className="fm-alert">{evidenceWarning}</div>}
+      {draining && !live && !finished && <div className="fm-alert" role="status">New interviews are paused. Contact HR to reschedule.</div>}
+      {view?.mediaError && <div className="fm-alert" role="alert">{view.mediaError}</div>}
     </div>
     {!loaded && <Spin />}
     {!view && context && !candidate && canConfigure && !draining && <div className="iv-review"><h1>{label}</h1><p>{context.positionTitle} · {context.roundCode}</p><InternalInterviewSetup context={context} onSaved={() => void refresh()} /></div>}
@@ -303,9 +303,9 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
           {needNotice && <div className={'iv-consent' + (privacyReady ? ' accepted' : '')}>
             <div className="iv-notice-title"><WorkspaceIcon icon="shield"/><strong>Before you join</strong></div>
             <p>Your preview is private. Enabled devices go live on entry. Focus, visibility, fullscreen, copy/paste, device and connection events may be logged for human review. Clipboard contents stay private. Events never decide your application.</p>
-            <Checkbox checked={browserNotice} onChange={e => { setBrowserNotice(e.target.checked); if (!e.target.checked) resetPreview() }}>I’ve read the privacy and browser activity notice.</Checkbox>
-            {view.configuration.recordingEnabled && <Checkbox checked={recordConsent} onChange={e => { setRecordConsent(e.target.checked); if (!e.target.checked) resetPreview() }}>I consent to interview audio/video recording and authorized HR replay.</Checkbox>}
-            {view.configuration.transcriptionEnabled && <Checkbox checked={transcriptConsent} onChange={e => { setTranscriptConsent(e.target.checked); if (!e.target.checked) resetPreview() }}>I consent to saving my written answers{view.speechEnabled ? ' and local speech transcription' : ''} for an AI-assisted draft and human review.</Checkbox>}
+            <label className="fm-consent"><input type="checkbox" checked={browserNotice} onChange={e => { setBrowserNotice(e.target.checked); if (!e.target.checked) resetPreview() }}/><span>I’ve read the privacy and browser activity notice.</span></label>
+            {view.configuration.recordingEnabled && <label className="fm-consent"><input type="checkbox" checked={recordConsent} onChange={e => { setRecordConsent(e.target.checked); if (!e.target.checked) resetPreview() }}/><span>I consent to interview audio/video recording and authorized HR replay.</span></label>}
+            {view.configuration.transcriptionEnabled && <label className="fm-consent"><input type="checkbox" checked={transcriptConsent} onChange={e => { setTranscriptConsent(e.target.checked); if (!e.target.checked) resetPreview() }}/><span>I consent to saving my written answers{view.speechEnabled ? ' and local speech transcription' : ''} for an AI-assisted draft and human review.</span></label>}
             <small>Contact HR for an alternative if you do not consent.</small>
           </div>}
           {!candidate && waiting && <p className="iv-knock" role="status">{label} is waiting. You can admit them now.</p>}
@@ -313,33 +313,39 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
           {candidate && waiting && <p role="status">{awaitJoin ? 'You’ll join automatically when admitted, with the devices you turn on.' : 'The panel has your request. Stay on this page.'}</p>}
           {live && <p role="status">Interview in progress · Ends at {when(view.scheduledEnd)}{!ready && ' · Connecting to the media server…'}</p>}
           <div className="iv-entry-actions">
-            {awaitJoin && <Button shape="round" size="large" onClick={() => setAwaitJoin(false)}>{ready ? 'Cancel connection' : 'Cancel auto-join'}</Button>}
-            {!awaitJoin && (live || waiting || (candidate && scheduled)) && <Button type="primary" size="large" shape="round" className="iv-join" loading={busy}
-              disabled={!privacyReady || (!live && draining) || (live && !ready)}
-              onClick={() => void requestJoin()}>{left ? 'Rejoin' : live ? 'Join now' : candidate ? waiting ? 'Join when admitted' : 'Agree & ask to join' : 'Admit & join'}</Button>}
-            {live && !candidate && <Button danger size="large" shape="round" disabled={busy} onClick={() => setConfirmation('complete')}>End for everyone</Button>}
-            {!candidate && scheduled && view.canManage && <Button shape="round" type="primary" onClick={openTools}>Invites & settings</Button>}
+            {awaitJoin && <button className="fm-action" onClick={() => setAwaitJoin(false)}>{ready ? 'Cancel connection' : 'Cancel auto-join'}</button>}
+            {!awaitJoin && (live || waiting || (candidate && scheduled)) && <button className="fm-primary iv-join" aria-busy={busy}
+              disabled={busy || !privacyReady || (!live && draining) || (live && !ready)}
+              onClick={() => void requestJoin()}>{left ? 'Rejoin' : live ? 'Join now' : candidate ? waiting ? 'Join when admitted' : 'Agree & ask to join' : 'Admit & join'}</button>}
+            {live && !candidate && <button className="fm-danger" disabled={busy} onClick={() => setConfirmation('complete')}>End for everyone</button>}
+            {!candidate && scheduled && view.canManage && <button className="fm-primary" onClick={openTools}>Invites & settings</button>}
           </div>
-          {!candidate && view.canResetSchedule && <Button onClick={() => setConfirmation('schedule')}>Use updated schedule</Button>}
+          {!candidate && view.canResetSchedule && <button className="fm-action" onClick={() => setConfirmation('schedule')}>Use updated schedule</button>}
         </div>
       </section>}
       <Modal rootClassName="iv-dialog" open={showTools && !inRoom && !finished} destroyOnClose title={<span className="iv-dialog-title"><WorkspaceIcon icon="jobBag"/>Interview tools</span>} width={820} footer={null} onCancel={() => setShowTools(false)} getContainer={() => container.current || document.body}>
         {tools}
       </Modal>
-      {!candidate && <Modal rootClassName="iv-dialog" open={leaving} title={<span className="iv-dialog-title"><WorkspaceIcon icon="handset"/>Leave this call?</span>} getContainer={() => container.current || document.body}
-        onCancel={() => setLeaving(false)} footer={<Space wrap>
-          <Button onClick={() => setLeaving(false)}>Cancel</Button>
-          <Button onClick={() => release('left')}>Just leave</Button>
-          <Button danger type="primary" onClick={() => { setLeaving(false); setConfirmation('complete') }}>End for everyone</Button>
-        </Space>}>
+      {!candidate && leaving && <MeetingPrompt title="Leave this call?" close={() => setLeaving(false)}>
         <p>If you just leave, others can continue. You can rejoin until the room ends at {when(view.scheduledEnd)} ({view.timeZoneId}).</p>
-      </Modal>}
-      {!candidate && <Modal rootClassName="iv-dialog" open={confirmation !== null} getContainer={() => container.current || document.body} title={confirmation === 'complete' ? <span className="iv-dialog-title"><WorkspaceIcon icon="deactivate"/>End the interview for everyone?</span> : confirmation === 'schedule' ? 'Use the updated schedule?' : 'Generate a new candidate link?'}
-        okText={confirmation === 'complete' ? 'End for everyone' : 'Confirm'} okButtonProps={{ danger: confirmation === 'complete' }} onOk={() => void confirmAction()} onCancel={() => { if (!busy) setConfirmation(null) }} confirmLoading={busy} cancelButtonProps={{ disabled: busy }} closable={!busy} keyboard={!busy} maskClosable={false} destroyOnClose>
+        <footer>
+          <button className="fm-action" onClick={() => setLeaving(false)}>Cancel</button>
+          <button className="fm-primary" onClick={() => release('left')}>Just leave</button>
+          <button className="fm-danger" onClick={() => { setLeaving(false); setConfirmation('complete') }}>End for everyone</button>
+        </footer>
+      </MeetingPrompt>}
+      {!candidate && confirmation && <MeetingPrompt busy={busy} close={() => setConfirmation(null)}
+        title={confirmation === 'complete' ? 'End the interview for everyone?' : confirmation === 'schedule' ? 'Use the updated schedule?' : 'Generate a new candidate link?'}>
         <p>{confirmation === 'complete' ? 'Everyone will be disconnected and cannot rejoin this session. Feedback and the hiring decision stay separate.' : confirmation === 'schedule' ? 'Previous links, co-host assignments and consent will be revoked. Question snapshots and audit history remain available.' : 'The previous candidate and guest links will stop working. You’ll need to share a new guest link and assign co-hosts again. The candidate must consent again.'}</p>
-        {error && <Alert type="warning" showIcon message={error} />}
-      </Modal>}
-      {live && grant && <InterviewMediaRoom grant={grant} devices={devices} onDevicesChange={setDevices}
+        {error && <div className="fm-alert" role="alert">{error}</div>}
+        <footer>
+          <button className="fm-action" disabled={busy} onClick={() => setConfirmation(null)}>Cancel</button>
+          <button className={confirmation === 'complete' ? 'fm-danger' : 'fm-primary'} disabled={busy} onClick={() => void confirmAction()}>
+            {busy ? 'Please wait…' : confirmation === 'complete' ? 'End for everyone' : 'Confirm'}
+          </button>
+        </footer>
+      </MeetingPrompt>}
+      {live && grant && <InterviewMediaRoom grant={grant} renew={() => client.join()} devices={devices} onDevicesChange={setDevices}
         onLeave={() => candidate ? release('left') : setLeaving(true)} onDisconnected={() => release('lost')} onEvent={browserEvent} onError={setError}
         onVoicePublisher={publisher => setVoicePublisher(() => publisher)} onEnd={candidate ? undefined : () => setConfirmation('complete')}
         label={'Room ' + id + ' · ' + label} details={detail} tools={tools} recording={view.configuration.recordingEnabled}
@@ -349,4 +355,19 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
         review={!candidate && <InterviewEvidenceReview client={client} events={events} canAnalyze={view.status === 'Completed' && view.transcriptionConsent} onError={setError} />} />}
     </>}
   </main>
+}
+
+function MeetingPrompt({ title, close, busy, children }: {
+  title: string; close: () => void; busy?: boolean; children: React.ReactNode
+}) {
+  const ref = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    const dialog = ref.current!
+    dialog.showModal()
+    return () => dialog.close()
+  }, [])
+  return <dialog ref={ref} aria-label={title} className="fm-prompt" onCancel={e => { e.preventDefault(); if (!busy) close() }}>
+    <h2><WorkspaceIcon icon="handset"/> {title}</h2>
+    {children}
+  </dialog>
 }

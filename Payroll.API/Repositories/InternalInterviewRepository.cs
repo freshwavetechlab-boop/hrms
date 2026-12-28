@@ -8,7 +8,7 @@ using static Payroll.API.Services.InternalInterviewPolicy;
 
 namespace Payroll.API.Repositories;
 
-public sealed partial class InternalInterviewRepository(IConfiguration configuration, TimeProvider time)
+public sealed partial class InternalInterviewRepository(IConfiguration configuration, TimeProvider time, LiveKitSettingsStore? meetingSettings = null)
 {
     private MySqlConnection Db() => new(configuration.GetConnectionString("Default"));
     private DateTime Now => time.GetUtcNow().UtcDateTime;
@@ -293,6 +293,8 @@ public sealed partial class InternalInterviewRepository(IConfiguration configura
     public async Task<InternalInterviewSession> CommandAsync(long id, InterviewCommand command, AuthUser user)
     {
         if (command.Action == "start") InternalInterviewRuntimeState.Read(configuration).RequireAdmission();
+        var connection = command.Action == "start" && meetingSettings != null
+            ? await meetingSettings.RuntimeAsync(CancellationToken.None) : null;
         await using var db = Db(); await db.OpenAsync();
         var context = await ContextAsync(db, id); await AuthorizeAsync(db, context, user);
         await using var tx = await db.BeginTransactionAsync();
@@ -300,7 +302,20 @@ public sealed partial class InternalInterviewRepository(IConfiguration configura
         Require(session.Revision == command.Revision, "Session changed. Refresh before retrying this action.", 409);
         Require(command.SectionSkill is null || (command.Action == "ai" && session.Questions.Any(q => q.Skill == command.SectionSkill)), "Choose an AI section from this interview's approved question snapshot.");
         session.Status = Transition(context, session, command.Action, Now);
-        if (command.Action == "start") { session.StartedAtUtc = Now; session.MediaState = "Starting"; }
+        if (command.Action == "start")
+        {
+            if (connection != null && FrevMeet.Select(connection, session.Configuration) is { } meet)
+            {
+                meet.Validate(configuration, connection.LiveKitApiSecret);
+                Require(context.PanelUserIds.Count <= 14, "FrevMeet supports at most 15 participants.", 409);
+                // Lock the transport for all participants and cleanup, even if the rollout changes.
+                session.ConfigurationJson = FrevMeet.Pin(session.ConfigurationJson, meet);
+                await db.ExecuteAsync("UPDATE recruitment_internal_interview_sessions SET ConfigurationJson=@Config WHERE InterviewId=@id",
+                    new { id, Config = session.ConfigurationJson }, tx);
+            }
+            session.StartedAtUtc = Now;
+            session.MediaState = "Starting";
+        }
         if (command.Action == "ai") session.Control = "AI";
         if (command.Action == "human") session.Control = "Human";
         if (Terminal(session.Status)) { session.EndedAtUtc = Now; session.RetainUntilUtc = Now.AddDays(RetentionDays); if (session.MediaState != "None") session.MediaState = "Closing"; }

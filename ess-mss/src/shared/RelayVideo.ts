@@ -100,7 +100,7 @@ export class RelayVideo {
     this.options = options
   }
 
-  async start(source: VideoSource) {
+  async start(source: VideoSource, cameraId?: string) {
     if (!this.options.canSend() || this.captures.has(source) || this.requests.has(source)) return
     const request = new AbortController()
     this.requests.set(source, request)
@@ -112,7 +112,10 @@ export class RelayVideo {
     let encoder: VideoEncoder | undefined
     try {
       stream = source === 'camera'
-        ? await navigator.mediaDevices.getUserMedia({ audio: false, video: { width: { ideal: profile.width }, frameRate: { ideal: profile.fps } } })
+        ? await navigator.mediaDevices.getUserMedia({ audio: false, video: {
+          width: { ideal: profile.width }, frameRate: { ideal: profile.fps },
+          ...(cameraId ? { deviceId: { exact: cameraId } } : {}),
+        } })
         : await navigator.mediaDevices.getDisplayMedia({ audio: false, video: { frameRate: { ideal: profile.fps } } })
       if (!stillWanted()) return
       const track = stream.getVideoTracks()[0]

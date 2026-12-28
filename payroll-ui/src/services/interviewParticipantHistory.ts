@@ -20,7 +20,7 @@ export function interviewParticipantHistory(events: InternalInterviewEvent[]): I
       if (event.source === 'livekit-webhook') {
         if (!webhookKinds.includes(eventType)) continue
         if (eventType === 'participant_joined') joined.add(identity + ':' + participantSessionId)
-      } else if (event.source === 'livekit-roster') {
+      } else if (event.source === 'livekit-roster' || event.source === 'frevmeet-roster') {
         if (eventType !== 'participant_observed' || !participantSessionId) continue
         const panelId = panelIdentity.exec(identity)?.[1]
         if (panelId ? event.actor !== 'panel:' + panelId || role !== 'Panel user'

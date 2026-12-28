@@ -75,6 +75,23 @@ public sealed class TestMeetingTests
     }).Build();
 
     [Fact]
+    public void FrevMeet_reconnect_keeps_one_seat_per_browser_and_never_crosses_rooms_or_invites()
+    {
+        var provider = new EphemeralDataProtectionProvider();
+        var links = new MeetingLinks(provider, new InternalInterviewLinks(provider, Config(), TimeProvider.System), TimeProvider.System);
+        var room = new MeetingRow { RoomId = "first-room", LinkVersion = "v1" };
+        var first = links.Seat(room, null);
+        Assert.NotEqual(first.Identity, links.Seat(room, null).Identity);
+        Assert.Equal(first, links.Seat(room, first.Receipt));
+        Assert.Throws<InternalInterviewException>(() => links.Seat(room, first.Identity));
+        room.RoomId = "second-room";
+        Assert.Throws<InternalInterviewException>(() => links.Seat(room, first.Receipt));
+        room.RoomId = "first-room";
+        room.LinkVersion = "v2";
+        Assert.Throws<InternalInterviewException>(() => links.Seat(room, first.Receipt));
+    }
+
+    [Fact]
     public void Parallel_meetings_have_unique_links_with_no_candidate_or_cross_room_access()
     {
         var provider = new EphemeralDataProtectionProvider();
