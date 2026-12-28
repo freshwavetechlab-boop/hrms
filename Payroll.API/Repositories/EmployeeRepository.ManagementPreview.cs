@@ -58,6 +58,8 @@ public partial class EmployeeRepository
             new("leave-balances", "leave balance", "employee_leave_balances", "employee_id", "/reports/leave-reports?report=leave-balance"),
             new("leave-requests", "ESS leave request", "essleaverequests", "EmployeeId", "/reports/leave-reports?report=leave-approval-status"),
             new("tax-declarations", "tax declaration", "employee_tax_declaration_headers", "employee_id", "/payroll/tax-profile"),
+            new("tax-sections", "tax section declaration", "employee_tax_declarations", "employee_id", "/payroll/tax-profile"),
+            new("ess-devices", "ESS device registration", "ess_device_registrations", "employee_id", ""),
             new("tax-computations", "tax computation", "tax_computation_snapshots", "employee_id", "/reports/tax-reports?report=tax-computation-history")
     ];
 
@@ -78,7 +80,10 @@ public partial class EmployeeRepository
         var transactionalColumns = definitions.Where(row => string.Equals(row.Engine, "InnoDB", StringComparison.OrdinalIgnoreCase))
             .Select(row => Key(row.TableName, row.ColumnName)).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var owned = EmployeeOwnedDeleteTables.Where(row => transactionalColumns.Contains(Key(row.Table, row.Column))).ToArray();
-        var available = EmployeeDependencySources.Where(row => columns.Contains(Key(row.Table, row.Column))
+        var available = EmployeeDependencySources.Select(row =>
+            row.Key is "ess-devices" or "tax-sections" && !columns.Contains(Key(row.Table, row.Column))
+                ? row with { Column = "EmployeeId" } : row)
+            .Where(row => columns.Contains(Key(row.Table, row.Column))
             && (row.Key != "manager-users" || hasLinkedUsers)
             && (row.Key != "profile-documents" || columns.Contains("entity_attachments.entity_type") && columns.Contains("entity_attachments.is_deleted"))).ToList();
         var known = available.Select(row => Key(row.Table, row.Column)).Concat(owned.Select(row => Key(row.Table, row.Column)))

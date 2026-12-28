@@ -8,7 +8,7 @@ using Payroll.API.Services;
 
 namespace Payroll.API.Repositories;
 
-public sealed record EmployeeCleanupRequest(int ClientId, int[] EmployeeIds, string Group);
+public sealed record EmployeeCleanupRequest(int ClientId, int[] EmployeeIds, string Group, string[]? Path = null);
 
 public partial class EmployeeRepository
 {
@@ -17,13 +17,15 @@ public partial class EmployeeRepository
     internal sealed record CleanupPlan(CleanupRow[] Rows, string Version)
     {
         public int Removable => Rows.Sum(row => row.Removable);
+        public EmployeeBlockingGroup[] Children { get; init; } = [];
+        public string Action { get; init; } = "delete";
+        public string Reason { get; init; } = "";
     }
 
     // Use the same administrator boundary as Client Cleanup, plus roster and module permissions.
     internal static string[] AllowedCleanupKeys(AuthUser actor, int clientId)
     {
-        if (!CanManageClientRoster(actor, clientId) || !SelectedClientAccess.IsUnrestrictedAdministrator(actor)
-            || !actor.Permissions.Contains("settings.manage", StringComparer.OrdinalIgnoreCase)) return [];
+        if (!CanReviewEmployeeLinks(actor, clientId)) return [];
         List<string> keys = [];
         if (CanUnlinkAttendance(actor)) keys.AddRange(["monthly-attendance", "daily-attendance"]);
         if (actor.Permissions.Contains("payroll.run", StringComparer.OrdinalIgnoreCase)) keys.Add("adjustments");
@@ -51,6 +53,8 @@ public partial class EmployeeRepository
 
     internal async Task<CleanupPlan> PreviewEmployeeCleanupAsync(EmployeeCleanupRequest request, AuthUser actor, CancellationToken token)
     {
+        if (request.Path is not null)
+            return await ReviewEmployeeLinksAsync(request, actor, null, "", "", token);
         var source = CleanupTarget(request, actor);
         await using var db = Connection();
         await db.OpenAsync(token);
@@ -112,6 +116,8 @@ public partial class EmployeeRepository
     internal async Task<int> ApplyEmployeeCleanupAsync(EmployeeCleanupRequest request, string version, AuthUser actor,
         string ip, string agent, CancellationToken token)
     {
+        if (request.Path is not null)
+            return (await ReviewEmployeeLinksAsync(request, actor, version, ip, agent, token)).Removable;
         var source = CleanupTarget(request, actor);
         await using var db = Connection();
         await db.OpenAsync(token);

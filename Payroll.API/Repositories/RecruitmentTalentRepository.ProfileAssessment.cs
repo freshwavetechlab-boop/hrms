@@ -27,8 +27,9 @@ public sealed partial class RecruitmentTalentRepository
         db.ExecuteScalarAsync<string?>("SELECT CAST(JSON_EXTRACT(reviewed.MetadataJson,'$.Draft') AS CHAR) " +
             "FROM recruitment_candidate_applications a " + ProfileReviewJoin + " WHERE a.Id=@applicationId", new { applicationId }, tx);
 
+    internal const int FullCreditNoticeDays = 30;
     private static decimal NoticePeriodRatio(int? days) =>
-        !days.HasValue ? 0m : days <= 30 ? 1m : days <= 60 ? .6m : days <= 90 ? .3m : 0m;
+        !days.HasValue ? 0m : days <= FullCreditNoticeDays ? 1m : days <= 60 ? .6m : days <= 90 ? .3m : 0m;
 
     // Apply only after deriving eligibility, layout and available stage moves.
     // Keep the draft available for review after the original has been scored.

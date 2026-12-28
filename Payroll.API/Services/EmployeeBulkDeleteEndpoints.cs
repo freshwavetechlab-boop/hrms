@@ -44,6 +44,7 @@ public static class EmployeeBulkDeleteEndpoints
             return Results.Ok(new { Employees = rows, EligibleEmployeeIds = eligible.Select(row => row.EmployeeId).ToArray(),
                 ReviewToken = reviewToken, UnlinkReviewToken = unlinkReviewToken,
                 CleanupKeys = EmployeeRepository.AllowedCleanupKeys(actor, request.ClientId),
+                CanReviewLinks = EmployeeRepository.CanReviewEmployeeLinks(actor, request.ClientId),
                 UnlinkableLoginLinks = unlink.Logins.Length, UnlinkableAttendanceMappings = unlink.Attendance.Length });
         }).WithName("PreviewBulkEmployeeDelete").WithOpenApi();
 
@@ -54,7 +55,7 @@ public static class EmployeeBulkDeleteEndpoints
             var plan = await repository.PreviewEmployeeCleanupAsync(request, actor, context.RequestAborted);
             var reviewToken = plan.Removable == 0 ? "" : CleanupProtector(protection).Protect(
                 JsonSerializer.Serialize(new CleanupReview(actor.Id, request, plan.Version)), TimeSpan.FromMinutes(10));
-            return Results.Ok(new { plan.Rows, plan.Removable, ReviewToken = reviewToken });
+            return Results.Ok(new { plan.Rows, plan.Removable, plan.Children, plan.Action, plan.Reason, ReviewToken = reviewToken });
         }).WithName("PreviewEmployeeRecordCleanup");
 
         routes.MapPost("/cleanup", async (BulkEmployeeDeleteConfirmRequest request, EmployeeRepository repository,

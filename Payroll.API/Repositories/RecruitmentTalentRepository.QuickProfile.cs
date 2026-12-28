@@ -11,7 +11,10 @@ public sealed record QuickReviewProfile(string Version, string ProfileName, stri
     int? MinimumMonths, QuickSkill[] RequiredSkills, string[] PreferredSkills, string[] Education, string[] RequiredEducation,
     string[] Certifications, string JobLocation, string JobTitle, int? ExperienceMonths, string Qualification,
     string Title, string Location, int? NoticeDays, string[] KnownSkills, string[] KnownCertifications,
-    string Company = "", ProfileResumeDraft? Draft = null, bool ScoringEnabled = true);
+    string Company = "", ProfileResumeDraft? Draft = null, bool ScoringEnabled = true)
+{
+    public int SuggestedNoticeDays => RecruitmentTalentRepository.FullCreditNoticeDays;
+}
 public sealed record QuickReviewAnswers(string Version, int? ExperienceMonths, string? Qualification, string? Title,
     string? Location, int? NoticeDays, string[]? Skills, string[]? Certifications);
 

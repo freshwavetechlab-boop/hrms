@@ -13,7 +13,7 @@ function service(name) {
   return context.exports
 }
 const { interviewNow, interviewWindow } = service('quickInterviewTime')
-const { profileSteps, profileDraft, reviewedProfile, profileScorePending } = service('quickProfile')
+const { profileSteps, profileDraft, profileDetails, reviewedProfile, profileScorePending } = service('quickProfile')
 
 test('a draft refreshes during resume scoring and stops on success or failure', () => {
   for (const atsJobStatus of ['Queued', 'Processing', 'Retry']) {
@@ -74,4 +74,23 @@ test('review restores only this application’s answers and drops retired job ch
   assert.equal(reviewed.title, undefined)
   assert.deepEqual([...reviewed.skills], ['SQL'])
   assert.deepEqual([...reviewed.certifications], [])
+})
+
+test('empty saved fields suggest job location and ATS notice threshold without replacing candidate facts', () => {
+  const base = { ...job, criteria: ['location', 'noticePeriod'], jobLocation: 'Test 1 / Delhi', suggestedNoticeDays: 30 }
+  for (const draft of [undefined, { answers: { location: ' ', noticeDays: null } }]) {
+    const current = { ...base, draft }
+    assert.equal(profileDraft(current).location, 'Test 1')
+    assert.equal(profileDraft(current).noticeDays, 30)
+    const actual = profileDetails({ ...current, location: 'Pune', noticeDays: 0 })
+    assert.equal(actual.location, 'Pune')
+    assert.equal(actual.noticeDays, 0)
+    assert.equal(actual.suggestedNotice, undefined)
+    const skipped = reviewedProfile(current, profileDraft(current), new Set([profileSteps(current).length - 1]))
+    assert.equal(skipped.location, undefined)
+    assert.equal(skipped.noticeDays, undefined)
+  }
+  const saved = profileDraft({ ...base, location: 'Pune', noticeDays: 0, draft: { answers: { location: 'Goa', noticeDays: 60 } } })
+  assert.equal(saved.location, 'Goa')
+  assert.equal(saved.noticeDays, 60)
 })

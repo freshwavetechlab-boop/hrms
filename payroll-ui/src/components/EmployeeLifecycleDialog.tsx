@@ -3,6 +3,7 @@ import { Alert, Button, Modal, Spin, Tag } from 'antd'
 import { DeleteOutlined, LinkOutlined, LogoutOutlined, ReloadOutlined, UserOutlined } from '@ant-design/icons'
 import { Link } from 'react-router-dom'
 import { useAuthSession } from './AuthGate'
+import EmployeeBlockingLinks from './EmployeeBlockingLinks'
 import { getJsonResult } from '../services/apiClient'
 import { deleteEmployee, type EmployeeDeletePreview } from '../services/settingsService'
 import { deleteSecurityUser } from '../services/securityService'
@@ -10,11 +11,13 @@ import type { Employee } from '../types/payroll'
 import './EmployeeLifecycleDialog.css'
 
 /** One on-demand dialog for the directory; never fetch the user list per row. */
-export default function EmployeeLifecycleDialog({ employee, onClose, onChanged, onResign }: {
+export default function EmployeeLifecycleDialog({ employee, clientName, onClose, onChanged, onResign }: {
+  clientName: string
   employee: Employee; onClose: () => void; onChanged: () => void | Promise<void>; onResign: (employee: Employee) => void
 }) {
   const session = useAuthSession()
   const [preview, setPreview] = useState<EmployeeDeletePreview | null>(null)
+  const [reviewLinks, setReviewLinks] = useState(false)
   const [loading, setLoading] = useState(true), [busy, setBusy] = useState<number | 'employee' | null>(null)
   const [error, setError] = useState(''), [notice, setNotice] = useState('')
   const generation = useRef(0), changed = useRef(false)
@@ -32,7 +35,7 @@ export default function EmployeeLifecycleDialog({ employee, onClose, onChanged, 
   }, [employee.id])
   useEffect(() => { void refresh(); return () => { generation.current++ } }, [refresh])
   const close = () => {
-    if (busy !== null) return
+    if (busy !== null || reviewLinks) return
     onClose()
     if (changed.current) void onChanged()
   }
@@ -82,6 +85,11 @@ export default function EmployeeLifecycleDialog({ employee, onClose, onChanged, 
         </div>)}</div> : <p className="employee-lifecycle-empty">{preview.linkedUsers ? 'No linked login to remove.' : preview.links.some(link => /login user/i.test(link)) ? 'Restart the updated API to manage the linked login here.' : 'No linked login found.'}</p>}
         {!!users.length && !canManageLogins && <p className="employee-lifecycle-hint">User management permission is required to remove a login.</p>}
         {!!users.some(user => user.id === session?.user.id) && <p className="employee-lifecycle-hint">Your signed-in account cannot be removed here.</p>}
+        {!!preview.links.length && <Button icon={<LinkOutlined />} disabled={loading || busy !== null} onClick={() => setReviewLinks(true)}>Review blocking links</Button>}
+        {reviewLinks && <EmployeeBlockingLinks clientId={employee.clientId} clientName={clientName} employeeIds={[employee.id]}
+          onClose={() => setReviewLinks(false)} onRefresh={message => {
+            setReviewLinks(false); setNotice(message); changed.current = true; void refresh()
+          }} />}
         {!!preview.links.length && <details className="employee-lifecycle-dependencies"><summary>Where this employee is used <Tag>{preview.dependencies?.length || preview.links.length}</Tag></summary>
           {preview.dependencies?.length ? preview.dependencies.map(item => <div key={item.key}><span>{item.label}</span><Tag>{item.count}</Tag>{item.route && <Link to={item.route} onClick={close}>View</Link>}</div>) : preview.links.map(link => <div key={link}>{link}</div>)}
         </details>}

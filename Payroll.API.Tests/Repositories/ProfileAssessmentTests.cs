@@ -50,6 +50,20 @@ public class ProfileAssessmentTests
     }
 
     [Fact]
+    public void Only_verified_location_and_notice_add_their_share_to_the_default_profile()
+    {
+        var job = Job with { MinimumMonths = 12, ExperienceRange = "1-3 years", JobTitle = "test roll", JobLocation = "Test 1" };
+        var answers = Empty with { ExperienceMonths = 12, Title = "consultant" };
+        decimal? Score(QuickReviewAnswers a) => RecruitmentTalentRepository.AssessProfile(job, a,
+            [Rule("experience", 20), Rule("roleSimilarity", 10), Rule("location", 5), Rule("noticePeriod", 5)],
+            new Dictionary<string, decimal>(), true)!.Score;
+        Assert.Equal(50m, Score(answers));
+        Assert.Equal(30, job.SuggestedNoticeDays);
+        Assert.Equal(75m, Score(answers with { Location = job.JobLocation, NoticeDays = job.SuggestedNoticeDays }));
+        Assert.Equal(70m, Score(answers with { Location = job.JobLocation, NoticeDays = 31 }));
+    }
+
+    [Fact]
     public void Confirmed_answers_produce_a_score_without_any_document()
     {
         var result = Assess(Empty with { ExperienceMonths = 36, Skills = ["SQL", "C#"], Qualification = " BE ", Certifications = ["PMP"] })!;

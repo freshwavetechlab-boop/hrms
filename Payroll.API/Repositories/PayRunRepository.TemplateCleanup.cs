@@ -166,8 +166,24 @@ public partial class PayRunRepository
         return HasRetained(document.RootElement);
     }
 
+    internal static async Task RemoveEmployeeDraftRowsAsync(MySqlConnection db, MySqlTransaction tx,
+        int clientId, int[] rowIds, int actorId)
+    {
+        var rows = (await db.QueryAsync<TemplateCleanupRow>("""
+            SELECT p.Id,p.EmployeeId,r.Id RunId,r.PayPeriod,r.Status RunStatus,p.NetPay,p.GrossPay,p.IsSkipped
+            FROM payrunemployees p JOIN payruns r ON r.Id=p.PayRunId AND r.ClientId=p.ClientId
+            WHERE p.ClientId=@clientId AND p.Id IN @rowIds AND r.Status='Draft'
+                AND p.PaymentStatus='Pending' AND p.PaymentDate IS NULL
+            ORDER BY r.Id,p.Id FOR UPDATE
+            """, new { clientId, rowIds }, tx)).ToList();
+        if (rows.Count != rowIds.Length)
+            throw new System.Data.DBConcurrencyException("Draft payroll changed. Refresh the employee review.");
+        await RemoveTemplatePayrollRowsAsync(db, tx, clientId, "", $"Admin #{actorId}", rows,
+            "Removed employee draft payroll result", actorId, employeeCleanup: true);
+    }
+
     private static async Task<HashSet<int>> RemoveTemplatePayrollRowsAsync(MySqlConnection db, MySqlTransaction tx, int clientId,
-        string templateId, string actor, List<TemplateCleanupRow> rows, string stepName, int? cleanupActorId = null)
+        string templateId, string actor, List<TemplateCleanupRow> rows, string stepName, int? cleanupActorId = null, bool employeeCleanup = false)
     {
         foreach (var row in rows)
         {
@@ -194,7 +210,7 @@ public partial class PayRunRepository
                 VALUES(@RunId,@employeeId,62,@stepName,UTC_TIMESTAMP(),UTC_TIMESTAMP(),'Success',@actor,
                     JSON_OBJECT('employeePayrollRowId',@Id,'paid',@Paid,'netPay',@NetPay,'period',@PayPeriod,'runStatus',@RunStatus),
                     JSON_OBJECT('assignedTemplateId',@templateId))
-                """, new { row.RunId, employeeId, actor, row.Id, row.Paid, row.NetPay, row.PayPeriod, row.RunStatus, templateId, stepName }, tx);
+                """, new { row.RunId, employeeId = employeeCleanup ? (int?)null : employeeId, actor, row.Id, row.Paid, row.NetPay, row.PayPeriod, row.RunStatus, templateId, stepName }, tx);
         }
         foreach (var run in rows.GroupBy(row => row.RunId))
         {

@@ -2244,7 +2244,7 @@ WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='attachment_storage_servers' AND CO
         await WriteAuditAsync(db, null, row.Id, row.ClientId, row.EntityType, row.EntityId, action, actorUserId, false, reason, ipAddress, userAgent, new { row.PublicId });
     }
 
-    private static Task WriteAuditAsync(MySqlConnection db, MySqlTransaction? transaction, long? attachmentId, int clientId, string entityType, long? entityId,
+    internal static Task WriteAuditAsync(MySqlConnection db, MySqlTransaction? transaction, long? attachmentId, int clientId, string entityType, long? entityId,
         string action, int? actorUserId, bool success, string failureReason, string ipAddress, string userAgent, object metadata) =>
         db.ExecuteAsync(@"INSERT INTO attachment_audit_logs
 (attachment_id,client_id,entity_type,entity_id,action,actor_user_id,success,failure_reason,ip_address,user_agent,metadata_json)

@@ -127,7 +127,7 @@ export default function EmployeeBulkSelectionAction({ kind, clientId, clientName
         {!!linked.length && <Button disabled={busy || unlinking} onClick={() => setCleanupRows(linked)}>Review blocking links ({linked.length} employees)</Button>}
       </Space>}
       {cleanupRows && preview && <EmployeeBlockingLinks clientId={clientId} clientName={clientName}
-        employees={cleanupRows} cleanupKeys={preview.cleanupKeys ?? []} onClose={() => setCleanupRows(undefined)}
+        employeeIds={cleanupRows.map(row => row.employeeId)} onClose={() => setCleanupRows(undefined)}
         onRefresh={notice => {
           setCleanupRows(undefined); setLoginLinks(false); setAttendanceMappings(false); setUnlinkNotice(notice)
           setPreview(null); setLoading(true); setRetry(value => value + 1)

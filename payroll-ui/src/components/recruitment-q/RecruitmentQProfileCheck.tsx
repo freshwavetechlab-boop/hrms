@@ -1,7 +1,7 @@
 import { Alert, Button, Checkbox, Input, InputNumber, Progress, Spin, Tag, message } from 'antd'
 import { useEffect, useState } from 'react'
 import { getJsonResult, postJson } from '../../services/apiClient'
-import { profileDraft, profileSteps, reviewedProfile, type QuickProfile, type ProfileAnswers, type ProfileResumeDraft } from '../../services/quickProfile'
+import { profileDetails, profileDraft, profileSteps, reviewedProfile, type QuickProfile, type ProfileAnswers, type ProfileResumeDraft } from '../../services/quickProfile'
 import type { RecruitmentApplicationListRow } from '../../types/payroll'
 import RecruitmentQEditorDrawer from './RecruitmentQEditorDrawer'
 
@@ -34,7 +34,10 @@ export default function RecruitmentQProfileCheck({ row, onClose, onSaved, onPend
   }, [path])
   useEffect(() => { onPendingChange({ dirty, busy }) }, [dirty, busy, onPendingChange])
   const steps = job ? profileSteps(job) : []
+  const hints = job && profileDetails(job)
   const step = steps[index]
+  const city = step?.fields.includes('location') && !!hints?.suggestedLocation && draft.location === hints.suggestedLocation
+  const notice = step?.fields.includes('noticeDays') && hints?.suggestedNotice != null && draft.noticeDays === hints.suggestedNotice
   const last = index === steps.length - 1
   const set = (edits: ProfileAnswers) => { setDirty(true); setDraft(current => ({ ...current, ...edits })) }
   async function next(skip: boolean) {
@@ -106,10 +109,16 @@ export default function RecruitmentQProfileCheck({ row, onClose, onSaved, onPend
         </>}
         {step.fields.includes('certifications') && checklist(job.certifications, 'certifications', job.knownCertifications)}
         {step.fields.includes('title') && <label>Current job title<Input maxLength={180} value={draft.title} onChange={e => set({ title: e.target.value })} /></label>}
-        {step.fields.includes('location') && <label>Current location{job.jobLocation && <small>Job location · {job.jobLocation}</small>}
-          <Input maxLength={180} value={draft.location} onChange={e => set({ location: e.target.value })} /></label>}
+        {step.fields.includes('location') && <label>Current location
+          {job.jobLocation && <small>Job location · {job.jobLocation}</small>}
+          <Input allowClear aria-label="Current location" maxLength={180} value={draft.location ?? ''} disabled={busy} onChange={e => set({ location: e.target.value })} /></label>}
         {step.fields.includes('noticeDays') && <label>Notice period in days<InputNumber aria-label="Notice period in days" min={0} max={3650} precision={0}
-          value={draft.noticeDays} onChange={value => set({ noticeDays: value ?? undefined })} /></label>}
+          value={draft.noticeDays ?? null} disabled={busy} onChange={value => set({ noticeDays: value ?? undefined })} />
+          {job.suggestedNoticeDays != null && <small>Full ATS points for {job.suggestedNoticeDays} days or less</small>}</label>}
+        {(city || notice) && <Alert type="warning" showIcon
+            message={city && notice ? 'Location and notice period are suggestions' : city ? 'Location is suggested from the job' : 'Notice period is suggested from the ATS rule'}
+            description="Confirm only if these are true for the candidate. Clear anything unknown before saving."
+            action={<Button size="small" disabled={busy} onClick={() => set({ ...(city && { location: '' }), ...(notice && { noticeDays: undefined }) })}>Clear suggestions</Button>} />}
       </section>
       <div className="q-profile-hint">Confirmed details update the candidate profile. This job’s draft uses only the answers you confirm here.
         {job.scoringEnabled === false ? ' ATS scoring is disabled for this client.' : ' Skipped requirements earn no points. Uploading a resume is optional and earns no extra points.'}

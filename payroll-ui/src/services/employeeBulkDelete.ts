@@ -17,11 +17,15 @@ export type BulkEmployeeDeletePreview = {
   unlinkableLoginLinks?: number
   unlinkableAttendanceMappings?: number
   cleanupKeys?: string[]
+  canReviewLinks?: boolean
 }
 
 export type EmployeeCleanupPreview = {
   reviewToken: string
   removable: number
+  children?: { key: string; label: string; count: number }[]
+  action?: 'delete' | 'unlink' | 'archive'
+  reason?: string
   rows: { employeeId: number; employeeCode: string; count: number; removable: number; firstPeriod: string; lastPeriod: string; protection: string }[]
 }
 
@@ -45,8 +49,8 @@ export type BulkEmployeeDeleteResult = {
 
 const path = '/api/employees/bulk-delete'
 
-export function previewEmployeeCleanup(clientId: number, employeeIds: number[], group: string, signal: AbortSignal) {
-  const body = { clientId, employeeIds, group }
+export function previewEmployeeCleanup(clientId: number, employeeIds: number[], group: string, signal: AbortSignal, children?: string[]) {
+  const body = { clientId, employeeIds, group, ...(children && { path: children }) }
   return postJson<typeof body, EmployeeCleanupPreview | null>(`${path}/cleanup/preview`, body, null,
     { signal, loader: false, toast: false, timeoutMs: 120000 })
 }

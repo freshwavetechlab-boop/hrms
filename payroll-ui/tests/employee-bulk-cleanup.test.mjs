@@ -30,3 +30,18 @@ test('blocking groups use the exact row selection and never turn a cleanup confi
     ['/api/employees/bulk-delete/cleanup', { clientId: 42, reviewToken: 'reviewed-group', permanent: true }]
   ])
 })
+
+test('nested cleanup sends the selected employee scope and keeps login unlink separate', async () => {
+  const requests = [], service = {}
+  new Function('exports', 'require', outputText)(service, () => ({ postJson: (url, body) => requests.push([url, body]) }))
+  const signal = new AbortController().signal
+  const path = ['employee_tax_declaration_lines.header_id.id', 'entity_attachments.entity_id.id']
+  await service.previewEmployeeCleanup(42, [127], 'tax-declarations', signal, [])
+  await service.previewEmployeeCleanup(42, [127], 'tax-declarations', signal, path)
+  await service.unlinkBulkEmployeeDependencies(42, 'login-token', true, false)
+  assert.deepEqual(requests, [
+    ['/api/employees/bulk-delete/cleanup/preview', { clientId: 42, employeeIds: [127], group: 'tax-declarations', path: [] }],
+    ['/api/employees/bulk-delete/cleanup/preview', { clientId: 42, employeeIds: [127], group: 'tax-declarations', path }],
+    ['/api/employees/bulk-delete/unlink', { clientId: 42, reviewToken: 'login-token', loginLinks: true, attendanceMappings: false }]
+  ])
+})
