@@ -67,7 +67,7 @@ public sealed partial class PayRunRepository
         SalaryComponents=new(part.SalaryInputs,StringComparer.OrdinalIgnoreCase),SalaryJson=JsonSerializer.Serialize(part.SalaryInputs),NamedInputs=part.NamedInputs,
         IsBulkSalaryInput=part.UsesMainTemplateInputs,LocationOperands=new(part.LocationOperands,StringComparer.OrdinalIgnoreCase),LocationFormulas=new(part.LocationFormulas,StringComparer.Ordinal),
         Designation=employee.Designation, PersonalDetails=employee.PersonalDetails, PersonalJson=employee.PersonalJson, DateOfBirth=employee.DateOfBirth,
-        PfExcluded=employee.PfExcluded,
+        PfExcluded=employee.PfExcluded, PfFormulaCeiling=employee.PfInputs.Ceiling,
         EsicCoveredEarlier=employee.EsicCoveredEarlier, DeferEsicToMonthly=deferEsic,
         Overtime=employee.Overtime,
         AllowPayableAbovePayrollDays=employee.AllowPayableAbovePayrollDays,
@@ -300,6 +300,7 @@ public sealed partial class PayRunRepository
         values["OT_HOURS"]=employee.Overtime?.Hours ?? 0;
         values["SHIFT_HOURS"]=employee.Overtime?.ShiftHours ?? 0;
         ResolvePayrollMonths(employee.PayrollDateOfBirth, period.PayPeriod, employee.PersonalJson).SetValues(values);
+        employee.PfInputs.SetValues(values);
         if (monthly.Values.Any(rows => ReferencesWageRate(rows[0].Line.Component.Formula))
             && employee.Wages?.Resolve(payableDays, payrollDays) is decimal wage)
             values[PayrollValueCatalogue.WageRate] = wage;

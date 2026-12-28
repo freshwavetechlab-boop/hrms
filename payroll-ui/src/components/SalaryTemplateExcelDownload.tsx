@@ -4,6 +4,8 @@ import { DownloadOutlined } from '@ant-design/icons'
 import type { Component, Structure, WorkLocation } from '../types/payroll'
 import { scopeSalaryTemplates } from '../utils/salaryTemplateContext'
 import { buildSalaryTemplateWorkbook } from '../utils/salaryTemplateWorkbook'
+import { getPfWageCeilings } from '../services/pfPolicyService'
+import { usesPfCeiling } from '../utils/employeeSkillFormula'
 import { downloadXlsx } from '../utils/xlsx'
 import './SalaryTemplateExcelExtractor.css'
 
@@ -28,10 +30,17 @@ export default function SalaryTemplateExcelDownload({ clientId, clientName, temp
     if (template?.excelSource?.workLocationLabel) setLocation(template.excelSource.workLocationLabel)
     setDays(template?.excelSource?.payrollDays || daysInMonth(month))
   }
-  const download = () => {
+  const download = async () => {
     if (!selected || days == null) return
     try {
-      const sheets = buildSalaryTemplateWorkbook(selected, components, { clientId, clientName, month, payrollDays: days, locationLabel: location })
+      let pfMonthlyCeiling: number | undefined
+      if (usesPfCeiling(selected, components)) {
+        const ceilings = await getPfWageCeilings()
+        pfMonthlyCeiling = ceilings.data.filter(row => row.effectiveFrom.slice(0, 7) <= month)
+          .sort((a, b) => b.effectiveFrom.localeCompare(a.effectiveFrom))[0]?.monthlyWageCeiling
+        if (!pfMonthlyCeiling) throw Error('Check the PF wage ceiling in Statutory Setup for this month.')
+      }
+      const sheets = buildSalaryTemplateWorkbook(selected, components, { pfMonthlyCeiling, clientId, clientName, month, payrollDays: days, locationLabel: location })
       const name = `${clientName}-${selected.name}${location ? `-${location}` : ''}-${month}-formulas`.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-').slice(0, 180)
       downloadXlsx(`${name}.xlsx`, sheets); setDownloaded(true); setError('')
     } catch (failure) { setError(failure instanceof Error ? failure.message : 'Unable to download this template.') }

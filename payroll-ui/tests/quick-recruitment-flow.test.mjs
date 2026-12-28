@@ -13,7 +13,16 @@ function service(name) {
   return context.exports
 }
 const { interviewNow, interviewWindow } = service('quickInterviewTime')
-const { profileSteps, profileDraft, reviewedProfile } = service('quickProfile')
+const { profileSteps, profileDraft, reviewedProfile, profileScorePending } = service('quickProfile')
+
+test('a draft refreshes during resume scoring and stops on success or failure', () => {
+  for (const atsJobStatus of ['Queued', 'Processing', 'Retry']) {
+    assert.equal(profileScorePending({ hasProfileDraft: true, atsJobStatus }), true)
+    assert.equal(profileScorePending({ hasProfileDraft: false, atsJobStatus }), false)
+  }
+  for (const atsJobStatus of ['Completed', 'Failed', 'Cancelled', null])
+    assert.equal(profileScorePending({ hasProfileDraft: true, atsJobStatus }), false)
+})
 const job = {
   version: 'test', criteria: ['experience', 'qualification', 'preferredSkills', 'roleSimilarity'],
   minimumMonths: 36, experienceMonths: null, title: 'Developer',
@@ -54,4 +63,15 @@ test('only reviewed fields reach the save request, including edited skills and n
   const draft = { ...profileDraft(job), skills: ['SQL'], location: 'Hidden' }
   const result = reviewedProfile(job, draft, new Set([0, 1]))
   assert.deepEqual(JSON.parse(JSON.stringify(result)), { version: 'test', skills: ['SQL'], title: 'Developer' })
+})
+
+test('review restores only this application’s answers and drops retired job choices', () => {
+  const reviewed = profileDraft({ ...job, knownSkills: ['SQL', 'C#'], qualification: 'BTech', certifications: ['PMP'],
+    draft: { answers: { experienceMonths: 0, skills: ['sql', 'Old requirement'], certifications: null, noticeDays: 0 } } })
+  assert.equal(reviewed.experienceMonths, 0)
+  assert.equal(reviewed.noticeDays, 0)
+  assert.equal(reviewed.qualification, undefined)
+  assert.equal(reviewed.title, undefined)
+  assert.deepEqual([...reviewed.skills], ['SQL'])
+  assert.deepEqual([...reviewed.certifications], [])
 })

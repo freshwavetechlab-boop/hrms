@@ -3,6 +3,8 @@ import { ArrowLeftOutlined, CalendarOutlined, CheckCircleOutlined, ClockCircleOu
   FileExcelOutlined, FileSearchOutlined, FileTextOutlined, InfoCircleOutlined, MailOutlined, MinusOutlined, PhoneOutlined, PlusOutlined, ReloadOutlined, SearchOutlined, StarOutlined, TeamOutlined, ThunderboltOutlined, UploadOutlined, VideoCameraOutlined } from '@ant-design/icons'
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react'
 import RecruitmentQProfileCheck from './RecruitmentQProfileCheck'
+import RecruitmentQDraftResume from './RecruitmentQDraftResume'
+import { profileScorePending, type ProfileResumeDraft } from '../../services/quickProfile'
 import RecruitmentQResumeUpload from './RecruitmentQResumeUpload'
 import { useRecruitmentApplicationsPage } from '../../hooks/useRecruitmentApplicationsPage'
 import { useRecruitmentPipelineTimings } from '../../hooks/useRecruitmentPipelineTimings'
@@ -235,7 +237,7 @@ function interviewProgress(status: string, result: string): { percent: number; t
 }
 
 const canMoveFrom = (lane: Lane) => lane !== 'Hired' && lane !== 'Not selected'
-const canScore = (row: Candidate) => row.resumeId && row.resumeAvailable !== false && !['Queued', 'Running', 'Retry'].includes(row.atsJobStatus || '')
+const canScore = (row: Candidate) => row.resumeId && row.resumeAvailable !== false && !['Queued', 'Processing', 'Running', 'Retry'].includes(row.atsJobStatus || '')
 const hasResume = (row: Candidate) => Boolean(row.resumeAttachmentPublicId || row.resumeId && row.resumeAvailable !== false)
 const resumeForApplication = (row: Candidate, resumes: RecruitmentCandidateDetail['resumes']) => {
   const available = resumes.filter(file => file.attachmentAvailable)
@@ -314,6 +316,7 @@ function PeopleEmpty({ title, children }: { title: string; children?: string }) 
 }
 
 function scoreLabel(row: Candidate) {
+  if (row.profileAtsScore != null) return { text: profileScorePending(row) ? 'Scoring resume…' : 'Profile ATS', tone: 'gold' }
   if (row.atsScore == null) return null
   if (row.quickPassScore == null && /ineligible|noteligible/i.test(row.eligibilityStatus || '')) return { text: 'Ineligible', tone: 'red' }
   if (row.quickPassScore == null && row.eligibilityStatus === 'NeedsReview') return { text: 'Review', tone: 'gold' }
@@ -357,6 +360,7 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
   const [intakeBusy, setIntakeBusy] = useState(false)
   const [intakePending, setIntakePending] = useState(false)
   const [uploadFor, setUploadFor] = useState<Candidate | null>(null)
+  const [draftFor, setDraftFor] = useState<{ row: Candidate; saved?: { draft: ProfileResumeDraft; company?: string } } | null>(null)
   const [resume, setResume] = useState<{ row: Candidate; publicId?: string } | null>(null)
   const [profile, setProfile] = useState<{ row: Candidate; detail: RecruitmentCandidateDetail } | null>(null)
   const [profileTab, setProfileTab] = useState('overview')
@@ -381,7 +385,8 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
   const canReviewAts = Boolean(user?.permissions.some(permission => ['recruitment.manage', 'settings.manage'].includes(permission.toLowerCase())))
   const canUpload = (row: Candidate) => row.clientId === clientId && !row.isInGlobalTalentPool &&
     (canReviewAts || hasRecruitmentPermission(user, 'attachment.recruitment.upload'))
-  const needsProfileCheck = (row: Candidate) => canReviewAts && !row.isInGlobalTalentPool && row.clientId === clientId && !hasResume(row) && row.atsScore == null
+  const canReadDraft = (row: Candidate) => canReviewAts && !row.isInGlobalTalentPool && row.clientId === clientId
+  const needsProfileCheck = (row: Candidate) => canReadDraft(row) && !row.resumeId && (row.atsScore == null || row.profileAtsScore != null)
   const includeStageMoves = (view === 'candidates' && canReviewAts) || (view === 'pipeline' && canManagePipeline)
   const query = useMemo(() => candidateView && clientId > 0 ? { clientId, page, pageSize, positionId: positionId || undefined, includeFacets, includeStageMoves: includeStageMoves || undefined,
     includePipelineLayout: view === 'pipeline' || undefined,
@@ -415,6 +420,40 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
   const shortlist = useRecruitmentApplicationsPage(interviewQueue)
   const reload = applications.reload
   const reloadShortlist = shortlist.reload
+  // Refresh only when a queued replacement finishes, without blanking the candidate list on each poll.
+  const pendingId = [profile?.row, ...applications.data?.rows ?? [], ...shortlist.data?.rows ?? []]
+    .find(row => row && row.clientId === clientId && profileScorePending(row))?.id
+  const openProfileId = profile?.row.id
+  useEffect(() => {
+    if (!pendingId) return
+    const controller = new AbortController()
+    let timer: number
+    let attempts = 0
+    let failures = 0
+    async function check() {
+      if (controller.signal.aborted || !pendingId) return
+      const result = await getApplicationsPage({ clientId, applicationId: pendingId, pageSize: 1, includeFacets: false,
+        includeStageMoves: includeStageMoves || undefined }, { signal: controller.signal }).catch(() => null)
+      if (controller.signal.aborted) return
+      const latest = result?.data?.rows.find(row => row.id === pendingId && row.clientId === clientId)
+      if (!latest && (result?.ok || ++failures >= 3)) return
+      if (latest) failures = 0
+      if (!latest || profileScorePending(latest)) {
+        timer = window.setTimeout(check, Math.min(15000, 3000 + 1000 * ++attempts))
+        return
+      }
+      setDraftFor(current => current?.row.id === pendingId ? { ...current, row: latest } : current)
+      reload()
+      reloadShortlist()
+      if (openProfileId === pendingId) {
+        const detail = await getCandidate(latest.candidateId).catch(() => null)
+        if (!controller.signal.aborted) setProfile(current => current?.row.id === pendingId
+          ? { row: latest, detail: detail ?? current.detail } : current)
+      }
+    }
+    timer = window.setTimeout(check, 2500)
+    return () => { controller.abort(); window.clearTimeout(timer) }
+  }, [pendingId, clientId, includeStageMoves, reload, reloadShortlist, openProfileId])
   const previousRefresh = useRef(refreshKey)
   const facets = applications.data?.filterOptions?.currentStage ? applications.data : candidateFacets?.clientId === clientId ? candidateFacets.data : null
   const intakeClientName = clientName || applications.data?.rows[0]?.clientName || 'Current client'
@@ -681,8 +720,10 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
       : { key: 'interview', label: row.activeInterviewId ? 'Scheduled interview' : row.hasPriorInterview ? 'Next round' : 'Plan interview', onClick: () => setSchedule({ row }) }
     const actions = [
       { key: 'profile', label: 'View candidate', onClick: () => void viewCandidate(row) },
+      ...(row.hasProfileDraft && canReadDraft(row) ? [{ key: 'draft', label: 'View resume draft', onClick: () => setDraftFor({ row }) }] : []),
       ...(canPreviewResume && hasResume(row) ? [{ key: 'resume', label: 'View resume', onClick: () => showResume(row) }] : []),
-      ...(!hasResume(row) && canUpload(row) ? [{ key: 'upload', label: 'Upload resume', onClick: () => setUploadFor(row) }] : []),
+      ...((!hasResume(row) || row.hasProfileDraft) && canUpload(row) && !profileScorePending(row)
+        ? [{ key: 'upload', label: row.resumeId ? 'Replace resume' : 'Upload resume', onClick: () => setUploadFor(row) }] : []),
       ...(permissions.canScheduleInterview && (row.isInterviewReady || lane === 'Interview') ? [interviewAction] : []),
       ...(permissions.canManageOffers && lane === 'Offer' ? [{ key: 'offer', label: 'Make offer letter', onClick: () => void openOffer(row) }] : []),
       ...(canManagePipeline && canScore(row) && canMoveFrom(lane) ? [{ key: 'score', label: 'Score resume', disabled: scoringId != null, onClick: () => void runScore(row) }] : []),
@@ -692,6 +733,9 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
   }
 
   function resumeButton(row: Candidate, iconOnly = false) {
+    if (!hasResume(row) && row.hasProfileDraft && canReadDraft(row)) return <Button size="small" type={iconOnly ? 'text' : 'default'}
+      aria-label={`View resume draft for ${row.candidateName}`} title="View FrevOne resume draft" icon={<FileTextOutlined />}
+      onClick={() => setDraftFor({ row })}>{!iconOnly && 'View resume draft'}</Button>
     if (!hasResume(row)) return canUpload(row) ? <Button className="q-resume-missing" size="small" icon={<UploadOutlined />}
       aria-label={`Upload resume for ${row.candidateName}`} title="No resume · Upload resume" onClick={() => setUploadFor(row)}>{!iconOnly && 'Upload resume'}</Button> : null
     return canPreviewResume && hasResume(row) ? <Button type={iconOnly ? 'text' : 'default'} size="small" icon={<FileSearchOutlined />}
@@ -704,6 +748,9 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
   }
 
   function atsScoreBadge(row: Candidate) {
+    if (row.profileAtsScore != null) return <ScoreChip score={row.profileAtsScore}
+      label={`Profile ATS score ${Math.round(row.profileAtsScore)} for ${row.candidateName}`}
+      onClick={canReadDraft(row) ? () => setDraftFor({ row }) : undefined} />
     const imported = row.importedAtsScore != null && row.atsScore === row.importedAtsScore && !row.atsOverridden
     if (view !== 'pipeline' && imported)
       return <Tag title="Score supplied in the bulk candidate workbook">{row.importedAtsScore} · Imported</Tag>
@@ -712,6 +759,11 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
   }
 
   function atsSuggestionBadge(row: Candidate, compact = false) {
+    if (row.profileAtsScore != null || (row.hasProfileDraft && row.atsScore == null)) {
+      const label = profileScorePending(row) ? 'Scoring resume…' : row.profileAtsScore != null ? 'Profile ATS' : 'Resume draft'
+      return canReadDraft(row) ? <button type="button" className="recruitment-q-score-suggestion recruitment-q-action-badge q-profile-action"
+        onClick={() => setDraftFor({ row })}>{label}</button> : <span>{label}</span>
+    }
     if (needsProfileCheck(row)) return <button type="button" className="recruitment-q-score-suggestion recruitment-q-action-badge q-profile-action"
       onClick={() => setAtsReview({ row, mode: 'review' })}>Check profile</button>
     const suggestion = scoreLabel(row)
@@ -735,7 +787,7 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
       <div className="recruitment-q-candidate-step" data-caption="Step">{stepButton(row)}</div>
       <time className="recruitment-q-candidate-applied recruitment-q-person-subtitle" dateTime={row.appliedAt || undefined} data-caption="Applied">{formatDate(row.appliedAt)}</time>
       <span className="recruitment-q-candidate-actions">{candidateEditButton(row)}{resumeButton(row, true)}{candidateActions(row)}
-        {!hasResume(row) && <small className="q-no-resume">No resume</small>}</span>
+        {!hasResume(row) && <small className="q-no-resume">{row.hasProfileDraft ? 'Draft resume' : 'No resume'}</small>}</span>
       <CandidateMoreDetails row={row} />
     </li>
   }
@@ -910,8 +962,9 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
             {canManagePipeline && canScore(row) && <Button type="primary" icon={<ThunderboltOutlined />} loading={scoringId === row.id}
               disabled={scoringId != null && scoringId !== row.id} onClick={() => void runScore(row)}>{row.atsScore == null ? 'Score resume' : 'Rescore resume'}</Button>}</div>
         </div>
-        <div className="recruitment-q-profile-rings"><ScoreRing label={importedProfile && row.importedAtsScore != null ? 'Imported ATS score' : 'ATS score'}
-          score={row.atsScore} onClick={importedProfile && row.importedAtsScore != null ? undefined : () => setAtsReview({ row, mode: 'score' })} />
+        <div className="recruitment-q-profile-rings"><ScoreRing label={row.profileAtsScore != null ? 'Profile ATS' : importedProfile && row.importedAtsScore != null ? 'Imported ATS score' : 'ATS score'}
+          score={row.atsScore} onClick={row.profileAtsScore != null ? (canReadDraft(row) ? () => setDraftFor({ row }) : undefined)
+            : importedProfile && row.importedAtsScore != null ? undefined : () => setAtsReview({ row, mode: 'score' })} />
           <ScoreRing label="AI score" score={score?.aiScore} onClick={score?.aiScore != null ? () => setAtsReview({ row, mode: 'review' }) : undefined} /></div>
       </section>
       <div className="recruitment-q-profile-tabs recruitment-q-glass" aria-label="Candidate profile sections">
@@ -941,7 +994,9 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
         {profileInterviews.length ? <ul className="recruitment-q-people-list">{profileInterviews.map(interviewRow)}</ul>
           : <PeopleEmpty title="No interviews yet" />}
       </>}
-      {profileTab === 'documents' && (documents.length || resumeVisible ? <ul className="recruitment-q-people-list">
+      {profileTab === 'documents' && (documents.length || resumeVisible || (row.hasProfileDraft && canReadDraft(row)) ? <ul className="recruitment-q-people-list">
+        {row.hasProfileDraft && canReadDraft(row) && <li className="recruitment-q-glass recruitment-q-interview-row"><strong>FrevOne resume draft</strong>
+          <Button icon={<FileTextOutlined />} onClick={() => setDraftFor({ row })}>View draft</Button></li>}
         {resumeVisible && <li className="recruitment-q-glass recruitment-q-interview-row"><div><strong>{applicationResume?.id === row.resumeId ? 'Application resume' : 'Candidate resume'}</strong>
           {applicationResume?.originalFileName && <p className="recruitment-q-person-subtitle">{applicationResume.originalFileName}</p>}</div>
           <Button size="small" icon={wordResume ? <DownloadOutlined /> : <FileSearchOutlined />} onClick={() => showResume(row)}>{resumeActionLabel}</Button></li>}
@@ -1159,13 +1214,20 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
       {permissions.canManageCandidates && move?.row.resumeId && <RecruitmentEligibilityReviewButton applicationId={move.row.id} onChanged={async () => { changed(); await openMove(move.row) }} />}
     </Modal>
 
+    {draftFor && canReadDraft(draftFor.row) && <RecruitmentQDraftResume key={draftFor.row.id} row={draftFor.row} saved={draftFor.saved}
+      onClose={() => setDraftFor(null)}
+      onEdit={needsProfileCheck(draftFor.row) ? () => { setDraftFor(null); setAtsReview({ row: draftFor.row, mode: 'review' }) } : undefined}
+      onUpload={canUpload(draftFor.row) && !profileScorePending(draftFor.row) ? () => { setDraftFor(null); setUploadFor(draftFor.row) } : undefined} />}
     {uploadFor && <RecruitmentQResumeUpload row={uploadFor} onPendingChange={setEditorState}
       onClose={() => { setUploadFor(null); setEditorState({ dirty: false, busy: false }) }}
       onSaved={() => { setUploadFor(null); setEditorState({ dirty: false, busy: false }); changed(); void refreshCandidate(uploadFor) }} />}
     {atsReview && (needsProfileCheck(atsReview.row)
       ? <RecruitmentQProfileCheck key={atsReview.row.id} row={atsReview.row} onClose={closeAtsReview} onPendingChange={setEditorState}
           onUpload={canUpload(atsReview.row) ? () => { closeAtsReview(); setUploadFor(atsReview.row) } : undefined}
-          onSaved={() => { closeAtsReview(); changed(); void refreshCandidate(atsReview.row) }} />
+          onSaved={(draft, company) => {
+            const row = { ...atsReview.row, hasProfileDraft: true, profileAtsScore: draft.score, atsScore: draft.score }
+            closeAtsReview(); setDraftFor({ row, saved: { draft, company } }); changed(); void refreshCandidate(row)
+          }} />
       : <Suspense fallback={<Spin aria-label="Loading ATS review" />}><RecruitmentQAtsReview key={`${atsReview.row.id}:${atsReview.mode}`}
       row={atsReview.row} mode={atsReview.mode} canOverride={canReviewAts} canPreviewResume={canPreviewResume} onPendingChange={setEditorState} onClose={closeAtsReview}
       onChanged={async () => { changed(); await refreshCandidate(atsReview.row) }}>

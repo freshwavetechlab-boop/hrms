@@ -16,9 +16,10 @@ public sealed partial class RecruitmentTalentRepository
         LEFT JOIN clients cl ON cl.Id=a.ClientId
         LEFT JOIN authusers u ON u.Id=a.RecruiterUserId
         LEFT JOIN recruitment_application_scores s ON s.ApplicationId=a.Id AND s.IsCurrent=TRUE AND (a.ResumeId IS NULL OR s.ResumeId=a.ResumeId)
-        """ + BulkProfileJoin;
+        """ + BulkProfileJoin + ProfileReviewJoin;
     private const string PageCandidateName = "TRIM(CONCAT(COALESCE(c.FirstName,''),' ',COALESCE(c.LastName,'')))";
-    private const string PageScore = "COALESCE(s.OverrideScore,s.TotalScore," + BulkScoreSql + ")";
+    private const string DocumentScore = "COALESCE(s.OverrideScore,s.TotalScore," + BulkScoreSql + ")";
+    private const string PageScore = "COALESCE(" + DocumentScore + "," + ProfileScoreSql + ")";
     private const string PageNew = "LOWER(COALESCE(a.CurrentStage,'')) REGEXP 'new|application|intake'";
     private const string PageRejected = "LOWER(CONCAT_WS(' ',a.CurrentStage,a.CurrentStatus)) REGEXP 'reject|withdraw'";
     private const string PagePublished = "LOWER(COALESCE(a.SourceType,'')) REGEXP 'public[[:space:]]*job|career'";
@@ -89,7 +90,7 @@ public sealed partial class RecruitmentTalentRepository
                 filters.Add("NOT EXISTS(SELECT 1 FROM recruitment_interviews scheduled WHERE scheduled.ApplicationId=a.Id AND scheduled.Status IN ('Scheduled','Rescheduled'))");
                 break;
             case "pipeline":
-                filters.Add($"{PageScore} >= COALESCE(NULLIF(s.ShortlistThreshold,0),60)");
+                filters.Add($"{DocumentScore} >= COALESCE(NULLIF(s.ShortlistThreshold,0),60)");
                 filters.Add($"NOT ({PageNew}) AND NOT ({PageRejected})");
                 break;
         }
@@ -177,6 +178,7 @@ public sealed partial class RecruitmentTalentRepository
         if (query.IncludeStageMoves == true && user.Permissions.Any(permission =>
             permission.Equals("recruitment.manage", StringComparison.OrdinalIgnoreCase) || permission.Equals("settings.manage", StringComparison.OrdinalIgnoreCase)))
             await PopulateStageMovesAsync(db, result.Rows, user, cancellationToken);
+        foreach (var row in result.Rows) ApplyProfileScoreForDisplay(row);
         return result;
 
         void Add(string clause, string parameter, object? value)
@@ -356,7 +358,7 @@ WHERE a.Id IN @Ids ORDER BY t.DisplayOrder,t.Id", new { Ids = managed.Keys.ToArr
         {
             parameters.Add("AssessmentOffset", offset);
             var slice = (await db.QueryAsync<(long Id, decimal? ImportedScore)>(new CommandDefinition(
-                $"SELECT a.Id,{BulkScoreSql} ImportedScore{PageApplicationJoin}{where} ORDER BY {order} LIMIT @AssessmentLimit OFFSET @AssessmentOffset",
+                $"SELECT a.Id,COALESCE({BulkScoreSql},IF(s.Id IS NULL,{ProfileScoreSql},NULL)) ImportedScore{PageApplicationJoin}{where} ORDER BY {order} LIMIT @AssessmentLimit OFFSET @AssessmentOffset",
                 parameters, cancellationToken: cancellationToken))).ToArray();
             if (slice.Length == 0) break;
             var assessments = await ApplicationEligibilityByIdAsync(db, slice.Select(row => row.Id).ToArray());

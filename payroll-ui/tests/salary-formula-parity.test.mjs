@@ -14,6 +14,19 @@ const { evaluatePayrollFormula: evaluate, inspectPayrollFormula, payrollFormulaE
 const { validateSalaryTemplateFormula: validate, suggestSalaryTemplateFormula: suggest } = load('salaryTemplateFormulaValidation')
 const { calculateSalaryDetails, calculateSalaryTotals } = load('salary')
 
+test('PF inputs use the selected month and employee switch without saving calculated wages', () => {
+  const basic = { id: '1', code: 'BASIC', active: true, category: 'Earning', proRata: true, calculationType: 'Formula',
+    formula: '(MONTHLY_CTC - IF(PF_INCLUDED, ROUND(MIN(MONTHLY_CTC / 2.13, PF_MONTHLY_CEILING) * 13%, 0), 0)) / 2' }
+  const template = { lines: [{ componentId: '1' }] }
+  const preview = context => calculateSalaryDetails(41950 * 12, [basic], template, {}, context)[0]
+  assert.equal(preview({ pfMonthlyCeiling: 15000 }).pfBased, true)
+  assert.equal(preview({ pfMonthlyCeiling: 15000 }).monthly, 20000)
+  assert.equal(preview({ pfMonthlyCeiling: 15000, pfIncluded: 0 }).monthly, 20975)
+  assert.equal(preview({ pfMonthlyCeiling: 25000 }).monthly, 19695)
+  assert.match(preview({}).error, /PF_MONTHLY_CEILING/)
+  assert.equal(load('salary').calculateSalaryJson(41950 * 12, [basic], template), '{}')
+})
+
 test('Salary Rules edit only the chosen IF branch and preserve the previous formula and other dimension', () => {
   const { employeeRuleBranch, employeeRuleTokens, withEmployeeRule } = load('employeeSalaryRules')
   const old = 'IF(SKILL_IS_TEAM_LEADER, 8000, IF(REVISED_CTC = 0, MONTHLY_CTC, REVISED_CTC) * HARDSHIP_RATE%)'

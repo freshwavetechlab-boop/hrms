@@ -1,12 +1,12 @@
 import { isBirthdayAllowance, supportsProRata } from './salaryTemplateInput'
-import { employeeSkillValues, usesWageRate } from './employeeSkillFormula'
+import { employeeSkillValues, usesPfInput, usesWageRate } from './employeeSkillFormula'
 import type { Component, Structure } from '../types/payroll'
 import { evaluatePayrollFormula, roundPayroll } from './payrollFormula'
 
 export const money = (value: number | undefined) => `Rs ${Math.round(value || 0).toLocaleString('en-IN')}`
 export const percent = (value: number | undefined) => value === undefined || value === null ? '-' : `${value > 0 ? '+' : ''}${value}%`
-export type SalaryCalculationContext = { employeeProRata?: Record<string, boolean>; skillCategory?: string; wageRate?: number | null; designation?: string; employmentType?: string; payrollDays?: number; payableDays?: number; presentDays?: number; allowPayableAbovePayrollDays?: boolean; birthdayMonthEligible?: number | null; dobMonth?: number | null; payrollMonth?: number | null; birthdayAllowanceIncluded?: boolean }
-export type SalaryCalculationRow = { line: Structure['lines'][number]; component: Component; monthly: number; annual: number; earned?: number; source?: string; calculationType?: string; proRata?: boolean; error?: string; dailyRate?: number; units?: number; categoryBased?: boolean; birthdayBased?: boolean }
+export type SalaryCalculationContext = { employeeProRata?: Record<string, boolean>; skillCategory?: string; wageRate?: number | null; designation?: string; employmentType?: string; payrollDays?: number; payableDays?: number; presentDays?: number; allowPayableAbovePayrollDays?: boolean; birthdayMonthEligible?: number | null; pfIncluded?: number; pfMonthlyCeiling?: number | null; dobMonth?: number | null; payrollMonth?: number | null; birthdayAllowanceIncluded?: boolean }
+export type SalaryCalculationRow = { line: Structure['lines'][number]; component: Component; monthly: number; annual: number; earned?: number; source?: string; calculationType?: string; proRata?: boolean; error?: string; dailyRate?: number; units?: number; pfBased?: boolean; categoryBased?: boolean; birthdayBased?: boolean }
 export type SalaryTotals = { gross: number; deductions: number; net: number; employerCost: number }
 
 const numberFrom = (value: string | number | undefined) => {
@@ -131,11 +131,14 @@ function salaryAtGross(ctc: number, components: Component[], salaryStructure: St
     if (gross === undefined && /\bGROSS\b/i.test(text)) throw Error(grossNeeded)
     return evaluatePayrollFormula(text, { ...employeeSkillValues(text, context.skillCategory, byCode, context.designation, context.employmentType), ...byCode,
       ...(context.wageRate != null ? { WAGE_RATE: context.wageRate } : {}),
+      PF_INCLUDED: context.pfIncluded ?? 1,
+      ...(context.pfMonthlyCeiling != null ? { PF_MONTHLY_CEILING: context.pfMonthlyCeiling } : {}),
       DOB_MONTH: context.dobMonth ?? 0, PAYROLL_MONTH: context.payrollMonth ?? 0,
       BIRTHDAY_MONTH_ELIGIBLE: context.birthdayAllowanceIncluded !== false && context.birthdayMonthEligible === 1 ? 1 : 0,
       SHIFT_HOURS: 0, CTC: monthlyCtc, MONTHLY_CTC: monthlyCtc, ANNUAL_CTC: monthlyCtc * 12, PAYROLL_DAYS: payrollDays, TOTAL_DAYS: payrollDays, WORKING_DAYS: payrollDays, PAYABLE_DAYS: payableDays, PRESENT_DAYS: presentDays, LOP_DAYS: Math.max(0, payrollDays - payableDays) })
   }
   const rows: SalaryCalculationRow[] = []
+  const pfCodes = new Set(['PF_INCLUDED', 'PF_MONTHLY_CEILING'])
   const categoryCodes = new Set<string>()
   const birthdayCodes = new Set(['BIRTHDAY_MONTH_ELIGIBLE', 'DOB_MONTH', 'PAYROLL_MONTH'])
   for (const { line, component } of ordered) {
@@ -203,17 +206,19 @@ function salaryAtGross(ctc: number, components: Component[], salaryStructure: St
     const operands = calcType === 'Formula' ? (source.toUpperCase().match(/\b[A-Z_][A-Z0-9_]*\b/g) ?? [])
       .map(token => token.replace(/_(?:MONTHLY|EARNED)$/, '')) : []
     const categoryBased = operands.some(token => token === 'WAGE_RATE' || /^(SKILL|DESIGNATION|EMPLOYEE_TYPE)_IS_/.test(token) || categoryCodes.has(token))
+    const pfBased = operands.some(token => pfCodes.has(token))
+    if (pfBased) { pfCodes.add(String(component.id).toUpperCase()); pfCodes.add(component.code.toUpperCase()) }
     const birthdayBased = operands.some(token => birthdayCodes.has(token))
     if (categoryBased) { categoryCodes.add(String(component.id).toUpperCase()); categoryCodes.add(component.code.toUpperCase()) }
     if (birthdayBased) { birthdayCodes.add(String(component.id).toUpperCase()); birthdayCodes.add(component.code.toUpperCase()) }
-    rows.push({ line, component, monthly, earned, ...(categoryBased ? { categoryBased } : {}), ...(birthdayBased ? { birthdayBased } : {}), annual: roundPayroll(monthly * 12), source, calculationType: calcType, proRata, error, dailyRate, units: dailyRate === undefined ? undefined : payableDays })
+    rows.push({ line, component, monthly, earned, ...(pfBased ? { pfBased } : {}), ...(categoryBased ? { categoryBased } : {}), ...(birthdayBased ? { birthdayBased } : {}), annual: roundPayroll(monthly * 12), source, calculationType: calcType, proRata, error, dailyRate, units: dailyRate === undefined ? undefined : payableDays })
   }
   return rows
 }
 
 export function calculateSalaryJson(ctc: number, components: Component[], salaryStructure?: Structure, overrides: Record<string, string | number> = {}, context: SalaryCalculationContext = {}) {
   // Dated wage outputs belong to the payroll period. Persist only the employee's explicit inputs.
-  if (usesWageRate(salaryStructure, components)) return JSON.stringify(overrides)
+  if (usesWageRate(salaryStructure, components) || usesPfInput(salaryStructure, components)) return JSON.stringify(overrides)
   return JSON.stringify(Object.fromEntries(calculateSalaryDetails(ctc, components, salaryStructure, overrides, context).map(row => [row.component.id, String(row.dailyRate ?? row.monthly)])))
 }
 

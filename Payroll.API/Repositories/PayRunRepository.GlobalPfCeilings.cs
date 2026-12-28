@@ -7,6 +7,36 @@ namespace Payroll.API.Repositories;
 
 public partial class PayRunRepository
 {
+    // Salary formulas use a full-month input, even when PF is excluded or the contribution
+    // itself is split into several dated segments. Keep the Basic Pay eligibility cutoff.
+    internal static decimal? MonthlyPfCeiling(IEnumerable<PfWageCeilingVersion> ceilings, string payPeriod)
+    {
+        var cutoff = DateOnly.FromDateTime(PayPeriodStart(payPeriod).AddMonths(1));
+        return ceilings.Where(v => v.EffectiveFrom < cutoff).MaxBy(v => v.EffectiveFrom)?.MonthlyWageCeiling;
+    }
+
+    private readonly record struct PfFormulaInputs(bool Excluded, decimal? Ceiling)
+    {
+        public static PfFormulaInputs Resolve(bool excluded, decimal? globalCeiling, PfPolicyPeriod? period)
+        {
+            var rules = period?.Versions.MaxBy(v => v.EffectiveFrom)?.Contributions;
+            var employee = rules?.FirstOrDefault(r => r.StatutoryType == "PF Employee") ?? rules?.FirstOrDefault();
+            return new(excluded, globalCeiling ?? employee?.GlobalWageCeiling ?? employee?.MonthlyWageCeiling);
+        }
+
+        public void SetValues(Dictionary<string, decimal> values)
+        {
+            values[PayrollValueCatalogue.PfIncluded] = Excluded ? 0m : 1m;
+            if (Ceiling.HasValue) values[PayrollValueCatalogue.PfMonthlyCeiling] = Ceiling.Value;
+        }
+
+        public void AddInputs(List<PayrollSimulationInput> inputs)
+        {
+            inputs.Add(new(PayrollValueCatalogue.PfIncluded, Excluded ? 0m : 1m, "PF inclusion", "Flag"));
+            if (Ceiling.HasValue) inputs.Add(new(PayrollValueCatalogue.PfMonthlyCeiling, Ceiling, "Monthly PF wage ceiling", "Amount"));
+        }
+    }
+
     // Only read a rate from a recognizable wage-times-rate formula. Conditional
     // legacy ceilings are normalized by the existing proven IF-to-MIN rewrite.
     internal static (string WageBase, decimal Rate, int? Digits)? ReadGlobalPfFormula(string formula) =>

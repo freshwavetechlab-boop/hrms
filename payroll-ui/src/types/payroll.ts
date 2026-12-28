@@ -124,6 +124,8 @@ export type RecruitmentApplicationListRow = RecruitmentCandidateApplication & {
   activeInternalRoom?: boolean
   hasPriorInterview?: boolean
   importedAtsScore?: number | null
+  profileAtsScore?: number | null
+  hasProfileDraft?: boolean
   interviewSkipped?: boolean
   currentCtc?: number | null; expectedCtc?: number | null; noticePeriodDays?: number | null
   resumeAttachmentPublicId?: string | null; stageMoves?: RecruitmentApplicationStageMove[]

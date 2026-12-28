@@ -7,6 +7,10 @@ const usesEmployeeFlag = (structure: Structure | undefined, components: Componen
     return !!expression && flag.test(expression)
   })
 
+export const usesPfCeiling = (structure: Structure | undefined, components: Component[]) =>
+  usesEmployeeFlag(structure, components, /\bPF_MONTHLY_CEILING\b/i)
+export const usesPfInput = (structure: Structure | undefined, components: Component[]) =>
+  usesEmployeeFlag(structure, components, /\bPF_(INCLUDED|MONTHLY_CEILING)\b/i)
 export const usesWageRate = (structure: Structure | undefined, components: Component[]) =>
   usesEmployeeFlag(structure, components, /\bWAGE_RATE\b/i)
 export const usesEmployeeCategoryFormula = (structure: Structure | undefined, components: Component[]) =>

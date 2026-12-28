@@ -30,7 +30,11 @@ export default function RecruitmentQResumeUpload({ row, onClose, onSaved, onPend
         if (!field) continue
         const result = await uploadCandidateResume(row.candidateId, field.id, file, { applicationId: row.id }, setPercent)
         if (!result.ok) { setError(result.error || 'Could not upload this resume.'); return }
-        void message.success('Resume uploaded.')
+        if (row.hasProfileDraft && result.data.resume?.parsingStatus === 'Parsed')
+          void message.success('Resume uploaded. ATS recalculation queued for this application.')
+        else if (row.hasProfileDraft)
+          void message.warning('Resume uploaded, but parsing did not complete. The profile draft is still available.')
+        else void message.success('Resume uploaded.')
         onSaved()
         return
       }
@@ -39,14 +43,17 @@ export default function RecruitmentQResumeUpload({ row, onClose, onSaved, onPend
     finally { setBusy(false) }
   }
 
-  return <RecruitmentQEditorDrawer open eyebrow={row.positionTitle} title="Upload resume" description={row.candidateName}
+  return <RecruitmentQEditorDrawer open eyebrow={row.positionTitle} title={row.resumeId ? 'Replace resume' : 'Upload resume'} description={row.candidateName}
     width="min(500px, 100vw)" closable={!busy} maskClosable={!busy && !file} keyboard={!busy} onClose={onClose}
     footer={<div className="recruitment-q-editor-footer">
       <Button disabled={busy} onClick={onClose}>Cancel</Button>
-      <Button type="primary" disabled={!file} loading={busy} onClick={() => void upload()}>Upload resume</Button>
+      <Button type="primary" disabled={!file} loading={busy} onClick={() => void upload()}>{row.resumeId ? 'Replace resume' : 'Upload resume'}</Button>
     </div>}>
     <div className="q-profile-check">
       <section className="recruitment-q-editor-section">
+        {row.hasProfileDraft && <Alert type="info" showIcon message={row.resumeId
+          ? 'This replaces the current resume for this application. The saved profile draft is kept.'
+          : 'Optional. ATS will reassess this application once it can read the PDF. Your profile draft is kept.'} />}
         <label>Resume (PDF)<input type="file" disabled={busy} accept=".pdf,application/pdf"
           onChange={event => { setError(''); setFile(event.target.files?.[0]) }} /></label>
         {busy && <Progress percent={percent} />}

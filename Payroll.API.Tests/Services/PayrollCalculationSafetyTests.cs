@@ -11,7 +11,7 @@ public class PayrollCalculationSafetyTests
     private static object Component(string id, string code, string formula, string category = "Earning", int priority = 10, bool prorata = false, bool taxable = true, string statutory = "None", string calculation = "Formula") =>
         new { id, code, name = code, formula, value = formula, category, priority, proRata = prorata, taxable, statutoryType = statutory, calculationType = calculation, active = true, payType = "Fixed Pay" };
 
-    private static PayRunEmployee Calculate(object[] components, decimal days = 30, Dictionary<string, decimal>? overrides = null, decimal tds = -1, decimal seedTds = 0, PayrollAdjustment[]? adjustments = null, string client = "11", decimal annualCtc = 360000m, int payrollDays = 30, PfPolicyPeriod? pfPeriod = null, string salaryStructureId = "1", object? statutory = null, bool bulkSalaryInputs = false, string? salaryInputTemplateId = null, string? skillCategory = null, string? dob = null, string? designation = null, string? employmentType = null, CategoryWages? wages = null, string? personalJson = null)
+    private static PayRunEmployee Calculate(object[] components, decimal days = 30, Dictionary<string, decimal>? overrides = null, decimal tds = -1, decimal seedTds = 0, PayrollAdjustment[]? adjustments = null, string client = "11", decimal annualCtc = 360000m, int payrollDays = 30, PfPolicyPeriod? pfPeriod = null, string salaryStructureId = "1", object? statutory = null, bool bulkSalaryInputs = false, string? salaryInputTemplateId = null, string? skillCategory = null, string? dob = null, string? designation = null, string? employmentType = null, CategoryWages? wages = null, string? personalJson = null, decimal? pfCeiling = null)
     {
         var repo = typeof(PayRunRepository);
         var type = repo.GetNestedType("PayRunSourceEmployee", BindingFlags.NonPublic)!;
@@ -21,6 +21,7 @@ public class PayrollCalculationSafetyTests
         Set("IsBulkSalaryInput", bulkSalaryInputs);
         if (personalJson is not null) Set("PersonalJson", personalJson);
         if (wages is not null) Set("Wages", wages);
+        if (pfCeiling.HasValue) Set("PfFormulaCeiling", pfCeiling.Value);
         if (designation is not null) Set("Designation", designation);
         if (skillCategory is not null || dob is not null || employmentType is not null) Set("PersonalJson", JsonSerializer.Serialize(new { skillCategory, dob, employmentType }));
         if (salaryInputTemplateId is not null) Set("SalaryInputTemplateId", salaryInputTemplateId);
@@ -50,6 +51,21 @@ public class PayrollCalculationSafetyTests
         Assert.Equal(phone, Amount(row, "PHONE"));
         Assert.Equal(linked, Amount(row, "LINKED"));
         Assert.Equal(phone + linked, row.NetPay);
+    }
+
+    [Theory]
+    [InlineData(false, 10000, 13000)]
+    [InlineData(true, 10487.5, 13633.75)]
+    public void RegularPayrollRecalculatesPfDependentWagesDespiteLegacyMonthlyAmounts(bool off, decimal basic, decimal net)
+    {
+        object[] components = [
+            Component("1", "BASIC", "(MONTHLY_CTC - IF(PF_INCLUDED, ROUND(MIN(MONTHLY_CTC / 2.13, PF_MONTHLY_CEILING) * 13%, 0), 0)) / 2", prorata: true),
+            Component("2", "HRA", "BASIC * 30%", prorata: true, priority: 20)];
+        var row = Calculate(components, days: 15, annualCtc: 41950 * 12, pfCeiling: 15000,
+            personalJson: off ? """{"pfApplicable":false}""" : "{}",
+            overrides: new() { ["1"] = 100, ["2"] = 30 });
+        Assert.Equal(basic, Amount(row, "BASIC"));
+        Assert.Equal(net, row.NetPay);
     }
 
     [Fact]

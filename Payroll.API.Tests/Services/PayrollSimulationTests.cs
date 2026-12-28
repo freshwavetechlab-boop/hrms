@@ -15,6 +15,44 @@ public class PayrollSimulationTests
     };
 
     [Theory]
+    [InlineData(false, false, 15000, 20000)]
+    [InlineData(false, true, 15000, 20975)]
+    [InlineData(true, false, 15000, 20000)]
+    [InlineData(true, true, 25000, 20975)]
+    public void MonthlyPfInputsUseEmployeeInclusionAndFullCeilingBeforeProration(bool split, bool off, int cap, int basic)
+    {
+        var request = Request(Wage() with { CalculationType = "Formula", Value = "",
+            Formula = "(MONTHLY_CTC - IF(PF_INCLUDED, ROUND(MIN(MONTHLY_CTC / 2.13, PF_MONTHLY_CEILING) * 13%, 0), 0)) / 2" });
+        request.PayPeriod = "2026-07";
+        request.AnnualCtc = 41950 * 12;
+        request.PfFormulaCeiling = cap;
+        request.PresentDays = request.PayableDays = 15;
+        var personal = off ? """{"pfApplicable":false}""" : """{"pfCappingEnabled":false}""";
+        var sites = new[] { 1, 2 }.ToDictionary(id => id, id => new WorkLocation { Id = id, ClientId = 11, Name = $"Site {id}" });
+        if (split) request.LocationInputs = [new(1, 5, 5), new(2, 10, 10)];
+        var result = split
+            ? PayRunRepository.SimulateManagedTemplate(request, new() { ClientId = 11 }, sites, personalJson: personal)
+            : PayRunRepository.SimulateTemplate(request, personalJson: personal);
+        Assert.True(result.Complete, string.Join(" | ", result.Issues.Select(issue => issue.Message)));
+        Assert.Equal(off ? 0m : 1m, Assert.Single(result.Inputs, i => i.Name == "PF_INCLUDED").Value);
+        Assert.Equal((decimal)cap, Assert.Single(result.Inputs, i => i.Name == "PF_MONTHLY_CEILING").Value);
+        Assert.Equal(basic / 2m, result.Net);
+    }
+
+    [Fact]
+    public void MonthlyPfCeilingSelectsLastEffectiveRateAndDoesNotInventMissingRates()
+    {
+        PfWageCeilingVersion[] history = [new("2", 2, new(2026, 9, 17), 25000), new("1", 1, new(2026, 4, 1), 15000)];
+        Assert.Null(PayRunRepository.MonthlyPfCeiling(history, "2026-03"));
+        Assert.Equal(15000m, PayRunRepository.MonthlyPfCeiling(history, "2026-07"));
+        Assert.Equal(25000m, PayRunRepository.MonthlyPfCeiling(history, "2026-09"));
+        var request = Request(Wage() with { CalculationType = "Formula", Value = "", Formula = "PF_MONTHLY_CEILING" });
+        var result = PayRunRepository.SimulateTemplate(request);
+        Assert.False(result.Complete);
+        Assert.Contains(result.Issues, issue => issue.Message.Contains("PF_MONTHLY_CEILING"));
+    }
+
+    [Theory]
     [InlineData("2000-02-29", "2026-02", 1)]
     [InlineData("2000-02-29", "2026-03", 0)]
     [InlineData("2001-02-29", "2026-02", 0)]
@@ -370,9 +408,11 @@ public class PayrollSimulationTests
     }
     [Fact] public void CatalogueOnlyAdvertisesImplementedSystemInputs()
     {
-        var values = PayrollValueCatalogue.Resolve(25000, 30, 20, 22.5m, new() { ["EARNINGS_BEFORE_THIS"] = 18000, ["FIXED_EARNINGS_BEFORE_THIS"] = 18000, ["FIXED_EARNINGS"] = 18000, ["WAGE_RATE"] = 512, ["GROSS"] = 14000, ["GROSS_EARNED"] = 13500 });
+        var values = PayrollValueCatalogue.Resolve(25000, 30, 20, 22.5m, new() { ["EARNINGS_BEFORE_THIS"] = 18000, ["FIXED_EARNINGS_BEFORE_THIS"] = 18000, ["FIXED_EARNINGS"] = 18000, ["WAGE_RATE"] = 512, ["PF_INCLUDED"] = 0, ["PF_MONTHLY_CEILING"] = 15000, ["GROSS"] = 14000, ["GROSS_EARNED"] = 13500 });
         Assert.All(PayrollValueCatalogue.SystemValues, value => Assert.True(values.ContainsKey(value.Token), value.Token));
         Assert.Equal(512, values["WAGE_RATE"]);
+        Assert.Equal(0m, values["PF_INCLUDED"]);
+        Assert.Equal(15000m, values["PF_MONTHLY_CEILING"]);
         Assert.DoesNotContain("OVERTIME_HOURS", values.Keys);
         Assert.Equal(25000, values["MONTHLY_CTC"]); Assert.Equal(14000, values["GROSS"]); Assert.Equal(13500, values["EARNED_EARNINGS_BEFORE_THIS"]);
     }
@@ -380,7 +420,9 @@ public class PayrollSimulationTests
     {
         var result = PayrollValueCatalogue.Build(new([new("1", "WAGES", "Wages", true), new("2", "PF", "PF", true), new("3", "OLD", "Old", false)], [], "2"));
         Assert.Contains(result, x => x.Token == "WAGES_EARNED" && x.Availability.StartsWith("Missing"));
-        Assert.DoesNotContain(result, x => x.Token.StartsWith("PF") || x.Token.StartsWith("OLD"));
+        Assert.DoesNotContain(result, x => x.Token is "PF" or "PF_EARNED" or "PF_MONTHLY" || x.Token.StartsWith("OLD"));
+        Assert.Contains(result, x => x.Token == "PF_INCLUDED" && x.ComponentId == null);
+        Assert.Contains(result, x => x.Token == "PF_MONTHLY_CEILING" && x.ComponentId == null);
         Assert.Contains(result, x => x.Token == "GROSS" && !x.Legacy);
     }
     [Fact]

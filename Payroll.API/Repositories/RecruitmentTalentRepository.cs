@@ -3473,6 +3473,7 @@ WHERE EntityType='RecruitmentCandidate' AND EntityId=@Id AND Action IN ('Updated
             }
         }
         var linkedApplicationId = recoveryApplicationId ?? replacementApplicationId;
+        var reassessDraft = false;
         if (linkedApplicationId.HasValue)
         {
             await db.ExecuteAsync(@"UPDATE recruitment_candidate_applications SET ResumeId=@ResumeId,UpdatedAt=UTC_TIMESTAMP()
@@ -3481,12 +3482,18 @@ WHERE Id=@Id AND CandidateId=@CandidateId", new { ResumeId = id, Id = linkedAppl
                 new { Id = linkedApplicationId.Value }, transaction);
             await db.ExecuteAsync(@"UPDATE recruitment_ats_scoring_jobs SET Status='Cancelled',LastError='Resume replaced; reassessment required.',UpdatedAt=UTC_TIMESTAMP()
 WHERE ApplicationId=@Id AND Status IN ('Queued','Retry','Processing')", new { Id = linkedApplicationId.Value }, transaction);
+            reassessDraft = parse.Status == "Parsed" && !suppressAutoScoring &&
+                await ProfileDraftJsonAsync(db, linkedApplicationId.Value, transaction) is not null;
+            if (reassessDraft)
+                await QueueApplicationScoreAsync(db, linkedApplicationId.Value, user, true, transaction);
         }
         await transaction.CommitAsync();
         await WriteActivityAsync(db, candidate.ClientId, candidate.Id, candidate.EmployeeId, "RECRUITMENT", "RESUME_UPLOADED", parse.Status == "Disabled" ? "Resume uploaded" : "Resume uploaded and parsed", $"{attachment.OriginalFileName} / {parse.Status}", "CandidateResume", id.ToString(), user);
-        if (parse.Status == "Parsed" && !suppressAutoScoring)
+        if (parse.Status == "Parsed" && !suppressAutoScoring && !reassessDraft)
         {
-            var applications = await db.QueryAsync<long>("SELECT Id FROM recruitment_candidate_applications WHERE CandidateId=@CandidateId AND CurrentStage NOT IN ('Rejected','Withdrawn','Joined')", new { CandidateId = candidate.Id });
+            var applications = await db.QueryAsync<long>(@"SELECT a.Id FROM recruitment_candidate_applications a
+WHERE a.CandidateId=@CandidateId AND (@Target IS NULL OR a.Id=@Target)
+AND a.CurrentStage NOT IN ('Rejected','Withdrawn','Joined')", new { CandidateId = candidate.Id, Target = linkedApplicationId });
             foreach (var applicationId in applications) await QueueApplicationScoreAsync(db, applicationId, user, false);
         }
         var result = await db.QueryFirstAsync<RecruitmentCandidateResume>($"{ResumeSummarySelect} WHERE r.Id=@Id", new { Id = id });
@@ -3677,7 +3684,8 @@ LastError=@Error,UpdatedAt=UTC_TIMESTAMP() WHERE Id=@Id AND Status='Processing'"
         if (!features.EnableAtsScoring) return (null, "ATS scoring is disabled in Recruitment Administration.");
         var resumeError = AtsResumePreconditionError(data.EffectiveResumeId <= 0 ? null : data.ParsingStatus, data.ParsingError);
         if (resumeError.Length > 0) return (null, resumeError);
-        var (profile, pipelineSelection) = await ResolveAtsProfileAsync(db, data, applicationId, features);
+        var (profile, pipelineSelection) = await ResolveAtsProfileAsync(db, data, applicationId, features,
+            includePrevious: await ProfileDraftJsonAsync(db, applicationId) is not null);
         if (profile is null)
             return (null, "The ATS profile configured for the current pipeline stage is inactive or outside this client/position category.");
         if (!force && !profile.AutoScoreOnResumeUpload) return (null, "Automatic ATS scoring is disabled for the selected profile.");
@@ -3789,7 +3797,7 @@ WHERE JobDescriptionVersionId=@Id AND IsMandatory=TRUE ORDER BY DisplayOrder,Id"
             }
         }
         var locationRatio = LocationCriterionRatio(data.JobLocation, data.CurrentLocation, resumeSearch);
-        var noticeRatio = !data.NoticePeriodDays.HasValue ? 0m : data.NoticePeriodDays <= 30 ? 1m : data.NoticePeriodDays <= 60 ? .6m : data.NoticePeriodDays <= 90 ? .3m : 0m;
+        var noticeRatio = NoticePeriodRatio(data.NoticePeriodDays);
         var localRatios = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase)
         {
             ["requiredSkills"] = requiredRatio,
@@ -4004,14 +4012,16 @@ ELSE a.CurrentStage IN ('Shortlisted','Interview') AND NOT EXISTS(SELECT 1 FROM 
  WHERE resume.Id=a.ResumeId AND resume.CandidateId=a.CandidateId) ResumeAttachmentPublicId,";
         if (includePipelineStage) pageProjection += "currentFlow.PipelineVersionId,currentFlowStage.PipelineStageId CurrentPipelineStageId,";
         pageProjection += BulkScoreSql + " ImportedAtsScore," + BulkInterviewSkippedSql + " InterviewSkipped,";
-        var rows = await db.QueryAsync<RecruitmentCandidateApplication>(new CommandDefinition(@"SELECT a.*," + pageProjection + @"c.CandidateCode,TRIM(CONCAT(COALESCE(c.FirstName,''),' ',COALESCE(c.LastName,''))) CandidateName,c.Email CandidateEmail,c.Phone CandidatePhone,p.PositionCode,p.PositionTitle,p.JobLocation,p.ExperienceRange RequiredExperienceRange,COALESCE(applicationFacts.TotalExperienceMonths,c.TotalExperienceMonths) CandidateExperienceMonths,cl.Name ClientName,COALESCE(u.DisplayName,u.Email,'') RecruiterName," + PageScore + @" AtsScore,COALESCE(s.ShortlistThreshold,60) AtsShortlistThreshold,COALESCE(s.ScoreStatus,'Not Scored') ScoreStatus,(s.OverrideScore IS NOT NULL) AtsOverridden,COALESCE(posting.AutoRunAts,FALSE) AutoRunAts,(c.ClientId=@GlobalClientId) IsInGlobalTalentPool,EXISTS(SELECT 1 FROM recruitment_candidate_resumes availableResume JOIN entity_attachments availableAttachment ON availableAttachment.public_id=CAST(availableResume.AttachmentPublicId AS CHAR(36)) AND availableAttachment.is_deleted=FALSE WHERE availableResume.Id=a.ResumeId AND availableResume.CandidateId=a.CandidateId) ResumeAvailable,
+        if (pageIds is not null)
+            pageProjection += $"(reviewed.Id IS NOT NULL) HasProfileDraft,{ProfileScoreSql} ProfileAtsScore,";
+        var rows = await db.QueryAsync<RecruitmentCandidateApplication>(new CommandDefinition(@"SELECT a.*," + pageProjection + @"c.CandidateCode,TRIM(CONCAT(COALESCE(c.FirstName,''),' ',COALESCE(c.LastName,''))) CandidateName,c.Email CandidateEmail,c.Phone CandidatePhone,p.PositionCode,p.PositionTitle,p.JobLocation,p.ExperienceRange RequiredExperienceRange,COALESCE(applicationFacts.TotalExperienceMonths,c.TotalExperienceMonths) CandidateExperienceMonths,cl.Name ClientName,COALESCE(u.DisplayName,u.Email,'') RecruiterName," + DocumentScore + @" AtsScore,COALESCE(s.ShortlistThreshold,60) AtsShortlistThreshold,COALESCE(s.ScoreStatus,'Not Scored') ScoreStatus,(s.OverrideScore IS NOT NULL) AtsOverridden,COALESCE(posting.AutoRunAts,FALSE) AutoRunAts,(c.ClientId=@GlobalClientId) IsInGlobalTalentPool,EXISTS(SELECT 1 FROM recruitment_candidate_resumes availableResume JOIN entity_attachments availableAttachment ON availableAttachment.public_id=CAST(availableResume.AttachmentPublicId AS CHAR(36)) AND availableAttachment.is_deleted=FALSE WHERE availableResume.Id=a.ResumeId AND availableResume.CandidateId=a.CandidateId) ResumeAvailable,
 (SELECT job.Status FROM recruitment_ats_scoring_jobs job WHERE job.ApplicationId=a.Id ORDER BY job.Id DESC LIMIT 1) AtsJobStatus,
 (SELECT job.LastError FROM recruitment_ats_scoring_jobs job WHERE job.ApplicationId=a.Id ORDER BY job.Id DESC LIMIT 1) AtsJobError,
 " + GlobalPoolEligibilitySql + @" CanMoveToGlobalTalentPool,
 " + InterviewReadySql + @" IsInterviewReady,
 EXISTS(SELECT 1 FROM recruitment_application_pipeline_instances flow JOIN recruitment_application_stage_instances stage ON stage.Id=flow.CurrentStageInstanceId JOIN recruitment_pipeline_stages definition ON definition.Id=stage.PipelineStageId AND definition.StageType='Interview' WHERE flow.ApplicationId=a.Id AND NOT EXISTS(SELECT 1 FROM recruitment_interview_stage_configurations config WHERE config.PipelineStageId=definition.Id)) InterviewSettingsMissing
 FROM recruitment_candidate_applications a JOIN recruitment_candidates c ON c.Id=a.CandidateId JOIN recruitment_open_positions p ON p.Id=a.PositionId LEFT JOIN clients cl ON cl.Id=a.ClientId LEFT JOIN authusers u ON u.Id=a.RecruiterUserId LEFT JOIN recruitment_candidate_resumes applicationResume ON applicationResume.Id=a.ResumeId AND applicationResume.CandidateId=c.Id LEFT JOIN recruitment_resume_parse_facts applicationFacts ON applicationFacts.ResumeId=applicationResume.Id LEFT JOIN recruitment_application_scores s ON s.ApplicationId=a.Id AND s.IsCurrent=TRUE AND (a.ResumeId IS NULL OR s.ResumeId=a.ResumeId) LEFT JOIN recruitment_job_postings posting ON posting.Id=a.JobPostingId
-" + BulkProfileJoin + (pageIds is null ? "" : " LEFT JOIN recruitment_requisitions quick ON quick.Id=p.RequisitionId AND quick.ClientId=a.ClientId") + @"
+" + BulkProfileJoin + (pageIds is null ? "" : ProfileReviewJoin + " LEFT JOIN recruitment_requisitions quick ON quick.Id=p.RequisitionId AND quick.ClientId=a.ClientId") + @"
 " + (includePipelineStage ? @" LEFT JOIN recruitment_application_pipeline_instances currentFlow ON currentFlow.ApplicationId=a.Id
  LEFT JOIN recruitment_application_stage_instances currentFlowStage ON currentFlowStage.Id=currentFlow.CurrentStageInstanceId" : "") + @"
 WHERE a.ApplicationType='Application' AND (@ApplicationId IS NULL OR a.Id=@ApplicationId)" + (pageIds is null ? "" : " AND a.Id IN @PageIds") + @"

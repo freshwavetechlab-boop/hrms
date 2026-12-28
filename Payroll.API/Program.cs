@@ -2191,7 +2191,7 @@ app.MapPost("/api/recruitment/applications/{id:long}/quick-profile", async (Recr
 {
     if (!HasRecruitmentManagement(context)) return Results.StatusCode(403);
     var (profile, error) = await repository.QuickProfileAsync(id, CurrentUser(context), answers);
-    return profile is null ? Results.BadRequest(new { error }) : Results.Ok(new { saved = true });
+    return profile is null ? Results.BadRequest(new { error }) : Results.Ok(new { saved = true, profile.Draft });
 });
 app.MapGet("/api/recruitment/applications/{id:long}/eligibility-review", async (RecruitmentTalentRepository repository, long id, HttpContext context) =>
 {

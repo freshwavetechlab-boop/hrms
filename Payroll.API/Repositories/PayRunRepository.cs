@@ -1415,7 +1415,7 @@ WHERE Id=@Id AND ClientId=@ClientId AND TravelAdvanceId IS NULL AND Status != 'A
             else CalculateStructureLines(setup.Components, structure, monthlyTarget, 30, 30, 30, employee.PfPolicyPeriod,
                 storedAmounts: salaryJson, inferredOverrides: overrides, namedInputs: employee.NamedInputs,
                 employeeCategory: employee.PayrollSkillCategory, employeeDesignation: employee.Designation, employmentType: employee.PayrollEmploymentType, excludePf: employee.PfExcluded, statutoryBonusId: setup.StatutoryBonusId, excludedStatutoryIds: excludedStatutoryIds,
-                esicPolicy: setup.Esic, esicCoveredEarlier: employee.EsicCoveredEarlier, deferEsicToMonthly: employee.DeferEsicToMonthly, overtime: employee.Overtime, birthday: birthday, grossBasis: grossBasis, wages: employee.Wages);
+                esicPolicy: setup.Esic, esicCoveredEarlier: employee.EsicCoveredEarlier, deferEsicToMonthly: employee.DeferEsicToMonthly, overtime: employee.Overtime, birthday: birthday, grossBasis: grossBasis, wages: employee.Wages, pfFormulaCeiling: employee.PfFormulaCeiling);
             // Unknown presence has been explicitly proved irrelevant to every
             // effective expression above. This unused arithmetic operand is not
             // stored, exposed, or permitted to resolve a PRESENT_DAYS formula.
@@ -1428,7 +1428,7 @@ WHERE Id=@Id AND ClientId=@ClientId AND TravelAdvanceId IS NULL AND Status != 'A
                 locationFormulaIds: employee.LocationFormulas.Keys.ToHashSet(StringComparer.Ordinal), hardship: hardship,
                 employeeCategory: employee.PayrollSkillCategory, employeeDesignation: employee.Designation, employmentType: employee.PayrollEmploymentType, excludePf: employee.PfExcluded, statutoryBonusId: setup.StatutoryBonusId, excludedStatutoryIds: excludedStatutoryIds,
                 esicPolicy: setup.Esic, esicCoveredEarlier: employee.EsicCoveredEarlier, deferEsicToMonthly: employee.DeferEsicToMonthly, overtime: employee.Overtime, birthday: birthday, grossBasis: grossBasis,
-                monthlyPf: employee.MonthlyPfReferences, wages: employee.Wages, deferProfileSlabs: deferProfileSlabs);
+                monthlyPf: employee.MonthlyPfReferences, wages: employee.Wages, deferProfileSlabs: deferProfileSlabs, pfFormulaCeiling: employee.PfFormulaCeiling);
         }
         if (employee.PfPolicyPeriod is not null)
             throw new InvalidOperationException("The published PF policy requires its salary template and a positive monthly salary base.");
@@ -1558,14 +1558,14 @@ WHERE Id=@Id AND ClientId=@ClientId AND TravelAdvanceId IS NULL AND Status != 'A
 
     private static List<CalculatedPayrollComponent> CalculateStructureLines(List<PayrollComponent> components, SalaryStructureSetup structure, decimal monthlyTarget, int payrollDays, decimal presentDays, decimal payableDays, PfPolicyPeriod? pfPeriod = null, Dictionary<string, decimal>? overrides = null, Dictionary<string, decimal>? storedAmounts = null, Dictionary<string, decimal>? inferredOverrides = null, List<PayrollSimulationLine>? trace = null, bool reviewedExtraDutyUnits = false, decimal? reviewedProfessionalTax = null, NamedFormulaInputContext? namedInputs = null, IReadOnlySet<string>? reviewedSourceZeroCodes = null, IReadOnlyDictionary<string, decimal>? locationOperands = null, IReadOnlySet<string>? locationFormulaIds = null, HardshipRateSplit? hardship = null, string? employeeCategory = null, bool excludePf = false, string? statutoryBonusId = null, IReadOnlySet<string>? excludedStatutoryIds = null,
         EsicPolicy? esicPolicy = null, bool esicCoveredEarlier = false, bool deferEsicToMonthly = false, PayrollOvertime? overtime = null, PayrollMonths birthday = default,
-        GrossBasis? grossBasis = null, IReadOnlyDictionary<string, decimal>? monthlyPf = null, string? employeeDesignation = null, string? employmentType = null, CategoryWages? wages = null, bool deferProfileSlabs = false)
+        GrossBasis? grossBasis = null, IReadOnlyDictionary<string, decimal>? monthlyPf = null, string? employeeDesignation = null, string? employmentType = null, CategoryWages? wages = null, bool deferProfileSlabs = false, decimal? pfFormulaCeiling = null)
     {
         if (grossBasis is null)
             return WithGrossEarnings(basis => CalculateStructureLines(components, structure, monthlyTarget, payrollDays,
                 presentDays, payableDays, pfPeriod, overrides, storedAmounts, inferredOverrides, trace, reviewedExtraDutyUnits,
                 reviewedProfessionalTax, namedInputs, reviewedSourceZeroCodes, locationOperands, locationFormulaIds, hardship,
                 employeeCategory, excludePf, statutoryBonusId, excludedStatutoryIds, esicPolicy, esicCoveredEarlier,
-                deferEsicToMonthly, overtime, birthday, basis, monthlyPf, employeeDesignation, employmentType, wages, deferProfileSlabs), rows => StructureGross(rows, payrollDays, payableDays), trace);
+                deferEsicToMonthly, overtime, birthday, basis, monthlyPf, employeeDesignation, employmentType, wages, deferProfileSlabs, pfFormulaCeiling), rows => StructureGross(rows, payrollDays, payableDays), trace);
         if (hardship is not null && !UsesHardshipFormula(components, structure)) hardship = null;
         if (excludePf) pfPeriod = null;
         var mappedPfIds = pfPeriod?.Versions.SelectMany(version => version.Contributions).Select(rule => rule.ComponentId).ToHashSet(StringComparer.Ordinal);
@@ -1580,6 +1580,7 @@ WHERE Id=@Id AND ClientId=@ClientId AND TravelAdvanceId IS NULL AND Status != 'A
         values["OT_HOURS"] = overtime?.Hours ?? 0;
         values["SHIFT_HOURS"] = overtime?.ShiftHours ?? 0;
         birthday.SetValues(values);
+        PfFormulaInputs.Resolve(excludePf, pfFormulaCeiling, pfPeriod).SetValues(values);
         if (locationOperands is not null)
             foreach (var input in locationOperands)
             {
@@ -1674,7 +1675,8 @@ WHERE Id=@Id AND ClientId=@ClientId AND TravelAdvanceId IS NULL AND Status != 'A
                         grossDependents.Add(component.Id);
                         dynamicLines.Add(component.Id);
                     }
-                    if (token is PayrollValueCatalogue.BirthdayMonth or PayrollValueCatalogue.DobMonth or PayrollValueCatalogue.PayrollMonth) dynamicLines.Add(component.Id);
+                    if (token is PayrollValueCatalogue.BirthdayMonth or PayrollValueCatalogue.DobMonth or PayrollValueCatalogue.PayrollMonth
+                        or PayrollValueCatalogue.PfIncluded or PayrollValueCatalogue.PfMonthlyCeiling) dynamicLines.Add(component.Id);
                     if (token == PayrollValueCatalogue.WageRate)
                     {
                         dynamicLines.Add(component.Id);
@@ -1725,7 +1727,7 @@ WHERE Id=@Id AND ClientId=@ClientId AND TravelAdvanceId IS NULL AND Status != 'A
                 locationOperands: locationOperands, locationFormulaIds: locationFormulaIds, hardship: hardship,
                 employeeCategory: employeeCategory, employeeDesignation: employeeDesignation, employmentType: employmentType, statutoryBonusId: statutoryBonusId, excludedStatutoryIds: excludedStatutoryIds,
                 esicPolicy: esicPolicy, esicCoveredEarlier: esicCoveredEarlier, deferEsicToMonthly: deferEsicToMonthly,
-                overtime: overtime, birthday: birthday, grossBasis: grossBasis, wages: wages);
+                overtime: overtime, birthday: birthday, grossBasis: grossBasis, wages: wages, pfFormulaCeiling: pfFormulaCeiling);
             monthlyPf = projection.Where(row => IsPfContribution(row.Component)).ToDictionary(row => row.Component.Id, row => row.Monthly);
         }
 
@@ -1958,7 +1960,9 @@ WHERE Id=@Id AND ClientId=@ClientId AND TravelAdvanceId IS NULL AND Status != 'A
         try
         {
             return PayrollFormulaEvaluator.Evaluate(formula, name => refs.TryGetValue(name, out var amount) ? amount
-                : throw new InvalidOperationException(name == PayrollValueCatalogue.WageRate
+                : throw new InvalidOperationException(name == PayrollValueCatalogue.PfMonthlyCeiling
+                    ? "PF_MONTHLY_CEILING is unavailable. Check the selected month and the effective PF ceiling in Statutory Setup."
+                    : name == PayrollValueCatalogue.WageRate
                     ? "WAGE_RATE is missing. Select an employee category and set its daily wage for this payroll cycle in Salary Rules > Category > Wage Rates."
                     : $"Unknown or unresolved value: {name}."));
         }
@@ -3298,6 +3302,8 @@ LIMIT 1;", new { request.ClientId, GroupIds = groupIds }, transaction) ?? string
         [JsonIgnore] public bool UsesMatchingSalaryHistory => SalaryInputTemplateId is null || SalaryInputTemplateId == SalaryStructureId;
         [JsonIgnore] public PfPolicyPeriod? PfPolicyPeriod { get; set; }
         [JsonIgnore] public IReadOnlyDictionary<string, decimal>? MonthlyPfReferences { get; set; }
+        [JsonIgnore] public decimal? PfFormulaCeiling { get; set; }
+        [JsonIgnore] public PfFormulaInputs PfInputs => PfFormulaInputs.Resolve(PfExcluded, PfFormulaCeiling, PfPolicyPeriod);
         [JsonIgnore] public bool PfExcluded { get; set; }
         [JsonIgnore] public bool EsicCoveredEarlier { get; set; }
         [JsonIgnore] public bool DeferEsicToMonthly { get; set; }
@@ -3374,11 +3380,13 @@ WHERE e.ClientId=@ClientId AND e.Id IN @EmployeeIds", new { ClientId = clientId,
             employee.PfExcluded = EmployeePfCoverage.IsExcluded(employee.PersonalJson);
             if (employee.PfExcluded) employee.PfPolicyPeriod = null;
         }
+        var globalCeilings = await PfPolicyRepository.ReadGlobalCeilingsAsync(connection, transaction);
+        var formulaCeiling = MonthlyPfCeiling(globalCeilings, payPeriod);
+        foreach (var employee in employees) employee.PfFormulaCeiling = formulaCeiling;
         var applicableEmployees = employees.Where(employee => !employee.PfExcluded).ToList();
         if (applicableEmployees.Count == 0) return;
         var clientId = employees[0].ClientId;
         var allVersions = await PfPolicyRepository.ReadVersionsAsync(connection, transaction, clientId);
-        var globalCeilings = await PfPolicyRepository.ReadGlobalCeilingsAsync(connection, transaction);
         if (globalCeilings.Count == 0 && !allVersions.Any(v => v.Status == "Published")) return;
         var globalByScope = new Dictionary<(string Template, DateOnly Start, DateOnly End), IReadOnlyList<PfPolicyVersion>>();
         var employeeIds = applicableEmployees.Select(e => e.Id).ToArray();

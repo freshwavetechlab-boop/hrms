@@ -151,7 +151,7 @@ export const uploadCandidateResume = (candidateId: number, fieldConfigurationId:
   const body = new FormData(); body.append('fieldConfigurationId', String(fieldConfigurationId)); body.append('file', file)
   if (metadata.applicationId) body.append('applicationId', String(metadata.applicationId))
   if (metadata.documentNumber) body.append('documentNumber', metadata.documentNumber); if (metadata.issueDate) body.append('issueDate', metadata.issueDate); if (metadata.expiryDate) body.append('expiryDate', metadata.expiryDate)
-  return postFormWithProgress<{ attachment: EntityAttachment }>(`/api/recruitment/candidates/${candidateId}/resume`, body, {} as { attachment: EntityAttachment }, onProgress,
+  return postFormWithProgress<{ attachment: EntityAttachment; resume?: { parsingStatus: string } }>(`/api/recruitment/candidates/${candidateId}/resume`, body, {} as { attachment: EntityAttachment }, onProgress,
     660000, 'Resume upload or parsing took too long. Refresh the candidate and check the current resume before uploading again; the file may already be saved.')
 }
 export type RecruitmentResumeUploadProgress = {

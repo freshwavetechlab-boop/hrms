@@ -54,6 +54,7 @@ public partial class PayRunRepository
         var splits = previews is null ? (await ManualLocationAttendance.ReadAsync(db, tx, clientId, month)).MonthlySplits : null;
         var pfVersions = await PfPolicyRepository.ReadVersionsAsync(db, tx, clientId);
         var globalCeilings = await PfPolicyRepository.ReadGlobalCeilingsAsync(db, tx);
+        var formulaCeiling = MonthlyPfCeiling(globalCeilings, month);
         var templateIds = setup.Structures.Where(structure => structure.Active && structure.Lines.Count > 0)
             .Select(structure => structure.Id).ToHashSet(StringComparer.Ordinal);
         var gross = new Dictionary<int, decimal>(employees.Count);
@@ -74,6 +75,7 @@ public partial class PayRunRepository
                 token.ThrowIfCancellationRequested();
                 try
                 {
+                    employee.PfFormulaCeiling = formulaCeiling;
                     employee.PfPolicyPeriod = EmployeePfCoverage.IsExcluded(employee.PersonalJson) ? null : pfPeriod.Value;
                     var days = ProjectionDays(divisors.GetValueOrDefault(employee.Id), end.Day);
                     gross[employee.Id] = CalculateRevisionCompensation(employee, setup, rules, locations, month, days,
@@ -152,7 +154,8 @@ public partial class PayRunRepository
         await LoadEsicCoverageAsync(db, tx, newSetup.Esic, employees, effectiveMonth);
         var needsPf = employees.Any(employee => !EmployeePfCoverage.IsExcluded(employee.PersonalJson));
         var versions = needsPf ? PfPolicyCalculator.ApplicableVersions(await PfPolicyRepository.ReadVersionsAsync(db, tx, clientId), templateKey, start, end) : [];
-        var globalCeilings = needsPf && versions.Count == 0 ? await PfPolicyRepository.ReadGlobalCeilingsAsync(db, tx) : [];
+        var globalCeilings = await PfPolicyRepository.ReadGlobalCeilingsAsync(db, tx);
+        var formulaCeiling = MonthlyPfCeiling(globalCeilings, effectiveMonth);
         PfPolicyPeriod? PfPeriod(PayrollSetupData basis) => FullMonthRevisionPfPeriod(versions.Count > 0 ? versions
             : ApplicableGlobalPfVersions(basis, basis.Structures.Single(row => row.Id == templateKey), globalCeilings, start, end), start, end);
         var newPfPeriod = needsPf ? PfPeriod(newSetup) : null;
@@ -171,6 +174,7 @@ public partial class PayRunRepository
             try
             {
                 payrollDays = ProjectionDays(divisors.GetValueOrDefault(employee.Id), end.Day);
+                employee.PfFormulaCeiling = formulaCeiling;
                 employee.PfPolicyPeriod = excludePf ? null : newPfPeriod;
                 newAmount = CalculateRevisionCompensation(employee.HistoricalContextClone(), newSetup, rules, locations, effectiveMonth, payrollDays, split);
             }

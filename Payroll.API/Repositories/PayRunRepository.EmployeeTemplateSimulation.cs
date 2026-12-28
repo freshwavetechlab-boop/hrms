@@ -235,6 +235,7 @@ ORDER BY EffectiveFrom DESC,Id DESC LIMIT 1", new { EmployeeId = employee.Id, re
                 await LoadStatutoryPolicyPeriodsAsync(db, tx, [pfEmployee], request.PayPeriod, setupJson,
                     usePolicyCycle: true, scenarioSetup: scenario, previewAttendance: previewAttendance);
                 var pfPeriod = pfEmployee.PfPolicyPeriod;
+                temporary.PfFormulaCeiling = pfEmployee.PfInputs.Ceiling;
                 if (managed)
                 {
                     var locations = (await db.QueryAsync<WorkLocation>("SELECT Id,ClientId,Name,State,City,IsActive FROM worklocations WHERE ClientId=@ClientId AND IsActive=TRUE",
@@ -287,6 +288,7 @@ ORDER BY EffectiveFrom DESC,Id DESC LIMIT 1", new { EmployeeId = employee.Id, re
         ];
         result.Inputs.AddRange(componentInputs.Values);
         ResolvePayrollMonths(ReadBirthDate(employee.DateOfBirth, employee.PersonalJson), request.PayPeriod, employee.PersonalJson).AddInputs(result.Inputs);
+        new PfFormulaInputs(excludePf, temporary.PfFormulaCeiling).AddInputs(result.Inputs);
         if (temporary.Overtime is not null) result.Inputs.AddRange(OvertimeSimulationInputs(temporary.Overtime));
         result.AttendanceEvidence = DescribeAttendanceInput(usableAttendance, request) with
         {

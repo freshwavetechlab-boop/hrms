@@ -10,7 +10,8 @@ public sealed record QuickSkill(string Name, decimal MinimumYears, string Profic
 public sealed record QuickReviewProfile(string Version, string ProfileName, string[] Criteria, string ExperienceRange,
     int? MinimumMonths, QuickSkill[] RequiredSkills, string[] PreferredSkills, string[] Education, string[] RequiredEducation,
     string[] Certifications, string JobLocation, string JobTitle, int? ExperienceMonths, string Qualification,
-    string Title, string Location, int? NoticeDays, string[] KnownSkills, string[] KnownCertifications);
+    string Title, string Location, int? NoticeDays, string[] KnownSkills, string[] KnownCertifications,
+    string Company = "", ProfileResumeDraft? Draft = null, bool ScoringEnabled = true);
 public sealed record QuickReviewAnswers(string Version, int? ExperienceMonths, string? Qualification, string? Title,
     string? Location, int? NoticeDays, string[]? Skills, string[]? Certifications);
 
@@ -140,12 +141,19 @@ WHERE JobDescriptionVersionId=@Id AND IsMandatory=TRUE ORDER BY DisplayOrder,Id"
         var result = new QuickReviewProfile("", profile.ProfileName, criteria, data.ExperienceRange, minimum is > 0 ? minimum : null,
             required, preferred,
             education.Count > 0 ? education.Select(e => e.Name).ToArray() : SplitTerms(data.Qualification).ToArray(),
-            education.Where(e => e.IsMandatory).Select(e => e.Name).ToArray(), certifications, data.JobLocation, data.PositionTitle,
+            education.Where(e => e.IsMandatory).Select(e => e.Name).ToArray(), certifications, data.JobLocation, data.ScoringPositionTitle,
             candidate.TotalExperienceMonths > 0 ? candidate.TotalExperienceMonths : null, candidate.HighestQualification,
-            candidate.CurrentTitle, candidate.CurrentLocation, candidate.NoticePeriodDays, knownSkills, knownCertificates);
+            candidate.CurrentTitle, candidate.CurrentLocation, candidate.NoticePeriodDays, knownSkills, knownCertificates,
+            candidate.CurrentCompany, ScoringEnabled: features.EnableAtsScoring);
+        var previous = await ProfileDraftJsonAsync(db, applicationId);
+        if (previous is not null) result = result with { Draft = JsonSerializer.Deserialize<ProfileResumeDraft>(previous) };
+        var weights = skills.GroupBy(s => s.SkillName.Trim(), StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First().WeightPercent, StringComparer.OrdinalIgnoreCase);
         result = result with { Version = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
-            JsonSerializer.SerializeToUtf8Bytes(new { applicationId, candidate.Id, app.ResumeId, result }))) };
+            JsonSerializer.SerializeToUtf8Bytes(new { applicationId, candidate.Id, app.ResumeId, result, weights,
+                criteria = activeCriteria.Select(c => new { c.CriterionCode, c.Weight }) }))) };
         if (answers is null) return (result, "");
+        if (app.ResumeId is > 0) return (null, "A resume is already attached. Refresh to review its ATS assessment.");
         if (answers.Version != result.Version) return (null, "The candidate or job changed. Reopen the profile to check the latest details.");
         if (answers.ExperienceMonths is < 0 or > 1200 || answers.NoticeDays is < 0 or > 3650 ||
             answers.Qualification?.Length > 250 || answers.Title?.Length > 180 || answers.Location?.Length > 180)
@@ -158,7 +166,8 @@ WHERE JobDescriptionVersionId=@Id AND IsMandatory=TRUE ORDER BY DisplayOrder,Id"
             requestedCertificates.Except(certifications, StringComparer.OrdinalIgnoreCase).Any())
             return (null, "Select skills and certificates from the current job requirements.");
 
-        // Store only confirmed facts. Do not create a synthetic resume, ATS score or eligibility waiver.
+        var draft = AssessProfile(result, answers, activeCriteria, weights, features.EnableAtsScoring);
+        if (draft is null) return (null, "Confirm at least one profile detail to create a draft.");
         await using var tx = await db.BeginTransactionAsync();
         var locked = await db.ExecuteScalarAsync<long?>(@"SELECT c.Id FROM recruitment_candidates c
 JOIN recruitment_candidate_applications a ON a.CandidateId=c.Id AND a.ClientId=c.ClientId
@@ -169,7 +178,8 @@ WHERE c.Id=@CandidateId AND c.ClientId=@ClientId AND a.Id=@ApplicationId AND a.P
  AND a.ResumeId <=> @ResumeId FOR UPDATE",
             new { app.CandidateId, app.ClientId, ApplicationId = applicationId, app.PositionId, app.ResumeId,
                 candidate.TotalExperienceMonths, candidate.HighestQualification, candidate.CurrentTitle, candidate.CurrentLocation, candidate.NoticePeriodDays }, tx);
-        if (locked is null) return (null, "The profile changed while you were reviewing it. Reload and try again.");
+        if (locked is null || await ProfileDraftJsonAsync(db, applicationId, tx) != previous)
+            return (null, "The profile changed while you were reviewing it. Reload and try again.");
         await db.ExecuteAsync(@"UPDATE recruitment_candidates SET TotalExperienceMonths=COALESCE(@ExperienceMonths,TotalExperienceMonths),
 HighestQualification=COALESCE(NULLIF(TRIM(@Qualification),''),HighestQualification),CurrentTitle=COALESCE(NULLIF(TRIM(@Title),''),CurrentTitle),
 CurrentLocation=COALESCE(NULLIF(TRIM(@Location),''),CurrentLocation),NoticePeriodDays=COALESCE(@NoticeDays,NoticePeriodDays)
@@ -183,8 +193,9 @@ SELECT @Id,@Skill,'Recruiter' WHERE NOT EXISTS(SELECT 1 FROM recruitment_candida
 SELECT @Id,@Certificate WHERE NOT EXISTS(SELECT 1 FROM recruitment_candidate_certifications WHERE CandidateId=@Id AND CertificationName=@Certificate)",
                 new { candidate.Id, Certificate = certificate }, tx);
         await WriteActivityAsync(db, app.ClientId, app.CandidateId, null, "RECRUITMENT", "PROFILE_REVIEWED", "Recruiter reviewed profile",
-            $"Reviewed job requirements for {app.ApplicationCode}. ATS score unchanged.", "RecruitmentApplication", applicationId.ToString(), user, transaction: tx);
+            $"Reviewed job requirements for {app.ApplicationCode}. " + (draft.Score is decimal score ? $"Profile ATS score {score:0.##}/100." : "Draft resume saved."),
+            "RecruitmentApplication", applicationId.ToString(), user, JsonSerializer.Serialize(new { app.PositionId, Draft = draft }), tx);
         await tx.CommitAsync();
-        return (result, "");
+        return (result with { Draft = draft }, "");
     }
 }

@@ -15,7 +15,7 @@ const namedDefinitionKey = (definition: NamedFormulaInputDefinition) => JSON.str
 function workbookNamedDefinitions(employee: FormulaWorkbookEmployee) {
   const context = employee.namedInputs
   if (context == null) return []
-  const system = ['CTC', 'GROSS', 'MONTHLY_CTC', 'ANNUAL_CTC', 'PAYROLL_DAYS', 'TOTAL_DAYS', 'WORKING_DAYS', 'PRESENT_DAYS', 'PAYABLE_DAYS', 'LOP_DAYS', 'OT_HOURS', 'SHIFT_HOURS', 'WAGE_RATE', 'DOB_MONTH', 'PAYROLL_MONTH', 'BIRTHDAY_MONTH_ELIGIBLE', 'EARNINGS_BEFORE_THIS', 'MONTHLY_EARNINGS_BEFORE_THIS', 'FIXED_EARNINGS', 'FIXED_EARNINGS_BEFORE_THIS', 'GROSS_EARNED', 'EARNED_EARNINGS_BEFORE_THIS']
+  const system = ['CTC', 'GROSS', 'MONTHLY_CTC', 'ANNUAL_CTC', 'PAYROLL_DAYS', 'TOTAL_DAYS', 'WORKING_DAYS', 'PRESENT_DAYS', 'PAYABLE_DAYS', 'LOP_DAYS', 'OT_HOURS', 'SHIFT_HOURS', 'WAGE_RATE', 'PF_INCLUDED', 'PF_MONTHLY_CEILING', 'DOB_MONTH', 'PAYROLL_MONTH', 'BIRTHDAY_MONTH_ELIGIBLE', 'EARNINGS_BEFORE_THIS', 'MONTHLY_EARNINGS_BEFORE_THIS', 'FIXED_EARNINGS', 'FIXED_EARNINGS_BEFORE_THIS', 'GROSS_EARNED', 'EARNED_EARNINGS_BEFORE_THIS']
   const forbidden = new Set([...system, ...functions, ...employee.calculation.lines.flatMap(line => [line.code, line.componentId || ''].flatMap(key => [key, `${key}_MONTHLY`, `${key}_EARNED`]))].map(key => key.toUpperCase()))
   if (!Array.isArray(context.definitions) || context.definitions.length < 1 || context.definitions.length > 16 || !context.values
     || !/^[a-f0-9]{64}$/.test(context.declarationHash) || !/^[a-f0-9]{64}$/.test(context.manifestHash)
@@ -167,6 +167,9 @@ export function buildPayrollFormulaWorkbook(clientName: string, period: string, 
       const value = get(token)
       if (value != null && Number.isInteger(value) && value >= 0 && value <= 12) tokens[token] = String(value)
     }
+    const included = get('PF_INCLUDED'), ceiling = get('PF_MONTHLY_CEILING')
+    if (included === 0 || included === 1) tokens.PF_INCLUDED = String(included)
+    if (ceiling != null && ceiling > 0) tokens.PF_MONTHLY_CEILING = String(ceiling)
     const birthday = get('BIRTHDAY_MONTH_ELIGIBLE')
     if (birthday === 0 || birthday === 1) tokens.BIRTHDAY_MONTH_ELIGIBLE = String(birthday)
     for (const { key, line } of employee.lines) {

@@ -351,7 +351,7 @@ public partial class PayRunRepository
             request.PayableDays = splitRows.Sum(r => r.PayableDays);
         }
         var policyDivisor = split?.PayrollDays ?? basis?.Days ?? SimulationCycleDivisor(cycle);
-        var pfPeriod = excludePf ? null : await ReadTemplateSimulationPfPeriodAsync(db, tx, request, cycle);
+        var pfPeriod = await ReadTemplateSimulationPfPeriodAsync(db, tx, request, cycle, excludePf);
         var locations = (await db.QueryAsync<WorkLocation>("SELECT Id,ClientId,Name,State,City,IsActive FROM worklocations WHERE ClientId=@ClientId AND IsActive=TRUE",
             new { request.ClientId }, tx)).ToDictionary(l => l.Id);
         if (selectedLocations.Any(id => !locations.ContainsKey(id)))
@@ -380,7 +380,7 @@ public partial class PayRunRepository
                 splitSetupJson: split is null ? null : setupJson, splitGender: request.SplitGender)
             : SimulateTemplate(request, interactive: true, policyDivisor: policyDivisor, pfPeriod: pfPeriod, presentLimit: basis?.CycleDays, excludePf: excludePf,
                 personalJson: personalJson, statutoryBonusId: savedSetup.StatutoryBonusId, esicPolicy: savedSetup.Esic, esicCoveredEarlier: esicCoverage);
-        if (basicPayPreview) await AddBasicPayPfWageAsync(db, tx, result, request, pfPeriod);
+        if (basicPayPreview) AddBasicPayPfWage(result, request, pfPeriod);
         await AddSimulationProfessionalTaxAsync(db, tx, result, request, basicPayEmployeeId, setupJson, personalJson);
         await tx.RollbackAsync(token); return result;
     }
@@ -393,7 +393,11 @@ public partial class PayRunRepository
         ValidateLocationSimulationInputs(request);
         if (rules.ClientId != request.ClientId) throw new InvalidOperationException("Location salary formulas belong to another client.");
         excludePf |= EmployeePfCoverage.IsExcluded(personalJson);
-        if (excludePf) pfPeriod = null;
+        if (excludePf)
+        {
+            request.PfFormulaCeiling ??= PfFormulaInputs.Resolve(true, null, pfPeriod).Ceiling;
+            pfPeriod = null;
+        }
         var selectedLocations = request.LocationInputs?.Select(row => row.WorkLocationId).ToArray() ?? (request.WorkLocationId is > 0 ? [request.WorkLocationId.Value] : []);
         var managedEsic = esicPolicy is { Enabled: true };
         ValidateManagedSimulationRequest(request, rules, selectedLocations, excludePf: excludePf, managedEsic: managedEsic);
@@ -425,7 +429,7 @@ public partial class PayRunRepository
             AnnualCtc = request.AnnualCtc ?? 0, SalaryProfiles = request.SalaryProfiles, SimulationAnnualCtc = request.SalaryProfiles is null ? request.AnnualCtc : null, IsBulkSalaryInput = true,
             SalaryComponents = new(request.AmountOverrides), WorkLocationId = request.WorkLocationId ?? 0,
             AllowPayableAbovePayrollDays = request.AllowPayableAbovePayrollDays,
-            PfExcluded = excludePf,
+            PfExcluded = excludePf, PfFormulaCeiling = request.PfFormulaCeiling,
             EsicCoveredEarlier = esicCoveredEarlier,
             Overtime = request.Overtime,
             DateOfBirth = request.DateOfBirth,
@@ -442,6 +446,7 @@ public partial class PayRunRepository
         {
             employee.PfPolicyPeriod = ApplyPfPreviewAttendance(result, pfPeriod, divisor!.Value, request.PayableDays!.Value, request.PfPayableDaysBeforeChange);
             ResolvePayrollMonths(employee.PayrollDateOfBirth, request.PayPeriod, employee.PersonalJson).AddInputs(result.Inputs);
+            employee.PfInputs.AddInputs(result.Inputs);
             var setup = ProfilePreviewSetup(new(components, [structure], new ProfessionalTaxSetup(false, "", "Monthly", []), statutoryBonusId, esicPolicy), request.SalaryProfiles);
             if (splitSetupJson is not null)
             {

@@ -208,6 +208,8 @@ public class RecruitmentCandidateApplication
     public int? JoinedEmployeeId { get; set; }
     public decimal? AtsScore { get; set; }
     public decimal? ImportedAtsScore { get; set; }
+    public decimal? ProfileAtsScore { get; set; }
+    public bool HasProfileDraft { get; set; }
     public bool InterviewSkipped { get; set; }
     public decimal AtsShortlistThreshold { get; set; } = 60;
     public string EligibilityStatus { get; set; } = "";

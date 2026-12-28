@@ -8,6 +8,8 @@ public static class PayrollValueCatalogue
     internal const string DobMonth = "DOB_MONTH";
     internal const string PayrollMonth = "PAYROLL_MONTH";
     internal const string BirthdayMonth = "BIRTHDAY_MONTH_ELIGIBLE";
+    internal const string PfIncluded = "PF_INCLUDED";
+    internal const string PfMonthlyCeiling = "PF_MONTHLY_CEILING";
     internal const string WageRate = "WAGE_RATE";
     public static readonly IReadOnlyList<PayrollValueDefinition> SystemValues = new List<PayrollValueDefinition>
     {
@@ -23,6 +25,8 @@ public static class PayrollValueCatalogue
         new("LOP_DAYS", "Payroll days minus payable days, minimum zero.", "Payroll engine", "Days", "30 - 26 = 4", "Resolved attendance"),
         new("OT_HOURS", "Approved hours entered for the employee's payroll month.", "Monthly Attendance", "Hours", "12.5", "Zero when overtime is off or hours are blank"),
         new("SHIFT_HOURS", "Normal hours per shift for this employee in the attendance cycle.", "Attendance policy", "Hours", "8", "Resolved for approved overtime"),
+        new(PfIncluded, "1 when employee PF is included, 0 when excluded. Independent of capping.", "Employee Basic Pay", "Flag", "IF(PF_INCLUDED, 1, 0)", "Template previews default to included"),
+        new(PfMonthlyCeiling, "Full monthly statutory PF wage ceiling at the end of the selected pay month, before attendance.", "Statutory Setup / PF", "Amount", "MIN(BASIC, PF_MONTHLY_CEILING)", "Uses the dated ceiling even when employee PF is excluded"),
         new(WageRate, "Daily wage for the employee category in this payroll period.", "Salary Rules / Category / Wage Rates", "Amount", "WAGE_RATE * PAYROLL_DAYS", "Requires a client rate for the selected category when used"),
         new(DobMonth, "Birth month number (1 to 12), independent of the birthday allowance switch.", "Employee Master / date of birth", "Month", "IF(DOB_MONTH = PAYROLL_MONTH, 750, 0)", "Zero without a valid date of birth"),
         new(PayrollMonth, "Month number (1 to 12) of the selected pay period.", "Payroll month", "Month", "IF(PAYROLL_MONTH = 12, 1, PAYROLL_MONTH + 1)", "Zero without a selected payroll month"),

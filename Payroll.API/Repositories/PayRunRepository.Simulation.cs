@@ -88,7 +88,11 @@ public partial class PayRunRepository
         // The initial request is validated before loading policy. Enforce the normal limit once it is resolved.
         if (request.PayableDays > 31 && !request.ReviewedExtraDutyUnits && !request.AllowPayableAbovePayrollDays)
             throw new InvalidOperationException("Payable days cannot exceed payroll days for this attendance policy.");
-        if (excludePf) pfPeriod = null;
+        if (excludePf)
+        {
+            request.PfFormulaCeiling ??= PfFormulaInputs.Resolve(true, null, pfPeriod).Ceiling;
+            pfPeriod = null;
+        }
         var result = new PayrollSimulationResult { Mode = "Template", ClientId = request.ClientId, PayPeriod = request.PayPeriod, TemplateId = request.TemplateId, AttendanceCycleDays = presentLimit, Coverage = "Template arithmetic with applicable PF and ESIC policies. Choose a PT state and gender to preview Professional Tax. Saved employee amounts, approved adjustments and projected TDS are available in employee payroll simulation." };
         var (components, structure) = SimulationSetup(request.Snapshot!, request.TemplateId);
         structure = EmployeeEarnings(structure, components, personalJson, request.PayPeriod, statutoryBonusId);
@@ -99,6 +103,7 @@ public partial class PayRunRepository
         result.Inputs = [new("PAYROLL_DAYS", divisor, divisorSource, "Days"), new("PRESENT_DAYS", request.PresentDays, "What-if input", "Days"), new("PAYABLE_DAYS", request.PayableDays, "What-if input", "Days"), new("ANNUAL_CTC", request.AnnualCtc, "Template / what-if input", "Amount")];
         var birthday = ResolvePayrollMonths(ReadBirthDate(request.DateOfBirth, personalJson), request.PayPeriod, personalJson);
         birthday.AddInputs(result.Inputs);
+        PfFormulaInputs.Resolve(excludePf, request.PfFormulaCeiling, pfPeriod).AddInputs(result.Inputs);
         if (request.Overtime is not null) result.Inputs.AddRange(OvertimeSimulationInputs(request.Overtime));
         if (OvertimeTemplateIssue(structure, components, request.Overtime) is { } overtimeIssue)
         {
@@ -129,7 +134,7 @@ public partial class PayRunRepository
                     ClientId = request.ClientId, SalaryStructureId = request.TemplateId, SalaryProfiles = profiles,
                     AllowPayableAbovePayrollDays = request.AllowPayableAbovePayrollDays,
                     PersonalJson = personalJson ?? "{}", DateOfBirth = request.DateOfBirth, Overtime = request.Overtime,
-                    PfPolicyPeriod = pfPeriod, PfExcluded = excludePf, EsicCoveredEarlier = esicCoveredEarlier,
+                    PfPolicyPeriod = pfPeriod, PfExcluded = excludePf, PfFormulaCeiling = request.PfFormulaCeiling, EsicCoveredEarlier = esicCoveredEarlier,
                     Designation = request.Designation ?? "",
                     PersonalDetails = new() { SkillCategory = request.SkillCategory ?? "", EmploymentType = request.EmploymentType ?? "" },
                     Wages = request.Wages, Hardship = request.Hardship, HardshipWhatIf = true
@@ -142,7 +147,7 @@ public partial class PayRunRepository
                 pfPeriod, overrides: request.AmountOverrides, trace: result.Lines, reviewedExtraDutyUnits: request.ReviewedExtraDutyUnits || request.AllowPayableAbovePayrollDays,namedInputs:request.NamedInputs,
                 hardship: request.Hardship?.ForLocation(null, request.PayableDays.Value, estimate: true), employeeCategory: request.SkillCategory, employeeDesignation: request.Designation, employmentType: request.EmploymentType,
                 excludePf: excludePf, statutoryBonusId: statutoryBonusId, excludedStatutoryIds: excludedStatutoryIds,
-                esicPolicy: esicPolicy, esicCoveredEarlier: esicCoveredEarlier, overtime: request.Overtime, birthday: birthday, wages: request.Wages);
+                esicPolicy: esicPolicy, esicCoveredEarlier: esicCoveredEarlier, overtime: request.Overtime, birthday: birthday, wages: request.Wages, pfFormulaCeiling: request.PfFormulaCeiling);
             AddHardshipPreviewIssue(result);
             result.Gross = result.Lines.Where(l => IsPayableEarningCategory(l.Category)).Sum(l => l.Earned);
             result.Deductions = result.Lines.Where(l => IsDeductionCategory(l.Category)).Sum(l => l.Earned);
@@ -187,7 +192,7 @@ public partial class PayRunRepository
             var rules = await LocationSalaryRulesRepository.ReadAsync(db, tx, request.ClientId);
             request.Wages = CategoryWages.ForPeriod(rules, request.ClientId, request.SkillCategory, request.PayPeriod, cycle?.Start, cycle?.End);
         }
-        var pfPeriod = excludePf ? null : await ReadTemplateSimulationPfPeriodAsync(db, tx, request, cycle);
+        var pfPeriod = await ReadTemplateSimulationPfPeriodAsync(db, tx, request, cycle, excludePf);
         var basis = basicPayPreview
             ? await ApplyBasicPaySalaryDivisorAsync(db, tx, request, cycle, basicPayEmployeeId)
             : await ReadSimulationSalaryDivisorAsync(db, tx, request, cycle);
@@ -196,7 +201,7 @@ public partial class PayRunRepository
         var result = SimulateTemplate(request, interactive: true, policyDivisor: basis?.Days ?? SimulationCycleDivisor(cycle),
             pfPeriod: pfPeriod, presentLimit: basis?.CycleDays, excludePf: excludePf, personalJson: personalJson, statutoryBonusId: statutoryBonusId,
             esicPolicy: policies.Esic, esicCoveredEarlier: esicCoverage);
-        if (basicPayPreview) await AddBasicPayPfWageAsync(db, tx, result, request, pfPeriod);
+        if (basicPayPreview) AddBasicPayPfWage(result, request, pfPeriod);
         await AddSimulationProfessionalTaxAsync(db, tx, result, request, basicPayEmployeeId, personalJson: personalJson);
         return result;
     }
@@ -225,8 +230,7 @@ public partial class PayRunRepository
         return preview.PersonalJson;
     }
 
-    private static async Task AddBasicPayPfWageAsync(MySqlConnection db, MySqlTransaction tx,
-        PayrollSimulationResult result, PayrollSimulationRequest request, PfPolicyPeriod? period)
+    private static void AddBasicPayPfWage(PayrollSimulationResult result, PayrollSimulationRequest request, PfPolicyPeriod? period)
     {
         if (!result.Complete) return;
         var wageBase = period?.Versions.LastOrDefault()?.BaseComponentCode;
@@ -242,11 +246,6 @@ public partial class PayRunRepository
         var wages = wageBase.Split('+').Select(code => result.Lines.FirstOrDefault(line => line.Code.Equals(code, StringComparison.OrdinalIgnoreCase))).ToArray();
         if (wages.Any(line => line is null)) return;
         result.Inputs.Add(new("PF_MONTHLY_WAGE", wages.Sum(line => line!.Monthly), "Salary template PF wage base", "Amount"));
-        var cutoff = DateOnly.FromDateTime(PayPeriodStart(request.PayPeriod).AddMonths(1));
-        var ceiling = (await PfPolicyRepository.ReadGlobalCeilingsAsync(db, tx))
-            .Where(version => version.EffectiveFrom < cutoff).MaxBy(version => version.EffectiveFrom);
-        if (ceiling is not null)
-            result.Inputs.Add(new("PF_MONTHLY_CEILING", ceiling.MonthlyWageCeiling, "Global PF wage ceiling", "Amount"));
     }
 
     private static bool HasHardshipInput(PayrollSimulationRequest request) =>
@@ -328,9 +327,12 @@ ORDER BY COALESCE(work_location_id,0) DESC,id DESC LIMIT 1", new { request.Clien
     }
 
     private static async Task<PfPolicyPeriod?> ReadTemplateSimulationPfPeriodAsync(MySqlConnection db, MySqlTransaction tx,
-        PayrollSimulationRequest request, AttendanceCycleRange? cycle)
+        PayrollSimulationRequest request, AttendanceCycleRange? cycle, bool excludePf)
     {
         if (cycle is null) return null;
+        var ceilings = await PfPolicyRepository.ReadGlobalCeilingsAsync(db, tx);
+        request.PfFormulaCeiling = MonthlyPfCeiling(ceilings, request.PayPeriod);
+        if (excludePf) return null;
         var start = DateOnly.FromDateTime(cycle.Start);
         var end = DateOnly.FromDateTime(cycle.End);
         var (components, structure) = SimulationSetup(request.Snapshot!, request.TemplateId);
@@ -338,7 +340,6 @@ ORDER BY COALESCE(work_location_id,0) DESC,id DESC LIMIT 1", new { request.Clien
         var versions = PfPolicyCalculator.ApplicableVersions(policies, structure.Id, start, end);
         if (versions.Count == 0)
         {
-            var ceilings = await PfPolicyRepository.ReadGlobalCeilingsAsync(db, tx);
             versions = ApplicableGlobalPfVersions(new(components, [structure], new(false, "", "Monthly", [])), structure, ceilings, start, end);
         }
         return versions.Count == 0 ? null : new(start, end, versions, []);
@@ -745,6 +746,7 @@ ORDER BY COALESCE(work_location_id,0) DESC,id DESC LIMIT 1", new { request.Clien
             if (tds.Calculated) row = BuildEmployee(0, employee, json, request.PayPeriod, period.Value, present, payable.Value, adjustments, 0, 0, tds.Amount, false, tds.ComponentCode);
             row = WithSourceTdsEvidence(row, tds);
             ResolvePayrollMonths(employee.PayrollDateOfBirth, request.PayPeriod, employee.PersonalJson).AddInputs(result.Inputs);
+            employee.PfInputs.AddInputs(result.Inputs);
             CalculateConfiguredSalary(employee, setup, request.PayPeriod, period.Value, present, payable.Value, result.Lines, new GrossBasis(row.GrossPay + row.OneTimeEarnings));
             result.MonthlySplit = employee.MonthlySplit;
             if (result.Lines.Count == 0 && (structure?.Lines.Count > 0 || employee.LocationParts is not null)) throw new InvalidOperationException("Employee salary target is missing. The legacy salary fallback cannot simulate the assigned template. Supply an annual target or correct the salary assignment.");

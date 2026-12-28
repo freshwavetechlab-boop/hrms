@@ -43,6 +43,7 @@ public partial class PayRunRepository
         if (employee.NamedInputs is { } named)
             foreach (var input in named.Values) values[input.Key] = input.Value;
         ResolvePayrollMonths(employee.PayrollDateOfBirth, month, employee.PersonalJson).SetValues(values);
+        employee.PfInputs.SetValues(values);
         values["OT_HOURS"] = employee.Overtime?.Hours ?? 0;
         values["SHIFT_HOURS"] = employee.Overtime?.ShiftHours ?? 0;
         values["GROSS"] = gross.Amount ?? earnedGross;

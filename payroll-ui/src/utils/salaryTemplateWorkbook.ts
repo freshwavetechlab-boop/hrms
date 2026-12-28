@@ -6,7 +6,7 @@ import { excelColumnLetter, payslipTemplateMarker, type PayslipColumn } from './
 import { checkExcelGrossReferences, excelCurrencyRound, slabFormula, translatePayrollExcelFormula } from './payrollFormulaWorkbook'
 import type { XlsxCell, XlsxSheet } from './xlsx'
 
-type Context = { clientId: number; clientName: string; month: string; payrollDays: number; locationLabel?: string; rowCount?: number }
+type Context = { clientId: number; clientName: string; month: string; payrollDays: number; locationLabel?: string; rowCount?: number; pfMonthlyCeiling?: number }
 const sum = (cells: string[]) => cells.length ? `SUM(${cells.join(',')})` : '0'
 const numeric = (value: string) => value.trim() && Number.isFinite(Number(value)) && Number(value) >= 0 ? Number(value) : ''
 const formula = (expression: string): Extract<XlsxCell, object> => ({ value: '', type: 'number', formula: expression, missingCachedValue: true, style: 'currency' })
@@ -20,7 +20,7 @@ export function buildSalaryTemplateWorkbook(template: Structure, components: Com
   if (template.excelSource?.workLocationLabel && context.locationLabel?.trim() !== template.excelSource.workLocationLabel) throw Error('This template belongs to another location. Choose its saved location or a client-default template.')
   if (new Set(template.lines.map(line => String(line.componentId))).size !== template.lines.length || template.lines.some(line => !components.some(component => component.active && String(component.id) === String(line.componentId)))) throw Error('The saved template contains duplicate, inactive or missing components. Review it before downloading.')
   const payrollMonth = Number(context.month.slice(5))
-  const rows = calculateSalaryDetails(Number(template.annualCtc || 0), components, template, {}, { payrollMonth })
+  const rows = calculateSalaryDetails(Number(template.annualCtc || 0), components, template, {}, { payrollMonth, pfMonthlyCeiling: context.pfMonthlyCeiling })
   if (rows.some(row => row.error?.includes('Circular'))) throw Error('Circular salary formulas cannot be downloaded as an editable template.')
   const lines = rows.filter(row => !['GROSS_EARNED', 'NET_PAY', 'EMPLOYER_COST'].includes(row.component.code.toUpperCase()))
   if (!lines.length || lines.length > 100) throw Error('Choose a template containing between 1 and 100 salary components.')
@@ -62,6 +62,8 @@ export function buildSalaryTemplateWorkbook(template: Structure, components: Com
     const monthlyEarnings: string[] = [], earnedEarnings: string[] = [], fixedEarnings: string[] = [], deductions: string[] = [], benefits: string[] = [], required = [days, payable]
     const tokens: Record<string, string> = { CTC: monthlyCtc, GROSS: `${excelColumnLetter(grossIndex)}${n}`, MONTHLY_CTC: monthlyCtc, ANNUAL_CTC: `${monthlyCtc}*12`, PAYROLL_DAYS: days, TOTAL_DAYS: days, WORKING_DAYS: days, PRESENT_DAYS: present, PAYABLE_DAYS: payable, LOP_DAYS: `MAX(0,${days}-${payable})` }
     // This blank configuration workbook has no selected employee.
+    tokens.PF_INCLUDED = '1'
+    if (context.pfMonthlyCeiling != null) tokens.PF_MONTHLY_CEILING = String(context.pfMonthlyCeiling)
     tokens.DOB_MONTH = '0'
     tokens.PAYROLL_MONTH = String(payrollMonth)
     tokens.BIRTHDAY_MONTH_ELIGIBLE = '0'

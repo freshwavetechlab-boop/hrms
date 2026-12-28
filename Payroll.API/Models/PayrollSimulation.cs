@@ -6,6 +6,7 @@ public sealed record PayrollCatalogueRequest(List<PayrollCatalogueComponent> Com
     int? ClientId = null, string? TemplateId = null);
 public sealed class PayrollSimulationRequest
 {
+    internal decimal? PfFormulaCeiling { get; set; }
     internal bool MonthlySplitPreview { get; set; }
     internal string? SplitGender { get; set; }
     internal bool AllowBeforeJoiningDate { get; set; }

@@ -42,8 +42,10 @@ export function calculateSalaryTemplateForValidation(
   const ctc = Number(template.annualCtc || 0)
   const scenariosFor = (skillCategory?: string, designation?: string, employmentType?: string) => {
     // This check has no employee or period. Only the payroll engine resolves the payable rate.
-    const context = { skillCategory, designation, employmentType, wageRate: 1, payrollMonth: 11, dobMonth: 0 }
+    const context = { skillCategory, designation, employmentType, wageRate: 1, pfMonthlyCeiling: 1, payrollMonth: 11, dobMonth: 0 }
     const rows = calculateSalaryDetails(ctc, components, template, {}, context)
+    if (rows.some(row => /\bPF_INCLUDED\b/i.test(row.source ?? '')))
+      rows.push(...calculateSalaryDetails(ctc, components, template, {}, { ...context, pfIncluded: 0 }))
     if (!rows.some(row => row.birthdayBased)) return rows
     const current = calculateSalaryDetails(ctc, components, template, {}, { ...context, dobMonth: 11, birthdayMonthEligible: 1 })
     if (!rows.some(row => /\b(DOB_MONTH|PAYROLL_MONTH)\b/i.test(row.source ?? ''))) return rows.concat(current)

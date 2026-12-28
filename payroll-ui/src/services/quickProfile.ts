@@ -1,4 +1,5 @@
 export type QuickProfile = {
+  company?: string; draft?: ProfileResumeDraft | null; scoringEnabled?: boolean
   version: string; profileName: string; criteria: string[]
   experienceRange: string; minimumMonths: number | null
   requiredSkills: { name: string; minimumYears: number; proficiency: string }[]
@@ -10,6 +11,14 @@ export type QuickProfile = {
 export type ProfileAnswers = {
   experienceMonths?: number; qualification?: string; title?: string; location?: string; noticeDays?: number
   skills?: string[]; certifications?: string[]
+}
+export type ProfileResumeDraft = {
+  answers: ProfileAnswers; score: number | null; reviewedAtUtc: string; profileName: string
+  components: { label: string; weight: number; credit: number; answered: boolean }[]
+}
+
+export function profileScorePending(row: { hasProfileDraft?: boolean; atsJobStatus?: string | null }) {
+  return row.hasProfileDraft && ['Queued', 'Processing', 'Running', 'Retry'].includes(row.atsJobStatus || '')
 }
 export type ProfileStep = {
   title: string; fields: (keyof ProfileAnswers)[]; required: boolean
@@ -37,13 +46,24 @@ export function profileSteps(job: QuickProfile) {
 export function profileDraft(job: QuickProfile): ProfileAnswers {
   const known = (items: string[], answers: string[]) =>
     items.filter(item => answers.some(answer => item.toLowerCase() === answer.toLowerCase()))
+  const required = job.requiredSkills.map(skill => skill.name)
+  const preferred = job.criteria.includes('preferredSkills') ? job.preferredSkills : []
+  const saved = job.draft?.answers
+  // On review, keep unconfirmed suggestions unchecked, even if another application
+  // subsequently added those skills to the shared candidate profile.
+  if (saved) return {
+    experienceMonths: saved.experienceMonths ?? undefined, qualification: saved.qualification ?? undefined,
+    location: saved.location ?? undefined, title: saved.title ?? undefined, noticeDays: saved.noticeDays ?? undefined,
+    skills: known([...required, ...preferred], saved.skills ?? []),
+    certifications: known(job.certifications, saved.certifications ?? []),
+  }
   return {
     experienceMonths: job.experienceMonths ?? job.minimumMonths ?? undefined,
     qualification: job.qualification || job.requiredEducation[0] || undefined,
     location: job.location || undefined,
     title: job.title || undefined,
     noticeDays: job.noticeDays ?? undefined,
-    skills: [...job.requiredSkills.map(skill => skill.name), ...known(job.criteria.includes('preferredSkills') ? job.preferredSkills : [], job.knownSkills)],
+    skills: [...required, ...known(preferred, job.knownSkills)],
     certifications: [...job.certifications],
   }
 }

@@ -385,7 +385,7 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
       const component = componentById.get(componentId)
       if (!component || !canOverrideSalaryComponent(component)) return false
       const calculated = baseline.get(componentId)
-      return !calculated?.categoryBased && !calculated?.birthdayBased && (component.calculationType === 'Daily Rate' || Math.abs(Number(value || 0) - Number(calculated?.monthly || 0)) > 0.009)
+      return !calculated?.pfBased && !calculated?.categoryBased && !calculated?.birthdayBased && (component.calculationType === 'Daily Rate' || Math.abs(Number(value || 0) - Number(calculated?.monthly || 0)) > 0.009)
     }))
   }
   const normalizeEmployeeSalary = (row: Employee, overrides?: Record<string, string | number>, sourceSetup = setup) => {
@@ -518,7 +518,7 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
       const validation = salaryValidationInputs(chosenStructure, setup.salaryComponents, setup.statutoryPolicies?.esic?.enabled)
       // As in template validation, this only checks the expression. The native preview resolves the dated wage.
       const invalid = calculateSalaryDetails(employee.annualCtc, validation.components, validation.template, salaryOverrides,
-        { wageRate: 1, skillCategory: employee.personalDetails.skillCategory, designation: employee.designation, employmentType: employee.personalDetails.employmentType }).find(row => row.error || !Number.isFinite(row.monthly))
+        { wageRate: 1, pfMonthlyCeiling: 1, skillCategory: employee.personalDetails.skillCategory, designation: employee.designation, employmentType: employee.personalDetails.employmentType }).find(row => row.error || !Number.isFinite(row.monthly))
       if (invalid) { setSaveError(`Salary calculation needs correction: ${invalid.component.code}: ${invalid.error || 'Invalid amount'}`); return }
     }
     const isNew = !employee.id
@@ -2040,6 +2040,8 @@ function EmployeePanel(p: { onProfileSaved: () => void; dirty: boolean; saving: 
   const calculatePay = (days: number) => calculateSalaryDetails(p.employee.annualCtc, p.salaryComponents, assignedTemplate, previewAmounts, {
     employeeProRata, allowPayableAbovePayrollDays: lastPreview?.allowPayableAbovePayrollDays,
     payrollDays, payableDays: days, skillCategory: p.employee.personalDetails.skillCategory, designation: p.employee.designation, employmentType: p.employee.personalDetails.employmentType,
+    pfIncluded: pfOff ? 0 : 1,
+    pfMonthlyCeiling: policyResult?.inputs.find(input => input.name === 'PF_MONTHLY_CEILING')?.value,
     dobMonth: policyResult?.inputs.find(input => input.name === 'DOB_MONTH')?.value,
     payrollMonth: policyResult?.inputs.find(input => input.name === 'PAYROLL_MONTH')?.value,
     birthdayAllowanceIncluded: safeJsonObject<{ birthdayAllowanceIncluded?: boolean }>(p.employee.personalJson, {}).birthdayAllowanceIncluded !== false,
