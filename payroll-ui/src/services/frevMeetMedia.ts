@@ -32,6 +32,7 @@ export class FrevMeetMedia {
   private sound?: AudioContext
   private audioReady = false
   private mic?: MediaStream
+  private answerTap?: { frame: (pcm: Int16Array) => void; cancel: () => void }
   private input?: AudioWorkletNode
   private camera: RelayVideo
   private tracks = new Map<number, RelayVideo>()
@@ -98,7 +99,11 @@ export class FrevMeetMedia {
     this.mic = stream
     try {
       const node = this.input = this.node()
-      node.port.onmessage = e => { if (!this.closed && this.input === node) this.options.send(e.data) }
+      node.port.onmessage = e => {
+        if (this.closed || this.input !== node) return
+        if (this.answerTap && e.data.byteLength === 640) this.answerTap.frame(new Int16Array(e.data))
+        this.options.send(e.data)
+      }
       this.sound.createMediaStreamSource(stream).connect(node)
       stream.getAudioTracks()[0].onended = () => this.mute()
       this.options.mute(false)
@@ -106,12 +111,54 @@ export class FrevMeetMedia {
   }
 
   mute() {
+    this.answerTap?.cancel()
+    this.answerTap = undefined
     this.mic?.getTracks().forEach(t => { t.onended = null; t.stop() })
     this.mic = undefined
     this.input?.port.close()
     this.input?.disconnect()
     this.input = undefined
     if (!this.closed) this.options.mute(true)
+  }
+
+  // A consented answer borrows the existing sender. Never acquire another microphone,
+  // tap received audio or keep a recording alive after the call is muted.
+  answerInput() {
+    const stream = this.mic
+    if (!stream?.active || this.closed || !this.input) throw new Error('Turn on your meeting microphone to speak.')
+    return {
+      stream,
+      observe: (frame: (pcm: Int16Array) => void, cancel: () => void) => {
+        if (this.closed || this.mic !== stream || this.answerTap) throw new Error('Microphone changed. Please try again.')
+        const tap = this.answerTap = { frame, cancel }
+        return () => { if (this.answerTap === tap) this.answerTap = undefined }
+      },
+    }
+  }
+
+  // Use the unlocked meeting speaker and its selected sink. Prompts are local to
+  // the candidate, never impersonate their microphone or enter the answer stream.
+  async playQuestion(clip: Blob, signal: AbortSignal) {
+    const context = this.sound
+    if (this.closed || !context || context.state !== 'running') throw new Error('Enable meeting audio, then replay the question.')
+    const buffer = await context.decodeAudioData(await clip.arrayBuffer())
+    if (signal.aborted || this.closed) return
+    if (context.state !== 'running') throw new Error('Enable meeting audio, then replay the question.')
+    const source = context.createBufferSource()
+    source.buffer = buffer
+    source.connect(context.destination)
+    return new Promise<void>((resolve, reject) => {
+      const finish = () => {
+        source.onended = null
+        signal.removeEventListener('abort', cancel)
+        source.disconnect()
+        resolve()
+      }
+      const cancel = () => { try { source.stop() } finally { finish() } }
+      source.onended = finish
+      signal.addEventListener('abort', cancel, { once: true })
+      try { source.start() } catch (error) { reject(error); finish() }
+    })
   }
 
   async start(source: VideoSource) { await this.camera.start(source, this.devices.cameraId) }

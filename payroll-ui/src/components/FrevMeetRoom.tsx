@@ -5,6 +5,7 @@ import { FrevMeetMedia, readPeers, type Peer } from '../services/frevMeetMedia'
 import { initials, reactions } from '../services/interviewCall'
 import type { CaptureState, VideoSource } from '../shared/RelayVideo'
 import { CallButton, CallIcon } from './InterviewControls'
+import FrevMeetInterviewer from './FrevMeetInterviewer'
 import './InterviewCallStage.css'
 import './FrevMeet.css'
 
@@ -19,6 +20,7 @@ export default function FrevMeetRoom(props: Props) {
   const stage = useRef<HTMLElement>(null)
   const canvases = useRef(new Map<string, HTMLCanvasElement>())
   const media = useRef<FrevMeetMedia | undefined>(undefined)
+  const [audioSession, setAudioSession] = useState<FrevMeetMedia>()
   const send = useRef<(value: object) => boolean>(() => false)
   const [peers, setPeers] = useState<Peer[]>([])
   const [self, setSelf] = useState(0)
@@ -79,6 +81,7 @@ export default function FrevMeetRoom(props: Props) {
     const retry = () => {
       if (stopped) return
       release()
+      setAudioSession(undefined)
       setSelf(0); setPeers([]); setVisible({}); setCapture(idle); setPin(''); setBusy(false)
       if (attempts === 0 && joined) latest.current.onEvent('connection-lost')
       if (!latest.current.renew || ++attempts > 4) return fail('Unable to reconnect to FrevMeet. Please rejoin.')
@@ -154,7 +157,9 @@ export default function FrevMeetRoom(props: Props) {
           call.roster(roster)
           setBusy(true)
           void call.init().then(async () => {
-            if (media.current !== call || !initial) return
+            if (media.current !== call) return
+            setAudioSession(call)
+            if (!initial) return
             if (devices.microphoneEnabled) await call.unmute().catch(() => setNotice('Microphone unavailable. Check permission and retry.'))
             if (devices.cameraEnabled && media.current === call) await call.start('camera').catch(() => setNotice('Camera unavailable. Check permission and retry.'))
           }).finally(() => { if (media.current === call) setBusy(false) })
@@ -234,6 +239,8 @@ export default function FrevMeetRoom(props: Props) {
         </article>)}
         {reaction && <div className="fm-reaction" role="status">{reaction}</div>}
       </div>}
+      {connected && audioSession && props.interviewer && <FrevMeetInterviewer {...props.interviewer}
+        media={audioSession} blocked={blocked} muted={me?.muted !== false}/>}
       {pane && <aside className="iv-rail fm-rail" aria-label={pane}>
         <div className="iv-rail-title"><strong>{pane}</strong><CallButton icon="close" label="Close panel" onClick={() => setPane(undefined)}/></div>
         <div className="fm-scroll">

@@ -7,6 +7,7 @@ import type { ReactNode } from 'react'
 import { Room, RoomEvent, Track, createLocalAudioTrack, type Participant } from 'livekit-client'
 import type { InterviewMediaGrant, ClassicMediaGrant } from '../types/internalInterviews'
 import FrevMeetRoom from './FrevMeetRoom'
+import type { MeetInterview } from './FrevMeetInterviewer'
 import { interviewerVoiceTrackName, isInterviewMicrophone, type InterviewVoicePublisher } from '../services/interviewVoicePlayback'
 import type { InterviewDevicePreferences } from '../services/interviewDeviceCheck'
 import { startInterviewRoomDevices, switchInterviewRoomDevice } from '../services/interviewRoomDevices'
@@ -14,6 +15,7 @@ import { startInterviewRoomDevices, switchInterviewRoomDevice } from '../service
 const microphoneEnabled = (participant: Participant) => [...participant.trackPublications.values()].some(publication => isInterviewMicrophone(publication) && !publication.isMuted)
 
 export type InterviewRoomProps = {
+  interviewer?: MeetInterview
   renew?: () => Promise<InterviewMediaGrant | undefined>
   onEnd?: () => void; details?: ReactNode; tools?: ReactNode; label?: string; onTools?: () => void; recording?: boolean; questionPending?: boolean
   onDisconnected?: () => void

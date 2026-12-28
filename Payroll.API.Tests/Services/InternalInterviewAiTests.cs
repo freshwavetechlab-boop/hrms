@@ -22,6 +22,35 @@ public sealed class InternalInterviewAiTests
     }
     private static readonly InternalInterviewEvent Question = new() { Id = 1, InterviewId = 7, Kind = "question", Text = "How did you validate the API?" };
     private static readonly InternalInterviewEvent Answer = new() { Id = 2, InterviewId = 7, Kind = "answer", QuestionEventId = 1, Text = "I tested authentication and verified HTTP 403 for a different client." };
+    private sealed class Selector(string reply) : IInternalInterviewLanguageModel
+    {
+        public Task<JsonElement> GenerateAsync(string prompt, string instruction, CancellationToken ct)
+        {
+            using var request = JsonDocument.Parse(prompt);
+            Assert.Equal(Answer.Text, request.RootElement.GetProperty("answer").GetString());
+            Assert.Equal(Question.Text, request.RootElement.GetProperty("question").GetString());
+            Assert.Equal("Verify tenant isolation", request.RootElement.GetProperty("criteria").GetString());
+            Assert.Equal(2, request.RootElement.GetProperty("followUps").GetArrayLength());
+            using var response = JsonDocument.Parse(reply);
+            return Task.FromResult(response.RootElement.Clone());
+        }
+    }
+    [Fact]
+    public async Task Follow_up_uses_the_current_answer_and_only_an_approved_choice_or_skip()
+    {
+        var bank = new InterviewQuestion { Question = Question.Text, EvaluationCriteria = "Verify tenant isolation" };
+        string[] choices = ["What went wrong?", "How did you verify access for another tenant?"];
+        Task<int?> Choose(string json) => new InternalInterviewAiService(new Selector(json))
+            .ChooseFollowUpAsync(bank, Question, Answer, choices, default);
+        Assert.Equal(1, await Choose("""{"index":1}"""));
+        Assert.Null(await Choose("""{"index":null}"""));
+        await Assert.ThrowsAsync<InternalInterviewException>(() => Choose("""{"index":2}"""));
+        await Assert.ThrowsAsync<InternalInterviewException>(() => Choose("""{"question":"new text"}"""));
+        var fake = new ForbiddenModel();
+        await Assert.ThrowsAsync<InternalInterviewException>(() => new InternalInterviewAiService(fake)
+            .ChooseFollowUpAsync(bank, Question, new() { Kind = "answer", QuestionEventId = 1, InterviewId = 8 }, choices, default));
+        Assert.Equal(0, fake.Calls);
+    }
     [Fact]
     public void Review_keeps_host_bound_evidence_and_never_model_supplied_ids_scores_or_decisions()
     {
@@ -49,6 +78,33 @@ public sealed class InternalInterviewAiTests
         await Assert.ThrowsAsync<InternalInterviewException>(() => service.ReviewAnswerAsync(Question, new() { InterviewId = 8, Id = 3, Kind = "answer", QuestionEventId = 1 }, "test criteria", default));
         Assert.Equal(0, fake.Calls);
     }
+    [Fact]
+    public async Task Panel_review_compares_the_submitted_answer_with_the_saved_criteria_and_keeps_the_quote()
+    {
+        var result = await new InternalInterviewAiService(new ReviewModel())
+            .ReviewAnswerAsync(Question, Answer, "Verify tenant isolation", default);
+        var note = Assert.Single(result);
+        Assert.Equal(Answer.Id, note.AnswerEventId);
+        Assert.Equal(Question.Id, note.QuestionEventId);
+        Assert.Equal("HTTP 403", note.EvidenceQuote);
+    }
+
+    private sealed class ReviewModel : IInternalInterviewLanguageModel
+    {
+        public Task<JsonElement> GenerateAsync(string prompt, string instruction, CancellationToken ct)
+        {
+            using var data = JsonDocument.Parse(prompt);
+            Assert.Equal(Question.Text, data.RootElement.GetProperty("question").GetProperty("Text").GetString());
+            Assert.Equal(Answer.Text, data.RootElement.GetProperty("answer").GetProperty("Text").GetString());
+            Assert.Equal("Verify tenant isolation", data.RootElement.GetProperty("criteria").GetString());
+            Assert.Contains("needsHumanReview", data.RootElement.GetProperty("task").GetString());
+            Assert.Contains("Never hire", instruction);
+            return Task.FromResult(JsonSerializer.SerializeToElement(new {
+                observations = new[] { new { kind = "skillEvidence", note = "Checked the response for another client.", evidenceQuote = "HTTP 403" } }
+            }));
+        }
+    }
+
     private sealed class ForbiddenModel : IInternalInterviewLanguageModel
     {
         public int Calls;

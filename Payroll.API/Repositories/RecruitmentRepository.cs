@@ -385,7 +385,10 @@ RemainingPositions=GREATEST(0,@NumberOfOpenings-FilledPositions-CancelledPositio
 TargetJoiningDate=@TargetJoiningDate,JobLocation=@JobLocation,Project=@Project,
 BudgetAvailable=@BudgetAvailable,BudgetAmount=@BudgetAmount,SalaryMin=@SalaryMin,SalaryMax=@SalaryMax,
 Currency=@Currency,HiringPriority=@HiringPriority,RequiredSkills=@RequiredSkills,PreferredSkills=@PreferredSkills,
-ExperienceRange=@ExperienceRange,SnapshotJson=@Snapshot,UpdatedAt=UTC_TIMESTAMP()
+ExperienceRange=@ExperienceRange,
+SnapshotJson=IF(JSON_CONTAINS_PATH(SnapshotJson,'one','$.interviewStudio'),
+    JSON_SET(@Snapshot,'$.interviewStudio',JSON_EXTRACT(SnapshotJson,'$.interviewStudio')),@Snapshot),
+UpdatedAt=UTC_TIMESTAMP()
 WHERE RequisitionId=@Id", new
                 {
                     Id = existing.Id,

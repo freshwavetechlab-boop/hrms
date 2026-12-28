@@ -10,6 +10,7 @@
 .iv-meet:not(.iv-in-call)>* { flex-shrink:0; }
 .iv-meet>.iv-header { padding-block:14px; background:#ffffffa8; border-bottom:1px solid white; }
 .iv-brand { gap:17px; }
+.iv-meet .iv-brand > svg.module-artwork { width:40px; height:36px; flex:none; }
 .iv-brand span { border-left:1px solid #bdd2e5; padding-left:16px; font-size:18px; }
 .iv-meet .iv-header-actions .ant-btn { color:#1e537c; background:#ffffffc9; border:1px solid #c8dff4; border-radius:10px; }
 .iv-meet .iv-lobby { width:min(94%,1350px); gap:clamp(22px,3vw,60px); grid-template-columns:minmax(0,1.58fr) minmax(390px,1fr); padding-block:28px; }

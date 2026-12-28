@@ -1,5 +1,6 @@
 using Dapper;
 using Payroll.API.Models;
+using Payroll.API.Services;
 using static Payroll.API.Services.InternalInterviewPolicy;
 
 namespace Payroll.API.Repositories;
@@ -8,6 +9,12 @@ public sealed partial class InternalInterviewRepository
 {
     internal const int AnswerGraceSeconds = 10;
     internal const int VoiceReviewSeconds = 120;
+    // One bounded reading allowance per FrevMeet AI turn, including synthesis and
+    // event polling. Replay/rejoin cannot restart it or move the scheduled end.
+    internal const int PromptSeconds = 45;
+    private int ReadingAllowance => InternalInterviewSpeechService.Configured(configuration) ? PromptSeconds : 0;
+    private int AnswerWindow(InternalInterviewSession session) => session.Configuration.AnswerSeconds
+        + (session.Control == "AI" && FrevMeet.Pinned(session.ConfigurationJson) != null ? ReadingAllowance : 0);
     internal static DateTime AnswerDeadline(DateTime questionAt, int seconds, DateTime? voiceAt)
     {
         var answerEnd = questionAt.AddSeconds(seconds + AnswerGraceSeconds);
@@ -23,7 +30,7 @@ public sealed partial class InternalInterviewRepository
         Require(question?.Id == questionId, "The current question changed.", 409);
         var key = "voice:" + questionId;
         var started = await db.ExecuteScalarAsync<DateTime?>("SELECT CreatedAtUtc FROM recruitment_internal_interview_events WHERE InterviewId=@Id AND EventKey=@Key", new { Id = session.InterviewId, Key = key }, tx);
-        Require(Now <= AnswerDeadline(question!.CreatedAtUtc, session.Configuration.AnswerSeconds, started), "Voice input arrived after the answer window closed.", 409);
+        Require(Now <= AnswerDeadline(question!.CreatedAtUtc, AnswerWindow(session), started), "Voice input arrived after the answer window closed.", 409);
         if (started is null) await AppendAsync(db, tx, session.InterviewId, key, "voice-parsing", "candidate", "server", "Voice processing requested. Up to 120 seconds for local parsing and draft review; interview end time still applies.", questionId);
         await tx.CommitAsync();
     }

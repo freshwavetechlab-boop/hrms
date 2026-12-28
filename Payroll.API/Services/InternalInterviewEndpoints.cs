@@ -36,7 +36,7 @@ public static class InternalInterviewEndpoints
     {
         app.MapInternalInterviewMediaEvents();
         object Describe(InterviewAccess access) => View(access, InternalInterviewRuntimeState.Read(app.Configuration).Draining,
-            app.Configuration.GetValue("InternalInterviews:SpeechEnabled", false));
+            InternalInterviewSpeechService.Configured(app.Configuration));
         var admin = app.MapGroup("/api/recruitment/internal-interviews").AddEndpointFilter<InternalInterviewFilter>();
         var candidate = app.MapGroup("/api/public/internal-interviews").AddEndpointFilter<InternalInterviewFilter>();
         TestMeetingEndpoints.Map(admin, candidate, app.Configuration);
@@ -81,6 +81,7 @@ public static class InternalInterviewEndpoints
             var user = User(context);
             return InternalInterviewPolicy.CanManage(user) || InternalInterviewPolicy.Has(user, "recruitment.interview.panel")
                 ? Results.Ok(new { enabled = true, canManage = InternalInterviewPolicy.CanManage(user),
+                    speechEnabled = InternalInterviewSpeechService.Configured(app.Configuration),
                     acceptingNewSessions = InternalInterviewRuntimeState.Read(app.Configuration).AcceptingNewSessions }) : Results.StatusCode(403);
         });
         admin.MapGet("/{id:long}/context", async (long id, InternalInterviewRepository repository, HttpContext context) =>
@@ -94,6 +95,15 @@ public static class InternalInterviewEndpoints
             return Results.Ok(rows.Select(s => { var i = scoped.First(x => x.Id == s.InterviewId); return new { s.InterviewId, i.CandidateName, i.PositionTitle,
                 i.RoundCode, s.ScheduledStartUtc, s.ScheduledEndUtc, s.Status, mode = s.Configuration.Mode, s.MediaState, s.MediaError }; }));
         });
+        admin.MapGet("/studio/brief", async (long positionId, InternalInterviewRepository repository, HttpContext context) =>
+            Results.Ok(await repository.StudioBriefAsync(positionId, User(context))));
+        admin.MapGet("/studio/plan", async (long positionId, InternalInterviewRepository repository, HttpContext context) =>
+            Results.Ok(await repository.StudioPlanAsync(positionId, User(context))));
+        admin.MapPost("/studio/plan", async (long positionId, StudioSave draft, InternalInterviewRepository repository, HttpContext context) =>
+            Results.Ok(await repository.SaveStudioAsync(positionId, draft, User(context))));
+        admin.MapPost("/studio/suggest", async (long positionId, StudioPrompt input, InternalInterviewRepository repository,
+            InternalInterviewAiService ai, HttpContext context, CancellationToken ct) =>
+            Results.Ok(await ai.DraftQuestionAsync(await repository.StudioBriefAsync(positionId, User(context)), input, ct)));
         admin.MapGet("/questions", async (long positionId, InternalInterviewRepository repository, HttpContext context) =>
             Results.Ok(await repository.QuestionsAsync(positionId, User(context))));
         admin.MapPost("/questions", async (InterviewQuestion question, InternalInterviewRepository repository, HttpContext context) =>

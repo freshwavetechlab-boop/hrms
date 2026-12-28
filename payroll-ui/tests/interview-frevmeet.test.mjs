@@ -6,7 +6,7 @@ import ts from 'typescript'
 
 const source = readFileSync(new URL('../src/services/frevMeetMedia.ts', import.meta.url), 'utf8')
 const peer = slot => ({ slot, name: 'Guest ' + slot, muted: false, hand: false })
-function load() {
+function load(overrides = {}) {
   const audio = [], video = []
   class RelayVideo {
     constructor(options) { this.options = options; this.packets = []; video.push(this) }
@@ -31,12 +31,74 @@ function load() {
     connect() {}
     disconnect() {}
   }
-  const context = vm.createContext({ exports: {}, AudioContext, AudioWorkletNode, require: () => ({ RelayVideo }) })
+  const context = vm.createContext({ exports: {}, AudioContext, AudioWorkletNode, require: () => ({ RelayVideo }), ...overrides })
   vm.runInContext(ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText, context)
   return { ...context.exports, audio, video }
 }
+test('the AI only taps the active local mic and cancels on mute without opening another device', async () => {
+  let opens = 0, frames = 0, stopped = 0, cancelled = 0
+  const track = { stop() { stopped++ } }
+  const stream = { active: true, getAudioTracks: () => [track], getTracks: () => [track] }
+  class AudioContext {
+    state = 'running'
+    audioWorklet = { addModule: async () => {} }
+    async resume() {}
+    async close() {}
+    createMediaStreamSource() { return { connect() {} } }
+  }
+  const { FrevMeetMedia, audio } = load({ AudioContext, navigator: { mediaDevices: { getUserMedia: async () => { opens++; return stream } } } })
+  const media = new FrevMeetMedia(1, { send() {}, mute() {}, blocked() {}, error: assert.fail }, {})
+  await media.init()
+  assert.throws(() => media.answerInput(), /microphone/)
+  await media.unmute()
+  const input = media.answerInput()
+  assert.equal(input.stream, stream)
+  input.observe(() => frames++, () => cancelled++)
+  media.roster([peer(1), peer(2)])
+  const remote = new Uint8Array(641)
+  remote[0] = 2
+  media.receive(remote.buffer)
+  assert.equal(frames, 0)
+  audio[0].port.onmessage({ data: new ArrayBuffer(640) })
+  media.mute()
+  audio[0].port.onmessage({ data: new ArrayBuffer(640) })
+  assert.throws(() => media.answerInput(), /microphone/)
+  media.close()
+  assert.deepEqual({ opens, frames, stopped, cancelled }, { opens: 1, frames: 1, stopped: 1, cancelled: 1 })
+})
+
+test('AI playback uses the meeting speaker and stops immediately on panel takeover', async () => {
+  let started = 0, stopped = 0, released = 0, onStart
+  const ready = new Promise(resolve => { onStart = resolve })
+  class AudioContext {
+    state = 'running'
+    destination = {}
+    audioWorklet = { addModule: async () => {} }
+    async resume() {}
+    async close() {}
+    async decodeAudioData() { return {} }
+    createBufferSource() {
+      return {
+        connect: dest => assert.equal(dest, this.destination),
+        start() { started++; onStart() },
+        stop() { stopped++ }, disconnect() { released++ },
+      }
+    }
+  }
+  const { FrevMeetMedia } = load({ AudioContext })
+  const media = new FrevMeetMedia(1, { send: assert.fail, blocked() {}, error: assert.fail }, {})
+  await media.init()
+  const abort = new AbortController()
+  const play = media.playQuestion(new Blob(['test']), abort.signal)
+  await ready
+  abort.abort()
+  await play
+  await media.playQuestion(new Blob(['late']), abort.signal)
+  assert.deepEqual([started, stopped, released], [1, 1, 1])
+  media.close()
+})
 test('FrevMeet only accepts bounded rosters with unique slots and typed status', () => {
   const { readPeers } = load()
   const peers = [peer(1), peer(15)]

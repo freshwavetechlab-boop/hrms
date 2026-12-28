@@ -25,12 +25,20 @@ public sealed class FrevMeetTests
         Assert.Null(FrevMeet.Select(options));
         options.MeetingRelay = new("test");
         Assert.Null(FrevMeet.Select(options, new()));
+        Assert.Null(FrevMeet.Select(options, new() { Mode = "AI", TranscriptionEnabled = true }));
         Assert.NotNull(FrevMeet.Select(options));
         options.MeetingRelay = Meet;
         Assert.Same(Meet, FrevMeet.Select(options, new()));
         Assert.Null(FrevMeet.Select(options, new() { RecordingEnabled = true }));
         Assert.Null(FrevMeet.Select(options, new() { TranscriptionEnabled = true }));
         Assert.Null(FrevMeet.Select(options, new() { Mode = "AI" }));
+        foreach (var mode in new[] { "AI", "Hybrid" })
+        {
+            var interview = new InternalInterviewConfiguration { Mode = mode, TranscriptionEnabled = true };
+            Assert.Same(Meet, FrevMeet.Select(options, interview));
+            interview.RecordingEnabled = true;
+            Assert.Null(FrevMeet.Select(options, interview));
+        }
         var json = FrevMeet.Pin("{\"language\":\"en\"}", Meet);
         options.MeetingRelay = new();
         Assert.Equal(Meet, FrevMeet.Pinned(json));

@@ -71,6 +71,12 @@ FROM recruitment_application_pipeline_instances flow
 JOIN recruitment_pipeline_stages stage ON stage.PipelineVersionId=flow.PipelineVersionId AND stage.IsActive=TRUE AND stage.CardScope='Application'
 JOIN recruitment_stage_ats_configurations cfg ON cfg.PipelineStageId=stage.Id
 WHERE flow.ApplicationId=@ApplicationId ORDER BY stage.DisplayOrder,stage.Id LIMIT 1", new { ApplicationId = applicationId });
+        return await ResolveJobScoringProfileAsync(db, data, features, pipelineSelection);
+    }
+
+    private static async Task<(RecruitmentAtsScoringProfile? Profile, PipelineAtsScoringSelection? Selection)> ResolveJobScoringProfileAsync(
+        MySqlConnection db, ScoringRow data, RecruitmentFeatureSettings features, PipelineAtsScoringSelection? pipelineSelection)
+    {
         var pipelineProfileId = pipelineSelection?.ScoringProfileId;
         var preferredProfileId = pipelineProfileId ?? features.DefaultAtsScoringProfileId;
         RecruitmentAtsScoringProfile? profile = null;

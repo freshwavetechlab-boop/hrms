@@ -122,7 +122,10 @@ export const sendInterviewInvite = (id: number) => postJson(`/api/recruitment/in
 export const saveInterviewBatchItem = (row: Partial<RecruitmentInterview> & { applicationId: number; panelUserIds?: number[] }) => postJson('/api/recruitment/interviews', row, null as RecruitmentInterview | null, { toast: 'error-only' })
 export const sendInterviewInviteBatchItem = (id: number) => postJson(`/api/recruitment/interviews/${id}/invite`, {}, { recipientCount: 0 }, { toast: 'error-only' })
 export const deleteInterview = (id: number) => deleteJson(`/api/recruitment/interviews/${id}`, null, { successMessage: 'Interview deleted.' })
-export const getInterviewFeedback = (interviewId: number) => getJson<RecruitmentInterviewFeedback[]>(`/api/recruitment/interviews/${interviewId}/feedback`, [])
+const feedbackPath = (interviewId: number) => `/api/recruitment/interviews/${interviewId}/feedback`
+export const getInterviewFeedback = (interviewId: number) => getJson<RecruitmentInterviewFeedback[]>(feedbackPath(interviewId), [])
+export const getInterviewFeedbackResult = (interviewId: number) =>
+  getJsonResult<RecruitmentInterviewFeedback[]>(feedbackPath(interviewId), [], { loader: false, toast: false })
 export const saveInterviewFeedback = (interviewId: number, row: { panelUserId: number; overallScore: number; recommendation: string; competencyScoresJson?: string; comments: string; competencyScores: SaveRecruitmentInterviewFeedbackCompetencyScore[] }) => postJson(`/api/recruitment/interviews/${interviewId}/feedback`, row, null as RecruitmentInterviewFeedback | null, { successMessage: 'Interview feedback saved.' })
 export const getOffers = (clientId = 0, options?: ApiOptions, includeMailState = true) => {
   const params = new URLSearchParams()

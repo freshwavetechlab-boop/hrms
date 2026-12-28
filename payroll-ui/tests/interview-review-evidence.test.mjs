@@ -7,7 +7,7 @@ const context = vm.createContext({ exports: {} })
 vm.runInContext(ts.transpileModule(readFileSync(new URL('../src/services/interviewReviewEvidence.ts', import.meta.url), 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText, context)
-const { interviewAiErrors, readInterviewSummary } = context.exports
+const { interviewAiErrors, readInterviewSummary, buildInterviewReport } = context.exports
 const event = (id, kind, eventKey, text = '') => ({ id, kind, eventKey, text })
 
 test('retry alone does not hide failed work; durable recovery resolves only its own answer', () => {
@@ -29,4 +29,67 @@ test('summary preserves evidence links and zero-answer metadata without inventin
   const payload = { questionCount: 1, answerCount: 0, unansweredQuestionEventIds: [7], observations: [] }
   const result = readInterviewSummary([event(1, 'ai-summary', 'review:summary', JSON.stringify(payload))])
   assert.equal(result.answerCount, 0); assert.equal(result.unansweredQuestionEventIds[0], 7); assert.equal(result.observations.length, 0)
+})
+
+const session = { interviewId: 71, isCandidate: false, status: 'Completed', transcriptionConsent: true,
+  questions: [{ id: 4, skill: 'API', evaluationCriteria: 'Cover timeouts and retries.' }, { id: 6, evaluationCriteria: 'Never asked' }] }
+const question = { ...event(12, 'question', 'turn:0', 'How would you recover?'), interviewId: 71, source: 'bank:4' }
+const answer = { ...event(17, 'answer', 'submitted', 'I retry twice.'), interviewId: 71, questionEventId: 12, actor: 'candidate' }
+const note = { kind: 'needsHumanReview', note: 'Clarify timeouts.', questionEventId: 12, answerEventId: 17, evidenceQuote: 'retry twice' }
+const review = { ...event(19, 'ai-review', 'review:17', JSON.stringify([note])), interviewId: 71, questionEventId: 12 }
+
+test('only asked questions are shown, with the frozen rubric, exact submission and matching AI feedback', () => {
+  const followUp = { ...question, id: 18, source: 'ai-bank-followup', text: 'How many attempts?', questionEventId: 12 }
+  const report = buildInterviewReport(session, [followUp, answer, question, review])
+  assert.equal(report.rows.length, 2)
+  assert.equal(report.answered, 1)
+  assert.equal(report.reviewed, 1)
+  const [first, second] = report.rows
+  assert.equal(first.skill, 'API')
+  assert.equal(first.answer.text, answer.text)
+  assert.equal(first.observations[0].note, note.note)
+  assert.equal(first.state, 'clarify')
+  assert.equal(second.parentNumber, 1)
+  assert.equal(second.expected, session.questions[0].evaluationCriteria)
+  assert.equal(second.state, 'unanswered')
+  assert.equal(second.observations.length, 0)
+})
+
+test('a panel question, partial voice draft and expired response cannot borrow a rubric or answer', () => {
+  const report = buildInterviewReport(session, [{ ...question, source: 'panel' }, { ...answer, kind: 'transcript' },
+    { ...answer, actor: 'panel:5' }, { ...answer, interviewId: 72 }, { ...answer, kind: 'answer-timeout' }, review])
+  assert.equal(report.rows[0].expected, undefined)
+  assert.equal(report.rows[0].state, 'timedOut')
+  assert.equal(report.answered, 0)
+  assert.equal(report.reviewed, 0)
+})
+
+test('manual review is explicit for invalid, ungrounded or mislinked feedback', () => {
+  for (const text of ['{', '[]', '[null]', ...[{ questionEventId: 18 }, { answerEventId: 22 }, { kind: 'score' },
+    { evidenceQuote: 'not in the answer' }].map(change => JSON.stringify([{ ...note, ...change }]))]) {
+    const report = buildInterviewReport(session, [question, answer, { ...review, text }])
+    assert.equal(report.rows[0].state, 'manual')
+    assert.equal(report.reviewed, 0)
+  }
+})
+
+test('late feedback resolves the associated failure without exposing evidence in other rooms or to candidates', () => {
+  const rows = [question, answer, { ...review, interviewId: 72 }]
+  assert.equal(buildInterviewReport(session, rows).rows[0].state, 'pending')
+  rows.push({ ...review, id: 18, kind: 'ai-error', eventKey: 'review:17:failed:0' })
+  assert.equal(buildInterviewReport(session, rows).rows[0].state, 'failed')
+  rows.push(review)
+  assert.equal(buildInterviewReport(session, rows).errors.active.length, 0)
+  assert.equal(buildInterviewReport({ ...session, isCandidate: true }, rows), null)
+  assert.equal(buildInterviewReport({ ...session, transcriptionConsent: false }, rows), null)
+})
+
+test('summary shortcuts require the cited excerpt, question and answer to agree', () => {
+  const ref = { questionEventId: 12, answerEventId: 17, evidenceQuote: 'retry twice', answeredAtUtc: '2026-01-01T00:00:00Z' }
+  const observations = [ref, { ...ref, questionEventId: 11 }, { ...ref, evidenceQuote: 'unverified' }]
+    .map(e => ({ kind: 'skillEvidence', note: 'Retry strategy.', evidence: [e] }))
+  const text = JSON.stringify({ observations, questionCount: 1, answerCount: 1, unansweredQuestionEventIds: [] })
+  const result = buildInterviewReport(session, [question, answer, { ...review, kind: 'ai-summary', eventKey: 'review:summary', text }])
+  assert.equal(result.highlights.length, 1)
+  assert.equal(result.highlights[0].evidence[0].questionEventId, 12)
 })

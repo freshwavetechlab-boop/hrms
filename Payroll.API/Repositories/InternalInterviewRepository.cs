@@ -187,13 +187,18 @@ public sealed partial class InternalInterviewRepository(IConfiguration configura
         var clientId = await PositionScopeAsync(db, question.PositionId, user);
         Require(question.ClientId == clientId, "The question client must match its position.", 403);
         ValidateQuestion(question);
+        return await PersistQuestionAsync(db, question, user, null);
+    }
+
+    private static async Task<InterviewQuestion> PersistQuestionAsync(MySqlConnection db, InterviewQuestion question, AuthUser user, MySqlTransaction? transaction)
+    {
         if (question.Id > 0)
         {
             var affected = await db.ExecuteAsync("""
                 UPDATE recruitment_interview_questions SET Skill=@Skill,Difficulty=@Difficulty,Language=@Language,
                 Question=@Question,EvaluationCriteria=@EvaluationCriteria,FollowUpInstructions=@FollowUpInstructions,
                 IsActive=@IsActive,UpdatedAtUtc=UTC_TIMESTAMP(6) WHERE Id=@Id AND ClientId=@ClientId AND PositionId=@PositionId
-                """, question);
+                """, question, transaction);
             Require(affected > 0, "Question was not found in your permitted scope.", 404);
         }
         else question.Id = await db.ExecuteScalarAsync<long>("""
@@ -202,7 +207,7 @@ public sealed partial class InternalInterviewRepository(IConfiguration configura
             VALUES (@ClientId,@PositionId,@Skill,@Difficulty,@Language,@Question,@EvaluationCriteria,@FollowUpInstructions,@IsActive,@UserId,UTC_TIMESTAMP(6));
             SELECT LAST_INSERT_ID();
             """, new { question.ClientId, question.PositionId, question.Skill, question.Difficulty, question.Language, question.Question,
-                question.EvaluationCriteria, question.FollowUpInstructions, question.IsActive, UserId = user.Id });
+                question.EvaluationCriteria, question.FollowUpInstructions, question.IsActive, UserId = user.Id }, transaction);
         return question;
     }
 
@@ -368,7 +373,7 @@ public sealed partial class InternalInterviewRepository(IConfiguration configura
                 "An answer is already saved for this question. Wait for the next question.", 409);
             var askedAt = await db.ExecuteScalarAsync<DateTime>("SELECT CreatedAtUtc FROM recruitment_internal_interview_events WHERE Id=@Question", new { Question = questionId }, tx);
             var voiceAt = await db.ExecuteScalarAsync<DateTime?>("SELECT MIN(CreatedAtUtc) FROM recruitment_internal_interview_events WHERE InterviewId=@Id AND Kind='voice-parsing' AND QuestionEventId=@Question", new { Id = session.InterviewId, Question = questionId }, tx);
-            Require(Now <= AnswerDeadline(askedAt, session.Configuration.AnswerSeconds, voiceAt), "The answer window has ended. Ask the panel to allow another question.", 409);
+            Require(Now <= AnswerDeadline(askedAt, AnswerWindow(session), voiceAt), "The answer window has ended. Ask the panel to allow another question.", 409);
         }
         if (input.Kind == "question")
         {

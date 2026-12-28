@@ -13,7 +13,6 @@ import { useGuestLobby } from '../services/interviewGuests'
 import InterviewDevicePreflight from '../components/InterviewDeviceCheck'
 import { defaultInterviewDevices } from '../services/interviewDeviceCheck'
 import InterviewVoiceControls from '../components/InterviewVoiceControls'
-import InterviewEvidenceReview from '../components/InterviewEvidenceReview'
 import InterviewParticipantHistory from '../components/InterviewParticipantHistory'
 import { interviewParticipantHistory } from '../services/interviewParticipantHistory'
 import InterviewActivity from '../components/InterviewActivity'
@@ -77,6 +76,7 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
   const [evidenceWarning, setEvidenceWarning] = useState('')
   const eventBuffer = useRef<InterviewEventBuffer | null>(null)
   const pageReloadLogged = useRef(false)
+  const connectionReport = useRef<string | undefined>(undefined)
   const cursor = useRef(0)
   const polling = useRef(false)
   const container = useRef<HTMLDivElement>(null)
@@ -104,6 +104,12 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
       const next = await client.status()
       if (activeView.current && activeView.current.revision > next.revision) return
       setView(old => old && old.revision > next.revision ? old : next)
+      if (next.status === 'Live' && connectionReport.current) {
+        const key = connectionReport.current
+        void client.event('media-connected', '', undefined, undefined, key).then(() => {
+          if (connectionReport.current === key) { connectionReport.current = undefined; setEvidenceWarning('') }
+        }).catch(() => { /* retry with the same event key on the next refresh */ })
+      }
       setDraining(!!next.draining)
       if (['Completed', 'Cancelled', 'No Show'].includes(next.status)) {
         if (activeView.current?.status === 'Live') setError('')
@@ -113,7 +119,7 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
       const additions = await client.events(cursor.current)
       if (additions.length) {
         cursor.current = additions[additions.length - 1].id
-        if (candidate && additions.some(event => event.kind === 'question')) setText('')
+        if (candidate && additions.some(event => event.kind === 'question' || event.kind === 'answer')) setText('')
         setEvents(current => [...current, ...additions].slice(-10000))
       }
       setPollError('')
@@ -183,8 +189,12 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
   const browserEvent = useCallback((kind: string) => {
     if (kind === 'media-connected' && roomReady(activeView.current)) {
       // Immediate reports can cover very short calls. They are never verified presence.
-      void client.event(kind).catch(() => {
-        if (roomReady(activeView.current)) setEvidenceWarning('Browser connection report could not be saved. Video and audio are unaffected.')
+      const key = crypto.randomUUID()
+      void client.event(kind, '', undefined, undefined, key).catch(() => {
+        if (roomReady(activeView.current)) {
+          if (candidate && activeView.current?.configuration.mode !== 'Human') connectionReport.current = key
+          setEvidenceWarning(connectionReport.current ? 'Confirming your connection for AI questions…' : 'Browser connection report could not be saved. Video and audio are unaffected.')
+        }
       })
       return
     }
@@ -242,6 +252,7 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
     setAwaitJoin(true)
   })
   const release = (reason: 'lost' | 'left') => {
+    connectionReport.current = undefined
     setLeaving(false); setGrant(null); setLeft(reason); setAwaitJoin(false); setConfirmation(null)
     setDevices(previous => ({ ...previous, microphoneEnabled: false, cameraEnabled: false }))
     if (reason === 'left') setError('')
@@ -250,6 +261,7 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
   const privacyReady = !needNotice || (browserNotice && (!view?.configuration.recordingEnabled || recordConsent) && (!view?.configuration.transcriptionEnabled || transcriptConsent))
   const resetPreview = () => setDevices(previous => ({ ...previous, cameraEnabled: false, microphoneEnabled: false }))
   const live = view?.status === 'Live'
+  const meetAi = live && grant?.transport === 'frevmeet' && view?.configuration.mode !== 'Human' && view?.control === 'AI' && view.transcriptionConsent
   const waiting = view?.status === 'Waiting'
   const scheduled = view?.status === 'Scheduled'
   const label = view?.candidateName || context?.candidateName || 'Interview'
@@ -265,10 +277,10 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
     {live && host && <Button danger onClick={() => setConfirmation('complete')}>End for everyone</Button>}
   </div>
   const timeline = view && <>
-      {candidate && view.speechEnabled === true && view.status === 'Live' && view.transcriptionConsent && !answered && <InterviewVoiceControls client={client} question={lastQuestion || events.find(event => event.kind === 'introduction')} answerSeconds={view.configuration.answerSeconds} publishVoice={voicePublisher} microphoneId={devices.microphoneId} speakerId={devices.speakerId} onDraft={setText} onError={setError} />}
+      {candidate && grant && grant.transport !== 'frevmeet' && view.speechEnabled === true && view.status === 'Live' && view.transcriptionConsent && !answered && <InterviewVoiceControls client={client} question={lastQuestion || events.find(event => event.kind === 'introduction')} answerSeconds={view.configuration.answerSeconds} publishVoice={voicePublisher} microphoneId={devices.microphoneId} speakerId={devices.speakerId} onDraft={setText} onError={setError} />}
       {!candidate && view.status === 'Live' && events.some(event => event.kind === 'ai-error') && <Button disabled={busy} onClick={() => void act(() => client.retryAi())}>Retry AI assistance</Button>}
       <InterviewActivity events={events} context={context} candidate={candidate} finished={finished}>
-        {!finished && view.status === 'Live' && <>
+        {!finished && view.status === 'Live' && !(candidate && meetAi) && <>
           {candidate && !view.transcriptionConsent && <Alert type="info" message="Answer directly in the video call. Written/voice-transcribed answers are disabled because transcription consent was not requested." />}
           {candidate && answered && <Tag color="green">Answer saved. Waiting for the next question.</Tag>}
           <Input.TextArea disabled={candidate && (!view.transcriptionConsent || answered)} rows={3} maxLength={8000} value={text} onChange={e => setText(e.target.value)} placeholder={candidate ? 'Type your answer or use the configured voice interview.' : 'Ask an instant question or save a private panel note.'} /><Space wrap><Button aria-label={candidate ? 'Submit answer' : 'Ask question'} aria-busy={busy} disabled={busy || !text.trim() || (candidate && (!lastQuestion || answered || !view.transcriptionConsent)) || (!candidate && view.control !== 'Human')} loading={busy} onClick={() => void act(async () => { await client.event(candidate ? 'answer' : 'question', text, candidate ? lastQuestion?.id : undefined); setText('') })}>{candidate ? 'Submit answer' : 'Ask question'}</Button>{!candidate && <Button disabled={busy || !text.trim()} onClick={() => void act(async () => { await client.event('note', text); setText('') })}>Save panel note</Button>}</Space></>}
@@ -321,6 +333,9 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
           <div className="iv-meta"><LockOutlined /> Room {id} · {view.configuration.recordingEnabled ? 'Recording enabled' : 'Recording off'}</div>
           {needNotice && <div className={'iv-consent' + (privacyReady ? ' accepted' : '')}>
             <div className="iv-notice-title"><WorkspaceIcon icon="shield"/><strong>Before you join</strong></div>
+            {view.configuration.mode !== 'Human' && <p>{view.speechEnabled
+              ? 'The AI interviewer reads questions aloud. You can type or use your meeting mic to create an editable transcript. Only submit when it is accurate.'
+              : 'Voice assistance is off. Read the AI questions and type your answers.'} The AI may ask a follow-up based on your reply.</p>}
             <p>Your preview is private. Enabled devices go live on entry. Focus, visibility, fullscreen, copy/paste, device and connection events may be logged for human review. Clipboard contents stay private. Events never decide your application.</p>
             <label className="fm-consent"><input type="checkbox" checked={browserNotice} onChange={e => { setBrowserNotice(e.target.checked); if (!e.target.checked) resetPreview() }}/><span>I’ve read the privacy and browser activity notice.</span></label>
             {view.configuration.recordingEnabled && <label className="fm-consent"><input type="checkbox" checked={recordConsent} onChange={e => { setRecordConsent(e.target.checked); if (!e.target.checked) resetPreview() }}/><span>I consent to interview audio/video recording and authorized HR replay.</span></label>}
@@ -365,6 +380,13 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
         </footer>
       </MeetingPrompt>}
       {live && grant && <InterviewMediaRoom grant={grant} renew={() => client.join()} devices={devices} onDevicesChange={setDevices}
+        interviewer={meetAi ? { view, candidate, client, events, busy, text, onText: setText,
+          submit: () => {
+            if (candidate && lastQuestion && !answered && text.trim()) void act(() => client.event('answer', text.trim(), lastQuestion.id))
+          },
+          retry: () => void act(() => client.retryAi()),
+          takeControl: () => void act(() => client.command('human', view.revision)),
+        } : undefined}
         onLeave={() => host ? setLeaving(true) : release('left')} onDisconnected={() => release('lost')} onEvent={browserEvent} onError={setError}
         onVoicePublisher={publisher => setVoicePublisher(() => publisher)} onEnd={host ? () => setConfirmation('complete') : undefined}
         label={'Room ' + id + ' · ' + label} details={detail} tools={tools} recording={view.configuration.recordingEnabled}
@@ -375,7 +397,7 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
           <VideoCameraOutlined aria-hidden="true"/> {awaitJoin ? 'Joining…' : 'Rejoin'}</button> : null}
         end={panelLeft && host ? <button className="fm-danger" disabled={busy || awaitJoin} onClick={() => setConfirmation('complete')}>End for everyone</button> : null}
         history={!candidate && <InterviewParticipantHistory events={events} context={context} candidateName={view.candidateName} />}
-        review={!candidate && <InterviewEvidenceReview client={client} events={events} canAnalyze={view.status === 'Completed' && view.transcriptionConsent} onError={setError} />} />}
+        client={client} events={events} onError={setError} />}
     </>}
   </main>
 }

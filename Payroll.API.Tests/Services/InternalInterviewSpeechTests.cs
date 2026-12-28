@@ -21,8 +21,15 @@ public sealed class InternalInterviewSpeechTests
         using var content = new StringContent("synthetic");
         Assert.Equal(503, (await Assert.ThrowsAsync<InternalInterviewException>(() => service.SendAsync(7, operation, content, "en", default))).StatusCode);
         Assert.True(InternalInterviewRuntimeState.Read(config).AcceptingNewSessions);
+        Assert.False(InternalInterviewSpeechService.Configured(config));
         config["InternalInterviews:SpeechEnabled"] = "true";
         service.RequireEnabled();
+        Assert.True(InternalInterviewSpeechService.Configured(config));
+        config["InternalInterviews:SpeechApiKey"] = "";
+        Assert.False(InternalInterviewSpeechService.Configured(config));
+        config["InternalInterviews:SpeechApiKey"] = "synthetic-private-speech-key-for-tests-only";
+        config["InternalInterviews:SpeechBaseUrl"] = "";
+        Assert.False(InternalInterviewSpeechService.Configured(config));
         config["InternalInterviews:SpeechEnabled"] = "false";
         Assert.Throws<InternalInterviewException>(service.RequireEnabled);
     }

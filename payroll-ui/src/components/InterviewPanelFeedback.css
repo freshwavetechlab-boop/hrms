@@ -1,0 +1,31 @@
+/* The shared editor is portaled outside the meeting. Keep the Q palette in Q mode. */
+.recruitment-q-editor-drawer:has(.iv-panel-editor) {
+  --q-ink:#142f50; --q-muted:#516881; --q-accent:#0067bf; --q-soft:#e4f2ff; --q-line:#c5def5;
+  --q-editor-glass:linear-gradient(120deg,#fffffff5,#f8fcffdb);
+  --q-editor-control:linear-gradient(155deg,#fff,#f2f9ff);
+  --q-editor-rim:inset 0 1px 0 #fff;
+  --q-editor-shadow:0 3px 9px #14437b12;
+  --q-gradient:linear-gradient(#1482dd,#005faa);
+  background:radial-gradient(ellipse at top right,#d9f7ff,transparent 56%),linear-gradient(140deg,#f3f9ff,#e1efff);
+  font-family:"Segoe UI Variable","Segoe UI",sans-serif;
+}
+.recruitment-q-editor-drawer:has(.iv-panel-editor) :is(.ant-drawer-header,.ant-drawer-footer) {
+  background:#ffffffb8; border-color:var(--q-line); box-shadow:none;
+}
+.recruitment-q-editor-drawer:has(.iv-panel-editor) .recruitment-q-editor-header > span {
+  background:var(--q-soft); color:var(--q-accent); border-color:var(--q-line);
+}
+.recruitment-q-editor-drawer:has(.iv-panel-editor) .recruitment-q-editor-wave { display:none; }
+.iv-panel-editor .recruitment-q-editor-section,
+.iv-panel-editor .recruitment-q-editor-section:focus-within {
+  border:1px solid var(--q-line); border-radius:16px; box-shadow:0 6px 24px #194f8c0d;
+}
+.iv-panel-editor .recruitment-q-feedback-score { color:var(--q-accent); background:var(--q-soft); }
+.iv-panel-editor .recruitment-q-feedback-report { padding:12px; border-radius:12px; }
+.iv-panel-editor .recruitment-q-feedback-body { display:grid; gap:10px; margin-top:12px; overflow-wrap:anywhere; }
+.iv-panel-editor .recruitment-q-feedback-body button { justify-self:start; }
+.iv-panel-editor .recruitment-q-feedback-report summary { cursor:pointer; }
+.iv-panel-editor .recruitment-q-feedback-report summary > * { margin-right:10px; }
+.iv-panel-editor .recruitment-q-interview-summary { display:grid; gap:8px 14px; grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr)); margin:0; }
+.iv-panel-editor .recruitment-q-interview-summary dd { margin:0; font-weight:600; }
+.iv-panel-editor .recruitment-q-interview-summary dt,.iv-panel-editor .recruitment-q-interview-summary small { color:var(--q-muted); font-size:13px; display:block; }

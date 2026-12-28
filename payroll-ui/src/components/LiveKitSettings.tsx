@@ -176,11 +176,11 @@ function MeetSettings({ value, busy, save }: { value: Meeting; busy: boolean; sa
     <div className="fm-fields">
       <label>Use FrevMeet relay for<select value={next.scope} disabled={busy} onChange={e => setNext({ ...next, scope: e.target.value as Meeting['scope'] })}>
         <option value="off">Off · standard media</option><option value="test">Test meetings only</option>
-        <option value="all">Test meetings and human interviews</option>
+        <option value="all">Test meetings and interviews (Human, AI, Hybrid)</option>
       </select></label>
       <label>WebSocket URL<input type="url" required maxLength={2048} value={next.webSocketUrl} disabled={busy} onChange={e => setNext({ ...next, webSocketUrl: e.target.value })}/></label>
       <label>Control API URL<input type="url" required maxLength={2048} value={next.controlUrl} disabled={busy} onChange={e => setNext({ ...next, controlUrl: e.target.value })}/></label>
     </div>
-    <small>Verify the relay with a test meeting first. AI, recording and transcription sessions stay on standard media.</small>
+    <small>AI and Hybrid use FrevMeet with recording off. Private speech needs separate API configuration. Recorded sessions and Human interviews with transcription use standard media.</small>
   </form>
 }

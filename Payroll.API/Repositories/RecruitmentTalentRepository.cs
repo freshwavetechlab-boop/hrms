@@ -5792,6 +5792,7 @@ CREATE TABLE IF NOT EXISTS person_activity_events (
 
     private sealed class ScoringRow
     {
+        public string Description { get; set; } = "";
         public long ApplicationId { get; set; }
         public long CandidateId { get; set; }
         public long PositionId { get; set; }

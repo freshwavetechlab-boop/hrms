@@ -238,23 +238,30 @@ try {
   checks.push('fullscreen confirmation remains visible and cancellable inside the session')
   await hrPage.getByRole('button', { name: 'Complete interview session', exact: true }).click()
   await hrPage.getByRole('button', { name: 'OK', exact: true }).click()
-  await expect(hrPage.getByText('Interview session ended', { exact: true })).toBeVisible()
-  await expect(candidatePage.getByText('Interview session ended', { exact: true })).toBeVisible({ timeout: 10000 })
+  await expect(hrPage.getByRole('heading', { name: 'Interview ended' })).toBeVisible()
+  await expect(candidatePage.getByRole('heading', { name: 'Interview ended' })).toBeVisible({ timeout: 10000 })
   assert.equal(context.result, 'Pending'); checks.push('completed session retains human-only hiring outcome')
   const submitted = timeline.find(e => e.kind === 'answer')
   assert(submitted)
+  append('ai-review', JSON.stringify([{ kind: 'answerSummary', note: 'Synthetic answer observation.',
+    questionEventId: submitted.questionEventId, answerEventId: submitted.id, evidenceQuote: submitted.text,
+  }]), 'ai-assistant', 'local-ai', submitted.questionEventId, 'review:' + submitted.id)
   append('ai-error', 'Synthetic summary attempt failed.', 'ai-assistant', 'local-ai', null, 'review:summary:failed:0')
   append('ai-summary', JSON.stringify({ questionCount: 1, answerCount: 1, unansweredQuestionEventIds: [], observations: [{
     kind: 'interviewSummary', note: 'Synthetic grounded combined review.', evidence: [{
       questionEventId: submitted.questionEventId, answerEventId: submitted.id, answeredAtUtc: submitted.createdAtUtc, evidenceQuote: submitted.text,
     }],
   }] }), 'ai-assistant', 'local-ai', null, 'review:summary')
+  await expect(hrPage.getByText('Synthetic answer observation.', { exact: true })).toBeVisible({ timeout: 10000 })
+  await expect(hrPage.getByRole('heading', { name: 'Expected answer' })).toBeVisible()
+  await expect(candidatePage.getByRole('button', { name: /AI evaluation report|Panel review/ })).toHaveCount(0)
+  await hrPage.getByRole('button', { name: 'AI summary', exact: true }).click()
   await expect(hrPage.getByText('Synthetic grounded combined review.', { exact: true })).toBeVisible({ timeout: 10000 })
   await expect(candidatePage.getByText('Synthetic grounded combined review.', { exact: true })).toHaveCount(0)
-  await expect(hrPage.getByText('Recovered AI errors (1)', { exact: true })).toBeVisible()
-  const noRecordings = hrPage.locator('.interview-no-recordings')
-  await expect(noRecordings).toBeVisible()
-  assert(await noRecordings.evaluate(node => [...node.children].every(card => card.getBoundingClientRect().width > node.getBoundingClientRect().width * 0.9)), 'No-recording layout must reclaim the empty column')
+  await expect(hrPage.getByText('Recovered AI issues (1)', { exact: true })).toBeVisible()
+  await expect(hrPage.getByRole('button', { name: 'Recording', exact: true })).toHaveCount(0)
+  await hrPage.locator('.ire-source').click()
+  await expect(hrPage.getByRole('article', { name: 'Question 1' })).toContainText(submitted.text)
   await hrPage.screenshot({ path: path.join(output, 'combined-review-no-recording.png'), fullPage: true })
   checks.push('combined evidence display/private projection and recovered-error history; absent recording does not waste half the review width')
   await hrPage.getByRole('button', { name: 'Manage job question bank', exact: true }).click()
@@ -275,7 +282,10 @@ try {
     stream.getTracks().forEach(track => track.stop())
     return Array.from(new Uint8Array(await new Blob(chunks, { type: 'video/webm' }).arrayBuffer()))
   }))
+  session.configuration.recordingEnabled = true
+  session.recordingConsent = true
   await hrPage.reload()
+  await hrPage.getByRole('button', { name: 'Recording', exact: true }).click()
   await hrPage.getByRole('button', { name: 'Load protected replay', exact: true }).click()
   await expect.poll(() => hrPage.locator('video').evaluate(video => video.readyState), { timeout: 15000 }).toBeGreaterThanOrEqual(1)
   assert(replayRanges.includes('bytes=0-0')); assert(replayRanges.length >= 2)

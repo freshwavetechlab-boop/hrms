@@ -4,6 +4,22 @@ Status: implementation under test, feature **off by default**. No production mig
 
 ## Reuse and scope
 
+### FrevMeet voice interviews
+
+For new AI or Hybrid rooms select **Security → Integrations → FrevMeet → Test meetings and interviews (Human, AI, Hybrid)**. Leave room recording off. Save a Studio question set with complete approved follow-ups, choose a nonzero follow-up limit, then save the interview configuration. The relay is selected when the session starts. Existing live rooms keep their transport.
+
+Enable the interview background workers and configure the existing local interview model. Set `InternalInterviews__SpeechEnabled=true`, `InternalInterviews__SpeechBaseUrl` to the private speech service base address, and `InternalInterviews__SpeechApiKey` to the service's `SPEECH_API_KEY` (at least 32 characters). The URL and key stay on the API. Check the Whisper model and the Piper voice for the selected language before inviting candidates. The setup warning checks the settings only. It does not test service reachability or installed models.
+
+The panel admits the candidate. AI starts after the candidate's browser reports a media connection. Hybrid starts under human control until a panel member selects **Hand control to AI**. The candidate hears the question on the meeting speaker. The panel sees the question text. Candidates can choose **Speak answer** or opt into **Listen after questions** with their room mic on. A pause ends the clip. Muting discards an unfinished clip. Only **Submit answer** sends the reviewed text for follow-up selection. The AI selects from unused approved follow-ups for that question or proceeds to the next question. The host retains control of meeting closure.
+
+Use a test job to check playback, draft editing, mute, follow-ups, panel takeover and rejoin before rollout. The speaker has a 45-second reading allowance per AI turn. Replay and reconnection do not extend the deadline. The existing scheduled cutoff applies. No additional relay route, database migration or media recording is required for this feature on an existing internal interview installation.
+
+### Reviewing a completed FrevMeet interview
+
+Open **Talent Acquisition → Interviews → Interview report** for a closed room. For a completed session with transcription consent, **AI evaluation report → Questions** compares each submitted answer with the expected answer saved for that session. Follow-ups reference their main question. Instant panel questions have no saved rubric. Unsubmitted voice drafts and timeouts do not count as answers.
+
+The existing worker processes answers after the session ends. **AI summary** links each cited excerpt to the original question. If a review fails, use **Retry failed AI review**. A response with no verifiable evidence requires manual review. **Panel review** loads only feedback visible to the current user and opens the existing feedback form. Completing the room and finalizing the hiring decision remain separate steps. Candidates cannot see expected answers, AI notes or panel feedback. Recording is optional.
+
 ### Frevo One video is optional; STT/TTS is off by default
 
 The schedule editor's **Interview with Frevo One** switch selects the existing

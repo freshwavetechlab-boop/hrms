@@ -36,9 +36,15 @@ public sealed record FrevMeet(string Scope = "off",
         var meet = options.MeetingRelay;
         if (meet is null || meet.Scope == "off") return null;
         if (interview is null) return meet;
-        // Preserve the existing recording, transcription and AI paths.
-        return meet.Scope == "all" && interview.Mode == "Human" && !interview.RecordingEnabled
-            && !interview.TranscriptionEnabled ? meet : null;
+        // AI runs on the FrevOne event stream. Only consented candidate clips reach
+        // the private speech service. The relay never has to record or transcribe a room.
+        if (meet.Scope != "all" || interview.RecordingEnabled) return null;
+        return interview.Mode switch
+        {
+            "Human" when !interview.TranscriptionEnabled => meet,
+            "AI" or "Hybrid" when interview.TranscriptionEnabled => meet,
+            _ => null
+        };
     }
 
     internal static string Pin(string json, FrevMeet meet)

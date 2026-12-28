@@ -3,7 +3,9 @@ import { useNavigate } from 'react-router-dom'
 import { Button } from 'antd'
 import { ArrowRightOutlined, DownOutlined } from '@ant-design/icons'
 import { WorkspaceIcon } from '../theme/WorkspaceTheme'
-import type { InternalInterviewView } from '../types/internalInterviews'
+import type { InternalInterviewEvent, InternalInterviewView } from '../types/internalInterviews'
+import type { InterviewSessionClient } from '../services/internalInterviewService'
+import InterviewEvidenceReview from './InterviewEvidenceReview'
 import type { ArtworkName } from '../theme/workspaceIcons'
 import type { RecruitmentInterview } from '../types/payroll'
 import { getJsonResult } from '../services/apiClient'
@@ -18,20 +20,25 @@ type SummaryProps = {
   date: ReactNode
   history: ReactNode
   timeline: ReactNode
-  review: ReactNode
+  client: InterviewSessionClient
+  events: InternalInterviewEvent[]
+  onError: (message: string) => void
   departure?: 'lost' | 'left'
   rejoin?: ReactNode
   end?: ReactNode
 }
 
-export default function InterviewSummary({ view, candidate, roomId, date, history, timeline, review, departure, rejoin, end }: SummaryProps) {
-  const [open, setOpen] = useState<SummarySection | null>(null)
+export default function InterviewSummary({ view, candidate, roomId, date, history, timeline, client, events, onError, departure, rejoin, end }: SummaryProps) {
+  const panel = !candidate && !view.isCandidate
+  const canReview = panel && (view.transcriptionConsent || (view.configuration.recordingEnabled && view.recordingConsent))
+  const [selected, setSelected] = useState<SummarySection | null>()
+  const open = selected === undefined ? canReview && view.status === 'Completed' ? 'review' : null : selected
   const [interview, setInterview] = useState<RecruitmentInterview>()
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
-  const [saved, setSaved] = useState(false)
+  const [saved, setSaved] = useState(0)
   const feedback = async () => {
-    if (loading || candidate || !view.applicationId) return
+    if (loading || !panel || !view.applicationId) return
     setLoading(true)
     setError('')
     try {
@@ -54,11 +61,14 @@ export default function InterviewSummary({ view, candidate, roomId, date, histor
     : candidate ? 'You can close this tab. Contact your recruiter if you have questions.'
       : completed ? 'The call has ended. Feedback and the hiring decision are separate steps.' : 'This session is no longer open to participants.'
   const sections: { key: SummarySection; name: string; icon: ArtworkName; content: ReactNode }[] = []
-  if (!candidate) sections.push({ key: 'history', name: 'Participant history', icon: 'employees', content: history })
-  if (!candidate || view.transcriptionConsent) sections.push({ key: 'timeline', name: candidate ? 'Questions & answers' : 'Timeline & notes', icon: 'smsChat', content: timeline })
-  if (!candidate && (view.configuration.recordingEnabled || view.transcriptionConsent)) {
-    sections.push({ key: 'review', name: 'Recording & review', icon: 'mailPreview', content: review })
+  if (canReview) {
+    sections.push({ key: 'review', name: view.transcriptionConsent ? 'AI evaluation report' : 'Recording & review', icon: 'pilot',
+      content: <InterviewEvidenceReview client={client} view={view} events={events} onError={onError}
+        feedbackRevision={saved} feedbackLoading={loading} feedbackError={error}
+        onFeedback={(view.assignedPanel || view.canManage) && view.applicationId ? feedback : undefined} /> })
   }
+  if (panel) sections.push({ key: 'history', name: 'Participant history', icon: 'employees', content: history })
+  if (panel || view.transcriptionConsent) sections.push({ key: 'timeline', name: candidate ? 'Questions & answers' : 'Timeline & notes', icon: 'smsChat', content: timeline })
   return <section className="iv-summary" aria-label="Interview summary">
     <div className="iv-summary-card">
       <div className="iv-completion" role="status">
@@ -73,7 +83,7 @@ export default function InterviewSummary({ view, candidate, roomId, date, histor
         <div><WorkspaceIcon icon="jobBag"/><div><small>{view.roundCode}</small><strong>{view.positionTitle}</strong></div></div>
         <div><WorkspaceIcon icon="calendarCheck"/><div><small>Scheduled time</small><strong>{date}</strong></div></div>
       </div>
-      {!candidate && <div className="iv-next">
+      {panel && <div className="iv-next">
         <span className="iv-record-label"><i className={view.configuration.recordingEnabled ? 'enabled' : ''}/>{view.configuration.recordingEnabled ? 'Recording enabled' : 'Recording off'}</span>
         {rejoin}
         {end}
@@ -84,15 +94,15 @@ export default function InterviewSummary({ view, candidate, roomId, date, histor
       </div>}
       {error && <div role="alert" className="fm-alert">{error}</div>}
     </div>
-    {!candidate && interview && <Suspense fallback={<p role="status">Opening feedback…</p>}>
+    {panel && interview && <Suspense fallback={<p role="status">Opening feedback…</p>}>
       <FeedbackEditor mode="feedback" presentation="q" open applications={[]} interview={interview}
         ownFeedbackOnly={view.assignedPanel} readOnly={interview.status === 'Completed'}
         panelUsers={(interview.panelFeedbackStatus ?? []).map(member => ({ id: member.userId, displayName: member.displayName, email: '', clientName: '' }))}
-        onClose={() => setInterview(undefined)} onSaved={() => { setSaved(true); setInterview(undefined) }}/>
+        onClose={() => setInterview(undefined)} onSaved={() => { setSaved(n => n + 1); setInterview(undefined) }}/>
     </Suspense>}
     {!!sections.length && <div className="iv-report-links">
       {sections.map(({key, icon, name}) => <button key={key} type="button" aria-expanded={open === key}
-        onClick={() => setOpen(open === key ? null : key)}>
+        onClick={() => setSelected(open === key ? null : key)}>
         <WorkspaceIcon icon={icon}/>{name}<DownOutlined/>
       </button>)}
     </div>}

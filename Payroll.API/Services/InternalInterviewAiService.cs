@@ -72,8 +72,12 @@ public sealed partial class InternalInterviewAiService(IInternalInterviewLanguag
         IReadOnlyList<string> remaining, CancellationToken ct)
     {
         if (remaining.Count == 0) return null;
-        var response = await model.GenerateAsync(JsonSerializer.Serialize(new { task = "Choose one relevant approved follow-up for the answer, or null to proceed. Return {\"index\":0} or {\"index\":null} only.",
-            skill = bank.Skill, question = question.Text, answer = answer.Text, followUps = remaining.Select((text, index) => new { index, text }) }), Instruction, ct);
+        Require(question.Kind == "question" && answer.Kind == "answer" && answer.QuestionEventId == question.Id
+            && answer.InterviewId == question.InterviewId, "The reply must belong to the current interview question.");
+        var response = await model.GenerateAsync(JsonSerializer.Serialize(new {
+            task = "Choose the single approved follow-up that clarifies a specific gap or explores a concrete point in the latest answer. Skip points the candidate already covered. Return {\"index\":null} if none is useful or the candidate asks to move on. Otherwise return only {\"index\":0} with the selected zero-based index.",
+            skill = bank.Skill, originalQuestion = bank.Question, criteria = bank.EvaluationCriteria,
+            question = question.Text, answer = answer.Text, followUps = remaining.Select((text, index) => new { index, text }) }), Instruction, ct);
         Require(response.ValueKind == JsonValueKind.Object, "Local AI did not return a follow-up object.", 502);
         Require(response.TryGetProperty("index", out var value), "Local AI did not choose a valid approved follow-up.", 502);
         if (value.ValueKind == JsonValueKind.Null) return null;
@@ -86,7 +90,11 @@ public sealed partial class InternalInterviewAiService(IInternalInterviewLanguag
     {
         Require(question.Kind == "question" && answer.Kind is "answer" or "transcript" && answer.QuestionEventId == question.Id
             && question.InterviewId == answer.InterviewId, "Review evidence does not belong to the same question and session.");
-        var prompt = JsonSerializer.Serialize(new { task = "Review this answer against this question; at most two observations. Quote exact substrings of the answer. No browser events are supplied or relevant.",
+        var prompt = JsonSerializer.Serialize(new {
+            task = "Compare the submitted answer with the question and saved criteria. Give at most two brief observations. "
+                + "Explain what the answer demonstrates with skillEvidence, and where useful identify a specific point the panel should clarify with needsHumanReview. "
+                + "For a follow-up, use the main criteria only where relevant to this question. Do not assume missing facts or require identical wording. "
+                + "Quote an exact substring of the answer for each note. Return an empty array of observations if nothing is supported. No scores or decisions.",
             question = new { question.Id, question.Text }, answer = new { answer.Id, answer.Text }, criteria,
             output = new { observations = new[] { new { kind = "answerSummary|skillEvidence|needsHumanReview|inconsistency", note = "short supported observation", evidenceQuote = "exact answer excerpt" } } } });
         var response = await model.GenerateAsync(prompt, Instruction, ct);

@@ -12,6 +12,8 @@ import type { RecruitmentCandidateApplication, RecruitmentInterview, Recruitment
 import SearchSelect, { selectOptions } from './SearchSelect'
 import RecruitmentEditorDrawer from './RecruitmentEditorDrawer'
 import RecruitmentQEditorDrawer from './recruitment-q/RecruitmentQEditorDrawer'
+import { useWindowsMode } from '../theme/workspaceMode'
+import './InterviewPanelFeedback.css'
 import RecruitmentInterviewRounds from './RecruitmentInterviewRounds'
 import { useAuthSession } from './AuthGate'
 import { useToast } from './ToastProvider'
@@ -378,6 +380,7 @@ function ScheduleEditor({ open, presentation, interview, initialApplicationId = 
 
 function FeedbackEditor({ open, presentation, interview, panelUsers, onClose, onSaved, onPendingChange, readOnly: requestedReadOnly = false, ownFeedbackOnly }: FeedbackProps) {
   const quick = presentation === 'q'
+  const windows = useWindowsMode()
   const [rows, setRows] = useState<RecruitmentInterviewFeedback[]>([])
   const session = useAuthSession()
   const canChoosePanel = !ownFeedbackOnly && session?.user.clientId == null && Boolean(session?.user.roles.includes('super_admin'))
@@ -480,7 +483,7 @@ function FeedbackEditor({ open, presentation, interview, panelUsers, onClose, on
     closeText="Close"
     destroyOnClose
   >
-    <div className="interview-editor feedback-editor">
+    <div className={`interview-editor feedback-editor${windows && quick ? ' iv-panel-editor' : ''}`}>
       {quick ? <section className="recruitment-q-editor-section">
         <h3>Interview overview</h3>
         <dl className="recruitment-q-interview-summary">

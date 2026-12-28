@@ -1,8 +1,20 @@
 import { apiRequest, apiUrl, getJson, getJsonResult, postJson } from './apiClient'
+import type { StudioBrief, StudioPlan, StudioSuggestion } from './interviewStudioDraft'
 import type { InternalInterviewConfiguration, InternalInterviewContext, InternalInterviewEvent, InternalInterviewView, InterviewMediaGrant, InterviewQuestion } from '../types/internalInterviews'
 
 export const internalInterviewRoot = '/api/recruitment/internal-interviews'
-export const getInternalInterviewCapabilities = () => getJson(`${internalInterviewRoot}/capabilities`, { enabled: false, canManage: false, acceptingNewSessions: false }, { loader: false, toast: false })
+const studio = (id: number, action: string) => `${internalInterviewRoot}/studio/${action}?positionId=${id}`
+const quiet = { loader: false, toast: false }
+export const getStudioBrief = (id: number, signal: AbortSignal) =>
+  getJsonResult<StudioBrief | null>(studio(id, 'brief'), null, { ...quiet, signal })
+export const getStudioPlan = (id: number, signal: AbortSignal) =>
+  getJsonResult<StudioPlan | null>(studio(id, 'plan'), null, { ...quiet, signal })
+export const saveStudioPlan = (id: number, body: Omit<StudioPlan, 'configuration'> & Pick<InternalInterviewConfiguration, 'mode' | 'answerSeconds' | 'followUpLimit'>) =>
+  postJson(studio(id, 'plan'), body, null as StudioPlan | null, quiet)
+export const suggestStudioQuestion = (id: number, q: InterviewQuestion, signal: AbortSignal) =>
+  postJson(studio(id, 'suggest'), { skill: q.skill, previous: q.question, language: q.language, difficulty: q.difficulty },
+    null as StudioSuggestion | null, { ...quiet, signal, timeoutMs: 65000 })
+export const getInternalInterviewCapabilities = () => getJson(`${internalInterviewRoot}/capabilities`, { enabled: false, canManage: false, acceptingNewSessions: false, speechEnabled: false }, { loader: false, toast: false })
 export const getInternalInterviewContext = (id: number) => getJsonResult(`${internalInterviewRoot}/${id}/context`, null as InternalInterviewContext | null, { loader: false, toast: false })
 export const getInterviewQuestions = (positionId: number) => getJsonResult(`${internalInterviewRoot}/questions?positionId=${positionId}`, [] as InterviewQuestion[], { loader: false, toast: false })
 export const saveInterviewQuestion = (question: InterviewQuestion) => postJson(`${internalInterviewRoot}/questions`, question, null as InterviewQuestion | null, { loader: false })

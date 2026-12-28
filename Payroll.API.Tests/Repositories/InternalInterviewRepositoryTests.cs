@@ -55,6 +55,8 @@ public sealed class InternalInterviewRepositoryTests
                 CREATE TABLE worklocations (Id INT PRIMARY KEY,ClientId INT,Name VARCHAR(150),City VARCHAR(100),State VARCHAR(100),IsActive BOOLEAN);
                 INSERT INTO recruitment_candidates VALUES (1,'Synthetic','Candidate');
                 INSERT INTO recruitment_open_positions VALUES (10,20,'Test Engineer','Test Campus'),(11,21,'Other Client Engineer','Other Campus');
+                ALTER TABLE recruitment_open_positions ADD COLUMN SnapshotJson JSON NULL;
+                UPDATE recruitment_open_positions SET SnapshotJson=JSON_OBJECT('title','keep') WHERE Id=10;
                 INSERT INTO recruitment_candidate_applications VALUES (100,1,20,10),(101,1,21,11);
                 INSERT INTO recruitment_interviews (Id,ApplicationId,RoundCode,Status,Result,TimeZoneId,ScheduledStart,ScheduledEnd) VALUES (7,100,'Technical','Scheduled','Pending','UTC',UTC_TIMESTAMP()-INTERVAL 5 MINUTE,UTC_TIMESTAMP()+INTERVAL 55 MINUTE),(8,101,'Technical','Scheduled','Pending','UTC',UTC_TIMESTAMP()-INTERVAL 5 MINUTE,UTC_TIMESTAMP()+INTERVAL 55 MINUTE);
                 INSERT INTO recruitment_interview_panel_members VALUES (7,4),(8,6);
@@ -67,6 +69,19 @@ public sealed class InternalInterviewRepositoryTests
             Assert.True(question.Id > 0);
             await Assert.ThrowsAsync<InternalInterviewException>(() => repository.QuestionsAsync(11, scheduler));
             await Assert.ThrowsAsync<InternalInterviewException>(() => repository.QuestionsAsync(10, panel));
+            await Assert.ThrowsAsync<InternalInterviewException>(() => repository.StudioPlanAsync(11, scheduler));
+            await Assert.ThrowsAsync<InternalInterviewException>(() => repository.StudioPlanAsync(10, panel));
+            var studio = new StudioSave("new", "AI", 100, 1, [
+                new() { ClientId = 20, PositionId = 10, Skill = "Planning", Question = "How do you plan?", EvaluationCriteria = "Sequence and dependencies." },
+                new() { ClientId = 20, PositionId = 10, Skill = "Analysis", Question = "What would you measure?", EvaluationCriteria = "Baseline and change." }
+            ]);
+            var stored = await repository.SaveStudioAsync(10, studio, scheduler);
+            var read = await repository.StudioPlanAsync(10, scheduler);
+            Assert.Equal(stored.Version, read.Version);
+            Assert.Equal("keep", await db.ExecuteScalarAsync<string>("SELECT SnapshotJson->>'$.title' FROM recruitment_open_positions WHERE Id=10"));
+            var reordered = await repository.SaveStudioAsync(10, studio with { Version = read.Version, Questions = [..read.Questions.AsEnumerable().Reverse()] }, scheduler);
+            Assert.Equal(stored.Questions[1].Id, reordered.Configuration!.QuestionIds[0]);
+            await Assert.ThrowsAsync<InternalInterviewException>(() => repository.SaveStudioAsync(10, studio, scheduler));
             var session = await repository.ConfigureAsync(7, new() { Mode = "Hybrid", TranscriptionEnabled = true, QuestionIds = [question.Id] }, scheduler);
             Assert.Equal("Scheduled", session.Status);
             Assert.Single(session.Questions);
@@ -150,6 +165,16 @@ public sealed class InternalInterviewRepositoryTests
             await repository.ConsentAsync(await repository.AccessAsync(9, null, aiLink), new(false, true, InternalInterviewPolicy.ConsentNoticeVersion));
             aiSession = await repository.CommandAsync(9, new("start", (await repository.AccessAsync(9, panel)).Session.Revision), panel);
             var model = new MockInterviewModel(); var ai = new InternalInterviewAiService(model);
+            // The AI must not run the clock while the relay is provisioning, or
+            // when only the panel has connected.
+            await db.ExecuteAsync("UPDATE recruitment_internal_interview_sessions SET ConfigurationJson=@Json, MediaState='Ready' WHERE InterviewId=9",
+                new { Json = FrevMeet.Pin(aiSession.ConfigurationJson, new FrevMeet("all")) });
+            await repository.AddEventAsync(await repository.AccessAsync(9, panel), new(Guid.NewGuid().ToString(), "media-connected", ""));
+            Assert.DoesNotContain(9L, await repository.PendingAiAsync());
+            await repository.ProcessAiAsync(9, ai, CancellationToken.None);
+            Assert.DoesNotContain(await repository.EventsAsync(await repository.AccessAsync(9, panel)), e => e.Kind == "introduction");
+            await repository.AddEventAsync(await repository.AccessAsync(9, null, aiLink), new(Guid.NewGuid().ToString(), "media-connected", ""));
+            Assert.Contains(9L, await repository.PendingAiAsync());
             await repository.ProcessAiAsync(9, ai, CancellationToken.None); // introduction
             await repository.ProcessAiAsync(9, ai, CancellationToken.None); // bank question, no inference
             Assert.Equal(0, model.Calls);
@@ -476,6 +501,7 @@ public sealed class InternalInterviewRepositoryTests
             ["InternalInterviews:RecordingDirectory"] = mediaRoot.FullName, ["AttachmentStorage:DataRootPath"] = Path.Combine(mediaRoot.FullName, "different-api-data-root") });
         var links = new InternalInterviewLinks(new EphemeralDataProtectionProvider(), builder.Configuration, TimeProvider.System);
         builder.Services.AddSingleton(new InternalInterviewRepository(builder.Configuration, TimeProvider.System)); builder.Services.AddSingleton(links);
+        builder.Services.AddSingleton(new InternalInterviewAiService(new MockInterviewModel()));
         // Transport is present for endpoint binding, but any accidental call goes to a strict mock.
         builder.Services.AddSingleton(new InternalInterviewTransport(builder.Configuration, new MockMediaFactory(), TimeProvider.System));
         var storage = new AttachmentStorageService(null!, builder.Environment, builder.Configuration, null!);

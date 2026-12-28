@@ -1,0 +1,85 @@
+.interview-studio .ant-drawer-header { padding: 12px 20px; }
+.interview-studio .ant-drawer-body { display: flex; flex-direction: column; min-height: 0; padding: 16px; }
+.interview-studio .studio-win {
+  --q-ink: #132f4c; --q-muted: #476580; --q-line: #c1d9ed; --q-soft: #e1f1ff; --q-accent: #086ab5;
+  font-family: "Segoe UI Variable", "Segoe UI", sans-serif;
+}
+.interview-studio .studio-win.ant-drawer-content { background: linear-gradient(135deg,#f9fcff,#e2f1ff 72%,#e1f6fc); }
+.interview-studio .studio-win :is(.ant-drawer-header,.ant-drawer-footer) { background: #f7fbffdb; border-color: var(--q-line); }
+.interview-studio .studio-win .recruitment-q-editor-wave { display: none; }
+.interview-studio .studio-win .recruitment-q-editor-header > span { color: var(--q-accent); background: var(--q-soft); border-color: var(--q-line); }
+.interview-studio .studio-win { --q-gradient: linear-gradient(130deg,#1781d0,#0264aa); --q-editor-control: linear-gradient(#fff,#f1f7ff); }
+.studio-title, .studio-row, .studio-actions, .studio-source, .studio-list-title { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.studio-title > :first-child { display: inline-flex; width: 32px; font-size: 28px; }
+.studio-row, .studio-source, .studio-list-title { justify-content: space-between; }
+.studio-source, .studio-footer > span, .studio-shell small { font-size: 13px; color: var(--q-muted); overflow-wrap: anywhere; }
+.studio-footer > span { margin-inline-end: auto; }
+.studio-shell { display: flex; flex-direction: column; min-height: 0; flex: 1; gap: 12px; color: var(--q-ink); }
+.studio-shell > :not(.studio-work, .studio-preview) { flex-shrink: 0; }
+.studio-shell label { display: flex; gap: 5px; flex-direction: column; color: var(--q-ink); font-size: 13px; font-weight: 650; min-width: 0; }
+.studio-settings { display: grid; align-items: end; gap: 9px; grid-template-columns: minmax(200px, 2.5fr) repeat(2, minmax(105px,1fr)) minmax(136px,1fr) 121px 95px; }
+.studio-settings :is(.ant-select, .ant-input-number) { width: 100%; }
+.studio-shell :is(.ant-input, .ant-select, .ant-input-number) { font-weight: 400; }
+.studio-work { flex: 1; display: grid; grid-template-columns: minmax(232px, 30%) minmax(0, 1fr); gap: 14px; min-height: 0; grid-template-rows: minmax(0,1fr); }
+.studio-work > *, .studio-preview {
+  border-radius: 18px; border: 1px solid var(--q-line); background: #ffffffca;
+  box-shadow: inset 0 1px 0 white, 0 8px 28px #2334750a; padding: 18px; min-width: 0; min-height: 0;
+}
+.studio-work aside { display: flex; flex-direction: column; gap: 12px; }
+.studio-list-title { font-weight: 750; }
+.studio-work nav { display: flex; flex-direction: column; gap: 6px; overflow: auto; flex: 1; }
+.studio-work nav button {
+  display: flex; align-items: center; gap: 10px; background: transparent; padding: 11px 8px; cursor: pointer;
+  color: var(--q-ink); font: inherit; text-align: start; border: 1px solid transparent; border-radius: 12px; transition: background .16s;
+}
+.studio-work nav button:hover { background: #f2f7ff; }
+.studio-work nav button[aria-current] { border-color: var(--q-line); background: var(--q-soft); box-shadow: inset 3px 0 var(--q-accent); }
+.studio-work nav button b, .studio-work nav button em { display: grid; place-items: center; border-radius: 10px; background: var(--q-soft); color: var(--q-accent); flex: 0 0 30px; height: 30px; }
+.studio-work nav button[aria-current] b { color: white; background: var(--q-accent); }
+.studio-work nav button em { background: #ffe8c1; color: #933800; font-weight: 700; }
+.studio-work nav button span { min-width: 0; flex: 1; }
+.studio-work nav :is(strong, small) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.studio-work nav strong { font-size: 14px; }
+.studio-work nav small { font-size: 12px; margin-top: 4px; }
+.studio-edit { overflow: auto; overflow-wrap: anywhere; }
+.studio-edit .studio-row { position: sticky; top: -18px; z-index: 2; margin: -18px -18px 0; padding: 12px 16px; background: #fbfcff; border-bottom: 1px solid var(--q-line); }
+.studio-edit > * + * { margin-top: 14px; }
+.studio-edit > small { display: block; }
+.studio-edit summary { cursor: pointer; color: var(--q-accent); font-weight: 600; }
+.studio-edit .ant-tag { white-space: normal; max-width: 100%; }
+.studio-preview { flex: 1; text-align: center; overflow: auto; padding-block: clamp(20px,5vh,68px); }
+.studio-avatar { display: grid; place-items: center; width: 88px; height: 88px; margin: 0 auto 16px; font-size: 42px; background: var(--q-soft); color: var(--q-accent); border-radius: 28px; }
+.studio-avatar > * { width: 68px; }
+.studio-preview > strong, .studio-preview > span { display: block; margin-bottom: 10px; }
+.studio-preview > .studio-avatar { display: grid; }
+.studio-preview progress { accent-color: var(--q-accent); width: min(320px,95%); }
+.studio-preview h2 { max-width: 720px; margin: 28px auto; line-height: 1.5; overflow-wrap: anywhere; white-space: pre-wrap; font-size: clamp(18px, 2.2vw, 26px); }
+.studio-preview .studio-actions { justify-content: center; margin-bottom: 18px; }
+@media (max-width: 970px) {
+  .studio-settings { grid-template-columns: repeat(5,minmax(0,1fr)); }
+  .studio-job { grid-column: 1 / -1; }
+}
+@media (max-width: 730px), (max-height: 570px) {
+  .interview-studio .ant-drawer-body { padding: 10px; }
+  .studio-shell { flex: 0 0 auto; }
+  .studio-work { display: flex; flex-direction: column; }
+  .studio-work > * { padding: 12px; }
+  .studio-work nav { flex-direction: row; flex: 0 0 auto; }
+  .studio-work nav button { flex: 0 0 196px; min-width: 0; }
+  .studio-settings { grid-template-columns: repeat(3,minmax(0,1fr)); }
+  .studio-settings .studio-job { grid-column: span 3; }
+  .studio-settings label:nth-child(5) { grid-column: span 2; }
+  .studio-list-title { display: none; }
+  .studio-edit { overflow: visible; }
+  .studio-edit .studio-row { position: static; margin: -12px -12px 0; padding: 12px; border-radius: 18px 18px 0 0; }
+  .studio-footer > span { width: 100%; }
+}
+@media (max-width: 500px) {
+  .studio-settings { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .studio-settings .studio-job { grid-column: 1 / -1; }
+  .studio-settings label:nth-child(5) { grid-column: auto; }
+  .studio-settings label:nth-child(4) { grid-column: 1 / -1; }
+  .interview-studio .ant-drawer-header { padding: 8px 12px; }
+  .studio-title { font-size: 19px; }
+}
+@media (prefers-reduced-motion: reduce) { .studio-work nav button { transition: none; } }

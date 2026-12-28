@@ -3,6 +3,7 @@ import { ArrowLeftOutlined, CalendarOutlined, CheckCircleOutlined, ClockCircleOu
   FileExcelOutlined, FileSearchOutlined, FileTextOutlined, InfoCircleOutlined, MailOutlined, MinusOutlined, PhoneOutlined, PlusOutlined, ReloadOutlined, SearchOutlined, StarOutlined, TeamOutlined, ThunderboltOutlined, UploadOutlined, VideoCameraOutlined } from '@ant-design/icons'
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react'
 import RecruitmentQProfileCheck from './RecruitmentQProfileCheck'
+import { WorkspaceIcon } from '../../theme/WorkspaceTheme'
 import RecruitmentQDraftResume from './RecruitmentQDraftResume'
 import { profileScorePending, type ProfileResumeDraft } from '../../services/quickProfile'
 import RecruitmentQResumeUpload from './RecruitmentQResumeUpload'
@@ -75,6 +76,7 @@ type Lane = (typeof lanes)[number]
 type QuickMove = ApplicationDecisionOption & { target?: Lane; targetStageId?: number; stageName?: string; pendingApproval?: boolean }
 type BoardLane = { key: number | Lane; title: string; tone: string; stage?: RecruitmentApplicationsPipelineStage; rows: Candidate[] }
 type Move = { row: Candidate; options: QuickMove[]; selected?: QuickMove; loading: boolean; error?: string }
+const InterviewStudio = lazy(() => import('./InterviewStudio'))
 type PositionOption = { value: number; title: string; code: string; location?: string }
 const positionCode = (id: number, code?: string) => code?.trim() || `Position #${id}`
 const laneStyles: Record<Lane, string> = {
@@ -365,7 +367,8 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
   const [profile, setProfile] = useState<{ row: Candidate; detail: RecruitmentCandidateDetail } | null>(null)
   const [profileTab, setProfileTab] = useState('overview')
   const [planning, setPlanning] = useState(false)
-  const needsPositionOptions = candidateView || planning
+  const [studio, setStudio] = useState(false)
+  const needsPositionOptions = candidateView || planning || studio
   const [dragging, setDragging] = useState<number | null>(null)
   const [dropLane, setDropLane] = useState<BoardLane['key'] | null>(null)
   const [legacyPipeline, setLegacyPipeline] = useState<{ scope: string; layout: RecruitmentApplicationsPipelineLayout | null }>()
@@ -691,9 +694,9 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
     } finally { setScoringId(undefined) }
   }
 
-  const positionOptions = useMemo(() => [...new Map(positions.map(row => [row.id, {
+  const positionOptions = useMemo(() => [...new Map(positions.filter(row => row.clientId === clientId).map(row => [row.id, {
     value: row.id, title: row.positionTitle, code: positionCode(row.id, row.positionCode), location: row.jobLocation,
-  }])).values()], [positions])
+  }])).values()], [positions, clientId])
   const selectedApplicationJob = positionId > 0 && !positionOptions.some(option => option.value === positionId)
     ? applications.data?.rows.find(row => row.positionId === positionId) : undefined
   const jobOptions = [{ value: '', title: 'All jobs' }, ...positionOptions,
@@ -1070,7 +1073,8 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
       <div className="recruitment-q-interview-actions">
         {internalRoom && (permissions.canScheduleInterview || row.isCurrentUserAssignedPanel) &&
           <Link className="recruitment-q-room-link" to={`/recruitment/interview-session/${row.id}`}
-            aria-label={`${row.roomClosed ? 'View room history' : 'Open interview room'} for ${row.candidateName}`}><VideoCameraOutlined /> {row.roomClosed ? 'Room history' : 'Room'}</Link>}
+            aria-label={`${row.roomClosed ? 'View interview report and room history' : 'Open interview room'} for ${row.candidateName}`}>
+            {row.roomClosed ? <><FileSearchOutlined /> Interview report</> : <><VideoCameraOutlined /> Room</>}</Link>}
         {canPreviewResume && row.applicationId > 0 && <Button size="small" type="text" icon={<FileSearchOutlined />} className="recruitment-q-press"
           aria-label={`View resume for ${row.candidateName}`} title="View resume" disabled={busy} onClick={() => void openInterviewResume(row)} />}
         {permissions.canScheduleInterview && row.applicationId > 0 && !['Cancelled', 'No Show'].includes(row.status)
@@ -1122,6 +1126,7 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
         <Button type="primary" className="recruitment-q-pop" icon={<PlusOutlined />} onClick={() => setAddOpen(true)}>New application</Button>
       </div>}
       {view === 'interviews' && permissions.canScheduleInterview && <div className="recruitment-q-people-actions">
+        <Button icon={<WorkspaceIcon icon="pilot"><ThunderboltOutlined /></WorkspaceIcon>} onClick={() => setStudio(true)}>AI Interview Studio</Button>
         {testMeetings && <TestMeetingScheduler key={clientId} clientId={clientId} />}
         <Button type="primary" className="recruitment-q-pop" icon={<PlusOutlined />} onClick={() => setPlanning(true)}>Plan interview</Button>
       </div>}
@@ -1248,6 +1253,10 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
       initialPositionId={positionId} contextClients={intakeClients} contextPositions={positions} onPendingChange={setIntakePending} onBusyChange={setIntakeBusy}
       onCompleted={changed} onClose={() => { setIntakeOpen(false); setIntakePending(false); setIntakeBusy(false) }} /></Suspense>}
     {resume && <Suspense fallback={<Spin aria-label="Loading resume preview" />}><RecruitmentResumeDrawer {...resume} className="recruitment-q-resume-drawer" onClose={() => setResume(null)} /></Suspense>}
+    {studio && interviewView && <Suspense fallback={<Spin aria-label="Loading interview studio" />}>
+      <InterviewStudio key={clientId} clientId={clientId} jobs={positionOptions} initialPositionId={positionId}
+        onPendingChange={setEditorState} onClose={() => { setStudio(false); setEditorState({ dirty: false, busy: false }) }} />
+    </Suspense>}
     {planning && <InterviewCandidatePicker clientId={clientId} jobs={positionOptions} onClose={() => setPlanning(false)} onPick={row => {
       setPlanning(false); setSchedule({ row })
     }} />}

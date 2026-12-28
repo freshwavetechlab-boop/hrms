@@ -18,9 +18,13 @@ public sealed partial class InternalInterviewRepository
             LEFT JOIN recruitment_internal_interview_events v ON v.InterviewId=s.InterviewId AND v.EventKey=CONCAT('voice:',q.Id)
             WHERE s.TranscriptionConsent=1 AND s.RetainUntilUtc>@Now AND s.MediaState<>'Purged' AND
             (s.Status='Live' AND s.Control='AI' AND s.ScheduledEndUtc>@Now
+             AND (JSON_EXTRACT(s.ConfigurationJson,'$.frevMeet') IS NULL OR
+                  (s.MediaState='Ready' AND EXISTS (SELECT 1 FROM recruitment_internal_interview_events c
+                   WHERE c.InterviewId=s.InterviewId AND c.Kind='media-connected' AND c.Actor='candidate')))
              AND (q.Id IS NULL OR NOT EXISTS(SELECT 1 FROM recruitment_internal_interview_events i WHERE i.InterviewId=s.InterviewId AND i.Kind='introduction')
                   OR EXISTS(SELECT 1 FROM recruitment_internal_interview_events a WHERE a.InterviewId=s.InterviewId AND a.Kind='answer' AND a.QuestionEventId=q.Id)
-                  OR @Now>GREATEST(DATE_ADD(q.CreatedAtUtc, INTERVAL (COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(s.ConfigurationJson,'$.answerSeconds')) AS UNSIGNED),120)+@Grace) SECOND),
+                  OR @Now>GREATEST(DATE_ADD(q.CreatedAtUtc, INTERVAL (COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(s.ConfigurationJson,'$.answerSeconds')) AS UNSIGNED),120)+@Grace
+                      + IF(JSON_EXTRACT(s.ConfigurationJson,'$.frevMeet') IS NULL,0,@Reading)) SECOND),
                       COALESCE(DATE_ADD(v.CreatedAtUtc, INTERVAL @VoiceGrace SECOND),q.CreatedAtUtc)))
              AND NOT EXISTS
                 (SELECT 1 FROM recruitment_internal_interview_events e WHERE e.InterviewId=s.InterviewId AND e.Kind='questions-finished'
@@ -38,7 +42,7 @@ public sealed partial class InternalInterviewRepository
                     AND NOT EXISTS(SELECT 1 FROM recruitment_internal_interview_events f WHERE f.InterviewId=s.InterviewId AND f.EventKey LIKE 'review:summary:failed:%'
                         AND f.Id>COALESCE((SELECT MAX(t.Id) FROM recruitment_internal_interview_events t WHERE t.InterviewId=s.InterviewId AND t.Kind='ai-retry'),0)))))
             ORDER BY (s.Status='Live') DESC,s.UpdatedAtUtc,s.InterviewId LIMIT 20
-            """, new { Now, Grace = AnswerGraceSeconds, VoiceGrace = VoiceReviewSeconds })).ToList();
+            """, new { Now, Grace = AnswerGraceSeconds, VoiceGrace = VoiceReviewSeconds, Reading = ReadingAllowance })).ToList();
     }
 
     public async Task RetryAiAsync(long id, AuthUser user)
@@ -77,6 +81,10 @@ public sealed partial class InternalInterviewRepository
             if (session.Status == "Live" && session.Control == "AI")
             {
                 RequireOpen(context, session, Now);
+                // Readiness only starts the interview clock. A browser report is never
+                // treated as verified attendance or interview evidence.
+                if (FrevMeet.Pinned(session.ConfigurationJson) != null && (session.MediaState != "Ready" ||
+                    !await db.ExecuteScalarAsync<bool>("SELECT EXISTS(SELECT 1 FROM recruitment_internal_interview_events WHERE InterviewId=@id AND Kind='media-connected' AND Actor='candidate')", new { id }))) return;
                 workQuestion = latest?.Id; workKey = "turn:" + (latest?.Id ?? 0) + ":section:" + (handoff?.Id ?? 0);
                 if (events.Any(e => e.Kind == "ai-error" && e.EventKey.StartsWith(workKey + ":failed:", StringComparison.Ordinal) && e.Id > retry)) return;
                 if (events.Any(e => e.Kind == "questions-finished" && e.Id > (handoff?.Id ?? 0))) return;
@@ -89,7 +97,7 @@ public sealed partial class InternalInterviewRepository
                 }
                 var answer = latest is null ? null : events.LastOrDefault(e => e.Kind == "answer" && e.QuestionEventId == latest.Id);
                 var voiceAt = latest is null ? null : events.FirstOrDefault(e => e.Kind == "voice-parsing" && e.QuestionEventId == latest.Id)?.CreatedAtUtc;
-                if (latest is not null && answer is null && Now <= AnswerDeadline(latest.CreatedAtUtc, session.Configuration.AnswerSeconds, voiceAt)) return;
+                if (latest is not null && answer is null && Now <= AnswerDeadline(latest.CreatedAtUtc, AnswerWindow(session), voiceAt)) return;
                 if (latest is not null && answer is null && !events.Any(e => e.Kind == "answer-timeout" && e.QuestionEventId == latest.Id))
                 {
                     await SaveAiEventAsync(db, session, $"timeout:{latest.Id}", "answer-timeout", "No submitted answer was received within the configured response window. Human review may allow another question.", latest.Id, ct, "server"); return;
