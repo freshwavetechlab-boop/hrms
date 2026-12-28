@@ -45,3 +45,22 @@ test('nested cleanup sends the selected employee scope and keeps login unlink se
     ['/api/employees/bulk-delete/unlink', { clientId: 42, reviewToken: 'login-token', loginLinks: true, attendanceMappings: false }]
   ])
 })
+
+test('one bulk preview covers the selected IDs, and only a complete signed plan can be confirmed', async () => {
+  const calls = [], service = {}
+  new Function('exports', 'require', outputText)(service, () => ({ postJson: (url, body) => calls.push([url, body]) }))
+  await service.previewEmployeeCleanup(42, [127, 317], service.allEmployeeLinks, new AbortController().signal, [])
+  assert.deepEqual(calls, [['/api/employees/bulk-delete/cleanup/preview',
+    { clientId: 42, employeeIds: [127, 317], group: 'all-links', path: [] }]])
+  const plan = { action: 'bulk', reviewToken: 'signed', removable: 24, rows: [{ removable: 24 }],
+    steps: [14, 2, 7, 1].map(count => ({ action: 'delete', count })) }
+  assert.equal(service.canApplyLinkPlan(plan, true), true)
+  for (const change of [{ reviewToken: '' }, { children: [{}] }, { steps: [] }, { rows: [] }, { action: 'delete' }, { removable: 23 }])
+    assert.equal(service.canApplyLinkPlan({ ...plan, ...change }, true), false)
+  assert.equal(service.canApplyLinkPlan(plan, false), false)
+  await service.applyEmployeeCleanup(42, plan.reviewToken)
+  assert.deepEqual(calls[1], ['/api/employees/bulk-delete/cleanup', {clientId: 42, reviewToken: 'signed', permanent: true}])
+  assert.equal(service.employeeLinkAction('tax-sections'), 'Delete')
+  assert.equal(service.employeeLinkAction('logins'), 'Unlink')
+  assert.equal(service.employeeLinkAction('entity_attachments.entity_id.id'), 'Archive')
+})

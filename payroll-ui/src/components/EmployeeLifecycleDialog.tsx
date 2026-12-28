@@ -85,7 +85,7 @@ export default function EmployeeLifecycleDialog({ employee, clientName, onClose,
         </div>)}</div> : <p className="employee-lifecycle-empty">{preview.linkedUsers ? 'No linked login to remove.' : preview.links.some(link => /login user/i.test(link)) ? 'Restart the updated API to manage the linked login here.' : 'No linked login found.'}</p>}
         {!!users.length && !canManageLogins && <p className="employee-lifecycle-hint">User management permission is required to remove a login.</p>}
         {!!users.some(user => user.id === session?.user.id) && <p className="employee-lifecycle-hint">Your signed-in account cannot be removed here.</p>}
-        {!!preview.links.length && <Button icon={<LinkOutlined />} disabled={loading || busy !== null} onClick={() => setReviewLinks(true)}>Review blocking links</Button>}
+        {!!preview.links.length && <Button danger icon={<DeleteOutlined />} disabled={loading || busy !== null} onClick={() => setReviewLinks(true)}>Review &amp; delete linked records</Button>}
         {reviewLinks && <EmployeeBlockingLinks clientId={employee.clientId} clientName={clientName} employeeIds={[employee.id]}
           onClose={() => setReviewLinks(false)} onRefresh={message => {
             setReviewLinks(false); setNotice(message); changed.current = true; void refresh()

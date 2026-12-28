@@ -24,9 +24,27 @@ export type EmployeeCleanupPreview = {
   reviewToken: string
   removable: number
   children?: { key: string; label: string; count: number }[]
-  action?: 'delete' | 'unlink' | 'archive'
+  steps?: { label: string; action: 'delete' | 'unlink' | 'archive'; count: number }[]
+  action?: 'delete' | 'unlink' | 'archive' | 'bulk'
   reason?: string
   rows: { employeeId: number; employeeCode: string; count: number; removable: number; firstPeriod: string; lastPeriod: string; protection: string }[]
+}
+
+export const allEmployeeLinks = 'all-links'
+
+export function employeeLinkAction(key: string) {
+  if (['logins', 'attendance-policy', 'reporting', 'manager-users', 'offers'].includes(key)
+    || key.startsWith('payrun_step_logs.')) return 'Unlink'
+  if (key === 'profile-documents' || key.startsWith('entity_attachments.')) return 'Archive'
+  return 'Delete'
+}
+
+export function canApplyLinkPlan(plan: EmployeeCleanupPreview | undefined, all: boolean) {
+  if (!plan?.reviewToken || !plan.removable || plan.children?.length) return false
+  if (!all) return plan.action !== 'bulk'
+  return plan.action === 'bulk' && !!plan.steps?.length
+    && plan.steps.reduce((sum, step) => sum + step.count, 0) === plan.removable
+    && plan.rows.reduce((sum, row) => sum + row.removable, 0) === plan.removable
 }
 
 export function blockingRecordGroups(rows: BulkEmployeeDeleteRow[]) {

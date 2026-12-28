@@ -58,9 +58,19 @@ public partial class EmployeeRepository
         if (!current.Logins.SequenceEqual(users) || !current.Attendance.SequenceEqual(memberships))
             throw new DBConcurrencyException("Employee links changed. Review the selection again before removing them.");
 
+        await WriteEmployeeUnlinksAsync(db, tx, request.ClientId, current, actor, ip, agent, token);
+        await tx.CommitAsync(token);
+        return new(users.Length, memberships.Length);
+    }
+
+    private static async Task WriteEmployeeUnlinksAsync(MySqlConnection db, MySqlTransaction tx, int clientId,
+        EmployeeUnlinkPlan plan, AuthUser actor, string ip, string agent, CancellationToken token)
+    {
+        var (users, memberships) = plan;
+        var employeeIds = users.Concat(memberships).Select(link => link.EmployeeId).Distinct().ToArray();
         if (users.Length > 0)
         {
-            var args = new { Ids = users.Select(link => link.Id).ToArray(), request.ClientId, EmployeeEmploymentRules.Today };
+            var args = new { Ids = users.Select(link => link.Id).ToArray(), ClientId = clientId, EmployeeEmploymentRules.Today };
             // Detaching must not reactivate a login that was ineligible due to the employee's exit.
             await db.ExecuteAsync(new CommandDefinition($"""
                 UPDATE authusers u JOIN employees e ON e.Id=u.EmployeeId
@@ -74,12 +84,10 @@ public partial class EmployeeRepository
                 DELETE m FROM attendance_group_employees m JOIN attendance_groups g ON g.id=m.attendance_group_id
                 JOIN employees e ON e.Id=m.employee_id
                 WHERE m.id IN @Ids AND g.client_id=@ClientId AND e.ClientId=@ClientId
-                """, new { Ids = memberships.Select(link => link.Id).ToArray(), request.ClientId }, tx, cancellationToken: token));
+                """, new { Ids = memberships.Select(link => link.Id).ToArray(), ClientId = clientId }, tx, cancellationToken: token));
 
         await AuthRepository.WriteAuditAsync(db, actor.Id, actor.Email, "employees.bulk-unlink", "EmployeeLinks", "POST",
             "/api/employees/bulk-delete/unlink", 200, ip, agent,
-            JsonSerializer.Serialize(new { request.ClientId, EmployeeIds = employeeIds, LoginLinks = users, AttendanceMappings = memberships }), tx);
-        await tx.CommitAsync(token);
-        return new(users.Length, memberships.Length);
+            JsonSerializer.Serialize(new { ClientId = clientId, EmployeeIds = employeeIds, LoginLinks = users, AttendanceMappings = memberships }), tx);
     }
 }

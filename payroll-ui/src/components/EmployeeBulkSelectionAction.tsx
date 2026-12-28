@@ -31,7 +31,7 @@ export default function EmployeeBulkSelectionAction({ kind, clientId, clientName
   const [attendanceMappings, setAttendanceMappings] = useState(false)
   const [unlinking, setUnlinking] = useState(false)
   const [unlinkNotice, setUnlinkNotice] = useState('')
-  const [cleanupRows, setCleanupRows] = useState<DeletePreview['employees']>()
+  const [cleanupRows, setCleanupRows] = useState<{ rows: DeletePreview['employees']; all: boolean }>()
   const pending = useRef(false)
   const [deleteResult, setDeleteResult] = useState<DeleteResult | null>(null)
   const [ctcResult, setCtcResult] = useState<{ updated: number; unchanged: number } | null>(null)
@@ -124,10 +124,13 @@ export default function EmployeeBulkSelectionAction({ kind, clientId, clientName
       {deleteResult && <Alert type={blocked ? 'warning' : 'success'} showIcon message={`${deleteResult.deletedEmployeeIds.length} permanently deleted · ${blocked} blocked`} />}
       {preview && !deleteResult && eligibleCount > 0 && <Alert type="warning" showIcon message="This permanently removes the eligible employee records." />}
       {preview && !deleteResult && <Space wrap><Tag color="green">{eligibleCount} eligible</Tag>{blocked > 0 && <Tag color="orange">{blocked} blocked</Tag>}
-        {!!linked.length && <Button disabled={busy || unlinking} onClick={() => setCleanupRows(linked)}>Review blocking links ({linked.length} employees)</Button>}
+        {!!linked.length && <Button disabled={busy || unlinking} onClick={() => setCleanupRows({ rows: linked, all: false })}>View groups</Button>}
+        {!!linked.length && preview.canReviewLinks && <Button danger disabled={busy || unlinking} onClick={() => setCleanupRows({ rows: linked, all: true })}>
+          Bulk delete linked records ({linked.length} {linked.length === 1 ? 'employee' : 'employees'})
+        </Button>}
       </Space>}
       {cleanupRows && preview && <EmployeeBlockingLinks clientId={clientId} clientName={clientName}
-        employeeIds={cleanupRows.map(row => row.employeeId)} onClose={() => setCleanupRows(undefined)}
+        employeeIds={cleanupRows.rows.map(row => row.employeeId)} startWithAll={cleanupRows.all} onClose={() => setCleanupRows(undefined)}
         onRefresh={notice => {
           setCleanupRows(undefined); setLoginLinks(false); setAttendanceMappings(false); setUnlinkNotice(notice)
           setPreview(null); setLoading(true); setRetry(value => value + 1)
@@ -150,7 +153,8 @@ export default function EmployeeBulkSelectionAction({ kind, clientId, clientName
         </Space>} />}
       {reviewRows.length > 0 && <DataTable rows={reviewRows} getRowId={row => row.employeeId} hideExport pageSizeOptions={[10, 25, 50]}
         actions={!deleteResult && linked.length ? row => row.groups?.length ? <Button size="small" disabled={busy || unlinking}
-          onClick={() => setCleanupRows([row])}>Review links</Button> : null : undefined} actionsWidth={136} columns={[
+          danger={preview?.canReviewLinks} onClick={() => setCleanupRows({ rows: [row], all: false })}>
+          {preview?.canReviewLinks ? 'Delete links' : 'Review links'}</Button> : null : undefined} actionsWidth={136} columns={[
         { key: 'employeeCode', label: 'Code', width: 120 },
         { key: 'employeeName', label: 'Employee', width: 220, wrap: true },
         { key: 'status', label: 'Status', width: 110, value: row => row.canDelete ? 'Eligible' : 'Blocked' },

@@ -234,7 +234,8 @@ public class EmployeeHardDeleteDatabaseTests
         await Run(sections, 7);
         var device = headers with { Group = devices };
         await Assert.ThrowsAsync<InvalidOperationException>(() => Preview(device));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => Preview(headers with { Group = devices }));
+        var all = headers with { Group = "all-links" };
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Preview(all));
         admin.Permissions.Add("security.manage");
         var registration = await Preview(device);
         Assert.Equal(0, registration.Removable);
@@ -245,6 +246,55 @@ public class EmployeeHardDeleteDatabaseTests
         Assert.Equal(1, await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM employee_tax_declaration_proofs"));
         Assert.Equal(1, await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM employee_tax_declaration_lines"));
         Assert.Equal(1, await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM employees WHERE Id=8"));
+        await db.ExecuteAsync("""
+            INSERT INTO employees(Id,ClientId,EmployeeCode,FirstName,LastName,IsActive)
+                VALUES(9,10,'GROUP','Test','Nine',TRUE);
+            INSERT INTO employee_tax_declaration_headers VALUES (11,8,10,'2026'),(12,8,10,'2025');
+            INSERT INTO employee_tax_declaration_lines SELECT 10+n,11,100 FROM
+                (SELECT 1 n UNION SELECT 2 UNION SELECT 3 UNION SELECT 4 UNION SELECT 5 UNION SELECT 6 UNION SELECT 7
+                 UNION SELECT 8 UNION SELECT 9 UNION SELECT 10 UNION SELECT 11 UNION SELECT 12 UNION SELECT 13 UNION SELECT 14) t;
+            INSERT INTO employee_tax_declarations VALUES (11,8,10,'2026'),(12,8,10,'2026'),(13,8,10,'2026'),
+              (14,8,10,'2026'),(15,8,10,'2026'),(16,8,10,'2026'),(17,8,10,'2026');
+            INSERT INTO ess_device_registrations VALUES(11,8,10);
+            INSERT INTO attendance_group_employees VALUES(99,10,9);
+            INSERT INTO authusers VALUES (109,10,9,TRUE);
+            INSERT INTO authsessions VALUES (109,NULL);
+            INSERT INTO employee_daily_attendance VALUES(21,10,9,'2026-04-03','Present');
+            """);
+        var one = await Preview(all);
+        Assert.Equal(24, one.Removable);
+        Assert.Equal(new[] { 14, 7, 2, 1 }, one.Steps.Select(s => s.Count).OrderDescending());
+        Assert.True(Array.FindIndex(one.Steps, s => s.Count == 14) < Array.FindIndex(one.Steps, s => s.Count == 2));
+        await Assert.ThrowsAsync<DBConcurrencyException>(() => Preview(all with { EmployeeIds = [8,4] }));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Preview(all with { Path = ["unexpected"] }));
+        await db.ExecuteAsync("UPDATE employee_tax_declaration_lines SET amount=200 WHERE id=11");
+        await Assert.ThrowsAsync<DBConcurrencyException>(() => repository.ApplyEmployeeCleanupAsync(all, one.Version, admin, "", "", default));
+        Assert.Equal(24, (await Preview(all)).Removable);
+        var both = all with { EmployeeIds = [8,9] };
+        var combined = await Preview(both);
+        Assert.Equal(27, combined.Removable);
+        Assert.Equal(2, combined.Steps.Count(s => s.Action == "unlink"));
+        await db.ExecuteAsync("CREATE TRIGGER reject_cleanup BEFORE DELETE ON employee_tax_declarations FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='rollback test'");
+        await Assert.ThrowsAsync<MySqlException>(() => repository.ApplyEmployeeCleanupAsync(both, combined.Version, admin, "", "", default));
+        Assert.Equal(27, (await Preview(both)).Removable);
+        await db.ExecuteAsync("DROP TRIGGER reject_cleanup");
+        await Run(both, 27);
+        Assert.Equal(0, (await Preview(both)).Removable);
+        Assert.Equal(2, await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM employees WHERE Id IN (8,9)"));
+        Assert.Equal(1, await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM authusers WHERE Id=109 AND EmployeeId IS NULL"));
+        Assert.Equal(1, await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM authsessions WHERE UserId=109 AND RevokedAt IS NOT NULL"));
+        Assert.Equal(1, await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM employee_tax_declaration_lines WHERE header_id=3"));
+        // An employee-owned row also linked through a parent must be reviewed and removed only once.
+        await db.ExecuteAsync("""
+            CREATE TABLE linked_test_parent (Id INT PRIMARY KEY,EmployeeId INT,ClientId INT);
+            CREATE TABLE linked_test_child (Id INT PRIMARY KEY,EmployeeId INT,ClientId INT,ParentId INT,
+                FOREIGN KEY(ParentId) REFERENCES linked_test_parent(Id) ON DELETE CASCADE);
+            INSERT INTO linked_test_parent VALUES(1,8,10),(2,7,10);
+            INSERT INTO linked_test_child VALUES(1,8,10,1),(2,7,10,2);
+            """);
+        await Run(all, 2);
+        Assert.Equal(0, (await Preview(all)).Removable);
+        Assert.Equal(1, await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM linked_test_child WHERE EmployeeId=7"));
         await db.ExecuteAsync("""
             ALTER TABLE employees ADD ReportingManagerId INT NULL;
             UPDATE employees SET ReportingManagerId=8 WHERE Id IN (7,4);
@@ -281,5 +331,20 @@ public class EmployeeHardDeleteDatabaseTests
         Assert.Equal(1, await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM payrolladjustments WHERE Id=20 AND PayRunId IS NULL AND Status='Approved'"));
         Assert.Equal(1, await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM payrunemployeelines WHERE Id=3"));
         Assert.Equal(0, (await Preview(pay)).Removable);
+        var paidBlock = await Assert.ThrowsAsync<InvalidOperationException>(() => Preview(all));
+        Assert.Contains("unpaid draft payroll", paidBlock.Message);
+        await db.ExecuteAsync("""
+            INSERT INTO payruns VALUES(4,10,'2026-11','Draft','D4',120,120);
+            INSERT INTO payrunemployees VALUES(4,4,9,10,'Pending',NULL,120,120,FALSE);
+            INSERT INTO payrunemployeelines VALUES(4,4,4);
+            INSERT INTO payrolladjustments VALUES(21,10,9,'2026-11',4,NULL,'Applied');
+            INSERT INTO employee_daily_attendance VALUES(22,10,9,'2026-11-01','Present');
+            INSERT INTO payroll_calculation_traces VALUES(4,4,9);
+            """);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Preview(both));
+        await Run(all with { EmployeeIds = [9] }, 5);
+        Assert.Equal("Superseded", await db.ExecuteScalarAsync<string>("SELECT Status FROM payruns WHERE Id=4"));
+        Assert.Equal(0, await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM payrolladjustments WHERE Id=21"));
+        Assert.Equal(1, await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM payrunemployees WHERE Id=3"));
     }
 }

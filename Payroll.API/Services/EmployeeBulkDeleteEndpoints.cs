@@ -55,7 +55,7 @@ public static class EmployeeBulkDeleteEndpoints
             var plan = await repository.PreviewEmployeeCleanupAsync(request, actor, context.RequestAborted);
             var reviewToken = plan.Removable == 0 ? "" : CleanupProtector(protection).Protect(
                 JsonSerializer.Serialize(new CleanupReview(actor.Id, request, plan.Version)), TimeSpan.FromMinutes(10));
-            return Results.Ok(new { plan.Rows, plan.Removable, plan.Children, plan.Action, plan.Reason, ReviewToken = reviewToken });
+            return Results.Ok(new { plan.Rows, plan.Removable, plan.Children, plan.Steps, plan.Action, plan.Reason, ReviewToken = reviewToken });
         }).WithName("PreviewEmployeeRecordCleanup");
 
         routes.MapPost("/cleanup", async (BulkEmployeeDeleteConfirmRequest request, EmployeeRepository repository,

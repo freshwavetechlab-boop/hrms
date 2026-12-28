@@ -73,7 +73,32 @@ public partial class EmployeeRepository
             WHERE ClientId=@ClientId AND Id IN @EmployeeIds ORDER BY Id
             """ + locking))).ToArray();
         if (employees.Length != ids.Length) throw new DBConcurrencyException("Employee selection changed. Refresh the review.");
-        var (available, _, _, _) = await ReadEmployeeDependenciesAsync(db, tx, ids, token);
+        var (available, counts, _, _) = await ReadEmployeeDependenciesAsync(db, tx, ids, token);
+        var scope = new LinkSelection(db, tx, employees, available, actor, ip, agent, applying, token);
+        var plan = request.Group == AllEmployeeLinks
+            ? await ReviewAllLinksAsync(scope, request, counts, expectedVersion)
+            : await ReviewLinkGroupAsync(scope, request, expectedVersion);
+        if (applying) await tx.CommitAsync(token);
+        return plan;
+    }
+
+    private sealed record LinkSelection(MySqlConnection Db, MySqlTransaction Tx, EmployeeDeleteReviewRow[] Employees,
+        EmployeeDependencySpec[] Sources, AuthUser Actor, string Ip, string Agent, bool Locking, CancellationToken Token)
+    {
+        public Dictionary<string, LinkColumn[]> Tables { get; } = new(StringComparer.OrdinalIgnoreCase);
+    }
+
+    private static async Task<CleanupPlan> ReviewLinkGroupAsync(LinkSelection selection, EmployeeCleanupRequest request,
+        string? expectedVersion, LinkBatch? batch = null)
+    {
+        var (db, tx, employees, available, actor, ip, agent, lockRows, token) = selection;
+        var path = request.Path!;
+        if (path.Length > 24) throw new InvalidOperationException("The link path is too deep for bulk cleanup.");
+        var preparing = batch is { Executing: false };
+        var locking = lockRows ? " FOR UPDATE" : "";
+        var args = new { request.ClientId, request.EmployeeIds, UserId = actor.Id };
+        CommandDefinition Cmd(string sql, object? parameters = null) =>
+            new(sql, parameters ?? args, tx, cancellationToken: token);
         var source = available.SingleOrDefault(row => row.Key == request.Group);
         if (source is null || source.Key.StartsWith("other-client:", StringComparison.Ordinal))
             throw new InvalidOperationException("This history belongs to another client or the mapping has changed. Review it in the owning client.");
@@ -82,7 +107,7 @@ public partial class EmployeeRepository
 
         var quote = EmployeeDeleteIdentifier;
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var tables = new Dictionary<string, LinkColumn[]>(StringComparer.OrdinalIgnoreCase);
+        var tables = selection.Tables;
         async Task<LinkColumn[]> Columns(string table)
         {
             if (!tables.TryGetValue(table, out var cols))
@@ -208,11 +233,16 @@ public partial class EmployeeRepository
             }
             if (name == "payrolladjustments")
             {
-                restrictions.Add($"{alias}.PayRunId IS NULL AND {alias}.Status IN ('Approved','Cancelled')");
+                var ready = $"{alias}.PayRunId IS NULL AND {alias}.Status IN ('Approved','Cancelled')";
+                // Draft removal releases its applied adjustments. The normal checks run
+                // again after that step, before any adjustment can actually be deleted.
+                if (preparing && batch!.HasPayroll && runAlias != "")
+                    ready = $"(({ready}) OR ({alias}.Status='Applied' AND {runAlias}.Status='Draft' AND EXISTS(SELECT 1 FROM payrunemployees p WHERE p.PayRunId={alias}.PayRunId AND p.EmployeeId=e.Id)))";
+                restrictions.Add(ready);
                 if (Field("traveladvanceid") is not null && !seen.Contains("ess_travel_advances"))
                     restrictions.Add($"{alias}.TravelAdvanceId IS NULL");
             }
-            if ((name == "payrolladjustments" || source.Key is "daily-attendance" or "monthly-attendance" or "punches")
+            if (!(preparing && batch!.HasPayroll) && (name == "payrolladjustments" || source.Key is "daily-attendance" or "monthly-attendance" or "punches")
                 && (await Columns("payrunemployees")).Length > 0)
                 restrictions.Add("NOT EXISTS(SELECT 1 FROM payrunemployees p WHERE p.EmployeeId=e.Id)");
 
@@ -249,7 +279,7 @@ public partial class EmployeeRepository
             column = next.Column;
         }
 
-        if (children.Count != 0 && reason.Length == 0) reason = "Review the linked groups below first. This group refreshes after each change.";
+        if (!preparing && children.Count != 0 && reason.Length == 0) reason = "Review the linked groups below first. This group refreshes after each change.";
         var scope = restrictions.Count == 0 ? "TRUE" : string.Join(" AND ", restrictions);
         var inScope = $"({scope})";
         var grouping = new Dictionary<int, CleanupRow>();
@@ -275,12 +305,23 @@ public partial class EmployeeRepository
         await using (var reader = await db.ExecuteReaderAsync(Cmd(query)))
         {
             var values = new object[reader.FieldCount];
+            var primary = fields.Select((c, i) => c.ColumnKey == "PRI" ? i + 4 : -1).Where(i => i >= 0).ToArray();
             while (await reader.ReadAsync(token))
             {
                 reader.GetValues(values);
                 hash.AppendData(JsonSerializer.SerializeToUtf8Bytes(values));
                 var id = reader.GetInt32(0);
                 var valid = reader.GetInt32(2) == 1;
+                if (batch is not null && primary.Length > 0)
+                {
+                    // A row may be reachable through both EmployeeId and a parent FK.
+                    // Count it once, and only write identities from the signed snapshot.
+                    var identity = JsonSerializer.Serialize(new { table, action, link = action == "unlink" ? column : "",
+                        id, key = primary.Select(i => values[i]) });
+                    if (preparing && !batch.Records.Add(identity)) continue;
+                    if (batch.Executing && (!valid || !batch.Records.Remove(identity)))
+                        throw new DBConcurrencyException("A link changed during cleanup. Review the employee selection again.");
+                }
                 var date = valid ? reader.GetString(3) : "—";
                 var row = grouping.GetValueOrDefault(id) ?? new CleanupRow(id, reader.GetString(1), 0, 0, date, date, "");
                 grouping[id] = row with
@@ -295,8 +336,8 @@ public partial class EmployeeRepository
         }
         var plan = new CleanupPlan(grouping.Values.ToArray(), Convert.ToHexString(hash.GetHashAndReset()))
             { Children = children.ToArray(), Action = action, Reason = reason };
-        if (!applying) return plan;
-        if (expectedVersion != plan.Version || plan.Removable == 0)
+        if (expectedVersion is null && batch?.Executing != true) return plan;
+        if (expectedVersion is not null && expectedVersion != plan.Version || plan.Removable == 0 || children.Count > 0)
             throw new DBConcurrencyException("Linked records changed. Review the current records again.");
 
         var eligible = $"{where} AND {inScope}";
@@ -328,7 +369,6 @@ public partial class EmployeeRepository
             "/api/employees/bulk-delete/cleanup", 200, ip, agent,
             JsonSerializer.Serialize(new { request.ClientId, request.Group, request.Path, table, action, affected,
                 EmployeeIds = plan.Rows.Where(r => r.Removable > 0).Select(r => r.EmployeeId), plan.Version }), tx);
-        await tx.CommitAsync(token);
         return plan;
     }
 }

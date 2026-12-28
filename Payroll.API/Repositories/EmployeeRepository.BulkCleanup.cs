@@ -14,10 +14,12 @@ public partial class EmployeeRepository
 {
     internal sealed record CleanupRow(int EmployeeId, string EmployeeCode, int Count, int Removable,
         string FirstPeriod, string LastPeriod, string Protection);
+    internal sealed record CleanupStep(string Label, string Action, int Count);
     internal sealed record CleanupPlan(CleanupRow[] Rows, string Version)
     {
         public int Removable => Rows.Sum(row => row.Removable);
         public EmployeeBlockingGroup[] Children { get; init; } = [];
+        public CleanupStep[] Steps { get; init; } = [];
         public string Action { get; init; } = "delete";
         public string Reason { get; init; } = "";
     }
