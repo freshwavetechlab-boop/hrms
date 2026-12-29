@@ -43,7 +43,7 @@ public sealed class InternalInterviewLanguageModel(IConfiguration configuration,
             using var body = new MemoryStream(); await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token);
             var buffer = new byte[4096]; int read;
             while ((read = await stream.ReadAsync(buffer, timeout.Token)) > 0)
-            { Require(body.Length + read <= 65536, "Local AI response exceeded its allowed size.", 502); body.Write(buffer, 0, read); }
+            { Require(body.Length + read <= 65536, "FrevoPilot response exceeded its allowed size.", 502); body.Write(buffer, 0, read); }
             using var json = JsonDocument.Parse(body.ToArray());
             Require(json.RootElement.TryGetProperty("done", out var done) && done.ValueKind == JsonValueKind.True
                 && (!json.RootElement.TryGetProperty("done_reason", out var reason) || reason.GetString() == "stop"), "Ollama returned an incomplete response. No draft was applied.", 502);
@@ -139,11 +139,11 @@ public sealed partial class InternalInterviewAiService(IInternalInterviewLanguag
             task = "Choose the single approved follow-up that clarifies a specific gap or explores a concrete point in the latest answer. Skip points the candidate already covered. Return {\"index\":null} if none is useful or the candidate asks to move on. Otherwise return only {\"index\":0} with the selected zero-based index.",
             skill = bank.Skill, originalQuestion = bank.Question, criteria = bank.EvaluationCriteria,
             question = question.Text, answer = answer.Text, followUps = remaining.Select((text, index) => new { index, text }) }), Instruction, ct);
-        Require(response.ValueKind == JsonValueKind.Object, "Local AI did not return a follow-up object.", 502);
-        Require(response.TryGetProperty("index", out var value), "Local AI did not choose a valid approved follow-up.", 502);
+        Require(response.ValueKind == JsonValueKind.Object, "FrevoPilot did not return a follow-up object.", 502);
+        Require(response.TryGetProperty("index", out var value), "FrevoPilot did not choose a valid approved follow-up.", 502);
         if (value.ValueKind == JsonValueKind.Null) return null;
         Require(value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var number) && number >= 0 && number < remaining.Count,
-            "Local AI selected an unavailable follow-up. No question was applied.", 502);
+            "FrevoPilot selected an unavailable follow-up. No question was applied.", 502);
         return value.GetInt32();
     }
 

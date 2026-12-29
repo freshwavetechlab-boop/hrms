@@ -40,10 +40,16 @@ const path = '/api/recruitment/quick/roles'
 const options = { toast: false, loader: false, timeoutMs: 120_000 }
 
 export const suggestRecruitmentQRole = (clientId: number, brief: string, signal: AbortSignal) =>
-  postJson(`${path}/suggest?clientId=${clientId}`, { brief }, null as RoleSuggestion | null, { ...options, timeoutMs: 60_000, signal })
+  postJson(`${path}/suggest?clientId=${clientId}`, { brief }, null as RoleSuggestion | null, {
+    ...options, signal, timeoutMs: 670_000, timeoutMessage: 'FrevoPilot timed out. Your brief is still here. Retry or fill the card manually.',
+  })
 
-export const createRecruitmentQRole = (role: RecruitmentQRoleRequest, publication: RolePublication) =>
-  postJson(`${path}/guided?clientId=${role.clientId}`, { role, publication }, null as RecruitmentQRoleResult | null, options)
+export const createRecruitmentQRole = (role: RecruitmentQRoleRequest, publication?: RolePublication) =>
+  publication
+    ? postJson(`${path}/guided?clientId=${role.clientId}`, { role, publication }, null as RecruitmentQRoleResult | null, options)
+    : postJson(`${path}?clientId=${role.clientId}`, role, null as RecruitmentQRoleResult | null, options)
 
-export const publishRecruitmentQRole = (clientId: number, requisitionId: number, publication: RolePublication) =>
-  postJson(`${path}/${requisitionId}/launch?clientId=${clientId}`, publication, null as RecruitmentQRoleResult | null, options)
+export const publishRecruitmentQRole = (clientId: number, requisitionId: number, publication?: RolePublication) =>
+  publication
+    ? postJson(`${path}/${requisitionId}/launch?clientId=${clientId}`, publication, null as RecruitmentQRoleResult | null, options)
+    : postJson(`${path}/${requisitionId}/publish?clientId=${clientId}`, {}, null as RecruitmentQRoleResult | null, options)

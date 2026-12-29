@@ -100,7 +100,7 @@ export const guideSteps = {
   notes: ['Notes', 'Any notes for the hiring team?'],
   ats: ['ATS thresholds', 'Which scores should trigger a suggestion?'],
   workOrderId: ['Work order', 'Which work order should we link?'],
-  brief: ['Local AI', 'What role do you need?'],
+  brief: ['FrevoPilot', 'What role do you need?'],
   review: ['Review', 'Save this request or publish the job?'],
   all: ['All fields', 'Edit all details'],
 } as const

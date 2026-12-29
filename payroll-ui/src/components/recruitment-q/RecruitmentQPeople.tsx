@@ -1128,7 +1128,7 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
         <Button type="primary" className="recruitment-q-pop" icon={<PlusOutlined />} onClick={() => setAddOpen(true)}>New application</Button>
       </div>}
       {view === 'interviews' && permissions.canScheduleInterview && <div className="recruitment-q-people-actions">
-        <Button icon={<WorkspaceIcon icon="pilot"><ThunderboltOutlined /></WorkspaceIcon>} onClick={() => setStudio(true)}>AI Interview Studio</Button>
+        <Button icon={<WorkspaceIcon icon="pilot"><ThunderboltOutlined /></WorkspaceIcon>} onClick={() => setStudio(true)}>FrevoPilot Interview Studio</Button>
         {testMeetings && <TestMeetingScheduler key={clientId} clientId={clientId} />}
         <Button type="primary" className="recruitment-q-pop" icon={<PlusOutlined />} onClick={() => setPlanning(true)}>Plan interview</Button>
       </div>}

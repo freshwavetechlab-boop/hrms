@@ -279,7 +279,7 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
   </div>
   const timeline = view && <>
       {candidate && grant && grant.transport !== 'frevmeet' && view.speechEnabled === true && view.status === 'Live' && view.transcriptionConsent && !answered && <InterviewVoiceControls client={client} question={lastQuestion || events.find(event => event.kind === 'introduction')} answerSeconds={view.configuration.answerSeconds} publishVoice={voicePublisher} microphoneId={devices.microphoneId} speakerId={devices.speakerId} onDraft={setText} onError={setError} />}
-      {!candidate && view.status === 'Live' && events.some(event => event.kind === 'ai-error') && <Button disabled={busy} onClick={() => void act(() => client.retryAi())}>Retry AI assistance</Button>}
+      {!candidate && view.status === 'Live' && events.some(event => event.kind === 'ai-error') && <Button disabled={busy} onClick={() => void act(() => client.retryAi())}>Retry FrevoPilot</Button>}
       <InterviewActivity events={events} context={context} candidate={candidate} finished={finished}>
         {!finished && view.status === 'Live' && !(candidate && meetAi) && <>
           {candidate && !view.transcriptionConsent && <Alert type="info" message="Answer directly in the video call. Written/voice-transcribed answers are disabled because transcription consent was not requested." />}
@@ -295,8 +295,8 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
         {!candidate && !finished && !live && view.canManage && <Button loading={busy} disabled={view.status === 'Live' || draining} onClick={() => void act(async () => { const result = await sendInterviewInvite(id); if (!result.ok) throw new Error(result.error) })}>Send candidate & panel invites</Button>}
         {!candidate && !finished && !live && view.canManage && <Button disabled={view.status === 'Live' || busy || draining} onClick={() => setConfirmation('link')}>Generate candidate link</Button>}
         {!candidate && live && view.configuration.mode !== 'Human' && <>
-          {view.control === 'Human' && <Select aria-label="AI interview section" placeholder="All remaining approved sections" allowClear style={{ minWidth: 250, maxWidth: '100%' }} value={sectionSkill} onChange={setSectionSkill} options={[...new Set((view.questions || []).map(q => q.skill))].filter(Boolean).map(skill => ({ value: skill, label: skill }))} />}
-          <Button onClick={() => void act(() => client.command(view.control === 'AI' ? 'human' : 'ai', view.revision, view.control === 'Human' ? sectionSkill : undefined))} disabled={busy}>{view.control === 'AI' ? 'Resume human control' : 'Hand control to AI'}</Button></>}
+          {view.control === 'Human' && <Select aria-label="FrevoPilot interview section" placeholder="All remaining approved sections" allowClear style={{ minWidth: 250, maxWidth: '100%' }} value={sectionSkill} onChange={setSectionSkill} options={[...new Set((view.questions || []).map(q => q.skill))].filter(Boolean).map(skill => ({ value: skill, label: skill }))} />}
+          <Button onClick={() => void act(() => client.command(view.control === 'AI' ? 'human' : 'ai', view.revision, view.control === 'Human' ? sectionSkill : undefined))} disabled={busy}>{view.control === 'AI' ? 'Resume human control' : 'Hand control to FrevoPilot'}</Button></>}
       </Space>
       {!candidate && context && view.canManage && setupMode && <InternalInterviewSetup key={setupMode} context={context} bankOnly={setupMode === 'bank' || view.status !== 'Scheduled' || !!view.consentAtUtc} initial={{ ...view.configuration, questionIds: (view.questions || []).map(q => q.id) }} onSaved={() => { setSetupMode(null); setLink(''); void refresh() }} />}
       {link && !finished && <Card title="Candidate-only interview link"><Input.TextArea readOnly value={link} autoSize /><Button onClick={() => void navigator.clipboard.writeText(link).catch(() => setError('Clipboard unavailable; copy the link from the field.'))}>Copy candidate link</Button><small>Send this only to the candidate. Panel members use their normal HRMS login.</small></Card>}
@@ -335,8 +335,8 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
           {needNotice && <div className={'iv-consent' + (privacyReady ? ' accepted' : '')}>
             <div className="iv-notice-title"><WorkspaceIcon icon="shield"/><strong>Before you join</strong></div>
             {view.configuration.mode !== 'Human' && <p>{view.speechEnabled
-              ? 'The AI interviewer reads questions aloud. You can type or use your meeting mic to create an editable transcript. Only submit when it is accurate.'
-              : 'Voice assistance is off. Read the AI questions and type your answers.'} The AI may ask a follow-up based on your reply.</p>}
+              ? 'FrevoPilot, the AI interviewer, reads questions aloud. You can type or use your meeting mic to create an editable transcript. Only submit when it is accurate.'
+              : 'Voice assistance is off. Read the AI questions and type your answers.'} FrevoPilot may ask a follow-up based on your reply.</p>}
             <p>Your preview is private. Enabled devices go live on entry. Focus, visibility, fullscreen, copy/paste, device and connection events may be logged for human review. Clipboard contents stay private. Events never decide your application.</p>
             <label className="fm-consent"><input type="checkbox" checked={browserNotice} onChange={e => { setBrowserNotice(e.target.checked); if (!e.target.checked) resetPreview() }}/><span>I’ve read the privacy and browser activity notice.</span></label>
             {view.configuration.recordingEnabled && <label className="fm-consent"><input type="checkbox" checked={recordConsent} onChange={e => { setRecordConsent(e.target.checked); if (!e.target.checked) resetPreview() }}/><span>I consent to interview audio/video recording and authorized HR replay.</span></label>}

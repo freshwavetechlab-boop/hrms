@@ -36,10 +36,10 @@ export default function FrevMeetInterviewer(props: Props) {
   const progress = Math.min(turn.count, view.configuration.maxQuestions)
   const status = finished ? 'Questions complete' : !question ? 'Preparing your interview'
     : question.questionEventId ? 'Follow-up' : 'Question ' + progress
-  return <aside className="fm-interviewer" aria-label="AI interviewer">
+  return <aside className="fm-interviewer" aria-label="FrevoPilot · AI interviewer">
     <header>
       <span className="fm-pilot"><WorkspaceIcon icon="pilot" /></span>
-      <div><strong>AI interviewer</strong><small>{view.configuration.language === 'hi' ? 'हिन्दी' : 'English'} · {clock(view.configuration.answerSeconds)} per answer</small></div>
+      <div><strong>FrevoPilot · AI interviewer</strong><small>{view.configuration.language === 'hi' ? 'हिन्दी' : 'English'} · {clock(view.configuration.answerSeconds)} per answer</small></div>
       <b>{progress} / {view.configuration.maxQuestions}</b>
     </header>
     <progress value={progress} max={view.configuration.maxQuestions} aria-label="Main questions asked"/>
@@ -56,12 +56,12 @@ export default function FrevMeetInterviewer(props: Props) {
         <small>Candidate answer</small>
         <p>{answer?.text || (timedOut ? 'Answer time expired.' : 'Waiting for a submitted answer…')}</p>
       </div>}
-      {candidate && !finished && failed && <p role="status">AI paused. The panel can resume the interview.</p>}
+      {candidate && !finished && failed && <p role="status">FrevoPilot paused. The panel can resume the interview.</p>}
       {!finished && !failed && (answer || timedOut) && <p className="fm-next-question" role="status">
         {answer ? 'Answer saved.' : 'Answer time expired.'} Preparing the next question…
       </p>}
-      {!candidate && failed && <div role="alert">AI paused. Retry or continue with the panel.
-        <button className="fm-action" disabled={busy} onClick={props.retry}>Retry AI</button></div>}
+      {!candidate && failed && <div role="alert">FrevoPilot paused. Retry or continue with the panel.
+        <button className="fm-action" disabled={busy} onClick={props.retry}>Retry FrevoPilot</button></div>}
       {!candidate && <button type="button" className="fm-action" disabled={busy} onClick={props.takeControl}>Resume human control</button>}
     </div>
   </aside>
@@ -197,7 +197,7 @@ function CandidateTurn(props: TurnProps) {
       <small>{!speech ? 'Interview voice is off. Submit a written answer to continue.'
         : listening ? 'Pause for a moment or finish to review your transcript. Muting cancels this clip.'
         : parsing ? 'Preparing your draft. Nothing has been submitted.'
-        : text ? 'Edit as needed. Only the submitted text goes to the AI and panel.'
+        : text ? 'Edit as needed. Only the submitted text goes to FrevoPilot and the panel.'
         : muted ? 'Turn on the meeting microphone to speak. You can also type.'
         : 'Speaking uses your meeting mic. Check the transcript before sending.'}</small>
       {!parsing && <footer>

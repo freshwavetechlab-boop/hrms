@@ -43,11 +43,11 @@ export function AgenticModeButton() {
   if (!actions.length) return null
   const primary = actions.find(action => action.primary && !action.disabled)
   const direct = primary || (actions.length === 1 ? actions[0] : undefined)
-  const button = <Button className="agentic-mode-button" icon={<WorkspaceIcon icon="pilot"><RobotOutlined /></WorkspaceIcon>} aria-label="Agentic mode" aria-description="Beta"
-    title={direct ? undefined : 'Agentic mode'} disabled={actions.every(action => action.disabled)} onClick={direct?.run}>
+  const button = <Button className="agentic-mode-button" icon={<WorkspaceIcon icon="pilot"><RobotOutlined /></WorkspaceIcon>} aria-label="FrevoPilot" aria-description="Beta"
+    title={direct ? undefined : 'FrevoPilot'} disabled={actions.every(action => action.disabled)} onClick={direct?.run}>
     <span className="agentic-mode-beta">BETA</span>
   </Button>
-  return direct ? <Tooltip title={`Agentic mode · ${direct.description || direct.title}`}>{button}</Tooltip>
+  return direct ? <Tooltip title={`FrevoPilot · ${direct.description || direct.title}`}>{button}</Tooltip>
     : <Dropdown trigger={['click']} menu={{ items: actions.map(action => ({ key: action.id, label: action.title,
       disabled: action.disabled, onClick: action.run })) }}>{button}</Dropdown>
 }

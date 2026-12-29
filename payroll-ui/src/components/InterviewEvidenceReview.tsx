@@ -28,13 +28,13 @@ const labels: Record<string, string> = {
 }
 const status: Record<ReviewState, string> = {
   ready: 'Reviewed', clarify: 'Check with panel', manual: 'Manual review', failed: 'Review failed',
-  unanswered: 'Unanswered', timedOut: 'Time expired', pending: 'AI pending', live: 'Awaiting completion',
+  unanswered: 'Unanswered', timedOut: 'Time expired', pending: 'FrevoPilot pending', live: 'Awaiting completion',
 }
 const reason: Partial<Record<ReviewState, string>> = {
   manual: 'No verifiable AI observation was returned. Review the submitted answer manually.',
-  failed: 'AI could not review this answer. Retry the review or assess the answer manually.',
+  failed: 'FrevoPilot could not review this answer. Retry the review or assess the answer manually.',
   pending: 'Feedback will appear here when processing finishes.',
-  live: 'AI review runs after the interview ends.',
+  live: 'FrevoPilot review runs after the interview ends.',
   unanswered: 'There is no submitted answer to evaluate.',
   timedOut: 'The answer window closed without a submission.',
 }
@@ -65,7 +65,7 @@ function AnswerDetail({ row, go }: { row: InterviewReportRow; go: (id: number) =
       </section>
     </div>
     <section className="ire-card ire-observations">
-      <h3><WorkspaceIcon icon="pilot"/>AI feedback <span className="ire-draft">Draft</span></h3>
+      <h3><WorkspaceIcon icon="pilot"/>FrevoPilot feedback <span className="ire-draft">Draft</span></h3>
       {!row.observations.length && <p>{reason[row.state]}</p>}
       {row.observations.map((item, index) => <div className="ire-observation" key={index}>
         <strong>{labels[item.kind]}</strong><p>{item.note}</p>
@@ -101,7 +101,7 @@ function Questions({ rows, selectedId, go }: { rows: InterviewReportRow[]; selec
           <option value="all">All questions ({rows.length})</option>
           <option value="attention">Needs panel review</option>
           <option value="unanswered">Unanswered</option>
-          <option value="pending">AI pending</option>
+          <option value="pending">FrevoPilot pending</option>
         </select>
         <div className="ire-paging">
           <button type="button" aria-label="Previous question" disabled={selected === 0} onClick={() => go(visible[selected - 1].question.id)}><LeftOutlined/></button>
@@ -126,12 +126,12 @@ function Questions({ rows, selectedId, go }: { rows: InterviewReportRow[]; selec
 
 function Highlights({ report, completed, go }: { report: Report; completed: boolean; go: (id: number) => void }) {
   return <section className="ire-section">
-    <h2>AI highlights</h2>
+    <h2>FrevoPilot highlights</h2>
     <p>Review these draft observations against the original answers. The panel makes the final assessment.</p>
     {!report.highlights.length && <p className="ire-empty">{!completed ? 'Highlights are available after the interview.'
       : !report.answered ? 'No submitted answers to summarize.'
-      : report.summaryFailed ? 'AI summary failed. You can still review individual answers.'
-      : report.summaryReceived ? 'No supported combined observation was returned.' : 'AI summary pending. Individual answers are available now.'}</p>}
+      : report.summaryFailed ? 'FrevoPilot summary failed. You can still review individual answers.'
+      : report.summaryReceived ? 'No supported combined observation was returned.' : 'FrevoPilot summary pending. Individual answers are available now.'}</p>}
     {report.highlights.map((item, i) => <div className="ire-card ire-observation" key={i}>
       <strong>{labels[item.kind] || 'Review highlight'}</strong><p>{item.note}</p>
       {item.evidence.map((ref, j) => <button className="ire-source" type="button" key={j} onClick={() => go(ref.questionEventId)}>
@@ -198,7 +198,7 @@ function ReviewErrors({ report, client, completed }: { report: Report; client: I
         {active.map(event => <p key={event.id}>{event.text}</p>)}
       </details>
       {completed && active.some(event => event.eventKey.startsWith('review:')) &&
-        <button type="button" disabled={retrying} onClick={() => void retry()}>Retry failed AI review</button>}
+        <button type="button" disabled={retrying} onClick={() => void retry()}>Retry FrevoPilot review</button>}
       {message && <span role="status">{message}</span>}
     </div>}
     {!!recovered.length && <details className="ire-recovered"><summary>Recovered AI issues ({recovered.length})</summary>
@@ -222,7 +222,7 @@ export default function InterviewEvidenceReview(props: ReviewProps) {
       <nav aria-label="Report sections">
         {report && <>
           <button type="button" aria-pressed={active === 'answers'} onClick={() => setTab('answers')}>Questions</button>
-          <button type="button" aria-pressed={active === 'summary'} onClick={() => setTab('summary')}>AI summary</button>
+          <button type="button" aria-pressed={active === 'summary'} onClick={() => setTab('summary')}>FrevoPilot summary</button>
         </>}
         {view.applicationId > 0 && <button type="button" aria-pressed={active === 'panel'} onClick={() => setTab('panel')}>
           <WorkspaceIcon icon="approvals"/>Panel review</button>}
@@ -230,7 +230,7 @@ export default function InterviewEvidenceReview(props: ReviewProps) {
       </nav>
       {report && <div className="ire-stats" role="status">
         <span><b>{report.answered}/{report.rows.length}</b> answered</span>
-        <span><b>{report.reviewed}</b> with AI feedback</span>
+        <span><b>{report.reviewed}</b> with FrevoPilot feedback</span>
         {report.rows.length > report.answered && <span><b>{report.rows.length - report.answered}</b> unanswered</span>}
       </div>}
     </div>

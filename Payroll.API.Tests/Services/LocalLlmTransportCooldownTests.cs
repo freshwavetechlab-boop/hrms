@@ -33,10 +33,27 @@ public class LocalLlmTransportCooldownTests
         Assert.Contains("backend can settle", (string)Property(second, "Error"));
         Assert.DoesNotContain("rate-limit", (string)Property(second, "Error"));
         Assert.Equal(1, handler.Calls);
+        Deadline.SetValue(service, DateTime.UtcNow.AddSeconds(36.9));
+        var waiting = await Send(service);
+        Assert.Matches(@"Retry in (36|37) seconds", (string)Property(waiting, "Error"));
+        Assert.Equal(1, handler.Calls);
         // Advance only the stored test deadline; no real wait or provider call.
         Deadline.SetValue(service, DateTime.UtcNow.AddSeconds(-1));
         Assert.True((bool)Property(await Send(service), "Success"));
         Assert.Equal(2, handler.Calls);
+    }
+
+    [Theory]
+    [InlineData("TimedOut", null, "configured model timeout")]
+    [InlineData("ProviderError", 504, "HTTP 504")]
+    [InlineData("ProviderError", 429, "busy")]
+    [InlineData("ProviderError", 401, "credentials")]
+    [InlineData("OutputTruncated", 200, "incomplete draft")]
+    public void FrevoPilotReportsTheFailureWithoutReturningProviderData(string status, int? http, string reason)
+    {
+        var error = RecruitmentAiScoringService.LocalSuggestionError(status, http, "synthetic-private-error");
+        Assert.Contains(reason, error);
+        Assert.DoesNotContain("synthetic-private-error", error);
     }
 
     [Fact]

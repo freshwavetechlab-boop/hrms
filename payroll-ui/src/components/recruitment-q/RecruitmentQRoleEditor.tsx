@@ -25,8 +25,9 @@ type EditorProps = {
   clientId: number
   clientName: string
   view: 'needs' | 'jobs'
-  seeds: RoleSeed[]
-  canPublish: boolean
+  guided?: boolean
+  seeds?: RoleSeed[]
+  canPublish?: boolean
   onClose: () => void
   onSaved: (result: RecruitmentQRoleResult) => void
   onPendingChange?: (status: { dirty: boolean; busy: boolean }) => void
@@ -62,7 +63,7 @@ function locationLabel(location: WorkLocation) {
 
 const terms = (text?: string) => text?.split(/[,;\n]+/).map(term => term.trim()).filter(Boolean)
 
-export default function RecruitmentQRoleEditor({ clientId, clientName, view, seeds, canPublish, onClose, onSaved, onPendingChange }: EditorProps) {
+export default function RecruitmentQRoleEditor({ clientId, clientName, view, guided = false, seeds = [], canPublish, onClose, onSaved, onPendingChange }: EditorProps) {
   const [form] = Form.useForm<RoleFields>()
   const session = useAuthSession()
   const userId = session?.user.id
@@ -92,8 +93,8 @@ export default function RecruitmentQRoleEditor({ clientId, clientName, view, see
   const sourceRequest = useRef(0)
   const uploadInput = useRef<HTMLInputElement>(null)
   const [brief, setBrief] = useState('')
-  const [step, setStep] = useState<GuideStep>('brief')
-  const [publication, setPublication] = useState<RolePublication>({ mode: 'draft' })
+  const [step, setStep] = useState<GuideStep>(guided ? 'brief' : 'all')
+  const [publication, setPublication] = useState<RolePublication>({ mode: guided ? 'draft' : 'now' })
   const [thinking, setThinking] = useState(false)
   const [tip, setTip] = useState('')
   const [modal, modalHolder] = Modal.useModal()
@@ -198,11 +199,16 @@ export default function RecruitmentQRoleEditor({ clientId, clientName, view, see
       patch.salaryBudget = draft.salaryMin > 0 && draft.salaryMin !== draft.salaryMax
         ? `${salaryFormat.format(draft.salaryMin)} – ${salaryFormat.format(draft.salaryMax)}` : salaryFormat.format(draft.salaryMax)
     }
-    if (readFromSource('requiredSkills')) patch.skills = draft.requiredSkills
-    const jobText = roleDescriptionFromSource(draft.sourceParsedJson)
-    if (jobText) patch.description = jobText
-    for (const name of Object.keys(patch) as Array<keyof RoleFields>) if (edited.current.has(name)) delete patch[name]
-    fill(patch, true)
+    if (guided) {
+      if (readFromSource('requiredSkills')) patch.skills = draft.requiredSkills
+      const jobText = roleDescriptionFromSource(draft.sourceParsedJson)
+      if (jobText) patch.description = jobText
+      for (const name of Object.keys(patch) as Array<keyof RoleFields>) if (edited.current.has(name)) delete patch[name]
+      fill(patch, true)
+    } else {
+      for (const name of Object.keys(patch) as Array<keyof RoleFields>) if (form.isFieldTouched(name)) delete patch[name]
+      form.setFieldsValue(patch)
+    }
     const sourceSummary = Object.keys(patch).length ? 'JD details filled. Check the salary and location before publishing.' : warnings[0] || 'JD ready to attach. Complete the role fields to publish.'
     setSourceMessage(experience && minimumYears == null ? `${sourceSummary} Enter the JD experience range in years.` : sourceSummary)
   }
@@ -221,7 +227,9 @@ export default function RecruitmentQRoleEditor({ clientId, clientName, view, see
   }
 
   async function save(values?: RoleFields) {
-    if (savingGuard.current || busy || step !== 'review' || !publicationReady(publication) || (!receipt && missing.length)) return
+    if (savingGuard.current || busy) return
+    if (guided && (step !== 'review' || !publicationReady(publication) || (!receipt && missing.length))) return
+    const plan = guided ? publication : undefined
     if (!receipt && (!values || !annualBudget(values.salaryBudget))) return
     savingGuard.current = true
     setSaving(true)
@@ -231,7 +239,7 @@ export default function RecruitmentQRoleEditor({ clientId, clientName, view, see
       if (!receipt || (publication.mode !== 'draft' && receipt.job?.status !== 'Published')) {
         let response
         if (receipt) {
-          response = await publishRecruitmentQRole(clientId, receipt.requisition.id, publication)
+          response = await publishRecruitmentQRole(clientId, receipt.requisition.id, plan)
         } else if (values) {
           const budget = annualBudget(values.salaryBudget)!
           const location = upperText(values.location)
@@ -242,10 +250,10 @@ export default function RecruitmentQRoleEditor({ clientId, clientName, view, see
             workLocationId: matchedLocations.length === 1 ? matchedLocations[0].id : undefined,
             workOrderId: values.workOrderId, openings: values.openings, experienceMin: values.experienceMin, experienceMax: values.experienceMax,
             priority: values.priority, requesterUserId: values.requesterUserId, notes: values.notes?.trim(), description: values.description.trim(),
-            passScore: thresholds[1], rejectScore: thresholds[0], skills: terms(values.skills), preferredSkills: terms(sourceDetails?.preferredSkills),
+            passScore: thresholds[1], rejectScore: thresholds[0], skills: terms(guided ? values.skills : sourceDetails?.requiredSkills), preferredSkills: terms(sourceDetails?.preferredSkills),
             qualification: sourceDetails?.qualification, certifications: sourceDetails?.certifications, employmentType: sourceDetails?.employmentType,
             sourceDocumentName: sourceFile?.name,
-          }, publication)
+          }, plan)
         }
         if (!mounted.current) return
         if (!response?.ok || !response.data?.requisition) throw new Error(response?.error || 'Could not confirm the save. Retry this card to reuse the same request.')
@@ -260,7 +268,7 @@ export default function RecruitmentQRoleEditor({ clientId, clientName, view, see
         setSourceStored(true)
       }
       if (result.error) throw new Error(result.error)
-      if (publication.mode !== 'draft' && result.job?.status !== 'Published') throw new Error('The hiring need is saved. Finish publishing from this card.')
+      if (publication.mode !== 'draft' && result.job?.status !== 'Published') throw new Error('The hiring need is saved. Finish publishing to make it live.')
       onSaved(result)
     } catch (cause) {
       if (mounted.current) setError(cause instanceof Error ? cause.message : 'Could not save this role.')
@@ -300,7 +308,7 @@ export default function RecruitmentQRoleEditor({ clientId, clientName, view, see
       const response = await suggestRecruitmentQRole(clientId, brief.trim(), controller.signal)
       if (controller.signal.aborted) return
       if (!response.ok || !response.data) {
-        setError(response.error || 'Local AI is unavailable. Keep this brief and fill the missing details.')
+        setError(response.error || 'FrevoPilot is unavailable. Keep this brief and fill the missing details.')
         return
       }
       const patch = suggestedFields(response.data, edited.current)
@@ -309,9 +317,9 @@ export default function RecruitmentQRoleEditor({ clientId, clientName, view, see
         return
       }
       applySuggestions(patch)
-      setTip('Local AI filled the card. Review the suggested details before saving.')
+      setTip('FrevoPilot filled the card. Review the suggested details before saving.')
     } catch {
-      if (!controller.signal.aborted) setError('Local AI is unavailable. Fill the card manually or retry.')
+      if (!controller.signal.aborted) setError('FrevoPilot is unavailable. Fill the card manually or retry.')
     } finally {
       if (inference.current === controller) { inference.current = null; setThinking(false) }
     }
@@ -325,7 +333,7 @@ export default function RecruitmentQRoleEditor({ clientId, clientName, view, see
   }
 
   const next = missing[0] ?? 'review'
-  const all = step === 'all'
+  const all = !guided || step === 'all'
   const review = step === 'review'
   const locked = busy || !!receipt
   const quickChoices: { label: string; patch: Partial<RoleFields> }[] =
@@ -342,6 +350,76 @@ export default function RecruitmentQRoleEditor({ clientId, clientName, view, see
   }
   const title = addingJob ? 'New job' : 'Add hiring need'
   const frozen = receipt && (receipt.job?.status === 'Published' || publication.mode === 'draft')
+  const roleForm = (
+    <Form className="recruitment-q-role-form" form={form} layout="vertical" requiredMark={false} scrollToFirstError={!guided} disabled={locked}
+      onValuesChange={changed => { for (const key of Object.keys(changed)) edited.current.add(key as keyof RoleFields); setDirty(true) }}
+      onFinish={fields => void save(fields)} onFinishFailed={guided ? () => ask('all') : undefined}
+      initialValues={{ openings: 1, priority: 'Normal', ...(!guided && { experienceMin: 0, experienceMax: 0 }) }}>
+      {lookupError && <Alert type="warning" showIcon message={lookupError} action={<Button size="small" onClick={() => setLookupAttempt(value => value + 1)}>Retry</Button>} />}
+      {error && <Alert type="error" showIcon message={error} />}
+      <div className="recruitment-q-fields" data-focus={!all || undefined}>
+        <Form.Item hidden={!all && step !== 'title'} name="title" label={addingJob ? 'Job title' : 'Role needed'} className="recruitment-q-field-wide" rules={requiredText('the role')}><Input maxLength={180} placeholder="e.g. Sales Manager" /></Form.Item>
+        <Form.Item hidden={!all} label={<RecruitmentQFilterLabel kind="client">Client</RecruitmentQFilterLabel>} htmlFor="recruitment-q-role-client"><Input id="recruitment-q-role-client" readOnly value={clientName} /></Form.Item>
+        <Form.Item hidden={!all && step !== 'department'} name="department" label={<RecruitmentQFilterLabel kind="department">Team / department</RecruitmentQFilterLabel>} rules={requiredText('the department')} getValueFromEvent={value => String(value || '').toUpperCase()}>
+          <AutoComplete options={optionsFor(departments.map(row => row.value))} filterOption={suggestMasterOption} maxLength={120} popupClassName="recruitment-q-role-options" />
+        </Form.Item>
+        <Form.Item hidden={!all && step !== 'openings'} name="openings" label="How many people?" rules={[{ required: true, type: 'number', min: 1, max: 999, message: 'Enter 1 to 999 openings.' }]}><InputNumber min={1} max={999} precision={0} /></Form.Item>
+        <Form.Item hidden={!all && step !== 'location'} name="location" label={<RecruitmentQFilterLabel kind="location">City</RecruitmentQFilterLabel>} rules={requiredText('the city')} getValueFromEvent={value => String(value || '').toUpperCase()}>
+          <AutoComplete options={optionsFor(locations.flatMap(row => [row.name, row.city]))} filterOption={suggestMasterOption} maxLength={160} popupClassName="recruitment-q-role-options" />
+        </Form.Item>
+        <Form.Item hidden={!all && step !== 'experience'} name="experienceMin" label="Least years of work" rules={[{ required: true, type: 'number', min: 0, message: 'Enter the minimum years.' }]}><RecruitmentExperienceInput unit="years" min={0} max={60} step={0.5} /></Form.Item>
+        <Form.Item hidden={!all && step !== 'experience'} name="experienceMax" label="Most years of work" dependencies={['experienceMin']} rules={[{ required: true, type: 'number', min: 0, message: 'Enter the maximum years.' }, ({ getFieldValue }) => ({
+          validator: (_rule, value) => value == null || value >= Number(getFieldValue('experienceMin') || 0) ? Promise.resolve() : Promise.reject(new Error('Use at least the minimum years.')),
+        })]}><RecruitmentExperienceInput unit="years" min={0} max={60} step={0.5} /></Form.Item>
+        <Form.Item hidden={!all && step !== 'salaryBudget'} name="salaryBudget" label="Salary budget (INR per year)" rules={[{ required: true, message: 'Enter the salary budget.' }, {
+          validator: (_rule, value) => !value || annualBudget(value) ? Promise.resolve() : Promise.reject(new Error('Enter an annual amount or a range such as ₹8–12 LPA.')),
+        }]}><Input maxLength={80} placeholder="e.g. ₹8–12 LPA" /></Form.Item>
+        <Form.Item hidden={!all && step !== 'priority'} name="priority" label={<RecruitmentQFilterLabel kind="priority">How urgent?</RecruitmentQFilterLabel>} rules={[{ required: true }]}><Select popupClassName="recruitment-q-role-options" options={[{ value: 'High', label: 'Urgent' }, { value: 'Normal', label: 'Normal' }, { value: 'Low', label: 'Can wait' }]} /></Form.Item>
+        <Form.Item hidden={!all && step !== 'requesterUserId'} name="requesterUserId" label={<RecruitmentQFilterLabel kind="manager">Who is asking? (manager)</RecruitmentQFilterLabel>} className="recruitment-q-field-wide" rules={[{ required: true, message: 'Select an authorized manager.' }]}>
+          <Select showSearch loading={lookupsLoading} optionFilterProp="label" options={requestOptions} placeholder="Search managers" popupClassName="recruitment-q-role-options" notFoundContent={lookupsLoading ? 'Loading managers…' : 'No matching manager'} />
+        </Form.Item>
+        <Form.Item hidden={!all && step !== 'notes'} name="notes" label="Notes" className="recruitment-q-field-wide"><Input.TextArea rows={2} maxLength={2000} /></Form.Item>
+        <Form.Item hidden={!all && step !== 'description'} name="description" label="About the job" className="recruitment-q-field-wide" extra={`${words} / ${minimumDescriptionWords} words minimum`} rules={[
+          { required: true, whitespace: true, message: 'Describe the job in at least 30 words.' },
+          { validator: (_rule, value) => !value || wordCount(value) >= minimumDescriptionWords ? Promise.resolve() : Promise.reject(new Error('Write at least 30 words about the job.')) },
+        ]}><Input.TextArea rows={3} maxLength={8000} /></Form.Item>
+        {guided && <Form.Item hidden={!all && step !== 'skills'} name="skills" label="Required skills" className="recruitment-q-field-wide">
+          <Input.TextArea autoSize={{ minRows: 2, maxRows: 4 }} placeholder="Separate skills with commas" maxLength={2000} />
+        </Form.Item>}
+        {linkOrder && <Form.Item hidden={!all && step !== 'workOrderId'} name="workOrderId" label={<RecruitmentQFilterLabel kind="workOrder">Work order</RecruitmentQFilterLabel>} className="recruitment-q-field-wide" extra={orderError}>
+          <Select allowClear showSearch optionFilterProp="label" loading={orderLoading} placeholder="Use internal work order" popupClassName="recruitment-q-role-options" options={workOrders.map(row => ({ value: row.id, label: [row.workOrderNumber, row.subject].filter(Boolean).join(' · ') }))} />
+        </Form.Item>}
+      </div>
+      {(step === 'brief' || all || sourceFile) && <Space wrap className="recruitment-q-source-actions">
+        <Button size="small" icon={<FileAddOutlined />} loading={sourceReading} onClick={() => uploadInput.current?.click()}>Prefill from JD</Button>
+        <input hidden ref={uploadInput} type="file" accept=".pdf,.docx,.txt" aria-label="Job description file" onChange={event => {
+          const file = event.currentTarget.files?.[0]
+          event.currentTarget.value = ''
+          if (file) void readSource(file)
+        }} />
+        {sourceFile && <Tag closable={!busy && !receipt} onClose={() => { setSourceFile(null); setSourceDetails(null); setSourceMessage('') }}>{sourceFile.name}{sourceStored ? ' · Attached' : ''}</Tag>}
+        {!linkOrder && <Button size="small" type="text" icon={<LinkOutlined />} onClick={() => guided ? ask('workOrderId') : void openWorkOrder()}>Link work order</Button>}
+      </Space>}
+      {sourceMessage && <Typography.Paragraph type="secondary" className="recruitment-q-source-message">{sourceMessage}</Typography.Paragraph>}
+      {(step === 'ats' || all) && <details className="recruitment-q-ats-thresholds" open={step === 'ats'}>
+        <summary>ATS score thresholds</summary>
+        <Slider {...thresholdHandleLabels} range min={0} max={100} value={thresholds} disabled={busy || Boolean(receipt)}
+          onChange={value => { if (value[0] < value[1]) { setThresholds([value[0], value[1]]); setDirty(true) } }} />
+        <Typography.Text type="secondary">Suggest reject ≤ {thresholds[0]}% · Suggest shortlist ≥ {thresholds[1]}% · Recruiter decides</Typography.Text>
+      </details>}
+    </Form>
+  )
+  if (!guided) {
+    const actionLabel = receipt?.job?.status === 'Published' ? 'Retry attachment' : receipt ? 'Finish publishing'
+      : addingJob ? 'Save and make it live' : 'Save and publish hiring need'
+    return <Modal open centered width={672} rootClassName="recruitment-q-role-overlay" className="recruitment-q-modal recruitment-q-role-editor"
+      title={title} onCancel={onClose} closable={!busy} keyboard={!busy} maskClosable={false}
+      footer={<Button block type="primary" className="recruitment-q-role-publish" loading={saving} disabled={sourceReading || (!receipt && lookupsLoading)}
+        onClick={() => receipt ? void save() : form.submit()}>{actionLabel}</Button>}>
+      {roleForm}
+    </Modal>
+  }
+
   return <article className="role-guide recruitment-q-glass" aria-label={title} ref={card}>
     {modalHolder}
     <RoleGuideCard client={clientName} values={values} job={addingJob} step={step} missing={missing} disabled={locked}
@@ -349,7 +427,7 @@ export default function RecruitmentQRoleEditor({ clientId, clientName, view, see
     <div className="role-guide-side">
       <header>
         <span className="role-bot"><WorkspaceIcon icon="pilot"><RobotOutlined /></WorkspaceIcon></span>
-        <div><small>Hiring assistant · {clientName}</small><h3>{guideSteps[step][1]}</h3></div>
+        <div><small>FrevoPilot · {clientName}</small><h3>{guideSteps[step][1]}</h3></div>
         <Button type="text" aria-label="Close card" icon={<CloseOutlined />} onClick={close} disabled={busy} />
       </header>
       {step === 'brief' && <div className="role-brief">
@@ -358,7 +436,7 @@ export default function RecruitmentQRoleEditor({ clientId, clientName, view, see
           onChange={e => { setBrief(e.target.value); setDirty(true) }} />
         <div className="role-brief-actions">
           <Button type="primary" loading={thinking} disabled={!brief.trim() || lookupsLoading || sourceReading} onClick={() => void draftBrief()}>
-            {thinking ? 'Filling card…' : 'Fill with Local AI'}
+            {thinking ? 'Filling card…' : 'Fill with FrevoPilot'}
           </Button>
           {thinking ? <Button onClick={() => { inference.current?.abort(); inference.current = null; setThinking(false) }}>Stop</Button>
             : <Button disabled={locked} onClick={() => ask(next)}>{missing.length ? 'Fill manually' : 'Review'}</Button>}
@@ -376,63 +454,7 @@ export default function RecruitmentQRoleEditor({ clientId, clientName, view, see
           }} />}
       </div>}
       {tip && <small className="role-guide-tip" role="status">{tip}</small>}
-      <Form className="recruitment-q-role-form" form={form} layout="vertical" requiredMark={false} disabled={locked}
-        onValuesChange={changed => { for (const key of Object.keys(changed)) edited.current.add(key as keyof RoleFields); setDirty(true) }}
-        onFinish={fields => void save(fields)} onFinishFailed={() => ask('all')}
-        initialValues={{ openings: 1, priority: 'Normal' }}>
-        {lookupError && <Alert type="warning" showIcon message={lookupError} action={<Button size="small" onClick={() => setLookupAttempt(value => value + 1)}>Retry</Button>} />}
-        {error && <Alert type="error" showIcon message={error} />}
-        <div className="recruitment-q-fields" data-focus={!all || undefined}>
-          <Form.Item hidden={!all && step !== 'title'} name="title" label={addingJob ? 'Job title' : 'Role needed'} className="recruitment-q-field-wide" rules={requiredText('the role')}><Input maxLength={180} placeholder="e.g. Sales Manager" /></Form.Item>
-          <Form.Item hidden={!all} label={<RecruitmentQFilterLabel kind="client">Client</RecruitmentQFilterLabel>} htmlFor="recruitment-q-role-client"><Input id="recruitment-q-role-client" readOnly value={clientName} /></Form.Item>
-          <Form.Item hidden={!all && step !== 'department'} name="department" label={<RecruitmentQFilterLabel kind="department">Team / department</RecruitmentQFilterLabel>} rules={requiredText('the department')} getValueFromEvent={value => String(value || '').toUpperCase()}>
-            <AutoComplete options={optionsFor(departments.map(row => row.value))} filterOption={suggestMasterOption} maxLength={120} popupClassName="recruitment-q-role-options" />
-          </Form.Item>
-          <Form.Item hidden={!all && step !== 'openings'} name="openings" label="How many people?" rules={[{ required: true, type: 'number', min: 1, max: 999, message: 'Enter 1 to 999 openings.' }]}><InputNumber min={1} max={999} precision={0} /></Form.Item>
-          <Form.Item hidden={!all && step !== 'location'} name="location" label={<RecruitmentQFilterLabel kind="location">City</RecruitmentQFilterLabel>} rules={requiredText('the city')} getValueFromEvent={value => String(value || '').toUpperCase()}>
-            <AutoComplete options={optionsFor(locations.flatMap(row => [row.name, row.city]))} filterOption={suggestMasterOption} maxLength={160} popupClassName="recruitment-q-role-options" />
-          </Form.Item>
-          <Form.Item hidden={!all && step !== 'experience'} name="experienceMin" label="Least years of work" rules={[{ required: true, type: 'number', min: 0, message: 'Enter the minimum years.' }]}><RecruitmentExperienceInput unit="years" min={0} max={60} step={0.5} /></Form.Item>
-          <Form.Item hidden={!all && step !== 'experience'} name="experienceMax" label="Most years of work" dependencies={['experienceMin']} rules={[{ required: true, type: 'number', min: 0, message: 'Enter the maximum years.' }, ({ getFieldValue }) => ({
-            validator: (_rule, value) => value == null || value >= Number(getFieldValue('experienceMin') || 0) ? Promise.resolve() : Promise.reject(new Error('Use at least the minimum years.')),
-          })]}><RecruitmentExperienceInput unit="years" min={0} max={60} step={0.5} /></Form.Item>
-          <Form.Item hidden={!all && step !== 'salaryBudget'} name="salaryBudget" label="Salary budget (INR per year)" rules={[{ required: true, message: 'Enter the salary budget.' }, {
-            validator: (_rule, value) => !value || annualBudget(value) ? Promise.resolve() : Promise.reject(new Error('Enter an annual amount or a range such as ₹8–12 LPA.')),
-          }]}><Input maxLength={80} placeholder="e.g. ₹8–12 LPA" /></Form.Item>
-          <Form.Item hidden={!all && step !== 'priority'} name="priority" label={<RecruitmentQFilterLabel kind="priority">How urgent?</RecruitmentQFilterLabel>} rules={[{ required: true }]}><Select popupClassName="recruitment-q-role-options" options={[{ value: 'High', label: 'Urgent' }, { value: 'Normal', label: 'Normal' }, { value: 'Low', label: 'Can wait' }]} /></Form.Item>
-          <Form.Item hidden={!all && step !== 'requesterUserId'} name="requesterUserId" label={<RecruitmentQFilterLabel kind="manager">Who is asking? (manager)</RecruitmentQFilterLabel>} className="recruitment-q-field-wide" rules={[{ required: true, message: 'Select an authorized manager.' }]}>
-            <Select showSearch loading={lookupsLoading} optionFilterProp="label" options={requestOptions} placeholder="Search managers" popupClassName="recruitment-q-role-options" notFoundContent={lookupsLoading ? 'Loading managers…' : 'No matching manager'} />
-          </Form.Item>
-          <Form.Item hidden={!all && step !== 'notes'} name="notes" label="Notes" className="recruitment-q-field-wide"><Input.TextArea rows={2} maxLength={2000} /></Form.Item>
-          <Form.Item hidden={!all && step !== 'description'} name="description" label="About the job" className="recruitment-q-field-wide" extra={`${words} / ${minimumDescriptionWords} words minimum`} rules={[
-            { required: true, whitespace: true, message: 'Describe the job in at least 30 words.' },
-            { validator: (_rule, value) => !value || wordCount(value) >= minimumDescriptionWords ? Promise.resolve() : Promise.reject(new Error('Write at least 30 words about the job.')) },
-          ]}><Input.TextArea rows={3} maxLength={8000} /></Form.Item>
-          <Form.Item hidden={!all && step !== 'skills'} name="skills" label="Required skills" className="recruitment-q-field-wide">
-            <Input.TextArea autoSize={{ minRows: 2, maxRows: 4 }} placeholder="Separate skills with commas" maxLength={2000} />
-          </Form.Item>
-          {linkOrder && <Form.Item hidden={!all && step !== 'workOrderId'} name="workOrderId" label={<RecruitmentQFilterLabel kind="workOrder">Work order</RecruitmentQFilterLabel>} className="recruitment-q-field-wide" extra={orderError}>
-            <Select allowClear showSearch optionFilterProp="label" loading={orderLoading} placeholder="Use internal work order" popupClassName="recruitment-q-role-options" options={workOrders.map(row => ({ value: row.id, label: [row.workOrderNumber, row.subject].filter(Boolean).join(' · ') }))} />
-          </Form.Item>}
-        </div>
-        {(step === 'brief' || all || sourceFile) && <Space wrap className="recruitment-q-source-actions">
-          <Button size="small" icon={<FileAddOutlined />} loading={sourceReading} onClick={() => uploadInput.current?.click()}>Prefill from JD</Button>
-          <input hidden ref={uploadInput} type="file" accept=".pdf,.docx,.txt" aria-label="Job description file" onChange={event => {
-            const file = event.currentTarget.files?.[0]
-            event.currentTarget.value = ''
-            if (file) void readSource(file)
-          }} />
-          {sourceFile && <Tag closable={!busy && !receipt} onClose={() => { setSourceFile(null); setSourceDetails(null); setSourceMessage('') }}>{sourceFile.name}{sourceStored ? ' · Attached' : ''}</Tag>}
-          {!linkOrder && <Button size="small" type="text" icon={<LinkOutlined />} onClick={() => ask('workOrderId')}>Link work order</Button>}
-        </Space>}
-        {sourceMessage && <Typography.Paragraph type="secondary" className="recruitment-q-source-message">{sourceMessage}</Typography.Paragraph>}
-        {(step === 'ats' || all) && <details className="recruitment-q-ats-thresholds" open={step === 'ats'}>
-          <summary>ATS score thresholds</summary>
-          <Slider {...thresholdHandleLabels} range min={0} max={100} value={thresholds} disabled={busy || Boolean(receipt)}
-            onChange={value => { if (value[0] < value[1]) { setThresholds([value[0], value[1]]); setDirty(true) } }} />
-          <Typography.Text type="secondary">Suggest reject ≤ {thresholds[0]}% · Suggest shortlist ≥ {thresholds[1]}% · Recruiter decides</Typography.Text>
-        </details>}
-      </Form>
+      {roleForm}
       {!!quickChoices.length && <div className="role-extras">{quickChoices.map(c => <Button size="small" key={c.label} disabled={locked}
         onClick={() => fill(c.patch, true)}>{c.label}</Button>)}</div>}
       {review && <>
@@ -447,7 +469,7 @@ export default function RecruitmentQRoleEditor({ clientId, clientName, view, see
           onChange={p => { setPublication(p); setDirty(true) }} /> : <p>Save as a draft for a publisher to review.</p>}
       </>}
       {step !== 'brief' && <footer className="role-guide-actions">
-        {!receipt && <Button type="text" disabled={locked} onClick={() => ask('brief')}>Local AI</Button>}
+        {!receipt && <Button type="text" disabled={locked} onClick={() => ask('brief')}>FrevoPilot</Button>}
         {review && (!missing.length || receipt) ? <Button type="primary" loading={saving}
           disabled={busy || !publicationReady(publication) || (!receipt && lookupsLoading)}
           onClick={() => receipt ? void save() : form.submit()}>{saveButtonText}</Button>

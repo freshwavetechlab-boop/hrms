@@ -1571,11 +1571,13 @@ function EmployeeDirectory(p: { onEmployeesChanged: () => Promise<void>; loadDet
   const activeScope = useRef(scope); activeScope.current = scope
   const canManage = session?.user.permissions.includes('employees.manage')
   const notify = useToast()
+  const [statusModal, statusModalHolder] = Modal.useModal()
   const changeActiveStatus = (row: Employee) => {
     const isActive = !row.isActive
     const label = isActive ? 'Set active' : 'Set inactive'
-    Modal.confirm({
-      title: `${label} for ${row.employeeCode}?`, okText: label, cancelText: 'Cancel',
+    statusModal.confirm({
+      centered: true,
+      title: `${label} for ${employeeName(row)} (${row.employeeCode})?`, okText: label, cancelText: 'Cancel',
       content: isActive ? 'This employee can be selected for payroll when eligible.' : 'This employee will be excluded from new payroll runs.',
       onOk: async () => {
         if (activeScope.current !== scope) return
@@ -1744,6 +1746,7 @@ function EmployeeDirectory(p: { onEmployeesChanged: () => Promise<void>; loadDet
       : !row.isActive ? <Tag>Inactive</Tag> : <EmployeeMissingInformation additionalIssues={[...completion.additionalMissing(row), ...p.fieldExchange.fields.filter(field => field.field.isRequired && !p.fieldExchange.values[row.id]?.[field.code]).map(field => ({ infotype: field.infotypeCode, label: field.field.label }))]} employee={row} checkDocuments={checkDocuments} onOpen={infotype => p.onEdit(row, infotype)} />}
   </>
   return <RecruitmentViewContext.Provider value={{ view, scope, namespace: 'employees.ui' }}>
+    {statusModalHolder}
     {windows && <ArtworkSymbols id={symbolId} icons={actionIcons} />}
     <PageHeaderPortal slot="employees-view-controls"><Space wrap><Segmented className="employee-layout-switch" options={[
       { label: 'Card view', value: 'Cards', icon: windows ? <WorkspaceIcon icon="employeeCards" /> : undefined },

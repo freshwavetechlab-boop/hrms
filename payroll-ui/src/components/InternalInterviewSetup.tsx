@@ -29,7 +29,7 @@ export default function InternalInterviewSetup({ context, onSaved, initial, bank
         if (result && !result.ok) setNotice('Could not load the job default. You can configure this room manually.')
         if (!plan?.configuration || !usablePlan(plan)) {
           setQuestions(bank.data)
-          if (plan?.configuration) setNotice('The question bank has changed. Review the default in AI Interview Studio before using it.')
+          if (plan?.configuration) setNotice('The question bank has changed. Review the default in FrevoPilot Interview Studio before using it.')
           return
         }
         setQuestions([...plan.questions, ...bank.data.filter(q => !plan.configuration!.questionIds.includes(q.id))])
@@ -43,11 +43,11 @@ export default function InternalInterviewSetup({ context, onSaved, initial, bank
     {!bankOnly && <Card title="Configure internal interview" loading={checking}>
       {notice && <Alert type="warning" showIcon message={notice} />}
       {config.mode !== 'Human' && <Alert type={speech === false || config.recordingEnabled ? 'warning' : 'info'} showIcon
-        message={config.mode === 'AI' ? 'AI starts when the panel admits the candidate and they connect.' : 'Hybrid starts with the panel. Choose Hand control to AI during the interview.'}
+        message={config.mode === 'AI' ? 'FrevoPilot starts when the panel admits the candidate and they connect.' : 'Hybrid starts with the panel. Choose Hand control to FrevoPilot during the interview.'}
         description={config.recordingEnabled ? 'Turn recording off to use the FrevMeet relay.' : speech === false
           ? 'Voice is off or incomplete. Check SpeechEnabled, SpeechBaseUrl and SpeechApiKey on the API before inviting for voice. Typed answers are available.'
-          : 'Select interviews in the FrevMeet relay settings. AI asks approved questions and can choose a follow-up after each submitted answer.'} />}
-      {jobDefault && <Alert type="info" showIcon message={`AI Interview Studio · ${jobDefault.mode} · ${jobDefault.questionIds.length} questions`}
+          : 'Select interviews in the FrevMeet relay settings. FrevoPilot asks approved questions and can choose a follow-up after each submitted answer.'} />}
+      {jobDefault && <Alert type="info" showIcon message={`FrevoPilot Interview Studio · ${jobDefault.mode} · ${jobDefault.questionIds.length} questions`}
         description="Review the job default before saving. Edits here apply only to this room."
         action={<Button size="small" onClick={() => setConfig(jobDefault)}>Use job default</Button>} />}
       <Alert type="info" showIcon message="Uses the existing interview schedule and panel. Completing this session will not make a hiring decision." />
@@ -58,7 +58,7 @@ export default function InternalInterviewSetup({ context, onSaved, initial, bank
           } else if (config.mode === 'Human' && jobDefault && !config.questionIds.length && !initial) {
             setConfig({ ...jobDefault, mode, recordingEnabled: config.recordingEnabled })
           } else setConfig({ ...config, mode, transcriptionEnabled: mode === 'Human' ? config.transcriptionEnabled : true })
-        }} options={[{ value: 'Human', label: 'Human Interview' }, { value: 'AI', label: 'AI Interview' }, { value: 'Hybrid', label: 'Human + AI Hybrid' }]} /></Form.Item>
+        }} options={[{ value: 'Human', label: 'Human Interview' }, { value: 'AI', label: 'FrevoPilot (AI interview)' }, { value: 'Hybrid', label: 'Human + FrevoPilot (Hybrid)' }]} /></Form.Item>
         <Form.Item label="Language"><Select value={config.language} onChange={language => setConfig({ ...config, language })} options={[{ value: 'en', label: 'English' }, { value: 'hi', label: 'Hindi' }]} /></Form.Item>
         <Form.Item label="Difficulty"><Select value={config.difficulty} onChange={difficulty => setConfig({ ...config, difficulty })} options={['Beginner', 'Intermediate', 'Advanced'].map(value => ({ value, label: value }))} /></Form.Item>
         <Form.Item label="Maximum questions"><InputNumber min={1} max={40} value={config.maxQuestions} onChange={value => setConfig({ ...config, maxQuestions: value ?? 8 })} /></Form.Item>
@@ -76,7 +76,7 @@ export default function InternalInterviewSetup({ context, onSaved, initial, bank
         <Form.Item className="interview-wide" label="Question"><Input.TextArea maxLength={2000} value={draft.question} onChange={e => setDraft({ ...draft, question: e.target.value })} /></Form.Item>
         <Form.Item className="interview-wide" label="Expected evaluation criteria"><Input.TextArea maxLength={3000} value={draft.evaluationCriteria} onChange={e => setDraft({ ...draft, evaluationCriteria: e.target.value })} /></Form.Item>
         <Form.Item label="Question language"><Select value={draft.language} onChange={language => setDraft({ ...draft, language })} options={[{ value: 'en', label: 'English' }, { value: 'hi', label: 'Hindi' }]} /></Form.Item>
-        <Form.Item className="interview-wide" label="Approved follow-up questions" extra="One complete question per line, maximum three. AI may choose these exact questions; it cannot invent unrelated topics."><Input.TextArea maxLength={1500} value={draft.followUpInstructions} onChange={e => setDraft({ ...draft, followUpInstructions: e.target.value })} /></Form.Item>
+        <Form.Item className="interview-wide" label="Approved follow-up questions" extra="One complete question per line, maximum three. FrevoPilot may choose these exact questions; it cannot invent unrelated topics."><Input.TextArea maxLength={1500} value={draft.followUpInstructions} onChange={e => setDraft({ ...draft, followUpInstructions: e.target.value })} /></Form.Item>
       </Form>
       <Button onClick={async () => { const result = await saveInterviewQuestion(draft); if (result.ok) { setDraft({ ...draft, id: 0, question: '', evaluationCriteria: '', followUpInstructions: '' }); await load() } else setError(result.error) }}>{draft.id ? 'Update question' : 'Add question'}</Button>
       <div className="internal-question-list">{questions.map(q => <section key={q.id}><p><b>{q.skill}</b> · {q.question} {!q.isActive && <Tag>Archived</Tag>}</p><Space wrap><Button size="small" onClick={() => setDraft(q)}>Edit</Button><Button size="small" onClick={async () => { const result = await saveInterviewQuestion({ ...q, isActive: !q.isActive }); if (result.ok) await load(); else setError(result.error) }}>{q.isActive ? 'Archive' : 'Restore'}</Button></Space></section>)}</div>

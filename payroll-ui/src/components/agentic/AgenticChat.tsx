@@ -102,12 +102,12 @@ export default function AgenticChat({ messages, question, busy = false, status =
       pinned.current = nearBottom; setAtBottom(nearBottom)
     }}>
       {messages.map(message => <article key={message.id} className={`agentic-chat-message is-${message.role}${message.tone ? ` tone-${message.tone}` : ''}`}>
-        <span className="agentic-chat-speaker">{message.role === 'assistant' ? <><RobotOutlined aria-hidden /> Assistant</> : 'You'}</span>
+        <span className="agentic-chat-speaker">{message.role === 'assistant' ? <><RobotOutlined aria-hidden /> FrevoPilot</> : 'You'}</span>
         <p>{message.text}</p>
       </article>)}
       {children && <div className="agentic-chat-context">{children}</div>}
       {question && <article key={question.id} className="agentic-chat-message is-assistant agentic-chat-current" data-testid="agentic-chat-current-question">
-        <span className="agentic-chat-speaker"><RobotOutlined aria-hidden /> Assistant</span>
+        <span className="agentic-chat-speaker"><RobotOutlined aria-hidden /> FrevoPilot</span>
         <h3 id={questionLabel} className="agentic-chat-sr-only">{question.title}</h3>
         <p className="agentic-chat-question-text" aria-hidden="true">{shownTitle}{animating && <span className="agentic-chat-caret" />}</p>
         {question.description && <p id={descriptionId} className="agentic-chat-description">{question.description}</p>}

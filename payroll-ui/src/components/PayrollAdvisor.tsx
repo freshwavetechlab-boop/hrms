@@ -61,8 +61,8 @@ export default function PayrollAdvisor({ components, component, template, client
   }
   const amount = (v: number) => v.toLocaleString('en-IN', { maximumFractionDigits: 2, minimumFractionDigits: 2 })
   return <>
-    <Button aria-label="AI review" icon={<BulbOutlined />} onClick={() => setOpen(true)}>AI review</Button>
-    <Modal open={open} title="Payroll configuration review" width={980} zIndex={1500} className="payroll-advisor-modal" onCancel={() => setOpen(false)} footer={<Button onClick={() => setOpen(false)}>Close</Button>}>
+    <Button aria-label="FrevoPilot review" icon={<BulbOutlined />} onClick={() => setOpen(true)}>FrevoPilot review</Button>
+    <Modal open={open} title="FrevoPilot · Payroll configuration review" width={980} zIndex={1500} className="payroll-advisor-modal" onCancel={() => setOpen(false)} footer={<Button onClick={() => setOpen(false)}>Close</Button>}>
       <div className="payroll-advisor-content">
         <Alert type="info" showIcon message="Suggestions only, not statutory approval" description="Verified statutory sources are not attached. Review eligibility, jurisdiction, effective dates and exceptions with your payroll reviewer. Nothing here saves or activates live configuration." />
         <div className="payroll-advisor-toolbar">
@@ -77,7 +77,7 @@ export default function PayrollAdvisor({ components, component, template, client
         {job?.error && <Alert type="error" showIcon message={job.error} description="Engine checks remain available. AI failure never means approval." />}
         {history.length > 0 && <Collapse><Collapse.Panel key="history" header="Previous reviews">{history.map(item => <div className="payroll-advisor-history" key={item.id}><span>{new Date(item.createdAt + (item.createdAt.endsWith('Z') ? '' : 'Z')).toLocaleString()} / {item.snapshot.mode} / {item.status}</span><Button size="small" onClick={() => { setJob(item); setDecisions([]); setHistory([]) }}>View</Button></div>)}</Collapse.Panel></Collapse>}
         {job?.report && <>
-          {component && <Alert type="info" message="Component-only review. Use AI review on its salary template for dependency checks and sample calculations." />}
+          {component && <Alert type="info" message="Component-only review. Use FrevoPilot review on its salary template for dependency checks and sample calculations." />}
           <div className="payroll-advisor-findings">{job.report.findings.map(f => <article key={f.id}>
             <div className="payroll-advisor-finding-head"><strong>{f.code}: {f.title}</strong><Tag color={f.severity === 'Error' ? 'error' : 'warning'}>{f.source} / {f.severity}</Tag></div>
             <p>{f.explanation}</p><p><b>Example: </b>{f.example}</p><p><b>Next step: </b>{f.suggestion}</p>

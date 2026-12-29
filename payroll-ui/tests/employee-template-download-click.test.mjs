@@ -49,7 +49,10 @@ function mount(clientId = 42, options = {}) {
     useWindowsMode: () => false, WorkspaceIcon: 'WorkspaceIcon', useId: () => 'test-id',
     Grid: { useBreakpoint: () => ({ md: true }) }, RecruitmentViewContext: { Provider: "RecruitmentViewContext" },
     useAuthSession: () => ({ user: { id: 7, permissions: options.permissions ?? ['employees.manage'] } }),
-    useToast: () => () => {},
+    useToast: () => dependencies.notify,
+    Modal: { useModal: () => [{ confirm: options.onConfirm }, jsx.jsx('div', { id: 'status-confirmation' })] },
+    setEmployeeActiveStatus: options.setEmployeeActiveStatus, notifyEmployeeMasterSaved: options.onSaved,
+    IdcardOutlined: 'IdcardOutlined', WalletOutlined: 'WalletOutlined', CalendarOutlined: 'CalendarOutlined',
     useEmployeeProfileCompletion: () => ({ bulkActionFor: () => null, openProfileSettings: options.openProfileSettings }), useSessionPreference: (_, value) => [value, () => {}],
     useMemo: build => build(), useRef: value => { const index = refIndex++; return refs[index] ??= { current: value } },
     useState: value => { const index = stateIndex++; if (!(index in state)) state[index] = value; return [state[index], next => { state[index] = typeof next === 'function' ? next(state[index]) : next }] }, useEffect() {},
@@ -60,7 +63,7 @@ function mount(clientId = 42, options = {}) {
   const actualDirectory = load(directory.getText(ast), componentDependencies, 'EmployeeDirectory')
   const render = (selectedClient = clientId) => {
     stateIndex = 0; refIndex = 0
-    tree = actualDirectory({ clientFilter: selectedClient, clients: [{ id: 42, name: 'Synthetic' }], clientScopeOptions: [], locations: [], employees, fieldExchange: { fields: [], values: {} }, onDownloadTemplate, onExcelExport: fullExport, onBulkTool: options.onBulkTool })
+    tree = actualDirectory({ clientFilter: selectedClient, clients: [{ id: 42, name: 'Synthetic' }], clientScopeOptions: [], locations: [], employees, fieldExchange: { fields: [], values: {} }, onDownloadTemplate, onExcelExport: fullExport, onBulkTool: options.onBulkTool, onEmployeesChanged: options.onEmployeesChanged })
   }
   render()
   const find = predicate => walk(predicate, tree)[0]
@@ -68,6 +71,34 @@ function mount(clientId = 42, options = {}) {
     button: walk(p => p.children === 'Excel template', tree)[0], list: walk((_, node) => node.type === 'RecruitmentRecordList', tree)[0],
     bulkMenu: walk((_, node) => node.type === 'Dropdown', tree)[0].menu, fullExport }
 }
+
+test('employee status confirmation is mounted and only saves the confirmed employee in the current client', async () => {
+  const calls = [], confirmations = []
+  const employee = { id: 8, clientId: 42, employeeCode: 'SYN008', firstName: 'Test', lastName: 'User', isActive: false }
+  const view = mount(42, {
+    employees: [employee], onConfirm: dialog => confirmations.push(dialog),
+    setEmployeeActiveStatus: async (id, clientId, isActive) => {
+      calls.push([id, clientId, isActive])
+      return { ok: true, data: { isActive } }
+    },
+    onSaved: (...args) => calls.push(args), onEmployeesChanged: () => calls.push('refresh'),
+  })
+  assert.ok(view.find(p => p.id === 'status-confirmation'))
+  const statusButton = row => walk(p => ['Set active', 'Set inactive'].includes(p.children), view.list.actions(row))[0]
+  assert.equal(statusButton({ ...employee, lastWorkingDate: '2026-01-31' }), undefined)
+  statusButton(employee).onClick()
+  assert.equal(confirmations[0].okText, 'Set active')
+  assert.match(confirmations[0].title, /Test User.*SYN008/)
+  assert.deepEqual(calls, [])
+  await confirmations[0].onOk()
+  assert.deepEqual(calls, [[8, 42, true], [42, { payrollEligibilityChanged: true }], 'refresh'])
+  calls.length = 0
+  statusButton({ ...employee, isActive: true }).onClick()
+  assert.equal(confirmations[1].okText, 'Set inactive')
+  view.render(99)
+  await confirmations[1].onOk()
+  assert.deepEqual(calls, [])
+})
 
 test('Bulk tools has one entry point for salary template assignment and revision', () => {
   const opened = []

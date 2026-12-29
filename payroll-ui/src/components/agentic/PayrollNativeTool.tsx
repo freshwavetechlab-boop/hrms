@@ -52,8 +52,8 @@ export default function PayrollNativeTool({ request, client, onDone, onNested }:
   const cannotLeave = saving || nativeState.busy || nativeState.locked
   return <PayrollNativeToolContext.Provider value={scope}><PageHeaderPortalScope value={prefix}>
     <section className="payroll-agentic-native" aria-label={title[request.kind]}>
-      <header className="payroll-agentic-native-heading"><div><strong>{title[request.kind]}</strong><small>{client.name} · {request.period}</small></div><Button icon={<ArrowLeftOutlined />} disabled={cannotLeave} onClick={() => done()}>Back to assistant</Button></header>
-      {nativeState.locked && <small role="status">Finish or close the current review using its controls before returning to the assistant.</small>}
+      <header className="payroll-agentic-native-heading"><div><strong>{title[request.kind]}</strong><small>{client.name} · {request.period}</small></div><Button icon={<ArrowLeftOutlined />} disabled={cannotLeave} onClick={() => done()}>Back to FrevoPilot</Button></header>
+      {nativeState.locked && <small role="status">Finish or close the current review using its controls before returning to FrevoPilot.</small>}
       <div className="payroll-agentic-native-controls">{slots.map(slot => <span key={slot} id={`${prefix}:${slot}`} />)}</div>
       <div className="payroll-agentic-native-body"><Suspense fallback={<Spin tip="Opening existing controls…" />}>
         {error ? <Alert showIcon type="error" message={error} action={<Button icon={<ReloadOutlined />} onClick={() => setRevision(value => value + 1)}>Retry</Button>} />
@@ -63,7 +63,7 @@ export default function PayrollNativeTool({ request, client, onDone, onNested }:
                 : request.kind === 'shifts' ? <Shifts clientId={request.clientId} clientName={client.name} />
                   : request.kind === 'holidays' ? <Holidays clientId={request.clientId} onMessage={message => { if (mounted.current) setError(/failed|error/i.test(message) ? message : '') }} />
                     : !data ? <Spin tip="Checking saved template…" />
-                      : !template ? <Alert type="warning" message="This salary template is no longer available for the selected client. Return to the assistant and choose the current template." />
+                      : !template ? <Alert type="warning" message="This salary template is no longer available for the selected client. Return to FrevoPilot and choose the current template." />
                         : request.kind === 'location-rules' ? <LocationRules clientId={request.clientId} locations={data.locations} components={data.setup.salaryComponents} templates={data.setup.salaryStructures} templateId={String(template.id)} templateLines={template.lines} componentIds={template.lines.map(row => row.componentId)} initialComponentIds={request.componentIds} onDirtyChange={setDirty} onBusyChange={setSaving} onSaved={() => { setSaved(true); setDirty(false) }} />
                           : <Simulation template={template} components={data.setup.salaryComponents} clients={[client]} fixedClientId={client.id} initialMonth={request.period} preferEmployeeSalary onClose={() => done()} />}
       </Suspense></div>

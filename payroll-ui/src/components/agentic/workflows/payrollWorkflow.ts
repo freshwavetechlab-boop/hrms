@@ -135,7 +135,7 @@ async function componentFlow(ctx: Ctx): Promise<InlineWorkflowResult> {
 async function templateFlow(ctx: Ctx): Promise<InlineWorkflowResult> {
   const source = await setup(ctx); if (!source) return pending('Salary setup could not be checked.')
   const activeMasters = source.salaryComponents.filter(row => row.active && row.componentRole !== 'Information')
-  if (!activeMasters.length) return pending('Create salary component masters first. Select Salary components in this assistant to continue.')
+  if (!activeMasters.length) return pending('Create salary component masters first. Select Salary components in FrevoPilot to continue.')
   const templates = scopeSalaryTemplates(source.salaryStructures, ctx.clientId)
   const id = await choose(ctx, 'Create a salary template, or update a saved one?', [{ value: 0, label: 'Create one client salary template' }, ...templates.map(row => ({ value: row.id, label: row.name }))], ctx.payroll.templateId)
   const original = templates.find(row => row.id === id), shared = original && salaryTemplateClientIds(original.clientId).length !== 1
@@ -197,7 +197,7 @@ async function attendancePolicyFlow(ctx: Ctx): Promise<InlineWorkflowResult> {
     draft.name = await text(ctx, 'What is the attendance policy name?', draft.name)
     draft.attendanceMode = await choose<'Monthly' | 'Punch' | 'Legacy'>(ctx, 'Will attendance be entered as monthly totals or daily check-ins?', [{ value: 'Monthly', label: 'Monthly totals / bulk attendance' }, { value: 'Punch', label: 'Daily check-ins and shifts' }, ...(draft.attendanceMode === 'Legacy' ? [{ value: 'Legacy' as const, label: 'Keep existing attendance mode' }] : [])], draft.attendanceMode || 'Monthly')
     const weeks = workWeekOptionsFromDrops(drops.data, draft.workWeek)
-    if (!weeks.length) return pending('Add a working-week / weekly-off master first. Choose Working week / weekly-off master in this assistant, then return to this policy.')
+    if (!weeks.length) return pending('Add a working-week / weekly-off master first. Choose Working week / weekly-off master in FrevoPilot, then return to this policy.')
     draft.workWeek = await choose(ctx, 'What is the working week / weekly-off pattern?', weeks.map(row => typeof row === 'string' ? { value: row, label: row } : row), draft.workWeek || undefined)
     const cycle = await choose(ctx, 'What is the attendance payroll cycle?', [{ value: 'month', label: 'Calendar month · 1st to month end' }, { value: '26-25', label: '26th of previous month to 25th' }, { value: 'custom', label: 'Enter the start and end days' }], draft.attendanceCycleStartDay === 1 && draft.attendanceCycleEndDay === 31 ? 'month' : 'custom')
     const previousStart = draft.attendanceCycleStartDay
@@ -223,7 +223,7 @@ async function attendancePolicyFlow(ctx: Ctx): Promise<InlineWorkflowResult> {
     draft.department = departments[0] || ''; draft.designation = designations[0] || ''
     if (draft.attendanceMode === 'Punch') {
       const choices = shifts.data.filter(row => row.isActive).map(row => ({ value: row.id, label: row.shiftName }))
-      if (!choices.length) return pending('Create an active shift first. The Shift master option is available in this assistant.')
+      if (!choices.length) return pending('Create an active shift first. The Shift master option is available in FrevoPilot.')
       draft.allowedShiftIds = await ask<number[]>(ctx, { kind: 'multi', title: 'Which shifts can this policy use?', choices, initialValue: draft.allowedShiftIds || [], min: 1 })
       draft.shiftId = await choose(ctx, 'Which is the default shift?', choices.filter(row => draft.allowedShiftIds!.includes(row.value)), draft.shiftId || undefined)
     }
@@ -349,7 +349,7 @@ async function nativeFlow(task: PayrollAgenticTaskId, ctx: Ctx): Promise<InlineW
   if (['location-rules', 'simulation', 'assign-template', 'employees'].includes(task)) {
     const source = await setup(ctx); if (!source) return pending('Saved salary setup could not be checked.')
     const templates = scopeSalaryTemplates(source.salaryStructures.filter(row => row.active && row.lines.length), ctx.clientId)
-    if (!templates.length) return pending('Create an active salary template first. Choose Salary template and formulas in this assistant, then return to this step.')
+    if (!templates.length) return pending('Create an active salary template first. Choose Salary template and formulas in FrevoPilot, then return to this step.')
     const selected = await pick(ctx, 'Which salary template should this step use?', templates, row => row.name, ctx.payroll.templateId)
     if (!selected) return pending('No salary template was selected.')
     request.templateId = selected.id

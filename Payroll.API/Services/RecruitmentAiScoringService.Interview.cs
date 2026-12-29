@@ -17,7 +17,7 @@ public sealed partial class RecruitmentAiScoringService
             throw new InternalInterviewException(503, "The configured local model is disabled in AI Integrations.");
         if (MonthlyLimitReached(model)) throw new InternalInterviewException(429, "The local model's configured usage limit has been reached.");
         var key = TryUnprotect(model.ApiKeyCipherText);
-        if (string.IsNullOrWhiteSpace(key)) throw new InternalInterviewException(503, "The saved local AI credential is unavailable. Check AI Integrations.");
+        if (string.IsNullOrWhiteSpace(key)) throw new InternalInterviewException(503, "The saved FrevoPilot model credential is unavailable. Check AI Integrations.");
         var response = await SendLocalProviderAsync(model, key, prompt, instruction, null, ct);
         if (ProviderRequestWasSent(response.Status))
             await RecordProviderUsageAsync(model, response.Body, response.Success, true, response.Success ? "" : "Internal interview local inference failed.", ct);

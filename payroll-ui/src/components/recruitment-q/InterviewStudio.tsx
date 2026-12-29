@@ -60,7 +60,7 @@ export default function InterviewStudio({ jobs, clientId, initialPositionId, onC
       const response = await suggestStudioQuestion(id, seed, task.signal)
       if (task.signal.aborted) return
       if (!response.ok || !response.data) {
-        setNotice({ type: 'warning', text: 'Local AI stopped. Remaining questions use the JD and ATS draft. Edit or regenerate them individually.' })
+        setNotice({ type: 'warning', text: 'FrevoPilot stopped. Remaining questions use the JD and ATS draft. Edit or regenerate them individually.' })
         break
       }
       const candidate = { ...seed, ...response.data }
@@ -169,8 +169,8 @@ export default function InterviewStudio({ jobs, clientId, initialPositionId, onC
       setNotice({ type: 'warning', text: 'No distinct suggestion available. Your original question is unchanged.' }); return
     }
     setUndo(current); update(suggestion)
-    setNotice(result.ok ? { type: 'success', text: 'Local AI suggestion ready. Review the expected answer before saving.' }
-      : { type: 'warning', text: 'Local AI could not generate a question. Showing an alternative based on the job. Undo restores your text.' })
+    setNotice(result.ok ? { type: 'success', text: 'FrevoPilot suggestion ready. Review the expected answer before saving.' }
+      : { type: 'warning', text: 'FrevoPilot could not generate a question. Showing an alternative based on the job. Undo restores your text.' })
   }
 
   const save = async () => {
@@ -197,7 +197,7 @@ export default function InterviewStudio({ jobs, clientId, initialPositionId, onC
   const minutes = Math.ceil(questions.length * settings.answerSeconds / 60)
   const number = `Question ${index + 1} of ${questions.length}`
   return <RecruitmentQEditorDrawer open width="min(1120px, 100vw)" className={windows ? 'studio-win' : ''}
-    rootClassName="interview-studio" title={<span className="studio-title"><WorkspaceIcon icon="pilot"><RobotOutlined /></WorkspaceIcon>AI Interview Studio</span>}
+    rootClassName="interview-studio" title={<span className="studio-title"><WorkspaceIcon icon="pilot"><RobotOutlined /></WorkspaceIcon>FrevoPilot Interview Studio</span>}
     eyebrow={preview ? 'Candidate preview' : 'Talent acquisition'} maskClosable={false} closable={!busy} keyboard={!busy} onClose={() => discard(onClose)}
     footer={<div className="recruitment-q-editor-footer studio-footer">
       {job && <span>{questions.length} questions · {minutes} min for main answers · {dirty ? 'Unsaved edits' : version === 'new' ? 'Suggested draft' : 'Job default'}</span>}
@@ -217,7 +217,7 @@ export default function InterviewStudio({ jobs, clientId, initialPositionId, onC
         </label>
         {job && <>
           <label>Interviewer<Select aria-label="Interviewer" disabled={busy} value={settings.mode} onChange={mode => changeSettings({ mode })}
-            options={[{ label: 'Hybrid', value: 'Hybrid' }, { label: 'AI', value: 'AI' }]} /></label>
+            options={[{ label: 'Hybrid', value: 'Hybrid' }, { label: 'FrevoPilot (AI)', value: 'AI' }]} /></label>
           <label>Language<Select aria-label="Interview language" disabled={busy} value={settings.language} onChange={resetDraft}
             options={[{ value: 'en', label: 'English' }, { value: 'hi', label: 'Hindi' }]} /></label>
           <label>Difficulty<Select aria-label="Difficulty" disabled={busy} value={settings.difficulty} onChange={difficulty => changeSettings({ difficulty })}
@@ -248,9 +248,9 @@ export default function InterviewStudio({ jobs, clientId, initialPositionId, onC
             <span><b>{job.profile}</b> · {job.skills.filter(s => s.required).length} required skills {job.experience && ` · ${job.experience}`}</span>
             {drafting > 0 && windows ? <div className="studio-ai-progress">
               <Spin aria-hidden="true" />
-              <span role="status">Local AI · Question {drafting} of {questions.length}</span>
+              <span role="status">FrevoPilot · Question {drafting} of {questions.length}</span>
               <Button size="small" onClick={stopDrafting}>Stop</Button>
-            </div> : drafting > 0 ? <Button size="small" onClick={stopDrafting}><Spin size="small" /> Local AI · {drafting}/{questions.length} · Stop</Button>
+            </div> : drafting > 0 ? <Button size="small" onClick={stopDrafting}><Spin size="small" /> FrevoPilot · {drafting}/{questions.length} · Stop</Button>
               : <Button size="small" disabled={busy} onClick={() => resetDraft(settings.language)}>Rebuild from JD & ATS</Button>}
           </div>
           <div className="studio-work">

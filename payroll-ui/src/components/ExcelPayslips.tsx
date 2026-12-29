@@ -474,7 +474,7 @@ export default function ExcelPayslips() {
     const currentBlankSuggestion = applySuggestedPayslipBlankAmounts(sheet, headerRow, columns, imported.excludedRows)
     const blankNotice = (suggestion: typeof currentBlankSuggestion) => suggestion.blankCellCount
       ? ` Literal blanks treated as zero in ${suggestion.zeroedColumns.map(item => excelColumnLetter(item.columnIndex)).join(', ')} (${suggestion.blankCellCount} cells). Existing amounts and formulas are unchanged; formula errors and missing results still need review.` : ''
-    // Apply the requested deterministic rule immediately, including when AI is unavailable.
+    // Apply the requested deterministic rule immediately, including when FrevoPilot is unavailable.
     setColumns(currentBlankSuggestion.columns)
     setMappingNotice(`Reviewing column roles.${blankNotice(currentBlankSuggestion)}`)
     setSuggesting(true); setImportError(''); setMappingReview([])
@@ -483,11 +483,11 @@ export default function ExcelPayslips() {
       if (controller.signal.aborted || suggestionRequest.current !== controller || currentClient.current !== requestedClient) return
       const suggestion = result.data
       if (!result.ok || !suggestion || suggestion.columns.length !== baseline.length || suggestion.columns.some((c, i) => c.columnIndex !== i || !payslipColumnKinds.some(k => k.value === c.kind))) {
-        setMappingNotice(`AI suggestions are temporarily unavailable. Current column roles and labels are unchanged.${blankNotice(currentBlankSuggestion)}`)
+        setMappingNotice(`FrevoPilot suggestions are temporarily unavailable. Current column roles and labels are unchanged.${blankNotice(currentBlankSuggestion)}`)
         return
       }
       if (suggestion.method === 'rules') {
-        setMappingNotice(`AI is temporarily unavailable. Current column roles and labels are unchanged.${blankNotice(currentBlankSuggestion)}`)
+        setMappingNotice(`FrevoPilot is temporarily unavailable. Current column roles and labels are unchanged.${blankNotice(currentBlankSuggestion)}`)
         return
       }
       // Restore local source headings; the request used redacted metadata, not original identifiers/cell values.

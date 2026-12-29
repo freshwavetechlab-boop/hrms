@@ -120,14 +120,14 @@ export default function RecruitmentOfferSetupAssistant({ clientId, rows = [], ro
     <footer className="agentic-assistant-actions"><Button disabled={busy} onClick={onCancel}>Back to import</Button>{error && <><Button disabled={busy} icon={<ReloadOutlined />} onClick={() => setRevision(value => value + 1)}>Retry</Button>{onImport && <Button type="primary" loading={busy} onClick={() => void saveWithoutSetup()}>Save profiles without hiring setup</Button>}</>}</footer></div>
   const questions = offerSetupQuestions(clientId, options, suggestions, accepted, groupDefaults)
   return <div className="agentic-offer-workspace">
-    {suggestions?.source === 'ai' && <Tag color="purple">AI suggestions{suggestions.model ? ` · ${suggestions.model}` : ''}</Tag>}
+    {suggestions?.source === 'ai' && <Tag color="purple">FrevoPilot suggestions{suggestions.model ? ` · ${suggestions.model}` : ''}</Tag>}
     {options.warnings?.map((warning, index) => <Alert key={index} type="info" showIcon message={warning} />)}
     {phase && <Alert type="info" showIcon message={phase} />}
     {error && savedIds.current.length > 0 && <Button icon={<ReloadOutlined />} disabled={busy} onClick={() => {
       setAccepted(previous => Object.fromEntries(Object.entries(previous).filter(([key]) => key.startsWith('pipeline-'))))
       setGroupDefaults({}); setRefreshSaved(true); setRevision(value => value + 1)
     }}>Refresh hiring choices</Button>}
-    <AgenticAssistant key={revision} title="Hiring setup assistant" initialAnswers={accepted} questions={questions} busy={busy} error={error} onCancel={onCancel} onComplete={save} onAnswersChange={setAccepted}
+    <AgenticAssistant key={revision} title="FrevoPilot · Hiring setup" initialAnswers={accepted} questions={questions} busy={busy} error={error} onCancel={onCancel} onComplete={save} onAnswersChange={setAccepted}
       onQuestionAccepted={(question, answers) => { if (question.id === 'group-review' && offerSetupValue(answers, 'group-review') === 'Suggested') setGroupDefaults(previous => freezeOfferSetupDefaults(options, answers, suggestions, previous)) }}
       finalLabel={savedIds.current.length ? 'Save hiring setup' : 'Save profiles and setup'} review={answers => {
         const pipeline = offerSetupPipeline(clientId, options, answers), groups = offerSetupGroups(options, answers, suggestions, groupDefaults)

@@ -45,7 +45,7 @@ export function personName(identity: string, candidate: string, directory?: Dire
 
 export function eventAuthor(actor: string, directory?: Directory | null) {
   if (actor === 'candidate') return 'Candidate'
-  if (actor === 'ai-assistant') return 'AI interviewer'
+  if (actor === 'ai-assistant') return 'FrevoPilot · AI interviewer'
   const id = panelActor.exec(actor)?.[1]
   if (id) return directory?.panelNames?.[Number(id)] || 'Panel'
   return 'FrevOne'

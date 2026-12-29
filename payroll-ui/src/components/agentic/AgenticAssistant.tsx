@@ -14,7 +14,7 @@ export type AgenticAssistantProps = {
   review?: (answers: AgenticAnswers) => ReactNode
 }
 
-export default function AgenticAssistant({ title = 'Setup assistant', questions, initialAnswers = {}, busy = false, loading = false,
+export default function AgenticAssistant({ title = 'FrevoPilot · Setup', questions, initialAnswers = {}, busy = false, loading = false,
   error = '', finalLabel = 'Save and continue', onComplete, onCancel, onAnswersChange, onQuestionAccepted, review }: AgenticAssistantProps) {
   const [answers, setAnswers] = useState<AgenticAnswers>(initialAnswers)
   const [activeId, setActiveId] = useState(''), [validation, setValidation] = useState(''), [reviewing, setReviewing] = useState(false)

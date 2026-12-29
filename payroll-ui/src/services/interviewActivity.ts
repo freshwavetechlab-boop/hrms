@@ -12,7 +12,7 @@ const browserLabels = new Map(Object.entries({
 const sessionLabels = new Map(Object.entries({
   configured: 'Interview configured', 'link-issued': 'Candidate link created', consent: 'Candidate agreed to the notice',
   'session-start': 'Room opened', 'session-complete': 'Room closed for everyone',
-  'session-closed-by-server': 'Room closed automatically', 'session-ai': 'AI interviewer enabled',
+  'session-closed-by-server': 'Room closed automatically', 'session-ai': 'FrevoPilot interviewer enabled',
   'session-human': 'Panel took control', 'ai-retry': 'AI assistance requested again',
   'ai-error': 'AI assistance unavailable', 'voice-parsing': 'Voice processing requested',
   'participant-access-removed': 'Participant access removed', 'schedule-reset': 'Schedule updated',

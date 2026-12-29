@@ -96,7 +96,7 @@ function PayrollConversation({ open, onClose, user, scope, clients, clientsLoadi
     setSnapshot(null); setBusy(false); setLocalError(''); setTurn(0)
     for (const tool of toolStack.current) tool.resolve({ checked: false, message: 'The previous client or conversation was closed.' })
     setTools([])
-    return () => { for (const tool of toolStack.current) tool.resolve({ checked: false, message: 'The assistant scope was closed.' }) }
+    return () => { for (const tool of toolStack.current) tool.resolve({ checked: false, message: 'The FrevoPilot session closed.' }) }
   }, [key])
   useEffect(() => {
     if (!recovered || !open || !clientId || activeTask || tools.length) return
@@ -144,7 +144,7 @@ function PayrollConversation({ open, onClose, user, scope, clients, clientsLoadi
   }
   const newChat = () => { if (!recovered || tools.length) return; const id = `chat:${Date.now()}:${++sequence.current}`; setHistory(previous => [...previous, { id, title: 'New payroll journey' }].slice(-50)); setChatId(id); if (error) onReload() }
   const guidance = question ? guidanceForInlineQuestion({ kind: phase === 'month' ? 'month' : question.input === 'text' ? 'text' : 'choice', title: question.title, choices: question.choices }, { clientName: client?.name, task: 'payroll-journey' }) : undefined
-  return <Drawer open={open} onClose={onClose} closable={!tools.length} maskClosable={!tools.length} keyboard={!tools.length} title={<span><RobotOutlined /> Frevo assistant · Payroll journey</span>} className="recruitment-agentic-drawer is-conversation payroll-agentic-drawer" width={tools.length ? 'min(1480px,100vw)' : historyOpen ? 'min(1080px,100vw)' : 'min(820px,100vw)'} extra={<div className="agentic-conversation-actions"><Button size="small" icon={<PlusOutlined />} disabled={!recovered || tools.length > 0} onClick={newChat}>New chat</Button><Button size="small" icon={<HistoryOutlined />} disabled={!recovered || tools.length > 0} onClick={() => setHistoryOpen(value => !value)}>History</Button></div>}>
+  return <Drawer open={open} onClose={onClose} closable={!tools.length} maskClosable={!tools.length} keyboard={!tools.length} title={<span><RobotOutlined /> FrevoPilot · Payroll journey</span>} className="recruitment-agentic-drawer is-conversation payroll-agentic-drawer" width={tools.length ? 'min(1480px,100vw)' : historyOpen ? 'min(1080px,100vw)' : 'min(820px,100vw)'} extra={<div className="agentic-conversation-actions"><Button size="small" icon={<PlusOutlined />} disabled={!recovered || tools.length > 0} onClick={newChat}>New chat</Button><Button size="small" icon={<HistoryOutlined />} disabled={!recovered || tools.length > 0} onClick={() => setHistoryOpen(value => !value)}>History</Button></div>}>
     <div className={`agentic-conversation-shell${historyOpen ? ' has-history' : ''}`}>
       {historyOpen && <nav className="agentic-conversation-history" aria-label="Payroll conversation history">{history.slice().reverse().map(row => <button key={row.id} type="button" aria-current={row.id === chatId} disabled={!recovered} onClick={() => { if (recovered) { setChatId(row.id); setHistoryOpen(false) } }}>{row.title}</button>)}</nav>}
       <div className="agentic-conversation-main">

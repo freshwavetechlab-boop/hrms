@@ -209,7 +209,7 @@ export default function SmartBulkUploadMapper(p: Props) {
     : ''
   // A row count is not readiness. The button, handler and visible status use the same prerequisites.
   const mappedReviewProblem = busy ? 'Preparing the spreadsheet for review…'
-    : suggesting ? 'Mapping suggestions are still being checked. Wait, or cancel the AI check to review the current mappings.'
+    : suggesting ? 'Mapping suggestions are still being checked. Wait, or cancel the FrevoPilot check to review the current mappings.'
       : salaryReviewProblem || (!sourceFile ? 'Choose an Excel or CSV file to review.'
         : !activeSheet?.rows.length ? 'Choose a worksheet and header row containing employee data.'
           : !Object.keys(mappings).length ? 'Map at least one source column before reviewing.'
@@ -415,24 +415,24 @@ export default function SmartBulkUploadMapper(p: Props) {
       }, controller.signal)
       if (!isCurrent()) return
       if (!result.ok || !result.data) {
-        setSuggestionNotice(`Header matches · ${summary(addedLocal.length)} ${result.error || 'AI is unavailable; review these suggestions manually.'}`)
+        setSuggestionNotice(`Header matches · ${summary(addedLocal.length)} ${result.error || 'FrevoPilot is unavailable. Review these suggestions manually.'}`)
         return
       }
       const merged = mergeBulkImportSuggestions(activeSheet, definition, localMappings, result.data.suggestions, protectedTargets.current, protectedSources.current)
       const addedAi = Object.keys(merged).filter(code => localMappings[code] === undefined)
       setMappings(merged)
       setSuggestedTargets(current => new Set([...current, ...addedAi]))
-      const method = result.data.method === 'ai' ? `AI${result.data.model ? ` · ${result.data.model}` : ''}` : 'Header rules'
+      const method = result.data.method === 'ai' ? `FrevoPilot${result.data.model ? ` · ${result.data.model}` : ''}` : 'Header rules'
       setSuggestionNotice(`${method} · ${addedLocal.length + addedAi.length} suggestions added · ${Math.max(0, activeSheet.headers.length - new Set(Object.values(merged)).size)} columns still unmapped. ${result.data.message}`)
     } catch {
-      if (isCurrent()) setSuggestionNotice(`Header matches · ${summary(addedLocal.length)} AI is unavailable; review these suggestions manually.`)
+      if (isCurrent()) setSuggestionNotice(`Header matches · ${summary(addedLocal.length)} FrevoPilot is unavailable. Review these suggestions manually.`)
     } finally {
       if (attempt === suggestionGeneration.current) { setSuggesting(false); suggestionAbort.current = null }
     }
   }
 
   const suggestionControls = <Button data-testid="smart-bulk-suggest-mapping" icon={<BulbOutlined />} loading={suggesting} disabled={busy || !activeSheet?.rows.length} onClick={() => void suggestMappings()}>Suggested mapping</Button>
-  const suggestionStatus = suggestionNotice && <div className="smart-bulk-suggestion-status" data-testid="smart-bulk-suggestion-status" role="status"><div><span>{suggestionNotice}</span><small>You can change every mapping. Manual changes and skipped columns are retained.</small></div>{suggesting && <Button size="small" type="text" data-testid="smart-bulk-cancel-ai-mapping" onClick={() => { cancelSuggestions(false); setSuggestionNotice('AI check cancelled. Header suggestions remain ready for review.') }}>Cancel AI check</Button>}</div>
+  const suggestionStatus = suggestionNotice && <div className="smart-bulk-suggestion-status" data-testid="smart-bulk-suggestion-status" role="status"><div><span>{suggestionNotice}</span><small>You can change every mapping. Manual changes and skipped columns are retained.</small></div>{suggesting && <Button size="small" type="text" data-testid="smart-bulk-cancel-ai-mapping" onClick={() => { cancelSuggestions(false); setSuggestionNotice('FrevoPilot check cancelled. Header suggestions remain ready for review.') }}>Cancel FrevoPilot check</Button>}</div>
 
   const splitPreviewColumn = (sourceIndex: number, strategy: BulkImportNameSplitStrategy) => {
     if (!activeSheet || activeNameSplit) return

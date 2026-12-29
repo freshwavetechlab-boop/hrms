@@ -94,6 +94,6 @@ export function RoleQuestions({ values }: { values: Partial<RoleFields> }) {
   return <details className="role-questions">
     <summary>Suggested interview questions · {questions.length}</summary>
     <ol>{questions.map(q => <li key={q.question}>{q.question}</li>)}</ol>
-    <small>Preview based on this role. Review and save the interview plan in AI Interview Studio after publishing.</small>
+    <small>Preview based on this role. Review and save the interview plan in FrevoPilot Interview Studio after publishing.</small>
   </details>
 }

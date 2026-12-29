@@ -1,7 +1,8 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Alert, Button, Dropdown, Input, message, Modal, Pagination, Popconfirm, Popover, Select, Space, Spin } from 'antd'
 import { BranchesOutlined, CalendarOutlined, CheckCircleOutlined, ClockCircleOutlined, CopyOutlined, DownOutlined, EditOutlined, FileExcelOutlined,
-  ExportOutlined, FileTextOutlined, InfoCircleOutlined, LockOutlined, PlusOutlined, RocketOutlined, SearchOutlined, SettingOutlined, StopOutlined, TeamOutlined } from '@ant-design/icons'
+  ExportOutlined, FileTextOutlined, InfoCircleOutlined, LockOutlined, PlusOutlined, RobotOutlined, RocketOutlined, SearchOutlined, SettingOutlined, StopOutlined, TeamOutlined } from '@ant-design/icons'
+import { WorkspaceIcon } from '../../theme/WorkspaceTheme'
 import { getJsonResult, postJson } from '../../services/apiClient'
 import { currentRecruitmentJobPostings } from '../../services/recruitmentJobVersions'
 import { closeRecruitmentJobPosting, getPublicCareerJobResult, normalizePublicCareerUrl, publishRecruitmentJobPosting } from '../../services/recruitmentOrchestrationService'
@@ -18,8 +19,6 @@ import type { WorkflowTask } from '../WorkflowTasks'
 import RecruitmentQFilterLabel, { recruitmentQFilterOptions } from './RecruitmentQFilterLabel'
 import RecruitmentQProgressWater from './RecruitmentQProgressWater'
 import RecruitmentQRoleEditor from './RecruitmentQRoleEditor'
-import { PublicationChoice } from './RoleGuideCard'
-import { publicationReady, type RolePublication } from './roleGuide'
 import RecruitmentQBulkHiring from './RecruitmentQBulkHiring'
 import RecruitmentQBulkCandidates from './RecruitmentQBulkCandidates'
 import { publishRecruitmentQRole, type RecruitmentQRoleResult } from './recruitmentQRoleService'
@@ -239,9 +238,8 @@ export default function RecruitmentQHiring({ clientId, clientName, clients, view
   const [needs, setNeeds] = useState<RecruitmentRequisition[]>([])
   const [jobs, setJobs] = useState<JobCardPosting[]>([])
   const [positions, setPositions] = useState<JobCardPosition[]>([])
-  const [editorOpen, setEditorOpen] = useState(false)
-  const [launch, setLaunch] = useState<RecruitmentRequisition>()
-  const [publication, setPublication] = useState<RolePublication>({ mode: 'now' })
+  const [editor, setEditor] = useState<'form' | 'pilot'>()
+  const pilotOpen = editor === 'pilot'
   const [bulkOpen, setBulkOpen] = useState(false)
   const [bulkCandidateJob, setBulkCandidateJob] = useState<RecruitmentJobPosting>()
   const [focusedNeed, setFocusedNeed] = useState<RecruitmentRequisition>()
@@ -271,10 +269,10 @@ export default function RecruitmentQHiring({ clientId, clientName, clients, view
     void loadRequisitionEditor().catch(() => { /* The editor imports again when opened. */ })
   }, [view, active, hasHiringNeeds])
   useEffect(() => {
-    if (!active || !canStart || !createRequested) return
-    setEditorOpen(true)
+    if (!active || !canAdd || !createRequested || editor) return
+    setEditor('form')
     onCreateOpened?.()
-  }, [active, canStart, createRequested, onCreateOpened])
+  }, [active, canAdd, createRequested, editor, onCreateOpened])
 
   useEffect(() => {
     if (!clientId || !active) return
@@ -327,11 +325,10 @@ export default function RecruitmentQHiring({ clientId, clientName, clients, view
     setQuery('')
     setFilter('')
     setFeedback('')
-    setLaunch(undefined)
   }, [clientId, view])
 
   function closeEditor() {
-    setEditorOpen(false)
+    setEditor(undefined)
     setRefresh(value => value + 1)
     onPendingChange?.({ dirty: false, busy: false })
   }
@@ -350,10 +347,9 @@ export default function RecruitmentQHiring({ clientId, clientName, clients, view
 
   function handlePublished(result: RecruitmentQRoleResult) {
     const posting = result.job
-    setEditorOpen(false)
+    setEditor(undefined)
     onPendingChange?.({ dirty: false, busy: false })
     setRefresh(value => value + 1)
-    setLaunch(undefined)
     const title = posting?.publicTitle || result.requisition.positionTitle
     void message.success(!posting ? `${title} saved as a draft in Hiring needs.`
       : postingStatus(posting) === 'Scheduled' ? `${title} scheduled.` : `${title} is live.`)
@@ -389,13 +385,13 @@ export default function RecruitmentQHiring({ clientId, clientName, clients, view
   }
 
   async function finishPublishing(row: RecruitmentRequisition) {
-    if (actionGuard.current || !canAdd || row.clientId !== clientId || row.sourceType !== 'Quick Recruitment' || !publicationReady(publication)) return
+    if (actionGuard.current || !canAdd || row.clientId !== clientId || row.sourceType !== 'Quick Recruitment') return
     actionGuard.current = true
     setAction(`need:${row.id}`)
     setFeedback('')
     onPendingChange?.({ dirty: false, busy: true })
     try {
-      const result = await publishRecruitmentQRole(clientId, row.id, publication)
+      const result = await publishRecruitmentQRole(clientId, row.id)
       if (!result.ok || !result.data?.job || result.data.error) throw new Error(result.error || result.data?.error || 'Could not finish publishing.')
       handlePublished(result.data)
     } catch (cause) {
@@ -458,12 +454,15 @@ export default function RecruitmentQHiring({ clientId, clientName, clients, view
   return <section className="recruitment-q-view recruitment-q-hiring recruitment-q-rise" aria-label={headings}>
     <header className="recruitment-q-view-header recruitment-q-hiring-header">
       <div><h1>{headings}</h1><p>{subtitle}</p></div>
-      {canStart && !editorOpen && <Space wrap>
+      {canStart && !pilotOpen && <Space wrap>
         {view === 'needs' && canAdd && <Button icon={<FileExcelOutlined />} disabled={Boolean(action)} onClick={() => setBulkOpen(true)}>Bulk hiring needs</Button>}
-        <Button type="primary" icon={<PlusOutlined />} disabled={Boolean(action)} onClick={() => setEditorOpen(true)}>{addLabel}</Button>
+        <Button icon={<WorkspaceIcon icon="pilot"><RobotOutlined /></WorkspaceIcon>} disabled={Boolean(action)}
+          title={view === 'jobs' ? 'Create a job with FrevoPilot' : 'Create a hiring need with FrevoPilot'}
+          onClick={() => setEditor('pilot')}>FrevoPilot</Button>
+        {canAdd && <Button type="primary" icon={<PlusOutlined />} disabled={Boolean(action)} onClick={() => setEditor('form')}>{addLabel}</Button>}
       </Space>}
     </header>
-    {editorOpen && canStart && <RecruitmentQRoleEditor key={clientId + view} clientId={clientId} clientName={clientName} view={view} canPublish={canPublish}
+    {pilotOpen && canStart && <RecruitmentQRoleEditor key={clientId + view} clientId={clientId} clientName={clientName} view={view} guided canPublish={canPublish}
       seeds={view === 'needs' ? scopedNeeds.map(r => ({ title: r.positionTitle, department: r.department, location: r.jobLocation,
         description: r.sourceType === 'Quick Recruitment' ? r.businessJustification : undefined,
         experience: r.experienceRange, skills: r.requiredSkills }))
@@ -473,7 +472,7 @@ export default function RecruitmentQHiring({ clientId, clientName, clients, view
             description: pos?.jobDescriptionText, experience: pos?.experienceRange, skills: pos?.requiredSkills }
         })}
       onClose={closeEditor} onSaved={handlePublished} onPendingChange={onPendingChange} />}
-    {!editorOpen && ((view === 'needs' ? scopedNeeds.length : scopedJobs.length) > pageSize || query || filter) && <div className="recruitment-q-filters recruitment-q-hiring-filters">
+    {!pilotOpen && ((view === 'needs' ? scopedNeeds.length : scopedJobs.length) > pageSize || query || filter) && <div className="recruitment-q-filters recruitment-q-hiring-filters">
       <Input value={query} allowClear prefix={<SearchOutlined />} placeholder={`Search ${headings.toLowerCase()}`}
         aria-label={`Search ${headings.toLowerCase()}`} onChange={event => { setQuery(event.target.value); setPage(1) }} />
       <Select aria-label="Status" value={filter || undefined} allowClear
@@ -486,7 +485,7 @@ export default function RecruitmentQHiring({ clientId, clientName, clients, view
     {view === 'jobs' && jobDetails === 'unavailable' && total > 0 && <Alert type="warning" showIcon message="Some job details could not be loaded." action={<Button size="small" onClick={() => setRefresh(value => value + 1)}>Retry</Button>} />}
     {feedback && <Alert type="warning" showIcon message={feedback} closable onClose={() => setFeedback('')} />}
     <Spin spinning={loading && !(view === 'needs' ? scopedNeeds.length : scopedJobs.length)} delay={150}>
-      <div className="recruitment-q-hiring-grid" inert={editorOpen}>
+      <div className="recruitment-q-hiring-grid" inert={pilotOpen}>
         {view === 'needs' && filteredNeeds.slice(start, end).map(row => {
           const status = row.status || 'Draft'
           const progress = requestProgress(status)
@@ -539,7 +538,7 @@ export default function RecruitmentQHiring({ clientId, clientName, clients, view
             </dl>
             {(finishAvailable || candidatesAvailable) && <div className="recruitment-q-hiring-actions recruitment-q-need-actions">
               {finishAvailable && <Button size="small" loading={action === `need:${row.id}`} disabled={Boolean(action) && action !== `need:${row.id}`}
-                onClick={() => { setFeedback(''); setPublication({ mode: 'now' }); setLaunch(row) }}>Finish publishing</Button>}
+                onClick={() => void finishPublishing(row)}>Finish publishing</Button>}
               {candidatesAvailable && <Button size="small" icon={<TeamOutlined />} onClick={() => onOpenCandidates(row.openPositionId!)}>Candidates</Button>}
             </div>}
           </article>
@@ -662,21 +661,17 @@ export default function RecruitmentQHiring({ clientId, clientName, clients, view
           </article>
         })}
       </div>
-      {!editorOpen && !total && !loading && !error && <div className="recruitment-q-glass recruitment-q-hiring-empty">
+      {!pilotOpen && !total && !loading && !error && <div className="recruitment-q-glass recruitment-q-hiring-empty">
         <span className="recruitment-q-hiring-empty-icon" aria-hidden="true">✦</span>
         <h2>{query || filter ? 'No matching records' : view === 'needs' ? 'No hiring needs yet' : 'No jobs yet'}</h2>
         {!(query || filter) && <p>{view === 'needs' ? 'Note down what your client is looking for.' : 'Create your first job. When you make it live, you get a link to share.'}</p>}
-        {canStart && !(query || filter) && <Button type="primary" onClick={() => setEditorOpen(true)}>{addLabel}</Button>}
+        {canAdd && !(query || filter) && <Button type="primary" onClick={() => setEditor('form')}>{addLabel}</Button>}
       </div>}
     </Spin>
     {total > pageSize && <Pagination size="small" current={current} total={total} pageSize={pageSize} showSizeChanger={false}
       showTotal={(count, bounds) => `${bounds[0]}–${bounds[1]} of ${count}`} onChange={setPage} />}
-    {launch?.clientId === clientId && <Modal centered open title={launch.positionTitle} onCancel={() => { if (!action) setLaunch(undefined) }}
-      onOk={() => void finishPublishing(launch)} confirmLoading={!!action} okButtonProps={{ disabled: !publicationReady(publication) }}
-      okText={publication.mode === 'now' ? 'Publish job' : 'Schedule job'}>
-      <PublicationChoice value={publication} onChange={setPublication} allowDraft={false} disabled={!!action} />
-      {feedback && <Alert type="error" message={feedback} />}
-    </Modal>}
+    {editor === 'form' && canAdd && <RecruitmentQRoleEditor key={clientId + view} clientId={clientId} clientName={clientName} view={view}
+      onClose={closeEditor} onSaved={handlePublished} onPendingChange={onPendingChange} />}
     {bulkOpen && <RecruitmentQBulkHiring key={clientId} clientId={clientId} clientName={clientName} clients={clients}
       onClose={() => setBulkOpen(false)} onImported={() => refreshNeed()}
       onBusy={busy => onPendingChange?.({ dirty: false, busy })} />}

@@ -65,10 +65,11 @@ public sealed partial class RecruitmentAiScoringService
             var requestStarted = false;
             try
             {
-                if (localRetryAfterUtc > DateTime.UtcNow)
+                var remaining = (int)Math.Ceiling((localRetryAfterUtc - DateTime.UtcNow).TotalSeconds);
+                if (remaining > 0)
                     return new(false, "LocalBusy", localCoolingAfterTimeout
-                        ? "Local LLM is in a 90-second cooldown after a gateway/request timeout or cancellation so the backend can settle. No request was sent; retry shortly."
-                        : "Local LLM is cooling down after a busy/rate-limit response; retry shortly.", "");
+                        ? $"FrevoPilot is waiting after a timeout or cancellation so the backend can settle. No request was sent. Retry in {remaining} seconds."
+                        : $"FrevoPilot is waiting after a busy/rate-limit response. No request was sent. Retry in {remaining} seconds.", "");
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 timeout.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(settings.RequestTimeoutSeconds, 60, 600)));
                 using var client = httpClientFactory.CreateClient("LocalLlm");
