@@ -1,6 +1,7 @@
 import MeetingPrompt from '../components/MeetingPrompt'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Alert, Button, Card, Input, Modal, Select, Space, Spin, Tag } from 'antd'
+import { Alert, Button, Input, Modal, Select, Space, Tag } from 'antd'
+import TapIcon from '../components/TapIcon'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import { ArrowLeftOutlined, ExpandOutlined, LockOutlined, MoreOutlined, VideoCameraOutlined } from '@ant-design/icons'
 import { WorkspaceIcon, WorkspaceTheme } from '../theme/WorkspaceTheme'
@@ -16,7 +17,7 @@ import InterviewVoiceControls from '../components/InterviewVoiceControls'
 import InterviewParticipantHistory from '../components/InterviewParticipantHistory'
 import { interviewParticipantHistory } from '../services/interviewParticipantHistory'
 import InterviewActivity from '../components/InterviewActivity'
-import { getInternalInterviewCapabilities, getInternalInterviewContext, InterviewSessionClient, InterviewSessionError, issueInterviewLink } from '../services/internalInterviewService'
+import { currentCandidateLink, getInternalInterviewCapabilities, getInternalInterviewContext, InterviewSessionClient, InterviewSessionError, issueInterviewLink } from '../services/internalInterviewService'
 import type { InternalInterviewContext, InternalInterviewEvent, InternalInterviewView, InterviewMediaGrant } from '../types/internalInterviews'
 import './InternalInterviewPage.css'
 import './InterviewWindows.css'
@@ -51,6 +52,9 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
   const [events, setEvents] = useState<InternalInterviewEvent[]>([])
   const [error, setError] = useState('')
   const [pollError, setPollError] = useState('')
+  const [needsSetup, setNeedsSetup] = useState(false)
+  const [invited, setInvited] = useState(false)
+  const [copied, setCopied] = useState(false)
   const [showTools, setShowTools] = useState(false)
   const [seenQuestion, setSeenQuestion] = useState(0)
   const [awaitJoin, setAwaitJoin] = useState(false)
@@ -102,6 +106,7 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
     polling.current = true
     try {
       const next = await client.status()
+      setNeedsSetup(false)
       if (activeView.current && activeView.current.revision > next.revision) return
       setView(old => old && old.revision > next.revision ? old : next)
       if (next.status === 'Live' && connectionReport.current) {
@@ -128,7 +133,10 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
         eventBuffer.current?.close()
         setView(null); setGrant(null); setAwaitJoin(false); setEvents([]); cursor.current = 0
       }
-      setPollError(problem instanceof Error ? problem.message : 'Interview status unavailable.')
+      const unconfigured = !candidate && problem instanceof InterviewSessionError && problem.status === 404
+        && problem.message === 'Internal interview has not been configured.'
+      setNeedsSetup(unconfigured)
+      setPollError(unconfigured ? '' : problem instanceof Error ? problem.message : 'Interview status unavailable.')
     }
     finally { setLoaded(true); polling.current = false }
   }, [client, candidate])
@@ -140,6 +148,7 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
     let active = true
     void getInternalInterviewContext(id).then(result => {
       if (active && result.ok) setContext(result.data)
+      else if (active) setError(result.error || 'Interview details unavailable.')
     })
     return () => { active = false }
   }, [id, candidate, finished, guestCount])
@@ -147,10 +156,13 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
     if (!candidate) {
       void getInternalInterviewCapabilities().then(result => { setCanConfigure(result.canManage); if (result.enabled) setDraining(result.acceptingNewSessions === false) })
     }
+  }, [id, candidate])
+  useEffect(() => {
+    if (needsSetup && canConfigure && context && !draining) return
     const first = window.setTimeout(() => void refresh(), 0)
     const timer = window.setInterval(() => void refresh(), 3000)
     return () => { window.clearTimeout(first); window.clearInterval(timer) }
-  }, [id, candidate, refresh])
+  }, [refresh, needsSetup, canConfigure, context, draining])
   useEffect(() => {
     if (!candidate || !token) return
     let disposed = false
@@ -224,8 +236,8 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
       const result = await client.command('complete', view.revision)
       setView(result); setGrant(null); setAwaitJoin(false)
     }
-    else if (confirmation === 'schedule') { await client.resetSchedule(view.revision); setLink(''); setSetupMode(null) }
-    else { const result = await issueInterviewLink(id); if (!result.ok || !result.data) throw new Error(result.error); setLink(result.data.url) }
+    else if (confirmation === 'schedule') { await client.resetSchedule(view.revision); setLink(''); setInvited(false); setSetupMode(null) }
+    else { const result = await issueInterviewLink(id); if (!result.ok || !result.data) throw new Error(result.error); setLink(result.data.url); setCopied(false); setInvited(false) }
     setConfirmation(null)
   })
   // Only a request on this tab can carry someone from the lobby into media.
@@ -288,18 +300,47 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
       </InterviewActivity>
   </>
   const tools = view && <>
+      {!candidate && !finished && !setupMode && <div className="ir-tools">
+        {!live && view.canManage && <>
+          <div className="ir-heading"><WorkspaceIcon icon="calendarCheck" /><div><strong>{label} · {view.roundCode}</strong>
+            <small>{view.positionTitle} · {schedule}</small></div></div>
+          <button className="ir-send" aria-label={invited ? 'Send invites again' : 'Send candidate & panel invites'} disabled={busy || draining || view.canResetSchedule} onClick={() => void act(async () => {
+            const result = await sendInterviewInvite(id)
+            if (!result.ok) throw new Error(result.error)
+            setInvited(true)
+          })}>
+            <WorkspaceIcon icon="Sent" /><span>{invited ? 'Send invites again' : 'Send candidate & panel invites'}<small>{invited ? 'Invites sent · Click again only to resend' : 'Email each person their own joining link'}</small></span><TapIcon />
+          </button>
+        </>}
+        {view.canResetSchedule && <button className="ir-button ir-accent" disabled={busy || draining} onClick={() => setConfirmation('schedule')}>Use updated schedule</button>}
+        {view.canManage && <div className="ir-tiles">
+          {!live && <button className="ir-button" disabled={busy || draining || view.canResetSchedule} onClick={() => void act(async () => {
+            setCopied(false)
+            const result = await currentCandidateLink(id)
+            if (!result.ok || !result.data?.url) throw new Error(result.error || 'Candidate link unavailable.')
+            setLink(result.data.url)
+            try { await navigator.clipboard.writeText(result.data.url); setCopied(true) }
+            catch { setError('Clipboard unavailable. Select the link below to copy it.') }
+          })}><WorkspaceIcon icon="employeeKey" />Copy candidate link</button>}
+          {scheduled && !view.consentAtUtc && <button className="ir-button" disabled={draining || busy} onClick={() => setSetupMode('settings')}><WorkspaceIcon icon="settings" />Edit room settings</button>}
+          <button className="ir-button" disabled={busy} onClick={() => setSetupMode('bank')}><WorkspaceIcon icon="tasks" />Job question bank</button>
+        </div>}
+        {link && !live && view.canManage && <div className="ir-note">
+          <label>Candidate only<input readOnly value={link} onFocus={e => e.target.select()} /></label>
+          <small role="status">{copied && 'Link copied. '}Panel members sign in through FrevOne.</small>
+          <button className="ir-button" disabled={busy || draining || view.canResetSchedule} onClick={() => setConfirmation('link')}>Replace link</button>
+        </div>}
+      </div>}
+      {!candidate && setupMode && <button className="ir-button" onClick={() => setSetupMode(null)}><ArrowLeftOutlined /> Back to tools</button>}
       <Space wrap className="interview-session-actions">
-        {!candidate && view.canManage && <Button onClick={() => setSetupMode(setupMode === 'bank' ? null : 'bank')}>{setupMode === 'bank' ? 'Close question bank' : 'Manage job question bank'}</Button>}
-        {!candidate && view.canManage && view.status === 'Scheduled' && !view.consentAtUtc && <Button disabled={draining} onClick={() => setSetupMode(setupMode === 'settings' ? null : 'settings')}>Edit internal settings</Button>}
-        {!candidate && view.canResetSchedule && <Button type="primary" disabled={busy || draining} onClick={() => setConfirmation('schedule')}>Use updated schedule</Button>}
-        {!candidate && !finished && !live && view.canManage && <Button loading={busy} disabled={view.status === 'Live' || draining} onClick={() => void act(async () => { const result = await sendInterviewInvite(id); if (!result.ok) throw new Error(result.error) })}>Send candidate & panel invites</Button>}
-        {!candidate && !finished && !live && view.canManage && <Button disabled={view.status === 'Live' || busy || draining} onClick={() => setConfirmation('link')}>Generate candidate link</Button>}
         {!candidate && live && view.configuration.mode !== 'Human' && <>
           {view.control === 'Human' && <Select aria-label="FrevoPilot interview section" placeholder="All remaining approved sections" allowClear style={{ minWidth: 250, maxWidth: '100%' }} value={sectionSkill} onChange={setSectionSkill} options={[...new Set((view.questions || []).map(q => q.skill))].filter(Boolean).map(skill => ({ value: skill, label: skill }))} />}
           <Button onClick={() => void act(() => client.command(view.control === 'AI' ? 'human' : 'ai', view.revision, view.control === 'Human' ? sectionSkill : undefined))} disabled={busy}>{view.control === 'AI' ? 'Resume human control' : 'Hand control to FrevoPilot'}</Button></>}
       </Space>
-      {!candidate && context && view.canManage && setupMode && <InternalInterviewSetup key={setupMode} context={context} bankOnly={setupMode === 'bank' || view.status !== 'Scheduled' || !!view.consentAtUtc} initial={{ ...view.configuration, questionIds: (view.questions || []).map(q => q.id) }} onSaved={() => { setSetupMode(null); setLink(''); void refresh() }} />}
-      {link && !finished && <Card title="Candidate-only interview link"><Input.TextArea readOnly value={link} autoSize /><Button onClick={() => void navigator.clipboard.writeText(link).catch(() => setError('Clipboard unavailable; copy the link from the field.'))}>Copy candidate link</Button><small>Send this only to the candidate. Panel members use their normal HRMS login.</small></Card>}
+      {!candidate && context && view.canManage && setupMode && <InternalInterviewSetup key={setupMode} context={context} bankOnly={setupMode === 'bank' || view.status !== 'Scheduled' || !!view.consentAtUtc} initial={{ ...view.configuration, questionIds: (view.questions || []).map(q => q.id) }} onSaved={() => {
+        setSetupMode(null)
+        if (setupMode === 'settings') { setLink(''); setInvited(false); void refresh() }
+      }} />}
       {live && timeline}
       {!candidate && live && <InterviewParticipantHistory events={events} context={context} candidateName={view.candidateName} />}
   </>
@@ -322,8 +363,14 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
       {draining && !live && !finished && <div className="fm-alert" role="status">New interviews are paused. Contact HR to reschedule.</div>}
       {view?.mediaError && <div className="fm-alert" role="alert">{view.mediaError}</div>}
     </div>
-    {!loaded && <Spin />}
-    {!view && context && !candidate && canConfigure && !draining && <div className="iv-review"><h1>{label}</h1><p>{context.positionTitle} · {context.roundCode}</p><InternalInterviewSetup context={context} onSaved={() => void refresh()} /></div>}
+    {!loaded && <div className="ir-heading" role="status"><WorkspaceIcon icon="calendar" />Opening FrevMeet…</div>}
+    {needsSetup && context && !candidate && !draining && <section className="ir-room">
+      <div className="ir-hero"><WorkspaceIcon icon="jobBag" /><div><span>{context.roundCode} · FrevMeet</span><h1>{label}</h1>
+        <p>{context.positionTitle}</p></div></div>
+      <div className="ir-time"><WorkspaceIcon icon="calendar" />{when(context.scheduledStart, true)} – {when(context.scheduledEnd)} · {context.timeZoneId}</div>
+      {canConfigure ? <InternalInterviewSetup context={context} onSaved={() => { setShowTools(true); void refresh() }} />
+        : <p role="status">Waiting for the organizer to set up this room.</p>}
+    </section>}
     {view && <>
       {!finished && !grant && !panelLeft && <section className="iv-lobby">
         <InterviewDevicePreflight key={privacyReady ? 'ready' : 'locked'} preferences={devices} onChange={setDevices} locked={!privacyReady} name={candidate ? label : 'You'} />
@@ -358,7 +405,8 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
           {!candidate && view.canResetSchedule && <button className="fm-action" onClick={() => setConfirmation('schedule')}>Use updated schedule</button>}
         </div>
       </section>}
-      <Modal rootClassName="iv-dialog" open={showTools && !inRoom && !finished} destroyOnClose title={<span className="iv-dialog-title"><WorkspaceIcon icon="jobBag"/>Interview tools</span>} width={820} footer={null} onCancel={() => setShowTools(false)} getContainer={() => container.current || document.body}>
+      <Modal rootClassName="iv-dialog" open={showTools && !inRoom && !finished} destroyOnClose title={<span className="iv-dialog-title"><WorkspaceIcon icon="jobBag"/>{setupMode === 'settings' ? 'Room settings' : setupMode === 'bank' ? 'Job question bank' : 'Interview tools'}</span>} width={820} footer={null} onCancel={() => { setShowTools(false); setSetupMode(null); setLink('') }} getContainer={() => container.current || document.body}>
+        {error && <div role="alert" className="ir-error">{error}</div>}
         {tools}
       </Modal>
       {host && leaving && <MeetingPrompt title="Leave this call?" close={() => setLeaving(false)}>

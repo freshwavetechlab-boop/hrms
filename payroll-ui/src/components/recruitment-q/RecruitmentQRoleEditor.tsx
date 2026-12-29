@@ -71,9 +71,11 @@ export default function RecruitmentQRoleEditor({ clientId, clientName, view, gui
   const [requestOptions, setRequestOptions] = useState<Array<{ value: number; label: string }>>([])
   const [departments, setDepartments] = useState<Drop[]>([])
   const [locations, setLocations] = useState<WorkLocation[]>([])
-  const [lookupsLoading, setLookupsLoading] = useState(true)
   const [lookupAttempt, setLookupAttempt] = useState(0)
-  const [lookupError, setLookupError] = useState('')
+  const [lookupResult, setLookupResult] = useState<{ key: string; error: string }>()
+  const lookupKey = `${clientId}:${userId}:${lookupAttempt}`
+  const lookupsLoading = lookupResult?.key !== lookupKey
+  const lookupError = !lookupsLoading && lookupResult?.error
   const [workOrders, setWorkOrders] = useState<RecruitmentWorkOrder[]>([])
   const [linkOrder, setLinkOrder] = useState(false)
   const [orderLoading, setOrderLoading] = useState(false)
@@ -121,8 +123,6 @@ export default function RecruitmentQRoleEditor({ clientId, clientName, view, gui
 
   useEffect(() => {
     const controller = new AbortController()
-    setLookupsLoading(true)
-    setLookupError('')
     void Promise.all([
       getRecruitmentRequesters(clientId, controller.signal),
       getJsonResult<Drop[]>(`/api/dropdowns?clientId=${clientId}`, [], { signal: controller.signal, toast: false, loader: false }),
@@ -138,11 +138,12 @@ export default function RecruitmentQRoleEditor({ clientId, clientName, view, gui
       if (defaultRequester) form.setFieldValue('requesterUserId', defaultRequester)
       const primaryLocation = activeLocations.length === 1 ? activeLocations[0] : activeLocations.find(row => row.isPrimary)
       if (primaryLocation && !form.getFieldValue('location')) form.setFieldValue('location', locationLabel(primaryLocation))
-      if (!requesters.ok) setLookupError(requesters.error || 'Could not load hiring managers.')
-      setLookupsLoading(false)
+      setLookupResult({ key: lookupKey, error: requesters.ok ? '' : requesters.error || 'Could not load hiring managers.' })
+    }).catch(() => {
+      if (!controller.signal.aborted) setLookupResult({ key: lookupKey, error: 'Could not load role details.' })
     })
     return () => controller.abort()
-  }, [clientId, form, lookupAttempt, userId])
+  }, [clientId, form, lookupKey, userId])
 
   async function openWorkOrder() {
     setLinkOrder(true)
@@ -188,6 +189,7 @@ export default function RecruitmentQRoleEditor({ clientId, clientName, view, gui
       certifications: readFromSource('certifications') ? draft.certifications : '',
     })
     const patch: Partial<RoleFields> = {}
+    if (readFromSource('qualification')) patch.qualification = draft.qualification
     if (detected.has('positionTitle') && draft.positionTitle) patch.title = draft.positionTitle
     if (detected.has('department') && draft.department) patch.department = upperText(draft.department)
     if (detected.has('jobLocation') && draft.jobLocation) patch.location = upperText(draft.jobLocation)
@@ -251,7 +253,7 @@ export default function RecruitmentQRoleEditor({ clientId, clientName, view, gui
             workOrderId: values.workOrderId, openings: values.openings, experienceMin: values.experienceMin, experienceMax: values.experienceMax,
             priority: values.priority, requesterUserId: values.requesterUserId, notes: values.notes?.trim(), description: values.description.trim(),
             passScore: thresholds[1], rejectScore: thresholds[0], skills: terms(guided ? values.skills : sourceDetails?.requiredSkills), preferredSkills: terms(sourceDetails?.preferredSkills),
-            qualification: sourceDetails?.qualification, certifications: sourceDetails?.certifications, employmentType: sourceDetails?.employmentType,
+            qualification: values.qualification?.trim(), certifications: sourceDetails?.certifications, employmentType: sourceDetails?.employmentType,
             sourceDocumentName: sourceFile?.name,
           }, plan)
         }
@@ -367,6 +369,12 @@ export default function RecruitmentQRoleEditor({ clientId, clientName, view, gui
         <Form.Item hidden={!all && step !== 'location'} name="location" label={<RecruitmentQFilterLabel kind="location">City</RecruitmentQFilterLabel>} rules={requiredText('the city')} getValueFromEvent={value => String(value || '').toUpperCase()}>
           <AutoComplete options={optionsFor(locations.flatMap(row => [row.name, row.city]))} filterOption={suggestMasterOption} maxLength={160} popupClassName="recruitment-q-role-options" />
         </Form.Item>
+        <Form.Item hidden={!all && step !== 'qualification'} name="qualification" label="Qualification required" className="recruitment-q-field-wide">
+          <AutoComplete allowClear options={optionsFor(['MBA', 'BBA', 'B.Com', 'B.Tech', 'MCA', 'B.Sc', ...seeds.map(s => s.qualification || '')])}
+            filterOption={suggestMasterOption} placeholder="Type a qualification or leave blank if none is required">
+            <Input maxLength={180} />
+          </AutoComplete>
+        </Form.Item>
         <Form.Item hidden={!all && step !== 'experience'} name="experienceMin" label="Least years of work" rules={[{ required: true, type: 'number', min: 0, message: 'Enter the minimum years.' }]}><RecruitmentExperienceInput unit="years" min={0} max={60} step={0.5} /></Form.Item>
         <Form.Item hidden={!all && step !== 'experience'} name="experienceMax" label="Most years of work" dependencies={['experienceMin']} rules={[{ required: true, type: 'number', min: 0, message: 'Enter the maximum years.' }, ({ getFieldValue }) => ({
           validator: (_rule, value) => value == null || value >= Number(getFieldValue('experienceMin') || 0) ? Promise.resolve() : Promise.reject(new Error('Use at least the minimum years.')),
@@ -462,6 +470,7 @@ export default function RecruitmentQRoleEditor({ clientId, clientName, view, gui
           <b>{values.title} · {values.openings} opening{values.openings === 1 ? '' : 's'}</b>
           <p>{description}</p>
           {values.skills && <p>Required skills · {values.skills}</p>}
+          {values.qualification && <p>Qualification · {values.qualification}</p>}
           {values.notes && <p>Notes · {values.notes}</p>}
           <RoleQuestions values={values} />
         </div>

@@ -5,6 +5,11 @@ import {
 } from '../src/components/recruitment-q/roleGuide.ts'
 
 const managers = [{ value: 12 }]
+test('a job qualification can come from a saved role or brief without replacing a manual choice', () => {
+  assert.equal(roleSeedValues({ title: 'Sales lead', qualification: 'MBA' }).qualification, 'MBA')
+  assert.equal(suggestedFields({ qualification: 'MBA' }, new Set()).qualification, 'MBA')
+  assert.ok(!('qualification' in suggestedFields({ qualification: 'MBA' }, new Set(['qualification']))))
+})
 const complete = {
   title: 'QA engineer', department: 'Engineering', experienceMin: 0, experienceMax: 2,
   location: 'NOIDA', openings: 2, priority: 'Normal', requesterUserId: 12,

@@ -10,6 +10,7 @@ export type RoleFields = {
   priority: string
   requesterUserId: number
   notes?: string
+  qualification?: string
   skills?: string
   description: string
 }
@@ -39,14 +40,14 @@ export function annualBudget(input: string) {
 
 
 export type RolePublication = { mode: 'draft' | 'now' | 'schedule'; from?: string; until?: string }
-export type RoleSeed = { title: string; department?: string; location?: string; description?: string; experience?: string; skills?: string }
+export type RoleSeed = { title: string; department?: string; location?: string; description?: string; experience?: string; skills?: string; qualification?: string }
 export type RoleSuggestion = Partial<Omit<RoleFields, 'skills' | 'requesterUserId' | 'workOrderId'>> & { skills?: string[] }
 
 export function roleSeedValues(seed: RoleSeed): Partial<RoleFields> {
   const [min, max = min] = experienceYears(seed.experience || '')
   return {
     title: seed.title, department: upperText(seed.department), location: upperText(seed.location),
-    description: seed.description?.trim().slice(0, 8000), skills: seed.skills,
+    description: seed.description?.trim().slice(0, 8000), skills: seed.skills, qualification: seed.qualification,
     ...(min != null && min <= max && max <= 60 ? { experienceMin: min, experienceMax: max } : {}),
   }
 }
@@ -77,7 +78,7 @@ export function replacementFields(patch: Partial<RoleFields>, previous: (keyof R
 export function suggestedFields(draft: RoleSuggestion, edited: Set<keyof RoleFields>) {
   const patch: Partial<RoleFields> = {
     title: draft.title, department: upperText(draft.department), location: upperText(draft.location),
-    description: draft.description, openings: draft.openings, skills: draft.skills?.join(', '),
+    description: draft.description, openings: draft.openings, skills: draft.skills?.join(', '), qualification: draft.qualification,
     experienceMin: draft.experienceMin, experienceMax: draft.experienceMax, priority: draft.priority,
     salaryBudget: draft.salaryBudget && annualBudget(draft.salaryBudget) ? draft.salaryBudget : undefined,
   }
@@ -97,6 +98,7 @@ export const guideSteps = {
   priority: ['Priority', 'How urgent is this hire?'],
   description: ['About the job', 'What will they do in this role?'],
   skills: ['Skills', 'Which skills are required?'],
+  qualification: ['Qualification', 'What qualification does this role require?'],
   notes: ['Notes', 'Any notes for the hiring team?'],
   ats: ['ATS thresholds', 'Which scores should trigger a suggestion?'],
   workOrderId: ['Work order', 'Which work order should we link?'],

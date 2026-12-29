@@ -5,7 +5,7 @@ import { WorkspaceIcon } from '../../theme/WorkspaceTheme'
 import { useWindowsMode } from '../../theme/workspaceMode'
 import type { InterviewQuestion } from '../../types/internalInterviews'
 import { getStudioBrief, getStudioPlan, saveStudioPlan, suggestStudioQuestion } from '../../services/internalInterviewService'
-import { issueAt, scenario, seedQuestions, usablePlan, type StudioBrief } from '../../services/interviewStudioDraft'
+import { interviewLevels, issueAt, scenario, seedQuestions, usablePlan, type StudioBrief } from '../../services/interviewStudioDraft'
 import RecruitmentQEditorDrawer from './RecruitmentQEditorDrawer'
 import './InterviewStudio.css'
 
@@ -221,7 +221,7 @@ export default function InterviewStudio({ jobs, clientId, initialPositionId, onC
           <label>Language<Select aria-label="Interview language" disabled={busy} value={settings.language} onChange={resetDraft}
             options={[{ value: 'en', label: 'English' }, { value: 'hi', label: 'Hindi' }]} /></label>
           <label>Difficulty<Select aria-label="Difficulty" disabled={busy} value={settings.difficulty} onChange={difficulty => changeSettings({ difficulty })}
-            options={['Beginner', 'Intermediate', 'Advanced'].map(value => ({ value }))} /></label>
+            options={interviewLevels.map(value => ({ value }))} /></label>
           <label>Seconds / answer<InputNumber disabled={busy} precision={0} min={15} max={900} value={settings.answerSeconds}
             onChange={n => changeSettings({ answerSeconds: n ?? 120 })} /></label>
           <label>Follow-ups<InputNumber disabled={busy} precision={0} min={0} max={3} value={settings.followUpLimit}

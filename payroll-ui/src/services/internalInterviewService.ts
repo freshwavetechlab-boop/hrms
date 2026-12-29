@@ -20,6 +20,7 @@ export const getInterviewQuestions = (positionId: number) => getJsonResult(`${in
 export const saveInterviewQuestion = (question: InterviewQuestion) => postJson(`${internalInterviewRoot}/questions`, question, null as InterviewQuestion | null, { loader: false })
 export const configureInternalInterview = (id: number, configuration: InternalInterviewConfiguration) => postJson(`${internalInterviewRoot}/${id}/configuration`, configuration, null as InternalInterviewView | null, { loader: false })
 export const issueInterviewLink = (id: number) => postJson(`${internalInterviewRoot}/${id}/link`, {}, null as { url: string; expiresAtUtc: string } | null, { loader: false })
+export const currentCandidateLink = (id: number) => postJson(`${internalInterviewRoot}/${id}/candidate-link`, {}, null as { url: string } | null, quiet)
 
 export class InterviewSessionError extends Error {
   readonly status: number

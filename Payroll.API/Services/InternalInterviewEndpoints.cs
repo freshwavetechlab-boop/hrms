@@ -119,6 +119,15 @@ public static class InternalInterviewEndpoints
             await repository.ResetUnstartedScheduleAsync(id, request.Revision, User(context));
             return Results.Ok(Describe(await repository.AccessAsync(id, User(context))));
         });
+        admin.MapPost("/{id:long}/candidate-link", async (long id, [Microsoft.AspNetCore.Mvc.FromServices] InternalInterviewInvitationService invitations, HttpContext context) =>
+        {
+            var user = User(context);
+            InternalInterviewPolicy.Require(InternalInterviewPolicy.CanManage(user), "Interview management access is required.", 403);
+            // Reuse the scoped mail invitation without rotating the room credential or resetting consent.
+            var invitation = await invitations.ResolveAsync(id, user, beforeStartOnly: true)
+                ?? throw new InternalInterviewException(409, "Set up a FrevMeet room before copying the candidate link.");
+            return Results.Ok(new { url = invitation.CandidateUrl });
+        });
         admin.MapPost("/{id:long}/link", async (long id, InternalInterviewRepository repository, InternalInterviewLinks links, HttpContext context) =>
         {
             // Every issuance explicitly invalidates the previous candidate credential.

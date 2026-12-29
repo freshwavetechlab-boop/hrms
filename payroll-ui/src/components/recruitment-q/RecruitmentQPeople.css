@@ -570,6 +570,10 @@
 .recruitment-q-interview-person span { color: var(--q-muted); }
 .recruitment-q-interview-status { display: flex; align-items: center; flex-wrap: wrap; gap: .25rem; min-width: 0; }
 .recruitment-q-interview-badge { white-space: nowrap; }
+.recruitment-q-people-actions .ant-btn svg.module-artwork { width: 24px; height: 22px; flex: none; }
+.recruitment-q-running { display: inline-flex; align-items: center; gap: 7px; padding: 5px 10px; border: 1px solid #80d5b8; border-radius: 20px; background: linear-gradient(#f5fffa, #cef4e4); color: #085c44; font-weight: 700; white-space: nowrap; }
+.recruitment-q-running::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: #009a6a; box-shadow: 0 0 0 3px #009a6a24; }
+.recruitment-q-running [role=timer] { font-variant-numeric: tabular-nums; border-left: 1px solid #83c9b1; padding-left: 7px; }
 .recruitment-q-interview-badge.is-scheduled { background: #dbeffb; color: #164e70; }
 .recruitment-q-interview-badge.is-waiting { background: #faebc9; color: #66410c; }
 .recruitment-q-interview-badge.is-complete { background: #d9f0e4; color: #1f523b; }
@@ -707,6 +711,11 @@
   .recruitment-q-interview-record > .recruitment-q-interview-facts,
   .recruitment-q-interview-record > .recruitment-q-interview-status,
   .recruitment-q-interview-waiting > .recruitment-q-interview-status { grid-column: 1 / -1; }
+}
+
+@container (max-width: 42rem) {
+  .recruitment-q-interview-row.recruitment-q-interview-record { grid-template-columns: minmax(0, 1fr); gap: .55rem; }
+  .recruitment-q-interview-record > .recruitment-q-interview-actions { grid-area: auto; justify-content: flex-start; }
 }
 
 @media (max-width: 700px) {

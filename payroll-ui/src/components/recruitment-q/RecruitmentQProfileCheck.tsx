@@ -1,7 +1,7 @@
 import { Alert, Button, Checkbox, Input, InputNumber, Progress, Spin, Tag, message } from 'antd'
 import { useEffect, useState } from 'react'
 import { getJsonResult, postJson } from '../../services/apiClient'
-import { profileDetails, profileDraft, profileSteps, reviewedProfile, type QuickProfile, type ProfileAnswers, type ProfileResumeDraft } from '../../services/quickProfile'
+import { profileDetails, profileDraft, profileFacts, profileSteps, qualificationSuggestion, reviewedProfile, type QuickProfile, type ProfileAnswers, type ProfileResumeDraft } from '../../services/quickProfile'
 import type { RecruitmentApplicationListRow } from '../../types/payroll'
 import RecruitmentQEditorDrawer from './RecruitmentQEditorDrawer'
 
@@ -18,6 +18,7 @@ export default function RecruitmentQProfileCheck({ row, onClose, onSaved, onPend
   const [job, setJob] = useState<QuickProfile>()
   const [draft, setDraft] = useState<ProfileAnswers>({})
   const [index, setIndex] = useState(0)
+  const [editAll, setEditAll] = useState(false)
   const [skipped, setSkipped] = useState(new Set<number>())
   const [dirty, setDirty] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -33,12 +34,15 @@ export default function RecruitmentQProfileCheck({ row, onClose, onSaved, onPend
     return () => controller.abort()
   }, [path])
   useEffect(() => { onPendingChange({ dirty, busy }) }, [dirty, busy, onPendingChange])
-  const steps = job ? profileSteps(job) : []
+  const steps = job ? profileSteps(job, editAll) : []
+  const facts = job && profileFacts(job)
+  const hasFacts = job && facts && profileSteps(job, true).some(item => item.fields.some(field =>
+    Array.isArray(facts[field]) ? facts[field].length > 0 : facts[field] != null))
   const hints = job && profileDetails(job)
   const step = steps[index]
   const city = step?.fields.includes('location') && !!hints?.suggestedLocation && draft.location === hints.suggestedLocation
   const notice = step?.fields.includes('noticeDays') && hints?.suggestedNotice != null && draft.noticeDays === hints.suggestedNotice
-  const last = index === steps.length - 1
+  const last = index >= steps.length - 1
   const set = (edits: ProfileAnswers) => { setDirty(true); setDraft(current => ({ ...current, ...edits })) }
   async function next(skip: boolean) {
     if (!job || busy) return
@@ -47,10 +51,11 @@ export default function RecruitmentQProfileCheck({ row, onClose, onSaved, onPend
     else omit.delete(index)
     setSkipped(omit); setError('')
     if (!last) { if (!skip) setDirty(true); setIndex(index + 1); return }
-    if (omit.size === steps.length) { onClose(); return }
+    const answers = reviewedProfile(job, draft, omit, editAll)
+    if (Object.keys(answers).length === 1) { onClose(); return }
     setBusy(true)
     try {
-      const result = await postJson(path, reviewedProfile(job, draft, omit), null as { draft: ProfileResumeDraft } | null, { loader: false, toast: false })
+      const result = await postJson(path, answers, null as { draft: ProfileResumeDraft } | null, { loader: false, toast: false })
       if (!result.ok) { setError(result.error || 'Could not save profile.'); return }
       if (!result.data?.draft) { setError('The profile was saved, but the server did not return a resume draft. Refresh the candidate.'); return }
       void message.success('Profile and resume draft saved.')
@@ -59,7 +64,7 @@ export default function RecruitmentQProfileCheck({ row, onClose, onSaved, onPend
     finally { setBusy(false) }
   }
   function checklist(options: string[], field: 'skills' | 'certifications', known: string[]) {
-    return <div className="q-check-list">{options.map(name => {
+    return <div className="q-check-list">{options.filter(name => editAll || !facts?.[field]?.includes(name)).map(name => {
       const rule = job?.requiredSkills.find(skill => skill.name === name)
       const confirmed = known.some(item => item.toLowerCase() === name.toLowerCase())
       return <Checkbox key={name} checked={draft[field]?.includes(name) ?? false} disabled={busy}
@@ -73,11 +78,18 @@ export default function RecruitmentQProfileCheck({ row, onClose, onSaved, onPend
     width="min(560px, 100vw)" closable={!busy} maskClosable={!dirty && !busy} keyboard={!busy} onClose={onClose}
     footer={<div className="recruitment-q-editor-footer">
       <Button onClick={index ? () => { setError(''); setIndex(index - 1) } : onClose} disabled={busy}>{index ? 'Back' : 'Cancel'}</Button>
-      {job && <><Button type="text" disabled={busy} onClick={() => void next(true)}>{last && dirty ? 'Skip & save' : 'Skip'}</Button>
-        <Button type="primary" loading={busy} onClick={() => void next(false)}>{last ? 'Confirm & save profile' : 'Confirm & continue'}</Button></>}
+      {job && <>{step && <Button type="text" disabled={busy} onClick={() => void next(true)}>{last && (dirty || hasFacts) ? 'Skip & save' : 'Skip'}</Button>}
+        <Button type="primary" loading={busy} onClick={() => void next(false)}>{!step ? 'Save profile & draft' : last ? 'Confirm & save profile' : 'Confirm & continue'}</Button></>}
     </div>}>
     {error && <Alert type="error" message={error} showIcon />}
     {!job && !error && <Spin aria-label="Loading job requirements" />}
+    {job && !editAll && hasFacts && <div className="q-profile-suggestion">
+      <strong>{step ? 'Saved details will be included' : 'All profile details are available'}</strong>
+      <p>{[facts?.experienceMonths != null && (facts.experienceMonths / 12).toLocaleString('en-IN', { maximumFractionDigits: 2 }) + ' years',
+        facts?.title, facts?.qualification, facts?.location, facts?.noticeDays != null && facts.noticeDays + ' days’ notice',
+        ...(facts?.skills ?? []), ...(facts?.certifications ?? [])].filter(Boolean).join(' · ')}</p>
+      <Button size="small" disabled={busy} onClick={() => { setEditAll(true); setIndex(0); setSkipped(new Set()); setError('') }}>Review all details</Button>
+    </div>}
     {job && step && <div className="recruitment-q-editor-stack q-profile-check">
       <div><strong>Question {index + 1} of {steps.length}</strong> · {job.profileName}
         <Progress percent={Math.round(100 * (index + 1) / steps.length)} showInfo={false} /></div>
@@ -94,16 +106,17 @@ export default function RecruitmentQProfileCheck({ row, onClose, onSaved, onPend
           {!job.draft && job.experienceMonths != null && <small>Prefilled from the candidate’s profile</small>}
         </>}
         {step.fields.includes('qualification') && <>
-          <label>Qualification<Input value={draft.qualification ?? ''} maxLength={250} onChange={e => set({ qualification: e.target.value })} /></label>
+          <label>Qualification<Input allowClear disabled={busy} value={draft.qualification ?? ''} maxLength={250} onChange={e => set({ qualification: e.target.value })} /></label>
+          {!facts?.qualification && qualificationSuggestion(job) && <small>Suggested from the job. Confirm only if verified.</small>}
           {job.qualification && <small>On profile · {job.qualification}</small>}
           <div className="q-check-options">{job.education.map(name => <Button key={name} size="small" onClick={() => set({ qualification: name })}>
             {name}{job.requiredEducation.includes(name) && ' · Required'}</Button>)}</div>
         </>}
         {step.fields.includes('skills') && <>
-          {job.requiredSkills.length > 0 && <><strong>Mandatory skills</strong>
+          {job.requiredSkills.some(s => editAll || !facts?.skills?.includes(s.name)) && <><strong>Mandatory skills</strong>
             {checklist(job.requiredSkills.map(s => s.name), 'skills', job.knownSkills)}
-            <Button size="small" onClick={() => set({ skills: draft.skills?.filter(name => job.knownSkills.some(skill => skill.toLowerCase() === name.toLowerCase())) })}>Clear suggestions</Button></>}
-          {job.criteria.includes('preferredSkills') && job.preferredSkills.length > 0 && <><strong>Preferred skills</strong>
+            <Button size="small" onClick={() => set({ skills: facts?.skills })}>Clear suggestions</Button></>}
+          {job.criteria.includes('preferredSkills') && job.preferredSkills.some(name => editAll || !facts?.skills?.includes(name)) && <><strong>Preferred skills</strong>
             {checklist(job.preferredSkills, 'skills', job.knownSkills)}</>}
           <small>Unchecked skills stay unconfirmed. Check a skill only when the candidate meets the stated requirement.</small>
         </>}
@@ -120,7 +133,7 @@ export default function RecruitmentQProfileCheck({ row, onClose, onSaved, onPend
             description="Confirm only if these are true for the candidate. Clear anything unknown before saving."
             action={<Button size="small" disabled={busy} onClick={() => set({ ...(city && { location: '' }), ...(notice && { noticeDays: undefined }) })}>Clear suggestions</Button>} />}
       </section>
-      <div className="q-profile-hint">Confirmed details update the candidate profile. This job’s draft uses only the answers you confirm here.
+      <div className="q-profile-hint">This job’s draft includes saved details and any new answers you confirm.
         {job.scoringEnabled === false ? ' ATS scoring is disabled for this client.' : ' Skipped requirements earn no points. Uploading a resume is optional and earns no extra points.'}
         {onUpload && <Button type="link" disabled={busy || dirty} onClick={onUpload}>Upload resume instead</Button>}</div>
     </div>}

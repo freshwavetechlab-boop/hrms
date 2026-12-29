@@ -118,7 +118,7 @@ export type RecruitmentResumeSection = { id: number; resumeId: number; sectionCo
 export type RecruitmentResumeParsedSkill = { id: number; resumeId: number; skillId?: number | null; skillName: string; matchedTerm: string; evidenceExcerpt: string; confidence: number }
 export type RecruitmentCandidateResume = { id: number; candidateId: number; attachmentPublicId: string; attachmentAvailable: boolean; originalFileName: string; versionNumber: number; isPrimary: boolean; parsingStatus: string; parsedText: string; parsedJson: string; parserName: string; parserVersion: string; parsedAt?: string | null; parsingError: string; createdAt: string; parseFacts?: RecruitmentResumeParseFacts | null; parserRuns: RecruitmentResumeParserRun[]; sections: RecruitmentResumeSection[]; parsedSkills: RecruitmentResumeParsedSkill[] }
 export type RecruitmentCandidateApplication = { pipelineInstanceId?: number | null; eligibilityStatus?: string; eligibilityReasons?: string[]; candidateExperienceMonths?: number | null; requiredExperienceRange?: string; interviewSettingsMissing?: boolean; isInterviewReady?: boolean; canMoveToGlobalTalentPool?: boolean; atsJobStatus?: string | null; atsJobError?: string | null; id: number; applicationCode: string; candidateId: number; candidateCode: string; candidateName: string; candidateEmail: string; candidatePhone: string; positionId: number; jobPostingId?: number | null; positionCode: string; positionTitle: string; clientId: number; clientName: string; applicationType: 'Application' | 'TalentPoolMatch'; sourceType: string; sourceReferenceId?: number | null; resumeId?: number | null; resumeAvailable: boolean; currentStatus: string; currentStage: string; recruiterUserId?: number | null; recruiterName: string; appliedAt: string; lastStageChangedAt: string; dispositionReason: string; joinedEmployeeId?: number | null; atsScore?: number | null; atsShortlistThreshold: number; scoreStatus: string; atsOverridden: boolean; autoRunAts: boolean; isInGlobalTalentPool: boolean; pipelineWarning?: string }
-export type RecruitmentApplicationStageMove = { id: number; stageName: string; actionLabel: string; requiresReason: boolean; pendingApproval: boolean }
+export type RecruitmentApplicationStageMove = { id: number; stageName: string; actionLabel: string; requiresReason: boolean; pendingApproval: boolean; isNextStep?: boolean }
 export type RecruitmentApplicationListRow = RecruitmentCandidateApplication & {
   activeInterviewId?: number | null
   activeInternalRoom?: boolean
@@ -147,6 +147,8 @@ export type RecruitmentApplicationScore = { eligibilityStatus?: string; eligibil
 export type RecruitmentInterviewStageCompetency = { id: number; interviewStageConfigurationId: number; competencyId: number; competencyName: string; weightPercent: number; minimumScore: number; displayOrder: number }
 export type RecruitmentInterview = {
   roomClosed?: boolean
+  roomEndsAtUtc?: string | null
+  roomStatus?: string | null
   candidateId?: number
   candidateEmail?: string
   directEmail?: string

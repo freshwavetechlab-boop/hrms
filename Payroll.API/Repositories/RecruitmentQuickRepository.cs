@@ -259,7 +259,7 @@ WHERE ClientId=@ClientId AND ((@WorkOrderId IS NULL AND WorkOrderNumber=@Number)
             Responsibilities = [new() { ResponsibilityText = description, DisplayOrder = 1 }],
             Skills = allSkills.DistinctBy(row => row.name, StringComparer.OrdinalIgnoreCase).Select((row, i) => new RecruitmentJdSkillRequirement
             { SkillName = row.name, IsRequired = row.required, DisplayOrder = i + 1 }).ToList(),
-            Qualifications = CleanList(request.Qualification.Split('\n')).Select(name => new RecruitmentJdQualificationRequirement { QualificationName = name, IsMandatory = false }).ToList(),
+            Qualifications = CleanList(request.Qualification.Split('\n')).Select(name => new RecruitmentJdQualificationRequirement { QualificationName = name, IsMandatory = true }).ToList(),
             Certifications = CleanList(request.Certifications.Split('\n', ',', ';')).Select(name => new RecruitmentJdCertificationRequirement { CertificationName = name, IsMandatory = false }).ToList()
         };
         var (saved, error) = await pipelines.SaveJobDescriptionVersionAsync(jd, user);

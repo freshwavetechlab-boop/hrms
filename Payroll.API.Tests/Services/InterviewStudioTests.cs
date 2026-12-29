@@ -15,6 +15,16 @@ public sealed class InterviewStudioTests
         InternalInterviewRepository.ValidatePlan(draft, new(null, [], "new"), 2, 1);
 
     [Fact]
+    public void Expert_questions_can_be_saved_and_unknown_levels_are_rejected()
+    {
+        var question = Question();
+        question.Difficulty = "Expert";
+        Assert.Equal("Expert", Validate(Save(question)).Difficulty);
+        question.Difficulty = "Unsupported";
+        Assert.Throws<InternalInterviewException>(() => Validate(Save(question)));
+    }
+
+    [Fact]
     public void Defaults_use_consent_without_recording_and_count_main_questions()
     {
         var config = Validate(Save(Question(), Question("How did you verify the result?")));

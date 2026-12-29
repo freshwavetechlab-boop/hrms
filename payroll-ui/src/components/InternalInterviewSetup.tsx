@@ -1,86 +1,137 @@
 import { useEffect, useState } from 'react'
-import { Alert, Button, Card, Checkbox, Form, Input, InputNumber, Select, Space, Tag } from 'antd'
 import type { InternalInterviewConfiguration, InternalInterviewContext, InterviewQuestion } from '../types/internalInterviews'
-import { configureInternalInterview, getInternalInterviewCapabilities, getInterviewQuestions, getStudioPlan, saveInterviewQuestion } from '../services/internalInterviewService'
-import { usablePlan } from '../services/interviewStudioDraft'
+import { configureInternalInterview, getInternalInterviewCapabilities, getInterviewQuestions, getStudioPlan } from '../services/internalInterviewService'
+import { interviewLevels, roomConfiguration, usablePlan } from '../services/interviewStudioDraft'
+import { WorkspaceIcon } from '../theme/WorkspaceTheme'
+import InterviewRoomBank from './InterviewRoomBank'
+import './InterviewRoomSetup.css'
 
-export default function InternalInterviewSetup({ context, onSaved, initial, bankOnly = false }: { context: InternalInterviewContext; onSaved: () => void; initial?: Partial<InternalInterviewConfiguration>; bankOnly?: boolean }) {
+type Props = {
+  context: InternalInterviewContext
+  initial?: Partial<InternalInterviewConfiguration>
+  bankOnly?: boolean
+  onSaved: () => void
+}
+
+export default function InternalInterviewSetup({ context, onSaved, initial, bankOnly = false }: Props) {
   const [config, setConfig] = useState<InternalInterviewConfiguration>(() => ({ mode: 'Human', language: 'en', difficulty: 'Intermediate', maxQuestions: 8, answerSeconds: 120, followUpLimit: 1, recordingEnabled: false, transcriptionEnabled: false, questionIds: [], ...initial }))
   const [questions, setQuestions] = useState<InterviewQuestion[]>([])
-  const [draft, setDraft] = useState<InterviewQuestion>({ id: 0, clientId: context.clientId, positionId: context.positionId, skill: '', difficulty: 'Intermediate', language: 'en', question: '', evaluationCriteria: '', followUpInstructions: '', isActive: true })
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
-  const [checking, setChecking] = useState(!bankOnly)
+  const [checking, setChecking] = useState(true)
   const [jobDefault, setJobDefault] = useState<InternalInterviewConfiguration>()
   const [notice, setNotice] = useState('')
   const [speech, setSpeech] = useState<boolean>()
-  const load = async () => { const result = await getInterviewQuestions(context.positionId); if (result.ok) setQuestions(result.data); else setError(result.error) }
+  const [bankOpen, setBankOpen] = useState(false)
+  const [declined, setDeclined] = useState(false)
+  const editing = !!initial
+  const assisted = config.mode !== 'Human'
   useEffect(() => {
     const request = new AbortController()
+    const { signal } = request
     if (!bankOnly) void getInternalInterviewCapabilities().then(result => {
-      if (!request.signal.aborted) setSpeech(result.speechEnabled === true)
-    })
-    void Promise.all([getInterviewQuestions(context.positionId), bankOnly ? null : getStudioPlan(context.positionId, request.signal)])
+      if (!signal.aborted) setSpeech(result.speechEnabled === true)
+    }).catch(() => { if (!signal.aborted) setSpeech(false) })
+    void Promise.all([getInterviewQuestions(context.positionId), bankOnly ? null : getStudioPlan(context.positionId, signal)])
       .then(([bank, result]) => {
-        if (request.signal.aborted) return
-        setChecking(false)
-        if (!bank.ok) setError(bank.error)
+        if (signal.aborted) return
+        if (!bank.ok) setNotice(bank.error || 'Could not load the question bank.')
         const plan = result?.data
-        if (result && !result.ok) setNotice('Could not load the job default. You can configure this room manually.')
+        setQuestions(bank.data)
+        if (result && !result.ok) setNotice('The job default is unavailable. You can still set up this room.')
         if (!plan?.configuration || !usablePlan(plan)) {
-          setQuestions(bank.data)
-          if (plan?.configuration) setNotice('The question bank has changed. Review the default in FrevoPilot Interview Studio before using it.')
+          if (plan?.configuration) setNotice('The question bank changed. Review the default in FrevoPilot Interview Studio.')
           return
         }
         setQuestions([...plan.questions, ...bank.data.filter(q => !plan.configuration!.questionIds.includes(q.id))])
         setJobDefault(plan.configuration)
-        if (!initial) setConfig(plan.configuration)
-      })
+        if (!editing) setConfig(plan.configuration)
+      }).catch(() => { if (!signal.aborted) setNotice('Could not load the job default. Choose the settings for this room.') })
+      .finally(() => { if (!signal.aborted) setChecking(false) })
     return () => request.abort()
-  }, [context.positionId, bankOnly])
-  return <div className="internal-interview-setup">
-    {error && <Alert showIcon type="error" message={error} />}
-    {!bankOnly && <Card title="Configure internal interview" loading={checking}>
-      {notice && <Alert type="warning" showIcon message={notice} />}
-      {config.mode !== 'Human' && <Alert type={speech === false || config.recordingEnabled ? 'warning' : 'info'} showIcon
-        message={config.mode === 'AI' ? 'FrevoPilot starts when the panel admits the candidate and they connect.' : 'Hybrid starts with the panel. Choose Hand control to FrevoPilot during the interview.'}
-        description={config.recordingEnabled ? 'Turn recording off to use the FrevMeet relay.' : speech === false
-          ? 'Voice is off or incomplete. Check SpeechEnabled, SpeechBaseUrl and SpeechApiKey on the API before inviting for voice. Typed answers are available.'
-          : 'Select interviews in the FrevMeet relay settings. FrevoPilot asks approved questions and can choose a follow-up after each submitted answer.'} />}
-      {jobDefault && <Alert type="info" showIcon message={`FrevoPilot Interview Studio · ${jobDefault.mode} · ${jobDefault.questionIds.length} questions`}
-        description="Review the job default before saving. Edits here apply only to this room."
-        action={<Button size="small" onClick={() => setConfig(jobDefault)}>Use job default</Button>} />}
-      <Alert type="info" showIcon message="Uses the existing interview schedule and panel. Completing this session will not make a hiring decision." />
-      <Form layout="vertical" className="internal-interview-form">
-        <Form.Item label="Interview mode"><Select value={config.mode} onChange={mode => {
-          if (mode === 'Human' && jobDefault && !initial) {
-            setConfig({ ...config, mode, transcriptionEnabled: false, questionIds: [] })
-          } else if (config.mode === 'Human' && jobDefault && !config.questionIds.length && !initial) {
-            setConfig({ ...jobDefault, mode, recordingEnabled: config.recordingEnabled })
-          } else setConfig({ ...config, mode, transcriptionEnabled: mode === 'Human' ? config.transcriptionEnabled : true })
-        }} options={[{ value: 'Human', label: 'Human Interview' }, { value: 'AI', label: 'FrevoPilot (AI interview)' }, { value: 'Hybrid', label: 'Human + FrevoPilot (Hybrid)' }]} /></Form.Item>
-        <Form.Item label="Language"><Select value={config.language} onChange={language => setConfig({ ...config, language })} options={[{ value: 'en', label: 'English' }, { value: 'hi', label: 'Hindi' }]} /></Form.Item>
-        <Form.Item label="Difficulty"><Select value={config.difficulty} onChange={difficulty => setConfig({ ...config, difficulty })} options={['Beginner', 'Intermediate', 'Advanced'].map(value => ({ value, label: value }))} /></Form.Item>
-        <Form.Item label="Maximum questions"><InputNumber min={1} max={40} value={config.maxQuestions} onChange={value => setConfig({ ...config, maxQuestions: value ?? 8 })} /></Form.Item>
-        <Form.Item label="Answer duration (seconds)"><InputNumber min={15} max={900} value={config.answerSeconds} onChange={value => setConfig({ ...config, answerSeconds: value ?? 120 })} /></Form.Item>
-        <Form.Item label="Follow-up limit"><InputNumber min={0} max={3} value={config.followUpLimit} onChange={value => setConfig({ ...config, followUpLimit: value ?? 0 })} /></Form.Item>
-        <Form.Item label="Question set" className="interview-wide"><Select mode="multiple" value={config.questionIds} onChange={questionIds => setConfig({ ...config, questionIds })} options={questions.filter(q => q.isActive).map(q => ({ value: q.id, label: `${q.skill} · ${q.difficulty} · ${q.question}` }))} optionLabelProp="label" showSearch optionFilterProp="label" /></Form.Item>
-        <Form.Item className="interview-wide"><Space wrap><Checkbox checked={config.recordingEnabled} onChange={e => setConfig({ ...config, recordingEnabled: e.target.checked })}>Request recording consent</Checkbox><Checkbox checked={config.transcriptionEnabled} onChange={e => setConfig({ ...config, transcriptionEnabled: e.target.checked })}>Save written answers / AI review (with consent)</Checkbox></Space></Form.Item>
-      </Form>
-      <Button type="primary" loading={saving} onClick={async () => { setSaving(true); try { const result = await configureInternalInterview(context.interviewId, config); if (result.ok) onSaved(); else setError(result.error) } finally { setSaving(false) } }}>Save internal interview</Button>
-    </Card>}
-    <Card title="Job question bank" extra={<Tag>{context.positionTitle}</Tag>}>
-      <Form layout="vertical" className="internal-interview-form">
-        <Form.Item label="Skill"><Input maxLength={120} value={draft.skill} onChange={e => setDraft({ ...draft, skill: e.target.value })} /></Form.Item>
-        <Form.Item label="Question difficulty"><Select value={draft.difficulty} onChange={difficulty => setDraft({ ...draft, difficulty })} options={['Beginner', 'Intermediate', 'Advanced'].map(value => ({ value, label: value }))} /></Form.Item>
-        <Form.Item className="interview-wide" label="Question"><Input.TextArea maxLength={2000} value={draft.question} onChange={e => setDraft({ ...draft, question: e.target.value })} /></Form.Item>
-        <Form.Item className="interview-wide" label="Expected evaluation criteria"><Input.TextArea maxLength={3000} value={draft.evaluationCriteria} onChange={e => setDraft({ ...draft, evaluationCriteria: e.target.value })} /></Form.Item>
-        <Form.Item label="Question language"><Select value={draft.language} onChange={language => setDraft({ ...draft, language })} options={[{ value: 'en', label: 'English' }, { value: 'hi', label: 'Hindi' }]} /></Form.Item>
-        <Form.Item className="interview-wide" label="Approved follow-up questions" extra="One complete question per line, maximum three. FrevoPilot may choose these exact questions; it cannot invent unrelated topics."><Input.TextArea maxLength={1500} value={draft.followUpInstructions} onChange={e => setDraft({ ...draft, followUpInstructions: e.target.value })} /></Form.Item>
-      </Form>
-      <Button onClick={async () => { const result = await saveInterviewQuestion(draft); if (result.ok) { setDraft({ ...draft, id: 0, question: '', evaluationCriteria: '', followUpInstructions: '' }); await load() } else setError(result.error) }}>{draft.id ? 'Update question' : 'Add question'}</Button>
-      <div className="internal-question-list">{questions.map(q => <section key={q.id}><p><b>{q.skill}</b> · {q.question} {!q.isActive && <Tag>Archived</Tag>}</p><Space wrap><Button size="small" onClick={() => setDraft(q)}>Edit</Button><Button size="small" onClick={async () => { const result = await saveInterviewQuestion({ ...q, isActive: !q.isActive }); if (result.ok) await load(); else setError(result.error) }}>{q.isActive ? 'Archive' : 'Restore'}</Button></Space></section>)}</div>
-      <small>Existing sessions retain their original question/rubric snapshot when bank questions are edited or archived.</small>
-    </Card>
+  }, [context.positionId, bankOnly, editing])
+
+  const matches = questions.filter(q => q.isActive && q.language === config.language && q.difficulty === config.difficulty)
+  const selected = config.questionIds.filter(id => matches.some(q => q.id === id))
+  const change = (values: Partial<InternalInterviewConfiguration>) => setConfig(old => ({ ...old, ...values }))
+  const mergeQuestions = (rows: InterviewQuestion[]) => {
+    setQuestions(old => [...rows, ...old.filter(q => !rows.some(row => row.id === q.id))])
+  }
+  async function save() {
+    setSaving(true)
+    setError('')
+    try {
+      const result = await configureInternalInterview(context.interviewId, roomConfiguration({ ...config, questionIds: selected }))
+      if (result.ok) onSaved()
+      else setError(result.error)
+    } catch { setError('Could not save this room. Try again.') }
+    finally { setSaving(false) }
+  }
+  if (checking) return <div className="ir-heading" role="status"><WorkspaceIcon icon="calendarCheck" />Loading room settings…</div>
+
+  return <div className="ir-setup">
+    {!bankOnly && !bankOpen && <form id="ir-settings" onSubmit={e => { e.preventDefault(); if (!saving && (!assisted || selected.length)) void save() }}>
+      <fieldset disabled={saving} className="ir-grid">
+        <label><span><WorkspaceIcon icon={assisted ? 'pilot' : 'employees'} />Interview mode</span>
+          <select value={config.mode} onChange={e => {
+            const mode = e.target.value as InternalInterviewConfiguration['mode']
+            setError('')
+            setDeclined(false)
+            change({ mode, transcriptionEnabled: mode !== 'Human' })
+          }}>
+            <option value="Human">Human interview</option><option value="AI">FrevoPilot · AI interview</option><option value="Hybrid">Panel + FrevoPilot · Hybrid</option>
+          </select>
+        </label>
+        <label><span><WorkspaceIcon icon="contactMessage" />Language</span>
+          <select value={config.language} onChange={e => change({ language: e.target.value })}><option value="en">English</option><option value="hi">Hindi</option></select>
+        </label>
+        {assisted && <>
+          <div className="ir-wide ir-note">
+            {config.mode === 'AI' ? 'FrevoPilot starts when the panel admits the candidate and they connect.' : 'The panel starts the interview and can hand control to FrevoPilot.'}
+            {speech === false && <strong> Voice is unavailable. Candidates can type their answers.</strong>}
+            {jobDefault && <button type="button" className="ir-button" onClick={() => setConfig(jobDefault)}>Use job default · {jobDefault.questionIds.length} questions</button>}
+          </div>
+          <label>Difficulty<select value={config.difficulty} onChange={e => change({ difficulty: e.target.value })}>{interviewLevels.map(level => <option key={level}>{level}</option>)}</select></label>
+          <label>Maximum questions<input type="number" required min="1" max="40" value={config.maxQuestions || ''} onChange={e => change({ maxQuestions: Number(e.target.value) })} /></label>
+          <label>Seconds per answer<input type="number" required min="15" max="900" value={config.answerSeconds || ''} onChange={e => change({ answerSeconds: Number(e.target.value) })} /></label>
+          <label>Follow-ups per answer<select value={config.followUpLimit} onChange={e => change({ followUpLimit: Number(e.target.value) })}>{[0, 1, 2, 3].map(n => <option key={n}>{n}</option>)}</select></label>
+          <div className="ir-wide ir-consent">
+            <label><input type="checkbox" checked={config.recordingEnabled} onChange={e => change({ recordingEnabled: e.target.checked })} />Request recording consent</label>
+            <small>Saving answers for AI review requires candidate consent.{config.recordingEnabled && ' Turn recording off to use the FrevMeet relay.'}</small>
+          </div>
+          {matches.length > 0 && <details className="ir-wide ir-list" open={!selected.length}>
+            <summary>Choose saved questions · {selected.length} of {matches.length} selected</summary>
+            {matches.map(q => <label key={q.id}><input type="checkbox" checked={selected.includes(q.id)} disabled={selected.length >= 40 && !selected.includes(q.id)}
+              onChange={e => change({ questionIds: e.target.checked ? [...selected, q.id] : selected.filter(id => id !== q.id) })} /><span>{q.skill} · {q.question}</span></label>)}
+          </details>}
+        </>}
+      </fieldset>
+    </form>}
+    {(assisted || bankOnly) && <>
+      {notice && <div className="ir-note" role="status">{notice}</div>}
+      {!bankOpen ? <div className="ir-choice">
+        <div className="ir-heading"><WorkspaceIcon icon="tasks" /><div><strong>Prepare the job question bank?</strong>
+          <small>{!bankOnly && !selected.length ? 'Choose saved questions or prepare at least one for this mode.' : context.positionTitle}</small></div></div>
+        <div className="ir-buttons">
+          {!declined && <button className="ir-button" disabled={saving} onClick={() => bankOnly ? onSaved() : setDeclined(true)}>Not now</button>}
+          <button className="ir-button ir-accent" disabled={saving} onClick={() => setBankOpen(true)}>{declined ? 'Prepare questions' : 'Yes, prepare questions'}</button>
+        </div>
+      </div> : <InterviewRoomBank context={context} config={config} questions={questions} onChange={mergeQuestions}
+        onClose={() => bankOnly ? onSaved() : setBankOpen(false)}
+        onUse={(rows, replace) => {
+          if (bankOnly) { onSaved(); return }
+          const { language, difficulty } = rows[0]
+          const keep = !replace && config.language === language && config.difficulty === difficulty ? selected : []
+          const questionIds = [...new Set([...rows.map(row => row.id), ...keep])].slice(0, 40)
+          change({ language, difficulty, questionIds, maxQuestions: questionIds.length })
+          setBankOpen(false)
+          setError('')
+        }} />}
+    </>}
+    {error && <div className="ir-error" role="alert">{error}</div>}
+    {!bankOnly && !bankOpen && <footer className="ir-footer">
+      <small>{assisted ? selected.length + ' questions selected · This room only' : 'Your panel and schedule stay the same.'}</small>
+      <button form="ir-settings" className="ir-button ir-accent" type="submit" disabled={saving || (assisted && !selected.length)}><WorkspaceIcon icon="calendarCheck" />{saving ? 'Saving…' : 'Save interview'}</button>
+    </footer>}
   </div>
 }

@@ -55,8 +55,22 @@ test('job requirements seed editable drafts, preserving existing candidate facts
 test('mandatory education and skills still appear when not weighted, and optional fields follow the ATS profile', () => {
   const other = { ...job, criteria: ['location', 'noticePeriod'], minimumMonths: null, certifications: ['PMP'] }
   assert.equal(profileSteps(other).map(s => s.fields.join(',')).join('/'), 'qualification/skills/certifications/location,noticeDays')
-  assert.equal(profileSteps({ ...other, requiredSkills: [], requiredEducation: [], certifications: [] }).length, 1)
-  assert.equal(profileSteps({ ...job, certifications: ['PMP'] }).length, 5)
+  assert.equal(profileSteps({ ...other, requiredSkills: [], education: [], requiredEducation: [], certifications: [] }).length, 1)
+  assert.equal(profileSteps({ ...job, certifications: ['PMP'] }).length, 4)
+})
+
+test('already entered years and title count without prompting, MBA is only a suggestion', () => {
+  const role = { ...job, jobTitle: 'MBA Sales Executive', experienceMonths: 36, requiredEducation: [], education: [], requiredSkills: [], preferredSkills: [] }
+  assert.equal(profileSteps(role).map(s => s.fields.join()).join(), 'qualification')
+  assert.equal(profileDraft(role).qualification, 'MBA')
+  const saved = reviewedProfile(role, profileDraft(role), new Set([0]))
+  assert.equal(saved.experienceMonths, 36)
+  assert.equal(saved.title, 'Developer')
+  assert.equal(saved.qualification, undefined)
+  const complete = { ...role, qualification: 'BTech', experienceMonths: 0 }
+  assert.equal(profileSteps(complete).length, 0)
+  assert.equal(profileSteps(complete, true).length, 3)
+  assert.equal(reviewedProfile(complete, profileDraft(complete), new Set()).experienceMonths, 0)
 })
 
 test('only reviewed fields reach the save request, including edited skills and no fabricated score', () => {
@@ -70,8 +84,8 @@ test('review restores only this application’s answers and drops retired job ch
     draft: { answers: { experienceMonths: 0, skills: ['sql', 'Old requirement'], certifications: null, noticeDays: 0 } } })
   assert.equal(reviewed.experienceMonths, 0)
   assert.equal(reviewed.noticeDays, 0)
-  assert.equal(reviewed.qualification, undefined)
-  assert.equal(reviewed.title, undefined)
+  assert.equal(reviewed.qualification, 'BTech')
+  assert.equal(reviewed.title, 'Developer')
   assert.deepEqual([...reviewed.skills], ['SQL'])
   assert.deepEqual([...reviewed.certifications], [])
 })

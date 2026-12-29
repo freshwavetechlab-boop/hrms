@@ -76,6 +76,7 @@ export default function RoleGuideCard({ client, job, values, missing, requester,
     <div className="role-extras">
       <Button size="small" disabled={disabled} onClick={() => choose('ats')}>ATS {thresholds[0]} / {thresholds[1]}%</Button>
       <Button size="small" disabled={disabled} onClick={() => choose('skills')}>{values.skills ? 'Edit skills' : '+ Skills'}</Button>
+      <Button size="small" disabled={disabled} onClick={() => choose('qualification')}>{values.qualification || '+ Qualification'}</Button>
       <Button size="small" disabled={disabled} onClick={() => choose('notes')}>{values.notes ? 'Edit notes' : '+ Notes'}</Button>
       <Button size="small" disabled={disabled} onClick={() => choose('all')}>All fields</Button>
     </div>
@@ -89,7 +90,7 @@ export function RoleQuestions({ values }: { values: Partial<RoleFields> }) {
     title: values.title, profile: values.title, description: values.description || '',
     experience: values.experienceMax != null ? `${values.experienceMin ?? 0}–${values.experienceMax} years` : '',
     skills: skills.map(name => ({ name, required: true, years: 0, proficiency: '', weight: 0 })),
-    responsibilities: [], certifications: [], education: [], criteria: [],
+    responsibilities: [], certifications: [], education: values.qualification ? [values.qualification] : [], criteria: [],
   }, 0, 0, 'en', 'Intermediate')
   return <details className="role-questions">
     <summary>Suggested interview questions · {questions.length}</summary>

@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { issueAt, scenario, seedQuestions, usablePlan } from '../src/services/interviewStudioDraft.ts'
+import { interviewLevels, issueAt, roomConfiguration, roomQuestionSeeds, scenario, seedQuestions, usablePlan } from '../src/services/interviewStudioDraft.ts'
 
 const job = {
   title: 'QA Engineer', experience: '3 years', profile: 'QA', description: 'Verify invoice reconciliation',
@@ -9,6 +9,28 @@ const job = {
   criteria: [{ code: 'requiredSkills', weight: 55 }, { code: 'certifications', weight: 15 }],
 }
 const seed = (data = job, language = 'en') => seedQuestions(data, 10, 50, language, 'Intermediate')
+test('human mode saves only the language and safe defaults even after editing AI options', () => {
+  const fields = { mode: 'Human', language: 'hi', difficulty: 'Expert', maxQuestions: 25, followUpLimit: 3, answerSeconds: 30,
+    questionIds: [11], recordingEnabled: true, transcriptionEnabled: true }
+  const human = roomConfiguration(fields)
+  assert.equal(human.language, 'hi')
+  assert.deepEqual(human.questionIds, [])
+  assert.equal(human.recordingEnabled, false)
+  assert.equal(human.transcriptionEnabled, false)
+  for (const mode of ['Hybrid', 'AI']) {
+    const assisted = roomConfiguration({ ...fields, mode, transcriptionEnabled: false })
+    assert.equal(assisted.transcriptionEnabled, true)
+    assert.deepEqual(assisted.questionIds, [11])
+  }
+})
+
+test('the room bank matches the selected count and level with usable editable fallbacks', () => {
+  for (const language of ['en','hi']) for (const level of interviewLevels) for (const size of [1, 5, 40]) {
+    const rows = roomQuestionSeeds({ ...job, skills: [] }, 10, 50, language, level, size)
+    assert.equal(rows.length, size)
+    assert.ok(rows.every((row, i) => !issueAt(rows, i) && row.difficulty === level && row.language === language))
+  }
+})
 test('draft reflects JD, ATS, experience and interviewer-only expectations', () => {
   const questions = seed()
   assert.match(questions[0].question, /3 years/)

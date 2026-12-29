@@ -63,8 +63,10 @@ public sealed partial class RecruitmentTalentRepository
                     WHERE JobDescriptionVersionId=@id AND IsMandatory=TRUE ORDER BY DisplayOrder,Id;
                 """, new { id });
             responsibilities = (await parts.ReadAsync<string>()).ToArray();
-            education = (await parts.ReadAsync<string>()).ToArray();
-            certifications = (await parts.ReadAsync<string>()).ToArray();
+            var requiredEducation = (await parts.ReadAsync<string>()).ToArray();
+            var requiredCertificates = (await parts.ReadAsync<string>()).ToArray();
+            if (requiredEducation.Length > 0) education = requiredEducation;
+            if (requiredCertificates.Length > 0) certifications = requiredCertificates;
         }
         return new(job.ScoringPositionTitle, job.ExperienceRange, job.Description, responsibilities,
             skills.OrderByDescending(s => s.Required).ThenByDescending(s => s.Weight)

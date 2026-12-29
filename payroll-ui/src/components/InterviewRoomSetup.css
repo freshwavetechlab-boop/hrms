@@ -1,0 +1,89 @@
+.ir-room, .ir-setup, .ir-tools {
+  color: #153654; font: 14px/1.45 "Segoe UI Variable", "Segoe UI", sans-serif;
+  overflow-wrap: anywhere; box-sizing: border-box; min-width: 0;
+}
+.ir-room {
+  width: min(790px, calc(100% - 32px)); margin: clamp(14px, 6vh, 68px) auto 36px; padding: clamp(18px, 3vw, 32px);
+  border-radius: 26px; border: 1px solid white; background: linear-gradient(125deg,#fff,#f7fbffeb);
+  box-shadow: 0 24px 66px #2251881c, 0 3px 9px #3158790e; backdrop-filter: blur(16px);
+}
+.ir-hero, .ir-time, .ir-heading, .ir-grid label>span, .ir-buttons, .ir-between, .ir-choice, .ir-footer {
+  display: flex; align-items: center; gap: 10px; min-width: 0;
+}
+.ir-room .ir-hero { gap: 18px; }
+.ir-room .ir-hero h1 { font-size: clamp(22px, 3vw, 29px); color: #102d4f; font-weight: 680; line-height: 1.2; letter-spacing: -.02em; margin: 4px 0; }
+.ir-hero span { font-weight: 650; color: #076dc1; font-size: 13px; }
+.ir-hero p { margin: 0; color: #47617a; font-size: 15px; }
+.ir-room .ir-hero svg.module-artwork { width: 74px; height: 72px; flex: none; padding: 7px; background: linear-gradient(140deg,#f4fcff,#d7ecff); border-radius: 20px; box-shadow: inset 0 0 0 1px #cce4fb,0 6px 14px #204c8912; }
+.ir-time { font-size: 13px; font-weight: 550; color: #234f76; margin: 22px 0 4px; padding: 10px 14px; border-radius: 14px; background: #eaf5ff; border: 1px solid #cfebff; }
+.ir-time svg.module-artwork, .ir-grid label>span svg.module-artwork, .ir-button svg.module-artwork { width: 27px; height: 25px; flex: none; }
+.ir-setup, .ir-tools, .ir-bank { display: grid; gap: 16px; grid-template-columns: minmax(0,1fr); }
+.ir-setup { padding-top: 18px; }
+.ir-setup fieldset, .ir-setup form { margin: 0; min-width: 0; padding: 0; border: none; }
+.ir-setup .ir-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,245px),1fr)); gap: 14px 18px; }
+.ir-grid:disabled { opacity: .7; }
+.ir-wide { grid-column: 1 / -1; }
+.ir-grid>label, .ir-choice label, .ir-tools label { display: grid; align-content: start; gap: 7px; color: #254666; font-weight: 620; min-width: 0; }
+.ir-setup :is(select, input:not([type=checkbox]), textarea), .ir-tools input {
+  box-sizing: border-box; font: inherit; font-weight: 450; color: #123556; padding: 11px 13px;
+  border: 1px solid #bdd6ef; border-radius: 11px; min-width: 0; width: 100%; background: #fff;
+  box-shadow: inset 0 2px 4px #2d5f8710, 0 2px 3px #1f528707;
+}
+.ir-setup textarea { resize: vertical; }
+.ir-setup select { cursor: pointer; }
+.ir-setup input[type=checkbox] { width: 17px; height: 17px; flex: none; accent-color: #006cba; margin: 0; }
+.ir-setup :is(select, input, textarea):focus, .ir-button:focus-visible, .ir-send:focus-visible { outline: 3px solid #5ea8f783; outline-offset: 2px; border-color: #1978c4; }
+.ir-buttons, .ir-between, .ir-footer, .ir-choice { flex-wrap: wrap; }
+.ir-between, .ir-footer, .ir-choice { justify-content: space-between; }
+.ir-footer { padding-top: 18px; margin-top: 4px; border-top: 1px solid #dfebf7; }
+.ir-room small, .ir-setup small, .ir-tools small { display: block; color: #526b81; font-size: 13px; line-height: 1.5; }
+.ir-heading { font-size: 16px; }
+.ir-heading svg.module-artwork, .ir-choice>svg.module-artwork { width: 44px; height: 42px; flex: none; }
+.ir-note, .ir-error, .ir-bank, .ir-choice, .ir-list {
+  background: #edf6ff; color: #234d73; border: 1px solid #cde5f9; border-radius: 15px; padding: 14px; min-width: 0;
+}
+.ir-error { background: #fff2ef; color: #963522; border-color: #f6ccc3; }
+.ir-note { display: grid; justify-items: start; gap: 8px; }
+.ir-note label { width: 100%; }
+.ir-list { background: #fff; max-height: 260px; overflow: auto; }
+.ir-list summary { cursor: pointer; font-weight: 650; }
+.ir-list>label, .ir-consent label { display: flex; gap: 9px; align-items: center; cursor: pointer; }
+.ir-list>label, .ir-list>.ir-between { border-top: 1px solid #dce8f5; margin-top: 10px; padding-top: 10px; }
+.ir-consent small { margin-top: 5px; }
+.ir-button, .ir-send {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px; cursor: pointer;
+  color: #164d79; border-radius: 11px; border: 1px solid #bdd8f1; font: inherit; font-weight: 620;
+  min-height: 40px; padding: 8px 15px; background: linear-gradient(#fff,#eff7ff);
+  box-shadow: 0 2px 3px #1c4b7a16, inset 0 1px #fff; transition: transform .15s, box-shadow .15s;
+}
+.ir-button.ir-accent, .ir-send { background: linear-gradient(165deg,#1489df,#036ac1 58%,#0457ac); color: white; border-color: #0469bd; box-shadow: inset 0 1px #ffffff59, 0 3px #064c91, 0 7px 16px #0368c02e; }
+.ir-footer .ir-accent { padding: 11px 22px; font-size: 15px; }
+.ir-button:hover:enabled, .ir-send:hover:enabled { transform: translateY(-2px); box-shadow: 0 5px 13px #1266b336; }
+.ir-button:active:enabled, .ir-send:active:enabled { transform: translateY(1px); }
+.ir-button:disabled, .ir-send:disabled { cursor: not-allowed; opacity: .55; }
+.ir-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%,185px),1fr)); gap: 12px; margin-top: 6px; }
+.ir-tiles .ir-button { flex-direction: column; min-height: 100px; border-radius: 16px; }
+.ir-tiles .ir-button svg.module-artwork { width: 50px; height: 44px; }
+.ir-tools .ir-send { display: grid; grid-template-columns: auto 1fr auto; gap: 16px; text-align: left; font-size: 18px; padding: 17px 22px; border-radius: 18px; }
+.ir-tools .ir-send small { color: #e3f4ff; font-weight: 450; margin-top: 3px; }
+.ir-send svg.module-artwork { width: 58px; height: 54px; background: #ebf7ff; border-radius: 15px; padding: 5px; }
+.ir-send>svg:last-child { width: 34px; height: 34px; }
+@media (prefers-reduced-motion: no-preference) {
+  .ir-send:enabled>svg:last-child { animation: ir-tap 3.4s ease infinite; }
+  @keyframes ir-tap { 0%, 26%, 100% { transform: rotate(-12deg); } 13% { transform: translate(-2px,3px) scale(.88); } }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ir-button, .ir-send, .ir-setup svg *, .ir-tools svg * { transition: none; animation: none; }
+}
+@media (max-width: 570px) {
+  .ir-room { margin-top: 12px; width: calc(100% - 20px); }
+  .ir-room .ir-hero svg.module-artwork { width: 54px; height: 54px; }
+  .ir-time { font-size: 12px; padding: 9px; }
+  .ir-tiles .ir-button { flex-direction: row; justify-content: start; min-height: 62px; }
+  .ir-tiles .ir-button svg.module-artwork { width: 37px; height: 34px; }
+  .ir-tools .ir-send { gap: 10px; padding: 13px; font-size: 16px; }
+  .ir-send svg.module-artwork { width: 38px; height: 38px; padding: 2px; }
+  .ir-send>svg:last-child { width: 22px; height: 22px; }
+  .ir-footer .ir-accent { width: 100%; }
+  .ir-setup :is(input, select, textarea) { font-size: 16px; }
+}

@@ -239,6 +239,11 @@ public sealed partial class RecruitmentTalentRepository
         if (managed.Count == 0) return;
         var moves = (await db.QueryAsync<StageMoveRow>(new CommandDefinition(@"
 SELECT a.Id ApplicationId,a.ClientId,p.BranchId,a.LastStageChangedAt,t.Id,n.StageName,t.ActionLabel,t.RequiresReason,
+       (n.DisplayOrder>f.DisplayOrder AND NOT EXISTS (
+           SELECT 1 FROM recruitment_pipeline_stages middleStage
+           WHERE middleStage.PipelineVersionId=t.PipelineVersionId AND middleStage.CardScope='Application'
+             AND middleStage.IsActive=TRUE AND middleStage.IsTerminal=FALSE
+             AND middleStage.DisplayOrder>f.DisplayOrder AND middleStage.DisplayOrder<n.DisplayOrder)) IsNextStep,
 EXISTS(SELECT 1 FROM recruitment_pipeline_transition_requests requests
 WHERE requests.ApplicationId=a.Id AND requests.StageInstanceId=si.Id AND requests.TransitionId=t.Id
 AND requests.Status IN ('Requested','Pending Approval')) PendingApproval"
@@ -257,11 +262,12 @@ WHERE a.Id IN @Ids ORDER BY t.DisplayOrder,t.Id", new { Ids = managed.Keys.ToArr
         }
         var byApplication = visible.ToLookup(move => move.ApplicationId);
         foreach (var row in managed.Values)
-            row.StageMoves = byApplication[row.Id].Select(move => new RecruitmentApplicationStageMove(move.Id, move.StageName, move.ActionLabel, move.RequiresReason, move.PendingApproval)).ToArray();
+            row.StageMoves = byApplication[row.Id].Select(move => new RecruitmentApplicationStageMove(move.Id, move.StageName, move.ActionLabel, move.RequiresReason, move.PendingApproval, move.IsNextStep)).ToArray();
     }
 
     private sealed class StageMoveRow
     {
+        public bool IsNextStep { get; set; }
         public long ApplicationId { get; set; }
         public int ClientId { get; set; }
         public int BranchId { get; set; }

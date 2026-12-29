@@ -8,6 +8,13 @@ export type StudioBrief = {
 }
 export type StudioPlan = { configuration: InternalInterviewConfiguration | null; questions: InterviewQuestion[]; version: string }
 export type StudioSuggestion = Pick<InterviewQuestion, 'question' | 'evaluationCriteria' | 'followUpInstructions'>
+export const interviewLevels = ['Beginner', 'Intermediate', 'Advanced', 'Expert']
+
+export function roomConfiguration(config: InternalInterviewConfiguration): InternalInterviewConfiguration {
+  if (config.mode !== 'Human') return { ...config, transcriptionEnabled: true }
+  return { ...config, questionIds: [], transcriptionEnabled: false, recordingEnabled: false,
+    maxQuestions: 8, answerSeconds: 120, followUpLimit: 1, difficulty: 'Intermediate' }
+}
 
 export function usablePlan(plan: StudioPlan) {
   const c = plan.configuration
@@ -126,4 +133,19 @@ export function seedQuestions(job: StudioBrief, clientId: number, positionId: nu
     add(skill, q.question, q.evaluationCriteria, q.followUpInstructions)
   }
   return rows
+}
+
+// Start with job-specific prompts. Large batches rotate through distinct angles
+// even for a role with only a title and no detailed JD.
+export function roomQuestionSeeds(job: StudioBrief, clientId: number, positionId: number, language: string, difficulty: string, count: number) {
+  const seeds = seedQuestions(job, clientId, positionId, language, difficulty)
+  const angles = language === 'hi'
+    ? ['समय सीमा', 'गुणवत्ता जाँच', 'सीमित बजट', 'प्राथमिकताएँ', 'सहयोग', 'जोखिम', 'अधूरी जानकारी', 'ग्राहक की अपेक्षाएँ', 'सुधार', 'सफलता का माप', 'योजना में बदलाव', 'प्रशिक्षण', 'जवाबदेही', 'संसाधन', 'निर्णय']
+    : ['Tight deadlines', 'Quality checks', 'Limited budget', 'Priorities', 'Collaboration', 'Risk', 'Incomplete data', 'Customer needs', 'Improvement', 'Success metrics', 'Changing scope', 'Mentoring', 'Accountability', 'Resource constraints', 'Decision making']
+  return Array.from({ length: Math.min(40, Math.max(1, count)) }, (_, i) => {
+    if (seeds[i]) return seeds[i]
+    const offset = i - seeds.length
+    const skill = clean(angles[Math.floor(offset / 3)] + ' · ' + (job.skills[i % job.skills.length]?.name || job.title), 120)
+    return { ...seeds[0], skill, ...scenario(job, skill, language, i, offset % 3) }
+  })
 }

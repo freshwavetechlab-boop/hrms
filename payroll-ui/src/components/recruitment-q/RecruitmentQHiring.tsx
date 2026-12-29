@@ -465,7 +465,7 @@ export default function RecruitmentQHiring({ clientId, clientName, clients, view
     {pilotOpen && canStart && <RecruitmentQRoleEditor key={clientId + view} clientId={clientId} clientName={clientName} view={view} guided canPublish={canPublish}
       seeds={view === 'needs' ? scopedNeeds.map(r => ({ title: r.positionTitle, department: r.department, location: r.jobLocation,
         description: r.sourceType === 'Quick Recruitment' ? r.businessJustification : undefined,
-        experience: r.experienceRange, skills: r.requiredSkills }))
+        experience: r.experienceRange, skills: r.requiredSkills, qualification: r.qualification }))
         : scopedJobs.map(job => {
           const pos = positionById.get(job.positionId)
           return { title: job.publicTitle || job.positionTitle, department: pos?.department, location: pos?.jobLocation || job.jobLocation,

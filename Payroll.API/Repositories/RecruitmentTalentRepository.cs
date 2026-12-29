@@ -222,15 +222,13 @@ ORDER BY Id", new { request.ClientId, request.Id, Email = normalizedEmail, Phone
             }
             else
             {
-                if (request.Id == 0 && request.ReuseMatchingProfile)
+                if (request.Id == 0 && (request.ReuseMatchingProfile || request.RequireNewProfile))
                 {
-                    var matches = (await db.QueryAsync<RecruitmentCandidate>(@"SELECT * FROM recruitment_candidates
-WHERE ClientId=@ClientId AND ProfileStatus<>'Archived' AND ((@Email<>'' AND NormalizedEmail=@Email)
- OR (@Phone<>'' AND (NormalizedPhone=@Phone OR (LENGTH(@Phone)>=10 AND RIGHT(NormalizedPhone,10)=RIGHT(@Phone,10))))) LIMIT 2",
-                        new { request.ClientId, Email = normalizedEmail, Phone = normalizedPhone })).ToList();
+                    var matches = await QuickMatchesAsync(db, request.ClientId, normalizedEmail, normalizedPhone);
                     if (matches.Count > 1) return (null, "Email and phone match multiple profiles. Check the contact details.");
                     if (matches.Count == 1)
                     {
+                        if (request.RequireNewProfile) return (null, "A profile now matches these details. Submit again to review it.");
                         var match = matches[0];
                         if (!MatchesQuickIdentity(match, normalizedEmail, normalizedPhone)
                             || match.ConsentStatus == "Revoked" || match.RetentionUntil < DateTime.UtcNow
@@ -448,6 +446,15 @@ WHERE Id=@CandidateId", new { GlobalClientId = GlobalTalentPoolClientId, source.
         var candidate = await db.QueryFirstOrDefaultAsync<RecruitmentCandidate>("SELECT * FROM recruitment_candidates WHERE Id=@Id AND ProfileStatus<>'Archived'", new { Id = request.CandidateId });
         var position = await db.QueryFirstOrDefaultAsync<RecruitmentOpenPosition>("SELECT * FROM recruitment_open_positions WHERE Id=@Id", new { Id = request.PositionId });
         if (candidate is null || position is null || !CanAccessClient(user, position.ClientId) || !await RecruitmentAccessScope.CanAccessLocationAsync(db, user, position.ClientId, position.JobLocation) || !await CanAccessCandidateAsync(db, user, candidate)) return (null, "Candidate or open position was not found.");
+        if (request.ConfirmedProfile is { } confirmation)
+        {
+            if (!SelectedClientAccess.Allows(user, confirmation.ClientId) || confirmation.ClientId != position.ClientId
+                || candidate.ClientId != position.ClientId) return (null, "Select a profile and job from the same client.");
+            var matches = await QuickMatchesAsync(db, confirmation.ClientId, NormalizeEmail(confirmation.Email), NormalizePhone(confirmation.Phone));
+            if (!StillMatchesConfirmation(matches, request.CandidateId, confirmation))
+                return (null, "The matching profile changed. Go back and check the details again.");
+            candidate = matches[0];
+        }
         var autoRunAts = false;
         if (request.JobPostingId is > 0)
         {
@@ -456,9 +463,8 @@ WHERE Id=@JobPostingId AND PositionId=@PositionId AND ClientId=@ClientId", new {
             if (posting is null) return (null, "Selected job posting does not belong to this open position.");
             autoRunAts = posting.AutoRunAts;
         }
-        if (!candidate.ProfileStatus.Equals("Active", StringComparison.OrdinalIgnoreCase)) return (null, $"A new application cannot be created for a {candidate.ProfileStatus} talent profile.");
-        if (candidate.ConsentStatus.Equals("Revoked", StringComparison.OrdinalIgnoreCase)) return (null, "Candidate consent is revoked. A new application cannot be created.");
-        if (candidate.RetentionUntil.HasValue && candidate.RetentionUntil.Value < DateTime.UtcNow) return (null, "Candidate retention period has expired. Review or archive the talent profile before further processing.");
+        var profileBlock = ApplicationProfileBlock(candidate);
+        if (profileBlock.Length > 0) return (null, profileBlock);
         if (position.Status is "Closed" or "Cancelled" or "Filled") return (null, "Applications cannot be added to this position status.");
         var existingId = await db.ExecuteScalarAsync<long?>("SELECT Id FROM recruitment_candidate_applications WHERE CandidateId=@CandidateId AND PositionId=@PositionId", request);
         if (existingId.HasValue) return (await ApplicationByIdAsync(db, existingId.Value, user), "This candidate is already linked to the position.");
@@ -755,12 +761,21 @@ WHERE candidate.ClientId=@ClientId AND candidate.ProfileStatus<>'Archived'
 ORDER BY attachment.id DESC LIMIT 1", new { ClientId = clientId, FileHash = fileHash });
                     }
                 }
+                // The quick form has already checked for a match. Never let a late or wider
+                // resume lookup overwrite someone else's profile with its draft fields.
+                if (request.RequireNewProfile && candidateId.HasValue)
+                {
+                    item.Error = "A profile already uses these details. Check the email and phone before uploading this resume.";
+                    result.NeedsReview++;
+                    continue;
+                }
                 if (!candidateId.HasValue)
                 {
                     var fallbackName = ResumeParsingService.FilenameNameHint(file.FileName);
                     var names = SplitName(string.IsNullOrWhiteSpace(parse.Facts.FullName) ? fallbackName : parse.Facts.FullName);
                     var saved = await SaveCandidateAsync(new SaveRecruitmentCandidate
                     {
+                        RequireNewProfile = request.RequireNewProfile,
                         ClientId = clientId,
                         FirstName = names.FirstName,
                         LastName = names.LastName,

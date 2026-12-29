@@ -25,7 +25,7 @@ public static class InternalInterviewPolicy
     public static void ValidateConfiguration(InternalInterviewConfiguration value)
     {
         Require(value.Mode is "Human" or "AI" or "Hybrid", "Select Human, AI or Hybrid interview mode.");
-        Require(value.Difficulty is "Beginner" or "Intermediate" or "Advanced", "Select a supported difficulty.");
+        Require(SupportedDifficulty(value.Difficulty), "Select a supported difficulty.");
         Require(value.Language is "en" or "hi", "Select English or Hindi.");
         Require(value.MaxQuestions is >= 1 and <= 40, "Maximum questions must be between 1 and 40.");
         Require(value.AnswerSeconds is >= 15 and <= 900, "Answer duration must be between 15 and 900 seconds.");
@@ -43,9 +43,11 @@ public static class InternalInterviewPolicy
         Require(!string.IsNullOrWhiteSpace(question.EvaluationCriteria) && question.EvaluationCriteria.Length <= 3000, "Enter evaluation criteria of at most 3000 characters.");
         Require(question.FollowUpInstructions is not null && question.FollowUpInstructions.Length <= 1500, "Follow-up instructions are too long.");
         Require(question.FollowUpInstructions!.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Length <= 3, "Enter at most three approved follow-up questions, one per line.");
-        Require(question.Difficulty is "Beginner" or "Intermediate" or "Advanced", "Select a supported difficulty.");
+        Require(SupportedDifficulty(question.Difficulty), "Select a supported difficulty.");
         Require(question.Language is "en" or "hi", "Select English or Hindi.");
     }
+
+    public static bool SupportedDifficulty(string difficulty) => difficulty is "Beginner" or "Intermediate" or "Advanced" or "Expert";
 
     public static DateTime ScheduleUtc(DateTime value, string timeZoneId)
     {

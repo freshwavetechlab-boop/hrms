@@ -16,7 +16,16 @@ export const getApplicationEligibilityReview = (id: number, signal?: AbortSignal
 export const saveApplicationEligibilityReview = (id: number, review: SaveEligibilityReview) => postJson(
   `/api/recruitment/applications/${id}/eligibility-review`, review, null as { review: EligibilityReviewContext; scoringError: string } | null,
   { loader: false, toast: false, timeoutMs: 180000 })
-export const saveCandidate = (row: SaveRecruitmentCandidate & { reuseMatchingProfile?: boolean }) => postJson('/api/recruitment/candidates', row, null as RecruitmentCandidate | null, { successMessage: 'Talent profile saved.' })
+export type QuickCandidateMatch = {
+  candidateId: number; candidateCode: string; name: string; email: string; phone: string; currentTitle: string
+  currentCompany: string; profileStatus: string; emailMatches: boolean; phoneMatches: boolean
+}
+export type QuickCandidateReview = { profile: QuickCandidateMatch | null; blockedReason: string }
+type QuickContacts = { clientId: number; email: string; phone: string }
+type ConfirmedProfile = QuickContacts & { savedName: string; savedEmail: string; savedPhone: string }
+export const checkCandidateMatch = (row: QuickContacts & { positionId?: number }) =>
+  postJson('/api/recruitment/candidates/check-match', row, null as QuickCandidateReview | null, { loader: false, toast: false })
+export const saveCandidate = (row: SaveRecruitmentCandidate & { reuseMatchingProfile?: boolean; requireNewProfile?: boolean }) => postJson('/api/recruitment/candidates', row, null as RecruitmentCandidate | null, { successMessage: 'Talent profile saved.' })
 export const updateCandidateIntakeDetails = (id: number, row: { noticePeriodDays?: number | null; currentCtc?: number | null; expectedCtc?: number | null }) =>
   putJson(`/api/recruitment/candidates/${id}/intake-details`, row, null as RecruitmentCandidate | null)
 export const deleteCandidate = (id: number) => deleteJson(`/api/recruitment/candidates/${id}`, null, { successMessage: 'Candidate and safe test-stage recruitment data deleted.' })
@@ -49,7 +58,7 @@ export const getApplicationsPage = (query: RecruitmentApplicationsPageQuery, opt
   for (const [key, value] of Object.entries(query)) if (value != null && value !== '') search.set(key, String(value))
   return getJsonResult<RecruitmentApplicationsPage | null>(`/api/recruitment/applications/page?${search}`, null, { toast: false, loader: false, ...options })
 }
-export const createApplication = (row: { candidateId: number; positionId: number; sourceType: string; resumeId?: number | null; recruiterUserId?: number | null }) => postJson('/api/recruitment/applications', row, null as RecruitmentCandidateApplication | null, { successMessage: 'Application created.' })
+export const createApplication = (row: { candidateId: number; positionId: number; sourceType: string; resumeId?: number | null; recruiterUserId?: number | null; confirmedProfile?: ConfirmedProfile }) => postJson('/api/recruitment/applications', row, null as RecruitmentCandidateApplication | null, { successMessage: 'Application created.' })
 export const deleteApplication = (id: number) => deleteJson(`/api/recruitment/applications/${id}`, null, { successMessage: 'Application deleted. An orphaned candidate profile and stored resume were also purged.' })
 export const changeApplicationStage = (id: number, stage: string, reason: string) => postJson(`/api/recruitment/applications/${id}/stage`, { stage, status: stage, reason }, null as RecruitmentCandidateApplication | null, { successMessage: 'Candidate stage updated.' })
 const scoringRequests = new Map<number, Promise<ApiResult<null>>>()
@@ -180,7 +189,7 @@ export const previewRecruitmentResume = (request: { clientId?: number; positionI
     660000, 'Resume preview and parsing took too long. No candidate was created by this preview. Keep the file selected and retry or continue with manual review.')
 }
 
-export const intakeRecruitmentResumes = async (request: { clientId?: number; positionId?: number; jobPostingId?: number | null; talentPoolOnly?: boolean; forceUpload?: boolean; deferAtsScoring?: boolean; sourceType: string; files: File[]; drafts?: RecruitmentResumeReviewedDraft[] }, onProgress: (progress: RecruitmentResumeUploadProgress) => void): Promise<ApiResult<RecruitmentResumeIntakeResult>> => {
+export const intakeRecruitmentResumes = async (request: { clientId?: number; positionId?: number; jobPostingId?: number | null; talentPoolOnly?: boolean; forceUpload?: boolean; deferAtsScoring?: boolean; requireNewProfile?: boolean; sourceType: string; files: File[]; drafts?: RecruitmentResumeReviewedDraft[] }, onProgress: (progress: RecruitmentResumeUploadProgress) => void): Promise<ApiResult<RecruitmentResumeIntakeResult>> => {
   const totalFiles = request.files.length
   // One resume per request gives an exact processed-file percentage, isolates a
   // bad document, and avoids holding the entire bulk operation behind one response.
@@ -220,13 +229,14 @@ export const intakeRecruitmentResumes = async (request: { clientId?: number; pos
   return { ok: successResponses > 0, data: aggregate, error: errors.join(' '), status: successResponses > 0 ? 200 : lastStatus }
 }
 
-const uploadRecruitmentResumeBatch = (request: { clientId?: number; positionId?: number; jobPostingId?: number | null; talentPoolOnly?: boolean; forceUpload?: boolean; deferAtsScoring?: boolean; sourceType: string; files: File[]; draft?: RecruitmentResumeReviewedDraft }, onProgress: (value: number) => void) => {
+const uploadRecruitmentResumeBatch = (request: { clientId?: number; positionId?: number; jobPostingId?: number | null; talentPoolOnly?: boolean; forceUpload?: boolean; deferAtsScoring?: boolean; requireNewProfile?: boolean; sourceType: string; files: File[]; draft?: RecruitmentResumeReviewedDraft }, onProgress: (value: number) => void) => {
   const body = new FormData()
   if (request.clientId) body.append('clientId', String(request.clientId))
   if (request.positionId) body.append('positionId', String(request.positionId))
   if (request.jobPostingId) body.append('jobPostingId', String(request.jobPostingId))
   if (request.talentPoolOnly) body.append('talentPoolOnly', 'true')
   if (request.forceUpload) body.append('forceUpload', 'true')
+  if (request.requireNewProfile) body.append('requireNewProfile', 'true')
   if (request.deferAtsScoring) body.append('deferAtsScoring', 'true')
   body.append('sourceType', request.sourceType)
   if (request.draft) {

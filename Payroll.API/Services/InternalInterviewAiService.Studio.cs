@@ -13,7 +13,7 @@ public sealed partial class InternalInterviewAiService
     // Respect the shared local model's small output budget by drafting one card at a time.
     internal async Task<StudioSuggestion> DraftQuestionAsync(StudioBrief job, StudioPrompt input, CancellationToken ct)
     {
-        Require(input.Language is "hi" or "en" && input.Difficulty is "Beginner" or "Intermediate" or "Advanced"
+        Require(input.Language is "hi" or "en" && SupportedDifficulty(input.Difficulty)
             && !string.IsNullOrWhiteSpace(input.Skill) && input.Skill.Length <= 120 && input.Previous is { Length: <= 2000 },
             "Choose a skill, language and difficulty.");
         const string rules = """
@@ -28,6 +28,8 @@ public sealed partial class InternalInterviewAiService
         var prompt = JsonSerializer.Serialize(new
         {
             job.Title, job.Experience, description = Limit(job.Description, 650),
+            education = job.Education.Take(3).Select(s => Limit(s, 90)),
+            certifications = job.Certifications.Take(3).Select(s => Limit(s, 90)),
             duties = job.Responsibilities.Take(3).Select(d => Limit(d, 150)),
             priorities = job.Criteria.Select(c => new { c.Code, c.Weight }).Take(8),
             skills = job.Skills.Take(5).Select(s => Limit(s.Name, 60)),

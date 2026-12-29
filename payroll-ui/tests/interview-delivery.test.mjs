@@ -11,6 +11,18 @@ vm.runInContext(ts.transpileModule(read('../src/services/interviewDelivery.ts'),
 }).outputText, context)
 const { frevoInterviewDestination, isFrevoInterview, externalInterviewDestination } = context.exports
 
+test('each live round counts down from its own absolute deadline without going negative', () => {
+  const { roomCountdown } = context.exports
+  const now = Date.parse('2026-12-30T23:45:00Z')
+  const end = '2026-12-31T05:45:00+05:30'
+  assert.equal(roomCountdown(end, now), '30:00')
+  assert.equal(roomCountdown(end, now + 1000), '29:59')
+  assert.equal(roomCountdown('2026-12-31T01:02:03Z', now), '01:17:03')
+  assert.equal(roomCountdown(end, now + 1799999), '00:01')
+  assert.equal(roomCountdown(end, now + 1800000), '')
+  assert.equal(roomCountdown(end, now + 5000000), '')
+})
+
 test('interview email labels use the selected candidate, with a direct address only for unlinked interviews', () => {
   const { interviewEmailLabel } = context.exports
   const first = { candidateName: 'Alex', candidateEmail: ' alex+first@example.com ' }

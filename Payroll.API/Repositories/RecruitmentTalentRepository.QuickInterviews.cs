@@ -23,16 +23,29 @@ public sealed partial class RecruitmentTalentRepository
         var now = DateTime.UtcNow;
         foreach (var room in rooms)
         {
-            try { room.RoomClosed = InternalInterviewPolicy.Terminal(room.Status) ||
-                InternalInterviewPolicy.ScheduleUtc(room.ScheduledEnd, room.TimeZoneId) <= now; }
+            room.RoomClosed = InternalInterviewPolicy.Terminal(room.Status);
+            try
+            {
+                room.RoomEndsAtUtc = InternalInterviewPolicy.ScheduleUtc(room.ScheduledEnd, room.TimeZoneId);
+                room.RoomClosed |= room.RoomEndsAtUtc <= now;
+            }
             catch (InternalInterviewException) { /* Keep invalid legacy schedules accessible for correction. */ }
         }
         var ids = rooms.Where(r => !r.RoomClosed).Select(r => r.Id).ToArray();
         if (ids.Length == 0 || !await db.ExecuteScalarAsync<bool>(
             "SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='recruitment_internal_interview_sessions')")) return;
-        var closed = (await db.QueryAsync<long>(@"SELECT InterviewId FROM recruitment_internal_interview_sessions
-WHERE InterviewId IN @Ids AND (Status IN ('Completed','Cancelled','No Show') OR MediaState IN ('Closing','Closed','Purged'))", new { Ids = ids })).ToHashSet();
-        foreach (var room in rooms) room.RoomClosed |= closed.Contains(room.Id);
+        var sessions = (await db.QueryAsync<InternalInterviewSession>(@"SELECT InterviewId, Status, MediaState, ScheduledEndUtc
+FROM recruitment_internal_interview_sessions WHERE InterviewId IN @Ids", new { Ids = ids })).ToDictionary(s => s.InterviewId);
+        foreach (var room in rooms)
+            if (sessions.TryGetValue(room.Id, out var session)) ApplyRoomStatus(room, session, now);
+    }
+
+    internal static void ApplyRoomStatus(RecruitmentInterview room, InternalInterviewSession session, DateTime now)
+    {
+        room.RoomClosed |= InternalInterviewPolicy.Terminal(session.Status) || session.MediaState is "Closing" or "Closed" or "Purged";
+        // A rescheduled slot may still have an older session awaiting a schedule reset.
+        if (room.RoomClosed || session.ScheduledEndUtc != room.RoomEndsAtUtc || room.RoomEndsAtUtc <= now) return;
+        room.RoomStatus = session.Status;
     }
 
     internal static void FillQuickSchedule(RecruitmentInterviewSchedulingContext context, IEnumerable<RecruitmentInterview> history)

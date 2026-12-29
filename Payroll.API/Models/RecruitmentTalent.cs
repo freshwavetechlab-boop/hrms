@@ -43,6 +43,7 @@ public class RecruitmentCandidate
 public class SaveRecruitmentCandidate
 {
     public bool ReuseMatchingProfile { get; set; }
+    public bool RequireNewProfile { get; set; }
     public long Id { get; set; }
     public int ClientId { get; set; }
     public string FirstName { get; set; } = "";
@@ -225,15 +226,22 @@ public class RecruitmentCandidateApplication
     public DateTime UpdatedAt { get; set; }
 }
 
-public sealed record RecruitmentApplicationStageMove(long Id, string StageName, string ActionLabel, bool RequiresReason, bool PendingApproval);
+public sealed record RecruitmentApplicationStageMove(long Id, string StageName, string ActionLabel, bool RequiresReason, bool PendingApproval, bool IsNextStep = false);
 
 public class MoveRecruitmentApplicationsToTalentPoolRequest
 {
     public List<long> ApplicationIds { get; set; } = [];
 }
 
+public sealed record QuickCandidateLookup(int ClientId, long? PositionId, string Email, string Phone);
+public sealed record QuickCandidateMatch(long CandidateId, string CandidateCode, string Name, string Email, string Phone,
+    string CurrentTitle, string CurrentCompany, string ProfileStatus, bool EmailMatches, bool PhoneMatches);
+public sealed record QuickCandidateReview(QuickCandidateMatch? Profile, string BlockedReason = "");
+public sealed record QuickProfileConfirmation(int ClientId, string Email, string Phone, string SavedName, string SavedEmail, string SavedPhone);
+
 public class SaveCandidateApplication
 {
+    public QuickProfileConfirmation? ConfirmedProfile { get; set; }
     public long CandidateId { get; set; }
     public long PositionId { get; set; }
     public long? JobPostingId { get; set; }
@@ -481,6 +489,8 @@ public class OverrideApplicationScoreRequest
 public class RecruitmentInterview
 {
     public bool RoomClosed { get; set; }
+    public DateTime? RoomEndsAtUtc { get; set; }
+    public string? RoomStatus { get; set; }
     public long CandidateId { get; set; }
     public string CandidateEmail { get; set; } = "";
     public string DirectEmail { get; set; } = "";
@@ -841,6 +851,7 @@ public class CandidateResumeUploadRequest
 
 public class RecruitmentResumeIntakeRequest
 {
+    public bool RequireNewProfile { get; set; }
     public int ClientId { get; set; }
     public long PositionId { get; set; }
     public long? JobPostingId { get; set; }

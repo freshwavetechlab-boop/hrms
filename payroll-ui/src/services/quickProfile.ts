@@ -24,14 +24,37 @@ export type ProfileStep = {
   title: string; fields: (keyof ProfileAnswers)[]; required: boolean
 }
 
-export function profileSteps(job: QuickProfile) {
+// Candidate facts can be reused immediately. Keep job targets out of this object
+// so skipping a suggested answer never turns it into evidence for scoring.
+export function profileFacts(job: QuickProfile): ProfileAnswers {
+  const saved = job.draft?.answers
+  const available = (options: string[], known: string[] = []) => options.filter(option =>
+    known.some(value => value.toLowerCase() === option.toLowerCase()))
+  const skills = [...job.requiredSkills.map(skill => skill.name), ...(job.criteria.includes('preferredSkills') ? job.preferredSkills : [])]
+  return {
+    experienceMonths: saved?.experienceMonths ?? job.experienceMonths ?? undefined,
+    qualification: saved?.qualification?.trim() || job.qualification?.trim() || undefined,
+    title: saved?.title?.trim() || job.title?.trim() || undefined,
+    location: saved?.location?.trim() || job.location?.trim() || undefined,
+    noticeDays: saved?.noticeDays ?? job.noticeDays ?? undefined,
+    skills: available(skills, saved ? saved.skills ?? [] : job.knownSkills),
+    certifications: available(job.certifications, saved ? saved.certifications ?? [] : job.knownCertifications),
+  }
+}
+
+export function qualificationSuggestion(job: QuickProfile) {
+  return [...job.requiredEducation, ...job.education].find(name => name.trim())?.trim()
+    || job.jobTitle?.match(/\b(?:MBA|MCA|BBA|BCA|B\.?Tech|M\.?Tech|B\.?Com|M\.?Com|B\.?Sc|M\.?Sc|PhD|MBBS)\b/i)?.[0]
+}
+
+function allSteps(job: QuickProfile) {
   const active = (key: string) => job.criteria.includes(key)
   const steps: ProfileStep[] = []
   const add = (title: string, fields: ProfileStep['fields'], required: boolean) => {
     if (fields.length) steps.push({ title, fields, required })
   }
   if (job.minimumMonths != null || active('experience')) add('How much experience does the candidate have?', ['experienceMonths'], job.minimumMonths != null)
-  if (job.requiredEducation.length || active('qualification')) add('What is their highest qualification?', ['qualification'], !!job.requiredEducation.length)
+  if (job.requiredEducation.length || job.education.length || active('qualification')) add('What is their highest qualification?', ['qualification'], !!job.requiredEducation.length)
   if (job.requiredSkills.length || (active('preferredSkills') && job.preferredSkills.length)) add('Which skills can you confirm?', ['skills'], !!job.requiredSkills.length)
   if (job.certifications.length) add('Which certifications do they hold?', ['certifications'], true)
   const details: ProfileStep['fields'] = []
@@ -41,6 +64,18 @@ export function profileSteps(job: QuickProfile) {
   if (!steps.length && !details.length) details.push('title')
   add('Check the remaining profile details', details, false)
   return steps
+}
+
+export function profileSteps(job: QuickProfile, editAll = false) {
+  const steps = allSteps(job)
+  if (editAll) return steps
+  const facts = profileFacts(job)
+  return steps.map(step => ({ ...step, fields: step.fields.filter(field => {
+    if (field === 'skills') return (facts.skills?.length ?? 0) < job.requiredSkills.length
+      + (job.criteria.includes('preferredSkills') ? job.preferredSkills.length : 0)
+    if (field === 'certifications') return (facts.certifications?.length ?? 0) < job.certifications.length
+    return facts[field] == null
+  }) })).filter(step => step.fields.length > 0)
 }
 
 export function profileDetails(job: QuickProfile) {
@@ -54,33 +89,21 @@ export function profileDetails(job: QuickProfile) {
 }
 
 export function profileDraft(job: QuickProfile): ProfileAnswers {
-  const known = (items: string[], answers: string[]) =>
-    items.filter(item => answers.some(answer => item.toLowerCase() === answer.toLowerCase()))
+  const facts = profileFacts(job)
   const required = job.requiredSkills.map(skill => skill.name)
-  const preferred = job.criteria.includes('preferredSkills') ? job.preferredSkills : []
-  const saved = job.draft?.answers
   const { location, noticeDays } = profileDetails(job)
-  // On review, keep unconfirmed suggestions unchecked, even if another application
-  // subsequently added those skills to the shared candidate profile.
-  if (saved) return {
-    experienceMonths: saved.experienceMonths ?? undefined, qualification: saved.qualification ?? undefined,
-    location, title: saved.title ?? undefined, noticeDays,
-    skills: known([...required, ...preferred], saved.skills ?? []),
-    certifications: known(job.certifications, saved.certifications ?? []),
-  }
   return {
-    experienceMonths: job.experienceMonths ?? job.minimumMonths ?? undefined,
-    qualification: job.qualification || job.requiredEducation[0] || undefined,
-    location,
-    title: job.title || undefined,
-    noticeDays,
-    skills: [...required, ...known(preferred, job.knownSkills)],
-    certifications: [...job.certifications],
+    ...facts, location, noticeDays,
+    experienceMonths: facts.experienceMonths ?? job.minimumMonths ?? undefined,
+    qualification: facts.qualification || qualificationSuggestion(job),
+    skills: job.draft ? facts.skills : [...new Set([...required, ...(facts.skills ?? [])])],
+    certifications: job.draft ? facts.certifications : [...job.certifications],
   }
 }
 
-// Only submit visible, reviewed answers. Job requirements alone are never candidate facts.
-export function reviewedProfile(job: QuickProfile, draft: ProfileAnswers, skipped: Set<number>) {
-  const fields = profileSteps(job).flatMap((step, index) => skipped.has(index) ? [] : step.fields)
-  return { version: job.version, ...Object.fromEntries(fields.map(field => [field, draft[field]])) }
+export function reviewedProfile(job: QuickProfile, draft: ProfileAnswers, skipped: Set<number>, editAll = false) {
+  const facts = profileFacts(job)
+  const confirmed = new Set(profileSteps(job, editAll).flatMap((step, index) => skipped.has(index) ? [] : step.fields))
+  const entries = allSteps(job).flatMap(step => step.fields).map(field => [field, confirmed.has(field) ? draft[field] : facts[field]])
+  return { version: job.version, ...Object.fromEntries(entries.filter(([, value]) => Array.isArray(value) ? value.length : value != null && value !== '')) }
 }
