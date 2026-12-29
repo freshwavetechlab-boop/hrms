@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { SettingOutlined } from '@ant-design/icons'
 import { CallButton } from './InterviewControls'
+import MeetingAccessHelp from './MeetingAccessHelp'
 import { initials } from '../services/interviewCall'
 import { InterviewDeviceCheck, InterviewSpeakerCheck, supportsInterviewSpeakerSelection, watchInterviewMicrophone,
-  type InterviewDevicePreferences, type InterviewInputKind } from '../services/interviewDeviceCheck'
+  type InterviewDevicePreferences, type InterviewInputKind, type MeetingAccessIssue } from '../services/interviewDeviceCheck'
 
 export function InterviewDeviceSelectors({ preferences, devices, disabled, onSelect }: {
   preferences: InterviewDevicePreferences; devices: MediaDeviceInfo[]; disabled?: boolean;
@@ -33,6 +34,7 @@ export default function InterviewDevicePreflight({ preferences, onChange, name, 
   const [streams, setStreams] = useState<Partial<Record<InterviewInputKind, MediaStream>>>({})
   const [errors, setErrors] = useState<Partial<Record<InterviewInputKind, string>>>({})
   const [settings, setSettings] = useState(false)
+  const [issue, setIssue] = useState<MeetingAccessIssue>()
   const [pending, setPending] = useState({ camera: false, microphone: false })
   const [level, setLevel] = useState(0), [heardInput, setHeardInput] = useState(false)
   const [meterError, setMeterError] = useState(false), [cameraReady, setCameraReady] = useState(false)
@@ -66,8 +68,8 @@ export default function InterviewDevicePreflight({ preferences, onChange, name, 
     if (locked) return () => { active.current = false; checker.current?.dispose(); speaker.current?.stop() }
     const first = window.setTimeout(enumerate, 0)
     const changed = () => { void enumerate(); speaker.current?.stop(); speaker.current = null; setSpeakerState('idle') }
-    navigator.mediaDevices?.addEventListener('devicechange', changed)
-    return () => { active.current = false; window.clearTimeout(first); checker.current?.dispose(); speaker.current?.stop(); navigator.mediaDevices?.removeEventListener('devicechange', changed) }
+    navigator.mediaDevices?.addEventListener?.('devicechange', changed)
+    return () => { active.current = false; window.clearTimeout(first); checker.current?.dispose(); speaker.current?.stop(); navigator.mediaDevices?.removeEventListener?.('devicechange', changed) }
   }, [locked, onChange])
   useEffect(() => {
     const element = video.current
@@ -90,10 +92,15 @@ export default function InterviewDevicePreflight({ preferences, onChange, name, 
     checker.current?.stop(kind)
     setPending(values => ({ ...values, [kind]: false }))
   }
-  const start = (kind: InterviewInputKind) => {
-    if (locked) return
-    setPending(values => ({ ...values, [kind]: true }))
-    void checker.current?.start(kind, kind === 'camera' ? current.current.cameraId : current.current.microphoneId)
+  const start = async (kind: InterviewInputKind | 'both') => {
+    const check = checker.current
+    if (locked || !check) return
+    setIssue(undefined)
+    setPending(values => kind === 'both' ? { camera: true, microphone: true } : { ...values, [kind]: true })
+    const { cameraId, microphoneId } = current.current
+    const problem = await (kind === 'both' ? check.startBoth(cameraId, microphoneId)
+      : check.start(kind, kind === 'camera' ? cameraId : microphoneId))
+    if (problem && active.current && checker.current === check) setIssue(problem)
   }
   const select = (kind: MediaDeviceKind, id: string) => {
     const field = kind === 'videoinput' ? 'cameraId' : kind === 'audioinput' ? 'microphoneId' : 'speakerId'
@@ -128,11 +135,13 @@ export default function InterviewDevicePreflight({ preferences, onChange, name, 
     </div>
     <div className="iv-device-bar">
       {!locked && !streams.camera && !streams.microphone && !pending.camera && !pending.microphone
-        ? <button className="fm-action" type="button" onClick={() => { start('camera'); start('microphone') }}>Preview camera & mic</button>
-        : <span role="status">{pending.microphone ? 'Allow microphone access in your browser' : meterError ? 'Mic level unavailable' : streams.microphone ? heardInput ? 'Microphone working' : 'Speak to test your mic' : 'Microphone off'}</span>}
+        ? <button className="fm-action" type="button" onClick={() => void start('both')}>Preview camera & mic</button>
+        : <span role="status">{locked ? 'Confirm the required checkboxes first' : pending.microphone ? 'Allow microphone access in your browser' : meterError ? 'Mic level unavailable' : streams.microphone ? heardInput ? 'Microphone working' : 'Speak to test your mic' : 'Microphone off'}</span>}
       <button className="fm-action" type="button" disabled={locked} aria-expanded={settings} onClick={() => setSettings(!settings)}><SettingOutlined aria-hidden /> Audio & video</button>
     </div>
-    {Object.entries(errors).map(([key, message]) => message && <div className="fm-alert" key={key} role="alert">{(key === 'camera' ? 'Camera' : 'Microphone') + ' · ' + message}</div>)}
+    {!locked && issue && <MeetingAccessHelp issue={issue} close={() => setIssue(undefined)}
+      retry={() => { if (issue.kind !== 'screen') void start(issue.kind) }} />}
+    {!issue && [...new Set(Object.values(errors))].map(message => message && <div className="fm-alert" key={message} role="alert">{message}</div>)}
     {settings && <div className="iv-device-panel">
       <InterviewDeviceSelectors preferences={preferences} devices={devices} onSelect={select} />
       {!supportsInterviewSpeakerSelection() && <small>Use system settings to change your speaker.</small>}

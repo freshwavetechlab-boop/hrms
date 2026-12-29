@@ -72,3 +72,13 @@ test('camera-off tiles use first and last initials, including single names', () 
   assert.equal(initials('yuki'), 'Y')
   assert.equal(initials(''), '?')
 })
+
+test('guest badges are separate from the participant name and avatar initials', () => {
+  const { participantLabel } = sandbox.exports
+  assert.deepEqual({ ...participantLabel(' rm (Guest) ') }, { label: 'rm', guest: true })
+  assert.equal(initials('rm (Guest)'), 'R')
+  assert.equal(initials('Rina Mehta (Guest)'), 'RM')
+  assert.equal(initials('रीना मिश्रा (Guest)'), 'रम')
+  assert.deepEqual({ ...participantLabel('Alex Guest') }, { label: 'Alex Guest', guest: false })
+  assert.equal(participantLabel('A (Guest) Smith').guest, false)
+})

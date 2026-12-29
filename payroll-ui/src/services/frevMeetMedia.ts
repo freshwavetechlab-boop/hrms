@@ -22,6 +22,7 @@ type Callbacks = {
   capture: (source: VideoSource, state: 'off' | 'starting' | 'active') => void
   error: (message: string) => void
   mute: (value: boolean) => void
+  speaking: (slot: number, active: boolean) => void
   blocked: (value: boolean) => void
 }
 
@@ -40,6 +41,7 @@ export class FrevMeetMedia {
   private tracks = new Map<number, RelayVideo>()
   private players = new Map<number, AudioWorkletNode>()
   private slots = new Set<number>()
+  private voices = new Map<number, { last: number; timer?: number }>()
   private self: number
   private options: Callbacks
   private devices: InterviewDevicePreferences
@@ -92,6 +94,40 @@ export class FrevMeetMedia {
     if (this.speaker) this.speaker.gain.value = muted ? 0 : 1
   }
 
+  // Inspect the existing 20 ms PCM frame before transfer. Keep timestamps only.
+  // Two audible frames reject isolated clicks. A short hold bridges pauses in speech.
+  private measureVoice(slot: number, pcm: Int16Array) {
+    let sum = 0, squares = 0
+    for (const sample of pcm) {
+      sum += sample
+      squares += sample * sample
+    }
+    const variance = squares / pcm.length - (sum / pcm.length) ** 2
+    if (variance < 320 ** 2) return
+    const now = performance.now()
+    const voice = this.voices.get(slot)
+    if (!voice) { this.voices.set(slot, { last: now }); return }
+    const gap = now - voice.last
+    voice.last = now
+    if (voice.timer !== undefined || gap > 100) return
+    const expire = () => {
+      if (this.voices.get(slot) !== voice) return
+      const remaining = 380 - (performance.now() - voice.last)
+      if (remaining > 0) voice.timer = window.setTimeout(expire, remaining)
+      else this.stopSpeaking(slot)
+    }
+    voice.timer = window.setTimeout(expire, 380)
+    this.options.speaking(slot, true)
+  }
+
+  stopSpeaking(slot: number) {
+    const voice = this.voices.get(slot)
+    this.voices.delete(slot)
+    if (voice?.timer === undefined) return
+    window.clearTimeout(voice.timer)
+    if (!this.closed) this.options.speaking(slot, false)
+  }
+
   private node(destination: AudioNode) {
     const node = new AudioWorkletNode(this.sound!, 'frevdesk-voice', { outputChannelCount: [1] })
     node.connect(destination)
@@ -99,7 +135,8 @@ export class FrevMeetMedia {
   }
 
   async unmute() {
-    if (this.closed || this.mic || !this.audioReady || !this.sound) return
+    if (this.closed || this.mic) return
+    if (!this.audioReady || !this.sound) throw new DOMException('Meeting audio is unavailable', 'NotSupportedError')
     this.resume()
     const stream = await navigator.mediaDevices.getUserMedia({ video: false, audio: {
       echoCancellation: true, noiseSuppression: true, autoGainControl: true,
@@ -111,7 +148,11 @@ export class FrevMeetMedia {
       const node = this.input = this.node(this.sound.destination)
       node.port.onmessage = e => {
         if (this.closed || this.input !== node) return
-        if (this.answerTap && e.data.byteLength === 640) this.answerTap.frame(new Int16Array(e.data))
+        if (e.data.byteLength === 640) {
+          const pcm = new Int16Array(e.data)
+          this.measureVoice(this.self, pcm)
+          this.answerTap?.frame(pcm)
+        }
         this.options.send(e.data)
       }
       this.sound.createMediaStreamSource(stream).connect(node)
@@ -121,6 +162,7 @@ export class FrevMeetMedia {
   }
 
   mute() {
+    this.stopSpeaking(this.self)
     this.answerTap?.cancel()
     this.answerTap = undefined
     this.mic?.getTracks().forEach(t => { t.onended = null; t.stop() })
@@ -176,8 +218,10 @@ export class FrevMeetMedia {
 
   roster(peers: Peer[]) {
     const next = new Set(peers.map(p => p.slot))
+    for (const p of peers) if (p.muted) this.stopSpeaking(p.slot)
     for (const slot of this.slots) {
       if (next.has(slot)) continue
+      this.stopSpeaking(slot)
       this.tracks.get(slot)?.reset()
       this.tracks.delete(slot)
       this.players.get(slot)?.port.close()
@@ -214,6 +258,7 @@ export class FrevMeetMedia {
     if (!this.slots.has(slot) || slot === this.self) return
     const data = packet.slice(1)
     if (data.byteLength !== 640) return this.decoder(slot).receive(data)
+    this.measureVoice(slot, new Int16Array(data))
     if (!this.audioReady || this.sound?.state !== 'running') return
     let player = this.players.get(slot)
     if (!player) { player = this.node(this.speaker!); this.players.set(slot, player) }

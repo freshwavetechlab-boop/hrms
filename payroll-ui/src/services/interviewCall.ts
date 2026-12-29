@@ -45,7 +45,14 @@ export function connectionIssue(error: unknown) {
   return 'Could not connect to the video room. Check your network and rejoin. If this continues, ask the organizer to check FrevMeet connectivity.'
 }
 
+// Both room transports append this display tag. It is not part of the name or an access check.
+export function participantLabel(name: string) {
+  const trimmed = name.trim()
+  const label = trimmed.replace(/\s+\(Guest\)$/i, '')
+  return { label, guest: label !== trimmed }
+}
+
 export function initials(name: string) {
-  const words = name.trim().split(/\s+/)
+  const words = participantLabel(name).label.split(/\s+/)
   return [words[0], ...(words.length > 1 ? words.slice(-1) : [])].map(word => Array.from(word)[0]).join('').toLocaleUpperCase() || '?'
 }

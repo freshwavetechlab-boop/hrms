@@ -137,8 +137,7 @@ function ClassicMediaRoom({ grant, devices, onDevicesChange, onLeave, onEvent, o
       }
       setRevision(value => value + 1)
       onDevicesChange({ ...devices, cameraEnabled: room.localParticipant.isCameraEnabled, microphoneEnabled: microphoneEnabled(room.localParticipant) })
-    } catch (error) { onError(interviewDeviceError(error)) }
-    finally { deviceChanging.current = false; setDeviceBusy(false) }
+    } finally { deviceChanging.current = false; setDeviceBusy(false) }
   }
   const selectDevice = async (kind: MediaDeviceKind, id: string) => {
     if (deviceChanging.current || room.state !== 'connected') return

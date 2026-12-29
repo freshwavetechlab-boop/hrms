@@ -4,10 +4,11 @@ import { SendOutlined, SettingOutlined, AppstoreOutlined } from '@ant-design/ico
 import { WorkspaceIcon } from '../theme/WorkspaceTheme'
 import { ParticipantKind, RoomEvent, Track, type Participant, type Room } from 'livekit-client'
 import { isInterviewMicrophone } from '../services/interviewVoicePlayback'
-import type { InterviewDevicePreferences } from '../services/interviewDeviceCheck'
+import type { InterviewDevicePreferences, InterviewInputKind, MeetingAccessIssue } from '../services/interviewDeviceCheck'
+import MeetingAccessHelp from './MeetingAccessHelp'
 import { initials, packetTopic, readPacket, reactions, type RoomPacket } from '../services/interviewCall'
 import { InterviewDeviceSelectors } from './InterviewDeviceCheck'
-import { CallButton, CallIcon, RoomSpeaker, SpeakerButton } from './InterviewControls'
+import { CallButton, CallIcon, ParticipantName, RoomSpeaker, SpeakerButton, VoiceRipples } from './InterviewControls'
 import './InterviewCallStage.css'
 
 function MediaTrack({ track, local }: { track: Track; local: boolean }) {
@@ -36,7 +37,7 @@ type Chat = { name: string; time: string; text: string }
 type Props = {
   room: Room; connection: string; interactive: boolean; micOn: boolean; busy: boolean; audioBlocked: boolean
   devices: InterviewDevicePreferences; availableDevices: MediaDeviceInfo[]; onSelect: (kind: MediaDeviceKind, id: string) => void
-  onToggle: (kind: 'camera' | 'microphone') => void; onError: (error: string) => void; onLeave: () => void
+  onToggle: (kind: InterviewInputKind) => Promise<void>; onError: (error: string) => void; onLeave: () => void
   onEnd?: () => void; details?: ReactNode; tools?: ReactNode; label?: string; onTools?: () => void; recording?: boolean; questionPending?: boolean
 }
 
@@ -50,6 +51,7 @@ export default function InterviewCallStage({ room, connection, interactive, devi
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
   const [sharing, setSharing] = useState(false)
+  const [issue, setIssue] = useState<MeetingAccessIssue>()
   const [emoji, setEmoji] = useState(false)
   const [reaction, setReaction] = useState<{ icon: string; name: string }>()
   const scroll = useRef<HTMLDivElement>(null)
@@ -68,6 +70,9 @@ export default function InterviewCallStage({ room, connection, interactive, devi
     setPanel(panel === next ? null : next)
   }
   const supported = typeof navigator.mediaDevices?.getDisplayMedia === 'function'
+  const toggleDevice = (kind: InterviewInputKind) => {
+    void onToggle(kind).catch(error => setIssue({ kind, error }))
+  }
   const receive = (p: Participant, packet: RoomPacket) => {
     const name = displayName(p)
     if (packet.kind === 'hand') {
@@ -100,14 +105,14 @@ export default function InterviewCallStage({ room, connection, interactive, devi
   }, [panel, messages])
   useEffect(() => {
     const shortcut = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || document.querySelector('[role="dialog"]')) return
+      if (e.defaultPrevented || document.querySelector('[role="dialog"],dialog[open]')) return
       if (e.key === 'Escape') { setPanel(null); setEmoji(false); return }
       if (!connected || busy || e.altKey || e.shiftKey || !(e.metaKey || e.ctrlKey)) return
       if (e.target instanceof HTMLElement && e.target.closest('input,textarea,select,[contenteditable]')) return
       const key = e.key.toLowerCase()
       if (key !== 'd' && key !== 'e') return
       e.preventDefault()
-      if (!e.repeat) onToggle(key === 'd' ? 'microphone' : 'camera')
+      if (!e.repeat) toggleDevice(key === 'd' ? 'microphone' : 'camera')
     }
     document.addEventListener('keydown', shortcut)
     return () => document.removeEventListener('keydown', shortcut)
@@ -125,6 +130,7 @@ export default function InterviewCallStage({ room, connection, interactive, devi
   }
   const present = async () => {
     if (!connected || sharing) return
+    if (!supported && !me.isScreenShareEnabled) { setIssue({ kind: 'screen' }); return }
     setSharing(true)
     try {
       const start = !me.isScreenShareEnabled
@@ -132,7 +138,7 @@ export default function InterviewCallStage({ room, connection, interactive, devi
       if (start && !stage.current) await me.setScreenShareEnabled(false)
       else if (start) { setGrid(false); setPin(''); setPanel(null) }
     } catch (error) {
-      if (!(error instanceof DOMException && error.name === 'AbortError')) onError('Screen sharing did not start. Choose a tab, window or screen and allow sharing in your browser.')
+      if (!(error instanceof DOMException && error.name === 'AbortError')) setIssue({ kind: 'screen', error })
     } finally { setSharing(false) }
   }
   const fullscreen = async () => {
@@ -155,8 +161,10 @@ export default function InterviewCallStage({ room, connection, interactive, devi
     const liveVideo = pub?.track && !pub.isMuted
     const tone = p.isLocal ? 'self' : p.identity === 'candidate' ? 'candidate' : 'panel'
     return <article key={id} className={'iv-tile ' + tone + (screen ? ' presentation' : '') + (p.isSpeaking && !screen ? ' speaking' : '')}>
-      {liveVideo && pub.track ? <MediaTrack track={pub.track} local={p.isLocal} /> : <span className="iv-avatar">{initials(p.name || name)}</span>}
-      <div className="iv-name">{!screen && hands.has(p.identity) && <CallIcon icon="hand" />}{!screen ? name : p.isLocal ? 'Your screen' : name + ' is presenting'}</div>
+      {liveVideo && pub.track ? <MediaTrack track={pub.track} local={p.isLocal} /> : <span className="iv-avatar">{p.isSpeaking && !screen && <VoiceRipples/>}{initials(p.name || name)}</span>}
+      <div className="iv-name">{!screen && hands.has(p.identity) && <CallIcon icon="hand" />}
+        <ParticipantName name={p.name || name} localLabel={p.isLocal ? (screen ? 'Your screen' : 'You') : undefined} suffix={screen && !p.isLocal ? ' is presenting' : undefined}/>
+      </div>
       <div className="iv-indicators">
         {tiles.length > 1 && <CallButton label={(pin === id ? 'Unpin ' : 'Pin ') + name + (screen ? ' presentation' : '')} icon="pin" tone={pin === id ? 'active' : ''} onClick={() => setPin(pin === id ? '' : id)} />}
         {!screen && !micEnabled(p) && <span title="Muted"><CallIcon icon="micOff" /></span>}
@@ -171,6 +179,11 @@ export default function InterviewCallStage({ room, connection, interactive, devi
     <CallButton icon={icon} label={panels[key]} tone={panel === key ? 'active' : 'plain'} onClick={() => togglePanel(key)}>{badge}</CallButton>
   const leave = <CallButton icon="hangup" label="Leave call" tone="end" onClick={onLeave} />
   return <section className="iv-call" aria-label="Video meeting" ref={stage}>
+    {connected && issue && <MeetingAccessHelp issue={issue} close={() => setIssue(undefined)} retry={() => {
+      if (issue.kind === 'screen' && !me.isScreenShareEnabled) void present()
+      if (issue.kind === 'camera' && !me.isCameraEnabled) toggleDevice('camera')
+      if (issue.kind === 'microphone' && !micOn) toggleDevice('microphone')
+    }}/>}
     <div className="iv-call-body">
       <div className="iv-space">
         {!connected && <div className="iv-banner" role="status">{connection === 'connecting' ? 'Connecting to the video room…' : 'Reconnecting…'}</div>}
@@ -190,7 +203,7 @@ export default function InterviewCallStage({ room, connection, interactive, devi
         {panel === 'chat' && <>
           <div className="iv-chat" ref={scroll} role="log">
             <p>Messages are visible to everyone in this call. Your chat history clears when you leave.</p>
-            {messages.map((message, index) => <section key={index}><b>{message.name}</b> <small>{message.time}</small><div>{message.text}</div></section>)}
+            {messages.map((message, index) => <section key={index}><b><ParticipantName name={message.name}/></b> <small>{message.time}</small><div>{message.text}</div></section>)}
           </div>
           <form className="iv-write" onSubmit={event => { event.preventDefault(); if (draft.trim() && !sending) void send({ kind: 'chat', text: draft.trim() }) }}>
             <Input aria-label="Chat message" placeholder="Send a message" bordered={false} value={draft} disabled={sending} maxLength={800} onChange={e => setDraft(e.target.value)} />
@@ -199,7 +212,8 @@ export default function InterviewCallStage({ room, connection, interactive, devi
         </>}
         {panel !== 'chat' && <div className="iv-rail-content">
           {panel === 'people' && people.map(p => <div key={p.identity} className="iv-person">
-            <span className="iv-avatar">{initials(p.name || displayName(p))}</span><strong>{displayName(p)}</strong>
+            <span className="iv-avatar">{initials(p.name || displayName(p))}</span>
+            <strong><ParticipantName name={p.name || displayName(p)} localLabel={p.isLocal ? 'You' : undefined}/></strong>
             {hands.has(p.identity) && <CallIcon icon="hand"/>}<CallIcon icon={micEnabled(p) ? 'mic' : 'micOff'}/>
           </div>)}
           {panel === 'info' && details}
@@ -228,12 +242,12 @@ export default function InterviewCallStage({ room, connection, interactive, devi
       <div className="iv-buttons">
         {emoji && reactionPicker}
         <div className="iv-pair"><CallButton icon="up" label="Audio settings" onClick={() => togglePanel('devices')} />
-          <CallButton icon={micOn ? 'mic' : 'micOff'} tone={micOn ? '' : 'off'} label={micOn ? 'Mute microphone' : 'Turn on microphone'} disabled={!connected || busy} onClick={() => onToggle('microphone')} /></div>
+          <CallButton icon={micOn ? 'mic' : 'micOff'} tone={micOn ? '' : 'off'} label={micOn ? 'Mute microphone' : 'Turn on microphone'} disabled={!connected || busy} onClick={() => toggleDevice('microphone')} /></div>
         <SpeakerButton disabled={!connected}/>
         <div className="iv-pair"><CallButton icon="up" label="Video settings" onClick={() => togglePanel('devices')} />
-          <CallButton icon={me.isCameraEnabled ? 'camera' : 'cameraOff'} tone={me.isCameraEnabled ? '' : 'off'} label={me.isCameraEnabled ? 'Turn camera off' : 'Turn on camera'} disabled={!connected || busy} onClick={() => onToggle('camera')} /></div>
+          <CallButton icon={me.isCameraEnabled ? 'camera' : 'cameraOff'} tone={me.isCameraEnabled ? '' : 'off'} label={me.isCameraEnabled ? 'Turn camera off' : 'Turn on camera'} disabled={!connected || busy} onClick={() => toggleDevice('camera')} /></div>
         {interactive && <>
-          <CallButton icon="present" tone={me.isScreenShareEnabled ? 'active' : ''} label={!supported ? 'Screen sharing is unavailable in this browser' : me.isScreenShareEnabled ? 'Stop presenting' : 'Present now'} disabled={!connected || !supported || sharing} onClick={() => void present()} />
+          <CallButton icon="present" tone={me.isScreenShareEnabled ? 'active' : ''} label={!supported ? 'Screen sharing is unavailable in this browser' : me.isScreenShareEnabled ? 'Stop presenting' : 'Present now'} disabled={!connected || sharing} onClick={() => void present()} />
           <div className="iv-extra"><CallButton icon="smile" tone={emoji ? 'active' : ''} label="Send a reaction" disabled={!connected} onClick={() => setEmoji(!emoji)} />{handButton}</div>
         </>}
         <CallButton icon="more" label="More options" tone={panel === 'more' ? 'active' : ''} onClick={() => togglePanel('more')}>{(unread || questionPending || hands.size > 0) && <i className="iv-dot" />}</CallButton>

@@ -1,4 +1,10 @@
 export type InterviewInputKind = 'camera' | 'microphone'
+export type MeetingAccessKind = InterviewInputKind | 'both' | 'screen'
+export type MeetingAccessIssue = { kind: MeetingAccessKind; error?: unknown }
+export function permissionBlocked(error: unknown) {
+  return !!error && typeof error === 'object' && 'name' in error &&
+    (error.name === 'NotAllowedError' || error.name === 'SecurityError' || error.name === 'PermissionDeniedError')
+}
 export type InterviewDevicePreferences = {
   cameraId: string; microphoneId: string; speakerId: string;
   cameraEnabled: boolean; microphoneEnabled: boolean;
@@ -11,7 +17,7 @@ export const supportsInterviewSpeakerSelection = () => typeof HTMLMediaElement !
 
 export function interviewDeviceError(error: unknown) {
   const name = error && typeof error === 'object' && 'name' in error ? error.name : ''
-  if (name === 'NotAllowedError' || name === 'SecurityError') return 'Permission blocked. Allow this site in browser camera/microphone settings, then retry.'
+  if (permissionBlocked(error)) return 'Permission blocked. Allow this site in browser camera/microphone settings, then retry.'
   if (name === 'NotFoundError') return 'No device found. Connect a camera or microphone, then retry.'
   if (name === 'NotReadableError' || name === 'AbortError') return 'Device is unavailable or in use. Close other camera/microphone apps, then retry.'
   if (name === 'OverconstrainedError') return 'Selected device is unavailable. Choose another device or System default.'
@@ -19,8 +25,10 @@ export function interviewDeviceError(error: unknown) {
 }
 
 // Browser-local preview only: no recording, network upload, storage or automatic permission request.
-// Separate requests let a microphone work even if the camera is denied. Generation guards stop
-// streams from late permission dialogs after Cancel, device changes, joining or unmount.
+// The combined preview uses one browser request. The individual controls work independently.
+const selectedDevice = (id: string) => id ? { deviceId: { exact: id } } : {}
+const cameraConstraints = (id: string) => ({ ...selectedDevice(id), width: { ideal: 640 }, height: { ideal: 360 } })
+const micConstraints = (id: string) => ({ ...selectedDevice(id), echoCancellation: true, noiseSuppression: true })
 export class InterviewDeviceCheck {
   private streams: Partial<Record<InterviewInputKind, MediaStream>> = {}
   private generation = { camera: 0, microphone: 0 }
@@ -32,25 +40,55 @@ export class InterviewDeviceCheck {
     this.changed = changed; this.acquire = acquire
   }
 
-  async start(kind: InterviewInputKind, deviceId = '') {
+  private attach(kind: InterviewInputKind, generation: number, stream: MediaStream) {
+    if (this.disposed || generation !== this.generation[kind]) { stream.getTracks().forEach(track => track.stop()); return }
+    this.streams[kind] = stream
+    for (const track of stream.getTracks()) track.addEventListener('ended', () => {
+      if (this.disposed || this.streams[kind] !== stream) return
+      this.stop(kind)
+      this.changed(kind, null, 'Device disconnected or permission revoked. Reconnect it and check again.')
+    }, { once: true })
+    this.changed(kind, stream)
+  }
+
+  async startBoth(cameraId = '', microphoneId = ''): Promise<MeetingAccessIssue | undefined> {
+    if (this.disposed) return
+    this.stopAll()
+    const { camera, microphone } = this.generation
+    let stream: MediaStream | undefined
+    try {
+      stream = await this.acquire({ video: cameraConstraints(cameraId), audio: micConstraints(microphoneId) })
+      if (this.disposed || (camera !== this.generation.camera && microphone !== this.generation.microphone)) {
+        stream.getTracks().forEach(track => track.stop())
+        return
+      }
+      const video = new MediaStream(stream.getVideoTracks())
+      const audio = new MediaStream(stream.getAudioTracks())
+      this.attach('camera', camera, video)
+      this.attach('microphone', microphone, audio)
+    } catch (error) {
+      stream?.getTracks().forEach(track => track.stop())
+      const video = !this.disposed && camera === this.generation.camera
+      const audio = !this.disposed && microphone === this.generation.microphone
+      if (video) this.changed('camera', null, interviewDeviceError(error))
+      if (audio) this.changed('microphone', null, interviewDeviceError(error))
+      if (video || audio) return { kind: video && audio ? 'both' : video ? 'camera' : 'microphone', error }
+    }
+  }
+  async start(kind: InterviewInputKind, deviceId = ''): Promise<MeetingAccessIssue | undefined> {
     if (this.disposed) return
     this.stop(kind)
     const generation = this.generation[kind]
     try {
-      const device = deviceId ? { deviceId: { exact: deviceId } } : {}
       const stream = await this.acquire(kind === 'camera'
-        ? { video: { ...device, width: { ideal: 640 }, height: { ideal: 360 } }, audio: false }
-        : { audio: { ...device, echoCancellation: true, noiseSuppression: true }, video: false })
-      if (this.disposed || generation !== this.generation[kind]) { stream.getTracks().forEach(track => track.stop()); return }
-      this.streams[kind] = stream
-      for (const track of stream.getTracks()) track.addEventListener('ended', () => {
-        if (this.disposed || this.streams[kind] !== stream) return
-        this.stop(kind)
-        this.changed(kind, null, 'Device disconnected or permission revoked. Reconnect it and check again.')
-      }, { once: true })
-      this.changed(kind, stream)
+        ? { video: cameraConstraints(deviceId), audio: false }
+        : { audio: micConstraints(deviceId), video: false })
+      this.attach(kind, generation, stream)
     } catch (error) {
-      if (!this.disposed && generation === this.generation[kind]) this.changed(kind, null, interviewDeviceError(error))
+      if (!this.disposed && generation === this.generation[kind]) {
+        this.changed(kind, null, interviewDeviceError(error))
+        return { kind, error }
+      }
     }
   }
   stop(kind: InterviewInputKind) {

@@ -1,4 +1,20 @@
 import { createContext, useContext, type ReactNode } from 'react'
+import { participantLabel } from '../services/interviewCall'
+import { WorkspaceIcon } from '../theme/WorkspaceTheme'
+
+export function VoiceRipples() {
+  return <span className="iv-voice-ripples" aria-hidden="true"><i/><i/><i/><i/><i/><i/></span>
+}
+
+export function ParticipantName({ name, localLabel, suffix }: { name: string; localLabel?: string; suffix?: string }) {
+  const { label, guest } = participantLabel(name)
+  const text = (localLabel || label) + (suffix || '')
+  if (!guest) return <>{text}</>
+  return <span className="iv-guest-label">
+    <span title={text}>{text}</span>
+    <span className="iv-guest-badge"><WorkspaceIcon icon="role"/>Guest</span>
+  </span>
+}
 
 const paths = {
   speaker: <path d="M3 9h4l5-4v14l-5-4H3z M16 8a6 6 0 0 1 0 8 M19 5a10 10 0 0 1 0 14"/>,

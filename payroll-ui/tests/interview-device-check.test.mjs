@@ -7,7 +7,10 @@ import ts from 'typescript'
 const code = ts.transpileModule(readFileSync(new URL('../src/services/interviewDeviceCheck.ts', import.meta.url), 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText
-const sandbox = vm.createContext({ exports: {}, Error })
+const sandbox = vm.createContext({ exports: {}, Error, MediaStream: class {
+  constructor(tracks) { this.tracks = tracks }
+  getTracks() { return this.tracks }
+} })
 vm.runInContext(code, sandbox)
 const { InterviewDeviceCheck, interviewDeviceError, interviewMicrophoneLevel } = sandbox.exports
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r }); return { promise, resolve } }
@@ -15,6 +18,58 @@ function stream() {
   const track = { stops: 0, callbacks: {}, stop() { this.stops++ }, addEventListener(kind, callback) { this.callbacks[kind] = callback } }
   return { getTracks: () => [track], track }
 }
+function combined() {
+  const video = stream().track, audio = stream().track
+  return { video, audio, getTracks: () => [video, audio], getVideoTracks: () => [video], getAudioTracks: () => [audio] }
+}
+test('preview requests both permissions once and keeps independent tracks', async () => {
+  const updates = {}, calls = [], pair = combined()
+  const check = new InterviewDeviceCheck((kind, stream) => { updates[kind] = stream }, async constraints => {
+    calls.push(constraints)
+    return pair
+  })
+  assert.equal(calls.length, 0)
+  assert.equal(await check.startBoth('back', 'headset'), undefined)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].video.deviceId.exact, 'back')
+  assert.equal(calls[0].audio.deviceId.exact, 'headset')
+  assert.deepEqual(updates.camera.getTracks(), [pair.video])
+  assert.deepEqual(updates.microphone.getTracks(), [pair.audio])
+  check.stop('camera')
+  assert.equal(pair.video.stops, 1)
+  assert.equal(pair.audio.stops, 0)
+  check.dispose()
+  assert.equal(pair.audio.stops, 1)
+})
+test('blocked preview reports one issue, retries only on request and permits mic alone', async () => {
+  const calls = [], audio = stream()
+  const check = new InterviewDeviceCheck(() => {}, async constraints => {
+    calls.push(constraints)
+    if (constraints.video) throw { name: 'NotAllowedError' }
+    return audio
+  })
+  const issue = await check.startBoth()
+  assert.equal(issue.kind, 'both')
+  assert.equal(sandbox.exports.permissionBlocked(issue.error), true)
+  assert.equal(calls.length, 1)
+  assert.equal(await check.start('microphone'), undefined)
+  assert.equal((await check.start('camera')).kind, 'camera')
+  assert.equal(audio.track.stops, 0)
+  check.dispose()
+})
+for (const cancel of ['camera', 'both']) test('combined permission result after cancelling ' + cancel + ' respects consent', async () => {
+  const pair = combined(), gate = deferred(), updates = []
+  const check = new InterviewDeviceCheck((kind, stream) => { if (stream) updates.push(kind) }, () => gate.promise)
+  const pending = check.startBoth()
+  if (cancel === 'both') check.dispose()
+  else check.stop('camera')
+  gate.resolve(pair)
+  await pending
+  assert.deepEqual(updates, cancel === 'both' ? [] : ['microphone'])
+  assert.equal(pair.video.stops, 1)
+  assert.equal(pair.audio.stops, cancel === 'both' ? 1 : 0)
+  check.dispose()
+})
 test('no capture without an explicit start; exact devices and separate permission requests', async () => {
   const calls = [], audio = stream(), video = stream()
   const check = new InterviewDeviceCheck(() => {}, async constraints => { calls.push(constraints); return constraints.video ? video : audio })

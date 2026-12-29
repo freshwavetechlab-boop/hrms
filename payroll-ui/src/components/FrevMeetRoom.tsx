@@ -4,8 +4,10 @@ import type { FrevMeetGrant } from '../types/internalInterviews'
 import { FrevMeetMedia, readPeers, type Peer } from '../services/frevMeetMedia'
 import { initials, reactions } from '../services/interviewCall'
 import type { CaptureState, VideoSource } from '../shared/RelayVideo'
-import { CallButton, CallIcon, RoomSpeaker, SpeakerButton } from './InterviewControls'
+import { CallButton, CallIcon, ParticipantName, RoomSpeaker, SpeakerButton, VoiceRipples } from './InterviewControls'
 import FrevMeetInterviewer from './FrevMeetInterviewer'
+import MeetingAccessHelp from './MeetingAccessHelp'
+import type { MeetingAccessIssue } from '../services/interviewDeviceCheck'
 import './InterviewCallStage.css'
 import './FrevMeet.css'
 
@@ -29,6 +31,7 @@ export default function FrevMeetRoom(props: Props) {
   const [audioSession, setAudioSession] = useState<FrevMeetMedia>()
   const send = useRef<(value: object) => boolean>(() => false)
   const [peers, setPeers] = useState<Peer[]>([])
+  const [speaking, setSpeaking] = useState<Record<number, boolean>>({})
   const [self, setSelf] = useState(0)
   const [capture, setCapture] = useState<Record<VideoSource, CaptureState>>(idle)
   const [visible, setVisible] = useState<Record<string, boolean>>({})
@@ -36,6 +39,7 @@ export default function FrevMeetRoom(props: Props) {
   const [busy, setBusy] = useState(false)
   const [blocked, setBlocked] = useState(false)
   const [notice, setNotice] = useState('')
+  const [issue, setIssue] = useState<MeetingAccessIssue>()
   const [status, setStatus] = useState('Connecting…')
   const [pane, setPane] = useState<Panel>()
   const [draft, setDraft] = useState('')
@@ -49,11 +53,12 @@ export default function FrevMeetRoom(props: Props) {
   const connected = !!me && status === 'Connected'
   const toggle = (next: Panel) => {
     if (next === 'Interview tools') props.onTools?.()
+    if (next === 'Chat') setUnread(false)
     setPane(old => old === next ? undefined : next)
     setEmoji(false)
   }
   useEffect(() => {
-    if (pane === 'Chat') { setUnread(false); chatEnd.current?.scrollIntoView({ block: 'nearest' }) }
+    if (pane === 'Chat') chatEnd.current?.scrollIntoView({ block: 'nearest' })
   }, [chat, pane])
   useEffect(() => {
     if (!reaction) return
@@ -88,6 +93,8 @@ export default function FrevMeetRoom(props: Props) {
       if (stopped) return
       release()
       setAudioSession(undefined)
+      setIssue(undefined)
+      setSpeaking({})
       setSelf(0); setPeers([]); setVisible({}); setCapture(idle); setPin(''); setBusy(false)
       if (attempts === 0 && joined) latest.current.onEvent('connection-lost')
       if (!latest.current.renew || ++attempts > 4) return fail('Unable to reconnect to FrevMeet. Please rejoin.')
@@ -148,6 +155,7 @@ export default function FrevMeetRoom(props: Props) {
           joined = true
           const call = media.current = new FrevMeetMedia(own, {
             send: transmit, blocked: setBlocked, error: setNotice,
+            speaking: (slot, active) => setSpeaking(old => ({ ...old, [slot]: active })),
             canvas: (slot, source) => canvases.current.get(key(slot, source)),
             video: (slot, source, active) => setVisible(old => ({ ...old, [key(slot, source)]: active })),
             capture: (source, state) => {
@@ -167,8 +175,12 @@ export default function FrevMeetRoom(props: Props) {
             if (media.current !== call) return
             setAudioSession(call)
             if (!initial) return
-            if (devices.microphoneEnabled) await call.unmute().catch(() => setNotice('Microphone unavailable. Check permission and retry.'))
-            if (devices.cameraEnabled && media.current === call) await call.start('camera').catch(() => setNotice('Camera unavailable. Check permission and retry.'))
+            if (devices.microphoneEnabled) await call.unmute().catch(error => {
+              if (media.current === call) setIssue({ kind: 'microphone', error })
+            })
+            if (devices.cameraEnabled && media.current === call) await call.start('camera').catch(error => {
+              if (media.current === call) setIssue({ kind: 'camera', error })
+            })
           }).finally(() => { if (media.current === call) setBusy(false) })
           return
         }
@@ -187,14 +199,17 @@ export default function FrevMeetRoom(props: Props) {
         }
         const sender = current.find(p => p.slot === event.slot)
         if (!sender || sender.slot === own) return
-        if (event.type === 'mute' && typeof event.muted === 'boolean') update(sender.slot, { muted: event.muted })
+        if (event.type === 'mute' && typeof event.muted === 'boolean') {
+          if (event.muted) media.current?.stopSpeaking(sender.slot)
+          update(sender.slot, { muted: event.muted })
+        }
         if (event.type === 'hand' && typeof event.raised === 'boolean') update(sender.slot, { hand: event.raised })
         if (event.type === 'video-state' && event.active === false && ['screen','camera'].includes(event.source))
           media.current?.stopVideo(sender.slot, event.source)
         if (event.type === 'reaction' && reactions.some(icon => icon === event.icon)) setReaction(sender.name + '  ' + event.icon)
         if (event.type === 'chat' && typeof event.text === 'string' && event.text.length <= 1000) {
           setChat(old => [...old.slice(-149), { name: sender.name, text: event.text }])
-          setUnread(true)
+          if (!chatEnd.current) setUnread(true)
         }
       }
     }
@@ -206,18 +221,23 @@ export default function FrevMeetRoom(props: Props) {
   }, [props.grant])
 
   const mic = async () => {
+    const call = media.current
+    if (!connected || !call || busy) return
     setBusy(true)
     try {
-      if (me?.muted) await media.current?.unmute()
-      else media.current?.mute()
-    } catch { setNotice('Allow microphone access and try again.') }
-    finally { setBusy(false) }
+      if (me?.muted) await call.unmute()
+      else call.mute()
+    } catch (error) { if (media.current === call) setIssue({ kind: 'microphone', error }) }
+    finally { if (media.current === call) setBusy(false) }
   }
   const video = async (source: VideoSource) => {
+    const call = media.current
+    if (!connected || !call) return
     try {
-      if (capture[source] !== 'off') media.current?.stop(source)
-      else await media.current?.start(source)
-    } catch { setNotice(source === 'camera' ? 'Cannot start the camera. Check permissions and VP8 support.' : 'Choose a screen or window to share in a supported browser.') }
+      if (capture[source] !== 'off') call.stop(source)
+      else if (source === 'screen' && typeof navigator.mediaDevices?.getDisplayMedia !== 'function') setIssue({ kind: source })
+      else await call.start(source)
+    } catch (error) { if (media.current === call) setIssue({ kind: source, error }) }
   }
   const tiles = peers.flatMap(peer => (['camera', 'screen'] as const)
     .filter(source => source === 'camera' || visible[key(peer.slot, source)])
@@ -232,15 +252,25 @@ export default function FrevMeetRoom(props: Props) {
     </div>
     {blocked && !speakerMuted && <button className="fm-feedback" onClick={() => media.current?.resume()}>Enable meeting audio</button>}
     {notice && <button className="fm-feedback" onClick={() => setNotice('')}>{notice} ×</button>}
+    {connected && issue && <MeetingAccessHelp issue={issue} close={() => setIssue(undefined)} retry={() => {
+      const { kind } = issue
+      if (kind === 'microphone' && me?.muted) void mic()
+      if ((kind === 'screen' || kind === 'camera') && capture[kind] === 'off') void video(kind)
+    }}/>}
     <div className="iv-call-body">
       {!connected ? <div className="fm-wait"><i/>{status}</div> : <div className={'fm-grid' + (featured ? ' focused' : '')} data-tiles={tiles.length} style={{
         gridTemplateColumns: featured ? undefined : 'repeat(' + Math.ceil(Math.sqrt(tiles.length)) + ', minmax(0, 1fr))',
       }}>
         {tiles.map(t => <article key={t.id} className={'iv-tile ' + (featured?.id === t.id ? 'fm-focus ' : '') + (t.slot === self ? 'self' : 'panel')}>
-          {!visible[t.id] && <span className="iv-avatar">{initials(t.name)}</span>}
+          {!visible[t.id] && <span className="iv-avatar">
+            {t.source === 'camera' && !t.muted && speaking[t.slot] && <VoiceRipples/>}
+            {initials(t.name)}
+          </span>}
           <canvas ref={el => { if (el) canvases.current.set(t.id, el); else canvases.current.delete(t.id) }}
             hidden={!visible[t.id]} className={t.source === 'screen' ? 'screen' : ''}/>
-          <div className="iv-name">{t.hand && <CallIcon icon="hand"/>}{t.slot === self ? 'You' : t.name}{t.source === 'screen' && ' · Presenting'}</div>
+          <div className="iv-name">{t.hand && <CallIcon icon="hand"/>}
+            <ParticipantName name={t.name} localLabel={t.slot === self ? 'You' : undefined} suffix={t.source === 'screen' ? ' · Presenting' : undefined}/>
+          </div>
           <div className="iv-indicators">{t.muted && <span><CallIcon icon="micOff"/></span>}
             <CallButton icon="pin" label={'Pin ' + t.name + ' ' + t.source} pressed={pin === t.id} onClick={() => setPin(pin === t.id ? '' : t.id)}/></div>
         </article>)}
@@ -251,8 +281,11 @@ export default function FrevMeetRoom(props: Props) {
       {pane && <aside className="iv-rail fm-rail" aria-label={pane}>
         <div className="iv-rail-title"><strong>{pane}</strong><CallButton icon="close" label="Close panel" onClick={() => setPane(undefined)}/></div>
         <div className="fm-scroll">
-          {pane === 'People' && peers.map(p => <div className="fm-person" key={p.slot}><b>{initials(p.name)}</b>{p.name}{p.slot === self && ' (You)'}{p.hand && <CallIcon icon="hand"/>}<CallIcon icon={p.muted ? 'micOff' : 'mic'}/></div>)}
-          {pane === 'Chat' && <>{!chat.length && <p>Messages are visible to everyone currently in this room.</p>}{chat.map((m,i) => <p key={i}><b>{m.name}</b><br/>{m.text}</p>)}<div ref={chatEnd}/></>}
+          {pane === 'People' && peers.map(p => <div className="fm-person" key={p.slot}>
+            <b>{initials(p.name)}</b><ParticipantName name={p.name} suffix={p.slot === self ? ' (You)' : undefined}/>
+            {p.hand && <CallIcon icon="hand"/>}<CallIcon icon={p.muted ? 'micOff' : 'mic'}/>
+          </div>)}
+          {pane === 'Chat' && <>{!chat.length && <p>Messages are visible to everyone currently in this room.</p>}{chat.map((m,i) => <p key={i}><b><ParticipantName name={m.name}/></b><br/>{m.text}</p>)}<div ref={chatEnd}/></>}
           {pane === 'Meeting details' && props.details}
           {pane === 'Interview tools' && props.tools}
         </div>
@@ -268,7 +301,7 @@ export default function FrevMeetRoom(props: Props) {
       <CallButton icon={me?.muted ? 'micOff' : 'mic'} tone={me?.muted ? 'off' : ''} label={me?.muted ? 'Turn on microphone' : 'Mute microphone'} disabled={!connected || busy} onClick={() => void mic()}/>
       <SpeakerButton disabled={!connected}/>
       <CallButton icon={capture.camera === 'off' ? 'cameraOff' : 'camera'} tone={capture.camera === 'off' ? 'off' : ''} label={capture.camera === 'off' ? 'Turn on camera' : 'Turn camera off'} disabled={!connected || busy} onClick={() => void video('camera')}/>
-      <CallButton icon="present" label={capture.screen === 'off' ? 'Present now' : 'Stop presenting'} tone={capture.screen !== 'off' ? 'active' : ''} disabled={!connected || !navigator.mediaDevices?.getDisplayMedia} onClick={() => void video('screen')}/>
+      <CallButton icon="present" label={capture.screen === 'off' ? 'Present now' : 'Stop presenting'} tone={capture.screen !== 'off' ? 'active' : ''} disabled={!connected} onClick={() => void video('screen')}/>
       <CallButton icon="hand" label={me?.hand ? 'Lower hand' : 'Raise hand'} tone={me?.hand ? 'active' : ''} disabled={!connected} onClick={() => {
         if (me && send.current({type:'hand',raised:!me.hand})) setPeers(old => old.map(p => p.slot === self ? { ...p, hand: !me.hand } : p))
       }}/>

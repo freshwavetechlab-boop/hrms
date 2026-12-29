@@ -6,6 +6,9 @@ import ts from 'typescript'
 
 const source = readFileSync(new URL('../src/services/frevMeetMedia.ts', import.meta.url), 'utf8')
 const peer = slot => ({ slot, name: 'Guest ' + slot, muted: false, hand: false })
+function voiceFrame(volume = 1600) {
+  return Int16Array.from({ length: 320 }, (_, i) => i % 2 === 0 ? volume : -volume)
+}
 const createSpeaker = () => ({ gain: { value: 1 }, connect(dest) { this.destination = dest }, disconnect() {} })
 function load(overrides = {}) {
   const audio = [], video = []
@@ -52,8 +55,9 @@ test('the AI only taps the active local mic and cancels on mute without opening 
     async close() {}
     createMediaStreamSource() { return { connect() {} } }
   }
-  const { FrevMeetMedia, audio } = load({ AudioContext, navigator: { mediaDevices: { getUserMedia: async () => { opens++; return stream } } } })
-  const media = new FrevMeetMedia(1, { send() {}, mute() {}, blocked() {}, error: assert.fail }, {})
+  const { FrevMeetMedia, audio } = load({ AudioContext, window: { setTimeout, clearTimeout }, performance, navigator: { mediaDevices: { getUserMedia: async () => { opens++; return stream } } } })
+  const changes = []
+  const media = new FrevMeetMedia(1, { send() {}, mute() {}, blocked() {}, error: assert.fail, speaking: (...args) => changes.push(args) }, {})
   media.setSpeakerMuted(true) // retained when a socket is replaced
   await media.init()
   assert.throws(() => media.answerInput(), /microphone/)
@@ -73,12 +77,56 @@ test('the AI only taps the active local mic and cancels on mute without opening 
   assert.equal(audio[1].output.gain.value, 0)
   assert.equal(cancelled, 0)
   assert.equal(frames, 0)
+  audio[0].port.onmessage({ data: voiceFrame().buffer })
+  audio[0].port.onmessage({ data: voiceFrame().buffer })
+  assert.deepEqual(changes, [[1, true]])
   audio[0].port.onmessage({ data: new ArrayBuffer(640) })
   media.mute()
+  assert.deepEqual(changes, [[1, true], [1, false]])
   audio[0].port.onmessage({ data: new ArrayBuffer(640) })
   assert.throws(() => media.answerInput(), /microphone/)
   media.close()
-  assert.deepEqual({ opens, frames, stopped, cancelled }, { opens: 1, frames: 1, stopped: 1, cancelled: 1 })
+  assert.deepEqual({ opens, frames, stopped, cancelled }, { opens: 1, frames: 3, stopped: 1, cancelled: 1 })
+})
+
+test('only the speaking slot lights up and silence, departure and reconnect clear its timer', () => {
+  let now = 0, next = 0
+  const timers = new Map(), changes = []
+  const { FrevMeetMedia } = load({
+    performance: { now: () => now },
+    window: {
+      setTimeout(fn, ms) { timers.set(++next, { fn, at: now + ms }); return next },
+      clearTimeout(id) { timers.delete(id) },
+    },
+  })
+  const advance = ms => {
+    now += ms
+    for (const [id, { fn, at }] of timers) if (at <= now) { timers.delete(id); fn() }
+  }
+  const media = new FrevMeetMedia(1, { speaking: (...args) => changes.push(args) }, {})
+  media.roster([peer(1), peer(2), peer(3)])
+  const packet = (slot, volume) => {
+    const data = new Uint8Array(641)
+    data[0] = slot
+    data.set(new Uint8Array(voiceFrame(volume).buffer), 1)
+    media.receive(data.buffer)
+  }
+  for (const slot of [1, 4, 3]) { packet(slot); packet(slot, slot === 3 ? 12 : 1000) }
+  advance(200)
+  packet(2); packet(3, 0)
+  assert.deepEqual(changes, [])
+  advance(20); packet(2)
+  advance(300); packet(2)
+  advance(100)
+  assert.deepEqual(changes, [[2, true]])
+  advance(280)
+  assert.deepEqual(changes, [[2, true], [2, false]])
+  packet(3); packet(3)
+  media.roster([peer(1), peer(2)])
+  assert.deepEqual(changes.slice(-2), [[3, true], [3, false]])
+  packet(2); packet(2)
+  media.close()
+  assert.equal(timers.size, 0)
 })
 
 test('AI playback uses the meeting speaker and stops immediately on panel takeover', async () => {
