@@ -187,14 +187,10 @@ internal static class TestMeetingEndpoints
             var name = Label(guest.Name, 50);
             var ticket = links.Read(id, context.Request.Headers["X-Interview-Token"]);
             var meeting = await repository.MeetingAsync(ticket, true);
-            if (FrevMeet.Pinned(meeting.ConfigurationJson) is { } meet)
-            {
-                var seat = links.Seat(meeting, guest.ResumeSeat);
-                return Results.Ok(await transport.MeetGrantAsync(meet, meeting.RoomId, meeting.EndUtc,
-                    seat.Identity, name, context.Request.Headers.Origin, ct, 12, seat.Receipt));
-            }
-            var options = await transport.EnsureMeetingRoomAsync(meeting.RoomId, meeting.EndUtc, ct);
-            return Results.Ok(transport.MeetingGrant(options, meeting.RoomId, meeting.EndUtc, name));
+            var meet = FrevMeet.Required(meeting.ConfigurationJson);
+            var seat = links.Seat(meeting, guest.ResumeSeat);
+            return Results.Ok(await transport.MeetGrantAsync(meet, meeting.RoomId, meeting.EndUtc,
+                seat.Identity, name, context.Request.Headers.Origin, ct, 12, seat.Receipt));
         });
     }
 }

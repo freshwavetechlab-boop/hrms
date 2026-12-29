@@ -49,7 +49,7 @@ export function interviewActivity(events: InternalInterviewEvent[], finished: bo
     if (questionLabels.has(event.kind)) groups.questions.push(event)
     else if (event.kind === 'note') groups.notes.push(event)
     else if (browserLabels.has(event.kind)) groups.browser.push(event)
-    else if (!['media-presence', 'ai-review', 'ai-summary'].includes(event.kind) && !(finished && event.kind === 'ai-error')) groups.session.push(event)
+    else if (!['media-presence', 'ai-review', 'ai-summary', 'room-transcript', 'transcript-status'].includes(event.kind) && !(finished && event.kind === 'ai-error')) groups.session.push(event)
   }
   return groups
 }

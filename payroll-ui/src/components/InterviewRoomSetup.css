@@ -49,7 +49,12 @@
 .ir-list summary { cursor: pointer; font-weight: 650; }
 .ir-list>label, .ir-consent label { display: flex; gap: 9px; align-items: center; cursor: pointer; }
 .ir-list>label, .ir-list>.ir-between { border-top: 1px solid #dce8f5; margin-top: 10px; padding-top: 10px; }
-.ir-consent small { margin-top: 5px; }
+.ir-consent {
+  background: linear-gradient(125deg,#fff,#eff7ff); padding: 12px 16px; border-radius: 15px; border: 1px solid #cde5f9;
+}
+.ir-consent summary { color: #185684; font-weight: 650; cursor: pointer; }
+.ir-consent label { margin-top: 12px; min-height: 30px; }
+.ir-consent small { margin-top: 8px; }
 .ir-button, .ir-send {
   display: inline-flex; align-items: center; justify-content: center; gap: 8px; cursor: pointer;
   color: #164d79; border-radius: 11px; border: 1px solid #bdd8f1; font: inherit; font-weight: 620;

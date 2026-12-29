@@ -1,14 +1,12 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { Alert, Button, Modal, Space, Tag, message } from 'antd'
-import { AudioMutedOutlined, AudioOutlined, DesktopOutlined, MinusOutlined, PhoneFilled, PhoneOutlined, SyncOutlined, VideoCameraOutlined } from '@ant-design/icons'
-import type { RemoteTrack, Room } from 'livekit-client'
+import { Alert, Button, Modal, Space, message } from 'antd'
+import { AudioMutedOutlined, DesktopOutlined, MinusOutlined, PhoneFilled, PhoneOutlined, SyncOutlined, VideoCameraOutlined } from '@ant-design/icons'
 import ringtone from '../assets/support-ticket.wav'
 import { RelayVoice, relayName, type RelayGrant } from './RelayVoice'
 import './SupportCall.css'
 
-type Grant = { transport?: 'LiveKit'; url: string; token: string }
-type Call = { id: string; ticketNumber: string; direct?: boolean; incoming?: boolean; transport?: 'LiveKit' | typeof relayName; state: 'ringing' | 'connecting' | 'connected' | 'missed'; grant?: Grant | RelayGrant; startedAt?: string }
+type Call = { id: string; ticketNumber: string; direct?: boolean; incoming?: boolean; transport?: typeof relayName; state: 'ringing' | 'connecting' | 'connected' | 'missed'; grant?: RelayGrant; startedAt?: string }
 type Request = (path: string, init: RequestInit) => Promise<Response>
 type Props = { request: Request; children?: ReactNode }
 type CallTarget = { employee?: string; onMinimize?: () => void } & (
@@ -74,7 +72,7 @@ export function SupportCall({ request, children }: Props) {
       throw new Error(reason)
     }
     return data?.id ? data as Call : null
-  }, [path, request])
+  }, [admin, path, request])
 
   const hangUp = useCallback(() => {
     const active = current.current
@@ -234,7 +232,7 @@ export function SupportCall({ request, children }: Props) {
       footer={null} maskClosable={false} keyboard={false} closable={false} zIndex={1500}>
       <div className="frev-call">
         {call.grant?.transport === relayName ? <RelayVoice grant={call.grant} requestTicket={voiceTicket} onEnd={hangUp} onJoined={joined} onActivity={setActivity} />
-          : call.grant ? <CallMedia grant={call.grant} cameraAllowed={!!call.direct} onEnd={hangUp} onJoined={joined} onActivity={setActivity} /> : <>
+          : <>
           <div className="frev-call-ring"><PhoneFilled /></div>
           <strong>{!answering ? call.state === 'connecting' ? 'Connecting…' : `Calling ${target?.employee || 'employee'}…` : call.direct ? `${call.ticketNumber} is calling` : 'Incoming support call'}</strong>
           <span>{!answering ? call.direct ? 'Waiting for an answer in the admin portal.' : 'Waiting for an answer in the employee portal.' : call.direct || call.transport === relayName
@@ -270,110 +268,4 @@ function CallBubble({ activity, ticket, restore }: { activity: string; ticket: s
     <span>{waiting ? <SyncOutlined spin /> : activity === 'Sharing screen' ? <DesktopOutlined />
       : activity === 'Camera on' ? <VideoCameraOutlined /> : activity === 'Muted' ? <AudioMutedOutlined /> : '✓'}</span>
   </button>
-}
-
-function CallMedia({ grant, cameraAllowed, onEnd, onJoined, onActivity }: { grant: Grant; cameraAllowed: boolean; onEnd: () => void; onJoined: () => void; onActivity: (value: string) => void }) {
-  const room = useRef<Room | null>(null)
-  const media = useRef<HTMLDivElement>(null)
-  const [ready, setReady] = useState(false)
-  const [joined, setJoined] = useState(false)
-  useEffect(() => { if (joined) onJoined() }, [joined, onJoined])
-  const [mic, setMic] = useState(false)
-  const [sharing, setSharing] = useState(false)
-  const [camera, setCamera] = useState(false)
-  useEffect(() => {
-    onActivity(sharing ? 'Sharing screen' : !joined ? 'Connecting' : camera ? 'Camera on' : mic ? 'In call' : 'Muted')
-  }, [sharing, camera, joined, mic, onActivity])
-  const [blocked, setBlocked] = useState(false)
-  const [error, setError] = useState('')
-  const [pending, setPending] = useState(false)
-  useEffect(() => {
-    let active = true
-    const target = media.current!
-    const attached = new Map<string, { track: RemoteTrack; element: HTMLMediaElement }>()
-    const detach = (sid: string) => {
-      const item = attached.get(sid)
-      if (!item) return
-      // The SDK may have detached the stream already. Its DOM node still belongs to us.
-      item.track.detach(item.element)
-      item.element.remove()
-      attached.delete(sid)
-    }
-    const connect = async () => {
-      const { Room, RoomEvent, Track } = await import('livekit-client')
-      if (!active) return
-      const session = new Room({ adaptiveStream: true })
-      room.current = session
-      const refresh = () => {
-        setJoined(session.remoteParticipants.size > 0)
-        setMic(session.localParticipant.isMicrophoneEnabled)
-        setSharing(session.localParticipant.isScreenShareEnabled)
-        setCamera(session.localParticipant.isCameraEnabled)
-        setBlocked(!session.canPlaybackAudio)
-      }
-      session.on(RoomEvent.TrackSubscribed, (track, publication) => {
-        if (track.source !== Track.Source.Microphone && track.source !== Track.Source.ScreenShare && !(cameraAllowed && track.source === Track.Source.Camera)) return
-        detach(publication.trackSid)
-        const element = track.attach()
-        attached.set(publication.trackSid, { track, element })
-        element.autoplay = true
-        if (element instanceof HTMLVideoElement) { element.playsInline = true; element.controls = true }
-        target.appendChild(element)
-      }).on(RoomEvent.TrackUnsubscribed, (track, publication) => {
-        if (attached.get(publication.trackSid)?.track === track) detach(publication.trackSid)
-      }).on(RoomEvent.TrackUnpublished, publication => detach(publication.trackSid))
-        .on(RoomEvent.AudioPlaybackStatusChanged, refresh).on(RoomEvent.LocalTrackUnpublished, refresh)
-        .on(RoomEvent.LocalTrackPublished, refresh).on(RoomEvent.ParticipantConnected, refresh)
-        .on(RoomEvent.ParticipantDisconnected, onEnd).on(RoomEvent.Disconnected, onEnd)
-      await session.connect(grant.url, grant.token)
-      if (!active) { await session.disconnect(); return }
-      refresh()
-      try { await session.localParticipant.setMicrophoneEnabled(true) }
-      catch { setError('Microphone is off. Allow microphone access, then select Unmute.') }
-      if (active) { setReady(true); refresh() }
-      else await session.disconnect()
-    }
-    void connect().catch(() => {
-      if (active) { void message.error('Cannot connect to the LiveKit media server.'); onEnd() }
-    })
-    return () => {
-      active = false
-      room.current?.removeAllListeners()
-      for (const sid of attached.keys()) detach(sid)
-      void room.current?.disconnect()
-      room.current = null
-      target.replaceChildren()
-    }
-  }, [grant, cameraAllowed, onEnd])
-  const toggle = async (source: 'camera' | 'screen' | 'mic') => {
-    const session = room.current
-    if (!session || pending) return
-    setError('')
-    setPending(true)
-    try {
-      const publication = source === 'camera' ? await session.localParticipant.setCameraEnabled(!camera) : source === 'screen'
-        ? await session.localParticipant.setScreenShareEnabled(!sharing, { audio: false })
-        : await session.localParticipant.setMicrophoneEnabled(!mic)
-      if (room.current !== session) publication?.track?.stop()
-    } catch {
-      setError(source === 'screen' ? 'Screen sharing cancelled or unavailable.' : source === 'camera' ? 'Check your camera permissions.' : 'Check your microphone permissions.')
-    } finally {
-      setMic(session.localParticipant.isMicrophoneEnabled)
-      setCamera(session.localParticipant.isCameraEnabled)
-      setSharing(session.localParticipant.isScreenShareEnabled)
-      setPending(false)
-    }
-  }
-  return <>
-    <Tag color={joined ? 'green' : 'blue'}>{!ready ? 'Connecting…' : joined ? 'Voice call connected' : 'Waiting for the other participant…'}</Tag>
-    <div className="frev-call-media" ref={media} />
-    {error && <Alert type="warning" showIcon message={error} />}
-    {blocked && <Button onClick={() => void room.current?.startAudio()}>Enable speaker</Button>}
-    <Space wrap>
-      <Button disabled={!ready || pending} icon={mic ? <AudioOutlined /> : <AudioMutedOutlined />} onClick={() => void toggle('mic')}>{mic ? 'Mute mic' : 'Unmute'}</Button>
-      {cameraAllowed && <Button disabled={!ready || pending} icon={<VideoCameraOutlined />} onClick={() => void toggle('camera')}>{camera ? 'Turn camera off' : 'Turn camera on'}</Button>}
-      <Button disabled={!ready || pending || !navigator.mediaDevices?.getDisplayMedia} danger={sharing}
-        icon={<DesktopOutlined />} onClick={() => void toggle('screen')}>{sharing ? 'Stop sharing' : 'Share screen'}</Button>
-    </Space>
-  </>
 }

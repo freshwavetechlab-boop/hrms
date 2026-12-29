@@ -9,16 +9,22 @@ public sealed class InternalInterviewOptions
     public bool DrainMode { get; set; }
     public bool MaintenanceEnabled { get; set; }
     public string PublicPortalBaseUrl { get; set; } = "";
-    public string LiveKitUrl { get; set; } = "";
-    public string LiveKitApiUrl { get; set; } = "";
-    public string LiveKitApiKey { get; set; } = "";
-    public string LiveKitApiSecret { get; set; } = "";
+    public string RelaySecret { get; set; } = "";
+    internal static InternalInterviewOptions Read(IConfiguration config)
+    {
+        var options = config.GetSection("InternalInterviews").Get<InternalInterviewOptions>() ?? new();
+        // Backward compatible with existing Coolify installations during credential migration.
+        if (string.IsNullOrEmpty(options.RelaySecret)) options.RelaySecret = config["InternalInterviews:LiveKitApiSecret"] ?? "";
+        if (config.GetValue<bool>("InternalInterviews:FrevDeskRelayEnabled"))
+            options.SupportRelay = new(Services.DevSetuRelay.DefaultSocket, Services.DevSetuRelay.DefaultTicket);
+        if (config["InternalInterviews:FrevMeetScope"] is "test" or "all")
+            options.MeetingRelay = new(config["InternalInterviews:FrevMeetScope"]!);
+        return options;
+    }
     internal Payroll.API.Services.DevSetuRelay? SupportRelay { get; set; }
     internal Payroll.API.Services.FrevMeet? MeetingRelay { get; set; }
-    public bool LiveKitWebhooksEnabled { get; set; }
     public bool SpeechEnabled { get; set; }
     public string RecordingDirectory { get; set; } = "";
-    public string EgressRecordingDirectory { get; set; } = "/recordings";
     public long LocalModelId { get; set; }
     public string OllamaBaseUrl { get; set; } = "";
     public string OllamaModel { get; set; } = "";
@@ -38,6 +44,7 @@ public sealed class InternalInterviewConfiguration
     public int AnswerSeconds { get; set; } = 120;
     public int FollowUpLimit { get; set; } = 1;
     public bool RecordingEnabled { get; set; }
+    public bool RoomTranscriptEnabled { get; set; }
     public bool TranscriptionEnabled { get; set; }
     public List<long> QuestionIds { get; set; } = [];
 }
@@ -137,7 +144,7 @@ public sealed class InternalInterviewEvent
     public DateTime CreatedAtUtc { get; set; }
 }
 
-public sealed record InterviewConsent(bool Recording, bool Transcription, string NoticeVersion);
+public sealed record InterviewConsent(bool Recording, bool Transcription, string NoticeVersion, bool RoomTranscript = false);
 public sealed record InterviewEventInput(string EventKey, string Kind, string Text, long? QuestionEventId = null, long? OffsetMs = null);
 public sealed record InterviewCommand(string Action, long Revision, string? SectionSkill = null);
 public sealed record QuestionAccess(long Revision, bool Accept, bool Camera, bool Screen);

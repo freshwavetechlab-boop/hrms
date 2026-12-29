@@ -28,8 +28,9 @@ export default function InterviewRecordingReview({ client, events, onError }: {
     catch (error) { if (mounted.current) onError(error instanceof Error ? error.message : 'Recording could not be opened.') }
     finally { if (mounted.current) setBusy(false) }
   }
-  const timeline = events.filter(e => ['question', 'answer', 'transcript'].includes(e.kind))
-  const seconds = (event: InternalInterviewEvent) => selected ? Math.max(0, (utc(event.createdAtUtc).getTime() - utc(selected.startedAtUtc).getTime()) / 1000) : 0
+  const seconds = (event: InternalInterviewEvent) => event.kind === 'room-transcript' ? (event.offsetMs || 0) / 1000
+    : selected ? Math.max(0, (utc(event.createdAtUtc).getTime() - utc(selected.startedAtUtc).getTime()) / 1000) : 0
+  const timeline = events.filter(e => ['question', 'answer', 'transcript', 'room-transcript'].includes(e.kind)).sort((a, b) => seconds(a) - seconds(b))
   const activeEvent = selected ? [...timeline].reverse().find(e => seconds(e) <= currentSeconds) : undefined
   return <div className="ire-replay">
       {!recordings.length && <p>No recordings are available for this interview.</p>}

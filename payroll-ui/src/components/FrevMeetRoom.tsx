@@ -288,6 +288,9 @@ export default function FrevMeetRoom(props: Props) {
   return <section className="iv-call fm-call" ref={stage} aria-label="FrevMeet room">
     <div className="fm-top">
       <strong><i><CallIcon icon="camera"/></i>FrevMeet</strong><span>{props.label || 'Test meeting'}</span>
+      {(props.recording || props.transcript) && <b className="fm-capture" role="status">
+        {props.recording && '● Recording'}{props.recording && props.transcript && ' · '}{props.transcript && 'Transcription on'}
+      </b>}
       {capture.screen === 'active' && <button className="fm-presenting" onClick={() => void video('screen')}>Sharing · Stop</button>}
       {props.guide && <FrevMeetGuide {...props.guide} connected={connected} capture={capture} prepare={prepareQuestions}
         blocked={busy || !!issue} onEvent={props.onEvent}/>}

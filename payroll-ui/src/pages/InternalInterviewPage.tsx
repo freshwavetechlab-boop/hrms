@@ -15,7 +15,6 @@ import { GuestControls } from '../components/InterviewGuests'
 import { useGuestLobby } from '../services/interviewGuests'
 import InterviewDevicePreflight from '../components/InterviewDeviceCheck'
 import { defaultInterviewDevices } from '../services/interviewDeviceCheck'
-import InterviewVoiceControls from '../components/InterviewVoiceControls'
 import InterviewParticipantHistory from '../components/InterviewParticipantHistory'
 import { interviewParticipantHistory } from '../services/interviewParticipantHistory'
 import InterviewActivity from '../components/InterviewActivity'
@@ -25,7 +24,6 @@ import './InternalInterviewPage.css'
 import './InterviewWindows.css'
 import { sendInterviewInvite } from '../services/recruitmentTalentService'
 import { InterviewEventBuffer } from '../services/interviewEventBuffer'
-import type { InterviewVoicePublisher } from '../services/interviewVoicePlayback'
 
 const utc = (value: string) => new Date(/Z$|[+-]\d\d:\d\d$/.test(value) ? value : value + 'Z')
 function SessionTimer({ started, ended }: { started?: string | null; ended?: string | null }) {
@@ -77,7 +75,6 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
   const [browserNotice, setBrowserNotice] = useState(false)
   const [grant, setGrant] = useState<InterviewMediaGrant | null>(null)
   const [devices, setDevices] = useState(() => ({ ...defaultInterviewDevices, cameraEnabled: false, microphoneEnabled: false }))
-  const [voicePublisher, setVoicePublisher] = useState<InterviewVoicePublisher | undefined>()
   const [link, setLink] = useState('')
   const [text, setText] = useState('')
   const [confirmation, setConfirmation] = useState<'complete' | 'link' | 'schedule' | null>(null)
@@ -275,7 +272,7 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
     if (!view) return
     if (left && !canRejoinInterview(view)) { await refresh(); return }
     const next = candidate && !view.consentAtUtc
-      ? await client.consent(recordConsent, transcriptConsent, view.noticeVersion)
+      ? await client.consent(recordConsent, transcriptConsent, view.noticeVersion, !!view.configuration.roomTranscriptEnabled && transcriptConsent)
       : !candidate && view.status === 'Waiting' ? await client.command('start', view.revision) : view
     setView(old => old && old.revision > next.revision ? old : next)
     setAwaitJoin(true)
@@ -318,12 +315,11 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
   const detail = view && <div className="iv-detail">
     <strong>{view.candidateName}</strong><span>{view.positionTitle} · {view.roundCode}</span>{schedule}
     <span>{view.configuration.mode} interview · Room {id}</span>
-    <span>{view.configuration.recordingEnabled ? 'Recording enabled' : 'Recording off'}</span>
+    <span>{view.configuration.recordingEnabled ? 'Recording enabled' : 'Recording off'}{view.configuration.roomTranscriptEnabled && ' · Room transcript on'}</span>
     {live && <span>In progress · <SessionTimer started={view.startedAtUtc} /> · Ends at {when(view.scheduledEnd)}</span>}
     {live && host && <Button danger onClick={() => setConfirmation('complete')}>End for everyone</Button>}
   </div>
   const timeline = view && <>
-      {candidate && grant && grant.transport !== 'frevmeet' && view.speechEnabled === true && view.status === 'Live' && view.transcriptionConsent && !answered && <InterviewVoiceControls client={client} question={lastQuestion || events.find(event => event.kind === 'introduction')} answerSeconds={view.configuration.answerSeconds} publishVoice={voicePublisher} microphoneId={devices.microphoneId} speakerId={devices.speakerId} onDraft={setText} onError={setError} />}
       {!candidate && view.status === 'Live' && events.some(event => event.kind === 'ai-error') && <Button disabled={busy} onClick={() => void act(() => client.retryAi())}>Retry FrevoPilot</Button>}
       <InterviewActivity events={events} context={context} candidate={candidate} finished={finished}>
         {!finished && view.status === 'Live' && !(candidate && meetAi) && <>
@@ -372,9 +368,9 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
       </div>}
       {!candidate && setupMode && <button className="ir-button" onClick={() => setSetupMode(null)}><ArrowLeftOutlined /> Back to tools</button>}
       <Space wrap className="interview-session-actions">
-        {!candidate && live && view.configuration.mode !== 'Human' && (grant?.transport !== 'frevmeet' || host) && <>
+        {!candidate && live && view.configuration.mode !== 'Human' && host && <>
           {view.control === 'Human' && <Select aria-label="FrevoPilot interview section" placeholder="All remaining approved sections" allowClear style={{ minWidth: 250, maxWidth: '100%' }} value={sectionSkill} onChange={setSectionSkill} options={[...new Set((view.questions || []).map(q => q.skill))].filter(Boolean).map(skill => ({ value: skill, label: skill }))} />}
-          <Button onClick={() => void act(() => client.command(view.control !== 'Human' ? 'human' : 'ai', view.revision, view.control === 'Human' ? sectionSkill : undefined))} disabled={busy}>{view.control === 'Requested' ? 'Cancel request' : view.control === 'AI' ? 'Resume human control' : grant?.transport === 'frevmeet' ? 'Start questions' : 'Hand control to FrevoPilot'}</Button></>}
+          <Button onClick={() => void act(() => client.command(view.control !== 'Human' ? 'human' : 'ai', view.revision, view.control === 'Human' ? sectionSkill : undefined))} disabled={busy}>{view.control === 'Requested' ? 'Cancel request' : view.control === 'AI' ? 'Resume human control' : 'Start questions'}</Button></>}
       </Space>
       {!candidate && context && view.canManage && setupMode && <InternalInterviewSetup key={setupMode} context={context} bankOnly={setupMode === 'bank' || view.status !== 'Scheduled' || !!view.consentAtUtc} initial={{ ...view.configuration, questionIds: (view.questions || []).map(q => q.id) }} onSaved={() => {
         setSetupMode(null)
@@ -418,7 +414,7 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
           <div className="iv-meeting-title"><VideoCameraOutlined /> {view.positionTitle} · {view.roundCode}</div>
           <h1>{heading}</h1>
           <p className="iv-lobby-name">{label}</p>{schedule}
-          <div className="iv-meta"><LockOutlined /> Room {id} · {view.configuration.recordingEnabled ? 'Recording enabled' : 'Recording off'}</div>
+          <div className="iv-meta"><LockOutlined /> Room {id} · {view.configuration.recordingEnabled ? 'Recording enabled' : 'Recording off'}{view.configuration.roomTranscriptEnabled && ' · Room transcript on'}</div>
           {needNotice && <div className={'iv-consent' + (privacyReady ? ' accepted' : '')}>
             <div className="iv-notice-title"><WorkspaceIcon icon="shield"/><strong>Before you join</strong></div>
             {view.configuration.mode !== 'Human' && <p>{view.speechEnabled
@@ -427,8 +423,8 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
             <p>Your preview is private. Enabled devices go live on entry. Focus, visibility, fullscreen, copy/paste, device and connection events may be logged for human review. Clipboard contents stay private. Events never decide your application.</p>
             {view.configuration.mode !== 'Human' && <p>When prompted for guided questions, you’ll need a camera and screen sharing. Keep the tab visible. You get three warnings, then the fourth tab switch or minimization ends the room.</p>}
             <label className="fm-consent"><input type="checkbox" checked={browserNotice} onChange={e => { setBrowserNotice(e.target.checked); if (!e.target.checked) resetPreview() }}/><span>I’ve read the privacy and browser activity notice.</span></label>
-            {view.configuration.recordingEnabled && <label className="fm-consent"><input type="checkbox" checked={recordConsent} onChange={e => { setRecordConsent(e.target.checked); if (!e.target.checked) resetPreview() }}/><span>I consent to interview audio/video recording and authorized HR replay.</span></label>}
-            {view.configuration.transcriptionEnabled && <label className="fm-consent"><input type="checkbox" checked={transcriptConsent} onChange={e => { setTranscriptConsent(e.target.checked); if (!e.target.checked) resetPreview() }}/><span>I consent to saving my written answers{view.speechEnabled ? ' and local speech transcription' : ''} for an AI-assisted draft and human review.</span></label>}
+            {view.configuration.recordingEnabled && <label className="fm-consent"><input type="checkbox" checked={recordConsent} onChange={e => { setRecordConsent(e.target.checked); if (!e.target.checked) resetPreview() }}/><span>I agree to recording this room’s audio, camera and shared screens for authorized HR and panel replay.</span></label>}
+            {view.configuration.transcriptionEnabled && <label className="fm-consent"><input type="checkbox" checked={transcriptConsent} onChange={e => { setTranscriptConsent(e.target.checked); if (!e.target.checked) resetPreview() }}/><span>{view.configuration.roomTranscriptEnabled ? 'I agree to have this room transcribed by FrevSpeech and saved for authorized panel review. ' : ''}I consent to saving my submitted answers for review.{view.configuration.mode !== 'Human' && ' FrevoPilot may use them for an AI-assisted draft.'}</span></label>}
             <small>Contact HR for an alternative if you do not consent.</small>
           </div>}
           {!candidate && waiting && <p className="iv-knock" role="status">{label} is waiting. {canStart ? 'You can admit them now.' : 'Waiting for the host or assigned panel.'}</p>}
@@ -490,10 +486,10 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
           takeControl: host ? () => void act(() => client.command('human', view.revision)) : undefined,
         } : undefined}
         onLeave={() => host ? setLeaving(true) : release('left')} onDisconnected={() => release('lost')} onEvent={browserEvent} onError={setError}
-        onVoicePublisher={publisher => setVoicePublisher(() => publisher)} onEnd={host ? () => setConfirmation('complete') : undefined}
-        label={'Room ' + id + ' · ' + label} details={detail} tools={tools} recording={view.configuration.recordingEnabled}
+        onEnd={host ? () => setConfirmation('complete') : undefined}
+        label={'Room ' + id + ' · ' + label} details={detail} tools={tools} recording={view.configuration.recordingEnabled} transcript={view.configuration.roomTranscriptEnabled}
         onTools={() => setSeenQuestion(lastQuestion?.id || 0)} questionPending={candidate && (lastQuestion?.id || 0) > seenQuestion} />}
-      {(finished || panelLeft) && <InterviewSummary view={view} candidate={candidate} roomId={id} date={schedule} timeline={timeline}
+      {(finished || panelLeft) && <InterviewSummary context={context} view={view} candidate={candidate} roomId={id} date={schedule} timeline={timeline}
         departure={panelLeft && left ? left : undefined}
         rejoin={panelLeft && canRejoin ? <button className="fm-primary" disabled={busy || awaitJoin} onClick={() => void requestJoin()}>
           <VideoCameraOutlined aria-hidden="true"/> {awaitJoin ? 'Joining…' : 'Rejoin'}</button> : null}

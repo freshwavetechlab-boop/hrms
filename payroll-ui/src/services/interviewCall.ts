@@ -4,7 +4,7 @@ export const packetTopic = 'frevone.interview.v1'
 export const reactions = ['👍', '👏', '❤️', '😊', '🎉', '🤔'] as const
 export type RoomPacket = { kind: 'chat' | 'reaction'; text: string } | { kind: 'hand'; raised: boolean }
 
-// A sender is always taken from LiveKit's participant, never from the payload.
+// A sender is always taken from the authenticated participant, never from the payload.
 export function readPacket(bytes: Uint8Array, topic?: string): RoomPacket | null {
   if (topic !== packetTopic || bytes.length > 4096) return null
   try {
@@ -23,16 +23,6 @@ export function roomReady(view: InternalInterviewView | null) {
 
 export function canRejoinInterview(view: InternalInterviewView | null, now = Date.now()) {
   return roomReady(view) && !!view?.joinUntilUtc && Date.parse(view.joinUntilUtc) > now
-}
-
-export function interviewRoomOptions(serverUrl: string) {
-  const options = { adaptiveStream: true, dynacast: true }
-  // The IIS /LiveKit proxy rejects the long /rtc/v1 query containing the initial SDP.
-  // With the SDK's dual-peer mode the offer travels after the /rtc WebSocket opens.
-  try {
-    if (/\/livekit\/?$/i.test(new URL(serverUrl).pathname)) return { ...options, singlePeerConnection: false }
-  } catch { /* Let room.connect report a malformed endpoint through connectionIssue. */ }
-  return options
 }
 
 // SDK errors may include the private URL. Map structured reasons to safe, actionable text.

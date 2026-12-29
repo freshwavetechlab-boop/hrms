@@ -36,15 +36,8 @@ public sealed record FrevMeet(string Scope = "off",
         var meet = options.MeetingRelay;
         if (meet is null || meet.Scope == "off") return null;
         if (interview is null) return meet;
-        // AI runs on the FrevOne event stream. Only consented candidate clips reach
-        // the private speech service. The relay never has to record or transcribe a room.
-        if (meet.Scope != "all" || interview.RecordingEnabled) return null;
-        return interview.Mode switch
-        {
-            "Human" when !interview.TranscriptionEnabled => meet,
-            "AI" or "Hybrid" when interview.TranscriptionEnabled => meet,
-            _ => null
-        };
+        return meet.Scope == "all" && interview.Mode is "Human" or "AI" or "Hybrid"
+            && (interview.Mode == "Human" || interview.TranscriptionEnabled) ? meet : null;
     }
 
     internal static string Pin(string json, FrevMeet meet)
@@ -61,9 +54,21 @@ public sealed record FrevMeet(string Scope = "off",
             ? node.Deserialize<FrevMeet>() ?? throw new InternalInterviewException(503, "Invalid FrevMeet room.") : null;
     }
 
+    internal static FrevMeet Required(string json) => Pinned(json)
+        ?? throw new InternalInterviewException(409, "This room predates FrevMeet. Schedule a new room.");
+
+    internal HttpRequestMessage Request(string secret, object payload)
+    {
+        var signature = HMACSHA256.HashData(Encoding.UTF8.GetBytes(secret), "devsetu-frevone-frevmeet-v1"u8);
+        var request = new HttpRequestMessage(HttpMethod.Post, ControlUrl) { Content = JsonContent.Create(payload) };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", WebEncoders.Base64UrlEncode(signature));
+        return request;
+    }
+
     internal async Task<JsonElement> ControlAsync(IHttpClientFactory clients, IConfiguration config, string secret,
         string roomId, string action, CancellationToken ct, DateTime? end = null, int? limit = null,
-        string? participantId = null, string? name = null, string? origin = null, DateTime? previousEnd = null)
+        string? participantId = null, string? name = null, string? origin = null, DateTime? previousEnd = null,
+        MeetingCapture? capture = null, long? after = null)
     {
         Validate(config, secret);
         Require(Scope != "off" && Guid.TryParseExact(roomId, "N", out _), "Invalid FrevMeet room.", 409);
@@ -78,14 +83,16 @@ public sealed record FrevMeet(string Scope = "off",
             var label = new string((name ?? "").Where(c => !char.IsControl(c)).ToArray()).Trim();
             payload["name"] = label.Length == 0 ? "Participant" : label[..Math.Min(label.Length, 100)];
         }
-        var signature = HMACSHA256.HashData(Encoding.UTF8.GetBytes(secret), "devsetu-frevone-frevmeet-v1"u8);
-        using var request = new HttpRequestMessage(HttpMethod.Post, ControlUrl) { Content = JsonContent.Create(payload) };
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", WebEncoders.Base64UrlEncode(signature));
+        if (capture != null) payload["capture"] = capture;
+        if (after != null) payload["after"] = after;
+        using var request = Request(secret, payload);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(8));
         try
         {
             using var response = await clients.CreateClient("InternalInterview").SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+            if (capture != null && !response.IsSuccessStatusCode)
+                throw new InternalInterviewException(503, "FrevMeet could not enable the requested recording or transcript. Check relay capture support.");
             if (action == "extend" && response.StatusCode == System.Net.HttpStatusCode.BadRequest)
                 throw new InternalInterviewException(409, "The meeting service could not extend this room. Check that the FrevMeet relay supports time extensions.");
             if (response.StatusCode == System.Net.HttpStatusCode.Gone && action == "ticket" && limit == 12)
@@ -98,6 +105,10 @@ public sealed record FrevMeet(string Scope = "off",
             Require(root.ValueKind == JsonValueKind.Object && root.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.True
                 && root.TryGetProperty("roomId", out var id) && id.ValueKind == JsonValueKind.String && id.GetString() == roomId,
                 "FrevMeet did not confirm this room.", 502);
+            if (capture != null)
+                Require(root.TryGetProperty("capture", out var enabled)
+                    && enabled.ValueKind == JsonValueKind.Object && enabled.Deserialize<MeetingCapture>(InternalInterviewSession.Json) == capture,
+                    "FrevMeet did not confirm the requested recording and transcription settings.", 503);
             return root.Clone();
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new InternalInterviewException(504, "FrevMeet took too long to respond."); }
@@ -110,7 +121,7 @@ public sealed partial class InternalInterviewTransport
 {
     internal async Task ExtendInterviewAsync(FrevMeet meet, string room, DateTime previous, DateTime end)
     {
-        var secret = (await OptionsAsync(CancellationToken.None)).LiveKitApiSecret;
+        var secret = (await OptionsAsync(CancellationToken.None)).RelaySecret;
         // Once dispatched, complete the handshake even if the requesting host navigates away.
         // Retrying the same old and new instants cannot add minutes twice.
         for (var attempt = 0; ; attempt++)
@@ -131,26 +142,27 @@ public sealed partial class InternalInterviewTransport
 
     internal async Task<JsonElement> MeetCommandAsync(FrevMeet meet, string room, string action, CancellationToken ct,
         DateTime? end = null, int? limit = null, string? participantId = null)
-        => await meet.ControlAsync(clients, configuration, (await OptionsAsync(ct)).LiveKitApiSecret,
+        => await meet.ControlAsync(clients, configuration, (await OptionsAsync(ct)).RelaySecret,
             room, action, ct, end, limit, participantId);
 
     internal async Task<object> MeetGrantAsync(FrevMeet meet, string room, DateTime end, string identity, string name,
-        string? origin, CancellationToken ct, int limit = 15, string? resumeSeat = null)
+        string? origin, CancellationToken ct, int limit = 15, string? resumeSeat = null, MeetingCapture? capture = null)
     {
         Require(end > time.GetUtcNow().UtcDateTime, "This meeting has ended.", 410);
-        var result = await meet.ControlAsync(clients, configuration, (await OptionsAsync(ct)).LiveKitApiSecret,
-            room, "ticket", ct, end, limit, identity, name, origin);
+        var result = await meet.ControlAsync(clients, configuration, (await OptionsAsync(ct)).RelaySecret,
+            room, "ticket", ct, end, limit, identity, name, origin, capture: capture);
         Require(result.TryGetProperty("ticket", out var field) && field.ValueKind == JsonValueKind.String
             && field.GetString() is { Length: 43 } ticket && ticket.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-'),
             "FrevMeet did not return a valid single-use ticket.", 502);
         return new { transport = FrevMeet.Name, identity, url = meet.WebSocketUrl, ticket = field.GetString(), expiresInSeconds = 30, resumeSeat };
     }
 
-    internal async Task<FrevMeet?> OpenTestMeetingAsync(string room, DateTime end, CancellationToken ct)
+    internal async Task<FrevMeet> OpenTestMeetingAsync(string room, DateTime end, CancellationToken ct)
     {
-        var meet = FrevMeet.Select(await OptionsAsync(ct));
-        if (meet is null) await EnsureMeetingRoomAsync(room, end, ct);
-        else await MeetCommandAsync(meet, room, "open", ct, end, 12);
+        Require(end > time.GetUtcNow().UtcDateTime, "This meeting has ended.", 410);
+        var meet = FrevMeet.Select(await OptionsAsync(ct))
+            ?? throw new InternalInterviewException(409, "Enable test meetings in Security → Integrations → FrevMeet.");
+        await MeetCommandAsync(meet, room, "open", ct, end, 12);
         return meet;
     }
 }

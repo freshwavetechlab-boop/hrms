@@ -33,6 +33,7 @@ public static class InternalInterviewPolicy
         Require(value.FollowUpLimit is >= 0 and <= 3, "Follow-up limit must be between 0 and 3.");
         Require(value.QuestionIds is not null && value.QuestionIds.Count <= 40 && value.QuestionIds.All(id => id > 0)
             && value.QuestionIds.Distinct().Count() == value.QuestionIds.Count, "Choose at most 40 distinct questions.");
+        Require(!value.RoomTranscriptEnabled || value.TranscriptionEnabled, "A room transcript requires transcription consent.");
         Require(value.Mode == "Human" || (value.QuestionIds!.Count > 0 && value.TranscriptionEnabled), "AI/hybrid interviews require a question set and consent to saving answers for review.");
     }
 
@@ -84,6 +85,8 @@ public static class InternalInterviewPolicy
     {
         Require(consent.NoticeVersion == ConsentNoticeVersion, "Review the current consent notice before joining.");
         Require(!session.Configuration.RecordingEnabled || consent.Recording, "Recording consent is required for this configured session; contact HR for an alternative.");
+        Require(!session.Configuration.RoomTranscriptEnabled || (consent.RoomTranscript && consent.Transcription),
+            "Review the room transcription notice before joining.", 403);
         Require(!session.Configuration.TranscriptionEnabled || consent.Transcription, "Transcription consent is required for this configured session; contact HR for an alternative.");
     }
 

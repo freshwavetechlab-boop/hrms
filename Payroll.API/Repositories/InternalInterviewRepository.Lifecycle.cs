@@ -14,8 +14,7 @@ public sealed partial class InternalInterviewRepository
         return (await db.QueryAsync<long>("""
             SELECT s.InterviewId FROM recruitment_internal_interview_sessions s
             WHERE s.MediaState<>'Purged' AND (s.Status IN ('Scheduled','Waiting','Live')
-                OR s.MediaState IN ('Starting','Closing') OR s.RetainUntilUtc<@Now
-                OR EXISTS(SELECT 1 FROM recruitment_internal_interview_recordings r WHERE r.InterviewId=s.InterviewId AND r.Status IN ('Pending','Recording','Finalizing')))
+                OR s.MediaState IN ('Starting','Closing') OR s.RetainUntilUtc<@Now)
             ORDER BY (s.MediaState='Closing' OR (s.Status IN ('Scheduled','Waiting','Live') AND s.ScheduledEndUtc<=@Now)) DESC,
                 s.UpdatedAtUtc,s.InterviewId LIMIT 100
             """, new { Now })).ToList();
@@ -40,9 +39,7 @@ public sealed partial class InternalInterviewRepository
                 var idle = false;
                 if (active && session.Status == "Live")
                 {
-                    var roster = FrevMeet.Pinned(session.ConfigurationJson) is { } relay
-                        ? await transport.MeetCommandAsync(relay, session.RoomId, "list", ct)
-                        : await transport.ParticipantsAsync(session.RoomId, ct);
+                    var roster = await transport.MeetCommandAsync(FrevMeet.Required(session.ConfigurationJson), session.RoomId, "list", ct);
                     var presence = TestMeetingPresence.Observe(session.ConfigurationJson, roster, Now,
                         session.MediaError.Length > 0 || Now - session.UpdatedAtUtc > TimeSpan.FromSeconds(45));
                     if (!presence.Close)
@@ -105,7 +102,7 @@ public sealed partial class InternalInterviewRepository
             {
                 if (session.Configuration.RecordingEnabled)
                 {
-                    media.ValidateRoot();
+                    media.CheckWritable();
                     Require(session.RecordingConsent, "Recording consent is missing.", 403);
                     await db.ExecuteAsync("""
                         INSERT IGNORE INTO recruitment_internal_interview_recordings (Id,InterviewId,Status,StorageKey,ContentType,StartedAtUtc,CreatedByUserId)
@@ -113,6 +110,8 @@ public sealed partial class InternalInterviewRepository
                         """, new { session.RoomId, session.InterviewId, Key = session.RoomId + ".mp4", session.StartedAtUtc, session.CreatedByUserId });
                 }
                 await transport.CreateRoomAsync(session, context!.PanelUserIds.Count, ct);
+                if (session.Configuration.RecordingEnabled)
+                    await db.ExecuteAsync("UPDATE recruitment_internal_interview_recordings SET Status='Recording' WHERE Id=@RoomId AND Status='Pending'", new { session.RoomId });
                 // Completion may race a slow CreateRoom. Never reopen grants after a terminal action.
                 await db.ExecuteAsync("""
                     UPDATE recruitment_internal_interview_sessions SET MediaState=IF(Status='Live','Ready','Closing'),MediaError='',UpdatedAtUtc=UTC_TIMESTAMP(6)
@@ -122,42 +121,33 @@ public sealed partial class InternalInterviewRepository
             }
             if (session.MediaState == "Closing")
             {
-                if (FrevMeet.Pinned(session.ConfigurationJson) is { } meet)
-                    await transport.MeetCommandAsync(meet, session.RoomId, "close", ct);
-                else await transport.CloseRoomAsync(session.RoomId, ct);
-                await db.ExecuteAsync("UPDATE recruitment_internal_interview_sessions SET MediaState='Closed',MediaError='',UpdatedAtUtc=UTC_TIMESTAMP(6) WHERE InterviewId=@Id AND MediaState='Closing'", new { Id = id });
-                session.MediaState = "Closed";
-            }
-            var record = await db.QuerySingleOrDefaultAsync<InternalInterviewRecording>("SELECT * FROM recruitment_internal_interview_recordings WHERE InterviewId=@Id", new { Id = id });
-            if (record is not null && record.Status is "Pending" or "Recording" or "Finalizing")
-            {
-                var response = await transport.RecordingsAsync(session.RoomId, ct);
-                if (response.TryGetProperty("items", out var items) && items.ValueKind == JsonValueKind.Array && items.GetArrayLength() > 0)
+                var meet = FrevMeet.Pinned(session.ConfigurationJson);
+                if (meet != null) await transport.MeetCommandAsync(meet, session.RoomId, "close", ct);
+                else Require(session.ScheduledEndUtc <= Now, "This older room cannot be closed by FrevMeet. Verify closure on the original server.", 409);
+                // Never create a replacement room to clean up an old session.
+                session.MediaState = meet != null && MeetingCapture.Requested(session.Configuration) != null ? "Finalizing" : "Closed";
+                await db.ExecuteAsync("UPDATE recruitment_internal_interview_sessions SET MediaState=@MediaState,MediaError='',UpdatedAtUtc=UTC_TIMESTAMP(6) WHERE InterviewId=@id AND MediaState='Closing'", new { id, session.MediaState });
+                if (session.MediaState == "Finalizing")
                 {
-                    Require(items.GetArrayLength() == 1, "Multiple recording segments require administrator review; no file is silently replaced.", 409);
-                    var item = items[0];
-                    record.EgressId = item.TryGetProperty("egressId", out var camelId) ? camelId.GetString() ?? "" : item.GetProperty("egress_id").GetString() ?? "";
-                    var status = item.GetProperty("status").ToString();
-                    record.Status = status switch { "EGRESS_ACTIVE" or "1" => "Recording", "EGRESS_ENDING" or "2" => "Finalizing",
-                        "EGRESS_COMPLETE" or "3" => "Ready", "EGRESS_FAILED" or "EGRESS_ABORTED" or "EGRESS_LIMIT_REACHED" or "4" or "5" or "6" => "Failed", _ => "Pending" };
-                    if (record.Status == "Ready")
-                    {
-                        var files = item.TryGetProperty("fileResults", out var camelFiles) ? camelFiles : item.GetProperty("file_results");
-                        Require(files.ValueKind == JsonValueKind.Array && files.GetArrayLength() == 1, "The finalized recording file is unavailable.", 502);
-                        record.SizeBytes = media.GetSize(record.StorageKey);
-                        Require(record.SizeBytes > 0 && record.SizeBytes <= media.MaxBytes, "Recording size is invalid or exceeds its configured limit.", 413);
-                        static DateTime NanoUtc(JsonElement file, string snake, string camel) => DateTimeOffset.FromUnixTimeMilliseconds(long.Parse((file.TryGetProperty(snake, out var value) ? value : file.GetProperty(camel)).ToString(), System.Globalization.CultureInfo.InvariantCulture) / 1_000_000).UtcDateTime;
-                        record.StartedAtUtc = NanoUtc(files[0], "started_at", "startedAt");
-                        record.EndedAtUtc = NanoUtc(files[0], "ended_at", "endedAt");
-                    }
+                    await db.ExecuteAsync("UPDATE recruitment_internal_interview_recordings SET Status='Finalizing' WHERE InterviewId=@id AND Status IN ('Pending','Recording')", new { id });
+                    return;
                 }
-                else if (Terminal(session.Status) && session.EndedAtUtc < Now.AddMinutes(-5)) record.Status = "Failed";
-                await db.ExecuteAsync("UPDATE recruitment_internal_interview_recordings SET Status=@Status,EgressId=@EgressId,SizeBytes=@SizeBytes,StartedAtUtc=@StartedAtUtc,EndedAtUtc=@EndedAtUtc WHERE Id=@Id", record);
+            }
+            if (session.MediaState is "Finalizing" or "Releasing")
+            {
+                if (session.RetainUntilUtc > Now)
+                {
+                    await FinalizeCaptureAsync(db, session, transport, media, ct);
+                    return;
+                }
+                // Retention wins over failed or incomplete transfers. Relay also purges its own spool.
+                session.MediaState = "Closed";
             }
             // Deleting an original interview cannot make its retained media publicly accessible.
             // Purge only this interview's known opaque file after the room is confirmed closed.
-            if (session.RetainUntilUtc < Now && session.MediaState is "None" or "Closed")
+            if (session.RetainUntilUtc <= Now && session.MediaState is "None" or "Closed")
             {
+                var record = await db.QuerySingleOrDefaultAsync<InternalInterviewRecording>("SELECT * FROM recruitment_internal_interview_recordings WHERE InterviewId=@Id", new { Id = id });
                 if (record is not null) await media.DeleteAsync(record.StorageKey, ct);
                 await using var tx = await db.BeginTransactionAsync(ct);
                 await db.ExecuteAsync("DELETE FROM recruitment_internal_interview_events WHERE InterviewId=@Id; DELETE FROM recruitment_internal_interview_recordings WHERE InterviewId=@Id", new { Id = id }, tx);
@@ -173,7 +163,7 @@ public sealed partial class InternalInterviewRepository
         {
             await db.ExecuteAsync("UPDATE recruitment_internal_interview_sessions SET MediaError=@Error,UpdatedAtUtc=UTC_TIMESTAMP(6) WHERE InterviewId=@Id", new { Id = id, Error = error.Message[..Math.Min(error.Message.Length, 600)] });
         }
-        catch (Exception error) when (error is JsonException or KeyNotFoundException or FormatException or InvalidOperationException or IOException)
+        catch (Exception error) when (error is JsonException or KeyNotFoundException or FormatException or InvalidOperationException or IOException or UnauthorizedAccessException)
         {
             await db.ExecuteAsync("UPDATE recruitment_internal_interview_sessions SET MediaError='Media processing could not be verified. Check the private media service and shared recording mount; pending work will retry.',UpdatedAtUtc=UTC_TIMESTAMP(6) WHERE InterviewId=@Id", new { Id = id });
         }

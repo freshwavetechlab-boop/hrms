@@ -77,7 +77,7 @@ export default function InternalInterviewSetup({ context, onSaved, initial, bank
             const mode = e.target.value as InternalInterviewConfiguration['mode']
             setError('')
             setDeclined(false)
-            change({ mode, transcriptionEnabled: mode !== 'Human' })
+            change({ mode, transcriptionEnabled: mode !== 'Human' || !!config.roomTranscriptEnabled })
           }}>
             <option value="Human">Human interview</option><option value="AI">FrevoPilot · AI interview</option><option value="Hybrid">Panel + FrevoPilot · Hybrid</option>
           </select>
@@ -87,7 +87,7 @@ export default function InternalInterviewSetup({ context, onSaved, initial, bank
         </label>
         {assisted && <>
           <div className="ir-wide ir-note">
-            {config.mode === 'AI' ? 'FrevoPilot starts when the panel admits the candidate and they connect.' : 'The panel starts the interview and can hand control to FrevoPilot.'}
+            {config.mode === 'AI' ? 'The host can start FrevoPilot questions after the candidate connects.' : 'The panel starts the interview and can hand control to FrevoPilot.'}
             {speech === false && <strong> Voice is unavailable. Candidates can type their answers.</strong>}
             {jobDefault && <button type="button" className="ir-button" onClick={() => setConfig(jobDefault)}>Use job default · {jobDefault.questionIds.length} questions</button>}
           </div>
@@ -95,16 +95,18 @@ export default function InternalInterviewSetup({ context, onSaved, initial, bank
           <label>Maximum questions<input type="number" required min="1" max="40" value={config.maxQuestions || ''} onChange={e => change({ maxQuestions: Number(e.target.value) })} /></label>
           <label>Seconds per answer<input type="number" required min="15" max="900" value={config.answerSeconds || ''} onChange={e => change({ answerSeconds: Number(e.target.value) })} /></label>
           <label>Follow-ups per answer<select value={config.followUpLimit} onChange={e => change({ followUpLimit: Number(e.target.value) })}>{[0, 1, 2, 3].map(n => <option key={n}>{n}</option>)}</select></label>
-          <div className="ir-wide ir-consent">
-            <label><input type="checkbox" checked={config.recordingEnabled} onChange={e => change({ recordingEnabled: e.target.checked })} />Request recording consent</label>
-            <small>Saving answers for AI review requires candidate consent.{config.recordingEnabled && ' Turn recording off to use the FrevMeet relay.'}</small>
-          </div>
           {matches.length > 0 && <details className="ir-wide ir-list" open={!selected.length}>
             <summary>Choose saved questions · {selected.length} of {matches.length} selected</summary>
             {matches.map(q => <label key={q.id}><input type="checkbox" checked={selected.includes(q.id)} disabled={selected.length >= 40 && !selected.includes(q.id)}
               onChange={e => change({ questionIds: e.target.checked ? [...selected, q.id] : selected.filter(id => id !== q.id) })} /><span>{q.skill} · {q.question}</span></label>)}
           </details>}
         </>}
+        <details className="ir-wide ir-consent" open={!!(config.recordingEnabled || config.roomTranscriptEnabled)}>
+          <summary>Recording &amp; room transcript · {config.recordingEnabled || config.roomTranscriptEnabled ? 'Consent required' : 'Off'}</summary>
+          <label><input type="checkbox" checked={config.recordingEnabled} onChange={e => change({ recordingEnabled: e.target.checked })}/>Record audio, video and shared screens</label>
+          <label><input type="checkbox" checked={!!config.roomTranscriptEnabled} onChange={e => change({ roomTranscriptEnabled: e.target.checked, transcriptionEnabled: assisted || e.target.checked })}/>Transcribe the room with FrevSpeech</label>
+          <small>Participants see a notice before joining. The panel can review saved material after the meeting.{assisted && ' FrevoPilot can still process submitted answers with consent when these options are off.'}</small>
+        </details>
       </fieldset>
     </form>}
     {(assisted || bankOnly) && <>

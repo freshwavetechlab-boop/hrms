@@ -9,17 +9,8 @@ const code = ts.transpileModule(readFileSync(new URL('../src/services/interviewC
 }).outputText
 const sandbox = vm.createContext({ exports: {}, TextDecoder, URL })
 vm.runInContext(code, sandbox)
-const { roomReady, interviewRoomOptions, readPacket, packetTopic, connectionIssue, initials } = sandbox.exports
+const { roomReady, readPacket, packetTopic, connectionIssue, initials } = sandbox.exports
 const encode = data => new TextEncoder().encode(JSON.stringify(data))
-
-test('the LiveKit proxy uses compact signaling for panel and candidate joins without changing other servers', () => {
-  for (const base of ['wss://host.test/LiveKit', 'wss://host.test/LiveKit/', 'wss://host.test/tools/livekit']) {
-    assert.deepEqual({ ...interviewRoomOptions(base) }, { adaptiveStream: true, dynacast: true, singlePeerConnection: false })
-  }
-  for (const base of ['wss://host.test', 'wss://host.test/', 'wss://host.test/service?path=/LiveKit', 'invalid']) {
-    assert.deepEqual({ ...interviewRoomOptions(base) }, { adaptiveStream: true, dynacast: true })
-  }
-})
 
 test('admission needs a live, consented session and a ready media room', () => {
   const ready = { status: 'Live', consentAtUtc: '2026-12-01T13:40:00Z', mediaState: 'Ready' }

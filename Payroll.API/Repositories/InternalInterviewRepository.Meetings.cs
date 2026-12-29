@@ -153,7 +153,7 @@ public sealed partial class InternalInterviewRepository
                 """, new { user.Id, clientId, person.WorkEmail, title, Now });
             Require(!exists, "A room with that title is already open. Choose another title or reopen the existing room.", 409);
             var meet = await transport.OpenTestMeetingAsync(room, window.EndUtc, ct);
-            var mediaConfig = meet is null ? "{}" : FrevMeet.Pin("{}", meet);
+            var mediaConfig = FrevMeet.Pin("{}", meet);
             await using var tx = await db.BeginTransactionAsync(ct);
             var id = await db.ExecuteScalarAsync<long>("""
                 INSERT INTO recruitment_interviews (ApplicationId,IsStandalone,DirectClientId,DirectEmail,DirectName,RoundCode,

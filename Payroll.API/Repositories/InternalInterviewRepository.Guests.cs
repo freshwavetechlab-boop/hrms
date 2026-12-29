@@ -56,14 +56,14 @@ public sealed partial class InternalInterviewRepository
         var owner = lobby.IsRoomHost(context, user);
         object? grant = null;
         if (command.Action == "join")
-            grant = FrevMeet.Pinned(session.ConfigurationJson) is { } meet
-                ? await transport.MeetGrantAsync(meet, session.RoomId, invite.EndUtc, actor, seat!.Name + " (Guest)", origin, ct)
-                : await transport.InterviewGuestGrantAsync(session.RoomId, invite.EndUtc, actor, seat!.Name, ct);
+            grant = await transport.MeetGrantAsync(FrevMeet.Required(session.ConfigurationJson), session.RoomId,
+                invite.EndUtc, actor, seat!.Name + " (Guest)", origin, ct, capture: MeetingCapture.For(session));
         await tx.CommitAsync(ct);
         return new
         {
             state = seat is { State: "waiting" } && seat.RequestedAtUtc.AddMinutes(15) <= now ? "expired" : seat?.State ?? "new",
             ready = InterviewGuestLobby.Ready(session), end = invite.EndUtc, recording = session.Configuration.RecordingEnabled,
+            transcript = session.Configuration.RoomTranscriptEnabled,
             host, owner, grant,
             manageHosts = user is not null && InterviewGuestLobby.CanAssignAdmin(user, context.ClientId, context.ScheduledByUserId),
             requestCode = seat?.Identity[6..12].ToUpperInvariant(),

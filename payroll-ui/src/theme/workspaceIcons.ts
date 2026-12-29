@@ -21,7 +21,7 @@ export const dashboardIcon = (code: string): ArtworkName => dashboardIcons[code]
 
 // Specific destinations take priority over broad words such as pay, client or dashboard.
 const destinations: Record<string, ArtworkName> = {
-  LiveKit: 'support',
+  FrevMeet: 'support',
   Organization: 'org', Clients: 'building', 'Work Locations': 'location',
   'Dropdown Masters': 'dropdown', Attachments: 'paperclip', 'Client Config Check': 'shield',
   'Client Billing Configuration': 'billing', 'Travel & Expense Policies': 'suitcase',

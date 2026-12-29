@@ -27,6 +27,14 @@ public sealed class InterviewGuestTests
             ScheduledEndUtc = context.ScheduledEnd };
     }
 
+    [Fact]
+    public void Guests_must_acknowledge_the_room_transcript_before_admission()
+    {
+        session.ConfigurationJson = """{"roomTranscriptEnabled":true,"transcriptionEnabled":true}""";
+        Assert.Throws<InternalInterviewException>(() => Ask());
+        Assert.NotNull(lobby.Decide(new("ask", "Guest", Consent: true, RoomTranscript: true), context, session, null, "", now));
+    }
+
     string Ask()
     {
         var change = lobby.Decide(new("ask", "Sam", Consent: true), context, session, null, "", now)!;

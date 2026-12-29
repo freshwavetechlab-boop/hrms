@@ -1,4 +1,6 @@
-# Internal interviews — implementation checkpoint
+# Internal interviews — historical implementation checkpoint
+
+See [current FrevMeet deployment](internal-interviews-deployment.md) for the active architecture and [capture contract](frevmeet-capture-handoff.md) for Server20. The media topology and test results below describe earlier versions.
 
 Status: additive implementation and local validation; **not production-ready**. Feature stays off. No production migration, deployment, real mail, model switch, gateway edit or service restart was performed.
 

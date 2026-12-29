@@ -41,7 +41,8 @@ public sealed class InternalInterviewPortalTests
             ["BackgroundWorkers__Enabled"] = "false", ["Database__AutoMigrate"] = "false",
             ["OutboundDelivery__Suppressed"] = "false", // this GUID DB points ONLY to the loopback sink below
             ["EngineHistory__Enabled"] = "false", ["EngineActivity__Enabled"] = "false",
-            ["InternalInterviews__Enabled"] = "true", ["FrevoPilot__Enabled"] = "false",
+            ["InternalInterviews__Enabled"] = "true", ["InternalInterviews__FrevMeetScope"] = "all",
+            ["InternalInterviews__RelaySecret"] = new string('t', 48), ["FrevoPilot__Enabled"] = "false",
             ["InternalInterviews__PublicPortalBaseUrl"] = Environment.GetEnvironmentVariable("HRMS_TEST_UI_URL")!,
             ["ASPNETCORE_URLS"] = $"http://127.0.0.1:{port}",
             ["AttachmentStorage__DataRootPath"] = temporary,

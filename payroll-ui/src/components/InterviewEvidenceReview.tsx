@@ -5,12 +5,14 @@ import { buildInterviewReport, type InterviewReportRow, type ReviewState } from 
 import { getInterviewFeedbackResult } from '../services/recruitmentTalentService'
 import { panelRecommendationLabel } from '../services/recruitmentInterviewEligibility'
 import { WorkspaceIcon } from '../theme/WorkspaceTheme'
-import type { InternalInterviewEvent, InternalInterviewView } from '../types/internalInterviews'
+import type { InternalInterviewEvent, InternalInterviewView, InternalInterviewContext } from '../types/internalInterviews'
 import type { RecruitmentInterviewFeedback } from '../types/payroll'
+import { personName } from '../services/interviewParticipantHistory'
 import InterviewRecordingReview from './InterviewRecordingReview'
 import './InterviewEvidenceReview.css'
 
 type ReviewProps = {
+  context?: InternalInterviewContext | null
   client: InterviewSessionClient
   events: InternalInterviewEvent[]
   view: InternalInterviewView
@@ -21,7 +23,7 @@ type ReviewProps = {
   onFeedback?: () => void
 }
 type Report = NonNullable<ReturnType<typeof buildInterviewReport>>
-type Tab = 'answers' | 'summary' | 'panel' | 'replay'
+type Tab = 'answers' | 'summary' | 'panel' | 'replay' | 'transcript'
 const labels: Record<string, string> = {
   interviewSummary: 'Interview summary', answerSummary: 'Answer summary', skillEvidence: 'Skill evidence',
   needsHumanReview: 'Check with the panel', inconsistency: 'Clarification needed', crossAnswerInconsistency: 'Compare these answers',
@@ -212,11 +214,15 @@ export default function InterviewEvidenceReview(props: ReviewProps) {
   const [tab, setTab] = useState<Tab>('answers')
   const [selected, setSelected] = useState<number>()
   if (view.isCandidate || view.interviewId !== client.id) return null
-  const report = buildInterviewReport(view, events)
+  const report = view.configuration.mode === 'Human' && !events.some(e => e.kind === 'question')
+    ? null : buildInterviewReport(view, events)
   const completed = view.status === 'Completed'
   const go = (id: number) => { setSelected(id); setTab('answers') }
   const replay = view.configuration.recordingEnabled && view.recordingConsent
-  const active = (!report && (tab === 'answers' || tab === 'summary')) ? replay ? 'replay' : 'panel' : tab
+  const transcript = view.configuration.roomTranscriptEnabled && view.transcriptionConsent
+  const segments = events.filter(row => row.source === 'frevmeet' && row.kind === 'room-transcript')
+  const status = events.find(row => row.source === 'frevmeet' && row.kind === 'transcript-status')?.text
+  const active = (!report && (tab === 'answers' || tab === 'summary')) ? transcript ? 'transcript' : replay ? 'replay' : 'panel' : tab
   return <section className="ire" aria-label="Interview evaluation">
     <div className="ire-bar">
       <nav aria-label="Report sections">
@@ -226,6 +232,7 @@ export default function InterviewEvidenceReview(props: ReviewProps) {
         </>}
         {view.applicationId > 0 && <button type="button" aria-pressed={active === 'panel'} onClick={() => setTab('panel')}>
           <WorkspaceIcon icon="approvals"/>Panel review</button>}
+        {transcript && <button type="button" aria-pressed={active === 'transcript'} onClick={() => setTab('transcript')}>Room transcript</button>}
         {replay && <button type="button" aria-pressed={active === 'replay'} onClick={() => setTab('replay')}>Recording</button>}
       </nav>
       {report && <div className="ire-stats" role="status">
@@ -237,6 +244,15 @@ export default function InterviewEvidenceReview(props: ReviewProps) {
     {report && active === 'answers' && <Questions rows={report.rows} selectedId={selected} go={go}/>}
     {report && active === 'summary' && <Highlights report={report} completed={completed} go={go}/>}
     {active === 'panel' && view.applicationId > 0 && <PanelReview key={props.feedbackRevision} {...props}/>}
+    {active === 'transcript' && transcript && <section className="ire-transcript" aria-label="FrevMeet transcript">
+      <p role="status">{status || (view.mediaError || (completed ? 'Preparing the room transcript…' : 'The transcript will be available after the meeting.'))}</p>
+      {segments.map(line => {
+        const seconds = Math.floor((line.offsetMs || 0) / 1000)
+        const who = personName(line.actor, view.candidateName, props.context)
+        return <article key={line.id}><time>{Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}</time>
+          <div><strong>{who}</strong><p>{line.text}</p></div></article>
+      })}
+    </section>}
     {active === 'replay' && replay && <InterviewRecordingReview client={client} events={events} onError={onError}/>}
     {report && <ReviewErrors report={report} client={client} completed={completed}/>}
   </section>

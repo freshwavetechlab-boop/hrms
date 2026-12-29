@@ -80,10 +80,8 @@ public sealed class TestMeetingTests
     private static IConfiguration Config() => new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?>
     {
         ["InternalInterviews:PublicPortalBaseUrl"] = "https://portal.example.org",
-        ["InternalInterviews:LiveKitUrl"] = "wss://media.example.org/LiveKit",
-        ["InternalInterviews:LiveKitApiUrl"] = "https://media.example.org/LiveKit/",
-        ["InternalInterviews:LiveKitApiKey"] = "test",
-        ["InternalInterviews:LiveKitApiSecret"] = "synthetic-example-secret-not-for-deployment"
+        ["InternalInterviews:FrevMeetScope"] = "all",
+        ["InternalInterviews:RelaySecret"] = "synthetic-example-secret-not-for-deployment"
     }).Build();
 
     [Fact]
@@ -202,55 +200,29 @@ public sealed class TestMeetingTests
     }
 
     [Fact]
-    public async Task Interview_guest_keeps_only_the_admitted_seat_and_no_media_management_grants()
-    {
-        var transport = new InternalInterviewTransport(Config(), new Media(), TimeProvider.System);
-        var room = Guid.NewGuid().ToString("N");
-        var seat = "guest-" + Guid.NewGuid().ToString("N");
-        var end = DateTime.UtcNow.AddMinutes(10);
-        await Assert.ThrowsAsync<InternalInterviewException>(() => transport.InterviewGuestGrantAsync(room, end, "candidate", "Sam", default));
-        var grant = JsonSerializer.SerializeToElement(await transport.InterviewGuestGrantAsync(room, end, seat, "Sam", default));
-        Assert.InRange(grant.GetProperty("expiresInSeconds").GetInt32(), 1, 120);
-        using var claims = JsonDocument.Parse(WebEncoders.Base64UrlDecode(grant.GetProperty("token").GetString()!.Split('.')[1]));
-        Assert.Equal(seat, claims.RootElement.GetProperty("sub").GetString());
-        Assert.Equal("Sam (Guest)", claims.RootElement.GetProperty("name").GetString());
-        var video = claims.RootElement.GetProperty("video");
-        Assert.Equal(room, video.GetProperty("room").GetString());
-        Assert.True(video.GetProperty("roomJoin").GetBoolean());
-        Assert.False(video.GetProperty("canPublishData").GetBoolean());
-        Assert.False(video.TryGetProperty("roomAdmin", out _));
-        Assert.False(video.TryGetProperty("roomRecord", out _));
-    }
-
-    [Fact]
     public async Task Parallel_guests_and_rejoins_use_independent_room_only_grants()
     {
         var transport = new InternalInterviewTransport(Config(), new Media(), TimeProvider.System);
-        var end = DateTime.UtcNow.AddSeconds(55);
-        var rooms = new[] { Guid.NewGuid().ToString("N"), Guid.NewGuid().ToString("N") };
-        var ids = await Task.WhenAll(rooms.Select(async room =>
+        var end = DateTime.UtcNow.AddMinutes(30);
+        var tickets = new HashSet<string>();
+        foreach (var room in new[] { Guid.NewGuid().ToString("N"), Guid.NewGuid().ToString("N") })
         {
-            var settings = await transport.EnsureMeetingRoomAsync(room, end, default);
-            return Enumerable.Range(0, 3).Select(attempt =>
+            var meet = await transport.OpenTestMeetingAsync(room, end, default);
+            var seat = "guest-" + Guid.NewGuid().ToString("N");
+            for (var i = 0; i < 2; i++)
             {
-                var grant = JsonSerializer.SerializeToElement(transport.MeetingGrant(settings, room, end, "Sam"));
-                var jwt = grant.GetProperty("token").GetString()!;
-                using var doc = JsonDocument.Parse(WebEncoders.Base64UrlDecode(jwt.Split('.')[1]));
-                var body = doc.RootElement;
-                Assert.Equal("Sam", body.GetProperty("name").GetString());
-                var video = body.GetProperty("video");
-                Assert.Equal(room, video.GetProperty("room").GetString());
-                Assert.True(video.GetProperty("roomJoin").GetBoolean());
-                Assert.False(video.TryGetProperty("roomAdmin", out _));
-                Assert.False(video.TryGetProperty("roomRecord", out _));
-                Assert.InRange(grant.GetProperty("expiresInSeconds").GetInt32(), 1, 55);
-                return body.GetProperty("sub").GetString();
-            }).ToArray();
-        }));
-        Assert.Equal(6, ids.SelectMany(x => x).Distinct().Count());
-        await Assert.ThrowsAsync<InternalInterviewException>(() => transport.EnsureMeetingRoomAsync(rooms[0], DateTime.UtcNow.AddSeconds(-1), default));
+                var grant = JsonSerializer.SerializeToElement(await transport.MeetGrantAsync(meet, room, end,
+                    seat, "Sam", "https://portal.example.org", default, 12));
+                Assert.Equal(seat, grant.GetProperty("identity").GetString());
+                Assert.True(tickets.Add(grant.GetProperty("ticket").GetString()!));
+                Assert.Equal(30, grant.GetProperty("expiresInSeconds").GetInt32());
+                Assert.False(grant.TryGetProperty("token", out _));
+            }
+        }
+        var id = Guid.NewGuid().ToString("N");
+        await Assert.ThrowsAsync<InternalInterviewException>(() => transport.OpenTestMeetingAsync(id, DateTime.UtcNow.AddSeconds(-1), default));
         var wrong = new InternalInterviewTransport(Config(), new Media(true), TimeProvider.System);
-        await Assert.ThrowsAsync<InternalInterviewException>(() => wrong.EnsureMeetingRoomAsync(rooms[0], end, default));
+        await Assert.ThrowsAsync<InternalInterviewException>(() => wrong.OpenTestMeetingAsync(id, end, default));
     }
 
     private sealed class Media(bool wrong = false) : HttpMessageHandler, IHttpClientFactory
@@ -258,14 +230,13 @@ public sealed class TestMeetingTests
         public HttpClient CreateClient(string name) => new(this, false);
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
-            Assert.Equal("https://media.example.org/LiveKit/twirp/livekit.RoomService/CreateRoom", request.RequestUri?.AbsoluteUri);
-            using var doc = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
-            var body = doc.RootElement;
-            Assert.Equal(12, body.GetProperty("max_participants").GetInt32());
-            Assert.False(body.TryGetProperty("egress", out _));
-            Assert.Equal(body.GetProperty("empty_timeout").GetInt32(), body.GetProperty("departure_timeout").GetInt32());
-            var name = wrong ? "wrong" : body.GetProperty("name").GetString();
-            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new { name })) };
+            Assert.Equal(new FrevMeet().ControlUrl, request.RequestUri?.AbsoluteUri);
+            var body = JsonSerializer.Deserialize<JsonElement>(await request.Content!.ReadAsStringAsync(ct));
+            Assert.Equal(12, body.GetProperty("maxParticipants").GetInt32());
+            Assert.False(body.TryGetProperty("capture", out _));
+            var roomId = wrong ? "wrong" : body.GetProperty("roomId").GetString();
+            var ticket = Guid.NewGuid().ToString("N") + "01234567890";
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new { ok = true, roomId, ticket })) };
         }
     }
 }

@@ -15,7 +15,9 @@ test('human mode saves only the language and safe defaults even after editing AI
   const human = roomConfiguration(fields)
   assert.equal(human.language, 'hi')
   assert.deepEqual(human.questionIds, [])
-  assert.equal(human.recordingEnabled, false)
+  assert.equal(human.recordingEnabled, true)
+  assert.equal(roomConfiguration({ ...fields, roomTranscriptEnabled: true }).transcriptionEnabled, true)
+  assert.equal(roomConfiguration({ ...fields, recordingEnabled: false }).recordingEnabled, false)
   assert.equal(human.transcriptionEnabled, false)
   for (const mode of ['Hybrid', 'AI']) {
     const assisted = roomConfiguration({ ...fields, mode, transcriptionEnabled: false })

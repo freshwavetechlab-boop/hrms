@@ -1,7 +1,7 @@
 export type InternalInterviewMode = 'Human' | 'AI' | 'Hybrid'
 export type InternalInterviewConfiguration = {
   mode: InternalInterviewMode; language: string; difficulty: string; maxQuestions: number; answerSeconds: number;
-  followUpLimit: number; recordingEnabled: boolean; transcriptionEnabled: boolean; questionIds: number[];
+  followUpLimit: number; recordingEnabled: boolean; transcriptionEnabled: boolean; roomTranscriptEnabled?: boolean; questionIds: number[];
 }
 export type InterviewQuestion = {
   id: number; clientId: number; positionId: number; skill: string; difficulty: string; language: string;
@@ -28,5 +28,4 @@ export type InternalInterviewEvent = {
   text: string; questionEventId?: number | null; offsetMs?: number | null; createdAtUtc: string;
 }
 export type FrevMeetGrant = { transport: 'frevmeet'; url: string; ticket: string; identity: string; expiresInSeconds: number; resumeSeat?: string | null }
-export type ClassicMediaGrant = { transport?: 'livekit'; url: string; token: string; identity: string; expiresInSeconds: number; interviewTools?: boolean }
-export type InterviewMediaGrant = ClassicMediaGrant | FrevMeetGrant
+export type InterviewMediaGrant = FrevMeetGrant

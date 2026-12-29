@@ -10,7 +10,7 @@ Build and verify a separate FrevMeet multiparty WebSocket media relay for FrevOn
 
 ## Server API
 
-POST JSON to control with Authorization Bearer equal to unpadded base64url(HMAC-SHA256(key = UTF-8 existing FrevOne LiveKit API secret, message = UTF-8 `devsetu-frevone-frevmeet-v1`)). Derive once from a protected existing source and store only a digest for verification. Do not reuse the FrevDesk bearer. Never send either credential to the browser.
+POST JSON to control with Authorization Bearer equal to unpadded base64url(HMAC-SHA256(key = UTF-8 FrevOne RelaySecret (same signing material as before), message = UTF-8 `devsetu-frevone-frevmeet-v1`)). Derive once from a protected existing source and store only a digest for verification. Do not reuse the FrevDesk bearer. Never send either credential to the browser.
 
 Every command carries action and roomId (32 lowercase hex characters). Return HTTP 200 JSON with `{"ok":true,"roomId":"..."}` plus the fields below. Use non-2xx for errors. All times are UTC. Ignore no auth failures.
 

@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { Button } from 'antd'
 import { ArrowRightOutlined, DownOutlined } from '@ant-design/icons'
 import { WorkspaceIcon } from '../theme/WorkspaceTheme'
-import type { InternalInterviewEvent, InternalInterviewView } from '../types/internalInterviews'
+import type { InternalInterviewEvent, InternalInterviewView, InternalInterviewContext } from '../types/internalInterviews'
 import type { InterviewSessionClient } from '../services/internalInterviewService'
 import InterviewEvidenceReview from './InterviewEvidenceReview'
 import type { ArtworkName } from '../theme/workspaceIcons'
@@ -15,6 +15,7 @@ const FeedbackEditor = lazy(() => import('./RecruitmentInterviewEditor'))
 type SummarySection = 'history' | 'timeline' | 'review'
 type SummaryProps = {
   view: InternalInterviewView
+  context?: InternalInterviewContext | null
   candidate: boolean
   roomId: number
   date: ReactNode
@@ -28,7 +29,7 @@ type SummaryProps = {
   end?: ReactNode
 }
 
-export default function InterviewSummary({ view, candidate, roomId, date, history, timeline, client, events, onError, departure, rejoin, end }: SummaryProps) {
+export default function InterviewSummary({ context, view, candidate, roomId, date, history, timeline, client, events, onError, departure, rejoin, end }: SummaryProps) {
   const panel = !candidate && !view.isCandidate
   const canReview = panel && (view.transcriptionConsent || (view.configuration.recordingEnabled && view.recordingConsent))
   const [selected, setSelected] = useState<SummarySection | null>()
@@ -54,7 +55,7 @@ export default function InterviewSummary({ view, candidate, roomId, date, histor
   const closing = view.mediaState === 'Closing'
   const completed = view.status === 'Completed'
   const title = departure ? departure === 'left' ? 'You left the interview' : 'Connection lost'
-    : closing ? 'Closing the room…' : view.mediaState === 'Closed' ? 'Room closed for everyone'
+    : closing ? 'Closing the room…' : ['Closed', 'Finalizing', 'Releasing'].includes(view.mediaState || '') ? 'Room closed for everyone'
     : view.status === 'Cancelled' ? 'Interview cancelled' : view.status === 'No Show' ? 'Interview did not start' : 'Interview ended'
   const sub = events.some(e => e.source === 'server' && e.kind === 'tab-limit-reached')
     ? 'The interview ended after four reported tab switches. This does not decide the hiring outcome.'
@@ -64,8 +65,8 @@ export default function InterviewSummary({ view, candidate, roomId, date, histor
       : completed ? 'The call has ended. Feedback and the hiring decision are separate steps.' : 'This session is no longer open to participants.'
   const sections: { key: SummarySection; name: string; icon: ArtworkName; content: ReactNode }[] = []
   if (canReview) {
-    sections.push({ key: 'review', name: view.transcriptionConsent ? 'AI evaluation report' : 'Recording & review', icon: 'pilot',
-      content: <InterviewEvidenceReview client={client} view={view} events={events} onError={onError}
+    sections.push({ key: 'review', name: view.configuration.mode !== 'Human' ? 'AI evaluation report' : 'Meeting review', icon: 'pilot',
+      content: <InterviewEvidenceReview context={context} client={client} view={view} events={events} onError={onError}
         feedbackRevision={saved} feedbackLoading={loading} feedbackError={error}
         onFeedback={(view.assignedPanel || view.canManage) && view.applicationId ? feedback : undefined} /> })
   }

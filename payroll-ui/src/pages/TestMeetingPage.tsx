@@ -105,7 +105,7 @@ function MeetingLobby({ id, ticket }: { id: string; ticket: string }) {
     return () => { clearInterval(poll); clearInterval(timer); load.abort() }
   }, [id, ticket, meeting, ended, disconnected])
   const mediaEvent = (kind: string) => {
-    if (kind !== 'media-connected' && !(kind === 'reconnected' && grant?.transport !== 'frevmeet')) return
+    if (kind !== 'media-connected') return
     void fetch(apiUrl(publicMeeting(id) + '/connected'), {
       method: 'POST', headers: { 'X-Interview-Token': ticket }, credentials: 'omit', referrerPolicy: 'no-referrer',
       signal: AbortSignal.timeout(10000),
@@ -143,11 +143,11 @@ function MeetingLobby({ id, ticket }: { id: string; ticket: string }) {
         {closed === 'closing' && <p>The invite is closed. The server is retrying disconnection.</p>}
         {host && <a className="fm-action" href="/recruitment/interviews">Back to interviews</a>}</div>
     : inCall && grant ? <InterviewMediaRoom grant={grant} devices={devices} onDevicesChange={setDevices}
-        label={meeting?.title} renew={() => getGrant(AbortSignal.timeout(12000), grant.transport === 'frevmeet' ? grant.resumeSeat : undefined)}
+        label={meeting?.title} renew={() => getGrant(AbortSignal.timeout(12000), grant.resumeSeat)}
         onLeave={host ? () => setPrompt('leave') : leave} onEvent={mediaEvent}
         onEnd={host ? () => setPrompt('end') : undefined}
         details={manage}
-        onDisconnected={() => { setDisconnected(true); setDevices(off) }} onVoicePublisher={() => {}} onError={setError} />
+        onDisconnected={() => { setDisconnected(true); setDevices(off) }} onError={setError} />
     : meeting ? <section className="iv-lobby">
         <InterviewDevicePreflight preferences={devices} onChange={setDevices} name={name.trim() || 'You'} />
         <form className="iv-welcome fm-welcome" onSubmit={e => { e.preventDefault(); if (!early) void join() }}>

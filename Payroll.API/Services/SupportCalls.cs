@@ -20,10 +20,7 @@ internal sealed class SupportCalls(ResolveCallTicket resolveTicket, InternalInte
     {
         // Both grants and room cleanup must use the server that received this invitation.
         internal InternalInterviewOptions Connection { get; } = connection;
-        internal object MediaGrant(bool admin, InternalInterviewTransport transport) =>
-            Connection.SupportRelay is { } relay
-                ? new { transport = DevSetuRelay.Name, url = relay.WebSocketUrl }
-                : transport.SupportGrant(Room, admin, Connection, Direct);
+        internal object MediaGrant() => new { transport = DevSetuRelay.Name, url = Connection.SupportRelay!.WebSocketUrl };
         internal string? CallerName { get; init; }
         internal bool Direct => CallerName is not null;
         internal bool Includes(int userId) => Agent == userId || ticket.Owner == userId;
@@ -45,7 +42,7 @@ internal sealed class SupportCalls(ResolveCallTicket resolveTicket, InternalInte
             : at - AgentSeen > TimeSpan.FromSeconds(65) || at - OwnerSeen > TimeSpan.FromSeconds(65);
         internal object View(object? grant = null, bool answering = false) => new { id = Id,
             ticketNumber = Direct && answering ? CallerName : ticket.Number, direct = Direct, incoming = answering, state = State,
-            transport = Connection.SupportRelay is null ? "LiveKit" : DevSetuRelay.Name, grant };
+            transport = DevSetuRelay.Name, grant };
     }
 
     internal async Task<IResult> StartAsync(AuthUser user, int? client, long ticketId, CancellationToken ct, string origin = "")
@@ -55,7 +52,7 @@ internal sealed class SupportCalls(ResolveCallTicket resolveTicket, InternalInte
         if (ticket is null) return Results.NotFound();
         if (ticket.Owner == user.Id) throw new ArgumentException("You cannot call your own ticket.");
         var connection = await media.SupportOptionsAsync(ct);
-        if (connection.SupportRelay is not null) DevSetuRelay.BrowserOrigin(origin);
+        DevSetuRelay.BrowserOrigin(origin);
         return await RingAsync(user, ticket, connection, ct);
     }
 
@@ -65,7 +62,7 @@ internal sealed class SupportCalls(ResolveCallTicket resolveTicket, InternalInte
             return Results.StatusCode(StatusCodes.Status403Forbidden);
         if (client is not > 0 || employeeId <= 0 || history is null) return Results.NotFound();
         var connection = await media.SupportOptionsAsync(ct);
-        if (connection.SupportRelay is not null) DevSetuRelay.BrowserOrigin(origin);
+        DevSetuRelay.BrowserOrigin(origin);
         var ticket = await history.EmployeeCallTicketAsync(user, client.Value, employeeId, ct);
         if (ticket is null) return Results.NotFound(new { error = "No eligible ESS account for this employee and client." });
         return await RingAsync(user, ticket, connection, ct);
@@ -77,7 +74,7 @@ internal sealed class SupportCalls(ResolveCallTicket resolveTicket, InternalInte
         if (id <= 0 || id == user.Id || await PeerAsync(user, id, ct) is not { } peer)
             return Results.NotFound(new { error = "This admin is not available to call." });
         var connection = await media.SupportOptionsAsync(ct);
-        if (connection.SupportRelay is not null) DevSetuRelay.BrowserOrigin(origin);
+        DevSetuRelay.BrowserOrigin(origin);
         return await RingAsync(user, new SupportCallTicket(0, peer.Name, peer.Id), connection, ct, direct: true);
     }
 
@@ -194,7 +191,7 @@ internal sealed class SupportCalls(ResolveCallTicket resolveTicket, InternalInte
             }
             else if (!admin && action == "accept" && call.State == "ringing")
             {
-                if (call.Connection.SupportRelay is not null) DevSetuRelay.BrowserOrigin(origin);
+                DevSetuRelay.BrowserOrigin(origin);
                 call.State = "connecting";
                 call.OwnerSeen = now;
                 checkpoint = "connecting";
@@ -212,7 +209,7 @@ internal sealed class SupportCalls(ResolveCallTicket resolveTicket, InternalInte
                     checkpoint = call.Joined.HasValue ? "connected" : "connecting";
                 if (checkpoint is not null) call.LastSaved = now;
                 response = Results.Ok(call.View(admin && action == "status" && call.State == "connected"
-                    ? call.MediaGrant(true, media) : null));
+                    ? call.MediaGrant() : null));
             }
             else return Results.Conflict(new { error = "This call is no longer ringing." });
         }
@@ -223,14 +220,12 @@ internal sealed class SupportCalls(ResolveCallTicket resolveTicket, InternalInte
         {
             try
             {
-                if (call.Connection.SupportRelay is null)
-                    await media.CreateSupportRoomAsync(call.Room, ct, call.Connection);
                 lock (gate)
                 {
                     if (calls.ContainsKey(id))
                     {
                         call.State = "connected";
-                        return Results.Ok(call.View(call.MediaGrant(false, media), answering: true));
+                        return Results.Ok(call.View(call.MediaGrant(), answering: true));
                     }
                 }
             }
@@ -238,11 +233,9 @@ internal sealed class SupportCalls(ResolveCallTicket resolveTicket, InternalInte
             {
                 lock (gate) calls.Remove(id);
                 await SaveAsync(call, "failed", time.GetUtcNow());
-                await CloseAsync(call);
                 throw;
             }
         }
-        if (call.State == "connected" || action == "accept") await CloseAsync(call);
         return Results.Ok(new { state = "ended" });
     }
 
@@ -254,13 +247,6 @@ internal sealed class SupportCalls(ResolveCallTicket resolveTicket, InternalInte
         if (history is null || call.LogId == 0) return;
         try { await history.UpdateCallLogAsync(call.LogId, state, call.Duration(at)); }
         catch (Exception error) { logger.LogWarning(error, "Unable to update support call history {Id}", call.LogId); }
-    }
-
-    private async Task CloseAsync(Call call)
-    {
-        if (call.Connection.SupportRelay is not null) return;
-        try { await media.CloseRoomAsync(call.Room, CancellationToken.None, call.Connection); }
-        catch (InternalInterviewException error) { logger.LogWarning("Support room closure returned {Status}", error.StatusCode); }
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -279,7 +265,6 @@ internal sealed class SupportCalls(ResolveCallTicket resolveTicket, InternalInte
             {
                 var lastSeen = call.AgentSeen < call.OwnerSeen ? call.AgentSeen : call.OwnerSeen;
                 await SaveAsync(call, Outcome(call), lastSeen);
-                if (call.State == "connected") await CloseAsync(call);
             }
             if (history is not null && time.GetUtcNow() >= recovery)
             {

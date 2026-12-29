@@ -2,11 +2,11 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { apiRequest, apiUrl } from './apiClient'
 import type { InterviewMediaGrant } from '../types/internalInterviews'
 
-type GuestCommand = { action: 'ask' | 'join' | 'leave' | 'link' | 'admit' | 'reject' | 'promote' | 'demote' | 'status'; target?: string; name?: string; consent?: boolean }
+type GuestCommand = { action: 'ask' | 'join' | 'leave' | 'link' | 'admit' | 'reject' | 'promote' | 'demote' | 'status'; target?: string; name?: string; consent?: boolean; roomTranscript?: boolean }
 type Guest = { identity: string; name: string; coHost?: boolean }
 export type GuestLobby = {
   state: 'new' | 'waiting' | 'admitted' | 'rejected' | 'left' | 'expired'
-  ready: boolean; end: string; recording: boolean; host: boolean; owner: boolean; manageHosts?: boolean
+  ready: boolean; end: string; recording: boolean; transcript?: boolean; host: boolean; owner: boolean; manageHosts?: boolean
   pending?: Guest[]; guests?: Guest[]; panel?: { id: number; identity: string; coHost: boolean }[]
   link?: string; receipt?: string; requestCode?: string; grant?: InterviewMediaGrant
 }

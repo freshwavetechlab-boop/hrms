@@ -8,7 +8,7 @@ using static Payroll.API.Services.InternalInterviewPolicy;
 
 namespace Payroll.API.Services;
 
-internal sealed record GuestCommand(string Action, string? Name = null, string? Target = null, bool Consent = false);
+internal sealed record GuestCommand(string Action, string? Name = null, string? Target = null, bool Consent = false, bool RoomTranscript = false);
 internal sealed record InterviewGuestTicket(long InterviewId, string Version, string RoomId, DateTime EndUtc, string? Seat = null);
 internal sealed record GuestSeat(string Identity, string Name, string State, DateTime RequestedAtUtc);
 internal sealed record GuestChange(string Kind, string Actor, string Text);
@@ -38,7 +38,7 @@ internal sealed class InterviewGuestLinks(IDataProtectionProvider provider, Inte
 }
 
 // Project only server-authored lobby events for this invitation version. No candidate claims
-// or LiveKit management grants are issued to participants, including delegated moderators.
+// or relay management grants are issued to participants, including delegated moderators.
 internal sealed class InterviewGuestLobby
 {
     internal const int MaxGuests = 8;
@@ -123,6 +123,7 @@ internal sealed class InterviewGuestLobby
             case "ask":
                 Require(user is null && actor == "" && command.Consent, "Agree to the guest notice before joining.", 403);
                 Require(now >= ScheduleUtc(context.ScheduledStart, context.TimeZoneId).AddMinutes(-30), "The lobby opens 30 minutes before the interview.", 409);
+                Require(!session.Configuration.RoomTranscriptEnabled || command.RoomTranscript, "Review the room transcription notice before joining.", 403);
                 Require(Seats.Count < 100 && Pending(now).Count() < 20, "The guest lobby is full. Contact the host.", 429);
                 return new("guest-request", "guest-" + Guid.NewGuid().ToString("N"), TestMeetingEndpoints.Label(command.Name, 50));
             case "join":
@@ -140,7 +141,7 @@ internal sealed class InterviewGuestLobby
                 if (command.Action == "admit")
                 {
                     Require(Ready(session), "Admit the candidate and start the interview first.", 409);
-                    var available = (FrevMeet.Pinned(session.ConfigurationJson) is null ? 27 : 13) - context.PanelUserIds.Count;
+                    var available = 13 - context.PanelUserIds.Count;
                     Require(Seats.Values.Count(s => s.State == "admitted") < Math.Min(MaxGuests, available),
                         "All guest seats are in use.", 409);
                 }

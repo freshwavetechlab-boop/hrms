@@ -5,36 +5,8 @@ namespace Payroll.API.Services;
 
 public static class InternalInterviewEndpoints
 {
-    internal static void MapInternalInterviewMediaEvents(this WebApplication app)
-    {
-        // Separate machine-authenticated endpoint. Never use candidate-link/admin-cookie authorization here.
-        app.MapPost("/api/public/internal-interviews/media-events", async (InternalInterviewRepository repository, HttpContext context, CancellationToken ct) =>
-        {
-            context.Response.Headers.CacheControl = "no-store";
-            if (!InternalInterviewRuntimeState.Read(app.Configuration).Maintenance) return Results.NotFound();
-            try
-            {
-                var options = app.Configuration.GetSection("InternalInterviews").Get<InternalInterviewOptions>() ?? new();
-                InternalInterviewPolicy.Require(options.LiveKitWebhooksEnabled, "Media callbacks are disabled.", 503);
-                InternalInterviewPolicy.Require(context.Request.Headers.Authorization.Count == 1, "Media callback authorization is required.", 401);
-                InternalInterviewPolicy.Require(context.Request.ContentType?.Split(';')[0] is "application/webhook+json" or "application/json", "Unsupported media callback content type.", 415);
-                InternalInterviewPolicy.Require(context.Request.ContentLength is null or <= InternalInterviewMediaWebhook.MaxBodyBytes, "Media callback exceeds its allowed size.", 413);
-                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct); deadline.CancelAfter(TimeSpan.FromSeconds(10));
-                var bytes = await InternalInterviewSpeechService.ReadBoundedAsync(context.Request.Body, InternalInterviewMediaWebhook.MaxBodyBytes, deadline.Token);
-                if (context.RequestServices.GetService<LiveKitSettingsStore>() is { } settings)
-                    options = await settings.RuntimeAsync(deadline.Token);
-                var mediaEvent = InternalInterviewMediaWebhook.Verify(bytes, context.Request.Headers.Authorization.ToString(), options, DateTimeOffset.UtcNow);
-                if (mediaEvent is not null) await repository.SaveMediaEventAsync(mediaEvent, deadline.Token);
-                return Results.NoContent(); // never disclose whether an opaque room exists
-            }
-            catch (InternalInterviewException error) { return Results.Json(new { error = error.Message }, statusCode: error.StatusCode); }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return Results.StatusCode(408); }
-        });
-    }
-
     public static void MapInternalInterviews(this WebApplication app)
     {
-        app.MapInternalInterviewMediaEvents();
         object Describe(InterviewAccess access) => View(access, InternalInterviewRuntimeState.Read(app.Configuration).Draining,
             InternalInterviewSpeechService.Configured(app.Configuration));
         var admin = app.MapGroup("/api/recruitment/internal-interviews").AddEndpointFilter<InternalInterviewFilter>();
@@ -243,7 +215,7 @@ public static class InternalInterviewEndpoints
             s.ConsentAtUtc, s.RecordingConsent, s.TranscriptionConsent,
             s.MediaState, s.MediaError, s.RetainUntilUtc,
             configuration = new { s.Configuration.Mode, s.Configuration.Language, s.Configuration.Difficulty, s.Configuration.MaxQuestions,
-                s.Configuration.AnswerSeconds, s.Configuration.FollowUpLimit, s.Configuration.RecordingEnabled, s.Configuration.TranscriptionEnabled },
+                s.Configuration.AnswerSeconds, s.Configuration.FollowUpLimit, s.Configuration.RecordingEnabled, s.Configuration.TranscriptionEnabled, s.Configuration.RoomTranscriptEnabled },
             noticeVersion = InternalInterviewPolicy.ConsentNoticeVersion,
             questions = access.IsCandidate ? null : s.Questions,
             canManage = access.User is not null && InternalInterviewPolicy.CanManage(access.User),

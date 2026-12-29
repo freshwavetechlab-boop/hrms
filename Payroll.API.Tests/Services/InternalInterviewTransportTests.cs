@@ -1,4 +1,6 @@
 using System.Net;
+using System.Net.Http.Json;
+using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.Extensions.Configuration;
 using Payroll.API.Models;
@@ -8,86 +10,150 @@ namespace Payroll.API.Tests.Services;
 
 public sealed class InternalInterviewTransportTests
 {
-    [Theory]
-    [InlineData("https://tserver2.eeslindia.org/LiveKit", "https://tserver2.eeslindia.org/LiveKit/twirp/")]
-    [InlineData("https://tserver2.eeslindia.org/LiveKit/", "https://tserver2.eeslindia.org/LiveKit/twirp/")]
-    [InlineData("http://127.0.0.1:7880", "http://127.0.0.1:7880/twirp/")]
-    [InlineData("http://127.0.0.1:7880/", "http://127.0.0.1:7880/twirp/")]
-    public async Task Rpc_preserves_the_configured_base_path_with_or_without_a_trailing_slash(string apiUrl, string twirpUrl)
-    {
-        const string socketUrl = "wss://tserver2.eeslindia.org/LiveKit";
-        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
-        {
-            ["InternalInterviews:LiveKitUrl"] = socketUrl,
-            ["InternalInterviews:LiveKitApiUrl"] = apiUrl,
-            ["InternalInterviews:LiveKitApiKey"] = "test-key",
-            ["InternalInterviews:LiveKitApiSecret"] = "synthetic-secret-never-for-deployment"
-        }).Build();
-        var http = new Factory("{}", HttpStatusCode.OK);
-        var transport = new InternalInterviewTransport(config, http, TimeProvider.System);
-        var room = Guid.NewGuid().ToString("N");
+    private static readonly FrevMeet Meet = new("all");
+    private static readonly string Room = Guid.NewGuid().ToString("N");
+    private static readonly string Key = Room + ".mp4";
+    private static readonly MeetingCapture Both = new(1, true, true, "hi");
+    private static readonly byte[] Clip = "mock MP4 bytes"u8.ToArray();
+    private static readonly MeetingRecording FileInfo = new(Clip.Length, Convert.ToHexString(SHA256.HashData(Clip)),
+        DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow);
 
-        await transport.CreateSupportRoomAsync(room, default);
-        Assert.Equal(twirpUrl + "livekit.RoomService/CreateRoom", http.RequestUrl);
-        await transport.RecordingsAsync(room, default);
-        Assert.Equal(twirpUrl + "livekit.Egress/ListEgress", http.RequestUrl);
-        await transport.CloseRoomAsync(room, default);
-        Assert.Equal(twirpUrl + "livekit.RoomService/DeleteRoom", http.RequestUrl);
-        var grant = JsonSerializer.SerializeToElement(transport.SupportGrant(room, true, await transport.SupportOptionsAsync(default)));
-        Assert.Equal(socketUrl, grant.GetProperty("url").GetString());
-    }
+    private static IConfiguration Config(string? folder = null) => new ConfigurationBuilder().AddInMemoryCollection(
+        new Dictionary<string, string?> { ["InternalInterviews:RelaySecret"] = new string('x', 48),
+            ["InternalInterviews:FrevMeetScope"] = "all", ["InternalInterviews:RecordingDirectory"] = folder }).Build();
+
+    private static InternalInterviewSession Session() => new()
+    {
+        Status = "Live", RoomId = Room, ScheduledEndUtc = DateTime.UtcNow.AddMinutes(12),
+        ConsentAtUtc = DateTime.UtcNow, RecordingConsent = true, TranscriptionConsent = true,
+        ConfigurationJson = FrevMeet.Pin("""{"recordingEnabled":true,"roomTranscriptEnabled":true,"transcriptionEnabled":true,"language":"hi"}""", Meet)
+    };
 
     [Theory]
-    [InlineData("<html>Not found</html>", false)]
-    [InlineData("{}", false)]
-    [InlineData("{\"code\":\"unauthorized\"}", false)]
-    [InlineData("{\"code\":\"not_found\"}", true)]
-    public async Task Room_absence_requires_a_protocol_confirmation_not_a_generic_proxy_404(string response, bool confirmed)
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task No_capture_or_room_without_required_consent(bool recording, bool transcript)
     {
-        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> {
-            ["InternalInterviews:LiveKitUrl"] = "ws://127.0.0.1:7880", ["InternalInterviews:LiveKitApiUrl"] = "http://127.0.0.1:7880",
-            ["InternalInterviews:LiveKitApiKey"] = "test-key", ["InternalInterviews:LiveKitApiSecret"] = "synthetic-secret-never-for-deployment"
-        }).Build();
-        var transport = new InternalInterviewTransport(config, new Factory(response), TimeProvider.System);
-        var room = Guid.NewGuid().ToString("N");
-        if (confirmed) await transport.CloseRoomAsync(room, default);
-        else Assert.Equal(502, (await Assert.ThrowsAsync<InternalInterviewException>(() => transport.CloseRoomAsync(room, default))).StatusCode);
+        var session = Session();
+        session.RecordingConsent = recording;
+        session.TranscriptionConsent = transcript;
+        using var http = new Relay();
+        var transport = new InternalInterviewTransport(Config(), http, TimeProvider.System);
+        Assert.Equal(403, (await Assert.ThrowsAsync<InternalInterviewException>(() => transport.CreateRoomAsync(session, 1, default))).StatusCode);
+        Assert.Empty(http.Actions);
     }
-    [Theory]
-    [InlineData(5)]
-    [InlineData(60)]
-    [InlineData(240)]
-    public async Task Room_survives_reconnect_gap_until_bounded_schedule_end(int remainingMinutes)
+
+    [Fact]
+    public async Task Preflight_open_and_rejoin_require_exact_capture_confirmation()
     {
-        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> {
-            ["InternalInterviews:LiveKitUrl"] = "ws://127.0.0.1:7880", ["InternalInterviews:LiveKitApiUrl"] = "http://127.0.0.1:7880",
-            ["InternalInterviews:LiveKitApiKey"] = "test-key", ["InternalInterviews:LiveKitApiSecret"] = "synthetic-secret-never-for-deployment"
-        }).Build();
-        var http = new Factory("{}", HttpStatusCode.OK);
+        using var http = new Relay();
+        var config = Config();
         var transport = new InternalInterviewTransport(config, http, TimeProvider.System);
-        var session = new InternalInterviewSession { RoomId = Guid.NewGuid().ToString("N"), Status = "Live", ConsentAtUtc = DateTime.UtcNow,
-            ScheduledEndUtc = DateTime.UtcNow.AddMinutes(remainingMinutes) };
+        var session = Session();
+        await transport.CheckCaptureAsync(Both);
         await transport.CreateRoomAsync(session, 2, default);
-        using var json = JsonDocument.Parse(http.Payload);
-        var lifetime = json.RootElement.GetProperty("empty_timeout").GetInt32();
-        Assert.InRange(lifetime, remainingMinutes * 60 + 118, remainingMinutes * 60 + 120);
-        Assert.Equal(lifetime, json.RootElement.GetProperty("departure_timeout").GetInt32());
-        Assert.DoesNotContain("egress", http.Payload); // recording was not consented/configured
-        session.ScheduledEndUtc = DateTime.UtcNow.AddSeconds(-1);
-        Assert.Equal(409, (await Assert.ThrowsAsync<InternalInterviewException>(() => transport.CreateRoomAsync(session, 2, default))).StatusCode);
-        Assert.Equal(1, http.Calls);
+        Task<object> Join() => transport.MeetGrantAsync(Meet, Room, session.ScheduledEndUtc, "candidate", "Alex",
+            "https://portal.invalid", default, capture: Both);
+        var grant = JsonSerializer.SerializeToElement(await Join());
+        Assert.False(grant.TryGetProperty("capture", out _));
+        Assert.Equal(new[] { "capture-check", "open", "ticket" }, http.Actions);
+        http.OmitCapture = true;
+        await Assert.ThrowsAsync<InternalInterviewException>(() => transport.CheckCaptureAsync(Both));
+        await Assert.ThrowsAsync<InternalInterviewException>(() => transport.CreateRoomAsync(session, 1, default));
+        await Assert.ThrowsAsync<InternalInterviewException>(Join);
+        http.OmitCapture = false;
+        http.WrongRoom = true;
+        await Assert.ThrowsAsync<InternalInterviewException>(() => transport.CapturePageAsync(Meet, Room, Both, 0, 1024, default));
+        http.WrongRoom = false;
+        http.Status = HttpStatusCode.NotFound;
+        await Assert.ThrowsAsync<InternalInterviewException>(() => transport.MeetCommandAsync(Meet, Room, "close", default));
     }
-    private sealed class Factory(string text, HttpStatusCode status = HttpStatusCode.NotFound) : HttpMessageHandler, IHttpClientFactory
+
+    [Fact]
+    public void Transcript_pages_are_bounded_contiguous_and_cannot_enable_another_feature()
     {
-        public string? RequestUrl { get; private set; }
-        public string Payload { get; private set; } = "";
-        public int Calls { get; private set; }
+        var segment = new MeetingSegment(2, "panel-5", 3500, "Synthetic transcript");
+        var onlyText = Both with { Recording = false };
+        MeetingCapturePage Page(MeetingSegment row, MeetingRecording? video = null) =>
+            MeetingCapturePage.Parse(JsonSerializer.SerializeToElement(new { state = "ready", transcript = new[] { row },
+                more = false, recording = video }), onlyText, 1, 1024);
+        Assert.Equal(segment, Assert.Single(Page(segment).Transcript!));
+        Assert.Throws<InternalInterviewException>(() => MeetingCapturePage.Parse(
+            JsonSerializer.SerializeToElement(new { state = "ready", more = false }), Both, 0, 1024));
+        Assert.Throws<InternalInterviewException>(() => Page(segment with { Seq = 1 }));
+        Assert.Throws<InternalInterviewException>(() => Page(segment with { Seq = 3 }));
+        Assert.Throws<InternalInterviewException>(() => Page(segment with { ParticipantId = "server" }));
+        Assert.Throws<InternalInterviewException>(() => Page(segment with { Text = new string('a', 4001) }));
+        Assert.Throws<InternalInterviewException>(() => Page(segment, FileInfo));
+        Assert.Throws<InternalInterviewException>(() => Page(segment with { OffsetMs = -1 }));
+    }
+
+    [Fact]
+    public async Task Private_download_checks_length_hash_type_and_never_replaces_a_finalized_file()
+    {
+        var dir = Directory.CreateTempSubdirectory("frevmeet-capture-");
+        try
+        {
+            var config = Config(dir.FullName);
+            var store = new InternalInterviewMediaStore(config, null!);
+            store.CheckWritable();
+            using var http = new Relay();
+            var transport = new InternalInterviewTransport(config, http, TimeProvider.System);
+            Task Fetch() => transport.FetchRecordingAsync(Meet, Room, FileInfo, store, default);
+            http.Mime = "text/html";
+            await Assert.ThrowsAsync<InternalInterviewException>(Fetch);
+            http.Mime = "video/mp4";
+            await Assert.ThrowsAsync<InternalInterviewException>(() => store.ImportAsync(Key, new MemoryStream(Clip[..^1]), FileInfo, default));
+            await Assert.ThrowsAsync<InternalInterviewException>(() => store.ImportAsync(Key, new MemoryStream(Clip), FileInfo with { SizeBytes = 1 }, default));
+            await Assert.ThrowsAsync<InternalInterviewException>(() => store.ImportAsync("../" + Key, new MemoryStream(Clip), FileInfo, default));
+            Assert.Empty(dir.GetFiles());
+            await Fetch();
+            await Fetch();
+            await Assert.ThrowsAsync<InternalInterviewException>(() => store.ImportAsync(Key, new MemoryStream(Clip),
+                FileInfo with { Sha256 = new string('0', 64) }, default));
+            Assert.Equal(Clip, await File.ReadAllBytesAsync(Assert.Single(dir.GetFiles()).FullName));
+        }
+        finally { dir.Delete(true); }
+    }
+
+    [Fact]
+    public void Existing_signing_secret_remains_usable_during_rename()
+    {
+        var config = Config();
+        config["InternalInterviews:LiveKitApiSecret"] = new string('a', 48);
+        Assert.Equal(new string('x', 48), InternalInterviewOptions.Read(config).RelaySecret);
+        config["InternalInterviews:RelaySecret"] = "";
+        Assert.Equal(new string('a', 48), InternalInterviewOptions.Read(config).RelaySecret);
+    }
+
+    private sealed class Relay : HttpMessageHandler, IHttpClientFactory
+    {
+        internal string Mime = "video/mp4";
+        internal bool OmitCapture, WrongRoom;
+        internal HttpStatusCode Status = HttpStatusCode.OK;
+        internal List<string> Actions = [];
         public HttpClient CreateClient(string name) => new(this, false);
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
-            RequestUrl = request.RequestUri?.AbsoluteUri;
-            Calls++; Payload = request.Content is null ? "" : await request.Content.ReadAsStringAsync(ct);
-            return new HttpResponseMessage(status) { Content = new StringContent(text) };
+            Assert.Equal(Meet.ControlUrl, request.RequestUri!.AbsoluteUri);
+            Assert.Equal("Bearer", request.Headers.Authorization!.Scheme);
+            var body = await request.Content!.ReadFromJsonAsync<JsonElement>(ct);
+            var action = body.GetProperty("action").GetString()!;
+            Actions.Add(action);
+            var roomId = body.GetProperty("roomId").GetString();
+            if (action != "capture-check") Assert.Equal(Room, roomId);
+            if (action == "capture-download")
+            {
+                var content = new ByteArrayContent(Clip);
+                content.Headers.ContentType = new(Mime);
+                return new HttpResponseMessage(Status) { Content = content };
+            }
+            if (action is "capture-check" or "open" or "ticket")
+                Assert.Equal(Both, body.GetProperty("capture").Deserialize<MeetingCapture>(InternalInterviewSession.Json));
+            return new HttpResponseMessage(Status) { Content = JsonContent.Create(new {
+                ok = true, roomId = WrongRoom ? "wrong" : roomId, capture = OmitCapture ? null : Both,
+                ticket = new string('q', 43), state = "processing"
+            }) };
         }
     }
 }

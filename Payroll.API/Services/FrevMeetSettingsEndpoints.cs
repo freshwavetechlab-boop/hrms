@@ -4,15 +4,15 @@ using Payroll.API.Models;
 
 namespace Payroll.API.Services;
 
-internal static class LiveKitSettingsEndpoints
+internal static class FrevMeetSettingsEndpoints
 {
-    internal static void MapLiveKitSettings(this WebApplication app)
+    internal static void MapFrevMeetSettings(this WebApplication app)
     {
-        var routes = app.MapGroup("/api/integrations/livekit");
+        var routes = app.MapGroup("/api/integrations/frevmeet");
         routes.AddEndpointFilter(async (context, next) =>
         {
             context.HttpContext.Response.Headers.CacheControl = "no-store";
-            if (context.HttpContext.Items["User"] is not AuthUser user || !LiveKitSettingsStore.CanManage(user))
+            if (context.HttpContext.Items["User"] is not AuthUser user || !FrevMeetSettingsStore.CanManage(user))
                 return Results.StatusCode(403);
             try { return await next(context); }
             catch (InternalInterviewException error)
@@ -24,14 +24,14 @@ internal static class LiveKitSettingsEndpoints
                 return Results.Json(new { error = "Could not access FrevMeet settings. Check the database and integration encryption configuration." }, statusCode: 503);
             }
         });
-        routes.MapGet("", (LiveKitSettingsStore store, CancellationToken ct) => store.GetAsync(ct));
+        routes.MapGet("", (FrevMeetSettingsStore store, CancellationToken ct) => store.GetAsync(ct));
         routes.MapPost("", Save);
         routes.MapPut("", Save);
-        routes.MapDelete("", (LiveKitSettingsStore store, HttpContext http, string version, CancellationToken ct) =>
+        routes.MapDelete("", (FrevMeetSettingsStore store, HttpContext http, string version, CancellationToken ct) =>
             store.ChangeAsync((AuthUser)http.Items["User"]!, "DELETE", version, null, ct));
     }
 
-    private static Task<LiveKitSettingsView> Save(LiveKitSettingsStore store, HttpContext http,
-        LiveKitSettingsInput input, CancellationToken ct) =>
+    private static Task<FrevMeetSettingsView> Save(FrevMeetSettingsStore store, HttpContext http,
+        FrevMeetSettingsInput input, CancellationToken ct) =>
         store.ChangeAsync((AuthUser)http.Items["User"]!, http.Request.Method, input.Version, input, ct);
 }

@@ -65,8 +65,8 @@ function InterviewGuest({ id, invite }: { id: number; invite: string }) {
       {issue && <div role="alert" className="fm-alert">{issue} <button className="fm-action" onClick={() => setIssue('')}>Dismiss</button></div>}
     </div>
     {joined ? <InterviewMediaRoom grant={grant} renew={async () => (await run({ action: 'join' }))?.grant} devices={devices} onDevicesChange={setDevices} onError={setIssue}
-      onEvent={() => {}} onLeave={leave} onVoicePublisher={() => {}} label={'Guest · Room ' + id}
-      recording={lobby.recording} onDisconnected={() => { setDevices(off); setGrant(undefined) }} />
+      onEvent={() => {}} onLeave={leave} label={'Guest · Room ' + id}
+      recording={lobby.recording} transcript={lobby.transcript} onDisconnected={() => { setDevices(off); setGrant(undefined) }} />
       : <section className="iv-lobby">
         <InterviewDevicePreflight key={consent ? 'ready' : 'locked'} preferences={devices} onChange={setDevices} locked={!consent} name={name.trim() || 'Guest'} />
         <div className="iv-welcome">
@@ -75,16 +75,16 @@ function InterviewGuest({ id, invite }: { id: number; invite: string }) {
           {lobby.state === 'new' ? <form className="iv-guest-form" onSubmit={async event => {
             event.preventDefault()
             if (busy || !name.trim() || !consent) return
-            const result = await run({ action: 'ask', name: name.trim(), consent })
+            const result = await run({ action: 'ask', name: name.trim(), consent, roomTranscript: !!lobby.transcript && consent })
             if (result?.receipt) autoJoin.current = true
           }}>
             <label>Your display name<input value={name} maxLength={50} placeholder="Enter your name" onChange={e => setName(e.target.value)} /></label>
             <label><input type="checkbox" checked={consent} onChange={e => { setConsent(e.target.checked); if (!e.target.checked) setDevices(off) }} />
-              I agree to share my name with the host and join when admitted.{lobby.recording ? ' I consent to this interview being recorded.' : ' Recording is off.'}
+              I agree to share my name with the host and join when admitted.{lobby.recording ? ' I consent to recording this room’s audio, camera and shared screens.' : ' Recording is off.'}{lobby.transcript && ' I agree to room transcription for panel review.'}
             </label>
             <button type="submit" className="fm-primary" disabled={busy || !consent || !name.trim()}>{busy ? 'Requesting…' : 'Ask to join'}</button>
           </form> : <>
-            <p>{name} · {lobby.recording ? 'Recording enabled' : 'Recording off'}</p>
+            <p>{name} · {lobby.recording ? 'Recording enabled' : 'Recording off'}{lobby.transcript && ' · Room transcript on'}</p>
             {lobby.requestCode && <p>Request code · <strong>{lobby.requestCode}</strong></p>}
             {waiting && <p>Stay here. You’ll join automatically when a host admits you.</p>}
             <div className="iv-entry-actions">

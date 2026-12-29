@@ -44,7 +44,7 @@ test('interview panel contacts keep name and email searchable for people with th
   assert.equal(interviewPanelContact({ displayName: 'Alex@example.com', email: 'alex@example.com' }).name, 'Interviewer')
 })
 
-test('LiveKit room scheduling respects management permission and server availability', () => {
+test('FrevMeet room scheduling respects management permission and server availability', () => {
   const enabled = { enabled: true, canManage: true }
   assert.equal(context.exports.canScheduleRoom(enabled), true)
   for (const key of ['enabled', 'canManage', 'acceptingNewSessions'])
@@ -77,9 +77,11 @@ test('schedule exposes an explicit switch; external mode retains the original in
 
 test('voice controls fail closed without explicit API capability; ordinary call controls remain', () => {
   const page = read('../src/pages/InternalInterviewPage.tsx')
-  assert.match(page, /view\.speechEnabled === true[^\n]*<InterviewVoiceControls/)
+  const interviewer = read('../src/components/FrevMeetInterviewer.tsx')
+  assert.match(interviewer, /view\.speechEnabled === true && view\.transcriptionConsent/)
+  assert.match(interviewer, /speech && !text && <button/)
   assert.match(page, /grant && <InterviewMediaRoom/)
-  assert.match(page, /consent to saving my written answers/)
+  assert.match(page, /consent to saving my submitted answers/)
   const endpoints = read('../../Payroll.API/Services/InternalInterviewEndpoints.cs')
   assert.equal([...endpoints.matchAll(/speech\.RequireEnabled\(\)/g)].length, 2)
   const speech = read('../../Payroll.API/Services/InternalInterviewSpeechService.cs')

@@ -8,7 +8,8 @@ using static Payroll.API.Services.InternalInterviewPolicy;
 
 namespace Payroll.API.Repositories;
 
-public sealed partial class InternalInterviewRepository(IConfiguration configuration, TimeProvider time, LiveKitSettingsStore? meetingSettings = null)
+public sealed partial class InternalInterviewRepository(IConfiguration configuration, TimeProvider time, FrevMeetSettingsStore? meetingSettings = null,
+    InternalInterviewTransport? mediaTransport = null, InternalInterviewMediaStore? recordingStore = null)
 {
     private MySqlConnection Db() => new(configuration.GetConnectionString("Default"));
     private DateTime Now => time.GetUtcNow().UtcDateTime;
@@ -223,6 +224,18 @@ public sealed partial class InternalInterviewRepository(IConfiguration configura
         var start = ScheduleUtc(context.ScheduledStart, context.TimeZoneId);
         Require(end > start && end - start <= TimeSpan.FromHours(4), "Internal interviews support a positive duration up to four hours.");
         Require(end > Now, "Reschedule the interview before enabling an expired session.", 409);
+        if (meetingSettings != null)
+        {
+            var connection = await meetingSettings.RuntimeAsync(default);
+            var meet = FrevMeet.Select(connection, request)
+                ?? throw new InternalInterviewException(409, "Enable all interviews in Security → Integrations → FrevMeet.");
+            meet.Validate(configuration, connection.RelaySecret);
+        }
+        if (MeetingCapture.Requested(request) is { } capture)
+        {
+            if (request.RecordingEnabled) (recordingStore ?? throw new InternalInterviewException(503, "Recording storage is not configured.")).CheckWritable();
+            await (mediaTransport ?? throw new InternalInterviewException(503, "FrevMeet capture is unavailable.")).CheckCaptureAsync(capture);
+        }
         List<InterviewQuestion> questions = request.QuestionIds.Count == 0 ? [] : (await db.QueryAsync<InterviewQuestion>("""
             SELECT * FROM recruitment_interview_questions WHERE Id IN @Ids AND ClientId=@ClientId AND PositionId=@PositionId AND IsActive=TRUE
             """, new { Ids = request.QuestionIds, context.ClientId, context.PositionId })).ToList();
@@ -298,8 +311,8 @@ public sealed partial class InternalInterviewRepository(IConfiguration configura
     public async Task<InternalInterviewSession> CommandAsync(long id, InterviewCommand command, AuthUser user)
     {
         if (command.Action == "start") InternalInterviewRuntimeState.Read(configuration).RequireAdmission();
-        var connection = command.Action == "start" && meetingSettings != null
-            ? await meetingSettings.RuntimeAsync(CancellationToken.None) : null;
+        var connection = command.Action != "start" ? null : meetingSettings is null
+            ? InternalInterviewOptions.Read(configuration) : await meetingSettings.RuntimeAsync(CancellationToken.None);
         await using var db = Db(); await db.OpenAsync();
         var context = await ContextAsync(db, id); await AuthorizeAsync(db, context, user);
         await using var tx = await db.BeginTransactionAsync();
@@ -318,17 +331,16 @@ public sealed partial class InternalInterviewRepository(IConfiguration configura
         session.Status = Transition(context, session, command.Action, Now);
         if (command.Action == "start")
         {
-            if (connection != null && FrevMeet.Select(connection, session.Configuration) is { } meet)
-            {
-                meet.Validate(configuration, connection.LiveKitApiSecret);
-                Require(context.PanelUserIds.Count <= 14, "FrevMeet supports at most 15 participants.", 409);
-                // Lock the transport for all participants and cleanup, even if the rollout changes.
-                session.ConfigurationJson = FrevMeet.Pin(session.ConfigurationJson, meet);
-                // Admission opens a conversation. The AI worker stays idle until candidate acceptance.
-                session.Control = "Human";
-                await db.ExecuteAsync("UPDATE recruitment_internal_interview_sessions SET ConfigurationJson=@Config WHERE InterviewId=@id",
-                    new { id, Config = session.ConfigurationJson }, tx);
-            }
+            var meet = FrevMeet.Select(connection!, session.Configuration)
+                ?? throw new InternalInterviewException(409, "Enable all interviews in Security → Integrations → FrevMeet.");
+            meet.Validate(configuration, connection!.RelaySecret);
+            Require(context.PanelUserIds.Count <= 14, "FrevMeet supports at most 15 participants.", 409);
+            // Lock the transport for all participants and cleanup, even if the rollout changes.
+            session.ConfigurationJson = FrevMeet.Pin(session.ConfigurationJson, meet);
+            // Admission opens a conversation. The AI worker stays idle until candidate acceptance.
+            session.Control = "Human";
+            await db.ExecuteAsync("UPDATE recruitment_internal_interview_sessions SET ConfigurationJson=@Config WHERE InterviewId=@id",
+                new { id, Config = session.ConfigurationJson }, tx);
             session.StartedAtUtc = Now;
             session.MediaState = "Starting";
         }

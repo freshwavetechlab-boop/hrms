@@ -61,7 +61,7 @@ async function mock(page, panel) {
     if (p.endsWith('/7') && request.method() === 'GET') return configured ? fulfill(view()) : fulfill({ error: 'Internal interview has not been configured.' }, 404)
     if (p.endsWith('/link')) { checks.push('candidate link generated'); return fulfill({ url: `${origin}/interview/7#access=synthetic-link`, expiresAtUtc: context.scheduledEnd }) }
     if (p.endsWith('/consent')) { session.consentAtUtc = new Date().toISOString(); session.transcriptionConsent = true; session.status = 'Waiting'; session.revision++; return fulfill(view()) }
-    if (p.endsWith('/join')) return fulfill({ error: 'Video service unavailable in this mock; use the configured real LiveKit integration for media validation.' }, 503)
+    if (p.endsWith('/join')) return fulfill({ error: 'Video service unavailable in this mock; use the configured FrevMeet integration for media validation.' }, 503)
     if (p.endsWith('/schedule-reset')) { assert.equal(request.postDataJSON().revision, session.revision); resetCalls++; session.status = 'Scheduled'; session.consentAtUtc = null; session.revision++; return fulfill(view()) }
     if (p.endsWith('/recordings')) return fulfill(replayBytes ? [{ id: 'synthetic-replay', interviewId: 7, status: 'Ready', contentType: 'video/webm', sizeBytes: replayBytes.length, startedAtUtc: session.startedAtUtc }] : [])
     if (p.endsWith('/recordings/synthetic-replay')) {
@@ -182,7 +182,7 @@ try {
   append('media-presence', JSON.stringify({ eventType: 'participant_left', identity: 'panel-4', participantSessionId: 'PA_test', role: 'Panel user', occurredAtUtc: '2026-09-20T01:02:00Z' }), 'media-server', 'livekit-webhook')
   append('media-presence', JSON.stringify({ eventType: 'participant_joined', identity: 'panel-4', participantSessionId: 'PA_test', role: 'Panel user', occurredAtUtc: '2026-09-20T01:01:00Z' }), 'media-server', 'livekit-webhook')
   const history = hrPage.getByRole('region', { name: 'Interview participants' })
-  await history.getByText('LiveKit connection history (2)', { exact: true }).click({ timeout: 10000 })
+  await history.getByText('Participant history', { exact: true }).click({ timeout: 10000 })
   const connections = history.locator('details .iv-log-entry')
   await expect(connections).toHaveCount(2)
   await expect(connections.first()).toContainText('Joined')
@@ -270,7 +270,7 @@ try {
   await expect(hrPage.getByRole('button', { name: 'Save internal interview', exact: true })).toHaveCount(0)
   await hrPage.getByRole('button', { name: 'Close question bank', exact: true }).click()
   checks.push('question bank remains manageable after completion without editing the session snapshot')
-  // A real playable synthetic clip, not a claimed LiveKit recording.
+  // A real playable synthetic clip, not a claimed FrevMeet recording.
   replayBytes = Buffer.from(await hrPage.evaluate(async () => {
     const canvas = document.createElement('canvas'); canvas.width = 320; canvas.height = 180
     const draw = canvas.getContext('2d'); draw.fillStyle = '#145678'; draw.fillRect(0, 0, 320, 180)

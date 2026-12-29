@@ -12,7 +12,7 @@ export const interviewLevels = ['Beginner', 'Intermediate', 'Advanced', 'Expert'
 
 export function roomConfiguration(config: InternalInterviewConfiguration): InternalInterviewConfiguration {
   if (config.mode !== 'Human') return { ...config, transcriptionEnabled: true }
-  return { ...config, questionIds: [], transcriptionEnabled: false, recordingEnabled: false,
+  return { ...config, questionIds: [], transcriptionEnabled: !!config.roomTranscriptEnabled,
     maxQuestions: 8, answerSeconds: 120, followUpLimit: 1, difficulty: 'Intermediate' }
 }
 

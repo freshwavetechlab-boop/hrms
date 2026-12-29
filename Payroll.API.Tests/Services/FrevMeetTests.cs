@@ -16,7 +16,7 @@ public sealed class FrevMeetTests
     static readonly string Room = Guid.NewGuid().ToString("N");
     static readonly FrevMeet Meet = new("all");
     static readonly IConfiguration Config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
-        { ["InternalInterviews:LiveKitApiSecret"] = Secret }).Build();
+        { ["InternalInterviews:RelaySecret"] = Secret }).Build();
 
     [Fact]
     public void Rollout_keeps_old_rooms_and_support_independent()
@@ -29,15 +29,15 @@ public sealed class FrevMeetTests
         Assert.NotNull(FrevMeet.Select(options));
         options.MeetingRelay = Meet;
         Assert.Same(Meet, FrevMeet.Select(options, new()));
-        Assert.Null(FrevMeet.Select(options, new() { RecordingEnabled = true }));
-        Assert.Null(FrevMeet.Select(options, new() { TranscriptionEnabled = true }));
+        Assert.Same(Meet, FrevMeet.Select(options, new() { RecordingEnabled = true }));
+        Assert.Same(Meet, FrevMeet.Select(options, new() { TranscriptionEnabled = true }));
         Assert.Null(FrevMeet.Select(options, new() { Mode = "AI" }));
         foreach (var mode in new[] { "AI", "Hybrid" })
         {
             var interview = new InternalInterviewConfiguration { Mode = mode, TranscriptionEnabled = true };
             Assert.Same(Meet, FrevMeet.Select(options, interview));
             interview.RecordingEnabled = true;
-            Assert.Null(FrevMeet.Select(options, interview));
+            Assert.Same(Meet, FrevMeet.Select(options, interview));
         }
         var json = FrevMeet.Pin("{\"language\":\"en\"}", Meet);
         options.MeetingRelay = new();

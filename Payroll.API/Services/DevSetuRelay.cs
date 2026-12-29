@@ -59,7 +59,7 @@ internal sealed record DevSetuRelay(string WebSocketUrl, string TicketEndpoint)
             using var response = await clients.CreateClient("InternalInterview")
                 .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
             if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized)
-                throw new InternalInterviewException(502, "DevSetu declined the issuer credential. Check the FrevOne LiveKit secret.");
+                throw new InternalInterviewException(502, "DevSetu declined the issuer credential. Check the FrevOne relay signing secret.");
             response.EnsureSuccessStatusCode();
             await using var body = await response.Content.ReadAsStreamAsync(timeout.Token);
             var bytes = await InternalInterviewSpeechService.ReadBoundedAsync(body, 16384, timeout.Token);

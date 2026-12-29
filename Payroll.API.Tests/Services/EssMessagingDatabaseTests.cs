@@ -189,22 +189,20 @@ public sealed class EssMessagingDatabaseTests
         Assert.Equal(2, (await repository.SupportAlertsAsync(agent, null, ct)).AwaitingReply);
 
         var mediaSettings = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> {
-            ["InternalInterviews:LiveKitUrl"] = "ws://localhost:7999",
-            ["InternalInterviews:LiveKitApiUrl"] = "http://localhost:7999",
-            ["InternalInterviews:LiveKitApiKey"] = "test-only",
-            ["InternalInterviews:LiveKitApiSecret"] = new string('s', 40)
+            ["InternalInterviews:FrevDeskRelayEnabled"] = "true",
+            ["InternalInterviews:RelaySecret"] = new string('s', 40)
         }).Build();
         using var handler = new SupportCallTests.TestMedia();
         var transport = new InternalInterviewTransport(mediaSettings, handler, TimeProvider.System);
         using var calls = new SupportCalls(repository.CallTicketAsync, transport, TimeProvider.System, NullLogger<SupportCalls>.Instance, repository);
         var caller = Identity(104, null, null, "settings.manage");
         caller.Permissions = ["settings.manage", "employee.communication.view"];
-        var started = await calls.StartEmployeeAsync(caller, client, requester.EmployeeId!.Value, ct, "");
+        var started = await calls.StartEmployeeAsync(caller, client, requester.EmployeeId!.Value, ct, "https://portal.invalid");
         var callId = System.Text.Json.JsonSerializer.SerializeToElement(((IValueHttpResult)started).Value).GetProperty("id").GetGuid();
         var incoming = await calls.IncomingAsync(requester, client, ct);
         Assert.Equal(callId, System.Text.Json.JsonSerializer.SerializeToElement(((IValueHttpResult)incoming).Value).GetProperty("id").GetGuid());
-        Assert.Equal(404, ((IStatusCodeHttpResult)await calls.ActAsync(colleague, client, false, callId, "accept", ct)).StatusCode);
-        Assert.Equal(200, ((IStatusCodeHttpResult)await calls.ActAsync(requester, client, false, callId, "accept", ct)).StatusCode);
+        Assert.Equal(404, ((IStatusCodeHttpResult)await calls.ActAsync(colleague, client, false, callId, "accept", ct, "https://portal.invalid")).StatusCode);
+        Assert.Equal(200, ((IStatusCodeHttpResult)await calls.ActAsync(requester, client, false, callId, "accept", ct, "https://portal.invalid")).StatusCode);
         await calls.ActAsync(caller, client, true, callId, "end", ct);
 
         var environment = new RecruitmentRosterMailDatabaseTests.SyntheticEnvironment

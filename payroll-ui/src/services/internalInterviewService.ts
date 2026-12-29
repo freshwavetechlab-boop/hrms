@@ -46,7 +46,7 @@ export class InterviewSessionClient {
   }
   status() { return this.request<InternalInterviewView>('') }
   events(after = 0) { return this.request<InternalInterviewEvent[]>(`/events?after=${after}`) }
-  consent(recording: boolean, transcription: boolean, noticeVersion: string) { return this.request<InternalInterviewView>('/consent', { recording, transcription, noticeVersion }) }
+  consent(recording: boolean, transcription: boolean, noticeVersion: string, roomTranscript = false) { return this.request<InternalInterviewView>('/consent', { recording, transcription, noticeVersion, roomTranscript }) }
   command(action: string, revision: number, sectionSkill?: string) { return this.request<InternalInterviewView>('/command', { action, revision, sectionSkill }) }
   questionAccess(revision: number, accept: boolean, camera: boolean, screen: boolean) {
     return this.request<InternalInterviewView>('/question-access', { revision, accept, camera, screen })

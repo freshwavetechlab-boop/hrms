@@ -27,7 +27,7 @@ import SecurityPanel from './components/SecurityPanel'
 import DeleteOperations from './components/DeleteOperations'
 import NotificationSettings from './components/NotificationSettings'
 import AiIntegrationSettings from './components/AiIntegrationSettings'
-import LiveKitSettings from './components/LiveKitSettings'
+import FrevMeetSettings from './components/FrevMeetSettings'
 import AttendanceApiIntegrator from './components/AttendanceApiIntegrator'
 import { recruitmentDashboardAccess } from './utils/recruitmentDashboardAccess'
 import { billingSettingsPages, billingSettingsPath, navigationIsVisible, navigationVisibleRoutes } from './utils/navigationVisibility'
@@ -293,7 +293,7 @@ const generalSettingsIcons: Partial<Record<SettingsTab, IconName>> = {
   Notifications: 'notification',
   'AI Integration': 'api',
   'Attendance API Integrator': 'api',
-  LiveKit: 'server',
+  FrevMeet: 'server',
   'Scheduled Jobs': 'history',
 }
 const employeeMenuIcons: Record<EmployeeTab, IconName> = {
@@ -554,7 +554,7 @@ export default function SettingsApp() {
       navigate(item.route || '/dashboard')
     }
   }
-  const pageTitle = isProfile ? 'My Profile' : showMyTasks ? 'My Tasks' : mainModule === 'Dashboard' ? activeDashboard.name : mainModule === 'Settings' ? billingSettingsRoute ? billingChild.label : settingsSection === 'LeaveAttendance' ? leaveAttendanceTab : tab : mainModule === 'LeaveAttendance' ? 'Attendance Review' : mainModule === 'Employees' ? employeeTab : mainModule === 'TalentAcquisition' ? windowsSection?.label ?? recruitmentNavigationLabel(recruitmentView, recruitmentNavQuery) : mainModule === 'Security' ? securityAppsTab === 'LiveKit' ? 'FrevMeet' : securityAppsTab ?? securityAppSettingsTab ?? securityTab : mainModule === 'Reports' ? reportingReport.name : mainModule === 'Workflows' ? workflowTab : isPayHistory ? 'Pay History' : mainModule === 'Payroll' ? payrollTab : 'Pay Run'
+  const pageTitle = isProfile ? 'My Profile' : showMyTasks ? 'My Tasks' : mainModule === 'Dashboard' ? activeDashboard.name : mainModule === 'Settings' ? billingSettingsRoute ? billingChild.label : settingsSection === 'LeaveAttendance' ? leaveAttendanceTab : tab : mainModule === 'LeaveAttendance' ? 'Attendance Review' : mainModule === 'Employees' ? employeeTab : mainModule === 'TalentAcquisition' ? windowsSection?.label ?? recruitmentNavigationLabel(recruitmentView, recruitmentNavQuery) : mainModule === 'Security' ? securityAppsTab ?? securityAppSettingsTab ?? securityTab : mainModule === 'Reports' ? reportingReport.name : mainModule === 'Workflows' ? workflowTab : isPayHistory ? 'Pay History' : mainModule === 'Payroll' ? payrollTab : 'Pay Run'
   const breadcrumbItems = isProfile
     ? [{ title: 'Account' }, { title: pageTitle }]
     : billingSettingsRoute
@@ -1008,7 +1008,7 @@ export default function SettingsApp() {
         {canManageSecurity && securityMenus.filter(item => (item !== 'Audit' || grantedPermissions.has('audit.view')) && (item !== 'Delete Operations' || isSuperAdmin)).map(item => <Fragment key={item}>{menuLink(`/security/${slug(item)}`, item, !securityAppsTab && !securityAppSettingsTab && securityTab === item, () => setSecurityModuleTab(item), undefined, securityMenuIcons[item])}</Fragment>)}
         {canManageApps && navigationVisible('group:security:integrations') && integrationMenus.some(item => navigationVisible(`/security/apps/${slug(item)}`)) && <div className={`settings-nav-group flyout-align-end ${integrationsExpanded ? 'expanded' : ''} ${collapsedFlyout === 'security-apps' ? 'flyout-open' : ''}`}>
           <button {...navAttrs('Integrations')} className={securityAppsTab ? 'active' : ''} type="button" aria-expanded={integrationsExpanded} onClick={() => toggleNavGroup('security-apps', () => setIntegrationsOpen(open => navOpen ? !open : true))}>{menuLabel('Integrations', 'api')}<DownOutlined aria-hidden="true" className="nav-group-chevron" /></button>
-          {integrationsExpanded && <div className="settings-nav-submenu">{integrationMenus.map(item => <Fragment key={item}>{menuLink(`/security/apps/${slug(item)}`, item === 'LiveKit' ? 'FrevMeet' : item, securityAppsTab === item, () => { setShowMyTasks(false); navigate(`/security/apps/${slug(item)}`) }, undefined, generalSettingsIcons[item])}</Fragment>)}</div>}
+          {integrationsExpanded && <div className="settings-nav-submenu">{integrationMenus.map(item => <Fragment key={item}>{menuLink(`/security/apps/${slug(item)}`, item, securityAppsTab === item, () => { setShowMyTasks(false); navigate(`/security/apps/${slug(item)}`) }, undefined, generalSettingsIcons[item])}</Fragment>)}</div>}
         </div>}
         {canManageSecurity && !clientScopedAdmin && navigationVisible('group:security:app-settings') && visibleAppSettingsMenus.some(item => navigationVisible(`/security/app-settings/${slug(item)}`)) && <div className={`settings-nav-group flyout-align-end ${appSettingsExpanded ? 'expanded' : ''} ${collapsedFlyout === 'security-app-settings' ? 'flyout-open' : ''}`}>
           <button {...navAttrs('App Settings')} className={securityAppSettingsTab ? 'active' : ''} type="button" aria-expanded={appSettingsExpanded} onClick={() => toggleNavGroup('security-app-settings', () => setSecurityAppSettingsOpen(open => navOpen ? !open : true))}>{menuLabel('App Settings', 'settings')}<DownOutlined aria-hidden="true" className="nav-group-chevron" /></button>
@@ -1040,7 +1040,7 @@ export default function SettingsApp() {
     if (mainModule === 'Dashboard') return isExcelDashboard ? <ExcelPayslipDashboard /> : <DashboardPage view={dashboardView} />
     if (mainModule === 'Security' && securityAppsTab) {
       if (!canManageApps) return <DashboardPage view={dashboardView} />
-      if (securityAppsTab === 'LiveKit') return <LiveKitSettings />
+      if (securityAppsTab === 'FrevMeet') return <FrevMeetSettings />
       if (securityAppsTab === 'AI Integration') return <AiIntegrationSettings />
       if (securityAppsTab === 'Attendance API Integrator') return <AttendanceApiIntegrator />
       return <NotificationSettings />
@@ -1071,7 +1071,7 @@ export default function SettingsApp() {
 
   const pageWorkspace = showMyTasks || isProfile ? undefined
     : mainModule === 'Security' && securityAppsTab === 'Attendance API Integrator' ? 'attendance-adapters'
-    : mainModule === 'Security' && securityAppsTab === 'LiveKit' ? 'livekit'
+    : mainModule === 'Security' && securityAppsTab === 'FrevMeet' ? 'frevmeet'
     : mainModule === 'Security' && !securityAppsTab && !securityAppSettingsTab ? 'security'
     : mainModule === 'Workflows' && (workflowTab === 'Workflow Setup' || workflowTab === 'API Catalog' || workflowTab === 'Department Head Assignments') ? 'workflows'
     : billingSettingsRoute && billingChild === billingSettingsPages[1] ? 'billing-template'

@@ -15,7 +15,7 @@ using Payroll.API.Services;
 
 namespace Payroll.API.Tests.Services;
 
-public sealed class LiveKitSettingsTests
+public sealed class FrevMeetSettingsTests
 {
     private static AuthUser Admin() => new() { Id = 1, IsActive = true, Permissions = ["settings.manage"] };
 
@@ -41,30 +41,30 @@ public sealed class LiveKitSettingsTests
     public void Only_global_settings_admins_can_manage_the_shared_connection()
     {
         var user = Admin();
-        Assert.True(LiveKitSettingsStore.CanManage(user));
+        Assert.True(FrevMeetSettingsStore.CanManage(user));
         user.ClientId = 7;
-        Assert.False(LiveKitSettingsStore.CanManage(user));
+        Assert.False(FrevMeetSettingsStore.CanManage(user));
         user.ClientId = null;
         user.ClientAccessMode = "Selected";
-        Assert.False(LiveKitSettingsStore.CanManage(user));
-        Assert.False(LiveKitSettingsStore.CanManage(new AuthUser { IsActive = true, Permissions = ["ess.self"] }));
+        Assert.False(FrevMeetSettingsStore.CanManage(user));
+        Assert.False(FrevMeetSettingsStore.CanManage(new AuthUser { IsActive = true, Permissions = ["ess.self"] }));
     }
 
-    private sealed class LiveKitDbFactAttribute : FactAttribute
+    private sealed class FrevMeetDbFactAttribute : FactAttribute
     {
-        public LiveKitDbFactAttribute()
+        public FrevMeetDbFactAttribute()
         {
-            if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("FREVO_LIVEKIT_TEST_DB")))
-                Skip = "Requires the isolated LiveKit settings database.";
+            if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("FREVO_FREVMEET_TEST_DB")))
+                Skip = "Requires the isolated FrevMeet settings database.";
         }
     }
 
-    [LiveKitDbFact]
+    [FrevMeetDbFact]
     public async Task Connection_changes_are_versioned_encrypted_and_reversible_without_restarting_the_transport()
     {
-        var connection = new MySqlConnectionStringBuilder(Environment.GetEnvironmentVariable("FREVO_LIVEKIT_TEST_DB")!);
+        var connection = new MySqlConnectionStringBuilder(Environment.GetEnvironmentVariable("FREVO_FREVMEET_TEST_DB")!);
         Assert.Equal("127.0.0.1", connection.Server);
-        Assert.Equal("livekit_test", connection.Database);
+        Assert.Equal("frevmeet_test", connection.Database);
         await using var db = new MySqlConnection(connection.ConnectionString);
         await db.OpenAsync();
         await db.ExecuteAsync("""
@@ -76,13 +76,10 @@ public sealed class LiveKitSettingsTests
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> {
             ["ConnectionStrings:Default"] = connection.ConnectionString,
             ["IntegrationCredentialEncryption:MasterKey"] = "synthetic-test-master",
-            ["InternalInterviews:LiveKitUrl"] = "wss://default.invalid/LiveKit",
-            ["InternalInterviews:LiveKitApiUrl"] = "https://default.invalid/LiveKit",
-            ["InternalInterviews:LiveKitApiKey"] = "server-key",
-            ["InternalInterviews:LiveKitApiSecret"] = new string('a', 40),
+            ["InternalInterviews:RelaySecret"] = new string('s', 48),
             ["InternalInterviews:DevSetuTicketOrigin"] = "https://relay.invalid",
         }).Build();
-        var store = new LiveKitSettingsStore(config, new PortableIntegrationCredentialProtector(config,
+        var store = new FrevMeetSettingsStore(config, new PortableIntegrationCredentialProtector(config,
             new EphemeralDataProtectionProvider(), NullLogger<PortableIntegrationCredentialProtector>.Instance));
         var http = new RoomHandler();
         var transport = new InternalInterviewTransport(config, http, TimeProvider.System, store);
@@ -98,69 +95,38 @@ public sealed class LiveKitSettingsTests
             if (context.Request.Headers.ContainsKey("X-Test-Admin")) context.Items["User"] = admin;
             await next();
         });
-        app.MapLiveKitSettings();
+        app.MapFrevMeetSettings();
         await app.StartAsync();
         using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
-        const string path = "/api/integrations/livekit";
+        const string path = "/api/integrations/frevmeet";
         Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(path)).StatusCode);
         client.DefaultRequestHeaders.Add("X-Test-Admin", "true");
-        Assert.Equal(server, await client.GetFromJsonAsync<LiveKitSettingsView>(path));
-        var input = new LiveKitSettingsInput("wss://custom.invalid/LiveKit", "https://custom.invalid/LiveKit/", "", "", "");
-        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(path, input with { ApiUrl = "http://example.invalid" })).StatusCode);
-        using var create = await client.PostAsJsonAsync(path, input);
-        var created = (await create.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<LiveKitSettingsView>())!;
-        Assert.False(created.SavedCredentials);
-        var original = await transport.SupportOptionsAsync(default);
-        Assert.Equal("server-key", original.LiveKitApiKey);
-        var key = "new-test-key";
-        var secret = new string('s', 48);
-        using var update = await client.PutAsJsonAsync(path, input with { Version = created.Version, ApiKey = key, ApiSecret = secret });
-        var changed = (await update.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<LiveKitSettingsView>())!;
-        Assert.Equal(HttpStatusCode.Conflict, (await client.DeleteAsync(path + "?version=" + created.Version)).StatusCode);
-        using var edit = await client.PutAsJsonAsync(path, input with { Version = changed.Version, ApiUrl = "https://custom.invalid/new-path" });
-        var edited = (await edit.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<LiveKitSettingsView>())!;
-        Assert.True(edited.SavedCredentials);
-        Assert.Equal("LiveKit", edited.Transport);
-        var relay = new LiveKitSettingsInput("wss://relay.invalid/media", null, null, null,
-            edited.Version, DevSetuRelay.Name, "https://relay.invalid/voice/tickets");
-        Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync(path, relay with { TicketEndpoint = "" })).StatusCode);
-        Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync(path, relay with { Transport = "unknown" })).StatusCode);
-        using var activate = await client.PutAsJsonAsync(path, relay);
-        var active = (await activate.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<LiveKitSettingsView>())!;
-        Assert.Equal(DevSetuRelay.Name, active.Transport);
-        Assert.Equal(relay.WebSocketUrl, active.RelayWebSocketUrl);
-        Assert.Equal(relay.TicketEndpoint, active.TicketEndpoint);
-        Assert.Equal(edited.WebSocketUrl, active.WebSocketUrl);
-        Assert.True(active.SavedCredentials);
+        Assert.Equal(server, await client.GetFromJsonAsync<FrevMeetSettingsView>(path));
+        var relay = new FrevMeetSettingsInput("wss://relay.invalid/media", "", DevSetuRelay.Name, "https://relay.invalid/voice/tickets");
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(path, relay with { TicketEndpoint = "" })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(path, relay with { Transport = "unknown" })).StatusCode);
+        using var create = await client.PostAsJsonAsync(path, relay);
+        var created = (await create.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<FrevMeetSettingsView>())!;
+        Assert.True(created.CredentialsReady);
+        Assert.Equal(relay.WebSocketUrl, created.RelayWebSocketUrl);
+        Assert.Equal(relay.TicketEndpoint, created.TicketEndpoint);
         await CheckVoiceAsync(transport, http);
-        using var revert = await client.PutAsJsonAsync(path, input with { Version = active.Version, ApiUrl = edited.ApiUrl });
-        edited = (await revert.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<LiveKitSettingsView>())!;
-        Assert.Equal(relay.TicketEndpoint, edited.TicketEndpoint);
-        var current = await transport.SupportOptionsAsync(default);
-        Assert.Null(current.SupportRelay);
-        Assert.Equal(key, current.LiveKitApiKey);
-        Assert.Equal(secret, current.LiveKitApiSecret);
-        var room = Guid.NewGuid().ToString("N");
-        await transport.CreateSupportRoomAsync(room, default);
-        Assert.Equal("https://custom.invalid/new-path/twirp/livekit.RoomService/CreateRoom", http.Url);
-        await transport.CloseRoomAsync(room, default, original);
-        Assert.Equal("https://custom.invalid/LiveKit/twirp/livekit.RoomService/DeleteRoom", http.Url);
+        var meet = new FrevMeet("all", "wss://relay.invalid/devsetu/v1/frevmeet/ws", "https://relay.invalid/devsetu/v1/frevmeet/control");
+        using var change = await client.PutAsJsonAsync(path, new FrevMeetSettingsInput("", created.Version, "frevmeet", Meeting: meet));
+        var edited = (await change.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<FrevMeetSettingsView>())!;
+        Assert.Equal(meet, edited.Meeting);
+        Assert.Equal(HttpStatusCode.Conflict, (await client.DeleteAsync(path + "?version=" + created.Version)).StatusCode);
+        Assert.Equal(relay.TicketEndpoint, (await transport.SupportOptionsAsync(default)).SupportRelay!.TicketEndpoint);
         using var read = await client.GetAsync(path);
         Assert.True(read.Headers.CacheControl?.NoStore);
         var views = await read.Content.ReadAsStringAsync() + string.Join("", await db.QueryAsync<string>("SELECT DetailsJson FROM auditlogs"));
-        Assert.DoesNotContain("livekit-credentials:", views);
-        var data = views + await db.ExecuteScalarAsync<string>("SELECT SettingsJson FROM modulesettings WHERE ModuleCode='livekit:0'");
-        Assert.DoesNotContain(secret, data);
-        Assert.DoesNotContain(key, data);
+        Assert.DoesNotContain(new string('s', 48), views);
         using var remove = await client.DeleteAsync(path + "?version=" + edited.Version);
-        Assert.Equal(server, await remove.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<LiveKitSettingsView>());
-        Assert.Equal(server.WebSocketUrl, (await transport.SupportOptionsAsync(default)).LiveKitUrl);
-        config["InternalInterviews:LiveKitApiSecret"] = "";
-        using var relayOnly = await client.PostAsJsonAsync(path, relay with { Version = "" });
-        var withoutKeys = (await relayOnly.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<LiveKitSettingsView>())!;
-        Assert.False(withoutKeys.CredentialsReady);
+        var removed = (await remove.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<FrevMeetSettingsView>())!;
+        Assert.Equal(meet, removed.Meeting);
+        Assert.False(removed.HasConnectionOverride);
         await Assert.ThrowsAsync<InternalInterviewException>(() => transport.SupportOptionsAsync(default));
-        (await client.DeleteAsync(path + "?version=" + withoutKeys.Version)).EnsureSuccessStatusCode();
+        await db.ExecuteAsync("DELETE FROM modulesettings WHERE ModuleCode='livekit:0'");
     }
 
     private static async Task CheckVoiceAsync(InternalInterviewTransport transport, RoomHandler http)

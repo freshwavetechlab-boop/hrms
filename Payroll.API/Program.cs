@@ -58,7 +58,7 @@ builder.Services.AddSingleton<InternalInterviewRepository>();
 builder.Services.AddSingleton<InternalInterviewLinks>();
 builder.Services.AddSingleton<MeetingLinks>();
 builder.Services.AddSingleton<InternalInterviewTransport>();
-builder.Services.AddSingleton<LiveKitSettingsStore>();
+builder.Services.AddSingleton<FrevMeetSettingsStore>();
 builder.Services.AddSingleton<IInternalInterviewLanguageModel, InternalInterviewLanguageModel>();
 builder.Services.AddSingleton<InternalInterviewAiService>();
 builder.Services.AddSingleton<InternalInterviewMediaStore>();
@@ -67,6 +67,7 @@ builder.Services.AddSingleton<InternalInterviewInvitationService>();
 if (builder.Configuration.GetValue("BackgroundWorkers:Enabled", true))
 {
     builder.Services.AddHostedService<InternalInterviewWorker>();
+    builder.Services.AddHostedService<FrevMeetCaptureWorker>();
     builder.Services.AddHostedService<InternalInterviewAiWorker>();
 }
 var attachmentDataRoot = builder.Configuration["AttachmentStorage:DataRootPath"];
@@ -4340,7 +4341,7 @@ app.MapDelete("/api/recruitment-admin/ai-scoring/{clientId:int}", async (Recruit
 });
 
 app.MapLocalLlmRecovery();
-app.MapLiveKitSettings();
+app.MapFrevMeetSettings();
 app.MapAttendanceApiAdapters();
 app.MapPayrollAdvisor();
 app.MapPayrollCalculation();

@@ -28,7 +28,7 @@ public sealed class InternalInterviewRepositoryTests
         await using var root = new MySqlConnection(supplied.ConnectionString); await root.OpenAsync();
         await root.ExecuteAsync($"CREATE DATABASE `{testDatabase}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
         supplied.Database = testDatabase;
-        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["ConnectionStrings:Default"] = supplied.ConnectionString, ["InternalInterviews:Enabled"] = "true" }).Build();
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["ConnectionStrings:Default"] = supplied.ConnectionString, ["InternalInterviews:Enabled"] = "true", ["InternalInterviews:FrevMeetScope"] = "all", ["InternalInterviews:RelaySecret"] = new string('x', 48) }).Build();
         var repository = new InternalInterviewRepository(config, TimeProvider.System);
         try
         {
@@ -112,7 +112,7 @@ public sealed class InternalInterviewRepositoryTests
             await Assert.ThrowsAsync<InternalInterviewException>(() => repository.ConfigureAsync(7, new(), scheduler));
             var live = await repository.CommandAsync(7, new("start", waiting.Revision), panel);
             Assert.Equal("Live", live.Status);
-            await VerifyMediaEventsBoundaryAsync(live, config, db);
+            Assert.Equal("all", FrevMeet.Required(live.ConfigurationJson).Scope);
             await Assert.ThrowsAsync<InternalInterviewException>(() => repository.CommandAsync(7, new("human", waiting.Revision), panel));
             var panelAccess = await repository.AccessAsync(7, panel);
             var asked = await repository.AddEventAsync(panelAccess, new(Guid.NewGuid().ToString(), "question", "Describe integration testing."));
@@ -164,6 +164,16 @@ public sealed class InternalInterviewRepositoryTests
             var aiLink = new InterviewCandidateTicket(9, aiSession.LinkVersion, aiSession.LinkExpiresAtUtc);
             await repository.ConsentAsync(await repository.AccessAsync(9, null, aiLink), new(false, true, InternalInterviewPolicy.ConsentNoticeVersion));
             aiSession = await repository.CommandAsync(9, new("start", (await repository.AccessAsync(9, panel)).Session.Revision), panel);
+            async Task<InternalInterviewSession> StartQuestions(InternalInterviewSession active, InterviewCandidateTicket access)
+            {
+                var id = active.InterviewId;
+                await db.ExecuteAsync("UPDATE recruitment_internal_interview_sessions SET MediaState='Ready' WHERE InterviewId=@id", new { id });
+                var request = await repository.CommandAsync(id, new("ai", active.Revision), scheduler);
+                var person = await repository.AccessAsync(id, null, access);
+                await repository.AddEventAsync(person, new(Guid.NewGuid().ToString(), "media-connected", ""));
+                await repository.AnswerQuestionRequestAsync(person, new(request.Revision, true, true, true));
+                return (await repository.AccessAsync(id, scheduler)).Session;
+            }
             var model = new MockInterviewModel(); var ai = new InternalInterviewAiService(model);
             // The AI must not run the clock while the relay is provisioning, or
             // when only the panel has connected.
@@ -174,6 +184,7 @@ public sealed class InternalInterviewRepositoryTests
             await repository.ProcessAiAsync(9, ai, CancellationToken.None);
             Assert.DoesNotContain(await repository.EventsAsync(await repository.AccessAsync(9, panel)), e => e.Kind == "introduction");
             await repository.AddEventAsync(await repository.AccessAsync(9, null, aiLink), new(Guid.NewGuid().ToString(), "media-connected", ""));
+            aiSession = await StartQuestions(aiSession, aiLink);
             Assert.Contains(9L, await repository.PendingAiAsync());
             await repository.ProcessAiAsync(9, ai, CancellationToken.None); // introduction
             await repository.ProcessAiAsync(9, ai, CancellationToken.None); // bank question, no inference
@@ -210,10 +221,7 @@ public sealed class InternalInterviewRepositoryTests
             Assert.DoesNotContain(await repository.EventsAsync(await repository.AccessAsync(9, null, aiLink)), e => e.Kind is "ai-review" or "ai-summary");
             Assert.Equal("Pending", await db.ExecuteScalarAsync<string>("SELECT Result FROM recruitment_interviews WHERE Id=9"));
 
-            var mediaConfig = new ConfigurationBuilder().AddConfiguration(config).AddInMemoryCollection(new Dictionary<string, string?> {
-                ["InternalInterviews:LiveKitUrl"] = "ws://127.0.0.1:7880", ["InternalInterviews:LiveKitApiUrl"] = "http://127.0.0.1:7880",
-                ["InternalInterviews:LiveKitApiKey"] = "synthetic", ["InternalInterviews:LiveKitApiSecret"] = "synthetic-secret-not-for-live-use-1234567890"
-            }).Build();
+            var mediaConfig = config;
             var mediaFactory = new MockMediaFactory();
             var transport = new InternalInterviewTransport(mediaConfig, mediaFactory, TimeProvider.System);
             var media = new InternalInterviewMediaStore(mediaConfig, null!); // recording disabled; no file operation allowed
@@ -274,7 +282,7 @@ public sealed class InternalInterviewRepositoryTests
             Assert.Equal("Pending", await db.ExecuteScalarAsync<string>("SELECT Result FROM recruitment_interviews WHERE Id=11"));
 
             await db.ExecuteAsync("INSERT INTO recruitment_interviews (Id,ApplicationId,RoundCode,Status,Result,TimeZoneId,ScheduledStart,ScheduledEnd) SELECT 12,ApplicationId,RoundCode,'Scheduled','Pending',TimeZoneId,ScheduledStart,ScheduledEnd FROM recruitment_interviews WHERE Id=7; INSERT INTO recruitment_interview_panel_members VALUES (12,4)");
-            var membership = await repository.ConfigureAsync(12, new() { RecordingEnabled = true }, scheduler);
+            var membership = await repository.ConfigureAsync(12, new(), scheduler);
             var membershipLink = new InterviewCandidateTicket(12, membership.LinkVersion, membership.LinkExpiresAtUtc);
             await repository.ConsentAsync(await repository.AccessAsync(12, null, membershipLink), new(true, false, InternalInterviewPolicy.ConsentNoticeVersion));
             await repository.CommandAsync(12, new("start", (await repository.AccessAsync(12, scheduler)).Session.Revision), scheduler);
@@ -285,7 +293,7 @@ public sealed class InternalInterviewRepositoryTests
             var guestLinks = new InterviewGuestLinks(guestProvider, new InternalInterviewLinks(guestProvider, mediaConfig, TimeProvider.System), TimeProvider.System);
             var invite = new InterviewGuestTicket(12, membership.LinkVersion, membership.RoomId, membership.ScheduledEndUtc);
             async Task<System.Text.Json.JsonElement> Lobby(GuestCommand command, AuthUser? actor = null, InterviewGuestTicket? ticket = null) =>
-                System.Text.Json.JsonSerializer.SerializeToElement(await repository.GuestLobbyAsync(12, command, actor, ticket, guestLinks, participantTransport, default));
+                System.Text.Json.JsonSerializer.SerializeToElement(await repository.GuestLobbyAsync(12, command, actor, ticket, guestLinks, participantTransport, default, "https://guest.invalid"));
             var request = await Lobby(new("ask", "Test guest", Consent: true), ticket: invite);
             var receipt = guestLinks.Read(12, request.GetProperty("receipt").GetString());
             await Assert.ThrowsAsync<InternalInterviewException>(() => Lobby(new("join"), ticket: receipt));
@@ -300,12 +308,12 @@ public sealed class InternalInterviewRepositoryTests
                 [7] = new() { Id = 7, ClientId = 21, IsActive = true, Permissions = scheduler.Permissions },
                 [8] = new() { Id = 8, ClientId = 20, IsActive = true, Permissions = scheduler.Permissions, RecruitmentScopeMode = "SelectedLocations", RecruitmentLocationIds = [2] } };
             await repository.ReconcileParticipantsAsync(12, participantTransport, id => Task.FromResult(users.GetValueOrDefault(id)), default);
-            Assert.Equal(new[] { "panel-5", "panel-6", "panel-7", "panel-8", "unknown" }, participantFactory.Removed.Order().ToArray());
-            Assert.Equal(5, await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM recruitment_internal_interview_events WHERE InterviewId=12 AND Kind='participant-access-removed'"));
+            Assert.Equal(new[] { "panel-5", "panel-6", "panel-7", "panel-8", "recorder", "unknown" }, participantFactory.Removed.Order().ToArray());
+            Assert.Equal(6, await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM recruitment_internal_interview_events WHERE InterviewId=12 AND Kind='participant-access-removed'"));
             panel.IsActive = false;
             await Assert.ThrowsAsync<InternalInterviewException>(() => repository.AccessAsync(12, panel));
             await repository.ReconcileParticipantsAsync(12, participantTransport, id => Task.FromResult(users.GetValueOrDefault(id)), default);
-            Assert.Contains("panel-4", participantFactory.Removed); Assert.DoesNotContain("candidate", participantFactory.Removed); Assert.DoesNotContain("recorder", participantFactory.Removed);
+            Assert.Contains("panel-4", participantFactory.Removed); Assert.DoesNotContain("candidate", participantFactory.Removed); Assert.Contains("recorder", participantFactory.Removed);
             panel.IsActive = true;
             var names = (await repository.GetContextAsync(12, scheduler)).PanelNames;
             Assert.Equal("Test guest", (await repository.GetContextAsync(12, scheduler)).GuestNames[receipt.Seat!]);
@@ -313,7 +321,7 @@ public sealed class InternalInterviewRepositoryTests
             Assert.Equal("Test panel", names[4]);
             Assert.DoesNotContain(5, names.Keys);
             var observed = (await repository.EventsAsync(await repository.AccessAsync(12, panel)))
-                .Where(e => e.Kind == "media-presence" && e.Source == "livekit-roster").Select(e => e.Actor).Order().ToArray();
+                .Where(e => e.Kind == "media-presence" && e.Source == "frevmeet-roster").Select(e => e.Actor).Order().ToArray();
             Assert.Equal(new[] { "candidate", receipt.Seat!, "panel:3", "panel:4" }, observed);
             Assert.DoesNotContain(await repository.EventsAsync(await repository.AccessAsync(12, null, membershipLink)), e => e.Kind == "media-presence");
 
@@ -323,6 +331,7 @@ public sealed class InternalInterviewRepositoryTests
             var queuedLink = new InterviewCandidateTicket(14, queued.LinkVersion, queued.LinkExpiresAtUtc);
             await repository.ConsentAsync(await repository.AccessAsync(14, null, queuedLink), new(false, true, InternalInterviewPolicy.ConsentNoticeVersion));
             queued = await repository.CommandAsync(14, new("start", (await repository.AccessAsync(14, panel)).Session.Revision), panel);
+            queued = await StartQuestions(queued, queuedLink);
             var unavailable = new InternalInterviewAiService(new UnavailableInterviewModel());
             Assert.Contains(14L, await repository.PendingAiAsync());
             await repository.ProcessAiAsync(14, unavailable, default); await repository.ProcessAiAsync(14, unavailable, default);
@@ -360,7 +369,7 @@ public sealed class InternalInterviewRepositoryTests
             dedup = await repository.CommandAsync(15, new("start", (await repository.AccessAsync(15, panel)).Session.Revision), panel);
             var manualQuestion = await repository.AddEventAsync(await repository.AccessAsync(15, panel), new(Guid.NewGuid().ToString(), "question", "Explain\t an integration test."));
             await repository.AddEventAsync(await repository.AccessAsync(15, null, dedupLink), new(Guid.NewGuid().ToString(), "answer", "I verify component boundaries.", manualQuestion.Id));
-            dedup = await repository.CommandAsync(15, new("ai", dedup.Revision), panel);
+            dedup = await StartQuestions(dedup, dedupLink);
             await repository.ProcessAiAsync(15, unavailable, default); await repository.ProcessAiAsync(15, unavailable, default);
             var nextQuestion = (await repository.EventsAsync(await repository.AccessAsync(15, panel))).Last(e => e.Kind == "question");
             Assert.Equal(second.Question, nextQuestion.Text);
@@ -423,69 +432,6 @@ public sealed class InternalInterviewRepositoryTests
             MySqlConnection.ClearAllPools();
             await root.ExecuteAsync($"DROP DATABASE `{testDatabase}`");
         }
-    }
-
-    private static async Task VerifyMediaEventsBoundaryAsync(InternalInterviewSession session, IConfiguration configuration, MySqlConnection db)
-    {
-        var builder = WebApplication.CreateBuilder(); builder.Logging.ClearProviders(); builder.WebHost.UseUrls("http://127.0.0.1:0");
-        builder.Configuration.AddInMemoryCollection(configuration.AsEnumerable()).AddInMemoryCollection(new Dictionary<string, string?> {
-            ["InternalInterviews:LiveKitWebhooksEnabled"] = "true", ["InternalInterviews:LiveKitApiKey"] = InternalInterviewMediaWebhookTests.Key,
-            ["InternalInterviews:LiveKitApiSecret"] = InternalInterviewMediaWebhookTests.Secret });
-        builder.Services.AddSingleton(new InternalInterviewRepository(builder.Configuration, TimeProvider.System));
-        await using var app = builder.Build(); app.MapInternalInterviewMediaEvents(); await app.StartAsync();
-        try
-        {
-            using var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
-            async Task<HttpStatusCode> Send(byte[] body, string? token)
-            {
-                using var request = new HttpRequestMessage(HttpMethod.Post, "/api/public/internal-interviews/media-events");
-                request.Content = new ByteArrayContent(body); request.Content.Headers.ContentType = new("application/webhook+json");
-                if (token is not null) request.Headers.TryAddWithoutValidation("Authorization", token);
-                using var response = await http.SendAsync(request); Assert.True(response.Headers.CacheControl?.NoStore); return response.StatusCode;
-            }
-            var now = DateTimeOffset.UtcNow;
-            var joined = InternalInterviewMediaWebhookTests.Body(session.RoomId, "EV_joined", "candidate", "participant_joined", now);
-            Assert.Equal(HttpStatusCode.Unauthorized, await Send(joined, null));
-            Assert.Equal(HttpStatusCode.Unauthorized, await Send(joined, InternalInterviewMediaWebhookTests.Sign(joined, now, hash: false)));
-            Assert.Equal(HttpStatusCode.Unauthorized, await Send([..joined, 32], InternalInterviewMediaWebhookTests.Sign(joined, now)));
-            var replies = await Task.WhenAll(Send(joined, InternalInterviewMediaWebhookTests.Sign(joined, now)), Send(joined, InternalInterviewMediaWebhookTests.Sign(joined, now)));
-            Assert.All(replies, status => Assert.Equal(HttpStatusCode.NoContent, status));
-            Assert.Equal(1, await Count());
-            var changed = InternalInterviewMediaWebhookTests.Body(session.RoomId, "EV_joined", "panel-4", "participant_joined", now);
-            Assert.Equal(HttpStatusCode.Conflict, await Send(changed, InternalInterviewMediaWebhookTests.Sign(changed, now)));
-            var left = InternalInterviewMediaWebhookTests.Body(session.RoomId, "EV_left", "candidate", "participant_left", now);
-            Assert.Equal(HttpStatusCode.NoContent, await Send(left, InternalInterviewMediaWebhookTests.Sign(left, now)));
-            Assert.Equal(2, await Count());
-            var body = await db.ExecuteScalarAsync<string>("SELECT Text FROM recruitment_internal_interview_events WHERE InterviewId=@Id AND Kind='media-presence' ORDER BY Id LIMIT 1", new { Id = session.InterviewId });
-            Assert.DoesNotContain("must-not-be-stored", body); Assert.Contains("occurredAtUtc", body);
-            var other = InternalInterviewMediaWebhookTests.Body(Guid.NewGuid().ToString("N"), "EV_unknown", "candidate", "participant_joined", now);
-            Assert.Equal(HttpStatusCode.NoContent, await Send(other, InternalInterviewMediaWebhookTests.Sign(other, now)));
-            Assert.Equal(2, await Count());
-            var late = InternalInterviewMediaWebhookTests.Body(session.RoomId, "EV_late", "panel-4", "participant_joined", now);
-            await db.ExecuteAsync("UPDATE recruitment_internal_interview_sessions SET RetainUntilUtc=NULL WHERE InterviewId=@Id", new { Id = session.InterviewId });
-            Assert.Equal(HttpStatusCode.NoContent, await Send(late, InternalInterviewMediaWebhookTests.Sign(late, now)));
-            Assert.Equal(2, await Count());
-            await db.ExecuteAsync("UPDATE recruitment_internal_interview_sessions SET RetainUntilUtc=UTC_TIMESTAMP()-INTERVAL 1 DAY WHERE InterviewId=@Id", new { Id = session.InterviewId });
-            Assert.Equal(HttpStatusCode.NoContent, await Send(late, InternalInterviewMediaWebhookTests.Sign(late, now)));
-            Assert.Equal(2, await Count());
-            await db.ExecuteAsync("UPDATE recruitment_internal_interview_sessions SET RetainUntilUtc=@RetainUntilUtc,MediaState='Purged' WHERE InterviewId=@InterviewId", session);
-            Assert.Equal(HttpStatusCode.NoContent, await Send(late, InternalInterviewMediaWebhookTests.Sign(late, now)));
-            Assert.Equal(2, await Count());
-            await db.ExecuteAsync("UPDATE recruitment_internal_interview_sessions SET MediaState=@MediaState,ConsentAtUtc=NULL WHERE InterviewId=@InterviewId", session);
-            Assert.Equal(HttpStatusCode.NoContent, await Send(late, InternalInterviewMediaWebhookTests.Sign(late, now)));
-            Assert.Equal(2, await Count());
-            await db.ExecuteAsync("UPDATE recruitment_internal_interview_sessions SET ConsentAtUtc=@ConsentAtUtc WHERE InterviewId=@InterviewId", session);
-            builder.Configuration["InternalInterviews:Enabled"] = "false";
-            Assert.Equal(HttpStatusCode.NotFound, await Send(late, InternalInterviewMediaWebhookTests.Sign(late, now)));
-            builder.Configuration["InternalInterviews:MaintenanceEnabled"] = "true";
-            Assert.Equal(HttpStatusCode.NoContent, await Send(late, InternalInterviewMediaWebhookTests.Sign(late, now)));
-            Assert.Equal(3, await Count());
-            builder.Configuration["InternalInterviews:LiveKitWebhooksEnabled"] = "false";
-            Assert.Equal(HttpStatusCode.ServiceUnavailable, await Send(late, InternalInterviewMediaWebhookTests.Sign(late, now)));
-            Assert.Equal("Pending", await db.ExecuteScalarAsync<string>("SELECT Result FROM recruitment_interviews WHERE Id=@Id", new { Id = session.InterviewId }));
-            Task<int> Count() => db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM recruitment_internal_interview_events WHERE InterviewId=@Id AND Kind='media-presence'", new { Id = session.InterviewId });
-        }
-        finally { await app.StopAsync(); }
     }
 
     private static async Task VerifyHttpBoundaryAsync(InternalInterviewSession session, AuthUser user, AuthUser denied, MySqlConnection db, IConfiguration configuration)
@@ -591,10 +537,13 @@ public sealed class InternalInterviewRepositoryTests
         public bool Fail { get; set; } = true;
         public int Calls { get; private set; }
         public HttpClient CreateClient(string name) => new(this, false);
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
-            Calls++; Assert.EndsWith("/RoomService/DeleteRoom", request.RequestUri!.AbsolutePath.Replace("livekit.", ""));
-            return Task.FromResult(new HttpResponseMessage(Fail ? System.Net.HttpStatusCode.ServiceUnavailable : System.Net.HttpStatusCode.OK) { Content = new StringContent("{}") });
+            Calls++;
+            var body = await request.Content!.ReadFromJsonAsync<System.Text.Json.JsonElement>(ct);
+            Assert.Equal("close", body.GetProperty("action").GetString());
+            return new HttpResponseMessage(Fail ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.OK)
+                { Content = JsonContent.Create(new { ok = true, roomId = body.GetProperty("roomId").GetString() }) };
         }
     }
 
@@ -605,19 +554,20 @@ public sealed class InternalInterviewRepositoryTests
         public HttpClient CreateClient(string name) => new(this, false);
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
-            var payload = request.Headers.Authorization!.Parameter!.Split('.')[1].Replace('-', '+').Replace('_', '/');
-            using var token = System.Text.Json.JsonDocument.Parse(Convert.FromBase64String(payload.PadRight((payload.Length + 3) / 4 * 4, '=')));
-            Assert.True(token.RootElement.GetProperty("video").GetProperty("roomAdmin").GetBoolean());
-            Assert.False(token.RootElement.GetProperty("video").TryGetProperty("roomCreate", out _));
+            Assert.Equal("Bearer", request.Headers.Authorization!.Scheme);
+            var body = await request.Content!.ReadFromJsonAsync<System.Text.Json.JsonElement>(ct);
+            var roomId = body.GetProperty("roomId").GetString();
+            var action = body.GetProperty("action").GetString();
             object response;
-            if (request.RequestUri!.AbsolutePath.EndsWith("/ListParticipants"))
-                response = new { participants = new[] { "candidate", "panel-3", "panel-4", "panel-5", "panel-6", "panel-7", "panel-8", "recorder", "unknown", Guest }
-                    .Where(i => i.Length > 0 && !Removed.Contains(i)).Select(identity => new { identity, sid = "PA_" + identity, state = "ACTIVE", kind = identity == "recorder" ? "EGRESS" : "STANDARD" }) };
+            if (action == "ticket")
+                response = new { ok = true, roomId, ticket = new string('f', 43) };
+            else if (action == "list")
+                response = new { ok = true, roomId, participants = new[] { "candidate", "panel-3", "panel-4", "panel-5", "panel-6", "panel-7", "panel-8", "recorder", "unknown", Guest }
+                    .Where(i => i.Length > 0 && !Removed.Contains(i)).Select(identity => new { identity, sid = "PA_" + identity, state = "ACTIVE" }) };
             else
             {
-                Assert.EndsWith("/RemoveParticipant", request.RequestUri.AbsolutePath);
-                using var body = System.Text.Json.JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
-                Removed.Add(body.RootElement.GetProperty("identity").GetString()!); response = new { };
+                Assert.Equal("remove", action);
+                Removed.Add(body.GetProperty("participantId").GetString()!); response = new { ok = true, roomId };
             }
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(response) };
         }
