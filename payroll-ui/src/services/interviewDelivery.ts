@@ -9,3 +9,10 @@ type InterviewContact = { candidateEmail?: string; applicationId?: number; direc
 export function interviewEmailLabel(row: InterviewContact) {
   return row.candidateEmail?.trim() || (row.applicationId === 0 && row.directEmail?.trim()) || 'Email not provided'
 }
+
+export function interviewPanelContact(person: { displayName?: string; email?: string }) {
+  const email = person.email?.trim() || ''
+  const displayName = person.displayName?.trim()
+  const name = displayName && displayName.toLowerCase() !== email.toLowerCase() ? displayName : 'Interviewer'
+  return { name, email, searchText: [name, email].filter(Boolean).join(' ') }
+}

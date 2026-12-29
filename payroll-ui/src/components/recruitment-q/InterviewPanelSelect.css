@@ -1,0 +1,32 @@
+.interview-panel-member {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  min-width: 0;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+  font-size: 14px;
+  font-weight: 650;
+}
+.interview-panel-options .ant-select-item-option-content > .interview-panel-member {
+  white-space: normal;
+  text-overflow: clip;
+}
+.interview-panel-member > small { color: var(--q-muted, #445f7c); font-size: 12px; font-weight: 450; }
+.interview-panel-member + .interview-panel-member { margin-top: 8px; }
+.recruitment-q-edit-field[data-open] .recruitment-q-edit-value:has(.interview-panel-member) { display: none; }
+.interview-panel-options .ant-select-item-option { align-items: center; min-height: 54px; }
+.interview-panel-select.ant-select { width: 100%; min-width: 0; }
+.interview-panel-select .ant-select-selection-overflow-item { max-width: 100%; min-width: 0; }
+.interview-panel-select.ant-select-multiple .ant-select-selection-item {
+  height: auto;
+  max-width: calc(100% - 4px);
+  padding-block: 4px;
+  align-items: center;
+  line-height: 1.3;
+  border-radius: 8px;
+}
+.interview-panel-select .ant-select-selection-item-content { min-width: 0; white-space: normal; }
+.interview-panel-select .ant-select-selection-item-remove { flex-shrink: 0; }

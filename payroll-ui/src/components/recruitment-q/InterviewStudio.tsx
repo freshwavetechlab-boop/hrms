@@ -246,7 +246,11 @@ export default function InterviewStudio({ jobs, clientId, initialPositionId, onC
         </section> : <>
           <div className="studio-source">
             <span><b>{job.profile}</b> · {job.skills.filter(s => s.required).length} required skills {job.experience && ` · ${job.experience}`}</span>
-            {drafting > 0 ? <Button size="small" onClick={stopDrafting}><Spin size="small" /> Local AI · {drafting}/{questions.length} · Stop</Button>
+            {drafting > 0 && windows ? <div className="studio-ai-progress">
+              <Spin aria-hidden="true" />
+              <span role="status">Local AI · Question {drafting} of {questions.length}</span>
+              <Button size="small" onClick={stopDrafting}>Stop</Button>
+            </div> : drafting > 0 ? <Button size="small" onClick={stopDrafting}><Spin size="small" /> Local AI · {drafting}/{questions.length} · Stop</Button>
               : <Button size="small" disabled={busy} onClick={() => resetDraft(settings.language)}>Rebuild from JD & ATS</Button>}
           </div>
           <div className="studio-work">

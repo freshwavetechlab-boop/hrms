@@ -12,6 +12,14 @@
 .studio-title, .studio-row, .studio-actions, .studio-source, .studio-list-title { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .studio-title > :first-child { display: inline-flex; width: 32px; font-size: 28px; }
 .studio-row, .studio-source, .studio-list-title { justify-content: space-between; }
+.studio-win .studio-ai-progress {
+  display: inline-flex; align-items: center; gap: 10px; max-width: 100%;
+  padding: 5px 6px 5px 12px; border: 1px solid #abd3f4; border-radius: 13px;
+  background: linear-gradient(110deg, #ffffffed, #ddf1ff); box-shadow: inset 0 1px 1px white, 0 3px 10px #20599312;
+  color: #124f80; font-weight: 650; font-variant-numeric: tabular-nums;
+}
+.studio-win .studio-ai-progress .ant-spin { display: inline-flex; flex-shrink: 0; }
+.studio-win .studio-ai-progress .ant-btn { flex-shrink: 0; color: #084e86; padding-inline: 10px; }
 .studio-source, .studio-footer > span, .studio-shell small { font-size: 13px; color: var(--q-muted); overflow-wrap: anywhere; }
 .studio-footer > span { margin-inline-end: auto; }
 .studio-shell { display: flex; flex-direction: column; min-height: 0; flex: 1; gap: 12px; color: var(--q-ink); }

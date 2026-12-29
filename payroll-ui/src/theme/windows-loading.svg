@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" fill="none">
+  <defs>
+    <linearGradient id="sky" x2=".4" y2="1">
+      <stop stop-color="#76eaff"/><stop offset=".52" stop-color="#14bcf2"/><stop offset="1" stop-color="#0485d9"/>
+    </linearGradient>
+    <linearGradient id="sea" x2=".45" y2="1">
+      <stop stop-color="#6cbbff"/><stop offset=".52" stop-color="#2385f4"/><stop offset="1" stop-color="#0a51c0"/>
+    </linearGradient>
+    <linearGradient id="ink" x2=".45" y2="1">
+      <stop stop-color="#477ff7"/><stop offset="1" stop-color="#173ba9"/>
+    </linearGradient>
+  </defs>
+  <g stroke="#fff" stroke-opacity=".45" stroke-width=".8">
+    <rect x="1" y="1" width="17.5" height="17.5" rx="4" fill="url(#sky)"/>
+    <rect x="21.5" y="1" width="17.5" height="17.5" rx="4" fill="url(#sea)"/>
+    <rect x="1" y="21.5" width="17.5" height="17.5" rx="4" fill="url(#sea)"/>
+    <rect x="21.5" y="21.5" width="17.5" height="17.5" rx="4" fill="url(#ink)"/>
+  </g>
+  <path d="M2 11V5Q2 2 5 2H15Q17.5 2 17.5 5V7ZM22.5 7V5Q22.5 2 25 2H35Q38 2 38 5Z" fill="#fff" opacity=".26"/>
+</svg>

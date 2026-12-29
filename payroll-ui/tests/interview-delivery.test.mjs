@@ -22,6 +22,16 @@ test('interview email labels use the selected candidate, with a direct address o
   assert.equal(interviewEmailLabel({}), 'Email not provided')
 })
 
+test('interview panel contacts keep name and email searchable for people with the same name', () => {
+  const { interviewPanelContact } = context.exports
+  const member = email => interviewPanelContact({ displayName: ' Alex ', email })
+  assert.equal(member(' first@example.com ').searchText, 'Alex first@example.com')
+  assert.equal(member('second@example.com').searchText, 'Alex second@example.com')
+  assert.equal(member(' ').email, '')
+  assert.equal(member(null).searchText, 'Alex')
+  assert.equal(interviewPanelContact({ displayName: 'Alex@example.com', email: 'alex@example.com' }).name, 'Interviewer')
+})
+
 test('LiveKit room scheduling respects management permission and server availability', () => {
   const enabled = { enabled: true, canManage: true }
   assert.equal(context.exports.canScheduleRoom(enabled), true)

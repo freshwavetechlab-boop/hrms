@@ -1,0 +1,55 @@
+/* Ant portals and the API status pill live outside the workspace element. */
+body:has(.hrms-shell.windows-workspace, .iv-meet.fm-shell) {
+  --windows-loading-art: url('./windows-loading.svg');
+}
+
+body:has(.hrms-shell.windows-workspace, .iv-meet.fm-shell) :is(.ant-spin-dot-spin, .anticon-loading > svg, .app-global-loader > i) {
+  background: var(--windows-loading-art) center / contain no-repeat;
+  filter: drop-shadow(0 1px 1px #055daf42);
+  transform: none;
+  animation: windows-loading-turn 2.4s infinite cubic-bezier(.45, 0, .2, 1) !important;
+}
+body:has(.hrms-shell.windows-workspace, .iv-meet.fm-shell) :is(.ant-spin-dot-spin > .ant-spin-dot-item, .anticon-loading > svg > path) {
+  display: none;
+}
+body:has(.hrms-shell.windows-workspace, .iv-meet.fm-shell) .anticon-loading.anticon-spin {
+  animation: none;
+}
+body:has(.hrms-shell.windows-workspace, .iv-meet.fm-shell) .ant-btn-primary .anticon-loading > svg {
+  filter: brightness(0) invert(1);
+}
+body:has(.hrms-shell.windows-workspace, .iv-meet.fm-shell) .app-global-loader {
+  background: linear-gradient(115deg, #ffffffed, #ddf2ffed) !important;
+  backdrop-filter: blur(14px);
+  border: 1px solid #94c8f1 !important;
+  border-radius: 15px !important;
+  color: #0a5389 !important;
+  box-shadow: inset 0 1px 1px #fff, 0 8px 26px #0b52832b !important;
+  font: 650 14px/1.25 "Segoe UI Variable", "Segoe UI", sans-serif !important;
+  padding: 11px 18px !important;
+  gap: 12px !important;
+}
+body:has(.hrms-shell.windows-workspace, .iv-meet.fm-shell) .app-global-loader > i {
+  flex-basis: 24px !important;
+  width: 24px !important;
+  height: 24px !important;
+  border: none !important;
+  border-radius: 0 !important;
+}
+
+@keyframes windows-loading-turn {
+  0% { transform: perspective(90px) rotateZ(0); }
+  12% { transform: perspective(90px) rotateZ(45deg) rotateY(40deg) scale(.82); }
+  25% { transform: perspective(90px) rotateZ(90deg); }
+  37% { transform: perspective(90px) rotateZ(135deg) rotateY(40deg) scale(.82); }
+  50% { transform: perspective(90px) rotateZ(180deg); }
+  62% { transform: perspective(90px) rotateZ(225deg) rotateY(40deg) scale(.82); }
+  75% { transform: perspective(90px) rotateZ(270deg); }
+  87% { transform: perspective(90px) rotateZ(315deg) rotateY(40deg) scale(.82); }
+  100% { transform: perspective(90px) rotateZ(360deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  body:has(.hrms-shell.windows-workspace, .iv-meet.fm-shell) :is(.ant-spin-dot-spin, .anticon-loading > svg, .app-global-loader > i) {
+    animation: none !important;
+  }
+}

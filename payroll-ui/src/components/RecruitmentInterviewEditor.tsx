@@ -13,6 +13,7 @@ import SearchSelect, { selectOptions } from './SearchSelect'
 import RecruitmentEditorDrawer from './RecruitmentEditorDrawer'
 import RecruitmentQEditorDrawer from './recruitment-q/RecruitmentQEditorDrawer'
 import InterviewCandidateEmail from './recruitment-q/InterviewCandidateEmail'
+import InterviewPanelSelect from './recruitment-q/InterviewPanelSelect'
 import { useWindowsMode } from '../theme/workspaceMode'
 import './InterviewPanelFeedback.css'
 import RecruitmentInterviewRounds from './RecruitmentInterviewRounds'
@@ -345,7 +346,8 @@ function ScheduleEditor({ open, presentation, interview, initialApplicationId = 
         {draft.mode === 'Virtual' && <Form.Item label="FrevMeet room" extra={internalAvailable ? 'Turn on to set up one room for the candidate and the selected panel. Leave off to use an external link.' : 'Frevo One video is not enabled or is paused on this server. External meeting links remain available.'}><Switch aria-label="Interview with Frevo One" checked={internalDelivery} disabled={!canSchedule || (candidateMode === 'new' && !newCandidate.positionId) || (!internalAvailable && !internalDelivery)} onChange={setInternalDelivery} checkedChildren="ON" unCheckedChildren="OFF" /></Form.Item>}
         {!internalDelivery && <Form.Item label={draft.mode === 'Virtual' ? 'Meeting link' : 'Location / contact'}><Input value={draft.locationOrLink} onChange={event => setDraft({ ...draft, locationOrLink: event.target.value })} /></Form.Item>}
         <Form.Item className="interview-editor-span" label="Panel members" required extra={`At least ${minimumPanelCount} panel member(s) are required.`}>
-          <Select mode="multiple" value={draft.panelUserIds} onChange={values => setDraft({ ...draft, panelUserIds: values.map(Number) })} options={eligiblePanelUsers.map(user => ({ value: user.id, label: `${user.displayName} - ${user.email}` }))} showSearch optionFilterProp="label" placeholder="Select interview panel" />
+          {quick ? <InterviewPanelSelect people={eligiblePanelUsers} value={draft.panelUserIds} onChange={panelUserIds => setDraft({ ...draft, panelUserIds })} />
+            : <Select mode="multiple" value={draft.panelUserIds} onChange={values => setDraft({ ...draft, panelUserIds: values.map(Number) })} options={eligiblePanelUsers.map(user => ({ value: user.id, label: `${user.displayName} - ${user.email}` }))} showSearch optionFilterProp="label" placeholder="Select interview panel" />}
         </Form.Item>
 <Form.Item className="interview-editor-span" label="Final decision approver" extra="After panel feedback, this user records Select / Reject. Choose a user with interview access. Existing unassigned rounds retain HR scheduling permissions."><Select allowClear showSearch optionFilterProp="label" disabled={!canSchedule || savingApprover || savedInterview?.status === 'Completed'} value={draft.decisionApproverUserId || undefined} onChange={value => setDraft({ ...draft, decisionApproverUserId: value || null })} options={eligiblePanelUsers.map(user => ({ value: user.id, label: `${user.displayName} — ${user.email}` }))} placeholder="Choose decision approver" />
           {approverChanged && <Alert style={{ marginTop: 8 }} type="info" showIcon message="Approver selection is not saved yet" description="Save this assignment first, then record the final decision. Your selected result will stay in this form." action={<Button disabled={!canSchedule || saving} loading={savingApprover} onClick={() => void saveApprover()}>Save approver</Button>} />}

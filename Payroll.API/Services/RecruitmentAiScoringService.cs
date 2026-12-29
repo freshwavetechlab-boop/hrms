@@ -854,7 +854,8 @@ VALUES ('RecruitmentAiScoringSetting',@Id,'Delete',JSON_OBJECT('clientId',@Clien
         int clientId,
         long? modelId,
         CancellationToken cancellationToken,
-        bool force = false)
+        bool force = false,
+        bool localOnly = false)
     {
         await using var db = Db();
         await db.OpenAsync(cancellationToken);
@@ -875,6 +876,8 @@ ORDER BY CASE WHEN ClientId=@ClientId THEN 0 ELSE 1 END,IsPrimary DESC,Priority,
                 new { ClientId = clientId })).ToList();
         }
 
+        // Restrict the candidate list before primary selection and automatic failover.
+        if (localOnly) models.RemoveAll(model => !LocalLlmProtocol.IsLocal(model.ProviderCode));
         foreach (var model in models)
             await TryMigrateLegacyCredentialAsync(db, model, cancellationToken);
 

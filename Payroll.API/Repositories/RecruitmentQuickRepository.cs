@@ -20,7 +20,17 @@ public sealed partial class RecruitmentQuickRepository(
     public Task<RecruitmentQuickRoleResult> SaveAsync(int clientId, SaveRecruitmentQuickRole request, AuthUser user) =>
         SaveRoleAsync(clientId, request, user);
 
-    private Task<RecruitmentQuickRoleResult> SaveRoleAsync(int clientId, SaveRecruitmentQuickRole request, AuthUser user, BulkPostingWindow? window = null)
+    public Task<RecruitmentQuickRoleResult> SaveGuidedAsync(int clientId, GuidedQuickRole request, AuthUser user)
+    {
+        RequireAccess(clientId, user);
+        if (request.Role is null || request.Publication is null) throw new InvalidOperationException("Review the role and choose how to save it.");
+        if (request.Publication.Mode != "draft" && !RecruitmentPermissions.CanPublishJobs(user)) throw new UnauthorizedAccessException();
+        ValidatePublication(request.Publication, DateTime.UtcNow);
+        return SaveRoleAsync(clientId, request.Role, user, publication: request.Publication);
+    }
+
+    private Task<RecruitmentQuickRoleResult> SaveRoleAsync(int clientId, SaveRecruitmentQuickRole request, AuthUser user,
+        BulkPostingWindow? window = null, QuickRolePublication? publication = null)
     {
         RequireAccess(clientId, user);
         if (clientId != request.ClientId) throw new UnauthorizedAccessException();
@@ -40,24 +50,30 @@ WHERE ClientId=@ClientId AND ExternalPositionCode=@PositionCode", new { ClientId
                 var (saved, error) = await requests.SaveQuickDraftAsync(draft, user);
                 requisition = saved ?? throw new InvalidOperationException(error);
             }
-            if (RecruitmentPermissions.CanPublishJobs(user)) return await TryPublishAsync(db, requisition, user, republish: false, window);
+            if (publication?.Mode == "draft") return new(requisition);
+            if (RecruitmentPermissions.CanPublishJobs(user)) return await TryPublishAsync(db, requisition, user, republish: false, window, publication: publication);
             return new(requisition, Error: "Hiring request saved. A user with publish access can publish this role.");
         });
     }
 
-    public Task<RecruitmentQuickRoleResult> PublishAsync(int clientId, long requisitionId, AuthUser user)
+    public Task<RecruitmentQuickRoleResult> PublishAsync(int clientId, long requisitionId, AuthUser user, QuickRolePublication? publication = null)
     {
         RequireAccess(clientId, user);
         if (!RecruitmentPermissions.CanPublishJobs(user)) throw new UnauthorizedAccessException();
+        if (publication is not null)
+        {
+            if (publication.Mode == "draft") throw new InvalidOperationException("Choose a publication window.");
+            ValidatePublication(publication, DateTime.UtcNow);
+        }
         return WithClientLockAsync(clientId, async db =>
         {
             var request = await requests.GetQuickRequestAsync(requisitionId, clientId, user) ?? throw new UnauthorizedAccessException();
-            return await TryPublishAsync(db, request, user, republish: true);
+            return await TryPublishAsync(db, request, user, republish: true, publication: publication);
         });
     }
 
     private async Task<RecruitmentQuickRoleResult> TryPublishAsync(MySqlConnection db, RecruitmentRequisition request, AuthUser user,
-        bool republish, BulkPostingWindow? window = null, bool internalIntake = false)
+        bool republish, BulkPostingWindow? window = null, bool internalIntake = false, QuickRolePublication? publication = null)
     {
         RecruitmentJobPosting? job = null;
         try
@@ -94,8 +110,8 @@ AND line.WorkOrderId=@WorkOrderId AND line.LineNumber=@WorkOrderLineNumber AND l
             {
                 Id = job?.Id ?? 0, PositionId = request.OpenPositionId ?? 0, JobDescriptionVersionId = jd.Id,
                 ApplicationFormVersionId = formVersionId, PublicTitle = request.PositionTitle,
-                OpensAtUtc = window is null ? job?.OpensAtUtc : window.OpensAtUtc,
-                ClosesAtUtc = window is null ? job?.ClosesAtUtc : window.ClosesAtUtc,
+                OpensAtUtc = publication is not null ? BulkIndiaMidnight(publication.From) : window is null ? job?.OpensAtUtc : window.OpensAtUtc,
+                ClosesAtUtc = publication is not null ? BulkIndiaMidnight(publication.Until?.AddDays(1)) : window is null ? job?.ClosesAtUtc : window.ClosesAtUtc,
                 MaximumApplications = job?.MaximumApplications,
                 EnableResumeParsing = true, EnableAiParsing = false, AutoRunAts = true,
                 RequireEmailOtp = job?.RequireEmailOtp ?? true, SearchEngineVisible = !internalIntake

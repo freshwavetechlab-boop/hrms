@@ -4,6 +4,7 @@ import { ConfigProvider, type ThemeConfig } from 'antd'
 import type { ArtworkName } from './workspaceIcons'
 import ModuleArtwork from '../components/layout/ModuleArtwork'
 import './WindowsWorkspace.css'
+import './WindowsLoading.css'
 
 const standardTheme: ThemeConfig = {}
 const windowsTheme: ThemeConfig = {

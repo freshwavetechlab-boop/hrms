@@ -4,7 +4,7 @@ import dayjs, { type Dayjs } from 'dayjs'
 import { useEffect, useState, type ComponentProps, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { getJsonResult } from '../../services/apiClient'
-import { canScheduleRoom, externalInterviewDestination, frevoInterviewDestination, isFrevoInterview } from '../../services/interviewDelivery'
+import { canScheduleRoom, externalInterviewDestination, frevoInterviewDestination, interviewPanelContact, isFrevoInterview } from '../../services/interviewDelivery'
 import { getInternalInterviewCapabilities } from '../../services/internalInterviewService'
 import { interviewNow, interviewWindow } from '../../services/quickInterviewTime'
 import { saveInterview } from '../../services/recruitmentTalentService'
@@ -14,6 +14,7 @@ import { useAuthSession } from '../AuthGate'
 import RecruitmentInterviewEditor from '../RecruitmentInterviewEditor'
 import RecruitmentQEditorDrawer from './RecruitmentQEditorDrawer'
 import InterviewCandidateEmail from './InterviewCandidateEmail'
+import InterviewPanelSelect, { InterviewPanelMember } from './InterviewPanelSelect'
 import RecruitmentQEditField, { RecruitmentQEditIssues } from './RecruitmentQEditField'
 import RecruitmentQFilterLabel from './RecruitmentQFilterLabel'
 
@@ -147,11 +148,11 @@ export default function RecruitmentQInterview({ row, interview, initialMode, can
   const schedulingLocked = !canSchedule || locked || existingSession || !!interview?.roomClosed
   const dateLocked = schedulingLocked || !allowReschedule
   const roundLocked = schedulingLocked || Boolean(context?.isPipelineManaged) || Boolean(interview)
-  const panelSummary = panel.map(id => {
+  const panelLabel = panel.length ? panel.map(id => {
     const user = people.find(person => person.id === id)
-    return user?.displayName || user?.email || interview?.panelFeedbackStatus?.find(person => person.userId === id)?.displayName
-  })
-  const panelLabel = panelSummary.every(Boolean) ? panelSummary.join(', ') : `${panel.length} ${panel.length === 1 ? 'interviewer' : 'interviewers'}`
+    const contact = interviewPanelContact(user ?? { displayName: interview?.panelFeedbackStatus?.find(person => person.userId === id)?.displayName })
+    return <InterviewPanelMember key={id} {...contact} />
+  }) : undefined
   const editField = (field: InterviewField, label: string, value: ReactNode, input: ReactNode, disabled = false, issue?: string, wide = false) => {
     const labelProps = dropdownLabels[field]
     return <RecruitmentQEditField label={label}
@@ -195,8 +196,8 @@ export default function RecruitmentQInterview({ row, interview, initialMode, can
               if (nextMode !== mode) setLocation('')
               setMode(nextMode); setRoomSelected(value === 'room'); setDirty(true)
             }} />, schedulingLocked)}
-        {editField('panel', 'Interview panel', panelLabel, <Select aria-label="Interviewers" mode="multiple" showSearch optionFilterProp="label" value={panel}
-          disabled={schedulingLocked || busy || loading} options={people.map(user => ({ value: user.id, label: user.displayName || user.email }))}
+        {editField('panel', 'Interview panel', panelLabel, <InterviewPanelSelect people={people} value={panel}
+          disabled={schedulingLocked || busy || loading}
           onChange={value => { setPanel(value); setDirty(true) }} />, schedulingLocked, (interview || dirty) ? panelIssue : undefined)}
         {roomSelected ? <Alert type="info" showIcon message={existingSession ? 'Frevo One interview room' : 'Save to set up one room for the candidate and the selected panel. Send invitations from the room.'} />
           : editField('location', mode === 'Virtual' ? 'Meeting link' : 'Venue / phone', location || undefined,

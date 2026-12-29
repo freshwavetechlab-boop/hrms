@@ -1,6 +1,7 @@
 import { postJson } from '../../services/apiClient'
 import type { RecruitmentRequisition } from '../../types/payroll'
 import type { RecruitmentJobPosting } from '../../types/recruitmentOrchestration'
+import type { RolePublication, RoleSuggestion } from './roleGuide'
 
 export type RecruitmentQRoleRequest = {
   clientId: number
@@ -38,8 +39,11 @@ export type RecruitmentQRoleResult = {
 const path = '/api/recruitment/quick/roles'
 const options = { toast: false, loader: false, timeoutMs: 120_000 }
 
-export const createRecruitmentQRole = (request: RecruitmentQRoleRequest) =>
-  postJson(`${path}?clientId=${request.clientId}`, request, null as RecruitmentQRoleResult | null, options)
+export const suggestRecruitmentQRole = (clientId: number, brief: string, signal: AbortSignal) =>
+  postJson(`${path}/suggest?clientId=${clientId}`, { brief }, null as RoleSuggestion | null, { ...options, timeoutMs: 60_000, signal })
 
-export const publishRecruitmentQRole = (clientId: number, requisitionId: number) =>
-  postJson(`${path}/${requisitionId}/publish?clientId=${clientId}`, {}, null as RecruitmentQRoleResult | null, options)
+export const createRecruitmentQRole = (role: RecruitmentQRoleRequest, publication: RolePublication) =>
+  postJson(`${path}/guided?clientId=${role.clientId}`, { role, publication }, null as RecruitmentQRoleResult | null, options)
+
+export const publishRecruitmentQRole = (clientId: number, requisitionId: number, publication: RolePublication) =>
+  postJson(`${path}/${requisitionId}/launch?clientId=${clientId}`, publication, null as RecruitmentQRoleResult | null, options)

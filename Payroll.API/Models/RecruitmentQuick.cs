@@ -29,6 +29,9 @@ public sealed class SaveRecruitmentQuickRole
 }
 
 public sealed record RecruitmentQuickRoleResult(RecruitmentRequisition Requisition, RecruitmentJobPosting? Job = null, string Error = "");
+public sealed record QuickRolePrompt(string Brief);
+public sealed record QuickRolePublication(string Mode, DateOnly? From = null, DateOnly? Until = null);
+public sealed record GuidedQuickRole(SaveRecruitmentQuickRole Role, QuickRolePublication Publication);
 
 public sealed record RecruitmentQuickBulkRow(int RowNumber, Dictionary<string, string> Cells);
 public sealed record RecruitmentQuickBulkRequest(Guid BatchKey, List<RecruitmentQuickBulkRow> Rows, bool UpdateExisting = false);
