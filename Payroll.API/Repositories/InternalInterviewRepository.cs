@@ -305,12 +305,14 @@ public sealed partial class InternalInterviewRepository(IConfiguration configura
         await using var tx = await db.BeginTransactionAsync();
         var session = await LockedAsync(db, tx, id);
         Require(session.Revision == command.Revision, "Session changed. Refresh before retrying this action.", 409);
-        if (command.Action is "complete" or "cancel" || (command.Action == "start" && !context.PanelUserIds.Contains(user.Id)))
+        var guided = command.Action is "ai" or "human" && FrevMeet.Pinned(session.ConfigurationJson) != null;
+        if (guided || command.Action is "complete" or "cancel" || (command.Action == "start" && !context.PanelUserIds.Contains(user.Id)))
         {
             var current = await ContextAsync(db, id, tx);
             var lobby = await ReadLobbyAsync(db, session, tx);
             Require(current.ClientId == context.ClientId && current.JobLocation == context.JobLocation
                 && lobby.IsRoomHost(current, user), "Only a room host can perform this action.", 403);
+            context = current;
         }
         Require(command.SectionSkill is null || (command.Action == "ai" && session.Questions.Any(q => q.Skill == command.SectionSkill)), "Choose an AI section from this interview's approved question snapshot.");
         session.Status = Transition(context, session, command.Action, Now);
@@ -322,19 +324,43 @@ public sealed partial class InternalInterviewRepository(IConfiguration configura
                 Require(context.PanelUserIds.Count <= 14, "FrevMeet supports at most 15 participants.", 409);
                 // Lock the transport for all participants and cleanup, even if the rollout changes.
                 session.ConfigurationJson = FrevMeet.Pin(session.ConfigurationJson, meet);
+                // Admission opens a conversation. The AI worker stays idle until candidate acceptance.
+                session.Control = "Human";
                 await db.ExecuteAsync("UPDATE recruitment_internal_interview_sessions SET ConfigurationJson=@Config WHERE InterviewId=@id",
                     new { id, Config = session.ConfigurationJson }, tx);
             }
             session.StartedAtUtc = Now;
             session.MediaState = "Starting";
         }
-        if (command.Action == "ai") session.Control = "AI";
+        if (command.Action == "ai")
+        {
+            if (guided)
+            {
+                Require(InterviewGuestLobby.Ready(session) && session.Control == "Human" && session.TranscriptionConsent
+                    && session.Questions.Count > 0, "Questions are already requested or unavailable.", 409);
+                session.Control = "Requested";
+            }
+            else session.Control = "AI";
+        }
         if (command.Action == "human") session.Control = "Human";
         if (Terminal(session.Status)) { session.EndedAtUtc = Now; session.RetainUntilUtc = Now.AddDays(RetentionDays); if (session.MediaState != "None") session.MediaState = "Closing"; }
         await SaveSessionAsync(db, tx, session);
-        await AppendAsync(db, tx, id, Guid.NewGuid().ToString(), "session-" + command.Action, $"panel:{user.Id}",
+        await AppendAsync(db, tx, id, Guid.NewGuid().ToString(), guided && command.Action == "ai" ? "questions-requested" : "session-" + command.Action, $"panel:{user.Id}",
             command.SectionSkill is null ? "server" : "panel-section", command.SectionSkill ?? "Session action only; hiring result unchanged.");
         await tx.CommitAsync(); return session;
+    }
+
+    internal async Task RecordInvitesSentAsync(long id, AuthUser user, string sentVersion)
+    {
+        await using var db = Db();
+        await db.OpenAsync();
+        await using var tx = await db.BeginTransactionAsync();
+        var session = await LockedAsync(db, tx, id);
+        // A replacement link or reschedule during mail delivery belongs to a different invitation.
+        if (session.LinkVersion != sentVersion) return;
+        await AppendAsync(db, tx, id, Guid.NewGuid().ToString(), "invites-sent", $"panel:{user.Id}", "server",
+            "Interview invitations sent.");
+        await tx.CommitAsync();
     }
 
     public async Task<List<InternalInterviewEvent>> EventsAsync(InterviewAccess access, long after = 0)
@@ -344,7 +370,7 @@ public sealed partial class InternalInterviewRepository(IConfiguration configura
         return (await db.QueryAsync<InternalInterviewEvent>("""
             SELECT * FROM recruitment_internal_interview_events WHERE InterviewId=@Id AND Id>@After
             AND Source<>'guest-lobby'
-            AND (@Candidate=FALSE OR Kind IN ('question','answer','transcript','introduction','answer-timeout','questions-finished','session-start','session-complete','session-ai','session-human','session-closed-by-server'))
+            AND (@Candidate=FALSE OR Kind IN ('question','answer','transcript','introduction','answer-timeout','questions-finished','session-start','session-complete','session-ai','session-human','session-closed-by-server','tab-warning','tab-limit-reached','time-extended'))
             ORDER BY Id LIMIT 500
             """, new { Id = access.Context.InterviewId, After = after, Candidate = access.IsCandidate })).ToList();
     }
@@ -388,6 +414,8 @@ public sealed partial class InternalInterviewRepository(IConfiguration configura
         var recent = await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM recruitment_internal_interview_events WHERE InterviewId=@Id AND Actor=@Actor AND CreatedAtUtc>=@Since", new { Id = session.InterviewId, access.Actor, Since = Now.AddMinutes(-1) }, tx);
         Require(recent < 120, "Too many session events; retry shortly.", 429);
         var eventId = await AppendAsync(db, tx, session.InterviewId, input.EventKey, input.Kind, access.Actor, access.IsCandidate ? "candidate-reported" : "panel", input.Text, input.QuestionEventId, input.OffsetMs);
+        if (access.IsCandidate && input.Kind == "question-hidden")
+            eventId = await CheckTabLimitAsync(db, tx, session, eventId);
         var result = await db.QuerySingleAsync<InternalInterviewEvent>("SELECT * FROM recruitment_internal_interview_events WHERE Id=@Id", new { Id = eventId }, tx);
         await tx.CommitAsync(); return result;
     }

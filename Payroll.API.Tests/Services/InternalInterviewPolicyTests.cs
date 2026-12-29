@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.Configuration;
 using Payroll.API.Models;
+using Payroll.API.Repositories;
 using Payroll.API.Services;
 
 namespace Payroll.API.Tests.Services;
@@ -23,6 +24,56 @@ public sealed class InternalInterviewPolicyTests
         TranscriptionConsent = true
     };
     private static AuthUser User(int id, int? clientId, params string[] permissions) => new() { Id = id, ClientId = clientId, IsActive = true, Permissions = [.. permissions] };
+
+    private static InternalInterviewSession Guided()
+    {
+        var session = Session("Live", "AI");
+        session.MediaState = "Ready"; session.Control = "Requested"; session.QuestionsJson = "[{}]";
+        session.ConfigurationJson = FrevMeet.Pin(session.ConfigurationJson, new("all"));
+        session.ScheduledStartUtc = Context().ScheduledStart; session.ScheduledEndUtc = Context().ScheduledEnd;
+        return session;
+    }
+
+    [Fact]
+    public void Question_request_requires_current_candidate_response_and_both_devices()
+    {
+        var session = Guided();
+        InternalInterviewRepository.VerifyQuestionAccess(session, new(0, false, false, false));
+        InternalInterviewRepository.VerifyQuestionAccess(session, new(0, true, true, true));
+        foreach (var response in new QuestionAccess[] { new(0,true,true,false), new(0,true,false,true), new(1,true,true,true) })
+            Assert.Throws<InternalInterviewException>(() => InternalInterviewRepository.VerifyQuestionAccess(session, response));
+        session.Control = "Human";
+        Assert.Throws<InternalInterviewException>(() => InternalInterviewRepository.VerifyQuestionAccess(session, new(0,true,true,true)));
+    }
+
+    [Fact]
+    public void Switches_only_count_in_questions_and_fourth_closes()
+    {
+        var session = Guided();
+        Assert.False(InternalInterviewRepository.CountsAsSwitch(session, null));
+        session.Control = "AI";
+        Assert.True(InternalInterviewRepository.CountsAsSwitch(session, "session-ai"));
+        Assert.False(InternalInterviewRepository.CountsAsSwitch(session, "question-hidden"));
+        Assert.True(InternalInterviewRepository.CountsAsSwitch(session, "visibility-visible"));
+        Assert.Equal(new[] { "tab-warning", "tab-warning", "tab-warning", "tab-limit-reached" },
+            Enumerable.Range(0,4).Select(InternalInterviewRepository.SwitchAction));
+        session.Control = "Human";
+        Assert.False(InternalInterviewRepository.CountsAsSwitch(session, "visibility-visible"));
+    }
+
+    [Fact]
+    public void Extension_checks_deadline_revision_and_link_validity()
+    {
+        var session = Guided();
+        Assert.Equal(session.ScheduledEndUtc.AddMinutes(10), InternalInterviewRepository.ExtendedDeadline(Context(), session, new(0,10), Now));
+        Assert.Equal(65, InternalInterviewRepository.AvailableExtension(session));
+        Assert.Equal(session.ScheduledEndUtc.AddMinutes(37), InternalInterviewRepository.ExtendedDeadline(Context(), session, new(0,37), Now));
+        foreach (var request in new InterviewExtension[] { new(1,5), new(0,-10), new(0,0), new(0,66), new(0,int.MaxValue) })
+            Assert.Throws<InternalInterviewException>(() => InternalInterviewRepository.ExtendedDeadline(Context(), session, request, Now));
+        Assert.Throws<InternalInterviewException>(() => InternalInterviewRepository.ExtendedDeadline(Context(), session, new(0,5), session.ScheduledEndUtc));
+        session.LinkExpiresAtUtc = session.ScheduledEndUtc;
+        Assert.Throws<InternalInterviewException>(() => InternalInterviewRepository.ExtendedDeadline(Context(), session, new(0,5), Now));
+    }
 
     [Theory]
     [InlineData("Virtual", "https://meet.google.com/test-interview")]

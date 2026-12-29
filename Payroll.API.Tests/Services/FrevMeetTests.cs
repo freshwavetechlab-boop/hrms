@@ -99,11 +99,30 @@ public sealed class FrevMeetTests
         Assert.Equal(502, unavailable.StatusCode);
     }
 
+    [Fact]
+    public async Task Extend_requires_matching_deadline_and_room_and_never_reopens()
+    {
+        var control = new Control();
+        var transport = new InternalInterviewTransport(Config, control, TimeProvider.System);
+        var before = DateTime.UtcNow.AddMinutes(2);
+        Task Extend() => transport.ExtendInterviewAsync(Meet, Room, before, before.AddMinutes(5));
+        await Extend();
+        Assert.Equal(before, control.Request.GetProperty("previousEndUtc").GetDateTime());
+        control.OtherRoom = true;
+        await Assert.ThrowsAsync<InternalInterviewException>(Extend);
+        control.OtherRoom = false; control.WrongDeadline = true;
+        await Assert.ThrowsAsync<InternalInterviewException>(Extend);
+        control.Status = HttpStatusCode.BadRequest;
+        Assert.Equal(409, (await Assert.ThrowsAsync<InternalInterviewException>(Extend)).StatusCode);
+        Assert.All(control.Actions, action => Assert.Equal("extend", action));
+    }
+
     sealed class Control : HttpMessageHandler, IHttpClientFactory
     {
         public readonly List<string> Actions = new();
         public JsonElement Request;
         public bool OtherRoom;
+        public bool WrongDeadline;
         public HttpStatusCode Status = HttpStatusCode.OK;
         public HttpClient CreateClient(string name) => new(this, false);
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
@@ -116,7 +135,8 @@ public sealed class FrevMeetTests
             Assert.Equal(Room, Request.GetProperty("roomId").GetString());
             Actions.Add(Request.GetProperty("action").GetString()!);
             return new HttpResponseMessage(Status) { Content = new StringContent(JsonSerializer.Serialize(new {
-                ok = true, roomId = OtherRoom ? "wrong" : Room, ticket = new string('x',43), participants = Array.Empty<object>() })) };
+                ok = true, roomId = OtherRoom ? "wrong" : Room, ticket = new string('x',43), participants = Array.Empty<object>(),
+                endUtc = !WrongDeadline && Request.TryGetProperty("endUtc", out var end) ? end.GetString() : null })) };
         }
     }
 }

@@ -9,6 +9,7 @@ import type { InterviewMediaGrant, ClassicMediaGrant } from '../types/internalIn
 import FrevMeetRoom from './FrevMeetRoom'
 import { RoomSpeaker } from './InterviewControls'
 import type { MeetInterview } from './FrevMeetInterviewer'
+import type { GuidedInterview } from './FrevMeetGuide'
 import { interviewerVoiceTrackName, isInterviewMicrophone, type InterviewVoicePublisher } from '../services/interviewVoicePlayback'
 import type { InterviewDevicePreferences } from '../services/interviewDeviceCheck'
 import { startInterviewRoomDevices, switchInterviewRoomDevice } from '../services/interviewRoomDevices'
@@ -16,6 +17,7 @@ import { startInterviewRoomDevices, switchInterviewRoomDevice } from '../service
 const microphoneEnabled = (participant: Participant) => [...participant.trackPublications.values()].some(publication => isInterviewMicrophone(publication) && !publication.isMuted)
 
 export type InterviewRoomProps = {
+  guide?: GuidedInterview
   interviewer?: MeetInterview
   renew?: () => Promise<InterviewMediaGrant | undefined>
   onEnd?: () => void; details?: ReactNode; tools?: ReactNode; label?: string; onTools?: () => void; recording?: boolean; questionPending?: boolean

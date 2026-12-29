@@ -127,7 +127,7 @@ export const getInterviewsPage = async (query: { clientId: number; page?: number
 }
 export const getInterviewSchedulingContext = (applicationId: number, standalone = false) => getJson<RecruitmentInterviewSchedulingContext | null>(`/api/recruitment/interviews/scheduling-context/${applicationId}${standalone ? '?standalone=true' : ''}`, null)
 export const saveInterview = (row: Partial<RecruitmentInterview> & { applicationId: number; panelUserIds?: number[]; quickSchedule?: boolean }) => postJson('/api/recruitment/interviews', row, null as RecruitmentInterview | null, { successMessage: 'Interview saved.' })
-export const sendInterviewInvite = (id: number) => postJson(`/api/recruitment/interviews/${id}/invite`, {}, { recipientCount: 0 }, { successMessage: 'Interview invite emailed to the candidate and panel.' })
+export const sendInterviewInvite = (id: number, options?: ApiOptions) => postJson(`/api/recruitment/interviews/${id}/invite`, {}, { recipientCount: 0 }, { successMessage: 'Interview invite emailed to the candidate and panel.', ...options })
 export const saveInterviewBatchItem = (row: Partial<RecruitmentInterview> & { applicationId: number; panelUserIds?: number[] }) => postJson('/api/recruitment/interviews', row, null as RecruitmentInterview | null, { toast: 'error-only' })
 export const sendInterviewInviteBatchItem = (id: number) => postJson(`/api/recruitment/interviews/${id}/invite`, {}, { recipientCount: 0 }, { toast: 'error-only' })
 export const deleteInterview = (id: number) => deleteJson(`/api/recruitment/interviews/${id}`, null, { successMessage: 'Interview deleted.' })

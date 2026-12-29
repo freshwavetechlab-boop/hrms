@@ -2429,6 +2429,15 @@ app.MapPost("/api/recruitment/interviews/{id:long}/invite", async (RecruitmentTa
         if (!delivered) return Results.BadRequest(new { error = sendError, sentRecipients = sent.Count });
         sent.Add(recipient);
     }
+    if (internalInvite is not null && sent.Count > 0)
+    {
+        // Mail has already gone out. A history failure must not prompt another delivery.
+        try { await internalInvitations.RecordSentAsync(id, user, internalInvite); }
+        catch (Exception ex)
+        {
+            app.Logger.LogWarning("Could not record the sent invitation for interview {InterviewId} ({FailureType}).", id, ex.GetType().Name);
+        }
+    }
     return Results.Ok(new { recipientCount = sent.Count });
 });
 app.MapDelete("/api/recruitment/interviews/{id:long}", async (RecruitmentTalentRepository repository, long id, HttpContext context) =>

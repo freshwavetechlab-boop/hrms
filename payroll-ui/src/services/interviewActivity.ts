@@ -1,6 +1,10 @@
 import type { InternalInterviewEvent } from '../types/internalInterviews'
 
 const browserLabels = new Map(Object.entries({
+  'question-hidden': 'Question tab hidden', 'screen-on': 'Screen sharing on', 'screen-off': 'Screen sharing stopped',
+  'screen-window': 'Sharing a window', 'screen-tab': 'Sharing a tab', 'screen-monitor': 'Sharing a full screen',
+  'window-resized': 'Interview window resized', 'questions-accepted': 'Candidate opened questions',
+  'questions-declined': 'Candidate chose to continue talking',
   focus: 'Window active', blur: 'Window inactive', 'visibility-hidden': 'Interview tab hidden',
   'visibility-visible': 'Interview tab visible', 'fullscreen-exit': 'Left full screen',
   'camera-off': 'Camera off', 'camera-on': 'Camera on', 'microphone-off': 'Microphone off',
@@ -10,6 +14,9 @@ const browserLabels = new Map(Object.entries({
   'page-exit': 'Left page', 'page-reload': 'Reloaded page',
 }))
 const sessionLabels = new Map(Object.entries({
+  'questions-requested': 'Host requested questions', 'time-extended': 'Interview time extended',
+  'tab-warning': 'Tab switch warning', 'tab-limit-reached': 'Room ended after fourth tab switch',
+  'invites-sent': 'Interview invitations sent',
   configured: 'Interview configured', 'link-issued': 'Candidate link created', consent: 'Candidate agreed to the notice',
   'session-start': 'Room opened', 'session-complete': 'Room closed for everyone',
   'session-closed-by-server': 'Room closed automatically', 'session-ai': 'FrevoPilot interviewer enabled',
@@ -22,6 +29,17 @@ const questionLabels = new Map(Object.entries({
   introduction: 'Introduction', question: 'Question', answer: 'Answer', transcript: 'Transcript',
   'answer-timeout': 'Answer time expired', 'questions-finished': 'Questions finished',
 }))
+
+// Status updates arrive in timeline order. Only the server can confirm a send or replace a link.
+export function inviteStatus(previous: boolean | null, events: InternalInterviewEvent[]) {
+  let sent = previous ?? false
+  for (const event of events) {
+    if (event.source !== 'server') continue
+    if (event.kind === 'invites-sent') sent = true
+    if (['configured', 'link-issued', 'schedule-reset', 'external-delivery-selected'].includes(event.kind)) sent = false
+  }
+  return sent
+}
 
 export function interviewActivity(events: InternalInterviewEvent[], finished: boolean) {
   const groups: Record<'notes' | 'session' | 'browser' | 'questions', InternalInterviewEvent[]> = {
@@ -41,7 +59,7 @@ export function activityLabel(kind: string) {
 }
 
 export function activityDetail(event: InternalInterviewEvent) {
-  if (event.kind === 'note' || ['question', 'answer', 'transcript', 'introduction'].includes(event.kind)) return event.text
+  if (event.kind === 'note' || ['question', 'answer', 'transcript', 'introduction', 'time-extended', 'tab-warning', 'tab-limit-reached'].includes(event.kind)) return event.text
   if (event.kind === 'consent' && event.source === 'server') {
     try {
       const consent = JSON.parse(event.text)

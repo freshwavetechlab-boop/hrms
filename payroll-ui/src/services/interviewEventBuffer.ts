@@ -1,5 +1,6 @@
 // Payload-free, candidate-reported browser evidence only. Never queues answers, clipboard contents or credentials.
-export const interviewBrowserEvents = new Set(['focus', 'blur', 'visibility-hidden', 'visibility-visible', 'fullscreen-exit', 'camera-off', 'camera-on', 'microphone-off', 'microphone-on', 'device-disconnected', 'connection-lost', 'reconnected', 'copy', 'paste', 'page-exit', 'page-reload'])
+export const interviewBrowserEvents = new Set(['focus', 'blur', 'visibility-hidden', 'visibility-visible', 'fullscreen-exit', 'camera-off', 'camera-on', 'microphone-off', 'microphone-on', 'device-disconnected', 'connection-lost', 'reconnected', 'copy', 'paste', 'page-exit', 'page-reload',
+  'question-hidden', 'screen-on', 'screen-off', 'screen-window', 'screen-tab', 'screen-monitor', 'window-resized'])
 export type BufferedInterviewEvent = { eventKey: string; kind: string; offsetMs?: number; capturedAt: number }
 type Options = {
   key: string; storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
@@ -92,6 +93,15 @@ export class InterviewEventBuffer {
   }
   private finishClose() {
     this.lost += this.queue.length
+    this.queue = []
+    this.persist()
+    this.report()
+  }
+  // The server acknowledged a room-ending event. Later focus/visibility changes
+  // are outside this room and must not be retried on reloading the closed link.
+  endRoom() {
+    this.stopped = true
+    this.closing = this.retrying = false
     this.queue = []
     this.persist()
     this.report()

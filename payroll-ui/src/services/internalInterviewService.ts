@@ -38,7 +38,7 @@ export class InterviewSessionClient {
     const options = { method: body === undefined ? 'GET' : 'POST', headers, body: body === undefined ? undefined : JSON.stringify(body) }
     // Candidate authorization is independent of admin cookies/token; never log out a signed-in HR user.
     const response = this.token === undefined
-      ? await apiRequest(this.root + path, { ...options, loader: false, timeoutMs: path === '/command' ? 45000 : 15000 })
+      ? await apiRequest(this.root + path, { ...options, loader: false, timeoutMs: path === '/command' || path === '/extend' ? 45000 : 15000 })
       : await fetch(apiUrl(this.root + path), { ...options, keepalive, credentials: 'omit', signal: AbortSignal.timeout(15000) })
     const data = await response.json().catch(() => ({}))
     if (!response.ok) throw new InterviewSessionError(data.error || `Interview request failed (${response.status}).`, response.status)
@@ -48,6 +48,10 @@ export class InterviewSessionClient {
   events(after = 0) { return this.request<InternalInterviewEvent[]>(`/events?after=${after}`) }
   consent(recording: boolean, transcription: boolean, noticeVersion: string) { return this.request<InternalInterviewView>('/consent', { recording, transcription, noticeVersion }) }
   command(action: string, revision: number, sectionSkill?: string) { return this.request<InternalInterviewView>('/command', { action, revision, sectionSkill }) }
+  questionAccess(revision: number, accept: boolean, camera: boolean, screen: boolean) {
+    return this.request<InternalInterviewView>('/question-access', { revision, accept, camera, screen })
+  }
+  extend(revision: number, minutes: number) { return this.request<InternalInterviewView>('/extend', { revision, minutes }) }
   resetSchedule(revision: number) { return this.request<InternalInterviewView>('/schedule-reset', { revision }) }
   join() { return this.request<InterviewMediaGrant>('/join', {}) }
   retryAi() { return this.request<{ message: string }>('/ai-retry', {}) }
@@ -77,7 +81,7 @@ export class InterviewSessionClient {
     return response.blob()
   }
   event(kind: string, text = '', questionEventId?: number, offsetMs?: number, eventKey: string = crypto.randomUUID()) {
-    return this.request<InternalInterviewEvent>('/events', { eventKey, kind, text, questionEventId, offsetMs }, kind === 'page-exit' || kind === 'visibility-hidden' || kind === 'blur')
+    return this.request<InternalInterviewEvent>('/events', { eventKey, kind, text, questionEventId, offsetMs }, kind === 'page-exit' || kind === 'visibility-hidden' || kind === 'question-hidden' || kind === 'blur')
   }
 }
 export type InterviewRecording = { id: string; interviewId: number; status: string; contentType: string; sizeBytes: number; startedAtUtc: string; endedAtUtc?: string }

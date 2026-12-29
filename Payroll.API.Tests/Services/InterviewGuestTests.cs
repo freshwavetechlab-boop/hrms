@@ -137,6 +137,20 @@ public sealed class InterviewGuestTests
     }
 
     [Fact]
+    public void Earlier_guest_receipt_is_recognized_only_inside_the_same_extended_live_room()
+    {
+        var invite = InterviewGuestLobby.Validate(context,session,null,now);
+        session.LinkExpiresAtUtc = now.AddHours(2);
+        session.ConfigurationJson = FrevMeet.Pin("{}", new("all"));
+        context.ScheduledEnd = context.ScheduledEnd.AddMinutes(37);
+        session.ScheduledEndUtc = context.ScheduledEnd;
+        Assert.Equal(invite.EndUtc.AddMinutes(37), InterviewGuestLobby.Validate(context,session,invite,now).EndUtc);
+        Assert.Throws<InternalInterviewException>(() => InterviewGuestLobby.Validate(context,session,invite with { RoomId="wrong" },now));
+        Assert.Throws<InternalInterviewException>(() => InterviewGuestLobby.Validate(context,session,invite with { Version="old" },now));
+        Assert.Throws<InternalInterviewException>(() => InterviewGuestLobby.Validate(context,session,invite,invite.EndUtc));
+    }
+
+    [Fact]
     public void Admitted_guests_survive_roster_checks_and_are_never_panel_users()
     {
         var seat = Ask();

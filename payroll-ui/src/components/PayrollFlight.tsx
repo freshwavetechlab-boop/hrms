@@ -1,4 +1,5 @@
 import { createPortal } from 'react-dom'
+import './PayrollFlight.css'
 
 export function FlightIcon() {
   return <svg viewBox="0 0 48 48" fill="currentColor" aria-hidden="true">
@@ -13,5 +14,5 @@ export default function PayrollFlight({ origin, onFinish }: { origin: { x: numbe
   return createPortal(<div className="regular-payroll-flight" aria-hidden="true" style={{ left: origin.x, top: origin.y }}
     onAnimationEnd={onFinish}>
     <FlightIcon />
-  </div>, document.body)
+  </div>, document.fullscreenElement ?? document.body)
 }

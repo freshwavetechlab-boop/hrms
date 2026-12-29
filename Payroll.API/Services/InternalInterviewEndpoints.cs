@@ -206,8 +206,25 @@ public static class InternalInterviewEndpoints
         });
         candidate.MapGet("/{id:long}/events", async (long id, long? after, InternalInterviewRepository repository, InternalInterviewLinks links, HttpContext context) =>
             Results.Ok(await repository.EventsAsync(await CandidateAccess(id, repository, links, context), after ?? 0)));
-        candidate.MapPost("/{id:long}/events", async (long id, InterviewEventInput request, InternalInterviewRepository repository, InternalInterviewLinks links, HttpContext context) =>
-            Results.Ok(await repository.AddEventAsync(await CandidateAccess(id, repository, links, context), request)));
+        candidate.MapPost("/{id:long}/question-access", async (long id, QuestionAccess request, InternalInterviewRepository repository, InternalInterviewLinks links, HttpContext context) =>
+        {
+            await repository.AnswerQuestionRequestAsync(await CandidateAccess(id, repository, links, context), request);
+            return Results.Ok(Describe(await CandidateAccess(id, repository, links, context)));
+        });
+        admin.MapPost("/{id:long}/extend", async (long id, InterviewExtension request, InternalInterviewRepository repository,
+            InternalInterviewTransport transport, HttpContext context, CancellationToken ct) =>
+        {
+            await repository.ExtendAsync(id, request, User(context), transport, ct);
+            return Results.Ok(Describe(await repository.AccessAsync(id, User(context))));
+        });
+        candidate.MapPost("/{id:long}/events", async (long id, InterviewEventInput request, InternalInterviewRepository repository, InternalInterviewLinks links,
+            InternalInterviewTransport transport, InternalInterviewMediaStore media, HttpContext context) =>
+        {
+            var result = await repository.AddEventAsync(await CandidateAccess(id, repository, links, context), request);
+            if (request.Kind == "question-hidden" && result.Kind == "tab-limit-reached")
+                await repository.ReconcileMediaAsync(id, transport, media, CancellationToken.None);
+            return Results.Ok(result);
+        });
         candidate.MapPost("/{id:long}/join", async (long id, InternalInterviewRepository repository, InternalInterviewLinks links, InternalInterviewTransport transport, HttpContext context) =>
             Results.Ok(await transport.JoinAsync(await CandidateAccess(id, repository, links, context), context.RequestAborted, context.Request.Headers.Origin)));
     }
@@ -232,6 +249,8 @@ public static class InternalInterviewEndpoints
             canManage = access.User is not null && InternalInterviewPolicy.CanManage(access.User),
             assignedPanel = access.User is not null && c.PanelUserIds.Contains(access.User.Id),
             joinUntilUtc = InternalInterviewPolicy.JoinDeadline(c, s, DateTime.UtcNow),
+            maxExtensionMinutes = !access.IsCandidate && InterviewGuestLobby.Ready(s)
+                ? InternalInterviewRepository.AvailableExtension(s) : 0,
             canResetSchedule = access.User is not null && InternalInterviewPolicy.CanManage(access.User)
                 && InternalInterviewPolicy.CanResetUnstartedSchedule(c, s, DateTime.UtcNow),
             isCandidate = access.IsCandidate, draining, speechEnabled

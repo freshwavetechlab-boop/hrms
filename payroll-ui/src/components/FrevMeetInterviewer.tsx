@@ -1,4 +1,4 @@
-import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import { RoomSpeaker } from './InterviewControls'
 import { WorkspaceIcon } from '../theme/WorkspaceTheme'
 import type { InternalInterviewEvent, InternalInterviewView } from '../types/internalInterviews'
@@ -18,7 +18,7 @@ export type MeetInterview = {
   onText: (text: string) => void
   submit: () => void
   retry: () => void
-  takeControl: () => void
+  takeControl?: () => void
 }
 
 type Props = MeetInterview & { media: FrevMeetMedia; muted: boolean; blocked: boolean }
@@ -31,7 +31,7 @@ export default function FrevMeetInterviewer(props: Props) {
   const { question, answer, timedOut, finished, failed } = turn
   const [listenNext, setListenNext] = useState(false)
   const [readAloud, setReadAloud] = useState(true)
-  useEffect(() => { if (muted) setListenNext(false) }, [muted])
+  if (muted && listenNext) setListenNext(false)
   const active = question && !timedOut && !answer && !finished
   const progress = Math.min(turn.count, view.configuration.maxQuestions)
   const status = finished ? 'Questions complete' : !question ? 'Preparing your interview'
@@ -62,7 +62,7 @@ export default function FrevMeetInterviewer(props: Props) {
       </p>}
       {!candidate && failed && <div role="alert">FrevoPilot paused. Retry or continue with the panel.
         <button className="fm-action" disabled={busy} onClick={props.retry}>Retry FrevoPilot</button></div>}
-      {!candidate && <button type="button" className="fm-action" disabled={busy} onClick={props.takeControl}>Resume human control</button>}
+      {!candidate && props.takeControl && <button type="button" className="fm-action" disabled={busy} onClick={props.takeControl}>Resume human control</button>}
     </div>
   </aside>
 }
@@ -136,6 +136,9 @@ function CandidateTurn(props: TurnProps) {
     cancel()
     tried.current = true
     const request = pending.current = new AbortController()
+    request.signal.addEventListener('abort', () => {
+      if (pending.current === request) setPhase(current => current === 'loading' || current === 'speaking' ? 'idle' : current)
+    }, { once: true })
     setPhase('loading'); setError('')
     try {
       const clip = cache.current ?? await client.speak(question.id, AbortSignal.any([request.signal, AbortSignal.timeout(20000)]))
@@ -151,18 +154,16 @@ function CandidateTurn(props: TurnProps) {
         ? new Error('Voice is taking too long. Read the question or replay it.') : problem)
     }
   }
+  const autoPlay = useEffectEvent(play)
   useEffect(() => {
     if (speech && readAloud && !speakerMuted && !blocked && !tried.current && !text && question.actor === 'ai-assistant') {
-      const timer = window.setTimeout(() => void play(), 0)
+      const timer = window.setTimeout(() => void autoPlay(), 0)
       return () => window.clearTimeout(timer)
     }
-  }, [speech, readAloud, speakerMuted, blocked, text, question.id, media])
+  }, [speech, readAloud, speakerMuted, blocked, text, question.id, question.actor, media])
   const playing = phase === 'speaking' || phase === 'loading'
   useLayoutEffect(() => {
-    if (speakerMuted && playing) {
-      pending.current?.abort()
-      setPhase('idle')
-    }
+    if (speakerMuted && playing) pending.current?.abort()
   }, [speakerMuted, playing])
   const listening = phase === 'listening'
   const parsing = phase === 'transcribing'

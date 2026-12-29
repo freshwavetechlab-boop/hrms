@@ -19,7 +19,7 @@ export type InternalInterviewView = {
   status: string; control: string; revision: number; startedAtUtc?: string | null; endedAtUtc?: string | null;
   consentAtUtc?: string | null; recordingConsent: boolean; transcriptionConsent: boolean;
   mediaState?: string; mediaError?: string; retainUntilUtc?: string; draining?: boolean; speechEnabled?: boolean;
-  assignedPanel?: boolean; joinUntilUtc?: string | null;
+  assignedPanel?: boolean; joinUntilUtc?: string | null; maxExtensionMinutes?: number;
   scheduledStart: string; scheduledEnd: string; timeZoneId: string; noticeVersion: string;
   configuration: InternalInterviewConfiguration; questions?: InterviewQuestion[] | null; canManage: boolean; canResetSchedule?: boolean; isCandidate: boolean;
 }

@@ -87,7 +87,22 @@ const logContext = vm.createContext({ exports: {} })
 vm.runInContext(ts.transpileModule(readFileSync(new URL('../src/services/interviewActivity.ts', import.meta.url), 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText, logContext)
-const { activityLabel, activityDetail, interviewActivity } = logContext.exports
+const { activityLabel, activityDetail, interviewActivity, inviteStatus } = logContext.exports
+
+test('only successful server sends mark the current invitation sent across refreshes', () => {
+  const event = kind => ({ kind, source: 'server' })
+  const sent = event('invites-sent')
+  assert.equal(inviteStatus(null, []), false)
+  assert.equal(inviteStatus(false, [{ ...sent, source: 'browser' }]), false)
+  assert.equal(inviteStatus(null, [event('configured'), sent]), true)
+  assert.equal(inviteStatus(true, [event('consent')]), true)
+  assert.equal(inviteStatus(true, []), true)
+  assert.equal(activityLabel(sent.kind), 'Interview invitations sent')
+  for (const kind of ['link-issued', 'configured', 'schedule-reset', 'external-delivery-selected']) {
+    assert.equal(inviteStatus(true, [event(kind)]), false)
+    assert.equal(inviteStatus(null, [sent, event(kind), sent]), true)
+  }
+})
 test('panel review separates browser noise and media records, showing human notice details without raw payloads', () => {
   const notice = { kind: 'consent', source: 'server', text: '{"noticeVersion":"v1","recording":false,"transcription":false}' }
   const note = { kind: 'note', text: 'Panel review' }

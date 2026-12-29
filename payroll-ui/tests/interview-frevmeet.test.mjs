@@ -16,7 +16,7 @@ function load(overrides = {}) {
     constructor(options) { this.options = options; this.packets = []; video.push(this) }
     async start(source) {
       if (this.options.send(JSON.stringify({ type: 'video-state', source, active: true })))
-        this.options.send(new ArrayBuffer(32))
+        this.options.send(Uint8Array.of(70, 86, 82, 49, source === 'screen' ? 2 : 1).buffer)
     }
     stop(source) { this.options.send(JSON.stringify({ type: 'video-state', source, active: false })) }
     clearRemote() {}
@@ -173,7 +173,7 @@ test('FrevMeet only accepts bounded rosters with unique slots and typed status',
     [{ ...peer(2), name: ' ' }], [{ ...peer(1), muted: 'yes' }]]) assert.equal(readPeers(bad), null)
 })
 test('FrevMeet announces each video source before media, including after a restart', async () => {
-  const { FrevMeetMedia } = load()
+  const { FrevMeetMedia, video } = load()
   const sent = []
   const media = new FrevMeetMedia(1, {
     send(packet) {
@@ -190,6 +190,7 @@ test('FrevMeet announces each video source before media, including after a resta
       { type: 'video-state', source, active: false },
     ])
   }
+  assert.deepEqual(video[1].packets.map(packet => new Uint8Array(packet)[4]), [1, 1], 'only camera frames are previewed locally')
   media.close()
 })
 test('FrevMeet separates each remote audio and video stream and disposes departed slots', async () => {

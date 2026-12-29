@@ -63,12 +63,13 @@ public sealed record FrevMeet(string Scope = "off",
 
     internal async Task<JsonElement> ControlAsync(IHttpClientFactory clients, IConfiguration config, string secret,
         string roomId, string action, CancellationToken ct, DateTime? end = null, int? limit = null,
-        string? participantId = null, string? name = null, string? origin = null)
+        string? participantId = null, string? name = null, string? origin = null, DateTime? previousEnd = null)
     {
         Validate(config, secret);
         Require(Scope != "off" && Guid.TryParseExact(roomId, "N", out _), "Invalid FrevMeet room.", 409);
         var payload = new Dictionary<string, object> { ["roomId"] = roomId, ["action"] = action };
         if (end.HasValue) payload["endUtc"] = DateTime.SpecifyKind(end.Value, DateTimeKind.Utc);
+        if (previousEnd.HasValue) payload["previousEndUtc"] = DateTime.SpecifyKind(previousEnd.Value, DateTimeKind.Utc);
         if (limit.HasValue) payload["maxParticipants"] = limit.Value;
         if (participantId != null) payload["participantId"] = participantId;
         if (action == "ticket")
@@ -85,6 +86,8 @@ public sealed record FrevMeet(string Scope = "off",
         try
         {
             using var response = await clients.CreateClient("InternalInterview").SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+            if (action == "extend" && response.StatusCode == System.Net.HttpStatusCode.BadRequest)
+                throw new InternalInterviewException(409, "The meeting service could not extend this room. Check that the FrevMeet relay supports time extensions.");
             if (response.StatusCode == System.Net.HttpStatusCode.Gone && action == "ticket" && limit == 12)
                 throw new InternalInterviewException(410, "This meeting has ended.");
             Require(response.IsSuccessStatusCode, $"FrevMeet returned HTTP {(int)response.StatusCode}. Check the meeting service.", 502);
@@ -105,6 +108,27 @@ public sealed record FrevMeet(string Scope = "off",
 
 public sealed partial class InternalInterviewTransport
 {
+    internal async Task ExtendInterviewAsync(FrevMeet meet, string room, DateTime previous, DateTime end)
+    {
+        var secret = (await OptionsAsync(CancellationToken.None)).LiveKitApiSecret;
+        // Once dispatched, complete the handshake even if the requesting host navigates away.
+        // Retrying the same old and new instants cannot add minutes twice.
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                var result = await meet.ControlAsync(clients, configuration, secret, room, "extend",
+                    CancellationToken.None, end, previousEnd: previous);
+                Require(result.TryGetProperty("endUtc", out var value) && value.ValueKind == JsonValueKind.String
+                    && value.TryGetDateTimeOffset(out var confirmed)
+                    && confirmed.ToUnixTimeMilliseconds() == new DateTimeOffset(DateTime.SpecifyKind(end, DateTimeKind.Utc)).ToUnixTimeMilliseconds(),
+                    "FrevMeet did not confirm the new end time.", 502);
+                return;
+            }
+            catch (InternalInterviewException ex) when (attempt == 0 && ex.StatusCode is 502 or 504) { }
+        }
+    }
+
     internal async Task<JsonElement> MeetCommandAsync(FrevMeet meet, string room, string action, CancellationToken ct,
         DateTime? end = null, int? limit = null, string? participantId = null)
         => await meet.ControlAsync(clients, configuration, (await OptionsAsync(ct)).LiveKitApiSecret,

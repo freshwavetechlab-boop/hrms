@@ -13,7 +13,7 @@
 .fm-interviewer header { padding:16px 18px 12px; }
 .fm-interviewer header strong { font-size:17px; letter-spacing:-.3px; }
 .fm-interviewer header b,.fm-turn-label { color:#06569c; background:#dbeeff; border-radius:9px; font-weight:650; font-size:12px; padding:5px 10px; }
-.fm-interviewer header b { margin-left:auto; background:#ffffffc7; }
+.fm-interviewer header b { margin-left:auto; background:#ffffffc7; white-space:nowrap; }
 .fm-interviewer .fm-pilot { width:48px; height:48px; border-radius:15px; background:linear-gradient(140deg,#fff,#cfe9ff); box-shadow:inset 0 1px 3px white,0 4px 10px #096eb720; display:grid; place-items:center; }
 .fm-interviewer .fm-pilot > * { width:36px; height:36px; }
 .fm-interviewer small { display:block; color:#43617e; font-size:12px; line-height:1.45; }

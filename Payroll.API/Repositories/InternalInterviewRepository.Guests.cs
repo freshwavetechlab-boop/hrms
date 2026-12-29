@@ -67,7 +67,8 @@ public sealed partial class InternalInterviewRepository
             host, owner, grant,
             manageHosts = user is not null && InterviewGuestLobby.CanAssignAdmin(user, context.ClientId, context.ScheduledByUserId),
             requestCode = seat?.Identity[6..12].ToUpperInvariant(),
-            receipt = command.Action == "ask" ? links.Protect(invite with { Seat = actor }) : null,
+            receipt = command.Action == "ask" || (seat?.State == "admitted" && ticket != null && ticket.EndUtc < invite.EndUtc)
+                ? links.Protect(invite with { Seat = actor }) : null,
             link = command.Action == "link" ? links.Url(invite) : null,
             pending = host ? lobby.Pending(now).Select(s => new { s.Identity, s.Name, s.RequestedAtUtc }) : null,
             guests = owner ? lobby.Seats.Values.Where(s => s.State == "admitted").Select(s => new

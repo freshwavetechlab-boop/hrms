@@ -99,7 +99,11 @@ export class RelayVideo {
     this.options = options
   }
 
-  async start(source: VideoSource, cameraId?: string) {
+  get displaySurface() {
+    return this.captures.get('screen')?.stream.getVideoTracks()[0]?.getSettings().displaySurface
+  }
+
+  async start(source: VideoSource, cameraId?: string, preferMonitor = false) {
     if (!this.options.canSend() || this.captures.has(source) || this.requests.has(source)) return
     const request = new AbortController()
     this.requests.set(source, request)
@@ -115,7 +119,9 @@ export class RelayVideo {
           width: { ideal: profile.width }, frameRate: { ideal: profile.fps },
           ...(cameraId ? { deviceId: { exact: cameraId } } : {}),
         } })
-        : await navigator.mediaDevices.getDisplayMedia({ audio: false, video: { frameRate: { ideal: profile.fps } } })
+        : await navigator.mediaDevices.getDisplayMedia({ audio: false, video: {
+          frameRate: { ideal: profile.fps }, ...(preferMonitor ? { displaySurface: 'monitor' } : {}),
+        } })
       if (!stillWanted()) return
       const track = stream.getVideoTracks()[0]
       if (!track || track.readyState === 'ended') throw new Error('No live video track')

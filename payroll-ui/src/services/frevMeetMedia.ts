@@ -57,7 +57,11 @@ export class FrevMeetMedia {
         if (typeof packet === 'string') {
           const state = JSON.parse(packet)
           if (!state.active) this.stopVideo(self, state.source)
-        } else this.decoder(self).receive(packet)
+        } else if (new Uint8Array(packet)[4] === 1) {
+          // FVR1 source 1 is the camera. Never decode our own monitor into the
+          // shared page, which would recursively capture the presentation.
+          this.decoder(self).receive(packet)
+        }
         // The relay requires the active announcement before the first VP8 frame.
         return options.send(packet)
       },
@@ -213,7 +217,8 @@ export class FrevMeetMedia {
     })
   }
 
-  async start(source: VideoSource) { await this.camera.start(source, this.devices.cameraId) }
+  get displaySurface() { return this.camera.displaySurface }
+  async start(source: VideoSource, preferMonitor = false) { await this.camera.start(source, this.devices.cameraId, preferMonitor) }
   stop(source: VideoSource) { this.camera.stop(source) }
 
   roster(peers: Peer[]) {

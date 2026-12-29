@@ -102,7 +102,9 @@ internal sealed class InterviewGuestLobby
             && session.MediaState is not ("Closing" or "Closed" or "Purged") && session.RetainUntilUtc > now,
             "This interview is no longer available.", 410);
         Require(ticket is null || (ticket.InterviewId == session.InterviewId && ticket.Version == session.LinkVersion
-            && ticket.RoomId == session.RoomId && ticket.EndUtc == end), "The host changed this interview. Ask for a new link.", 410);
+            && ticket.RoomId == session.RoomId && (ticket.EndUtc == end ||
+                (ticket.EndUtc > now && ticket.EndUtc < end && Ready(session) && FrevMeet.Pinned(session.ConfigurationJson) != null))),
+            "The host changed this interview. Ask for a new link.", 410);
         return new(session.InterviewId, session.LinkVersion, session.RoomId, end);
     }
 

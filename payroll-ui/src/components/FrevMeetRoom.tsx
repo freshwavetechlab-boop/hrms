@@ -6,6 +6,7 @@ import { initials, reactions } from '../services/interviewCall'
 import type { CaptureState, VideoSource } from '../shared/RelayVideo'
 import { CallButton, CallIcon, ParticipantName, RoomSpeaker, SpeakerButton, VoiceRipples } from './InterviewControls'
 import FrevMeetInterviewer from './FrevMeetInterviewer'
+import FrevMeetGuide from './FrevMeetGuide'
 import MeetingAccessHelp from './MeetingAccessHelp'
 import type { MeetingAccessIssue } from '../services/interviewDeviceCheck'
 import './InterviewCallStage.css'
@@ -34,6 +35,7 @@ export default function FrevMeetRoom(props: Props) {
   const [speaking, setSpeaking] = useState<Record<number, boolean>>({})
   const [self, setSelf] = useState(0)
   const [capture, setCapture] = useState<Record<VideoSource, CaptureState>>(idle)
+  const tracks = useRef<Record<VideoSource, CaptureState>>(idle)
   const [visible, setVisible] = useState<Record<string, boolean>>({})
   const [pin, setPin] = useState('')
   const [busy, setBusy] = useState(false)
@@ -73,6 +75,7 @@ export default function FrevMeetRoom(props: Props) {
     const update = (slot: number, patch: Partial<Peer>) =>
       setPeers(old => old.map(p => p.slot === slot ? { ...p, ...patch } : p))
     const release = () => {
+      tracks.current = idle
       window.clearTimeout(watchdog)
       window.clearTimeout(stable)
       const ws = socket
@@ -159,8 +162,14 @@ export default function FrevMeetRoom(props: Props) {
             canvas: (slot, source) => canvases.current.get(key(slot, source)),
             video: (slot, source, active) => setVisible(old => ({ ...old, [key(slot, source)]: active })),
             capture: (source, state) => {
-              setCapture(old => ({ ...old, [source]: state }))
+              tracks.current = { ...tracks.current, [source]: state }
+              setCapture(tracks.current)
               if (source === 'camera' && state !== 'starting') latest.current.onEvent(state === 'active' ? 'camera-on' : 'camera-off')
+              if (source === 'screen' && state !== 'starting') {
+                const surface = media.current?.displaySurface
+                latest.current.onEvent(state === 'off' ? 'screen-off' : surface === 'browser' ? 'screen-tab'
+                  : surface === 'window' ? 'screen-window' : surface === 'monitor' ? 'screen-monitor' : 'screen-on')
+              }
             },
             mute: muted => {
               send.current({ type: 'mute', muted })
@@ -236,17 +245,52 @@ export default function FrevMeetRoom(props: Props) {
     try {
       if (capture[source] !== 'off') call.stop(source)
       else if (source === 'screen' && typeof navigator.mediaDevices?.getDisplayMedia !== 'function') setIssue({ kind: source })
-      else await call.start(source)
+      else await call.start(source, !!props.guide?.candidate)
     } catch (error) { if (media.current === call) setIssue({ kind: source, error }) }
   }
+  const prepareQuestions = async () => {
+    const call = media.current
+    if (!call || !connected) throw new Error('Wait for the meeting to reconnect.')
+    const revision = props.guide?.view.revision
+    const active = () => call === media.current && latest.current.guide?.view.revision === revision
+    const enabled = (source: VideoSource) => tracks.current[source] === 'active'
+    const opened: VideoSource[] = []
+    const enable = async (source: VideoSource) => {
+      if (!active()) throw new Error('The interview changed. Check the request again.')
+      if (enabled(source)) return
+      if (source === 'screen' && !navigator.mediaDevices?.getDisplayMedia)
+        throw new Error('Screen sharing is unavailable here. Open your invite in desktop Chrome or Edge.')
+      try { await call.start(source, true) }
+      catch {
+        throw new Error(source === 'screen' ? 'Screen sharing did not start. Choose a screen and select Share.'
+          : 'Camera could not start. Check site permissions and close other apps using your camera.')
+      }
+      if (!enabled(source)) throw new Error('Keep the camera and screen on, then try again.')
+      opened.push(source)
+    }
+    try {
+      // Screen selection must start directly inside the click gesture. Reuse live tracks.
+      await enable('screen')
+      await enable('camera')
+      if (!active() || !enabled('camera') || !enabled('screen'))
+        throw new Error('Check camera and screen sharing and try again.')
+    } catch (error) {
+      // A cancelled prompt must not leave a newly shared desktop visible to the room.
+      for (const source of opened) call.stop(source)
+      throw error
+    }
+  }
   const tiles = peers.flatMap(peer => (['camera', 'screen'] as const)
-    .filter(source => source === 'camera' || visible[key(peer.slot, source)])
+    .filter(source => source === 'camera' || (peer.slot !== self && visible[key(peer.slot, source)]))
     .map(source => ({ ...peer, source, id: key(peer.slot, source) })))
   const featured = tiles.find(t => t.id === pin) ?? tiles.find(t => t.source === 'screen')
   const time = clock.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
   return <section className="iv-call fm-call" ref={stage} aria-label="FrevMeet room">
     <div className="fm-top">
       <strong><i><CallIcon icon="camera"/></i>FrevMeet</strong><span>{props.label || 'Test meeting'}</span>
+      {capture.screen === 'active' && <button className="fm-presenting" onClick={() => void video('screen')}>Sharing · Stop</button>}
+      {props.guide && <FrevMeetGuide {...props.guide} connected={connected} capture={capture} prepare={prepareQuestions}
+        blocked={busy || !!issue} onEvent={props.onEvent}/>}
       <small role="status">{status}</small><time>{time}</time>
       {document.fullscreenEnabled && <CallButton icon="full" label="Toggle fullscreen" onClick={() => void (document.fullscreenElement ? document.exitFullscreen() : stage.current?.parentElement?.requestFullscreen())} />}
     </div>

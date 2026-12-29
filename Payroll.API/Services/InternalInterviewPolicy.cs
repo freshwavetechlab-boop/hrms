@@ -7,7 +7,8 @@ public static class InternalInterviewPolicy
     public const string ConsentNoticeVersion = "internal-interview-v1";
     public const string InternalDestination = "Internal HRMS interview";
     public static bool UsesFrevoVideo(InternalInterviewContext context) => context.Mode == "Virtual" && context.LocationOrLink == InternalDestination;
-    public static readonly string[] BrowserEvents = ["focus", "blur", "visibility-hidden", "visibility-visible", "fullscreen-exit", "camera-off", "camera-on", "microphone-off", "microphone-on", "device-disconnected", "connection-lost", "reconnected", "copy", "paste", "page-exit", "page-reload"];
+    public static readonly string[] BrowserEvents = ["focus", "blur", "visibility-hidden", "visibility-visible", "fullscreen-exit", "camera-off", "camera-on", "microphone-off", "microphone-on", "device-disconnected", "connection-lost", "reconnected", "copy", "paste", "page-exit", "page-reload",
+        "question-hidden", "screen-on", "screen-off", "screen-window", "screen-tab", "screen-monitor", "window-resized"];
     public static bool Has(AuthUser user, params string[] permissions) => user.IsActive && permissions.Any(p => user.Permissions.Contains(p, StringComparer.OrdinalIgnoreCase));
     public static bool CanManage(AuthUser user) => Has(user, "recruitment.interview.schedule", "recruitment.manage", "settings.manage");
     public static bool CanAccess(AuthUser user, InternalInterviewContext context) =>

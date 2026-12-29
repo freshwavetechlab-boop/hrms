@@ -2,6 +2,8 @@ import MeetingPrompt from '../components/MeetingPrompt'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Alert, Button, Input, Modal, Select, Space, Tag } from 'antd'
 import TapIcon from '../components/TapIcon'
+import PayrollFlight from '../components/PayrollFlight'
+import { inviteStatus } from '../services/interviewActivity'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import { ArrowLeftOutlined, ExpandOutlined, LockOutlined, MoreOutlined, VideoCameraOutlined } from '@ant-design/icons'
 import { WorkspaceIcon, WorkspaceTheme } from '../theme/WorkspaceTheme'
@@ -53,7 +55,11 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
   const [error, setError] = useState('')
   const [pollError, setPollError] = useState('')
   const [needsSetup, setNeedsSetup] = useState(false)
-  const [invited, setInvited] = useState(false)
+  const [invited, setInvited] = useState<boolean | null>(null)
+  const [sending, setSending] = useState(false)
+  const [confirmResend, setConfirmResend] = useState(false)
+  const [inviteFlight, setInviteFlight] = useState<{ x: number; y: number } | null>(null)
+  const inviteIcon = useRef<HTMLSpanElement>(null)
   const [copied, setCopied] = useState(false)
   const [showTools, setShowTools] = useState(false)
   const [seenQuestion, setSeenQuestion] = useState(0)
@@ -122,6 +128,7 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
         eventBuffer.current?.close()
       }
       const additions = await client.events(cursor.current)
+      if (!candidate && next.canManage) setInvited(previous => inviteStatus(previous, additions))
       if (additions.length) {
         cursor.current = additions[additions.length - 1].id
         if (candidate && additions.some(event => event.kind === 'question' || event.kind === 'answer')) setText('')
@@ -132,6 +139,7 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
       if (problem instanceof InterviewSessionError && [401, 403, 404, 410].includes(problem.status)) {
         eventBuffer.current?.close()
         setView(null); setGrant(null); setAwaitJoin(false); setEvents([]); cursor.current = 0
+        setInvited(null)
       }
       const unconfigured = !candidate && problem instanceof InterviewSessionError && problem.status === 404
         && problem.message === 'Internal interview has not been configured.'
@@ -174,7 +182,11 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
       let storage: Storage | undefined
       try { storage = sessionStorage } catch { /* memory-only queue with visible warning */ }
       const queue = new InterviewEventBuffer({ key: `hrms-interview-events:${id}:${fingerprint}`, storage,
-        send: event => client.event(event.kind, '', undefined, event.offsetMs, event.eventKey),
+        send: async event => {
+          const result = await client.event(event.kind, '', undefined, event.offsetMs, event.eventKey)
+          if (result.kind === 'tab-limit-reached') queue.endRoom()
+          if (result.kind === 'tab-warning' || result.kind === 'tab-limit-reached') void refresh()
+        },
         onStatus: message => { if (!disposed) setEvidenceWarning(message) } })
       eventBuffer.current = queue
       timer = window.setInterval(() => {
@@ -190,7 +202,7 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
       }, 1000)
     }).catch(() => setEvidenceWarning('Browser evidence buffering is unavailable. Inform the panel; this does not decide your application outcome.'))
     return () => { disposed = true; window.clearInterval(timer); eventBuffer.current?.dispose(); eventBuffer.current = null }
-  }, [candidate, client, id, token])
+  }, [candidate, client, id, token, refresh])
   const act = async (work: () => Promise<unknown>) => {
     if (actionPending.current) return
     actionPending.current = true; setBusy(true); setError('')
@@ -219,14 +231,18 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
     if (!candidate) return
     const bindings: Array<[EventTarget, string, EventListener]> = [
       [window, 'blur', () => browserEvent('blur')], [window, 'focus', () => browserEvent('focus')],
-      [document, 'visibilitychange', () => browserEvent(document.hidden ? 'visibility-hidden' : 'visibility-visible')],
+      [document, 'visibilitychange', () => {
+        // During questions the room reports the same transition with the device-picker guard.
+        if (document.hidden && grant?.transport === 'frevmeet' && activeView.current?.control === 'AI') return
+        browserEvent(document.hidden ? 'visibility-hidden' : 'visibility-visible')
+      }],
       [document, 'fullscreenchange', () => { if (!document.fullscreenElement) browserEvent('fullscreen-exit') }],
       [window, 'offline', () => browserEvent('connection-lost')], [window, 'online', () => browserEvent('reconnected')],
       [document, 'copy', () => browserEvent('copy')], [document, 'paste', () => browserEvent('paste')], [window, 'pagehide', () => browserEvent('page-exit')],
     ]
     bindings.forEach(([target, event, callback]) => target.addEventListener(event, callback))
     return () => bindings.forEach(([target, event, callback]) => target.removeEventListener(event, callback))
-  }, [candidate, browserEvent])
+  }, [candidate, browserEvent, grant])
   const lastQuestion = [...events].reverse().find(event => event.kind === 'question')
   const answered = !!lastQuestion && events.some(event => event.kind === 'answer' && event.questionEventId === lastQuestion.id)
   const confirmAction = () => act(async () => {
@@ -277,6 +293,23 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
   const meetAi = live && grant?.transport === 'frevmeet' && view?.configuration.mode !== 'Human' && view?.control === 'AI' && view.transcriptionConsent
   const waiting = view?.status === 'Waiting'
   const scheduled = view?.status === 'Scheduled'
+  const canSend = !candidate && !!view?.canManage && (scheduled || waiting) && !view.canResetSchedule && !draining && !pollError
+  const sendInvites = (resend: boolean) => {
+    if (!canSend || busy || sending || invited !== resend) return
+    setConfirmResend(false)
+    void act(async () => {
+      const origin = inviteIcon.current?.getBoundingClientRect()
+      if (origin && !window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+        setInviteFlight({ x: origin.left + origin.width / 2, y: origin.top + origin.height / 2 })
+      setSending(true)
+      try {
+        const result = await sendInterviewInvite(id, { loader: false, toast: false })
+        if (!result.ok || !(result.data.recipientCount > 0))
+          throw new Error(result.error || 'Could not confirm the invitation emails. Check delivery before retrying.')
+        setInvited(true)
+      } finally { setSending(false) }
+    })
+  }
   const label = view?.candidateName || context?.candidateName || 'Interview'
   const when = (value: string, day = false) => utc(value).toLocaleString(undefined, { timeZone: 'UTC', dateStyle: day ? 'medium' : undefined, timeStyle: 'short' })
   const schedule = view && <span>{when(view.scheduledStart, true)} – {when(view.scheduledEnd)} · {view.timeZoneId}</span>
@@ -304,13 +337,19 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
         {!live && view.canManage && <>
           <div className="ir-heading"><WorkspaceIcon icon="calendarCheck" /><div><strong>{label} · {view.roundCode}</strong>
             <small>{view.positionTitle} · {schedule}</small></div></div>
-          <button className="ir-send" aria-label={invited ? 'Send invites again' : 'Send candidate & panel invites'} disabled={busy || draining || view.canResetSchedule} onClick={() => void act(async () => {
-            const result = await sendInterviewInvite(id)
-            if (!result.ok) throw new Error(result.error)
-            setInvited(true)
-          })}>
-            <WorkspaceIcon icon="Sent" /><span>{invited ? 'Send invites again' : 'Send candidate & panel invites'}<small>{invited ? 'Invites sent · Click again only to resend' : 'Email each person their own joining link'}</small></span><TapIcon />
-          </button>
+          {invited && !sending ? <div className="ir-send ir-sent">
+            <span ref={inviteIcon} className="ir-sent-check" aria-hidden="true">
+              <svg viewBox="0 0 32 32" fill="none"><path d="M6 16.5 13 23 26 9" stroke="currentColor" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+            </span>
+            <span role="status"><strong>SENT</strong><small>Invitations sent to the candidate and panel</small></span>
+            <button className="ir-resend" disabled={busy || !canSend} onClick={() => setConfirmResend(true)}>Resend…</button>
+          </div> : <button className="ir-send" aria-busy={sending || invited === null}
+            aria-label={sending ? 'Sending invites' : invited === null ? 'Checking invites' : 'Send candidate & panel invites'}
+            disabled={busy || sending || invited === null || !canSend} onClick={() => sendInvites(false)}>
+            <span className="ir-plane" ref={inviteIcon}><WorkspaceIcon icon="Sent" /></span>
+            <span>{sending ? 'Sending invites…' : invited === null ? 'Checking invites…' : 'Send candidate & panel invites'}<small>Email each person their own joining link</small></span>
+            {!sending && invited !== null && <TapIcon />}
+          </button>}
         </>}
         {view.canResetSchedule && <button className="ir-button ir-accent" disabled={busy || draining} onClick={() => setConfirmation('schedule')}>Use updated schedule</button>}
         {view.canManage && <div className="ir-tiles">
@@ -333,9 +372,9 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
       </div>}
       {!candidate && setupMode && <button className="ir-button" onClick={() => setSetupMode(null)}><ArrowLeftOutlined /> Back to tools</button>}
       <Space wrap className="interview-session-actions">
-        {!candidate && live && view.configuration.mode !== 'Human' && <>
+        {!candidate && live && view.configuration.mode !== 'Human' && (grant?.transport !== 'frevmeet' || host) && <>
           {view.control === 'Human' && <Select aria-label="FrevoPilot interview section" placeholder="All remaining approved sections" allowClear style={{ minWidth: 250, maxWidth: '100%' }} value={sectionSkill} onChange={setSectionSkill} options={[...new Set((view.questions || []).map(q => q.skill))].filter(Boolean).map(skill => ({ value: skill, label: skill }))} />}
-          <Button onClick={() => void act(() => client.command(view.control === 'AI' ? 'human' : 'ai', view.revision, view.control === 'Human' ? sectionSkill : undefined))} disabled={busy}>{view.control === 'AI' ? 'Resume human control' : 'Hand control to FrevoPilot'}</Button></>}
+          <Button onClick={() => void act(() => client.command(view.control !== 'Human' ? 'human' : 'ai', view.revision, view.control === 'Human' ? sectionSkill : undefined))} disabled={busy}>{view.control === 'Requested' ? 'Cancel request' : view.control === 'AI' ? 'Resume human control' : grant?.transport === 'frevmeet' ? 'Start questions' : 'Hand control to FrevoPilot'}</Button></>}
       </Space>
       {!candidate && context && view.canManage && setupMode && <InternalInterviewSetup key={setupMode} context={context} bankOnly={setupMode === 'bank' || view.status !== 'Scheduled' || !!view.consentAtUtc} initial={{ ...view.configuration, questionIds: (view.questions || []).map(q => q.id) }} onSaved={() => {
         setSetupMode(null)
@@ -347,6 +386,7 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
   const openTools = () => { setShowTools(true); setSeenQuestion(lastQuestion?.id || 0) }
   const inRoom = !!grant && live
   return <main className={'internal-interview-page iv-meet fm-shell' + (inRoom ? ' iv-in-call' : '')} ref={container}>
+    {inviteFlight && <PayrollFlight origin={inviteFlight} onFinish={() => setInviteFlight(null)} />}
     {!inRoom && <header className="iv-header">
       <div className="iv-brand"><WorkspaceIcon icon="calendar"/><span>FrevMeet</span></div>
       <div className="iv-header-actions">
@@ -385,6 +425,7 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
               ? 'FrevoPilot, the AI interviewer, reads questions aloud. You can type or use your meeting mic to create an editable transcript. Only submit when it is accurate.'
               : 'Voice assistance is off. Read the AI questions and type your answers.'} FrevoPilot may ask a follow-up based on your reply.</p>}
             <p>Your preview is private. Enabled devices go live on entry. Focus, visibility, fullscreen, copy/paste, device and connection events may be logged for human review. Clipboard contents stay private. Events never decide your application.</p>
+            {view.configuration.mode !== 'Human' && <p>When prompted for guided questions, you’ll need a camera and screen sharing. Keep the tab visible. You get three warnings, then the fourth tab switch or minimization ends the room.</p>}
             <label className="fm-consent"><input type="checkbox" checked={browserNotice} onChange={e => { setBrowserNotice(e.target.checked); if (!e.target.checked) resetPreview() }}/><span>I’ve read the privacy and browser activity notice.</span></label>
             {view.configuration.recordingEnabled && <label className="fm-consent"><input type="checkbox" checked={recordConsent} onChange={e => { setRecordConsent(e.target.checked); if (!e.target.checked) resetPreview() }}/><span>I consent to interview audio/video recording and authorized HR replay.</span></label>}
             {view.configuration.transcriptionEnabled && <label className="fm-consent"><input type="checkbox" checked={transcriptConsent} onChange={e => { setTranscriptConsent(e.target.checked); if (!e.target.checked) resetPreview() }}/><span>I consent to saving my written answers{view.speechEnabled ? ' and local speech transcription' : ''} for an AI-assisted draft and human review.</span></label>}
@@ -409,6 +450,13 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
         {error && <div role="alert" className="ir-error">{error}</div>}
         {tools}
       </Modal>
+      {showTools && confirmResend && invited && canSend && <MeetingPrompt title="Resend interview invites?" icon="Sent" close={() => setConfirmResend(false)}>
+        <p>Invitations were already sent. This will email {label} and the panel again for {view.roundCode}.</p>
+        <footer>
+          <button className="fm-action" onClick={() => setConfirmResend(false)}>Cancel</button>
+          <button className="fm-primary" disabled={busy} onClick={() => sendInvites(true)}>Resend invites</button>
+        </footer>
+      </MeetingPrompt>}
       {host && leaving && <MeetingPrompt title="Leave this call?" close={() => setLeaving(false)}>
         <p>If you just leave, others can continue. You can rejoin until the room ends at {when(view.scheduledEnd)} ({view.timeZoneId}).</p>
         <footer>
@@ -429,12 +477,17 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
         </footer>
       </MeetingPrompt>}
       {live && grant && <InterviewMediaRoom grant={grant} renew={() => client.join()} devices={devices} onDevicesChange={setDevices}
+        guide={{ host, candidate, view, client, events, busy: busy || !!pollError, sectionSkill,
+          update: next => {
+            setView(old => old && old.revision > next.revision ? old : next)
+            void refresh()
+          } }}
         interviewer={meetAi ? { view, candidate, client, events, busy, text, onText: setText,
           submit: () => {
             if (candidate && lastQuestion && !answered && text.trim()) void act(() => client.event('answer', text.trim(), lastQuestion.id))
           },
           retry: () => void act(() => client.retryAi()),
-          takeControl: () => void act(() => client.command('human', view.revision)),
+          takeControl: host ? () => void act(() => client.command('human', view.revision)) : undefined,
         } : undefined}
         onLeave={() => host ? setLeaving(true) : release('left')} onDisconnected={() => release('lost')} onEvent={browserEvent} onError={setError}
         onVoicePublisher={publisher => setVoicePublisher(() => publisher)} onEnd={host ? () => setConfirmation('complete') : undefined}

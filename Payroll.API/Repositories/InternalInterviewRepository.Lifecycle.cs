@@ -82,7 +82,10 @@ public sealed partial class InternalInterviewRepository
             if (invalid && !Terminal(session.Status))
             {
                 await using var tx = await db.BeginTransactionAsync(ct);
+                var sampledEnd = session.ScheduledEndUtc;
                 session = await LockedAsync(db, tx, id);
+                // A concurrent extension may have committed between the two schedule reads.
+                if (sampledEnd != session.ScheduledEndUtc) return;
                 if (!Terminal(session.Status))
                 {
                     var admissionExpired = runtime.Draining && !session.StartedAtUtc.HasValue && session.ScheduledEndUtc <= Now;
