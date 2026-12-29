@@ -11,6 +11,17 @@ vm.runInContext(ts.transpileModule(read('../src/services/interviewDelivery.ts'),
 }).outputText, context)
 const { frevoInterviewDestination, isFrevoInterview, externalInterviewDestination } = context.exports
 
+test('interview email labels use the selected candidate, with a direct address only for unlinked interviews', () => {
+  const { interviewEmailLabel } = context.exports
+  const first = { candidateName: 'Alex', candidateEmail: ' alex+first@example.com ' }
+  const second = { candidateName: 'Alex', candidateEmail: 'alex+second@example.com' }
+  assert.equal(interviewEmailLabel(first), 'alex+first@example.com')
+  assert.equal(interviewEmailLabel(second), 'alex+second@example.com')
+  assert.equal(interviewEmailLabel({ applicationId: 0, directEmail: 'direct@example.com' }), 'direct@example.com')
+  assert.equal(interviewEmailLabel({ applicationId: 2, candidateEmail: ' ', directEmail: 'other@example.com' }), 'Email not provided')
+  assert.equal(interviewEmailLabel({}), 'Email not provided')
+})
+
 test('LiveKit room scheduling respects management permission and server availability', () => {
   const enabled = { enabled: true, canManage: true }
   assert.equal(context.exports.canScheduleRoom(enabled), true)

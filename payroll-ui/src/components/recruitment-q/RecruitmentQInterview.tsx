@@ -13,6 +13,7 @@ import type { RecruitmentApplicationListRow, RecruitmentInterview, RecruitmentIn
 import { useAuthSession } from '../AuthGate'
 import RecruitmentInterviewEditor from '../RecruitmentInterviewEditor'
 import RecruitmentQEditorDrawer from './RecruitmentQEditorDrawer'
+import InterviewCandidateEmail from './InterviewCandidateEmail'
 import RecruitmentQEditField, { RecruitmentQEditIssues } from './RecruitmentQEditField'
 import RecruitmentQFilterLabel from './RecruitmentQFilterLabel'
 
@@ -165,7 +166,7 @@ export default function RecruitmentQInterview({ row, interview, initialMode, can
     ...(panelIssue ? [{ label: 'Interview panel', message: panelIssue, fix: schedulingLocked ? undefined : () => setActiveField('panel') }] : []),
   ]
   return <><RecruitmentQEditorDrawer title={interview ? 'Edit interview' : 'Plan interview'} eyebrow={row.applicationCode || undefined}
-    description={[row.candidateName, row.positionTitle].filter(Boolean).join(' · ')} width="min(650px, 100vw)" open
+    description={<>{[row.candidateName, row.positionTitle].filter(Boolean).join(' · ')}<InterviewCandidateEmail row={row} /></>} width="min(650px, 100vw)" open
     onClose={close} closable={!busy} maskClosable={!busy} keyboard={!busy} footer={<div className="recruitment-q-editor-footer">
       <Button onClick={close} disabled={busy}>Cancel</Button>
       {context?.schedulingMessage ? (context.activeInternalRoom && <Button type="primary" onClick={() => navigate(`/recruitment/interview-session/${context.activeInterviewId}`)}>Open existing room</Button>)

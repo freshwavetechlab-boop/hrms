@@ -82,6 +82,19 @@
 }
 
 .recruitment-q-job-popup .ant-select-item-option-content { min-width: 0; border-radius: inherit; }
+.recruitment-q-interview-options .recruitment-q-job-option {
+  height: auto;
+  min-height: 86px;
+  padding-block: .55rem;
+  white-space: normal;
+}
+.recruitment-q-interview-options .recruitment-q-job-subtitle {
+  color: var(--q-accent, #155ca2);
+  font-size: .82rem;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
 .recruitment-q-job-option {
   display: flex;
   box-sizing: border-box;

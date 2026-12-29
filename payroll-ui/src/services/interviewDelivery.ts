@@ -4,3 +4,8 @@ export const isFrevoInterview = (mode: string, destination: string) => mode === 
 export const externalInterviewDestination = (destination: string) => destination === frevoInterviewDestination ? '' : destination
 export const canScheduleRoom = (capabilities: { enabled: boolean; canManage: boolean; acceptingNewSessions?: boolean }) =>
   capabilities.enabled && capabilities.canManage && capabilities.acceptingNewSessions !== false
+
+type InterviewContact = { candidateEmail?: string; applicationId?: number; directEmail?: string }
+export function interviewEmailLabel(row: InterviewContact) {
+  return row.candidateEmail?.trim() || (row.applicationId === 0 && row.directEmail?.trim()) || 'Email not provided'
+}

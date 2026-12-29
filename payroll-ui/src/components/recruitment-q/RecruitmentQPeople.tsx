@@ -12,7 +12,7 @@ import { useRecruitmentPipelineTimings } from '../../hooks/useRecruitmentPipelin
 import { useSessionPreference } from '../../hooks/useRecruitmentPreferences'
 import { getJsonResult } from '../../services/apiClient'
 import { Link } from 'react-router-dom'
-import { isFrevoInterview } from '../../services/interviewDelivery'
+import { interviewEmailLabel, isFrevoInterview } from '../../services/interviewDelivery'
 import { isWordResumeFile, openAttachmentWithTicket } from '../../services/attachmentService'
 import { getApplicationDecisionOptions, recordApplicationDecision, type ApplicationDecisionOption } from '../../services/recruitmentApplicationDecisionService'
 import { getRecruitmentOpenPositions } from '../../services/recruitmentService'
@@ -32,6 +32,7 @@ import RecruitmentInterviewEditor from '../RecruitmentInterviewEditor'
 import { NativeOfferPreview } from '../OfferLetterPreview'
 import { RecruitmentCtcBadge } from '../RecruitmentOfferCtc'
 import RecruitmentQInterview from './RecruitmentQInterview'
+import InterviewCandidateEmail from './InterviewCandidateEmail'
 import TestMeetingScheduler from './TestMeetingScheduler'
 import RecruitmentQBulkCandidates from './RecruitmentQBulkCandidates'
 import RecruitmentQCandidateHiring, { prepareCandidateIntakeJob, saveCandidateReplacement, type CandidateHiring } from './RecruitmentQCandidateHiring'
@@ -1053,7 +1054,8 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
     return <li key={row.id} className="recruitment-q-interview-row recruitment-q-interview-record recruitment-q-glass recruitment-q-water-card" data-interview-tone={progress?.tone}>
       {progress && <RecruitmentQProgressWater {...progress} />}
       <button type="button" className="recruitment-q-person-name recruitment-q-interview-person" aria-label={`Interview details for ${row.candidateName}`}
-        onClick={() => setInterviewDetails(row)}><strong>{row.candidateName}</strong><span>{[row.positionTitle, row.roundCode].filter(Boolean).join(' · ')}</span></button>
+        aria-description={interviewEmailLabel(row)} onClick={() => setInterviewDetails(row)}><strong>{row.candidateName}</strong>
+        <InterviewCandidateEmail row={row} /><span>{[row.positionTitle, row.roundCode].filter(Boolean).join(' · ')}</span></button>
       <dl className="recruitment-q-interview-facts"><div><dt><CalendarOutlined /> Schedule</dt><dd>{interviewSchedule(row)}</dd></div>
         <div><dt><TeamOutlined /> Panel</dt><dd>{interviewPanel(row)}</dd></div>
         {row.mode && <div><dt><VideoCameraOutlined /> Mode</dt><dd>{internalRoom ? 'FrevMeet' : interviewModeLabels[row.mode] || row.mode}</dd></div>}</dl>
@@ -1096,7 +1098,7 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
     return <li key={row.id} className="recruitment-q-interview-row recruitment-q-interview-waiting recruitment-q-glass recruitment-q-water-card">
       <RecruitmentQProgressWater percent={ready ? 50 : 35} tone={ready ? 'aqua' : 'violet'} />
       <button type="button" className="recruitment-q-person-name" disabled={busy} onClick={() => void viewCandidate(row)}>
-        <strong>{row.candidateName}</strong><span>{row.positionTitle}</span>
+        <strong>{row.candidateName}</strong><InterviewCandidateEmail row={row} /><span>{row.positionTitle}</span>
       </button>
       <div className="recruitment-q-interview-status">
         {canMove ? <button type="button" className="recruitment-q-lane-chip shortlisted recruitment-q-action-badge" disabled={busy || Boolean(move)}
@@ -1263,7 +1265,7 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
     {schedule && <RecruitmentQInterview row={schedule.row} interview={schedule.interview} initialMode={schedule.mode} canSchedule={permissions.canScheduleInterview}
       onClose={closeEditor} onChanged={() => { const item = schedule.interview; if (item) void refreshInterview(item); else changed() }} onPendingChange={setEditorState} />}
     {interviewDetails && <RecruitmentQEditorDrawer open width="min(630px, 100vw)" title={`${interviewDetails.candidateName} · ${interviewDetails.roundCode}`}
-      eyebrow="Interview details" description={interviewDetails.positionTitle} onClose={() => { if (!busy) setInterviewDetails(null) }}
+      eyebrow="Interview details" description={<>{interviewDetails.positionTitle}<InterviewCandidateEmail row={interviewDetails} /></>} onClose={() => { if (!busy) setInterviewDetails(null) }}
       footer={<div className="recruitment-q-editor-footer">
         {canEditInterview(interviewDetails) && <Button icon={<EditOutlined />} className="recruitment-q-record-edit" loading={busy}
           onClick={() => void openInterview(interviewDetails)}>Edit</Button>}
@@ -1418,13 +1420,13 @@ function InterviewCandidatePicker({ clientId, jobs, onClose, onPick }: { clientI
   const result = useRecruitmentApplicationsPage(query)
   const candidates = (result.data?.rows ?? []).filter(row => row.clientId === clientId)
   const positionLocations = new Map(jobs.map(job => [job.value, job.location]))
-  const options = candidates.map(row => ({ value: row.id, title: row.candidateName, code: positionCode(row.positionId, row.positionCode),
+  const options = candidates.map(row => ({ value: row.id, title: row.candidateName, subtitle: interviewEmailLabel(row), code: positionCode(row.positionId, row.positionCode),
     location: [row.positionTitle, positionLocations.get(row.positionId), row.activeInterviewId ? 'Already scheduled' : row.hasPriorInterview ? 'Next round' : ''].filter(Boolean).join(' · ') }))
   return <Modal open centered title="Plan interview" width={672} className="recruitment-q-modal recruitment-q-person-modal" footer={null} onCancel={onClose}>
     {result.error && <Alert showIcon type="error" message={result.error} />}
     <Form layout="vertical" className="recruitment-q-interview-picker">
       <Form.Item label={<RecruitmentQFilterLabel kind="candidate">Candidate</RecruitmentQFilterLabel>} htmlFor="recruitment-q-interview-candidate"><RecruitmentQJobSelect<number> id="recruitment-q-interview-candidate" showSearch autoFocus remoteSearch onSearch={setSearch} loading={result.loading}
-        placeholder="Choose a candidate" options={options}
+        placeholder="Search candidate by name or email" options={options} virtual={false} popupClassName="recruitment-q-interview-options"
         notFoundContent={result.loading ? <Spin size="small" /> : 'No candidates ready for interview'}
         onChange={id => { const row = candidates.find(item => item.id === id); if (row) onPick(row) }} /></Form.Item>
     </Form>

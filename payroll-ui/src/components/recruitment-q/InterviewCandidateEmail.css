@@ -1,0 +1,17 @@
+.recruitment-q-interview-row .recruitment-q-person-name > .recruitment-q-interview-email,
+.recruitment-q-editor-header .recruitment-q-interview-email {
+  display: flex;
+  align-items: baseline;
+  gap: .35rem;
+  margin-block: .12rem;
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  color: var(--q-accent, #145ca8);
+  font-size: .82rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.recruitment-q-interview-email bdi { min-width: 0; overflow-wrap: anywhere; }
+.recruitment-q-interview-email .anticon { flex: none; color: inherit; font-size: inherit; }
+.recruitment-q-editor-header > small:has(.recruitment-q-interview-email) { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }

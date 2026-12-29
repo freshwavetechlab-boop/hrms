@@ -12,6 +12,7 @@ import type { RecruitmentCandidateApplication, RecruitmentInterview, Recruitment
 import SearchSelect, { selectOptions } from './SearchSelect'
 import RecruitmentEditorDrawer from './RecruitmentEditorDrawer'
 import RecruitmentQEditorDrawer from './recruitment-q/RecruitmentQEditorDrawer'
+import InterviewCandidateEmail from './recruitment-q/InterviewCandidateEmail'
 import { useWindowsMode } from '../theme/workspaceMode'
 import './InterviewPanelFeedback.css'
 import RecruitmentInterviewRounds from './RecruitmentInterviewRounds'
@@ -215,6 +216,7 @@ function ScheduleEditor({ open, presentation, interview, initialApplicationId = 
   }, [open, interview?.id, draft.applicationId, standalone, roundsRevision])
 
   const selectedApplication = applications.find(row => row.id === draft.applicationId)
+  const candidateContact = selectedApplication ?? interview
   const schedulableApplications = applications.filter(row => row.id === interview?.applicationId || hasInterviewEligibility(row))
   const candidateEligible = Boolean(interview?.id) || candidateMode === 'new' || Boolean(selectedApplication && hasInterviewEligibility(selectedApplication))
   const eligiblePanelUsers = useMemo(() => panelUsers.filter(user => !selectedApplication || user.clientId == null || user.clientId === selectedApplication.clientId), [panelUsers, selectedApplication])
@@ -303,7 +305,8 @@ function ScheduleEditor({ open, presentation, interview, initialApplicationId = 
     width={quick ? 'min(720px, 100vw)' : 'min(900px, 96vw)'}
     eyebrow="Recruitment interview"
     title={interview?.id ? quick ? 'Edit interview' : 'Update interview' : standalone ? 'New interview' : 'Schedule interview'}
-    description={quick ? [interview?.candidateName || selectedApplication?.candidateName, interview?.positionTitle || selectedApplication?.positionTitle].filter(Boolean).join(' · ')
+    description={quick ? <>{[interview?.candidateName || selectedApplication?.candidateName, interview?.positionTitle || selectedApplication?.positionTitle].filter(Boolean).join(' · ')}
+      {candidateContact && <InterviewCandidateEmail row={candidateContact} />}</>
       : standalone ? 'Schedule by email or choose an application. A linked job can continue from the interview decision.' : 'Set the interview round, schedule, panel and result in one workspace.'}
     onClose={onClose}
     onSubmit={() => void submit()}
@@ -474,7 +477,7 @@ function FeedbackEditor({ open, presentation, interview, panelUsers, onClose, on
     width={quick ? 'min(720px, 100vw)' : 'min(980px, 96vw)'}
     eyebrow={interview.status === 'Completed' ? 'Completed interview' : readOnly ? 'Panel feedback review' : 'Panel feedback'}
     title={`${interview.candidateName} · ${interview.roundCode}`}
-    description={quick ? interview.positionTitle : readOnly ? 'Review submitted panel scores, recommendations and comments.' : "Review submitted feedback and capture this panel member's evidence and recommendation."}
+    description={quick ? <>{interview.positionTitle}<InterviewCandidateEmail row={interview} /></> : readOnly ? 'Review submitted panel scores, recommendations and comments.' : "Review submitted feedback and capture this panel member's evidence and recommendation."}
     onClose={onClose}
     onSubmit={showFeedbackForm ? () => void submit() : undefined}
     submitText="Save feedback"

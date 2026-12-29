@@ -5,6 +5,7 @@ import './RecruitmentQJobSelect.css'
 export type RecruitmentQJobOption<Value extends string | number = string | number> = {
   value: Value
   title: string
+  subtitle?: string
   code?: string | null
   location?: string | null
 }
@@ -31,9 +32,10 @@ export default function RecruitmentQJobSelect<Value extends string | number>({
     const byValue = new Map<Value, Option<Value>>()
     for (const option of options) {
       if (byValue.has(option.value)) continue
-      const description = [option.title, option.code, option.location].filter(Boolean).join(' · ')
+      const description = [option.title, option.subtitle, option.code, option.location].filter(Boolean).join(' · ')
       const text = <>
         <span className="recruitment-q-job-title">{option.title}</span>
+        {option.subtitle && <bdi className="recruitment-q-job-subtitle">{option.subtitle}</bdi>}
         {option.code && <span className="recruitment-q-job-code">{option.code}</span>}
         {option.location && <span className="recruitment-q-job-location">{option.location}</span>}
       </>
